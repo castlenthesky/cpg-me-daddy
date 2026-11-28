@@ -67,6 +67,7 @@
     "check": "node tools/check.mjs",
     "check:gates": "node tools/prove-gates.mjs",
     "ladder:oracle": "node tools/ladder-oracle.mjs",
+    "harness:resolve": "tsc -b && bun test/harness/resolver/main.ts",
     "test:mutation": "stryker run",
     "test:vscode-host": "bun run compile && vscode-test --config tools/vscode-host.config.mjs",
     "spike:vscode-host": "bun run compile && vscode-test --config tools/vscode-spikes.config.mjs && node tools/spike-report.mjs",
@@ -81,6 +82,7 @@
   },
   "devDependencies": {
     "@changesets/cli": "^3.0.3",
+    "@cpg/resolve": "*",
     "@stryker-mutator/core": "^10.1.1",
     "@stryker-mutator/typescript-checker": "^10.1.1",
     "@stryker-mutator/vitest-runner": "^10.1.1",

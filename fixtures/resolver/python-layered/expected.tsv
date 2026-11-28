@@ -1,0 +1,52 @@
+# Golden cross-file references for fixtures/resolver/python-layered (U6c.3a, controller decision 145).
+# Written by hand from ws/: every in-workspace reference from one file to a definition in another,
+# kinds call, import and base. One line: <file>:<line>:<column>, the token the site asks about
+# (1-based line, 0-based UTF-16 column: a call's last callee segment, an import's imported name), its
+# kind, and the SYMBOL fqn of the definition. A receiver call is listed when its receiver's type is
+# declared or constructed in scope (self.service from `item_service: ItemService`, db = Database()).
+# Not listed: references outside the workspace (typing, sqlite3, sys, os, builtins such as print and
+# Exception), and print_response's `response.to_dict()`: `response` has no declared type.
+src/main.py:12:24	import	`src/database/db.py`/Database#
+src/main.py:13:34	import	`src/services/item_service.py`/ItemService#
+src/main.py:14:23	import	`src/api/routes.py`/ItemAPI#
+src/main.py:39:9	call	`src/database/db.py`/Database#
+src/main.py:40:7	call	`src/database/db.py`/Database#connect().
+src/main.py:41:7	call	`src/database/db.py`/Database#initialize_schema().
+src/main.py:46:19	call	`src/services/item_service.py`/ItemService#
+src/main.py:51:10	call	`src/api/routes.py`/ItemAPI#
+src/main.py:59:19	call	`src/api/routes.py`/ItemAPI#create_item().
+src/main.py:66:19	call	`src/api/routes.py`/ItemAPI#create_item().
+src/main.py:73:19	call	`src/api/routes.py`/ItemAPI#create_item().
+src/main.py:85:19	call	`src/api/routes.py`/ItemAPI#get_items().
+src/main.py:93:19	call	`src/api/routes.py`/ItemAPI#get_item().
+src/main.py:101:19	call	`src/api/routes.py`/ItemAPI#update_item().
+src/main.py:112:19	call	`src/api/routes.py`/ItemAPI#increase_item_quantity().
+src/main.py:120:19	call	`src/api/routes.py`/ItemAPI#decrease_item_quantity().
+src/main.py:128:19	call	`src/api/routes.py`/ItemAPI#get_low_stock_items().
+src/main.py:136:19	call	`src/api/routes.py`/ItemAPI#delete_item().
+src/main.py:144:19	call	`src/api/routes.py`/ItemAPI#get_items().
+src/main.py:152:19	call	`src/api/routes.py`/ItemAPI#get_item().
+src/main.py:160:19	call	`src/api/routes.py`/ItemAPI#create_item().
+src/main.py:169:7	call	`src/database/db.py`/Database#disconnect().
+src/api/routes.py:8:4	import	`src/services/item_service.py`/ItemService#
+src/api/routes.py:9:4	import	`src/services/item_service.py`/ItemValidationError#
+src/api/routes.py:10:4	import	`src/services/item_service.py`/ItemNotFoundError#
+src/api/routes.py:66:33	call	`src/services/item_service.py`/ItemService#get_all_items().
+src/api/routes.py:82:32	call	`src/services/item_service.py`/ItemService#get_item().
+src/api/routes.py:113:32	call	`src/services/item_service.py`/ItemService#create_item().
+src/api/routes.py:143:32	call	`src/services/item_service.py`/ItemService#update_item().
+src/api/routes.py:164:25	call	`src/services/item_service.py`/ItemService#delete_item().
+src/api/routes.py:190:33	call	`src/services/item_service.py`/ItemService#get_low_stock_items().
+src/api/routes.py:218:32	call	`src/services/item_service.py`/ItemService#increase_quantity().
+src/api/routes.py:247:32	call	`src/services/item_service.py`/ItemService#decrease_quantity().
+src/services/item_service.py:7:24	import	`src/database/db.py`/Database#
+src/services/item_service.py:88:26	call	`src/database/db.py`/Database#insert_item().
+src/services/item_service.py:91:23	call	`src/database/db.py`/Database#get_item().
+src/services/item_service.py:110:23	call	`src/database/db.py`/Database#get_item().
+src/services/item_service.py:123:23	call	`src/database/db.py`/Database#get_all_items().
+src/services/item_service.py:145:23	call	`src/database/db.py`/Database#get_item().
+src/services/item_service.py:157:26	call	`src/database/db.py`/Database#update_item().
+src/services/item_service.py:162:23	call	`src/database/db.py`/Database#get_item().
+src/services/item_service.py:179:23	call	`src/database/db.py`/Database#get_item().
+src/services/item_service.py:183:26	call	`src/database/db.py`/Database#delete_item().
+src/services/item_service.py:197:28	call	`src/database/db.py`/Database#get_all_items().

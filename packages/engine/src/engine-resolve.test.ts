@@ -24,7 +24,7 @@ import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { WriteOp, WriteReceipt } from '@cpg/store';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createEngine, type EngineDeps } from './engine';
+import { createEngine, defaultResolvers, type EngineDeps } from './engine';
 import type { CheckResult, CpgEngine, IndexConfig, StoreTarget, WatchEvent } from './port';
 
 function wp(s: string): WorkspacePath {
@@ -173,6 +173,18 @@ const hasPython = (dir: string): boolean =>
   readdirSync(dir, { withFileTypes: true }).some((e) =>
     e.isDirectory() ? hasPython(join(dir, e.name)) : e.name.endsWith('.py'),
   );
+
+describe('defaultResolvers (U6c.3a: the links the harness wraps)', () => {
+  it('builds python-path then null, fresh on every call', () => {
+    const first = defaultResolvers({ sourceRoots: [] });
+    const second = defaultResolvers({ sourceRoots: [] });
+    expect(first.map((link) => link.id)).toStrictEqual(['python-path', 'null']);
+    expect(first[0]).toBeInstanceOf(PythonPathResolver);
+    expect(first[1]).toBeInstanceOf(NullResolver);
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[1]).not.toBe(first[1]);
+  });
+});
 
 describe('index writes the resolve pass into the store (BMO-50; the ladder)', () => {
   it("every Python rung: the store's CALLS, IMPORTS and INHERITS_FROM equal its [resolution]", async () => {

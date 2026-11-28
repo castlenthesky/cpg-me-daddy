@@ -1,0 +1,22 @@
+# Golden cross-file references for fixtures/resolver/python-hazards (U6c.3a, controller decision 145).
+# Written by hand from ws/, same format as python-layered/expected.tsv. The hazards: a relative
+# import, an aliased import, a re-export through pkg/__init__.py (decision 130), a wildcard
+# re-export whose module lists the name in a literal __all__ (decision 134), a direct wildcard
+# import, a base imported from another file (decision 126), an inherited method called on self, and
+# a call through a dotted module path.
+# Not listed: the wildcard bindings themselves (`*` names no one definition), and app.py's
+# `import pkg.core`: its site asks at `pkg`, the first segment, so its target is a reading (the
+# package or the module imported) that the plan does not settle.
+pkg/__init__.py:1:18	import	`pkg/core.py`/helper().
+pkg/__init__.py:2:18	import	`pkg/core.py`/Base#
+app.py:2:16	import	`pkg/core.py`/helper().
+app.py:2:24	import	`pkg/core.py`/Base#
+app.py:3:21	import	`pkg/core.py`/helper().
+app.py:7:12	base	`pkg/core.py`/Base#
+app.py:9:20	call	`pkg/core.py`/Base#run().
+app.py:13:4	call	`pkg/core.py`/helper().
+app.py:14:4	call	`pkg/core.py`/helper().
+app.py:15:4	call	`pkg/shapes.py`/square().
+app.py:16:13	call	`pkg/core.py`/helper().
+uses.py:1:16	import	`pkg/shapes.py`/square().
+uses.py:5:11	call	`pkg/shapes.py`/square().

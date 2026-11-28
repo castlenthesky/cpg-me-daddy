@@ -3,8 +3,9 @@
   "workspaces": {
     ".": {
       // tools/*.mjs are run by package scripts / node directly, so are entries.
-      "entry": ["tools/*.mjs"],
-      "project": ["tools/**/*.mjs"],
+      // test/harness/resolver/main.ts is `bun run harness:resolve` (U6c.3a).
+      "entry": ["tools/*.mjs", "test/harness/resolver/main.ts"],
+      "project": ["tools/**/*.mjs", "test/**/*.ts"],
       // The root package.json is the extension manifest, and vsce ships only its dependencies:
       // apps/vscode/dist/extension.js loads these at runtime, so the root must list them.
       // @vscode/test-cli imports @vscode/test-electron by name, only when it runs.
