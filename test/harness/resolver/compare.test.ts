@@ -94,7 +94,13 @@ describe('placeAnswer', () => {
   });
 
   it('a file not indexed, a file outside the root and a sibling of the root are outside', () => {
-    const uris = ['file:///w/notindexed.py', 'file:///ts/builtins.pyi', 'file:///wa.py'];
+    // file:///wxa.py is a sibling whose tail past `file:///w/`'s length reads `a.py`, an indexed file.
+    const uris = [
+      'file:///w/notindexed.py',
+      'file:///ts/builtins.pyi',
+      'file:///wa.py',
+      'file:///wxa.py',
+    ];
     expect(
       placeAnswer(
         site('call'),

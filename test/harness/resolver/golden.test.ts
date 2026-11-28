@@ -146,6 +146,18 @@ describe('checkGolden', () => {
     });
   });
 
+  it('an oracle location in another file is a mismatch, even at the same range', () => {
+    const elsewhere = row('a.py', 12, 0, 'call', resolvedTo(T1), at('c.py', r(1, 4, 1, 6)));
+    const listed = ref('a.py', 13, 0, 'call', T1);
+    expect(checkGolden([listed], [elsewhere], definitions)).toStrictEqual({
+      listed: 1,
+      matched: 1,
+      missed: 0,
+      problems: [],
+      oracleMismatches: [listed],
+    });
+  });
+
   it('a clean corpus has no problems and no mismatches', () => {
     expect(checkGolden([REF1], [R1, R7, R9], definitions)).toStrictEqual({
       listed: 1,

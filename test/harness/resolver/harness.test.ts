@@ -110,6 +110,22 @@ describe('nodeProcessHost', () => {
     expect(w.exits).toStrictEqual([null]);
   });
 
+  it('reports the exit once stdout closes, not when the child exits (close, not exit)', async () => {
+    // The child exits at once; a grandchild holding its stdout writes `late` 200 ms later and
+    // exits by itself. Only the `close` event waits for it.
+    const script = [
+      "const { spawn } = require('node:child_process');",
+      "spawn(process.execPath, ['-e', \"setTimeout(() => process.stdout.write('late'), 200)\"], { stdio: ['ignore', 'inherit', 'ignore'] });",
+      'process.exit(0);',
+    ].join('\n');
+    const child = nodeProcessHost().spawn(process.execPath, ['-e', script]);
+    const w = watch(child);
+    const atExit = await new Promise<string>((done) => {
+      child.onExit(() => done(w.text()));
+    });
+    expect(atExit).toBe('late');
+  });
+
   it('runs in the cwd it is given, else in this process’s', async () => {
     const dir = await tree({});
     const printCwd = ['-e', 'process.stdout.write(process.cwd())'];
