@@ -19,7 +19,7 @@ import {
   type ParseService,
   type ParseServiceOptions,
 } from '@cpg/parse';
-import type { ProcessHost, Resolver } from '@cpg/resolve';
+import type { ProcessHost, PythonPathOptions, Resolver } from '@cpg/resolve';
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
 import {
   toWriteOp,
@@ -91,8 +91,13 @@ export interface EngineDeps {
    * because inspect reads it whole (`readAll`).
    */
   readonly memoryStore?: MemoryStore;
-  /** SEAT: accepted and unused until the resolver chain (U6c). */
-  readonly resolvers?: readonly Resolver[];
+  /**
+   * SEAT until U6c.2a lands. The resolve pass's chain links, in chain order, built afresh for each
+   * pass (index, and each watch batch that writes the code tier), given python-path's options
+   * (`sourceRoots` from config, decision 131). Default: `[new PythonPathResolver(options), new
+   * NullResolver()]` (C-RESOLVE default_chains v1_python_cli).
+   */
+  readonly createResolvers?: (options: PythonPathOptions) => readonly Resolver[];
   /** SEAT: accepted and unused until the LSP driver (U8). */
   readonly processHost?: ProcessHost;
   /**

@@ -611,7 +611,10 @@ describe("the engine's own payload, a real directory and a real sha256", () => {
     const agreed = async () => {
       const panel = await host.verify(probe);
       const cli = await engine.verify(session, { root }, null);
-      const differ = IN_ORDER.filter((id) => id !== RENDER).filter(
+      // U6c.2a: the engine computes identity-invariants and resolution-health from its resolve
+      // pass; the panel's verify does not yet (both unavailable there), so they are not shared rows.
+      const ENGINE_ONLY = new Set([RENDER, 'identity-invariants', 'resolution-health']);
+      const differ = IN_ORDER.filter((id) => !ENGINE_ONLY.has(id)).filter(
         (id) => !isDeepStrictEqual(find(panel, id), find(cli, id)),
       );
       expect(differ).toEqual([]);

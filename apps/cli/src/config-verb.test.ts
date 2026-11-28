@@ -42,6 +42,7 @@ const KEYS = [
   'queryTimeoutMs',
   'resolve.perFileMs',
   'resolve.perSiteMs',
+  'resolve.python.sourceRoots',
   'watch.trailingMs',
   'watch.ceilingMs',
   'watch.bulkThresholdFiles',
@@ -139,7 +140,7 @@ const plainDefaults = (root: string) => ({
   consumers: { inspect: false, store: 'memory', vscode: false },
   store: { host: '127.0.0.1', port: 6382, graph: 'cpg', mode: 'remote' },
   queryTimeoutMs: 30000,
-  resolve: { perFileMs: 500, perSiteMs: 250 },
+  resolve: { perFileMs: 500, perSiteMs: 250, python: { sourceRoots: 'auto' } },
   watch: { trailingMs: 100, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
 });
 
@@ -531,6 +532,8 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain('consumers.inspect false default built-in');
     expect(r.stdout).toContain('consumers.store "memory" default built-in');
     expect(r.stdout).toContain('consumers.vscode false default built-in');
+    // Controller decision 131.
+    expect(r.stdout).toContain('resolve.python.sourceRoots "auto" default built-in');
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });

@@ -93,6 +93,16 @@ export interface IndexConfig {
   readonly include?: readonly string[];
   readonly exclude?: readonly string[];
   readonly maxFileSizeBytes?: number;
+  /**
+   * The resolve pass's settings, CpgConfigInput's `resolve` (a front door passes that, which
+   * satisfies this). The pass reads `python.sourceRoots` alone (controller decision 131; `'auto'`
+   * when absent); the budgets wait for a backend that has one (U8).
+   */
+  readonly resolve?: {
+    readonly perFileMs?: number;
+    readonly perSiteMs?: number;
+    readonly python?: { readonly sourceRoots?: 'auto' | readonly string[] };
+  };
 }
 
 export interface IndexedFile {

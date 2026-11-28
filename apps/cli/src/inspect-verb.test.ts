@@ -672,11 +672,12 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
     expect(report.state).toBe('unavailable');
     expect(report.checks.map((c) => [c.id, c.state])).toEqual([
       ['filesystem-reconciliation', 'pass'],
-      ['identity-invariants', 'unavailable'],
+      // U6c.2a (BMO-50): the engine computes both from its resolve pass.
+      ['identity-invariants', 'pass'],
       ['id-uniqueness', 'pass'],
       ['render-reconciliation', 'unavailable'],
       ['revision-reconciliation', 'pass'],
-      ['resolution-health', 'unavailable'],
+      ['resolution-health', 'pass'],
     ]);
     expect(renderAt(l.inspector, 1)).toEqual(waiting(-1));
     expect(l.io.stderr).toContain(

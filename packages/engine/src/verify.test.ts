@@ -30,7 +30,14 @@ import type {
   VerifyConfig,
   VerifyReport,
 } from './port';
-import { worstState } from './verify';
+import type { ResolveSummary } from './resolve-pass';
+import {
+  identityInvariants,
+  resolutionHealth,
+  worstState,
+  type IdentityGraph,
+  type ResolveRecord,
+} from './verify';
 
 const IDS: readonly VerifyCheckId[] = [
   'filesystem-reconciliation',
@@ -185,20 +192,21 @@ describe('worstState: fail > stale > unavailable > pass', () => {
 });
 
 describe('VerifyReport (I-21)', () => {
-  it('a freshly indexed workspace: three checks pass, three are unavailable until their units', async () => {
+  // U6c.2a (BMO-50): identity-invariants and resolution-health are live; src/b.py has no ref site.
+  it('a freshly indexed workspace: five checks pass, render-reconciliation is unavailable (ND-8)', async () => {
     const { root, engine } = await indexed(FILES, 'mem-a');
     const report = await verify(engine, root);
 
     expect(report.checks.map((c) => c.id)).toEqual(IDS);
     expect(report.checks).toMatchObject([
       { state: 'pass', observed: 4, expected: 4, localisedTo: [] },
-      { state: 'unavailable', localisedTo: [] },
+      { state: 'pass', observed: 0, expected: 0, localisedTo: [] },
       // three DIRECTORYs and four FILEs, then src/b.py's MODULE and module SYMBOL (U6a.3-2), and
       // its MEMBER `b` and that SYMBOL (U6a.2-3)
       { state: 'pass', observed: 11, expected: 11, localisedTo: [] },
       { state: 'unavailable', localisedTo: [] },
       { state: 'pass', observed: 0, expected: 0, localisedTo: [] },
-      { state: 'unavailable', localisedTo: [] },
+      { state: 'pass', observed: 0, expected: 0, localisedTo: [] },
     ]);
     // merge-filesystem carries no seq, so the sink is still at -1 ("-1 for a fresh sink").
     for (const c of report.checks) expect(c.asOfSeq).toBe(-1);
@@ -212,11 +220,11 @@ describe('VerifyReport (I-21)', () => {
     const report = await verify(engine, root, { strict: true });
     expect(states(report)).toEqual({
       'filesystem-reconciliation': 'pass',
-      'identity-invariants': 'fail',
+      'identity-invariants': 'pass',
       'id-uniqueness': 'pass',
       'render-reconciliation': 'fail',
       'revision-reconciliation': 'pass',
-      'resolution-health': 'fail',
+      'resolution-health': 'pass',
     });
     expect(report.state).toBe('fail');
   });
@@ -576,5 +584,270 @@ describe('verify is a read', () => {
     expect(check(report, 'id-uniqueness').state).toBe('pass');
     expect(check(report, 'filesystem-reconciliation').state).toBe('pass');
     expect(report.consumers).toEqual(['built-in']);
+  });
+});
+
+// ── U6c.2a (BMO-50): the two checks over resolved edges, as pure functions ──
+// identity-invariants: 08-verification §3.1 (C2) and BMO-50 line 1 ("targets EXIST"); the recorded
+// non-resolved statuses are C-RESOLVE's resolution_status minus `resolved`; VIRTUAL_ROOT_ID is C-EXT's.
+
+type Edge = IdentityGraph['edges'][number];
+const node = (id: string, type = 'SYMBOL') => ({ id, type });
+const edge = (type: string, source: string, target: string, status?: string): Edge => ({
+  type,
+  source,
+  target,
+  ...(status !== undefined ? { data: { status } } : {}),
+});
+const defines = (target: string): Edge => edge('DEFINES', 'file:d.py:METHOD:f', target);
+const S = 'sym:S';
+const graphOf = (
+  edges: readonly Edge[],
+  nodes = [node(S), node('file:a.py:CALL:$root:0', 'CALL')],
+) => ({
+  nodes,
+  edges,
+});
+const offence = (localisedTo: readonly string[], m: number, u: number, r: number) => ({
+  id: 'identity-invariants',
+  state: 'fail',
+  observed: m + u + r,
+  expected: 0,
+  localisedTo,
+  detail: `${m} missing ${m === 1 ? 'target' : 'targets'}, ${u} undefined ${u === 1 ? 'target' : 'targets'}, ${r} virtual root ${r === 1 ? 'id' : 'ids'}`,
+  asOfSeq: 7,
+});
+const clean = {
+  id: 'identity-invariants',
+  state: 'pass',
+  observed: 0,
+  expected: 0,
+  localisedTo: [],
+  asOfSeq: 7,
+};
+const SRC = 'file:a.py:CALL:$root:0';
+function wpath(s: string): WorkspacePath {
+  if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
+  return s;
+}
+
+describe('identityInvariants (U6c.2a; C2, CS-11)', () => {
+  it.each([
+    [
+      'a resolved CALLS into a SYMBOL some file DEFINES',
+      graphOf([edge('CALLS', SRC, S, 'resolved'), defines(S)]),
+      clean,
+    ],
+    [
+      'a resolved IMPORTS into a SYMBOL some file DEFINES',
+      graphOf([edge('IMPORTS', SRC, S, 'resolved'), defines(S)]),
+      clean,
+    ],
+    [
+      'a resolved CALLS into a SYMBOL nothing DEFINES',
+      graphOf([edge('CALLS', SRC, S, 'resolved')]),
+      offence([SRC], 0, 1, 0),
+    ],
+    [
+      'a resolved IMPORTS into a SYMBOL nothing DEFINES',
+      graphOf([edge('IMPORTS', SRC, S, 'resolved')]),
+      offence([SRC], 0, 1, 0),
+    ],
+    [
+      'an external CALLS into an undefined SYMBOL (a builtin)',
+      graphOf([edge('CALLS', SRC, S, 'external')]),
+      clean,
+    ],
+    [
+      'an ambiguous IMPORTS into an undefined SYMBOL',
+      graphOf([edge('IMPORTS', SRC, S, 'ambiguous')]),
+      clean,
+    ],
+    [
+      'an unresolved CALLS into an undefined SYMBOL',
+      graphOf([edge('CALLS', SRC, S, 'unresolved')]),
+      clean,
+    ],
+    [
+      'a dynamic CALLS into an undefined SYMBOL',
+      graphOf([edge('CALLS', SRC, S, 'dynamic')]),
+      clean,
+    ],
+    [
+      'a CALLS with no status into an undefined SYMBOL',
+      graphOf([edge('CALLS', SRC, S)]),
+      offence([SRC], 0, 1, 0),
+    ],
+    [
+      'a CALLS whose status is not in the vocabulary',
+      graphOf([edge('CALLS', SRC, S, 'bogus')]),
+      offence([SRC], 0, 1, 0),
+    ],
+    [
+      'an external CALLS to no node at all',
+      graphOf([edge('CALLS', SRC, 'sym:gone', 'external')]),
+      offence([SRC], 1, 0, 0),
+    ],
+    [
+      'a resolved CALLS to no node: missing, not also undefined',
+      graphOf([edge('CALLS', SRC, 'sym:gone', 'resolved')]),
+      offence([SRC], 1, 0, 0),
+    ],
+    [
+      'a CALLS to a node that is not a SYMBOL, DEFINES or not',
+      graphOf(
+        [edge('CALLS', SRC, 'file:a.py:METHOD:f', 'resolved'), defines('file:a.py:METHOD:f')],
+        [node('file:a.py:METHOD:f', 'METHOD')],
+      ),
+      offence([SRC], 1, 0, 0),
+    ],
+    [
+      'the virtual root id on a node',
+      graphOf([], [node('__root__', 'DIRECTORY')]),
+      offence(['__root__'], 0, 0, 1),
+    ],
+    [
+      'INHERITS_FROM and DECLARES are not read',
+      graphOf([edge('INHERITS_FROM', SRC, S), edge('DECLARES', SRC, 'sym:gone')]),
+      clean,
+    ],
+    ['nothing at all', graphOf([], []), clean],
+  ] as const)('%s', (_name, graph, want) => {
+    expect(identityInvariants(graph, 7)).toStrictEqual(want);
+  });
+
+  it('every offence counts; localisedTo is distinct and in code-unit order', () => {
+    const graph = graphOf(
+      [
+        edge('CALLS', 'c', 'sym:T', 'resolved'),
+        edge('IMPORTS', 'c', 'sym:U', 'resolved'),
+        edge('CALLS', 'b', 'sym:gone', 'resolved'),
+        edge('CALLS', 'B', 'sym:T'),
+        edge('CALLS', 'a', S, 'resolved'),
+        defines(S),
+      ],
+      [node(S), node('sym:T'), node('sym:U'), node('__root__', 'MODULE')],
+    );
+    expect(identityInvariants(graph, 7)).toStrictEqual(
+      offence(['B', '__root__', 'b', 'c'], 1, 3, 1),
+    );
+  });
+});
+
+// resolution-health: 08-verification §3.1 (CS-5) and BMO-50 line 2: fail on a degraded batch or
+// backend, stale when the report's seq lags, per-kind unresolved rates over separate denominators
+// (C-RESOLVE INV-21). Distinct counts everywhere, so no swapped field can give the same text.
+const summary = (
+  over: Partial<ResolveSummary['report']> = {},
+  rest: Partial<ResolveSummary> = {},
+): ResolveSummary => ({
+  report: {
+    siteCount: { call: 7, import: 3, receiver: 5, 'receiver-type': 0, base: 2 },
+    statusCount: {
+      call: { unresolved: 4, resolved: 2, external: 1 },
+      import: { unresolved: 1, resolved: 2 },
+      receiver: { unresolved: 5 },
+      'receiver-type': {},
+      base: { dynamic: 1, ambiguous: 1 },
+    },
+    reasonCount: { 'no-definition': 4 },
+    byResolver: { 'python-path': 17 },
+    unresolvedRate: { call: 4 / 7, import: 1 / 3, receiver: 1, base: 0 },
+    degradedBatches: 0,
+    backendRestarts: 5,
+    edgeCount: 6,
+    droppedNoSymbol: 4,
+    ...over,
+  },
+  edgeCounts: { CALLS: 3, IMPORTS: 2, INHERITS_FROM: 1 },
+  backend: 'ready',
+  degradedFiles: [],
+  ...rest,
+});
+const KINDS =
+  'call 7 sites, unresolved 57.1% (resolved 2, external 1, unresolved 4); import 3 sites, unresolved 33.3% (resolved 2, unresolved 1); receiver 5 sites, unresolved 100.0% (unresolved 5); base 2 sites, unresolved 0.0% (ambiguous 1, dynamic 1)';
+const body = (degraded: number, backend = 'ready') =>
+  `${KINDS}; edges CALLS 3, IMPORTS 2, INHERITS_FROM 1; droppedNoSymbol 4; degradedBatches ${String(degraded)}; backend ${backend}, restarts 5`;
+const ran = (s: ResolveSummary, throughSeq = 6): ResolveRecord => ({
+  kind: 'resolved',
+  summary: s,
+  throughSeq,
+});
+const health = (
+  state: string,
+  observed: number,
+  localisedTo: readonly string[],
+  detail: string,
+) => ({
+  id: 'resolution-health',
+  state,
+  observed,
+  expected: 0,
+  localisedTo,
+  detail,
+  asOfSeq: 9,
+});
+
+describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
+  it('no pass on this store: unavailable', () => {
+    expect(resolutionHealth(undefined, 3, 9)).toStrictEqual(
+      health('unavailable', 0, [], 'no resolve pass has run on this store'),
+    );
+  });
+
+  it('a pass that failed: fail with its message, never stale', () => {
+    expect(
+      resolutionHealth({ kind: 'failed', message: 'open broke', throughSeq: 2 }, 8, 9),
+    ).toStrictEqual(health('fail', 0, [], 'the resolve pass failed: open broke'));
+  });
+
+  it('a healthy current pass: pass, each kind over its own sites, statuses in vocabulary order', () => {
+    expect(resolutionHealth(ran(summary()), 6, 9)).toStrictEqual(health('pass', 0, [], body(0)));
+  });
+
+  it('degraded batches: fail, observed their count, localised to their files', () => {
+    const s = summary({ degradedBatches: 2 }, { degradedFiles: [wpath('a.py'), wpath('b.py')] });
+    expect(resolutionHealth(ran(s), 6, 9)).toStrictEqual(
+      health('fail', 2, ['a.py', 'b.py'], body(2)),
+    );
+  });
+
+  it('a degraded backend with no degraded batch: fail', () => {
+    const s = summary({}, { backend: 'degraded' });
+    expect(resolutionHealth(ran(s), 6, 9)).toStrictEqual(
+      health('fail', 0, [], body(0, 'degraded')),
+    );
+  });
+
+  it('a later code-tier write than the pass: stale, saying both seqs', () => {
+    expect(resolutionHealth(ran(summary(), 4), 6, 9)).toStrictEqual(
+      health(
+        'stale',
+        0,
+        [],
+        `resolve pass through write seq 4 lags the store's write seq 6; ${body(0)}`,
+      ),
+    );
+  });
+
+  it('a store at or behind the pass is not stale', () => {
+    expect(resolutionHealth(ran(summary(), 6), 6, 9).state).toBe('pass');
+    expect(resolutionHealth(ran(summary(), 3), -1, 9).state).toBe('pass');
+  });
+
+  it('degraded and lagging: fail, not stale', () => {
+    const s = summary({ degradedBatches: 1 }, { degradedFiles: [wpath('a.py')] });
+    expect(resolutionHealth(ran(s, 1), 6, 9)).toStrictEqual(health('fail', 1, ['a.py'], body(1)));
+  });
+
+  it('no kind has sites: the body says so', () => {
+    const none = summary({
+      siteCount: { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0 },
+      statusCount: { call: {}, import: {}, receiver: {}, 'receiver-type': {}, base: {} },
+      unresolvedRate: {},
+    });
+    expect(resolutionHealth(ran(none), 6, 9).detail).toBe(
+      'no ref sites; edges CALLS 3, IMPORTS 2, INHERITS_FROM 1; droppedNoSymbol 4; degradedBatches 0; backend ready, restarts 5',
+    );
   });
 });

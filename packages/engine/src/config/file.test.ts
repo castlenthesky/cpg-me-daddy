@@ -134,6 +134,24 @@ describe('parseConfigFile', () => {
     expect(layer.values['watch.rescanIntervalMs']).toBe(ms);
   });
 
+  // Controller decision 131: the file key is resolve.python.source_roots.
+  it.each([
+    ['auto', 'auto'],
+    ['[]', []],
+    ['[apps/api/src, src]', ['apps/api/src', 'src']],
+  ])('resolve.python.source_roots %s maps to resolve.python.sourceRoots', (written, value) => {
+    const doc = parseConfigFile(
+      `version: 1\nresolve: { python: { source_roots: ${written} } }\n`,
+      SRC,
+    );
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    expect(layer.values['resolve.python.sourceRoots']).toEqual(value);
+    const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
+    expect(r.resolve).toMatchObject({
+      python: { sourceRoots: { value, layer: 'file', source: SRC } },
+    });
+  });
+
   it('max_file_size_bytes maps to maxFileSizeBytes', () => {
     const doc = parseConfigFile('version: 1\nmax_file_size_bytes: 1024\n', SRC);
     const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
@@ -225,6 +243,26 @@ describe('parseConfigFile', () => {
       'store.falkor.hots',
     ],
     ['an extra resolve key', 'version: 1\nresolve: { per_file: 5 }\n', 'resolve.per_file'],
+    [
+      'an extra resolve.python key',
+      'version: 1\nresolve: { python: { roots: [src] } }\n',
+      'resolve.python.roots',
+    ],
+    [
+      'source_roots neither auto nor a list',
+      'version: 1\nresolve: { python: { source_roots: manual } }\n',
+      'resolve.python.source_roots',
+    ],
+    [
+      'a source_roots entry with a leading ./',
+      'version: 1\nresolve: { python: { source_roots: [src, ./lib] } }\n',
+      'resolve.python.source_roots.1',
+    ],
+    [
+      'a source_roots entry that is the root itself',
+      'version: 1\nresolve: { python: { source_roots: [.] } }\n',
+      'resolve.python.source_roots.0',
+    ],
     ['a zero per_file_ms', 'version: 1\nresolve: { per_file_ms: 0 }\n', 'resolve.per_file_ms'],
     [
       'a fractional per_site_ms',

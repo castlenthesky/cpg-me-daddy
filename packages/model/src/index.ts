@@ -161,6 +161,9 @@ export interface GraphDelta {
 /** The webview protocol's version (C-EXT): every host message carries it, and `ready` reports the page's. */
 export const CPG_PROTOCOL_VERSION = 1 as const;
 
+/** The id a layout must never mint and no graph may hold (C-EXT; identity-invariants checks it). */
+export const VIRTUAL_ROOT_ID = '__root__' as const;
+
 /** Engine-assigned ordering number of a payload or delta (F-1). */
 export type Seq = number;
 /** Host-assigned; bumps on every full (`cause: 'initial'`) snapshot (C-EXT I-13). */

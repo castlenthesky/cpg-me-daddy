@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   createEngine,
   filesystemReconciliation,
+  identityInvariants,
   idUniqueness,
   revisionReconciliation,
   unavailableCheck,
@@ -411,11 +412,8 @@ describe('the exported checks agree with engine.verify', () => {
     // Not vacuous: the planted faults are really in the rows.
     expect(row('filesystem-reconciliation')?.state).toBe('fail');
     expect(row('revision-reconciliation')?.state).toBe('fail');
-    expect(
-      unavailableCheck('identity-invariants', seq, row('identity-invariants')?.detail ?? ''),
-    ).toEqual(row('identity-invariants'));
-    expect(
-      unavailableCheck('resolution-health', seq, row('resolution-health')?.detail ?? ''),
-    ).toEqual(row('resolution-health'));
+    // U6c.2a: identity-invariants is a host check too, over the payload a host holds.
+    // resolution-health reads the engine's own resolve record, which no host has: not compared.
+    expect(identityInvariants(await ws.memory.readAll(), seq)).toEqual(row('identity-invariants'));
   });
 });

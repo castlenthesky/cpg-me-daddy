@@ -4,6 +4,7 @@ import { NODE_LABELS, WORKSPACE_ROOT, type RenderReport } from '@cpg/model';
 import type { GraphSink } from '@cpg/sink';
 import type { GraphStore } from '@cpg/store';
 import type { CheckResult, CheckState, VerifyCheckId, VerifyConfig, VerifyReport } from './port';
+import type { ResolveSummary } from './resolve-pass';
 import { walkWorkspace } from './walker/walker';
 
 type StoreSink = GraphSink & GraphStore;
@@ -245,6 +246,78 @@ export function unavailableCheck(id: VerifyCheckId, asOfSeq: number, detail: str
     detail,
     asOfSeq,
   };
+}
+
+/** The part of a graph identity-invariants reads: a store's whole payload, or a host's. */
+export interface IdentityGraph {
+  readonly nodes: readonly { readonly id: string; readonly type: string }[];
+  readonly edges: readonly {
+    readonly source: string;
+    readonly target: string;
+    /** Optional, as on a GraphEdge; an edge with none is not read. */
+    readonly type?: string;
+    readonly data?: Readonly<Record<string, unknown>>;
+  }[];
+}
+
+/**
+ * identity-invariants (08-verification §3.1, C2; CS-11: the target must EXIST, not merely have a
+ * resolution recorded). Pure. Reads only CALLS and IMPORTS edges, DEFINES edges and node ids. Each
+ * of these is one offence:
+ * - a CALLS or IMPORTS edge whose `target` is not the id of a node of type SYMBOL (a missing
+ *   target), whatever its status;
+ * - a CALLS or IMPORTS edge whose target SYMBOL no DEFINES edge targets, unless its `data.status` is
+ *   one of the recorded non-resolved statuses `ambiguous`, `external`, `unresolved`, `dynamic` (an
+ *   undefined target): `resolved`, a missing status or any other value needs the definer;
+ * - a node whose id is VIRTUAL_ROOT_ID (a virtual root id).
+ * `observed` is the number of offences, `expected` 0, `localisedTo` the `source` of every offending
+ * edge and the id of every offending node, distinct, code-unit order. `pass` with none, no detail;
+ * else `fail`, detail `<m> missing target(s), <u> undefined target(s), <r> virtual root id(s)`
+ * (`target`/`targets`, `id`/`ids` by count; all three parts always).
+ */
+export function identityInvariants(_graph: IdentityGraph, _asOfSeq: number): CheckResult {
+  throw new Error('SEAT: identityInvariants lands with U6c.2a');
+}
+
+/**
+ * The engine's record of its latest resolve pass (U6c.2a): its summary or why it failed, and
+ * `throughSeq`, the seq of the last code-tier write (replace-file or delete-file) of the index or
+ * watch batch that ran it (when that run wrote none: the previous record's, else -1).
+ */
+export type ResolveRecord =
+  | { readonly kind: 'resolved'; readonly summary: ResolveSummary; readonly throughSeq: number }
+  | { readonly kind: 'failed'; readonly message: string; readonly throughSeq: number };
+
+/**
+ * resolution-health (08-verification §3.1, CS-5: a ResolveReport reaches a screen). Pure.
+ * `latestCodeSeq` is the highest `FileState.seq` the store reports (-1 when it reports none): its
+ * last code-tier write. `asOfSeq` as given.
+ * - No record: `unavailable`, observed 0, expected 0, localisedTo [], detail `no resolve pass has
+ *   run on this store`.
+ * - A failed record: `fail`, observed 0, expected 0, localisedTo [], detail `the resolve pass
+ *   failed: <message>`.
+ * - A resolved record: observed `report.degradedBatches`, expected 0, and
+ *   - `fail` when `report.degradedBatches > 0` or `summary.backend === 'degraded'` (INV-25;
+ *     localisedTo `summary.degradedFiles`), detail BODY;
+ *   - else `stale` when `latestCodeSeq > throughSeq` (the report lags the graph), localisedTo [],
+ *     detail `resolve pass through write seq <throughSeq> lags the store's write seq
+ *     <latestCodeSeq>; BODY`;
+ *   - else `pass`, localisedTo [], detail BODY.
+ * BODY is `<kinds>; edges CALLS <c>, IMPORTS <i>, INHERITS_FROM <h>; droppedNoSymbol <d>;
+ * degradedBatches <g>; backend <backend>, restarts <backendRestarts>` from the summary and its
+ * report. `<kinds>` is one part per RefKind with sites, in the vocabulary's order (call, import,
+ * receiver, receiver-type, base), joined by `; `: `<kind> <siteCount> sites, unresolved <r>%
+ * (<status> <n>, ...)`, `<r>` being `(unresolvedRate[kind] * 100).toFixed(1)` (each kind over its
+ * own sites: INV-21's separate denominators) and the statuses those sites have, in the vocabulary's
+ * order (resolved, ambiguous, external, unresolved, dynamic), joined by `, `; `no ref sites` when no
+ * kind has sites.
+ */
+export function resolutionHealth(
+  _record: ResolveRecord | undefined,
+  _latestCodeSeq: number,
+  _asOfSeq: number,
+): CheckResult {
+  throw new Error('SEAT: resolutionHealth lands with U6c.2a');
 }
 
 /** The worst of `states`: fail > stale > unavailable > pass; `pass` when empty. */
