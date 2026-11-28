@@ -251,3 +251,22 @@ describe('what cannot be read', () => {
     );
   });
 });
+
+describe('workspaceProbe and .gitignore', () => {
+  it("lists what the walker admits under the root's and a nested .gitignore", async () => {
+    const root = await tree({
+      '.gitignore': 'secret/\n*.log\n',
+      'secret/a.ts': '',
+      'x.log': '',
+      'pkg/.gitignore': 'gen/\n!keep.log\n',
+      'pkg/gen/b.ts': '',
+      'pkg/keep.log': '',
+      'b.ts': '',
+    });
+    const fs = new DiskFileSystem(root);
+    const listed = await workspaceProbe(fs, DEFAULT_SCOPE).listFiles();
+    expect(listed).toEqual(['.gitignore', 'b.ts', 'pkg/.gitignore', 'pkg/keep.log']);
+    expect(fs.asked).not.toContain('secret');
+    expect(fs.asked).not.toContain('pkg/gen');
+  });
+});

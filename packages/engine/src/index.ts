@@ -1,4 +1,6 @@
 export { DEFAULT_EXCLUDES, DEFAULT_INCLUDES, DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
+export { createGitignoreRules, GITIGNORE_FILE_NAME } from './walker/gitignore';
+export type { GitignoreRules } from './walker/gitignore';
 export { compileMatcher } from './walker/glob';
 export type { PathMatcher } from './walker/glob';
 export { walkWorkspace } from './walker/walker';

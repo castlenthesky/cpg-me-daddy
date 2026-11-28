@@ -7,6 +7,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isWorkspacePath, WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model';
 import { createAdmission, type AdmissionEntry } from './admission';
+import { createGitignoreRules, GITIGNORE_FILE_NAME, type GitignoreRules } from './gitignore';
 
 export interface WalkOptions {
   /** Absolute path to the workspace root. */
@@ -61,15 +62,21 @@ export interface WalkResult {
   readonly files: readonly WalkedFile[];
   /** Every visited directory including the root, in the same descent order. */
   readonly directories: readonly WalkedDirectory[];
+  /** The directories excluded, by `exclude` or .gitignore, and so never entered, in walk order. */
+  readonly skippedDirectories: readonly WorkspacePath[];
+  /** The rules of every .gitignore the walk read, for judging what changes after it. */
+  readonly gitignore: GitignoreRules;
   readonly stats: WalkStats;
 }
 
 export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
   // REAL
-  const admission = createAdmission(options);
+  const gitignore = createGitignoreRules();
+  const admission = createAdmission({ ...options, gitignore });
 
   const files: WalkedFile[] = [];
   const directories: WalkedDirectory[] = [];
+  const skippedDirectories: WorkspacePath[] = [];
   const stats = {
     directoriesVisited: 0,
     directoriesSkipped: 0,
@@ -98,6 +105,16 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
     }
 
     const sorted = entries.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+    // Before any entry is judged: the rules cover this directory's own entries. A symlinked
+    // .gitignore is not followed, as in git; one that cannot be read adds nothing.
+    if (entries.some((entry) => entry.name === GITIGNORE_FILE_NAME && entry.isFile())) {
+      try {
+        gitignore.add(relDir, await readFile(join(absDir, GITIGNORE_FILE_NAME), 'utf8'));
+      } catch {
+        // The walk below counts the file itself as failed.
+      }
+    }
 
     // Sequential by design: depth-first deterministic ordering across platforms.
     /* oxlint-disable no-await-in-loop */
@@ -129,6 +146,7 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
       if (kind === 'directory') {
         if (verdict === 'excluded') {
           stats.directoriesSkipped++;
+          skippedDirectories.push(relPath);
           continue;
         }
         await visitDir(absPath, relPath, relDir);
@@ -184,5 +202,5 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
 
   await visitDir(options.root, WORKSPACE_ROOT, undefined);
 
-  return { files, directories, stats: { ...stats } };
+  return { files, directories, skippedDirectories, gitignore, stats: { ...stats } };
 }
