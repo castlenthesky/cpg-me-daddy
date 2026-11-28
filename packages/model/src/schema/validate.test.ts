@@ -110,6 +110,27 @@ function withImportedNames(imported_names: unknown): RowDelta {
   };
 }
 
+/** A one-MEMBER delta: a module's `__all__` as the extractor writes it (04-schema MEMBER, decision 134). */
+function member(extra: Record<string, unknown>): RowDelta {
+  return {
+    file: FILE,
+    nodes: [
+      {
+        labels: ['CPG', 'MEMBER'],
+        properties: {
+          id: 'file:src/a.py:MEMBER:__all__',
+          name: '__all__',
+          file: FILE,
+          revision_id: REV,
+          range: '0:0-0:16',
+          ...extra,
+        },
+      },
+    ],
+    edges: [],
+  };
+}
+
 describe('a well-formed delta', () => {
   test('passes every check clean', () => {
     const result = validateRowDelta(validDelta());
@@ -397,6 +418,16 @@ describe('kind labels, list values and null values', () => {
     ]);
     expect(validateRowDelta(withImportedNames('os')).problems).toEqual([
       `${where}: property 'imported_names' should be string[], got "os"`,
+    ]);
+  });
+
+  test("decision 134: a MEMBER's all_names is an optional string[] property", () => {
+    const where = 'node MEMBER (file:src/a.py:MEMBER:__all__)';
+    expect(validateRowDelta(member({ all_names: ['a', 'B'] })).problems).toEqual([]);
+    expect(validateRowDelta(member({ all_names: [] })).problems).toEqual([]);
+    expect(validateRowDelta(member({})).problems).toEqual([]);
+    expect(validateRowDelta(member({ all_names: 'a' })).problems).toEqual([
+      `${where}: property 'all_names' should be string[], got "a"`,
     ]);
   });
 

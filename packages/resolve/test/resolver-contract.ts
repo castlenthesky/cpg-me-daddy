@@ -92,6 +92,7 @@ export const SUITE_DEFINITIONS: DefinitionLookup = {
   hasSymbol: (fqn) => SYMBOLS.has(fqn),
   isIndexed: (filePath) => filePath === SUITE_FILE || filePath === SUITE_UTIL,
   importBindings: () => [],
+  dunderAll: () => undefined,
 };
 
 /** The calls and receivers sit in `def main():`'s body (decision 129: their scope is its id). */

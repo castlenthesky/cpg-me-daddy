@@ -90,6 +90,11 @@ describe('WorkspacePath on every resolve and watch path (SEAM-3)', () => {
     expectTypeOf<ReturnType<DefinitionLookup['importBindings']>>().toEqualTypeOf<
       readonly ImportBindingRef[]
     >();
+    // Decision 134's read: a WorkspacePath in; the names, null (not a literal) or undefined (none).
+    expectTypeOf<Parameters<DefinitionLookup['dunderAll']>[0]>().toEqualTypeOf<WorkspacePath>();
+    expectTypeOf<ReturnType<DefinitionLookup['dunderAll']>>().toEqualTypeOf<
+      readonly string[] | null | undefined
+    >();
     expectTypeOf<Parameters<Resolver['fileChanged']>[0]>().toEqualTypeOf<WorkspacePath>();
     expectTypeOf<ExtractRefSite['filePath']>().toEqualTypeOf<WorkspacePath>();
   });

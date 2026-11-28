@@ -1,8 +1,9 @@
 // PythonPathResolver over real parsed files (controller decision 125: real-parsed-file resolve tests
 // live in packages/engine). Expected values: each Python rung's [resolution] section (fixtures/ladder,
 // hand-written from the source), and for the workspaces below, python-path.ts's rules and controller
-// decisions 126 (bases), 127 (null never replaces an inspected reason), 129 (per-scope imports) and
-// 130 (re-exports) applied by hand to the source text; never captured from running cpg.
+// decisions 126 (bases), 127 (null never replaces an inspected reason), 129 (per-scope imports), 130
+// (re-exports), 132 (builtin type bases), 133 (class-level imports) and 134 (wildcard re-exports)
+// applied by hand to the source text; never captured from running cpg.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -291,7 +292,8 @@ describe('bases, scopes and re-exports on a parsed workspace (decisions 126, 127
         'file:app.py:TYPE_DECL:A base $root Base: resolved - `lib.py`/Base# 0.8',
         'file:app.py:TYPE_DECL:B base $root Shape: resolved - `shapes/impl.py`/Shape# 0.8',
         'file:app.py:TYPE_DECL:B base $root abc.ABC: unresolved receiver-unknown - 0',
-        'file:app.py:TYPE_DECL:B.Inner base $root A: resolved - `app.py`/A# 0.9',
+        // Decision 133: Inner's bases are evaluated in B's body, so their scope is B's TYPE_DECL id.
+        'file:app.py:TYPE_DECL:B.Inner base file:app.py:TYPE_DECL:B A: resolved - `app.py`/A# 0.9',
         'file:app.py:TYPE_DECL:C base $root A: resolved - `app.py`/A# 0.9',
         `file:app.py:IMPORT:f:0 import ${F} helper: resolved - \`lib.py\`/helper(). 0.6`,
         `file:app.py:CALL:f:0 call ${F} helper: resolved - \`lib.py\`/helper(). 0.8`,
@@ -329,5 +331,139 @@ describe('bases, scopes and re-exports on a parsed workspace (decisions 126, 127
       'no-definition': 1,
     });
     expect(report.byResolver).toEqual({ 'python-path': 12 });
+  });
+});
+
+// ── Builtin type bases (decision 132), class-level imports (133), wildcard re-exports (134), parsed ──
+
+const POLISH = new Map([
+  ['lib.py', 'class Mixin:\n    pass\n\n\ndef tool():\n    pass\n'],
+  ['pkg/__init__.py', 'from .core import *\nfrom .extra import *\n'],
+  [
+    'pkg/core.py',
+    [
+      "__all__ = ['Engine', '_tune']",
+      '',
+      '',
+      'class Engine(object):',
+      '    pass',
+      '',
+      '',
+      'def _tune():',
+      '    pass',
+      '',
+      '',
+      'def hidden():',
+      '    pass',
+      '',
+    ].join('\n'),
+  ],
+  ['pkg/extra.py', 'def helper():\n    pass\n\n\ndef _private():\n    pass\n'],
+  [
+    'app.py',
+    [
+      'from pkg import Engine, _tune, hidden, helper, _private', // 0
+      '',
+      '',
+      'class Service(Engine, ValueError):', // 3
+      '    from lib import Mixin, tool', // 4
+      '    t = tool()', // 5
+      '    later = lambda: tool()', // 6
+      '',
+      '    class Inner(Mixin, KeyError):', // 8
+      '        pass',
+      '',
+      '    def run(self):', // 11
+      '        tool()', // 12
+      '',
+    ].join('\n'),
+  ],
+]);
+
+/** A builtin type's SYMBOL, as Pass B mints it for a base site (decision 132). */
+const STD = (name: string) => `site:python-stdlib\`${name}#`;
+
+describe('builtin type bases, class scopes and wildcard re-exports on a parsed workspace (decisions 132, 133, 134)', () => {
+  const SERVICE = 'file:app.py:TYPE_DECL:Service';
+
+  it('python-path answers every site of every file, by its node and scope', async () => {
+    const set = await extractAll(POLISH);
+    const batches = await resolveAll(set, new PythonPathResolver());
+    const got = batches.flatMap((b) =>
+      b.resolutions.map((r) => {
+        const site = set.files.get(b.diagnostics.filePath)?.refSites.find((s) => s.id === r.refId);
+        const what = `${site?.nodeId ?? '?'} ${site?.kind ?? '?'} ${site?.scope ?? '?'} ${site?.nameParts.join('.') ?? '?'}`;
+        return `${what}: ${r.status} ${r.reason ?? '-'} ${r.target?.fqn ?? '-'} ${String(r.confidence)}`;
+      }),
+    );
+    const RUN = 'file:app.py:METHOD:Service.run';
+    expect(got.toSorted()).toEqual(
+      [
+        'file:pkg/__init__.py:IMPORT:$root:0 import $root *: unresolved wildcard - 0',
+        'file:pkg/__init__.py:IMPORT:$root:1 import $root *: unresolved wildcard - 0',
+        'file:pkg/core.py:TYPE_DECL:Engine base $root object: external builtin site:python-stdlib`object# 1',
+        // core's literal __all__ lists Engine and _tune and omits hidden; extra has none, so its
+        // public helper is exported and its _private is not.
+        'file:app.py:IMPORT:$root:0 import $root Engine: resolved - `pkg/core.py`/Engine# 0.6',
+        'file:app.py:IMPORT:$root:0 import $root _tune: resolved - `pkg/core.py`/_tune(). 0.6',
+        'file:app.py:IMPORT:$root:0 import $root hidden: unresolved name-not-exported - 0',
+        'file:app.py:IMPORT:$root:0 import $root helper: resolved - `pkg/extra.py`/helper(). 0.6',
+        'file:app.py:IMPORT:$root:0 import $root _private: unresolved name-not-exported - 0',
+        `${SERVICE} base $root Engine: resolved - \`pkg/core.py\`/Engine# 0.8`,
+        `${SERVICE} base $root ValueError: external builtin ${STD('ValueError')} 1`,
+        `file:app.py:IMPORT:$root:1 import ${SERVICE} Mixin: resolved - \`lib.py\`/Mixin# 0.6`,
+        `file:app.py:IMPORT:$root:1 import ${SERVICE} tool: resolved - \`lib.py\`/tool(). 0.6`,
+        `file:app.py:CALL:$root:0 call ${SERVICE} tool: resolved - \`lib.py\`/tool(). 0.8`,
+        // A class-level lambda's body is a function scope: the class's import is not visible.
+        'file:app.py:CALL:$root:1 call $root tool: unresolved no-definition - 0',
+        `${SERVICE}.Inner base ${SERVICE} Mixin: resolved - \`lib.py\`/Mixin# 0.8`,
+        `${SERVICE}.Inner base ${SERVICE} KeyError: external builtin ${STD('KeyError')} 1`,
+        `file:app.py:CALL:Service.run:0 call ${RUN} tool: unresolved no-definition - 0`,
+      ].toSorted(),
+    );
+  });
+
+  it('extracts the type SYMBOLs and the literal __all__ the answers stand on', async () => {
+    const set = await extractAll(POLISH);
+    const builtins = [...set.files.values()].flatMap((f) =>
+      f.symbols.filter((s) => s.origin === 'builtin').map((s) => `${f.path} ${s.fqn}`),
+    );
+    expect(builtins.toSorted()).toEqual(
+      [
+        `app.py ${STD('ValueError')}`,
+        `app.py ${STD('KeyError')}`,
+        `pkg/core.py ${STD('object')}`,
+      ].toSorted(),
+    );
+    const all = set.files
+      .get(wp('pkg/core.py'))
+      ?.nodes.find((n) => n.label === 'MEMBER' && n.properties['name'] === '__all__');
+    expect(all?.properties['all_names']).toEqual(['Engine', '_tune']);
+  });
+
+  it('chain(python-path > null) and applyResolutions: INHERITS_FROM to the type SYMBOLs, IMPORTS, CALLS', async () => {
+    const { applied, graph, report } = await resolutionLines(POLISH);
+    expect(graph).toEqual(applied);
+    expect(applied).toEqual(
+      [
+        'CALLS file:app.py:CALL:$root:0 -> `lib.py`/tool(). status=resolved',
+        'IMPORTS file:app.py:IMPORT:$root:0 -> `pkg/core.py`/Engine# status=resolved',
+        'IMPORTS file:app.py:IMPORT:$root:0 -> `pkg/core.py`/_tune(). status=resolved',
+        'IMPORTS file:app.py:IMPORT:$root:0 -> `pkg/extra.py`/helper(). status=resolved',
+        'IMPORTS file:app.py:IMPORT:$root:1 -> `lib.py`/Mixin# status=resolved',
+        'IMPORTS file:app.py:IMPORT:$root:1 -> `lib.py`/tool(). status=resolved',
+        `INHERITS_FROM ${SERVICE} -> \`pkg/core.py\`/Engine# relation=extends`,
+        `INHERITS_FROM ${SERVICE} -> ${STD('ValueError')} relation=extends`,
+        `INHERITS_FROM ${SERVICE}.Inner -> \`lib.py\`/Mixin# relation=extends`,
+        `INHERITS_FROM ${SERVICE}.Inner -> ${STD('KeyError')} relation=extends`,
+        `INHERITS_FROM file:pkg/core.py:TYPE_DECL:Engine -> ${STD('object')} relation=extends`,
+      ].toSorted(),
+    );
+    // Five bases: two resolved in the index, three builtin types; every one has its edge.
+    expect([report.siteCount.base, report.statusCount.base, report.droppedNoSymbol]).toEqual([
+      5,
+      { resolved: 2, external: 3 },
+      0,
+    ]);
   });
 });

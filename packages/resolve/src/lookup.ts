@@ -100,5 +100,8 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     hasSymbol: (fqn) => symbols.has(fqn),
     isIndexed: (filePath) => byFile.has(filePath),
     importBindings: (filePath) => byFile.get(filePath)?.importBindings ?? [],
+    dunderAll: (_filePath) => {
+      throw new Error('SEAT: DefinitionLookup.dunderAll (controller decision 134, U6c.1d)');
+    },
   };
 }
