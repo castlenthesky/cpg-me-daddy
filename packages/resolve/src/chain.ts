@@ -16,6 +16,8 @@ import { statusRank, unresolved } from './resolution';
 
 const STATE_RANK = { ready: 0, warming: 1, starting: 2, stopped: 3, degraded: 4 } as const;
 const worse = (a: BackendState, b: BackendState) => (STATE_RANK[b] > STATE_RANK[a] ? b : a);
+const isNoResolver = (answer: Resolution): boolean =>
+  statusRank(answer.status) === 0 && answer.reason === 'no-resolver';
 
 /**
  * Tries each link in order, so a precise link can sit in front of a cheap one without the cheap one
@@ -44,8 +46,11 @@ const worse = (a: BackendState, b: BackendState) => (STATE_RANK[b] > STATE_RANK[
  *   site missing from the link's answers stays as it was (it may be sent to the next link), and of
  *   several answers for one site the last counts.
  * - Keeping: a site's answer from this link replaces the kept one when there is none, or when its
- *   rank is greater, or when the ranks are equal (the LAST of equal-rank open answers wins, INV-9).
- *   A lower rank never replaces a kept answer (INV-10, including dynamic -> unresolved).
+ *   rank is greater, or when the ranks are equal EXCEPT that an answer whose rank is 0 and whose
+ *   `reason` is `no-resolver` (any link's, not only NullResolver's) never replaces a kept answer
+ *   (controller decision 127, INV-9 amended: the last inspecting open answer wins). A lower rank
+ *   never replaces a kept answer (INV-10, including dynamic -> unresolved). The chain rewrites no
+ *   reason (decision 122 stays in applyResolutions).
  * - Result: exactly one Resolution per ref, in ref order (INV-1): the kept answer, else
  *   `unresolved` from this chain's id with reason `cancelled` if the loop stopped on cancellation,
  *   else `no-resolver`.
@@ -128,7 +133,10 @@ export class ChainResolver implements Resolver {
       pending = pending.filter((site) => {
         const answer = byId.get(site.id);
         let best = kept.get(site.id);
-        if (answer && (!best || statusRank(answer.status) >= statusRank(best.status))) {
+        if (
+          answer &&
+          (!best || (!isNoResolver(answer) && statusRank(answer.status) >= statusRank(best.status)))
+        ) {
           best = answer;
           kept.set(site.id, answer);
         }

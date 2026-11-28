@@ -2,14 +2,10 @@
 // open() and applyResolutions reads. Built only from a sealed set: every file is extracted first.
 import type { ExtractedFileSet, NodeElement } from '@cpg/extract';
 import type { SourceRange, WorkspacePath } from '@cpg/model';
-import type { DefinitionLookup } from './contract';
+import type { DefinitionLookup, ImportBindingRef } from './contract';
 
 type Definer = { readonly fqn: string; readonly node: NodeElement };
 
-/** SEAT (U6c.1c, controller decision 130): the module-level import bindings read. */
-function seat(): never {
-  throw new Error('SEAT: DefinitionLookup.importBindings lands in U6c.1c (decision 130)');
-}
 const cmp = (r1: number, c1: number, r2: number, c2: number): number =>
   r1 !== r2 ? r1 - r2 : c1 - c2;
 const encloses = (r: SourceRange, row: number, col: number): boolean =>
@@ -33,11 +29,22 @@ const isTighter = (a: SourceRange, b: SourceRange): boolean => {
  * - `symbolNamed(path, name)`: in that file, the fqn of the definer that a DECLARES edge from the
  *   file's MODULE points at and whose `name` property equals `name`; the last such in node order
  *   (a later module-level binding of a name replaces an earlier one); else undefined.
- * - A path the set does not hold answers undefined / false everywhere.
+ * - `importBindings(path)`: the `importBinding` of every ref site of that file (in the file's own
+ *   `refSites` order, not the set's id-sorted `refSites`) whose `kind` is `import`, which has an
+ *   `importBinding`, and whose `nodeId` is an IMPORT that a DECLARES edge from the file's MODULE
+ *   points at (controller decision 130); `[]` when there are none.
+ * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
   const symbols = new Set<string>();
-  const byFile = new Map<WorkspacePath, { definers: Definer[]; named: Map<string, string> }>();
+  const byFile = new Map<
+    WorkspacePath,
+    {
+      definers: Definer[];
+      named: Map<string, string>;
+      importBindings: readonly ImportBindingRef[];
+    }
+  >();
 
   for (const [path, file] of set.files) {
     for (const sym of file.symbols) symbols.add(sym.fqn);
@@ -52,14 +59,26 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     }
     const definers: Definer[] = [];
     const named = new Map<string, string>();
+    const moduleImports = new Set<string>();
     for (const node of file.nodes) {
+      if (node.label === 'IMPORT' && declared.has(node.id)) moduleImports.add(node.id);
       const fqn = defined.get(node.id);
       if (fqn === undefined) continue;
       definers.push({ fqn, node });
       const name = node.properties['name'];
       if (declared.has(node.id) && typeof name === 'string') named.set(name, fqn);
     }
-    byFile.set(path, { definers, named });
+    const importBindings: ImportBindingRef[] = [];
+    for (const site of file.refSites) {
+      if (
+        site.kind === 'import' &&
+        site.importBinding !== undefined &&
+        moduleImports.has(site.nodeId)
+      ) {
+        importBindings.push(site.importBinding);
+      }
+    }
+    byFile.set(path, { definers, named, importBindings });
   }
 
   return {
@@ -80,6 +99,6 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     symbolNamed: (filePath, name) => byFile.get(filePath)?.named.get(name),
     hasSymbol: (fqn) => symbols.has(fqn),
     isIndexed: (filePath) => byFile.has(filePath),
-    importBindings: () => seat(),
+    importBindings: (filePath) => byFile.get(filePath)?.importBindings ?? [],
   };
 }

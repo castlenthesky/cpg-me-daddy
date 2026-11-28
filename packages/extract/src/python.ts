@@ -9,6 +9,7 @@
 import type { WorkspacePath } from '@cpg/model';
 import type {
   ArgInfo,
+  BaseInfo,
   BuiltinTarget,
   CallInfo,
   CallKind,
@@ -34,9 +35,6 @@ const emits = (...fromNodeTypes: readonly string[]): Disposition =>
 const notMine = (
   owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'meta',
 ): Disposition => Object.freeze({ state: 'not-mine', owner });
-
-const later = (reason: string, trackingId: string): Disposition =>
-  Object.freeze({ state: 'declared-not-emitted', reason, trackingId });
 
 const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
   contractVersion: EXTRACT_CONTRACT_VERSION,
@@ -94,10 +92,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     CALLS: emits('call', 'decorator'),
     IN_SCOPE: emits('call', 'decorator'),
     IMPORTS: notMine('resolve-pass'),
-    INHERITS_FROM: later(
-      'per-file inheritance with a SYMBOL endpoint; no unit scheduled',
-      'C-EXTRACT Q3',
-    ),
+    INHERITS_FROM: notMine('resolve-pass'),
     MEMBER_OF: notMine('analysis-pass'),
     ALIAS_OF: notMine('resolve-pass'),
     TAGGED_BY: notMine('meta'),
@@ -318,11 +313,42 @@ function classifyFunction(node: SyntaxNode, container: ContainerKind): MethodInf
   };
 }
 
+/** A dotted name whose every segment is non-empty (decision 118, decision 126). */
+function dottedBase(node: SyntaxNode | null): BaseInfo | undefined {
+  if (node === null) return undefined;
+  if (node.type === 'identifier') {
+    return node.text === '' ? undefined : { nameParts: [node.text], nameNode: node };
+  }
+  if (node.type !== 'attribute') return undefined;
+  const object = node.childForFieldName('object');
+  const attribute = node.childForFieldName('attribute');
+  if (object === null || attribute?.type !== 'identifier' || attribute.text === '') {
+    return undefined;
+  }
+  const inner = dottedBase(object);
+  return inner === undefined
+    ? undefined
+    : { nameParts: [...inner.nameParts, attribute.text], nameNode: attribute };
+}
+
+/** One positional superclass read as a BaseInfo: a dotted name, or a subscript whose value is one. */
+function readBase(node: SyntaxNode): BaseInfo | undefined {
+  const target = node.type === 'subscript' ? node.childForFieldName('value') : node;
+  return dottedBase(target);
+}
+
 /**
  * A `class_definition`: undefined without a `name`; else `{ declares: 'TYPE_DECL', name, kind:
  * 'class', exported (no leading `_`), structural: true, docstringHead?, body: the body field,
- * headerErrors? }`, where `headerErrors` holds the ERROR-typed nodes among the class's own named
- * children in source order and is present only when there is at least one (decision 117).
+ * headerErrors?, bases? }`, where:
+ * - `headerErrors` holds the ERROR-typed nodes among the class's own named children in source order
+ *   and is present only when there is at least one (decision 117);
+ * - `bases` holds one BaseInfo per named child of the `superclasses` field (`argument_list`) in
+ *   order that is a dotted name (an `identifier`, or an `attribute` whose `object` is a dotted name
+ *   and whose `attribute` is an `identifier`, every segment non-empty per decision 118) or a
+ *   `subscript` whose `value` field is one, with `nameParts` outermost first and `nameNode` the last
+ *   segment's identifier; `keyword_argument`, `list_splat`, `dictionary_splat` and anything else
+ *   give none; present only when non-empty (decision 126).
  */
 function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
   const nameNode = node.childForFieldName('name');
@@ -332,6 +358,14 @@ function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
   const body = node.childForFieldName('body');
   const head = leadingDocstring(body);
   const headerErrors = node.namedChildren.filter((child) => child.type === 'ERROR');
+  const bases: BaseInfo[] = [];
+  const superclasses = node.childForFieldName('superclasses');
+  if (superclasses !== null) {
+    for (const child of superclasses.namedChildren) {
+      const base = readBase(child);
+      if (base !== undefined) bases.push(base);
+    }
+  }
 
   return {
     declares: 'TYPE_DECL',
@@ -342,6 +376,7 @@ function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
     ...(head !== undefined ? { docstringHead: head } : {}),
     body: body ?? undefined,
     ...(headerErrors.length > 0 ? { headerErrors } : {}),
+    ...(bases.length > 0 ? { bases } : {}),
   };
 }
 
