@@ -659,8 +659,9 @@ export function toCodeDelta(
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
  * batches). When every write has resolved and no stop has begun, the held state advances:
- * `heldCode` forgets each deleted file and holds each written replace-file's NodeElement ids
- * (`ExtractedFile.nodes`); the held file map forgets the deleted files' paths and sets each
+ * `heldCode` forgets each deleted file and holds each extracted file's written replace-file's
+ * NodeElement ids (`ExtractedFile.nodes`; a dependent's ids are held already, its extraction
+ * unchanged); the held file map forgets the deleted files' paths and sets each
  * extracted file; when a pass ran, held batches become `outcome.batches` when it resolved else an
  * empty map (so the next pass resolves every file), and `deps.recordResolve(outcome, the seq of the
  * batch's last delete-file or replace-file)` records the pass. An empty batch writes nothing. Then,
@@ -850,6 +851,7 @@ export async function runWatch(
               number,
               { readonly op: ReplaceFileOp; readonly ids: readonly string[] }
             >();
+            const dependentOps: ReplaceFileOp[] = [];
             const deletedFiles: WorkspacePath[] = [];
             const failures: CodeTierFailure[] = [];
             const noModuleWarnings: string[] = [];
@@ -977,6 +979,24 @@ export async function runWatch(
                   ids: entry.file.nodes.map((node) => node.id),
                 });
               }
+
+              if (resolveOutcome?.kind === 'resolved') {
+                for (const path of resolveOutcome.dependents) {
+                  if (stop !== undefined) return;
+                  const resolved = resolveOutcome.files.get(path);
+                  if (resolved === undefined) continue;
+                  const writeSeq = deps.nextWriteSeq();
+                  const { op: repOp } = attachSourceFile(
+                    toWriteOp(resolved.file, resolved.resolved, writeSeq),
+                  );
+                  const receipt = await deps.write(repOp);
+                  addReceipt(receipt);
+                  lastCodeSeq = writeSeq;
+                  if (receipt.applied) {
+                    dependentOps.push(repOp);
+                  }
+                }
+              }
               /* oxlint-enable no-await-in-loop */
             }
 
@@ -1058,6 +1078,13 @@ export async function runWatch(
                   deltas.push(codeDelta);
                   graphSeq = codeDelta.seq;
                 }
+              }
+            }
+            for (const depOp of dependentOps) {
+              const codeDelta = toCodeDelta(depOp, heldCode.idsOf(depOp.file), graphSeq + 1);
+              if (codeDelta !== undefined) {
+                deltas.push(codeDelta);
+                graphSeq = codeDelta.seq;
               }
             }
             advanceHeldCode();

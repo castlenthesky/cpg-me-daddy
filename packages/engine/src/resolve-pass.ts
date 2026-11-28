@@ -18,6 +18,7 @@ import {
   createDefinitionLookup,
   type BackendState,
   type PythonPathOptions,
+  type Resolution,
   type ResolveBatch,
   type Resolver,
   type ResolveReport,
@@ -27,6 +28,46 @@ const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ?
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function sameResolution(a: Resolution, b: Resolution): boolean {
+  if (
+    a.status !== b.status ||
+    a.reason !== b.reason ||
+    a.resolvedBy !== b.resolvedBy ||
+    a.confidence !== b.confidence
+  ) {
+    return false;
+  }
+  if (a.target === undefined || b.target === undefined) {
+    if (a.target !== b.target) return false;
+  } else if (a.target.fqn !== b.target.fqn || a.target.filePath !== b.target.filePath) {
+    return false;
+  }
+  if (a.definition === undefined || b.definition === undefined) {
+    if (a.definition !== b.definition) return false;
+  } else if (
+    a.definition.filePath !== b.definition.filePath ||
+    a.definition.position.row !== b.definition.position.row ||
+    a.definition.position.column !== b.definition.position.column
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function probeMatchesHeld(probe: ResolveBatch, held: ResolveBatch): boolean {
+  const heldByRefId = new Map<string, Resolution>();
+  for (const answer of held.resolutions) {
+    heldByRefId.set(answer.refId, answer);
+  }
+  for (const answer of probe.resolutions) {
+    const prior = heldByRefId.get(answer.refId);
+    if (prior === undefined || !sameResolution(answer, prior)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -206,12 +247,30 @@ export async function runResolvePass(
 
     const batchMap = new Map<WorkspacePath, ResolveBatch>();
     const batches: ResolveBatch[] = [];
+    const dependents: WorkspacePath[] = [];
     /* oxlint-disable no-await-in-loop */
     for (const [path, file] of set.files) {
       const heldBatch = options.held?.get(path);
-      const shouldResolve =
-        options.resolve === undefined || options.resolve.has(path) || heldBatch === undefined;
-      const batch = shouldResolve ? await chain.resolve(path, file.refSites) : heldBatch;
+      let batch: ResolveBatch;
+      if (options.resolve === undefined || options.resolve.has(path)) {
+        batch = await chain.resolve(path, file.refSites);
+      } else if (heldBatch === undefined) {
+        batch = await chain.resolve(path, file.refSites);
+        dependents.push(path);
+      } else {
+        const importSites = file.refSites.filter((site) => site.kind === 'import');
+        if (importSites.length === 0) {
+          batch = heldBatch;
+        } else {
+          const probe = await chain.resolve(path, importSites);
+          if (probeMatchesHeld(probe, heldBatch)) {
+            batch = heldBatch;
+          } else {
+            batch = await chain.resolve(path, file.refSites);
+            dependents.push(path);
+          }
+        }
+      }
       batchMap.set(path, batch);
       batches.push(batch);
     }
@@ -252,18 +311,25 @@ export async function runResolvePass(
     const resolvedFiles = new Map<WorkspacePath, ResolvedFile>();
     for (const [path, file] of set.files) {
       const resolved = resolvedByFile.get(path) ?? [];
+      const resolvedCallSources = new Set<string>();
       const resolvedCallPairs = new Set<string>();
       for (const edge of resolved) {
-        if (edge.type === 'CALLS') {
-          resolvedCallPairs.add(`${edge.from.key}\0${edge.to.key}`);
+        if (edge.type !== 'CALLS') continue;
+        const edgeStatus = edge.properties['status'];
+        if (edgeStatus === 'resolved' || edgeStatus === 'external') {
+          resolvedCallSources.add(edge.from.key);
+        } else {
+          resolvedCallPairs.add(JSON.stringify([edge.from.key, edge.to.key]));
         }
       }
       const keptEdges =
-        resolvedCallPairs.size === 0
+        resolvedCallSources.size === 0 && resolvedCallPairs.size === 0
           ? file.edges
           : file.edges.filter(
               (edge) =>
-                edge.type !== 'CALLS' || !resolvedCallPairs.has(`${edge.from.key}\0${edge.to.key}`),
+                edge.type !== 'CALLS' ||
+                (!resolvedCallSources.has(edge.from.key) &&
+                  !resolvedCallPairs.has(JSON.stringify([edge.from.key, edge.to.key]))),
             );
 
       const heldFqns = new Set<string>(file.symbols.map((sym) => sym.fqn));
@@ -303,13 +369,12 @@ export async function runResolvePass(
       degradedFiles: [...degradedSet].toSorted(compareCodeUnits),
     };
 
-    // SEAT (U6c.2b): step 4's probe of held files is not built yet, so nothing is a dependent.
     outcome = {
       kind: 'resolved',
       files: resolvedFiles,
       batches: batchMap,
       summary,
-      dependents: [],
+      dependents,
     };
   } catch (error) {
     outcome = { kind: 'failed', message: errorMessage(error) };

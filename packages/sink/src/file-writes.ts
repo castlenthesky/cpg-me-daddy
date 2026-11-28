@@ -49,6 +49,7 @@ const FILE_CODE_OWNED_PROPS: ReadonlySet<string> = new Set(
     spec.properties.filter((prop) => prop.owner === 'code').map((prop) => prop.name),
   ),
 );
+const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
 
 interface ValidatedRow {
   readonly row: NodeRow;
@@ -82,6 +83,72 @@ function isFileOwnedNode(node: GraphNode, file: string): boolean {
   if (node.data?.['file'] !== file) return false;
   const spec = NODE_SPEC_BY_LABEL.get(node.type);
   return spec === undefined || spec.ownership === 'file-owned';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!jsonEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (isRecord(a) && isRecord(b)) {
+    const aKeys = Object.keys(a);
+    const bKeys = Object.keys(b);
+    if (aKeys.length !== bKeys.length) return false;
+    for (const key of aKeys) {
+      if (!Object.hasOwn(b, key) || !jsonEqual(a[key], b[key])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function resolveEdgesEqual(
+  graph: GraphPayload,
+  file: string,
+  edgeRows: readonly EdgeRow[],
+): boolean {
+  const fileOwnedIds = new Set<string>();
+  for (const node of graph.nodes) {
+    if (isFileOwnedNode(node, file)) {
+      fileOwnedIds.add(node.id);
+    }
+  }
+
+  const stored = new Map<string, Record<string, unknown>>();
+  for (const edge of graph.edges) {
+    if (edge.type === undefined || !RESOLVE_EDGE_TYPES.has(edge.type)) continue;
+    if (!fileOwnedIds.has(edge.source)) continue;
+    const key = edgeTripleKey(edge.source, edge.type, edge.target);
+    const pruned = edge.data !== undefined ? pruneAndClone(edge.data) : {};
+    const existing = stored.get(key);
+    stored.set(key, existing !== undefined ? { ...existing, ...pruned } : pruned);
+  }
+
+  const incoming = new Map<string, Record<string, unknown>>();
+  for (const edgeRow of edgeRows) {
+    if (!RESOLVE_EDGE_TYPES.has(edgeRow.type)) continue;
+    const source = idOf(edgeRow.fromLabel, edgeRow.fromKey);
+    const target = idOf(edgeRow.toLabel, edgeRow.toKey);
+    const key = edgeTripleKey(source, edgeRow.type, target);
+    const pruned = pruneAndClone(edgeRow.properties);
+    const existing = incoming.get(key);
+    incoming.set(key, existing !== undefined ? { ...existing, ...pruned } : pruned);
+  }
+
+  if (stored.size !== incoming.size) return false;
+  for (const [key, storedData] of stored) {
+    const incomingData = incoming.get(key);
+    if (incomingData === undefined || !jsonEqual(storedData, incomingData)) return false;
+  }
+  return true;
 }
 
 function removeFileOwnedSubgraph(
@@ -361,7 +428,11 @@ export function writeFileOp(
     };
   }
 
-  if (record !== undefined && record.revision_id === op.revision_id) {
+  if (
+    record !== undefined &&
+    record.revision_id === op.revision_id &&
+    resolveEdgesEqual(graph, op.file, op.edges)
+  ) {
     return notAppliedResult(
       graph,
       { seq: op.seq, revision_id: record.revision_id },
