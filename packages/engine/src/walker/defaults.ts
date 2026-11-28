@@ -1,6 +1,27 @@
 // The default walk scope (ported from 27361a3:packages/engine/src/workspace/defaults.ts). Generic on
 // purpose: these apply to any workspace `cpg index` points at. A bare `src/` is never excluded.
 
+// Tests are left out of the graph. `spec/`, `testing/`, `fixtures/` and stories are not listed: they
+// often hold something else.
+const TEST_EXCLUDES: readonly string[] = [
+  '**/test/**',
+  '**/tests/**',
+  '**/e2e/**',
+  '**/__tests__/**',
+  '**/__mocks__/**',
+  '**/__snapshots__/**',
+  // JavaScript and TypeScript: a.test.ts, a.spec.tsx, a.test-d.ts.
+  ...['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts'].flatMap((extension) => [
+    `**/*.test.${extension}`,
+    `**/*.spec.${extension}`,
+  ]),
+  '**/*.test-d.ts',
+  // Python, as pytest finds them.
+  '**/test_*.py',
+  '**/*_test.py',
+  '**/conftest.py',
+];
+
 /** Everything; the real filtering is DEFAULT_EXCLUDES. */
 export const DEFAULT_INCLUDES: readonly string[] = ['**/*'];
 
@@ -34,6 +55,7 @@ export const DEFAULT_EXCLUDES: readonly string[] = [
   // Generated or declaration-only files: a .d.ts would yield a near-empty MODULE.
   '**/*.min.js',
   '**/*.d.ts',
+  ...TEST_EXCLUDES,
 ];
 
 /** Files larger than this are skipped and counted in `WalkStats.filesTooLarge`. */

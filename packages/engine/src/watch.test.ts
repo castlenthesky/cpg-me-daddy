@@ -333,6 +333,8 @@ const CAPS: WatchCapabilities = {
 };
 interface Backend extends WatchBackend {
   readonly subscribed: string[];
+  /** The `ignore` of the latest subscribe. */
+  ignored: readonly string[] | undefined;
   closes: number;
   fire(...events: RawWatchEvent[]): void;
   fail(error: WatchError): void;
@@ -343,9 +345,11 @@ function backendFor(onSubscribe?: (backend: Backend) => Promise<void> | void): B
   const backend: Backend = {
     capabilities: CAPS,
     subscribed: [],
+    ignored: undefined,
     closes: 0,
     async subscribe(root, events, options) {
       backend.subscribed.push(root);
+      backend.ignored = options?.ignore;
       onEvents = events;
       onError = options?.onError;
       await onSubscribe?.(backend);
@@ -2984,5 +2988,31 @@ describe('a save writes and replaces what Pass A declares (U6a.2-3)', () => {
     expect(codeRemovals(second)).toEqual([['g.py', [mod('g.py'), G, HI, SELF, WHO]]]);
     const store = await run.memory.store.readAll();
     expect(store.nodes.filter((n) => n.id === HI || n.id === HIS).map((n) => n.id)).toEqual([HIS]);
+  });
+});
+
+describe('.gitignore', () => {
+  it('keeps pruned directories out of the backend, and ignored paths out of the batches', async () => {
+    const root = await tree({
+      '.gitignore': 'gen/\n*.log\n',
+      'a.ts': 'a',
+      'gen/old.ts': 'o',
+      'node_modules/x.js': 'x',
+    });
+    const run = await start(root);
+    await ready(run);
+    expect(run.backend.ignored).toEqual([join(root, 'gen'), join(root, 'node_modules')]);
+
+    await writeFile(join(root, 'gen/new.ts'), 'n');
+    await writeFile(join(root, 'x.log'), 'l');
+    await writeFile(join(root, 'b.ts'), 'b');
+    run.backend.fire(
+      raw(root, 'created', 'gen/new.ts', 5001),
+      raw(root, 'created', 'x.log', 5001),
+      raw(root, 'created', 'b.ts', 5001),
+    );
+    run.clock.advance(100);
+    await until(() => batches(run.events).length === 1, 'a batch');
+    expect(batches(run.events)[0]?.changes.map((change) => change.path)).toEqual(['b.ts']);
   });
 });

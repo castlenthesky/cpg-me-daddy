@@ -2,7 +2,13 @@
 // 29; 08-verification §3.1). Plain node: the adapter gives it VS Code's file system.
 
 import { createHash } from 'node:crypto';
-import { compileMatcher, type CpgConfigInput } from '@cpg/engine';
+import {
+  compileMatcher,
+  createGitignoreRules,
+  GITIGNORE_FILE_NAME,
+  type CpgConfigInput,
+  type GitignoreRules,
+} from '@cpg/engine';
 import { isWorkspacePath, WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model';
 import type { FilesystemProbe } from './contract';
 
@@ -28,7 +34,8 @@ const DIRECTORY_TYPE = 2;
  * The files walkWorkspace admits under `scope`, read through `fs`.
  *
  * `listFiles`: walkWorkspace's rules and order (depth-first, names in UTF-16 code-unit order).
- * - An excluded directory is never read. `exclude` and `include` are compileMatcher's.
+ * - An excluded directory is never read. `exclude` and `include` are compileMatcher's; the .gitignore
+ *   files met on the way down exclude too (createGitignoreRules).
  * - Only type 1 is a file and only type 2 a directory, so symbolic links are skipped.
  * - A name that makes no WorkspacePath, a file over `maxFileSizeBytes`, a file whose size can't be
  *   read and a directory below the root that can't be read are skipped.
@@ -44,7 +51,7 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
   const include = compileMatcher(scope.include);
   const exclude = compileMatcher(scope.exclude);
 
-  async function visit(relDir: WorkspacePath): Promise<WorkspacePath[]> {
+  async function visit(relDir: WorkspacePath, gitignore: GitignoreRules): Promise<WorkspacePath[]> {
     let entries: readonly (readonly [string, number])[];
     try {
       entries = await fs.readDirectory(relDir);
@@ -53,17 +60,30 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
       return [];
     }
 
+    if (entries.some(([name, type]) => name === GITIGNORE_FILE_NAME && type === FILE_TYPE)) {
+      const file =
+        relDir === WORKSPACE_ROOT ? GITIGNORE_FILE_NAME : `${relDir}/${GITIGNORE_FILE_NAME}`;
+      try {
+        if (isWorkspacePath(file)) {
+          gitignore.add(relDir, new TextDecoder().decode(await fs.readFile(file)));
+        }
+      } catch {
+        // As the walker: a .gitignore that cannot be read adds nothing.
+      }
+    }
+
     const sorted = entries.toSorted((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     const nested = await Promise.all(
       sorted.map(async ([name, type]): Promise<WorkspacePath[]> => {
         const relPath = relDir === WORKSPACE_ROOT ? name : `${relDir}/${name}`;
         if (!isWorkspacePath(relPath)) return [];
         if (type === DIRECTORY_TYPE) {
-          if (exclude.test(relPath, true)) return [];
-          return visit(relPath);
+          if (exclude.test(relPath, true) || gitignore.ignores(relPath, true)) return [];
+          return visit(relPath, gitignore);
         }
         if (type !== FILE_TYPE) return [];
         if (exclude.test(relPath, false) || !include.test(relPath, false)) return [];
+        if (gitignore.ignores(relPath, false)) return [];
         try {
           return (await fs.size(relPath)) > scope.maxFileSizeBytes ? [] : [relPath];
         } catch {
@@ -75,7 +95,8 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
   }
 
   return {
-    listFiles: () => visit(WORKSPACE_ROOT),
+    // Fresh rules each time: the .gitignore files as they are now.
+    listFiles: () => visit(WORKSPACE_ROOT, createGitignoreRules()),
     async digest(filePath) {
       try {
         const bytes = await fs.readFile(filePath);

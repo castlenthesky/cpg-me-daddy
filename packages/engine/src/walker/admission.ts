@@ -3,8 +3,9 @@
 // `check`; the watch session's `admit` is `admits`, which also refuses a path under an excluded
 // directory, because a live event can name a path the walk never reaches.
 
-import type { WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { DEFAULT_EXCLUDES, DEFAULT_INCLUDES, DEFAULT_MAX_FILE_SIZE_BYTES } from './defaults';
+import type { GitignoreRules } from './gitignore';
 import { compileMatcher } from './glob';
 
 export interface AdmissionOptions {
@@ -14,6 +15,11 @@ export interface AdmissionOptions {
   readonly exclude?: readonly string[];
   /** Default DEFAULT_MAX_FILE_SIZE_BYTES. A file of exactly this size is admitted. */
   readonly maxFileSizeBytes?: number;
+  /**
+   * The .gitignore rules read so far (walkWorkspace's). An ignored entry is `'excluded'` whatever
+   * `include` and `exclude` say. Default: none.
+   */
+  readonly gitignore?: Pick<GitignoreRules, 'ignores'>;
 }
 
 /** What the walker found at a path: lstat semantics, so a symlink is never a file or a directory. */
@@ -45,10 +51,16 @@ export function createAdmission(options: AdmissionOptions): Admission {
   const exclude = compileMatcher(options.exclude ?? DEFAULT_EXCLUDES);
   const maxFileSizeBytes = options.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES;
 
+  function excluded(path: WorkspacePath, isDirectory: boolean): boolean {
+    return (
+      exclude.test(path, isDirectory) || options.gitignore?.ignores(path, isDirectory) === true
+    );
+  }
+
   function check(path: WorkspacePath, entry: AdmissionEntry, sizeBytes?: number): AdmissionVerdict {
     if (entry === 'symlink') return 'symlink';
-    if (entry === 'directory') return exclude.test(path, true) ? 'excluded' : 'admitted';
-    if (exclude.test(path, false) || !include.test(path, false)) return 'excluded';
+    if (entry === 'directory') return excluded(path, true) ? 'excluded' : 'admitted';
+    if (excluded(path, false) || !include.test(path, false)) return 'excluded';
     if (sizeBytes !== undefined && sizeBytes > maxFileSizeBytes) return 'too-large';
     return 'admitted';
   }
@@ -57,7 +69,8 @@ export function createAdmission(options: AdmissionOptions): Admission {
     if (check(path, entry, sizeBytes) !== 'admitted') return false;
     let slash = path.indexOf('/');
     while (slash !== -1) {
-      if (exclude.test(path.slice(0, slash), true)) return false;
+      const ancestor = path.slice(0, slash);
+      if (isWorkspacePath(ancestor) && excluded(ancestor, true)) return false;
       slash = path.indexOf('/', slash + 1);
     }
     return true;

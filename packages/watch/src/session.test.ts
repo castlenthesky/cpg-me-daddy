@@ -150,6 +150,7 @@ const CAPS: WatchCapabilities = {
 function fakeBackend(capabilities: WatchCapabilities, log: string[]) {
   const state = {
     roots: [] as string[],
+    ignored: [] as (readonly string[] | undefined)[],
     closes: 0,
     subscribeGate: Promise.resolve(),
     closeGate: Promise.resolve(),
@@ -161,6 +162,7 @@ function fakeBackend(capabilities: WatchCapabilities, log: string[]) {
     async subscribe(root, onEvents, options) {
       log.push(`subscribe ${root}`);
       state.roots.push(root);
+      state.ignored.push(options?.ignore);
       state.onEvents = onEvents;
       state.onError = options?.onError ?? (() => {});
       await state.subscribeGate;
@@ -1840,5 +1842,14 @@ describe('C-WATCH INV-3', () => {
       expect.arrayContaining(['session.ts ./contract', 'parcel-backend.ts @parcel/watcher']),
     );
     expect(imports.filter((line) => FORBIDDEN.test(line.split(' ')[1] ?? ''))).toEqual([]);
+  });
+});
+
+describe('the ignore list', () => {
+  it('is handed to the backend subscribe, and is absent when none is given', async () => {
+    const given = await start({ ignore: [`${ROOT}/node_modules`] });
+    expect(given.backend.ignored).toEqual([[`${ROOT}/node_modules`]]);
+    const none = await start();
+    expect(none.backend.ignored).toEqual([undefined]);
   });
 });

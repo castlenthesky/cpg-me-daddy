@@ -637,7 +637,10 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
           batcher.add(event);
         }
       },
-      { onError: handleError },
+      {
+        onError: handleError,
+        ...(options.ignore !== undefined ? { ignore: options.ignore } : {}),
+      },
     );
   } catch (error) {
     subscribing = false;

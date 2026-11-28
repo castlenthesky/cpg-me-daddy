@@ -5,6 +5,7 @@
 // 3; controller decisions 102 and the reversal of 110): each batch also writes the code tier
 // (delete-file, merge-filesystem, replace-file) and carries one `producer: 'code'` delta per code write.
 
+import { join } from 'node:path';
 import {
   isWorkspacePath,
   makeNodeId,
@@ -764,7 +765,9 @@ export async function runWatch(
       }
 
       if (stop === undefined && indexRun !== undefined) {
-        const admission = createAdmission(req.config);
+        // The index's .gitignore rules, for as long as this watch lives: a changed .gitignore applies
+        // to the next watch.
+        const admission = createAdmission({ ...req.config, gitignore: indexRun.walk.gitignore });
         const probe = createWatchProbe(req.config.root, {
           enters: (dir) => admission.admits(dir, 'directory'),
         });
@@ -981,6 +984,9 @@ export async function runWatch(
           session = await createWatchSession({
             root: req.config.root,
             backend: deps.backend,
+            // What the walk pruned is not watched: on Linux each watched directory costs one inotify
+            // watch. A directory excluded only after this walk is watched, and `admit` drops it.
+            ignore: indexRun.walk.skippedDirectories.map((dir) => join(req.config.root, dir)),
             sink,
             probe,
             admit,

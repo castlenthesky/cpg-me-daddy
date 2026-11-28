@@ -31,7 +31,7 @@ const languageOf = (path: string): string | undefined => LANG[path.slice(path.la
 
 const walk = (root: string, o: Partial<WalkOptions> = {}): Promise<WalkResult> =>
   walkWorkspace({ root, languageOf, ...o });
-const paths = (r: WalkResult): string[] => r.files.map((f) => f.path);
+const paths = (r: Pick<WalkResult, 'files'>): string[] => r.files.map((f) => f.path);
 const sha256 = (s: string | Uint8Array): string => createHash('sha256').update(s).digest('hex');
 
 describe('walkWorkspace', () => {
@@ -127,7 +127,7 @@ describe('walkWorkspace', () => {
       'dist/out.js': '',
     });
     const { files, stats } = await walk(root, { maxFileSizeBytes: 4 });
-    expect(paths({ files, directories: [], stats })).toEqual(['a.ts', 'notes.md']);
+    expect(paths({ files })).toEqual(['a.ts', 'notes.md']);
     expect(stats).toMatchObject({
       filesSeen: 4,
       filesExcluded: 1,
@@ -246,5 +246,83 @@ describe('walkWorkspace onFile: the byte hand-off', () => {
     });
     await chmod(join(root, 'locked.py'), 0o600);
     expect([calls, r.stats.filesFailed]).toEqual([['a.py'], 1]);
+  });
+});
+
+describe('walkWorkspace and .gitignore', () => {
+  it('prunes what the root and nested .gitignore files ignore, and reports what it pruned', async () => {
+    const root = await tree({
+      '.gitignore': 'secret/\n*.log\n',
+      'secret/a.ts': '',
+      'x.log': '',
+      'pkg/.gitignore': 'gen/\n!keep.log\n',
+      'pkg/gen/b.ts': '',
+      'pkg/keep.log': '',
+      'gen/c.ts': '',
+      'node_modules/m.js': '',
+    });
+    const r = await walk(root);
+    expect(paths(r)).toEqual(['.gitignore', 'gen/c.ts', 'pkg/.gitignore', 'pkg/keep.log']);
+    expect(r.skippedDirectories).toEqual(['node_modules', 'pkg/gen', 'secret']);
+    expect(r.stats).toMatchObject({ directoriesSkipped: 3, filesExcluded: 1 });
+  });
+
+  it('does not let `include` bring back a gitignored file', async () => {
+    const root = await tree({ '.gitignore': 'a.ts\n', 'a.ts': '', 'b.ts': '' });
+    expect(paths(await walk(root, { include: ['**/*.ts'] }))).toEqual(['b.ts']);
+  });
+
+  it('does not follow a symlinked .gitignore, as git does not', async () => {
+    const root = await tree({ rules: 'a.ts\n', 'a.ts': '' });
+    await symlink(join(root, 'rules'), join(root, '.gitignore'));
+    expect(paths(await walk(root))).toEqual(['a.ts', 'rules']);
+  });
+});
+
+describe('walkWorkspace and tests', () => {
+  const testPaths = [
+    'tests/helper.py',
+    'pkg/test/a.ts',
+    'src/__tests__/a.ts',
+    'src/__mocks__/b.ts',
+    'src/__snapshots__/a.snap',
+    'e2e/login.ts',
+    'src/a.test.ts',
+    'src/a.spec.tsx',
+    'src/a.test.js',
+    'src/a.spec.jsx',
+    'src/a.test.mjs',
+    'src/a.spec.cjs',
+    'src/a.test.mts',
+    'src/a.spec.cts',
+    'src/a.test-d.ts',
+    'app/test_models.py',
+    'app/models_test.py',
+    'app/conftest.py',
+  ];
+  // Names that only resemble a test's.
+  const productPaths = [
+    'src/contest.py',
+    'src/latest.ts',
+    'src/openapi.spec.json',
+    'src/protest/a.ts',
+    'src/spec/a.ts',
+    'src/test.ts',
+    'src/testing/render.ts',
+    'src/testing_utils.py',
+    'src/Button.stories.tsx',
+  ];
+  const spec = Object.fromEntries([...testPaths, ...productPaths].map((path) => [path, '']));
+
+  it('leaves common test files and directories out by default', async () => {
+    const root = await tree(spec);
+    expect(paths(await walk(root)).toSorted()).toEqual(productPaths.toSorted());
+  });
+
+  it('keeps them when a given `exclude` replaces the defaults', async () => {
+    const root = await tree(spec);
+    expect(paths(await walk(root, { exclude: [] })).toSorted()).toEqual(
+      [...testPaths, ...productPaths].toSorted(),
+    );
   });
 });

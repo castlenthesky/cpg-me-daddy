@@ -153,6 +153,11 @@ export interface WatchSessionOptions {
   /** ABSOLUTE, plain string (DQ-02): what the backend subscribes to; raw paths are under it. */
   readonly root: string;
   readonly backend: WatchBackend;
+  /**
+   * Absolute directory paths handed to `backend.subscribe` as its `ignore`: what it need not watch.
+   * Advisory (`honoursIgnore`), so `admit` must refuse them too. Absent: no `ignore` is passed.
+   */
+  readonly ignore?: readonly string[];
   readonly sink: WatchSink;
   readonly probe: WatchProbe;
   /**
