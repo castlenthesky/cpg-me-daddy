@@ -457,3 +457,11 @@ describe("decision 134: a module-level literal __all__ is its MEMBER's all_names
     ]);
   });
 });
+
+// Post-implementation (sabotage #12): only ONE name in the table mints its type SYMBOL.
+describe('post-implementation (sabotage #12): a dotted base mints no type SYMBOL', () => {
+  it('a dotted base whose first segment names a builtin type mints none', async () => {
+    const file = await extractOk(lines('class A(Exception.Sub, object.Mixin):', '    pass'));
+    expect(builtinsOf(file)).toEqual([]);
+  });
+});

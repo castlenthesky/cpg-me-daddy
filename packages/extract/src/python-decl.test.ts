@@ -665,3 +665,18 @@ describe('everything else is no node (sparse by design)', () => {
     expect(await classifyAt(`${source}\n`, 0)).toBeUndefined();
   });
 });
+
+// Post-implementation (sabotage #12): decision 132 names ONE name. A dotted base whose first
+// segment is in the builtin type table (`Exception.Sub`, `object.Mixin`) carries no builtin.
+describe('post-implementation (sabotage #12): a dotted base never carries a builtin type', () => {
+  it('a dotted base whose first segment names a builtin type carries none', async () => {
+    // `class A(` 8: Exception 8, `.` 17, Sub 18; `, ` then object 23, `.` 29, Mixin 30.
+    const got = await classifyAt('class A(Exception.Sub, object.Mixin):\n    pass\n', 0);
+    expect(got).toMatchObject({
+      bases: [
+        ['Exception.Sub', 'identifier@0:18'],
+        ['object.Mixin', 'identifier@0:30'],
+      ],
+    });
+  });
+});
