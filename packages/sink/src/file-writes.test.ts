@@ -673,16 +673,18 @@ describe('MemoryStore replace-file', () => {
 // the stored ones, and is revision-unchanged only when both are equal. Expected values come from
 // writeFileOp's doc comment and the ops below; pkg/b.py is the importer, a.py the definer. ──
 const B_IMP = 'file:pkg/b.py:IMPORT:$root:0';
+const B_CALL2 = 'file:pkg/b.py:CALL:$root:1';
 const B_CLS = 'file:pkg/b.py:TYPE_DECL:K';
 const S_K = '`pkg/b.py`/K#';
 const S_BASE = '`a.py`/Base#';
 const IMP = (key: string): readonly [NodeLabel, string] => ['IMPORT', key];
 const TD = (key: string): readonly [NodeLabel, string] => ['TYPE_DECL', key];
-// Nine rows: four file-owned nodes, two SYMBOLs of its own, the FILE half, and two carried
+// Ten rows: five file-owned nodes, two SYMBOLs of its own, the FILE half, and two carried
 // SYMBOLs (the definer's rows, as the resolve pass carries them) so every variant's target exists.
 const B_ROWS: readonly NodeRow[] = [
   code('MODULE', B_MOD, 'pkg/b.py', REV_B, 'b'),
   code('CALL', B_CALL, 'pkg/b.py', REV_B, 'f'),
+  code('CALL', B_CALL2, 'pkg/b.py', REV_B, 'f'),
   code('IMPORT', B_IMP, 'pkg/b.py', REV_B, 'f'),
   code('TYPE_DECL', B_CLS, 'pkg/b.py', REV_B, 'K'),
   sym(S_B, 'module'),
@@ -697,6 +699,7 @@ const B_STRUCTURE: readonly EdgeRow[] = [
   e('DECLARES', MOD(B_MOD), IMP(B_IMP)),
   e('DECLARES', MOD(B_MOD), TD(B_CLS)),
   e('IN_SCOPE', CALL(B_CALL), MOD(B_MOD)),
+  e('IN_SCOPE', CALL(B_CALL2), MOD(B_MOD)),
   e('SOURCE_FILE', MOD(B_MOD), FILE('pkg/b.py')),
 ];
 const CALL_PROPS = { status: 'resolved', confidence: 0.8, resolvedBy: 'python-path' };
@@ -739,6 +742,10 @@ const graphAndAudit = async (store: MemoryStore): Promise<unknown> => ({
 const bState = async (store: MemoryStore) =>
   (await store.fileStates()).find((s) => s.file === 'pkg/b.py');
 
+/** ALL3 whose CALLS also carries an array and an object (fresh copies each call). */
+const nested = (via: readonly string[], meta: Properties): EdgeRow[] =>
+  callAs({ ...CALL_PROPS, via: [...via], meta: { ...meta } });
+
 describe('MemoryStore replace-file: an unchanged revision with other resolve edges applies (decision 138)', () => {
   it.each([
     ['a CALLS retargeted', [calls(S_G), imports(S_F), extendsOf(S_BASE)]],
@@ -746,7 +753,17 @@ describe('MemoryStore replace-file: an unchanged revision with other resolve edg
     ['a CALLS property dropped', callAs({ status: 'resolved', resolvedBy: 'python-path' })],
     ['a CALLS property added', callAs({ ...CALL_PROPS, reason: 'builtin' })],
     ['a CALLS property changed', callAs({ ...CALL_PROPS, confidence: 0.9 })],
+    // Review A1: the same (type, target) from another source.
+    [
+      'a CALLS moved to another CALL',
+      [e('CALLS', CALL(B_CALL2), SYM(S_F), CALL_PROPS), imports(S_F), extendsOf(S_BASE)],
+    ],
     ['an IMPORTS added', [...ALL3, imports(S_G)]],
+    // Review B1: an endpoint the op spells by key and the graph by node id (a replay must still match).
+    [
+      'an IMPORTS onto its own FILE',
+      [...ALL3, e('IMPORTS', IMP(B_IMP), FILE('pkg/b.py'), { status: 'resolved' })],
+    ],
     ['an IMPORTS status changed', [calls(S_F), imports(S_F, 'ambiguous'), extendsOf(S_BASE)]],
     ['an IMPORTS dropped', [calls(S_F), extendsOf(S_BASE)]],
     ['an INHERITS_FROM retargeted', [calls(S_F), imports(S_F), extendsOf(S_G)]],
@@ -762,12 +779,12 @@ describe('MemoryStore replace-file: an unchanged revision with other resolve edg
       expect(await store.write({ ...op, seq: 1 })).toEqual(
         notApplied({ reason: 'stale-seq', current: 1 }),
       );
-      // INV-3, INV-8: one statement, b.py's four file-owned nodes deleted, one audit entry.
-      expect(await store.write(op)).toEqual(applied(9, 6 + resolve.length, 4));
+      // INV-3, INV-8: one statement, b.py's five file-owned nodes deleted, one audit entry.
+      expect(await store.write(op)).toEqual(applied(10, 7 + resolve.length, 5));
       expect(store.auditLog().at(-1)).toEqual({
         at: 7,
         scope: { kind: 'file', file: 'pkg/b.py' },
-        nodesDeleted: 4,
+        nodesDeleted: 5,
         calledBy: 'replace-file',
       });
       // INV-15: read-your-writes; the store holds exactly the op's resolve edges now.
@@ -783,7 +800,7 @@ describe('MemoryStore replace-file: an unchanged revision with other resolve edg
         file: 'pkg/b.py',
         seq: 2,
         revision_id: REV_B,
-        nodeCount: 4,
+        nodeCount: 5,
       });
       expect(await store.staleNodes()).toEqual([]);
       // INV-12: the definer is untouched.
@@ -834,6 +851,15 @@ describe('MemoryStore replace-file: an unchanged revision with other resolve edg
         ],
         [...ALL3, e('DEFINES', MOD(B_MOD), SYM(S_B))],
       ),
+    ],
+    // Review A2: a later row's value wins, and each row is pruned before it is merged.
+    [
+      'split over two rows, the later value winning',
+      writeBR(2, [calls(S_F, { ...CALL_PROPS, status: 'ambiguous' }), ...ALL3]),
+    ],
+    [
+      'with a later row whose null is pruned before the merge',
+      writeBR(2, [...ALL3, calls(S_F, { status: null })]),
     ],
   ] as const)(
     'the same resolve edges %s: revision-unchanged, nothing written',
@@ -890,8 +916,31 @@ describe('MemoryStore replace-file: an unchanged revision with other resolve edg
     const store = await seeded138();
     // The GraphSink half adds a CALLS from b.py's CALL that no op of b.py wrote.
     await plant(store, [], [{ source: B_CALL, target: S_G, type: 'CALLS', data: CALL_PROPS }]);
-    expect(await store.write(writeBR(2, ALL3))).toEqual(applied(9, 9, 4));
+    expect(await store.write(writeBR(2, ALL3))).toEqual(applied(10, 10, 5));
     expect(resolveSet((await store.readFile(wp('pkg/b.py'))).edges)).toEqual(resolveSet(ALL3));
+  });
+
+  // Review A3: values compare as JSON, nested key order aside, never by reference.
+  it('property values compare as JSON: a fresh equal array or object matches, a reordered array does not', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    await store.write(writeA(1));
+    await store.write(writeBR(1, nested(['m', 'n'], { a: 1, b: 2 })));
+    expect(await store.write(writeBR(2, nested(['m', 'n'], { b: 2, a: 1 })))).toEqual(
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_B }),
+    );
+    expect((await store.write(writeBR(3, nested(['n', 'm'], { a: 1, b: 2 })))).applied).toBe(true);
+  });
+
+  // Review B2: the stored side merges a triple held twice in graph order, null-pruned.
+  it.each([
+    ['the same data', CALL_PROPS, false],
+    ['a later status', { status: 'ambiguous' }, true],
+    ['a null reason', { reason: null }, false],
+  ] as const)('a stored CALLS held twice, the second with %s', async (_label, data, differs) => {
+    const store = await seeded138();
+    await plant(store, [], [{ source: B_CALL, target: S_F, type: 'CALLS', data }]);
+    expect((await store.write(writeBR(2, ALL3))).applied).toBe(differs);
   });
 
   it.each([

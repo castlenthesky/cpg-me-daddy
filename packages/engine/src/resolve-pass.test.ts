@@ -98,6 +98,7 @@ const HELPER = '`util.py`/helper().';
 const G_PY = 'def g():\n    pass\n\n\ng()\nlen([])\n';
 const G_FQN = '`g.py`/g().';
 const NOWHERE = '`nowhere.py`/g().';
+const LEN_FQN = 'site:python-stdlib`len().';
 
 describe('autoSourceRoots (controller decision 131)', () => {
   // One row per case: the paths (space-separated), then the roots (space-separated, - for none).
@@ -252,6 +253,30 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
     expect(entry.file.edges).toEqual(g.edges);
   });
 
+  // Review A4/A5: an external answer naming another target; the other CALL of the file, unanswered,
+  // keeps its own I11 edge.
+  it("decision 139: an external answer replaces its CALL's I11 edge, and only that CALL's", async () => {
+    const files = await extract({ 'g.py': G_PY });
+    const g = byPath(files, 'g.py');
+    const entry = fileOf(
+      await pass(files, {
+        createLinks: () => [
+          fake({ answer: answerBy({ 'file:g.py:CALL:$root:0': ['external', LEN_FQN] }) }),
+        ],
+      }),
+      'g.py',
+    );
+    expect(lines(entry.resolved)).toEqual([
+      'CALLS file:g.py:CALL:$root:0 -> site:python-stdlib`len(). {"status":"external","confidence":0.5,"resolvedBy":"fake"}',
+    ]);
+    expect(entry.file.edges).toEqual(
+      g.edges.filter((e) => e.type !== 'CALLS' || e.from.key !== 'file:g.py:CALL:$root:0'),
+    );
+    expect(lines(entry.file.edges.filter((e) => e.type === 'CALLS'))).toEqual([
+      'CALLS file:g.py:CALL:$root:1 -> site:python-stdlib`len(). {"status":"external"}',
+    ]);
+  });
+
   it('decision 139 names resolved and external only: an ambiguous CALLS replaces the I11 edge of its own pair (123), and no other', async () => {
     const files = await extract({ 'g.py': G_PY });
     const g = byPath(files, 'g.py');
@@ -382,6 +407,22 @@ function fake(o: FakeOptions = {}): Resolver {
     },
   };
 }
+
+/** The sites named by node id answered `[status, fqn]` (confidence 0.5); the rest unresolved. */
+const answerBy =
+  (table: Readonly<Record<string, readonly ['resolved' | 'external', string]>>) =>
+  (ref: RefSite): Resolution => {
+    const row = table[ref.nodeId];
+    return row === undefined
+      ? unresolved(ref, 'fake', 'no-definition')
+      : {
+          refId: ref.id,
+          status: row[0],
+          target: { fqn: row[1] },
+          resolvedBy: 'fake',
+          confidence: 0.5,
+        };
+  };
 
 /** Call sites answered `status` with `fqn` (confidence 0.5); every other site unresolved. */
 const answerCalls =
@@ -540,6 +581,25 @@ async function resave(
   return { first, outcome, log };
 }
 
+const TWO_IMPORTS = {
+  'a.py': 'def f():\n    pass\n\n\ndef g():\n    pass\n',
+  'b.py': 'from a import f\nfrom a import g\nf()\n',
+};
+const DEFINITION = { filePath: wp('a.py'), position: { row: 0, column: 4 } } as const;
+/** Import sites answered resolved to a.py's f with DEFINITION; the rest unresolved. */
+const importsWithDefinition = (ref: RefSite): Resolution =>
+  ref.kind === 'import'
+    ? {
+        refId: ref.id,
+        status: 'resolved',
+        target: { fqn: '`a.py`/f().', filePath: wp('a.py') },
+        definition: { filePath: DEFINITION.filePath, position: { ...DEFINITION.position } },
+        resolvedBy: 'fake',
+        confidence: 0.5,
+      }
+    : unresolved(ref, 'fake', 'no-definition');
+const definitionLinks = (): readonly Resolver[] => [fake({ answer: importsWithDefinition })];
+
 const A_IMPORTS_B = { 'a.py': 'from b import f\nf()\n', 'b.py': 'def f():\n    pass\n\n\nf()\n' };
 
 describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', () => {
@@ -690,6 +750,83 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', (
     );
     expect(outcome.dependents).toEqual(['b.py']);
   });
+
+  // Review A6: answers are matched by refId, whatever their place in the held batch.
+  it('held answers in another order are still the same answers', async () => {
+    const files = await extract(TWO);
+    const first = resolved(await pass(files, {}));
+    const heldB = first.batches.get(wp('b.py'));
+    if (heldB === undefined) throw new Error('no b.py batch');
+    expect(heldB.resolutions).toHaveLength(2);
+    const reversed: ResolveBatch = { ...heldB, resolutions: heldB.resolutions.toReversed() };
+    const outcome = resolved(
+      await pass(files, {
+        held: new Map([...first.batches, [wp('b.py'), reversed]]),
+        resolve: new Set([wp('a.py')]),
+      }),
+    );
+    expect(outcome.dependents).toEqual([]);
+    expect(outcome.batches.get(wp('b.py'))).toBe(reversed);
+  });
+
+  // Review A7: every import answer must hold, not only the first.
+  it.each([0, 1])('two import sites, the one at %i answered otherwise: a dependent', async (at) => {
+    const files = await extract(TWO_IMPORTS);
+    const first = resolved(await pass(files, {}));
+    const heldB = first.batches.get(wp('b.py'));
+    const imports = byPath(files, 'b.py').refSites.filter((site) => site.kind === 'import');
+    expect(imports).toHaveLength(2);
+    const changed = imports[at];
+    if (heldB === undefined || changed === undefined) throw new Error('no b.py batch or import');
+    const variant: ResolveBatch = {
+      ...heldB,
+      resolutions: heldB.resolutions.map((r) =>
+        r.refId === changed.id ? { ...r, confidence: 0.5 } : r,
+      ),
+    };
+    const outcome = resolved(
+      await pass(files, {
+        held: new Map([...first.batches, [wp('b.py'), variant]]),
+        resolve: new Set([wp('a.py')]),
+      }),
+    );
+    expect(outcome.dependents).toEqual(['b.py']);
+  });
+
+  // Review A8: a definition on both sides compares by file, row and column.
+  it.each([
+    ['an equal definition (a fresh object)', DEFINITION, false],
+    ['another row', { ...DEFINITION, position: { row: 1, column: 4 } }, true],
+    ['another column', { ...DEFINITION, position: { row: 0, column: 5 } }, true],
+    ['another file', { ...DEFINITION, filePath: wp('b.py') }, true],
+  ] as const)(
+    'a held import answer whose definition has %s',
+    async (_label, definition, isDependent) => {
+      const files = await extract(TWO);
+      const first = resolved(await pass(files, { createLinks: definitionLinks }));
+      const heldB = first.batches.get(wp('b.py'));
+      if (heldB === undefined) throw new Error('no b.py batch');
+      const variant: ResolveBatch = {
+        ...heldB,
+        resolutions: heldB.resolutions.map((r) =>
+          r.definition === undefined
+            ? r
+            : {
+                ...r,
+                definition: { filePath: definition.filePath, position: { ...definition.position } },
+              },
+        ),
+      };
+      const outcome = resolved(
+        await pass(files, {
+          held: new Map([...first.batches, [wp('b.py'), variant]]),
+          resolve: new Set([wp('a.py')]),
+          createLinks: definitionLinks,
+        }),
+      );
+      expect(outcome.dependents).toEqual(isDependent ? ['b.py'] : []);
+    },
+  );
 });
 
 describe('runResolvePass: the summary (controller decision 121, INV-25)', () => {
