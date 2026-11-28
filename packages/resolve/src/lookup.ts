@@ -15,6 +15,9 @@ const isTighter = (a: SourceRange, b: SourceRange): boolean => {
   return s !== 0 ? s > 0 : cmp(a.endRow, a.endColumn, b.endRow, b.endColumn) < 0;
 };
 
+const isStringArray = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+
 /**
  * Reads only the set: no file, no fqn parsing, no name rebuilt into an fqn.
  *
@@ -33,6 +36,10 @@ const isTighter = (a: SourceRange, b: SourceRange): boolean => {
  *   `refSites` order, not the set's id-sorted `refSites`) whose `kind` is `import`, which has an
  *   `importBinding`, and whose `nodeId` is an IMPORT that a DECLARES edge from the file's MODULE
  *   points at (controller decision 130); `[]` when there are none.
+ * - `dunderAll(path)`: for that file, the last node in node order whose label is MEMBER, whose
+ *   `name` property is `__all__`, and that a DECLARES edge from the file's MODULE points at: its
+ *   `all_names` property when that is an array of strings, else `null`; `undefined` when there is
+ *   no such MEMBER (controller decision 134).
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
@@ -43,6 +50,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       definers: Definer[];
       named: Map<string, string>;
       importBindings: readonly ImportBindingRef[];
+      dunderAll: readonly string[] | null | undefined;
     }
   >();
 
@@ -60,8 +68,17 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     const definers: Definer[] = [];
     const named = new Map<string, string>();
     const moduleImports = new Set<string>();
+    let dunderAll: readonly string[] | null | undefined;
     for (const node of file.nodes) {
       if (node.label === 'IMPORT' && declared.has(node.id)) moduleImports.add(node.id);
+      if (
+        node.label === 'MEMBER' &&
+        declared.has(node.id) &&
+        node.properties['name'] === '__all__'
+      ) {
+        const raw = node.properties['all_names'];
+        dunderAll = isStringArray(raw) ? raw : null;
+      }
       const fqn = defined.get(node.id);
       if (fqn === undefined) continue;
       definers.push({ fqn, node });
@@ -78,7 +95,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
         importBindings.push(site.importBinding);
       }
     }
-    byFile.set(path, { definers, named, importBindings });
+    byFile.set(path, { definers, named, importBindings, dunderAll });
   }
 
   return {
@@ -100,8 +117,6 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     hasSymbol: (fqn) => symbols.has(fqn),
     isIndexed: (filePath) => byFile.has(filePath),
     importBindings: (filePath) => byFile.get(filePath)?.importBindings ?? [],
-    dunderAll: (_filePath) => {
-      throw new Error('SEAT: DefinitionLookup.dunderAll (controller decision 134, U6c.1d)');
-    },
+    dunderAll: (filePath) => byFile.get(filePath)?.dunderAll,
   };
 }

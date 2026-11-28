@@ -100,7 +100,7 @@ export interface PythonPathOptions {
  *   module (`from . import x`) is the base's own package: `base/__init__.py`, else
  *   `base/__init__.pyi`. Otherwise the module under the base (never the absolute roots).
  *
- * An `import` site, by its `importBinding` (with re-exports, controller decision 130):
+ * An `import` site, by its `importBinding` (with re-exports, controller decisions 130, 134):
  * - none: unresolved `no-definition`;
  * - otherwise, answer binding B read from file F with hop count h (0 for the site's own binding):
  *   - `imported` `*`: unresolved `wildcard`;
@@ -110,21 +110,34 @@ export interface PythonPathOptions {
  *       are not answered as symbols);
  *     - `symbolNamed(M, imported)` is an fqn: `resolved`, target `{ fqn, filePath: M }`, confidence
  *       0.6;
- *     - else let B' be the last element of `definitions.importBindings(M)` whose `local ===
- *       imported`; when B' exists and is not M's own unaliased submodule import (`B'.module === ''`
- *       and `B'.imported === B'.local` and `findModule(M, '', B'.relativeDepth) === M`; an aliased
- *       `from . import core as c` is followed): unresolved `reexport-depth` when `h === 5`, else
- *       the answer of B' read from M with `h + 1` (for the original ref);
- *     - else when M is a package's `__init__.py`/`__init__.pyi` and the module `imported` under M's
- *       directory is found: unresolved `module-binding` (a submodule);
+ *     - else let N = `imported` and take the last element B' of `definitions.importBindings(M)`
+ *       such that either:
+ *       - B' is not a wildcard (`B'.imported !== '*'`) and `B'.local === N`; or
+ *       - B' is a wildcard (`B'.imported === '*'`), W = `findModule(M, B'.module,
+ *         B'.relativeDepth)` is found, `definitions.symbolNamed(W, N)` is an fqn, and with A =
+ *         `definitions.dunderAll(W)`: A is `null`, or A is an array that includes N, or A is
+ *         `undefined` and N does not start with `_` (M's own `dunderAll` is never read; a wildcard
+ *         whose module is not found, lacks N, or omits N is not a candidate).
+ *       Then:
+ *       - B' not a wildcard, and not M's own unaliased submodule import (`B'.module === ''` and
+ *         `B'.imported === B'.local` and `findModule(M, '', B'.relativeDepth) === M`; an aliased
+ *         `from . import core as c` is followed): unresolved `reexport-depth` when `h === 5`, else
+ *         the answer of B' read from M with `h + 1` (for the original ref);
+ *       - B' a wildcard: unresolved `name-not-exported` when A is `null`; else unresolved
+ *         `reexport-depth` when `h === 5`; else `resolved`, target `{ fqn: symbolNamed(W, N),
+ *         filePath: W }`, confidence 0.6;
+ *     - else (no such B', or B' was M's own unaliased submodule import) when M is a package's
+ *       `__init__.py`/`__init__.pyi` and the module `imported` under M's directory is found:
+ *       unresolved `module-binding` (a submodule);
  *     - else unresolved `name-not-exported`.
  *
- * Per-scope import bindings (controller decision 129): each `import` site binds
- * `importBinding.local` (a wildcard binds nothing) in its own `ref.scope`; the last such site in
- * ref order of a scope decides that scope's binding, storing the import answer's `target`
+ * Per-scope import bindings (controller decisions 129, 133): each `import` site binds
+ * `importBinding.local` (a wildcard binds nothing) in its own `ref.scope` (`$root`, a METHOD's id,
+ * or a TYPE_DECL's id — a TYPE_DECL scope is handled by rule 1 like a METHOD's); the last such site
+ * in ref order of a scope decides that scope's binding, storing the import answer's `target`
  * (`undefined` when unresolved: it unbinds).
  *
- * A `call` or `base` site (decision 126: a `base` uses the same rule with its own `scope`):
+ * A `call` or `base` site (decisions 126, 132: a `base` uses the same rule with its own `scope`):
  * - no `nameParts`: unresolved `no-definition`; more than one: unresolved `receiver-unknown`;
  * - the one name N in scope S:
  *   1. when `S !== '$root'` and S's bindings have N: its target -> `resolved`, that target,
@@ -133,9 +146,11 @@ export interface PythonPathOptions {
  *      confidence 0.9;
  *   3. else when `'$root'`'s bindings have N: as (1) (an import-bound name is never a builtin);
  *   4. else when `definitions.hasSymbol(F)`, F = `makeSymbolFqn({ form: 'external', scheme: 'site',
- *      package: 'python-stdlib', descriptors: [{ kind: 'method', name: N }] })` (the SYMBOL the
- *      extractor's builtin table mints for a bare builtin call, I11): `external`, reason `builtin`,
- *      target `{ fqn: F }`, confidence 1;
+ *      package: 'python-stdlib', descriptors: [{ kind, name: N }] })`, with `kind` `'type'` (`N#`)
+ *      for a `base` site and `'method'` (`N().`) for a `call` site (the SYMBOL the extractor's
+ *      builtin table mints for that site, I11, decision 132; a base never asks for the call form,
+ *      a call never for the type form): `external`, reason `builtin`, target `{ fqn: F }`,
+ *      confidence 1;
  *   5. else unresolved `no-definition`.
  *
  * A `receiver` or `receiver-type` site: unresolved `receiver-unknown` (it looked and declined).
@@ -289,12 +304,39 @@ export class PythonPathResolver implements Resolver {
         confidence: 0.6,
       };
     }
-    const reexport = definitions
-      .importBindings(moduleFile)
-      .findLast((b) => b.local === binding.imported);
-    if (reexport !== undefined && !this.isOwnSubmoduleImport(moduleFile, reexport, definitions)) {
+    const bindings = definitions.importBindings(moduleFile);
+    for (let i = bindings.length - 1; i >= 0; i -= 1) {
+      const candidate = bindings[i];
+      if (candidate === undefined) continue;
+      if (candidate.imported !== '*') {
+        if (candidate.local !== binding.imported) continue;
+        if (this.isOwnSubmoduleImport(moduleFile, candidate, definitions)) break;
+        if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
+        return this.resolveBinding(moduleFile, ref, candidate, definitions, hops + 1);
+      }
+      const wildcardFile = this.findModule(
+        moduleFile,
+        candidate.module,
+        candidate.relativeDepth,
+        definitions,
+      );
+      if (wildcardFile === undefined) continue;
+      const wildcardFqn = definitions.symbolNamed(wildcardFile, binding.imported);
+      if (wildcardFqn === undefined) continue;
+      const all = definitions.dunderAll(wildcardFile);
+      const visible =
+        all === null ||
+        (all === undefined ? !binding.imported.startsWith('_') : all.includes(binding.imported));
+      if (!visible) continue;
+      if (all === null) return unresolved(ref, this.id, 'name-not-exported');
       if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
-      return this.resolveBinding(moduleFile, ref, reexport, definitions, hops + 1);
+      return {
+        refId: ref.id,
+        status: 'resolved',
+        target: { fqn: wildcardFqn, filePath: wildcardFile },
+        resolvedBy: this.id,
+        confidence: 0.6,
+      };
     }
     if (
       isPackageInit(moduleFile) &&
@@ -349,7 +391,7 @@ export class PythonPathResolver implements Resolver {
         form: 'external',
         scheme: 'site',
         package: 'python-stdlib',
-        descriptors: [{ kind: 'method', name }],
+        descriptors: [{ kind: ref.kind === 'base' ? 'type' : 'method', name }],
       });
       if (definitions.hasSymbol(builtinFqn)) {
         return {
