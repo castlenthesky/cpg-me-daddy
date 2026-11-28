@@ -32,6 +32,11 @@ summary:
       change: "U6 (parse on save) runs before U5 (FalkorDB). U6's store writes land on the memory store; FalkorStore follows in U5 unchanged."
       effect: "Until U5 lands, U6 rolls back to U4 (the file tier on the memory store), not to U5 as its rollback_to says."
       recorded_by: "U6a.2-1 (BMO-40), controller decision 87"
+    - date: 2026-11-28
+      by: owner
+      change: "Work is ordered by what it lets someone analyse (13-analysis-roadmap.md, ND-12): U6c.2, U6c.3, then the new U6d (`cpg analyze`), then U6b, U5, U7, U8, U9, the dead-code and impact rules, U10.2, U10.1, U10.3."
+      effect: "U6d adds one feature to U6. U6b's rollback is U6d. U10.1's MCP tools read the overlay U10.2 already wrote."
+      recorded_by: "ND-12"
   first_human_artifact: U2 (the developer's own repository rendered, unit two)
   first_cross_file_edge: U6 (IMPORTS)
   freshness_proven: U7
@@ -668,6 +673,30 @@ milestones:
               - "the report states in writing whether the 2 s promise fits at p95 for the fixture; if not, DQ-05's promise is restated per measured budget, never silently relaxed"
             decisions: [DQ-04, DQ-05]
             measurements: [M-RESOLVE-precision, M-RESOLVE-throughput, M-BUDGET-assembled]
+      - id: U6d
+        name: First findings — cpg analyze
+        stories:
+          - id: U6d.1
+            title: "cpg analyze v1: import cycles, hubs, unresolved imports, size smells"
+            epic: E-VERIFY
+            acceptance:
+              - "rules are pure functions (GraphPayload, AnalyzeConfig) -> Finding[], in packages/engine (src/analyze/), reading only @cpg/model types; a Finding carries rule id, severity, message, file and range (the node's nameRange ?? range), and the node ids it involves"
+              - "import-cycle: one finding per strongly connected component of size >= 2 over module-level IMPORTS (MODULE -> SYMBOL -> DEFINES -> MODULE), naming the cycle in order; a self-import is not a cycle"
+              - "hub: the top N modules and METHODs by fan-in and by fan-out over resolved edges, with the counts; N and the minimum count are config"
+              - "unresolved-import: one finding per IMPORT whose IMPORTS edge is not resolved or external, with the resolver's reason"
+              - "size: long parameter list (METHOD.params_count), large class (MEMBER + METHOD count of a TYPE_DECL), large module (declarations per MODULE); every threshold is config"
+              - "a finding that needs edges the resolver left unresolved is not guessed: the report counts the unresolved edges each rule skipped"
+              - "each rule has a fixture with planted violations and planted near-misses; expected findings come from the fixture's spec, not from running the rule"
+            decisions: [ND-12]
+          - id: U6d.2
+            title: The verb, its config and the VS Code diagnostics
+            epic: E-HOST
+            acceptance:
+              - "`cpg analyze [dir]` indexes in memory (or reads the store once U5 lands), runs every enabled rule, prints text, `--format=json` or `--format=sarif` (SARIF 2.1.0); exit 0 below every threshold, 3 when a finding passes one, 1 when the run fails, 2 on a usage error"
+              - "cpg.config.yaml gains `analyze: { rules: { <id>: { enabled, severity, ...thresholds } } }`, validated by the file schema and resolveConfig like every other key; an unknown rule id is a ConfigError"
+              - "the VS Code host runs the rules on each graph it holds (after the first snapshot and after each batch, debounced like verify) and shows them as diagnostics with source 'cpg' and code = rule id"
+              - "the gate: the owner reads the report for a real workspace (13-analysis-roadmap.md baseline) and records the false-positive rate per rule"
+            decisions: [ND-12]
 
   # ═══════════════════════════════════════════════════════════════════════════════════════════════
   - id: U7

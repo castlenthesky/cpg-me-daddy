@@ -162,11 +162,12 @@ The loader ships with `cpg index` at U2c and produces one `CpgConfigInput` objec
 | `cpg inspect <input|->` | U2b | serve the picture from a payload, a JSONL delta stream, or `--live <root>` |
 | `cpg schema --print` | U1/U2 | print the registry as data; `schema --check` fails on drift |
 | `cpg watch [dir]` | U4 | live; text lines or `--json` NDJSON per event; crawls for drift on an interval and on SIGHUP (decisions 78, 79) |
+| `cpg analyze [dir]` | U6d | findings over the graph: import cycles, hubs, unresolved imports, size smells; text, `--format=json` or `sarif`; exit 3 above a threshold (ND-12) |
 | `cpg query "<cypher>"` | U5 | RO_QUERY against the store; rows on stdout, timing on stderr |
 | `cpg status` | U10 | engine/consumer/coverage status |
 | `cpg mcp` | U10 | stdio MCP server |
 
-Exit codes: `0` ok · `1` operation failed · `2` usage error. `run(argv, io) → Promise<number>`; `main.ts` is a shebang wrapper that sets `process.exitCode` and never calls `process.exit`, so the entire surface is testable in-process. Machine output on stdout, diagnostics on stderr, so `cpg query … --json | jq` works. Usage text is derived from the same flag table that parses, never hand-maintained (a lesson from the archived CLI).
+Exit codes: `0` ok · `1` operation failed · `2` usage error · `3` the graph does not pass (`verify`) or a finding passes its threshold (`analyze`). `run(argv, io) → Promise<number>`; `main.ts` is a shebang wrapper that sets `process.exitCode` and never calls `process.exit`, so the entire surface is testable in-process. Machine output on stdout, diagnostics on stderr, so `cpg query … --json | jq` works. Usage text is derived from the same flag table that parses, never hand-maintained (a lesson from the archived CLI).
 
 ## 11. The VS Code extension (`apps/vscode`)
 

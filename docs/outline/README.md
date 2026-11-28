@@ -28,6 +28,7 @@ What v1 is **not**: a Joern-class Code Property Graph with control-flow and data
 | `10-lessons.yaml` | The 48 lessons from two prior attempts and the 10 seam defects found in specification, each with the rule it implies and where it bites this plan | when a design choice looks arbitrary |
 | `11-salvage.yaml` | Inventory of archived code worth porting, with exact coordinates, line counts, verdicts, target package and milestone | when a story says `port_from` |
 | `12-retirement.md` | How the old documentation is neutralized, the disclaimer text, the citation gate, the 21-question battery that proves this directory is self-contained | when performing or auditing the archive |
+| `13-analysis-roadmap.md` | The work read as analysis milestones A0–A9: what each lets someone analyse, which units deliver it, the baseline it is measured against | to see what the graph will be able to answer, and when |
 
 ## Reading order by role
 

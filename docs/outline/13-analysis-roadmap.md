@@ -1,0 +1,96 @@
+# 13 — Analysis roadmap
+
+**Status:** adopted by the owner 2026-11-28 (ND-12; order amendment of that date in `07-milestones.yaml`).
+
+`07-milestones.yaml` orders the work by what gets built. This file reads the same work through one question: **what can someone analyse once it lands?** Each analysis milestone (A0–A9) names the questions it lets a developer, CI job or agent answer, the units that deliver it, and a demo on a real workspace. Stories stay in `07-milestones.yaml`; this file is the map.
+
+## Baseline
+
+Measured 2026-11-28 on `yggdrasil-monorepo` (a Python and TypeScript monorepo of about 30,000 directories) at commit `8a13dab` (branch `feat/gitignore`, which applies `.gitignore` and leaves tests out), with an in-memory index read back through `engine.inspect`:
+
+| | Count |
+|---|---|
+| Files indexed / folders | 2,415 / 729 |
+| Python modules, types, methods | 496, 670, 3,405 |
+| CALL nodes | 25,030 |
+| CALLS edges | 8,976: 5,777 to the Python standard library, 3,199 within the same file, **0 across files** |
+| IMPORTS / INHERITS_FROM edges | **0 / 0** (3,602 IMPORT nodes recorded) |
+| TS, TSX, JS files | 628 listed, **no code tier** |
+| Query surface | none (`cpg query` and FalkorDB are U5; MCP is U10) |
+| Findings | none (no analysis command) |
+
+Each milestone's demo reruns this census and compares.
+
+## The milestones
+
+### A0 — Inventory (done)
+- **Enables:** what is in the repository. Files and folders, Python classes, functions, parameters and members, calls within one file, a live picture in the browser and in VS Code, `cpg verify`.
+- **Delivered by:** U0–U4, U6a.
+
+### A1 — Python, across files
+- **Enables:** who imports this module; who calls this function from another file; class hierarchies. These are the first questions a per-file tool cannot answer.
+- **Delivered by:** U6c.2 (the chain runs inside `index` and `watch`; `identity-invariants` and `resolution-health` go live), U6c.3 (resolver harness v1). U6c.1 built the chain, and the engine's `resolvers` slot is still a SEAT.
+- **Demo:** IMPORTS, cross-file CALLS and INHERITS_FROM above 0 on the baseline workspace; `cpg verify` reports resolution health (resolved, external and unresolved by reason).
+
+### A2 — First findings
+- **Enables:** a lint-style report for a terminal or a CI job, each finding at `file:line`:
+  - import cycles between modules (strongly connected components over IMPORTS);
+  - hub modules and functions (fan-in and fan-out);
+  - unresolved imports (a missing dependency or a broken path);
+  - size smells already in the graph: long parameter lists, large classes, large modules.
+- **Delivered by:** U6d (`cpg analyze`, ND-12).
+- **Demo:** the report on the baseline workspace, read by the owner for false positives.
+
+### A3 — The whole workspace: TypeScript and JavaScript
+- **Enables:** A1 and A2 over TS, TSX and JS: cycles, hubs and import health in the frontend and the JS packages, not only in Python.
+- **Delivered by:** U6b.1 (TS/TSX adapter), the TS import resolver (U6c.1's TS half: `tsconfig` paths, workspace packages).
+- **Demo:** a code tier and resolved imports for the baseline's 628 TS/TSX/JS files; `cpg analyze` reports on both languages.
+
+### A4 — Ask anything: a queryable store
+- **Enables:** open questions in Cypher ("every function under `apps/` that calls into `packages/graph-service`"); a graph that outlives the process, so CI and agents read it without indexing again.
+- **Delivered by:** U5.1 (FalkorStore, one atomic statement per file), U5.2 (`cpg query`, `cpg doctor`).
+- **Demo:** `cpg index --store falkor`, then `cpg query` reproduces A2's cycle count.
+
+### A5 — Findings that stay true while you edit
+- **Enables:** A2's findings in `cpg watch` and in the VS Code panel within the save budget, including when a changed interface affects other files.
+- **Delivered by:** U7.1 (interface-hash gating, bounded cascade), U7.2 (scale fixture, freshness statement).
+- **Demo:** saving a file that closes an import cycle shows the diagnostic without a rescan.
+
+### A6 — Method calls
+- **Enables:** `obj.method()` linked to its definition. CLI-only resolution reaches about a third of achievable call edges, and the whole gap is receiver typing (`06-measurements.yaml` → resolution). This recall is what A7's answers rest on.
+- **Delivered by:** U8 (basedpyright as a subprocess), U9 (tsserver, after its spike).
+- **Demo:** call recall reported against the measured ceiling, with zero disagreements against the oracle.
+
+### A7 — Dead code and change impact
+- **Enables:** unused functions, classes and exports; "what breaks if I change this" (transitive callers and importers); the path between two symbols.
+- **Delivered by:** new `cpg analyze` rules over configured entry points (program mains, handlers, exported package surfaces). Stories are written when A6 lands (DL-2).
+- **Why after A6:** with a third of calls linked, most dead-code findings would be false.
+- **Demo:** the dead-code list on the baseline workspace, sampled by the owner for precision.
+
+### A8 — Architecture metrics
+- **Enables:** the module dependency graph, coupling and cohesion, communities, centrality and betweenness (`00-charter.md` §1).
+- **Delivered by:** U10.2.1 (overlay job: TARGETS, DEPENDS_ON, COMMUNITY, off the hot path; DL-8).
+- **Open:** layer rules ("`packages/*` must not import `apps/*`") as an analyze rule. Persisted layer rules are a v1 non-goal (`00-charter.md` §6); this needs an owner decision first.
+- **Demo:** a community list with cohesion scores in the inspector.
+
+### A9 — Agents
+- **Enables:** coding agents ask callers, callees, impact and findings through at most 12 read-only MCP tools, every answer stamped with freshness.
+- **Delivered by:** U10.1 (`apps/mcp`); findings becomes one of the analytics tools AM-3 leaves open.
+- **Demo:** Claude Code connected to `cpg mcp` answers "who calls X" and "what breaks if I change Y" on the baseline workspace.
+
+## Order
+
+```
+A0 → A1 → A2 → A3 → A4 → A5
+           └─────────── A6 → A7 → A8 → A9
+```
+
+A2 needs only A1. A3 widens A1 and A2. A9 reads through A4's store. A7 needs A6. A5 and A6 are independent.
+
+In unit terms: U6c.2, U6c.3, U6d, U6b, U5, U7, U8, U9, A7's rules, U10.2, U10.1, U10.3. The amendment in `07-milestones.yaml` records the changes from the original order.
+
+## Trust rules for findings
+
+- A rule ships with a fixture holding planted violations **and** planted near-misses; precision comes first.
+- A finding that depends on resolution says so: when the edges it needs are unresolved, the report counts them instead of guessing.
+- Thresholds are configuration; their defaults are proposed with measured evidence and set by the owner.
