@@ -424,7 +424,9 @@ function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
 const LITERAL_ALL_STRING = /^[uUrR]?('''|"""|'|")([\p{ID_Start}_][\p{ID_Continue}]*)\1$/u;
 
 function readLiteralAll(value: SyntaxNode | undefined): readonly string[] | undefined {
-  if (value === undefined || (value.type !== 'list' && value.type !== 'tuple')) return undefined;
+  const sequence =
+    value?.type === 'list' || value?.type === 'tuple' || value?.type === 'expression_list';
+  if (value === undefined || !sequence) return undefined;
   const names: string[] = [];
   for (const child of value.namedChildren) {
     if (child.type === 'comment') continue;
@@ -442,7 +444,8 @@ function readLiteralAll(value: SyntaxNode | undefined): readonly string[] | unde
  * (`X = 1`, `X: int = 1`, `X: int`, the first name of `a = b = 1`): a MEMBER named by it, typeText its
  * `type` field (omitted when absent or containing U+0000; decision 115, C-EXTRACT I19), value its
  * `right` field when present. Only when `container` is `'MODULE'`, `left.text` is `'__all__'`, and
- * `right` is a `list` or `tuple` whose named children (ignoring `comment` nodes) are all `string`
+ * `right` is a `list`, a `tuple` or an `expression_list` (an unparenthesized tuple, `'a', 'b'`)
+ * whose named children (ignoring `comment` nodes) are all `string`
  * nodes matching `^[uUrR]?('''|"""|'|")(NAME)\1$` with `NAME` a Python identifier
  * (`[\p{ID_Start}_][\p{ID_Continue}]*`), `allNames` holds those names in order (`[]` for an empty
  * list or tuple; decision 134); in every other case there is no `allNames`. A `left` identifier
