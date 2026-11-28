@@ -376,6 +376,30 @@ new_decisions:
     reopen_when: "a backend with moveEvents 'native' is added (then BMO-131); or the consumer property is shown to pass with a rule reverted"
     unit: U4.1.2 (rules 1-2), U4.1.1 (pairing, INV-6), U4.1.2 session (directory walk)
 
+  - id: ND-12
+    title: A findings command, cpg analyze, and the analysis roadmap
+    decided_on: 2026-11-28
+    decided_by: owner
+    statement: >
+      (1) `cpg analyze [dir]` reports findings over the graph: import cycles, fan-in and fan-out hubs,
+      unresolved imports, and size smells, each at a file and range, as text, JSON or SARIF; it exits 3 when
+      a finding passes its threshold, as `cpg verify` does when a check fails. (2) Rules are pure functions of
+      a GraphPayload, so they need no store and give the same answer on memory and FalkorDB. Thresholds live
+      in cpg.config.yaml under `analyze`. (3) The VS Code host shows the findings as diagnostics. (4) The work
+      is ordered by what it lets someone analyse (13-analysis-roadmap.md); the order amendment of this date in
+      07-milestones.yaml records the unit order.
+    rationale: >
+      The charter's first goal is code quality (00-charter §5), yet no milestone before U10 turns the graph
+      into a finding, and the rest of the plan is infrastructure. Measured at 8a13dab on a real monorepo, the
+      graph held 25,030 calls and no cross-file edge: a findings command right after cross-file resolution
+      shows whether the graph answers real questions before FalkorDB, cascade and the LSP resolver are built.
+    consequences:
+      - U6 gains feature U6d; its gate adds the owner's review of a findings report on a real workspace
+      - U6b runs after U6d, and U10.2 (overlay) before U10.1 (MCP)
+      - dead code and change impact wait for U8's recall (13-analysis-roadmap.md A7)
+    reopen_when: "the A2 report on a real workspace is mostly false positives for a reason the graph cannot fix before U8"
+    unit: U6d
+
 vision_decisions:
   # 2026-09-11 session; status reconciled 2026-09-16 (LA1) and against DQ/F/ND above.
   - { id: VD-01, text: "Cypher is a hard requirement.", status: in-force, note: "Scope was narrowed to the FalkorDB tier; HO-b rank 3 restores its reach at U5." }
