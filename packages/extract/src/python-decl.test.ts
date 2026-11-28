@@ -680,3 +680,25 @@ describe('post-implementation (sabotage #12): a dotted base never carries a buil
     });
   });
 });
+
+// Post-implementation (the controller probe, sprint 46): an unparenthesized tuple, the form
+// asyncio's submodules write (`__all__ = 'iscoroutinefunction', 'iscoroutine'`), is a literal tuple
+// to CPython's ast; the grammar calls it an `expression_list`.
+describe('post-implementation (probe): an unparenthesized tuple is a literal __all__', () => {
+  it.each([
+    ["__all__ = 'a', 'b'", ['a', 'b']],
+    ["__all__ = 'a',", ['a']],
+  ])('%j gives allNames', async (source, allNames) => {
+    expect(await classifyAt(`${source}\n`, 0)).toMatchObject({
+      name: '__all__',
+      allNames,
+      value: 'expression_list@0:10',
+    });
+  });
+
+  it('one that holds a name is none', async () => {
+    const got = await classifyAt("__all__ = 'a', x\n", 0);
+    expect(got).toMatchObject({ name: '__all__', value: 'expression_list@0:10' });
+    expect(got).not.toHaveProperty('allNames');
+  });
+});
