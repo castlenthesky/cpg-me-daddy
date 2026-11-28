@@ -31,6 +31,7 @@ import type {
 import type {
   DefinitionLookup,
   DefinitionSite,
+  ImportBindingRef,
   RefKind,
   RefSite,
   ResolveDiagnostics,
@@ -82,6 +83,13 @@ describe('WorkspacePath on every resolve and watch path (SEAM-3)', () => {
     expectTypeOf<Parameters<DefinitionLookup['symbolAt']>[0]>().toEqualTypeOf<WorkspacePath>();
     expectTypeOf<Parameters<DefinitionLookup['symbolNamed']>[0]>().toEqualTypeOf<WorkspacePath>();
     expectTypeOf<Parameters<DefinitionLookup['isIndexed']>[0]>().toEqualTypeOf<WorkspacePath>();
+    // r2 (review 8): decision 130's read takes a WorkspacePath and returns readonly bindings.
+    expectTypeOf<
+      Parameters<DefinitionLookup['importBindings']>[0]
+    >().toEqualTypeOf<WorkspacePath>();
+    expectTypeOf<ReturnType<DefinitionLookup['importBindings']>>().toEqualTypeOf<
+      readonly ImportBindingRef[]
+    >();
     expectTypeOf<Parameters<Resolver['fileChanged']>[0]>().toEqualTypeOf<WorkspacePath>();
     expectTypeOf<ExtractRefSite['filePath']>().toEqualTypeOf<WorkspacePath>();
   });

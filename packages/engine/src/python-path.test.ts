@@ -1,7 +1,8 @@
 // PythonPathResolver over real parsed files (controller decision 125: real-parsed-file resolve tests
 // live in packages/engine). Expected values: each Python rung's [resolution] section (fixtures/ladder,
-// hand-written from the source), and for the package workspace below, python-path.ts's rules applied
-// by hand to the source text; never captured from running cpg.
+// hand-written from the source), and for the workspaces below, python-path.ts's rules and controller
+// decisions 126 (bases), 127 (null never replaces an inspected reason), 129 (per-scope imports) and
+// 130 (re-exports) applied by hand to the source text; never captured from running cpg.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -58,13 +59,16 @@ async function resolveAll(set: ExtractedFileSet, resolver: Resolver) {
   return batches;
 }
 
-const lineOf = (e: EdgeElement) =>
-  `${e.type} ${e.from.key} -> ${e.to.key} status=${String(e.properties['status'])}`;
+/** A [resolution] line: CALLS and IMPORTS carry `status`, INHERITS_FROM `relation` (schema 04). */
+const lineOf = (e: EdgeElement) => {
+  const key = e.type === 'INHERITS_FROM' ? 'relation' : 'status';
+  return `${e.type} ${e.from.key} -> ${e.to.key} ${key}=${String(e.properties[key])}`;
+};
+
+const RESOLUTION_EDGES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
 
 const sortedLines = (edges: readonly EdgeElement[]) =>
-  [
-    ...new Set(edges.filter((e) => e.type === 'CALLS' || e.type === 'IMPORTS').map(lineOf)),
-  ].toSorted();
+  [...new Set(edges.filter((e) => RESOLUTION_EDGES.has(e.type)).map(lineOf))].toSorted();
 
 /**
  * [resolution] lines: applyResolutions' edges alone (what python-path answered), and those together
@@ -73,9 +77,9 @@ const sortedLines = (edges: readonly EdgeElement[]) =>
 async function resolutionLines(files: ReadonlyMap<string, string>) {
   const set = await extractAll(files);
   const chain = new ChainResolver([new PythonPathResolver(), new NullResolver()]);
-  const { edges } = applyResolutions(set, await resolveAll(set, chain));
+  const { edges, report } = applyResolutions(set, await resolveAll(set, chain));
   const extracted = [...set.files.values()].flatMap((f) => f.edges);
-  return { applied: sortedLines(edges), graph: sortedLines([...extracted, ...edges]) };
+  return { applied: sortedLines(edges), graph: sortedLines([...extracted, ...edges]), report };
 }
 
 // ── The ladder ──
@@ -113,7 +117,7 @@ const PY_RUNGS = readdirSync(LADDER, { withFileTypes: true })
   .toSorted();
 
 describe('chain(python-path > null) writes each Python rung [resolution] section', () => {
-  it('finds the nine Python rungs', () => {
+  it('finds the ten Python rungs', () => {
     expect(PY_RUNGS).toEqual([
       '01-empty-module',
       '02-one-function',
@@ -124,6 +128,7 @@ describe('chain(python-path > null) writes each Python rung [resolution] section
       '07-package',
       '08-receiver-call',
       '09-syntax-error',
+      '13-inherits',
     ]);
   });
 
@@ -135,7 +140,8 @@ describe('chain(python-path > null) writes each Python rung [resolution] section
   });
 });
 
-// ── A package workspace: relative and absolute imports, a re-export, a submodule, src/, builtins ──
+// ── A package workspace: relative and absolute imports, a re-export (decision 130), a submodule,
+// src/, builtins ──
 
 const PKG = new Map([
   ['app/__init__.py', 'from .core import Engine\nVERSION = 1\n'],
@@ -183,7 +189,7 @@ describe('PythonPathResolver on a parsed package workspace', () => {
         'app/cli.py import core: unresolved module-binding - 0',
         'app/cli.py import build: resolved - `app/core.py`/build(). 0.6',
         'app/cli.py import missing: unresolved name-not-exported - 0',
-        'app/cli.py import Engine: unresolved name-not-exported - 0',
+        'app/cli.py import Engine: resolved - `app/core.py`/Engine# 0.6',
         'app/cli.py import VERSION: resolved - `app/__init__.py`/VERSION. 0.6',
         'app/cli.py import top: unresolved module-not-found - 0',
         'app/cli.py import os: unresolved module-not-found - 0',
@@ -196,7 +202,7 @@ describe('PythonPathResolver on a parsed package workspace', () => {
         'app/cli.py receiver core: unresolved receiver-unknown - 0',
         'app/cli.py receiver-type core: unresolved receiver-unknown - 0',
         'app/cli.py call unknown: unresolved no-definition - 0',
-        'app/cli.py call Engine: unresolved no-definition - 0',
+        'app/cli.py call Engine: resolved - `app/core.py`/Engine# 0.8',
         'app/use_src.py import assist: resolved - `src/helpers.py`/assist(). 0.6',
         'app/use_src.py call assist: resolved - `src/helpers.py`/assist(). 0.8',
       ].toSorted(),
@@ -211,13 +217,117 @@ describe('PythonPathResolver on a parsed package workspace', () => {
         'CALLS file:app/cli.py:CALL:main:0 -> `app/core.py`/build(). status=resolved',
         'CALLS file:app/cli.py:CALL:main:1 -> site:python-stdlib`print(). status=external',
         'CALLS file:app/cli.py:CALL:main:2 -> site:python-stdlib`len(). status=external',
+        'CALLS file:app/cli.py:CALL:main:5 -> `app/core.py`/Engine# status=resolved',
         'CALLS file:app/core.py:CALL:build:0 -> `app/core.py`/Engine# status=resolved',
         'CALLS file:app/use_src.py:CALL:$root:0 -> `src/helpers.py`/assist(). status=resolved',
         'IMPORTS file:app/__init__.py:IMPORT:$root:0 -> `app/core.py`/Engine# status=resolved',
         'IMPORTS file:app/cli.py:IMPORT:$root:1 -> `app/core.py`/build(). status=resolved',
         'IMPORTS file:app/cli.py:IMPORT:$root:2 -> `app/__init__.py`/VERSION. status=resolved',
+        'IMPORTS file:app/cli.py:IMPORT:$root:2 -> `app/core.py`/Engine# status=resolved',
         'IMPORTS file:app/use_src.py:IMPORT:$root:0 -> `src/helpers.py`/assist(). status=resolved',
       ].toSorted(),
     );
+  });
+});
+
+// ── Bases (decision 126), per-scope imports (129) and a re-exported base (130), parsed ──
+
+const BASES = new Map([
+  ['lib.py', 'class Base:\n    pass\n\n\ndef helper():\n    pass\n'],
+  ['shapes/__init__.py', 'from .impl import Shape\n'],
+  ['shapes/impl.py', 'class Shape:\n    pass\n'],
+  [
+    'app.py',
+    [
+      'import abc',
+      'from lib import Base',
+      'from shapes import Shape',
+      '',
+      '',
+      'class A(Base, metaclass=abc.ABCMeta):',
+      '    pass',
+      '',
+      '',
+      'class B(Shape, abc.ABC):',
+      '    class Inner(A):',
+      '        pass',
+      '',
+      '',
+      'class C(A):',
+      '    pass',
+      '',
+      '',
+      'def f():',
+      '    from lib import helper',
+      '    helper()',
+      '',
+      '',
+      'def g():',
+      '    helper()',
+      '',
+    ].join('\n'),
+  ],
+]);
+
+describe('bases, scopes and re-exports on a parsed workspace (decisions 126, 127, 129, 130)', () => {
+  it('python-path answers every site of every file, by its node and scope', async () => {
+    const set = await extractAll(BASES);
+    const batches = await resolveAll(set, new PythonPathResolver());
+    const got = batches.flatMap((b) =>
+      b.resolutions.map((r) => {
+        const site = set.files.get(b.diagnostics.filePath)?.refSites.find((s) => s.id === r.refId);
+        const what = `${site?.nodeId ?? '?'} ${site?.kind ?? '?'} ${site?.scope ?? '?'} ${site?.nameParts.join('.') ?? '?'}`;
+        return `${what}: ${r.status} ${r.reason ?? '-'} ${r.target?.fqn ?? '-'} ${String(r.confidence)}`;
+      }),
+    );
+    const F = 'file:app.py:METHOD:f';
+    const G = 'file:app.py:METHOD:g';
+    expect(got.toSorted()).toEqual(
+      [
+        'file:shapes/__init__.py:IMPORT:$root:0 import $root Shape: resolved - `shapes/impl.py`/Shape# 0.6',
+        'file:app.py:IMPORT:$root:0 import $root abc: unresolved module-not-found - 0',
+        'file:app.py:IMPORT:$root:1 import $root Base: resolved - `lib.py`/Base# 0.6',
+        'file:app.py:IMPORT:$root:2 import $root Shape: resolved - `shapes/impl.py`/Shape# 0.6',
+        'file:app.py:TYPE_DECL:A base $root Base: resolved - `lib.py`/Base# 0.8',
+        'file:app.py:TYPE_DECL:B base $root Shape: resolved - `shapes/impl.py`/Shape# 0.8',
+        'file:app.py:TYPE_DECL:B base $root abc.ABC: unresolved receiver-unknown - 0',
+        'file:app.py:TYPE_DECL:B.Inner base $root A: resolved - `app.py`/A# 0.9',
+        'file:app.py:TYPE_DECL:C base $root A: resolved - `app.py`/A# 0.9',
+        `file:app.py:IMPORT:f:0 import ${F} helper: resolved - \`lib.py\`/helper(). 0.6`,
+        `file:app.py:CALL:f:0 call ${F} helper: resolved - \`lib.py\`/helper(). 0.8`,
+        `file:app.py:CALL:g:0 call ${G} helper: unresolved no-definition - 0`,
+      ].toSorted(),
+    );
+  });
+
+  it('chain(python-path > null) and applyResolutions: INHERITS_FROM, IMPORTS and CALLS', async () => {
+    const { applied, graph, report } = await resolutionLines(BASES);
+    expect(graph).toEqual(applied);
+    expect(applied).toEqual(
+      [
+        'CALLS file:app.py:CALL:f:0 -> `lib.py`/helper(). status=resolved',
+        'IMPORTS file:app.py:IMPORT:$root:1 -> `lib.py`/Base# status=resolved',
+        'IMPORTS file:app.py:IMPORT:$root:2 -> `shapes/impl.py`/Shape# status=resolved',
+        'IMPORTS file:app.py:IMPORT:f:0 -> `lib.py`/helper(). status=resolved',
+        'IMPORTS file:shapes/__init__.py:IMPORT:$root:0 -> `shapes/impl.py`/Shape# status=resolved',
+        'INHERITS_FROM file:app.py:TYPE_DECL:A -> `lib.py`/Base# relation=extends',
+        'INHERITS_FROM file:app.py:TYPE_DECL:B -> `shapes/impl.py`/Shape# relation=extends',
+        'INHERITS_FROM file:app.py:TYPE_DECL:B.Inner -> `app.py`/A# relation=extends',
+        'INHERITS_FROM file:app.py:TYPE_DECL:C -> `app.py`/A# relation=extends',
+      ].toSorted(),
+    );
+    // Five bases (metaclass= is none), each kind its own denominator (INV-21); python-path looked at
+    // every site, so null's "I never looked" replaces none of its reasons (decision 127).
+    expect([report.siteCount.base, report.statusCount.base, report.unresolvedRate.base]).toEqual([
+      5,
+      { resolved: 4, unresolved: 1 },
+      0.2,
+    ]);
+    expect(report.reasonCount).toEqual({
+      'module-not-found': 1,
+      'receiver-unknown': 1,
+      'no-definition': 1,
+    });
+    expect(report.byResolver).toEqual({ 'python-path': 12 });
   });
 });

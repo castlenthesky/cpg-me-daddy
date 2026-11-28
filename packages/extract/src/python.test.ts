@@ -91,7 +91,8 @@ const EDGE_ROWS: Record<string, object | typeof LATER> = {
   CALLS: emits(...CALL_FROM),
   IN_SCOPE: emits(...CALL_FROM),
   IMPORTS: notMine('resolve-pass'),
-  INHERITS_FROM: LATER,
+  // Decision 126: the extractor emits base ref sites; the resolve pass writes the edge (as IMPORTS).
+  INHERITS_FROM: notMine('resolve-pass'),
   MEMBER_OF: notMine('analysis-pass'),
   ALIAS_OF: notMine('resolve-pass'),
   TAGGED_BY: notMine('meta'),

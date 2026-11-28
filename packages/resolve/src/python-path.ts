@@ -3,9 +3,10 @@
 // cancellation) and no I/O: the archive's existsSync probe and pyproject.toml regex are gone (may_not:
 // synchronous I/O, reading config except through injected seams), so a module is found only in the
 // index, and extra source roots arrive as an option.
-import { isWorkspacePath, makeSymbolFqn, type WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, makeSymbolFqn, MODULE_SCOPE, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
+  ImportBindingRef,
   RefSite,
   Resolution,
   ResolveBatch,
@@ -16,6 +17,8 @@ import type {
   ResolverWorkspace,
 } from './contract';
 import { unresolved } from './resolution';
+
+const MAX_REEXPORT_HOPS = 5;
 
 function dirOf(filePath: string): string {
   const slash = filePath.lastIndexOf('/');
@@ -77,12 +80,12 @@ export interface PythonPathOptions {
 }
 
 /**
- * Resolves Python import and call sites through the DefinitionLookup alone: no type checker, no
- * subprocess, no file read. A wrong cross-file edge is worse than a missing one, so it attempts no
- * inference: a dotted call is `receiver-unknown`, never a guess by its last segment.
+ * Resolves Python import, call and base sites through the DefinitionLookup alone: no type checker,
+ * no subprocess, no file read. A wrong cross-file edge is worse than a missing one, so it attempts
+ * no inference: a dotted call or base is `receiver-unknown`, never a guess by its last segment.
  *
  * id `python-path`, precision `syntactic`; capabilities: extensions `['.py']`, kinds `['call',
- * 'import']`, host `headless`, maxConcurrentFiles `Infinity`.
+ * 'import', 'base']`, host `headless`, maxConcurrentFiles `Infinity`.
  *
  * Paths are WorkspacePaths. The directory of `a/b.py` is `a`; of `b.py`, the root (written `''`
  * here, so `''` joined with `x.py` is `x.py`). The module `a.b` UNDER a directory D is the first of
@@ -97,29 +100,43 @@ export interface PythonPathOptions {
  *   module (`from . import x`) is the base's own package: `base/__init__.py`, else
  *   `base/__init__.pyi`. Otherwise the module under the base (never the absolute roots).
  *
- * An `import` site, by its `importBinding`:
+ * An `import` site, by its `importBinding` (with re-exports, controller decision 130):
  * - none: unresolved `no-definition`;
- * - `imported` `*`: unresolved `wildcard`;
- * - no `imported` (a whole-module import, `import a.b`): unresolved `module-binding` when the module
- *   is found (modules are not answered as symbols), else unresolved `module-not-found`;
- * - otherwise, the module not found: unresolved `module-not-found`. Found as file M:
- *   `symbolNamed(M, imported)` is an fqn: `resolved`, target `{ fqn, filePath: M }`, confidence 0.6;
- *   else when M is a package's `__init__.py`/`__init__.pyi` and the module `imported` under M's
- *   directory is found: unresolved `module-binding` (a submodule); else unresolved
- *   `name-not-exported`.
+ * - otherwise, answer binding B read from file F with hop count h (0 for the site's own binding):
+ *   - `imported` `*`: unresolved `wildcard`;
+ *   - module not found from F: unresolved `module-not-found`;
+ *   - found as file M:
+ *     - no `imported` (a whole-module import, `import a.b`): unresolved `module-binding` (modules
+ *       are not answered as symbols);
+ *     - `symbolNamed(M, imported)` is an fqn: `resolved`, target `{ fqn, filePath: M }`, confidence
+ *       0.6;
+ *     - else let B' be the last element of `definitions.importBindings(M)` whose `local ===
+ *       imported`; when B' exists and is not M's own unaliased submodule import (`B'.module === ''`
+ *       and `B'.imported === B'.local` and `findModule(M, '', B'.relativeDepth) === M`; an aliased
+ *       `from . import core as c` is followed): unresolved `reexport-depth` when `h === 5`, else
+ *       the answer of B' read from M with `h + 1` (for the original ref);
+ *     - else when M is a package's `__init__.py`/`__init__.pyi` and the module `imported` under M's
+ *       directory is found: unresolved `module-binding` (a submodule);
+ *     - else unresolved `name-not-exported`.
  *
- * A `call` site:
+ * Per-scope import bindings (controller decision 129): each `import` site binds
+ * `importBinding.local` (a wildcard binds nothing) in its own `ref.scope`; the last such site in
+ * ref order of a scope decides that scope's binding, storing the import answer's `target`
+ * (`undefined` when unresolved: it unbinds).
+ *
+ * A `call` or `base` site (decision 126: a `base` uses the same rule with its own `scope`):
  * - no `nameParts`: unresolved `no-definition`; more than one: unresolved `receiver-unknown`;
- * - the one name N: `symbolNamed(filePath, N)` is an fqn: `resolved`, target `{ fqn, filePath }`,
- *   confidence 0.9;
- * - else when an `import` site of this batch binds N (`importBinding.local`, a wildcard binds
- *   nothing): the LAST such site in ref order decides. Its answer resolved: `resolved`, its target,
- *   confidence 0.8; otherwise unresolved `no-definition` (an import-bound name is never a builtin);
- * - else when `definitions.hasSymbol(F)`, F = `makeSymbolFqn({ form: 'external', scheme: 'site',
- *   package: 'python-stdlib', descriptors: [{ kind: 'method', name: N }] })` (the SYMBOL the
- *   extractor's builtin table mints for a bare builtin call, I11): `external`, reason `builtin`,
- *   target `{ fqn: F }`, confidence 1;
- * - else unresolved `no-definition`.
+ * - the one name N in scope S:
+ *   1. when `S !== '$root'` and S's bindings have N: its target -> `resolved`, that target,
+ *      confidence 0.8; no target -> unresolved `no-definition`;
+ *   2. else `symbolNamed(filePath, N)` is an fqn: `resolved`, target `{ fqn, filePath }`,
+ *      confidence 0.9;
+ *   3. else when `'$root'`'s bindings have N: as (1) (an import-bound name is never a builtin);
+ *   4. else when `definitions.hasSymbol(F)`, F = `makeSymbolFqn({ form: 'external', scheme: 'site',
+ *      package: 'python-stdlib', descriptors: [{ kind: 'method', name: N }] })` (the SYMBOL the
+ *      extractor's builtin table mints for a bare builtin call, I11): `external`, reason `builtin`,
+ *      target `{ fqn: F }`, confidence 1;
+ *   5. else unresolved `no-definition`.
  *
  * A `receiver` or `receiver-type` site: unresolved `receiver-unknown` (it looked and declined).
  *
@@ -136,7 +153,7 @@ export class PythonPathResolver implements Resolver {
   readonly precision = 'syntactic';
   readonly capabilities: ResolverCapabilities = {
     extensions: ['.py'],
-    kinds: ['call', 'import'],
+    kinds: ['call', 'import', 'base'],
     host: 'headless',
     maxConcurrentFiles: Number.POSITIVE_INFINITY,
   };
@@ -184,22 +201,27 @@ export class PythonPathResolver implements Resolver {
     }
 
     const importAnswers = new Map<number, Resolution>();
-    const importBindings = new Map<string, Resolution['target']>();
+    const bindingsByScope = new Map<string, Map<string, Resolution['target']>>();
     refs.forEach((ref, i) => {
       if (ref.kind !== 'import') return;
       const answer = this.resolveImport(filePath, ref, definitions);
       importAnswers.set(i, answer);
       const binding = ref.importBinding;
       if (binding !== undefined && binding.imported !== '*') {
-        importBindings.set(binding.local, answer.target);
+        let scopeBindings = bindingsByScope.get(ref.scope);
+        if (scopeBindings === undefined) {
+          scopeBindings = new Map();
+          bindingsByScope.set(ref.scope, scopeBindings);
+        }
+        scopeBindings.set(binding.local, answer.target);
       }
     });
 
     const resolutions = refs.map((ref, i): Resolution => {
       const answered = importAnswers.get(i);
       if (answered !== undefined) return answered;
-      if (ref.kind === 'call') {
-        return this.resolveCall(filePath, ref, definitions, importBindings);
+      if (ref.kind === 'call' || ref.kind === 'base') {
+        return this.resolveCall(filePath, ref, definitions, bindingsByScope);
       }
       return unresolved(ref, this.id, 'receiver-unknown');
     });
@@ -226,9 +248,31 @@ export class PythonPathResolver implements Resolver {
   ): Resolution {
     const binding = ref.importBinding;
     if (binding === undefined) return unresolved(ref, this.id, 'no-definition');
+    return this.resolveBinding(filePath, ref, binding, definitions, 0);
+  }
+
+  private isOwnSubmoduleImport(
+    moduleFile: WorkspacePath,
+    binding: ImportBindingRef,
+    definitions: DefinitionLookup,
+  ): boolean {
+    return (
+      binding.module === '' &&
+      binding.imported === binding.local &&
+      this.findModule(moduleFile, '', binding.relativeDepth, definitions) === moduleFile
+    );
+  }
+
+  private resolveBinding(
+    fromFile: WorkspacePath,
+    ref: RefSite,
+    binding: ImportBindingRef,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
     if (binding.imported === '*') return unresolved(ref, this.id, 'wildcard');
     const moduleFile = this.findModule(
-      filePath,
+      fromFile,
       binding.module,
       binding.relativeDepth,
       definitions,
@@ -245,6 +289,13 @@ export class PythonPathResolver implements Resolver {
         confidence: 0.6,
       };
     }
+    const reexport = definitions
+      .importBindings(moduleFile)
+      .findLast((b) => b.local === binding.imported);
+    if (reexport !== undefined && !this.isOwnSubmoduleImport(moduleFile, reexport, definitions)) {
+      if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
+      return this.resolveBinding(moduleFile, ref, reexport, definitions, hops + 1);
+    }
     if (
       isPackageInit(moduleFile) &&
       findUnder(dirOf(moduleFile), binding.imported, definitions) !== undefined
@@ -258,11 +309,26 @@ export class PythonPathResolver implements Resolver {
     filePath: WorkspacePath,
     ref: RefSite,
     definitions: DefinitionLookup,
-    importBindings: ReadonlyMap<string, Resolution['target']>,
+    bindingsByScope: ReadonlyMap<string, ReadonlyMap<string, Resolution['target']>>,
   ): Resolution {
     if (ref.nameParts.length > 1) return unresolved(ref, this.id, 'receiver-unknown');
     const name = ref.nameParts[0];
     if (name === undefined) return unresolved(ref, this.id, 'no-definition');
+
+    const answerFrom = (
+      bindings: ReadonlyMap<string, Resolution['target']> | undefined,
+    ): Resolution | undefined => {
+      if (!bindings?.has(name)) return undefined;
+      const target = bindings.get(name);
+      return target !== undefined
+        ? { refId: ref.id, status: 'resolved', target, resolvedBy: this.id, confidence: 0.8 }
+        : unresolved(ref, this.id, 'no-definition');
+    };
+
+    if (ref.scope !== MODULE_SCOPE) {
+      const local = answerFrom(bindingsByScope.get(ref.scope));
+      if (local !== undefined) return local;
+    }
 
     const sameFile = definitions.symbolNamed(filePath, name);
     if (sameFile !== undefined) {
@@ -275,12 +341,8 @@ export class PythonPathResolver implements Resolver {
       };
     }
 
-    if (importBindings.has(name)) {
-      const target = importBindings.get(name);
-      return target !== undefined
-        ? { refId: ref.id, status: 'resolved', target, resolvedBy: this.id, confidence: 0.8 }
-        : unresolved(ref, this.id, 'no-definition');
-    }
+    const moduleBound = answerFrom(bindingsByScope.get(MODULE_SCOPE));
+    if (moduleBound !== undefined) return moduleBound;
 
     if (name.length > 0 && !name.includes('\u0000')) {
       const builtinFqn = makeSymbolFqn({

@@ -43,6 +43,7 @@ export function callSite(id: string, row: number): RefSite {
     nodeId: `file:m.py:CALL:$root:${String(row)}`,
     filePath: FILE,
     kind: 'call',
+    scope: '$root',
     position: { row, column: 4 },
     nameParts: [id],
   };
@@ -89,6 +90,7 @@ export const NO_DEFINITIONS: DefinitionLookup = {
   symbolNamed: () => undefined,
   hasSymbol: () => false,
   isIndexed: () => false,
+  importBindings: () => [],
 };
 
 export const WORKSPACE: ResolverWorkspace = { rootPath: '/ws', definitions: NO_DEFINITIONS };
@@ -286,6 +288,45 @@ export const CHAIN_CASES: readonly ChainCase[] = [
         ['a unresolved l3 name-not-exported', 'b dynamic l3 -'],
         got,
       );
+    },
+  },
+  {
+    // Decision 127 (INV-9 amended: the last INSPECTING answer wins). A no-resolver answer, any
+    // link's, says "I never looked" (INV-14), so it never replaces a kept answer: not an inspected
+    // reason (a), not a dynamic (b), not an earlier no-resolver (c). It still stands where nothing
+    // else answered (d), and a later inspecting answer replaces it (c).
+    id: 'INV-9d',
+    text: 'a no-resolver answer never replaces a kept answer; a later inspecting one replaces it',
+    async run(make) {
+      const never = ans('unresolved', 'no-resolver');
+      const l1 = link('l1', [
+        at(A, ans('unresolved', 'module-not-found')),
+        at(B, ans('dynamic')),
+        at(C, never),
+        at(D, never),
+      ]);
+      const l2 = link('l2', [at(A, never), at(B, never), at(C, never), at(D, never)]);
+      const l3 = link('l3', [
+        at(A, never),
+        at(B, never),
+        at(C, ans('unresolved', 'name-not-exported')),
+        at(D, never),
+      ]);
+      const got = await answers(make, [l1, l2, l3], [A, B, C, D]);
+      return [
+        ...differ(
+          'INV-9d',
+          'answers',
+          [
+            'a unresolved l1 module-not-found',
+            'b dynamic l1 -',
+            'c unresolved l3 name-not-exported',
+            'd unresolved l1 no-resolver',
+          ],
+          got,
+        ),
+        ...differ('INV-9d', 'l3 asked', [['a', 'b', 'c', 'd']], asked(l3)),
+      ];
     },
   },
   {

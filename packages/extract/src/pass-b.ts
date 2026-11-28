@@ -67,6 +67,14 @@ interface Region {
   readonly shadow: ReadonlySet<string>;
 }
 
+/**
+ * A ref site's `scope` (controller decision 129): its region's METHOD id when a METHOD body holds it,
+ * else `$root`.
+ */
+function siteScope(region: Region): string {
+  return region.enclosing.label === 'METHOD' ? region.enclosing.id : MODULE_SCOPE;
+}
+
 function nodeRange(node: SyntaxNode): SourceRange {
   return {
     startRow: node.startPosition.row,
@@ -118,13 +126,19 @@ const position = (node: SyntaxNode) => ({
  * - else nothing: no edge and no SYMBOL (no bare-name SYMBOL for what was not attributed). A receiver
  *   call (`self.f()`, `g.greet()`) never gets CALLS here, whatever its name.
  *
- * Ref sites (C-EXTRACT RefSite; I12, I20), all with `filePath` the path and `nodeId` the CALL's id; ids
- * unique within the file (archive refSites.ts: the CALL id, `<id>#recv`, `<id>#type`):
- * - one `call` site per CALL with a `nameNode`: position its start (the LAST callee segment, I20),
- *   nameParts the CallInfo's; no `declined` (the extractor does not know it will not resolve);
- * - when `receiverNode` is set, a `receiver` and a `receiver-type` site: position the start of
- *   receiverNode, nameParts the call's minus its last segment, `declined: 'receiver-unknown'` (v1
- *   answers none, so the gap is counted).
+ * Ref sites (C-EXTRACT RefSite; I12, I20, decisions 126, 129), all with `filePath` the path and
+ * `scope` the enclosing METHOD's id when a METHOD body holds the site else `$root`; ids unique within
+ * the file (archive refSites.ts: the CALL id, `<id>#recv`, `<id>#type`; `<TYPE_DECL id>#base<k>`):
+ * - one `call` site per CALL with a `nameNode`: nodeId the CALL's id, position its start (the LAST
+ *   callee segment, I20), nameParts the CallInfo's; no `declined` (the extractor does not know it
+ *   will not resolve);
+ * - when `receiverNode` is set, a `receiver` and a `receiver-type` site: nodeId the CALL's id,
+ *   position the start of receiverNode, nameParts the call's minus its last segment, `declined:
+ *   'receiver-unknown'` (v1 answers none, so the gap is counted);
+ * - for each declared TYPE_DECL, after its decorators' CALL visits, one `base` site per entry of
+ *   `info.bases`: id `<TYPE_DECL id>#base<k>` (k its 0-based index), nodeId the TYPE_DECL's id,
+ *   scope `$root`, position the start of `base.nameNode`, nameParts `base.nameParts`; no `declined`,
+ *   no `importBinding`. Bases are still not walked for CALLs.
  *
  * REACHING_DEF (archive resolveArg; "last match wins"): for each arg with an `identifier`, unless the
  * region's `adapter.localBindings` (of the METHOD body; in `$root`, of the statement or the initializer)
@@ -200,6 +214,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         nodeId: id,
         filePath: path,
         kind: 'import',
+        scope: siteScope(region),
         position: position(entry.nameNode),
         nameParts: entry.nameParts,
         importBinding: entry.binding,
@@ -273,6 +288,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         nodeId: id,
         filePath: path,
         kind: 'call',
+        scope: siteScope(region),
         position: position(info.nameNode),
         nameParts: info.nameParts,
       });
@@ -281,6 +297,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const receiver = {
         nodeId: id,
         filePath: path,
+        scope: siteScope(region),
         position: position(info.receiverNode),
         nameParts: info.nameParts.slice(0, -1),
         declined: 'receiver-unknown',
@@ -355,6 +372,19 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const verdict = adapter.classifyExpression?.(part);
       if (verdict?.emits === 'CALL' && verdict.kind === 'decorator') {
         visit(part, inRoot(undefined, container, containerId));
+      }
+    }
+    if (info.declares === 'TYPE_DECL') {
+      for (const [k, base] of (info.bases ?? []).entries()) {
+        builder.addRefSite({
+          id: `${declared.id}#base${String(k)}`,
+          nodeId: declared.id,
+          filePath: path,
+          kind: 'base',
+          scope: MODULE_SCOPE,
+          position: position(base.nameNode),
+          nameParts: base.nameParts,
+        });
       }
     }
     if (info.declares === 'METHOD' && info.body !== undefined) {

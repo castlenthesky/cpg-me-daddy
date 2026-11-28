@@ -214,7 +214,7 @@ const ofRung = (rung: string): Fact[] =>
     .flatMap(({ file }) => emitted(file).facts);
 
 describe('fixtures/ladder through the real grammar and extract', () => {
-  it('extracts every Python file of rungs 01-09 and both fixtures ok, syntax errors included', () => {
+  it('extracts every Python file of rungs 01-09, 13 and both fixtures ok, syntax errors included', () => {
     expect(extracted.map((e) => `${e.rung}/${e.path} ${e.outcome.kind}`)).toEqual(
       expect.arrayContaining([
         '01-empty-module/main.py ok',
@@ -223,9 +223,11 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'pass-a/broken.py ok',
         'pass-a/decl.py ok',
         'pass-b/calls.py ok',
+        '13-inherits/base.py ok',
+        '13-inherits/main.py ok',
       ]),
     );
-    expect(extracted.length).toBe(15);
+    expect(extracted.length).toBe(17);
     expect(extracted.filter((e) => e.outcome.kind !== 'ok')).toEqual([]);
   });
 
@@ -250,11 +252,12 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     );
     const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
     expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
-    // Counted in the expected files: rungs 01-09 hold 2+5+9+8+15+10+14+13+5, the Pass A fixture 82,
-    // the Pass B fixture 48 (19 nodes, 10 DECLARES, 8 HAS_PARAM, 11 DEFINES).
-    expect(wanted.filter(({ rung }) => !OWN.has(rung)).length).toBe(81);
+    // Counted in the expected files: rungs 01-09 hold 2+5+9+8+15+10+14+13+5, rung 13 13 (5 nodes,
+    // 3 DECLARES, 5 DEFINES), the Pass A fixture 82, the Pass B fixture 48 (19 nodes, 10 DECLARES,
+    // 8 HAS_PARAM, 11 DEFINES).
+    expect(wanted.filter(({ rung }) => !OWN.has(rung)).length).toBe(94);
     expect(wanted.filter(({ rung }) => rung === 'pass-a').length).toBe(82);
-    expect(wanted.length).toBe(211);
+    expect(wanted.length).toBe(224);
   });
 
   it('emits every Pass B line of a .py file it can know, with its listed properties (U6a.2-4a)', () => {
@@ -284,13 +287,15 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     );
     const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
     expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
-    // Counted in the expected files: rungs 06 and 07 hold one IMPORT and its DECLARES each.
+    // Counted in the expected files: rungs 06, 07 and 13 hold one IMPORT and its DECLARES each.
     // r2 (review 1): compared sorted, whatever order the directory listing gives.
     expect(wanted.map(({ rung, w }) => `${rung} ${w.head}`).toSorted()).toEqual([
       '06-import DECLARES',
       '06-import IMPORT',
       '07-package DECLARES',
       '07-package IMPORT',
+      '13-inherits DECLARES',
+      '13-inherits IMPORT',
     ]);
   });
 

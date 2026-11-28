@@ -41,24 +41,29 @@ describe('verifyResolverContract: the real resolvers conform', () => {
     expect(await verifyResolverContract(name, make)).toEqual([]);
   });
 
-  it('chain(python-path > null) conforms on every case but INV-14', async () => {
-    const problems: string[] = [];
-    for (const c of RESOLVER_CASES.filter((x) => x.id !== 'INV-14'))
-      problems.push(...(await runResolverCase(c, pyThenNull)));
-    expect(problems).toEqual([]);
+  it('chain(python-path > null) conforms on every case, INV-14 included', async () => {
+    expect(await verifyResolverContract('chain(python-path > null)', pyThenNull)).toEqual([]);
   });
 
-  // New stop-list item (sprint 44): INV-9's "the LAST of equal-rank open answers wins" lets the null
-  // link's no-resolver replace python-path's inspected reason, so the chain, which looked, answers
-  // "I never looked". Pinned so the conflict is seen when it is settled; not a python-path defect.
-  it('chain(python-path > null) answers no-resolver where python-path looked (INV-9 vs INV-14)', async () => {
-    const c = RESOLVER_CASES.find((x) => x.id === 'INV-14');
-    const problems = c === undefined ? ['no INV-14 case'] : await runResolverCase(c, pyThenNull);
-    expect(problems).toEqual([
-      'INV-14: file:m.py:IMPORT:$root:1#0 (import) answered no-resolver',
-      'INV-14: file:m.py:IMPORT:$root:2#0 (import) answered no-resolver',
-      'INV-14: file:m.py:CALL:main:6 (call) answered no-resolver',
-      'INV-14: file:m.py:CALL:main:7 (call) answered no-resolver',
+  // Decision 127 settles the sprint 44 stop-list item: null's "I never looked" no longer replaces a
+  // reason python-path inspected (INV-9 amended: the last INSPECTING answer), so the chain says why.
+  it('chain(python-path > null) keeps every python-path answer, the open ones included', async () => {
+    const f = suiteFixture();
+    const chain = pyThenNull();
+    await chain.open(f.workspace);
+    const { resolutions } = await chain.resolve(f.filePath, f.refs);
+    expect(resolutions.map((r) => `${r.status} ${r.reason ?? '-'} ${r.resolvedBy}`)).toEqual([
+      'resolved - python-path',
+      'unresolved module-not-found python-path',
+      'unresolved wildcard python-path',
+      'resolved - python-path',
+      'external builtin python-path',
+      'unresolved receiver-unknown python-path',
+      'unresolved receiver-unknown python-path',
+      'unresolved receiver-unknown python-path',
+      'unresolved no-definition python-path',
+      'resolved - python-path',
+      'resolved - python-path',
     ]);
   });
 
@@ -78,6 +83,8 @@ describe('verifyResolverContract: the real resolvers conform', () => {
       'unresolved receiver-unknown - - 0',
       'unresolved no-definition - - 0',
       `resolved - ${MAIN_FQN} m.py 0.9`,
+      // decision 126: `class K(helper)`, bound by the $root import of helper
+      `resolved - ${HELPER_FQN} util.py 0.8`,
     ]);
   });
 });

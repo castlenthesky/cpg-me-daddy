@@ -54,6 +54,7 @@ const site = (over: Partial<RefSite> = {}): RefSite => ({
   nodeId: FN,
   filePath: PATH,
   kind: 'call',
+  scope: '$root',
   position: { row: 0, column: 4 },
   nameParts: ['greet'],
   ...over,
@@ -214,6 +215,7 @@ describe('ElementBuilder: each rule fails as its own invariant', () => {
     ],
     ['I19: NUL in a site id (r2)', { refSites: [site({ id: `s${NUL}` })] }, 'I19'],
     ['I19: NUL in a site node id (r2)', { refSites: [site({ nodeId: `${FN}${NUL}` })] }, 'I19'],
+    ['I19: NUL in a site scope', { refSites: [site({ scope: `${FN}${NUL}` })] }, 'I19'],
     [
       'I19: NUL in a binding module (r2)',
       { refSites: [site({ importBinding: { ...binding('j'), module: NUL } })] },

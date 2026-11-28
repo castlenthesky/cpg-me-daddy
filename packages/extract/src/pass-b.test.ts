@@ -297,6 +297,7 @@ describe('a CALL node, its IN_SCOPE, its ref sites (I12, I20)', () => {
     const receiver = {
       nodeId: C,
       filePath: 'main.py',
+      scope: 'file:main.py:METHOD:main',
       position: { row: 1, column: 4 },
       nameParts: ['obj'],
       declined: 'receiver-unknown',
@@ -306,6 +307,7 @@ describe('a CALL node, its IN_SCOPE, its ref sites (I12, I20)', () => {
         nodeId: C,
         filePath: 'main.py',
         kind: 'call',
+        scope: 'file:main.py:METHOD:main',
         position: { row: 1, column: 8 },
         nameParts: ['obj', 'method'],
       },
@@ -330,6 +332,7 @@ describe('a CALL node, its IN_SCOPE, its ref sites (I12, I20)', () => {
     const recv = {
       nodeId: call('main', 1),
       filePath: 'main.py',
+      scope: 'file:main.py:METHOD:main',
       position: { row: 7, column: 4 },
       nameParts: ['g'],
       declined: 'receiver-unknown',
@@ -339,6 +342,7 @@ describe('a CALL node, its IN_SCOPE, its ref sites (I12, I20)', () => {
         nodeId: call('main', 0),
         filePath: 'main.py',
         kind: 'call',
+        scope: 'file:main.py:METHOD:main',
         position: { row: 6, column: 8 },
         nameParts: ['Greeter'],
       },
@@ -346,6 +350,7 @@ describe('a CALL node, its IN_SCOPE, its ref sites (I12, I20)', () => {
         nodeId: call('main', 1),
         filePath: 'main.py',
         kind: 'call',
+        scope: 'file:main.py:METHOD:main',
         position: { row: 7, column: 6 },
         nameParts: ['g', 'greet'],
       },
@@ -657,6 +662,7 @@ describe('decorators: a decorated function gets a METHOD and a CALL of kind deco
         nodeId: call('$root', 0),
         filePath: 'main.py',
         kind: 'call',
+        scope: '$root',
         position: { row: 4, column: 1 },
         nameParts: ['dec'],
       },
@@ -664,6 +670,7 @@ describe('decorators: a decorated function gets a METHOD and a CALL of kind deco
     const recv = {
       nodeId: call('$root', 3),
       filePath: 'main.py',
+      scope: '$root',
       position: { row: 15, column: 5 },
       nameParts: ['m'],
       declined: 'receiver-unknown',
@@ -673,6 +680,7 @@ describe('decorators: a decorated function gets a METHOD and a CALL of kind deco
         nodeId: call('$root', 3),
         filePath: 'main.py',
         kind: 'call',
+        scope: '$root',
         // `    @m.setter`: `@` 4, `m` 5, `.` 6, `setter` 7 (I20: the last segment)
         position: { row: 15, column: 7 },
         nameParts: ['m', 'setter'],

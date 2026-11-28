@@ -7,7 +7,7 @@ import type { RefKind, Resolution, ResolveBatch, ResolveReport } from './contrac
 import { createDefinitionLookup } from './lookup';
 import { statusRank } from './resolution';
 
-const REF_KINDS: readonly RefKind[] = ['call', 'import', 'receiver', 'receiver-type'];
+const REF_KINDS: readonly RefKind[] = ['call', 'import', 'receiver', 'receiver-type', 'base'];
 type StatusCounts = ResolveReport['statusCount'];
 
 /**
@@ -30,18 +30,21 @@ type StatusCounts = ResolveReport['statusCount'];
  * An answer of rank >= 2 (resolved, ambiguous, external) names a symbol by `target.fqn` when it has
  * a target (the target wins, never falling back to `definition`), else by
  * `symbolAt(definition.filePath, row, column)`. It yields an edge only when that fqn exists
- * (`hasSymbol`, INV-13) and the site's kind is `call` or `import`; otherwise it counts in
- * `droppedNoSymbol` (INV-26), and its status stays what the answer said. A `receiver` or
+ * (`hasSymbol`, INV-13) and the site's kind is `call`, `import`, or a `base` whose status is
+ * `resolved` or `external` (an `ambiguous` base yields none, controller decision 126); otherwise it
+ * counts in `droppedNoSymbol` (INV-26), and its status stays what the answer said. A `receiver` or
  * `receiver-type` answer never yields an edge in v1 (neither edge type is admitted) and never touches
  * a call's edge. An answer of rank <= 1 yields nothing.
  *
  * - call: CALLS from the CALL (`site.nodeId`, by id) to the SYMBOL (by fqn), properties
  *   `{ status, reason?, confidence, resolvedBy }` (reason only when the answer has one).
  * - import: IMPORTS from the IMPORT to the SYMBOL, properties `{ status }` (the schema's only one).
+ * - base: INHERITS_FROM from the TYPE_DECL (`site.nodeId`, by id) to the SYMBOL (by fqn), properties
+ *   `{ relation: 'extends' }` (controller decision 126).
  * - One edge per (type, from, to): the first site's; a later site that lands on it adds no edge and
  *   is not dropped.
  *
- * Report: `siteCount` and `statusCount` carry all four kinds (0 / `{}` when none); `statusCount`'s
+ * Report: `siteCount` and `statusCount` carry all five kinds (0 / `{}` when none); `statusCount`'s
  * inner records, `reasonCount` and `byResolver` hold only values seen. `unresolvedRate[kind]` =
  * `statusCount[kind].unresolved` / `siteCount[kind]` for each kind with sites (absent otherwise,
  * INV-21); `degradedBatches` the batches with `diagnostics.degraded` (INV-25); `edgeCount`
@@ -61,8 +64,14 @@ export function applyResolutions(
     for (const r of resolutions) byRef.set(r.refId, r);
   }
 
-  const siteCount = { call: 0, import: 0, receiver: 0, 'receiver-type': 0 };
-  const statusCount: StatusCounts = { call: {}, import: {}, receiver: {}, 'receiver-type': {} };
+  const siteCount = { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0 };
+  const statusCount: StatusCounts = {
+    call: {},
+    import: {},
+    receiver: {},
+    'receiver-type': {},
+    base: {},
+  };
   const reasonCount: ResolveReport['reasonCount'] = {};
   const byResolver = new Map<string, number>();
   const edges: EdgeElement[] = [];
@@ -90,18 +99,29 @@ export function applyResolutions(
         ? answer.target.fqn
         : def && definitions.symbolAt(def.filePath, def.position.row, def.position.column);
     const isCall = site.kind === 'call';
-    if ((!isCall && site.kind !== 'import') || fqn === undefined || !definitions.hasSymbol(fqn)) {
+    const isImport = site.kind === 'import';
+    const baseAllowed =
+      site.kind === 'base' && (answer.status === 'resolved' || answer.status === 'external');
+    if (
+      (!isCall && !isImport && !baseAllowed) ||
+      fqn === undefined ||
+      !definitions.hasSymbol(fqn)
+    ) {
       droppedNoSymbol += 1;
       continue;
     }
 
-    const type = isCall ? 'CALLS' : 'IMPORTS';
+    const type = isCall ? 'CALLS' : isImport ? 'IMPORTS' : 'INHERITS_FROM';
     const key = `${type}\0${site.nodeId}\0${fqn}`;
     if (seen.has(key)) continue;
     seen.add(key);
     edges.push({
       type,
-      from: { by: 'id', label: isCall ? 'CALL' : 'IMPORT', key: site.nodeId },
+      from: {
+        by: 'id',
+        label: isCall ? 'CALL' : isImport ? 'IMPORT' : 'TYPE_DECL',
+        key: site.nodeId,
+      },
       to: { by: 'fqn', label: 'SYMBOL', key: fqn },
       properties: isCall
         ? {
@@ -110,7 +130,9 @@ export function applyResolutions(
             confidence: answer.confidence,
             resolvedBy: answer.resolvedBy,
           }
-        : { status: answer.status },
+        : isImport
+          ? { status: answer.status }
+          : { relation: 'extends' },
     });
   }
 

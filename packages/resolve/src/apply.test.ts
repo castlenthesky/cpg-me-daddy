@@ -3,7 +3,7 @@ import { validateRowDelta } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import { declares, defines, extracted, node, seal } from '../test/files';
-import { FixtureResolver } from '../test/fixture-resolver';
+import { FixtureResolver, type FixtureAnswer } from '../test/fixture-resolver';
 import { applyResolutions } from './apply';
 import { ChainResolver } from './chain';
 import type { Resolution, ResolveBatch, ResolveReport, Resolver } from './contract';
@@ -23,6 +23,7 @@ const importSite: RefSite = {
   nodeId: IMPORT_ID,
   filePath: MAIN,
   kind: 'import',
+  scope: '$root',
   position: { row: 0, column: 17 },
   nameParts: ['helper'],
   importBinding: { module: 'util', relativeDepth: 0, imported: 'helper', local: 'helper' },
@@ -32,6 +33,7 @@ const callSite: RefSite = {
   nodeId: CALL_ID,
   filePath: MAIN,
   kind: 'call',
+  scope: 'file:main.py:METHOD:main',
   position: { row: 4, column: 4 },
   nameParts: ['helper'],
 };
@@ -85,8 +87,8 @@ async function resolveMain(links: readonly Resolver[]) {
   return applyResolutions(RUNG_06, [batch]);
 }
 
-const ZERO_KINDS = { call: 0, import: 0, receiver: 0, 'receiver-type': 0 };
-const EMPTY_KINDS = { call: {}, import: {}, receiver: {}, 'receiver-type': {} };
+const ZERO_KINDS = { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0 };
+const EMPTY_KINDS = { call: {}, import: {}, receiver: {}, 'receiver-type': {}, base: {} };
 
 describe('applyResolutions: rung 06 through chain(fixture > null)', () => {
   it('writes the rung [resolution] lines: CALLS and IMPORTS to util.py SYMBOL', async () => {
@@ -191,6 +193,7 @@ function call(n: number): RefSite {
     nodeId: id,
     filePath: B_PY,
     kind: 'call',
+    scope: '$root',
     position: { row: n, column: 0 },
     nameParts: ['f'],
   };
@@ -206,6 +209,7 @@ function receiver(
     nodeId: callId(n),
     filePath: B_PY,
     kind,
+    scope: '$root',
     position: { row: n, column: 0 },
     nameParts: ['g'],
     ...(declined === undefined ? {} : { declined }),
@@ -217,6 +221,7 @@ function binding(n: number, k: number): RefSite {
     nodeId: importId(n),
     filePath: B_PY,
     kind: 'import',
+    scope: '$root',
     position: { row: 20 + n, column: 7 + k },
     nameParts: ['f'],
     importBinding: { module: 'a', relativeDepth: 0, imported: 'f', local: 'f' },
@@ -360,12 +365,13 @@ const EXPECTED_EDGES: readonly EdgeElement[] = [
 ];
 
 const EXPECTED_REPORT: ResolveReport = {
-  siteCount: { call: 11, import: 4, receiver: 2, 'receiver-type': 1 },
+  siteCount: { call: 11, import: 4, receiver: 2, 'receiver-type': 1, base: 0 },
   statusCount: {
     call: { resolved: 5, ambiguous: 1, external: 2, unresolved: 2, dynamic: 1 },
     import: { ambiguous: 1, resolved: 1, external: 2 },
     receiver: { resolved: 1, unresolved: 1 },
     'receiver-type': { resolved: 1 },
+    base: {},
   },
   reasonCount: { builtin: 4, 'no-definition': 1, 'receiver-unknown': 1, 'no-resolver': 1 },
   byResolver: { r1: 7, r2: 8, r3: 1 },
@@ -554,6 +560,7 @@ const dSite = (
   nodeId: `file:d.py:CALL:$root:${String(n)}`,
   filePath: D_PY,
   kind,
+  scope: '$root',
   position: { row: n, column: 0 },
   nameParts: ['g'],
   ...(declined === undefined ? {} : { declined }),
@@ -632,5 +639,195 @@ describe('applyResolutions: controller decision 122', () => {
       { 'receiver-unknown': 9, 'unsupported-kind': 1, 'no-resolver': 2 },
       { null: 12 },
     ]);
+  });
+});
+
+// ── Bases (controller decision 126): a base answer resolved or external writes INHERITS_FROM ──
+
+// k.py, 0-based rows; base.py: 0 class Shape:
+//  0 from base import Shape
+//  1 class Square(Shape): pass                  Square#base0 Shape (13)
+//  2 class Tile(Square, Mixin, Shape, Shape):    Tile#base0..3 at 11, 19, 26, 33
+//  3 class Odd(object, Ghost, Amb): pass        Odd#base0..2 at 10, 18, 25
+//  4 def f(): Square()                          CALL:f:0 at 9
+const K_PY = wsPath('k.py');
+const BASE_PY = wsPath('base.py');
+const SHAPE = '`base.py`/Shape#';
+const SQUARE = '`k.py`/Square#';
+const OBJECT = 'site:python-stdlib`object().';
+const cid = (rest: string) => `file:k.py:${rest}`;
+const baseSite = (cls: string, k: number, row: number, column: number, name: string): RefSite => ({
+  id: `${cid(`TYPE_DECL:${cls}`)}#base${String(k)}`,
+  nodeId: cid(`TYPE_DECL:${cls}`),
+  filePath: K_PY,
+  kind: 'base',
+  scope: '$root',
+  position: { row, column },
+  nameParts: [name],
+});
+const K_BASES = seal(
+  extracted(K_PY, {
+    nodes: [
+      node('MODULE', cid('MODULE:$root'), K_PY, [0, 0, 5, 0], { name: 'k' }),
+      node('TYPE_DECL', cid('TYPE_DECL:Square'), K_PY, [1, 0, 1, 25], { name: 'Square' }),
+      node('TYPE_DECL', cid('TYPE_DECL:Tile'), K_PY, [2, 0, 2, 40], { name: 'Tile' }),
+      node('TYPE_DECL', cid('TYPE_DECL:Odd'), K_PY, [3, 0, 3, 35], { name: 'Odd' }),
+      node('METHOD', cid('METHOD:f'), K_PY, [4, 0, 4, 17], { name: 'f' }, [4, 4, 4, 5]),
+      node('CALL', cid('CALL:f:0'), K_PY, [4, 9, 4, 17], { callee_name: 'Square' }),
+    ],
+    symbols: ['`k.py`/', SQUARE, '`k.py`/Tile#', '`k.py`/Odd#', '`k.py`/f().'],
+    builtins: [OBJECT],
+    // r2 (review 1): the definers, so Amb's ambiguous definition names Square# (symbolAt) and is
+    // dropped for its status, never for a missing fqn.
+    edges: [
+      defines('MODULE', cid('MODULE:$root'), '`k.py`/'),
+      defines('TYPE_DECL', cid('TYPE_DECL:Square'), SQUARE),
+      defines('TYPE_DECL', cid('TYPE_DECL:Tile'), '`k.py`/Tile#'),
+      defines('TYPE_DECL', cid('TYPE_DECL:Odd'), '`k.py`/Odd#'),
+      defines('METHOD', cid('METHOD:f'), '`k.py`/f().'),
+    ],
+    refSites: [
+      baseSite('Square', 0, 1, 13, 'Shape'),
+      baseSite('Tile', 0, 2, 11, 'Square'),
+      baseSite('Tile', 1, 2, 19, 'Mixin'),
+      baseSite('Tile', 2, 2, 26, 'Shape'),
+      baseSite('Tile', 3, 2, 33, 'Shape'),
+      baseSite('Odd', 0, 3, 10, 'object'),
+      baseSite('Odd', 1, 3, 18, 'Ghost'),
+      baseSite('Odd', 2, 3, 25, 'Amb'),
+      {
+        id: cid('CALL:f:0'),
+        nodeId: cid('CALL:f:0'),
+        filePath: K_PY,
+        kind: 'call',
+        scope: cid('METHOD:f'),
+        position: { row: 4, column: 9 },
+        nameParts: ['Square'],
+      },
+    ],
+  }),
+  extracted(BASE_PY, {
+    nodes: [
+      node('MODULE', 'file:base.py:MODULE:$root', BASE_PY, [0, 0, 2, 0], { name: 'base' }),
+      node('TYPE_DECL', 'file:base.py:TYPE_DECL:Shape', BASE_PY, [0, 0, 1, 8], { name: 'Shape' }),
+    ],
+    symbols: ['`base.py`/', SHAPE],
+    edges: [defines('TYPE_DECL', 'file:base.py:TYPE_DECL:Shape', SHAPE)],
+  }),
+);
+const onC = (kind: RefSite['kind'], row: number, column: number, answer: FixtureAnswer) => ({
+  kind,
+  from: K_PY,
+  row,
+  column,
+  answer,
+});
+const BASE_ANSWERS = new FixtureResolver([
+  onC('base', 1, 13, {
+    status: 'resolved',
+    target: { fqn: SHAPE, filePath: BASE_PY },
+    confidence: 0.8,
+  }),
+  onC('base', 2, 11, {
+    status: 'resolved',
+    target: { fqn: SQUARE, filePath: K_PY },
+    confidence: 0.9,
+  }),
+  onC('base', 2, 19, { status: 'unresolved', reason: 'no-definition', confidence: 0 }),
+  // by its definition alone: the TYPE_DECL Shape's extent in base.py (symbolAt)
+  onC('base', 2, 26, {
+    status: 'resolved',
+    definition: { filePath: BASE_PY, position: { row: 0, column: 6 } },
+    confidence: 1,
+  }),
+  onC('base', 2, 33, { status: 'resolved', target: { fqn: SHAPE }, confidence: 0.8 }),
+  onC('base', 3, 10, {
+    status: 'external',
+    target: { fqn: OBJECT },
+    confidence: 1,
+    reason: 'builtin',
+  }),
+  onC('base', 3, 18, { status: 'resolved', target: { fqn: '`k.py`/Ghost#' }, confidence: 0.9 }),
+  onC('base', 3, 25, {
+    status: 'ambiguous',
+    definition: { filePath: K_PY, position: { row: 1, column: 6 } },
+    confidence: 0.5,
+  }),
+  onC('call', 4, 9, {
+    status: 'resolved',
+    target: { fqn: SQUARE, filePath: K_PY },
+    confidence: 0.9,
+  }),
+]);
+
+async function appliedBases() {
+  await BASE_ANSWERS.open({ rootPath: '/ws', definitions: createDefinitionLookup(K_BASES) });
+  const batch = await BASE_ANSWERS.resolve(K_PY, K_BASES.files.get(K_PY)?.refSites ?? []);
+  return applyResolutions(K_BASES, [batch]);
+}
+
+const inherits = (cls: string, to: string): EdgeElement => ({
+  type: 'INHERITS_FROM',
+  from: { by: 'id', label: 'TYPE_DECL', key: cid(`TYPE_DECL:${cls}`) },
+  to: { by: 'fqn', label: 'SYMBOL', key: to },
+  properties: { relation: 'extends' },
+});
+const edgeKey = (e: EdgeElement) => `${e.type} ${e.from.key} ${e.to.key}`;
+const byKey = (x: EdgeElement, y: EdgeElement): number => (edgeKey(x) < edgeKey(y) ? -1 : 1);
+
+describe('applyResolutions: bases write INHERITS_FROM (decision 126)', () => {
+  it('a resolved or external base: INHERITS_FROM {relation: extends}, TYPE_DECL -> SYMBOL, one per pair', async () => {
+    const { edges } = await appliedBases();
+    expect(edges.filter((e) => e.type === 'INHERITS_FROM').toSorted(byKey)).toStrictEqual(
+      [
+        inherits('Square', SHAPE),
+        inherits('Tile', SQUARE),
+        inherits('Tile', SHAPE),
+        inherits('Odd', OBJECT),
+      ].toSorted(byKey),
+    );
+  });
+
+  it("r2 (review 1): Amb's ambiguous definition names an existing symbol, so only its status drops it", () => {
+    const definitions = createDefinitionLookup(K_BASES);
+    const fqn = definitions.symbolAt(K_PY, 1, 6);
+    expect([fqn, fqn !== undefined && definitions.hasSymbol(fqn)]).toEqual([SQUARE, true]);
+  });
+
+  it('a base never yields CALLS or IMPORTS, and a call beside it keeps its own CALLS', async () => {
+    const { edges } = await appliedBases();
+    expect(edges.filter((e) => e.type !== 'INHERITS_FROM').map(edgeKey)).toEqual([
+      `CALLS ${cid('CALL:f:0')} ${SQUARE}`,
+    ]);
+  });
+
+  it('every INHERITS_FROM passes the model schema (TYPE_DECL -> SYMBOL, relation alone)', async () => {
+    const rows = (await appliedBases()).edges.map((e) => ({
+      type: e.type,
+      fromLabel: e.from.label,
+      toLabel: e.to.label,
+      properties: { ...e.properties },
+    }));
+    expect(rows.filter((row) => row.type === 'INHERITS_FROM')).toHaveLength(4);
+    expect(validateRowDelta({ nodes: [], edges: rows })).toEqual({ ok: true, problems: [] });
+  });
+
+  it('report: base is its own kind and denominator (INV-21); ambiguous and absent fqns are droppedNoSymbol (INV-26)', async () => {
+    const { report } = await appliedBases();
+    expect(report).toStrictEqual({
+      siteCount: { ...ZERO_KINDS, call: 1, base: 8 },
+      statusCount: {
+        ...EMPTY_KINDS,
+        call: { resolved: 1 },
+        base: { resolved: 5, unresolved: 1, external: 1, ambiguous: 1 },
+      },
+      reasonCount: { 'no-definition': 1, builtin: 1 },
+      byResolver: { fixture: 9 },
+      unresolvedRate: { call: 0, base: 0.125 },
+      degradedBatches: 0,
+      backendRestarts: 0,
+      edgeCount: 5,
+      droppedNoSymbol: 2,
+    });
   });
 });

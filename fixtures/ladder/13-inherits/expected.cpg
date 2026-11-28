@@ -1,0 +1,40 @@
+# Rung 13. Inheritance. main.py subclasses a class imported from base.py, then subclasses its own class.
+# A positional base names a SYMBOL (INHERITS_FROM, relation=extends); a keyword argument (metaclass=) is
+# not a base. Both edges point at a SYMBOL, never at a TYPE_DECL (L-03, DL-12).
+
+[parse]
+PARSE base.py language=python root=module hasError=false
+PARSE main.py language=python root=module hasError=false
+
+[filesystem]
+DIRECTORY dir:.
+FILE file:base.py name=base.py language=python
+FILE file:main.py name=main.py language=python
+HAS_ENTRY dir:. -> file:base.py
+HAS_ENTRY dir:. -> file:main.py
+
+[structural]
+MODULE file:base.py:MODULE:$root name=base range=1:0-3:0
+TYPE_DECL file:base.py:TYPE_DECL:Shape name=Shape kind=class range=1:0-2:8
+MODULE file:main.py:MODULE:$root name=main range=1:0-10:0
+IMPORT file:main.py:IMPORT:$root:0 source_text=base imported_names=[Shape] is_type_only=false range=1:0-1:22
+TYPE_DECL file:main.py:TYPE_DECL:Square name=Square kind=class range=4:0-5:8
+TYPE_DECL file:main.py:TYPE_DECL:Tile name=Tile kind=class range=8:0-9:8
+SOURCE_FILE file:base.py:MODULE:$root -> file:base.py
+SOURCE_FILE file:main.py:MODULE:$root -> file:main.py
+DECLARES file:base.py:MODULE:$root -> file:base.py:TYPE_DECL:Shape
+DECLARES file:main.py:MODULE:$root -> file:main.py:IMPORT:$root:0
+DECLARES file:main.py:MODULE:$root -> file:main.py:TYPE_DECL:Square
+DECLARES file:main.py:MODULE:$root -> file:main.py:TYPE_DECL:Tile
+
+[symbols]
+DEFINES file:base.py:MODULE:$root -> `base.py`/
+DEFINES file:base.py:TYPE_DECL:Shape -> `base.py`/Shape#
+DEFINES file:main.py:MODULE:$root -> `main.py`/
+DEFINES file:main.py:TYPE_DECL:Square -> `main.py`/Square#
+DEFINES file:main.py:TYPE_DECL:Tile -> `main.py`/Tile#
+
+[resolution]
+IMPORTS file:main.py:IMPORT:$root:0 -> `base.py`/Shape# status=resolved
+INHERITS_FROM file:main.py:TYPE_DECL:Square -> `base.py`/Shape# relation=extends
+INHERITS_FROM file:main.py:TYPE_DECL:Tile -> `main.py`/Square# relation=extends
