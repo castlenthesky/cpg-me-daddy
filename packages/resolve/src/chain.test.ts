@@ -259,6 +259,21 @@ describe('ChainResolver: resolve', () => {
     ).toEqual(['null no-resolver', 'l2 wildcard']);
   });
 
+  it('r2 (review 6): decision 127 is about rank 0 only: a dynamic saying no-resolver still ranks', async () => {
+    const l1 = link('l1', [at(A, ans('unresolved', 'module-not-found')), at(B, ans('dynamic'))]);
+    const l2 = link('l2', [
+      at(A, ans('dynamic', 'no-resolver')),
+      at(B, ans('dynamic', 'no-resolver')),
+    ]);
+    const chain = new ChainResolver([l1, l2]);
+    await chain.open(WORKSPACE);
+    const { resolutions } = await chain.resolve(FILE, [A, B]);
+    // a: rank 1 beats rank 0; b: equal rank 1, the last wins (INV-9), as before decision 127.
+    expect(
+      resolutions.map((r) => `${r.refId} ${r.status} ${r.resolvedBy} ${r.reason ?? '-'}`),
+    ).toEqual(['a dynamic l2 no-resolver', 'b dynamic l2 no-resolver']);
+  });
+
   it('keeps the winning answer whole: definition, target and confidence as the link gave them', async () => {
     const target = { fqn: '`d.py`/g().', filePath: FILE };
     const l1 = link('l1', [at(A, ans('unresolved', 'no-definition'))]);

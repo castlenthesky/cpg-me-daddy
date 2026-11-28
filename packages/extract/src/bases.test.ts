@@ -191,10 +191,22 @@ describe('base ref sites: one per positional dotted-name superclass (decision 12
   });
 
   it('none after a budget hit (I21: Pass B runs only on a completed file)', async () => {
-    // maxNodes 1: the root alone is visited; the class would be the second.
-    const outcome = await extractPy(lines('class A(B):', '    pass'), { maxNodes: 1 });
+    // r2 (review 2): maxNodes 2 visits the root and class A, so A is declared and its bases known;
+    // A's `pass` would be the third. Pass B never runs on the truncated file: no base site for A.
+    const source = lines('class A(B):', '    pass', '', '', 'class C(D):', '    pass');
+    const outcome = await extractPy(source, { maxNodes: 2 });
     if (outcome.kind !== 'truncated') throw new Error(`expected truncated, got ${outcome.kind}`);
+    expect(outcome.file.nodes.map((n) => n.id)).toContain(T('A'));
     expect(outcome.file.refSites).toEqual([]);
+  });
+
+  it('r2 (review 5): a three-segment name and its subscript are bases at the last segment', async () => {
+    // `class A(` 8: a 8, b 10, C 12; `, ` then a 15, b 17, C 19.
+    const file = await extractOk(lines('class A(a.b.C, a.b.C[int]):', '    pass'));
+    expect(basesOf(file)).toStrictEqual([
+      base('A', 0, 0, 12, ['a', 'b', 'C']),
+      base('A', 1, 0, 19, ['a', 'b', 'C']),
+    ]);
   });
 
   it("gives ladder rung 13's two classes their bases, and metaclass= none", async () => {

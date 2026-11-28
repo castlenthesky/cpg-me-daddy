@@ -275,7 +275,8 @@ a METHOD's import answers as at $root               | app/main.py | in m: from u
 // Decision 130: a name a module binds by importing it is followed to its definition, from that
 // module's own place (its directory, its package), at most 5 hops; a 6th, or a cycle, is
 // reexport-depth. As in Python, a package's own binding of a name comes before its submodule of
-// that name, except a package __init__'s `from . import N`, which is how it imports submodule N.
+// that name, except a package __init__'s unaliased `from . import N`, which is how it imports
+// submodule N (r2, review 7: an aliased one is followed like any other).
 const A6 =
   'a1.py: from a2 import X; a2.py: from a3 import X; a3.py: from a4 import X; a4.py: from a5 import X; a5.py: from a6 import X';
 const REEXPORT_ROWS = table(`
@@ -306,6 +307,10 @@ the last binding of the name decides            | main.py | from app import X   
 the last binding decides even when it fails     | main.py | from app import X                   | app/__init__.py: app/a.py:X                   |  |     | module-not-found           | app/__init__.py: from .a import X; app/__init__.py: from .gone import X
 another name's binding is not followed          | main.py | from app import X                   | app/__init__.py: app/a.py:X                   |  |     | name-not-exported          | app/__init__.py: from .a import Y
 a call through a re-exported import             | main.py | from app import Engine; call Engine | app/__init__.py: app/core.py:Engine           |  |     | app/core.py Engine 0.8     | app/__init__.py: from .core import Engine
+a subpackage __init__'s from-dot-dot import follows | main.py | from app.sub import X     | app/__init__.py:X app/sub/__init__.py:        |  |     | app/__init__.py X 0.6      | app/sub/__init__.py: from .. import X
+a bounce back under another name is no cycle   | main.py | from a import X                     | a.py:Z b.py:                                  |  |     | a.py Z 0.6                 | a.py: from b import Y as X; b.py: from a import Z as Y
+a package's own aliased from-dot import follows | main.py | from app import c                  | app/__init__.py: app/core.py:Engine           |  |     | module-binding             | app/__init__.py: from . import core as c
+an aliased from-dot import of its own name      | main.py | from app import c                  | app/__init__.py:core                          |  |     | app/__init__.py core 0.6   | app/__init__.py: from . import core as c
 `);
 
 describe('PythonPathResolver: one site at a time', () => {
@@ -319,7 +324,7 @@ describe('PythonPathResolver: one site at a time', () => {
 
   it('the tables hold every row they were written with', () => {
     const rows = [IMPORT_ROWS, CALL_ROWS, BASE_ROWS, SCOPE_ROWS, REEXPORT_ROWS];
-    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 27]);
+    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31]);
   });
 });
 

@@ -289,14 +289,19 @@ describe('functions and methods', () => {
 
 describe('a class header: its positional dotted-name bases (decision 126)', () => {
   it('reads names, dotted names and subscript values, in order; nothing else; absent when none', async () => {
-    const got = await classifyAt('class A(B, c.D, E[F], x[], f(), *g, key=H, (I)):\n    pass\n', 0);
-    // `class A(` 8: B 8; c 11, D 13; E 16; x 22 (its index is a MISSING identifier).
+    const got = await classifyAt(
+      'class A(B, c.D, E[F], x[], f(), *g, key=H, (I), p.q.R):\n    pass\n',
+      0,
+    );
+    // `class A(` 8: B 8; c 11, D 13; E 16; x 22 (its index is a MISSING identifier); r2 (review 5):
+    // p 48, q 50, R 52.
     expect(got).toMatchObject({
       bases: [
         ['B', 'identifier@0:8'],
         ['c.D', 'identifier@0:13'],
         ['E', 'identifier@0:16'],
         ['x', 'identifier@0:22'],
+        ['p.q.R', 'identifier@0:52'],
       ],
     });
     for (const source of [

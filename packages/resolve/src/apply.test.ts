@@ -665,7 +665,7 @@ const baseSite = (cls: string, k: number, row: number, column: number, name: str
   position: { row, column },
   nameParts: [name],
 });
-const C_BASES = seal(
+const K_BASES = seal(
   extracted(K_PY, {
     nodes: [
       node('MODULE', cid('MODULE:$root'), K_PY, [0, 0, 5, 0], { name: 'k' }),
@@ -677,6 +677,15 @@ const C_BASES = seal(
     ],
     symbols: ['`k.py`/', SQUARE, '`k.py`/Tile#', '`k.py`/Odd#', '`k.py`/f().'],
     builtins: [OBJECT],
+    // r2 (review 1): the definers, so Amb's ambiguous definition names Square# (symbolAt) and is
+    // dropped for its status, never for a missing fqn.
+    edges: [
+      defines('MODULE', cid('MODULE:$root'), '`k.py`/'),
+      defines('TYPE_DECL', cid('TYPE_DECL:Square'), SQUARE),
+      defines('TYPE_DECL', cid('TYPE_DECL:Tile'), '`k.py`/Tile#'),
+      defines('TYPE_DECL', cid('TYPE_DECL:Odd'), '`k.py`/Odd#'),
+      defines('METHOD', cid('METHOD:f'), '`k.py`/f().'),
+    ],
     refSites: [
       baseSite('Square', 0, 1, 13, 'Shape'),
       baseSite('Tile', 0, 2, 11, 'Square'),
@@ -752,9 +761,9 @@ const BASE_ANSWERS = new FixtureResolver([
 ]);
 
 async function appliedBases() {
-  await BASE_ANSWERS.open({ rootPath: '/ws', definitions: createDefinitionLookup(C_BASES) });
-  const batch = await BASE_ANSWERS.resolve(K_PY, C_BASES.files.get(K_PY)?.refSites ?? []);
-  return applyResolutions(C_BASES, [batch]);
+  await BASE_ANSWERS.open({ rootPath: '/ws', definitions: createDefinitionLookup(K_BASES) });
+  const batch = await BASE_ANSWERS.resolve(K_PY, K_BASES.files.get(K_PY)?.refSites ?? []);
+  return applyResolutions(K_BASES, [batch]);
 }
 
 const inherits = (cls: string, to: string): EdgeElement => ({
@@ -777,6 +786,12 @@ describe('applyResolutions: bases write INHERITS_FROM (decision 126)', () => {
         inherits('Odd', OBJECT),
       ].toSorted(byKey),
     );
+  });
+
+  it("r2 (review 1): Amb's ambiguous definition names an existing symbol, so only its status drops it", () => {
+    const definitions = createDefinitionLookup(K_BASES);
+    const fqn = definitions.symbolAt(K_PY, 1, 6);
+    expect([fqn, fqn !== undefined && definitions.hasSymbol(fqn)]).toEqual([SQUARE, true]);
   });
 
   it('a base never yields CALLS or IMPORTS, and a call beside it keeps its own CALLS', async () => {
