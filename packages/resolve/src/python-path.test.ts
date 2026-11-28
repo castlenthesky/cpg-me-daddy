@@ -142,6 +142,8 @@ each root is searched whole before the next | app/main.py    | from util import 
 a dotted module                            | app/main.py     | from shapes.square import area   | app/shapes/square.py:area                                |  |            | app/shapes/square.py area 0.6
 a dotted package                           | app/main.py     | from shapes.square import area   | app/shapes/square/__init__.py:area                       |  |            | app/shapes/square/__init__.py area 0.6
 the name is not in the module              | app/main.py     | from util import helper          | app/util.py:other                                        |  |            | name-not-exported
+the first root found decides               | app/main.py     | from util import helper          | app/util.py:other util.py:helper                         |  |            | name-not-exported
+the first candidate found decides          | app/main.py     | from util import helper          | app/util.py:other app/util.pyi:helper                    |  |            | name-not-exported
 no module                                  | app/main.py     | from util import helper          | app/main.py:helper                                       |  |            | module-not-found
 a submodule                                | app/main.py     | from shapes import square        | app/shapes/__init__.py: app/shapes/square.py:area        |  |            | module-binding
 a subpackage                               | app/main.py     | from shapes import square        | app/shapes/__init__.py: app/shapes/square/__init__.py:   |  |            | module-binding
@@ -158,11 +160,13 @@ no importBinding                           | app/main.py     | no binding       
 from . import a name                       | app/main.py     | from . import helper             | app/__init__.py:helper                                   |  |            | app/__init__.py helper 0.6
 from . import a submodule                  | app/main.py     | from . import util               | app/__init__.py: app/util.py:helper                      |  |            | module-binding
 from . import with no __init__             | app/main.py     | from . import util               | app/util.py:helper                                       |  |            | module-not-found
+from . import a submodule of the root      | main.py         | from . import util               | __init__.py: util.py:                                    |  |            | module-binding
 from . import: __init__.py beats .pyi      | app/main.py     | from . import helper             | app/__init__.py:helper app/__init__.pyi:helper           |  |            | app/__init__.py helper 0.6
 from . import: __init__.pyi                | app/main.py     | from . import helper             | app/__init__.pyi:helper                                  |  |            | app/__init__.pyi helper 0.6
 from .util import a name                   | app/main.py     | from .util import helper         | app/util.py:helper util.py:helper                        |  |            | app/util.py helper 0.6
 relative never tries the absolute roots    | app/main.py     | from .util import helper         | util.py:helper src/util.py:helper lib/util.py:helper     |  | lib        | module-not-found
 from ..util import a name                  | app/sub/main.py | from ..util import helper        | app/util.py:helper app/sub/util.py:helper                |  |            | app/util.py helper 0.6
+from ...util import a name                 | a/b/c/main.py   | from ...util import helper       | a/util.py:helper a/b/util.py:helper util.py:helper       |  |            | a/util.py helper 0.6
 from .. import, the base is the root       | app/main.py     | from .. import helper            | __init__.py:helper                                       |  |            | __init__.py helper 0.6
 from ... above the root                    | app/main.py     | from ... import helper           | __init__.py:helper                                       |  |            | module-not-found
 from ..util above the root                 | main.py         | from ..util import helper        | util.py:helper                                           |  |            | module-not-found
@@ -175,7 +179,6 @@ through an import                         | app/main.py | from util import helpe
 through an alias                          | app/main.py | from util import helper as h; call h                           | app/util.py:helper               |       |  | app/util.py helper 0.8
 an aliased import leaves its name unbound | app/main.py | from util import helper as h; call helper                      | app/util.py:helper               |       |  | no-definition
 same-file beats an import                 | app/main.py | from util import helper; call helper                           | app/util.py:helper app/main.py:helper |  |  | app/main.py helper 0.9
-an import later in the batch still binds  | app/main.py | call helper; from util import helper                           | app/util.py:helper               |       |  | app/util.py helper 0.8
 the last binding decides: unresolved      | app/main.py | from a import f; from b import f; call f                       | app/a.py:f                       |       |  | no-definition
 the last binding decides: resolved        | app/main.py | from b import f; from a import f; call f                       | app/a.py:f                       |       |  | app/a.py f 0.8
 the last of two resolved bindings         | app/main.py | from a import f; from b import f; call f                       | app/a.py:f app/b.py:f            |       |  | app/b.py f 0.8
@@ -204,7 +207,7 @@ describe('PythonPathResolver: one site at a time', () => {
   );
 
   it('the tables hold every row they were written with', () => {
-    expect([IMPORT_ROWS.length, CALL_ROWS.length]).toEqual([42, 22]);
+    expect([IMPORT_ROWS.length, CALL_ROWS.length]).toEqual([46, 21]);
   });
 });
 
@@ -341,6 +344,32 @@ describe('PythonPathResolver: lifecycle and batch shape', () => {
     },
   );
 
+  it('INV-20 before the language rule; both early answers carry the full diagnostics', async () => {
+    const r = new PythonPathResolver();
+    await r.open(ws);
+    const ts = wsPath('app/main.ts');
+    const refs = sites(ts, ['call run', 'from util import helper']);
+    const cancelled = await r.resolve(ts, refs, { token: { isCancellationRequested: true } });
+    const unsupported = await r.resolve(ts, refs);
+    expect(cancelled.resolutions.map(summary)).toEqual([
+      expected('cancelled'),
+      expected('cancelled'),
+    ]);
+    const main = await r.resolve(wsPath(MAIN), MIXED, { token: { isCancellationRequested: true } });
+    const d = {
+      resolverId: 'python-path',
+      backend: 'ready',
+      degraded: false,
+      elapsedMs: 0,
+      timedOutSites: 0,
+    };
+    expect([cancelled.diagnostics, unsupported.diagnostics, main.diagnostics]).toStrictEqual([
+      { ...d, filePath: ts, siteCount: 2 },
+      { ...d, filePath: ts, siteCount: 2 },
+      { ...d, filePath: MAIN, siteCount: 5 },
+    ]);
+  });
+
   it('reads the lookup at resolve time; fileChanged caches and clears nothing', async () => {
     let index = '';
     const live: DefinitionLookup = {
@@ -354,12 +383,14 @@ describe('PythonPathResolver: lifecycle and batch shape', () => {
     const refs = sites(MAIN, ['from util import helper']);
     const first = await r.resolve(wsPath(MAIN), refs);
     index = 'app/util.py:helper';
-    await expect(
-      r.fileChanged(wsPath('app/util.py'), 'def helper(): pass\n'),
-    ).resolves.toBeUndefined();
     const second = await r.resolve(wsPath(MAIN), refs);
-    expect([...first.resolutions, ...second.resolutions].map(summary)).toEqual([
+    index = '';
+    await expect(r.fileChanged(wsPath('app/util.py'), null)).resolves.toBeUndefined();
+    index = 'app/util.py:helper';
+    const third = await r.resolve(wsPath(MAIN), refs);
+    expect([first, second, third].flatMap((b) => b.resolutions.map(summary))).toEqual([
       expected('module-not-found'),
+      expected('app/util.py helper 0.6'),
       expected('app/util.py helper 0.6'),
     ]);
   });

@@ -61,16 +61,21 @@ async function resolveAll(set: ExtractedFileSet, resolver: Resolver) {
 const lineOf = (e: EdgeElement) =>
   `${e.type} ${e.from.key} -> ${e.to.key} status=${String(e.properties['status'])}`;
 
-/** The [resolution] lines: the extractor's CALLS and IMPORTS plus applyResolutions' edges. */
-async function resolutionLines(files: ReadonlyMap<string, string>): Promise<string[]> {
+const sortedLines = (edges: readonly EdgeElement[]) =>
+  [
+    ...new Set(edges.filter((e) => e.type === 'CALLS' || e.type === 'IMPORTS').map(lineOf)),
+  ].toSorted();
+
+/**
+ * [resolution] lines: applyResolutions' edges alone (what python-path answered), and those together
+ * with the extractor's own CALLS (the graph's whole resolution section).
+ */
+async function resolutionLines(files: ReadonlyMap<string, string>) {
   const set = await extractAll(files);
   const chain = new ChainResolver([new PythonPathResolver(), new NullResolver()]);
   const { edges } = applyResolutions(set, await resolveAll(set, chain));
   const extracted = [...set.files.values()].flatMap((f) => f.edges);
-  const resolution = [...extracted, ...edges].filter(
-    (e) => e.type === 'CALLS' || e.type === 'IMPORTS',
-  );
-  return [...new Set(resolution.map(lineOf))].toSorted();
+  return { applied: sortedLines(edges), graph: sortedLines([...extracted, ...edges]) };
 }
 
 // ── The ladder ──
@@ -104,7 +109,8 @@ const NEEDS_U8 = new Set([
 
 const PY_RUNGS = readdirSync(LADDER, { withFileTypes: true })
   .filter((e) => e.isDirectory() && pyFiles(join(LADDER, e.name, 'ws')).length > 0)
-  .map((e) => e.name);
+  .map((e) => e.name)
+  .toSorted();
 
 describe('chain(python-path > null) writes each Python rung [resolution] section', () => {
   it('finds the nine Python rungs', () => {
@@ -124,7 +130,8 @@ describe('chain(python-path > null) writes each Python rung [resolution] section
   it.each(PY_RUNGS)('%s', async (rung) => {
     const files = new Map(pyFiles(join(LADDER, rung, 'ws')));
     const expected = ladderResolution(rung).filter((l) => !NEEDS_U8.has(l));
-    expect(await resolutionLines(files)).toEqual(expected);
+    const { applied, graph } = await resolutionLines(files);
+    expect([applied, graph]).toEqual([expected, expected]);
   });
 });
 
@@ -197,8 +204,9 @@ describe('PythonPathResolver on a parsed package workspace', () => {
   });
 
   it('chain(python-path > null) and applyResolutions: the cross-file edges', async () => {
-    const lines = await resolutionLines(PKG);
-    expect(lines).toEqual(
+    const { applied, graph } = await resolutionLines(PKG);
+    expect(graph).toEqual(applied);
+    expect(applied).toEqual(
       [
         'CALLS file:app/cli.py:CALL:main:0 -> `app/core.py`/build(). status=resolved',
         'CALLS file:app/cli.py:CALL:main:1 -> site:python-stdlib`print(). status=external',

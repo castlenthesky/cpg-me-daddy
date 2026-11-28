@@ -544,17 +544,35 @@ describe('applyResolutions: report', () => {
 // with reason no-resolver ("I never looked", INV-14), from any link; any other answer wins. ──
 
 const D_PY = wsPath('d.py');
-const declinedAt = (n: number, kind: 'call' | 'receiver'): RefSite => ({
+type DKind = 'call' | 'receiver' | 'receiver-type';
+const dSite = (
+  n: number,
+  kind: DKind,
+  declined?: 'receiver-unknown' | 'unsupported-kind',
+): RefSite => ({
   id: `d${String(n)}`,
   nodeId: `file:d.py:CALL:$root:${String(n)}`,
   filePath: D_PY,
   kind,
   position: { row: n, column: 0 },
   nameParts: ['g'],
-  ...(kind === 'receiver' ? { declined: 'receiver-unknown' as const } : {}),
+  ...(declined === undefined ? {} : { declined }),
 });
-const D_SITES = [0, 1, 2, 3, 4, 6].map((n) => declinedAt(n, 'receiver'));
-const D_SET = seal(extracted(D_PY, { refSites: [...D_SITES, declinedAt(5, 'call')] }));
+const RU = 'receiver-unknown';
+const D_SET = seal(
+  extracted(D_PY, {
+    refSites: [
+      ...[0, 1, 2, 3, 4].map((n) => dSite(n, 'receiver', RU)),
+      dSite(5, 'call'),
+      dSite(6, 'receiver', RU),
+      dSite(7, 'receiver-type', RU),
+      dSite(8, 'call', 'unsupported-kind'),
+      dSite(9, 'receiver'),
+      dSite(10, 'receiver', RU),
+      dSite(11, 'receiver-type', RU),
+    ],
+  }),
+);
 const open0 = (n: number, by: string, reason: NonNullable<Resolution['reason']>) =>
   r(`d${String(n)}`, by, { status: 'unresolved', confidence: 0, reason });
 const D_BATCH = batchOf(
@@ -567,30 +585,37 @@ const D_BATCH = batchOf(
     r('d4', 'r9', { status: 'dynamic', confidence: 0, reason: 'no-resolver' }),
     open0(5, 'null', 'no-resolver'),
     r('d6', 'r9', { status: 'external', confidence: 1, reason: 'builtin' }),
+    open0(7, 'null', 'no-resolver'),
+    open0(8, 'null', 'no-resolver'),
+    open0(9, 'null', 'no-resolver'),
+    r('d10', 'r9', { status: 'unresolved', confidence: 0 }),
+    open0(11, 'chain(a>null)', 'no-resolver'),
   ],
   false,
 );
 
 describe('applyResolutions: controller decision 122', () => {
-  it('declined beats a rank-0 no-resolver from any link; any other answer, or an undeclined site, keeps its own', () => {
+  it('a declined site of any kind keeps its own declined reason over a rank-0 no-resolver from any link; nothing else changes', () => {
     const { edges, report } = applyResolutions(D_SET, [D_BATCH]);
     expect(edges).toEqual([]);
     expect(report).toStrictEqual({
-      siteCount: { ...ZERO_KINDS, call: 1, receiver: 6 },
+      siteCount: { ...ZERO_KINDS, call: 2, receiver: 8, 'receiver-type': 2 },
       statusCount: {
         ...EMPTY_KINDS,
-        call: { unresolved: 1 },
-        receiver: { unresolved: 4, dynamic: 1, external: 1 },
+        call: { unresolved: 2 },
+        receiver: { unresolved: 6, dynamic: 1, external: 1 },
+        'receiver-type': { unresolved: 2 },
       },
       reasonCount: {
-        'receiver-unknown': 2,
+        'receiver-unknown': 4,
         'no-definition': 1,
         cancelled: 1,
-        'no-resolver': 2,
+        'no-resolver': 3,
         builtin: 1,
+        'unsupported-kind': 1,
       },
-      byResolver: { null: 3, 'chain(a>null)': 1, 'python-path': 1, r9: 2 },
-      unresolvedRate: { call: 1, receiver: 4 / 6 },
+      byResolver: { null: 6, 'chain(a>null)': 2, 'python-path': 1, r9: 3 },
+      unresolvedRate: { call: 1, receiver: 6 / 8, 'receiver-type': 1 },
       degradedBatches: 0,
       backendRestarts: 0,
       edgeCount: 0,
@@ -598,14 +623,14 @@ describe('applyResolutions: controller decision 122', () => {
     });
   });
 
-  it('through chain(null): a declined receiver site counts under receiver-unknown, not no-resolver', async () => {
+  it('through chain(null): every declined site counts under its declined reason, the others no-resolver', async () => {
     const chain = new ChainResolver([new NullResolver()]);
     await chain.open({ rootPath: '/ws', definitions: createDefinitionLookup(D_SET) });
     const sites = D_SET.files.get(D_PY)?.refSites ?? [];
     const { report } = applyResolutions(D_SET, [await chain.resolve(D_PY, sites)]);
     expect([report.reasonCount, report.byResolver]).toStrictEqual([
-      { 'receiver-unknown': 6, 'no-resolver': 1 },
-      { null: 7 },
+      { 'receiver-unknown': 9, 'unsupported-kind': 1, 'no-resolver': 2 },
+      { null: 12 },
     ]);
   });
 });

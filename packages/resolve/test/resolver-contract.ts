@@ -25,6 +25,8 @@ export interface ResolverFixture {
   readonly workspace: ResolverWorkspace;
   readonly filePath: WorkspacePath;
   readonly refs: readonly RefSite[];
+  /** The fqns defined inside the fixture's indexed files: an external answer never names one. */
+  readonly localSymbols: ReadonlySet<string>;
 }
 
 export interface ResolverCase {
@@ -164,6 +166,7 @@ export function suiteFixture(): ResolverFixture {
   return {
     workspace: { rootPath: '/ws', definitions: SUITE_DEFINITIONS },
     filePath: SUITE_FILE,
+    localSymbols: new Set(['`m.py`/', '`util.py`/', HELPER_FQN, MAIN_FQN]),
     refs: [
       IMPORT_HELPER,
       IMPORT_OS,
@@ -204,7 +207,11 @@ async function batch(
   ctx?: ResolveContext,
 ): Promise<{ readonly resolver: Resolver; readonly batch: ResolveBatch }> {
   const resolver = await opened(make, f);
-  return { resolver, batch: await resolver.resolve(f.filePath, refs, ctx) };
+  try {
+    return { resolver, batch: await resolver.resolve(f.filePath, refs, ctx) };
+  } finally {
+    await resolver.close();
+  }
 }
 
 /** Each answer with the site it answers (by refId; an answer for no site is skipped). */
@@ -273,12 +280,19 @@ export const RESOLVER_CASES: readonly ResolverCase[] = [
     async run(make, f) {
       try {
         const { batch: b } = await batch(make, f, ODD_SITES);
-        return differ(
-          'INV-8',
-          'refIds',
-          ODD_SITES.map((s) => s.id),
-          b.resolutions.map((r) => r.refId),
+        const { batch: all } = await batch(make, f);
+        const mute = [...b.resolutions, ...all.resolutions].filter(
+          (r) => r.status === 'unresolved' && r.reason === undefined,
         );
+        return [
+          ...differ(
+            'INV-8',
+            'refIds',
+            ODD_SITES.map((s) => s.id),
+            b.resolutions.map((r) => r.refId),
+          ),
+          ...mute.map((r) => `INV-8: ${r.refId} unresolved without a reason`),
+        ];
       } catch (error) {
         return [`INV-8: rejected with ${message(error)}`];
       }
@@ -328,6 +342,7 @@ export const RESOLVER_CASES: readonly ResolverCase[] = [
       const resolver = await opened(make, f);
       const first = await resolver.resolve(f.filePath, f.refs);
       const second = await resolver.resolve(f.filePath, f.refs);
+      await resolver.close();
       const { batch: fresh } = await batch(make, f);
       return [
         ...differ('INV-22', 'second run', first.resolutions, second.resolutions),
@@ -406,12 +421,37 @@ export const RESOLVER_CASES: readonly ResolverCase[] = [
           return paths
             .filter((p) => !isIndexed(p))
             .map((p) => `paths: ${r.refId} names unindexed ${p}`);
-        if (r.status === 'external')
-          return paths
-            .filter((p) => isIndexed(p))
-            .map((p) => `paths: ${r.refId} external inside ${p}`);
-        return [];
+        if (r.status !== 'external') return [];
+        const local = r.target !== undefined && f.localSymbols.has(r.target.fqn);
+        return [
+          ...paths.filter((p) => isIndexed(p)).map((p) => `paths: ${r.refId} external inside ${p}`),
+          ...(local ? [`paths: ${r.refId} external names local ${r.target?.fqn ?? ''}`] : []),
+        ];
       });
+    },
+  },
+  {
+    id: 'lifecycle',
+    text: 'status() names the resolver, a known state and a count; fileChanged and close settle',
+    async run(make, f) {
+      const resolver = make();
+      const out: string[] = [];
+      const check = (when: string) => {
+        const st = resolver.status();
+        if (st.resolverId !== resolver.id)
+          out.push(`lifecycle: ${when} resolverId ${st.resolverId}`);
+        if (!BACKENDS.has(st.state)) out.push(`lifecycle: ${when} state ${st.state}`);
+        if (!Number.isInteger(st.restarts) || st.restarts < 0)
+          out.push(`lifecycle: ${when} restarts ${String(st.restarts)}`);
+      };
+      check('before open');
+      await resolver.open(f.workspace);
+      check('open');
+      await resolver.fileChanged(f.filePath, 'x = 1\n');
+      await resolver.fileChanged(f.filePath, null);
+      check('after fileChanged');
+      await resolver.close();
+      return out;
     },
   },
   {

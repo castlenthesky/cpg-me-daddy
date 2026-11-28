@@ -97,6 +97,8 @@ const flaky = (rs: readonly Resolution[]) => {
   return flakyRuns % 2 === 1 ? rs : rs.map((r) => ({ ...r, reason: 'module-not-found' as const }));
 };
 const unaskedTarget = { target: { fqn: HELPER_FQN }, confidence: 0 } as const;
+const MUTE = { status: 'unresolved', confidence: 0 } as const;
+const VAGUE = { status: 'external', target: { fqn: HELPER_FQN }, confidence: 1 } as const;
 
 const BROKEN: readonly (readonly [string, string, MakeResolver])[] = [
   ['INV-1', 'drops the last answer', () => link('drop', [], { mangle: (rs) => rs.slice(0, -1) })],
@@ -113,6 +115,7 @@ const BROKEN: readonly (readonly [string, string, MakeResolver])[] = [
     'rejects a site with no importBinding',
     () => link('strict', [], { mangle: rejectOdd }),
   ],
+  ['INV-8', 'an unresolved answer with no reason', () => link('mute', [at(CALL_MISSING, MUTE)])],
   [
     'INV-13',
     'invents an fqn',
@@ -205,6 +208,16 @@ const BROKEN: readonly (readonly [string, string, MakeResolver])[] = [
           confidence: 1,
         }),
       ]),
+  ],
+  [
+    'paths',
+    'an external naming a local fqn, no filePath',
+    () => link('vague', [at(CALL_HELPER, VAGUE)]),
+  ],
+  [
+    'lifecycle',
+    'reports a negative restart count',
+    () => link('odd', [], { status: { restarts: -1 } }),
   ],
   [
     'diagnostics',
