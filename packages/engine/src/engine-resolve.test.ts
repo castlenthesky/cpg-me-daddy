@@ -559,7 +559,9 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
   });
 
   it("one batch saving a.py and the b.py it imports: the pass sees both, and resolves only the batch's files", async () => {
-    const root = await tree({ 'c.py': 'x = 1\n' });
+    // Each file has a ref site: ChainResolver asks no link about a file with none (chain.test.ts,
+    // 'no refs: no answers, no link asked'), so a site-less file would never show here.
+    const root = await tree({ 'c.py': 'def c():\n    pass\n\n\nc()\n' });
     const passes: string[][] = [];
     const rootsSeen: unknown[] = [];
     const w = await watching(
@@ -590,7 +592,7 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
     );
     expect(passes).toEqual([['c.py']]);
 
-    await put(root, { 'a.py': 'from b import g\n', 'b.py': 'def g():\n    pass\n' });
+    await put(root, { 'a.py': 'from b import g\n', 'b.py': 'def g():\n    pass\n\n\ng()\n' });
     const batch = await w.fire('created', 'a.py', 'b.py');
     expect(batch.changes.map((c) => c.path).toSorted()).toEqual(['a.py', 'b.py']);
     expect(codeDelta(batch, 'a.py').addedEdges).toContainEqual({
