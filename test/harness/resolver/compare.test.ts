@@ -158,6 +158,12 @@ describe('classify (decision 143)', () => {
     ['resolved, oracle outside the workspace', resolved, answered(OUTSIDE), 'disagree'],
     ['resolved, oracle unanswered', resolved, UNANSWERED, 'unconfirmed'],
     [
+      'resolved with no definition, oracle unanswered',
+      { status: 'resolved', target: 'T' },
+      UNANSWERED,
+      'unconfirmed',
+    ],
+    [
       'resolved with no definition',
       { status: 'resolved', target: 'T' },
       answered(ON_NAME),
@@ -208,6 +214,14 @@ describe('tabulate', () => {
     locations: [{ uri: 'file:///ts/x.pyi', range: r(1, 2, 1, 3) }],
   };
   const NONE: OracleAnswer = { kind: 'unanswered', reason: 'empty' };
+  /** Outside first, then inside: the site is inside (some location is). */
+  const OUT_THEN_IN: OracleAnswer = {
+    kind: 'answered',
+    locations: [
+      { uri: 'file:///ts/x.pyi', range: r(1, 2, 1, 3) },
+      { uri: 'file:///w/b.py', filePath: wp('b.py'), range: r(1, 2, 1, 3) },
+    ],
+  };
   const RES: ResolverAnswer = { status: 'resolved', target: 'T', definition: DEF };
 
   it('counts each kind over its own sites, in vocabulary order, null on a 0 denominator', () => {
@@ -220,17 +234,20 @@ describe('tabulate', () => {
       row('call', RES, IN, 'agree'),
       row('import', RES, NONE, 'unconfirmed'),
       row('call', RES, OUT, 'disagree'),
+      row('call', { status: 'unresolved' }, OUT_THEN_IN, 'miss'),
+      row('call', { status: 'external', target: 'X' }, IN, 'miss'),
+      row('call', RES, NONE, 'unconfirmed'),
     ];
     expect(tabulate(rows)).toStrictEqual([
       {
         kind: 'call',
-        sites: 4,
-        inside: 3,
-        resolved: 3,
+        sites: 7,
+        inside: 5,
+        resolved: 4,
         agreeing: 2,
         disagreements: 1,
-        ceiling: 0.75,
-        recall: 2 / 3,
+        ceiling: 5 / 7,
+        recall: 0.4,
       },
       {
         kind: 'import',

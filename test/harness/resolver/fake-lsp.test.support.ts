@@ -29,6 +29,8 @@ export interface FakeLsp {
   readonly load: { inFlight: number; max: number };
   /** kill() calls that ended a live server. */
   kills: number;
+  /** In order: `request <method>`, `answer <method>`, `notify <method>`, `kill`. */
+  readonly events: string[];
 }
 
 export type Handler = (
@@ -52,6 +54,7 @@ export function fakeLsp(handle: Handler): FakeLsp {
     notifications: [],
     load: { inFlight: 0, max: 0 },
     kills: 0,
+    events: [],
   };
 
   function start(command: string, args: readonly string[], options: unknown): SubprocessHandle {
@@ -84,6 +87,7 @@ export function fakeLsp(handle: Handler): FakeLsp {
         exit(1);
         return;
       }
+      if (alive) fake.events.push(`answer ${method}`);
       send({ jsonrpc: '2.0', id, ...handling });
     }
 
@@ -97,16 +101,21 @@ export function fakeLsp(handle: Handler): FakeLsp {
           if (typeof method !== 'string') continue;
           if (typeof id !== 'number') {
             fake.notifications.push({ server, method, params });
+            fake.events.push(`notify ${method}`);
             continue;
           }
           fake.requests.push({ server, method, params });
+          fake.events.push(`request ${method}`);
           void Promise.resolve().then(() => answer(id, method, params));
         }
       },
       onStdout: (listener) => stdout.push(listener),
       onExit: (listener) => exits.push(listener),
       kill() {
-        if (alive) fake.kills += 1;
+        if (alive) {
+          fake.kills += 1;
+          fake.events.push('kill');
+        }
         exit(null);
       },
     };

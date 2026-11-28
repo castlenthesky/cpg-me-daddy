@@ -245,14 +245,14 @@ describe('openOracle', () => {
       withDefaults(async () => {
         if (!first) return { result: [B_LOC] };
         first = false;
-        await sleep(80);
+        await sleep(400);
         return { result: [location('file:///late.py', 0, 0, 0, 1)] };
       }),
     );
-    const oracle = await openOracle(options(fake, { timeoutMs: 20 }));
+    const oracle = await openOracle(options(fake, { timeoutMs: 150 }));
     expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'failed', reason: 'timeout' });
     expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'locations', locations: [B_RAW] });
-    await sleep(100);
+    await sleep(400);
     expect(oracle.stats()).toStrictEqual({ timeouts: 1, restarts: 0, errors: 0 });
     await oracle.close();
   });
@@ -298,6 +298,48 @@ describe('openOracle', () => {
     await oracle.close();
   });
 
+  it('restarts stop at maxRestarts, counted across asks', async () => {
+    let answered = 0;
+    const fake = fakeLsp(
+      withDefaults((_m, _p, server) => {
+        if (server === 0) return 'exit';
+        answered += 1;
+        return answered === 1 ? { result: B_LOC } : 'exit';
+      }),
+    );
+    const oracle = await openOracle(options(fake, { maxRestarts: 1 }));
+    expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'locations', locations: [B_RAW] });
+    expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'failed', reason: 'unavailable' });
+    expect(fake.spawns).toHaveLength(2);
+    expect(oracle.stats().restarts).toBe(1);
+    await oracle.close();
+  });
+
+  it('percent-encodes a root and files with spaces and non-ASCII letters', async () => {
+    const read: string[] = [];
+    const fake = fakeLsp(withDefaults(answerB));
+    const oracle = await openOracle(
+      options(fake, {
+        root: '/w s/\u00fc',
+        files: [wp('pkg/b c.py')],
+        readText: (path) => {
+          read.push(path);
+          return 'x';
+        },
+      }),
+    );
+    await oracle.ask(site('call', 0, 0, 'pkg/b c.py'));
+    const uri = 'file:///w%20s/%C3%BC/pkg/b%20c.py';
+    expect(fake.requests[0]?.params).toMatchObject({
+      rootUri: 'file:///w%20s/%C3%BC',
+      workspaceFolders: [{ uri: 'file:///w%20s/%C3%BC', name: 'harness' }],
+    });
+    expect(fake.notifications[1]?.params).toMatchObject({ textDocument: { uri } });
+    expect(definitions(fake)[0]?.params).toMatchObject({ textDocument: { uri } });
+    expect(read).toStrictEqual(['/w s/\u00fc/pkg/b c.py']);
+    await oracle.close();
+  });
+
   it('with no restart left an exit is failed unavailable', async () => {
     const fake = fakeLsp(withDefaults(() => 'exit'));
     const oracle = await openOracle(options(fake, { maxRestarts: 0 }));
@@ -333,6 +375,12 @@ describe('openOracle', () => {
     const fake = fakeLsp(withDefaults(answerB));
     const oracle = await openOracle(options(fake));
     await oracle.close();
+    expect(fake.events.slice(-4)).toStrictEqual([
+      'request shutdown',
+      'answer shutdown',
+      'notify exit',
+      'kill',
+    ]);
     expect(fake.requests.map((m) => m.method)).toStrictEqual(['initialize', 'shutdown']);
     expect(fake.notifications.at(-1)).toStrictEqual({
       server: 0,
@@ -346,10 +394,13 @@ describe('openOracle', () => {
     const fake = fakeLsp((method) =>
       method === 'initialize' ? { result: { capabilities: {} } } : 'hang',
     );
-    const oracle = await openOracle(options(fake, { timeoutMs: 20 }));
+    const oracle = await openOracle(options(fake, { timeoutMs: 150 }));
     const started = Date.now();
     await oracle.close();
-    expect(Date.now() - started).toBeLessThan(500);
+    const took = Date.now() - started;
+    expect(took).toBeGreaterThanOrEqual(140);
+    expect(took).toBeLessThan(2000);
+    expect(fake.events.slice(-3)).toStrictEqual(['request shutdown', 'notify exit', 'kill']);
     expect(fake.kills).toBe(1);
   });
 });

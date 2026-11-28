@@ -146,6 +146,11 @@ describe('renderMarkdown', () => {
     expect(md).toBe(expected);
   });
 
+  it('PASS or FAIL is the exit code: a golden-only failure is FAIL with 0 disagreements', () => {
+    const md = renderMarkdown({ ...REPORT, disagreements: [], exitCode: 1 });
+    expect(md.split('\n')[2]).toBe('**FAIL**: 0 disagreements');
+  });
+
   it('a clean report without golden says PASS, auto, and none', () => {
     const { golden: _golden, ...rest } = REPORT;
     const md = renderMarkdown({ ...rest, sourceRoots: 'auto', disagreements: [], exitCode: 0 });

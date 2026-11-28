@@ -3,7 +3,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { SubprocessHandle } from '@cpg/resolve';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -62,7 +62,7 @@ describe('parseArgs', () => {
 /** A node child that echoes stdin, exits 3 on `bye`, writes stderr, and exits by itself in 30 s. */
 const ECHO = [
   "process.stderr.write('noise');",
-  "process.stdin.on('data', (d) => { process.stdout.write(d); if (String(d).includes('bye')) process.exit(3); });",
+  "process.stdin.on('data', (d) => process.stdout.write(d, () => { if (String(d).includes('bye')) process.exit(3); }));",
   'setTimeout(() => process.exit(9), 30000);',
 ].join('\n');
 const IDLE = 'setInterval(() => {}, 1000); setTimeout(() => process.exit(9), 30000);';
@@ -124,6 +124,7 @@ describe('nodeProcessHost', () => {
 const A_PY = 'from b import helper\n\n\ndef main():\n    helper()\n';
 const B_PY = 'def helper():\n    pass\n';
 const HELPER = '`b.py`/helper().';
+const CLEAN_TSV = `a.py:1:14\timport\t${HELPER}\na.py:5:4\tcall\t${HELPER}\n`;
 
 interface Io {
   readonly io: HarnessIo;
@@ -151,29 +152,39 @@ function makeIo(fake: FakeLsp, env: Readonly<Record<string, string | undefined>>
   return { io, written, logs };
 }
 
-/** Answers every ask at the helper name of b.py beside the asking file, or of c.py for `row`. */
-function oracleAt(row = -1): FakeLsp {
+/**
+ * Answers each ask by its row: a path (relative to the asking file's directory) answers at that
+ * file's helper name (0:4-0:10); `self-import` at the asking file's own import of helper
+ * (0:14-0:20); `error` with a JSON-RPC error. Rows not named get `fallback`.
+ */
+function oracleAt(rows: Readonly<Record<number, string>> = {}, fallback = 'b.py'): FakeLsp {
   return fakeLsp(
     withDefaults((_m, params) => {
       const text = JSON.stringify(params);
       const uri = /"uri":"([^"]+)"/.exec(text)?.[1] ?? '';
-      const file = text.includes(`"line":${String(row)},`) ? 'c.py' : 'b.py';
-      return { result: [location(uri.replace(/[^/]+$/, file), 0, 4, 0, 10)] };
+      const row = Number(/"line":(\d+)/.exec(text)?.[1] ?? -1);
+      const answer = rows[row] ?? fallback;
+      if (answer === 'error') return { error: { code: -32603, message: 'x' } };
+      if (answer === 'self-import') return { result: [location(uri, 0, 14, 0, 20)] };
+      return { result: [location(uri.replace(/[^/]+$/, answer), 0, 4, 0, 10)] };
     }),
   );
 }
 
 const ORACLE_ENV = { PATH: '/bin' };
+const SPAWN = { command: '/bin/basedpyright-langserver', args: ['--stdio'], options: undefined };
+const parsed = (written: Map<string, string>, path: string): unknown =>
+  JSON.parse(written.get(path) ?? 'null');
 
 describe('runHarness', () => {
-  it('runs every golden corpus, writes report.json and report.md, and returns the worst exit', async () => {
+  it('runs every golden corpus in name order and returns the largest exit code', async () => {
     const repo = await tree({
+      'fixtures/resolver/aardvark/ws/a.py': A_PY,
+      'fixtures/resolver/aardvark/ws/b.py': B_PY,
+      'fixtures/resolver/aardvark/expected.tsv': 'a.py:5:4\tcall\t`b.py`/other().\n',
       'fixtures/resolver/alpha/ws/a.py': A_PY,
       'fixtures/resolver/alpha/ws/b.py': B_PY,
-      'fixtures/resolver/alpha/expected.tsv': `a.py:1:14\timport\t${HELPER}\na.py:5:4\tcall\t${HELPER}\n`,
-      'fixtures/resolver/beta/ws/a.py': A_PY,
-      'fixtures/resolver/beta/ws/b.py': B_PY,
-      'fixtures/resolver/beta/expected.tsv': 'a.py:5:4\tcall\t`b.py`/other().\n',
+      'fixtures/resolver/alpha/expected.tsv': CLEAN_TSV,
       'fixtures/resolver/gamma/ws/a.py': A_PY,
     });
     const alphaRoot = join(repo, 'fixtures/resolver/alpha/ws');
@@ -183,24 +194,22 @@ describe('runHarness', () => {
 
     const out = join(repo, 'test/harness/resolver/out');
     expect([...written.keys()].toSorted()).toStrictEqual([
+      join(out, 'aardvark/report.json'),
+      join(out, 'aardvark/report.md'),
       join(out, 'alpha/report.json'),
       join(out, 'alpha/report.md'),
-      join(out, 'beta/report.json'),
-      join(out, 'beta/report.md'),
     ]);
     expect(logs).toStrictEqual([
+      `aardvark: FAIL, 0 disagreements, ${join(out, 'aardvark/report.md')}`,
       `alpha: PASS, 0 disagreements, ${join(out, 'alpha/report.md')}`,
-      `beta: FAIL, 0 disagreements, ${join(out, 'beta/report.md')}`,
     ]);
-    expect(fake.spawns).toStrictEqual([
-      { command: '/bin/basedpyright-langserver', args: ['--stdio'], options: undefined },
-      { command: '/bin/basedpyright-langserver', args: ['--stdio'], options: undefined },
-    ]);
-    const init = fake.requests.find((m) => m.server === 0 && m.method === 'initialize');
+    expect(fake.spawns).toStrictEqual([SPAWN, SPAWN]);
+    expect(fake.kills).toBe(2);
+    const init = fake.requests.find((m) => m.server === 1 && m.method === 'initialize');
     expect(init?.params).toMatchObject({ rootUri: pathToFileURL(alphaRoot).href });
     expect(
       fake.notifications
-        .filter((m) => m.server === 0 && m.method === 'textDocument/didOpen')
+        .filter((m) => m.server === 1 && m.method === 'textDocument/didOpen')
         .map((m) => JSON.stringify(m.params)),
     ).toStrictEqual([
       JSON.stringify({
@@ -214,9 +223,8 @@ describe('runHarness', () => {
     ]);
 
     const json = written.get(join(out, 'alpha/report.json')) ?? '';
-    const alpha: unknown = JSON.parse(json);
-    expect(json).toBe(`${JSON.stringify(alpha, null, 2)}\n`);
-    expect(alpha).toMatchObject({
+    expect(json).toBe(`${JSON.stringify(JSON.parse(json), null, 2)}\n`);
+    expect(parsed(written, join(out, 'alpha/report.json'))).toMatchObject({
       corpus: 'alpha',
       root: alphaRoot,
       sourceRoots: 'auto',
@@ -242,30 +250,66 @@ describe('runHarness', () => {
       ],
     });
     expect(written.get(join(out, 'alpha/report.md'))).toMatch(/^# Resolver harness: alpha\n/);
-    expect(JSON.parse(written.get(join(out, 'beta/report.json')) ?? '')).toMatchObject({
+    expect(parsed(written, join(out, 'aardvark/report.json'))).toMatchObject({
       exitCode: 1,
       golden: { listed: 1, matched: 0, missed: 0 },
     });
   });
 
-  it('a root names its own corpus; a disagreement is exit 1; --out and --src-roots are used', async () => {
-    const root = await tree({ 'proj/a.py': A_PY, 'proj/b.py': B_PY, 'proj/c.py': B_PY });
+  it('a clean corpus is 0; an own-import answer is dropped; a failed reply is counted; the oracle is shut down', async () => {
+    const repo = await tree({
+      'fixtures/resolver/solo/ws/a.py': `${A_PY}    print()\n`,
+      'fixtures/resolver/solo/ws/b.py': B_PY,
+      'fixtures/resolver/solo/expected.tsv': CLEAN_TSV,
+    });
+    const fake = oracleAt({ 4: 'self-import', 5: 'error' });
+    const { io, written } = makeIo(fake, ORACLE_ENV);
+    expect(await runHarness({ sourceRoots: 'auto' }, io, repo)).toBe(0);
+    const report = parsed(written, join(repo, 'test/harness/resolver/out/solo/report.json'));
+    expect(report).toMatchObject({
+      exitCode: 0,
+      disagreements: [],
+      degradation: { oracle: { timeouts: 0, restarts: 0, errors: 1 } },
+      kinds: [
+        { kind: 'call', sites: 2, inside: 0, resolved: 1, agreeing: 0, ceiling: 0, recall: null },
+        { kind: 'import', sites: 1, inside: 1, resolved: 1, agreeing: 1, ceiling: 1, recall: 1 },
+        { kind: 'receiver', sites: 0 },
+        { kind: 'receiver-type', sites: 0 },
+        { kind: 'base', sites: 0 },
+      ],
+    });
+    expect(fake.requests.map((m) => m.method).at(-1)).toBe('shutdown');
+    expect(fake.notifications.map((m) => m.method).at(-1)).toBe('exit');
+    expect(fake.kills).toBe(1);
+  });
+
+  it('a root names its own corpus (resolved from the cwd); --src-roots reaches the engine; a disagreement is exit 1', async () => {
+    const root = await tree({
+      'proj/a.py': 'from mod import helper\n\n\ndef main():\n    helper()\n',
+      'proj/lib/mod.py': B_PY,
+      'proj/c.py': B_PY,
+    });
     const projRoot = join(root, 'proj');
-    const fake = oracleAt(4);
+    const fake = oracleAt({ 4: 'c.py' }, 'lib/mod.py');
     const { io, written, logs } = makeIo(fake, ORACLE_ENV);
     const out = join(root, 'reports');
-    const args: HarnessArgs = { root: projRoot, sourceRoots: ['lib'], out };
+    const args: HarnessArgs = {
+      root: relative(process.cwd(), projRoot),
+      sourceRoots: ['lib'],
+      out,
+    };
     expect(await runHarness(args, io, '/no/repo')).toBe(1);
     expect(logs).toStrictEqual([`proj: FAIL, 1 disagreements, ${join(out, 'proj/report.md')}`]);
-    const report: unknown = JSON.parse(written.get(join(out, 'proj/report.json')) ?? '');
+    const report = parsed(written, join(out, 'proj/report.json'));
     expect(report).toMatchObject({
       corpus: 'proj',
+      root: projRoot,
       sourceRoots: ['lib'],
       exitCode: 1,
       disagreements: [
         {
           site: { file: 'a.py', row: 4, column: 4, kind: 'call', name: 'helper' },
-          resolver: { status: 'resolved', target: HELPER },
+          resolver: { status: 'resolved', target: '`lib/mod.py`/helper().' },
           verdict: 'disagree',
         },
       ],
@@ -287,10 +331,12 @@ describe('runHarness', () => {
     expect(fake.spawns).toHaveLength(0);
   });
 
-  it('a server that fails to initialize is oracle unavailable, 2', async () => {
+  it('a server that fails to initialize is oracle unavailable, 2, and no later corpus runs', async () => {
     const repo = await tree({
       'fixtures/resolver/alpha/ws/a.py': A_PY,
       'fixtures/resolver/alpha/expected.tsv': '',
+      'fixtures/resolver/beta/ws/a.py': A_PY,
+      'fixtures/resolver/beta/expected.tsv': '',
     });
     const fake = fakeLsp(() => ({ error: { code: -32603, message: 'nope' } }));
     const { io, written, logs } = makeIo(fake, ORACLE_ENV);
@@ -298,6 +344,7 @@ describe('runHarness', () => {
     expect(logs).toHaveLength(1);
     expect(logs[0]).toMatch(/^oracle unavailable: oracle initialize failed:/);
     expect(written.size).toBe(0);
+    expect(fake.spawns).toHaveLength(1);
   });
 
   it('no corpus is 2', async () => {

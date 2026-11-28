@@ -61,6 +61,7 @@ const A_PY = [
   '        self.go()',
   '        other()',
   '        nothere()',
+  '        print()',
   '',
 ].join('\n');
 const WORKSPACE = { 'a.py': A_PY, 'b.py': B_PY, 'c.py': C_PY };
@@ -77,6 +78,7 @@ const to = (target: string, definition: NodeLocation): ResolverAnswer => ({
   definition,
 });
 const UNRESOLVED: ResolverAnswer = { status: 'unresolved' };
+const PRINT: ResolverAnswer = { status: 'external', target: 'site:python-stdlib`print().' };
 const s = (
   file: string,
   row: number,
@@ -85,17 +87,14 @@ const s = (
   name: string,
   resolver: ResolverAnswer,
 ) => ({ site: { file: wp(file), row, column, kind, name }, resolver });
-const byPlace = (a: { site: HarnessSite }, b: { site: HarnessSite }): number =>
-  a.site.file.localeCompare(b.site.file) ||
-  a.site.row - b.site.row ||
-  a.site.column - b.site.column ||
-  a.site.kind.localeCompare(b.site.kind);
 
 describe('runEngine (the default links: python-path, then null)', () => {
   it('reads each site its answer from the payload: one IMPORT or TYPE_DECL holds several', async () => {
     const run = await runEngine({ root: await tree(WORKSPACE), sourceRoots: 'auto' });
     expect(run.files).toStrictEqual(['a.py', 'b.py', 'c.py']);
-    expect([...run.sites].toSorted(byPlace)).toStrictEqual([
+    // C-EXTRACT pass-b order: statements in source order, an import's names in order, a class's
+    // bases before its methods, and a CALL's call site before its receiver and receiver-type sites.
+    expect(run.sites).toStrictEqual([
       s('a.py', 0, 14, 'import', 'helper', to(HELPER, HELPER_DEF)),
       s('a.py', 0, 22, 'import', 'Base', to(BASE, BASE_DEF)),
       s('a.py', 1, 14, 'import', 'other', to(OTHER, OTHER_DEF)),
@@ -107,18 +106,14 @@ describe('runEngine (the default links: python-path, then null)', () => {
         target: 'site:python-stdlib`Exception#',
       }),
       s('a.py', 7, 8, 'call', 'helper', to(HELPER, HELPER_DEF)),
+      s('a.py', 8, 13, 'call', 'self.go', UNRESOLVED),
       s('a.py', 8, 8, 'receiver', 'self', UNRESOLVED),
       s('a.py', 8, 8, 'receiver-type', 'self', UNRESOLVED),
-      s('a.py', 8, 13, 'call', 'self.go', UNRESOLVED),
       s('a.py', 9, 8, 'call', 'other', to(OTHER, OTHER_DEF)),
       s('a.py', 10, 8, 'call', 'nothere', UNRESOLVED),
+      s('a.py', 11, 8, 'call', 'print', PRINT),
       s('c.py', 0, 14, 'import', 'helper', to(HELPER, HELPER_DEF)),
       s('c.py', 4, 11, 'call', 'helper', to(HELPER, HELPER_DEF)),
-    ]);
-    expect(run.sites.map((x) => x.site.file)).toStrictEqual([
-      ...Array.from({ length: 13 }, () => 'a.py'),
-      'c.py',
-      'c.py',
     ]);
   });
 
@@ -135,7 +130,7 @@ describe('runEngine (the default links: python-path, then null)', () => {
     expect(run.definitions.get(BASE)).toStrictEqual(BASE_DEF);
     expect(run.definitions.get('`a.py`/Child#go().')).toStrictEqual({
       filePath: wp('a.py'),
-      range: r(6, 4, 10, 17),
+      range: r(6, 4, 11, 15),
       nameRange: r(6, 8, 6, 10),
     });
     expect(run.definitions.has('site:python-stdlib`Exception#')).toBe(false);
@@ -218,7 +213,98 @@ const degradedLinks = (): readonly Resolver[] => [
 const failingLinks = (): readonly Resolver[] => [new ScriptedLink({}, true)];
 const nullOnly = (): readonly Resolver[] => [new NullResolver()];
 
+/** Answers the sites `answers` names (by `<file>:<row>:<column>:<kind>`), every other unresolved. */
+class TargetLink implements Resolver {
+  readonly id = 'target';
+  readonly precision = 'syntactic' as const;
+  readonly capabilities = {
+    extensions: ['.py'],
+    kinds: ['call', 'import', 'receiver', 'receiver-type', 'base'] as const,
+    host: 'headless' as const,
+    maxConcurrentFiles: 1,
+  };
+  constructor(
+    private readonly answers: Readonly<Record<string, readonly ['resolved' | 'ambiguous', string]>>,
+    private readonly timedOut: Readonly<Record<string, number>>,
+  ) {}
+  open(): Promise<void> {
+    return Promise.resolve();
+  }
+  fileChanged(): Promise<void> {
+    return Promise.resolve();
+  }
+  resolve(filePath: WorkspacePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
+    return Promise.resolve({
+      resolutions: refs.map((ref) => {
+        const key = `${filePath}:${String(ref.position.row)}:${String(ref.position.column)}:${ref.kind}`;
+        const answer = this.answers[key];
+        return answer === undefined
+          ? unresolved(ref, this.id, 'no-definition')
+          : {
+              refId: ref.id,
+              status: answer[0],
+              target: { fqn: answer[1] },
+              resolvedBy: this.id,
+              confidence: 0.5,
+            };
+      }),
+      diagnostics: {
+        resolverId: this.id,
+        filePath,
+        siteCount: refs.length,
+        backend: 'ready',
+        degraded: false,
+        elapsedMs: 1,
+        timedOutSites: this.timedOut[filePath] ?? 0,
+      },
+    });
+  }
+  status(): ResolverStatus {
+    return { resolverId: this.id, state: 'ready', restarts: 0 };
+  }
+  close(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+const secondLinkAnswers = (): readonly Resolver[] => [
+  new ScriptedLink({}),
+  new TargetLink(
+    {
+      'a.py:0:14:import': ['resolved', HELPER],
+      'a.py:0:22:import': ['resolved', BASE],
+      'a.py:7:8:call': ['ambiguous', HELPER],
+    },
+    { 'a.py': 4 },
+  ),
+];
+
 describe('runEngine with other links', () => {
+  it('records every link: a later link’s targets and timed-out sites; each edge keeps its status', async () => {
+    const run = await runEngine({
+      root: await tree(WORKSPACE),
+      sourceRoots: 'auto',
+      links: secondLinkAnswers,
+    });
+    expect(run.sites.filter((x) => x.resolver.status !== 'unresolved')).toStrictEqual([
+      s('a.py', 0, 14, 'import', 'helper', to(HELPER, HELPER_DEF)),
+      s('a.py', 0, 22, 'import', 'Base', to(BASE, BASE_DEF)),
+      s('a.py', 7, 8, 'call', 'helper', {
+        status: 'ambiguous',
+        target: HELPER,
+        definition: HELPER_DEF,
+      }),
+      s('a.py', 11, 8, 'call', 'print', PRINT),
+    ]);
+    expect(run.degradation).toStrictEqual({
+      state: 'pass',
+      degradedBatches: 0,
+      backendRestarts: 3,
+      backend: 'warming',
+      timedOutSites: 4,
+    });
+  });
+
   it('reads degradation from resolution-health and sums the links’ timed-out sites', async () => {
     const run = await runEngine({
       root: await tree(WORKSPACE),
@@ -232,7 +318,10 @@ describe('runEngine with other links', () => {
       backend: 'warming',
       timedOutSites: 3,
     });
-    expect(run.sites.every((x) => x.resolver.status === 'unresolved')).toBe(true);
+    // Every link answered unresolved: only the extractor's builtin CALLS edge (C-EXTRACT I11) ships.
+    expect(run.sites.filter((x) => x.resolver.status !== 'unresolved')).toStrictEqual([
+      s('a.py', 11, 8, 'call', 'print', PRINT),
+    ]);
   });
 
   it('a site whose node holds no other site of its kind takes the edge that shipped', async () => {

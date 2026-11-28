@@ -184,6 +184,18 @@ describe('defaultResolvers (U6c.3a: the links the harness wraps)', () => {
     expect(second[0]).not.toBe(first[0]);
     expect(second[1]).not.toBe(first[1]);
   });
+
+  it('hands python-path the options it is given (a source root resolves the import)', async () => {
+    const root = await tree({
+      'lib/pkg/__init__.py': 'def f():\n    pass\n',
+      'main.py': 'from pkg import f\n',
+    });
+    const config = { resolve: { python: { sourceRoots: ['lib'] } } };
+    const { memory } = await indexed(root, build({ createResolvers: defaultResolvers }), config);
+    expect(await resolutionLines(memory)).toEqual([
+      `IMPORTS ${MAIN_IMPORT} -> \`lib/pkg/__init__.py\`/f(). status=resolved`,
+    ]);
+  });
 });
 
 describe('index writes the resolve pass into the store (BMO-50; the ladder)', () => {
