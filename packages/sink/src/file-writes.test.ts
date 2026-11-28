@@ -668,6 +668,251 @@ describe('MemoryStore replace-file', () => {
   });
 });
 
+// ── controller decision 138 (amends C-STORE F-1): a replace-file whose revision is unchanged
+// applies when its resolve edges (CALLS, IMPORTS, INHERITS_FROM from the file's nodes) differ from
+// the stored ones, and is revision-unchanged only when both are equal. Expected values come from
+// writeFileOp's doc comment and the ops below; pkg/b.py is the importer, a.py the definer. ──
+const B_IMP = 'file:pkg/b.py:IMPORT:$root:0';
+const B_CLS = 'file:pkg/b.py:TYPE_DECL:K';
+const S_K = '`pkg/b.py`/K#';
+const S_BASE = '`a.py`/Base#';
+const IMP = (key: string): readonly [NodeLabel, string] => ['IMPORT', key];
+const TD = (key: string): readonly [NodeLabel, string] => ['TYPE_DECL', key];
+// Nine rows: four file-owned nodes, two SYMBOLs of its own, the FILE half, and two carried
+// SYMBOLs (the definer's rows, as the resolve pass carries them) so every variant's target exists.
+const B_ROWS: readonly NodeRow[] = [
+  code('MODULE', B_MOD, 'pkg/b.py', REV_B, 'b'),
+  code('CALL', B_CALL, 'pkg/b.py', REV_B, 'f'),
+  code('IMPORT', B_IMP, 'pkg/b.py', REV_B, 'f'),
+  code('TYPE_DECL', B_CLS, 'pkg/b.py', REV_B, 'K'),
+  sym(S_B, 'module'),
+  sym(S_K, 'class'),
+  codeHalf('pkg/b.py', { interface_hash: 'i2', loc: 4 }),
+  sym(S_BASE, 'class'),
+  sym(S_G, 'function'),
+];
+const B_STRUCTURE: readonly EdgeRow[] = [
+  e('DEFINES', MOD(B_MOD), SYM(S_B)),
+  e('DEFINES', TD(B_CLS), SYM(S_K)),
+  e('DECLARES', MOD(B_MOD), IMP(B_IMP)),
+  e('DECLARES', MOD(B_MOD), TD(B_CLS)),
+  e('IN_SCOPE', CALL(B_CALL), MOD(B_MOD)),
+  e('SOURCE_FILE', MOD(B_MOD), FILE('pkg/b.py')),
+];
+const CALL_PROPS = { status: 'resolved', confidence: 0.8, resolvedBy: 'python-path' };
+const calls = (to: string, properties: Properties = CALL_PROPS): EdgeRow =>
+  e('CALLS', CALL(B_CALL), SYM(to), properties);
+const imports = (to: string, status = 'resolved'): EdgeRow =>
+  e('IMPORTS', IMP(B_IMP), SYM(to), { status });
+const extendsOf = (to: string): EdgeRow =>
+  e('INHERITS_FROM', TD(B_CLS), SYM(to), { relation: 'extends' });
+const ALL3: readonly EdgeRow[] = [calls(S_F), imports(S_F), extendsOf(S_BASE)];
+/** ALL3 with the CALLS edge's properties replaced by `properties`. */
+const callAs = (properties: Properties): EdgeRow[] => [
+  calls(S_F, properties),
+  imports(S_F),
+  extendsOf(S_BASE),
+];
+const writeBR = (seq: number, resolve: readonly EdgeRow[], rows = B_ROWS): ReplaceOp =>
+  replace('pkg/b.py', seq, REV_B, rows, [...B_STRUCTURE, ...resolve]);
+/** TREE, a.py at seq 1, then pkg/b.py at seq 1 with its three resolve edges. */
+async function seeded138(): Promise<MemoryStore> {
+  const store = await opened();
+  await store.write(TREE);
+  await store.write(writeA(1));
+  await store.write(writeBR(1, ALL3));
+  return store;
+}
+const RESOLVE_TYPES = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
+const sortedProps = (p: Properties): string =>
+  JSON.stringify(Object.entries(p).toSorted(([x], [y]) => order(x, y)));
+/** The resolve edges of some rows, one line each with their properties, key order aside. */
+const resolveSet = (rows: readonly EdgeRow[]): string[] =>
+  rows
+    .filter((r) => RESOLVE_TYPES.has(r.type))
+    .map((r) => `${edgeLine(r)} ${sortedProps(r.properties)}`)
+    .toSorted(order);
+const graphAndAudit = async (store: MemoryStore): Promise<unknown> => ({
+  graph: await store.readAll(),
+  audit: store.auditLog(),
+});
+const bState = async (store: MemoryStore) =>
+  (await store.fileStates()).find((s) => s.file === 'pkg/b.py');
+
+describe('MemoryStore replace-file: an unchanged revision with other resolve edges applies (decision 138)', () => {
+  it.each([
+    ['a CALLS retargeted', [calls(S_G), imports(S_F), extendsOf(S_BASE)]],
+    ['a CALLS dropped', [imports(S_F), extendsOf(S_BASE)]],
+    ['a CALLS property dropped', callAs({ status: 'resolved', resolvedBy: 'python-path' })],
+    ['a CALLS property added', callAs({ ...CALL_PROPS, reason: 'builtin' })],
+    ['a CALLS property changed', callAs({ ...CALL_PROPS, confidence: 0.9 })],
+    ['an IMPORTS added', [...ALL3, imports(S_G)]],
+    ['an IMPORTS status changed', [calls(S_F), imports(S_F, 'ambiguous'), extendsOf(S_BASE)]],
+    ['an IMPORTS dropped', [calls(S_F), extendsOf(S_BASE)]],
+    ['an INHERITS_FROM retargeted', [calls(S_F), imports(S_F), extendsOf(S_G)]],
+    ['an INHERITS_FROM dropped', [calls(S_F), imports(S_F)]],
+    ['every resolve edge dropped', []],
+  ] as const)(
+    '%s: applied as one statement; a replay of it is revision-unchanged',
+    async (_label, resolve) => {
+      const store = await seeded138();
+      const aBefore = await store.readFile(wp('a.py'));
+      const op = writeBR(2, resolve);
+      // INV-13: stale-seq is answered before the edges are looked at.
+      expect(await store.write({ ...op, seq: 1 })).toEqual(
+        notApplied({ reason: 'stale-seq', current: 1 }),
+      );
+      // INV-3, INV-8: one statement, b.py's four file-owned nodes deleted, one audit entry.
+      expect(await store.write(op)).toEqual(applied(9, 6 + resolve.length, 4));
+      expect(store.auditLog().at(-1)).toEqual({
+        at: 7,
+        scope: { kind: 'file', file: 'pkg/b.py' },
+        nodesDeleted: 4,
+        calledBy: 'replace-file',
+      });
+      // INV-15: read-your-writes; the store holds exactly the op's resolve edges now.
+      const { nodes, edges } = await store.readFile(wp('pkg/b.py'));
+      expect(resolveSet(edges)).toEqual(resolveSet(op.edges));
+      expect(nodes.find((n) => n.label === 'FILE')?.properties).toMatchObject({
+        revision_id: REV_B,
+        status: 'ready',
+        version: 2,
+      });
+      // INV-14: the revision read back is the one written; nothing went stale.
+      expect(await bState(store)).toEqual({
+        file: 'pkg/b.py',
+        seq: 2,
+        revision_id: REV_B,
+        nodeCount: 4,
+      });
+      expect(await store.staleNodes()).toEqual([]);
+      // INV-12: the definer is untouched.
+      expect(await store.readFile(wp('a.py'))).toEqual(aBefore);
+      // The replay guarantee: the same op again is a reported no-op whose seq still counts.
+      const after = await graphAndAudit(store);
+      expect(await store.write({ ...op, seq: 3 })).toEqual(
+        notApplied({ reason: 'revision-unchanged', revision_id: REV_B }),
+      );
+      expect(await graphAndAudit(store)).toEqual(after);
+      expect((await bState(store))?.seq).toBe(3);
+      expect(await store.write({ ...op, seq: 3 })).toEqual(
+        notApplied({ reason: 'stale-seq', current: 3 }),
+      );
+    },
+  );
+
+  // These pin what must stay a no-op: they pass before the implementation by design.
+  it.each([
+    ['in another order', writeBR(2, ALL3.toReversed())],
+    ['with an edge twice', writeBR(2, [calls(S_F), ...ALL3])],
+    [
+      'with a null and an undefined property',
+      writeBR(2, callAs({ ...CALL_PROPS, reason: null, extra: undefined })),
+    ],
+    [
+      'with its properties in another key order',
+      writeBR(2, callAs({ resolvedBy: 'python-path', confidence: 0.8, status: 'resolved' })),
+    ],
+    [
+      'split over two rows of one triple',
+      writeBR(2, [
+        calls(S_F, { status: 'resolved' }),
+        calls(S_F, { confidence: 0.8, resolvedBy: 'python-path' }),
+        imports(S_F),
+        extendsOf(S_BASE),
+      ]),
+    ],
+    [
+      'with other node rows and other structural edges',
+      replace(
+        'pkg/b.py',
+        2,
+        REV_B,
+        [
+          ...B_ROWS.filter((r) => r.key !== S_G),
+          code('METHOD', 'file:pkg/b.py:METHOD:m', 'pkg/b.py', REV_B, 'm'),
+        ],
+        [...ALL3, e('DEFINES', MOD(B_MOD), SYM(S_B))],
+      ),
+    ],
+  ] as const)(
+    'the same resolve edges %s: revision-unchanged, nothing written',
+    async (_label, op) => {
+      const store = await seeded138();
+      const before = await graphAndAudit(store);
+      expect(await store.write(op)).toEqual(
+        notApplied({ reason: 'revision-unchanged', revision_id: REV_B }),
+      );
+      expect(await graphAndAudit(store)).toEqual(before);
+      expect((await bState(store))?.seq).toBe(2);
+    },
+  );
+
+  it('a replay of the op that wrote the file is revision-unchanged at every later seq', async () => {
+    const store = await seeded138();
+    const before = await graphAndAudit(store);
+    const replays = [
+      await store.write(writeBR(1, ALL3)),
+      await store.write(writeBR(2, ALL3)),
+      await store.write(writeBR(5, ALL3)),
+    ];
+    expect(replays).toEqual([
+      notApplied({ reason: 'stale-seq', current: 1 }),
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_B }),
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_B }),
+    ]);
+    expect(await graphAndAudit(store)).toEqual(before);
+  });
+
+  it("another file's edges into the file's SYMBOLs are never its own; its own CALLS are (INV-12)", async () => {
+    const store = await seeded138();
+    const before = await graphAndAudit(store);
+    // b.py's CALLS and IMPORTS end on a.py's f: a.py has no resolve edge of its own.
+    expect(await store.write(writeA(2))).toEqual(
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_A }),
+    );
+    expect(await graphAndAudit(store)).toEqual(before);
+    // a.py at the same revision with a CALLS of its own: that differs, so it applies.
+    const A_CALL = 'file:a.py:CALL:$root:0';
+    const withCall = replace(
+      'a.py',
+      3,
+      REV_A,
+      [...aRows(REV_A), code('CALL', A_CALL, 'a.py', REV_A, 'h')],
+      [...A_EDGES, e('CALLS', CALL(A_CALL), SYM(S_B), { status: 'resolved' })],
+    );
+    const bBefore = await store.readFile(wp('pkg/b.py'));
+    expect(await store.write(withCall)).toEqual(applied(6, 5, 2));
+    expect(await store.readFile(wp('pkg/b.py'))).toEqual(bBefore);
+  });
+
+  it("a resolve edge from one of the file's nodes counts whoever put it there", async () => {
+    const store = await seeded138();
+    // The GraphSink half adds a CALLS from b.py's CALL that no op of b.py wrote.
+    await plant(store, [], [{ source: B_CALL, target: S_G, type: 'CALLS', data: CALL_PROPS }]);
+    expect(await store.write(writeBR(2, ALL3))).toEqual(applied(9, 9, 4));
+    expect(resolveSet((await store.readFile(wp('pkg/b.py'))).edges)).toEqual(resolveSet(ALL3));
+  });
+
+  it.each([
+    ['a dangling CALLS', [...ALL3, calls('`zz.py`/gone().')], W],
+    [
+      "a CALLS from another file's node",
+      [...ALL3, e('CALLS', METHOD(A_F), SYM(S_G), CALL_PROPS)],
+      O,
+    ],
+  ] as const)(
+    'an op whose resolve edges differ is checked like any other: %s is refused and takes no seq (INV-20)',
+    async (_label, resolve, expected) => {
+      const store = await seeded138();
+      const before = await everything(store);
+      expect(await rejection(store.write(writeBR(2, resolve)))).toBe(expected);
+      expect(await everything(store)).toEqual(before);
+      expect((await store.write(writeBR(2, [imports(S_F)]))).applied).toBe(true);
+    },
+  );
+});
+
 // Post-implementation (named in the PR): sabotage #26 survived (no test read GraphNode.name),
 // and the review of the implementation found an edge merge that collapsed other files' duplicates.
 describe('MemoryStore replace-file, after the implementation', () => {

@@ -67,10 +67,15 @@ export function autoSourceRoots(paths: Iterable<WorkspacePath>): readonly Worksp
 export interface ResolvedFile {
   /**
    * The extracted file with two changes, everything else as extracted:
-   * - `edges` without each CALLS edge whose (`from.key`, `to.key`) pair a CALLS edge of `resolved`
-   *   has (controller decision 123: one CALLS edge per (CALL, SYMBOL); the resolver's edge, with its
-   *   status, reason, confidence and resolvedBy, replaces the extractor's same-file I11 edge for that
-   *   pair). An extractor edge whose pair no resolver edge has stays as it is.
+   * - `edges` without each CALLS edge E for which `resolved` has a CALLS edge R with `R.from.key ===
+   *   E.from.key` and either R's `status` property is `'resolved'` or `'external'`, whatever either
+   *   edge's target (controller decision 139: one CALLS edge per CALL; the resolver's edge, with its
+   *   status, reason, confidence and resolvedBy, replaces the extractor's I11 edge of that CALL), or
+   *   `R.to.key === E.to.key` (decision 123, which 139 amends: one edge per (CALL, SYMBOL) pair).
+   *   Every other extractor edge stays as it is: an I11 edge of a CALL the resolver left unresolved
+   *   or declined, or whose answer gave no edge (droppedNoSymbol), and of a CALL whose resolver edge
+   *   says `'ambiguous'` and names another target (decision 139 names resolved and external only;
+   *   python-path never answers ambiguous).
    * - `symbols` followed by one copy of the definer's SymbolElement for each `to.key` of `resolved`
    *   that `symbols` does not hold: the SymbolElement of that fqn in the first file of the sealed set
    *   (set order) whose `symbols` hold it, once per fqn, in `resolved` order. So the target of every
@@ -114,6 +119,13 @@ export type ResolvePassOutcome =
       /** The batch each file of the set was applied with (resolved now or held), in set order. */
       readonly batches: ReadonlyMap<WorkspacePath, ResolveBatch>;
       readonly summary: ResolveSummary;
+      /**
+       * The files of the set, in set order, that step 4 resolved although `options.resolve` was
+       * given and does not name them: a held file whose probe answered differently, and a file
+       * `options.held` has no batch for. `[]` when `options.resolve` is absent (every file is
+       * resolved: nothing depends on anything). The watch rewrites each one (U6c.2b).
+       */
+      readonly dependents: readonly WorkspacePath[];
     }
   | { readonly kind: 'failed'; readonly message: string };
 
@@ -144,10 +156,24 @@ export interface ResolvePassOptions {
  * 3. `chain = new ChainResolver(options.createLinks({ sourceRoots }))`, then `await chain.open({
  *    rootPath: options.rootPath, definitions: createDefinitionLookup(set) })`, once.
  * 4. Each file of the set, in set order, one at a time: `await chain.resolve(path, file.refSites)`
- *    when `options.resolve` is absent or names it, or `options.held` has no batch for it; otherwise
- *    its `held` batch is reused, unchanged.
+ *    when `options.resolve` is absent or names it, or `options.held` has no batch for it. Otherwise
+ *    (a held file, U6c.2b: a save re-resolves the files whose imports it changes):
+ *    - with no ref site of kind `import`, its `held` batch is reused, unchanged, and no link is asked;
+ *    - else `probe = await chain.resolve(path, its import sites in refSites order)`. When every
+ *      answer of `probe` is the same as the held batch's answer with its `refId`, the held batch is
+ *      reused, unchanged. Otherwise the file is resolved whole, `await chain.resolve(path,
+ *      file.refSites)`, after the probe. Two answers are the same when they agree on `status`,
+ *      `reason`, `resolvedBy`, `confidence`, `target` (`fqn` and `filePath`) and `definition`
+ *      (`filePath`, `position.row`, `position.column`), a field absent on both sides agreeing; an
+ *      answer the held batch has no `refId` for is not the same.
+ *    For python-path this finds exactly the held files whose answers would change: an import answer
+ *    reads only its own binding and the lookup, and a call or base reaches another file only through
+ *    an import binding of its own file (or a builtin SYMBOL its own file mints). The cost is every
+ *    held file's import sites, every pass.
  * 5. `applyResolutions(set, those batches in set order)`; `summary` from it and from one
- *    `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile says.
+ *    `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile says;
+ *    `batches` the batch applied for each file (the held one when reused); `dependents` as its own
+ *    doc says.
  * 6. `await chain.close()`, whether the steps before it succeeded or not.
  * A throw or rejection anywhere from step 1 to step 6 (a link's open, resolve, status or close, or a
  * ChainResolver constructor refusal) is `{ kind: 'failed', message }` with the error's message (an
@@ -277,7 +303,14 @@ export async function runResolvePass(
       degradedFiles: [...degradedSet].toSorted(compareCodeUnits),
     };
 
-    outcome = { kind: 'resolved', files: resolvedFiles, batches: batchMap, summary };
+    // SEAT (U6c.2b): step 4's probe of held files is not built yet, so nothing is a dependent.
+    outcome = {
+      kind: 'resolved',
+      files: resolvedFiles,
+      batches: batchMap,
+      summary,
+      dependents: [],
+    };
   } catch (error) {
     outcome = { kind: 'failed', message: errorMessage(error) };
   }

@@ -1,8 +1,9 @@
 // The resolve pass through createEngine (U6c.2a, BMO-50): index and watch write resolved edges, and
 // verify's identity-invariants and resolution-health read them. Expected values: each Python ladder
 // rung's [resolution] section (hand-written from the source), BMO-50's acceptance lines, the doc
-// comments of resolve-pass.ts and verify.ts, python-path.ts's rules applied by hand, and controller
-// decisions 121, 123 and 131. Nothing is captured from running cpg.
+// comments of resolve-pass.ts, verify.ts and watch.ts, python-path.ts's rules applied by hand, and
+// controller decisions 121, 123, 131, 138 (a same-revision rewrite applies when its resolve edges
+// differ) and 139 (one CALLS edge per CALL). Nothing is captured from running cpg.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -208,6 +209,16 @@ describe('index writes the resolve pass into the store (BMO-50; the ladder)', ()
     expect(calls.map((e) => `${e.fromKey} -> ${e.toKey} ${JSON.stringify(e.properties)}`)).toEqual([
       'file:g.py:CALL:$root:0 -> `g.py`/g(). {"status":"resolved","confidence":0.9,"resolvedBy":"python-path"}',
       'file:g.py:CALL:$root:1 -> site:python-stdlib`len(). {"status":"external","reason":"builtin","confidence":1,"resolvedBy":"python-path"}',
+    ]);
+  });
+
+  it("decision 139: an import-shadowed builtin call has one CALLS edge, the resolver's", async () => {
+    const { memory } = await indexed(
+      await tree({ 'm.py': 'def len(x):\n    pass\n', 'x.py': 'from m import len\nlen([])\n' }),
+    );
+    expect(await resolutionLines(memory)).toEqual([
+      'CALLS file:x.py:CALL:$root:0 -> `m.py`/len(). status=resolved',
+      'IMPORTS file:x.py:IMPORT:$root:0 -> `m.py`/len(). status=resolved',
     ]);
   });
 
@@ -523,7 +534,10 @@ const codeDelta = (batch: BatchEvent, file: string): GraphDelta => {
 };
 
 describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)', () => {
-  it('saving a.py that imports b.py shows an IMPORTS edge; deleting b.py leaves it on a dangling SYMBOL that identity-invariants reports', async () => {
+  // Reworked in U6c.2b's RED (controller: a deleted definer's importers re-resolve too): the delete
+  // batch rewrites a.py, so its edge no longer ends on b.py's SYMBOL. BMO-50 line 3's dangling
+  // SYMBOL is what verify reports for a delete-file no rewrite follows (the planted delete above).
+  it('saving a.py that imports b.py shows an IMPORTS edge; deleting b.py re-resolves a.py, and identity-invariants passes', async () => {
     // Review r2-1/r2-10: a.py already exists (index resolved it), so the save must re-resolve it;
     // r2-2: b.py has a call of its own, so a delete batch that skipped the pass, or kept b.py, shows.
     const root = await tree({ 'a.py': 'x = 1\n', 'b.py': 'def f():\n    pass\n\n\nf()\n' });
@@ -541,20 +555,17 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
     expect([afterSave.identity.state, afterSave.health.state]).toEqual(['pass', 'pass']);
 
     await rm(join(root, 'b.py'));
-    await w.fire('deleted', 'b.py');
+    const deleted = await w.fire('deleted', 'b.py');
+    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py', 'code a.py']);
+    expect(resolveEdgesOf(codeDelta(deleted, 'a.py'))).toEqual([]);
+    expect(await resolutionLines(w.memory)).toEqual([]);
     const afterDelete = await checks(w, root);
-    expect(afterDelete.identity).toMatchObject({
-      state: 'fail',
-      observed: 1,
-      localisedTo: ['file:a.py:IMPORT:$root:0'],
-      detail: '0 missing targets, 1 undefined target, 0 virtual root ids',
-    });
-    // The delete batch ran its own pass over a.py alone: a.py's held answer still names b.py's f,
-    // which the set no longer holds, so it is droppedNoSymbol and gives no edge.
+    expect(afterDelete.identity).toMatchObject({ state: 'pass', observed: 0 });
+    // The delete batch's pass probed a.py, found b gone, and resolved it again.
     expect(afterDelete.health).toMatchObject({
       state: 'pass',
       detail:
-        'import 1 sites, unresolved 0.0% (resolved 1); edges CALLS 0, IMPORTS 0, INHERITS_FROM 0; droppedNoSymbol 1; degradedBatches 0; backend ready, restarts 0',
+        'import 1 sites, unresolved 100.0% (unresolved 1); edges CALLS 0, IMPORTS 0, INHERITS_FROM 0; droppedNoSymbol 0; degradedBatches 0; backend ready, restarts 0',
     });
   });
 
@@ -621,7 +632,8 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
     await w.fire('changed', 'a.py');
     await rm(join(root, 'b.py'));
     await w.fire('deleted', 'b.py');
-    expect((await checks(w, root)).identity.state).toBe('fail');
+    // Reworked in U6c.2b's RED: the delete batch rewrote a.py (it was 'fail' before).
+    expect((await checks(w, root)).identity.state).toBe('pass');
 
     await put(root, { 'a.py': 'from b import f\n\n\nf()\n' });
     const again = await w.fire('changed', 'a.py');
@@ -656,5 +668,136 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
       state: 'fail',
       detail: 'the resolve pass failed: resolve broke',
     });
+  });
+});
+
+// ── U6c.2b: a save re-resolves the files whose imports it changes (controller decisions 138, 139) ──
+
+const opLines = (ops: readonly WriteOp[]): string[] =>
+  ops.map((o) =>
+    o.kind === 'replace-file' || o.kind === 'delete-file' ? `${o.kind} ${o.file}` : o.kind,
+  );
+const deltaLines = (batch: BatchEvent): string[] =>
+  batch.deltas.map((d) => `${d.producer} ${d.file}`);
+const resolveEdgesOf = (delta: GraphDelta): string[] =>
+  delta.addedEdges
+    .filter((e) => e.type !== undefined && RESOLUTION.has(e.type))
+    .map((e) => `${e.type} ${e.source} -> ${e.target} ${JSON.stringify(e.data)}`)
+    .toSorted();
+
+const IMPORTER = {
+  'a.py': 'from b import f\n\n\ndef main():\n    f()\n',
+  'b.py': 'def f():\n    pass\n',
+  'c.py': 'from d import h\n',
+  'd.py': 'def h():\n    pass\n',
+};
+const C_TO_D = 'IMPORTS file:c.py:IMPORT:$root:0 -> `d.py`/h(). status=resolved';
+
+describe('watch: a save rewrites the held files whose import answers it changes (U6c.2b)', () => {
+  it("saving b.py renaming the function a.py imports rewrites a.py, unedited: its code delta carries a.py's new edges", async () => {
+    const root = await tree(IMPORTER);
+    const w = await watching(root);
+    const aRevision = replaceOf(w.ops, 'a.py').revision_id;
+
+    let start = w.ops.length;
+    await put(root, { 'b.py': 'def g():\n    pass\n' });
+    const renamed = await w.fire('changed', 'b.py');
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'merge-filesystem',
+      'replace-file b.py',
+      'replace-file a.py',
+    ]);
+    expect(replaceOf(w.ops.slice(start), 'a.py').revision_id).toBe(aRevision);
+    expect(deltaLines(renamed)).toEqual(['filesystem b.py', 'code b.py', 'code a.py']);
+    const aDelta = codeDelta(renamed, 'a.py');
+    expect(aDelta.revision_id).toBe(aRevision);
+    expect(aDelta.removedNodeIds).toContain('file:a.py:IMPORT:$root:0');
+    expect(resolveEdgesOf(aDelta)).toEqual([]);
+    expect(await resolutionLines(w.memory)).toEqual([C_TO_D]);
+    const afterRename = await checks(w, root);
+    expect([afterRename.identity.state, afterRename.health.state]).toEqual(['pass', 'pass']);
+
+    start = w.ops.length;
+    await put(root, { 'b.py': 'def f():\n    pass\n' });
+    const restored = await w.fire('changed', 'b.py');
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'merge-filesystem',
+      'replace-file b.py',
+      'replace-file a.py',
+    ]);
+    expect(resolveEdgesOf(codeDelta(restored, 'a.py'))).toEqual([
+      'CALLS file:a.py:CALL:main:0 -> `b.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
+      'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). {"status":"resolved"}',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual([
+      'CALLS file:a.py:CALL:main:0 -> `b.py`/f(). status=resolved',
+      'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). status=resolved',
+      C_TO_D,
+    ]);
+    // The rewrite is the batch's last code write: resolution-health is not stale.
+    expect((await checks(w, root)).health.state).toBe('pass');
+
+    // The next batch holds a.py's new answers: an unrelated save rewrites only itself.
+    start = w.ops.length;
+    await put(root, { 'c.py': 'from d import h\n\n\nh()\n' });
+    await w.fire('changed', 'c.py');
+    expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem', 'replace-file c.py']);
+  });
+
+  it('a rewrite whose resolve edges stay the same is written, revision-unchanged, and sends no delta', async () => {
+    // a.py's import is unresolved before (b defines no f) and after (no b): another reason, no edge.
+    const root = await tree({ 'a.py': 'from b import f\n', 'b.py': 'x = 1\n' });
+    const w = await watching(root);
+    const start = w.ops.length;
+    await rm(join(root, 'b.py'));
+    const deleted = await w.fire('deleted', 'b.py');
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'delete-file b.py',
+      'merge-filesystem',
+      'replace-file a.py',
+    ]);
+    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py']);
+    const after = await checks(w, root);
+    // Its seq counts (decision 98), so a record that missed it would be stale.
+    expect([after.identity.state, after.health.state]).toEqual(['pass', 'pass']);
+    expect(after.health.detail).toContain('import 1 sites, unresolved 100.0% (unresolved 1)');
+  });
+
+  it('the pass after a failed one rewrites every held file, so the edges the failure left out come back', async () => {
+    const root = await tree({
+      'a.py': 'x = 1\n',
+      'b.py': 'def f():\n    pass\n',
+      'c.py': 'y = 1\n',
+    });
+    let built = 0;
+    const w = await watching(root, {
+      createResolvers: (o) => {
+        built += 1;
+        return built === 2
+          ? [fakeLink({ rejects: true })]
+          : [new PythonPathResolver(o), new NullResolver()];
+      },
+    });
+    await put(root, { 'a.py': 'from b import f\n' });
+    await w.fire('changed', 'a.py');
+    expect(await resolutionLines(w.memory)).toEqual([]);
+
+    const start = w.ops.length;
+    await put(root, { 'c.py': 'y = 2\n' });
+    const healed = await w.fire('changed', 'c.py');
+    expect(built).toBe(3);
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'merge-filesystem',
+      'replace-file c.py',
+      'replace-file a.py',
+      'replace-file b.py',
+    ]);
+    // b.py's rewrite changed nothing; a.py's brought its IMPORTS back.
+    expect(deltaLines(healed)).toEqual(['filesystem c.py', 'code c.py', 'code a.py']);
+    expect(await resolutionLines(w.memory)).toEqual([
+      'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). status=resolved',
+    ]);
+    const after = await checks(w, root);
+    expect([after.identity.state, after.health.state]).toEqual(['pass', 'pass']);
   });
 });
