@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   createEngine,
   filesystemReconciliation,
+  identityInvariants,
   idUniqueness,
   revisionReconciliation,
   unavailableCheck,
@@ -369,6 +370,8 @@ describe('the exported checks agree with engine.verify', () => {
         states: await memory.fileStates(),
         keyLists: await Promise.all(NODE_LABELS.map((spec) => memory.nodeKeys(spec.label))),
         stale: await memory.staleNodes(),
+        // Review r2-15: read while the session is open (a closed store refuses reads).
+        payload: await memory.readAll(),
       };
     } finally {
       await session.close();
@@ -398,7 +401,7 @@ describe('the exported checks agree with engine.verify', () => {
     await writeFile(join(root, 'src', 'b.py'), 'b = 3\n');
     await rm(join(root, 'a.ts'));
     await writeFile(join(root, 'new.ts'), 'export const n = 1;\n');
-    const { seq, row, states, keyLists, stale } = await rowsAndReads(ws);
+    const { seq, row, states, keyLists, stale, payload } = await rowsAndReads(ws);
     const walk = await walkWorkspace({ root, languageOf: () => undefined });
 
     expect(filesystemReconciliation(walk.files, states, seq)).toEqual(
@@ -411,11 +414,8 @@ describe('the exported checks agree with engine.verify', () => {
     // Not vacuous: the planted faults are really in the rows.
     expect(row('filesystem-reconciliation')?.state).toBe('fail');
     expect(row('revision-reconciliation')?.state).toBe('fail');
-    expect(
-      unavailableCheck('identity-invariants', seq, row('identity-invariants')?.detail ?? ''),
-    ).toEqual(row('identity-invariants'));
-    expect(
-      unavailableCheck('resolution-health', seq, row('resolution-health')?.detail ?? ''),
-    ).toEqual(row('resolution-health'));
+    // U6c.2a: identity-invariants is a host check too, over the payload a host holds.
+    // resolution-health reads the engine's own resolve record, which no host has: not compared.
+    expect(identityInvariants(payload, seq)).toEqual(row('identity-invariants'));
   });
 });

@@ -80,7 +80,12 @@ describe('resolveConfig: built-in defaults', () => {
         mode: builtIn('remote'),
       },
       queryTimeoutMs: builtIn(30000),
-      resolve: { perFileMs: builtIn(500), perSiteMs: builtIn(250) },
+      // Controller decision 131: python-path's source roots default to auto.
+      resolve: {
+        perFileMs: builtIn(500),
+        perSiteMs: builtIn(250),
+        python: { sourceRoots: builtIn('auto') },
+      },
       watch: {
         trailingMs: builtIn(100),
         ceilingMs: builtIn(500),
@@ -175,6 +180,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       queryTimeoutMs: 11,
       'resolve.perFileMs': 12,
       'resolve.perSiteMs': 13,
+      'resolve.python.sourceRoots': ['a/src', 'b'],
       'watch.trailingMs': 14,
       'watch.ceilingMs': 15,
       'watch.bulkThresholdFiles': 16,
@@ -188,7 +194,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       consumers: { inspect: f(true), store: f('falkor'), vscode: f(true) },
       store: { host: f('h'), port: f(1), graph: f('g'), mode: f('docker') },
       queryTimeoutMs: f(11),
-      resolve: { perFileMs: f(12), perSiteMs: f(13) },
+      resolve: { perFileMs: f(12), perSiteMs: f(13), python: { sourceRoots: f(['a/src', 'b']) } },
       watch: {
         trailingMs: f(14),
         ceilingMs: f(15),
@@ -230,6 +236,17 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['queryTimeoutMs', 0],
     ['resolve.perFileMs', 0],
     ['resolve.perSiteMs', 2.5],
+    // Decision 131: 'auto' or a list of root-relative directories (WorkspacePaths other than '.').
+    ['resolve.python.sourceRoots', 'manual'],
+    ['resolve.python.sourceRoots', 'src'],
+    ['resolve.python.sourceRoots', [1]],
+    ['resolve.python.sourceRoots', ['./src']],
+    ['resolve.python.sourceRoots', ['/abs/src']],
+    ['resolve.python.sourceRoots', ['a/../src']],
+    ['resolve.python.sourceRoots', ['src/']],
+    ['resolve.python.sourceRoots', ['.']],
+    ['resolve.python.sourceRoots', ['']],
+    ['resolve.python.sourceRoots', ['src', 'a//b']],
     ['watch.trailingMs', 0],
     ['watch.ceilingMs', null],
     ['watch.bulkThresholdFiles', 0],
@@ -253,6 +270,9 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['consumers.vscode', true],
     ['watch.rescanIntervalMs', 0],
     ['watch.rescanIntervalMs', 1],
+    ['resolve.python.sourceRoots', 'auto'],
+    ['resolve.python.sourceRoots', []],
+    ['resolve.python.sourceRoots', ['src', 'packages/a/src']],
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
@@ -336,6 +356,17 @@ describe('resolveConfig is pure', () => {
 });
 
 describe('toCpgConfigInput', () => {
+  // Review r2-6: a list of source roots (decision 131) is carried as given, in its order.
+  it('keeps a source-roots list, in its order', () => {
+    const r = resolveConfig([
+      CWD,
+      at('file', 'F', { 'resolve.python.sourceRoots': ['b/src', 'a/src'] }),
+    ]);
+    expect(toCpgConfigInput(r)).toMatchObject({
+      resolve: { python: { sourceRoots: ['b/src', 'a/src'] } },
+    });
+  });
+
   it('drops provenance and keeps every value', () => {
     const r = resolveConfig([
       CWD,
@@ -351,7 +382,7 @@ describe('toCpgConfigInput', () => {
       consumers: { inspect: true, store: 'falkor', vscode: false },
       store: { host: '127.0.0.1', port: 7000, graph: 'cpg', mode: 'remote' },
       queryTimeoutMs: 30000,
-      resolve: { perFileMs: 500, perSiteMs: 250 },
+      resolve: { perFileMs: 500, perSiteMs: 250, python: { sourceRoots: 'auto' } },
       watch: { trailingMs: 5, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
     });
   });

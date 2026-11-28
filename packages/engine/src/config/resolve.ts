@@ -1,6 +1,7 @@
 // resolveConfig (C-CLI): the pure merge of the config layers into one ResolvedConfig, every key with
 // its layer and source. Front-door agnostic: it reads no env, argv, cwd or file (U2c.1).
 
+import { isWorkspacePath, WORKSPACE_ROOT } from '@cpg/model';
 import { z } from 'zod';
 import type {
   ConfigLayer,
@@ -39,6 +40,7 @@ export const CONFIG_DEFAULTS = {
   queryTimeoutMs: 30000,
   'resolve.perFileMs': 500,
   'resolve.perSiteMs': 250,
+  'resolve.python.sourceRoots': 'auto',
   'watch.trailingMs': 100,
   'watch.ceilingMs': 500,
   'watch.bulkThresholdFiles': 50,
@@ -66,6 +68,14 @@ export const PORT_SCHEMA = z.number().int().min(1).max(65535);
 export const GLOB_LIST = z.array(NON_EMPTY_STRING);
 export const STORE_MODE = z.enum(['remote', 'docker']);
 export const CONSUMER_STORE = z.enum(['memory', 'falkor']);
+export const SOURCE_ROOTS = z.union([
+  z.literal('auto'),
+  z.array(
+    z.string().refine((s) => isWorkspacePath(s) && s !== WORKSPACE_ROOT, {
+      message: "a root-relative directory (POSIX, no leading ./ or '..', not '.')",
+    }),
+  ),
+]);
 
 const KEY_SCHEMAS = {
   root: NON_EMPTY_STRING,
@@ -82,6 +92,7 @@ const KEY_SCHEMAS = {
   queryTimeoutMs: POSITIVE_INT,
   'resolve.perFileMs': POSITIVE_INT,
   'resolve.perSiteMs': POSITIVE_INT,
+  'resolve.python.sourceRoots': SOURCE_ROOTS,
   'watch.trailingMs': POSITIVE_INT,
   'watch.ceilingMs': POSITIVE_INT,
   'watch.bulkThresholdFiles': POSITIVE_INT,
@@ -174,6 +185,9 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
     resolve: {
       perFileMs: pick('resolve.perFileMs', KEY_SCHEMAS['resolve.perFileMs']),
       perSiteMs: pick('resolve.perSiteMs', KEY_SCHEMAS['resolve.perSiteMs']),
+      python: {
+        sourceRoots: pick('resolve.python.sourceRoots', KEY_SCHEMAS['resolve.python.sourceRoots']),
+      },
     },
     watch: {
       trailingMs: pick('watch.trailingMs', KEY_SCHEMAS['watch.trailingMs']),
@@ -206,6 +220,12 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
     resolve: {
       perFileMs: resolved.resolve.perFileMs.value,
       perSiteMs: resolved.resolve.perSiteMs.value,
+      python: {
+        sourceRoots:
+          resolved.resolve.python.sourceRoots.value === 'auto'
+            ? 'auto'
+            : [...resolved.resolve.python.sourceRoots.value],
+      },
     },
     watch: {
       trailingMs: resolved.watch.trailingMs.value,

@@ -17,6 +17,7 @@ export { createEngine } from './engine';
 export type { EngineConfig, EngineDeps, EngineSink } from './engine';
 export {
   filesystemReconciliation,
+  identityInvariants,
   idUniqueness,
   renderReconciliation,
   revisionReconciliation,
@@ -28,6 +29,7 @@ export type {
   AdmittedRevision,
   GraphFile,
   GraphRevision,
+  IdentityGraph,
   RenderObservation,
   RenderReconciliationInput,
 } from './verify';

@@ -70,6 +70,14 @@ export interface ResolvedConfig {
   readonly resolve: {
     readonly perFileMs: Provenanced<number>;
     readonly perSiteMs: Provenanced<number>;
+    readonly python: {
+      /**
+       * Python-path's extra roots for absolute imports (controller decision 131): `'auto'` (every
+       * directory named `src` outside excluded dirs that directly holds a package or module), or a
+       * list of root-relative directories in search order.
+       */
+      readonly sourceRoots: Provenanced<'auto' | readonly string[]>;
+    };
   };
   readonly watch: {
     readonly trailingMs: Provenanced<number>;
@@ -93,6 +101,16 @@ export interface IndexConfig {
   readonly include?: readonly string[];
   readonly exclude?: readonly string[];
   readonly maxFileSizeBytes?: number;
+  /**
+   * The resolve pass's settings, CpgConfigInput's `resolve` (a front door passes that, which
+   * satisfies this). The pass reads `python.sourceRoots` alone (controller decision 131; `'auto'`
+   * when absent); the budgets wait for a backend that has one (U8).
+   */
+  readonly resolve?: {
+    readonly perFileMs?: number;
+    readonly perSiteMs?: number;
+    readonly python?: { readonly sourceRoots?: 'auto' | readonly string[] };
+  };
 }
 
 export interface IndexedFile {

@@ -1,12 +1,26 @@
 // cpg verify's six checks (C-CLI VerifyReport, 08-verification.md §3, BMO-80).
 
-import { NODE_LABELS, WORKSPACE_ROOT, type RenderReport } from '@cpg/model';
-import type { GraphSink } from '@cpg/sink';
+import {
+  NODE_LABELS,
+  RESOLUTION_STATUS,
+  VIRTUAL_ROOT_ID,
+  WORKSPACE_ROOT,
+  type RenderReport,
+} from '@cpg/model';
+import type { RefKind } from '@cpg/resolve';
+import type { GraphSink, MemoryStore } from '@cpg/sink';
 import type { GraphStore } from '@cpg/store';
 import type { CheckResult, CheckState, VerifyCheckId, VerifyConfig, VerifyReport } from './port';
+import type { ResolveSummary } from './resolve-pass';
 import { walkWorkspace } from './walker/walker';
 
 type StoreSink = GraphSink & GraphStore;
+
+const NON_RESOLVED_STATUSES: ReadonlySet<string> = new Set(
+  RESOLUTION_STATUS.filter((status) => status !== 'resolved'),
+);
+
+const REF_KINDS: readonly RefKind[] = ['call', 'import', 'receiver', 'receiver-type', 'base'];
 
 const STATE_RANK: Readonly<Record<CheckState, number>> = {
   pass: 0,
@@ -247,6 +261,195 @@ export function unavailableCheck(id: VerifyCheckId, asOfSeq: number, detail: str
   };
 }
 
+/** The part of a graph identity-invariants reads: a store's whole payload, or a host's. */
+export interface IdentityGraph {
+  readonly nodes: readonly { readonly id: string; readonly type: string }[];
+  readonly edges: readonly {
+    readonly source: string;
+    readonly target: string;
+    /** Optional, as on a GraphEdge; an edge with none is not read. */
+    readonly type?: string;
+    readonly data?: Readonly<Record<string, unknown>>;
+  }[];
+}
+
+/**
+ * identity-invariants (08-verification §3.1, C2; CS-11: the target must EXIST, not merely have a
+ * resolution recorded). Pure. Reads only CALLS and IMPORTS edges, DEFINES edges and node ids. Each
+ * of these is one offence:
+ * - a CALLS or IMPORTS edge whose `target` is not the id of a node of type SYMBOL (a missing
+ *   target), whatever its status;
+ * - a CALLS or IMPORTS edge whose target SYMBOL no DEFINES edge targets, unless its `data.status` is
+ *   one of the recorded non-resolved statuses `ambiguous`, `external`, `unresolved`, `dynamic` (an
+ *   undefined target): `resolved`, a missing status or any other value needs the definer;
+ * - a node whose id is VIRTUAL_ROOT_ID (a virtual root id).
+ * `observed` is the number of offences, `expected` 0, `localisedTo` the `source` of every offending
+ * edge and the id of every offending node, distinct, code-unit order. `pass` with none, no detail;
+ * else `fail`, detail `<m> missing target(s), <u> undefined target(s), <r> virtual root id(s)`
+ * (`target`/`targets`, `id`/`ids` by count; all three parts always).
+ */
+export function identityInvariants(graph: IdentityGraph, asOfSeq: number): CheckResult {
+  // REAL
+  const symbolIds = new Set<string>();
+  const offenders = new Set<string>();
+  let virtualRoots = 0;
+
+  for (const node of graph.nodes) {
+    if (node.type === 'SYMBOL') {
+      symbolIds.add(node.id);
+    }
+    if (node.id === VIRTUAL_ROOT_ID) {
+      virtualRoots += 1;
+      offenders.add(node.id);
+    }
+  }
+
+  const definedTargets = new Set<string>();
+  for (const edge of graph.edges) {
+    if (edge.type === 'DEFINES') {
+      definedTargets.add(edge.target);
+    }
+  }
+
+  let missingTargets = 0;
+  let undefinedTargets = 0;
+  for (const edge of graph.edges) {
+    if (edge.type !== 'CALLS' && edge.type !== 'IMPORTS') continue;
+    if (!symbolIds.has(edge.target)) {
+      missingTargets += 1;
+      offenders.add(edge.source);
+      continue;
+    }
+    if (!definedTargets.has(edge.target)) {
+      const status = edge.data?.['status'];
+      if (typeof status !== 'string' || !NON_RESOLVED_STATUSES.has(status)) {
+        undefinedTargets += 1;
+        offenders.add(edge.source);
+      }
+    }
+  }
+
+  const observed = missingTargets + undefinedTargets + virtualRoots;
+  const localisedTo = distinctSorted(offenders);
+  const failed = observed > 0;
+  return {
+    id: 'identity-invariants',
+    state: failed ? 'fail' : 'pass',
+    observed,
+    expected: 0,
+    localisedTo,
+    ...(failed
+      ? {
+          detail:
+            `${String(missingTargets)} missing ${missingTargets === 1 ? 'target' : 'targets'}, ` +
+            `${String(undefinedTargets)} undefined ${undefinedTargets === 1 ? 'target' : 'targets'}, ` +
+            `${String(virtualRoots)} virtual root ${virtualRoots === 1 ? 'id' : 'ids'}`,
+        }
+      : {}),
+    asOfSeq,
+  };
+}
+
+/**
+ * The engine's record of its latest resolve pass (U6c.2a): its summary or why it failed, and
+ * `throughSeq`, the seq of the last code-tier write (replace-file or delete-file) of the index or
+ * watch batch that ran it (when that run wrote none: the previous record's, else -1).
+ */
+export type ResolveRecord =
+  | { readonly kind: 'resolved'; readonly summary: ResolveSummary; readonly throughSeq: number }
+  | { readonly kind: 'failed'; readonly message: string; readonly throughSeq: number };
+
+/**
+ * resolution-health (08-verification §3.1, CS-5: a ResolveReport reaches a screen). Pure.
+ * `latestCodeSeq` is the highest `FileState.seq` the store reports (-1 when it reports none): its
+ * last code-tier write. `asOfSeq` as given.
+ * - No record: `unavailable`, observed 0, expected 0, localisedTo [], detail `no resolve pass has
+ *   run on this store`.
+ * - A failed record: `fail`, observed 0, expected 0, localisedTo [], detail `the resolve pass
+ *   failed: <message>`.
+ * - A resolved record: observed `report.degradedBatches`, expected 0, and
+ *   - `fail` when `report.degradedBatches > 0` or `summary.backend === 'degraded'` (INV-25;
+ *     localisedTo `summary.degradedFiles`), detail BODY;
+ *   - else `stale` when `latestCodeSeq > throughSeq` (the report lags the graph), localisedTo [],
+ *     detail `resolve pass through write seq <throughSeq> lags the store's write seq
+ *     <latestCodeSeq>; BODY`;
+ *   - else `pass`, localisedTo [], detail BODY.
+ * BODY is `<kinds>; edges CALLS <c>, IMPORTS <i>, INHERITS_FROM <h>; droppedNoSymbol <d>;
+ * degradedBatches <g>; backend <backend>, restarts <backendRestarts>` from the summary and its
+ * report. `<kinds>` is one part per RefKind with sites, in the vocabulary's order (call, import,
+ * receiver, receiver-type, base), joined by `; `: `<kind> <siteCount> sites, unresolved <r>%
+ * (<status> <n>, ...)`, `<r>` being `(unresolvedRate[kind] * 100).toFixed(1)` (each kind over its
+ * own sites: INV-21's separate denominators) and the statuses those sites have, in the vocabulary's
+ * order (resolved, ambiguous, external, unresolved, dynamic), joined by `, `; `no ref sites` when no
+ * kind has sites.
+ */
+export function resolutionHealth(
+  record: ResolveRecord | undefined,
+  latestCodeSeq: number,
+  asOfSeq: number,
+): CheckResult {
+  // REAL
+  const row = (
+    state: CheckState,
+    observed: number,
+    localisedTo: readonly string[],
+    detail: string,
+  ): CheckResult => ({
+    id: 'resolution-health',
+    state,
+    observed,
+    expected: 0,
+    localisedTo,
+    detail,
+    asOfSeq,
+  });
+  if (record === undefined) {
+    return row('unavailable', 0, [], 'no resolve pass has run on this store');
+  }
+  if (record.kind === 'failed') {
+    return row('fail', 0, [], `the resolve pass failed: ${record.message}`);
+  }
+
+  const { summary, throughSeq } = record;
+  const { report } = summary;
+
+  const kindParts: string[] = [];
+  for (const kind of REF_KINDS) {
+    const count = report.siteCount[kind];
+    if (count <= 0) continue;
+    const rate = ((report.unresolvedRate[kind] ?? 0) * 100).toFixed(1);
+    const counts = report.statusCount[kind];
+    const statusParts: string[] = [];
+    for (const status of RESOLUTION_STATUS) {
+      const n = counts[status];
+      if (n !== undefined && n > 0) {
+        statusParts.push(`${status} ${String(n)}`);
+      }
+    }
+    kindParts.push(
+      `${kind} ${String(count)} sites, unresolved ${rate}% (${statusParts.join(', ')})`,
+    );
+  }
+
+  const kindsText = kindParts.length > 0 ? kindParts.join('; ') : 'no ref sites';
+  const body =
+    `${kindsText}; ` +
+    `edges CALLS ${String(summary.edgeCounts.CALLS)}, IMPORTS ${String(summary.edgeCounts.IMPORTS)}, INHERITS_FROM ${String(summary.edgeCounts.INHERITS_FROM)}; ` +
+    `droppedNoSymbol ${String(report.droppedNoSymbol)}; ` +
+    `degradedBatches ${String(report.degradedBatches)}; ` +
+    `backend ${summary.backend}, restarts ${String(report.backendRestarts)}`;
+  const observed = report.degradedBatches;
+
+  if (report.degradedBatches > 0 || summary.backend === 'degraded') {
+    return row('fail', observed, distinctSorted(summary.degradedFiles), body);
+  }
+  if (latestCodeSeq > throughSeq) {
+    const lag = `resolve pass through write seq ${String(throughSeq)} lags the store's write seq ${String(latestCodeSeq)}`;
+    return row('stale', observed, [], `${lag}; ${body}`);
+  }
+  return row('pass', observed, [], body);
+}
+
 /** The worst of `states`: fail > stale > unavailable > pass; `pass` when empty. */
 export function worstState(states: readonly CheckState[]): CheckState {
   // REAL
@@ -346,15 +549,16 @@ export function renderReconciliation(input: RenderReconciliationInput): CheckRes
 
 /** Internal to @cpg/engine: runs verify's six read-only checks against one store. */
 export async function verifyStore(
-  store: StoreSink,
+  store: StoreSink & Pick<MemoryStore, 'readAll'>,
   config: VerifyConfig,
   languageOf: (path: string) => string | undefined,
+  record: ResolveRecord | undefined,
 ): Promise<VerifyReport> {
   // REAL
   const start = performance.now();
   const asOfSeq = (await store.inspect()).highWaterSeq;
 
-  const [walkResult, fileStates, keyLists, staleNodes] = await Promise.all([
+  const [walkResult, fileStates, keyLists, staleNodes, payload] = await Promise.all([
     walkWorkspace({
       root: config.root,
       languageOf,
@@ -367,31 +571,29 @@ export async function verifyStore(
     store.fileStates(),
     Promise.all(NODE_LABELS.map((spec) => store.nodeKeys(spec.label))),
     store.staleNodes(),
+    store.readAll(),
   ]);
 
+  let latestCodeSeq = -1;
+  for (const state of fileStates) {
+    if (state.seq > latestCodeSeq) latestCodeSeq = state.seq;
+  }
+
   const fsCheck = filesystemReconciliation(walkResult.files, fileStates, asOfSeq);
+  const identityCheck = identityInvariants(payload, asOfSeq);
   const idUniquenessCheck = idUniqueness(keyLists, asOfSeq);
   const revisionCheck = revisionReconciliation(walkResult.files, fileStates, staleNodes, asOfSeq);
+  const resolutionCheck = resolutionHealth(record, latestCodeSeq, asOfSeq);
 
   const rawChecks: readonly CheckResult[] = [
     fsCheck,
-    // SEAT: identity-invariants is computed from U6c (no code tier yet).
-    unavailableCheck(
-      'identity-invariants',
-      asOfSeq,
-      'identity-invariants is computed from U6c (no code tier yet)',
-    ),
+    identityCheck,
     idUniquenessCheck,
     // `verify` has no renderer to ask, so this check is `unavailable` here (ND-8); the front door
     // that runs the renderer computes it with `renderReconciliation` from the page's render-report.
     unavailableCheck('render-reconciliation', asOfSeq, 'no renderer consumer is enabled (ND-8)'),
     revisionCheck,
-    // SEAT: resolution-health is computed from U6c (no ResolveReport yet).
-    unavailableCheck(
-      'resolution-health',
-      asOfSeq,
-      'resolution-health is computed from U6c (no ResolveReport yet)',
-    ),
+    resolutionCheck,
   ];
 
   const strict = config.strict === true;

@@ -1,0 +1,660 @@
+// The resolve pass through createEngine (U6c.2a, BMO-50): index and watch write resolved edges, and
+// verify's identity-invariants and resolution-health read them. Expected values: each Python ladder
+// rung's [resolution] section (hand-written from the source), BMO-50's acceptance lines, the doc
+// comments of resolve-pass.ts and verify.ts, python-path.ts's rules applied by hand, and controller
+// decisions 121, 123 and 131. Nothing is captured from running cpg.
+
+import { readdirSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { isWorkspacePath, type GraphDelta, type WorkspacePath } from '@cpg/model';
+import {
+  NullResolver,
+  PythonPathResolver,
+  unresolved,
+  type PythonPathOptions,
+  type RefSite,
+  type ResolveBatch,
+  type Resolver,
+} from '@cpg/resolve';
+import { createMemoryStore, type MemoryStore } from '@cpg/sink';
+import type { WriteOp } from '@cpg/store';
+import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createEngine, type EngineDeps } from './engine';
+import type { CheckResult, CpgEngine, IndexConfig, StoreTarget, WatchEvent } from './port';
+
+function wp(s: string): WorkspacePath {
+  if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
+  return s;
+}
+
+const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
+const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
+const never = new AbortController().signal;
+const noop = (): void => {};
+
+const roots: string[] = [];
+const controllers: AbortController[] = [];
+const running: Promise<void>[] = [];
+afterEach(async () => {
+  for (const c of controllers.splice(0)) c.abort();
+  await Promise.all(running.splice(0));
+  await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true })));
+});
+
+async function put(root: string, spec: Readonly<Record<string, string>>): Promise<void> {
+  for (const [path, text] of Object.entries(spec)) {
+    const abs = join(root, ...path.split('/'));
+    // oxlint-disable-next-line no-await-in-loop -- one file after the other
+    await mkdir(dirname(abs), { recursive: true });
+    // oxlint-disable-next-line no-await-in-loop -- one file after the other
+    await writeFile(abs, text);
+  }
+}
+
+async function tree(spec: Readonly<Record<string, string>>): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'cpg-resolve-'));
+  roots.push(root);
+  await put(root, spec);
+  return root;
+}
+
+interface Built {
+  readonly engine: CpgEngine;
+  readonly memory: MemoryStore;
+  readonly ops: WriteOp[];
+}
+
+/** An engine whose memory store records every op it is handed. */
+function build(deps: Partial<EngineDeps> = {}): Built {
+  const memory = createMemoryStore();
+  const ops: WriteOp[] = [];
+  const recording: MemoryStore = {
+    ...memory,
+    write(op) {
+      ops.push(op);
+      return memory.write(op);
+    },
+  };
+  const engine = createEngine(
+    { version: '0', consumers: HEADLESS },
+    { memoryStore: recording, ...deps },
+  );
+  return { engine, memory, ops };
+}
+
+async function indexed(root: string, built: Built = build(), config: Partial<IndexConfig> = {}) {
+  const session = await built.engine.connect(TARGET, { readOnly: false });
+  const report = await built.engine.index(
+    { config: { root, ...config }, session, resumeFrom: null },
+    noop,
+    never,
+  );
+  return { ...built, report, session };
+}
+
+async function checks(built: { readonly engine: CpgEngine }, root: string) {
+  const session = await built.engine.connect(TARGET, { readOnly: true });
+  const report = await built.engine.verify(session, { root }, null);
+  const find = (id: string): CheckResult => {
+    const row = report.checks.find((c) => c.id === id);
+    if (row === undefined) throw new Error(`no ${id} row`);
+    return row;
+  };
+  return { identity: find('identity-invariants'), health: find('resolution-health') };
+}
+
+const RESOLUTION = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
+/** A [resolution] line: CALLS and IMPORTS carry `status`, INHERITS_FROM `relation` (schema 04). */
+async function resolutionLines(memory: MemoryStore): Promise<string[]> {
+  const { edges } = await memory.readAll();
+  return edges
+    .filter((e) => e.type !== undefined && RESOLUTION.has(e.type))
+    .map((e) => {
+      const key = e.type === 'INHERITS_FROM' ? 'relation' : 'status';
+      return `${e.type} ${e.source} -> ${e.target} ${key}=${String(e.data?.[key])}`;
+    })
+    .toSorted();
+}
+
+const replaceOf = (ops: readonly WriteOp[], file: string) => {
+  const op = ops.find((o) => o.kind === 'replace-file' && o.file === file);
+  if (op?.kind !== 'replace-file') throw new Error(`no replace-file for ${file}`);
+  return op;
+};
+
+const edgesOf = (files: readonly { path: string; edges: number }[]) =>
+  files.find((f) => f.path === 'main.py')?.edges;
+
+const RUNG_06 = {
+  'main.py': 'from util import helper\n\n\ndef main():\n    helper()\n',
+  'util.py': 'def helper():\n    pass\n',
+};
+const HELPER = '`util.py`/helper().';
+const MAIN_CALL = 'file:main.py:CALL:main:0';
+const MAIN_IMPORT = 'file:main.py:IMPORT:$root:0';
+
+// ── the ladder ──
+
+const LADDER = join(__dirname, '../../../fixtures/ladder');
+
+function section(rung: string, name: string): string[] {
+  const out: string[] = [];
+  let inSection = false;
+  for (const raw of readFileSync(join(LADDER, rung, 'expected.cpg'), 'utf8').split('\n')) {
+    const text = raw.replace(/(^|\s)#.*$/, '').trim();
+    if (text === '') continue;
+    const header = /^\[(\w+)\]$/.exec(text)?.[1];
+    if (header !== undefined) inSection = header === name;
+    else if (inSection) out.push(text.split(/\s+/).join(' '));
+  }
+  return out.toSorted();
+}
+
+/**
+ * Review r2-13: lines a rung states that need the receiver's type, a language server's (U8), not
+ * python-path's (dotted calls are receiver-unknown); python-path.test.ts leaves out the same line.
+ */
+const NEEDS_U8 = new Set([
+  'CALLS file:main.py:CALL:main:1 -> `main.py`/Greeter#greet(). status=resolved',
+]);
+
+const hasPython = (dir: string): boolean =>
+  readdirSync(dir, { withFileTypes: true }).some((e) =>
+    e.isDirectory() ? hasPython(join(dir, e.name)) : e.name.endsWith('.py'),
+  );
+
+describe('index writes the resolve pass into the store (BMO-50; the ladder)', () => {
+  it("every Python rung: the store's CALLS, IMPORTS and INHERITS_FROM equal its [resolution]", async () => {
+    const rungs = readdirSync(LADDER, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && hasPython(join(LADDER, e.name, 'ws')))
+      .map((e) => e.name);
+    // Not vacuous: the cross-file rungs are in it.
+    expect(rungs).toEqual(expect.arrayContaining(['06-import', '07-package', '13-inherits']));
+    const problems: string[] = [];
+    for (const rung of rungs) {
+      // oxlint-disable-next-line no-await-in-loop -- one rung at a time
+      const { memory } = await indexed(join(LADDER, rung, 'ws'));
+      // oxlint-disable-next-line no-await-in-loop -- one rung at a time
+      const got = await resolutionLines(memory);
+      const want = section(rung, 'resolution').filter((l) => !NEEDS_U8.has(l));
+      if (JSON.stringify(got) !== JSON.stringify(want)) {
+        problems.push(`${rung}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it("a caller written before its definer: the caller's op carries the definer's SYMBOL row", async () => {
+    const { ops, report } = await indexed(await tree(RUNG_06));
+    const replaces = ops.flatMap((o) => (o.kind === 'replace-file' ? [o.file] : []));
+    expect(replaces).toEqual(['main.py', 'util.py']);
+    const main = replaceOf(ops, 'main.py');
+    expect(main.nodes.filter((n) => n.label === 'SYMBOL' && n.key === HELPER)).toHaveLength(1);
+    expect(
+      main.edges
+        .filter((e) => e.toKey === HELPER)
+        .map((e) => `${e.type} ${e.fromKey}`)
+        .toSorted(),
+    ).toEqual([`CALLS ${MAIN_CALL}`, `IMPORTS ${MAIN_IMPORT}`]);
+    expect(report.warnings).toEqual([]);
+  });
+
+  it("decision 123: one CALLS row per CALL, with the resolver's properties", async () => {
+    const { ops } = await indexed(await tree({ 'g.py': 'def g():\n    pass\n\n\ng()\nlen([])\n' }));
+    const calls = replaceOf(ops, 'g.py').edges.filter((e) => e.type === 'CALLS');
+    expect(calls.map((e) => `${e.fromKey} -> ${e.toKey} ${JSON.stringify(e.properties)}`)).toEqual([
+      'file:g.py:CALL:$root:0 -> `g.py`/g(). {"status":"resolved","confidence":0.9,"resolvedBy":"python-path"}',
+      'file:g.py:CALL:$root:1 -> site:python-stdlib`len(). {"status":"external","reason":"builtin","confidence":1,"resolvedBy":"python-path"}',
+    ]);
+  });
+
+  it('IndexedFile.edges counts the resolve edges; a dry run counts the same', async () => {
+    const root = await tree(RUNG_06);
+    const { report, ops } = await indexed(root);
+    const main = replaceOf(ops, 'main.py');
+    expect(main.edges.filter((e) => e.type === 'IMPORTS')).toHaveLength(1);
+    const dry = await build().engine.index(
+      { config: { root }, session: null, resumeFrom: null },
+      noop,
+      never,
+    );
+    expect(edgesOf(report.files)).toBe(main.edges.length);
+    expect(edgesOf(dry.files)).toBe(main.edges.length);
+  });
+});
+
+describe('index: python-path source roots from config (controller decision 131)', () => {
+  const SRC_LAYOUT = {
+    'app/src/pkg/__init__.py': 'def f():\n    pass\n',
+    'main.py': 'from pkg import f\n',
+  };
+  const IMPORTED = `IMPORTS ${MAIN_IMPORT} -> \`app/src/pkg/__init__.py\`/f(). status=resolved`;
+
+  async function run(config: Partial<IndexConfig>) {
+    const seen: unknown[] = [];
+    const built = build({
+      createResolvers: (o: PythonPathOptions) => {
+        seen.push(o.sourceRoots);
+        return [new PythonPathResolver(o), new NullResolver()];
+      },
+    });
+    const { memory } = await indexed(await tree(SRC_LAYOUT), built, config);
+    return { seen, lines: await resolutionLines(memory) };
+  }
+
+  it("absent, or 'auto': every src holding a package or module is a root", async () => {
+    expect(await run({})).toEqual({ seen: [['app/src']], lines: [IMPORTED] });
+    expect(await run({ resolve: { python: { sourceRoots: 'auto' } } })).toEqual({
+      seen: [['app/src']],
+      lines: [IMPORTED],
+    });
+  });
+
+  it('a list replaces auto: [] leaves the import unresolved, so no edge', async () => {
+    expect(await run({ resolve: { python: { sourceRoots: [] } } })).toEqual({
+      seen: [[]],
+      lines: [],
+    });
+  });
+});
+
+// ── verify: the two checks over what index wrote ──
+
+describe('verify after index: identity-invariants and resolution-health are live (BMO-50)', () => {
+  it('rung 06: both pass, and resolution-health reports every kind over its own sites', async () => {
+    const root = await tree(RUNG_06);
+    const built = await indexed(root);
+    const { identity, health } = await checks(built, root);
+    expect(identity).toStrictEqual({
+      id: 'identity-invariants',
+      state: 'pass',
+      observed: 0,
+      expected: 0,
+      localisedTo: [],
+      asOfSeq: -1,
+    });
+    expect(health).toStrictEqual({
+      id: 'resolution-health',
+      state: 'pass',
+      observed: 0,
+      expected: 0,
+      localisedTo: [],
+      detail:
+        'call 1 sites, unresolved 0.0% (resolved 1); import 1 sites, unresolved 0.0% (resolved 1); edges CALLS 1, IMPORTS 1, INHERITS_FROM 0; droppedNoSymbol 0; degradedBatches 0; backend ready, restarts 0',
+      asOfSeq: -1,
+    });
+  });
+
+  it('a planted delete of the definer: verify fails identity-invariants, and resolution-health is stale', async () => {
+    const root = await tree(RUNG_06);
+    const built = await indexed(root);
+    const passedThrough = Math.max(...(await built.memory.fileStates()).map((f) => f.seq));
+    const planted = built.memory.nextWriteSeq();
+    await built.memory.write({ kind: 'delete-file', file: wp('util.py'), seq: planted });
+    const { identity, health } = await checks(built, root);
+    // util.py's SYMBOLs stay (decision 104); its DEFINES went with its nodes.
+    expect(identity).toMatchObject({
+      state: 'fail',
+      observed: 2,
+      localisedTo: [MAIN_CALL, MAIN_IMPORT],
+      detail: '0 missing targets, 2 undefined targets, 0 virtual root ids',
+    });
+    expect(health.state).toBe('stale');
+    expect(health.detail).toMatch(
+      new RegExp(
+        `^resolve pass through write seq ${String(passedThrough)} lags the store's write seq ${String(planted)}; call 1 sites`,
+      ),
+    );
+  });
+
+  // Review r2-11: no Python file, so no code-tier write: the pass still runs and is current.
+  it('a workspace with no Python: resolution-health passes with no ref sites', async () => {
+    const root = await tree({ 'notes.txt': 'n\n' });
+    const { health } = await checks(await indexed(root), root);
+    expect(health).toMatchObject({
+      state: 'pass',
+      detail:
+        'no ref sites; edges CALLS 0, IMPORTS 0, INHERITS_FROM 0; droppedNoSymbol 0; degradedBatches 0; backend ready, restarts 0',
+    });
+  });
+
+  it("a re-index whose last code write is a delete-file: the pass runs through that write's seq", async () => {
+    const root = await tree(RUNG_06);
+    const built = await indexed(root);
+    await rm(join(root, 'util.py'));
+    const before = built.ops.length;
+    await built.engine.index(
+      { config: { root }, session: built.session, resumeFrom: null },
+      noop,
+      never,
+    );
+    const second = built.ops.slice(before);
+    const last = second.at(-1);
+    if (last?.kind !== 'delete-file')
+      throw new Error('the re-index did not end with a delete-file');
+    const planted = built.memory.nextWriteSeq();
+    await built.memory.write({ kind: 'delete-file', file: wp('main.py'), seq: planted });
+    const { health } = await checks(built, root);
+    expect(health.detail).toMatch(
+      new RegExp(
+        `^resolve pass through write seq ${String(last.seq)} lags the store's write seq ${String(planted)}; `,
+      ),
+    );
+  });
+
+  it('a dry run records no pass: resolution-health is unavailable', async () => {
+    const root = await tree(RUNG_06);
+    const built = build();
+    await built.engine.index({ config: { root }, session: null, resumeFrom: null }, noop, never);
+    await built.engine.connect(TARGET, { readOnly: false });
+    const { health } = await checks(built, root);
+    expect(health).toMatchObject({
+      state: 'unavailable',
+      detail: 'no resolve pass has run on this store',
+    });
+  });
+});
+
+// ── injected links (EngineDeps.createResolvers) ──
+
+const CAPS = {
+  extensions: ['.py'],
+  kinds: ['call', 'import', 'base'],
+  host: 'headless',
+  maxConcurrentFiles: 1,
+} as const;
+
+function fakeLink(
+  o: { restarts?: number; degradedFor?: string; rejects?: boolean; opened?: string[] } = {},
+): Resolver {
+  return {
+    id: 'fake',
+    precision: 'syntactic',
+    capabilities: CAPS,
+    async open(ws) {
+      o.opened?.push(ws.rootPath);
+    },
+    async fileChanged() {},
+    async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
+      if (o.rejects === true) throw new Error('resolve broke');
+      const degraded = filePath === o.degradedFor;
+      return {
+        resolutions: refs.map((r) => unresolved(r, 'fake', 'no-definition')),
+        diagnostics: {
+          resolverId: 'fake',
+          filePath,
+          siteCount: refs.length,
+          backend: degraded ? 'degraded' : 'ready',
+          degraded,
+          elapsedMs: 0,
+          timedOutSites: 0,
+        },
+      };
+    },
+    status: () => ({ resolverId: 'fake', state: 'ready', restarts: o.restarts ?? 0 }),
+    async close() {},
+  };
+}
+
+describe('the chain links come from EngineDeps.createResolvers', () => {
+  it("decision 121: resolution-health reports the chain's restarts; a degraded batch fails it", async () => {
+    const root = await tree(RUNG_06);
+    const opened: string[] = [];
+    const built = await indexed(
+      root,
+      build({
+        createResolvers: (o) => [
+          fakeLink({ restarts: 2, degradedFor: 'main.py', opened }),
+          new PythonPathResolver(o),
+          new NullResolver(),
+        ],
+      }),
+    );
+    const { health } = await checks(built, root);
+    expect(health).toMatchObject({ state: 'fail', observed: 1, localisedTo: ['main.py'] });
+    // Review r2-14: the backend is status()'s state (ready), not the batch's diagnostics.
+    expect(health.detail).toMatch(/; degradedBatches 1; backend ready, restarts 2$/);
+    // Review r2-9: the chain is opened on the workspace root.
+    expect(opened).toEqual([root]);
+  });
+
+  it('a pass that fails: a warning, the files still written without resolve edges, and verify fails', async () => {
+    const root = await tree(RUNG_06);
+    const built = await indexed(
+      root,
+      build({ createResolvers: () => [fakeLink({ rejects: true })] }),
+    );
+    expect(built.report.warnings).toEqual(['resolve pass failed: resolve broke']);
+    expect(replaceOf(built.ops, 'main.py').edges.filter((e) => e.type === 'IMPORTS')).toEqual([]);
+    expect(await resolutionLines(built.memory)).toEqual([]);
+    const { health } = await checks(built, root);
+    expect(health).toMatchObject({
+      state: 'fail',
+      detail: 'the resolve pass failed: resolve broke',
+    });
+  });
+});
+
+// ── watch: a batch resolves its saved files (BMO-50 line 3) ──
+
+interface FakeBackend extends WatchBackend {
+  fire(...events: RawWatchEvent[]): void;
+}
+
+function fakeBackend(): FakeBackend {
+  let onEvents: ((events: readonly RawWatchEvent[]) => void) | undefined;
+  const capabilities = {
+    id: 'fake',
+    directoryEvents: 'all',
+    moveEvents: 'none',
+    reportsErrors: true,
+    reportsOverflow: true,
+    honoursIgnore: 'none',
+    pathCase: 'sensitive',
+  } as const;
+  return {
+    capabilities,
+    async subscribe(_root, events) {
+      onEvents = events;
+      return {
+        capabilities,
+        close: async () => {
+          onEvents = undefined;
+        },
+      };
+    },
+    fire: (...events) => onEvents?.(events),
+  };
+}
+
+async function until(cond: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    // oxlint-disable-next-line no-await-in-loop -- polling the real event loop
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+type BatchEvent = Extract<WatchEvent, { kind: 'batch' }>;
+
+async function watching(
+  root: string,
+  deps: Partial<EngineDeps> = {},
+  config: Partial<IndexConfig> = {},
+) {
+  const backend = fakeBackend();
+  const built = build({ watchBackend: backend, ...deps });
+  const session = await built.engine.connect(TARGET, { readOnly: false });
+  const events: WatchEvent[] = [];
+  const controller = new AbortController();
+  controllers.push(controller);
+  running.push(
+    built.engine.watch(
+      { config: { root, trailingMs: 5, ceilingMs: 50, ...config }, session },
+      (e) => events.push(e),
+      controller.signal,
+    ),
+  );
+  await until(() => events.some((e) => e.kind === 'ready'), 'ready');
+  const batches = () => events.filter((e): e is BatchEvent => e.kind === 'batch');
+  const fire = async (kind: RawWatchEvent['kind'], ...paths: string[]): Promise<BatchEvent> => {
+    const before = batches().length;
+    backend.fire(
+      ...paths.map(
+        (p) => ({ kind, path: join(root, p), entry: 'file', observedAt: Date.now() }) as const,
+      ),
+    );
+    await until(() => batches().length > before, `a batch for ${paths.join(', ')}`);
+    const batch = batches().at(-1);
+    if (batch === undefined) throw new Error('no batch');
+    return batch;
+  };
+  return { ...built, events, fire };
+}
+
+const codeDelta = (batch: BatchEvent, file: string): GraphDelta => {
+  const delta = batch.deltas.find((d) => d.producer === 'code' && d.file === file);
+  if (delta === undefined) throw new Error(`no code delta for ${file}`);
+  return delta;
+};
+
+describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)', () => {
+  it('saving a.py that imports b.py shows an IMPORTS edge; deleting b.py leaves it on a dangling SYMBOL that identity-invariants reports', async () => {
+    // Review r2-1/r2-10: a.py already exists (index resolved it), so the save must re-resolve it;
+    // r2-2: b.py has a call of its own, so a delete batch that skipped the pass, or kept b.py, shows.
+    const root = await tree({ 'a.py': 'x = 1\n', 'b.py': 'def f():\n    pass\n\n\nf()\n' });
+    const w = await watching(root);
+
+    await put(root, { 'a.py': 'from b import f\n' });
+    const saved = await w.fire('changed', 'a.py');
+    expect(codeDelta(saved, 'a.py').addedEdges).toContainEqual({
+      source: 'file:a.py:IMPORT:$root:0',
+      target: '`b.py`/f().',
+      type: 'IMPORTS',
+      data: { status: 'resolved' },
+    });
+    const afterSave = await checks(w, root);
+    expect([afterSave.identity.state, afterSave.health.state]).toEqual(['pass', 'pass']);
+
+    await rm(join(root, 'b.py'));
+    await w.fire('deleted', 'b.py');
+    const afterDelete = await checks(w, root);
+    expect(afterDelete.identity).toMatchObject({
+      state: 'fail',
+      observed: 1,
+      localisedTo: ['file:a.py:IMPORT:$root:0'],
+      detail: '0 missing targets, 1 undefined target, 0 virtual root ids',
+    });
+    // The delete batch ran its own pass over a.py alone: a.py's held answer still names b.py's f,
+    // which the set no longer holds, so it is droppedNoSymbol and gives no edge.
+    expect(afterDelete.health).toMatchObject({
+      state: 'pass',
+      detail:
+        'import 1 sites, unresolved 0.0% (resolved 1); edges CALLS 0, IMPORTS 0, INHERITS_FROM 0; droppedNoSymbol 1; degradedBatches 0; backend ready, restarts 0',
+    });
+  });
+
+  it("one batch saving a.py and the b.py it imports: the pass sees both, and resolves only the batch's files", async () => {
+    // Each file has a ref site: ChainResolver asks no link about a file with none (chain.test.ts,
+    // 'no refs: no answers, no link asked'), so a site-less file would never show here.
+    const root = await tree({ 'c.py': 'def c():\n    pass\n\n\nc()\n' });
+    const passes: string[][] = [];
+    const rootsSeen: unknown[] = [];
+    const w = await watching(
+      root,
+      {
+        createResolvers: (o) => {
+          const resolvedNow: string[] = [];
+          passes.push(resolvedNow);
+          rootsSeen.push(o.sourceRoots);
+          const link = new PythonPathResolver(o);
+          const recording: Resolver = {
+            id: link.id,
+            precision: link.precision,
+            capabilities: link.capabilities,
+            open: (ws) => link.open(ws),
+            fileChanged: (p, t) => link.fileChanged(p, t),
+            resolve: (p, refs, ctx) => {
+              resolvedNow.push(p);
+              return link.resolve(p, refs, ctx);
+            },
+            status: () => link.status(),
+            close: () => link.close(),
+          };
+          return [recording, new NullResolver()];
+        },
+      },
+      { resolve: { python: { sourceRoots: ['lib'] } } },
+    );
+    expect(passes).toEqual([['c.py']]);
+
+    await put(root, { 'a.py': 'from b import g\n', 'b.py': 'def g():\n    pass\n\n\ng()\n' });
+    const batch = await w.fire('created', 'a.py', 'b.py');
+    expect(batch.changes.map((c) => c.path).toSorted()).toEqual(['a.py', 'b.py']);
+    expect(codeDelta(batch, 'a.py').addedEdges).toContainEqual({
+      source: 'file:a.py:IMPORT:$root:0',
+      target: '`b.py`/g().',
+      type: 'IMPORTS',
+      data: { status: 'resolved' },
+    });
+    expect(passes).toEqual([['c.py'], ['a.py', 'b.py']]);
+    // Review r2-10c: the watch's passes take the config's roots too.
+    expect(rootsSeen).toEqual([['lib'], ['lib']]);
+
+    // Review r2-10b: a batch that writes no code tier runs no pass.
+    await put(root, { 'notes.txt': 'n\n' });
+    await w.fire('created', 'notes.txt');
+    expect(passes).toHaveLength(2);
+  });
+
+  // Review r2-10d: a pass that fails inside a batch.
+  // Post-implementation (sabotage wiring #14): a deleted file leaves the held files, so a later
+  // save of its importer resolves against a set without it.
+  it("after b.py's delete, saving a.py again no longer resolves into b.py, and identity-invariants passes", async () => {
+    const root = await tree({ 'a.py': 'x = 1\n', 'b.py': 'def f():\n    pass\n' });
+    const w = await watching(root);
+    await put(root, { 'a.py': 'from b import f\n' });
+    await w.fire('changed', 'a.py');
+    await rm(join(root, 'b.py'));
+    await w.fire('deleted', 'b.py');
+    expect((await checks(w, root)).identity.state).toBe('fail');
+
+    await put(root, { 'a.py': 'from b import f\n\n\nf()\n' });
+    const again = await w.fire('changed', 'a.py');
+    const added = codeDelta(again, 'a.py').addedEdges;
+    expect(added.filter((e) => e.type === 'IMPORTS' || e.type === 'CALLS')).toEqual([]);
+    expect((await checks(w, root)).identity.state).toBe('pass');
+  });
+
+  it('a batch whose pass fails: a warning, the saved file written without resolve edges, and resolution-health fails', async () => {
+    const root = await tree({ 'b.py': 'def f():\n    pass\n' });
+    let built = 0;
+    const w = await watching(root, {
+      createResolvers: (o) => {
+        built += 1;
+        return built === 1
+          ? [new PythonPathResolver(o), new NullResolver()]
+          : [fakeLink({ rejects: true })];
+      },
+    });
+    await put(root, { 'a.py': 'from b import f\n' });
+    const saved = await w.fire('created', 'a.py');
+    expect(codeDelta(saved, 'a.py').addedEdges.filter((e) => e.type === 'IMPORTS')).toEqual([]);
+    await until(
+      () =>
+        w.events.some(
+          (e) => e.kind === 'warning' && e.message === 'resolve pass failed: resolve broke',
+        ),
+      'the warning',
+    );
+    const { health } = await checks(w, root);
+    expect(health).toMatchObject({
+      state: 'fail',
+      detail: 'the resolve pass failed: resolve broke',
+    });
+  });
+});
