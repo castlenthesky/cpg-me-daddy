@@ -108,8 +108,11 @@ export interface EdgeElement {
 
 // ── Ref sites (C-RESOLVE's shape) ──
 
-/** `receiver` and `receiver-type` come from a CALL's receiver token and share its `nodeId`. */
-export type RefKind = 'call' | 'import' | 'receiver' | 'receiver-type';
+/**
+ * `receiver` and `receiver-type` come from a CALL's receiver token and share its `nodeId`; `base` is
+ * one positional superclass of a TYPE_DECL, its `nodeId` (controller decision 126).
+ */
+export type RefKind = 'call' | 'import' | 'receiver' | 'receiver-type' | 'base';
 
 /** The closed enum the unresolved-rate metric groups by (05-contracts shared_vocabulary). */
 export type ResolutionReason =
@@ -140,6 +143,8 @@ export interface RefSite {
   readonly nodeId: string;
   readonly filePath: WorkspacePath;
   readonly kind: RefKind;
+  /** The enclosing METHOD's node id when a METHOD body holds the site, else `$root` (decision 129). */
+  readonly scope: string;
   /** The token a definition provider is asked about: the LAST callee segment, the IMPORTED name (I20). */
   readonly position: { readonly row: number; readonly column: number };
   readonly nameParts: readonly string[];
@@ -280,6 +285,16 @@ export interface TypeDeclInfo {
    * children (decision 117).
    */
   readonly headerErrors?: readonly SyntaxNode[];
+  /** Its positional bases that are dotted names, in source order; absent when there are none (decision 126). */
+  readonly bases?: readonly BaseInfo[];
+}
+
+/** One base of a class: a `base` ref site at its last segment (decision 126, I20). */
+export interface BaseInfo {
+  /** The dotted name's segments, outermost first (`['abc', 'ABC']`); for `G[T]`, G's. */
+  readonly nameParts: readonly string[];
+  /** The last segment's token, where the ref site points. */
+  readonly nameNode: SyntaxNode;
 }
 
 export interface MethodInfo {

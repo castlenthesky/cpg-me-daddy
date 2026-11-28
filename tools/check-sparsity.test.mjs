@@ -96,9 +96,9 @@ describe('check-sparsity on the ladder through the built bin', () => {
       expect(lines(r.stdout)).toEqual([
         `check-sparsity: ${nodes} nodes / ${total} LOC = ${(nodes / total).toFixed(3)} n/LOC over ${files.length} files (bar 1.5)`,
       ]);
-      // 33 Pass A lines, the 6 CALL lines of rungs 04 (2), 06 (1), 07 (1) and 08 (2), and the IMPORT
-      // lines of rungs 06 and 07 (BMO-134).
-      expect([files.length, nodes]).toEqual([12, 41]);
+      // 33 Pass A lines, the 6 CALL lines of rungs 04 (2), 06 (1), 07 (1) and 08 (2), the IMPORT
+      // lines of rungs 06 and 07 (BMO-134), and rung 13's 2 MODULE, 3 TYPE_DECL and 1 IMPORT.
+      expect([files.length, nodes]).toEqual([14, 47]);
     },
   );
 

@@ -5,6 +5,11 @@ import type { SourceRange, WorkspacePath } from '@cpg/model';
 import type { DefinitionLookup } from './contract';
 
 type Definer = { readonly fqn: string; readonly node: NodeElement };
+
+/** SEAT (U6c.1c, controller decision 130): the module-level import bindings read. */
+function seat(): never {
+  throw new Error('SEAT: DefinitionLookup.importBindings lands in U6c.1c (decision 130)');
+}
 const cmp = (r1: number, c1: number, r2: number, c2: number): number =>
   r1 !== r2 ? r1 - r2 : c1 - c2;
 const encloses = (r: SourceRange, row: number, col: number): boolean =>
@@ -75,5 +80,6 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     symbolNamed: (filePath, name) => byFile.get(filePath)?.named.get(name),
     hasSymbol: (fqn) => symbols.has(fqn),
     isIndexed: (filePath) => byFile.has(filePath),
+    importBindings: () => seat(),
   };
 }

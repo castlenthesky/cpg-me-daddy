@@ -67,6 +67,14 @@ interface Region {
   readonly shadow: ReadonlySet<string>;
 }
 
+/**
+ * A ref site's `scope` (controller decision 129): its region's METHOD id when a METHOD body holds it,
+ * else `$root`. SEAT (U6c.1c): `$root` for every site until the implementation lands.
+ */
+function siteScope(_region: Region): string {
+  return MODULE_SCOPE;
+}
+
 function nodeRange(node: SyntaxNode): SourceRange {
   return {
     startRow: node.startPosition.row,
@@ -200,6 +208,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         nodeId: id,
         filePath: path,
         kind: 'import',
+        scope: siteScope(region),
         position: position(entry.nameNode),
         nameParts: entry.nameParts,
         importBinding: entry.binding,
@@ -273,6 +282,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         nodeId: id,
         filePath: path,
         kind: 'call',
+        scope: siteScope(region),
         position: position(info.nameNode),
         nameParts: info.nameParts,
       });
@@ -281,6 +291,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const receiver = {
         nodeId: id,
         filePath: path,
+        scope: siteScope(region),
         position: position(info.receiverNode),
         nameParts: info.nameParts.slice(0, -1),
         declined: 'receiver-unknown',

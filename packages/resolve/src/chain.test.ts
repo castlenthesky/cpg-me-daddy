@@ -35,8 +35,9 @@ describe('ChainResolver: the chain suite (INV-1, INV-4, INV-9, INV-10)', () => {
     expect(await c.run(real)).toEqual([]);
   });
 
-  it('the suite fails a deliberately broken chain on INV-4 and INV-10c, and only there', async () => {
-    expect(await failingCases(broken)).toEqual(['INV-4a', 'INV-4b', 'INV-10c']);
+  it('the suite fails a deliberately broken chain on INV-4, INV-9d and INV-10c, and only there', async () => {
+    // INV-9d is decision 127's amendment, which the archive's last-wins rule predates.
+    expect(await failingCases(broken)).toEqual(['INV-4a', 'INV-4b', 'INV-9d', 'INV-10c']);
   });
 
   it('INV-4: NullResolver declares no kind, so it never covers a host-accelerator link', () => {
@@ -218,6 +219,44 @@ describe('ChainResolver: resolve', () => {
         reason: 'no-resolver',
       },
     ]);
+  });
+
+  it("decision 127: NullResolver's no-resolver keeps an earlier link's whole open answer", async () => {
+    const l1 = link('l1', [at(A, ans('unresolved', 'module-not-found')), at(B, ans('dynamic'))]);
+    const chain = new ChainResolver([l1, new NullResolver()]);
+    await chain.open(WORKSPACE);
+    const { resolutions } = await chain.resolve(FILE, [A, B, C]);
+    expect(resolutions).toStrictEqual([
+      {
+        refId: 'a',
+        status: 'unresolved',
+        resolvedBy: 'l1',
+        confidence: 0,
+        reason: 'module-not-found',
+      },
+      { refId: 'b', status: 'dynamic', resolvedBy: 'l1', confidence: 0 },
+      // l1 answers c no-definition (the fixture's unlisted answer): still l1's, never null's
+      {
+        refId: 'c',
+        status: 'unresolved',
+        resolvedBy: 'l1',
+        confidence: 0,
+        reason: 'no-definition',
+      },
+    ]);
+  });
+
+  it('decision 127: NullResolver alone, or first, still answers no-resolver; a later inspecting link replaces it', async () => {
+    const l2 = link('l2', [at(A, ans('unresolved', 'wildcard'))]);
+    const alone = new ChainResolver([new NullResolver()]);
+    const first = new ChainResolver([new NullResolver(), l2]);
+    await alone.open(WORKSPACE);
+    await first.open(WORKSPACE);
+    const one = await alone.resolve(FILE, [A]);
+    const two = await first.resolve(FILE, [A]);
+    expect(
+      [...one.resolutions, ...two.resolutions].map((r) => `${r.resolvedBy} ${r.reason ?? '-'}`),
+    ).toEqual(['null no-resolver', 'l2 wildcard']);
   });
 
   it('keeps the winning answer whole: definition, target and confidence as the link gave them', async () => {

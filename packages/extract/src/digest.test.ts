@@ -53,6 +53,7 @@ const site = (id: string, over: Partial<RefSite> = {}): RefSite => ({
   nodeId: 'file:main.py:CALL:$root:0',
   filePath: PATH,
   kind: 'call',
+  scope: '$root',
   position: { row: 1, column: 4 },
   nameParts: ['greet'],
   ...over,
@@ -86,9 +87,9 @@ describe('elementDigest', () => {
         importBinding: { module: 'os.path', relativeDepth: 0, imported: 'join', local: 'j' },
       }),
     ];
-    // R: after S: would give fnv1a32:3516bbcf.
+    // R: after S: would give fnv1a32:b4d20a3d. The site carries `scope: '$root'` (decision 129).
     expect(elementDigest({ ...NONE, nodes, symbols: [moduleSymbol()], refSites })).toBe(
-      'fnv1a32:fba52f35',
+      'fnv1a32:b0cbb233',
     );
   });
 

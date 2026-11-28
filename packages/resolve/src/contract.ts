@@ -26,9 +26,11 @@ export interface RefPosition {
 /**
  * The reference kinds the extractor emits. `receiver` and `receiver-type` both come from a CALL
  * node's receiver token and share its `nodeId`: `receiver` asks where the receiver is bound (a
- * RECEIVER edge), `receiver-type` asks what its type is (a type-evaluation edge, DQ-09). Widening is additive.
+ * RECEIVER edge), `receiver-type` asks what its type is (a type-evaluation edge, DQ-09). `base` is
+ * one positional superclass of a TYPE_DECL, its `nodeId` (an INHERITS_FROM edge; controller
+ * decision 126). Widening is additive.
  */
-export type RefKind = 'call' | 'import' | 'receiver' | 'receiver-type';
+export type RefKind = 'call' | 'import' | 'receiver' | 'receiver-type' | 'base';
 
 /** One bound name of an import statement. */
 export interface ImportBindingRef {
@@ -57,6 +59,11 @@ export interface RefSite {
   readonly nodeId: string;
   readonly filePath: WorkspacePath;
   readonly kind: RefKind;
+  /**
+   * The enclosing METHOD's node id when a METHOD body holds the site, else `$root` (module level,
+   * class level, decorators, bases): the scope an import binds its name in (controller decision 129).
+   */
+  readonly scope: string;
   readonly position: RefPosition;
   /** What a syntactic resolver needs when no language server answers. */
   readonly nameParts: readonly string[];
@@ -146,6 +153,12 @@ export interface DefinitionLookup {
   hasSymbol(fqn: string): boolean;
   /** Whether this file was parsed into the graph at all: the difference between unresolved and external. */
   isIndexed(filePath: WorkspacePath): boolean;
+  /**
+   * The file's module-level import bindings, in source order: the `importBinding` of every import
+   * site whose IMPORT the file's MODULE declares (compound blocks included); empty for a file not
+   * indexed. A resolver follows re-exports through it (controller decision 130).
+   */
+  importBindings(filePath: WorkspacePath): readonly ImportBindingRef[];
 }
 
 export interface ResolverWorkspace {

@@ -49,7 +49,7 @@ export interface FixtureCall {
   readonly ctx: ResolveContext | undefined;
 }
 
-const ALL_KINDS: readonly RefKind[] = ['call', 'import', 'receiver', 'receiver-type'];
+const ALL_KINDS: readonly RefKind[] = ['call', 'import', 'receiver', 'receiver-type', 'base'];
 
 function rowKey(kind: RefKind, file: string, row: number, column: number): string {
   return `${kind}\0${file}\0${String(row)}:${String(column)}`;

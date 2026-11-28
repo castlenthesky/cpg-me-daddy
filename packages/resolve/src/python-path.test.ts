@@ -1,22 +1,57 @@
-// PythonPathResolver (U6c.1b). Expected values are written from python-path.ts's doc (the module
-// search, the import, call and receiver rules), Python's import system (a package's __init__ beats a
-// module file; a relative import counts from the importing file's package) and C-RESOLVE (INV-1, 6,
-// 20; the reason vocabulary), never from running the code. The lookup is a table of files and the
-// module-level names each declares, so every answer shows which entry it came from.
+// PythonPathResolver (U6c.1b, U6c.1c). Expected values are written from python-path.ts's doc (the
+// module search, the import, call and receiver rules), Python's import system (a package's __init__
+// beats a module file; a relative import counts from the importing file's package; a function's own
+// import is local to it) and C-RESOLVE (INV-1, 6, 20; the reason vocabulary), plus controller
+// decisions 126 (a base is answered as a bare call at $root), 129 (imports bind per scope) and 130
+// (re-exports are followed up to 5 hops), never from running the code. The lookup is a table of
+// files, the module-level names each declares and the module-level imports each holds, so every
+// answer shows which entry it came from.
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
-import type { DefinitionLookup, RefSite, Resolution } from './contract';
+import type { DefinitionLookup, ImportBindingRef, RefSite, Resolution } from './contract';
 import { PythonPathResolver, type PythonPathOptions } from './python-path';
 
 const fqn = (file: string, name: string) => `\`${file}\`/${name}().`;
 const builtinFqn = (name: string) => `site:python-stdlib\`${name}().`;
 
-/** `app/util.py:helper,run app/__init__.py:` = two files, util declaring helper and run. */
-function lookup(index: string, builtins: readonly string[] = []): DefinitionLookup {
+const FROM = /^from (\.*)(\S*) import (\S+)(?: as (\S+))?$/;
+const IMPORT = /^import (\S+)(?: as (\S+))?$/;
+const OTHER = /^(call|receiver|receiver-type|base) ?(\S*)$/;
+/** `in f: <spec>` puts a site in METHOD f's body (decision 129); otherwise it is at `$root`. */
+const IN = /^in (\w+): (.*)$/;
+
+/** The binding a `from ..a.b import c as d` or `import a.b as c` spec writes; else undefined. */
+function bindingOf(spec: string): ImportBindingRef | undefined {
+  const from = FROM.exec(spec);
+  if (from !== null) {
+    const [, dots = '', module = '', imported = '', local] = from;
+    return { module, relativeDepth: dots.length, imported, local: local ?? imported };
+  }
+  const whole = IMPORT.exec(spec);
+  if (whole === null) return undefined;
+  const [, module = '', local] = whole;
+  return { module, relativeDepth: 0, local: local ?? module.split('.')[0] ?? '' };
+}
+
+/**
+ * `app/util.py:helper,run app/__init__.py:` = two files, util declaring helper and run.
+ * `bindings` = `;`-separated `<file>: <import spec>`, that file's module-level imports in order.
+ */
+function lookup(index: string, builtins: readonly string[] = [], bindings = ''): DefinitionLookup {
   const files = new Map<string, string[]>();
   for (const entry of index.split(' ').filter(Boolean)) {
     const [file = '', names = ''] = entry.split(':');
     files.set(file, names.split(',').filter(Boolean));
+  }
+  const imports = new Map<string, ImportBindingRef[]>();
+  for (const entry of bindings
+    .split(';')
+    .map((e) => e.trim())
+    .filter(Boolean)) {
+    const [file = '', spec = ''] = entry.split(': ');
+    const binding = bindingOf(spec);
+    if (binding === undefined) throw new Error(`not an import spec: ${entry}`);
+    imports.set(file, [...(imports.get(file) ?? []), binding]);
   }
   const symbols = new Set(builtins.map(builtinFqn));
   for (const [file, names] of files) for (const n of names) symbols.add(fqn(file, n));
@@ -25,50 +60,45 @@ function lookup(index: string, builtins: readonly string[] = []): DefinitionLook
     symbolNamed: (file, name) => (files.get(file)?.includes(name) ? fqn(file, name) : undefined),
     hasSymbol: (f) => symbols.has(f),
     isIndexed: (file) => files.has(file),
+    importBindings: (file) => imports.get(file) ?? [],
   };
 }
 
-const FROM = /^from (\.*)(\S*) import (\S+)(?: as (\S+))?$/;
-const IMPORT = /^import (\S+)(?: as (\S+))?$/;
-const OTHER = /^(call|receiver|receiver-type) ?(\S*)$/;
-
 /**
  * One site per spec, row n of `file`: `from ..a.b import c as d`, `import a.b as c`, `no binding`
- * (an import site without importBinding), `call a.b` (nameParts a, b), `call` (none), `receiver g`.
+ * (an import site without importBinding), `call a.b` (nameParts a, b), `call` (none), `receiver g`,
+ * `base a.b` (a class K<n>'s base); any of them prefixed `in f: ` sits in METHOD f's body.
  */
 function sites(file: string, specs: readonly string[]): RefSite[] {
-  return specs.map((spec, n) => {
-    const common = { filePath: wsPath(file), position: { row: n, column: 4 } };
+  return specs.map((written, n) => {
+    const inMethod = IN.exec(written);
+    const spec = inMethod?.[2] ?? written;
+    const scope = inMethod === null ? '$root' : `file:${file}:METHOD:${inMethod[1] ?? ''}`;
+    const common = { filePath: wsPath(file), scope, position: { row: n, column: 4 } };
     const node = (kind: string) => `file:${file}:${kind}:$root:${String(n)}`;
-    const from = FROM.exec(spec);
-    const whole = IMPORT.exec(spec);
-    if (from !== null || whole !== null || spec === 'no binding') {
-      const [, dots = '', fm = '', imported, fl] = from ?? [];
-      const [, wm = '', wl] = whole ?? [];
-      const module = from ? fm : wm;
-      const local = (from ? (fl ?? imported) : (wl ?? wm.split('.')[0])) ?? '';
-      const binding = {
-        module,
-        relativeDepth: dots.length,
-        ...(imported ? { imported } : {}),
-        local,
-      };
+    const binding = bindingOf(spec);
+    if (binding !== undefined || spec === 'no binding') {
       return {
         ...common,
         id: `i${String(n)}`,
         nodeId: node('IMPORT'),
         kind: 'import',
-        nameParts: imported ? [imported] : module.split('.'),
-        ...(spec === 'no binding' ? {} : { importBinding: binding }),
+        nameParts: binding?.imported ? [binding.imported] : (binding?.module.split('.') ?? []),
+        ...(binding === undefined ? {} : { importBinding: binding }),
       };
     }
     const [, kind = 'call', parts = ''] = OTHER.exec(spec) ?? [];
+    const nameParts = parts.split('.').filter(Boolean);
+    if (kind === 'base') {
+      const typeDecl = `file:${file}:TYPE_DECL:K${String(n)}`;
+      return { ...common, id: `${typeDecl}#base0`, nodeId: typeDecl, kind: 'base', nameParts };
+    }
     return {
       ...common,
       id: `${kind}${String(n)}`,
       nodeId: node('CALL'),
       kind: kind === 'receiver' || kind === 'receiver-type' ? kind : 'call',
-      nameParts: parts.split('.').filter(Boolean),
+      nameParts,
     };
   });
 }
@@ -96,21 +126,26 @@ async function answers(
   index: string,
   options: PythonPathOptions = {},
   builtins: readonly string[] = [],
+  bindings = '',
 ): Promise<string[]> {
   const resolver = new PythonPathResolver(options);
-  await resolver.open({ rootPath: '/ws', definitions: lookup(index, builtins) });
+  await resolver.open({ rootPath: '/ws', definitions: lookup(index, builtins, bindings) });
   const { resolutions } = await resolver.resolve(wsPath(file), sites(file, specs));
   return resolutions.map(summary);
 }
 
-/** `what | file | sites ; separated (the LAST is checked) | index | builtins | sourceRoots | answer` */
+/**
+ * `what | file | sites ; separated (the LAST is checked) | index | builtins | sourceRoots | answer
+ * | bindings` (the last cell optional: lookup()'s module-level imports).
+ */
 function table(text: string) {
   return text
     .trim()
     .split('\n')
     .map((line) => {
+      const cells = line.split('|').map((cell) => cell.trim());
       const [what = '', file = '', specs = '', index = '', builtins = '', roots = '', answer = ''] =
-        line.split('|').map((cell) => cell.trim());
+        cells;
       const sourceRoots = roots.split(' ').filter(Boolean).map(wsPath);
       return [
         what,
@@ -120,6 +155,7 @@ function table(text: string) {
         builtins.split(' ').filter(Boolean),
         sourceRoots,
         answer,
+        cells[7] ?? '',
       ] as const;
     });
 }
@@ -197,17 +233,93 @@ a receiver site, even for a known name    | app/main.py | receiver run          
 a receiver-type site                      | app/main.py | receiver-type run                                              | app/main.py:run                  |       |  | receiver-unknown
 `);
 
+// Decision 126: a base is answered exactly as a bare call at $root.
+const BASE_ROWS = table(`
+a same-file base                              | app/main.py | base Shape                                   | app/main.py:Shape                     |        |  | app/main.py Shape 0.9
+a base through an import                      | app/main.py | from shapes import Shape; base Shape          | app/shapes.py:Shape                   |        |  | app/shapes.py Shape 0.8
+same-file beats an import                     | app/main.py | from shapes import Shape; base Shape          | app/shapes.py:Shape app/main.py:Shape |        |  | app/main.py Shape 0.9
+the last $root binding decides                | app/main.py | from a import B; from b import B; base B      | app/a.py:B app/b.py:B                 |        |  | app/b.py B 0.8
+an unresolved import unbinds the name         | app/main.py | from a import B; from gone import B; base B   | app/a.py:B                            |        |  | no-definition
+a builtin base                                | app/main.py | base object                                  |                                       | object |  | builtin object
+an import-bound builtin name is no builtin    | app/main.py | from gone import object; base object          |                                       | object |  | no-definition
+a builtin name with no builtin SYMBOL         | app/main.py | base object                                  |                                       |        |  | no-definition
+a dotted base                                 | app/main.py | import abc; base abc.ABC                      | app/abc.py:ABC                        |        |  | receiver-unknown
+no name parts                                 | app/main.py | base                                         | app/main.py:Shape                     |        |  | no-definition
+a name nothing binds                          | app/main.py | base Missing                                 | app/main.py:Shape                     |        |  | no-definition
+a METHOD's import does not bind a base        | app/main.py | in f: from shapes import Shape; base Shape    | app/shapes.py:Shape                   |        |  | no-definition
+a base through a re-export                    | app/main.py | from shapes import Shape; base Shape          | app/shapes/__init__.py: app/shapes/impl.py:Shape | |  | app/shapes/impl.py Shape 0.8 | app/shapes/__init__.py: from .impl import Shape
+`);
+
+// Decision 129: an import binds in its own scope; a METHOD's binding shadows module level, the
+// module's definitions included (Python's local scope), and binds nowhere else.
+const SCOPE_ROWS = table(`
+a METHOD's import binds in its METHOD               | app/main.py | in m: from util import helper; in m: call helper           | app/util.py:helper                    |       |  | app/util.py helper 0.8
+a METHOD's import does not bind at $root            | app/main.py | in m: from util import helper; call helper                 | app/util.py:helper                    |       |  | no-definition
+nor in another METHOD                               | app/main.py | in m: from util import helper; in g: call helper           | app/util.py:helper                    |       |  | no-definition
+a $root import binds in every METHOD                | app/main.py | from util import helper; in g: call helper                 | app/util.py:helper                    |       |  | app/util.py helper 0.8
+a METHOD's import shadows a $root import            | app/main.py | from a import f; in m: from b import f; in m: call f       | app/a.py:f app/b.py:f                 |       |  | app/b.py f 0.8
+the $root import still binds at $root               | app/main.py | from a import f; in m: from b import f; call f             | app/a.py:f app/b.py:f                 |       |  | app/a.py f 0.8
+and in another METHOD                               | app/main.py | from a import f; in m: from b import f; in g: call f       | app/a.py:f app/b.py:f                 |       |  | app/a.py f 0.8
+a METHOD's import shadows a same-file def           | app/main.py | in m: from util import helper; in m: call helper           | app/util.py:helper app/main.py:helper |       |  | app/util.py helper 0.8
+a same-file def beats a $root import in a METHOD    | app/main.py | from util import helper; in m: call helper                 | app/util.py:helper app/main.py:helper |       |  | app/main.py helper 0.9
+a METHOD's unresolved import unbinds its name       | app/main.py | from a import f; in m: from gone import f; in m: call f    | app/a.py:f                            |       |  | no-definition
+a METHOD's unresolved import hides a builtin        | app/main.py | in m: from gone import print; in m: call print             |                                       | print |  | no-definition
+the builtin answers in another METHOD               | app/main.py | in m: from gone import print; in g: call print             |                                       | print |  | builtin print
+the last binding in the METHOD decides              | app/main.py | in m: from a import f; in m: from b import f; in m: call f | app/a.py:f app/b.py:f                 |       |  | app/b.py f 0.8
+a later $root binding does not beat the METHOD's    | app/main.py | in m: from a import f; from b import f; in m: call f       | app/a.py:f app/b.py:f                 |       |  | app/a.py f 0.8
+a METHOD's wildcard binds nothing                   | app/main.py | from a import f; in m: from b import *; in m: call f       | app/a.py:f app/b.py:f                 |       |  | app/a.py f 0.8
+a METHOD's whole-module import binds its name       | app/main.py | in m: import f; in m: call f                               | app/f.py: app/main.py:f               |       |  | no-definition
+a METHOD's import answers as at $root               | app/main.py | in m: from util import helper                              | app/util.py:helper                    |       |  | app/util.py helper 0.6
+`);
+
+// Decision 130: a name a module binds by importing it is followed to its definition, from that
+// module's own place (its directory, its package), at most 5 hops; a 6th, or a cycle, is
+// reexport-depth. As in Python, a package's own binding of a name comes before its submodule of
+// that name, except a package __init__'s `from . import N`, which is how it imports submodule N.
+const A6 =
+  'a1.py: from a2 import X; a2.py: from a3 import X; a3.py: from a4 import X; a4.py: from a5 import X; a5.py: from a6 import X';
+const REEXPORT_ROWS = table(`
+one hop                                         | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine          |  |     | app/core.py Engine 0.6     | app/__init__.py: from .core import Engine
+an absolute re-export                           | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine          |  |     | app/core.py Engine 0.6     | app/__init__.py: from app.core import Engine
+an aliased re-export, by the alias              | main.py | from app import Motor               | app/__init__.py: app/core.py:Engine          |  |     | app/core.py Engine 0.6     | app/__init__.py: from .core import Engine as Motor
+an aliased re-export, not by its imported name  | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine          |  |     | name-not-exported          | app/__init__.py: from .core import Engine as Motor
+through a plain module                          | main.py | from util import helper             | util.py: lib.py:helper                        |  |     | lib.py helper 0.6          | util.py: from lib import helper
+the re-exporting file's directory is its root   | main.py | from pkg import X                   | pkg/__init__.py: pkg/helpers.py:X helpers.py:X |  |    | pkg/helpers.py X 0.6       | pkg/__init__.py: from helpers import X
+sourceRoots serve the next hop too              | main.py | from pkg import X                   | pkg/__init__.py: lib/deep.py:X                |  | lib | lib/deep.py X 0.6          | pkg/__init__.py: from deep import X
+a relative re-export counts from its own file   | main.py | from app.sub import X               | app/sub/__init__.py: app/x.py:X               |  |     | app/x.py X 0.6             | app/sub/__init__.py: from ..x import X
+five hops                                       | main.py | from a1 import X                    | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py:X     |  |     | a6.py X 0.6                | ${A6}
+six hops: reexport-depth                        | main.py | from a1 import X                    | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X |  |  | reexport-depth             | ${A6}; a6.py: from a7 import X
+a cycle: reexport-depth                         | main.py | from a import X                     | a.py: b.py:                                   |  |     | reexport-depth             | a.py: from b import X; b.py: from a import X
+a module importing its own name                 | main.py | from a import X                     | a.py:                                         |  |     | reexport-depth             | a.py: from a import X
+the next module is not found                    | main.py | from app import Engine              | app/__init__.py:                              |  |     | module-not-found           | app/__init__.py: from .gone import Engine
+the next module lacks the name                  | main.py | from app import Engine              | app/__init__.py: app/core.py:Other            |  |     | name-not-exported          | app/__init__.py: from .core import Engine
+a whole-module re-export, found                 | main.py | from app import util                | app/__init__.py: util.py:helper               |  |     | module-binding             | app/__init__.py: import util
+a whole-module re-export, not found             | main.py | from app import os                  | app/__init__.py:                              |  |     | module-not-found           | app/__init__.py: import os
+a wildcard re-export is not followed            | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine           |  |     | name-not-exported          | app/__init__.py: from .core import *
+the module's own definition beats its import    | main.py | from app import Engine              | app/__init__.py:Engine app/core.py:Engine     |  |     | app/__init__.py Engine 0.6 | app/__init__.py: from .core import Engine
+a package's own from-dot import is its submodule | main.py | from app import core                | app/__init__.py: app/core.py:Engine           |  |     | module-binding             | app/__init__.py: from . import core
+a package's own from-dot import of no submodule | main.py | from app import core                | app/__init__.py:                              |  |     | name-not-exported          | app/__init__.py: from . import core
+a re-export beats a submodule of its name      | main.py | from app import core                | app/__init__.py: app/core.py:core             |  |     | app/core.py core 0.6       | app/__init__.py: from .core import core
+a sibling's re-export beats the submodule      | main.py | from app import core                | app/__init__.py: app/other.py:core app/core.py: |  |   | app/other.py core 0.6      | app/__init__.py: from .other import core
+a plain module's from-dot import follows       | main.py | from app.m import X                 | app/m.py: app/__init__.py:X                   |  |     | app/__init__.py X 0.6      | app/m.py: from . import X
+the last binding of the name decides            | main.py | from app import X                   | app/__init__.py: app/a.py:X app/b.py:X        |  |     | app/b.py X 0.6             | app/__init__.py: from .a import X; app/__init__.py: from .b import X
+the last binding decides even when it fails     | main.py | from app import X                   | app/__init__.py: app/a.py:X                   |  |     | module-not-found           | app/__init__.py: from .a import X; app/__init__.py: from .gone import X
+another name's binding is not followed          | main.py | from app import X                   | app/__init__.py: app/a.py:X                   |  |     | name-not-exported          | app/__init__.py: from .a import Y
+a call through a re-exported import             | main.py | from app import Engine; call Engine | app/__init__.py: app/core.py:Engine           |  |     | app/core.py Engine 0.8     | app/__init__.py: from .core import Engine
+`);
+
 describe('PythonPathResolver: one site at a time', () => {
-  it.each([...IMPORT_ROWS, ...CALL_ROWS])(
+  it.each([...IMPORT_ROWS, ...CALL_ROWS, ...BASE_ROWS, ...SCOPE_ROWS, ...REEXPORT_ROWS])(
     '%s',
-    async (_what, file, specs, index, builtins, sourceRoots, answer) => {
-      const got = await answers(file, specs, index, { sourceRoots }, builtins);
+    async (_what, file, specs, index, builtins, sourceRoots, answer, bindings) => {
+      const got = await answers(file, specs, index, { sourceRoots }, builtins, bindings);
       expect(got.at(-1)).toBe(expected(answer));
     },
   );
 
   it('the tables hold every row they were written with', () => {
-    expect([IMPORT_ROWS.length, CALL_ROWS.length]).toEqual([46, 21]);
+    const rows = [IMPORT_ROWS, CALL_ROWS, BASE_ROWS, SCOPE_ROWS, REEXPORT_ROWS];
+    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 27]);
   });
 });
 
@@ -227,12 +339,12 @@ describe('PythonPathResolver: lifecycle and batch shape', () => {
     definitions: lookup('app/util.py:helper app/main.py:run', ['print']),
   };
 
-  it('declares python-path, syntactic, .py, call and import, headless, no file cap', () => {
+  it('declares python-path, syntactic, .py, call, import and base, headless, no file cap', () => {
     const r = new PythonPathResolver();
     expect([r.id, r.precision]).toEqual(['python-path', 'syntactic']);
     expect(r.capabilities).toStrictEqual({
       extensions: ['.py'],
-      kinds: ['call', 'import'],
+      kinds: ['call', 'import', 'base'],
       host: 'headless',
       maxConcurrentFiles: Number.POSITIVE_INFINITY,
     });
@@ -377,6 +489,7 @@ describe('PythonPathResolver: lifecycle and batch shape', () => {
       symbolNamed: (f, n) => lookup(index).symbolNamed(f, n),
       hasSymbol: (f) => lookup(index).hasSymbol(f),
       isIndexed: (f) => lookup(index).isIndexed(f),
+      importBindings: (f) => lookup(index).importBindings(f),
     };
     const r = new PythonPathResolver();
     await r.open({ rootPath: '/ws', definitions: live });

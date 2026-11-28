@@ -53,7 +53,11 @@ function summary(info: DeclarationInfo | undefined): unknown {
       params: info.params.map((p) => [p.name, p.typeText, p.defaultText, at(p.node)]),
     };
   }
-  if (info.declares === 'TYPE_DECL') return { ...info, body: at(info.body) };
+  if (info.declares === 'TYPE_DECL') {
+    const { bases, ...rest } = info;
+    const read = bases?.map((b) => [b.nameParts.join('.'), at(b.nameNode)]);
+    return { ...rest, body: at(info.body), ...(read === undefined ? {} : { bases: read }) };
+  }
   return { ...info, value: at(info.value) };
 }
 
@@ -283,6 +287,55 @@ describe('functions and methods', () => {
   });
 });
 
+describe('a class header: its positional dotted-name bases (decision 126)', () => {
+  it('reads names, dotted names and subscript values, in order; nothing else; absent when none', async () => {
+    const got = await classifyAt('class A(B, c.D, E[F], x[], f(), *g, key=H, (I)):\n    pass\n', 0);
+    // `class A(` 8: B 8; c 11, D 13; E 16; x 22 (its index is a MISSING identifier).
+    expect(got).toMatchObject({
+      bases: [
+        ['B', 'identifier@0:8'],
+        ['c.D', 'identifier@0:13'],
+        ['E', 'identifier@0:16'],
+        ['x', 'identifier@0:22'],
+      ],
+    });
+    for (const source of [
+      'class A:\n    pass\n',
+      'class A():\n    pass\n',
+      'class A(f()):\n    pass\n',
+    ]) {
+      expect(await classifyAt(source, 0)).not.toHaveProperty('bases');
+    }
+  });
+
+  it('a name with an empty segment (a MISSING identifier) is no base, as decision 118 reads a name', () => {
+    // Hand-built (sprint 40): the real grammar gave no MISSING identifier as a base name.
+    const ok = fake('identifier', 'B');
+    const dottedHole = fake('attribute', 'a.', [fake('identifier', 'a'), EMPTY], {
+      object: fake('identifier', 'a'),
+      attribute: EMPTY,
+    });
+    const headHole = fake('attribute', '.b', [EMPTY, fake('identifier', 'b')], {
+      object: EMPTY,
+      attribute: fake('identifier', 'b'),
+    });
+    const subscriptHole = fake('subscript', '[i]', [EMPTY, fake('identifier', 'i')], {
+      value: EMPTY,
+    });
+    const args = fake('argument_list', '(...)', [EMPTY, dottedHole, headHole, subscriptHole, ok]);
+    const name = fake('identifier', 'C');
+    const body = fake('block', 'pass');
+    const cls = fake('class_definition', 'class C', [name, args, body], {
+      name,
+      superclasses: args,
+      body,
+    });
+    expect(summary(pythonAdapter.classify(cls, 'MODULE'))).toMatchObject({
+      bases: [['B', 'identifier@0:0']],
+    });
+  });
+});
+
 describe('classes and members', () => {
   it('a class: kind class, exported by name, structural, its docstring and body', async () => {
     expect(await classifyAt('class Greeter(Base):\n    """A greeter."""\n    x = 1\n', 0)).toEqual({
@@ -293,6 +346,8 @@ describe('classes and members', () => {
       structural: true,
       docstringHead: 'A greeter.',
       body: 'block@1:4',
+      // decision 126: `class Greeter(` is 14 columns
+      bases: [['Base', 'identifier@0:14']],
     });
     expect(await classifyAt('class _Hidden:\n    pass\n', 0)).toMatchObject({
       name: '_Hidden',

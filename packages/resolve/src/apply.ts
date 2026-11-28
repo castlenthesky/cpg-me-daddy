@@ -61,8 +61,14 @@ export function applyResolutions(
     for (const r of resolutions) byRef.set(r.refId, r);
   }
 
-  const siteCount = { call: 0, import: 0, receiver: 0, 'receiver-type': 0 };
-  const statusCount: StatusCounts = { call: {}, import: {}, receiver: {}, 'receiver-type': {} };
+  const siteCount = { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0 };
+  const statusCount: StatusCounts = {
+    call: {},
+    import: {},
+    receiver: {},
+    'receiver-type': {},
+    base: {},
+  };
   const reasonCount: ResolveReport['reasonCount'] = {};
   const byResolver = new Map<string, number>();
   const edges: EdgeElement[] = [];

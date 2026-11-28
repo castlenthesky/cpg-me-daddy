@@ -13,6 +13,7 @@ import type {
   WorkspacePath,
 } from '@cpg/model';
 import type {
+  BaseInfo,
   BuiltinTarget,
   CallInfo,
   ContainerKind,
@@ -177,6 +178,8 @@ describe('the extractor and its outcomes', () => {
     // @ts-expect-error ExtractedFile.nodes is a readonly array
     file.nodes.push(node);
     expectTypeOf<ExtractedFile['refSites']>().toEqualTypeOf<readonly RefSite[]>();
+    // Decision 129: every site names its scope (a METHOD id or `$root`).
+    expectTypeOf<RefSite['scope']>().toEqualTypeOf<string>();
     expectTypeOf<ExtractedFile['symbols']>().toEqualTypeOf<readonly SymbolElement[]>();
   });
 });
@@ -198,6 +201,14 @@ describe('the language adapter', () => {
     expectTypeOf<
       Extract<DeclarationInfo, { declares: 'TYPE_DECL' }>['headerErrors']
     >().toEqualTypeOf<readonly SyntaxNode[] | undefined>();
+    // Decision 126: a class's positional dotted-name bases, each a base ref site at its last segment.
+    expectTypeOf<Extract<DeclarationInfo, { declares: 'TYPE_DECL' }>['bases']>().toEqualTypeOf<
+      readonly BaseInfo[] | undefined
+    >();
+    expectTypeOf<BaseInfo>().toEqualTypeOf<{
+      readonly nameParts: readonly string[];
+      readonly nameNode: SyntaxNode;
+    }>();
     // BMO-134: an import statement's verdict is an ImportInfo, additive like CallInfo (decision 93).
     expectTypeOf<Exclude<ExpressionVerdict, CallInfo | ImportInfo>>().toEqualTypeOf<
       | { readonly emits: 'none'; readonly descend: 'transparent' }
@@ -247,7 +258,9 @@ describe('the language adapter', () => {
 
 describe('ref sites speak the shared vocabulary', () => {
   it('RefKind and ResolutionReason are the 05-contracts shared_vocabulary lists', () => {
-    expectTypeOf<RefKind>().toEqualTypeOf<'call' | 'import' | 'receiver' | 'receiver-type'>();
+    expectTypeOf<RefKind>().toEqualTypeOf<
+      'call' | 'import' | 'receiver' | 'receiver-type' | 'base'
+    >();
     expectTypeOf<ResolutionReason>().toEqualTypeOf<
       | 'no-definition'
       | 'receiver-unknown'

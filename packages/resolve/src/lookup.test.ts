@@ -236,3 +236,116 @@ describe('createDefinitionLookup: hasSymbol and isIndexed', () => {
     expect(others.map((p) => lookup().isIndexed(p))).toEqual([false, false, false, false]);
   });
 });
+
+// ── importBindings (controller decision 130): a file's module-level import bindings ──
+
+// pkg/__init__.py, 0-based rows (ordinals as the extractor counts them; 9 and 10 sort the other way
+// by id, so source order must come from the file, not the set's id order):
+//  0 from .core import Engine          IMPORT:$root:9, the MODULE's
+//  1 import os, sys as s               IMPORT:$root:10, the MODULE's, two sites
+//  2 try:
+//  3     from .fast import speed       IMPORT:$root:11, the MODULE's (a compound block is no scope)
+//  4 except ImportError: pass
+//  5 class K:
+//  6     from .k import kk             IMPORT:$root:12, the class's
+//  7 def f():
+//  8     from .m import mm             IMPORT:f:0, the METHOD's
+//  9     f()                           CALL:f:0
+// 10 from .everything import *         IMPORT:$root:13, the MODULE's
+// 11 (an IMPORT the MODULE declares whose site has no importBinding: not legal output, legal by type)
+const PKG = wsPath('pkg/__init__.py');
+const pid = (rest: string) => `file:pkg/__init__.py:${rest}`;
+const PKG_MODULE = pid('MODULE:$root');
+const importSite = (
+  importId: string,
+  k: number,
+  row: number,
+  scope: string,
+  binding?: { module: string; relativeDepth: number; imported?: string; local: string },
+) => ({
+  id: `${pid(importId)}#${String(k)}`,
+  nodeId: pid(importId),
+  filePath: PKG,
+  kind: 'import' as const,
+  scope,
+  position: { row, column: 4 },
+  nameParts: [binding?.imported ?? binding?.module ?? ''],
+  ...(binding === undefined ? {} : { importBinding: binding }),
+});
+const ENGINE = { module: 'core', relativeDepth: 1, imported: 'Engine', local: 'Engine' };
+const OS = { module: 'os', relativeDepth: 0, local: 'os' };
+const SYS = { module: 'sys', relativeDepth: 0, local: 's' };
+const SPEED = { module: 'fast', relativeDepth: 1, imported: 'speed', local: 'speed' };
+const KK = { module: 'k', relativeDepth: 1, imported: 'kk', local: 'kk' };
+const MM = { module: 'm', relativeDepth: 1, imported: 'mm', local: 'mm' };
+const STAR = { module: 'everything', relativeDepth: 1, imported: '*', local: '*' };
+const imp = (n: string, row: number) =>
+  node('IMPORT', pid(n), PKG, [row, 0, row, 20], { source_text: '', status: 'ready' });
+const pkg = extracted(PKG, {
+  nodes: [
+    node('MODULE', PKG_MODULE, PKG, [0, 0, 12, 0], { name: 'pkg' }),
+    imp('IMPORT:$root:9', 0),
+    imp('IMPORT:$root:10', 1),
+    imp('IMPORT:$root:11', 3),
+    node('TYPE_DECL', pid('TYPE_DECL:K'), PKG, [5, 0, 6, 25], { name: 'K' }),
+    imp('IMPORT:$root:12', 6),
+    node('METHOD', pid('METHOD:f'), PKG, [7, 0, 9, 7], { name: 'f' }, [7, 4, 7, 5]),
+    imp('IMPORT:f:0', 8),
+    node('CALL', pid('CALL:f:0'), PKG, [9, 4, 9, 7], { callee_name: 'f' }),
+    imp('IMPORT:$root:13', 10),
+    imp('IMPORT:$root:14', 11),
+  ],
+  symbols: ['`pkg/__init__.py`/'],
+  edges: [
+    defines('MODULE', PKG_MODULE, '`pkg/__init__.py`/'),
+    declares('MODULE', PKG_MODULE, 'IMPORT', pid('IMPORT:$root:9')),
+    declares('MODULE', PKG_MODULE, 'IMPORT', pid('IMPORT:$root:10')),
+    declares('MODULE', PKG_MODULE, 'IMPORT', pid('IMPORT:$root:11')),
+    declares('MODULE', PKG_MODULE, 'TYPE_DECL', pid('TYPE_DECL:K')),
+    declares('TYPE_DECL', pid('TYPE_DECL:K'), 'IMPORT', pid('IMPORT:$root:12')),
+    declares('MODULE', PKG_MODULE, 'METHOD', pid('METHOD:f')),
+    declares('METHOD', pid('METHOD:f'), 'IMPORT', pid('IMPORT:f:0')),
+    declares('MODULE', PKG_MODULE, 'IMPORT', pid('IMPORT:$root:13')),
+    declares('MODULE', PKG_MODULE, 'IMPORT', pid('IMPORT:$root:14')),
+  ],
+  refSites: [
+    importSite('IMPORT:$root:9', 0, 0, '$root', ENGINE),
+    importSite('IMPORT:$root:10', 0, 1, '$root', OS),
+    importSite('IMPORT:$root:10', 1, 1, '$root', SYS),
+    importSite('IMPORT:$root:11', 0, 3, '$root', SPEED),
+    importSite('IMPORT:$root:12', 0, 6, '$root', KK),
+    importSite('IMPORT:f:0', 0, 8, pid('METHOD:f'), MM),
+    {
+      id: pid('CALL:f:0'),
+      nodeId: pid('CALL:f:0'),
+      filePath: PKG,
+      kind: 'call',
+      scope: pid('METHOD:f'),
+      position: { row: 9, column: 4 },
+      nameParts: ['f'],
+    },
+    importSite('IMPORT:$root:13', 0, 10, '$root', STAR),
+    importSite('IMPORT:$root:14', 0, 11, '$root'),
+  ],
+});
+
+describe('createDefinitionLookup: importBindings (decision 130)', () => {
+  const both = createDefinitionLookup(seal(util, pkg));
+
+  it("is the bindings of the MODULE's own imports, compound blocks included, in source order", () => {
+    // Not the class's import, not the METHOD's, not the call; the binding-less site adds nothing.
+    expect(both.importBindings(PKG)).toStrictEqual([ENGINE, OS, SYS, SPEED, STAR]);
+  });
+
+  it('is empty for a file with no import site, a declared IMPORT with no site, and a path not held', () => {
+    // pkg/shapes.py's MODULE declares IMPORT:$root:0, but it has no ref site.
+    expect(
+      [UTIL, SHAPES, wsPath('pkg/core.py')].map((p) => lookup().importBindings(p)),
+    ).toStrictEqual([[], [], []]);
+    expect(both.importBindings(wsPath('pkg'))).toStrictEqual([]);
+  });
+
+  it('takes nothing from another file: each file answers only its own', () => {
+    expect([both.importBindings(UTIL), both.importBindings(PKG).length]).toStrictEqual([[], 5]);
+  });
+});

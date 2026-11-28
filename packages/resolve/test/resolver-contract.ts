@@ -65,7 +65,8 @@ const BACKENDS: ReadonlySet<BackendState> = new Set([
 ]);
 
 // ── The default fixture: m.py imports helper from util.py, calls it, a builtin, a receiver, a
-// name nothing defines and its own main. One site per row, so every position is distinct. ──
+// name nothing defines and its own main, and a class takes helper as its base. One site per row,
+// so every position is distinct. ──
 
 export const SUITE_FILE = wsPath('m.py');
 export const SUITE_UTIL = wsPath('util.py');
@@ -90,7 +91,11 @@ export const SUITE_DEFINITIONS: DefinitionLookup = {
   symbolNamed: (filePath, name) => NAMED.get(`${filePath}\0${name}`),
   hasSymbol: (fqn) => SYMBOLS.has(fqn),
   isIndexed: (filePath) => filePath === SUITE_FILE || filePath === SUITE_UTIL,
+  importBindings: () => [],
 };
+
+/** The calls and receivers sit in `def main():`'s body (decision 129: their scope is its id). */
+const MAIN_METHOD = 'file:m.py:METHOD:main';
 
 const nodeOf = (kind: 'CALL' | 'IMPORT', row: number) =>
   `file:m.py:${kind}:${kind === 'CALL' ? 'main' : '$root'}:${String(row)}`;
@@ -101,6 +106,7 @@ function importAt(row: number, column: number, binding: RefSite['importBinding']
     nodeId: nodeOf('IMPORT', row),
     filePath: SUITE_FILE,
     kind: 'import',
+    scope: '$root',
     position: { row, column },
     nameParts:
       binding?.imported === undefined ? (binding?.module.split('.') ?? []) : [binding.imported],
@@ -114,6 +120,7 @@ function callAt(row: number, column: number, nameParts: readonly string[]): RefS
     nodeId: nodeOf('CALL', row),
     filePath: SUITE_FILE,
     kind: 'call',
+    scope: MAIN_METHOD,
     position: { row, column },
     nameParts,
   };
@@ -125,9 +132,23 @@ function receiverAt(row: number, kind: 'receiver' | 'receiver-type'): RefSite {
     nodeId: nodeOf('CALL', row),
     filePath: SUITE_FILE,
     kind,
+    scope: MAIN_METHOD,
     position: { row, column: 4 },
     nameParts: ['g'],
     declined: 'receiver-unknown',
+  };
+}
+
+/** `class <cls>(<name>):` on its own row: the class's one positional base (decision 126). */
+function baseAt(row: number, column: number, cls: string, nameParts: readonly string[]): RefSite {
+  return {
+    id: `file:m.py:TYPE_DECL:${cls}#base0`,
+    nodeId: `file:m.py:TYPE_DECL:${cls}`,
+    filePath: SUITE_FILE,
+    kind: 'base',
+    scope: '$root',
+    position: { row, column },
+    nameParts,
   };
 }
 
@@ -154,10 +175,13 @@ export const RECEIVER = receiverAt(6, 'receiver');
 export const RECEIVER_TYPE = receiverAt(6, 'receiver-type');
 export const CALL_MISSING = callAt(7, 4, ['missing']);
 export const CALL_MAIN = callAt(8, 4, ['main']);
+/** `class K(helper):` (row 13), a base bound by the `$root` import of helper. */
+export const BASE_HELPER = baseAt(13, 8, 'K', ['helper']);
 
 /**
- * An import site with no binding, a call with no name parts, a call past the file's end, and calls
- * whose one name is empty or holds U+0000 (no symbol can be named so: makeSymbolFqn refuses both).
+ * An import site with no binding, a call with no name parts, a call past the file's end, calls
+ * whose one name is empty or holds U+0000 (no symbol can be named so: makeSymbolFqn refuses both),
+ * and bases with no name parts or an empty name.
  */
 export const ODD_SITES: readonly RefSite[] = [
   importAt(9, 0, undefined),
@@ -165,6 +189,8 @@ export const ODD_SITES: readonly RefSite[] = [
   callAt(999, 0, ['helper']),
   callAt(11, 0, ['']),
   callAt(12, 0, ['a\u0000b']),
+  baseAt(14, 0, 'Bare', []),
+  baseAt(15, 0, 'Empty', ['']),
 ];
 
 export function suiteFixture(): ResolverFixture {
@@ -183,6 +209,7 @@ export function suiteFixture(): ResolverFixture {
       RECEIVER_TYPE,
       CALL_MISSING,
       CALL_MAIN,
+      BASE_HELPER,
     ],
   };
 }

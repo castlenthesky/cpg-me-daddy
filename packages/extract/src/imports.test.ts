@@ -70,18 +70,23 @@ const imp = (scope: string, n: number) => id(`IMPORT:${scope}:${String(n)}`);
 const nodesOf = (file: ExtractedFile, label: string) =>
   file.nodes.filter((n) => n.label === label).map((n) => `${n.id} ${formatRange(n.range)}`);
 
-/** One import ref site, as the RefSite contract spells it (no `declined`: the resolver answers it). */
+/**
+ * One import ref site, as the RefSite contract spells it (no `declined`: the resolver answers it);
+ * `scope` the enclosing METHOD's id, `$root` by default (decision 129).
+ */
 const site = (
   importId: string,
   k: number,
   [row, column]: [number, number],
   nameParts: string[],
   importBinding: object,
+  scope = '$root',
 ) => ({
   id: `${importId}#${String(k)}`,
   nodeId: importId,
   filePath: 'main.py',
   kind: 'import',
+  scope,
   position: { row, column },
   nameParts,
   importBinding,
@@ -223,9 +228,9 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       site(imp('$root', 1), 1, [1, 22], ['_e'], from('b', '_e')),
       site(imp('$root', 2), 0, [3, 11], ['f'], whole('f', 'f')),
       site(imp('$root', 3), 0, [5, 22], ['h'], from('g', 'h')),
-      site(imp('K.m', 0), 0, [7, 15], ['i'], whole('i', 'i')),
-      site(imp('fn', 0), 0, [10, 11], ['j'], whole('j', 'j')),
-      site(imp('fn', 1), 0, [12, 22], ['l'], from('k', 'l')),
+      site(imp('K.m', 0), 0, [7, 15], ['i'], whole('i', 'i'), 'file:main.py:METHOD:K.m'),
+      site(imp('fn', 0), 0, [10, 11], ['j'], whole('j', 'j'), 'file:main.py:METHOD:fn'),
+      site(imp('fn', 1), 0, [12, 22], ['l'], from('k', 'l'), 'file:main.py:METHOD:fn'),
       site(imp('$root', 4), 0, [17, 11], ['p'], whole('p', 'p')),
       site(imp('$root', 5), 0, [20, 7], ['q'], whole('q', 'Q')),
     ]);

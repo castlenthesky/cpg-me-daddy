@@ -36,6 +36,7 @@ const OWNER: Readonly<Record<string, Section>> = {
   DEFINES: 'symbols',
   CALLS: 'resolution',
   IMPORTS: 'resolution',
+  INHERITS_FROM: 'resolution',
 };
 
 interface Fact {

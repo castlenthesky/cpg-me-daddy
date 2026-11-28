@@ -1,6 +1,6 @@
 # The ladder
 
-Thirteen tiny workspaces, each one concept bigger than the last. Each rung's graph is small enough to check by eye against its source. A rung's `expected.cpg` was written by hand from `ws/` and the schema (`docs/outline/04-schema.yaml`). It was never captured from cpg output.
+Fourteen tiny workspaces, each one concept bigger than the last. Each rung's graph is small enough to check by eye against its source. A rung's `expected.cpg` was written by hand from `ws/` and the schema (`docs/outline/04-schema.yaml`). It was never captured from cpg output.
 
 Use it bottom up. When a stage lands, run it on rung 00 and compare. Climb one rung at a time. When a rung disagrees, the bug is in the one concept that rung added.
 
@@ -19,6 +19,7 @@ Use it bottom up. When a stage lands, run it on rung 00 and compare. Climb one r
 | 10-ts-import        | rung 06 in TypeScript                                                      | parse, extract, resolve       |
 | 11-ts-receiver-call | rung 08 in TypeScript; `new`                                               | resolve (language server, U9) |
 | 12-tsx-routing      | the same JSX under `.tsx` and `.ts`                                        | parse                         |
+| 13-inherits         | INHERITS_FROM: a base imported from another file, a base in the same file  | extract, resolve (bases)      |
 
 ## Layout
 
@@ -38,7 +39,7 @@ One fact per line. A `#` that begins a line or follows a space starts a comment.
 | `[filesystem]` | the walker (WATCH tier)                    | DIRECTORY, FILE, HAS_ENTRY                                                                                              |
 | `[structural]` | EXTRACT, plus SOURCE_FILE from the indexer | file-owned nodes and the edges between them                                                                             |
 | `[symbols]`    | EXTRACT                                    | DEFINES edges; each target is the SYMBOL it mints                                                                       |
-| `[resolution]` | RESOLVE                                    | CALLS and IMPORTS with `status`                                                                                         |
+| `[resolution]` | RESOLVE                                    | CALLS and IMPORTS with `status`, INHERITS_FROM with `relation`                                                          |
 
 A node line is `LABEL <id> key=value ...`. An edge line is `TYPE <from> -> <to> key=value ...`. An endpoint is a node id (`makeNodeId` form) or a SYMBOL fqn (SCIP descriptor, backtick-quoted path).
 
@@ -75,4 +76,4 @@ A line tagged `# ?Qn` is a judgment call the plan does not settle yet. Each tagg
 
 ## Not on the ladder yet
 
-Decorators, `REACHING_DEF`, `INHERITS_FROM`, star and re-exported imports, import cycles, external and builtin targets (`print`), and edits between two revisions of a rung. Each one is a later rung, added when the stage that owns it lands. Nested named declarations (a `def` or `class` inside a function body) are not descended in v1 (decision 92), so no rung shows them.
+Decorators, `REACHING_DEF`, star and re-exported imports, import cycles, external and builtin targets (`print`), and edits between two revisions of a rung. Each one is a later rung, added when the stage that owns it lands. Nested named declarations (a `def` or `class` inside a function body) are not descended in v1 (decision 92), so no rung shows them.
