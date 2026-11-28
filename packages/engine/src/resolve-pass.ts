@@ -5,15 +5,29 @@
 // is parsed, per-file batches; DQ-03: the resolve stage owns answers -> edges). C-RESOLVE
 // default_chains v1_python_cli: chain(python-path > null) until basedpyright lands (U8).
 
-import type { EdgeElement, ExtractedFile } from '@cpg/extract';
-import type { WorkspacePath } from '@cpg/model';
-import type {
-  BackendState,
-  PythonPathOptions,
-  ResolveBatch,
-  Resolver,
-  ResolveReport,
+import {
+  sealExtractedFiles,
+  type EdgeElement,
+  type ExtractedFile,
+  type SymbolElement,
+} from '@cpg/extract';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import {
+  applyResolutions,
+  ChainResolver,
+  createDefinitionLookup,
+  type BackendState,
+  type PythonPathOptions,
+  type ResolveBatch,
+  type Resolver,
+  type ResolveReport,
 } from '@cpg/resolve';
+
+const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
  * Config key `resolve.python.sourceRoots` (file `resolve.python.source_roots`, controller decision
@@ -32,8 +46,21 @@ export type SourceRootsSetting = 'auto' | readonly string[];
  * walk admitted, so a `src` under an excluded directory never appears. The root itself needs no
  * entry: python-path searches it first.
  */
-export function autoSourceRoots(_paths: Iterable<WorkspacePath>): readonly WorkspacePath[] {
-  throw new Error('SEAT: autoSourceRoots lands with U6c.2a');
+export function autoSourceRoots(paths: Iterable<WorkspacePath>): readonly WorkspacePath[] {
+  // REAL
+  const roots = new Set<WorkspacePath>();
+  for (const path of paths) {
+    if (!path.endsWith('.py') && !path.endsWith('.pyi')) continue;
+    const segments = path.split('/');
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      if (segments[i] !== 'src') continue;
+      const dir = segments.slice(0, i + 1).join('/');
+      if (isWorkspacePath(dir)) {
+        roots.add(dir);
+      }
+    }
+  }
+  return [...roots].toSorted(compareCodeUnits);
 }
 
 /** One file as its replace-file takes it after the pass. */
@@ -128,8 +155,142 @@ export interface ResolvePassOptions {
  * I/O of its own: only the links touch anything.
  */
 export async function runResolvePass(
-  _files: readonly ExtractedFile[],
-  _options: ResolvePassOptions,
+  files: readonly ExtractedFile[],
+  options: ResolvePassOptions,
 ): Promise<ResolvePassOutcome> {
-  throw new Error('SEAT: runResolvePass lands with U6c.2a');
+  // REAL
+  let chain: ChainResolver | undefined;
+  let outcome: ResolvePassOutcome;
+  try {
+    const sealed = sealExtractedFiles(files);
+    if (sealed.kind === 'failed') {
+      return { kind: 'failed', message: `duplicate paths: ${sealed.duplicatePaths.join(', ')}` };
+    }
+    const { set } = sealed;
+    const sourceRoots =
+      options.sourceRoots === 'auto'
+        ? autoSourceRoots(set.files.keys())
+        : options.sourceRoots.filter(isWorkspacePath);
+
+    chain = new ChainResolver(options.createLinks({ sourceRoots }));
+    await chain.open({
+      rootPath: options.rootPath,
+      definitions: createDefinitionLookup(set),
+    });
+
+    const batchMap = new Map<WorkspacePath, ResolveBatch>();
+    const batches: ResolveBatch[] = [];
+    /* oxlint-disable no-await-in-loop */
+    for (const [path, file] of set.files) {
+      const heldBatch = options.held?.get(path);
+      const shouldResolve =
+        options.resolve === undefined || options.resolve.has(path) || heldBatch === undefined;
+      const batch = shouldResolve ? await chain.resolve(path, file.refSites) : heldBatch;
+      batchMap.set(path, batch);
+      batches.push(batch);
+    }
+    /* oxlint-enable no-await-in-loop */
+
+    const status = chain.status();
+    const { edges, report } = applyResolutions(set, batches);
+
+    let calls = 0;
+    let imports = 0;
+    let inheritsFrom = 0;
+    const fileByRefNodeId = new Map<string, WorkspacePath>();
+    for (const site of set.refSites) {
+      fileByRefNodeId.set(site.nodeId, site.filePath);
+    }
+    const resolvedByFile = new Map<WorkspacePath, EdgeElement[]>();
+    for (const edge of edges) {
+      if (edge.type === 'CALLS') calls += 1;
+      else if (edge.type === 'IMPORTS') imports += 1;
+      else if (edge.type === 'INHERITS_FROM') inheritsFrom += 1;
+
+      const owner = fileByRefNodeId.get(edge.from.key);
+      if (owner === undefined) continue;
+      const list = resolvedByFile.get(owner);
+      if (list !== undefined) list.push(edge);
+      else resolvedByFile.set(owner, [edge]);
+    }
+
+    const symbolByFqn = new Map<string, SymbolElement>();
+    for (const file of set.files.values()) {
+      for (const sym of file.symbols) {
+        if (!symbolByFqn.has(sym.fqn)) {
+          symbolByFqn.set(sym.fqn, sym);
+        }
+      }
+    }
+
+    const resolvedFiles = new Map<WorkspacePath, ResolvedFile>();
+    for (const [path, file] of set.files) {
+      const resolved = resolvedByFile.get(path) ?? [];
+      const resolvedCallPairs = new Set<string>();
+      for (const edge of resolved) {
+        if (edge.type === 'CALLS') {
+          resolvedCallPairs.add(`${edge.from.key}\0${edge.to.key}`);
+        }
+      }
+      const keptEdges =
+        resolvedCallPairs.size === 0
+          ? file.edges
+          : file.edges.filter(
+              (edge) =>
+                edge.type !== 'CALLS' || !resolvedCallPairs.has(`${edge.from.key}\0${edge.to.key}`),
+            );
+
+      const heldFqns = new Set<string>(file.symbols.map((sym) => sym.fqn));
+      const carriedSymbols: SymbolElement[] = [];
+      for (const edge of resolved) {
+        const fqn = edge.to.key;
+        if (heldFqns.has(fqn)) continue;
+        const definerSymbol = symbolByFqn.get(fqn);
+        if (definerSymbol === undefined) continue;
+        heldFqns.add(fqn);
+        carriedSymbols.push(definerSymbol);
+      }
+
+      const updatedFile: ExtractedFile =
+        keptEdges === file.edges && carriedSymbols.length === 0
+          ? file
+          : {
+              ...file,
+              edges: keptEdges,
+              symbols:
+                carriedSymbols.length === 0 ? file.symbols : [...file.symbols, ...carriedSymbols],
+            };
+      resolvedFiles.set(path, { file: updatedFile, resolved });
+    }
+
+    const degradedSet = new Set<WorkspacePath>();
+    for (const batch of batches) {
+      if (batch.diagnostics.degraded) {
+        degradedSet.add(batch.diagnostics.filePath);
+      }
+    }
+
+    const summary: ResolveSummary = {
+      report: { ...report, backendRestarts: status.restarts },
+      edgeCounts: { CALLS: calls, IMPORTS: imports, INHERITS_FROM: inheritsFrom },
+      backend: status.state,
+      degradedFiles: [...degradedSet].toSorted(compareCodeUnits),
+    };
+
+    outcome = { kind: 'resolved', files: resolvedFiles, batches: batchMap, summary };
+  } catch (error) {
+    outcome = { kind: 'failed', message: errorMessage(error) };
+  }
+
+  if (chain !== undefined) {
+    try {
+      await chain.close();
+    } catch (closeError) {
+      if (outcome.kind === 'resolved') {
+        outcome = { kind: 'failed', message: errorMessage(closeError) };
+      }
+    }
+  }
+
+  return outcome;
 }

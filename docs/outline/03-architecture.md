@@ -151,6 +151,8 @@ resolve: { per_file_ms: 500, per_site_ms: 250 }
 
 The loader ships with `cpg index` at U2c and produces one `CpgConfigInput` object; the engine never reads the environment itself.
 
+`resolve.python.source_roots` (sprint 47, controller decision 131; default `auto`) lists the root-relative directories python-path searches for absolute imports after the root; `auto` is every directory named `src` above an indexed `.py`/`.pyi` file (a module or a package, PEP 420 namespace packages included).
+
 `watch.rescan_interval_ms` (sprint 25, controller decision 78; default 300000, 0 turns it off) is the drift crawl's interval: a watch reconciles the whole tree against what it holds that long after it started and after each crawl ended, and on command (SIGHUP for `cpg watch`, **CPG: Rescan Workspace** in VS Code; decision 79).
 
 ## 10. CLI surface (`apps/cli`)

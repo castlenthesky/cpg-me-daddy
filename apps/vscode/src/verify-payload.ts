@@ -137,7 +137,8 @@ export async function verifyPayload(
           asOfSeq,
         )
       : unavailableCheck('filesystem-reconciliation', asOfSeq, listed.detail),
-    // SEAT: identity-invariants and resolution-health are computed from U6c, as in engine.verify.
+    // SEAT: the panel does not compute identity-invariants or resolution-health yet; engine.verify
+    // does from U6c.2a, out of its own resolve pass, which the host does not hold.
     unavailableCheck(
       'identity-invariants',
       asOfSeq,

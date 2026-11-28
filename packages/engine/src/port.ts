@@ -70,6 +70,14 @@ export interface ResolvedConfig {
   readonly resolve: {
     readonly perFileMs: Provenanced<number>;
     readonly perSiteMs: Provenanced<number>;
+    readonly python: {
+      /**
+       * Python-path's extra roots for absolute imports (controller decision 131): `'auto'` (every
+       * directory named `src` outside excluded dirs that directly holds a package or module), or a
+       * list of root-relative directories in search order.
+       */
+      readonly sourceRoots: Provenanced<'auto' | readonly string[]>;
+    };
   };
   readonly watch: {
     readonly trailingMs: Provenanced<number>;

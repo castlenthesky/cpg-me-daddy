@@ -2,7 +2,7 @@
 // rule 3, check-deps rule engine-call-site); this package defines it and never calls it.
 
 import { realpath } from 'node:fs/promises';
-import { createExtractor, type Extractor } from '@cpg/extract';
+import { createExtractor, type ExtractedFile, type Extractor } from '@cpg/extract';
 import {
   CPG_SCHEMA,
   isWorkspacePath,
@@ -19,7 +19,13 @@ import {
   type ParseService,
   type ParseServiceOptions,
 } from '@cpg/parse';
-import type { ProcessHost, PythonPathOptions, Resolver } from '@cpg/resolve';
+import {
+  NullResolver,
+  PythonPathResolver,
+  type ProcessHost,
+  type PythonPathOptions,
+  type Resolver,
+} from '@cpg/resolve';
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
 import {
   toWriteOp,
@@ -54,7 +60,13 @@ import type {
   WatchEvent,
   WatchRequest,
 } from './port';
-import { verifyStore } from './verify';
+import {
+  runResolvePass,
+  type ResolvedFile,
+  type ResolvePassOutcome,
+  type SourceRootsSetting,
+} from './resolve-pass';
+import { verifyStore, type ResolveRecord } from './verify';
 import { filesystemTier, type FilesystemTier } from './walker/filesystem-tier';
 import { walkWorkspace, type WalkedFile, type WalkResult } from './walker/walker';
 import { runWatch, type IndexRun } from './watch';
@@ -92,10 +104,10 @@ export interface EngineDeps {
    */
   readonly memoryStore?: MemoryStore;
   /**
-   * SEAT until U6c.2a lands. The resolve pass's chain links, in chain order, built afresh for each
-   * pass (index, and each watch batch that writes the code tier), given python-path's options
-   * (`sourceRoots` from config, decision 131). Default: `[new PythonPathResolver(options), new
-   * NullResolver()]` (C-RESOLVE default_chains v1_python_cli).
+   * The resolve pass's chain links, in chain order, built afresh for each pass (index, and each
+   * watch batch that writes the code tier), given python-path's options (`sourceRoots` from config,
+   * decision 131). Default: `[new PythonPathResolver(options), new NullResolver()]` (C-RESOLVE
+   * default_chains v1_python_cli).
    */
   readonly createResolvers?: (options: PythonPathOptions) => readonly Resolver[];
   /** SEAT: accepted and unused until the LSP driver (U8). */
@@ -241,6 +253,21 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     ...(config.runtimeDir !== undefined ? { runtimeDir: config.runtimeDir } : {}),
   });
 
+  const createLinks =
+    deps.createResolvers ??
+    ((options: PythonPathOptions): readonly Resolver[] => [
+      new PythonPathResolver(options),
+      new NullResolver(),
+    ]);
+  let resolveRecord: ResolveRecord | undefined;
+
+  function recordResolve(outcome: ResolvePassOutcome, throughSeq: number): void {
+    resolveRecord =
+      outcome.kind === 'resolved'
+        ? { kind: 'resolved', summary: outcome.summary, throughSeq }
+        : { kind: 'failed', message: outcome.message, throughSeq };
+  }
+
   async function writeAll(op: WriteOp): Promise<WriteReceipt> {
     // Sequential by design: write each sink in order, never Promise.all.
     const first = await memory.write(op);
@@ -351,7 +378,25 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         // REAL
         heldCode: new Map(),
         reportedFailures,
+        extracted: new Map(),
+        resolved: new Map(),
       };
+    }
+
+    const extractedFiles: ExtractedFile[] = [];
+    for (const entry of codeResults) {
+      if (entry.result.kind === 'extracted') {
+        extractedFiles.push(entry.result.file);
+      }
+    }
+    const sourceRoots: SourceRootsSetting = req.config.resolve?.python?.sourceRoots ?? 'auto';
+    const pass = await runResolvePass(extractedFiles, {
+      rootPath: req.config.root,
+      sourceRoots,
+      createLinks,
+    });
+    if (pass.kind === 'failed') {
+      warnings.push(`resolve pass failed: ${pass.message}`);
     }
 
     const tier = filesystemTier(walkResult);
@@ -364,19 +409,24 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       write: (op: WriteOp) => Promise<WriteReceipt>,
       deletes: readonly WorkspacePath[],
       trackHeld: Map<WorkspacePath, readonly string[]> | undefined,
-    ): Promise<void> {
+    ): Promise<number | undefined> {
       const appliedReplaces: { readonly file: WorkspacePath; readonly ids: readonly string[] }[] =
         [];
+      let lastCodeSeq: number | undefined;
       /* oxlint-disable no-await-in-loop */
       for (const entry of codeResults) {
         if (entry.result.kind !== 'extracted') continue;
+        const resolved: ResolvedFile | undefined =
+          pass.kind === 'resolved' ? pass.files.get(entry.file.path) : undefined;
+        const seq = memory.nextWriteSeq();
         const { op, attached } = attachSourceFile(
-          toWriteOp(entry.result.file, [], memory.nextWriteSeq()),
+          toWriteOp(resolved?.file ?? entry.result.file, resolved?.resolved ?? [], seq),
         );
         if (!attached) {
           warnings.push(`code tier: ${entry.file.path}: no MODULE, so no SOURCE_FILE edge`);
         }
         const receipt = await write(op);
+        lastCodeSeq = seq;
         nodesWritten += receipt.nodesWritten;
         edgesWritten += receipt.edgesWritten;
         fileCounts.set(entry.file.path, {
@@ -391,7 +441,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         }
       }
       for (const file of deletes) {
-        const receipt = await write({ kind: 'delete-file', file, seq: memory.nextWriteSeq() });
+        const seq = memory.nextWriteSeq();
+        const receipt = await write({ kind: 'delete-file', file, seq });
+        lastCodeSeq = seq;
         nodesWritten += receipt.nodesWritten;
         edgesWritten += receipt.edgesWritten;
       }
@@ -408,6 +460,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           }
         }
       }
+      return lastCodeSeq;
     }
 
     if (req.session === null) {
@@ -433,7 +486,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         heldCode.set(file, ids);
       }
       const deletes = removals.filter((file) => heldCode.has(file));
-      await writeCodeTier(writeAll, deletes, heldCode);
+      const lastCodeSeq = await writeCodeTier(writeAll, deletes, heldCode);
+      recordResolve(pass, lastCodeSeq ?? resolveRecord?.throughSeq ?? -1);
     }
 
     if (walk.filesIndexed === 0) {
@@ -455,6 +509,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       })
       .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
+    const extracted = new Map<WorkspacePath, ExtractedFile>();
+    if (req.session !== null) {
+      for (const file of extractedFiles) {
+        extracted.set(file.path, file);
+      }
+    }
+
     return {
       report: {
         root: req.config.root,
@@ -474,6 +535,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       // REAL
       heldCode,
       reportedFailures,
+      extracted,
+      resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
     };
   }
 
@@ -532,6 +595,15 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           languageOf,
           codeTier,
           nextWriteSeq: () => memory.nextWriteSeq(),
+          resolvePass: (files, held, resolve) =>
+            runResolvePass(files, {
+              rootPath: req.config.root,
+              sourceRoots: req.config.resolve?.python?.sourceRoots ?? 'auto',
+              createLinks,
+              held,
+              resolve,
+            }),
+          recordResolve,
           backend,
           now: readNow,
           ...(deps.timers !== undefined ? { timers: deps.timers } : {}),
@@ -554,7 +626,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           'SEAT: verify against an expected IndexReport lands with its first caller (C-CLI Q9)',
         );
       }
-      return verifyStore(memory, verifyConfig, languageOf);
+      return verifyStore(memory, verifyConfig, languageOf, resolveRecord);
     },
 
     async inspect(_session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {

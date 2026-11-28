@@ -12,6 +12,7 @@ import {
   NON_NEGATIVE_INT,
   PORT_SCHEMA,
   POSITIVE_INT,
+  SOURCE_ROOTS,
   STORE_MODE,
 } from './resolve';
 
@@ -56,6 +57,11 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
     .strictObject({
       per_file_ms: POSITIVE_INT.exactOptional(),
       per_site_ms: POSITIVE_INT.exactOptional(),
+      python: z
+        .strictObject({
+          source_roots: SOURCE_ROOTS.exactOptional(),
+        })
+        .exactOptional(),
     })
     .exactOptional(),
 });
@@ -130,6 +136,7 @@ export function configFileLayer(
     'store.mode': falkor?.mode,
     'resolve.perFileMs': resolve?.per_file_ms,
     'resolve.perSiteMs': resolve?.per_site_ms,
+    'resolve.python.sourceRoots': resolve?.python?.source_roots,
     'watch.trailingMs': watch?.debounce_ms,
     'watch.ceilingMs': watch?.ceiling_ms,
     'watch.bulkThresholdFiles': watch?.bulk_threshold_files,
