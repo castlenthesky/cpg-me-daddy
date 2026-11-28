@@ -932,6 +932,19 @@ describe('MemoryStore replace-file: an unchanged revision with other resolve edg
     expect((await store.write(writeBR(3, nested(['n', 'm'], { a: 1, b: 2 })))).applied).toBe(true);
   });
 
+  // Post-implementation (sabotage file-writes #3, a test gap): arrays of other lengths differ,
+  // whichever side is the longer.
+  it.each([
+    ['a stored array the incoming one extends', ['m', 'n'], ['m', 'n', 'o']],
+    ['an incoming array the stored one extends', ['m', 'n', 'o'], ['m', 'n']],
+  ] as const)('%s: applied', async (_label, stored, incoming) => {
+    const store = await opened();
+    await store.write(TREE);
+    await store.write(writeA(1));
+    await store.write(writeBR(1, nested(stored, { a: 1 })));
+    expect((await store.write(writeBR(2, nested(incoming, { a: 1 })))).applied).toBe(true);
+  });
+
   // Review B2: the stored side merges a triple held twice in graph order, null-pruned.
   it.each([
     ['the same data', CALL_PROPS, false],

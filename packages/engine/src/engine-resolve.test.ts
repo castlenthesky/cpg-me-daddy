@@ -71,8 +71,8 @@ interface Built {
   readonly receipts: WriteReceipt[];
 }
 
-/** An engine whose memory store records every op it is handed. */
-function build(deps: Partial<EngineDeps> = {}): Built {
+/** An engine whose memory store records every op it is handed (`onWrite` sees each first). */
+function build(deps: Partial<EngineDeps> = {}, onWrite?: (op: WriteOp) => void): Built {
   const memory = createMemoryStore();
   const ops: WriteOp[] = [];
   const receipts: WriteReceipt[] = [];
@@ -80,6 +80,7 @@ function build(deps: Partial<EngineDeps> = {}): Built {
     ...memory,
     async write(op) {
       ops.push(op);
+      onWrite?.(op);
       const receipt = await memory.write(op);
       receipts.push(receipt);
       return receipt;
@@ -502,9 +503,10 @@ async function watching(
   root: string,
   deps: Partial<EngineDeps> = {},
   config: Partial<IndexConfig> = {},
+  onWrite?: (op: WriteOp) => void,
 ) {
   const backend = fakeBackend();
-  const built = build({ watchBackend: backend, ...deps });
+  const built = build({ watchBackend: backend, ...deps }, onWrite);
   const session = await built.engine.connect(TARGET, { readOnly: false });
   const events: WatchEvent[] = [];
   const controller = new AbortController();
@@ -530,7 +532,7 @@ async function watching(
     if (batch === undefined) throw new Error('no batch');
     return batch;
   };
-  return { ...built, events, fire };
+  return { ...built, events, fire, backend, controller };
 }
 
 const codeDelta = (batch: BatchEvent, file: string): GraphDelta => {
@@ -853,5 +855,36 @@ describe('watch: a save rewrites the held files whose import answers it changes 
     expect([after.identity.state, after.health.state]).toEqual(['pass', 'pass']);
     // A dependent's rewrite says nothing about its MODULE: that was said when it was first written.
     expect(noModuleWarnings(w.events)).toEqual(noModuleBefore);
+  });
+});
+
+// Post-implementation (sabotage watch #9, a test gap; review B3's abort row): a stop that begins
+// while a dependent is being written writes no further dependent and emits no batch.
+describe("watch: a stop during the dependents' writes (U6c.2b, post-implementation)", () => {
+  it('stops after the write in flight: the next dependent is never written', async () => {
+    const root = await tree(IMPORTER);
+    let armed = false;
+    let stopWatch = noop;
+    const w = await watching(root, {}, {}, (op) => {
+      if (armed && op.kind === 'replace-file' && op.file === 'a.py') stopWatch();
+    });
+    stopWatch = () => w.controller.abort();
+    const start = w.ops.length;
+    const batchesBefore = w.events.filter((e) => e.kind === 'batch').length;
+    armed = true;
+    await put(root, { 'b.py': 'def g():\n    pass\n' });
+    w.backend.fire({
+      kind: 'changed',
+      path: join(root, 'b.py'),
+      entry: 'file',
+      observedAt: Date.now(),
+    });
+    await until(() => w.events.some((e) => e.kind === 'closed'), 'closed');
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'merge-filesystem',
+      'replace-file b.py',
+      'replace-file a.py',
+    ]);
+    expect(w.events.filter((e) => e.kind === 'batch')).toHaveLength(batchesBefore);
   });
 });
