@@ -539,3 +539,73 @@ describe('applyResolutions: report', () => {
     });
   });
 });
+
+// ── Controller decision 122: a declined site keeps its declined reason when its answer is rank 0
+// with reason no-resolver ("I never looked", INV-14), from any link; any other answer wins. ──
+
+const D_PY = wsPath('d.py');
+const declinedAt = (n: number, kind: 'call' | 'receiver'): RefSite => ({
+  id: `d${String(n)}`,
+  nodeId: `file:d.py:CALL:$root:${String(n)}`,
+  filePath: D_PY,
+  kind,
+  position: { row: n, column: 0 },
+  nameParts: ['g'],
+  ...(kind === 'receiver' ? { declined: 'receiver-unknown' as const } : {}),
+});
+const D_SITES = [0, 1, 2, 3, 4, 6].map((n) => declinedAt(n, 'receiver'));
+const D_SET = seal(extracted(D_PY, { refSites: [...D_SITES, declinedAt(5, 'call')] }));
+const open0 = (n: number, by: string, reason: NonNullable<Resolution['reason']>) =>
+  r(`d${String(n)}`, by, { status: 'unresolved', confidence: 0, reason });
+const D_BATCH = batchOf(
+  'd.py',
+  [
+    open0(0, 'null', 'no-resolver'),
+    open0(1, 'chain(a>null)', 'no-resolver'),
+    open0(2, 'python-path', 'no-definition'),
+    open0(3, 'null', 'cancelled'),
+    r('d4', 'r9', { status: 'dynamic', confidence: 0, reason: 'no-resolver' }),
+    open0(5, 'null', 'no-resolver'),
+    r('d6', 'r9', { status: 'external', confidence: 1, reason: 'builtin' }),
+  ],
+  false,
+);
+
+describe('applyResolutions: controller decision 122', () => {
+  it('declined beats a rank-0 no-resolver from any link; any other answer, or an undeclined site, keeps its own', () => {
+    const { edges, report } = applyResolutions(D_SET, [D_BATCH]);
+    expect(edges).toEqual([]);
+    expect(report).toStrictEqual({
+      siteCount: { ...ZERO_KINDS, call: 1, receiver: 6 },
+      statusCount: {
+        ...EMPTY_KINDS,
+        call: { unresolved: 1 },
+        receiver: { unresolved: 4, dynamic: 1, external: 1 },
+      },
+      reasonCount: {
+        'receiver-unknown': 2,
+        'no-definition': 1,
+        cancelled: 1,
+        'no-resolver': 2,
+        builtin: 1,
+      },
+      byResolver: { null: 3, 'chain(a>null)': 1, 'python-path': 1, r9: 2 },
+      unresolvedRate: { call: 1, receiver: 4 / 6 },
+      degradedBatches: 0,
+      backendRestarts: 0,
+      edgeCount: 0,
+      droppedNoSymbol: 1,
+    });
+  });
+
+  it('through chain(null): a declined receiver site counts under receiver-unknown, not no-resolver', async () => {
+    const chain = new ChainResolver([new NullResolver()]);
+    await chain.open({ rootPath: '/ws', definitions: createDefinitionLookup(D_SET) });
+    const sites = D_SET.files.get(D_PY)?.refSites ?? [];
+    const { report } = applyResolutions(D_SET, [await chain.resolve(D_PY, sites)]);
+    expect([report.reasonCount, report.byResolver]).toStrictEqual([
+      { 'receiver-unknown': 6, 'no-resolver': 1 },
+      { null: 7 },
+    ]);
+  });
+});
