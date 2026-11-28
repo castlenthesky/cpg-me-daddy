@@ -101,8 +101,8 @@ export type EngineSink = GraphSink & GraphStore;
  * (C-RESOLVE default_chains v1_python_cli). Exported so a caller that wraps the links (the resolver
  * harness, U6c.3a) wraps the ones that ship.
  */
-export function defaultResolvers(_options: PythonPathOptions): readonly Resolver[] {
-  throw new Error('SEAT: defaultResolvers (U6c.3a)');
+export function defaultResolvers(options: PythonPathOptions): readonly Resolver[] {
+  return [new PythonPathResolver(options), new NullResolver()];
 }
 
 export interface EngineDeps {
@@ -263,12 +263,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     ...(config.runtimeDir !== undefined ? { runtimeDir: config.runtimeDir } : {}),
   });
 
-  const createLinks =
-    deps.createResolvers ??
-    ((options: PythonPathOptions): readonly Resolver[] => [
-      new PythonPathResolver(options),
-      new NullResolver(),
-    ]);
+  const createLinks = deps.createResolvers ?? defaultResolvers;
   let resolveRecord: ResolveRecord | undefined;
 
   function recordResolve(outcome: ResolvePassOutcome, throughSeq: number): void {

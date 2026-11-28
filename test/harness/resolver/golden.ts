@@ -1,8 +1,8 @@
-// SEAT (U6c.3a, BMO-58; controller decision 145): a golden corpus's hand-written cross-file
+// REAL (U6c.3a, BMO-58; controller decision 145): a golden corpus's hand-written cross-file
 // references, checked against what shipped and against the oracle.
 import type { NodeLocation } from '@cpg/model';
 import type { RefKind } from '@cpg/resolve';
-import type { SiteRow } from './compare';
+import { overlaps, type SiteRow } from './compare';
 
 export interface GoldenRef {
   readonly file: string;
@@ -14,6 +14,30 @@ export interface GoldenRef {
   readonly target: string;
 }
 
+const DIGITS = /^\d+$/;
+
+function isGoldenKind(kind: string): kind is 'call' | 'import' | 'base' {
+  return kind === 'call' || kind === 'import' || kind === 'base';
+}
+
+function siteKey(file: string, row: number, column: number, kind: RefKind): string {
+  return `${file}\0${String(row)}\0${String(column)}\0${kind}`;
+}
+
+function oracleMatchesTarget(
+  row: SiteRow,
+  target: string,
+  definitions: ReadonlyMap<string, NodeLocation>,
+): boolean {
+  if (row.oracle.kind !== 'answered') return false;
+  const def = definitions.get(target);
+  if (def === undefined) return false;
+  const targetRange = def.nameRange ?? def.range;
+  return row.oracle.locations.some(
+    (loc) => loc.filePath === def.filePath && overlaps(loc.range, targetRange),
+  );
+}
+
 /**
  * `expected.tsv`: one reference per line, `<file>:<line>:<column>\t<kind>\t<fqn>`; the file is
  * everything before the last two `:`. Each line is trimmed first; an empty one, or one that starts
@@ -21,8 +45,55 @@ export interface GoldenRef {
  * line, a non-negative integer column and a kind of `call`, `import` or `base` throws an Error whose
  * message starts `expected.tsv:<line number>:`.
  */
-export function parseGolden(_text: string): readonly GoldenRef[] {
-  throw new Error('SEAT: parseGolden (U6c.3a)');
+export function parseGolden(text: string): readonly GoldenRef[] {
+  const refs: GoldenRef[] = [];
+  const lines = text.split('\n');
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
+    if (raw === undefined) continue;
+    const trimmed = raw.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+
+    const lineNo = i + 1;
+    const fields = trimmed.split('\t');
+    if (fields.length !== 3) {
+      throw new Error(`expected.tsv:${String(lineNo)}: expected 3 tab-separated fields`);
+    }
+    const [siteField, kindField, target] = fields;
+    if (
+      siteField === undefined ||
+      kindField === undefined ||
+      target === undefined ||
+      target === ''
+    ) {
+      throw new Error(`expected.tsv:${String(lineNo)}: missing field`);
+    }
+
+    const lastColon = siteField.lastIndexOf(':');
+    const prevColon = lastColon === -1 ? -1 : siteField.lastIndexOf(':', lastColon - 1);
+    if (prevColon === -1) {
+      throw new Error(`expected.tsv:${String(lineNo)}: malformed site ${siteField}`);
+    }
+    const file = siteField.slice(0, prevColon);
+    const lineStr = siteField.slice(prevColon + 1, lastColon);
+    const colStr = siteField.slice(lastColon + 1);
+    if (file === '' || !DIGITS.test(lineStr) || !DIGITS.test(colStr)) {
+      throw new Error(`expected.tsv:${String(lineNo)}: invalid site coordinates ${siteField}`);
+    }
+    const line = Number(lineStr);
+    const column = Number(colStr);
+    if (!Number.isSafeInteger(line) || line < 1 || !Number.isSafeInteger(column) || column < 0) {
+      throw new Error(`expected.tsv:${String(lineNo)}: out-of-range coordinates ${siteField}`);
+    }
+    if (!isGoldenKind(kindField)) {
+      throw new Error(`expected.tsv:${String(lineNo)}: unsupported kind ${kindField}`);
+    }
+
+    refs.push({ file, line, column, kind: kindField, target });
+  }
+
+  return refs;
 }
 
 export type GoldenProblem =
@@ -56,9 +127,68 @@ export interface GoldenResult {
  * problems in ref order, then the unlisted ones.
  */
 export function checkGolden(
-  _refs: readonly GoldenRef[],
-  _rows: readonly SiteRow[],
-  _definitions: ReadonlyMap<string, NodeLocation>,
+  refs: readonly GoldenRef[],
+  rows: readonly SiteRow[],
+  definitions: ReadonlyMap<string, NodeLocation>,
 ): GoldenResult {
-  throw new Error('SEAT: checkGolden (U6c.3a)');
+  const rowByKey = new Map<string, SiteRow>();
+  for (const row of rows) {
+    const key = siteKey(row.site.file, row.site.row, row.site.column, row.site.kind);
+    if (!rowByKey.has(key)) {
+      rowByKey.set(key, row);
+    }
+  }
+
+  const listedKeys = new Set<string>();
+  let matched = 0;
+  let missed = 0;
+  const problems: GoldenProblem[] = [];
+  const oracleMismatches: GoldenRef[] = [];
+
+  for (const ref of refs) {
+    const key = siteKey(ref.file, ref.line - 1, ref.column, ref.kind);
+    listedKeys.add(key);
+    const row = rowByKey.get(key);
+    if (row === undefined) {
+      problems.push({ problem: 'no-site', ref });
+      oracleMismatches.push(ref);
+      continue;
+    }
+
+    const { resolver } = row;
+    if (resolver.status === 'resolved' && resolver.target === ref.target) {
+      matched += 1;
+    } else if (
+      (resolver.status === 'resolved' ||
+        resolver.status === 'ambiguous' ||
+        resolver.status === 'external') &&
+      resolver.target !== ref.target
+    ) {
+      problems.push({ problem: 'wrong-target', ref, got: resolver.target });
+    } else {
+      missed += 1;
+    }
+
+    if (!oracleMatchesTarget(row, ref.target, definitions)) {
+      oracleMismatches.push(ref);
+    }
+  }
+
+  for (const row of rows) {
+    if (row.resolver.status !== 'resolved') continue;
+    const key = siteKey(row.site.file, row.site.row, row.site.column, row.site.kind);
+    if (listedKeys.has(key)) continue;
+    const def = definitions.get(row.resolver.target);
+    if (def === undefined || def.filePath !== row.site.file) {
+      problems.push({ problem: 'unlisted', row, got: row.resolver.target });
+    }
+  }
+
+  return {
+    listed: refs.length,
+    matched,
+    missed,
+    problems,
+    oracleMismatches,
+  };
 }
