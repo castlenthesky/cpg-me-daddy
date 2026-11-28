@@ -153,6 +153,14 @@ function section(rung: string, name: string): string[] {
   return out.toSorted();
 }
 
+/**
+ * Review r2-13: lines a rung states that need the receiver's type, a language server's (U8), not
+ * python-path's (dotted calls are receiver-unknown); python-path.test.ts leaves out the same line.
+ */
+const NEEDS_U8 = new Set([
+  'CALLS file:main.py:CALL:main:1 -> `main.py`/Greeter#greet(). status=resolved',
+]);
+
 const hasPython = (dir: string): boolean =>
   readdirSync(dir, { withFileTypes: true }).some((e) =>
     e.isDirectory() ? hasPython(join(dir, e.name)) : e.name.endsWith('.py'),
@@ -171,7 +179,7 @@ describe('index writes the resolve pass into the store (BMO-50; the ladder)', ()
       const { memory } = await indexed(join(LADDER, rung, 'ws'));
       // oxlint-disable-next-line no-await-in-loop -- one rung at a time
       const got = await resolutionLines(memory);
-      const want = section(rung, 'resolution');
+      const want = section(rung, 'resolution').filter((l) => !NEEDS_U8.has(l));
       if (JSON.stringify(got) !== JSON.stringify(want)) {
         problems.push(`${rung}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
       }
@@ -302,6 +310,41 @@ describe('verify after index: identity-invariants and resolution-health are live
     );
   });
 
+  // Review r2-11: no Python file, so no code-tier write: the pass still runs and is current.
+  it('a workspace with no Python: resolution-health passes with no ref sites', async () => {
+    const root = await tree({ 'notes.txt': 'n\n' });
+    const { health } = await checks(await indexed(root), root);
+    expect(health).toMatchObject({
+      state: 'pass',
+      detail:
+        'no ref sites; edges CALLS 0, IMPORTS 0, INHERITS_FROM 0; droppedNoSymbol 0; degradedBatches 0; backend ready, restarts 0',
+    });
+  });
+
+  it("a re-index whose last code write is a delete-file: the pass runs through that write's seq", async () => {
+    const root = await tree(RUNG_06);
+    const built = await indexed(root);
+    await rm(join(root, 'util.py'));
+    const before = built.ops.length;
+    await built.engine.index(
+      { config: { root }, session: built.session, resumeFrom: null },
+      noop,
+      never,
+    );
+    const second = built.ops.slice(before);
+    const last = second.at(-1);
+    if (last?.kind !== 'delete-file')
+      throw new Error('the re-index did not end with a delete-file');
+    const planted = built.memory.nextWriteSeq();
+    await built.memory.write({ kind: 'delete-file', file: wp('main.py'), seq: planted });
+    const { health } = await checks(built, root);
+    expect(health.detail).toMatch(
+      new RegExp(
+        `^resolve pass through write seq ${String(last.seq)} lags the store's write seq ${String(planted)}; `,
+      ),
+    );
+  });
+
   it('a dry run records no pass: resolution-health is unavailable', async () => {
     const root = await tree(RUNG_06);
     const built = build();
@@ -325,13 +368,15 @@ const CAPS = {
 } as const;
 
 function fakeLink(
-  o: { restarts?: number; degradedFor?: string; rejects?: boolean } = {},
+  o: { restarts?: number; degradedFor?: string; rejects?: boolean; opened?: string[] } = {},
 ): Resolver {
   return {
     id: 'fake',
     precision: 'syntactic',
     capabilities: CAPS,
-    async open() {},
+    async open(ws) {
+      o.opened?.push(ws.rootPath);
+    },
     async fileChanged() {},
     async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
       if (o.rejects === true) throw new Error('resolve broke');
@@ -357,11 +402,12 @@ function fakeLink(
 describe('the chain links come from EngineDeps.createResolvers', () => {
   it("decision 121: resolution-health reports the chain's restarts; a degraded batch fails it", async () => {
     const root = await tree(RUNG_06);
+    const opened: string[] = [];
     const built = await indexed(
       root,
       build({
         createResolvers: (o) => [
-          fakeLink({ restarts: 2, degradedFor: 'main.py' }),
+          fakeLink({ restarts: 2, degradedFor: 'main.py', opened }),
           new PythonPathResolver(o),
           new NullResolver(),
         ],
@@ -369,7 +415,10 @@ describe('the chain links come from EngineDeps.createResolvers', () => {
     );
     const { health } = await checks(built, root);
     expect(health).toMatchObject({ state: 'fail', observed: 1, localisedTo: ['main.py'] });
-    expect(health.detail).toMatch(/; degradedBatches 1; backend degraded, restarts 2$/);
+    // Review r2-14: the backend is status()'s state (ready), not the batch's diagnostics.
+    expect(health.detail).toMatch(/; degradedBatches 1; backend ready, restarts 2$/);
+    // Review r2-9: the chain is opened on the workspace root.
+    expect(opened).toEqual([root]);
   });
 
   it('a pass that fails: a warning, the files still written without resolve edges, and verify fails', async () => {
@@ -432,7 +481,11 @@ async function until(cond: () => boolean, what: string): Promise<void> {
 
 type BatchEvent = Extract<WatchEvent, { kind: 'batch' }>;
 
-async function watching(root: string, deps: Partial<EngineDeps> = {}) {
+async function watching(
+  root: string,
+  deps: Partial<EngineDeps> = {},
+  config: Partial<IndexConfig> = {},
+) {
   const backend = fakeBackend();
   const built = build({ watchBackend: backend, ...deps });
   const session = await built.engine.connect(TARGET, { readOnly: false });
@@ -441,7 +494,7 @@ async function watching(root: string, deps: Partial<EngineDeps> = {}) {
   controllers.push(controller);
   running.push(
     built.engine.watch(
-      { config: { root, trailingMs: 5, ceilingMs: 50 }, session },
+      { config: { root, trailingMs: 5, ceilingMs: 50, ...config }, session },
       (e) => events.push(e),
       controller.signal,
     ),
@@ -460,7 +513,7 @@ async function watching(root: string, deps: Partial<EngineDeps> = {}) {
     if (batch === undefined) throw new Error('no batch');
     return batch;
   };
-  return { ...built, fire };
+  return { ...built, events, fire };
 }
 
 const codeDelta = (batch: BatchEvent, file: string): GraphDelta => {
@@ -471,11 +524,13 @@ const codeDelta = (batch: BatchEvent, file: string): GraphDelta => {
 
 describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)', () => {
   it('saving a.py that imports b.py shows an IMPORTS edge; deleting b.py leaves it on a dangling SYMBOL that identity-invariants reports', async () => {
-    const root = await tree({ 'b.py': 'def f():\n    pass\n' });
+    // Review r2-1/r2-10: a.py already exists (index resolved it), so the save must re-resolve it;
+    // r2-2: b.py has a call of its own, so a delete batch that skipped the pass, or kept b.py, shows.
+    const root = await tree({ 'a.py': 'x = 1\n', 'b.py': 'def f():\n    pass\n\n\nf()\n' });
     const w = await watching(root);
 
     await put(root, { 'a.py': 'from b import f\n' });
-    const saved = await w.fire('created', 'a.py');
+    const saved = await w.fire('changed', 'a.py');
     expect(codeDelta(saved, 'a.py').addedEdges).toContainEqual({
       source: 'file:a.py:IMPORT:$root:0',
       target: '`b.py`/f().',
@@ -494,34 +549,45 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
       localisedTo: ['file:a.py:IMPORT:$root:0'],
       detail: '0 missing targets, 1 undefined target, 0 virtual root ids',
     });
-    // The delete batch ran its own pass: the report is not stale.
-    expect(afterDelete.health.state).toBe('pass');
+    // The delete batch ran its own pass over a.py alone: a.py's held answer still names b.py's f,
+    // which the set no longer holds, so it is droppedNoSymbol and gives no edge.
+    expect(afterDelete.health).toMatchObject({
+      state: 'pass',
+      detail:
+        'import 1 sites, unresolved 0.0% (resolved 1); edges CALLS 0, IMPORTS 0, INHERITS_FROM 0; droppedNoSymbol 1; degradedBatches 0; backend ready, restarts 0',
+    });
   });
 
   it("one batch saving a.py and the b.py it imports: the pass sees both, and resolves only the batch's files", async () => {
     const root = await tree({ 'c.py': 'x = 1\n' });
     const passes: string[][] = [];
-    const w = await watching(root, {
-      createResolvers: (o) => {
-        const resolvedNow: string[] = [];
-        passes.push(resolvedNow);
-        const link = new PythonPathResolver(o);
-        const recording: Resolver = {
-          id: link.id,
-          precision: link.precision,
-          capabilities: link.capabilities,
-          open: (ws) => link.open(ws),
-          fileChanged: (p, t) => link.fileChanged(p, t),
-          resolve: (p, refs, ctx) => {
-            resolvedNow.push(p);
-            return link.resolve(p, refs, ctx);
-          },
-          status: () => link.status(),
-          close: () => link.close(),
-        };
-        return [recording, new NullResolver()];
+    const rootsSeen: unknown[] = [];
+    const w = await watching(
+      root,
+      {
+        createResolvers: (o) => {
+          const resolvedNow: string[] = [];
+          passes.push(resolvedNow);
+          rootsSeen.push(o.sourceRoots);
+          const link = new PythonPathResolver(o);
+          const recording: Resolver = {
+            id: link.id,
+            precision: link.precision,
+            capabilities: link.capabilities,
+            open: (ws) => link.open(ws),
+            fileChanged: (p, t) => link.fileChanged(p, t),
+            resolve: (p, refs, ctx) => {
+              resolvedNow.push(p);
+              return link.resolve(p, refs, ctx);
+            },
+            status: () => link.status(),
+            close: () => link.close(),
+          };
+          return [recording, new NullResolver()];
+        },
       },
-    });
+      { resolve: { python: { sourceRoots: ['lib'] } } },
+    );
     expect(passes).toEqual([['c.py']]);
 
     await put(root, { 'a.py': 'from b import g\n', 'b.py': 'def g():\n    pass\n' });
@@ -534,5 +600,41 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
       data: { status: 'resolved' },
     });
     expect(passes).toEqual([['c.py'], ['a.py', 'b.py']]);
+    // Review r2-10c: the watch's passes take the config's roots too.
+    expect(rootsSeen).toEqual([['lib'], ['lib']]);
+
+    // Review r2-10b: a batch that writes no code tier runs no pass.
+    await put(root, { 'notes.txt': 'n\n' });
+    await w.fire('created', 'notes.txt');
+    expect(passes).toHaveLength(2);
+  });
+
+  // Review r2-10d: a pass that fails inside a batch.
+  it('a batch whose pass fails: a warning, the saved file written without resolve edges, and resolution-health fails', async () => {
+    const root = await tree({ 'b.py': 'def f():\n    pass\n' });
+    let built = 0;
+    const w = await watching(root, {
+      createResolvers: (o) => {
+        built += 1;
+        return built === 1
+          ? [new PythonPathResolver(o), new NullResolver()]
+          : [fakeLink({ rejects: true })];
+      },
+    });
+    await put(root, { 'a.py': 'from b import f\n' });
+    const saved = await w.fire('created', 'a.py');
+    expect(codeDelta(saved, 'a.py').addedEdges.filter((e) => e.type === 'IMPORTS')).toEqual([]);
+    await until(
+      () =>
+        w.events.some(
+          (e) => e.kind === 'warning' && e.message === 'resolve pass failed: resolve broke',
+        ),
+      'the warning',
+    );
+    const { health } = await checks(w, root);
+    expect(health).toMatchObject({
+      state: 'fail',
+      detail: 'the resolve pass failed: resolve broke',
+    });
   });
 });

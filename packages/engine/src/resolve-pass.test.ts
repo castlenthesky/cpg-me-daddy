@@ -81,6 +81,12 @@ const byPath = (files: readonly ExtractedFile[], path: string): ExtractedFile =>
   return file;
 };
 
+const symbolOf = (f: ExtractedFile, fqn: string) => {
+  const found = f.symbols.find((sym) => sym.fqn === fqn);
+  if (found === undefined) throw new Error(`no ${fqn} in ${f.path}`);
+  return found;
+};
+
 const RUNG_06 = {
   'main.py': 'from util import helper\n\n\ndef main():\n    helper()\n',
   'util.py': 'def helper():\n    pass\n',
@@ -115,22 +121,22 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
     const files = await extract(RUNG_06);
     const outcome = await pass(files, {});
     expect([...resolved(outcome).files.keys()]).toEqual(['main.py', 'util.py']);
-    expect(lines(fileOf(outcome, 'main.py').resolved)).toEqual(
-      lines([
-        {
-          type: 'CALLS',
-          from: { by: 'id', label: 'CALL', key: 'file:main.py:CALL:main:0' },
-          to: { by: 'fqn', label: 'SYMBOL', key: HELPER },
-          properties: { status: 'resolved', confidence: 0.8, resolvedBy: 'python-path' },
-        },
-        {
-          type: 'IMPORTS',
-          from: { by: 'id', label: 'IMPORT', key: 'file:main.py:IMPORT:$root:0' },
-          to: { by: 'fqn', label: 'SYMBOL', key: HELPER },
-          properties: { status: 'resolved' },
-        },
-      ]),
-    );
+    // In applyResolutions' order: the set's refSites order, (path, site id), so the CALL site
+    // (`...:CALL:main:0`) comes before the IMPORT site (`...:IMPORT:$root:0#0`). Review r2-5.
+    expect(fileOf(outcome, 'main.py').resolved).toEqual([
+      {
+        type: 'CALLS',
+        from: { by: 'id', label: 'CALL', key: 'file:main.py:CALL:main:0' },
+        to: { by: 'fqn', label: 'SYMBOL', key: HELPER },
+        properties: { status: 'resolved', confidence: 0.8, resolvedBy: 'python-path' },
+      },
+      {
+        type: 'IMPORTS',
+        from: { by: 'id', label: 'IMPORT', key: 'file:main.py:IMPORT:$root:0' },
+        to: { by: 'fqn', label: 'SYMBOL', key: HELPER },
+        properties: { status: 'resolved' },
+      },
+    ]);
     expect(fileOf(outcome, 'util.py').resolved).toEqual([]);
   });
 
@@ -150,6 +156,28 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
       symbols: [...main.symbols, helperSymbol],
     });
     expect(fileOf(outcome, 'util.py').file).toEqual(util);
+  });
+
+  // Review r2-5: two targets in two files are carried in `resolved` order (not fqn order), and a fqn
+  // two files hold is copied from the first file in set order (util.py before zz.py).
+  it("carried SYMBOLs follow `resolved`'s order; a fqn two files hold comes from the first", async () => {
+    const [aux, main, util, zz] = await extract({
+      'aux.py': 'def thing():\n    pass\n',
+      'main.py': 'from util import helper\nfrom aux import thing\n',
+      'util.py': RUNG_06['util.py'],
+      'zz.py': 'x = 1\n',
+    });
+    if (aux === undefined || main === undefined || util === undefined || zz === undefined) {
+      throw new Error('missing input');
+    }
+    const forged = { ...symbolOf(util, HELPER), properties: { kind: 'forged' } };
+    const zzForged = { ...zz, symbols: [...zz.symbols, forged] };
+    const outcome = await pass([aux, main, util, zzForged], {});
+    expect(fileOf(outcome, 'main.py').file.symbols).toEqual([
+      ...main.symbols,
+      symbolOf(util, HELPER),
+      symbolOf(aux, '`aux.py`/thing().'),
+    ]);
   });
 
   it('the set order decides, not the order the files arrive in', async () => {
@@ -229,6 +257,8 @@ describe('runResolvePass: source roots (controller decision 131)', () => {
       seen: [['svc/src']],
       targets: ['`svc/src/ns/mod.py`/g().'],
     });
+    // Review r2-8: the list's own order, not a sorted one.
+    expect((await withRoots(['svc/src', 'app/src'])).seen).toEqual([['svc/src', 'app/src']]);
   });
 });
 
@@ -259,8 +289,8 @@ function fake(o: FakeOptions = {}): Resolver {
     id: 'fake',
     precision: 'syntactic',
     capabilities: CAPS,
-    async open() {
-      log.push('open');
+    async open(ws) {
+      log.push(`open ${ws.rootPath}`);
       boom('open');
     },
     async fileChanged() {
@@ -269,6 +299,9 @@ function fake(o: FakeOptions = {}): Resolver {
     async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
       log.push(`resolve ${filePath}`);
       boom('resolve');
+      // Review r2-4: real time passes inside each resolve, so overlapping calls would interleave.
+      await new Promise((done) => setTimeout(done, 2));
+      log.push(`answered ${filePath}`);
       const degraded = filePath === o.degradedFor;
       return {
         resolutions: refs.map((r) => unresolved(r, 'fake', 'no-definition')),
@@ -301,17 +334,19 @@ const TWO = {
 };
 
 describe('runResolvePass: the chain, opened once, closed once (C-RESOLVE lifecycle)', () => {
-  it('open, then one resolve per file in set order, then status, then close', async () => {
+  it('open with the root, then one resolve per file in set order, one at a time, then status, then close', async () => {
     const log: string[] = [];
     const files = (await extract(TWO)).toReversed();
-    resolved(await pass(files, { createLinks: () => [fake({ log })] }));
+    resolved(await pass(files, { rootPath: '/r/root', createLinks: () => [fake({ log })] }));
     expect(log.filter((l) => l !== 'status')).toEqual([
-      'open',
+      'open /r/root',
       'resolve a.py',
+      'answered a.py',
       'resolve b.py',
+      'answered b.py',
       'close',
     ]);
-    expect(log.indexOf('status')).toBeGreaterThan(log.indexOf('resolve b.py'));
+    expect(log.indexOf('status')).toBeGreaterThan(log.indexOf('answered b.py'));
     expect(log.indexOf('status')).toBeLessThan(log.indexOf('close'));
   });
 
@@ -325,21 +360,54 @@ describe('runResolvePass: the chain, opened once, closed once (C-RESOLVE lifecyc
       ...heldB,
       resolutions: heldB.resolutions.map((r) => ({ ...r, status: 'dynamic', confidence: 0 })),
     };
+    const heldA = first.batches.get(wp('a.py'));
+    if (heldA === undefined) throw new Error('no batch for a.py');
+    const oddA: ResolveBatch = {
+      ...heldA,
+      resolutions: heldA.resolutions.map((r) => ({ ...r, status: 'dynamic', confidence: 0 })),
+    };
     const log: string[] = [];
+    // Review r2-1: a.py is both held and named: `resolve` wins, so its held batch is not reused.
     const again = resolved(
       await pass(files, {
-        held: new Map([[wp('b.py'), odd]]),
+        held: new Map([
+          [wp('a.py'), oddA],
+          [wp('b.py'), odd],
+        ]),
         resolve: new Set([wp('a.py')]),
         createLinks: (o) => [fake({ log }), ...realLinks(o)],
       }),
     );
     expect(log.filter((l) => l.startsWith('resolve'))).toEqual(['resolve a.py']);
     expect(again.batches.get(wp('b.py'))).toBe(odd);
+    expect(again.batches.get(wp('a.py'))).not.toBe(oddA);
     // b.py's two sites (import, call) are dynamic now; a.py's call is resolved afresh.
     expect(again.summary.report.statusCount).toMatchObject({
       import: { dynamic: 1 },
       call: { resolved: 1, dynamic: 1 },
     });
+  });
+
+  // Review r2-12: a held batch for a file no longer in the set (deleted) is dropped, not applied.
+  it('a held batch for a file the set does not hold is neither kept nor applied', async () => {
+    const gone: ResolveBatch = {
+      resolutions: [],
+      diagnostics: {
+        resolverId: 'fake',
+        filePath: wp('gone.py'),
+        siteCount: 0,
+        backend: 'degraded',
+        degraded: true,
+        elapsedMs: 0,
+        timedOutSites: 0,
+      },
+    };
+    const outcome = resolved(
+      await pass(await extract(TWO), { held: new Map([[wp('gone.py'), gone]]) }),
+    );
+    expect([...outcome.batches.keys()]).toEqual(['a.py', 'b.py']);
+    expect(outcome.summary.report.degradedBatches).toBe(0);
+    expect(outcome.summary.degradedFiles).toEqual([]);
   });
 
   it('a file `held` has no batch for is resolved, whatever `resolve` names', async () => {
@@ -384,15 +452,23 @@ describe('runResolvePass: the summary (controller decision 121, INV-25)', () => 
     expect(outcome.summary.report.backendRestarts).toBe(5);
   });
 
-  it('a degraded batch is counted and named; a degraded link makes the backend degraded', async () => {
+  // Review r2-3: the batch's diagnostics and the chain's status() are separate sources.
+  it("a degraded batch is counted and named; the backend is still status()'s state", async () => {
     const outcome = resolved(
-      await pass(await extract(TWO), {
-        createLinks: () => [fake({ degradedFor: 'b.py', state: 'degraded' })],
-      }),
+      await pass(await extract(TWO), { createLinks: () => [fake({ degradedFor: 'b.py' })] }),
     );
     expect(outcome.summary.report.degradedBatches).toBe(1);
     expect(outcome.summary.degradedFiles).toEqual(['b.py']);
+    expect(outcome.summary.backend).toBe('ready');
+  });
+
+  it('a link whose status() says degraded makes the backend degraded, with no degraded batch', async () => {
+    const outcome = resolved(
+      await pass(await extract(TWO), { createLinks: () => [fake({ state: 'degraded' })] }),
+    );
     expect(outcome.summary.backend).toBe('degraded');
+    expect(outcome.summary.report.degradedBatches).toBe(0);
+    expect(outcome.summary.degradedFiles).toEqual([]);
   });
 });
 

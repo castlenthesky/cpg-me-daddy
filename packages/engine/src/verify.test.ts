@@ -742,17 +742,18 @@ const summary = (
   rest: Partial<ResolveSummary> = {},
 ): ResolveSummary => ({
   report: {
-    siteCount: { call: 7, import: 3, receiver: 5, 'receiver-type': 0, base: 2 },
+    // Review r2-7: receiver-type has sites too, so no kind can be left out unseen.
+    siteCount: { call: 7, import: 3, receiver: 5, 'receiver-type': 6, base: 2 },
     statusCount: {
       call: { unresolved: 4, resolved: 2, external: 1 },
       import: { unresolved: 1, resolved: 2 },
       receiver: { unresolved: 5 },
-      'receiver-type': {},
+      'receiver-type': { unresolved: 6 },
       base: { dynamic: 1, ambiguous: 1 },
     },
     reasonCount: { 'no-definition': 4 },
     byResolver: { 'python-path': 17 },
-    unresolvedRate: { call: 4 / 7, import: 1 / 3, receiver: 1, base: 0 },
+    unresolvedRate: { call: 4 / 7, import: 1 / 3, receiver: 1, 'receiver-type': 1, base: 0 },
     degradedBatches: 0,
     backendRestarts: 5,
     edgeCount: 6,
@@ -765,7 +766,7 @@ const summary = (
   ...rest,
 });
 const KINDS =
-  'call 7 sites, unresolved 57.1% (resolved 2, external 1, unresolved 4); import 3 sites, unresolved 33.3% (resolved 2, unresolved 1); receiver 5 sites, unresolved 100.0% (unresolved 5); base 2 sites, unresolved 0.0% (ambiguous 1, dynamic 1)';
+  'call 7 sites, unresolved 57.1% (resolved 2, external 1, unresolved 4); import 3 sites, unresolved 33.3% (resolved 2, unresolved 1); receiver 5 sites, unresolved 100.0% (unresolved 5); receiver-type 6 sites, unresolved 100.0% (unresolved 6); base 2 sites, unresolved 0.0% (ambiguous 1, dynamic 1)';
 const body = (degraded: number, backend = 'ready') =>
   `${KINDS}; edges CALLS 3, IMPORTS 2, INHERITS_FROM 1; droppedNoSymbol 4; degradedBatches ${String(degraded)}; backend ${backend}, restarts 5`;
 const ran = (s: ResolveSummary, throughSeq = 6): ResolveRecord => ({

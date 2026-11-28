@@ -356,6 +356,17 @@ describe('resolveConfig is pure', () => {
 });
 
 describe('toCpgConfigInput', () => {
+  // Review r2-6: a list of source roots (decision 131) is carried as given, in its order.
+  it('keeps a source-roots list, in its order', () => {
+    const r = resolveConfig([
+      CWD,
+      at('file', 'F', { 'resolve.python.sourceRoots': ['b/src', 'a/src'] }),
+    ]);
+    expect(toCpgConfigInput(r)).toMatchObject({
+      resolve: { python: { sourceRoots: ['b/src', 'a/src'] } },
+    });
+  });
+
   it('drops provenance and keeps every value', () => {
     const r = resolveConfig([
       CWD,

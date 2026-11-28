@@ -370,6 +370,8 @@ describe('the exported checks agree with engine.verify', () => {
         states: await memory.fileStates(),
         keyLists: await Promise.all(NODE_LABELS.map((spec) => memory.nodeKeys(spec.label))),
         stale: await memory.staleNodes(),
+        // Review r2-15: read while the session is open (a closed store refuses reads).
+        payload: await memory.readAll(),
       };
     } finally {
       await session.close();
@@ -399,7 +401,7 @@ describe('the exported checks agree with engine.verify', () => {
     await writeFile(join(root, 'src', 'b.py'), 'b = 3\n');
     await rm(join(root, 'a.ts'));
     await writeFile(join(root, 'new.ts'), 'export const n = 1;\n');
-    const { seq, row, states, keyLists, stale } = await rowsAndReads(ws);
+    const { seq, row, states, keyLists, stale, payload } = await rowsAndReads(ws);
     const walk = await walkWorkspace({ root, languageOf: () => undefined });
 
     expect(filesystemReconciliation(walk.files, states, seq)).toEqual(
@@ -414,6 +416,6 @@ describe('the exported checks agree with engine.verify', () => {
     expect(row('revision-reconciliation')?.state).toBe('fail');
     // U6c.2a: identity-invariants is a host check too, over the payload a host holds.
     // resolution-health reads the engine's own resolve record, which no host has: not compared.
-    expect(identityInvariants(await ws.memory.readAll(), seq)).toEqual(row('identity-invariants'));
+    expect(identityInvariants(payload, seq)).toEqual(row('identity-invariants'));
   });
 });
