@@ -381,3 +381,16 @@ describe('navigation properties the code tier writes (U6a.2-3)', () => {
     });
   });
 });
+
+// Decision 134 (sprint 46): a literal module-level `__all__`'s names, added under the evolution
+// policy's "add a property" (no version bump: it is not required). r2 (review 7).
+describe("MEMBER.all_names, a literal __all__'s names (decision 134)", () => {
+  test('is an optional, golden-included, code-owned string list', () => {
+    expect(nodeSpec('MEMBER')?.properties.find((p) => p.name === 'all_names')).toMatchObject({
+      type: 'string[]',
+      cardinality: 'list',
+      golden: 'include',
+      owner: 'code',
+    });
+  });
+});

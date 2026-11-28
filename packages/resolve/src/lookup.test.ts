@@ -410,6 +410,27 @@ const ALL_SET = seal(
   ]),
   allFile('odd.py', [['MEMBER:__all__', 'MODULE', 'a']]),
   allFile('cls.py', [['MEMBER:K.__all__', 'TYPE_DECL', ['k']]]),
+  // r2 (review 4): an empty literal; a module-level def named __all__ (no MEMBER) is none.
+  allFile('empty.py', [['MEMBER:__all__', 'MODULE', []]]),
+  extracted(wsPath('fn.py'), {
+    nodes: [
+      node('MODULE', 'file:fn.py:MODULE:$root', wsPath('fn.py'), [0, 0, 2, 0], { name: 'fn' }),
+      node(
+        'METHOD',
+        'file:fn.py:METHOD:__all__',
+        wsPath('fn.py'),
+        [0, 0, 1, 8],
+        { name: '__all__' },
+        [0, 4, 0, 11],
+      ),
+    ],
+    symbols: ['`fn.py`/', '`fn.py`/__all__().'],
+    edges: [
+      defines('MODULE', 'file:fn.py:MODULE:$root', '`fn.py`/'),
+      declares('MODULE', 'file:fn.py:MODULE:$root', 'METHOD', 'file:fn.py:METHOD:__all__'),
+      defines('METHOD', 'file:fn.py:METHOD:__all__', '`fn.py`/__all__().'),
+    ],
+  }),
 );
 
 describe('createDefinitionLookup: dunderAll (decision 134)', () => {
@@ -418,6 +439,8 @@ describe('createDefinitionLookup: dunderAll (decision 134)', () => {
   it("is the last module-level __all__ MEMBER's all_names: never an earlier one, never a class's", () => {
     expect(all.dunderAll(wsPath('api.py'))).toStrictEqual(['b', 'c']);
     expect(all.dunderAll(wsPath('lit.py'))).toStrictEqual(['y']);
+    // r2 (review 4): an empty literal is a list, not null.
+    expect(all.dunderAll(wsPath('empty.py'))).toStrictEqual([]);
   });
 
   it('is null when that MEMBER has no all_names (not a literal), or one that is not a list of names', () => {
@@ -428,11 +451,9 @@ describe('createDefinitionLookup: dunderAll (decision 134)', () => {
   });
 
   it('is undefined with no module-level __all__ (a class-level one aside), and for a path not held', () => {
-    expect([wsPath('cls.py'), UTIL, wsPath('gone.py')].map((p) => all.dunderAll(p))).toStrictEqual([
-      undefined,
-      undefined,
-      undefined,
-    ]);
+    expect(
+      [wsPath('cls.py'), wsPath('fn.py'), UTIL, wsPath('gone.py')].map((p) => all.dunderAll(p)),
+    ).toStrictEqual([undefined, undefined, undefined, undefined]);
     // pkg/shapes.py has module-level MEMBERs, none named __all__.
     expect(lookup().dunderAll(SHAPES)).toBeUndefined();
   });

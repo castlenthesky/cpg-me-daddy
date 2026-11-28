@@ -429,6 +429,11 @@ a wildcard as the fifth hop                      | main.py | from a1 import X   
 a wildcard as a sixth hop: reexport-depth        | main.py | from a1 import X                    | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X |  |  | reexport-depth     | ${A6}; a6.py: from a7 import *
 a call through a wildcard re-export              | main.py | from app import Engine; call Engine | app/__init__.py: app/core.py:Engine            |  |  | app/core.py Engine 0.8 | app/__init__.py: from .core import *
 a base through a wildcard re-export              | main.py | from app import Engine; base Engine | app/__init__.py: app/core.py:Engine            |  |  | app/core.py Engine 0.8 | app/__init__.py: from .core import *
+a later wildcard, non-literal __all__, lacking it | main.py | from app import X                  | app/__init__.py: app/a.py:X app/b.py:Y         |  |  | app/a.py X 0.6         | app/__init__.py: from .a import *; app/__init__.py: from .b import *    | app/b.py: dynamic
+the wildcard module's __all__ lists what it only imports | main.py | from app import Engine     | app/__init__.py: app/core.py: app/impl.py:Engine |  |  | name-not-exported    | app/__init__.py: from .core import *; app/core.py: from .impl import Engine | app/core.py: Engine
+a wildcard as a sixth hop, its module lacking it | main.py | from a1 import X                    | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py: |  |  | name-not-exported   | ${A6}; a6.py: from a7 import *
+a wildcard as a sixth hop, non-literal __all__   | main.py | from a1 import X                    | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X |  |  | name-not-exported  | ${A6}; a6.py: from a7 import *                                           | a7.py: dynamic
+a later wildcard whose empty __all__ omits it    | main.py | from app import X                   | app/__init__.py: app/a.py:X app/b.py:X         |  |  | app/a.py X 0.6         | app/__init__.py: from .a import *; app/__init__.py: from .b import *    | app/b.py: []
 `);
 
 describe('PythonPathResolver: one site at a time', () => {
@@ -457,7 +462,7 @@ describe('PythonPathResolver: one site at a time', () => {
       CLASS_SCOPE_ROWS,
       WILDCARD_ROWS,
     ];
-    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31, 12, 13, 31]);
+    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31, 12, 13, 36]);
   });
 });
 

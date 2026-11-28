@@ -11,7 +11,8 @@
 // - scope: the enclosing METHOD's node id for a site in a METHOD body (a lambda is transparent
 //   there); else the TYPE_DECL id of the class body that holds the site (class-level statements,
 //   imports, MEMBER initializers, the decorators of class-level declarations, the bases of a class
-//   declared in a class body), except a class-level lambda's body, which is `$root`; else `$root`
+//   declared in a class body), except a class-level lambda's body (CPython evaluates it in a
+//   function scope; its parameters' defaults stay the class body's), which is `$root`; else `$root`
 //   (module level, module-level decorators, a module-level class's bases);
 // - a base that is ONE name in Python 3.12's builtin types mints the SYMBOL
 //   `site:python-stdlib`<name>#` (origin builtin, language python, properties { kind: 'class',
@@ -307,6 +308,8 @@ describe('every ref site names its scope: its METHOD, else its class, else $root
   // evaluated in the enclosing class body; a method, a nested class's body and a class-level lambda
   // do not see them (NameError).
   it('decision 133: a compound block in a class body, a nested class, its method, a class-level lambda', async () => {
+    // r2 (review 1, 6): a nested class's decorator, a bare class-body statement, a lambda's default
+    // (the class body's, as CPython evaluates it) and a site after the lambda (no leaked scope).
     const file = await extractOk(
       lines(
         'class A:', // 0
@@ -314,16 +317,19 @@ describe('every ref site names its scope: its METHOD, else its class, else $root
         '    if X:', // 2
         '        from n import z', // 3
         '        q = z()', // 4
-        '    class B(w):', // 5
-        '        y = w()', // 6
-        '        def f(self):', // 7
-        '            w()', // 8
-        '    lam = lambda: w()', // 9
-        '', // 10
-        '', // 11
-        '@d', // 12
-        'class C(A):', // 13
-        '    pass', // 14
+        '    @w', // 5
+        '    class B(w):', // 6
+        '        y = w()', // 7
+        '        def f(self):', // 8
+        '            w()', // 9
+        '    lam = lambda x=w(): w()', // 10
+        '    k = w()', // 11
+        '    w()', // 12
+        '', // 13
+        '', // 14
+        '@d', // 15
+        'class C(A):', // 16
+        '    pass', // 17
       ),
     );
     const got = file.refSites.map(
@@ -334,12 +340,16 @@ describe('every ref site names its scope: its METHOD, else its class, else $root
         `1 import w ${T('A')}`,
         `3 import z ${T('A')}`,
         `4 call z ${T('A')}`,
-        `5 base w ${T('A')}`,
-        `6 call w ${T('A.B')}`,
-        `8 call w ${M('A.B.f')}`,
-        '9 call w $root',
-        '12 call d $root',
-        '13 base A $root',
+        `5 call w ${T('A')}`,
+        `6 base w ${T('A')}`,
+        `7 call w ${T('A.B')}`,
+        `9 call w ${M('A.B.f')}`,
+        `10 call w ${T('A')}`,
+        '10 call w $root',
+        `11 call w ${T('A')}`,
+        `12 call w ${T('A')}`,
+        '15 call d $root',
+        '16 base A $root',
       ].toSorted(),
     );
   });

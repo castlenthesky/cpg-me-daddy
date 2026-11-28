@@ -479,6 +479,8 @@ __all__ = []                                  => []       @ list@0:10
 __all__: list[str] = ['a']                    => a        @ list@0:21
 __all__ = [u'a', r"b", '''c''', """d"""]        => a b c d  @ list@0:10
 __all__ = ['café', '_x', 'a1']                => café _x a1 @ list@0:10
+__all__ = (U'a', R"b")                        => a b      @ tuple@0:10
+__all__ = ()                                  => []       @ tuple@0:10
 `
   .trim()
   .split('\n')
@@ -492,6 +494,14 @@ __all__ = ['café', '_x', 'a1']                => café _x a1 @ list@0:10
 const NOT_LITERAL_ALL = [
   "__all__ = [f'a']",
   "__all__ = [b'a']",
+  // r2 (review 5): every other prefix CPython 3.12 knows, and `ur`, which it rejects.
+  "__all__ = [rf'a']",
+  "__all__ = [fr'a']",
+  "__all__ = [rb'a']",
+  "__all__ = [br'a']",
+  "__all__ = [F'a']",
+  "__all__ = [B'a']",
+  "__all__ = [ur'a']",
   "__all__ = ['a' 'b']",
   "__all__ = ['a', *x]",
   "__all__ = ['a b']",
