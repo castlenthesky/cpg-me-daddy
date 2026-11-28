@@ -649,12 +649,19 @@ export function toCodeDelta(
  *    `attachSourceFile(toWriteOp(r?.file ?? file, r?.resolved ?? [], deps.nextWriteSeq()))` is
  *    written with `r` from `outcome.files` when the pass resolved (no MODULE: the warning
  *    `code tier: <path>: no MODULE, so no SOURCE_FILE edge`, as index() gives).
+ * 7. When the pass resolved, for each path of `outcome.dependents`, in order (U6c.2b: the held files
+ *    the batch changed the answers of, none of them extracted now):
+ *    `attachSourceFile(toWriteOp(r.file, r.resolved, deps.nextWriteSeq()))` is written with `r =
+ *    outcome.files.get(path)`. Its `revision_id` is the held one, so the store applies it only when
+ *    its resolve edges differ from what it holds (controller decision 138) and answers
+ *    `revision-unchanged` otherwise. No no-MODULE warning (that was said when the file was written).
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
  * batches). When every write has resolved and no stop has begun, the held state advances:
- * `heldCode` forgets each deleted file and holds each written replace-file's NodeElement ids
- * (`ExtractedFile.nodes`); the held file map forgets the deleted files' paths and sets each
+ * `heldCode` forgets each deleted file and holds each extracted file's written replace-file's
+ * NodeElement ids (`ExtractedFile.nodes`; a dependent's ids are held already, its extraction
+ * unchanged); the held file map forgets the deleted files' paths and sets each
  * extracted file; when a pass ran, held batches become `outcome.batches` when it resolved else an
  * empty map (so the next pass resolves every file), and `deps.recordResolve(outcome, the seq of the
  * batch's last delete-file or replace-file)` records the pass. An empty batch writes nothing. Then,
@@ -676,7 +683,10 @@ export function toCodeDelta(
  * that change alone, on `held`), then its code deltas: `toCodeDelta(delete-file op, the ids
  * heldCode held for its file before the batch)` for each of its `plan.deletes` in order, then
  * `toCodeDelta(replace-file op, the ids heldCode held for its path before the batch)` when its
- * replace-file was written. Each delta takes the next graph seq; an undefined one takes none. The
+ * replace-file was written. After the last change's deltas, `toCodeDelta(the dependent's
+ * replace-file op, the ids heldCode holds for its file)` for each dependent (step 7) whose first
+ * receipt is `applied`, in step 7's order: a dependent the store did not apply changed nothing, and
+ * sends nothing. Each delta takes the next graph seq; an undefined one takes none. The
  * batch's `graphSeq` is then its last delta's. `held` is a HeldPaths of the walk's files and
  * directories; the initial batch advances it with its changes. A batch whose event is not emitted
  * takes no graph seq.
@@ -841,6 +851,7 @@ export async function runWatch(
               number,
               { readonly op: ReplaceFileOp; readonly ids: readonly string[] }
             >();
+            const dependentOps: ReplaceFileOp[] = [];
             const deletedFiles: WorkspacePath[] = [];
             const failures: CodeTierFailure[] = [];
             const noModuleWarnings: string[] = [];
@@ -968,6 +979,24 @@ export async function runWatch(
                   ids: entry.file.nodes.map((node) => node.id),
                 });
               }
+
+              if (resolveOutcome?.kind === 'resolved') {
+                for (const path of resolveOutcome.dependents) {
+                  if (stop !== undefined) return;
+                  const resolved = resolveOutcome.files.get(path);
+                  if (resolved === undefined) continue;
+                  const writeSeq = deps.nextWriteSeq();
+                  const { op: repOp } = attachSourceFile(
+                    toWriteOp(resolved.file, resolved.resolved, writeSeq),
+                  );
+                  const receipt = await deps.write(repOp);
+                  addReceipt(receipt);
+                  lastCodeSeq = writeSeq;
+                  if (receipt.applied) {
+                    dependentOps.push(repOp);
+                  }
+                }
+              }
               /* oxlint-enable no-await-in-loop */
             }
 
@@ -1049,6 +1078,13 @@ export async function runWatch(
                   deltas.push(codeDelta);
                   graphSeq = codeDelta.seq;
                 }
+              }
+            }
+            for (const depOp of dependentOps) {
+              const codeDelta = toCodeDelta(depOp, heldCode.idsOf(depOp.file), graphSeq + 1);
+              if (codeDelta !== undefined) {
+                deltas.push(codeDelta);
+                graphSeq = codeDelta.seq;
               }
             }
             advanceHeldCode();

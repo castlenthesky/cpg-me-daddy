@@ -49,6 +49,7 @@ const FILE_CODE_OWNED_PROPS: ReadonlySet<string> = new Set(
     spec.properties.filter((prop) => prop.owner === 'code').map((prop) => prop.name),
   ),
 );
+const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
 
 interface ValidatedRow {
   readonly row: NodeRow;
@@ -82,6 +83,72 @@ function isFileOwnedNode(node: GraphNode, file: string): boolean {
   if (node.data?.['file'] !== file) return false;
   const spec = NODE_SPEC_BY_LABEL.get(node.type);
   return spec === undefined || spec.ownership === 'file-owned';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!jsonEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (isRecord(a) && isRecord(b)) {
+    const aKeys = Object.keys(a);
+    const bKeys = Object.keys(b);
+    if (aKeys.length !== bKeys.length) return false;
+    for (const key of aKeys) {
+      if (!Object.hasOwn(b, key) || !jsonEqual(a[key], b[key])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function resolveEdgesEqual(
+  graph: GraphPayload,
+  file: string,
+  edgeRows: readonly EdgeRow[],
+): boolean {
+  const fileOwnedIds = new Set<string>();
+  for (const node of graph.nodes) {
+    if (isFileOwnedNode(node, file)) {
+      fileOwnedIds.add(node.id);
+    }
+  }
+
+  const stored = new Map<string, Record<string, unknown>>();
+  for (const edge of graph.edges) {
+    if (edge.type === undefined || !RESOLVE_EDGE_TYPES.has(edge.type)) continue;
+    if (!fileOwnedIds.has(edge.source)) continue;
+    const key = edgeTripleKey(edge.source, edge.type, edge.target);
+    const pruned = edge.data !== undefined ? pruneAndClone(edge.data) : {};
+    const existing = stored.get(key);
+    stored.set(key, existing !== undefined ? { ...existing, ...pruned } : pruned);
+  }
+
+  const incoming = new Map<string, Record<string, unknown>>();
+  for (const edgeRow of edgeRows) {
+    if (!RESOLVE_EDGE_TYPES.has(edgeRow.type)) continue;
+    const source = idOf(edgeRow.fromLabel, edgeRow.fromKey);
+    const target = idOf(edgeRow.toLabel, edgeRow.toKey);
+    const key = edgeTripleKey(source, edgeRow.type, target);
+    const pruned = pruneAndClone(edgeRow.properties);
+    const existing = incoming.get(key);
+    incoming.set(key, existing !== undefined ? { ...existing, ...pruned } : pruned);
+  }
+
+  if (stored.size !== incoming.size) return false;
+  for (const [key, storedData] of stored) {
+    const incomingData = incoming.get(key);
+    if (incomingData === undefined || !jsonEqual(storedData, incomingData)) return false;
+  }
+  return true;
 }
 
 function removeFileOwnedSubgraph(
@@ -288,8 +355,19 @@ function applyEdges(
  *   calledBy: op.kind }`. The graph's `seq` (the GraphSink half's) is never moved.
  *
  * replace-file:
- * - `revision_id` equal to the record's is `applied: false`, `notApplied: { reason:
- *   'revision-unchanged', revision_id }`; the record's seq still becomes `seq`. Checked after stale-seq.
+ * - `revision_id` equal to the record's AND resolve edges equal to the stored ones is `applied:
+ *   false`, `notApplied: { reason: 'revision-unchanged', revision_id }`; the record's seq still
+ *   becomes `seq`. Checked after stale-seq. An op whose revision is unchanged but whose resolve edges
+ *   differ is written like any other (controller decision 138, amending C-STORE F-1). The resolve
+ *   edges are the edges of type CALLS, IMPORTS and INHERITS_FROM: on the stored side every edge of
+ *   the graph of one of those types whose source is a node of `file`'s file-owned subgraph (an edge
+ *   from another file's node into this file's SYMBOL is that file's, never this one's); on the op
+ *   side every edge row of one of those types, its endpoints by key as the write takes them (a FILE
+ *   or DIRECTORY key through its node id). Each side is a map from (source, type, target) to data,
+ *   built in order, the data null-pruned (as INV-11 prunes) and merged over the data an earlier edge
+ *   of that triple gave (as the write merges an edge). The two are equal when they hold the same
+ *   triples and, per triple, the same data: the same keys with JSON-equal values, key order aside.
+ *   Node rows and edges of other types play no part.
  * - WRITE_SHAPE_VIOLATION when the graph holds no FILE for `file` (merge-filesystem writes it first).
  * - Rows. An unknown label, or two rows with one label and key, is WRITE_SHAPE_VIOLATION. A
  *   file-owned row is created: its key must start with the FILE's id and `:` and its `file` property
@@ -350,7 +428,11 @@ export function writeFileOp(
     };
   }
 
-  if (record !== undefined && record.revision_id === op.revision_id) {
+  if (
+    record !== undefined &&
+    record.revision_id === op.revision_id &&
+    resolveEdgesEqual(graph, op.file, op.edges)
+  ) {
     return notAppliedResult(
       graph,
       { seq: op.seq, revision_id: record.revision_id },

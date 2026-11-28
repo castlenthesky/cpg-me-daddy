@@ -18,6 +18,7 @@ import {
   createDefinitionLookup,
   type BackendState,
   type PythonPathOptions,
+  type Resolution,
   type ResolveBatch,
   type Resolver,
   type ResolveReport,
@@ -27,6 +28,46 @@ const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ?
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function sameResolution(a: Resolution, b: Resolution): boolean {
+  if (
+    a.status !== b.status ||
+    a.reason !== b.reason ||
+    a.resolvedBy !== b.resolvedBy ||
+    a.confidence !== b.confidence
+  ) {
+    return false;
+  }
+  if (a.target === undefined || b.target === undefined) {
+    if (a.target !== b.target) return false;
+  } else if (a.target.fqn !== b.target.fqn || a.target.filePath !== b.target.filePath) {
+    return false;
+  }
+  if (a.definition === undefined || b.definition === undefined) {
+    if (a.definition !== b.definition) return false;
+  } else if (
+    a.definition.filePath !== b.definition.filePath ||
+    a.definition.position.row !== b.definition.position.row ||
+    a.definition.position.column !== b.definition.position.column
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function probeMatchesHeld(probe: ResolveBatch, held: ResolveBatch): boolean {
+  const heldByRefId = new Map<string, Resolution>();
+  for (const answer of held.resolutions) {
+    heldByRefId.set(answer.refId, answer);
+  }
+  for (const answer of probe.resolutions) {
+    const prior = heldByRefId.get(answer.refId);
+    if (prior === undefined || !sameResolution(answer, prior)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -67,10 +108,15 @@ export function autoSourceRoots(paths: Iterable<WorkspacePath>): readonly Worksp
 export interface ResolvedFile {
   /**
    * The extracted file with two changes, everything else as extracted:
-   * - `edges` without each CALLS edge whose (`from.key`, `to.key`) pair a CALLS edge of `resolved`
-   *   has (controller decision 123: one CALLS edge per (CALL, SYMBOL); the resolver's edge, with its
-   *   status, reason, confidence and resolvedBy, replaces the extractor's same-file I11 edge for that
-   *   pair). An extractor edge whose pair no resolver edge has stays as it is.
+   * - `edges` without each CALLS edge E for which `resolved` has a CALLS edge R with `R.from.key ===
+   *   E.from.key` and either R's `status` property is `'resolved'` or `'external'`, whatever either
+   *   edge's target (controller decision 139: one CALLS edge per CALL; the resolver's edge, with its
+   *   status, reason, confidence and resolvedBy, replaces the extractor's I11 edge of that CALL), or
+   *   `R.to.key === E.to.key` (decision 123, which 139 amends: one edge per (CALL, SYMBOL) pair).
+   *   Every other extractor edge stays as it is: an I11 edge of a CALL the resolver left unresolved
+   *   or declined, or whose answer gave no edge (droppedNoSymbol), and of a CALL whose resolver edge
+   *   says `'ambiguous'` and names another target (decision 139 names resolved and external only;
+   *   python-path never answers ambiguous).
    * - `symbols` followed by one copy of the definer's SymbolElement for each `to.key` of `resolved`
    *   that `symbols` does not hold: the SymbolElement of that fqn in the first file of the sealed set
    *   (set order) whose `symbols` hold it, once per fqn, in `resolved` order. So the target of every
@@ -114,6 +160,13 @@ export type ResolvePassOutcome =
       /** The batch each file of the set was applied with (resolved now or held), in set order. */
       readonly batches: ReadonlyMap<WorkspacePath, ResolveBatch>;
       readonly summary: ResolveSummary;
+      /**
+       * The files of the set, in set order, that step 4 resolved although `options.resolve` was
+       * given and does not name them: a held file whose probe answered differently, and a file
+       * `options.held` has no batch for. `[]` when `options.resolve` is absent (every file is
+       * resolved: nothing depends on anything). The watch rewrites each one (U6c.2b).
+       */
+      readonly dependents: readonly WorkspacePath[];
     }
   | { readonly kind: 'failed'; readonly message: string };
 
@@ -144,10 +197,24 @@ export interface ResolvePassOptions {
  * 3. `chain = new ChainResolver(options.createLinks({ sourceRoots }))`, then `await chain.open({
  *    rootPath: options.rootPath, definitions: createDefinitionLookup(set) })`, once.
  * 4. Each file of the set, in set order, one at a time: `await chain.resolve(path, file.refSites)`
- *    when `options.resolve` is absent or names it, or `options.held` has no batch for it; otherwise
- *    its `held` batch is reused, unchanged.
+ *    when `options.resolve` is absent or names it, or `options.held` has no batch for it. Otherwise
+ *    (a held file, U6c.2b: a save re-resolves the files whose imports it changes):
+ *    - with no ref site of kind `import`, its `held` batch is reused, unchanged, and no link is asked;
+ *    - else `probe = await chain.resolve(path, its import sites in refSites order)`. When every
+ *      answer of `probe` is the same as the held batch's answer with its `refId`, the held batch is
+ *      reused, unchanged. Otherwise the file is resolved whole, `await chain.resolve(path,
+ *      file.refSites)`, after the probe. Two answers are the same when they agree on `status`,
+ *      `reason`, `resolvedBy`, `confidence`, `target` (`fqn` and `filePath`) and `definition`
+ *      (`filePath`, `position.row`, `position.column`), a field absent on both sides agreeing; an
+ *      answer the held batch has no `refId` for is not the same.
+ *    For python-path this finds exactly the held files whose answers would change: an import answer
+ *    reads only its own binding and the lookup, and a call or base reaches another file only through
+ *    an import binding of its own file (or a builtin SYMBOL its own file mints). The cost is every
+ *    held file's import sites, every pass.
  * 5. `applyResolutions(set, those batches in set order)`; `summary` from it and from one
- *    `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile says.
+ *    `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile says;
+ *    `batches` the batch applied for each file (the held one when reused); `dependents` as its own
+ *    doc says.
  * 6. `await chain.close()`, whether the steps before it succeeded or not.
  * A throw or rejection anywhere from step 1 to step 6 (a link's open, resolve, status or close, or a
  * ChainResolver constructor refusal) is `{ kind: 'failed', message }` with the error's message (an
@@ -180,12 +247,30 @@ export async function runResolvePass(
 
     const batchMap = new Map<WorkspacePath, ResolveBatch>();
     const batches: ResolveBatch[] = [];
+    const dependents: WorkspacePath[] = [];
     /* oxlint-disable no-await-in-loop */
     for (const [path, file] of set.files) {
       const heldBatch = options.held?.get(path);
-      const shouldResolve =
-        options.resolve === undefined || options.resolve.has(path) || heldBatch === undefined;
-      const batch = shouldResolve ? await chain.resolve(path, file.refSites) : heldBatch;
+      let batch: ResolveBatch;
+      if (options.resolve === undefined || options.resolve.has(path)) {
+        batch = await chain.resolve(path, file.refSites);
+      } else if (heldBatch === undefined) {
+        batch = await chain.resolve(path, file.refSites);
+        dependents.push(path);
+      } else {
+        const importSites = file.refSites.filter((site) => site.kind === 'import');
+        if (importSites.length === 0) {
+          batch = heldBatch;
+        } else {
+          const probe = await chain.resolve(path, importSites);
+          if (probeMatchesHeld(probe, heldBatch)) {
+            batch = heldBatch;
+          } else {
+            batch = await chain.resolve(path, file.refSites);
+            dependents.push(path);
+          }
+        }
+      }
       batchMap.set(path, batch);
       batches.push(batch);
     }
@@ -226,18 +311,25 @@ export async function runResolvePass(
     const resolvedFiles = new Map<WorkspacePath, ResolvedFile>();
     for (const [path, file] of set.files) {
       const resolved = resolvedByFile.get(path) ?? [];
+      const resolvedCallSources = new Set<string>();
       const resolvedCallPairs = new Set<string>();
       for (const edge of resolved) {
-        if (edge.type === 'CALLS') {
-          resolvedCallPairs.add(`${edge.from.key}\0${edge.to.key}`);
+        if (edge.type !== 'CALLS') continue;
+        const edgeStatus = edge.properties['status'];
+        if (edgeStatus === 'resolved' || edgeStatus === 'external') {
+          resolvedCallSources.add(edge.from.key);
+        } else {
+          resolvedCallPairs.add(JSON.stringify([edge.from.key, edge.to.key]));
         }
       }
       const keptEdges =
-        resolvedCallPairs.size === 0
+        resolvedCallSources.size === 0 && resolvedCallPairs.size === 0
           ? file.edges
           : file.edges.filter(
               (edge) =>
-                edge.type !== 'CALLS' || !resolvedCallPairs.has(`${edge.from.key}\0${edge.to.key}`),
+                edge.type !== 'CALLS' ||
+                (!resolvedCallSources.has(edge.from.key) &&
+                  !resolvedCallPairs.has(JSON.stringify([edge.from.key, edge.to.key]))),
             );
 
       const heldFqns = new Set<string>(file.symbols.map((sym) => sym.fqn));
@@ -277,7 +369,13 @@ export async function runResolvePass(
       degradedFiles: [...degradedSet].toSorted(compareCodeUnits),
     };
 
-    outcome = { kind: 'resolved', files: resolvedFiles, batches: batchMap, summary };
+    outcome = {
+      kind: 'resolved',
+      files: resolvedFiles,
+      batches: batchMap,
+      summary,
+      dependents,
+    };
   } catch (error) {
     outcome = { kind: 'failed', message: errorMessage(error) };
   }
