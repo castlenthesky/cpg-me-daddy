@@ -8,13 +8,13 @@ import {
 } from '@cpg/resolve';
 
 /** How the server treats one request: answer it, fail it, never answer it, or exit (code 1). */
-export type Handling =
+type Handling =
   | { readonly result: unknown }
   | { readonly error: { readonly code: number; readonly message: string } }
   | 'hang'
   | 'exit';
 
-export interface FakeMessage {
+interface FakeMessage {
   readonly server: number;
   readonly method: string;
   readonly params: unknown;
