@@ -21,7 +21,10 @@ type StatusCounts = ResolveReport['statusCount'];
  *
  * Each site of a file in scope counts once in `siteCount[kind]`. Its status and reason are its
  * answer's; with no answer it is `unresolved`, reason its `declined` or else `no-resolver`, and it
- * counts in no `byResolver` entry. `statusCount[kind][status]` and `reasonCount[reason]` count every
+ * counts in no `byResolver` entry. A site the extractor `declined` also keeps its declined reason
+ * when its answer is rank 0 with reason `no-resolver` (controller decision 122: "I never looked",
+ * INV-14, whichever link said it, NullResolver or a chain's own fallback); its status stays
+ * `unresolved` and the answer still counts for its `resolvedBy`. `statusCount[kind][status]` and `reasonCount[reason]` count every
  * site (a site with no reason adds no reason count); `byResolver[resolvedBy]` every answered one.
  *
  * An answer of rank >= 2 (resolved, ambiguous, external) names a symbol by `target.fqn` when it has
@@ -71,7 +74,10 @@ export function applyResolutions(
     if (!byRef) continue;
     const answer = byRef.get(site.id);
     const status = answer?.status ?? 'unresolved';
-    const reason = answer ? answer.reason : (site.declined ?? 'no-resolver');
+    const reason =
+      !answer || (statusRank(answer.status) === 0 && answer.reason === 'no-resolver')
+        ? (site.declined ?? 'no-resolver')
+        : answer.reason;
     siteCount[site.kind] += 1;
     statusCount[site.kind][status] = (statusCount[site.kind][status] ?? 0) + 1;
     if (reason !== undefined) reasonCount[reason] = (reasonCount[reason] ?? 0) + 1;
