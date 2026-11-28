@@ -612,6 +612,24 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
   });
 
   // Review r2-10d: a pass that fails inside a batch.
+  // Post-implementation (sabotage wiring #14): a deleted file leaves the held files, so a later
+  // save of its importer resolves against a set without it.
+  it("after b.py's delete, saving a.py again no longer resolves into b.py, and identity-invariants passes", async () => {
+    const root = await tree({ 'a.py': 'x = 1\n', 'b.py': 'def f():\n    pass\n' });
+    const w = await watching(root);
+    await put(root, { 'a.py': 'from b import f\n' });
+    await w.fire('changed', 'a.py');
+    await rm(join(root, 'b.py'));
+    await w.fire('deleted', 'b.py');
+    expect((await checks(w, root)).identity.state).toBe('fail');
+
+    await put(root, { 'a.py': 'from b import f\n\n\nf()\n' });
+    const again = await w.fire('changed', 'a.py');
+    const added = codeDelta(again, 'a.py').addedEdges;
+    expect(added.filter((e) => e.type === 'IMPORTS' || e.type === 'CALLS')).toEqual([]);
+    expect((await checks(w, root)).identity.state).toBe('pass');
+  });
+
   it('a batch whose pass fails: a warning, the saved file written without resolve edges, and resolution-health fails', async () => {
     const root = await tree({ 'b.py': 'def f():\n    pass\n' });
     let built = 0;

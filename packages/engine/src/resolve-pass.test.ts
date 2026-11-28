@@ -276,6 +276,8 @@ interface FakeOptions {
   readonly restarts?: number;
   readonly state?: 'ready' | 'degraded';
   readonly degradedFor?: string;
+  /** The diagnostics' `backend` for every batch, apart from `degraded` (sabotage #21). */
+  readonly batchBackend?: 'ready' | 'degraded';
   readonly fail?: 'open' | 'resolve' | 'status' | 'close';
 }
 
@@ -309,7 +311,7 @@ function fake(o: FakeOptions = {}): Resolver {
           resolverId: 'fake',
           filePath,
           siteCount: refs.length,
-          backend: degraded ? 'degraded' : 'ready',
+          backend: o.batchBackend ?? (degraded ? 'degraded' : 'ready'),
           degraded,
           elapsedMs: 0,
           timedOutSites: 0,
@@ -453,6 +455,22 @@ describe('runResolvePass: the summary (controller decision 121, INV-25)', () => 
   });
 
   // Review r2-3: the batch's diagnostics and the chain's status() are separate sources.
+  // Post-implementation (sabotage #21): `degraded` is the batch's own flag, not its backend state.
+  it('a batch is degraded by its degraded flag, whatever its backend state says', async () => {
+    const flagged = resolved(
+      await pass(await extract(TWO), {
+        createLinks: () => [fake({ degradedFor: 'b.py', batchBackend: 'ready' })],
+      }),
+    );
+    expect(flagged.summary.degradedFiles).toEqual(['b.py']);
+    expect(flagged.summary.report.degradedBatches).toBe(1);
+    const unflagged = resolved(
+      await pass(await extract(TWO), { createLinks: () => [fake({ batchBackend: 'degraded' })] }),
+    );
+    expect(unflagged.summary.degradedFiles).toEqual([]);
+    expect(unflagged.summary.report.degradedBatches).toBe(0);
+  });
+
   it("a degraded batch is counted and named; the backend is still status()'s state", async () => {
     const outcome = resolved(
       await pass(await extract(TWO), { createLinks: () => [fake({ degradedFor: 'b.py' })] }),
