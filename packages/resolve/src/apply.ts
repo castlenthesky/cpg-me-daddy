@@ -74,7 +74,10 @@ export function applyResolutions(
     if (!byRef) continue;
     const answer = byRef.get(site.id);
     const status = answer?.status ?? 'unresolved';
-    const reason = answer ? answer.reason : (site.declined ?? 'no-resolver');
+    const reason =
+      !answer || (statusRank(answer.status) === 0 && answer.reason === 'no-resolver')
+        ? (site.declined ?? 'no-resolver')
+        : answer.reason;
     siteCount[site.kind] += 1;
     statusCount[site.kind][status] = (statusCount[site.kind][status] ?? 0) + 1;
     if (reason !== undefined) reasonCount[reason] = (reasonCount[reason] ?? 0) + 1;

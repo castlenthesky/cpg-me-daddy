@@ -1,6 +1,6 @@
 // @cpg/resolve. REAL (U6c.1a): ChainResolver, NullResolver (a PASSTHROUGH control by design),
 // createDefinitionLookup, applyResolutions, unresolved, and the LSP stdio transport (framing +
-// JSON-RPC connection over ProcessHost, the first piece of the U8 driver). SEAT (U6c.1b):
+// JSON-RPC connection over ProcessHost, the first piece of the U8 driver). REAL (U6c.1b):
 // PythonPathResolver.
 export type * from './contract';
 export { applyResolutions } from './apply';

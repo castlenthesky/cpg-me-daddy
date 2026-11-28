@@ -1,11 +1,13 @@
-// SEAT (U6c.1b): the headless Python resolver, ported from archive
+// REAL (U6c.1b): the headless Python resolver, ported from archive
 // 21754b4:packages/cpg-generator/src/pythonPath.ts with C-RESOLVE's lifecycle (ResolveBatch, status(),
 // cancellation) and no I/O: the archive's existsSync probe and pyproject.toml regex are gone (may_not:
 // synchronous I/O, reading config except through injected seams), so a module is found only in the
 // index, and extra source roots arrive as an option.
-import type { WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type {
+  DefinitionLookup,
   RefSite,
+  Resolution,
   ResolveBatch,
   ResolveContext,
   Resolver,
@@ -13,6 +15,57 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
+import { unresolved } from './resolution';
+
+function dirOf(filePath: string): string {
+  const slash = filePath.lastIndexOf('/');
+  return slash === -1 ? '' : filePath.slice(0, slash);
+}
+
+function baseOf(filePath: string): string {
+  const slash = filePath.lastIndexOf('/');
+  return slash === -1 ? filePath : filePath.slice(slash + 1);
+}
+
+function joinPath(dir: string, ...parts: readonly string[]): string {
+  const prefix = dir === '' || dir === '.' ? '' : `${dir}/`;
+  return `${prefix}${parts.join('/')}`;
+}
+
+function ascend(dir: string, levels: number): string | undefined {
+  const segments = dir === '' ? [] : dir.split('/');
+  if (levels > segments.length) return undefined;
+  return segments.slice(0, segments.length - levels).join('/');
+}
+
+function isPackageInit(filePath: WorkspacePath): boolean {
+  const base = baseOf(filePath);
+  return base === '__init__.py' || base === '__init__.pyi';
+}
+
+function firstIndexed(
+  candidates: readonly string[],
+  definitions: DefinitionLookup,
+): WorkspacePath | undefined {
+  for (const candidate of candidates) {
+    if (isWorkspacePath(candidate) && definitions.isIndexed(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function findUnder(
+  dir: string,
+  module: string,
+  definitions: DefinitionLookup,
+): WorkspacePath | undefined {
+  const segments = module.split('.');
+  if (segments.some((s) => s === '')) return undefined;
+  const base = joinPath(dir, ...segments);
+  return firstIndexed(
+    [`${base}/__init__.py`, `${base}.py`, `${base}/__init__.pyi`, `${base}.pyi`],
+    definitions,
+  );
+}
 
 export interface PythonPathOptions {
   /**
@@ -88,29 +141,191 @@ export class PythonPathResolver implements Resolver {
     maxConcurrentFiles: Number.POSITIVE_INFINITY,
   };
 
-  constructor(private readonly options: PythonPathOptions = {}) {}
+  private readonly sourceRoots: readonly WorkspacePath[];
+  private definitions: DefinitionLookup | undefined;
 
-  open(_workspace: ResolverWorkspace): Promise<void> {
-    throw new Error('SEAT: PythonPathResolver lands in U6c.1b');
+  constructor(options: PythonPathOptions = {}) {
+    this.sourceRoots = [...(options.sourceRoots ?? [])];
   }
 
-  fileChanged(_filePath: WorkspacePath, _text: string | null): Promise<void> {
-    throw new Error('SEAT: PythonPathResolver lands in U6c.1b');
+  async open(workspace: ResolverWorkspace): Promise<void> {
+    this.definitions = workspace.definitions;
   }
 
-  resolve(
-    _filePath: WorkspacePath,
-    _refs: readonly RefSite[],
-    _ctx?: ResolveContext,
+  async fileChanged(_filePath: WorkspacePath, _text: string | null): Promise<void> {}
+
+  async resolve(
+    filePath: WorkspacePath,
+    refs: readonly RefSite[],
+    ctx?: ResolveContext,
   ): Promise<ResolveBatch> {
-    throw new Error('SEAT: PythonPathResolver lands in U6c.1b');
+    const definitions = this.definitions;
+    if (definitions === undefined) throw new Error('workspace-not-open');
+    const diagnostics = {
+      resolverId: this.id,
+      filePath,
+      siteCount: refs.length,
+      backend: 'ready' as const,
+      degraded: false,
+      elapsedMs: 0,
+      timedOutSites: 0,
+    };
+    if (ctx?.token?.isCancellationRequested) {
+      return {
+        resolutions: refs.map((ref) => unresolved(ref, this.id, 'cancelled')),
+        diagnostics,
+      };
+    }
+    if (!filePath.endsWith('.py')) {
+      return {
+        resolutions: refs.map((ref) => unresolved(ref, this.id, 'unsupported-language')),
+        diagnostics,
+      };
+    }
+
+    const importAnswers = new Map<number, Resolution>();
+    const importBindings = new Map<string, Resolution['target']>();
+    refs.forEach((ref, i) => {
+      if (ref.kind !== 'import') return;
+      const answer = this.resolveImport(filePath, ref, definitions);
+      importAnswers.set(i, answer);
+      const binding = ref.importBinding;
+      if (binding !== undefined && binding.imported !== '*') {
+        importBindings.set(binding.local, answer.target);
+      }
+    });
+
+    const resolutions = refs.map((ref, i): Resolution => {
+      const answered = importAnswers.get(i);
+      if (answered !== undefined) return answered;
+      if (ref.kind === 'call') {
+        return this.resolveCall(filePath, ref, definitions, importBindings);
+      }
+      return unresolved(ref, this.id, 'receiver-unknown');
+    });
+
+    return { resolutions, diagnostics };
   }
 
   status(): ResolverStatus {
-    throw new Error('SEAT: PythonPathResolver lands in U6c.1b');
+    return {
+      resolverId: this.id,
+      state: this.definitions !== undefined ? 'ready' : 'stopped',
+      restarts: 0,
+    };
   }
 
-  close(): Promise<void> {
-    throw new Error('SEAT: PythonPathResolver lands in U6c.1b');
+  async close(): Promise<void> {
+    this.definitions = undefined;
+  }
+
+  private resolveImport(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    const binding = ref.importBinding;
+    if (binding === undefined) return unresolved(ref, this.id, 'no-definition');
+    if (binding.imported === '*') return unresolved(ref, this.id, 'wildcard');
+    const moduleFile = this.findModule(
+      filePath,
+      binding.module,
+      binding.relativeDepth,
+      definitions,
+    );
+    if (moduleFile === undefined) return unresolved(ref, this.id, 'module-not-found');
+    if (binding.imported === undefined) return unresolved(ref, this.id, 'module-binding');
+    const fqn = definitions.symbolNamed(moduleFile, binding.imported);
+    if (fqn !== undefined) {
+      return {
+        refId: ref.id,
+        status: 'resolved',
+        target: { fqn, filePath: moduleFile },
+        resolvedBy: this.id,
+        confidence: 0.6,
+      };
+    }
+    if (
+      isPackageInit(moduleFile) &&
+      findUnder(dirOf(moduleFile), binding.imported, definitions) !== undefined
+    ) {
+      return unresolved(ref, this.id, 'module-binding');
+    }
+    return unresolved(ref, this.id, 'name-not-exported');
+  }
+
+  private resolveCall(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    importBindings: ReadonlyMap<string, Resolution['target']>,
+  ): Resolution {
+    if (ref.nameParts.length > 1) return unresolved(ref, this.id, 'receiver-unknown');
+    const name = ref.nameParts[0];
+    if (name === undefined) return unresolved(ref, this.id, 'no-definition');
+
+    const sameFile = definitions.symbolNamed(filePath, name);
+    if (sameFile !== undefined) {
+      return {
+        refId: ref.id,
+        status: 'resolved',
+        target: { fqn: sameFile, filePath },
+        resolvedBy: this.id,
+        confidence: 0.9,
+      };
+    }
+
+    if (importBindings.has(name)) {
+      const target = importBindings.get(name);
+      return target !== undefined
+        ? { refId: ref.id, status: 'resolved', target, resolvedBy: this.id, confidence: 0.8 }
+        : unresolved(ref, this.id, 'no-definition');
+    }
+
+    if (name.length > 0 && !name.includes('\u0000')) {
+      const builtinFqn = makeSymbolFqn({
+        form: 'external',
+        scheme: 'site',
+        package: 'python-stdlib',
+        descriptors: [{ kind: 'method', name }],
+      });
+      if (definitions.hasSymbol(builtinFqn)) {
+        return {
+          refId: ref.id,
+          status: 'external',
+          target: { fqn: builtinFqn },
+          resolvedBy: this.id,
+          confidence: 1,
+          reason: 'builtin',
+        };
+      }
+    }
+
+    return unresolved(ref, this.id, 'no-definition');
+  }
+
+  private findModule(
+    filePath: WorkspacePath,
+    module: string,
+    relativeDepth: number,
+    definitions: DefinitionLookup,
+  ): WorkspacePath | undefined {
+    const fileDir = dirOf(filePath);
+    if (relativeDepth >= 1) {
+      const base = ascend(fileDir, relativeDepth - 1);
+      if (base === undefined) return undefined;
+      if (module === '') {
+        return firstIndexed(
+          [joinPath(base, '__init__.py'), joinPath(base, '__init__.pyi')],
+          definitions,
+        );
+      }
+      return findUnder(base, module, definitions);
+    }
+    for (const root of [fileDir, '', 'src', ...this.sourceRoots]) {
+      const found = findUnder(root, module, definitions);
+      if (found !== undefined) return found;
+    }
+    return undefined;
   }
 }
