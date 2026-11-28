@@ -155,11 +155,16 @@ export const RECEIVER_TYPE = receiverAt(6, 'receiver-type');
 export const CALL_MISSING = callAt(7, 4, ['missing']);
 export const CALL_MAIN = callAt(8, 4, ['main']);
 
-/** An import site with no binding, a call with no name parts, a call past the file's end. */
+/**
+ * An import site with no binding, a call with no name parts, a call past the file's end, and calls
+ * whose one name is empty or holds U+0000 (no symbol can be named so: makeSymbolFqn refuses both).
+ */
 export const ODD_SITES: readonly RefSite[] = [
   importAt(9, 0, undefined),
   callAt(10, 0, []),
   callAt(999, 0, ['helper']),
+  callAt(11, 0, ['']),
+  callAt(12, 0, ['a\u0000b']),
 ];
 
 export function suiteFixture(): ResolverFixture {

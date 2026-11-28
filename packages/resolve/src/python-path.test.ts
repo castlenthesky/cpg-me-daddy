@@ -149,7 +149,7 @@ a submodule                                | app/main.py     | from shapes impor
 a subpackage                               | app/main.py     | from shapes import square        | app/shapes/__init__.py: app/shapes/square/__init__.py:   |  |            | module-binding
 the package's own name beats its submodule | app/main.py     | from shapes import square        | app/shapes/__init__.py:square app/shapes/square.py:      |  |            | app/shapes/__init__.py square 0.6
 a .pyi package has submodules too          | app/main.py     | from shapes import square        | app/shapes/__init__.pyi: app/shapes/square.py:           |  |            | module-binding
-a plain module has no submodules           | app/main.py     | from shapes import square        | app/shapes.py: app/shapes/square.py:                     |  |            | name-not-exported
+a plain module has no submodules           | app/main.py     | from shapes import square        | app/shapes.py: app/shapes/square.py: app/square.py:      |  |            | name-not-exported
 import util: found                         | app/main.py     | import util                      | app/util.py:helper                                       |  |            | module-binding
 import util: not found                     | app/main.py     | import util                      | app/main.py:                                             |  |            | module-not-found
 import a dotted module: found under src    | app/main.py     | import shapes.square             | src/shapes/square.py:                                    |  |            | module-binding
