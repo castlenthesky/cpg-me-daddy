@@ -667,10 +667,19 @@ describe('decorators: a decorated function gets a METHOD and a CALL of kind deco
         nameParts: ['dec'],
       },
     ]);
+    // Decision 133: a class-level declaration's decorator is a class-body site, so its scope is K's
+    // TYPE_DECL id; a module-level one's (rows 4 and 9, the class's own included) is $root.
+    const K = 'file:main.py:TYPE_DECL:K';
+    expect(sites.filter((s) => s.kind === 'call').map((s) => s.scope)).toEqual([
+      '$root',
+      '$root',
+      K,
+      K,
+    ]);
     const recv = {
       nodeId: call('$root', 3),
       filePath: 'main.py',
-      scope: '$root',
+      scope: K,
       position: { row: 15, column: 5 },
       nameParts: ['m'],
       declined: 'receiver-unknown',
@@ -680,7 +689,7 @@ describe('decorators: a decorated function gets a METHOD and a CALL of kind deco
         nodeId: call('$root', 3),
         filePath: 'main.py',
         kind: 'call',
-        scope: '$root',
+        scope: K,
         // `    @m.setter`: `@` 4, `m` 5, `.` 6, `setter` 7 (I20: the last segment)
         position: { row: 15, column: 7 },
         nameParts: ['m', 'setter'],

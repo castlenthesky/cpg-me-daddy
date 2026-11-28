@@ -91,6 +91,7 @@ export const NO_DEFINITIONS: DefinitionLookup = {
   hasSymbol: () => false,
   isIndexed: () => false,
   importBindings: () => [],
+  dunderAll: () => undefined,
 };
 
 export const WORKSPACE: ResolverWorkspace = { rootPath: '/ws', definitions: NO_DEFINITIONS };

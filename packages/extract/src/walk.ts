@@ -104,8 +104,9 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      param.ordinal, type_text?, default? }` (the ordinal is the param's own and can skip a number,
  *      decision 114), a HAS_PARAM edge from the METHOD, no SYMBOL (decision 91). Its body is not walked
  *      (Pass B; nested named declarations are never descended, decision 92).
- *    - MEMBER: properties `{ name, type_text?, visibility? }`; SYMBOL kind `variable`. Its value is
- *      not walked (Pass B).
+ *    - MEMBER: properties `{ name, type_text?, visibility?, all_names? }` (all_names: a literal
+ *      module-level `__all__`'s names, decision 134); SYMBOL kind `variable`. Its value is not walked
+ *      (Pass B).
  *    A property marked `?` is present only when its info field is.
  *    Duplicates (a redefinition, a property's getter and setter): a TYPE_DECL, METHOD, MEMBER or PARAM
  *    whose ordinal-free id was already minted in this file takes ordinal k for its k-th repeat
@@ -373,6 +374,7 @@ export function walkFile(
         name: info.name,
         ...(info.typeText !== undefined ? { type_text: info.typeText } : {}),
         ...(info.visibility !== undefined ? { visibility: info.visibility } : {}),
+        ...(info.allNames !== undefined ? { all_names: info.allNames } : {}),
       },
     });
     builder.addEdge({

@@ -61,6 +61,8 @@ interface Region {
     readonly label: 'MODULE' | 'TYPE_DECL' | 'METHOD';
     readonly id: string;
   };
+  /** True inside a transparent callback (`lambda`) body evaluated outside its enclosing class body (decision 133). */
+  readonly detachedFromClass?: boolean;
   readonly params: readonly Binding[];
   /** The module MEMBERs declared before this region, in source order. */
   readonly members: readonly Binding[];
@@ -68,11 +70,23 @@ interface Region {
 }
 
 /**
- * A ref site's `scope` (controller decision 129): its region's METHOD id when a METHOD body holds it,
- * else `$root`.
+ * A ref site's `scope` (controller decisions 129, 133): the enclosing METHOD's id when a METHOD
+ * body holds it; else the TYPE_DECL id when the region's lexical container is a TYPE_DECL (unless
+ * detached inside the `body` field of a class-level `descend: 'transparent'` node such as a
+ * `lambda`, whose body runs in a function scope); else `$root`.
  */
 function siteScope(region: Region): string {
-  return region.enclosing.label === 'METHOD' ? region.enclosing.id : MODULE_SCOPE;
+  if (region.enclosing.label === 'METHOD') return region.enclosing.id;
+  if (region.lexicalContainer.label === 'TYPE_DECL' && !region.detachedFromClass) {
+    return region.lexicalContainer.id;
+  }
+  return MODULE_SCOPE;
+}
+
+function sameNode(a: SyntaxNode, b: SyntaxNode): boolean {
+  return (
+    a === b || (a.type === b.type && a.startIndex === b.startIndex && a.endIndex === b.endIndex)
+  );
 }
 
 function nodeRange(node: SyntaxNode): SourceRange {
@@ -126,9 +140,14 @@ const position = (node: SyntaxNode) => ({
  * - else nothing: no edge and no SYMBOL (no bare-name SYMBOL for what was not attributed). A receiver
  *   call (`self.f()`, `g.greet()`) never gets CALLS here, whatever its name.
  *
- * Ref sites (C-EXTRACT RefSite; I12, I20, decisions 126, 129), all with `filePath` the path and
- * `scope` the enclosing METHOD's id when a METHOD body holds the site else `$root`; ids unique within
- * the file (archive refSites.ts: the CALL id, `<id>#recv`, `<id>#type`; `<TYPE_DECL id>#base<k>`):
+ * Ref sites (C-EXTRACT RefSite; I12, I20, decisions 126, 129, 132, 133), all with `filePath` the
+ * path and `scope` the enclosing METHOD's id when a METHOD body holds the site, else the TYPE_DECL
+ * id when the site's region's lexical container is a TYPE_DECL (class-level statements, imports,
+ * MEMBER initializers, and the decorators of class-level declarations) except inside the `body`
+ * field of a `descend: 'transparent'` node (a `lambda`) visited from a class-body region (whose
+ * body gets `$root`, while its other children such as parameter defaults and sites after it keep
+ * the class's TYPE_DECL id), else `$root`; ids unique within the file (archive refSites.ts: the
+ * CALL id, `<id>#recv`, `<id>#type`; `<TYPE_DECL id>#base<k>`):
  * - one `call` site per CALL with a `nameNode`: nodeId the CALL's id, position its start (the LAST
  *   callee segment, I20), nameParts the CallInfo's; no `declined` (the extractor does not know it
  *   will not resolve);
@@ -137,8 +156,13 @@ const position = (node: SyntaxNode) => ({
  *   'receiver-unknown'` (v1 answers none, so the gap is counted);
  * - for each declared TYPE_DECL, after its decorators' CALL visits, one `base` site per entry of
  *   `info.bases`: id `<TYPE_DECL id>#base<k>` (k its 0-based index), nodeId the TYPE_DECL's id,
- *   scope `$root`, position the start of `base.nameNode`, nameParts `base.nameParts`; no `declined`,
- *   no `importBinding`. Bases are still not walked for CALLs.
+ *   scope `containerId` when the class's own container is `TYPE_DECL` (a class declared in a class
+ *   body) else `$root`, position the start of `base.nameNode`, nameParts `base.nameParts`; no
+ *   `declined`, no `importBinding`. For each base with `builtin`, also mint the SYMBOL
+ *   `makeSymbolFqn({ form: 'external', ...base.builtin })` (origin `builtin`, language
+ *   `adapter.language`, properties `{ kind: 'class', scheme: base.builtin.scheme, package:
+ *   base.builtin.package }`, kept once by the builder) with no edge (the resolve pass writes
+ *   INHERITS_FROM). Bases are still not walked for CALLs.
  *
  * REACHING_DEF (archive resolveArg; "last match wins"): for each arg with an `identifier`, unless the
  * region's `adapter.localBindings` (of the METHOD body; in `$root`, of the statement or the initializer)
@@ -338,6 +362,19 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       return;
     }
     if (verdict?.descend === 'stop') return;
+    if (
+      verdict?.descend === 'transparent' &&
+      region.enclosing.label === 'MODULE' &&
+      region.lexicalContainer.label === 'TYPE_DECL' &&
+      !region.detachedFromClass
+    ) {
+      const body = node.childForFieldName('body');
+      const bodyRegion: Region = { ...region, detachedFromClass: true };
+      for (const child of node.namedChildren) {
+        visit(child, body !== null && sameNode(child, body) ? bodyRegion : region);
+      }
+      return;
+    }
     for (const child of node.namedChildren) visit(child, region);
   }
 
@@ -375,16 +412,29 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       }
     }
     if (info.declares === 'TYPE_DECL') {
+      const baseScope = container === 'TYPE_DECL' ? containerId : MODULE_SCOPE;
       for (const [k, base] of (info.bases ?? []).entries()) {
         builder.addRefSite({
           id: `${declared.id}#base${String(k)}`,
           nodeId: declared.id,
           filePath: path,
           kind: 'base',
-          scope: MODULE_SCOPE,
+          scope: baseScope,
           position: position(base.nameNode),
           nameParts: base.nameParts,
         });
+        if (base.builtin !== undefined) {
+          builder.addSymbol({
+            fqn: makeSymbolFqn({ form: 'external', ...base.builtin }),
+            origin: 'builtin',
+            language: adapter.language,
+            properties: {
+              kind: 'class',
+              scheme: base.builtin.scheme,
+              package: base.builtin.package,
+            },
+          });
+        }
       }
     }
     if (info.declares === 'METHOD' && info.body !== undefined) {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import { declares, defines, extracted, node, seal } from '../test/files';
+import type { PropertyValue } from '@cpg/extract';
 import type { DefinitionLookup } from './contract';
 import { createDefinitionLookup } from './lookup';
 
@@ -347,5 +348,113 @@ describe('createDefinitionLookup: importBindings (decision 130)', () => {
 
   it('takes nothing from another file: each file answers only its own', () => {
     expect([both.importBindings(UTIL), both.importBindings(PKG).length]).toStrictEqual([[], 5]);
+  });
+});
+
+// Decision 134: hand-built `__all__` MEMBERs, as Pass A writes them (a literal one carries
+// all_names), in node order. api.py:
+//  0 __all__ = ['a']              MEMBER:__all__     the MODULE's
+//  1 __all__ = ['b', 'c']         MEMBER:__all__:1   the MODULE's, the last of them
+//  2 class K:
+//  3     __all__ = ['k']          MEMBER:K.__all__   the class's, last in node order
+// dyn.py: a literal __all__, then a non-literal one (no all_names). lit.py: the other way round.
+// odd.py: an all_names that is not a list of names (not legal output, legal by type).
+// cls.py: a class-level __all__ alone.
+const allFile = (
+  path: string,
+  members: readonly (readonly [string, 'MODULE' | 'TYPE_DECL', PropertyValue | undefined])[],
+) => {
+  const file = wsPath(path);
+  const at = (rest: string) => `file:${path}:${rest}`;
+  const module = at('MODULE:$root');
+  const nodes = [node('MODULE', module, file, [0, 0, 9, 0], { name: path.replace('.py', '') })];
+  const edges = [defines('MODULE', module, `\`${path}\`/`)];
+  const symbols = [`\`${path}\`/`];
+  if (members.some(([, owner]) => owner === 'TYPE_DECL')) {
+    nodes.push(node('TYPE_DECL', at('TYPE_DECL:K'), file, [2, 0, 3, 19], { name: 'K' }));
+    edges.push(declares('MODULE', module, 'TYPE_DECL', at('TYPE_DECL:K')));
+  }
+  for (const [row, [memberId, owner, names]] of members.entries()) {
+    const sym = `\`${path}\`/${owner === 'MODULE' ? '' : 'K#'}__all__.`;
+    nodes.push(
+      node('MEMBER', at(memberId), file, [row, 0, row, 16], {
+        name: '__all__',
+        ...(names === undefined ? {} : { all_names: names }),
+      }),
+    );
+    edges.push(
+      owner === 'MODULE'
+        ? declares('MODULE', module, 'MEMBER', at(memberId))
+        : declares('TYPE_DECL', at('TYPE_DECL:K'), 'MEMBER', at(memberId)),
+      defines('MEMBER', at(memberId), sym),
+    );
+    symbols.push(sym);
+  }
+  return extracted(path, { nodes, symbols: [...new Set(symbols)], edges });
+};
+
+const ALL_SET = seal(
+  util,
+  allFile('api.py', [
+    ['MEMBER:__all__', 'MODULE', ['a']],
+    ['MEMBER:__all__:1', 'MODULE', ['b', 'c']],
+    ['MEMBER:K.__all__', 'TYPE_DECL', ['k']],
+  ]),
+  allFile('dyn.py', [
+    ['MEMBER:__all__', 'MODULE', ['x']],
+    ['MEMBER:__all__:1', 'MODULE', undefined],
+  ]),
+  allFile('lit.py', [
+    ['MEMBER:__all__', 'MODULE', undefined],
+    ['MEMBER:__all__:1', 'MODULE', ['y']],
+  ]),
+  allFile('odd.py', [['MEMBER:__all__', 'MODULE', 'a']]),
+  allFile('cls.py', [['MEMBER:K.__all__', 'TYPE_DECL', ['k']]]),
+  // r2 (review 4): an empty literal; a module-level def named __all__ (no MEMBER) is none.
+  allFile('empty.py', [['MEMBER:__all__', 'MODULE', []]]),
+  extracted(wsPath('fn.py'), {
+    nodes: [
+      node('MODULE', 'file:fn.py:MODULE:$root', wsPath('fn.py'), [0, 0, 2, 0], { name: 'fn' }),
+      node(
+        'METHOD',
+        'file:fn.py:METHOD:__all__',
+        wsPath('fn.py'),
+        [0, 0, 1, 8],
+        { name: '__all__' },
+        [0, 4, 0, 11],
+      ),
+    ],
+    symbols: ['`fn.py`/', '`fn.py`/__all__().'],
+    edges: [
+      defines('MODULE', 'file:fn.py:MODULE:$root', '`fn.py`/'),
+      declares('MODULE', 'file:fn.py:MODULE:$root', 'METHOD', 'file:fn.py:METHOD:__all__'),
+      defines('METHOD', 'file:fn.py:METHOD:__all__', '`fn.py`/__all__().'),
+    ],
+  }),
+);
+
+describe('createDefinitionLookup: dunderAll (decision 134)', () => {
+  const all = createDefinitionLookup(ALL_SET);
+
+  it("is the last module-level __all__ MEMBER's all_names: never an earlier one, never a class's", () => {
+    expect(all.dunderAll(wsPath('api.py'))).toStrictEqual(['b', 'c']);
+    expect(all.dunderAll(wsPath('lit.py'))).toStrictEqual(['y']);
+    // r2 (review 4): an empty literal is a list, not null.
+    expect(all.dunderAll(wsPath('empty.py'))).toStrictEqual([]);
+  });
+
+  it('is null when that MEMBER has no all_names (not a literal), or one that is not a list of names', () => {
+    expect([all.dunderAll(wsPath('dyn.py')), all.dunderAll(wsPath('odd.py'))]).toStrictEqual([
+      null,
+      null,
+    ]);
+  });
+
+  it('is undefined with no module-level __all__ (a class-level one aside), and for a path not held', () => {
+    expect(
+      [wsPath('cls.py'), wsPath('fn.py'), UTIL, wsPath('gone.py')].map((p) => all.dunderAll(p)),
+    ).toStrictEqual([undefined, undefined, undefined, undefined]);
+    // pkg/shapes.py has module-level MEMBERs, none named __all__.
+    expect(lookup().dunderAll(SHAPES)).toBeUndefined();
   });
 });

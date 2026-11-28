@@ -1,7 +1,11 @@
 // The Python declaration table on real trees (the pinned wasm grammar): what `classify` says about each
 // statement, from python.ts's contract (the archive's rules, decisions 107 and 113). Signatures follow the
 // archive's format, plus defaults, splat stars and the `*` and `/` separators (stop-list 197, sprint 42);
-// docstring heads, kinds, params and exported come from the source as written.
+// docstring heads, kinds, params and exported come from the source as written. Controller decision 132:
+// the builtin TYPE table is Python 3.12's `builtins` classes (the decision's 26 names plus the
+// BaseException hierarchy, CPython's own list). Decision 134: a module-level `__all__` written as a
+// literal list or tuple of identifier strings is read as its names (CPython 3.12's ast reading of
+// such a literal, narrowed to plain names).
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
@@ -55,7 +59,11 @@ function summary(info: DeclarationInfo | undefined): unknown {
   }
   if (info.declares === 'TYPE_DECL') {
     const { bases, ...rest } = info;
-    const read = bases?.map((b) => [b.nameParts.join('.'), at(b.nameNode)]);
+    const read = bases?.map((b) =>
+      b.builtin === undefined
+        ? [b.nameParts.join('.'), at(b.nameNode)]
+        : [b.nameParts.join('.'), at(b.nameNode), b.builtin],
+    );
     return { ...rest, body: at(info.body), ...(read === undefined ? {} : { bases: read }) };
   }
   return { ...info, value: at(info.value) };
@@ -341,6 +349,76 @@ describe('a class header: its positional dotted-name bases (decision 126)', () =
   });
 });
 
+/** A builtin type's SYMBOL parts (decision 132): `site:python-stdlib`<name>#`. */
+const typeSymbol = (name: string) => ({
+  scheme: 'site',
+  package: 'python-stdlib',
+  descriptors: [{ kind: 'type', name }],
+});
+
+// CPython 3.12 (Linux): `[n for n in dir(builtins) if isinstance(getattr(builtins, n), type)]`
+// without `__loader__`: the decision's 26 names, then the exception and warning hierarchy.
+const BUILTIN_TYPES = `
+bool bytearray bytes classmethod complex dict enumerate filter float frozenset int list map memoryview
+object property range reversed set slice staticmethod str super tuple type zip
+ArithmeticError AssertionError AttributeError BaseException BaseExceptionGroup BlockingIOError
+BrokenPipeError BufferError BytesWarning ChildProcessError ConnectionAbortedError ConnectionError
+ConnectionRefusedError ConnectionResetError DeprecationWarning EOFError EncodingWarning
+EnvironmentError Exception ExceptionGroup FileExistsError FileNotFoundError FloatingPointError
+FutureWarning GeneratorExit IOError ImportError ImportWarning IndentationError IndexError
+InterruptedError IsADirectoryError KeyError KeyboardInterrupt LookupError MemoryError
+ModuleNotFoundError NameError NotADirectoryError NotImplementedError OSError OverflowError
+PendingDeprecationWarning PermissionError ProcessLookupError RecursionError ReferenceError
+ResourceWarning RuntimeError RuntimeWarning StopAsyncIteration StopIteration SyntaxError
+SyntaxWarning SystemError SystemExit TabError TimeoutError TypeError UnboundLocalError
+UnicodeDecodeError UnicodeEncodeError UnicodeError UnicodeTranslateError UnicodeWarning UserWarning
+ValueError Warning ZeroDivisionError
+`
+  .trim()
+  .split(/\s+/);
+
+// Builtin names that are no type (functions, constants), names CPython 3.12 on Linux lacks, and
+// near misses: none is in the table.
+const NOT_TYPES = `
+__loader__ WindowsError PythonFinalizationError len print abs isinstance open iter callable
+NotImplemented Ellipsis Any Enum Protocol exception EXCEPTION Object
+`
+  .trim()
+  .split(/\s+/);
+
+describe('decision 132: a base naming a builtin type', () => {
+  it('one name in the table carries its type SYMBOL parts; a subscript its value; nothing else', async () => {
+    // `class A(` 8: Exception 8; list 19; Foo 30; builtins 35, ValueError 44; len 56; object 61.
+    const got = await classifyAt(
+      'class A(Exception, list[int], Foo, builtins.ValueError, len, object):\n    pass\n',
+      0,
+    );
+    expect(got).toMatchObject({
+      bases: [
+        ['Exception', 'identifier@0:8', typeSymbol('Exception')],
+        ['list', 'identifier@0:19', typeSymbol('list')],
+        ['Foo', 'identifier@0:30'],
+        ['builtins.ValueError', 'identifier@0:44'],
+        ['len', 'identifier@0:56'],
+        ['object', 'identifier@0:61', typeSymbol('object')],
+      ],
+    });
+  });
+
+  it('the table is every class in Python 3.12 builtins, and holds nothing else', async () => {
+    expect(BUILTIN_TYPES).toHaveLength(95);
+    const all = await classifyAt(`class A(${BUILTIN_TYPES.join(', ')}):\n    pass\n`, 0);
+    const bases = typeof all === 'object' && all !== null && 'bases' in all ? all.bases : [];
+    expect(Array.isArray(bases) ? bases.map((b: unknown[]) => b[2]) : bases).toEqual(
+      BUILTIN_TYPES.map(typeSymbol),
+    );
+    const none = await classifyAt(`class B(${NOT_TYPES.join(', ')}):\n    pass\n`, 0);
+    expect(
+      typeof none === 'object' && none !== null && 'bases' in none ? none.bases : undefined,
+    ).toEqual(NOT_TYPES.map((name) => [name, expect.any(String)]));
+  });
+});
+
 describe('classes and members', () => {
   it('a class: kind class, exported by name, structural, its docstring and body', async () => {
     expect(await classifyAt('class Greeter(Base):\n    """A greeter."""\n    x = 1\n', 0)).toEqual({
@@ -388,6 +466,92 @@ describe('classes and members', () => {
     '"""a docstring"""',
   ])('%j is no MEMBER', async (source) => {
     expect(await classifyAt(`${source}\n`, 0)).toBeUndefined();
+  });
+});
+
+// Decision 134: a module-level `__all__` whose value is a list or tuple of identifier strings
+// (comments aside; an optional u or r prefix; any quotes) is read as those names. One row per line:
+// `<source> => <names, space-separated>` (`[]` for none), the value's `type@row:col` after `@`.
+const LITERAL_ALL = `
+__all__ = ['a', "b"]                          => a b      @ list@0:10
+__all__ = ('a',)                              => a        @ tuple@0:10
+__all__ = []                                  => []       @ list@0:10
+__all__: list[str] = ['a']                    => a        @ list@0:21
+__all__ = [u'a', r"b", '''c''', """d"""]        => a b c d  @ list@0:10
+__all__ = ['café', '_x', 'a1']                => café _x a1 @ list@0:10
+__all__ = (U'a', R"b")                        => a b      @ tuple@0:10
+__all__ = ()                                  => []       @ tuple@0:10
+`
+  .trim()
+  .split('\n')
+  .map((row) => {
+    const [source = '', rest = ''] = row.split('=>').map((s) => s.trim());
+    const [names = '', value = ''] = rest.split(' @ ').map((s) => s.trim());
+    return [source, names === '[]' ? [] : names.split(' '), value] as const;
+  });
+
+// Not a literal list or tuple of names: no allNames, whatever else the MEMBER says.
+const NOT_LITERAL_ALL = [
+  "__all__ = [f'a']",
+  "__all__ = [b'a']",
+  // r2 (review 5): every other prefix CPython 3.12 knows, and `ur`, which it rejects.
+  "__all__ = [rf'a']",
+  "__all__ = [fr'a']",
+  "__all__ = [rb'a']",
+  "__all__ = [br'a']",
+  "__all__ = [F'a']",
+  "__all__ = [B'a']",
+  "__all__ = [ur'a']",
+  "__all__ = ['a' 'b']",
+  "__all__ = ['a', *x]",
+  "__all__ = ['a b']",
+  "__all__ = ['']",
+  "__all__ = ['1a']",
+  "__all__ = ['a\\x62']",
+  "__all__ = ('a')",
+  '__all__ = x',
+  "__all__ = ['a'] + x",
+  '__all__ = [n for n in x]',
+  "__all__ = ['a', 1]",
+  "__all__ = [['a']]",
+  "__all__ = {'a'}",
+  "__all__ = ['a', x]",
+  "__all__ = b = ['a']",
+  '__all__: list[str]',
+];
+
+describe('decision 134: a literal module-level __all__', () => {
+  it.each(LITERAL_ALL)('%j gives allNames', async (source, allNames, value) => {
+    expect(await classifyAt(`${source}\n`, 0)).toMatchObject({
+      declares: 'MEMBER',
+      name: '__all__',
+      allNames,
+      value,
+    });
+  });
+
+  it('comments between the elements are not elements', async () => {
+    const got = await classifyAt("__all__ = [  # x\n    'a',  # y\n    'b',\n]\n", 0);
+    expect(got).toMatchObject({ name: '__all__', allNames: ['a', 'b'] });
+  });
+
+  it.each(NOT_LITERAL_ALL)('%j gives none', async (source) => {
+    const got = await classifyAt(`${source}\n`, 0);
+    expect(got).toMatchObject({ declares: 'MEMBER', name: '__all__' });
+    expect(got).not.toHaveProperty('allNames');
+  });
+
+  it('only `__all__`, and only at module level', async () => {
+    expect(await classifyAt("names = ['a']\n", 0)).toEqual({
+      declares: 'MEMBER',
+      name: 'names',
+      value: 'list@0:8',
+    });
+    expect(await classifyAt("class C:\n    __all__ = ['a']\n", 0, 0)).toEqual({
+      declares: 'MEMBER',
+      name: '__all__',
+      value: 'list@1:14',
+    });
   });
 });
 
@@ -499,5 +663,42 @@ describe('everything else is no node (sparse by design)', () => {
     ')',
   ])('%j', async (source) => {
     expect(await classifyAt(`${source}\n`, 0)).toBeUndefined();
+  });
+});
+
+// Post-implementation (sabotage #12): decision 132 names ONE name. A dotted base whose first
+// segment is in the builtin type table (`Exception.Sub`, `object.Mixin`) carries no builtin.
+describe('post-implementation (sabotage #12): a dotted base never carries a builtin type', () => {
+  it('a dotted base whose first segment names a builtin type carries none', async () => {
+    // `class A(` 8: Exception 8, `.` 17, Sub 18; `, ` then object 23, `.` 29, Mixin 30.
+    const got = await classifyAt('class A(Exception.Sub, object.Mixin):\n    pass\n', 0);
+    expect(got).toMatchObject({
+      bases: [
+        ['Exception.Sub', 'identifier@0:18'],
+        ['object.Mixin', 'identifier@0:30'],
+      ],
+    });
+  });
+});
+
+// Post-implementation (the controller probe, sprint 46): an unparenthesized tuple, the form
+// asyncio's submodules write (`__all__ = 'iscoroutinefunction', 'iscoroutine'`), is a literal tuple
+// to CPython's ast; the grammar calls it an `expression_list`.
+describe('post-implementation (probe): an unparenthesized tuple is a literal __all__', () => {
+  it.each([
+    ["__all__ = 'a', 'b'", ['a', 'b']],
+    ["__all__ = 'a',", ['a']],
+  ])('%j gives allNames', async (source, allNames) => {
+    expect(await classifyAt(`${source}\n`, 0)).toMatchObject({
+      name: '__all__',
+      allNames,
+      value: 'expression_list@0:10',
+    });
+  });
+
+  it('one that holds a name is none', async () => {
+    const got = await classifyAt("__all__ = 'a', x\n", 0);
+    expect(got).toMatchObject({ name: '__all__', value: 'expression_list@0:10' });
+    expect(got).not.toHaveProperty('allNames');
   });
 });

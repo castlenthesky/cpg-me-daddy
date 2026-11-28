@@ -331,10 +331,49 @@ function dottedBase(node: SyntaxNode | null): BaseInfo | undefined {
     : { nameParts: [...inner.nameParts, attribute.text], nameNode: attribute };
 }
 
+/**
+ * The builtin TYPE table (controller decision 132): CPython 3.12's `builtins` classes, `__loader__`
+ * left out (26 built-in types plus the BaseException and Warning hierarchy). Compiled in, never
+ * configuration.
+ */
+const PYTHON_BUILTIN_TYPES: ReadonlySet<string> = new Set(
+  [
+    'bool bytearray bytes classmethod complex dict enumerate filter float frozenset int list map',
+    'memoryview object property range reversed set slice staticmethod str super tuple type zip',
+    'ArithmeticError AssertionError AttributeError BaseException BaseExceptionGroup BlockingIOError',
+    'BrokenPipeError BufferError BytesWarning ChildProcessError ConnectionAbortedError',
+    'ConnectionError ConnectionRefusedError ConnectionResetError DeprecationWarning EOFError',
+    'EncodingWarning EnvironmentError Exception ExceptionGroup FileExistsError FileNotFoundError',
+    'FloatingPointError FutureWarning GeneratorExit IOError ImportError ImportWarning',
+    'IndentationError IndexError InterruptedError IsADirectoryError KeyError KeyboardInterrupt',
+    'LookupError MemoryError ModuleNotFoundError NameError NotADirectoryError NotImplementedError',
+    'OSError OverflowError PendingDeprecationWarning PermissionError ProcessLookupError',
+    'RecursionError ReferenceError ResourceWarning RuntimeError RuntimeWarning StopAsyncIteration',
+    'StopIteration SyntaxError SyntaxWarning SystemError SystemExit TabError TimeoutError TypeError',
+    'UnboundLocalError UnicodeDecodeError UnicodeEncodeError UnicodeError UnicodeTranslateError',
+    'UnicodeWarning UserWarning ValueError Warning ZeroDivisionError',
+  ]
+    .join(' ')
+    .split(' '),
+);
+
 /** One positional superclass read as a BaseInfo: a dotted name, or a subscript whose value is one. */
 function readBase(node: SyntaxNode): BaseInfo | undefined {
   const target = node.type === 'subscript' ? node.childForFieldName('value') : node;
-  return dottedBase(target);
+  const base = dottedBase(target);
+  if (base === undefined) return undefined;
+  const [only] = base.nameParts;
+  if (base.nameParts.length === 1 && only !== undefined && PYTHON_BUILTIN_TYPES.has(only)) {
+    return {
+      ...base,
+      builtin: {
+        scheme: 'site',
+        package: 'python-stdlib',
+        descriptors: [{ kind: 'type', name: only }],
+      },
+    };
+  }
+  return base;
 }
 
 /**
@@ -348,7 +387,9 @@ function readBase(node: SyntaxNode): BaseInfo | undefined {
  *   and whose `attribute` is an `identifier`, every segment non-empty per decision 118) or a
  *   `subscript` whose `value` field is one, with `nameParts` outermost first and `nameNode` the last
  *   segment's identifier; `keyword_argument`, `list_splat`, `dictionary_splat` and anything else
- *   give none; present only when non-empty (decision 126).
+ *   give none; present only when non-empty (decision 126). When `nameParts` has exactly one element
+ *   and it is in `PYTHON_BUILTIN_TYPES`, `builtin` is `{ scheme: 'site', package: 'python-stdlib',
+ *   descriptors: [{ kind: 'type', name }] }` (decision 132); a dotted base never gets `builtin`.
  */
 function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
   const nameNode = node.childForFieldName('name');
@@ -380,15 +421,38 @@ function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
   };
 }
 
+const LITERAL_ALL_STRING = /^[uUrR]?('''|"""|'|")([\p{ID_Start}_][\p{ID_Continue}]*)\1$/u;
+
+function readLiteralAll(value: SyntaxNode | undefined): readonly string[] | undefined {
+  const sequence =
+    value?.type === 'list' || value?.type === 'tuple' || value?.type === 'expression_list';
+  if (value === undefined || !sequence) return undefined;
+  const names: string[] = [];
+  for (const child of value.namedChildren) {
+    if (child.type === 'comment') continue;
+    if (child.type !== 'string') return undefined;
+    const match = LITERAL_ALL_STRING.exec(child.text);
+    const name = match?.[2];
+    if (name === undefined) return undefined;
+    names.push(name);
+  }
+  return names;
+}
+
 /**
  * An `expression_statement` whose first named child is an `assignment` with an `identifier` `left`
  * (`X = 1`, `X: int = 1`, `X: int`, the first name of `a = b = 1`): a MEMBER named by it, typeText its
  * `type` field (omitted when absent or containing U+0000; decision 115, C-EXTRACT I19), value its
- * `right` field when present. A `left` identifier whose text is `''` (a MISSING identifier is
- * zero-width) gives undefined (decision 118). A tuple, attribute or augmented assignment, or any
- * other statement, is undefined.
+ * `right` field when present. Only when `container` is `'MODULE'`, `left.text` is `'__all__'`, and
+ * `right` is a `list`, a `tuple` or an `expression_list` (an unparenthesized tuple, `'a', 'b'`)
+ * whose named children (ignoring `comment` nodes) are all `string`
+ * nodes matching `^[uUrR]?('''|"""|'|")(NAME)\1$` with `NAME` a Python identifier
+ * (`[\p{ID_Start}_][\p{ID_Continue}]*`), `allNames` holds those names in order (`[]` for an empty
+ * list or tuple; decision 134); in every other case there is no `allNames`. A `left` identifier
+ * whose text is `''` (a MISSING identifier is zero-width) gives undefined (decision 118). A tuple,
+ * attribute or augmented assignment, or any other statement, is undefined.
  */
-function classifyAssignment(node: SyntaxNode): MemberInfo | undefined {
+function classifyAssignment(node: SyntaxNode, container: ContainerKind): MemberInfo | undefined {
   const inner = node.namedChildren[0];
   if (inner?.type !== 'assignment') return undefined;
   const left = inner.childForFieldName('left');
@@ -396,12 +460,15 @@ function classifyAssignment(node: SyntaxNode): MemberInfo | undefined {
 
   const typeText = propertyText(inner.childForFieldName('type'));
   const value = inner.childForFieldName('right') ?? undefined;
+  const allNames =
+    container === 'MODULE' && left.text === '__all__' ? readLiteralAll(value) : undefined;
 
   return {
     declares: 'MEMBER',
     name: left.text,
     ...(typeText !== undefined ? { typeText } : {}),
     ...(value !== undefined ? { value } : {}),
+    ...(allNames !== undefined ? { allNames } : {}),
   };
 }
 
@@ -418,7 +485,7 @@ function classify(node: SyntaxNode, container: ContainerKind): DeclarationInfo |
     case 'class_definition':
       return classifyClass(node);
     case 'expression_statement':
-      return classifyAssignment(node);
+      return classifyAssignment(node, container);
     case 'decorated_definition': {
       const definition = node.childForFieldName('definition');
       return definition === null ? undefined : classify(definition, container);

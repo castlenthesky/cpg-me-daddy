@@ -72,7 +72,8 @@ const nodesOf = (file: ExtractedFile, label: string) =>
 
 /**
  * One import ref site, as the RefSite contract spells it (no `declined`: the resolver answers it);
- * `scope` the enclosing METHOD's id, `$root` by default (decision 129).
+ * `scope` the enclosing METHOD's id (decision 129), else its class's TYPE_DECL id (decision 133),
+ * `$root` by default.
  */
 const site = (
   importId: string,
@@ -226,8 +227,9 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       site(imp('$root', 0), 0, [0, 7], ['a'], whole('a', 'a')),
       site(imp('$root', 1), 0, [1, 14], ['c'], from('b', 'c', 'd')),
       site(imp('$root', 1), 1, [1, 22], ['_e'], from('b', '_e')),
-      site(imp('$root', 2), 0, [3, 11], ['f'], whole('f', 'f')),
-      site(imp('$root', 3), 0, [5, 22], ['h'], from('g', 'h')),
+      // Decision 133: a class-level import (a compound block in the class body included) is K's.
+      site(imp('$root', 2), 0, [3, 11], ['f'], whole('f', 'f'), id('TYPE_DECL:K')),
+      site(imp('$root', 3), 0, [5, 22], ['h'], from('g', 'h'), id('TYPE_DECL:K')),
       site(imp('K.m', 0), 0, [7, 15], ['i'], whole('i', 'i'), 'file:main.py:METHOD:K.m'),
       site(imp('fn', 0), 0, [10, 11], ['j'], whole('j', 'j'), 'file:main.py:METHOD:fn'),
       site(imp('fn', 1), 0, [12, 22], ['l'], from('k', 'l'), 'file:main.py:METHOD:fn'),
@@ -287,6 +289,15 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       'a',
       'b',
       'ok',
+    ]);
+    // Decision 133: a class-level import's scope is its own class (the nested one's is Inner, not
+    // Outer); a METHOD's is the METHOD, never its class.
+    expect(importSites(file).map((s) => s.scope)).toEqual([
+      id('TYPE_DECL:Outer.Inner'),
+      id('TYPE_DECL:Outer'),
+      id('METHOD:P.v'),
+      id('METHOD:P.v:1'),
+      id('METHOD:fn'),
     ]);
   });
 

@@ -314,6 +314,13 @@ export const NODE_LABELS = [
       REVISION_ID,
       { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       { name: 'visibility', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
+      {
+        name: 'all_names',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: 'A module-level `__all__` written as a literal list or tuple of names: those names, in order (controller decision 134).',
+      },
     ]),
     firstWrittenIn: 'M0.6',
     doc: 'Class field / dataclass attribute / module-level constant.',

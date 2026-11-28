@@ -2,10 +2,14 @@
 // module search, the import, call and receiver rules), Python's import system (a package's __init__
 // beats a module file; a relative import counts from the importing file's package; a function's own
 // import is local to it) and C-RESOLVE (INV-1, 6, 20; the reason vocabulary), plus controller
-// decisions 126 (a base is answered as a bare call at $root), 129 (imports bind per scope) and 130
-// (re-exports are followed up to 5 hops), never from running the code. The lookup is a table of
-// files, the module-level names each declares and the module-level imports each holds, so every
-// answer shows which entry it came from.
+// decisions 126 (a base is answered as a bare call at $root), 129 (imports bind per scope), 130
+// (re-exports are followed up to 5 hops), 132 (a base naming a builtin type answers external with
+// the type SYMBOL `site:python-stdlib`<name>#`), 133 (a class-level import binds its class body
+// alone, never its METHODs) and 134 (a wildcard re-export is followed when its module defines the
+// name and, with a literal `__all__`, lists it), checked against CPython 3.12 (design notes), never
+// from running the code. The lookup is a table of files, the module-level names each declares, the
+// module-level imports each holds and each one's `__all__`, so every answer shows which entry it
+// came from.
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import type { DefinitionLookup, ImportBindingRef, RefSite, Resolution } from './contract';
@@ -13,12 +17,16 @@ import { PythonPathResolver, type PythonPathOptions } from './python-path';
 
 const fqn = (file: string, name: string) => `\`${file}\`/${name}().`;
 const builtinFqn = (name: string) => `site:python-stdlib\`${name}().`;
+const typeFqn = (name: string) => `site:python-stdlib\`${name}#`;
 
 const FROM = /^from (\.*)(\S*) import (\S+)(?: as (\S+))?$/;
 const IMPORT = /^import (\S+)(?: as (\S+))?$/;
 const OTHER = /^(call|receiver|receiver-type|base) ?(\S*)$/;
-/** `in f: <spec>` puts a site in METHOD f's body (decision 129); otherwise it is at `$root`. */
-const IN = /^in (\w+): (.*)$/;
+/**
+ * `in f: <spec>` puts a site in METHOD f's body (decision 129), `in class K: <spec>` in class K's
+ * body (decision 133); otherwise it is at `$root`.
+ */
+const IN = /^in (class )?([\w.]+): (.*)$/;
 
 /** The binding a `from ..a.b import c as d` or `import a.b as c` spec writes; else undefined. */
 function bindingOf(spec: string): ImportBindingRef | undefined {
@@ -33,11 +41,31 @@ function bindingOf(spec: string): ImportBindingRef | undefined {
   return { module, relativeDepth: 0, local: local ?? module.split('.')[0] ?? '' };
 }
 
+/** `app/core.py: a,b` (a literal `__all__`), `app/core.py: []` (an empty one), `app/core.py: dynamic`. */
+function dunderAlls(alls: string): Map<string, readonly string[] | null> {
+  const out = new Map<string, readonly string[] | null>();
+  for (const entry of alls
+    .split(';')
+    .map((e) => e.trim())
+    .filter(Boolean)) {
+    const [file = '', names = ''] = entry.split(': ');
+    out.set(file, names === 'dynamic' ? null : names === '[]' ? [] : names.split(','));
+  }
+  return out;
+}
+
 /**
  * `app/util.py:helper,run app/__init__.py:` = two files, util declaring helper and run.
+ * `builtins`: `print` is the call form `print().`, `Exception#` the type form (decision 132).
  * `bindings` = `;`-separated `<file>: <import spec>`, that file's module-level imports in order.
+ * `alls` = `;`-separated `<file>: <names>`, that file's module-level `__all__` (dunderAlls).
  */
-function lookup(index: string, builtins: readonly string[] = [], bindings = ''): DefinitionLookup {
+function lookup(
+  index: string,
+  builtins: readonly string[] = [],
+  bindings = '',
+  alls = '',
+): DefinitionLookup {
   const files = new Map<string, string[]>();
   for (const entry of index.split(' ').filter(Boolean)) {
     const [file = '', names = ''] = entry.split(':');
@@ -53,27 +81,33 @@ function lookup(index: string, builtins: readonly string[] = [], bindings = ''):
     if (binding === undefined) throw new Error(`not an import spec: ${entry}`);
     imports.set(file, [...(imports.get(file) ?? []), binding]);
   }
-  const symbols = new Set(builtins.map(builtinFqn));
+  const symbols = new Set(
+    builtins.map((b) => (b.endsWith('#') ? typeFqn(b.slice(0, -1)) : builtinFqn(b))),
+  );
   for (const [file, names] of files) for (const n of names) symbols.add(fqn(file, n));
+  const all = dunderAlls(alls);
   return {
     symbolAt: () => undefined,
     symbolNamed: (file, name) => (files.get(file)?.includes(name) ? fqn(file, name) : undefined),
     hasSymbol: (f) => symbols.has(f),
     isIndexed: (file) => files.has(file),
     importBindings: (file) => imports.get(file) ?? [],
+    dunderAll: (file) => all.get(file),
   };
 }
 
 /**
  * One site per spec, row n of `file`: `from ..a.b import c as d`, `import a.b as c`, `no binding`
  * (an import site without importBinding), `call a.b` (nameParts a, b), `call` (none), `receiver g`,
- * `base a.b` (a class K<n>'s base); any of them prefixed `in f: ` sits in METHOD f's body.
+ * `base a.b` (a class K<n>'s base); any of them prefixed `in f: ` sits in METHOD f's body, `in class
+ * K: ` in class K's body.
  */
 function sites(file: string, specs: readonly string[]): RefSite[] {
   return specs.map((written, n) => {
-    const inMethod = IN.exec(written);
-    const spec = inMethod?.[2] ?? written;
-    const scope = inMethod === null ? '$root' : `file:${file}:METHOD:${inMethod[1] ?? ''}`;
+    const within = IN.exec(written);
+    const spec = within?.[3] ?? written;
+    const label = within?.[1] === undefined ? 'METHOD' : 'TYPE_DECL';
+    const scope = within === null ? '$root' : `file:${file}:${label}:${within[2] ?? ''}`;
     const common = { filePath: wsPath(file), scope, position: { row: n, column: 4 } };
     const node = (kind: string) => `file:${file}:${kind}:$root:${String(n)}`;
     const binding = bindingOf(spec);
@@ -112,11 +146,15 @@ const summary = (r: Resolution): string =>
     String(r.confidence),
   ].join(' ');
 
-/** `app/util.py helper 0.6` = resolved to that file's helper; `builtin print`; else a reason. */
+/**
+ * `app/util.py helper 0.6` = resolved to that file's helper; `builtin print` (the call form),
+ * `builtin-type Exception` (the type form, decision 132); else a reason.
+ */
 function expected(text: string): string {
   const [a = '', b = '', c] = text.split(' ');
   if (c !== undefined) return `resolved - ${fqn(a, b)} ${a} ${c}`;
   if (a === 'builtin') return `external builtin ${builtinFqn(b)} - 1`;
+  if (a === 'builtin-type') return `external builtin ${typeFqn(b)} - 1`;
   return `unresolved ${a} - - 0`;
 }
 
@@ -127,16 +165,17 @@ async function answers(
   options: PythonPathOptions = {},
   builtins: readonly string[] = [],
   bindings = '',
+  alls = '',
 ): Promise<string[]> {
   const resolver = new PythonPathResolver(options);
-  await resolver.open({ rootPath: '/ws', definitions: lookup(index, builtins, bindings) });
+  await resolver.open({ rootPath: '/ws', definitions: lookup(index, builtins, bindings, alls) });
   const { resolutions } = await resolver.resolve(wsPath(file), sites(file, specs));
   return resolutions.map(summary);
 }
 
 /**
  * `what | file | sites ; separated (the LAST is checked) | index | builtins | sourceRoots | answer
- * | bindings` (the last cell optional: lookup()'s module-level imports).
+ * | bindings | alls` (the last two optional: lookup()'s module-level imports and `__all__`s).
  */
 function table(text: string) {
   return text
@@ -156,6 +195,7 @@ function table(text: string) {
         sourceRoots,
         answer,
         cells[7] ?? '',
+        cells[8] ?? '',
       ] as const;
     });
 }
@@ -240,14 +280,32 @@ a base through an import                      | app/main.py | from shapes import
 same-file beats an import                     | app/main.py | from shapes import Shape; base Shape          | app/shapes.py:Shape app/main.py:Shape |        |  | app/main.py Shape 0.9
 the last $root binding decides                | app/main.py | from a import B; from b import B; base B      | app/a.py:B app/b.py:B                 |        |  | app/b.py B 0.8
 an unresolved import unbinds the name         | app/main.py | from a import B; from gone import B; base B   | app/a.py:B                            |        |  | no-definition
-a builtin base                                | app/main.py | base object                                  |                                       | object |  | builtin object
-an import-bound builtin name is no builtin    | app/main.py | from gone import object; base object          |                                       | object |  | no-definition
+a builtin base: the type SYMBOL (decision 132) | app/main.py | base object                                  |                                       | object# |  | builtin-type object
+an import-bound builtin name is no builtin    | app/main.py | from gone import object; base object          |                                       | object# |  | no-definition
 a builtin name with no builtin SYMBOL         | app/main.py | base object                                  |                                       |        |  | no-definition
 a dotted base                                 | app/main.py | import abc; base abc.ABC                      | app/abc.py:ABC                        |        |  | receiver-unknown
 no name parts                                 | app/main.py | base                                         | app/main.py:Shape                     |        |  | no-definition
 a name nothing binds                          | app/main.py | base Missing                                 | app/main.py:Shape                     |        |  | no-definition
 a METHOD's import does not bind a base        | app/main.py | in f: from shapes import Shape; base Shape    | app/shapes.py:Shape                   |        |  | no-definition
 a base through a re-export                    | app/main.py | from shapes import Shape; base Shape          | app/shapes/__init__.py: app/shapes/impl.py:Shape | |  | app/shapes/impl.py Shape 0.8 | app/shapes/__init__.py: from .impl import Shape
+`);
+
+// Decision 132: a base naming a builtin type answers external/builtin with its type SYMBOL, read
+// only through hasSymbol (Pass B mints it for the base site); never the call form, and never for a
+// call. The rule's order (scope, same file, $root import, builtin) is decision 126's.
+const BUILTIN_TYPE_ROWS = table(`
+a builtin exception base                         | app/main.py | base Exception                                                  |                                       | Exception#        |  | builtin-type Exception
+the call-form SYMBOL does not answer a base      | app/main.py | base object                                                     |                                       | object            |  | no-definition
+the type SYMBOL beside the call form             | app/main.py | base object                                                     |                                       | object object#    |  | builtin-type object
+the type SYMBOL does not answer a call           | app/main.py | call Exception                                                  |                                       | Exception#        |  | no-definition
+a call keeps the call form beside a type SYMBOL  | app/main.py | call object                                                     |                                       | object# object    |  | builtin object
+another type's SYMBOL does not answer            | app/main.py | base ValueError                                                 |                                       | Exception#        |  | no-definition
+same-file beats a builtin type                   | app/main.py | base Exception                                                  | app/main.py:Exception                 | Exception#        |  | app/main.py Exception 0.9
+a $root import beats a builtin type              | app/main.py | from errors import Exception; base Exception                    | app/errors.py:Exception               | Exception#        |  | app/errors.py Exception 0.8
+an unresolved $root import hides a builtin type  | app/main.py | from gone import Exception; base Exception                      |                                       | Exception#        |  | no-definition
+a dotted builtin type base                       | app/main.py | base builtins.Exception                                         |                                       | Exception#        |  | receiver-unknown
+a builtin type base in a class body              | app/main.py | in class K: base Exception                                      |                                       | Exception#        |  | builtin-type Exception
+a class-level import beats a builtin type        | app/main.py | in class K: from errors import Exception; in class K: base Exception | app/errors.py:Exception          | Exception#        |  | app/errors.py Exception 0.8
 `);
 
 // Decision 129: an import binds in its own scope; a METHOD's binding shadows module level, the
@@ -270,6 +328,24 @@ a later $root binding does not beat the METHOD's    | app/main.py | in m: from a
 a METHOD's wildcard binds nothing                   | app/main.py | from a import f; in m: from b import *; in m: call f       | app/a.py:f app/b.py:f                 |       |  | app/a.py f 0.8
 a METHOD's whole-module import binds its name       | app/main.py | in m: import f; in m: call f                               | app/f.py: app/main.py:f               |       |  | no-definition
 a METHOD's import answers as at $root               | app/main.py | in m: from util import helper                              | app/util.py:helper                    |       |  | app/util.py helper 0.6
+`);
+
+// Decision 133: a class-level import's scope is its TYPE_DECL id; it binds that class body alone,
+// shadowing module level there, and never its METHODs (Python's class scope).
+const CLASS_SCOPE_ROWS = table(`
+a class-level import binds in its class body             | app/main.py | in class K: from util import helper; in class K: call helper   | app/util.py:helper                    |       |  | app/util.py helper 0.8
+a class-level import does not bind at $root              | app/main.py | in class K: from util import helper; call helper               | app/util.py:helper                    |       |  | no-definition
+nor in its class's METHOD                                | app/main.py | in class K: from util import helper; in K.m: call helper       | app/util.py:helper                    |       |  | no-definition
+nor in another class body                                | app/main.py | in class K: from util import helper; in class J: call helper   | app/util.py:helper                    |       |  | no-definition
+nor in a nested class's body                             | app/main.py | in class K: from util import helper; in class K.J: call helper | app/util.py:helper                    |       |  | no-definition
+a $root import binds in a class body                     | app/main.py | from util import helper; in class K: call helper               | app/util.py:helper                    |       |  | app/util.py helper 0.8
+a class-level import shadows a $root import in its body  | app/main.py | from a import f; in class K: from b import f; in class K: call f | app/a.py:f app/b.py:f               |       |  | app/b.py f 0.8
+the $root import still binds in the class's METHOD       | app/main.py | from a import f; in class K: from b import f; in K.m: call f   | app/a.py:f app/b.py:f                 |       |  | app/a.py f 0.8
+a class-level import shadows a same-file def in its body | app/main.py | in class K: from util import helper; in class K: call helper   | app/util.py:helper app/main.py:helper |       |  | app/util.py helper 0.8
+a class-level unresolved import unbinds its name there   | app/main.py | from a import f; in class K: from gone import f; in class K: call f | app/a.py:f                       |       |  | no-definition
+a class-level unresolved import hides a builtin there    | app/main.py | in class K: from gone import print; in class K: call print     |                                       | print |  | no-definition
+the builtin still answers in the class's METHOD          | app/main.py | in class K: from gone import print; in K.m: call print         |                                       | print |  | builtin print
+a class-level import answers as at $root                 | app/main.py | in class K: from util import helper                            | app/util.py:helper                    |       |  | app/util.py helper 0.6
 `);
 
 // Decision 130: a name a module binds by importing it is followed to its definition, from that
@@ -296,7 +372,7 @@ the next module is not found                    | main.py | from app import Engi
 the next module lacks the name                  | main.py | from app import Engine              | app/__init__.py: app/core.py:Other            |  |     | name-not-exported          | app/__init__.py: from .core import Engine
 a whole-module re-export, found                 | main.py | from app import util                | app/__init__.py: util.py:helper               |  |     | module-binding             | app/__init__.py: import util
 a whole-module re-export, not found             | main.py | from app import os                  | app/__init__.py:                              |  |     | module-not-found           | app/__init__.py: import os
-a wildcard re-export is not followed            | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine           |  |     | name-not-exported          | app/__init__.py: from .core import *
+a wildcard re-export is followed (decision 134) | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine           |  |     | app/core.py Engine 0.6     | app/__init__.py: from .core import *
 the module's own definition beats its import    | main.py | from app import Engine              | app/__init__.py:Engine app/core.py:Engine     |  |     | app/__init__.py Engine 0.6 | app/__init__.py: from .core import Engine
 a package's own from-dot import is its submodule | main.py | from app import core                | app/__init__.py: app/core.py:Engine           |  |     | module-binding             | app/__init__.py: from . import core
 a package's own from-dot import of no submodule | main.py | from app import core                | app/__init__.py:                              |  |     | name-not-exported          | app/__init__.py: from . import core
@@ -313,18 +389,80 @@ a package's own aliased from-dot import follows | main.py | from app import c   
 an aliased from-dot import of its own name      | main.py | from app import c                  | app/__init__.py:core                          |  |     | app/__init__.py core 0.6   | app/__init__.py: from . import core as c
 `);
 
+// Decision 134: M's wildcard `from W import *` binds N when W's module level defines N and, with a
+// literal `__all__`, lists it; with no `__all__`, a name starting `_` is not exported; a non-literal
+// `__all__` is not followed (name-not-exported). As in CPython, the LAST of M's bindings that binds
+// N decides (an explicit one, or a wildcard whose module defines N); a wildcard that binds nothing
+// visible (its module not found, lacking N, or its __all__ omitting N) is passed over. Following
+// it is one hop of decision 130's 5. M's own `__all__` plays no part in `from M import N`.
+const A5W =
+  'a1.py: from a2 import X; a2.py: from a3 import X; a3.py: from a4 import X; a4.py: from a5 import X; a5.py: from a6 import *';
+const WILDCARD_ROWS = table(`
+a literal __all__ that lists it                  | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine,Other      |  |  | app/core.py Engine 0.6 | app/__init__.py: from .core import *                                    | app/core.py: Engine,Other
+a literal __all__ that omits it                  | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine,Other      |  |  | name-not-exported      | app/__init__.py: from .core import *                                    | app/core.py: Other
+an empty literal __all__                         | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine            |  |  | name-not-exported      | app/__init__.py: from .core import *                                    | app/core.py: []
+a non-literal __all__ is not followed            | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine            |  |  | name-not-exported      | app/__init__.py: from .core import *                                    | app/core.py: dynamic
+a _name with no __all__ is not exported          | main.py | from app import _engine             | app/__init__.py: app/core.py:_engine           |  |  | name-not-exported      | app/__init__.py: from .core import *
+a _name a literal __all__ lists is               | main.py | from app import _engine             | app/__init__.py: app/core.py:_engine           |  |  | app/core.py _engine 0.6 | app/__init__.py: from .core import *                                   | app/core.py: _engine
+the re-exporting module's own __all__: no part   | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine            |  |  | app/core.py Engine 0.6 | app/__init__.py: from .core import *                                    | app/__init__.py: dynamic
+nor when it omits the name                       | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine            |  |  | app/core.py Engine 0.6 | app/__init__.py: from .core import *                                    | app/__init__.py: Other
+the wildcard module only imports it: not followed | main.py | from app import Engine             | app/__init__.py: app/core.py: app/impl.py:Engine |  |  | name-not-exported    | app/__init__.py: from .core import *; app/core.py: from .impl import Engine
+the wildcard module is not found                 | main.py | from app import Engine              | app/__init__.py:                               |  |  | name-not-exported      | app/__init__.py: from .gone import *
+the wildcard module lacks the name               | main.py | from app import Engine              | app/__init__.py: app/core.py:Other             |  |  | name-not-exported      | app/__init__.py: from .core import *
+an absolute wildcard re-export                   | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine            |  |  | app/core.py Engine 0.6 | app/__init__.py: from app.core import *
+a relative wildcard counts from its own file     | main.py | from app.sub import X               | app/sub/__init__.py: app/x.py:X app/sub/x.py:X |  |  | app/x.py X 0.6         | app/sub/__init__.py: from ..x import *
+through a plain module                           | main.py | from util import helper             | util.py: lib.py:helper                         |  |  | lib.py helper 0.6      | util.py: from lib import *
+into a package's __init__                        | main.py | from app import X                   | app/__init__.py: app/sub/__init__.py:X         |  |  | app/sub/__init__.py X 0.6 | app/__init__.py: from .sub import *
+an explicit binding, then a wildcard: the wildcard | main.py | from app import X                 | app/__init__.py: app/a.py:X app/b.py:X         |  |  | app/a.py X 0.6         | app/__init__.py: from .b import X; app/__init__.py: from .a import *
+a wildcard, then an explicit binding: the explicit | main.py | from app import X                 | app/__init__.py: app/a.py:X app/b.py:X         |  |  | app/b.py X 0.6         | app/__init__.py: from .a import *; app/__init__.py: from .b import X
+an explicit binding after a wildcard decides even when it fails | main.py | from app import X    | app/__init__.py: app/a.py:X                    |  |  | module-not-found       | app/__init__.py: from .a import *; app/__init__.py: from .gone import X
+a wildcard after a failing explicit binding      | main.py | from app import X                   | app/__init__.py: app/a.py:X                    |  |  | app/a.py X 0.6         | app/__init__.py: from .gone import X; app/__init__.py: from .a import *
+two wildcards that export it: the last           | main.py | from app import X                   | app/__init__.py: app/a.py:X app/b.py:X         |  |  | app/b.py X 0.6         | app/__init__.py: from .a import *; app/__init__.py: from .b import *
+a later wildcard whose __all__ omits it          | main.py | from app import X                   | app/__init__.py: app/a.py:X app/b.py:X,Y       |  |  | app/a.py X 0.6         | app/__init__.py: from .a import *; app/__init__.py: from .b import *    | app/b.py: Y
+a later wildcard whose module lacks it           | main.py | from app import X                   | app/__init__.py: app/a.py:X app/b.py:Y         |  |  | app/a.py X 0.6         | app/__init__.py: from .a import *; app/__init__.py: from .b import *
+a later wildcard to a module not found           | main.py | from app import X                   | app/__init__.py: app/a.py:X                    |  |  | app/a.py X 0.6         | app/__init__.py: from .a import *; app/__init__.py: from .gone import *
+a later wildcard with a non-literal __all__ decides | main.py | from app import X                | app/__init__.py: app/a.py:X app/b.py:X         |  |  | name-not-exported      | app/__init__.py: from .a import *; app/__init__.py: from .b import *    | app/b.py: dynamic
+a later _name wildcard with no __all__ is passed over | main.py | from app import _x             | app/__init__.py: app/a.py:_x app/b.py:_x       |  |  | app/a.py _x 0.6        | app/__init__.py: from .a import *; app/__init__.py: from .b import *    | app/a.py: _x
+a wildcard export beats a submodule of its name  | main.py | from app import core                | app/__init__.py: app/impl.py:core app/core.py: |  |  | app/impl.py core 0.6   | app/__init__.py: from .impl import *
+wildcards in a cycle that define nothing         | main.py | from a import X                     | a.py: b.py:                                    |  |  | name-not-exported      | a.py: from b import *; b.py: from a import *
+a wildcard as the fifth hop                      | main.py | from a1 import X                    | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py:X     |  |  | a6.py X 0.6            | ${A5W}
+a wildcard as a sixth hop: reexport-depth        | main.py | from a1 import X                    | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X |  |  | reexport-depth     | ${A6}; a6.py: from a7 import *
+a call through a wildcard re-export              | main.py | from app import Engine; call Engine | app/__init__.py: app/core.py:Engine            |  |  | app/core.py Engine 0.8 | app/__init__.py: from .core import *
+a base through a wildcard re-export              | main.py | from app import Engine; base Engine | app/__init__.py: app/core.py:Engine            |  |  | app/core.py Engine 0.8 | app/__init__.py: from .core import *
+a later wildcard, non-literal __all__, lacking it | main.py | from app import X                  | app/__init__.py: app/a.py:X app/b.py:Y         |  |  | app/a.py X 0.6         | app/__init__.py: from .a import *; app/__init__.py: from .b import *    | app/b.py: dynamic
+the wildcard module's __all__ lists what it only imports | main.py | from app import Engine     | app/__init__.py: app/core.py: app/impl.py:Engine |  |  | name-not-exported    | app/__init__.py: from .core import *; app/core.py: from .impl import Engine | app/core.py: Engine
+a wildcard as a sixth hop, its module lacking it | main.py | from a1 import X                    | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py: |  |  | name-not-exported   | ${A6}; a6.py: from a7 import *
+a wildcard as a sixth hop, non-literal __all__   | main.py | from a1 import X                    | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X |  |  | name-not-exported  | ${A6}; a6.py: from a7 import *                                           | a7.py: dynamic
+a later wildcard whose empty __all__ omits it    | main.py | from app import X                   | app/__init__.py: app/a.py:X app/b.py:X         |  |  | app/a.py X 0.6         | app/__init__.py: from .a import *; app/__init__.py: from .b import *    | app/b.py: []
+`);
+
 describe('PythonPathResolver: one site at a time', () => {
-  it.each([...IMPORT_ROWS, ...CALL_ROWS, ...BASE_ROWS, ...SCOPE_ROWS, ...REEXPORT_ROWS])(
-    '%s',
-    async (_what, file, specs, index, builtins, sourceRoots, answer, bindings) => {
-      const got = await answers(file, specs, index, { sourceRoots }, builtins, bindings);
-      expect(got.at(-1)).toBe(expected(answer));
-    },
-  );
+  it.each([
+    ...IMPORT_ROWS,
+    ...CALL_ROWS,
+    ...BASE_ROWS,
+    ...SCOPE_ROWS,
+    ...REEXPORT_ROWS,
+    ...BUILTIN_TYPE_ROWS,
+    ...CLASS_SCOPE_ROWS,
+    ...WILDCARD_ROWS,
+  ])('%s', async (_what, file, specs, index, builtins, sourceRoots, answer, bindings, alls) => {
+    const got = await answers(file, specs, index, { sourceRoots }, builtins, bindings, alls);
+    expect(got.at(-1)).toBe(expected(answer));
+  });
 
   it('the tables hold every row they were written with', () => {
-    const rows = [IMPORT_ROWS, CALL_ROWS, BASE_ROWS, SCOPE_ROWS, REEXPORT_ROWS];
-    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31]);
+    const rows = [
+      IMPORT_ROWS,
+      CALL_ROWS,
+      BASE_ROWS,
+      SCOPE_ROWS,
+      REEXPORT_ROWS,
+      BUILTIN_TYPE_ROWS,
+      CLASS_SCOPE_ROWS,
+      WILDCARD_ROWS,
+    ];
+    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31, 12, 13, 36]);
   });
 });
 
@@ -495,6 +633,7 @@ describe('PythonPathResolver: lifecycle and batch shape', () => {
       hasSymbol: (f) => lookup(index).hasSymbol(f),
       isIndexed: (f) => lookup(index).isIndexed(f),
       importBindings: (f) => lookup(index).importBindings(f),
+      dunderAll: (f) => lookup(index).dunderAll(f),
     };
     const r = new PythonPathResolver();
     await r.open({ rootPath: '/ws', definitions: live });

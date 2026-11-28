@@ -1,12 +1,24 @@
-// Base ref sites (controller decision 126) and every ref site's scope (decision 129), on real trees
-// (the pinned wasm grammar) through createExtractor. Expected values come from the decisions' text,
-// the RefSite contract (I12, I19, I20, I21) and Python's own reading of a class header (positional
-// arguments are bases; `metaclass=` and other keywords are not), never from running the code:
+// Base ref sites (controller decision 126), every ref site's scope (decisions 129, 133), a builtin
+// type base's SYMBOL (decision 132) and a literal `__all__`'s MEMBER property (decision 134), on real
+// trees (the pinned wasm grammar) through createExtractor. Expected values come from the decisions'
+// text, the RefSite contract (I12, I19, I20, I21) and Python's own reading of a class (positional
+// arguments are bases; `metaclass=` and other keywords are not; a class body's names are visible to
+// the class body alone, never to a function nested in it, a lambda included), never from running
+// the code:
 // - one `base` site per positional superclass argument of a DECLARED TYPE_DECL whose expression is a
 //   dotted name, or a subscript whose value is one; nodeId the TYPE_DECL, position the LAST segment,
-//   nameParts the segments, scope `$root`, no `declined`, id `<TYPE_DECL id>#base<k>`;
-// - scope: the enclosing METHOD's node id for a site in a METHOD body (a lambda is transparent),
-//   else `$root` (module level, class level, decorators, MEMBER initializers, bases).
+//   nameParts the segments, no `declined`, id `<TYPE_DECL id>#base<k>`;
+// - scope: the enclosing METHOD's node id for a site in a METHOD body (a lambda is transparent
+//   there); else the TYPE_DECL id of the class body that holds the site (class-level statements,
+//   imports, MEMBER initializers, the decorators of class-level declarations, the bases of a class
+//   declared in a class body), except a class-level lambda's body (CPython evaluates it in a
+//   function scope; its parameters' defaults stay the class body's), which is `$root`; else `$root`
+//   (module level, module-level decorators, a module-level class's bases);
+// - a base that is ONE name in Python 3.12's builtin types mints the SYMBOL
+//   `site:python-stdlib`<name>#` (origin builtin, language python, properties { kind: 'class',
+//   scheme: 'site', package: 'python-stdlib' }) once, and no edge;
+// - a module-level `__all__` MEMBER whose value is a literal list or tuple of names carries them as
+//   `all_names`.
 // Rows are 0-based, columns UTF-16, counted by hand.
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -67,13 +79,14 @@ async function extractOk(source: string): Promise<ExtractedFile> {
 const T = (name: string) => `file:main.py:TYPE_DECL:${name}`;
 const M = (name: string) => `file:main.py:METHOD:${name}`;
 
-/** One base site exactly as decision 126 spells it. */
+/** One base site exactly as decision 126 spells it; scope `$root` unless a class body holds it. */
 function base(
   typeDecl: string,
   k: number,
   row: number,
   column: number,
   nameParts: string[],
+  scope = '$root',
 ): RefSite {
   const filePath = 'main.py';
   if (!isWorkspacePath(filePath)) throw new Error('not a workspace path');
@@ -82,7 +95,7 @@ function base(
     nodeId: T(typeDecl),
     filePath,
     kind: 'base',
-    scope: '$root',
+    scope,
     position: { row, column },
     nameParts,
   };
@@ -161,7 +174,8 @@ describe('base ref sites: one per positional dotted-name superclass (decision 12
     // `class Outer(` 12; `    class Inner(` 16, Outer 16-20, `.` 21, Mixin 22; `    class Cond(` 15.
     expect(basesOf(file)).toStrictEqual([
       base('Outer', 0, 1, 12, ['Base']),
-      base('Outer.Inner', 0, 2, 22, ['Outer', 'Mixin']),
+      // Decision 133: a class nested in Outer's body has its bases evaluated there.
+      base('Outer.Inner', 0, 2, 22, ['Outer', 'Mixin'], T('Outer')),
       base('Cond', 0, 7, 15, ['Base']),
     ]);
     // The decorator's CALL site comes before its class's bases.
@@ -220,7 +234,7 @@ describe('base ref sites: one per positional dotted-name superclass (decision 12
   });
 });
 
-describe('every ref site names its scope: its METHOD, else $root (decision 129)', () => {
+describe('every ref site names its scope: its METHOD, else its class, else $root (decisions 129, 133)', () => {
   const SRC = lines(
     'import os', // 0
     '',
@@ -250,7 +264,7 @@ describe('every ref site names its scope: its METHOD, else $root (decision 129)'
     '        r()', // 25
   );
 
-  it('a METHOD body is its METHOD (a repeated one its own id); everything else is $root', async () => {
+  it('a METHOD body is its METHOD (a repeated one its own id); a class body its TYPE_DECL; else $root', async () => {
     const file = await extractOk(SRC);
     const got = file.refSites.map((s) => `${s.kind} ${s.nameParts.join('.')} ${s.scope}`);
     expect(got.toSorted()).toEqual(
@@ -264,12 +278,12 @@ describe('every ref site names its scope: its METHOD, else $root (decision 129)'
         `call k ${M('f')}`,
         `call z ${M('f')}`,
         'call dec $root',
-        'import w $root',
-        'call u $root',
-        'call property $root',
-        'call p.setter $root',
-        'receiver p $root',
-        'receiver-type p $root',
+        `import w ${T('K')}`,
+        `call u ${T('K')}`,
+        `call property ${T('K')}`,
+        `call p.setter ${T('K')}`,
+        `receiver p ${T('K')}`,
+        `receiver-type p ${T('K')}`,
         `call self.q ${M('K.p')}`,
         `receiver self ${M('K.p')}`,
         `receiver-type self ${M('K.p')}`,
@@ -278,11 +292,176 @@ describe('every ref site names its scope: its METHOD, else $root (decision 129)'
     );
   });
 
-  it("every METHOD scope is the id of one of the file's METHOD nodes", async () => {
+  it("every scope is $root or the id of one of the file's METHOD or TYPE_DECL nodes", async () => {
     const file = await extractOk(SRC);
-    const methods = new Set(file.nodes.filter((n) => n.label === 'METHOD').map((n) => n.id));
+    const scopeNodes = new Set(
+      file.nodes.filter((n) => n.label === 'METHOD' || n.label === 'TYPE_DECL').map((n) => n.id),
+    );
     const scopes = new Set(file.refSites.map((s) => s.scope));
-    expect([...scopes].filter((s) => s !== '$root' && !methods.has(s))).toEqual([]);
-    expect([...scopes].toSorted()).toEqual(['$root', M('K.p'), M('K.p:1'), M('f')].toSorted());
+    expect([...scopes].filter((s) => s !== '$root' && !scopeNodes.has(s))).toEqual([]);
+    expect([...scopes].toSorted()).toEqual(
+      ['$root', M('K.p'), M('K.p:1'), M('f'), T('K')].toSorted(),
+    );
+  });
+
+  // Decision 133 on CPython 3.12: a class body sees its own imports, and a nested class's bases are
+  // evaluated in the enclosing class body; a method, a nested class's body and a class-level lambda
+  // do not see them (NameError).
+  it('decision 133: a compound block in a class body, a nested class, its method, a class-level lambda', async () => {
+    // r2 (review 1, 6): a nested class's decorator, a bare class-body statement, a lambda's default
+    // (the class body's, as CPython evaluates it) and a site after the lambda (no leaked scope).
+    const file = await extractOk(
+      lines(
+        'class A:', // 0
+        '    from m import w', // 1
+        '    if X:', // 2
+        '        from n import z', // 3
+        '        q = z()', // 4
+        '    @w', // 5
+        '    class B(w):', // 6
+        '        y = w()', // 7
+        '        def f(self):', // 8
+        '            w()', // 9
+        '    lam = lambda x=w(): w()', // 10
+        '    k = w()', // 11
+        '    w()', // 12
+        '', // 13
+        '', // 14
+        '@d', // 15
+        'class C(A):', // 16
+        '    pass', // 17
+      ),
+    );
+    const got = file.refSites.map(
+      (s) => `${String(s.position.row)} ${s.kind} ${s.nameParts.join('.')} ${s.scope}`,
+    );
+    expect(got.toSorted()).toEqual(
+      [
+        `1 import w ${T('A')}`,
+        `3 import z ${T('A')}`,
+        `4 call z ${T('A')}`,
+        `5 call w ${T('A')}`,
+        `6 base w ${T('A')}`,
+        `7 call w ${T('A.B')}`,
+        `9 call w ${M('A.B.f')}`,
+        `10 call w ${T('A')}`,
+        '10 call w $root',
+        `11 call w ${T('A')}`,
+        `12 call w ${T('A')}`,
+        '15 call d $root',
+        '16 base A $root',
+      ].toSorted(),
+    );
+  });
+});
+
+const BUILTIN = (name: string) => `site:python-stdlib\`${name}#`;
+const builtinType = (name: string) => ({
+  fqn: BUILTIN(name),
+  origin: 'builtin',
+  language: 'python',
+  properties: { kind: 'class', scheme: 'site', package: 'python-stdlib' },
+});
+const builtinsOf = (file: ExtractedFile) => file.symbols.filter((s) => s.origin === 'builtin');
+
+describe('decision 132: a base naming a builtin type mints its type SYMBOL', () => {
+  it('one SYMBOL per builtin type the bases name, kept once; no edge; the base sites unchanged', async () => {
+    const file = await extractOk(
+      lines(
+        'class A(Exception, Foo):', // 0
+        '    class I(ValueError):', // 1
+        '        pass',
+        '',
+        '',
+        'class B(Exception, list[int], builtins.KeyError, len, G[T]):', // 5
+        '    pass',
+      ),
+    );
+    expect(builtinsOf(file)).toStrictEqual([
+      builtinType('Exception'),
+      builtinType('ValueError'),
+      builtinType('list'),
+    ]);
+    const fqns = new Set(builtinsOf(file).map((s) => s.fqn));
+    expect(file.edges.filter((e) => fqns.has(e.to.key) || fqns.has(e.from.key))).toEqual([]);
+    // `class A(` 8; Foo 19; `    class I(` 12; `class B(` 8: list 19, builtins 30 KeyError 39, len 49, G 54.
+    expect(basesOf(file)).toStrictEqual([
+      base('A', 0, 0, 8, ['Exception']),
+      base('A', 1, 0, 19, ['Foo']),
+      base('A.I', 0, 1, 12, ['ValueError'], T('A')),
+      base('B', 0, 5, 8, ['Exception']),
+      base('B', 1, 5, 19, ['list']),
+      base('B', 2, 5, 39, ['builtins', 'KeyError']),
+      base('B', 3, 5, 49, ['len']),
+      base('B', 4, 5, 54, ['G']),
+    ]);
+  });
+
+  it('mints whatever the file binds the name to: the base site targets it', async () => {
+    const file = await extractOk(
+      lines(
+        'from errors import ValueError',
+        'class Exception:',
+        '    pass',
+        'class E(Exception, ValueError):',
+        '    pass',
+      ),
+    );
+    expect(builtinsOf(file)).toStrictEqual([builtinType('Exception'), builtinType('ValueError')]);
+    expect(file.symbols.map((s) => s.fqn)).toContain('`main.py`/Exception#');
+  });
+
+  it('a call and a base of one builtin name: the call form and the type form', async () => {
+    const file = await extractOk(lines('class A(object):', '    pass', '', '', 'object()'));
+    expect(builtinsOf(file).map((s) => [s.fqn, s.properties['kind']])).toEqual([
+      [BUILTIN('object'), 'class'],
+      ['site:python-stdlib`object().', 'function'],
+    ]);
+    expect(
+      file.edges
+        .filter((e) => e.type === 'CALLS')
+        .map((e) => `${e.to.key} ${String(e.properties['status'])}`),
+    ).toEqual(['site:python-stdlib`object(). external']);
+  });
+
+  it('none after a budget hit (I21)', async () => {
+    const source = lines('class A(Exception):', '    pass', '', '', 'class C(D):', '    pass');
+    const outcome = await extractPy(source, { maxNodes: 2 });
+    if (outcome.kind !== 'truncated') throw new Error(`expected truncated, got ${outcome.kind}`);
+    expect(outcome.file.nodes.map((n) => n.id)).toContain(T('A'));
+    expect(builtinsOf(outcome.file)).toEqual([]);
+  });
+});
+
+const memberProps = (file: ExtractedFile) =>
+  file.nodes.filter((n) => n.label === 'MEMBER').map((n) => n.properties);
+
+describe("decision 134: a module-level literal __all__ is its MEMBER's all_names", () => {
+  it('a literal list or tuple of names; a non-literal value or a class-level one has none', async () => {
+    const file = await extractOk(
+      lines(
+        "__all__ = ['a', 'b']",
+        "__all__: tuple[str, ...] = ('c',)",
+        '__all__ = []',
+        '__all__ = base.__all__',
+        'class K:',
+        "    __all__ = ['k']",
+      ),
+    );
+    expect(memberProps(file)).toStrictEqual([
+      { name: '__all__', all_names: ['a', 'b'] },
+      { name: '__all__', type_text: 'tuple[str, ...]', all_names: ['c'] },
+      { name: '__all__', all_names: [] },
+      { name: '__all__' },
+      { name: '__all__' },
+    ]);
+  });
+});
+
+// Post-implementation (sabotage #12): only ONE name in the table mints its type SYMBOL.
+describe('post-implementation (sabotage #12): a dotted base mints no type SYMBOL', () => {
+  it('a dotted base whose first segment names a builtin type mints none', async () => {
+    const file = await extractOk(lines('class A(Exception.Sub, object.Mixin):', '    pass'));
+    expect(builtinsOf(file)).toEqual([]);
   });
 });

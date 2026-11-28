@@ -143,7 +143,10 @@ export interface RefSite {
   readonly nodeId: string;
   readonly filePath: WorkspacePath;
   readonly kind: RefKind;
-  /** The enclosing METHOD's node id when a METHOD body holds the site, else `$root` (decision 129). */
+  /**
+   * The enclosing METHOD's node id when a METHOD body holds the site (decision 129), else the
+   * TYPE_DECL id when a class body holds it (decision 133), else `$root`.
+   */
   readonly scope: string;
   /** The token a definition provider is asked about: the LAST callee segment, the IMPORTED name (I20). */
   readonly position: { readonly row: number; readonly column: number };
@@ -295,6 +298,11 @@ export interface BaseInfo {
   readonly nameParts: readonly string[];
   /** The last segment's token, where the ref site points. */
   readonly nameNode: SyntaxNode;
+  /**
+   * Set only for ONE name in the adapter's builtin TYPE table (`Exception`, `object`): the type
+   * SYMBOL Pass B mints for this base site (controller decision 132).
+   */
+  readonly builtin?: BuiltinTarget;
 }
 
 export interface MethodInfo {
@@ -319,6 +327,11 @@ export interface MemberInfo {
   readonly visibility?: string;
   /** Its initializer, an expression region of its own. */
   readonly value?: SyntaxNode;
+  /**
+   * A module-level `__all__` whose value is a literal list or tuple of names: those names in order,
+   * written as the MEMBER's `all_names` (controller decision 134). Absent otherwise.
+   */
+  readonly allNames?: readonly string[];
 }
 
 export type DeclarationInfo = TypeDeclInfo | MethodInfo | MemberInfo;

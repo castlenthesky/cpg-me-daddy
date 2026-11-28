@@ -60,8 +60,11 @@ export interface RefSite {
   readonly filePath: WorkspacePath;
   readonly kind: RefKind;
   /**
-   * The enclosing METHOD's node id when a METHOD body holds the site, else `$root` (module level,
-   * class level, decorators, bases): the scope an import binds its name in (controller decision 129).
+   * The enclosing METHOD's node id when a METHOD body holds the site (controller decision 129), else
+   * the TYPE_DECL id when a class body holds it (class-level statements, imports, MEMBER
+   * initializers, the decorators of class-level declarations, the bases of a class nested in a
+   * class; decision 133), else `$root` (module level, module-level decorators and bases): the scope
+   * an import binds its name in. A METHOD's scope never sees its class's (Python's class scope).
    */
   readonly scope: string;
   readonly position: RefPosition;
@@ -159,6 +162,13 @@ export interface DefinitionLookup {
    * indexed. A resolver follows re-exports through it (controller decision 130).
    */
   importBindings(filePath: WorkspacePath): readonly ImportBindingRef[];
+  /**
+   * The file's module-level `__all__` (controller decision 134): the names of the last module-level
+   * `__all__` MEMBER's `all_names`; `null` when that MEMBER has none (its value is not a literal
+   * list or tuple of names); `undefined` when the file has no module-level `__all__` or is not
+   * indexed. A resolver reads it to follow a wildcard re-export.
+   */
+  dunderAll(filePath: WorkspacePath): readonly string[] | null | undefined;
 }
 
 export interface ResolverWorkspace {

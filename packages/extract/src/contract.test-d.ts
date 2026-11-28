@@ -205,10 +205,16 @@ describe('the language adapter', () => {
     expectTypeOf<Extract<DeclarationInfo, { declares: 'TYPE_DECL' }>['bases']>().toEqualTypeOf<
       readonly BaseInfo[] | undefined
     >();
+    // Decision 132: a base naming a builtin type carries its type SYMBOL's parts.
     expectTypeOf<BaseInfo>().toEqualTypeOf<{
       readonly nameParts: readonly string[];
       readonly nameNode: SyntaxNode;
+      readonly builtin?: BuiltinTarget;
     }>();
+    // Decision 134: a literal module-level `__all__`'s names, written as the MEMBER's all_names.
+    expectTypeOf<Extract<DeclarationInfo, { declares: 'MEMBER' }>['allNames']>().toEqualTypeOf<
+      readonly string[] | undefined
+    >();
     // BMO-134: an import statement's verdict is an ImportInfo, additive like CallInfo (decision 93).
     expectTypeOf<Exclude<ExpressionVerdict, CallInfo | ImportInfo>>().toEqualTypeOf<
       | { readonly emits: 'none'; readonly descend: 'transparent' }
