@@ -155,7 +155,15 @@ export interface GraphDelta {
   readonly producer: PropertyOwner;
   readonly addedNodes: readonly GraphNode[];
   readonly addedEdges: readonly GraphEdge[];
+  /** The owning file's file-owned ids, never a SYMBOL (C-MODEL I-15). */
   readonly removedNodeIds: readonly string[];
+  /**
+   * The SYMBOL ids the store write behind this delta removed because it left them with no incoming
+   * edge (owner decision 2026-11-29, BMO-147; I-15 as amended): sorted, each once, never a
+   * file-owned id. Absent when the write removed none; a filesystem delta never carries it. They
+   * are removed as `removedNodeIds` are: before the additions, with every incident edge.
+   */
+  readonly removedSymbolIds?: readonly string[];
 }
 
 /** The webview protocol's version (C-EXT): every host message carries it, and `ready` reports the page's. */

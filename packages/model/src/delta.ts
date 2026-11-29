@@ -31,11 +31,24 @@ export type DeltaApplyResult =
   | { readonly outcome: 'malformed'; readonly defects: readonly [DeltaDefect, ...DeltaDefect[]] };
 
 /**
+ * Every id `delta` removes: its `removedNodeIds`, then its `removedSymbolIds` (none when absent), in
+ * the order each lists them (owner decision 2026-11-29, BMO-147). A fresh array: changing it changes
+ * neither list. Every consumer that removes what a delta removes reads this, never one list alone.
+ */
+export function removedIdsOf(
+  delta: Pick<GraphDelta, 'removedNodeIds' | 'removedSymbolIds'>,
+): readonly string[] {
+  // PASSTHROUGH (RED, BMO-147): removedNodeIds only until the implementation.
+  return [...delta.removedNodeIds];
+}
+
+/**
  * Applies `delta` to `payload`:
  * - seq gate first: `delta.seq === payload.seq + 1` applies (or is malformed); `delta.seq <=
  *   payload.seq` is `already-applied`; anything else (NaN, non-integer, ahead by more than one) is `gap`.
- * - removals before additions (I-5); edges touching a removed id are dropped (I-8); added edges are
- *   kept even with a missing endpoint (I-9).
+ * - removals before additions (I-5): every id `removedIdsOf(delta)` lists, a SYMBOL in
+ *   `removedSymbolIds` as much as a file-owned id; edges touching a removed id are dropped (I-8);
+ *   added edges are kept even with a missing endpoint (I-9).
  * - a re-added id merges in place: keys the producer's tier owns come from the incoming node, keys
  *   the other tier owns come from the existing node. Unknown labels shallow-merge.
  *

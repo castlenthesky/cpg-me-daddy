@@ -546,15 +546,20 @@ export function planCodeWrites(
  *   the properties without the null or undefined ones, left out when that is empty;
  * - `removedNodeIds`: `removed` as given (the ids HeldCode held for the file before the op; never a
  *   SYMBOL, C-MODEL I-15).
- * Undefined when all three lists are empty (C-SINK INV-3: the all-empty delta is unrepresentable).
- * Pure: the op is not changed and the delta shares no array with it.
+ * - `removedSymbolIds` (owner decision 2026-11-29, BMO-147): `swept` as given (the op's receipt's
+ *   `removedSymbolIds`: the SYMBOLs the store's orphan sweep removed), present only when it is not
+ *   empty. The store did not keep them, so `addedNodes` leaves out every node row whose key is in
+ *   `swept`, and `addedEdges` every edge row with an endpoint id in `swept`.
+ * Undefined when all four lists are empty (C-SINK INV-3: the all-empty delta is unrepresentable).
+ * Pure: the op is not changed and the delta shares no array with it or with `swept`.
  */
 export function toCodeDelta(
   op: ReplaceFileOp | DeleteFileOp,
   removed: readonly string[],
   seq: number,
+  _swept: readonly string[] = [],
 ): GraphDelta | undefined {
-  // REAL
+  // REAL; PASSTHROUGH (RED, BMO-147) for `swept`, ignored until the implementation.
   const removedNodeIds = [...removed];
   if (op.kind === 'delete-file') {
     if (removedNodeIds.length === 0) return undefined;
@@ -686,7 +691,9 @@ export function toCodeDelta(
  * replace-file was written. After the last change's deltas, `toCodeDelta(the dependent's
  * replace-file op, the ids heldCode holds for its file)` for each dependent (step 7) whose first
  * receipt is `applied`, in step 7's order: a dependent the store did not apply changed nothing, and
- * sends nothing. Each delta takes the next graph seq; an undefined one takes none. The
+ * sends nothing. Each code delta's `swept` is the `removedSymbolIds` of the receipt its own op's
+ * write returned (none when absent; BMO-147), so the views drop the SYMBOLs the store's orphan
+ * sweep removed. Each delta takes the next graph seq; an undefined one takes none. The
  * batch's `graphSeq` is then its last delta's. `held` is a HeldPaths of the walk's files and
  * directories; the initial batch advances it with its changes. A batch whose event is not emitted
  * takes no graph seq.

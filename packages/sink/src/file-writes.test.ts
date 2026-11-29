@@ -1,6 +1,8 @@
 // MemoryStore's code-tier writes, replace-file and delete-file, from C-STORE INV-3, INV-8, INV-10..14,
-// INV-20, DQ-01, C-MODEL I-15 and controller decisions 97, 98 and 104 (the readings are named in
-// file-writes.ts). Rows are written by hand the way toWriteOp writes them.
+// INV-20, INV-25, DQ-01, C-MODEL I-15 and controller decisions 97 and 98, and the owner decision of
+// 2026-11-29 (BMO-147, superseding decision 104: a write removes every SYMBOL it leaves with no
+// incoming edge; the readings are named in file-writes.ts). Rows are written by hand the way
+// toWriteOp writes them.
 
 import type { EdgeType, GraphEdge, GraphNode, NodeLabel, WorkspacePath } from '@cpg/model';
 import { isWorkspacePath } from '@cpg/model';
@@ -8,6 +10,7 @@ import type { EdgeRow, NodeRow, Properties, WriteOp } from '@cpg/store';
 import { storeErrorCode, toWriteOp } from '@cpg/store';
 import { describe, expect, it } from 'vitest';
 import { makeDelta } from './delta';
+import { sweepOrphanSymbols } from './file-writes';
 import type { MemoryStore } from './memory-store';
 import { createMemoryStore } from './memory-store';
 
@@ -222,6 +225,11 @@ const notApplied = (reason: unknown) => ({
   notApplied: reason,
   ...receipt(0, 0, 0),
 });
+/** An applied receipt whose orphan sweep removed `ids` (BMO-147): the field only when non-empty. */
+const sweeping = (receiptOf: object, ids: readonly string[]) => ({
+  ...receiptOf,
+  ...(ids.length > 0 ? { removedSymbolIds: ids } : {}),
+});
 const A_FILE_FS = {
   path: 'a.py',
   name: 'a.py',
@@ -278,7 +286,9 @@ describe('MemoryStore replace-file', () => {
     expect((await store.write(del('a.py', 2))).durationMs).toBeGreaterThan(0);
   });
 
-  it('replaces the old subgraph; SYMBOLs and the edges into them survive (INV-12, I-15)', async () => {
+  // Reworked for BMO-147 (was: every SYMBOL survives, decision 104): S_F keeps b.py's CALLS, so it
+  // stays; S_A is left with no incoming edge, so the write removes it.
+  it("replaces the old subgraph; a SYMBOL another file's edge reaches survives, one left with none goes (INV-12, I-15)", async () => {
     const store = await seeded();
     const next = [
       code('MODULE', A_MOD, 'a.py', REV_A2, 'a'),
@@ -286,12 +296,10 @@ describe('MemoryStore replace-file', () => {
     ];
     const declares = e('DECLARES', MOD(A_MOD), METHOD(A_G));
     expect(await store.write(replace('a.py', 2, REV_A2, next, [declares]))).toEqual(
-      applied(2, 1, 2),
+      sweeping(applied(2, 1, 3), [S_A]),
     );
     expect(await store.nodeKeys('METHOD')).toEqual([A_G]);
-    expect((await store.nodeKeys('SYMBOL')).toSorted(order)).toEqual(
-      [S_A, S_F, S_B].toSorted(order),
-    );
+    expect((await store.nodeKeys('SYMBOL')).toSorted(order)).toEqual([S_F, S_B].toSorted(order));
     const a = await store.readFile(wp('a.py'));
     expect(edgeLines(a.edges)).toEqual([`DECLARES ${A_MOD} -> ${A_G}`]);
     expect(a.nodes.find((n) => n.label === 'FILE')?.properties['version']).toBe(2);
@@ -302,7 +310,7 @@ describe('MemoryStore replace-file', () => {
     expect(store.auditLog().map((x) => [x.scope, x.nodesDeleted, x.calledBy])).toEqual([
       [{ kind: 'file', file: 'a.py' }, 0, 'replace-file'],
       [{ kind: 'file', file: 'pkg/b.py' }, 0, 'replace-file'],
-      [{ kind: 'file', file: 'a.py' }, 2, 'replace-file'],
+      [{ kind: 'file', file: 'a.py' }, 3, 'replace-file'],
     ]);
   });
 
@@ -532,7 +540,9 @@ describe('MemoryStore replace-file', () => {
       { id: 'file:a.py:STMT:$root:0', type: 'STMT', data: { file: 'a.py' } },
     ]);
     expect(await store.write(writeA(1))).toMatchObject({ applied: true, nodesDeleted: 1 });
-    expect(await store.write(del('a.py', 2))).toMatchObject({ applied: true, nodesDeleted: 2 });
+    // Reworked for BMO-147: a.py's S_A and S_F lose their DEFINES and go too (2 + 2). The planted
+    // SYMBOL has no incoming edge either, but no edge of a.py touched it: the sweep is the write's.
+    expect(await store.write(del('a.py', 2))).toEqual(sweeping(applied(0, 0, 4), [S_A, S_F]));
     const ids = (await store.readAll()).nodes.map((n) => n.id);
     expect(kept.filter((type) => !ids.includes(`x:${type}`))).toEqual([]);
     expect(ids.includes('file:a.py:STMT:$root:0')).toBe(false);
@@ -681,6 +691,8 @@ const IMP = (key: string): readonly [NodeLabel, string] => ['IMPORT', key];
 const TD = (key: string): readonly [NodeLabel, string] => ['TYPE_DECL', key];
 // Ten rows: five file-owned nodes, two SYMBOLs of its own, the FILE half, and two carried
 // SYMBOLs (the definer's rows, as the resolve pass carries them) so every variant's target exists.
+// No file defines either carried SYMBOL, so each stays only while one of b.py's edges reaches it
+// (BMO-147): seeded138's write already swept S_G, and a variant that reaches neither sweeps both.
 const B_ROWS: readonly NodeRow[] = [
   code('MODULE', B_MOD, 'pkg/b.py', REV_B, 'b'),
   code('CALL', B_CALL, 'pkg/b.py', REV_B, 'f'),
@@ -748,30 +760,38 @@ const nested = (via: readonly string[], meta: Properties): EdgeRow[] =>
 
 describe('MemoryStore replace-file: an unchanged revision with other resolve edges applies (decision 138)', () => {
   it.each([
-    ['a CALLS retargeted', [calls(S_G), imports(S_F), extendsOf(S_BASE)]],
-    ['a CALLS dropped', [imports(S_F), extendsOf(S_BASE)]],
-    ['a CALLS property dropped', callAs({ status: 'resolved', resolvedBy: 'python-path' })],
-    ['a CALLS property added', callAs({ ...CALL_PROPS, reason: 'builtin' })],
-    ['a CALLS property changed', callAs({ ...CALL_PROPS, confidence: 0.9 })],
+    // Reworked for BMO-147: the third column is what the write's sweep removes, the carried S_G and
+    // S_BASE each when no edge of the variant reaches it (S_F keeps a.py's DEFINES).
+    ['a CALLS retargeted', [calls(S_G), imports(S_F), extendsOf(S_BASE)], []],
+    ['a CALLS dropped', [imports(S_F), extendsOf(S_BASE)], [S_G]],
+    ['a CALLS property dropped', callAs({ status: 'resolved', resolvedBy: 'python-path' }), [S_G]],
+    ['a CALLS property added', callAs({ ...CALL_PROPS, reason: 'builtin' }), [S_G]],
+    ['a CALLS property changed', callAs({ ...CALL_PROPS, confidence: 0.9 }), [S_G]],
     // Review A1: the same (type, target) from another source.
     [
       'a CALLS moved to another CALL',
       [e('CALLS', CALL(B_CALL2), SYM(S_F), CALL_PROPS), imports(S_F), extendsOf(S_BASE)],
+      [S_G],
     ],
-    ['an IMPORTS added', [...ALL3, imports(S_G)]],
+    ['an IMPORTS added', [...ALL3, imports(S_G)], []],
     // Review B1: an endpoint the op spells by key and the graph by node id (a replay must still match).
     [
       'an IMPORTS onto its own FILE',
       [...ALL3, e('IMPORTS', IMP(B_IMP), FILE('pkg/b.py'), { status: 'resolved' })],
+      [S_G],
     ],
-    ['an IMPORTS status changed', [calls(S_F), imports(S_F, 'ambiguous'), extendsOf(S_BASE)]],
-    ['an IMPORTS dropped', [calls(S_F), extendsOf(S_BASE)]],
-    ['an INHERITS_FROM retargeted', [calls(S_F), imports(S_F), extendsOf(S_G)]],
-    ['an INHERITS_FROM dropped', [calls(S_F), imports(S_F)]],
-    ['every resolve edge dropped', []],
+    [
+      'an IMPORTS status changed',
+      [calls(S_F), imports(S_F, 'ambiguous'), extendsOf(S_BASE)],
+      [S_G],
+    ],
+    ['an IMPORTS dropped', [calls(S_F), extendsOf(S_BASE)], [S_G]],
+    ['an INHERITS_FROM retargeted', [calls(S_F), imports(S_F), extendsOf(S_G)], [S_BASE]],
+    ['an INHERITS_FROM dropped', [calls(S_F), imports(S_F)], [S_BASE, S_G]],
+    ['every resolve edge dropped', [], [S_BASE, S_G]],
   ] as const)(
     '%s: applied as one statement; a replay of it is revision-unchanged',
-    async (_label, resolve) => {
+    async (_label, resolve, swept) => {
       const store = await seeded138();
       const aBefore = await store.readFile(wp('a.py'));
       const op = writeBR(2, resolve);
@@ -779,14 +799,19 @@ describe('MemoryStore replace-file: an unchanged revision with other resolve edg
       expect(await store.write({ ...op, seq: 1 })).toEqual(
         notApplied({ reason: 'stale-seq', current: 1 }),
       );
-      // INV-3, INV-8: one statement, b.py's five file-owned nodes deleted, one audit entry.
-      expect(await store.write(op)).toEqual(applied(10, 7 + resolve.length, 5));
+      // INV-3, INV-8: one statement, b.py's five file-owned nodes deleted (and what the sweep took),
+      // one audit entry.
+      expect(await store.write(op)).toEqual(
+        sweeping(applied(10, 7 + resolve.length, 5 + swept.length), swept),
+      );
       expect(store.auditLog().at(-1)).toEqual({
         at: 7,
         scope: { kind: 'file', file: 'pkg/b.py' },
-        nodesDeleted: 5,
+        nodesDeleted: 5 + swept.length,
         calledBy: 'replace-file',
       });
+      const gone: ReadonlySet<string> = new Set(swept);
+      expect((await store.nodeKeys('SYMBOL')).filter((key) => gone.has(key))).toEqual([]);
       // INV-15: read-your-writes; the store holds exactly the op's resolve edges now.
       const { nodes, edges } = await store.readFile(wp('pkg/b.py'));
       expect(resolveSet(edges)).toEqual(resolveSet(op.edges));
@@ -914,9 +939,15 @@ describe('MemoryStore replace-file: an unchanged revision with other resolve edg
 
   it("a resolve edge from one of the file's nodes counts whoever put it there", async () => {
     const store = await seeded138();
-    // The GraphSink half adds a CALLS from b.py's CALL that no op of b.py wrote.
-    await plant(store, [], [{ source: B_CALL, target: S_G, type: 'CALLS', data: CALL_PROPS }]);
-    expect(await store.write(writeBR(2, ALL3))).toEqual(applied(10, 10, 5));
+    // The GraphSink half adds a CALLS from b.py's CALL that no op of b.py wrote. Reworked for
+    // BMO-147: it plants S_G too (seeded138's write swept it), and the write that drops the planted
+    // CALLS leaves S_G with no incoming edge, so it goes.
+    await plant(
+      store,
+      [{ id: S_G, type: 'SYMBOL', data: { fqn: S_G } }],
+      [{ source: B_CALL, target: S_G, type: 'CALLS', data: CALL_PROPS }],
+    );
+    expect(await store.write(writeBR(2, ALL3))).toEqual(sweeping(applied(10, 10, 6), [S_G]));
     expect(resolveSet((await store.readFile(wp('pkg/b.py'))).edges)).toEqual(resolveSet(ALL3));
   });
 
@@ -1005,19 +1036,19 @@ describe('MemoryStore replace-file, after the implementation', () => {
 });
 
 describe('MemoryStore delete-file', () => {
-  it('deletes the file-owned subgraph only: the FILE and every SYMBOL stay (decision 104)', async () => {
+  // Reworked for BMO-147 (was: every SYMBOL stays, decision 104). Acceptance 2: S_F, which b.py
+  // still calls, stays with no definer, so identity-invariants reports b.py's CALLS (BMO-50 line 3).
+  it('deletes the file-owned subgraph and the SYMBOL it leaves with no incoming edge; the FILE and a SYMBOL another file calls stay', async () => {
     const store = await seeded();
     const fileBefore = (await store.readFile(wp('a.py'))).nodes.find((n) => n.label === 'FILE');
-    expect(await store.write(del('a.py', 9))).toEqual(applied(0, 0, 2));
+    expect(await store.write(del('a.py', 9))).toEqual(sweeping(applied(0, 0, 3), [S_A]));
     expect(await store.readFile(wp('a.py'))).toEqual({ nodes: [fileBefore], edges: [] });
-    expect((await store.nodeKeys('SYMBOL')).toSorted(order)).toEqual(
-      [S_A, S_F, S_B].toSorted(order),
-    );
+    expect((await store.nodeKeys('SYMBOL')).toSorted(order)).toEqual([S_F, S_B].toSorted(order));
     expect(edgeLines((await store.readFile(wp('pkg/b.py'))).edges)).toContain(
       `CALLS ${B_CALL} -> ${S_F}`,
     );
-    // b.py's 4 code edges and the 3 HAS_ENTRY remain.
-    expect(await store.stats()).toMatchObject({ nodeCount: 9, edgeCount: 7 });
+    // b.py's 4 code edges and the 3 HAS_ENTRY remain; 4 filesystem nodes, b.py's 3, and S_F.
+    expect(await store.stats()).toMatchObject({ nodeCount: 8, edgeCount: 7 });
     expect((await store.inspect()).highWaterSeq).toBe(-1);
     expect((await store.fileStates()).find((s) => s.file === 'a.py')).toEqual({
       file: 'a.py',
@@ -1028,7 +1059,7 @@ describe('MemoryStore delete-file', () => {
     expect(store.auditLog().at(-1)).toEqual({
       at: 7,
       scope: { kind: 'file', file: 'a.py' },
-      nodesDeleted: 2,
+      nodesDeleted: 3,
       calledBy: 'delete-file',
     });
   });
@@ -1040,15 +1071,266 @@ describe('MemoryStore delete-file', () => {
     // merge-filesystem removes the FILE only; the engine follows with delete-file (decision 101).
     await store.write(mergeFiles([], ['a.py']));
     expect(await store.nodeKeys('MODULE')).toEqual([A_MOD]);
-    expect(await store.write(del('a.py', 2))).toMatchObject({ applied: true, nodesDeleted: 2 });
+    // Reworked for BMO-147: its two SYMBOLs lose their DEFINES and go with it.
+    expect(await store.write(del('a.py', 2))).toEqual(sweeping(applied(0, 0, 4), [S_A, S_F]));
     expect(await store.nodeKeys('MODULE')).toEqual([]);
-    expect(await store.write(del('never.py', 0))).toMatchObject({ applied: true, nodesDeleted: 0 });
+    expect(await store.write(del('never.py', 0))).toEqual(applied(0, 0, 0));
     expect(store.auditLog().at(-1)).toEqual({
       at: 7,
       scope: { kind: 'file', file: 'never.py' },
       nodesDeleted: 0,
       calledBy: 'delete-file',
     });
+  });
+});
+
+// ── the orphan sweep (owner decision 2026-11-29, BMO-147; C-STORE INV-25). Expected values come from
+// sweepOrphanSymbols' and writeFileOp's doc comments and the owner's two cases: (1) a SYMBOL only the
+// written file defined and nothing else reaches, (2) a SYMBOL whose last incoming edge the write
+// removed. A SYMBOL another file still reaches stays. ──
+const symNode = (id: string): GraphNode => ({ id, type: 'SYMBOL', data: { fqn: id } });
+const bare = (id: string, type: string): GraphNode => ({ id, type });
+const arc = (source: string, type: string | undefined, target: string): GraphEdge => ({
+  source,
+  target,
+  ...(type === undefined ? {} : { type }),
+});
+
+describe('sweepOrphanSymbols (BMO-147)', () => {
+  const MOD_N = bare('file:m.py:MODULE:$root', 'MODULE');
+  const METH_N = bare('file:m.py:METHOD:x', 'METHOD');
+  const TAG_N = bare('deprecated', 'TAG');
+  // Code-unit order puts UP ('B') before LO ('a'); insertion and locale order put LO first.
+  const LO = '`m.py`/a().';
+  const UP = '`m.py`/B().';
+  const KEEP = '`m.py`/k().';
+  const DEF = arc(MOD_N.id, 'DEFINES', KEEP);
+  const TAGGED = arc(LO, 'TAGGED_BY', TAG_N.id);
+  const ALIAS = arc(UP, 'ALIAS_OF', KEEP);
+  const NODES = [MOD_N, symNode(LO), symNode(KEEP), symNode(UP), TAG_N, METH_N];
+  const EDGES = [DEF, TAGGED, ALIAS];
+  const CANDIDATES = [LO, UP, KEEP, TAG_N.id, METH_N.id, 'no-such-id'];
+  const SWEPT = { nodes: [MOD_N, symNode(KEEP), TAG_N, METH_N], edges: [DEF], removed: [UP, LO] };
+
+  it('removes each candidate SYMBOL no edge targets, with every edge it ends; sorted by code unit', () => {
+    expect(sweepOrphanSymbols(NODES, EDGES, CANDIDATES)).toStrictEqual(SWEPT);
+  });
+
+  it.each([
+    ['DEFINES'],
+    ['CALLS'],
+    ['IMPORTS'],
+    ['INHERITS_FROM'],
+    ['ALIAS_OF'],
+    ['NOT_IN_SCHEMA'],
+    [undefined],
+  ] as const)('keeps a candidate an edge of type %s targets', (type) => {
+    const nodes = [METH_N, symNode(KEEP)];
+    const edges = [arc(METH_N.id, type, KEEP)];
+    expect(sweepOrphanSymbols(nodes, edges, [KEEP])).toStrictEqual({ nodes, edges, removed: [] });
+  });
+
+  it('never looks at a SYMBOL that is not a candidate: the sweep is local', () => {
+    const nodes = [symNode(LO), symNode(UP)];
+    expect(sweepOrphanSymbols(nodes, [], [UP])).toStrictEqual({
+      nodes: [symNode(LO)],
+      edges: [],
+      removed: [UP],
+    });
+  });
+
+  // Sorted, the chain C1 -> C2 -> C3 reads C2, C3, C1.
+  const C1 = '`c.py`/';
+  const C2 = '`a.py`/';
+  const C3 = '`b.py`/';
+  const A12 = arc(C1, 'ALIAS_OF', C2);
+  const A23 = arc(C2, 'ALIAS_OF', C3);
+  const CHAIN = [symNode(C1), symNode(C2), symNode(C3), METH_N];
+
+  it('follows the edges a removed SYMBOL started: a chain only it reached goes whole', () => {
+    expect(sweepOrphanSymbols(CHAIN, [A12, A23], [C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C3, C1],
+    });
+  });
+
+  it('stops at a SYMBOL another edge still targets', () => {
+    const intoEnd = arc(METH_N.id, 'CALLS', C3);
+    expect(sweepOrphanSymbols(CHAIN, [A12, A23, intoEnd], [C1])).toStrictEqual({
+      nodes: [symNode(C3), METH_N],
+      edges: [intoEnd],
+      removed: [C2, C1],
+    });
+    const intoMiddle = arc(METH_N.id, 'CALLS', C2);
+    expect(sweepOrphanSymbols(CHAIN, [A12, A23, intoMiddle], [C1])).toStrictEqual({
+      nodes: [symNode(C2), symNode(C3), METH_N],
+      edges: [A23, intoMiddle],
+      removed: [C1],
+    });
+  });
+
+  it('keeps a SYMBOL cycle: each of its SYMBOLs has an incoming edge', () => {
+    const loop = [arc(C1, 'ALIAS_OF', C2), arc(C2, 'ALIAS_OF', C1)];
+    const nodes = [symNode(C1), symNode(C2)];
+    expect(sweepOrphanSymbols(nodes, loop, [C1, C2])).toStrictEqual({
+      nodes,
+      edges: loop,
+      removed: [],
+    });
+  });
+
+  it("is the same whatever the candidates' order, form or repeats", () => {
+    expect(sweepOrphanSymbols(NODES, EDGES, new Set(CANDIDATES.toReversed()))).toStrictEqual(SWEPT);
+    expect(sweepOrphanSymbols(NODES, EDGES, [UP, LO, UP, LO])).toStrictEqual(SWEPT);
+  });
+
+  it('changes neither input and shares no array with them, even when it removes nothing', () => {
+    const nodes = [...NODES];
+    const edges = [...EDGES];
+    deepFreeze(nodes);
+    deepFreeze(edges);
+    const swept = sweepOrphanSymbols(nodes, edges, CANDIDATES);
+    expect(swept).toStrictEqual(SWEPT);
+    const none = sweepOrphanSymbols(nodes, edges, []);
+    expect(none).toStrictEqual({ nodes: NODES, edges: EDGES, removed: [] });
+    expect([none.nodes === nodes, none.edges === edges]).toEqual([false, false]);
+  });
+});
+
+describe('MemoryStore: the orphan sweep ends every applied write (BMO-147)', () => {
+  const REV_B2 = 'b2'.repeat(32);
+  // pkg/b.py without its CALL: nothing calls a.py's f any more.
+  const B_QUIET: NodeRow[] = [
+    code('MODULE', B_MOD, 'pkg/b.py', REV_B2, 'b'),
+    sym(S_B, 'module'),
+    codeHalf('pkg/b.py', { interface_hash: 'i3', loc: 1 }),
+  ];
+  const B_QUIET_EDGES = [
+    e('DEFINES', MOD(B_MOD), SYM(S_B)),
+    e('SOURCE_FILE', MOD(B_MOD), FILE('pkg/b.py')),
+  ];
+  const quietB = (seq: number): WriteOp => replace('pkg/b.py', seq, REV_B2, B_QUIET, B_QUIET_EDGES);
+  // a.py without f: its MODULE and module SYMBOL only.
+  const aWithoutF = (seq: number, rev: string, extra: readonly EdgeRow[] = []): WriteOp =>
+    replace(
+      'a.py',
+      seq,
+      rev,
+      [code('MODULE', A_MOD, 'a.py', rev, 'a'), sym(S_A, 'module'), A_FILE_ROW],
+      [e('DEFINES', MOD(A_MOD), SYM(S_A)), e('SOURCE_FILE', MOD(A_MOD), FILE('a.py')), ...extra],
+    );
+
+  it('case 2 by delete-file: the last edge into a SYMBOL goes with its file, and so does the SYMBOL', async () => {
+    const store = await seeded();
+    await store.write(del('a.py', 2));
+    const audits = store.auditLog().length;
+    // b.py's MODULE and CALL, its own S_B, and S_F, whose last incoming edge was b.py's CALLS.
+    expect(await store.write(del('pkg/b.py', 2))).toEqual(sweeping(applied(0, 0, 4), [S_F, S_B]));
+    expect(await store.nodeKeys('SYMBOL')).toEqual([]);
+    // INV-3, INV-8 (controller note a): one statement and one audit entry, the sweep inside it.
+    expect(store.auditLog().slice(audits)).toEqual([
+      {
+        at: 7,
+        scope: { kind: 'file', file: 'pkg/b.py' },
+        nodesDeleted: 4,
+        calledBy: 'delete-file',
+      },
+    ]);
+    expect(await store.stats()).toMatchObject({ nodeCount: 4, edgeCount: 3 });
+  });
+
+  it('case 2 by replace-file: a file that stops calling a SYMBOL nothing defines removes it', async () => {
+    const store = await seeded();
+    await store.write(del('a.py', 2));
+    expect(await store.write(quietB(2))).toEqual(sweeping(applied(3, 2, 3), [S_F]));
+    expect(await store.nodeKeys('SYMBOL')).toEqual([S_B]);
+  });
+
+  it('case 1 by replace-file: a SYMBOL only the file defined, that nothing else reaches, goes', async () => {
+    const store = await seeded();
+    // f keeps a.py's DEFINES, so b.py's write removes nothing.
+    expect(await store.write(quietB(2))).toEqual(applied(3, 2, 2));
+    expect(await store.write(aWithoutF(2, REV_A2))).toEqual(sweeping(applied(3, 2, 3), [S_F]));
+    expect((await store.nodeKeys('SYMBOL')).toSorted(order)).toEqual([S_A, S_B].toSorted(order));
+  });
+
+  it("a SYMBOL row the op writes that no edge reaches is not kept; one another file's edge reaches is merged", async () => {
+    const store = await seeded();
+    const S_X = '`a.py`/x.';
+    const rows = [...aRows(REV_A2), sym(S_X, 'variable'), sym(S_B, 'namespace')];
+    // Seven rows written; a.py's MODULE and METHOD deleted, and S_X, which the op wrote, swept.
+    expect(await store.write(replace('a.py', 2, REV_A2, rows, A_EDGES))).toEqual(
+      sweeping(applied(7, 4, 3), [S_X]),
+    );
+    const symbols = (await store.readAll()).nodes.filter((n) => n.type === 'SYMBOL');
+    expect(symbols.map((n) => `${n.id} ${String(n.data?.['kind'])}`).toSorted(order)).toEqual(
+      [`${S_A} module`, `${S_F} function`, `${S_B} namespace`].toSorted(order),
+    );
+  });
+
+  it('only a SYMBOL is swept: a TAG the write leaves with no incoming edge stays', async () => {
+    const store = await seeded();
+    const A_CALL = 'file:a.py:CALL:$root:0';
+    const tag: NodeRow = { label: 'TAG', key: 'lonely', properties: { name: 'lonely' } };
+    await store.write(
+      replace(
+        'a.py',
+        2,
+        REV_A2,
+        [...aRows(REV_A2), code('CALL', A_CALL, 'a.py', REV_A2, 'h'), tag],
+        [...A_EDGES, e('TAGGED_BY', CALL(A_CALL), ['TAG', 'lonely'])],
+      ),
+    );
+    expect(await store.write(writeA(3))).toEqual(applied(5, 4, 3));
+    expect(await store.nodeKeys('TAG')).toEqual(['lonely']);
+    expect((await store.readAll()).edges.filter((x) => x.type === 'TAGGED_BY')).toEqual([]);
+  });
+
+  it('a write that is not applied sweeps nothing: stale-seq and revision-unchanged', async () => {
+    const store = await seeded();
+    await store.write(quietB(2));
+    const before = await graphAndAudit(store);
+    expect(await store.write(aWithoutF(1, REV_A2))).toEqual(
+      notApplied({ reason: 'stale-seq', current: 1 }),
+    );
+    expect(await store.write(del('a.py', 1))).toEqual(
+      notApplied({ reason: 'stale-seq', current: 1 }),
+    );
+    // The code tier's last revision with no resolve edge on either side (decision 138).
+    expect(await store.write(aWithoutF(2, REV_A))).toEqual(
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_A }),
+    );
+    expect(await graphAndAudit(store)).toEqual(before);
+    expect(await store.nodeKeys('SYMBOL')).toContain(S_F);
+  });
+
+  it('a write that throws sweeps nothing (INV-20)', async () => {
+    const store = await seeded();
+    await store.write(quietB(2));
+    const before = await everything(store);
+    // An edge onto b.py's MODULE (quietB left b.py no CALL): OWNERSHIP_VIOLATION, after the rows.
+    const onto = e('DECLARES', MOD(A_MOD), MOD(B_MOD));
+    expect(await rejection(store.write(aWithoutF(2, REV_A2, [onto])))).toBe(O);
+    expect(await everything(store)).toEqual(before);
+  });
+
+  it('follows ALIAS_OF: a SYMBOL only an orphan reached goes in the same write', async () => {
+    const store = await seeded();
+    const S_Z = '`0.py`/z.';
+    await store.write(
+      replace(
+        'a.py',
+        2,
+        REV_A2,
+        [...aRows(REV_A2), sym(S_Z, 'variable')],
+        [...A_EDGES, e('ALIAS_OF', SYM(S_A), SYM(S_Z))],
+      ),
+    );
+    expect(await store.nodeKeys('SYMBOL')).toContain(S_Z);
+    // a.py's MODULE and METHOD, S_A (its DEFINES gone), then S_Z (S_A's ALIAS_OF gone); S_F stays.
+    expect(await store.write(del('a.py', 3))).toEqual(sweeping(applied(0, 0, 4), [S_Z, S_A]));
+    expect((await store.nodeKeys('SYMBOL')).toSorted(order)).toEqual([S_F, S_B].toSorted(order));
   });
 });
 

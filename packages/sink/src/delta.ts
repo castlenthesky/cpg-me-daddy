@@ -21,7 +21,10 @@ function isSinkFailureKind(value: unknown): value is SinkFailureKind {
   return typeof value === 'string' && SINK_FAILURE_KINDS.has(value);
 }
 
-/** undefined = nothing changed = never delivered (producer_may_not). */
+/**
+ * undefined = nothing changed = never delivered (producer_may_not). A delta whose only content is a
+ * non-empty `removedSymbolIds` changed something, so it is delivered (BMO-147).
+ */
 export function makeDelta(parts: GraphDelta): DeliverableDelta | undefined {
   // REAL
   return isDeliverableDelta(parts) ? parts : undefined;
@@ -65,7 +68,7 @@ export function classifyFailure(value: unknown): SinkFailureKind {
 /**
  * Throws a `malformed` SinkError unless every added edge's endpoints exist after the delta applies
  * to a graph holding `priorNodeIds` (INV-18). Removals happen first, so an edge onto a node the
- * same delta removes is dangling.
+ * same delta removes (by `removedNodeIds` or `removedSymbolIds`) is dangling.
  */
 export function assertDeltaWellFormed(
   delta: GraphDelta,

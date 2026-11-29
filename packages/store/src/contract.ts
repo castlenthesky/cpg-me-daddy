@@ -77,6 +77,12 @@ export interface WriteReceipt {
   readonly statementCount: number;
   readonly durationMs: number;
   readonly degraded?: readonly string[];
+  /**
+   * replace-file and delete-file only (owner decision 2026-11-29, BMO-147; INV-25): every SYMBOL id
+   * the write's orphan sweep removed, sorted by code unit, each once. Present only when it removed
+   * one; `nodesDeleted` counts them.
+   */
+  readonly removedSymbolIds?: readonly string[];
 }
 
 export interface FileState {

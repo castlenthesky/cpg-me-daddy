@@ -178,6 +178,38 @@ function removeFileOwnedSubgraph(
   return { keptNodes, keptEdges, nodesDeleted };
 }
 
+/** What sweepOrphanSymbols leaves and what it took. */
+export interface OrphanSweep {
+  /** The input nodes it kept, in their input order. */
+  readonly nodes: readonly GraphNode[];
+  /** The input edges it kept, in their input order. */
+  readonly edges: readonly GraphEdge[];
+  /** The ids it removed, sorted by code unit (`<`), each once. */
+  readonly removed: readonly string[];
+}
+
+/**
+ * The orphan sweep (owner decision 2026-11-29, BMO-147; C-STORE INV-25), over a graph a write has
+ * just produced and the ids that write touched.
+ * - Only a node of type `SYMBOL` is ever removed. A candidate that is not the id of a SYMBOL in
+ *   `nodes` (a file-owned id, a TAG, a FILE, an id no node has) is ignored, and a SYMBOL that is not
+ *   a candidate is never looked at: the sweep is local to the write, never a scan of the graph.
+ * - A candidate SYMBOL that no edge of `edges` targets (an edge of any type, DEFINES included) is
+ *   removed, with every edge whose source or target it is. Each SYMBOL that one of those edges
+ *   targeted becomes a candidate in turn, so a chain of SYMBOL -> SYMBOL edges (ALIAS_OF) that only
+ *   the removed SYMBOL reached goes whole. A SYMBOL that any surviving edge targets stays.
+ * - The result is a function of the inputs alone: the order of `candidates` plays no part.
+ * Pure: neither input is changed and nothing of the result is shared with a caller's array.
+ */
+export function sweepOrphanSymbols(
+  _nodes: readonly GraphNode[],
+  _edges: readonly GraphEdge[],
+  _candidates: Iterable<string>,
+): OrphanSweep {
+  // SEAT (RED, BMO-147)
+  throw new Error('SEAT: sweepOrphanSymbols lands with BMO-147');
+}
+
 function notAppliedResult(
   graph: GraphPayload,
   file: CodeTierFile,
@@ -353,6 +385,15 @@ function applyEdges(
  *   TAG, DIRECTORY, COMMUNITY and META_DATA nodes are never in it (INV-12, C-MODEL I-15).
  * - Applied: `statementCount` 1 and one audit entry `{ scope: { kind: 'file', file }, nodesDeleted,
  *   calledBy: op.kind }`. The graph's `seq` (the GraphSink half's) is never moved.
+ * - The orphan sweep (owner decision 2026-11-29, BMO-147, superseding decision 104; C-STORE INV-25)
+ *   ends every applied write, inside the same statement: `sweepOrphanSymbols` over the graph the
+ *   write produced, its candidates every endpoint of an edge the write removed (the edges incident
+ *   to the deleted file-owned subgraph, whichever end is the file's) and, for a replace-file, the key
+ *   of each of the op's SYMBOL rows. The graph returned is the swept one. When it removed any id,
+ *   the receipt's `removedSymbolIds` is its `removed` (absent otherwise), and the receipt's and the
+ *   audit entry's `nodesDeleted` count them on top of the subgraph's nodes: a SYMBOL row this op
+ *   merged and the sweep removed counts too (the op wrote it and the statement deleted it). A write
+ *   that is not applied, or that throws, sweeps nothing.
  *
  * replace-file:
  * - `revision_id` equal to the record's AND resolve edges equal to the stored ones is `applied:
@@ -387,9 +428,10 @@ function applyEdges(
  * - Receipt: `nodesWritten` = rows, `edgesWritten` = edge rows, `nodesDeleted` = the subgraph's
  *   nodes. The record becomes `{ seq, revision_id }`.
  *
- * delete-file deletes the file-owned subgraph and nothing else (the FILE keeps every property; a
- * SYMBOL the file minted stays, decision 104). It needs no FILE. Receipt: `nodesWritten` 0,
- * `edgesWritten` 0. The record becomes `{ seq, revision_id: undefined }`.
+ * delete-file deletes the file-owned subgraph, then sweeps (the FILE keeps every property; a SYMBOL
+ * the file minted stays while another file's edge still targets it, so identity-invariants reports
+ * that edge, BMO-50 line 3). It needs no FILE. Receipt: `nodesWritten` 0, `edgesWritten` 0. The
+ * record becomes `{ seq, revision_id: undefined }`.
  */
 export function writeFileOp(
   graph: GraphPayload,

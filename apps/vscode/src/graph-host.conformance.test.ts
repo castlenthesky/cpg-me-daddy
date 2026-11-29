@@ -384,6 +384,28 @@ describe('I-8: the merged payload is applyGraphDelta(payload, delta)', () => {
   });
 });
 
+// Owner decision 2026-11-29 (BMO-147): a code delta names the SYMBOLs its store write swept in
+// removedSymbolIds (C-MODEL I-15 as amended); the panel drops them as it drops removedNodeIds.
+describe('I-8 and BMO-147: removedSymbolIds', () => {
+  it('drops the SYMBOLs a delta names in removedSymbolIds, with their edges, and posts it as it came', async () => {
+    const { host, heard } = await readyHost();
+    const add = delta(5, {
+      producer: 'code',
+      addedNodes: [{ id: 's', type: 'SYMBOL' }],
+      addedEdges: [{ source: 'f', target: 's', type: 'DEFINES' }],
+    });
+    const sweep = delta(6, {
+      producer: 'code',
+      addedNodes: [],
+      addedEdges: [],
+      removedSymbolIds: ['s'],
+    });
+    for (const next of [add, sweep]) await host.onDelta(next, live(next));
+    expect(host.snapshot()).toStrictEqual({ seq: 6, nodes: P.nodes, edges: P.edges });
+    expect(heard()).toStrictEqual([deltaOf(add), deltaOf(sweep)]);
+  });
+});
+
 describe('I-8, round two (review a1): the merge is by owner, not a whole-node replace', () => {
   it("keeps the code tier's key when the filesystem tier re-adds a FILE, and the reverse", async () => {
     const { host, heard } = await readyHost();
