@@ -1,6 +1,7 @@
-// REAL (U6c.3a, BMO-58; controller decision 141): basedpyright over stdio, out of band, driven by
-// @cpg/resolve's createLspConnection. The process is spawned through a ProcessHost, never here.
-import { join } from 'node:path';
+// REAL (U6c.3a and U6c.3c, BMO-58; controller decisions 141 and 159): basedpyright over stdio, out
+// of band, driven by @cpg/resolve's createLspConnection, and its build's --version. Processes are
+// spawned through a ProcessHost, never here.
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { SourceRange, WorkspacePath } from '@cpg/model';
 import {
@@ -171,11 +172,48 @@ export const VERSION_BINARY = 'basedpyright';
  * within `timeoutMs` (then the child is killed). Never rejects.
  */
 export function oracleVersion(
-  _host: ProcessHost,
-  _command: string,
-  _timeoutMs: number,
+  host: ProcessHost,
+  command: string,
+  timeoutMs: number,
 ): Promise<string> {
-  throw new Error('SEAT: oracleVersion (U6c.3c)');
+  let child: ReturnType<ProcessHost['spawn']>;
+  try {
+    child = host.spawn(join(dirname(command), VERSION_BINARY), ['--version']);
+  } catch {
+    return Promise.resolve('unavailable');
+  }
+
+  return new Promise((resolve) => {
+    const chunks: Uint8Array[] = [];
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (value: string): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(value);
+    };
+    timer = setTimeout(() => {
+      child.kill();
+      settle('unavailable');
+    }, timeoutMs);
+
+    child.onStdout((chunk) => {
+      chunks.push(chunk);
+    });
+    child.onExit((code) => {
+      if (code !== 0) {
+        settle('unavailable');
+        return;
+      }
+      const text = Buffer.concat(chunks).toString('utf8');
+      const lines = text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line !== '');
+      settle(lines.length === 0 ? 'unavailable' : lines.join('; '));
+    });
+  });
 }
 
 export type OracleReply =

@@ -1,4 +1,4 @@
-// REAL (U6c.3a and U6c.3b, BMO-58; controller decisions 141-145 and 151): `bun run
+// REAL (U6c.3a, U6c.3b and U6c.3c, BMO-58; controller decisions 141-145 and 151): `bun run
 // harness:resolve`. Indexes each corpus through the engine, asks basedpyright about every site,
 // times a per-save loop on the same warm server, and writes report.json and report.md per corpus.
 import { spawn } from 'node:child_process';
@@ -38,6 +38,7 @@ import {
   type OracleStats,
 } from './oracle';
 import { renderMarkdown, type HarnessReport } from './report';
+import { isStubAlias, stubTextReader } from './stub-alias';
 
 export const USAGE =
   'usage: bun run harness:resolve [root] [--src-roots a,b] [--out dir] [--rounds n]';
@@ -299,6 +300,9 @@ export async function runHarness(
     return 2;
   }
 
+  const version = await io.oracleVersion(command);
+  const stubText = stubTextReader(io.readText);
+
   const outBase = args.out ?? join(repoRoot, 'test/harness/resolver/out');
   let maxExitCode: 0 | 1 = 0;
 
@@ -373,12 +377,15 @@ export async function runHarness(
         site: entry.site,
         resolver: entry.resolver,
         oracle: oracleAnswer,
-        verdict: classify(entry.resolver, oracleAnswer),
+        verdict: isStubAlias(entry.resolver, oracleAnswer, stubText)
+          ? 'stub-alias'
+          : classify(entry.resolver, oracleAnswer),
       };
     });
 
     const kinds = tabulate(rows);
     const disagreements = rows.filter((row) => row.verdict === 'disagree');
+    const stubAliases = rows.filter((row) => row.verdict === 'stub-alias');
     const golden =
       corpus.goldenPath !== undefined
         ? checkGolden(parseGolden(io.readText(corpus.goldenPath)), rows, run.definitions)
@@ -392,16 +399,14 @@ export async function runHarness(
       sourceRoots: args.sourceRoots,
       oracle: {
         command,
-        // SEAT (U6c.3c): io.oracleVersion's answer lands with the implementation.
-        version: 'unavailable',
+        version,
         server: oracle.server,
         pinned: PINNED_BASEDPYRIGHT,
       },
       files: run.files.length,
       kinds,
       disagreements,
-      // SEAT (U6c.3c): the stub-alias rows land with the implementation.
-      stubAliases: [],
+      stubAliases,
       degradation: {
         engine: run.degradation,
         oracle: oracleStats,

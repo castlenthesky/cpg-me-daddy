@@ -1,0 +1,54 @@
+name: Resolver harness
+
+# The resolver harness (U6c.3, BMO-58) against its oracle, every night and by hand (controller
+# decision 151e). `bun run harness:resolve` with no argument runs every golden corpus under
+# fixtures/resolver/, and its exit 1 (a disagreement or a golden problem) or 2 (it could not
+# measure) fails the job. It never runs on a push or a pull request: `bun run check` stays the
+# merge gate, and this job needs a language server a laptop may not have.
+#
+# The oracle is basedpyright 1.40.2 from PyPI, installed with uv (decision 141). `bun run` puts
+# node_modules/.bin first on PATH, where the npm devDependency's copy lives, so CPG_BASEDPYRIGHT
+# names uv's binary. report.json records the binary and its `--version` (decision 154).
+
+on:
+  schedule:
+    - cron: '0 5 * * *' # daily 05:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: resolver-harness-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Tooling telemetry is off everywhere (same as tools/check.mjs).
+  TURBO_TELEMETRY_DISABLED: '1'
+  DO_NOT_TRACK: '1'
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      # A release at least two weeks old (v10.4.0 was 9 days old when this was written).
+      - uses: astral-sh/setup-uv@v10.3.3
+      - run: bun install --frozen-lockfile
+      - run: uv tool install basedpyright==1.40.2
+      - run: echo "CPG_BASEDPYRIGHT=$(uv tool dir --bin)/basedpyright-langserver" >> "$GITHUB_ENV"
+      - run: bun run harness:resolve
+      # Red or green: a failing night's report names the site that failed.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: resolver-harness-report
+          path: test/harness/resolver/out/
+          if-no-files-found: warn

@@ -200,6 +200,7 @@ export function tabulate(rows: readonly SiteRow[]): readonly KindRow[] {
     let resolved = 0;
     let agreeing = 0;
     let disagreements = 0;
+    let stubAliases = 0;
 
     for (const row of rows) {
       if (row.site.kind !== kind) continue;
@@ -219,6 +220,9 @@ export function tabulate(rows: readonly SiteRow[]): readonly KindRow[] {
       if (row.verdict === 'disagree') {
         disagreements += 1;
       }
+      if (row.verdict === 'stub-alias') {
+        stubAliases += 1;
+      }
     }
 
     return {
@@ -228,8 +232,7 @@ export function tabulate(rows: readonly SiteRow[]): readonly KindRow[] {
       resolved,
       agreeing,
       disagreements,
-      // SEAT (U6c.3c): the count of `stub-alias` verdicts lands with the implementation.
-      stubAliases: 0,
+      stubAliases,
       ceiling: sites === 0 ? null : inside / sites,
       recall: inside === 0 ? null : agreeing / inside,
     };
