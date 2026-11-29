@@ -279,6 +279,16 @@ describe('hub (BMO-144 acceptance 3; letter c)', () => {
     });
   });
 
+  it('skipped: each CALL with no CALLS edge adds one; a CALL id is read once (sabotage #10, #14)', () => {
+    // Post-implementation: two CALLs with no edge, one with an external edge, each node given twice.
+    const p = graph('def a.py#f 10; call a.py#f -; call a.py#f -; call a.py#f ext.py#x@external');
+    const twice = { ...p, nodes: [...p.nodes, ...p.nodes.filter((n) => n.type === 'CALL')] };
+    expect(hubs(twice, withHub({})).skipped).toStrictEqual({
+      CALLS: { 'no-edge': 2, external: 1 },
+      IMPORTS: {},
+    });
+  });
+
   it('ANALYZE_DEFAULTS: severity info, top 10, minCount 5', () => {
     expect(hubs(graph(METHODS), ANALYZE_DEFAULTS).findings.map(show)).toStrictEqual([
       'hub/info a.py 9:4-9:5 method f: fan-in 6 (distinct callers) | a.py#f M:b.py a.py#g a.py#h b.py#k c.py#q c.py#z',
