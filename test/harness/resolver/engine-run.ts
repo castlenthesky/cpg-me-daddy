@@ -37,7 +37,7 @@ export interface EngineRun {
   readonly definitions: ReadonlyMap<string, NodeLocation>;
   readonly degradation: EngineDegradation;
   /**
-   * SEAT (U6c.3b, decision 151b): the in-process resolve time of each file, in ms: the sum over the
+   * Decision 151b: the in-process resolve time of each file, in ms: the sum over the
    * links of now() after `resolve` returned less now() just before it was called, in the pass that
    * first recorded the file (the one its sites come from). Keyed by file, in that pass's order.
    */
@@ -144,10 +144,12 @@ function parseResolutionHealth(
  */
 export async function runEngine(options: RunEngineOptions): Promise<EngineRun> {
   const buildLinks = options.links ?? defaultResolvers;
+  const now = options.now ?? (() => performance.now());
   const recordedFiles = new Set<WorkspacePath>();
   const fileSitesOrder: { readonly filePath: WorkspacePath; readonly refs: readonly RefSite[] }[] =
     [];
   const linkTargetsByRef = new Map<string, Set<string>>();
+  const resolveMs = new Map<WorkspacePath, number>();
   let timedOutSites = 0;
 
   function createResolvers(pythonOptions: PythonPathOptions): readonly Resolver[] {
@@ -162,7 +164,13 @@ export async function runEngine(options: RunEngineOptions): Promise<EngineRun> {
           recordedFiles.add(filePath);
           fileSitesOrder.push({ filePath, refs: [...refs] });
         }
+        if (!resolveMs.has(filePath)) {
+          resolveMs.set(filePath, 0);
+        }
+        const t0 = now();
         const batch = await link.resolve(filePath, refs, ctx);
+        const elapsed = now() - t0;
+        resolveMs.set(filePath, (resolveMs.get(filePath) ?? 0) + elapsed);
         timedOutSites += batch.diagnostics.timedOutSites;
         for (const res of batch.resolutions) {
           if (res.target === undefined) continue;
@@ -298,6 +306,6 @@ export async function runEngine(options: RunEngineOptions): Promise<EngineRun> {
     importRanges,
     definitions,
     degradation,
-    resolveMs: new Map(), // SEAT: absent until U6c.3b's implementation
+    resolveMs,
   };
 }

@@ -177,7 +177,7 @@ export interface Oracle {
   readonly server: string;
   ask(site: HarnessSite): Promise<OracleReply>;
   /**
-   * SEAT (U6c.3b, decision 151a): one save. Sends `textDocument/didChange` to the current server,
+   * Decision 151a: one save. Sends `textDocument/didChange` to the current server,
    * `{ textDocument: { uri, version }, contentChanges: [{ text }] }` (the full text, no range), uri
    * as `ask` builds it. version is the file's last one plus one: didOpen is 1, so the first change
    * is 2, and the count carries on across a restart. Never awaits; on a closed server it does
@@ -237,6 +237,7 @@ export async function openOracle(options: OracleOptions): Promise<Oracle> {
   let restarts = 0;
   let errors = 0;
   let isClosed = false;
+  const versions = new Map<WorkspacePath, number>();
 
   function sendAsk(conn: LspConnection, site: HarnessSite): Promise<TimedOutcome> {
     const method =
@@ -308,8 +309,15 @@ export async function openOracle(options: OracleOptions): Promise<Oracle> {
       }
       return toReply(first);
     },
-    change(_file: WorkspacePath, _text: string): void {
-      throw new Error('SEAT: Oracle.change (U6c.3b)');
+    change(file: WorkspacePath, text: string): void {
+      if (isClosed || current.conn.closed) return;
+      const version = (versions.get(file) ?? 1) + 1;
+      versions.set(file, version);
+      const uri = pathToFileURL(join(options.root, file)).href;
+      current.conn.notify('textDocument/didChange', {
+        textDocument: { uri, version },
+        contentChanges: [{ text }],
+      });
     },
     stats(): OracleStats {
       return { timeouts, restarts, errors };

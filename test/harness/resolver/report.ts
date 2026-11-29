@@ -1,9 +1,15 @@
-// REAL (U6c.3a, BMO-58): the report the owner reads, as JSON and as Markdown.
-import type { BudgetReport } from './budget';
+// REAL (U6c.3a and U6c.3b, BMO-58): the report the owner reads, as JSON and as Markdown.
+import {
+  BUDGET_MS,
+  PLAN_PER_FILE_MS,
+  REFERENCE_LOC,
+  type BudgetReport,
+  type Statement,
+} from './budget';
 import type { KindRow, SiteRow } from './compare';
 import type { EngineDegradation } from './engine-run';
 import type { GoldenProblem, GoldenResult } from './golden';
-import type { LatencyReport } from './latency';
+import type { Distribution, LatencyReport, MachineLoad } from './latency';
 import type { OracleStats } from './oracle';
 
 export interface HarnessReport {
@@ -58,6 +64,25 @@ function formatGoldenProblem(p: GoldenProblem): string {
   return `- no-site ${p.ref.file}:${String(p.ref.line)}:${String(p.ref.column)} ${p.ref.kind} expected ${p.ref.target}`;
 }
 
+function formatMachineLoad(m: MachineLoad): string {
+  if ('unavailable' in m) {
+    return `unavailable (${m.unavailable})`;
+  }
+  return `load ${String(m.loadavg[0])} ${String(m.loadavg[1])} ${String(m.loadavg[2])}, ${String(m.memAvailableMb)} MB available`;
+}
+
+function formatDistCells(dist: Distribution | null): readonly [string, string, string, string] {
+  if (dist === null) return ['-', '-', '-', '-'];
+  return [dist.p50.toFixed(1), dist.p95.toFixed(1), dist.p99.toFixed(1), dist.max.toFixed(1)];
+}
+
+function formatStatement(s: Statement): string {
+  const roleLabel =
+    s.role === 'median' ? 'median-size file' : `nearest file to ${String(REFERENCE_LOC)} LOC`;
+  const inProcess = s.inProcessMs === null ? 'n/a' : `${s.inProcessMs.toFixed(1)} ms`;
+  return `- ${roleLabel} \`${s.file}\` (${String(s.loc)} LOC, ${String(s.sites)} sites): RESOLVE p95 ${s.resolveP95Ms.toFixed(1)} ms, T0->T3 ${s.totalMs.toFixed(1)} ms at p95: **${s.verdict}**; in-process resolve ${inProcess}`;
+}
+
 /** `(x * 100).toFixed(1)` followed by `%`; `n/a` for null. */
 export function percent(x: number | null): string {
   return x === null ? 'n/a' : `${(x * 100).toFixed(1)}%`;
@@ -87,7 +112,7 @@ export function siteLabel(row: SiteRow): string {
  *   problems, <oracle mismatches> oracle mismatches`, then one line per problem (`- <problem> <file>:<line>:<column> <kind> expected <target>[, got <got>]`; an unlisted one uses its row's
  *   siteLabel and kind, `got <got>`), then one line per oracle mismatch (`- oracle <file>:<line>:<column> <kind> expected <target>`).
  *
- * SEAT (U6c.3b): two sections after every other one, ms values `toFixed(1)` throughout.
+ * Two sections after every other one, ms values `toFixed(1)` throughout.
  * - With latency: `## Latency per save`, a line `<rounds> rounds, <concurrency> asks in flight,
  *   <files> files saved; failures <timeout> timeout, <error> error, <unavailable> unavailable`, a
  *   line `machine before <m>; after <m>` (m: `load <1m> <5m> <15m>, <mb> MB available`, each number
@@ -200,6 +225,112 @@ export function renderMarkdown(report: HarnessReport): string {
       );
     }
     lines.push('');
+  }
+
+  if (report.latency !== undefined) {
+    const l = report.latency;
+    lines.push(
+      '## Latency per save',
+      '',
+      `${String(l.rounds)} rounds, ${String(l.concurrency)} asks in flight, ${String(l.files.length)} files saved; failures ${String(l.failures.timeout)} timeout, ${String(l.failures.error)} error, ${String(l.failures.unavailable)} unavailable`,
+      `machine before ${formatMachineLoad(l.machine.before)}; after ${formatMachineLoad(l.machine.after)}`,
+      '',
+      tableRow([
+        'by',
+        'bucket',
+        'files',
+        'saves',
+        'file p50',
+        'file p95',
+        'file p99',
+        'file max',
+        'site p50',
+        'site p95',
+        'site p99',
+        'site max',
+      ]),
+      tableRow([
+        '---',
+        '---',
+        '---',
+        '---',
+        '---',
+        '---',
+        '---',
+        '---',
+        '---',
+        '---',
+        '---',
+        '---',
+      ]),
+      ...l.rows.map((row) =>
+        tableRow([
+          row.by,
+          row.bucket,
+          String(row.files),
+          String(row.saves),
+          ...formatDistCells(row.perFile),
+          ...formatDistCells(row.perSite),
+        ]),
+      ),
+      '',
+    );
+  }
+
+  if (report.budget !== undefined) {
+    const b = report.budget;
+    lines.push(
+      '## The 2 s statement',
+      '',
+      `fixed legs ${b.fixedMs.toFixed(1)} ms (M-BUDGET-assembled less RESOLVE), against ${String(BUDGET_MS)} ms`,
+      ...b.statements.map(formatStatement),
+    );
+    if (b.statements.some((s) => s.verdict === 'fails')) {
+      const fitting = b.buckets
+        .filter((bucket) => bucket.verdict === 'fits')
+        .map((bucket) => `\`${bucket.by} ${bucket.bucket}\``);
+      const failing = b.buckets
+        .filter((bucket) => bucket.verdict === 'fails')
+        .map((bucket) => `\`${bucket.by} ${bucket.bucket}\``);
+      const fitText = fitting.length === 0 ? 'none' : fitting.join(', ');
+      const failText = failing.length === 0 ? 'none' : failing.join(', ');
+      lines.push(
+        `DQ-05 restated per measured budget: under 2 s at p95 for ${fitText}; not for ${failText}`,
+      );
+    }
+    const bp = b.breakPoints;
+    const fitClause =
+      bp.fit === null
+        ? 'no fit'
+        : `${bp.fit.interceptMs.toFixed(1)} ms + ${bp.fit.msPerSite.toFixed(1)} ms per site (r2 ${bp.fit.r2.toFixed(3)})`;
+    const planSites = bp.sitesAtPlanPerFileMs === null ? 'n/a' : bp.sitesAtPlanPerFileMs.toFixed(1);
+    const budgetSites = bp.sitesAtBudget === null ? 'n/a' : bp.sitesAtBudget.toFixed(1);
+    const density = bp.sitesPerLoc === null ? 'n/a' : bp.sitesPerLoc.toFixed(4);
+    const resolveBudgetMs = (BUDGET_MS - b.fixedMs).toFixed(1);
+    lines.push(
+      `break points: ${fitClause}; perFileMs ${String(PLAN_PER_FILE_MS)} at ${planSites} sites; the ${resolveBudgetMs} ms RESOLVE budget at ${budgetSites} sites; ${density} sites per LOC`,
+    );
+    const ip = b.inProcess;
+    lines.push(
+      ip === null
+        ? 'in-process resolve per file: n/a'
+        : `in-process resolve per file: p50 ${ip.p50.toFixed(1)} p95 ${ip.p95.toFixed(1)} p99 ${ip.p99.toFixed(1)} max ${ip.max.toFixed(1)} ms over ${String(ip.n)} files`,
+    );
+    lines.push(
+      '',
+      tableRow(['by', 'bucket', 'RESOLVE p95', 'T0->T3 p95', 'verdict']),
+      tableRow(['---', '---', '---', '---', '---']),
+      ...b.buckets.map((bucket) =>
+        tableRow([
+          bucket.by,
+          bucket.bucket,
+          bucket.resolveP95Ms.toFixed(1),
+          bucket.totalMs.toFixed(1),
+          bucket.verdict,
+        ]),
+      ),
+      '',
+    );
   }
 
   return lines.join('\n');

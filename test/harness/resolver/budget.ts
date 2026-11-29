@@ -1,7 +1,7 @@
-// SEAT (U6c.3b, BMO-58; controller decision 151b and c): the 2 s statement and the break points,
+// REAL (U6c.3b, BMO-58; controller decision 151b and c): the 2 s statement and the break points,
 // re-cut from the measured per-save loop. It states numbers; it changes no code default.
 import type { WorkspacePath } from '@cpg/model';
-import type { Distribution, LatencyReport } from './latency';
+import { distribution, type Distribution, type LatencyReport } from './latency';
 
 /** DQ-05: T0->T3 < 2 s. */
 export const BUDGET_MS = 2000;
@@ -75,15 +75,52 @@ export interface BudgetReport {
   readonly inProcess: Distribution | null;
 }
 
-function seat(name: string): never {
-  throw new Error(`SEAT: ${name} (U6c.3b)`);
-}
-
 /** Ordinary least squares y = a + b·x; null for fewer than 2 distinct x. */
-export function fitLine(
-  _points: readonly { readonly x: number; readonly y: number }[],
-): Fit | null {
-  return seat('fitLine');
+export function fitLine(points: readonly { readonly x: number; readonly y: number }[]): Fit | null {
+  const n = points.length;
+  if (n < 2) return null;
+  const first = points[0];
+  if (first === undefined || points.every((p) => p.x === first.x)) {
+    return null;
+  }
+
+  let sumX = 0;
+  let sumY = 0;
+  for (const p of points) {
+    sumX += p.x;
+    sumY += p.y;
+  }
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+
+  let sxx = 0;
+  let sxy = 0;
+  let ssTot = 0;
+  for (const p of points) {
+    const dx = p.x - meanX;
+    const dy = p.y - meanY;
+    sxx += dx * dx;
+    sxy += dx * dy;
+    ssTot += dy * dy;
+  }
+  if (sxx === 0) return null;
+
+  const msPerSite = sxy / sxx;
+  const interceptMs = meanY - msPerSite * meanX;
+  const allSameY = points.every((p) => p.y === first.y);
+  let r2: number;
+  if (allSameY || ssTot === 0) {
+    r2 = 1;
+  } else {
+    let ssRes = 0;
+    for (const p of points) {
+      const residual = p.y - (interceptMs + msPerSite * p.x);
+      ssRes += residual * residual;
+    }
+    r2 = 1 - ssRes / ssTot;
+  }
+
+  return { interceptMs, msPerSite, r2 };
 }
 
 /**
@@ -94,8 +131,95 @@ export function fitLine(
  * (sites, saveMs) pair of every file and round.
  */
 export function budgetReport(
-  _latency: LatencyReport,
-  _inProcess: ReadonlyMap<WorkspacePath, number>,
+  latency: LatencyReport,
+  inProcess: ReadonlyMap<WorkspacePath, number>,
 ): BudgetReport {
-  return seat('budgetReport');
+  const fixedMs = FIXED_LEGS.reduce((sum, leg) => sum + leg.ms, 0);
+
+  const makeStatement = (
+    role: Statement['role'],
+    entry: LatencyReport['files'][number],
+  ): Statement => {
+    const resolveP95Ms = distribution(entry.saveMs)?.p95 ?? 0;
+    const totalMs = fixedMs + resolveP95Ms;
+    return {
+      role,
+      file: entry.file,
+      loc: entry.loc,
+      sites: entry.sites,
+      resolveP95Ms,
+      totalMs,
+      verdict: totalMs < BUDGET_MS ? 'fits' : 'fails',
+      inProcessMs: inProcess.get(entry.file) ?? null,
+    };
+  };
+
+  const statements: Statement[] = [];
+  if (latency.files.length > 0) {
+    const ordered = latency.files.toSorted((a, b) => {
+      if (a.loc !== b.loc) return a.loc - b.loc;
+      if (a.file < b.file) return -1;
+      if (a.file > b.file) return 1;
+      return 0;
+    });
+    const medianFile = ordered[Math.floor((ordered.length - 1) / 2)];
+    let referenceFile = ordered[0];
+    if (referenceFile !== undefined) {
+      let bestDist = Math.abs(referenceFile.loc - REFERENCE_LOC);
+      for (let i = 1; i < ordered.length; i += 1) {
+        const candidate = ordered[i];
+        if (candidate === undefined) continue;
+        const dist = Math.abs(candidate.loc - REFERENCE_LOC);
+        if (dist < bestDist) {
+          bestDist = dist;
+          referenceFile = candidate;
+        }
+      }
+    }
+    if (medianFile !== undefined) statements.push(makeStatement('median', medianFile));
+    if (referenceFile !== undefined) statements.push(makeStatement('reference', referenceFile));
+  }
+
+  const buckets: BucketVerdict[] = [];
+  for (const row of latency.rows) {
+    if (row.by !== 'loc' && row.by !== 'sites') continue;
+    const resolveP95Ms = row.perFile.p95;
+    const totalMs = fixedMs + resolveP95Ms;
+    buckets.push({
+      by: row.by,
+      bucket: row.bucket,
+      resolveP95Ms,
+      totalMs,
+      verdict: totalMs < BUDGET_MS ? 'fits' : 'fails',
+    });
+  }
+
+  const points: { readonly x: number; readonly y: number }[] = [];
+  let totalSites = 0;
+  let totalLoc = 0;
+  for (const entry of latency.files) {
+    totalSites += entry.sites;
+    totalLoc += entry.loc;
+    for (const ms of entry.saveMs) {
+      points.push({ x: entry.sites, y: ms });
+    }
+  }
+  const fit = fitLine(points);
+  const positiveSlope = fit !== null && fit.msPerSite > 0;
+  const breakPoints: BreakPoints = {
+    fit,
+    sitesAtPlanPerFileMs: positiveSlope
+      ? (PLAN_PER_FILE_MS - fit.interceptMs) / fit.msPerSite
+      : null,
+    sitesAtBudget: positiveSlope ? (BUDGET_MS - fixedMs - fit.interceptMs) / fit.msPerSite : null,
+    sitesPerLoc: totalLoc === 0 ? null : totalSites / totalLoc,
+  };
+
+  return {
+    fixedMs,
+    statements,
+    buckets,
+    breakPoints,
+    inProcess: distribution([...inProcess.values()]),
+  };
 }
