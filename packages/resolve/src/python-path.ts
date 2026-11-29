@@ -130,6 +130,12 @@ export interface PythonPathOptions {
  *       `__init__.py`/`__init__.pyi` and the module `imported` under M's directory is found:
  *       unresolved `module-binding` (a submodule);
  *     - else unresolved `name-not-exported`.
+ * - `module` (controller decisions 148, 155): an `unresolved` answer whose own binding (h = 0) found
+ *   its module M carries `module`: the submodule file found under M's directory when the answer is
+ *   the submodule `module-binding` at h = 0, else M (a whole-module import, `name-not-exported`,
+ *   `reexport-depth`, and every answer reached through a re-export, whatever its reason). A
+ *   `wildcard` answer, a `module-not-found` at h = 0, a `resolved` answer and a site with no
+ *   `importBinding` carry none.
  *
  * Per-scope import bindings (controller decisions 129, 133): each `import` site binds
  * `importBinding.local` (a wildcard binds nothing) in its own `ref.scope` (`$root`, a METHOD's id,
@@ -298,7 +304,11 @@ export class PythonPathResolver implements Resolver {
       definitions,
     );
     if (moduleFile === undefined) return unresolved(ref, this.id, 'module-not-found');
-    if (binding.imported === undefined) return unresolved(ref, this.id, 'module-binding');
+    const at0 = (answer: Resolution, module: WorkspacePath = moduleFile): Resolution =>
+      hops === 0 && answer.status === 'unresolved' ? { ...answer, module } : answer;
+    if (binding.imported === undefined) {
+      return at0(unresolved(ref, this.id, 'module-binding'));
+    }
     const fqn = definitions.symbolNamed(moduleFile, binding.imported);
     if (fqn !== undefined) {
       return {
@@ -317,7 +327,7 @@ export class PythonPathResolver implements Resolver {
         if (candidate.local !== binding.imported) continue;
         if (this.isOwnSubmoduleImport(moduleFile, candidate, definitions)) break;
         if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
-        return this.resolveBinding(moduleFile, ref, candidate, definitions, hops + 1);
+        return at0(this.resolveBinding(moduleFile, ref, candidate, definitions, hops + 1));
       }
       const wildcardFile = this.findModule(
         moduleFile,
@@ -333,7 +343,7 @@ export class PythonPathResolver implements Resolver {
         all === null ||
         (all === undefined ? !binding.imported.startsWith('_') : all.includes(binding.imported));
       if (!visible) continue;
-      if (all === null) return unresolved(ref, this.id, 'name-not-exported');
+      if (all === null) return at0(unresolved(ref, this.id, 'name-not-exported'));
       if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
       return {
         refId: ref.id,
@@ -343,13 +353,13 @@ export class PythonPathResolver implements Resolver {
         confidence: 0.6,
       };
     }
-    if (
-      isPackageInit(moduleFile) &&
-      findUnder(dirOf(moduleFile), binding.imported, definitions) !== undefined
-    ) {
-      return unresolved(ref, this.id, 'module-binding');
+    const submodule = isPackageInit(moduleFile)
+      ? findUnder(dirOf(moduleFile), binding.imported, definitions)
+      : undefined;
+    if (submodule !== undefined) {
+      return at0(unresolved(ref, this.id, 'module-binding'), submodule);
     }
-    return unresolved(ref, this.id, 'name-not-exported');
+    return at0(unresolved(ref, this.id, 'name-not-exported'));
   }
 
   private resolveCall(

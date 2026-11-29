@@ -2,7 +2,9 @@
 
 Status: the C-SINK types and MemoryStore, both halves: the GraphSink (U2a.2b) and the GraphStore (U2a.2c),
 whose replace-file and delete-file are `file-writes.ts` (U6a.3-1, controller decisions 97 and 98; U6c.2b, decision 138: a
-replace-file at an unchanged revision applies when its CALLS/IMPORTS/INHERITS_FROM edges differ from the stored ones), and
+replace-file at an unchanged revision applies when its CALLS/IMPORTS/INHERITS_FROM edges differ from the stored ones;
+U6d.1b, decisions 148 and 155: or when its file-owned nodes' resolution carrier, `resolution_status`, `resolution_reason` and
+`target_module`, differs), and
 `nextWriteSeq()`, the code tier's write seq (U6a.3-2, decision 98a: SINK is the one allocator).
 Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
 

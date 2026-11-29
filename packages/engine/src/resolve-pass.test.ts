@@ -4,12 +4,14 @@
 // 4, external/builtin, 1), from controller decisions 121 (restarts), 123 (one CALLS edge per pair),
 // 131 (auto source roots) and 139 (the resolver's CALLS replaces the I11 edge of that CALL), from the
 // stub's step 4 for the held files a save re-resolves (U6c.2b), and from the extractor's own output
-// for the input files (the pass's input, never its result). Nothing is captured from running the pass.
+// for the input files (the pass's input, never its result). The resolution carrier (U6d.1b, decisions
+// 148, 155) is read from apply.ts's and python-path.ts's docs applied by hand to the source text.
+// Nothing is captured from running the pass.
 
 import { createHash } from 'node:crypto';
 import type { EdgeElement, ExtractedFile } from '@cpg/extract';
 import { createExtractor } from '@cpg/extract';
-import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { formatRange, isWorkspacePath, validateRowDelta, type WorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import {
   NullResolver,
@@ -827,6 +829,109 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', (
       expect(outcome.dependents).toEqual(isDependent ? ['b.py'] : []);
     },
   );
+});
+
+// U6d.1b (decisions 148, 155): a held unresolved import answer's module is part of the answer, so a
+// change of the module it found alone makes a dependent (it is the IMPORT's target_module).
+const WHOLE = { 'a.py': 'x = 1\n', 'b.py': 'import a\n' };
+const MODULE_VARIANTS: readonly (readonly [string, (r: Resolution) => Resolution, boolean])[] = [
+  ['an equal module (a fresh string)', (r) => ({ ...r, module: wp(['a', 'py'].join('.')) }), false],
+  ['another module', (r) => ({ ...r, module: wp('b.py') }), true],
+  ['no module', ({ module: _module, ...r }) => r, true],
+];
+
+describe('runResolvePass: the module of a held answer (U6d.1b, decision 155)', () => {
+  it.each(MODULE_VARIANTS)('a held unresolved import answer with %s', async (_l, vary, isDep) => {
+    const files = await extract(WHOLE);
+    const first = resolved(await pass(files, {}));
+    const heldB = first.batches.get(wp('b.py'));
+    const bImport = byPath(files, 'b.py').refSites.find((site) => site.kind === 'import');
+    if (heldB === undefined || bImport === undefined) throw new Error('no b.py batch or import');
+    // The precondition: `import a` answers module-binding and names a.py.
+    expect(heldB.resolutions.find((r) => r.refId === bImport.id)).toStrictEqual({
+      refId: bImport.id,
+      status: 'unresolved',
+      resolvedBy: 'python-path',
+      confidence: 0,
+      reason: 'module-binding',
+      module: 'a.py',
+    });
+    const variant: ResolveBatch = {
+      ...heldB,
+      resolutions: heldB.resolutions.map((r) => (r.refId === bImport.id ? vary(r) : r)),
+    };
+    const outcome = resolved(
+      await pass(files, {
+        held: new Map([...first.batches, [wp('b.py'), variant]]),
+        resolve: new Set([wp('a.py')]),
+      }),
+    );
+    expect(outcome.dependents).toEqual(isDep ? ['b.py'] : []);
+  });
+});
+
+// U6d.1b (decisions 148, 155): x.py's first import binds `gone` (y.py has no such name:
+// name-not-exported, module y.py) and `f` (resolved: an IMPORTS edge); `import y` is module-binding to
+// y.py; `nope()` binds nothing (no-definition, and no I11 edge); `f()` resolves through the $root
+// import (a CALLS edge).
+const CARRIER = {
+  'x.py': 'from y import gone, f\nimport y\nnope()\nf()\n',
+  'y.py': 'def f():\n    pass\n',
+};
+const X_CARRIED: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+  'file:x.py:IMPORT:$root:0': {
+    resolution_status: ['unresolved', ''],
+    resolution_reason: ['name-not-exported', ''],
+    target_module: ['y.py', ''],
+  },
+  'file:x.py:IMPORT:$root:1': {
+    resolution_status: ['unresolved'],
+    resolution_reason: ['module-binding'],
+    target_module: ['y.py'],
+  },
+  'file:x.py:CALL:$root:0': { resolution_status: 'unresolved', resolution_reason: 'no-definition' },
+};
+
+describe('runResolvePass: the resolution carrier on the nodes (U6d.1b, decisions 148, 155)', () => {
+  it('each IMPORT and CALL with an edgeless answer carries it; every other node is the extracted one', async () => {
+    const files = await extract(CARRIER);
+    const outcome = resolved(await pass(files, {}));
+    const input = byPath(files, 'x.py');
+    // The precondition: the extractor gave the nodes named, and none carries anything yet.
+    expect(
+      Object.keys(X_CARRIED).filter((id) => input.nodes.some((n) => n.id === id)),
+    ).toHaveLength(3);
+    expect(input.nodes.filter((n) => 'resolution_status' in n.properties)).toEqual([]);
+    expect(fileOf(outcome, 'x.py').file.nodes).toStrictEqual(
+      input.nodes.map((n) => {
+        const carried = X_CARRIED[n.id];
+        return carried === undefined ? n : { ...n, properties: { ...n.properties, ...carried } };
+      }),
+    );
+    expect(fileOf(outcome, 'y.py').file.nodes).toStrictEqual(byPath(files, 'y.py').nodes);
+    expect(lines(fileOf(outcome, 'x.py').resolved)).toEqual([
+      'CALLS file:x.py:CALL:$root:1 -> `y.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
+      'IMPORTS file:x.py:IMPORT:$root:0 -> `y.py`/f(). {"status":"resolved"}',
+    ]);
+  });
+
+  it('every carried node passes the model schema (decision 148: additive properties)', async () => {
+    const files = await extract(CARRIER);
+    const x = fileOf(resolved(await pass(files, {})), 'x.py').file;
+    const carried = x.nodes.filter((n) => 'resolution_status' in n.properties);
+    expect(carried.map((n) => n.id).toSorted()).toEqual(Object.keys(X_CARRIED).toSorted());
+    const rows = carried.map((n) => ({
+      labels: ['CPG', n.label],
+      properties: {
+        ...n.properties,
+        id: n.id,
+        file: n.file,
+        revision_id: n.revision_id,
+        range: formatRange(n.range),
+      },
+    }));
+    expect(validateRowDelta({ nodes: rows, edges: [] })).toEqual({ ok: true, problems: [] });
+  });
 });
 
 describe('runResolvePass: the summary (controller decision 121, INV-25)', () => {
