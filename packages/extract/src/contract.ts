@@ -163,6 +163,18 @@ export interface RefSite {
   };
   /** Why this site will produce no edge, when the extractor already knows (I12). */
   readonly declined?: ResolutionReason;
+  /**
+   * Only on a `call` site whose callee is an attribute of an expression that is not a name chain (a
+   * call result, subscript, parenthesised expression, literal: `f().m()`, `a[0].m()`, `"".join()`):
+   * `nameParts` then holds the attribute alone and no receiver site exists (controller decision 147a).
+   */
+  readonly computedReceiver?: true;
+  /**
+   * Only on a bare-name `call` site (one name part, no receiver) whose name Python's local-scope rule
+   * binds in an enclosing function scope by a form other than an import alone (controller decision
+   * 147b; Pass B's walkCalls says which): it does not call an outer definition of that name.
+   */
+  readonly boundLocally?: true;
 }
 
 // ── The result ──
@@ -410,6 +422,26 @@ export type ExpressionVerdict =
   | { readonly emits: 'none'; readonly descend: 'transparent' }
   | { readonly emits: 'none'; readonly descend: 'stop' };
 
+/**
+ * What one function scope binds (controller decision 147b): LanguageAdapter.functionScope's answer
+ * for a node that opens one.
+ */
+export interface FunctionScope {
+  /**
+   * Every name the scope binds by a form other than an import, in any order, repeats allowed, minus
+   * the names a `global` or `nonlocal` statement of the scope declares.
+   */
+  readonly bound: readonly string[];
+  /** Every name an import statement of the scope binds (its local name; a wildcard binds none). */
+  readonly imported: readonly string[];
+  /**
+   * The descendants that the enclosing scope evaluates, each with everything under it (a lambda's
+   * parameter list, a comprehension's first iterable). The walker visits them in the enclosing
+   * scope and visits everything else under the node in this one.
+   */
+  readonly outside: readonly SyntaxNode[];
+}
+
 export interface LanguageAdapter {
   readonly grammarId: GrammarId;
   /** `SYMBOL.language`: a `.tsx` file's adapter still reports `typescript`. */
@@ -429,6 +461,11 @@ export interface LanguageAdapter {
    * `undefined` for any other node.
    */
   compoundChildren?(node: SyntaxNode): readonly SyntaxNode[] | undefined;
+  /**
+   * The function scope a node opens (controller decision 147b, an amendment of this type): what it
+   * binds, for Pass B's `boundLocally`. `undefined` for a node that opens none.
+   */
+  functionScope?(node: SyntaxNode): FunctionScope | undefined;
   coverage(): CoverageManifest;
 }
 
