@@ -19,7 +19,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine } from '../engine';
 import type { StoreTarget } from '../port';
 import { analyze } from './analyze';
-import { compareFindings, importsModuleEdges, indexGraph, type ModuleEdge } from './graph';
+import {
+  compareFindings,
+  findingAt,
+  importsModuleEdges,
+  indexGraph,
+  usableDefiners,
+  type ModuleEdge,
+} from './graph';
 import { components, importCycles } from './import-cycle';
 import { ANALYZE_DEFAULTS, type AnalyzeConfig, type Finding, type FindingSeverity } from './types';
 
@@ -81,10 +88,11 @@ class Builder {
 
 /**
  * One import per line: `<file>:<line> <arrow> [<target file>]`, `#` starts a comment. Arrows:
- * `->` a module-level IMPORT with a resolved IMPORTS edge to FN(target); `fn->` and `class->` the
- * same import in a METHOD or a class body; `->@<status>` an edge with that status (`->@` none at
- * all); `->?` a resolved edge to GONE(target), which nothing DEFINES; `none` and `fn-none` an IMPORT
- * with no IMPORTS edge; `calls->` no import but a module-level CALL with a resolved CALLS edge.
+ * `->` a module-level IMPORT with a resolved IMPORTS edge to FN(target); `->@<status>` an edge with
+ * that status (`->@` none at all); `->?` a resolved edge to GONE(target), which nothing DEFINES;
+ * `none` an IMPORT with no IMPORTS edge; a `fn` or `class` prefix (`fn->`, `class->?`, `fn-none`)
+ * puts the IMPORT in a METHOD or a class body; `calls->` no import but a module-level CALL with a
+ * resolved CALLS edge.
  * A line naming an IMPORT already added adds one more edge to it.
  */
 function build(table: string): Builder {
@@ -112,12 +120,13 @@ function build(table: string): Builder {
     if (b.node(IMP(file, line), 'IMPORT', { file, range: `${line}:0-${line}:30` })) {
       b.edge(scope, 'DECLARES', IMP(file, line));
     }
-    if (arrow === 'none' || arrow === 'fn-none' || target === undefined) continue;
-    if (arrow === '->?') {
+    const kind = arrow.replace(/^(fn|class)/, '').replace(/^-none$/, 'none');
+    if (kind === 'none' || target === undefined) continue;
+    if (kind === '->?') {
       b.node(GONE(target), 'SYMBOL', { fqn: GONE(target) });
       b.edge(IMP(file, line), 'IMPORTS', GONE(target), { status: 'resolved' });
-    } else if (arrow.startsWith('->@')) {
-      const status = arrow.slice(3);
+    } else if (kind.startsWith('->@')) {
+      const status = kind.slice(3);
       b.edge(IMP(file, line), 'IMPORTS', FN(target), status === '' ? undefined : { status });
     } else {
       b.edge(IMP(file, line), 'IMPORTS', FN(target), { status: 'resolved' });
@@ -141,6 +150,16 @@ const cycleAt = (
   nodeIds: [IMP(file, line), ...modules.map(MOD)],
 });
 
+/** A two-module cycle `file` <-> `other`, located at the IMPORT `id`. */
+const hop = (file: string, id: string, range: SourceRange, other: string): Finding => ({
+  ruleId: 'import-cycle',
+  severity: 'warning',
+  message: `import cycle: ${file} -> ${other} -> ${file}`,
+  file: wp(file),
+  range,
+  nodeIds: [id, MOD(file), MOD(other)],
+});
+
 const withCycleSeverity = (severity: FindingSeverity): AnalyzeConfig => ({
   rules: { ...ANALYZE_DEFAULTS.rules, 'import-cycle': { enabled: true, severity } },
 });
@@ -156,13 +175,17 @@ const NEAR = `
   c.py:2 -> a.py            # c reaches the cycle and nothing comes back
   d.py:1 -> e.py
   e.py:4 fn-> d.py          # an import in a function is not module-level
+  e.py:5 fn->@external d.py # nor is its tally
   f.py:1 -> g.py
   g.py:2 ->@external f.py   # not resolved
+  g.py:3 ->@external f.py   # a second one: counts add up
   h.py:1 -> i.py
   i.py:3 ->? h.py           # resolved, but nothing DEFINES the target
   j.py:1 -> k.py
   k.py:2 class-> j.py       # an import in a class body is not module-level
+  k.py:3 class->? j.py      # nor is its tally
   l.py:7 none               # module-level, no IMPORTS edge
+  l.py:9 none               # a second one
   l.py:8 fn-none            # in a function, no IMPORTS edge
   m.py:1 -> n.py
   n.py:1 calls-> m.py       # a call is not an import
@@ -171,7 +194,7 @@ const NEAR = `
   q.py:1 -> r.py
   r.py:2 ->@ambiguous q.py
 `;
-const NEAR_SKIPPED = { external: 1, 'no-definer': 1, 'no-edge': 1, unknown: 1, ambiguous: 1 };
+const NEAR_SKIPPED = { external: 2, 'no-definer': 1, 'no-edge': 2, unknown: 1, ambiguous: 1 };
 
 // ── naming: five components, out of file order in the payload ──
 
@@ -197,6 +220,13 @@ const NAMING = `
   t/c.py:1 -> t/b.py
   t/a.py:1 -> t/b.py
   t/b.py:2 -> t/a.py        # two 2-cycles through b: one component, one finding
+  v/a.py:1 -> v/b.py
+  v/b.py:1 -> v/c.py
+  v/c.py:1 -> v/b.py        # b -> c -> b is shorter, but it does not pass through a
+  v/c.py:2 -> v/a.py
+  w/a.py:1 -> w/c.py
+  w/c.py:1 -> w/b.py
+  w/b.py:1 -> w/a.py        # the cycle is a -> c -> b, not in file order
 `;
 
 const UNLOCATED = `
@@ -226,6 +256,8 @@ describe('import-cycle (BMO-144 acceptance 2; decisions e, 148)', () => {
     const outcome = importCycles(build(NAMING).payload(), ANALYZE_DEFAULTS);
     const P = ['p/a.py', 'p/d.py', 'p/b.py', 'p/c.py', 'p/e.py'];
     const Q = ['q/a.py', 'q/b.py', 'q/c.py', 'q/d.py'];
+    const V = ['v/a.py', 'v/b.py', 'v/c.py'];
+    const W = ['w/a.py', 'w/c.py', 'w/b.py'];
     expect(outcome.findings).toStrictEqual([
       cycleAt(
         "import cycle: p/a.py -> p/d.py -> p/a.py (5 modules in the cycle's component: p/a.py, p/b.py, p/c.py, p/d.py, p/e.py)",
@@ -251,6 +283,8 @@ describe('import-cycle (BMO-144 acceptance 2; decisions e, 148)', () => {
         ['t/a.py', 't/b.py', 't/c.py'],
       ),
       cycleAt('import cycle: u/x.py -> u/y.py -> u/x.py', 'u/x.py', 1, ['u/x.py', 'u/y.py']),
+      cycleAt('import cycle: v/a.py -> v/b.py -> v/c.py -> v/a.py', 'v/a.py', 1, V),
+      cycleAt('import cycle: w/a.py -> w/c.py -> w/b.py -> w/a.py', 'w/a.py', 1, W),
     ]);
     expect(outcome.skipped).toStrictEqual({ IMPORTS: {} });
   });
@@ -283,6 +317,40 @@ describe('import-cycle (BMO-144 acceptance 2; decisions e, 148)', () => {
     ]);
   });
 
+  it('s is the least data.file in code-unit order, not the least id nor a locale order', () => {
+    // Review r2: 'k/B.py' < 'k/a.py' in code units; the locale and the MODULE ids say the other.
+    const b = build('k/a.py:1 -> k/B.py\nk/B.py:1 -> k/a.py');
+    const renamed = new Map([
+      [MOD('k/a.py'), 'm1'],
+      [MOD('k/B.py'), 'm2'],
+    ]);
+    const id = (x: string): string => renamed.get(x) ?? x;
+    const nodes = b.nodes.map((n) => ({ ...n, id: id(n.id) }));
+    const edges = b.edges.map((x) => ({ ...x, source: id(x.source), target: id(x.target) }));
+    const outcome = importCycles({ seq: 0, nodes, edges }, ANALYZE_DEFAULTS);
+    const want = cycleAt('import cycle: k/B.py -> k/a.py -> k/B.py', 'k/B.py', 1, []);
+    expect(outcome.findings).toStrictEqual([{ ...want, nodeIds: [IMP('k/B.py', 1), 'm2', 'm1'] }]);
+  });
+
+  it('the first hop of least location: by start column on one line, then by id', () => {
+    // Review r2: c1/a.py has two imports of b on line 3 (column 20 first in the payload, then 5);
+    // c2/a.py has two at the same place (ids w2 first in the payload, then w1).
+    const b = build('c1/b.py:1 -> c1/a.py\nc2/b.py:1 -> c2/a.py');
+    const via = (id: string, file: string, range: string, to: string): void => {
+      b.node(id, 'IMPORT', { file, range });
+      b.edge(MOD(file), 'DECLARES', id);
+      b.edge(id, 'IMPORTS', FN(to), { status: 'resolved' });
+    };
+    via('v1', 'c1/a.py', '3:20-3:40', 'c1/b.py');
+    via('v9', 'c1/a.py', '3:5-3:15', 'c1/b.py');
+    via('w2', 'c2/a.py', '4:0-4:10', 'c2/b.py');
+    via('w1', 'c2/a.py', '4:0-4:10', 'c2/b.py');
+    expect(importCycles(b.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([
+      hop('c1/a.py', 'v9', { startRow: 2, startColumn: 5, endRow: 2, endColumn: 15 }, 'c1/b.py'),
+      hop('c2/a.py', 'w1', { startRow: 3, startColumn: 0, endRow: 3, endColumn: 10 }, 'c2/b.py'),
+    ]);
+  });
+
   it('no modules, no IMPORT: no finding, an empty tally', () => {
     expect(importCycles({ seq: -1, nodes: [], edges: [] }, ANALYZE_DEFAULTS)).toStrictEqual({
       findings: [],
@@ -308,6 +376,17 @@ describe('components', () => {
     expect(got.toSorted((m, n) => (m[0] ?? '').localeCompare(n[0] ?? ''))).toStrictEqual([
       ['c', 'b', 'a'],
       ['y', 'x'],
+    ]);
+  });
+
+  it('a cross edge into a finished component joins nothing (Tarjan needs its on-stack test)', () => {
+    const got = components(
+      ['a', 'b', 'c', 'd'],
+      [e('a', 'b'), e('b', 'a'), e('c', 'd'), e('d', 'c'), e('d', 'a')],
+    );
+    expect(got.toSorted((m, n) => (m[0] ?? '').localeCompare(n[0] ?? ''))).toStrictEqual([
+      ['a', 'b'],
+      ['c', 'd'],
     ]);
   });
 
@@ -352,7 +431,8 @@ describe('importsModuleEdges (R4)', () => {
       edge('k.py', 'j.py', 2),
       ...MODULE_LEVEL.slice(9),
     ];
-    expect(got).toStrictEqual({ edges: any, skipped: { ...NEAR_SKIPPED, 'no-edge': 2 } });
+    const skipped = { external: 3, 'no-definer': 2, 'no-edge': 3, unknown: 1, ambiguous: 1 };
+    expect(got).toStrictEqual({ edges: any, skipped });
   });
 });
 
@@ -370,6 +450,128 @@ const f = (
   file: wp(file),
   range: { startRow: row, startColumn: column, endRow: row + end, endColumn: 99 - end },
   nodeIds: [`${message}${end}`],
+});
+
+describe('importsModuleEdges: what it reads (review r2)', () => {
+  it('every edge of an IMPORT and every definer, in order; IMPORTs it does not read count nothing', () => {
+    // a.py:1 has two edges, to FN(s.py) then FN(t.py); FN(s.py) has three definers: s.py's f, a
+    // MEMBER of u.py, and a MEMBER of nofile.py, whose file has no MODULE.
+    const b = build('a.py:1 -> s.py\na.py:1 -> t.py');
+    b.module('u.py');
+    for (const file of ['u.py', 'nofile.py']) {
+      b.node(`file:${file}:MEMBER:z`, 'MEMBER', { file, range: '1:0-1:5' });
+      b.edge(`file:${file}:MEMBER:z`, 'DEFINES', FN('s.py'));
+    }
+    // Not read: an IMPORT with no data.file, one whose file has no MODULE (each with an edge the
+    // tally would count); read by 'any' only: one that nothing DECLARES.
+    b.node('imp-nofile', 'IMPORT', { range: '2:0-2:9' });
+    b.edge(MOD('a.py'), 'DECLARES', 'imp-nofile');
+    b.edge('imp-nofile', 'IMPORTS', 'nowhere', { status: 'external' });
+    b.node('imp-orphan', 'IMPORT', { file: 'orphan.py', range: '2:0-2:9' });
+    b.edge('imp-orphan', 'IMPORTS', 'nowhere', { status: 'external' });
+    b.node('imp-undeclared', 'IMPORT', { file: 'a.py', range: '3:0-3:9' });
+    b.edge('imp-undeclared', 'IMPORTS', FN('t.py'), { status: 'resolved' });
+    const index = indexGraph(b.payload());
+    const read = [edge('a.py', 's.py', 1), edge('a.py', 'u.py', 1), edge('a.py', 't.py', 1)];
+    expect(importsModuleEdges(index, 'module-level')).toStrictEqual({ edges: read, skipped: {} });
+    const undeclared: ModuleEdge = { from: MOD('a.py'), to: MOD('t.py'), via: 'imp-undeclared' };
+    expect(importsModuleEdges(index, 'any')).toStrictEqual({
+      edges: [...read, undeclared],
+      skipped: {},
+    });
+  });
+});
+
+const bare = (id: string, type: string, file?: string): GraphNode => ({
+  id,
+  type,
+  data: file === undefined ? {} : { file },
+});
+
+describe('indexGraph, findingAt, usableDefiners (review r2)', () => {
+  it('indexGraph: the first node of an id, MODULE of a file and DECLARES; distinct definers', () => {
+    const nodes = [
+      bare('x', 'METHOD', 'f.py'),
+      bare('x', 'TYPE_DECL', 'g.py'),
+      bare('m1', 'MODULE', 'f.py'),
+      bare('m2', 'MODULE', 'f.py'),
+      bare('d1', 'MEMBER', 'f.py'),
+      bare('d2', 'MEMBER', 'f.py'),
+      bare('s', 'SYMBOL'),
+    ];
+    const edges: GraphEdge[] = [
+      { source: 'm2', target: 'x', type: 'DECLARES' },
+      { source: 'm1', target: 'x', type: 'DECLARES' },
+      { source: 'd2', target: 's', type: 'DEFINES' },
+      { source: 'd1', target: 's', type: 'DEFINES' },
+      { source: 'd2', target: 's', type: 'DEFINES' },
+      { source: 'ghost', target: 's', type: 'DEFINES' },
+      { source: 'ghost', target: 's', type: 'IMPORTS' },
+      { source: 'ghost', target: 'x', type: 'IMPORTS' },
+    ];
+    const index = indexGraph({ seq: 0, nodes, edges });
+    expect(index.node('x')?.type).toBe('METHOD');
+    expect(index.moduleOf('f.py')?.id).toBe('m1');
+    expect(index.declaredBy('x')?.id).toBe('m2');
+    expect(index.definers('s').map((n) => n.id)).toStrictEqual(['d2', 'd1']);
+    expect(index.out('IMPORTS', 'ghost').map((x) => x.target)).toStrictEqual(['s', 'x']);
+    expect(index.ofType('MEMBER').map((n) => n.id)).toStrictEqual(['d1', 'd2']);
+    expect([index.out('DEFINES', 'nobody'), index.definers('none')]).toStrictEqual([[], []]);
+    expect([index.node('none'), index.moduleOf('none.py'), index.declaredBy('m1')]).toStrictEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('findingAt: nameRange before range, nodeIds the node then the counted; no location, none', () => {
+    const data = { file: 'f.py', range: '3:0-9:4', name_range: '3:4-3:7' };
+    const method: GraphNode = { id: 'meth', type: 'METHOD', data };
+    const rule = { ruleId: 'size', severity: 'info' } satisfies Pick<
+      Finding,
+      'ruleId' | 'severity'
+    >;
+    const base = { ruleId: 'size', severity: 'info', message: 'msg', file: 'f.py' };
+    expect(findingAt(method, rule, 'msg', ['c1', 'c2'])).toStrictEqual({
+      ...base,
+      range: { startRow: 2, startColumn: 4, endRow: 2, endColumn: 7 },
+      nodeIds: ['meth', 'c1', 'c2'],
+    });
+    const unnamed: GraphNode = { ...method, data: { file: 'f.py', range: '3:0-9:4' } };
+    expect(findingAt(unnamed, rule, 'msg', [])).toStrictEqual({
+      ...base,
+      range: { startRow: 2, startColumn: 0, endRow: 8, endColumn: 4 },
+      nodeIds: ['meth'],
+    });
+    expect(findingAt({ id: 'bare', type: 'METHOD' }, rule, 'msg', [])).toBeUndefined();
+  });
+
+  it("usableDefiners: '' and non-string statuses are unknown, counts add up, every definer", () => {
+    const b = build('a.py:1 -> b.py');
+    b.node('file:c.py:MEMBER:z', 'MEMBER', { file: 'c.py', range: '1:0-1:5' });
+    b.edge('file:c.py:MEMBER:z', 'DEFINES', FN('b.py'));
+    const index = indexGraph(b.payload());
+    const skipped: Record<string, number> = {};
+    const use = (target: string, data?: Readonly<Record<string, unknown>>): string[] => {
+      const call: GraphEdge =
+        data === undefined ? { source: 'c', target } : { source: 'c', target, data };
+      return usableDefiners(index, { ...call, type: 'CALLS' }, skipped).map((n) => n.id);
+    };
+    expect(use(FN('b.py'), { status: 'resolved' })).toStrictEqual([
+      'file:b.py:METHOD:f',
+      'file:c.py:MEMBER:z',
+    ]);
+    const refused = [
+      use(FN('b.py'), { status: '' }),
+      use(FN('b.py'), { status: 7 }),
+      use(FN('b.py')),
+      use(FN('b.py'), { status: 'external' }),
+      use(FN('b.py'), { status: 'external' }),
+      use('nothing', { status: 'resolved' }),
+    ];
+    expect(refused).toStrictEqual([[], [], [], [], [], []]);
+    expect(skipped).toStrictEqual({ unknown: 3, external: 2, 'no-definer': 1 });
+  });
 });
 
 describe('compareFindings (decision e)', () => {
@@ -402,6 +604,21 @@ describe('analyze (BMO-144 acceptance 1)', () => {
     });
   });
 
+  it("the config's severity reaches the findings; an empty tally keeps its entry (review r2)", () => {
+    const got = analyze(
+      build('a.py:1 -> b.py\nb.py:1 -> a.py').payload(),
+      withCycleSeverity('error'),
+    );
+    const want = cycleAt(
+      'import cycle: a.py -> b.py -> a.py',
+      'a.py',
+      1,
+      ['a.py', 'b.py'],
+      'error',
+    );
+    expect(got).toStrictEqual({ findings: [want], skipped: { 'import-cycle': { IMPORTS: {} } } });
+  });
+
   it('a disabled rule is not run: no finding, no skipped entry', () => {
     const off: AnalyzeConfig = {
       rules: { ...ANALYZE_DEFAULTS.rules, 'import-cycle': { enabled: false, severity: 'error' } },
@@ -411,7 +628,15 @@ describe('analyze (BMO-144 acceptance 1)', () => {
 
   it('the findings in compareFindings order', () => {
     const got = analyze(build(NAMING).payload(), ANALYZE_DEFAULTS).findings.map((x) => x.file);
-    expect(got).toStrictEqual(['p/a.py', 'q/a.py', 'r/a.py', 't/a.py', 'u/x.py']);
+    expect(got).toStrictEqual([
+      'p/a.py',
+      'q/a.py',
+      'r/a.py',
+      't/a.py',
+      'u/x.py',
+      'v/a.py',
+      'w/a.py',
+    ]);
   });
 
   it("ANALYZE_DEFAULTS: decision c's proposed thresholds", () => {
@@ -465,7 +690,8 @@ async function indexedPayload(spec: Readonly<Record<string, string>>): Promise<G
  * module level and d imports c in a function; e imports itself; s imports t only as whole modules
  * (`import app.t`, `from . import t`: module-binding, no IMPORTS edge, so the s <-> t cycle is not
  * seen yet, decision 148) while t imports a name from s; x's imports resolve to nothing.
- * No-edge module-level IMPORTs: s's two and x's two.
+ * No-edge module-level IMPORTs: s's two and x's two. Planted (review r2): m <-> n, each import in a
+ * module-level compound block (m's in a `try`, n's in an `if`), which is still module-level.
  */
 const WORKSPACE = {
   'app/__init__.py': '',
@@ -477,10 +703,13 @@ const WORKSPACE = {
   'app/s.py': 'import app.t\nfrom . import t\n\n\ndef u():\n    pass\n',
   'app/t.py': 'from app.s import u\n\n\ndef v():\n    pass\n',
   'app/x.py': 'import numpy\nfrom .nope import z\n',
+  'app/m.py':
+    'try:\n    from app.n import p\nexcept ImportError:\n    pass\n\n\ndef mm():\n    pass\n',
+  'app/n.py': 'if True:\n    from app.m import mm\n\n\ndef p():\n    pass\n',
 };
 
 describe('the engine fixture (acceptance 7)', () => {
-  it('a payload from index: the planted cycle, none of the near-misses, the no-edge count', async () => {
+  it('a payload from index: the planted cycles, none of the near-misses, the no-edge count', async () => {
     const payload = await indexedPayload(WORKSPACE);
     // The precondition: the planted imports resolved, so the test is not vacuous.
     const imports = payload.edges.filter((x) => x.type === 'IMPORTS').map((x) => x.source);
@@ -496,6 +725,14 @@ describe('the engine fixture (acceptance 7)', () => {
           file: 'app/a.py',
           range: { startRow: 0, startColumn: 0, endRow: 0, endColumn: 19 },
           nodeIds: ['file:app/a.py:IMPORT:$root:0', MOD('app/a.py'), MOD('app/b.py')],
+        },
+        {
+          ruleId: 'import-cycle',
+          severity: 'warning',
+          message: 'import cycle: app/m.py -> app/n.py -> app/m.py',
+          file: 'app/m.py',
+          range: { startRow: 1, startColumn: 4, endRow: 1, endColumn: 23 },
+          nodeIds: ['file:app/m.py:IMPORT:$root:0', MOD('app/m.py'), MOD('app/n.py')],
         },
       ],
       skipped: { 'import-cycle': { IMPORTS: { 'no-edge': 4 } } },
