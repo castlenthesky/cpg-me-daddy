@@ -12,6 +12,7 @@ import type {
   ContainerKind,
   DeclarationInfo,
   ExtractRequest,
+  FunctionScope,
   ImportInfo,
   LanguageAdapter,
   SyntaxNode,
@@ -54,6 +55,11 @@ export interface PassBInput {
   readonly children: readonly ContainerChild[];
 }
 
+interface ScopeFrame {
+  readonly bound: ReadonlySet<string>;
+  readonly imported: ReadonlySet<string>;
+}
+
 interface Region {
   readonly scope: readonly [string, ...string[]];
   readonly enclosing: { readonly label: 'METHOD' | 'MODULE'; readonly id: string };
@@ -67,6 +73,25 @@ interface Region {
   /** The module MEMBERs declared before this region, in source order. */
   readonly members: readonly Binding[];
   readonly shadow: ReadonlySet<string>;
+  /** Enclosing function-scope frames, innermost last (decision 147b). */
+  readonly frames: readonly ScopeFrame[];
+}
+
+function toFrame(scope: FunctionScope): ScopeFrame {
+  return {
+    bound: new Set(scope.bound),
+    imported: new Set(scope.imported),
+  };
+}
+
+function isBoundLocally(frames: readonly ScopeFrame[], name: string): boolean {
+  for (let i = frames.length - 1; i >= 0; i -= 1) {
+    const frame = frames[i];
+    if (frame === undefined) continue;
+    if (frame.bound.has(name)) return true;
+    if (frame.imported.has(name)) return false;
+  }
+  return false;
 }
 
 /**
@@ -87,6 +112,19 @@ function sameNode(a: SyntaxNode, b: SyntaxNode): boolean {
   return (
     a === b || (a.type === b.type && a.startIndex === b.startIndex && a.endIndex === b.endIndex)
   );
+}
+
+function isOutside(node: SyntaxNode, outside: readonly SyntaxNode[]): boolean {
+  return outside.some((target) => sameNode(node, target));
+}
+
+function containsOutside(node: SyntaxNode, outside: readonly SyntaxNode[]): boolean {
+  if (isOutside(node, outside)) return true;
+  const candidates = outside.filter(
+    (target) => node.startIndex <= target.startIndex && target.endIndex <= node.endIndex,
+  );
+  if (candidates.length === 0) return false;
+  return node.namedChildren.some((child) => containsOutside(child, candidates));
 }
 
 function nodeRange(node: SyntaxNode): SourceRange {
@@ -319,7 +357,14 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       properties: {},
     });
 
-    const target = callsTarget(info);
+    const computedReceiver = info.receiverText !== undefined && info.receiverNode === undefined;
+    const onlyName = info.nameParts.length === 1 ? info.nameParts[0] : undefined;
+    const boundLocally =
+      info.receiverText === undefined &&
+      onlyName !== undefined &&
+      isBoundLocally(region.frames, onlyName);
+
+    const target = boundLocally ? undefined : callsTarget(info);
     if (target !== undefined) {
       builder.addEdge({
         type: 'CALLS',
@@ -338,6 +383,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         scope: siteScope(region),
         position: position(info.nameNode),
         nameParts: info.nameParts,
+        ...(computedReceiver ? { computedReceiver: true } : {}),
+        ...(boundLocally ? { boundLocally: true } : {}),
       });
     }
     if (info.receiverNode !== undefined) {
@@ -370,6 +417,24 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
   }
 
+  function visitWithOutside(
+    node: SyntaxNode,
+    outerRegion: Region,
+    innerRegion: Region,
+    outside: readonly SyntaxNode[],
+  ): void {
+    for (const child of node.namedChildren) {
+      if (isOutside(child, outside)) {
+        visit(child, outerRegion);
+      } else if (containsOutside(child, outside)) {
+        if (child.type === 'ERROR') continue;
+        visitWithOutside(child, outerRegion, innerRegion, outside);
+      } else {
+        visit(child, innerRegion);
+      }
+    }
+  }
+
   function visit(node: SyntaxNode, region: Region): void {
     if (node.type === 'ERROR') return;
     const verdict = adapter.classifyExpression?.(node);
@@ -385,16 +450,30 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       return;
     }
     if (verdict?.descend === 'stop') return;
-    if (
+    const scope = adapter.functionScope?.(node);
+    const detachClass =
       verdict?.descend === 'transparent' &&
       region.enclosing.label === 'MODULE' &&
       region.lexicalContainer.label === 'TYPE_DECL' &&
-      !region.detachedFromClass
-    ) {
+      !region.detachedFromClass;
+    if (detachClass) {
       const body = node.childForFieldName('body');
-      const bodyRegion: Region = { ...region, detachedFromClass: true };
+      const bodyRegion: Region = {
+        ...region,
+        detachedFromClass: true,
+        ...(scope !== undefined ? { frames: [...region.frames, toFrame(scope)] } : {}),
+      };
       for (const child of node.namedChildren) {
         visit(child, body !== null && sameNode(child, body) ? bodyRegion : region);
+      }
+      return;
+    }
+    if (scope !== undefined) {
+      const innerRegion: Region = { ...region, frames: [...region.frames, toFrame(scope)] };
+      if (scope.outside.length === 0) {
+        for (const child of node.namedChildren) visit(child, innerRegion);
+      } else {
+        visitWithOutside(node, region, innerRegion, scope.outside);
       }
       return;
     }
@@ -415,6 +494,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     params: [],
     members,
     shadow: shadowOf(root),
+    frames: [],
   });
 
   for (const { node, container, containerId, declared } of children) {
@@ -461,6 +541,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       }
     }
     if (info.declares === 'METHOD' && info.body !== undefined) {
+      const scope = adapter.functionScope?.(node);
       visit(info.body, {
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
@@ -468,6 +549,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         params: declared.params,
         members,
         shadow: shadowOf(info.body),
+        frames: scope !== undefined ? [toFrame(scope)] : [],
       });
     }
   }

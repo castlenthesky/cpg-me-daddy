@@ -823,8 +823,129 @@ function localBindings(regionRoot: SyntaxNode): readonly string[] {
   return names;
 }
 
+const COMPREHENSIONS: ReadonlySet<string> = new Set([
+  'list_comprehension',
+  'set_comprehension',
+  'dictionary_comprehension',
+  'generator_expression',
+]);
+
+const TARGET_CONTAINERS: ReadonlySet<string> = new Set([
+  'pattern_list',
+  'tuple_pattern',
+  'list_pattern',
+  'list_splat_pattern',
+  'tuple',
+  'list',
+  'list_splat',
+  'expression_list',
+  'parenthesized_expression',
+  'as_pattern_target',
+]);
+
+function collectTargetNames(node: SyntaxNode | null, out: string[]): void {
+  if (node === null) return;
+  if (node.type === 'identifier') {
+    if (node.text !== '') out.push(node.text);
+    return;
+  }
+  if (!TARGET_CONTAINERS.has(node.type)) return;
+  for (const child of node.namedChildren) collectTargetNames(child, out);
+}
+
+function parameterNames(paramsNode: SyntaxNode | null): string[] {
+  if (paramsNode === null) return [];
+  const names: string[] = [];
+  for (const child of paramsNode.namedChildren) {
+    const name = paramInfo(child)?.name;
+    if (name !== undefined && name !== '') names.push(name);
+  }
+  return names;
+}
+
+function collectScopeBindings(root: SyntaxNode | null): {
+  readonly bound: readonly string[];
+  readonly imported: readonly string[];
+  readonly declared: ReadonlySet<string>;
+} {
+  const bound: string[] = [];
+  const imported: string[] = [];
+  const declared = new Set<string>();
+  if (root === null) return { bound, imported, declared };
+
+  const walk = (node: SyntaxNode): void => {
+    if (node.type === 'ERROR') return;
+    if (IMPORT_STATEMENTS.has(node.type)) {
+      const info = classifyImport(node);
+      if (info !== undefined) {
+        for (const entry of info.bindings) {
+          if (entry.binding.imported !== '*' && entry.binding.local !== '') {
+            imported.push(entry.binding.local);
+          }
+        }
+      }
+      return;
+    }
+    switch (node.type) {
+      case 'assignment':
+      case 'augmented_assignment':
+      case 'for_statement':
+        collectTargetNames(node.childForFieldName('left'), bound);
+        break;
+      case 'with_item': {
+        const value = node.childForFieldName('value');
+        if (value?.type === 'as_pattern') {
+          collectTargetNames(value.childForFieldName('alias'), bound);
+        }
+        break;
+      }
+      case 'except_clause': {
+        for (const child of node.namedChildren) {
+          if (child.type === 'as_pattern') {
+            collectTargetNames(child.childForFieldName('alias'), bound);
+          }
+        }
+        break;
+      }
+      case 'named_expression': {
+        const nameNode = node.childForFieldName('name');
+        if (nameNode?.type === 'identifier' && nameNode.text !== '') bound.push(nameNode.text);
+        break;
+      }
+      case 'delete_statement': {
+        for (const child of node.namedChildren) collectTargetNames(child, bound);
+        break;
+      }
+      case 'function_definition':
+      case 'class_definition': {
+        const nameNode = node.childForFieldName('name');
+        if (nameNode?.type === 'identifier' && nameNode.text !== '') bound.push(nameNode.text);
+        return;
+      }
+      case 'lambda': {
+        const params = node.childForFieldName('parameters');
+        if (params !== null) walk(params);
+        return;
+      }
+      case 'global_statement':
+      case 'nonlocal_statement': {
+        for (const child of node.namedChildren) {
+          if (child.type === 'identifier' && child.text !== '') declared.add(child.text);
+        }
+        return;
+      }
+      default:
+        break;
+    }
+    for (const child of node.namedChildren) walk(child);
+  };
+
+  walk(root);
+  return { bound, imported, declared };
+}
+
 /**
- * SEAT (U6c.2c, controller decision 147b): the function scope a node opens, read by Python's
+ * The function scope a node opens (U6c.2c, controller decision 147b), read by Python's
  * local-scope rule (the language reference §4.2.2, "Resolution of names"). Pass B pushes one frame
  * per answer and asks it about bare-name calls. Undefined for any other node.
  *
@@ -872,8 +993,49 @@ function localBindings(regionRoot: SyntaxNode): readonly string[] {
  * `parenthesized_expression` or `as_pattern_target` is the target names of each named child, in
  * order; anything else (an `attribute`, a `subscript`) binds nothing.
  */
-function functionScope(_node: SyntaxNode): FunctionScope | undefined {
-  throw new Error('SEAT: functionScope (U6c.2c, decision 147b)');
+function functionScope(node: SyntaxNode): FunctionScope | undefined {
+  if (node.type === 'decorated_definition') {
+    const definition = node.childForFieldName('definition');
+    return definition?.type === 'function_definition' ? functionScope(definition) : undefined;
+  }
+  if (node.type === 'function_definition') {
+    const params = parameterNames(node.childForFieldName('parameters'));
+    const body = collectScopeBindings(node.childForFieldName('body'));
+    return {
+      bound: [...params, ...body.bound].filter((name) => !body.declared.has(name)),
+      imported: body.imported,
+      outside: [],
+    };
+  }
+  if (node.type === 'lambda') {
+    const paramsNode = node.childForFieldName('parameters');
+    const params = parameterNames(paramsNode);
+    const body = collectScopeBindings(node.childForFieldName('body'));
+    return {
+      bound: [...params, ...body.bound].filter((name) => !body.declared.has(name)),
+      imported: [],
+      outside: paramsNode !== null ? [paramsNode] : [],
+    };
+  }
+  if (COMPREHENSIONS.has(node.type)) {
+    const bound: string[] = [];
+    let firstRight: SyntaxNode | null = null;
+    let seenFor = false;
+    for (const child of node.namedChildren) {
+      if (child.type !== 'for_in_clause') continue;
+      collectTargetNames(child.childForFieldName('left'), bound);
+      if (!seenFor) {
+        seenFor = true;
+        firstRight = child.childForFieldName('right');
+      }
+    }
+    return {
+      bound,
+      imported: [],
+      outside: firstRight !== null ? [firstRight] : [],
+    };
+  }
+  return undefined;
 }
 
 const COMPOUND_STATEMENTS: ReadonlySet<string> = new Set([

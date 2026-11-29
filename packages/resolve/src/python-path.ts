@@ -358,9 +358,11 @@ export class PythonPathResolver implements Resolver {
     definitions: DefinitionLookup,
     bindingsByScope: ReadonlyMap<string, ReadonlyMap<string, Resolution['target']>>,
   ): Resolution {
+    if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
     if (ref.nameParts.length > 1) return unresolved(ref, this.id, 'receiver-unknown');
     const name = ref.nameParts[0];
     if (name === undefined) return unresolved(ref, this.id, 'no-definition');
+    if (ref.boundLocally === true) return unresolved(ref, this.id, 'no-definition');
 
     const answerFrom = (
       bindings: ReadonlyMap<string, Resolution['target']> | undefined,
