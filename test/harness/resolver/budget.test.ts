@@ -175,11 +175,37 @@ describe('budgetReport (decision 151b)', () => {
       ['median', 'm2.py'],
       ['reference', 'z.py'],
     ]);
+    // Two files at the reference's own LOC: the path decides.
+    const same = budgetReport(
+      latency([
+        file('b.py', 1068, 60, [1, 2, 3]),
+        file('a.py', 1068, 70, [4, 5, 6]),
+        file('c.py', 10, 80, [7, 8, 9]),
+      ]),
+      NO_TIMES,
+    );
+    expect(same.statements.map((s) => [s.role, s.file])).toStrictEqual([
+      ['median', 'a.py'],
+      ['reference', 'a.py'],
+    ]);
+  });
+
+  it('takes the p95 of a file’s saves, not its slowest', () => {
+    // 20 saves of 10..200 ms: p95 is rank 19 (190), p99 and max 200.
+    const saves = Array.from({ length: 20 }, (_, i) => 200 - 10 * i);
+    const report = budgetReport(latency([file('w.py', 700, 250, saves)]), NO_TIMES);
+    expect(report.statements.map((s) => [s.resolveP95Ms, s.totalMs])).toStrictEqual([
+      [190, 386],
+      [190, 386],
+    ]);
   });
 
   it('fits only under 2000 ms: a total of exactly 2000 fails', () => {
     const report = budgetReport(
-      latency([file('edge.py', 900, 300, [1804, 1804, 1804])], [row('loc', '300-999', 1803.5)]),
+      latency(
+        [file('edge.py', 900, 300, [1804, 1804, 1804])],
+        [row('loc', '300-999', 1803.5), row('sites', '200-724', 1804)],
+      ),
       NO_TIMES,
     );
     expect(report.statements.map((s) => [s.totalMs, s.verdict])).toStrictEqual([
@@ -188,7 +214,13 @@ describe('budgetReport (decision 151b)', () => {
     ]);
     expect(report.buckets).toStrictEqual([
       { by: 'loc', bucket: '300-999', resolveP95Ms: 1803.5, totalMs: 1999.5, verdict: 'fits' },
+      { by: 'sites', bucket: '200-724', resolveP95Ms: 1804, totalMs: 2000, verdict: 'fails' },
     ]);
+  });
+
+  it('has no sites per LOC when the saved files have no lines', () => {
+    const report = budgetReport(latency([file('e.py', 0, 0, [5, 6, 7])]), NO_TIMES);
+    expect(report.breakPoints.sitesPerLoc).toBeNull();
   });
 
   it('is empty when nothing was saved', () => {

@@ -249,7 +249,7 @@ const BUDGET: BudgetReport = {
     sitesAtBudget: 689.58,
     sitesPerLoc: 0.55851,
   },
-  inProcess: { n: 4, p50: 2.04, p95: 9.96, p99: 9.96, max: 9.96 },
+  inProcess: { n: 4, p50: 2.04, p95: 9.96, p99: 12.34, max: 20.06 },
 };
 
 describe('renderMarkdown latency and the 2 s statement (U6c.3b)', () => {
@@ -273,7 +273,7 @@ describe('renderMarkdown latency and the 2 s statement (U6c.3b)', () => {
       '- nearest file to 1068 LOC `big.py` (1065 LOC, 436 sites): RESOLVE p95 1900.0 ms, T0->T3 2096.0 ms at p95: **fails**; in-process resolve n/a',
       'DQ-05 restated per measured budget: under 2 s at p95 for `loc <100`, `sites <10`; not for `loc 1000-2999`, `sites 200-724`',
       'break points: 80.0 ms + 2.5 ms per site (r2 0.812); perFileMs 500 at 168.0 sites; the 1804.0 ms RESOLVE budget at 689.6 sites; 0.5585 sites per LOC',
-      'in-process resolve per file: p50 2.0 p95 10.0 p99 10.0 max 10.0 ms over 4 files',
+      'in-process resolve per file: p50 2.0 p95 10.0 p99 12.3 max 20.1 ms over 4 files',
       '',
       '| by | bucket | RESOLVE p95 | T0->T3 p95 | verdict |',
       '| --- | --- | --- | --- | --- |',
@@ -342,6 +342,68 @@ describe('renderMarkdown latency and the 2 s statement (U6c.3b)', () => {
     expect(allFit).toContain(
       '\nDQ-05 restated per measured budget: under 2 s at p95 for `sites <10`; not for none\n',
     );
+  });
+
+  it('restates DQ-05 when only the median-size file fails', () => {
+    const md = renderMarkdown({
+      ...REPORT,
+      budget: {
+        ...BUDGET,
+        statements: [
+          { ...MEDIAN, verdict: 'fails' },
+          { ...REFERENCE, verdict: 'fits' },
+        ],
+      },
+    });
+    expect(md).toContain('\nDQ-05 restated per measured budget: under 2 s at p95 for `loc <100`');
+  });
+
+  it('a fit that never reaches a budget prints n/a for both site counts', () => {
+    const md = renderMarkdown({
+      ...REPORT,
+      budget: {
+        ...BUDGET,
+        breakPoints: {
+          fit: { interceptMs: 600, msPerSite: -10, r2: 1 },
+          sitesAtPlanPerFileMs: null,
+          sitesAtBudget: null,
+          sitesPerLoc: 0.25,
+        },
+      },
+    });
+    expect(md).toContain(
+      '\nbreak points: 600.0 ms + -10.0 ms per site (r2 1.000); perFileMs 500 at n/a sites; the 1804.0 ms RESOLVE budget at n/a sites; 0.2500 sites per LOC\n',
+    );
+  });
+
+  it('a corpus with no saved file keeps both sections, their tables empty', () => {
+    const { golden: _golden, ...rest } = REPORT;
+    const md = renderMarkdown({
+      ...rest,
+      latency: { ...LATENCY, rows: [], files: [] },
+      budget: { ...BUDGET, statements: [], buckets: [] },
+    });
+    const lines = md.split('\n');
+    const at = lines.indexOf('## Latency per save');
+    expect(lines.slice(at)).toStrictEqual([
+      '## Latency per save',
+      '',
+      '3 rounds, 12 asks in flight, 0 files saved; failures 1 timeout, 2 error, 3 unavailable',
+      'machine before load 0.42 0.66 1.3, 13312 MB available; after unavailable (no /proc/loadavg)',
+      '',
+      '| by | bucket | files | saves | file p50 | file p95 | file p99 | file max | site p50 | site p95 | site p99 | site max |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+      '',
+      '## The 2 s statement',
+      '',
+      'fixed legs 196.0 ms (M-BUDGET-assembled less RESOLVE), against 2000 ms',
+      'break points: 80.0 ms + 2.5 ms per site (r2 0.812); perFileMs 500 at 168.0 sites; the 1804.0 ms RESOLVE budget at 689.6 sites; 0.5585 sites per LOC',
+      'in-process resolve per file: p50 2.0 p95 10.0 p99 12.3 max 20.1 ms over 4 files',
+      '',
+      '| by | bucket | RESOLVE p95 | T0->T3 p95 | verdict |',
+      '| --- | --- | --- | --- | --- |',
+      '',
+    ]);
   });
 
   it('writes the machine reading after the loop too; no budget, no statement', () => {

@@ -468,6 +468,46 @@ describe('Oracle.change (U6c.3b, decision 151a)', () => {
     await oracle.close();
   });
 
+  it('percent-encodes the uri as ask does', async () => {
+    const fake = fakeLsp(withDefaults(answerB));
+    const oracle = await openOracle(
+      options(fake, { root: '/w s/\u00fc', files: [wp('pkg/b c.py')], readText: () => 'x' }),
+    );
+    oracle.change(wp('pkg/b c.py'), 'y');
+    expect(changes(fake)).toStrictEqual([
+      [0, didChange('file:///w%20s/%C3%BC/pkg/b%20c.py', 2, 'y')],
+    ]);
+    await oracle.close();
+  });
+
+  it('on a dead server sends nothing, restarts nothing and counts no version', async () => {
+    // Server 0 exits on its first ask; server 1 fails initialize; server 2 answers.
+    const fake = fakeLsp((method, _p, server) => {
+      if (method === 'initialize') {
+        return server === 1
+          ? { error: { code: -32603, message: 'no' } }
+          : { result: { capabilities: {} } };
+      }
+      if (method === 'shutdown') return { result: null };
+      return server === 0 ? 'exit' : { result: [B_LOC] };
+    });
+    const oracle = await openOracle(options(fake, { maxRestarts: 2 }));
+    oracle.change(wp('a.py'), 'one');
+    expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'failed', reason: 'unavailable' });
+    expect(fake.spawns).toHaveLength(2);
+    oracle.change(wp('a.py'), 'two');
+    expect(fake.spawns).toHaveLength(2);
+    // The next ask restarts it; the version goes on from the last one sent.
+    expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'locations', locations: [B_RAW] });
+    oracle.change(wp('a.py'), 'three');
+    await oracle.close();
+    expect(() => oracle.change(wp('a.py'), 'closed')).not.toThrow();
+    expect(changes(fake)).toStrictEqual([
+      [0, didChange('file:///w/a.py', 2, 'one')],
+      [2, didChange('file:///w/a.py', 3, 'three')],
+    ]);
+  });
+
   it('does nothing on a server that is gone, and does not throw', async () => {
     const fake = fakeLsp(withDefaults(() => 'exit'));
     const oracle = await openOracle(options(fake, { maxRestarts: 0 }));

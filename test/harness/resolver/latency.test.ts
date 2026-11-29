@@ -151,7 +151,79 @@ const failed = (reason: 'error' | 'timeout' | 'unavailable'): OracleReply => ({
   reason,
 });
 
+/**
+ * Asks in virtual time: the k-th ask is due `askMs[k]` after its request, and the clock jumps to the
+ * earliest due ask a macrotask later, once every reaction to the reply before it has run.
+ */
+function virtualOracle(clock: { t: number }, changeMs: number, askMs: readonly number[]): Oracle {
+  const pending: { due: number; done: () => void }[] = [];
+  let asked = 0;
+  const tick = (): void => {
+    const next = pending.toSorted((x, y) => x.due - y.due)[0];
+    if (next === undefined) return;
+    pending.splice(pending.indexOf(next), 1);
+    clock.t = next.due;
+    next.done();
+  };
+  return {
+    server: 'virtual',
+    ask: () => {
+      const due = clock.t + (askMs[asked] ?? 1);
+      asked += 1;
+      return new Promise<OracleReply>((resolve) => {
+        pending.push({ due, done: () => resolve(ANSWER) });
+        setTimeout(tick, 0);
+      });
+    },
+    change: () => {
+      clock.t += changeMs;
+    },
+    stats: () => ({ timeouts: 0, restarts: 0, errors: 0 }),
+    close: () => Promise.resolve(),
+  };
+}
+
 describe('runSaveLoop (decision 151a)', () => {
+  it('under concurrency, ends a save at its last reply and times each ask from its own request', async () => {
+    // Change 5 (t 0 -> 5). s0 (10) and s1 (20) start at 5; s0 replies at 15 and s2 (40) starts
+    // then; s1 replies at 25, s2 at 55. Not 5 + 10 + 20 + 40.
+    const clock = { t: 0 };
+    const file: SavedFile = {
+      file: wp('m.py'),
+      text: 'm\n',
+      sites: [0, 1, 2].map((row) => site('m.py', row)),
+    };
+    const result = await runSaveLoop({
+      oracle: virtualOracle(clock, 5, [10, 20, 40]),
+      files: [file],
+      rounds: 1,
+      concurrency: 2,
+      now: () => clock.t,
+    });
+    expect(result.files).toStrictEqual([
+      { file: 'm.py', loc: 1, sites: 3, saveMs: [55], siteMs: [10, 20, 40] },
+    ]);
+  });
+
+  it('saves nothing and asks nothing for no files', async () => {
+    const clock = { t: 0 };
+    const fake = fakeOracle(clock, 5, []);
+    const result = await runSaveLoop({
+      oracle: fake.oracle,
+      files: [],
+      rounds: 3,
+      concurrency: 12,
+      now: () => clock.t,
+    });
+    expect(result).toStrictEqual({
+      rounds: 3,
+      concurrency: 12,
+      files: [],
+      failures: { timeout: 0, error: 0, unavailable: 0 },
+    });
+    expect(fake.events).toStrictEqual([]);
+  });
+
   it('times each save from its didChange to its last reply, and each ask from its request', async () => {
     const clock = { t: 1000 };
     // Round 1: a0 10, a1 20, b0 40; round 2: a0 80, a1 160, b0 320. A change costs 5.
@@ -354,7 +426,8 @@ const LOADAVG = '0.42 0.66 1.31 2/5546 2555878\n';
 const MEMINFO = [
   'MemTotal:       32000000 kB',
   'MemFree:         7340032 kB',
-  'MemAvailable:   13631999 kB',
+  // 13,632,511 kB is 13,312.999 MB: floor, not round.
+  'MemAvailable:   13632511 kB',
   'Buffers:          123456 kB',
   '',
 ].join('\n');
@@ -362,7 +435,8 @@ const proc =
   (files: Readonly<Record<string, string>>) =>
   (path: string): string => {
     const text = files[path];
-    if (text === undefined) throw new Error(`ENOENT: ${path}`);
+    // The error names no file: readMachineLoad must.
+    if (text === undefined) throw new Error('ENOENT: no such file or directory');
     return text;
   };
 
@@ -378,6 +452,16 @@ describe('readMachineLoad (decision 151f)', () => {
     [
       'a loadavg it cannot read',
       { '/proc/loadavg': 'busy\n', '/proc/meminfo': MEMINFO },
+      '/proc/loadavg',
+    ],
+    [
+      'a loadavg of two fields',
+      { '/proc/loadavg': '0.42 0.66\n', '/proc/meminfo': MEMINFO },
+      '/proc/loadavg',
+    ],
+    [
+      'a loadavg that is not numbers',
+      { '/proc/loadavg': 'a b c 1/2 3\n', '/proc/meminfo': MEMINFO },
       '/proc/loadavg',
     ],
     [

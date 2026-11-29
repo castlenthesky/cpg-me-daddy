@@ -383,6 +383,10 @@ describe('runEngine resolveMs (U6c.3b, decision 151b)', () => {
   it('times the default links on the real clock', async () => {
     const run = await runEngine({ root: await tree(WORKSPACE), sourceRoots: 'auto' });
     expect([...run.resolveMs.keys()]).toStrictEqual(['a.py', 'c.py']);
-    expect([...run.resolveMs.values()].every((ms) => Number.isFinite(ms) && ms >= 0)).toBe(true);
+    // performance.now(): every resolve takes some time, and sub-millisecond readings show
+    // (neither a constant clock nor Date.now's whole milliseconds).
+    const values = [...run.resolveMs.values()];
+    expect(values.every((ms) => Number.isFinite(ms) && ms > 0)).toBe(true);
+    expect(values.some((ms) => !Number.isInteger(ms))).toBe(true);
   });
 });

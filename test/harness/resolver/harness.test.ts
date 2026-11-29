@@ -375,6 +375,7 @@ describe('parseArgs --rounds (U6c.3b)', () => {
   it.each<[string[], HarnessArgs]>([
     [['--rounds', '5'], { sourceRoots: 'auto', rounds: 5 }],
     [['/w', '--rounds', '12'], { root: '/w', sourceRoots: 'auto', rounds: 12 }],
+    [['--rounds', '1'], { sourceRoots: 'auto', rounds: 1 }],
   ])('%j', (argv, want) => {
     expect(parseArgs(argv)).toStrictEqual(want);
   });
@@ -387,6 +388,10 @@ describe('parseArgs --rounds (U6c.3b)', () => {
     [['--rounds', '-3']],
     [['--rounds', '']],
     [['--rounds', '3x']],
+    [['--rounds', '+3']],
+    [['--rounds', '1e2']],
+    [['--rounds', '0x3']],
+    [['--rounds', ' 3 ']],
   ])('refuses %j with the usage line', (argv) => {
     expect(() => parseArgs(argv)).toThrow(USAGE);
   });
@@ -400,8 +405,12 @@ const PROC: Readonly<Record<string, readonly string[]>> = {
   '/proc/meminfo': ['MemTotal: 9 kB\nMemAvailable:    8192000 kB\n', 'MemAvailable: 4096000 kB\n'],
 };
 
-/** a.py (6 LOC, 3 sites; its print() is answered with an error), b.py (no site), c.py (4 LOC, 2). */
-async function latencyRun(rounds?: number) {
+/**
+ * a.py (6 LOC, 3 sites; its print() is answered with an error), b.py (no site), c.py (4 LOC, 2).
+ * Each /proc read is logged in fake.events as `read <path>`. `step`: io.now steps by it; absent,
+ * io has no now.
+ */
+async function latencyRun({ rounds, step }: { rounds?: number; step?: number } = {}) {
   const root = await tree({ 'proj/a.py': A_TEXT, 'proj/b.py': B_PY, 'proj/c.py': C_TEXT });
   const projRoot = join(root, 'proj');
   const fake = oracleAt({ 5: 'error' });
@@ -415,12 +424,17 @@ async function latencyRun(rounds?: number) {
       if (texts === undefined) return base.io.readText(p);
       const k = reads.get(p) ?? 0;
       reads.set(p, k + 1);
+      fake.events.push(`read ${p}`);
       return texts[k] ?? '';
     },
-    now: () => {
-      clock += 5;
-      return clock;
-    },
+    ...(step !== undefined
+      ? {
+          now: () => {
+            clock += step;
+            return clock;
+          },
+        }
+      : {}),
   };
   const out = join(root, 'out');
   const code = await runHarness(
@@ -448,7 +462,10 @@ function saveMsOf(report: unknown): unknown[] {
 
 describe('runHarness latency loop (U6c.3b, decision 151)', () => {
   it('saves each file with sites, round by round, on the warm oracle before it closes', async () => {
-    const { code, report, md, fake, logs, projRoot, out } = await latencyRun(2);
+    const { code, report, md, fake, logs, projRoot, out } = await latencyRun({
+      rounds: 2,
+      step: 5,
+    });
     expect(code).toBe(0);
     expect(logs).toStrictEqual([`proj: PASS, 0 disagreements, ${join(out, 'proj/report.md')}`]);
     const uri = (file: string) => pathToFileURL(join(projRoot, file)).href;
@@ -474,6 +491,13 @@ describe('runHarness latency loop (U6c.3b, decision 151)', () => {
     expect(fake.events.lastIndexOf('notify textDocument/didChange')).toBeLessThan(
       fake.events.indexOf('request shutdown'),
     );
+    // /proc is read just before the first save and just after the last reply, before close.
+    const loadReads = fake.events.flatMap((e, i) => (e === 'read /proc/loadavg' ? [i] : []));
+    expect(loadReads).toHaveLength(2);
+    const [beforeRead = -1, afterRead = -1] = loadReads;
+    expect(beforeRead).toBeLessThan(firstChange);
+    expect(afterRead).toBeGreaterThan(fake.events.lastIndexOf('answer textDocument/definition'));
+    expect(afterRead).toBeLessThan(fake.events.indexOf('request shutdown'));
 
     expect(report).toMatchObject({
       exitCode: 0,
@@ -508,9 +532,24 @@ describe('runHarness latency loop (U6c.3b, decision 151)', () => {
     expect(md).toContain('\n## The 2 s statement\n');
   });
 
-  it('runs 3 rounds when none are given', async () => {
+  it('runs 3 rounds when none are given, on performance.now() when io has no clock', async () => {
     const { report, fake } = await latencyRun();
     expect(report).toMatchObject({ latency: { rounds: 3 } });
     expect(fake.notifications.filter((m) => m.method === 'textDocument/didChange')).toHaveLength(6);
+    const values = saveMsOf(report);
+    expect(values).toHaveLength(6);
+    expect(values.every((ms) => typeof ms === 'number' && ms > 0)).toBe(true);
+    expect(values.some((ms) => typeof ms === 'number' && !Number.isInteger(ms))).toBe(true);
+  });
+
+  it('a save over 2 s fails its statement but never the exit code or the log line', async () => {
+    // io.now steps by 1000: every save spans at least two steps per ask.
+    const { code, report, logs, out } = await latencyRun({ step: 1000 });
+    expect(code).toBe(0);
+    expect(logs).toStrictEqual([`proj: PASS, 0 disagreements, ${join(out, 'proj/report.md')}`]);
+    expect(report).toMatchObject({
+      exitCode: 0,
+      budget: { statements: [{ verdict: 'fails' }, { verdict: 'fails' }] },
+    });
   });
 });
