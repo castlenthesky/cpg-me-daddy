@@ -154,7 +154,13 @@ function resolveEdgesEqual(
 function removeFileOwnedSubgraph(
   graph: GraphPayload,
   file: string,
-): { keptNodes: GraphNode[]; keptEdges: GraphEdge[]; nodesDeleted: number } {
+): {
+  keptNodes: GraphNode[];
+  keptEdges: GraphEdge[];
+  nodesDeleted: number;
+  /** Both ends of every edge this drop removed: the orphan sweep's candidates. */
+  touched: string[];
+} {
   const deletedIds = new Set<string>();
   const keptNodes: GraphNode[] = [];
   let nodesDeleted = 0;
@@ -169,13 +175,16 @@ function removeFileOwnedSubgraph(
   }
 
   const keptEdges: GraphEdge[] = [];
+  const touched: string[] = [];
   for (const edge of graph.edges) {
     if (!deletedIds.has(edge.source) && !deletedIds.has(edge.target)) {
       keptEdges.push(edge);
+    } else {
+      touched.push(edge.source, edge.target);
     }
   }
 
-  return { keptNodes, keptEdges, nodesDeleted };
+  return { keptNodes, keptEdges, nodesDeleted, touched };
 }
 
 /** What sweepOrphanSymbols leaves and what it took. */
@@ -202,12 +211,75 @@ export interface OrphanSweep {
  * Pure: neither input is changed and nothing of the result is shared with a caller's array.
  */
 export function sweepOrphanSymbols(
-  _nodes: readonly GraphNode[],
-  _edges: readonly GraphEdge[],
-  _candidates: Iterable<string>,
+  nodes: readonly GraphNode[],
+  edges: readonly GraphEdge[],
+  candidates: Iterable<string>,
 ): OrphanSweep {
-  // SEAT (RED, BMO-147)
-  throw new Error('SEAT: sweepOrphanSymbols lands with BMO-147');
+  // REAL
+  // Only SYMBOL ids are eligible. A non-candidate SYMBOL is recorded so a removed edge can name it,
+  // and is never tested until an edge removal makes it a candidate.
+  const symbols = new Set<string>();
+  for (const node of nodes) {
+    if (node.type === 'SYMBOL') symbols.add(node.id);
+  }
+
+  const incoming = new Map<string, number>();
+  const incident = new Map<string, number[]>();
+  const touch = (id: string, index: number): void => {
+    const list = incident.get(id);
+    if (list === undefined) incident.set(id, [index]);
+    else list.push(index);
+  };
+  for (const [index, edge] of edges.entries()) {
+    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
+    touch(edge.source, index);
+    if (edge.source !== edge.target) touch(edge.target, index);
+  }
+
+  const removed = new Set<string>();
+  const queue: string[] = [];
+  const queued = new Set<string>();
+  const enqueue = (id: string): void => {
+    if (removed.has(id) || queued.has(id)) return;
+    queued.add(id);
+    queue.push(id);
+  };
+  for (const id of candidates) enqueue(id);
+
+  const dropped = new Set<number>();
+  for (let index = 0; index < queue.length; index += 1) {
+    const id = queue[index];
+    if (id === undefined) continue;
+    queued.delete(id);
+    // Not a SYMBOL in this graph (a file-owned id, a TAG, a FILE, an unknown id): ignore it.
+    if (!symbols.has(id) || (incoming.get(id) ?? 0) > 0) continue;
+    removed.add(id);
+    for (const edgeIndex of incident.get(id) ?? []) {
+      if (dropped.has(edgeIndex)) continue;
+      dropped.add(edgeIndex);
+      const edge = edges[edgeIndex];
+      if (edge === undefined || edge.target === id) continue;
+      const next = (incoming.get(edge.target) ?? 0) - 1;
+      incoming.set(edge.target, next);
+      if (next <= 0 && symbols.has(edge.target)) enqueue(edge.target);
+    }
+  }
+
+  return {
+    nodes: nodes.filter((node) => !removed.has(node.id)),
+    edges: edges.filter((edge) => !removed.has(edge.source) && !removed.has(edge.target)),
+    removed: [...removed].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+  };
+}
+
+/** `nodesDeleted` plus the sweep, and `removedSymbolIds` only when the sweep removed any. */
+function sweptRemoval(
+  fileOwnedDeleted: number,
+  removed: readonly string[],
+): { readonly nodesDeleted: number; readonly removedSymbolIds?: readonly string[] } {
+  const nodesDeleted = fileOwnedDeleted + removed.length;
+  if (removed.length === 0) return { nodesDeleted };
+  return { nodesDeleted, removedSymbolIds: removed };
 }
 
 function notAppliedResult(
@@ -451,20 +523,22 @@ export function writeFileOp(
   }
 
   if (op.kind === 'delete-file') {
-    const { keptNodes, keptEdges, nodesDeleted } = removeFileOwnedSubgraph(graph, op.file);
+    const { keptNodes, keptEdges, nodesDeleted, touched } = removeFileOwnedSubgraph(graph, op.file);
+    const swept = sweepOrphanSymbols(keptNodes, keptEdges, touched);
+    const removal = sweptRemoval(nodesDeleted, swept.removed);
     return {
-      graph: { seq: graph.seq, nodes: keptNodes, edges: keptEdges },
+      graph: { seq: graph.seq, nodes: swept.nodes, edges: swept.edges },
       file: { seq: op.seq, revision_id: undefined },
       receipt: {
         applied: true,
         nodesWritten: 0,
         edgesWritten: 0,
-        nodesDeleted,
         statementCount: 1,
+        ...removal,
       },
       audit: {
         scope: { kind: 'file', file: op.file },
-        nodesDeleted,
+        nodesDeleted: removal.nodesDeleted,
         calledBy: 'delete-file',
       },
     };
@@ -489,7 +563,7 @@ export function writeFileOp(
   }
 
   const validatedRows = validateRows(op.nodes, op.file, fileNodeId);
-  const { keptNodes, keptEdges, nodesDeleted } = removeFileOwnedSubgraph(graph, op.file);
+  const { keptNodes, keptEdges, nodesDeleted, touched } = removeFileOwnedSubgraph(graph, op.file);
 
   const nodeMap = new Map<string, GraphNode>();
   for (const node of keptNodes) {
@@ -537,19 +611,25 @@ export function writeFileOp(
 
   const edges = applyEdges(keptEdges, op.edges, nodeMap, opRowIds, fileNodeId);
 
+  const candidates = [...touched];
+  for (const row of op.nodes) {
+    if (row.label === 'SYMBOL') candidates.push(row.key);
+  }
+  const swept = sweepOrphanSymbols([...nodeMap.values()], edges, candidates);
+  const removal = sweptRemoval(nodesDeleted, swept.removed);
   return {
-    graph: { seq: graph.seq, nodes: [...nodeMap.values()], edges },
+    graph: { seq: graph.seq, nodes: swept.nodes, edges: swept.edges },
     file: { seq: op.seq, revision_id: op.revision_id },
     receipt: {
       applied: true,
       nodesWritten: op.nodes.length,
       edgesWritten: op.edges.length,
-      nodesDeleted,
       statementCount: 1,
+      ...removal,
     },
     audit: {
       scope: { kind: 'file', file: op.file },
-      nodesDeleted,
+      nodesDeleted: removal.nodesDeleted,
       calledBy: 'replace-file',
     },
   };

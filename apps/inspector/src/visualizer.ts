@@ -1,7 +1,7 @@
 // REAL (U2b.1 part 2a, BMO-35): ported from 21754b4:packages/graph-visualizer/src/visualizer.ts (ADAPT).
 
 import type { Graph } from '@cosmos.gl/graph' with { 'resolution-mode': 'import' };
-import type { GraphDelta, GraphNode, GraphPayload } from '@cpg/model';
+import { removedIdsOf, type GraphDelta, type GraphNode, type GraphPayload } from '@cpg/model';
 import { BufferStore, deltaParents } from './buffer-store';
 import { CAMERA_FOLLOW_THROTTLE_MS, CameraFollow } from './camera';
 import { EdgeStore, visibleLinks, type LinkBuffers } from './edge-store';
@@ -198,7 +198,7 @@ export class GraphVisualizer {
       this.points.syncLive(surface.getPointPositions());
       const parents = deltaParents(delta.addedEdges, this.parentTable);
       this.points.applyDelta(delta, parents, this.random);
-      this.edges.apply(delta.removedNodeIds, delta.addedEdges);
+      this.edges.apply(removedIdsOf(delta), delta.addedEdges);
       this.pushBuffers(surface);
       surface.setPinnedPoints([0]);
       surface.render();

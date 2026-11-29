@@ -76,7 +76,9 @@ contracts:
         readonly addedNodes: readonly GraphNode[];
         readonly addedEdges: readonly GraphEdge[];
         readonly removedNodeIds: readonly string[];         // removing a node removes every incident edge; edges are never enumerated for removal
+        readonly removedSymbolIds?: readonly string[];      // owner decision 2026-11-29 (BMO-147): the SYMBOLs the store write behind a code delta removed as orphans (C-STORE INV-25); sorted; absent when none; removed exactly as removedNodeIds is
       }
+      export function removedIdsOf(delta: Pick<GraphDelta, 'removedNodeIds' | 'removedSymbolIds'>): readonly string[];   // BMO-147: removedNodeIds then removedSymbolIds, a fresh array; what every consumer removes
       export type Read<T> = { state: 'present'; value: T } | { state: 'absent' } | { state: 'malformed'; defect: ModelDefect };
       export function readNodeLocation(node: GraphNode): Read<NodeLocation>;   // data.location; when absent, data.file + the schema's data.range string (+ data.name_range), lines 1-based -> rows 0-based (controller decision 108)
       export function readNodeResolution(node: GraphNode): Read<EdgeResolution>;
@@ -107,6 +109,10 @@ contracts:
         was: "readNodeLocation reads data.location only, so a code node (which carries the schema's `file` and `range` properties and never data.location) has no location and reveal answers no-location"
         now: "when data.location is absent, readNodeLocation reads data.file and the schema's data.range string (startLine:startCol-endLine:endCol, lines 1-based, read back exactly as formatRange writes it) plus an optional data.name_range string of the same form: present as { filePath: file, range, nameRange? } with row = line - 1; absent only when data.range and data.name_range are both absent; any present but bad key is malformed-location naming the first of range, file, name_range (I-14). A present data.location still wins, and a malformed one stays malformed. The one 1-based -> 0-based conversion, private to read.ts"
         why: "reveal on a code node (reports/27 Q12): the code tier writes the schema's properties, never data.location; reading a string format is not label-aware (may_not)"
+      - decision: "owner decision 2026-11-29 (BMO-147, sprint 56; stop-list 188, option B; supersedes controller decision 104)"
+        was: "I-15: a per-file delta's removedNodeIds contains only that file's file-owned ids, never a SYMBOL, so a SYMBOL a deleted or rewritten file no longer defines stays on every host's page as an isolated point (decision 104: accept in v1)"
+        now: "removedNodeIds keeps that meaning. GraphDelta gains an optional removedSymbolIds: on a code delta, the SYMBOL ids its store write removed because it left them with no incoming edge (C-STORE INV-25), sorted by code unit, each once, absent when there are none; a filesystem delta never carries it. applyGraphDelta removes removedIdsOf(delta) (removedNodeIds, then removedSymbolIds) before the additions, with every incident edge (I-5, I-8); every consumer that removes a delta's ids (the inspector page's buffer and edge stores, C-SINK's assertDeltaWellFormed and makeDelta, the hosts through applyGraphDelta) reads removedIdsOf, and the page's message validator accepts the field absent or as an array only"
+        why: "a watched graph drifted from a fresh index of the same tree: deleting or renaming a file left its SYMBOLs in the store and on the page (stop-list 188); the owner chose that the write removes them and the delta says so, without blurring removedNodeIds' file-owned meaning"
     invariants:
       - { id: I-1,  class: C, text: "@cpg/model imports nothing at runtime; no file under packages/** imports vscode (check-deps)" }
       - { id: I-3,  class: R, text: "no id contains U+0000" }
@@ -119,7 +125,7 @@ contracts:
       - { id: I-11, class: C+T, text: "every function is pure: readonly everywhere, no Math.random, no Date.now, no I/O" }
       - { id: I-13, class: C+T, text: "an unknown type string round-trips with zero defects; zero label constants declared here" }
       - { id: I-14, class: T, text: "absent and malformed are distinguishable at every accessor (Read<T>)" }
-      - { id: I-15, class: X, text: "a per-file delta's removedNodeIds contains only that file's file-owned ids, never a SYMBOL (enforced by the schema's ownership class in packages/model/src/schema and by the store)" }
+      - { id: I-15, class: X, text: "a per-file delta's removedNodeIds contains only that file's file-owned ids, never a SYMBOL (enforced by the schema's ownership class in packages/model/src/schema and by the store); its removedSymbolIds contains only SYMBOL ids, those its store write's orphan sweep removed (C-STORE INV-25), sorted by code unit, each once, and is absent when there are none (owner decision 2026-11-29, BMO-147)" }
     may_not:
       - switch exhaustively on node.type or edge.type; derive-and-fallback (an unknown label renders grey)
       - re-derive a node's kind from its name or id (L-48, L-01)
@@ -470,7 +476,7 @@ contracts:
       (durable stores vs ephemeral renderers) so the producer never branches per sink. Owns the seq
       allocator (F-1). Async from day one.
     types: |
-      export type DeliverableDelta = GraphDelta & ({ addedNodes: readonly [GraphNode, ...GraphNode[]] } | { addedEdges: readonly [GraphEdge, ...GraphEdge[]] } | { removedNodeIds: readonly [string, ...string[]] });   // the all-empty delta is UNREPRESENTABLE; the edge-only arm is first-class
+      export type DeliverableDelta = GraphDelta & ({ addedNodes: readonly [GraphNode, ...GraphNode[]] } | { addedEdges: readonly [GraphEdge, ...GraphEdge[]] } | { removedNodeIds: readonly [string, ...string[]] } | { removedSymbolIds: readonly [string, ...string[]] });   // the all-empty delta is UNREPRESENTABLE; the edge-only arm is first-class; so is the orphan-SYMBOL arm (BMO-147)
       export function makeDelta(parts: Partial<GraphDelta>): DeliverableDelta | undefined;   // undefined = nothing changed = never delivered
       export type SnapshotCause = 'initial' | 'catch-up' | 'resync';  export type DeltaCause = 'live' | 'cascade' | 'bulk';
       export interface SinkCapabilities { readonly durability: 'durable' | 'ephemeral'; readonly resyncBySnapshot: boolean; readonly deadlineMs: number; readonly maxQueueDepth: number; }
@@ -491,12 +497,15 @@ contracts:
       - decision: DQ-05 / F-1
         was: "confirmedSeq over durable sinks only; the visual leg had no measurement point"
         now: "renderedSeq added over ephemeral sinks; both reported; one allocator here"
+      - decision: "owner decision 2026-11-29 (BMO-147, sprint 56; C-MODEL I-15 as amended)"
+        was: "a delta removes removedNodeIds only; DeliverableDelta has three arms"
+        now: "a delta also removes its removedSymbolIds (C-MODEL removedIdsOf), so INV-7 and INV-18 read both lists; a delta whose only content is a non-empty removedSymbolIds is deliverable (a fourth arm; makeDelta keeps it)"
     invariants:
       - { id: INV-3,  class: C+R+T, text: "the all-empty delta is unrepresentable" }
       - { id: INV-4,  class: T+R, text: "an EDGE-ONLY delta is a valid first-class delivery and MUST be applied (the visualizer.ts:290 early-return defect; every cross-file edge has this shape)" }
       - { id: INV-5,  class: T+R, text: "at-least-once: seq <= highWaterSeq resolves as a no-op; apply is idempotent" }
       - { id: INV-6,  class: R+T, text: "seq > highWaterSeq + 1 => reject out-of-order; never apply across a gap" }
-      - { id: INV-7,  class: T, text: "removedNodeIds removes every incident edge" }
+      - { id: INV-7,  class: T, text: "removedNodeIds removes every incident edge; so does removedSymbolIds (BMO-147)" }
       - { id: INV-8,  class: R+T, text: "at most one delivery in flight per sink, in seq order" }
       - { id: INV-9,  class: T, text: "a sink NEVER throws synchronously (a sync throw bypasses the driver's retry, L-19)" }
       - { id: INV-10, class: T, text: "all-or-nothing: a rejected delivery leaves state byte-identical" }
@@ -532,7 +541,7 @@ contracts:
   - id: C-STORE
     name: the store thin waist
     package: "@cpg/store"
-    status: "types real in packages/store/src/contract.ts (U2a.2c); U6a.3-1 made toWriteOp REAL (packages/store/src/write-op.ts) and MemoryStore's replace-file and delete-file REAL (packages/sink/src/file-writes.ts) with a real per-file FileState.seq (controller decisions 97 and 98: revision-unchanged is keyed on the code tier's last revision, and a revision-unchanged write still advances FileState.seq; from U6a.3-2 the write seq is MemoryStore.nextWriteSeq() in @cpg/sink, the engine holding no counter (controller decision 98a, which amends 98; decision 82's graph seq stays in the engine, stop-list 180); the Cypher planner and FalkorStore are U5; the archive's 49 tests are in no reachable commit, so the suite is written from the invariants as each piece lands (controller decision 87); U6c.2b (sprint 48, controller decision 138, amending F-1 and decision 98's reading): a replace-file whose revision_id equals the code tier's last revision is revision-unchanged only when its resolve edges (CALLS, IMPORTS, INHERITS_FROM from the file's nodes, properties included) equal the stored ones; otherwise it is written like any other (packages/sink/src/file-writes.ts), and a replay of an identical op stays a reported no-op"
+    status: "types real in packages/store/src/contract.ts (U2a.2c); U6a.3-1 made toWriteOp REAL (packages/store/src/write-op.ts) and MemoryStore's replace-file and delete-file REAL (packages/sink/src/file-writes.ts) with a real per-file FileState.seq (controller decisions 97 and 98: revision-unchanged is keyed on the code tier's last revision, and a revision-unchanged write still advances FileState.seq; from U6a.3-2 the write seq is MemoryStore.nextWriteSeq() in @cpg/sink, the engine holding no counter (controller decision 98a, which amends 98; decision 82's graph seq stays in the engine, stop-list 180); the Cypher planner and FalkorStore are U5; the archive's 49 tests are in no reachable commit, so the suite is written from the invariants as each piece lands (controller decision 87); U6c.2b (sprint 48, controller decision 138, amending F-1 and decision 98's reading): a replace-file whose revision_id equals the code tier's last revision is revision-unchanged only when its resolve edges (CALLS, IMPORTS, INHERITS_FROM from the file's nodes, properties included) equal the stored ones; otherwise it is written like any other (packages/sink/src/file-writes.ts), and a replay of an identical op stays a reported no-op; BMO-147 (sprint 56, owner decision 2026-11-29, superseding controller decision 104): INV-25, the orphan sweep, is REAL in MemoryStore (packages/sink/src/file-writes.ts sweepOrphanSymbols) and a requirement FalkorStore (U5) must meet"
     purpose: >
       One interface, two tiers (MemoryStore always; FalkorStore from U5), both on the hot write path. A
       replace-file is exactly ONE statement. Every destructive write is scoped by a closed union and
@@ -554,7 +563,7 @@ contracts:
       export interface OverlayBatch { readonly job: string; readonly nodes: readonly NodeRow[] /* COMMUNITY */; readonly edges: readonly EdgeRow[] /* MEMBER_OF | TARGETS | DEPENDS_ON */; }
       export interface OverlayWriter { write(batch: OverlayBatch): Promise<WriteReceipt>; close(): Promise<void>; }   // a SEPARATE handle; overlay is unreachable from write()
       export type NotApplied = { reason: 'stale-seq'; current: number } | { reason: 'revision-unchanged'; revision_id: string };
-      export interface WriteReceipt { readonly applied: boolean; readonly notApplied?: NotApplied; readonly nodesWritten: number /* from the server's reply */; readonly edgesWritten: number; readonly nodesDeleted: number; readonly statementCount: number /* MUST be 1 for replace-file/delete-file */; readonly durationMs: number; readonly degraded?: readonly string[]; }
+      export interface WriteReceipt { readonly applied: boolean; readonly notApplied?: NotApplied; readonly nodesWritten: number /* from the server's reply */; readonly edgesWritten: number; readonly nodesDeleted: number /* the orphan sweep's SYMBOLs included (INV-25) */; readonly statementCount: number /* MUST be 1 for replace-file/delete-file */; readonly durationMs: number; readonly degraded?: readonly string[]; readonly removedSymbolIds?: readonly string[] /* BMO-147, INV-25: the SYMBOLs a replace-file or delete-file swept, sorted by code unit; absent when none */; }
       export interface FileState { readonly file: WorkspacePath; readonly seq: number; readonly revision_id: string; readonly nodeCount: number; }
       export interface GraphStore {
         open(): Promise<void>; close(): Promise<void>;
@@ -586,6 +595,10 @@ contracts:
       - decision: "controller decision 138 (owner delegation, 2026-11-28, sprint 48: U6c.2b, BMO-50)"
         was: "a replace-file whose revision_id equals the code tier's last revision is a reported no-op (revision-unchanged), whatever its edges (F-1 above; decision 98)"
         now: "revision-unchanged only when the revision AND the op's resolve edges equal the stored ones: on each side every CALLS, IMPORTS and INHERITS_FROM edge whose source is a node of the file's file-owned subgraph, as (source, type, target) with its null-pruned properties (key order aside, an edge's rows merged as the write merges them). Otherwise the op is validated and written like any other, still one statement, so an importer whose bytes did not change takes the edges a change of its definer gave it with no new op kind (the U5 planner plans the same op). An edge from another file into this file's SYMBOLs is never this file's. stale-seq is still answered first, and a replay of an identical op stays revision-unchanged"
+      - decision: "owner decision 2026-11-29 (BMO-147, sprint 56; stop-list 188, option B; supersedes controller decision 104, which recorded Q13 'accept in v1')"
+        was: "INV-12: a replace-file for A never mutates a node whose file !== A, except identity nodes which it may only MERGE; delete-file removes the file-owned subgraph and nothing else, so a SYMBOL that nothing defines or references any more stays in the graph"
+        now: "INV-12 as amended below, and INV-25: the orphan sweep ends every applied replace-file and delete-file, inside its one statement. A SYMBOL that another file still references stays, with no definer, so identity-invariants keeps reporting that edge (BMO-50 line 3). The receipt names what the sweep removed (removedSymbolIds) and nodesDeleted counts it; the code delta carries the same ids (C-MODEL I-15 as amended)"
+        why: "a watched graph drifted from a fresh index of the same tree: deleting or renaming a file left its SYMBOLs as isolated points, and a fresh index had fewer ids (stop-list 188)"
     invariants:
       - { id: INV-3,  class: T+R, text: "replace-file and delete-file are exactly ONE statement (statementCount === 1); CI asserts it (DQ-10)" }
       - { id: INV-4,  class: T+R, text: "never chunked; above maxRowsPerStatement throw CAPACITY" }
@@ -596,7 +609,7 @@ contracts:
       - { id: INV-9,  class: T, text: "no row value in cypher text; structural tokens from the allowlist (L-09; adversarial payloads in the suite)" }
       - { id: INV-10, class: C+R, text: "overlay rows unreachable from write(); rejected if smuggled (OWNERSHIP_VIOLATION)" }
       - { id: INV-11, class: T, text: "merge-on-key never nulls an existing property: null/undefined pruned before SET (a caller that only CALLS must not blank the definer's SYMBOL)" }
-      - { id: INV-12, class: T, text: "a replace-file for A never mutates a node whose file !== A, except identity nodes which it may only MERGE (L-03)" }
+      - { id: INV-12, class: T, text: "a replace-file for A never mutates a node whose file !== A, except identity nodes, which it may only MERGE, and the SYMBOLs its write leaves with no incoming edge, which it removes (INV-25) (L-03; owner decision 2026-11-29, BMO-147)" }
       - { id: INV-13, class: T+R, text: "seq monotone per file: a write at seq <= current is applied:false stale-seq, never silent" }
       - { id: INV-14, class: T, text: "revision_id written is the revision_id read back by fileStates()" }
       - { id: INV-15, class: T, text: "read-your-writes on the same handle with no settling loop" }
@@ -607,6 +620,7 @@ contracts:
       - { id: INV-21, class: T, text: "beyondMeasuredScale flips at 500k nodes with one degradation notice (above 500k is unmeasured)" }
       - { id: INV-22, class: T, text: "edge endpoint matches use :CPG{id} or the label's declared key, never a bare kind label; every two-MATCH edge statement has a WITH barrier (700 ms -> 1 ms planner trap)" }
       - { id: INV-24, class: T, text: "MemoryStore and FalkorStore pass the identical suite" }
+      - { id: INV-25, class: T, text: "the orphan sweep (owner decision 2026-11-29, BMO-147): an applied replace-file or delete-file, inside its one statement (INV-3), removes every SYMBOL among its candidates (each endpoint of an edge the write removed, and the key of each SYMBOL row of a replace-file) that the write leaves with no incoming edge of any type, DEFINES included, together with that SYMBOL's edges, and repeats for each SYMBOL one of those edges targeted, until none is left. It removes nothing else: never a node of another label, never a SYMBOL the write did not touch, never a SYMBOL any edge still targets. The result does not depend on the candidates' order. receipt.removedSymbolIds is the removed ids sorted by code unit (absent when none) and receipt.nodesDeleted and the audit entry count them (a SYMBOL row the op merged and the sweep removed included). A write that is not applied, or that is rejected (INV-20), sweeps nothing. MemoryStore meets it (packages/sink/src/file-writes.ts); FalkorStore (U5) MUST meet it in the same single statement, without DETACH DELETE (INV-5: a swept SYMBOL has no inbound edge, so deleting its own edges and then it severs nothing of another file's), and pass the same suite (INV-24)" }
     guarantees: [per-file total order, per-op atomicity, read-your-writes, monotone seq per file, audit completeness, identity survives file writes]
     not_guaranteed: [multi-file transaction (a cascade of N files is N atomic writes — deliberate; the cascade budget is a scheduling problem above this seam), cross-file ordering, retry (a retried CREATE double-applies; replace-file is idempotent by construction), delivery to observers (C-SINK's job), snapshot isolation (a reader sees either side of an atomic replace, never a torn half; rare 50–120 ms commit stalls known), ordering between tiers]
     may_not: [issue more than one statement for replace/delete, chunk, use DETACH DELETE, emit a DELETE outside planScopeDelete or accept a delete predicate as text, drop the graph without the token, write overlay inside a replace, interpolate values into query text (the archived serializeValue is a Cypher-injection surface), accept an unallowlisted label/type, read config from the host (the old store called vscode.workspace.getConfiguration inside connect()), type the driver as any, expose query(cypher):any or per-entity CRUD, fall back silently, mutate the WriteOp, SET null onto merge-on-key, match endpoints on a bare label or omit the WITH barrier, use CYPHER timeout=, set a write socket timeout below 2x, report applied:true for a write that did not reach the backend, report counts it did not compute, add a plugin registry (two tiers is the second caller; there is no third)]

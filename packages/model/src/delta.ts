@@ -38,8 +38,8 @@ export type DeltaApplyResult =
 export function removedIdsOf(
   delta: Pick<GraphDelta, 'removedNodeIds' | 'removedSymbolIds'>,
 ): readonly string[] {
-  // PASSTHROUGH (RED, BMO-147): removedNodeIds only until the implementation.
-  return [...delta.removedNodeIds];
+  // REAL
+  return [...delta.removedNodeIds, ...(delta.removedSymbolIds ?? [])];
 }
 
 /**
@@ -60,7 +60,7 @@ export function applyGraphDelta(payload: GraphPayload, delta: GraphDelta): Delta
   if (delta.seq <= payload.seq) return { outcome: 'already-applied', payload };
   if (delta.seq !== expected) return { outcome: 'gap', expected, got: delta.seq };
 
-  const removed = new Set(delta.removedNodeIds);
+  const removed = new Set(removedIdsOf(delta));
   const nodes: GraphNode[] = payload.nodes.filter((node) => !removed.has(node.id));
   const indexById = new Map<string, number>();
   nodes.forEach((node, index) => indexById.set(node.id, index));

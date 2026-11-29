@@ -1,6 +1,6 @@
 // The C-SINK functions over deltas and failures.
 
-import type { GraphDelta } from '@cpg/model';
+import { removedIdsOf, type GraphDelta } from '@cpg/model';
 import type { DeliverableDelta, SinkError, SinkFailureKind } from './contract';
 
 const SINK_FAILURE_KINDS: ReadonlySet<string> = new Set<SinkFailureKind>([
@@ -13,7 +13,10 @@ const SINK_FAILURE_KINDS: ReadonlySet<string> = new Set<SinkFailureKind>([
 
 function isDeliverableDelta(delta: GraphDelta): delta is DeliverableDelta {
   return (
-    delta.addedNodes.length > 0 || delta.addedEdges.length > 0 || delta.removedNodeIds.length > 0
+    delta.addedNodes.length > 0 ||
+    delta.addedEdges.length > 0 ||
+    delta.removedNodeIds.length > 0 ||
+    (delta.removedSymbolIds !== undefined && delta.removedSymbolIds.length > 0)
   );
 }
 
@@ -78,7 +81,7 @@ export function assertDeltaWellFormed(
 ): void {
   // REAL
   const live = new Set(priorNodeIds);
-  for (const id of delta.removedNodeIds) live.delete(id);
+  for (const id of removedIdsOf(delta)) live.delete(id);
   for (const node of delta.addedNodes) live.add(node.id);
   for (const edge of delta.addedEdges) {
     if (!live.has(edge.source) || !live.has(edge.target)) {
