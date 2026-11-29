@@ -74,6 +74,18 @@ export interface RefSite {
   readonly importBinding?: ImportBindingRef;
   /** The extractor already knows why this will not resolve (C-EXTRACT). */
   readonly declined?: ResolutionReason;
+  /**
+   * A `call` whose callee is an attribute of an expression that is not a name chain (`f().m()`,
+   * `a[0].m()`, `(a or b).m()`, `"".join()`): `nameParts` is the attribute alone and no receiver site
+   * exists, so it is never a bare-name call (controller decision 147a).
+   */
+  readonly computedReceiver?: true;
+  /**
+   * A bare-name `call` (one name part) whose name is bound in an enclosing function scope by Python's
+   * local-scope rule (a parameter, an assignment, a loop or `with` target, a nested def, ...) by a
+   * form other than an import alone: an outer definition is not what it calls (decision 147b).
+   */
+  readonly boundLocally?: true;
 }
 
 /** Where a definition lives; mapped back to a symbol through `DefinitionLookup.symbolAt`. */

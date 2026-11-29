@@ -12,6 +12,7 @@ import type {
   ContainerKind,
   DeclarationInfo,
   ExtractRequest,
+  FunctionScope,
   ImportInfo,
   LanguageAdapter,
   SyntaxNode,
@@ -54,6 +55,11 @@ export interface PassBInput {
   readonly children: readonly ContainerChild[];
 }
 
+interface ScopeFrame {
+  readonly bound: ReadonlySet<string>;
+  readonly imported: ReadonlySet<string>;
+}
+
 interface Region {
   readonly scope: readonly [string, ...string[]];
   readonly enclosing: { readonly label: 'METHOD' | 'MODULE'; readonly id: string };
@@ -67,6 +73,25 @@ interface Region {
   /** The module MEMBERs declared before this region, in source order. */
   readonly members: readonly Binding[];
   readonly shadow: ReadonlySet<string>;
+  /** Enclosing function-scope frames, innermost last (decision 147b). */
+  readonly frames: readonly ScopeFrame[];
+}
+
+function toFrame(scope: FunctionScope): ScopeFrame {
+  return {
+    bound: new Set(scope.bound),
+    imported: new Set(scope.imported),
+  };
+}
+
+function isBoundLocally(frames: readonly ScopeFrame[], name: string): boolean {
+  for (let i = frames.length - 1; i >= 0; i -= 1) {
+    const frame = frames[i];
+    if (frame === undefined) continue;
+    if (frame.bound.has(name)) return true;
+    if (frame.imported.has(name)) return false;
+  }
+  return false;
 }
 
 /**
@@ -87,6 +112,19 @@ function sameNode(a: SyntaxNode, b: SyntaxNode): boolean {
   return (
     a === b || (a.type === b.type && a.startIndex === b.startIndex && a.endIndex === b.endIndex)
   );
+}
+
+function isOutside(node: SyntaxNode, outside: readonly SyntaxNode[]): boolean {
+  return outside.some((target) => sameNode(node, target));
+}
+
+function containsOutside(node: SyntaxNode, outside: readonly SyntaxNode[]): boolean {
+  if (isOutside(node, outside)) return true;
+  const candidates = outside.filter(
+    (target) => node.startIndex <= target.startIndex && target.endIndex <= node.endIndex,
+  );
+  if (candidates.length === 0) return false;
+  return node.namedChildren.some((child) => containsOutside(child, candidates));
 }
 
 function nodeRange(node: SyntaxNode): SourceRange {
@@ -130,7 +168,8 @@ const position = (node: SyntaxNode) => ({
  * `{ callee_name: calleeName, receiver_text?: receiverText, args_count: args.length, kind, status:
  * 'ready' }`; then an IN_SCOPE edge CALL -> its region's METHOD or the MODULE.
  *
- * CALLS (I11), only for a CallInfo with no receiverText:
+ * CALLS (I11), only for a CallInfo with no receiverText whose call site is not `boundLocally` (below;
+ * controller decision 150: a locally bound name gets no CALLS and no builtin SYMBOL from here):
  * - the name of a top-level METHOD or TYPE_DECL of this file (anywhere in the file: forward references
  *   included): CALLS `{ status: 'resolved' }` to that declaration's SYMBOL (`` `path`/name(). ``, or
  *   `` `path`/Name# `` for a class, ladder rung 08);
@@ -150,7 +189,10 @@ const position = (node: SyntaxNode) => ({
  * CALL id, `<id>#recv`, `<id>#type`; `<TYPE_DECL id>#base<k>`):
  * - one `call` site per CALL with a `nameNode`: nodeId the CALL's id, position its start (the LAST
  *   callee segment, I20), nameParts the CallInfo's; no `declined` (the extractor does not know it
- *   will not resolve);
+ *   will not resolve); `computedReceiver: true` when the CallInfo has `receiverText` and no
+ *   `receiverNode` (an attribute of an expression that is not a name chain, decision 147a);
+ *   `boundLocally: true` when it has no `receiverText`, exactly one name part N, and N is bound
+ *   locally in the region's frames (below, decision 147b); each property absent otherwise;
  * - when `receiverNode` is set, a `receiver` and a `receiver-type` site: nodeId the CALL's id,
  *   position the start of receiverNode, nameParts the call's minus its last segment, `declined:
  *   'receiver-unknown'` (v1 answers none, so the gap is counted);
@@ -163,6 +205,25 @@ const position = (node: SyntaxNode) => ({
  *   `adapter.language`, properties `{ kind: 'class', scheme: base.builtin.scheme, package:
  *   base.builtin.package }`, kept once by the builder) with no edge (the resolve pass writes
  *   INHERITS_FROM). Bases are still not walked for CALLs.
+ *
+ * Function-scope frames (controller decision 147b; Python's local-scope rule). Each region carries a
+ * stack of frames, innermost last; a frame is the `bound` and `imported` name sets of one
+ * `adapter.functionScope` answer:
+ * - a METHOD body's region starts with one frame, the answer for the METHOD's declaration node (its
+ *   container child: a `function_definition` or a `decorated_definition`), or with none when that
+ *   answer is undefined; every `$root` region (a class body included) starts with none, so a class
+ *   body is never an enclosing scope;
+ * - in `visit`, after the IMPORT, CALL and `stop` verdicts, a node with a `functionScope` answer S
+ *   pushes S's frame: the nodes in `S.outside`, and everything under them, are visited with the
+ *   region as it was (without S's frame); every other descendant with S's frame on top. The visit
+ *   order is the one an ordinary descent gives (each named child in order; a child that holds an
+ *   `outside` node is descended in place, child by child), so no CALL or IMPORT ordinal moves; a
+ *   class-level `transparent` node's body still takes `detachedFromClass` (decision 133), with S's
+ *   frame, and its other children neither;
+ * - a name N is bound locally in a frame stack when, taking the frames innermost first, the first
+ *   frame whose `bound` or `imported` holds N holds it in `bound` (a name only an import binds there
+ *   keeps decisions 129/133's per-scope import binding; a `global` or `nonlocal` name is in neither
+ *   set of its frame, so the search goes on outward).
  *
  * REACHING_DEF (archive resolveArg; "last match wins"): for each arg with an `identifier`, unless the
  * region's `adapter.localBindings` (of the METHOD body; in `$root`, of the statement or the initializer)
@@ -296,7 +357,14 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       properties: {},
     });
 
-    const target = callsTarget(info);
+    const computedReceiver = info.receiverText !== undefined && info.receiverNode === undefined;
+    const onlyName = info.nameParts.length === 1 ? info.nameParts[0] : undefined;
+    const boundLocally =
+      info.receiverText === undefined &&
+      onlyName !== undefined &&
+      isBoundLocally(region.frames, onlyName);
+
+    const target = boundLocally ? undefined : callsTarget(info);
     if (target !== undefined) {
       builder.addEdge({
         type: 'CALLS',
@@ -315,6 +383,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         scope: siteScope(region),
         position: position(info.nameNode),
         nameParts: info.nameParts,
+        ...(computedReceiver ? { computedReceiver: true } : {}),
+        ...(boundLocally ? { boundLocally: true } : {}),
       });
     }
     if (info.receiverNode !== undefined) {
@@ -347,6 +417,24 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
   }
 
+  function visitWithOutside(
+    node: SyntaxNode,
+    outerRegion: Region,
+    innerRegion: Region,
+    outside: readonly SyntaxNode[],
+  ): void {
+    for (const child of node.namedChildren) {
+      if (isOutside(child, outside)) {
+        visit(child, outerRegion);
+      } else if (containsOutside(child, outside)) {
+        if (child.type === 'ERROR') continue;
+        visitWithOutside(child, outerRegion, innerRegion, outside);
+      } else {
+        visit(child, innerRegion);
+      }
+    }
+  }
+
   function visit(node: SyntaxNode, region: Region): void {
     if (node.type === 'ERROR') return;
     const verdict = adapter.classifyExpression?.(node);
@@ -362,16 +450,30 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       return;
     }
     if (verdict?.descend === 'stop') return;
-    if (
+    const scope = adapter.functionScope?.(node);
+    const detachClass =
       verdict?.descend === 'transparent' &&
       region.enclosing.label === 'MODULE' &&
       region.lexicalContainer.label === 'TYPE_DECL' &&
-      !region.detachedFromClass
-    ) {
+      !region.detachedFromClass;
+    if (detachClass) {
       const body = node.childForFieldName('body');
-      const bodyRegion: Region = { ...region, detachedFromClass: true };
+      const bodyRegion: Region = {
+        ...region,
+        detachedFromClass: true,
+        ...(scope !== undefined ? { frames: [...region.frames, toFrame(scope)] } : {}),
+      };
       for (const child of node.namedChildren) {
         visit(child, body !== null && sameNode(child, body) ? bodyRegion : region);
+      }
+      return;
+    }
+    if (scope !== undefined) {
+      const innerRegion: Region = { ...region, frames: [...region.frames, toFrame(scope)] };
+      if (scope.outside.length === 0) {
+        for (const child of node.namedChildren) visit(child, innerRegion);
+      } else {
+        visitWithOutside(node, region, innerRegion, scope.outside);
       }
       return;
     }
@@ -392,6 +494,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     params: [],
     members,
     shadow: shadowOf(root),
+    frames: [],
   });
 
   for (const { node, container, containerId, declared } of children) {
@@ -438,6 +541,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       }
     }
     if (info.declares === 'METHOD' && info.body !== undefined) {
+      const scope = adapter.functionScope?.(node);
       visit(info.body, {
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
@@ -445,6 +549,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         params: declared.params,
         members,
         shadow: shadowOf(info.body),
+        frames: scope !== undefined ? [toFrame(scope)] : [],
       });
     }
   }

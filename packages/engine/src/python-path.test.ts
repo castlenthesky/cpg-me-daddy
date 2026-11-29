@@ -2,8 +2,10 @@
 // live in packages/engine). Expected values: each Python rung's [resolution] section (fixtures/ladder,
 // hand-written from the source), and for the workspaces below, python-path.ts's rules and controller
 // decisions 126 (bases), 127 (null never replaces an inspected reason), 129 (per-scope imports), 130
-// (re-exports), 132 (builtin type bases), 133 (class-level imports) and 134 (wildcard re-exports)
-// applied by hand to the source text; never captured from running cpg.
+// (re-exports), 132 (builtin type bases), 133 (class-level imports), 134 (wildcard re-exports) and
+// 147/150 (an attribute of an expression and a locally bound name are never a bare-name answer;
+// a locally bound name gets no I11 CALLS) applied by hand to the source text; never captured from
+// running cpg.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -465,5 +467,106 @@ describe('builtin type bases, class scopes and wildcard re-exports on a parsed w
       { resolved: 2, external: 3 },
       0,
     ]);
+  });
+});
+
+// ── Decisions 147 and 150: the harness's two examples (asyncio/events.py:813, copy.py:196), parsed ──
+
+const PRECISION = new Map([
+  [
+    'app/events.py',
+    [
+      'class Policy:',
+      '    def get_event_loop(self):',
+      '        return None',
+      '',
+      '',
+      'def get_event_loop_policy():',
+      '    return Policy()',
+      '',
+      '',
+      'def get_event_loop():',
+      '    return get_event_loop_policy().get_event_loop()',
+      '',
+    ].join('\n'),
+  ],
+  [
+    'app/copy.py',
+    [
+      'from app.events import get_event_loop',
+      '',
+      '',
+      'def deepcopy(x, memo=None):',
+      '    return x',
+      '',
+      '',
+      // Module-level namesakes of the two local assignments below (review round two).
+      'def append(x):',
+      '    return x',
+      '',
+      '',
+      'def run():',
+      '    return None',
+      '',
+      '',
+      'def _deepcopy_list(x, memo, deepcopy=deepcopy):',
+      '    y = []',
+      '    append = y.append',
+      '    for a in x:',
+      '        append(deepcopy(a, memo))',
+      '    return y',
+      '',
+      '',
+      'def uses():',
+      '    run = get_event_loop',
+      '    return run(), get_event_loop(), [get_event_loop() for get_event_loop in [run]]',
+      '',
+    ].join('\n'),
+  ],
+]);
+
+const ev = (scope: string, n: number) => `file:app/events.py:CALL:${scope}:${String(n)}`;
+const cp = (scope: string, n: number) => `file:app/copy.py:CALL:${scope}:${String(n)}`;
+
+describe('expression receivers and locally bound names on a parsed workspace (decisions 147, 150)', () => {
+  it('python-path answers every site of every file, by its node', async () => {
+    const set = await extractAll(PRECISION);
+    const batches = await resolveAll(set, new PythonPathResolver());
+    const got = batches.flatMap((b) =>
+      b.resolutions.map((r) => {
+        const site = set.files.get(b.diagnostics.filePath)?.refSites.find((s) => s.id === r.refId);
+        const what = `${site?.nodeId ?? '?'} ${site?.kind ?? '?'} ${site?.nameParts.join('.') ?? '?'}`;
+        return `${what}: ${r.status} ${r.reason ?? '-'} ${r.target?.fqn ?? '-'} ${String(r.confidence)}`;
+      }),
+    );
+    expect(got.toSorted()).toEqual(
+      [
+        `${ev('get_event_loop_policy', 0)} call Policy: resolved - \`app/events.py\`/Policy# 0.9`,
+        // 147a: a method of a call result is not the module's get_event_loop.
+        `${ev('get_event_loop', 0)} call get_event_loop: unresolved receiver-unknown - 0`,
+        `${ev('get_event_loop', 1)} call get_event_loop_policy: resolved - \`app/events.py\`/get_event_loop_policy(). 0.9`,
+        'file:app/copy.py:IMPORT:$root:0 import get_event_loop: resolved - `app/events.py`/get_event_loop(). 0.6',
+        // 147b: a local assignment and a parameter (copy.py:196).
+        `${cp('_deepcopy_list', 0)} call append: unresolved no-definition - 0`,
+        `${cp('_deepcopy_list', 1)} call deepcopy: unresolved no-definition - 0`,
+        `${cp('uses', 0)} call run: unresolved no-definition - 0`,
+        // A comprehension's target binds only inside it: outside, the import answers.
+        `${cp('uses', 1)} call get_event_loop: resolved - \`app/events.py\`/get_event_loop(). 0.8`,
+        `${cp('uses', 2)} call get_event_loop: unresolved no-definition - 0`,
+      ].toSorted(),
+    );
+  });
+
+  it("chain(python-path > null) and applyResolutions: no edge for either, and no extractor's own", async () => {
+    const { applied, graph } = await resolutionLines(PRECISION);
+    expect(graph).toEqual(applied);
+    expect(applied).toEqual(
+      [
+        'CALLS file:app/events.py:CALL:get_event_loop_policy:0 -> `app/events.py`/Policy# status=resolved',
+        'CALLS file:app/events.py:CALL:get_event_loop:1 -> `app/events.py`/get_event_loop_policy(). status=resolved',
+        'CALLS file:app/copy.py:CALL:uses:1 -> `app/events.py`/get_event_loop(). status=resolved',
+        'IMPORTS file:app/copy.py:IMPORT:$root:0 -> `app/events.py`/get_event_loop(). status=resolved',
+      ].toSorted(),
+    );
   });
 });
