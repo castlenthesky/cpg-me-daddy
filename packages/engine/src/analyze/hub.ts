@@ -112,9 +112,10 @@ function rank(
  *   IN_SCOPE is that METHOD (a class's SYMBOL counts, as a call to its constructor). Message
  *   `method <name>: fan-out <n> (distinct callees)`.
  *
- * Every CALL node is read, with or without IN_SCOPE, and each of its CALLS edges goes through
- * `usableDefiners` once: an external, ambiguous or undefined target counts in neither ranking and is
- * tallied (decision d). `<name>` is the node's `name`, else its id; `<file>` is the finding's file.
+ * Every CALL is read (each distinct id once), with or without IN_SCOPE, and each of its CALLS
+ * edges goes through `usableDefiners` once: an external, ambiguous or undefined target counts in
+ * neither ranking and is tallied (decision d). `<name>` is the node's `name`, else its id; `<file>`
+ * is the finding's file.
  *
  * The candidates are every distinct MODULE and METHOD id (its first node) with a readable location,
  * count 0 included; a node with no location is not ranked and takes no place. The file and range start
