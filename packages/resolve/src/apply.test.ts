@@ -1028,3 +1028,117 @@ describe('applyResolutions: the resolution carrier (decisions 148, 155)', () => 
     ]);
   });
 });
+
+// Round two (review 1-3): an edge-writing name whose answer has a reason and a module, of every
+// edge-writing status; a dropped CALL answer of every rank-2 status; two batches for one file, the
+// later counting for the carrier as for everything else (apply.ts: "the later batch's answer counts").
+const F_PY = wsPath('f.py');
+const F_F = '`f.py`/f().';
+const F_PRINT = 'site:python-stdlib`print().';
+const fImport = (n: number) => `file:f.py:IMPORT:$root:${String(n)}`;
+const fCall = (n: number) => `file:f.py:CALL:$root:${String(n)}`;
+const fName = (n: number, k: number): RefSite => ({
+  ...eName(n, k, 10 + 5 * k),
+  id: `${fImport(n)}#${String(k)}`,
+  nodeId: fImport(n),
+  filePath: F_PY,
+});
+const fCallSite = (n: number): RefSite => ({
+  ...eCallSite(n),
+  id: fCall(n),
+  nodeId: fCall(n),
+  filePath: F_PY,
+});
+const f = extracted(F_PY, {
+  symbols: ['`f.py`/', F_F],
+  builtins: [F_PRINT],
+  refSites: [
+    fName(0, 0),
+    fName(0, 1),
+    fName(0, 2),
+    fName(1, 0),
+    fCallSite(0),
+    fCallSite(1),
+    fCallSite(2),
+    fCallSite(3),
+    fCallSite(4),
+  ],
+});
+const F_SET = seal(f, extracted(wsPath('m.py'), {}), extracted(wsPath('pkg/sub.py'), {}));
+const withModule = { module: wsPath('m.py') };
+const F_EARLIER = batchOf(
+  'f.py',
+  [
+    r(`${fImport(0)}#0`, 'p', {
+      status: 'external',
+      target: { fqn: F_PRINT },
+      reason: 'builtin',
+      confidence: 1,
+      ...withModule,
+    }),
+    r(`${fImport(0)}#1`, 'p', {
+      status: 'ambiguous',
+      target: { fqn: F_F },
+      reason: 'self',
+      confidence: 0.5,
+      ...withModule,
+    }),
+    r(`${fImport(0)}#2`, 'p', unresolvedWith('name-not-exported', 'm.py')),
+    r(`${fImport(1)}#0`, 'p', unresolvedWith('module-binding', 'm.py')),
+    r(fCall(0), 'p', { status: 'resolved', target: { fqn: E_GHOST }, confidence: 0.9 }),
+    r(fCall(1), 'p', { status: 'ambiguous', target: { fqn: E_GHOST }, confidence: 0.5 }),
+    r(fCall(2), 'p', {
+      status: 'external',
+      target: { fqn: E_GHOST },
+      reason: 'builtin',
+      confidence: 1,
+    }),
+    r(fCall(3), 'p', { status: 'resolved', target: { fqn: F_F }, confidence: 0.9 }),
+    r(fCall(4), 'p', unresolvedWith('no-definition')),
+  ],
+  false,
+);
+const F_LATER = batchOf(
+  'f.py',
+  [
+    r(`${fImport(1)}#0`, 'p', unresolvedWith('name-not-exported', 'pkg/sub.py')),
+    r(fCall(3), 'p', unresolvedWith('receiver-unknown')),
+    r(fCall(4), 'p', { status: 'resolved', target: { fqn: F_F }, confidence: 0.9 }),
+  ],
+  false,
+);
+
+describe('applyResolutions: the resolution carrier, round two (review 1-3)', () => {
+  it('a name that writes an edge is blank whatever its answer says: external or ambiguous, a reason, a module', () => {
+    const { nodeProperties } = applyResolutions(F_SET, [F_EARLIER]);
+    expect(nodeProperties.get(fImport(0))).toStrictEqual({
+      resolution_status: ['', '', 'unresolved'],
+      resolution_reason: ['', '', 'name-not-exported'],
+      target_module: ['', '', 'm.py'],
+    });
+  });
+
+  it('a dropped CALL answer carries its status, whichever rank-2 status, and its reason when it has one', () => {
+    const { nodeProperties } = applyResolutions(F_SET, [F_EARLIER]);
+    expect([0, 1, 2].map((n) => nodeProperties.get(fCall(n)))).toStrictEqual([
+      { resolution_status: 'resolved' },
+      { resolution_status: 'ambiguous' },
+      { resolution_status: 'external', resolution_reason: 'builtin' },
+    ]);
+  });
+
+  it('with two batches for the file, the later answer is the carrier', () => {
+    const { nodeProperties, edges } = applyResolutions(F_SET, [F_EARLIER, F_LATER]);
+    expect(nodeProperties.get(fImport(1))).toStrictEqual({
+      resolution_status: ['unresolved'],
+      resolution_reason: ['name-not-exported'],
+      target_module: ['pkg/sub.py'],
+    });
+    expect(nodeProperties.get(fCall(3))).toStrictEqual({
+      resolution_status: 'unresolved',
+      resolution_reason: 'receiver-unknown',
+    });
+    expect(nodeProperties.has(fCall(4))).toBe(false);
+    expect(edges.filter((x) => x.type === 'CALLS').map((x) => x.from.key)).toEqual([fCall(4)]);
+  });
+});

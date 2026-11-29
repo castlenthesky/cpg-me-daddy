@@ -528,6 +528,9 @@ an aliased from-dot re-export: hop 0's module     | main.py     | from app impor
 a non-literal __all__ wildcard: hop 0's module    | main.py     | from app import Engine         | app/__init__.py: app/core.py:Engine                    |  |  | name-not-exported app/__init__.py | app/__init__.py: from .core import *  | app/core.py: dynamic
 a wildcard as a sixth hop: hop 0's module         | main.py     | from a1 import X               | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X      |  |  | reexport-depth a1.py       | ${A6}; a6.py: from a7 import *
 a call never names a module                       | app/main.py | import util; call util         | app/util.py:helper                                     |  |  | no-definition -
+a whole package: its __init__ (round two, review 4) | app/main.py | import shapes              | app/shapes/__init__.py: app/shapes.py:                 |  |  | module-binding app/shapes/__init__.py
+a whole dotted package: its __init__              | app/main.py | import shapes.square           | app/shapes/square/__init__.py:                         |  |  | module-binding app/shapes/square/__init__.py
+a whole .pyi module                               | app/main.py | import util                    | app/util.pyi:helper                                    |  |  | module-binding app/util.pyi
 `);
 
 const moduleOf = (r: Resolution): string =>
@@ -546,7 +549,7 @@ describe('PythonPathResolver: the module an unresolved import found (decisions 1
   );
 
   it('the table holds every row it was written with', () => {
-    expect(MODULE_ROWS.length).toBe(27);
+    expect(MODULE_ROWS.length).toBe(30);
   });
 });
 
