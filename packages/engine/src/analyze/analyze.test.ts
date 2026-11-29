@@ -1,4 +1,5 @@
 // U6d.1 (BMO-144; controller decisions e, 148, 149): the shared helpers, import-cycle and analyze.
+// U6d.1b (decisions 148, 152): the engine fixture sees whole-module cycles and leaves type-only out.
 // Expected values: BMO-144 acceptance 1, 2, 6 and 7, the controller's decisions e (order, naming)
 // and 148 (skipped by status plus no-edge; whole-module imports not yet seen), and the doc comments
 // of analyze/*.ts. Each hand-built payload comes from a one-line-per-import table, and the engine
@@ -693,11 +694,12 @@ async function indexedPayload(spec: Readonly<Record<string, string>>): Promise<G
 
 /**
  * Planted: app/a.py <-> app/b.py (one absolute, one relative import). Near-misses: c imports d at
- * module level and d imports c in a function; e imports itself; s imports t only as whole modules
- * (`import app.t`, `from . import t`: module-binding, no IMPORTS edge, so the s <-> t cycle is not
- * seen yet, decision 148) while t imports a name from s; x's imports resolve to nothing.
- * No-edge module-level IMPORTs: s's two and x's two. Planted (review r2): m <-> n, each import in a
- * module-level compound block (m's in a `try`, n's in an `if`), which is still module-level.
+ * module level and d imports c in a function; e imports itself; x's imports resolve to nothing.
+ * Planted (review r2): m <-> n, each import in a module-level compound block (m's in a `try`, n's in
+ * an `if`), which is still module-level. Planted (U6d.1b, decision 148): s imports t only as whole
+ * modules (`import app.t`, `from . import t`: module-binding, no IMPORTS edge, target_module
+ * app/t.py) while t imports a name from s, so s <-> t is seen through the carrier. Skipped: x's two
+ * module-level IMPORTs, module-not-found with no target (numpy is not indexed, .nope not found).
  */
 const WORKSPACE = {
   'app/__init__.py': '',
@@ -715,7 +717,7 @@ const WORKSPACE = {
 };
 
 describe('the engine fixture (acceptance 7)', () => {
-  it('a payload from index: the planted cycles, none of the near-misses, the no-edge count', async () => {
+  it('a payload from index: the planted cycles, none of the near-misses, the skipped count by reason', async () => {
     const payload = await indexedPayload(WORKSPACE);
     // The precondition: the planted imports resolved, so the test is not vacuous.
     const imports = payload.edges.filter((x) => x.type === 'IMPORTS').map((x) => x.source);
@@ -740,8 +742,50 @@ describe('the engine fixture (acceptance 7)', () => {
           range: { startRow: 1, startColumn: 4, endRow: 1, endColumn: 23 },
           nodeIds: ['file:app/m.py:IMPORT:$root:0', MOD('app/m.py'), MOD('app/n.py')],
         },
+        {
+          ruleId: 'import-cycle',
+          severity: 'warning',
+          message: 'import cycle: app/s.py -> app/t.py -> app/s.py',
+          file: 'app/s.py',
+          range: { startRow: 0, startColumn: 0, endRow: 0, endColumn: 12 },
+          nodeIds: ['file:app/s.py:IMPORT:$root:0', MOD('app/s.py'), MOD('app/t.py')],
+        },
       ],
-      skipped: { 'import-cycle': { IMPORTS: { 'no-edge': 4 } } },
+      skipped: { 'import-cycle': { IMPORTS: { 'module-not-found': 2 } } },
+    });
+  });
+
+  // U6d.1b (decisions 148, 152): tc/a.py and tc/b.py import each other, b only under
+  // `if TYPE_CHECKING:`, so that is no cycle; wm/c.py and wm/d.py import each other only as whole
+  // modules (`import wm.d`; `from wm import c`, the package's submodule), which is one.
+  it('a payload from index: a TYPE_CHECKING-only cycle is none, a whole-module one is found', async () => {
+    const payload = await indexedPayload({
+      'tc/__init__.py': '',
+      'tc/a.py':
+        'from typing import TYPE_CHECKING\nfrom tc.b import g\n\n\ndef f():\n    return g()\n',
+      'tc/b.py':
+        'from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from tc.a import f\n\n\ndef g():\n    pass\n',
+      'wm/__init__.py': '',
+      'wm/c.py': 'import wm.d\n',
+      'wm/d.py': 'from wm import c\n',
+    });
+    // The precondition: b's guarded import is marked, and it did resolve (only the mark leaves it out).
+    const guarded = payload.nodes.find((n) => n.id === 'file:tc/b.py:IMPORT:$root:1');
+    expect(guarded?.data?.['is_type_only']).toBe(true);
+    const imports = payload.edges.filter((x) => x.type === 'IMPORTS').map((x) => x.source);
+    expect(imports).toContain('file:tc/b.py:IMPORT:$root:1');
+    expect(importCycles(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [
+        {
+          ruleId: 'import-cycle',
+          severity: 'warning',
+          message: 'import cycle: wm/c.py -> wm/d.py -> wm/c.py',
+          file: 'wm/c.py',
+          range: { startRow: 0, startColumn: 0, endRow: 0, endColumn: 11 },
+          nodeIds: ['file:wm/c.py:IMPORT:$root:0', MOD('wm/c.py'), MOD('wm/d.py')],
+        },
+      ],
+      skipped: { IMPORTS: { 'module-not-found': 2, 'type-only': 1 } },
     });
   });
 });

@@ -466,6 +466,12 @@ export interface LanguageAdapter {
    * binds, for Pass B's `boundLocally`. `undefined` for a node that opens none.
    */
   functionScope?(node: SyntaxNode): FunctionScope | undefined;
+  /**
+   * The blocks of a whole file whose imports are type-only (controller decision 152, an amendment of
+   * this type): Pass B sets `IMPORT.is_type_only` for an import statement inside one of them, at any
+   * depth. In source order. `undefined` when the language has none.
+   */
+  typeCheckingBlocks?(root: SyntaxNode): readonly SyntaxNode[] | undefined;
   coverage(): CoverageManifest;
 }
 

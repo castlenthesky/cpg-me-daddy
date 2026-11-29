@@ -695,7 +695,8 @@ function classifyFromImport(
  *   relativeDepth 0 (it has no `module_name` field), sourceText `__future__`.
  * - Every binding: `exported` is true unless local starts with `_` (archive isExported; decision 94).
  * - alias: present only when there is exactly one binding and it came from an `aliased_import`: that
- *   binding's local. typeOnly: always false (Python has no type-only import).
+ *   binding's local. typeOnly: always false (Python's import statement has no type-only form; Pass B
+ *   marks one under `if TYPE_CHECKING:` through `typeCheckingBlocks`, decision 152).
  * - A MISSING identifier (zero-width, text `''`) is no segment. A name left with no segment, or an
  *   `aliased_import` whose alias is `''`, is no binding, and a statement left with no binding is
  *   undefined, so `from m import ()` (recovered as one MISSING name) is no IMPORT: the MISSING-name
@@ -1077,6 +1078,22 @@ function compoundChildren(node: SyntaxNode): readonly SyntaxNode[] | undefined {
 }
 
 /**
+ * The type-checking blocks of a file (controller decision 152): the `consequence` block of every
+ * `if_statement` whose `condition` is the identifier `TYPE_CHECKING`, or an `attribute` whose `object`
+ * is an identifier and whose `attribute` is the identifier `TYPE_CHECKING` (`typing.TYPE_CHECKING`,
+ * `t.TYPE_CHECKING`). Never an `elif_clause` or `else_clause` (an `elif TYPE_CHECKING:` included),
+ * and no other condition (`(TYPE_CHECKING)`, `not TYPE_CHECKING`, `a.b.TYPE_CHECKING`). Found at any
+ * depth: from `root`, the walk enters each named child whose type is a statement container (`block`,
+ * the compound statements and their clauses, `function_definition`, `class_definition`,
+ * `decorated_definition`), never an ERROR node (decision 95) and never an expression, which holds
+ * no statement. In source order (pre-order), a block inside another included.
+ */
+function typeCheckingBlocks(_root: SyntaxNode): readonly SyntaxNode[] {
+  // SEAT (U6d.1b)
+  throw new Error('SEAT: typeCheckingBlocks (U6d.1b)');
+}
+
+/**
  * Total over the 14 labels and 15 edge types (I13), honest against the ladder both ways (I14). The
  * same frozen object on every call (the nodes and edges records frozen too): compiled in, never
  * configuration.
@@ -1095,5 +1112,6 @@ export const pythonAdapter: LanguageAdapter = {
   localBindings,
   compoundChildren,
   functionScope,
+  typeCheckingBlocks,
   coverage,
 };

@@ -494,6 +494,62 @@ describe('PythonPathResolver: one site at a time', () => {
   });
 });
 
+// Decisions 148, 155 (U6d.1b): an unresolved import answer names the module file it found, as the
+// IMPORT's target_module. Written from python-path.ts's doc: the module the site's own binding (hop
+// 0) found, or the submodule when that binding is a package's submodule; through a re-export, hop
+// 0's module whatever the reason; none for a wildcard, a module not found at hop 0, a resolved
+// answer, a site with no binding, and every call. Each answer reads `<reason, or status> <module>`,
+// `-` when the answer has no `module` key.
+const MODULE_ROWS = table(`
+a whole module                                    | app/main.py | import util                    | app/util.py:helper                                     |  |  | module-binding app/util.py
+a whole dotted module under src                   | app/main.py | import shapes.square           | src/shapes/square.py:                                  |  |  | module-binding src/shapes/square.py
+a whole module in a METHOD                        | app/main.py | in f: import util              | app/util.py:helper                                     |  |  | module-binding app/util.py
+a whole module not found                          | app/main.py | import util                    | app/main.py:                                           |  |  | module-not-found -
+from . import a submodule: the submodule          | app/main.py | from . import util             | app/__init__.py: app/util.py:helper                    |  |  | module-binding app/util.py
+a subpackage: its __init__                        | app/main.py | from shapes import square      | app/shapes/__init__.py: app/shapes/square/__init__.py: |  |  | module-binding app/shapes/square/__init__.py
+a .pyi package's submodule                        | app/main.py | from shapes import square      | app/shapes/__init__.pyi: app/shapes/square.py:         |  |  | module-binding app/shapes/square.py
+name-not-exported: the module                     | app/main.py | from util import helper        | app/util.py:other                                      |  |  | name-not-exported app/util.py
+name-not-exported from a .pyi module              | app/main.py | from util import helper        | app/util.pyi:other                                     |  |  | name-not-exported app/util.pyi
+a plain module has no submodules: the module      | app/main.py | from shapes import square      | app/shapes.py: app/shapes/square.py: app/square.py:    |  |  | name-not-exported app/shapes.py
+relative name-not-exported                        | app/main.py | from .util import helper       | app/util.py:other                                      |  |  | name-not-exported app/util.py
+relative module not found                         | app/main.py | from .gone import helper       | app/util.py:helper                                     |  |  | module-not-found -
+from . import with no __init__                    | app/main.py | from . import util             | app/util.py:helper                                     |  |  | module-not-found -
+a wildcard, module found                          | app/main.py | from util import *             | app/util.py:helper                                     |  |  | wildcard -
+no importBinding                                  | app/main.py | no binding                     | app/util.py:helper                                     |  |  | no-definition -
+resolved: no module                               | app/main.py | from util import helper        | app/util.py:helper                                     |  |  | resolved -
+resolved through a re-export: no module           | main.py     | from app import Engine         | app/__init__.py: app/core.py:Engine                    |  |  | resolved -                 | app/__init__.py: from .core import Engine
+six hops: hop 0's module                          | main.py     | from a1 import X               | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X      |  |  | reexport-depth a1.py       | ${A6}; a6.py: from a7 import X
+a cycle: hop 0's module                           | main.py     | from a import X                | a.py: b.py:                                            |  |  | reexport-depth a.py        | a.py: from b import X; b.py: from a import X
+the next module not found: hop 0's module         | main.py     | from app import Engine         | app/__init__.py:                                       |  |  | module-not-found app/__init__.py | app/__init__.py: from .gone import Engine
+the next module lacks the name: hop 0's module    | main.py     | from app import Engine         | app/__init__.py: app/core.py:Other                     |  |  | name-not-exported app/__init__.py | app/__init__.py: from .core import Engine
+a whole-module re-export: hop 0's module          | main.py     | from app import util           | app/__init__.py: util.py:helper                        |  |  | module-binding app/__init__.py | app/__init__.py: import util
+a package's own from-dot import: its submodule    | main.py     | from app import core           | app/__init__.py: app/core.py:Engine                    |  |  | module-binding app/core.py | app/__init__.py: from . import core
+an aliased from-dot re-export: hop 0's module     | main.py     | from app import c              | app/__init__.py: app/core.py:Engine                    |  |  | module-binding app/__init__.py | app/__init__.py: from . import core as c
+a non-literal __all__ wildcard: hop 0's module    | main.py     | from app import Engine         | app/__init__.py: app/core.py:Engine                    |  |  | name-not-exported app/__init__.py | app/__init__.py: from .core import *  | app/core.py: dynamic
+a wildcard as a sixth hop: hop 0's module         | main.py     | from a1 import X               | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X      |  |  | reexport-depth a1.py       | ${A6}; a6.py: from a7 import *
+a call never names a module                       | app/main.py | import util; call util         | app/util.py:helper                                     |  |  | no-definition -
+`);
+
+const moduleOf = (r: Resolution): string =>
+  `${r.reason ?? r.status} ${Object.hasOwn(r, 'module') ? String(r.module) : '-'}`;
+
+describe('PythonPathResolver: the module an unresolved import found (decisions 148, 155)', () => {
+  it.each(MODULE_ROWS)(
+    '%s',
+    async (_what, file, specs, index, builtins, sourceRoots, answer, bindings, alls) => {
+      const resolver = new PythonPathResolver({ sourceRoots });
+      const definitions = lookup(index, builtins, bindings, alls);
+      await resolver.open({ rootPath: '/ws', definitions });
+      const { resolutions } = await resolver.resolve(wsPath(file), sites(file, specs));
+      expect(resolutions.map(moduleOf).at(-1)).toBe(answer);
+    },
+  );
+
+  it('the table holds every row it was written with', () => {
+    expect(MODULE_ROWS.length).toBe(27);
+  });
+});
+
 const state = (s: string) => ({ resolverId: 'python-path', state: s, restarts: 0 });
 
 describe('PythonPathResolver: lifecycle and batch shape', () => {

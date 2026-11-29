@@ -1,7 +1,7 @@
 // REAL (U6c.1a): applyResolutions, the DQ-03 fold. Adapted from archive
 // 21754b4:packages/file-watcher/src/resolvePass.ts: edges only, never a symbol; its counters become
 // ResolveReport.
-import type { EdgeElement, ExtractedFileSet } from '@cpg/extract';
+import type { EdgeElement, ExtractedFileSet, PropertyValue } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
 import type { RefKind, Resolution, ResolveBatch, ResolveReport } from './contract';
 import { createDefinitionLookup } from './lookup';
@@ -10,9 +10,15 @@ import { statusRank } from './resolution';
 const REF_KINDS: readonly RefKind[] = ['call', 'import', 'receiver', 'receiver-type', 'base'];
 type StatusCounts = ResolveReport['statusCount'];
 
+/** SEAT (U6d.1b): no carrier yet; the implementation folds it in applyResolutions' site loop. */
+function resolutionCarrier(): ReadonlyMap<string, Readonly<Record<string, PropertyValue>>> {
+  return new Map();
+}
+
 /**
- * Turns answers into edges. Symbols come from the set (`createDefinitionLookup(set)`); this mints,
- * renames and changes none, and writes no node.
+ * Turns answers into edges, and the answers that write no edge into node properties (the carrier,
+ * below). Symbols come from the set (`createDefinitionLookup(set)`); this mints, renames and changes
+ * none, and writes no node itself: the resolve pass merges `nodeProperties` into the file's nodes.
  *
  * Scope: the files the batches answer for (`diagnostics.filePath`). A batch's resolutions are matched
  * to that file's ref sites by `refId`; an answer for a site the file does not hold is ignored, and
@@ -49,11 +55,34 @@ type StatusCounts = ResolveReport['statusCount'];
  * `statusCount[kind].unresolved` / `siteCount[kind]` for each kind with sites (absent otherwise,
  * INV-21); `degradedBatches` the batches with `diagnostics.degraded` (INV-25); `edgeCount`
  * edges.length; `backendRestarts` 0, since no batch carries a restart count.
+ *
+ * The resolution carrier (controller decisions 148, 155): `nodeProperties` maps a node id to the
+ * properties the resolve pass writes on that node, for the answers that write no edge. Only sites of
+ * files in scope count; a site's status and reason are the ones counted above (so an unanswered
+ * site is `unresolved` with its declined reason or `no-resolver`). A site WRITES AN EDGE when its
+ * answer meets the edge rule above (rank >= 2, an fqn that `hasSymbol`, an admitted kind), whether
+ * or not an earlier site already wrote that edge.
+ * - IMPORT (the `nodeId` of `import` sites): its import sites in source order (by `position`: row,
+ *   then column; the order of its bound names, which `imported_names` follows, and not `refSites`
+ *   order, which sorts `#10` before `#2`) are its names, entry k for the k-th. When at least one
+ *   name writes no edge, the IMPORT gets three `string[]`
+ *   of one entry per name: `resolution_status` (its status), `resolution_reason` (its reason, `''`
+ *   when it has none) and `target_module` (its answer's `module` when `isIndexed` holds for it, else
+ *   `''`). A name that writes an edge has `''` in all three. When every name writes an edge: none.
+ * - CALL (the `nodeId` of a `call` site): when its answer writes no edge and its file's extracted
+ *   `edges` hold no CALLS edge from it (an I11 edge the pass keeps, decision 139):
+ *   `resolution_status` (its status) and, when it has one, `resolution_reason` (its reason), as
+ *   strings. Its `receiver` and `receiver-type` sites play no part.
+ * - Nothing else gets an entry (a `base` site's TYPE_DECL included).
  */
 export function applyResolutions(
   set: ExtractedFileSet,
   batches: readonly ResolveBatch[],
-): { readonly edges: readonly EdgeElement[]; readonly report: ResolveReport } {
+): {
+  readonly edges: readonly EdgeElement[];
+  readonly report: ResolveReport;
+  readonly nodeProperties: ReadonlyMap<string, Readonly<Record<string, PropertyValue>>>;
+} {
   const definitions = createDefinitionLookup(set);
   const answersByFile = new Map<WorkspacePath, Map<string, Resolution>>();
   let degradedBatches = 0;
@@ -142,6 +171,7 @@ export function applyResolutions(
   }
   return {
     edges,
+    nodeProperties: resolutionCarrier(),
     report: {
       siteCount,
       statusCount,

@@ -194,6 +194,40 @@ export function usableDefiners(
   return definers;
 }
 
+/** One bound name of an IMPORT whose answer wrote no edge, read from the resolution carrier. */
+export interface CarrierName {
+  /** Its 0-based place among the IMPORT's bound names (its ref site `<IMPORT id>#<index>`). */
+  readonly index: number;
+  /** `resolution_status[index]`: never `''`. */
+  readonly status: string;
+  /** `resolution_reason[index]`, `''` when it is absent or not a string. */
+  readonly reason: string;
+  /** `target_module[index]`, `''` when it is absent or not a string. */
+  readonly targetModule: string;
+}
+
+/**
+ * The names of `imp` (an IMPORT) whose answer wrote no edge (controller decisions 148, 155): one per
+ * index k of `data.resolution_status`, when it is an array, whose entry is a non-empty string, in
+ * index order. `[]` when `resolution_status` is absent or not an array (no carrier: every name wrote
+ * an edge, or the payload predates the carrier).
+ */
+// SEAT (U6d.1b)
+export function carrierNames(_imp: GraphNode): readonly CarrierName[] {
+  throw new Error('SEAT: carrierNames (U6d.1b)');
+}
+
+/** What `importsModuleEdges` reads beyond the IMPORTS edges. Both default to false. */
+export interface ModuleEdgeOptions {
+  /**
+   * A second source of module edges (controller decision 148): each carrier name with a
+   * `targetModule` is an edge to that file's MODULE instead of a skip. import-cycle sets it.
+   */
+  readonly wholeModule?: boolean;
+  /** Leave out an IMPORT whose `data.is_type_only` is `true` (decision 152). import-cycle sets it. */
+  readonly skipTypeOnly?: boolean;
+}
+
 /** One edge of the module graph: module `from` imports module `to` through node `via` (an IMPORT). */
 export interface ModuleEdge {
   readonly from: string;
@@ -208,21 +242,32 @@ export interface ModuleEdges {
 }
 
 /**
- * The module edges the payload's IMPORTS edges give (R4). It reads every IMPORT node whose
+ * The module edges the payload's IMPORTS edges give (R4), and with `options.wholeModule` those the
+ * resolution carrier's `target_module` gives (decision 148). It reads every IMPORT node whose
  * `data.file` has a MODULE (`index.moduleOf`); with `scope: 'module-level'`, only the ones a MODULE
  * DECLARES (`index.declaredBy`), so an import in a function or a class body is left out, an import in a
- * module-level `if` or `try` is not. An IMPORT read with no IMPORTS edge counts `no-edge`; each of its
- * IMPORTS edges goes through `usableDefiners`, and each definer whose file has a MODULE other than the
- * importer's gives one edge `{ from: importer MODULE id, to: that MODULE id, via: IMPORT id }`. A
- * self-import gives no edge and counts nothing. Edges come in IMPORT payload order, then edge order,
- * then definer order; a repeated pair is kept (consumers count distinct ends).
- *
- * Whole-module imports (`import pkg.b`, `from . import b`) write no IMPORTS edge today (they answer
- * module-binding), so they are not seen: they count `no-edge`. U6d.1b's `target_module` carrier is a
- * second source of ModuleEdges, concatenated with this one.
+ * module-level `if` or `try` is not. For each IMPORT read, in payload order:
+ * - with `options.skipTypeOnly`, one whose `data.is_type_only` is `true` counts `type-only` and gives
+ *   nothing else (decision 152);
+ * - one with no IMPORTS edge and no carrier name (`carrierNames`) counts `no-edge`;
+ * - each of its IMPORTS edges goes through `usableDefiners`, and each definer whose file has a MODULE
+ *   other than the importer's gives one edge `{ from: importer MODULE id, to: that MODULE id, via:
+ *   IMPORT id }`; a repeated pair is kept (consumers count distinct ends);
+ * - then each carrier name, in index order: with `options.wholeModule` and a `targetModule`, the
+ *   MODULE of that file (`index.moduleOf`) gives the edge `{ from, to: its id, via }`, unless that
+ *   IMPORT has already given an edge to it (the two sources deduped), and none when it is the
+ *   importer's own; no MODULE for that file counts `no-module`. Any other name counts its `reason`,
+ *   or its `status` when the reason is `''` (so a whole-module import without the option counts
+ *   `module-binding`).
+ * A self-import gives no edge and counts nothing. Edges come in IMPORT payload order, then the IMPORTS
+ * edges' order and definer order, then the carrier's.
  */
 // REAL
-export function importsModuleEdges(index: GraphIndex, scope: 'module-level' | 'any'): ModuleEdges {
+export function importsModuleEdges(
+  index: GraphIndex,
+  scope: 'module-level' | 'any',
+  _options: ModuleEdgeOptions = {},
+): ModuleEdges {
   const edges: ModuleEdge[] = [];
   const skipped: Record<string, number> = {};
 

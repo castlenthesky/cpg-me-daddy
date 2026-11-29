@@ -253,8 +253,11 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   ordinal counted per scope in pre-order exactly as a CALL's (decision 92), a count of its own
    *   (an IMPORT and a CALL of one region each start at 0);
    * - a NodeElement, tier `structural`, range the statement's, no nameRange, properties
-   *   `{ source_text: sourceText, imported_names: importedNames, alias?, is_type_only: typeOnly,
-   *   status: 'ready' }` (alias only when the ImportInfo has one);
+   *   `{ source_text: sourceText, imported_names: importedNames, alias?, is_type_only, status:
+   *   'ready' }` (alias only when the ImportInfo has one), `is_type_only` true when `typeOnly` is or
+   *   when one of `adapter.typeCheckingBlocks(request.root)` (asked once per file) holds the
+   *   statement: `block.startIndex <= node.startIndex` and `node.endIndex <= block.endIndex`
+   *   (controller decision 152);
    * - then a DECLARES edge to it from its lexical container: the region's METHOD for a METHOD body,
    *   else the MODULE or TYPE_DECL that Pass A visited the statement in (a compound statement is not
    *   a scope, so an import in a class-level `if` is the class's);

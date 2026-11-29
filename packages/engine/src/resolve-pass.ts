@@ -107,7 +107,10 @@ export function autoSourceRoots(paths: Iterable<WorkspacePath>): readonly Worksp
 /** One file as its replace-file takes it after the pass. */
 export interface ResolvedFile {
   /**
-   * The extracted file with two changes, everything else as extracted:
+   * The extracted file with three changes, everything else as extracted:
+   * - `nodes`: each node whose id applyResolutions' `nodeProperties` holds carries those properties
+   *   besides its own (the resolution carrier, controller decisions 148, 155: `resolution_status`,
+   *   `resolution_reason`, `target_module`), in place; every other node is the extracted one.
    * - `edges` without each CALLS edge E for which `resolved` has a CALLS edge R with `R.from.key ===
    *   E.from.key` and either R's `status` property is `'resolved'` or `'external'`, whatever either
    *   edge's target (controller decision 139: one CALLS edge per CALL; the resolver's edge, with its
@@ -204,9 +207,10 @@ export interface ResolvePassOptions {
  *      answer of `probe` is the same as the held batch's answer with its `refId`, the held batch is
  *      reused, unchanged. Otherwise the file is resolved whole, `await chain.resolve(path,
  *      file.refSites)`, after the probe. Two answers are the same when they agree on `status`,
- *      `reason`, `resolvedBy`, `confidence`, `target` (`fqn` and `filePath`) and `definition`
- *      (`filePath`, `position.row`, `position.column`), a field absent on both sides agreeing; an
- *      answer the held batch has no `refId` for is not the same.
+ *      `reason`, `resolvedBy`, `confidence`, `target` (`fqn` and `filePath`), `definition`
+ *      (`filePath`, `position.row`, `position.column`) and `module` (decision 155: it becomes the
+ *      IMPORT's `target_module`), a field absent on both sides agreeing; an answer the held batch
+ *      has no `refId` for is not the same.
  *    For python-path this finds exactly the held files whose answers would change: an import answer
  *    reads only its own binding and the lookup, and a call or base reaches another file only through
  *    an import binding of its own file (or a builtin SYMBOL its own file mints). The cost is every

@@ -355,10 +355,11 @@ function applyEdges(
  *   calledBy: op.kind }`. The graph's `seq` (the GraphSink half's) is never moved.
  *
  * replace-file:
- * - `revision_id` equal to the record's AND resolve edges equal to the stored ones is `applied:
+ * - `revision_id` equal to the record's AND resolve output equal to the stored one is `applied:
  *   false`, `notApplied: { reason: 'revision-unchanged', revision_id }`; the record's seq still
- *   becomes `seq`. Checked after stale-seq. An op whose revision is unchanged but whose resolve edges
- *   differ is written like any other (controller decision 138, amending C-STORE F-1). The resolve
+ *   becomes `seq`. Checked after stale-seq. An op whose revision is unchanged but whose resolve
+ *   output differs is written like any other (controller decision 138, amending C-STORE F-1). The
+ *   resolve output is the resolve edges and the resolution carrier (decisions 148, 155). The resolve
  *   edges are the edges of type CALLS, IMPORTS and INHERITS_FROM: on the stored side every edge of
  *   the graph of one of those types whose source is a node of `file`'s file-owned subgraph (an edge
  *   from another file's node into this file's SYMBOL is that file's, never this one's); on the op
@@ -367,7 +368,12 @@ function applyEdges(
  *   built in order, the data null-pruned (as INV-11 prunes) and merged over the data an earlier edge
  *   of that triple gave (as the write merges an edge). The two are equal when they hold the same
  *   triples and, per triple, the same data: the same keys with JSON-equal values, key order aside.
- *   Node rows and edges of other types play no part.
+ *   The carrier is the properties `resolution_status`, `resolution_reason` and `target_module`: on
+ *   the stored side, of each node of `file`'s file-owned subgraph; on the op side, of each row of a
+ *   file-owned label, by its key. Each side is a map from node id to the null-pruned record of the
+ *   carrier properties it holds, a node holding none left out; the two are equal when they hold the
+ *   same ids and, per id, JSON-equal records. Every other node property, and edges of other types,
+ *   play no part.
  * - WRITE_SHAPE_VIOLATION when the graph holds no FILE for `file` (merge-filesystem writes it first).
  * - Rows. An unknown label, or two rows with one label and key, is WRITE_SHAPE_VIOLATION. A
  *   file-owned row is created: its key must start with the FILE's id and `:` and its `file` property

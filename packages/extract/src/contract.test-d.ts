@@ -206,6 +206,10 @@ describe('the language adapter', () => {
     expectTypeOf<LanguageAdapter['functionScope']>().toEqualTypeOf<
       ((node: SyntaxNode) => FunctionScope | undefined) | undefined
     >();
+    // Decision 152 (U6d.1b): the blocks whose imports are type-only, for IMPORT.is_type_only.
+    expectTypeOf<LanguageAdapter['typeCheckingBlocks']>().toEqualTypeOf<
+      ((root: SyntaxNode) => readonly SyntaxNode[] | undefined) | undefined
+    >();
     expectTypeOf<FunctionScope>().toEqualTypeOf<{
       readonly bound: readonly string[];
       readonly imported: readonly string[];

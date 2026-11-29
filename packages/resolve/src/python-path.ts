@@ -130,6 +130,12 @@ export interface PythonPathOptions {
  *       `__init__.py`/`__init__.pyi` and the module `imported` under M's directory is found:
  *       unresolved `module-binding` (a submodule);
  *     - else unresolved `name-not-exported`.
+ * - `module` (controller decisions 148, 155): an `unresolved` answer whose own binding (h = 0) found
+ *   its module M carries `module`: the submodule file found under M's directory when the answer is
+ *   the submodule `module-binding` at h = 0, else M (a whole-module import, `name-not-exported`,
+ *   `reexport-depth`, and every answer reached through a re-export, whatever its reason). A
+ *   `wildcard` answer, a `module-not-found` at h = 0, a `resolved` answer and a site with no
+ *   `importBinding` carry none.
  *
  * Per-scope import bindings (controller decisions 129, 133): each `import` site binds
  * `importBinding.local` (a wildcard binds nothing) in its own `ref.scope` (`$root`, a METHOD's id,
