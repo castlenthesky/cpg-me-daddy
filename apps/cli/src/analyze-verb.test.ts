@@ -12,8 +12,10 @@
 // with the owner's severity for size: decisions.tsv 2026-11-29, analyze severity option B):
 // import-cycle warning, size info, hub info with minCount 5, which no module or method here reaches.
 // So the cycle alone exits 3, and a size smell alone exits 0.
-// unresolved-import has no body until U6d.1b part 2; the config cases switch it off so their counts
-// hold either way, and the default-config cases allow its `0` in the count line.
+// unresolved-import runs under the defaults since U6d.1b part 2 (decision 161f): the config cases
+// switch it off, and the default-config cases' count lines carry its `0` (no fixture import here is
+// broken: `from os import path` is third-party, os being no workspace module). Its own case is the
+// last describe: a broken import's finding reaches SARIF with its rule id.
 // Round two (review 2, 3, 5): "the AnalyzeResult as-is" is checked against what @cpg/engine's own
 // analyze() returns on the same fixture, read through the engine as the verb does; the text and
 // SARIF of that result are the formatters' (pinned by analyze-report.test.ts).
@@ -162,11 +164,11 @@ const FAILS = {
   analyze: { inspect: () => Promise.resolve(UNREADABLE) },
 } as const;
 
-/** `findings: <n> (...)` with unresolved-import's `0` allowed (it runs once U6d.1b part 2 lands). */
+/** `findings: <n> (...)`, with unresolved-import's `0` before size (decision 161f). */
 const countLine = (total: number, ...parts: string[]) =>
   new RegExp(
     `^findings: ${String(total)} \\(${parts
-      .map((p) => (p.startsWith('size') ? `(unresolved-import 0, )?${p}` : p))
+      .map((p) => (p.startsWith('size') ? `unresolved-import 0, ${p}` : p))
       .join(', ')}\\)$`,
   );
 
@@ -549,5 +551,40 @@ describe('cpg analyze: usage (exit 2, nothing built)', () => {
       'format',
       'help',
     ]);
+  });
+});
+
+// U6d.1b part 2 (decision 161f): a finding of the fourth rule is a finding like any other. b.py makes
+// `b` a top-level name of the workspace, so `import b.gone` is broken (module-not-found with no module
+// found); numpy is no workspace module, so it is only counted (unresolved-import.ts's doc comment).
+describe('cpg analyze: an unresolved import (decision 161f)', () => {
+  it('reaches SARIF as an unresolved-import result at its IMPORT, a warning: exit 3', async () => {
+    const ws = await workspace({ 'a.py': 'import b.gone\nimport numpy\n', 'b.py': 'x = 1\n' });
+    const r = await cli(['analyze', '--format=sarif', ws]);
+    expect(r.code).toBe(EXIT.FINDINGS);
+    const [run0] = records(only(r.stdout)['runs']);
+    expect(records(run0?.['results'])).toStrictEqual([
+      {
+        ruleId: 'unresolved-import',
+        ruleIndex: 2,
+        level: 'warning',
+        message: { text: 'unresolved import: b.gone (module-not-found)' },
+        locations: [
+          {
+            physicalLocation: {
+              artifactLocation: { uri: 'a.py' },
+              // `import b.gone` is 13 code units: the exclusive end is column 14.
+              region: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 14 },
+            },
+          },
+        ],
+      },
+    ]);
+    const properties = run0?.['properties'];
+    const skipped = isRecord(properties) ? properties['skipped'] : undefined;
+    expect(isRecord(skipped) ? skipped['unresolved-import'] : undefined).toStrictEqual({
+      IMPORTS: { 'module-not-found': 1 },
+    });
+    expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 1 warning, 0 info)');
   });
 });

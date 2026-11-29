@@ -1,0 +1,62 @@
+/**
+ * unresolved-import (U6d.1b part 2, BMO-144 acceptance 4; controller decisions 146, 155, 160 (3) and
+ * 161).
+ */
+import type { GraphPayload } from '@cpg/model';
+import type { AnalyzeConfig, RuleOutcome } from './types';
+
+/**
+ * The modules no file defines because the runtime makes them (controller decision 161b): `os.path` is
+ * the module os.py assigns to `sys.modules['os.path']`. A name whose module as written is an entry, or
+ * starts with an entry followed by `.`, is never flagged. Add an entry only on a corpus run's evidence.
+ */
+// REAL
+export const RUNTIME_MODULES: readonly string[] = ['os.path'];
+
+/**
+ * One finding per broken bound name of a module-level IMPORT, read from the resolution carrier.
+ *
+ * Reads each IMPORT (the first node of each id) whose `data.file` has a MODULE (`index.moduleOf`),
+ * that a MODULE DECLARES (`index.declaredBy`: module level, a module-level `if` or `try` included; a
+ * function or class body not) and that has a readable location (`locate`), whether or not it is
+ * `is_type_only` (decision 152: a broken type-only import is still broken). Any other IMPORT gives no
+ * finding and counts nothing.
+ *
+ * Its bound names whose answer wrote no edge are `carrierNames(imp)`. A name's module as written is
+ * the IMPORT's `data.source_text` for a from-import (one whose `data.imported_names` is a non-empty
+ * array); for a whole-module import (`import a.b, c`) it is the name's `index`-th `,`-separated part
+ * of `source_text`, or the whole `source_text` when there is no such part; `''` when `source_text` is
+ * not a string. Each carrier name, in index order:
+ * - its module is in RUNTIME_MODULES or starts with an entry and `.` (decision 161b): not flagged,
+ *   counts `runtime-module`, whatever its reason;
+ * - reason `module-not-found` (146 (i)) with a `targetModule` (decision 161a): the statement's own
+ *   module was found and the name died on a re-export, as `from io import StringIO` does through an
+ *   unindexed C module: not flagged, counts `module-not-found-via-reexport`;
+ * - reason `module-not-found` with no `targetModule`, when its module starts with `.` (a relative
+ *   import) or the first `.`-separated segment T of its module is a top-level name the workspace
+ *   defines: some MODULE's `data.file` is, from the workspace root or from below any directory named
+ *   `src` (decision 131's source roots), `T.py`, `T.pyi`, or a path under `T/`. A finding at the
+ *   config's severity. Any other `module-not-found` (a third-party module, or an unindexed stdlib
+ *   one, as `import numpy` with `.venv` excluded) counts `module-not-found`;
+ * - reason `reexport-depth` (146 (iii), decision 161d): a finding at severity `info`, whatever the
+ *   config says;
+ * - any other reason: not flagged, counts its `reason`, or its `status` when the reason is `''`
+ *   (`name-not-exported` stays unflagged until U6c.2d: decisions 155 and 161c; `module-binding`,
+ *   `wildcard`, `no-definition`, ...).
+ * A name that wrote an edge is no carrier name, so it never gives a finding.
+ *
+ * Message: `unresolved import: <what> (<reason>)`, `<what>` being `<name> from <module>` for a
+ * from-import (`<name>` is `imported_names[index]`, `''` when that is not a string) and `<module>` for
+ * a whole-module import. Located at the IMPORT (`findingAt`: its range, the whole statement; sprint 50
+ * stop-list 4), `nodeIds` `[IMPORT id]`. Findings in `compareFindings` order.
+ *
+ * Skipped `{ IMPORTS }`, over the IMPORTs read: each of its IMPORTS edges by its `data.status`
+ * (`unknown` when that is not a non-empty string), so `resolved` and `external` count too; each carrier
+ * name not flagged by the key above; `no-edge` for an IMPORT with no IMPORTS edge and no carrier name.
+ * So, over the IMPORTs read, the counts plus the findings are the IMPORTS edges plus the carrier names
+ * plus the IMPORTs with neither.
+ */
+// SEAT (U6d.1b part 2)
+export function unresolvedImports(_payload: GraphPayload, _config: AnalyzeConfig): RuleOutcome {
+  throw new Error('SEAT: unresolvedImports (U6d.1b part 2)');
+}

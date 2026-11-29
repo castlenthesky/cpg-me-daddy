@@ -2,6 +2,9 @@
 // U6d.1c (sprint 53 letter d): analyze runs hub and size too; one cross-rule order; the engine fixture
 // for hub and size, its expected findings read off its Python source with hub.ts's and size.ts's specs.
 // U6d.1b (decisions 148, 152): the engine fixture sees whole-module cycles and leaves type-only out.
+// U6d.1b part 2 (decision 161f): analyze runs unresolved-import too, so every run under the defaults
+// has its tally: each IMPORTS edge of a module-level IMPORT by status, each IMPORT with neither edge
+// nor carrier `no-edge` (unresolved-import.ts's doc comment); the engine fixture's `.nope` is a finding.
 // Expected values: BMO-144 acceptance 1, 2, 6 and 7, the controller's decisions e (order, naming)
 // and 148 (skipped by status plus no-edge; whole-module imports not yet seen), and the doc comments
 // of analyze/*.ts. Each hand-built payload comes from a one-line-per-import table, and the engine
@@ -200,6 +203,11 @@ const NEAR = `
 const NEAR_SKIPPED = { external: 2, 'no-definer': 1, 'no-edge': 2, unknown: 1, ambiguous: 1 };
 /** NEAR's IMPORTs at any level (hub reads them so): the function and class-level ones as well. */
 const NEAR_ANY_SKIPPED = { external: 3, 'no-definer': 2, 'no-edge': 3, unknown: 1, ambiguous: 1 };
+/**
+ * NEAR's module-level IMPORTs as unresolved-import counts them: each edge by its status, so the 14
+ * `->` and `->?` lines are `resolved` (it reads no definer), and `no-edge` for the two `none`.
+ */
+const NEAR_UNRESOLVED = { resolved: 14, external: 2, 'no-edge': 2, unknown: 1, ambiguous: 1 };
 
 // ── naming: five components, out of file order in the payload ──
 
@@ -612,6 +620,13 @@ const EMPTY_SKIPPED = {
   hub: { CALLS: {}, IMPORTS: {} },
   size: {},
 };
+/** EMPTY_SKIPPED, with unresolved-import's count of `n` resolved IMPORTS edges (and nothing else). */
+const resolvedOnly = (n: number) => ({
+  ...EMPTY_SKIPPED,
+  'unresolved-import': { IMPORTS: { resolved: n } },
+});
+/** mixed()'s 7 IMPORTs each have one resolved edge. */
+const MIXED_SKIPPED = resolvedOnly(7);
 
 /**
  * One finding of each rule under ANALYZE_DEFAULTS, their files in the reverse of the order analyze
@@ -658,22 +673,25 @@ const MIXED: readonly Finding[] = [
 const OFF = {
   'import-cycle': { rules: { ...R, 'import-cycle': { ...R['import-cycle'], enabled: false } } },
   hub: { rules: { ...R, hub: { ...R.hub, enabled: false } } },
+  'unresolved-import': {
+    rules: { ...R, 'unresolved-import': { ...R['unresolved-import'], enabled: false } },
+  },
   size: { rules: { ...R, size: { ...R.size, enabled: false } } },
-} satisfies Record<'import-cycle' | 'hub' | 'size', AnalyzeConfig>;
+} satisfies Record<'import-cycle' | 'hub' | 'unresolved-import' | 'size', AnalyzeConfig>;
 
 describe('analyze (BMO-144 acceptance 1)', () => {
   it('one list in compareFindings order across the rules (sprint 50 mutant #33)', () => {
     expect(analyze(mixed(), ANALYZE_DEFAULTS)).toStrictEqual({
       findings: MIXED,
-      skipped: EMPTY_SKIPPED,
+      skipped: MIXED_SKIPPED,
     });
   });
 
-  it.each(['import-cycle', 'hub', 'size'] as const)(
+  it.each(['import-cycle', 'hub', 'unresolved-import', 'size'] as const)(
     '%s disabled: its findings and its skipped entry go, the other rules run',
     (rule) => {
       const got = analyze(mixed(), OFF[rule]);
-      const skipped = Object.entries(EMPTY_SKIPPED).filter(([id]) => id !== rule);
+      const skipped = Object.entries(MIXED_SKIPPED).filter(([id]) => id !== rule);
       expect(got).toStrictEqual({
         findings: MIXED.filter((x) => x.ruleId !== rule),
         skipped: Object.fromEntries(skipped),
@@ -681,13 +699,14 @@ describe('analyze (BMO-144 acceptance 1)', () => {
     },
   );
 
-  it('runs import-cycle, hub and size; unresolved-import has no body yet and is not run', () => {
+  it('runs import-cycle, hub, unresolved-import and size (decision 161f)', () => {
     const payload = build(NEAR).payload();
     expect(analyze(payload, ANALYZE_DEFAULTS)).toStrictEqual({
       findings: [cycleAt('import cycle: a.py -> b.py -> a.py', 'a.py', 9, ['a.py', 'b.py'])],
       skipped: {
         'import-cycle': { IMPORTS: NEAR_SKIPPED },
         hub: { CALLS: {}, IMPORTS: NEAR_ANY_SKIPPED },
+        'unresolved-import': { IMPORTS: NEAR_UNRESOLVED },
         size: {},
       },
     });
@@ -705,7 +724,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
       ['a.py', 'b.py'],
       'error',
     );
-    expect(got).toStrictEqual({ findings: [want], skipped: EMPTY_SKIPPED });
+    expect(got).toStrictEqual({ findings: [want], skipped: resolvedOnly(2) });
   });
 
   it('a disabled rule is not run: no finding, no skipped entry', () => {
@@ -714,6 +733,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         ...R,
         'import-cycle': { enabled: false, severity: 'error' },
         hub: { ...R.hub, enabled: false },
+        'unresolved-import': { enabled: false, severity: 'error' },
         size: { ...R.size, enabled: false },
       },
     };
@@ -787,6 +807,7 @@ async function indexedPayload(spec: Readonly<Record<string, string>>): Promise<G
  * modules (`import app.t`, `from . import t`: module-binding, no IMPORTS edge, target_module
  * app/t.py) while t imports a name from s, so s <-> t is seen through the carrier. Skipped: x's two
  * module-level IMPORTs, module-not-found with no target (numpy is not indexed, .nope not found).
+ * unresolved-import (decision 161): x's `.nope` is relative, so a finding; numpy is third-party.
  */
 const WORKSPACE = {
   'app/__init__.py': '',
@@ -837,11 +858,23 @@ describe('the engine fixture (acceptance 7)', () => {
           range: { startRow: 0, startColumn: 0, endRow: 0, endColumn: 12 },
           nodeIds: ['file:app/s.py:IMPORT:$root:0', MOD('app/s.py'), MOD('app/t.py')],
         },
+        {
+          ruleId: 'unresolved-import',
+          severity: 'warning',
+          message: 'unresolved import: z from .nope (module-not-found)',
+          file: 'app/x.py',
+          range: { startRow: 1, startColumn: 0, endRow: 1, endColumn: 19 },
+          nodeIds: ['file:app/x.py:IMPORT:$root:1'],
+        },
       ],
       skipped: {
         'import-cycle': { IMPORTS: { 'module-not-found': 2 } },
         // hub reads IMPORTs at any level, without the whole-module source: s's two names count too.
         hub: { CALLS: {}, IMPORTS: { 'module-binding': 2, 'module-not-found': 2 } },
+        // The resolved edges of a, b, c, e (its self-import), m, n and t; s's two; x's numpy.
+        'unresolved-import': {
+          IMPORTS: { resolved: 7, 'module-binding': 2, 'module-not-found': 1 },
+        },
         size: {},
       },
     });
@@ -960,6 +993,8 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
       'import-cycle': { IMPORTS: { 'module-not-found': 1 } },
       // b.py's `missing()` binds nothing: no-definition (hub's CALLS tally reads the carrier).
       hub: { CALLS: { external: 1, 'no-definition': 1 }, IMPORTS: { 'module-not-found': 1 } },
+      // a's three names, b's and c's `two` resolve; c's `os` is third-party (decision 161).
+      'unresolved-import': { IMPORTS: { resolved: 5, 'module-not-found': 1 } },
       size: {},
     });
   });
