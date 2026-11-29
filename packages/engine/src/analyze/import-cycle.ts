@@ -1,5 +1,5 @@
 /**
- * import-cycle (U6d.1, BMO-144 acceptance 2; controller decisions e and 148).
+ * import-cycle (U6d.1, BMO-144 acceptance 2; controller decisions e, 148 and 152).
  */
 import type { GraphPayload } from '@cpg/model';
 import {
@@ -28,11 +28,13 @@ function compareLocated(
 /**
  * One finding per strongly connected component of two or more MODULEs in the module graph.
  *
- * The graph: a node per MODULE; the edges are `importsModuleEdges(index, 'module-level')` (R4: a
- * module-level IMPORT's resolved IMPORTS edge to a SYMBOL another module's file DEFINES). A
- * self-import is no edge, so a module alone is never a cycle. Whole-module imports (`import pkg.b`,
- * `from . import b`) write no IMPORTS edge yet and are not seen (U6d.1b, decision 148). Function-level
- * and class-level imports are not module-level and are left out.
+ * The graph: a node per MODULE; the edges are `importsModuleEdges(index, 'module-level', {
+ * wholeModule: true, skipTypeOnly: true })`: a module-level IMPORT's resolved IMPORTS edge to a SYMBOL
+ * another module's file DEFINES (R4), and a module-level IMPORT's carrier name with a `target_module`
+ * (a whole-module import such as `import pkg.b` or `from . import b`, decision 148), the two deduped.
+ * An IMPORT marked `is_type_only` (under `if TYPE_CHECKING:`, decision 152) is left out. A
+ * self-import is no edge, so a module alone is never a cycle. Function-level and class-level imports
+ * are not module-level and are left out.
  *
  * Each component is named from `s`, its member whose `data.file` is least in code-unit order. The
  * cycle is the shortest one through `s`; among those of that length, the one whose sequence of
@@ -47,12 +49,16 @@ function compareLocated(
  * the component's other MODULE ids in file order. Severity: the config's. Findings in
  * `compareFindings` order.
  *
- * Skipped: `{ IMPORTS: <importsModuleEdges' tally> }`, module-level IMPORTs only.
+ * Skipped: `{ IMPORTS: <importsModuleEdges' tally> }`, module-level IMPORTs only: by edge status,
+ * `no-definer`, by carrier reason, `no-module`, `type-only` and `no-edge` (acceptance 6 by reason).
  */
 // REAL
 export function importCycles(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
   const index = indexGraph(payload);
-  const { edges, skipped } = importsModuleEdges(index, 'module-level');
+  const { edges, skipped } = importsModuleEdges(index, 'module-level', {
+    wholeModule: true,
+    skipTypeOnly: true,
+  });
 
   const fileByModule = new Map<string, string>();
   for (const mod of index.ofType('MODULE')) {

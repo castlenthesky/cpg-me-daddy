@@ -16,6 +16,8 @@ import type { EdgeElement } from './contract';
 import type { ExtractedFileRefs } from './contract';
 // @ts-expect-error moved to @cpg/extract with its SEALED brand
 import type { ExtractedFileSet } from './contract';
+import type { Resolution } from './contract';
+import type { WorkspacePath } from '@cpg/model';
 
 describe('@cpg/resolve declares no extract-owned type (decision 88)', () => {
   it('each moved name is gone', () => {
@@ -25,5 +27,11 @@ describe('@cpg/resolve declares no extract-owned type (decision 88)', () => {
     expectTypeOf<EdgeElement>().toBeAny();
     expectTypeOf<ExtractedFileRefs>().toBeAny();
     expectTypeOf<ExtractedFileSet>().toBeAny();
+  });
+});
+
+describe('Resolution.module (U6d.1b, decisions 148, 155)', () => {
+  it('an optional WorkspacePath: the module file an unresolved import answer found', () => {
+    expectTypeOf<Resolution['module']>().toEqualTypeOf<WorkspacePath | undefined>();
   });
 });
