@@ -429,3 +429,91 @@ describe('askAll', () => {
     await oracle.close();
   });
 });
+
+const changes = (fake: FakeLsp) =>
+  fake.notifications
+    .filter((m) => m.method === 'textDocument/didChange')
+    .map((m) => [m.server, m.params]);
+const didChange = (uri: string, version: number, text: string) => ({
+  textDocument: { uri, version },
+  contentChanges: [{ text }],
+});
+
+describe('Oracle.change (U6c.3b, decision 151a)', () => {
+  it('sends the full text as didChange, versions counted per file from 2', async () => {
+    const { fake, oracle } = await opened(answerB);
+    expect(oracle.change(wp('a.py'), 'one')).toBeUndefined();
+    oracle.change(wp('pkg/b.py'), 'two');
+    oracle.change(wp('a.py'), 'three');
+    expect(changes(fake)).toStrictEqual([
+      [0, didChange('file:///w/a.py', 2, 'one')],
+      [0, didChange('file:///w/pkg/b.py', 2, 'two')],
+      [0, didChange('file:///w/a.py', 3, 'three')],
+    ]);
+    await oracle.close();
+  });
+
+  it('goes to the restarted server, the version still counting up', async () => {
+    const fake = fakeLsp(
+      withDefaults((_m, _p, server) => (server === 0 ? 'exit' : { result: [B_LOC] })),
+    );
+    const oracle = await openOracle(options(fake, { maxRestarts: 1 }));
+    oracle.change(wp('a.py'), 'before');
+    expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'locations', locations: [B_RAW] });
+    oracle.change(wp('a.py'), 'after');
+    expect(changes(fake)).toStrictEqual([
+      [0, didChange('file:///w/a.py', 2, 'before')],
+      [1, didChange('file:///w/a.py', 3, 'after')],
+    ]);
+    await oracle.close();
+  });
+
+  it('percent-encodes the uri as ask does', async () => {
+    const fake = fakeLsp(withDefaults(answerB));
+    const oracle = await openOracle(
+      options(fake, { root: '/w s/\u00fc', files: [wp('pkg/b c.py')], readText: () => 'x' }),
+    );
+    oracle.change(wp('pkg/b c.py'), 'y');
+    expect(changes(fake)).toStrictEqual([
+      [0, didChange('file:///w%20s/%C3%BC/pkg/b%20c.py', 2, 'y')],
+    ]);
+    await oracle.close();
+  });
+
+  it('on a dead server sends nothing, restarts nothing and counts no version', async () => {
+    // Server 0 exits on its first ask; server 1 fails initialize; server 2 answers.
+    const fake = fakeLsp((method, _p, server) => {
+      if (method === 'initialize') {
+        return server === 1
+          ? { error: { code: -32603, message: 'no' } }
+          : { result: { capabilities: {} } };
+      }
+      if (method === 'shutdown') return { result: null };
+      return server === 0 ? 'exit' : { result: [B_LOC] };
+    });
+    const oracle = await openOracle(options(fake, { maxRestarts: 2 }));
+    oracle.change(wp('a.py'), 'one');
+    expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'failed', reason: 'unavailable' });
+    expect(fake.spawns).toHaveLength(2);
+    oracle.change(wp('a.py'), 'two');
+    expect(fake.spawns).toHaveLength(2);
+    // The next ask restarts it; the version goes on from the last one sent.
+    expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'locations', locations: [B_RAW] });
+    oracle.change(wp('a.py'), 'three');
+    await oracle.close();
+    expect(() => oracle.change(wp('a.py'), 'closed')).not.toThrow();
+    expect(changes(fake)).toStrictEqual([
+      [0, didChange('file:///w/a.py', 2, 'one')],
+      [2, didChange('file:///w/a.py', 3, 'three')],
+    ]);
+  });
+
+  it('does nothing on a server that is gone, and does not throw', async () => {
+    const fake = fakeLsp(withDefaults(() => 'exit'));
+    const oracle = await openOracle(options(fake, { maxRestarts: 0 }));
+    expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'failed', reason: 'unavailable' });
+    expect(() => oracle.change(wp('a.py'), 'late')).not.toThrow();
+    expect(changes(fake)).toStrictEqual([]);
+    await oracle.close();
+  });
+});

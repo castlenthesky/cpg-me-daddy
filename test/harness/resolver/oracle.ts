@@ -176,6 +176,14 @@ export interface Oracle {
   /** `serverInfo.name` and `.version` from initialize, `<name> <version>`; `unknown` when absent. */
   readonly server: string;
   ask(site: HarnessSite): Promise<OracleReply>;
+  /**
+   * Decision 151a: one save. Sends `textDocument/didChange` to the current server,
+   * `{ textDocument: { uri, version }, contentChanges: [{ text }] }` (the full text, no range), uri
+   * as `ask` builds it. version is the file's last one plus one: didOpen is 1, so the first change
+   * is 2, and the count carries on across a restart. Never awaits; on a closed server it does
+   * nothing (the next ask restarts it).
+   */
+  change(file: WorkspacePath, text: string): void;
   stats(): OracleStats;
   /** Sends `shutdown` (awaited, at most `timeoutMs`) and `exit`, then closes the connection. */
   close(): Promise<void>;
@@ -229,6 +237,7 @@ export async function openOracle(options: OracleOptions): Promise<Oracle> {
   let restarts = 0;
   let errors = 0;
   let isClosed = false;
+  const versions = new Map<WorkspacePath, number>();
 
   function sendAsk(conn: LspConnection, site: HarnessSite): Promise<TimedOutcome> {
     const method =
@@ -299,6 +308,16 @@ export async function openOracle(options: OracleOptions): Promise<Oracle> {
         return toReply(await sendAsk(nextConn, site));
       }
       return toReply(first);
+    },
+    change(file: WorkspacePath, text: string): void {
+      if (isClosed || current.conn.closed) return;
+      const version = (versions.get(file) ?? 1) + 1;
+      versions.set(file, version);
+      const uri = pathToFileURL(join(options.root, file)).href;
+      current.conn.notify('textDocument/didChange', {
+        textDocument: { uri, version },
+        contentChanges: [{ text }],
+      });
     },
     stats(): OracleStats {
       return { timeouts, restarts, errors };
