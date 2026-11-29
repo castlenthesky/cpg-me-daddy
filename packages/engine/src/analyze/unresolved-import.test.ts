@@ -49,8 +49,9 @@ const MODULE_FILES = [
 /**
  * One IMPORT of app/main.py per row: `<line> <scope> <statement> | <answer per bound name>`.
  * Scope: `mod` (its MODULE DECLARES it), `tc` (and `is_type_only`), `nonames` (no `imported_names`),
- * `dup` (the node twice in the payload), `fn` / `class` (a METHOD / TYPE_DECL DECLARES it), `none` (no
- * DECLARES), `noloc` (no range), `nomod` (its `data.file` is ghost.py, which has no MODULE).
+ * `dup` (a second node of the same id follows, carrying name-not-exported: review r2-1), `fn` /
+ * `class` (a METHOD / TYPE_DECL DECLARES it), `none` (no DECLARES), `noloc` (no range), `nomod` (its
+ * `data.file` is ghost.py, which has no MODULE).
  * Statement: `from <source_text> import <a>,<b>` (`-` no source_text, `#5` the number 5 as a name)
  * or `import <a>,<b>` (source_text `a,b`, imported_names `[]`).
  * Answer: `=<status>` an IMPORTS edge (`=` no data, `=''` status '', `=#7` status 7); a carrier name
@@ -102,6 +103,12 @@ const ROWS = `
   43 none    from .orphan import q              | !module-not-found
   44 noloc   from .noloc import q,r             | =resolved !module-not-found
   45 nomod   from .ghost import q,r             | =resolved !module-not-found
+  46 mod     from os.path import deep           | !reexport-depth>os.py
+  47 mod     import os.path.x                   | !module-not-found>os.py
+  48 mod     from - import n2                   | !module-not-found
+  49 tc      import numpy                       | !module-not-found
+  50 tc      from .typed2 import U              | =resolved
+  51 tc      from pkg import hidden2            | !name-not-exported>pkg/__init__.py
 `;
 
 interface Row {
@@ -155,6 +162,9 @@ function carrierEntry(token: string): readonly [string, string, string] {
   return ['unresolved', reason, target];
 }
 
+/** What the second node of a `dup` row's id carries instead (review r2-1). */
+const DUP_LATER = { resolution_status: ['unresolved'], resolution_reason: ['name-not-exported'] };
+
 function tablePayload(table: string): GraphPayload {
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
@@ -184,7 +194,8 @@ function tablePayload(table: string): GraphPayload {
         : {}),
     };
     nodes.push({ id, type: 'IMPORT', data });
-    if (scope === 'dup') nodes.push({ id, type: 'IMPORT', data });
+    // Round two (review r2-1): the second node of the id differs, so only reading the first is right.
+    if (scope === 'dup') nodes.push({ id, type: 'IMPORT', data: { ...data, ...DUP_LATER } });
     const declarer = scope === 'fn' ? method : scope === 'class' ? klass : MOD('app/main.py');
     if (scope !== 'none') edges.push({ source: declarer, target: id, type: 'DECLARES' });
     for (const [k, token] of answers.entries()) {
@@ -233,17 +244,22 @@ const FINDINGS: readonly Finding[] = [
   at(17, 'q from .dup (module-not-found)'),
 ];
 
-/** Rows 1-40 are read (41-45 count nothing). By key, the rows that give each count. */
+/**
+ * Rows 1-40 and 46-51 are read (41-45 count nothing). By key, the rows that give each count. Round two
+ * (review r2-2..4): a runtime module before reexport-depth and before a re-export's module-not-found
+ * (46, 47), an absent source_text's module-not-found (48), and type-only names that are not broken
+ * (49-51).
+ */
 const SKIPPED = {
-  'module-not-found': 8, // 4 numpy, 18-23, 29 numpy
+  'module-not-found': 10, // 4 numpy, 18-23, 29 numpy, 48, 49
   'module-binding': 2, // 4 pkg, 32
   'module-not-found-via-reexport': 2, // 24, 25
-  'runtime-module': 4, // 26, 27, 28, 29 os.path (a module-binding)
-  'name-not-exported': 1, // 30
+  'runtime-module': 6, // 26, 27, 28, 29 os.path (a module-binding), 46, 47
+  'name-not-exported': 2, // 30, 51
   wildcard: 1, // 31
   external: 2, // 33 (a carrier status), 36 (an edge)
   unresolved: 1, // 34
-  resolved: 2, // 12, 35
+  resolved: 3, // 12, 35, 50
   ambiguous: 1, // 36
   unknown: 3, // 37, 38, 39
   'no-edge': 1, // 40
@@ -274,12 +290,12 @@ describe('unresolvedImports (BMO-144 acceptance 4; decisions 146, 155, 161)', ()
     },
   );
 
-  it('the counts plus the findings are the edges, carrier names and bare IMPORTs read (47)', () => {
+  it('the counts plus the findings are the edges, carrier names and bare IMPORTs read (53)', () => {
     const read = parseRows(ROWS).filter((row) => READ_SCOPES.has(row.scope));
     const expected = read.reduce((n, row) => n + Math.max(row.answers.length, 1), 0);
     const got = unresolvedImports(tablePayload(ROWS), ANALYZE_DEFAULTS);
     const counted = Object.values(got.skipped.IMPORTS ?? {}).reduce((n, k) => n + k, 0);
-    expect([expected, counted + got.findings.length]).toEqual([47, 47]);
+    expect([expected, counted + got.findings.length]).toEqual([53, 53]);
   });
 
   it('an empty payload: no finding, an empty IMPORTS tally', () => {
