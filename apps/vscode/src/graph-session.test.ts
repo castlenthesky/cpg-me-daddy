@@ -1540,8 +1540,10 @@ describe('analyze, in the verify run that is shown (U6d.2b, decision 162)', () =
   it('once per graph, after the first one and after each batch: the rules on the graph verify judged', async () => {
     const root = await directory(PLANTED);
     const given: { readonly payload: GraphPayload; readonly config: AnalyzeConfig }[] = [];
+    const { log, lines } = recorder();
     const s = setUp({
       root,
+      log,
       analyze: (payload, config) => {
         given.push({ payload, config });
         return analyze(payload, config);
@@ -1555,17 +1557,26 @@ describe('analyze, in the verify run that is shown (U6d.2b, decision 162)', () =
     expect(given.map(({ config }) => config)).toStrictEqual([ANALYZE_DEFAULTS]);
     expect(given[0]?.payload).toEqual(s.page().picture().payload);
     expect(s.analyses[0]).toStrictEqual(analyze(s.page().picture().payload, ANALYZE_DEFAULTS));
+    // Round two (review 2c): the log line counts what this run found.
+    const found = String(s.analyses[0]?.findings.length);
+    const said = lines.filter((line) => line.startsWith('info analyze '));
+    expect(said.map((line) => line.replace(/ in \d+\.\d ms$/, ''))).toEqual([
+      `info analyze at seq 0: ${found} findings`,
+    ]);
     // A render-report and cpg.verify judge the same graph again: no second analysis.
     s.page().draw();
     await s.scheduledRun();
     await s.verified();
     expect([s.reports.length, s.analyses.length]).toEqual([3, 1]);
+    // Round two (review 1a): the configuration is the watch's, not what the disk says now.
+    await writeFile(join(root, CONFIG), EVERY_RULE_OFF);
     watch.batch();
     await until(() => deltasOf(s.page()).length === 1);
     // Verify's debounce: nothing until its run.
     expect(s.analyses).toHaveLength(1);
     await s.scheduledRun();
     expect(given.map(({ payload }) => payload.seq)).toEqual([0, 1]);
+    expect(given.map(({ config }) => config)).toStrictEqual([ANALYZE_DEFAULTS, ANALYZE_DEFAULTS]);
     expect(planted(s.analyses[1])).toEqual([CYCLE_FINDING, SIZE_FINDING]);
   });
 
@@ -1632,12 +1643,15 @@ describe('analyze, in the verify run that is shown (U6d.2b, decision 162)', () =
   it('what analyze throws is logged with its cause, not shown; onAnalysis is given undefined; the verdict still shows', async () => {
     const root = await directory(PLANTED);
     let broken = true;
+    // Round two (review 1b): the channel is given the very Error thrown, so it prints its stack.
+    const fire = new Error('rule on fire');
     const { log, lines } = recorder();
+    const { errors, log: keeping } = keepingErrors(log);
     const s = setUp({
       root,
-      log,
+      log: keeping,
       analyze: (payload, config) => {
-        if (broken) throw new Error('rule on fire');
+        if (broken) throw fire;
         return analyze(payload, config);
       },
     });
@@ -1645,22 +1659,32 @@ describe('analyze, in the verify run that is shown (U6d.2b, decision 162)', () =
     await s.scheduledRun();
     expect([s.analyses, s.reports.length]).toEqual([[undefined], 1]);
     expect(lines).toContain('error CPG: analyze failed: rule on fire | rule on fire');
+    expect(errors).toEqual([['CPG: analyze failed: rule on fire', fire]]);
+    expect(errors[0]?.[1]).toBe(fire);
     expect(s.messages.filter((text) => text.includes('analyze'))).toEqual([]);
     broken = false;
     watch.batch();
     await until(() => deltasOf(s.page()).length === 1);
     await s.scheduledRun();
     expect(planted(s.analyses[1])).toEqual([CYCLE_FINDING, SIZE_FINDING]);
+    // Round two (review 2a): a failure after a result clears it too.
+    broken = true;
+    watch.batch();
+    await until(() => deltasOf(s.page()).length === 2);
+    await s.scheduledRun();
+    expect([s.analyses.length, s.analyses[2], s.reports.length]).toEqual([3, undefined, 3]);
   });
 
   it('what onAnalysis throws with a result: the same, and it is then given undefined', async () => {
     const root = await directory(PLANTED);
+    const refused = new Error('no problems panel');
     const { log, lines } = recorder();
+    const { errors, log: keeping } = keepingErrors(log);
     const s = setUp({
       root,
-      log,
+      log: keeping,
       onAnalysis: (result) => {
-        if (result !== undefined) throw new Error('no problems panel');
+        if (result !== undefined) throw refused;
       },
     });
     await s.opened();
@@ -1671,10 +1695,31 @@ describe('analyze, in the verify run that is shown (U6d.2b, decision 162)', () =
     ]);
     expect(s.analyses[1]).toBeUndefined();
     expect(lines).toContain('error CPG: analyze failed: no problems panel | no problems panel');
+    expect(errors.map(([, cause]) => cause === refused)).toEqual([true]);
     expect([s.reports.length, s.messages.filter((text) => text.includes('failed'))]).toEqual([
       1,
       [],
     ]);
+  });
+});
+
+describe('analyze when onReport throws (round two, review 2b)', () => {
+  it('the graph is analysed at the next run that is shown', async () => {
+    const root = await directory(PLANTED);
+    let broken = true;
+    const s = setUp({
+      root,
+      onReport: () => {
+        if (broken) throw new Error('no status bar');
+      },
+    });
+    await s.opened();
+    await s.scheduledRun();
+    expect([s.reports.length, s.analyses]).toEqual([1, []]);
+    broken = false;
+    await s.verified();
+    expect([s.reports.length, s.analyses.length]).toEqual([2, 1]);
+    expect(planted(s.analyses[0])).toEqual([CYCLE_FINDING, SIZE_FINDING]);
   });
 });
 
@@ -1843,6 +1888,19 @@ describe('on the real engine and @parcel/watcher', () => {
     },
   );
 });
+
+/** Round two (review 1b): `log`, with the arguments of each error call kept as they were given. */
+function keepingErrors(log: Logger) {
+  const errors: unknown[][] = [];
+  const keeping: Logger = {
+    ...log,
+    error: (message, ...args) => {
+      errors.push([message, ...args]);
+      log.error(message, ...args);
+    },
+  };
+  return { errors, log: keeping };
+}
 
 /** A Logger that records `<level> <message>`, and the stack of an Error argument. */
 const recorder = () => {

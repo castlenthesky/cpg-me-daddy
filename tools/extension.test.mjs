@@ -65,7 +65,10 @@ function Range(a, b, c, d) {
   const [start, end] = a instanceof Position ? [a, b] : [new Position(a, b), new Position(c, d)];
   Object.assign(this, { start, end });
 }
+/** Round two (review 2a): a message the stand-in's Diagnostic refuses, so an update can throw. */
+let refused = '';
 function Diagnostic(range, message, severity = 0) {
+  if (refused !== '' && message.includes(refused)) throw new Error(`refused: ${message}`);
   Object.assign(this, { range, message, severity });
 }
 const disposable = (dispose = () => {}) => ({ dispose });
@@ -303,6 +306,7 @@ beforeEach(() => {
 /** Each extension a test activated: deactivated after it, so no watch outlives its test (U4.2.2). */
 const active = [];
 afterEach(() => {
+  refused = '';
   for (const deactivate of active.splice(0)) deactivate();
   vi.useRealTimers();
   rmSync(temp, { recursive: true, force: true });
@@ -845,6 +849,29 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
       expect.stringMatching(/^q\.py render-reconciliation 0 0:0-0:0 render-reconciliation: /),
       SIZE_ROW,
     ]);
+  });
+
+  // Round two (review 2a): the previous analysis is cleared, not left, and the verdict stays.
+  it("an analysis update that throws clears the analysis entries and keeps verify's; it is logged, not shown", async () => {
+    const { seen, panel } = await opened();
+    vi.advanceTimersByTime(500);
+    await until(() => seen.diagnostics.size === 2);
+    refused = 'long parameter list';
+    writeFileSync(join(root, 'r.py'), 'r = 1\n');
+    await until(() => {
+      vi.advanceTimersByTime(100);
+      return ofType(panel, 'graph-delta').length > 0;
+    });
+    await until(() => picture(panel).ids.has('file:r.py:MODULE:$root'));
+    draw(panel, { renderedNodeCount: picture(panel).ids.size - 1, droppedNodeIds: ['file:q.py'] });
+    vi.advanceTimersByTime(500);
+    await until(() => !codes(seen).includes('p.py import-cycle'));
+    expect(codes(seen)).toEqual(['q.py render-reconciliation']);
+    const failed = seen.channels[0].lines.filter(([level]) => level === 'error');
+    expect(failed.map(([, text, cause]) => [text, cause instanceof Error])).toEqual([
+      [`CPG: analyze failed: refused: ${SIZE_ROW.split(' 3:4-3:8 ')[1]}`, true],
+    ]);
+    expect(seen.errors).toEqual([]);
   });
 
   it('every rule off in cpg.config.yaml: no entry, and nothing is said (decision 162g)', async () => {
