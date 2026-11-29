@@ -130,7 +130,8 @@ const position = (node: SyntaxNode) => ({
  * `{ callee_name: calleeName, receiver_text?: receiverText, args_count: args.length, kind, status:
  * 'ready' }`; then an IN_SCOPE edge CALL -> its region's METHOD or the MODULE.
  *
- * CALLS (I11), only for a CallInfo with no receiverText:
+ * CALLS (I11), only for a CallInfo with no receiverText whose call site is not `boundLocally` (below;
+ * controller decision 150: a locally bound name gets no CALLS and no builtin SYMBOL from here):
  * - the name of a top-level METHOD or TYPE_DECL of this file (anywhere in the file: forward references
  *   included): CALLS `{ status: 'resolved' }` to that declaration's SYMBOL (`` `path`/name(). ``, or
  *   `` `path`/Name# `` for a class, ladder rung 08);
@@ -150,7 +151,10 @@ const position = (node: SyntaxNode) => ({
  * CALL id, `<id>#recv`, `<id>#type`; `<TYPE_DECL id>#base<k>`):
  * - one `call` site per CALL with a `nameNode`: nodeId the CALL's id, position its start (the LAST
  *   callee segment, I20), nameParts the CallInfo's; no `declined` (the extractor does not know it
- *   will not resolve);
+ *   will not resolve); `computedReceiver: true` when the CallInfo has `receiverText` and no
+ *   `receiverNode` (an attribute of an expression that is not a name chain, decision 147a);
+ *   `boundLocally: true` when it has no `receiverText`, exactly one name part N, and N is bound
+ *   locally in the region's frames (below, decision 147b); each property absent otherwise;
  * - when `receiverNode` is set, a `receiver` and a `receiver-type` site: nodeId the CALL's id,
  *   position the start of receiverNode, nameParts the call's minus its last segment, `declined:
  *   'receiver-unknown'` (v1 answers none, so the gap is counted);
@@ -163,6 +167,25 @@ const position = (node: SyntaxNode) => ({
  *   `adapter.language`, properties `{ kind: 'class', scheme: base.builtin.scheme, package:
  *   base.builtin.package }`, kept once by the builder) with no edge (the resolve pass writes
  *   INHERITS_FROM). Bases are still not walked for CALLs.
+ *
+ * Function-scope frames (controller decision 147b; Python's local-scope rule). Each region carries a
+ * stack of frames, innermost last; a frame is the `bound` and `imported` name sets of one
+ * `adapter.functionScope` answer:
+ * - a METHOD body's region starts with one frame, the answer for the METHOD's declaration node (its
+ *   container child: a `function_definition` or a `decorated_definition`), or with none when that
+ *   answer is undefined; every `$root` region (a class body included) starts with none, so a class
+ *   body is never an enclosing scope;
+ * - in `visit`, after the IMPORT, CALL and `stop` verdicts, a node with a `functionScope` answer S
+ *   pushes S's frame: the nodes in `S.outside`, and everything under them, are visited with the
+ *   region as it was (without S's frame); every other descendant with S's frame on top. The visit
+ *   order is the one an ordinary descent gives (each named child in order; a child that holds an
+ *   `outside` node is descended in place, child by child), so no CALL or IMPORT ordinal moves; a
+ *   class-level `transparent` node's body still takes `detachedFromClass` (decision 133), with S's
+ *   frame, and its other children neither;
+ * - a name N is bound locally in a frame stack when, taking the frames innermost first, the first
+ *   frame whose `bound` or `imported` holds N holds it in `bound` (a name only an import binds there
+ *   keeps decisions 129/133's per-scope import binding; a `global` or `nonlocal` name is in neither
+ *   set of its frame, so the search goes on outward).
  *
  * REACHING_DEF (archive resolveArg; "last match wins"): for each arg with an `identifier`, unless the
  * region's `adapter.localBindings` (of the METHOD body; in `$root`, of the statement or the initializer)

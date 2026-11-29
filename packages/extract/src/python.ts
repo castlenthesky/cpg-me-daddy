@@ -18,6 +18,7 @@ import type {
   DeclarationInfo,
   Disposition,
   ExpressionVerdict,
+  FunctionScope,
   ImportBindingInfo,
   ImportInfo,
   LanguageAdapter,
@@ -822,6 +823,59 @@ function localBindings(regionRoot: SyntaxNode): readonly string[] {
   return names;
 }
 
+/**
+ * SEAT (U6c.2c, controller decision 147b): the function scope a node opens, read by Python's
+ * local-scope rule (the language reference §4.2.2, "Resolution of names"). Pass B pushes one frame
+ * per answer and asks it about bare-name calls. Undefined for any other node.
+ *
+ * Nodes that open one:
+ * - `function_definition` (also reached through a `decorated_definition`'s `definition`; a decorated
+ *   class is undefined): `bound` is the name of each parameter in its `parameters` field (an
+ *   identifier, `typed_parameter`, `default_parameter`, `typed_default_parameter`,
+ *   `list_splat_pattern` or `dictionary_splat_pattern`, as Pass A's PARAM reads it; separators bind
+ *   nothing), plus every binding of its `body` (below). `imported` is the body's import names.
+ *   `outside` is `[]` (Pass B walks only the body).
+ * - `lambda`: `bound` is its `parameters`' names (as above) plus every binding of its `body`
+ *   (below); `imported` is `[]`; `outside` is `[the parameters node]` when it has one (a default is
+ *   evaluated in the enclosing scope), else `[]`.
+ * - `list_comprehension`, `set_comprehension`, `dictionary_comprehension`, `generator_expression`:
+ *   `bound` is the target names of each of its own `for_in_clause` children (their `left` field),
+ *   nothing else (a walrus inside binds the enclosing function, PEP 572); `imported` is `[]`;
+ *   `outside` is `[the first for_in_clause's right field]` (the first iterable is evaluated in the
+ *   enclosing scope), else `[]`.
+ *
+ * The bindings of a region (a body), searched through every named child except where a rule below
+ * stops, and never inside an `ERROR` node:
+ * - `assignment` and `augmented_assignment`: the target names of `left`, then search on (a chained
+ *   `a = b = 1` nests an assignment in `right`; a walrus in a subscript target counts);
+ * - `for_statement` (also `async for`): the target names of `left`, then search on;
+ * - `with_item`: when its `value` is an `as_pattern`, the target names of that pattern's `alias`
+ *   field (an `as_pattern_target`), then search on;
+ * - `except_clause` (also `except*`): for each named child that is an `as_pattern`, the target names
+ *   of its `alias` field, then search on;
+ * - `named_expression` (a walrus, also inside a comprehension): its `name` identifier, then search on;
+ * - `delete_statement`: the target names of each named child;
+ * - `function_definition`, `class_definition`: its `name` identifier; not searched (its own scope;
+ *   a `decorated_definition` is searched, so its decorators are, then its definition counts);
+ * - `lambda`: not bound itself; only its `parameters` field is searched (defaults);
+ * - `global_statement`, `nonlocal_statement`: each identifier child is DECLARED; not searched;
+ * - an import statement (`import_statement`, `import_from_statement`, `future_import_statement`):
+ *   each binding's `local` from classifyImport (a wildcard `*` binds none) goes to `imported`, not
+ *   `bound`; not searched.
+ * A comprehension inside the region is searched like anything else (its walrus targets count), but
+ * its `for_in_clause` targets are not the region's. Then `bound` drops every DECLARED name; repeats
+ * may stay. Not counted (outside decision 147b's list): match capture patterns, `type` aliases and
+ * PEP 695 type parameters.
+ *
+ * The target names of a node: an `identifier` is its text; a `pattern_list`, `tuple_pattern`,
+ * `list_pattern`, `list_splat_pattern`, `tuple`, `list`, `list_splat`, `expression_list`,
+ * `parenthesized_expression` or `as_pattern_target` is the target names of each named child, in
+ * order; anything else (an `attribute`, a `subscript`) binds nothing.
+ */
+function functionScope(_node: SyntaxNode): FunctionScope | undefined {
+  throw new Error('SEAT: functionScope (U6c.2c, decision 147b)');
+}
+
 const COMPOUND_STATEMENTS: ReadonlySet<string> = new Set([
   'if_statement',
   'for_statement',
@@ -878,5 +932,6 @@ export const pythonAdapter: LanguageAdapter = {
   classifyExpression,
   localBindings,
   compoundChildren,
+  functionScope,
   coverage,
 };

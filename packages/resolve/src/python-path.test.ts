@@ -6,8 +6,9 @@
 // (re-exports are followed up to 5 hops), 132 (a base naming a builtin type answers external with
 // the type SYMBOL `site:python-stdlib`<name>#`), 133 (a class-level import binds its class body
 // alone, never its METHODs) and 134 (a wildcard re-export is followed when its module defines the
-// name and, with a literal `__all__`, lists it), checked against CPython 3.12 (design notes), never
-// from running the code. The lookup is a table of files, the module-level names each declares, the
+// name and, with a literal `__all__`, lists it) and 147 (an attribute of an expression is never a
+// bare name; a name bound in an enclosing function scope is never an outer definition), checked
+// against CPython 3.12 (design notes), never from running the code. The lookup is a table of files, the module-level names each declares, the
 // module-level imports each holds and each one's `__all__`, so every answer shows which entry it
 // came from.
 import { describe, expect, it } from 'vitest';
@@ -27,6 +28,8 @@ const OTHER = /^(call|receiver|receiver-type|base) ?(\S*)$/;
  * body (decision 133); otherwise it is at `$root`.
  */
 const IN = /^in (class )?([\w.]+): (.*)$/;
+/** A call spec ending ` !computed` or ` !local` carries the extractor's decision 147 mark. */
+const MARK = /^(.*) !(computed|local)$/;
 
 /** The binding a `from ..a.b import c as d` or `import a.b as c` spec writes; else undefined. */
 function bindingOf(spec: string): ImportBindingRef | undefined {
@@ -100,7 +103,8 @@ function lookup(
  * One site per spec, row n of `file`: `from ..a.b import c as d`, `import a.b as c`, `no binding`
  * (an import site without importBinding), `call a.b` (nameParts a, b), `call` (none), `receiver g`,
  * `base a.b` (a class K<n>'s base); any of them prefixed `in f: ` sits in METHOD f's body, `in class
- * K: ` in class K's body.
+ * K: ` in class K's body. A call spec may end ` !computed` (computedReceiver) or ` !local`
+ * (boundLocally).
  */
 function sites(file: string, specs: readonly string[]): RefSite[] {
   return specs.map((written, n) => {
@@ -121,7 +125,8 @@ function sites(file: string, specs: readonly string[]): RefSite[] {
         ...(binding === undefined ? {} : { importBinding: binding }),
       };
     }
-    const [, kind = 'call', parts = ''] = OTHER.exec(spec) ?? [];
+    const marked = MARK.exec(spec);
+    const [, kind = 'call', parts = ''] = OTHER.exec(marked?.[1] ?? spec) ?? [];
     const nameParts = parts.split('.').filter(Boolean);
     if (kind === 'base') {
       const typeDecl = `file:${file}:TYPE_DECL:K${String(n)}`;
@@ -133,6 +138,8 @@ function sites(file: string, specs: readonly string[]): RefSite[] {
       nodeId: node('CALL'),
       kind: kind === 'receiver' || kind === 'receiver-type' ? kind : 'call',
       nameParts,
+      ...(marked?.[2] === 'computed' ? { computedReceiver: true } : {}),
+      ...(marked?.[2] === 'local' ? { boundLocally: true } : {}),
     };
   });
 }
@@ -436,6 +443,25 @@ a wildcard as a sixth hop, non-literal __all__   | main.py | from a1 import X   
 a later wildcard whose empty __all__ omits it    | main.py | from app import X                   | app/__init__.py: app/a.py:X app/b.py:X         |  |  | app/a.py X 0.6         | app/__init__.py: from .a import *; app/__init__.py: from .b import *    | app/b.py: []
 `);
 
+// Decision 147: (a) an attribute of an expression is never answered as a bare name, whatever binds
+// its attribute's name; (b) a name bound in an enclosing function scope is never an outer
+// definition, and no nested def has a SYMBOL (decision 92), so it is no-definition. The extractor
+// marks (b) only when the innermost binding is not an import alone, so the mark beats rule 1 too
+// (a lambda's parameter inside a METHOD that imports the name).
+const PRECISION_ROWS = table(`
+a computed receiver beats a same-file name     | app/main.py | call run !computed                                         | app/main.py:run    |       |  | receiver-unknown
+a computed receiver beats a $root import       | app/main.py | from util import helper; call helper !computed             | app/util.py:helper |       |  | receiver-unknown
+a computed receiver beats a METHOD's import    | app/main.py | in m: from util import helper; in m: call helper !computed | app/util.py:helper |       |  | receiver-unknown
+a computed receiver beats a builtin            | app/main.py | call print !computed                                       |                    | print |  | receiver-unknown
+a computed receiver with nothing in scope      | app/main.py | call run !computed                                         |                    |       |  | receiver-unknown
+a local name beats a same-file name            | app/main.py | in f: call run !local                                      | app/main.py:run    |       |  | no-definition
+a local name beats a $root import              | app/main.py | from util import helper; in f: call helper !local          | app/util.py:helper |       |  | no-definition
+a local name beats a builtin                   | app/main.py | in f: call print !local                                    |                    | print |  | no-definition
+a local name beats the METHOD's own import     | app/main.py | in f: from util import helper; in f: call helper !local    | app/util.py:helper |       |  | no-definition
+a local name at $root (a module-level lambda)  | app/main.py | call run !local                                            | app/main.py:run    |       |  | no-definition
+a local name in a class body (a comprehension) | app/main.py | in class K: from util import helper; in class K: call helper !local | app/util.py:helper | |  | no-definition
+`);
+
 describe('PythonPathResolver: one site at a time', () => {
   it.each([
     ...IMPORT_ROWS,
@@ -446,6 +472,7 @@ describe('PythonPathResolver: one site at a time', () => {
     ...BUILTIN_TYPE_ROWS,
     ...CLASS_SCOPE_ROWS,
     ...WILDCARD_ROWS,
+    ...PRECISION_ROWS,
   ])('%s', async (_what, file, specs, index, builtins, sourceRoots, answer, bindings, alls) => {
     const got = await answers(file, specs, index, { sourceRoots }, builtins, bindings, alls);
     expect(got.at(-1)).toBe(expected(answer));
@@ -461,8 +488,9 @@ describe('PythonPathResolver: one site at a time', () => {
       BUILTIN_TYPE_ROWS,
       CLASS_SCOPE_ROWS,
       WILDCARD_ROWS,
+      PRECISION_ROWS,
     ];
-    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31, 12, 13, 36]);
+    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31, 12, 13, 36, 11]);
   });
 });
 
