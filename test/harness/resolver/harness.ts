@@ -28,7 +28,8 @@ import {
 } from './oracle';
 import { renderMarkdown, type HarnessReport } from './report';
 
-export const USAGE = 'usage: bun run harness:resolve [root] [--src-roots a,b] [--out dir]';
+export const USAGE =
+  'usage: bun run harness:resolve [root] [--src-roots a,b] [--out dir] [--rounds n]';
 /** Per oracle request (an out-of-band budget, not the resolver's perSiteMs). */
 const ORACLE_TIMEOUT_MS = 10_000;
 /** M-RESOLVE-warmup: 12 in flight. */
@@ -40,6 +41,8 @@ export interface HarnessArgs {
   readonly root?: string;
   readonly sourceRoots: 'auto' | readonly string[];
   readonly out?: string;
+  /** U6c.3b: the latency loop's rounds; absent means DEFAULT_ROUNDS. */
+  readonly rounds?: number;
 }
 
 interface Corpus {
@@ -66,8 +69,9 @@ function distinctSiteFiles(run: EngineRun): readonly WorkspacePath[] {
 
 /**
  * At most one positional (the root); `--src-roots <v>` (`auto`, or a comma-separated list, empty
- * entries dropped; default `auto`); `--out <dir>`. An unknown flag, a flag without a value, or a
- * second positional throws an Error whose message is USAGE.
+ * entries dropped; default `auto`); `--out <dir>`; SEAT (U6c.3b) `--rounds <n>`, n all digits and
+ * at least 1 (present in the result only when given). An unknown flag, a flag without a value, a
+ * bad `--rounds` value, or a second positional throws an Error whose message is USAGE.
  */
 export function parseArgs(argv: readonly string[]): HarnessArgs {
   let root: string | undefined;
@@ -180,6 +184,8 @@ export interface HarnessIo {
   /** The names of the directories directly in `path`, sorted; [] when it does not exist. */
   readonly listDirs: (path: string) => readonly string[];
   readonly log: (line: string) => void;
+  /** U6c.3b: the latency loop's clock, in ms. Default: `performance.now()`. */
+  readonly now?: () => number;
 }
 
 /**
@@ -198,6 +204,13 @@ export interface HarnessIo {
  * report.json` (2-space JSON and a newline) and `report.md`, out being `args.out` or
  * `<repoRoot>/test/harness/resolver/out`; then a line `<name>: PASS|FAIL, <n> disagreements, <path
  * of report.md>` is logged.
+ *
+ * SEAT (U6c.3b, decision 151): after the asks and `stats()`, before `close`, the same warm oracle
+ * runs the latency loop: `readMachineLoad(io.readText)`, then `runSaveLoop` over the sites' distinct
+ * files in site order (each its `io.readText` text and its sites in site order; `args.rounds ??
+ * DEFAULT_ROUNDS`, SAVE_CONCURRENCY, `io.now`), then `readMachineLoad` again. The report adds
+ * `latency: summarizeLatency(...)` and `budget: budgetReport(latency, run.resolveMs)`; neither
+ * changes exitCode, the log line or the oracle degradation row (read before the loop).
  *
  * A corpus whose runEngine rejects logs `<name>: <message>`; an openOracle that rejects logs `oracle
  * unavailable: <message>`; either returns 2 at once. Otherwise the largest report exitCode.

@@ -36,6 +36,12 @@ export interface EngineRun {
   /** Every SYMBOL fqn some DEFINES edge targets, to its source node's location. */
   readonly definitions: ReadonlyMap<string, NodeLocation>;
   readonly degradation: EngineDegradation;
+  /**
+   * SEAT (U6c.3b, decision 151b): the in-process resolve time of each file, in ms: the sum over the
+   * links of now() after `resolve` returned less now() just before it was called, in the pass that
+   * first recorded the file (the one its sites come from). Keyed by file, in that pass's order.
+   */
+  readonly resolveMs: ReadonlyMap<WorkspacePath, number>;
 }
 
 export interface RunEngineOptions {
@@ -43,6 +49,8 @@ export interface RunEngineOptions {
   readonly sourceRoots: 'auto' | readonly string[];
   /** The links to watch. Default: `defaultResolvers` from @cpg/engine, the ones that ship. */
   readonly links?: (options: PythonPathOptions) => readonly Resolver[];
+  /** The clock for resolveMs, in ms. Default: `performance.now()`. */
+  readonly now?: () => number;
 }
 
 const DEGRADED_BATCHES_RE = /\bdegradedBatches (\d+)\b/;
@@ -290,5 +298,6 @@ export async function runEngine(options: RunEngineOptions): Promise<EngineRun> {
     importRanges,
     definitions,
     degradation,
+    resolveMs: new Map(), // SEAT: absent until U6c.3b's implementation
   };
 }

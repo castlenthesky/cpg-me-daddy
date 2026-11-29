@@ -176,6 +176,14 @@ export interface Oracle {
   /** `serverInfo.name` and `.version` from initialize, `<name> <version>`; `unknown` when absent. */
   readonly server: string;
   ask(site: HarnessSite): Promise<OracleReply>;
+  /**
+   * SEAT (U6c.3b, decision 151a): one save. Sends `textDocument/didChange` to the current server,
+   * `{ textDocument: { uri, version }, contentChanges: [{ text }] }` (the full text, no range), uri
+   * as `ask` builds it. version is the file's last one plus one: didOpen is 1, so the first change
+   * is 2, and the count carries on across a restart. Never awaits; on a closed server it does
+   * nothing (the next ask restarts it).
+   */
+  change(file: WorkspacePath, text: string): void;
   stats(): OracleStats;
   /** Sends `shutdown` (awaited, at most `timeoutMs`) and `exit`, then closes the connection. */
   close(): Promise<void>;
@@ -299,6 +307,9 @@ export async function openOracle(options: OracleOptions): Promise<Oracle> {
         return toReply(await sendAsk(nextConn, site));
       }
       return toReply(first);
+    },
+    change(_file: WorkspacePath, _text: string): void {
+      throw new Error('SEAT: Oracle.change (U6c.3b)');
     },
     stats(): OracleStats {
       return { timeouts, restarts, errors };

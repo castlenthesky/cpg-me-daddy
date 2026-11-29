@@ -1,7 +1,9 @@
 // REAL (U6c.3a, BMO-58): the report the owner reads, as JSON and as Markdown.
+import type { BudgetReport } from './budget';
 import type { KindRow, SiteRow } from './compare';
 import type { EngineDegradation } from './engine-run';
 import type { GoldenProblem, GoldenResult } from './golden';
+import type { LatencyReport } from './latency';
 import type { OracleStats } from './oracle';
 
 export interface HarnessReport {
@@ -19,6 +21,10 @@ export interface HarnessReport {
   readonly golden?: GoldenResult;
   /** 1 when there is a disagreement or a golden problem, else 0. */
   readonly exitCode: 0 | 1;
+  /** U6c.3b (acceptance 4; decision 151a, f): the per-save loop. Never changes exitCode. */
+  readonly latency?: LatencyReport;
+  /** U6c.3b (decision 151b, c): the 2 s statement and the break points. */
+  readonly budget?: BudgetReport;
 }
 
 function tableRow(cells: readonly string[]): string {
@@ -80,6 +86,29 @@ export function siteLabel(row: SiteRow): string {
  * - With golden: `## Golden`, a line `<listed> listed, <matched> matched, <missed> missed, <problems>
  *   problems, <oracle mismatches> oracle mismatches`, then one line per problem (`- <problem> <file>:<line>:<column> <kind> expected <target>[, got <got>]`; an unlisted one uses its row's
  *   siteLabel and kind, `got <got>`), then one line per oracle mismatch (`- oracle <file>:<line>:<column> <kind> expected <target>`).
+ *
+ * SEAT (U6c.3b): two sections after every other one, ms values `toFixed(1)` throughout.
+ * - With latency: `## Latency per save`, a line `<rounds> rounds, <concurrency> asks in flight,
+ *   <files> files saved; failures <timeout> timeout, <error> error, <unavailable> unavailable`, a
+ *   line `machine before <m>; after <m>` (m: `load <1m> <5m> <15m>, <mb> MB available`, each number
+ *   by String(); or `unavailable (<reason>)`), an empty line, then a table `| by | bucket | files |
+ *   saves | file p50 | file p95 | file p99 | file max | site p50 | site p95 | site p99 | site max |`,
+ *   one row per latency row, the four site cells `-` when perSite is null.
+ * - With budget: `## The 2 s statement`, then these lines:
+ *   - `fixed legs <fixedMs> ms (M-BUDGET-assembled less RESOLVE), against 2000 ms`;
+ *   - per statement, `- <median-size file | nearest file to 1068 LOC> \`<file>\` (<loc> LOC, <sites>
+ *     sites): RESOLVE p95 <x> ms, T0->T3 <t> ms at p95: **fits** | **fails**; in-process resolve
+ *     <ms> ms` (`n/a` in place of `<ms> ms` when inProcessMs is null);
+ *   - when some statement fails: `DQ-05 restated per measured budget: under 2 s at p95 for <the
+ *     fitting buckets, each \`<by> <bucket>\`, joined by ', ', or none>; not for <the failing ones,
+ *     likewise>`;
+ *   - `break points: <a> ms + <b> ms per site (r2 <r>); perFileMs 500 at <n> sites; the <2000 less
+ *     fixedMs> ms RESOLVE budget at <m> sites; <d> sites per LOC` (a, b, n, m `toFixed(1)`, r
+ *     `toFixed(3)`, d `toFixed(4)`, each `n/a` when null; with no fit the first clause is `no fit`);
+ *   - `in-process resolve per file: p50 <> p95 <> p99 <> max <> ms over <n> files`, or
+ *     `in-process resolve per file: n/a`;
+ *   - an empty line, then a table `| by | bucket | RESOLVE p95 | T0->T3 p95 | verdict |`, one row per
+ *     bucket verdict, and the section's closing empty line.
  */
 export function renderMarkdown(report: HarnessReport): string {
   const verdict = report.exitCode === 0 ? '**PASS**' : '**FAIL**';

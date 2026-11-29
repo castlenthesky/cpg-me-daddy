@@ -2,8 +2,10 @@
 import type { SourceRange, WorkspacePath } from '@cpg/model';
 import { isWorkspacePath } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
+import type { BudgetReport, Statement } from './budget';
 import type { KindRow, SiteRow } from './compare';
 import type { GoldenRef } from './golden';
+import type { LatencyReport } from './latency';
 import { percent, renderMarkdown, siteLabel, type HarnessReport } from './report';
 
 function wp(s: string): WorkspacePath {
@@ -166,5 +168,196 @@ describe('renderMarkdown', () => {
     expect(lines.slice(at, at + 4)).toStrictEqual(['## Disagreements', '', 'none', '']);
     expect(md).not.toContain('## Golden');
     expect(lines.at(-2)).toBe('| oracle errors | 6 |');
+  });
+});
+
+const LATENCY: LatencyReport = {
+  rounds: 3,
+  concurrency: 12,
+  rows: [
+    {
+      by: 'all',
+      bucket: 'all',
+      files: 2,
+      saves: 6,
+      perFile: { n: 6, p50: 120.24, p95: 900, p99: 950.5, max: 1000 },
+      perSite: { n: 40, p50: 14.96, p95: 58.6, p99: 110, max: 542.3 },
+    },
+    {
+      by: 'loc',
+      bucket: '<100',
+      files: 1,
+      saves: 3,
+      perFile: { n: 3, p50: 20, p95: 30, p99: 31, max: 32 },
+      perSite: null,
+    },
+  ],
+  files: [
+    { file: wp('a.py'), loc: 50, sites: 5, saveMs: [20, 30, 32] },
+    { file: wp('b.py'), loc: 1065, sites: 436, saveMs: [900, 1000, 950.5] },
+  ],
+  failures: { timeout: 1, error: 2, unavailable: 3 },
+  machine: {
+    before: { loadavg: [0.42, 0.66, 1.3], memAvailableMb: 13312 },
+    after: { unavailable: 'no /proc/loadavg' },
+  },
+};
+const verdict = (
+  by: 'loc' | 'sites',
+  bucket: string,
+  p95: number,
+  v: 'fits' | 'fails',
+): BudgetReport['buckets'][number] => ({
+  by,
+  bucket,
+  resolveP95Ms: p95,
+  totalMs: p95 + 196,
+  verdict: v,
+});
+const MEDIAN: Statement = {
+  role: 'median',
+  file: wp('m.py'),
+  loc: 250,
+  sites: 120,
+  resolveP95Ms: 310.04,
+  totalMs: 506.04,
+  verdict: 'fits',
+  inProcessMs: 4.56,
+};
+const REFERENCE: Statement = {
+  role: 'reference',
+  file: wp('big.py'),
+  loc: 1065,
+  sites: 436,
+  resolveP95Ms: 1900,
+  totalMs: 2096,
+  verdict: 'fails',
+  inProcessMs: null,
+};
+const BUDGET: BudgetReport = {
+  fixedMs: 196,
+  statements: [MEDIAN, REFERENCE],
+  buckets: [
+    verdict('loc', '<100', 30, 'fits'),
+    verdict('loc', '1000-2999', 1900, 'fails'),
+    verdict('sites', '<10', 30, 'fits'),
+    verdict('sites', '200-724', 1900, 'fails'),
+  ],
+  breakPoints: {
+    fit: { interceptMs: 80.04, msPerSite: 2.5, r2: 0.8123 },
+    sitesAtPlanPerFileMs: 167.98,
+    sitesAtBudget: 689.58,
+    sitesPerLoc: 0.55851,
+  },
+  inProcess: { n: 4, p50: 2.04, p95: 9.96, p99: 9.96, max: 9.96 },
+};
+
+describe('renderMarkdown latency and the 2 s statement (U6c.3b)', () => {
+  it('appends both sections after every other one', () => {
+    const md = renderMarkdown({ ...REPORT, latency: LATENCY, budget: BUDGET });
+    const added = [
+      '## Latency per save',
+      '',
+      '3 rounds, 12 asks in flight, 2 files saved; failures 1 timeout, 2 error, 3 unavailable',
+      'machine before load 0.42 0.66 1.3, 13312 MB available; after unavailable (no /proc/loadavg)',
+      '',
+      '| by | bucket | files | saves | file p50 | file p95 | file p99 | file max | site p50 | site p95 | site p99 | site max |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| all | all | 2 | 6 | 120.2 | 900.0 | 950.5 | 1000.0 | 15.0 | 58.6 | 110.0 | 542.3 |',
+      '| loc | <100 | 1 | 3 | 20.0 | 30.0 | 31.0 | 32.0 | - | - | - | - |',
+      '',
+      '## The 2 s statement',
+      '',
+      'fixed legs 196.0 ms (M-BUDGET-assembled less RESOLVE), against 2000 ms',
+      '- median-size file `m.py` (250 LOC, 120 sites): RESOLVE p95 310.0 ms, T0->T3 506.0 ms at p95: **fits**; in-process resolve 4.6 ms',
+      '- nearest file to 1068 LOC `big.py` (1065 LOC, 436 sites): RESOLVE p95 1900.0 ms, T0->T3 2096.0 ms at p95: **fails**; in-process resolve n/a',
+      'DQ-05 restated per measured budget: under 2 s at p95 for `loc <100`, `sites <10`; not for `loc 1000-2999`, `sites 200-724`',
+      'break points: 80.0 ms + 2.5 ms per site (r2 0.812); perFileMs 500 at 168.0 sites; the 1804.0 ms RESOLVE budget at 689.6 sites; 0.5585 sites per LOC',
+      'in-process resolve per file: p50 2.0 p95 10.0 p99 10.0 max 10.0 ms over 4 files',
+      '',
+      '| by | bucket | RESOLVE p95 | T0->T3 p95 | verdict |',
+      '| --- | --- | --- | --- | --- |',
+      '| loc | <100 | 30.0 | 226.0 | fits |',
+      '| loc | 1000-2999 | 1900.0 | 2096.0 | fails |',
+      '| sites | <10 | 30.0 | 226.0 | fits |',
+      '| sites | 200-724 | 1900.0 | 2096.0 | fails |',
+      '',
+    ];
+    expect(md).toBe(`${renderMarkdown(REPORT)}\n${added.join('\n')}`);
+  });
+
+  it('restates DQ-05 only when a statement fails; no fit, no times and no saves read n/a', () => {
+    const quiet: BudgetReport = {
+      fixedMs: 150.5,
+      statements: [MEDIAN],
+      buckets: [verdict('loc', '3000+', 5000, 'fails')],
+      breakPoints: {
+        fit: null,
+        sitesAtPlanPerFileMs: null,
+        sitesAtBudget: null,
+        sitesPerLoc: null,
+      },
+      inProcess: null,
+    };
+    const { golden: _golden, ...rest } = REPORT;
+    const md = renderMarkdown({ ...rest, budget: quiet });
+    expect(md).not.toContain('## Latency per save');
+    expect(md).not.toContain('DQ-05 restated');
+    const at = md.split('\n').indexOf('## The 2 s statement');
+    expect(md.split('\n').slice(at)).toStrictEqual([
+      '## The 2 s statement',
+      '',
+      'fixed legs 150.5 ms (M-BUDGET-assembled less RESOLVE), against 2000 ms',
+      '- median-size file `m.py` (250 LOC, 120 sites): RESOLVE p95 310.0 ms, T0->T3 506.0 ms at p95: **fits**; in-process resolve 4.6 ms',
+      'break points: no fit; perFileMs 500 at n/a sites; the 1849.5 ms RESOLVE budget at n/a sites; n/a sites per LOC',
+      'in-process resolve per file: n/a',
+      '',
+      '| by | bucket | RESOLVE p95 | T0->T3 p95 | verdict |',
+      '| --- | --- | --- | --- | --- |',
+      '| loc | 3000+ | 5000.0 | 5196.0 | fails |',
+      '',
+    ]);
+  });
+
+  it('says none when no bucket fits, or none fails', () => {
+    const allFail = renderMarkdown({
+      ...REPORT,
+      budget: {
+        ...BUDGET,
+        statements: [REFERENCE],
+        buckets: [verdict('loc', '3000+', 5000, 'fails')],
+      },
+    });
+    expect(allFail).toContain(
+      '\nDQ-05 restated per measured budget: under 2 s at p95 for none; not for `loc 3000+`\n',
+    );
+    const allFit = renderMarkdown({
+      ...REPORT,
+      budget: {
+        ...BUDGET,
+        statements: [REFERENCE],
+        buckets: [verdict('sites', '<10', 30, 'fits')],
+      },
+    });
+    expect(allFit).toContain(
+      '\nDQ-05 restated per measured budget: under 2 s at p95 for `sites <10`; not for none\n',
+    );
+  });
+
+  it('writes the machine reading after the loop too; no budget, no statement', () => {
+    const md = renderMarkdown({
+      ...REPORT,
+      latency: {
+        ...LATENCY,
+        machine: {
+          before: { unavailable: 'no /proc/meminfo' },
+          after: { loadavg: [3, 2.5, 1], memAvailableMb: 4000 },
+        },
+      },
+    });
+    expect(md).toContain(
+      '\nmachine before unavailable (no /proc/meminfo); after load 3 2.5 1, 4000 MB available\n',
+    );
+    expect(md).not.toContain('## The 2 s statement');
   });
 });

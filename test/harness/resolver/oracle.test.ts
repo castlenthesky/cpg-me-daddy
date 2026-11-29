@@ -429,3 +429,51 @@ describe('askAll', () => {
     await oracle.close();
   });
 });
+
+const changes = (fake: FakeLsp) =>
+  fake.notifications
+    .filter((m) => m.method === 'textDocument/didChange')
+    .map((m) => [m.server, m.params]);
+const didChange = (uri: string, version: number, text: string) => ({
+  textDocument: { uri, version },
+  contentChanges: [{ text }],
+});
+
+describe('Oracle.change (U6c.3b, decision 151a)', () => {
+  it('sends the full text as didChange, versions counted per file from 2', async () => {
+    const { fake, oracle } = await opened(answerB);
+    expect(oracle.change(wp('a.py'), 'one')).toBeUndefined();
+    oracle.change(wp('pkg/b.py'), 'two');
+    oracle.change(wp('a.py'), 'three');
+    expect(changes(fake)).toStrictEqual([
+      [0, didChange('file:///w/a.py', 2, 'one')],
+      [0, didChange('file:///w/pkg/b.py', 2, 'two')],
+      [0, didChange('file:///w/a.py', 3, 'three')],
+    ]);
+    await oracle.close();
+  });
+
+  it('goes to the restarted server, the version still counting up', async () => {
+    const fake = fakeLsp(
+      withDefaults((_m, _p, server) => (server === 0 ? 'exit' : { result: [B_LOC] })),
+    );
+    const oracle = await openOracle(options(fake, { maxRestarts: 1 }));
+    oracle.change(wp('a.py'), 'before');
+    expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'locations', locations: [B_RAW] });
+    oracle.change(wp('a.py'), 'after');
+    expect(changes(fake)).toStrictEqual([
+      [0, didChange('file:///w/a.py', 2, 'before')],
+      [1, didChange('file:///w/a.py', 3, 'after')],
+    ]);
+    await oracle.close();
+  });
+
+  it('does nothing on a server that is gone, and does not throw', async () => {
+    const fake = fakeLsp(withDefaults(() => 'exit'));
+    const oracle = await openOracle(options(fake, { maxRestarts: 0 }));
+    expect(await oracle.ask(site('call'))).toStrictEqual({ kind: 'failed', reason: 'unavailable' });
+    expect(() => oracle.change(wp('a.py'), 'late')).not.toThrow();
+    expect(changes(fake)).toStrictEqual([]);
+    await oracle.close();
+  });
+});

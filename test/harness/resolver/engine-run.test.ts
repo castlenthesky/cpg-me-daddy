@@ -345,3 +345,44 @@ describe('runEngine with other links', () => {
     ).rejects.toThrow(/^resolution-health unreadable: the resolve pass failed: /);
   });
 });
+
+/** Answers every site unresolved, after advancing `clock` by its file's cost from a microtask. */
+class ClockLink extends ScriptedLink {
+  constructor(
+    private readonly clock: { t: number },
+    private readonly costs: Readonly<Record<string, number>>,
+  ) {
+    super({});
+  }
+  override async resolve(filePath: WorkspacePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
+    await Promise.resolve();
+    this.clock.t += this.costs[filePath] ?? 0;
+    return super.resolve(filePath, refs);
+  }
+}
+
+describe('runEngine resolveMs (U6c.3b, decision 151b)', () => {
+  it('sums each link’s resolve time per file, on the clock it is given, in pass order', async () => {
+    const clock = { t: 50 };
+    const run = await runEngine({
+      root: await tree(WORKSPACE),
+      sourceRoots: 'auto',
+      links: () => [
+        new ClockLink(clock, { 'a.py': 7, 'c.py': 13 }),
+        new ClockLink(clock, { 'a.py': 100, 'c.py': 1000 }),
+      ],
+      now: () => clock.t,
+    });
+    // b.py has no ref site, so no link is asked about it.
+    expect([...run.resolveMs]).toStrictEqual([
+      ['a.py', 107],
+      ['c.py', 1013],
+    ]);
+  });
+
+  it('times the default links on the real clock', async () => {
+    const run = await runEngine({ root: await tree(WORKSPACE), sourceRoots: 'auto' });
+    expect([...run.resolveMs.keys()]).toStrictEqual(['a.py', 'c.py']);
+    expect([...run.resolveMs.values()].every((ms) => Number.isFinite(ms) && ms >= 0)).toBe(true);
+  });
+});

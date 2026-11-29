@@ -370,3 +370,147 @@ describe('runHarness', () => {
     expect(logs).toStrictEqual(['no corpus']);
   });
 });
+
+describe('parseArgs --rounds (U6c.3b)', () => {
+  it.each<[string[], HarnessArgs]>([
+    [['--rounds', '5'], { sourceRoots: 'auto', rounds: 5 }],
+    [['/w', '--rounds', '12'], { root: '/w', sourceRoots: 'auto', rounds: 12 }],
+  ])('%j', (argv, want) => {
+    expect(parseArgs(argv)).toStrictEqual(want);
+  });
+
+  it.each([
+    [['--rounds']],
+    [['--rounds', '0']],
+    [['--rounds', 'x']],
+    [['--rounds', '2.5']],
+    [['--rounds', '-3']],
+    [['--rounds', '']],
+    [['--rounds', '3x']],
+  ])('refuses %j with the usage line', (argv) => {
+    expect(() => parseArgs(argv)).toThrow(USAGE);
+  });
+});
+
+const A_TEXT = `${A_PY}    print()\n`;
+const C_TEXT = 'from b import helper\n\n\nhelper()\n';
+/** Two readings of /proc each, in order: 0.5 1.25 2 and 8000 MB, then 3 2 1 and 4000 MB. */
+const PROC: Readonly<Record<string, readonly string[]>> = {
+  '/proc/loadavg': ['0.5 1.25 2 1/100 9\n', '3 2 1 1/100 9\n'],
+  '/proc/meminfo': ['MemTotal: 9 kB\nMemAvailable:    8192000 kB\n', 'MemAvailable: 4096000 kB\n'],
+};
+
+/** a.py (6 LOC, 3 sites; its print() is answered with an error), b.py (no site), c.py (4 LOC, 2). */
+async function latencyRun(rounds?: number) {
+  const root = await tree({ 'proj/a.py': A_TEXT, 'proj/b.py': B_PY, 'proj/c.py': C_TEXT });
+  const projRoot = join(root, 'proj');
+  const fake = oracleAt({ 5: 'error' });
+  const base = makeIo(fake, ORACLE_ENV);
+  const reads = new Map<string, number>();
+  let clock = 0;
+  const io: HarnessIo = {
+    ...base.io,
+    readText: (p) => {
+      const texts = PROC[p];
+      if (texts === undefined) return base.io.readText(p);
+      const k = reads.get(p) ?? 0;
+      reads.set(p, k + 1);
+      return texts[k] ?? '';
+    },
+    now: () => {
+      clock += 5;
+      return clock;
+    },
+  };
+  const out = join(root, 'out');
+  const code = await runHarness(
+    { root: projRoot, sourceRoots: 'auto', out, ...(rounds !== undefined ? { rounds } : {}) },
+    io,
+    '/no/repo',
+  );
+  const report = parsed(base.written, join(out, 'proj/report.json'));
+  const md = base.written.get(join(out, 'proj/report.md')) ?? '';
+  return { code, report, md, fake, logs: base.logs, projRoot, out };
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
+/** Every saveMs value of report.latency.files, read through guards. */
+function saveMsOf(report: unknown): unknown[] {
+  const latency = isObj(report) ? report['latency'] : undefined;
+  const files = isObj(latency) ? latency['files'] : undefined;
+  if (!Array.isArray(files)) return [];
+  return files.flatMap((f: unknown) => {
+    const ms = isObj(f) ? f['saveMs'] : undefined;
+    return Array.isArray(ms) ? ms : [];
+  });
+}
+
+describe('runHarness latency loop (U6c.3b, decision 151)', () => {
+  it('saves each file with sites, round by round, on the warm oracle before it closes', async () => {
+    const { code, report, md, fake, logs, projRoot, out } = await latencyRun(2);
+    expect(code).toBe(0);
+    expect(logs).toStrictEqual([`proj: PASS, 0 disagreements, ${join(out, 'proj/report.md')}`]);
+    const uri = (file: string) => pathToFileURL(join(projRoot, file)).href;
+    const change = (file: string, version: number, text: string) => ({
+      textDocument: { uri: uri(file), version },
+      contentChanges: [{ text }],
+    });
+    expect(
+      fake.notifications
+        .filter((m) => m.method === 'textDocument/didChange')
+        .map((m) => [m.server, m.params]),
+    ).toStrictEqual([
+      [0, change('a.py', 2, A_TEXT)],
+      [0, change('c.py', 2, C_TEXT)],
+      [0, change('a.py', 3, A_TEXT)],
+      [0, change('c.py', 3, C_TEXT)],
+    ]);
+    // 5 sites asked once for the verdicts, then twice more by the loop, after every verdict reply.
+    expect(fake.requests.filter((m) => m.method === 'textDocument/definition')).toHaveLength(15);
+    const firstChange = fake.events.indexOf('notify textDocument/didChange');
+    const before = fake.events.slice(0, firstChange);
+    expect(before.filter((e) => e === 'answer textDocument/definition')).toHaveLength(5);
+    expect(fake.events.lastIndexOf('notify textDocument/didChange')).toBeLessThan(
+      fake.events.indexOf('request shutdown'),
+    );
+
+    expect(report).toMatchObject({
+      exitCode: 0,
+      // Read before the loop: the loop's own error replies are latency failures.
+      degradation: { oracle: { timeouts: 0, restarts: 0, errors: 1 } },
+      latency: {
+        rounds: 2,
+        concurrency: 12,
+        files: [
+          { file: 'a.py', loc: 6, sites: 3 },
+          { file: 'c.py', loc: 4, sites: 2 },
+        ],
+        failures: { timeout: 0, error: 2, unavailable: 0 },
+        machine: {
+          before: { loadavg: [0.5, 1.25, 2], memAvailableMb: 8000 },
+          after: { loadavg: [3, 2, 1], memAvailableMb: 4000 },
+        },
+      },
+      budget: {
+        fixedMs: 196,
+        statements: [
+          { role: 'median', file: 'c.py', loc: 4, sites: 2, inProcessMs: expect.any(Number) },
+          { role: 'reference', file: 'a.py', loc: 6, sites: 3, inProcessMs: expect.any(Number) },
+        ],
+      },
+    });
+    // Every save is timed on io.now (a clock that steps by 5): two rounds of two files.
+    const values = saveMsOf(report);
+    expect(values).toHaveLength(4);
+    expect(values.every((ms) => typeof ms === 'number' && ms > 0 && ms % 5 === 0)).toBe(true);
+    expect(md).toContain('\n## Latency per save\n');
+    expect(md).toContain('\n## The 2 s statement\n');
+  });
+
+  it('runs 3 rounds when none are given', async () => {
+    const { report, fake } = await latencyRun();
+    expect(report).toMatchObject({ latency: { rounds: 3 } });
+    expect(fake.notifications.filter((m) => m.method === 'textDocument/didChange')).toHaveLength(6);
+  });
+});
