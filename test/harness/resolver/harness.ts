@@ -1,0 +1,344 @@
+// REAL (U6c.3a, BMO-58; controller decisions 141-145): `bun run harness:resolve`. Indexes each
+// corpus through the engine, asks basedpyright about every site, and writes report.json and
+// report.md per corpus.
+import { spawn } from 'node:child_process';
+import { basename, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { WorkspacePath } from '@cpg/model';
+import type { ProcessHost } from '@cpg/resolve';
+import {
+  classify,
+  placeAnswer,
+  tabulate,
+  type OracleAnswer,
+  type PlaceContext,
+  type SiteRow,
+} from './compare';
+import { runEngine, type EngineRun } from './engine-run';
+import { checkGolden, parseGolden } from './golden';
+import {
+  askAll,
+  findOracle,
+  openOracle,
+  ORACLE_BINARY,
+  PINNED_BASEDPYRIGHT,
+  type Oracle,
+  type OracleReply,
+  type OracleStats,
+} from './oracle';
+import { renderMarkdown, type HarnessReport } from './report';
+
+export const USAGE = 'usage: bun run harness:resolve [root] [--src-roots a,b] [--out dir]';
+/** Per oracle request (an out-of-band budget, not the resolver's perSiteMs). */
+const ORACLE_TIMEOUT_MS = 10_000;
+/** M-RESOLVE-warmup: 12 in flight. */
+const ORACLE_CONCURRENCY = 12;
+const ORACLE_MAX_RESTARTS = 3;
+
+export interface HarnessArgs {
+  /** Absent: every golden corpus under `fixtures/resolver/`. */
+  readonly root?: string;
+  readonly sourceRoots: 'auto' | readonly string[];
+  readonly out?: string;
+}
+
+interface Corpus {
+  readonly name: string;
+  readonly root: string;
+  readonly goldenPath?: string;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function distinctSiteFiles(run: EngineRun): readonly WorkspacePath[] {
+  const seen = new Set<WorkspacePath>();
+  const files: WorkspacePath[] = [];
+  for (const entry of run.sites) {
+    if (!seen.has(entry.site.file)) {
+      seen.add(entry.site.file);
+      files.push(entry.site.file);
+    }
+  }
+  return files;
+}
+
+/**
+ * At most one positional (the root); `--src-roots <v>` (`auto`, or a comma-separated list, empty
+ * entries dropped; default `auto`); `--out <dir>`. An unknown flag, a flag without a value, or a
+ * second positional throws an Error whose message is USAGE.
+ */
+export function parseArgs(argv: readonly string[]): HarnessArgs {
+  let root: string | undefined;
+  let sourceRoots: 'auto' | readonly string[] = 'auto';
+  let out: string | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) continue;
+    if (arg === '--src-roots') {
+      const value = argv[i + 1];
+      if (value === undefined) throw new Error(USAGE);
+      i += 1;
+      sourceRoots = value === 'auto' ? 'auto' : value.split(',').filter((entry) => entry !== '');
+    } else if (arg === '--out') {
+      const value = argv[i + 1];
+      if (value === undefined) throw new Error(USAGE);
+      i += 1;
+      out = value;
+    } else if (arg.startsWith('-')) {
+      throw new Error(USAGE);
+    } else {
+      if (root !== undefined) throw new Error(USAGE);
+      root = arg;
+    }
+  }
+
+  return {
+    ...(root !== undefined ? { root } : {}),
+    sourceRoots,
+    ...(out !== undefined ? { out } : {}),
+  };
+}
+
+/**
+ * A ProcessHost over node:child_process `spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'] })`
+ * (plus `cwd` only when the caller passes one): `write` writes stdin, `onStdout` hands each data
+ * chunk on as a Uint8Array, `onExit` reports the exit code (null for a signal) once, on the
+ * child's `close` event (so every stdout chunk came first), and also fires with null when the spawn
+ * itself fails (an `error` event; once in all), `kill` sends SIGTERM.
+ */
+export function nodeProcessHost(): ProcessHost {
+  return {
+    spawn(command, args, options) {
+      const child =
+        options?.cwd !== undefined
+          ? spawn(command, [...args], { stdio: ['pipe', 'pipe', 'ignore'], cwd: options.cwd })
+          : spawn(command, [...args], { stdio: ['pipe', 'pipe', 'ignore'] });
+
+      const exitListeners: ((code: number | null) => void)[] = [];
+      let exited = false;
+      let exitCode: number | null = null;
+
+      function fireExit(code: number | null): void {
+        if (exited) return;
+        exited = true;
+        exitCode = code;
+        for (const listener of exitListeners) {
+          listener(code);
+        }
+      }
+
+      child.on('close', (code) => {
+        fireExit(code);
+      });
+      child.on('error', () => {
+        fireExit(null);
+      });
+      child.stdin.on('error', () => {});
+
+      return {
+        write(chunk) {
+          if (!exited && !child.stdin.destroyed) {
+            child.stdin.write(chunk);
+          }
+        },
+        onStdout(listener) {
+          child.stdout.on('data', (chunk: unknown) => {
+            if (chunk instanceof Uint8Array) {
+              listener(new Uint8Array(chunk));
+            } else if (typeof chunk === 'string') {
+              listener(new TextEncoder().encode(chunk));
+            }
+          });
+        },
+        onExit(listener) {
+          if (exited) {
+            listener(exitCode);
+          } else {
+            exitListeners.push(listener);
+          }
+        },
+        kill() {
+          if (!exited) {
+            child.kill('SIGTERM');
+          }
+        },
+      };
+    },
+  };
+}
+
+export interface HarnessIo {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly host: ProcessHost;
+  readonly isFile: (path: string) => boolean;
+  readonly readText: (path: string) => string;
+  /** Writes the file, creating its directories. */
+  readonly writeText: (path: string, text: string) => void;
+  /** The names of the directories directly in `path`, sorted; [] when it does not exist. */
+  readonly listDirs: (path: string) => readonly string[];
+  readonly log: (line: string) => void;
+}
+
+/**
+ * Corpora: `args.root` (absolute after `path.resolve`) named by its basename; else each directory
+ * `<repoRoot>/fixtures/resolver/<name>` that holds `expected.tsv`, in listDirs order, root its `ws`,
+ * golden that file's text. No corpus: logs `no corpus` and returns 2.
+ *
+ * The oracle is `findOracle(io.env, io.isFile)`; when none, logs a line that starts `oracle
+ * unavailable` and returns 2 before any corpus runs.
+ *
+ * Per corpus, one after the other: `runEngine({ root, sourceRoots })`; `openOracle` (files: the
+ * sites' distinct files in site order; ORACLE_TIMEOUT_MS, ORACLE_MAX_RESTARTS); `askAll` at
+ * ORACLE_CONCURRENCY; `close`. Each reply is placed (`placeAnswer`, context from the run; a failed
+ * reply is unanswered with its reason) and classified; a golden corpus is checked. The report
+ * (disagreements: the rows whose verdict is disagree, in site order) is written to `<out>/<name>/
+ * report.json` (2-space JSON and a newline) and `report.md`, out being `args.out` or
+ * `<repoRoot>/test/harness/resolver/out`; then a line `<name>: PASS|FAIL, <n> disagreements, <path
+ * of report.md>` is logged.
+ *
+ * A corpus whose runEngine rejects logs `<name>: <message>`; an openOracle that rejects logs `oracle
+ * unavailable: <message>`; either returns 2 at once. Otherwise the largest report exitCode.
+ */
+export async function runHarness(
+  args: HarnessArgs,
+  io: HarnessIo,
+  repoRoot: string,
+): Promise<0 | 1 | 2> {
+  const corpora: Corpus[] = [];
+  if (args.root !== undefined) {
+    const absRoot = resolve(args.root);
+    corpora.push({ name: basename(absRoot), root: absRoot });
+  } else {
+    const fixturesDir = join(repoRoot, 'fixtures/resolver');
+    for (const name of io.listDirs(fixturesDir)) {
+      const goldenPath = join(fixturesDir, name, 'expected.tsv');
+      if (io.isFile(goldenPath)) {
+        corpora.push({ name, root: join(fixturesDir, name, 'ws'), goldenPath });
+      }
+    }
+  }
+
+  if (corpora.length === 0) {
+    io.log('no corpus');
+    return 2;
+  }
+
+  const command = findOracle(io.env, io.isFile);
+  if (command === undefined) {
+    io.log(`oracle unavailable: ${ORACLE_BINARY} not found`);
+    return 2;
+  }
+
+  const outBase = args.out ?? join(repoRoot, 'test/harness/resolver/out');
+  let maxExitCode: 0 | 1 = 0;
+
+  /* oxlint-disable no-await-in-loop */
+  for (const corpus of corpora) {
+    let run: EngineRun;
+    try {
+      run = await runEngine({ root: corpus.root, sourceRoots: args.sourceRoots });
+    } catch (error: unknown) {
+      io.log(`${corpus.name}: ${errorMessage(error)}`);
+      return 2;
+    }
+
+    let oracle: Oracle;
+    try {
+      oracle = await openOracle({
+        host: io.host,
+        command,
+        root: corpus.root,
+        files: distinctSiteFiles(run),
+        readText: io.readText,
+        timeoutMs: ORACLE_TIMEOUT_MS,
+        maxRestarts: ORACLE_MAX_RESTARTS,
+      });
+    } catch (error: unknown) {
+      io.log(`oracle unavailable: ${errorMessage(error)}`);
+      return 2;
+    }
+
+    let replies: readonly OracleReply[];
+    let oracleStats: OracleStats;
+    try {
+      replies = await askAll(
+        oracle,
+        run.sites.map((entry) => entry.site),
+        ORACLE_CONCURRENCY,
+      );
+      oracleStats = oracle.stats();
+    } finally {
+      await oracle.close();
+    }
+
+    const placeCtx: PlaceContext = {
+      rootUri: pathToFileURL(corpus.root).href,
+      indexed: new Set<string>(run.files),
+      importRanges: run.importRanges,
+    };
+
+    const rows: SiteRow[] = run.sites.map((entry, idx) => {
+      const reply = replies[idx];
+      const oracleAnswer: OracleAnswer =
+        reply === undefined
+          ? { kind: 'unanswered', reason: 'unavailable' }
+          : reply.kind === 'failed'
+            ? { kind: 'unanswered', reason: reply.reason }
+            : placeAnswer(entry.site, reply.locations, placeCtx);
+      return {
+        site: entry.site,
+        resolver: entry.resolver,
+        oracle: oracleAnswer,
+        verdict: classify(entry.resolver, oracleAnswer),
+      };
+    });
+
+    const kinds = tabulate(rows);
+    const disagreements = rows.filter((row) => row.verdict === 'disagree');
+    const golden =
+      corpus.goldenPath !== undefined
+        ? checkGolden(parseGolden(io.readText(corpus.goldenPath)), rows, run.definitions)
+        : undefined;
+    const exitCode: 0 | 1 =
+      disagreements.length > 0 || (golden !== undefined && golden.problems.length > 0) ? 1 : 0;
+
+    const report: HarnessReport = {
+      corpus: corpus.name,
+      root: corpus.root,
+      sourceRoots: args.sourceRoots,
+      oracle: {
+        command,
+        server: oracle.server,
+        pinned: PINNED_BASEDPYRIGHT,
+      },
+      files: run.files.length,
+      kinds,
+      disagreements,
+      degradation: {
+        engine: run.degradation,
+        oracle: oracleStats,
+      },
+      ...(golden !== undefined ? { golden } : {}),
+      exitCode,
+    };
+
+    const corpusOut = join(outBase, corpus.name);
+    const jsonPath = join(corpusOut, 'report.json');
+    const mdPath = join(corpusOut, 'report.md');
+    io.writeText(jsonPath, `${JSON.stringify(report, null, 2)}\n`);
+    io.writeText(mdPath, renderMarkdown(report));
+    io.log(
+      `${corpus.name}: ${exitCode === 0 ? 'PASS' : 'FAIL'}, ${String(disagreements.length)} disagreements, ${mdPath}`,
+    );
+
+    if (exitCode > maxExitCode) {
+      maxExitCode = exitCode;
+    }
+  }
+  /* oxlint-enable no-await-in-loop */
+
+  return maxExitCode;
+}
