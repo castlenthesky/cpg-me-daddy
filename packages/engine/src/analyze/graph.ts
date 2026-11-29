@@ -206,15 +206,35 @@ export interface CarrierName {
   readonly targetModule: string;
 }
 
+/** `list[i]` when `list` is an array whose `i`-th entry is a string, else `''`. */
+function stringAt(list: unknown, i: number): string {
+  const value: unknown = Array.isArray(list) ? list[i] : undefined;
+  return typeof value === 'string' ? value : '';
+}
+
 /**
  * The names of `imp` (an IMPORT) whose answer wrote no edge (controller decisions 148, 155): one per
  * index k of `data.resolution_status`, when it is an array, whose entry is a non-empty string, in
  * index order. `[]` when `resolution_status` is absent or not an array (no carrier: every name wrote
  * an edge, or the payload predates the carrier).
  */
-// SEAT (U6d.1b)
-export function carrierNames(_imp: GraphNode): readonly CarrierName[] {
-  throw new Error('SEAT: carrierNames (U6d.1b)');
+// REAL
+export function carrierNames(imp: GraphNode): readonly CarrierName[] {
+  const statuses = imp.data?.['resolution_status'];
+  if (!Array.isArray(statuses)) return [];
+  const reasons = imp.data?.['resolution_reason'];
+  const targets = imp.data?.['target_module'];
+  const names: CarrierName[] = [];
+  for (const [index, status] of statuses.entries()) {
+    if (typeof status !== 'string' || status === '') continue;
+    names.push({
+      index,
+      status,
+      reason: stringAt(reasons, index),
+      targetModule: stringAt(targets, index),
+    });
+  }
+  return names;
 }
 
 /** What `importsModuleEdges` reads beyond the IMPORTS edges. Both default to false. */
@@ -266,7 +286,7 @@ export interface ModuleEdges {
 export function importsModuleEdges(
   index: GraphIndex,
   scope: 'module-level' | 'any',
-  _options: ModuleEdgeOptions = {},
+  options: ModuleEdgeOptions = {},
 ): ModuleEdges {
   const edges: ModuleEdge[] = [];
   const skipped: Record<string, number> = {};
@@ -277,20 +297,42 @@ export function importsModuleEdges(
     const fromModule = index.moduleOf(file);
     if (fromModule === undefined) continue;
     if (scope === 'module-level' && index.declaredBy(imp.id)?.type !== 'MODULE') continue;
+    if (options.skipTypeOnly === true && imp.data?.['is_type_only'] === true) {
+      countSkip(skipped, 'type-only');
+      continue;
+    }
 
     const outEdges = index.out('IMPORTS', imp.id);
-    if (outEdges.length === 0) {
+    const names = carrierNames(imp);
+    if (outEdges.length === 0 && names.length === 0) {
       countSkip(skipped, 'no-edge');
       continue;
     }
 
+    const reached = new Set<string>();
     for (const edge of outEdges) {
       for (const definer of usableDefiners(index, edge, skipped)) {
         const targetFile = fileOf(definer);
         const toModule = targetFile === undefined ? undefined : index.moduleOf(targetFile);
         if (toModule === undefined || toModule.id === fromModule.id) continue;
         edges.push({ from: fromModule.id, to: toModule.id, via: imp.id });
+        reached.add(toModule.id);
       }
+    }
+
+    for (const name of names) {
+      if (options.wholeModule !== true || name.targetModule === '') {
+        countSkip(skipped, name.reason === '' ? name.status : name.reason);
+        continue;
+      }
+      const toModule = index.moduleOf(name.targetModule);
+      if (toModule === undefined) {
+        countSkip(skipped, 'no-module');
+        continue;
+      }
+      if (toModule.id === fromModule.id || reached.has(toModule.id)) continue;
+      edges.push({ from: fromModule.id, to: toModule.id, via: imp.id });
+      reached.add(toModule.id);
     }
   }
 

@@ -55,7 +55,10 @@ function compareLocated(
 // REAL
 export function importCycles(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
   const index = indexGraph(payload);
-  const { edges, skipped } = importsModuleEdges(index, 'module-level');
+  const { edges, skipped } = importsModuleEdges(index, 'module-level', {
+    wholeModule: true,
+    skipTypeOnly: true,
+  });
 
   const fileByModule = new Map<string, string>();
   for (const mod of index.ofType('MODULE')) {

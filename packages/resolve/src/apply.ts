@@ -3,16 +3,30 @@
 // ResolveReport.
 import type { EdgeElement, ExtractedFileSet, PropertyValue } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
-import type { RefKind, Resolution, ResolveBatch, ResolveReport } from './contract';
+import type {
+  RefKind,
+  Resolution,
+  ResolutionReason,
+  ResolutionStatus,
+  ResolveBatch,
+  ResolveReport,
+} from './contract';
 import { createDefinitionLookup } from './lookup';
 import { statusRank } from './resolution';
 
 const REF_KINDS: readonly RefKind[] = ['call', 'import', 'receiver', 'receiver-type', 'base'];
 type StatusCounts = ResolveReport['statusCount'];
 
-/** SEAT (U6d.1b): no carrier yet; the implementation folds it in applyResolutions' site loop. */
-function resolutionCarrier(): ReadonlyMap<string, Readonly<Record<string, PropertyValue>>> {
-  return new Map();
+/** One site's answer as the carrier reads it: whether it wrote an edge, and what it said. */
+interface SiteOutcome {
+  readonly kind: RefKind;
+  readonly row: number;
+  readonly column: number;
+  readonly wroteEdge: boolean;
+  readonly status: ResolutionStatus;
+  readonly reason: ResolutionReason | undefined;
+  /** The answer's `module` when the set holds that file, else undefined. */
+  readonly module: WorkspacePath | undefined;
 }
 
 /**
@@ -106,6 +120,12 @@ export function applyResolutions(
   const edges: EdgeElement[] = [];
   const seen = new Set<string>();
   let droppedNoSymbol = 0;
+  const outcomes = new Map<string, SiteOutcome[]>();
+  const record = (nodeId: string, outcome: SiteOutcome): void => {
+    const list = outcomes.get(nodeId);
+    if (list === undefined) outcomes.set(nodeId, [outcome]);
+    else list.push(outcome);
+  };
 
   for (const site of set.refSites) {
     const byRef = answersByFile.get(site.filePath);
@@ -120,7 +140,22 @@ export function applyResolutions(
     statusCount[site.kind][status] = (statusCount[site.kind][status] ?? 0) + 1;
     if (reason !== undefined) reasonCount[reason] = (reasonCount[reason] ?? 0) + 1;
     if (answer) byResolver.set(answer.resolvedBy, (byResolver.get(answer.resolvedBy) ?? 0) + 1);
-    if (!answer || statusRank(answer.status) < 2) continue;
+    const noEdge: SiteOutcome = {
+      kind: site.kind,
+      row: site.position.row,
+      column: site.position.column,
+      wroteEdge: false,
+      status,
+      reason,
+      module:
+        answer?.module !== undefined && definitions.isIndexed(answer.module)
+          ? answer.module
+          : undefined,
+    };
+    if (!answer || statusRank(answer.status) < 2) {
+      record(site.nodeId, noEdge);
+      continue;
+    }
 
     const def = answer.definition;
     const fqn =
@@ -137,8 +172,10 @@ export function applyResolutions(
       !definitions.hasSymbol(fqn)
     ) {
       droppedNoSymbol += 1;
+      record(site.nodeId, noEdge);
       continue;
     }
+    record(site.nodeId, { ...noEdge, wroteEdge: true });
 
     const type = isCall ? 'CALLS' : isImport ? 'IMPORTS' : 'INHERITS_FROM';
     const key = `${type}\0${site.nodeId}\0${fqn}`;
@@ -165,13 +202,40 @@ export function applyResolutions(
     });
   }
 
+  const callsFromExtraction = new Set<string>();
+  for (const path of answersByFile.keys()) {
+    for (const edge of set.files.get(path)?.edges ?? []) {
+      if (edge.type === 'CALLS') callsFromExtraction.add(edge.from.key);
+    }
+  }
+  const nodeProperties = new Map<string, Readonly<Record<string, PropertyValue>>>();
+  for (const [nodeId, list] of outcomes) {
+    const imports = list
+      .filter((o) => o.kind === 'import')
+      .toSorted((a, b) => a.row - b.row || a.column - b.column);
+    const call = list.find((o) => o.kind === 'call');
+    if (imports.length > 0) {
+      if (imports.every((o) => o.wroteEdge)) continue;
+      nodeProperties.set(nodeId, {
+        resolution_status: imports.map((o) => (o.wroteEdge ? '' : o.status)),
+        resolution_reason: imports.map((o) => (o.wroteEdge ? '' : (o.reason ?? ''))),
+        target_module: imports.map((o) => (o.wroteEdge ? '' : (o.module ?? ''))),
+      });
+    } else if (call !== undefined && !call.wroteEdge && !callsFromExtraction.has(nodeId)) {
+      nodeProperties.set(nodeId, {
+        resolution_status: call.status,
+        ...(call.reason !== undefined ? { resolution_reason: call.reason } : {}),
+      });
+    }
+  }
+
   const unresolvedRate: ResolveReport['unresolvedRate'] = {};
   for (const k of REF_KINDS) {
     if (siteCount[k] > 0) unresolvedRate[k] = (statusCount[k].unresolved ?? 0) / siteCount[k];
   }
   return {
     edges,
-    nodeProperties: resolutionCarrier(),
+    nodeProperties,
     report: {
       siteCount,
       statusCount,

@@ -1077,6 +1077,30 @@ function compoundChildren(node: SyntaxNode): readonly SyntaxNode[] | undefined {
   return COMPOUND_STATEMENTS.has(node.type) ? expandCompound(node) : undefined;
 }
 
+/** The node types that hold statements; an expression never does (decision 152's walk). */
+const STATEMENT_CONTAINERS: ReadonlySet<string> = new Set([
+  'block',
+  ...COMPOUND_STATEMENTS,
+  ...COMPOUND_CLAUSES,
+  'function_definition',
+  'class_definition',
+  'decorated_definition',
+]);
+
+/** `TYPE_CHECKING`, or `<identifier>.TYPE_CHECKING`, and nothing else. */
+function isTypeCheckingCondition(condition: SyntaxNode | null): boolean {
+  if (condition === null) return false;
+  if (condition.type === 'identifier') return condition.text === 'TYPE_CHECKING';
+  if (condition.type !== 'attribute') return false;
+  const object = condition.childForFieldName('object');
+  const attribute = condition.childForFieldName('attribute');
+  return (
+    object?.type === 'identifier' &&
+    attribute?.type === 'identifier' &&
+    attribute.text === 'TYPE_CHECKING'
+  );
+}
+
 /**
  * The type-checking blocks of a file (controller decision 152): the `consequence` block of every
  * `if_statement` whose `condition` is the identifier `TYPE_CHECKING`, or an `attribute` whose `object`
@@ -1088,9 +1112,23 @@ function compoundChildren(node: SyntaxNode): readonly SyntaxNode[] | undefined {
  * `decorated_definition`), never an ERROR node (decision 95) and never an expression, which holds
  * no statement. In source order (pre-order), a block inside another included.
  */
-function typeCheckingBlocks(_root: SyntaxNode): readonly SyntaxNode[] {
-  // SEAT (U6d.1b)
-  throw new Error('SEAT: typeCheckingBlocks (U6d.1b)');
+function typeCheckingBlocks(root: SyntaxNode): readonly SyntaxNode[] {
+  // REAL
+  const blocks: SyntaxNode[] = [];
+  const visit = (node: SyntaxNode): void => {
+    if (
+      node.type === 'if_statement' &&
+      isTypeCheckingCondition(node.childForFieldName('condition'))
+    ) {
+      const consequence = node.childForFieldName('consequence');
+      if (consequence !== null) blocks.push(consequence);
+    }
+    for (const child of node.namedChildren) {
+      if (STATEMENT_CONTAINERS.has(child.type)) visit(child);
+    }
+  };
+  visit(root);
+  return blocks;
 }
 
 /**

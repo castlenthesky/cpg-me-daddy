@@ -96,14 +96,14 @@ enums:
     doc: "Lifecycle status on every :CPG node and on FILE (VD-21, PR8). Over-budget cascades mark dependents `stale` with `stale_reason: <file id>`."
   resolution_status:
     values: [resolved, ambiguous, external, unresolved, dynamic]
-    shared_by: [CALLS.status, IMPORTS.status]
+    shared_by: [CALLS.status, IMPORTS.status, CALL.resolution_status]
     definitions:
       resolved:   target found and unambiguous
       ambiguous:  multiple statically plausible candidates (overload sets, duplicate or star imports, unresolved re-export fan-out)
       external:   target resolves to a dependency outside the indexed workspace
       unresolved: no static candidate found
       dynamic:    target determined by a runtime dispatch mechanism the frontend cannot follow (eval, getattr/__getattr__/__call__, Function(), computed member access obj[key](), computed require / dynamic import)
-    doc: "The bare `resolved` booleans that once lived on CALL/IMPORT nodes are dropped. One signal, one place."
+    doc: "The bare `resolved` booleans that once lived on CALL/IMPORT nodes are dropped. One signal, one place: a resolved, external or ambiguous answer is its edge's status; an answer that writes no edge is the node's resolution carrier (controller decisions 148, 155: CALL.resolution_status takes these values, and each non-empty entry of IMPORT.resolution_status does), never both on one node or one name."
   inherits_relation: { values: [extends, implements] }
   type_decl_kind:    { values: [class, interface, enum, type_alias, protocol, dataclass] }
   method_kind:       { values: [function, method, constructor, getter, setter, lambda_named] }

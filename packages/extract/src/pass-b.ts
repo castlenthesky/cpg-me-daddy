@@ -246,6 +246,11 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
 
   const ordinals = new Map<string, number>();
   const reexports: ReExport[] = [];
+  const typeCheckingBlocks = adapter.typeCheckingBlocks?.(request.root) ?? [];
+  const inTypeChecking = (node: SyntaxNode): boolean =>
+    typeCheckingBlocks.some(
+      (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
+    );
 
   /**
    * Each ImportInfo, at the node it classified (an import statement), is one IMPORT, never descended:
@@ -285,7 +290,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         source_text: info.sourceText,
         imported_names: info.importedNames,
         ...(info.alias !== undefined ? { alias: info.alias } : {}),
-        is_type_only: info.typeOnly,
+        is_type_only: info.typeOnly || inTypeChecking(node),
         status: 'ready',
       },
     });

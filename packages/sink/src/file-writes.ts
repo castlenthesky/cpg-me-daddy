@@ -50,6 +50,24 @@ const FILE_CODE_OWNED_PROPS: ReadonlySet<string> = new Set(
   ),
 );
 const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
+/** The resolution carrier (controller decisions 148, 155): the node properties the resolve pass writes. */
+const RESOLVE_NODE_PROPERTIES: readonly string[] = [
+  'resolution_status',
+  'resolution_reason',
+  'target_module',
+];
+
+/** The carrier properties `properties` holds, null-pruned; undefined when it holds none. */
+function carrierOf(properties: Properties): Record<string, unknown> | undefined {
+  let out: Record<string, unknown> | undefined;
+  for (const name of RESOLVE_NODE_PROPERTIES) {
+    const value = properties[name];
+    if (value === null || value === undefined) continue;
+    out ??= {};
+    out[name] = value;
+  }
+  return out;
+}
 
 interface ValidatedRow {
   readonly row: NodeRow;
@@ -110,10 +128,11 @@ function jsonEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
-function resolveEdgesEqual(
+function resolveOutputEqual(
   graph: GraphPayload,
   file: string,
   edgeRows: readonly EdgeRow[],
+  nodeRows: readonly NodeRow[],
 ): boolean {
   const fileOwnedIds = new Set<string>();
   for (const node of graph.nodes) {
@@ -147,6 +166,24 @@ function resolveEdgesEqual(
   for (const [key, storedData] of stored) {
     const incomingData = incoming.get(key);
     if (incomingData === undefined || !jsonEqual(storedData, incomingData)) return false;
+  }
+
+  const storedCarrier = new Map<string, Record<string, unknown>>();
+  for (const node of graph.nodes) {
+    if (!fileOwnedIds.has(node.id) || node.data === undefined) continue;
+    const carrier = carrierOf(node.data);
+    if (carrier !== undefined) storedCarrier.set(node.id, carrier);
+  }
+  const incomingCarrier = new Map<string, Record<string, unknown>>();
+  for (const row of nodeRows) {
+    if (NODE_SPEC_BY_LABEL.get(row.label)?.ownership !== 'file-owned') continue;
+    const carrier = carrierOf(row.properties);
+    if (carrier !== undefined) incomingCarrier.set(row.key, carrier);
+  }
+  if (storedCarrier.size !== incomingCarrier.size) return false;
+  for (const [id, carrier] of storedCarrier) {
+    const other = incomingCarrier.get(id);
+    if (other === undefined || !jsonEqual(carrier, other)) return false;
   }
   return true;
 }
@@ -437,7 +474,7 @@ export function writeFileOp(
   if (
     record !== undefined &&
     record.revision_id === op.revision_id &&
-    resolveEdgesEqual(graph, op.file, op.edges)
+    resolveOutputEqual(graph, op.file, op.edges, op.nodes)
   ) {
     return notAppliedResult(
       graph,

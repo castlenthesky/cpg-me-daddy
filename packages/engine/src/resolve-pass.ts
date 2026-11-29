@@ -35,7 +35,8 @@ function sameResolution(a: Resolution, b: Resolution): boolean {
     a.status !== b.status ||
     a.reason !== b.reason ||
     a.resolvedBy !== b.resolvedBy ||
-    a.confidence !== b.confidence
+    a.confidence !== b.confidence ||
+    a.module !== b.module
   ) {
     return false;
   }
@@ -281,7 +282,7 @@ export async function runResolvePass(
     /* oxlint-enable no-await-in-loop */
 
     const status = chain.status();
-    const { edges, report } = applyResolutions(set, batches);
+    const { edges, report, nodeProperties } = applyResolutions(set, batches);
 
     let calls = 0;
     let imports = 0;
@@ -347,11 +348,19 @@ export async function runResolvePass(
         carriedSymbols.push(definerSymbol);
       }
 
+      let carried = false;
+      const nodes = file.nodes.map((node) => {
+        const extra = nodeProperties.get(node.id);
+        if (extra === undefined) return node;
+        carried = true;
+        return { ...node, properties: { ...node.properties, ...extra } };
+      });
       const updatedFile: ExtractedFile =
-        keptEdges === file.edges && carriedSymbols.length === 0
+        keptEdges === file.edges && carriedSymbols.length === 0 && !carried
           ? file
           : {
               ...file,
+              nodes: carried ? nodes : file.nodes,
               edges: keptEdges,
               symbols:
                 carriedSymbols.length === 0 ? file.symbols : [...file.symbols, ...carriedSymbols],
