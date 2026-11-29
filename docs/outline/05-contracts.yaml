@@ -723,6 +723,9 @@ contracts:
       - decision: "controller decision 161g (owner delegation, 2026-11-29, sprint 58: U6d.1b part 2, BMO-144)"
         was: "cpg verify indexed whatever root it was given: a missing root indexed nothing (`cpg: warning: no files indexed under <root>`) and exited 0, while cpg analyze refused it (exit 1)"
         now: "cpg verify refuses a root that is not a directory as cpg analyze does: `cpg: workspace root is not a directory: <root>`, a `workspace` CliError, exit 1, before any engine is built (I-21)"
+      - decision: "controller decision 162f (sprint 59, U6d.2b)"
+        was: "CpgDocument is the union of cpg.index.report, cpg.verify.report, cpg.query.result, cpg.config.resolved, cpg.doctor.report, cpg.graph.payload and cpg.schema"
+        now: "CpgDocument also includes Document<'cpg.analyze.report', { root; version; findings: readonly Finding[]; skipped }> (U6d.2, decision 157d); --format=sarif prints a bare SARIF 2.1.0 log instead"
     invariants:
       - { id: I-2,  class: C+T, text: "The CLI package never imports a store, parser or Cypher builder. It drives all graph work (index, watch, query, verify, inspect) through `CpgEngine`. Besides `createEngine` in its composition root, it may import only pure, I/O-free helpers and types from `@cpg/*` packages." }
       - { id: I-3,  class: T, text: "no source file calls process.exit()" }
