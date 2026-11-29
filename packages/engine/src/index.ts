@@ -50,7 +50,9 @@ export {
 export type { CpgConfigFile } from './config/file';
 export { analyze } from './analyze/analyze';
 export { compareFindings } from './analyze/graph';
+export { hubs } from './analyze/hub';
 export { importCycles } from './analyze/import-cycle';
+export { sizeSmells } from './analyze/size';
 export { ANALYZE_DEFAULTS } from './analyze/types';
 export type {
   AnalyzeConfig,
