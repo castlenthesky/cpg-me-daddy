@@ -161,7 +161,7 @@ export function findOracle(
 }
 
 /** The CLI beside the language server; it, not the server, answers `--version` (decision 159). */
-export const VERSION_BINARY = 'basedpyright';
+const VERSION_BINARY = 'basedpyright';
 
 /**
  * Decisions 154(5) and 159: the oracle build's own words. Spawns `<dirname(command)>/basedpyright`
