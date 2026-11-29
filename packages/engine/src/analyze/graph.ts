@@ -237,6 +237,19 @@ export function carrierNames(imp: GraphNode): readonly CarrierName[] {
   return names;
 }
 
+/**
+ * What a rule counts for a CALL with no CALLS edge (acceptance 6 by reason, decision 148): its
+ * carrier's `data.resolution_reason` when that is a non-empty string, else its
+ * `data.resolution_status` when that is one, else `no-edge` (a payload without the carrier).
+ */
+// REAL
+export function edgelessKey(call: GraphNode): string {
+  const reason = call.data?.['resolution_reason'];
+  if (typeof reason === 'string' && reason !== '') return reason;
+  const status = call.data?.['resolution_status'];
+  return typeof status === 'string' && status !== '' ? status : 'no-edge';
+}
+
 /** What `importsModuleEdges` reads beyond the IMPORTS edges. Both default to false. */
 export interface ModuleEdgeOptions {
   /**
