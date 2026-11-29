@@ -55,6 +55,16 @@ const STUB: SiteRow = {
   },
   verdict: 'stub-alias',
 };
+/** Round two (review B): a second stub alias, given first, so the list's own order shows. */
+const STUB_C: SiteRow = {
+  site: { file: wp('c.py'), row: 1, column: 6, kind: 'base', name: 'Mapping' },
+  resolver: { status: 'resolved', target: '`_collections_abc.py`/Mapping#' },
+  oracle: {
+    kind: 'answered',
+    locations: [{ uri: 'file:///ts/typing.pyi', range: r(877, 6, 877, 13) }],
+  },
+  verdict: 'stub-alias',
+};
 const VERSION = 'basedpyright 1.40.2; based on pyright 1.1.414';
 const REF: GoldenRef = { file: 'a.py', line: 3, column: 4, kind: 'call', target: '`b.py`/f().' };
 const REPORT: HarnessReport = {
@@ -71,7 +81,7 @@ const REPORT: HarnessReport = {
     kind('base', 6, 0.5, 1),
   ],
   disagreements: [DISAGREE],
-  stubAliases: [STUB],
+  stubAliases: [STUB_C, STUB],
   degradation: {
     engine: {
       state: 'fail',
@@ -142,6 +152,7 @@ describe('renderMarkdown', () => {
       '',
       '## Stub aliases',
       '',
+      '- c.py:2:6 base `Mapping`: resolver `_collections_abc.py`/Mapping#, oracle file:///ts/typing.pyi',
       '- b.py:8:5 import `warn`: resolver `warnings.py`/warn()., oracle file:///ts/_warnings.pyi, file:///ts2/_warnings.pyi',
       '',
       '## Degradation',
@@ -177,7 +188,7 @@ describe('renderMarkdown', () => {
   it('a stub alias is no disagreement in the header (U6c.3c)', () => {
     const md = renderMarkdown({ ...REPORT, disagreements: [], exitCode: 0 });
     expect(md.split('\n')[2]).toBe('**PASS**: 0 disagreements');
-    expect(md).toContain('\n## Stub aliases\n\n- b.py:8:5 import `warn`: ');
+    expect(md).toContain('\n## Stub aliases\n\n- c.py:2:6 base `Mapping`: ');
   });
 
   it('a clean report without golden says PASS, auto, and none', () => {

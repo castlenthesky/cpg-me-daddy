@@ -39,6 +39,10 @@ describe('lastDescriptorName (symbols.ts grammar)', () => {
     ['`m.py`/`x``y`#', 'x`y'],
     ['`m.py`/C#`run`().', 'run'],
     ['`m.py`/a-b+c$.', 'a-b+c$'],
+    // Round two (review A1, A3): a trailing namespace; suffix characters inside an escaped name.
+    ['`m.py`/pkg/', 'pkg'],
+    ['`m.py`/`a.b`.', 'a.b'],
+    ['`m.py`/`a#b`#', 'a#b'],
     ['`m.py`/', undefined],
     ['site:python-stdlib`print().', undefined],
     ['', undefined],
@@ -53,6 +57,9 @@ describe('lastDescriptorName (symbols.ts grammar)', () => {
     ['`m.py`/!#', undefined],
     ['`m.py`/#', undefined],
     ['`m.py`/`a b#', undefined],
+    // Round two (review A2): not the whole string.
+    ['`m.py`/Empty#.', undefined],
+    ['`m.py`/C#run(). ', undefined],
   ])('%s', (fqn, want) => {
     expect(lastDescriptorName(fqn)).toBe(want);
   });
@@ -88,6 +95,8 @@ describe('nameAtRange', () => {
 const STUB_FILES: Readonly<Record<string, string>> = {
   '/ts/typing.pyi': 'class Mapping:\n    def get(self): ...\n',
   '/ts/sp ace.pyi': 'def warn(): ...\n',
+  // Round two (review A4): row 0 ends CRLF; row 1 has a character outside the BMP before `warn`.
+  '/ts/crlf.pyi': 'x\r\n"\u{1F600}" warn\r\n',
 };
 
 /** A stubTextReader over STUB_FILES that records each path it reads; another path throws. */
@@ -123,6 +132,12 @@ describe('stubTextReader', () => {
     expect(reads).toStrictEqual(['/ts/gone.pyi']);
   });
 
+  it('answers by nameAtRange: CRLF rows, UTF-16 columns (round two, review A4)', () => {
+    const { read } = recordingReader();
+    expect(read('file:///ts/crlf.pyi', r(1, 5, 1, 9))).toBe('warn');
+    expect(read('file:///ts/crlf.pyi', r(0, 0, 0, 2))).toBeUndefined();
+  });
+
   it('a uri that is not a file uri is undefined, and nothing is read', () => {
     const { read, reads } = recordingReader();
     expect(read('untitled:typing.pyi', r(0, 6, 0, 13))).toBeUndefined();
@@ -149,6 +164,12 @@ describe('isStubAlias (decision 151d, literal by decision 159)', () => {
     'file:///ts/m.pyi@1': 'run',
     'file:///ts/m.pyi@2': 'C',
     'file:///ts/m.pyi@3': '',
+    // Round two (review A5, A6).
+    'file:///ts/typing.pyi.bak@878': 'Mapping',
+    'file:///ts/typing.PYI@878': 'Mapping',
+    'file:///ts/typing.pyi@11': ' Mapping',
+    'file:///ts/typing.pyi@12': 'mapping',
+    'file:///ts/builtins.pyi@4': 'print',
   };
   const stubText: StubText = (uri, range) => TEXTS[`${uri}@${String(range.startRow)}`];
   const out = (uri: string, row: number): PlacedLocation => ({ uri, range: r(row, 6, row, 13) });
@@ -218,6 +239,23 @@ describe('isStubAlias (decision 151d, literal by decision 159)', () => {
     ['dynamic', { status: 'dynamic' }, answered(TYPING_PYI), false],
     ['the oracle unanswered', MAPPING, { kind: 'unanswered', reason: 'empty' }, false],
     ['answered with no location', MAPPING, answered(), false],
+    // Round two (review A5): the uri ENDS `.pyi`; the text EQUALS N.
+    [
+      'a uri with .pyi before its end',
+      MAPPING,
+      answered(out('file:///ts/typing.pyi.bak', 878)),
+      false,
+    ],
+    ['an upper-case .PYI', MAPPING, answered(out('file:///ts/typing.PYI', 878)), false],
+    ['N with a space before it', MAPPING, answered(out('file:///ts/typing.pyi', 11)), false],
+    ['N in another case', MAPPING, answered(out('file:///ts/typing.pyi', 12)), false],
+    // Round two (review A6): an external-form fqn has no N, even on a resolved answer.
+    [
+      'resolved to an external-form fqn',
+      { status: 'resolved', target: 'site:python-stdlib`print().', definition: DEF },
+      answered(out('file:///ts/builtins.pyi', 4)),
+      false,
+    ],
   ])('%s', (_name, resolver, oracle, want) => {
     expect(isStubAlias(resolver, oracle, stubText)).toBe(want);
   });

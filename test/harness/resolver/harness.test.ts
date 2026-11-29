@@ -150,7 +150,8 @@ interface Io {
   readonly versionAsks: string[];
 }
 
-const VERSION = 'basedpyright 1.40.2; based on pyright 1.1.414';
+/** Round two (review A8): not the doc comment's example, so a hard-coded example fails. */
+const VERSION = 'basedpyright 9.9.9; a test double';
 
 function makeIo(fake: FakeLsp, env: Readonly<Record<string, string | undefined>>): Io {
   const written = new Map<string, string>();
@@ -588,12 +589,22 @@ function oracleBy(answers: Readonly<Record<string, readonly unknown[]>>): FakeLs
 
 describe('runHarness stub aliases (U6c.3c, decisions 151d and 159)', () => {
   it('a site answered only by an outside .pyi naming N is a stub alias: listed and counted, never a disagreement', async () => {
-    const root = await tree({ 'proj/a.py': A_PY, 'proj/b.py': B_PY, 'stubs/b.pyi': STUB_PYI });
+    // Round two (review A9, B): a.py calls `h`, an alias, so the site's name is not N (`helper`);
+    // d.py adds a second stub alias, so the list's site order shows.
+    const root = await tree({
+      'proj/a.py': 'from b import helper as h\n\n\ndef main():\n    h()\n',
+      'proj/b.py': B_PY,
+      'proj/d.py': C_TEXT,
+      'stubs/b.pyi': STUB_PYI,
+    });
     const projRoot = join(root, 'proj');
     const stub = pathToFileURL(join(root, 'stubs/b.pyi')).href;
+    const atHelper = location(pathToFileURL(join(projRoot, 'b.py')).href, 0, 4, 0, 10);
     const fake = oracleBy({
-      'a.py:0': [location(pathToFileURL(join(projRoot, 'b.py')).href, 0, 4, 0, 10)],
+      'a.py:0': [atHelper],
       'a.py:4': [location(stub, 0, 4, 0, 10)],
+      'd.py:0': [atHelper],
+      'd.py:3': [location(stub, 0, 4, 0, 10)],
     });
     const { io, written, logs } = makeIo(fake, ORACLE_ENV);
     const out = join(root, 'out');
@@ -604,7 +615,7 @@ describe('runHarness stub aliases (U6c.3c, decisions 151d and 159)', () => {
       disagreements: [],
       stubAliases: [
         {
-          site: { file: 'a.py', row: 4, column: 4, kind: 'call', name: 'helper' },
+          site: { file: 'a.py', row: 4, column: 4, kind: 'call', name: 'h' },
           resolver: { status: 'resolved', target: HELPER },
           oracle: {
             kind: 'answered',
@@ -614,23 +625,27 @@ describe('runHarness stub aliases (U6c.3c, decisions 151d and 159)', () => {
           },
           verdict: 'stub-alias',
         },
+        {
+          site: { file: 'd.py', row: 3, column: 0, kind: 'call', name: 'helper' },
+          verdict: 'stub-alias',
+        },
       ],
       kinds: [
         {
           kind: 'call',
-          sites: 1,
+          sites: 2,
           inside: 0,
-          resolved: 1,
+          resolved: 2,
           agreeing: 0,
           disagreements: 0,
-          stubAliases: 1,
+          stubAliases: 2,
         },
         {
           kind: 'import',
-          sites: 1,
-          inside: 1,
-          resolved: 1,
-          agreeing: 1,
+          sites: 2,
+          inside: 2,
+          resolved: 2,
+          agreeing: 2,
           disagreements: 0,
           stubAliases: 0,
         },
@@ -640,7 +655,7 @@ describe('runHarness stub aliases (U6c.3c, decisions 151d and 159)', () => {
       ],
     });
     expect(written.get(join(out, 'proj/report.md'))).toContain(
-      `\n## Stub aliases\n\n- a.py:5:4 call \`helper\`: resolver ${HELPER}, oracle ${stub}\n`,
+      `\n## Stub aliases\n\n- a.py:5:4 call \`h\`: resolver ${HELPER}, oracle ${stub}\n- d.py:4:0 call \`helper\`: resolver ${HELPER}, oracle ${stub}\n`,
     );
   });
 

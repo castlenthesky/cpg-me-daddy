@@ -608,6 +608,8 @@ describe('oracleVersion (U6c.3c, decisions 154(5) and 159)', () => {
     ['a failed spawn (a null exit)', { exit: null }],
     ['only blank output', { chunks: [' \r\n\n  '], exit: 0 }],
     ['a spawn that throws', { throws: true, exit: 0 }],
+    // Round two (review A7): a null exit is a failure even after output.
+    ['a null exit after output', { chunks: ['basedpyright 1.40.2\n'], exit: null }],
   ])('%s is unavailable', async (_name, script) => {
     expect(await oracleVersion(versionHost(script).host, LANGSERVER, 1000)).toBe('unavailable');
   });
