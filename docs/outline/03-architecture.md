@@ -155,6 +155,8 @@ The loader ships with `cpg index` at U2c and produces one `CpgConfigInput` objec
 
 `watch.rescan_interval_ms` (sprint 25, controller decision 78; default 300000, 0 turns it off) is the drift crawl's interval: a watch reconciles the whole tree against what it holds that long after it started and after each crawl ended, and on command (SIGHUP for `cpg watch`, **CPG: Rescan Workspace** in VS Code; decision 79).
 
+`analyze.rules.<id>` (sprint 55, controller decision 157b) configures each `cpg analyze` rule (`import-cycle`, `hub`, `unresolved-import`, `size`): `enabled`, `severity` (`error`, `warning` or `info`), and the rule's thresholds, `hub.top` and `hub.min_count` (integers >= 0) and `size.max_params`, `size.max_class_members` and `size.max_module_declarations` (positive integers). A partial override merges key by key onto the built-in defaults (`ANALYZE_DEFAULTS`); an unknown rule id or key is a config error.
+
 ## 10. CLI surface (`apps/cli`)
 
 | verb | milestone | does |
@@ -164,7 +166,7 @@ The loader ships with `cpg index` at U2c and produces one `CpgConfigInput` objec
 | `cpg inspect <input|->` | U2b | serve the picture from a payload, a JSONL delta stream, or `--live <root>` |
 | `cpg schema --print` | U1/U2 | print the registry as data; `schema --check` fails on drift |
 | `cpg watch [dir]` | U4 | live; text lines or `--json` NDJSON per event; crawls for drift on an interval and on SIGHUP (decisions 78, 79) |
-| `cpg analyze [dir]` | U6d | findings over the graph: import cycles, hubs, unresolved imports, size smells; text, `--format=json` or `sarif`; exit 3 above a threshold (ND-12) |
+| `cpg analyze [dir]` | U6d | findings over the graph: import cycles, hubs, unresolved imports, size smells; text, `--format=json` or `sarif`; exit 3 above a threshold, that is when a finding is a warning or an error (ND-12, decision 157a) |
 | `cpg query "<cypher>"` | U5 | RO_QUERY against the store; rows on stdout, timing on stderr |
 | `cpg status` | U10 | engine/consumer/coverage status |
 | `cpg mcp` | U10 | stdio MCP server |
