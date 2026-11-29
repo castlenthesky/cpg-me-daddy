@@ -31,7 +31,15 @@ import { parsePayloadDocument, savedPayloadChecks, serveLive, type LiveEnd } fro
 import { COMMANDS, RESERVED_VERBS, flagsOf, renderUsage, type CommandSpec } from './spec';
 import { streamWatch, type WatchEnd } from './watch';
 
-export const EXIT = { OK: 0, FAILED: 1, USAGE: 2, VERIFY_FAILED: 3, INTERRUPTED: 130 } as const;
+// FINDINGS (U6d.2): `cpg analyze` found a warning or an error (03-architecture §10, decision 157a).
+export const EXIT = {
+  OK: 0,
+  FAILED: 1,
+  USAGE: 2,
+  VERIFY_FAILED: 3,
+  FINDINGS: 3,
+  INTERRUPTED: 130,
+} as const;
 export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
 
 // The C-CLI CliError kinds this skeleton can raise, plus CLI-local kinds: 'not-built' for reserved
@@ -150,6 +158,9 @@ async function dispatch(argv: readonly string[], io: Io, opts: RunOptions): Prom
   }
   if (spec.verb === 'watch') {
     return runWatch(spec, opts.createEngine, values, positionals, io, opts);
+  }
+  if (spec.verb === 'analyze') {
+    return runAnalyze(spec, opts.createEngine, values, positionals, io, opts);
   }
   const target = storeTarget(spec, values);
   if (target) {
@@ -712,6 +723,38 @@ async function runWatch(
     throw new Fail({ kind: 'inspector', message: end.message });
   }
   return EXIT.OK;
+}
+
+/**
+ * `cpg analyze` (U6d.2, BMO-145; controller decision 157). In order:
+ * 1. `load()` (a config error exits 2), then `refuseUnbuiltConsumers` (exit 2): as for verify,
+ *    `consumers.inspect` is refused too, since analyze starts no inspector;
+ * 2. the root must be a directory: anything else (missing, a file) is a `workspace` CliError
+ *    naming it (exit 1), before any engine is built;
+ * 3. verify's in-memory path (157e): one engine built with the resolved switches, one write session
+ *    that indexes the workspace, then one read session that reads the graph back
+ *    (`engine.inspect`), each closed after use; the index's warnings go to stderr as
+ *    `cpg: warning: <w>`, and an interrupted index is `interrupted` (130);
+ * 4. `analyze(payload, config.analyze)` (@cpg/engine): every enabled rule (157e);
+ * 5. stdout: `--format=text` (the default) `analyzeTextLines`; `json` one `cpg.analyze.report`
+ *    document whose body is `{ root, version, findings, skipped }` (157d); `sarif` one line, the
+ *    `analyzeSarif` log as JSON;
+ * 6. stderr: `cpg: analyze: <n> findings (<e> error, <w> warning, <i> info)`;
+ * 7. exit 3 (a `findings` CliError, `cpg: analyze: <e + w> findings at warning or above`) when
+ *    `failsRun`, else 0.
+ * An index, read or analyze that throws is an `engine-rejected` CliError (exit 1),
+ * `cpg: analyze failed: <message>`, after the sessions it opened are closed.
+ */
+// SEAT
+async function runAnalyze(
+  _spec: CommandSpec,
+  _buildEngine: (config: EngineConfig) => CpgEngine,
+  _values: Values,
+  _positionals: readonly string[],
+  _io: Io,
+  _opts: RunOptions,
+): Promise<ExitCode> {
+  throw new Error('SEAT: runAnalyze (U6d.2)');
 }
 
 type Values = Record<string, string | boolean | undefined>;

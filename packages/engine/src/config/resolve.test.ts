@@ -11,6 +11,11 @@
 //   - queryTimeoutMs 30000: FalkorDB's default query timeout (03-architecture §11, M-FALKOR-timeout).
 // Owner decision 1A (2026-11-22, U2c.2): each consumer switch is its own key with its own provenance
 // (consumers.inspect / consumers.store / consumers.vscode); the whole-object key is gone.
+// U6d.2 (BMO-145 acceptance 2, controller decision 157b): `analyze.rules.<id>.<key>`, one key per
+// AnalyzeConfig leaf, so a layer's partial override merges per leaf onto the defaults. The defaults
+// are decision 149's proposals: import-cycle on/warning, hub on/info top 10 minCount 5,
+// unresolved-import on/warning, size on/warning 7/30/50. Thresholds are positive integers; hub's
+// top and minCount are integers >= 0.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigLayer, ConfigLayerInput } from '../port';
@@ -92,6 +97,25 @@ describe('resolveConfig: built-in defaults', () => {
         bulkThresholdFiles: builtIn(50),
         // Sprint 25 (controller decision 78): five minutes.
         rescanIntervalMs: builtIn(300000),
+      },
+      analyze: {
+        rules: {
+          'import-cycle': { enabled: builtIn(true), severity: builtIn('warning') },
+          hub: {
+            enabled: builtIn(true),
+            severity: builtIn('info'),
+            top: builtIn(10),
+            minCount: builtIn(5),
+          },
+          'unresolved-import': { enabled: builtIn(true), severity: builtIn('warning') },
+          size: {
+            enabled: builtIn(true),
+            severity: builtIn('warning'),
+            maxParams: builtIn(7),
+            maxClassMembers: builtIn(30),
+            maxModuleDeclarations: builtIn(50),
+          },
+        },
       },
     });
   });
@@ -185,6 +209,19 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'watch.ceilingMs': 15,
       'watch.bulkThresholdFiles': 16,
       'watch.rescanIntervalMs': 17,
+      'analyze.rules.import-cycle.enabled': false,
+      'analyze.rules.import-cycle.severity': 'error',
+      'analyze.rules.hub.enabled': false,
+      'analyze.rules.hub.severity': 'warning',
+      'analyze.rules.hub.top': 18,
+      'analyze.rules.hub.minCount': 19,
+      'analyze.rules.unresolved-import.enabled': false,
+      'analyze.rules.unresolved-import.severity': 'info',
+      'analyze.rules.size.enabled': false,
+      'analyze.rules.size.severity': 'error',
+      'analyze.rules.size.maxParams': 20,
+      'analyze.rules.size.maxClassMembers': 21,
+      'analyze.rules.size.maxModuleDeclarations': 22,
     };
     expect(resolveConfig([at('file', 'F', values)])).toEqual({
       root: f('/r'),
@@ -200,6 +237,51 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         ceilingMs: f(15),
         bulkThresholdFiles: f(16),
         rescanIntervalMs: f(17),
+      },
+      analyze: {
+        rules: {
+          'import-cycle': { enabled: f(false), severity: f('error') },
+          hub: { enabled: f(false), severity: f('warning'), top: f(18), minCount: f(19) },
+          'unresolved-import': { enabled: f(false), severity: f('info') },
+          size: {
+            enabled: f(false),
+            severity: f('error'),
+            maxParams: f(20),
+            maxClassMembers: f(21),
+            maxModuleDeclarations: f(22),
+          },
+        },
+      },
+    });
+  });
+
+  // Decision 157b: a partial override merges per rule onto the defaults, each leaf with its own
+  // provenance, and a higher layer wins only the leaves it sets.
+  it('an analyze override sets only its leaves; the rest keep the defaults', () => {
+    const r = resolveConfig([
+      CWD,
+      at('file', 'F', {
+        'analyze.rules.hub.top': 3,
+        'analyze.rules.hub.minCount': 6,
+        'analyze.rules.size.enabled': false,
+      }),
+      at('flag', 'X', { 'analyze.rules.hub.top': 4, 'analyze.rules.size.maxParams': 9 }),
+    ]);
+    expect(leaf(r, 'analyze.rules')).toEqual({
+      'import-cycle': { enabled: builtIn(true), severity: builtIn('warning') },
+      hub: {
+        enabled: builtIn(true),
+        severity: builtIn('info'),
+        top: { value: 4, layer: 'flag', source: 'X' },
+        minCount: f(6),
+      },
+      'unresolved-import': { enabled: builtIn(true), severity: builtIn('warning') },
+      size: {
+        enabled: f(false),
+        severity: builtIn('warning'),
+        maxParams: { value: 9, layer: 'flag', source: 'X' },
+        maxClassMembers: builtIn(30),
+        maxModuleDeclarations: builtIn(50),
       },
     });
   });
@@ -254,6 +336,30 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['watch.rescanIntervalMs', -1],
     ['watch.rescanIntervalMs', 1.5],
     ['watch.rescanIntervalMs', '300000'],
+    // Decision 157b: a wrong type, a severity outside the three, a threshold that is not a
+    // positive integer (hub's top and minCount: not an integer >= 0).
+    ['analyze.rules.import-cycle.enabled', 'yes'],
+    ['analyze.rules.hub.enabled', 1],
+    ['analyze.rules.unresolved-import.enabled', null],
+    ['analyze.rules.size.enabled', 'false'],
+    ['analyze.rules.import-cycle.severity', 'fatal'],
+    ['analyze.rules.hub.severity', 'note'],
+    ['analyze.rules.unresolved-import.severity', 'Warning'],
+    ['analyze.rules.size.severity', 2],
+    ['analyze.rules.hub.top', -1],
+    ['analyze.rules.hub.top', 1.5],
+    ['analyze.rules.hub.top', '10'],
+    ['analyze.rules.hub.minCount', -1],
+    ['analyze.rules.hub.minCount', 2.5],
+    ['analyze.rules.hub.minCount', '5'],
+    ['analyze.rules.size.maxParams', 0],
+    ['analyze.rules.size.maxParams', -7],
+    ['analyze.rules.size.maxParams', 7.5],
+    ['analyze.rules.size.maxParams', '7'],
+    ['analyze.rules.size.maxClassMembers', 0],
+    ['analyze.rules.size.maxClassMembers', 30.5],
+    ['analyze.rules.size.maxModuleDeclarations', 0],
+    ['analyze.rules.size.maxModuleDeclarations', null],
   ])('%s = %j is a ConfigError on that key', (key, bad) => {
     const e = configError(() => resolveConfig([CWD, at('env', 'SRC', { [key]: bad })]));
     expect([e.key, e.layer, e.source]).toEqual([key, 'env', 'SRC']);
@@ -273,9 +379,34 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['resolve.python.sourceRoots', 'auto'],
     ['resolve.python.sourceRoots', []],
     ['resolve.python.sourceRoots', ['src', 'packages/a/src']],
+    ['analyze.rules.hub.top', 0],
+    ['analyze.rules.hub.minCount', 0],
+    ['analyze.rules.size.maxParams', 1],
+    ['analyze.rules.size.maxClassMembers', 1],
+    ['analyze.rules.size.maxModuleDeclarations', 1],
+    ['analyze.rules.import-cycle.severity', 'error'],
+    ['analyze.rules.hub.severity', 'warning'],
+    ['analyze.rules.size.severity', 'info'],
+    ['analyze.rules.unresolved-import.enabled', false],
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
+  });
+
+  // Decision 157b: an unknown rule id or an unknown key is a ConfigError naming the key path.
+  it.each([
+    ['analyze.rules.cycles.enabled', true],
+    ['analyze.rules.Hub.top', 3],
+    ['analyze.rules.import-cycle.top', 3],
+    ['analyze.rules.hub.maxParams', 3],
+    ['analyze.rules.size.max_params', 3],
+    ['analyze.rules.hub', { top: 3 }],
+    ['analyze.rules', {}],
+    ['analyze', {}],
+  ])('%s is an unknown config key', (key, value) => {
+    const e = configError(() => resolveConfig([CWD, at('file', 'F', { [key]: value })]));
+    expect([e.key, e.layer, e.source]).toEqual([key, 'file', 'F']);
+    expect(e.message).toContain(`unknown config key '${key}'`);
   });
 
   it('the whole-object consumers key is unknown now (owner decision 1A)', () => {
@@ -384,6 +515,47 @@ describe('toCpgConfigInput', () => {
       queryTimeoutMs: 30000,
       resolve: { perFileMs: 500, perSiteMs: 250, python: { sourceRoots: 'auto' } },
       watch: { trailingMs: 5, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+      analyze: {
+        rules: {
+          'import-cycle': { enabled: true, severity: 'warning' },
+          hub: { enabled: true, severity: 'info', top: 10, minCount: 5 },
+          'unresolved-import': { enabled: true, severity: 'warning' },
+          size: {
+            enabled: true,
+            severity: 'warning',
+            maxParams: 7,
+            maxClassMembers: 30,
+            maxModuleDeclarations: 50,
+          },
+        },
+      },
+    });
+  });
+
+  // Decision 157b: the AnalyzeConfig a front door hands analyze(), overrides merged per leaf.
+  it('carries the analyze rules as an AnalyzeConfig, overrides merged per leaf', () => {
+    const r = resolveConfig([
+      CWD,
+      at('file', 'F', {
+        'analyze.rules.import-cycle.severity': 'error',
+        'analyze.rules.hub.minCount': 0,
+        'analyze.rules.size.maxClassMembers': 12,
+        'analyze.rules.unresolved-import.enabled': false,
+      }),
+    ]);
+    expect(leaf(toCpgConfigInput(r), 'analyze')).toEqual({
+      rules: {
+        'import-cycle': { enabled: true, severity: 'error' },
+        hub: { enabled: true, severity: 'info', top: 10, minCount: 0 },
+        'unresolved-import': { enabled: false, severity: 'warning' },
+        size: {
+          enabled: true,
+          severity: 'warning',
+          maxParams: 7,
+          maxClassMembers: 12,
+          maxModuleDeclarations: 50,
+        },
+      },
     });
   });
 });

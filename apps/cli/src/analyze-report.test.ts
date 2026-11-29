@@ -1,0 +1,288 @@
+// `cpg analyze`'s outputs, from controller decision 157 (a: exit 3 on a warning or an error, never
+// on info; c: SARIF 2.1.0, one run, the driver's rules, one result per finding, a 1-based region; d:
+// one text line per finding, then counts per rule and the skipped tallies) and the stubs' doc
+// comments. The model's ranges are zero-based rows and UTF-16 columns with an exclusive end
+// (`@cpg/model` SourceRange), and SARIF's lines and columns are 1-based with an exclusive
+// endColumn (SARIF 2.1.0 §3.30), so every region is the range plus one. Every expected value is
+// written out here, never read back from the code.
+
+import type { AnalyzeResult, AnalyzeRuleId, Finding, FindingSeverity } from '@cpg/engine';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { describe, expect, it } from 'vitest';
+import {
+  RULE_DESCRIPTIONS,
+  RULE_IDS,
+  analyzeSarif,
+  analyzeTextLines,
+  failsRun,
+  type SarifResult,
+} from './analyze-report';
+
+const SCHEMA = 'https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json';
+
+function workspacePath(file: string): WorkspacePath {
+  if (!isWorkspacePath(file)) throw new Error(`not a workspace path: ${file}`);
+  return file;
+}
+
+/** A finding at a zero-based range; `nodeIds` do not reach any output. */
+function finding(
+  ruleId: AnalyzeRuleId,
+  severity: FindingSeverity,
+  file: string,
+  [startRow, startColumn, endRow, endColumn]: readonly [number, number, number, number],
+  message: string,
+): Finding {
+  return {
+    ruleId,
+    severity,
+    message,
+    file: workspacePath(file),
+    range: { startRow, startColumn, endRow, endColumn },
+    nodeIds: [`${file}#n`],
+  };
+}
+
+const sev = (...severities: FindingSeverity[]): AnalyzeResult => ({
+  findings: severities.map((s, i) => finding('hub', s, `f${String(i)}.py`, [0, 0, 0, 1], 'm')),
+  skipped: { hub: {} },
+});
+
+// Not in compareFindings order on purpose: the outputs keep the result's own order. The counts per
+// rule differ (2, 3, 0, 1) and their first appearance (size, import-cycle, hub) is not RULE_IDS
+// order. Tally keys are inserted out of code-unit order.
+const MIXED: AnalyzeResult = {
+  findings: [
+    finding('size', 'warning', 'a.py', [2, 4, 2, 5], 'long parameter list: f has 8 parameters'),
+    finding('import-cycle', 'warning', 'a.py', [0, 0, 0, 15], 'import cycle: a.py -> b.py -> a.py'),
+    finding('hub', 'info', 'b.py', [0, 0, 9, 0], 'module b.py: fan-in 6 (modules that import it)'),
+    finding('hub', 'info', 'b.py', [0, 0, 9, 0], 'module b.py: fan-out 5 (modules it imports)'),
+    finding('import-cycle', 'error', 'pkg/c d.py', [6, 10, 8, 30], 'import cycle: pkg/c d.py'),
+    finding('hub', 'info', 'pkg/e.py', [3, 8, 3, 11], 'method run: fan-in 5 (distinct callers)'),
+  ],
+  skipped: {
+    'import-cycle': { IMPORTS: { 'no-edge': 3, external: 2 } },
+    hub: { IMPORTS: { unknown: 1 }, CALLS: { external: 7, ambiguous: 4 } },
+    'unresolved-import': {},
+    size: {},
+  },
+};
+
+describe('failsRun (decision 157a)', () => {
+  it.each([
+    ['no finding', sev(), false],
+    ['one info', sev('info'), false],
+    ['three infos', sev('info', 'info', 'info'), false],
+    ['one warning', sev('warning'), true],
+    ['one error', sev('error'), true],
+    ['a warning after infos', sev('info', 'info', 'warning'), true],
+    ['an error before infos', sev('error', 'info', 'info'), true],
+    ['a warning between infos', sev('info', 'warning', 'info'), true],
+  ])('%s: %s', (_name, result, fails) => {
+    expect(failsRun(result)).toBe(fails);
+  });
+});
+
+describe('analyzeTextLines (decision 157d)', () => {
+  it('one line per finding in the result order, 1-based, then the counts and the tallies', () => {
+    expect(analyzeTextLines(MIXED)).toEqual([
+      'a.py:3:5 warning size long parameter list: f has 8 parameters',
+      'a.py:1:1 warning import-cycle import cycle: a.py -> b.py -> a.py',
+      'b.py:1:1 info hub module b.py: fan-in 6 (modules that import it)',
+      'b.py:1:1 info hub module b.py: fan-out 5 (modules it imports)',
+      'pkg/c d.py:7:11 error import-cycle import cycle: pkg/c d.py',
+      'pkg/e.py:4:9 info hub method run: fan-in 5 (distinct callers)',
+      'findings: 6 (import-cycle 2, hub 3, unresolved-import 0, size 1)',
+      'skipped import-cycle: IMPORTS external=2 no-edge=3',
+      'skipped hub: CALLS ambiguous=4 external=7; IMPORTS unknown=1',
+    ]);
+  });
+
+  it('no rule ran: the count line alone', () => {
+    expect(analyzeTextLines({ findings: [], skipped: {} })).toEqual(['findings: 0']);
+  });
+
+  it('a rule that did not run has no count; an empty edge record and an empty tally no text', () => {
+    const result: AnalyzeResult = {
+      findings: [finding('size', 'warning', 'z.py', [11, 0, 11, 2], 'large module: z.py')],
+      skipped: {
+        size: {},
+        'import-cycle': { IMPORTS: {} },
+        hub: { CALLS: {}, IMPORTS: { 'no-definer': 2 } },
+      },
+    };
+    expect(analyzeTextLines(result)).toEqual([
+      'z.py:12:1 warning size large module: z.py',
+      'findings: 1 (import-cycle 0, hub 0, size 1)',
+      'skipped hub: IMPORTS no-definer=2',
+    ]);
+  });
+});
+
+/** The one result's location, as decision 157c writes it. */
+const located = (
+  uri: string,
+  [startLine, startColumn, endLine, endColumn]: readonly [number, number, number, number],
+): SarifResult['locations'] => [
+  {
+    physicalLocation: {
+      artifactLocation: { uri },
+      region: { startLine, startColumn, endLine, endColumn },
+    },
+  },
+];
+
+describe('analyzeSarif (decision 157c)', () => {
+  it('one run: the driver with every rule, one result per finding, the tallies in properties', () => {
+    const log = analyzeSarif(MIXED, '9.8.7');
+    expect(log).toStrictEqual({
+      $schema: SCHEMA,
+      version: '2.1.0',
+      runs: [
+        {
+          tool: {
+            driver: {
+              name: 'cpg',
+              version: '9.8.7',
+              rules: [
+                {
+                  id: 'import-cycle',
+                  shortDescription: { text: RULE_DESCRIPTIONS['import-cycle'] },
+                },
+                { id: 'hub', shortDescription: { text: RULE_DESCRIPTIONS.hub } },
+                {
+                  id: 'unresolved-import',
+                  shortDescription: { text: RULE_DESCRIPTIONS['unresolved-import'] },
+                },
+                { id: 'size', shortDescription: { text: RULE_DESCRIPTIONS.size } },
+              ],
+            },
+          },
+          columnKind: 'utf16CodeUnits',
+          results: [
+            {
+              ruleId: 'size',
+              ruleIndex: 3,
+              level: 'warning',
+              message: { text: 'long parameter list: f has 8 parameters' },
+              locations: located('a.py', [3, 5, 3, 6]),
+            },
+            {
+              ruleId: 'import-cycle',
+              ruleIndex: 0,
+              level: 'warning',
+              message: { text: 'import cycle: a.py -> b.py -> a.py' },
+              locations: located('a.py', [1, 1, 1, 16]),
+            },
+            {
+              ruleId: 'hub',
+              ruleIndex: 1,
+              level: 'note',
+              message: { text: 'module b.py: fan-in 6 (modules that import it)' },
+              locations: located('b.py', [1, 1, 10, 1]),
+            },
+            {
+              ruleId: 'hub',
+              ruleIndex: 1,
+              level: 'note',
+              message: { text: 'module b.py: fan-out 5 (modules it imports)' },
+              locations: located('b.py', [1, 1, 10, 1]),
+            },
+            {
+              ruleId: 'import-cycle',
+              ruleIndex: 0,
+              level: 'error',
+              message: { text: 'import cycle: pkg/c d.py' },
+              locations: located('pkg/c%20d.py', [7, 11, 9, 31]),
+            },
+            {
+              ruleId: 'hub',
+              ruleIndex: 1,
+              level: 'note',
+              message: { text: 'method run: fan-in 5 (distinct callers)' },
+              locations: located('pkg/e.py', [4, 9, 4, 12]),
+            },
+          ],
+          properties: {
+            skipped: {
+              'import-cycle': { IMPORTS: { 'no-edge': 3, external: 2 } },
+              hub: { IMPORTS: { unknown: 1 }, CALLS: { external: 7, ambiguous: 4 } },
+              'unresolved-import': {},
+              size: {},
+            },
+          },
+        },
+      ],
+    });
+  });
+
+  it('no finding: an empty results list, and every rule still listed', () => {
+    const log = analyzeSarif({ findings: [], skipped: {} }, '0.0.1');
+    const [run] = log.runs;
+    expect(run.results).toStrictEqual([]);
+    expect(run.properties).toStrictEqual({ skipped: {} });
+    expect(run.tool.driver.rules.map((r) => r.id)).toEqual([
+      'import-cycle',
+      'hub',
+      'unresolved-import',
+      'size',
+    ]);
+    expect(run.tool.driver.version).toBe('0.0.1');
+  });
+
+  it.each([
+    ['a/b.py', 'a/b.py'],
+    ['dir with space/x.py', 'dir%20with%20space/x.py'],
+    ['odd/#1%.py', 'odd/%231%25.py'],
+    ['ü/ö.py', '%C3%BC/%C3%B6.py'],
+    ['q?.py', 'q%3F.py'],
+  ])('%s is the relative URI reference %s', (file, uri) => {
+    const log = analyzeSarif(
+      { findings: [finding('size', 'error', file, [0, 1, 2, 3], 'm')], skipped: { size: {} } },
+      '1.0.0',
+    );
+    const [result] = log.runs[0].results;
+    expect(result?.locations[0].physicalLocation.artifactLocation).toStrictEqual({ uri });
+    expect(result?.locations[0].physicalLocation.region).toStrictEqual({
+      startLine: 1,
+      startColumn: 2,
+      endLine: 3,
+      endColumn: 4,
+    });
+  });
+
+  it('survives JSON as it is: every value is plain data', () => {
+    const log = analyzeSarif(MIXED, '9.8.7');
+    expect(JSON.parse(JSON.stringify(log))).toStrictEqual(log);
+  });
+
+  // SARIF 2.1.0's required properties, checked by hand from the spec (no schema validator is
+  // allowed in an app test): sarifLog.version and runs; run.tool; tool.driver; driver.name;
+  // result.message with text; reportingDescriptor.id; a region's line and column numbers >= 1.
+  it("has the spec's required properties, and 1-based regions", () => {
+    const [run] = analyzeSarif(MIXED, '9.8.7').runs;
+    const problems: string[] = [];
+    for (const rule of run.tool.driver.rules) {
+      if (!RULE_IDS.includes(rule.id)) problems.push(`rule ${rule.id} is not a rule id`);
+      if (rule.shortDescription.text.length === 0) problems.push(`rule ${rule.id}: no text`);
+    }
+    for (const result of run.results) {
+      if (run.tool.driver.rules[result.ruleIndex]?.id !== result.ruleId) {
+        problems.push(`ruleIndex ${String(result.ruleIndex)} is not ${result.ruleId}`);
+      }
+      const { region, artifactLocation } = result.locations[0].physicalLocation;
+      for (const [key, n] of Object.entries(region)) {
+        if (!Number.isInteger(n) || n < 1) problems.push(`${key} ${String(n)} is not 1-based`);
+      }
+      if (artifactLocation.uri.startsWith('/')) problems.push(`${artifactLocation.uri} absolute`);
+    }
+    expect(problems).toEqual([]);
+  });
+});
+
+describe('RULE_DESCRIPTIONS', () => {
+  it('names every v1 rule (BMO-144), in AnalyzeRuleId order, each with a description', () => {
+    expect(RULE_IDS).toEqual(['import-cycle', 'hub', 'unresolved-import', 'size']);
+    for (const id of RULE_IDS) expect(RULE_DESCRIPTIONS[id].length).toBeGreaterThan(0);
+  });
+});

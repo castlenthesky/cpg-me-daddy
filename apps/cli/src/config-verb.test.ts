@@ -47,6 +47,20 @@ const KEYS = [
   'watch.ceilingMs',
   'watch.bulkThresholdFiles',
   'watch.rescanIntervalMs',
+  // U6d.2 (controller decision 157b): one key per AnalyzeConfig leaf.
+  'analyze.rules.import-cycle.enabled',
+  'analyze.rules.import-cycle.severity',
+  'analyze.rules.hub.enabled',
+  'analyze.rules.hub.severity',
+  'analyze.rules.hub.top',
+  'analyze.rules.hub.minCount',
+  'analyze.rules.unresolved-import.enabled',
+  'analyze.rules.unresolved-import.severity',
+  'analyze.rules.size.enabled',
+  'analyze.rules.size.severity',
+  'analyze.rules.size.maxParams',
+  'analyze.rules.size.maxClassMembers',
+  'analyze.rules.size.maxModuleDeclarations',
 ];
 const LAYERS = ['flag', 'env', 'file', 'manifest', 'default'];
 const FILE = 'cpg.config.yaml';
@@ -142,6 +156,21 @@ const plainDefaults = (root: string) => ({
   queryTimeoutMs: 30000,
   resolve: { perFileMs: 500, perSiteMs: 250, python: { sourceRoots: 'auto' } },
   watch: { trailingMs: 100, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+  // U6d.2: decision 149's proposed defaults (decision 157b).
+  analyze: {
+    rules: {
+      'import-cycle': { enabled: true, severity: 'warning' },
+      hub: { enabled: true, severity: 'info', top: 10, minCount: 5 },
+      'unresolved-import': { enabled: true, severity: 'warning' },
+      size: {
+        enabled: true,
+        severity: 'warning',
+        maxParams: 7,
+        maxClassMembers: 30,
+        maxModuleDeclarations: 50,
+      },
+    },
+  },
 });
 
 const REPORT: IndexReport = {
