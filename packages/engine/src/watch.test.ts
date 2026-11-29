@@ -219,7 +219,11 @@ function codeDelta(
   op: WriteOp | undefined,
   seq: number,
   removedNodeIds: readonly string[],
+  swept: readonly string[] = [],
 ): GraphDelta {
+  // BMO-147: the SYMBOLs the store's sweep removed, and none of the op's rows or edges that name one.
+  const symbols = swept.length > 0 ? { removedSymbolIds: swept } : {};
+  const gone = new Set(swept);
   if (op?.kind === 'delete-file') {
     return {
       seq,
@@ -229,6 +233,7 @@ function codeDelta(
       addedNodes: [],
       addedEdges: [],
       removedNodeIds,
+      ...symbols,
     };
   }
   if (op?.kind !== 'replace-file') throw new Error(`not a code op: ${String(op?.kind)}`);
@@ -238,22 +243,25 @@ function codeDelta(
     revision_id: op.revision_id,
     producer: 'code',
     addedNodes: op.nodes
-      .filter((row) => row.label !== 'FILE')
+      .filter((row) => row.label !== 'FILE' && !gone.has(row.key))
       .map((row) => {
         const data = prune(row.properties);
         const name = data['name'];
         return { id: row.key, type: row.label, ...(typeof name === 'string' && { name }), data };
       }),
-    addedEdges: op.edges.map((e) => {
-      const data = prune(e.properties);
-      return {
-        source: idOfEnd(e.fromLabel, e.fromKey),
-        target: idOfEnd(e.toLabel, e.toKey),
-        type: e.type,
-        ...(Object.keys(data).length > 0 && { data }),
-      };
-    }),
+    addedEdges: op.edges
+      .map((e) => {
+        const data = prune(e.properties);
+        return {
+          source: idOfEnd(e.fromLabel, e.fromKey),
+          target: idOfEnd(e.toLabel, e.toKey),
+          type: e.type,
+          ...(Object.keys(data).length > 0 && { data }),
+        };
+      })
+      .filter((e) => !gone.has(e.source) && !gone.has(e.target)),
     removedNodeIds,
+    ...symbols,
   };
 }
 /** The ops written after the first `skip` (the index's). */
@@ -2012,6 +2020,17 @@ describe('planCodeWrites (decision 102)', () => {
   });
 });
 
+/** A SYMBOL -> SYMBOL ALIAS_OF row (BMO-147's toCodeDelta case). */
+const alias = (from: string, to: string) =>
+  ({
+    type: 'ALIAS_OF',
+    fromLabel: 'SYMBOL',
+    fromKey: from,
+    toLabel: 'SYMBOL',
+    toKey: to,
+    properties: {},
+  }) as const;
+
 describe('toCodeDelta (decision 102)', () => {
   const M = 'file:pkg/m.py:MODULE:$root';
   const S = '`pkg/m.py`/';
@@ -2153,6 +2172,79 @@ describe('toCodeDelta (decision 102)', () => {
       revision_id: 'r',
     });
   });
+
+  // Owner decision 2026-11-29 (BMO-147): `swept` is the receipt's removedSymbolIds.
+  it('swept: a delete-file carries it as removedSymbolIds, a copy, and it alone makes a delta', () => {
+    const del: DeleteFileOp = { kind: 'delete-file', file: wp('a.py'), seq: 9 };
+    const swept = ['`a.py`/', '`a.py`/f().'];
+    const delta = toCodeDelta(del, ['file:a.py:MODULE:$root'], 5, swept);
+    expect(delta).toStrictEqual({
+      seq: 5,
+      file: 'a.py',
+      revision_id: '',
+      producer: 'code',
+      addedNodes: [],
+      addedEdges: [],
+      removedNodeIds: ['file:a.py:MODULE:$root'],
+      removedSymbolIds: ['`a.py`/', '`a.py`/f().'],
+    });
+    expect(delta?.removedSymbolIds).not.toBe(swept);
+    expect(toCodeDelta(del, [], 5, ['`b.py`/'])).toStrictEqual({
+      seq: 5,
+      file: 'a.py',
+      revision_id: '',
+      producer: 'code',
+      addedNodes: [],
+      addedEdges: [],
+      removedNodeIds: [],
+      removedSymbolIds: ['`b.py`/'],
+    });
+    expect(toCodeDelta(del, [], 5, [])).toBeUndefined();
+  });
+
+  // Post-implementation (sabotage engine #9): a replace-file all of whose rows the store swept is a
+  // delta all the same: its removedSymbolIds is a change the views must see (C-SINK INV-3).
+  it('swept: a replace-file whose every row was swept is a delta of removedSymbolIds alone', () => {
+    const X = '`e.py`/x.';
+    const lone: ReplaceFileOp = {
+      kind: 'replace-file',
+      file: wp('e.py'),
+      seq: 2,
+      revision_id: 'r',
+      nodes: [
+        { label: 'FILE', key: 'e.py', properties: { loc: 0 } },
+        { label: 'SYMBOL', key: X, properties: { fqn: X, language: 'python', kind: 'variable' } },
+      ],
+      edges: [],
+    };
+    expect(toCodeDelta(lone, [], 6, [X])).toStrictEqual({
+      seq: 6,
+      file: 'e.py',
+      revision_id: 'r',
+      producer: 'code',
+      addedNodes: [],
+      addedEdges: [],
+      removedNodeIds: [],
+      removedSymbolIds: [X],
+    });
+  });
+
+  it('swept: a replace-file leaves out the rows it names and every edge that ends on one', () => {
+    const X = '`pkg/m.py`/x.';
+    const withX: ReplaceFileOp = {
+      ...replace,
+      nodes: [
+        ...replace.nodes,
+        { label: 'SYMBOL', key: X, properties: { fqn: X, language: 'python', kind: 'variable' } },
+      ],
+      edges: [alias(S, X), ...replace.edges, alias(X, S)],
+    };
+    const plain = toCodeDelta(replace, ['old1'], 3);
+    expect(toCodeDelta(withX, ['old1'], 3, [X, '`gone.py`/'])).toStrictEqual({
+      ...plain,
+      removedSymbolIds: [X, '`gone.py`/'],
+    });
+  });
 });
 
 /** Fires `events`, lets the debounce settle, and waits for batch number `n` (from 1). */
@@ -2286,15 +2378,17 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     const batch = await batchAfter(run, 1, raw(root, 'deleted', 'a.py', 5001));
 
     expect(opKinds(after(run.memory, skip))).toEqual(['delete-file a.py', 'merge-filesystem']);
+    // Reworked for BMO-147 (was: the SYMBOL it minted stays, decision 104): its module SYMBOL lost
+    // its one incoming edge, so the store swept it and the code delta names it.
     expect(batch.deltas).toEqual([
       removed(1, 'a.py', [fileId('a.py')]),
-      codeDelta(opOf(run.memory, 'delete-file a.py'), 2, [mod('a.py')]),
+      codeDelta(opOf(run.memory, 'delete-file a.py'), 2, [mod('a.py')], [sym('a.py')]),
     ]);
     expect(batch.write).toEqual(sums(run.memory, skip));
     expect(await ownedUnder(run.memory.store, 'a.py')).toEqual([]);
     expect(await ownedUnder(run.memory.store, 'b.py')).toEqual([mod('b.py')]);
-    // decision 104: the SYMBOL it minted stays
-    expect(await nodeIds(run.memory.store)).toContain(sym('a.py'));
+    expect(await nodeIds(run.memory.store)).not.toContain(sym('a.py'));
+    expect(await nodeIds(run.memory.store)).toContain(sym('b.py'));
   });
 
   it('a deleted package: one delete-file per held file under it, in path order; never a sibling sharing its prefix', async () => {
@@ -2323,8 +2417,19 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
         fileId('pkg/n.ts'),
         fileId('pkg/sub/m.py'),
       ]),
-      codeDelta(opOf(run.memory, 'delete-file pkg/__init__.py'), 2, [mod('pkg/__init__.py')]),
-      codeDelta(opOf(run.memory, 'delete-file pkg/sub/m.py'), 3, [mod('pkg/sub/m.py')]),
+      // Reworked for BMO-147: each delete-file sweeps the module SYMBOL it left with no incoming edge.
+      codeDelta(
+        opOf(run.memory, 'delete-file pkg/__init__.py'),
+        2,
+        [mod('pkg/__init__.py')],
+        [sym('pkg/__init__.py')],
+      ),
+      codeDelta(
+        opOf(run.memory, 'delete-file pkg/sub/m.py'),
+        3,
+        [mod('pkg/sub/m.py')],
+        [sym('pkg/sub/m.py')],
+      ),
     ]);
     expect(await ownedUnder(run.memory.store, 'pkg')).toEqual([]);
     expect(await ownedUnder(run.memory.store, 'pkg2')).toEqual([mod('pkg2/a.py')]);
@@ -2360,7 +2465,8 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     );
     expect(batch.deltas).toEqual([
       { ...moved, removedNodeIds: [fileId('a.py')] },
-      codeDelta(opOf(run.memory, 'delete-file a.py'), 2, [mod('a.py')]),
+      // Reworked for BMO-147: the delete-file sweeps a.py's module SYMBOL.
+      codeDelta(opOf(run.memory, 'delete-file a.py'), 2, [mod('a.py')], [sym('a.py')]),
       codeDelta(opOf(run.memory, 'replace-file b.py'), 3, []),
     ]);
     expect(await ownedUnder(run.memory.store, 'a.py')).toEqual([]);
@@ -2386,7 +2492,8 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     expect(opKinds(after(run.memory, skip))).toEqual(['delete-file late.py', 'merge-filesystem']);
     expect(batch.deltas).toEqual([
       removed(1, 'late.py', [fileId('late.py')]),
-      codeDelta(opOf(run.memory, 'delete-file late.py'), 2, [mod('late.py')]),
+      // Reworked for BMO-147: the delete-file sweeps late.py's module SYMBOL.
+      codeDelta(opOf(run.memory, 'delete-file late.py'), 2, [mod('late.py')], [sym('late.py')]),
     ]);
   });
 
@@ -2982,12 +3089,17 @@ describe('a save writes and replaces what Pass A declares (U6a.2-3)', () => {
       },
     });
 
-    // a save that drops the method removes every id the first save held, in that order, never a SYMBOL
+    // a save that drops the method removes every id the first save held, in that order, never a
+    // SYMBOL there; reworked for BMO-147: the method's SYMBOL, left with no DEFINES, is swept, and
+    // the delta names it apart
     await writeFile(join(root, 'g.py'), 'class G:\n    pass\n');
     const second = await batchAfter(run, 2, raw(root, 'changed', 'g.py', 5002));
     expect(codeRemovals(second)).toEqual([['g.py', [mod('g.py'), G, HI, SELF, WHO]]]);
+    expect(second.deltas.find((d) => d.producer === 'code')?.removedSymbolIds).toEqual([HIS]);
     const store = await run.memory.store.readAll();
-    expect(store.nodes.filter((n) => n.id === HI || n.id === HIS).map((n) => n.id)).toEqual([HIS]);
+    expect(store.nodes.filter((n) => n.id === HI || n.id === HIS || n.id === GS)).toMatchObject([
+      { id: GS },
+    ]);
   });
 });
 

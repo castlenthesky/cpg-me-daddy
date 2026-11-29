@@ -40,13 +40,13 @@ const STALE = 'shapes/square.py';
 const ADDED = 'shapes/live.py';
 /**
  * What ADDED brings to the graph (`side = 4`): its FILE, its MODULE and its module SYMBOL, and (U6a.2-3) the
- * MEMBER `side` and its SYMBOL. Deleted, it leaves both SYMBOLs behind (decision 104, stop-list 188), so the
- * reload test's re-added file brings 3 new nodes onto those 2.
+ * MEMBER `side` and its SYMBOL. Deleted, it takes all five with it: nothing else reaches either SYMBOL, so its
+ * delete-file sweeps them (BMO-147, superseding decision 104).
  */
 const ADDED_NODES = 5;
 /**
- * A python file only the code-tier suite writes. A deleted file's SYMBOLs stay in the graph (decision 104,
- * stop-list 188), so a name another test had used would bring 3 nodes, not 5.
+ * A python file only the code-tier suite writes. Since BMO-147 a deleted file's SYMBOLs leave the graph with
+ * it, so a name another test used would bring 5 nodes too; the file is still its own (stop-list 193).
  */
 const SAVED = 'shapes/saved.py';
 /** One line and its newline: by the ladder (rung 07's two-line file is `1:0-3:0`) its MODULE spans `1:0-2:0`. */
@@ -268,8 +268,14 @@ suite('the graph in VS Code', () => {
       assert.ok(added.seq > before.seq, `seq ${String(added.seq)} after ${String(before.seq)}`);
       await rm(join(root, ADDED));
       const fewer = `pass ${String(FILES)}/${String(FILES)}`;
-      const removed = await verdict((report) => fileCount(report) === fewer);
+      // BMO-147: the file's SYMBOLs leave with it, so the panel's graph is back to its node count.
+      const nodes = check(before, 'id-uniqueness').observed;
+      const removed = await verdict(
+        (report) =>
+          fileCount(report) === fewer && check(report, 'id-uniqueness').observed === nodes,
+      );
       assert.equal(fileCount(removed), fewer, 'the deleted file never left the graph');
+      assert.equal(check(removed, 'id-uniqueness').observed, nodes, 'its SYMBOLs stayed behind');
       assert.equal(removed.epoch, before.epoch);
       assert.ok(removed.seq > added.seq, `seq ${String(removed.seq)} after ${String(added.seq)}`);
       assert.deepEqual(cpgDiagnostics(), []);
@@ -312,8 +318,8 @@ suite('the graph in VS Code', () => {
 
   // U6a.3-3 part 2. Controller decision 112: the code tier's grammar is the copy in the extension's install,
   // which the locator's explicit rule never trades for node_modules' (C-PARSE I11). Decision 108: a code node
-  // carries `file` and the schema's `range`, and reveal opens it there. After the U4.2.2 suite, so the module
-  // SYMBOL its file leaves behind changes none of that suite's counts.
+  // carries `file` and the schema's `range`, and reveal opens it there. After the U4.2.2 suite (since BMO-147
+  // a deleted file leaves no SYMBOL behind, so the order no longer moves a count).
   suite('the code tier (U6a.3-3)', () => {
     setup(fresh);
     teardown(async () => {

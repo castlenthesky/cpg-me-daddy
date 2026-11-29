@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyGraphDelta,
   CPG_PROTOCOL_VERSION,
+  removedIdsOf,
   toWorkspacePath,
   type DeltaApplyResult,
   type GraphDelta,
@@ -672,6 +673,35 @@ describe('applyGraphDelta edges', () => {
       ),
     );
     expect(next.edges).toEqual([e1, e2, e1]);
+  });
+});
+
+// Owner decision 2026-11-29 (BMO-147): removedIdsOf's doc comment.
+describe('removedIdsOf (BMO-147)', () => {
+  it('lists removedNodeIds, then removedSymbolIds, each in its own order', () => {
+    const d = delta({ removedNodeIds: ['n2', 'n1'], removedSymbolIds: ['s9', 's0'] });
+    expect(removedIdsOf(d)).toEqual(['n2', 'n1', 's9', 's0']);
+    expect(removedIdsOf(delta({ removedSymbolIds: ['s0'] }))).toEqual(['s0']);
+  });
+  it('is removedNodeIds alone when removedSymbolIds is absent', () => {
+    expect(removedIdsOf(delta({ removedNodeIds: ['n1', 'n2'] }))).toEqual(['n1', 'n2']);
+  });
+  // Round two (review R10): fresh when either list is empty or absent too.
+  it('returns a fresh array when one list is absent or empty', () => {
+    const nodesOnly = delta({ removedNodeIds: ['n1'] });
+    const symbolsOnly = delta({ removedNodeIds: [], removedSymbolIds: ['s1'] });
+    expect(removedIdsOf(nodesOnly)).not.toBe(nodesOnly.removedNodeIds);
+    expect(removedIdsOf(symbolsOnly)).not.toBe(symbolsOnly.removedSymbolIds);
+    expect(removedIdsOf(symbolsOnly)).toEqual(['s1']);
+  });
+
+  it('returns a fresh array: changing it changes neither list', () => {
+    const d = delta({ removedNodeIds: ['n1'], removedSymbolIds: ['s1'] });
+    const ids = removedIdsOf(d);
+    expect(ids).not.toBe(d.removedNodeIds);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- probing that the copy is fresh
+    (ids as string[]).push('x');
+    expect([d.removedNodeIds, d.removedSymbolIds]).toEqual([['n1'], ['s1']]);
   });
 });
 

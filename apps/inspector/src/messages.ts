@@ -67,7 +67,8 @@ function isGraphDelta(value: unknown): value is GraphDelta {
     (value['producer'] === 'filesystem' || value['producer'] === 'code') &&
     isArray(value['addedNodes']) &&
     isArray(value['addedEdges']) &&
-    isArray(value['removedNodeIds'])
+    isArray(value['removedNodeIds']) &&
+    (value['removedSymbolIds'] === undefined || isArray(value['removedSymbolIds']))
   );
 }
 

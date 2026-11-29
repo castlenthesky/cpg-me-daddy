@@ -9,3 +9,6 @@ U6d.1b, decisions 148 and 155: or when its file-owned nodes' resolution carrier,
 Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
 
 - No host SDK and no I/O.
+- BMO-147 (owner decision 2026-11-29, superseding decision 104; C-STORE INV-25): every applied replace-file and delete-file
+  ends with `sweepOrphanSymbols`, which removes each SYMBOL the write touched and left with no incoming edge; the receipt
+  names them (`removedSymbolIds`) and `nodesDeleted` counts them. A SYMBOL another file still references stays.

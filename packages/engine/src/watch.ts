@@ -546,18 +546,24 @@ export function planCodeWrites(
  *   the properties without the null or undefined ones, left out when that is empty;
  * - `removedNodeIds`: `removed` as given (the ids HeldCode held for the file before the op; never a
  *   SYMBOL, C-MODEL I-15).
- * Undefined when all three lists are empty (C-SINK INV-3: the all-empty delta is unrepresentable).
- * Pure: the op is not changed and the delta shares no array with it.
+ * - `removedSymbolIds` (owner decision 2026-11-29, BMO-147): `swept` as given (the op's receipt's
+ *   `removedSymbolIds`: the SYMBOLs the store's orphan sweep removed), present only when it is not
+ *   empty. The store did not keep them, so `addedNodes` leaves out every node row whose key is in
+ *   `swept`, and `addedEdges` every edge row with an endpoint id in `swept`.
+ * Undefined when all four lists are empty (C-SINK INV-3: the all-empty delta is unrepresentable).
+ * Pure: the op is not changed and the delta shares no array with it or with `swept`.
  */
 export function toCodeDelta(
   op: ReplaceFileOp | DeleteFileOp,
   removed: readonly string[],
   seq: number,
+  swept: readonly string[] = [],
 ): GraphDelta | undefined {
   // REAL
   const removedNodeIds = [...removed];
+  const removedSymbolIds = swept.length > 0 ? [...swept] : undefined;
   if (op.kind === 'delete-file') {
-    if (removedNodeIds.length === 0) return undefined;
+    if (removedNodeIds.length === 0 && removedSymbolIds === undefined) return undefined;
     return {
       seq,
       file: op.file,
@@ -566,12 +572,14 @@ export function toCodeDelta(
       addedNodes: [],
       addedEdges: [],
       removedNodeIds,
+      ...(removedSymbolIds === undefined ? {} : { removedSymbolIds }),
     };
   }
 
+  const sweptIds = new Set(swept);
   const addedNodes: GraphNode[] = [];
   for (const row of op.nodes) {
-    if (row.label === 'FILE') continue;
+    if (row.label === 'FILE' || sweptIds.has(row.key)) continue;
     const data = pruneProperties(row.properties);
     const name = typeof data['name'] === 'string' ? data['name'] : undefined;
     addedNodes.push({
@@ -584,16 +592,24 @@ export function toCodeDelta(
 
   const addedEdges: GraphEdge[] = [];
   for (const edge of op.edges) {
+    const source = endpointId(edge.fromLabel, edge.fromKey);
+    const target = endpointId(edge.toLabel, edge.toKey);
+    if (sweptIds.has(source) || sweptIds.has(target)) continue;
     const data = pruneProperties(edge.properties);
     addedEdges.push({
-      source: endpointId(edge.fromLabel, edge.fromKey),
-      target: endpointId(edge.toLabel, edge.toKey),
+      source,
+      target,
       type: edge.type,
       ...(Object.keys(data).length > 0 ? { data } : {}),
     });
   }
 
-  if (addedNodes.length === 0 && addedEdges.length === 0 && removedNodeIds.length === 0) {
+  if (
+    addedNodes.length === 0 &&
+    addedEdges.length === 0 &&
+    removedNodeIds.length === 0 &&
+    removedSymbolIds === undefined
+  ) {
     return undefined;
   }
 
@@ -605,6 +621,7 @@ export function toCodeDelta(
     addedNodes,
     addedEdges,
     removedNodeIds,
+    ...(removedSymbolIds === undefined ? {} : { removedSymbolIds }),
   };
 }
 
@@ -686,7 +703,9 @@ export function toCodeDelta(
  * replace-file was written. After the last change's deltas, `toCodeDelta(the dependent's
  * replace-file op, the ids heldCode holds for its file)` for each dependent (step 7) whose first
  * receipt is `applied`, in step 7's order: a dependent the store did not apply changed nothing, and
- * sends nothing. Each delta takes the next graph seq; an undefined one takes none. The
+ * sends nothing. Each code delta's `swept` is the `removedSymbolIds` of the receipt its own op's
+ * write returned (none when absent; BMO-147), so the views drop the SYMBOLs the store's orphan
+ * sweep removed. Each delta takes the next graph seq; an undefined one takes none. The
  * batch's `graphSeq` is then its last delta's. `held` is a HeldPaths of the walk's files and
  * directories; the initial batch advances it with its changes. A batch whose event is not emitted
  * takes no graph seq.
@@ -852,6 +871,8 @@ export async function runWatch(
               { readonly op: ReplaceFileOp; readonly ids: readonly string[] }
             >();
             const dependentOps: ReplaceFileOp[] = [];
+            /** Each code op's receipt's removedSymbolIds (BMO-147), for that op's delta. */
+            const sweptBy = new Map<WriteOp, readonly string[]>();
             const deletedFiles: WorkspacePath[] = [];
             const failures: CodeTierFailure[] = [];
             const noModuleWarnings: string[] = [];
@@ -885,7 +906,9 @@ export async function runWatch(
                   file: entry.file,
                   seq: writeSeq,
                 };
-                addReceipt(await deps.write(delOp));
+                const delReceipt = await deps.write(delOp);
+                addReceipt(delReceipt);
+                sweptBy.set(delOp, delReceipt.removedSymbolIds ?? []);
                 lastCodeSeq = writeSeq;
                 deletedFiles.push(entry.file);
                 const list = deleteOps.get(entry.change);
@@ -972,7 +995,9 @@ export async function runWatch(
                     `code tier: ${entry.path}: no MODULE, so no SOURCE_FILE edge`,
                   );
                 }
-                addReceipt(await deps.write(repOp));
+                const repReceipt = await deps.write(repOp);
+                addReceipt(repReceipt);
+                sweptBy.set(repOp, repReceipt.removedSymbolIds ?? []);
                 lastCodeSeq = writeSeq;
                 replaceOps.set(entry.change, {
                   op: repOp,
@@ -991,6 +1016,7 @@ export async function runWatch(
                   );
                   const receipt = await deps.write(repOp);
                   addReceipt(receipt);
+                  sweptBy.set(repOp, receipt.removedSymbolIds ?? []);
                   lastCodeSeq = writeSeq;
                   if (receipt.applied) {
                     dependentOps.push(repOp);
@@ -1060,7 +1086,12 @@ export async function runWatch(
               const deletesForChange = deleteOps.get(i);
               if (deletesForChange !== undefined) {
                 for (const delOp of deletesForChange) {
-                  const codeDelta = toCodeDelta(delOp, heldCode.idsOf(delOp.file), graphSeq + 1);
+                  const codeDelta = toCodeDelta(
+                    delOp,
+                    heldCode.idsOf(delOp.file),
+                    graphSeq + 1,
+                    sweptBy.get(delOp),
+                  );
                   if (codeDelta !== undefined) {
                     deltas.push(codeDelta);
                     graphSeq = codeDelta.seq;
@@ -1073,6 +1104,7 @@ export async function runWatch(
                   replaceForChange.op,
                   heldCode.idsOf(replaceForChange.op.file),
                   graphSeq + 1,
+                  sweptBy.get(replaceForChange.op),
                 );
                 if (codeDelta !== undefined) {
                   deltas.push(codeDelta);
@@ -1081,7 +1113,12 @@ export async function runWatch(
               }
             }
             for (const depOp of dependentOps) {
-              const codeDelta = toCodeDelta(depOp, heldCode.idsOf(depOp.file), graphSeq + 1);
+              const codeDelta = toCodeDelta(
+                depOp,
+                heldCode.idsOf(depOp.file),
+                graphSeq + 1,
+                sweptBy.get(depOp),
+              );
               if (codeDelta !== undefined) {
                 deltas.push(codeDelta);
                 graphSeq = codeDelta.seq;

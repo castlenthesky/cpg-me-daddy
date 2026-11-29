@@ -5,12 +5,16 @@
 
 import type { GraphDelta, GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 
-/** INV-3: the all-empty delta is unrepresentable; the edge-only arm is first-class (INV-4). */
+/**
+ * INV-3: the all-empty delta is unrepresentable; the edge-only arm is first-class (INV-4), and so is
+ * a delta that only removes orphaned SYMBOLs (owner decision 2026-11-29, BMO-147).
+ */
 export type DeliverableDelta = GraphDelta &
   (
     | { readonly addedNodes: readonly [GraphNode, ...GraphNode[]] }
     | { readonly addedEdges: readonly [GraphEdge, ...GraphEdge[]] }
     | { readonly removedNodeIds: readonly [string, ...string[]] }
+    | { readonly removedSymbolIds: readonly [string, ...string[]] }
   );
 
 export type SnapshotCause = 'initial' | 'catch-up' | 'resync';

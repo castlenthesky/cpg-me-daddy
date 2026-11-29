@@ -28,7 +28,7 @@ Terms as used throughout `docs/outline/`. Where a term names a thing in code, th
 
 **cross-seam defect (CS-nn)** — a defect that existed only when two contracts were composed, none inside either. Twelve were found; all are transcribed with fixes in `05-contracts.yaml`.
 
-**delta / envelope** — `GraphDelta { seq, file, revision_id, producer, addedNodes, addedEdges, removedNodeIds }`. Removing a node removes its incident edges; edges are never enumerated for removal. An all-empty delta is unrepresentable; an edge-only delta is first-class (every cross-file edge arrives that way).
+**delta / envelope** — `GraphDelta { seq, file, revision_id, producer, addedNodes, addedEdges, removedNodeIds, removedSymbolIds? }` (`removedSymbolIds`: the SYMBOLs a code delta's store write swept as orphans, BMO-147). Removing a node removes its incident edges; edges are never enumerated for removal. An all-empty delta is unrepresentable; an edge-only delta is first-class (every cross-file edge arrives that way).
 
 **durable / ephemeral sink** — a sink's declared durability. Durable (MemoryStore, FalkorStore, JsonlSink): a permanent failure does not advance `confirmedSeq`; repair is replay. Ephemeral (WebviewSink): a missed delta costs a stale picture; repair is one resync snapshot.
 

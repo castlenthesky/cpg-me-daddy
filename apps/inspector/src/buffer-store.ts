@@ -1,6 +1,12 @@
 // REAL (U2b.1 part 2a, BMO-35): ported from 21754b4:packages/graph-visualizer/src/visualizer.ts (renderInternal, applyDeltaInternal, seedPosition, maskHidden, applyVisibility).
 
-import type { GraphDelta, GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
+import {
+  removedIdsOf,
+  type GraphDelta,
+  type GraphEdge,
+  type GraphNode,
+  type GraphPayload,
+} from '@cpg/model';
 import {
   childPointSize,
   LINK_DISTANCE,
@@ -88,7 +94,7 @@ export class BufferStore {
   }
 
   applyDelta(
-    delta: Pick<GraphDelta, 'addedNodes' | 'removedNodeIds'>,
+    delta: Pick<GraphDelta, 'addedNodes' | 'removedNodeIds' | 'removedSymbolIds'>,
     parents: ReadonlyMap<string, string>,
     random: () => number,
   ): void {
@@ -97,7 +103,7 @@ export class BufferStore {
       if (!addedById.has(node.id)) addedById.set(node.id, node);
     }
 
-    for (const id of delta.removedNodeIds) {
+    for (const id of removedIdsOf(delta)) {
       // Decision 111 (positions only): a live id this delta also re-adds stays, so addNode keeps
       // its point, position and size.
       if (addedById.has(id) && this.nodes.has(id)) continue;

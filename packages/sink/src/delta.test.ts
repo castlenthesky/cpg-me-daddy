@@ -33,12 +33,15 @@ const thrown = (fn: () => void): unknown => {
 describe('makeDelta', () => {
   it('returns undefined when nothing changed (INV-3)', () => {
     expect(makeDelta(parts())).toBeUndefined();
+    expect(makeDelta(parts({ removedSymbolIds: [] }))).toBeUndefined();
   });
 
   it.each([
     ['nodes', { addedNodes: [{ id: 'n', type: 'METHOD' }] }],
     ['edges only (INV-4)', { addedEdges: [{ source: 'a', target: 'b', type: 'CALLS' }] }],
     ['removals only', { removedNodeIds: ['n'] }],
+    // BMO-147: a delta that only removes orphaned SYMBOLs changed something.
+    ['SYMBOL removals only', { removedSymbolIds: ['`a.py`/'] }],
   ])('returns the delta unchanged when it carries %s', (_label, over) => {
     const input = parts(over);
     expect(makeDelta(input)).toEqual(input);
@@ -95,6 +98,16 @@ describe('assertDeltaWellFormed (INV-18)', () => {
     expect(thrown(() => assertDeltaWellFormed(d, prior, 'memory', 3))).toBeUndefined();
   });
 
+  // Round two (review R7): a SYMBOL the delta removes as an orphan and re-adds is live too.
+  it('applies removedSymbolIds before additions: an edge onto a removed-and-re-added SYMBOL is live', () => {
+    const d = parts({
+      removedSymbolIds: ['b'],
+      addedNodes: [{ id: 'b', type: 'SYMBOL' }],
+      addedEdges: [{ source: 'a', target: 'b', type: 'CALLS' }],
+    });
+    expect(thrown(() => assertDeltaWellFormed(d, prior, 'memory', 3))).toBeUndefined();
+  });
+
   it('applies removals before additions: an edge onto a removed-and-re-added node is live', () => {
     const d = parts({
       removedNodeIds: ['b'],
@@ -110,6 +123,16 @@ describe('assertDeltaWellFormed (INV-18)', () => {
     [
       'an endpoint the same delta removes',
       { removedNodeIds: ['b'], addedEdges: [{ source: 'a', target: 'b', type: 'CALLS' }] },
+    ],
+    // BMO-147: a SYMBOL the delta removes as an orphan is gone too.
+    [
+      'an endpoint the same delta removes as an orphan SYMBOL',
+      { removedSymbolIds: ['b'], addedEdges: [{ source: 'a', target: 'b', type: 'CALLS' }] },
+    ],
+    // Round two (review R7): the source end too.
+    [
+      'a source the same delta removes as an orphan SYMBOL',
+      { removedSymbolIds: ['a'], addedEdges: [{ source: 'a', target: 'b', type: 'CALLS' }] },
     ],
   ])('throws a malformed SinkError for %s', (_label, over) => {
     const error = thrown(() => assertDeltaWellFormed(parts(over), prior, 'memory', 3));

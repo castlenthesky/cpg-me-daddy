@@ -88,6 +88,16 @@ describe('parsePageMessage (host -> page)', () => {
     // Round two (review a8, a5, a6): a fresh payload's seq -1, the code tier, every state.
     ['graph of a fresh payload at seq -1', { ...graph, seq: -1, payload: { ...P, seq: -1 } }],
     ['graph-delta from the code tier', { ...graphDelta, delta: { ...D, producer: 'code' } }],
+    // Owner decision 2026-11-29 (BMO-147): the SYMBOLs a code delta's store write swept.
+    [
+      'graph-delta naming the SYMBOLs its write swept',
+      { ...graphDelta, delta: { ...D, producer: 'code', removedSymbolIds: ['`a.py`/'] } },
+    ],
+    // Round two (review R9): a present empty list is a list.
+    [
+      'graph-delta with an empty removedSymbolIds',
+      { ...graphDelta, delta: { ...D, removedSymbolIds: [] } },
+    ],
     ...(['pass', 'fail', 'stale', 'unavailable'] as const).map(
       (state) =>
         [
@@ -112,6 +122,15 @@ describe('parsePageMessage (host -> page)', () => {
 
   const rejected: readonly (readonly [string, unknown])[] = [
     ...NOT_RECORDS.map((value) => [`the non-record ${JSON.stringify(value)}`, value] as const),
+    // BMO-147: removedSymbolIds is absent or a list.
+    [
+      'a graph-delta whose removedSymbolIds is a string',
+      { ...graphDelta, delta: { ...D, removedSymbolIds: '`a.py`/' } },
+    ],
+    [
+      'a graph-delta whose removedSymbolIds is null',
+      { ...graphDelta, delta: { ...D, removedSymbolIds: null } },
+    ],
     // U3.1.1 part 3 (decision 32): a theme is acted on, so a malformed one is refused.
     ['a theme at protocol 2', { ...theme, protocol: 2 }],
     ['a theme with no epoch', withField(theme, 'epoch', undefined)],
@@ -316,6 +335,11 @@ describe('parseInspectorInput (stdin, decision 9a)', () => {
     ["graph with cause 'initial'", { type: 'graph', payload: P, cause: 'initial' }],
     ["graph with cause 'catch-up'", { type: 'graph', payload: P, cause: 'catch-up' }],
     ['graph-delta', { type: 'graph-delta', delta: D }],
+    // BMO-147: the SYMBOLs a code delta's store write swept.
+    [
+      'graph-delta with removedSymbolIds',
+      { type: 'graph-delta', delta: { ...D, removedSymbolIds: ['`a.py`/', '`a.py`/f().'] } },
+    ],
     [
       'verification with all six checks in enum order (C-EXT I-18)',
       { type: 'verification', report },
@@ -335,6 +359,10 @@ describe('parseInspectorInput (stdin, decision 9a)', () => {
     [
       'a delta whose removedNodeIds is a string',
       { type: 'graph-delta', delta: { ...D, removedNodeIds: 'd' } },
+    ],
+    [
+      'a delta whose removedSymbolIds is a number',
+      { type: 'graph-delta', delta: { ...D, removedSymbolIds: 1 } },
     ],
     [
       "a delta from producer 'parser'",

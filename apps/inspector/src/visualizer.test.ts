@@ -222,7 +222,9 @@ const P3: GraphPayload = { seq: 0, nodes: [node('a', 'FILE', 'a.ts'), node('b')]
 const IMPORTS = edge('f', 'g', 'IMPORTS');
 
 function delta(
-  parts: Partial<Pick<GraphDelta, 'addedNodes' | 'addedEdges' | 'removedNodeIds'>>,
+  parts: Partial<
+    Pick<GraphDelta, 'addedNodes' | 'addedEdges' | 'removedNodeIds' | 'removedSymbolIds'>
+  >,
 ): GraphDelta {
   return {
     seq: 1,
@@ -484,8 +486,34 @@ describe('GraphVisualizer.applyDelta', () => {
     expect(legend.texts('relationship')).toEqual(['Has entry (1)']);
   });
 
+  // Owner decision 2026-11-29 (BMO-147): a code delta names the SYMBOLs its write swept apart from
+  // its file's ids; the page drops them the same way.
+  it('tombstones a SYMBOL its removedSymbolIds names and drops its links, with removedNodeIds', () => {
+    const { viz, surface, legend } = mount();
+    viz.render(P2);
+    expect(surface.links).toEqual([0, 1, 1, 2]);
+    viz.applyDelta(delta({ removedSymbolIds: ['s'] }));
+    expect(surface.positions.slice(4)).toEqual([NaN, NaN]);
+    expect(surface.links).toEqual([0, 1]);
+    expect(legend.texts('node')).toEqual(['Directories (1)', 'Files (1)']);
+    viz.applyDelta(delta({ removedNodeIds: ['f'], removedSymbolIds: [] }));
+    expect(surface.positions.slice(2)).toEqual([NaN, NaN, NaN, NaN]);
+    expect(surface.links).toEqual([]);
+  });
+
   // Post-implementation (sabotage #72): a removed node's edges leave the edge set, so re-adding the
   // node does not resurrect them (the archive's phantom-edge hazard).
+  // Post-implementation (sabotage inspector #3): a swept SYMBOL's edges leave the edge set too, so
+  // re-adding the SYMBOL does not resurrect them (the phantom-edge hazard of sabotage #72).
+  it("does not bring back a swept SYMBOL's edges when the SYMBOL is re-added", () => {
+    const { viz, surface, legend } = mount();
+    viz.render(P2);
+    viz.applyDelta(delta({ removedSymbolIds: ['s'] }));
+    expect(legend.texts('relationship')).toEqual(['Has entry (1)']);
+    viz.applyDelta(delta({ addedNodes: [node('s', 'SYMBOL', 'sym')] }));
+    expect(surface.links).toEqual([0, 1]);
+  });
+
   it("does not bring back a removed node's edges when the node is re-added", () => {
     const { viz, surface } = mount();
     viz.render(P1);

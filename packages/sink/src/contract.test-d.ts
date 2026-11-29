@@ -1,4 +1,5 @@
-// INV-3 at the type level: the all-empty delta is unrepresentable; each single arm is not.
+// INV-3 at the type level: the all-empty delta is unrepresentable; each single arm is not, the
+// orphan-SYMBOL arm included (BMO-147).
 
 import type { WorkspacePath } from '@cpg/model';
 import type { DeliverableDelta } from './contract';
@@ -25,4 +26,19 @@ export const removalOnly: DeliverableDelta = {
   addedNodes: [],
   addedEdges: [],
   removedNodeIds: ['a'],
+};
+export const symbolRemovalOnly: DeliverableDelta = {
+  ...base,
+  addedNodes: [],
+  addedEdges: [],
+  removedNodeIds: [],
+  removedSymbolIds: ['a'],
+};
+// @ts-expect-error an empty removedSymbolIds does not make a delta deliverable
+export const emptySymbols: DeliverableDelta = {
+  ...base,
+  addedNodes: [],
+  addedEdges: [],
+  removedNodeIds: [],
+  removedSymbolIds: [],
 };

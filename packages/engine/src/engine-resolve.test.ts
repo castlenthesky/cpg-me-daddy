@@ -354,7 +354,11 @@ describe('verify after index: identity-invariants and resolution-health are live
     const planted = built.memory.nextWriteSeq();
     await built.memory.write({ kind: 'delete-file', file: wp('util.py'), seq: planted });
     const { identity, health } = await checks(built, root);
-    // util.py's SYMBOLs stay (decision 104); its DEFINES went with its nodes.
+    // Reworked for BMO-147 (was: util.py's SYMBOLs stay, decision 104). Its DEFINES went with its
+    // nodes; helper() stays, since main.py's CALLS and IMPORTS still reach it (acceptance 2), and
+    // identity-invariants reports both (BMO-50 line 3); its module SYMBOL, which nothing reaches, goes.
+    const held = (await built.memory.readAll()).nodes.map((n) => n.id);
+    expect([held.includes(HELPER), held.includes('`util.py`/')]).toEqual([true, false]);
     expect(identity).toMatchObject({
       state: 'fail',
       observed: 2,

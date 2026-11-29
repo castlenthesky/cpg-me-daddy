@@ -33,6 +33,11 @@ const node = (id: string, data?: Record<string, unknown>): GraphNode => ({
 const edge = (source: unknown, target: unknown, data?: Record<string, unknown>): GraphEdge =>
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately loose: JSON from outside is not type-checked.
   ({ source, target, ...(data === undefined ? {} : { data }) }) as GraphEdge;
+const sym = (id: string, label?: string): GraphNode => ({
+  id,
+  type: 'SYMBOL',
+  ...(label === undefined ? {} : { name: label }),
+});
 // Decision 108's helpers: a 0-based range, a code-tier node, and the defect a bad key gives.
 const at = (startRow: number, startColumn: number, endRow: number, endColumn: number) => ({
   startRow,
@@ -139,6 +144,67 @@ function verifyModelContract(name: string, impl: ModelImpl): void {
       { seq: 1, want: { outcome: 'gap', expected: 0, got: 1 } },
     ])('I-10 delta seq $seq against payload seq -1 is $want.outcome', ({ seq, want }) => {
       expect(impl.applyGraphDelta(payload([]), delta({ seq }))).toMatchObject(want);
+    });
+  });
+
+  // Owner decision 2026-11-29 (BMO-147), I-15 as amended: a code delta names the SYMBOLs its store
+  // write swept in removedSymbolIds, and they go as removedNodeIds' ids go (I-5, I-7, I-8).
+  describe(`${name} C-MODEL I-15 removedSymbolIds (BMO-147)`, () => {
+    const DEF = edge('m', 's1');
+    const CALL = edge('f', 's2');
+    const ALIAS = edge('s3', 's1');
+    const KEEP = edge('f', 's3');
+    // Round two (review R5): an edge the removed SYMBOL starts goes too.
+    const FROM_S2 = edge('s2', 'f');
+    const start = () =>
+      payload(
+        [node('m'), sym('s1'), node('f'), sym('s2'), sym('s3')],
+        [DEF, CALL, ALIAS, KEEP, edge('f', 'm'), FROM_S2],
+      );
+    it('removes its SYMBOLs and every incident edge with removedNodeIds; survivors keep their order', () => {
+      const r = impl.applyGraphDelta(
+        start(),
+        delta({ removedNodeIds: ['m'], removedSymbolIds: ['s2', 's1'] }),
+      );
+      expect(r).toStrictEqual({
+        outcome: 'applied',
+        payload: { seq: 0, nodes: [node('f'), sym('s3')], edges: [KEEP] },
+      });
+    });
+    it('a delta that only removes SYMBOLs applies', () => {
+      const r = impl.applyGraphDelta(start(), delta({ removedSymbolIds: ['s2'] }));
+      expect(r).toStrictEqual({
+        outcome: 'applied',
+        payload: {
+          seq: 0,
+          nodes: [node('m'), sym('s1'), node('f'), sym('s3')],
+          edges: [DEF, ALIAS, KEEP, edge('f', 'm')],
+        },
+      });
+    });
+    it('removes before it adds: a SYMBOL it removes and re-adds is the new one, appended', () => {
+      const r = impl.applyGraphDelta(
+        start(),
+        delta({ removedSymbolIds: ['s1'], addedNodes: [sym('s1', 'new')] }),
+      );
+      // Round two (review R6): the removed SYMBOL's old edges are gone before the add (I-8).
+      expect(r).toStrictEqual({
+        outcome: 'applied',
+        payload: {
+          seq: 0,
+          nodes: [node('m'), node('f'), sym('s2'), sym('s3'), sym('s1', 'new')],
+          edges: [CALL, KEEP, edge('f', 'm'), FROM_S2],
+        },
+      });
+    });
+    it('an id no node has is a no-op; an empty list is the absent one', () => {
+      const plain = impl.applyGraphDelta(start(), delta({ removedNodeIds: ['f'] }));
+      expect(
+        impl.applyGraphDelta(start(), delta({ removedNodeIds: ['f'], removedSymbolIds: [] })),
+      ).toStrictEqual(plain);
+      expect(
+        impl.applyGraphDelta(start(), delta({ removedNodeIds: ['f'], removedSymbolIds: ['zz'] })),
+      ).toStrictEqual(plain);
     });
   });
 

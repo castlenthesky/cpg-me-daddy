@@ -4,7 +4,7 @@
 // a seeded size is 0.88 x the parent's (floor 4), an unlocatable parent means the space centre
 // (2048, 2048) and 0.88 x ROOT_POINT_SIZE (20) = 17.6. Sizes are float32, hence toBeCloseTo.
 
-import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
+import type { GraphDelta, GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { BufferStore, deltaParents } from './buffer-store';
 import { DEFAULT_PARENT_TABLE, type LayoutResult, type ParentTable } from './layout';
@@ -300,6 +300,50 @@ describe('BufferStore.applyDelta removals', () => {
     expect(Array.from(store.positions)).toEqual([100, 200, 300, 400, 500, 600]);
     expect(store.node('u')).toBeUndefined();
     expect(store.liveTypes()).toEqual(['DIRECTORY', 'FILE', 'FILE']);
+  });
+});
+
+// Owner decision 2026-11-29 (BMO-147): the SYMBOLs a code delta names apart from its file's ids.
+describe('BufferStore.applyDelta removedSymbolIds (BMO-147)', () => {
+  it('tombstones the SYMBOLs it names, with the removedNodeIds', () => {
+    const store = loaded();
+    const both: Pick<GraphDelta, 'addedNodes' | 'removedNodeIds' | 'removedSymbolIds'> = {
+      addedNodes: [],
+      removedNodeIds: ['f'],
+      removedSymbolIds: ['g', 'u'],
+    };
+    store.applyDelta(both, new Map(), scripted());
+    expect(Array.from(store.positions)).toEqual([100, 200, NaN, NaN, NaN, NaN]);
+    expect([store.node('f'), store.node('g'), store.node('u')]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(store.liveTypes()).toEqual(['DIRECTORY']);
+  });
+
+  // Round two (review R11): decision 111 holds for both lists: a live id the delta re-adds keeps its point.
+  it('keeps the point of a live SYMBOL the same delta re-adds (decision 111)', () => {
+    const store = loaded();
+    const readd: Pick<GraphDelta, 'addedNodes' | 'removedNodeIds' | 'removedSymbolIds'> = {
+      addedNodes: [node('g', 'SYMBOL')],
+      removedNodeIds: [],
+      removedSymbolIds: ['g'],
+    };
+    store.applyDelta(readd, new Map(), scripted());
+    expect(Array.from(store.positions)).toEqual([100, 200, 300, 400, 500, 600]);
+    expect(store.liveIndex('g')).toBe(2);
+  });
+
+  it('removes nothing more when it is absent or empty', () => {
+    const store = loaded();
+    const none: Pick<GraphDelta, 'addedNodes' | 'removedNodeIds' | 'removedSymbolIds'> = {
+      addedNodes: [],
+      removedNodeIds: ['f'],
+      removedSymbolIds: [],
+    };
+    store.applyDelta(none, new Map(), scripted());
+    expect(Array.from(store.positions)).toEqual([100, 200, NaN, NaN, 500, 600]);
   });
 });
 

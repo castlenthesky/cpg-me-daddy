@@ -316,7 +316,9 @@ describe('DQ-01: the FILE carries both tiers, each owning its own properties', (
 });
 
 describe('removals (decisions 77, 101): delete-file for each removed path the store held code for', () => {
-  it('after the replace-files; never for a path with no code; SYMBOLs stay (decision 104)', async () => {
+  // Reworked for BMO-147 (was: SYMBOLs stay, decision 104): each removed file's module SYMBOL loses
+  // its one incoming edge, so its delete-file sweeps it.
+  it('after the replace-files; never for a path with no code; the SYMBOLs they leave with no incoming edge go', async () => {
     const root = await tree({ 'a.py': 'a', 'b.py': 'b', 'pkg/c.py': 'c', 'd.ts': 'd' });
     const r = recorded();
     const engine = engineOn(r.sink);
@@ -346,7 +348,7 @@ describe('removals (decisions 77, 101): delete-file for each removed path the st
     const symbols = (await payloadOf(r.memory)).nodes
       .filter((n) => n.type === 'SYMBOL')
       .map((n) => n.id);
-    expect(symbols.toSorted()).toEqual(['`a.py`/', '`b.py`/', '`pkg/c.py`/']);
+    expect(symbols.toSorted()).toEqual(['`a.py`/']);
     const verified = await verifyWith(engine, root);
     expect([
       check(verified, 'filesystem-reconciliation')?.state,
