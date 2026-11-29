@@ -228,6 +228,8 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     const r = await cli(['analyze', '--format=json', ws]);
     expect(r.code).toBe(EXIT.FINDINGS);
     const doc = only(r.stdout);
+    // Post-implementation (sabotage #26): one line, as the doc comment says.
+    expect(r.stdout[0]).not.toContain('\n');
     // Round two (review 4): the envelope every verb writes, stamped with io.now().
     expect(doc).toMatchObject({
       v: 1,
@@ -263,6 +265,8 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     const r = await cli(['analyze', '--format=sarif', ws]);
     expect(r.code).toBe(EXIT.FINDINGS);
     const log = only(r.stdout);
+    // Post-implementation (sabotage #26): one line, as the doc comment says.
+    expect(r.stdout[0]).not.toContain('\n');
     expect(log['version']).toBe('2.1.0');
     const [run0] = records(log['runs']);
     expect(records(log['runs'])).toHaveLength(1);
