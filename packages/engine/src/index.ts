@@ -54,6 +54,7 @@ export { hubs } from './analyze/hub';
 export { importCycles } from './analyze/import-cycle';
 export { sizeSmells } from './analyze/size';
 export { ANALYZE_DEFAULTS } from './analyze/types';
+export { unresolvedImports } from './analyze/unresolved-import';
 export type {
   AnalyzeConfig,
   AnalyzeResult,

@@ -1,34 +1,18 @@
 /**
  * size (U6d.1c, BMO-144 acceptance 5).
  */
-import type { GraphNode, GraphPayload } from '@cpg/model';
-import { compareFindings, compareStrings, fileOf, findingAt, indexGraph } from './graph';
-import type { GraphIndex } from './graph';
+import type { GraphPayload } from '@cpg/model';
+import {
+  addToSet,
+  compareFindings,
+  compareStrings,
+  displayName,
+  fileOf,
+  findingAt,
+  indexGraph,
+  uniqueOfType,
+} from './graph';
 import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
-
-function addToSet(map: Map<string, Set<string>>, key: string, value: string): void {
-  let set = map.get(key);
-  if (set === undefined) {
-    set = new Set();
-    map.set(key, set);
-  }
-  set.add(value);
-}
-
-function displayName(node: GraphNode): string {
-  return node.name ?? node.id;
-}
-
-function uniqueOfType(index: GraphIndex, type: string): GraphNode[] {
-  const seen = new Set<string>();
-  const nodes: GraphNode[] = [];
-  for (const node of index.ofType(type)) {
-    if (seen.has(node.id)) continue;
-    seen.add(node.id);
-    nodes.push(node);
-  }
-  return nodes;
-}
 
 /**
  * Three smells, each a finding when its count is above its threshold (R7):

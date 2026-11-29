@@ -720,6 +720,9 @@ contracts:
       - decision: "controller decisions 138 and 139 (owner delegation, 2026-11-28, sprint 48: U6c.2b, BMO-50)"
         was: "a watch batch resolved only its own saved files, so a file importing a changed or deleted file kept its old edges (after a delete, onto a SYMBOL nothing DEFINES: identity-invariants failed), and decision 123 kept the extractor's I11 CALLS beside a resolver CALLS naming another target"
         now: "a watch batch's pass also probes the import sites of every held file it does not resolve and resolves a file whole when one of those answers differs from the held one (or when it holds no batch for the file, after a failed pass): ResolvePassOutcome.dependents. After the saved files' replace-files the batch writes one replace-file per dependent (its held extraction and revision_id, the new resolve edges, SOURCE_FILE, a fresh seq; C-STORE decision 138 applies it only when its resolve edges differ) and sends its code delta after the last change's deltas, only when the store applied it. A deleted definer's importers re-resolve too, so their edges land on what python-path answers now; BMO-50 line 3's dangling SYMBOL is what verify reports for a delete-file that no rewrite follows. The resolver's CALLS edge for a CALL it answers resolved or external replaces the extractor's I11 edge of that CALL whatever the target (139); an unresolved, declined or edgeless answer keeps the I11 edge, and an ambiguous one replaces it only for its own pair (123)"
+      - decision: "controller decision 161g (owner delegation, 2026-11-29, sprint 58: U6d.1b part 2, BMO-144)"
+        was: "cpg verify indexed whatever root it was given: a missing root indexed nothing (`cpg: warning: no files indexed under <root>`) and exited 0, while cpg analyze refused it (exit 1)"
+        now: "cpg verify refuses a root that is not a directory as cpg analyze does: `cpg: workspace root is not a directory: <root>`, a `workspace` CliError, exit 1, before any engine is built (I-21)"
     invariants:
       - { id: I-2,  class: C+T, text: "The CLI package never imports a store, parser or Cypher builder. It drives all graph work (index, watch, query, verify, inspect) through `CpgEngine`. Besides `createEngine` in its composition root, it may import only pure, I/O-free helpers and types from `@cpg/*` packages." }
       - { id: I-3,  class: T, text: "no source file calls process.exit()" }
@@ -737,7 +740,7 @@ contracts:
       - { id: I-18, class: T, text: "the CLI never string-matches a store error (the store adapter behind the port converts 'Query timed out' to engine-timeout)" }
       - { id: I-19, class: T+R, text: "every disk side effect is off by default" }
       - { id: I-20, class: R+T, text: "filesSeen === indexed + excluded + unsupported + tooLarge + failed" }
-      - { id: I-21, class: T+R, text: "verify emits all six checks once, state is worst-of, exits 3 on fail (never 1); --strict promotes unavailable to fail" }
+      - { id: I-21, class: T+R, text: "verify emits all six checks once, state is worst-of, exits 3 on fail (never 1); --strict promotes unavailable to fail; a workspace root that is not a directory is a `workspace` error, exit 1, before any engine is built and with no check run (controller decision 161g)" }
       - { id: I-22, class: T+R, text: "every indexed file carries revision_id" }
       - { id: I-23, class: T+R, text: "NDJSON seq dense from 0; last line is closed" }
       - { id: I-25, class: T, text: "config --format=json reports layer and source per key; precedence flag > env > file > manifest > default" }

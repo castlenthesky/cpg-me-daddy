@@ -288,10 +288,13 @@ function fakeEngine(
   return { engine, connects, calls, indexed, sessions, log, closed: () => closed };
 }
 
+// Decision 161g: verify refuses a root that is not a directory, so each wiring case below hands it a
+// real one (`workspace()`, removed after the case) where it once passed w.
 describe('cpg verify wiring', () => {
   it('indexes through a write session first, then verifies read-only with strict and expected null (2A)', async () => {
+    const w = await workspace();
     const f = fakeEngine();
-    const r = await cli(['verify', '--strict', '--port', '7000', '/w'], f.engine);
+    const r = await cli(['verify', '--strict', '--port', '7000', w], f.engine);
     expect(r.code).toBe(EXIT.OK);
     expect(f.log).toEqual(['connect:write', 'index', 'close', 'connect:read', 'verify', 'close']);
     const target = { host: '127.0.0.1', port: 7000, graph: 'cpg' };
@@ -302,25 +305,27 @@ describe('cpg verify wiring', () => {
     expect(f.indexed).toHaveLength(1);
     expect(f.indexed[0]?.session).toBe(f.sessions[0]);
     expect(f.indexed[0]?.resumeFrom).toBeNull();
-    expect(f.indexed[0]?.config).toMatchObject({ root: '/w' });
+    expect(f.indexed[0]?.config).toMatchObject({ root: w });
     expect(f.calls).toHaveLength(1);
     expect(f.calls[0]?.session).toBe(f.sessions[1]);
     // The whole CpgConfigInput (provenance dropped) is pinned in config-verb.test.ts (U2c.1).
-    expect(f.calls[0]?.config).toMatchObject({ root: '/w', strict: true });
+    expect(f.calls[0]?.config).toMatchObject({ root: w, strict: true });
     expect(f.calls[0]?.expected).toBeNull();
     expect(f.closed()).toBe(2);
   });
 
   it("the index run's warnings reach stderr; stdout is only the verify document", async () => {
-    const r = await cli(['verify', '--format=json', '/w'], fakeEngine().engine);
+    const w = await workspace();
+    const r = await cli(['verify', '--format=json', w], fakeEngine().engine);
     expect(r.stderr).toContain('cpg: warning: index-warning-1');
     expect(r.stdout).toHaveLength(1);
     expect(r.stdout[0]).not.toContain('index-warning-1');
   });
 
   it('an interrupted index exits 130 and never verifies (I-27)', async () => {
+    const w = await workspace();
     const f = fakeEngine('pass', false, { indexed: { ...INDEXED, interrupted: true } });
-    const r = await cli(['verify', '--format=json', '/w'], f.engine);
+    const r = await cli(['verify', '--format=json', w], f.engine);
     expect(r.code).toBe(EXIT.INTERRUPTED);
     expect(r.stdout).toEqual([]);
     expect(f.calls).toEqual([]);
@@ -328,12 +333,14 @@ describe('cpg verify wiring', () => {
   });
 
   it('the write session closes even when index rejects, and nothing is verified', async () => {
+    const w = await workspace();
     const f = fakeEngine('pass', false, { indexRejects: true });
-    await expect(cli(['verify', '/w'], f.engine)).rejects.toThrow('index-boom');
+    await expect(cli(['verify', w], f.engine)).rejects.toThrow('index-boom');
     expect(f.log).toEqual(['connect:write', 'index', 'close']);
   });
 
   it("hands the index run()'s own signal", async () => {
+    const w = await workspace();
     const f = fakeEngine();
     const seen: AbortSignal[] = [];
     const engine: CpgEngine = {
@@ -344,7 +351,7 @@ describe('cpg verify wiring', () => {
       },
     };
     const controller = new AbortController();
-    await cli(['verify', '/w'], engine, { signal: controller.signal });
+    await cli(['verify', w], engine, { signal: controller.signal });
     expect(seen).toEqual([controller.signal]);
   });
 
@@ -405,8 +412,9 @@ describe('cpg verify wiring', () => {
   );
 
   it('without --strict the engine is not asked to be strict', async () => {
+    const w = await workspace();
     const f = fakeEngine();
-    await cli(['verify', '/w'], f.engine);
+    await cli(['verify', w], f.engine);
     expect(f.calls[0]?.config.strict ?? false).toBe(false);
   });
 
@@ -416,7 +424,8 @@ describe('cpg verify wiring', () => {
     ['stale', EXIT.OK],
     ['fail', EXIT.VERIFY_FAILED],
   ] as const)('report state %s exits %i', async (state, code) => {
-    const r = await cli(['verify', '--format=json', '/w'], fakeEngine(state).engine);
+    const w = await workspace();
+    const r = await cli(['verify', '--format=json', w], fakeEngine(state).engine);
     expect(r.code).toBe(code);
     expect(body(r.stdout).state).toBe(state);
   });
@@ -424,7 +433,8 @@ describe('cpg verify wiring', () => {
   it.each([['json'], ['text']])(
     '--format=%s: stdout is byte-identical with isTty true and false (I-9)',
     async (format) => {
-      const argv = ['verify', `--format=${format}`, '/w'];
+      const w = await workspace();
+      const argv = ['verify', `--format=${format}`, w];
       const [tty, pipe] = [
         await cli(argv, fakeEngine().engine, { isTty: true }),
         await cli(argv, fakeEngine().engine, { isTty: false }),
@@ -444,8 +454,9 @@ describe('cpg verify wiring', () => {
   });
 
   it('the read session closes even when verify rejects', async () => {
+    const w = await workspace();
     const f = fakeEngine('pass', true);
-    await expect(cli(['verify', '/w'], f.engine)).rejects.toThrow('boom');
+    await expect(cli(['verify', w], f.engine)).rejects.toThrow('boom');
     expect(f.closed()).toBe(2);
     expect(f.log.at(-1)).toBe('close');
   });
@@ -466,9 +477,15 @@ describe('cpg verify wiring', () => {
     ['so does a relative --workspace', ['--workspace', 'ws'], {}, '/cwd/ws'],
     ['and a relative CPG_WORKSPACE', [], { CPG_WORKSPACE: 'env' }, '/cwd/env'],
   ])('workspace root: %s', async (_, args, env, want) => {
+    // Decision 161g: each candidate root is a real directory, the table's paths taken under `base`.
+    const base = await workspace();
+    const dirs = ['flag', 'pos', 'env', 'cwd/sub', 'cwd/ws', 'cwd/env'];
+    await Promise.all(dirs.map((d) => mkdir(join(base, d), { recursive: true })));
+    const under = (p: string) => (p.startsWith('/') ? `${base}${p}` : p);
     const f = fakeEngine();
-    await cli(['verify', ...args], f.engine, { env, cwd: '/cwd' });
-    expect(f.calls[0]?.config.root).toBe(want);
+    const envUnder = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, under(v)]));
+    await cli(['verify', ...args.map(under)], f.engine, { env: envUnder, cwd: under('/cwd') });
+    expect(f.calls[0]?.config.root).toBe(under(want));
   });
 
   it('no root at all is a usage error, before any connect', async () => {
@@ -476,5 +493,20 @@ describe('cpg verify wiring', () => {
     const r = await cli(['verify'], f.engine);
     expect(r.code).toBe(EXIT.USAGE);
     expect(f.connects).toHaveLength(0);
+  });
+
+  // Controller decision 161g: as `cpg analyze` does (analyze-verb.test.ts), a root that is not a
+  // directory is a workspace error, exit 1, with analyze's message, and no engine is built.
+  it.each([
+    ['a missing directory', (ws: string) => join(ws, 'nowhere')],
+    ['a file', (ws: string) => join(ws, 'b.py')],
+  ])('a root that is %s exits 1 naming it, before any engine (161g)', async (_n, pick) => {
+    const root = pick(await workspace());
+    const configs: EngineConfig[] = [];
+    const r = await cli(['verify', '--format=json', root], createEngine, { configs });
+    expect(r.code).toBe(EXIT.FAILED);
+    expect(r.stdout).toEqual([]);
+    expect(r.stderr).toEqual([`cpg: workspace root is not a directory: ${root}`]);
+    expect(configs).toEqual([]);
   });
 });
