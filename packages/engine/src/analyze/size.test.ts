@@ -103,29 +103,34 @@ const SMALL = withSize({
   maxModuleDeclarations: 6,
 });
 
-// big.py 13 declarations (above 6); Big 5 members and methods (above 4), Edge 4 (at), Inner 1.
-// few.py 7 (above; Z is DECLARED by nothing, its file still holds it); mid.py 6 (at); small.py 1.
-// Parameters: wide 4 (above 3), edge 3 (at), k 2, odd the string '9', bare none, lost 9 unlocated.
+// big.py 17 declarations (above 6); Big 5 members and methods (above 4), Inner 5 (above), Edge 4 (at).
+// few.py 7 (above; Z is DECLARED by nothing and k.bare by a METHOD: its file holds both); mid.py 6 (at);
+// small.py 1. Parameters: wide and Edge.m 4 (above 3; Edge.m's `self` among them), edge 3 (at), k 2,
+// odd the string '9', k.bare none, lost 9 but unlocated.
 const TABLE = `
   class big.py#Big 1
   def big.py#Big.m 5 n=1
-  member big.py#Big.c 4
+  member big.py#Big.C 4         # round two: C sorts before a in code units, after it in a locale
   member big.py#Big.b 3
   def big.py#Big.n 6 n=1
   member big.py#Big.a 2         # declared out of id order
   class big.py#Big.Inner 7      # a nested class is not one of Big's members
-  member big.py#Big.Inner.x 8   # nor is its member
-  class big.py#Edge 10
-  member big.py#Edge.a 11 twice # two DECLARES edges, one member
-  member big.py#Edge.b 12
-  def big.py#Edge.m 13 n=1
-  def big.py#Edge.n 14 n=1
-  import big.py#Edge 15         # an import in a class body is not a member
+  member big.py#Big.Inner.x 8   # nor are its members; round two: they make Inner a large class
+  member big.py#Big.Inner.y 8
+  member big.py#Big.Inner.u 8
+  member big.py#Big.Inner.v 8
+  member big.py#Big.Inner.w 8
+  class big.py#Edge 20
+  member big.py#Edge.a 21 twice # two DECLARES edges, one member
+  member big.py#Edge.b 22
+  def big.py#Edge.m 23 n=4      # round two: a class's METHOD, self counted
+  def big.py#Edge.n 24 n=1
+  import big.py#Edge 25         # an import in a class body is not a member
   def few.py#wide 3 n=4
   def few.py#edge 6 n=3
   def few.py#k 9 n=2
   def few.py#odd 12 n=?9
-  def few.py#bare 15
+  def few.py#k.bare 15          # round two: nested in a function; few.py is above 6 only with it
   def few.py#lost 18 n=9
   member few.py#Z 20 loose
   def mid.py#f 1 n=3
@@ -140,14 +145,15 @@ const TABLE = `
   member small.py#S 1
 `;
 
-// big.py's 13 declarations in code-unit order (`I` before `a`, `Big` before `Edge`).
+// big.py's 17 declarations in code-unit order (`C` and `I` before `a`, `Big` before `Edge`).
 const BIG_DECLS =
-  `big.py#Big big.py#Big.Inner big.py#Big.Inner.x big.py#Big.a big.py#Big.b big.py#Big.c
-  big.py#Big.m big.py#Big.n big.py#Edge big.py#Edge.a big.py#Edge.b big.py#Edge.m big.py#Edge.n`
+  `big.py#Big big.py#Big.C big.py#Big.Inner big.py#Big.Inner.u big.py#Big.Inner.v big.py#Big.Inner.w
+  big.py#Big.Inner.x big.py#Big.Inner.y big.py#Big.a big.py#Big.b big.py#Big.m big.py#Big.n big.py#Edge
+  big.py#Edge.a big.py#Edge.b big.py#Edge.m big.py#Edge.n`
     .split(/\s+/)
     .join(' ');
 
-const FEW_DECLS = 'few.py#Z few.py#bare few.py#edge few.py#k few.py#lost few.py#odd few.py#wide';
+const FEW_DECLS = 'few.py#Z few.py#edge few.py#k few.py#k.bare few.py#lost few.py#odd few.py#wide';
 
 /** The payload with one node's range unreadable and its name range gone; the rest of its data kept. */
 function unlocate(payload: GraphPayload, id: string): GraphPayload {
@@ -167,8 +173,10 @@ describe('size (BMO-144 acceptance 5; R7)', () => {
     const got = sizeSmells(PAYLOAD, SMALL);
     expect(got.findings.map(show)).toStrictEqual(
       lines(`
-        size/error big.py 0:0-3:0 large class: Big has 5 members and methods (more than 4) | big.py#Big big.py#Big.a big.py#Big.b big.py#Big.c big.py#Big.m big.py#Big.n
-        size/error big.py 0:0-299:0 large module: big.py has 13 declarations (more than 6) | M:big.py ${BIG_DECLS}
+        size/error big.py 0:0-3:0 large class: Big has 5 members and methods (more than 4) | big.py#Big big.py#Big.C big.py#Big.a big.py#Big.b big.py#Big.m big.py#Big.n
+        size/error big.py 0:0-299:0 large module: big.py has 17 declarations (more than 6) | M:big.py ${BIG_DECLS}
+        size/error big.py 6:0-9:0 large class: Inner has 5 members and methods (more than 4) | big.py#Big.Inner big.py#Big.Inner.u big.py#Big.Inner.v big.py#Big.Inner.w big.py#Big.Inner.x big.py#Big.Inner.y
+        size/error big.py 22:4-22:5 long parameter list: m has 4 parameters (more than 3) | big.py#Edge.m
         size/error few.py 0:0-299:0 large module: few.py has 7 declarations (more than 6) | M:few.py ${FEW_DECLS}
         size/error few.py 2:4-2:8 long parameter list: wide has 4 parameters (more than 3) | few.py#wide
       `),
@@ -176,17 +184,33 @@ describe('size (BMO-144 acceptance 5; R7)', () => {
     expect(got.skipped).toStrictEqual({});
   });
 
-  it('a node with no name is named by its id; ANALYZE_DEFAULTS flag none of the table', () => {
-    const anon = sizes('def anon.py#q 2 n=5 noname');
-    expect(sizeSmells(anon, SMALL).findings.map(show)).toStrictEqual([
-      'size/error anon.py 1:4-1:5 long parameter list: anon.py#q has 5 parameters (more than 3) | anon.py#q',
-    ]);
+  it('a node with no name is named by its id, one with no location gives none; ANALYZE_DEFAULTS flag none of the table', () => {
+    // Round two: an unnamed TYPE_DECL, and anon.py's 7 declarations in a MODULE with no location.
+    const table = `
+      def anon.py#q 2 n=5 noname
+      class anon.py#K 4 noname
+      member anon.py#K.a 5
+      member anon.py#K.b 5
+      member anon.py#K.c 5
+      member anon.py#K.d 5
+      member anon.py#K.e 5
+    `;
+    const anon = unlocate(sizes(table), MOD('anon.py'));
+    expect(sizeSmells(anon, SMALL).findings.map(show)).toStrictEqual(
+      lines(`
+        size/error anon.py 1:4-1:5 long parameter list: anon.py#q has 5 parameters (more than 3) | anon.py#q
+        size/error anon.py 3:0-6:0 large class: anon.py#K has 5 members and methods (more than 4) | anon.py#K anon.py#K.a anon.py#K.b anon.py#K.c anon.py#K.d anon.py#K.e
+      `),
+    );
     expect(sizeSmells(PAYLOAD, ANALYZE_DEFAULTS)).toStrictEqual({ findings: [], skipped: {} });
   });
 
   it('each distinct id once, its first node', () => {
     const p = sizes('def a.py#w 3 n=4\nclass a.py#K 5\nmember a.py#K.a 6\nmember a.py#K.b 7');
-    const twice = { ...p, nodes: [...p.nodes, ...p.nodes] };
+    // Round two: the second node of each id is named, placed and counted apart from the first.
+    const moved = { range: '50:0-60:0', name_range: '50:4-50:9', params_count: 9 };
+    const shadows = p.nodes.map((n) => ({ ...n, name: 'other', data: { ...n.data, ...moved } }));
+    const twice = { ...p, nodes: [...p.nodes, ...shadows] };
     const config = withSize({ maxParams: 3, maxClassMembers: 1, maxModuleDeclarations: 3 });
     expect(sizeSmells(twice, config).findings.map(show)).toStrictEqual(
       lines(`

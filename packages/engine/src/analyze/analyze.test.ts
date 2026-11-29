@@ -842,7 +842,8 @@ describe('the engine fixture (acceptance 7)', () => {
  * big); `one` has 2 callers (fa, fb) and `two` 2 (fa, and c.py's MODULE for its module-level call);
  * `fa` has 3 callees (one, two, and the class Big). Near-misses: big.py has 1 importer, b.py and c.py
  * import 1 module each, fb has 1 usable callee (`len` is external, `missing` has no edge). Planted
- * (size, 3 / 3 / 6): `one` has 4 parameters, Big 4 members and methods, big.py 11 declarations.
+ * (size, 3 / 3 / 6): `one` and Big's `m` (round two: `self` counts) have 4 parameters, Big 4 members
+ * and methods, big.py 11 declarations.
  * Near-misses at the threshold: `two` has 3 parameters, Edge 3 (Nested is its own class). c.py's
  * `import os` has no IMPORTS edge.
  */
@@ -850,7 +851,7 @@ const HUB_SIZE_WORKSPACE = {
   'app/__init__.py': '',
   'app/util.py': 'def one(a, b, c, d):\n    return a\n\n\ndef two(a, b, c):\n    return a\n',
   'app/big.py':
-    'class Big:\n    a = 1\n    b = 2\n\n    def m(self):\n        pass\n\n    def n(self):\n        pass\n\n\n' +
+    'class Big:\n    a = 1\n    b = 2\n\n    def m(self, a, b, c):\n        pass\n\n    def n(self):\n        pass\n\n\n' +
     'class Edge:\n    a = 1\n\n    def m(self):\n        pass\n\n    def n(self):\n        pass\n\n' +
     '    class Nested:\n        z = 1\n',
   'app/a.py':
@@ -903,6 +904,7 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
       `hub/info app/a.py:4:4 method fa: fan-out 3 (distinct callees) | ${F('a.py', 'fa')} \`app/big.py\`/Big# \`app/util.py\`/one(). \`app/util.py\`/two().`,
       `size/warning app/big.py:0:0 large class: Big has 4 members and methods (more than 3) | ${BIG('TYPE_DECL', 'Big')} ${BIG('MEMBER', 'Big.a')} ${BIG('MEMBER', 'Big.b')} ${BIG('METHOD', 'Big.m')} ${BIG('METHOD', 'Big.n')}`,
       `size/warning app/big.py:0:0 large module: app/big.py has 11 declarations (more than 6) | ${M('big.py')} ${BIG_DECLS}`,
+      `size/warning app/big.py:4:8 long parameter list: m has 4 parameters (more than 3) | ${BIG('METHOD', 'Big.m')}`,
       `hub/info app/util.py:0:0 module app/util.py: fan-in 3 (modules that import it) | ${M('util.py')} ${M('a.py')} ${M('b.py')} ${M('c.py')}`,
       `hub/info app/util.py:0:4 method one: fan-in 2 (distinct callers) | ${F('util.py', 'one')} ${F('a.py', 'fa')} ${F('b.py', 'fb')}`,
       `size/warning app/util.py:0:4 long parameter list: one has 4 parameters (more than 3) | ${F('util.py', 'one')}`,
