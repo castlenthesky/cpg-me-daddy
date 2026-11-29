@@ -2202,6 +2202,33 @@ describe('toCodeDelta (decision 102)', () => {
     expect(toCodeDelta(del, [], 5, [])).toBeUndefined();
   });
 
+  // Post-implementation (sabotage engine #9): a replace-file all of whose rows the store swept is a
+  // delta all the same: its removedSymbolIds is a change the views must see (C-SINK INV-3).
+  it('swept: a replace-file whose every row was swept is a delta of removedSymbolIds alone', () => {
+    const X = '`e.py`/x.';
+    const lone: ReplaceFileOp = {
+      kind: 'replace-file',
+      file: wp('e.py'),
+      seq: 2,
+      revision_id: 'r',
+      nodes: [
+        { label: 'FILE', key: 'e.py', properties: { loc: 0 } },
+        { label: 'SYMBOL', key: X, properties: { fqn: X, language: 'python', kind: 'variable' } },
+      ],
+      edges: [],
+    };
+    expect(toCodeDelta(lone, [], 6, [X])).toStrictEqual({
+      seq: 6,
+      file: 'e.py',
+      revision_id: 'r',
+      producer: 'code',
+      addedNodes: [],
+      addedEdges: [],
+      removedNodeIds: [],
+      removedSymbolIds: [X],
+    });
+  });
+
   it('swept: a replace-file leaves out the rows it names and every edge that ends on one', () => {
     const X = '`pkg/m.py`/x.';
     const withX: ReplaceFileOp = {

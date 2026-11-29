@@ -503,6 +503,17 @@ describe('GraphVisualizer.applyDelta', () => {
 
   // Post-implementation (sabotage #72): a removed node's edges leave the edge set, so re-adding the
   // node does not resurrect them (the archive's phantom-edge hazard).
+  // Post-implementation (sabotage inspector #3): a swept SYMBOL's edges leave the edge set too, so
+  // re-adding the SYMBOL does not resurrect them (the phantom-edge hazard of sabotage #72).
+  it("does not bring back a swept SYMBOL's edges when the SYMBOL is re-added", () => {
+    const { viz, surface, legend } = mount();
+    viz.render(P2);
+    viz.applyDelta(delta({ removedSymbolIds: ['s'] }));
+    expect(legend.texts('relationship')).toEqual(['Has entry (1)']);
+    viz.applyDelta(delta({ addedNodes: [node('s', 'SYMBOL', 'sym')] }));
+    expect(surface.links).toEqual([0, 1]);
+  });
+
   it("does not bring back a removed node's edges when the node is re-added", () => {
     const { viz, surface } = mount();
     viz.render(P1);
