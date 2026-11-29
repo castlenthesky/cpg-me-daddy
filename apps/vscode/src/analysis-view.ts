@@ -2,8 +2,8 @@
 // diagnostics data, in plain node. extension.ts turns each entry into a vscode.Diagnostic with source
 // 'cpg' and code the rule id, in the one DiagnosticCollection('cpg') beside verify's entries.
 
-import type { AnalyzeResult, AnalyzeRuleId } from '@cpg/engine';
-import type { SourceRange, WorkspacePath } from '@cpg/model';
+import type { AnalyzeResult, AnalyzeRuleId, FindingSeverity } from '@cpg/engine';
+import { isWorkspacePath, WORKSPACE_ROOT, type SourceRange, type WorkspacePath } from '@cpg/model';
 
 /** One finding as a diagnostic. */
 export interface AnalysisDiagnostic {
@@ -18,12 +18,29 @@ export interface AnalysisDiagnostic {
   readonly message: string;
 }
 
+const SEVERITY: Record<FindingSeverity, AnalysisDiagnostic['severity']> = {
+  error: 'Error',
+  warning: 'Warning',
+  info: 'Information',
+};
+
 /**
  * One entry per finding, in the result's order. A finding whose file is not a well-formed workspace
  * path, or is the root, has no entry (verificationDiagnostics' rule): no file the human can open
  * holds it, so it is in the log's finding count and nowhere else.
  */
-// SEAT
-export function analysisDiagnostics(_result: AnalyzeResult): readonly AnalysisDiagnostic[] {
-  throw new Error('SEAT: analysisDiagnostics (U6d.2b)');
+// REAL
+export function analysisDiagnostics(result: AnalyzeResult): readonly AnalysisDiagnostic[] {
+  const entries: AnalysisDiagnostic[] = [];
+  for (const finding of result.findings) {
+    if (!isWorkspacePath(finding.file) || finding.file === WORKSPACE_ROOT) continue;
+    entries.push({
+      filePath: finding.file,
+      range: finding.range,
+      severity: SEVERITY[finding.severity],
+      ruleId: finding.ruleId,
+      message: finding.message,
+    });
+  }
+  return entries;
 }

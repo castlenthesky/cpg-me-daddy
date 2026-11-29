@@ -3,16 +3,24 @@
 // graph current (controller decisions 70 to 74); sprint 26 sends each batch's deltas (decision 83). U6d.2b
 // (BMO-145, controller decision 162): each verify run that is shown also runs `cpg analyze`'s rules.
 
-import type {
-  AnalyzeConfig,
-  AnalyzeResult,
-  CpgEngine,
-  EngineConfig,
-  EngineSession,
-  WatchEvent,
+import {
+  analyze,
+  type AnalyzeConfig,
+  type AnalyzeResult,
+  type CpgEngine,
+  type EngineConfig,
+  type EngineSession,
+  type WatchEvent,
 } from '@cpg/engine';
 import { parseWebviewMessage } from '@cpg/inspector';
-import type { GraphDelta, GraphPayload, ThemeSnapshot, VerificationReport } from '@cpg/model';
+import type {
+  Epoch,
+  GraphDelta,
+  GraphPayload,
+  Seq,
+  ThemeSnapshot,
+  VerificationReport,
+} from '@cpg/model';
 import type { FilesystemProbe, SourceOpener } from './contract';
 import { serializeError } from './errors';
 import { PanelGraphHost } from './graph-host';
@@ -73,6 +81,10 @@ interface Judge {
   readonly scheduler: VerifyScheduler;
   /** On the scope the graph held was indexed with. */
   probe: FilesystemProbe;
+  /** The rules' settings: the configuration of the watch whose first graph began the epoch. */
+  analyze: AnalyzeConfig;
+  /** The graph analysed last. undefined: none yet. */
+  analysed: { epoch: Epoch; seq: Seq } | undefined;
 }
 
 /** What a started watch refreshes with: its configuration, its engine and its one session. */
@@ -554,8 +566,12 @@ export class GraphSession {
     if (!watch.delivered) {
       watch.delivered = true;
       const probe = workspaceProbe(this.options.fileSystem, workspace.config);
-      if (this.judge === undefined) this.judge = this.newJudge(probe);
-      else this.judge.probe = probe;
+      const rules = workspace.config.analyze;
+      if (this.judge === undefined) this.judge = this.newJudge(probe, rules);
+      else {
+        this.judge.probe = probe;
+        this.judge.analyze = rules;
+      }
       await this.host.onSnapshot(payload, { seq: payload.seq, cause: 'initial' });
       const warnings = [...workspace.warnings, ...watch.readyWarnings];
       if (warnings.length > 0 && this.isCurrent(watch)) {
@@ -566,9 +582,11 @@ export class GraphSession {
     await this.host.onSnapshot(payload, { seq: payload.seq, cause: 'catch-up' });
   }
 
-  private newJudge(probe: FilesystemProbe): Judge {
+  private newJudge(probe: FilesystemProbe, rules: AnalyzeConfig): Judge {
     const judge: Judge = {
       probe,
+      analyze: rules,
+      analysed: undefined,
       scheduler: new VerifyScheduler({
         verify: () => this.host.verify(judge.probe),
         onReport: (report) => {
@@ -582,6 +600,7 @@ export class GraphSession {
             );
           }
           this.options.onReport(report);
+          this.analyse(judge, report);
         },
         onError: (thrown) =>
           this.fail(`CPG: verify failed: ${serializeError(thrown).message}`, thrown),
@@ -590,5 +609,26 @@ export class GraphSession {
       }),
     };
     return judge;
+  }
+
+  /**
+   * The rules on the graph a shown report judged (decision 162). Once per (epoch, seq). A throw from
+   * analyze or onAnalysis is logged and onAnalysis is given undefined; nothing is shown.
+   */
+  private analyse(judge: Judge, report: VerificationReport): void {
+    const seen = judge.analysed;
+    if (seen !== undefined && seen.epoch === report.epoch && seen.seq === report.seq) return;
+    judge.analysed = { epoch: report.epoch, seq: report.seq };
+    const start = performance.now();
+    try {
+      const result = (this.options.analyze ?? analyze)(this.host.snapshot(), judge.analyze);
+      this.log.info(
+        `analyze at seq ${String(report.seq)}: ${String(result.findings.length)} findings in ${elapsed(start)} ms`,
+      );
+      this.options.onAnalysis(result);
+    } catch (thrown) {
+      this.log.error(`CPG: analyze failed: ${serializeError(thrown).message}`, asError(thrown));
+      this.options.onAnalysis(undefined);
+    }
   }
 }

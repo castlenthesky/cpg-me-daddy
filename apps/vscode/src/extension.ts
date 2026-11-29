@@ -12,6 +12,7 @@ import {
   GRAPH_VIEW_TYPE,
   graphPanelSerializer,
 } from './adapters/webview-transport';
+import { analysisDiagnostics, type AnalysisDiagnostic } from './analysis-view';
 import { GraphSession } from './graph-session';
 import { pageDirectory } from './panel-page';
 import { panelTheme } from './theme';
@@ -25,6 +26,18 @@ function toDiagnostic({ message, checkId }: VerificationDiagnostic): vscode.Diag
   const diagnostic = new vscode.Diagnostic(new vscode.Range(0, 0, 0, 0), message);
   diagnostic.source = 'cpg';
   diagnostic.code = checkId;
+  return diagnostic;
+}
+
+function toAnalysisDiagnostic(entry: AnalysisDiagnostic): vscode.Diagnostic {
+  const { range } = entry;
+  const diagnostic = new vscode.Diagnostic(
+    new vscode.Range(range.startRow, range.startColumn, range.endRow, range.endColumn),
+    entry.message,
+    vscode.DiagnosticSeverity[entry.severity],
+  );
+  diagnostic.source = 'cpg';
+  diagnostic.code = entry.ruleId;
   return diagnostic;
 }
 
@@ -49,6 +62,13 @@ export function activate(context: vscode.ExtensionContext): void {
   const statusBar = vscode.window.createStatusBarItem('cpg.verify', vscode.StatusBarAlignment.Left);
   statusBar.command = 'cpg.verify';
   const diagnostics = vscode.languages.createDiagnosticCollection('cpg');
+  let verify: [vscode.Uri, vscode.Diagnostic[]][] = [];
+  let analysis: [vscode.Uri, vscode.Diagnostic[]][] = [];
+  const showDiagnostics = (): void => {
+    diagnostics.clear();
+    // VS Code merges the entries of one file.
+    diagnostics.set([...verify, ...analysis]);
+  };
 
   const session = new GraphSession({
     root,
@@ -70,17 +90,22 @@ export function activate(context: vscode.ExtensionContext): void {
       statusBar.text = text;
       statusBar.tooltip = tooltip;
       statusBar.show();
-      diagnostics.clear();
-      // VS Code merges the entries of one file.
-      diagnostics.set(
-        verificationDiagnostics(report).map((entry) => [
-          uriOf(entry.filePath),
-          [toDiagnostic(entry)],
-        ]),
-      );
+      verify = verificationDiagnostics(report).map((entry) => [
+        uriOf(entry.filePath),
+        [toDiagnostic(entry)],
+      ]);
+      showDiagnostics();
     },
-    // SEAT (U6d.2b): the analysis entries of the `cpg` collection.
-    onAnalysis: () => undefined,
+    onAnalysis: (result) => {
+      analysis =
+        result === undefined
+          ? []
+          : analysisDiagnostics(result).map((entry) => [
+              uriOf(entry.filePath),
+              [toAnalysisDiagnostic(entry)],
+            ]);
+      showDiagnostics();
+    },
     showWarning: (text) => {
       void vscode.window.showWarningMessage(text);
     },

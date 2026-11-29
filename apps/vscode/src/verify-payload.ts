@@ -4,6 +4,7 @@
 
 import {
   filesystemReconciliation,
+  identityInvariants,
   idUniqueness,
   renderReconciliation,
   revisionReconciliation,
@@ -79,7 +80,9 @@ async function digestAll(
  *   file is admitted when listFiles names it (repeats count once, stop-list 84) and it has a digest:
  *   the walker admits only what it can read. A FILE's path is its `path` property, or its id when
  *   that is not a string, so a FILE with no path is an offender rather than dropped.
- * - identity-invariants, resolution-health: `unavailable` until U6c, with the engine's wording.
+ * - identity-invariants: `identityInvariants` on the payload (U6d.2b). resolution-health stays
+ *   `unavailable` (the host holds no ResolveRecord), detail
+ *   `resolution-health is computed from U6c (no ResolveReport yet)`.
  * - id-uniqueness: over every payload node id, as one list (I-10).
  * - render-reconciliation: the latest render-report against the payload's own node count (I-10, I-19;
  *   decision 25). With no report it is `unavailable`, detail
@@ -137,13 +140,7 @@ export async function verifyPayload(
           asOfSeq,
         )
       : unavailableCheck('filesystem-reconciliation', asOfSeq, listed.detail),
-    // SEAT: the panel does not compute identity-invariants or resolution-health yet; engine.verify
-    // does from U6c.2a, out of its own resolve pass, which the host does not hold.
-    unavailableCheck(
-      'identity-invariants',
-      asOfSeq,
-      'identity-invariants is computed from U6c (no code tier yet)',
-    ),
+    identityInvariants(payload, asOfSeq),
     idUniqueness([payload.nodes.map((node) => node.id)], asOfSeq),
     renderReconciliation({
       payloadSeq: asOfSeq,
@@ -154,6 +151,7 @@ export async function verifyPayload(
     digested.ok
       ? revisionReconciliation(digested.value, graphFiles, staleNodes, asOfSeq)
       : unavailableCheck('revision-reconciliation', asOfSeq, digested.detail),
+    // The host holds no ResolveRecord.
     unavailableCheck(
       'resolution-health',
       asOfSeq,

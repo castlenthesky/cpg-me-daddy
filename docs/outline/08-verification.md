@@ -23,7 +23,7 @@ Exit codes: `0` all checks pass · `3` a check failed (the tool worked; the grap
 | check id | catches | asserts | source of truth | first live |
 |---|---|---|---|---|
 | `filesystem-reconciliation` | dropped subtree (C1) | the set of files the walker admits on disk equals the set of FILE nodes, per directory; offenders named per directory | walker + `store.fileStates()` | U2a |
-| `identity-invariants` | orphaned symbol (C2) | every `CALLS`/`IMPORTS` target `SYMBOL` has a `DEFINES` edge from some file, **or** the edge's status is non-resolved (the target must *exist*, not merely have a resolution recorded); no node id is the virtual root | `store.readFile` over the payload | U6c.2a (`unavailable` before) |
+| `identity-invariants` | orphaned symbol (C2) | every `CALLS`/`IMPORTS` target `SYMBOL` has a `DEFINES` edge from some file, **or** the edge's status is non-resolved (the target must *exist*, not merely have a resolution recorded); no node id is the virtual root | `store.readFile` over the payload | U6c.2a (`unavailable` before); the panel's verify computes it from U6d.2b |
 | `id-uniqueness` | duplicated cluster (C3a) | node ids are unique in the store/payload | `store.nodeKeys(label)` | U2a |
 | `render-reconciliation` | silent renderer dedupe (C3b: 699 payload nodes rendered and *reported* as 658) | `renderedNodeCount === payload.nodes.length` | the renderer's `render-report` message | U2b; **`unavailable`** whenever no renderer consumer is enabled (ND-8) |
 | `revision-reconciliation` | stale subgraph (C4) | every `:CPG` node's `revision_id` equals its `FILE`'s; every `FILE`'s `revision_id` equals sha256 of the bytes on disk | `store.staleNodes()` (one indexed query) + `FilesystemProbe.digest` | U2a (files), U6 (code tier) |
