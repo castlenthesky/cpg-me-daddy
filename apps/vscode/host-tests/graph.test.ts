@@ -58,11 +58,11 @@ const REPORT_MS = 20_000;
 const FOLLOW_MS = 10_000;
 const VERIFY_STATES = {
   'filesystem-reconciliation': 'pass',
-  'identity-invariants': 'unavailable', // until U6c
+  'identity-invariants': 'pass', // U6d.2b (decision 162e): on the panel's payload
   'id-uniqueness': 'pass',
   'render-reconciliation': 'pass',
   'revision-reconciliation': 'pass',
-  'resolution-health': 'unavailable', // until U6c
+  'resolution-health': 'unavailable', // the host holds no ResolveRecord
 };
 
 const extension = vscode.extensions.all.find(
@@ -160,6 +160,33 @@ const cpgDiagnostics = () =>
             `${vscode.workspace.asRelativePath(at, false)} ${message.split(':')[0] ?? ''}`,
         ),
     );
+
+/**
+ * U6d.2b: cpg's diagnostics of the two rules the analysis suite plants, as `<file> <code> <severity>
+ * <range> <message>` (rows and columns from 0, as VS Code counts them), sorted.
+ */
+const analysisRows = () =>
+  vscode.languages
+    .getDiagnostics()
+    .flatMap(([at, found]) =>
+      found.flatMap(({ source, code, severity, range, message }) => {
+        if (source !== 'cpg' || (code !== 'import-cycle' && code !== 'size')) return [];
+        const { start, end } = range;
+        const where = `${String(start.line)}:${String(start.character)}-${String(end.line)}:${String(end.character)}`;
+        const file = vscode.workspace.asRelativePath(at, false);
+        return [`${file} ${code} ${vscode.DiagnosticSeverity[severity]} ${where} ${message}`];
+      }),
+    )
+    .toSorted();
+/** The analysis rows once `done` accepts them, polling, or the last ones after FOLLOW_MS. */
+async function analysed(done: (rows: readonly string[]) => boolean): Promise<readonly string[]> {
+  const deadline = Date.now() + FOLLOW_MS;
+  for (;;) {
+    const rows = analysisRows();
+    if (done(rows) || Date.now() > deadline) return rows;
+    await delay(50);
+  }
+}
 
 suite('the graph in VS Code', () => {
   let renderer: string | undefined;
@@ -421,6 +448,45 @@ suite('the graph in VS Code', () => {
 
     test('rejects for a file that is not there', async () => {
       await assert.rejects(opener.open({ filePath: workspacePath('gone.py') }));
+    });
+  });
+
+  // U6d.2b (BMO-145 acceptance 3; controller decision 162): `cpg analyze`'s findings are VS Code's
+  // diagnostics, and follow the disk. Last: it writes two python files of its own, then removes them.
+  // Expected values: the rules' doc comments; a finding is at its node's `nameRange ?? range`: an IMPORT
+  // spans its statement (ladder rung 06), a METHOD has its name's (decision 113).
+  suite('cpg analyze as diagnostics (U6d.2b)', () => {
+    const P = 'cycle_p.py';
+    const Q = 'cycle_q.py';
+    const body = '\n\ndef wide(a, b, c, d, e, f, g, h):\n    return a\n';
+    const SIZE_ROW = `${Q} size Information 3:4-3:8 long parameter list: wide has 8 parameters (more than 7)`;
+    teardown(async () => {
+      await Promise.all([rm(join(root, P), { force: true }), rm(join(root, Q), { force: true })]);
+      const back = `pass ${String(FILES)}/${String(FILES)}`;
+      const settled = await verdict((report) => fileCount(report) === back);
+      assert.equal(fileCount(settled), back, 'the fixture is back');
+      assert.deepEqual(await analysed((rows) => rows.length === 0), []);
+    });
+
+    test('a planted cycle and a long parameter list are shown; the fixed cycle leaves', async () => {
+      await openGraph();
+      const planted = Date.now();
+      await writeFile(join(root, Q), `import cycle_p\n${body}`);
+      await writeFile(join(root, P), 'import cycle_q\n');
+      const shown = await analysed((rows) => rows.length === 2);
+      const shownMs = Date.now() - planted;
+      assert.deepEqual(shown, [
+        `${P} import-cycle Warning 0:0-0:14 import cycle: ${P} -> ${Q} -> ${P}`,
+        SIZE_ROW,
+      ]);
+      const fixed = Date.now();
+      await writeFile(join(root, Q), `# no import\n${body}`);
+      const left = await analysed((rows) => rows.length === 1);
+      const leftMs = Date.now() - fixed;
+      console.log(
+        `VS Code ${vscode.version}: analysis diagnostics shown ${String(shownMs)} ms after the write, the fixed cycle's gone ${String(leftMs)} ms after its fix`,
+      );
+      assert.deepEqual(left, [SIZE_ROW]);
     });
   });
 });

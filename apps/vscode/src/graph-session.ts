@@ -1,8 +1,16 @@
 // REAL (U3.1.1 part 4, BMO-52): the extension's flows (controller decision 38), in plain node. Owns the host,
 // the verify scheduler and the panel; extension.ts gives it VS Code. U4.2.2 (BMO-132): one watch keeps the
-// graph current (controller decisions 70 to 74); sprint 26 sends each batch's deltas (decision 83).
+// graph current (controller decisions 70 to 74); sprint 26 sends each batch's deltas (decision 83). U6d.2b
+// (BMO-145, controller decision 162): each verify run that is shown also runs `cpg analyze`'s rules.
 
-import type { CpgEngine, EngineConfig, EngineSession, WatchEvent } from '@cpg/engine';
+import type {
+  AnalyzeConfig,
+  AnalyzeResult,
+  CpgEngine,
+  EngineConfig,
+  EngineSession,
+  WatchEvent,
+} from '@cpg/engine';
 import { parseWebviewMessage } from '@cpg/inspector';
 import type { GraphDelta, GraphPayload, ThemeSnapshot, VerificationReport } from '@cpg/model';
 import type { FilesystemProbe, SourceOpener } from './contract';
@@ -45,6 +53,13 @@ export interface GraphSessionOptions {
   readonly after: VerifySchedulerOptions['after'];
   /** Each finished verify run's report, for the status bar and the diagnostics. */
   readonly onReport: (report: VerificationReport) => void;
+  /**
+   * Each analyze run's result, for the diagnostics (U6d.2b). undefined: that run, or this callback
+   * with its result, threw, so no result holds for the graph now (decision 162d).
+   */
+  readonly onAnalysis: (result: AnalyzeResult | undefined) => void;
+  /** The rules: @cpg/engine's `analyze` when absent. Tests give a stand-in. */
+  readonly analyze?: (payload: GraphPayload, config: AnalyzeConfig) => AnalyzeResult;
   readonly showWarning: (text: string) => void;
   readonly showError: (text: string) => void;
   /**
@@ -131,6 +146,13 @@ interface Watch {
  *   not disposed, so nothing a replaced engine was still delivering lands in the new graph.
  * - A watch is live from its start until its `closed` (or the end of a start that failed). While one is
  *   live, `cpg.openGraph` and a restored panel start nothing (decision 72, BMO-109).
+ * - Analyze (U6d.2b, controller decision 162a): a verify report that is shown is a current one
+ *   (decision 73), so the graph held is the one it judged. Once onReport has been given it, `analyze(
+ *   host.snapshot(), config.analyze)` runs on that graph, `config` being the configuration of the watch
+ *   whose first graph began the epoch, and onAnalysis is given the result. One run per graph, by its
+ *   (epoch, seq): a render-report or `cpg.verify` that judges the same graph again analyses nothing.
+ *   It has verify's debounce and no timer of its own. When onReport throws, the graph waits for the
+ *   next run that is shown. Each run logs `analyze at seq <seq>: <n> findings in <ms> ms` (info).
  *
  * One message says what happened:
  * - a warning `CPG: <warnings joined by '; '>` after the first snapshot, when there are any: the
@@ -143,7 +165,10 @@ interface Watch {
  *   (or a watch() that rejects); `CPG: the graph refresh failed: <message>` for a refresh that throws
  *   (the watch goes on); `CPG: cannot close the graph store: <message>`. The graph already held
  *   stays, and so does what verify judges it by;
- * - an error `CPG: verify failed: <message>` for what a verify run, or onReport, threw.
+ * - an error `CPG: verify failed: <message>` for what a verify run, or onReport, threw;
+ * - in the log only, an error `CPG: analyze failed: <message>` with the stack, for what analyze, or
+ *   onAnalysis with its result, threw (decision 162d). onAnalysis is then given undefined; the verify
+ *   report was given to onReport before.
  * Nothing is said after dispose. Nothing asks for a verify run before the first graph. A verify run
  * whose graph moved while it ran is shown nowhere (decision 73). No public method rejects.
  */

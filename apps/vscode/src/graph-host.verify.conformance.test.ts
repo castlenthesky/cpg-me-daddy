@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { createEngine, walkWorkspace } from '@cpg/engine';
+import { createEngine, identityInvariants, walkWorkspace } from '@cpg/engine';
 import {
   applyGraphDelta,
   isWorkspacePath,
@@ -30,9 +30,13 @@ const UNIQUE = 'id-uniqueness';
 const RENDER = 'render-reconciliation';
 const REVISION = 'revision-reconciliation';
 const IN_ORDER = [FS, 'identity-invariants', UNIQUE, RENDER, REVISION, 'resolution-health'];
-/** Every check that can be computed passes; the other two are the engine's SEATs until U6c. */
-const ALL_PASS = 'pass unavailable pass pass pass unavailable';
-const ONLY_REVISION_FAILS = 'pass unavailable pass pass fail unavailable';
+/**
+ * Every check that can be computed passes. U6d.2b (controller decision 162e, stop-list 216):
+ * identity-invariants is computed on the panel's payload; resolution-health is unavailable, since the
+ * host holds no ResolveRecord.
+ */
+const ALL_PASS = 'pass pass pass pass pass unavailable';
+const ONLY_REVISION_FAILS = 'pass pass pass pass fail unavailable';
 
 function path(value: string): WorkspacePath {
   if (!isWorkspacePath(value)) throw new Error(`not a workspace path: ${value}`);
@@ -204,17 +208,46 @@ describe('I-18: all six checks, in enum order, stamped with the seq and epoch of
     const base = { observed: 0, expected: 0, localisedTo: [], asOfSeq: 4 };
     const unavailable = { ...base, state: 'unavailable' };
     const pass = { ...base, state: 'pass' };
-    const identity = 'identity-invariants is computed from U6c (no code tier yet)';
     const health = 'resolution-health is computed from U6c (no ResolveReport yet)';
     const checks = [
       { ...pass, id: FS, observed: 2, expected: 2 },
-      { ...unavailable, id: 'identity-invariants', detail: identity },
+      { ...pass, id: 'identity-invariants' },
       { ...pass, id: UNIQUE, observed: 4, expected: 4 },
       { ...pass, id: RENDER, observed: 4, expected: 4 },
       { ...pass, id: REVISION },
       { ...unavailable, id: 'resolution-health', detail: health },
     ];
     expect(report).toStrictEqual({ epoch: 1, seq: 4, state: 'unavailable', checks });
+  });
+
+  // U6d.2b (controller decision 162e, stop-list 216): @cpg/engine's identityInvariants, on the payload.
+  it("identity-invariants judges the panel's payload: a missing target, an undefined one, a virtual root id", async () => {
+    const nodes: GraphNode[] = [
+      ...P.nodes,
+      { id: 'call', type: 'CALL', data: { file: 'src/b.py', revision_id: 'rb' } },
+      { id: 'imp', type: 'IMPORT', data: { file: 'src/b.py', revision_id: 'rb' } },
+      { id: 'sym:defined', type: 'SYMBOL' },
+      { id: 'sym:nobody', type: 'SYMBOL' },
+      { id: 'sym:outside', type: 'SYMBOL' },
+      { id: '__root__', type: 'DIRECTORY' },
+    ];
+    const edges = [
+      ...P.edges,
+      { source: 'm', target: 'sym:defined', type: 'DEFINES' },
+      { source: 'imp', target: 'sym:defined', type: 'IMPORTS', data: { status: 'resolved' } },
+      { source: 'imp', target: 'sym:outside', type: 'IMPORTS', data: { status: 'external' } },
+      { source: 'call', target: 'm', type: 'CALLS' },
+      { source: 'imp', target: 'sym:nobody', type: 'IMPORTS', data: { status: 'resolved' } },
+    ];
+    const payload: GraphPayload = { ...P, nodes, edges };
+    const { host } = await showing(payload);
+    const report = await host.verify(new FakeProbe());
+    expect(row(report, 'identity-invariants')).toBe('fail 3/0 __root__ call imp');
+    expect(find(report, 'identity-invariants')?.detail).toBe(
+      '1 missing target, 1 undefined target, 1 virtual root id',
+    );
+    expect(find(report, 'identity-invariants')).toStrictEqual(identityInvariants(payload, 4));
+    expect(report.state).toBe('fail');
   });
 
   it('seq -1 is where an indexed graph is until U4, not "no graph": judged like any other', async () => {
@@ -393,7 +426,7 @@ describe('decision 29: a probe that throws is unavailable with the error, never 
   it.each(failing)('listFiles %s: both disk checks', async (_how, listFiles) => {
     const { host, page } = await showing();
     const report = await host.verify({ listFiles, digest: () => Promise.resolve('ra') });
-    expect(states(report)).toBe('unavailable unavailable pass pass unavailable unavailable');
+    expect(states(report)).toBe('unavailable pass pass pass unavailable unavailable');
     expect(row(report, FS)).toBe('unavailable 0/0');
     expect([find(report, FS)?.detail, find(report, REVISION)?.detail]).toEqual([said, said]);
     expect(report).toMatchObject({ epoch: 1, seq: 4, state: 'unavailable' });
@@ -406,7 +439,7 @@ describe('decision 29: a probe that throws is unavailable with the error, never 
       listFiles: () => new FakeProbe().listFiles(),
       digest: (at) => (at === 'src/b.py' ? fail() : Promise.resolve('ra')),
     });
-    expect(states(report)).toBe('pass unavailable pass pass unavailable unavailable');
+    expect(states(report)).toBe('pass pass pass pass unavailable unavailable');
     expect(find(report, REVISION)?.detail).toBe(said);
   });
 
@@ -452,10 +485,11 @@ describe('I-10, I-19: render-reconciliation', () => {
 
   it('is stale when the report lags the payload, and passes once the page has drawn it', async () => {
     const { host, page } = await showing();
-    const edge = delta(5, { addedEdges: [{ source: 'm', target: 'm', type: 'CALLS' }] });
+    // U6d.2b: not a CALLS edge, which identity-invariants now reads (a METHOD is no SYMBOL).
+    const edge = delta(5, { addedEdges: [{ source: 'm', target: 'm', type: 'IN_SCOPE' }] });
     await host.onDelta(edge, { seq: 5, cause: 'live' });
     const lagging = await host.verify(new FakeProbe());
-    expect(states(lagging)).toBe('pass unavailable pass stale pass unavailable');
+    expect(states(lagging)).toBe('pass pass pass stale pass unavailable');
     expect(lagging).toMatchObject({ state: 'stale', seq: 5 });
     page.send(drew(1, 5, 4));
     expect(states(await host.verify(new FakeProbe()))).toBe(ALL_PASS);
@@ -611,9 +645,9 @@ describe("the engine's own payload, a real directory and a real sha256", () => {
     const agreed = async () => {
       const panel = await host.verify(probe);
       const cli = await engine.verify(session, { root }, null);
-      // U6c.2a: the engine computes identity-invariants and resolution-health from its resolve
-      // pass; the panel's verify does not yet (both unavailable there), so they are not shared rows.
-      const ENGINE_ONLY = new Set([RENDER, 'identity-invariants', 'resolution-health']);
+      // U6c.2a: the engine computes resolution-health from its resolve pass, which the panel does
+      // not hold (unavailable there). U6d.2b (decision 162e): identity-invariants is a shared row.
+      const ENGINE_ONLY = new Set([RENDER, 'resolution-health']);
       const differ = IN_ORDER.filter((id) => !ENGINE_ONLY.has(id)).filter(
         (id) => !isDeepStrictEqual(find(panel, id), find(cli, id)),
       );

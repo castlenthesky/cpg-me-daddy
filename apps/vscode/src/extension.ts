@@ -79,6 +79,8 @@ export function activate(context: vscode.ExtensionContext): void {
         ]),
       );
     },
+    // SEAT (U6d.2b): the analysis entries of the `cpg` collection.
+    onAnalysis: () => undefined,
     showWarning: (text) => {
       void vscode.window.showWarningMessage(text);
     },

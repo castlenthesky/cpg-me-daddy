@@ -12,7 +12,11 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  ANALYZE_DEFAULTS,
+  analyze,
   createEngine,
+  type AnalyzeConfig,
+  type AnalyzeResult,
   type CpgEngine,
   type EngineConfig,
   type EngineSession,
@@ -61,8 +65,9 @@ const CONFIG = 'cpg.config.yaml';
 // reversed) the real watch's ready carries that same report; the panel shows whichever it is given.
 const U6B = 'no extractor for typescript yet (U6b)';
 const THEME: ThemeSnapshot = { kind: 'dark', nodeColors: {}, defaultNodeColor: '#999999' };
-const ALL_PASS = 'pass unavailable pass pass pass unavailable';
-const NOT_DRAWN = 'pass unavailable pass unavailable pass unavailable';
+// U6d.2b (controller decision 162e, stop-list 216): identity-invariants is computed on the panel's payload.
+const ALL_PASS = 'pass pass pass pass pass unavailable';
+const NOT_DRAWN = 'pass pass pass unavailable pass unavailable';
 const READY = { type: 'ready', protocol: 1 };
 const STORE = { host: '127.0.0.1', port: 6382, graph: 'cpg' };
 const allMicrotasks = () =>
@@ -405,6 +410,8 @@ interface SetUp {
   readonly opener?: SourceOpener;
   readonly closeFails?: boolean;
   readonly onReport?: (report: VerificationReport) => void;
+  readonly onAnalysis?: (result: AnalyzeResult | undefined) => void;
+  readonly analyze?: (payload: GraphPayload, config: AnalyzeConfig) => AnalyzeResult;
   readonly log?: Logger;
   readonly grammarDir?: string;
   readonly runtimeDir?: string;
@@ -415,6 +422,7 @@ function setUp(over: SetUp = {}) {
   const log: string[] = [];
   const messages: string[] = [];
   const reports: VerificationReport[] = [];
+  const analyses: (AnalyzeResult | undefined)[] = [];
   const panels: FakeSurface[] = [];
   const engines: EngineConfig[] = [];
   const connects: unknown[] = [];
@@ -506,6 +514,11 @@ function setUp(over: SetUp = {}) {
       reports.push(report);
       over.onReport?.(report);
     },
+    onAnalysis: (result) => {
+      analyses.push(result);
+      over.onAnalysis?.(result);
+    },
+    ...(over.analyze === undefined ? {} : { analyze: over.analyze }),
     showWarning: (text) => say(`warning: ${text}`),
     showError: (text) => say(`error: ${text}`),
     ...(over.log === undefined ? {} : { log: over.log }),
@@ -573,6 +586,7 @@ function setUp(over: SetUp = {}) {
     log,
     messages,
     reports,
+    analyses,
     panels,
     engines,
     connects,
@@ -719,7 +733,7 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
     ]);
     const report = await s.session.verify();
     expect([report?.epoch, report?.seq, s.engines.length, s.closes]).toEqual([1, 2, 1, []]);
-    expect(states(report)).toBe('pass unavailable pass unavailable pass unavailable');
+    expect(states(report)).toBe('pass pass pass unavailable pass unavailable');
   });
 
   // Reworked in sprint 26: only a gap asks for a refresh after ready, so the gaps drive it.
@@ -1109,7 +1123,7 @@ describe('a verify run that finishes after a newer graph landed (decision 73, BM
     const fresh = s.reports[1];
     expect([answer, fresh?.epoch, fresh?.seq, s.reports.length]).toEqual([fresh, 1, 1, 2]);
     // The page drew seq 0, so its report lags the graph judged (I-19).
-    expect(states(fresh)).toBe('pass unavailable pass stale pass unavailable');
+    expect(states(fresh)).toBe('pass pass pass stale pass unavailable');
     expect(s.page().verifications.map(stamp)).toEqual(['1/0', '1/1']);
   });
 
@@ -1377,7 +1391,7 @@ describe('cpg.verify', () => {
     expect(await s.verified()).toBe(ALL_PASS);
     // Same length, same names: only the bytes differ.
     await writeFile(join(root, 'a.ts'), 'A');
-    expect(await s.verified()).toBe('pass unavailable pass pass fail unavailable');
+    expect(await s.verified()).toBe('pass pass pass pass fail unavailable');
     expect(s.reports.at(-1)?.checks[4]?.localisedTo).toEqual(['a.ts']);
     // At once, in place of the debounced run.
     expect(pending(s.timers)).toEqual([]);
@@ -1419,7 +1433,7 @@ describe('cpg.verify', () => {
     ]);
     s.page().draw({ renderedNodeCount: 1 });
     await s.scheduledRun();
-    expect(states(s.reports[2])).toBe('pass unavailable pass fail pass unavailable');
+    expect(states(s.reports[2])).toBe('pass pass pass fail pass unavailable');
   });
 
   it('is not asked for before there is a graph, whatever the page reports', async () => {
@@ -1470,7 +1484,7 @@ describe('what cpg.verify resolves with', () => {
     expect(states(fine)).toBe(ALL_PASS);
     await writeFile(join(root, 'a.ts'), 'A');
     const stale = await s.session.verify();
-    expect(states(stale)).toBe('pass unavailable pass pass fail unavailable');
+    expect(states(stale)).toBe('pass pass pass pass fail unavailable');
     expect([stale?.epoch, stale?.seq]).toEqual([1, 0]);
     expect([s.reports.length, s.reports[0], s.reports[1]]).toEqual([2, fine, stale]);
   });
@@ -1494,6 +1508,173 @@ describe('what cpg.verify resolves with', () => {
     s.session.dispose();
     expect([await going, await s.session.verify()]).toEqual([undefined, undefined]);
     expect(s.reports).toHaveLength(1);
+  });
+});
+
+// U6d.2b (BMO-145 acceptance 3; controller decision 162): `cpg analyze`'s rules in the verify run that is
+// shown. Expected values: decision 162, graph-session.ts's doc comment, and the rules' doc comments for
+// the two findings planted (import-cycle and size exist on master; no assertion reads another rule).
+const PLANTED = {
+  'p.py': 'import q\n',
+  'q.py': 'import p\n\n\ndef wide(a, b, c, d, e, f, g, h):\n    return a\n',
+};
+const CYCLE_FINDING = 'import-cycle warning p.py import cycle: p.py -> q.py -> p.py';
+const SIZE_FINDING = 'size info q.py long parameter list: wide has 8 parameters (more than 7)';
+/** The planted findings of a result, as `<rule> <severity> <file> <message>`. */
+const planted = (result: AnalyzeResult | undefined): string[] =>
+  (result?.findings ?? [])
+    .filter(({ ruleId }) => ruleId === 'import-cycle' || ruleId === 'size')
+    .map(({ ruleId, severity, file, message }) => `${ruleId} ${severity} ${file} ${message}`);
+const EVERY_RULE_OFF = [
+  'version: 1',
+  'analyze:',
+  '  rules:',
+  '    import-cycle: { enabled: false }',
+  '    hub: { enabled: false }',
+  '    unresolved-import: { enabled: false }',
+  '    size: { enabled: false }',
+  '',
+].join('\n');
+
+describe('analyze, in the verify run that is shown (U6d.2b, decision 162)', () => {
+  it('once per graph, after the first one and after each batch: the rules on the graph verify judged', async () => {
+    const root = await directory(PLANTED);
+    const given: { readonly payload: GraphPayload; readonly config: AnalyzeConfig }[] = [];
+    const s = setUp({
+      root,
+      analyze: (payload, config) => {
+        given.push({ payload, config });
+        return analyze(payload, config);
+      },
+    });
+    const watch = await s.opened();
+    expect(s.analyses).toEqual([]);
+    await s.scheduledRun();
+    expect(planted(s.analyses[0])).toEqual([CYCLE_FINDING, SIZE_FINDING]);
+    // No configuration file: the defaults. The graph is the one held, which the page was sent.
+    expect(given.map(({ config }) => config)).toStrictEqual([ANALYZE_DEFAULTS]);
+    expect(given[0]?.payload).toEqual(s.page().picture().payload);
+    expect(s.analyses[0]).toStrictEqual(analyze(s.page().picture().payload, ANALYZE_DEFAULTS));
+    // A render-report and cpg.verify judge the same graph again: no second analysis.
+    s.page().draw();
+    await s.scheduledRun();
+    await s.verified();
+    expect([s.reports.length, s.analyses.length]).toEqual([3, 1]);
+    watch.batch();
+    await until(() => deltasOf(s.page()).length === 1);
+    // Verify's debounce: nothing until its run.
+    expect(s.analyses).toHaveLength(1);
+    await s.scheduledRun();
+    expect(given.map(({ payload }) => payload.seq)).toEqual([0, 1]);
+    expect(planted(s.analyses[1])).toEqual([CYCLE_FINDING, SIZE_FINDING]);
+  });
+
+  it('with the configuration of the watch whose first graph began the epoch, though the seq is the same', async () => {
+    const cycleOff = 'version: 1\nanalyze: { rules: { import-cycle: { enabled: false } } }\n';
+    const root = await directory({ ...PLANTED, [CONFIG]: cycleOff });
+    const s = setUp({ root });
+    const first = await s.opened();
+    await s.scheduledRun();
+    expect(planted(s.analyses[0])).toEqual([SIZE_FINDING]);
+    await writeFile(
+      join(root, CONFIG),
+      'version: 1\nanalyze: { rules: { size: { max_params: 8 } } }\n',
+    );
+    first.fail('gone');
+    const reopening = s.session.openGraph();
+    await (await s.watching(2)).ready();
+    await reopening;
+    await s.scheduledRun();
+    expect(s.reports.map(({ epoch, seq }) => `${String(epoch)}/${String(seq)}`)).toEqual([
+      '1/0',
+      '2/0',
+    ]);
+    expect(planted(s.analyses[1])).toEqual([CYCLE_FINDING]);
+  });
+
+  it('a run whose graph moved while it ran analyses nothing; the run after it analyses its own graph', async () => {
+    const root = await directory(PLANTED);
+    const seqs: number[] = [];
+    const s = setUp({
+      root,
+      analyze: (payload, config) => {
+        seqs.push(payload.seq);
+        return analyze(payload, config);
+      },
+    });
+    const watch = await s.opened();
+    await s.scheduledRun();
+    const held = s.holdListing();
+    const asked = s.session.verify();
+    await held.reached;
+    watch.batch();
+    await until(() => deltasOf(s.page()).length === 1);
+    const reads = s.read.length;
+    held.open();
+    await until(() => s.read.length > reads);
+    await allMicrotasks();
+    expect([s.reports.length, seqs]).toEqual([1, [0]]);
+    await s.scheduledRun();
+    await asked;
+    expect([s.reports.length, seqs, s.analyses.length]).toEqual([2, [0, 1], 2]);
+  });
+
+  it('every rule off in cpg.config.yaml: no findings, and nothing fails (decision 162g)', async () => {
+    const root = await directory({ ...PLANTED, [CONFIG]: EVERY_RULE_OFF });
+    const { log, lines } = recorder();
+    const s = setUp({ root, log });
+    await s.opened();
+    await s.scheduledRun();
+    expect(s.analyses).toStrictEqual([{ findings: [], skipped: {} }]);
+    expect(lines.filter((line) => line.startsWith('error'))).toEqual([]);
+  });
+
+  it('what analyze throws is logged with its cause, not shown; onAnalysis is given undefined; the verdict still shows', async () => {
+    const root = await directory(PLANTED);
+    let broken = true;
+    const { log, lines } = recorder();
+    const s = setUp({
+      root,
+      log,
+      analyze: (payload, config) => {
+        if (broken) throw new Error('rule on fire');
+        return analyze(payload, config);
+      },
+    });
+    const watch = await s.opened();
+    await s.scheduledRun();
+    expect([s.analyses, s.reports.length]).toEqual([[undefined], 1]);
+    expect(lines).toContain('error CPG: analyze failed: rule on fire | rule on fire');
+    expect(s.messages.filter((text) => text.includes('analyze'))).toEqual([]);
+    broken = false;
+    watch.batch();
+    await until(() => deltasOf(s.page()).length === 1);
+    await s.scheduledRun();
+    expect(planted(s.analyses[1])).toEqual([CYCLE_FINDING, SIZE_FINDING]);
+  });
+
+  it('what onAnalysis throws with a result: the same, and it is then given undefined', async () => {
+    const root = await directory(PLANTED);
+    const { log, lines } = recorder();
+    const s = setUp({
+      root,
+      log,
+      onAnalysis: (result) => {
+        if (result !== undefined) throw new Error('no problems panel');
+      },
+    });
+    await s.opened();
+    await s.scheduledRun();
+    expect(s.analyses.map((result) => planted(result))).toEqual([
+      [CYCLE_FINDING, SIZE_FINDING],
+      [],
+    ]);
+    expect(s.analyses[1]).toBeUndefined();
+    expect(lines).toContain('error CPG: analyze failed: no problems panel | no problems panel');
+    expect([s.reports.length, s.messages.filter((text) => text.includes('failed'))]).toEqual([
+      1,
+      [],
+    ]);
   });
 });
 
