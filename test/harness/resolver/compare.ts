@@ -55,7 +55,11 @@ export type OracleAnswer =
       readonly reason: 'empty' | 'import-binding' | 'error' | 'timeout' | 'unavailable';
     };
 
-export type Verdict = 'agree' | 'disagree' | 'miss' | 'unconfirmed' | 'neither';
+/**
+ * `classify`'s answers, plus `stub-alias` (U6c.3c, decision 151d), which the harness gives a
+ * `disagree` site when `isStubAlias` holds (stub-alias.ts).
+ */
+export type Verdict = 'agree' | 'disagree' | 'miss' | 'unconfirmed' | 'neither' | 'stub-alias';
 
 export interface SiteRow {
   readonly site: HarnessSite;
@@ -74,6 +78,8 @@ export interface KindRow {
   /** Sites resolved AND `agree`. */
   readonly agreeing: number;
   readonly disagreements: number;
+  /** U6c.3c: sites whose verdict is `stub-alias`; in no other count's numerator. */
+  readonly stubAliases: number;
   /** inside / sites; null when sites is 0. */
   readonly ceiling: number | null;
   /** agreeing / inside; null when inside is 0. */
@@ -222,6 +228,8 @@ export function tabulate(rows: readonly SiteRow[]): readonly KindRow[] {
       resolved,
       agreeing,
       disagreements,
+      // SEAT (U6c.3c): the count of `stub-alias` verdicts lands with the implementation.
+      stubAliases: 0,
       ceiling: sites === 0 ? null : inside / sites,
       recall: inside === 0 ? null : agreeing / inside,
     };

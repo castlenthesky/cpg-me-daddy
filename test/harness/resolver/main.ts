@@ -3,12 +3,18 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { nodeProcessHost, parseArgs, runHarness, type HarnessIo } from './harness';
+import { oracleVersion } from './oracle';
+
+/** U6c.3c: how long `basedpyright --version` may take. */
+const VERSION_TIMEOUT_MS = 10_000;
 
 const isDir = (path: string): boolean => existsSync(path) && statSync(path).isDirectory();
+const host = nodeProcessHost();
 
 const io: HarnessIo = {
   env: process.env,
-  host: nodeProcessHost(),
+  host,
+  oracleVersion: (command) => oracleVersion(host, command, VERSION_TIMEOUT_MS),
   isFile: (path) => existsSync(path) && statSync(path).isFile(),
   readText: (path) => readFileSync(path, 'utf8'),
   writeText: (path, text) => {

@@ -159,6 +159,25 @@ export function findOracle(
   return undefined;
 }
 
+/** The CLI beside the language server; it, not the server, answers `--version` (decision 159). */
+export const VERSION_BINARY = 'basedpyright';
+
+/**
+ * Decisions 154(5) and 159: the oracle build's own words. Spawns `<dirname(command)>/basedpyright`
+ * with `['--version']` through `host` (no options) and collects its stdout. On exit code 0 the
+ * answer is that text split on `\r\n` or `\n`, each line trimmed, empty lines dropped, joined with
+ * `; ` (`basedpyright 1.40.2; based on pyright 1.1.414`). `unavailable` when that leaves nothing,
+ * on any other exit (a failed spawn's null included), when `spawn` throws, or when there is no exit
+ * within `timeoutMs` (then the child is killed). Never rejects.
+ */
+export function oracleVersion(
+  _host: ProcessHost,
+  _command: string,
+  _timeoutMs: number,
+): Promise<string> {
+  throw new Error('SEAT: oracleVersion (U6c.3c)');
+}
+
 export type OracleReply =
   | { readonly kind: 'locations'; readonly locations: readonly RawLocation[] }
   | { readonly kind: 'failed'; readonly reason: 'error' | 'timeout' | 'unavailable' };

@@ -231,6 +231,8 @@ export interface HarnessIo {
   readonly log: (line: string) => void;
   /** U6c.3b: the latency loop's clock, in ms. Default: `performance.now()`. */
   readonly now?: () => number;
+  /** U6c.3c: the oracle binary's version text (main.ts: `oracleVersion`); never rejects. */
+  readonly oracleVersion: (command: string) => Promise<string>;
 }
 
 /**
@@ -256,6 +258,13 @@ export interface HarnessIo {
  * DEFAULT_ROUNDS`, SAVE_CONCURRENCY, `io.now`), then `readMachineLoad` again. The report adds
  * `latency: summarizeLatency(...)` and `budget: budgetReport(latency, run.resolveMs)`; neither
  * changes exitCode, the log line or the oracle degradation row (read before the loop).
+ *
+ * U6c.3c (decisions 151d, 154(5), 159): once the oracle is found, before any corpus runs,
+ * `io.oracleVersion(command)` is asked once; every report's `oracle.version` is its answer. A row's
+ * verdict is `stub-alias` when `isStubAlias(resolver, oracle answer, stubText)` holds, else
+ * classify's; stubText is one `stubTextReader(io.readText)` for the whole run. The report's
+ * `stubAliases` are the stub-alias rows in site order. They are not disagreements, so they change
+ * neither exitCode nor the log line.
  *
  * A corpus whose runEngine rejects logs `<name>: <message>`; an openOracle that rejects logs `oracle
  * unavailable: <message>`; either returns 2 at once. Otherwise the largest report exitCode.
@@ -383,12 +392,16 @@ export async function runHarness(
       sourceRoots: args.sourceRoots,
       oracle: {
         command,
+        // SEAT (U6c.3c): io.oracleVersion's answer lands with the implementation.
+        version: 'unavailable',
         server: oracle.server,
         pinned: PINNED_BASEDPYRIGHT,
       },
       files: run.files.length,
       kinds,
       disagreements,
+      // SEAT (U6c.3c): the stub-alias rows land with the implementation.
+      stubAliases: [],
       degradation: {
         engine: run.degradation,
         oracle: oracleStats,
