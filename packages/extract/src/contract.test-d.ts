@@ -30,6 +30,7 @@ import type {
   ExtractRequest,
   Extractor,
   FileOwnedLabel,
+  FunctionScope,
   ImportBindingInfo,
   ImportInfo,
   LanguageAdapter,
@@ -180,6 +181,9 @@ describe('the extractor and its outcomes', () => {
     expectTypeOf<ExtractedFile['refSites']>().toEqualTypeOf<readonly RefSite[]>();
     // Decision 129: every site names its scope (a METHOD id or `$root`).
     expectTypeOf<RefSite['scope']>().toEqualTypeOf<string>();
+    // Decision 147: the two precision marks are present only as `true`.
+    expectTypeOf<RefSite['computedReceiver']>().toEqualTypeOf<true | undefined>();
+    expectTypeOf<RefSite['boundLocally']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<ExtractedFile['symbols']>().toEqualTypeOf<readonly SymbolElement[]>();
   });
 });
@@ -198,6 +202,15 @@ describe('the language adapter', () => {
     expectTypeOf<LanguageAdapter['compoundChildren']>().toEqualTypeOf<
       ((node: SyntaxNode) => readonly SyntaxNode[] | undefined) | undefined
     >();
+    // Decision 147b: what a function scope binds, for Pass B's boundLocally.
+    expectTypeOf<LanguageAdapter['functionScope']>().toEqualTypeOf<
+      ((node: SyntaxNode) => FunctionScope | undefined) | undefined
+    >();
+    expectTypeOf<FunctionScope>().toEqualTypeOf<{
+      readonly bound: readonly string[];
+      readonly imported: readonly string[];
+      readonly outside: readonly SyntaxNode[];
+    }>();
     expectTypeOf<
       Extract<DeclarationInfo, { declares: 'TYPE_DECL' }>['headerErrors']
     >().toEqualTypeOf<readonly SyntaxNode[] | undefined>();

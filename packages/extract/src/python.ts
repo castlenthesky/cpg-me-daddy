@@ -18,6 +18,7 @@ import type {
   DeclarationInfo,
   Disposition,
   ExpressionVerdict,
+  FunctionScope,
   ImportBindingInfo,
   ImportInfo,
   LanguageAdapter,
@@ -822,6 +823,221 @@ function localBindings(regionRoot: SyntaxNode): readonly string[] {
   return names;
 }
 
+const COMPREHENSIONS: ReadonlySet<string> = new Set([
+  'list_comprehension',
+  'set_comprehension',
+  'dictionary_comprehension',
+  'generator_expression',
+]);
+
+const TARGET_CONTAINERS: ReadonlySet<string> = new Set([
+  'pattern_list',
+  'tuple_pattern',
+  'list_pattern',
+  'list_splat_pattern',
+  'tuple',
+  'list',
+  'list_splat',
+  'expression_list',
+  'parenthesized_expression',
+  'as_pattern_target',
+]);
+
+function collectTargetNames(node: SyntaxNode | null, out: string[]): void {
+  if (node === null) return;
+  if (node.type === 'identifier') {
+    if (node.text !== '') out.push(node.text);
+    return;
+  }
+  if (!TARGET_CONTAINERS.has(node.type)) return;
+  for (const child of node.namedChildren) collectTargetNames(child, out);
+}
+
+function parameterNames(paramsNode: SyntaxNode | null): string[] {
+  if (paramsNode === null) return [];
+  const names: string[] = [];
+  for (const child of paramsNode.namedChildren) {
+    const name = paramInfo(child)?.name;
+    if (name !== undefined && name !== '') names.push(name);
+  }
+  return names;
+}
+
+function collectScopeBindings(root: SyntaxNode | null): {
+  readonly bound: readonly string[];
+  readonly imported: readonly string[];
+  readonly declared: ReadonlySet<string>;
+} {
+  const bound: string[] = [];
+  const imported: string[] = [];
+  const declared = new Set<string>();
+  if (root === null) return { bound, imported, declared };
+
+  const walk = (node: SyntaxNode): void => {
+    if (node.type === 'ERROR') return;
+    if (IMPORT_STATEMENTS.has(node.type)) {
+      const info = classifyImport(node);
+      if (info !== undefined) {
+        for (const entry of info.bindings) {
+          if (entry.binding.imported !== '*' && entry.binding.local !== '') {
+            imported.push(entry.binding.local);
+          }
+        }
+      }
+      return;
+    }
+    switch (node.type) {
+      case 'assignment':
+      case 'augmented_assignment':
+      case 'for_statement':
+        collectTargetNames(node.childForFieldName('left'), bound);
+        break;
+      case 'with_item': {
+        const value = node.childForFieldName('value');
+        if (value?.type === 'as_pattern') {
+          collectTargetNames(value.childForFieldName('alias'), bound);
+        }
+        break;
+      }
+      case 'except_clause': {
+        for (const child of node.namedChildren) {
+          if (child.type === 'as_pattern') {
+            collectTargetNames(child.childForFieldName('alias'), bound);
+          }
+        }
+        break;
+      }
+      case 'named_expression': {
+        const nameNode = node.childForFieldName('name');
+        if (nameNode?.type === 'identifier' && nameNode.text !== '') bound.push(nameNode.text);
+        break;
+      }
+      case 'delete_statement': {
+        for (const child of node.namedChildren) collectTargetNames(child, bound);
+        break;
+      }
+      case 'function_definition':
+      case 'class_definition': {
+        const nameNode = node.childForFieldName('name');
+        if (nameNode?.type === 'identifier' && nameNode.text !== '') bound.push(nameNode.text);
+        return;
+      }
+      case 'lambda': {
+        const params = node.childForFieldName('parameters');
+        if (params !== null) walk(params);
+        return;
+      }
+      case 'global_statement':
+      case 'nonlocal_statement': {
+        for (const child of node.namedChildren) {
+          if (child.type === 'identifier' && child.text !== '') declared.add(child.text);
+        }
+        return;
+      }
+      default:
+        break;
+    }
+    for (const child of node.namedChildren) walk(child);
+  };
+
+  walk(root);
+  return { bound, imported, declared };
+}
+
+/**
+ * The function scope a node opens (U6c.2c, controller decision 147b), read by Python's
+ * local-scope rule (the language reference §4.2.2, "Resolution of names"). Pass B pushes one frame
+ * per answer and asks it about bare-name calls. Undefined for any other node.
+ *
+ * Nodes that open one:
+ * - `function_definition` (also reached through a `decorated_definition`'s `definition`; a decorated
+ *   class is undefined): `bound` is the name of each parameter in its `parameters` field (an
+ *   identifier, `typed_parameter`, `default_parameter`, `typed_default_parameter`,
+ *   `list_splat_pattern` or `dictionary_splat_pattern`, as Pass A's PARAM reads it; separators bind
+ *   nothing), plus every binding of its `body` (below). `imported` is the body's import names.
+ *   `outside` is `[]` (Pass B walks only the body).
+ * - `lambda`: `bound` is its `parameters`' names (as above) plus every binding of its `body`
+ *   (below); `imported` is `[]`; `outside` is `[the parameters node]` when it has one (a default is
+ *   evaluated in the enclosing scope), else `[]`.
+ * - `list_comprehension`, `set_comprehension`, `dictionary_comprehension`, `generator_expression`:
+ *   `bound` is the target names of each of its own `for_in_clause` children (their `left` field),
+ *   nothing else (a walrus inside binds the enclosing function, PEP 572); `imported` is `[]`;
+ *   `outside` is `[the first for_in_clause's right field]` (the first iterable is evaluated in the
+ *   enclosing scope), else `[]`.
+ *
+ * The bindings of a region (a body), searched through every named child except where a rule below
+ * stops, and never inside an `ERROR` node:
+ * - `assignment` and `augmented_assignment`: the target names of `left`, then search on (a chained
+ *   `a = b = 1` nests an assignment in `right`; a walrus in a subscript target counts);
+ * - `for_statement` (also `async for`): the target names of `left`, then search on;
+ * - `with_item`: when its `value` is an `as_pattern`, the target names of that pattern's `alias`
+ *   field (an `as_pattern_target`), then search on;
+ * - `except_clause` (also `except*`): for each named child that is an `as_pattern`, the target names
+ *   of its `alias` field, then search on;
+ * - `named_expression` (a walrus, also inside a comprehension): its `name` identifier, then search on;
+ * - `delete_statement`: the target names of each named child;
+ * - `function_definition`, `class_definition`: its `name` identifier; not searched (its own scope;
+ *   a `decorated_definition` is searched, so its decorators are, then its definition counts);
+ * - `lambda`: not bound itself; only its `parameters` field is searched (defaults);
+ * - `global_statement`, `nonlocal_statement`: each identifier child is DECLARED; not searched;
+ * - an import statement (`import_statement`, `import_from_statement`, `future_import_statement`):
+ *   each binding's `local` from classifyImport (a wildcard `*` binds none) goes to `imported`, not
+ *   `bound`; not searched.
+ * A comprehension inside the region is searched like anything else (its walrus targets count), but
+ * its `for_in_clause` targets are not the region's. Then `bound` drops every DECLARED name; repeats
+ * may stay. Not counted (outside decision 147b's list): match capture patterns, `type` aliases and
+ * PEP 695 type parameters.
+ *
+ * The target names of a node: an `identifier` is its text; a `pattern_list`, `tuple_pattern`,
+ * `list_pattern`, `list_splat_pattern`, `tuple`, `list`, `list_splat`, `expression_list`,
+ * `parenthesized_expression` or `as_pattern_target` is the target names of each named child, in
+ * order; anything else (an `attribute`, a `subscript`) binds nothing.
+ */
+function functionScope(node: SyntaxNode): FunctionScope | undefined {
+  if (node.type === 'decorated_definition') {
+    const definition = node.childForFieldName('definition');
+    return definition?.type === 'function_definition' ? functionScope(definition) : undefined;
+  }
+  if (node.type === 'function_definition') {
+    const params = parameterNames(node.childForFieldName('parameters'));
+    const body = collectScopeBindings(node.childForFieldName('body'));
+    return {
+      bound: [...params, ...body.bound].filter((name) => !body.declared.has(name)),
+      imported: body.imported,
+      outside: [],
+    };
+  }
+  if (node.type === 'lambda') {
+    const paramsNode = node.childForFieldName('parameters');
+    const params = parameterNames(paramsNode);
+    const body = collectScopeBindings(node.childForFieldName('body'));
+    return {
+      bound: [...params, ...body.bound].filter((name) => !body.declared.has(name)),
+      imported: [],
+      outside: paramsNode !== null ? [paramsNode] : [],
+    };
+  }
+  if (COMPREHENSIONS.has(node.type)) {
+    const bound: string[] = [];
+    let firstRight: SyntaxNode | null = null;
+    let seenFor = false;
+    for (const child of node.namedChildren) {
+      if (child.type !== 'for_in_clause') continue;
+      collectTargetNames(child.childForFieldName('left'), bound);
+      if (!seenFor) {
+        seenFor = true;
+        firstRight = child.childForFieldName('right');
+      }
+    }
+    return {
+      bound,
+      imported: [],
+      outside: firstRight !== null ? [firstRight] : [],
+    };
+  }
+  return undefined;
+}
+
 const COMPOUND_STATEMENTS: ReadonlySet<string> = new Set([
   'if_statement',
   'for_statement',
@@ -878,5 +1094,6 @@ export const pythonAdapter: LanguageAdapter = {
   classifyExpression,
   localBindings,
   compoundChildren,
+  functionScope,
   coverage,
 };

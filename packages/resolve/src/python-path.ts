@@ -138,7 +138,12 @@ export interface PythonPathOptions {
  * (`undefined` when unresolved: it unbinds).
  *
  * A `call` or `base` site (decisions 126, 132: a `base` uses the same rule with its own `scope`):
+ * - `computedReceiver` (an attribute of an expression, decision 147a): unresolved
+ *   `receiver-unknown`, before any rule below;
  * - no `nameParts`: unresolved `no-definition`; more than one: unresolved `receiver-unknown`;
+ * - `boundLocally` (bound in an enclosing function scope, decision 147b): unresolved
+ *   `no-definition`, before rule 1 (the extractor sets it only when the innermost binding is not an
+ *   import alone, and no nested def or class has a SYMBOL: decision 92 never descends them);
  * - the one name N in scope S:
  *   1. when `S !== '$root'` and S's bindings have N: its target -> `resolved`, that target,
  *      confidence 0.8; no target -> unresolved `no-definition`;
@@ -353,9 +358,11 @@ export class PythonPathResolver implements Resolver {
     definitions: DefinitionLookup,
     bindingsByScope: ReadonlyMap<string, ReadonlyMap<string, Resolution['target']>>,
   ): Resolution {
+    if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
     if (ref.nameParts.length > 1) return unresolved(ref, this.id, 'receiver-unknown');
     const name = ref.nameParts[0];
     if (name === undefined) return unresolved(ref, this.id, 'no-definition');
+    if (ref.boundLocally === true) return unresolved(ref, this.id, 'no-definition');
 
     const answerFrom = (
       bindings: ReadonlyMap<string, Resolution['target']> | undefined,
