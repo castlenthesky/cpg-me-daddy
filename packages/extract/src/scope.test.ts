@@ -231,6 +231,20 @@ describe('boundLocally: a bare name bound in an enclosing function scope (decisi
     expect(marks(file, 'g')).toBe('L L');
   });
 
+  // Post-implementation (sabotage gaps, after ba06ecd): a lambda with no parameters still opens a
+  // frame, and a binding inside an ERROR region is never counted (decision 95: ERROR is not read).
+  it("a parameterless lambda's walrus binds the lambda", async () => {
+    const file = await extractOk('def g(): pass\nh = lambda: (g := 1) and g()\n');
+    expect(marks(file, 'g')).toBe('L');
+  });
+
+  it('a walrus inside an ERROR region binds nothing', async () => {
+    // `x = (g := 1))`: the grammar's recovery wraps the walrus in an ERROR and reads the next
+    // line's g() as the assignment's right side, so only the ERROR can bind g here.
+    const file = await extractOk('def g(): pass\ndef f():\n    x = (g := 1))\n    g()\n');
+    expect(marks(file, 'g')).toBe('+');
+  });
+
   // An import alone keeps the METHOD's own import binding (decisions 129/133): no mark, so decision
   // 150 takes no edge away and the extractor's CALLS stays as it was.
   it.each(IMPORT_ONLY)('%s: no mark', async (_what, source) => {
