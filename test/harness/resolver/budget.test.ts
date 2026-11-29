@@ -200,6 +200,22 @@ describe('budgetReport (decision 151b)', () => {
     ]);
   });
 
+  it('holds each bucket’s p95 against the budget, not its median or its tail', () => {
+    // Sabotage gap (post-implementation): every other row here has equal percentiles.
+    const skewed: LatencyRow = {
+      by: 'sites',
+      bucket: '725+',
+      files: 7,
+      saves: 21,
+      perFile: { n: 21, p50: 100, p95: 1900, p99: 1950, max: 2000 },
+      perSite: null,
+    };
+    const report = budgetReport(latency([], [skewed]), NO_TIMES);
+    expect(report.buckets).toStrictEqual([
+      { by: 'sites', bucket: '725+', resolveP95Ms: 1900, totalMs: 2096, verdict: 'fails' },
+    ]);
+  });
+
   it('fits only under 2000 ms: a total of exactly 2000 fails', () => {
     const report = budgetReport(
       latency(
