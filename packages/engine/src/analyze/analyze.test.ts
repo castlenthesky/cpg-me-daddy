@@ -1,4 +1,6 @@
 // U6d.1 (BMO-144; controller decisions e, 148, 149): the shared helpers, import-cycle and analyze.
+// U6d.1c (sprint 53 letter d): analyze runs hub and size too; one cross-rule order; the engine fixture
+// for hub and size, its expected findings read off its Python source with hub.ts's and size.ts's specs.
 // Expected values: BMO-144 acceptance 1, 2, 6 and 7, the controller's decisions e (order, naming)
 // and 148 (skipped by status plus no-edge; whole-module imports not yet seen), and the doc comments
 // of analyze/*.ts. Each hand-built payload comes from a one-line-per-import table, and the engine
@@ -195,6 +197,8 @@ const NEAR = `
   r.py:2 ->@ambiguous q.py
 `;
 const NEAR_SKIPPED = { external: 2, 'no-definer': 1, 'no-edge': 2, unknown: 1, ambiguous: 1 };
+/** NEAR's IMPORTs at any level (hub reads them so): the function and class-level ones as well. */
+const NEAR_ANY_SKIPPED = { external: 3, 'no-definer': 2, 'no-edge': 3, unknown: 1, ambiguous: 1 };
 
 // ── naming: five components, out of file order in the payload ──
 
@@ -601,12 +605,90 @@ describe('compareFindings (decision e)', () => {
   });
 });
 
+const R = ANALYZE_DEFAULTS.rules;
+const EMPTY_SKIPPED = {
+  'import-cycle': { IMPORTS: {} },
+  hub: { CALLS: {}, IMPORTS: {} },
+  size: {},
+};
+
+/**
+ * One finding of each rule under ANALYZE_DEFAULTS, their files in the reverse of the order analyze
+ * runs the rules: a.py's METHOD `wide` has 8 parameters (above 7); b.py has 5 importers (minCount 5);
+ * y.py and z.py import each other.
+ */
+function mixed(): GraphPayload {
+  const b = build(`
+    c.py:1 -> b.py
+    d.py:1 -> b.py
+    e.py:1 -> b.py
+    f.py:1 -> b.py
+    g.py:1 -> b.py
+    y.py:1 -> z.py
+    z.py:1 -> y.py
+  `);
+  b.module('a.py');
+  const data = { file: 'a.py', range: '5:0-6:0', name_range: '5:4-5:8', params_count: 8 };
+  b.node('file:a.py:METHOD:wide', 'METHOD', data, 'wide');
+  b.edge(MOD('a.py'), 'DECLARES', 'file:a.py:METHOD:wide');
+  return b.payload();
+}
+
+const MIXED: readonly Finding[] = [
+  {
+    ruleId: 'size',
+    severity: 'warning',
+    message: 'long parameter list: wide has 8 parameters (more than 7)',
+    file: wp('a.py'),
+    range: { startRow: 4, startColumn: 4, endRow: 4, endColumn: 8 },
+    nodeIds: ['file:a.py:METHOD:wide'],
+  },
+  {
+    ruleId: 'hub',
+    severity: 'info',
+    message: 'module b.py: fan-in 5 (modules that import it)',
+    file: wp('b.py'),
+    range: { startRow: 0, startColumn: 0, endRow: 99, endColumn: 0 },
+    nodeIds: ['b.py', 'c.py', 'd.py', 'e.py', 'f.py', 'g.py'].map(MOD),
+  },
+  cycleAt('import cycle: y.py -> z.py -> y.py', 'y.py', 1, ['y.py', 'z.py']),
+];
+
+const OFF = {
+  'import-cycle': { rules: { ...R, 'import-cycle': { ...R['import-cycle'], enabled: false } } },
+  hub: { rules: { ...R, hub: { ...R.hub, enabled: false } } },
+  size: { rules: { ...R, size: { ...R.size, enabled: false } } },
+} satisfies Record<'import-cycle' | 'hub' | 'size', AnalyzeConfig>;
+
 describe('analyze (BMO-144 acceptance 1)', () => {
-  it('runs import-cycle; hub, unresolved-import and size have no body yet and are not run', () => {
+  it('one list in compareFindings order across the rules (sprint 50 mutant #33)', () => {
+    expect(analyze(mixed(), ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: MIXED,
+      skipped: EMPTY_SKIPPED,
+    });
+  });
+
+  it.each(['import-cycle', 'hub', 'size'] as const)(
+    '%s disabled: its findings and its skipped entry go, the other rules run',
+    (rule) => {
+      const got = analyze(mixed(), OFF[rule]);
+      const skipped = Object.entries(EMPTY_SKIPPED).filter(([id]) => id !== rule);
+      expect(got).toStrictEqual({
+        findings: MIXED.filter((x) => x.ruleId !== rule),
+        skipped: Object.fromEntries(skipped),
+      });
+    },
+  );
+
+  it('runs import-cycle, hub and size; unresolved-import has no body yet and is not run', () => {
     const payload = build(NEAR).payload();
     expect(analyze(payload, ANALYZE_DEFAULTS)).toStrictEqual({
       findings: [cycleAt('import cycle: a.py -> b.py -> a.py', 'a.py', 9, ['a.py', 'b.py'])],
-      skipped: { 'import-cycle': { IMPORTS: NEAR_SKIPPED } },
+      skipped: {
+        'import-cycle': { IMPORTS: NEAR_SKIPPED },
+        hub: { CALLS: {}, IMPORTS: NEAR_ANY_SKIPPED },
+        size: {},
+      },
     });
   });
 
@@ -622,12 +704,17 @@ describe('analyze (BMO-144 acceptance 1)', () => {
       ['a.py', 'b.py'],
       'error',
     );
-    expect(got).toStrictEqual({ findings: [want], skipped: { 'import-cycle': { IMPORTS: {} } } });
+    expect(got).toStrictEqual({ findings: [want], skipped: EMPTY_SKIPPED });
   });
 
   it('a disabled rule is not run: no finding, no skipped entry', () => {
     const off: AnalyzeConfig = {
-      rules: { ...ANALYZE_DEFAULTS.rules, 'import-cycle': { enabled: false, severity: 'error' } },
+      rules: {
+        ...R,
+        'import-cycle': { enabled: false, severity: 'error' },
+        hub: { ...R.hub, enabled: false },
+        size: { ...R.size, enabled: false },
+      },
     };
     expect(analyze(build(NAMING).payload(), off)).toStrictEqual({ findings: [], skipped: {} });
   });
@@ -741,7 +828,90 @@ describe('the engine fixture (acceptance 7)', () => {
           nodeIds: ['file:app/m.py:IMPORT:$root:0', MOD('app/m.py'), MOD('app/n.py')],
         },
       ],
-      skipped: { 'import-cycle': { IMPORTS: { 'no-edge': 4 } } },
+      skipped: {
+        'import-cycle': { IMPORTS: { 'no-edge': 4 } },
+        hub: { CALLS: {}, IMPORTS: { 'no-edge': 4 } },
+        size: {},
+      },
+    });
+  });
+});
+
+/**
+ * Planted (hub, top 2, minCount 2): util.py has 3 importers (a, b, c); a.py imports 2 modules (util,
+ * big); `one` has 2 callers (fa, fb) and `two` 2 (fa, and c.py's MODULE for its module-level call);
+ * `fa` has 3 callees (one, two, and the class Big). Near-misses: big.py has 1 importer, b.py and c.py
+ * import 1 module each, fb has 1 usable callee (`len` is external, `missing` has no edge). Planted
+ * (size, 3 / 3 / 6): `one` has 4 parameters, Big 4 members and methods, big.py 11 declarations.
+ * Near-misses at the threshold: `two` has 3 parameters, Edge 3 (Nested is its own class). c.py's
+ * `import os` has no IMPORTS edge.
+ */
+const HUB_SIZE_WORKSPACE = {
+  'app/__init__.py': '',
+  'app/util.py': 'def one(a, b, c, d):\n    return a\n\n\ndef two(a, b, c):\n    return a\n',
+  'app/big.py':
+    'class Big:\n    a = 1\n    b = 2\n\n    def m(self):\n        pass\n\n    def n(self):\n        pass\n\n\n' +
+    'class Edge:\n    a = 1\n\n    def m(self):\n        pass\n\n    def n(self):\n        pass\n\n' +
+    '    class Nested:\n        z = 1\n',
+  'app/a.py':
+    'from app.util import one, two\nfrom app.big import Big\n\n\n' +
+    'def fa():\n    one(1, 2, 3, 4)\n    two(1, 2, 3)\n    return Big()\n',
+  'app/b.py':
+    'from app.util import one\n\n\ndef fb():\n    one(1, 2, 3, 4)\n    len([])\n    missing()\n',
+  'app/c.py': 'import os\nfrom app.util import two\n\ntwo(1, 2, 3)\n',
+};
+
+const LOW: AnalyzeConfig = {
+  rules: {
+    ...R,
+    hub: { enabled: true, severity: 'info', top: 2, minCount: 2 },
+    size: {
+      enabled: true,
+      severity: 'warning',
+      maxParams: 3,
+      maxClassMembers: 3,
+      maxModuleDeclarations: 6,
+    },
+  },
+};
+
+const at = (x: Finding): string =>
+  `${x.ruleId}/${x.severity} ${x.file}:${x.range.startRow}:${x.range.startColumn} ${x.message} | ${x.nodeIds.join(' ')}`;
+
+const M = (file: string): string => MOD(`app/${file}`);
+const F = (file: string, name: string): string => `file:app/${file}:METHOD:${name}`;
+const BIG = (kind: string, name: string): string => `file:app/big.py:${kind}:${name}`;
+// big.py's 11 declarations in code-unit order (MEMBER, METHOD, TYPE_DECL; `N` before `a`).
+const BIG_DECLS =
+  `MEMBER:Big.a MEMBER:Big.b MEMBER:Edge.Nested.z MEMBER:Edge.a METHOD:Big.m METHOD:Big.n
+  METHOD:Edge.m METHOD:Edge.n TYPE_DECL:Big TYPE_DECL:Edge TYPE_DECL:Edge.Nested`
+    .split(/\s+/)
+    .map((id) => `file:app/big.py:${id}`)
+    .join(' ');
+
+describe('the engine fixture for hub and size (acceptance 7)', () => {
+  it('a payload from index: the planted hubs and smells, none of the near-misses', async () => {
+    const payload = await indexedPayload(HUB_SIZE_WORKSPACE);
+    // The precondition: fa's calls resolved, the class's included, so the test is not vacuous.
+    const calls = payload.edges.filter((x) => x.type === 'CALLS').map((x) => x.target);
+    expect(calls).toEqual(
+      expect.arrayContaining(['`app/util.py`/one().', '`app/util.py`/two().', '`app/big.py`/Big#']),
+    );
+    const got = analyze(payload, LOW);
+    expect(got.findings.map(at)).toStrictEqual([
+      `hub/info app/a.py:0:0 module app/a.py: fan-out 2 (modules it imports) | ${M('a.py')} ${M('big.py')} ${M('util.py')}`,
+      `hub/info app/a.py:4:4 method fa: fan-out 3 (distinct callees) | ${F('a.py', 'fa')} \`app/big.py\`/Big# \`app/util.py\`/one(). \`app/util.py\`/two().`,
+      `size/warning app/big.py:0:0 large class: Big has 4 members and methods (more than 3) | ${BIG('TYPE_DECL', 'Big')} ${BIG('MEMBER', 'Big.a')} ${BIG('MEMBER', 'Big.b')} ${BIG('METHOD', 'Big.m')} ${BIG('METHOD', 'Big.n')}`,
+      `size/warning app/big.py:0:0 large module: app/big.py has 11 declarations (more than 6) | ${M('big.py')} ${BIG_DECLS}`,
+      `hub/info app/util.py:0:0 module app/util.py: fan-in 3 (modules that import it) | ${M('util.py')} ${M('a.py')} ${M('b.py')} ${M('c.py')}`,
+      `hub/info app/util.py:0:4 method one: fan-in 2 (distinct callers) | ${F('util.py', 'one')} ${F('a.py', 'fa')} ${F('b.py', 'fb')}`,
+      `size/warning app/util.py:0:4 long parameter list: one has 4 parameters (more than 3) | ${F('util.py', 'one')}`,
+      `hub/info app/util.py:4:4 method two: fan-in 2 (distinct callers) | ${F('util.py', 'two')} ${F('a.py', 'fa')} ${M('c.py')}`,
+    ]);
+    expect(got.skipped).toStrictEqual({
+      'import-cycle': { IMPORTS: { 'no-edge': 1 } },
+      hub: { CALLS: { external: 1, 'no-edge': 1 }, IMPORTS: { 'no-edge': 1 } },
+      size: {},
     });
   });
 });
