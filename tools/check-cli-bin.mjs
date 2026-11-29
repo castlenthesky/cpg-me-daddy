@@ -218,12 +218,12 @@ try {
   // cpg analyze (U6d.2, controller decision 157): the built bin runs the rules. No finding here is
   // exit 0; an import cycle (a warning) with a long parameter list (info by the owner's default,
   // analyze severity option B) is exit 3 with one SARIF log; a missing root is exit 1.
-  // unresolved-import's 0 appears once U6d.1b part 2 runs it.
+  // unresolved-import runs under the defaults since U6d.1b part 2 (decision 161f).
   expectRun(
     ['analyze', ws],
     0,
     'stdout',
-    /^findings: 0 \(import-cycle 0, hub 0, (unresolved-import 0, )?size 0\)$/m,
+    /^findings: 0 \(import-cycle 0, hub 0, unresolved-import 0, size 0\)$/m,
   );
   const cyc = join(ws, 'cycle');
   mkdirSync(join(cyc, '.git'), { recursive: true });
@@ -242,6 +242,13 @@ try {
     errors.push(`cpg analyze --format=sarif: stdout is not one JSON document (${String(e)})`);
   }
   expectRun(['analyze', join(ws, 'missing')], 1, 'stderr', /missing/);
+  // Controller decision 161g: verify on a missing root fails as analyze does, exit 1, no document.
+  expectRun(
+    ['verify', '--format=json', join(ws, 'missing')],
+    1,
+    'stderr',
+    /^cpg: workspace root is not a directory: .*missing$/m,
+  );
 } finally {
   rmSync(ws, { recursive: true, force: true });
   rmSync(aside, { recursive: true, force: true });

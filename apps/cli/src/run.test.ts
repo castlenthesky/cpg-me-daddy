@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { CpgEngine, EngineConfig, StoreTarget } from '@cpg/engine';
 import { captureIo } from './io';
@@ -143,9 +146,16 @@ describe('exit codes', () => {
   });
 
   it('a failed connect exits 1', async () => {
-    const r = await cli(['verify', '/w'], { engine: fakeEngine(true).engine });
-    expect(r.code).toBe(EXIT.FAILED);
-    expect(r.err).toContain('127.0.0.1:6382/cpg');
+    // A real root: verify refuses one that is not a directory before connecting (decision 161g).
+    const root = await mkdtemp(join(tmpdir(), 'cpg-cli-run-'));
+    try {
+      await mkdir(join(root, '.git'));
+      const r = await cli(['verify', root], { engine: fakeEngine(true).engine });
+      expect(r.code).toBe(EXIT.FAILED);
+      expect(r.err).toContain('127.0.0.1:6382/cpg');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('an aborted signal exits 130 before connecting', async () => {

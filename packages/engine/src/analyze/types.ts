@@ -1,9 +1,10 @@
 /**
  * The vocabulary of `cpg analyze`'s rules (U6d.1, BMO-144; ND-12; controller decisions 148, 149). A
  * rule is a pure function of a GraphPayload and an AnalyzeConfig. It reads only @cpg/model, so it
- * gives the same answer on any store's payload. U6d.1 ships import-cycle. The types cover every rule:
- * hub and size get their bodies in U6d.1c, unresolved-import and its resolution carrier in U6d.1b
- * (decision 148). The verb, the cpg.config.yaml key and the VS Code diagnostics are U6d.2.
+ * gives the same answer on any store's payload. Every rule has its body: import-cycle (U6d.1), hub
+ * and size (U6d.1c), and unresolved-import (U6d.1b part 2, decision 161), which reads the resolution
+ * carrier of U6d.1b part 1 (decision 148). The verb, the cpg.config.yaml key and the VS Code
+ * diagnostics are U6d.2.
  */
 import type { SourceRange, WorkspacePath } from '@cpg/model';
 
@@ -34,10 +35,14 @@ export interface Finding {
  * What a rule left out because the resolver gave it no usable edge (acceptance 6, decision 148), per
  * edge type the rule reads. Each count is keyed by one of:
  * - an edge's `data.status` when it is not `resolved` (`external`, `ambiguous`, ...), or `unknown`
- *   when the edge has no non-empty string status;
+ *   when the edge has no non-empty string status (unresolved-import, which uses no edge, counts
+ *   `resolved` edges too);
  * - `no-definer`: a `resolved` edge whose target SYMBOL no DEFINES edge targets;
+ * - a resolution carrier's reason (its status when it has none) for a node or bound name whose answer
+ *   wrote no edge (decisions 148, 155), and the few keys of a rule's own that its doc comment names
+ *   (`no-module`, `type-only`, `module-not-found-via-reexport`, `runtime-module`);
  * - `no-edge`: a node of the edge's source type (IMPORT for IMPORTS, CALL for CALLS) with no edge of
- *   that type. The payload carries no reason for it; U6d.1b adds one.
+ *   that type and no carrier (a payload from before U6d.1b part 1).
  * A key appears only with a count of 1 or more. Each rule names the edge types its tally holds.
  */
 export type SkippedTally = Readonly<

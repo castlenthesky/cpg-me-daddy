@@ -367,6 +367,7 @@ async function runVerify(
   // REAL
   const { resolved } = await load(spec, values, positionals, io, opts);
   refuseUnbuiltConsumers(spec.verb, resolved);
+  await requireDirectory(resolved.root.value);
   const config = toCpgConfigInput(resolved);
   const engine = buildEngine({ version: opts.manifest.version, consumers: config.consumers });
   const target = targetOf(resolved);
