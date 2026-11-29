@@ -148,6 +148,20 @@ a dict comprehension's target                    | {k: g() for k, g in x}
 a generator expression's target                  | sum(g() for g in x)
 an inner comprehension's target                  | [[g() for g in y] for y in x]
 an outer comprehension's target in an inner one  | [[g() for y in x] for g in z]
+a second for clause's target                     | [g() for y in x for g in y]
+a target's subscript in the first for clause     | [y for g, a[g()] in x]
+a decorated function's parameter                 | @d\ndef f(g):\n    g()
+a decorated method's parameter                   | class K:\n    @staticmethod\n    def f(g):\n        g()
+a binding inside a for body                      | def f(x):\n    for a in x:\n        g = a\n    g()
+a binding inside an except handler               | def f():\n    try:\n        pass\n    except E:\n        g = 1\n    g()
+a binding inside an except-as handler            | def f():\n    try:\n        pass\n    except E as e:\n        g = e\n    g()
+a binding inside a with body                     | def f(x):\n    with x:\n        g = 1\n    g()
+a walrus in a lambda's default binds the function | def f():\n    h = lambda x=(g := 1): x\n    g()
+a comprehension's own walrus binds the function  | def f(x):\n    return [(g := y) and g() for y in x]
+a walrus in a subscript target                   | def f(a):\n    a[(g := 0)] = 1\n    g()
+a walrus in an augmented assignment's value      | def f(a):\n    a += (g := 1)\n    g()
+a with list target with a star                   | def f(x):\n    with x as [a, *g]:\n        g()
+a del of a parenthesised name                    | def f():\n    del (g)\n    g()
 `);
 
 const NOT_BOUND = rows(String.raw`
@@ -170,6 +184,22 @@ the first iterable is evaluated outside          | [y for y in g()]
 even when the target has the same name           | def f():\n    return [g for g in g()]
 a decorator is evaluated outside the function    | @g\ndef f(g):\n    pass
 another function's parameter                     | def h(g):\n    pass\ndef f():\n    g()
+a lambda's default naming its own parameter      | h = lambda g=g(): 1
+a subscript target on the name binds nothing     | def f():\n    g[0] = 1\n    g()
+an attribute target on the name binds nothing    | def f():\n    g.x = 1\n    g()
+a with target on the name's attribute            | def f(x):\n    with x as g.y:\n        g()
+a del of the name's attribute binds nothing      | def f():\n    del g.x\n    g()
+a del of the name's subscript binds nothing      | def f():\n    del g[0]\n    g()
+a global statement of several names              | def f():\n    global a, g\n    g = 1\n    g()
+a nonlocal statement of several names            | def f():\n    nonlocal a, g\n    g = 1\n    g()
+a module-level comprehension's walrus binds the module | [(g := y) and g() for y in x]
+`);
+
+const IMPORT_ONLY = rows(String.raw`
+a from-import alone                              | def f():\n    from m import g\n    g()
+an import alone                                  | def f():\n    import g\n    g()
+an aliased import alone                          | def f():\n    import m as g\n    g()
+a global import                                  | def f():\n    global g\n    import g\n    g()
 `);
 
 describe('boundLocally: a bare name bound in an enclosing function scope (decision 147b)', () => {
@@ -184,7 +214,7 @@ describe('boundLocally: a bare name bound in an enclosing function scope (decisi
   });
 
   it('the tables hold every row they were written with', () => {
-    expect([BOUND.length, NOT_BOUND.length]).toEqual([54, 19]);
+    expect([BOUND.length, NOT_BOUND.length, IMPORT_ONLY.length]).toEqual([68, 28, 4]);
   });
 
   it('marks each call by its own place: before a comprehension and inside it', async () => {
@@ -201,16 +231,11 @@ describe('boundLocally: a bare name bound in an enclosing function scope (decisi
     expect(marks(file, 'g')).toBe('L L');
   });
 
-  it("an import alone keeps the METHOD's own import binding: no mark", async () => {
-    const file = await extractOk('def g(): pass\ndef f():\n    from m import g\n    g()\n');
-    const site = file.refSites.find((s) => s.kind === 'call' && s.nameParts[0] === 'g');
-    expect(site?.boundLocally).toBeUndefined();
-  });
-
-  it('a global import keeps its binding too: no mark', async () => {
-    const file = await extractOk('def g(): pass\ndef f():\n    global g\n    import g\n    g()\n');
-    const site = file.refSites.find((s) => s.kind === 'call' && s.nameParts[0] === 'g');
-    expect(site?.boundLocally).toBeUndefined();
+  // An import alone keeps the METHOD's own import binding (decisions 129/133): no mark, so decision
+  // 150 takes no edge away and the extractor's CALLS stays as it was.
+  it.each(IMPORT_ONLY)('%s: no mark', async (_what, source) => {
+    const file = await extractOk(`def g(): pass\n${source}\n`);
+    expect(marks(file, 'g')).toBe('+');
   });
 
   it('an import and another binding in one function: marked', async () => {
