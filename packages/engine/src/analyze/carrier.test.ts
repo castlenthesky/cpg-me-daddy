@@ -300,6 +300,8 @@ describe("edgelessKey and hub's CALLS tally (decisions 146, 148)", () => {
       'unresolved',
     ],
     ['no carrier', { file: 'a.py' }, 'no-edge'],
+    // Post-implementation (sabotage hub #4): an empty status is no carrier either.
+    ['an empty status and no reason', { resolution_status: '' }, 'no-edge'],
     ['a non-string status', { resolution_status: ['unresolved'] }, 'no-edge'],
     ['no data', undefined, 'no-edge'],
   ] as const)('%s: %s', (_label, data, key) => {
