@@ -1155,6 +1155,26 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
     });
   });
 
+  // Round two (review R2): the fixpoint follows an edge of any type, not ALIAS_OF alone.
+  it('follows an edge of any type a removed SYMBOL started, an untyped one included', () => {
+    const byCall = arc(C1, 'CALLS', C2);
+    const untyped = arc(C2, undefined, C3);
+    expect(sweepOrphanSymbols(CHAIN, [byCall, untyped], [C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C3, C1],
+    });
+  });
+
+  // Round two (review R3): a SYMBOL that is a candidate and is reached again is removed once.
+  it('lists a SYMBOL once when it is both a candidate and reached through the chain', () => {
+    expect(sweepOrphanSymbols(CHAIN, [A12, A23], [C1, C2, C3])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C3, C1],
+    });
+  });
+
   it('stops at a SYMBOL another edge still targets', () => {
     const intoEnd = arc(METH_N.id, 'CALLS', C3);
     expect(sweepOrphanSymbols(CHAIN, [A12, A23, intoEnd], [C1])).toStrictEqual({
@@ -1190,8 +1210,12 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
     const edges = [...EDGES];
     deepFreeze(nodes);
     deepFreeze(edges);
-    const swept = sweepOrphanSymbols(nodes, edges, CANDIDATES);
+    // Round two (review R4): the candidates are an input too.
+    const candidates = [...CANDIDATES];
+    deepFreeze(candidates);
+    const swept = sweepOrphanSymbols(nodes, edges, candidates);
     expect(swept).toStrictEqual(SWEPT);
+    expect(candidates).toEqual(CANDIDATES);
     const none = sweepOrphanSymbols(nodes, edges, []);
     expect(none).toStrictEqual({ nodes: NODES, edges: EDGES, removed: [] });
     expect([none.nodes === nodes, none.edges === edges]).toEqual([false, false]);
@@ -1238,6 +1262,16 @@ describe('MemoryStore: the orphan sweep ends every applied write (BMO-147)', () 
       },
     ]);
     expect(await store.stats()).toMatchObject({ nodeCount: 4, edgeCount: 3 });
+  });
+
+  // Round two (review R1): both ends of a removed edge are candidates, its source as much as its target.
+  it("the source end of an edge the write removed is a candidate: a SYMBOL whose only edge ended on the file's node goes", async () => {
+    const store = await seeded();
+    const S_Z = '`z.py`/';
+    await plant(store, [symNode(S_Z)], [{ source: S_Z, target: A_F, type: 'ALIAS_OF' }]);
+    // a.py's MODULE and METHOD, S_A (its DEFINES gone) and S_Z (its one edge gone); S_F stays.
+    expect(await store.write(del('a.py', 2))).toEqual(sweeping(applied(0, 0, 4), [S_A, S_Z]));
+    expect((await store.nodeKeys('SYMBOL')).toSorted(order)).toEqual([S_F, S_B].toSorted(order));
   });
 
   it('case 2 by replace-file: a file that stops calling a SYMBOL nothing defines removes it', async () => {

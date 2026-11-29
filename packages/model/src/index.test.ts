@@ -686,6 +686,15 @@ describe('removedIdsOf (BMO-147)', () => {
   it('is removedNodeIds alone when removedSymbolIds is absent', () => {
     expect(removedIdsOf(delta({ removedNodeIds: ['n1', 'n2'] }))).toEqual(['n1', 'n2']);
   });
+  // Round two (review R10): fresh when either list is empty or absent too.
+  it('returns a fresh array when one list is absent or empty', () => {
+    const nodesOnly = delta({ removedNodeIds: ['n1'] });
+    const symbolsOnly = delta({ removedNodeIds: [], removedSymbolIds: ['s1'] });
+    expect(removedIdsOf(nodesOnly)).not.toBe(nodesOnly.removedNodeIds);
+    expect(removedIdsOf(symbolsOnly)).not.toBe(symbolsOnly.removedSymbolIds);
+    expect(removedIdsOf(symbolsOnly)).toEqual(['s1']);
+  });
+
   it('returns a fresh array: changing it changes neither list', () => {
     const d = delta({ removedNodeIds: ['n1'], removedSymbolIds: ['s1'] });
     const ids = removedIdsOf(d);

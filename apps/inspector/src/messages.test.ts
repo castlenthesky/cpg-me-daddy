@@ -93,6 +93,11 @@ describe('parsePageMessage (host -> page)', () => {
       'graph-delta naming the SYMBOLs its write swept',
       { ...graphDelta, delta: { ...D, producer: 'code', removedSymbolIds: ['`a.py`/'] } },
     ],
+    // Round two (review R9): a present empty list is a list.
+    [
+      'graph-delta with an empty removedSymbolIds',
+      { ...graphDelta, delta: { ...D, removedSymbolIds: [] } },
+    ],
     ...(['pass', 'fail', 'stale', 'unavailable'] as const).map(
       (state) =>
         [

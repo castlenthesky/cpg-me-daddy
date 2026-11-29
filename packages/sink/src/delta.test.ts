@@ -98,6 +98,16 @@ describe('assertDeltaWellFormed (INV-18)', () => {
     expect(thrown(() => assertDeltaWellFormed(d, prior, 'memory', 3))).toBeUndefined();
   });
 
+  // Round two (review R7): a SYMBOL the delta removes as an orphan and re-adds is live too.
+  it('applies removedSymbolIds before additions: an edge onto a removed-and-re-added SYMBOL is live', () => {
+    const d = parts({
+      removedSymbolIds: ['b'],
+      addedNodes: [{ id: 'b', type: 'SYMBOL' }],
+      addedEdges: [{ source: 'a', target: 'b', type: 'CALLS' }],
+    });
+    expect(thrown(() => assertDeltaWellFormed(d, prior, 'memory', 3))).toBeUndefined();
+  });
+
   it('applies removals before additions: an edge onto a removed-and-re-added node is live', () => {
     const d = parts({
       removedNodeIds: ['b'],
@@ -118,6 +128,11 @@ describe('assertDeltaWellFormed (INV-18)', () => {
     [
       'an endpoint the same delta removes as an orphan SYMBOL',
       { removedSymbolIds: ['b'], addedEdges: [{ source: 'a', target: 'b', type: 'CALLS' }] },
+    ],
+    // Round two (review R7): the source end too.
+    [
+      'a source the same delta removes as an orphan SYMBOL',
+      { removedSymbolIds: ['a'], addedEdges: [{ source: 'a', target: 'b', type: 'CALLS' }] },
     ],
   ])('throws a malformed SinkError for %s', (_label, over) => {
     const error = thrown(() => assertDeltaWellFormed(parts(over), prior, 'memory', 3));

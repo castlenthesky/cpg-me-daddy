@@ -154,10 +154,12 @@ function verifyModelContract(name: string, impl: ModelImpl): void {
     const CALL = edge('f', 's2');
     const ALIAS = edge('s3', 's1');
     const KEEP = edge('f', 's3');
+    // Round two (review R5): an edge the removed SYMBOL starts goes too.
+    const FROM_S2 = edge('s2', 'f');
     const start = () =>
       payload(
         [node('m'), sym('s1'), node('f'), sym('s2'), sym('s3')],
-        [DEF, CALL, ALIAS, KEEP, edge('f', 'm')],
+        [DEF, CALL, ALIAS, KEEP, edge('f', 'm'), FROM_S2],
       );
     it('removes its SYMBOLs and every incident edge with removedNodeIds; survivors keep their order', () => {
       const r = impl.applyGraphDelta(
@@ -185,9 +187,14 @@ function verifyModelContract(name: string, impl: ModelImpl): void {
         start(),
         delta({ removedSymbolIds: ['s1'], addedNodes: [sym('s1', 'new')] }),
       );
-      expect(r).toMatchObject({
+      // Round two (review R6): the removed SYMBOL's old edges are gone before the add (I-8).
+      expect(r).toStrictEqual({
         outcome: 'applied',
-        payload: { nodes: [node('m'), node('f'), sym('s2'), sym('s3'), sym('s1', 'new')] },
+        payload: {
+          seq: 0,
+          nodes: [node('m'), node('f'), sym('s2'), sym('s3'), sym('s1', 'new')],
+          edges: [CALL, KEEP, edge('f', 'm'), FROM_S2],
+        },
       });
     });
     it('an id no node has is a no-op; an empty list is the absent one', () => {

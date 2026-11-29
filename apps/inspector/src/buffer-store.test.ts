@@ -322,6 +322,19 @@ describe('BufferStore.applyDelta removedSymbolIds (BMO-147)', () => {
     expect(store.liveTypes()).toEqual(['DIRECTORY']);
   });
 
+  // Round two (review R11): decision 111 holds for both lists: a live id the delta re-adds keeps its point.
+  it('keeps the point of a live SYMBOL the same delta re-adds (decision 111)', () => {
+    const store = loaded();
+    const readd: Pick<GraphDelta, 'addedNodes' | 'removedNodeIds' | 'removedSymbolIds'> = {
+      addedNodes: [node('g', 'SYMBOL')],
+      removedNodeIds: [],
+      removedSymbolIds: ['g'],
+    };
+    store.applyDelta(readd, new Map(), scripted());
+    expect(Array.from(store.positions)).toEqual([100, 200, 300, 400, 500, 600]);
+    expect(store.liveIndex('g')).toBe(2);
+  });
+
   it('removes nothing more when it is absent or empty', () => {
     const store = loaded();
     const none: Pick<GraphDelta, 'addedNodes' | 'removedNodeIds' | 'removedSymbolIds'> = {

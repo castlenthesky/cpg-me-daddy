@@ -233,9 +233,12 @@ describe('a watched graph equals a fresh index (BMO-147)', () => {
     const deleted = await w.fire(event(root, 'deleted', 'b.py'));
     problems.push(...(await problemsAfter(root, w, 'delete b.py')));
     expect((await ids()).filter((id) => id.startsWith('`b.py`/'))).toEqual([]);
-    expect(deleted.deltas.flatMap((d) => d.removedSymbolIds ?? []).toSorted(byText)).toEqual([
-      '`b.py`/',
-      '`b.py`/f().',
+    // Round two (review R8): each delta carries the ids its own op's write swept: b.py's delete-file
+    // its module SYMBOL (a.py still reached f), then a.py's rewrite (a dependent) f.
+    expect(deleted.deltas.map((d) => [d.producer, d.file, d.removedSymbolIds ?? []])).toEqual([
+      ['filesystem', 'b.py', []],
+      ['code', 'b.py', ['`b.py`/']],
+      ['code', 'a.py', ['`b.py`/f().']],
     ]);
 
     // 2. d.py becomes e.py, one moved change: d's SYMBOLs go, e's arrive.
