@@ -1,7 +1,13 @@
 // `cpg analyze`'s outputs (U6d.2, BMO-145; controller decision 157): text lines, the exit rule and a
 // SARIF 2.1.0 log, each a pure function of one AnalyzeResult. run.ts writes them to stdout.
 
-import type { AnalyzeResult, AnalyzeRuleId, FindingSeverity } from '@cpg/engine';
+import type {
+  AnalyzeResult,
+  AnalyzeRuleId,
+  Finding,
+  FindingSeverity,
+  SkippedTally,
+} from '@cpg/engine';
 
 /**
  * Every rule id `cpg analyze` knows, in AnalyzeRuleId's order, with its one-line description: the
@@ -26,9 +32,11 @@ export const RULE_IDS: readonly AnalyzeRuleId[] = Object.keys(RULE_DESCRIPTIONS)
  * Whether the run exits 3 (decision 157a): some finding's severity is `warning` or `error`. An `info`
  * finding never fails the run; no finding at all does not either.
  */
-// SEAT
-export function failsRun(_result: AnalyzeResult): boolean {
-  throw new Error('SEAT: failsRun (U6d.2)');
+// REAL
+export function failsRun(result: AnalyzeResult): boolean {
+  return result.findings.some(
+    (finding) => finding.severity === 'warning' || finding.severity === 'error',
+  );
 }
 
 /**
@@ -43,14 +51,35 @@ export function failsRun(_result: AnalyzeResult): boolean {
  *    `skipped <rule>: <edge> <key>=<n> ...`, the edge types in code-unit order, and each edge type's
  *    keys in code-unit order, `; ` between edge types. A rule with an empty tally has no line.
  */
-// SEAT
-export function analyzeTextLines(_result: AnalyzeResult): readonly string[] {
-  throw new Error('SEAT: analyzeTextLines (U6d.2)');
+// REAL
+export function analyzeTextLines(result: AnalyzeResult): readonly string[] {
+  const lines = result.findings.map(
+    (finding) =>
+      `${finding.file}:${finding.range.startRow + 1}:${finding.range.startColumn + 1} ${finding.severity} ${finding.ruleId} ${finding.message}`,
+  );
+  const ran = RULE_IDS.filter((id) => result.skipped[id] !== undefined);
+  if (ran.length === 0) {
+    lines.push('findings: 0');
+  } else {
+    const parts = ran.map((id) => {
+      let count = 0;
+      for (const finding of result.findings) if (finding.ruleId === id) count += 1;
+      return `${id} ${count}`;
+    });
+    lines.push(`findings: ${result.findings.length} (${parts.join(', ')})`);
+  }
+  for (const id of RULE_IDS) {
+    const tally = result.skipped[id];
+    if (tally === undefined) continue;
+    const text = tallyText(tally);
+    if (text !== undefined) lines.push(`skipped ${id}: ${text}`);
+  }
+  return lines;
 }
 
 /** SARIF's level for each severity (decision 157c). */
 // REAL
-export const SARIF_LEVEL: Readonly<Record<FindingSeverity, 'error' | 'warning' | 'note'>> = {
+const SARIF_LEVEL: Readonly<Record<FindingSeverity, 'error' | 'warning' | 'note'>> = {
   error: 'error',
   warning: 'warning',
   info: 'note',
@@ -58,7 +87,7 @@ export const SARIF_LEVEL: Readonly<Record<FindingSeverity, 'error' | 'warning' |
 
 /** The OASIS SARIF 2.1.0 schema, the log's `$schema`. */
 // REAL
-export const SARIF_SCHEMA =
+const SARIF_SCHEMA =
   'https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json';
 
 /** The SARIF 2.1.0 log `analyzeSarif` writes: the parts of the spec's log object it fills. */
@@ -68,7 +97,7 @@ export interface SarifLog {
   readonly runs: readonly [SarifRun];
 }
 
-export interface SarifRun {
+interface SarifRun {
   readonly tool: {
     readonly driver: {
       readonly name: 'cpg';
@@ -120,7 +149,81 @@ export interface SarifResult {
  *   `endColumn` = endColumn + 1 (the model's end is exclusive, as SARIF's endColumn is);
  * - `properties.skipped`: the result's `skipped` as it is.
  */
-// SEAT
-export function analyzeSarif(_result: AnalyzeResult, _version: string): SarifLog {
-  throw new Error('SEAT: analyzeSarif (U6d.2)');
+// REAL
+export function analyzeSarif(result: AnalyzeResult, version: string): SarifLog {
+  return {
+    $schema: SARIF_SCHEMA,
+    version: '2.1.0',
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: 'cpg',
+            version,
+            rules: RULE_IDS.map((id) => ({
+              id,
+              shortDescription: { text: RULE_DESCRIPTIONS[id] },
+            })),
+          },
+        },
+        columnKind: 'utf16CodeUnits',
+        results: result.findings.map((finding) => ({
+          ruleId: finding.ruleId,
+          ruleIndex: RULE_IDS.indexOf(finding.ruleId),
+          level: SARIF_LEVEL[finding.severity],
+          message: { text: finding.message },
+          locations: sarifLocation(finding),
+        })),
+        properties: { skipped: result.skipped },
+      },
+    ],
+  };
+}
+
+/** UTF-16 code-unit order: plain `<`, the order the rules' tallies print in. */
+function byCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** `CALLS ambiguous=4 external=7; IMPORTS unknown=1`, or undefined when nothing was skipped. */
+function tallyText(tally: SkippedTally): string | undefined {
+  const parts: string[] = [];
+  for (const edge of Object.keys(tally).toSorted(byCodeUnit)) {
+    if (edge !== 'CALLS' && edge !== 'IMPORTS') continue;
+    const counts = tally[edge];
+    if (counts === undefined) continue;
+    const pairs: string[] = [];
+    for (const key of Object.keys(counts).toSorted(byCodeUnit)) {
+      const n = counts[key];
+      if (n === undefined) continue;
+      pairs.push(`${key}=${n}`);
+    }
+    if (pairs.length === 0) continue;
+    parts.push(`${edge} ${pairs.join(' ')}`);
+  }
+  return parts.length === 0 ? undefined : parts.join('; ');
+}
+
+/** A root-relative file as a relative URI reference: each segment percent-encoded, slashes kept. */
+function sarifUri(file: string): string {
+  return file
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
+function sarifLocation(finding: Finding): SarifResult['locations'] {
+  return [
+    {
+      physicalLocation: {
+        artifactLocation: { uri: sarifUri(finding.file) },
+        region: {
+          startLine: finding.range.startRow + 1,
+          startColumn: finding.range.startColumn + 1,
+          endLine: finding.range.endRow + 1,
+          endColumn: finding.range.endColumn + 1,
+        },
+      },
+    },
+  ];
 }

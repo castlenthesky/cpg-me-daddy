@@ -1,10 +1,11 @@
 // run(argv, io, opts): everything between argv and the first engine call, and between the last
 // engine return and stdout. Pure w.r.t. ambient state: no process.*, no clock outside io.now (I-30).
 
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
+  analyze,
   CONFIG_DEFAULTS,
   ConfigError,
   toCpgConfigInput,
@@ -24,6 +25,7 @@ import {
   type VerifyReport,
 } from '@cpg/engine';
 import { checkSchemaDoc, type GraphPayload } from '@cpg/model';
+import { analyzeSarif, analyzeTextLines, failsRun } from './analyze-report';
 import { loadConfig } from './config';
 import type { StartInspector } from './inspector-process';
 import type { Io, Manifest } from './io';
@@ -48,6 +50,7 @@ export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
 // saved payload inputs (exit 2), and 'inspector' for inspector start or unexpected exit failures
 // (exit 1). 'workspace' and 'engine-rejected' are the two a watch's error event carries (C-CLI
 // WatchEvent; decision 66): both exit 1, as C-CLI states no code for 'workspace' (stop-list 25).
+// 'findings' is `cpg analyze` when a finding is a warning or an error (exit 3, decision 157a).
 export type CliError =
   | { kind: 'usage'; verb?: string; message: string }
   | { kind: 'config'; key: string; layer: ConfigLayer; message: string }
@@ -58,6 +61,7 @@ export type CliError =
   | { kind: 'engine-rejected'; message: string }
   | { kind: 'inspector'; message: string }
   | { kind: 'verification'; failures: readonly CheckResult[] }
+  | { kind: 'findings'; message: string }
   | { kind: 'schema-check'; message: string }
   | { kind: 'interrupted'; committed: number; pending: number };
 
@@ -72,6 +76,7 @@ const EXIT_FOR: { readonly [K in CliError['kind']]: ExitCode } = {
   'engine-rejected': EXIT.FAILED,
   inspector: EXIT.FAILED,
   verification: EXIT.VERIFY_FAILED,
+  findings: EXIT.FINDINGS,
   'schema-check': EXIT.FAILED,
   interrupted: EXIT.INTERRUPTED,
 };
@@ -194,12 +199,12 @@ function refuseUnbuiltConsumers(verb: string, resolved: ResolvedConfig): void {
   const { store, inspect, vscode } = resolved.consumers;
   const parts: string[] = [];
   if (store.value === 'falkor') parts.push(describeConsumer('store', store, 'FalkorStore, U5'));
-  if (verb === 'verify' && inspect.value) {
+  if ((verb === 'verify' || verb === 'analyze') && inspect.value) {
     parts.push(
       describeConsumer(
         'inspect',
         inspect,
-        'cpg verify does not start the inspector; use cpg index --inspect',
+        `cpg ${verb} does not start the inspector; use cpg index --inspect`,
       ),
     );
   }
@@ -725,6 +730,27 @@ async function runWatch(
   return EXIT.OK;
 }
 
+async function requireDirectory(root: string): Promise<void> {
+  let directory = false;
+  try {
+    directory = (await stat(root)).isDirectory();
+  } catch {
+    directory = false;
+  }
+  if (!directory) {
+    throw new Fail({
+      kind: 'workspace',
+      path: root,
+      message: `workspace root is not a directory: ${root}`,
+    });
+  }
+}
+
+function analyzeFailure(caught: unknown): Fail {
+  const detail = caught instanceof Error ? caught.message : String(caught);
+  return new Fail({ kind: 'engine-rejected', message: `analyze failed: ${detail}` });
+}
+
 /**
  * `cpg analyze` (U6d.2, BMO-145; controller decision 157). In order:
  * 1. `load()` (a config error exits 2), then `refuseUnbuiltConsumers` (exit 2): as for verify,
@@ -745,16 +771,93 @@ async function runWatch(
  * An index, read or analyze that throws is an `engine-rejected` CliError (exit 1),
  * `cpg: analyze failed: <message>`, after the sessions it opened are closed.
  */
-// SEAT
+// REAL
 async function runAnalyze(
-  _spec: CommandSpec,
-  _buildEngine: (config: EngineConfig) => CpgEngine,
-  _values: Values,
-  _positionals: readonly string[],
-  _io: Io,
-  _opts: RunOptions,
+  spec: CommandSpec,
+  buildEngine: (config: EngineConfig) => CpgEngine,
+  values: Values,
+  positionals: readonly string[],
+  io: Io,
+  opts: RunOptions,
 ): Promise<ExitCode> {
-  throw new Error('SEAT: runAnalyze (U6d.2)');
+  const { resolved } = await load(spec, values, positionals, io, opts);
+  refuseUnbuiltConsumers(spec.verb, resolved);
+  const root = resolved.root.value;
+  await requireDirectory(root);
+
+  const config = toCpgConfigInput(resolved);
+  const engine = buildEngine({ version: opts.manifest.version, consumers: config.consumers });
+  const target = targetOf(resolved);
+  const signal = opts.signal ?? new AbortController().signal;
+
+  const writeSession = await connectStore(engine, target, false);
+  let indexed: IndexReport;
+  try {
+    indexed = await engine.index({ config, session: writeSession, resumeFrom: null }, noop, signal);
+  } catch (e: unknown) {
+    throw analyzeFailure(e);
+  } finally {
+    await writeSession.close();
+  }
+  for (const w of indexed.warnings) io.err(`cpg: warning: ${w}`);
+  if (indexed.interrupted) throw new Fail({ kind: 'interrupted', committed: 0, pending: 0 });
+
+  const readSession = await connectStore(engine, target, true);
+  let payload: GraphPayload;
+  try {
+    payload = await engine.inspect(readSession, config);
+  } catch (e: unknown) {
+    throw analyzeFailure(e);
+  } finally {
+    await readSession.close();
+  }
+
+  let result;
+  try {
+    result = analyze(payload, config.analyze);
+  } catch (e: unknown) {
+    throw analyzeFailure(e);
+  }
+
+  const format = values['format'];
+  if (format === 'json') {
+    io.out(
+      formatDocument(
+        'cpg.analyze.report',
+        {
+          root,
+          version: opts.manifest.version,
+          findings: result.findings,
+          skipped: result.skipped,
+        },
+        io,
+        opts.manifest,
+      ),
+    );
+  } else if (format === 'sarif') {
+    io.out(JSON.stringify(analyzeSarif(result, opts.manifest.version)));
+  } else {
+    for (const line of analyzeTextLines(result)) io.out(line);
+  }
+
+  let errors = 0;
+  let warnings = 0;
+  let infos = 0;
+  for (const finding of result.findings) {
+    if (finding.severity === 'error') errors += 1;
+    else if (finding.severity === 'warning') warnings += 1;
+    else infos += 1;
+  }
+  io.err(
+    `cpg: analyze: ${result.findings.length} findings (${errors} error, ${warnings} warning, ${infos} info)`,
+  );
+  if (failsRun(result)) {
+    throw new Fail({
+      kind: 'findings',
+      message: `analyze: ${errors + warnings} findings at warning or above`,
+    });
+  }
+  return EXIT.OK;
 }
 
 type Values = Record<string, string | boolean | undefined>;
