@@ -590,6 +590,12 @@ describe('compareFindings (decision e)', () => {
     expect([F4, F2, F7, F1, F5, F3, F6].toSorted(compareFindings)).toStrictEqual(ORDER);
   });
 
+  it('a later row with an earlier column still sorts after (sabotage #9)', () => {
+    const early = f('a.py', 9, 50, 'size', 'z');
+    const late = f('a.py', 10, 0, 'size', 'z');
+    expect([late, early].toSorted(compareFindings)).toStrictEqual([early, late]);
+  });
+
   it('the range end and the node ids play no part', () => {
     expect(compareFindings(f('a.py', 1, 1, 'hub', 'm'), f('a.py', 1, 1, 'hub', 'm', 5))).toBe(0);
   });
