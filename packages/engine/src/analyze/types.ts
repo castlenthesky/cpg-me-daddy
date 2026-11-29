@@ -1,0 +1,122 @@
+/**
+ * The vocabulary of `cpg analyze`'s rules (U6d.1, BMO-144; ND-12; controller decisions 148, 149). A
+ * rule is a pure function of a GraphPayload and an AnalyzeConfig. It reads only @cpg/model, so it
+ * gives the same answer on any store's payload. U6d.1 ships import-cycle. The types cover every rule:
+ * hub and size get their bodies in U6d.1c, unresolved-import and its resolution carrier in U6d.1b
+ * (decision 148). The verb, the cpg.config.yaml key and the VS Code diagnostics are U6d.2.
+ */
+import type { SourceRange, WorkspacePath } from '@cpg/model';
+
+/** Every rule of `cpg analyze` v1 (BMO-144), in the order `analyze` runs them. */
+export type AnalyzeRuleId = 'import-cycle' | 'hub' | 'unresolved-import' | 'size';
+
+/** A finding's severity: SARIF's error, warning and note, VS Code's Error, Warning and Information. */
+export type FindingSeverity = 'error' | 'warning' | 'info';
+
+/** One finding at a file and range. */
+export interface Finding {
+  readonly ruleId: AnalyzeRuleId;
+  readonly severity: FindingSeverity;
+  /** One line for a human. Each rule's doc comment gives its exact form. */
+  readonly message: string;
+  /** The owning file of `nodeIds[0]`. */
+  readonly file: WorkspacePath;
+  /** `nodeIds[0]`'s `nameRange ?? range`, as `readNodeLocation` reads it. */
+  readonly range: SourceRange;
+  /**
+   * `nodeIds[0]` is the node the finding is located at. The rest are the nodes counted toward it, in
+   * the order each rule's doc comment gives.
+   */
+  readonly nodeIds: readonly string[];
+}
+
+/**
+ * What a rule left out because the resolver gave it no usable edge (acceptance 6, decision 148), per
+ * edge type the rule reads. Each count is keyed by one of:
+ * - an edge's `data.status` when it is not `resolved` (`external`, `ambiguous`, ...), or `unknown`
+ *   when the edge has no non-empty string status;
+ * - `no-definer`: a `resolved` edge whose target SYMBOL no DEFINES edge targets;
+ * - `no-edge`: a node of the edge's source type (IMPORT for IMPORTS, CALL for CALLS) with no edge of
+ *   that type. The payload carries no reason for it; U6d.1b adds one.
+ * A key appears only with a count of 1 or more. Each rule names the edge types its tally holds.
+ */
+export type SkippedTally = Readonly<
+  Partial<Record<'CALLS' | 'IMPORTS', Readonly<Record<string, number>>>>
+>;
+
+/** A rule's answer: its findings in `compareFindings` order, and what it skipped. */
+export interface RuleOutcome {
+  readonly findings: readonly Finding[];
+  readonly skipped: SkippedTally;
+}
+
+/** Every rule has the switch and the severity its findings carry. */
+export interface RuleSettings {
+  readonly enabled: boolean;
+  readonly severity: FindingSeverity;
+}
+
+export interface HubSettings extends RuleSettings {
+  /** How many entries each of the four rankings keeps at most. */
+  readonly top: number;
+  /** The least count that enters a ranking. */
+  readonly minCount: number;
+}
+
+export interface SizeSettings extends RuleSettings {
+  /** A METHOD whose `params_count` is above this is a long parameter list. */
+  readonly maxParams: number;
+  /** A TYPE_DECL that DECLARES more MEMBER and METHOD nodes than this is a large class. */
+  readonly maxClassMembers: number;
+  /** A MODULE whose file holds more declarations than this is a large module. */
+  readonly maxModuleDeclarations: number;
+}
+
+/** The thresholds and switches of every rule. U6d.2 loads it from cpg.config.yaml `analyze`. */
+export interface AnalyzeConfig {
+  readonly rules: {
+    readonly 'import-cycle': RuleSettings;
+    readonly hub: HubSettings;
+    /** U6d.1b. Decision 146 (iii): a reexport-depth finding is `info`, whatever `severity` says. */
+    readonly 'unresolved-import': RuleSettings;
+    readonly size: SizeSettings;
+  };
+}
+
+/** `analyze`'s answer: every enabled rule's findings in one `compareFindings` order. */
+export interface AnalyzeResult {
+  readonly findings: readonly Finding[];
+  /** One tally per enabled rule; a disabled rule has no entry. */
+  readonly skipped: Readonly<Partial<Record<AnalyzeRuleId, SkippedTally>>>;
+}
+
+/**
+ * The in-code defaults. They are proposals: the owner sets the thresholds (13-analysis-roadmap.md,
+ * trust rules), with the distribution measured on yggdrasil in sprint 50's report.
+ */
+// REAL
+export const ANALYZE_DEFAULTS: AnalyzeConfig = {
+  rules: {
+    /** On, warning: a cycle between modules is a structural defect, never a matter of taste. */
+    'import-cycle': { enabled: true, severity: 'warning' },
+    /**
+     * On, info: a hub is a fact to look at, not a defect. Ten per ranking keeps the report short; a
+     * count under 5 is not a hub in a workspace of hundreds of modules.
+     */
+    hub: { enabled: true, severity: 'info', top: 10, minCount: 5 },
+    /** On, warning: decision 146 flags only a broken import, so each finding is one to fix. */
+    'unresolved-import': { enabled: true, severity: 'warning' },
+    /**
+     * On, warning. 7 parameters, `self` included, is past what a caller keeps in mind; 30 members
+     * and methods is about a screenful of signatures; 50 declarations is where a module usually holds
+     * more than one concern.
+     */
+    size: {
+      enabled: true,
+      severity: 'warning',
+      maxParams: 7,
+      maxClassMembers: 30,
+      maxModuleDeclarations: 50,
+    },
+  },
+};

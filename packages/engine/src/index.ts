@@ -48,3 +48,19 @@ export {
   stringifyConfigFile,
 } from './config/file';
 export type { CpgConfigFile } from './config/file';
+export { analyze } from './analyze/analyze';
+export { compareFindings } from './analyze/graph';
+export { importCycles } from './analyze/import-cycle';
+export { ANALYZE_DEFAULTS } from './analyze/types';
+export type {
+  AnalyzeConfig,
+  AnalyzeResult,
+  AnalyzeRuleId,
+  Finding,
+  FindingSeverity,
+  HubSettings,
+  RuleOutcome,
+  RuleSettings,
+  SizeSettings,
+  SkippedTally,
+} from './analyze/types';
