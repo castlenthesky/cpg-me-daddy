@@ -1,18 +1,38 @@
 // REAL (U6c.1a): applyResolutions, the DQ-03 fold. Adapted from archive
 // 21754b4:packages/file-watcher/src/resolvePass.ts: edges only, never a symbol; its counters become
 // ResolveReport.
-import type { EdgeElement, ExtractedFileSet } from '@cpg/extract';
+import type { EdgeElement, ExtractedFileSet, PropertyValue } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
-import type { RefKind, Resolution, ResolveBatch, ResolveReport } from './contract';
+import type {
+  RefKind,
+  Resolution,
+  ResolutionReason,
+  ResolutionStatus,
+  ResolveBatch,
+  ResolveReport,
+} from './contract';
 import { createDefinitionLookup } from './lookup';
 import { statusRank } from './resolution';
 
 const REF_KINDS: readonly RefKind[] = ['call', 'import', 'receiver', 'receiver-type', 'base'];
 type StatusCounts = ResolveReport['statusCount'];
 
+/** One site's answer as the carrier reads it: whether it wrote an edge, and what it said. */
+interface SiteOutcome {
+  readonly kind: RefKind;
+  readonly row: number;
+  readonly column: number;
+  readonly wroteEdge: boolean;
+  readonly status: ResolutionStatus;
+  readonly reason: ResolutionReason | undefined;
+  /** The answer's `module` when the set holds that file, else undefined. */
+  readonly module: WorkspacePath | undefined;
+}
+
 /**
- * Turns answers into edges. Symbols come from the set (`createDefinitionLookup(set)`); this mints,
- * renames and changes none, and writes no node.
+ * Turns answers into edges, and the answers that write no edge into node properties (the carrier,
+ * below). Symbols come from the set (`createDefinitionLookup(set)`); this mints, renames and changes
+ * none, and writes no node itself: the resolve pass merges `nodeProperties` into the file's nodes.
  *
  * Scope: the files the batches answer for (`diagnostics.filePath`). A batch's resolutions are matched
  * to that file's ref sites by `refId`; an answer for a site the file does not hold is ignored, and
@@ -49,11 +69,34 @@ type StatusCounts = ResolveReport['statusCount'];
  * `statusCount[kind].unresolved` / `siteCount[kind]` for each kind with sites (absent otherwise,
  * INV-21); `degradedBatches` the batches with `diagnostics.degraded` (INV-25); `edgeCount`
  * edges.length; `backendRestarts` 0, since no batch carries a restart count.
+ *
+ * The resolution carrier (controller decisions 148, 155): `nodeProperties` maps a node id to the
+ * properties the resolve pass writes on that node, for the answers that write no edge. Only sites of
+ * files in scope count; a site's status and reason are the ones counted above (so an unanswered
+ * site is `unresolved` with its declined reason or `no-resolver`). A site WRITES AN EDGE when its
+ * answer meets the edge rule above (rank >= 2, an fqn that `hasSymbol`, an admitted kind), whether
+ * or not an earlier site already wrote that edge.
+ * - IMPORT (the `nodeId` of `import` sites): its import sites in source order (by `position`: row,
+ *   then column; the order of its bound names, which `imported_names` follows, and not `refSites`
+ *   order, which sorts `#10` before `#2`) are its names, entry k for the k-th. When at least one
+ *   name writes no edge, the IMPORT gets three `string[]`
+ *   of one entry per name: `resolution_status` (its status), `resolution_reason` (its reason, `''`
+ *   when it has none) and `target_module` (its answer's `module` when `isIndexed` holds for it, else
+ *   `''`). A name that writes an edge has `''` in all three. When every name writes an edge: none.
+ * - CALL (the `nodeId` of a `call` site): when its answer writes no edge and its file's extracted
+ *   `edges` hold no CALLS edge from it (an I11 edge the pass keeps, decision 139):
+ *   `resolution_status` (its status) and, when it has one, `resolution_reason` (its reason), as
+ *   strings. Its `receiver` and `receiver-type` sites play no part.
+ * - Nothing else gets an entry (a `base` site's TYPE_DECL included).
  */
 export function applyResolutions(
   set: ExtractedFileSet,
   batches: readonly ResolveBatch[],
-): { readonly edges: readonly EdgeElement[]; readonly report: ResolveReport } {
+): {
+  readonly edges: readonly EdgeElement[];
+  readonly report: ResolveReport;
+  readonly nodeProperties: ReadonlyMap<string, Readonly<Record<string, PropertyValue>>>;
+} {
   const definitions = createDefinitionLookup(set);
   const answersByFile = new Map<WorkspacePath, Map<string, Resolution>>();
   let degradedBatches = 0;
@@ -77,6 +120,12 @@ export function applyResolutions(
   const edges: EdgeElement[] = [];
   const seen = new Set<string>();
   let droppedNoSymbol = 0;
+  const outcomes = new Map<string, SiteOutcome[]>();
+  const record = (nodeId: string, outcome: SiteOutcome): void => {
+    const list = outcomes.get(nodeId);
+    if (list === undefined) outcomes.set(nodeId, [outcome]);
+    else list.push(outcome);
+  };
 
   for (const site of set.refSites) {
     const byRef = answersByFile.get(site.filePath);
@@ -91,7 +140,22 @@ export function applyResolutions(
     statusCount[site.kind][status] = (statusCount[site.kind][status] ?? 0) + 1;
     if (reason !== undefined) reasonCount[reason] = (reasonCount[reason] ?? 0) + 1;
     if (answer) byResolver.set(answer.resolvedBy, (byResolver.get(answer.resolvedBy) ?? 0) + 1);
-    if (!answer || statusRank(answer.status) < 2) continue;
+    const noEdge: SiteOutcome = {
+      kind: site.kind,
+      row: site.position.row,
+      column: site.position.column,
+      wroteEdge: false,
+      status,
+      reason,
+      module:
+        answer?.module !== undefined && definitions.isIndexed(answer.module)
+          ? answer.module
+          : undefined,
+    };
+    if (!answer || statusRank(answer.status) < 2) {
+      record(site.nodeId, noEdge);
+      continue;
+    }
 
     const def = answer.definition;
     const fqn =
@@ -108,8 +172,10 @@ export function applyResolutions(
       !definitions.hasSymbol(fqn)
     ) {
       droppedNoSymbol += 1;
+      record(site.nodeId, noEdge);
       continue;
     }
+    record(site.nodeId, { ...noEdge, wroteEdge: true });
 
     const type = isCall ? 'CALLS' : isImport ? 'IMPORTS' : 'INHERITS_FROM';
     const key = `${type}\0${site.nodeId}\0${fqn}`;
@@ -136,12 +202,40 @@ export function applyResolutions(
     });
   }
 
+  const callsFromExtraction = new Set<string>();
+  for (const path of answersByFile.keys()) {
+    for (const edge of set.files.get(path)?.edges ?? []) {
+      if (edge.type === 'CALLS') callsFromExtraction.add(edge.from.key);
+    }
+  }
+  const nodeProperties = new Map<string, Readonly<Record<string, PropertyValue>>>();
+  for (const [nodeId, list] of outcomes) {
+    const imports = list
+      .filter((o) => o.kind === 'import')
+      .toSorted((a, b) => a.row - b.row || a.column - b.column);
+    const call = list.find((o) => o.kind === 'call');
+    if (imports.length > 0) {
+      if (imports.every((o) => o.wroteEdge)) continue;
+      nodeProperties.set(nodeId, {
+        resolution_status: imports.map((o) => (o.wroteEdge ? '' : o.status)),
+        resolution_reason: imports.map((o) => (o.wroteEdge ? '' : (o.reason ?? ''))),
+        target_module: imports.map((o) => (o.wroteEdge ? '' : (o.module ?? ''))),
+      });
+    } else if (call !== undefined && !call.wroteEdge && !callsFromExtraction.has(nodeId)) {
+      nodeProperties.set(nodeId, {
+        resolution_status: call.status,
+        ...(call.reason !== undefined ? { resolution_reason: call.reason } : {}),
+      });
+    }
+  }
+
   const unresolvedRate: ResolveReport['unresolvedRate'] = {};
   for (const k of REF_KINDS) {
     if (siteCount[k] > 0) unresolvedRate[k] = (statusCount[k].unresolved ?? 0) / siteCount[k];
   }
   return {
     edges,
+    nodeProperties,
     report: {
       siteCount,
       statusCount,

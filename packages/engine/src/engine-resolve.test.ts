@@ -3,7 +3,9 @@
 // rung's [resolution] section (hand-written from the source), BMO-50's acceptance lines, the doc
 // comments of resolve-pass.ts, verify.ts and watch.ts, python-path.ts's rules applied by hand, and
 // controller decisions 121, 123, 131, 138 (a same-revision rewrite applies when its resolve edges
-// differ) and 139 (one CALLS edge per CALL). Nothing is captured from running cpg.
+// differ) and 139 (one CALLS edge per CALL), and for U6d.1b decisions 148 and 155 (the resolution
+// carrier is resolve output too, so it follows every re-resolve). Nothing is captured from running
+// cpg.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -124,6 +126,21 @@ async function resolutionLines(memory: MemoryStore): Promise<string[]> {
       const key = e.type === 'INHERITS_FROM' ? 'relation' : 'status';
       return `${e.type} ${e.source} -> ${e.target} ${key}=${String(e.data?.[key])}`;
     })
+    .toSorted();
+}
+
+const CARRIER = ['resolution_status', 'resolution_reason', 'target_module'] as const;
+/** Each node the store holds with a resolution carrier: `<id> <each carrier property as JSON>`. */
+async function carrierLines(memory: MemoryStore): Promise<string[]> {
+  const { nodes } = await memory.readAll();
+  return nodes
+    .filter((n) => n.data?.['resolution_status'] !== undefined)
+    .map((n) =>
+      [
+        n.id,
+        ...CARRIER.flatMap((k) => (n.data?.[k] === undefined ? [] : [JSON.stringify(n.data[k])])),
+      ].join(' '),
+    )
     .toSorted();
 }
 
@@ -442,6 +459,37 @@ function fakeLink(
     },
     status: () => ({ resolverId: 'fake', state: 'ready', restarts: o.restarts ?? 0 }),
     async close() {},
+  };
+}
+
+/** Answers every import site resolved to a SYMBOL nothing holds, at `confidence`; the rest unresolved. */
+function ghostLink(confidence: number): Resolver {
+  return {
+    ...fakeLink(),
+    async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
+      return {
+        resolutions: refs.map((r) =>
+          r.kind === 'import'
+            ? {
+                refId: r.id,
+                status: 'resolved',
+                target: { fqn: '`b.py`/ghost().' },
+                resolvedBy: 'fake',
+                confidence,
+              }
+            : unresolved(r, 'fake', 'no-definition'),
+        ),
+        diagnostics: {
+          resolverId: 'fake',
+          filePath,
+          siteCount: refs.length,
+          backend: 'ready',
+          degraded: false,
+          elapsedMs: 0,
+          timedOutSites: 0,
+        },
+      };
+    },
   };
 }
 
@@ -821,10 +869,16 @@ describe('watch: a save rewrites the held files whose import answers it changes 
     expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem', 'replace-file c.py']);
   });
 
-  it('a rewrite whose resolve edges stay the same is written, revision-unchanged, and sends no delta', async () => {
-    // a.py's import is unresolved before (b defines no f) and after (no b): another reason, no edge.
+  // Reworked for U6d.1b (decisions 148, 155): the edges stay the same (none), but the carrier
+  // changes, so the rewrite applies, and target_module never names the deleted file.
+  it('a rewrite whose resolve edges stay the same but whose carrier changes is applied, and sends its delta', async () => {
+    // a.py's import is unresolved before (b defines no f: name-not-exported, module b.py) and after
+    // (no b: module-not-found, no module): no edge either way.
     const root = await tree({ 'a.py': 'from b import f\n', 'b.py': 'x = 1\n' });
     const w = await watching(root);
+    expect(await carrierLines(w.memory)).toEqual([
+      'file:a.py:IMPORT:$root:0 ["unresolved"] ["name-not-exported"] ["b.py"]',
+    ]);
     const start = w.ops.length;
     await rm(join(root, 'b.py'));
     const deleted = await w.fire('deleted', 'b.py');
@@ -833,11 +887,44 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'merge-filesystem',
       'replace-file a.py',
     ]);
-    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py']);
+    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py', 'code a.py']);
+    expect(await carrierLines(w.memory)).toEqual([
+      'file:a.py:IMPORT:$root:0 ["unresolved"] ["module-not-found"] [""]',
+    ]);
     const after = await checks(w, root);
     // Its seq counts (decision 98), so a record that missed it would be stale.
     expect([after.identity.state, after.health.state]).toEqual(['pass', 'pass']);
     expect(after.health.detail).toContain('import 1 sites, unresolved 100.0% (unresolved 1)');
+  });
+
+  // The old case's purpose, kept (decision 138): a dependent whose answers differ only where nothing
+  // is written (an import answer's confidence) is rewritten, revision-unchanged, with no delta.
+  it('a rewrite whose resolve output stays the same is written, revision-unchanged, and sends no delta', async () => {
+    let passes = 0;
+    const root = await tree({ 'a.py': 'from b import f\n', 'b.py': 'x = 1\n' });
+    const w = await watching(root, {
+      createResolvers: () => {
+        passes += 1;
+        return [ghostLink(passes % 2 === 0 ? 0.6 : 0.5)];
+      },
+    });
+    // A rank-2 answer to a SYMBOL nothing holds writes no edge: its carrier is its status alone.
+    expect(await carrierLines(w.memory)).toEqual([
+      'file:a.py:IMPORT:$root:0 ["resolved"] [""] [""]',
+    ]);
+    const start = w.ops.length;
+    await put(root, { 'b.py': 'x = 2\n' });
+    const changed = await w.fire('changed', 'b.py');
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'merge-filesystem',
+      'replace-file b.py',
+      'replace-file a.py',
+    ]);
+    expect(deltaLines(changed)).toEqual(['filesystem b.py', 'code b.py']);
+    expect(w.receipts.at(-1)).toMatchObject({ applied: false });
+    expect(await carrierLines(w.memory)).toEqual([
+      'file:a.py:IMPORT:$root:0 ["resolved"] [""] [""]',
+    ]);
   });
 
   it('the pass after a failed one rewrites every held file, so the edges the failure left out come back', async () => {
@@ -888,6 +975,69 @@ describe('watch: a save rewrites the held files whose import answers it changes 
 
 // Post-implementation (sabotage watch #9, a test gap; review B3's abort row): a stop that begins
 // while a dependent is being written writes no further dependent and emits no batch.
+// ── U6d.1b (decisions 148, 155): the carrier follows every re-resolve. Expected values from
+// python-path.ts's rules applied by hand: with b.py's f renamed, `from b import f` is
+// name-not-exported (module b.py) and main's `f()` binds nothing at $root (no-definition). ──
+describe('watch: the resolution carrier follows each re-resolve (U6d.1b)', () => {
+  it('resolved to unresolved adds the carrier; unresolved to resolved removes it; an edge never carries one', async () => {
+    const root = await tree(IMPORTER);
+    const w = await watching(root);
+    expect(await carrierLines(w.memory)).toEqual([]);
+
+    await put(root, { 'b.py': 'def g():\n    pass\n' });
+    await w.fire('changed', 'b.py');
+    expect(await carrierLines(w.memory)).toEqual([
+      'file:a.py:CALL:main:0 "unresolved" "no-definition"',
+      'file:a.py:IMPORT:$root:0 ["unresolved"] ["name-not-exported"] ["b.py"]',
+      'file:e.py:IMPORT:$root:0 ["unresolved"] ["name-not-exported"] ["b.py"]',
+    ]);
+    expect(await withEdgeAndCarrier(w.memory)).toEqual([]);
+
+    await put(root, { 'b.py': 'def f():\n    pass\n' });
+    await w.fire('changed', 'b.py');
+    expect(await carrierLines(w.memory)).toEqual([]);
+    const { nodes } = await w.memory.readAll();
+    const aImport = nodes.find((n) => n.id === 'file:a.py:IMPORT:$root:0');
+    expect(
+      Object.keys(aImport?.data ?? {}).filter(
+        (k) => k.startsWith('resolution_') || k === 'target_module',
+      ),
+    ).toEqual([]);
+    expect(await withEdgeAndCarrier(w.memory)).toEqual([]);
+  });
+
+  it('an unchanged answer writes nothing: a held file whose edgeless answers hold is not rewritten', async () => {
+    const root = await tree({
+      'a.py': 'import numpy\nfrom b import gone\n',
+      'b.py': 'x = 1\n',
+      'c.py': 'y = 1\n',
+    });
+    const w = await watching(root);
+    const before = await carrierLines(w.memory);
+    expect(before).toEqual([
+      'file:a.py:IMPORT:$root:0 ["unresolved"] ["module-not-found"] [""]',
+      'file:a.py:IMPORT:$root:1 ["unresolved"] ["name-not-exported"] ["b.py"]',
+    ]);
+    const start = w.ops.length;
+    await put(root, { 'c.py': 'y = 2\n' });
+    const batch = await w.fire('changed', 'c.py');
+    expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem', 'replace-file c.py']);
+    expect(deltaLines(batch)).toEqual(['filesystem c.py', 'code c.py']);
+    expect(await carrierLines(w.memory)).toEqual(before);
+  });
+});
+
+/** Every IMPORT or CALL the store holds with both a resolve edge from it and a carrier (I: never). */
+async function withEdgeAndCarrier(memory: MemoryStore): Promise<string[]> {
+  const { nodes, edges } = await memory.readAll();
+  const sources = new Set(
+    edges.filter((e) => e.type === 'CALLS' || e.type === 'IMPORTS').map((e) => e.source),
+  );
+  return nodes
+    .filter((n) => sources.has(n.id) && n.data?.['resolution_status'] !== undefined)
+    .map((n) => n.id);
+}
+
 describe("watch: a stop during the dependents' writes (U6c.2b, post-implementation)", () => {
   it('stops after the write in flight: the next dependent is never written', async () => {
     const root = await tree(IMPORTER);

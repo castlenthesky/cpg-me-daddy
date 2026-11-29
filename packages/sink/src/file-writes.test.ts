@@ -1006,6 +1006,168 @@ describe('MemoryStore replace-file: an unchanged revision with other resolve edg
   );
 });
 
+// ── U6d.1b (controller decisions 148, 155): the resolution carrier is resolve output too. A
+// replace-file whose revision and resolve edges are unchanged applies when the carrier
+// (resolution_status, resolution_reason, target_module on the file's file-owned nodes) differs, and
+// is revision-unchanged only when it is equal, null-pruned, key order aside. Expected values from
+// writeFileOp's doc comment. ──
+const IMP_CARRIER: Properties = {
+  resolution_status: ['unresolved'],
+  resolution_reason: ['name-not-exported'],
+  target_module: ['a.py'],
+};
+const CALL_CARRIER: Properties = {
+  resolution_status: 'unresolved',
+  resolution_reason: 'no-definition',
+};
+/** B_ROWS with `carried` merged into the properties of the rows of those keys. */
+const carrying = (carried: Readonly<Record<string, Properties>>): NodeRow[] =>
+  B_ROWS.map((row) => {
+    const extra = carried[row.key];
+    return extra === undefined ? row : { ...row, properties: { ...row.properties, ...extra } };
+  });
+const writeBC = (seq: number, carried: Readonly<Record<string, Properties>>): ReplaceOp =>
+  writeBR(seq, ALL3, carrying(carried));
+const CARRIER_KEYS = ['resolution_status', 'resolution_reason', 'target_module'];
+/** Each b.py node's carrier properties as the store holds them, nodes with none left out. */
+async function carriersOf(store: MemoryStore): Promise<Record<string, Properties>> {
+  const out: Record<string, Properties> = {};
+  for (const row of (await store.readFile(wp('pkg/b.py'))).nodes) {
+    const held = Object.entries(row.properties).filter(([k]) => CARRIER_KEYS.includes(k));
+    if (held.length > 0) out[row.key] = Object.fromEntries(held);
+  }
+  return out;
+}
+
+describe('MemoryStore replace-file: an unchanged revision with another resolution carrier applies (U6d.1b)', () => {
+  it.each([
+    ['none', {}, 'added to an IMPORT', { [B_IMP]: IMP_CARRIER }],
+    ['none', {}, 'added to a CALL', { [B_CALL2]: CALL_CARRIER }],
+    ['an IMPORT carrier', { [B_IMP]: IMP_CARRIER }, 'removed', {}],
+    [
+      'an IMPORT carrier',
+      { [B_IMP]: IMP_CARRIER },
+      'with one list entry changed',
+      { [B_IMP]: { ...IMP_CARRIER, target_module: [''] } },
+    ],
+    [
+      'an IMPORT carrier',
+      { [B_IMP]: IMP_CARRIER },
+      'with a list entry added',
+      {
+        [B_IMP]: {
+          resolution_status: ['unresolved', ''],
+          resolution_reason: ['name-not-exported', ''],
+          target_module: ['a.py', ''],
+        },
+      },
+    ],
+    [
+      'an IMPORT carrier',
+      { [B_IMP]: IMP_CARRIER },
+      'with one of its three properties dropped',
+      { [B_IMP]: { resolution_status: ['unresolved'], resolution_reason: ['name-not-exported'] } },
+    ],
+    [
+      'a CALL carrier',
+      { [B_CALL2]: CALL_CARRIER },
+      'with another reason',
+      { [B_CALL2]: { ...CALL_CARRIER, resolution_reason: 'receiver-unknown' } },
+    ],
+    [
+      'a CALL carrier',
+      { [B_CALL2]: CALL_CARRIER },
+      'moved to another CALL',
+      { [B_CALL]: CALL_CARRIER },
+    ],
+  ] as const)(
+    'stored %s, the op %s: applied, and the store holds the op carrier; its replay is revision-unchanged',
+    async (_stored, seed, _label, incoming) => {
+      const store = await opened();
+      await store.write(TREE);
+      await store.write(writeA(1));
+      await store.write(writeBC(1, seed));
+      expect(await carriersOf(store)).toEqual(seed);
+      expect((await store.write(writeBC(2, incoming))).applied).toBe(true);
+      expect(await carriersOf(store)).toEqual(incoming);
+      expect(await store.write(writeBC(3, incoming))).toEqual(
+        notApplied({ reason: 'revision-unchanged', revision_id: REV_B }),
+      );
+    },
+  );
+
+  const BOTH = { [B_IMP]: IMP_CARRIER, [B_CALL2]: CALL_CARRIER };
+  it.each([
+    ['equal', writeBC(2, BOTH)],
+    [
+      'in another key order',
+      writeBC(2, {
+        [B_CALL2]: { resolution_reason: 'no-definition', resolution_status: 'unresolved' },
+        [B_IMP]: {
+          target_module: ['a.py'],
+          resolution_reason: ['name-not-exported'],
+          resolution_status: ['unresolved'],
+        },
+      }),
+    ],
+    [
+      'with a null carrier property, pruned',
+      writeBC(2, { ...BOTH, [B_CALL]: { resolution_status: null, target_module: undefined } }),
+    ],
+    [
+      'with another non-carrier node property',
+      writeBR(
+        2,
+        ALL3,
+        carrying(BOTH).map((row) =>
+          row.key === B_IMP ? { ...row, properties: { ...row.properties, name: 'other' } } : row,
+        ),
+      ),
+    ],
+    [
+      'with a carrier-named property on a SYMBOL row, which is no file-owned node',
+      writeBR(
+        2,
+        ALL3,
+        carrying(BOTH).map((row) =>
+          row.key === S_K
+            ? { ...row, properties: { ...row.properties, resolution_status: 'unresolved' } }
+            : row,
+        ),
+      ),
+    ],
+  ] as const)('the same carrier %s: revision-unchanged, nothing written', async (_label, op) => {
+    const store = await opened();
+    await store.write(TREE);
+    await store.write(writeA(1));
+    await store.write(writeBC(1, BOTH));
+    const before = await graphAndAudit(store);
+    expect(await store.write(op)).toEqual(
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_B }),
+    );
+    expect(await graphAndAudit(store)).toEqual(before);
+  });
+
+  it("another file's carrier is never this file's", async () => {
+    const store = await seeded138();
+    const withCarrier = replace(
+      'a.py',
+      2,
+      REV_A,
+      aRows(REV_A).map((row) =>
+        row.key === A_F ? { ...row, properties: { ...row.properties, ...CALL_CARRIER } } : row,
+      ),
+      A_EDGES,
+    );
+    // a.py's own node gained a carrier: a.py's op applies.
+    expect((await store.write(withCarrier)).applied).toBe(true);
+    // b.py's replay compares b.py's nodes only.
+    expect(await store.write(writeBR(2, ALL3))).toEqual(
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_B }),
+    );
+  });
+});
+
 // Post-implementation (named in the PR): sabotage #26 survived (no test read GraphNode.name),
 // and the review of the implementation found an edge merge that collapsed other files' duplicates.
 describe('MemoryStore replace-file, after the implementation', () => {
