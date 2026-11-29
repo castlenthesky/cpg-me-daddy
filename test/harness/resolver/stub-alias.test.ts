@@ -48,6 +48,8 @@ describe('lastDescriptorName (symbols.ts grammar)', () => {
     ['', undefined],
     ['`m.py`', undefined],
     ['`m.py`C#', undefined],
+    // Post-implementation (sabotage #4): the character after the path must be `/`, not skipped.
+    ['`m.py`.C#', undefined],
     ['`m.py/C#', undefined],
     ['x`m.py`/C#', undefined],
     ['`m.py`/C', undefined],
@@ -85,6 +87,8 @@ describe('nameAtRange', () => {
     ['UTF-16 columns past a non-BMP character', r(4, 10, 4, 12), 'ok'],
     ['the empty last row, zero width', r(5, 0, 5, 0), ''],
     ['a range across rows', r(0, 6, 1, 4), undefined],
+    // Post-implementation (sabotage #11): across rows with its start column before its end column.
+    ['a range across rows, columns in order', r(0, 6, 1, 13), undefined],
     ['a start after its end', r(0, 13, 0, 6), undefined],
     ['a row past the text', r(6, 0, 6, 0), undefined],
   ])('%s', (_name, range, want) => {
