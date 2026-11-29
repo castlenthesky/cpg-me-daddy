@@ -12,11 +12,32 @@ import {
   NON_NEGATIVE_INT,
   PORT_SCHEMA,
   POSITIVE_INT,
+  SEVERITY,
   SOURCE_ROOTS,
   STORE_MODE,
 } from './resolve';
 
 export const CONFIG_FILE_NAME = 'cpg.config.yaml';
+
+// `analyze` (decision 157b): snake_case thresholds, every object strict, every key optional. hub's
+// `top` and `min_count` are integers >= 0; size's three thresholds are positive integers.
+const ANALYZE_RULE_FILE = z.strictObject({
+  enabled: z.boolean().exactOptional(),
+  severity: SEVERITY.exactOptional(),
+});
+const ANALYZE_HUB_FILE = z.strictObject({
+  enabled: z.boolean().exactOptional(),
+  severity: SEVERITY.exactOptional(),
+  top: NON_NEGATIVE_INT.exactOptional(),
+  min_count: NON_NEGATIVE_INT.exactOptional(),
+});
+const ANALYZE_SIZE_FILE = z.strictObject({
+  enabled: z.boolean().exactOptional(),
+  severity: SEVERITY.exactOptional(),
+  max_params: POSITIVE_INT.exactOptional(),
+  max_class_members: POSITIVE_INT.exactOptional(),
+  max_module_declarations: POSITIVE_INT.exactOptional(),
+});
 
 // The file as written: the sketch's snake_case keys and nesting, every object strict. `languages` is
 // validated but not applied (ResolvedConfig has no languages key); the file can never set root.
@@ -60,6 +81,18 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
       python: z
         .strictObject({
           source_roots: SOURCE_ROOTS.exactOptional(),
+        })
+        .exactOptional(),
+    })
+    .exactOptional(),
+  analyze: z
+    .strictObject({
+      rules: z
+        .strictObject({
+          'import-cycle': ANALYZE_RULE_FILE.exactOptional(),
+          hub: ANALYZE_HUB_FILE.exactOptional(),
+          'unresolved-import': ANALYZE_RULE_FILE.exactOptional(),
+          size: ANALYZE_SIZE_FILE.exactOptional(),
         })
         .exactOptional(),
     })
@@ -121,8 +154,12 @@ export function configFileLayer(
   opts: { readonly vscodeHost: boolean },
 ): { readonly layer: ConfigLayerInput; readonly warnings: readonly string[] } {
   // REAL
-  const { consumers, watch, resolve } = doc;
+  const { consumers, watch, resolve, analyze } = doc;
   const falkor = doc.store?.falkor;
+  const cycle = analyze?.rules?.['import-cycle'];
+  const hub = analyze?.rules?.hub;
+  const unresolved = analyze?.rules?.['unresolved-import'];
+  const size = analyze?.rules?.size;
   const values = {
     include: doc.include,
     exclude: doc.exclude,
@@ -141,6 +178,19 @@ export function configFileLayer(
     'watch.ceilingMs': watch?.ceiling_ms,
     'watch.bulkThresholdFiles': watch?.bulk_threshold_files,
     'watch.rescanIntervalMs': watch?.rescan_interval_ms,
+    'analyze.rules.import-cycle.enabled': cycle?.enabled,
+    'analyze.rules.import-cycle.severity': cycle?.severity,
+    'analyze.rules.hub.enabled': hub?.enabled,
+    'analyze.rules.hub.severity': hub?.severity,
+    'analyze.rules.hub.top': hub?.top,
+    'analyze.rules.hub.minCount': hub?.min_count,
+    'analyze.rules.unresolved-import.enabled': unresolved?.enabled,
+    'analyze.rules.unresolved-import.severity': unresolved?.severity,
+    'analyze.rules.size.enabled': size?.enabled,
+    'analyze.rules.size.severity': size?.severity,
+    'analyze.rules.size.maxParams': size?.max_params,
+    'analyze.rules.size.maxClassMembers': size?.max_class_members,
+    'analyze.rules.size.maxModuleDeclarations': size?.max_module_declarations,
   };
 
   const warnings: string[] =

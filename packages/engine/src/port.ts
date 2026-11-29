@@ -11,6 +11,7 @@ import type {
   WorkspacePath,
 } from '@cpg/model';
 import type { NormalizedChange } from '@cpg/watch';
+import type { AnalyzeConfig } from './analyze/types';
 
 export interface StoreTarget {
   readonly host: string;
@@ -33,6 +34,17 @@ export interface Provenanced<T> {
   /** The flag as typed (`--host`), the env var name, the file's absolute path, `cwd` or `built-in`. */
   readonly source: string;
 }
+
+/**
+ * One provenance per leaf of `T` (controller decision 157b). A nested object maps through; a
+ * string, number or boolean is a `Provenanced`. AnalyzeConfig's leaves are its switches, severities
+ * and thresholds, so a partial override merges per leaf.
+ */
+type ProvenancedLeaves<T> = {
+  readonly [K in keyof T]: T[K] extends string | number | boolean
+    ? Provenanced<T[K]>
+    : ProvenancedLeaves<T[K]>;
+};
 
 /** One input to resolveConfig. `values` is keyed by ResolvedConfig key path (`store.port`). */
 export interface ConfigLayerInput {
@@ -86,6 +98,11 @@ export interface ResolvedConfig {
     /** The drift crawl's interval (controller decision 78): default 300000; 0 turns it off. */
     readonly rescanIntervalMs: Provenanced<number>;
   };
+  /**
+   * `cpg analyze`'s rules (controller decision 157b). Each leaf carries its own provenance, so a
+   * layer's partial override merges onto the defaults per switch and threshold.
+   */
+  readonly analyze: ProvenancedLeaves<AnalyzeConfig>;
 }
 
 type Unprovenanced<T> =

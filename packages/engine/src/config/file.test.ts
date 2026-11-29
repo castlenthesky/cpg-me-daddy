@@ -9,6 +9,11 @@
 //     and round-trips through stringifyConfigFile, and maps onto ResolvedConfig's keys.
 // Owner decision 1A (U2c.2): each consumer switch maps to its own key, so the file may set any of
 // them alone, and each carries the file's provenance.
+// U6d.2 (BMO-145 acceptance 2, controller decision 157b): `analyze: { rules: { <id>: { enabled,
+// severity, ...thresholds } } }`, in the file's snake_case like every other key (`min_count`,
+// `max_params`, `max_class_members`, `max_module_declarations`; `top` is one word), mapped to
+// `analyze.rules.<id>.<camelCase key>`. Every object is strict, so an unknown rule id or key is a
+// ConfigError naming its path; a threshold is a positive integer, hub's top and min_count >= 0.
 
 import { parse, stringify } from 'yaml';
 import { describe, expect, it } from 'vitest';
@@ -30,6 +35,55 @@ const MODES = ['remote', 'docker'] as const;
 const INSTANCES = STORES.flatMap((store) => MODES.map((mode) => [store, mode] as const));
 const instantiate = (store: string, mode: string): string =>
   SKETCH.replace('memory | falkor', store).replace('remote | docker', mode);
+
+/** The value at a dotted ResolvedConfig path (read untyped: `analyze` is U6d.2's). */
+function leaf(r: unknown, key: string): unknown {
+  let v: unknown = r;
+  for (const k of key.split('.')) {
+    v = typeof v === 'object' && v !== null ? Reflect.get(v, k) : undefined;
+  }
+  return v;
+}
+
+/** One row per line: what | the `analyze:` value | the key path the ConfigError names. */
+function table(text: string): (readonly [string, string, string])[] {
+  return text
+    .trim()
+    .split('\n')
+    .map((row) => {
+      const [what = '', value = '', key = ''] = row.split(' | ');
+      return [what, value, key] as const;
+    });
+}
+
+const ANALYZE_REJECTED = table(`
+an unknown rule id | { rules: { cycles: { enabled: false } } } | analyze.rules.cycles
+a rule id in another case | { rules: { Hub: {} } } | analyze.rules.Hub
+an unknown key under analyze | { rule: {} } | analyze.rule
+a key of another rule | { rules: { hub: { max_params: 3 } } } | analyze.rules.hub.max_params
+a threshold on a rule with none | { rules: { import-cycle: { top: 1 } } } | analyze.rules.import-cycle.top
+the camelCase spelling | { rules: { hub: { minCount: 1 } } } | analyze.rules.hub.minCount
+analyze not a mapping | [hub] | analyze
+analyze empty (null) |  | analyze
+rules not a mapping | { rules: [hub] } | analyze.rules
+a rule not a mapping | { rules: { hub: true } } | analyze.rules.hub
+enabled not a boolean (YAML 1.2) | { rules: { hub: { enabled: yes } } } | analyze.rules.hub.enabled
+a severity outside the three | { rules: { size: { severity: note } } } | analyze.rules.size.severity
+a severity not a string | { rules: { size: { severity: 1 } } } | analyze.rules.size.severity
+a quoted threshold | { rules: { size: { max_params: "7" } } } | analyze.rules.size.max_params
+a zero max_params | { rules: { size: { max_params: 0 } } } | analyze.rules.size.max_params
+a zero max_class_members | { rules: { size: { max_class_members: 0 } } } | analyze.rules.size.max_class_members
+a negative max_module_declarations | { rules: { size: { max_module_declarations: -1 } } } | analyze.rules.size.max_module_declarations
+a fractional max_module_declarations | { rules: { size: { max_module_declarations: 2.5 } } } | analyze.rules.size.max_module_declarations
+a negative top | { rules: { hub: { top: -1 } } } | analyze.rules.hub.top
+a fractional min_count | { rules: { hub: { min_count: 1.5 } } } | analyze.rules.hub.min_count
+a negative min_count | { rules: { hub: { min_count: -2 } } } | analyze.rules.hub.min_count
+a zero max_module_declarations (post-implementation, sabotage #14) | { rules: { size: { max_module_declarations: 0 } } } | analyze.rules.size.max_module_declarations
+a hub threshold on unresolved-import (post-implementation, sabotage #16) | { rules: { unresolved-import: { top: 1 } } } | analyze.rules.unresolved-import.top
+a fractional top (round two, review 10) | { rules: { hub: { top: 1.5 } } } | analyze.rules.hub.top
+a fractional max_params (round two, review 10) | { rules: { size: { max_params: 2.5 } } } | analyze.rules.size.max_params
+a fractional max_class_members (round two, review 10) | { rules: { size: { max_class_members: 3.5 } } } | analyze.rules.size.max_class_members
+`);
 
 function configError(fn: () => unknown): ConfigError {
   try {
@@ -152,6 +206,74 @@ describe('parseConfigFile', () => {
     });
   });
 
+  // Two rows, so no two leaves of one kind (the four switches, the four severities, the five
+  // thresholds) hold the same value in both: a key read from the wrong rule fails one of them.
+  it.each([
+    [
+      '{ import-cycle: { enabled: false, severity: error }, hub: { enabled: true, severity: warning, top: 3, min_count: 4 }, unresolved-import: { enabled: true, severity: info }, size: { enabled: false, severity: warning, max_params: 5, max_class_members: 6, max_module_declarations: 8 } }',
+      [false, 'error', true, 'warning', 3, 4, true, 'info', false, 'warning', 5, 6, 8],
+    ],
+    [
+      '{ import-cycle: { enabled: true, severity: warning }, hub: { enabled: false, severity: info, top: 0, min_count: 0 }, unresolved-import: { enabled: true, severity: error }, size: { enabled: false, severity: error, max_params: 11, max_class_members: 13, max_module_declarations: 12 } }',
+      [true, 'warning', false, 'info', 0, 0, true, 'error', false, 'error', 11, 13, 12],
+    ],
+  ])('analyze.rules %s maps onto analyze.rules.<id>.<key>', (written, expected) => {
+    const doc = parseConfigFile(`version: 1\nanalyze: { rules: ${written} }\n`, SRC);
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    const keys = [
+      'import-cycle.enabled',
+      'import-cycle.severity',
+      'hub.enabled',
+      'hub.severity',
+      'hub.top',
+      'hub.minCount',
+      'unresolved-import.enabled',
+      'unresolved-import.severity',
+      'size.enabled',
+      'size.severity',
+      'size.maxParams',
+      'size.maxClassMembers',
+      'size.maxModuleDeclarations',
+    ].map((k) => `analyze.rules.${k}`);
+    expect(keys.map((k) => layer.values[k])).toEqual(expected);
+    const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
+    expect(leaf(r, 'analyze.rules.hub.minCount')).toEqual({
+      value: expected[5],
+      layer: 'file',
+      source: SRC,
+    });
+    expect(leaf(r, 'analyze.rules.size.maxModuleDeclarations')).toEqual({
+      value: expected[12],
+      layer: 'file',
+      source: SRC,
+    });
+  });
+
+  // Decision 157b: a partial override sets only what it names; resolveConfig fills the rest.
+  it.each([
+    ['analyze: {}', {}],
+    ['analyze: { rules: {} }', {}],
+    ['analyze: { rules: { hub: {} } }', {}],
+    ['analyze: { rules: { hub: { top: 2 } } }', { 'analyze.rules.hub.top': 2 }],
+    [
+      'analyze: { rules: { size: { enabled: false }, import-cycle: { severity: error } } }',
+      { 'analyze.rules.size.enabled': false, 'analyze.rules.import-cycle.severity': 'error' },
+    ],
+  ])('%s sets exactly %j', (line, set) => {
+    const doc = parseConfigFile(`version: 1\n${line}\n`, SRC);
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    const given = Object.fromEntries(
+      Object.entries(layer.values).filter(([, v]) => v !== undefined),
+    );
+    expect(given).toEqual(set);
+    const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
+    expect(leaf(r, 'analyze.rules.hub.severity')).toEqual({
+      value: 'info',
+      layer: 'default',
+      source: 'built-in',
+    });
+  });
+
   it('max_file_size_bytes maps to maxFileSizeBytes', () => {
     const doc = parseConfigFile('version: 1\nmax_file_size_bytes: 1024\n', SRC);
     const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
@@ -271,6 +393,8 @@ describe('parseConfigFile', () => {
     ],
     ['a zero max_file_size_bytes', 'version: 1\nmax_file_size_bytes: 0\n', 'max_file_size_bytes'],
     ['an empty host', 'version: 1\nstore: { falkor: { host: "" } }\n', 'store.falkor.host'],
+    // Decision 157b, one row per rejected-input class, each naming the key path.
+    ...ANALYZE_REJECTED.map(([name, rules, key]) => [name, `version: 1\nanalyze: ${rules}\n`, key]),
   ])('%s is a ConfigError on its key', (_name, text, key) => {
     const e = configError(() => parseConfigFile(text, SRC));
     expect([e.key, e.layer, e.source]).toEqual([key, 'file', SRC]);

@@ -107,13 +107,14 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
     /** On, warning: decision 146 flags only a broken import, so each finding is one to fix. */
     'unresolved-import': { enabled: true, severity: 'warning' },
     /**
-     * On, warning. 7 parameters, `self` included, is past what a caller keeps in mind; 30 members
-     * and methods is about a screenful of signatures; 50 declarations is where a module usually holds
-     * more than one concern.
+     * On, info (owner, 2026-11-29: a size smell must not fail CI by default; decisions.tsv, analyze
+     * severity option B). 7 parameters, `self` included, is past what a caller keeps in mind; 30
+     * members and methods is about a screenful of signatures; 50 declarations is where a module
+     * usually holds more than one concern.
      */
     size: {
       enabled: true,
-      severity: 'warning',
+      severity: 'info',
       maxParams: 7,
       maxClassMembers: 30,
       maxModuleDeclarations: 50,

@@ -215,6 +215,33 @@ try {
   } catch (e) {
     errors.push(`cpg config --format=json: stdout is not one JSON document (${String(e)})`);
   }
+  // cpg analyze (U6d.2, controller decision 157): the built bin runs the rules. No finding here is
+  // exit 0; an import cycle (a warning) with a long parameter list (info by the owner's default,
+  // analyze severity option B) is exit 3 with one SARIF log; a missing root is exit 1.
+  // unresolved-import's 0 appears once U6d.1b part 2 runs it.
+  expectRun(
+    ['analyze', ws],
+    0,
+    'stdout',
+    /^findings: 0 \(import-cycle 0, hub 0, (unresolved-import 0, )?size 0\)$/m,
+  );
+  const cyc = join(ws, 'cycle');
+  mkdirSync(join(cyc, '.git'), { recursive: true });
+  writeFileSync(join(cyc, 'a.py'), 'from b import g\n\n\ndef f():\n    return g()\n');
+  writeFileSync(
+    join(cyc, 'b.py'),
+    'from a import f\n\n\ndef g(p1, p2, p3, p4, p5, p6, p7, p8):\n    return f()\n',
+  );
+  const sarif = expectRun(['analyze', '--format=sarif', cyc], 3, 'stdout', /^\{.*\}\n$/);
+  try {
+    const log = JSON.parse(sarif.stdout);
+    const ids = log.runs[0].results.map((r) => `${r.ruleId}/${r.level}`).join(',');
+    if (log.version !== '2.1.0' || ids !== 'import-cycle/warning,size/note')
+      errors.push(`cpg analyze --format=sarif: unexpected log ${sarif.stdout}`);
+  } catch (e) {
+    errors.push(`cpg analyze --format=sarif: stdout is not one JSON document (${String(e)})`);
+  }
+  expectRun(['analyze', join(ws, 'missing')], 1, 'stderr', /missing/);
 } finally {
   rmSync(ws, { recursive: true, force: true });
   rmSync(aside, { recursive: true, force: true });

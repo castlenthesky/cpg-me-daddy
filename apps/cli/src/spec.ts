@@ -1,7 +1,16 @@
 // CommandSpec: the single flag table per verb (C-CLI). The parser and renderUsage both read
 // flagsOf(spec), so usage can never drift from what is accepted (I-7).
 
-type Verb = 'index' | 'watch' | 'query' | 'verify' | 'inspect' | 'doctor' | 'config' | 'schema';
+type Verb =
+  | 'index'
+  | 'watch'
+  | 'query'
+  | 'verify'
+  | 'analyze'
+  | 'inspect'
+  | 'doctor'
+  | 'config'
+  | 'schema';
 export const RESERVED_VERBS: readonly string[] = ['mcp', 'status'];
 
 export interface FlagSpec {
@@ -119,6 +128,13 @@ export const COMMANDS: readonly CommandSpec[] = [
     ...consumers,
     bool('strict', 'treat unavailable checks as failures'),
   ]),
+  // U6d.2 (BMO-145, controller decision 157): indexes in memory as verify does; exit 3 per 157a.
+  cmd(
+    'analyze',
+    'index, run the analyze rules and print their findings; exit 3 on a warning or an error',
+    'read',
+    [workspace, config, format('text', 'json', 'sarif')],
+  ),
   cmd(
     'inspect',
     'render a saved cpg.graph.payload in the browser inspector until Ctrl-C',

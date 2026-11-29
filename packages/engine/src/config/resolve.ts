@@ -3,6 +3,7 @@
 
 import { isWorkspacePath, WORKSPACE_ROOT } from '@cpg/model';
 import { z } from 'zod';
+import { ANALYZE_DEFAULTS } from '../analyze/types';
 import type {
   ConfigLayer,
   ConfigLayerInput,
@@ -45,6 +46,20 @@ export const CONFIG_DEFAULTS = {
   'watch.ceilingMs': 500,
   'watch.bulkThresholdFiles': 50,
   'watch.rescanIntervalMs': 300000,
+  // Decision 157b: one key per AnalyzeConfig leaf, taken from ANALYZE_DEFAULTS.
+  'analyze.rules.import-cycle.enabled': ANALYZE_DEFAULTS.rules['import-cycle'].enabled,
+  'analyze.rules.import-cycle.severity': ANALYZE_DEFAULTS.rules['import-cycle'].severity,
+  'analyze.rules.hub.enabled': ANALYZE_DEFAULTS.rules.hub.enabled,
+  'analyze.rules.hub.severity': ANALYZE_DEFAULTS.rules.hub.severity,
+  'analyze.rules.hub.top': ANALYZE_DEFAULTS.rules.hub.top,
+  'analyze.rules.hub.minCount': ANALYZE_DEFAULTS.rules.hub.minCount,
+  'analyze.rules.unresolved-import.enabled': ANALYZE_DEFAULTS.rules['unresolved-import'].enabled,
+  'analyze.rules.unresolved-import.severity': ANALYZE_DEFAULTS.rules['unresolved-import'].severity,
+  'analyze.rules.size.enabled': ANALYZE_DEFAULTS.rules.size.enabled,
+  'analyze.rules.size.severity': ANALYZE_DEFAULTS.rules.size.severity,
+  'analyze.rules.size.maxParams': ANALYZE_DEFAULTS.rules.size.maxParams,
+  'analyze.rules.size.maxClassMembers': ANALYZE_DEFAULTS.rules.size.maxClassMembers,
+  'analyze.rules.size.maxModuleDeclarations': ANALYZE_DEFAULTS.rules.size.maxModuleDeclarations,
 } as const;
 
 /** A value a layer supplied that is not a valid config value, or a key no layer may set. */
@@ -68,6 +83,7 @@ export const PORT_SCHEMA = z.number().int().min(1).max(65535);
 export const GLOB_LIST = z.array(NON_EMPTY_STRING);
 export const STORE_MODE = z.enum(['remote', 'docker']);
 export const CONSUMER_STORE = z.enum(['memory', 'falkor']);
+export const SEVERITY = z.enum(['error', 'warning', 'info']);
 export const SOURCE_ROOTS = z.union([
   z.literal('auto'),
   z.array(
@@ -97,6 +113,19 @@ const KEY_SCHEMAS = {
   'watch.ceilingMs': POSITIVE_INT,
   'watch.bulkThresholdFiles': POSITIVE_INT,
   'watch.rescanIntervalMs': NON_NEGATIVE_INT,
+  'analyze.rules.import-cycle.enabled': z.boolean(),
+  'analyze.rules.import-cycle.severity': SEVERITY,
+  'analyze.rules.hub.enabled': z.boolean(),
+  'analyze.rules.hub.severity': SEVERITY,
+  'analyze.rules.hub.top': NON_NEGATIVE_INT,
+  'analyze.rules.hub.minCount': NON_NEGATIVE_INT,
+  'analyze.rules.unresolved-import.enabled': z.boolean(),
+  'analyze.rules.unresolved-import.severity': SEVERITY,
+  'analyze.rules.size.enabled': z.boolean(),
+  'analyze.rules.size.severity': SEVERITY,
+  'analyze.rules.size.maxParams': POSITIVE_INT,
+  'analyze.rules.size.maxClassMembers': POSITIVE_INT,
+  'analyze.rules.size.maxModuleDeclarations': POSITIVE_INT,
 } as const;
 
 type ConfigKey = keyof typeof KEY_SCHEMAS;
@@ -195,6 +224,52 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
       bulkThresholdFiles: pick('watch.bulkThresholdFiles', KEY_SCHEMAS['watch.bulkThresholdFiles']),
       rescanIntervalMs: pick('watch.rescanIntervalMs', KEY_SCHEMAS['watch.rescanIntervalMs']),
     },
+    analyze: {
+      rules: {
+        'import-cycle': {
+          enabled: pick(
+            'analyze.rules.import-cycle.enabled',
+            KEY_SCHEMAS['analyze.rules.import-cycle.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.import-cycle.severity',
+            KEY_SCHEMAS['analyze.rules.import-cycle.severity'],
+          ),
+        },
+        hub: {
+          enabled: pick('analyze.rules.hub.enabled', KEY_SCHEMAS['analyze.rules.hub.enabled']),
+          severity: pick('analyze.rules.hub.severity', KEY_SCHEMAS['analyze.rules.hub.severity']),
+          top: pick('analyze.rules.hub.top', KEY_SCHEMAS['analyze.rules.hub.top']),
+          minCount: pick('analyze.rules.hub.minCount', KEY_SCHEMAS['analyze.rules.hub.minCount']),
+        },
+        'unresolved-import': {
+          enabled: pick(
+            'analyze.rules.unresolved-import.enabled',
+            KEY_SCHEMAS['analyze.rules.unresolved-import.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.unresolved-import.severity',
+            KEY_SCHEMAS['analyze.rules.unresolved-import.severity'],
+          ),
+        },
+        size: {
+          enabled: pick('analyze.rules.size.enabled', KEY_SCHEMAS['analyze.rules.size.enabled']),
+          severity: pick('analyze.rules.size.severity', KEY_SCHEMAS['analyze.rules.size.severity']),
+          maxParams: pick(
+            'analyze.rules.size.maxParams',
+            KEY_SCHEMAS['analyze.rules.size.maxParams'],
+          ),
+          maxClassMembers: pick(
+            'analyze.rules.size.maxClassMembers',
+            KEY_SCHEMAS['analyze.rules.size.maxClassMembers'],
+          ),
+          maxModuleDeclarations: pick(
+            'analyze.rules.size.maxModuleDeclarations',
+            KEY_SCHEMAS['analyze.rules.size.maxModuleDeclarations'],
+          ),
+        },
+      },
+    },
   };
 }
 
@@ -232,6 +307,31 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
       ceilingMs: resolved.watch.ceilingMs.value,
       bulkThresholdFiles: resolved.watch.bulkThresholdFiles.value,
       rescanIntervalMs: resolved.watch.rescanIntervalMs.value,
+    },
+    analyze: {
+      rules: {
+        'import-cycle': {
+          enabled: resolved.analyze.rules['import-cycle'].enabled.value,
+          severity: resolved.analyze.rules['import-cycle'].severity.value,
+        },
+        hub: {
+          enabled: resolved.analyze.rules.hub.enabled.value,
+          severity: resolved.analyze.rules.hub.severity.value,
+          top: resolved.analyze.rules.hub.top.value,
+          minCount: resolved.analyze.rules.hub.minCount.value,
+        },
+        'unresolved-import': {
+          enabled: resolved.analyze.rules['unresolved-import'].enabled.value,
+          severity: resolved.analyze.rules['unresolved-import'].severity.value,
+        },
+        size: {
+          enabled: resolved.analyze.rules.size.enabled.value,
+          severity: resolved.analyze.rules.size.severity.value,
+          maxParams: resolved.analyze.rules.size.maxParams.value,
+          maxClassMembers: resolved.analyze.rules.size.maxClassMembers.value,
+          maxModuleDeclarations: resolved.analyze.rules.size.maxModuleDeclarations.value,
+        },
+      },
     },
   };
 }

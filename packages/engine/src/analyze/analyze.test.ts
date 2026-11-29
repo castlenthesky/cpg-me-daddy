@@ -638,7 +638,7 @@ function mixed(): GraphPayload {
 const MIXED: readonly Finding[] = [
   {
     ruleId: 'size',
-    severity: 'warning',
+    severity: 'info',
     message: 'long parameter list: wide has 8 parameters (more than 7)',
     file: wp('a.py'),
     range: { startRow: 4, startColumn: 4, endRow: 4, endColumn: 8 },
@@ -741,7 +741,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'unresolved-import': { enabled: true, severity: 'warning' },
         size: {
           enabled: true,
-          severity: 'warning',
+          severity: 'info',
           maxParams: 7,
           maxClassMembers: 30,
           maxModuleDeclarations: 50,
