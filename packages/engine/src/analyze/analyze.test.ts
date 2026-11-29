@@ -958,7 +958,8 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
     expect(got.skipped).toStrictEqual({
       // c.py's `import os` is module-not-found with no module found (U6d.1b: counted by reason).
       'import-cycle': { IMPORTS: { 'module-not-found': 1 } },
-      hub: { CALLS: { external: 1, 'no-edge': 1 }, IMPORTS: { 'module-not-found': 1 } },
+      // b.py's `missing()` binds nothing: no-definition (hub's CALLS tally reads the carrier).
+      hub: { CALLS: { external: 1, 'no-definition': 1 }, IMPORTS: { 'module-not-found': 1 } },
       size: {},
     });
   });

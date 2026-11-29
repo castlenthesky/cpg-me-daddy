@@ -5,7 +5,14 @@
 
 import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
-import { carrierNames, importsModuleEdges, indexGraph, type ModuleEdgeOptions } from './graph';
+import {
+  carrierNames,
+  edgelessKey,
+  importsModuleEdges,
+  indexGraph,
+  type ModuleEdgeOptions,
+} from './graph';
+import { hubs } from './hub';
 import { importCycles } from './import-cycle';
 import { ANALYZE_DEFAULTS } from './types';
 
@@ -269,6 +276,55 @@ describe('import-cycle over whole-module and type-only imports (decisions 148, 1
     expect(importCycles(payload, ANALYZE_DEFAULTS)).toStrictEqual({
       findings: [],
       skipped: { IMPORTS: { 'type-only': 2 } },
+    });
+  });
+});
+
+// Post-merge (sprint 54, after U6d.1c landed): the brief asks hub's tallies by reason too. hub's
+// IMPORTS tally reads importsModuleEdges (above); its CALLS tally reads a CALL's own carrier.
+const callNode = (data?: Readonly<Record<string, unknown>>): GraphNode =>
+  data === undefined ? { id: 'c', type: 'CALL' } : { id: 'c', type: 'CALL', data };
+
+describe("edgelessKey and hub's CALLS tally (decisions 146, 148)", () => {
+  it.each([
+    [
+      'a reason',
+      { resolution_status: 'unresolved', resolution_reason: 'no-definition' },
+      'no-definition',
+    ],
+    ['a status alone', { resolution_status: 'external' }, 'external'],
+    ['an empty reason', { resolution_status: 'unresolved', resolution_reason: '' }, 'unresolved'],
+    [
+      'a non-string reason',
+      { resolution_status: 'unresolved', resolution_reason: 3 },
+      'unresolved',
+    ],
+    ['no carrier', { file: 'a.py' }, 'no-edge'],
+    ['a non-string status', { resolution_status: ['unresolved'] }, 'no-edge'],
+    ['no data', undefined, 'no-edge'],
+  ] as const)('%s: %s', (_label, data, key) => {
+    expect(edgelessKey(callNode(data))).toBe(key);
+  });
+
+  it('hub counts each CALL with no CALLS edge by its carrier', () => {
+    const p = new Payload().module('a.py');
+    const add = (n: number, data: Readonly<Record<string, unknown>>) => {
+      const id = `file:a.py:CALL:$root:${String(n)}`;
+      p.nodes.push({
+        id,
+        type: 'CALL',
+        data: { file: 'a.py', range: `${String(n)}:0-${String(n)}:9`, ...data },
+      });
+      p.edges.push({ source: id, target: MOD('a.py'), type: 'IN_SCOPE' });
+    };
+    add(1, { resolution_status: 'unresolved', resolution_reason: 'no-definition' });
+    add(2, { resolution_status: 'unresolved', resolution_reason: 'receiver-unknown' });
+    add(3, { resolution_status: 'unresolved', resolution_reason: 'no-definition' });
+    add(4, {});
+    expect(hubs(p.payload(), ANALYZE_DEFAULTS).skipped.CALLS).toStrictEqual({
+      'no-definition': 2,
+      'receiver-unknown': 1,
+      'no-edge': 1,
     });
   });
 });
