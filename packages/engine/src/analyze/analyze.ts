@@ -3,8 +3,26 @@
  */
 import type { GraphPayload } from '@cpg/model';
 import { compareFindings } from './graph';
+import { hubs } from './hub';
 import { importCycles } from './import-cycle';
-import type { AnalyzeConfig, AnalyzeResult, AnalyzeRuleId, Finding, SkippedTally } from './types';
+import { sizeSmells } from './size';
+import type {
+  AnalyzeConfig,
+  AnalyzeResult,
+  AnalyzeRuleId,
+  Finding,
+  RuleOutcome,
+  SkippedTally,
+} from './types';
+
+const RULES = [
+  ['import-cycle', importCycles],
+  ['hub', hubs],
+  ['size', sizeSmells],
+] as const satisfies readonly (readonly [
+  AnalyzeRuleId,
+  (payload: GraphPayload, config: AnalyzeConfig) => RuleOutcome,
+])[];
 
 /**
  * Runs each enabled rule on `payload` and returns all their findings in `compareFindings`
@@ -12,18 +30,20 @@ import type { AnalyzeConfig, AnalyzeResult, AnalyzeRuleId, Finding, SkippedTally
  * no `skipped` entry. Pure: the same payload and config give the same result, whatever store the
  * payload came from (ND-12).
  *
- * U6d.1 runs `import-cycle` only. `hub` and `size` (U6d.1c) and `unresolved-import` (U6d.1b) have no
- * body yet: they are never run, enabled or not, so they give no finding and no `skipped` entry.
+ * The rules run in RULES order: `import-cycle`, `hub` and `size` (U6d.1c). `unresolved-import`
+ * (U6d.1b) has no body yet: it is never run, enabled or not, so it gives no finding and no `skipped`
+ * entry.
  */
 // REAL
 export function analyze(payload: GraphPayload, config: AnalyzeConfig): AnalyzeResult {
   const findings: Finding[] = [];
   const skipped: Partial<Record<AnalyzeRuleId, SkippedTally>> = {};
 
-  if (config.rules['import-cycle'].enabled) {
-    const outcome = importCycles(payload, config);
+  for (const [id, rule] of RULES) {
+    if (!config.rules[id].enabled) continue;
+    const outcome = rule(payload, config);
     findings.push(...outcome.findings);
-    skipped['import-cycle'] = outcome.skipped;
+    skipped[id] = outcome.skipped;
   }
 
   return { findings: findings.toSorted(compareFindings), skipped };
