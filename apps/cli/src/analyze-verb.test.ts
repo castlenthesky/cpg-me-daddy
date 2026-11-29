@@ -8,17 +8,36 @@
 // The fixture's findings come from BMO-144's rule specs (the U6d.1 doc comments), not from running
 // them: a.py and b.py import each other at module level, so import-cycle names a.py -> b.py -> a.py
 // at a.py's IMPORT (the statement's range: an IMPORT has no nameRange, pass-b.ts); g has 8
-// parameters, above the default 7, so size reports it at its name token. Defaults (decision 149):
-// import-cycle and size warning, hub info with minCount 5, which no module or method here reaches.
+// parameters, above the default 7, so size reports it at its name token. Defaults (decision 149,
+// with the owner's severity for size: decisions.tsv 2026-11-29, analyze severity option B):
+// import-cycle warning, size info, hub info with minCount 5, which no module or method here reaches.
+// So the cycle alone exits 3, and a size smell alone exits 0.
 // unresolved-import has no body until U6d.1b part 2; the config cases switch it off so their counts
 // hold either way, and the default-config cases allow its `0` in the count line.
+// Round two (review 2, 3, 5): "the AnalyzeResult as-is" is checked against what @cpg/engine's own
+// analyze() returns on the same fixture, read through the engine as the verb does; the text and
+// SARIF of that result are the formatters' (pinned by analyze-report.test.ts).
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CpgEngine, EngineConfig, EngineSession, StoreTarget } from '@cpg/engine';
-import { createEngine } from '@cpg/engine';
+import type {
+  AnalyzeResult,
+  CpgEngine,
+  EngineConfig,
+  EngineSession,
+  StoreTarget,
+} from '@cpg/engine';
+import {
+  ANALYZE_DEFAULTS,
+  analyze,
+  createEngine,
+  resolveConfig,
+  toCpgConfigInput,
+} from '@cpg/engine';
+import type { GraphPayload } from '@cpg/model';
 import { afterEach, describe, expect, it } from 'vitest';
+import { analyzeSarif, analyzeTextLines } from './analyze-report';
 import { captureIo } from './io';
 import { EXIT, run } from './run';
 
@@ -47,7 +66,8 @@ async function cli(
   return { code, stdout: io.stdout, stderr: io.stderr };
 }
 
-const A_PY = 'from b import g\n\n\ndef f():\n    return g()\n';
+// The stdlib import at the end leaves the rules something to tally (round two, review 2).
+const A_PY = 'from b import g\n\n\ndef f():\n    return g()\n\n\nfrom os import path\n';
 const B_PY = 'from a import f\n\n\ndef g(p1, p2, p3, p4, p5, p6, p7, p8):\n    return f()\n';
 const CYCLE = 'import cycle: a.py -> b.py -> a.py';
 const LONG = 'long parameter list: g has 8 parameters (more than 7)';
@@ -92,6 +112,56 @@ const interrupted: Factory = (config) => {
   };
 };
 
+/** A session the verb opened, and whether it closed it. */
+interface Opened {
+  readonly target: StoreTarget;
+  readonly readOnly: boolean;
+  readonly session: EngineSession;
+  closed: boolean;
+}
+/** `real`, with every session it opens recorded in `opened` and its close observed. */
+function tracked(real: CpgEngine, opened: Opened[]): CpgEngine {
+  return {
+    ...real,
+    connect: async (target, options) => {
+      const inner = await real.connect(target, options);
+      const session: EngineSession = {
+        target: inner.target,
+        close: async () => {
+          const entry = opened.find((o) => o.session === session);
+          if (entry !== undefined) entry.closed = true;
+          await inner.close();
+        },
+      };
+      opened.push({ target, readOnly: options.readOnly, session, closed: false });
+      return session;
+    },
+  };
+}
+const shown = (opened: readonly Opened[]) =>
+  opened.map(({ readOnly, closed }) => ({ readOnly, closed }));
+
+/** A payload analyze() cannot read: its MODULE's data throws. */
+const UNREADABLE: GraphPayload = {
+  seq: 0,
+  nodes: [
+    {
+      id: 'm',
+      type: 'MODULE',
+      get data(): Readonly<Record<string, unknown>> {
+        throw new Error('disk on fire');
+      },
+    },
+  ],
+  edges: [],
+};
+/** Round two (review 7): what fails, and how. */
+const FAILS = {
+  index: { index: () => Promise.reject(new Error('disk on fire')) },
+  inspect: { inspect: () => Promise.reject(new Error('disk on fire')) },
+  analyze: { inspect: () => Promise.resolve(UNREADABLE) },
+} as const;
+
 /** `findings: <n> (...)` with unresolved-import's `0` allowed (it runs once U6d.1b part 2 lands). */
 const countLine = (total: number, ...parts: string[]) =>
   new RegExp(
@@ -99,6 +169,33 @@ const countLine = (total: number, ...parts: string[]) =>
       .map((p) => (p.startsWith('size') ? `(unresolved-import 0, )?${p}` : p))
       .join(', ')}\\)$`,
   );
+
+/** analyze() under the defaults on the graph the engine indexes from `root` in memory. */
+async function oracle(root: string): Promise<AnalyzeResult> {
+  const config = toCpgConfigInput(
+    resolveConfig([{ layer: 'default', source: 'cwd', values: { root } }]),
+  );
+  const engine = createEngine({ version: manifest.version, consumers: config.consumers });
+  const target = { host: config.store.host, port: config.store.port, graph: config.store.graph };
+  const write = await engine.connect(target, { readOnly: false });
+  try {
+    await engine.index(
+      { config, session: write, resumeFrom: null },
+      () => {},
+      new AbortController().signal,
+    );
+  } finally {
+    await write.close();
+  }
+  const read = await engine.connect(target, { readOnly: true });
+  try {
+    return analyze(await engine.inspect(read, config), ANALYZE_DEFAULTS);
+  } finally {
+    await read.close();
+  }
+}
+/** As JSON carries it. */
+const plain = (v: unknown): unknown => JSON.parse(JSON.stringify(v));
 
 describe('cpg analyze: the default config on an import cycle with a long parameter list', () => {
   it('text: a line per finding at its 1-based place, then the count line; exit 3', async () => {
@@ -108,12 +205,20 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     expect(EXIT.FINDINGS).toBe(3);
     expect(r.stdout.slice(0, 2)).toEqual([
       `a.py:1:1 warning import-cycle ${CYCLE}`,
-      `b.py:4:5 warning size ${LONG}`,
+      `b.py:4:5 info size ${LONG}`,
     ]);
     expect(r.stdout[2]).toMatch(countLine(2, 'import-cycle 1', 'hub 0', 'size 1'));
     for (const line of r.stdout.slice(3)) expect(line).toMatch(/^skipped [a-z-]+: [A-Z]+ /);
-    expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 2 warning, 0 info)');
-    expect(r.stderr).toContain('cpg: analyze: 2 findings at warning or above');
+    // Round two (review 2): the tallies are the engine's, none dropped or invented; the fixture
+    // leaves at least one to print, so this is not vacuous.
+    const expected = await oracle(ws);
+    const tallied = Object.values(expected.skipped).flatMap((t) =>
+      Object.values(t ?? {}).flatMap((keys) => Object.keys(keys ?? {})),
+    );
+    expect(tallied.length).toBeGreaterThan(0);
+    expect(r.stdout).toEqual(analyzeTextLines(expected));
+    expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 1 warning, 1 info)');
+    expect(r.stderr).toContain('cpg: analyze: 1 findings at warning or above');
     const explicit = await cli(['analyze', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });
@@ -123,7 +228,13 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     const r = await cli(['analyze', '--format=json', ws]);
     expect(r.code).toBe(EXIT.FINDINGS);
     const doc = only(r.stdout);
-    expect(doc).toMatchObject({ v: 1, kind: 'cpg.analyze.report', tool: 'cpg@9.8.7' });
+    // Round two (review 4): the envelope every verb writes, stamped with io.now().
+    expect(doc).toMatchObject({
+      v: 1,
+      kind: 'cpg.analyze.report',
+      tool: 'cpg@9.8.7',
+      producedAt: '1970-01-01T00:00:00.000Z',
+    });
     const body = doc['body'];
     if (!isRecord(body)) throw new Error('no body');
     expect(Object.keys(body)).toEqual(['root', 'version', 'findings', 'skipped']);
@@ -132,7 +243,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
       records(body['findings']).map((f) => [f['ruleId'], f['severity'], f['file'], f['message']]),
     ).toEqual([
       ['import-cycle', 'warning', 'a.py', CYCLE],
-      ['size', 'warning', 'b.py', LONG],
+      ['size', 'info', 'b.py', LONG],
     ]);
     const [imp, method] = records(body['findings']);
     expect(imp?.['range']).toMatchObject({ startRow: 0, startColumn: 0, endRow: 0 });
@@ -140,6 +251,11 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     expect(Object.keys(isRecord(body['skipped']) ? body['skipped'] : {})).toEqual(
       expect.arrayContaining(['import-cycle', 'hub', 'size']),
     );
+    // Round two (review 3): the result as-is, nodeIds and whole ranges included.
+    expect(body).toStrictEqual(plain({ root: ws, version: '9.8.7', ...(await oracle(ws)) }));
+    // Round two (review 6): stderr says the same whatever the format.
+    expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 1 warning, 1 info)');
+    expect(r.stderr).toContain('cpg: analyze: 1 findings at warning or above');
   });
 
   it('sarif: one SARIF 2.1.0 log, a result per finding with a 1-based region; exit 3', async () => {
@@ -154,7 +270,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     const results = records(run0?.['results']);
     expect(results.map((x) => [x['ruleId'], x['level']])).toEqual([
       ['import-cycle', 'warning'],
-      ['size', 'warning'],
+      ['size', 'note'],
     ]);
     expect(results.map((x) => x['locations'])).toEqual([
       [
@@ -175,6 +291,23 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
         },
       ],
     ]);
+    // Round two (review 5): the whole log, rules, messages and tallies included.
+    expect(log).toStrictEqual(plain(analyzeSarif(await oracle(ws), '9.8.7')));
+    // Round two (review 6).
+    expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 1 warning, 1 info)');
+    expect(r.stderr).toContain('cpg: analyze: 1 findings at warning or above');
+  });
+
+  // The owner's decision (analyze severity option B): a size smell alone does not fail the run.
+  it('a long parameter list alone is info under the defaults: exit 0', async () => {
+    const ws = await workspace({
+      'x.py': 'def g(p1, p2, p3, p4, p5, p6, p7, p8):\n    return 1\n',
+    });
+    const r = await cli(['analyze', ws]);
+    expect(r.code).toBe(EXIT.OK);
+    expect(r.stdout[0]).toBe(`x.py:1:5 info size ${LONG}`);
+    expect(r.stdout[1]).toMatch(countLine(1, 'import-cycle 0', 'hub 0', 'size 1'));
+    expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
   });
 
   it('stdout does not depend on isTty (C-CLI I-9), for each format', async () => {
@@ -285,30 +418,25 @@ describe('cpg analyze: what it reads and where it writes', () => {
 
   it('builds one engine with the resolved switches, indexes through a write session, then reads', async () => {
     const ws = await cycle();
-    const opened: { target: StoreTarget; readOnly: boolean; closed: boolean }[] = [];
-    const reads: EngineSession[] = [];
+    const opened: Opened[] = [];
+    const used: { index?: EngineSession | null; inspect?: EngineSession } = {};
     const configs: EngineConfig[] = [];
     const recording: Factory = (config) => {
       const real = createEngine(config);
-      return {
-        ...real,
-        connect: async (target, options) => {
-          const session = await real.connect(target, options);
-          const entry = { target, readOnly: options.readOnly, closed: false };
-          opened.push(entry);
-          return {
-            target: session.target,
-            close: async () => {
-              entry.closed = true;
-              await session.close();
-            },
-          };
+      return tracked(
+        {
+          ...real,
+          index: (req, onProgress, signal) => {
+            used.index = req.session;
+            return real.index(req, onProgress, signal);
+          },
+          inspect: (session, cfg) => {
+            used.inspect = session;
+            return real.inspect(session, cfg);
+          },
         },
-        inspect: (session, cfg) => {
-          reads.push(session);
-          return real.inspect(session, cfg);
-        },
-      };
+        opened,
+      );
     };
     const r = await cli(['analyze', ws], { engine: recording, configs });
     expect(r.code).toBe(EXIT.FINDINGS);
@@ -316,52 +444,43 @@ describe('cpg analyze: what it reads and where it writes', () => {
       { version: '9.8.7', consumers: { inspect: false, store: 'memory', vscode: false } },
     ]);
     const target = { host: '127.0.0.1', port: 6382, graph: 'cpg' };
-    expect(opened).toEqual([
-      { target, readOnly: false, closed: true },
-      { target, readOnly: true, closed: true },
+    expect(opened.map((o) => o.target)).toEqual([target, target]);
+    expect(shown(opened)).toEqual([
+      { readOnly: false, closed: true },
+      { readOnly: true, closed: true },
     ]);
-    expect(reads).toHaveLength(1);
+    // Round two (review 9): the index writes through the first session, the read is the second.
+    expect(used.index).toBe(opened[0]?.session);
+    expect(used.inspect).toBe(opened[1]?.session);
   });
 
-  it.each([
-    ['index', 'index'],
-    ['inspect', 'inspect'],
-  ])('a %s that throws: exit 1, the message on stderr, the sessions closed', async (_n, what) => {
-    const ws = await cycle();
-    const closed: boolean[] = [];
-    const failing: Factory = (config) => {
-      const real = createEngine(config);
-      return {
-        ...real,
-        connect: async (target, options) => {
-          const session = await real.connect(target, options);
-          const at = closed.push(false) - 1;
-          return {
-            target: session.target,
-            close: async () => {
-              closed[at] = true;
-              await session.close();
-            },
-          };
-        },
-        ...(what === 'index'
-          ? { index: () => Promise.reject(new Error('disk on fire')) }
-          : { inspect: () => Promise.reject(new Error('disk on fire')) }),
-      };
-    };
-    const r = await cli(['analyze', ws], { engine: failing });
-    expect(r.code).toBe(EXIT.FAILED);
-    expect(r.stdout).toEqual([]);
-    expect(r.stderr).toContain('cpg: analyze failed: disk on fire');
-    expect(closed.length).toBeGreaterThan(0);
-    expect(closed.every(Boolean)).toBe(true);
-  });
+  it.each(['index', 'inspect', 'analyze'] as const)(
+    'a throwing %s: exit 1, the message on stderr, every session closed',
+    async (what) => {
+      const ws = await cycle();
+      const opened: Opened[] = [];
+      const failing: Factory = (config) =>
+        tracked({ ...createEngine(config), ...FAILS[what] }, opened);
+      const r = await cli(['analyze', ws], { engine: failing });
+      expect(r.code).toBe(EXIT.FAILED);
+      expect(r.stdout).toEqual([]);
+      expect(r.stderr).toContain('cpg: analyze failed: disk on fire');
+      expect(opened.length).toBe(what === 'index' ? 1 : 2);
+      expect(opened.every((o) => o.closed)).toBe(true);
+    },
+  );
 
-  it('an interrupted index exits 130 and prints no finding', async () => {
+  it('an interrupted index exits 130, prints no finding and closes its session', async () => {
     const ws = await cycle();
-    const r = await cli(['analyze', ws], { engine: interrupted });
+    const opened: Opened[] = [];
+    const r = await cli(['analyze', ws], {
+      engine: (config) => tracked(interrupted(config), opened),
+    });
     expect(r.code).toBe(EXIT.INTERRUPTED);
     expect(r.stdout).toEqual([]);
+    // Round two (review 8).
+    expect(shown(opened).slice(0, 1)).toEqual([{ readOnly: false, closed: true }]);
+    expect(opened.every((o) => o.closed)).toBe(true);
   });
 
   it.each([

@@ -214,9 +214,9 @@ describe('size (BMO-144 acceptance 5; R7)', () => {
     const config = withSize({ maxParams: 3, maxClassMembers: 1, maxModuleDeclarations: 3 });
     expect(sizeSmells(twice, config).findings.map(show)).toStrictEqual(
       lines(`
-        size/warning a.py 0:0-299:0 large module: a.py has 4 declarations (more than 3) | M:a.py a.py#K a.py#K.a a.py#K.b a.py#w
-        size/warning a.py 2:4-2:5 long parameter list: w has 4 parameters (more than 3) | a.py#w
-        size/warning a.py 4:0-7:0 large class: K has 2 members and methods (more than 1) | a.py#K a.py#K.a a.py#K.b
+        size/info a.py 0:0-299:0 large module: a.py has 4 declarations (more than 3) | M:a.py a.py#K a.py#K.a a.py#K.b a.py#w
+        size/info a.py 2:4-2:5 long parameter list: w has 4 parameters (more than 3) | a.py#w
+        size/info a.py 4:0-7:0 large class: K has 2 members and methods (more than 1) | a.py#K a.py#K.a a.py#K.b
       `),
     );
   });

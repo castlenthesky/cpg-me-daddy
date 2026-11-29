@@ -50,7 +50,8 @@ const sev = (...severities: FindingSeverity[]): AnalyzeResult => ({
 
 // Not in compareFindings order on purpose: the outputs keep the result's own order. The counts per
 // rule differ (2, 3, 0, 1) and their first appearance (size, import-cycle, hub) is not RULE_IDS
-// order. Tally keys are inserted out of code-unit order.
+// order. Tally keys are inserted out of code-unit order, and (round two, review 1) the rules'
+// tallies out of RULE_IDS order.
 const MIXED: AnalyzeResult = {
   findings: [
     finding('size', 'warning', 'a.py', [2, 4, 2, 5], 'long parameter list: f has 8 parameters'),
@@ -61,10 +62,10 @@ const MIXED: AnalyzeResult = {
     finding('hub', 'info', 'pkg/e.py', [3, 8, 3, 11], 'method run: fan-in 5 (distinct callers)'),
   ],
   skipped: {
-    'import-cycle': { IMPORTS: { 'no-edge': 3, external: 2 } },
+    size: {},
     hub: { IMPORTS: { unknown: 1 }, CALLS: { external: 7, ambiguous: 4 } },
     'unresolved-import': {},
-    size: {},
+    'import-cycle': { IMPORTS: { 'no-edge': 3, external: 2 } },
   },
 };
 

@@ -216,8 +216,9 @@ try {
     errors.push(`cpg config --format=json: stdout is not one JSON document (${String(e)})`);
   }
   // cpg analyze (U6d.2, controller decision 157): the built bin runs the rules. No finding here is
-  // exit 0; an import cycle with a long parameter list (both warnings) is exit 3 with one SARIF
-  // log; a missing root is exit 1. unresolved-import's 0 appears once U6d.1b part 2 runs it.
+  // exit 0; an import cycle (a warning) with a long parameter list (info by the owner's default,
+  // analyze severity option B) is exit 3 with one SARIF log; a missing root is exit 1.
+  // unresolved-import's 0 appears once U6d.1b part 2 runs it.
   expectRun(
     ['analyze', ws],
     0,
@@ -234,8 +235,8 @@ try {
   const sarif = expectRun(['analyze', '--format=sarif', cyc], 3, 'stdout', /^\{.*\}\n$/);
   try {
     const log = JSON.parse(sarif.stdout);
-    const ids = log.runs[0].results.map((r) => r.ruleId).join(',');
-    if (log.version !== '2.1.0' || ids !== 'import-cycle,size')
+    const ids = log.runs[0].results.map((r) => `${r.ruleId}/${r.level}`).join(',');
+    if (log.version !== '2.1.0' || ids !== 'import-cycle/warning,size/note')
       errors.push(`cpg analyze --format=sarif: unexpected log ${sarif.stdout}`);
   } catch (e) {
     errors.push(`cpg analyze --format=sarif: stdout is not one JSON document (${String(e)})`);

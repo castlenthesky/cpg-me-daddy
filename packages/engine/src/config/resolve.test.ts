@@ -13,8 +13,9 @@
 // (consumers.inspect / consumers.store / consumers.vscode); the whole-object key is gone.
 // U6d.2 (BMO-145 acceptance 2, controller decision 157b): `analyze.rules.<id>.<key>`, one key per
 // AnalyzeConfig leaf, so a layer's partial override merges per leaf onto the defaults. The defaults
-// are decision 149's proposals: import-cycle on/warning, hub on/info top 10 minCount 5,
-// unresolved-import on/warning, size on/warning 7/30/50. Thresholds are positive integers; hub's
+// are decision 149's proposals with the owner's severity for size (decisions.tsv 2026-11-29,
+// analyze severity option B): import-cycle on/warning, hub on/info top 10 minCount 5,
+// unresolved-import on/warning, size on/info 7/30/50. Thresholds are positive integers; hub's
 // top and minCount are integers >= 0.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -110,7 +111,7 @@ describe('resolveConfig: built-in defaults', () => {
           'unresolved-import': { enabled: builtIn(true), severity: builtIn('warning') },
           size: {
             enabled: builtIn(true),
-            severity: builtIn('warning'),
+            severity: builtIn('info'),
             maxParams: builtIn(7),
             maxClassMembers: builtIn(30),
             maxModuleDeclarations: builtIn(50),
@@ -278,7 +279,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'unresolved-import': { enabled: builtIn(true), severity: builtIn('warning') },
       size: {
         enabled: f(false),
-        severity: builtIn('warning'),
+        severity: builtIn('info'),
         maxParams: { value: 9, layer: 'flag', source: 'X' },
         maxClassMembers: builtIn(30),
         maxModuleDeclarations: builtIn(50),
@@ -360,6 +361,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.size.maxClassMembers', 30.5],
     ['analyze.rules.size.maxModuleDeclarations', 0],
     ['analyze.rules.size.maxModuleDeclarations', null],
+    // Round two (review 10): a fraction is not an integer.
+    ['analyze.rules.size.maxModuleDeclarations', 2.5],
   ])('%s = %j is a ConfigError on that key', (key, bad) => {
     const e = configError(() => resolveConfig([CWD, at('env', 'SRC', { [key]: bad })]));
     expect([e.key, e.layer, e.source]).toEqual([key, 'env', 'SRC']);
@@ -522,7 +525,7 @@ describe('toCpgConfigInput', () => {
           'unresolved-import': { enabled: true, severity: 'warning' },
           size: {
             enabled: true,
-            severity: 'warning',
+            severity: 'info',
             maxParams: 7,
             maxClassMembers: 30,
             maxModuleDeclarations: 50,
@@ -550,7 +553,7 @@ describe('toCpgConfigInput', () => {
         'unresolved-import': { enabled: false, severity: 'warning' },
         size: {
           enabled: true,
-          severity: 'warning',
+          severity: 'info',
           maxParams: 7,
           maxClassMembers: 12,
           maxModuleDeclarations: 50,

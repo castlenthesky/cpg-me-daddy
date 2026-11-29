@@ -156,7 +156,7 @@ const plainDefaults = (root: string) => ({
   queryTimeoutMs: 30000,
   resolve: { perFileMs: 500, perSiteMs: 250, python: { sourceRoots: 'auto' } },
   watch: { trailingMs: 100, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
-  // U6d.2: decision 149's proposed defaults (decision 157b).
+  // U6d.2: decision 149's proposed defaults (decision 157b), size at info (owner, analyze severity B).
   analyze: {
     rules: {
       'import-cycle': { enabled: true, severity: 'warning' },
@@ -164,7 +164,7 @@ const plainDefaults = (root: string) => ({
       'unresolved-import': { enabled: true, severity: 'warning' },
       size: {
         enabled: true,
-        severity: 'warning',
+        severity: 'info',
         maxParams: 7,
         maxClassMembers: 30,
         maxModuleDeclarations: 50,

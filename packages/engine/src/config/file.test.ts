@@ -78,6 +78,9 @@ a fractional max_module_declarations | { rules: { size: { max_module_declaration
 a negative top | { rules: { hub: { top: -1 } } } | analyze.rules.hub.top
 a fractional min_count | { rules: { hub: { min_count: 1.5 } } } | analyze.rules.hub.min_count
 a negative min_count | { rules: { hub: { min_count: -2 } } } | analyze.rules.hub.min_count
+a fractional top (round two, review 10) | { rules: { hub: { top: 1.5 } } } | analyze.rules.hub.top
+a fractional max_params (round two, review 10) | { rules: { size: { max_params: 2.5 } } } | analyze.rules.size.max_params
+a fractional max_class_members (round two, review 10) | { rules: { size: { max_class_members: 3.5 } } } | analyze.rules.size.max_class_members
 `);
 
 function configError(fn: () => unknown): ConfigError {
