@@ -104,6 +104,36 @@ export function indexGraph(payload: GraphPayload): GraphIndex {
   };
 }
 
+/** Adds `value` to the set under `key`, creating it. */
+// REAL
+export function addToSet(map: Map<string, Set<string>>, key: string, value: string): void {
+  let set = map.get(key);
+  if (set === undefined) {
+    set = new Set();
+    map.set(key, set);
+  }
+  set.add(value);
+}
+
+/** A node's name, else its id. */
+// REAL
+export function displayName(node: GraphNode): string {
+  return node.name ?? node.id;
+}
+
+/** The nodes of one type, the first node of each id, in payload order. */
+// REAL
+export function uniqueOfType(index: GraphIndex, type: string): GraphNode[] {
+  const seen = new Set<string>();
+  const nodes: GraphNode[] = [];
+  for (const node of index.ofType(type)) {
+    if (seen.has(node.id)) continue;
+    seen.add(node.id);
+    nodes.push(node);
+  }
+  return nodes;
+}
+
 /** A node's `data.file` when it is a string, else undefined. */
 // REAL
 export function fileOf(node: GraphNode): string | undefined {

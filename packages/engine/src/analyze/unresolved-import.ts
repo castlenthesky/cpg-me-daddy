@@ -2,8 +2,18 @@
  * unresolved-import (U6d.1b part 2, BMO-144 acceptance 4; controller decisions 146, 155, 160 (3) and
  * 161).
  */
-import type { GraphPayload } from '@cpg/model';
-import type { AnalyzeConfig, RuleOutcome } from './types';
+import type { GraphNode, GraphPayload } from '@cpg/model';
+import {
+  carrierNames,
+  compareFindings,
+  fileOf,
+  findingAt,
+  indexGraph,
+  locate,
+  uniqueOfType,
+} from './graph';
+import type { CarrierName, GraphIndex } from './graph';
+import type { AnalyzeConfig, Finding, FindingSeverity, RuleOutcome } from './types';
 
 /**
  * The modules no file defines because the runtime makes them (controller decision 161b): `os.path` is
@@ -12,6 +22,119 @@ import type { AnalyzeConfig, RuleOutcome } from './types';
  */
 // REAL
 export const RUNTIME_MODULES: readonly string[] = ['os.path'];
+
+function countKey(counts: Record<string, number>, key: string): void {
+  const current = Object.hasOwn(counts, key) ? counts[key] : undefined;
+  counts[key] = (current ?? 0) + 1;
+}
+
+function isFromImport(imp: GraphNode): boolean {
+  const imported = imp.data?.['imported_names'];
+  return Array.isArray(imported) && imported.length > 0;
+}
+
+function moduleAsWritten(imp: GraphNode, nameIndex: number): string {
+  const source = imp.data?.['source_text'];
+  if (typeof source !== 'string') return '';
+  if (isFromImport(imp)) return source;
+  const part = source.split(',')[nameIndex];
+  return part === undefined ? source : part;
+}
+
+function described(imp: GraphNode, nameIndex: number, module: string): string {
+  if (!isFromImport(imp)) return module;
+  const imported = imp.data?.['imported_names'];
+  const name: unknown = Array.isArray(imported) ? imported[nameIndex] : undefined;
+  return `${typeof name === 'string' ? name : ''} from ${module}`;
+}
+
+function isRuntimeModule(module: string): boolean {
+  for (const entry of RUNTIME_MODULES) {
+    if (module === entry || module.startsWith(`${entry}.`)) return true;
+  }
+  return false;
+}
+
+function addTopLevel(names: Set<string>, segments: readonly string[]): void {
+  if (segments.length >= 2) {
+    const head = segments[0];
+    if (head !== undefined) names.add(head);
+    return;
+  }
+  const file = segments[0];
+  if (segments.length !== 1 || file === undefined) return;
+  if (file.endsWith('.pyi')) names.add(file.slice(0, -'.pyi'.length));
+  else if (file.endsWith('.py')) names.add(file.slice(0, -'.py'.length));
+}
+
+function topLevelNames(index: GraphIndex): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const node of uniqueOfType(index, 'MODULE')) {
+    const file = fileOf(node);
+    if (file === undefined) continue;
+    const segments = file.split('/');
+    addTopLevel(names, segments);
+    for (const [i, segment] of segments.entries()) {
+      if (segment === 'src') addTopLevel(names, segments.slice(i + 1));
+    }
+  }
+  return names;
+}
+
+function definesModule(module: string, topLevel: ReadonlySet<string>): boolean {
+  if (module.startsWith('.')) return true;
+  const head = module.split('.')[0] ?? '';
+  return topLevel.has(head);
+}
+
+function flag(
+  imp: GraphNode,
+  reason: string,
+  module: string,
+  nameIndex: number,
+  severity: FindingSeverity,
+  findings: Finding[],
+): void {
+  const message = `unresolved import: ${described(imp, nameIndex, module)} (${reason})`;
+  const finding = findingAt(imp, { ruleId: 'unresolved-import', severity }, message, []);
+  if (finding !== undefined) findings.push(finding);
+}
+
+function classify(
+  imp: GraphNode,
+  name: CarrierName,
+  topLevel: ReadonlySet<string>,
+  severity: FindingSeverity,
+  counts: Record<string, number>,
+  findings: Finding[],
+): void {
+  const module = moduleAsWritten(imp, name.index);
+  if (isRuntimeModule(module)) {
+    countKey(counts, 'runtime-module');
+    return;
+  }
+  if (name.reason === 'module-not-found' && name.targetModule !== '') {
+    countKey(counts, 'module-not-found-via-reexport');
+    return;
+  }
+  if (name.reason === 'module-not-found') {
+    if (definesModule(module, topLevel)) {
+      flag(imp, name.reason, module, name.index, severity, findings);
+    } else {
+      countKey(counts, 'module-not-found');
+    }
+    return;
+  }
+  if (name.reason === 'reexport-depth') {
+    flag(imp, name.reason, module, name.index, 'info', findings);
+    return;
+  }
+  countKey(counts, name.reason === '' ? name.status : name.reason);
+}
+
+function edgeStatus(status: unknown): string {
+  return typeof status === 'string' && status !== '' ? status : 'unknown';
+}
 
 /**
  * One finding per broken bound name of a module-level IMPORT, read from the resolution carrier.
@@ -56,7 +179,26 @@ export const RUNTIME_MODULES: readonly string[] = ['os.path'];
  * So, over the IMPORTs read, the counts plus the findings are the IMPORTS edges plus the carrier names
  * plus the IMPORTs with neither.
  */
-// SEAT (U6d.1b part 2)
-export function unresolvedImports(_payload: GraphPayload, _config: AnalyzeConfig): RuleOutcome {
-  throw new Error('SEAT: unresolvedImports (U6d.1b part 2)');
+// REAL
+export function unresolvedImports(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
+  const index = indexGraph(payload);
+  const topLevel = topLevelNames(index);
+  const severity = config.rules['unresolved-import'].severity;
+  const counts: Record<string, number> = {};
+  const findings: Finding[] = [];
+
+  for (const imp of uniqueOfType(index, 'IMPORT')) {
+    const file = fileOf(imp);
+    if (file === undefined || index.moduleOf(file) === undefined) continue;
+    if (index.declaredBy(imp.id)?.type !== 'MODULE') continue;
+    if (locate(imp) === undefined) continue;
+
+    const edges = index.out('IMPORTS', imp.id);
+    const names = carrierNames(imp);
+    if (edges.length === 0 && names.length === 0) countKey(counts, 'no-edge');
+    for (const edge of edges) countKey(counts, edgeStatus(edge.data?.['status']));
+    for (const name of names) classify(imp, name, topLevel, severity, counts, findings);
+  }
+
+  return { findings: findings.toSorted(compareFindings), skipped: { IMPORTS: counts } };
 }

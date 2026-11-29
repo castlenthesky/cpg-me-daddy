@@ -6,6 +6,7 @@ import { compareFindings } from './graph';
 import { hubs } from './hub';
 import { importCycles } from './import-cycle';
 import { sizeSmells } from './size';
+import { unresolvedImports } from './unresolved-import';
 import type {
   AnalyzeConfig,
   AnalyzeResult,
@@ -17,6 +18,7 @@ import type {
 
 const RULES = [
   ['import-cycle', importCycles],
+  ['unresolved-import', unresolvedImports],
   ['hub', hubs],
   ['size', sizeSmells],
 ] as const satisfies readonly (readonly [
@@ -30,9 +32,8 @@ const RULES = [
  * no `skipped` entry. Pure: the same payload and config give the same result, whatever store the
  * payload came from (ND-12).
  *
- * The rules run in RULES order: `import-cycle`, `hub` and `size` (U6d.1c). `unresolved-import`
- * (U6d.1b) has no body yet: it is never run, enabled or not, so it gives no finding and no `skipped`
- * entry.
+ * The rules run in RULES order: `import-cycle`, `unresolved-import` (U6d.1b part 2), `hub` and
+ * `size` (U6d.1c).
  */
 // REAL
 export function analyze(payload: GraphPayload, config: AnalyzeConfig): AnalyzeResult {

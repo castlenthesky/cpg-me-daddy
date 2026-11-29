@@ -3,13 +3,16 @@
  */
 import type { GraphNode, GraphPayload } from '@cpg/model';
 import {
+  addToSet,
   compareFindings,
   compareStrings,
+  displayName,
   edgelessKey,
   findingAt,
   importsModuleEdges,
   indexGraph,
   locate,
+  uniqueOfType,
   usableDefiners,
 } from './graph';
 import type { GraphIndex, Located } from './graph';
@@ -23,30 +26,6 @@ interface Candidate {
 interface RankedEntry extends Candidate {
   readonly count: number;
   readonly counted: ReadonlySet<string> | undefined;
-}
-
-function addToSet(map: Map<string, Set<string>>, key: string, value: string): void {
-  let set = map.get(key);
-  if (set === undefined) {
-    set = new Set();
-    map.set(key, set);
-  }
-  set.add(value);
-}
-
-function displayName(node: GraphNode): string {
-  return node.name ?? node.id;
-}
-
-function uniqueOfType(index: GraphIndex, type: string): GraphNode[] {
-  const seen = new Set<string>();
-  const nodes: GraphNode[] = [];
-  for (const node of index.ofType(type)) {
-    if (seen.has(node.id)) continue;
-    seen.add(node.id);
-    nodes.push(node);
-  }
-  return nodes;
 }
 
 function locatedCandidates(index: GraphIndex, type: string): Candidate[] {
