@@ -531,6 +531,7 @@ describe('applyResolutions: report', () => {
   it('no batches: no edges and an empty report', () => {
     expect(applyResolutions(SET, [])).toStrictEqual({
       edges: [],
+      nodeProperties: new Map(),
       report: {
         siteCount: ZERO_KINDS,
         statusCount: EMPTY_KINDS,
@@ -829,5 +830,315 @@ describe('applyResolutions: bases write INHERITS_FROM (decision 126)', () => {
       edgeCount: 5,
       droppedNoSymbol: 2,
     });
+  });
+});
+
+// ── The resolution carrier (controller decisions 148, 155): the answers that write no edge become
+// node properties. Expected values from apply.ts's doc: an IMPORT's names in source order (its
+// sites' positions; the sealed set sorts sites by id, so `#10` and `#11` come before `#2` there),
+// '' for a name that wrote an edge; a CALL's own call site, only when no CALLS edge leaves it. ──
+
+const E_PY = wsPath('e.py');
+const E_F = '`e.py`/f().';
+const E_GHOST = '`e.py`/ghost().';
+const eImport = (n: number) => `file:e.py:IMPORT:$root:${String(n)}`;
+const eCall = (n: number) => `file:e.py:CALL:$root:${String(n)}`;
+const eName = (n: number, k: number, column: number): RefSite => ({
+  id: `${eImport(n)}#${String(k)}`,
+  nodeId: eImport(n),
+  filePath: E_PY,
+  kind: 'import',
+  scope: '$root',
+  position: { row: n, column },
+  nameParts: [`f${String(k)}`],
+  importBinding: {
+    module: 'm',
+    relativeDepth: 0,
+    imported: `f${String(k)}`,
+    local: `f${String(k)}`,
+  },
+});
+const eCallSite = (n: number, declined?: 'unsupported-kind'): RefSite => ({
+  id: eCall(n),
+  nodeId: eCall(n),
+  filePath: E_PY,
+  kind: 'call',
+  scope: '$root',
+  position: { row: 20 + n, column: 0 },
+  nameParts: ['f'],
+  ...(declined === undefined ? {} : { declined }),
+});
+const eReceiver = (n: number): RefSite => ({
+  ...eCallSite(n),
+  id: `${eCall(n)}#recv`,
+  kind: 'receiver',
+  nameParts: ['g'],
+});
+const TWELVE = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+const e = extracted(E_PY, {
+  symbols: ['`e.py`/', E_F],
+  edges: [
+    {
+      type: 'CALLS',
+      from: { by: 'id', label: 'CALL', key: eCall(1) },
+      to: { by: 'fqn', label: 'SYMBOL', key: E_F },
+      properties: { status: 'resolved' },
+    },
+  ],
+  refSites: [
+    ...TWELVE.map((k) => eName(0, k, 30 + 3 * k)),
+    eName(1, 0, 10),
+    eName(1, 1, 14),
+    eName(2, 0, 10),
+    eName(3, 0, 10),
+    // A wrapped `from m import (f0, f1,\n f2)`: f2's row is later, its column smaller.
+    eName(4, 0, 30),
+    eName(4, 1, 40),
+    { ...eName(4, 2, 4), position: { row: 5, column: 4 } },
+    eCallSite(0),
+    eCallSite(1),
+    eCallSite(2),
+    eReceiver(2),
+    eCallSite(3),
+    eCallSite(4),
+    eCallSite(5, 'unsupported-kind'),
+    eReceiver(6),
+    {
+      id: 'file:e.py:TYPE_DECL:K#base0',
+      nodeId: 'file:e.py:TYPE_DECL:K',
+      filePath: E_PY,
+      kind: 'base',
+      scope: '$root',
+      position: { row: 40, column: 8 },
+      nameParts: ['Nope'],
+    },
+  ],
+});
+const gImport = 'file:g.py:IMPORT:$root:0';
+const g = extracted(wsPath('g.py'), {
+  refSites: [{ ...eName(0, 0, 5), id: `${gImport}#0`, nodeId: gImport, filePath: wsPath('g.py') }],
+});
+const CARRIER_SET = seal(e, g, extracted(wsPath('m.py'), {}), extracted(wsPath('pkg/sub.py'), {}));
+
+const toF = { status: 'resolved', target: { fqn: E_F }, confidence: 0.6 } as const;
+const unresolvedWith = (reason: NonNullable<Resolution['reason']>, module?: string) => ({
+  status: 'unresolved' as const,
+  reason,
+  confidence: 0,
+  ...(module === undefined ? {} : { module: wsPath(module) }),
+});
+const CARRIER_BATCH = batchOf(
+  'e.py',
+  [
+    ...TWELVE.filter((k) => k !== 11).map((k) =>
+      r(
+        `${eImport(0)}#${String(k)}`,
+        'p',
+        k === 1
+          ? unresolvedWith('name-not-exported', 'm.py')
+          : k === 10
+            ? unresolvedWith('module-binding', 'pkg/sub.py')
+            : toF,
+      ),
+    ),
+    r(`${eImport(1)}#0`, 'p', toF),
+    r(`${eImport(1)}#1`, 'p', toF),
+    r(`${eImport(2)}#0`, 'p', { status: 'resolved', target: { fqn: E_GHOST }, confidence: 0.6 }),
+    r(`${eImport(3)}#0`, 'p', unresolvedWith('module-binding', 'nowhere.py')),
+    r(`${eImport(4)}#0`, 'p', toF),
+    r(`${eImport(4)}#1`, 'p', toF),
+    r(`${eImport(4)}#2`, 'p', unresolvedWith('module-not-found')),
+    r(eCall(0), 'p', unresolvedWith('no-definition')),
+    r(eCall(1), 'p', unresolvedWith('no-definition')),
+    r(eCall(2), 'p', { ...toF, confidence: 0.9 }),
+    r(`${eCall(2)}#recv`, 'p', unresolvedWith('receiver-unknown')),
+    r(eCall(3), 'p', { status: 'external', target: { fqn: E_GHOST }, confidence: 1 }),
+    r(`${eCall(6)}#recv`, 'p', unresolvedWith('receiver-unknown')),
+    r('file:e.py:TYPE_DECL:K#base0', 'p', unresolvedWith('no-definition')),
+  ],
+  false,
+);
+const blanks = (n: number) => Array.from({ length: n }, () => '');
+
+describe('applyResolutions: the resolution carrier (decisions 148, 155)', () => {
+  it('an IMPORT: one entry per name in source order, blank where the name wrote an edge', () => {
+    const { nodeProperties } = applyResolutions(CARRIER_SET, [CARRIER_BATCH]);
+    expect(nodeProperties.get(eImport(0))).toStrictEqual({
+      resolution_status: ['', 'unresolved', ...blanks(8), 'unresolved', 'unresolved'],
+      resolution_reason: ['', 'name-not-exported', ...blanks(8), 'module-binding', 'no-resolver'],
+      target_module: ['', 'm.py', ...blanks(8), 'pkg/sub.py', ''],
+    });
+  });
+
+  it('every carrier, and no entry for a node with an edge, a receiver, a base or a file with no batch', () => {
+    const { nodeProperties } = applyResolutions(CARRIER_SET, [CARRIER_BATCH]);
+    expect(new Map(nodeProperties)).toStrictEqual(
+      new Map<string, unknown>([
+        [eImport(0), nodeProperties.get(eImport(0))],
+        // A rank-2 answer whose fqn the set lacks writes no edge: its status, and no reason.
+        [
+          eImport(2),
+          { resolution_status: ['resolved'], resolution_reason: [''], target_module: [''] },
+        ],
+        // A module the set does not hold is never a target_module.
+        [
+          eImport(3),
+          {
+            resolution_status: ['unresolved'],
+            resolution_reason: ['module-binding'],
+            target_module: [''],
+          },
+        ],
+        // Source order is row, then column.
+        [
+          eImport(4),
+          {
+            resolution_status: ['', '', 'unresolved'],
+            resolution_reason: ['', '', 'module-not-found'],
+            target_module: ['', '', ''],
+          },
+        ],
+        [eCall(0), { resolution_status: 'unresolved', resolution_reason: 'no-definition' }],
+        [eCall(3), { resolution_status: 'external' }],
+        [eCall(4), { resolution_status: 'unresolved', resolution_reason: 'no-resolver' }],
+        [eCall(5), { resolution_status: 'unresolved', resolution_reason: 'unsupported-kind' }],
+      ]),
+    );
+    expect(nodeProperties.size).toBe(8);
+  });
+
+  it('the edges and the report are what they were without the carrier', () => {
+    const { edges, report } = applyResolutions(CARRIER_SET, [CARRIER_BATCH]);
+    expect(edges.map((x) => `${x.type} ${x.from.key}`)).toStrictEqual([
+      `CALLS ${eCall(2)}`,
+      `IMPORTS ${eImport(0)}`,
+      `IMPORTS ${eImport(1)}`,
+      `IMPORTS ${eImport(4)}`,
+    ]);
+    expect([report.edgeCount, report.droppedNoSymbol, report.siteCount.import]).toEqual([4, 2, 19]);
+  });
+
+  it('a CALL whose answer wrote no edge but which keeps an extracted CALLS edge carries nothing', () => {
+    const { nodeProperties } = applyResolutions(CARRIER_SET, [CARRIER_BATCH]);
+    expect([eCall(1), eCall(2), eCall(6), eImport(1)].map((id) => nodeProperties.has(id))).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+});
+
+// Round two (review 1-3): an edge-writing name whose answer has a reason and a module, of every
+// edge-writing status; a dropped CALL answer of every rank-2 status; two batches for one file, the
+// later counting for the carrier as for everything else (apply.ts: "the later batch's answer counts").
+const F_PY = wsPath('f.py');
+const F_F = '`f.py`/f().';
+const F_PRINT = 'site:python-stdlib`print().';
+const fImport = (n: number) => `file:f.py:IMPORT:$root:${String(n)}`;
+const fCall = (n: number) => `file:f.py:CALL:$root:${String(n)}`;
+const fName = (n: number, k: number): RefSite => ({
+  ...eName(n, k, 10 + 5 * k),
+  id: `${fImport(n)}#${String(k)}`,
+  nodeId: fImport(n),
+  filePath: F_PY,
+});
+const fCallSite = (n: number): RefSite => ({
+  ...eCallSite(n),
+  id: fCall(n),
+  nodeId: fCall(n),
+  filePath: F_PY,
+});
+const f = extracted(F_PY, {
+  symbols: ['`f.py`/', F_F],
+  builtins: [F_PRINT],
+  refSites: [
+    fName(0, 0),
+    fName(0, 1),
+    fName(0, 2),
+    fName(1, 0),
+    fCallSite(0),
+    fCallSite(1),
+    fCallSite(2),
+    fCallSite(3),
+    fCallSite(4),
+  ],
+});
+const F_SET = seal(f, extracted(wsPath('m.py'), {}), extracted(wsPath('pkg/sub.py'), {}));
+const withModule = { module: wsPath('m.py') };
+const F_EARLIER = batchOf(
+  'f.py',
+  [
+    r(`${fImport(0)}#0`, 'p', {
+      status: 'external',
+      target: { fqn: F_PRINT },
+      reason: 'builtin',
+      confidence: 1,
+      ...withModule,
+    }),
+    r(`${fImport(0)}#1`, 'p', {
+      status: 'ambiguous',
+      target: { fqn: F_F },
+      reason: 'self',
+      confidence: 0.5,
+      ...withModule,
+    }),
+    r(`${fImport(0)}#2`, 'p', unresolvedWith('name-not-exported', 'm.py')),
+    r(`${fImport(1)}#0`, 'p', unresolvedWith('module-binding', 'm.py')),
+    r(fCall(0), 'p', { status: 'resolved', target: { fqn: E_GHOST }, confidence: 0.9 }),
+    r(fCall(1), 'p', { status: 'ambiguous', target: { fqn: E_GHOST }, confidence: 0.5 }),
+    r(fCall(2), 'p', {
+      status: 'external',
+      target: { fqn: E_GHOST },
+      reason: 'builtin',
+      confidence: 1,
+    }),
+    r(fCall(3), 'p', { status: 'resolved', target: { fqn: F_F }, confidence: 0.9 }),
+    r(fCall(4), 'p', unresolvedWith('no-definition')),
+  ],
+  false,
+);
+const F_LATER = batchOf(
+  'f.py',
+  [
+    r(`${fImport(1)}#0`, 'p', unresolvedWith('name-not-exported', 'pkg/sub.py')),
+    r(fCall(3), 'p', unresolvedWith('receiver-unknown')),
+    r(fCall(4), 'p', { status: 'resolved', target: { fqn: F_F }, confidence: 0.9 }),
+  ],
+  false,
+);
+
+describe('applyResolutions: the resolution carrier, round two (review 1-3)', () => {
+  it('a name that writes an edge is blank whatever its answer says: external or ambiguous, a reason, a module', () => {
+    const { nodeProperties } = applyResolutions(F_SET, [F_EARLIER]);
+    expect(nodeProperties.get(fImport(0))).toStrictEqual({
+      resolution_status: ['', '', 'unresolved'],
+      resolution_reason: ['', '', 'name-not-exported'],
+      target_module: ['', '', 'm.py'],
+    });
+  });
+
+  it('a dropped CALL answer carries its status, whichever rank-2 status, and its reason when it has one', () => {
+    const { nodeProperties } = applyResolutions(F_SET, [F_EARLIER]);
+    expect([0, 1, 2].map((n) => nodeProperties.get(fCall(n)))).toStrictEqual([
+      { resolution_status: 'resolved' },
+      { resolution_status: 'ambiguous' },
+      { resolution_status: 'external', resolution_reason: 'builtin' },
+    ]);
+  });
+
+  it('with two batches for the file, the later answer is the carrier', () => {
+    const { nodeProperties, edges } = applyResolutions(F_SET, [F_EARLIER, F_LATER]);
+    expect(nodeProperties.get(fImport(1))).toStrictEqual({
+      resolution_status: ['unresolved'],
+      resolution_reason: ['name-not-exported'],
+      target_module: ['pkg/sub.py'],
+    });
+    expect(nodeProperties.get(fCall(3))).toStrictEqual({
+      resolution_status: 'unresolved',
+      resolution_reason: 'receiver-unknown',
+    });
+    expect(nodeProperties.has(fCall(4))).toBe(false);
+    expect(edges.filter((x) => x.type === 'CALLS').map((x) => x.from.key)).toEqual([fCall(4)]);
   });
 });

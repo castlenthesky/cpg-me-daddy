@@ -194,6 +194,73 @@ export function usableDefiners(
   return definers;
 }
 
+/** One bound name of an IMPORT whose answer wrote no edge, read from the resolution carrier. */
+export interface CarrierName {
+  /** Its 0-based place among the IMPORT's bound names (its ref site `<IMPORT id>#<index>`). */
+  readonly index: number;
+  /** `resolution_status[index]`: never `''`. */
+  readonly status: string;
+  /** `resolution_reason[index]`, `''` when it is absent or not a string. */
+  readonly reason: string;
+  /** `target_module[index]`, `''` when it is absent or not a string. */
+  readonly targetModule: string;
+}
+
+/** `list[i]` when `list` is an array whose `i`-th entry is a string, else `''`. */
+function stringAt(list: unknown, i: number): string {
+  const value: unknown = Array.isArray(list) ? list[i] : undefined;
+  return typeof value === 'string' ? value : '';
+}
+
+/**
+ * The names of `imp` (an IMPORT) whose answer wrote no edge (controller decisions 148, 155): one per
+ * index k of `data.resolution_status`, when it is an array, whose entry is a non-empty string, in
+ * index order. `[]` when `resolution_status` is absent or not an array (no carrier: every name wrote
+ * an edge, or the payload predates the carrier).
+ */
+// REAL
+export function carrierNames(imp: GraphNode): readonly CarrierName[] {
+  const statuses = imp.data?.['resolution_status'];
+  if (!Array.isArray(statuses)) return [];
+  const reasons = imp.data?.['resolution_reason'];
+  const targets = imp.data?.['target_module'];
+  const names: CarrierName[] = [];
+  for (const [index, status] of statuses.entries()) {
+    if (typeof status !== 'string' || status === '') continue;
+    names.push({
+      index,
+      status,
+      reason: stringAt(reasons, index),
+      targetModule: stringAt(targets, index),
+    });
+  }
+  return names;
+}
+
+/**
+ * What a rule counts for a CALL with no CALLS edge (acceptance 6 by reason, decision 148): its
+ * carrier's `data.resolution_reason` when that is a non-empty string, else its
+ * `data.resolution_status` when that is one, else `no-edge` (a payload without the carrier).
+ */
+// REAL
+export function edgelessKey(call: GraphNode): string {
+  const reason = call.data?.['resolution_reason'];
+  if (typeof reason === 'string' && reason !== '') return reason;
+  const status = call.data?.['resolution_status'];
+  return typeof status === 'string' && status !== '' ? status : 'no-edge';
+}
+
+/** What `importsModuleEdges` reads beyond the IMPORTS edges. Both default to false. */
+export interface ModuleEdgeOptions {
+  /**
+   * A second source of module edges (controller decision 148): each carrier name with a
+   * `targetModule` is an edge to that file's MODULE instead of a skip. import-cycle sets it.
+   */
+  readonly wholeModule?: boolean;
+  /** Leave out an IMPORT whose `data.is_type_only` is `true` (decision 152). import-cycle sets it. */
+  readonly skipTypeOnly?: boolean;
+}
+
 /** One edge of the module graph: module `from` imports module `to` through node `via` (an IMPORT). */
 export interface ModuleEdge {
   readonly from: string;
@@ -208,21 +275,32 @@ export interface ModuleEdges {
 }
 
 /**
- * The module edges the payload's IMPORTS edges give (R4). It reads every IMPORT node whose
+ * The module edges the payload's IMPORTS edges give (R4), and with `options.wholeModule` those the
+ * resolution carrier's `target_module` gives (decision 148). It reads every IMPORT node whose
  * `data.file` has a MODULE (`index.moduleOf`); with `scope: 'module-level'`, only the ones a MODULE
  * DECLARES (`index.declaredBy`), so an import in a function or a class body is left out, an import in a
- * module-level `if` or `try` is not. An IMPORT read with no IMPORTS edge counts `no-edge`; each of its
- * IMPORTS edges goes through `usableDefiners`, and each definer whose file has a MODULE other than the
- * importer's gives one edge `{ from: importer MODULE id, to: that MODULE id, via: IMPORT id }`. A
- * self-import gives no edge and counts nothing. Edges come in IMPORT payload order, then edge order,
- * then definer order; a repeated pair is kept (consumers count distinct ends).
- *
- * Whole-module imports (`import pkg.b`, `from . import b`) write no IMPORTS edge today (they answer
- * module-binding), so they are not seen: they count `no-edge`. U6d.1b's `target_module` carrier is a
- * second source of ModuleEdges, concatenated with this one.
+ * module-level `if` or `try` is not. For each IMPORT read, in payload order:
+ * - with `options.skipTypeOnly`, one whose `data.is_type_only` is `true` counts `type-only` and gives
+ *   nothing else (decision 152);
+ * - one with no IMPORTS edge and no carrier name (`carrierNames`) counts `no-edge`;
+ * - each of its IMPORTS edges goes through `usableDefiners`, and each definer whose file has a MODULE
+ *   other than the importer's gives one edge `{ from: importer MODULE id, to: that MODULE id, via:
+ *   IMPORT id }`; a repeated pair is kept (consumers count distinct ends);
+ * - then each carrier name, in index order: with `options.wholeModule` and a `targetModule`, the
+ *   MODULE of that file (`index.moduleOf`) gives the edge `{ from, to: its id, via }`, unless that
+ *   IMPORT has already given an edge to it (the two sources deduped), and none when it is the
+ *   importer's own; no MODULE for that file counts `no-module`. Any other name counts its `reason`,
+ *   or its `status` when the reason is `''` (so a whole-module import without the option counts
+ *   `module-binding`).
+ * A self-import gives no edge and counts nothing. Edges come in IMPORT payload order, then the IMPORTS
+ * edges' order and definer order, then the carrier's.
  */
 // REAL
-export function importsModuleEdges(index: GraphIndex, scope: 'module-level' | 'any'): ModuleEdges {
+export function importsModuleEdges(
+  index: GraphIndex,
+  scope: 'module-level' | 'any',
+  options: ModuleEdgeOptions = {},
+): ModuleEdges {
   const edges: ModuleEdge[] = [];
   const skipped: Record<string, number> = {};
 
@@ -232,20 +310,42 @@ export function importsModuleEdges(index: GraphIndex, scope: 'module-level' | 'a
     const fromModule = index.moduleOf(file);
     if (fromModule === undefined) continue;
     if (scope === 'module-level' && index.declaredBy(imp.id)?.type !== 'MODULE') continue;
+    if (options.skipTypeOnly === true && imp.data?.['is_type_only'] === true) {
+      countSkip(skipped, 'type-only');
+      continue;
+    }
 
     const outEdges = index.out('IMPORTS', imp.id);
-    if (outEdges.length === 0) {
+    const names = carrierNames(imp);
+    if (outEdges.length === 0 && names.length === 0) {
       countSkip(skipped, 'no-edge');
       continue;
     }
 
+    const reached = new Set<string>();
     for (const edge of outEdges) {
       for (const definer of usableDefiners(index, edge, skipped)) {
         const targetFile = fileOf(definer);
         const toModule = targetFile === undefined ? undefined : index.moduleOf(targetFile);
         if (toModule === undefined || toModule.id === fromModule.id) continue;
         edges.push({ from: fromModule.id, to: toModule.id, via: imp.id });
+        reached.add(toModule.id);
       }
+    }
+
+    for (const name of names) {
+      if (options.wholeModule !== true || name.targetModule === '') {
+        countSkip(skipped, name.reason === '' ? name.status : name.reason);
+        continue;
+      }
+      const toModule = index.moduleOf(name.targetModule);
+      if (toModule === undefined) {
+        countSkip(skipped, 'no-module');
+        continue;
+      }
+      if (toModule.id === fromModule.id || reached.has(toModule.id)) continue;
+      edges.push({ from: fromModule.id, to: toModule.id, via: imp.id });
+      reached.add(toModule.id);
     }
   }
 

@@ -135,6 +135,15 @@ export interface Resolution {
   /** In [0, 1]; 0 when the answer ranks no better than unresolved. */
   readonly confidence: number;
   readonly reason?: ResolutionReason;
+  /**
+   * An `unresolved` import answer's module file, when the resolver found one (controller decisions
+   * 148, 155): for a whole-module import (`import a.b`), the module it names; for a name a package
+   * binds as its submodule at the site's own binding (`from . import sub`, module-binding), that
+   * submodule; otherwise (name-not-exported, reexport-depth, and any answer reached through a
+   * re-export) the module the site's own binding names. Absent when that module was not found, and
+   * on every other answer. The resolve pass writes it as the IMPORT's `target_module`.
+   */
+  readonly module?: WorkspacePath;
 }
 
 /** Structural subset of `vscode.CancellationToken`, so a host can pass one through. */

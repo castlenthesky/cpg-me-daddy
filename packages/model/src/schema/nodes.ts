@@ -2,7 +2,7 @@
  * The 14 node labels, as data. docs/outline/04-schema.yaml documents each one, including how it
  * aligns with Joern's CPG.
  */
-import { CALL_KIND, METHOD_KIND, NODE_STATUS, TYPE_DECL_KIND } from './enums';
+import { CALL_KIND, METHOD_KIND, NODE_STATUS, RESOLUTION_STATUS, TYPE_DECL_KIND } from './enums';
 import { ownedBy, type UnownedPropertySpec } from './owner';
 import type { NodeLabelSpec } from './types';
 
@@ -361,6 +361,21 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: '',
       },
+      {
+        name: 'resolution_status',
+        type: 'string',
+        cardinality: 'zeroOrOne',
+        enumValues: RESOLUTION_STATUS,
+        golden: 'include',
+        doc: "Written by the resolve pass only on a CALL with no CALLS edge (controller decision 148): its call site's answer status. A CALL with a CALLS edge never carries it.",
+      },
+      {
+        name: 'resolution_reason',
+        type: 'string',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: "With resolution_status: that answer's reason (C-RESOLVE ResolutionReason), when it has one.",
+      },
     ]),
     firstWrittenIn: 'M0.7',
     doc: 'A call/new/decorator/await site. Ids use a parent-scope-relative ordinal (see id_rule).',
@@ -376,7 +391,13 @@ export const NODE_LABELS = [
       { name: 'source_text', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       { name: 'imported_names', type: 'string[]', cardinality: 'list', golden: 'include', doc: '' },
       { name: 'alias', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
-      { name: 'is_type_only', type: 'bool', cardinality: 'one', golden: 'include', doc: '' },
+      {
+        name: 'is_type_only',
+        type: 'bool',
+        cardinality: 'one',
+        golden: 'include',
+        doc: 'A TS `import type`, or a Python import in the body (not an elif or else branch) of `if TYPE_CHECKING:` or `if <name>.TYPE_CHECKING:`, at any depth (controller decision 152).',
+      },
       { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       REVISION_ID,
       { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
@@ -388,9 +409,30 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: '',
       },
+      {
+        name: 'resolution_status',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "Written by the resolve pass only when some bound name's answer writes no IMPORTS edge (controller decisions 148, 155): one entry per bound name in source order (the IMPORT's ref sites), that answer's resolution_status value, or '' for a name whose answer wrote an edge.",
+      },
+      {
+        name: 'resolution_reason',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "With resolution_status, entry for entry: the answer's reason (C-RESOLVE ResolutionReason), '' when it has none or wrote an edge.",
+      },
+      {
+        name: 'target_module',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "With resolution_status, entry for entry: the workspace path of the indexed module file the resolver found (C-RESOLVE Resolution.module), '' when it found none or the name wrote an edge.",
+      },
     ]),
     firstWrittenIn: 'M0.7',
-    doc: 'One per import statement. Resolution status lives on the IMPORTS edge, not here.',
+    doc: "One per import statement. A bound name's resolution lives on its IMPORTS edge; a name whose answer writes no edge has it in resolution_status, resolution_reason and target_module here (decisions 148, 155).",
   },
   {
     label: 'SYMBOL',

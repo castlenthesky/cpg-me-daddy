@@ -5,6 +5,7 @@ import type { GraphNode, GraphPayload } from '@cpg/model';
 import {
   compareFindings,
   compareStrings,
+  edgelessKey,
   findingAt,
   importsModuleEdges,
   indexGraph,
@@ -125,8 +126,9 @@ function rank(
  * (importing or imported MODULEs, callers, callee SYMBOLs) in code-unit order. Severity: the config's.
  * Findings in `compareFindings` order.
  *
- * Skipped: `{ CALLS, IMPORTS }`: CALLS counts each CALL with no CALLS edge (`no-edge`) and each edge
- * `usableDefiners` refuses; IMPORTS is `importsModuleEdges(index, 'any')`'s tally.
+ * Skipped: `{ CALLS, IMPORTS }`: CALLS counts each CALL with no CALLS edge by its carrier's reason
+ * (`edgelessKey`; `no-edge` without one, U6d.1b) and each edge `usableDefiners` refuses; IMPORTS is
+ * `importsModuleEdges(index, 'any')`'s tally (a name with no edge by its carrier's reason).
  */
 // REAL
 export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
@@ -147,7 +149,8 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
   for (const call of uniqueOfType(index, 'CALL')) {
     const outEdges = index.out('CALLS', call.id);
     if (outEdges.length === 0) {
-      callsSkipped['no-edge'] = (callsSkipped['no-edge'] ?? 0) + 1;
+      const key = edgelessKey(call);
+      callsSkipped[key] = (callsSkipped[key] ?? 0) + 1;
       continue;
     }
 

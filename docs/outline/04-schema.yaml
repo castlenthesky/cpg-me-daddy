@@ -96,14 +96,14 @@ enums:
     doc: "Lifecycle status on every :CPG node and on FILE (VD-21, PR8). Over-budget cascades mark dependents `stale` with `stale_reason: <file id>`."
   resolution_status:
     values: [resolved, ambiguous, external, unresolved, dynamic]
-    shared_by: [CALLS.status, IMPORTS.status]
+    shared_by: [CALLS.status, IMPORTS.status, CALL.resolution_status]
     definitions:
       resolved:   target found and unambiguous
       ambiguous:  multiple statically plausible candidates (overload sets, duplicate or star imports, unresolved re-export fan-out)
       external:   target resolves to a dependency outside the indexed workspace
       unresolved: no static candidate found
       dynamic:    target determined by a runtime dispatch mechanism the frontend cannot follow (eval, getattr/__getattr__/__call__, Function(), computed member access obj[key](), computed require / dynamic import)
-    doc: "The bare `resolved` booleans that once lived on CALL/IMPORT nodes are dropped. One signal, one place."
+    doc: "The bare `resolved` booleans that once lived on CALL/IMPORT nodes are dropped. One signal, one place: a resolved, external or ambiguous answer is its edge's status; an answer that writes no edge is the node's resolution carrier (controller decisions 148, 155: CALL.resolution_status takes these values, and each non-empty entry of IMPORT.resolution_status does), never both on one node or one name."
   inherits_relation: { values: [extends, implements] }
   type_decl_kind:    { values: [class, interface, enum, type_alias, protocol, dataclass] }
   method_kind:       { values: [function, method, constructor, getter, setter, lambda_named] }
@@ -303,14 +303,16 @@ nodes:
     write: delete-create
     key: [id]
     properties:
-      - { name: callee_name,   type: string, cardinality: one,       golden: include, owner: code }
-      - { name: receiver_text, type: string, cardinality: zeroOrOne, golden: include, owner: code }
-      - { name: args_count,    type: int,    cardinality: one,       golden: include, owner: code }
-      - { name: file,          type: string, cardinality: one,       golden: include, owner: code }
-      - { name: revision_id,   type: string, cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
-      - { name: range,         type: string, cardinality: one,       golden: include, owner: code }
-      - { name: kind,          type: string, cardinality: one,       golden: include, owner: code, enum: call_kind }
-      - { name: status,        type: string, cardinality: one,       golden: include, owner: code, enum: node_status }
+      - { name: callee_name,       type: string, cardinality: one,       golden: include, owner: code }
+      - { name: receiver_text,     type: string, cardinality: zeroOrOne, golden: include, owner: code }
+      - { name: args_count,        type: int,    cardinality: one,       golden: include, owner: code }
+      - { name: file,              type: string, cardinality: one,       golden: include, owner: code }
+      - { name: revision_id,       type: string, cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
+      - { name: range,             type: string, cardinality: one,       golden: include, owner: code }
+      - { name: kind,              type: string, cardinality: one,       golden: include, owner: code, enum: call_kind }
+      - { name: status,            type: string, cardinality: one,       golden: include, owner: code, enum: node_status }
+      - { name: resolution_status, type: string, cardinality: zeroOrOne, golden: include, owner: code, enum: resolution_status, doc: "Written by the resolve pass only on a CALL with no CALLS edge (controller decision 148): its call site's answer status. A CALL with a CALLS edge never carries it." }
+      - { name: resolution_reason, type: string, cardinality: zeroOrOne, golden: include, owner: code, doc: "With resolution_status: that answer's reason (C-RESOLVE ResolutionReason), when it has one." }
     doc: "A call/new/decorator/await site. Ids use a parent-scope-relative ordinal (see id_rule)."
 
   - label: IMPORT
@@ -320,15 +322,18 @@ nodes:
     write: delete-create
     key: [id]
     properties:
-      - { name: source_text,    type: string,     cardinality: one,       golden: include, owner: code }
-      - { name: imported_names, type: "string[]", cardinality: list,      golden: include, owner: code }
-      - { name: alias,          type: string,     cardinality: zeroOrOne, golden: include, owner: code }
-      - { name: is_type_only,   type: bool,       cardinality: one,       golden: include, owner: code }
-      - { name: file,           type: string,     cardinality: one,       golden: include, owner: code }
-      - { name: revision_id,    type: string,     cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
-      - { name: range,          type: string,     cardinality: one,       golden: include, owner: code }
-      - { name: status,         type: string,     cardinality: one,       golden: include, owner: code, enum: node_status }
-    doc: "One per import statement. Resolution status lives on the IMPORTS edge, not here."
+      - { name: source_text,       type: string,     cardinality: one,       golden: include, owner: code }
+      - { name: imported_names,    type: "string[]", cardinality: list,      golden: include, owner: code }
+      - { name: alias,             type: string,     cardinality: zeroOrOne, golden: include, owner: code }
+      - { name: is_type_only,      type: bool,       cardinality: one,       golden: include, owner: code, doc: "A TS `import type`, or a Python import in the body (not an elif or else branch) of `if TYPE_CHECKING:` or `if <name>.TYPE_CHECKING:`, at any depth (controller decision 152)." }
+      - { name: file,              type: string,     cardinality: one,       golden: include, owner: code }
+      - { name: revision_id,       type: string,     cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
+      - { name: range,             type: string,     cardinality: one,       golden: include, owner: code }
+      - { name: status,            type: string,     cardinality: one,       golden: include, owner: code, enum: node_status }
+      - { name: resolution_status, type: "string[]", cardinality: list,      golden: include, owner: code, doc: "Written by the resolve pass only when some bound name's answer writes no IMPORTS edge (controller decisions 148, 155): one entry per bound name in source order (the IMPORT's ref sites), that answer's resolution_status value, or '' for a name whose answer wrote an edge." }
+      - { name: resolution_reason, type: "string[]", cardinality: list,      golden: include, owner: code, doc: "With resolution_status, entry for entry: the answer's reason (C-RESOLVE ResolutionReason), '' when it has none or wrote an edge." }
+      - { name: target_module,     type: "string[]", cardinality: list,      golden: include, owner: code, doc: "With resolution_status, entry for entry: the workspace path of the indexed module file the resolver found (C-RESOLVE Resolution.module), '' when it found none or the name wrote an edge." }
+    doc: "One per import statement. A bound name's resolution lives on its IMPORTS edge; a name whose answer writes no edge has it in resolution_status, resolution_reason and target_module here (decisions 148, 155)."
 
   - label: SYMBOL
     cpg_co_label: false
