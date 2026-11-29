@@ -1,21 +1,32 @@
-// REAL (U6c.3a, BMO-58; controller decisions 141-145): `bun run harness:resolve`. Indexes each
-// corpus through the engine, asks basedpyright about every site, and writes report.json and
-// report.md per corpus.
+// REAL (U6c.3a and U6c.3b, BMO-58; controller decisions 141-145 and 151): `bun run
+// harness:resolve`. Indexes each corpus through the engine, asks basedpyright about every site,
+// times a per-save loop on the same warm server, and writes report.json and report.md per corpus.
 import { spawn } from 'node:child_process';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { WorkspacePath } from '@cpg/model';
 import type { ProcessHost } from '@cpg/resolve';
+import { budgetReport } from './budget';
 import {
   classify,
   placeAnswer,
   tabulate,
+  type HarnessSite,
   type OracleAnswer,
   type PlaceContext,
   type SiteRow,
 } from './compare';
 import { runEngine, type EngineRun } from './engine-run';
 import { checkGolden, parseGolden } from './golden';
+import {
+  DEFAULT_ROUNDS,
+  readMachineLoad,
+  runSaveLoop,
+  SAVE_CONCURRENCY,
+  summarizeLatency,
+  type LatencyReport,
+  type SavedFile,
+} from './latency';
 import {
   askAll,
   findOracle,
@@ -28,7 +39,8 @@ import {
 } from './oracle';
 import { renderMarkdown, type HarnessReport } from './report';
 
-export const USAGE = 'usage: bun run harness:resolve [root] [--src-roots a,b] [--out dir]';
+export const USAGE =
+  'usage: bun run harness:resolve [root] [--src-roots a,b] [--out dir] [--rounds n]';
 /** Per oracle request (an out-of-band budget, not the resolver's perSiteMs). */
 const ORACLE_TIMEOUT_MS = 10_000;
 /** M-RESOLVE-warmup: 12 in flight. */
@@ -40,6 +52,8 @@ export interface HarnessArgs {
   readonly root?: string;
   readonly sourceRoots: 'auto' | readonly string[];
   readonly out?: string;
+  /** U6c.3b: the latency loop's rounds; absent means DEFAULT_ROUNDS. */
+  readonly rounds?: number;
 }
 
 interface Corpus {
@@ -64,15 +78,42 @@ function distinctSiteFiles(run: EngineRun): readonly WorkspacePath[] {
   return files;
 }
 
+function savedFiles(
+  run: EngineRun,
+  root: string,
+  readText: (path: string) => string,
+): readonly SavedFile[] {
+  const byFile = new Map<WorkspacePath, HarnessSite[]>();
+  for (const entry of run.sites) {
+    const existing = byFile.get(entry.site.file);
+    if (existing !== undefined) {
+      existing.push(entry.site);
+    } else {
+      byFile.set(entry.site.file, [entry.site]);
+    }
+  }
+  const files: SavedFile[] = [];
+  for (const [file, sites] of byFile) {
+    files.push({
+      file,
+      text: readText(join(root, file)),
+      sites,
+    });
+  }
+  return files;
+}
+
 /**
  * At most one positional (the root); `--src-roots <v>` (`auto`, or a comma-separated list, empty
- * entries dropped; default `auto`); `--out <dir>`. An unknown flag, a flag without a value, or a
- * second positional throws an Error whose message is USAGE.
+ * entries dropped; default `auto`); `--out <dir>`; `--rounds <n>`, n all digits and
+ * at least 1 (present in the result only when given). An unknown flag, a flag without a value, a
+ * bad `--rounds` value, or a second positional throws an Error whose message is USAGE.
  */
 export function parseArgs(argv: readonly string[]): HarnessArgs {
   let root: string | undefined;
   let sourceRoots: 'auto' | readonly string[] = 'auto';
   let out: string | undefined;
+  let rounds: number | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -87,6 +128,13 @@ export function parseArgs(argv: readonly string[]): HarnessArgs {
       if (value === undefined) throw new Error(USAGE);
       i += 1;
       out = value;
+    } else if (arg === '--rounds') {
+      const value = argv[i + 1];
+      if (value === undefined || !/^\d+$/.test(value)) throw new Error(USAGE);
+      const parsed = Number(value);
+      if (!Number.isSafeInteger(parsed) || parsed < 1) throw new Error(USAGE);
+      i += 1;
+      rounds = parsed;
     } else if (arg.startsWith('-')) {
       throw new Error(USAGE);
     } else {
@@ -99,6 +147,7 @@ export function parseArgs(argv: readonly string[]): HarnessArgs {
     ...(root !== undefined ? { root } : {}),
     sourceRoots,
     ...(out !== undefined ? { out } : {}),
+    ...(rounds !== undefined ? { rounds } : {}),
   };
 }
 
@@ -180,6 +229,8 @@ export interface HarnessIo {
   /** The names of the directories directly in `path`, sorted; [] when it does not exist. */
   readonly listDirs: (path: string) => readonly string[];
   readonly log: (line: string) => void;
+  /** U6c.3b: the latency loop's clock, in ms. Default: `performance.now()`. */
+  readonly now?: () => number;
 }
 
 /**
@@ -198,6 +249,13 @@ export interface HarnessIo {
  * report.json` (2-space JSON and a newline) and `report.md`, out being `args.out` or
  * `<repoRoot>/test/harness/resolver/out`; then a line `<name>: PASS|FAIL, <n> disagreements, <path
  * of report.md>` is logged.
+ *
+ * Decision 151 (U6c.3b): after the asks and `stats()`, before `close`, the same warm oracle
+ * runs the latency loop: `readMachineLoad(io.readText)`, then `runSaveLoop` over the sites' distinct
+ * files in site order (each its `io.readText` text and its sites in site order; `args.rounds ??
+ * DEFAULT_ROUNDS`, SAVE_CONCURRENCY, `io.now`), then `readMachineLoad` again. The report adds
+ * `latency: summarizeLatency(...)` and `budget: budgetReport(latency, run.resolveMs)`; neither
+ * changes exitCode, the log line or the oracle degradation row (read before the loop).
  *
  * A corpus whose runEngine rejects logs `<name>: <message>`; an openOracle that rejects logs `oracle
  * unavailable: <message>`; either returns 2 at once. Otherwise the largest report exitCode.
@@ -263,6 +321,7 @@ export async function runHarness(
 
     let replies: readonly OracleReply[];
     let oracleStats: OracleStats;
+    let latency: LatencyReport;
     try {
       replies = await askAll(
         oracle,
@@ -270,9 +329,22 @@ export async function runHarness(
         ORACLE_CONCURRENCY,
       );
       oracleStats = oracle.stats();
+      const loopFiles = savedFiles(run, corpus.root, io.readText);
+      const before = readMachineLoad(io.readText);
+      const loopResult = await runSaveLoop({
+        oracle,
+        files: loopFiles,
+        rounds: args.rounds ?? DEFAULT_ROUNDS,
+        concurrency: SAVE_CONCURRENCY,
+        now: io.now ?? (() => performance.now()),
+      });
+      const after = readMachineLoad(io.readText);
+      latency = summarizeLatency(loopResult, { before, after });
     } finally {
       await oracle.close();
     }
+
+    const budget = budgetReport(latency, run.resolveMs);
 
     const placeCtx: PlaceContext = {
       rootUri: pathToFileURL(corpus.root).href,
@@ -323,6 +395,8 @@ export async function runHarness(
       },
       ...(golden !== undefined ? { golden } : {}),
       exitCode,
+      latency,
+      budget,
     };
 
     const corpusOut = join(outBase, corpus.name);
