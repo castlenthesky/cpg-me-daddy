@@ -115,7 +115,32 @@ const SOURCE = `${[
   /* 63 */ 'else:',
   /* 64 */ '    if TYPE_CHECKING:',
   /* 65 */ '        import w',
+  /* 66 */ 'if typing.OTHER:', // post-implementation (sabotage #9): another attribute is not the form
+  /* 67 */ '    import x',
 ].join('\n')}\n`;
+
+/** A hand-built node: `fields` names a child by its index among `children`. */
+function fake(
+  type: string,
+  children: readonly SyntaxNode[],
+  text = '',
+  fields: Readonly<Record<string, number>> = {},
+): SyntaxNode {
+  const at = { row: 0, column: 0 };
+  return {
+    type,
+    startPosition: at,
+    endPosition: at,
+    startIndex: 0,
+    endIndex: 0,
+    namedChildren: children,
+    childForFieldName: (name) => {
+      const i = fields[name];
+      return i === undefined ? null : (children[i] ?? null);
+    },
+    text,
+  };
+}
 
 /** Each block as `<first row>-<last row>`. */
 const rows = (node: SyntaxNode) => `${node.startPosition.row}-${node.endPosition.row}`;
@@ -143,6 +168,20 @@ describe('python.ts typeCheckingBlocks (decision 152)', () => {
     ]);
   });
 
+  // Post-implementation (sabotage #12): the pinned grammar's recovery never left an `if` inside an
+  // ERROR in the forms probed, so a hand-built tree pins decision 95: an ERROR is never descended.
+  it('an `if TYPE_CHECKING:` inside an ERROR node is no block; the same tree without the ERROR is one', () => {
+    const block = fake('block', []);
+    const guard = fake('if_statement', [fake('identifier', [], 'TYPE_CHECKING'), block], '', {
+      condition: 0,
+      consequence: 1,
+    });
+    expect(pythonAdapter.typeCheckingBlocks?.(fake('module', [fake('ERROR', [guard])]))).toEqual(
+      [],
+    );
+    expect(pythonAdapter.typeCheckingBlocks?.(fake('module', [guard]))).toEqual([block]);
+  });
+
   it('a file with none: no block', async () => {
     const got = await withRoot('import a\nif x:\n    import b\n', (root) =>
       pythonAdapter.typeCheckingBlocks?.(root),
@@ -159,7 +198,7 @@ describe('Pass B: IMPORT.is_type_only (decision 152)', () => {
         grammarId: 'python',
         root,
         revision_id: 'cd'.repeat(32),
-        lineCount: 67,
+        lineCount: 69,
       }),
     );
     if (file.kind !== 'ok') throw new Error(`expected ok, got ${file.kind}`);
@@ -192,6 +231,7 @@ describe('Pass B: IMPORT.is_type_only (decision 152)', () => {
       u: true,
       v: true,
       w: true,
+      x: false,
     });
   });
 });
