@@ -29,6 +29,8 @@
     "packages/*/src/**/*.test.ts",
     "packages/*/src/**/*.test-d.ts",
     "apps/*/src/**/*.test.ts",
-    "apps/*/src/**/*.test-d.ts"
+    "apps/*/src/**/*.test-d.ts",
+    // The resolver harness (U6c.3a) is TypeScript run by bun, outside every project: checked here.
+    "test/**/*.ts"
   ]
 }

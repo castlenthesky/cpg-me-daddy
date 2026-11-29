@@ -24,7 +24,7 @@ import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { WriteOp, WriteReceipt } from '@cpg/store';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createEngine, type EngineDeps } from './engine';
+import { createEngine, defaultResolvers, type EngineDeps } from './engine';
 import type { CheckResult, CpgEngine, IndexConfig, StoreTarget, WatchEvent } from './port';
 
 function wp(s: string): WorkspacePath {
@@ -173,6 +173,30 @@ const hasPython = (dir: string): boolean =>
   readdirSync(dir, { withFileTypes: true }).some((e) =>
     e.isDirectory() ? hasPython(join(dir, e.name)) : e.name.endsWith('.py'),
   );
+
+describe('defaultResolvers (U6c.3a: the links the harness wraps)', () => {
+  it('builds python-path then null, fresh on every call', () => {
+    const first = defaultResolvers({ sourceRoots: [] });
+    const second = defaultResolvers({ sourceRoots: [] });
+    expect(first.map((link) => link.id)).toStrictEqual(['python-path', 'null']);
+    expect(first[0]).toBeInstanceOf(PythonPathResolver);
+    expect(first[1]).toBeInstanceOf(NullResolver);
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[1]).not.toBe(first[1]);
+  });
+
+  it('hands python-path the options it is given (a source root resolves the import)', async () => {
+    const root = await tree({
+      'lib/pkg/__init__.py': 'def f():\n    pass\n',
+      'main.py': 'from pkg import f\n',
+    });
+    const config = { resolve: { python: { sourceRoots: ['lib'] } } };
+    const { memory } = await indexed(root, build({ createResolvers: defaultResolvers }), config);
+    expect(await resolutionLines(memory)).toEqual([
+      `IMPORTS ${MAIN_IMPORT} -> \`lib/pkg/__init__.py\`/f(). status=resolved`,
+    ]);
+  });
+});
 
 describe('index writes the resolve pass into the store (BMO-50; the ladder)', () => {
   it("every Python rung: the store's CALLS, IMPORTS and INHERITS_FROM equal its [resolution]", async () => {

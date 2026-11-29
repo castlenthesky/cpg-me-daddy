@@ -95,6 +95,16 @@ export interface EngineConfig {
 /** A durable store sink: MemoryStore now, FalkorStore at U5. */
 export type EngineSink = GraphSink & GraphStore;
 
+/**
+ * The chain links the resolve pass builds when `EngineDeps.createResolvers` is absent, fresh on
+ * every call, given python-path's options: `[new PythonPathResolver(options), new NullResolver()]`
+ * (C-RESOLVE default_chains v1_python_cli). Exported so a caller that wraps the links (the resolver
+ * harness, U6c.3a) wraps the ones that ship.
+ */
+export function defaultResolvers(options: PythonPathOptions): readonly Resolver[] {
+  return [new PythonPathResolver(options), new NullResolver()];
+}
+
 export interface EngineDeps {
   /** Host-adapter sinks (e.g. the VS Code panel's, U3), written after the built-in ones. */
   readonly sinks?: readonly EngineSink[];
@@ -253,12 +263,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     ...(config.runtimeDir !== undefined ? { runtimeDir: config.runtimeDir } : {}),
   });
 
-  const createLinks =
-    deps.createResolvers ??
-    ((options: PythonPathOptions): readonly Resolver[] => [
-      new PythonPathResolver(options),
-      new NullResolver(),
-    ]);
+  const createLinks = deps.createResolvers ?? defaultResolvers;
   let resolveRecord: ResolveRecord | undefined;
 
   function recordResolve(outcome: ResolvePassOutcome, throughSeq: number): void {

@@ -42,6 +42,8 @@
         "apps/**",
         "packages/**",
         "tools/**",
+        // The resolver harness (U6c.3a).
+        "test/**",
         "*.ts",
         "*.mts",
         "*.cts",
@@ -61,6 +63,7 @@
         "apps/**",
         "packages/**",
         "tools/**",
+        "test/**",
         "*.ts",
         "*.mts",
         "*.cts",
@@ -174,6 +177,7 @@
       "inputs": [
         "apps/*/src/**",
         "packages/*/src/**",
+        "test/**",
         "tsconfig*.json",
         "apps/*/tsconfig*.json",
         "packages/*/tsconfig*.json",
@@ -196,6 +200,8 @@
         "packages/**",
         "tools/**",
         "fixtures/**",
+        // The resolver harness's tests (U6c.3a).
+        "test/**",
         // build-inspector.test.mjs reads F5's build task (U3.1.1 part 3).
         ".vscode/tasks.json",
         "*.ts",
