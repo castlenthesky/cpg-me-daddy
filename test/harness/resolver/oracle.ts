@@ -1,6 +1,7 @@
-// REAL (U6c.3a, BMO-58; controller decision 141): basedpyright over stdio, out of band, driven by
-// @cpg/resolve's createLspConnection. The process is spawned through a ProcessHost, never here.
-import { join } from 'node:path';
+// REAL (U6c.3a and U6c.3c, BMO-58; controller decisions 141 and 159): basedpyright over stdio, out
+// of band, driven by @cpg/resolve's createLspConnection, and its build's --version. Processes are
+// spawned through a ProcessHost, never here.
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { SourceRange, WorkspacePath } from '@cpg/model';
 import {
@@ -157,6 +158,62 @@ export function findOracle(
     if (isFile(candidate)) return candidate;
   }
   return undefined;
+}
+
+/** The CLI beside the language server; it, not the server, answers `--version` (decision 159). */
+const VERSION_BINARY = 'basedpyright';
+
+/**
+ * Decisions 154(5) and 159: the oracle build's own words. Spawns `<dirname(command)>/basedpyright`
+ * with `['--version']` through `host` (no options) and collects its stdout. On exit code 0 the
+ * answer is that text split on `\r\n` or `\n`, each line trimmed, empty lines dropped, joined with
+ * `; ` (`basedpyright 1.40.2; based on pyright 1.1.414`). `unavailable` when that leaves nothing,
+ * on any other exit (a failed spawn's null included), when `spawn` throws, or when there is no exit
+ * within `timeoutMs` (then the child is killed). Never rejects.
+ */
+export function oracleVersion(
+  host: ProcessHost,
+  command: string,
+  timeoutMs: number,
+): Promise<string> {
+  let child: ReturnType<ProcessHost['spawn']>;
+  try {
+    child = host.spawn(join(dirname(command), VERSION_BINARY), ['--version']);
+  } catch {
+    return Promise.resolve('unavailable');
+  }
+
+  return new Promise((resolve) => {
+    const chunks: Uint8Array[] = [];
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (value: string): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(value);
+    };
+    timer = setTimeout(() => {
+      child.kill();
+      settle('unavailable');
+    }, timeoutMs);
+
+    child.onStdout((chunk) => {
+      chunks.push(chunk);
+    });
+    child.onExit((code) => {
+      if (code !== 0) {
+        settle('unavailable');
+        return;
+      }
+      const text = Buffer.concat(chunks).toString('utf8');
+      const lines = text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line !== '');
+      settle(lines.length === 0 ? 'unavailable' : lines.join('; '));
+    });
+  });
 }
 
 export type OracleReply =

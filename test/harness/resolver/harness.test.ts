@@ -146,11 +146,17 @@ interface Io {
   readonly io: HarnessIo;
   readonly written: Map<string, string>;
   readonly logs: string[];
+  /** U6c.3c: each oracleVersion call's command; each call is also `version` in fake.events. */
+  readonly versionAsks: string[];
 }
+
+/** Round two (review A8): not the doc comment's example, so a hard-coded example fails. */
+const VERSION = 'basedpyright 9.9.9; a test double';
 
 function makeIo(fake: FakeLsp, env: Readonly<Record<string, string | undefined>>): Io {
   const written = new Map<string, string>();
   const logs: string[] = [];
+  const versionAsks: string[] = [];
   const io: HarnessIo = {
     env,
     host: fake.host,
@@ -164,8 +170,13 @@ function makeIo(fake: FakeLsp, env: Readonly<Record<string, string | undefined>>
             .toSorted()
         : [],
     log: (line) => logs.push(line),
+    oracleVersion: (command) => {
+      versionAsks.push(command);
+      fake.events.push('version');
+      return Promise.resolve(VERSION);
+    },
   };
-  return { io, written, logs };
+  return { io, written, logs, versionAsks };
 }
 
 /**
@@ -205,8 +216,11 @@ describe('runHarness', () => {
     });
     const alphaRoot = join(repo, 'fixtures/resolver/alpha/ws');
     const fake = oracleAt();
-    const { io, written, logs } = makeIo(fake, ORACLE_ENV);
+    const { io, written, logs, versionAsks } = makeIo(fake, ORACLE_ENV);
     expect(await runHarness({ sourceRoots: 'auto' }, io, repo)).toBe(1);
+    // U6c.3c: the version is asked once, for the binary found, before any corpus runs.
+    expect(versionAsks).toStrictEqual(['/bin/basedpyright-langserver']);
+    expect(fake.events[0]).toBe('version');
 
     const out = join(repo, 'test/harness/resolver/out');
     expect([...written.keys()].toSorted()).toStrictEqual([
@@ -246,6 +260,7 @@ describe('runHarness', () => {
       sourceRoots: 'auto',
       oracle: {
         command: '/bin/basedpyright-langserver',
+        version: VERSION,
         server: 'basedpyright 1.40.2',
         pinned: '1.40.2',
       },
@@ -266,7 +281,9 @@ describe('runHarness', () => {
       ],
     });
     expect(written.get(join(out, 'alpha/report.md'))).toMatch(/^# Resolver harness: alpha\n/);
+    expect(written.get(join(out, 'alpha/report.md'))).toContain(`\noracle --version ${VERSION}\n`);
     expect(parsed(written, join(out, 'aardvark/report.json'))).toMatchObject({
+      oracle: { version: VERSION },
       exitCode: 1,
       golden: { listed: 1, matched: 0, missed: 0 },
     });
@@ -339,12 +356,13 @@ describe('runHarness', () => {
       'fixtures/resolver/alpha/expected.tsv': '',
     });
     const fake = oracleAt();
-    const { io, written, logs } = makeIo(fake, {});
+    const { io, written, logs, versionAsks } = makeIo(fake, {});
     expect(await runHarness({ sourceRoots: 'auto' }, io, repo)).toBe(2);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toMatch(/^oracle unavailable/);
     expect(written.size).toBe(0);
     expect(fake.spawns).toHaveLength(0);
+    expect(versionAsks).toStrictEqual([]);
   });
 
   it('a server that fails to initialize is oracle unavailable, 2, and no later corpus runs', async () => {
@@ -551,5 +569,156 @@ describe('runHarness latency loop (U6c.3b, decision 151)', () => {
       exitCode: 0,
       budget: { statements: [{ verdict: 'fails' }, { verdict: 'fails' }] },
     });
+  });
+});
+
+/** U6c.3c: rows 0 and 1 name `helper` and `helpers` at 0:4-0:10 and 1:4-1:11. */
+const STUB_PYI = 'def helper(): ...\ndef helpers(): ...\n';
+
+/** Answers each ask by `<basename>:<0-based line>` of the asking site; a site not named gets []. */
+function oracleBy(answers: Readonly<Record<string, readonly unknown[]>>): FakeLsp {
+  return fakeLsp(
+    withDefaults((_m, params) => {
+      const text = JSON.stringify(params);
+      const uri = /"uri":"([^"]+)"/.exec(text)?.[1] ?? '';
+      const line = /"line":(\d+)/.exec(text)?.[1] ?? '';
+      return { result: answers[`${uri.replace(/^.*\//, '')}:${line}`] ?? [] };
+    }),
+  );
+}
+
+describe('runHarness stub aliases (U6c.3c, decisions 151d and 159)', () => {
+  it('a site answered only by an outside .pyi naming N is a stub alias: listed and counted, never a disagreement', async () => {
+    // Round two (review A9, B): a.py calls `h`, an alias, so the site's name is not N (`helper`);
+    // d.py adds a second stub alias, so the list's site order shows.
+    const root = await tree({
+      'proj/a.py': 'from b import helper as h\n\n\ndef main():\n    h()\n',
+      'proj/b.py': B_PY,
+      'proj/d.py': C_TEXT,
+      'stubs/b.pyi': STUB_PYI,
+    });
+    const projRoot = join(root, 'proj');
+    const stub = pathToFileURL(join(root, 'stubs/b.pyi')).href;
+    const atHelper = location(pathToFileURL(join(projRoot, 'b.py')).href, 0, 4, 0, 10);
+    const fake = oracleBy({
+      'a.py:0': [atHelper],
+      'a.py:4': [location(stub, 0, 4, 0, 10)],
+      'd.py:0': [atHelper],
+      'd.py:3': [location(stub, 0, 4, 0, 10)],
+    });
+    const { io, written, logs } = makeIo(fake, ORACLE_ENV);
+    const out = join(root, 'out');
+    expect(await runHarness({ root: projRoot, sourceRoots: 'auto', out }, io, '/no/repo')).toBe(0);
+    expect(logs).toStrictEqual([`proj: PASS, 0 disagreements, ${join(out, 'proj/report.md')}`]);
+    expect(parsed(written, join(out, 'proj/report.json'))).toMatchObject({
+      exitCode: 0,
+      disagreements: [],
+      stubAliases: [
+        {
+          site: { file: 'a.py', row: 4, column: 4, kind: 'call', name: 'h' },
+          resolver: { status: 'resolved', target: HELPER },
+          oracle: {
+            kind: 'answered',
+            locations: [
+              { uri: stub, range: { startRow: 0, startColumn: 4, endRow: 0, endColumn: 10 } },
+            ],
+          },
+          verdict: 'stub-alias',
+        },
+        {
+          site: { file: 'd.py', row: 3, column: 0, kind: 'call', name: 'helper' },
+          verdict: 'stub-alias',
+        },
+      ],
+      kinds: [
+        {
+          kind: 'call',
+          sites: 2,
+          inside: 0,
+          resolved: 2,
+          agreeing: 0,
+          disagreements: 0,
+          stubAliases: 2,
+        },
+        {
+          kind: 'import',
+          sites: 2,
+          inside: 2,
+          resolved: 2,
+          agreeing: 2,
+          disagreements: 0,
+          stubAliases: 0,
+        },
+        { kind: 'receiver', stubAliases: 0 },
+        { kind: 'receiver-type', stubAliases: 0 },
+        { kind: 'base', stubAliases: 0 },
+      ],
+    });
+    expect(written.get(join(out, 'proj/report.md'))).toContain(
+      `\n## Stub aliases\n\n- a.py:5:4 call \`h\`: resolver ${HELPER}, oracle ${stub}\n- d.py:4:0 call \`helper\`: resolver ${HELPER}, oracle ${stub}\n`,
+    );
+  });
+
+  it('an indexed location, a name that is not N or a .py stays a disagreement; each stub is read once', async () => {
+    const root = await tree({
+      'proj/a.py': A_PY,
+      'proj/b.py': B_PY,
+      'proj/c.py': C_TEXT,
+      'stubs/b.pyi': STUB_PYI,
+      'stubs/more/b.pyi': STUB_PYI,
+      'stubs/b.py': B_PY,
+    });
+    const projRoot = join(root, 'proj');
+    const stubPath = join(root, 'stubs/b.pyi');
+    const stub = pathToFileURL(stubPath).href;
+    const fake = oracleBy({
+      // The Mapping family: a stub naming N plus another indexed definition.
+      'a.py:0': [
+        location(stub, 0, 4, 0, 10),
+        location(pathToFileURL(join(projRoot, 'c.py')).href, 3, 0, 3, 6),
+      ],
+      // The stub's text there is `helpers`, not N.
+      'a.py:4': [location(stub, 1, 4, 1, 11)],
+      // An outside .py naming N.
+      'c.py:0': [location(pathToFileURL(join(root, 'stubs/b.py')).href, 0, 4, 0, 10)],
+      // Two outside stubs, both naming N.
+      'c.py:3': [
+        location(stub, 0, 4, 0, 10),
+        location(pathToFileURL(join(root, 'stubs/more/b.pyi')).href, 0, 4, 0, 10),
+      ],
+    });
+    const base = makeIo(fake, ORACLE_ENV);
+    const reads: string[] = [];
+    const io: HarnessIo = {
+      ...base.io,
+      readText: (p) => {
+        reads.push(p);
+        return base.io.readText(p);
+      },
+    };
+    const out = join(root, 'out');
+    expect(await runHarness({ root: projRoot, sourceRoots: 'auto', out }, io, '/no/repo')).toBe(1);
+    expect(base.logs).toStrictEqual([
+      `proj: FAIL, 3 disagreements, ${join(out, 'proj/report.md')}`,
+    ]);
+    expect(parsed(base.written, join(out, 'proj/report.json'))).toMatchObject({
+      exitCode: 1,
+      disagreements: [
+        { site: { file: 'a.py', row: 0, kind: 'import' }, verdict: 'disagree' },
+        { site: { file: 'a.py', row: 4, kind: 'call' }, verdict: 'disagree' },
+        { site: { file: 'c.py', row: 0, kind: 'import' }, verdict: 'disagree' },
+      ],
+      stubAliases: [
+        { site: { file: 'c.py', row: 3, column: 0, kind: 'call' }, verdict: 'stub-alias' },
+      ],
+      kinds: [
+        { kind: 'call', disagreements: 1, stubAliases: 1 },
+        { kind: 'import', disagreements: 2, stubAliases: 0 },
+        { kind: 'receiver' },
+        { kind: 'receiver-type' },
+        { kind: 'base' },
+      ],
+    });
+    expect(reads.filter((p) => p === stubPath)).toHaveLength(1);
   });
 });

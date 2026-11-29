@@ -1,9 +1,13 @@
 // oracle.ts (U6c.3a, BMO-58). Expected values: controller decision 141 (where the oracle is found),
 // the LSP 3.17 shapes of initialize, didOpen, definition and typeDefinition, and oracle.ts's docs.
+import { realpathSync } from 'node:fs';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { WorkspacePath } from '@cpg/model';
 import { isWorkspacePath } from '@cpg/model';
-import type { RefKind } from '@cpg/resolve';
-import { describe, expect, it } from 'vitest';
+import type { ProcessHost, RefKind } from '@cpg/resolve';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { HarnessSite } from './compare';
 import {
   fakeLsp,
@@ -12,7 +16,15 @@ import {
   type FakeLsp,
   type Handler,
 } from './fake-lsp.test.support';
-import { askAll, findOracle, openOracle, type Oracle, type OracleOptions } from './oracle';
+import { nodeProcessHost } from './harness';
+import {
+  askAll,
+  findOracle,
+  openOracle,
+  oracleVersion,
+  type Oracle,
+  type OracleOptions,
+} from './oracle';
 
 function wp(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
@@ -515,5 +527,115 @@ describe('Oracle.change (U6c.3b, decision 151a)', () => {
     expect(() => oracle.change(wp('a.py'), 'late')).not.toThrow();
     expect(changes(fake)).toStrictEqual([]);
     await oracle.close();
+  });
+});
+
+/** U6c.3c: one scripted child per spawn: its stdout chunks, then its exit, or `never`. */
+interface VersionScript {
+  readonly chunks?: readonly string[];
+  readonly exit: number | null | 'never';
+  readonly throws?: true;
+}
+
+function versionHost(script: VersionScript) {
+  const spawns: { command: string; args: readonly string[]; options: unknown }[] = [];
+  const state = { kills: 0 };
+  const host: ProcessHost = {
+    spawn(command, args, spawnOptions) {
+      spawns.push({ command, args: [...args], options: spawnOptions });
+      if (script.throws === true) throw new Error('spawn EACCES');
+      const out: ((chunk: Uint8Array) => void)[] = [];
+      const exits: ((code: number | null) => void)[] = [];
+      let alive = true;
+      const exit = (code: number | null): void => {
+        if (!alive) return;
+        alive = false;
+        for (const listener of exits) listener(code);
+      };
+      setTimeout(() => {
+        for (const chunk of script.chunks ?? []) {
+          for (const listener of out) listener(new TextEncoder().encode(chunk));
+        }
+        if (script.exit !== 'never') exit(script.exit);
+      }, 0);
+      return {
+        write() {},
+        onStdout: (listener) => out.push(listener),
+        onExit: (listener) => exits.push(listener),
+        kill() {
+          if (alive) state.kills += 1;
+          exit(null);
+        },
+      };
+    },
+  };
+  return { host, spawns, state };
+}
+
+const LANGSERVER = '/opt/bp/bin/basedpyright-langserver';
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+describe('oracleVersion (U6c.3c, decisions 154(5) and 159)', () => {
+  it('asks the basedpyright beside the server for --version and joins its lines', async () => {
+    const v = versionHost({
+      chunks: ['basedpyright 1.40.2\nbased on ', 'pyright 1.1.414\n'],
+      exit: 0,
+    });
+    expect(await oracleVersion(v.host, LANGSERVER, 1000)).toBe(
+      'basedpyright 1.40.2; based on pyright 1.1.414',
+    );
+    expect(v.spawns).toStrictEqual([
+      { command: '/opt/bp/bin/basedpyright', args: ['--version'], options: undefined },
+    ]);
+    expect(v.state.kills).toBe(0);
+  });
+
+  it('trims each line, drops blank ones, and reads CRLF', async () => {
+    const v = versionHost({
+      chunks: [' basedpyright 1.40.2 \r\n\r\n  based on pyright 1.40.2\r\n'],
+      exit: 0,
+    });
+    expect(await oracleVersion(v.host, LANGSERVER, 1000)).toBe(
+      'basedpyright 1.40.2; based on pyright 1.40.2',
+    );
+  });
+
+  it.each<[string, VersionScript]>([
+    ['a non-zero exit', { chunks: ['basedpyright 1.40.2\n'], exit: 1 }],
+    ['a failed spawn (a null exit)', { exit: null }],
+    ['only blank output', { chunks: [' \r\n\n  '], exit: 0 }],
+    ['a spawn that throws', { throws: true, exit: 0 }],
+    // Round two (review A7): a null exit is a failure even after output.
+    ['a null exit after output', { chunks: ['basedpyright 1.40.2\n'], exit: null }],
+  ])('%s is unavailable', async (_name, script) => {
+    expect(await oracleVersion(versionHost(script).host, LANGSERVER, 1000)).toBe('unavailable');
+  });
+
+  it('no exit within timeoutMs is unavailable, and the child is killed', async () => {
+    const v = versionHost({ chunks: ['basedpyright 1.40.2\n'], exit: 'never' });
+    expect(await oracleVersion(v.host, LANGSERVER, 30)).toBe('unavailable');
+    expect(v.state.kills).toBe(1);
+  });
+
+  it('runs a real sibling through nodeProcessHost', async () => {
+    const dir = realpathSync(await mkdtemp(join(tmpdir(), 'cpg-version-')));
+    dirs.push(dir);
+    const script = join(dir, 'basedpyright');
+    await writeFile(
+      script,
+      [
+        '#!/bin/sh',
+        '[ "$1" = "--version" ] || exit 7',
+        "printf 'basedpyright 1.40.2\\nbased on pyright 1.1.414\\n'",
+        '',
+      ].join('\n'),
+    );
+    await chmod(script, 0o755);
+    expect(
+      await oracleVersion(nodeProcessHost(), join(dir, 'basedpyright-langserver'), 10_000),
+    ).toBe('basedpyright 1.40.2; based on pyright 1.1.414');
   });
 });

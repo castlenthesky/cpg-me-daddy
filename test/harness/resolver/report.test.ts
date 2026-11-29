@@ -26,6 +26,7 @@ const kind = (k: KindRow['kind'], n: number, ceiling: number | null, recall: num
     resolved: n - 2,
     agreeing: n - 3,
     disagreements: n - 4,
+    stubAliases: n - 5,
     ceiling,
     recall,
   }) satisfies KindRow;
@@ -41,12 +42,36 @@ const DISAGREE: SiteRow = {
   },
   verdict: 'disagree',
 };
+/** U6c.3c: a stub alias, its oracle answer two outside stubs. */
+const STUB: SiteRow = {
+  site: { file: wp('b.py'), row: 7, column: 5, kind: 'import', name: 'warn' },
+  resolver: { status: 'resolved', target: '`warnings.py`/warn().' },
+  oracle: {
+    kind: 'answered',
+    locations: [
+      { uri: 'file:///ts/_warnings.pyi', range: r(40, 8, 40, 12) },
+      { uri: 'file:///ts2/_warnings.pyi', range: r(3, 4, 3, 8) },
+    ],
+  },
+  verdict: 'stub-alias',
+};
+/** Round two (review B): a second stub alias, given first, so the list's own order shows. */
+const STUB_C: SiteRow = {
+  site: { file: wp('c.py'), row: 1, column: 6, kind: 'base', name: 'Mapping' },
+  resolver: { status: 'resolved', target: '`_collections_abc.py`/Mapping#' },
+  oracle: {
+    kind: 'answered',
+    locations: [{ uri: 'file:///ts/typing.pyi', range: r(877, 6, 877, 13) }],
+  },
+  verdict: 'stub-alias',
+};
+const VERSION = 'basedpyright 1.40.2; based on pyright 1.1.414';
 const REF: GoldenRef = { file: 'a.py', line: 3, column: 4, kind: 'call', target: '`b.py`/f().' };
 const REPORT: HarnessReport = {
   corpus: 'python-layered',
   root: '/w',
   sourceRoots: ['src', 'lib'],
-  oracle: { command: '/bin/bp', server: 'basedpyright 1.40.2', pinned: '1.40.2' },
+  oracle: { command: '/bin/bp', version: VERSION, server: 'basedpyright 1.40.2', pinned: '1.40.2' },
   files: 3,
   kinds: [
     kind('call', 10, 0.75, 2 / 3),
@@ -56,6 +81,7 @@ const REPORT: HarnessReport = {
     kind('base', 6, 0.5, 1),
   ],
   disagreements: [DISAGREE],
+  stubAliases: [STUB_C, STUB],
   degradation: {
     engine: {
       state: 'fail',
@@ -96,7 +122,7 @@ describe('percent and siteLabel', () => {
 });
 
 describe('renderMarkdown', () => {
-  it('writes the header, the ceiling table, disagreements, degradation and golden, in order', () => {
+  it('writes the header, the ceiling table, disagreements, stub aliases, degradation and golden, in order', () => {
     const md = renderMarkdown(REPORT);
     expect(md.endsWith('\n')).toBe(true);
     const expected = [
@@ -106,22 +132,28 @@ describe('renderMarkdown', () => {
       'root /w',
       'source roots src, lib',
       'oracle basedpyright 1.40.2 (/bin/bp; pinned basedpyright 1.40.2)',
+      `oracle --version ${VERSION}`,
       '3 files indexed',
       '',
       '## Ceiling and recall',
       '',
-      '| language | kind | sites | oracle in workspace | ceiling | resolved | agreeing | recall | disagreements |',
-      '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
-      '| python | call | 10 | 9 | 75.0% | 8 | 7 | 66.7% | 6 |',
-      '| python | import | 9 | 8 | 0.0% | 7 | 6 | n/a | 5 |',
-      '| python | receiver | 8 | 7 | n/a | 6 | 5 | n/a | 4 |',
-      '| python | receiver-type | 7 | 6 | 100.0% | 5 | 4 | 0.0% | 3 |',
-      '| python | base | 6 | 5 | 50.0% | 4 | 3 | 100.0% | 2 |',
-      '| typescript | all | unmeasured until U9 |  |  |  |  |  |  |',
+      '| language | kind | sites | oracle in workspace | ceiling | resolved | agreeing | recall | disagreements | stub aliases |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| python | call | 10 | 9 | 75.0% | 8 | 7 | 66.7% | 6 | 5 |',
+      '| python | import | 9 | 8 | 0.0% | 7 | 6 | n/a | 5 | 4 |',
+      '| python | receiver | 8 | 7 | n/a | 6 | 5 | n/a | 4 | 3 |',
+      '| python | receiver-type | 7 | 6 | 100.0% | 5 | 4 | 0.0% | 3 | 2 |',
+      '| python | base | 6 | 5 | 50.0% | 4 | 3 | 100.0% | 2 | 1 |',
+      '| typescript | all | unmeasured until U9 |  |  |  |  |  |  |  |',
       '',
       '## Disagreements',
       '',
       '- a.py:5:2 call `f`: resolver `b.py`/g()., oracle b.py:11, file:///ts/x.pyi',
+      '',
+      '## Stub aliases',
+      '',
+      '- c.py:2:6 base `Mapping`: resolver `_collections_abc.py`/Mapping#, oracle file:///ts/typing.pyi',
+      '- b.py:8:5 import `warn`: resolver `warnings.py`/warn()., oracle file:///ts/_warnings.pyi, file:///ts2/_warnings.pyi',
       '',
       '## Degradation',
       '',
@@ -153,9 +185,21 @@ describe('renderMarkdown', () => {
     expect(md.split('\n')[2]).toBe('**FAIL**: 0 disagreements');
   });
 
+  it('a stub alias is no disagreement in the header (U6c.3c)', () => {
+    const md = renderMarkdown({ ...REPORT, disagreements: [], exitCode: 0 });
+    expect(md.split('\n')[2]).toBe('**PASS**: 0 disagreements');
+    expect(md).toContain('\n## Stub aliases\n\n- c.py:2:6 base `Mapping`: ');
+  });
+
   it('a clean report without golden says PASS, auto, and none', () => {
     const { golden: _golden, ...rest } = REPORT;
-    const md = renderMarkdown({ ...rest, sourceRoots: 'auto', disagreements: [], exitCode: 0 });
+    const md = renderMarkdown({
+      ...rest,
+      sourceRoots: 'auto',
+      disagreements: [],
+      stubAliases: [],
+      exitCode: 0,
+    });
     const lines = md.split('\n');
     expect(lines.slice(0, 5)).toStrictEqual([
       '# Resolver harness: python-layered',
@@ -165,7 +209,16 @@ describe('renderMarkdown', () => {
       'source roots auto',
     ]);
     const at = lines.indexOf('## Disagreements');
-    expect(lines.slice(at, at + 4)).toStrictEqual(['## Disagreements', '', 'none', '']);
+    expect(lines.slice(at, at + 8)).toStrictEqual([
+      '## Disagreements',
+      '',
+      'none',
+      '',
+      '## Stub aliases',
+      '',
+      'none',
+      '',
+    ]);
     expect(md).not.toContain('## Golden');
     expect(lines.at(-2)).toBe('| oracle errors | 6 |');
   });

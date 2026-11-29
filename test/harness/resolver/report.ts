@@ -1,4 +1,4 @@
-// REAL (U6c.3a and U6c.3b, BMO-58): the report the owner reads, as JSON and as Markdown.
+// REAL (U6c.3a, U6c.3b and U6c.3c, BMO-58): the report the owner reads, as JSON and as Markdown.
 import {
   BUDGET_MS,
   PLAN_PER_FILE_MS,
@@ -16,12 +16,22 @@ export interface HarnessReport {
   readonly corpus: string;
   readonly root: string;
   readonly sourceRoots: 'auto' | readonly string[];
-  /** The binary, the server it named at initialize, and decision 141's pin. */
-  readonly oracle: { readonly command: string; readonly server: string; readonly pinned: string };
+  /**
+   * The binary, its `--version` (U6c.3c: oracleVersion, decisions 154(5) and 159), the server it
+   * named at initialize, and decision 141's pin.
+   */
+  readonly oracle: {
+    readonly command: string;
+    readonly version: string;
+    readonly server: string;
+    readonly pinned: string;
+  };
   readonly files: number;
   /** Python's per-kind ceiling table (acceptance 3); TypeScript is `unmeasured until U9`. */
   readonly kinds: readonly KindRow[];
   readonly disagreements: readonly SiteRow[];
+  /** U6c.3c (decision 151d): the rows whose verdict is `stub-alias`, in site order. */
+  readonly stubAliases: readonly SiteRow[];
   readonly degradation: { readonly engine: EngineDegradation; readonly oracle: OracleStats };
   /** Present for a golden corpus. */
   readonly golden?: GoldenResult;
@@ -52,6 +62,11 @@ function formatOracleLocations(oracle: SiteRow['oracle']): string {
       loc.filePath !== undefined ? `${loc.filePath}:${String(loc.range.startRow + 1)}` : loc.uri,
     )
     .join(', ');
+}
+
+/** One disagreement or stub-alias row, in the form both sections share. */
+function formatSiteLine(row: SiteRow): string {
+  return `- ${siteLabel(row)} ${row.site.kind} \`${row.site.name}\`: resolver ${resolverTarget(row.resolver)}, oracle ${formatOracleLocations(row.oracle)}`;
 }
 
 function formatGoldenProblem(p: GoldenProblem): string {
@@ -99,12 +114,16 @@ export function siteLabel(row: SiteRow): string {
  * cells. In this order:
  * - `# Resolver harness: <corpus>`, then a line `**PASS**` or `**FAIL**` (exitCode) followed by
  *   `: <n> disagreements`, and lines `root <root>`, `source roots <auto | a, b>`, `oracle <server>
- *   (<command>; pinned basedpyright <pinned>)`, `<files> files indexed`.
+ *   (<command>; pinned basedpyright <pinned>)`, `oracle --version <version>` (U6c.3c), `<files>
+ *   files indexed`.
  * - `## Ceiling and recall`: a table `| language | kind | sites | oracle in workspace | ceiling |
- *   resolved | agreeing | recall | disagreements |`, one `python` row per kind (percent() for ceiling
- *   and recall), then `| typescript | all | unmeasured until U9 |` padded with empty cells to nine.
+ *   resolved | agreeing | recall | disagreements | stub aliases |`, one `python` row per kind
+ *   (percent() for ceiling and recall), then `| typescript | all | unmeasured until U9 |` padded
+ *   with empty cells to ten.
  * - `## Disagreements`: `none` or one line per row `- <siteLabel> <kind> \`<name>\`: resolver
  *   <target>, oracle <uri or filePath:row+1 of each location, joined by ', '>`.
+ * - `## Stub aliases` (U6c.3c, decision 151d): `none` or one line per stubAliases row, in the
+ *   Disagreements line's form.
  * - `## Degradation`: a table `| row | value |` with, in order, `resolution-health`, `degradedBatches`,
  *   `timedOutSites`, `backend restarts`, `backend`, `oracle timeouts`, `oracle restarts`,
  *   `oracle errors`.
@@ -146,6 +165,7 @@ export function renderMarkdown(report: HarnessReport): string {
     `root ${report.root}`,
     `source roots ${sourceRoots}`,
     `oracle ${report.oracle.server} (${report.oracle.command}; pinned basedpyright ${report.oracle.pinned})`,
+    `oracle --version ${report.oracle.version}`,
     `${String(report.files)} files indexed`,
     '',
     '## Ceiling and recall',
@@ -160,8 +180,9 @@ export function renderMarkdown(report: HarnessReport): string {
       'agreeing',
       'recall',
       'disagreements',
+      'stub aliases',
     ]),
-    tableRow(['---', '---', '---', '---', '---', '---', '---', '---', '---']),
+    tableRow(['---', '---', '---', '---', '---', '---', '---', '---', '---', '---']),
     ...report.kinds.map((k) =>
       tableRow([
         'python',
@@ -173,9 +194,10 @@ export function renderMarkdown(report: HarnessReport): string {
         String(k.agreeing),
         percent(k.recall),
         String(k.disagreements),
+        String(k.stubAliases),
       ]),
     ),
-    tableRow(['typescript', 'all', 'unmeasured until U9', '', '', '', '', '', '']),
+    tableRow(['typescript', 'all', 'unmeasured until U9', '', '', '', '', '', '', '']),
     '',
     '## Disagreements',
     '',
@@ -185,9 +207,16 @@ export function renderMarkdown(report: HarnessReport): string {
     lines.push('none');
   } else {
     for (const row of report.disagreements) {
-      lines.push(
-        `- ${siteLabel(row)} ${row.site.kind} \`${row.site.name}\`: resolver ${resolverTarget(row.resolver)}, oracle ${formatOracleLocations(row.oracle)}`,
-      );
+      lines.push(formatSiteLine(row));
+    }
+  }
+
+  lines.push('', '## Stub aliases', '');
+  if (report.stubAliases.length === 0) {
+    lines.push('none');
+  } else {
+    for (const row of report.stubAliases) {
+      lines.push(formatSiteLine(row));
     }
   }
 
