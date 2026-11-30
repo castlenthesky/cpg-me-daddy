@@ -142,7 +142,7 @@ decision_queue:
 
   - id: DQ-05
     title: What "under 2 seconds" promises
-    status: in-force
+    status: in-force, amended 2026-11-29 (owner decision 2A, A2 review)
     decided_on: 2026-09-16
     decision: the human clock, end to end, covering both consumers
     owner_words: "From file save to resolved graph in falkordb and visual. Wall to wall save->interface layer."
@@ -151,9 +151,19 @@ decision_queue:
       so a burst cannot delay indefinitely). T3 = the change is visible in every enabled consumer, including
       the FalkorDB read-back and the rendered picture. One seq allocator; renderedSeq and confirmedSeq make
       both tiers measurable. The number is always stated with the enabled consumer set.
+    amendment_2026_11_29: >
+      Owner decision 2A (A2 review), the restatement per measured budget that reopen_when asks for:
+      save-to-graph within 2 s at p95 for ONE saved file under about 1,000 lines, on the U8 basedpyright
+      path (RESOLVE is the checker's measured per-save p95; zero cascade). Larger files are stated as
+      degraded, not promised: at p95, T0->T3 is 2,766 ms for 1,000-2,999 lines and 7,296 ms for 3,000+.
+      Under 1,000 lines it fits (300-999 lines: 990.8 ms; the 1,065-line reference save,
+      asyncio/tasks.py, 900.4 ms). Measured on the stdlib fixture on an idle machine (06-measurements
+      M-BUDGET-assembled recut_u6c3b); yggdrasil-monorepo, measured only on a loaded machine (sprint
+      52), fits under 100 lines. The per-file resolver budget, perFileMs, is 900 ms (owner decision
+      3B; C-RESOLVE INV-19 at U8).
     consequences:
-      - the assembled budget for a 1,068-LOC Python save is ~1,674 ms p50 against 2,000, with the resolver at 88%; it fits at the median and fails at any tail (06-measurements budget)
-      - the real limit is ~725 ref sites ≈ ~1,300 changed Python LOC per save (3–5 files), not "~11 files"
+      - (derived, 2026-09; superseded by the measured amendment_2026_11_29) the assembled budget for a 1,068-LOC Python save is ~1,674 ms p50 against 2,000, with the resolver at 88%; it fits at the median and fails at any tail (06-measurements budget)
+      - (derived, 2026-09; superseded by the measured amendment_2026_11_29) the real limit is ~725 ref sites ≈ ~1,300 changed Python LOC per save (3–5 files), not "~11 files"
       - "cross-file staleness: F-4 disposition applies"
       - "P-A softens this for terminal users: a headless run does not pay the render leg"
     evidence: [M-LATENCY-*, M-BUDGET]

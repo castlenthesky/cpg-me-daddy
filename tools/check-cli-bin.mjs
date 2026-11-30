@@ -30,10 +30,12 @@ for (const name of ['CPG_WORKSPACE', 'CPG_HOST', 'CPG_PORT', 'CPG_GRAPH', 'CPG_G
   delete env[name];
 const errors = [];
 function expectRun(args, status, stream, pattern, cwd = ROOT, extraEnv = {}) {
+  // A bound, so a case that never exits (a watch that started) is a failure, not a hang.
   const r = spawnSync(process.execPath, [`${APP}/${binPath}`, ...args], {
     cwd,
     env: { ...env, ...extraEnv },
     encoding: 'utf8',
+    timeout: 60_000,
   });
   const text = r[stream];
   if (r.status !== status || !pattern.test(text))
@@ -205,11 +207,15 @@ try {
   try {
     const doc = JSON.parse(c.stdout);
     const graph = doc.body.store.graph;
+    // Owner decision 3B (2026-11-29): the built-in perFileMs is 900 ms.
+    const perFile = doc.body.resolve.perFileMs;
     if (
       doc.kind !== 'cpg.config.resolved' ||
       doc.body.root.value !== cws ||
       graph.value !== 'bin-graph' ||
-      graph.layer !== 'file'
+      graph.layer !== 'file' ||
+      perFile.value !== 900 ||
+      perFile.layer !== 'default'
     )
       errors.push(`cpg config --format=json: unexpected document ${c.stdout}`);
   } catch (e) {
@@ -249,6 +255,24 @@ try {
     'stderr',
     /^cpg: workspace root is not a directory: .*missing$/m,
   );
+  // Controller decision 165a: index (with and without --dry-run) and watch refuse a root that is not
+  // a directory the same way, exit 1 with that one stderr line and nothing on stdout, before any
+  // engine (watch once exited 1 only through the engine's root-missing event).
+  for (const args of [['index'], ['index', '--dry-run'], ['watch']]) {
+    for (const root of [join(ws, 'missing'), join(ws, 'a.ts')]) {
+      const r = expectRun(
+        [...args, root],
+        1,
+        'stderr',
+        /^cpg: workspace root is not a directory: /,
+      );
+      const want = `cpg: workspace root is not a directory: ${root}\n`;
+      if (r.stdout !== '' || r.stderr !== want)
+        errors.push(
+          `cpg ${[...args, root].join(' ')}: expected stdout '' and stderr ${JSON.stringify(want)}, got ${JSON.stringify(r.stdout)} and ${JSON.stringify(r.stderr)}`,
+        );
+    }
+  }
 } finally {
   rmSync(ws, { recursive: true, force: true });
   rmSync(aside, { recursive: true, force: true });

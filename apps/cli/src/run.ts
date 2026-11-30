@@ -605,6 +605,9 @@ async function runIndex(
       message: "'index --inspect' is not built yet",
     });
   }
+  // A root that is not a directory is a `workspace` CliError, exit 1, before any engine (controller
+  // decision 165a), with and without --dry-run, after the refusals above.
+  await requireDirectory(resolved.root.value);
   const config = toCpgConfigInput(resolved);
   const engine = buildEngine({ version: opts.manifest.version, consumers: config.consumers });
   const quiet = values['quiet'] === true;
@@ -668,11 +671,13 @@ async function runIndex(
 /**
  * `cpg watch` (U4.2.1 part b, decisions 64-66, 78-79): the same `load()` as index, then
  * `refuseUnbuiltConsumers`, and `--inspect` with no inspector wired is `not-built`, all before any
- * engine is built. One write session (`connectStore`) carries the watch and every inspector refresh,
- * and closes after `streamWatch` resolves. The request's config is `toCpgConfigInput(resolved)` plus
- * `trailingMs`/`ceilingMs`/`rescanIntervalMs` from the resolved `watch.*`, and `streamWatch` gets
- * `opts.rescan` when provided. The end: `signal` is `interrupted` (130), `error` its CliError
- * (exit 1), `inspector` an `inspector` CliError (exit 1), and `eof` exits 0.
+ * engine is built. A root that is not a directory is a `workspace` CliError, exit 1, before any
+ * engine (controller decision 165a). One write session (`connectStore`) carries the watch and every
+ * inspector refresh, and closes after `streamWatch` resolves. The request's config is
+ * `toCpgConfigInput(resolved)` plus `trailingMs`/`ceilingMs`/`rescanIntervalMs` from the resolved
+ * `watch.*`, and `streamWatch` gets `opts.rescan` when provided. The end: `signal` is `interrupted`
+ * (130), `error` its CliError (exit 1), `inspector` an `inspector` CliError (exit 1), and `eof`
+ * exits 0.
  */
 async function runWatch(
   spec: CommandSpec,
@@ -694,6 +699,7 @@ async function runWatch(
       message: "'watch --inspect' is not built yet",
     });
   }
+  await requireDirectory(resolved.root.value);
   const config = toCpgConfigInput(resolved);
   const engine = buildEngine({ version: opts.manifest.version, consumers: config.consumers });
   const session = await connectStore(engine, targetOf(resolved), false);

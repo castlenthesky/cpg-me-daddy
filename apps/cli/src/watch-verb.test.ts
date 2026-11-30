@@ -17,8 +17,12 @@
 //   --inspect sends a graph at start (cause 'initial') and each batch's deltas as graph-delta lines,
 //   then a verification; a delta that does not apply falls back to one graph (cause 'catch-up') at the
 //   latest graph seq; the picture is judged as the inspector holds it.
+// - Controller decision 165a (sprint 62, BMO-149): as index, verify and analyze do, a root that is not
+//   a directory is a workspace error, exit 1, `cpg: workspace root is not a directory: <root>`, with
+//   no event line on stdout, no engine built and no session, after the usage and not-built refusals.
 // Expected values come from those sources, never from running the code.
 
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,7 +49,7 @@ import {
   type RenderReport,
 } from '@cpg/model';
 import type { RawWatchEvent, WatchBackend, WatchCapabilities } from '@cpg/watch';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import type {
   InspectorExit,
   InspectorHandlers,
@@ -60,6 +64,14 @@ const URL = 'http://127.0.0.1:4200/';
 const noop = (): void => {};
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
 const byText = (a: string, b: string): number => (a < b ? -1 : 1);
+
+// Decision 165a: watch refuses a root that is not a directory, so the scripted-engine cases hand it a
+// real one, W (bounded by .git), where they once passed '/w'. The scripted events still name '/w'.
+const W = mkdtempSync(join(tmpdir(), 'cpg-cli-watch-w-'));
+mkdirSync(join(W, '.git'));
+afterAll(() => {
+  rmSync(W, { recursive: true, force: true });
+});
 
 const roots: string[] = [];
 /** A workspace with `.git/` (it bounds the config search) and a.ts; `config` is its cpg.config.yaml. */
@@ -645,7 +657,7 @@ describe('cpg watch: flags and config (decision 64)', () => {
 describe('cpg watch: the stream (decision 65)', () => {
   it('each event is one stdout line, JSON.stringify of the event, written as it arrives', async () => {
     const s = scripted();
-    const l = await watching(['watch', '/w'], s);
+    const l = await watching(['watch', W], s);
     const events = [ready(), warning(1, 'w1'), batch(2, 9)];
     for (const [i, event] of events.entries()) {
       s.emit(event);
@@ -688,7 +700,7 @@ describe('cpg watch: the stream (decision 65)', () => {
     ],
   ])('stderr: %s', async (_w, flags, report, lines) => {
     const s = scripted();
-    const l = await watching(['watch', '/w', ...flags], s);
+    const l = await watching(['watch', W, ...flags], s);
     const before = l.io.stderr.length;
     s.emit(ready(report));
     s.emit(warning(1, '2 path(s) not written'));
@@ -702,7 +714,7 @@ describe('cpg watch: the stream (decision 65)', () => {
     let reads = 0;
     const io: CapturedIo = { ...captureIo(), now: () => ++reads };
     const s = scripted();
-    const l = live(['watch', '/w'], { engine: s.engine, io });
+    const l = live(['watch', W], { engine: s.engine, io });
     await until(l, () => s.requests.length === 1, 'engine.watch');
     s.emit(ready());
     s.emit(batch(1, 4));
@@ -717,7 +729,7 @@ describe('cpg watch: the stream (decision 65)', () => {
 describe('cpg watch: the end (decision 66)', () => {
   it('the signal reaches the engine; run returns after watch resolves, then closes the session', async () => {
     const s = scripted({ closeOnAbort: false });
-    const l = await watching(['watch', '/w'], s);
+    const l = await watching(['watch', W], s);
     s.emit(ready());
     expect(s.signal()?.aborted).toBe(false);
     l.abort();
@@ -744,7 +756,7 @@ describe('cpg watch: the end (decision 66)', () => {
     'closed { error } after an error event (%s): exit 1 with its message',
     async (_k, error, before) => {
       const s = scripted({ closeOnAbort: false });
-      const l = await watching(['watch', '/w'], s);
+      const l = await watching(['watch', W], s);
       for (const event of before) s.emit(event);
       s.emit(failed(before.length, error));
       s.emit(closed(before.length + 1, 'error'));
@@ -766,7 +778,7 @@ describe('cpg watch: the end (decision 66)', () => {
     ['a watch that resolves with no closed', [ready()]],
   ])('%s exits 1', async (_what, events) => {
     const s = scripted({ closeOnAbort: false });
-    const l = await watching(['watch', '/w'], s);
+    const l = await watching(['watch', W], s);
     for (const event of events) s.emit(event);
     const before = l.io.stderr.length;
     s.end();
@@ -778,7 +790,7 @@ describe('cpg watch: the end (decision 66)', () => {
 
   it('closed { eof } exits 0', async () => {
     const s = scripted({ closeOnAbort: false });
-    const l = await watching(['watch', '/w'], s);
+    const l = await watching(['watch', W], s);
     s.emit(ready());
     s.emit(closed(1, 'eof'));
     s.end();
@@ -787,7 +799,7 @@ describe('cpg watch: the end (decision 66)', () => {
 
   it('a failed connect: exit 1 naming the endpoint, nothing on stdout, no watch', async () => {
     const s = scripted({ failConnect: true });
-    const l = live(['watch', '/w'], { engine: s.engine });
+    const l = live(['watch', W], { engine: s.engine });
     expect(await l.done).toBe(EXIT.FAILED);
     expect(lastErr(l)).toMatch(/^cpg: cannot reach the graph store at 127\.0\.0\.1:6382\/cpg/);
     expect([l.io.stdout, s.log]).toEqual([[], ['connect:write']]);
@@ -795,7 +807,7 @@ describe('cpg watch: the end (decision 66)', () => {
 
   it('a watch that rejects (it never should): the session still closes', async () => {
     const s = scripted({ rejectWatch: new Error('watch-boom') });
-    const l = live(['watch', '/w'], { engine: s.engine });
+    const l = live(['watch', W], { engine: s.engine });
     await expect(l.done).rejects.toThrow('watch-boom');
     expect(s.log).toEqual(['connect:write', 'watch', 'close']);
   });
@@ -828,9 +840,9 @@ const render = (
   ...o,
 });
 
-/** `cpg watch /w --inspect` after ready, with its first graph sent. */
+/** `cpg watch <W> --inspect` after ready, with its first graph sent. */
 async function inspecting(s: Scripted, f = fakeInspector()): Promise<{ l: Live; f: Fake }> {
-  const l = await watching(['watch', '/w', '--inspect'], s, f);
+  const l = await watching(['watch', W, '--inspect'], s, f);
   s.emit(ready());
   await until(l, () => f.verifications().length >= 1, 'the first graph and verdict');
   return { l, f };
@@ -840,7 +852,7 @@ describe('cpg watch --inspect (decision 67)', () => {
   it("starts once, after ready: the store payload at seq 0, its verdict, all on the watch's session", async () => {
     const s = scripted();
     const f = fakeInspector();
-    const l = await watching(['watch', '/w', '--inspect'], s, f);
+    const l = await watching(['watch', W, '--inspect'], s, f);
     await tick();
     expect(f.starts()).toBe(0);
     s.emit(ready());
@@ -870,7 +882,7 @@ describe('cpg watch --inspect (decision 67)', () => {
         .join(),
     ).toBe('inspect,verify,verify');
     expect(
-      s.reads.filter((r) => r.session !== s.sessions[0] || field(r.config, 'root') !== '/w'),
+      s.reads.filter((r) => r.session !== s.sessions[0] || field(r.config, 'root') !== W),
     ).toEqual([]);
     expect(s.reads.filter((r) => r.what === 'verify').map((r) => r.expected)).toEqual([null, null]);
   });
@@ -929,7 +941,7 @@ describe('cpg watch --inspect (decision 67)', () => {
     const gate = gated();
     const s = scripted({ gate: gate.promise });
     const f = fakeInspector();
-    const l = await watching(['watch', '/w', '--inspect'], s, f);
+    const l = await watching(['watch', W, '--inspect'], s, f);
     s.emit(ready());
     await until(l, () => s.inspects() === 1, 'the first refresh to read');
     for (const seq of [1, 2, 3]) s.emit(deltaBatch(seq, adds(seq, `n${String(seq + 2)}`)));
@@ -998,7 +1010,7 @@ describe('cpg watch --inspect (decision 67)', () => {
   it('an inspector that cannot start aborts the watch, then exits 1 naming why', async () => {
     const s = scripted();
     const f = fakeInspector({ failStart: new Error('no free port') });
-    const l = await watching(['watch', '/w', '--inspect'], s, f);
+    const l = await watching(['watch', W, '--inspect'], s, f);
     s.emit(ready());
     expect(await l.done).toBe(EXIT.FAILED);
     expect(s.signal()?.aborted).toBe(true);
@@ -1044,7 +1056,7 @@ describe('cpg watch --inspect (decision 67)', () => {
     const start = gated();
     const s = scripted();
     const f = fakeInspector({ startGate: start.promise });
-    const l = await watching(['watch', '/w', '--inspect'], s, f);
+    const l = await watching(['watch', W, '--inspect'], s, f);
     s.emit(ready());
     await until(l, () => f.starts() === 1, 'the start');
     l.abort();
@@ -1061,7 +1073,7 @@ describe('cpg watch --inspect (decision 67)', () => {
     const gate = gated();
     const s = scripted({ gate: gate.promise });
     const f = fakeInspector();
-    const l = await watching(['watch', '/w', '--inspect'], s, f);
+    const l = await watching(['watch', W, '--inspect'], s, f);
     s.emit(ready());
     await until(l, () => s.inspects() === 1, 'the first refresh to read');
     s.emit(deltaBatch(1, adds(1, 'n3')));
@@ -1081,7 +1093,7 @@ describe('cpg watch --inspect (decision 67)', () => {
     const start = gated();
     const s = scripted();
     const f = fakeInspector({ startGate: start.promise });
-    const l = await watching(['watch', '/w', '--inspect'], s, f);
+    const l = await watching(['watch', W, '--inspect'], s, f);
     s.emit(ready());
     await until(l, () => f.starts() === 1, 'the start');
     s.emit(deltaBatch(1, adds(1, 'n3')));
@@ -1101,7 +1113,7 @@ describe('cpg watch --inspect (decision 67)', () => {
     const gate = gated();
     const s = scripted({ verifyGate: { calls: [0], promise: gate.promise } });
     const f = fakeInspector();
-    const l = await watching(['watch', '/w', '--inspect'], s, f);
+    const l = await watching(['watch', W, '--inspect'], s, f);
     s.emit(ready());
     await until(l, () => s.verifies() === 1, "the snapshot's verify");
     s.emit(deltaBatch(1, adds(1, 'n3')));
@@ -1133,7 +1145,7 @@ describe('cpg watch --inspect (decision 67)', () => {
   it('after a first snapshot that failed, the next batch asks for one', async () => {
     const s = scripted({ failInspect: [0] });
     const f = fakeInspector();
-    const l = await watching(['watch', '/w', '--inspect'], s, f);
+    const l = await watching(['watch', W, '--inspect'], s, f);
     s.emit(ready());
     const line = 'cpg: warning: inspector refresh at seq 0 failed: inspect-boom-0';
     await until(l, () => l.io.stderr.includes(line), 'the failed first snapshot');
@@ -1147,7 +1159,7 @@ describe('cpg watch --inspect (decision 67)', () => {
     const start = gated();
     const s = scripted();
     const f = fakeInspector({ startGate: start.promise, failStart: new Error('too late') });
-    const l = await watching(['watch', '/w', '--inspect'], s, f);
+    const l = await watching(['watch', W, '--inspect'], s, f);
     s.emit(ready());
     await until(l, () => f.starts() === 1, 'the start');
     l.abort();
@@ -1217,7 +1229,7 @@ describe('cpg watch --inspect (decision 67)', () => {
     const gate = gated();
     const s = scripted({ gate: gate.promise });
     const f = fakeInspector();
-    const l = await watching(['watch', '/w', '--inspect'], s, f);
+    const l = await watching(['watch', W, '--inspect'], s, f);
     s.emit(ready());
     await until(l, () => s.inspects() === 1, 'the first refresh to read');
     s.emit(deltaBatch(1, adds(5, 'n3')));
@@ -1254,7 +1266,7 @@ describe('cpg watch --inspect (decision 67)', () => {
   it('without inspect nothing starts and nothing is read', async () => {
     const s = scripted();
     const f = fakeInspector();
-    const l = await watching(['watch', '/w'], s, f);
+    const l = await watching(['watch', W], s, f);
     s.emit(ready());
     s.emit(batch(1, 4));
     await tick();
@@ -1472,4 +1484,45 @@ describe('cpg watch: the drift crawl (decisions 78-80)', () => {
       expect(await l.done).toBe(EXIT.INTERRUPTED);
     },
   );
+});
+
+// ── decision 165a: a root that is not a directory ──
+
+describe('cpg watch on a root that is not a directory (decision 165a)', () => {
+  it.each([
+    ['missing', 'nowhere'],
+    ['a file', 'a.ts'],
+  ])('%s: exit 1 naming it; no event line, no engine, no session', async (_n, entry) => {
+    const root = join(await workspace(), entry);
+    const configs: EngineConfig[] = [];
+    const s = scripted();
+    const l = live(['watch', root], { engine: s.engine, configs });
+    // Round two (review d): a scripted watch that starts never ends by itself, so wait for the end
+    // or engine.watch, whichever comes first, and fail at once on the second.
+    await until(l, () => l.ended() || s.requests.length > 0, 'the end or engine.watch');
+    expect(s.requests).toEqual([]);
+    expect(await l.done).toBe(EXIT.FAILED);
+    expect(l.io.stderr).toEqual([`cpg: workspace root is not a directory: ${root}`]);
+    expect([l.io.stdout, configs, s.log]).toEqual([[], [], []]);
+  });
+
+  it("the real engine is never built: the CLI's refusal, not the watch's root-missing error", async () => {
+    const root = join(await workspace(), 'gone');
+    const configs: EngineConfig[] = [];
+    const l = live(['watch', root], { configs });
+    expect(await l.done).toBe(EXIT.FAILED);
+    expect(l.io.stderr).toEqual([`cpg: workspace root is not a directory: ${root}`]);
+    expect([l.io.stdout, configs]).toEqual([[], []]);
+  });
+
+  it('a not-built switch on a missing root is still exit 2: the refusal comes first', async () => {
+    const root = join(await workspace(), 'nowhere');
+    const configs: EngineConfig[] = [];
+    const l = live(['watch', '--store', 'falkor', root], { engine: scripted().engine, configs });
+    expect(await l.done).toBe(EXIT.USAGE);
+    const err = l.io.stderr.join('\n');
+    expect(err).toContain('not built yet: consumers.store');
+    expect(err).not.toContain('not a directory');
+    expect(configs).toEqual([]);
+  });
 });
