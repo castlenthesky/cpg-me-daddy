@@ -65,7 +65,10 @@ function Range(a, b, c, d) {
   const [start, end] = a instanceof Position ? [a, b] : [new Position(a, b), new Position(c, d)];
   Object.assign(this, { start, end });
 }
+/** Round two (review 2a): a message the stand-in's Diagnostic refuses, so an update can throw. */
+let refused = '';
 function Diagnostic(range, message, severity = 0) {
+  if (refused !== '' && message.includes(refused)) throw new Error(`refused: ${message}`);
   Object.assign(this, { range, message, severity });
 }
 const disposable = (dispose = () => {}) => ({ dispose });
@@ -303,6 +306,7 @@ beforeEach(() => {
 /** Each extension a test activated: deactivated after it, so no watch outlives its test (U4.2.2). */
 const active = [];
 afterEach(() => {
+  refused = '';
   for (const deactivate of active.splice(0)) deactivate();
   vi.useRealTimers();
   rmSync(temp, { recursive: true, force: true });
@@ -723,7 +727,8 @@ describe('verify in the editor', () => {
     const report = await run('cpg.verify');
     expect(report.checks.map(({ id, state }) => `${id} ${state}`)).toEqual([
       'filesystem-reconciliation pass',
-      'identity-invariants unavailable',
+      // U6d.2b (decision 162e): computed on the panel's payload.
+      'identity-invariants pass',
       'id-uniqueness pass',
       'render-reconciliation pass',
       'revision-reconciliation fail',
@@ -748,7 +753,7 @@ describe('verify in the editor', () => {
     const checks = ofType(panel, 'verification').at(-1).report.checks;
     expect(checks.map(({ state }) => state)).toEqual([
       'pass',
-      'unavailable',
+      'pass',
       'pass',
       'pass',
       'pass',
@@ -770,6 +775,120 @@ describe('verify in the editor', () => {
       `readFile ${join(root, 'b.py')}`,
     ]);
     expect(seen.fsCalls).toContain(`readDirectory ${root}`);
+  });
+});
+
+// U6d.2b (BMO-145 acceptance 3; controller decision 162): `cpg analyze`'s findings in the one `cpg`
+// collection, beside verify's. Expected values: decision 162 and the rules' doc comments. A finding is at
+// its node's `nameRange ?? range`: an IMPORT spans its statement (ladder rung 06), a METHOD has its name's
+// (decision 113); rows from 0.
+const P_PY = 'import q\n';
+const Q_PY = 'import p\n\n\ndef wide(a, b, c, d, e, f, g, h):\n    return a\n';
+/** Q_PY without its import, the rows kept. */
+const Q_FIXED = '# no import\n\n\ndef wide(a, b, c, d, e, f, g, h):\n    return a\n';
+const CYCLE_ROW = 'p.py import-cycle 1 0:0-0:8 import cycle: p.py -> q.py -> p.py';
+const SIZE_ROW = 'q.py size 2 3:4-3:8 long parameter list: wide has 8 parameters (more than 7)';
+/**
+ * The diagnostics as `<file> <code> <severity> <range> <message>`, every one checked to be cpg's; only
+ * verify's checks and the two rules this fixture plants (no assertion reads another rule).
+ */
+function rows(seen) {
+  const shown = [];
+  for (const [path, list] of seen.diagnostics) {
+    for (const { source, code, severity, range, message } of list) {
+      expect(source).toBe('cpg');
+      if (code === 'hub' || code === 'unresolved-import') continue;
+      const { start, end } = range;
+      const where = `${start.line}:${start.character}-${end.line}:${end.character}`;
+      shown.push(`${posix.relative(root, path)} ${code} ${severity} ${where} ${message}`);
+    }
+  }
+  return shown.toSorted();
+}
+const codes = (seen) => rows(seen).map((line) => line.split(' ').slice(0, 2).join(' '));
+
+describe('cpg analyze in the editor (U6d.2b)', () => {
+  beforeEach(() => {
+    writeFileSync(join(root, 'p.py'), P_PY);
+    writeFileSync(join(root, 'q.py'), Q_PY);
+  });
+
+  it('shows each finding in the cpg collection: source cpg, code the rule id, its severity and range', async () => {
+    const { seen } = await opened();
+    vi.advanceTimersByTime(500);
+    await until(() => seen.diagnostics.size === 2);
+    expect(seen.collections).toEqual(['cpg']);
+    expect(rows(seen)).toEqual([CYCLE_ROW, SIZE_ROW]);
+  });
+
+  it("a verify update keeps the analysis entries, and an analysis update keeps verify's; a fixed cycle goes", async () => {
+    const { seen, panel } = await opened();
+    vi.advanceTimersByTime(500);
+    await until(() => seen.diagnostics.size === 2);
+    // The same graph judged again: the page dropped q.py's FILE.
+    const dropped = () =>
+      draw(panel, {
+        renderedNodeCount: picture(panel).ids.size - 1,
+        droppedNodeIds: ['file:q.py'],
+      });
+    dropped();
+    vi.advanceTimersByTime(500);
+    await until(() => codes(seen).includes('q.py render-reconciliation'));
+    expect(codes(seen)).toEqual(['p.py import-cycle', 'q.py render-reconciliation', 'q.py size']);
+    // A new graph: the cycle fixed on disk, and the page drops q.py's FILE of it too.
+    writeFileSync(join(root, 'q.py'), Q_FIXED);
+    await until(() => {
+      vi.advanceTimersByTime(100);
+      return ofType(panel, 'graph-delta').length > 0;
+    });
+    await until(() => !picture(panel).ids.has('file:q.py:IMPORT:$root:0'));
+    dropped();
+    vi.advanceTimersByTime(500);
+    await until(() => !codes(seen).includes('p.py import-cycle'));
+    expect(rows(seen)).toEqual([
+      expect.stringMatching(/^q\.py render-reconciliation 0 0:0-0:0 render-reconciliation: /),
+      SIZE_ROW,
+    ]);
+  });
+
+  // Round two (review 2a): the previous analysis is cleared, not left, and the verdict stays.
+  it("an analysis update that throws clears the analysis entries and keeps verify's; it is logged, not shown", async () => {
+    const { seen, panel } = await opened();
+    vi.advanceTimersByTime(500);
+    await until(() => seen.diagnostics.size === 2);
+    refused = 'long parameter list';
+    writeFileSync(join(root, 'r.py'), 'r = 1\n');
+    await until(() => {
+      vi.advanceTimersByTime(100);
+      return ofType(panel, 'graph-delta').length > 0;
+    });
+    await until(() => picture(panel).ids.has('file:r.py:MODULE:$root'));
+    draw(panel, { renderedNodeCount: picture(panel).ids.size - 1, droppedNodeIds: ['file:q.py'] });
+    vi.advanceTimersByTime(500);
+    await until(() => !codes(seen).includes('p.py import-cycle'));
+    expect(codes(seen)).toEqual(['q.py render-reconciliation']);
+    const failed = seen.channels[0].lines.filter(([level]) => level === 'error');
+    expect(failed.map(([, text, cause]) => [text, cause instanceof Error])).toEqual([
+      [`CPG: analyze failed: refused: ${SIZE_ROW.split(' 3:4-3:8 ')[1]}`, true],
+    ]);
+    expect(seen.errors).toEqual([]);
+  });
+
+  it('every rule off in cpg.config.yaml: no entry, and nothing is said (decision 162g)', async () => {
+    const rules = ['import-cycle', 'hub', 'unresolved-import', 'size'];
+    const off = rules.map((rule) => `    ${rule}: { enabled: false }\n`).join('');
+    writeFileSync(join(root, 'cpg.config.yaml'), `version: 1\nanalyze:\n  rules:\n${off}`);
+    const { seen } = await opened();
+    vi.advanceTimersByTime(500);
+    await until(() => seen.statusBars[0].shown);
+    expect([seen.diagnostics.size, seen.errors]).toEqual([0, []]);
+    // The rules ran, and found nothing.
+    const said = seen.channels[0].lines
+      .filter(([level]) => level === 'info')
+      .map(([, text]) => text);
+    expect(said.filter((text) => text.startsWith('analyze '))).toEqual([
+      expect.stringMatching(/^analyze at seq 0: 0 findings in \d+\.\d ms$/),
+    ]);
   });
 });
 

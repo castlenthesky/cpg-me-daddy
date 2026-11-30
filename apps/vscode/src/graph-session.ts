@@ -1,10 +1,26 @@
 // REAL (U3.1.1 part 4, BMO-52): the extension's flows (controller decision 38), in plain node. Owns the host,
 // the verify scheduler and the panel; extension.ts gives it VS Code. U4.2.2 (BMO-132): one watch keeps the
-// graph current (controller decisions 70 to 74); sprint 26 sends each batch's deltas (decision 83).
+// graph current (controller decisions 70 to 74); sprint 26 sends each batch's deltas (decision 83). U6d.2b
+// (BMO-145, controller decision 162): each verify run that is shown also runs `cpg analyze`'s rules.
 
-import type { CpgEngine, EngineConfig, EngineSession, WatchEvent } from '@cpg/engine';
+import {
+  analyze,
+  type AnalyzeConfig,
+  type AnalyzeResult,
+  type CpgEngine,
+  type EngineConfig,
+  type EngineSession,
+  type WatchEvent,
+} from '@cpg/engine';
 import { parseWebviewMessage } from '@cpg/inspector';
-import type { GraphDelta, GraphPayload, ThemeSnapshot, VerificationReport } from '@cpg/model';
+import type {
+  Epoch,
+  GraphDelta,
+  GraphPayload,
+  Seq,
+  ThemeSnapshot,
+  VerificationReport,
+} from '@cpg/model';
 import type { FilesystemProbe, SourceOpener } from './contract';
 import { serializeError } from './errors';
 import { PanelGraphHost } from './graph-host';
@@ -45,6 +61,13 @@ export interface GraphSessionOptions {
   readonly after: VerifySchedulerOptions['after'];
   /** Each finished verify run's report, for the status bar and the diagnostics. */
   readonly onReport: (report: VerificationReport) => void;
+  /**
+   * Each analyze run's result, for the diagnostics (U6d.2b). undefined: that run, or this callback
+   * with its result, threw, so no result holds for the graph now (decision 162d).
+   */
+  readonly onAnalysis: (result: AnalyzeResult | undefined) => void;
+  /** The rules: @cpg/engine's `analyze` when absent. Tests give a stand-in. */
+  readonly analyze?: (payload: GraphPayload, config: AnalyzeConfig) => AnalyzeResult;
   readonly showWarning: (text: string) => void;
   readonly showError: (text: string) => void;
   /**
@@ -58,6 +81,10 @@ interface Judge {
   readonly scheduler: VerifyScheduler;
   /** On the scope the graph held was indexed with. */
   probe: FilesystemProbe;
+  /** The rules' settings: the configuration of the watch whose first graph began the epoch. */
+  analyze: AnalyzeConfig;
+  /** The graph analysed last. undefined: none yet. */
+  analysed: { epoch: Epoch; seq: Seq } | undefined;
 }
 
 /** What a started watch refreshes with: its configuration, its engine and its one session. */
@@ -131,6 +158,13 @@ interface Watch {
  *   not disposed, so nothing a replaced engine was still delivering lands in the new graph.
  * - A watch is live from its start until its `closed` (or the end of a start that failed). While one is
  *   live, `cpg.openGraph` and a restored panel start nothing (decision 72, BMO-109).
+ * - Analyze (U6d.2b, controller decision 162a): a verify report that is shown is a current one
+ *   (decision 73), so the graph held is the one it judged. Once onReport has been given it, `analyze(
+ *   host.snapshot(), config.analyze)` runs on that graph, `config` being the configuration of the watch
+ *   whose first graph began the epoch, and onAnalysis is given the result. One run per graph, by its
+ *   (epoch, seq): a render-report or `cpg.verify` that judges the same graph again analyses nothing.
+ *   It has verify's debounce and no timer of its own. When onReport throws, the graph waits for the
+ *   next run that is shown. Each run logs `analyze at seq <seq>: <n> findings in <ms> ms` (info).
  *
  * One message says what happened:
  * - a warning `CPG: <warnings joined by '; '>` after the first snapshot, when there are any: the
@@ -143,7 +177,10 @@ interface Watch {
  *   (or a watch() that rejects); `CPG: the graph refresh failed: <message>` for a refresh that throws
  *   (the watch goes on); `CPG: cannot close the graph store: <message>`. The graph already held
  *   stays, and so does what verify judges it by;
- * - an error `CPG: verify failed: <message>` for what a verify run, or onReport, threw.
+ * - an error `CPG: verify failed: <message>` for what a verify run, or onReport, threw;
+ * - in the log only, an error `CPG: analyze failed: <message>` with the stack, for what analyze, or
+ *   onAnalysis with its result, threw (decision 162d). onAnalysis is then given undefined; the verify
+ *   report was given to onReport before.
  * Nothing is said after dispose. Nothing asks for a verify run before the first graph. A verify run
  * whose graph moved while it ran is shown nowhere (decision 73). No public method rejects.
  */
@@ -529,8 +566,12 @@ export class GraphSession {
     if (!watch.delivered) {
       watch.delivered = true;
       const probe = workspaceProbe(this.options.fileSystem, workspace.config);
-      if (this.judge === undefined) this.judge = this.newJudge(probe);
-      else this.judge.probe = probe;
+      const rules = workspace.config.analyze;
+      if (this.judge === undefined) this.judge = this.newJudge(probe, rules);
+      else {
+        this.judge.probe = probe;
+        this.judge.analyze = rules;
+      }
       await this.host.onSnapshot(payload, { seq: payload.seq, cause: 'initial' });
       const warnings = [...workspace.warnings, ...watch.readyWarnings];
       if (warnings.length > 0 && this.isCurrent(watch)) {
@@ -541,9 +582,11 @@ export class GraphSession {
     await this.host.onSnapshot(payload, { seq: payload.seq, cause: 'catch-up' });
   }
 
-  private newJudge(probe: FilesystemProbe): Judge {
+  private newJudge(probe: FilesystemProbe, rules: AnalyzeConfig): Judge {
     const judge: Judge = {
       probe,
+      analyze: rules,
+      analysed: undefined,
       scheduler: new VerifyScheduler({
         verify: () => this.host.verify(judge.probe),
         onReport: (report) => {
@@ -557,6 +600,7 @@ export class GraphSession {
             );
           }
           this.options.onReport(report);
+          this.analyse(judge, report);
         },
         onError: (thrown) =>
           this.fail(`CPG: verify failed: ${serializeError(thrown).message}`, thrown),
@@ -565,5 +609,26 @@ export class GraphSession {
       }),
     };
     return judge;
+  }
+
+  /**
+   * The rules on the graph a shown report judged (decision 162). Once per (epoch, seq). A throw from
+   * analyze or onAnalysis is logged and onAnalysis is given undefined; nothing is shown.
+   */
+  private analyse(judge: Judge, report: VerificationReport): void {
+    const seen = judge.analysed;
+    if (seen !== undefined && seen.epoch === report.epoch && seen.seq === report.seq) return;
+    judge.analysed = { epoch: report.epoch, seq: report.seq };
+    const start = performance.now();
+    try {
+      const result = (this.options.analyze ?? analyze)(this.host.snapshot(), judge.analyze);
+      this.log.info(
+        `analyze at seq ${String(report.seq)}: ${String(result.findings.length)} findings in ${elapsed(start)} ms`,
+      );
+      this.options.onAnalysis(result);
+    } catch (thrown) {
+      this.log.error(`CPG: analyze failed: ${serializeError(thrown).message}`, asError(thrown));
+      this.options.onAnalysis(undefined);
+    }
   }
 }

@@ -47,8 +47,9 @@ export function verificationStatus(report: VerificationReport): VerificationStat
  * - id-uniqueness and render-reconciliation name node ids; the file is the one the id is addressed in
  *   (parseNodeId, whose uses include error localisation). Message `<check id>: <detail> (<id>)`. An
  *   id with no file (a DIRECTORY's, or one the id rule does not address) has no entry.
- * - filesystem-reconciliation names directories, and the other two have no offenders before U6c:
- *   no entries. The status bar and the banner still show them.
+ * - filesystem-reconciliation names directories: no entries. identity-invariants has offenders
+ *   (edge sources and node ids) but still gets no entry here, and resolution-health has none.
+ *   The status bar and the banner still show them.
  *
  * With no detail, the check's state stands in for it. An entry that is not a well-formed workspace
  * path, or is the root, has no entry.
