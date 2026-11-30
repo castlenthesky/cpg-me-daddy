@@ -151,7 +151,7 @@ export interface CancellationLike {
   readonly isCancellationRequested: boolean;
 }
 
-/** Defaults 250 / 500 / 4000 ms. */
+/** Defaults 250 / 900 / 4000 ms (perFileMs: owner decision 3B, 2026-11-29; was 500). */
 export interface ResolveBudget {
   readonly perSiteMs: number;
   readonly perFileMs: number;
