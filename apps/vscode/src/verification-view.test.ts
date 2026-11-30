@@ -1,10 +1,13 @@
 // A verify report as data for the status bar and the diagnostics (08-verification §3.3: "a status-bar
 // glyph (worst state plus failing count) and a DiagnosticCollection('cpg') entry on each offending
-// file"). Expected values come from there and from the doc comments.
+// file"). Expected values come from there and from the doc comments. Controller decision 165b
+// (sprint 62, BMO-149): identity-invariants' offenders that carry a node id are entries on that
+// node's file, like id-uniqueness's; its virtual root ids have no file, so no entry.
 
 import {
   isWorkspacePath,
   makeNodeId,
+  VIRTUAL_ROOT_ID,
   type CheckResult,
   type CheckState,
   type VerificationReport,
@@ -99,7 +102,7 @@ describe('verificationDiagnostics: each offender on the file it is in', () => {
     ]);
   });
 
-  it.each(['id-uniqueness', 'render-reconciliation'] as const)(
+  it.each(['identity-invariants', 'id-uniqueness', 'render-reconciliation'] as const)(
     '%s names node ids: each on the file its id is addressed in, escapes undone, naming the id',
     (checkId) => {
       const fileId = makeNodeId({ form: 'file', path: path('src/odd:%name.ts') });
@@ -125,8 +128,11 @@ describe('verificationDiagnostics: each offender on the file it is in', () => {
     const made = verificationDiagnostics(
       report('fail', {
         'filesystem-reconciliation': { state: 'fail', localisedTo: ['.', 'src'], detail: 'd' },
-        // Round two (review b1, a8): no offenders before U6c, and ids parseNodeId refuses.
-        'identity-invariants': { state: 'fail', localisedTo: ['file:a.ts', 'a.ts'] },
+        // Decision 165b: a virtual root id, a directory's id, a path and ids parseNodeId refuses.
+        'identity-invariants': {
+          state: 'fail',
+          localisedTo: [VIRTUAL_ROOT_ID, 'dir:src', 'a.ts', 'file:a.ts:bad'],
+        },
         'resolution-health': { state: 'fail', localisedTo: ['file:a.ts', 'a.ts'] },
         'render-reconciliation': {
           state: 'fail',
@@ -143,15 +149,54 @@ describe('verificationDiagnostics: each offender on the file it is in', () => {
     const made = verificationDiagnostics(
       report('fail', {
         'id-uniqueness': { state: 'fail', localisedTo: ['file:z.ts'] },
+        // Decision 165b: identity-invariants comes before id-uniqueness in the report.
+        'identity-invariants': { state: 'fail', localisedTo: ['file:w.ts'] },
         'render-reconciliation': { state: 'fail', localisedTo: ['file:y.ts'], detail: 'd' },
         // Round two (review a9): the state that stands in is the check's own.
         'revision-reconciliation': { state: 'stale', localisedTo: ['a.ts'] },
       }),
     );
     expect(made.map((entry) => entry.message)).toEqual([
+      'identity-invariants: fail (file:w.ts)',
       'id-uniqueness: fail (file:z.ts)',
       'render-reconciliation: d (file:y.ts)',
       'revision-reconciliation: stale',
+    ]);
+  });
+
+  // Decision 165b: what identityInvariants (@cpg/engine) names, the source of each offending CALLS
+  // or IMPORTS edge and each virtual root id, with its three-part detail.
+  it('identity-invariants: each offending edge source on its file, in order; the virtual root has none', () => {
+    const callId = makeNodeId({
+      form: 'scoped',
+      path: path('src/main.py'),
+      kind: 'CALL',
+      scope: ['main'],
+      ordinal: 0,
+    });
+    const importId = makeNodeId({
+      form: 'scoped',
+      path: path('pkg/__init__.py'),
+      kind: 'IMPORT',
+      scope: ['$root'],
+      ordinal: 1,
+    });
+    const detail = '1 missing target, 1 undefined target, 1 virtual root id';
+    const made = verificationDiagnostics(
+      report('fail', {
+        'identity-invariants': {
+          state: 'fail',
+          observed: 3,
+          expected: 0,
+          localisedTo: [VIRTUAL_ROOT_ID, importId, callId],
+          detail,
+        },
+      }),
+    );
+    const checkId = 'identity-invariants';
+    expect(made).toStrictEqual([
+      { filePath: 'pkg/__init__.py', checkId, message: `${checkId}: ${detail} (${importId})` },
+      { filePath: 'src/main.py', checkId, message: `${checkId}: ${detail} (${callId})` },
     ]);
   });
 

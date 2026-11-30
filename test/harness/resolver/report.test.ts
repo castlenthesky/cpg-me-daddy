@@ -298,7 +298,8 @@ const BUDGET: BudgetReport = {
   ],
   breakPoints: {
     fit: { interceptMs: 80.04, msPerSite: 2.5, r2: 0.8123 },
-    sitesAtPlanPerFileMs: 167.98,
+    // Owner decision 3B: perFileMs 900, (900 − 80.04) / 2.5.
+    sitesAtPlanPerFileMs: 327.98,
     sitesAtBudget: 689.58,
     sitesPerLoc: 0.55851,
   },
@@ -325,7 +326,7 @@ describe('renderMarkdown latency and the 2 s statement (U6c.3b)', () => {
       '- median-size file `m.py` (250 LOC, 120 sites): RESOLVE p95 310.0 ms, T0->T3 506.0 ms at p95: **fits**; in-process resolve 4.6 ms',
       '- nearest file to 1068 LOC `big.py` (1065 LOC, 436 sites): RESOLVE p95 1900.0 ms, T0->T3 2096.0 ms at p95: **fails**; in-process resolve n/a',
       'DQ-05 restated per measured budget: under 2 s at p95 for `loc <100`, `sites <10`; not for `loc 1000-2999`, `sites 200-724`',
-      'break points: 80.0 ms + 2.5 ms per site (r2 0.812); perFileMs 500 at 168.0 sites; the 1804.0 ms RESOLVE budget at 689.6 sites; 0.5585 sites per LOC',
+      'break points: 80.0 ms + 2.5 ms per site (r2 0.812); perFileMs 900 at 328.0 sites; the 1804.0 ms RESOLVE budget at 689.6 sites; 0.5585 sites per LOC',
       'in-process resolve per file: p50 2.0 p95 10.0 p99 12.3 max 20.1 ms over 4 files',
       '',
       '| by | bucket | RESOLVE p95 | T0->T3 p95 | verdict |',
@@ -362,7 +363,7 @@ describe('renderMarkdown latency and the 2 s statement (U6c.3b)', () => {
       '',
       'fixed legs 150.5 ms (M-BUDGET-assembled less RESOLVE), against 2000 ms',
       '- median-size file `m.py` (250 LOC, 120 sites): RESOLVE p95 310.0 ms, T0->T3 506.0 ms at p95: **fits**; in-process resolve 4.6 ms',
-      'break points: no fit; perFileMs 500 at n/a sites; the 1849.5 ms RESOLVE budget at n/a sites; n/a sites per LOC',
+      'break points: no fit; perFileMs 900 at n/a sites; the 1849.5 ms RESOLVE budget at n/a sites; n/a sites per LOC',
       'in-process resolve per file: n/a',
       '',
       '| by | bucket | RESOLVE p95 | T0->T3 p95 | verdict |',
@@ -425,7 +426,7 @@ describe('renderMarkdown latency and the 2 s statement (U6c.3b)', () => {
       },
     });
     expect(md).toContain(
-      '\nbreak points: 600.0 ms + -10.0 ms per site (r2 1.000); perFileMs 500 at n/a sites; the 1804.0 ms RESOLVE budget at n/a sites; 0.2500 sites per LOC\n',
+      '\nbreak points: 600.0 ms + -10.0 ms per site (r2 1.000); perFileMs 900 at n/a sites; the 1804.0 ms RESOLVE budget at n/a sites; 0.2500 sites per LOC\n',
     );
   });
 
@@ -450,7 +451,7 @@ describe('renderMarkdown latency and the 2 s statement (U6c.3b)', () => {
       '## The 2 s statement',
       '',
       'fixed legs 196.0 ms (M-BUDGET-assembled less RESOLVE), against 2000 ms',
-      'break points: 80.0 ms + 2.5 ms per site (r2 0.812); perFileMs 500 at 168.0 sites; the 1804.0 ms RESOLVE budget at 689.6 sites; 0.5585 sites per LOC',
+      'break points: 80.0 ms + 2.5 ms per site (r2 0.812); perFileMs 900 at 328.0 sites; the 1804.0 ms RESOLVE budget at 689.6 sites; 0.5585 sites per LOC',
       'in-process resolve per file: p50 2.0 p95 10.0 p99 12.3 max 20.1 ms over 4 files',
       '',
       '| by | bucket | RESOLVE p95 | T0->T3 p95 | verdict |',

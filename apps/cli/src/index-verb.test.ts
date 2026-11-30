@@ -5,8 +5,13 @@
 // U2c.2 (BMO-41): `cpg index` without --dry-run writes the memory store consumer; run builds the
 // engine through RunOptions.createEngine once the config resolves (owner decision 5a), and refuses a
 // switched-on consumer that is not built yet (falkor U5, inspect U2b, vscode U3), naming its source.
+// Controller decision 165a (sprint 62, BMO-149): as verify and analyze do (decision 161g), a root that
+// is not a directory is a workspace error, exit 1, `cpg: workspace root is not a directory: <root>`,
+// nothing on stdout and no engine built, after every usage and not-built refusal; with and without
+// --dry-run.
 
 import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +24,7 @@ import type {
   StoreTarget,
 } from '@cpg/engine';
 import { createEngine } from '@cpg/engine';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { captureIo } from './io';
 import { EXIT, run } from './run';
 
@@ -28,6 +33,23 @@ const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true })));
+});
+
+/** A real directory bounded by .git (no stray cpg.config.yaml above tmpdir is read), with `dirs`. */
+function realRoot(prefix: string, dirs: readonly string[] = []): string {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  mkdirSync(join(root, '.git'));
+  for (const dir of dirs) mkdirSync(join(root, dir), { recursive: true });
+  return root;
+}
+// Decision 165a: index refuses a root that is not a directory, so the fake-engine cases hand it real
+// ones where they once passed '/w', '/cwd' and the like: W, and CWD with the directories the
+// root-precedence rows name.
+const W = realRoot('cpg-cli-index-w-');
+const CWD = realRoot('cpg-cli-index-cwd-', ['flag', 'pos', 'env', 'sub/dir', 'w', 'e']);
+const under = (...parts: string[]): string => join(CWD, ...parts);
+afterAll(() => {
+  for (const dir of [W, CWD]) rmSync(dir, { recursive: true, force: true });
 });
 
 const REPORT: IndexReport = {
@@ -149,34 +171,39 @@ describe('cpg index --dry-run with the real engine (BMO-79)', () => {
 describe('cpg index --dry-run wiring', () => {
   it('passes session null and resumeFrom null, and never connects', async () => {
     const f = fakeEngine();
-    const r = await cli(['index', '--dry-run', '/w'], f.engine);
+    const r = await cli(['index', '--dry-run', W], f.engine);
     expect(r.code).toBe(EXIT.OK);
     expect(f.connects()).toBe(0);
     // The whole CpgConfigInput (provenance dropped) is pinned in config-verb.test.ts (U2c.1).
     expect(f.requests).toEqual([
-      { config: expect.objectContaining({ root: '/w' }), session: null, resumeFrom: null },
+      { config: expect.objectContaining({ root: W }), session: null, resumeFrom: null },
     ]);
   });
 
   it("hands the engine run()'s own signal", async () => {
     const f = fakeEngine();
     const controller = new AbortController();
-    await cli(['index', '--dry-run', '/w'], f.engine, { signal: controller.signal });
+    await cli(['index', '--dry-run', W], f.engine, { signal: controller.signal });
     expect(f.signals).toHaveLength(1);
     expect(f.signals[0]).toBe(controller.signal);
   });
 
   it.each([
-    ['--workspace wins', ['--workspace', '/flag', '/pos'], { CPG_WORKSPACE: '/env' }, '/flag'],
-    ['then the positional', ['/pos'], { CPG_WORKSPACE: '/env' }, '/pos'],
-    ['then CPG_WORKSPACE', [], { CPG_WORKSPACE: '/env' }, '/env'],
-    ['then cwd', [], {}, '/cwd'],
-    ['a relative root resolves against cwd', ['sub/dir'], {}, '/cwd/sub/dir'],
-    ['a relative --workspace resolves against cwd', ['--workspace', 'w'], {}, '/cwd/w'],
-    ['a relative CPG_WORKSPACE resolves against cwd', [], { CPG_WORKSPACE: 'e' }, '/cwd/e'],
+    [
+      '--workspace wins',
+      ['--workspace', under('flag'), under('pos')],
+      { CPG_WORKSPACE: under('env') },
+      under('flag'),
+    ],
+    ['then the positional', [under('pos')], { CPG_WORKSPACE: under('env') }, under('pos')],
+    ['then CPG_WORKSPACE', [], { CPG_WORKSPACE: under('env') }, under('env')],
+    ['then cwd', [], {}, CWD],
+    ['a relative root resolves against cwd', ['sub/dir'], {}, under('sub', 'dir')],
+    ['a relative --workspace resolves against cwd', ['--workspace', 'w'], {}, under('w')],
+    ['a relative CPG_WORKSPACE resolves against cwd', [], { CPG_WORKSPACE: 'e' }, under('e')],
   ])('workspace root: %s', async (_name, args, env, root) => {
     const f = fakeEngine();
-    await cli(['index', '--dry-run', ...args], f.engine, { env, cwd: '/cwd' });
+    await cli(['index', '--dry-run', ...args], f.engine, { env, cwd: CWD });
     expect(f.requests.map((q) => q.config.root)).toEqual([root]);
   });
 
@@ -190,7 +217,7 @@ describe('cpg index --dry-run wiring', () => {
   });
 
   it('text format: the summary on stdout; warnings and the timing line with consumers on stderr', async () => {
-    const r = await cli(['index', '--dry-run', '/w'], fakeEngine().engine);
+    const r = await cli(['index', '--dry-run', W], fakeEngine().engine);
     expect(r.stdout).toEqual([
       'root /w',
       'files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
@@ -205,12 +232,12 @@ describe('cpg index --dry-run wiring', () => {
 
   it('the timing line names the consumer set when there is one', async () => {
     const report = { ...REPORT, dryRun: false, consumers: ['memory', 'falkor'], warnings: [] };
-    const r = await cli(['index', '--dry-run', '/w'], fakeEngine(report).engine);
+    const r = await cli(['index', '--dry-run', W], fakeEngine(report).engine);
     expect(r.stderr).toEqual(['cpg: indexed in 12 ms; consumers: memory, falkor']);
   });
 
   it('json format: exactly the report as the body of one document', async () => {
-    const r = await cli(['index', '--dry-run', '--format', 'json', '/w'], fakeEngine().engine);
+    const r = await cli(['index', '--dry-run', '--format', 'json', W], fakeEngine().engine);
     expect(r.stdout.map((l) => JSON.parse(l) as unknown)).toEqual([
       {
         v: 1,
@@ -225,7 +252,7 @@ describe('cpg index --dry-run wiring', () => {
   it.each([[['--format', 'text']], [['--format', 'json']], [[]]])(
     '%j: stdout identical with isTty true and false (I-9)',
     async (format) => {
-      const argv = ['index', '--dry-run', ...format, '/w'];
+      const argv = ['index', '--dry-run', ...format, W];
       const tty = await cli(argv, fakeEngine().engine, { isTty: true });
       const pipe = await cli(argv, fakeEngine().engine, { isTty: false });
       expect([tty.code, pipe.code]).toEqual([EXIT.OK, EXIT.OK]);
@@ -235,10 +262,10 @@ describe('cpg index --dry-run wiring', () => {
   );
 
   it('progress goes to the status line on a TTY, and --quiet silences it', async () => {
-    const loud = await cli(['index', '--dry-run', '/w'], fakeEngine().engine, { isTty: true });
+    const loud = await cli(['index', '--dry-run', W], fakeEngine().engine, { isTty: true });
     expect(loud.statuses.filter((l) => /walked/.test(l))).toHaveLength(1);
     expect(loud.stderr.filter((l) => /walked/.test(l))).toEqual([]);
-    const quiet = await cli(['index', '--dry-run', '--quiet', '/w'], fakeEngine().engine, {
+    const quiet = await cli(['index', '--dry-run', '--quiet', W], fakeEngine().engine, {
       isTty: true,
     });
     expect(quiet.statuses).toEqual([]);
@@ -247,14 +274,11 @@ describe('cpg index --dry-run wiring', () => {
 
   it('an interrupted report is still printed, and exits 130 (I-27)', async () => {
     const report = { ...REPORT, interrupted: true };
-    const r = await cli(
-      ['index', '--dry-run', '--format', 'json', '/w'],
-      fakeEngine(report).engine,
-    );
+    const r = await cli(['index', '--dry-run', '--format', 'json', W], fakeEngine(report).engine);
     expect(r.code).toBe(EXIT.INTERRUPTED);
     expect(r.stdout.map((l) => JSON.parse(l) as unknown)).toMatchObject([{ body: report }]);
 
-    const text = await cli(['index', '--dry-run', '/w'], fakeEngine(report).engine);
+    const text = await cli(['index', '--dry-run', W], fakeEngine(report).engine);
     expect(text.code).toBe(EXIT.INTERRUPTED);
     expect(text.stdout[0]).toBe('root /w');
     expect(text.stdout).toHaveLength(3);
@@ -317,11 +341,9 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
   it('connects ONE write session to the resolved target, indexes through it, then closes it', async () => {
     const f = fakeEngine({ ...REPORT, dryRun: false });
     const configs: EngineConfig[] = [];
-    const r = await cli(
-      ['index', '--host', 'h', '--port', '7000', '--graph', 'g', '/w'],
-      f.engine,
-      { configs },
-    );
+    const r = await cli(['index', '--host', 'h', '--port', '7000', '--graph', 'g', W], f.engine, {
+      configs,
+    });
     expect(r.code).toBe(EXIT.OK);
     expect(f.log).toEqual(['connect', 'index', 'close']);
     expect(f.opened).toHaveLength(1);
@@ -448,7 +470,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       ...f.engine,
       connect: () => Promise.reject(new Error('ECONNREFUSED')),
     };
-    const r = await cli(['index', '/w'], failing);
+    const r = await cli(['index', W], failing);
     expect(r.code).toBe(EXIT.FAILED);
     expect(r.stderr.join('\n')).toContain('127.0.0.1:6382/cpg');
     expect(f.requests).toEqual([]);
@@ -481,16 +503,57 @@ describe('cpg index without --dry-run: round two', () => {
       ...f.engine,
       index: () => Promise.reject(new Error('index-boom')),
     };
-    await expect(cli(['index', '/w'], failing)).rejects.toThrow('index-boom');
+    await expect(cli(['index', W], failing)).rejects.toThrow('index-boom');
     expect(f.log).toEqual(['connect', 'close']);
   });
 
   it('an interrupted report is still printed, the session closes, and it exits 130 (b1, I-27)', async () => {
     const report = { ...REPORT, dryRun: false, interrupted: true };
     const f = fakeEngine(report);
-    const r = await cli(['index', '--format', 'json', '/w'], f.engine);
+    const r = await cli(['index', '--format', 'json', W], f.engine);
     expect(r.code).toBe(EXIT.INTERRUPTED);
     expect(r.stdout.map((l) => JSON.parse(l) as unknown)).toMatchObject([{ body: report }]);
     expect(f.log).toEqual(['connect', 'index', 'close']);
+  });
+});
+
+describe('cpg index on a root that is not a directory (decision 165a)', () => {
+  it.each([
+    ['missing, --dry-run', ['--dry-run'], 'nowhere'],
+    ['missing, the memory store', [], 'nowhere'],
+    ['a file, --dry-run', ['--dry-run', '--format', 'json'], 'a.ts'],
+    ['a file, the memory store', ['--format', 'json'], 'b.py'],
+  ])('%s: exit 1 naming it, nothing on stdout, no engine', async (_name, flags, entry) => {
+    const root = join(await workspace(), entry);
+    const f = fakeEngine();
+    const configs: EngineConfig[] = [];
+    const r = await cli(['index', ...flags, root], f.engine, { configs });
+    expect(r.code).toBe(EXIT.FAILED);
+    expect(r.stdout).toEqual([]);
+    expect(r.stderr).toEqual([`cpg: workspace root is not a directory: ${root}`]);
+    expect(configs).toEqual([]);
+    expect(f.log).toEqual([]);
+  });
+
+  it('the real engine, given a missing root, is never built: exit 1, not an empty index', async () => {
+    const root = join(await workspace(), 'gone');
+    const configs: EngineConfig[] = [];
+    const r = await cli(['index', root], createEngine, { configs });
+    expect(r.code).toBe(EXIT.FAILED);
+    expect(r.stderr).toEqual([`cpg: workspace root is not a directory: ${root}`]);
+    expect(configs).toEqual([]);
+  });
+
+  it.each([
+    ['a not-built switch', ['--store', 'falkor'], 'not built yet: consumers.store'],
+    ['--dry-run with --inspect', ['--dry-run', '--inspect'], 'consumers.inspect'],
+  ])('%s on a missing root is still exit 2: the refusals come first', async (_n, flags, says) => {
+    const root = join(await workspace(), 'nowhere');
+    const configs: EngineConfig[] = [];
+    const r = await cli(['index', ...flags, root], fakeEngine().engine, { configs });
+    expect(r.code).toBe(EXIT.USAGE);
+    expect(r.stderr.join('\n')).toContain(says);
+    expect(r.stderr.join('\n')).not.toContain('not a directory');
+    expect(configs).toEqual([]);
   });
 });

@@ -154,7 +154,8 @@ const plainDefaults = (root: string) => ({
   consumers: { inspect: false, store: 'memory', vscode: false },
   store: { host: '127.0.0.1', port: 6382, graph: 'cpg', mode: 'remote' },
   queryTimeoutMs: 30000,
-  resolve: { perFileMs: 500, perSiteMs: 250, python: { sourceRoots: 'auto' } },
+  // Owner decision 3B (2026-11-29): perFileMs 900, was 500.
+  resolve: { perFileMs: 900, perSiteMs: 250, python: { sourceRoots: 'auto' } },
   watch: { trailingMs: 100, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
   // U6d.2: decision 149's proposed defaults (decision 157b), size at info (owner, analyze severity B).
   analyze: {
@@ -242,6 +243,8 @@ describe('cpg config --format=json (C-CLI I-25)', () => {
     expect(leaf(body, 'root')).toEqual({ value: ws, layer: 'flag', source: '<root>' });
     expect(leaf(body, 'store.port')).toEqual(builtIn(6382));
     expect(leaf(body, 'include')).toEqual(builtIn(['**/*']));
+    // Owner decision 3B (2026-11-29): the built-in perFileMs is 900 ms.
+    expect(leaf(body, 'resolve.perFileMs')).toEqual(builtIn(900));
   });
 
   it('needs no engine', async () => {
