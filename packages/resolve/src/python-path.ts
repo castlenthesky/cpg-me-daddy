@@ -84,58 +84,71 @@ export interface PythonPathOptions {
  * no subprocess, no file read. A wrong cross-file edge is worse than a missing one, so it attempts
  * no inference: a dotted call or base is `receiver-unknown`, never a guess by its last segment.
  *
+ * SEAT (U6c.2d part R, RED): the doc below states decisions 163a, 163b, 135 and 136; the code
+ * does not follow them yet.
+ *
  * id `python-path`, precision `syntactic`; capabilities: extensions `['.py']`, kinds `['call',
  * 'import', 'base']`, host `headless`, maxConcurrentFiles `Infinity`.
  *
  * Paths are WorkspacePaths. The directory of `a/b.py` is `a`; of `b.py`, the root (written `''`
  * here, so `''` joined with `x.py` is `x.py`). The module `a.b` UNDER a directory D is the first of
  * `D/a/b/__init__.py`, `D/a/b.py`, `D/a/b/__init__.pyi`, `D/a/b.pyi` that `definitions.isIndexed`
- * (a package beats a module file, as CPython's FileFinder; `.py` beats `.pyi`). A module is FOUND as
- * that file:
- * - absolute (`relativeDepth` 0): the module under each root in order, the first found: the
- *   importing file's directory (the archive's rule for a flat `src/` a checker misses), the root
- *   `''`, `src`, then `options.sourceRoots` in order;
+ * (a package beats a module file, as CPython's FileFinder; `.py` beats `.pyi`). A directory D is a
+ * PACKAGE when `D/__init__.py` or `D/__init__.pyi` is indexed. A module is FOUND as that file:
+ * - absolute (`relativeDepth` 0): the module under each root in order, the first found: the root
+ *   `''`, `src`, `options.sourceRoots` in order, then the importing file's directory when it is
+ *   not a package (controller decision 163a: Python 3 never searches a package's own directory
+ *   for an absolute import; a plain directory, as a run script's, is searched last);
  * - relative (`relativeDepth` n >= 1): the base is the importing file's directory with n - 1 trailing
  *   segments removed; when fewer than n - 1 remain (above the root), nothing is found. An empty
  *   module (`from . import x`) is the base's own package: `base/__init__.py`, else
  *   `base/__init__.pyi`. Otherwise the module under the base (never the absolute roots).
  *
- * An `import` site, by its `importBinding` (with re-exports, controller decisions 130, 134):
+ * An `import` site, by its `importBinding` (with re-exports, controller decisions 130, 134, 135,
+ * 136):
  * - none: unresolved `no-definition`;
  * - otherwise, answer binding B read from file F with hop count h (0 for the site's own binding):
  *   - `imported` `*`: unresolved `wildcard`;
- *   - module not found from F: unresolved `module-not-found`;
- *   - found as file M:
- *     - no `imported` (a whole-module import, `import a.b`): unresolved `module-binding` (modules
- *       are not answered as symbols);
- *     - `symbolNamed(M, imported)` is an fqn: `resolved`, target `{ fqn, filePath: M }`, confidence
- *       0.6;
- *     - else let N = `imported` and take the last element B' of `definitions.importBindings(M)`
- *       such that either:
- *       - B' is not a wildcard (`B'.imported !== '*'`) and `B'.local === N`; or
- *       - B' is a wildcard (`B'.imported === '*'`), W = `findModule(M, B'.module,
- *         B'.relativeDepth)` is found, `definitions.symbolNamed(W, N)` is an fqn, and with A =
- *         `definitions.dunderAll(W)`: A is `null`, or A is an array that includes N, or A is
- *         `undefined` and N does not start with `_` (M's own `dunderAll` is never read; a wildcard
- *         whose module is not found, lacks N, or omits N is not a candidate).
- *       Then:
- *       - B' not a wildcard, and not M's own unaliased submodule import (`B'.module === ''` and
- *         `B'.imported === B'.local` and `findModule(M, '', B'.relativeDepth) === M`; an aliased
- *         `from . import core as c` is followed): unresolved `reexport-depth` when `h === 5`, else
- *         the answer of B' read from M with `h + 1` (for the original ref);
- *       - B' a wildcard: unresolved `name-not-exported` when A is `null`; else unresolved
- *         `reexport-depth` when `h === 5`; else `resolved`, target `{ fqn: symbolNamed(W, N),
- *         filePath: W }`, confidence 0.6;
- *     - else (no such B', or B' was M's own unaliased submodule import) when M is a package's
- *       `__init__.py`/`__init__.pyi` and the module `imported` under M's directory is found:
- *       unresolved `module-binding` (a submodule);
- *     - else unresolved `name-not-exported`.
- * - `module` (controller decisions 148, 155): an `unresolved` answer whose own binding (h = 0) found
- *   its module M carries `module`: the submodule file found under M's directory when the answer is
- *   the submodule `module-binding` at h = 0, else M (a whole-module import, `name-not-exported`,
- *   `reexport-depth`, and every answer reached through a re-export, whatever its reason). A
- *   `wildcard` answer, a `module-not-found` at h = 0, a `resolved` answer and a site with no
- *   `importBinding` carry none.
+ *   - module not found from F: when `B.module` is empty, `B.relativeDepth` >= 1 and the module
+ *     `imported` under B's base is found as file S (a PEP 420 namespace package's submodule, its
+ *     base holding no `__init__`; decision 163b): unresolved `module-binding`; else unresolved
+ *     `module-not-found`;
+ *   - found as file M: no `imported` (a whole-module import, `import a.b`): unresolved
+ *     `module-binding` (modules are not answered as symbols); else NAME N = `imported` IN M at h:
+ *
+ * Name N in module file M at hop count h:
+ * - `symbolNamed(M, N)` is an fqn: `resolved`, target `{ fqn, filePath: M }`, confidence 0.6;
+ * - else take the last element B' of `definitions.importBindings(M)` such that either:
+ *   - B' is not a wildcard (`B'.imported !== '*'`), `B'.local === N`, and B' is not M's own
+ *     unaliased submodule import (`B'.module === ''` and `B'.imported === B'.local` and
+ *     `findModule(M, '', B'.relativeDepth) === M`): that one is passed over, so an earlier binding
+ *     of N in M decides (decision 135); an aliased `from . import core as c` is a candidate; or
+ *   - B' is a wildcard (`B'.imported === '*'`), W = `findModule(M, B'.module, B'.relativeDepth)` is
+ *     found, W BINDS N, and N is VISIBLE in W (M's own `dunderAll` is never read; a wildcard whose
+ *     module is not found, binds no N, or hides it is not a candidate).
+ *   Then:
+ *   - B' not a wildcard: unresolved `reexport-depth` when `h === 5`, else the answer of B' read
+ *     from M with `h + 1` (for the original ref);
+ *   - B' a wildcard: unresolved `name-not-exported` when `dunderAll(W)` is `null`; else unresolved
+ *     `reexport-depth` when `h === 5`; else name N in W at `h + 1`;
+ * - else (no such B') when M is a package's `__init__.py`/`__init__.pyi` and the module N under
+ *   M's directory is found: unresolved `module-binding` (a submodule);
+ * - else unresolved `name-not-exported`.
+ *
+ * N is VISIBLE in W when, with A = `definitions.dunderAll(W)`: A is `null`, or A is an array that
+ * includes N, or A is `undefined` and N does not start with `_`. W BINDS N (decision 136: a
+ * wildcard copies the names W binds by import too) when `symbolNamed(W, N)` is an fqn, or some
+ * non-wildcard element of `importBindings(W)` has `local === N`, or some wildcard element's module
+ * W2 (`findModule(W, ...)`) is found, N is visible in W2, and W2 binds N; no file is asked twice
+ * in one such question, so a wildcard cycle binds nothing more.
+ *
+ * `module` (controller decisions 148, 155): an `unresolved` answer whose own binding (h = 0) found
+ * its module M carries `module`: the submodule file found under M's directory when the answer is
+ * the submodule `module-binding` at h = 0, else M (a whole-module import, `name-not-exported`,
+ * `reexport-depth`, and every answer reached through a re-export or a wildcard, whatever its
+ * reason). An answer whose own binding found no module carries the namespace submodule S when it
+ * is that `module-binding` at h = 0 (decision 163b), else none. A `wildcard` answer, a
+ * `module-not-found` at h = 0, a `resolved` answer and a site with no `importBinding` carry none.
  *
  * Per-scope import bindings (controller decisions 129, 133): each `import` site binds
  * `importBinding.local` (a wildcard binds nothing) in its own `ref.scope` (`$root`, a METHOD's id,

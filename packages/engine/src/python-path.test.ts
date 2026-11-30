@@ -570,3 +570,100 @@ describe('expression receivers and locally bound names on a parsed workspace (de
     );
   });
 });
+
+// ── U6c.2d part R (controller decisions 163a, 163b, 135, 136) ──
+
+// The stdlib and yggdrasil shapes the decisions name: importlib/_abc.py's `import abc` and
+// asyncio/events.py's `import subprocess` (a package's own directory is never searched for an
+// absolute import, 163a), a script directory searched last, a PEP 420 namespace package's
+// `from . import b` and `from .. import b` (163b), a package's own `from . import core` after a
+// binding of core (135), and a wildcard whose module only imports the name (136).
+const PART_R = new Map([
+  ['abc.py', 'class ABC:\n    pass\n'],
+  ['importlib/__init__.py', '# package\n'],
+  ['importlib/abc.py', 'X = 1\n'],
+  ['importlib/_abc.py', 'import abc\n'],
+  ['subprocess.py', 'def run():\n    pass\n'],
+  ['asyncio/__init__.py', '# package\n'],
+  ['asyncio/events.py', 'import subprocess\nfrom subprocess import run\n'],
+  ['asyncio/subprocess.py', 'from . import events\n'],
+  ['tools/run.py', 'from helper import go\n'],
+  ['tools/helper.py', 'def go():\n    pass\n'],
+  ['ns/a.py', 'from . import b\n'],
+  ['ns/b.py', 'X = 1\n'],
+  ['ns/sub/c.py', 'from .. import b\n'],
+  ['pkg/__init__.py', 'from .impl import core\nfrom . import core\n'],
+  ['pkg/impl.py', 'def core():\n    pass\n'],
+  ['pkg/core.py', 'X = 1\n'],
+  ['wild/__init__.py', 'from .mid import *\n'],
+  ['wild/mid.py', 'from .impl import Engine\n'],
+  ['wild/impl.py', 'class Engine:\n    pass\n'],
+  ['app.py', 'from pkg import core\nfrom wild import Engine\n'],
+]);
+
+const imp = (file: string, n: number) => `file:${file}:IMPORT:$root:${String(n)}`;
+
+describe('absolute imports, namespace packages, own submodules and wildcard imports on a parsed workspace (decisions 163a, 163b, 135, 136)', () => {
+  it('python-path answers every site of every file, with the module an unresolved one found', async () => {
+    const set = await extractAll(PART_R);
+    const batches = await resolveAll(set, new PythonPathResolver());
+    const got = batches.flatMap((b) =>
+      b.resolutions.map((r) => {
+        const site = set.files.get(b.diagnostics.filePath)?.refSites.find((s) => s.id === r.refId);
+        const what = `${site?.nodeId ?? '?'} ${site?.kind ?? '?'} ${site?.nameParts.join('.') ?? '?'}`;
+        return `${what}: ${r.status} ${r.reason ?? '-'} ${r.target?.fqn ?? '-'} ${String(r.confidence)} ${r.module ?? '-'}`;
+      }),
+    );
+    expect(got.toSorted()).toEqual(
+      [
+        `${imp('importlib/_abc.py', 0)} import abc: unresolved module-binding - 0 abc.py`,
+        `${imp('asyncio/events.py', 0)} import subprocess: unresolved module-binding - 0 subprocess.py`,
+        `${imp('asyncio/events.py', 1)} import run: resolved - \`subprocess.py\`/run(). 0.6 -`,
+        `${imp('asyncio/subprocess.py', 0)} import events: unresolved module-binding - 0 asyncio/events.py`,
+        `${imp('tools/run.py', 0)} import go: resolved - \`tools/helper.py\`/go(). 0.6 -`,
+        `${imp('ns/a.py', 0)} import b: unresolved module-binding - 0 ns/b.py`,
+        `${imp('ns/sub/c.py', 0)} import b: unresolved module-binding - 0 ns/b.py`,
+        `${imp('pkg/__init__.py', 0)} import core: resolved - \`pkg/impl.py\`/core(). 0.6 -`,
+        `${imp('pkg/__init__.py', 1)} import core: resolved - \`pkg/impl.py\`/core(). 0.6 -`,
+        `${imp('wild/__init__.py', 0)} import *: unresolved wildcard - 0 -`,
+        `${imp('wild/mid.py', 0)} import Engine: resolved - \`wild/impl.py\`/Engine# 0.6 -`,
+        `${imp('app.py', 0)} import core: resolved - \`pkg/impl.py\`/core(). 0.6 -`,
+        `${imp('app.py', 1)} import Engine: resolved - \`wild/impl.py\`/Engine# 0.6 -`,
+      ].toSorted(),
+    );
+  });
+
+  it('chain(python-path > null) and applyResolutions: the IMPORTS edges, and the carrier the import-cycle rule reads', async () => {
+    const { applied, graph } = await resolutionLines(PART_R);
+    expect(graph).toEqual(applied);
+    expect(applied).toEqual(
+      [
+        `IMPORTS ${imp('asyncio/events.py', 1)} -> \`subprocess.py\`/run(). status=resolved`,
+        `IMPORTS ${imp('tools/run.py', 0)} -> \`tools/helper.py\`/go(). status=resolved`,
+        `IMPORTS ${imp('pkg/__init__.py', 0)} -> \`pkg/impl.py\`/core(). status=resolved`,
+        `IMPORTS ${imp('pkg/__init__.py', 1)} -> \`pkg/impl.py\`/core(). status=resolved`,
+        `IMPORTS ${imp('wild/mid.py', 0)} -> \`wild/impl.py\`/Engine# status=resolved`,
+        `IMPORTS ${imp('app.py', 0)} -> \`pkg/impl.py\`/core(). status=resolved`,
+        `IMPORTS ${imp('app.py', 1)} -> \`wild/impl.py\`/Engine# status=resolved`,
+      ].toSorted(),
+    );
+    const set = await extractAll(PART_R);
+    const chain = new ChainResolver([new PythonPathResolver(), new NullResolver()]);
+    const { nodeProperties } = applyResolutions(set, await resolveAll(set, chain));
+    const carrier = [...nodeProperties].map(([id, p]) =>
+      [id, p['resolution_status'], p['resolution_reason'], p['target_module']]
+        .map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
+        .join(' '),
+    );
+    expect(carrier.toSorted()).toEqual(
+      [
+        `${imp('importlib/_abc.py', 0)} ["unresolved"] ["module-binding"] ["abc.py"]`,
+        `${imp('asyncio/events.py', 0)} ["unresolved"] ["module-binding"] ["subprocess.py"]`,
+        `${imp('asyncio/subprocess.py', 0)} ["unresolved"] ["module-binding"] ["asyncio/events.py"]`,
+        `${imp('ns/a.py', 0)} ["unresolved"] ["module-binding"] ["ns/b.py"]`,
+        `${imp('ns/sub/c.py', 0)} ["unresolved"] ["module-binding"] ["ns/b.py"]`,
+        `${imp('wild/__init__.py', 0)} ["unresolved"] ["wildcard"] [""]`,
+      ].toSorted(),
+    );
+  });
+});

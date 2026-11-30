@@ -1066,3 +1066,50 @@ describe("watch: a stop during the dependents' writes (U6c.2b, post-implementati
     expect(w.events.filter((e) => e.kind === 'batch')).toHaveLength(batchesBefore);
   });
 });
+
+// ── U6c.2d (controller decision 163a): an __init__.py makes its directory a package, and an absolute
+// import never searches a package's own directory; a plain directory is searched last ──
+
+describe('watch: an __init__.py created or deleted changes what an absolute import finds (decision 163a)', () => {
+  it('creating app/__init__.py re-resolves app/main.py to module-not-found, a quiet save writes nothing more, deleting it finds app/util.py again', async () => {
+    const root = await tree({
+      'app/main.py': 'from util import helper\n',
+      'app/util.py': 'def helper():\n    pass\n',
+      'c.py': 'y = 1\n',
+    });
+    const w = await watching(root);
+    const FOUND =
+      'IMPORTS file:app/main.py:IMPORT:$root:0 -> `app/util.py`/helper(). status=resolved';
+    expect(await resolutionLines(w.memory)).toEqual([FOUND]);
+
+    const created = w.ops.length;
+    await put(root, { 'app/__init__.py': '# a package now\n' });
+    await w.fire('created', 'app/__init__.py');
+    expect(opLines(w.ops.slice(created))).toEqual([
+      'merge-filesystem',
+      'replace-file app/__init__.py',
+      'replace-file app/main.py',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await carrierLines(w.memory)).toEqual([
+      'file:app/main.py:IMPORT:$root:0 ["unresolved"] ["module-not-found"] [""]',
+    ]);
+
+    // Decision 138: an unchanged answer writes nothing.
+    const quiet = w.ops.length;
+    await put(root, { 'c.py': 'y = 2\n' });
+    await w.fire('changed', 'c.py');
+    expect(opLines(w.ops.slice(quiet))).toEqual(['merge-filesystem', 'replace-file c.py']);
+
+    const deleted = w.ops.length;
+    await rm(join(root, 'app', '__init__.py'));
+    await w.fire('deleted', 'app/__init__.py');
+    expect(opLines(w.ops.slice(deleted))).toEqual([
+      'delete-file app/__init__.py',
+      'merge-filesystem',
+      'replace-file app/main.py',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual([FOUND]);
+    expect(await carrierLines(w.memory)).toEqual([]);
+  });
+});
