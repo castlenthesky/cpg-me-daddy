@@ -305,6 +305,33 @@ describe('Pass A and Pass B: import_fallback and importFallback (decision 166)',
   });
 });
 
+// Post-implementation (sabotage #6, #7, #30): a compound statement two deep in the try body, a try
+// body's assignment (no import name), and a fallback import aliased to the try body's name.
+describe('post-implementation: nesting, a try-body assignment, an aliased fallback (decision 166)', () => {
+  it('finds the import two compound statements deep, never an assignment, and marks by local', async () => {
+    const source = `${[
+      /*  0 */ 'try:',
+      /*  1 */ '    if a:',
+      /*  2 */ '        if b:',
+      /*  3 */ '            import p',
+      /*  4 */ '    q = 1',
+      /*  5 */ 'except ImportError:',
+      /*  6 */ '    p = None',
+      /*  7 */ '    q = None',
+      /*  8 */ 'try:',
+      /*  9 */ '    from fast import f',
+      /* 10 */ 'except ImportError:',
+      /* 11 */ '    from slow import g as f',
+    ].join('\n')}\n`;
+    const got = await withRoot(source, (root) => pythonAdapter.importFallbacks?.(root)?.map(entry));
+    expect(got).toEqual(['6 expression_statement p', '11 import_from_statement f']);
+    const file = await extracted(source);
+    expect(file.refSites.filter((s) => s.importFallback === true).map((s) => s.id)).toEqual([
+      'file:fb.py:IMPORT:$root:2#0',
+    ]);
+  });
+});
+
 // Round two (review 9): the mark's place among IMPORT's properties when is_main_only is set too.
 describe('Pass B: import_fallback beside is_main_only (decision 166, 164b)', () => {
   it('is_type_only, is_main_only, import_fallback, status, in that order', async () => {
