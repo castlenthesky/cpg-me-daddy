@@ -114,12 +114,13 @@ describe('verificationDiagnostics: each offender on the file it is in', () => {
       });
       const made = verificationDiagnostics(
         report('fail', {
-          [checkId]: { state: 'fail', localisedTo: [methodId, fileId], detail: 'two of them' },
+          // Round two (review a): neither path nor id order, so a sort cannot pass.
+          [checkId]: { state: 'fail', localisedTo: [fileId, methodId], detail: 'two of them' },
         }),
       );
       expect(made).toStrictEqual([
-        { filePath: 'src/a.ts', checkId, message: `${checkId}: two of them (${methodId})` },
         { filePath: 'src/odd:%name.ts', checkId, message: `${checkId}: two of them (${fileId})` },
+        { filePath: 'src/a.ts', checkId, message: `${checkId}: two of them (${methodId})` },
       ]);
     },
   );
@@ -166,6 +167,8 @@ describe('verificationDiagnostics: each offender on the file it is in', () => {
 
   // Decision 165b: what identityInvariants (@cpg/engine) names, the source of each offending CALLS
   // or IMPORTS edge and each virtual root id, with its three-part detail.
+  // Round two (review a, b): localisedTo in neither path nor id order, and two ids on one file, so
+  // a sort or one entry per file cannot pass.
   it('identity-invariants: each offending edge source on its file, in order; the virtual root has none', () => {
     const callId = makeNodeId({
       form: 'scoped',
@@ -174,6 +177,13 @@ describe('verificationDiagnostics: each offender on the file it is in', () => {
       scope: ['main'],
       ordinal: 0,
     });
+    const laterCallId = makeNodeId({
+      form: 'scoped',
+      path: path('src/main.py'),
+      kind: 'CALL',
+      scope: ['main'],
+      ordinal: 1,
+    });
     const importId = makeNodeId({
       form: 'scoped',
       path: path('pkg/__init__.py'),
@@ -181,20 +191,21 @@ describe('verificationDiagnostics: each offender on the file it is in', () => {
       scope: ['$root'],
       ordinal: 1,
     });
-    const detail = '1 missing target, 1 undefined target, 1 virtual root id';
+    const detail = '2 missing targets, 1 undefined target, 1 virtual root id';
     const made = verificationDiagnostics(
       report('fail', {
         'identity-invariants': {
           state: 'fail',
-          observed: 3,
+          observed: 4,
           expected: 0,
-          localisedTo: [VIRTUAL_ROOT_ID, importId, callId],
+          localisedTo: [VIRTUAL_ROOT_ID, laterCallId, importId, callId],
           detail,
         },
       }),
     );
     const checkId = 'identity-invariants';
     expect(made).toStrictEqual([
+      { filePath: 'src/main.py', checkId, message: `${checkId}: ${detail} (${laterCallId})` },
       { filePath: 'pkg/__init__.py', checkId, message: `${checkId}: ${detail} (${importId})` },
       { filePath: 'src/main.py', checkId, message: `${checkId}: ${detail} (${callId})` },
     ]);

@@ -1497,6 +1497,10 @@ describe('cpg watch on a root that is not a directory (decision 165a)', () => {
     const configs: EngineConfig[] = [];
     const s = scripted();
     const l = live(['watch', root], { engine: s.engine, configs });
+    // Round two (review d): a scripted watch that starts never ends by itself, so wait for the end
+    // or engine.watch, whichever comes first, and fail at once on the second.
+    await until(l, () => l.ended() || s.requests.length > 0, 'the end or engine.watch');
+    expect(s.requests).toEqual([]);
     expect(await l.done).toBe(EXIT.FAILED);
     expect(l.io.stderr).toEqual([`cpg: workspace root is not a directory: ${root}`]);
     expect([l.io.stdout, configs, s.log]).toEqual([[], [], []]);
