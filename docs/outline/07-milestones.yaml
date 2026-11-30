@@ -669,8 +669,8 @@ milestones:
             epic: E-VERIFY
             acceptance:
               - "test/harness/resolver: (1) a golden corpus per language with hand-verified cross-file references (start: the two fixtures; grow to the S3 corpora); (2) precision/recall against a language-server oracle (basedpyright over stdio, run out-of-band, NOT in the engine yet) — precision MUST be 0 disagreements; recall reported per RefKind against the oracle's ceiling; (3) per-language ceiling table (Python now; TS 'unmeasured' until U9); (4) latency distribution: ms per ref site and per file, by file size and site count, over a pipelined per-save loop against a warm document (SU-4); (5) degradation visibility: degradedBatches, timedOutSites, backend restarts as first-class report rows"
-              - "the harness runs as `bun run harness:resolve` (local; nightly CI job) and writes a report the owner reads; its first run re-cuts perFileMs and records M-RESOLVE-per-save in 06-measurements"
-              - "the report states in writing whether the 2 s promise fits at p95 for the fixture; if not, DQ-05's promise is restated per measured budget, never silently relaxed"
+              - "the harness runs as `bun run harness:resolve` (local; nightly CI job) and writes a report the owner reads; its first run re-cuts perFileMs and records M-RESOLVE-per-save in 06-measurements (done: perFileMs 900 ms, owner decision 3B, 2026-11-29)"
+              - "the report states in writing whether the 2 s promise fits at p95 for the fixture; if not, DQ-05's promise is restated per measured budget, never silently relaxed (restated 2026-11-29, owner decision 2A: one saved file under about 1,000 lines)"
             decisions: [DQ-04, DQ-05]
             measurements: [M-RESOLVE-precision, M-RESOLVE-throughput, M-BUDGET-assembled]
       - id: U6d
@@ -683,7 +683,7 @@ milestones:
               - "rules are pure functions (GraphPayload, AnalyzeConfig) -> Finding[], in packages/engine (src/analyze/), reading only @cpg/model types; a Finding carries rule id, severity, message, file and range (the node's nameRange ?? range), and the node ids it involves"
               - "import-cycle: one finding per strongly connected component of size >= 2 over module-level IMPORTS (MODULE -> SYMBOL -> DEFINES -> MODULE), naming the cycle in order; a self-import is not a cycle"
               - "hub: the top N modules and METHODs by fan-in and by fan-out over resolved edges, with the counts; N and the minimum count are config"
-              - "unresolved-import: one finding per IMPORT whose IMPORTS edge is not resolved or external, with the resolver's reason"
+              - "unresolved-import (owner decision 4A, 2026-11-29: the rule that shipped): one finding per broken imported name of a module-level IMPORT; broken = module-not-found where the import is relative or names a top-level module the workspace defines and the statement's own module was not found, or reexport-depth (info); third-party imports and os.path are never flagged; name-not-exported returns with U6c.2d; skipped names are counted by reason (decisions 146, 155, 161)"
               - "size: long parameter list (METHOD.params_count), large class (MEMBER + METHOD count of a TYPE_DECL), large module (declarations per MODULE); every threshold is config"
               - "a finding that needs edges the resolver left unresolved is not guessed: the report counts the unresolved edges each rule skipped"
               - "each rule has a fixture with planted violations and planted near-misses; expected findings come from the fixture's spec, not from running the rule"
@@ -754,7 +754,7 @@ milestones:
         - "runtime purity proof: zero vscode modules with the LSP resolver in the chain"
         - "precision invariant: 0 disagreements vs the oracle on the harness corpus"
         - "recall >= 95% of the ceiling for receiver-type sites on the S3 corpus (the EVAL_TYPE admission gate; below it EVAL_TYPE stays reserved)"
-        - "per-save ref-site budget: perFileMs (re-cut by the harness) honoured; overruns are timedOutSites + degraded, never a silent slow save"
+        - "per-save ref-site budget: perFileMs (900 ms, re-cut by the harness; owner decision 3B) honoured; overruns are timedOutSites + degraded, never a silent slow save"
         - "INV-23: kill the subprocess 3 times -> permanently degraded, every site backend-unavailable, verify's resolution-health fails"
         - "C-RESOLVE suite green against the real resolver"
       human: "The owner saves a Python file with `obj.method()` calls and sees method-call edges appear; the harness report shows recall against ceiling"

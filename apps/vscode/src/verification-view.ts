@@ -44,11 +44,13 @@ export function verificationStatus(report: VerificationReport): VerificationStat
 /**
  * One entry per offender that is, or is inside, a file, in report order and then `localisedTo` order:
  * - revision-reconciliation names files. Message `<check id>: <detail>`.
- * - id-uniqueness and render-reconciliation name node ids; the file is the one the id is addressed in
- *   (parseNodeId, whose uses include error localisation). Message `<check id>: <detail> (<id>)`. An
- *   id with no file (a DIRECTORY's, or one the id rule does not address) has no entry.
- * - filesystem-reconciliation names directories: no entries. identity-invariants has offenders
- *   (edge sources and node ids) but still gets no entry here, and resolution-health has none.
+ * - id-uniqueness, render-reconciliation and identity-invariants name node ids; the file is the one
+ *   the id is addressed in (parseNodeId, whose uses include error localisation). Message
+ *   `<check id>: <detail> (<id>)`. An id with no file (a DIRECTORY's, or one the id rule does not
+ *   address) has no entry. identity-invariants' offenders (the source node id of each offending
+ *   CALLS or IMPORTS edge, and each virtual root id) now get entries like id-uniqueness's
+ *   (controller decision 165b); a virtual root id has no file, so no entry.
+ * - filesystem-reconciliation names directories: no entries. resolution-health still has none.
  *   The status bar and the banner still show them.
  *
  * With no detail, the check's state stands in for it. An entry that is not a well-formed workspace
@@ -69,7 +71,11 @@ export function verificationDiagnostics(
           message: `${check.id}: ${detail}`,
         });
       }
-    } else if (check.id === 'id-uniqueness' || check.id === 'render-reconciliation') {
+    } else if (
+      check.id === 'id-uniqueness' ||
+      check.id === 'render-reconciliation' ||
+      check.id === 'identity-invariants'
+    ) {
       for (const id of check.localisedTo) {
         const parsed = parseNodeId(id);
         if (parsed === undefined || parsed.form === 'directory') continue;

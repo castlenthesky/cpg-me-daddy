@@ -39,7 +39,7 @@ export const CONFIG_DEFAULTS = {
   'store.graph': 'cpg',
   'store.mode': 'remote',
   queryTimeoutMs: 30000,
-  'resolve.perFileMs': 500,
+  'resolve.perFileMs': 900, // owner decision 3B (2026-11-29): was 500
   'resolve.perSiteMs': 250,
   'resolve.python.sourceRoots': 'auto',
   'watch.trailingMs': 100,

@@ -45,7 +45,7 @@ Each arrow is a **seam**: a boundary with a contract (`05-contracts.yaml`). Ever
 
 **Cannot.** What executes before or after a statement (no control-flow graph). Whether a branch is dead (no control dependence). What value a variable holds (no expression tier). Whether attacker input reaches a sink (no taint). Any cross-file data flow. Any flow-sensitive question.
 
-**Honest scope statement, to appear in the README:** *a fresh, sparse, structural cross-file call-and-import graph, visible and queryable within 2 seconds of a save.* It is aligned to Joern's vocabulary so that the flow tiers can be added later without renaming anything, but it is not a code property graph in Joern's sense today. Until the headless Python resolver lands (U8), it also cannot claim full call recall: the CLI-only resolver reaches about a third of achievable call edges, and the whole gap is one capability, receiver type inference (`06-measurements.yaml → resolution`).
+**Honest scope statement, to appear in the README:** *a fresh, sparse, structural cross-file call-and-import graph, visible and queryable within 2 seconds of saving a file under about 1,000 lines.* (DQ-05 as restated on 2026-11-29: a larger file is degraded, not promised.) It is aligned to Joern's vocabulary so that the flow tiers can be added later without renaming anything, but it is not a code property graph in Joern's sense today. Until the headless Python resolver lands (U8), it also cannot claim full call recall: the CLI-only resolver reaches about a third of achievable call edges, and the whole gap is one capability, receiver type inference (`06-measurements.yaml → resolution`).
 
 ## 5. A primer on code property graphs, and where this product sits
 

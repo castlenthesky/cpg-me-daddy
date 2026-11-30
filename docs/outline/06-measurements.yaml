@@ -83,31 +83,34 @@ budget:
     verdict: "fits at p50 with ~326 ms to spare; FAILS at any p95. One term is 88%. The design previously believed ~405 ms; the gap (1,269 ms) is the entire stated headroom, consumed by the one term that was derived instead of measured (CS-7)."
     confidence: "high on the arithmetic, medium on the resolver term (it applies full-pass amortisation to a per-save loop; the harness measures the designed pipeline, DQ-04)"
     recut_u6c3b:
-      provisional: true
+      provisional: false
+      finalised: "2026-11-29 (owner decision 2A, A2 review), from the controller's idle re-measure: stdlib /usr/lib/python3.12, --rounds 10 (4,960 saves of 496 files), master d6541f6, loadavg 1.32 before and 1.35 after with no sprint running, 13,626 / 13,264 MB available, 33 min (cpg-loop reports/52-idle-remeasure/python3.12/report.md). Sprint 52's 3-round numbers on a loaded machine were within about 5 percent"
       how: "the six other legs as above (196 ms; p50 sources); RESOLVE replaced by the measured per-save p95 of one file (M-RESOLVE-per-save); fits when T0->T3 < 2,000 ms"
       statements:
-        - "stdlib median-size file encodings/cp1253.py (307 LOC, 28 sites): RESOLVE p95 25.7 ms, T0->T3 221.7 ms at p95: fits"
-        - "stdlib file nearest 1,068 LOC, asyncio/tasks.py (1,065 LOC, 436 sites; rounds 645, 699, 679 ms): RESOLVE p95 699.4 ms, T0->T3 895.4 ms at p95: fits"
-        - "yggdrasil median-size file apps/yggdrasil-mcp/src/yggdrasil_mcp/demand.py (99 LOC, 80 sites): RESOLVE p95 316.9 ms, T0->T3 512.9 ms at p95: fits"
-        - "yggdrasil file nearest 1,068 LOC, packages/audio-library/drama/src/audio_drama/cast.py (1,212 LOC, 896 sites; rounds 3,983, 4,081, 4,570 ms): RESOLVE p95 4,570.3 ms, T0->T3 4,766.3 ms at p95: FAILS"
-      in_process: "the resolver that ships today (python-path, in the engine) spends 0.0-1.9 ms in its resolve call per file (stdlib p50 0.04, p95 0.30, max 0.94 ms over 496 files; yggdrasil p50 0.16, p95 0.62, max 1.87 ms over 474); with it every measured single-file save fits (T0->T3 about 196 ms plus the dependents probe, stop-list 222). The RESOLVE leg above is the U8 checker's (basedpyright), measured out of band"
-      verdict: "fits at p95 for the stdlib fixture's 1,068-LOC reference save (895.4 ms) and for both median-size files; FAILS at p95 for yggdrasil's nearest file (4,766.3 ms) and for every stdlib file of 1,000 LOC or more as a bucket (2,893.3 ms)"
-      restated: "DQ-05 per measured budget, one file saved, zero cascade, the U8 basedpyright leg at p95: under 2 s on the stdlib fixture for files under 1,000 LOC (bucket p95 T0->T3 1,038.6 ms) or under 725 ref sites (1,336.5 ms), not for 1,000-2,999 LOC (2,893.3), 3,000+ LOC (7,339.6) or 725+ sites (5,674.0); on yggdrasil only for files under 100 LOC (573.7) or under 50 sites (482.7). Never relaxed silently: 01-vision and DQ-05's text are the owner's to restate once these numbers are final"
-      load: "stdlib run: loadavg 2.01 2.28 3.1 before, 4.57 2.36 2.61 after, MemAvailable 10,856 / 10,480 MB; yggdrasil run: 5.71 5.93 4.56 / 7.33 6.34 4.61, 10,901 / 10,268 MB; other sprints shared the machine"
+        - "stdlib median-size file encodings/cp1253.py (307 LOC, 28 sites): RESOLVE p95 26.0 ms, T0->T3 222.0 ms at p95: fits"
+        - "stdlib file nearest 1,068 LOC, asyncio/tasks.py (1,065 LOC, 436 sites): RESOLVE p95 704.4 ms, T0->T3 900.4 ms at p95: fits"
+        - "yggdrasil median-size file apps/yggdrasil-mcp/src/yggdrasil_mcp/demand.py (99 LOC, 80 sites): RESOLVE p95 316.9 ms, T0->T3 512.9 ms at p95: fits (sprint 52, 3 rounds, loaded machine; not re-measured idle)"
+        - "yggdrasil file nearest 1,068 LOC, packages/audio-library/drama/src/audio_drama/cast.py (1,212 LOC, 896 sites; rounds 3,983, 4,081, 4,570 ms): RESOLVE p95 4,570.3 ms, T0->T3 4,766.3 ms at p95: FAILS (sprint 52, loaded; not re-measured idle)"
+      by_loc_t0_t3_p95_ms: { "<100": 307.8, "100-299": 494.9, "300-999": 990.8, "1000-2999": 2766.3, "3000+": 7295.8 }
+      by_sites_t0_t3_p95_ms: { "<10": 245.5, "10-49": 293.0, "50-199": 599.8, "200-724": 1297.7, "725+": 5337.0 }
+      in_process: "the resolver that ships today (python-path, in the engine) spends 0.0-1.9 ms in its resolve call per file (stdlib, idle: p50 0.03, p95 0.26, p99 0.52, max 0.88 ms over 496 files; yggdrasil, sprint 52: p50 0.16, p95 0.62, max 1.87 ms over 474); with it every measured single-file save fits (T0->T3 about 196 ms plus the dependents probe, stop-list 222). The RESOLVE leg above is the U8 checker's (basedpyright), measured out of band"
+      verdict: "fits at p95 for every stdlib file under 1,000 LOC as a bucket (300-999: 990.8 ms), for the 1,065-LOC reference save (900.4 ms) and the median-size file (222.0 ms), and for files under 725 ref sites (200-724: 1,297.7 ms); FAILS at p95 for 1,000-2,999 LOC (2,766.3 ms), 3,000+ LOC (7,295.8 ms) and 725+ sites (5,337.0 ms). On yggdrasil (sprint 52, loaded) only files under 100 LOC (573.7 ms) or under 50 sites (482.7 ms) fit, and its nearest 1,068-LOC file fails (4,766.3 ms)"
+      restated: "DQ-05 as the owner restated it (decision 2A, 2026-11-29; 02-decisions amendment_2026_11_29): save-to-graph within 2 s at p95 for one saved file under about 1,000 lines on the U8 basedpyright path; larger files are degraded, not promised (1,000-2,999 lines 2,766 ms, 3,000+ 7,296 ms)"
+      load: "stdlib idle re-measure: loadavg 1.32 2.49 3.87 before, 1.35 1.21 1.57 after, 13,626 / 13,264 MB available. yggdrasil (sprint 52): 5.71 5.93 4.56 / 7.33 6.34 4.61, 10,901 / 10,268 MB; other sprints shared the machine"
   M-BUDGET-break-points:
-    provisional: true
+    provisional: false
     values:
-      - "the measured save (stdlib, M-RESOLVE-per-save): -12.0 ms + 1.836 ms per ref site, least squares over 1,488 saves (r2 0.744); 0.4144 sites/LOC on this corpus"
-      - "perFileMs 500 starts truncating resolution at ~279 sites ≈ 673 LOC in one file"
-      - "single-file RESOLVE budget (1,804 ms) exhausted at ~989 sites ≈ 2,387 changed Python LOC (mean model); at p95 the 1,000-2,999-LOC and 725+-site buckets already fail (M-BUDGET-assembled recut_u6c3b)"
-      - "cascade at the perFileMs cap, serialized: k <= 3 files (1,804 / 500; arithmetic, unchanged)"
-      - "cascade at S3a's average file (258 LOC, 144 sites): fitted save 252 ms, k <= 7 files; at this corpus's average saved file (510 LOC, 211 sites): 376 ms, k <= 4"
-      - "with the burst floor (574 ms, not 174) at k=10: 140 ms per file, ~83 sites ≈ 200 changed LOC per file"
-      - "yggdrasil: the harness's fit over every save is no model (r2 0.179; 10 files time out on every ask). Without those 10 files (offline, not harness output): 83.4 ms + 4.22 ms per site (r2 0.384), perFileMs 500 at ~99 sites, the 1,804 ms budget at ~408 sites"
-    proposed_perFileMs: "900 ms (a proposal; thresholds are the owner's and no code default changes, decision 151c): two files at the cap fit the 1,804 ms RESOLVE budget (the saved file plus one dependent); it covers the stdlib 300-999-LOC bucket's per-save p95 (842.6 ms) and the 1,068-LOC reference's (699.4 ms); the fitted save reaches it at ~497 sites ≈ 1,199 LOC. 500 ms would truncate the 1,068-LOC reference (436 sites) on every save"
-    was: "derived from 2.4788 ms/site (M-RESOLVE-throughput, full-pass amortisation) and 0.5585 sites/LOC: perFileMs 500 at ~202 sites ≈ 361 LOC; budget exhausted at ~725 sites ≈ 1,300 LOC; S3a's average file k <= 5; burst k=10 82 LOC per file"
+      - "the measured save (stdlib, M-RESOLVE-per-save, idle re-measure): -12.4 ms + 1.752 ms per ref site, least squares over 4,960 saves (r2 0.741); 0.4144 sites/LOC on this corpus"
+      - "perFileMs 900 (the default since owner decision 3B, 2026-11-29) starts truncating resolution at ~521 sites ≈ 1,256 LOC in one file; the old 500 did at ~292 sites ≈ 706 LOC"
+      - "single-file RESOLVE budget (1,804 ms) exhausted at ~1,037 sites ≈ 2,501 changed Python LOC (mean model); at p95 the 1,000-2,999-LOC and 725+-site buckets already fail (M-BUDGET-assembled recut_u6c3b)"
+      - "cascade at the perFileMs cap, serialized: k <= 2 files (1,804 / 900: the saved file and one dependent; arithmetic)"
+      - "cascade at S3a's average file (258 LOC, 144 sites): fitted save 240 ms, k <= 7 files; at this corpus's average saved file (510 LOC, 211 sites): 357 ms, k <= 5"
+      - "with the burst floor (574 ms, not 174) at k=10: 140 ms per file, ~87 sites ≈ 210 changed LOC per file"
+      - "yggdrasil (sprint 52, loaded; not re-measured idle): the harness's fit over every save is no model (r2 0.179; 10 files time out on every ask). Without those 10 files (offline, not harness output): 83.4 ms + 4.22 ms per site (r2 0.384); perFileMs 900 at ~194 sites (500 at ~99), the 1,804 ms budget at ~408 sites"
+    perFileMs: "900 ms, the default since owner decision 3B (2026-11-29), which adopted sprint 52's proposal (decision 151c): two files at the cap fit the 1,804 ms RESOLVE budget (the saved file plus one dependent); it covers the stdlib 300-999-LOC bucket's per-save p95 (794.8 ms) and the 1,065-LOC reference's (704.4 ms); the fitted save reaches it at ~521 sites ≈ 1,256 LOC. 500 ms would truncate the reference (436 sites) on every save"
+    was: "derived from 2.4788 ms/site (M-RESOLVE-throughput, full-pass amortisation) and 0.5585 sites/LOC: perFileMs 500 at ~202 sites ≈ 361 LOC; budget exhausted at ~725 sites ≈ 1,300 LOC; S3a's average file k <= 5; burst k=10 82 LOC per file. Then (sprint 52, provisional, 3 rounds on a loaded machine): -12.0 ms + 1.836 ms per site (r2 0.744), perFileMs 500 at ~279 sites ≈ 673 LOC, the budget at ~989 sites ≈ 2,387 LOC"
     load: "as M-BUDGET-assembled recut_u6c3b"
-    rule: "the binding constraint is ref sites per save, however distributed, not a file count. Never quote '~11 files'. The per-save marginal (1.836 ms/site) is cheaper than full-pass amortisation, but the p95 tail by file size is what decides the promise."
+    rule: "the binding constraint is ref sites per save, however distributed, not a file count. Never quote '~11 files'. The per-save marginal (1.752 ms/site) is cheaper than full-pass amortisation, but the p95 tail by file size is what decides the promise."
   M-BUDGET-fixed-floor:
     value: "≈174 ms = FSEvents 74 + trailing 100; 8.7% of 2,000 ms; the pipeline's share is 1,826 ms"
     note: "the floor is 574 ms on a burst that hits the 500 ms ceiling"
@@ -165,17 +168,17 @@ resolution:
     value: "22.5 s / 9,077 sites = 2.4788 ms/site saturated at concurrency 12 (n=27,228, 3 bit-identical runs)"
     per_site_latency: "p50 9 ms, p95 58 ms, p99 94, max 349 at concurrency 12 (S3a); p50 7.41, p95 396, max 1,423 serialized (S3b) — the 6.8x p95 divergence is concurrency, not the server"
     rule: "replaces the derived best-case per-site figure; concurrency does not rescue the budget: 2.4788 ms/site IS the saturated throughput"
-    boundary: "full-pass amortisation; the per-save loop against a warm document is M-RESOLVE-per-save (provisional, U6c.3b)"
+    boundary: "full-pass amortisation; the per-save loop against a warm document is M-RESOLVE-per-save (U6c.3b; final since the idle re-measure, 2026-11-29)"
   M-RESOLVE-per-save:
-    provisional: true
-    value: "stdlib (/usr/lib/python3.12, 496 saved files, 1,488 saves): per save p50 125.9 ms, p95 1,407.7, p99 3,819.8, max 7,360.5; per ref site p50 15.6 ms, p95 57.9, p99 101.6, max 370.6; 0 failed asks"
-    what: "the pipelined per-save loop against a warm document (SU-4): basedpyright 1.40.2 out of band, every file opened once (didOpen) and every ref site asked once by the verdict pass; then each save sends didChange with the full text and re-asks every ref site of that file at concurrency 12 (M-RESOLVE-warmup), one save at a time; per save = didChange to the last answer, per site = request to answer; 3 rounds; nearest-rank percentiles"
-    by_loc_p95_ms: { "<100": 119.0, "100-299": 318.5, "300-999": 842.6, "1000-2999": 2697.3, "3000+": 7143.6 }
-    by_sites_p95_ms: { "<10": 52.6, "10-49": 102.6, "50-199": 418.5, "200-724": 1140.5, "725+": 5478.0 }
-    second_corpus: "yggdrasil-monorepo (474 saved files, 1,422 saves): per save p50 211.3 ms, p95 3,352.8, p99 26,687.7, max 397,746.3; per site p50 37.3, p95 138.4; 2,207 asks timed out at 10 s, all in 10 files where every ask times out in every round (e.g. packages/stt-service/eval/w2/align_run.py, 100.1 s per save); without those 10 files per save p50 200.4, p95 2,100.0 ms"
-    load: "stdlib: loadavg 2.01 2.28 3.1 before, 4.57 2.36 2.61 after, MemAvailable 10,856 / 10,480 MB; yggdrasil: 5.71 5.93 4.56 / 7.33 6.34 4.61, 10,901 / 10,268 MB; other sprints shared the machine. An earlier stdlib run at loadavg 13.3 (before master 76df8ba) gave per save p95 1,478.7 ms but asyncio/tasks.py rounds of 2,231, 685, 654 ms: one loaded round decides a 3-round p95"
-    boundary: "Linux 7.0.0-43, AMD Ryzen 9 7900X (24 threads), 2026-11-29, tree bd1ae8d (master 76df8ba + U6c.3b); basedpyright out of band, NOT in the engine (U8); a save of one file, no cascade, no FalkorDB; PROVISIONAL until the controller re-measures on an idle machine"
-    source: "bun run harness:resolve [root]; cpg-loop reports/52-u6c.3b-probes/"
+    provisional: false
+    value: "stdlib (/usr/lib/python3.12, 496 saved files, 4,960 saves, 10 rounds, idle): per save p50 118.8 ms, p95 1,317.6, p99 3,684.0, max 7,228.2; per ref site p50 14.8 ms, p95 55.0, p99 95.6, max 507.2; 0 failed asks"
+    what: "the pipelined per-save loop against a warm document (SU-4): basedpyright 1.40.2 out of band, every file opened once (didOpen) and every ref site asked once by the verdict pass; then each save sends didChange with the full text and re-asks every ref site of that file at concurrency 12 (M-RESOLVE-warmup), one save at a time; per save = didChange to the last answer, per site = request to answer; 10 rounds (sprint 52's first run: 3); nearest-rank percentiles"
+    by_loc_p95_ms: { "<100": 111.8, "100-299": 298.9, "300-999": 794.8, "1000-2999": 2570.3, "3000+": 7099.8 }
+    by_sites_p95_ms: { "<10": 49.5, "10-49": 97.0, "50-199": 403.8, "200-724": 1101.7, "725+": 5141.0 }
+    second_corpus: "yggdrasil-monorepo (sprint 52, 3 rounds on a loaded machine; not re-measured idle; 474 saved files, 1,422 saves): per save p50 211.3 ms, p95 3,352.8, p99 26,687.7, max 397,746.3; per site p50 37.3, p95 138.4; 2,207 asks timed out at 10 s, all in 10 files where every ask times out in every round (e.g. packages/stt-service/eval/w2/align_run.py, 100.1 s per save); without those 10 files per save p50 200.4, p95 2,100.0 ms"
+    load: "stdlib idle re-measure (2026-11-29, master d6541f6): loadavg 1.32 2.49 3.87 before, 1.35 1.21 1.57 after, 13,626 / 13,264 MB available, no sprint running. Sprint 52's stdlib run (loadavg 2.01-4.57, 3 rounds) gave per save p95 1,407.7 ms, within about 7 percent; yggdrasil: 5.71 5.93 4.56 / 7.33 6.34 4.61, 10,901 / 10,268 MB; other sprints shared the machine. An earlier stdlib run at loadavg 13.3 (before master 76df8ba) gave per save p95 1,478.7 ms but asyncio/tasks.py rounds of 2,231, 685, 654 ms: one loaded round decides a 3-round p95"
+    boundary: "Linux 7.0.0-43, AMD Ryzen 9 7900X (24 threads), 2026-11-29, tree bd1ae8d (master 76df8ba + U6c.3b); basedpyright out of band, NOT in the engine (U8); a save of one file, no cascade, no FalkorDB. The stdlib numbers are the controller's idle re-measure on master d6541f6 (2026-11-29); the yggdrasil ones are sprint 52's"
+    source: "bun run harness:resolve [root] --rounds 10; cpg-loop reports/52-idle-remeasure/python3.12/ (stdlib) and reports/52-u6c.3b-probes/ (yggdrasil)"
   M-RESOLVE-lsp-loss:
     value: "the VS Code LSP route loses 13.4% of its own resolved statuses before they become edges (1,464 -> 1,268); the CLI loses 0%"
   M-RESOLVE-model-cap:
@@ -390,7 +393,7 @@ still_unmeasured:
   - { id: SU-1, gap: "cascade cost is a counterfactual measured against the 16-query path", when: "U7, after the atomic write and with the resolver present" }
   - { id: SU-2, gap: "behaviour above ~500k nodes; scaling has not plateaued (2.2x at 488k on an identical delta); SP9 stops at 500k", when: "U7 scale fixture; the one place a COMFORTABLE verdict could flip; DQ-10's reopen trigger" }
   - { id: SU-3, gap: "TypeScript resolution (both resolvers .py-gated); Pylance vs basedpyright", when: "U9 spike (TS); Pylance only if the parity decision is contested" }
-  - { id: SU-4, gap: "MEASURED (provisional) at U6c.3b: M-RESOLVE-per-save, with basedpyright out of band; the loop inside the engine with the U8 LSP link, and a save with cascade, remain unmeasured", when: "U8 (the LSP link in the engine) — finalises perFileMs" }
+  - { id: SU-4, gap: "MEASURED at U6c.3b (final since the idle re-measure, 2026-11-29): M-RESOLVE-per-save, with basedpyright out of band; the loop inside the engine with the U8 LSP link, and a save with cascade, remain unmeasured", when: "U8 (the LSP link in the engine) — finalises perFileMs" }
   - { id: SU-5, gap: "a human observer trial on the S4 images (n=0 subjects)", when: "optional; can only weaken the verdict" }
   - { id: SU-6, gap: "the expression tier as built rather than modelled", when: "only if the tier is ever enabled" }
   - { id: SU-7, gap: "storage/memory per tier (GRAPH.MEMORY USAGE reports at MB granularity and returned 1 for every spike graph)", when: "U7 with INFO memory deltas at scale" }
@@ -403,7 +406,7 @@ still_unmeasured:
 
 never_requote:
   - { figure: "~450 structural / ~3,000 expression nodes per 300-LOC file", replaced_by: "108–112 / 602–796 (M-SPARSITY-anchor-correction)" }
-  - { figure: "~11 files is where the 2 s budget breaks", replaced_by: "~725 ref sites ≈ ~1,300 changed Python LOC per save; cascade breaks at 3–5 files (M-BUDGET-break-points)" }
+  - { figure: "~11 files is where the 2 s budget breaks", replaced_by: "measured per save: ~1,037 ref sites ≈ ~2,500 changed Python LOC on the fitted mean, while at p95 one file of 1,000+ LOC already fails; cascade at the 900 ms perFileMs cap breaks past 2 files (M-BUDGET-break-points, M-BUDGET-assembled recut_u6c3b). The derived ~725 sites ≈ ~1,300 LOC is retired too" }
   - { figure: "the save budget is ~405 ms / headroom ~1,595 ms", replaced_by: "~1,674 ms p50 with the resolver at 88% (M-BUDGET-assembled)" }
   - { figure: "0.2 ref sites/LOC; ~200 call sites per 1,000 LOC; ~17 waves", replaced_by: "0.5585 sites/LOC and 2.4788 ms/site saturated (M-RESOLVE-density, M-RESOLVE-throughput)" }
   - { figure: "FalkorDB TIMEOUT default 1000 ms", replaced_by: "30000 default / 60000 max on v4.20.4 (M-FALKOR-timeout)" }

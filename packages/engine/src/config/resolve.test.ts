@@ -2,8 +2,9 @@
 // empty) > default; every key carries {value, layer, source}") and C-CLI (Provenanced, ResolvedConfig,
 // I-25). Expected defaults come from the sources, never from the code:
 //   - 03-architecture §9 sketch: watch 100/500/50, store.falkor 127.0.0.1:6382 graph cpg,
-//     resolve 500/250, consumers.inspect false; C-WATCH trailingMs 100 / ceilingMs 500;
-//     C-RESOLVE ResolveBudget perSiteMs 250 / perFileMs 500; C-CLI DEFAULT_STORE_PORT 6382 (I-16).
+//     resolve 900/250, consumers.inspect false; C-WATCH trailingMs 100 / ceilingMs 500;
+//     C-RESOLVE ResolveBudget perSiteMs 250 / perFileMs 900 (owner decision 3B, 2026-11-29: was
+//     500); C-CLI DEFAULT_STORE_PORT 6382 (I-16).
 //   - include: the sketch's "." (the whole root), spelled `**/*` in the walker's glob dialect;
 //     exclude and the 2 MiB size cap are the walker's defaults (U2a.2a).
 //   - consumers.store memory (falkor is U5), vscode false (the CLI is headless), store mode remote
@@ -88,7 +89,7 @@ describe('resolveConfig: built-in defaults', () => {
       queryTimeoutMs: builtIn(30000),
       // Controller decision 131: python-path's source roots default to auto.
       resolve: {
-        perFileMs: builtIn(500),
+        perFileMs: builtIn(900),
         perSiteMs: builtIn(250),
         python: { sourceRoots: builtIn('auto') },
       },
@@ -516,7 +517,7 @@ describe('toCpgConfigInput', () => {
       consumers: { inspect: true, store: 'falkor', vscode: false },
       store: { host: '127.0.0.1', port: 7000, graph: 'cpg', mode: 'remote' },
       queryTimeoutMs: 30000,
-      resolve: { perFileMs: 500, perSiteMs: 250, python: { sourceRoots: 'auto' } },
+      resolve: { perFileMs: 900, perSiteMs: 250, python: { sourceRoots: 'auto' } },
       watch: { trailingMs: 5, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
       analyze: {
         rules: {

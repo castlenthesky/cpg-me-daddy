@@ -1,5 +1,6 @@
 // REAL (U6c.3b, BMO-58; controller decision 151b and c): the 2 s statement and the break points,
 // re-cut from the measured per-save loop. It states numbers; it changes no code default.
+import { CONFIG_DEFAULTS } from '@cpg/engine';
 import type { WorkspacePath } from '@cpg/model';
 import { distribution, type Distribution, type LatencyReport } from './latency';
 
@@ -7,8 +8,8 @@ import { distribution, type Distribution, type LatencyReport } from './latency';
 export const BUDGET_MS = 2000;
 /** M-BUDGET-assembled's reference save. */
 export const REFERENCE_LOC = 1068;
-/** M-BUDGET-break-points' perFileMs (a plan figure; not yet a code setting, U8). */
-export const PLAN_PER_FILE_MS = 500;
+/** The engine's built-in resolve.perFileMs, 900 ms since owner decision 3B. */
+export const PLAN_PER_FILE_MS = CONFIG_DEFAULTS['resolve.perFileMs'];
 
 /** M-BUDGET-assembled's legs other than RESOLVE (06-measurements), in its order; 196 ms in all. */
 export const FIXED_LEGS: readonly { readonly leg: string; readonly ms: number }[] = [
@@ -46,7 +47,10 @@ export interface Fit {
 interface BreakPoints {
   /** null when the saves have fewer than 2 distinct site counts. */
   readonly fit: Fit | null;
-  /** Sites at which the fitted save reaches PLAN_PER_FILE_MS: (500 − a) / b; null without a fit or when b <= 0. */
+  /**
+   * Sites at which the fitted save reaches PLAN_PER_FILE_MS: (PLAN_PER_FILE_MS − a) / b; null
+   * without a fit or when b <= 0.
+   */
   readonly sitesAtPlanPerFileMs: number | null;
   /** Sites at which the fitted save reaches BUDGET_MS less the fixed legs (1,804 ms); null as above. */
   readonly sitesAtBudget: number | null;
