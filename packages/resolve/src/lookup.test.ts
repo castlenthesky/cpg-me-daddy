@@ -482,6 +482,8 @@ describe('createDefinitionLookup: dunderAll (decision 134)', () => {
 // 16     from .k import kk                            IMPORT:$root:5 #0 kk, the class's
 // 17 kk = None                                        MEMBER:kk, import_fallback
 // 18 def ngettext(): pass                             METHOD:ngettext, import_fallback
+// 19 from .slow import late                           IMPORT:$root:6 #0 late (importFallback; r2: before
+// 20 from .fast import late                           IMPORT:$root:7 #0 late    the unmarked site)
 const FB = wsPath('fb.py');
 const fbId = (rest: string) => `file:fb.py:${rest}`;
 const fbFqn = (rest: string) => `\`fb.py\`/${rest}`;
@@ -531,6 +533,8 @@ const FB_IMPORTS = [
   ['IMPORT:f:0', 12, fbId('METHOD:f'), [[from('local', 'solo'), false]]],
   ['IMPORT:$root:4', 14, FB_MODULE, [[from('s', 'solo'), true]]],
   ['IMPORT:$root:5', 16, fbId('TYPE_DECL:K'), [[from('k', 'kk'), false]]],
+  ['IMPORT:$root:6', 19, FB_MODULE, [[from('slow', 'late'), true]]],
+  ['IMPORT:$root:7', 20, FB_MODULE, [[from('fast', 'late'), false]]],
 ] as const;
 const labelOf = (container: string) =>
   container.includes(':METHOD:')
@@ -540,7 +544,7 @@ const labelOf = (container: string) =>
       : 'MODULE';
 const fb = extracted(FB, {
   nodes: [
-    node('MODULE', FB_MODULE, FB, [0, 0, 19, 0], { name: 'fb' }),
+    node('MODULE', FB_MODULE, FB, [0, 0, 21, 0], { name: 'fb' }),
     ...FB_DEFINERS.map(([rest, label, , name, row, fallback]) =>
       node(label, fbId(rest), FB, [row, 0, row, 20], { name, ...(fallback ? FALLBACK : {}) }),
     ),
@@ -615,6 +619,7 @@ describe('createDefinitionLookup: import fallbacks (decision 166)', () => {
       '_zoneinfo:extra:extra', // row 5's unmarked second name stays
       't:twice:twice', // marked, but no unmarked site binds twice
       's:solo:solo', // marked; the unmarked solo is the METHOD's
+      'fast:late:late', // r2 (review 8): the marked late is left out though the unmarked one is later
     ]);
   });
 });

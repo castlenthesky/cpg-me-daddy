@@ -152,6 +152,36 @@ const SOURCE = `${[
   /* 84 */ 'except ImportError:',
   /* 85 */ '    def inner():',
   /* 86 */ '        a13 = None',
+  // Round two (review 3, 4, 5, 7, 1): one statement in two entries, a second except clause, a for
+  // and a with body, an import in a def in the try body, and bound names out of import order.
+  /* 87 */ 'try:',
+  /* 88 */ '    import a14',
+  /* 89 */ 'except ImportError:',
+  /* 90 */ '    try:',
+  /* 91 */ '        import b14',
+  /* 92 */ '    except ImportError:',
+  /* 93 */ '        a14 = b14 = None',
+  /* 94 */ 'try:',
+  /* 95 */ '    import a15',
+  /* 96 */ 'except OSError:',
+  /* 97 */ '    a15 = 1',
+  /* 98 */ 'except ImportError:',
+  /* 99 */ '    a15 = 2',
+  /* 100 */ 'try:',
+  /* 101 */ '    for _ in range(1):',
+  /* 102 */ '        import a16',
+  /* 103 */ 'except ImportError:',
+  /* 104 */ '    with ctx():',
+  /* 105 */ '        a16 = None',
+  /* 106 */ 'try:',
+  /* 107 */ '    def inner17():',
+  /* 108 */ '        import a17',
+  /* 109 */ 'except ImportError:',
+  /* 110 */ '    a17 = None',
+  /* 111 */ 'try:',
+  /* 112 */ '    import e18, f18',
+  /* 113 */ 'except ImportError:',
+  /* 114 */ '    f18, e18 = None, None',
 ].join('\n')}\n`;
 
 /** An entry as `<statement's first row> <statement type> <names>`. */
@@ -187,6 +217,13 @@ describe('python.ts importFallbacks (decision 166)', () => {
       '81 expression_statement j12',
       '79 expression_statement j12',
       // Rows 82-86: a def in the handler binds `inner`; its body is its own scope: none.
+      // r2: row 93 for the outer try (a14) and again for the inner one (b14).
+      '93 expression_statement a14',
+      '93 expression_statement b14',
+      '99 expression_statement a15', // the ImportError clause only, not the OSError one
+      '105 expression_statement a16', // through a for in the body and a with in the handler
+      // Rows 106-110: the try body's import is a def's: no import name, no entry.
+      '114 expression_statement f18,e18', // the statement's order, not the import's
     ]);
   });
 
@@ -219,6 +256,11 @@ describe('Pass A and Pass B: import_fallback and importFallback (decision 166)',
         'MEMBER:K.i11',
         'MEMBER:j12', // row 79, the inner handler's
         'MEMBER:j12:1', // row 81, the outer handler's
+        'MEMBER:a14', // r2: row 93's MEMBER is a14, marked by the outer try's entry
+        'MEMBER:a15:1', // r2: row 99; row 97's MEMBER:a15 (except OSError) is not
+        'MEMBER:a16',
+        'MEMBER:f18',
+        'MEMBER:e18',
       ].toSorted(),
     );
     // Never `false`: a node without the mark has no such key (unmarked output is unchanged).
@@ -263,6 +305,24 @@ describe('Pass A and Pass B: import_fallback and importFallback (decision 166)',
   });
 });
 
+// Round two (review 9): the mark's place among IMPORT's properties when is_main_only is set too.
+describe('Pass B: import_fallback beside is_main_only (decision 166, 164b)', () => {
+  it('is_type_only, is_main_only, import_fallback, status, in that order', async () => {
+    const file = await extracted(
+      'if __name__ == "__main__":\n    try:\n        from a import f\n    except ImportError:\n        from b import f\n',
+    );
+    const imp = file.nodes.find((n) => n.id === 'file:fb.py:IMPORT:$root:1');
+    expect(Object.entries(imp?.properties ?? {})).toEqual([
+      ['source_text', 'b'],
+      ['imported_names', ['f']],
+      ['is_type_only', false],
+      ['is_main_only', true],
+      ['import_fallback', true],
+      ['status', 'ready'],
+    ]);
+  });
+});
+
 // boundLocally (decision 147b, 154) with decision 166: a fallback binding is left out of a function
 // scope's `bound` and a class body's bindings, so the name stays bound by an import alone there.
 const SCOPES = `${[
@@ -283,17 +343,23 @@ const SCOPES = `${[
   /* 14 */ '        q = None',
   /* 15 */ '    q = 2',
   /* 16 */ '    q()',
-  /* 17 */ 'class C:',
-  /* 18 */ '    try:',
-  /* 19 */ '        from a import k',
-  /* 20 */ '    except ImportError:',
-  /* 21 */ '        k = None',
-  /* 22 */ '    k()',
+  // r2 (a case of mine): a fallback statement's other target is no fallback: t stays bound.
+  /* 17 */ '    try:',
+  /* 18 */ '        from a import s',
+  /* 19 */ '    except ImportError:',
+  /* 20 */ '        s = t = None',
+  /* 21 */ '    t()',
+  /* 22 */ 'class C:',
   /* 23 */ '    try:',
-  /* 24 */ '        from a import m',
-  /* 25 */ '    except:',
-  /* 26 */ '        m = None',
-  /* 27 */ '    m()',
+  /* 24 */ '        from a import k',
+  /* 25 */ '    except ImportError:',
+  /* 26 */ '        k = None',
+  /* 27 */ '    k()',
+  /* 28 */ '    try:',
+  /* 29 */ '        from a import m',
+  /* 30 */ '    except:',
+  /* 31 */ '        m = None',
+  /* 32 */ '    m()',
 ].join('\n')}\n`;
 
 describe('boundLocally with import fallbacks (decisions 147b, 154, 166)', () => {
@@ -306,6 +372,7 @@ describe('boundLocally with import fallbacks (decisions 147b, 154, 166)', () => 
       'g undefined', // f: import, then a fallback def
       'h true', // except Exception: the def binds h locally
       'q true', // the later `q = 2` binds q locally whatever the fallback
+      't true', // r2: `s = t = None` rebinds s as a fallback, and binds t locally
       'k undefined', // class C: import, then a fallback assignment
       'm true', // a bare except: the assignment binds m in the class body
     ]);
@@ -323,9 +390,28 @@ describe('boundLocally with import fallbacks (decisions 147b, 154, 166)', () => 
       };
     });
     expect(got).toStrictEqual({
-      bound: ['h', 'q'],
-      imported: ['g', 'h', 'q'],
+      bound: ['h', 'q', 't'],
+      imported: ['g', 'h', 'q', 's'],
       classBindings: ['k true', 'm true', 'm false'],
     });
+  });
+
+  // Round two (review 6): a def that is itself a fallback statement keeps its own body's bindings;
+  // only the try statements of a body's own scope count.
+  it("a fallback def's own scope: its body's binding of its name stays bound", async () => {
+    const got = await withRoot(
+      'try:\n    from a import r\nexcept ImportError:\n    def r():\n        r = 1\n',
+      (root) => {
+        const handler = root.namedChildren[0]?.namedChildren.find(
+          (c) => c.type === 'except_clause',
+        );
+        const def = handler?.namedChildren
+          .find((c) => c.type === 'block')
+          ?.namedChildren.find((c) => c.type === 'function_definition');
+        const scope = def === undefined ? undefined : pythonAdapter.functionScope?.(def);
+        return [scope?.bound, scope?.imported];
+      },
+    );
+    expect(got).toStrictEqual([['r'], []]);
   });
 });

@@ -569,6 +569,7 @@ const FALLBACK_ROWS = table(`
 a fallback site does not shadow the try body's binding    | main.py | from fast import f; from slow import f !fallback; call f                      | fast.py:f slow.py:f,g            |  |  | fast.py f 0.8
 without the mark the last binding decides                  | main.py | from fast import f; from slow import f; call f                                | fast.py:f slow.py:f,g            |  |  | slow.py f 0.8
 the try body's unresolved import leaves the name unbound   | main.py | from _c import f; from slow import f !fallback; call f                        | slow.py:f,g                      |  |  | no-definition
+r2: unbound in a METHOD, before the same-file def (rule 1)  | main.py | in m: from _c import f; in m: from slow import f !fallback; in m: call f      | slow.py:f,g main.py:f            |  |  | no-definition
 a fallback site binds when its scope has no binding yet    | main.py | from slow import f !fallback; call f                                          | slow.py:f,g                      |  |  | slow.py f 0.8
 in a METHOD                                                | main.py | in m: from fast import f; in m: from slow import f !fallback; in m: call f    | fast.py:f slow.py:f,g            |  |  | fast.py f 0.8
 per scope: a $root binding leaves a METHOD's fallback free | main.py | from fast import f; in m: from slow import f !fallback; in m: call f          | fast.py:f slow.py:f,g            |  |  | slow.py f 0.8
@@ -617,7 +618,7 @@ describe('PythonPathResolver: one site at a time', () => {
       FALLBACK_ROWS,
     ];
     expect(rows.map((t) => t.length)).toEqual([
-      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 10,
+      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11,
     ]);
   });
 });
