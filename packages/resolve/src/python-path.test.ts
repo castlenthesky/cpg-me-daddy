@@ -487,6 +487,11 @@ yggdrasil clients/openai.py: not itself                 | clients/openai.py | fr
 a plain module's directory: its re-export's last root   | main.py           | from tools.m import X           | tools/m.py: tools/helper.py:X                                  |  |     | tools/helper.py X 0.6     | tools/m.py: from helper import X
 the root beats a plain module's directory for its re-export | main.py       | from tools.m import X           | tools/m.py: tools/helper.py:X helper.py:X                      |  |     | helper.py X 0.6           | tools/m.py: from helper import X
 a package's absolute wildcard skips its directory       | main.py           | from pkg import X               | pkg/__init__.py: pkg/w.py:X w.py:X                             |  |     | w.py X 0.6                | pkg/__init__.py: from w import *
+a package's re-export never searches its own directory (r2) | main.py     | from pkg import X               | pkg/__init__.py: pkg/helpers.py:X                              |  |     | module-not-found          | pkg/__init__.py: from helpers import X
+a package's wildcard never searches its own directory (r2) | main.py      | from pkg import X               | pkg/__init__.py: pkg/w.py:X                                    |  |     | name-not-exported         | pkg/__init__.py: from w import *
+a plain module's absolute wildcard: its directory last (r2) | main.py     | from tools.m import X           | tools/m.py: tools/w.py:X                                       |  |     | tools/w.py X 0.6          | tools/m.py: from w import *
+an ancestor directory is never searched (r2)            | app/sub/main.py   | from util import helper         | app/util.py:helper                                             |  |     | module-not-found
+a package's file finds a module under sourceRoots (r2)  | app/main.py       | from util import helper         | app/__init__.py: lib/util.py:helper                            |  | lib | lib/util.py helper 0.6
 `);
 
 // Decision 163b (U6c.2d, PEP 420): `from . import N` (or `from .. import N`) whose base holds no
@@ -518,6 +523,8 @@ an earlier wildcard lacking N: the submodule       | main.py         | from app 
 two own from-dot imports after an earlier binding  | main.py         | from app import core                        | app/__init__.py: app/impl.py:core app/core.py:   |  |  | app/impl.py core 0.6 | app/__init__.py: from .impl import core; app/__init__.py: from . import core; app/__init__.py: from . import core
 the package's own site answers the earlier binding | app/__init__.py | from .impl import core; from . import core  | app/__init__.py: app/impl.py:core app/core.py:   |  |  | app/impl.py core 0.6 | app/__init__.py: from .impl import core; app/__init__.py: from . import core
 a call after the package's own from-dot import     | app/__init__.py | from .impl import core; from . import core; call core | app/__init__.py: app/impl.py:core app/core.py: | | | app/impl.py core 0.8 | app/__init__.py: from .impl import core; app/__init__.py: from . import core
+a binding after the own from-dot import decides (r2)  | main.py         | from app import core                        | app/__init__.py: app/impl.py:core app/core.py:   |  |  | app/impl.py core 0.6 | app/__init__.py: from . import core; app/__init__.py: from .impl import core
+an earlier wildcard that only imports N answers (r2, 136) | main.py     | from app import core                        | app/__init__.py: app/impl.py: app/deep.py:core app/core.py: |  |  | app/deep.py core 0.6 | app/__init__.py: from .impl import *; app/impl.py: from .deep import core; app/__init__.py: from . import core
 `);
 
 // Decision 136 (U6c.2d): a wildcard's module W exports the names it binds by import too: an
@@ -547,6 +554,7 @@ a package wildcard whose module imports a submodule | main.py | from app import 
 its import as the fifth hop, after a fourth-hop wildcard | main.py | from a1 import X | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py:X                    |  |  | a6.py X 0.6             | ${A4W}
 its import as a sixth hop: reexport-depth          | main.py | from a1 import X       | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X             |  |  | reexport-depth          | ${A5W}; a6.py: from a7 import X
 a call through a wildcard's import-bound name      | main.py | from app import Engine; call Engine | app/__init__.py: app/core.py: app/impl.py:Engine |  |  | app/impl.py Engine 0.8  | app/__init__.py: from .core import *; app/core.py: from .impl import Engine
+a chained wildcard, its inner __all__ non-literal, decides (r2) | main.py | from app import Engine | app/__init__.py: app/a.py:Engine app/core.py: app/mid.py: app/impl.py:Engine |  |  | name-not-exported | app/__init__.py: from .a import Engine; app/__init__.py: from .core import *; app/core.py: from .mid import *; app/mid.py: from .impl import Engine | app/mid.py: dynamic
 `);
 
 describe('PythonPathResolver: one site at a time', () => {
@@ -585,7 +593,7 @@ describe('PythonPathResolver: one site at a time', () => {
       OWN_SUBMODULE_ROWS,
       WILDCARD_IMPORT_ROWS,
     ];
-    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31, 12, 13, 36, 11, 14, 8, 8, 19]);
+    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 20]);
   });
 });
 
@@ -642,6 +650,9 @@ an earlier binding that fails: hop 0's module (135)        | main.py     | from 
 an earlier aliased from-dot import: hop 0's module (135)   | main.py     | from app import c    | app/__init__.py: app/core.py: app/c.py:  |  |  | module-binding app/__init__.py   | app/__init__.py: from . import core as c; app/__init__.py: from . import c
 a wildcard's import-bound module: hop 0's module (136)     | main.py     | from app import util   | app/__init__.py: app/core.py: util.py: |  |  | module-binding app/__init__.py   | app/__init__.py: from .core import *; app/core.py: import util
 a wildcard's failing import: hop 0's module (136)          | main.py     | from app import Engine | app/__init__.py: app/core.py:          |  |  | module-not-found app/__init__.py | app/__init__.py: from .core import *; app/core.py: from .gone import Engine
+an earlier binding of another name: the submodule (r2, 135) | main.py   | from app import core | app/__init__.py: app/impl.py:other app/core.py: |  |  | module-binding app/core.py | app/__init__.py: from .impl import other; app/__init__.py: from . import core
+an earlier wildcard lacking N: the submodule (r2, 135)    | main.py     | from app import core | app/__init__.py: app/impl.py:other app/core.py: |  |  | module-binding app/core.py | app/__init__.py: from .impl import *; app/__init__.py: from . import core
+a namespace sibling: .py beats __init__.pyi (r2, 163b)    | ns/a.py     | from . import b      | ns/b.py: ns/b/__init__.pyi: |  |  | module-binding ns/b.py
 `);
 
 const moduleOf = (r: Resolution): string =>
@@ -660,7 +671,7 @@ describe('PythonPathResolver: the module an unresolved import found (decisions 1
   );
 
   it('the table holds every row it was written with', () => {
-    expect([MODULE_ROWS.length, PART_R_MODULE_ROWS.length]).toEqual([30, 12]);
+    expect([MODULE_ROWS.length, PART_R_MODULE_ROWS.length]).toEqual([30, 15]);
   });
 });
 
