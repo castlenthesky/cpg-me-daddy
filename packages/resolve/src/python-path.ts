@@ -46,6 +46,24 @@ function isPackageInit(filePath: WorkspacePath): boolean {
   return base === '__init__.py' || base === '__init__.pyi';
 }
 
+/** The package file of directory `dir`: `dir/__init__.py`, else `dir/__init__.pyi`, if indexed. */
+function packageInit(dir: string, definitions: DefinitionLookup): WorkspacePath | undefined {
+  return firstIndexed([joinPath(dir, '__init__.py'), joinPath(dir, '__init__.pyi')], definitions);
+}
+
+/** An unresolved answer at hop 0 names the module its own binding found (decisions 148, 155). */
+function atHop0(hops: number, answer: Resolution, module: WorkspacePath): Resolution {
+  if (hops === 0 && answer.status === 'unresolved') return { ...answer, module };
+  return answer;
+}
+
+function nameVisible(file: WorkspacePath, name: string, definitions: DefinitionLookup): boolean {
+  const listed = definitions.dunderAll(file);
+  if (listed === null) return true;
+  if (listed === undefined) return !name.startsWith('_');
+  return listed.includes(name);
+}
+
 function firstIndexed(
   candidates: readonly string[],
   definitions: DefinitionLookup,
@@ -90,52 +108,66 @@ export interface PythonPathOptions {
  * Paths are WorkspacePaths. The directory of `a/b.py` is `a`; of `b.py`, the root (written `''`
  * here, so `''` joined with `x.py` is `x.py`). The module `a.b` UNDER a directory D is the first of
  * `D/a/b/__init__.py`, `D/a/b.py`, `D/a/b/__init__.pyi`, `D/a/b.pyi` that `definitions.isIndexed`
- * (a package beats a module file, as CPython's FileFinder; `.py` beats `.pyi`). A module is FOUND as
- * that file:
- * - absolute (`relativeDepth` 0): the module under each root in order, the first found: the
- *   importing file's directory (the archive's rule for a flat `src/` a checker misses), the root
- *   `''`, `src`, then `options.sourceRoots` in order;
+ * (a package beats a module file, as CPython's FileFinder; `.py` beats `.pyi`). A directory D is a
+ * PACKAGE when `D/__init__.py` or `D/__init__.pyi` is indexed. A module is FOUND as that file:
+ * - absolute (`relativeDepth` 0): the module under each root in order, the first found: the root
+ *   `''`, `src`, `options.sourceRoots` in order, then the importing file's directory when it is
+ *   not a package (controller decision 163a: Python 3 never searches a package's own directory
+ *   for an absolute import; a plain directory, as a run script's, is searched last);
  * - relative (`relativeDepth` n >= 1): the base is the importing file's directory with n - 1 trailing
  *   segments removed; when fewer than n - 1 remain (above the root), nothing is found. An empty
  *   module (`from . import x`) is the base's own package: `base/__init__.py`, else
  *   `base/__init__.pyi`. Otherwise the module under the base (never the absolute roots).
  *
- * An `import` site, by its `importBinding` (with re-exports, controller decisions 130, 134):
+ * An `import` site, by its `importBinding` (with re-exports, controller decisions 130, 134, 135,
+ * 136):
  * - none: unresolved `no-definition`;
  * - otherwise, answer binding B read from file F with hop count h (0 for the site's own binding):
  *   - `imported` `*`: unresolved `wildcard`;
- *   - module not found from F: unresolved `module-not-found`;
- *   - found as file M:
- *     - no `imported` (a whole-module import, `import a.b`): unresolved `module-binding` (modules
- *       are not answered as symbols);
- *     - `symbolNamed(M, imported)` is an fqn: `resolved`, target `{ fqn, filePath: M }`, confidence
- *       0.6;
- *     - else let N = `imported` and take the last element B' of `definitions.importBindings(M)`
- *       such that either:
- *       - B' is not a wildcard (`B'.imported !== '*'`) and `B'.local === N`; or
- *       - B' is a wildcard (`B'.imported === '*'`), W = `findModule(M, B'.module,
- *         B'.relativeDepth)` is found, `definitions.symbolNamed(W, N)` is an fqn, and with A =
- *         `definitions.dunderAll(W)`: A is `null`, or A is an array that includes N, or A is
- *         `undefined` and N does not start with `_` (M's own `dunderAll` is never read; a wildcard
- *         whose module is not found, lacks N, or omits N is not a candidate).
- *       Then:
- *       - B' not a wildcard, and not M's own unaliased submodule import (`B'.module === ''` and
- *         `B'.imported === B'.local` and `findModule(M, '', B'.relativeDepth) === M`; an aliased
- *         `from . import core as c` is followed): unresolved `reexport-depth` when `h === 5`, else
- *         the answer of B' read from M with `h + 1` (for the original ref);
- *       - B' a wildcard: unresolved `name-not-exported` when A is `null`; else unresolved
- *         `reexport-depth` when `h === 5`; else `resolved`, target `{ fqn: symbolNamed(W, N),
- *         filePath: W }`, confidence 0.6;
- *     - else (no such B', or B' was M's own unaliased submodule import) when M is a package's
- *       `__init__.py`/`__init__.pyi` and the module `imported` under M's directory is found:
- *       unresolved `module-binding` (a submodule);
- *     - else unresolved `name-not-exported`.
- * - `module` (controller decisions 148, 155): an `unresolved` answer whose own binding (h = 0) found
- *   its module M carries `module`: the submodule file found under M's directory when the answer is
- *   the submodule `module-binding` at h = 0, else M (a whole-module import, `name-not-exported`,
- *   `reexport-depth`, and every answer reached through a re-export, whatever its reason). A
- *   `wildcard` answer, a `module-not-found` at h = 0, a `resolved` answer and a site with no
- *   `importBinding` carry none.
+ *   - module not found from F: when `B.module` is empty, `B.relativeDepth` >= 1 and the module
+ *     `imported` under B's base is found as file S (a PEP 420 namespace package's submodule, its
+ *     base holding no `__init__`; decision 163b): unresolved `module-binding`; else unresolved
+ *     `module-not-found`;
+ *   - found as file M: no `imported` (a whole-module import, `import a.b`): unresolved
+ *     `module-binding` (modules are not answered as symbols); else NAME N = `imported` IN M at h:
+ *
+ * Name N in module file M at hop count h:
+ * - `symbolNamed(M, N)` is an fqn: `resolved`, target `{ fqn, filePath: M }`, confidence 0.6;
+ * - else take the last element B' of `definitions.importBindings(M)` such that either:
+ *   - B' is not a wildcard (`B'.imported !== '*'`), `B'.local === N`, and B' is not M's own
+ *     unaliased submodule import (`B'.module === ''` and `B'.imported === B'.local` and
+ *     `findModule(M, '', B'.relativeDepth) === M`): that one is passed over, so an earlier binding
+ *     of N in M decides (decision 135); an aliased `from . import core as c` is a candidate; or
+ *   - B' is a wildcard (`B'.imported === '*'`), W = `findModule(M, B'.module, B'.relativeDepth)` is
+ *     found, W BINDS N, and N is VISIBLE in W (M's own `dunderAll` is never read; a wildcard whose
+ *     module is not found, binds no N, or hides it is not a candidate).
+ *   Then:
+ *   - B' not a wildcard: unresolved `reexport-depth` when `h === 5`, else the answer of B' read
+ *     from M with `h + 1` (for the original ref);
+ *   - B' a wildcard: unresolved `name-not-exported` when `dunderAll(W)` is `null`; else unresolved
+ *     `reexport-depth` when `h === 5`; else name N in W at `h + 1`;
+ * - else (no such B') when M is a package's `__init__.py`/`__init__.pyi` and the module N under
+ *   M's directory is found: unresolved `module-binding` (a submodule);
+ * - else unresolved `name-not-exported`.
+ *
+ * N is VISIBLE in W when, with A = `definitions.dunderAll(W)`: A is `null`, or A is an array that
+ * includes N, or A is `undefined` and N does not start with `_`. W BINDS N (decision 136: a
+ * wildcard copies the names W binds by import too) when `symbolNamed(W, N)` is an fqn, or some
+ * non-wildcard element of `importBindings(W)` has `local === N`, or some wildcard element's module
+ * W2 (`findModule(W, ...)`) is found, N is visible in W2, and W2 binds N; no file is asked twice
+ * in one such question, so a wildcard cycle binds nothing more.
+ *
+ * `module` (controller decisions 148, 155): an `unresolved` answer whose own binding (h = 0) found
+ * its module M carries `module`: the submodule file found under M's directory when the answer is
+ * the submodule `module-binding` at h = 0, else M (a whole-module import, `name-not-exported`,
+ * `reexport-depth`, and every answer reached through a re-export or a wildcard, whatever its
+ * reason). An answer whose own binding found no module carries the namespace submodule S when it
+ * is that `module-binding` at h = 0 (decision 163b), else none. A `wildcard` answer, a
+ * `module-not-found` at h = 0, a `resolved` answer and a site with no `importBinding` carry none.
+ *
+ * Not covered: controller decision 163c (a name bound by an import in a `try:` body and again in its
+ * `except ImportError:` handler answers the try body's binding) needs try/except structure that no
+ * RefSite or DefinitionLookup carries, so the last binding still decides there.
  *
  * Per-scope import bindings (controller decisions 129, 133): each `import` site binds
  * `importBinding.local` (a wildcard binds nothing) in its own `ref.scope` (`$root`, a METHOD's id,
@@ -303,18 +335,50 @@ export class PythonPathResolver implements Resolver {
       binding.relativeDepth,
       definitions,
     );
-    if (moduleFile === undefined) return unresolved(ref, this.id, 'module-not-found');
-    const at0 = (answer: Resolution, module: WorkspacePath = moduleFile): Resolution =>
-      hops === 0 && answer.status === 'unresolved' ? { ...answer, module } : answer;
-    if (binding.imported === undefined) {
-      return at0(unresolved(ref, this.id, 'module-binding'));
+    if (moduleFile === undefined) {
+      return this.namespaceSubmodule(fromFile, ref, binding, definitions, hops);
     }
-    const fqn = definitions.symbolNamed(moduleFile, binding.imported);
-    if (fqn !== undefined) {
+    if (binding.imported === undefined) {
+      return atHop0(hops, unresolved(ref, this.id, 'module-binding'), moduleFile);
+    }
+    return this.resolveName(moduleFile, binding.imported, ref, definitions, hops);
+  }
+
+  /** PEP 420: `from . import N` whose base holds no `__init__` is the sibling module (decision 163b). */
+  private namespaceSubmodule(
+    fromFile: WorkspacePath,
+    ref: RefSite,
+    binding: ImportBindingRef,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
+    const imported = binding.imported;
+    if (binding.module === '' && binding.relativeDepth >= 1 && imported !== undefined) {
+      const base = ascend(dirOf(fromFile), binding.relativeDepth - 1);
+      if (base !== undefined) {
+        const sibling = findUnder(base, imported, definitions);
+        if (sibling !== undefined) {
+          return atHop0(hops, unresolved(ref, this.id, 'module-binding'), sibling);
+        }
+      }
+    }
+    return unresolved(ref, this.id, 'module-not-found');
+  }
+
+  /** Name N in module file M at hop h (decisions 130, 134, 135, 136). */
+  private resolveName(
+    moduleFile: WorkspacePath,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
+    const defined = definitions.symbolNamed(moduleFile, name);
+    if (defined !== undefined) {
       return {
         refId: ref.id,
         status: 'resolved',
-        target: { fqn, filePath: moduleFile },
+        target: { fqn: defined, filePath: moduleFile },
         resolvedBy: this.id,
         confidence: 0.6,
       };
@@ -324,10 +388,15 @@ export class PythonPathResolver implements Resolver {
       const candidate = bindings[i];
       if (candidate === undefined) continue;
       if (candidate.imported !== '*') {
-        if (candidate.local !== binding.imported) continue;
-        if (this.isOwnSubmoduleImport(moduleFile, candidate, definitions)) break;
+        if (candidate.local !== name) continue;
+        // Decision 135: passed over, so an earlier binding of N decides; none: the submodule rule.
+        if (this.isOwnSubmoduleImport(moduleFile, candidate, definitions)) continue;
         if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
-        return at0(this.resolveBinding(moduleFile, ref, candidate, definitions, hops + 1));
+        return atHop0(
+          hops,
+          this.resolveBinding(moduleFile, ref, candidate, definitions, hops + 1),
+          moduleFile,
+        );
       }
       const wildcardFile = this.findModule(
         moduleFile,
@@ -335,31 +404,50 @@ export class PythonPathResolver implements Resolver {
         candidate.relativeDepth,
         definitions,
       );
-      if (wildcardFile === undefined) continue;
-      const wildcardFqn = definitions.symbolNamed(wildcardFile, binding.imported);
-      if (wildcardFqn === undefined) continue;
-      const all = definitions.dunderAll(wildcardFile);
-      const visible =
-        all === null ||
-        (all === undefined ? !binding.imported.startsWith('_') : all.includes(binding.imported));
-      if (!visible) continue;
-      if (all === null) return at0(unresolved(ref, this.id, 'name-not-exported'));
+      if (wildcardFile === undefined || !nameVisible(wildcardFile, name, definitions)) continue;
+      if (!this.moduleBinds(wildcardFile, name, definitions, new Set())) continue;
+      if (definitions.dunderAll(wildcardFile) === null) {
+        return atHop0(hops, unresolved(ref, this.id, 'name-not-exported'), moduleFile);
+      }
       if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
-      return {
-        refId: ref.id,
-        status: 'resolved',
-        target: { fqn: wildcardFqn, filePath: wildcardFile },
-        resolvedBy: this.id,
-        confidence: 0.6,
-      };
+      return atHop0(
+        hops,
+        this.resolveName(wildcardFile, name, ref, definitions, hops + 1),
+        moduleFile,
+      );
     }
     const submodule = isPackageInit(moduleFile)
-      ? findUnder(dirOf(moduleFile), binding.imported, definitions)
+      ? findUnder(dirOf(moduleFile), name, definitions)
       : undefined;
     if (submodule !== undefined) {
-      return at0(unresolved(ref, this.id, 'module-binding'), submodule);
+      return atHop0(hops, unresolved(ref, this.id, 'module-binding'), submodule);
     }
-    return at0(unresolved(ref, this.id, 'name-not-exported'));
+    return atHop0(hops, unresolved(ref, this.id, 'name-not-exported'), moduleFile);
+  }
+
+  /**
+   * Whether W binds N, counting names it binds by import (decision 136). A file is asked once per
+   * question, so a wildcard cycle binds nothing more.
+   */
+  private moduleBinds(
+    file: WorkspacePath,
+    name: string,
+    definitions: DefinitionLookup,
+    visited: Set<WorkspacePath>,
+  ): boolean {
+    if (visited.has(file)) return false;
+    visited.add(file);
+    if (definitions.symbolNamed(file, name) !== undefined) return true;
+    for (const binding of definitions.importBindings(file)) {
+      if (binding.imported !== '*') {
+        if (binding.local === name) return true;
+        continue;
+      }
+      const next = this.findModule(file, binding.module, binding.relativeDepth, definitions);
+      if (next === undefined || !nameVisible(next, name, definitions)) continue;
+      if (this.moduleBinds(next, name, definitions, visited)) return true;
+    }
+    return false;
   }
 
   private resolveCall(
@@ -435,15 +523,12 @@ export class PythonPathResolver implements Resolver {
     if (relativeDepth >= 1) {
       const base = ascend(fileDir, relativeDepth - 1);
       if (base === undefined) return undefined;
-      if (module === '') {
-        return firstIndexed(
-          [joinPath(base, '__init__.py'), joinPath(base, '__init__.pyi')],
-          definitions,
-        );
-      }
+      if (module === '') return packageInit(base, definitions);
       return findUnder(base, module, definitions);
     }
-    for (const root of [fileDir, '', 'src', ...this.sourceRoots]) {
+    // Decision 163a: `''`, `src`, sourceRoots, then this file's directory unless that directory is a package.
+    const ownDirectory = packageInit(fileDir, definitions) === undefined ? [fileDir] : [];
+    for (const root of ['', 'src', ...this.sourceRoots, ...ownDirectory]) {
       const found = findUnder(root, module, definitions);
       if (found !== undefined) return found;
     }
