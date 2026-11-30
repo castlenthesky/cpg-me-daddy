@@ -13,6 +13,7 @@ import type {
   BuiltinTarget,
   CallInfo,
   CallKind,
+  ClassScope,
   ContainerKind,
   CoverageManifest,
   DeclarationInfo,
@@ -441,17 +442,24 @@ function readLiteralAll(value: SyntaxNode | undefined): readonly string[] | unde
 }
 
 /**
- * An `expression_statement` whose first named child is an `assignment` with an `identifier` `left`
- * (`X = 1`, `X: int = 1`, `X: int`, the first name of `a = b = 1`): a MEMBER named by it, typeText its
- * `type` field (omitted when absent or containing U+0000; decision 115, C-EXTRACT I19), value its
- * `right` field when present. Only when `container` is `'MODULE'`, `left.text` is `'__all__'`, and
- * `right` is a `list`, a `tuple` or an `expression_list` (an unparenthesized tuple, `'a', 'b'`)
- * whose named children (ignoring `comment` nodes) are all `string`
- * nodes matching `^[uUrR]?('''|"""|'|")(NAME)\1$` with `NAME` a Python identifier
- * (`[\p{ID_Start}_][\p{ID_Continue}]*`), `allNames` holds those names in order (`[]` for an empty
- * list or tuple; decision 134); in every other case there is no `allNames`. A `left` identifier
- * whose text is `''` (a MISSING identifier is zero-width) gives undefined (decision 118). A tuple,
- * attribute or augmented assignment, or any other statement, is undefined.
+ * An `expression_statement` whose first named child is an `assignment`:
+ * - with an `identifier` `left` (`X = 1`, `X: int = 1`, `X: int`, the first name of `a = b = 1`): a
+ *   MEMBER named by it, typeText its `type` field (omitted when absent or containing U+0000; decision
+ *   115, C-EXTRACT I19), value its `right` field when present. Only when `container` is `'MODULE'`,
+ *   `left.text` is `'__all__'`, and `right` is a `list`, a `tuple` or an `expression_list` (an
+ *   unparenthesized tuple, `'a', 'b'`) whose named children (ignoring `comment` nodes) are all
+ *   `string` nodes matching `^[uUrR]?('''|"""|'|")(NAME)\1$` with `NAME` a Python identifier
+ *   (`[\p{ID_Start}_][\p{ID_Continue}]*`), `allNames` holds those names in order (`[]` for an empty
+ *   list or tuple; decision 134); in every other case there is no `allNames`. A `left` identifier
+ *   whose text is `''` (a MISSING identifier is zero-width) gives undefined (decision 118).
+ * - with a `pattern_list`, `tuple_pattern` or `list_pattern` `left` (controller decision 137: `A, B =
+ *   ...`, `(A, B) = ...`, `[A, B] = ...`, nested, `A, *rest = ...`; the grammar reads `(A) = 1` as a
+ *   tuple_pattern too): the target names of `left` (functionScope's rule), in source order. None
+ *   (every target an attribute or a subscript): undefined. Else a MEMBER named by the first,
+ *   `moreNames` the rest when there are any, value its `right` field when present; no typeText and
+ *   no allNames.
+ * Any other `left` (an attribute, a subscript), an augmented assignment, or any other statement, is
+ * undefined.
  */
 function classifyAssignment(node: SyntaxNode, container: ContainerKind): MemberInfo | undefined {
   const inner = node.namedChildren[0];
@@ -474,10 +482,21 @@ function classifyAssignment(node: SyntaxNode, container: ContainerKind): MemberI
 }
 
 /**
+ * A `type_alias_statement` (PEP 695, controller decision 137): when its `left` field is a `type` whose
+ * first named child is an `identifier` (`type X = int`), or a `generic_type` whose first named child
+ * is one (`type Y[T] = list[T]`), and that identifier's text is not `''`: a MEMBER named by it, value
+ * its `right` field when present, no typeText and no allNames. Anything else is undefined.
+ */
+function classifyTypeAlias(_node: SyntaxNode): MemberInfo | undefined {
+  // SEAT (U6c.2d): today's answer, no MEMBER, until implemented
+  return undefined;
+}
+
+/**
  * The declaration table (sparse by design: anything else is undefined): `function_definition`,
- * `class_definition`, an assignment `expression_statement`, and a `decorated_definition`, which is
- * whatever its `definition` field (a function or a class) classifies as in the same container, so the
- * walker gives it the decorated range (decision 107).
+ * `class_definition`, an assignment `expression_statement`, a `type_alias_statement` (decision 137),
+ * and a `decorated_definition`, which is whatever its `definition` field (a function or a class)
+ * classifies as in the same container, so the walker gives it the decorated range (decision 107).
  */
 function classify(node: SyntaxNode, container: ContainerKind): DeclarationInfo | undefined {
   switch (node.type) {
@@ -487,6 +506,8 @@ function classify(node: SyntaxNode, container: ContainerKind): DeclarationInfo |
       return classifyClass(node);
     case 'expression_statement':
       return classifyAssignment(node, container);
+    case 'type_alias_statement':
+      return classifyTypeAlias(node);
     case 'decorated_definition': {
       const definition = node.childForFieldName('definition');
       return definition === null ? undefined : classify(definition, container);
@@ -952,10 +973,11 @@ function collectScopeBindings(root: SyntaxNode | null): {
  *
  * Nodes that open one:
  * - `function_definition` (also reached through a `decorated_definition`'s `definition`; a decorated
- *   class is undefined): `bound` is the name of each parameter in its `parameters` field (an
- *   identifier, `typed_parameter`, `default_parameter`, `typed_default_parameter`,
- *   `list_splat_pattern` or `dictionary_splat_pattern`, as Pass A's PARAM reads it; separators bind
- *   nothing), plus every binding of its `body` (below). `imported` is the body's import names.
+ *   class is undefined): `bound` is the type parameter names of its `type_parameters` field (below,
+ *   decision 154), plus the name of each parameter in its `parameters` field (an identifier,
+ *   `typed_parameter`, `default_parameter`, `typed_default_parameter`, `list_splat_pattern` or
+ *   `dictionary_splat_pattern`, as Pass A's PARAM reads it; separators bind nothing), plus every
+ *   binding of its `body` (below). `imported` is the body's import names.
  *   `outside` is `[]` (Pass B walks only the body).
  * - `lambda`: `bound` is its `parameters`' names (as above) plus every binding of its `body`
  *   (below); `imported` is `[]`; `outside` is `[the parameters node]` when it has one (a default is
@@ -977,6 +999,9 @@ function collectScopeBindings(root: SyntaxNode | null): {
  *   of its `alias` field, then search on;
  * - `named_expression` (a walrus, also inside a comprehension): its `name` identifier, then search on;
  * - `delete_statement`: the target names of each named child;
+ * - `case_clause` (decision 154): the capture names (below) of each of its `case_pattern` named
+ *   children, then search on (its guard and body);
+ * - `type_alias_statement` (decision 154): its name, as classifyTypeAlias reads it; not searched;
  * - `function_definition`, `class_definition`: its `name` identifier; not searched (its own scope;
  *   a `decorated_definition` is searched, so its decorators are, then its definition counts);
  * - `lambda`: not bound itself; only its `parameters` field is searched (defaults);
@@ -986,8 +1011,23 @@ function collectScopeBindings(root: SyntaxNode | null): {
  *   `bound`; not searched.
  * A comprehension inside the region is searched like anything else (its walrus targets count), but
  * its `for_in_clause` targets are not the region's. Then `bound` drops every DECLARED name; repeats
- * may stay. Not counted (outside decision 147b's list): match capture patterns, `type` aliases and
- * PEP 695 type parameters.
+ * may stay.
+ *
+ * The capture names of a match pattern node (decision 154; the grammar gives `_` no node): a
+ * `dotted_name` whose only named child is an `identifier` with text not `''` is that name (a
+ * dotted_name of two or more segments is a value pattern, `Color.RED`); a `splat_pattern` (`*rest`,
+ * `**rest`) or an `as_pattern` (`... as y`): each named child that is an `identifier` with text not
+ * `''`, and the capture names of each other named child, in order; a `class_pattern`: those of each
+ * named child that is not a `dotted_name` (the class); a `dict_pattern`: those of each named child
+ * that is a `case_pattern` or a `splat_pattern` (never a key); a `case_pattern`, `list_pattern`,
+ * `tuple_pattern`, `union_pattern` or `keyword_pattern` (whose keyword is an `identifier`, no
+ * capture): those of each named child, in order; anything else (a literal, a string) none.
+ *
+ * The type parameter names of a `type_parameters` field node (PEP 695, decision 154), in order: for
+ * each named child of type `type`, its first named child when that is an `identifier`; for a
+ * `constrained_type` (`T: int`), the first named child of its first named child; for a `splat_type`
+ * (`*Ts`, `**P`), its first `identifier` named child; a name whose text is `''` and anything else (an
+ * ERROR) none.
  *
  * The target names of a node: an `identifier` is its text; a `pattern_list`, `tuple_pattern`,
  * `list_pattern`, `list_splat_pattern`, `tuple`, `list`, `list_splat`, `expression_list`,
@@ -1037,6 +1077,24 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
     };
   }
   return undefined;
+}
+
+/**
+ * The class scope a node opens (controller decision 154): a `class_definition`, also reached through
+ * a `decorated_definition`'s `definition` (a decorated function is undefined); undefined for any other
+ * node.
+ * - `bindings`: every binding of its `body` field by functionScope's region rule (the same forms,
+ *   searched the same way), in source order (pre-order, a node's own binding before those under it):
+ *   an import statement's local names `{ name, imported: true, node: the import statement }`, and
+ *   each other form's names `{ name, imported: false, node: the identifier that binds it }` (a
+ *   target's identifier, a def's or class's `name`, a walrus's `name`, a capture's identifier, a type
+ *   alias's name). Then each binding whose name a `global` or `nonlocal` statement of the body
+ *   declares is dropped.
+ * - `typeParams`: the type parameter names of its `type_parameters` field (`[]` without one).
+ */
+function classScope(_node: SyntaxNode): ClassScope | undefined {
+  // SEAT (U6c.2d)
+  throw new Error('SEAT: classScope (U6c.2d)');
 }
 
 const COMPOUND_STATEMENTS: ReadonlySet<string> = new Set([
@@ -1132,6 +1190,20 @@ function typeCheckingBlocks(root: SyntaxNode): readonly SyntaxNode[] {
 }
 
 /**
+ * The script-only blocks of a file (controller decision 164b): the `consequence` block of every
+ * `if_statement` whose `condition` is a `comparison_operator` with exactly two named children and the
+ * operator `==` (its `operators` field's text), one of them the identifier `__name__` and the other a
+ * `string` whose text is `"__main__"` or `'__main__'`, in either order. Never an `elif_clause` or
+ * `else_clause`, and no other form (`(__name__ == "__main__")`, `!=`, `is`, a chained `==`, a
+ * prefixed or triple-quoted string). Found at any depth by typeCheckingBlocks' walk (statement
+ * containers only, never an ERROR node or an expression). In source order (pre-order).
+ */
+function mainBlocks(_root: SyntaxNode): readonly SyntaxNode[] {
+  // SEAT (U6c.2d)
+  throw new Error('SEAT: mainBlocks (U6c.2d)');
+}
+
+/**
  * Total over the 14 labels and 15 edge types (I13), honest against the ladder both ways (I14). The
  * same frozen object on every call (the nodes and edges records frozen too): compiled in, never
  * configuration.
@@ -1151,5 +1223,7 @@ export const pythonAdapter: LanguageAdapter = {
   compoundChildren,
   functionScope,
   typeCheckingBlocks,
+  classScope,
+  mainBlocks,
   coverage,
 };

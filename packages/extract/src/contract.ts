@@ -344,6 +344,12 @@ export interface MemberInfo {
    * written as the MEMBER's `all_names` (controller decision 134). Absent otherwise.
    */
   readonly allNames?: readonly string[];
+  /**
+   * The statement's other target names after `name`, in source order (controller decision 137: a
+   * tuple or list target, `A, B = ...`): each one more MEMBER after this one, with this one's range
+   * and typeText and no value or allNames. Absent when the statement binds one name.
+   */
+  readonly moreNames?: readonly string[];
 }
 
 export type DeclarationInfo = TypeDeclInfo | MethodInfo | MemberInfo;
@@ -442,6 +448,23 @@ export interface FunctionScope {
   readonly outside: readonly SyntaxNode[];
 }
 
+/** One binding of a class body (controller decision 154). */
+export interface ScopeBinding {
+  readonly name: string;
+  /** True for an import statement's local name (decision 147b's `imported`), false for any other form. */
+  readonly imported: boolean;
+  /** The identifier that binds the name, or the import statement for an import. */
+  readonly node: SyntaxNode;
+}
+
+/** What a class binds (controller decision 154): LanguageAdapter.classScope's answer. */
+export interface ClassScope {
+  /** Every binding of its body in source order, minus the names a `global` or `nonlocal` declares there. */
+  readonly bindings: readonly ScopeBinding[];
+  /** Its PEP 695 type parameter names in order, bound for its whole body and its methods. */
+  readonly typeParams: readonly string[];
+}
+
 export interface LanguageAdapter {
   readonly grammarId: GrammarId;
   /** `SYMBOL.language`: a `.tsx` file's adapter still reports `typescript`. */
@@ -472,6 +495,18 @@ export interface LanguageAdapter {
    * depth. In source order. `undefined` when the language has none.
    */
   typeCheckingBlocks?(root: SyntaxNode): readonly SyntaxNode[] | undefined;
+  /**
+   * The class scope a node opens (controller decision 154, an amendment of this type): its body's
+   * bindings and its type parameters, for Pass B's `boundLocally` in a class body and its methods.
+   * `undefined` for a node that opens none.
+   */
+  classScope?(node: SyntaxNode): ClassScope | undefined;
+  /**
+   * The blocks of a whole file that run only as a script (controller decision 164b, an amendment of
+   * this type): Pass B sets `IMPORT.is_main_only` for an import statement inside one of them, at any
+   * depth. In source order. `undefined` when the language has none.
+   */
+  mainBlocks?(root: SyntaxNode): readonly SyntaxNode[] | undefined;
   coverage(): CoverageManifest;
 }
 

@@ -294,7 +294,7 @@ nodes:
       - { name: range,       type: string,     cardinality: one,       golden: include, owner: code }
       - { name: visibility,  type: string,     cardinality: zeroOrOne, golden: include, owner: code }
       - { name: all_names,   type: "string[]", cardinality: list,      golden: include, owner: code, doc: "A module-level `__all__` written as a literal list or tuple of names: those names, in order (controller decision 134)." }
-    doc: "Class field / dataclass attribute / module-level constant."
+    doc: "Class field / dataclass attribute / module-level constant; one per name a module- or class-level tuple or list target binds, and one per PEP 695 `type` alias (controller decision 137)."
 
   - label: CALL
     cpg_co_label: true
@@ -326,6 +326,7 @@ nodes:
       - { name: imported_names,    type: "string[]", cardinality: list,      golden: include, owner: code }
       - { name: alias,             type: string,     cardinality: zeroOrOne, golden: include, owner: code }
       - { name: is_type_only,      type: bool,       cardinality: one,       golden: include, owner: code, doc: "A TS `import type`, or a Python import in the body (not an elif or else branch) of `if TYPE_CHECKING:` or `if <name>.TYPE_CHECKING:`, at any depth (controller decision 152)." }
+      - { name: is_main_only,      type: bool,       cardinality: zeroOrOne, golden: include, owner: code, doc: "Present, true, only for a Python import in the body (not an elif or else branch) of `if __name__ == \"__main__\":` or `if \"__main__\" == __name__:`, at any depth (controller decision 164b)." }
       - { name: file,              type: string,     cardinality: one,       golden: include, owner: code }
       - { name: revision_id,       type: string,     cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
       - { name: range,             type: string,     cardinality: one,       golden: include, owner: code }

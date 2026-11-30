@@ -106,7 +106,10 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      (Pass B; nested named declarations are never descended, decision 92).
  *    - MEMBER: properties `{ name, type_text?, visibility?, all_names? }` (all_names: a literal
  *      module-level `__all__`'s names, decision 134); SYMBOL kind `variable`. Its value is not walked
- *      (Pass B).
+ *      (Pass B). When `info.moreNames` is present (decision 137), one more MEMBER per entry right
+ *      after it, in order, each the MEMBER of `{ declares: 'MEMBER', name: entry, typeText? }` (the
+ *      first's typeText; no value, no allNames) with the same range, each its own Pass B input after
+ *      the first's, so Pass B walks the initializer once.
  *    A property marked `?` is present only when its info field is.
  *    Duplicates (a redefinition, a property's getter and setter): a TYPE_DECL, METHOD, MEMBER or PARAM
  *    whose ordinal-free id was already minted in this file takes ordinal k for its k-th repeat

@@ -209,13 +209,24 @@ const position = (node: SyntaxNode) => ({
  * Function-scope frames (controller decision 147b; Python's local-scope rule). Each region carries a
  * stack of frames, innermost last; a frame is the `bound` and `imported` name sets of one
  * `adapter.functionScope` answer:
- * - a METHOD body's region starts with one frame, the answer for the METHOD's declaration node (its
- *   container child: a `function_definition` or a `decorated_definition`), or with none when that
- *   answer is undefined; every `$root` region (a class body included) starts with none, so a class
- *   body is never an enclosing scope;
+ * - a METHOD body's region starts with its container's type-parameter frames (none in the MODULE),
+ *   then one frame, the answer for the METHOD's declaration node (its container child: a
+ *   `function_definition` or a `decorated_definition`), when that answer is defined;
+ * - a class's type-parameter frames (decision 154): its own container's when that is a TYPE_DECL,
+ *   then, when `adapter.classScope(its declaration node)` has a non-empty `typeParams`, one frame
+ *   with those as `bound` and `imported` empty;
+ * - a `$root` region of the MODULE starts with none; one of a TYPE_DECL's container child (a
+ *   statement, a compound statement's part, a MEMBER initializer, a declaration's decorators) starts
+ *   with that TYPE_DECL's type-parameter frames, then one class-body frame (decision 154(3)): the
+ *   names of the class's `classScope` bindings whose `node.endIndex <= child.startIndex` (the
+ *   container child's node), `imported` ones in `imported` and the rest in `bound`. So a class-body
+ *   binding counts from the next container child on (`g = g()` sees no class `g`), and never in a
+ *   method;
  * - in `visit`, after the IMPORT, CALL and `stop` verdicts, a node with a `functionScope` answer S
- *   pushes S's frame: the nodes in `S.outside`, and everything under them, are visited with the
- *   region as it was (without S's frame); every other descendant with S's frame on top. The visit
+ *   pushes S's frame, after dropping every class-body frame from the stack (a class scope is not
+ *   visible inside a lambda or a comprehension; type-parameter frames stay): the nodes in
+ *   `S.outside`, and everything under them, are visited with the region as it was (without S's
+ *   frame); every other descendant with the new stack. The visit
  *   order is the one an ordinary descent gives (each named child in order; a child that holds an
  *   `outside` node is descended in place, child by child), so no CALL or IMPORT ordinal moves; a
  *   class-level `transparent` node's body still takes `detachedFromClass` (decision 133), with S's
@@ -262,7 +273,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   'ready' }` (alias only when the ImportInfo has one), `is_type_only` true when `typeOnly` is or
    *   when one of `adapter.typeCheckingBlocks(request.root)` (asked once per file) holds the
    *   statement: `block.startIndex <= node.startIndex` and `node.endIndex <= block.endIndex`
-   *   (controller decision 152);
+   *   (controller decision 152); and `is_main_only: true` when one of `adapter.mainBlocks(request.root)`
+   *   (asked once per file) holds the statement by the same test (controller decision 164b), absent
+   *   otherwise;
    * - then a DECLARES edge to it from its lexical container: the region's METHOD for a METHOD body,
    *   else the MODULE or TYPE_DECL that Pass A visited the statement in (a compound statement is not
    *   a scope, so an import in a class-level `if` is the class's);

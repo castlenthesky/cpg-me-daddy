@@ -323,7 +323,7 @@ export const NODE_LABELS = [
       },
     ]),
     firstWrittenIn: 'M0.6',
-    doc: 'Class field / dataclass attribute / module-level constant.',
+    doc: 'Class field / dataclass attribute / module-level constant; one per name a module- or class-level tuple or list target binds, and one per PEP 695 `type` alias (controller decision 137).',
   },
   {
     label: 'CALL',
@@ -397,6 +397,13 @@ export const NODE_LABELS = [
         cardinality: 'one',
         golden: 'include',
         doc: 'A TS `import type`, or a Python import in the body (not an elif or else branch) of `if TYPE_CHECKING:` or `if <name>.TYPE_CHECKING:`, at any depth (controller decision 152).',
+      },
+      {
+        name: 'is_main_only',
+        type: 'bool',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: 'Present, true, only for a Python import in the body (not an elif or else branch) of `if __name__ == "__main__":` or `if "__main__" == __name__:`, at any depth (controller decision 164b).',
       },
       { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       REVISION_ID,

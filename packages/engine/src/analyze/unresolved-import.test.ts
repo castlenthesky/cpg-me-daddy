@@ -1,5 +1,6 @@
 // U6d.1b part 2 (BMO-144 acceptance 4, 6, 7; controller decisions 146, 155, 160 (3), 161): the
-// unresolved-import rule. Expected values come from unresolved-import.ts's doc comment and decision
+// unresolved-import rule. Sprint 61 (U6c.2d, decision 164a): name-not-exported is flagged again, at the
+// config's severity, and a main-only import (decision 164b) is read like any other. Expected values come from unresolved-import.ts's doc comment and decision
 // 161, applied by hand to each row of the table below and to the engine fixture's Python source.
 // Nothing is captured from running the rule.
 
@@ -48,7 +49,8 @@ const MODULE_FILES = [
 
 /**
  * One IMPORT of app/main.py per row: `<line> <scope> <statement> | <answer per bound name>`.
- * Scope: `mod` (its MODULE DECLARES it), `tc` (and `is_type_only`), `nonames` (no `imported_names`),
+ * Scope: `mod` (its MODULE DECLARES it), `tc` (and `is_type_only`), `main` (and `is_main_only`, sprint
+ * 61), `nonames` (no `imported_names`),
  * `dup` (a second node of the same id follows, carrying name-not-exported: review r2-1), `fn` /
  * `class` (a METHOD / TYPE_DECL DECLARES it), `none` (no DECLARES), `noloc` (no range), `nomod` (its
  * `data.file` is ghost.py, which has no MODULE).
@@ -109,6 +111,10 @@ const ROWS = `
   49 tc      import numpy                       | !module-not-found
   50 tc      from .typed2 import U              | =resolved
   51 tc      from pkg import hidden2            | !name-not-exported>pkg/__init__.py
+  52 mod     from os.path import nothere        | !name-not-exported>os.py
+  53 main    from .gonemain import w            | !module-not-found
+  54 main    from pkg import hidden3            | !name-not-exported>pkg/__init__.py
+  55 main    from .reexmain import v            | =resolved
 `;
 
 interface Row {
@@ -117,7 +123,7 @@ interface Row {
   readonly answers: readonly string[];
 }
 
-const READ_SCOPES = new Set(['mod', 'tc', 'nonames', 'dup']);
+const READ_SCOPES = new Set(['mod', 'tc', 'main', 'nonames', 'dup']);
 
 function parseRows(table: string): readonly (Row & { readonly statement: string })[] {
   return table
@@ -188,6 +194,7 @@ function tablePayload(table: string): GraphPayload {
       file: scope === 'nomod' ? 'ghost.py' : 'app/main.py',
       ...(scope === 'noloc' ? {} : { range: `${String(line)}:0-${String(line)}:30` }),
       is_type_only: scope === 'tc',
+      ...(scope === 'main' ? { is_main_only: true } : {}),
       ...statementData(statement, scope),
       ...(carried
         ? { resolution_status: pick(0), resolution_reason: pick(1), target_module: pick(2) }
@@ -242,24 +249,29 @@ const FINDINGS: readonly Finding[] = [
   at(15, 'n from  (reexport-depth)', 'info'),
   at(16, ' from .gone (module-not-found)'),
   at(17, 'q from .dup (module-not-found)'),
+  // Decision 164a: name-not-exported is flagged at the config's severity (a type-only one too).
+  at(30, 'hidden from pkg (name-not-exported)'),
+  at(51, 'hidden2 from pkg (name-not-exported)'),
+  // Decision 164b: a main-only import is still checked.
+  at(53, 'w from .gonemain (module-not-found)'),
+  at(54, 'hidden3 from pkg (name-not-exported)'),
 ];
 
 /**
- * Rows 1-40 and 46-51 are read (41-45 count nothing). By key, the rows that give each count. Round two
+ * Rows 1-40 and 46-55 are read (41-45 count nothing). By key, the rows that give each count. Round two
  * (review r2-2..4): a runtime module before reexport-depth and before a re-export's module-not-found
  * (46, 47), an absent source_text's module-not-found (48), and type-only names that are not broken
- * (49-51).
+ * (49-51). Sprint 61: a runtime module before name-not-exported (52), main-only names (53-55).
  */
 const SKIPPED = {
   'module-not-found': 10, // 4 numpy, 18-23, 29 numpy, 48, 49
   'module-binding': 2, // 4 pkg, 32
   'module-not-found-via-reexport': 2, // 24, 25
-  'runtime-module': 6, // 26, 27, 28, 29 os.path (a module-binding), 46, 47
-  'name-not-exported': 2, // 30, 51
+  'runtime-module': 7, // 26, 27, 28, 29 os.path (a module-binding), 46, 47, 52
   wildcard: 1, // 31
   external: 2, // 33 (a carrier status), 36 (an edge)
   unresolved: 1, // 34
-  resolved: 3, // 12, 35, 50
+  resolved: 4, // 12, 35, 50, 55
   ambiguous: 1, // 36
   unknown: 3, // 37, 38, 39
   'no-edge': 1, // 40
@@ -281,7 +293,7 @@ describe('unresolvedImports (BMO-144 acceptance 4; decisions 146, 155, 161)', ()
   });
 
   it.each(['error', 'info'] as const)(
-    "severity %s: module-not-found takes the config's, reexport-depth stays info (161d)",
+    "severity %s: module-not-found and name-not-exported take the config's, reexport-depth stays info (161d)",
     (severity) => {
       const got = unresolvedImports(tablePayload(ROWS), withSeverity(severity));
       expect(got.findings).toStrictEqual(
@@ -290,12 +302,12 @@ describe('unresolvedImports (BMO-144 acceptance 4; decisions 146, 155, 161)', ()
     },
   );
 
-  it('the counts plus the findings are the edges, carrier names and bare IMPORTs read (53)', () => {
+  it('the counts plus the findings are the edges, carrier names and bare IMPORTs read (57)', () => {
     const read = parseRows(ROWS).filter((row) => READ_SCOPES.has(row.scope));
     const expected = read.reduce((n, row) => n + Math.max(row.answers.length, 1), 0);
     const got = unresolvedImports(tablePayload(ROWS), ANALYZE_DEFAULTS);
     const counted = Object.values(got.skipped.IMPORTS ?? {}).reduce((n, k) => n + k, 0);
-    expect([expected, counted + got.findings.length]).toEqual([53, 53]);
+    expect([expected, counted + got.findings.length]).toEqual([57, 57]);
   });
 
   it('an empty payload: no finding, an empty IMPORTS tally', () => {

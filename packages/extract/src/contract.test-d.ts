@@ -16,6 +16,7 @@ import type {
   BaseInfo,
   BuiltinTarget,
   CallInfo,
+  ClassScope,
   ContainerKind,
   CoverageManifest,
   DeclarationInfo,
@@ -40,6 +41,7 @@ import type {
   RefSite,
   ResolutionReason,
   ResolvePassEntry,
+  ScopeBinding,
   SealExtractedFiles,
   SealOutcome,
   SymbolElement,
@@ -209,6 +211,27 @@ describe('the language adapter', () => {
     // Decision 152 (U6d.1b): the blocks whose imports are type-only, for IMPORT.is_type_only.
     expectTypeOf<LanguageAdapter['typeCheckingBlocks']>().toEqualTypeOf<
       ((root: SyntaxNode) => readonly SyntaxNode[] | undefined) | undefined
+    >();
+    // Decision 154 (U6c.2d): what a class body binds and its type parameters, for boundLocally.
+    expectTypeOf<LanguageAdapter['classScope']>().toEqualTypeOf<
+      ((node: SyntaxNode) => ClassScope | undefined) | undefined
+    >();
+    expectTypeOf<ClassScope>().toEqualTypeOf<{
+      readonly bindings: readonly ScopeBinding[];
+      readonly typeParams: readonly string[];
+    }>();
+    expectTypeOf<ScopeBinding>().toEqualTypeOf<{
+      readonly name: string;
+      readonly imported: boolean;
+      readonly node: SyntaxNode;
+    }>();
+    // Decision 164b (U6c.2d): the blocks that run only as a script, for IMPORT.is_main_only.
+    expectTypeOf<LanguageAdapter['mainBlocks']>().toEqualTypeOf<
+      ((root: SyntaxNode) => readonly SyntaxNode[] | undefined) | undefined
+    >();
+    // Decision 137 (U6c.2d): a tuple target's other names, each one more MEMBER.
+    expectTypeOf<Extract<DeclarationInfo, { declares: 'MEMBER' }>['moreNames']>().toEqualTypeOf<
+      readonly string[] | undefined
     >();
     expectTypeOf<FunctionScope>().toEqualTypeOf<{
       readonly bound: readonly string[];

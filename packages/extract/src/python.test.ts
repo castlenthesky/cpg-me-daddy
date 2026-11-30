@@ -50,7 +50,13 @@ const notMine = (owner: string) => ({ state: 'not-mine', owner });
 const LATER = 'declared-not-emitted';
 
 // What a declaration is classified from, and what mints a SYMBOL (python.ts's table, decision 107).
-const DECLARED_FROM = ['class_definition', 'function_definition', 'expression_statement'];
+// Decision 137 (sprint 61): a PEP 695 `type X = ...` is a MEMBER too, after the assignment form.
+const DECLARED_FROM = [
+  'class_definition',
+  'function_definition',
+  'expression_statement',
+  'type_alias_statement',
+];
 const DEFINES_FROM = ['module', ...DECLARED_FROM, 'decorated_definition'];
 // U6a.2-4a: what a CALL is classified from (python.ts's expression table); a builtin callee also mints
 // its external SYMBOL from one (I11), so SYMBOL comes from these too.
@@ -74,7 +80,7 @@ const NODE_ROWS: Record<string, object | typeof LATER> = {
     'list_splat_pattern',
     'dictionary_splat_pattern',
   ),
-  MEMBER: emits('expression_statement'),
+  MEMBER: emits('expression_statement', 'type_alias_statement'),
   CALL: emits(...CALL_FROM),
   IMPORT: emits(...IMPORT_FROM),
   SYMBOL: emits(...SYMBOL_FROM),

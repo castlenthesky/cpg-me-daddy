@@ -443,6 +443,9 @@ describe('classes and members', () => {
     ['X: int = 1', { name: 'X', typeText: 'int', value: 'integer@0:9' }],
     ['X: int', { name: 'X', typeText: 'int' }],
     ['a = b = 1', { name: 'a', value: 'assignment@0:4' }],
+    // Decision 137 (sprint 61): a tuple or list target names a MEMBER per name.
+    ['a, b = 1, 2', { name: 'a', moreNames: ['b'], value: 'expression_list@0:7' }],
+    ['[a, b] = 1, 2', { name: 'a', moreNames: ['b'], value: 'expression_list@0:9' }],
   ])('%j is a MEMBER', async (source, want) => {
     expect(await classifyAt(`${source}\n`, 0)).toEqual({ declares: 'MEMBER', ...want });
   });
@@ -456,8 +459,7 @@ describe('classes and members', () => {
   });
 
   it.each([
-    'a, b = 1, 2',
-    '[a, b] = 1, 2',
+    'a.b, c[0] = 1, 2',
     'self.x = 1',
     'x[0] = 1',
     'x += 1',
