@@ -322,6 +322,30 @@ describe('index: python-path source roots from config (controller decision 131)'
 
 // ── verify: the two checks over what index wrote ──
 
+// Decision 166 (U6c.2d part F): argparse.py's shape. The store holds the resolver's CALLS to the try
+// body's import (decision 139 replaces the extractor's I11 edge to the fallback def), the fallback
+// defs carry import_fallback, and both verify checks pass.
+describe('index: a try/except ImportError fallback (decision 166)', () => {
+  it("the try body's import answers; the fallback defs keep their mark; verify passes", async () => {
+    const root = await tree({
+      'gettext.py': 'def gettext(m):\n    return m\n',
+      'argparse.py':
+        'try:\n    from gettext import gettext as _\nexcept ImportError:\n    def _(message):\n        return message\n\n\ndef error():\n    _("x")\n',
+    });
+    const built = await indexed(root);
+    expect(await resolutionLines(built.memory)).toEqual([
+      'CALLS file:argparse.py:CALL:error:0 -> `gettext.py`/gettext(). status=resolved',
+      'IMPORTS file:argparse.py:IMPORT:$root:0 -> `gettext.py`/gettext(). status=resolved',
+    ]);
+    const { nodes } = await built.memory.readAll();
+    expect(nodes.filter((n) => n.data?.['import_fallback'] === true).map((n) => n.id)).toEqual([
+      'file:argparse.py:METHOD:_',
+    ]);
+    const { identity, health } = await checks(built, root);
+    expect([identity.state, health.state]).toEqual(['pass', 'pass']);
+  });
+});
+
 describe('verify after index: identity-invariants and resolution-health are live (BMO-50)', () => {
   it('rung 06: both pass, and resolution-health reports every kind over its own sites', async () => {
     const root = await tree(RUNG_06);

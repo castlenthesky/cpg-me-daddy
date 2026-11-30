@@ -32,6 +32,7 @@ import type {
   Extractor,
   FileOwnedLabel,
   FunctionScope,
+  ImportFallback,
   ImportBindingInfo,
   ImportInfo,
   LanguageAdapter,
@@ -186,6 +187,8 @@ describe('the extractor and its outcomes', () => {
     // Decision 147: the two precision marks are present only as `true`.
     expectTypeOf<RefSite['computedReceiver']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<RefSite['boundLocally']>().toEqualTypeOf<true | undefined>();
+    // Decision 166 (U6c.2d part F): an import site an `except ImportError` handler makes.
+    expectTypeOf<RefSite['importFallback']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<ExtractedFile['symbols']>().toEqualTypeOf<readonly SymbolElement[]>();
   });
 });
@@ -229,6 +232,14 @@ describe('the language adapter', () => {
     expectTypeOf<LanguageAdapter['mainBlocks']>().toEqualTypeOf<
       ((root: SyntaxNode) => readonly SyntaxNode[] | undefined) | undefined
     >();
+    // Decision 166 (U6c.2d part F): the handler statements that rebind a try body's import names.
+    expectTypeOf<LanguageAdapter['importFallbacks']>().toEqualTypeOf<
+      ((root: SyntaxNode) => readonly ImportFallback[] | undefined) | undefined
+    >();
+    expectTypeOf<ImportFallback>().toEqualTypeOf<{
+      readonly statement: SyntaxNode;
+      readonly names: readonly string[];
+    }>();
     // Decision 137 (U6c.2d): a tuple target's other names, each one more MEMBER.
     expectTypeOf<Extract<DeclarationInfo, { declares: 'MEMBER' }>['moreNames']>().toEqualTypeOf<
       readonly string[] | undefined

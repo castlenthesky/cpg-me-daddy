@@ -227,15 +227,16 @@ nodes:
     write: delete-create
     key: [id]
     properties:
-      - { name: name,           type: string, cardinality: one,       golden: include, owner: code }
-      - { name: kind,           type: string, cardinality: one,       golden: include, owner: code, enum: type_decl_kind }
-      - { name: file,           type: string, cardinality: one,       golden: include, owner: code }
-      - { name: revision_id,    type: string, cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
-      - { name: range,          type: string, cardinality: one,       golden: include, owner: code }
-      - { name: exported,       type: bool,   cardinality: one,       golden: include, owner: code }
-      - { name: docstring_head, type: string, cardinality: zeroOrOne, golden: include, owner: code }
-      - { name: status,         type: string, cardinality: one,       golden: include, owner: code, enum: node_status }
-      - { name: structural,     type: bool,   cardinality: one,       golden: include, owner: code, doc: "R6 addition." }
+      - { name: name,            type: string, cardinality: one,       golden: include, owner: code }
+      - { name: kind,            type: string, cardinality: one,       golden: include, owner: code, enum: type_decl_kind }
+      - { name: file,            type: string, cardinality: one,       golden: include, owner: code }
+      - { name: revision_id,     type: string, cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
+      - { name: range,           type: string, cardinality: one,       golden: include, owner: code }
+      - { name: exported,        type: bool,   cardinality: one,       golden: include, owner: code }
+      - { name: docstring_head,  type: string, cardinality: zeroOrOne, golden: include, owner: code }
+      - { name: status,          type: string, cardinality: one,       golden: include, owner: code, enum: node_status }
+      - { name: structural,      type: bool,   cardinality: one,       golden: include, owner: code, doc: "R6 addition." }
+      - { name: import_fallback, type: bool,   cardinality: zeroOrOne, golden: include, owner: code, doc: "Present, true, only for a binding a Python `except ImportError:` or `except ModuleNotFoundError:` handler (a tuple holding one; `as` allowed) makes of a name its try body binds by import, at any depth: the binding the normal path never makes (controller decision 166)." }
     doc: "class | interface | enum | type_alias | protocol | dataclass."
 
   - label: METHOD
@@ -262,6 +263,7 @@ nodes:
       - { name: loc,                   type: int,    cardinality: zeroOrOne, golden: include, owner: code, doc: "R6 addition." }
       - { name: visibility,            type: string, cardinality: zeroOrOne, golden: include, owner: code, doc: "R6 addition." }
       - { name: generator,             type: bool,   cardinality: zeroOrOne, golden: include, owner: code, doc: "R6 addition." }
+      - { name: import_fallback,       type: bool,   cardinality: zeroOrOne, golden: include, owner: code, doc: "Present, true, only for a binding a Python `except ImportError:` or `except ModuleNotFoundError:` handler (a tuple holding one; `as` allowed) makes of a name its try body binds by import, at any depth: the binding the normal path never makes (controller decision 166)." }
     doc: "function | method | constructor | getter | setter | lambda_named."
 
   - label: PARAM
@@ -287,13 +289,14 @@ nodes:
     write: delete-create
     key: [id]
     properties:
-      - { name: name,        type: string,     cardinality: one,       golden: include, owner: code }
-      - { name: type_text,   type: string,     cardinality: zeroOrOne, golden: include, owner: code }
-      - { name: file,        type: string,     cardinality: one,       golden: include, owner: code }
-      - { name: revision_id, type: string,     cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
-      - { name: range,       type: string,     cardinality: one,       golden: include, owner: code }
-      - { name: visibility,  type: string,     cardinality: zeroOrOne, golden: include, owner: code }
-      - { name: all_names,   type: "string[]", cardinality: list,      golden: include, owner: code, doc: "A module-level `__all__` written as a literal list or tuple of names: those names, in order (controller decision 134)." }
+      - { name: name,            type: string,     cardinality: one,       golden: include, owner: code }
+      - { name: type_text,       type: string,     cardinality: zeroOrOne, golden: include, owner: code }
+      - { name: file,            type: string,     cardinality: one,       golden: include, owner: code }
+      - { name: revision_id,     type: string,     cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
+      - { name: range,           type: string,     cardinality: one,       golden: include, owner: code }
+      - { name: visibility,      type: string,     cardinality: zeroOrOne, golden: include, owner: code }
+      - { name: all_names,       type: "string[]", cardinality: list,      golden: include, owner: code, doc: "A module-level `__all__` written as a literal list or tuple of names: those names, in order (controller decision 134)." }
+      - { name: import_fallback, type: bool,       cardinality: zeroOrOne, golden: include, owner: code, doc: "Present, true, only for a binding a Python `except ImportError:` or `except ModuleNotFoundError:` handler (a tuple holding one; `as` allowed) makes of a name its try body binds by import, at any depth: the binding the normal path never makes (controller decision 166)." }
     doc: "Class field / dataclass attribute / module-level constant; one per name a module- or class-level tuple or list target binds, and one per PEP 695 `type` alias (controller decision 137)."
 
   - label: CALL
@@ -327,6 +330,7 @@ nodes:
       - { name: alias,             type: string,     cardinality: zeroOrOne, golden: include, owner: code }
       - { name: is_type_only,      type: bool,       cardinality: one,       golden: include, owner: code, doc: "A TS `import type`, or a Python import in the body (not an elif or else branch) of `if TYPE_CHECKING:` or `if <name>.TYPE_CHECKING:`, at any depth (controller decision 152)." }
       - { name: is_main_only,      type: bool,       cardinality: zeroOrOne, golden: include, owner: code, doc: "Present, true, only for a Python import in the body (not an elif or else branch) of `if __name__ == \"__main__\":` or `if \"__main__\" == __name__:`, at any depth (controller decision 164b)." }
+      - { name: import_fallback,   type: bool,       cardinality: zeroOrOne, golden: include, owner: code, doc: "Present, true, only for a binding a Python `except ImportError:` or `except ModuleNotFoundError:` handler (a tuple holding one; `as` allowed) makes of a name its try body binds by import, at any depth: the binding the normal path never makes (controller decision 166)." }
       - { name: file,              type: string,     cardinality: one,       golden: include, owner: code }
       - { name: revision_id,       type: string,     cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
       - { name: range,             type: string,     cardinality: one,       golden: include, owner: code }

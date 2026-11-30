@@ -175,6 +175,12 @@ export interface RefSite {
    * 147b; Pass B's walkCalls says which): it does not call an outer definition of that name.
    */
   readonly boundLocally?: true;
+  /**
+   * Only on an `import` site whose bound name an `except ImportError` handler binds after its try
+   * statement's body bound that name by import (controller decision 166): the binding the normal
+   * path never makes. Pass B sets it from `LanguageAdapter.importFallbacks`.
+   */
+  readonly importFallback?: true;
 }
 
 // ── The result ──
@@ -465,6 +471,21 @@ export interface ClassScope {
   readonly typeParams: readonly string[];
 }
 
+/**
+ * One statement of an `except ImportError` handler that binds again names its try statement's body
+ * binds by import (controller decision 166): an entry of `LanguageAdapter.importFallbacks`.
+ */
+export interface ImportFallback {
+  /**
+   * The handler statement, as Pass A or Pass B classifies it: an import statement, a def or class
+   * (a decorated one's `decorated_definition`), an assignment's `expression_statement`, or a `type`
+   * alias statement.
+   */
+  readonly statement: SyntaxNode;
+  /** The names it binds that the try body binds by import, in source order. */
+  readonly names: readonly string[];
+}
+
 export interface LanguageAdapter {
   readonly grammarId: GrammarId;
   /** `SYMBOL.language`: a `.tsx` file's adapter still reports `typescript`. */
@@ -507,6 +528,14 @@ export interface LanguageAdapter {
    * depth. In source order. `undefined` when the language has none.
    */
   mainBlocks?(root: SyntaxNode): readonly SyntaxNode[] | undefined;
+  /**
+   * The import fallbacks of a whole file (controller decision 166, an amendment of this type), in
+   * source order: Pass A sets `import_fallback: true` on a TYPE_DECL, METHOD or MEMBER whose
+   * container child is an entry's `statement` and whose name is in its `names`, and Pass B marks the
+   * import sites (and their IMPORT) of an import statement's names that are. `undefined` when the
+   * language has none.
+   */
+  importFallbacks?(root: SyntaxNode): readonly ImportFallback[] | undefined;
   coverage(): CoverageManifest;
 }
 

@@ -14,6 +14,7 @@ import type {
   DeclarationInfo,
   ExtractRequest,
   FunctionScope,
+  ImportFallback,
   ImportInfo,
   LanguageAdapter,
   SyntaxNode,
@@ -54,6 +55,30 @@ export interface PassBInput {
   /** The MODULE's id (`$root`). */
   readonly moduleId: string;
   readonly children: readonly ContainerChild[];
+  /**
+   * The file's import fallbacks (controller decision 166). `[]` when the adapter has none.
+   * walkFile is the only caller and never asks an ERROR root.
+   */
+  readonly importFallbacks: readonly ImportFallback[];
+}
+
+/**
+ * Whether `name` bound at `node` is an import fallback: an entry has `node` as its statement
+ * (same type, startIndex and endIndex — tree-sitter nodes are new objects on each access) and
+ * `name` among its names (controller decision 166).
+ */
+export function isImportFallback(
+  fallbacks: readonly ImportFallback[],
+  node: SyntaxNode,
+  name: string,
+): boolean {
+  return fallbacks.some(
+    (entry) =>
+      entry.statement.type === node.type &&
+      entry.statement.startIndex === node.startIndex &&
+      entry.statement.endIndex === node.endIndex &&
+      entry.names.includes(name),
+  );
 }
 
 interface ScopeFrame {
@@ -250,7 +275,7 @@ const position = (node: SyntaxNode) => ({
  * `{ variable }`; one edge per (source, CALL, variable).
  */
 export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly ReExport[] {
-  const { request, adapter, moduleId, children } = input;
+  const { request, adapter, moduleId, children, importFallbacks } = input;
   const { path, revision_id } = request;
 
   const targets = new Map<string, string>();
@@ -318,14 +343,18 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   statement: `block.startIndex <= node.startIndex` and `node.endIndex <= block.endIndex`
    *   (controller decision 152); and `is_main_only: true` when one of `adapter.mainBlocks(request.root)`
    *   (asked once per file) holds the statement by the same test (controller decision 164b), absent
-   *   otherwise;
+   *   otherwise; and `import_fallback: true` after it when one of its bindings is a fallback (below),
+   *   absent otherwise (controller decision 166);
    * - then a DECLARES edge to it from its lexical container: the region's METHOD for a METHOD body,
    *   else the MODULE or TYPE_DECL that Pass A visited the statement in (a compound statement is not
    *   a scope, so an import in a class-level `if` is the class's);
    * - then one ref site per binding, in order: id `<IMPORT id>#<k>` (k its 0-based index), nodeId the
    *   IMPORT's id, filePath the path, kind `import`, position the start of its nameNode (the imported
-   *   name, never the alias: I20), its nameParts, importBinding its binding; no `declined` (the
-   *   resolver answers it, U6c);
+   *   name, never the alias: I20), its nameParts, importBinding its binding, then `importFallback:
+   *   true` when the binding is a fallback (absent otherwise); no `declined` (the resolver answers
+   *   it, U6c). A binding is a FALLBACK when an entry of the file's `importFallbacks` (walkFile's,
+   *   decision 166) has this statement as its `statement` (same type, startIndex and endIndex) and
+   *   the binding's `local` among its `names`;
    * - a binding of an IMPORT that the MODULE DECLARES (module level, compound blocks included) whose
    *   `exported` is true is a re-export: its binding joins the file's interfaceHash (decision 94).
    */
@@ -334,6 +363,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     const ordinal = ordinals.get(base) ?? 0;
     ordinals.set(base, ordinal + 1);
     const id = makeNodeId({ form: 'scoped', path, kind: 'IMPORT', scope: region.scope, ordinal });
+    const fallbackBinding = (local: string): boolean =>
+      isImportFallback(importFallbacks, node, local);
 
     builder.addNode({
       label: 'IMPORT',
@@ -348,6 +379,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         ...(info.alias !== undefined ? { alias: info.alias } : {}),
         is_type_only: info.typeOnly || inTypeChecking(node),
         ...(inMain(node) ? { is_main_only: true } : {}),
+        ...(info.bindings.some((entry) => fallbackBinding(entry.binding.local))
+          ? { import_fallback: true }
+          : {}),
         status: 'ready',
       },
     });
@@ -368,6 +402,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         position: position(entry.nameNode),
         nameParts: entry.nameParts,
         importBinding: entry.binding,
+        ...(fallbackBinding(entry.binding.local) ? { importFallback: true } : {}),
       });
       if (region.lexicalContainer.label === 'MODULE' && entry.exported) {
         reexports.push(entry.binding);

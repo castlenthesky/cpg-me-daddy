@@ -34,6 +34,8 @@ const OTHER = /^(call|receiver|receiver-type|base) ?(\S*)$/;
 const IN = /^in (class )?([\w.]+): (.*)$/;
 /** A call spec ending ` !computed` or ` !local` carries the extractor's decision 147 mark. */
 const MARK = /^(.*) !(computed|local)$/;
+/** An import spec ending ` !fallback` carries decision 166's importFallback. */
+const FALLBACK = / !fallback$/;
 
 /** The binding a `from ..a.b import c as d` or `import a.b as c` spec writes; else undefined. */
 function bindingOf(spec: string): ImportBindingRef | undefined {
@@ -108,12 +110,13 @@ function lookup(
  * (an import site without importBinding), `call a.b` (nameParts a, b), `call` (none), `receiver g`,
  * `base a.b` (a class K<n>'s base); any of them prefixed `in f: ` sits in METHOD f's body, `in class
  * K: ` in class K's body. A call spec may end ` !computed` (computedReceiver) or ` !local`
- * (boundLocally).
+ * (boundLocally), an import spec ` !fallback` (importFallback, decision 166).
  */
 function sites(file: string, specs: readonly string[]): RefSite[] {
   return specs.map((written, n) => {
     const within = IN.exec(written);
-    const spec = within?.[3] ?? written;
+    const marked166 = within?.[3] ?? written;
+    const spec = marked166.replace(FALLBACK, '');
     const label = within?.[1] === undefined ? 'METHOD' : 'TYPE_DECL';
     const scope = within === null ? '$root' : `file:${file}:${label}:${within[2] ?? ''}`;
     const common = { filePath: wsPath(file), scope, position: { row: n, column: 4 } };
@@ -127,6 +130,7 @@ function sites(file: string, specs: readonly string[]): RefSite[] {
         kind: 'import',
         nameParts: binding?.imported ? [binding.imported] : (binding?.module.split('.') ?? []),
         ...(binding === undefined ? {} : { importBinding: binding }),
+        ...(FALLBACK.test(marked166) ? { importFallback: true } : {}),
       };
     }
     const marked = MARK.exec(spec);
@@ -558,6 +562,23 @@ a call through a wildcard's import-bound name      | main.py | from app import E
 a chained wildcard, its inner __all__ non-literal, decides (r2) | main.py | from app import Engine | app/__init__.py: app/a.py:Engine app/core.py: app/mid.py: app/impl.py:Engine |  |  | name-not-exported | app/__init__.py: from .a import Engine; app/__init__.py: from .core import *; app/core.py: from .mid import *; app/mid.py: from .impl import Engine | app/mid.py: dynamic
 `);
 
+// Decision 166: a site marked importFallback (an `except ImportError` handler's rebinding of a name
+// its try body imports) binds nothing when its scope already binds the local; its own answer is
+// its module's. The lookup's own fallback rules (symbolNamed, importBindings) are lookup.ts's.
+const FALLBACK_ROWS = table(`
+a fallback site does not shadow the try body's binding    | main.py | from fast import f; from slow import f !fallback; call f                      | fast.py:f slow.py:f,g            |  |  | fast.py f 0.8
+without the mark the last binding decides                  | main.py | from fast import f; from slow import f; call f                                | fast.py:f slow.py:f,g            |  |  | slow.py f 0.8
+the try body's unresolved import leaves the name unbound   | main.py | from _c import f; from slow import f !fallback; call f                        | slow.py:f,g                      |  |  | no-definition
+r2: unbound in a METHOD, before the same-file def (rule 1)  | main.py | in m: from _c import f; in m: from slow import f !fallback; in m: call f      | slow.py:f,g main.py:f            |  |  | no-definition
+a fallback site binds when its scope has no binding yet    | main.py | from slow import f !fallback; call f                                          | slow.py:f,g                      |  |  | slow.py f 0.8
+in a METHOD                                                | main.py | in m: from fast import f; in m: from slow import f !fallback; in m: call f    | fast.py:f slow.py:f,g            |  |  | fast.py f 0.8
+per scope: a $root binding leaves a METHOD's fallback free | main.py | from fast import f; in m: from slow import f !fallback; in m: call f          | fast.py:f slow.py:f,g            |  |  | slow.py f 0.8
+in a class body                                            | main.py | in class K: from fast import f; in class K: from slow import f !fallback; in class K: call f | fast.py:f slow.py:f,g |  |  | fast.py f 0.8
+an unmarked later import still rebinds                     | main.py | from fast import f; from slow import f !fallback; from other import f; call f | fast.py:f slow.py:f,g other.py:f |  |  | other.py f 0.8
+a fallback of another name binds that name                 | main.py | from fast import f; from slow import g !fallback; call g                      | fast.py:f slow.py:f,g            |  |  | slow.py g 0.8
+the fallback site's own answer is its own module's         | main.py | from fast import f; from slow import f !fallback                              | fast.py:f slow.py:f,g            |  |  | slow.py f 0.6
+`);
+
 describe('PythonPathResolver: one site at a time', () => {
   it.each([
     ...IMPORT_ROWS,
@@ -573,6 +594,7 @@ describe('PythonPathResolver: one site at a time', () => {
     ...NAMESPACE_ROWS,
     ...OWN_SUBMODULE_ROWS,
     ...WILDCARD_IMPORT_ROWS,
+    ...FALLBACK_ROWS,
   ])('%s', async (_what, file, specs, index, builtins, sourceRoots, answer, bindings, alls) => {
     const got = await answers(file, specs, index, { sourceRoots }, builtins, bindings, alls);
     expect(got.at(-1)).toBe(expected(answer));
@@ -593,8 +615,11 @@ describe('PythonPathResolver: one site at a time', () => {
       NAMESPACE_ROWS,
       OWN_SUBMODULE_ROWS,
       WILDCARD_IMPORT_ROWS,
+      FALLBACK_ROWS,
     ];
-    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21]);
+    expect(rows.map((t) => t.length)).toEqual([
+      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11,
+    ]);
   });
 });
 

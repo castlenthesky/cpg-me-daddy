@@ -86,6 +86,12 @@ export interface RefSite {
    * form other than an import alone: an outer definition is not what it calls (decision 147b).
    */
   readonly boundLocally?: true;
+  /**
+   * Only on an `import` site whose bound name an `except ImportError` handler binds after its try
+   * statement's body bound that name by import (controller decision 166): the binding the normal
+   * path never makes. A fallback site does not shadow the try body's binding.
+   */
+  readonly importFallback?: true;
 }
 
 /** Where a definition lives; mapped back to a symbol through `DefinitionLookup.symbolAt`. */
@@ -171,7 +177,11 @@ export interface ResolveContext {
 export interface DefinitionLookup {
   /** The fqn of the definition whose name token starts here, or that most tightly encloses it. */
   symbolAt(filePath: WorkspacePath, row: number, column: number): string | undefined;
-  /** A module-level symbol by simple name. The caller must ALREADY have picked the file. */
+  /**
+   * A module-level symbol by simple name. The caller must ALREADY have picked the file. A definer
+   * marked `import_fallback` is passed over when the file binds the name otherwise at module level
+   * (controller decision 166: the try body's import answers).
+   */
   symbolNamed(filePath: WorkspacePath, name: string): string | undefined;
   /** Whether a symbol node exists for this fqn; an edge to an absent id would hide the bug. */
   hasSymbol(fqn: string): boolean;
@@ -180,7 +190,9 @@ export interface DefinitionLookup {
   /**
    * The file's module-level import bindings, in source order: the `importBinding` of every import
    * site whose IMPORT the file's MODULE declares (compound blocks included); empty for a file not
-   * indexed. A resolver follows re-exports through it (controller decision 130).
+   * indexed. A resolver follows re-exports through it (controller decision 130). A site marked
+   * `importFallback` is left out when a module-level site without the mark binds the same local
+   * (controller decision 166).
    */
   importBindings(filePath: WorkspacePath): readonly ImportBindingRef[];
   /**

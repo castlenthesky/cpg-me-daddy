@@ -16,6 +16,7 @@ import type {
   ContainerKind,
   ExtractOutcome,
   ExtractRequest,
+  ImportFallback,
   LanguageAdapter,
   MemberInfo,
   MethodInfo,
@@ -23,7 +24,13 @@ import type {
   TypeDeclInfo,
 } from './contract';
 import type { ReExport } from './digest';
-import { type Binding, type ContainerChild, type Declared, walkCalls } from './pass-b';
+import {
+  type Binding,
+  type ContainerChild,
+  type Declared,
+  isImportFallback,
+  walkCalls,
+} from './pass-b';
 
 /** The truncation report of an `ExtractOutcome` of kind `truncated`. */
 type Truncation = Extract<ExtractOutcome, { kind: 'truncated' }>['truncation'];
@@ -110,7 +117,11 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      after it, in order, each the MEMBER of `{ declares: 'MEMBER', name: entry, typeText? }` (the
  *      first's typeText; no value, no allNames) with the same range, each its own Pass B input after
  *      the first's, so Pass B walks the initializer once.
- *    A property marked `?` is present only when its info field is.
+ *    A property marked `?` is present only when its info field is. Each TYPE_DECL, METHOD and MEMBER
+ *    (each MEMBER of `moreNames` too) also gets `import_fallback: true`, last, when an entry of
+ *    `adapter.importFallbacks(root)` (asked once per file, never for an ERROR root; controller
+ *    decision 166) has the classified child as its `statement` (same type, startIndex and endIndex)
+ *    and the declaration's name among its `names`; absent otherwise.
  *    Duplicates (a redefinition, a property's getter and setter): a TYPE_DECL, METHOD, MEMBER or PARAM
  *    whose ordinal-free id was already minted in this file takes ordinal k for its k-th repeat
  *    (`METHOD:C.label:1`), so I7 holds; it DEFINES the same SYMBOL, emitted once. Its descendants
@@ -131,7 +142,8 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *
  * 4. Pass B (pass-b.ts walkCalls) runs only when Pass A completed the file (I21), over every container
  *    child Pass A visited except an ERROR and a compound statement, in pre-order, each with what Pass A
- *    declared for it; it emits CALLs and IMPORTs (with their edges and ref sites) and returns the
+ *    declared for it and the file's `importFallbacks` answer (`[]` when the adapter has none); it emits
+ *    CALLs and IMPORTs (with their edges and ref sites) and returns the
  *    module-level exported import bindings for `interfaceHash`.
  */
 export function walkFile(
@@ -182,6 +194,8 @@ export function walkFile(
   const unknownCounts = new Map<string, number>();
   /** Pass B's input: every container child Pass A visited but an ERROR or a compound statement. */
   const visited: ContainerChild[] = [];
+  /** Decision 166. Stays empty for an ERROR root, which never asks the adapter. */
+  let importFallbacks: readonly ImportFallback[] = [];
 
   function mintId(
     kind: 'TYPE_DECL' | 'METHOD' | 'MEMBER' | 'PARAM',
@@ -270,6 +284,7 @@ export function walkFile(
         status: 'ready',
         structural: info.structural,
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
+        ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
       },
     });
     builder.addEdge({
@@ -314,6 +329,7 @@ export function walkFile(
         async: info.async,
         status: 'ready',
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
+        ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
       },
     });
     builder.addEdge({
@@ -378,6 +394,7 @@ export function walkFile(
         ...(info.typeText !== undefined ? { type_text: info.typeText } : {}),
         ...(info.visibility !== undefined ? { visibility: info.visibility } : {}),
         ...(info.allNames !== undefined ? { all_names: info.allNames } : {}),
+        ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
       },
     });
     builder.addEdge({
@@ -477,6 +494,8 @@ export function walkFile(
     return { astNodesVisited, reexports: [] };
   }
 
+  importFallbacks = adapter.importFallbacks?.(root) ?? [];
+
   const truncation = walkContainer(root.namedChildren, {
     containerKind: 'MODULE',
     parentId: moduleId,
@@ -486,6 +505,9 @@ export function walkFile(
   });
 
   if (truncation !== undefined) return { astNodesVisited, reexports: [], truncation };
-  const reexports = walkCalls({ request, adapter, moduleId, children: visited }, builder);
+  const reexports = walkCalls(
+    { request, adapter, moduleId, children: visited, importFallbacks },
+    builder,
+  );
   return { astNodesVisited, reexports };
 }
