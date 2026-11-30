@@ -165,15 +165,19 @@ export interface PythonPathOptions {
  * is that `module-binding` at h = 0 (decision 163b), else none. A `wildcard` answer, a
  * `module-not-found` at h = 0, a `resolved` answer and a site with no `importBinding` carry none.
  *
- * Not covered: controller decision 163c (a name bound by an import in a `try:` body and again in its
- * `except ImportError:` handler answers the try body's binding) needs try/except structure that no
- * RefSite or DefinitionLookup carries, so the last binding still decides there.
+ * Import fallbacks (controller decisions 163c, 166: a name bound by an import in a `try:` body and
+ * again in its `except ImportError:` handler answers the try body's binding): the DefinitionLookup
+ * passes over a fallback definer and a fallback re-export binding (lookup.ts), so `symbolNamed` and
+ * `importBindings` above already answer the try body's import at every hop; a fallback site's own
+ * import answer is as for any site; and per scope, below.
  *
  * Per-scope import bindings (controller decisions 129, 133): each `import` site binds
  * `importBinding.local` (a wildcard binds nothing) in its own `ref.scope` (`$root`, a METHOD's id,
  * or a TYPE_DECL's id — a TYPE_DECL scope is handled by rule 1 like a METHOD's); the last such site
  * in ref order of a scope decides that scope's binding, storing the import answer's `target`
- * (`undefined` when unresolved: it unbinds).
+ * (`undefined` when unresolved: it unbinds), except that a site with `importFallback: true` binds
+ * nothing when its scope already binds its local (decision 166: it does not shadow the try body's
+ * binding). SEAT (U6c.2d part F): the fallback exception is not applied yet.
  *
  * A `call` or `base` site (decisions 126, 132: a `base` uses the same rule with its own `scope`):
  * - `computedReceiver` (an attribute of an expression, decision 147a): unresolved

@@ -667,3 +667,98 @@ describe('absolute imports, namespace packages, own submodules and wildcard impo
     );
   });
 });
+
+// ── U6c.2d part F (controller decision 166): try/except ImportError fallbacks ──
+
+// The stdlib shapes the decision names: argparse.py's gettext fallback defs (a call in a method
+// answers the try body's import), zoneinfo's `_zoneinfo` C module (the try body's import is
+// module-not-found, so a re-exporter's answer is module-not-found too: that is the rule), dbm's
+// `ndbm = None` (the MEMBER is passed over; the try body's absolute `from dbm import ndbm` then reads
+// itself until reexport-depth: CPython gives the submodule dbm/ndbm.py, decision 135 covers only
+// `from . import N`), a function and a class body, and an `except Exception:` control.
+const FALLBACKS = new Map([
+  ['gettext.py', 'def gettext(m):\n    return m\n\n\ndef ngettext(s, p, n):\n    return s\n'],
+  ['fallback.py', 'def gettext(m):\n    return m\n'],
+  [
+    'argparse.py',
+    'try:\n    from gettext import gettext as _, ngettext\nexcept ImportError:\n    def _(message):\n        return message\n    def ngettext(s, p, n):\n        return s\n\n\nclass Parser:\n    def error(self):\n        _("x")\n        ngettext("a", "b", 1)\n',
+  ],
+  [
+    'zoneinfo/__init__.py',
+    'try:\n    from _zoneinfo import ZoneInfo\nexcept ImportError:\n    from ._zoneinfo import ZoneInfo\n',
+  ],
+  ['zoneinfo/_zoneinfo.py', 'class ZoneInfo:\n    pass\n'],
+  ['tz.py', 'from zoneinfo import ZoneInfo\nZoneInfo()\n'],
+  ['dbm/__init__.py', 'try:\n    from dbm import ndbm\nexcept ImportError:\n    ndbm = None\n'],
+  ['dbm/ndbm.py', 'X = 1\n'],
+  [
+    'fn.py',
+    'def load():\n    try:\n        from gettext import gettext\n    except ImportError:\n        from fallback import gettext\n    gettext("x")\n\n\nclass Box:\n    try:\n        from gettext import ngettext\n    except ModuleNotFoundError:\n        def ngettext(self):\n            pass\n    n = ngettext("a", "b", 1)\n',
+  ],
+  [
+    'plain.py',
+    'try:\n    from gettext import gettext\nexcept Exception:\n    def gettext(m):\n        return m\ngettext("x")\n',
+  ],
+]);
+
+const GETTEXT = '`gettext.py`/gettext().';
+const NGETTEXT = '`gettext.py`/ngettext().';
+
+describe('try/except ImportError fallbacks on a parsed workspace (decision 166)', () => {
+  it('python-path answers every site of every file: the try body binding decides', async () => {
+    const set = await extractAll(FALLBACKS);
+    const batches = await resolveAll(set, new PythonPathResolver());
+    const got = batches.flatMap((b) =>
+      b.resolutions.map((r) => {
+        const site = set.files.get(b.diagnostics.filePath)?.refSites.find((s) => s.id === r.refId);
+        const what = `${site?.nodeId ?? '?'} ${site?.kind ?? '?'} ${site?.nameParts.join('.') ?? '?'}`;
+        return `${what}: ${r.status} ${r.reason ?? '-'} ${r.target?.fqn ?? '-'} ${String(r.confidence)} ${r.module ?? '-'}`;
+      }),
+    );
+    expect(got.toSorted()).toEqual(
+      [
+        `${imp('argparse.py', 0)} import gettext: resolved - ${GETTEXT} 0.6 -`,
+        `${imp('argparse.py', 0)} import ngettext: resolved - ${NGETTEXT} 0.6 -`,
+        // The fallback defs `_` and `ngettext` are passed over: the $root import answers (rule 3).
+        `file:argparse.py:CALL:Parser.error:0 call _: resolved - ${GETTEXT} 0.8 -`,
+        `file:argparse.py:CALL:Parser.error:1 call ngettext: resolved - ${NGETTEXT} 0.8 -`,
+        `${imp('zoneinfo/__init__.py', 0)} import ZoneInfo: unresolved module-not-found - 0 -`,
+        // The fallback site's own answer is its own module's.
+        `${imp('zoneinfo/__init__.py', 1)} import ZoneInfo: resolved - \`zoneinfo/_zoneinfo.py\`/ZoneInfo# 0.6 -`,
+        `${imp('tz.py', 0)} import ZoneInfo: unresolved module-not-found - 0 zoneinfo/__init__.py`,
+        'file:tz.py:CALL:$root:0 call ZoneInfo: unresolved no-definition - 0 -',
+        `${imp('dbm/__init__.py', 0)} import ndbm: unresolved reexport-depth - 0 dbm/__init__.py`,
+        `file:fn.py:IMPORT:load:0 import gettext: resolved - ${GETTEXT} 0.6 -`,
+        'file:fn.py:IMPORT:load:1 import gettext: resolved - `fallback.py`/gettext(). 0.6 -',
+        // A function's fallback import does not shadow its try body's.
+        `file:fn.py:CALL:load:0 call gettext: resolved - ${GETTEXT} 0.8 -`,
+        `${imp('fn.py', 0)} import ngettext: resolved - ${NGETTEXT} 0.6 -`,
+        // A class body's fallback def binds nothing locally: the class-scope import answers.
+        `file:fn.py:CALL:$root:0 call ngettext: resolved - ${NGETTEXT} 0.8 -`,
+        `${imp('plain.py', 0)} import gettext: resolved - ${GETTEXT} 0.6 -`,
+        // except Exception: no fallback, so the same-file def answers as before.
+        'file:plain.py:CALL:$root:0 call gettext: resolved - `plain.py`/gettext(). 0.9 -',
+      ].toSorted(),
+    );
+  });
+
+  it('chain(python-path > null) and applyResolutions: IMPORTS and CALLS to the try body binding', async () => {
+    const { applied } = await resolutionLines(FALLBACKS);
+    expect(applied).toEqual(
+      [
+        `IMPORTS ${imp('argparse.py', 0)} -> ${GETTEXT} status=resolved`,
+        `IMPORTS ${imp('argparse.py', 0)} -> ${NGETTEXT} status=resolved`,
+        `CALLS file:argparse.py:CALL:Parser.error:0 -> ${GETTEXT} status=resolved`,
+        `CALLS file:argparse.py:CALL:Parser.error:1 -> ${NGETTEXT} status=resolved`,
+        `IMPORTS ${imp('zoneinfo/__init__.py', 1)} -> \`zoneinfo/_zoneinfo.py\`/ZoneInfo# status=resolved`,
+        `IMPORTS file:fn.py:IMPORT:load:0 -> ${GETTEXT} status=resolved`,
+        'IMPORTS file:fn.py:IMPORT:load:1 -> `fallback.py`/gettext(). status=resolved',
+        `CALLS file:fn.py:CALL:load:0 -> ${GETTEXT} status=resolved`,
+        `IMPORTS ${imp('fn.py', 0)} -> ${NGETTEXT} status=resolved`,
+        `CALLS file:fn.py:CALL:$root:0 -> ${NGETTEXT} status=resolved`,
+        `IMPORTS ${imp('plain.py', 0)} -> ${GETTEXT} status=resolved`,
+        'CALLS file:plain.py:CALL:$root:0 -> `plain.py`/gettext(). status=resolved',
+      ].toSorted(),
+    );
+  });
+});

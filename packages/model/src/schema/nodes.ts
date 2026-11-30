@@ -15,6 +15,14 @@ const REVISION_ID = {
   doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale.",
 } as const satisfies UnownedPropertySpec;
 
+const IMPORT_FALLBACK = {
+  name: 'import_fallback',
+  type: 'bool',
+  cardinality: 'zeroOrOne',
+  golden: 'include',
+  doc: 'Present, true, only for a binding a Python `except ImportError:` or `except ModuleNotFoundError:` handler (a tuple holding one; `as` allowed) makes of a name its try body binds by import, at any depth: the binding the normal path never makes (controller decision 166).',
+} as const satisfies UnownedPropertySpec;
+
 export const NODE_LABELS = [
   {
     label: 'DIRECTORY',
@@ -186,6 +194,7 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: 'R6 addition.',
       },
+      IMPORT_FALLBACK,
     ]),
     firstWrittenIn: 'M0.6',
     doc: 'class | interface | enum | type_alias | protocol | dataclass.',
@@ -265,6 +274,7 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: 'R6 addition.',
       },
+      IMPORT_FALLBACK,
     ]),
     firstWrittenIn: 'M0.6',
     doc: 'function | method | constructor | getter | setter | lambda_named.',
@@ -321,6 +331,7 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: 'A module-level `__all__` written as a literal list or tuple of names: those names, in order (controller decision 134).',
       },
+      IMPORT_FALLBACK,
     ]),
     firstWrittenIn: 'M0.6',
     doc: 'Class field / dataclass attribute / module-level constant; one per name a module- or class-level tuple or list target binds, and one per PEP 695 `type` alias (controller decision 137).',
@@ -405,6 +416,7 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: 'Present, true, only for a Python import in the body (not an elif or else branch) of `if __name__ == "__main__":` or `if "__main__" == __name__:`, at any depth (controller decision 164b).',
       },
+      IMPORT_FALLBACK,
       { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       REVISION_ID,
       { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },

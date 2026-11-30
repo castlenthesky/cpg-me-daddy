@@ -31,11 +31,18 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   undefined. When several definers qualify equally, the first in the file's node order.
  * - `symbolNamed(path, name)`: in that file, the fqn of the definer that a DECLARES edge from the
  *   file's MODULE points at and whose `name` property equals `name`; the last such in node order
- *   (a later module-level binding of a name replaces an earlier one); else undefined.
+ *   (a later module-level binding of a name replaces an earlier one); else undefined. A definer
+ *   whose `import_fallback` property is `true` is passed over when the file has a module-level
+ *   binding of `name` that is not a fallback: a definer as above without that property, or a site
+ *   `importBindings` reads (below; before its own filter) whose `importBinding.local` is `name` and
+ *   that has no `importFallback` (controller decision 166: the try body's import answers).
+ *   SEAT (U6c.2d part F): not applied yet.
  * - `importBindings(path)`: the `importBinding` of every ref site of that file (in the file's own
  *   `refSites` order, not the set's id-sorted `refSites`) whose `kind` is `import`, which has an
  *   `importBinding`, and whose `nodeId` is an IMPORT that a DECLARES edge from the file's MODULE
- *   points at (controller decision 130); `[]` when there are none.
+ *   points at (controller decision 130); `[]` when there are none. Of those, a site with
+ *   `importFallback: true` is left out when another of them without it has the same
+ *   `importBinding.local` (controller decision 166). SEAT (U6c.2d part F): not applied yet.
  * - `dunderAll(path)`: for that file, the last node in node order whose label is MEMBER, whose
  *   `name` property is `__all__`, and that a DECLARES edge from the file's MODULE points at: its
  *   `all_names` property when that is an array of strings, else `null`; `undefined` when there is

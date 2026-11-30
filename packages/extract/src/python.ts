@@ -21,6 +21,7 @@ import type {
   ExpressionVerdict,
   FunctionScope,
   ImportBindingInfo,
+  ImportFallback,
   ImportInfo,
   LanguageAdapter,
   MemberInfo,
@@ -1121,8 +1122,8 @@ function collectScopeBindings(root: SyntaxNode | null): {
  *   decision 154), plus the name of each parameter in its `parameters` field (an identifier,
  *   `typed_parameter`, `default_parameter`, `typed_default_parameter`, `list_splat_pattern` or
  *   `dictionary_splat_pattern`, as Pass A's PARAM reads it; separators bind nothing), plus every
- *   binding of its `body` (below). `imported` is the body's import names.
- *   `outside` is `[]` (Pass B walks only the body).
+ *   binding of its `body` (below) except the body's import fallbacks (decision 166, below).
+ *   `imported` is the body's import names. `outside` is `[]` (Pass B walks only the body).
  * - `lambda`: `bound` is its `parameters`' names (as above) plus every binding of its `body`
  *   (below); `imported` is `[]`; `outside` is `[the parameters node]` when it has one (a default is
  *   evaluated in the enclosing scope), else `[]`.
@@ -1173,6 +1174,14 @@ function collectScopeBindings(root: SyntaxNode | null): {
  * `identifier`; when F is a `splat_type` (`*Ts`, `**P`), F's first `identifier` named child. A name
  * whose text is `''`, and any other child (an ERROR), give none.
  *
+ * The import fallbacks of a body (controller decision 166): a binding is left out when its node (the
+ * identifier that binds it, or the import statement) lies within (`startIndex` and `endIndex` both
+ * inside) the `statement` of an entry importFallbacks' rule gives for a try statement of the body's
+ * own scope, and its name is in that entry's `names`. The try statements of the body's own scope
+ * are those importFallbacks' walk finds from the body without entering a `function_definition`,
+ * `class_definition` or `decorated_definition`. So a name the try body imports and an `except
+ * ImportError` handler binds again counts as bound by an import alone.
+ *
  * The target names of a node: an `identifier` is its text; a `pattern_list`, `tuple_pattern`,
  * `list_pattern`, `list_splat_pattern`, `tuple`, `list`, `list_splat`, `expression_list`,
  * `parenthesized_expression` or `as_pattern_target` is the target names of each named child, in
@@ -1186,6 +1195,7 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
   if (node.type === 'function_definition') {
     const typeParams = typeParameterNames(node.childForFieldName('type_parameters'));
     const params = parameterNames(node.childForFieldName('parameters'));
+    // SEAT (U6c.2d part F): the body's import fallbacks are not left out yet
     const body = collectScopeBindings(node.childForFieldName('body'));
     return {
       bound: [...typeParams, ...params, ...bindingNames(body.bindings, false)].filter(
@@ -1237,8 +1247,8 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
  *   an import statement's local names `{ name, imported: true, node: the import statement }`, and
  *   each other form's names `{ name, imported: false, node: the identifier that binds it }` (a
  *   target's identifier, a def's or class's `name`, a walrus's `name`, a capture's identifier, a type
- *   alias's name). Then each binding whose name a `global` or `nonlocal` statement of the body
- *   declares is dropped.
+ *   alias's name), minus the body's import fallbacks (decision 166, as functionScope's). Then each
+ *   binding whose name a `global` or `nonlocal` statement of the body declares is dropped.
  * - `typeParams`: the type parameter names of its `type_parameters` field (`[]` without one).
  */
 function classScope(node: SyntaxNode): ClassScope | undefined {
@@ -1246,6 +1256,7 @@ function classScope(node: SyntaxNode): ClassScope | undefined {
   const definition =
     node.type === 'decorated_definition' ? node.childForFieldName('definition') : node;
   if (definition?.type !== 'class_definition') return undefined;
+  // SEAT (U6c.2d part F): the body's import fallbacks are not left out yet
   const body = collectScopeBindings(definition.childForFieldName('body'));
   return {
     bindings: body.bindings.filter((binding) => !body.declared.has(binding.name)),
@@ -1386,6 +1397,49 @@ function mainBlocks(root: SyntaxNode): readonly SyntaxNode[] {
 }
 
 /**
+ * The import fallbacks of a file (controller decision 166): a `try:` whose body imports a name and
+ * whose `except ImportError:` handler binds it again (argparse.py's gettext fallbacks, zoneinfo's
+ * `_zoneinfo`, dbm's `ndbm = None`). On the normal path the handler never runs.
+ *
+ * Every `try_statement` found at any depth by typeCheckingBlocks' walk (from `root`, entering only
+ * statement containers, never an ERROR node or an expression), in source order (pre-order: a try
+ * statement's entries before those of a try statement inside it):
+ * - its IMPORT NAMES: the local names (classifyImport's `binding.local`; a wildcard and an empty name
+ *   give none) of each import statement among the SCOPE STATEMENTS of its `body` field;
+ * - its HANDLERS: each of its `except_clause` children (an `except*` clause is the same node in the
+ *   pinned grammar) whose CAUGHT expression (its `value` field, or that field's first named child
+ *   when the field is an `as_pattern`, `except ImportError as e:`) is an `identifier` whose text is
+ *   `ImportError` or `ModuleNotFoundError`, or a `tuple` with such an identifier among its named
+ *   children. A bare `except:`, any other name (`Exception`), an `attribute` (`builtins.ImportError`),
+ *   a `parenthesized_expression` (`(ImportError)`) and a tuple inside the tuple are not; an
+ *   `else_clause` or `finally_clause` never is;
+ * - for each handler in order, each of the SCOPE STATEMENTS of its `block` child whose BOUND NAMES
+ *   include an import name: one entry `{ statement, names }`, `names` those bound names that are
+ *   import names, in order.
+ * No entry when the import names are empty. A statement may be in two entries (a try statement in a
+ * handler of another).
+ *
+ * The SCOPE STATEMENTS of a block: its named children in order, each compound statement among them
+ * replaced in place by what compoundChildren gives for it, recursively; so a statement inside an `if`
+ * or a nested `try` counts, and a def's or class's body (its own scope) never does. The BOUND NAMES
+ * of a statement:
+ * - an import statement (`import_statement`, `import_from_statement`, `future_import_statement`): its
+ *   local names as above;
+ * - a `function_definition` or `class_definition`: its `name` identifier's text when not `''`; a
+ *   `decorated_definition`: its `definition` field's;
+ * - an `expression_statement`: for each named child that is an `assignment`, the target names
+ *   (functionScope's rule) of its `left` field, then of its `right` field's `left` while that field is
+ *   an `assignment` too (a chained `a = b = None` binds a, then b);
+ * - a `type_alias_statement`: its name, as classifyTypeAlias reads it, when not `''`;
+ * - anything else (an augmented assignment, a for target, a with item, a walrus, del, a case pattern,
+ *   an ERROR): none.
+ */
+function importFallbacks(_root: SyntaxNode): readonly ImportFallback[] {
+  // SEAT (U6c.2d part F)
+  throw new Error('SEAT: importFallbacks (U6c.2d part F)');
+}
+
+/**
  * Total over the 14 labels and 15 edge types (I13), honest against the ladder both ways (I14). The
  * same frozen object on every call (the nodes and edges records frozen too): compiled in, never
  * configuration.
@@ -1407,5 +1461,6 @@ export const pythonAdapter: LanguageAdapter = {
   typeCheckingBlocks,
   classScope,
   mainBlocks,
+  importFallbacks,
   coverage,
 };

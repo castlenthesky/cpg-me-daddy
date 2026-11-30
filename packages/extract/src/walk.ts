@@ -110,7 +110,11 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      after it, in order, each the MEMBER of `{ declares: 'MEMBER', name: entry, typeText? }` (the
  *      first's typeText; no value, no allNames) with the same range, each its own Pass B input after
  *      the first's, so Pass B walks the initializer once.
- *    A property marked `?` is present only when its info field is.
+ *    A property marked `?` is present only when its info field is. Each TYPE_DECL, METHOD and MEMBER
+ *    (each MEMBER of `moreNames` too) also gets `import_fallback: true`, last, when an entry of
+ *    `adapter.importFallbacks(root)` (asked once per file, never for an ERROR root; controller
+ *    decision 166) has the classified child as its `statement` (same type, startIndex and endIndex)
+ *    and the declaration's name among its `names`; absent otherwise.
  *    Duplicates (a redefinition, a property's getter and setter): a TYPE_DECL, METHOD, MEMBER or PARAM
  *    whose ordinal-free id was already minted in this file takes ordinal k for its k-th repeat
  *    (`METHOD:C.label:1`), so I7 holds; it DEFINES the same SYMBOL, emitted once. Its descendants
@@ -131,7 +135,8 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *
  * 4. Pass B (pass-b.ts walkCalls) runs only when Pass A completed the file (I21), over every container
  *    child Pass A visited except an ERROR and a compound statement, in pre-order, each with what Pass A
- *    declared for it; it emits CALLs and IMPORTs (with their edges and ref sites) and returns the
+ *    declared for it and the file's `importFallbacks` answer (`[]` when the adapter has none); it emits
+ *    CALLs and IMPORTs (with their edges and ref sites) and returns the
  *    module-level exported import bindings for `interfaceHash`.
  */
 export function walkFile(

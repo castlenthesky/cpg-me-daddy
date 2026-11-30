@@ -458,3 +458,163 @@ describe('createDefinitionLookup: dunderAll (decision 134)', () => {
     expect(lookup().dunderAll(SHAPES)).toBeUndefined();
   });
 });
+
+// ── import fallbacks (controller decision 166): the try body's import answers ──
+
+// fb.py, 0-based rows (the marks as the extractor sets them; rows 6-18 are shapes it does not
+// produce, legal by type, for the rules' edges):
+//  0 try:
+//  1     from gettext import gettext as _, ngettext  IMPORT:$root:0 #0 _, #1 ngettext
+//  2     from _zoneinfo import ZoneInfo               IMPORT:$root:1 #0 ZoneInfo
+//  3 except ImportError:
+//  4     def _(m): pass                               METHOD:_, import_fallback
+//  5     from ._zoneinfo import ZoneInfo, extra       IMPORT:$root:2 #0 ZoneInfo (importFallback), #1 extra
+//  6 def LIMIT(): pass                                METHOD:LIMIT
+//  7 LIMIT = 1                                        MEMBER:LIMIT, import_fallback (later, yet passed over)
+//  8 only = None                                      MEMBER:only, import_fallback (nothing else binds only)
+//  9 twice = None                                     MEMBER:twice, import_fallback
+// 10 from .t import twice                             IMPORT:$root:3 #0 twice (importFallback)
+// 11 def f():
+// 12     from .local import solo                      IMPORT:f:0 #0 solo, the METHOD's
+// 13 solo = None                                      MEMBER:solo, import_fallback
+// 14 from .s import solo                              IMPORT:$root:4 #0 solo (importFallback)
+// 15 class K:
+// 16     from .k import kk                            IMPORT:$root:5 #0 kk, the class's
+// 17 kk = None                                        MEMBER:kk, import_fallback
+// 18 def ngettext(): pass                             METHOD:ngettext, import_fallback
+const FB = wsPath('fb.py');
+const fbId = (rest: string) => `file:fb.py:${rest}`;
+const fbFqn = (rest: string) => `\`fb.py\`/${rest}`;
+const FB_MODULE = fbId('MODULE:$root');
+const FALLBACK = { import_fallback: true } as const;
+/** [id, label, declaring container id, name, row, fallback, fqn] */
+const FB_DEFINERS = [
+  ['METHOD:_', 'METHOD', FB_MODULE, '_', 4, true, '_().'],
+  ['METHOD:LIMIT', 'METHOD', FB_MODULE, 'LIMIT', 6, false, 'LIMIT().'],
+  ['MEMBER:LIMIT', 'MEMBER', FB_MODULE, 'LIMIT', 7, true, 'LIMIT.'],
+  ['MEMBER:only', 'MEMBER', FB_MODULE, 'only', 8, true, 'only.'],
+  ['MEMBER:twice', 'MEMBER', FB_MODULE, 'twice', 9, true, 'twice.'],
+  ['METHOD:f', 'METHOD', FB_MODULE, 'f', 11, false, 'f().'],
+  ['MEMBER:solo', 'MEMBER', FB_MODULE, 'solo', 13, true, 'solo.'],
+  ['TYPE_DECL:K', 'TYPE_DECL', FB_MODULE, 'K', 15, false, 'K#'],
+  ['MEMBER:kk', 'MEMBER', FB_MODULE, 'kk', 17, true, 'kk.'],
+  ['METHOD:ngettext', 'METHOD', FB_MODULE, 'ngettext', 18, true, 'ngettext().'],
+] as const;
+const from = (module: string, imported: string, relativeDepth = 1, local = imported) => ({
+  module,
+  relativeDepth,
+  imported,
+  local,
+});
+/** [IMPORT id, row, declaring container id, bindings with their importFallback] */
+const FB_IMPORTS = [
+  [
+    'IMPORT:$root:0',
+    1,
+    FB_MODULE,
+    [
+      [from('gettext', 'gettext', 0, '_'), false],
+      [from('gettext', 'ngettext', 0), false],
+    ],
+  ],
+  ['IMPORT:$root:1', 2, FB_MODULE, [[from('_zoneinfo', 'ZoneInfo', 0), false]]],
+  [
+    'IMPORT:$root:2',
+    5,
+    FB_MODULE,
+    [
+      [from('_zoneinfo', 'ZoneInfo'), true],
+      [from('_zoneinfo', 'extra'), false],
+    ],
+  ],
+  ['IMPORT:$root:3', 10, FB_MODULE, [[from('t', 'twice'), true]]],
+  ['IMPORT:f:0', 12, fbId('METHOD:f'), [[from('local', 'solo'), false]]],
+  ['IMPORT:$root:4', 14, FB_MODULE, [[from('s', 'solo'), true]]],
+  ['IMPORT:$root:5', 16, fbId('TYPE_DECL:K'), [[from('k', 'kk'), false]]],
+] as const;
+const labelOf = (container: string) =>
+  container.includes(':METHOD:')
+    ? 'METHOD'
+    : container.includes(':TYPE_DECL:')
+      ? 'TYPE_DECL'
+      : 'MODULE';
+const fb = extracted(FB, {
+  nodes: [
+    node('MODULE', FB_MODULE, FB, [0, 0, 19, 0], { name: 'fb' }),
+    ...FB_DEFINERS.map(([rest, label, , name, row, fallback]) =>
+      node(label, fbId(rest), FB, [row, 0, row, 20], { name, ...(fallback ? FALLBACK : {}) }),
+    ),
+    ...FB_IMPORTS.map(([rest, row, , bindings]) =>
+      node('IMPORT', fbId(rest), FB, [row, 4, row, 40], {
+        source_text: '',
+        status: 'ready',
+        ...(bindings.some(([, fallback]) => fallback) ? FALLBACK : {}),
+      }),
+    ),
+  ],
+  symbols: [fbFqn(''), ...FB_DEFINERS.map(([, , , , , , f]) => fbFqn(f))],
+  edges: [
+    defines('MODULE', FB_MODULE, fbFqn('')),
+    ...FB_DEFINERS.flatMap(([rest, label, container, , , , f]) => [
+      declares('MODULE', container, label, fbId(rest)),
+      defines(label, fbId(rest), fbFqn(f)),
+    ]),
+    ...FB_IMPORTS.map(([rest, , container]) =>
+      declares(labelOf(container), container, 'IMPORT', fbId(rest)),
+    ),
+  ],
+  refSites: FB_IMPORTS.flatMap(([rest, row, container, bindings]) =>
+    bindings.map(([binding, fallback], k) => ({
+      id: `${fbId(rest)}#${String(k)}`,
+      nodeId: fbId(rest),
+      filePath: FB,
+      kind: 'import' as const,
+      scope: container === FB_MODULE ? '$root' : container,
+      position: { row, column: 4 },
+      nameParts: [binding.imported],
+      importBinding: binding,
+      ...(fallback ? { importFallback: true as const } : {}),
+    })),
+  ),
+});
+
+describe('createDefinitionLookup: import fallbacks (decision 166)', () => {
+  const fallbacks = createDefinitionLookup(seal(fb));
+
+  it.each([
+    ['a fallback def, when an unmarked module-level import site binds its name', '_', undefined],
+    ['the same for a second name of that import', 'ngettext', undefined],
+    [
+      'a fallback MEMBER after an unmarked def of its name: the def, though earlier',
+      'LIMIT',
+      fbFqn('LIMIT().'),
+    ],
+    ['a fallback MEMBER that nothing else binds', 'only', fbFqn('only.')],
+    [
+      'a fallback MEMBER whose only other binding is a fallback import site',
+      'twice',
+      fbFqn('twice.'),
+    ],
+    [
+      "a fallback MEMBER whose unmarked import is a METHOD's, not module-level",
+      'solo',
+      fbFqn('solo.'),
+    ],
+    ["a fallback MEMBER whose unmarked import is a class's, not module-level", 'kk', fbFqn('kk.')],
+  ] as const)('symbolNamed: %s', (_what, name, expected) => {
+    expect(fallbacks.symbolNamed(FB, name)).toBe(expected);
+  });
+
+  it('importBindings: a fallback site is left out only when an unmarked module-level site binds its local; order kept', () => {
+    expect(
+      fallbacks.importBindings(FB).map((b) => `${b.module}:${b.imported ?? ''}:${b.local}`),
+    ).toEqual([
+      'gettext:gettext:_',
+      'gettext:ngettext:ngettext',
+      '_zoneinfo:ZoneInfo:ZoneInfo', // row 2; row 5's ZoneInfo is left out
+      '_zoneinfo:extra:extra', // row 5's unmarked second name stays
+      't:twice:twice', // marked, but no unmarked site binds twice
+      's:solo:solo', // marked; the unmarked solo is the METHOD's
+    ]);
+  });
+});
