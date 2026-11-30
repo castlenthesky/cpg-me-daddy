@@ -7,7 +7,7 @@
 
 ## 1. Purpose
 
-Build a tool that keeps a **live, machine-verifiable, sparse structural graph of a codebase** current within two seconds of a file save, runs entirely under plain `node` with no editor present, and exposes that graph to whichever consumers the user switches on: a browser-based interface, a picture, a FalkorDB store queryable in Cypher, a VS Code panel, and later an MCP server for coding agents.
+Build a tool that keeps a **live, machine-verifiable, sparse structural graph of a codebase** current within two seconds of a file save (for one file under about 1,000 lines; DQ-05), runs entirely under plain `node` with no editor present, and exposes that graph to whichever consumers the user switches on: a browser-based interface, a picture, a FalkorDB store queryable in Cypher, a VS Code panel, and later an MCP server for coding agents.
 
 The graph answers the questions a developer or an agent asks before changing code: what is in this repository? who calls this? who imports this? what is unreachable? where are the import cycles? what breaks if I change this? Where are the taints? which areas of code are tightly coupled? Do we have high or low cohesion? Centrality? betweeness centrality? And other graph-based analytic insights for code. It answers them from a structure that is always current, rather than from re-reading text or from an index that was built yesterday.
 
@@ -60,7 +60,7 @@ When two constraints conflict, the lower-numbered one wins. This is the tie-brea
 | --- | --- | --- |
 | **1** | **CLI-first** | The engine runs under plain `node` with **zero `vscode` imports**, enforced by a build gate that has been proven to fail on violation, plus a runtime proof that loads the whole engine and asserts no `vscode` module was requested. The extension is a consumer, never a prerequisite. |
 | **2** | **Visual validation** | The VS Code debug host is the primary way a human checks that the system is alive and worth continuing. It is not the gate; `cpg verify` is. When both the browser picture and the VS Code panel exist, the panel outranks the browser for daily use. |
-| **3** | **Freshness** | From the moment a file is saved to the moment the change is visible in every enabled consumer, including FalkorDB and the picture, is under 2 seconds. The clock is the human's (T0 = filesystem event), not the pipeline's, and the number is always reported with the set of consumers that were enabled. |
+| **3** | **Freshness** | From the moment a file is saved to the moment the change is visible in every enabled consumer, including FalkorDB and the picture, is under 2 seconds at p95 for one saved file under about 1,000 lines; larger files are stated as degraded, not promised (DQ-05 as the owner restated it on 2026-11-29). The clock is the human's (T0 = filesystem event), not the pipeline's, and the number is always reported with the set of consumers that were enabled. |
 | **4** | **VS Code dependency hygiene** | Clean architecture at the editor boundary: the host may supply consumers and configuration; it may never supply input to the producer. |
 | **5** | **Sparse graph** | The graph stores one node per thing a developer or agent would name, never one per token. Prunable later in principle; in practice measured as met with 3.5–4× headroom, so no pruning pass is planned. |
 
@@ -82,7 +82,7 @@ Carried principles (from the 2026-09-11 vision session): **PR1** sparse by desig
 | --- | --- | --- | --- |
 | S1 | A developer with no editor open runs `cpg index .` on their own repository and sees it rendered | `cpg verify` exit 0 + human looks at the picture | U2 |
 | S2 | The engine loads zero `vscode` modules under plain `node` | runtime `Module._load` trap in CI, with an anti-vacuity check that proves the trap fires on a planted import | U2 |
-| S3 | Save → visible in every enabled consumer < 2 s, human clock, reported with the enabled set | `renderedSeq`/`confirmedSeq` measurement points, p95 over a fixture | U4 (file tier), U7 (code tier) |
+| S3 | Save of one file under ~1,000 lines → visible in every enabled consumer < 2 s at p95, human clock, reported with the enabled set (DQ-05, 2026-11-29) | `renderedSeq`/`confirmedSeq` measurement points, p95 over a fixture | U4 (file tier), U7 (code tier) |
 | S4 | Every node's `revision_id` reconciles with its file's; every file on disk has a FILE node | `cpg verify` `revision-reconciliation` and `filesystem-reconciliation` checks | U2 |
 | S5 | FalkorDB is written with exactly one Cypher statement per file | CI asserts `receipt.statementCount === 1` | U5 |
 | S6 | The headless resolver is never wrong where it answers | 0 disagreements against the language-server oracle; recall reported against the measured ceiling | U6 (imports), U8 (calls) |
