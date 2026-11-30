@@ -547,6 +547,7 @@ an aliased import does not bind its imported name  | main.py | from app import E
 a whole-module import in the wildcard module       | main.py | from app import util   | app/__init__.py: app/core.py: util.py:                        |  |  | module-binding          | app/__init__.py: from .core import *; app/core.py: import util
 a chained wildcard                                 | main.py | from app import Engine | app/__init__.py: app/core.py: app/mid.py: app/impl.py:Engine  |  |  | app/impl.py Engine 0.6  | app/__init__.py: from .core import *; app/core.py: from .mid import *; app/mid.py: from .impl import Engine
 a chained wildcard whose inner __all__ hides it    | main.py | from app import Engine | app/__init__.py: app/core.py: app/mid.py: app/impl.py:Engine  |  |  | name-not-exported       | app/__init__.py: from .core import *; app/core.py: from .mid import *; app/mid.py: from .impl import Engine | app/mid.py: []
+a chained wildcard hiding it is passed over (post-impl, sabotage 19) | main.py | from app import Engine | app/__init__.py: app/a.py:Engine app/core.py: app/mid.py: app/impl.py:Engine |  |  | app/a.py Engine 0.6 | app/__init__.py: from .a import Engine; app/__init__.py: from .core import *; app/core.py: from .mid import *; app/mid.py: from .impl import Engine | app/mid.py: []
 a chained wildcard that defines it                 | main.py | from app import Engine | app/__init__.py: app/core.py: app/mid.py:Engine               |  |  | app/mid.py Engine 0.6   | app/__init__.py: from .core import *; app/core.py: from .mid import *
 a wildcard cycle that imports it                   | main.py | from a import X        | a.py: b.py: c.py:X                                            |  |  | c.py X 0.6              | a.py: from b import *; b.py: from a import *; b.py: from c import X
 a wildcard module that imports and defines it      | main.py | from app import Engine | app/__init__.py: app/core.py:Engine app/impl.py:Engine        |  |  | app/core.py Engine 0.6  | app/__init__.py: from .core import *; app/core.py: from .impl import Engine
@@ -593,7 +594,7 @@ describe('PythonPathResolver: one site at a time', () => {
       OWN_SUBMODULE_ROWS,
       WILDCARD_IMPORT_ROWS,
     ];
-    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 20]);
+    expect(rows.map((t) => t.length)).toEqual([46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21]);
   });
 });
 
