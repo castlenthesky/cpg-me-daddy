@@ -9,6 +9,7 @@ import { makeNodeId, makeSymbolFqn, MODULE_SCOPE, type SourceRange } from '@cpg/
 import type { ElementBuilder } from './builder';
 import type {
   CallInfo,
+  ClassScope,
   ContainerKind,
   DeclarationInfo,
   ExtractRequest,
@@ -58,6 +59,8 @@ export interface PassBInput {
 interface ScopeFrame {
   readonly bound: ReadonlySet<string>;
   readonly imported: ReadonlySet<string>;
+  /** A class body's bindings (decision 154). Dropped inside a function scope; type-parameter frames stay. */
+  readonly classBody?: boolean;
 }
 
 interface Region {
@@ -82,6 +85,10 @@ function toFrame(scope: FunctionScope): ScopeFrame {
     bound: new Set(scope.bound),
     imported: new Set(scope.imported),
   };
+}
+
+function dropClassBody(frames: readonly ScopeFrame[]): readonly ScopeFrame[] {
+  return frames.filter((frame) => frame.classBody !== true);
 }
 
 function isBoundLocally(frames: readonly ScopeFrame[], name: string): boolean {
@@ -209,13 +216,24 @@ const position = (node: SyntaxNode) => ({
  * Function-scope frames (controller decision 147b; Python's local-scope rule). Each region carries a
  * stack of frames, innermost last; a frame is the `bound` and `imported` name sets of one
  * `adapter.functionScope` answer:
- * - a METHOD body's region starts with one frame, the answer for the METHOD's declaration node (its
- *   container child: a `function_definition` or a `decorated_definition`), or with none when that
- *   answer is undefined; every `$root` region (a class body included) starts with none, so a class
- *   body is never an enclosing scope;
+ * - a METHOD body's region starts with its container's type-parameter frames (none in the MODULE),
+ *   then one frame, the answer for the METHOD's declaration node (its container child: a
+ *   `function_definition` or a `decorated_definition`), when that answer is defined;
+ * - a class's type-parameter frames (decision 154): its own container's when that is a TYPE_DECL,
+ *   then, when `adapter.classScope(its declaration node)` has a non-empty `typeParams`, one frame
+ *   with those as `bound` and `imported` empty;
+ * - a `$root` region of the MODULE starts with none; one of a TYPE_DECL's container child (a
+ *   statement, a compound statement's part, a MEMBER initializer, a declaration's decorators) starts
+ *   with that TYPE_DECL's type-parameter frames, then one class-body frame (decision 154(3)): the
+ *   names of the class's `classScope` bindings whose `node.endIndex <= child.startIndex` (the
+ *   container child's node), `imported` ones in `imported` and the rest in `bound`. So a class-body
+ *   binding counts from the next container child on (`g = g()` sees no class `g`), and never in a
+ *   method;
  * - in `visit`, after the IMPORT, CALL and `stop` verdicts, a node with a `functionScope` answer S
- *   pushes S's frame: the nodes in `S.outside`, and everything under them, are visited with the
- *   region as it was (without S's frame); every other descendant with S's frame on top. The visit
+ *   pushes S's frame, after dropping every class-body frame from the stack (a class scope is not
+ *   visible inside a lambda or a comprehension; type-parameter frames stay): the nodes in
+ *   `S.outside`, and everything under them, are visited with the region as it was (without S's
+ *   frame); every other descendant with the new stack. The visit
  *   order is the one an ordinary descent gives (each named child in order; a child that holds an
  *   `outside` node is descended in place, child by child), so no CALL or IMPORT ordinal moves; a
  *   class-level `transparent` node's body still takes `detachedFromClass` (decision 133), with S's
@@ -251,6 +269,42 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     typeCheckingBlocks.some(
       (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
     );
+  const mainBlocks = adapter.mainBlocks?.(request.root) ?? [];
+  const inMain = (node: SyntaxNode): boolean =>
+    mainBlocks.some(
+      (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
+    );
+
+  interface OpenedClass {
+    readonly scope: ClassScope;
+    readonly typeParamFrames: readonly ScopeFrame[];
+  }
+  const classes = new Map<string, OpenedClass>();
+
+  function typeParamFramesOf(container: ContainerKind, containerId: string): readonly ScopeFrame[] {
+    if (container !== 'TYPE_DECL') return [];
+    return classes.get(containerId)?.typeParamFrames ?? [];
+  }
+
+  /** Type-parameter frames, then one class-body frame of bindings that end at or before `child`. */
+  function classChildFrames(
+    container: ContainerKind,
+    containerId: string,
+    child: SyntaxNode,
+  ): readonly ScopeFrame[] {
+    if (container !== 'TYPE_DECL') return [];
+    const opened = classes.get(containerId);
+    if (opened === undefined) return [];
+    const bound = new Set<string>();
+    const imported = new Set<string>();
+    for (const binding of opened.scope.bindings) {
+      if (binding.node.endIndex <= child.startIndex) {
+        if (binding.imported) imported.add(binding.name);
+        else bound.add(binding.name);
+      }
+    }
+    return [...opened.typeParamFrames, { bound, imported, classBody: true }];
+  }
 
   /**
    * Each ImportInfo, at the node it classified (an import statement), is one IMPORT, never descended:
@@ -262,7 +316,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   'ready' }` (alias only when the ImportInfo has one), `is_type_only` true when `typeOnly` is or
    *   when one of `adapter.typeCheckingBlocks(request.root)` (asked once per file) holds the
    *   statement: `block.startIndex <= node.startIndex` and `node.endIndex <= block.endIndex`
-   *   (controller decision 152);
+   *   (controller decision 152); and `is_main_only: true` when one of `adapter.mainBlocks(request.root)`
+   *   (asked once per file) holds the statement by the same test (controller decision 164b), absent
+   *   otherwise;
    * - then a DECLARES edge to it from its lexical container: the region's METHOD for a METHOD body,
    *   else the MODULE or TYPE_DECL that Pass A visited the statement in (a compound statement is not
    *   a scope, so an import in a class-level `if` is the class's);
@@ -291,6 +347,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         imported_names: info.importedNames,
         ...(info.alias !== undefined ? { alias: info.alias } : {}),
         is_type_only: info.typeOnly || inTypeChecking(node),
+        ...(inMain(node) ? { is_main_only: true } : {}),
         status: 'ready',
       },
     });
@@ -469,7 +526,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const bodyRegion: Region = {
         ...region,
         detachedFromClass: true,
-        ...(scope !== undefined ? { frames: [...region.frames, toFrame(scope)] } : {}),
+        ...(scope !== undefined
+          ? { frames: [...dropClassBody(region.frames), toFrame(scope)] }
+          : {}),
       };
       for (const child of node.namedChildren) {
         visit(child, body !== null && sameNode(child, body) ? bodyRegion : region);
@@ -477,7 +536,10 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       return;
     }
     if (scope !== undefined) {
-      const innerRegion: Region = { ...region, frames: [...region.frames, toFrame(scope)] };
+      const innerRegion: Region = {
+        ...region,
+        frames: [...dropClassBody(region.frames), toFrame(scope)],
+      };
       if (scope.outside.length === 0) {
         for (const child of node.namedChildren) visit(child, innerRegion);
       } else {
@@ -495,6 +557,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     root: SyntaxNode | undefined,
     container: ContainerKind,
     containerId: string,
+    cutoff: SyntaxNode,
   ): Region => ({
     scope: [MODULE_SCOPE],
     enclosing: { label: 'MODULE', id: moduleId },
@@ -502,27 +565,40 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     params: [],
     members,
     shadow: shadowOf(root),
-    frames: [],
+    frames: classChildFrames(container, containerId, cutoff),
   });
 
   for (const { node, container, containerId, declared } of children) {
     if (declared === undefined) {
-      visit(node, inRoot(node, container, containerId));
+      visit(node, inRoot(node, container, containerId, node));
       continue;
     }
     const { info } = declared;
     if (info.declares === 'MEMBER') {
-      if (info.value !== undefined) visit(info.value, inRoot(info.value, container, containerId));
+      if (info.value !== undefined) {
+        visit(info.value, inRoot(info.value, container, containerId, node));
+      }
       if (container === 'MODULE') members.push({ name: info.name, id: declared.id });
       continue;
     }
     for (const part of node.namedChildren) {
       const verdict = adapter.classifyExpression?.(part);
       if (verdict?.emits === 'CALL' && verdict.kind === 'decorator') {
-        visit(part, inRoot(undefined, container, containerId));
+        visit(part, inRoot(undefined, container, containerId, node));
       }
     }
     if (info.declares === 'TYPE_DECL') {
+      const opened = adapter.classScope?.(node);
+      if (opened !== undefined) {
+        const typeParamFrames = [...typeParamFramesOf(container, containerId)];
+        if (opened.typeParams.length > 0) {
+          typeParamFrames.push({
+            bound: new Set(opened.typeParams),
+            imported: new Set<string>(),
+          });
+        }
+        classes.set(declared.id, { scope: opened, typeParamFrames });
+      }
       const baseScope = container === 'TYPE_DECL' ? containerId : MODULE_SCOPE;
       for (const [k, base] of (info.bases ?? []).entries()) {
         builder.addRefSite({
@@ -550,6 +626,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
     if (info.declares === 'METHOD' && info.body !== undefined) {
       const scope = adapter.functionScope?.(node);
+      const frames = [...typeParamFramesOf(container, containerId)];
+      if (scope !== undefined) frames.push(toFrame(scope));
       visit(info.body, {
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
@@ -557,7 +635,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         params: declared.params,
         members,
         shadow: shadowOf(info.body),
-        frames: scope !== undefined ? [toFrame(scope)] : [],
+        frames,
       });
     }
   }

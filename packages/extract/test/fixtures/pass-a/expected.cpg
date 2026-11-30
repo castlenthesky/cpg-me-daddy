@@ -8,7 +8,8 @@
 #
 # decl.py: a module MEMBER and its redefinition, a decorated function (its range starts at the
 # decorator), splat and typed parameters, a nested def that is not descended (decision 92), an async
-# def with separators, a decorated class with a tuple assignment (no MEMBER), a constructor, a
+# def with separators, a decorated class with a tuple assignment (one MEMBER per name since sprint 61,
+# controller decision 137: `a` and `b`, each with the statement's range), a constructor, a
 # property's getter and setter (one name twice: the second takes ordinal 1 and DEFINES the same
 # SYMBOL), a nested class, and a private class.
 # broken.py: ERROR regions directly under the module and under a class body (decision 95).
@@ -27,6 +28,8 @@ PARAM file:decl.py:PARAM:fetch.url name=url ordinal=0 range=20:16-20:19
 PARAM file:decl.py:PARAM:fetch.timeout name=timeout ordinal=1 type_text=float default=1.0 range=20:27-20:47
 TYPE_DECL file:decl.py:TYPE_DECL:Greeter name=Greeter kind=class exported=true structural=true status=ready range=24:0-43:17
 MEMBER file:decl.py:MEMBER:Greeter.greeting name=greeting range=28:4-28:22
+MEMBER file:decl.py:MEMBER:Greeter.a name=a type_text=null range=29:4-29:15
+MEMBER file:decl.py:MEMBER:Greeter.b name=b type_text=null range=29:4-29:15
 METHOD file:decl.py:METHOD:Greeter.__init__ name=__init__ kind=constructor params_count=2 exported=false range=31:4-32:24 name_range=31:8-31:16
 PARAM file:decl.py:PARAM:Greeter.__init__.self name=self ordinal=0 range=31:17-31:21
 PARAM file:decl.py:PARAM:Greeter.__init__.name name=name ordinal=1 range=31:23-31:27
@@ -47,6 +50,8 @@ DECLARES file:decl.py:MODULE:$root -> file:decl.py:TYPE_DECL:Greeter
 DECLARES file:decl.py:MODULE:$root -> file:decl.py:TYPE_DECL:_Hidden
 DECLARES file:decl.py:MODULE:$root -> file:decl.py:MEMBER:LIMIT:1
 DECLARES file:decl.py:TYPE_DECL:Greeter -> file:decl.py:MEMBER:Greeter.greeting
+DECLARES file:decl.py:TYPE_DECL:Greeter -> file:decl.py:MEMBER:Greeter.a
+DECLARES file:decl.py:TYPE_DECL:Greeter -> file:decl.py:MEMBER:Greeter.b
 DECLARES file:decl.py:TYPE_DECL:Greeter -> file:decl.py:METHOD:Greeter.__init__
 DECLARES file:decl.py:TYPE_DECL:Greeter -> file:decl.py:METHOD:Greeter.label
 DECLARES file:decl.py:TYPE_DECL:Greeter -> file:decl.py:METHOD:Greeter.label:1
@@ -95,6 +100,8 @@ DEFINES file:decl.py:METHOD:greet -> `decl.py`/greet().
 DEFINES file:decl.py:METHOD:fetch -> `decl.py`/fetch().
 DEFINES file:decl.py:TYPE_DECL:Greeter -> `decl.py`/Greeter#
 DEFINES file:decl.py:MEMBER:Greeter.greeting -> `decl.py`/Greeter#greeting.
+DEFINES file:decl.py:MEMBER:Greeter.a -> `decl.py`/Greeter#a.
+DEFINES file:decl.py:MEMBER:Greeter.b -> `decl.py`/Greeter#b.
 DEFINES file:decl.py:METHOD:Greeter.__init__ -> `decl.py`/Greeter#__init__().
 DEFINES file:decl.py:METHOD:Greeter.label -> `decl.py`/Greeter#label().
 DEFINES file:decl.py:METHOD:Greeter.label:1 -> `decl.py`/Greeter#label().

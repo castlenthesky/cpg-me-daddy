@@ -1,5 +1,5 @@
 /**
- * import-cycle (U6d.1, BMO-144 acceptance 2; controller decisions e, 148 and 152).
+ * import-cycle (U6d.1, BMO-144 acceptance 2; controller decisions e, 148, 152 and 164b).
  */
 import type { GraphPayload } from '@cpg/model';
 import {
@@ -29,10 +29,11 @@ function compareLocated(
  * One finding per strongly connected component of two or more MODULEs in the module graph.
  *
  * The graph: a node per MODULE; the edges are `importsModuleEdges(index, 'module-level', {
- * wholeModule: true, skipTypeOnly: true })`: a module-level IMPORT's resolved IMPORTS edge to a SYMBOL
- * another module's file DEFINES (R4), and a module-level IMPORT's carrier name with a `target_module`
- * (a whole-module import such as `import pkg.b` or `from . import b`, decision 148), the two deduped.
- * An IMPORT marked `is_type_only` (under `if TYPE_CHECKING:`, decision 152) is left out. A
+ * wholeModule: true, skipTypeOnly: true, skipMainOnly: true })`: a module-level IMPORT's resolved
+ * IMPORTS edge to a SYMBOL another module's file DEFINES (R4), and a module-level IMPORT's carrier name
+ * with a `target_module` (a whole-module import such as `import pkg.b` or `from . import b`, decision
+ * 148), the two deduped. An IMPORT marked `is_type_only` (under `if TYPE_CHECKING:`, decision 152) or
+ * `is_main_only` (under `if __name__ == "__main__":`, decision 164b) is left out. A
  * self-import is no edge, so a module alone is never a cycle. Function-level and class-level imports
  * are not module-level and are left out.
  *
@@ -50,7 +51,8 @@ function compareLocated(
  * `compareFindings` order.
  *
  * Skipped: `{ IMPORTS: <importsModuleEdges' tally> }`, module-level IMPORTs only: by edge status,
- * `no-definer`, by carrier reason, `no-module`, `type-only` and `no-edge` (acceptance 6 by reason).
+ * `no-definer`, by carrier reason, `no-module`, `type-only`, `main-only` and `no-edge` (acceptance 6
+ * by reason).
  */
 // REAL
 export function importCycles(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
@@ -58,6 +60,7 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
   const { edges, skipped } = importsModuleEdges(index, 'module-level', {
     wholeModule: true,
     skipTypeOnly: true,
+    skipMainOnly: true,
   });
 
   const fileByModule = new Map<string, string>();

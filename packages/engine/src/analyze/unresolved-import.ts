@@ -1,6 +1,6 @@
 /**
- * unresolved-import (U6d.1b part 2, BMO-144 acceptance 4; controller decisions 146, 155, 160 (3) and
- * 161).
+ * unresolved-import (U6d.1b part 2, BMO-144 acceptance 4; controller decisions 146, 155, 160 (3), 161
+ * and 164a).
  */
 import type { GraphNode, GraphPayload } from '@cpg/model';
 import {
@@ -129,6 +129,10 @@ function classify(
     flag(imp, name.reason, module, name.index, 'info', findings);
     return;
   }
+  if (name.reason === 'name-not-exported') {
+    flag(imp, name.reason, module, name.index, severity, findings);
+    return;
+  }
   countKey(counts, name.reason === '' ? name.status : name.reason);
 }
 
@@ -142,8 +146,8 @@ function edgeStatus(status: unknown): string {
  * Reads each IMPORT (the first node of each id) whose `data.file` has a MODULE (`index.moduleOf`),
  * that a MODULE DECLARES (`index.declaredBy`: module level, a module-level `if` or `try` included; a
  * function or class body not) and that has a readable location (`locate`), whether or not it is
- * `is_type_only` (decision 152: a broken type-only import is still broken). Any other IMPORT gives no
- * finding and counts nothing.
+ * `is_type_only` or `is_main_only` (decisions 152, 164b: a broken one is still broken). Any other
+ * IMPORT gives no finding and counts nothing.
  *
  * Its bound names whose answer wrote no edge are `carrierNames(imp)`. A name's module as written is
  * the IMPORT's `data.source_text` for a from-import (one whose `data.imported_names` is a non-empty
@@ -163,9 +167,10 @@ function edgeStatus(status: unknown): string {
  *   one, as `import numpy` with `.venv` excluded) counts `module-not-found`;
  * - reason `reexport-depth` (146 (iii), decision 161d): a finding at severity `info`, whatever the
  *   config says;
+ * - reason `name-not-exported` (146 (ii), back on by decision 164a once U6c.2d's tuple-target and
+ *   `type` alias MEMBERs landed): a finding at the config's severity;
  * - any other reason: not flagged, counts its `reason`, or its `status` when the reason is `''`
- *   (`name-not-exported` stays unflagged until U6c.2d: decisions 155 and 161c; `module-binding`,
- *   `wildcard`, `no-definition`, ...).
+ *   (`module-binding`, `wildcard`, `no-definition`, ...).
  * A name that wrote an edge is no carrier name, so it never gives a finding.
  *
  * Message: `unresolved import: <what> (<reason>)`, `<what>` being `<name> from <module>` for a

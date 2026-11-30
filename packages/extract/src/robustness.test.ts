@@ -1099,7 +1099,8 @@ describe('async, decorators, PEP 695 and string annotations', () => {
     ]);
   });
 
-  it('PEP 695 type parameters leave names, params and signatures alone; `type X = ...` is no node', async () => {
+  // Decision 137 (sprint 61): `type X = ...` is a MEMBER (it was no node before).
+  it('PEP 695 type parameters leave names, params and signatures alone; `type X = ...` is a MEMBER', async () => {
     const text =
       'def f[T](x: T) -> T:\n    return x\n\n\nclass Box[T]:\n    item: T\n\n\ntype Alias = int\n';
     const r = await run('g.py', text);
@@ -1112,7 +1113,9 @@ describe('async, decorators, PEP 695 and string annotations', () => {
       'PARAM file:g.py:PARAM:f.x 0:9-0:13',
       'TYPE_DECL file:g.py:TYPE_DECL:Box 4:0-5:11',
       'MEMBER file:g.py:MEMBER:Box.item 5:4-5:11',
+      'MEMBER file:g.py:MEMBER:Alias 8:0-8:16',
     ]);
+    expect(propsOf(file, 'file:g.py:MEMBER:Alias')).toStrictEqual({ name: 'Alias' });
     expect(propsOf(file, 'file:g.py:METHOD:f')['signature']).toBe('f(x: T) -> T');
     expect(propsOf(file, 'file:g.py:PARAM:f.x')['type_text']).toBe('T');
     expect(propsOf(file, 'file:g.py:MEMBER:Box.item')['type_text']).toBe('T');

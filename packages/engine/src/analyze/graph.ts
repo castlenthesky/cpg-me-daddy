@@ -280,7 +280,7 @@ export function edgelessKey(call: GraphNode): string {
   return typeof status === 'string' && status !== '' ? status : 'no-edge';
 }
 
-/** What `importsModuleEdges` reads beyond the IMPORTS edges. Both default to false. */
+/** What `importsModuleEdges` reads beyond the IMPORTS edges. All default to false. */
 export interface ModuleEdgeOptions {
   /**
    * A second source of module edges (controller decision 148): each carrier name with a
@@ -289,6 +289,8 @@ export interface ModuleEdgeOptions {
   readonly wholeModule?: boolean;
   /** Leave out an IMPORT whose `data.is_type_only` is `true` (decision 152). import-cycle sets it. */
   readonly skipTypeOnly?: boolean;
+  /** Leave out an IMPORT whose `data.is_main_only` is `true` (decision 164b). import-cycle sets it. */
+  readonly skipMainOnly?: boolean;
 }
 
 /** One edge of the module graph: module `from` imports module `to` through node `via` (an IMPORT). */
@@ -312,6 +314,8 @@ export interface ModuleEdges {
  * module-level `if` or `try` is not. For each IMPORT read, in payload order:
  * - with `options.skipTypeOnly`, one whose `data.is_type_only` is `true` counts `type-only` and gives
  *   nothing else (decision 152);
+ * - then, with `options.skipMainOnly`, one whose `data.is_main_only` is `true` counts `main-only` and
+ *   gives nothing else (decision 164b);
  * - one with no IMPORTS edge and no carrier name (`carrierNames`) counts `no-edge`;
  * - each of its IMPORTS edges goes through `usableDefiners`, and each definer whose file has a MODULE
  *   other than the importer's gives one edge `{ from: importer MODULE id, to: that MODULE id, via:
@@ -342,6 +346,10 @@ export function importsModuleEdges(
     if (scope === 'module-level' && index.declaredBy(imp.id)?.type !== 'MODULE') continue;
     if (options.skipTypeOnly === true && imp.data?.['is_type_only'] === true) {
       countSkip(skipped, 'type-only');
+      continue;
+    }
+    if (options.skipMainOnly === true && imp.data?.['is_main_only'] === true) {
+      countSkip(skipped, 'main-only');
       continue;
     }
 

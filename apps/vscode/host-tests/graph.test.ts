@@ -320,7 +320,10 @@ suite('the graph in VS Code', () => {
       assert.ok(followed.seq > before.seq, 'the change never reached the graph');
       assert.equal(check(followed, 'revision-reconciliation').state, 'pass');
       assert.equal(followed.epoch, before.epoch);
-      assert.deepEqual(cpgDiagnostics(), []);
+      // Decision 164a (sprint 61, post-implementation): the flipped bit makes `def area` read `eef
+      // area`, a syntax error, so square.py binds no `area` and main.py's `from shapes.square import
+      // area` is name-not-exported, which unresolved-import flags again.
+      assert.deepEqual(cpgDiagnostics(), ['main.py unresolved import']);
       assert.equal(graphPanels().length, 1);
     });
 

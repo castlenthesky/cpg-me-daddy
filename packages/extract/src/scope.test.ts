@@ -173,7 +173,6 @@ a with attribute target binds nothing            | def f(self, x):\n    with x a
 a global name                                    | def f():\n    global g\n    g = 1\n    g()
 a nonlocal name                                  | def f():\n    nonlocal g\n    g = 1\n    g()
 a class body is not its methods' scope           | class K:\n    g = 1\n    def f(self):\n        g()
-a class-body call is not in a function scope     | class K:\n    g = 1\n    g()
 a nested def's own binding stays in it           | def f():\n    def h():\n        g = 1\n    g()
 a nested class's own binding stays in it         | def f():\n    class H:\n        g = 1\n    g()
 a lambda's parameter stays in the lambda         | def f():\n    h = lambda g: 1\n    g()
@@ -214,7 +213,8 @@ describe('boundLocally: a bare name bound in an enclosing function scope (decisi
   });
 
   it('the tables hold every row they were written with', () => {
-    expect([BOUND.length, NOT_BOUND.length, IMPORT_ONLY.length]).toEqual([68, 28, 4]);
+    // Sprint 61 moved 'a class-body call is not in a function scope' to CLASS_BOUND (decision 154(3)).
+    expect([BOUND.length, NOT_BOUND.length, IMPORT_ONLY.length]).toEqual([68, 27, 4]);
   });
 
   it('marks each call by its own place: before a comprehension and inside it', async () => {
@@ -304,6 +304,141 @@ describe('boundLocally: a bare name bound in an enclosing function scope (decisi
     const calls = file.edges.filter((e) => e.type === 'CALLS');
     expect(calls.map((e) => `${e.to.key} ${String(e.properties['status'])}`)).toEqual([
       'site:python-stdlib`len(). external',
+    ]);
+  });
+});
+
+// Controller decision 154 (sprint 61, U6c.2d): match captures, PEP 695 type parameters and `type`
+// aliases join 147b's bindings, and a class body's bindings count for names used later in that same
+// body (from its next statement on), never in its methods, lambdas or comprehensions (the language
+// reference §4.2.2: a class block's names are not visible to the code blocks nested in it; PEP 695:
+// type parameters live in an annotation scope around the def or class, visible to its body and its
+// methods; PEP 634: a capture pattern binds its name). Every source follows `def g(): pass` (row 0).
+const BOUND_154 = rows(String.raw`
+a match capture                                  | def f(p):\n    match p:\n        case g:\n            pass\n    g()
+a capture in a sequence                          | def f(p):\n    match p:\n        case [a, g]:\n            pass\n    g()
+a capture in a tuple pattern (post-impl, sab #14) | def f(p):\n    match p:\n        case (a, g):\n            pass\n    g()
+a star capture                                   | def f(p):\n    match p:\n        case [a, *g]:\n            pass\n    g()
+a leading star capture (round two r2-4)          | def f(p):\n    match p:\n        case [*g, a]:\n            pass\n    g()
+a middle star capture (round two r2-4)           | def f(p):\n    match p:\n        case [a, *g, b]:\n            pass\n    g()
+a mapping value capture                          | def f(p):\n    match p:\n        case {"k": g}:\n            pass\n    g()
+a double-star capture                            | def f(p):\n    match p:\n        case {"k": 1, **g}:\n            pass\n    g()
+a keyword capture                                | def f(p):\n    match p:\n        case K(x=g):\n            pass\n    g()
+a positional class-pattern capture               | def f(p):\n    match p:\n        case K(1, g):\n            pass\n    g()
+an as capture                                    | def f(p):\n    match p:\n        case [1] as g:\n            pass\n    g()
+a capture inside an as pattern (round two r2-2)  | def f(p):\n    match p:\n        case [g] as other:\n            pass\n    g()
+a capture nested in a keyword pattern            | def f(p):\n    match p:\n        case K(x=[a, g]):\n            pass\n    g()
+a capture used in its own guard                  | def f(p):\n    match p:\n        case g if g():\n            pass
+a capture in a mapping inside a sequence         | def f(p):\n    match p:\n        case [{"k": g}]:\n            pass\n    g()
+a capture in a later case                        | def f(p):\n    match p:\n        case 1:\n            pass\n        case g:\n            pass\n    g()
+a def's type parameter                           | def f[g]():\n    g()
+a bounded type parameter                         | def f[g: int]():\n    g()
+a constrained type parameter                     | def f[g: (int, str)]():\n    g()
+a TypeVarTuple                                   | def f[*g]():\n    g()
+a ParamSpec                                      | def f[**g]():\n    g()
+a later type parameter                           | def f[T, g]():\n    g()
+a method's type parameter                        | class K:\n    def f[g](self):\n        g()
+a lambda in a generic def sees its parameter     | def f[g]():\n    h = lambda: g()
+a class's type parameter in its body             | class K[g]:\n    g()
+a class's type parameter in its method           | class K[g]:\n    def f(self):\n        g()
+a class's type parameter in a nested class body  | class K[g]:\n    class J:\n        g()
+a class's type parameter in a nested method      | class K[g]:\n    class J:\n        def f(self):\n            g()
+a class's type parameter in a class-level lambda | class K[g]:\n    h = lambda: g()
+a class's type parameter in a comprehension      | class K[g]:\n    xs = [g() for y in z]
+a class's star type parameter                    | class K[*g]:\n    g()
+a decorated generic class's type parameter       | @d\nclass K[g]:\n    g()
+a type alias in a def                            | def f():\n    type g = int\n    g()
+a generic type alias in a def                    | def f():\n    type g[T] = list[T]\n    g()
+a type alias after the use in a def              | def f():\n    g()\n    type g = int
+a class body's earlier binding (was NOT_BOUND)   | class K:\n    g = 1\n    g()
+an earlier class-level def                       | class K:\n    def g(self):\n        pass\n    g()
+an earlier class-level def used as a decorator   | class K:\n    def g(f):\n        return f\n    @g\n    def m(self):\n        pass
+an earlier nested class                          | class K:\n    class g:\n        pass\n    g()
+an earlier class-level tuple target              | class K:\n    a, g = x\n    g()
+a class-level for target in the for body         | class K:\n    for g in x:\n        g()
+a class-level for's own iterable (round two r2-6) | class K:\n    for g in g():\n        pass
+a class-level with target                        | class K:\n    with x as g:\n        g()
+a class-level except target                      | class K:\n    try:\n        pass\n    except E as g:\n        g()
+an earlier binding in a class-level if           | class K:\n    if c:\n        g = 1\n    g()
+an earlier class-level match capture             | class K:\n    match p:\n        case g:\n            pass\n    g()
+an earlier class-level type alias                | class K:\n    type g = int\n    g()
+an earlier class-level walrus                    | class K:\n    (g := 1)\n    g()
+an earlier class-level del                       | class K:\n    del g\n    g()
+a class-level MEMBER initializer                 | class K:\n    g = 1\n    x = g()
+a class-level comprehension's first iterable     | class K:\n    g = 1\n    xs = [y for y in g()]
+a class-level lambda's default                   | class K:\n    g = 1\n    h = lambda x=g(): x
+a class-level import and an assignment           | class K:\n    from m import g\n    g = w(g)\n    g()
+a nested class's own earlier binding             | class K:\n    class J:\n        g = 1\n        g()
+`);
+
+const NOT_BOUND_154 = rows(String.raw`
+a value pattern binds nothing                    | def f(p):\n    match p:\n        case g.x:\n            pass\n    g()
+a class pattern's class binds nothing            | def f(p):\n    match p:\n        case g():\n            pass\n    g()
+a keyword pattern's keyword binds nothing        | def f(p):\n    match p:\n        case K(g=0):\n            pass\n    g()
+a mapping key binds nothing                      | def f(p):\n    match p:\n        case {"g": 1}:\n            pass\n    g()
+the wildcard binds nothing                       | def f(p):\n    match p:\n        case [_, *_]:\n            pass\n    g()
+a module-level capture                           | match p:\n    case g:\n        pass\ng()
+another def's capture                            | def h(p):\n    match p:\n        case g:\n            pass\ndef f():\n    g()
+another def's type parameter                     | def h[g]():\n    pass\ndef f():\n    g()
+a def's type parameter after the def             | def f[g]():\n    pass\ng()
+a class's type parameter after the class         | class K[g]:\n    pass\ng()
+a generic class's decorator                      | @g\nclass K[g]:\n    pass
+a module-level type alias                        | type g = int\ng()
+a use before the class-level binding             | class K:\n    g()\n    g = 1
+the binding's own statement                      | class K:\n    g = g()
+a decorator of the def it names                  | class K:\n    @g\n    def g(self):\n        pass
+a class-level lambda's body                      | class K:\n    g = 1\n    h = lambda: g()
+a class-level comprehension's body               | class K:\n    g = 1\n    xs = [g() for y in z]
+an outer class body in a nested class            | class K:\n    g = 1\n    class J:\n        g()
+a nested class body in its own method            | class K:\n    class J:\n        g = 1\n        def f(self):\n            g()
+a global name in a class body                    | class K:\n    global g\n    g = 1\n    g()
+a class-level import alone                       | class K:\n    from m import g\n    g()
+a class body after the class                     | class K:\n    g = 1\ng()
+a class's body in its decorator                  | @g\nclass K:\n    g = 1
+`);
+
+describe('boundLocally: decision 154 (match captures, PEP 695, class bodies)', () => {
+  it.each(BOUND_154)('%s', async (_what, source) => {
+    const file = await extractOk(`def g(): pass\n${source}\n`);
+    expect(marks(file, 'g')).toBe('L');
+  });
+
+  it.each(NOT_BOUND_154)('%s', async (_what, source) => {
+    const file = await extractOk(`def g(): pass\n${source}\n`);
+    expect(marks(file, 'g')).toBe('+');
+  });
+
+  it('the tables hold every row they were written with', () => {
+    expect([BOUND_154.length, NOT_BOUND_154.length]).toEqual([54, 23]);
+  });
+
+  // The row tables split on `|`, so the two union patterns are written out here.
+  it.each([
+    ['an as capture of a union', 'case 1 | 2 as g:'],
+    ['a capture in a union', 'case [g] | (g, 1):'],
+    // Round two (review r2-3): only the right alternative names g (a syntax-level row: Python
+    // requires every alternative to bind the same names; the grammar parses it).
+    ["a capture in a union's right alternative", 'case 1 | g:'],
+  ])('%s', async (_what, pattern) => {
+    const source = `def f(p):\n    match p:\n        ${pattern}\n            pass\n    g()`;
+    const file = await extractOk(`def g(): pass\n${source}\n`);
+    expect(marks(file, 'g')).toBe('L');
+  });
+
+  it('marks each class-level call by its own place: before the binding, after it, in a method', async () => {
+    const file = await extractOk(
+      'def g(): pass\nclass K:\n    g()\n    g = 1\n    g()\n    def m(self):\n        g()\n    g()\n',
+    );
+    expect(marks(file, 'g')).toBe('+ L + L');
+  });
+
+  it("a class-level call's scope and id are unchanged by the mark", async () => {
+    const file = await extractOk('def g(): pass\nclass K:\n    g = 1\n    g()\n');
+    const site = file.refSites.find((s) => s.kind === 'call');
+    expect([site?.id, site?.scope, site?.boundLocally]).toEqual([
+      'file:main.py:CALL:$root:0',
+      'file:main.py:TYPE_DECL:K',
+      true,
     ]);
   });
 });
