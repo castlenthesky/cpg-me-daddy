@@ -171,6 +171,13 @@ describe('python.ts mainBlocks (decision 164b)', () => {
     expect(pythonAdapter.mainBlocks?.(fake('module', [noOperator]))).toEqual([]);
   });
 
+  // Round two (review r2-7): a block inside another is found too, after it (pre-order).
+  it('a main block inside another one is its own block too', async () => {
+    const source = 'if __name__ == "__main__":\n    if __name__ == "__main__":\n        import a\n';
+    const got = await withRoot(source, (root) => pythonAdapter.mainBlocks?.(root)?.map(rows));
+    expect(got).toEqual(['1-2', '2-2']);
+  });
+
   it('a file with none: no block', async () => {
     const got = await withRoot('import a\nif x:\n    import b\n', (root) =>
       pythonAdapter.mainBlocks?.(root),

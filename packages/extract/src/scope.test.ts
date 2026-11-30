@@ -318,11 +318,14 @@ const BOUND_154 = rows(String.raw`
 a match capture                                  | def f(p):\n    match p:\n        case g:\n            pass\n    g()
 a capture in a sequence                          | def f(p):\n    match p:\n        case [a, g]:\n            pass\n    g()
 a star capture                                   | def f(p):\n    match p:\n        case [a, *g]:\n            pass\n    g()
+a leading star capture (round two r2-4)          | def f(p):\n    match p:\n        case [*g, a]:\n            pass\n    g()
+a middle star capture (round two r2-4)           | def f(p):\n    match p:\n        case [a, *g, b]:\n            pass\n    g()
 a mapping value capture                          | def f(p):\n    match p:\n        case {"k": g}:\n            pass\n    g()
 a double-star capture                            | def f(p):\n    match p:\n        case {"k": 1, **g}:\n            pass\n    g()
 a keyword capture                                | def f(p):\n    match p:\n        case K(x=g):\n            pass\n    g()
 a positional class-pattern capture               | def f(p):\n    match p:\n        case K(1, g):\n            pass\n    g()
 an as capture                                    | def f(p):\n    match p:\n        case [1] as g:\n            pass\n    g()
+a capture inside an as pattern (round two r2-2)  | def f(p):\n    match p:\n        case [g] as other:\n            pass\n    g()
 a capture nested in a keyword pattern            | def f(p):\n    match p:\n        case K(x=[a, g]):\n            pass\n    g()
 a capture used in its own guard                  | def f(p):\n    match p:\n        case g if g():\n            pass
 a capture in a mapping inside a sequence         | def f(p):\n    match p:\n        case [{"k": g}]:\n            pass\n    g()
@@ -352,6 +355,7 @@ an earlier class-level def used as a decorator   | class K:\n    def g(f):\n    
 an earlier nested class                          | class K:\n    class g:\n        pass\n    g()
 an earlier class-level tuple target              | class K:\n    a, g = x\n    g()
 a class-level for target in the for body         | class K:\n    for g in x:\n        g()
+a class-level for's own iterable (round two r2-6) | class K:\n    for g in g():\n        pass
 a class-level with target                        | class K:\n    with x as g:\n        g()
 a class-level except target                      | class K:\n    try:\n        pass\n    except E as g:\n        g()
 an earlier binding in a class-level if           | class K:\n    if c:\n        g = 1\n    g()
@@ -404,13 +408,16 @@ describe('boundLocally: decision 154 (match captures, PEP 695, class bodies)', (
   });
 
   it('the tables hold every row they were written with', () => {
-    expect([BOUND_154.length, NOT_BOUND_154.length]).toEqual([49, 23]);
+    expect([BOUND_154.length, NOT_BOUND_154.length]).toEqual([53, 23]);
   });
 
   // The row tables split on `|`, so the two union patterns are written out here.
   it.each([
     ['an as capture of a union', 'case 1 | 2 as g:'],
     ['a capture in a union', 'case [g] | (g, 1):'],
+    // Round two (review r2-3): only the right alternative names g (a syntax-level row: Python
+    // requires every alternative to bind the same names; the grammar parses it).
+    ["a capture in a union's right alternative", 'case 1 | g:'],
   ])('%s', async (_what, pattern) => {
     const source = `def f(p):\n    match p:\n        ${pattern}\n            pass\n    g()`;
     const file = await extractOk(`def g(): pass\n${source}\n`);

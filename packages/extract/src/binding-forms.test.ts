@@ -90,6 +90,8 @@ A, B, C = 1, 2, 3                => A B C       @ expression_list@0:10
 [A, B] = x                       => A B         @ identifier@0:9
 (A, B), [C, *rest] = x           => A B C rest  @ identifier@0:21
 A, *rest = x                     => A rest      @ identifier@0:11
+*R, A = x                        => R A         @ identifier@0:8
+B, A, *Q, C = x                  => B A Q C     @ identifier@0:14
 (A) = 1                          => A           @ integer@0:6
 A, = x                           => A           @ identifier@0:5
 a.b, C = 1, 2                    => C           @ expression_list@0:9
@@ -116,7 +118,8 @@ describe('classify: a tuple or list target is a MEMBER per name (decision 137)',
   });
 
   it('the table holds every row it was written with', () => {
-    expect([TUPLE_TARGETS.length, TYPE_ALIASES.length]).toEqual([10, 3]);
+    // Round two (review r2-1): two rows whose source order is neither plain-then-starred nor sorted.
+    expect([TUPLE_TARGETS.length, TYPE_ALIASES.length]).toEqual([12, 3]);
   });
 
   it.each(['a.b, c[0] = 1, 2', 'a.b, = x', '[x.y] = z', '(a.b, c[0]), = w'])(
@@ -371,6 +374,16 @@ describe('python.ts classScope (decision 154)', () => {
       ],
       typeParams: ['T', 'Ts', 'P'],
     });
+  });
+
+  // Round two (review r2-5): a name a global or nonlocal statement declares is dropped wherever that
+  // statement is, after the binding too (Python rejects that order; the grammar parses it).
+  it('a global or nonlocal after the binding still drops it', async () => {
+    const got = await withRoot(
+      'class K:\n    g = 1\n    h = 2\n    k = 3\n    global g\n    nonlocal h\n',
+      (root) => bindingsOf(pythonAdapter.classScope?.(root.namedChildren[0] ?? root)),
+    );
+    expect(got).toEqual(['k b 3:4']);
   });
 
   it('a decorated class is its definition; a class without type parameters has none', async () => {
