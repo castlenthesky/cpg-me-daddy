@@ -177,7 +177,7 @@ export interface PythonPathOptions {
  * in ref order of a scope decides that scope's binding, storing the import answer's `target`
  * (`undefined` when unresolved: it unbinds), except that a site with `importFallback: true` binds
  * nothing when its scope already binds its local (decision 166: it does not shadow the try body's
- * binding). SEAT (U6c.2d part F): the fallback exception is not applied yet.
+ * binding).
  *
  * A `call` or `base` site (decisions 126, 132: a `base` uses the same rule with its own `scope`):
  * - `computedReceiver` (an attribute of an expression, decision 147a): unresolved
@@ -275,7 +275,10 @@ export class PythonPathResolver implements Resolver {
           scopeBindings = new Map();
           bindingsByScope.set(ref.scope, scopeBindings);
         }
-        scopeBindings.set(binding.local, answer.target);
+        // A fallback site binds nothing when its scope already binds its local (decision 166).
+        if (ref.importFallback !== true || !scopeBindings.has(binding.local)) {
+          scopeBindings.set(binding.local, answer.target);
+        }
       }
     });
 

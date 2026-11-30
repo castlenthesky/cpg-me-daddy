@@ -16,6 +16,7 @@ import type {
   ContainerKind,
   ExtractOutcome,
   ExtractRequest,
+  ImportFallback,
   LanguageAdapter,
   MemberInfo,
   MethodInfo,
@@ -23,7 +24,13 @@ import type {
   TypeDeclInfo,
 } from './contract';
 import type { ReExport } from './digest';
-import { type Binding, type ContainerChild, type Declared, walkCalls } from './pass-b';
+import {
+  type Binding,
+  type ContainerChild,
+  type Declared,
+  isImportFallback,
+  walkCalls,
+} from './pass-b';
 
 /** The truncation report of an `ExtractOutcome` of kind `truncated`. */
 type Truncation = Extract<ExtractOutcome, { kind: 'truncated' }>['truncation'];
@@ -187,6 +194,8 @@ export function walkFile(
   const unknownCounts = new Map<string, number>();
   /** Pass B's input: every container child Pass A visited but an ERROR or a compound statement. */
   const visited: ContainerChild[] = [];
+  /** Decision 166. Stays empty for an ERROR root, which never asks the adapter. */
+  let importFallbacks: readonly ImportFallback[] = [];
 
   function mintId(
     kind: 'TYPE_DECL' | 'METHOD' | 'MEMBER' | 'PARAM',
@@ -275,6 +284,7 @@ export function walkFile(
         status: 'ready',
         structural: info.structural,
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
+        ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
       },
     });
     builder.addEdge({
@@ -319,6 +329,7 @@ export function walkFile(
         async: info.async,
         status: 'ready',
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
+        ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
       },
     });
     builder.addEdge({
@@ -383,6 +394,7 @@ export function walkFile(
         ...(info.typeText !== undefined ? { type_text: info.typeText } : {}),
         ...(info.visibility !== undefined ? { visibility: info.visibility } : {}),
         ...(info.allNames !== undefined ? { all_names: info.allNames } : {}),
+        ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
       },
     });
     builder.addEdge({
@@ -482,6 +494,8 @@ export function walkFile(
     return { astNodesVisited, reexports: [] };
   }
 
+  importFallbacks = adapter.importFallbacks?.(root) ?? [];
+
   const truncation = walkContainer(root.namedChildren, {
     containerKind: 'MODULE',
     parentId: moduleId,
@@ -491,6 +505,9 @@ export function walkFile(
   });
 
   if (truncation !== undefined) return { astNodesVisited, reexports: [], truncation };
-  const reexports = walkCalls({ request, adapter, moduleId, children: visited }, builder);
+  const reexports = walkCalls(
+    { request, adapter, moduleId, children: visited, importFallbacks },
+    builder,
+  );
   return { astNodesVisited, reexports };
 }

@@ -36,13 +36,12 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   binding of `name` that is not a fallback: a definer as above without that property, or a site
  *   `importBindings` reads (below; before its own filter) whose `importBinding.local` is `name` and
  *   that has no `importFallback` (controller decision 166: the try body's import answers).
- *   SEAT (U6c.2d part F): not applied yet.
  * - `importBindings(path)`: the `importBinding` of every ref site of that file (in the file's own
  *   `refSites` order, not the set's id-sorted `refSites`) whose `kind` is `import`, which has an
  *   `importBinding`, and whose `nodeId` is an IMPORT that a DECLARES edge from the file's MODULE
  *   points at (controller decision 130); `[]` when there are none. Of those, a site with
  *   `importFallback: true` is left out when another of them without it has the same
- *   `importBinding.local` (controller decision 166). SEAT (U6c.2d part F): not applied yet.
+ *   `importBinding.local` (controller decision 166).
  * - `dunderAll(path)`: for that file, the last node in node order whose label is MEMBER, whose
  *   `name` property is `__all__`, and that a DECLARES edge from the file's MODULE points at: its
  *   `all_names` property when that is an array of strings, else `null`; `undefined` when there is
@@ -73,7 +72,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
         declared.add(e.to.key);
     }
     const definers: Definer[] = [];
-    const named = new Map<string, string>();
+    const moduleDefiners: { name: string; fqn: string; fallback: boolean }[] = [];
     const moduleImports = new Set<string>();
     let dunderAll: readonly string[] | null | undefined;
     for (const node of file.nodes) {
@@ -90,18 +89,47 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       if (fqn === undefined) continue;
       definers.push({ fqn, node });
       const name = node.properties['name'];
-      if (declared.has(node.id) && typeof name === 'string') named.set(name, fqn);
+      if (declared.has(node.id) && typeof name === 'string') {
+        moduleDefiners.push({
+          name,
+          fqn,
+          fallback: node.properties['import_fallback'] === true,
+        });
+      }
     }
-    const importBindings: ImportBindingRef[] = [];
+    const moduleImportSites: { binding: ImportBindingRef; fallback: boolean }[] = [];
     for (const site of file.refSites) {
       if (
         site.kind === 'import' &&
         site.importBinding !== undefined &&
         moduleImports.has(site.nodeId)
       ) {
-        importBindings.push(site.importBinding);
+        moduleImportSites.push({
+          binding: site.importBinding,
+          fallback: site.importFallback === true,
+        });
       }
     }
+    // A non-fallback module-level binding: an unmarked definer, or an unmarked import site
+    // importBindings reads before its own filter (decision 166).
+    const plainDefiners = new Set<string>();
+    for (const definer of moduleDefiners) {
+      if (!definer.fallback) plainDefiners.add(definer.name);
+    }
+    const plainImports = new Set<string>();
+    for (const site of moduleImportSites) {
+      if (!site.fallback) plainImports.add(site.binding.local);
+    }
+    const named = new Map<string, string>();
+    for (const definer of moduleDefiners) {
+      if (definer.fallback && (plainDefiners.has(definer.name) || plainImports.has(definer.name))) {
+        continue;
+      }
+      named.set(definer.name, definer.fqn);
+    }
+    const importBindings = moduleImportSites
+      .filter((site) => !(site.fallback && plainImports.has(site.binding.local)))
+      .map((site) => site.binding);
     byFile.set(path, { definers, named, importBindings, dunderAll });
   }
 

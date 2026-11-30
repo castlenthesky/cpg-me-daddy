@@ -1195,13 +1195,14 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
   if (node.type === 'function_definition') {
     const typeParams = typeParameterNames(node.childForFieldName('type_parameters'));
     const params = parameterNames(node.childForFieldName('parameters'));
-    // SEAT (U6c.2d part F): the body's import fallbacks are not left out yet
-    const body = collectScopeBindings(node.childForFieldName('body'));
+    const bodyNode = node.childForFieldName('body');
+    const body = collectScopeBindings(bodyNode);
+    const bindings = withoutImportFallbacks(body.bindings, bodyNode);
     return {
-      bound: [...typeParams, ...params, ...bindingNames(body.bindings, false)].filter(
+      bound: [...typeParams, ...params, ...bindingNames(bindings, false)].filter(
         (name) => !body.declared.has(name),
       ),
-      imported: bindingNames(body.bindings, true),
+      imported: bindingNames(bindings, true),
       outside: [],
     };
   }
@@ -1256,10 +1257,12 @@ function classScope(node: SyntaxNode): ClassScope | undefined {
   const definition =
     node.type === 'decorated_definition' ? node.childForFieldName('definition') : node;
   if (definition?.type !== 'class_definition') return undefined;
-  // SEAT (U6c.2d part F): the body's import fallbacks are not left out yet
-  const body = collectScopeBindings(definition.childForFieldName('body'));
+  const bodyNode = definition.childForFieldName('body');
+  const body = collectScopeBindings(bodyNode);
   return {
-    bindings: body.bindings.filter((binding) => !body.declared.has(binding.name)),
+    bindings: withoutImportFallbacks(body.bindings, bodyNode).filter(
+      (binding) => !body.declared.has(binding.name),
+    ),
     typeParams: typeParameterNames(definition.childForFieldName('type_parameters')),
   };
 }
@@ -1396,6 +1399,163 @@ function mainBlocks(root: SyntaxNode): readonly SyntaxNode[] {
   return blocks;
 }
 
+const FALLBACK_ERRORS: ReadonlySet<string> = new Set(['ImportError', 'ModuleNotFoundError']);
+const NESTED_SCOPE: ReadonlySet<string> = new Set([
+  'function_definition',
+  'class_definition',
+  'decorated_definition',
+]);
+
+/** A binding node lies within a handler statement (both ends inside, the statement itself included). */
+function nodeWithin(node: SyntaxNode, statement: SyntaxNode): boolean {
+  return statement.startIndex <= node.startIndex && node.endIndex <= statement.endIndex;
+}
+
+/**
+ * Bindings left out of a body's own scope: those whose node lies within an entry's statement for a
+ * try statement importFallbacks finds from `body` without entering a nested def, class or decorated
+ * definition, and whose name is in that entry's names (decision 166).
+ */
+function withoutImportFallbacks(
+  bindings: readonly ScopeBinding[],
+  body: SyntaxNode | null,
+): readonly ScopeBinding[] {
+  if (body === null || bindings.length === 0) return bindings;
+  const entries = collectImportFallbacks(body, false);
+  if (entries.length === 0) return bindings;
+  return bindings.filter(
+    (binding) =>
+      !entries.some(
+        (entry) => nodeWithin(binding.node, entry.statement) && entry.names.includes(binding.name),
+      ),
+  );
+}
+
+/** Local names an import statement binds; a wildcard and an empty name give none. */
+function importLocalNames(statement: SyntaxNode): readonly string[] {
+  const info = classifyImport(statement);
+  if (info === undefined) return [];
+  const names: string[] = [];
+  for (const entry of info.bindings) {
+    const { local, imported } = entry.binding;
+    if (imported === '*' || local === '' || local === '*') continue;
+    names.push(local);
+  }
+  return names;
+}
+
+/** The scope statements of a block: compound statements replaced in place, recursively. */
+function scopeStatements(block: SyntaxNode | null): readonly SyntaxNode[] {
+  if (block === null) return [];
+  const statements: SyntaxNode[] = [];
+  const add = (node: SyntaxNode): void => {
+    const expanded = compoundChildren(node);
+    if (expanded === undefined) {
+      statements.push(node);
+      return;
+    }
+    for (const inner of expanded) add(inner);
+  };
+  for (const child of block.namedChildren) add(child);
+  return statements;
+}
+
+function importNamesIn(statements: readonly SyntaxNode[]): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const statement of statements) {
+    if (!IMPORT_STATEMENTS.has(statement.type)) continue;
+    for (const name of importLocalNames(statement)) names.add(name);
+  }
+  return names;
+}
+
+/** The caught expression: an `as_pattern`'s first named child, otherwise the value itself. */
+function caughtExpression(value: SyntaxNode): SyntaxNode | undefined {
+  return value.type === 'as_pattern' ? value.namedChildren[0] : value;
+}
+
+function isImportErrorHandler(clause: SyntaxNode): boolean {
+  const value = clause.childForFieldName('value');
+  if (value === null) return false;
+  const caught = caughtExpression(value);
+  if (caught === undefined) return false;
+  if (caught.type === 'identifier') return FALLBACK_ERRORS.has(caught.text);
+  if (caught.type !== 'tuple') return false;
+  return caught.namedChildren.some(
+    (child) => child.type === 'identifier' && FALLBACK_ERRORS.has(child.text),
+  );
+}
+
+function definitionName(node: SyntaxNode): readonly string[] {
+  const name = node.childForFieldName('name');
+  return name?.type === 'identifier' && name.text !== '' ? [name.text] : [];
+}
+
+/** Target names of an assignment, then of its `right` while that is an assignment too. */
+function collectChainedTargets(assignment: SyntaxNode, out: string[]): void {
+  collectTargetNames(assignment.childForFieldName('left'), out);
+  const right = assignment.childForFieldName('right');
+  if (right?.type === 'assignment') collectChainedTargets(right, out);
+}
+
+/** The names a scope statement binds, in source order. Anything else binds none. */
+function boundNames(statement: SyntaxNode): readonly string[] {
+  if (IMPORT_STATEMENTS.has(statement.type)) return importLocalNames(statement);
+  if (statement.type === 'decorated_definition') {
+    const definition = statement.childForFieldName('definition');
+    return definition === null ? [] : boundNames(definition);
+  }
+  if (statement.type === 'function_definition' || statement.type === 'class_definition') {
+    return definitionName(statement);
+  }
+  if (statement.type === 'type_alias_statement') {
+    const name = typeAliasNameNode(statement);
+    return name !== undefined && name.text !== '' ? [name.text] : [];
+  }
+  if (statement.type !== 'expression_statement') return [];
+  const names: string[] = [];
+  for (const child of statement.namedChildren) {
+    if (child.type === 'assignment') collectChainedTargets(child, names);
+  }
+  return names;
+}
+
+function tryFallbackEntries(tryNode: SyntaxNode): readonly ImportFallback[] {
+  const imported = importNamesIn(scopeStatements(tryNode.childForFieldName('body')));
+  if (imported.size === 0) return [];
+  const entries: ImportFallback[] = [];
+  for (const clause of tryNode.namedChildren) {
+    if (clause.type !== 'except_clause' || !isImportErrorHandler(clause)) continue;
+    const block = clause.namedChildren.find((child) => child.type === 'block') ?? null;
+    for (const statement of scopeStatements(block)) {
+      const names = boundNames(statement).filter((name) => imported.has(name));
+      if (names.length > 0) entries.push({ statement, names });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Try statements found by typeCheckingBlocks' walk. `enterNested` false stops at a
+ * `function_definition`, `class_definition` or `decorated_definition` (a body's own scope).
+ * A try's entries are emitted before those of a try inside it.
+ */
+function collectImportFallbacks(root: SyntaxNode, enterNested: boolean): readonly ImportFallback[] {
+  const entries: ImportFallback[] = [];
+  const visit = (node: SyntaxNode): void => {
+    if (node.type === 'try_statement') {
+      for (const entry of tryFallbackEntries(node)) entries.push(entry);
+    }
+    for (const child of node.namedChildren) {
+      if (!STATEMENT_CONTAINERS.has(child.type)) continue;
+      if (!enterNested && NESTED_SCOPE.has(child.type)) continue;
+      visit(child);
+    }
+  };
+  visit(root);
+  return entries;
+}
+
 /**
  * The import fallbacks of a file (controller decision 166): a `try:` whose body imports a name and
  * whose `except ImportError:` handler binds it again (argparse.py's gettext fallbacks, zoneinfo's
@@ -1434,9 +1594,8 @@ function mainBlocks(root: SyntaxNode): readonly SyntaxNode[] {
  * - anything else (an augmented assignment, a for target, a with item, a walrus, del, a case pattern,
  *   an ERROR): none.
  */
-function importFallbacks(_root: SyntaxNode): readonly ImportFallback[] {
-  // SEAT (U6c.2d part F)
-  throw new Error('SEAT: importFallbacks (U6c.2d part F)');
+function importFallbacks(root: SyntaxNode): readonly ImportFallback[] {
+  return collectImportFallbacks(root, true);
 }
 
 /**
