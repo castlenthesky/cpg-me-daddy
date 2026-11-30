@@ -46,6 +46,24 @@ function isPackageInit(filePath: WorkspacePath): boolean {
   return base === '__init__.py' || base === '__init__.pyi';
 }
 
+/** The package file of directory `dir`: `dir/__init__.py`, else `dir/__init__.pyi`, if indexed. */
+function packageInit(dir: string, definitions: DefinitionLookup): WorkspacePath | undefined {
+  return firstIndexed([joinPath(dir, '__init__.py'), joinPath(dir, '__init__.pyi')], definitions);
+}
+
+/** An unresolved answer at hop 0 names the module its own binding found (decisions 148, 155). */
+function atHop0(hops: number, answer: Resolution, module: WorkspacePath): Resolution {
+  if (hops === 0 && answer.status === 'unresolved') return { ...answer, module };
+  return answer;
+}
+
+function nameVisible(file: WorkspacePath, name: string, definitions: DefinitionLookup): boolean {
+  const listed = definitions.dunderAll(file);
+  if (listed === null) return true;
+  if (listed === undefined) return !name.startsWith('_');
+  return listed.includes(name);
+}
+
 function firstIndexed(
   candidates: readonly string[],
   definitions: DefinitionLookup,
@@ -83,9 +101,6 @@ export interface PythonPathOptions {
  * Resolves Python import, call and base sites through the DefinitionLookup alone: no type checker,
  * no subprocess, no file read. A wrong cross-file edge is worse than a missing one, so it attempts
  * no inference: a dotted call or base is `receiver-unknown`, never a guess by its last segment.
- *
- * SEAT (U6c.2d part R, RED): the doc below states decisions 163a, 163b, 135 and 136; the code
- * does not follow them yet.
  *
  * id `python-path`, precision `syntactic`; capabilities: extensions `['.py']`, kinds `['call',
  * 'import', 'base']`, host `headless`, maxConcurrentFiles `Infinity`.
@@ -149,6 +164,10 @@ export interface PythonPathOptions {
  * reason). An answer whose own binding found no module carries the namespace submodule S when it
  * is that `module-binding` at h = 0 (decision 163b), else none. A `wildcard` answer, a
  * `module-not-found` at h = 0, a `resolved` answer and a site with no `importBinding` carry none.
+ *
+ * Not covered: controller decision 163c (a name bound by an import in a `try:` body and again in its
+ * `except ImportError:` handler answers the try body's binding) needs try/except structure that no
+ * RefSite or DefinitionLookup carries, so the last binding still decides there.
  *
  * Per-scope import bindings (controller decisions 129, 133): each `import` site binds
  * `importBinding.local` (a wildcard binds nothing) in its own `ref.scope` (`$root`, a METHOD's id,
@@ -316,18 +335,50 @@ export class PythonPathResolver implements Resolver {
       binding.relativeDepth,
       definitions,
     );
-    if (moduleFile === undefined) return unresolved(ref, this.id, 'module-not-found');
-    const at0 = (answer: Resolution, module: WorkspacePath = moduleFile): Resolution =>
-      hops === 0 && answer.status === 'unresolved' ? { ...answer, module } : answer;
-    if (binding.imported === undefined) {
-      return at0(unresolved(ref, this.id, 'module-binding'));
+    if (moduleFile === undefined) {
+      return this.namespaceSubmodule(fromFile, ref, binding, definitions, hops);
     }
-    const fqn = definitions.symbolNamed(moduleFile, binding.imported);
-    if (fqn !== undefined) {
+    if (binding.imported === undefined) {
+      return atHop0(hops, unresolved(ref, this.id, 'module-binding'), moduleFile);
+    }
+    return this.resolveName(moduleFile, binding.imported, ref, definitions, hops);
+  }
+
+  /** PEP 420: `from . import N` whose base holds no `__init__` is the sibling module (decision 163b). */
+  private namespaceSubmodule(
+    fromFile: WorkspacePath,
+    ref: RefSite,
+    binding: ImportBindingRef,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
+    const imported = binding.imported;
+    if (binding.module === '' && binding.relativeDepth >= 1 && imported !== undefined) {
+      const base = ascend(dirOf(fromFile), binding.relativeDepth - 1);
+      if (base !== undefined) {
+        const sibling = findUnder(base, imported, definitions);
+        if (sibling !== undefined) {
+          return atHop0(hops, unresolved(ref, this.id, 'module-binding'), sibling);
+        }
+      }
+    }
+    return unresolved(ref, this.id, 'module-not-found');
+  }
+
+  /** Name N in module file M at hop h (decisions 130, 134, 135, 136). */
+  private resolveName(
+    moduleFile: WorkspacePath,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
+    const defined = definitions.symbolNamed(moduleFile, name);
+    if (defined !== undefined) {
       return {
         refId: ref.id,
         status: 'resolved',
-        target: { fqn, filePath: moduleFile },
+        target: { fqn: defined, filePath: moduleFile },
         resolvedBy: this.id,
         confidence: 0.6,
       };
@@ -337,10 +388,15 @@ export class PythonPathResolver implements Resolver {
       const candidate = bindings[i];
       if (candidate === undefined) continue;
       if (candidate.imported !== '*') {
-        if (candidate.local !== binding.imported) continue;
-        if (this.isOwnSubmoduleImport(moduleFile, candidate, definitions)) break;
+        if (candidate.local !== name) continue;
+        // Decision 135: passed over, so an earlier binding of N decides; none: the submodule rule.
+        if (this.isOwnSubmoduleImport(moduleFile, candidate, definitions)) continue;
         if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
-        return at0(this.resolveBinding(moduleFile, ref, candidate, definitions, hops + 1));
+        return atHop0(
+          hops,
+          this.resolveBinding(moduleFile, ref, candidate, definitions, hops + 1),
+          moduleFile,
+        );
       }
       const wildcardFile = this.findModule(
         moduleFile,
@@ -348,31 +404,50 @@ export class PythonPathResolver implements Resolver {
         candidate.relativeDepth,
         definitions,
       );
-      if (wildcardFile === undefined) continue;
-      const wildcardFqn = definitions.symbolNamed(wildcardFile, binding.imported);
-      if (wildcardFqn === undefined) continue;
-      const all = definitions.dunderAll(wildcardFile);
-      const visible =
-        all === null ||
-        (all === undefined ? !binding.imported.startsWith('_') : all.includes(binding.imported));
-      if (!visible) continue;
-      if (all === null) return at0(unresolved(ref, this.id, 'name-not-exported'));
+      if (wildcardFile === undefined || !nameVisible(wildcardFile, name, definitions)) continue;
+      if (!this.moduleBinds(wildcardFile, name, definitions, new Set())) continue;
+      if (definitions.dunderAll(wildcardFile) === null) {
+        return atHop0(hops, unresolved(ref, this.id, 'name-not-exported'), moduleFile);
+      }
       if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
-      return {
-        refId: ref.id,
-        status: 'resolved',
-        target: { fqn: wildcardFqn, filePath: wildcardFile },
-        resolvedBy: this.id,
-        confidence: 0.6,
-      };
+      return atHop0(
+        hops,
+        this.resolveName(wildcardFile, name, ref, definitions, hops + 1),
+        moduleFile,
+      );
     }
     const submodule = isPackageInit(moduleFile)
-      ? findUnder(dirOf(moduleFile), binding.imported, definitions)
+      ? findUnder(dirOf(moduleFile), name, definitions)
       : undefined;
     if (submodule !== undefined) {
-      return at0(unresolved(ref, this.id, 'module-binding'), submodule);
+      return atHop0(hops, unresolved(ref, this.id, 'module-binding'), submodule);
     }
-    return at0(unresolved(ref, this.id, 'name-not-exported'));
+    return atHop0(hops, unresolved(ref, this.id, 'name-not-exported'), moduleFile);
+  }
+
+  /**
+   * Whether W binds N, counting names it binds by import (decision 136). A file is asked once per
+   * question, so a wildcard cycle binds nothing more.
+   */
+  private moduleBinds(
+    file: WorkspacePath,
+    name: string,
+    definitions: DefinitionLookup,
+    visited: Set<WorkspacePath>,
+  ): boolean {
+    if (visited.has(file)) return false;
+    visited.add(file);
+    if (definitions.symbolNamed(file, name) !== undefined) return true;
+    for (const binding of definitions.importBindings(file)) {
+      if (binding.imported !== '*') {
+        if (binding.local === name) return true;
+        continue;
+      }
+      const next = this.findModule(file, binding.module, binding.relativeDepth, definitions);
+      if (next === undefined || !nameVisible(next, name, definitions)) continue;
+      if (this.moduleBinds(next, name, definitions, visited)) return true;
+    }
+    return false;
   }
 
   private resolveCall(
@@ -448,15 +523,12 @@ export class PythonPathResolver implements Resolver {
     if (relativeDepth >= 1) {
       const base = ascend(fileDir, relativeDepth - 1);
       if (base === undefined) return undefined;
-      if (module === '') {
-        return firstIndexed(
-          [joinPath(base, '__init__.py'), joinPath(base, '__init__.pyi')],
-          definitions,
-        );
-      }
+      if (module === '') return packageInit(base, definitions);
       return findUnder(base, module, definitions);
     }
-    for (const root of [fileDir, '', 'src', ...this.sourceRoots]) {
+    // Decision 163a: `''`, `src`, sourceRoots, then this file's directory unless that directory is a package.
+    const ownDirectory = packageInit(fileDir, definitions) === undefined ? [fileDir] : [];
+    for (const root of ['', 'src', ...this.sourceRoots, ...ownDirectory]) {
       const found = findUnder(root, module, definitions);
       if (found !== undefined) return found;
     }
