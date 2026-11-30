@@ -317,6 +317,7 @@ describe('boundLocally: a bare name bound in an enclosing function scope (decisi
 const BOUND_154 = rows(String.raw`
 a match capture                                  | def f(p):\n    match p:\n        case g:\n            pass\n    g()
 a capture in a sequence                          | def f(p):\n    match p:\n        case [a, g]:\n            pass\n    g()
+a capture in a tuple pattern (post-impl, sab #14) | def f(p):\n    match p:\n        case (a, g):\n            pass\n    g()
 a star capture                                   | def f(p):\n    match p:\n        case [a, *g]:\n            pass\n    g()
 a leading star capture (round two r2-4)          | def f(p):\n    match p:\n        case [*g, a]:\n            pass\n    g()
 a middle star capture (round two r2-4)           | def f(p):\n    match p:\n        case [a, *g, b]:\n            pass\n    g()
@@ -408,7 +409,7 @@ describe('boundLocally: decision 154 (match captures, PEP 695, class bodies)', (
   });
 
   it('the tables hold every row they were written with', () => {
-    expect([BOUND_154.length, NOT_BOUND_154.length]).toEqual([53, 23]);
+    expect([BOUND_154.length, NOT_BOUND_154.length]).toEqual([54, 23]);
   });
 
   // The row tables split on `|`, so the two union patterns are written out here.
