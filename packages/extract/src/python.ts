@@ -26,6 +26,7 @@ import type {
   MemberInfo,
   MethodInfo,
   ParamInfo,
+  ScopeBinding,
   SyntaxNode,
   TypeDeclInfo,
 } from './contract';
@@ -55,7 +56,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
       'list_splat_pattern',
       'dictionary_splat_pattern',
     ),
-    MEMBER: emits('expression_statement'),
+    MEMBER: emits('expression_statement', 'type_alias_statement'),
     CALL: emits('call', 'decorator'),
     IMPORT: emits('import_statement', 'import_from_statement', 'future_import_statement'),
     SYMBOL: emits(
@@ -63,6 +64,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
       'class_definition',
       'function_definition',
       'expression_statement',
+      'type_alias_statement',
       'decorated_definition',
       'call',
       'decorator',
@@ -78,6 +80,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
       'class_definition',
       'function_definition',
       'expression_statement',
+      'type_alias_statement',
       'decorated_definition',
       'import_statement',
       'import_from_statement',
@@ -89,6 +92,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
       'class_definition',
       'function_definition',
       'expression_statement',
+      'type_alias_statement',
       'decorated_definition',
     ),
     CALLS: emits('call', 'decorator'),
@@ -465,20 +469,50 @@ function classifyAssignment(node: SyntaxNode, container: ContainerKind): MemberI
   const inner = node.namedChildren[0];
   if (inner?.type !== 'assignment') return undefined;
   const left = inner.childForFieldName('left');
-  if (left?.type !== 'identifier' || left.text === '') return undefined;
-
-  const typeText = propertyText(inner.childForFieldName('type'));
+  if (left === null) return undefined;
   const value = inner.childForFieldName('right') ?? undefined;
-  const allNames =
-    container === 'MODULE' && left.text === '__all__' ? readLiteralAll(value) : undefined;
 
+  if (left.type === 'identifier') {
+    if (left.text === '') return undefined;
+    const typeText = propertyText(inner.childForFieldName('type'));
+    const allNames =
+      container === 'MODULE' && left.text === '__all__' ? readLiteralAll(value) : undefined;
+    return {
+      declares: 'MEMBER',
+      name: left.text,
+      ...(typeText !== undefined ? { typeText } : {}),
+      ...(value !== undefined ? { value } : {}),
+      ...(allNames !== undefined ? { allNames } : {}),
+    };
+  }
+
+  if (
+    left.type !== 'pattern_list' &&
+    left.type !== 'tuple_pattern' &&
+    left.type !== 'list_pattern'
+  ) {
+    return undefined;
+  }
+  const names: string[] = [];
+  collectTargetNames(left, names);
+  const name = names[0];
+  if (name === undefined) return undefined;
+  const moreNames = names.slice(1);
   return {
     declares: 'MEMBER',
-    name: left.text,
-    ...(typeText !== undefined ? { typeText } : {}),
+    name,
+    ...(moreNames.length > 0 ? { moreNames } : {}),
     ...(value !== undefined ? { value } : {}),
-    ...(allNames !== undefined ? { allNames } : {}),
   };
+}
+
+/** The name identifier of a PEP 695 alias, as classifyTypeAlias reads `left`. */
+function typeAliasNameNode(node: SyntaxNode): SyntaxNode | undefined {
+  const left = node.childForFieldName('left');
+  if (left?.type !== 'type') return undefined;
+  const form = left.namedChildren[0];
+  const name = form?.type === 'generic_type' ? form.namedChildren[0] : form;
+  return name?.type === 'identifier' && name.text !== '' ? name : undefined;
 }
 
 /**
@@ -487,9 +521,16 @@ function classifyAssignment(node: SyntaxNode, container: ContainerKind): MemberI
  * is one (`type Y[T] = list[T]`), and that identifier's text is not `''`: a MEMBER named by it, value
  * its `right` field when present, no typeText and no allNames. Anything else is undefined.
  */
-function classifyTypeAlias(_node: SyntaxNode): MemberInfo | undefined {
-  // SEAT (U6c.2d): today's answer, no MEMBER, until implemented
-  return undefined;
+function classifyTypeAlias(node: SyntaxNode): MemberInfo | undefined {
+  // REAL
+  const nameNode = typeAliasNameNode(node);
+  if (nameNode === undefined) return undefined;
+  const value = node.childForFieldName('right') ?? undefined;
+  return {
+    declares: 'MEMBER',
+    name: nameNode.text,
+    ...(value !== undefined ? { value } : {}),
+  };
 }
 
 /**
@@ -885,15 +926,101 @@ function parameterNames(paramsNode: SyntaxNode | null): string[] {
   return names;
 }
 
+function collectTargetBindings(node: SyntaxNode | null, out: ScopeBinding[]): void {
+  if (node === null) return;
+  if (node.type === 'identifier') {
+    if (node.text !== '') out.push({ name: node.text, imported: false, node });
+    return;
+  }
+  if (!TARGET_CONTAINERS.has(node.type)) return;
+  for (const child of node.namedChildren) collectTargetBindings(child, out);
+}
+
+const CAPTURE_WALK: ReadonlySet<string> = new Set([
+  'case_pattern',
+  'list_pattern',
+  'tuple_pattern',
+  'union_pattern',
+  'keyword_pattern',
+]);
+
+/** The capture names of a match pattern, each with the identifier that binds it. */
+function collectCaptureBindings(node: SyntaxNode, out: ScopeBinding[]): void {
+  if (node.type === 'dotted_name') {
+    const only = node.namedChildren.length === 1 ? node.namedChildren[0] : undefined;
+    if (only?.type === 'identifier' && only.text !== '') {
+      out.push({ name: only.text, imported: false, node: only });
+    }
+    return;
+  }
+  if (node.type === 'splat_pattern' || node.type === 'as_pattern') {
+    for (const child of node.namedChildren) {
+      if (child.type === 'identifier') {
+        if (child.text !== '') out.push({ name: child.text, imported: false, node: child });
+      } else {
+        collectCaptureBindings(child, out);
+      }
+    }
+    return;
+  }
+  if (node.type === 'class_pattern') {
+    for (const child of node.namedChildren) {
+      if (child.type !== 'dotted_name') collectCaptureBindings(child, out);
+    }
+    return;
+  }
+  if (node.type === 'dict_pattern') {
+    for (const child of node.namedChildren) {
+      if (child.type === 'case_pattern' || child.type === 'splat_pattern') {
+        collectCaptureBindings(child, out);
+      }
+    }
+    return;
+  }
+  if (!CAPTURE_WALK.has(node.type)) return;
+  for (const child of node.namedChildren) collectCaptureBindings(child, out);
+}
+
+/** One PEP 695 type parameter's name identifier, or undefined when the child binds none. */
+function typeParameterName(node: SyntaxNode): SyntaxNode | undefined {
+  if (node.type !== 'type') return undefined;
+  const first = node.namedChildren[0];
+  if (first?.type === 'identifier') return first;
+  if (first?.type === 'constrained_type') {
+    const inner = first.namedChildren[0]?.namedChildren[0];
+    return inner?.type === 'identifier' ? inner : undefined;
+  }
+  if (first?.type === 'splat_type') {
+    return first.namedChildren.find((child) => child.type === 'identifier');
+  }
+  return undefined;
+}
+
+function typeParameterNames(node: SyntaxNode | null): string[] {
+  if (node === null) return [];
+  const names: string[] = [];
+  for (const child of node.namedChildren) {
+    const nameNode = typeParameterName(child);
+    if (nameNode !== undefined && nameNode.text !== '') names.push(nameNode.text);
+  }
+  return names;
+}
+
+function bindingNames(bindings: readonly ScopeBinding[], imported: boolean): string[] {
+  const names: string[] = [];
+  for (const binding of bindings) {
+    if (binding.imported === imported) names.push(binding.name);
+  }
+  return names;
+}
+
 function collectScopeBindings(root: SyntaxNode | null): {
-  readonly bound: readonly string[];
-  readonly imported: readonly string[];
+  readonly bindings: readonly ScopeBinding[];
   readonly declared: ReadonlySet<string>;
 } {
-  const bound: string[] = [];
-  const imported: string[] = [];
+  const bindings: ScopeBinding[] = [];
   const declared = new Set<string>();
-  if (root === null) return { bound, imported, declared };
+  if (root === null) return { bindings, declared };
 
   const walk = (node: SyntaxNode): void => {
     if (node.type === 'ERROR') return;
@@ -902,7 +1029,7 @@ function collectScopeBindings(root: SyntaxNode | null): {
       if (info !== undefined) {
         for (const entry of info.bindings) {
           if (entry.binding.imported !== '*' && entry.binding.local !== '') {
-            imported.push(entry.binding.local);
+            bindings.push({ name: entry.binding.local, imported: true, node });
           }
         }
       }
@@ -912,36 +1039,53 @@ function collectScopeBindings(root: SyntaxNode | null): {
       case 'assignment':
       case 'augmented_assignment':
       case 'for_statement':
-        collectTargetNames(node.childForFieldName('left'), bound);
+        collectTargetBindings(node.childForFieldName('left'), bindings);
         break;
       case 'with_item': {
         const value = node.childForFieldName('value');
         if (value?.type === 'as_pattern') {
-          collectTargetNames(value.childForFieldName('alias'), bound);
+          collectTargetBindings(value.childForFieldName('alias'), bindings);
         }
         break;
       }
       case 'except_clause': {
         for (const child of node.namedChildren) {
           if (child.type === 'as_pattern') {
-            collectTargetNames(child.childForFieldName('alias'), bound);
+            collectTargetBindings(child.childForFieldName('alias'), bindings);
           }
         }
         break;
       }
       case 'named_expression': {
         const nameNode = node.childForFieldName('name');
-        if (nameNode?.type === 'identifier' && nameNode.text !== '') bound.push(nameNode.text);
+        if (nameNode?.type === 'identifier' && nameNode.text !== '') {
+          bindings.push({ name: nameNode.text, imported: false, node: nameNode });
+        }
         break;
       }
       case 'delete_statement': {
-        for (const child of node.namedChildren) collectTargetNames(child, bound);
+        for (const child of node.namedChildren) collectTargetBindings(child, bindings);
         break;
+      }
+      case 'case_clause': {
+        for (const child of node.namedChildren) {
+          if (child.type === 'case_pattern') collectCaptureBindings(child, bindings);
+        }
+        break;
+      }
+      case 'type_alias_statement': {
+        const nameNode = typeAliasNameNode(node);
+        if (nameNode !== undefined) {
+          bindings.push({ name: nameNode.text, imported: false, node: nameNode });
+        }
+        return;
       }
       case 'function_definition':
       case 'class_definition': {
         const nameNode = node.childForFieldName('name');
-        if (nameNode?.type === 'identifier' && nameNode.text !== '') bound.push(nameNode.text);
+        if (nameNode?.type === 'identifier' && nameNode.text !== '') {
+          bindings.push({ name: nameNode.text, imported: false, node: nameNode });
+        }
         return;
       }
       case 'lambda': {
@@ -963,7 +1107,7 @@ function collectScopeBindings(root: SyntaxNode | null): {
   };
 
   walk(root);
-  return { bound, imported, declared };
+  return { bindings, declared };
 }
 
 /**
@@ -1024,10 +1168,10 @@ function collectScopeBindings(root: SyntaxNode | null): {
  * capture): those of each named child, in order; anything else (a literal, a string) none.
  *
  * The type parameter names of a `type_parameters` field node (PEP 695, decision 154), in order: for
- * each named child of type `type`, its first named child when that is an `identifier`; for a
- * `constrained_type` (`T: int`), the first named child of its first named child; for a `splat_type`
- * (`*Ts`, `**P`), its first `identifier` named child; a name whose text is `''` and anything else (an
- * ERROR) none.
+ * each named child of type `type`, by its first named child F: F when F is an `identifier`; when F is
+ * a `constrained_type` (`T: int`), the first named child of F's first named child, when that is an
+ * `identifier`; when F is a `splat_type` (`*Ts`, `**P`), F's first `identifier` named child. A name
+ * whose text is `''`, and any other child (an ERROR), give none.
  *
  * The target names of a node: an `identifier` is its text; a `pattern_list`, `tuple_pattern`,
  * `list_pattern`, `list_splat_pattern`, `tuple`, `list`, `list_splat`, `expression_list`,
@@ -1040,11 +1184,14 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
     return definition?.type === 'function_definition' ? functionScope(definition) : undefined;
   }
   if (node.type === 'function_definition') {
+    const typeParams = typeParameterNames(node.childForFieldName('type_parameters'));
     const params = parameterNames(node.childForFieldName('parameters'));
     const body = collectScopeBindings(node.childForFieldName('body'));
     return {
-      bound: [...params, ...body.bound].filter((name) => !body.declared.has(name)),
-      imported: body.imported,
+      bound: [...typeParams, ...params, ...bindingNames(body.bindings, false)].filter(
+        (name) => !body.declared.has(name),
+      ),
+      imported: bindingNames(body.bindings, true),
       outside: [],
     };
   }
@@ -1053,7 +1200,9 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
     const params = parameterNames(paramsNode);
     const body = collectScopeBindings(node.childForFieldName('body'));
     return {
-      bound: [...params, ...body.bound].filter((name) => !body.declared.has(name)),
+      bound: [...params, ...bindingNames(body.bindings, false)].filter(
+        (name) => !body.declared.has(name),
+      ),
       imported: [],
       outside: paramsNode !== null ? [paramsNode] : [],
     };
@@ -1092,9 +1241,16 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
  *   declares is dropped.
  * - `typeParams`: the type parameter names of its `type_parameters` field (`[]` without one).
  */
-function classScope(_node: SyntaxNode): ClassScope | undefined {
-  // SEAT (U6c.2d)
-  throw new Error('SEAT: classScope (U6c.2d)');
+function classScope(node: SyntaxNode): ClassScope | undefined {
+  // REAL
+  const definition =
+    node.type === 'decorated_definition' ? node.childForFieldName('definition') : node;
+  if (definition?.type !== 'class_definition') return undefined;
+  const body = collectScopeBindings(definition.childForFieldName('body'));
+  return {
+    bindings: body.bindings.filter((binding) => !body.declared.has(binding.name)),
+    typeParams: typeParameterNames(definition.childForFieldName('type_parameters')),
+  };
 }
 
 const COMPOUND_STATEMENTS: ReadonlySet<string> = new Set([
@@ -1198,9 +1354,35 @@ function typeCheckingBlocks(root: SyntaxNode): readonly SyntaxNode[] {
  * prefixed or triple-quoted string). Found at any depth by typeCheckingBlocks' walk (statement
  * containers only, never an ERROR node or an expression). In source order (pre-order).
  */
-function mainBlocks(_root: SyntaxNode): readonly SyntaxNode[] {
-  // SEAT (U6c.2d)
-  throw new Error('SEAT: mainBlocks (U6c.2d)');
+function isMainCondition(condition: SyntaxNode | null): boolean {
+  if (condition?.type !== 'comparison_operator') return false;
+  if (condition.namedChildren.length !== 2) return false;
+  if (condition.childForFieldName('operators')?.text !== '==') return false;
+  const [left, right] = condition.namedChildren;
+  if (left === undefined || right === undefined) return false;
+  const nameLeft = left.type === 'identifier' && left.text === '__name__';
+  const nameRight = right.type === 'identifier' && right.text === '__name__';
+  const mainLeft =
+    left.type === 'string' && (left.text === '"__main__"' || left.text === "'__main__'");
+  const mainRight =
+    right.type === 'string' && (right.text === '"__main__"' || right.text === "'__main__'");
+  return (nameLeft && mainRight) || (mainLeft && nameRight);
+}
+
+function mainBlocks(root: SyntaxNode): readonly SyntaxNode[] {
+  // REAL
+  const blocks: SyntaxNode[] = [];
+  const visit = (node: SyntaxNode): void => {
+    if (node.type === 'if_statement' && isMainCondition(node.childForFieldName('condition'))) {
+      const consequence = node.childForFieldName('consequence');
+      if (consequence !== null) blocks.push(consequence);
+    }
+    for (const child of node.namedChildren) {
+      if (STATEMENT_CONTAINERS.has(child.type)) visit(child);
+    }
+  };
+  visit(root);
+  return blocks;
 }
 
 /**

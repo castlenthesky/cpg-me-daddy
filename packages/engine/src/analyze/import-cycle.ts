@@ -60,6 +60,7 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
   const { edges, skipped } = importsModuleEdges(index, 'module-level', {
     wholeModule: true,
     skipTypeOnly: true,
+    skipMainOnly: true,
   });
 
   const fileByModule = new Map<string, string>();

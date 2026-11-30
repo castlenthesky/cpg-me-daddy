@@ -445,14 +445,28 @@ export function walkFile(
             declared: emitMethod(child, info, ctx),
           });
           break;
-        case 'MEMBER':
+        case 'MEMBER': {
           visited.push({
             node: child,
             container: ctx.containerKind,
             containerId: ctx.parentId,
             declared: emitMember(child, info, ctx),
           });
+          for (const name of info.moreNames ?? []) {
+            const extra: MemberInfo = {
+              declares: 'MEMBER',
+              name,
+              ...(info.typeText !== undefined ? { typeText: info.typeText } : {}),
+            };
+            visited.push({
+              node: child,
+              container: ctx.containerKind,
+              containerId: ctx.parentId,
+              declared: emitMember(child, extra, ctx),
+            });
+          }
           break;
+        }
       }
     }
     return undefined;

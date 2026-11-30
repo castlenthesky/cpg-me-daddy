@@ -9,6 +9,7 @@ import { makeNodeId, makeSymbolFqn, MODULE_SCOPE, type SourceRange } from '@cpg/
 import type { ElementBuilder } from './builder';
 import type {
   CallInfo,
+  ClassScope,
   ContainerKind,
   DeclarationInfo,
   ExtractRequest,
@@ -58,6 +59,8 @@ export interface PassBInput {
 interface ScopeFrame {
   readonly bound: ReadonlySet<string>;
   readonly imported: ReadonlySet<string>;
+  /** A class body's bindings (decision 154). Dropped inside a function scope; type-parameter frames stay. */
+  readonly classBody?: boolean;
 }
 
 interface Region {
@@ -82,6 +85,10 @@ function toFrame(scope: FunctionScope): ScopeFrame {
     bound: new Set(scope.bound),
     imported: new Set(scope.imported),
   };
+}
+
+function dropClassBody(frames: readonly ScopeFrame[]): readonly ScopeFrame[] {
+  return frames.filter((frame) => frame.classBody !== true);
 }
 
 function isBoundLocally(frames: readonly ScopeFrame[], name: string): boolean {
@@ -262,6 +269,42 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     typeCheckingBlocks.some(
       (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
     );
+  const mainBlocks = adapter.mainBlocks?.(request.root) ?? [];
+  const inMain = (node: SyntaxNode): boolean =>
+    mainBlocks.some(
+      (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
+    );
+
+  interface OpenedClass {
+    readonly scope: ClassScope;
+    readonly typeParamFrames: readonly ScopeFrame[];
+  }
+  const classes = new Map<string, OpenedClass>();
+
+  function typeParamFramesOf(container: ContainerKind, containerId: string): readonly ScopeFrame[] {
+    if (container !== 'TYPE_DECL') return [];
+    return classes.get(containerId)?.typeParamFrames ?? [];
+  }
+
+  /** Type-parameter frames, then one class-body frame of bindings that end at or before `child`. */
+  function classChildFrames(
+    container: ContainerKind,
+    containerId: string,
+    child: SyntaxNode,
+  ): readonly ScopeFrame[] {
+    if (container !== 'TYPE_DECL') return [];
+    const opened = classes.get(containerId);
+    if (opened === undefined) return [];
+    const bound = new Set<string>();
+    const imported = new Set<string>();
+    for (const binding of opened.scope.bindings) {
+      if (binding.node.endIndex <= child.startIndex) {
+        if (binding.imported) imported.add(binding.name);
+        else bound.add(binding.name);
+      }
+    }
+    return [...opened.typeParamFrames, { bound, imported, classBody: true }];
+  }
 
   /**
    * Each ImportInfo, at the node it classified (an import statement), is one IMPORT, never descended:
@@ -304,6 +347,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         imported_names: info.importedNames,
         ...(info.alias !== undefined ? { alias: info.alias } : {}),
         is_type_only: info.typeOnly || inTypeChecking(node),
+        ...(inMain(node) ? { is_main_only: true } : {}),
         status: 'ready',
       },
     });
@@ -482,7 +526,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const bodyRegion: Region = {
         ...region,
         detachedFromClass: true,
-        ...(scope !== undefined ? { frames: [...region.frames, toFrame(scope)] } : {}),
+        ...(scope !== undefined
+          ? { frames: [...dropClassBody(region.frames), toFrame(scope)] }
+          : {}),
       };
       for (const child of node.namedChildren) {
         visit(child, body !== null && sameNode(child, body) ? bodyRegion : region);
@@ -490,7 +536,10 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       return;
     }
     if (scope !== undefined) {
-      const innerRegion: Region = { ...region, frames: [...region.frames, toFrame(scope)] };
+      const innerRegion: Region = {
+        ...region,
+        frames: [...dropClassBody(region.frames), toFrame(scope)],
+      };
       if (scope.outside.length === 0) {
         for (const child of node.namedChildren) visit(child, innerRegion);
       } else {
@@ -508,6 +557,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     root: SyntaxNode | undefined,
     container: ContainerKind,
     containerId: string,
+    cutoff: SyntaxNode,
   ): Region => ({
     scope: [MODULE_SCOPE],
     enclosing: { label: 'MODULE', id: moduleId },
@@ -515,27 +565,40 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     params: [],
     members,
     shadow: shadowOf(root),
-    frames: [],
+    frames: classChildFrames(container, containerId, cutoff),
   });
 
   for (const { node, container, containerId, declared } of children) {
     if (declared === undefined) {
-      visit(node, inRoot(node, container, containerId));
+      visit(node, inRoot(node, container, containerId, node));
       continue;
     }
     const { info } = declared;
     if (info.declares === 'MEMBER') {
-      if (info.value !== undefined) visit(info.value, inRoot(info.value, container, containerId));
+      if (info.value !== undefined) {
+        visit(info.value, inRoot(info.value, container, containerId, node));
+      }
       if (container === 'MODULE') members.push({ name: info.name, id: declared.id });
       continue;
     }
     for (const part of node.namedChildren) {
       const verdict = adapter.classifyExpression?.(part);
       if (verdict?.emits === 'CALL' && verdict.kind === 'decorator') {
-        visit(part, inRoot(undefined, container, containerId));
+        visit(part, inRoot(undefined, container, containerId, node));
       }
     }
     if (info.declares === 'TYPE_DECL') {
+      const opened = adapter.classScope?.(node);
+      if (opened !== undefined) {
+        const typeParamFrames = [...typeParamFramesOf(container, containerId)];
+        if (opened.typeParams.length > 0) {
+          typeParamFrames.push({
+            bound: new Set(opened.typeParams),
+            imported: new Set<string>(),
+          });
+        }
+        classes.set(declared.id, { scope: opened, typeParamFrames });
+      }
       const baseScope = container === 'TYPE_DECL' ? containerId : MODULE_SCOPE;
       for (const [k, base] of (info.bases ?? []).entries()) {
         builder.addRefSite({
@@ -563,6 +626,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
     if (info.declares === 'METHOD' && info.body !== undefined) {
       const scope = adapter.functionScope?.(node);
+      const frames = [...typeParamFramesOf(container, containerId)];
+      if (scope !== undefined) frames.push(toFrame(scope));
       visit(info.body, {
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
@@ -570,7 +635,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         params: declared.params,
         members,
         shadow: shadowOf(info.body),
-        frames: scope !== undefined ? [toFrame(scope)] : [],
+        frames,
       });
     }
   }

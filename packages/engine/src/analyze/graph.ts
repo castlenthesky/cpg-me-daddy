@@ -348,6 +348,10 @@ export function importsModuleEdges(
       countSkip(skipped, 'type-only');
       continue;
     }
+    if (options.skipMainOnly === true && imp.data?.['is_main_only'] === true) {
+      countSkip(skipped, 'main-only');
+      continue;
+    }
 
     const outEdges = index.out('IMPORTS', imp.id);
     const names = carrierNames(imp);

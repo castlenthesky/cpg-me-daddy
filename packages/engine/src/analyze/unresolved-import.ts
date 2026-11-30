@@ -129,6 +129,10 @@ function classify(
     flag(imp, name.reason, module, name.index, 'info', findings);
     return;
   }
+  if (name.reason === 'name-not-exported') {
+    flag(imp, name.reason, module, name.index, severity, findings);
+    return;
+  }
   countKey(counts, name.reason === '' ? name.status : name.reason);
 }
 
