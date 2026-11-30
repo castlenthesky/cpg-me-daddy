@@ -38,7 +38,7 @@ Terms as used throughout `docs/outline/`. Where a term names a thing in code, th
 
 **file-owned / identity / overlay / filesystem / graph-singleton** — the five ownership classes of the schema, each with its write mechanism (`04-schema.yaml → ownership_classes`). The per-file replace may only delete file-owned rows.
 
-**freshness clock (T0–T3)** — T0 the filesystem changed; T1 the watcher delivered the event (~74 ms later on macOS); T2 the debounce settled (100 ms trailing, 500 ms ceiling); T3 the change is visible in every enabled consumer. The promise is T0→T3 < 2 s per enabled consumer set (DQ-05). The three intervals are always separately reportable.
+**freshness clock (T0–T3)** — T0 the filesystem changed; T1 the watcher delivered the event (~74 ms later on macOS); T2 the debounce settled (100 ms trailing, 500 ms ceiling); T3 the change is visible in every enabled consumer. The promise is T0→T3 < 2 s at p95 per enabled consumer set, for one saved file under about 1,000 lines; larger files are degraded, not promised (DQ-05, restated 2026-11-29). The three intervals are always separately reportable.
 
 **gate** — what decides a unit is done: `cpg verify` exiting 0 plus the unit's named tests, AND a human-visible artifact. A gate is defined by what runs it; a gate nobody runs is a suggestion (L-31).
 

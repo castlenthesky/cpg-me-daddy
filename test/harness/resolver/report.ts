@@ -146,9 +146,10 @@ export function siteLabel(row: SiteRow): string {
  *   - when some statement fails: `DQ-05 restated per measured budget: under 2 s at p95 for <the
  *     fitting buckets, each \`<by> <bucket>\`, joined by ', ', or none>; not for <the failing ones,
  *     likewise>`;
- *   - `break points: <a> ms + <b> ms per site (r2 <r>); perFileMs 500 at <n> sites; the <2000 less
- *     fixedMs> ms RESOLVE budget at <m> sites; <d> sites per LOC` (a, b, n, m `toFixed(1)`, r
- *     `toFixed(3)`, d `toFixed(4)`, each `n/a` when null; with no fit the first clause is `no fit`);
+ *   - `break points: <a> ms + <b> ms per site (r2 <r>); perFileMs <PLAN_PER_FILE_MS> at <n> sites;
+ *     the <2000 less fixedMs> ms RESOLVE budget at <m> sites; <d> sites per LOC` (a, b, n, m
+ *     `toFixed(1)`, r `toFixed(3)`, d `toFixed(4)`, each `n/a` when null; with no fit the first
+ *     clause is `no fit`);
  *   - `in-process resolve per file: p50 <> p95 <> p99 <> max <> ms over <n> files`, or
  *     `in-process resolve per file: n/a`;
  *   - an empty line, then a table `| by | bucket | RESOLVE p95 | T0->T3 p95 | verdict |`, one row per

@@ -12,8 +12,11 @@
 // - C-EXT I-10: a duplicate id is a failing render-reconciliation, so the payload is not refused.
 // - Sprint 26 (controller decision 84): the one graph line says cause 'initial'.
 // - 08-verification §3.3: the graph is never shown without its verdict.
+// - Controller decision 165a (sprint 62): index refuses a root that is not a directory before any
+//   engine, so the scripted-engine cases below index a real directory, W, where they once passed '/w'.
 // Expected values come from those sources and the design notes, never from running the code.
 
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,7 +31,7 @@ import type {
 } from '@cpg/engine';
 import { createEngine } from '@cpg/engine';
 import { isWorkspacePath, makeNodeId, type GraphPayload, type RenderReport } from '@cpg/model';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import type {
   InspectorExit,
   InspectorHandlers,
@@ -51,6 +54,13 @@ const CHECK_IDS: readonly VerifyCheckId[] = [
   'revision-reconciliation',
   'resolution-health',
 ];
+
+/** Decision 165a: a real directory for the scripted-engine cases, bounded by .git. */
+const W = mkdtempSync(join(tmpdir(), 'cpg-cli-inspect-w-'));
+mkdirSync(join(W, '.git'));
+afterAll(() => {
+  rmSync(W, { recursive: true, force: true });
+});
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -728,7 +738,7 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
 
   it('index, then ONE read session for verify and inspect, closed before the picture starts', async () => {
     const s = scriptedEngine();
-    const l = live(['index', '/w', '--inspect'], { engine: s.engine });
+    const l = live(['index', W, '--inspect'], { engine: s.engine });
     await until(() => l.inspector.sent.length >= 2, 'the verification');
     expect(s.log).toEqual([
       'connect:write',
@@ -743,7 +753,7 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
     expect(s.sessions[1]?.readOnly).toBe(true);
     expect(s.verified).toEqual([read]);
     expect(s.inspected.map((i) => i.session)).toEqual([read]);
-    expect(s.inspected[0]?.config.root).toBe('/w');
+    expect(s.inspected[0]?.config.root).toBe(W);
     expect(l.inspector.sent[0]).toEqual({ type: 'graph', payload: PAYLOAD, cause: 'initial' });
     l.abort();
     await l.done;
@@ -751,7 +761,7 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
 
   it("the engine's render-reconciliation is replaced; the other five are sent as verify made them", async () => {
     const s = scriptedEngine();
-    const l = live(['index', '/w', '--inspect'], { engine: s.engine });
+    const l = live(['index', W, '--inspect'], { engine: s.engine });
     await until(() => l.inspector.sent.length >= 2, 'the verification');
     const report = verificationAt(l.inspector, 1);
     expect(report.checks.map((c) => c.id)).toEqual(CHECK_IDS);
@@ -774,7 +784,7 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
 
   it("the verification's seq is the lowest asOfSeq of its checks (decision 23)", async () => {
     const s = scriptedEngine({ asOfSeq: [4, 4, 3, 4, 4, 4] });
-    const l = live(['index', '/w', '--inspect'], { engine: s.engine });
+    const l = live(['index', W, '--inspect'], { engine: s.engine });
     await until(() => l.inspector.sent.length >= 2, 'the verification');
     expect(verificationAt(l.inspector, 1).seq).toBe(3);
     l.abort();
@@ -793,7 +803,7 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
           durationMs: 1,
         }),
     };
-    const l = live(['index', '/w', '--inspect'], { engine });
+    const l = live(['index', W, '--inspect'], { engine });
     await until(() => l.inspector.sent.length >= 2, 'the verification');
     expect(verificationAt(l.inspector, 1).state).toBe('unavailable');
     l.inspector.report(4);
@@ -805,7 +815,7 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
 
   it('an interrupted index exits 130 and starts no picture', async () => {
     const s = scriptedEngine({ interrupted: true });
-    const l = live(['index', '/w', '--inspect'], { engine: s.engine });
+    const l = live(['index', W, '--inspect'], { engine: s.engine });
     expect(await l.done).toBe(EXIT.INTERRUPTED);
     expect(l.inspector.starts()).toBe(0);
     expect(s.log).not.toContain('verify');
@@ -856,7 +866,7 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
 
   it('the child exiting on its own: exit 1', async () => {
     const s = scriptedEngine();
-    const l = live(['index', '/w', '--inspect'], { engine: s.engine });
+    const l = live(['index', W, '--inspect'], { engine: s.engine });
     await until(() => l.inspector.sent.length >= 2, 'the verification');
     l.inspector.exit({ code: 1, signal: null });
     expect(await l.done).toBe(EXIT.FAILED);
@@ -903,7 +913,7 @@ describe('cpg inspect and cpg index --inspect: round two', () => {
 
   it("the render check's asOfSeq (the payload's) counts toward the lowest seq (a3)", async () => {
     const s = scriptedEngine({ payload: { ...PAYLOAD, seq: 2 } });
-    const l = live(['index', '/w', '--inspect'], { engine: s.engine });
+    const l = live(['index', W, '--inspect'], { engine: s.engine });
     await until(() => l.inspector.sent.length >= 2, 'the verification');
     expect(renderAt(l.inspector, 1)).toEqual(waiting(2));
     expect(verificationAt(l.inspector, 1).seq).toBe(2);
@@ -960,7 +970,7 @@ describe('cpg inspect and cpg index --inspect: round two', () => {
   it('an inspector that cannot start during index --inspect: exit 1, the read session closed (b4)', async () => {
     const s = scriptedEngine();
     const inspector = fakeInspector({ failStart: new Error('spawn boom') });
-    const l = live(['index', '/w', '--inspect'], { engine: s.engine, inspector });
+    const l = live(['index', W, '--inspect'], { engine: s.engine, inspector });
     expect(await l.done).toBe(EXIT.FAILED);
     expect(l.io.stderr.join('\n')).toMatch(/^cpg: cannot start the inspector: .*spawn boom/m);
     expect(s.log.at(-1)).toBe('close');

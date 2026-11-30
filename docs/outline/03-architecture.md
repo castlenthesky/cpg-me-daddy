@@ -120,7 +120,7 @@ T2  batch settles                 ─┤ parse ~5 ms · extract ~8 ms · RESOLVE
 T3  visible in every enabled consumer (renderedSeq for the picture, confirmedSeq for durable stores)
 ```
 
-The promise is **T0→T3 < 2 s, per enabled consumer set, p95 over the fixture**, and every reported number carries the consumer set that produced it. A headless run does not pay the render leg. The assembled budget for a 1,068-line Python save is about 1,674 ms at p50 with the resolver at 88%; it fits at the median and fails at the tail, which is why the resolver harness (epic E-VERIFY) exists (`06-measurements.yaml → budget`). Bulk-mode bursts (git checkout, install) are explicitly outside the budget in v1.
+The promise (DQ-05, restated 2026-11-29 by owner decision 2A) is **T0→T3 < 2 s at p95 for one saved file under about 1,000 lines, per enabled consumer set**, with the U8 basedpyright leg as RESOLVE. Larger files are stated as degraded, not promised: at p95, 2,766 ms for 1,000–2,999 lines and 7,296 ms for 3,000+ (`06-measurements.yaml → M-BUDGET-assembled`). Every reported number carries the consumer set that produced it. A headless run does not pay the render leg. The budget was first derived (about 1,674 ms at p50 for a 1,068-line save, the resolver at 88%: it fit at the median and failed at the tail), which is why the resolver harness (epic E-VERIFY) exists; measured, the 1,065-line reference save fits at 900.4 ms p95. Bulk-mode bursts (git checkout, install) are explicitly outside the budget in v1.
 
 ## 8. Consumers and their switches
 
@@ -146,7 +146,7 @@ languages: { python: true, typescript: true }
 watch: { debounce_ms: 100, ceiling_ms: 500, bulk_threshold_files: 50 }
 consumers: { inspect: false, store: memory | falkor, vscode: auto }
 store: { falkor: { mode: remote | docker, host: 127.0.0.1, port: 6382, graph: cpg } }
-resolve: { per_file_ms: 500, per_site_ms: 250 }
+resolve: { per_file_ms: 900, per_site_ms: 250 }   # per_file_ms: 900 since owner decision 3B (2026-11-29; was 500)
 ```
 
 The loader ships with `cpg index` at U2c and produces one `CpgConfigInput` object; the engine never reads the environment itself.

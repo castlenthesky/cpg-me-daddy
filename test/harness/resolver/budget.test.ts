@@ -271,9 +271,10 @@ describe('budgetReport (decision 151b)', () => {
 });
 
 describe('budgetReport break points (decision 151c)', () => {
-  it('fits every save, not each file once, and finds where it reaches 500 ms and 1804 ms', () => {
+  it('fits every save, not each file once, and finds where it reaches 900 ms and 1804 ms', () => {
     // Saves at 50 sites: 150, 250, 200; at 150 sites: 350, 450, 400. b 2, a 100;
-    // SSres 10,000, SStot 70,000: r2 6/7. (500 − 100) / 2 = 200; (1804 − 100) / 2 = 852.
+    // SSres 10,000, SStot 70,000: r2 6/7. perFileMs 900 (owner decision 3B, the engine's default):
+    // (900 − 100) / 2 = 400; (1804 − 100) / 2 = 852.
     const { breakPoints } = budgetReport(
       latency([file('x.py', 300, 50, [150, 250, 200]), file('y.py', 500, 150, [350, 450, 400])]),
       NO_TIMES,
@@ -281,7 +282,7 @@ describe('budgetReport break points (decision 151c)', () => {
     expect(breakPoints.fit?.interceptMs).toBeCloseTo(100, 9);
     expect(breakPoints.fit?.msPerSite).toBeCloseTo(2, 9);
     expect(breakPoints.fit?.r2).toBeCloseTo(6 / 7, 9);
-    expect(breakPoints.sitesAtPlanPerFileMs).toBeCloseTo(200, 9);
+    expect(breakPoints.sitesAtPlanPerFileMs).toBeCloseTo(400, 9);
     expect(breakPoints.sitesAtBudget).toBeCloseTo(852, 9);
     // Σ sites 200 over Σ LOC 800, each file once.
     expect(breakPoints.sitesPerLoc).toBeCloseTo(0.25, 9);
