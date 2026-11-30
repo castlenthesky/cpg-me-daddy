@@ -80,6 +80,10 @@ export interface ResolvedConfig {
   };
   readonly queryTimeoutMs: Provenanced<number>;
   readonly resolve: {
+    /**
+     * The resolver's per-file budget in ms, default 900 (owner decision 3B); the resolve pass that
+     * ships reads none of the budgets yet (U8).
+     */
     readonly perFileMs: Provenanced<number>;
     readonly perSiteMs: Provenanced<number>;
     readonly python: {
