@@ -5,12 +5,13 @@
 // toWriteOp writes them.
 
 import type { EdgeType, GraphEdge, GraphNode, NodeLabel, WorkspacePath } from '@cpg/model';
-import { isWorkspacePath } from '@cpg/model';
+import { isWorkspacePath, makeNodeId } from '@cpg/model';
 import type { EdgeRow, NodeRow, Properties, WriteOp } from '@cpg/store';
 import { storeErrorCode, toWriteOp } from '@cpg/store';
 import { describe, expect, it } from 'vitest';
 import { makeDelta } from './delta';
 import { sweepOrphanSymbols } from './file-writes';
+import { createIndexedGraph } from './indexed-graph';
 import type { MemoryStore } from './memory-store';
 import { createMemoryStore } from './memory-store';
 
@@ -1258,6 +1259,21 @@ const arc = (source: string, type: string | undefined, target: string): GraphEdg
   ...(type === undefined ? {} : { type }),
 });
 
+/**
+ * The call boundary (BMO-153, controller decision 167): sweepOrphanSymbols now changes an indexed
+ * graph in place, so each case builds one from its nodes and edges and reads the payload back.
+ */
+function sweep(
+  nodes: readonly GraphNode[],
+  edges: readonly GraphEdge[],
+  candidates: Iterable<string>,
+): { nodes: readonly GraphNode[]; edges: readonly GraphEdge[]; removed: readonly string[] } {
+  const graph = createIndexedGraph({ seq: -1, nodes, edges });
+  const removed = sweepOrphanSymbols(graph, candidates);
+  const after = graph.payload();
+  return { nodes: after.nodes, edges: after.edges, removed };
+}
+
 describe('sweepOrphanSymbols (BMO-147)', () => {
   const MOD_N = bare('file:m.py:MODULE:$root', 'MODULE');
   const METH_N = bare('file:m.py:METHOD:x', 'METHOD');
@@ -1275,7 +1291,7 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
   const SWEPT = { nodes: [MOD_N, symNode(KEEP), TAG_N, METH_N], edges: [DEF], removed: [UP, LO] };
 
   it('removes each candidate SYMBOL no edge targets, with every edge it ends; sorted by code unit', () => {
-    expect(sweepOrphanSymbols(NODES, EDGES, CANDIDATES)).toStrictEqual(SWEPT);
+    expect(sweep(NODES, EDGES, CANDIDATES)).toStrictEqual(SWEPT);
   });
 
   it.each([
@@ -1289,12 +1305,12 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
   ] as const)('keeps a candidate an edge of type %s targets', (type) => {
     const nodes = [METH_N, symNode(KEEP)];
     const edges = [arc(METH_N.id, type, KEEP)];
-    expect(sweepOrphanSymbols(nodes, edges, [KEEP])).toStrictEqual({ nodes, edges, removed: [] });
+    expect(sweep(nodes, edges, [KEEP])).toStrictEqual({ nodes, edges, removed: [] });
   });
 
   it('never looks at a SYMBOL that is not a candidate: the sweep is local', () => {
     const nodes = [symNode(LO), symNode(UP)];
-    expect(sweepOrphanSymbols(nodes, [], [UP])).toStrictEqual({
+    expect(sweep(nodes, [], [UP])).toStrictEqual({
       nodes: [symNode(LO)],
       edges: [],
       removed: [UP],
@@ -1310,7 +1326,7 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
   const CHAIN = [symNode(C1), symNode(C2), symNode(C3), METH_N];
 
   it('follows the edges a removed SYMBOL started: a chain only it reached goes whole', () => {
-    expect(sweepOrphanSymbols(CHAIN, [A12, A23], [C1])).toStrictEqual({
+    expect(sweep(CHAIN, [A12, A23], [C1])).toStrictEqual({
       nodes: [METH_N],
       edges: [],
       removed: [C2, C3, C1],
@@ -1321,7 +1337,7 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
   it('follows an edge of any type a removed SYMBOL started, an untyped one included', () => {
     const byCall = arc(C1, 'CALLS', C2);
     const untyped = arc(C2, undefined, C3);
-    expect(sweepOrphanSymbols(CHAIN, [byCall, untyped], [C1])).toStrictEqual({
+    expect(sweep(CHAIN, [byCall, untyped], [C1])).toStrictEqual({
       nodes: [METH_N],
       edges: [],
       removed: [C2, C3, C1],
@@ -1330,7 +1346,7 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
 
   // Round two (review R3): a SYMBOL that is a candidate and is reached again is removed once.
   it('lists a SYMBOL once when it is both a candidate and reached through the chain', () => {
-    expect(sweepOrphanSymbols(CHAIN, [A12, A23], [C1, C2, C3])).toStrictEqual({
+    expect(sweep(CHAIN, [A12, A23], [C1, C2, C3])).toStrictEqual({
       nodes: [METH_N],
       edges: [],
       removed: [C2, C3, C1],
@@ -1339,13 +1355,13 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
 
   it('stops at a SYMBOL another edge still targets', () => {
     const intoEnd = arc(METH_N.id, 'CALLS', C3);
-    expect(sweepOrphanSymbols(CHAIN, [A12, A23, intoEnd], [C1])).toStrictEqual({
+    expect(sweep(CHAIN, [A12, A23, intoEnd], [C1])).toStrictEqual({
       nodes: [symNode(C3), METH_N],
       edges: [intoEnd],
       removed: [C2, C1],
     });
     const intoMiddle = arc(METH_N.id, 'CALLS', C2);
-    expect(sweepOrphanSymbols(CHAIN, [A12, A23, intoMiddle], [C1])).toStrictEqual({
+    expect(sweep(CHAIN, [A12, A23, intoMiddle], [C1])).toStrictEqual({
       nodes: [symNode(C2), symNode(C3), METH_N],
       edges: [A23, intoMiddle],
       removed: [C1],
@@ -1355,7 +1371,7 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
   it('keeps a SYMBOL cycle: each of its SYMBOLs has an incoming edge', () => {
     const loop = [arc(C1, 'ALIAS_OF', C2), arc(C2, 'ALIAS_OF', C1)];
     const nodes = [symNode(C1), symNode(C2)];
-    expect(sweepOrphanSymbols(nodes, loop, [C1, C2])).toStrictEqual({
+    expect(sweep(nodes, loop, [C1, C2])).toStrictEqual({
       nodes,
       edges: loop,
       removed: [],
@@ -1363,8 +1379,46 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
   });
 
   it("is the same whatever the candidates' order, form or repeats", () => {
-    expect(sweepOrphanSymbols(NODES, EDGES, new Set(CANDIDATES.toReversed()))).toStrictEqual(SWEPT);
-    expect(sweepOrphanSymbols(NODES, EDGES, [UP, LO, UP, LO])).toStrictEqual(SWEPT);
+    expect(sweep(NODES, EDGES, new Set(CANDIDATES.toReversed()))).toStrictEqual(SWEPT);
+    expect(sweep(NODES, EDGES, [UP, LO, UP, LO])).toStrictEqual(SWEPT);
+  });
+
+  // Round two (BMO-153 review): a candidate checked while an edge still reached it is checked again
+  // once that edge goes, and a SYMBOL two removed SYMBOLs reached goes once both edges are gone.
+  it('removes a chain whatever order its candidates come in', () => {
+    expect(sweep(CHAIN, [A12, A23], [C3, C2, C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C3, C1],
+    });
+  });
+
+  it('removes a SYMBOL two removed SYMBOLs reached once both edges into it are gone', () => {
+    const C4 = '`d.py`/';
+    const nodes = [symNode(C1), symNode(C2), symNode(C3), symNode(C4)];
+    const edges = [arc(C1, 'ALIAS_OF', C2), arc(C1, 'ALIAS_OF', C3), arc(C2, 'ALIAS_OF', C4)];
+    const diamond = [...edges, arc(C3, 'ALIAS_OF', C4)];
+    expect(sweep(nodes, diamond, [C1])).toStrictEqual({
+      nodes: [],
+      edges: [],
+      removed: [C2, C3, C1, C4],
+    });
+  });
+
+  it("leaves a caller's Set of candidates as it was", () => {
+    const candidates = new Set(CANDIDATES.toReversed());
+    expect(sweep(NODES, EDGES, candidates)).toStrictEqual(SWEPT);
+    expect([...candidates]).toEqual(CANDIDATES.toReversed());
+  });
+
+  // After sabotage (#28): an id with a SYMBOL copy is a SYMBOL's, whatever its last copy is.
+  it('removes every copy of a repeated id when one copy is a SYMBOL and no edge reaches it', () => {
+    const tagCopy = bare(KEEP, 'TAG');
+    expect(sweep([symNode(KEEP), tagCopy, METH_N], [], [KEEP])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [KEEP],
+    });
   });
 
   it('changes neither input and shares no array with them, even when it removes nothing', () => {
@@ -1375,10 +1429,10 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
     // Round two (review R4): the candidates are an input too.
     const candidates = [...CANDIDATES];
     deepFreeze(candidates);
-    const swept = sweepOrphanSymbols(nodes, edges, candidates);
+    const swept = sweep(nodes, edges, candidates);
     expect(swept).toStrictEqual(SWEPT);
     expect(candidates).toEqual(CANDIDATES);
-    const none = sweepOrphanSymbols(nodes, edges, []);
+    const none = sweep(nodes, edges, []);
     expect(none).toStrictEqual({ nodes: NODES, edges: EDGES, removed: [] });
     expect([none.nodes === nodes, none.edges === edges]).toEqual([false, false]);
   });
@@ -1607,6 +1661,264 @@ describe('toWriteOp into MemoryStore', () => {
     expect(await store.fileStates()).toEqual([
       { file: 'main.py', seq: 4, revision_id: REV, nodeCount: 1 },
     ]);
+  });
+});
+
+// ── BMO-153 (controller decision 167): the store holds an indexed graph and a write changes it in
+// place. Expected values come from writeFileOp's doc comment: its "Order" paragraph and INV-20 ("every
+// check and every clone runs before the graph changes"). The seeded order is TREE's two directories
+// and two FILEs, then a.py's MODULE, METHOD f, SYMBOLs a and f, then b.py's MODULE, CALL and SYMBOL. ──
+const line = (edge: GraphEdge): string => `${edge.type ?? '-'} ${edge.source} -> ${edge.target}`;
+
+describe('MemoryStore replace-file on the indexed graph (BMO-153)', () => {
+  const DIR_ROOT = makeNodeId({ form: 'directory', path: wp('.') });
+  const DIR_PKG = makeNodeId({ form: 'directory', path: wp('pkg') });
+  const FILE_A = makeNodeId({ form: 'file', path: wp('a.py') });
+  const FILE_B = makeNodeId({ form: 'file', path: wp('pkg/b.py') });
+  const HAS = [`HAS_ENTRY ${DIR_ROOT} -> ${DIR_PKG}`, `HAS_ENTRY ${DIR_ROOT} -> ${FILE_A}`];
+  const B_LINES = [
+    `HAS_ENTRY ${DIR_PKG} -> ${FILE_B}`,
+    `DEFINES ${B_MOD} -> ${S_B}`,
+    `IN_SCOPE ${B_CALL} -> ${B_MOD}`,
+    `CALLS ${B_CALL} -> ${S_F}`,
+    `SOURCE_FILE ${B_MOD} -> ${FILE_B}`,
+  ];
+  // Rows out of the seeded order: SYMBOL f first, the file-owned rows between the SYMBOLs.
+  const rowsAt = (rev: string): NodeRow[] => [
+    sym(S_F, 'function'),
+    code('METHOD', A_F, 'a.py', rev, 'f'),
+    code('MODULE', A_MOD, 'a.py', rev, 'a'),
+    sym(S_A, 'module'),
+    A_FILE_ROW,
+  ];
+  const SRC_A = e('SOURCE_FILE', MOD(A_MOD), FILE('a.py'));
+  const DEF_F = e('DEFINES', METHOD(A_F), SYM(S_F));
+  const DEF_A = e('DEFINES', MOD(A_MOD), SYM(S_A));
+
+  it('keeps a held row in its place, appends the rest in row order, and merges an edge in place', async () => {
+    const store = await seeded();
+    const first = [alias({ via: 'x' }), SRC_A, DEF_F, A_DECLARES, DEF_A];
+    expect(await store.write(replace('a.py', 2, REV_A2, rowsAt(REV_A2), first))).toEqual(
+      applied(5, 5, 2),
+    );
+    const graph = await store.readAll();
+    expect(graph.nodes.map((node) => node.id)).toEqual([
+      DIR_ROOT,
+      DIR_PKG,
+      FILE_A,
+      FILE_B,
+      S_A,
+      S_F,
+      B_MOD,
+      B_CALL,
+      S_B,
+      A_F,
+      A_MOD,
+    ]);
+    expect(graph.edges.map(line)).toEqual([
+      ...HAS,
+      ...B_LINES,
+      `ALIAS_OF ${S_A} -> ${S_B}`,
+      `SOURCE_FILE ${A_MOD} -> ${FILE_A}`,
+      `DEFINES ${A_F} -> ${S_F}`,
+      `DECLARES ${A_MOD} -> ${A_F}`,
+      `DEFINES ${A_MOD} -> ${S_A}`,
+    ]);
+
+    // The ALIAS_OF is not the file's: it stays in its place and takes the merged data.
+    const second = [DEF_A, alias({ weight: 2 }), A_DECLARES, DEF_F, SRC_A];
+    expect(await store.write(replace('a.py', 3, REV_A, rowsAt(REV_A), second))).toEqual(
+      applied(5, 5, 2),
+    );
+    const after = await store.readAll();
+    expect(after.nodes.map((node) => node.id)).toEqual([
+      DIR_ROOT,
+      DIR_PKG,
+      FILE_A,
+      FILE_B,
+      S_A,
+      S_F,
+      B_MOD,
+      B_CALL,
+      S_B,
+      A_F,
+      A_MOD,
+    ]);
+    expect(after.edges.map(line)).toEqual([
+      ...HAS,
+      ...B_LINES,
+      `ALIAS_OF ${S_A} -> ${S_B}`,
+      `DEFINES ${A_MOD} -> ${S_A}`,
+      `DECLARES ${A_MOD} -> ${A_F}`,
+      `DEFINES ${A_F} -> ${S_F}`,
+      `SOURCE_FILE ${A_MOD} -> ${FILE_A}`,
+    ]);
+    expect(after.edges.find((edge) => edge.type === 'ALIAS_OF')?.data).toEqual({
+      via: 'x',
+      weight: 2,
+    });
+  });
+
+  it('a rejection after an edge that would merge onto a held edge leaves that edge as it was', async () => {
+    const store = await seeded();
+    await store.write(
+      replace('a.py', 2, REV_A2, rowsAt(REV_A2), [...A_EDGES, alias({ via: 'x' })]),
+    );
+    const before = await everything(store);
+    const dangling = e('DEFINES', METHOD(A_F), SYM('`zz.py`/gone().'));
+    const torn = replace('a.py', 3, REV_A, rowsAt(REV_A), [
+      alias({ via: 'y' }),
+      ...A_EDGES,
+      dangling,
+    ]);
+    expect(await rejection(store.write(torn))).toBe('WRITE_SHAPE_VIOLATION');
+    expect(await everything(store)).toEqual(before);
+  });
+
+  it('a property value structuredClone refuses throws and changes nothing, on a row or an edge', async () => {
+    const store = await seeded();
+    const before = await everything(store);
+    const unclonable: Properties = { via: 'y', call: () => 1 };
+    const onEdge = replace('a.py', 2, REV_A2, ROWS2, [
+      alias({ via: 'y' }),
+      ...A_EDGES,
+      alias(unclonable),
+    ]);
+    expect(await rejection(store.write(onEdge))).toBe('not a StoreError');
+    expect(await everything(store)).toEqual(before);
+    const onRow = replace('a.py', 2, REV_A2, [
+      ...ROWS2,
+      { ...sym(S_G, 'function'), properties: { fqn: S_G, call: () => 1 } },
+    ]);
+    expect(await rejection(store.write(onRow))).toBe('not a StoreError');
+    expect(await everything(store)).toEqual(before);
+    // Neither took the seq.
+    expect((await store.write(writeA(2, REV_A2))).applied).toBe(true);
+  });
+
+  it('checks a dangling edge before a later edge refused for its value, and a row before an edge', async () => {
+    const store = await seeded();
+    const before = await everything(store);
+    const unclonable = alias({ call: () => 1 });
+    const dangling = e('DEFINES', METHOD(A_F), SYM('`zz.py`/gone().'));
+    expect(await rejection(store.write(aOp(ROWS2, [dangling, unclonable])))).toBe(
+      'WRITE_SHAPE_VIOLATION',
+    );
+    expect(await rejection(store.write(aOp(ROWS2, [unclonable, dangling])))).toBe(
+      'not a StoreError',
+    );
+    const badRow = { ...sym(S_G, 'function'), properties: { fqn: S_G, call: () => 1 } };
+    expect(await rejection(store.write(aOp([...ROWS2, badRow], [dangling])))).toBe(
+      'not a StoreError',
+    );
+    expect(await everything(store)).toEqual(before);
+  });
+
+  // Round two (BMO-153 review): the named gaps.
+  it("refuses a row another file's node holds when the file has nodes, before cloning a row", async () => {
+    const store = await seeded();
+    const ghost = 'file:a.py:METHOD:ghost';
+    await plant(store, [
+      { id: ghost, type: 'METHOD', data: { file: 'pkg/b.py', revision_id: REV_B } },
+    ]);
+    const before = await everything(store);
+    const unclonable = { ...sym(S_G, 'function'), properties: { fqn: S_G, call: () => 1 } };
+    const op = aOp([unclonable, ...ROWS2, code('METHOD', ghost, 'a.py', REV_A2, 'g')]);
+    expect(await rejection(store.write(op))).toBe('OWNERSHIP_VIOLATION');
+    expect(await everything(store)).toEqual(before);
+  });
+
+  it('merges an edge row onto the first of two held edges of its triple and leaves the second', async () => {
+    const store = await seeded();
+    await plant(
+      store,
+      [],
+      [
+        { source: S_A, target: S_B, type: 'ALIAS_OF', data: { via: 'p' } },
+        { source: S_A, target: S_B, type: 'ALIAS_OF', data: { via: 'q' } },
+      ],
+    );
+    expect((await store.write(aOp(ROWS2, [...A_EDGES, alias({ weight: 2 })]))).applied).toBe(true);
+    const aliases = (await store.readAll()).edges.filter((edge) => edge.type === 'ALIAS_OF');
+    expect(aliases).toEqual([
+      { source: S_A, target: S_B, type: 'ALIAS_OF', data: { via: 'p', weight: 2 } },
+      { source: S_A, target: S_B, type: 'ALIAS_OF', data: { via: 'q' } },
+    ]);
+  });
+
+  it("takes a FILE endpoint by the FILE's node id, in the write and in revision-unchanged", async () => {
+    const store = await seeded();
+    const IMPORT_ROW = code('IMPORT', 'file:a.py:IMPORT:$root:0', 'a.py', REV_A2, 'b');
+    const into = e('IMPORTS', ['IMPORT', IMPORT_ROW.key], FILE('a.py'), { status: 'resolved' });
+    const withImport = (seq: number): WriteOp =>
+      replace('a.py', seq, REV_A2, [...ROWS2, IMPORT_ROW], [...A_EDGES, into]);
+    expect((await store.write(withImport(2))).applied).toBe(true);
+    // The stored IMPORTS starts at the file's IMPORT and ends at the FILE's id, as the op's does.
+    expect(await store.write(withImport(3))).toEqual(
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_A2 }),
+    );
+    // A CALLS from the FILE is the op's resolve edge but no stored one (its source is no node of
+    // the file-owned subgraph), so a replay of it is written again.
+    const fromFile = (seq: number): WriteOp =>
+      replace('a.py', seq, REV_A, ROWS2, [...A_EDGES, e('CALLS', FILE('a.py'), SYM(S_F))]);
+    expect(await store.write(fromFile(4))).toEqual(applied(5, 5, 3));
+    expect((await store.readAll()).edges.map(line)).toContain(`CALLS ${FILE_A} -> ${S_F}`);
+    expect(await store.write(fromFile(5))).toEqual(applied(5, 5, 2));
+  });
+
+  it('refuses a replace-file whose file id holds a node that is not a FILE', async () => {
+    const store = await seeded();
+    const zz = makeNodeId({ form: 'file', path: wp('zz.py') });
+    await plant(store, [{ id: zz, type: 'TAG', data: { name: 'zz' } }]);
+    const before = await everything(store);
+    expect(await rejection(store.write(replace('zz.py', 0, REV_A2, [])))).toBe(
+      'WRITE_SHAPE_VIOLATION',
+    );
+    expect(await everything(store)).toEqual(before);
+  });
+
+  // After sabotage (#31): an edge row into one of the file's own nodes never merges onto the held
+  // edge of its triple, which the write deletes with that node: it is written anew, at the end.
+  it("writes an edge into the file's own node anew, though a held edge of its triple existed", async () => {
+    const store = await seeded();
+    const into = (properties: Properties): EdgeRow => e('CALLS', SYM(S_A), METHOD(A_F), properties);
+    expect(
+      (await store.write(aOp(ROWS2, [...A_EDGES, into({ status: 'resolved' })]))).applied,
+    ).toBe(true);
+    const again = replace('a.py', 3, REV_A, ROWS2, [...A_EDGES, into({ weight: 2 })]);
+    expect((await store.write(again)).applied).toBe(true);
+    const { edges } = await store.readAll();
+    const written = { source: S_A, target: A_F, type: 'CALLS', data: { weight: 2 } };
+    expect([
+      edges.filter((edge) => edge.source === S_A && edge.type === 'CALLS'),
+      edges.at(-1),
+    ]).toEqual([[written], written]);
+  });
+
+  // After sabotage (#26): with two copies of one of the file's nodes, the last copy's carrier is the
+  // stored one (the map is built in node order).
+  it("reads the carrier of the last copy when a snapshot repeats one of the file's nodes", async () => {
+    const store = await seeded();
+    const IMPORT_ID = 'file:a.py:IMPORT:$root:0';
+    const importRow = (status: string): NodeRow => ({
+      label: 'IMPORT',
+      key: IMPORT_ID,
+      properties: { file: 'a.py', revision_id: REV_A2, resolution_status: status },
+    });
+    expect((await store.write(aOp([...ROWS2, importRow('x')]))).applied).toBe(true);
+    const graph = await store.readAll();
+    const held = graph.nodes.find((node) => node.id === IMPORT_ID);
+    if (held === undefined) throw new Error('test bug: no IMPORT');
+    const seq = graph.seq + 1;
+    const copy = { ...held, data: { ...held.data, resolution_status: 'y' } };
+    await store.onSnapshot(
+      { ...graph, seq, nodes: [...graph.nodes, copy] },
+      { seq, cause: 'resync' },
+    );
+    const replay = replace('a.py', 3, REV_A2, [...ROWS2, importRow('y')], A_EDGES);
+    expect(await store.write(replay)).toEqual(
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_A2 }),
+    );
   });
 });
 

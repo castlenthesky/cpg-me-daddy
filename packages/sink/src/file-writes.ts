@@ -1,18 +1,14 @@
 // The code tier's two writes on MemoryStore (C-STORE; controller decisions 97 and 98): replace-file
 // and delete-file, each one statement over the shared graph. memory-graph-store.ts owns the cell,
-// the per-file records and the audit log; this file computes the next graph and says nothing else.
+// the per-file records and the audit log; this file makes the write to the graph and says nothing else.
+// REAL (BMO-153 part 1, controller decision 167): writeFileOp and sweepOrphanSymbols over the indexed
+// graph. The pure versions over a GraphPayload are the oracle in ../test/oracle/file-writes.ts.
 
-import type {
-  EdgeTypeSpec,
-  GraphEdge,
-  GraphNode,
-  GraphPayload,
-  NodeLabel,
-  NodeLabelSpec,
-} from '@cpg/model';
+import type { EdgeTypeSpec, GraphEdge, GraphNode, NodeLabel, NodeLabelSpec } from '@cpg/model';
 import { EDGE_TYPES, isWorkspacePath, makeNodeId, NODE_LABELS, WORKSPACE_ROOT } from '@cpg/model';
 import type { AuditEntry, EdgeRow, NodeRow, Properties, WriteOp, WriteReceipt } from '@cpg/store';
 import { storeError } from '@cpg/store';
+import { fileOwnerOf, type EdgeSlot, type IndexedGraph } from './indexed-graph';
 
 export type FileWriteOp = Extract<WriteOp, { readonly kind: 'replace-file' | 'delete-file' }>;
 
@@ -27,8 +23,6 @@ export interface CodeTierFile {
 }
 
 export interface FileWriteResult {
-  /** The next graph; the same object when the write was not applied. */
-  readonly graph: GraphPayload;
   readonly file: CodeTierFile;
   readonly receipt: Omit<WriteReceipt, 'durationMs'>;
   /** Present when the write was applied (C-STORE INV-8); the store stamps `at`. */
@@ -97,12 +91,6 @@ function edgeTripleKey(source: string, type: string | undefined, target: string)
   return JSON.stringify([source, type, target]);
 }
 
-function isFileOwnedNode(node: GraphNode, file: string): boolean {
-  if (node.data?.['file'] !== file) return false;
-  const spec = NODE_SPEC_BY_LABEL.get(node.type);
-  return spec === undefined || spec.ownership === 'file-owned';
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -129,26 +117,22 @@ function jsonEqual(a: unknown, b: unknown): boolean {
 }
 
 function resolveOutputEqual(
-  graph: GraphPayload,
+  graph: IndexedGraph,
   file: string,
   edgeRows: readonly EdgeRow[],
   nodeRows: readonly NodeRow[],
 ): boolean {
-  const fileOwnedIds = new Set<string>();
-  for (const node of graph.nodes) {
-    if (isFileOwnedNode(node, file)) {
-      fileOwnedIds.add(node.id);
-    }
-  }
+  const ownedIds = new Set(graph.fileOwnedIds(file));
 
   const stored = new Map<string, Record<string, unknown>>();
-  for (const edge of graph.edges) {
-    if (edge.type === undefined || !RESOLVE_EDGE_TYPES.has(edge.type)) continue;
-    if (!fileOwnedIds.has(edge.source)) continue;
-    const key = edgeTripleKey(edge.source, edge.type, edge.target);
-    const pruned = edge.data !== undefined ? pruneAndClone(edge.data) : {};
-    const existing = stored.get(key);
-    stored.set(key, existing !== undefined ? { ...existing, ...pruned } : pruned);
+  for (const id of ownedIds) {
+    for (const { edge } of graph.outEdges(id)) {
+      if (edge.type === undefined || !RESOLVE_EDGE_TYPES.has(edge.type)) continue;
+      const key = edgeTripleKey(edge.source, edge.type, edge.target);
+      const pruned = edge.data !== undefined ? pruneAndClone(edge.data) : {};
+      const existing = stored.get(key);
+      stored.set(key, existing !== undefined ? { ...existing, ...pruned } : pruned);
+    }
   }
 
   const incoming = new Map<string, Record<string, unknown>>();
@@ -169,10 +153,12 @@ function resolveOutputEqual(
   }
 
   const storedCarrier = new Map<string, Record<string, unknown>>();
-  for (const node of graph.nodes) {
-    if (!fileOwnedIds.has(node.id) || node.data === undefined) continue;
-    const carrier = carrierOf(node.data);
-    if (carrier !== undefined) storedCarrier.set(node.id, carrier);
+  for (const id of ownedIds) {
+    for (const node of graph.copies(id)) {
+      if (node.data === undefined) continue;
+      const carrier = carrierOf(node.data);
+      if (carrier !== undefined) storedCarrier.set(id, carrier);
+    }
   }
   const incomingCarrier = new Map<string, Record<string, unknown>>();
   for (const row of nodeRows) {
@@ -188,125 +174,37 @@ function resolveOutputEqual(
   return true;
 }
 
-function removeFileOwnedSubgraph(
-  graph: GraphPayload,
-  file: string,
-): {
-  keptNodes: GraphNode[];
-  keptEdges: GraphEdge[];
-  nodesDeleted: number;
-  /** Both ends of every edge this drop removed: the orphan sweep's candidates. */
-  touched: string[];
-} {
-  const deletedIds = new Set<string>();
-  const keptNodes: GraphNode[] = [];
-  let nodesDeleted = 0;
-
-  for (const node of graph.nodes) {
-    if (isFileOwnedNode(node, file)) {
-      deletedIds.add(node.id);
-      nodesDeleted += 1;
-    } else {
-      keptNodes.push(node);
-    }
-  }
-
-  const keptEdges: GraphEdge[] = [];
-  const touched: string[] = [];
-  for (const edge of graph.edges) {
-    if (!deletedIds.has(edge.source) && !deletedIds.has(edge.target)) {
-      keptEdges.push(edge);
-    } else {
-      touched.push(edge.source, edge.target);
-    }
-  }
-
-  return { keptNodes, keptEdges, nodesDeleted, touched };
-}
-
-/** What sweepOrphanSymbols leaves and what it took. */
-export interface OrphanSweep {
-  /** The input nodes it kept, in their input order. */
-  readonly nodes: readonly GraphNode[];
-  /** The input edges it kept, in their input order. */
-  readonly edges: readonly GraphEdge[];
-  /** The ids it removed, sorted by code unit (`<`), each once. */
-  readonly removed: readonly string[];
-}
-
 /**
- * The orphan sweep (owner decision 2026-11-29, BMO-147; C-STORE INV-25), over a graph a write has
- * just produced and the ids that write touched.
+ * The orphan sweep (owner decision 2026-11-29, BMO-147; C-STORE INV-25), over `graph` as a write
+ * has just left it and the ids that write touched.
  * - Only a node of type `SYMBOL` is ever removed. A candidate that is not the id of a SYMBOL in
- *   `nodes` (a file-owned id, a TAG, a FILE, an id no node has) is ignored, and a SYMBOL that is not
+ *   `graph` (a file-owned id, a TAG, a FILE, an id no node has) is ignored, and a SYMBOL that is not
  *   a candidate is never looked at: the sweep is local to the write, never a scan of the graph.
- * - A candidate SYMBOL that no edge of `edges` targets (an edge of any type, DEFINES included) is
+ * - A candidate SYMBOL that no edge of `graph` targets (an edge of any type, DEFINES included) is
  *   removed, with every edge whose source or target it is. Each SYMBOL that one of those edges
  *   targeted becomes a candidate in turn, so a chain of SYMBOL -> SYMBOL edges (ALIAS_OF) that only
  *   the removed SYMBOL reached goes whole. A SYMBOL that any surviving edge targets stays.
- * - The result is a function of the inputs alone: the order of `candidates` plays no part.
- * Pure: neither input is changed and nothing of the result is shared with a caller's array.
+ * - The result is a function of the graph and the candidates alone: their order plays no part.
+ * Removes what it takes from `graph`, every other node and edge keeping its place, and returns the
+ * ids it removed sorted by code unit (`<`), each once. Changes nothing of `candidates`. It visits
+ * the candidates, the SYMBOLs it removes and their edges (controller decision 167, BMO-153).
  */
-export function sweepOrphanSymbols(
-  nodes: readonly GraphNode[],
-  edges: readonly GraphEdge[],
-  candidates: Iterable<string>,
-): OrphanSweep {
+export function sweepOrphanSymbols(graph: IndexedGraph, candidates: Iterable<string>): string[] {
   // REAL
-  // Only SYMBOL ids are eligible. A non-candidate SYMBOL is recorded so a removed edge can name it,
-  // and is never tested until an edge removal makes it a candidate.
-  const symbols = new Set<string>();
-  for (const node of nodes) {
-    if (node.type === 'SYMBOL') symbols.add(node.id);
-  }
-
-  const incoming = new Map<string, number>();
-  const incident = new Map<string, number[]>();
-  const touch = (id: string, index: number): void => {
-    const list = incident.get(id);
-    if (list === undefined) incident.set(id, [index]);
-    else list.push(index);
-  };
-  for (const [index, edge] of edges.entries()) {
-    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
-    touch(edge.source, index);
-    if (edge.source !== edge.target) touch(edge.target, index);
-  }
-
+  const queue = [...candidates];
   const removed = new Set<string>();
-  const queue: string[] = [];
-  const queued = new Set<string>();
-  const enqueue = (id: string): void => {
-    if (removed.has(id) || queued.has(id)) return;
-    queued.add(id);
-    queue.push(id);
-  };
-  for (const id of candidates) enqueue(id);
-
-  const dropped = new Set<number>();
   for (let index = 0; index < queue.length; index += 1) {
     const id = queue[index];
-    if (id === undefined) continue;
-    queued.delete(id);
-    // Not a SYMBOL in this graph (a file-owned id, a TAG, a FILE, an unknown id): ignore it.
-    if (!symbols.has(id) || (incoming.get(id) ?? 0) > 0) continue;
+    if (id === undefined || removed.has(id)) continue;
+    if (graph.inDegree(id) > 0 || !graph.copies(id).some((node) => node.type === 'SYMBOL')) {
+      continue;
+    }
     removed.add(id);
-    for (const edgeIndex of incident.get(id) ?? []) {
-      if (dropped.has(edgeIndex)) continue;
-      dropped.add(edgeIndex);
-      const edge = edges[edgeIndex];
-      if (edge === undefined || edge.target === id) continue;
-      const next = (incoming.get(edge.target) ?? 0) - 1;
-      incoming.set(edge.target, next);
-      if (next <= 0 && symbols.has(edge.target)) enqueue(edge.target);
+    for (const touched of graph.removeIds([id])) {
+      queue.push(touched);
     }
   }
-
-  return {
-    nodes: nodes.filter((node) => !removed.has(node.id)),
-    edges: edges.filter((edge) => !removed.has(edge.source) && !removed.has(edge.target)),
-    removed: [...removed].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
-  };
+  return [...removed].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** `nodesDeleted` plus the sweep, and `removedSymbolIds` only when the sweep removed any. */
@@ -320,12 +218,10 @@ function sweptRemoval(
 }
 
 function notAppliedResult(
-  graph: GraphPayload,
   file: CodeTierFile,
   notApplied: NonNullable<WriteReceipt['notApplied']>,
 ): FileWriteResult {
   return {
-    graph,
     file,
     receipt: {
       applied: false,
@@ -404,21 +300,36 @@ function isAllowedEndpoint(
   return opRowIds.has(id) || id === fileNodeId || IDENTITY_LABELS.has(label);
 }
 
-function applyEdges(
-  keptEdges: readonly GraphEdge[],
+interface PlannedEdge {
+  readonly slot: EdgeSlot | undefined;
+  readonly edge: GraphEdge;
+}
+
+function planEdges(
+  graph: IndexedGraph,
+  owned: ReadonlySet<string>,
   edgeRows: readonly EdgeRow[],
-  nodeMap: ReadonlyMap<string, GraphNode>,
+  held: (id: string) => GraphNode | undefined,
   opRowIds: ReadonlySet<string>,
   fileNodeId: string,
-): GraphEdge[] {
+): ReadonlyMap<string, PlannedEdge> {
   // An edge merges onto the first edge with its (source, type, target); duplicates elsewhere in the
   // graph (the GraphSink half concatenates) stay as they are, since they are other files' (INV-12).
-  const edges = [...keptEdges];
-  const firstAt = new Map<string, number>();
-  for (const [at, edge] of edges.entries()) {
-    const key = edgeTripleKey(edge.source, edge.type, edge.target);
-    if (!firstAt.has(key)) firstAt.set(key, at);
-  }
+  const planned = new Map<string, PlannedEdge>();
+  const keptBySource = new Map<string, Map<string, EdgeSlot>>();
+  const firstKeptSlot = (source: string, target: string, triple: string): EdgeSlot | undefined => {
+    if (owned.has(source) || owned.has(target)) return undefined;
+    let byTriple = keptBySource.get(source);
+    if (byTriple === undefined) {
+      byTriple = new Map<string, EdgeSlot>();
+      for (const slot of graph.outEdges(source)) {
+        const existingTriple = edgeTripleKey(slot.edge.source, slot.edge.type, slot.edge.target);
+        if (!byTriple.has(existingTriple)) byTriple.set(existingTriple, slot);
+      }
+      keptBySource.set(source, byTriple);
+    }
+    return byTriple.get(triple);
+  };
 
   for (const edgeRow of edgeRows) {
     const spec = EDGE_SPEC_BY_TYPE.get(edgeRow.type);
@@ -434,8 +345,8 @@ function applyEdges(
 
     const source = idOf(edgeRow.fromLabel, edgeRow.fromKey);
     const target = idOf(edgeRow.toLabel, edgeRow.toKey);
-    const fromNode = nodeMap.get(source);
-    const toNode = nodeMap.get(target);
+    const fromNode = held(source);
+    const toNode = held(target);
     if (
       fromNode === undefined ||
       fromNode.type !== edgeRow.fromLabel ||
@@ -460,8 +371,9 @@ function applyEdges(
 
     const pruned = pruneAndClone(edgeRow.properties);
     const key = edgeTripleKey(source, edgeRow.type, target);
-    const at = firstAt.get(key);
-    const existing = at === undefined ? undefined : edges[at];
+    const prev = planned.get(key);
+    const slot = prev !== undefined ? prev.slot : firstKeptSlot(source, target, key);
+    const existing = prev !== undefined ? prev.edge : slot?.edge;
     const data = existing?.data !== undefined ? { ...existing.data, ...pruned } : pruned;
     const next: GraphEdge = {
       source,
@@ -469,20 +381,31 @@ function applyEdges(
       type: edgeRow.type,
       ...(Object.keys(data).length > 0 ? { data } : {}),
     };
-    if (at === undefined) {
-      firstAt.set(key, edges.length);
-      edges.push(next);
-    } else {
-      edges[at] = next;
-    }
+    planned.set(key, { slot, edge: next });
   }
 
-  return edges;
+  return planned;
 }
 
 /**
- * One replace-file or delete-file against `graph`, given the file's record (`undefined`: the code
- * tier never wrote it, so its seq is -1). Pure: a throw is a StoreError and nothing changes (INV-20).
+ * One replace-file or delete-file made to `graph` in place, given the file's record (`undefined`:
+ * the code tier never wrote it, so its seq is -1). A throw is a StoreError, or the DataCloneError of
+ * a property value `structuredClone` refuses, and changes nothing (INV-20): every check and every
+ * clone runs before the graph changes, in the order below, so the first failing check names the
+ * error.
+ *
+ * Cost (controller decision 167, BMO-153): the write visits `file`'s file-owned subgraph and the
+ * edges incident to it, the op's rows and edge rows with the nodes they name, the outgoing edges of
+ * each node outside that subgraph an edge row starts at, and the sweep's candidates and what it
+ * removes; never every node or every edge of the graph.
+ *
+ * Order: `graph.payload()` then reads back what the pure write over a GraphPayload gave (master
+ * 833e244, ../test/oracle/file-writes.ts). The deleted subgraph's nodes and edges leave their
+ * places; a row whose id the graph still holds merges in that place (the FILE's included); every
+ * other row's node goes to the end, in row order (a file-owned row is always one of them); an edge
+ * row merges in place onto the first edge of its (source, type, target) the write keeps or has
+ * added, else it goes to the end, in edge-row order; the sweep takes nodes and edges from their
+ * places.
  *
  * Both ops:
  * - WRITE_SHAPE_VIOLATION unless `seq` is a non-negative safe integer and `file` a WorkspacePath
@@ -498,11 +421,11 @@ function applyEdges(
  *   ends every applied write, inside the same statement: `sweepOrphanSymbols` over the graph the
  *   write produced, its candidates every endpoint of an edge the write removed (the edges incident
  *   to the deleted file-owned subgraph, whichever end is the file's) and, for a replace-file, the key
- *   of each of the op's SYMBOL rows. The graph returned is the swept one. When it removed any id,
- *   the receipt's `removedSymbolIds` is its `removed` (absent otherwise), and the receipt's and the
- *   audit entry's `nodesDeleted` count them on top of the subgraph's nodes: a SYMBOL row this op
- *   merged and the sweep removed counts too (the op wrote it and the statement deleted it). A write
- *   that is not applied, or that throws, sweeps nothing.
+ *   of each of the op's SYMBOL rows. When it removed any id, the receipt's `removedSymbolIds` is its
+ *   result (absent otherwise), and the receipt's and the audit entry's `nodesDeleted` count them on
+ *   top of the subgraph's nodes: a SYMBOL row this op merged and the sweep removed counts too (the
+ *   op wrote it and the statement deleted it). A write that is not applied, or that throws, sweeps
+ *   nothing.
  *
  * replace-file:
  * - `revision_id` equal to the record's AND resolve output equal to the stored one is `applied:
@@ -549,7 +472,7 @@ function applyEdges(
  * record becomes `{ seq, revision_id: undefined }`.
  */
 export function writeFileOp(
-  graph: GraphPayload,
+  graph: IndexedGraph,
   op: FileWriteOp,
   record: CodeTierFile | undefined,
 ): FileWriteResult {
@@ -562,15 +485,13 @@ export function writeFileOp(
   }
 
   if (record !== undefined && op.seq <= record.seq) {
-    return notAppliedResult(graph, record, { reason: 'stale-seq', current: record.seq });
+    return notAppliedResult(record, { reason: 'stale-seq', current: record.seq });
   }
 
   if (op.kind === 'delete-file') {
-    const { keptNodes, keptEdges, nodesDeleted, touched } = removeFileOwnedSubgraph(graph, op.file);
-    const swept = sweepOrphanSymbols(keptNodes, keptEdges, touched);
-    const removal = sweptRemoval(nodesDeleted, swept.removed);
+    const { removed, ends } = graph.removeFileOwned(op.file);
+    const removal = sweptRemoval(removed, sweepOrphanSymbols(graph, ends));
     return {
-      graph: { seq: graph.seq, nodes: swept.nodes, edges: swept.edges },
       file: { seq: op.seq, revision_id: undefined },
       receipt: {
         applied: true,
@@ -593,34 +514,37 @@ export function writeFileOp(
     resolveOutputEqual(graph, op.file, op.edges, op.nodes)
   ) {
     return notAppliedResult(
-      graph,
       { seq: op.seq, revision_id: record.revision_id },
       { reason: 'revision-unchanged', revision_id: op.revision_id },
     );
   }
 
   const fileNodeId = makeNodeId({ form: 'file', path: op.file });
-  const existingFile = graph.nodes.find((node) => node.id === fileNodeId && node.type === 'FILE');
+  const existingFile = graph.copies(fileNodeId).find((node) => node.type === 'FILE');
   if (existingFile === undefined) {
     throw storeError('WRITE_SHAPE_VIOLATION', `no FILE node for ${op.file}`);
   }
 
   const validatedRows = validateRows(op.nodes, op.file, fileNodeId);
-  const { keptNodes, keptEdges, nodesDeleted, touched } = removeFileOwnedSubgraph(graph, op.file);
-
-  const nodeMap = new Map<string, GraphNode>();
-  for (const node of keptNodes) {
-    nodeMap.set(node.id, node);
-  }
+  const owned = new Set(graph.fileOwnedIds(op.file));
+  // The node an id holds once the file-owned subgraph is gone: its last copy owned elsewhere.
+  const kept = (id: string): GraphNode | undefined =>
+    graph.copies(id).findLast((node) => fileOwnerOf(node) !== op.file);
 
   for (const entry of validatedRows) {
-    if (entry.kind === 'file-owned' && nodeMap.has(entry.id)) {
+    if (entry.kind === 'file-owned' && kept(entry.id) !== undefined) {
       throw storeError(
         'OWNERSHIP_VIOLATION',
         `file-owned row id collides with existing node: ${entry.id}`,
       );
     }
   }
+
+  const staged = new Map<string, GraphNode>();
+  const held = (id: string): GraphNode | undefined => {
+    if (staged.has(id)) return staged.get(id);
+    return kept(id);
+  };
 
   const priorVersion =
     typeof existingFile.data?.['version'] === 'number' ? existingFile.data['version'] : 0;
@@ -630,7 +554,7 @@ export function writeFileOp(
   for (const { row, id, kind } of validatedRows) {
     opRowIds.add(id);
     const pruned = pruneAndClone(row.properties);
-    const existing = kind === 'file-owned' ? undefined : nodeMap.get(id);
+    const existing = kind === 'file-owned' ? undefined : held(id);
     const data = existing?.data !== undefined ? { ...existing.data, ...pruned } : pruned;
     const name = typeof pruned['name'] === 'string' ? pruned['name'] : existing?.name;
     const nextNode: GraphNode = {
@@ -639,11 +563,11 @@ export function writeFileOp(
       ...(name !== undefined ? { name } : {}),
       data,
     };
-    nodeMap.set(id, nextNode);
+    staged.set(id, nextNode);
     if (kind === 'file') fileNode = nextNode;
   }
 
-  nodeMap.set(fileNodeId, {
+  staged.set(fileNodeId, {
     ...fileNode,
     data: {
       ...fileNode.data,
@@ -652,16 +576,27 @@ export function writeFileOp(
     },
   });
 
-  const edges = applyEdges(keptEdges, op.edges, nodeMap, opRowIds, fileNodeId);
+  const planned = planEdges(graph, owned, op.edges, held, opRowIds, fileNodeId);
 
-  const candidates = [...touched];
+  const { removed, ends } = graph.removeFileOwned(op.file);
+  graph.collapseRepeated();
+  for (const node of staged.values()) {
+    graph.setNode(node);
+  }
+  for (const { slot, edge } of planned.values()) {
+    if (slot !== undefined) {
+      graph.replaceEdge(slot, edge);
+    } else {
+      graph.addEdge(edge);
+    }
+  }
+
+  const candidates = [...ends];
   for (const row of op.nodes) {
     if (row.label === 'SYMBOL') candidates.push(row.key);
   }
-  const swept = sweepOrphanSymbols([...nodeMap.values()], edges, candidates);
-  const removal = sweptRemoval(nodesDeleted, swept.removed);
+  const removal = sweptRemoval(removed, sweepOrphanSymbols(graph, candidates));
   return {
-    graph: { seq: graph.seq, nodes: swept.nodes, edges: swept.edges },
     file: { seq: op.seq, revision_id: op.revision_id },
     receipt: {
       applied: true,

@@ -131,3 +131,44 @@ describe('MemoryStore.readAll', () => {
     expect(await store.readAll()).toEqual(graph);
   });
 });
+
+// BMO-153 (controller decision 167). After the implementation: the RED's reading S64-1 (refuse a
+// snapshot that repeats a node id) contradicted decision 167's frozen behaviour and four engine
+// tests that plant a repeated id for verify's id-uniqueness check, so it is reversed: the store
+// holds the snapshot as given, every copy in its place, as master's did. A dangling edge is still
+// refused first.
+describe('MemoryStore.onSnapshot and a repeated node id (C-MODEL I-4, BMO-153)', () => {
+  const dir = { id: 'dir:.', type: 'DIRECTORY', data: { path: '.' } };
+  const file = { id: 'file:a.py', type: 'FILE', data: { path: 'a.py' } };
+  const held = { seq: 3, nodes: [dir, file], edges: [{ source: 'dir:.', target: 'file:a.py' }] };
+
+  it('holds every copy of a repeated id in its place, for verify to find', async () => {
+    const store = createMemoryStore();
+    await store.open();
+    await store.onSnapshot(held, { seq: 3, cause: 'initial' });
+    const twice = { seq: 4, nodes: [file, dir, { ...file, name: 'again' }], edges: [] };
+    await store.onSnapshot(twice, { seq: 4, cause: 'resync' });
+    expect(await store.readAll()).toStrictEqual(twice);
+    expect((await store.inspect()).nodeIds).toEqual(['file:a.py', 'dir:.', 'file:a.py']);
+    expect(await store.nodeKeys('FILE')).toEqual(['a.py', 'a.py']);
+    expect((await store.stats()).nodeCount).toBe(3);
+  });
+
+  // Round two (BMO-153 review): the seq gate comes first (C-SINK INV-5).
+  it('answers a repeated-id snapshot at or below its high-water seq as a no-op', async () => {
+    const store = createMemoryStore();
+    await store.onSnapshot(held, { seq: 3, cause: 'initial' });
+    const before = await store.inspect();
+    const twice = { seq: 3, nodes: [file, file], edges: [] };
+    await expect(store.onSnapshot(twice, { seq: 3, cause: 'resync' })).resolves.toBeUndefined();
+    expect(await store.inspect()).toEqual(before);
+  });
+
+  it('names a dangling edge first when the snapshot has both defects', async () => {
+    const store = createMemoryStore();
+    const both = { seq: 0, nodes: [dir, dir], edges: [{ source: 'dir:.', target: 'nowhere' }] };
+    await expect(store.onSnapshot(both, { seq: 0, cause: 'initial' })).rejects.toMatchObject({
+      message: 'dangling edge dir:. -> nowhere',
+    });
+  });
+});

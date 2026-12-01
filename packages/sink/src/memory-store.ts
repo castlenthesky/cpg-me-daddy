@@ -1,5 +1,7 @@
 // MemoryStore: the always-on, durable, in-memory graph. One graph, two doors: this file is the
-// GraphSink half (C-SINK); memory-graph-store.ts is the GraphStore half (C-STORE).
+// GraphSink half (C-SINK); memory-graph-store.ts is the GraphStore half (C-STORE). The graph is an
+// IndexedGraph (controller decision 167, BMO-153); a delta still applies through a whole payload
+// (BMO-153 part 2 makes it incremental).
 
 import type { GraphDelta, GraphPayload } from '@cpg/model';
 import { applyGraphDelta, graphDigest } from '@cpg/model';
@@ -13,6 +15,7 @@ import type {
 } from './contract';
 import type { GraphStore } from '@cpg/store';
 import { assertDeltaWellFormed, sinkError } from './delta';
+import { createIndexedGraph, type IndexedGraph } from './indexed-graph';
 import { createStoreHalf, MEMORY_TIER_CAPABILITIES, type StoreHalf } from './memory-graph-store';
 
 export interface MemoryStoreOptions {
@@ -43,15 +46,15 @@ function isObject(value: unknown): value is Record<string, unknown> {
 export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore {
   // REAL
   const id = options.id ?? 'memory';
-  let state: GraphPayload = { seq: -1, nodes: [], edges: [] };
+  let graph: IndexedGraph = createIndexedGraph();
   let disposed = false;
 
   return {
     ...createStoreHalf(
       {
-        get: () => state,
+        get: () => graph,
         set: (next) => {
-          state = next;
+          graph = next;
         },
       },
       options.now ?? Date.now,
@@ -66,7 +69,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
       if (!isObject(payload)) {
         throw sinkError('malformed', id, meta.seq, 'snapshot payload must be an object');
       }
-      if (meta.seq <= state.seq) return;
+      if (meta.seq <= graph.seq) return;
 
       const copy = structuredClone(payload);
       const nodeIds = new Set(copy.nodes.map((node) => node.id));
@@ -80,7 +83,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
           );
         }
       }
-      state = { seq: meta.seq, nodes: copy.nodes, edges: copy.edges };
+      graph = createIndexedGraph({ seq: meta.seq, nodes: copy.nodes, edges: copy.edges });
     },
 
     async onDelta(delta: DeliverableDelta, meta: DeltaMeta): Promise<void> {
@@ -90,7 +93,8 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
       if (!isObject(delta)) {
         throw sinkError('malformed', id, meta.seq, 'delta must be an object');
       }
-      if (meta.seq <= state.seq) return;
+      if (meta.seq <= graph.seq) return;
+      const state = graph.payload();
       if (meta.seq > state.seq + 1) {
         throw sinkError(
           'out-of-order',
@@ -107,7 +111,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
       const result = applyGraphDelta(state, copy);
       switch (result.outcome) {
         case 'applied':
-          state = result.payload;
+          graph = createIndexedGraph(result.payload);
           return;
         case 'malformed': {
           const detail = result.defects.map((d) => `${d.code}:${d.nodeId}`).join(', ');
@@ -126,6 +130,7 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
     },
 
     async inspect(): Promise<SinkState> {
+      const state = graph.payload();
       return {
         highWaterSeq: state.seq,
         nodeCount: state.nodes.length,
