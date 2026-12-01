@@ -40,7 +40,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macos-latest is off for now (owner, 2026-12-01): GitHub's hosted macOS arm64 runners
+        # were not acquired for over 15 minutes and the job was cancelled twice. Restore with:
+        # os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       # Full history: check:coords resolves archive coordinates on other branches' commits.
       - uses: actions/checkout@v7

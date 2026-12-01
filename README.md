@@ -55,4 +55,4 @@ Then press F5 in VS Code to launch the Extension Development Host, and run **CPG
 
 ## CI
 
-A pull request, and a push to `master`, runs `bun run check` on ubuntu and macOS (`.github/workflows/ci.yml`). The `gates` job (`check:gates`, fast cases) and the `vscode-host` job (both pins, under `xvfb-run`) run only when CI is dispatched by hand: `gh workflow run ci.yml --ref <branch> -f full=true`. The weekly Mutation workflow runs Stryker and every `check:gates` case.
+A pull request, and a push to `master`, runs `bun run check` on ubuntu (`.github/workflows/ci.yml`; the macOS leg is commented out for now, since GitHub's macOS runners were not available). The `gates` job (`check:gates`, fast cases) and the `vscode-host` job (both pins, under `xvfb-run`) run only when CI is dispatched by hand: `gh workflow run ci.yml --ref <branch> -f full=true`. The weekly Mutation workflow runs Stryker and every `check:gates` case.
