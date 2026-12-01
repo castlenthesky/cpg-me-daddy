@@ -83,16 +83,6 @@ export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore
           );
         }
       }
-      // C-MODEL I-4: the indexed graph holds one node per id, so a repeated id is refused whole.
-      if (nodeIds.size !== copy.nodes.length) {
-        const seen = new Set<string>();
-        const repeated = copy.nodes.find((node) => {
-          if (seen.has(node.id)) return true;
-          seen.add(node.id);
-          return false;
-        });
-        throw sinkError('malformed', id, meta.seq, `duplicate node id ${String(repeated?.id)}`);
-      }
       graph = createIndexedGraph({ seq: meta.seq, nodes: copy.nodes, edges: copy.edges });
     },
 
