@@ -204,6 +204,9 @@
         "test/**",
         // build-inspector.test.mjs reads F5's build task (U3.1.1 part 3).
         ".vscode/tasks.json",
+        // tools/ci-workflows.test.mjs reads the CI workflows; without them a ci.yml edit replays a
+        // cached pass (b86c2ab passed check and failed only the uncached gates baseline).
+        ".github/workflows/**",
         "*.ts",
         "*.mts",
         "*.cts",

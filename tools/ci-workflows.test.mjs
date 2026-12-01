@@ -1,4 +1,4 @@
-// Loop 7 (owner): a pull request runs only `check`, on ubuntu and macOS. The `gates` and
+// Loop 7 (owner): a pull request runs only `check`, on ubuntu (macOS commented out, owner 2026-12-01). The `gates` and
 // `vscode-host` jobs stay in ci.yml and run when CI is dispatched by hand with `full`, and the weekly
 // Mutation workflow runs every prove-gates case, so each gate is still seen to fail somewhere.
 
@@ -21,8 +21,9 @@ describe('ci.yml', () => {
     expect(conditions).toEqual({ check: undefined, gates: BY_HAND, 'vscode-host': BY_HAND });
     expect(ci.on.workflow_dispatch.inputs.full).toMatchObject({ type: 'boolean', default: false });
     expect(Object.keys(ci.on)).toEqual(expect.arrayContaining(['push', 'pull_request']));
-    // The jobs themselves are unchanged from before loop 7.
-    expect(ci.jobs.check.strategy.matrix.os).toEqual(['ubuntu-latest', 'macos-latest']);
+    // The jobs are unchanged from before loop 7, except check's macOS leg, commented out on the
+    // owner's instruction (2026-12-01: hosted macOS runners were not acquired).
+    expect(ci.jobs.check.strategy.matrix.os).toEqual(['ubuntu-latest']);
     expect(runs(ci.jobs.check)).toContain('bun run check');
     const gates = ci.jobs.gates.steps.find((step) => step.run === 'bun run check:gates');
     expect(gates?.env).toEqual({ PROVE_GATES_SKIP_SLOW: '1' });
