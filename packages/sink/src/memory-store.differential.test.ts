@@ -4,8 +4,9 @@
 // op readAll (node and edge order included), inspect, fileStates, staleNodes, stats, nodeKeys per
 // label, readFile per file and the audit log. Small alphabets of files, ids, SYMBOLs, names and
 // values make collisions, orphans, re-adds, repeated triples, stale seqs and unchanged revisions
-// happen; the anti-vacuity counts check that they did. A snapshot never repeats a node id here: the
-// store refuses one (C-MODEL I-4, memory-store.test.ts), where the oracle kept both.
+// happen; the anti-vacuity counts check that they did. After the implementation (S64-1 reversed): a
+// snapshot may repeat a node id, as verify's id-uniqueness tests plant one, and the writes after it
+// must treat each copy as the oracle does.
 
 import type { GraphDelta, GraphEdge, GraphNode, NodeLabel, WorkspacePath } from '@cpg/model';
 import { isWorkspacePath, makeNodeId, NODE_LABELS } from '@cpg/model';
@@ -367,6 +368,13 @@ function snapshotOf(
     nodes.push({ id: 'snap', type: 'TAG', data: { name: 'snap' } });
   }
   if (r.chance(0.1)) kept.push({ source: 'snap', target: 'nowhere' });
+  // After the implementation: a copy of a held id, with its own data, placed among the others.
+  if (nodes.length > 0 && r.chance(0.35)) {
+    const copy = r.pick(nodes);
+    const at = r.int(nodes.length + 1);
+    const data = r.chance(0.5) ? { ...copy.data, copy: r.int(3) } : { file: r.pick(FILES) };
+    nodes.splice(at, 0, { ...copy, data });
+  }
   const seq = r.chance(0.85) ? highWater + 1 + r.int(3) : highWater;
   return { kind: 'snapshot', snapshot: { payload: { seq, nodes, edges: kept }, seq } };
 }
@@ -443,6 +451,14 @@ function tally(seen: Seen, step: Step, outcome: string, before: Graphish, after:
   if (outcome.includes('"malformed"')) bump(seen, `malformed ${step.kind}`);
   if (outcome.includes('"out-of-order"')) bump(seen, 'out-of-order');
   if (step.kind === 'snapshot' && outcome === 'snapshotted') bump(seen, 'snapshot');
+  const ids = before.nodes.map((node) => node.id);
+  if (
+    new Set(ids).size < ids.length &&
+    step.kind === 'write' &&
+    outcome.includes('"applied":true')
+  ) {
+    bump(seen, `${step.op?.kind ?? 'write'} on a graph holding a repeated id`);
+  }
   const counts = new Map<string, number>();
   for (const edge of before.edges)
     counts.set(tripleOf(edge), (counts.get(tripleOf(edge)) ?? 0) + 1);
@@ -529,6 +545,9 @@ const SHAPES = [
   'subtree removal',
   'a node changed its file',
   'a removed id came back',
+  'replace-file on a graph holding a repeated id',
+  'delete-file on a graph holding a repeated id',
+  'merge-filesystem on a graph holding a repeated id',
 ];
 
 /** One seeded sequence through both stores: the first divergence, or undefined. */

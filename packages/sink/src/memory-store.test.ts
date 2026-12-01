@@ -132,26 +132,26 @@ describe('MemoryStore.readAll', () => {
   });
 });
 
-// BMO-153 (controller decision 167, sprint 64 reading S64-1): the store holds one node per id, so
-// it refuses a snapshot that breaks C-MODEL I-4 (node ids unique within a payload) as malformed and
-// keeps what it held, as it refuses a dangling edge. A payload with both is refused for the edge.
+// BMO-153 (controller decision 167). After the implementation: the RED's reading S64-1 (refuse a
+// snapshot that repeats a node id) contradicted decision 167's frozen behaviour and four engine
+// tests that plant a repeated id for verify's id-uniqueness check, so it is reversed: the store
+// holds the snapshot as given, every copy in its place, as master's did. A dangling edge is still
+// refused first.
 describe('MemoryStore.onSnapshot and a repeated node id (C-MODEL I-4, BMO-153)', () => {
   const dir = { id: 'dir:.', type: 'DIRECTORY', data: { path: '.' } };
   const file = { id: 'file:a.py', type: 'FILE', data: { path: 'a.py' } };
   const held = { seq: 3, nodes: [dir, file], edges: [{ source: 'dir:.', target: 'file:a.py' }] };
 
-  it('refuses the snapshot as malformed, naming the id, and keeps the graph it held', async () => {
+  it('holds every copy of a repeated id in its place, for verify to find', async () => {
     const store = createMemoryStore();
+    await store.open();
     await store.onSnapshot(held, { seq: 3, cause: 'initial' });
-    const before = await store.inspect();
     const twice = { seq: 4, nodes: [file, dir, { ...file, name: 'again' }], edges: [] };
-    const error: unknown = await store.onSnapshot(twice, { seq: 4, cause: 'resync' }).then(
-      () => undefined,
-      (failure: unknown) => failure,
-    );
-    expect(classifyFailure(error)).toBe('malformed');
-    expect(error).toMatchObject({ seq: 4, message: 'duplicate node id file:a.py' });
-    expect(await store.inspect()).toEqual(before);
+    await store.onSnapshot(twice, { seq: 4, cause: 'resync' });
+    expect(await store.readAll()).toStrictEqual(twice);
+    expect((await store.inspect()).nodeIds).toEqual(['file:a.py', 'dir:.', 'file:a.py']);
+    expect(await store.nodeKeys('FILE')).toEqual(['a.py', 'a.py']);
+    expect((await store.stats()).nodeCount).toBe(3);
   });
 
   // Round two (BMO-153 review): the seq gate comes first (C-SINK INV-5).

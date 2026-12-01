@@ -68,10 +68,16 @@ describe('createIndexedGraph', () => {
     expect([out.nodes === input.nodes, out.edges === input.edges]).toEqual([false, false]);
   });
 
-  it('gives a repeated node id its first place and its last node', () => {
+  // After the implementation (S64-1 reversed): every copy of a repeated id is held in its place.
+  it('holds every copy of a repeated node id in its place; node() is the last copy', () => {
     const later = n(MOD.id, 'MODULE', 'a.py', { name: 'second' });
     const graph = createIndexedGraph({ seq: 0, nodes: [MOD, TAG, later], edges: [] });
-    expect(graph.payload().nodes).toStrictEqual([later, TAG]);
+    expect(graph.payload().nodes).toStrictEqual([MOD, TAG, later]);
+    expect([graph.nodeCount, graph.node(MOD.id), graph.copies(MOD.id)]).toEqual([
+      3,
+      later,
+      [MOD, later],
+    ]);
   });
 });
 
@@ -272,15 +278,83 @@ describe('IndexedGraph, round two', () => {
     expect([graph.inDegree('ghost'), graph.outEdges(P.id), graph.edgeCount]).toEqual([0, [], 0]);
   });
 
-  it('indexes a repeated id by its last node, and re-indexes a set whose label changes', () => {
+  // After the implementation (S64-1 reversed): each copy is indexed by its own owner.
+  it('indexes each copy of a repeated id, and re-indexes a set whose label changes', () => {
     const asSymbol = n(MOD.id, 'SYMBOL', 'a.py');
     const graph = createIndexedGraph({ seq: 0, nodes: [MOD, TAG, asSymbol], edges: [] });
-    expect([graph.nodeCount, graph.fileOwnedIds('a.py')]).toEqual([2, []]);
+    expect([graph.nodeCount, graph.fileOwnedIds('a.py')]).toEqual([3, [MOD.id]]);
     graph.setNode(MOD);
-    expect(graph.fileOwnedIds('a.py')).toEqual([MOD.id]);
+    expect([graph.payload().nodes, graph.fileOwnedIds('a.py')]).toEqual([[MOD, TAG], [MOD.id]]);
     graph.setNode({ ...MOD, type: 'TAG' });
     expect([graph.fileOwnedIds('a.py'), graph.nodeCount]).toEqual([[], 2]);
     graph.setNode({ ...MOD, type: 'WIDGET' });
     expect(graph.fileOwnedIds('a.py')).toEqual([MOD.id]);
+  });
+});
+
+// After the implementation (S64-1 reversed): the copy-level methods a repeated id needs. Expected
+// values come from their doc comments and master's writes (test/oracle/file-writes.ts): a
+// replace-file deletes the file's copies, then keeps each id's last surviving copy in its first
+// surviving copy's place; a delete-file deletes the file's copies and keeps the rest as they are.
+describe('IndexedGraph with a repeated id', () => {
+  const XA = n('x', 'METHOD', 'a.py');
+  const XB = n('x', 'METHOD', 'b.py');
+  const XC = n('x', 'METHOD', 'c.py', { k: 3 });
+  const YA = n('y', 'METHOD', 'a.py');
+  const T = n('t', 'TAG');
+
+  it("removeFileOwned takes the file's copies alone, every edge of their ids, and counts copies", () => {
+    const graph = createIndexedGraph({
+      seq: 0,
+      nodes: [XA, T, XB, YA],
+      edges: [arc('x', 'X', 't'), arc('y', 'Y', 't'), arc('t', 'Z', 'x')],
+    });
+    const { removed, ends } = graph.removeFileOwned('a.py');
+    expect([removed, ends.toSorted(order)]).toEqual([2, ['t', 't', 't', 'x', 'x', 'y']]);
+    expect(graph.payload()).toStrictEqual({ seq: 0, nodes: [T, XB], edges: [] });
+    expect([graph.copies('x'), graph.fileOwnedIds('b.py'), graph.fileOwnedIds('a.py')]).toEqual([
+      [XB],
+      ['x'],
+      [],
+    ]);
+    expect(graph.removeFileOwned('zz.py')).toEqual({ removed: 0, ends: [] });
+  });
+
+  it('removes a first, a middle and a last copy and keeps the others in order', () => {
+    const graph = createIndexedGraph({ seq: 0, nodes: [XB, XA, T, XC], edges: [] });
+    graph.removeFileOwned('a.py');
+    expect([graph.copies('x'), graph.node('x')]).toEqual([[XB, XC], XC]);
+    graph.removeFileOwned('b.py');
+    expect([graph.copies('x'), graph.payload().nodes]).toEqual([[XC], [T, XC]]);
+    graph.removeFileOwned('c.py');
+    expect([graph.copies('x'), graph.node('x'), graph.nodeCount]).toEqual([[], undefined, 1]);
+  });
+
+  it("collapseRepeated keeps each repeated id's last copy in its first copy's place", () => {
+    const graph = createIndexedGraph({ seq: 0, nodes: [XA, T, XB, YA, XC], edges: [] });
+    graph.collapseRepeated();
+    expect(graph.payload().nodes).toStrictEqual([XC, T, YA]);
+    expect([graph.fileOwnedIds('a.py'), graph.fileOwnedIds('c.py'), graph.nodeCount]).toEqual([
+      ['y'],
+      ['x'],
+      3,
+    ]);
+    graph.collapseRepeated();
+    expect(graph.payload().nodes).toStrictEqual([XC, T, YA]);
+  });
+
+  it("removeIds takes every copy, and setNode keeps only the first copy's place", () => {
+    const graph = createIndexedGraph({ seq: 0, nodes: [XA, T, XB], edges: [] });
+    graph.setNode(XC);
+    expect([graph.payload().nodes, graph.fileOwnedIds('a.py'), graph.fileOwnedIds('b.py')]).toEqual(
+      [[XC, T], [], []],
+    );
+    const again = createIndexedGraph({ seq: 0, nodes: [XA, T, XB], edges: [arc('t', 'Z', 'x')] });
+    expect(again.removeIds(['x'])).toEqual(['t', 'x']);
+    expect([again.payload().nodes, again.copies('x'), again.fileOwnedIds('b.py')]).toEqual([
+      [T],
+      [],
+      [],
+    ]);
   });
 });
