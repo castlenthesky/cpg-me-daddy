@@ -154,6 +154,16 @@ describe('MemoryStore.onSnapshot and a repeated node id (C-MODEL I-4, BMO-153)',
     expect(await store.inspect()).toEqual(before);
   });
 
+  // Round two (BMO-153 review): the seq gate comes first (C-SINK INV-5).
+  it('answers a repeated-id snapshot at or below its high-water seq as a no-op', async () => {
+    const store = createMemoryStore();
+    await store.onSnapshot(held, { seq: 3, cause: 'initial' });
+    const before = await store.inspect();
+    const twice = { seq: 3, nodes: [file, file], edges: [] };
+    await expect(store.onSnapshot(twice, { seq: 3, cause: 'resync' })).resolves.toBeUndefined();
+    expect(await store.inspect()).toEqual(before);
+  });
+
   it('names a dangling edge first when the snapshot has both defects', async () => {
     const store = createMemoryStore();
     const both = { seq: 0, nodes: [dir, dir], edges: [{ source: 'dir:.', target: 'nowhere' }] };

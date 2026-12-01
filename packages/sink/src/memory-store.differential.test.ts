@@ -62,6 +62,7 @@ const DIRS = ['.', 'pkg'] as const;
 const REVS = ['a1'.repeat(32), 'b2'.repeat(32)] as const;
 const SYMS = ['`a.py`/', '`a.py`/f().', '`b.py`/g().', '`pkg/c.py`/h().', '`ext`/x.'] as const;
 const TAGS = ['t1', 't2'] as const;
+const SYMBOL_IDS: ReadonlySet<string> = new Set(SYMS);
 const NAMES = ['f', 'g', null] as const;
 const STATUSES = ['resolved', 'unresolved', null] as const;
 type OwnedLabel = 'MODULE' | 'METHOD' | 'CALL' | 'IMPORT';
@@ -327,7 +328,9 @@ function deltaOf(
   const addedEdges: GraphEdge[] = [];
   // A delta concatenates its edges, so one that repeats a held edge leaves its triple twice.
   if (heldEdges.length > 0 && r.chance(0.3)) {
-    const again = r.pick(heldEdges);
+    // Mostly an edge from a SYMBOL: a replace-file merges onto those, never onto its own file's.
+    const fromSymbols = heldEdges.filter((edge) => SYMBOL_IDS.has(edge.source));
+    const again = r.pick(fromSymbols.length > 0 && r.chance(0.8) ? fromSymbols : heldEdges);
     addedEdges.push({ ...again, data: { via: r.pick(['x', 'y']) } });
   }
   const edgeCount = r.int(3);
@@ -360,7 +363,9 @@ function snapshotOf(
   const drop = held.length > 0 && r.chance(0.7) ? r.pick(held).id : undefined;
   const nodes = held.filter((node) => node.id !== drop);
   const kept = edges.filter((edge) => edge.source !== drop && edge.target !== drop);
-  if (r.chance(0.2)) nodes.push({ id: 'snap', type: 'TAG', data: { name: 'snap' } });
+  if (r.chance(0.2) && !nodes.some((node) => node.id === 'snap')) {
+    nodes.push({ id: 'snap', type: 'TAG', data: { name: 'snap' } });
+  }
   if (r.chance(0.1)) kept.push({ source: 'snap', target: 'nowhere' });
   const seq = r.chance(0.85) ? highWater + 1 + r.int(3) : highWater;
   return { kind: 'snapshot', snapshot: { payload: { seq, nodes, edges: kept }, seq } };
@@ -456,7 +461,9 @@ function tally(seen: Seen, step: Step, outcome: string, before: Graphish, after:
       const held = counts.get(triple) ?? 0;
       if (held > 0 && !owned.has(refId([edge.fromLabel, edge.fromKey])))
         bump(seen, 'merge onto a held edge');
-      if (held > 1) bump(seen, 'merge onto the first of a repeated triple');
+      if (held > 1 && !owned.has(refId([edge.fromLabel, edge.fromKey]))) {
+        bump(seen, 'merge onto the first of a repeated triple');
+      }
     }
   }
   if (op?.kind === 'merge-filesystem' && outcome.includes('"applied":true')) {
@@ -500,86 +507,100 @@ interface Graphish {
   readonly removedEver: ReadonlySet<string>;
 }
 
-const SEEDS = 300;
+const BATCHES = [1, 31, 61, 91, 121, 151, 181, 211, 241, 271];
+const SEEDS_PER_BATCH = 30;
 const STEPS = 60;
+const SHAPES = [
+  'sweep',
+  'revision-unchanged',
+  'stale-seq',
+  'WRITE_SHAPE_VIOLATION',
+  'OWNERSHIP_VIOLATION',
+  'UNSAFE_DELETE_REFUSED',
+  'DataCloneError',
+  'malformed delta',
+  'malformed snapshot',
+  'out-of-order',
+  'snapshot',
+  'graph with a repeated triple',
+  'merge onto a held edge',
+  'merge onto the first of a repeated triple',
+  'link already held',
+  'subtree removal',
+  'a node changed its file',
+  'a removed id came back',
+];
+
+/** One seeded sequence through both stores: the first divergence, or undefined. */
+async function runSeed(seed: number, seen: Seen): Promise<string | undefined> {
+  const r = rng(seed * 7919);
+  const shipped = createMemoryStore({ now: () => 7 });
+  const oracle: MemoryStore = createOracle({ now: () => 7 });
+  await Promise.all([shipped.open(), oracle.open()]);
+  const removedEver = new Set<string>();
+  let seq = 0;
+  for (let index = 0; index < STEPS; index += 1) {
+    // oxlint-disable-next-line no-await-in-loop
+    const before = await oracle.readAll();
+    const highWater = before.seq;
+    const roll = index === 0 ? 0 : r.int(100);
+    let step: Step;
+    if (roll < 15) step = { kind: 'write', op: mergeOp(r, index === 0) };
+    else if (roll < 60) {
+      seq = r.chance(0.1) ? Math.max(0, seq - r.int(6)) : seq + 1;
+      step = { kind: 'write', op: replaceOp(r, seq) };
+    } else if (roll < 70) {
+      seq = r.chance(0.1) ? Math.max(0, seq - r.int(6)) : seq + 1;
+      step = { kind: 'write', op: { kind: 'delete-file', file: wp(r.pick(FILES)), seq } };
+    } else if (roll < 90) {
+      const delta = deltaOf(r, highWater, before.nodes, before.edges);
+      step = delta === undefined ? { kind: 'seq' } : { kind: 'delta', delta };
+    } else if (roll < 94) step = snapshotOf(r, highWater, before.nodes, before.edges);
+    else step = { kind: 'seq' };
+
+    const auditBefore = oracle.auditLog();
+    // oxlint-disable-next-line no-await-in-loop
+    const [got, want] = await Promise.all([run(shipped, step), run(oracle, step)]);
+    // oxlint-disable-next-line no-await-in-loop
+    const [gotState, wantState] = await Promise.all([observe(shipped), observe(oracle)]);
+    if (got !== want || gotState !== wantState) {
+      const what = step.op?.kind ?? step.kind;
+      return `seed ${String(seed)} step ${String(index)} ${what}: ${got === want ? 'state' : `${got} vs ${want}`}`;
+    }
+    // oxlint-disable-next-line no-await-in-loop
+    const after = await oracle.readAll();
+    const afterIds = new Set(after.nodes.map((node) => node.id));
+    tally(
+      seen,
+      step,
+      want,
+      { nodes: before.nodes, edges: before.edges, audit: auditBefore, removedEver },
+      { nodes: after.nodes, edges: after.edges, audit: oracle.auditLog(), removedEver },
+    );
+    for (const node of before.nodes) if (!afterIds.has(node.id)) removedEver.add(node.id);
+  }
+  return undefined;
+}
 
 describe('MemoryStore against the whole-graph oracle (BMO-153, controller decision 167)', () => {
-  it(`gives the same results on ${String(SEEDS)} seeded sequences of ${String(STEPS)} steps`, async () => {
-    const problems: string[] = [];
-    const seen: Seen = {};
-    for (let seed = 1; seed <= SEEDS; seed += 1) {
-      const r = rng(seed * 7919);
-      const shipped = createMemoryStore({ now: () => 7 });
-      const oracle: MemoryStore = createOracle({ now: () => 7 });
-      // oxlint-disable-next-line no-await-in-loop
-      await Promise.all([shipped.open(), oracle.open()]);
-      const removedEver = new Set<string>();
-      let seq = 0;
-      for (let index = 0; index < STEPS; index += 1) {
-        // oxlint-disable-next-line no-await-in-loop
-        const before = await oracle.readAll();
-        const highWater = before.seq;
-        const roll = index === 0 ? 0 : r.int(100);
-        let step: Step;
-        if (roll < 15) step = { kind: 'write', op: mergeOp(r, index === 0) };
-        else if (roll < 60) {
-          seq = r.chance(0.1) ? Math.max(0, seq - r.int(6)) : seq + 1;
-          step = { kind: 'write', op: replaceOp(r, seq) };
-        } else if (roll < 70) {
-          seq = r.chance(0.1) ? Math.max(0, seq - r.int(6)) : seq + 1;
-          step = { kind: 'write', op: { kind: 'delete-file', file: wp(r.pick(FILES)), seq } };
-        } else if (roll < 90) {
-          const delta = deltaOf(r, highWater, before.nodes, before.edges);
-          step = delta === undefined ? { kind: 'seq' } : { kind: 'delta', delta };
-        } else if (roll < 94) step = snapshotOf(r, highWater, before.nodes, before.edges);
-        else step = { kind: 'seq' };
+  const seen: Seen = {};
 
-        const auditBefore = oracle.auditLog();
+  // Round two (review d): ten batches of 30 seeds, each with its own timeout, instead of one test.
+  it.each(BATCHES)(
+    `gives the same results on ${String(SEEDS_PER_BATCH)} seeded sequences of ${String(STEPS)} steps from seed %i`,
+    async (first) => {
+      const problems: string[] = [];
+      for (let seed = first; seed < first + SEEDS_PER_BATCH; seed += 1) {
         // oxlint-disable-next-line no-await-in-loop
-        const [got, want] = await Promise.all([run(shipped, step), run(oracle, step)]);
-        // oxlint-disable-next-line no-await-in-loop
-        const [gotState, wantState] = await Promise.all([observe(shipped), observe(oracle)]);
-        if (got !== want || gotState !== wantState) {
-          const what = step.op?.kind ?? step.kind;
-          problems.push(
-            `seed ${String(seed)} step ${String(index)} ${what}: ${got === want ? 'state' : `${got} vs ${want}`}`,
-          );
-          break;
-        }
-        // oxlint-disable-next-line no-await-in-loop
-        const after = await oracle.readAll();
-        const afterIds = new Set(after.nodes.map((node) => node.id));
-        tally(
-          seen,
-          step,
-          want,
-          { nodes: before.nodes, edges: before.edges, audit: auditBefore, removedEver },
-          { nodes: after.nodes, edges: after.edges, audit: oracle.auditLog(), removedEver },
-        );
-        for (const node of before.nodes) if (!afterIds.has(node.id)) removedEver.add(node.id);
+        const problem = await runSeed(seed, seen);
+        if (problem !== undefined) problems.push(problem);
       }
-    }
-    expect(problems).toEqual([]);
-    const shapes = [
-      'sweep',
-      'revision-unchanged',
-      'stale-seq',
-      'WRITE_SHAPE_VIOLATION',
-      'OWNERSHIP_VIOLATION',
-      'UNSAFE_DELETE_REFUSED',
-      'DataCloneError',
-      'malformed delta',
-      'malformed snapshot',
-      'out-of-order',
-      'snapshot',
-      'graph with a repeated triple',
-      'merge onto a held edge',
-      'merge onto the first of a repeated triple',
-      'link already held',
-      'subtree removal',
-      'a node changed its file',
-      'a removed id came back',
-    ];
-    expect(shapes.filter((shape) => (seen[shape] ?? 0) < 3)).toEqual([]);
+      expect(problems).toEqual([]);
+    },
+    60_000,
+  );
+
+  it('reached every shape the sequences are about, at least three times', () => {
+    expect(SHAPES.filter((shape) => (seen[shape] ?? 0) < 3)).toEqual([]);
   });
 });

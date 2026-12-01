@@ -214,3 +214,73 @@ describe('IndexedGraph.removeIds', () => {
     });
   });
 });
+
+// Round two (BMO-153 test review): the gaps it named in the suite above.
+/** Ids an iterator yields once: removeIds reads its argument a single time. */
+function* onePass(...xs: string[]): Generator<string> {
+  yield* xs;
+}
+
+describe('IndexedGraph, round two', () => {
+  const P = n('p', 'SYMBOL');
+  const Q = ['q1', 'q2', 'q3', 'q4'].map((id) => n(id, 'SYMBOL'));
+  const FAN = Q.map((q) => arc(P.id, 'ALIAS_OF', q.id));
+
+  it("returns a held slot from addEdge, and replaceEdge changes the slot's edge in place", () => {
+    const graph = createIndexedGraph(SEED);
+    const extra = arc(SYM_F.id, 'ALIAS_OF', SYM_F.id, { k: 1 });
+    const slot = graph.addEdge(extra);
+    expect(slot.edge).toBe(extra);
+    const next = arc(SYM_F.id, 'ALIAS_OF', SYM_F.id, { k: 2 });
+    graph.replaceEdge(slot, next);
+    expect([slot.edge, graph.outEdges(SYM_F.id)[0]?.edge, graph.payload().edges[4]]).toEqual([
+      next,
+      next,
+      next,
+    ]);
+    const [first] = graph.outEdges(MOD.id);
+    if (first === undefined) throw new Error('test bug: no edge');
+    const changed = arc(MOD.id, 'DECLARES', METH.id, { k: 3 });
+    graph.replaceEdge(first, changed);
+    expect([first.edge, graph.outEdges(MOD.id)[0]?.edge]).toEqual([changed, changed]);
+  });
+
+  it('hands out arrays a caller may change without changing the graph', () => {
+    const graph = createIndexedGraph(SEED);
+    const out = graph.payload();
+    Reflect.set(out.nodes, 'length', 0);
+    Reflect.set(out.edges, 'length', 0);
+    graph.outEdges(MOD.id).length = 0;
+    expect(graph.payload()).toStrictEqual(SEED);
+    expect(graph.outEdges(MOD.id).map((slot) => slot.edge)).toEqual([DECL, SRC]);
+  });
+
+  it("keeps a survivor's other outgoing edges in order, and counts nothing into a removed id", () => {
+    const graph = createIndexedGraph({ seq: 0, nodes: [P, ...Q], edges: FAN });
+    graph.removeIds(onePass('q2', 'nobody'));
+    expect(graph.outEdges(P.id).map((slot) => slot.edge.target)).toEqual(['q1', 'q3', 'q4']);
+    expect([graph.inDegree('q2'), graph.inDegree('q3')]).toEqual([0, 1]);
+    expect(ids(graph.payload())).toEqual(['p', 'q1', 'q3', 'q4']);
+    graph.removeIds(['q1']);
+    expect(graph.outEdges(P.id).map((slot) => slot.edge.target)).toEqual(['q3', 'q4']);
+  });
+
+  it('counts and removes the edges into an id no node holds', () => {
+    const graph = createIndexedGraph({ seq: 0, nodes: [P], edges: [arc(P.id, 'CALLS', 'ghost')] });
+    expect(graph.inDegree('ghost')).toBe(1);
+    expect(graph.removeIds(['ghost'])).toEqual([P.id, 'ghost']);
+    expect([graph.inDegree('ghost'), graph.outEdges(P.id), graph.edgeCount]).toEqual([0, [], 0]);
+  });
+
+  it('indexes a repeated id by its last node, and re-indexes a set whose label changes', () => {
+    const asSymbol = n(MOD.id, 'SYMBOL', 'a.py');
+    const graph = createIndexedGraph({ seq: 0, nodes: [MOD, TAG, asSymbol], edges: [] });
+    expect([graph.nodeCount, graph.fileOwnedIds('a.py')]).toEqual([2, []]);
+    graph.setNode(MOD);
+    expect(graph.fileOwnedIds('a.py')).toEqual([MOD.id]);
+    graph.setNode({ ...MOD, type: 'TAG' });
+    expect([graph.fileOwnedIds('a.py'), graph.nodeCount]).toEqual([[], 2]);
+    graph.setNode({ ...MOD, type: 'WIDGET' });
+    expect(graph.fileOwnedIds('a.py')).toEqual([MOD.id]);
+  });
+});

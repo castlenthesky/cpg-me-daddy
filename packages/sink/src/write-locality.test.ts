@@ -110,22 +110,34 @@ const X_F = owned('METHOD', 'x.py', 'f');
 const X_G = owned('METHOD', 'x.py', 'g');
 const S_XF = symbol('`x.py`/f().');
 const S_XG = symbol('`x.py`/g().');
+const S_XH = symbol('`x.py`/h().');
 const Y_MOD = owned('MODULE', 'y.py', '$root');
 const Y_CALL = owned('CALL', 'y.py', '$root:0');
 const S_Y = symbol('`y.py`/');
-/** x.py at REV1 defines f and g; at REV2 it defines f alone, so the sweep takes g's SYMBOL. */
+const alias = (from: NodeRow, to: NodeRow, via: string): EdgeRow => ({
+  ...edge('ALIAS_OF', from, to),
+  properties: { via },
+});
+/**
+ * x.py at REV1 defines f and g, g's SYMBOL aliases h (which only that alias reaches), and f's SYMBOL
+ * aliases y.py's module SYMBOL. At REV2 it defines f alone and writes f's alias again: the alias
+ * starts outside the file's subgraph and merges onto the held one, and the sweep takes g's SYMBOL
+ * and, through its alias, h's.
+ */
 const writeX = (seq: number, rev: string): Replace =>
   rev === REV1
     ? replace(
         'x.py',
         seq,
         rev,
-        [X_MOD, X_F, X_G, S_XF, S_XG],
+        [X_MOD, X_F, X_G, S_XF, S_XG, S_XH],
         [
           edge('DECLARES', X_MOD, X_F),
           edge('DECLARES', X_MOD, X_G),
           edge('DEFINES', X_F, S_XF),
           edge('DEFINES', X_G, S_XG),
+          alias(S_XG, S_XH, 'a'),
+          alias(S_XF, S_Y, 'a'),
         ],
       )
     : replace(
@@ -133,7 +145,7 @@ const writeX = (seq: number, rev: string): Replace =>
         seq,
         rev,
         [X_MOD, X_F, S_XF],
-        [edge('DECLARES', X_MOD, X_F), edge('DEFINES', X_F, S_XF)],
+        [edge('DECLARES', X_MOD, X_F), edge('DEFINES', X_F, S_XF), alias(S_XF, S_Y, 'b')],
       );
 /** y.py calls x.py's f through its SYMBOL. */
 const Y_OP = replace(
@@ -157,6 +169,19 @@ async function outcome(store: StoreHalf, op: WriteOp): Promise<WriteReceipt | st
   } catch (error) {
     return storeErrorCode(error) ?? 'not a StoreError';
   }
+}
+
+/**
+ * A held node or edge whose every field read counts while the tally is on: a write that scans the
+ * graph's own nodes or edges, inside the IndexedGraph or out, reads fields of the unrelated ones.
+ */
+function watched<T extends object>(value: T, tally: Tally): T {
+  return new Proxy(value, {
+    get(target, key) {
+      if (tally.on) tally.n += 1;
+      return Reflect.get(target, key);
+    },
+  });
 }
 
 /** The counts and outcomes of the measured writes on a graph that also holds `unrelated` files. */
@@ -186,8 +211,14 @@ async function measure(
     // oxlint-disable-next-line no-await-in-loop
     await store.write(loneFile(file, store.nextWriteSeq()));
   }
-  await store.write(writeX(store.nextWriteSeq(), REV1));
   await store.write(Y_OP);
+  await store.write(writeX(store.nextWriteSeq(), REV1));
+  const plain = graph.payload();
+  graph = createIndexedGraph({
+    seq: plain.seq,
+    nodes: plain.nodes.map((node) => watched(node, tally)),
+    edges: plain.edges.map((held) => watched(held, tally)),
+  });
 
   const measured: WriteOp[] = [
     writeX(1000, REV2),
@@ -210,16 +241,29 @@ async function measure(
   return { counts, outcomes, size: (await store.stats()).nodeCount };
 }
 
+const STALE = 2;
+const applied = (nodesDeleted: number, removed: readonly NodeRow[] = []): WriteReceipt => ({
+  applied: true,
+  nodesWritten: 0,
+  edgesWritten: 0,
+  nodesDeleted,
+  statementCount: 1,
+  durationMs: 0,
+  ...(removed.length > 0 ? { removedSymbolIds: removed.map((sym) => sym.key) } : {}),
+});
+
 describe('a code-tier write visits its own slice, whatever the graph holds (BMO-153)', () => {
   it('counts the same with 2 unrelated files as with 60', async () => {
     const small = await measure(2);
     const large = await measure(60);
-    // Anti-vacuity: the graphs differ in size, every write reached the graph, and the writes took
-    // each path: applied with a sweep, revision-unchanged, stale-seq, rejected, delete-file.
+    // Anti-vacuity: the graphs differ in size, every write but the stale one reached the graph (a
+    // stale-seq is answered from the file's record), and the writes took each path: applied with an
+    // identity edge merged in place and a sweep that follows an alias, revision-unchanged, stale-seq,
+    // rejected, and two delete-files, the second of them sweeping through an alias.
     expect(large.size - small.size).toBe(58 * 4);
-    expect(small.counts.every((count) => count > 0)).toBe(true);
+    expect(small.counts.filter((count, at) => at !== STALE && count === 0)).toEqual([]);
     expect(small.outcomes).toEqual([
-      expect.objectContaining({ applied: true, removedSymbolIds: [S_XG.key] }),
+      { ...applied(5, [S_XG, S_XH]), nodesWritten: 3, edgesWritten: 3 },
       expect.objectContaining({
         applied: false,
         notApplied: { reason: 'revision-unchanged', revision_id: REV2 },
@@ -229,8 +273,8 @@ describe('a code-tier write visits its own slice, whatever the graph holds (BMO-
         notApplied: { reason: 'stale-seq', current: 1001 },
       }),
       'WRITE_SHAPE_VIOLATION',
-      expect.objectContaining({ applied: true, removedSymbolIds: [S_Y.key] }),
-      expect.objectContaining({ applied: true, removedSymbolIds: [S_XF.key] }),
+      applied(2),
+      applied(4, [S_XF, S_Y]),
     ]);
     expect(large.outcomes).toEqual(small.outcomes);
     expect(large.counts).toEqual(small.counts);

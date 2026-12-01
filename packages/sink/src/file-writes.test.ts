@@ -1383,6 +1383,34 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
     expect(sweep(NODES, EDGES, [UP, LO, UP, LO])).toStrictEqual(SWEPT);
   });
 
+  // Round two (BMO-153 review): a candidate checked while an edge still reached it is checked again
+  // once that edge goes, and a SYMBOL two removed SYMBOLs reached goes once both edges are gone.
+  it('removes a chain whatever order its candidates come in', () => {
+    expect(sweep(CHAIN, [A12, A23], [C3, C2, C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C3, C1],
+    });
+  });
+
+  it('removes a SYMBOL two removed SYMBOLs reached once both edges into it are gone', () => {
+    const C4 = '`d.py`/';
+    const nodes = [symNode(C1), symNode(C2), symNode(C3), symNode(C4)];
+    const edges = [arc(C1, 'ALIAS_OF', C2), arc(C1, 'ALIAS_OF', C3), arc(C2, 'ALIAS_OF', C4)];
+    const diamond = [...edges, arc(C3, 'ALIAS_OF', C4)];
+    expect(sweep(nodes, diamond, [C1])).toStrictEqual({
+      nodes: [],
+      edges: [],
+      removed: [C2, C3, C1, C4],
+    });
+  });
+
+  it("leaves a caller's Set of candidates as it was", () => {
+    const candidates = new Set(CANDIDATES.toReversed());
+    expect(sweep(NODES, EDGES, candidates)).toStrictEqual(SWEPT);
+    expect([...candidates]).toEqual(CANDIDATES.toReversed());
+  });
+
   it('changes neither input and shares no array with them, even when it removes nothing', () => {
     const nodes = [...NODES];
     const edges = [...EDGES];
@@ -1772,6 +1800,69 @@ describe('MemoryStore replace-file on the indexed graph (BMO-153)', () => {
     const badRow = { ...sym(S_G, 'function'), properties: { fqn: S_G, call: () => 1 } };
     expect(await rejection(store.write(aOp([...ROWS2, badRow], [dangling])))).toBe(
       'not a StoreError',
+    );
+    expect(await everything(store)).toEqual(before);
+  });
+
+  // Round two (BMO-153 review): the named gaps.
+  it("refuses a row another file's node holds when the file has nodes, before cloning a row", async () => {
+    const store = await seeded();
+    const ghost = 'file:a.py:METHOD:ghost';
+    await plant(store, [
+      { id: ghost, type: 'METHOD', data: { file: 'pkg/b.py', revision_id: REV_B } },
+    ]);
+    const before = await everything(store);
+    const unclonable = { ...sym(S_G, 'function'), properties: { fqn: S_G, call: () => 1 } };
+    const op = aOp([unclonable, ...ROWS2, code('METHOD', ghost, 'a.py', REV_A2, 'g')]);
+    expect(await rejection(store.write(op))).toBe('OWNERSHIP_VIOLATION');
+    expect(await everything(store)).toEqual(before);
+  });
+
+  it('merges an edge row onto the first of two held edges of its triple and leaves the second', async () => {
+    const store = await seeded();
+    await plant(
+      store,
+      [],
+      [
+        { source: S_A, target: S_B, type: 'ALIAS_OF', data: { via: 'p' } },
+        { source: S_A, target: S_B, type: 'ALIAS_OF', data: { via: 'q' } },
+      ],
+    );
+    expect((await store.write(aOp(ROWS2, [...A_EDGES, alias({ weight: 2 })]))).applied).toBe(true);
+    const aliases = (await store.readAll()).edges.filter((edge) => edge.type === 'ALIAS_OF');
+    expect(aliases).toEqual([
+      { source: S_A, target: S_B, type: 'ALIAS_OF', data: { via: 'p', weight: 2 } },
+      { source: S_A, target: S_B, type: 'ALIAS_OF', data: { via: 'q' } },
+    ]);
+  });
+
+  it("takes a FILE endpoint by the FILE's node id, in the write and in revision-unchanged", async () => {
+    const store = await seeded();
+    const IMPORT_ROW = code('IMPORT', 'file:a.py:IMPORT:$root:0', 'a.py', REV_A2, 'b');
+    const into = e('IMPORTS', ['IMPORT', IMPORT_ROW.key], FILE('a.py'), { status: 'resolved' });
+    const withImport = (seq: number): WriteOp =>
+      replace('a.py', seq, REV_A2, [...ROWS2, IMPORT_ROW], [...A_EDGES, into]);
+    expect((await store.write(withImport(2))).applied).toBe(true);
+    // The stored IMPORTS starts at the file's IMPORT and ends at the FILE's id, as the op's does.
+    expect(await store.write(withImport(3))).toEqual(
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_A2 }),
+    );
+    // A CALLS from the FILE is the op's resolve edge but no stored one (its source is no node of
+    // the file-owned subgraph), so a replay of it is written again.
+    const fromFile = (seq: number): WriteOp =>
+      replace('a.py', seq, REV_A, ROWS2, [...A_EDGES, e('CALLS', FILE('a.py'), SYM(S_F))]);
+    expect(await store.write(fromFile(4))).toEqual(applied(5, 5, 3));
+    expect((await store.readAll()).edges.map(line)).toContain(`CALLS ${FILE_A} -> ${S_F}`);
+    expect(await store.write(fromFile(5))).toEqual(applied(5, 5, 2));
+  });
+
+  it('refuses a replace-file whose file id holds a node that is not a FILE', async () => {
+    const store = await seeded();
+    const zz = makeNodeId({ form: 'file', path: wp('zz.py') });
+    await plant(store, [{ id: zz, type: 'TAG', data: { name: 'zz' } }]);
+    const before = await everything(store);
+    expect(await rejection(store.write(replace('zz.py', 0, REV_A2, [])))).toBe(
+      'WRITE_SHAPE_VIOLATION',
     );
     expect(await everything(store)).toEqual(before);
   });
