@@ -330,6 +330,25 @@ describe('IndexedGraph with a repeated id', () => {
     expect([graph.copies('x'), graph.node('x'), graph.nodeCount]).toEqual([[], undefined, 1]);
   });
 
+  // After sabotage (#8, #9, #14): the first of three copies goes, then a later one, and a file that
+  // owns two copies of one id.
+  it('promotes the second of three copies when the first goes, and drops a later copy alone', () => {
+    const XD = n('x', 'METHOD', 'd.py');
+    const graph = createIndexedGraph({ seq: 0, nodes: [XA, XB, T, XC, XD], edges: [] });
+    graph.removeFileOwned('a.py');
+    expect([graph.copies('x'), graph.node('x')]).toEqual([[XB, XC, XD], XD]);
+    graph.removeFileOwned('d.py');
+    expect([graph.copies('x'), graph.node('x')]).toEqual([[XB, XC], XC]);
+    expect(graph.payload().nodes).toStrictEqual([XB, T, XC]);
+  });
+
+  it('lists an id once when the file owns two of its copies, and removes both', () => {
+    const XA2 = n('x', 'METHOD', 'a.py', { k: 2 });
+    const graph = createIndexedGraph({ seq: 0, nodes: [XA, T, XA2], edges: [] });
+    expect(graph.fileOwnedIds('a.py')).toEqual(['x']);
+    expect(graph.removeFileOwned('a.py')).toEqual({ removed: 2, ends: [] });
+  });
+
   it("collapseRepeated keeps each repeated id's last copy in its first copy's place", () => {
     const graph = createIndexedGraph({ seq: 0, nodes: [XA, T, XB, YA, XC], edges: [] });
     graph.collapseRepeated();

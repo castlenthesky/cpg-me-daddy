@@ -1411,6 +1411,16 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
     expect([...candidates]).toEqual(CANDIDATES.toReversed());
   });
 
+  // After sabotage (#28): an id with a SYMBOL copy is a SYMBOL's, whatever its last copy is.
+  it('removes every copy of a repeated id when one copy is a SYMBOL and no edge reaches it', () => {
+    const tagCopy = bare(KEEP, 'TAG');
+    expect(sweep([symNode(KEEP), tagCopy, METH_N], [], [KEEP])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [KEEP],
+    });
+  });
+
   it('changes neither input and shares no array with them, even when it removes nothing', () => {
     const nodes = [...NODES];
     const edges = [...EDGES];
@@ -1865,6 +1875,50 @@ describe('MemoryStore replace-file on the indexed graph (BMO-153)', () => {
       'WRITE_SHAPE_VIOLATION',
     );
     expect(await everything(store)).toEqual(before);
+  });
+
+  // After sabotage (#31): an edge row into one of the file's own nodes never merges onto the held
+  // edge of its triple, which the write deletes with that node: it is written anew, at the end.
+  it("writes an edge into the file's own node anew, though a held edge of its triple existed", async () => {
+    const store = await seeded();
+    const into = (properties: Properties): EdgeRow => e('CALLS', SYM(S_A), METHOD(A_F), properties);
+    expect(
+      (await store.write(aOp(ROWS2, [...A_EDGES, into({ status: 'resolved' })]))).applied,
+    ).toBe(true);
+    const again = replace('a.py', 3, REV_A, ROWS2, [...A_EDGES, into({ weight: 2 })]);
+    expect((await store.write(again)).applied).toBe(true);
+    const { edges } = await store.readAll();
+    const written = { source: S_A, target: A_F, type: 'CALLS', data: { weight: 2 } };
+    expect([
+      edges.filter((edge) => edge.source === S_A && edge.type === 'CALLS'),
+      edges.at(-1),
+    ]).toEqual([[written], written]);
+  });
+
+  // After sabotage (#26): with two copies of one of the file's nodes, the last copy's carrier is the
+  // stored one (the map is built in node order).
+  it("reads the carrier of the last copy when a snapshot repeats one of the file's nodes", async () => {
+    const store = await seeded();
+    const IMPORT_ID = 'file:a.py:IMPORT:$root:0';
+    const importRow = (status: string): NodeRow => ({
+      label: 'IMPORT',
+      key: IMPORT_ID,
+      properties: { file: 'a.py', revision_id: REV_A2, resolution_status: status },
+    });
+    expect((await store.write(aOp([...ROWS2, importRow('x')]))).applied).toBe(true);
+    const graph = await store.readAll();
+    const held = graph.nodes.find((node) => node.id === IMPORT_ID);
+    if (held === undefined) throw new Error('test bug: no IMPORT');
+    const seq = graph.seq + 1;
+    const copy = { ...held, data: { ...held.data, resolution_status: 'y' } };
+    await store.onSnapshot(
+      { ...graph, seq, nodes: [...graph.nodes, copy] },
+      { seq, cause: 'resync' },
+    );
+    const replay = replace('a.py', 3, REV_A2, [...ROWS2, importRow('y')], A_EDGES);
+    expect(await store.write(replay)).toEqual(
+      notApplied({ reason: 'revision-unchanged', revision_id: REV_A2 }),
+    );
   });
 });
 
