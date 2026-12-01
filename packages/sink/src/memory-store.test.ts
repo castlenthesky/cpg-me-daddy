@@ -131,3 +131,34 @@ describe('MemoryStore.readAll', () => {
     expect(await store.readAll()).toEqual(graph);
   });
 });
+
+// BMO-153 (controller decision 167, sprint 64 reading S64-1): the store holds one node per id, so
+// it refuses a snapshot that breaks C-MODEL I-4 (node ids unique within a payload) as malformed and
+// keeps what it held, as it refuses a dangling edge. A payload with both is refused for the edge.
+describe('MemoryStore.onSnapshot and a repeated node id (C-MODEL I-4, BMO-153)', () => {
+  const dir = { id: 'dir:.', type: 'DIRECTORY', data: { path: '.' } };
+  const file = { id: 'file:a.py', type: 'FILE', data: { path: 'a.py' } };
+  const held = { seq: 3, nodes: [dir, file], edges: [{ source: 'dir:.', target: 'file:a.py' }] };
+
+  it('refuses the snapshot as malformed, naming the id, and keeps the graph it held', async () => {
+    const store = createMemoryStore();
+    await store.onSnapshot(held, { seq: 3, cause: 'initial' });
+    const before = await store.inspect();
+    const twice = { seq: 4, nodes: [file, dir, { ...file, name: 'again' }], edges: [] };
+    const error: unknown = await store.onSnapshot(twice, { seq: 4, cause: 'resync' }).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    expect(classifyFailure(error)).toBe('malformed');
+    expect(error).toMatchObject({ seq: 4, message: 'duplicate node id file:a.py' });
+    expect(await store.inspect()).toEqual(before);
+  });
+
+  it('names a dangling edge first when the snapshot has both defects', async () => {
+    const store = createMemoryStore();
+    const both = { seq: 0, nodes: [dir, dir], edges: [{ source: 'dir:.', target: 'nowhere' }] };
+    await expect(store.onSnapshot(both, { seq: 0, cause: 'initial' })).rejects.toMatchObject({
+      message: 'dangling edge dir:. -> nowhere',
+    });
+  });
+});

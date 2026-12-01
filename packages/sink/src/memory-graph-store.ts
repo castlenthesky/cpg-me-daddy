@@ -1,7 +1,9 @@
 // MemoryStore's GraphStore half (C-STORE). It shares one graph with the GraphSink half through a
 // GraphCell, so a FILE written by merge-filesystem and the code tier's delta onto it merge in place.
 // REAL: merge-filesystem (directories, files, links, removals), replace-file and delete-file
-// (file-writes.ts, U6a.3-1) and every read.
+// (file-writes.ts, U6a.3-1) and every read. The cell holds an IndexedGraph (controller decision 167,
+// BMO-153): replace-file and delete-file change it in place; merge-filesystem and the reads still
+// go through a whole payload (BMO-153 part 2 makes merge-filesystem incremental).
 // SEAT, each with its first caller: merge-filesystem moves (U4), merge-singleton (bootstrap, U5),
 // overlayWriter (U10).
 
@@ -30,10 +32,12 @@ import type {
 } from '@cpg/store';
 import { storeError } from '@cpg/store';
 import { writeFileOp, type CodeTierFile } from './file-writes';
+import { createIndexedGraph, type IndexedGraph } from './indexed-graph';
 
+/** The graph both halves share; `set` replaces it whole (a snapshot, a merge-filesystem). */
 export interface GraphCell {
-  get(): GraphPayload;
-  set(next: GraphPayload): void;
+  get(): IndexedGraph;
+  set(next: IndexedGraph): void;
 }
 
 /**
@@ -141,7 +145,6 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
       const start = now();
       if (op.kind === 'replace-file' || op.kind === 'delete-file') {
         const result = writeFileOp(cell.get(), op, codeTier.get(op.file));
-        cell.set(result.graph);
         codeTier.set(op.file, result.file);
         highestSeq = Math.max(highestSeq, result.file.seq);
         if (result.audit !== undefined) audit.push({ at: now(), ...result.audit });
@@ -190,7 +193,7 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
         }
       }
 
-      const current = cell.get();
+      const current = cell.get().payload();
       let workingNodes = current.nodes;
       const deletedIds = new Set<string>();
       const pendingAudit: AuditEntry[] = [];
@@ -282,7 +285,9 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
         });
       }
 
-      cell.set({ seq: current.seq, nodes: [...nodeMap.values()], edges: workingEdges });
+      cell.set(
+        createIndexedGraph({ seq: current.seq, nodes: [...nodeMap.values()], edges: workingEdges }),
+      );
       audit.push(...pendingAudit);
 
       return {
@@ -302,7 +307,7 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
 
     async fileStates(): Promise<readonly FileState[]> {
       assertOpen();
-      const { nodes } = cell.get();
+      const { nodes } = cell.get().payload();
       const ownedCounts = new Map<string, number>();
       for (const node of nodes) {
         const file = node.data?.['file'];
@@ -329,7 +334,7 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
     async nodeKeys(label: NodeLabel): Promise<readonly string[]> {
       assertOpen();
       const keys: string[] = [];
-      for (const node of cell.get().nodes) {
+      for (const node of cell.get().payload().nodes) {
         if (node.type === label) keys.push(nodeKey(node));
       }
       return keys;
@@ -344,16 +349,16 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
     async readAll(): Promise<GraphPayload> {
       // REAL
       assertOpen();
-      return structuredClone(cell.get());
+      return structuredClone(cell.get().payload());
     },
 
     async stats(): Promise<{ nodeCount: number; edgeCount: number; beyondMeasuredScale: boolean }> {
       assertOpen();
-      const { nodes, edges } = cell.get();
+      const { nodeCount, edgeCount } = cell.get();
       return {
-        nodeCount: nodes.length,
-        edgeCount: edges.length,
-        beyondMeasuredScale: nodes.length > MEMORY_TIER_CAPABILITIES.softLimitNodes,
+        nodeCount,
+        edgeCount,
+        beyondMeasuredScale: nodeCount > MEMORY_TIER_CAPABILITIES.softLimitNodes,
       };
     },
 
@@ -361,7 +366,7 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
       file: WorkspacePath,
     ): Promise<{ nodes: readonly NodeRow[]; edges: readonly EdgeRow[] }> {
       assertOpen();
-      const { nodes, edges } = cell.get();
+      const { nodes, edges } = cell.get().payload();
       const rowById = new Map<string, NodeRow>();
       const ownedById = new Map<string, NodeRow>();
 
@@ -397,7 +402,7 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
 
     async staleNodes(): Promise<readonly StaleNode[]> {
       assertOpen();
-      const { nodes } = cell.get();
+      const { nodes } = cell.get().payload();
       const fileRevisions = new Map<string, string>();
       for (const node of nodes) {
         if (node.type !== 'FILE') continue;
