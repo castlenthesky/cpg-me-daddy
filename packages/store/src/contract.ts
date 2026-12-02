@@ -33,7 +33,15 @@ export type DeleteScope =
       readonly kind: 'whole-graph';
       readonly confirm: 'I_AM_DROPPING_THE_ENTIRE_GRAPH';
       readonly reason: string;
-    };
+    }
+  /**
+   * INV-25's orphan sweep (controller decision 176). A planner composes it into a replace-file's or
+   * delete-file's one statement, after the file scope and the writes; it is never an audit scope
+   * (the write's AuditEntry keeps the file scope). Its candidates are `symbols` (a replace-file's
+   * SYMBOL row keys; none for a delete-file) and the SYMBOLs the file scope's edges reached, which
+   * the composing statement collects before that scope runs.
+   */
+  | { readonly kind: 'orphan-symbols'; readonly symbols: readonly string[] };
 
 export interface FilesystemMove {
   readonly from: WorkspacePath;

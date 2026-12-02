@@ -19,11 +19,15 @@ import {
   readRecordedNonce,
   testGraphKey,
 } from '../../test/support/falkordb';
-import { verifyGraphStoreContract } from '../../test/support/graph-store-contract';
+import {
+  contractFixtures as f,
+  verifyGraphStoreContract,
+} from '../../test/support/graph-store-contract';
 import { assertGraphInvariants } from '../../test/support/invariants';
 import { assertSchemaConformance } from '../../test/support/schema-conformance';
 import type { Properties } from '../contract';
 import { bootstrapSchema } from './bootstrap';
+import { createCypherPlanner } from './cypher';
 import { createFalkorStore } from './falkor-store';
 
 const available = harnessAvailable();
@@ -93,3 +97,102 @@ verifyGraphStoreContract(
   },
   { skip: !available },
 );
+
+// FalkorStore only: these seed the graph behind the store's back, as a graph written before the
+// sweep existed (the skeleton's) can hold an orphan. Expected values from C-STORE INV-25 and
+// MemoryStore's sweepOrphanSymbols, not from a run; decision 176c for the conformance rule.
+describe.skipIf(!available)('FalkorStore on a seeded graph (INV-25, decision 176c)', () => {
+  const HOLDER = '`0.py`/holder.';
+  const ALONE = '`0.py`/alone.';
+  const SEED_ORPHANS =
+    "MATCH (s:SYMBOL {fqn: $target}) CREATE (:SYMBOL {fqn: $holder, language: 'python', " +
+    "kind: 'variable'})-[:ALIAS_OF]->(s), (:SYMBOL {fqn: $alone, language: 'python', kind: 'variable'})";
+
+  it('the sweep never removes a SYMBOL the write did not touch, and an untouched edge holds its target', async () => {
+    const graph = await openTestGraph('falkor-store seeded sweep');
+    const store = createFalkorStore({ client: graph.client });
+    try {
+      await bootstrapSchema(graph.client);
+      await store.open();
+      await store.write(f.TREE);
+      await store.write(f.writeA(1));
+      await graph.client.query(SEED_ORPHANS, { target: f.S_A, holder: HOLDER, alone: ALONE });
+      // S_A keeps HOLDER's ALIAS_OF (an edge the write did not remove), so only S_F goes; HOLDER
+      // and ALONE are no candidates.
+      expect(await store.write(f.del('a.py', 2))).toMatchObject({
+        applied: true,
+        nodesDeleted: 3,
+        removedSymbolIds: [f.S_F],
+      });
+      expect((await store.nodeKeys('SYMBOL')).toSorted()).toEqual([ALONE, HOLDER, f.S_A]);
+      await graph.client.query('MATCH (s:SYMBOL) DELETE s');
+      await assertSchemaConformance(graph.client, { requireIndexes: true });
+      await assertGraphInvariants(graph.client);
+    } finally {
+      try {
+        await graph.client.dropGraph();
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it('the planned statement at a stale seq returns no row and changes nothing, the sweep included (INV-13, INV-25)', async () => {
+    const graph = await openTestGraph('falkor-store stale statement');
+    const store = createFalkorStore({ client: graph.client });
+    try {
+      await bootstrapSchema(graph.client);
+      await store.open();
+      await store.write(f.TREE);
+      await store.write(f.writeA(2));
+      const state = async (): Promise<unknown[]> => [
+        await store.readFile(f.wp('a.py')),
+        (await store.nodeKeys('SYMBOL')).toSorted(),
+      ];
+      const before = await state();
+      // FalkorStore answers a stale seq from its pre-read and never sends the statement. Sent here,
+      // only the guard after each aggregate stops it. Either write would orphan S_A and S_F.
+      const stale = [
+        f.del('a.py', 2),
+        f.replace('a.py', 2, f.REV_A2, [f.moduleRow(f.A_MOD, 'a.py', f.REV_A2, 'a')]),
+      ];
+      const planner = createCypherPlanner();
+      for (const op of stale) {
+        const [stmt] = planner.plan(op).statements;
+        // oxlint-disable-next-line no-await-in-loop -- each statement runs on the graph the last left
+        const reply = await graph.client.query(stmt?.cypher ?? '', stmt?.params);
+        expect(reply.data).toEqual([]);
+        expect(
+          reply.meta.filter((line) => /^\w+ (created|deleted|set|added|removed): [1-9]/.test(line)),
+        ).toEqual([]);
+      }
+      expect(await state()).toEqual(before);
+      await assertSchemaConformance(graph.client, { requireIndexes: true });
+      await assertGraphInvariants(graph.client);
+    } finally {
+      try {
+        await graph.client.dropGraph();
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it('conformance asks a FILE for status and version once a replace-file wrote it, not before', async () => {
+    const graph = await openTestGraph('falkor-store file conformance');
+    try {
+      // A FILE a delete-file reached before any replace-file: code_seq, no status, no version.
+      await graph.client.query(
+        "CREATE (:FILE {path: 'c.py', name: 'c.py', language: 'python', content_hash: 'h', " +
+          "revision_id: 'h', code_seq: 1})",
+      );
+      await assertSchemaConformance(graph.client);
+      await graph.client.query("MATCH (f:FILE {path: 'c.py'}) SET f.code_revision_id = 'h'");
+      await expect(assertSchemaConformance(graph.client)).rejects.toThrow(
+        /FILE: 1 live node\(s\) missing required property 'status'[\s\S]*'version'/,
+      );
+    } finally {
+      await graph.close();
+    }
+  });
+});
