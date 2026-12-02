@@ -23,8 +23,6 @@ export default defineConfig({
       // apps/cli/src/main.ts is the process wrapper: tools/check-cli-bin.mjs spawns it, vitest cannot.
       // apps/vscode/src/extension.ts and the three adapters import vscode, which vitest cannot load:
       // tools/extension.test.mjs drives the built ones on a stand-in.
-      // apps/vscode/src/engine-worker.ts is the engine worker's entry: a real Worker runs it, driven by
-      // tools/engine-worker.test.mjs; engine-server.ts, which it calls, is unit-tested.
       // apps/inspector/src/graph-page.ts is the page bundle's entry: it needs a browser and WebGL.
       // apps/inspector/src/main.ts is the inspector's process wrapper: bin.test.ts spawns it.
       exclude: [
@@ -33,7 +31,6 @@ export default defineConfig({
         'apps/cli/src/main.ts',
         'apps/vscode/src/extension.ts',
         'apps/vscode/src/adapters/**',
-        'apps/vscode/src/engine-worker.ts',
         'apps/inspector/src/graph-page.ts',
         'apps/inspector/src/main.ts',
       ],
