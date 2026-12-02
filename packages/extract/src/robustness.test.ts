@@ -269,6 +269,7 @@ function hasNul(value: unknown): boolean {
  * - every Pass A range is ordered and inside the MODULE, a nameRange inside its node;
  * - a declaration's name is non-empty, never zero-width, never on a MISSING token; a METHOD's name is
  *   exactly the text its nameRange covers, any other declaration's name appears in its own range;
+ * - every TYPE_DECL and MEMBER has a nameRange, its name's own token (controller decision 193);
  * - no declaration lies inside an UNKNOWN (an ERROR is never descended, decision 95);
  * - the UNKNOWN count is decision 95's rule over the tree, and nothing holds U+0000 (I19).
  */
@@ -296,6 +297,8 @@ function problems(r: Run, file: ExtractedFile): string[] {
     if (n.nameRange !== undefined && !inside(n.nameRange, n.range))
       out.push(`${n.id}: nameRange outside its node`);
     if (!DECLARATIONS.has(n.label)) continue;
+    if ((n.label === 'TYPE_DECL' || n.label === 'MEMBER') && n.nameRange === undefined)
+      out.push(`${n.id}: no nameRange (decision 193)`);
     const name = n.properties['name'];
     if (typeof name !== 'string' || name === '') {
       out.push(`${n.id}: empty name`);
@@ -374,7 +377,7 @@ const RECOVERIES: readonly Recovery[] = [
     unknowns: 1,
     nodes: [
       'MODULE file:m.py:MODULE:$root 0:0-2:6',
-      'TYPE_DECL file:m.py:TYPE_DECL:C 0:0-2:6',
+      'TYPE_DECL file:m.py:TYPE_DECL:C 0:0-2:6 name 0:6-0:7',
       'UNKNOWN file:m.py:UNKNOWN:C:0 1:1-1:12',
     ],
   },
@@ -396,7 +399,7 @@ const RECOVERIES: readonly Recovery[] = [
     unknowns: 0,
     nodes: [
       'MODULE file:m.py:MODULE:$root 0:0-3:0',
-      'TYPE_DECL file:m.py:TYPE_DECL:C 0:0-2:12',
+      'TYPE_DECL file:m.py:TYPE_DECL:C 0:0-2:12 name 0:6-0:7',
       'METHOD file:m.py:METHOD:C.m 1:4-2:12 name 1:8-1:9',
       'PARAM file:m.py:PARAM:C.m.self 1:10-1:14',
     ],
@@ -460,8 +463,8 @@ const RECOVERIES: readonly Recovery[] = [
     unknowns: 0,
     nodes: [
       'MODULE file:m.py:MODULE:$root 0:0-2:0',
-      'MEMBER file:m.py:MEMBER:x 0:0-0:10',
-      'MEMBER file:m.py:MEMBER:y 1:0-1:5',
+      'MEMBER file:m.py:MEMBER:x 0:0-0:10 name 0:0-0:1',
+      'MEMBER file:m.py:MEMBER:y 1:0-1:5 name 1:0-1:1',
     ],
   },
   {
@@ -474,9 +477,9 @@ const RECOVERIES: readonly Recovery[] = [
     nodes: [
       'MODULE file:m.py:MODULE:$root 0:0-6:0',
       'UNKNOWN file:m.py:UNKNOWN:$root:0 0:0-0:1',
-      'TYPE_DECL file:m.py:TYPE_DECL:C 1:0-4:5',
+      'TYPE_DECL file:m.py:TYPE_DECL:C 1:0-4:5 name 1:6-1:7',
       'UNKNOWN file:m.py:UNKNOWN:C:0 2:4-2:5',
-      'MEMBER file:m.py:MEMBER:C.x 3:4-3:9',
+      'MEMBER file:m.py:MEMBER:C.x 3:4-3:9 name 3:4-3:5',
       'UNKNOWN file:m.py:UNKNOWN:C:1 4:4-4:5',
       'UNKNOWN file:m.py:UNKNOWN:$root:1 5:0-5:1',
     ],
@@ -514,10 +517,10 @@ const RECOVERIES: readonly Recovery[] = [
     unknowns: 1,
     nodes: [
       'MODULE file:m.py:MODULE:$root 0:0-3:0',
-      'TYPE_DECL file:m.py:TYPE_DECL:C 0:0-2:13',
-      'TYPE_DECL file:m.py:TYPE_DECL:C.D 1:4-2:13',
+      'TYPE_DECL file:m.py:TYPE_DECL:C 0:0-2:13 name 0:6-0:7',
+      'TYPE_DECL file:m.py:TYPE_DECL:C.D 1:4-2:13 name 1:10-1:11',
       'UNKNOWN file:m.py:UNKNOWN:C.D:0 1:11-1:12',
-      'MEMBER file:m.py:MEMBER:C.D.x 2:8-2:13',
+      'MEMBER file:m.py:MEMBER:C.D.x 2:8-2:13 name 2:8-2:9',
     ],
   },
   {
@@ -528,9 +531,9 @@ const RECOVERIES: readonly Recovery[] = [
     unknowns: 1,
     nodes: [
       'MODULE file:m.py:MODULE:$root 0:0-4:0',
-      'TYPE_DECL file:m.py:TYPE_DECL:K 0:0-3:13',
+      'TYPE_DECL file:m.py:TYPE_DECL:K 0:0-3:13 name 0:6-0:7',
       'UNKNOWN file:m.py:UNKNOWN:K:0 2:8-2:9',
-      'MEMBER file:m.py:MEMBER:K.y 3:8-3:13',
+      'MEMBER file:m.py:MEMBER:K.y 3:8-3:13 name 3:8-3:9',
     ],
   },
 ];
@@ -690,9 +693,9 @@ describe('NUL bytes and lone surrogates (I19, I23)', () => {
     expect(problems(r, file)).toEqual([]);
     expect(lines(file)).toEqual([
       'MODULE file:n.py:MODULE:$root 0:0-3:0',
-      'MEMBER file:n.py:MEMBER:x 0:0-0:5',
+      'MEMBER file:n.py:MEMBER:x 0:0-0:5 name 0:0-0:1',
       'UNKNOWN file:n.py:UNKNOWN:$root:0 1:0-1:1',
-      'MEMBER file:n.py:MEMBER:y 2:0-2:5',
+      'MEMBER file:n.py:MEMBER:y 2:0-2:5 name 2:0-2:1',
     ]);
   });
 
@@ -768,7 +771,7 @@ describe('NUL bytes and lone surrogates (I19, I23)', () => {
     expect(problems(r, file)).toEqual([]);
     expect(lines(file)).toEqual([
       'MODULE file:n.py:MODULE:$root 0:0-3:0',
-      'TYPE_DECL file:n.py:TYPE_DECL:C 0:0-2:12',
+      'TYPE_DECL file:n.py:TYPE_DECL:C 0:0-2:12 name 0:6-0:7',
       'METHOD file:n.py:METHOD:C.m 1:4-2:12 name 1:8-1:9',
       'PARAM file:n.py:PARAM:C.m.self 1:10-1:14',
       'PARAM file:n.py:PARAM:C.m.a 1:16-1:36',
@@ -782,8 +785,8 @@ describe('NUL bytes and lone surrogates (I19, I23)', () => {
     // `x = "` (5), the lone surrogate (1 code unit), `"` (1): column 7.
     expect(lines(v)).toEqual([
       'MODULE file:s.py:MODULE:$root 0:0-2:0',
-      'MEMBER file:s.py:MEMBER:x 0:0-0:7',
-      'MEMBER file:s.py:MEMBER:y 1:0-1:5',
+      'MEMBER file:s.py:MEMBER:x 0:0-0:7 name 0:0-0:1',
+      'MEMBER file:s.py:MEMBER:y 1:0-1:5 name 1:0-1:1',
     ]);
 
     const doc = await run('s.py', 'def f():\n    """a\ud800b"""\n');
@@ -820,10 +823,10 @@ describe('indentation, empty files and a BOM', () => {
     // A tab is one UTF-16 code unit (I23): `\tdef a` puts `a` at column 5, `\t\treturn 1` ends at 10.
     expect(lines(file)).toEqual([
       'MODULE file:t.py:MODULE:$root 0:0-8:0',
-      'TYPE_DECL file:t.py:TYPE_DECL:A 0:0-2:10',
+      'TYPE_DECL file:t.py:TYPE_DECL:A 0:0-2:10 name 0:6-0:7',
       'METHOD file:t.py:METHOD:A.a 1:1-2:10 name 1:5-1:6',
       'PARAM file:t.py:PARAM:A.a.self 1:7-1:11',
-      'TYPE_DECL file:t.py:TYPE_DECL:B 5:0-7:16',
+      'TYPE_DECL file:t.py:TYPE_DECL:B 5:0-7:16 name 5:6-5:7',
       'METHOD file:t.py:METHOD:B.b 6:4-7:16 name 6:8-6:9',
       'PARAM file:t.py:PARAM:B.b.self 6:10-6:14',
     ]);
@@ -1023,8 +1026,8 @@ describe('unicode identifiers and id/fqn escaping (I23, ID_RULE, SYMBOL.fqn)', (
       'MODULE file:uni.py:MODULE:$root 0:0-10:0',
       'METHOD file:uni.py:METHOD:caf\u00e9 0:0-1:8 name 0:4-0:8',
       'PARAM file:uni.py:PARAM:caf\u00e9.\u00e0 0:9-0:10',
-      'TYPE_DECL file:uni.py:TYPE_DECL:\u03a9\u03bc\u03ad\u03b3\u03b1 4:0-5:9',
-      'MEMBER file:uni.py:MEMBER:\u03a9\u03bc\u03ad\u03b3\u03b1.\u03c0 5:4-5:9',
+      'TYPE_DECL file:uni.py:TYPE_DECL:\u03a9\u03bc\u03ad\u03b3\u03b1 4:0-5:9 name 4:6-4:11',
+      'MEMBER file:uni.py:MEMBER:\u03a9\u03bc\u03ad\u03b3\u03b1.\u03c0 5:4-5:9 name 5:4-5:5',
       'METHOD file:uni.py:METHOD:\u{10400} 8:0-9:8 name 8:4-8:6',
       'PARAM file:uni.py:PARAM:\u{10400}.\u{10401} 8:7-8:9',
       'PARAM file:uni.py:PARAM:\u{10400}.b 8:11-8:12',
@@ -1073,7 +1076,7 @@ describe('async, decorators, PEP 695 and string annotations', () => {
       'MODULE file:a.py:MODULE:$root 0:0-12:0',
       'METHOD file:a.py:METHOD:fetch 0:0-2:8 name 1:10-1:15',
       'PARAM file:a.py:PARAM:fetch.url 1:16-1:19',
-      'TYPE_DECL file:a.py:TYPE_DECL:K 5:0-11:12',
+      'TYPE_DECL file:a.py:TYPE_DECL:K 5:0-11:12 name 5:6-5:7',
       'METHOD file:a.py:METHOD:K.run 6:4-7:12 name 6:14-6:17',
       'PARAM file:a.py:PARAM:K.run.self 6:18-6:22',
       'METHOD file:a.py:METHOD:K.make 9:4-11:12 name 10:14-10:18',
@@ -1111,9 +1114,9 @@ describe('async, decorators, PEP 695 and string annotations', () => {
       'MODULE file:g.py:MODULE:$root 0:0-9:0',
       'METHOD file:g.py:METHOD:f 0:0-1:12 name 0:4-0:5',
       'PARAM file:g.py:PARAM:f.x 0:9-0:13',
-      'TYPE_DECL file:g.py:TYPE_DECL:Box 4:0-5:11',
-      'MEMBER file:g.py:MEMBER:Box.item 5:4-5:11',
-      'MEMBER file:g.py:MEMBER:Alias 8:0-8:16',
+      'TYPE_DECL file:g.py:TYPE_DECL:Box 4:0-5:11 name 4:6-4:9',
+      'MEMBER file:g.py:MEMBER:Box.item 5:4-5:11 name 5:4-5:8',
+      'MEMBER file:g.py:MEMBER:Alias 8:0-8:16 name 8:5-8:10',
     ]);
     expect(propsOf(file, 'file:g.py:MEMBER:Alias')).toStrictEqual({ name: 'Alias' });
     expect(propsOf(file, 'file:g.py:METHOD:f')['signature']).toBe('f(x: T) -> T');
@@ -1140,7 +1143,7 @@ describe('async, decorators, PEP 695 and string annotations', () => {
       'METHOD file:q.py:METHOD:g 0:0-1:8 name 0:4-0:5',
       'PARAM file:q.py:PARAM:g.a 0:6-0:14',
       'PARAM file:q.py:PARAM:g.b 0:16-0:37',
-      'MEMBER file:q.py:MEMBER:x 4:0-4:12',
+      'MEMBER file:q.py:MEMBER:x 4:0-4:12 name 4:0-4:1',
     ]);
     expect(propsOf(file, 'file:q.py:METHOD:g')['signature']).toBe(
       'g(a: "Foo", b: \'list[int]\' = None) -> "Bar"',
@@ -1253,11 +1256,12 @@ describe('large and deep files through parse and extract (I17)', () => {
         Array.from(
           { length: DEPTH },
           (_, k) =>
-            `TYPE_DECL file:deep.py:TYPE_DECL:${scopeTo(k)} ${k}:${k}-${DEPTH}:${DEPTH + 5}`,
+            // decision 193: `C<k>` follows k spaces and `class ` (k + 6)
+            `TYPE_DECL file:deep.py:TYPE_DECL:${scopeTo(k)} ${k}:${k}-${DEPTH}:${DEPTH + 5} name ${k}:${k + 6}-${k}:${k + 7 + String(k).length}`,
         ),
       );
       expect(nodes.filter((n) => n.label === 'MEMBER').map(line)).toEqual([
-        `MEMBER file:deep.py:MEMBER:${scopeTo(DEPTH - 1)}.x ${DEPTH}:${DEPTH}-${DEPTH}:${DEPTH + 5}`,
+        `MEMBER file:deep.py:MEMBER:${scopeTo(DEPTH - 1)}.x ${DEPTH}:${DEPTH}-${DEPTH}:${DEPTH + 5} name ${DEPTH}:${DEPTH}-${DEPTH}:${DEPTH + 1}`,
       ]);
       const hashes = Array.from({ length: DEPTH }, (_, i) => `C${i}#`).join('');
       expect(symbols.at(-1)).toBe(`\`deep.py\`/${hashes}x.`);
@@ -1500,14 +1504,20 @@ const MISSING_TARGETS = [
   {
     text: 'x = 1\n:\n    b1 = f(x)\n',
     tree: '(module (expression_statement (assignment left: (identifier) right: (integer))) (expression_statement (assignment left: (MISSING identifier) type: (type (identifier)) right: (call function: (identifier) arguments: (argument_list (identifier))))))',
-    nodes: ['MODULE file:m.py:MODULE:$root 0:0-3:0', 'MEMBER file:m.py:MEMBER:x 0:0-0:5'],
+    nodes: [
+      'MODULE file:m.py:MODULE:$root 0:0-3:0',
+      'MEMBER file:m.py:MEMBER:x 0:0-0:5 name 0:0-0:1',
+    ],
     calls: ['file:m.py:CALL:$root:0 2:9-2:13 f'],
     reaching: ['file:m.py:MEMBER:x -> file:m.py:CALL:$root:0 x'],
   },
   {
     text: 'class K:\n    :\n        b = g()\n',
     tree: '(module (class_definition name: (identifier) body: (block (expression_statement (assignment left: (MISSING identifier) type: (type (identifier)) right: (call function: (identifier) arguments: (argument_list)))))))',
-    nodes: ['MODULE file:m.py:MODULE:$root 0:0-3:0', 'TYPE_DECL file:m.py:TYPE_DECL:K 0:0-2:15'],
+    nodes: [
+      'MODULE file:m.py:MODULE:$root 0:0-3:0',
+      'TYPE_DECL file:m.py:TYPE_DECL:K 0:0-2:15 name 0:6-0:7',
+    ],
     calls: ['file:m.py:CALL:$root:0 2:12-2:15 g'],
     reaching: [],
   },

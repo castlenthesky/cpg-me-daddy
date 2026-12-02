@@ -29,8 +29,15 @@ const shapes = extracted(SHAPES, {
       source_text: 'os',
       status: 'ready',
     }),
-    node('TYPE_DECL', id('TYPE_DECL:Square'), SHAPES, [1, 0, 4, 29], { name: 'Square' }),
-    node('MEMBER', id('MEMBER:Square.side'), SHAPES, [2, 4, 2, 12], { name: 'side' }),
+    node(
+      'TYPE_DECL',
+      id('TYPE_DECL:Square'),
+      SHAPES,
+      [1, 0, 4, 29],
+      { name: 'Square' },
+      [1, 6, 1, 12],
+    ),
+    node('MEMBER', id('MEMBER:Square.side'), SHAPES, [2, 4, 2, 12], { name: 'side' }, [2, 4, 2, 8]),
     node(
       'METHOD',
       id('METHOD:Square.area'),
@@ -40,7 +47,7 @@ const shapes = extracted(SHAPES, {
       [3, 8, 3, 12],
     ),
     node('METHOD', id('METHOD:area'), SHAPES, [5, 0, 6, 12], { name: 'area' }, [5, 4, 5, 8]),
-    node('MEMBER', id('MEMBER:LIMIT'), SHAPES, [7, 0, 7, 9], { name: 'LIMIT' }),
+    node('MEMBER', id('MEMBER:LIMIT'), SHAPES, [7, 0, 7, 9], { name: 'LIMIT' }, [7, 0, 7, 5]),
     node('METHOD', id('METHOD:late'), SHAPES, [9, 4, 9, 20], { name: 'late' }, [9, 8, 9, 12]),
     node('METHOD', id('METHOD:LIMIT'), SHAPES, [10, 0, 10, 17], { name: 'LIMIT' }, [10, 4, 10, 9]),
   ],
@@ -99,8 +106,10 @@ const util = extracted(UTIL, {
 });
 
 // odd.py: shapes the extractor does not produce, legal by type, for the rules' edges. f's name token
-// sits inside m's tighter range; p and q overlap on one row; g and h tie; k has a name token and a
-// name but defines nothing.
+// sits inside m's tighter range; m, p and q have no name token (no point, decision 193); g, h and j
+// share a name token and name three fqns (round two: three, so clearing a collision cannot leave the
+// third); r and r:1 share a name token and name one fqn; k has a name token and a name but defines
+// nothing.
 const ODD = wsPath('odd.py');
 const odd = extracted(ODD, {
   nodes: [
@@ -111,6 +120,9 @@ const odd = extracted(ODD, {
     node('MEMBER', 'file:odd.py:MEMBER:q', ODD, [3, 4, 3, 12], { name: 'q' }),
     node('METHOD', 'file:odd.py:METHOD:g', ODD, [5, 0, 6, 0], { name: 'g' }, [5, 4, 5, 5]),
     node('METHOD', 'file:odd.py:METHOD:h', ODD, [5, 0, 6, 0], { name: 'h' }, [5, 4, 5, 5]),
+    node('METHOD', 'file:odd.py:METHOD:j', ODD, [5, 0, 6, 0], { name: 'j' }, [5, 4, 5, 5]),
+    node('METHOD', 'file:odd.py:METHOD:r', ODD, [7, 0, 7, 9], { name: 'r' }, [7, 4, 7, 5]),
+    node('METHOD', 'file:odd.py:METHOD:r:1', ODD, [7, 0, 7, 9], { name: 'r' }, [7, 4, 7, 5]),
     node('METHOD', 'file:odd.py:METHOD:k', ODD, [8, 0, 9, 0], { name: 'k' }, [8, 4, 8, 5]),
   ],
   symbols: [
@@ -129,11 +141,49 @@ const odd = extracted(ODD, {
     defines('MEMBER', 'file:odd.py:MEMBER:q', '`odd.py`/q.'),
     defines('METHOD', 'file:odd.py:METHOD:g', '`odd.py`/g().'),
     defines('METHOD', 'file:odd.py:METHOD:h', '`odd.py`/h().'),
+    defines('METHOD', 'file:odd.py:METHOD:j', '`odd.py`/j().'),
+    defines('METHOD', 'file:odd.py:METHOD:r', '`odd.py`/r().'),
+    defines('METHOD', 'file:odd.py:METHOD:r:1', '`odd.py`/r().'),
     declares('MODULE', 'file:odd.py:MODULE:$root', 'METHOD', 'file:odd.py:METHOD:k'),
   ],
 });
 
-const SET = seal(util, shapes, odd);
+// first.py: 0 X = 1. X's name token starts at 0:0, the MODULE's point (decision 193): a checker
+// answer there (pyright lands `import first` at an empty range at 0:0) names two fqns.
+const FIRST = wsPath('first.py');
+const first = extracted(FIRST, {
+  nodes: [
+    node('MODULE', 'file:first.py:MODULE:$root', FIRST, [0, 0, 1, 0], { name: 'first' }),
+    node('MEMBER', 'file:first.py:MEMBER:X', FIRST, [0, 0, 0, 5], { name: 'X' }, [0, 0, 0, 1]),
+  ],
+  symbols: ['`first.py`/', '`first.py`/X.'],
+  edges: [
+    defines('MODULE', 'file:first.py:MODULE:$root', '`first.py`/'),
+    declares('MODULE', 'file:first.py:MODULE:$root', 'MEMBER', 'file:first.py:MEMBER:X'),
+    defines('MEMBER', 'file:first.py:MEMBER:X', '`first.py`/X.'),
+  ],
+});
+
+// wide.py (sabotage gap, sprint 78a mutant #11): points whose row and column digits run together the
+// same way, 1:23 and 12:3, and 2:11 beside an empty 21:1, so a point is its row AND its column.
+const WIDE = wsPath('wide.py');
+const wide = extracted(WIDE, {
+  nodes: [
+    node('MODULE', 'file:wide.py:MODULE:$root', WIDE, [0, 0, 13, 0], { name: 'wide' }),
+    node('METHOD', 'file:wide.py:METHOD:a', WIDE, [1, 19, 1, 30], { name: 'a' }, [1, 23, 1, 24]),
+    node('METHOD', 'file:wide.py:METHOD:b', WIDE, [12, 0, 12, 10], { name: 'b' }, [12, 3, 12, 4]),
+    node('METHOD', 'file:wide.py:METHOD:c', WIDE, [2, 7, 2, 20], { name: 'c' }, [2, 11, 2, 12]),
+  ],
+  symbols: ['`wide.py`/', '`wide.py`/a().', '`wide.py`/b().', '`wide.py`/c().'],
+  edges: [
+    defines('MODULE', 'file:wide.py:MODULE:$root', '`wide.py`/'),
+    defines('METHOD', 'file:wide.py:METHOD:a', '`wide.py`/a().'),
+    defines('METHOD', 'file:wide.py:METHOD:b', '`wide.py`/b().'),
+    defines('METHOD', 'file:wide.py:METHOD:c', '`wide.py`/c().'),
+  ],
+});
+
+const SET = seal(util, shapes, odd, first, wide);
 let built: DefinitionLookup | undefined;
 /** Built on first use, so a failure lands in each test rather than at file load. */
 function lookup(): DefinitionLookup {
@@ -141,55 +191,89 @@ function lookup(): DefinitionLookup {
   return built;
 }
 
-describe('createDefinitionLookup: symbolAt', () => {
+// Controller decision 193 (C-RESOLVE amendment, BMO-156): symbolAt is EXACT. A definer's point is its
+// nameRange's start; a MODULE, which has no name token, has 0:0; any other definer without a nameRange
+// has none. The answer is the one fqn the definers at that point name; none, or two, is undefined. No
+// enclosing range answers any more: a checker landing on a parameter, a loop target or a statement
+// keyword maps to nothing rather than to the definition around it (owner decision 188).
+describe('createDefinitionLookup: symbolAt (exact name-token start)', () => {
   it.each([
     ['a METHOD name token', 3, 8, fqn('Square#area().')],
-    ['inside a method body: the METHOD, not its class', 4, 15, fqn('Square#area().')],
-    ['a MEMBER range start (inclusive; no name token)', 2, 4, fqn('Square#side.')],
-    ['a class name: the TYPE_DECL that encloses it', 1, 6, fqn('Square#')],
-    ['an import statement: only the MODULE encloses it', 0, 7, fqn('')],
-    ['a range start is inside', 5, 0, fqn('area().')],
-    ['the last column before the end', 6, 11, fqn('area().')],
-    ['a range end is outside (exclusive)', 6, 12, fqn('')],
-    ['the end row past the end column is outside: rows, then columns', 4, 30, fqn('')],
-    ['the start row before the start column is outside', 3, 2, fqn('Square#')],
-    ['a later row before the start column is inside', 4, 2, fqn('Square#area().')],
+    ['a TYPE_DECL name token', 1, 6, fqn('Square#')],
+    ['a class MEMBER name token', 2, 4, fqn('Square#side.')],
+    ['a module MEMBER name token at column 0', 7, 0, fqn('LIMIT.')],
     ['a def inside a module-level if', 9, 8, fqn('late().')],
-  ] as const)('pkg/shapes.py: %s', (_name, row, column, expected) => {
+    ['a def named as an earlier MEMBER: its own token', 10, 4, fqn('LIMIT().')],
+    ['the MODULE at 0:0', 0, 0, fqn('')],
+  ] as const)('pkg/shapes.py, at %s: that fqn', (_name, row, column, expected) => {
     expect(lookup().symbolAt(SHAPES, row, column)).toBe(expected);
   });
 
-  it('past every range of the file, and in an unindexed file: undefined', () => {
-    expect(lookup().symbolAt(SHAPES, 11, 0)).toBeUndefined();
+  it.each([
+    ['inside a method body (the METHOD encloses it)', 4, 15],
+    ['inside a name token, past its start', 3, 9],
+    ['a name token end column (exclusive, and no start)', 5, 8],
+    ['inside a MEMBER name token', 2, 5],
+    ['a class statement start (the `class` keyword)', 1, 0],
+    ['a def statement start (the `def` keyword)', 5, 0],
+    ["a MEMBER's value, inside its statement", 7, 8],
+    ['an import statement (only the MODULE encloses it)', 0, 7],
+    ['a name token column on another row', 4, 8],
+    ['a name token row at another column', 3, 2],
+    ['past every range of the file', 11, 0],
+  ] as const)('pkg/shapes.py, at %s: undefined', (_name, row, column) => {
+    expect(lookup().symbolAt(SHAPES, row, column)).toBeUndefined();
+  });
+
+  it('an unindexed file: undefined, even at 0:0', () => {
     expect(lookup().symbolAt(wsPath('nope.py'), 0, 0)).toBeUndefined();
   });
 
   it('answers from the file asked, never another at the same position', () => {
     expect(lookup().symbolAt(UTIL, 0, 4)).toBe('`util.py`/helper().');
-    expect(lookup().symbolAt(SHAPES, 0, 4)).toBe(fqn(''));
+    expect(lookup().symbolAt(SHAPES, 0, 4)).toBeUndefined();
+    expect(lookup().symbolAt(UTIL, 0, 0)).toBe('`util.py`/');
+    expect(lookup().symbolAt(SHAPES, 3, 8)).toBe(fqn('Square#area().'));
+    expect(lookup().symbolAt(UTIL, 3, 8)).toBeUndefined();
   });
 
-  it('a name token starting here wins over a tighter range; inside it, not at its start, it does not', () => {
+  it("a name token inside another definer's range is that token's; the range answers nothing", () => {
     expect(lookup().symbolAt(ODD, 1, 2)).toBe('`odd.py`/f().');
-    expect(lookup().symbolAt(ODD, 1, 5)).toBe('`odd.py`/m.');
-    expect(lookup().symbolAt(ODD, 1, 3)).toBe('`odd.py`/m.');
+    expect(lookup().symbolAt(ODD, 1, 3)).toBeUndefined();
+    expect(lookup().symbolAt(ODD, 1, 5)).toBeUndefined();
   });
 
-  it('tightest: the latest start, by column on one row, before the earliest end', () => {
-    expect(lookup().symbolAt(ODD, 3, 5)).toBe('`odd.py`/q.');
+  it('a definer with no name token, other than the MODULE, has no point: not its range start, not 0:0', () => {
+    expect(lookup().symbolAt(ODD, 1, 0)).toBeUndefined();
+    expect(lookup().symbolAt(ODD, 3, 0)).toBeUndefined();
+    expect(lookup().symbolAt(ODD, 3, 4)).toBeUndefined();
+    expect(lookup().symbolAt(ODD, 3, 5)).toBeUndefined();
+    expect(lookup().symbolAt(ODD, 0, 0)).toBe('`odd.py`/');
   });
 
-  it('tightest: of two ranges with one start, the earlier end', () => {
-    expect(lookup().symbolAt(UTIL, 0, 0)).toBe('`util.py`/helper().');
+  it('three definers at one point naming three fqns: undefined, never the first or the last in node order', () => {
+    expect(lookup().symbolAt(ODD, 5, 4)).toBeUndefined();
+    expect(lookup().symbolAt(ODD, 5, 1)).toBeUndefined();
   });
 
-  it('equal candidates: the first in node order, for a name token and for a range', () => {
-    expect(lookup().symbolAt(ODD, 5, 4)).toBe('`odd.py`/g().');
-    expect(lookup().symbolAt(ODD, 5, 1)).toBe('`odd.py`/g().');
+  it('two definers at one point naming one fqn: that fqn', () => {
+    expect(lookup().symbolAt(ODD, 7, 4)).toBe('`odd.py`/r().');
+  });
+
+  it("a name token at 0:0 shares the MODULE's point: undefined, neither the MEMBER nor the MODULE", () => {
+    expect(lookup().symbolAt(FIRST, 0, 0)).toBeUndefined();
+    expect(lookup().symbolAt(FIRST, 0, 1)).toBeUndefined();
   });
 
   it('a node that defines nothing is no candidate, even at its name token', () => {
-    expect(lookup().symbolAt(ODD, 8, 4)).toBe('`odd.py`/');
+    expect(lookup().symbolAt(ODD, 8, 4)).toBeUndefined();
+  });
+
+  it('a point is its row and its column: 1:23 and 12:3 are two points, and 21:1 is not 2:11', () => {
+    expect(lookup().symbolAt(WIDE, 1, 23)).toBe('`wide.py`/a().');
+    expect(lookup().symbolAt(WIDE, 12, 3)).toBe('`wide.py`/b().');
+    expect(lookup().symbolAt(WIDE, 2, 11)).toBe('`wide.py`/c().');
+    expect(lookup().symbolAt(WIDE, 21, 1)).toBeUndefined();
   });
 });
 

@@ -43,6 +43,10 @@ const at = (node: SyntaxNode | undefined) =>
     ? undefined
     : `${node.type}@${String(node.startPosition.row)}:${String(node.startPosition.column)}`;
 
+/** A node as its text, then type and `row:col` start (a name token). */
+const token = (node: SyntaxNode | undefined) =>
+  node === undefined ? undefined : `${node.text} ${at(node) ?? ''}`;
+
 /** A readable projection of an info: nodes by type and `row:col` start, absent fields left out. */
 function summary(info: DeclarationInfo | undefined): unknown {
   if (info === undefined) return undefined;
@@ -64,9 +68,19 @@ function summary(info: DeclarationInfo | undefined): unknown {
         ? [b.nameParts.join('.'), at(b.nameNode)]
         : [b.nameParts.join('.'), at(b.nameNode), b.builtin],
     );
-    return { ...rest, body: at(info.body), ...(read === undefined ? {} : { bases: read }) };
+    return {
+      ...rest,
+      nameNode: token(info.nameNode),
+      body: at(info.body),
+      ...(read === undefined ? {} : { bases: read }),
+    };
   }
-  return { ...info, value: at(info.value) };
+  return {
+    ...info,
+    nameNode: token(info.nameNode),
+    moreNameNodes: info.moreNameNodes?.map(token),
+    value: at(info.value),
+  };
 }
 
 /**
@@ -424,6 +438,8 @@ describe('classes and members', () => {
     expect(await classifyAt('class Greeter(Base):\n    """A greeter."""\n    x = 1\n', 0)).toEqual({
       declares: 'TYPE_DECL',
       name: 'Greeter',
+      // decision 193: the class's name token, after `class ` (6 columns)
+      nameNode: 'Greeter identifier@0:6',
       kind: 'class',
       exported: true,
       structural: true,
@@ -438,14 +454,37 @@ describe('classes and members', () => {
     });
   });
 
+  // Decision 193: nameNode is the target's own identifier; for a tuple or list target, moreNameNodes
+  // holds each further name's identifier in moreNames order (`a = b = 1` binds `a` alone, decision 137).
   it.each([
-    ['X = 1', { name: 'X', value: 'integer@0:4' }],
-    ['X: int = 1', { name: 'X', typeText: 'int', value: 'integer@0:9' }],
-    ['X: int', { name: 'X', typeText: 'int' }],
-    ['a = b = 1', { name: 'a', value: 'assignment@0:4' }],
+    ['X = 1', { name: 'X', nameNode: 'X identifier@0:0', value: 'integer@0:4' }],
+    [
+      'X: int = 1',
+      { name: 'X', nameNode: 'X identifier@0:0', typeText: 'int', value: 'integer@0:9' },
+    ],
+    ['X: int', { name: 'X', nameNode: 'X identifier@0:0', typeText: 'int' }],
+    ['a = b = 1', { name: 'a', nameNode: 'a identifier@0:0', value: 'assignment@0:4' }],
     // Decision 137 (sprint 61): a tuple or list target names a MEMBER per name.
-    ['a, b = 1, 2', { name: 'a', moreNames: ['b'], value: 'expression_list@0:7' }],
-    ['[a, b] = 1, 2', { name: 'a', moreNames: ['b'], value: 'expression_list@0:9' }],
+    [
+      'a, b = 1, 2',
+      {
+        name: 'a',
+        nameNode: 'a identifier@0:0',
+        moreNames: ['b'],
+        moreNameNodes: ['b identifier@0:3'],
+        value: 'expression_list@0:7',
+      },
+    ],
+    [
+      '[a, b] = 1, 2',
+      {
+        name: 'a',
+        nameNode: 'a identifier@0:1',
+        moreNames: ['b'],
+        moreNameNodes: ['b identifier@0:4'],
+        value: 'expression_list@0:9',
+      },
+    ],
   ])('%j is a MEMBER', async (source, want) => {
     expect(await classifyAt(`${source}\n`, 0)).toEqual({ declares: 'MEMBER', ...want });
   });
@@ -454,6 +493,7 @@ describe('classes and members', () => {
     expect(await classifyAt('class C:\n    greeting = "hello"\n', 0, 0)).toEqual({
       declares: 'MEMBER',
       name: 'greeting',
+      nameNode: 'greeting identifier@1:4',
       value: 'string@1:15',
     });
   });
@@ -547,11 +587,13 @@ describe('decision 134: a literal module-level __all__', () => {
     expect(await classifyAt("names = ['a']\n", 0)).toEqual({
       declares: 'MEMBER',
       name: 'names',
+      nameNode: 'names identifier@0:0',
       value: 'list@0:8',
     });
     expect(await classifyAt("class C:\n    __all__ = ['a']\n", 0, 0)).toEqual({
       declares: 'MEMBER',
       name: '__all__',
+      nameNode: '__all__ identifier@1:4',
       value: 'list@1:14',
     });
   });
@@ -574,6 +616,8 @@ describe('decorated definitions (decision 107)', () => {
     expect(await classifyAt('@dataclass\nclass P:\n    x: int\n', 0)).toEqual({
       declares: 'TYPE_DECL',
       name: 'P',
+      // decision 193: the inner class's name token, never the decorator's line
+      nameNode: 'P identifier@1:6',
       kind: 'class',
       exported: true,
       structural: true,

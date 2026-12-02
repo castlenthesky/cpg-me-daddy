@@ -1,19 +1,10 @@
 // REAL (U6c.1a): the DefinitionLookup over a sealed set, the symbol index a resolver is handed at
 // open() and applyResolutions reads. Built only from a sealed set: every file is extracted first.
-import type { ExtractedFileSet, NodeElement } from '@cpg/extract';
-import type { SourceRange, WorkspacePath } from '@cpg/model';
+import type { ExtractedFileSet } from '@cpg/extract';
+import type { WorkspacePath } from '@cpg/model';
 import type { DefinitionLookup, ImportBindingRef } from './contract';
 
-type Definer = { readonly fqn: string; readonly node: NodeElement };
-
-const cmp = (r1: number, c1: number, r2: number, c2: number): number =>
-  r1 !== r2 ? r1 - r2 : c1 - c2;
-const encloses = (r: SourceRange, row: number, col: number): boolean =>
-  cmp(r.startRow, r.startColumn, row, col) <= 0 && cmp(row, col, r.endRow, r.endColumn) < 0;
-const isTighter = (a: SourceRange, b: SourceRange): boolean => {
-  const s = cmp(a.startRow, a.startColumn, b.startRow, b.startColumn);
-  return s !== 0 ? s > 0 : cmp(a.endRow, a.endColumn, b.endRow, b.endColumn) < 0;
-};
+const pointKey = (row: number, column: number): string => `${String(row)}:${String(column)}`;
 
 const isStringArray = (value: unknown): value is readonly string[] =>
   Array.isArray(value) && value.every((entry) => typeof entry === 'string');
@@ -25,10 +16,12 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  * - `isIndexed(path)`: the set has a file at that path.
  * - A file's DEFINERS are its nodes that are the `from` (by id) of one of its DEFINES edges; each
  *   names that edge's `to` fqn.
- * - `symbolAt(path, row, column)`: in that file, the fqn of the definer whose `nameRange` starts
- *   exactly at (row, column); else of the definer whose `range` most tightly encloses it (start <=
- *   point < end, rows then columns; tightest = the latest start, then the earliest end); else
- *   undefined. When several definers qualify equally, the first in the file's node order.
+ * - `symbolAt(path, row, column)`: EXACT (controller decision 193). A definer's point is its
+ *   `nameRange`'s start `(startRow, startColumn)`; a MODULE with no `nameRange` has `(0, 0)`; any
+ *   other definer without a `nameRange` has no point. Collect the distinct fqns of the file's
+ *   definers whose point equals `(row, column)`: when there is exactly one, return it; otherwise
+ *   (none, or two or more distinct fqns — e.g. a first-line name token at `0:0` beside the MODULE)
+ *   return `undefined`. No enclosing range ever answers.
  * - `symbolNamed(path, name)`: in that file, the fqn of the definer that a DECLARES edge from the
  *   file's MODULE points at and whose `name` property equals `name`; the last such in node order
  *   (a later module-level binding of a name replaces an earlier one); else undefined. A definer
@@ -53,7 +46,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
   const byFile = new Map<
     WorkspacePath,
     {
-      definers: Definer[];
+      points: Map<string, string | null>;
       named: Map<string, string>;
       importBindings: readonly ImportBindingRef[];
       dunderAll: readonly string[] | null | undefined;
@@ -71,7 +64,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       else if (e.type === 'DECLARES' && e.to.by === 'id' && modules.has(e.from.key))
         declared.add(e.to.key);
     }
-    const definers: Definer[] = [];
+    const points = new Map<string, string | null>();
     const moduleDefiners: { name: string; fqn: string; fallback: boolean }[] = [];
     const moduleImports = new Set<string>();
     let dunderAll: readonly string[] | null | undefined;
@@ -87,7 +80,17 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       }
       const fqn = defined.get(node.id);
       if (fqn === undefined) continue;
-      definers.push({ fqn, node });
+      const point =
+        node.nameRange !== undefined
+          ? pointKey(node.nameRange.startRow, node.nameRange.startColumn)
+          : node.label === 'MODULE'
+            ? pointKey(0, 0)
+            : undefined;
+      if (point !== undefined) {
+        const seen = points.get(point);
+        if (seen === undefined) points.set(point, fqn);
+        else if (seen !== fqn) points.set(point, null);
+      }
       const name = node.properties['name'];
       if (declared.has(node.id) && typeof name === 'string') {
         moduleDefiners.push({
@@ -130,24 +133,12 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     const importBindings = moduleImportSites
       .filter((site) => !(site.fallback && plainImports.has(site.binding.local)))
       .map((site) => site.binding);
-    byFile.set(path, { definers, named, importBindings, dunderAll });
+    byFile.set(path, { points, named, importBindings, dunderAll });
   }
 
   return {
-    symbolAt(filePath, row, column) {
-      const definers = byFile.get(filePath)?.definers;
-      if (!definers) return undefined;
-      const exact = definers.find(
-        ({ node: { nameRange: nr } }) => nr?.startRow === row && nr.startColumn === column,
-      );
-      if (exact) return exact.fqn;
-      let best: Definer | undefined;
-      for (const d of definers) {
-        const r = d.node.range;
-        if (encloses(r, row, column) && (!best || isTighter(r, best.node.range))) best = d;
-      }
-      return best?.fqn;
-    },
+    symbolAt: (filePath, row, column) =>
+      byFile.get(filePath)?.points.get(pointKey(row, column)) ?? undefined,
     symbolNamed: (filePath, name) => byFile.get(filePath)?.named.get(name),
     hasSymbol: (fqn) => symbols.has(fqn),
     isIndexed: (filePath) => byFile.has(filePath),

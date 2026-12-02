@@ -369,9 +369,13 @@ describe('golden corrections (U1.1.2 D4)', () => {
 // NodeElement.range), and a METHOD its name token's. Both are optional strings in range's format, added
 // under the evolution policy's "add a property" (no version bump: neither is required).
 describe('navigation properties the code tier writes (U6a.2-3)', () => {
+  // Controller decision 193 (BMO-156): a TYPE_DECL's and a MEMBER's name token too, so a checker
+  // answer maps only at a definition's name (C-RESOLVE symbolAt, exact); added the same way.
   test.each([
     ['METHOD', 'name_range'],
     ['PARAM', 'range'],
+    ['TYPE_DECL', 'name_range'],
+    ['MEMBER', 'name_range'],
   ] as const)('%s.%s is an optional code-owned string', (label, name) => {
     expect(nodeSpec(label)?.properties.find((p) => p.name === name)).toMatchObject({
       type: 'string',

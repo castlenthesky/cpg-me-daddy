@@ -53,7 +53,10 @@ const out = { loads, answers: null, failure: null };
       kill() { for (const l of exits) l(null); },
     };
   } };
-  const definitions = { symbolAt: () => undefined, symbolNamed: () => undefined, hasSymbol: () => false,
+  // util.py 0:4 is helper's name token: since decision 193 the answer maps to a target only there.
+  const definitions = { symbolAt: (p, row, column) => p === 'util.py' && row === 0 && column === 4
+      ? '\`util.py\`/helper().' : undefined,
+    symbolNamed: () => undefined, hasSymbol: (fqn) => fqn === '\`util.py\`/helper().',
     isIndexed: (p) => p === 'm.py' || p === 'util.py', importBindings: () => [], dunderAll: () => undefined };
   const chain = new api.ChainResolver([
     new api.BasedpyrightResolver({ host, command: ['basedpyright-langserver', '--stdio'],
@@ -65,7 +68,8 @@ const out = { loads, answers: null, failure: null };
   const batch = await chain.resolve('m.py', [{ id: 'c', nodeId: 'c', filePath: 'm.py', kind: 'call',
     scope: '$root', position: { row: 0, column: 0 }, nameParts: ['helper'] }]);
   await chain.close();
-  out.answers = batch.resolutions.map((r) => r.status + ' ' + r.resolvedBy + ' ' + (r.definition ? r.definition.filePath : '-'));
+  out.answers = batch.resolutions.map((r) => r.status + ' ' + r.resolvedBy + ' ' + (r.definition ? r.definition.filePath : '-')
+    + ' ' + (r.target ? r.target.fqn : '-'));
 })().catch((error) => { out.failure = String(error); }).finally(() => process.stdout.write(JSON.stringify(out)));
 `;
 
@@ -142,7 +146,7 @@ describe('the LSP resolver in the chain loads no vscode module (U8 gate, purity 
     () => {
       const loaded = probe(DIST);
       expect(loaded.failure).toBeNull();
-      expect(loaded.answers).toEqual(['resolved basedpyright util.py']);
+      expect(loaded.answers).toEqual(['resolved basedpyright util.py `util.py`/helper().']);
       expect(violations(loaded)).toEqual([]);
     },
   );

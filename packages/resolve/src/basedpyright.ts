@@ -262,6 +262,7 @@ export class BasedpyrightResolver implements Resolver {
           ? await placeAnswer(ref, out.result, {
               canonical: (u) => canonicalPath(u, s),
               isIndexed: (p) => s.workspace.definitions.isIndexed(p),
+              symbolAt: (p, row, column) => s.workspace.definitions.symbolAt(p, row, column),
               warming: s.server.state === 'warming',
               resolvedBy: this.id,
             })
@@ -274,7 +275,8 @@ export class BasedpyrightResolver implements Resolver {
 }
 
 /**
- * The archive's nine behaviours on one ok answer, for `site` (the archive's resolveOne):
+ * The archive's nine behaviours on one ok answer, for `site` (the archive's resolveOne), plus exact
+ * symbol mapping (controller decision 193):
  * - The result is null (no locations), a Location (`uri`, `range`), a LocationLink (`targetUri`;
  *   `targetSelectionRange`, else `targetRange`), or an array of those. Anything else, or an array
  *   holding anything else: `provider-error`. A location's position is its range's `start` (`line`
@@ -283,9 +285,12 @@ export class BasedpyrightResolver implements Resolver {
  * - No location: `no-definition`. Drop every location equal to the site's own file and position;
  *   none left: `self`. Keep those whose path `isIndexed` holds; none: `no-definition`
  *   (unresolved, never external: an external answer would stop the chain before python-path's
- *   builtin answer). Dedupe on path, row and column, first seen kept: more than one left is
- *   `ambiguous`, confidence 0.5, definition the first; one is `resolved`, confidence 1. The
- *   definition is `{ filePath, position: { row, column } }`.
+ *   builtin answer). Dedupe on path, row and column, first seen kept.
+ * - Map each kept location in order through `symbolAt(filePath, row, column)` (decision 193). When
+ *   any maps to `undefined`, return `no-definition` (no definition, no target). Otherwise, more
+ *   than one kept location is `ambiguous`, confidence 0.5, and one is `resolved`, confidence 1;
+ *   `definition` is the first `{ filePath, position: { row, column } }`, and `target` is
+ *   `{ fqn, filePath }` for the first location's fqn (INV-13).
  * - `warming` is true when the server was `warming` when the answer arrived: a `no-definition`
  *   is then `not-warm` (C-RESOLVE may_not: no-definition while warming).
  */
@@ -295,6 +300,8 @@ export async function placeAnswer(
   ctx: {
     readonly canonical: (uri: string) => Promise<WorkspacePath | undefined>;
     readonly isIndexed: (filePath: WorkspacePath) => boolean;
+    /** The exact lookup each kept location maps through (controller decision 193). */
+    readonly symbolAt: (filePath: WorkspacePath, row: number, column: number) => string | undefined;
     readonly warming: boolean;
     readonly resolvedBy: string;
   },
@@ -319,12 +326,18 @@ export async function placeAnswer(
     if (!distinct.has(key)) distinct.set(key, { filePath, position: p });
   }
   if (nonSelf === 0) return unresolved(site, ctx.resolvedBy, 'self');
-  const first = distinct.values().next().value;
+  const [first, ...rest] = distinct.values();
   if (!first) return miss();
+  const firstFqn = ctx.symbolAt(first.filePath, first.position.row, first.position.column);
+  if (firstFqn === undefined) return miss();
+  for (const { filePath, position } of rest) {
+    if (ctx.symbolAt(filePath, position.row, position.column) === undefined) return miss();
+  }
   return {
     refId: site.id,
     status: distinct.size > 1 ? 'ambiguous' : 'resolved',
     definition: first,
+    target: { fqn: firstFqn, filePath: first.filePath },
     resolvedBy: ctx.resolvedBy,
     confidence: distinct.size > 1 ? 0.5 : 1,
   };

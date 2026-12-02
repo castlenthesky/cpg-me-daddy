@@ -13,11 +13,13 @@
 # property's getter and setter (one name twice: the second takes ordinal 1 and DEFINES the same
 # SYMBOL), a nested class, and a private class.
 # broken.py: ERROR regions directly under the module and under a class body (decision 95).
+# Every TYPE_DECL and MEMBER lists its name_range, the name token (controller decision 193; a METHOD's
+# since decision 113): the class's name, a target's own identifier, each tuple name its own token.
 
 [structural]
 MODULE file:decl.py:MODULE:$root name=decl range=1:0-51:0
-MEMBER file:decl.py:MEMBER:LIMIT name=LIMIT type_text=int range=3:0-3:14
-MEMBER file:decl.py:MEMBER:_private name=_private range=4:0-4:16
+MEMBER file:decl.py:MEMBER:LIMIT name=LIMIT type_text=int range=3:0-3:14 name_range=3:0-3:5
+MEMBER file:decl.py:MEMBER:_private name=_private range=4:0-4:16 name_range=4:0-4:8
 METHOD file:decl.py:METHOD:greet name=greet kind=function params_count=4 exported=true async=false range=7:0-17:15 name_range=8:4-8:9
 PARAM file:decl.py:PARAM:greet.name name=name ordinal=0 type_text=str range=8:10-8:19
 PARAM file:decl.py:PARAM:greet.times name=times ordinal=1 default=1 range=8:21-8:28
@@ -26,10 +28,10 @@ PARAM file:decl.py:PARAM:greet.kwargs name=kwargs ordinal=3 range=8:37-8:45
 METHOD file:decl.py:METHOD:fetch name=fetch kind=function params_count=2 exported=true async=true range=20:0-21:8 name_range=20:10-20:15
 PARAM file:decl.py:PARAM:fetch.url name=url ordinal=0 range=20:16-20:19
 PARAM file:decl.py:PARAM:fetch.timeout name=timeout ordinal=1 type_text=float default=1.0 range=20:27-20:47
-TYPE_DECL file:decl.py:TYPE_DECL:Greeter name=Greeter kind=class exported=true structural=true status=ready range=24:0-43:17
-MEMBER file:decl.py:MEMBER:Greeter.greeting name=greeting range=28:4-28:22
-MEMBER file:decl.py:MEMBER:Greeter.a name=a type_text=null range=29:4-29:15
-MEMBER file:decl.py:MEMBER:Greeter.b name=b type_text=null range=29:4-29:15
+TYPE_DECL file:decl.py:TYPE_DECL:Greeter name=Greeter kind=class exported=true structural=true status=ready range=24:0-43:17 name_range=25:6-25:13
+MEMBER file:decl.py:MEMBER:Greeter.greeting name=greeting range=28:4-28:22 name_range=28:4-28:12
+MEMBER file:decl.py:MEMBER:Greeter.a name=a type_text=null range=29:4-29:15 name_range=29:4-29:5
+MEMBER file:decl.py:MEMBER:Greeter.b name=b type_text=null range=29:4-29:15 name_range=29:7-29:8
 METHOD file:decl.py:METHOD:Greeter.__init__ name=__init__ kind=constructor params_count=2 exported=false range=31:4-32:24 name_range=31:8-31:16
 PARAM file:decl.py:PARAM:Greeter.__init__.self name=self ordinal=0 range=31:17-31:21
 PARAM file:decl.py:PARAM:Greeter.__init__.name name=name ordinal=1 range=31:23-31:27
@@ -38,10 +40,10 @@ PARAM file:decl.py:PARAM:Greeter.label.self name=self ordinal=0 range=35:14-35:1
 METHOD file:decl.py:METHOD:Greeter.label:1 name=label kind=method params_count=2 range=38:4-40:25 name_range=39:8-39:13
 PARAM file:decl.py:PARAM:Greeter.label.self:1 name=self ordinal=0 range=39:14-39:18
 PARAM file:decl.py:PARAM:Greeter.label.value name=value ordinal=1 range=39:20-39:25
-TYPE_DECL file:decl.py:TYPE_DECL:Greeter.Inner name=Inner kind=class exported=true range=42:4-43:17
-MEMBER file:decl.py:MEMBER:Greeter.Inner.size name=size type_text=int range=43:8-43:17
-TYPE_DECL file:decl.py:TYPE_DECL:_Hidden name=_Hidden kind=class exported=false range=46:0-47:8
-MEMBER file:decl.py:MEMBER:LIMIT:1 name=LIMIT type_text=null range=50:0-50:9
+TYPE_DECL file:decl.py:TYPE_DECL:Greeter.Inner name=Inner kind=class exported=true range=42:4-43:17 name_range=42:10-42:15
+MEMBER file:decl.py:MEMBER:Greeter.Inner.size name=size type_text=int range=43:8-43:17 name_range=43:8-43:12
+TYPE_DECL file:decl.py:TYPE_DECL:_Hidden name=_Hidden kind=class exported=false range=46:0-47:8 name_range=46:6-46:13
+MEMBER file:decl.py:MEMBER:LIMIT:1 name=LIMIT type_text=null range=50:0-50:9 name_range=50:0-50:5
 DECLARES file:decl.py:MODULE:$root -> file:decl.py:MEMBER:LIMIT
 DECLARES file:decl.py:MODULE:$root -> file:decl.py:MEMBER:_private
 DECLARES file:decl.py:MODULE:$root -> file:decl.py:METHOD:greet
@@ -78,10 +80,10 @@ IN_SCOPE file:decl.py:CALL:$root:2 -> file:decl.py:MODULE:$root
 IN_SCOPE file:decl.py:CALL:$root:3 -> file:decl.py:MODULE:$root
 
 MODULE file:broken.py:MODULE:$root name=broken range=1:0-9:0
-MEMBER file:broken.py:MEMBER:x name=x range=1:0-1:5
+MEMBER file:broken.py:MEMBER:x name=x range=1:0-1:5 name_range=1:0-1:1
 UNKNOWN file:broken.py:UNKNOWN:$root:0 reason=syntax-error status=ready range=2:0-2:1
-TYPE_DECL file:broken.py:TYPE_DECL:C name=C kind=class range=3:0-7:12
-MEMBER file:broken.py:MEMBER:C.y name=y range=4:4-4:9
+TYPE_DECL file:broken.py:TYPE_DECL:C name=C kind=class range=3:0-7:12 name_range=3:6-3:7
+MEMBER file:broken.py:MEMBER:C.y name=y range=4:4-4:9 name_range=4:4-4:5
 UNKNOWN file:broken.py:UNKNOWN:C:0 reason=syntax-error status=ready range=5:4-5:5
 METHOD file:broken.py:METHOD:C.m name=m kind=method params_count=1 range=6:4-7:12 name_range=6:8-6:9
 PARAM file:broken.py:PARAM:C.m.self name=self ordinal=0 range=6:10-6:14

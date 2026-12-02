@@ -290,7 +290,8 @@ const BATCHES: readonly ResolveBatch[] = [
       r(callId(1), 'r1', { status: 'resolved', definition: at(0, 4), confidence: 0.9 }),
       r(`${callId(1)}#recv`, 'r2', { status: 'resolved', definition: at(0, 4), confidence: 1 }),
       r(`${callId(1)}#type`, 'r2', { status: 'resolved', target: { fqn: F }, confidence: 1 }),
-      r(callId(2), 'r1', { status: 'ambiguous', definition: at(1, 2), confidence: 0.5 }),
+      // decision 193: an answer's definition maps only at a name token; f's is 0:4
+      r(callId(2), 'r1', { status: 'ambiguous', definition: at(0, 4), confidence: 0.5 }),
       r(callId(3), 'r1', {
         status: 'resolved',
         target: { fqn: F },
@@ -314,7 +315,7 @@ const BATCHES: readonly ResolveBatch[] = [
       r(callId(8), 'r1', { status: 'resolved', definition: at(0, 4), confidence: 1 }),
       r(callId(9), 'r2', { status: 'dynamic', target: { fqn: F }, confidence: 0 }),
       r(callId(12), 'r1', { status: 'resolved', definition: at(3, 4), confidence: 1 }),
-      r(`${importId(0)}#0`, 'r1', { status: 'ambiguous', definition: at(1, 2), confidence: 0.5 }),
+      r(`${importId(0)}#0`, 'r1', { status: 'ambiguous', definition: at(0, 4), confidence: 0.5 }),
       r(`${importId(0)}#1`, 'r3', { status: 'resolved', definition: at(0, 4), confidence: 1 }),
       r(`${importId(0)}#2`, 'r2', {
         status: 'external',
@@ -643,6 +644,70 @@ describe('applyResolutions: controller decision 122', () => {
   });
 });
 
+// ── Controller decision 193 (C-RESOLVE amendment, BMO-156): a target-less definition maps to an fqn
+// only through the exact symbolAt, at a definition's name token (a MODULE at 0:0). Off every point,
+// the answer writes no edge and is droppedNoSymbol with its own status (INV-26), never unresolved. ──
+
+const X_PY = wsPath('x.py');
+const xCall = (n: number): RefSite => ({
+  id: `file:x.py:CALL:$root:${String(n)}`,
+  nodeId: `file:x.py:CALL:$root:${String(n)}`,
+  filePath: X_PY,
+  kind: 'call',
+  scope: '$root',
+  position: { row: n, column: 0 },
+  nameParts: ['f'],
+});
+const X_SET = seal(a, extracted(X_PY, { refSites: [0, 1, 2, 3, 4, 5, 6].map(xCall) }));
+const X_BATCH = batchOf(
+  'x.py',
+  [
+    r(xCall(0).id, 'p', { status: 'resolved', definition: at(0, 4), confidence: 1 }), // f's token
+    r(xCall(1).id, 'p', { status: 'resolved', definition: at(0, 0), confidence: 1 }), // the MODULE
+    r(xCall(2).id, 'p', { status: 'resolved', definition: at(1, 2), confidence: 1 }), // f's body
+    r(xCall(3).id, 'p', { status: 'resolved', definition: at(0, 5), confidence: 1 }), // f's token end
+    r(xCall(4).id, 'p', { status: 'ambiguous', definition: at(2, 0), confidence: 0.5 }), // f's body
+    r(xCall(5).id, 'p', { status: 'ambiguous', definition: at(0, 4), confidence: 0.5 }), // f's token
+    r(xCall(6).id, 'p', { status: 'resolved', definition: at(0, 1), confidence: 1 }), // `def` keyword
+  ],
+  false,
+);
+const xEdge = (n: number, to: string, status: string, confidence: number): EdgeElement => ({
+  type: 'CALLS',
+  from: { by: 'id', label: 'CALL', key: xCall(n).id },
+  to: { by: 'fqn', label: 'SYMBOL', key: to },
+  properties: { status, confidence, resolvedBy: 'p' },
+});
+
+describe('applyResolutions: a target-less definition maps only at a name token (decision 193)', () => {
+  it("writes an edge for a definition at a name token or the MODULE's 0:0, and none inside a definition", () => {
+    expect(applyResolutions(X_SET, [X_BATCH]).edges).toStrictEqual([
+      xEdge(0, F, 'resolved', 1),
+      xEdge(1, '`a.py`/', 'resolved', 1),
+      xEdge(5, F, 'ambiguous', 0.5),
+    ]);
+  });
+
+  it('INV-26: each definition off every point is droppedNoSymbol, keeps its status, never unresolved', () => {
+    const { report } = applyResolutions(X_SET, [X_BATCH]);
+    expect([
+      report.edgeCount,
+      report.droppedNoSymbol,
+      report.statusCount.call,
+      report.unresolvedRate.call,
+      report.reasonCount,
+    ]).toStrictEqual([3, 4, { resolved: 5, ambiguous: 2 }, 0, {}]);
+  });
+
+  it('an off-point definition writes no edge and carries its status on its CALL (the carrier)', () => {
+    const { nodeProperties } = applyResolutions(X_SET, [X_BATCH]);
+    expect([2, 3, 4, 6].map((n) => nodeProperties.get(xCall(n).id)?.['resolution_status'])).toEqual(
+      ['resolved', 'resolved', 'ambiguous', 'resolved'],
+    );
+    expect([0, 1, 5].map((n) => nodeProperties.has(xCall(n).id))).toEqual([false, false, false]);
+  });
+});
+
 // ── Bases (controller decision 126): a base answer resolved or external writes INHERITS_FROM ──
 
 // k.py, 0-based rows; base.py: 0 class Shape:
@@ -670,16 +735,31 @@ const K_BASES = seal(
   extracted(K_PY, {
     nodes: [
       node('MODULE', cid('MODULE:$root'), K_PY, [0, 0, 5, 0], { name: 'k' }),
-      node('TYPE_DECL', cid('TYPE_DECL:Square'), K_PY, [1, 0, 1, 25], { name: 'Square' }),
-      node('TYPE_DECL', cid('TYPE_DECL:Tile'), K_PY, [2, 0, 2, 40], { name: 'Tile' }),
-      node('TYPE_DECL', cid('TYPE_DECL:Odd'), K_PY, [3, 0, 3, 35], { name: 'Odd' }),
+      // Each TYPE_DECL with its name token, as the extractor records it since decision 193.
+      node(
+        'TYPE_DECL',
+        cid('TYPE_DECL:Square'),
+        K_PY,
+        [1, 0, 1, 25],
+        { name: 'Square' },
+        [1, 6, 1, 12],
+      ),
+      node(
+        'TYPE_DECL',
+        cid('TYPE_DECL:Tile'),
+        K_PY,
+        [2, 0, 2, 40],
+        { name: 'Tile' },
+        [2, 6, 2, 10],
+      ),
+      node('TYPE_DECL', cid('TYPE_DECL:Odd'), K_PY, [3, 0, 3, 35], { name: 'Odd' }, [3, 6, 3, 9]),
       node('METHOD', cid('METHOD:f'), K_PY, [4, 0, 4, 17], { name: 'f' }, [4, 4, 4, 5]),
       node('CALL', cid('CALL:f:0'), K_PY, [4, 9, 4, 17], { callee_name: 'Square' }),
     ],
     symbols: ['`k.py`/', SQUARE, '`k.py`/Tile#', '`k.py`/Odd#', '`k.py`/f().'],
     builtins: [OBJECT],
-    // r2 (review 1): the definers, so Amb's ambiguous definition names Square# (symbolAt) and is
-    // dropped for its status, never for a missing fqn.
+    // r2 (review 1): the definers, so Amb's ambiguous definition names Square# (symbolAt, at its name
+    // token 1:6 since decision 193) and is dropped for its status, never for a missing fqn.
     edges: [
       defines('MODULE', cid('MODULE:$root'), '`k.py`/'),
       defines('TYPE_DECL', cid('TYPE_DECL:Square'), SQUARE),
@@ -710,7 +790,14 @@ const K_BASES = seal(
   extracted(BASE_PY, {
     nodes: [
       node('MODULE', 'file:base.py:MODULE:$root', BASE_PY, [0, 0, 2, 0], { name: 'base' }),
-      node('TYPE_DECL', 'file:base.py:TYPE_DECL:Shape', BASE_PY, [0, 0, 1, 8], { name: 'Shape' }),
+      node(
+        'TYPE_DECL',
+        'file:base.py:TYPE_DECL:Shape',
+        BASE_PY,
+        [0, 0, 1, 8],
+        { name: 'Shape' },
+        [0, 6, 0, 11],
+      ),
     ],
     symbols: ['`base.py`/', SHAPE],
     edges: [defines('TYPE_DECL', 'file:base.py:TYPE_DECL:Shape', SHAPE)],
@@ -735,7 +822,7 @@ const BASE_ANSWERS = new FixtureResolver([
     confidence: 0.9,
   }),
   onC('base', 2, 19, { status: 'unresolved', reason: 'no-definition', confidence: 0 }),
-  // by its definition alone: the TYPE_DECL Shape's extent in base.py (symbolAt)
+  // by its definition alone: the TYPE_DECL Shape's name token in base.py (symbolAt, exact, decision 193)
   onC('base', 2, 26, {
     status: 'resolved',
     definition: { filePath: BASE_PY, position: { row: 0, column: 6 } },

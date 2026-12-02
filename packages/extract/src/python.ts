@@ -384,9 +384,9 @@ function readBase(node: SyntaxNode): BaseInfo | undefined {
 }
 
 /**
- * A `class_definition`: undefined without a `name`; else `{ declares: 'TYPE_DECL', name, kind:
- * 'class', exported (no leading `_`), structural: true, docstringHead?, body: the body field,
- * headerErrors?, bases? }`, where:
+ * A `class_definition`: undefined without a `name`; else `{ declares: 'TYPE_DECL', name, nameNode:
+ * the name field (decision 193), kind: 'class', exported (no leading `_`), structural: true,
+ * docstringHead?, body: the body field, headerErrors?, bases? }`, where:
  * - `headerErrors` holds the ERROR-typed nodes among the class's own named children in source order
  *   and is present only when there is at least one (decision 117);
  * - `bases` holds one BaseInfo per named child of the `superclasses` field (`argument_list`) in
@@ -418,6 +418,7 @@ function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
   return {
     declares: 'TYPE_DECL',
     name,
+    nameNode,
     kind: 'class',
     exported: isExported(name),
     structural: true,
@@ -449,20 +450,21 @@ function readLiteralAll(value: SyntaxNode | undefined): readonly string[] | unde
 /**
  * An `expression_statement` whose first named child is an `assignment`:
  * - with an `identifier` `left` (`X = 1`, `X: int = 1`, `X: int`, the first name of `a = b = 1`): a
- *   MEMBER named by it, typeText its `type` field (omitted when absent or containing U+0000; decision
- *   115, C-EXTRACT I19), value its `right` field when present. Only when `container` is `'MODULE'`,
- *   `left.text` is `'__all__'`, and `right` is a `list`, a `tuple` or an `expression_list` (an
- *   unparenthesized tuple, `'a', 'b'`) whose named children (ignoring `comment` nodes) are all
- *   `string` nodes matching `^[uUrR]?('''|"""|'|")(NAME)\1$` with `NAME` a Python identifier
- *   (`[\p{ID_Start}_][\p{ID_Continue}]*`), `allNames` holds those names in order (`[]` for an empty
- *   list or tuple; decision 134); in every other case there is no `allNames`. A `left` identifier
- *   whose text is `''` (a MISSING identifier is zero-width) gives undefined (decision 118).
+ *   MEMBER named by it (`nameNode: left`, decision 193), typeText its `type` field (omitted when
+ *   absent or containing U+0000; decision 115, C-EXTRACT I19), value its `right` field when present.
+ *   Only when `container` is `'MODULE'`, `left.text` is `'__all__'`, and `right` is a `list`, a
+ *   `tuple` or an `expression_list` (an unparenthesized tuple, `'a', 'b'`) whose named children
+ *   (ignoring `comment` nodes) are all `string` nodes matching `^[uUrR]?('''|"""|'|")(NAME)\1$` with
+ *   `NAME` a Python identifier (`[\p{ID_Start}_][\p{ID_Continue}]*`), `allNames` holds those names
+ *   in order (`[]` for an empty list or tuple; decision 134); in every other case there is no
+ *   `allNames`. A `left` identifier whose text is `''` (a MISSING identifier is zero-width) gives
+ *   undefined (decision 118).
  * - with a `pattern_list`, `tuple_pattern` or `list_pattern` `left` (controller decision 137: `A, B =
  *   ...`, `(A, B) = ...`, `[A, B] = ...`, nested, `A, *rest = ...`; the grammar reads `(A) = 1` as a
- *   tuple_pattern too): the target names of `left` (functionScope's rule), in source order. None
- *   (every target an attribute or a subscript): undefined. Else a MEMBER named by the first,
- *   `moreNames` the rest when there are any, value its `right` field when present; no typeText and
- *   no allNames.
+ *   tuple_pattern too): the target bindings of `left` (functionScope's rule), in source order. None
+ *   (every target an attribute or a subscript): undefined. Else a MEMBER named by the first
+ *   (`nameNode` its identifier, decision 193), `moreNames` and `moreNameNodes` (same order) the rest
+ *   when there are any, value its `right` field when present; no typeText and no allNames.
  * Any other `left` (an attribute, a subscript), an augmented assignment, or any other statement, is
  * undefined.
  */
@@ -481,6 +483,7 @@ function classifyAssignment(node: SyntaxNode, container: ContainerKind): MemberI
     return {
       declares: 'MEMBER',
       name: left.text,
+      nameNode: left,
       ...(typeText !== undefined ? { typeText } : {}),
       ...(value !== undefined ? { value } : {}),
       ...(allNames !== undefined ? { allNames } : {}),
@@ -494,15 +497,21 @@ function classifyAssignment(node: SyntaxNode, container: ContainerKind): MemberI
   ) {
     return undefined;
   }
-  const names: string[] = [];
-  collectTargetNames(left, names);
-  const name = names[0];
-  if (name === undefined) return undefined;
-  const moreNames = names.slice(1);
+  const targets: ScopeBinding[] = [];
+  collectTargetBindings(left, targets);
+  const first = targets[0];
+  if (first === undefined) return undefined;
+  const rest = targets.slice(1);
   return {
     declares: 'MEMBER',
-    name,
-    ...(moreNames.length > 0 ? { moreNames } : {}),
+    name: first.name,
+    nameNode: first.node,
+    ...(rest.length > 0
+      ? {
+          moreNames: rest.map((target) => target.name),
+          moreNameNodes: rest.map((target) => target.node),
+        }
+      : {}),
     ...(value !== undefined ? { value } : {}),
   };
 }
@@ -519,8 +528,9 @@ function typeAliasNameNode(node: SyntaxNode): SyntaxNode | undefined {
 /**
  * A `type_alias_statement` (PEP 695, controller decision 137): when its `left` field is a `type` whose
  * first named child is an `identifier` (`type X = int`), or a `generic_type` whose first named child
- * is one (`type Y[T] = list[T]`), and that identifier's text is not `''`: a MEMBER named by it, value
- * its `right` field when present, no typeText and no allNames. Anything else is undefined.
+ * is one (`type Y[T] = list[T]`), and that identifier's text is not `''`: a MEMBER named by it
+ * (`nameNode` that identifier, decision 193), value its `right` field when present, no typeText and no
+ * allNames. Anything else is undefined.
  */
 function classifyTypeAlias(node: SyntaxNode): MemberInfo | undefined {
   // REAL
@@ -530,6 +540,7 @@ function classifyTypeAlias(node: SyntaxNode): MemberInfo | undefined {
   return {
     declares: 'MEMBER',
     name: nameNode.text,
+    nameNode,
     ...(value !== undefined ? { value } : {}),
   };
 }
