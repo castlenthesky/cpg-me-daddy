@@ -64,6 +64,32 @@ describe('toWireError', () => {
   });
 });
 
+describe('toWireError, round two (review)', () => {
+  it('a message or stack that is an own enumerable property is still not a field', () => {
+    const thrown = new Error();
+    thrown.message = 'set after construction';
+    Object.defineProperty(thrown, 'stack', {
+      value: 'Error: set after construction\n    at later (l.js:1:1)',
+      enumerable: true,
+    });
+    expect(Object.keys(thrown).toSorted()).toEqual(['message', 'stack']);
+    expect(toWireError(thrown)).toStrictEqual({
+      name: 'Error',
+      message: 'set after construction',
+      stack: 'Error: set after construction\n    at later (l.js:1:1)',
+      fields: {},
+    });
+  });
+
+  it('a thrown object that is not an Error is not read as one, even with a message', () => {
+    expect(toWireError({ message: 'looks like one', code: 'E1' })).toStrictEqual({
+      name: 'Error',
+      message: '[object Object]',
+      fields: {},
+    });
+  });
+});
+
 describe('fromWireError', () => {
   it('an Error with the name, message, stack and every field', () => {
     const wire: WireError = {
@@ -111,6 +137,21 @@ describe('fromWireError', () => {
     const error = fromWireError({ name: 'Error', message: 'boom', fields: {} });
     expect(typeof error.stack).toBe('string');
     expect(error.stack?.startsWith('Error: boom\n')).toBe(true);
+  });
+});
+
+describe('fromWireError, round two (review)', () => {
+  it('named EngineError with no stack and another field: its own stack, and that field too', () => {
+    const error = fromWireError({
+      name: 'EngineError',
+      message: UNAVAILABLE.message,
+      fields: { failure: UNAVAILABLE, attempt: 2 },
+    });
+    expect(error).toBeInstanceOf(EngineError);
+    expect(engineFailureOf(error)).toStrictEqual(UNAVAILABLE);
+    expect(Object.getOwnPropertyDescriptor(error, 'attempt')?.value).toBe(2);
+    expect(typeof error.stack).toBe('string');
+    expect(error.stack).toContain(UNAVAILABLE.message);
   });
 });
 
@@ -203,6 +244,47 @@ describe('a watch backend error (decision 179)', () => {
       'inotify died',
       'Error: inotify died\n    at x',
     ]);
+  });
+
+  it('toWireWatchError: a path with no cause; a cause with a name and fields is its whole WireError', () => {
+    expect(toWireWatchError({ ...OVERFLOW, path: '/w/deep' })).toStrictEqual({
+      ...OVERFLOW,
+      path: '/w/deep',
+    });
+    const cause = new EngineError(UNAVAILABLE);
+    expect(toWireWatchError({ ...OVERFLOW, cause })).toStrictEqual({
+      ...OVERFLOW,
+      cause: {
+        name: 'EngineError',
+        message: UNAVAILABLE.message,
+        stack: cause.stack,
+        fields: { failure: UNAVAILABLE },
+      },
+    });
+  });
+
+  it('fromWireWatchError: a cause is fromWireError of it: an EngineError stays one, another name and fields stay', () => {
+    const engine = fromWireWatchError({
+      ...OVERFLOW,
+      cause: {
+        name: 'EngineError',
+        message: UNAVAILABLE.message,
+        fields: { failure: UNAVAILABLE },
+      },
+    });
+    expect(engine.cause).toBeInstanceOf(EngineError);
+    expect(engineFailureOf(engine.cause)).toStrictEqual(UNAVAILABLE);
+    const config = fromWireWatchError({
+      ...OVERFLOW,
+      cause: { name: 'ConfigError', message: 'bad ignore', fields: { key: 'watch.ignore' } },
+    });
+    const cause = config.cause;
+    expect(cause).toBeInstanceOf(Error);
+    expect(
+      cause instanceof Error
+        ? [cause.name, cause.message, Object.getOwnPropertyDescriptor(cause, 'key')?.value]
+        : [],
+    ).toEqual(['ConfigError', 'bad ignore', 'watch.ignore']);
   });
 
   it('across the channel: what the watch session reads is the same on both sides', () => {

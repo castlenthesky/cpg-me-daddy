@@ -6,6 +6,7 @@
 import { MessageChannel, type MessagePort } from 'node:worker_threads';
 import {
   EngineError,
+  engineFailureOf,
   type EngineConfig,
   type EngineSession,
   type IndexConfig,
@@ -189,17 +190,16 @@ describe('serveEngine: create and connect', () => {
     c.send({ type: 'create', config: CONFIG, watch: CAPS });
     c.send({ type: 'connect', id: 1, target: ASKED, readOnly: false });
     c.send({ type: 'inspect', id: 2, session: 1, config: SCOPE });
+    // Round two (review): close and watch too, which need no engine to find a session.
+    c.send({ type: 'close', id: 3, session: 1 });
+    c.send({ type: 'watch', id: 4, session: 1, config: WATCH, rescan: false });
     const error = { name: 'EngineError', message: FAILURE.message, stack: thrown.stack };
-    expect(await c.next()).toStrictEqual({
-      type: 'failed',
-      id: 1,
-      error: { ...error, fields: { failure: FAILURE } },
-    });
-    expect(await c.next()).toStrictEqual({
-      type: 'failed',
-      id: 2,
-      error: { ...error, fields: { failure: FAILURE } },
-    });
+    for (const id of [1, 2, 3, 4])
+      expect(await c.next()).toStrictEqual({
+        type: 'failed',
+        id,
+        error: { ...error, fields: { failure: FAILURE } },
+      });
     expect(asked).toBe(1);
   });
 });
@@ -302,14 +302,16 @@ describe('serveEngine: watch', () => {
     ]);
     const [a, b] = [listenerOf(subA), listenerOf(subB)];
     expect(a).not.toBe(b);
+    // Round two (review): each listener is heard by its own number, a's before it is dropped too.
     c.send({ type: 'rescan', id: 10, listener: b });
-    await vi.waitFor(() => expect(heard).toEqual(['b']));
+    c.send({ type: 'rescan', id: 10, listener: a });
+    await vi.waitFor(() => expect(heard).toEqual(['b', 'a']));
     dropA();
     expect(await c.next()).toStrictEqual({ type: 'unsubscribe', id: 10, listener: a });
     c.send({ type: 'rescan', id: 10, listener: a });
     c.send({ type: 'rescan', id: 10, listener: b });
-    await vi.waitFor(() => expect(heard.length).toBeGreaterThan(1));
-    expect(heard).toEqual(['b', 'b']);
+    await vi.waitFor(() => expect(heard.length).toBeGreaterThan(2));
+    expect(heard).toEqual(['b', 'a', 'b']);
     // Listener numbers are unique per engine: another watch's subscription takes a new one.
     c.send({ type: 'watch', id: 11, session: 3, config: WATCH, rescan: true });
     await vi.waitFor(() => expect(engine.watches).toHaveLength(2));
@@ -317,6 +319,8 @@ describe('serveEngine: watch', () => {
     const subC = await c.next();
     expect(subC).toMatchObject({ type: 'subscribe', id: 11 });
     expect([a, b]).not.toContain(listenerOf(subC));
+    c.send({ type: 'rescan', id: 11, listener: listenerOf(subC) });
+    await vi.waitFor(() => expect(heard).toEqual(['b', 'a', 'b', 'c']));
   });
 });
 
@@ -373,6 +377,25 @@ describe('serveEngine: failures', () => {
     });
     expect(engine.inspects).toEqual([]);
   });
+
+  it('a session close that rejects is failed with what it threw (round two, review)', async () => {
+    const thrown = new EngineError(FAILURE);
+    const engine = standIn({
+      connect: () => Promise.resolve({ target: OPENED, close: () => Promise.reject(thrown) }),
+    });
+    const c = await opened(engine.create, 3);
+    c.send({ type: 'close', id: 4, session: 3 });
+    expect(await c.next()).toStrictEqual({
+      type: 'failed',
+      id: 4,
+      error: {
+        name: 'EngineError',
+        message: FAILURE.message,
+        stack: thrown.stack,
+        fields: { failure: FAILURE },
+      },
+    });
+  });
 });
 
 /** The proxy create was given: the one engine's backend. */
@@ -423,31 +446,54 @@ describe('serveEngine: the watch backend proxy (decision 179)', () => {
     expect((await first).capabilities).toStrictEqual(CAPS);
   });
 
-  it('backend-refused rejects that subscribe with the error it carries', async () => {
+  it('backend-refused rejects that subscribe with fromWireError of its error; that number then hears nothing', async () => {
     const engine = standIn();
     const c = await opened(engine.create, 1);
-    const refused = backendOf(engine).subscribe('/gone', () => undefined);
+    const heard: (readonly RawWatchEvent[])[] = [];
+    const errors: WatchError[] = [];
+    const refused = backendOf(engine).subscribe('/gone', (events) => heard.push(events), {
+      onError: (error) => errors.push(error),
+    });
     const sub = subOf(await c.next());
     c.send({
       type: 'backend-refused',
       sub,
       error: {
-        name: 'Error',
-        message: 'Bad file descriptor',
-        stack: 'Error: Bad file descriptor\n    at host (h.js:1:1)',
-        fields: {},
+        name: 'EngineError',
+        message: FAILURE.message,
+        stack: 'EngineError: the store refused\n    at host (h.js:1:1)',
+        fields: { failure: FAILURE },
       },
     });
     const error: unknown = await refused.then(
       () => undefined,
       (thrown: unknown) => thrown,
     );
-    expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(EngineError);
+    expect(engineFailureOf(error)).toStrictEqual(FAILURE);
     expect(error instanceof Error ? [error.name, error.message, error.stack] : []).toEqual([
-      'Error',
-      'Bad file descriptor',
-      'Error: Bad file descriptor\n    at host (h.js:1:1)',
+      'EngineError',
+      FAILURE.message,
+      'EngineError: the store refused\n    at host (h.js:1:1)',
     ]);
+    // Round two (review): a refused number was never subscribed.
+    c.send({ type: 'backend-events', sub, events: [E1] });
+    c.send({ type: 'backend-error', sub, error: OVERFLOW });
+    await settle(c, 2);
+    expect([heard, errors]).toEqual([[], []]);
+  });
+
+  it('subscription numbers count from 1 for each engine (round two, review)', async () => {
+    const one = standIn();
+    const two = standIn();
+    const c1 = await opened(one.create, 1);
+    const c2 = await opened(two.create, 1);
+    void backendOf(one).subscribe('/w', () => undefined);
+    expect(subOf(await c1.next())).toBe(1);
+    void backendOf(two).subscribe('/v', () => undefined);
+    expect(subOf(await c2.next())).toBe(1);
+    void backendOf(one).subscribe('/u', () => undefined);
+    expect(subOf(await c1.next())).toBe(2);
   });
 
   it('events and errors reach the subscription they name, in order; another number reaches nothing', async () => {
@@ -501,19 +547,21 @@ describe('serveEngine: the watch backend proxy (decision 179)', () => {
     const sub = subOf(await c.next());
     c.send({ type: 'backend-subscribed', sub, capabilities: CAPS });
     const subscription = await subscribing;
-    let settled = false;
-    const closing = subscription.close().then(() => {
-      settled = true;
+    let settled = 0;
+    const closing = subscription.close();
+    void closing.then(() => {
+      settled += 1;
     });
     expect(await c.next()).toStrictEqual({ type: 'backend-close', sub });
     const again = subscription.close();
+    expect(again).toBe(closing);
     c.send({ type: 'backend-events', sub, events: [E1] });
     c.send({ type: 'backend-error', sub, error: OVERFLOW });
     await settle(c, 2);
-    expect(settled).toBe(false);
+    expect(settled).toBe(0);
     c.send({ type: 'backend-closed', sub });
-    await Promise.all([closing, again]);
-    expect([settled, heard, errors]).toEqual([true, [], []]);
+    await again;
+    expect([settled, heard, errors]).toEqual([1, [], []]);
     // The second close posted nothing: the next message is this inspect's answer.
     await settle(c, 3);
   });
@@ -530,10 +578,49 @@ describe('serveEngine: the watch backend proxy (decision 179)', () => {
     c.send({
       type: 'backend-closed',
       sub,
-      error: { name: 'Error', message: 'unsubscribe failed', fields: {} },
+      error: { name: 'WatcherError', message: 'unsubscribe failed', fields: { code: 'EBADF' } },
     });
-    await expect(closing).rejects.toThrow('unsubscribe failed');
-    await expect(subscription.close()).rejects.toThrow('unsubscribe failed');
+    const error: unknown = await closing.then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    expect(
+      error instanceof Error
+        ? [error.name, error.message, Object.getOwnPropertyDescriptor(error, 'code')?.value]
+        : [],
+    ).toEqual(['WatcherError', 'unsubscribe failed', 'EBADF']);
+    const later = subscription.close();
+    expect(later).toBe(closing);
+    await expect(later).rejects.toBe(error);
     await settle(c, 2);
+  });
+
+  it('each close settles on its own backend-closed; closing one leaves the other heard (round two, review)', async () => {
+    const engine = standIn();
+    const c = await opened(engine.create, 1);
+    const backend = backendOf(engine);
+    const heard: [string, readonly RawWatchEvent[]][] = [];
+    const a = backend.subscribe('/w', (events) => heard.push(['a', events]));
+    const b = backend.subscribe('/v', (events) => heard.push(['b', events]));
+    const [subA, subB] = [subOf(await c.next()), subOf(await c.next())];
+    c.send({ type: 'backend-subscribed', sub: subA, capabilities: CAPS });
+    c.send({ type: 'backend-subscribed', sub: subB, capabilities: CAPS });
+    const [subscriptionA, subscriptionB] = await Promise.all([a, b]);
+    const settled: string[] = [];
+    const closingA = subscriptionA.close().then(() => settled.push('a'));
+    expect(await c.next()).toStrictEqual({ type: 'backend-close', sub: subA });
+    c.send({ type: 'backend-events', sub: subB, events: [E2] });
+    c.send({ type: 'backend-events', sub: subA, events: [E1] });
+    await settle(c, 2);
+    expect(heard).toEqual([['b', [E2]]]);
+    const closingB = subscriptionB.close().then(() => settled.push('b'));
+    expect(await c.next()).toStrictEqual({ type: 'backend-close', sub: subB });
+    c.send({ type: 'backend-closed', sub: subB });
+    await closingB;
+    await settle(c, 3);
+    expect(settled).toEqual(['b']);
+    c.send({ type: 'backend-closed', sub: subA });
+    await closingA;
+    expect(settled).toEqual(['b', 'a']);
   });
 });
