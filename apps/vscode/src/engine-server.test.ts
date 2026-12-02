@@ -180,6 +180,18 @@ describe('serveEngine: create and connect', () => {
     ]);
   });
 
+  it('a second create makes nothing: the first engine keeps serving its sessions (sabotage #40)', async () => {
+    const engine = standIn();
+    const c = await opened(engine.create, 1);
+    c.send({ type: 'create', config: { ...CONFIG, version: '0.0.1' }, watch: SUB_CAPS });
+    c.send({ type: 'inspect', id: 2, session: 1, config: SCOPE });
+    expect(await c.next()).toStrictEqual({ type: 'inspected', id: 2, payload: PAYLOAD });
+    expect([engine.made, engine.backends.map(({ capabilities }) => capabilities)]).toEqual([
+      [CONFIG],
+      [CAPS],
+    ]);
+  });
+
   it('when create throws, every call fails with what it threw, and create is not asked again', async () => {
     let asked = 0;
     const thrown = new EngineError(FAILURE);
