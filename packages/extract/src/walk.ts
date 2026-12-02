@@ -107,11 +107,17 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      its header ERRORs and body are walked as a container.
  *    - METHOD: properties `{ name, kind, signature, params_count: params.length, exported, async,
  *      status: 'ready', docstring_head? }`, and nameRange = `info.nameNode`'s range when given (decision
- *      113); SYMBOL kind `method` in a TYPE_DECL, `function` in the MODULE. Then one PARAM per param in
- *      order: id `PARAM:<method scope>.<name>`, range the param node's, properties `{ name, ordinal:
- *      param.ordinal, type_text?, default? }` (the ordinal is the param's own and can skip a number,
- *      decision 114), a HAS_PARAM edge from the METHOD, no SYMBOL (decision 91). Its body is not walked
- *      (Pass B; nested named declarations are never descended, decision 92).
+ *      113); SYMBOL kind `method` in a TYPE_DECL, `function` in the MODULE or a METHOD. Then one PARAM
+ *      per param in order: id `PARAM:<method scope>.<name>`, range the param node's, properties
+ *      `{ name, ordinal: param.ordinal, type_text?, default? }` (the ordinal is the param's own and can
+ *      skip a number, decision 114), a HAS_PARAM edge from the METHOD, no SYMBOL (decision 91). When
+ *      declared in a MODULE or TYPE_DECL, its body (`info.body.namedChildren`) is then scanned in source
+ *      order for nested declarations (controller decision 193 (4), amending decision 92): an `ERROR`
+ *      child is skipped unasked (no UNKNOWN); any other child is classified with container `'METHOD'`.
+ *      A TYPE_DECL or METHOD answer is emitted with container `'METHOD'` (`exported` always false;
+ *      nothing inside is walked: no nested TYPE_DECL header ERRORs or body, no nested METHOD body); a
+ *      MEMBER is skipped; an `undefined` answer is descended through `adapter.compoundChildren?.(child)`
+ *      at the same depth when it returns an array, and otherwise skipped.
  *    - MEMBER: properties `{ name, type_text?, visibility?, all_names? }` (all_names: a literal
  *      module-level `__all__`'s names, decision 134), and nameRange = `info.nameNode`'s range when
  *      given (decision 193); SYMBOL kind `variable`. Its value is not walked (Pass B). When
@@ -130,24 +136,30 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *    (`METHOD:C.label:1`), so I7 holds; it DEFINES the same SYMBOL, emitted once. Its descendants
  *    follow the same rule.
  * 3. Order (I3): nodes in source pre-order (the MODULE; each declaration, then its PARAMs, then its
- *    body's). After a declaration's node: its DECLARES edge, its SYMBOL and DEFINES edge, then each
- *    PARAM node and its HAS_PARAM edge, all before anything of the next one.
+ *    body's — for a METHOD, its nested declarations, each followed by its PARAMs, right after the
+ *    METHOD's own PARAMs and before the next container child). After a declaration's node: its DECLARES
+ *    edge, its SYMBOL and DEFINES edge, then each PARAM node and its HAS_PARAM edge, all before
+ *    anything of the next one.
  *
  * Budget (no hidden default, I17): the root is depth 0 and always visited; a container's child is one
- * deeper than the container (a top-level child 1, a top-level class's member 2), and a compound
- * statement's children are one deeper than the compound statement itself and each counted as visited
- * (stop-list 196). Before visiting a child, the walk stops if its depth exceeds `maxDepth` (limit
- * `maxDepth`) or if visiting it would make `astNodesVisited` exceed `maxNodes` (limit `maxNodes`),
- * checked in that order. Only container children (including a TYPE_DECL's header ERRORs and a compound
- * statement's children) count as visited (never a parameter or a body). The truncation names the limit,
- * its value, and the child's type and 0-based range; the whole walk stops there and what was built
- * stays.
+ * deeper than the container (a top-level child 1, a top-level class's member 2), a compound
+ * statement's children in a MODULE or TYPE_DECL are one deeper than the compound statement itself and
+ * each counted as visited (stop-list 196), and each nested declaration in a METHOD body is one visited
+ * child at its METHOD's depth plus one (compound statements between add no depth and are not counted;
+ * the body's other statements are never counted; decision 193 (4)). Before visiting a child, the walk
+ * stops if its depth exceeds `maxDepth` (limit `maxDepth`) or if visiting it would make
+ * `astNodesVisited` exceed `maxNodes` (limit `maxNodes`), checked in that order. Only container
+ * children (including a TYPE_DECL's header ERRORs, a MODULE or TYPE_DECL compound statement's children,
+ * and a METHOD's nested declarations) count as visited (never a parameter or a body itself). The
+ * truncation names the limit, its value, and the child's type and 0-based range; the whole walk stops
+ * there and what was built stays.
  *
- * 4. Pass B (pass-b.ts walkCalls) runs only when Pass A completed the file (I21), over every container
- *    child Pass A visited except an ERROR and a compound statement, in pre-order, each with what Pass A
- *    declared for it and the file's `importFallbacks` answer (`[]` when the adapter has none); it emits
- *    CALLs and IMPORTs (with their edges and ref sites) and returns the
- *    module-level exported import bindings for `interfaceHash`.
+ * 4. Pass B (pass-b.ts walkCalls) runs only when Pass A completed the file (I21), over every MODULE or
+ *    TYPE_DECL container child Pass A visited except an ERROR and a compound statement (nested
+ *    declarations in a METHOD body are not Pass B inputs, decision 193 (4)), in pre-order, each with
+ *    what Pass A declared for it and the file's `importFallbacks` answer (`[]` when the adapter has
+ *    none); it emits CALLs and IMPORTs (with their edges and ref sites) and returns the module-level
+ *    exported import bindings for `interfaceHash`.
  */
 export function walkFile(
   request: ExtractRequest,
@@ -195,7 +207,7 @@ export function walkFile(
   const maxNodes = budget?.maxNodes;
   const idCounts = new Map<string, number>();
   const unknownCounts = new Map<string, number>();
-  /** Pass B's input: every container child Pass A visited but an ERROR or a compound statement. */
+  /** Pass B's input: every MODULE or TYPE_DECL container child Pass A visited but an ERROR or a compound statement. */
   const visited: ContainerChild[] = [];
   /** Decision 166. Stays empty for an ERROR root, which never asks the adapter. */
   let importFallbacks: readonly ImportFallback[] = [];
@@ -254,6 +266,27 @@ export function walkFile(
     });
   }
 
+  function visitChild(node: SyntaxNode, depth: number): Truncation | undefined {
+    if (maxDepth !== undefined && depth > maxDepth) {
+      return {
+        limit: 'maxDepth',
+        limitValue: maxDepth,
+        droppedAtNodeType: node.type,
+        droppedRange: nodeRange(node),
+      };
+    }
+    if (maxNodes !== undefined && astNodesVisited + 1 > maxNodes) {
+      return {
+        limit: 'maxNodes',
+        limitValue: maxNodes,
+        droppedAtNodeType: node.type,
+        droppedRange: nodeRange(node),
+      };
+    }
+    astNodesVisited += 1;
+    return undefined;
+  }
+
   function emitTypeDecl(
     node: SyntaxNode,
     info: TypeDeclInfo,
@@ -266,12 +299,14 @@ export function walkFile(
       { kind: 'type', name: info.name },
     ];
     const id = mintId('TYPE_DECL', scope);
-    visited.push({
-      node,
-      container: ctx.containerKind,
-      containerId: ctx.parentId,
-      declared: { info, id, scope, params: [] },
-    });
+    if (ctx.containerKind !== 'METHOD') {
+      visited.push({
+        node,
+        container: ctx.containerKind,
+        containerId: ctx.parentId,
+        declared: { info, id, scope, params: [] },
+      });
+    }
 
     builder.addNode({
       label: 'TYPE_DECL',
@@ -284,7 +319,7 @@ export function walkFile(
       properties: {
         name: info.name,
         kind: info.kind,
-        exported: info.exported,
+        exported: ctx.containerKind === 'METHOD' ? false : info.exported,
         status: 'ready',
         structural: info.structural,
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
@@ -298,6 +333,8 @@ export function walkFile(
       properties: {},
     });
     defineSymbol('TYPE_DECL', id, descriptors, 'class');
+
+    if (ctx.containerKind === 'METHOD') return undefined;
 
     return walkContainer([...(info.headerErrors ?? []), ...(info.body?.namedChildren ?? [])], {
       containerKind: 'TYPE_DECL',
@@ -329,7 +366,7 @@ export function walkFile(
         kind: info.kind,
         signature: info.signature,
         params_count: info.params.length,
-        exported: info.exported,
+        exported: ctx.containerKind === 'METHOD' ? false : info.exported,
         async: info.async,
         status: 'ready',
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
@@ -412,29 +449,46 @@ export function walkFile(
     return { info, id, scope, params: [] };
   }
 
+  function scanMethodBody(
+    children: readonly SyntaxNode[],
+    ctx: ContainerContext,
+  ): Truncation | undefined {
+    const childDepth = ctx.depth + 1;
+    for (const child of children) {
+      if (child.type === 'ERROR') continue;
+
+      const info = adapter.classify(child, ctx.containerKind);
+      if (info === undefined) {
+        const compound = adapter.compoundChildren?.(child);
+        if (compound !== undefined) {
+          const truncated = scanMethodBody(compound, ctx);
+          if (truncated !== undefined) return truncated;
+        }
+        continue;
+      }
+
+      if (info.declares === 'MEMBER') continue;
+
+      const truncated = visitChild(child, childDepth);
+      if (truncated !== undefined) return truncated;
+
+      if (info.declares === 'TYPE_DECL') {
+        emitTypeDecl(child, info, ctx, childDepth);
+      } else {
+        emitMethod(child, info, ctx);
+      }
+    }
+    return undefined;
+  }
+
   function walkContainer(
     children: readonly SyntaxNode[],
     ctx: ContainerContext,
   ): Truncation | undefined {
     const childDepth = ctx.depth + 1;
     for (const child of children) {
-      if (maxDepth !== undefined && childDepth > maxDepth) {
-        return {
-          limit: 'maxDepth',
-          limitValue: maxDepth,
-          droppedAtNodeType: child.type,
-          droppedRange: nodeRange(child),
-        };
-      }
-      if (maxNodes !== undefined && astNodesVisited + 1 > maxNodes) {
-        return {
-          limit: 'maxNodes',
-          limitValue: maxNodes,
-          droppedAtNodeType: child.type,
-          droppedRange: nodeRange(child),
-        };
-      }
-      astNodesVisited += 1;
+      const truncated = visitChild(child, childDepth);
+      if (truncated !== undefined) return truncated;
 
       if (child.type === 'ERROR') {
         emitUnknown(child, ctx.scope);
@@ -445,8 +499,8 @@ export function walkFile(
       if (info === undefined) {
         const compound = adapter.compoundChildren?.(child);
         if (compound !== undefined) {
-          const truncated = walkContainer(compound, { ...ctx, depth: childDepth });
-          if (truncated !== undefined) return truncated;
+          const compoundTruncated = walkContainer(compound, { ...ctx, depth: childDepth });
+          if (compoundTruncated !== undefined) return compoundTruncated;
           continue;
         }
         visited.push({ node: child, container: ctx.containerKind, containerId: ctx.parentId });
@@ -455,18 +509,30 @@ export function walkFile(
 
       switch (info.declares) {
         case 'TYPE_DECL': {
-          const truncated = emitTypeDecl(child, info, ctx, childDepth);
-          if (truncated !== undefined) return truncated;
+          const bodyTruncated = emitTypeDecl(child, info, ctx, childDepth);
+          if (bodyTruncated !== undefined) return bodyTruncated;
           break;
         }
-        case 'METHOD':
+        case 'METHOD': {
+          const declared = emitMethod(child, info, ctx);
           visited.push({
             node: child,
             container: ctx.containerKind,
             containerId: ctx.parentId,
-            declared: emitMethod(child, info, ctx),
+            declared,
           });
+          if (info.body !== undefined) {
+            const bodyTruncated = scanMethodBody(info.body.namedChildren, {
+              containerKind: 'METHOD',
+              parentId: declared.id,
+              scope: declared.scope,
+              descriptors: [...ctx.descriptors, { kind: 'method', name: info.name }],
+              depth: childDepth,
+            });
+            if (bodyTruncated !== undefined) return bodyTruncated;
+          }
           break;
+        }
         case 'MEMBER': {
           visited.push({
             node: child,

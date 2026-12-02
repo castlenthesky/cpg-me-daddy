@@ -182,10 +182,14 @@ describe('base ref sites: one per positional dotted-name superclass (decision 12
     expect(file.refSites.map((s) => s.kind)).toEqual(['call', 'base', 'base', 'base']);
   });
 
-  it('a class inside a function body is not declared (decision 92): no base site', async () => {
+  // Controller decision 193 (4): a class in a function body is a nested TYPE_DECL, but no Pass B input.
+  it('a class inside a function body is declared (decision 193 (4)) but has no base site', async () => {
     const file = await extractOk(
       lines('def f():', '    class Local(Base):', '        pass', '    return Local'),
     );
+    expect(file.nodes.filter((n) => n.label === 'TYPE_DECL').map((n) => n.id)).toEqual([
+      T('f.Local'),
+    ]);
     expect(basesOf(file)).toEqual([]);
   });
 

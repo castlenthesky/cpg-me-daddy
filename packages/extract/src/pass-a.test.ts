@@ -449,8 +449,8 @@ describe('a TYPE_DECL and its body (decisions 92, 107)', () => {
   });
 });
 
-describe('what Pass A does not descend (decision 92)', () => {
-  it('never visits a METHOD body or a MEMBER value, and counts only container children', () => {
+describe('what Pass A does not descend (decision 92, amended by controller decision 193 (4))', () => {
+  it('scans a METHOD body only for nested declarations, never a MEMBER value; each nested one counts', () => {
     const inner = n('function_definition', [1, 4], [1, 20]);
     const body = n('block', [1, 4], [1, 20], [inner]);
     const value = n('call', [3, 4], [3, 9], [n('class_definition', [3, 4], [3, 9])]);
@@ -464,9 +464,86 @@ describe('what Pass A does not descend (decision 92)', () => {
     ]);
     const { adapter, calls } = scripted(table);
     const file = ok(extractFile(req(n('module', [0, 0], [4, 0], [fn, assign])), adapter));
-    expect(calls.map(([node]) => node)).toEqual([fn, assign]);
-    expect(file.nodes.map((x) => x.id)).toEqual([MOD, id('METHOD', 'f'), id('MEMBER', 'v')]);
-    expect(file.stats.astNodesVisited).toBe(3);
+    expect(calls).toEqual([
+      [fn, 'MODULE'],
+      [inner, 'METHOD'],
+      [assign, 'MODULE'],
+    ]);
+    expect(file.nodes.map((x) => x.id)).toEqual([
+      MOD,
+      id('METHOD', 'f'),
+      id('METHOD', 'f.inner'),
+      id('MEMBER', 'v'),
+    ]);
+    // The root, f, f.inner and v.
+    expect(file.stats.astNodesVisited).toBe(4);
+  });
+
+  it('in a METHOD body: an ERROR is skipped unasked, a MEMBER is not emitted, nothing nested is walked', () => {
+    const deeper = n('function_definition', [2, 8], [2, 20]);
+    const innerBody = n('block', [2, 8], [2, 20], [deeper]);
+    const inner = n('function_definition', [1, 4], [2, 20], [innerBody]);
+    const err = n('ERROR', [3, 4], [3, 6]);
+    const local = n('expression_statement', [4, 4], [4, 9]);
+    const kMethod = n('function_definition', [6, 8], [6, 20]);
+    const kBody = n('block', [6, 8], [6, 20], [kMethod]);
+    const kErr = n('ERROR', [5, 12], [5, 13]);
+    const k = n('class_definition', [5, 4], [6, 20], [kErr, kBody]);
+    const body = n('block', [1, 4], [6, 20], [inner, err, local, k]);
+    const fn = n('function_definition', [0, 0], [6, 20], [body]);
+    const table = new Map<SyntaxNode, DeclarationInfo>([
+      [fn, method('f', { body })],
+      [inner, method('inner', { body: innerBody })],
+      [deeper, method('deeper')],
+      [local, member('v')],
+      [k, typeDecl('K', kBody, { headerErrors: [kErr] })],
+      [kMethod, method('m')],
+    ]);
+    const { adapter, calls } = scripted(table);
+    const file = ok(extractFile(req(n('module', [0, 0], [7, 0], [fn])), adapter));
+    expect(calls).toEqual([
+      [fn, 'MODULE'],
+      [inner, 'METHOD'],
+      [local, 'METHOD'],
+      [k, 'METHOD'],
+    ]);
+    expect(file.nodes.map((x) => `${x.label} ${x.id}`)).toEqual([
+      `MODULE ${MOD}`,
+      `METHOD ${id('METHOD', 'f')}`,
+      `METHOD ${id('METHOD', 'f.inner')}`,
+      `TYPE_DECL ${id('TYPE_DECL', 'f.K')}`,
+    ]);
+    // The root, f, f.inner and f.K: no ERROR, no MEMBER, nothing inside f.inner or f.K.
+    expect(file.stats.astNodesVisited).toBe(4);
+  });
+
+  it('a nested declaration: DECLARES from its METHOD, exported false, a SYMBOL under the METHOD', () => {
+    const inner = n('function_definition', [1, 4], [1, 20]);
+    const local = n('class_definition', [2, 4], [2, 20]);
+    const body = n('block', [1, 4], [2, 20], [inner, local]);
+    const fn = n('function_definition', [0, 0], [2, 20], [body]);
+    const table = new Map<SyntaxNode, DeclarationInfo>([
+      [fn, method('f', { body })],
+      [inner, method('inner')],
+      [local, typeDecl('Local')],
+    ]);
+    const { adapter } = scripted(table);
+    const file = ok(extractFile(req(n('module', [0, 0], [3, 0], [fn])), adapter));
+    expect(
+      file.edges.filter((e) => e.type === 'DECLARES').map((e) => `${e.from.key} -> ${e.to.key}`),
+    ).toEqual([
+      `${MOD} -> ${id('METHOD', 'f')}`,
+      `${id('METHOD', 'f')} -> ${id('METHOD', 'f.inner')}`,
+      `${id('METHOD', 'f')} -> ${id('TYPE_DECL', 'f.Local')}`,
+    ]);
+    expect(file.symbols.map((s) => `${s.fqn} ${String(s.properties['kind'])}`)).toEqual([
+      '`m.py`/ module',
+      '`m.py`/f(). function',
+      '`m.py`/f().inner(). function',
+      '`m.py`/f().Local# class',
+    ]);
+    // The adapter said exported: true for both; the walker's rule decides.
+    expect(file.nodes.slice(2).map((x) => x.properties['exported'])).toEqual([false, false]);
   });
 
   it('a TYPE_DECL with no body declares nothing more', () => {

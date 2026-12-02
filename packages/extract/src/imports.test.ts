@@ -195,8 +195,12 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       `${id('MODULE:$root')} -> ${imp('$root', 4)}`,
       `${id('MODULE:$root')} -> ${imp('$root', 5)}`,
     ]);
-    // Pass A's four: MODULE -> K, K -> K.m, MODULE -> fn, MODULE -> p (an except block is no scope).
-    expect(declares).toHaveLength(13);
+    // Pass A's five: MODULE -> K, K -> K.m, MODULE -> fn, fn -> fn.inner (a nested def, controller
+    // decision 193 (4)), MODULE -> p (an except block is no scope).
+    expect(declares).toHaveLength(14);
+    expect(
+      declares.filter((e) => e.to.key === id('METHOD:fn.inner')).map((e) => e.from.key),
+    ).toEqual([id('METHOD:fn')]);
     expect(declares.every((e) => Object.keys(e.properties).length === 0)).toBe(true);
   });
 

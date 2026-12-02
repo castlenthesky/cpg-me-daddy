@@ -259,7 +259,7 @@ function paramSignature(node: SyntaxNode, name: string): string {
  *   then the name, then `: <type field text>` when the param has a `type` field, then ` = <value text>`
  *   when it has both `type` and `value` fields or `=<value text>` when it has only `value` (read from
  *   the raw fields, even when `typeText` or `defaultText` was omitted); anything else writes nothing.
- * - kind: in a TYPE_DECL `constructor` for `__init__`, else `method`; in the MODULE `function`.
+ * - kind: in a TYPE_DECL `constructor` for `__init__`, else `method`; in the MODULE or a METHOD `function`.
  * - exported: the name has no leading `_`. async: the node's text starts with `async` and whitespace.
  * - docstringHead (archive; a class's too): the body's first named child is an `expression_statement`
  *   whose first named child is a `string`; that text without its prefix letters and matching quotes

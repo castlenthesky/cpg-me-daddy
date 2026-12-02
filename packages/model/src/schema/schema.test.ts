@@ -89,10 +89,12 @@ describe('v1 schema shape', () => {
   });
 });
 
-describe('schema version 3 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 3 and assembles the registry', () => {
+// Version 4: controller decision 193 (4) (BMO-156 78b) descends nested declarations, which ids.ts's
+// known limitation (name-only scope frames) says raises a schema-version change.
+describe('schema version 4 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 4 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 3,
+      version: 4,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
