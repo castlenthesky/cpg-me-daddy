@@ -146,7 +146,9 @@ describe.skipIf(!available)('verify and inspect read FalkorDB, not memory (decis
     });
     expect(report.state).toBe('fail');
     expect(report.consumers).toEqual(['falkor']);
-    // The engine's memory store still holds a.ts: verify did not read it.
+    // The engine's memory store still holds a.ts: verify did not read it. (The session's close
+    // closed it; open() only lets the test read it again.)
+    await memory.open();
     expect((await memory.fileStates()).map((f) => f.file)).toContain('a.ts');
   });
 

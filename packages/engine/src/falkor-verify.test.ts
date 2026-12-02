@@ -179,7 +179,9 @@ describe('verify on a falkor session reads FalkorDB (decision 198b)', () => {
       localisedTo: ['.'],
     });
     expect(report.state).toBe('fail');
-    // The engine's own memory store still holds a.py: it is not what was read.
+    // The engine's own memory store still holds a.py: it is not what was read. (The session's
+    // close closed it; open() only lets a test read it again.)
+    await memory.open();
     expect((await memory.fileStates()).map((f) => f.file)).toContain('a.py');
   });
 
@@ -189,6 +191,8 @@ describe('verify on a falkor session reads FalkorDB (decision 198b)', () => {
     const memory = createMemoryStore({ id: 'memory' });
     const engine = falkor.engine(memory);
     await indexWith(engine, TARGET, root);
+    // indexWith's session closed the memory store; open() lets the test write behind the engine.
+    await memory.open();
     await memory.write(mergeFs({ removals: [wp('a.py'), wp('src')] }));
     const report = await verifyWith(engine, TARGET, root);
     expect(checkOf(report, 'filesystem-reconciliation')).toMatchObject({

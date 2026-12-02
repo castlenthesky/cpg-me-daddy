@@ -112,8 +112,11 @@ describe('ci.yml', () => {
     // vitest resolves @cpg/* through each package's dist, so the store and its references build
     // first; the filter selects every *.integration.test.ts, and no other test file. One file at a
     // time (round two, review): the ceiling suite's samples share cpg-test with no other suite.
+    // Sprint 81 (decision 198c): verify's suite runs on cpg-test through the engine, which parses
+    // python on the native addon, so the addon and the engine (and its references) build too.
     expect(pkg.scripts['test:falkordb']).toBe(
-      'tsc -b packages/store && vitest run --no-file-parallelism .integration.test.ts',
+      'node tools/build-native.mjs --if-missing && tsc -b packages/store packages/engine && ' +
+        'vitest run --no-file-parallelism .integration.test.ts',
     );
     const compose = parse(readFileSync(join(REPO, 'docker/falkordb.yml'), 'utf8'));
     const { falkordb } = compose.services;
@@ -127,6 +130,10 @@ describe('ci.yml', () => {
 
   // BMO-154 unit 2 (decision 180c): test:vscode-host runs `bun run compile`, which builds the addon
   // when native/dist has none and copies it into the extension's install.
+  it('installs the pinned Rust toolchain and the cargo cache before test:falkordb (sprint 81)', () => {
+    expect(rustProblems(ci.jobs.falkordb, 'bun run test:falkordb')).toEqual([]);
+  });
+
   it('installs the pinned Rust toolchain and the cargo cache before test:vscode-host (BMO-154 unit 2)', () => {
     expect(
       rustProblems(
