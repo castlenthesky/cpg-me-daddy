@@ -56,7 +56,7 @@ function classify(message: unknown): Incoming | undefined {
   return { kind: 'response', id, outcome: { ok: true, result: message['result'] ?? null } };
 }
 
-function defaultServerRequest(method: string, params: unknown): unknown {
+export function defaultServerRequest(method: string, params: unknown): unknown {
   if (method !== 'workspace/configuration') return null;
   const items = isRecord(params) && Array.isArray(params['items']) ? params['items'] : [];
   return items.map(() => ({}));
