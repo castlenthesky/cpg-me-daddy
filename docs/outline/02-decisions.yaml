@@ -410,6 +410,36 @@ new_decisions:
     reopen_when: "the A2 report on a real workspace is mostly false positives for a reason the graph cannot fix before U8"
     unit: U6d
 
+  - id: ND-13
+    title: Parsing moves to a Rust tree-sitter producer over Node-API (VD-32 reopened)
+    decided_on: 2026-12-01
+    decided_by: owner
+    statement: >
+      (1) C-PARSE's parser becomes a Rust crate (packages/parse/native: tree-sitter 0.27.0, the python
+      grammar compiled in) loaded through Node-API. A parse fills a flat table of node rows that a JS
+      SyntaxNode adapter in @cpg/parse reads, one fresh object per access; the extractor is unchanged.
+      (2) No wasm fallback: the addon is built for linux-x64 and darwin-arm64 only (controller decision
+      170), and any other host gets a load error that names it and the supported platforms. (3) The
+      tree-sitter runtime is pinned to web-tree-sitter's (0.27.0) and the grammar to the one
+      @vscode/tree-sitter-wasm 0.3.1 ships (tree-sitter-python 0.25.0), and the native trees are held equal
+      to web-tree-sitter's node by node in CI until web-tree-sitter is removed.
+    owner_words: "Reopen the decision on webassembly. We'll build on the napi. Open a linear ticket for the port of the parser to rust ... Do that rewrite now."
+    rationale: >
+      Spike 66 (BMO-154) measured option (c), parse in Rust and read a flat table in JS, on yggdrasil's 496
+      Python files: the full index 419 -> 367 MB peak and 3.29 -> 2.71 s (the controller re-measured
+      413 -> 378 MB and 3.40 -> 2.79 s), with identical extraction. The segfault VD-32 cites did not
+      recur: the napi-rs addon ran the whole corpus, and so did the npm `tree-sitter` 0.25.1 binding, whose
+      peak (171 MB against 61 for the same walk) is why that binding is not the path. The same producer
+      built for wasm32 keeps the time and loses the memory (402 MB).
+    consequences:
+      - a Rust toolchain builds the addon locally (`bun run build:native`) and in CI (pinned rustc)
+      - a native crash takes down the host process, which wasm could not do
+      - a tree-sitter runtime bump is deliberate and gated by the equivalence suite (spike 66 finding 3)
+      - win32 and linux-arm64 wait for a later decision; the VSIX carries both supported addons (BMO-154 unit 3)
+    amends: VD-32
+    reopen_when: "the native trees differ from web-tree-sitter's on a corpus the equivalence suite does not cover, or a supported platform cannot load the addon"
+    unit: BMO-154 (unit 1 the crate, loader and adapter; unit 2 ParseService on it; unit 3 the VSIX)
+
 vision_decisions:
   # 2026-09-11 session; status reconciled 2026-09-16 (LA1) and against DQ/F/ND above.
   - { id: VD-01, text: "Cypher is a hard requirement.", status: in-force, note: "Scope was narrowed to the FalkorDB tier; HO-b rank 3 restores its reach at U5." }
@@ -444,6 +474,8 @@ vision_decisions:
   - { id: VD-30, text: "Visualization as separate relocatable VS Code views + editor tab.", status: amended, by: [AM-2, ND-3] }
   - { id: VD-31, text: "Node ids path:kind:qualifiedScopePath[:ordinal|:bodyHash]; no file content hash in ids.", status: in-force, note: "Confirmed by DQ-02." }
   - { id: VD-32, text: "web-tree-sitter (wasm); trees cached for open docs + LRU(100).", status: in-force, note: "Native rejected on a measured segfault; 1.6x native speed buys nothing against the budget." }
+  # VD-32 reopened (owner, 2026-12-01; controller decision 171): the entry above is kept as first written.
+  - { id: VD-32-reopened, of: VD-32, status: amended, by: [ND-13], note: "Native chosen after spike 66: a Rust tree-sitter producer over Node-API, read through a flat node table, no wasm fallback (ND-13); the measured segfault did not recur in spike 66. web-tree-sitter serves ParseService until BMO-154 unit 2." }
   - { id: VD-33, text: "@parcel/watcher is the watcher; VS Code events are hints only.", status: in-force, note: "Under P-A the host never supplies producer input; the VS Code watcher backend is not used by the producer." }
   - { id: VD-34, text: "SYMBOL.fqn uses SCIP descriptor grammar; SCIP indexers are the golden oracle; TS compiler API is the live precise upgrade path.", status: amended, note: "Oracle role stands (AM-4); the live path is now the headless language-server subprocess (U8) and tsserver (U9)." }
   - { id: VD-35, text: "MCP shim is dual-era (SDK v2 serveStdio), explicit --workspace, <= 12 tools.", status: in-force, note: "Re-verify 'no host ships a modern client' before building (AM-6 is time-sensitive)." }

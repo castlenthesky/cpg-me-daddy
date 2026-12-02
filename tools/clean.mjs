@@ -13,6 +13,8 @@ const targets = [
   '.stryker-tmp',
   '.turbo',
   'node_modules/.cache/turbo',
+  // The native addon's copy (tools/build-native.mjs); cargo's own target/ stays, as node_modules does.
+  'packages/parse/native/dist',
   ...['packages', 'apps'].flatMap((tier) =>
     readdirSync(`${ROOT}/${tier}`, { withFileTypes: true })
       .filter((d) => d.isDirectory())

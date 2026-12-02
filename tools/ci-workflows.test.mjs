@@ -15,6 +15,30 @@ const mutation = workflow('mutation.yml');
 const BY_HAND = "${{ github.event_name == 'workflow_dispatch' && inputs.full }}";
 const runs = (job) => job.steps.map((step) => step.run).filter(Boolean);
 
+// BMO-154 (controller decision 172c): a job that builds @cpg/parse's Rust napi addon, through
+// `bun run check` (turbo's //#build:native) or `bun run build:native`, first installs rustc 1.100.1
+// with dtolnay/rust-toolchain pinned by commit (it has no 1.100.1 ref) and caches cargo with
+// Swatinem/rust-cache pinned by version, for the crate in packages/parse/native.
+function rustProblems(job, command) {
+  const at = (pred) => job.steps.findIndex(pred);
+  const toolchain = at((step) => /^dtolnay\/rust-toolchain@[0-9a-f]{40}$/.test(step.uses ?? ''));
+  const cache = at((step) => /^Swatinem\/rust-cache@v\d+\.\d+\.\d+$/.test(step.uses ?? ''));
+  const run = at((step) => step.run === command);
+  const checkout = at((step) => step.uses?.startsWith('actions/checkout@'));
+  const problems = [];
+  if (toolchain < 0) problems.push('no dtolnay/rust-toolchain pinned by commit');
+  else if (job.steps[toolchain].with?.toolchain !== '1.100.1')
+    problems.push('rustc is not 1.100.1');
+  if (cache < 0) problems.push('no Swatinem/rust-cache pinned by version');
+  else if (job.steps[cache].with?.workspaces !== 'packages/parse/native')
+    problems.push('the cargo cache is not for packages/parse/native');
+  if (run < 0) problems.push(`no step runs ${command}`);
+  if (!(toolchain < cache && cache < run)) problems.push(`not toolchain, cache, then ${command}`);
+  // rust-cache keys on packages/parse/native/Cargo.lock, so the checkout comes first.
+  if (!(checkout >= 0 && checkout < cache)) problems.push('the cargo cache before the checkout');
+  return problems;
+}
+
 describe('ci.yml', () => {
   it('runs check on every event, and gates and vscode-host, as before, only by hand with full', () => {
     const conditions = Object.fromEntries(Object.entries(ci.jobs).map(([id, job]) => [id, job.if]));
@@ -32,9 +56,25 @@ describe('ci.yml', () => {
       'xvfb-run -a bun run test:vscode-host --label ${{ matrix.pin }}',
     );
   });
+
+  it('installs a pinned Rust toolchain and the cargo cache before check and check:gates (BMO-154)', () => {
+    expect(rustProblems(ci.jobs.check, 'bun run check')).toEqual([]);
+    expect(rustProblems(ci.jobs.gates, 'bun run check:gates')).toEqual([]);
+  });
 });
 
 describe('mutation.yml', () => {
+  it('builds the native addon, with the pinned toolchain, before Stryker and before check:gates', () => {
+    const stryker = mutation.jobs.mutation;
+    expect(rustProblems(stryker, 'bun run build:native')).toEqual([]);
+    expect(runs(stryker)).toEqual([
+      'bun install --frozen-lockfile',
+      'bun run build:native',
+      'bun run test:mutation',
+    ]);
+    expect(rustProblems(mutation.jobs.gates, 'bun run check:gates')).toEqual([]);
+  });
+
   it('runs every prove-gates case weekly, over the full history, whatever Stryker does', () => {
     expect(mutation.on.schedule).toHaveLength(1);
     const [id, ...others] = Object.keys(mutation.jobs).filter((key) =>

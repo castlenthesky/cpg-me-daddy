@@ -12,7 +12,8 @@ export default {
   // Agent config is not needed in the sandbox, and .claude/* are symlinks into .agents/ whose
   // targets are empty dirs that git does not keep, so a fresh checkout cannot copy them. .vscode-test
   // is a gigabyte of downloaded VS Code.
-  ignorePatterns: ['.claude', '.agents', '.vscode-test'],
+  // cargo's build state for the native addon (BMO-154) (about 150 MB) is never read by a test.
+  ignorePatterns: ['.claude', '.agents', '.vscode-test', 'packages/parse/native/target'],
   // Re-tests only mutants whose code or tests changed. The file lives in reports/ (gitignored);
   // CI should cache it between runs.
   incremental: true,
