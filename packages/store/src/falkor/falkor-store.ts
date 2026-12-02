@@ -2,14 +2,12 @@
 // planner. The archive's FalkorGraphStore (27361a3 packages/engine/src/store/falkordb-store.ts) ran
 // planDelta's ops one by one and computed its counts from the delta; this is rebuilt on today's seam
 // with MemoryStore (packages/sink/src/memory-graph-store.ts, file-writes.ts) as the reference
-// behaviour: one round trip per plan, counts from the server's reply.
-// REAL: open/close, write (stale-seq, revision-unchanged, shape checks, execution, receipt, audit),
-// fileStates, nodeKeys, stats, readFile, staleNodes, read, schemaVersion, auditLog, capabilities,
-// readAll.
+// behaviour: one command per file op in every outcome (controller decision 200), counts from the
+// server's reply.
+// REAL: open/close, write (one command per replace-file/delete-file in every outcome, decision 200;
+// shape checks, execution, receipt, audit), fileStates, nodeKeys, stats, readFile, staleNodes,
+// read, schemaVersion, auditLog, capabilities, readAll.
 // SEAT: overlayWriter (U10).
-// KNOWN GAP (U5.1.2 acceptance "ONE round trip for replace-file"): the stale-seq and
-// revision-unchanged pre-read costs 1-3 RO_QUERY round trips before the one write statement. The
-// statement re-checks the seq itself, so the pre-read is an optimisation, not the guard.
 
 import type {
   EdgeType,
@@ -27,10 +25,10 @@ import type {
   FileState,
   NodeRow,
   OverlayWriter,
-  Properties,
   StaleNode,
   StoreCapabilities,
   WriteOp,
+  WritePlan,
   WritePlanner,
   WriteReceipt,
 } from '../contract';
@@ -41,6 +39,7 @@ import {
   DEFAULT_MAX_ROWS_PER_STATEMENT,
   FILE_CODE_REVISION,
   FILE_CODE_SEQ,
+  planFileOutcome,
   WHOLE_GRAPH_CONFIRM,
 } from './cypher';
 import { toStoreError } from './timeout';
@@ -59,39 +58,11 @@ const NODE_LABEL_BY_NAME: ReadonlyMap<string, NodeLabel> = new Map(
 const EDGE_TYPE_BY_NAME: ReadonlyMap<string, EdgeType> = new Map(
   EDGE_TYPES.map((spec): [string, EdgeType] => [spec.type, spec.type]),
 );
-/** The resolve edges decision 138 compares. */
-const RESOLVE_EDGE_TYPES: readonly string[] = ['CALLS', 'IMPORTS', 'INHERITS_FROM'];
-/** The resolution carrier decision 148 compares. */
-const RESOLVE_NODE_PROPERTIES: readonly string[] = [
-  'resolution_status',
-  'resolution_reason',
-  'target_module',
-];
-
 // Every statement below is a constant: values reach Cypher only as parameters (INV-9). Two-MATCH
-// statements carry a WITH barrier (INV-22). None writes except SEQ_ADVANCE, which only SETs.
+// statements carry a WITH barrier (INV-22). None writes.
 // The code tier's record lives on FILE as two bookkeeping properties the planner writes
 // (FILE_CODE_SEQ, FILE_CODE_REVISION); FileState.revision_id stays the walker's FILE.revision_id,
 // as in MemoryStore. readFile hides the two (they are not schema properties).
-const FILE_RECORD =
-  `MATCH (f:FILE {path: $file}) RETURN f.${FILE_CODE_SEQ} AS seq, ` +
-  `f.${FILE_CODE_REVISION} AS revision_id LIMIT 1`;
-const STORED_RESOLVE_EDGES =
-  'MATCH (n:CPG {file: $file})-[r]->(m) WHERE type(r) IN $types ' +
-  'RETURN n.id AS fromKey, type(r) AS type, labels(m) AS toLabels, ' +
-  'm.id AS toId, m.fqn AS toFqn, m.path AS toPath, m.name AS toName, properties(r) AS props';
-const STORED_CARRIERS =
-  'MATCH (n:CPG {file: $file}) RETURN n.id AS id, ' +
-  'n.resolution_status AS resolution_status, n.resolution_reason AS resolution_reason, ' +
-  'n.target_module AS target_module';
-/**
- * Decision 98: a revision-unchanged write still advances FileState.seq. Guarded like the planner's
- * file statements (INV-13): a seq another writer passed since the pre-read advances nothing and
- * returns no row.
- */
-const SEQ_ADVANCE =
-  `MATCH (f:FILE {path: $file}) WHERE coalesce(f.${FILE_CODE_SEQ}, -1) < $seq ` +
-  `SET f.${FILE_CODE_SEQ} = $seq RETURN f.${FILE_CODE_SEQ} AS seq`;
 const FILE_STATES =
   'MATCH (f:FILE) OPTIONAL MATCH (n:CPG {file: f.path}) ' +
   `RETURN f.path AS file, f.${FILE_CODE_SEQ} AS seq, f.revision_id AS revision_id, ` +
@@ -125,7 +96,6 @@ const READ_ALL_EDGES =
 
 type Row = Readonly<Record<string, unknown>>;
 type FileOp = Extract<WriteOp, { readonly kind: 'replace-file' | 'delete-file' }>;
-type ReplaceFileOp = Extract<WriteOp, { readonly kind: 'replace-file' }>;
 
 function byCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -133,29 +103,6 @@ function byCodeUnit(a: string, b: string): number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function jsonEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((item, index) => jsonEqual(item, b[index]));
-  }
-  if (isRecord(a) && isRecord(b)) {
-    const aKeys = Object.keys(a);
-    return (
-      aKeys.length === Object.keys(b).length &&
-      aKeys.every((key) => Object.hasOwn(b, key) && jsonEqual(a[key], b[key]))
-    );
-  }
-  return false;
-}
-
-function prune(properties: Properties): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(properties)) {
-    if (value !== null && value !== undefined) out[key] = value;
-  }
-  return out;
 }
 
 /** The node label among `labels` (never the :CPG co-label); undefined when none is a schema label. */
@@ -287,39 +234,6 @@ function edgeKey(fromKey: string, type: string, toLabel: string, toKey: string):
   return JSON.stringify([fromKey, type, toLabel, toKey]);
 }
 
-function mergeInto(
-  map: Map<string, Record<string, unknown>>,
-  key: string,
-  props: Properties,
-): void {
-  const pruned = prune(props);
-  const existing = map.get(key);
-  map.set(key, existing !== undefined ? { ...existing, ...pruned } : pruned);
-}
-
-function mapsEqual(
-  a: ReadonlyMap<string, Record<string, unknown>>,
-  b: ReadonlyMap<string, Record<string, unknown>>,
-): boolean {
-  if (a.size !== b.size) return false;
-  for (const [key, value] of a) {
-    const other = b.get(key);
-    if (other === undefined || !jsonEqual(value, other)) return false;
-  }
-  return true;
-}
-
-function carrierOf(properties: Properties): Record<string, unknown> | undefined {
-  let out: Record<string, unknown> | undefined;
-  for (const name of RESOLVE_NODE_PROPERTIES) {
-    const value = properties[name];
-    if (value === null || value === undefined) continue;
-    out ??= {};
-    out[name] = value;
-  }
-  return out;
-}
-
 /** MemoryStore's not-applied receipt: statementCount 1, as INV-3 types every file write. */
 function notAppliedReceipt(
   notApplied: NonNullable<WriteReceipt['notApplied']>,
@@ -334,12 +248,6 @@ function notAppliedReceipt(
     statementCount: 1,
     durationMs,
   };
-}
-
-/** The FILE's presence and the code tier's record on it (seq undefined: never code-written). */
-interface FileRecord {
-  readonly seq: number | undefined;
-  readonly revision_id: string | undefined;
 }
 
 function contextOf(op: WriteOp): string {
@@ -379,29 +287,33 @@ function entryAuditRow(row: Row, at: () => number, calledBy: string): AuditEntry
 
 /**
  * write(op): STORE_NOT_OPEN before open(). A replace-file or delete-file is first validated (seq a
- * non-negative safe integer, file a WorkspacePath other than '.'; WRITE_SHAPE_VIOLATION) and checked
- * against its FILE's stored seq (seq <= stored: applied:false stale-seq, INV-13) and, for a
- * replace-file, revision-unchanged (decisions 138/148: revision AND resolve edges AND resolution
- * carrier equal; it still advances the stored seq, decision 98), all read through roQuery. That
- * pre-read is a fast path: the planned statement (and SEQ_ADVANCE) re-check the FILE and the seq
- * atomically, and a statement that returns no row wrote nothing: re-read, it is applied:false
- * stale-seq, or WRITE_SHAPE_VIOLATION when a replace-file's FILE is gone (never applied:true). Then
- * plan(op): replace-file/delete-file with statements.length !== 1 -> WRITE_SHAPE_VIOLATION, and a
- * whole-graph scope without allowDropGraph and the confirm token -> UNSAFE_DELETE_REFUSED (INV-7),
- * both before anything reaches the server. Each statement is one client call (query, or roQuery when
- * readOnly) with its own timeoutMs. Receipt counts come from the reply metadata (Nodes created, Nodes
- * deleted, Relationships created), never from the op; removedSymbolIds from a `removedSymbolIds`
- * column a statement returns, sorted and deduplicated, present only when non-empty. The counts are
- * net of the INV-25 sweep's transient scaffold, which the statement returns as `sweepScaffoldNodes`
- * and `sweepScaffoldEdges` (controller decision 196), so they equal MemoryStore's for the same op.
- * One AuditEntry per destructive write (INV-8), except a merge-filesystem's 'entries' scope
- * (controller decision 178): MemoryStore's audit, one entry per removal path, from each row a
- * statement returns with a string `path`, a boolean `subtree` and a number `deleted` (cypher.ts
- * REMOVED_ROWS): scope `{ kind: 'subtree', directory: path }` when subtree, else
- * `{ kind: 'file', file: path }`, nodesDeleted `deleted`, calledBy the op kind, appended in row
- * order as each statement lands, so a chunked op that fails later still audits what it removed. A
- * failure is mapped by toStoreError and thrown, never reported as applied (the server's one atomic
- * statement leaves the prior subgraph intact, INV-20).
+ * non-negative safe integer, file a WorkspacePath other than '.'; WRITE_SHAPE_VIOLATION), then
+ * reaches FalkorDB as ONE command in every outcome (controller decision 200): the planner's one
+ * statement, or `planFileOutcome(op, queryTimeoutMs)` when the planner throws, plans a whole-graph
+ * scope without allowDropGraph and the confirm token (UNSAFE_DELETE_REFUSED, INV-7), or plans a
+ * statement count other than 1 (WRITE_SHAPE_VIOLATION, INV-3). The one statement decides the
+ * outcome atomically in MemoryStore's order and returns ONE row (`outcome`, `storedSeq`, `written`,
+ * and sweep columns): `stale-seq` (number `storedSeq`) -> `applied:false` receipt (INV-13);
+ * `revision-unchanged` (replace-file only; stored seq advanced inside the statement, decisions 98,
+ * 138, 148) -> `applied:false` receipt; `no-file` (replace-file only) -> WRITE_SHAPE_VIOLATION;
+ * `applied` with no plan -> throws the planner's refusal unchanged; `applied` with `written === 1`
+ * -> applied receipt and audit; any other reply (not one record row, non-applied with `written`
+ * other than 0, unknown outcome, `applied` with `written` other than 1) -> BACKEND, never a
+ * receipt. A merge-filesystem or merge-singleton plans, refuses an unsafe whole-graph scope
+ * (INV-7), and sends each statement as one client call (query, or roQuery when readOnly) with its
+ * own timeoutMs. Receipt counts come from the reply metadata (Nodes created, Nodes deleted,
+ * Relationships created), never from the op; removedSymbolIds from a `removedSymbolIds` column a
+ * statement returns, sorted and deduplicated, present only when non-empty. The counts are net of
+ * the INV-25 sweep's transient scaffold, which the statement returns as `sweepScaffoldNodes` and
+ * `sweepScaffoldEdges` (controller decision 196), so they equal MemoryStore's for the same op. One
+ * AuditEntry per destructive write (INV-8), except a merge-filesystem's 'entries' scope (controller
+ * decision 178): MemoryStore's audit, one entry per removal path, from each row a statement returns
+ * with a string `path`, a boolean `subtree` and a number `deleted` (cypher.ts REMOVED_ROWS): scope
+ * `{ kind: 'subtree', directory: path }` when subtree, else `{ kind: 'file', file: path }`,
+ * nodesDeleted `deleted`, calledBy the op kind, appended in row order as each statement lands, so a
+ * chunked op that fails later still audits what it removed. A failure is mapped by toStoreError and
+ * thrown, never reported as applied (the server's one atomic statement leaves the prior subgraph
+ * intact, INV-20).
  */
 export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
   // REAL
@@ -442,66 +354,6 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
     }
   }
 
-  async function fileRecord(file: WorkspacePath): Promise<FileRecord | undefined> {
-    const [row] = await ro(FILE_RECORD, { file }, `read FILE ${file}`);
-    if (row === undefined) return undefined;
-    const seq = row['seq'];
-    const revision = row['revision_id'];
-    return {
-      seq: typeof seq === 'number' ? seq : undefined,
-      revision_id: typeof revision === 'string' ? revision : undefined,
-    };
-  }
-
-  async function resolveOutputEqual(op: ReplaceFileOp): Promise<boolean> {
-    const stored = new Map<string, Record<string, unknown>>();
-    const edgeRows = await ro(
-      STORED_RESOLVE_EDGES,
-      { file: op.file, types: RESOLVE_EDGE_TYPES },
-      `read resolve edges ${op.file}`,
-    );
-    for (const row of edgeRows) {
-      const fromKey = row['fromKey'];
-      const type = row['type'];
-      const toLabel = labelOf(row['toLabels']);
-      if (typeof fromKey !== 'string' || typeof type !== 'string' || toLabel === undefined)
-        continue;
-      const toKey = keyOf(toLabel, {
-        id: row['toId'],
-        fqn: row['toFqn'],
-        path: row['toPath'],
-        name: row['toName'],
-      });
-      if (toKey === undefined) continue;
-      const props = row['props'];
-      mergeInto(stored, edgeKey(fromKey, type, toLabel, toKey), isRecord(props) ? props : {});
-    }
-    const incoming = new Map<string, Record<string, unknown>>();
-    for (const edge of op.edges) {
-      if (!RESOLVE_EDGE_TYPES.includes(edge.type)) continue;
-      mergeInto(
-        incoming,
-        edgeKey(edge.fromKey, edge.type, edge.toLabel, edge.toKey),
-        edge.properties,
-      );
-    }
-    if (!mapsEqual(stored, incoming)) return false;
-
-    const storedCarrier = new Map<string, Record<string, unknown>>();
-    for (const row of await ro(STORED_CARRIERS, { file: op.file }, `read carrier ${op.file}`)) {
-      const id = row['id'];
-      const carrier = carrierOf(row);
-      if (typeof id === 'string' && carrier !== undefined) storedCarrier.set(id, carrier);
-    }
-    const incomingCarrier = new Map<string, Record<string, unknown>>();
-    for (const row of op.nodes) {
-      if (NODE_SPEC_BY_LABEL.get(row.label)?.ownership !== 'file-owned') continue;
-      const carrier = carrierOf(row.properties);
-      if (carrier !== undefined) incomingCarrier.set(row.key, carrier);
-    }
-    return mapsEqual(storedCarrier, incomingCarrier);
-  }
-
   async function run(
     cypher: string,
     params: Readonly<Record<string, unknown>>,
@@ -518,23 +370,8 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
     }
   }
 
-  /**
-   * Runs plan(op). For a replace-file or delete-file the one statement carries its own seq guard
-   * (cypher.ts) and RETURNs a row only when it wrote: writeFileOp passes `onNoRow`, and a reply
-   * with no row returns its receipt instead (nothing written, no audit entry).
-   */
-  async function execute(
-    op: WriteOp,
-    start: number,
-    onNoRow?: () => Promise<WriteReceipt>,
-  ): Promise<WriteReceipt> {
-    const plan = planner.plan(op);
-    if ((op.kind === 'replace-file' || op.kind === 'delete-file') && plan.statements.length !== 1) {
-      throw storeError(
-        'WRITE_SHAPE_VIOLATION',
-        `${contextOf(op)} planned ${plan.statements.length} statements; it must be exactly 1 (INV-3)`,
-      );
-    }
+  /** UNSAFE_DELETE_REFUSED for a whole-graph scope without allowDropGraph and the token (INV-7). */
+  function refuseUnsafe(plan: WritePlan): void {
     const scope = plan.destructive;
     if (
       scope?.kind === 'whole-graph' &&
@@ -545,16 +382,14 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
         'a whole-graph delete needs allowDropGraph and the confirm token (INV-7)',
       );
     }
+  }
 
-    let nodesWritten = 0;
-    let edgesWritten = 0;
-    let nodesDeleted = 0;
-    let scaffoldNodes = 0;
-    let scaffoldEdges = 0;
-    const removed = new Set<string>();
-    let rows = 0;
-    // Sequential by design: merge-filesystem chunks land in order. A replace-file or delete-file
-    // is one statement, so one round trip (INV-3).
+  /** Runs plan(op) for a merge-filesystem or merge-singleton, statement by statement. */
+  async function execute(op: WriteOp, start: number): Promise<WriteReceipt> {
+    const plan = planner.plan(op);
+    refuseUnsafe(plan);
+    const replies: Timed<Row>[] = [];
+    // Sequential by design: merge-filesystem chunks land in order.
     for (const statement of plan.statements) {
       const reply = await run(
         statement.cypher,
@@ -563,30 +398,44 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
         statement.readOnly,
         contextOf(op),
       );
-      nodesWritten += metaCount(reply.meta, 'Nodes created');
-      nodesDeleted += metaCount(reply.meta, 'Nodes deleted');
-      edgesWritten += metaCount(reply.meta, 'Relationships created');
-      rows += reply.data.length;
-      for (const row of reply.data) {
-        scaffoldNodes += nonNegativeInt(row['sweepScaffoldNodes']);
-        scaffoldEdges += nonNegativeInt(row['sweepScaffoldEdges']);
-        const ids = row['removedSymbolIds'];
-        if (Array.isArray(ids)) {
-          for (const id of ids) if (typeof id === 'string') removed.add(id);
-        }
-      }
-      if (scope?.kind === 'entries') {
+      replies.push(reply);
+      if (plan.destructive?.kind === 'entries') {
         for (const row of reply.data) {
           const entry = entryAuditRow(row, now, op.kind);
           if (entry !== undefined) audit.push(entry);
         }
       }
     }
+    return applied(op, plan, replies, start);
+  }
 
-    if (onNoRow !== undefined && rows === 0) return onNoRow();
-    nodesWritten -= scaffoldNodes;
-    nodesDeleted -= scaffoldNodes;
-    edgesWritten -= scaffoldEdges;
+  /** The applied receipt from the replies, and the audit entry of a destructive scope (INV-8). */
+  function applied(
+    op: WriteOp,
+    plan: WritePlan,
+    replies: readonly Timed<Row>[],
+    start: number,
+  ): WriteReceipt {
+    let nodesWritten = 0;
+    let edgesWritten = 0;
+    let nodesDeleted = 0;
+    const removed = new Set<string>();
+    for (const reply of replies) {
+      nodesWritten += metaCount(reply.meta, 'Nodes created');
+      nodesDeleted += metaCount(reply.meta, 'Nodes deleted');
+      edgesWritten += metaCount(reply.meta, 'Relationships created');
+      for (const row of reply.data) {
+        const scaffoldNodes = nonNegativeInt(row['sweepScaffoldNodes']);
+        nodesWritten -= scaffoldNodes;
+        nodesDeleted -= scaffoldNodes;
+        edgesWritten -= nonNegativeInt(row['sweepScaffoldEdges']);
+        const ids = row['removedSymbolIds'];
+        if (Array.isArray(ids)) {
+          for (const id of ids) if (typeof id === 'string') removed.add(id);
+        }
+      }
+    }
+    const scope = plan.destructive;
     if (scope !== undefined && scope.kind !== 'entries') {
       audit.push({ at: now(), scope, nodesDeleted, calledBy: op.kind });
     }
@@ -601,57 +450,63 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
     };
   }
 
+  /** Executes a replace-file or delete-file as one command in every outcome (decision 200). */
   async function writeFileOp(op: FileOp, start: number): Promise<WriteReceipt> {
     assertFileOpShape(op);
-    const record = await fileRecord(op.file);
-    if (record?.seq !== undefined && op.seq <= record.seq) {
+    let plan: WritePlan | undefined;
+    let refusal: unknown;
+    try {
+      plan = planner.plan(op);
+      refuseUnsafe(plan);
+      if (plan.statements.length !== 1) {
+        throw storeError(
+          'WRITE_SHAPE_VIOLATION',
+          `${contextOf(op)} planned ${plan.statements.length} statements; it must be exactly 1 (INV-3)`,
+        );
+      }
+    } catch (error) {
+      plan = undefined;
+      refusal = error;
+    }
+    const statement = plan?.statements[0] ?? planFileOutcome(op, queryTimeoutMs);
+    const reply = await run(
+      statement.cypher,
+      statement.params,
+      statement.timeoutMs,
+      statement.readOnly,
+      contextOf(op),
+    );
+    const [first] = reply.data;
+    const row = reply.data.length === 1 && isRecord(first) ? first : undefined;
+    const outcome = row?.['outcome'];
+    const storedSeq = row?.['storedSeq'];
+    const wrote = row?.['written'];
+    if (outcome !== 'applied' && wrote !== 0) {
+      throw storeError('BACKEND', `${contextOf(op)}: ${String(outcome)} yet written`);
+    }
+    if (outcome === 'stale-seq' && typeof storedSeq === 'number') {
       return notAppliedReceipt(
-        { reason: 'stale-seq', current: record.seq },
+        { reason: 'stale-seq', current: storedSeq },
         Math.max(0, now() - start),
       );
     }
-    if (
-      op.kind === 'replace-file' &&
-      record?.seq !== undefined &&
-      record.revision_id === op.revision_id &&
-      (await resolveOutputEqual(op))
-    ) {
-      const advanced = await run(
-        SEQ_ADVANCE,
-        { file: op.file, seq: op.seq },
-        queryTimeoutMs,
-        false,
-        `advance seq ${op.file}`,
-      );
-      if (advanced.data.length === 0) return notWritten(op, start);
+    if (outcome === 'revision-unchanged' && op.kind === 'replace-file') {
       return notAppliedReceipt(
         { reason: 'revision-unchanged', revision_id: op.revision_id },
         Math.max(0, now() - start),
       );
     }
-    // MemoryStore's order: a replace-file needs its FILE (the walker's) before anything is written.
-    if (op.kind === 'replace-file' && record === undefined) {
+    if (outcome === 'no-file' && op.kind === 'replace-file') {
       throw storeError('WRITE_SHAPE_VIOLATION', `no FILE node for ${op.file}`);
     }
-    // The pre-read above is a fast path only: the statement re-checks the FILE and the seq itself,
-    // atomically, so a writer that got in between is never overwritten (INV-13).
-    return execute(op, start, () => notWritten(op, start));
-  }
-
-  /**
-   * A guarded file statement that wrote nothing: re-read the FILE to say why. A replace-file whose
-   * FILE is gone -> WRITE_SHAPE_VIOLATION (as the pre-read); else the stored seq passed op.seq ->
-   * applied:false stale-seq. Never applied:true.
-   */
-  async function notWritten(op: FileOp, start: number): Promise<WriteReceipt> {
-    const record = await fileRecord(op.file);
-    if (op.kind === 'replace-file' && record === undefined) {
-      throw storeError('WRITE_SHAPE_VIOLATION', `no FILE node for ${op.file}`);
+    if (outcome === 'applied' && plan === undefined) throw refusal;
+    if (outcome !== 'applied' || plan === undefined || wrote !== 1) {
+      throw storeError(
+        'BACKEND',
+        `${contextOf(op)}: the statement answered no outcome it could stand behind`,
+      );
     }
-    return notAppliedReceipt(
-      { reason: 'stale-seq', current: record?.seq ?? op.seq },
-      Math.max(0, now() - start),
-    );
+    return applied(op, plan, [reply], start);
   }
 
   return {

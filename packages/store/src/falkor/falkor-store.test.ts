@@ -19,7 +19,7 @@ import type {
 } from '../contract';
 import { storeErrorCode } from '../error';
 import { readSchemaVersion } from './bootstrap';
-import { createCypherPlanner } from './cypher';
+import { createCypherPlanner, planFileOutcome } from './cypher';
 import { createFalkorStore } from './falkor-store';
 import { toStoreError } from './timeout';
 import type { FalkorGraphClient, FalkorStoreOptions, QueryOptions, Timed } from './types';
@@ -38,6 +38,14 @@ vi.mock('./bootstrap', () => ({
 }));
 vi.mock('./cypher', () => ({
   createCypherPlanner: vi.fn<() => WritePlanner>(() => fakePlanner(() => plan([]))),
+  // Decision 200: the outcome statement alone, for an op the planner refuses (cypher.ts's own
+  // tests and the cpg-test suites check what it says; here only that the store sends it).
+  planFileOutcome: vi.fn<(op: WriteOp, timeoutMs: number) => CypherStatement>((_op, timeoutMs) => ({
+    cypher: 'OUTCOME',
+    params: { probe: true },
+    timeoutMs,
+    readOnly: false,
+  })),
   // The real constants (the planner's names for the code tier's record on FILE).
   DEFAULT_MAX_ROWS_PER_STATEMENT: 5000,
   FILE_CODE_SEQ: 'code_seq',
@@ -73,9 +81,17 @@ function timed<T>(reply: Reply): Timed<T> {
   };
 }
 
-const isFileRecordRead = (call: Call): boolean =>
-  call.method === 'roQuery' &&
-  call.cypher.startsWith('MATCH (f:FILE {path: $file}) RETURN f.code_seq');
+/**
+ * The one row a replace-file's or delete-file's statement answers when it wrote (controller
+ * decision 200): the outcome, the code seq it read on the FILE, and written 1.
+ */
+const APPLIED = { outcome: 'applied', storedSeq: 3, written: 1 } as const;
+/** The one row of a statement that wrote nothing: `outcome`, the stored seq it read, written 0. */
+const notWritten = (outcome: string, storedSeq: unknown): Record<string, unknown> => ({
+  outcome,
+  storedSeq,
+  written: 0,
+});
 
 function fakeClient(responder: Responder = () => ({})) {
   const calls: Call[] = [];
@@ -86,19 +102,13 @@ function fakeClient(responder: Responder = () => ({})) {
       const call: Call = { method: 'query', cypher, params, opts };
       calls.push(call);
       const reply = responder(call);
-      // A write the test leaves unanswered applied: a guarded file statement (and SEQ_ADVANCE)
-      // returns a row only when it wrote, so the fake answers one row.
-      return timed(reply.data === undefined ? { ...reply, data: [{}] } : reply);
+      // A write the test leaves unanswered applied: its one row says so (decision 200).
+      return timed(reply.data === undefined ? { ...reply, data: [APPLIED] } : reply);
     },
     async roQuery(cypher, params, opts) {
       const call: Call = { method: 'roQuery', cypher, params, opts };
       calls.push(call);
-      const reply = responder(call);
-      // A FILE record read the test leaves unanswered finds the walker's FILE, never code-written.
-      if (isFileRecordRead(call) && reply.data === undefined) {
-        return timed({ ...reply, data: [{ seq: null, revision_id: null }] });
-      }
-      return timed(reply);
+      return timed(responder(call));
     },
     raw: async () => {
       throw new Error('raw not expected');
@@ -265,14 +275,15 @@ describe('createFalkorStore: capabilities and lifecycle', () => {
   });
 });
 
+const deleteFile = (seq: number): WriteOp => ({ kind: 'delete-file', file: FILE, seq });
+
 describe('write: replace-file and delete-file', () => {
-  it('executes the ONE planned statement once, through query(), with its own timeout', async () => {
+  it('executes the ONE planned statement once, through query(), with its own timeout, and nothing else (decision 200)', async () => {
     const { store, calls, planner } = await openStore(() => ({}));
     const op = replaceFile(1);
     await store.write(op);
     expect(planner.planned).toEqual([op]);
-    const writes = calls.filter((call) => !isFileRecordRead(call));
-    expect(writes).toEqual([
+    expect(calls).toEqual([
       {
         method: 'query',
         cypher: 'WRITE',
@@ -280,6 +291,7 @@ describe('write: replace-file and delete-file', () => {
         opts: { timeoutMs: 777 },
       },
     ]);
+    expect(vi.mocked(planFileOutcome)).not.toHaveBeenCalled();
   });
 
   it('takes the receipt counts from the reply metadata, never from the op', async () => {
@@ -288,20 +300,16 @@ describe('write: replace-file and delete-file', () => {
       key: `file:src/a.py:m${i}`,
       properties: {},
     }));
-    const { store } = await openStore((call) =>
-      isFileRecordRead(call)
-        ? {}
-        : {
-            meta: [
-              'Labels added: 4',
-              'Nodes created: 3',
-              'Nodes deleted: 2',
-              'Relationships created: 7',
-              'Properties set: 40',
-              'Query internal execution time: 1.5 milliseconds',
-            ],
-          },
-    );
+    const { store } = await openStore(() => ({
+      meta: [
+        'Labels added: 4',
+        'Nodes created: 3',
+        'Nodes deleted: 2',
+        'Relationships created: 7',
+        'Properties set: 40',
+        'Query internal execution time: 1.5 milliseconds',
+      ],
+    }));
     const receipt = await store.write(replaceFile(1, 'r2', nodes));
     expect(receipt).toEqual({
       applied: true,
@@ -319,16 +327,15 @@ describe('write: replace-file and delete-file', () => {
   it('nets the sweep scaffold out of the reply counts: receipt and audit (decision 196)', async () => {
     const scope: DeleteScope = { kind: 'file', file: FILE };
     const { store } = await openStore(
-      (call) =>
-        isFileRecordRead(call)
-          ? {}
-          : {
-              data: [{ removedSymbolIds: ['s'], sweepScaffoldNodes: 1, sweepScaffoldEdges: 5 }],
-              meta: ['Nodes created: 4', 'Nodes deleted: 6', 'Relationships created: 12'],
-            },
+      () => ({
+        data: [
+          { ...APPLIED, removedSymbolIds: ['s'], sweepScaffoldNodes: 1, sweepScaffoldEdges: 5 },
+        ],
+        meta: ['Nodes created: 4', 'Nodes deleted: 6', 'Relationships created: 12'],
+      }),
       () => plan([statement('DEL')], scope),
     );
-    const receipt = await store.write({ kind: 'delete-file', file: FILE, seq: 1 });
+    const receipt = await store.write(deleteFile(1));
     expect(receipt).toEqual({
       applied: true,
       nodesWritten: 3,
@@ -343,22 +350,15 @@ describe('write: replace-file and delete-file', () => {
     ]);
   });
 
-  // Round two (review 1.2): values other than 1, summed over rows, and counts netted to 0.
-  it('sums the scaffold over every row it is given (decision 196)', async () => {
-    const { store } = await openStore((call) =>
-      isFileRecordRead(call)
-        ? {}
-        : {
-            data: [
-              // Sabotage (sprint 80): both rows carry edges, so keeping only the last row's fails.
-              { sweepScaffoldNodes: 2, sweepScaffoldEdges: 1 },
-              { sweepScaffoldNodes: 3, sweepScaffoldEdges: 4 },
-            ],
-            meta: ['Nodes created: 5', 'Nodes deleted: 8', 'Relationships created: 5'],
-          },
-    );
+  // Sprint 80's round two (review 1.2), on the statement's one row (decision 200): values other
+  // than 1, each column distinct from the other.
+  it('nets the one row scaffold whatever its size (decision 196)', async () => {
+    const { store } = await openStore(() => ({
+      data: [{ ...APPLIED, sweepScaffoldNodes: 2, sweepScaffoldEdges: 4 }],
+      meta: ['Nodes created: 5', 'Nodes deleted: 8', 'Relationships created: 5'],
+    }));
     const receipt = await store.write(replaceFile(1));
-    expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual([0, 0, 3]);
+    expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual([3, 1, 6]);
   });
 
   // Round two (review 1.1): each column counts on its own; one that is no count nets nothing.
@@ -366,14 +366,10 @@ describe('write: replace-file and delete-file', () => {
     ['the edges are not', { sweepScaffoldNodes: 2, sweepScaffoldEdges: -1 }, [2, 12, 4]],
     ['the nodes are not', { sweepScaffoldNodes: null, sweepScaffoldEdges: 5 }, [4, 7, 6]],
   ])('nets each scaffold column alone when %s a count (decision 196)', async (_what, row, net) => {
-    const { store } = await openStore((call) =>
-      isFileRecordRead(call)
-        ? {}
-        : {
-            data: [row],
-            meta: ['Nodes created: 4', 'Nodes deleted: 6', 'Relationships created: 12'],
-          },
-    );
+    const { store } = await openStore(() => ({
+      data: [{ ...APPLIED, ...row }],
+      meta: ['Nodes created: 4', 'Nodes deleted: 6', 'Relationships created: 12'],
+    }));
     const receipt = await store.write(replaceFile(1));
     expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual(net);
   });
@@ -386,14 +382,10 @@ describe('write: replace-file and delete-file', () => {
     ['fractional', { sweepScaffoldNodes: 0.5, sweepScaffoldEdges: 1.5 }],
     ['not finite', { sweepScaffoldNodes: Number.NaN, sweepScaffoldEdges: Infinity }],
   ])('a scaffold column %s nets nothing out (decision 196)', async (_what, row) => {
-    const { store } = await openStore((call) =>
-      isFileRecordRead(call)
-        ? {}
-        : {
-            data: [row],
-            meta: ['Nodes created: 4', 'Nodes deleted: 6', 'Relationships created: 12'],
-          },
-    );
+    const { store } = await openStore(() => ({
+      data: [{ ...APPLIED, ...row }],
+      meta: ['Nodes created: 4', 'Nodes deleted: 6', 'Relationships created: 12'],
+    }));
     const receipt = await store.write(replaceFile(1));
     expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual([4, 12, 6]);
   });
@@ -404,44 +396,18 @@ describe('write: replace-file and delete-file', () => {
     expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual([0, 0, 0]);
   });
 
-  it('names the swept SYMBOLs from the reply, sorted by code unit, each once (INV-25)', async () => {
-    const { store } = await openStore((call) =>
-      isFileRecordRead(call)
-        ? {}
-        : { data: [{ removedSymbolIds: ['b.z', 'B.a', 'b.z'] }, { removedSymbolIds: ['a'] }] },
-    );
+  it('names the swept SYMBOLs from the row, sorted by code unit, each once (INV-25)', async () => {
+    const { store } = await openStore(() => ({
+      data: [{ ...APPLIED, removedSymbolIds: ['b.z', 'B.a', 'b.z', 'a'] }],
+    }));
     const receipt = await store.write(replaceFile(1));
     expect(receipt.removedSymbolIds).toEqual(['B.a', 'a', 'b.z']);
   });
 
   it('leaves removedSymbolIds absent when the sweep removed none', async () => {
-    const { store } = await openStore((call) =>
-      isFileRecordRead(call) ? {} : { data: [{ removedSymbolIds: [] }] },
-    );
+    const { store } = await openStore(() => ({ data: [{ ...APPLIED, removedSymbolIds: [] }] }));
     const receipt = await store.write(replaceFile(1));
     expect('removedSymbolIds' in receipt).toBe(false);
-  });
-
-  it('refuses a replace-file planned as two statements before anything reaches the server', async () => {
-    const { store, calls } = await openStore(
-      () => ({}),
-      () => plan([statement('A'), statement('B')]),
-    );
-    const error = await store.write(replaceFile(1)).catch((e: unknown) => e);
-    expect(storeErrorCode(error)).toBe('WRITE_SHAPE_VIOLATION');
-    expect(calls.filter((call) => call.method === 'query')).toEqual([]);
-  });
-
-  it('refuses a delete-file planned as zero statements (INV-3)', async () => {
-    const { store, calls } = await openStore(
-      () => ({}),
-      () => plan([]),
-    );
-    const error = await store
-      .write({ kind: 'delete-file', file: FILE, seq: 1 })
-      .catch((e: unknown) => e);
-    expect(storeErrorCode(error)).toBe('WRITE_SHAPE_VIOLATION');
-    expect(calls.filter((call) => call.method === 'query')).toEqual([]);
   });
 
   it.each([
@@ -461,10 +427,10 @@ describe('write: replace-file and delete-file', () => {
   it('appends one AuditEntry for a destructive write: scope, server-reported nodesDeleted, op kind', async () => {
     const scope: DeleteScope = { kind: 'file', file: FILE };
     const { store } = await openStore(
-      (call) => (isFileRecordRead(call) ? {} : { meta: ['Nodes deleted: 4'] }),
+      () => ({ meta: ['Nodes deleted: 4'] }),
       () => plan([statement('DEL')], scope),
     );
-    await store.write({ kind: 'delete-file', file: FILE, seq: 1 });
+    await store.write(deleteFile(1));
     expect(store.auditLog()).toEqual([
       { at: 110, scope, nodesDeleted: 4, calledBy: 'delete-file' },
     ]);
@@ -478,9 +444,8 @@ describe('write: replace-file and delete-file', () => {
 
   it('maps a failed statement with toStoreError and throws it: never a receipt, no audit (INV-20)', async () => {
     const failure = new Error('Query timed out');
-    const { store } = await openStore(
-      (call) => {
-        if (isFileRecordRead(call)) return {};
+    const { store, calls } = await openStore(
+      () => {
         throw failure;
       },
       () => plan([statement('DEL')], { kind: 'file', file: FILE }),
@@ -489,49 +454,55 @@ describe('write: replace-file and delete-file', () => {
     expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'replace-file src/a.py');
     expect(storeErrorCode(error)).toBe('TIMEOUT');
     expect(store.auditLog()).toEqual([]);
-  });
-
-  it('lets a planner StoreError through unchanged', async () => {
-    const refusal = Object.assign(new Error('rows'), { name: 'StoreError', code: 'CAPACITY' });
-    const { store } = await openStore(
-      () => ({}),
-      () => {
-        throw refusal;
-      },
-    );
-    await expect(store.write(replaceFile(1))).rejects.toBe(refusal);
+    expect(calls).toHaveLength(1);
   });
 });
 
-const stored =
-  (seq: unknown, revision?: unknown): Responder =>
-  (call) =>
-    isFileRecordRead(call) ? { data: [{ seq, revision_id: revision }] } : {};
+// Controller decision 200 (sprint 83): the one statement decides the outcome and answers ONE row,
+// { outcome, storedSeq, written }; the store sends nothing else. Expected receipts are MemoryStore's
+// (packages/sink/src/file-writes.ts) and C-STORE's.
+/** The statement answers `row`, with write counts the store must not report. */
+const answering =
+  (row: Record<string, unknown>): Responder =>
+  () => ({
+    data: [row],
+    meta: ['Nodes created: 3', 'Nodes deleted: 2', 'Relationships created: 4'],
+  });
 
-function revisionResponder(opts: {
-  readonly revision: string;
-  readonly edges?: readonly Record<string, unknown>[];
-  readonly carriers?: readonly Record<string, unknown>[];
-}): Responder {
-  return (call) => {
-    if (isFileRecordRead(call)) return { data: [{ seq: 3, revision_id: opts.revision }] };
-    if (call.method === 'roQuery' && call.cypher.includes('type(r) IN $types')) {
-      return { data: opts.edges ?? [] };
-    }
-    if (call.method === 'roQuery' && call.cypher.includes('n.resolution_status')) {
-      return { data: opts.carriers ?? [] };
-    }
-    return {};
-  };
-}
+// C-STORE may_not: report applied:true for a write that did not reach the backend, or counts it
+// did not compute. A reply the store cannot read as one of the outcomes is BACKEND.
+const unusable: readonly (readonly [string, WriteOp, readonly Record<string, unknown>[]])[] = [
+  ['no row', replaceFile(5), []],
+  ['two rows', replaceFile(5), [APPLIED, APPLIED]],
+  ['no outcome', replaceFile(5), [{ storedSeq: 3, written: 1 }]],
+  ['an outcome it does not know', replaceFile(5), [{ ...APPLIED, outcome: 'written' }]],
+  ['applied, yet nothing written', replaceFile(5), [notWritten('applied', 3)]],
+  ['applied, written not the number 1', replaceFile(5), [{ ...APPLIED, written: true }]],
+  ['stale-seq without a stored seq', replaceFile(5), [notWritten('stale-seq', null)]],
+  ['stale-seq, the stored seq a string', replaceFile(5), [notWritten('stale-seq', '7')]],
+  ['stale-seq, yet written', replaceFile(5), [{ ...notWritten('stale-seq', 7), written: 1 }]],
+  [
+    'revision-unchanged, yet written',
+    replaceFile(5),
+    [{ ...notWritten('revision-unchanged', 3), written: 1 }],
+  ],
+  ['no-file, yet written', replaceFile(5), [{ ...notWritten('no-file', null), written: 1 }]],
+  ['revision-unchanged for a delete-file', deleteFile(5), [notWritten('revision-unchanged', 3)]],
+  ['no-file for a delete-file', deleteFile(5), [notWritten('no-file', null)]],
+];
+describe('write: the outcome the one statement answers (decision 200)', () => {
+  const fileScope: DeleteScope = { kind: 'file', file: FILE };
+  const destructive = (): WritePlan => plan([statement('WRITE')], fileScope);
+  const fileOps: readonly (readonly [string, WriteOp])[] = [
+    ['replace-file', replaceFile(5)],
+    ['delete-file', deleteFile(5)],
+  ];
 
-describe('write: stale-seq (INV-13)', () => {
-  it.each([7, 6, 0])(
-    'a replace-file at seq %i against stored seq 7 is applied:false stale-seq, with no plan and no write',
-    async (seq) => {
-      const { store, calls, planner } = await openStore(stored(7, 'r1'));
-      const receipt = await store.write(replaceFile(seq));
-      expect(receipt).toEqual({
+  it.each(fileOps)(
+    'a %s answered stale-seq: applied:false, current the stored seq; one query, nothing counted, no audit (INV-13)',
+    async (_kind, op) => {
+      const { store, calls } = await openStore(answering(notWritten('stale-seq', 7)), destructive);
+      expect(await store.write(op)).toEqual({
         applied: false,
         notApplied: { reason: 'stale-seq', current: 7 },
         nodesWritten: 0,
@@ -540,151 +511,17 @@ describe('write: stale-seq (INV-13)', () => {
         statementCount: 1,
         durationMs: 5,
       });
-      expect(planner.planned).toEqual([]);
-      expect(calls.every((call) => call.method === 'roQuery')).toBe(true);
+      expect(calls.map((call) => [call.method, call.cypher])).toEqual([['query', 'WRITE']]);
+      expect(store.auditLog()).toEqual([]);
     },
   );
 
-  it('a delete-file at a stale seq is applied:false stale-seq too', async () => {
-    const { store, planner } = await openStore(stored(7));
-    const receipt = await store.write({ kind: 'delete-file', file: FILE, seq: 3 });
-    expect(receipt.notApplied).toEqual({ reason: 'stale-seq', current: 7 });
-    expect(planner.planned).toEqual([]);
-  });
-
-  it('a seq above the stored one is written', async () => {
-    const { store, planner } = await openStore(stored(7, 'r1'));
-    const receipt = await store.write(replaceFile(8));
-    expect(receipt.applied).toBe(true);
-    expect(planner.planned).toHaveLength(1);
-  });
-
-  it('a FILE with no stored seq (never written by the code tier) takes any seq', async () => {
-    const { store } = await openStore(stored(null));
-    expect((await store.write(replaceFile(0, 'r1'))).applied).toBe(true);
-  });
-
-  it('a replace-file with no FILE node is WRITE_SHAPE_VIOLATION before any plan or write', async () => {
-    const { store, calls, planner } = await openStore((call) =>
-      isFileRecordRead(call) ? { data: [] } : {},
+  it("a replace-file answered revision-unchanged: applied:false with the op's revision_id; nothing counted, no audit (decisions 98, 138, 148)", async () => {
+    const { store, calls } = await openStore(
+      answering(notWritten('revision-unchanged', 3)),
+      destructive,
     );
-    const failure = await store.write(replaceFile(1)).catch((error: unknown) => error);
-    expect(storeErrorCode(failure)).toBe('WRITE_SHAPE_VIOLATION');
-    expect(planner.planned).toEqual([]);
-    expect(calls.every((call) => call.method === 'roQuery')).toBe(true);
-  });
-
-  it('a delete-file with no FILE node is still planned (MemoryStore deletes the owned subgraph)', async () => {
-    const { store, planner } = await openStore((call) =>
-      isFileRecordRead(call) ? { data: [] } : {},
-    );
-    expect((await store.write({ kind: 'delete-file', file: FILE, seq: 1 })).applied).toBe(true);
-    expect(planner.planned).toHaveLength(1);
-  });
-
-  it('reads the FILE record through roQuery with the file as a parameter', async () => {
-    const { store, calls } = await openStore(stored(1));
-    await store.write(replaceFile(2));
-    const [read] = calls;
-    expect(read?.method).toBe('roQuery');
-    expect(read?.params).toEqual({ file: 'src/a.py' });
-    expect(read?.cypher).not.toContain('src/a.py');
-  });
-});
-
-/** The pre-read sees `first`; the guarded write returns no row; the re-read sees `second`. */
-function raced(
-  first: readonly Record<string, unknown>[],
-  second: readonly Record<string, unknown>[],
-): Responder {
-  let reads = 0;
-  return (call): Reply => {
-    if (isFileRecordRead(call)) {
-      reads += 1;
-      return { data: reads === 1 ? first : second };
-    }
-    return call.method === 'query' ? { data: [], meta: ['Nodes created: 0'] } : {};
-  };
-}
-
-describe('write: the statement guard decides, not the pre-read (INV-13, review fix)', () => {
-  it('another writer passes the seq between the pre-read and the write: stale-seq, no audit', async () => {
-    const { store } = await openStore(
-      raced([{ seq: 3, revision_id: 'r1' }], [{ seq: 9, revision_id: 'r9' }]),
-      () => plan([statement('WRITE')], { kind: 'file', file: FILE }),
-    );
-    const receipt = await store.write(replaceFile(5));
-    expect(receipt.applied).toBe(false);
-    expect(receipt.notApplied).toEqual({ reason: 'stale-seq', current: 9 });
-    expect(store.auditLog()).toEqual([]);
-  });
-
-  it('the FILE is removed between the pre-read and the write: WRITE_SHAPE_VIOLATION, never applied', async () => {
-    const { store } = await openStore(raced([{ seq: 3, revision_id: 'r1' }], []));
-    const failure = await store.write(replaceFile(5)).catch((error: unknown) => error);
-    expect(storeErrorCode(failure)).toBe('WRITE_SHAPE_VIOLATION');
-    expect(store.auditLog()).toEqual([]);
-  });
-
-  it('a delete-file whose guarded statement returns no row is stale-seq', async () => {
-    const { store } = await openStore(raced([{ seq: 3 }], [{ seq: 8 }]));
-    const receipt = await store.write({ kind: 'delete-file', file: FILE, seq: 5 });
-    expect(receipt.notApplied).toEqual({ reason: 'stale-seq', current: 8 });
-  });
-
-  it('a revision-unchanged seq advance that another writer beat is stale-seq, not revision-unchanged', async () => {
-    let reads = 0;
-    const { store, planner } = await openStore((call) => {
-      if (isFileRecordRead(call)) {
-        reads += 1;
-        return { data: [{ seq: reads === 1 ? 3 : 6, revision_id: 'r1' }] };
-      }
-      return call.method === 'query' ? { data: [] } : {};
-    });
-    const receipt = await store.write(replaceFile(4, 'r1'));
-    expect(receipt.notApplied).toEqual({ reason: 'stale-seq', current: 6 });
-    expect(planner.planned).toEqual([]);
-  });
-});
-
-describe('write: revision-unchanged (decisions 98, 138, 148)', () => {
-  const callEdge: EdgeRow = {
-    type: 'CALLS',
-    fromLabel: 'CALL',
-    fromKey: 'file:src/a.py:call:1',
-    toLabel: 'SYMBOL',
-    toKey: 'pkg.mod.f',
-    properties: { confidence: 1, note: null },
-  };
-  const storedCallRow = {
-    fromKey: 'file:src/a.py:call:1',
-    type: 'CALLS',
-    toLabels: ['SYMBOL'],
-    toId: null,
-    toFqn: 'pkg.mod.f',
-    toPath: null,
-    toName: null,
-    props: { confidence: 1 },
-  };
-  const callNode: NodeRow = {
-    label: 'CALL',
-    key: 'file:src/a.py:call:2',
-    properties: { file: 'src/a.py', resolution_status: 'unresolved', resolution_reason: null },
-  };
-
-  it('same revision, same resolve edges, same carrier: applied:false, seq advanced, no plan', async () => {
-    const { store, calls, planner } = await openStore(
-      revisionResponder({
-        revision: 'r1',
-        edges: [storedCallRow],
-        carriers: [
-          { id: 'file:src/a.py:call:2', resolution_status: 'unresolved', resolution_reason: null },
-          { id: 'file:src/a.py:m', resolution_status: null },
-        ],
-      }),
-    );
-    const receipt = await store.write(replaceFile(4, 'r1', [callNode], [callEdge]));
-    expect(receipt).toEqual({
+    expect(await store.write(replaceFile(4, 'r1'))).toEqual({
       applied: false,
       notApplied: { reason: 'revision-unchanged', revision_id: 'r1' },
       nodesWritten: 0,
@@ -693,81 +530,204 @@ describe('write: revision-unchanged (decisions 98, 138, 148)', () => {
       statementCount: 1,
       durationMs: 5,
     });
-    expect(planner.planned).toEqual([]);
-    const writes = calls.filter((call) => call.method === 'query');
-    expect(writes).toHaveLength(1);
-    expect(writes[0]?.params).toEqual({ file: 'src/a.py', seq: 4 });
-    expect(writes[0]?.cypher).not.toMatch(/DELETE/);
+    expect(calls).toHaveLength(1);
+    expect(store.auditLog()).toEqual([]);
   });
 
-  it('asks for exactly the three resolve edge types, as a parameter', async () => {
-    const { store, calls } = await openStore(revisionResponder({ revision: 'r1' }));
-    await store.write(replaceFile(4, 'r1'));
-    const edgeRead = calls.find((call) => call.cypher.includes('type(r) IN $types'));
-    expect(edgeRead?.params).toEqual({
-      file: 'src/a.py',
-      types: ['CALLS', 'IMPORTS', 'INHERITS_FROM'],
+  it('a replace-file answered no-file: WRITE_SHAPE_VIOLATION naming the file, never a receipt, no audit', async () => {
+    const { store, calls } = await openStore(answering(notWritten('no-file', null)), destructive);
+    const error = await store.write(replaceFile(1)).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('WRITE_SHAPE_VIOLATION');
+    expect(String(error)).toContain('no FILE node for src/a.py');
+    expect(calls).toHaveLength(1);
+    expect(store.auditLog()).toEqual([]);
+  });
+
+  it.each(fileOps)(
+    'a %s answered stale-seq at stored seq 0: current 0, a seq like any other (INV-13)',
+    async (_kind, op) => {
+      const { store } = await openStore(answering(notWritten('stale-seq', 0)), destructive);
+      expect((await store.write(op)).notApplied).toEqual({ reason: 'stale-seq', current: 0 });
+    },
+  );
+
+  it('a delete-file of a path with no FILE is applied (MemoryStore deletes the owned subgraph)', async () => {
+    const { store } = await openStore(answering({ ...APPLIED, storedSeq: null }), destructive);
+    expect(await store.write(deleteFile(1))).toMatchObject({ applied: true, nodesDeleted: 2 });
+  });
+
+  it.each(unusable)('a reply of %s is BACKEND: no receipt, no audit', async (_what, op, rows) => {
+    const { store } = await openStore(
+      () => ({ data: rows, meta: ['Nodes deleted: 2'] }),
+      destructive,
+    );
+    expect(storeErrorCode(await store.write(op).catch((e: unknown) => e))).toBe('BACKEND');
+    expect(store.auditLog()).toEqual([]);
+  });
+});
+
+// Decision 200: MemoryStore answers stale-seq, revision-unchanged and no FILE before it validates
+// rows. For an op the planner refuses, FalkorStore sends planFileOutcome's one statement instead,
+// with queryTimeoutMs, and throws the refusal only when that statement answers applied.
+describe('write: an op the planner refuses is answered by the outcome statement (decision 200)', () => {
+  const wholeGraph: DeleteScope = {
+    kind: 'whole-graph',
+    confirm: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',
+    reason: 'x',
+  };
+  const refused: readonly (readonly [string, () => WritePlan, string])[] = [
+    [
+      'two statements (INV-3)',
+      () => plan([statement('A'), statement('B')]),
+      'WRITE_SHAPE_VIOLATION',
+    ],
+    ['no statement (INV-3)', () => plan([]), 'WRITE_SHAPE_VIOLATION'],
+    [
+      'a whole-graph scope (INV-7)',
+      () => plan([statement('W')], wholeGraph),
+      'UNSAFE_DELETE_REFUSED',
+    ],
+    [
+      'a planner StoreError',
+      () => {
+        throw Object.assign(new Error('rows'), { name: 'StoreError', code: 'CAPACITY' });
+      },
+      'CAPACITY',
+    ],
+  ];
+  const probe: Call = {
+    method: 'query',
+    cypher: 'OUTCOME',
+    params: { probe: true },
+    opts: { timeoutMs: 30_000 },
+  };
+
+  it.each(refused)(
+    '%s, answered applied: the refusal, after the outcome statement alone',
+    async (_what, planFor, code) => {
+      const { store, calls } = await openStore(
+        () => ({ data: [notWritten('applied', 3)] }),
+        planFor,
+      );
+      const op = replaceFile(5);
+      expect(storeErrorCode(await store.write(op).catch((e: unknown) => e))).toBe(code);
+      expect(calls).toEqual([probe]);
+      expect(vi.mocked(planFileOutcome)).toHaveBeenCalledWith(op, 30_000);
+      expect(store.auditLog()).toEqual([]);
+    },
+  );
+
+  it.each(refused)('%s at a stale seq: stale-seq, not the refusal', async (_what, planFor) => {
+    const { store, calls } = await openStore(
+      () => ({ data: [notWritten('stale-seq', 7)] }),
+      planFor,
+    );
+    expect((await store.write(replaceFile(5))).notApplied).toEqual({
+      reason: 'stale-seq',
+      current: 7,
     });
+    expect(calls).toEqual([probe]);
   });
 
-  it('same revision but a resolve edge the store lacks: written like any other op', async () => {
-    const { store, planner } = await openStore(revisionResponder({ revision: 'r1', edges: [] }));
-    const receipt = await store.write(replaceFile(4, 'r1', [], [callEdge]));
-    expect(receipt.applied).toBe(true);
-    expect(planner.planned).toHaveLength(1);
-  });
+  it.each(refused)(
+    '%s, revision and resolve output unchanged: revision-unchanged, not the refusal',
+    async (_what, planFor) => {
+      const { store, calls } = await openStore(
+        () => ({ data: [notWritten('revision-unchanged', 3)] }),
+        planFor,
+      );
+      expect((await store.write(replaceFile(5, 'r1'))).notApplied).toEqual({
+        reason: 'revision-unchanged',
+        revision_id: 'r1',
+      });
+      expect(calls).toEqual([probe]);
+    },
+  );
 
-  it('same revision, same edge, different edge properties: written', async () => {
-    const { store } = await openStore(
-      revisionResponder({
-        revision: 'r1',
-        edges: [{ ...storedCallRow, props: { confidence: 0.5 } }],
-      }),
+  it.each(refused)('%s with no FILE: no FILE, not the refusal', async (_what, planFor) => {
+    const { store, calls } = await openStore(
+      () => ({ data: [notWritten('no-file', null)] }),
+      planFor,
     );
-    expect((await store.write(replaceFile(4, 'r1', [], [callEdge]))).applied).toBe(true);
+    const error = await store.write(replaceFile(5)).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('WRITE_SHAPE_VIOLATION');
+    expect(String(error)).toContain('no FILE node for src/a.py');
+    expect(calls).toEqual([probe]);
   });
 
-  it('ignores edges outside the resolve types on the op side', async () => {
-    const declares: EdgeRow = { ...callEdge, type: 'DECLARES', toLabel: 'CALL', toKey: 'x' };
-    const { store } = await openStore(revisionResponder({ revision: 'r1' }));
-    expect((await store.write(replaceFile(4, 'r1', [], [declares]))).applied).toBe(false);
-  });
-
-  it('same revision and edges but a changed resolution carrier: written (decision 148)', async () => {
+  it('lets the planner StoreError itself through, unchanged', async () => {
+    const refusal = Object.assign(new Error('rows'), { name: 'StoreError', code: 'CAPACITY' });
     const { store } = await openStore(
-      revisionResponder({
-        revision: 'r1',
-        carriers: [{ id: 'file:src/a.py:call:2', resolution_status: 'resolved' }],
-      }),
+      () => ({ data: [notWritten('applied', 3)] }),
+      () => {
+        throw refusal;
+      },
     );
-    expect((await store.write(replaceFile(4, 'r1', [callNode]))).applied).toBe(true);
+    await expect(store.write(replaceFile(1))).rejects.toBe(refusal);
   });
 
-  it('a carrier on a non-file-owned row plays no part', async () => {
-    const symbol: NodeRow = {
-      label: 'SYMBOL',
-      key: 'pkg.mod.f',
-      properties: { fqn: 'pkg.mod.f', resolution_status: 'x' },
-    };
-    const { store } = await openStore(revisionResponder({ revision: 'r1' }));
-    expect((await store.write(replaceFile(4, 'r1', [symbol]))).applied).toBe(false);
+  it('a delete-file the planner refuses, at a stale seq: stale-seq', async () => {
+    const { store, calls } = await openStore(
+      () => ({ data: [notWritten('stale-seq', 9)] }),
+      () => plan([]),
+    );
+    const op = deleteFile(4);
+    expect((await store.write(op)).notApplied).toEqual({ reason: 'stale-seq', current: 9 });
+    expect(calls).toEqual([probe]);
+    expect(vi.mocked(planFileOutcome)).toHaveBeenCalledWith(op, 30_000);
   });
 
-  it('a different revision is written without reading the edges', async () => {
-    const { store, calls } = await openStore(revisionResponder({ revision: 'r0' }));
-    expect((await store.write(replaceFile(4, 'r1'))).applied).toBe(true);
-    expect(calls.some((call) => call.cypher.includes('type(r) IN $types'))).toBe(false);
+  it('carries queryTimeoutMs to the outcome statement', async () => {
+    const { store, calls } = await openStore(
+      () => ({ data: [notWritten('stale-seq', 9)] }),
+      () => plan([]),
+      { queryTimeoutMs: 4321 },
+    );
+    const op = replaceFile(4);
+    await store.write(op);
+    expect(vi.mocked(planFileOutcome)).toHaveBeenCalledWith(op, 4321);
+    expect(calls.map((call) => call.opts)).toEqual([{ timeoutMs: 4321 }]);
   });
 
-  it('a failing seq advance is mapped and thrown', async () => {
+  it.each(refused)(
+    'a delete-file: %s, answered applied: the refusal, after the outcome statement alone',
+    async (_what, planFor, code) => {
+      const { store, calls } = await openStore(
+        () => ({ data: [notWritten('applied', 3)] }),
+        planFor,
+      );
+      const op = deleteFile(5);
+      expect(storeErrorCode(await store.write(op).catch((e: unknown) => e))).toBe(code);
+      expect(calls).toEqual([probe]);
+      expect(vi.mocked(planFileOutcome)).toHaveBeenCalledWith(op, 30_000);
+    },
+  );
+
+  // The outcome statement's reply is read as the planned statement's is; only applied differs
+  // (the refusal, after it: the cases above), so every other unusable reply is BACKEND here too.
+  it.each(unusable.filter(([, , rows]) => rows.length !== 1 || rows[0]?.['outcome'] !== 'applied'))(
+    'an outcome statement reply of %s is BACKEND, never a receipt or the refusal',
+    async (_what, op, rows) => {
+      const { store } = await openStore(
+        () => ({ data: rows }),
+        () => plan([]),
+      );
+      expect(storeErrorCode(await store.write(op).catch((e: unknown) => e))).toBe('BACKEND');
+      expect(store.auditLog()).toEqual([]);
+    },
+  );
+
+  it('a failing outcome statement is mapped with toStoreError and thrown', async () => {
     const failure = new Error('Connection reset');
-    const base = revisionResponder({ revision: 'r1' });
-    const { store } = await openStore((call) => {
-      if (call.method === 'query') throw failure;
-      return base(call);
-    });
-    await expect(store.write(replaceFile(4, 'r1'))).rejects.toMatchObject({ code: 'TIMEOUT' });
-    expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'advance seq src/a.py');
+    const { store } = await openStore(
+      () => {
+        throw failure;
+      },
+      () => plan([]),
+    );
+    const error = await store.write(replaceFile(5)).catch((e: unknown) => e);
+    expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'replace-file src/a.py');
+    expect(storeErrorCode(error)).toBe('TIMEOUT');
   });
 });
 
@@ -1166,127 +1126,6 @@ describe('reads (every one through roQuery, values only as parameters)', () => {
     vi.mocked(readSchemaVersion).mockRejectedValueOnce(failure);
     await expect(store.schemaVersion()).rejects.toMatchObject({ code: 'TIMEOUT' });
     expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'schema version');
-  });
-});
-
-const importNode = (status: readonly string[]): NodeRow => ({
-  label: 'IMPORT',
-  key: 'file:src/a.py:import:1',
-  properties: { file: 'src/a.py', resolution_status: status, target_module: ['m', ''] },
-});
-const storedImport = (status: readonly string[]): Record<string, unknown> => ({
-  id: 'file:src/a.py:import:1',
-  resolution_status: status,
-  resolution_reason: null,
-  target_module: ['m', ''],
-});
-const importsEdge = (properties: Record<string, unknown>): EdgeRow => ({
-  type: 'IMPORTS',
-  fromLabel: 'IMPORT',
-  fromKey: 'file:src/a.py:import:1',
-  toLabel: 'FILE',
-  toKey: 'src/b.py',
-  properties,
-});
-
-describe('write: revision-unchanged comparison details', () => {
-  it('compares a string[] carrier element by element (decision 148)', async () => {
-    const same = await openStore(
-      revisionResponder({ revision: 'r1', carriers: [storedImport(['unresolved', ''])] }),
-    );
-    expect(
-      (await same.store.write(replaceFile(4, 'r1', [importNode(['unresolved', ''])]))).applied,
-    ).toBe(false);
-
-    const changed = await openStore(
-      revisionResponder({ revision: 'r1', carriers: [storedImport(['unresolved', ''])] }),
-    );
-    expect(
-      (await changed.store.write(replaceFile(4, 'r1', [importNode(['unresolved', 'x'])]))).applied,
-    ).toBe(true);
-
-    const longer = await openStore(
-      revisionResponder({ revision: 'r1', carriers: [storedImport(['unresolved'])] }),
-    );
-    expect(
-      (await longer.store.write(replaceFile(4, 'r1', [importNode(['unresolved', ''])]))).applied,
-    ).toBe(true);
-  });
-
-  it('a carrier on a different node id is a difference', async () => {
-    const { store } = await openStore(
-      revisionResponder({
-        revision: 'r1',
-        carriers: [{ ...storedImport(['u']), id: 'file:src/a.py:import:9' }],
-      }),
-    );
-    expect((await store.write(replaceFile(4, 'r1', [importNode(['u'])]))).applied).toBe(true);
-  });
-
-  it('edge properties compare by value with key order aside; repeated op rows merge', async () => {
-    const storedRow = {
-      fromKey: 'file:src/a.py:import:1',
-      type: 'IMPORTS',
-      toLabels: ['FILE'],
-      toId: null,
-      toFqn: null,
-      toPath: 'src/b.py',
-      toName: null,
-      props: { b: [1, { c: 2 }], a: 'x' },
-    };
-    const { store } = await openStore(revisionResponder({ revision: 'r1', edges: [storedRow] }));
-    const receipt = await store.write(
-      replaceFile(4, 'r1', [], [importsEdge({ a: 'x' }), importsEdge({ b: [1, { c: 2 }] })]),
-    );
-    expect(receipt.applied).toBe(false);
-
-    const nested = await openStore(
-      revisionResponder({
-        revision: 'r1',
-        edges: [{ ...storedRow, props: { a: 'x', b: [1, { c: 3 }] } }],
-      }),
-    );
-    expect(
-      (
-        await nested.store.write(
-          replaceFile(4, 'r1', [], [importsEdge({ a: 'x', b: [1, { c: 2 }] })]),
-        )
-      ).applied,
-    ).toBe(true);
-  });
-
-  it('ignores stored rows it cannot place (no schema label, no key, malformed columns)', async () => {
-    const { store } = await openStore(
-      revisionResponder({
-        revision: 'r1',
-        edges: [
-          { fromKey: 'f', type: 'CALLS', toLabels: ['CPG'], toId: 'x' },
-          { fromKey: null, type: 'CALLS', toLabels: ['SYMBOL'], toFqn: 'x' },
-          { fromKey: 'f', type: 'CALLS', toLabels: ['SYMBOL'], toFqn: null },
-          { fromKey: 'f', type: 'CALLS', toLabels: 'SYMBOL', toFqn: 'x' },
-        ],
-        carriers: [{ id: null, resolution_status: 'x' }],
-      }),
-    );
-    expect((await store.write(replaceFile(4, 'r1'))).applied).toBe(false);
-  });
-
-  it('a stored edge row with no properties map compares as {}', async () => {
-    const callEdge: EdgeRow = {
-      type: 'CALLS',
-      fromLabel: 'CALL',
-      fromKey: 'c',
-      toLabel: 'SYMBOL',
-      toKey: 'f',
-      properties: {},
-    };
-    const { store } = await openStore(
-      revisionResponder({
-        revision: 'r1',
-        edges: [{ fromKey: 'c', type: 'CALLS', toLabels: ['SYMBOL'], toFqn: 'f', props: null }],
-      }),
-    );
-    expect((await store.write(replaceFile(4, 'r1', [], [callEdge]))).applied).toBe(false);
   });
 });
 

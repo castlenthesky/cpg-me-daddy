@@ -75,7 +75,10 @@ describe('ci.yml', () => {
   // the provenance handshake that writes the record the harness checks), not as a service container.
   // CPG_TEST_FALKORDB_REQUIRED=1 makes the harness throw where it would answer "down", so a missing
   // instance fails the job instead of skipping its suites.
-  it('runs the FalkorDB integration suites on cpg-test, after db:test:up, required (BMO-73)', () => {
+  // Sprint 83 (controller decision 200c): then cpg-dev, as `bun run db:dev:up` starts it on a laptop,
+  // and the CLI's suite on it, required as the store's are: CPG_DEV_FALKORDB_REQUIRED=1 makes a
+  // missing or foreign cpg-dev fail apps/cli/src/falkor-dev.test.ts instead of skipping it.
+  it('runs the FalkorDB integration suites on cpg-test, then the CLI suite on cpg-dev, each required (BMO-73, BMO-67)', () => {
     const job = ci.jobs.falkordb;
     expect(job['runs-on']).toBe('ubuntu-latest');
     expect(job.services).toBeUndefined();
@@ -83,9 +86,16 @@ describe('ci.yml', () => {
       'bun install --frozen-lockfile',
       'bun run db:test:up',
       'bun run test:falkordb',
+      'bun run db:dev:up',
+      'bun run test:falkordb:cli',
     ]);
     const suites = job.steps.find((step) => step.run === 'bun run test:falkordb');
-    expect([job.env, suites.env]).toEqual([undefined, { CPG_TEST_FALKORDB_REQUIRED: '1' }]);
+    const cli = job.steps.find((step) => step.run === 'bun run test:falkordb:cli');
+    expect([job.env, suites.env, cli.env]).toEqual([
+      undefined,
+      { CPG_TEST_FALKORDB_REQUIRED: '1' },
+      { CPG_DEV_FALKORDB_REQUIRED: '1' },
+    ]);
     const at = (prefix) => job.steps.findIndex((step) => step.uses?.startsWith(prefix));
     const install = job.steps.findIndex((step) => step.run === 'bun install --frozen-lockfile');
     expect([at('actions/checkout@'), at('actions/setup-node@'), at('oven-sh/setup-bun@')]).toEqual([
@@ -126,6 +136,22 @@ describe('ci.yml', () => {
       '127.0.0.1:6381:6379',
     ]);
     expect(falkordb.ports.every((port) => port.startsWith('127.0.0.1:'))).toBe(true);
+  });
+
+  it('starts the pinned cpg-dev image on 127.0.0.1:6382, and builds what the CLI suite runs (sprint 83)', () => {
+    const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
+    expect(pkg.scripts['db:dev:up']).toBe('node tools/falkordb-instance.mjs up dev');
+    // run() with the real createEngine: vitest resolves @cpg/engine (and its references) through
+    // dist, and the engine parses python on the native addon. The one file, and no other.
+    expect(pkg.scripts['test:falkordb:cli']).toBe(
+      'node tools/build-native.mjs --if-missing && tsc -b packages/engine && ' +
+        'vitest run apps/cli/src/falkor-dev.test.ts',
+    );
+    const dev = parse(readFileSync(join(REPO, 'docker/falkordb.dev.yml'), 'utf8')).services
+      .falkordb;
+    expect(dev.image).toBe('falkordb/falkordb:v4.20.4');
+    expect(dev.ports.filter((port) => port.endsWith(':6379'))).toEqual(['127.0.0.1:6382:6379']);
+    expect(dev.ports.every((port) => port.startsWith('127.0.0.1:'))).toBe(true);
   });
 
   // BMO-154 unit 2 (decision 180c): test:vscode-host runs `bun run compile`, which builds the addon

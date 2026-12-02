@@ -75,6 +75,7 @@
     "bench:watch": "node tools/bench-watch.mjs",
     "bench:falkor": "tsc -b packages/store && node tools/bench-falkor.mjs",
     "test:falkordb": "node tools/build-native.mjs --if-missing && tsc -b packages/store packages/engine && vitest run --no-file-parallelism .integration.test.ts",
+    "test:falkordb:cli": "node tools/build-native.mjs --if-missing && tsc -b packages/engine && vitest run apps/cli/src/falkor-dev.test.ts",
     "db:test:up": "node tools/falkordb-instance.mjs up test",
     "db:test:down": "node tools/falkordb-instance.mjs down test",
     "db:dev:up": "node tools/falkordb-instance.mjs up dev",
