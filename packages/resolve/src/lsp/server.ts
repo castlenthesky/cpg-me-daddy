@@ -1,8 +1,13 @@
-// SEAT (U8.1.1, BMO-36). One language server over stdio, across its lives: spawned only through the
+// REAL (U8.1.1, BMO-36). One language server over stdio, across its lives: spawned only through the
 // injected ProcessHost (C-RESOLVE INV-18), initialized, gated on readiness, restarted within a budget
 // and then permanently degraded (INV-23). It knows LSP, not RefSites: basedpyright.ts asks it.
 import type { BackendState, ProcessHost, ResolverError } from '../contract';
-import type { RpcOutcome } from './connection';
+import {
+  createLspConnection,
+  defaultServerRequest,
+  type LspConnection,
+  type RpcOutcome,
+} from './connection';
 
 export interface LanguageServerOptions {
   readonly host: ProcessHost;
@@ -16,6 +21,29 @@ export interface LanguageServerOptions {
 
 /** How long `close()` waits for the `shutdown` answer before it kills the process anyway. */
 export const SHUTDOWN_MS = 1000;
+
+const NOT_READY: RpcOutcome = { ok: false, code: 'closed', message: 'language server not ready' };
+const INIT_CAPS = {
+  window: { workDoneProgress: true },
+  textDocument: { definition: { linkSupport: true }, typeDefinition: { linkSupport: true } },
+};
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+
+class Life {
+  readonly spawnedAt = Date.now();
+  connection?: LspConnection;
+  state: 'starting' | 'warming' | 'ready' = 'starting';
+  ended = false;
+  timedOut = false;
+  readonly tokens = new Set<string | number>();
+  readonly opened = new Set<string>();
+  readonly waiters = new Set<() => void>();
+  wake(): void {
+    const fns = [...this.waiters];
+    this.waiters.clear();
+    for (const fn of fns) fn();
+  }
+}
 
 /**
  * The language server, across its lives. One life is one spawned process with its own connection
@@ -47,28 +75,35 @@ export const SHUTDOWN_MS = 1000;
  * otherwise the current life's (`starting`, `warming` or `ready`).
  */
 export class LanguageServer {
-  private readonly options: LanguageServerOptions;
+  private readonly docs = new Map<string, { readonly text: string; readonly version: number }>();
+  private phase: 'init' | 'running' | 'degraded' | 'closed' = 'init';
+  private budget: number;
+  private life: Life | undefined;
+  private restartCount = 0;
+  private lastErr: ResolverError | undefined;
+  private closing: Promise<void> | undefined;
 
-  constructor(options: LanguageServerOptions) {
-    this.options = options;
+  constructor(private readonly options: LanguageServerOptions) {
+    this.budget = options.restartBudget;
   }
 
   get state(): BackendState {
-    throw new Error('SEAT: LanguageServer.state (U8.1.1)');
+    if (this.phase === 'degraded') return 'degraded';
+    return this.phase === 'running' ? (this.life?.state ?? 'stopped') : 'stopped';
   }
-
   /** Lives started after the first. */
   get restarts(): number {
-    throw new Error('SEAT: LanguageServer.restarts (U8.1.1)');
+    return this.restartCount;
   }
-
   /** Why the latest life ended; absent until one has. */
   get lastError(): ResolverError | undefined {
-    throw new Error('SEAT: LanguageServer.lastError (U8.1.1)');
+    return this.lastErr;
   }
 
   start(): void {
-    throw new Error('SEAT: LanguageServer.start (U8.1.1)');
+    if (this.phase !== 'init') return;
+    this.phase = 'running';
+    this.spawnLife();
   }
 
   /**
@@ -81,16 +116,43 @@ export class LanguageServer {
    * `degraded` or `stopped`, and when `close` ends a wait. Never rejects. The caller reads `state`
    * afterwards.
    */
-  ready(_warmupMs: number): Promise<void> {
-    throw new Error('SEAT: LanguageServer.ready (U8.1.1)');
+  async ready(warmupMs: number): Promise<void> {
+    while (this.phase === 'running' && this.life && this.life.state !== 'ready') {
+      const life = this.life;
+      const ms = life.spawnedAt + warmupMs - Date.now();
+      const timedOut =
+        ms <= 0 ||
+        (await new Promise<boolean>((resolve) => {
+          const onEvent = () => {
+            clearTimeout(t);
+            resolve(false);
+          };
+          const t = setTimeout(() => {
+            life.waiters.delete(onEvent);
+            resolve(true);
+          }, ms);
+          life.waiters.add(onEvent);
+        }));
+      if (timedOut) {
+        if (life.state === 'starting') {
+          const message = `initialize did not answer within ${String(warmupMs)} ms`;
+          this.end(life, { message }, true, true);
+        }
+        return;
+      }
+      if (!life.ended || life.timedOut) return;
+    }
   }
 
   /**
    * A request on the current life when it is `warming` or `ready`; otherwise it settles at once as
    * `{ ok: false, code: 'closed', message: 'language server not ready' }`. Never rejects.
    */
-  request(_method: string, _params: unknown): Promise<RpcOutcome> {
-    throw new Error('SEAT: LanguageServer.request (U8.1.1)');
+  request(method: string, params: unknown): Promise<RpcOutcome> {
+    const l = this.life;
+    return this.phase === 'running' && l?.connection && !l.ended && l.state !== 'starting'
+      ? l.connection.request(method, params)
+      : Promise.resolve(NOT_READY);
   }
 
   /**
@@ -100,17 +162,28 @@ export class LanguageServer {
    * document, else `textDocument/didChange` (`{ textDocument: { uri, version }, contentChanges: [{
    * text }] }`, the full text). Otherwise the next initialized life opens it.
    */
-  setDocument(_uri: string, _text: string): void {
-    throw new Error('SEAT: LanguageServer.setDocument (U8.1.1)');
+  setDocument(uri: string, text: string): void {
+    const version = (this.docs.get(uri)?.version ?? 0) + 1;
+    this.docs.set(uri, { text, version });
+    const l = this.life;
+    if (this.phase !== 'running' || !l?.connection || l.ended || l.state === 'starting') return;
+    if (!l.opened.has(uri)) this.openDoc(l, uri, text, version);
+    else
+      l.connection.notify('textDocument/didChange', {
+        textDocument: { uri, version },
+        contentChanges: [{ text }],
+      });
   }
 
   /** Forgets the document; `textDocument/didClose` (`{ textDocument: { uri } }`) when the current life opened it. */
-  removeDocument(_uri: string): void {
-    throw new Error('SEAT: LanguageServer.removeDocument (U8.1.1)');
+  removeDocument(uri: string): void {
+    this.docs.delete(uri);
+    const l = this.life;
+    if (l && !l.ended && l.opened.delete(uri))
+      l.connection?.notify('textDocument/didClose', { textDocument: { uri } });
   }
-
-  hasDocument(_uri: string): boolean {
-    throw new Error('SEAT: LanguageServer.hasDocument (U8.1.1)');
+  hasDocument(uri: string): boolean {
+    return this.docs.has(uri);
   }
 
   /**
@@ -119,6 +192,110 @@ export class LanguageServer {
    * starting is killed. That exit spends nothing and starts nothing. Idempotent; never rejects.
    */
   close(): Promise<void> {
-    throw new Error('SEAT: LanguageServer.close (U8.1.1)');
+    if (this.closing) return this.closing;
+    this.phase = 'closed';
+    const life = this.life;
+    this.life = undefined;
+    const conn = life && life.state !== 'starting' ? life.connection : undefined;
+    if (life) {
+      life.ended = true;
+      life.wake();
+    }
+    if (!conn) {
+      life?.connection?.close();
+      return (this.closing = Promise.resolve());
+    }
+    return (this.closing = new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, SHUTDOWN_MS);
+      void conn.request('shutdown').then(() => {
+        clearTimeout(t);
+        resolve();
+      });
+    }).then(() => {
+      conn.notify('exit');
+      conn.close();
+    }));
+  }
+
+  private openDoc(life: Life, uri: string, text: string, version: number): void {
+    life.connection?.notify('textDocument/didOpen', {
+      textDocument: { uri, languageId: 'python', version, text },
+    });
+    life.opened.add(uri);
+  }
+
+  private spawnLife(): void {
+    const life = new Life();
+    this.life = life;
+    const { host, command, rootUri } = this.options;
+    let child;
+    try {
+      child = host.spawn(command[0], command.slice(1));
+    } catch (cause) {
+      queueMicrotask(() =>
+        this.end(life, { message: cause instanceof Error ? cause.message : String(cause), cause }),
+      );
+      return;
+    }
+
+    const onToken = (token: unknown, open: boolean): void => {
+      if (life.ended || (typeof token !== 'string' && typeof token !== 'number')) return;
+      if (open) {
+        life.tokens.add(token);
+        if (life.state === 'ready') life.state = 'warming';
+      } else if (life.tokens.delete(token) && life.state === 'warming' && life.tokens.size === 0) {
+        life.state = 'ready';
+        life.wake();
+      }
+    };
+    const conn = createLspConnection(child, {
+      onServerRequest: (method, params) => {
+        if (method === 'window/workDoneProgress/create' && isRecord(params))
+          onToken(params['token'], true);
+        return defaultServerRequest(method, params);
+      },
+      onNotification: (method, params) => {
+        if (method !== '$/progress' || !isRecord(params) || !isRecord(params['value'])) return;
+        const k = params['value']['kind'];
+        if (k === 'begin' || k === 'end') onToken(params['token'], k === 'begin');
+      },
+    });
+    life.connection = conn;
+    child.onExit((c) =>
+      this.end(life, { message: `language server exited with code ${String(c)}` }),
+    );
+
+    void conn
+      .request('initialize', {
+        processId: null,
+        rootUri,
+        workspaceFolders: [{ uri: rootUri, name: 'cpg' }],
+        capabilities: INIT_CAPS,
+      })
+      .then((out) => {
+        if (life.ended || this.phase !== 'running') return;
+        if (!out.ok) return this.end(life, { message: `initialize failed: ${out.message}` }, true);
+        conn.notify('initialized', {});
+        for (const [uri, doc] of this.docs) this.openDoc(life, uri, doc.text, doc.version);
+        if (life.ended) return;
+        life.state = life.tokens.size > 0 ? 'warming' : 'ready';
+        if (life.state === 'ready') life.wake();
+      });
+  }
+
+  private end(life: Life, error: ResolverError, kill = false, timedOut = false): void {
+    if (life.ended || this.phase !== 'running') return;
+    life.ended = true;
+    life.timedOut ||= timedOut;
+    this.lastErr = error;
+    if (kill) life.connection?.close();
+    if (--this.budget > 0) {
+      this.restartCount += 1;
+      this.spawnLife();
+    } else {
+      this.phase = 'degraded';
+      this.life = undefined;
+    }
+    life.wake();
   }
 }

@@ -1,13 +1,16 @@
-// SEAT (U8.1.1, BMO-36; controller decision 174): C-RESOLVE's headless checker link,
+// REAL (U8.1.1, BMO-36; controller decision 174): C-RESOLVE's headless checker link,
 // basedpyright-langserver over stdio. Ported from archive 21754b4:src/resolve/vscodeDefinitionResolver.ts
 // (the nine host-independent behaviours) with the host's definition command replaced by an LSP
 // request (lsp/server.ts), and its one synchronous call (realpathSync) replaced by the injected async
 // `realpath`. Not in the engine's default chain yet (decision 174b).
-import type { WorkspacePath } from '@cpg/model';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { toWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
+  DefinitionSite,
   ProcessHost,
   RefSite,
   Resolution,
+  ResolutionReason,
   ResolveBatch,
   ResolveBudget,
   ResolveContext,
@@ -16,11 +19,13 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
+import { LanguageServer } from './lsp/server';
+import { unresolved } from './resolution';
 
 /** M-RESOLVE-warmup: 12 requests in flight (sequential never finishes; unbounded floods the server). */
-export const DEFAULT_CONCURRENCY = 12;
+const DEFAULT_CONCURRENCY = 12;
 /** C-RESOLVE Q6: 3, then permanently degraded (INV-23). */
-export const DEFAULT_RESTART_BUDGET = 3;
+const DEFAULT_RESTART_BUDGET = 3;
 /** C-RESOLVE ResolveBudget's defaults (perFileMs: owner decision 3B). */
 export const DEFAULT_BUDGET: ResolveBudget = { perSiteMs: 250, perFileMs: 900, warmupMs: 4000 };
 
@@ -41,6 +46,45 @@ export interface BasedpyrightOptions {
   readonly restartBudget?: number;
   /** The budget of a resolve whose `ctx.budget` is absent; default DEFAULT_BUDGET. */
   readonly budget?: ResolveBudget;
+}
+
+interface Session {
+  readonly workspace: ResolverWorkspace;
+  readonly rootPath: string;
+  readonly realRoot: string;
+  readonly realpath: (absolutePath: string) => Promise<string>;
+  readonly server: LanguageServer;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const isPython = (p: string) => p.endsWith('.py') || p.endsWith('.pyi');
+const trimRoot = (r: string) => r.replace(/\/+$/, '');
+const absPath = (r: string, f: WorkspacePath) => `${trimRoot(r)}/${f}`;
+const fileUri = (r: string, f: WorkspacePath) => pathToFileURL(absPath(r, f)).href;
+const under = (r: string, p: string) => p === trimRoot(r) || p.startsWith(`${trimRoot(r)}/`);
+function toWs(root: string, abs: string): WorkspacePath | undefined {
+  try {
+    return toWorkspacePath(root, abs);
+  } catch {
+    return undefined;
+  }
+}
+
+function parseLocations(result: unknown) {
+  if (result === null) return [];
+  const out: { uri: string; position: { row: number; column: number } }[] = [];
+  for (const item of Array.isArray(result) ? result : [result]) {
+    if (!isRecord(item)) return undefined;
+    const link = 'targetUri' in item;
+    const uri = link ? item['targetUri'] : item['uri'];
+    const range = link ? (item['targetSelectionRange'] ?? item['targetRange']) : item['range'];
+    const s = isRecord(range) && isRecord(range['start']) ? range['start'] : undefined;
+    const [line, col] = s ? [s['line'], s['character']] : [undefined, undefined];
+    if (typeof uri !== 'string' || typeof line !== 'number' || typeof col !== 'number')
+      return undefined;
+    out.push({ uri, position: { row: line, column: col } });
+  }
+  return out;
 }
 
 /**
@@ -89,34 +133,143 @@ export class BasedpyrightResolver implements Resolver {
     host: 'headless',
     maxConcurrentFiles: 1,
   };
-  private readonly options: BasedpyrightOptions;
+  private session: Session | undefined;
+  private lastServer: LanguageServer | undefined;
 
-  constructor(options: BasedpyrightOptions) {
-    this.options = options;
+  constructor(private readonly options: BasedpyrightOptions) {}
+
+  async open(workspace: ResolverWorkspace): Promise<void> {
+    const { host, command, realpath, restartBudget } = this.options;
+    const realRoot = await realpath(workspace.rootPath).catch(() => workspace.rootPath);
+    const server = new LanguageServer({
+      host,
+      command,
+      rootUri: pathToFileURL(trimRoot(workspace.rootPath) || '/').href,
+      restartBudget: restartBudget ?? DEFAULT_RESTART_BUDGET,
+    });
+    server.start();
+    this.session = { workspace, rootPath: workspace.rootPath, realRoot, realpath, server };
+    this.lastServer = server;
   }
 
-  async open(_workspace: ResolverWorkspace): Promise<void> {
-    throw new Error('SEAT: BasedpyrightResolver.open (U8.1.1)');
-  }
-
-  async fileChanged(_filePath: WorkspacePath, _text: string | null): Promise<void> {
-    throw new Error('SEAT: BasedpyrightResolver.fileChanged (U8.1.1)');
+  async fileChanged(filePath: WorkspacePath, text: string | null): Promise<void> {
+    const s = this.session;
+    if (!s || !isPython(filePath)) return;
+    const uri = fileUri(s.rootPath, filePath);
+    if (text === null) s.server.removeDocument(uri);
+    else s.server.setDocument(uri, text);
   }
 
   async resolve(
-    _filePath: WorkspacePath,
-    _refs: readonly RefSite[],
-    _ctx?: ResolveContext,
+    filePath: WorkspacePath,
+    refs: readonly RefSite[],
+    ctx?: ResolveContext,
   ): Promise<ResolveBatch> {
-    throw new Error('SEAT: BasedpyrightResolver.resolve (U8.1.1)');
+    const startedAt = Date.now();
+    const s = this.session;
+    if (!s) throw new Error('workspace-not-open');
+    const { server, rootPath } = s;
+    const batch = (resolutions: readonly Resolution[], timedOutSites = 0): ResolveBatch => ({
+      resolutions,
+      diagnostics: {
+        resolverId: this.id,
+        filePath,
+        siteCount: refs.length,
+        backend: server.state,
+        degraded: server.state === 'degraded' || timedOutSites > 0,
+        elapsedMs: Date.now() - startedAt,
+        timedOutSites,
+      },
+    });
+    const all = (reason: ResolutionReason) =>
+      batch(refs.map((ref) => unresolved(ref, this.id, reason)));
+
+    if (refs.length === 0) return batch([]);
+    if (ctx?.token?.isCancellationRequested) return all('cancelled');
+    if (!isPython(filePath)) return all('unsupported-language');
+
+    const budget = ctx?.budget ?? this.options.budget ?? DEFAULT_BUDGET;
+    await server.ready(budget.warmupMs);
+    if (server.state === 'degraded' || server.state === 'stopped')
+      return all('backend-unavailable');
+    if (server.state === 'starting') return all('not-warm');
+
+    const uri = fileUri(rootPath, filePath);
+    if (!server.hasDocument(uri)) {
+      const text = await this.options.readText(absPath(rootPath, filePath)).catch(() => undefined);
+      if (text === undefined) return all('provider-error');
+      if (!server.hasDocument(uri)) server.setDocument(uri, text);
+    }
+
+    const deadline = Date.now() + budget.perFileMs;
+    const results = refs.map((ref) => unresolved(ref, this.id, 'cancelled'));
+    let next = 0;
+    let timedOutSites = 0;
+    const worker = async (): Promise<void> => {
+      while (!ctx?.token?.isCancellationRequested && next < refs.length) {
+        const i = next++;
+        const ref = refs[i];
+        if (!ref) return;
+        const ms = Math.min(budget.perSiteMs, deadline - Date.now());
+        const answer =
+          ms <= 0
+            ? unresolved(ref, this.id, 'timeout')
+            : await this.ask(s, uri, ref, budget.warmupMs, ms);
+        if (answer.reason === 'timeout') timedOutSites += 1;
+        results[i] = answer;
+      }
+    };
+    const n = Math.min(Math.max(1, this.options.concurrency ?? DEFAULT_CONCURRENCY), refs.length);
+    await Promise.all(Array.from({ length: n }, worker));
+    return batch(results, timedOutSites);
   }
 
   status(): ResolverStatus {
-    throw new Error('SEAT: BasedpyrightResolver.status (U8.1.1)');
+    const s = this.session?.server ?? this.lastServer;
+    return {
+      resolverId: this.id,
+      state: s?.state ?? 'stopped',
+      restarts: s?.restarts ?? 0,
+      ...(s?.lastError ? { lastError: s.lastError } : {}),
+    };
   }
 
   async close(): Promise<void> {
-    throw new Error('SEAT: BasedpyrightResolver.close (U8.1.1)');
+    const s = this.session;
+    this.session = undefined;
+    await s?.server.close();
+  }
+
+  private ask(s: Session, uri: string, ref: RefSite, warmupMs: number, ms: number) {
+    const fail = (r: ResolutionReason) => unresolved(ref, this.id, r);
+    let expired = false;
+    return new Promise<Resolution>((resolve) => {
+      const t = setTimeout(() => {
+        expired = true;
+        resolve(fail('timeout'));
+      }, ms);
+      void (async () => {
+        await s.server.ready(warmupMs);
+        if (expired) return;
+        const method =
+          ref.kind === 'receiver-type' ? 'textDocument/typeDefinition' : 'textDocument/definition';
+        const out = await s.server.request(method, {
+          textDocument: { uri },
+          position: { line: ref.position.row, character: ref.position.column },
+        });
+        if (expired) return;
+        const answer = out.ok
+          ? await placeAnswer(ref, out.result, {
+              canonical: (u) => canonicalPath(u, s),
+              isIndexed: (p) => s.workspace.definitions.isIndexed(p),
+              warming: s.server.state === 'warming',
+              resolvedBy: this.id,
+            })
+          : fail(out.code === 'closed' ? 'backend-unavailable' : 'provider-error');
+        clearTimeout(t);
+        resolve(answer);
+      })();
+    });
   }
 }
 
@@ -136,17 +289,45 @@ export class BasedpyrightResolver implements Resolver {
  * - `warming` is true when the server was `warming` when the answer arrived: a `no-definition`
  *   is then `not-warm` (C-RESOLVE may_not: no-definition while warming).
  */
-export function placeAnswer(
-  _site: RefSite,
-  _result: unknown,
-  _context: {
+export async function placeAnswer(
+  site: RefSite,
+  result: unknown,
+  ctx: {
     readonly canonical: (uri: string) => Promise<WorkspacePath | undefined>;
     readonly isIndexed: (filePath: WorkspacePath) => boolean;
     readonly warming: boolean;
     readonly resolvedBy: string;
   },
 ): Promise<Resolution> {
-  throw new Error('SEAT: placeAnswer (U8.1.1)');
+  const raw = parseLocations(result);
+  if (!raw) return unresolved(site, ctx.resolvedBy, 'provider-error');
+  const miss = () => unresolved(site, ctx.resolvedBy, ctx.warming ? 'not-warm' : 'no-definition');
+  if (raw.length === 0) return miss();
+  let nonSelf = 0;
+  const distinct = new Map<string, DefinitionSite>();
+  for (const { uri, position: p } of raw) {
+    const filePath = await ctx.canonical(uri);
+    if (
+      filePath === site.filePath &&
+      p.row === site.position.row &&
+      p.column === site.position.column
+    )
+      continue;
+    nonSelf += 1;
+    if (!filePath || !ctx.isIndexed(filePath)) continue;
+    const key = `${filePath}\0${String(p.row)}\0${String(p.column)}`;
+    if (!distinct.has(key)) distinct.set(key, { filePath, position: p });
+  }
+  if (nonSelf === 0) return unresolved(site, ctx.resolvedBy, 'self');
+  const first = distinct.values().next().value;
+  if (!first) return miss();
+  return {
+    refId: site.id,
+    status: distinct.size > 1 ? 'ambiguous' : 'resolved',
+    definition: first,
+    resolvedBy: ctx.resolvedBy,
+    confidence: distinct.size > 1 ? 0.5 : 1,
+  };
 }
 
 /**
@@ -157,13 +338,22 @@ export function placeAnswer(
  * realRoot. Else undefined: a location outside the workspace. A path toWorkspacePath refuses is
  * undefined. Never rejects.
  */
-export function canonicalPath(
-  _uri: string,
-  _roots: {
+export async function canonicalPath(
+  uri: string,
+  roots: {
     readonly rootPath: string;
     readonly realRoot: string;
     readonly realpath: (absolutePath: string) => Promise<string>;
   },
 ): Promise<WorkspacePath | undefined> {
-  throw new Error('SEAT: canonicalPath (U8.1.1)');
+  if (!uri.startsWith('file:')) return undefined;
+  let filePath: string;
+  try {
+    filePath = fileURLToPath(uri);
+  } catch {
+    return undefined;
+  }
+  if (under(roots.rootPath, filePath)) return toWs(roots.rootPath, filePath);
+  const real = await roots.realpath(filePath).catch(() => undefined);
+  return real !== undefined && under(roots.realRoot, real) ? toWs(roots.realRoot, real) : undefined;
 }
