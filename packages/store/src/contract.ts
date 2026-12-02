@@ -1,8 +1,8 @@
 // C-STORE (05-contracts.yaml): the store thin waist. One interface, two tiers (MemoryStore always;
 // FalkorStore from U5). Types only (check-deps rule contract-types-only).
 // toWriteOp is REAL in write-op.ts (U6a.3-1): it takes @cpg/extract's types, which rule 7 keeps out
-// of this file. SEAT: CypherStatement / WritePlanner arrive with the Cypher planner (U5);
-// OverlayBatch with the first overlay job (U10).
+// of this file. CypherStatement / WritePlan / WritePlanner / OverlayBatch are typed here (U5 skeleton);
+// the Cypher planner (src/falkor/cypher.ts) implements WritePlanner; the overlay job is U10.
 
 import type { EdgeType, NodeLabel, WorkspacePath } from '@cpg/model';
 
@@ -106,6 +106,40 @@ export interface AuditEntry {
   readonly scope: DeleteScope;
   readonly nodesDeleted: number;
   readonly calledBy: string;
+}
+
+/** U10's overlay batch: COMMUNITY nodes and MEMBER_OF | TARGETS | DEPENDS_ON edges. Typed now for planOverlay. */
+export interface OverlayBatch {
+  readonly job: string;
+  readonly nodes: readonly NodeRow[];
+  readonly edges: readonly EdgeRow[];
+}
+
+/** One parameterized statement (L-09: no row value in `cypher`; INV-9). */
+export interface CypherStatement {
+  readonly cypher: string;
+  readonly params: Readonly<Record<string, unknown>>;
+  /** Sent as the trailing `TIMEOUT <ms>` argument; never `CYPHER timeout=` (INV-18). */
+  readonly timeoutMs: number;
+  /** true: GRAPH.RO_QUERY (INV-17). */
+  readonly readOnly: boolean;
+}
+
+export interface WritePlan {
+  /** Exactly one for replace-file and delete-file (INV-3). */
+  readonly statements: readonly CypherStatement[];
+  /** The scope the plan deletes, when it deletes (INV-8: the store appends one AuditEntry for it). */
+  readonly destructive: DeleteScope | undefined;
+}
+
+export interface WritePlanner {
+  plan(op: WriteOp): WritePlan;
+  /** U10: the overlay is a separate plan, unreachable from plan() (INV-10). */
+  planOverlay(batch: OverlayBatch): WritePlan;
+  /** The ONLY emitter of the token DELETE (INV-6). */
+  planScopeDelete(scope: DeleteScope): CypherStatement;
+  readonly allowedLabels: readonly NodeLabel[];
+  readonly allowedEdgeTypes: readonly EdgeType[];
 }
 
 export interface OverlayWriter {

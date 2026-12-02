@@ -16,6 +16,7 @@
     "paths": {
       "@cpg/engine": ["./packages/engine/src/index.ts"],
       "@cpg/extract": ["./packages/extract/src/index.ts"],
+      "@cpg/falkordb-service": ["./packages/falkordb-service/src/index.ts"],
       "@cpg/inspector": ["./apps/inspector/src/index.ts"],
       "@cpg/model": ["./packages/model/src/index.ts"],
       "@cpg/parse": ["./packages/parse/src/index.ts"],

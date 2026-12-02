@@ -1,0 +1,154 @@
+// The shared surface of the FalkorDB tier inside @cpg/store (U5 skeleton). Types only. Every module
+// of the U5 build codes against these: the planner (cypher.ts) implements WritePlanner from
+// ../contract; bootstrap.ts, falkor-store.ts and open.ts talk to FalkorDB ONLY through
+// FalkorGraphClient, which @cpg/falkordb-service's FalkorClient satisfies structurally and a unit
+// test fakes with a plain object.
+
+import type { FalkorServiceDeps, QueryOptions, Timed } from '@cpg/falkordb-service';
+import type { GraphStore, WritePlanner } from '../contract';
+
+export type { QueryOptions, Timed };
+
+/**
+ * What the store tier needs from a connection. `query` is GRAPH.QUERY (writes; and the RETURN 1
+ * that materialises a key), `roQuery` GRAPH.RO_QUERY (every read, INV-17). Both send
+ * `opts.timeoutMs` as the trailing TIMEOUT argument (INV-18). Errors propagate raw: the store maps
+ * them with toStoreError (timeout.ts), the one place 'Query timed out' is matched.
+ */
+export interface FalkorGraphClient {
+  readonly graphName: string;
+  query<T = unknown>(
+    cypher: string,
+    params?: Readonly<Record<string, unknown>>,
+    opts?: QueryOptions,
+  ): Promise<Timed<T>>;
+  roQuery<T = unknown>(
+    cypher: string,
+    params?: Readonly<Record<string, unknown>>,
+    opts?: QueryOptions,
+  ): Promise<Timed<T>>;
+  /** GRAPH.CONSTRAINT and other commands the client does not model. */
+  raw<T = unknown>(args: readonly string[]): Promise<T>;
+  /** GRAPH.LIST. */
+  listGraphs(): Promise<string[]>;
+  /** GRAPH.DELETE of this key (the schema_version rebuild path); tolerates absence. */
+  dropGraph(): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** createCypherPlanner's options. */
+export interface CypherPlannerOptions {
+  /** timeoutMs on every statement. Default 30000 (03-architecture §12). */
+  readonly timeoutMs?: number;
+  /**
+   * Rows one statement may carry. Above it a replace-file/delete-file throws StoreError CAPACITY,
+   * never chunks (INV-4). Default 5000.
+   */
+  readonly maxRowsPerStatement?: number;
+  /** merge-filesystem only: rows per chunk (the one op that may chunk). Default 5000. */
+  readonly filesystemChunkRows?: number;
+}
+
+/** META_DATA.schema_version against CPG_SCHEMA.version. */
+export interface SchemaVersionResult {
+  readonly expected: number;
+  /** undefined when no META_DATA node existed. */
+  readonly found: number | undefined;
+  /** 'rebuilt': found !== expected, so the graph key was dropped and recreated (U5.1.1). */
+  readonly action: 'created' | 'matched' | 'rebuilt';
+}
+
+export interface BootstrapReport {
+  /** `LABEL(prop, ...)`, in SCHEMA_INDEXES order. SYMBOL(fqn) is created before the constraint. */
+  readonly indexesCreated: readonly string[];
+  readonly indexesExisting: readonly string[];
+  /** `UNIQUE SYMBOL(fqn)`. */
+  readonly constraintsCreated: readonly string[];
+  readonly constraintsExisting: readonly string[];
+  readonly schemaVersion: SchemaVersionResult;
+}
+
+export interface BootstrapOptions {
+  /** Bound on polling a PENDING constraint to OPERATIONAL/FAILED. Default 5000. */
+  readonly constraintTimeoutMs?: number;
+  /** Default 100. */
+  readonly constraintPollIntervalMs?: number;
+  /** Injected in tests. Default a setTimeout promise. */
+  readonly sleep?: (ms: number) => Promise<void>;
+  /** Written to META_DATA.engine_version when META_DATA is created. */
+  readonly engineVersion?: string;
+  /** timeoutMs on bootstrap's own statements. Default 30000. */
+  readonly timeoutMs?: number;
+}
+
+/**
+ * cpg's store settings, exactly the CLI's resolved `store.*` keys plus queryTimeoutMs
+ * (CpgConfigInput['store'] & { queryTimeoutMs }). No env, no file read below this point.
+ */
+export interface CpgStoreConfig {
+  readonly mode: 'remote' | 'docker';
+  readonly host: string;
+  readonly port: number;
+  readonly graph: string;
+  readonly queryTimeoutMs: number;
+  readonly password?: string;
+}
+
+/** FalkorStore = the C-STORE GraphStore over FalkorDB, plus the read path cpg query and doctor use. */
+export interface FalkorStore extends GraphStore {
+  readonly graphName: string;
+  /**
+   * GRAPH.RO_QUERY of caller Cypher (cpg query, U5.2.1): never creates a key, write clauses refused
+   * server-side. Errors are StoreErrors (TIMEOUT for 'Query timed out', BACKEND for a refused write).
+   */
+  read<T = Record<string, unknown>>(
+    cypher: string,
+    params?: Readonly<Record<string, unknown>>,
+    timeoutMs?: number,
+  ): Promise<Timed<T>>;
+  /** META_DATA.schema_version, or undefined when absent (cpg doctor). */
+  schemaVersion(): Promise<number | undefined>;
+}
+
+export interface FalkorStoreOptions {
+  readonly client: FalkorGraphClient;
+  /** Default createCypherPlanner({ timeoutMs: queryTimeoutMs, maxRowsPerStatement }). */
+  readonly planner?: WritePlanner;
+  /**
+   * Reported as capabilities.maxRowsPerStatement and passed to the default planner. Default 5000.
+   * With an injected planner, pass the value that planner was built with.
+   */
+  readonly maxRowsPerStatement?: number;
+  /** Default 30000. */
+  readonly queryTimeoutMs?: number;
+  /** Stamps audit entries and durationMs. Default Date.now. */
+  readonly now?: () => number;
+  /** Default false (INV-7). */
+  readonly allowDropGraph?: boolean;
+  /** Default 500_000 (INV-21). */
+  readonly softLimitNodes?: number;
+  /** Runs after the client closes on close() (e.g. stopping a docker server). */
+  readonly onClose?: () => Promise<void>;
+}
+
+export interface OpenCpgStoreOptions {
+  /**
+   * true (cpg query, doctor, verify): no RETURN 1, no bootstrap; a missing graph key is an error
+   * (StoreError BACKEND naming the key and endpoint), never created (C-CLI I-17). Default false.
+   */
+  readonly readOnly?: boolean;
+  /** Runs bootstrapSchema before returning. Default !readOnly. */
+  readonly bootstrap?: boolean;
+  readonly bootstrapOptions?: BootstrapOptions;
+  /** Injected in tests (a fake connect). */
+  readonly deps?: FalkorServiceDeps;
+}
+
+export interface OpenedCpgStore {
+  readonly store: FalkorStore;
+  readonly bootstrapReport: BootstrapReport | undefined;
+  /** The endpoint actually connected (docker mode binds an OS-chosen port). */
+  readonly endpoint: { readonly host: string; readonly port: number };
+  /** Closes the store, the connection, and a docker server this open started. */
+  close(): Promise<void>;
+}

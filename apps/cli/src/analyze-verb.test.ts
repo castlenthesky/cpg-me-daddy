@@ -527,8 +527,34 @@ describe('cpg analyze: usage (exit 2, nothing built)', () => {
     expect(configs).toEqual([]);
   });
 
+  // U5.2.1: consumers.store falkor is built: the engine opens FalkorDB on connect. Here no FalkorDB
+  // answers (a fake open; nothing dials a port), so the run is engine-unavailable, exit 1.
+  it('a file switching on consumers.store falkor: the engine opens FalkorDB with the store settings', async () => {
+    const ws = await cycle('consumers: { store: falkor }');
+    const configs: EngineConfig[] = [];
+    const opened: string[] = [];
+    const r = await cli(['analyze', ws], {
+      configs,
+      engine: (config) =>
+        createEngine(config, {
+          openFalkor: (store, options) => {
+            opened.push(
+              `${store.mode} ${store.host}:${store.port}/${store.graph} ${String(options.readOnly)}`,
+            );
+            return Promise.reject(new Error('nothing listens'));
+          },
+        }),
+    });
+    expect(r.code).toBe(EXIT.FAILED);
+    expect(opened).toEqual(['remote 127.0.0.1:6382/cpg false']);
+    expect(r.stderr.join('\n')).toContain(
+      'cannot open FalkorDB at 127.0.0.1:6382/cpg: nothing listens',
+    );
+    expect(configs.map((c) => c.store)).toEqual([{ mode: 'remote', queryTimeoutMs: 30000 }]);
+  });
+
   it.each([
-    ['consumers.store falkor', 'consumers: { store: falkor }', 'consumers.store'],
+    ['consumers.vscode true', 'consumers: { vscode: true }', 'consumers.vscode'],
     ['consumers.inspect true', 'consumers: { inspect: true }', 'consumers.inspect'],
   ])('a file switching on %s: exit 2 "not built yet", before any engine', async (_n, line, key) => {
     const ws = await cycle(line);

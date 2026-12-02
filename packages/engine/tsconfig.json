@@ -10,6 +10,7 @@
   "exclude": ["src/**/*.test.ts", "src/**/*.test-d.ts", "src/**/*.spec.ts"],
   "references": [
     { "path": "../extract" },
+    { "path": "../falkordb-service" },
     { "path": "../model" },
     { "path": "../parse" },
     { "path": "../resolve" },

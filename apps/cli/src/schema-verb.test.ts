@@ -48,6 +48,8 @@ function fakeEngine(schema: SchemaDocInput) {
       calls++;
       return schema;
     },
+    read: () => Promise.reject(new Error('cpg schema never reads')),
+    doctor: () => Promise.reject(new Error('cpg schema never runs doctor')),
   };
   return { engine, calls: () => calls };
 }

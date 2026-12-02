@@ -1,0 +1,491 @@
+// DB-free half of U5.1.1's bootstrap acceptance: bootstrapSchema/readSchemaVersion against a plain
+// fake FalkorGraphClient that records every call. Expected values are hand-written from the spec
+// (07-milestones U5.1.1; C-STORE INV-17/18) and the archive's tests (27361a3
+// packages/engine/test/{unit/store,integration}/bootstrap.test.ts), never from running this code.
+
+import { CPG_SCHEMA } from '@cpg/model';
+import { describe, expect, it, vi } from 'vitest';
+import { storeErrorCode } from '../error';
+import { bootstrapSchema, readSchemaVersion } from './bootstrap';
+import type { FalkorGraphClient, QueryOptions, Timed } from './types';
+
+interface IndexRow {
+  label: string;
+  properties: string[];
+}
+interface ConstraintRow {
+  type: string;
+  label: string;
+  properties: string[];
+  status: string;
+}
+interface MetaRow {
+  schema_version: number | null;
+}
+interface State {
+  indexRows: IndexRow[];
+  constraintRows: ConstraintRow[];
+  metaRows: MetaRow[];
+}
+
+type Call =
+  | {
+      kind: 'query' | 'roQuery';
+      cypher: string;
+      params: Readonly<Record<string, unknown>> | undefined;
+      opts: QueryOptions | undefined;
+    }
+  | { kind: 'raw'; args: readonly string[] }
+  | { kind: 'dropGraph' }
+  | { kind: 'sleep'; ms: number };
+
+const GRAPH = 'cpg_unit';
+const ALL_INDEXES = ['CPG(id)', 'CPG(file)', 'FILE(path)', 'DIRECTORY(path)', 'SYMBOL(fqn)'];
+const CREATE_INDEX_STATEMENTS = [
+  'CREATE INDEX FOR (n:CPG) ON (n.id)',
+  'CREATE INDEX FOR (n:CPG) ON (n.file)',
+  'CREATE INDEX FOR (n:FILE) ON (n.path)',
+  'CREATE INDEX FOR (n:DIRECTORY) ON (n.path)',
+  'CREATE INDEX FOR (n:SYMBOL) ON (n.fqn)',
+];
+const CONSTRAINT_ARGS = [
+  'GRAPH.CONSTRAINT',
+  'CREATE',
+  GRAPH,
+  'UNIQUE',
+  'NODE',
+  'SYMBOL',
+  'PROPERTIES',
+  '1',
+  'fqn',
+];
+
+function timed<T>(data: readonly unknown[]): Timed<T> {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-only fake: each caller names the row shape.
+  return { data: data as T[], wallMs: 0, serverMs: 0, meta: [] };
+}
+
+/** db.indexes() as FalkorDB returns it for a bootstrapped graph: ONE merged row per label. */
+function bootstrappedIndexRows(): IndexRow[] {
+  return [
+    { label: 'CPG', properties: ['id', 'file'] },
+    { label: 'FILE', properties: ['path'] },
+    { label: 'DIRECTORY', properties: ['path'] },
+    { label: 'SYMBOL', properties: ['fqn'] },
+  ];
+}
+
+function operationalConstraint(): ConstraintRow {
+  return { type: 'UNIQUE', label: 'SYMBOL', properties: ['fqn'], status: 'OPERATIONAL' };
+}
+
+interface FakeOptions {
+  /** Status the row raw() seeds. Default 'PENDING'. */
+  seededStatus?: string;
+  /** db.constraints() reads after raw() before a PENDING row flips to OPERATIONAL. Undefined: never. */
+  operationalAfterReads?: number;
+  /** Thrown by the first call whose cypher includes this text. */
+  failOn?: { text: string; error: unknown };
+}
+
+function fakeClient(state: State, fake: FakeOptions = {}) {
+  const calls: Call[] = [];
+  let constraintReadsSinceCreate = 0;
+  let created = false;
+  const failIf = (cypher: string): void => {
+    if (fake.failOn !== undefined && cypher.includes(fake.failOn.text)) {
+      throw fake.failOn.error;
+    }
+  };
+  const client: FalkorGraphClient = {
+    graphName: GRAPH,
+    query<T>(cypher: string, params?: Readonly<Record<string, unknown>>, opts?: QueryOptions) {
+      calls.push({ kind: 'query', cypher, params, opts });
+      failIf(cypher);
+      if (cypher.startsWith('MERGE (m:META_DATA)') && state.metaRows.length === 0) {
+        const version = params?.version;
+        state.metaRows = [{ schema_version: typeof version === 'number' ? version : null }];
+      }
+      if (cypher.startsWith('CREATE INDEX')) {
+        const match = /^CREATE INDEX FOR \(n:(\w+)\) ON \(n\.(\w+)\)$/.exec(cypher);
+        const [, label = '', property = ''] = match ?? [];
+        const row = state.indexRows.find((r) => r.label === label);
+        if (row === undefined) {
+          state.indexRows.push({ label, properties: [property] });
+        } else {
+          row.properties.push(property);
+        }
+      }
+      return Promise.resolve(timed<T>([]));
+    },
+    roQuery<T>(cypher: string, params?: Readonly<Record<string, unknown>>, opts?: QueryOptions) {
+      calls.push({ kind: 'roQuery', cypher, params, opts });
+      failIf(cypher);
+      if (cypher.includes('db.indexes')) {
+        return Promise.resolve(timed<T>(structuredClone(state.indexRows)));
+      }
+      if (cypher.includes('db.constraints')) {
+        if (created) {
+          constraintReadsSinceCreate += 1;
+          const after = fake.operationalAfterReads;
+          if (after !== undefined && constraintReadsSinceCreate > after) {
+            for (const row of state.constraintRows) {
+              if (row.status === 'PENDING') {
+                row.status = 'OPERATIONAL';
+              }
+            }
+          }
+        }
+        return Promise.resolve(timed<T>(structuredClone(state.constraintRows)));
+      }
+      if (cypher.includes('META_DATA')) {
+        return Promise.resolve(timed<T>(structuredClone(state.metaRows)));
+      }
+      return Promise.reject(new Error(`fake: unexpected read ${cypher}`));
+    },
+    raw<T>(args: readonly string[]) {
+      calls.push({ kind: 'raw', args });
+      created = true;
+      state.constraintRows.push({
+        type: args[3] ?? '',
+        label: args[5] ?? '',
+        properties: args.slice(8),
+        status: fake.seededStatus ?? 'PENDING',
+      });
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-only fake of the PENDING reply.
+      return Promise.resolve('PENDING' as T);
+    },
+    listGraphs() {
+      return Promise.resolve([GRAPH]);
+    },
+    dropGraph() {
+      calls.push({ kind: 'dropGraph' });
+      state.indexRows = [];
+      state.constraintRows = [];
+      state.metaRows = [];
+      return Promise.resolve();
+    },
+    close() {
+      return Promise.resolve();
+    },
+  };
+  const sleep = (ms: number): Promise<void> => {
+    calls.push({ kind: 'sleep', ms });
+    return Promise.resolve();
+  };
+  return { client, calls, sleep };
+}
+
+function writes(calls: readonly Call[]): string[] {
+  return calls.flatMap((c) => (c.kind === 'query' ? [c.cypher] : []));
+}
+
+function freshState(): State {
+  return { indexRows: [], constraintRows: [], metaRows: [] };
+}
+
+function bootstrappedState(version: number = CPG_SCHEMA.version): State {
+  return {
+    indexRows: bootstrappedIndexRows(),
+    constraintRows: [operationalConstraint()],
+    metaRows: [{ schema_version: version }],
+  };
+}
+
+/** Index in `calls` of the first call matching `pred`; fails the test when absent. */
+function at(calls: readonly Call[], pred: (c: Call) => boolean): number {
+  const i = calls.findIndex(pred);
+  expect(i).toBeGreaterThanOrEqual(0);
+  return i;
+}
+
+describe('bootstrapSchema: indexes', () => {
+  it('creates every declared index on a fresh graph, one CREATE INDEX per property', async () => {
+    const { client, calls, sleep } = fakeClient(freshState(), { seededStatus: 'OPERATIONAL' });
+    const report = await bootstrapSchema(client, { sleep });
+    expect(report.indexesCreated).toEqual(ALL_INDEXES);
+    expect(report.indexesExisting).toEqual([]);
+    expect(writes(calls).filter((w) => w.startsWith('CREATE INDEX'))).toEqual(
+      CREATE_INDEX_STATEMENTS,
+    );
+  });
+
+  it('regression: a merged multi-property row (CPG [id, file]) satisfies both CPG indexes', async () => {
+    const { client, calls, sleep } = fakeClient(bootstrappedState());
+    const report = await bootstrapSchema(client, { sleep });
+    expect(report.indexesCreated).toEqual([]);
+    expect(report.indexesExisting).toEqual(ALL_INDEXES);
+    expect(writes(calls).some((w) => w.startsWith('CREATE INDEX'))).toBe(false);
+  });
+
+  it('creates only the missing property on a label that already has another indexed', async () => {
+    const state = bootstrappedState();
+    state.indexRows = [
+      { label: 'CPG', properties: ['id'] },
+      { label: 'FILE', properties: ['path'] },
+      { label: 'DIRECTORY', properties: ['path'] },
+      { label: 'SYMBOL', properties: ['fqn'] },
+    ];
+    const { client, calls, sleep } = fakeClient(state);
+    const report = await bootstrapSchema(client, { sleep });
+    expect(report.indexesCreated).toEqual(['CPG(file)']);
+    expect(writes(calls).filter((w) => w.startsWith('CREATE INDEX'))).toEqual([
+      'CREATE INDEX FOR (n:CPG) ON (n.file)',
+    ]);
+  });
+
+  it('a second run against an already-bootstrapped graph creates and writes nothing', async () => {
+    const { client, calls, sleep } = fakeClient(bootstrappedState());
+    const report = await bootstrapSchema(client, { sleep });
+    expect(report.constraintsCreated).toEqual([]);
+    expect(report.constraintsExisting).toEqual(['UNIQUE SYMBOL(fqn)']);
+    expect(report.schemaVersion.action).toBe('matched');
+    expect(writes(calls)).toEqual([]);
+    expect(calls.some((c) => c.kind === 'raw' || c.kind === 'dropGraph')).toBe(false);
+  });
+});
+
+describe('bootstrapSchema: constraint', () => {
+  it('sends the exact GRAPH.CONSTRAINT CREATE argument array, after the SYMBOL(fqn) index', async () => {
+    const { client, calls, sleep } = fakeClient(freshState(), { seededStatus: 'OPERATIONAL' });
+    const report = await bootstrapSchema(client, { sleep });
+    const raws = calls.flatMap((c) => (c.kind === 'raw' ? [c.args] : []));
+    expect(raws).toEqual([CONSTRAINT_ARGS]);
+    expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+    const symbolIndex = at(
+      calls,
+      (c) => c.kind === 'query' && c.cypher === 'CREATE INDEX FOR (n:SYMBOL) ON (n.fqn)',
+    );
+    const constraint = at(calls, (c) => c.kind === 'raw');
+    expect(symbolIndex).toBeLessThan(constraint);
+  });
+
+  it('polls a PENDING reply through to OPERATIONAL with the injected sleep', async () => {
+    const { client, calls, sleep } = fakeClient(freshState(), { operationalAfterReads: 3 });
+    const report = await bootstrapSchema(client, {
+      sleep,
+      constraintPollIntervalMs: 7,
+      constraintTimeoutMs: 1000,
+    });
+    expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+    // Reads 1..3 after raw() see PENDING (3 reads: the first check plus 2 polls), read 4 sees
+    // OPERATIONAL: 3 sleeps of the configured interval, and the sleeps come after raw().
+    const sleeps = calls.flatMap((c) => (c.kind === 'sleep' ? [c.ms] : []));
+    expect(sleeps).toEqual([7, 7, 7]);
+    expect(at(calls, (c) => c.kind === 'raw')).toBeLessThan(at(calls, (c) => c.kind === 'sleep'));
+  });
+
+  it('without an injected sleep, waits the poll interval on the real timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, calls } = fakeClient(freshState(), { operationalAfterReads: 1 });
+      let settled = false;
+      const done = bootstrapSchema(client, {
+        constraintPollIntervalMs: 50,
+        constraintTimeoutMs: 1000,
+      }).finally(() => {
+        settled = true;
+      });
+      // One PENDING read, then the default sleep holds the poll until 50 ms have passed.
+      await vi.advanceTimersByTimeAsync(49);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const report = await done;
+      expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+      expect(calls.some((c) => c.kind === 'sleep')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('throws StoreError SCHEMA_INVALID when the constraint never leaves PENDING', async () => {
+    const { client, calls, sleep } = fakeClient(freshState());
+    const error: unknown = await bootstrapSchema(client, {
+      sleep,
+      constraintTimeoutMs: 20,
+      constraintPollIntervalMs: 5,
+    }).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('SCHEMA_INVALID');
+    expect(error).toMatchObject({
+      message: expect.stringMatching(/did not reach OPERATIONAL.*PENDING/),
+    });
+    // Bounded by the timeout: 20ms / 5ms = 4 sleeps, no more.
+    expect(calls.filter((c) => c.kind === 'sleep')).toHaveLength(4);
+    // META_DATA is not written for a graph whose constraint failed.
+    expect(writes(calls).some((w) => w.includes('META_DATA'))).toBe(false);
+  });
+
+  it('throws StoreError SCHEMA_INVALID as soon as the constraint reports FAILED', async () => {
+    const { client, calls, sleep } = fakeClient(freshState(), { seededStatus: 'FAILED' });
+    const error: unknown = await bootstrapSchema(client, { sleep }).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('SCHEMA_INVALID');
+    expect(error).toMatchObject({ message: expect.stringMatching(/FAILED/) });
+    expect(calls.filter((c) => c.kind === 'sleep')).toHaveLength(0);
+  });
+
+  it('an existing constraint row left FAILED is an error, not "existing"', async () => {
+    const state = bootstrappedState();
+    state.constraintRows = [{ ...operationalConstraint(), status: 'FAILED' }];
+    const { client, calls, sleep } = fakeClient(state);
+    const error: unknown = await bootstrapSchema(client, { sleep }).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('SCHEMA_INVALID');
+    expect(calls.some((c) => c.kind === 'raw')).toBe(false);
+  });
+
+  it('a constraint on another property is not mistaken for UNIQUE SYMBOL(fqn)', async () => {
+    const state = bootstrappedState();
+    state.constraintRows = [{ ...operationalConstraint(), properties: ['name'] }];
+    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+    const report = await bootstrapSchema(client, { sleep });
+    expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+    expect(calls.filter((c) => c.kind === 'raw')).toHaveLength(1);
+  });
+});
+
+describe('bootstrapSchema: META_DATA.schema_version', () => {
+  it('creates the singleton with the current version when absent, values as parameters', async () => {
+    const state = bootstrappedState();
+    state.metaRows = [];
+    const { client, calls, sleep } = fakeClient(state);
+    const report = await bootstrapSchema(client, { sleep, engineVersion: '9.9.9' });
+    expect(report.schemaVersion).toEqual({
+      expected: CPG_SCHEMA.version,
+      found: undefined,
+      action: 'created',
+    });
+    const meta = calls.find((c) => c.kind === 'query' && c.cypher.includes('META_DATA'));
+    expect(meta?.kind).toBe('query');
+    if (meta?.kind !== 'query') {
+      return;
+    }
+    expect(meta.cypher.startsWith('MERGE (m:META_DATA)')).toBe(true);
+    expect(meta.params?.version).toBe(CPG_SCHEMA.version);
+    expect(meta.params?.engineVersion).toBe('9.9.9');
+    expect(typeof meta.params?.createdAt).toBe('string');
+    expect(meta.cypher).not.toContain(String(CPG_SCHEMA.version));
+    expect(meta.cypher).not.toContain('9.9.9');
+  });
+
+  it("reports 'matched' and writes nothing when the version agrees", async () => {
+    const { client, calls, sleep } = fakeClient(bootstrappedState());
+    const report = await bootstrapSchema(client, { sleep });
+    expect(report.schemaVersion).toEqual({
+      expected: CPG_SCHEMA.version,
+      found: CPG_SCHEMA.version,
+      action: 'matched',
+    });
+    expect(writes(calls)).toEqual([]);
+  });
+
+  it('rebuilds on a mismatch: drop, RETURN 1, every index, the constraint, then META_DATA', async () => {
+    const stale = CPG_SCHEMA.version - 1;
+    const state = bootstrappedState(stale);
+    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+    const report = await bootstrapSchema(client, { sleep });
+    expect(report.schemaVersion).toEqual({
+      expected: CPG_SCHEMA.version,
+      found: stale,
+      action: 'rebuilt',
+    });
+    expect(report.indexesCreated).toEqual(ALL_INDEXES);
+    expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+    const drop = at(calls, (c) => c.kind === 'dropGraph');
+    const ret = at(calls, (c) => c.kind === 'query' && c.cypher === 'RETURN 1');
+    const firstIndex = at(calls, (c) => c.kind === 'query' && c.cypher.startsWith('CREATE INDEX'));
+    const constraint = at(calls, (c) => c.kind === 'raw');
+    const meta = at(calls, (c) => c.kind === 'query' && c.cypher.includes('META_DATA'));
+    expect([drop < ret, ret < firstIndex, firstIndex < constraint, constraint < meta]).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(state.metaRows).toEqual([{ schema_version: CPG_SCHEMA.version }]);
+  });
+
+  it('a newer recorded version is a mismatch too (rebuild, never a silent downgrade)', async () => {
+    const { client, calls, sleep } = fakeClient(bootstrappedState(CPG_SCHEMA.version + 1), {
+      seededStatus: 'OPERATIONAL',
+    });
+    const report = await bootstrapSchema(client, { sleep });
+    expect(report.schemaVersion.action).toBe('rebuilt');
+    expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
+  });
+});
+
+describe('bootstrapSchema: statement discipline (C-STORE INV-17, INV-18)', () => {
+  it('every read is roQuery and every statement carries timeoutMs (default 30000)', async () => {
+    const { client, calls, sleep } = fakeClient(bootstrappedState(CPG_SCHEMA.version - 1), {
+      operationalAfterReads: 1,
+    });
+    await bootstrapSchema(client, { sleep });
+    const statements = calls.flatMap((c) =>
+      c.kind === 'query' || c.kind === 'roQuery' ? [c] : [],
+    );
+    expect(statements.length).toBeGreaterThan(0);
+    for (const s of statements) {
+      expect(s.opts).toEqual({ timeoutMs: 30000 });
+      const isRead =
+        s.cypher.startsWith('CALL db.') || s.cypher.startsWith('MATCH (m:META_DATA) RETURN');
+      expect([s.cypher, s.kind]).toEqual([s.cypher, isRead ? 'roQuery' : 'query']);
+      expect(s.cypher).not.toMatch(/timeout=/i);
+      expect(s.cypher).not.toContain('DELETE');
+    }
+  });
+
+  it('passes opts.timeoutMs through on every statement', async () => {
+    const state = bootstrappedState();
+    state.metaRows = [];
+    const { client, calls, sleep } = fakeClient(state);
+    await bootstrapSchema(client, { sleep, timeoutMs: 1234 });
+    const opts = calls.flatMap((c) => (c.kind === 'query' || c.kind === 'roQuery' ? [c.opts] : []));
+    expect(opts.length).toBeGreaterThan(0);
+    expect(opts.every((o) => o?.timeoutMs === 1234)).toBe(true);
+  });
+});
+
+describe('bootstrapSchema: errors', () => {
+  it("maps a client 'Query timed out' to StoreError TIMEOUT naming the graph", async () => {
+    const { client, sleep } = fakeClient(freshState(), {
+      failOn: { text: 'db.indexes', error: new Error('Query timed out') },
+    });
+    const error: unknown = await bootstrapSchema(client, { sleep }).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('TIMEOUT');
+    expect(error).toMatchObject({ message: expect.stringContaining(GRAPH) });
+  });
+
+  it('maps any other client failure to StoreError BACKEND', async () => {
+    const { client, sleep } = fakeClient(freshState(), {
+      failOn: { text: 'CREATE INDEX', error: new Error('ERR something') },
+    });
+    const error: unknown = await bootstrapSchema(client, { sleep }).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('BACKEND');
+  });
+});
+
+describe('readSchemaVersion', () => {
+  it('returns META_DATA.schema_version through roQuery with the default timeout', async () => {
+    const { client, calls } = fakeClient(bootstrappedState(7));
+    expect(await readSchemaVersion(client)).toBe(7);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ kind: 'roQuery', opts: { timeoutMs: 30000 } });
+  });
+
+  it('returns undefined when there is no META_DATA node or its version is null', async () => {
+    expect(await readSchemaVersion(fakeClient(freshState()).client)).toBeUndefined();
+    const nulled = freshState();
+    nulled.metaRows = [{ schema_version: null }];
+    expect(await readSchemaVersion(fakeClient(nulled).client)).toBeUndefined();
+  });
+
+  it('passes a caller timeout and maps failures to StoreErrors', async () => {
+    const { client, calls } = fakeClient(bootstrappedState());
+    await readSchemaVersion(client, 50);
+    expect(calls[0]).toMatchObject({ opts: { timeoutMs: 50 } });
+    const failing = fakeClient(freshState(), {
+      failOn: { text: 'META_DATA', error: new Error('Socket closed unexpectedly') },
+    });
+    const error: unknown = await readSchemaVersion(failing.client).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('CONNECTION_LOST');
+  });
+});

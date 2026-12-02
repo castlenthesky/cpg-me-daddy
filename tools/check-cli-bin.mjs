@@ -152,8 +152,15 @@ try {
     join(home, 'no-grammars', 'tree-sitter-python.wasm'),
   );
   expectRun(['index', ws], 0, 'stderr', /consumers: memory$/m);
-  // a switched-on consumer that is not built yet is exit 2 "not built yet", naming its source
-  expectRun(['index', '--store', 'falkor', ws], 2, 'stderr', /not built yet.*--store/s);
+  // the falkor consumer is built (U5): with no FalkorDB at the target the bin exits 1 naming the
+  // endpoint it dialled. Port 1 has no listener on any machine this runs on, so the gate never
+  // reaches a real FalkorDB (6379 is the owner's, 6381 the harness's, 6382 the dev instance's).
+  expectRun(
+    ['index', '--store', 'falkor', '--port', '1', ws],
+    1,
+    'stderr',
+    /cannot open FalkorDB at 127\.0\.0\.1:1\/cpg/,
+  );
   // verify indexes first (owner decision 2A), so the bin passes on a workspace nothing indexed
   // before: exit 0, one cpg.verify.report document whose store checks pass. Headless, so
   // render-reconciliation is unavailable.

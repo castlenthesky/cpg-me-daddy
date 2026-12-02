@@ -219,6 +219,8 @@ function fakeEngine() {
     schema: () => {
       throw new Error('fakeEngine.schema is not driven by these tests');
     },
+    read: () => Promise.reject(new Error('fakeEngine.read is not driven by these tests')),
+    doctor: () => Promise.reject(new Error('fakeEngine.doctor is not driven by these tests')),
   };
   return { engine, requests, verifies, connects };
 }
@@ -723,19 +725,24 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
     expect(f.verifies[0]?.include).toEqual(['named/**']);
   });
 
-  // index without --dry-run is built since U2c.2 (index-verb.test.ts), inspect since U2b.1 part 3b,
-  // watch since U4.2.1 part b (watch-verb.test.ts): query is the SEAT verb with a store session left.
-  it.each([['query']])(
-    'the SEAT verb %s loads no config: built-in store, still "not built yet"',
-    async (verb) => {
-      const ws = await tree({ '.git/': '', [FILE]: 'version: 1\nincludes: [typo]\n' });
+  // query is built since U5 (query-verb.test.ts): it loads the config like every store verb, so a
+  // config error exits 2 before any engine call (I-12).
+  it('query: a config error exits 2 before any engine call (I-12)', async () => {
+    const ws = await tree({ '.git/': '', [FILE]: 'version: 1\nincludes: [typo]\n' });
+    for (const env of [{}, { CPG_PORT: 'abc' }]) {
       const f = fakeEngine();
-      const r = await cli([verb, ws], { engine: f.engine, env: { CPG_HOST: 'e', CPG_PORT: 'x' } });
+      const configs: EngineConfig[] = [];
+      const bad = Object.keys(env).length > 0 ? await tree({ '.git/': '' }) : ws;
+      const r = await cli(['query', 'RETURN 1', '--workspace', bad], {
+        engine: f.engine,
+        env,
+        configs,
+      });
       expect(r.code).toBe(EXIT.USAGE);
-      expect(r.stderr.join('\n')).toContain('not built yet');
-      expect(f.connects).toEqual([{ host: '127.0.0.1', port: 6382, graph: 'cpg' }]);
-    },
-  );
+      expect([f.connects, f.requests, f.verifies]).toEqual([[], [], []]);
+      expect(configs).toEqual([]);
+    }
+  });
 
   it('the loader warnings reach stderr for index --dry-run too', async () => {
     const ws = await tree({ '.git/': '', [FILE]: 'version: 1\nlanguages: { python: false }\n' });

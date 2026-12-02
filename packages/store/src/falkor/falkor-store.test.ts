@@ -1,0 +1,1158 @@
+// FalkorStore over a fake FalkorGraphClient and a fake WritePlanner: no socket, no planner, no
+// bootstrap. toStoreError (timeout.ts), readSchemaVersion (bootstrap.ts) and createCypherPlanner
+// (cypher.ts) are other modules' work and are mocked, so this file tests only the store's own
+// orchestration. Expected values come from C-STORE (05-contracts.yaml) and the brief, with MemoryStore
+// (packages/sink/src/file-writes.ts) as the reference for the not-applied receipts.
+
+import type { NodeLabel, WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, NODE_LABELS } from '@cpg/model';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  CypherStatement,
+  DeleteScope,
+  EdgeRow,
+  NodeRow,
+  WriteOp,
+  WritePlan,
+  WritePlanner,
+} from '../contract';
+import { storeErrorCode } from '../error';
+import { readSchemaVersion } from './bootstrap';
+import { createCypherPlanner } from './cypher';
+import { createFalkorStore } from './falkor-store';
+import { toStoreError } from './timeout';
+import type { FalkorGraphClient, FalkorStoreOptions, QueryOptions, Timed } from './types';
+
+vi.mock('./timeout', () => ({
+  toStoreError: vi.fn<(error: unknown, context: string) => Error>((error, context) =>
+    Object.assign(new Error(`${context}: ${String(error)}`), {
+      name: 'StoreError',
+      code: 'TIMEOUT',
+      cause: error,
+    }),
+  ),
+}));
+vi.mock('./bootstrap', () => ({
+  readSchemaVersion: vi.fn<() => Promise<number | undefined>>(async () => 3),
+}));
+vi.mock('./cypher', () => ({
+  createCypherPlanner: vi.fn<() => WritePlanner>(() => fakePlanner(() => plan([]))),
+  // The real constants (the planner's names for the code tier's record on FILE).
+  DEFAULT_MAX_ROWS_PER_STATEMENT: 5000,
+  FILE_CODE_SEQ: 'code_seq',
+  FILE_CODE_REVISION: 'code_revision_id',
+  WHOLE_GRAPH_CONFIRM: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',
+}));
+
+function wp(s: string): WorkspacePath {
+  if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
+  return s;
+}
+
+const FILE = wp('src/a.py');
+const ALL_LABELS: readonly NodeLabel[] = NODE_LABELS.map((spec) => spec.label);
+
+interface Call {
+  readonly method: 'query' | 'roQuery';
+  readonly cypher: string;
+  readonly params: Readonly<Record<string, unknown>> | undefined;
+  readonly opts: QueryOptions | undefined;
+}
+
+type Reply = Partial<Timed<Record<string, unknown>>>;
+type Responder = (call: Call) => Reply;
+
+function timed<T>(reply: Reply): Timed<T> {
+  return {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a fake reply: rows are whatever the test says
+    data: (reply.data ?? []) as T[],
+    wallMs: 0,
+    serverMs: 0,
+    meta: reply.meta ?? [],
+  };
+}
+
+const isFileRecordRead = (call: Call): boolean =>
+  call.method === 'roQuery' &&
+  call.cypher.startsWith('MATCH (f:FILE {path: $file}) RETURN f.code_seq');
+
+function fakeClient(responder: Responder = () => ({})) {
+  const calls: Call[] = [];
+  const events: string[] = [];
+  const client: FalkorGraphClient = {
+    graphName: 'cpg',
+    async query(cypher, params, opts) {
+      const call: Call = { method: 'query', cypher, params, opts };
+      calls.push(call);
+      const reply = responder(call);
+      // A write the test leaves unanswered applied: a guarded file statement (and SEQ_ADVANCE)
+      // returns a row only when it wrote, so the fake answers one row.
+      return timed(reply.data === undefined ? { ...reply, data: [{}] } : reply);
+    },
+    async roQuery(cypher, params, opts) {
+      const call: Call = { method: 'roQuery', cypher, params, opts };
+      calls.push(call);
+      const reply = responder(call);
+      // A FILE record read the test leaves unanswered finds the walker's FILE, never code-written.
+      if (isFileRecordRead(call) && reply.data === undefined) {
+        return timed({ ...reply, data: [{ seq: null, revision_id: null }] });
+      }
+      return timed(reply);
+    },
+    raw: async () => {
+      throw new Error('raw not expected');
+    },
+    listGraphs: async () => [],
+    dropGraph: async () => {},
+    close: async () => {
+      events.push('client.close');
+    },
+  };
+  return { client, calls, events };
+}
+
+function statement(cypher: string, readOnly = false): CypherStatement {
+  return { cypher, params: { file: 'src/a.py', rows: [1] }, timeoutMs: 777, readOnly };
+}
+
+function plan(statements: readonly CypherStatement[], destructive?: DeleteScope): WritePlan {
+  return { statements, destructive };
+}
+
+function fakePlanner(planFor: (op: WriteOp) => WritePlan, allowedLabels = ALL_LABELS) {
+  const planned: WriteOp[] = [];
+  const planner: WritePlanner = {
+    plan(op) {
+      planned.push(op);
+      return planFor(op);
+    },
+    planOverlay: () => {
+      throw new Error('planOverlay not expected');
+    },
+    planScopeDelete: () => {
+      throw new Error('planScopeDelete not expected');
+    },
+    allowedLabels,
+    allowedEdgeTypes: [],
+  };
+  return Object.assign(planner, { planned });
+}
+
+function replaceFile(
+  seq: number,
+  revision = 'r2',
+  nodes: readonly NodeRow[] = [],
+  edges: readonly EdgeRow[] = [],
+): WriteOp {
+  return { kind: 'replace-file', file: FILE, seq, revision_id: revision, nodes, edges };
+}
+
+async function openStore(
+  responder: Responder,
+  planFor: (op: WriteOp) => WritePlan = () => plan([statement('WRITE')]),
+  extra: Partial<FalkorStoreOptions> = {},
+) {
+  const fake = fakeClient(responder);
+  const planner = fakePlanner(planFor);
+  let clock = 100;
+  const store = createFalkorStore({
+    client: fake.client,
+    planner,
+    now: () => {
+      clock += 5;
+      return clock;
+    },
+    ...extra,
+  });
+  await store.open();
+  return { store, planner, ...fake };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe('createFalkorStore: capabilities and lifecycle', () => {
+  it('reports tier falkordb, dialect cypher and the C-STORE defaults', () => {
+    const store = createFalkorStore({
+      client: fakeClient().client,
+      planner: fakePlanner(() => plan([])),
+    });
+    expect(store.capabilities).toEqual({
+      tier: 'falkordb',
+      dialect: 'cypher',
+      allowDropGraph: false,
+      softLimitNodes: 500_000,
+      maxRowsPerStatement: 5000,
+    });
+    expect(store.graphName).toBe('cpg');
+  });
+
+  it('carries allowDropGraph and softLimitNodes from its options', () => {
+    const store = createFalkorStore({
+      client: fakeClient().client,
+      planner: fakePlanner(() => plan([])),
+      allowDropGraph: true,
+      softLimitNodes: 10,
+      maxRowsPerStatement: 40,
+    });
+    expect(store.capabilities.allowDropGraph).toBe(true);
+    expect(store.capabilities.softLimitNodes).toBe(10);
+    expect(store.capabilities.maxRowsPerStatement).toBe(40);
+  });
+
+  it('defaults the planner to createCypherPlanner({ timeoutMs: queryTimeoutMs, maxRowsPerStatement })', () => {
+    createFalkorStore({ client: fakeClient().client, queryTimeoutMs: 1234 });
+    expect(vi.mocked(createCypherPlanner)).toHaveBeenCalledWith({
+      timeoutMs: 1234,
+      maxRowsPerStatement: 5000,
+    });
+    createFalkorStore({ client: fakeClient().client, maxRowsPerStatement: 40 });
+    expect(vi.mocked(createCypherPlanner)).toHaveBeenLastCalledWith({
+      timeoutMs: 30_000,
+      maxRowsPerStatement: 40,
+    });
+  });
+
+  it('refuses every write and read before open() with STORE_NOT_OPEN, sending nothing', async () => {
+    const fake = fakeClient();
+    const store = createFalkorStore({ client: fake.client, planner: fakePlanner(() => plan([])) });
+    const attempts: (() => Promise<unknown>)[] = [
+      () => store.write(replaceFile(1)),
+      () => store.fileStates(),
+      () => store.nodeKeys('SYMBOL'),
+      () => store.stats(),
+      () => store.readFile(FILE),
+      () => store.staleNodes(),
+      () => store.read('RETURN 1'),
+      () => store.schemaVersion(),
+    ];
+    for (const attempt of attempts) {
+      const error = await attempt().catch((e: unknown) => e);
+      expect(storeErrorCode(error)).toBe('STORE_NOT_OPEN');
+    }
+    expect(fake.calls).toEqual([]);
+  });
+
+  it('close() closes the client, then onClose, once; the store is then not open', async () => {
+    const fake = fakeClient();
+    const store = createFalkorStore({
+      client: fake.client,
+      planner: fakePlanner(() => plan([])),
+      onClose: async () => {
+        fake.events.push('onClose');
+      },
+    });
+    await store.open();
+    await store.close();
+    await store.close();
+    expect(fake.events).toEqual(['client.close', 'onClose']);
+    expect(storeErrorCode(await store.stats().catch((e: unknown) => e))).toBe('STORE_NOT_OPEN');
+  });
+
+  it('overlayWriter is a SEAT until U10', () => {
+    const store = createFalkorStore({
+      client: fakeClient().client,
+      planner: fakePlanner(() => plan([])),
+    });
+    expect(() => store.overlayWriter('communities')).toThrow(/not yet implemented \(U10\)/);
+  });
+
+  it('auditLog() returns a copy', async () => {
+    const { store } = await openStore(() => ({}));
+    expect(store.auditLog()).not.toBe(store.auditLog());
+  });
+});
+
+describe('write: replace-file and delete-file', () => {
+  it('executes the ONE planned statement once, through query(), with its own timeout', async () => {
+    const { store, calls, planner } = await openStore(() => ({}));
+    const op = replaceFile(1);
+    await store.write(op);
+    expect(planner.planned).toEqual([op]);
+    const writes = calls.filter((call) => !isFileRecordRead(call));
+    expect(writes).toEqual([
+      {
+        method: 'query',
+        cypher: 'WRITE',
+        params: { file: 'src/a.py', rows: [1] },
+        opts: { timeoutMs: 777 },
+      },
+    ]);
+  });
+
+  it('takes the receipt counts from the reply metadata, never from the op', async () => {
+    const nodes: NodeRow[] = Array.from({ length: 5 }, (_, i) => ({
+      label: 'METHOD',
+      key: `file:src/a.py:m${i}`,
+      properties: {},
+    }));
+    const { store } = await openStore((call) =>
+      isFileRecordRead(call)
+        ? {}
+        : {
+            meta: [
+              'Labels added: 4',
+              'Nodes created: 3',
+              'Nodes deleted: 2',
+              'Relationships created: 7',
+              'Properties set: 40',
+              'Query internal execution time: 1.5 milliseconds',
+            ],
+          },
+    );
+    const receipt = await store.write(replaceFile(1, 'r2', nodes));
+    expect(receipt).toEqual({
+      applied: true,
+      nodesWritten: 3,
+      edgesWritten: 7,
+      nodesDeleted: 2,
+      statementCount: 1,
+      durationMs: 5,
+    });
+  });
+
+  it('reports 0 for a count the reply does not carry', async () => {
+    const { store } = await openStore(() => ({}));
+    const receipt = await store.write(replaceFile(1));
+    expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual([0, 0, 0]);
+  });
+
+  it('names the swept SYMBOLs from the reply, sorted by code unit, each once (INV-25)', async () => {
+    const { store } = await openStore((call) =>
+      isFileRecordRead(call)
+        ? {}
+        : { data: [{ removedSymbolIds: ['b.z', 'B.a', 'b.z'] }, { removedSymbolIds: ['a'] }] },
+    );
+    const receipt = await store.write(replaceFile(1));
+    expect(receipt.removedSymbolIds).toEqual(['B.a', 'a', 'b.z']);
+  });
+
+  it('leaves removedSymbolIds absent when the sweep removed none', async () => {
+    const { store } = await openStore((call) =>
+      isFileRecordRead(call) ? {} : { data: [{ removedSymbolIds: [] }] },
+    );
+    const receipt = await store.write(replaceFile(1));
+    expect('removedSymbolIds' in receipt).toBe(false);
+  });
+
+  it('refuses a replace-file planned as two statements before anything reaches the server', async () => {
+    const { store, calls } = await openStore(
+      () => ({}),
+      () => plan([statement('A'), statement('B')]),
+    );
+    const error = await store.write(replaceFile(1)).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('WRITE_SHAPE_VIOLATION');
+    expect(calls.filter((call) => call.method === 'query')).toEqual([]);
+  });
+
+  it('refuses a delete-file planned as zero statements (INV-3)', async () => {
+    const { store, calls } = await openStore(
+      () => ({}),
+      () => plan([]),
+    );
+    const error = await store
+      .write({ kind: 'delete-file', file: FILE, seq: 1 })
+      .catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('WRITE_SHAPE_VIOLATION');
+    expect(calls.filter((call) => call.method === 'query')).toEqual([]);
+  });
+
+  it.each([
+    ['a negative seq', -1, 'src/a.py'],
+    ['a fractional seq', 1.5, 'src/a.py'],
+    ['the root as file', 0, '.'],
+    ['a non-workspace path', 0, '/abs/a.py'],
+  ])('refuses %s with WRITE_SHAPE_VIOLATION, sending nothing', async (_name, seq, file) => {
+    const { store, calls } = await openStore(() => ({}));
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-only brand forge: the store must refuse it
+    const op = { kind: 'delete-file', file: file as WorkspacePath, seq } as const;
+    const error = await store.write(op).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('WRITE_SHAPE_VIOLATION');
+    expect(calls).toEqual([]);
+  });
+
+  it('appends one AuditEntry for a destructive write: scope, server-reported nodesDeleted, op kind', async () => {
+    const scope: DeleteScope = { kind: 'file', file: FILE };
+    const { store } = await openStore(
+      (call) => (isFileRecordRead(call) ? {} : { meta: ['Nodes deleted: 4'] }),
+      () => plan([statement('DEL')], scope),
+    );
+    await store.write({ kind: 'delete-file', file: FILE, seq: 1 });
+    expect(store.auditLog()).toEqual([
+      { at: 110, scope, nodesDeleted: 4, calledBy: 'delete-file' },
+    ]);
+  });
+
+  it('appends no AuditEntry for a write that deletes nothing', async () => {
+    const { store } = await openStore(() => ({}));
+    await store.write(replaceFile(1));
+    expect(store.auditLog()).toEqual([]);
+  });
+
+  it('maps a failed statement with toStoreError and throws it: never a receipt, no audit (INV-20)', async () => {
+    const failure = new Error('Query timed out');
+    const { store } = await openStore(
+      (call) => {
+        if (isFileRecordRead(call)) return {};
+        throw failure;
+      },
+      () => plan([statement('DEL')], { kind: 'file', file: FILE }),
+    );
+    const error = await store.write(replaceFile(1)).catch((e: unknown) => e);
+    expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'replace-file src/a.py');
+    expect(storeErrorCode(error)).toBe('TIMEOUT');
+    expect(store.auditLog()).toEqual([]);
+  });
+
+  it('lets a planner StoreError through unchanged', async () => {
+    const refusal = Object.assign(new Error('rows'), { name: 'StoreError', code: 'CAPACITY' });
+    const { store } = await openStore(
+      () => ({}),
+      () => {
+        throw refusal;
+      },
+    );
+    await expect(store.write(replaceFile(1))).rejects.toBe(refusal);
+  });
+});
+
+const stored =
+  (seq: unknown, revision?: unknown): Responder =>
+  (call) =>
+    isFileRecordRead(call) ? { data: [{ seq, revision_id: revision }] } : {};
+
+function revisionResponder(opts: {
+  readonly revision: string;
+  readonly edges?: readonly Record<string, unknown>[];
+  readonly carriers?: readonly Record<string, unknown>[];
+}): Responder {
+  return (call) => {
+    if (isFileRecordRead(call)) return { data: [{ seq: 3, revision_id: opts.revision }] };
+    if (call.method === 'roQuery' && call.cypher.includes('type(r) IN $types')) {
+      return { data: opts.edges ?? [] };
+    }
+    if (call.method === 'roQuery' && call.cypher.includes('n.resolution_status')) {
+      return { data: opts.carriers ?? [] };
+    }
+    return {};
+  };
+}
+
+describe('write: stale-seq (INV-13)', () => {
+  it.each([7, 6, 0])(
+    'a replace-file at seq %i against stored seq 7 is applied:false stale-seq, with no plan and no write',
+    async (seq) => {
+      const { store, calls, planner } = await openStore(stored(7, 'r1'));
+      const receipt = await store.write(replaceFile(seq));
+      expect(receipt).toEqual({
+        applied: false,
+        notApplied: { reason: 'stale-seq', current: 7 },
+        nodesWritten: 0,
+        edgesWritten: 0,
+        nodesDeleted: 0,
+        statementCount: 1,
+        durationMs: 5,
+      });
+      expect(planner.planned).toEqual([]);
+      expect(calls.every((call) => call.method === 'roQuery')).toBe(true);
+    },
+  );
+
+  it('a delete-file at a stale seq is applied:false stale-seq too', async () => {
+    const { store, planner } = await openStore(stored(7));
+    const receipt = await store.write({ kind: 'delete-file', file: FILE, seq: 3 });
+    expect(receipt.notApplied).toEqual({ reason: 'stale-seq', current: 7 });
+    expect(planner.planned).toEqual([]);
+  });
+
+  it('a seq above the stored one is written', async () => {
+    const { store, planner } = await openStore(stored(7, 'r1'));
+    const receipt = await store.write(replaceFile(8));
+    expect(receipt.applied).toBe(true);
+    expect(planner.planned).toHaveLength(1);
+  });
+
+  it('a FILE with no stored seq (never written by the code tier) takes any seq', async () => {
+    const { store } = await openStore(stored(null));
+    expect((await store.write(replaceFile(0, 'r1'))).applied).toBe(true);
+  });
+
+  it('a replace-file with no FILE node is WRITE_SHAPE_VIOLATION before any plan or write', async () => {
+    const { store, calls, planner } = await openStore((call) =>
+      isFileRecordRead(call) ? { data: [] } : {},
+    );
+    const failure = await store.write(replaceFile(1)).catch((error: unknown) => error);
+    expect(storeErrorCode(failure)).toBe('WRITE_SHAPE_VIOLATION');
+    expect(planner.planned).toEqual([]);
+    expect(calls.every((call) => call.method === 'roQuery')).toBe(true);
+  });
+
+  it('a delete-file with no FILE node is still planned (MemoryStore deletes the owned subgraph)', async () => {
+    const { store, planner } = await openStore((call) =>
+      isFileRecordRead(call) ? { data: [] } : {},
+    );
+    expect((await store.write({ kind: 'delete-file', file: FILE, seq: 1 })).applied).toBe(true);
+    expect(planner.planned).toHaveLength(1);
+  });
+
+  it('reads the FILE record through roQuery with the file as a parameter', async () => {
+    const { store, calls } = await openStore(stored(1));
+    await store.write(replaceFile(2));
+    const [read] = calls;
+    expect(read?.method).toBe('roQuery');
+    expect(read?.params).toEqual({ file: 'src/a.py' });
+    expect(read?.cypher).not.toContain('src/a.py');
+  });
+});
+
+/** The pre-read sees `first`; the guarded write returns no row; the re-read sees `second`. */
+function raced(
+  first: readonly Record<string, unknown>[],
+  second: readonly Record<string, unknown>[],
+): Responder {
+  let reads = 0;
+  return (call): Reply => {
+    if (isFileRecordRead(call)) {
+      reads += 1;
+      return { data: reads === 1 ? first : second };
+    }
+    return call.method === 'query' ? { data: [], meta: ['Nodes created: 0'] } : {};
+  };
+}
+
+describe('write: the statement guard decides, not the pre-read (INV-13, review fix)', () => {
+  it('another writer passes the seq between the pre-read and the write: stale-seq, no audit', async () => {
+    const { store } = await openStore(
+      raced([{ seq: 3, revision_id: 'r1' }], [{ seq: 9, revision_id: 'r9' }]),
+      () => plan([statement('WRITE')], { kind: 'file', file: FILE }),
+    );
+    const receipt = await store.write(replaceFile(5));
+    expect(receipt.applied).toBe(false);
+    expect(receipt.notApplied).toEqual({ reason: 'stale-seq', current: 9 });
+    expect(store.auditLog()).toEqual([]);
+  });
+
+  it('the FILE is removed between the pre-read and the write: WRITE_SHAPE_VIOLATION, never applied', async () => {
+    const { store } = await openStore(raced([{ seq: 3, revision_id: 'r1' }], []));
+    const failure = await store.write(replaceFile(5)).catch((error: unknown) => error);
+    expect(storeErrorCode(failure)).toBe('WRITE_SHAPE_VIOLATION');
+    expect(store.auditLog()).toEqual([]);
+  });
+
+  it('a delete-file whose guarded statement returns no row is stale-seq', async () => {
+    const { store } = await openStore(raced([{ seq: 3 }], [{ seq: 8 }]));
+    const receipt = await store.write({ kind: 'delete-file', file: FILE, seq: 5 });
+    expect(receipt.notApplied).toEqual({ reason: 'stale-seq', current: 8 });
+  });
+
+  it('a revision-unchanged seq advance that another writer beat is stale-seq, not revision-unchanged', async () => {
+    let reads = 0;
+    const { store, planner } = await openStore((call) => {
+      if (isFileRecordRead(call)) {
+        reads += 1;
+        return { data: [{ seq: reads === 1 ? 3 : 6, revision_id: 'r1' }] };
+      }
+      return call.method === 'query' ? { data: [] } : {};
+    });
+    const receipt = await store.write(replaceFile(4, 'r1'));
+    expect(receipt.notApplied).toEqual({ reason: 'stale-seq', current: 6 });
+    expect(planner.planned).toEqual([]);
+  });
+});
+
+describe('write: revision-unchanged (decisions 98, 138, 148)', () => {
+  const callEdge: EdgeRow = {
+    type: 'CALLS',
+    fromLabel: 'CALL',
+    fromKey: 'file:src/a.py:call:1',
+    toLabel: 'SYMBOL',
+    toKey: 'pkg.mod.f',
+    properties: { confidence: 1, note: null },
+  };
+  const storedCallRow = {
+    fromKey: 'file:src/a.py:call:1',
+    type: 'CALLS',
+    toLabels: ['SYMBOL'],
+    toId: null,
+    toFqn: 'pkg.mod.f',
+    toPath: null,
+    toName: null,
+    props: { confidence: 1 },
+  };
+  const callNode: NodeRow = {
+    label: 'CALL',
+    key: 'file:src/a.py:call:2',
+    properties: { file: 'src/a.py', resolution_status: 'unresolved', resolution_reason: null },
+  };
+
+  it('same revision, same resolve edges, same carrier: applied:false, seq advanced, no plan', async () => {
+    const { store, calls, planner } = await openStore(
+      revisionResponder({
+        revision: 'r1',
+        edges: [storedCallRow],
+        carriers: [
+          { id: 'file:src/a.py:call:2', resolution_status: 'unresolved', resolution_reason: null },
+          { id: 'file:src/a.py:m', resolution_status: null },
+        ],
+      }),
+    );
+    const receipt = await store.write(replaceFile(4, 'r1', [callNode], [callEdge]));
+    expect(receipt).toEqual({
+      applied: false,
+      notApplied: { reason: 'revision-unchanged', revision_id: 'r1' },
+      nodesWritten: 0,
+      edgesWritten: 0,
+      nodesDeleted: 0,
+      statementCount: 1,
+      durationMs: 5,
+    });
+    expect(planner.planned).toEqual([]);
+    const writes = calls.filter((call) => call.method === 'query');
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.params).toEqual({ file: 'src/a.py', seq: 4 });
+    expect(writes[0]?.cypher).not.toMatch(/DELETE/);
+  });
+
+  it('asks for exactly the three resolve edge types, as a parameter', async () => {
+    const { store, calls } = await openStore(revisionResponder({ revision: 'r1' }));
+    await store.write(replaceFile(4, 'r1'));
+    const edgeRead = calls.find((call) => call.cypher.includes('type(r) IN $types'));
+    expect(edgeRead?.params).toEqual({
+      file: 'src/a.py',
+      types: ['CALLS', 'IMPORTS', 'INHERITS_FROM'],
+    });
+  });
+
+  it('same revision but a resolve edge the store lacks: written like any other op', async () => {
+    const { store, planner } = await openStore(revisionResponder({ revision: 'r1', edges: [] }));
+    const receipt = await store.write(replaceFile(4, 'r1', [], [callEdge]));
+    expect(receipt.applied).toBe(true);
+    expect(planner.planned).toHaveLength(1);
+  });
+
+  it('same revision, same edge, different edge properties: written', async () => {
+    const { store } = await openStore(
+      revisionResponder({
+        revision: 'r1',
+        edges: [{ ...storedCallRow, props: { confidence: 0.5 } }],
+      }),
+    );
+    expect((await store.write(replaceFile(4, 'r1', [], [callEdge]))).applied).toBe(true);
+  });
+
+  it('ignores edges outside the resolve types on the op side', async () => {
+    const declares: EdgeRow = { ...callEdge, type: 'DECLARES', toLabel: 'CALL', toKey: 'x' };
+    const { store } = await openStore(revisionResponder({ revision: 'r1' }));
+    expect((await store.write(replaceFile(4, 'r1', [], [declares]))).applied).toBe(false);
+  });
+
+  it('same revision and edges but a changed resolution carrier: written (decision 148)', async () => {
+    const { store } = await openStore(
+      revisionResponder({
+        revision: 'r1',
+        carriers: [{ id: 'file:src/a.py:call:2', resolution_status: 'resolved' }],
+      }),
+    );
+    expect((await store.write(replaceFile(4, 'r1', [callNode]))).applied).toBe(true);
+  });
+
+  it('a carrier on a non-file-owned row plays no part', async () => {
+    const symbol: NodeRow = {
+      label: 'SYMBOL',
+      key: 'pkg.mod.f',
+      properties: { fqn: 'pkg.mod.f', resolution_status: 'x' },
+    };
+    const { store } = await openStore(revisionResponder({ revision: 'r1' }));
+    expect((await store.write(replaceFile(4, 'r1', [symbol]))).applied).toBe(false);
+  });
+
+  it('a different revision is written without reading the edges', async () => {
+    const { store, calls } = await openStore(revisionResponder({ revision: 'r0' }));
+    expect((await store.write(replaceFile(4, 'r1'))).applied).toBe(true);
+    expect(calls.some((call) => call.cypher.includes('type(r) IN $types'))).toBe(false);
+  });
+
+  it('a failing seq advance is mapped and thrown', async () => {
+    const failure = new Error('Connection reset');
+    const base = revisionResponder({ revision: 'r1' });
+    const { store } = await openStore((call) => {
+      if (call.method === 'query') throw failure;
+      return base(call);
+    });
+    await expect(store.write(replaceFile(4, 'r1'))).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'advance seq src/a.py');
+  });
+});
+
+describe('write: merge-filesystem, merge-singleton, whole-graph', () => {
+  const mergeFs: WriteOp = {
+    kind: 'merge-filesystem',
+    directories: [],
+    files: [],
+    links: [],
+    moves: [],
+    removals: [],
+  };
+
+  it('runs a chunked merge-filesystem in plan order and sums the counts; no seq read', async () => {
+    const { store, calls } = await openStore(
+      (call) => ({ meta: [`Nodes created: ${call.cypher === 'C1' ? 2 : 3}`] }),
+      () => plan([statement('C1'), statement('C2')]),
+    );
+    const receipt = await store.write(mergeFs);
+    expect(calls.map((call) => call.cypher)).toEqual(['C1', 'C2']);
+    expect(receipt.nodesWritten).toBe(5);
+    expect(receipt.statementCount).toBe(2);
+  });
+
+  it('sends a readOnly statement through roQuery (INV-17)', async () => {
+    const { store, calls } = await openStore(
+      () => ({}),
+      () => plan([statement('R', true)]),
+    );
+    await store.write({ kind: 'merge-singleton', metadata: { schema_version: 1 } });
+    expect(calls.map((call) => call.method)).toEqual(['roQuery']);
+  });
+
+  it('maps a merge-filesystem failure with the op kind as context', async () => {
+    const failure = new Error('boom');
+    const { store } = await openStore(() => {
+      throw failure;
+    });
+    await expect(store.write(mergeFs)).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'merge-filesystem');
+  });
+
+  const wholeGraph: DeleteScope = {
+    kind: 'whole-graph',
+    confirm: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',
+    reason: 'test',
+  };
+
+  it('refuses a whole-graph scope without allowDropGraph, sending nothing (INV-7)', async () => {
+    const { store, calls } = await openStore(
+      () => ({}),
+      () => plan([statement('DROP')], wholeGraph),
+    );
+    const error = await store.write(mergeFs).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('UNSAFE_DELETE_REFUSED');
+    expect(calls).toEqual([]);
+    expect(store.auditLog()).toEqual([]);
+  });
+
+  it('refuses a whole-graph scope without the literal confirm token even when allowed', async () => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a forged scope the store must refuse
+    const forged = { ...wholeGraph, confirm: 'yes' } as unknown as DeleteScope;
+    const { store, calls } = await openStore(
+      () => ({}),
+      () => plan([statement('DROP')], forged),
+      { allowDropGraph: true },
+    );
+    const error = await store.write(mergeFs).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('UNSAFE_DELETE_REFUSED');
+    expect(calls).toEqual([]);
+  });
+
+  it('runs a whole-graph scope with allowDropGraph and audits it', async () => {
+    const { store } = await openStore(
+      () => ({ meta: ['Nodes deleted: 9'] }),
+      () => plan([statement('DROP')], wholeGraph),
+      { allowDropGraph: true },
+    );
+    const receipt = await store.write(mergeFs);
+    expect(receipt.nodesDeleted).toBe(9);
+    expect(store.auditLog()).toEqual([
+      { at: 110, scope: wholeGraph, nodesDeleted: 9, calledBy: 'merge-filesystem' },
+    ]);
+  });
+});
+
+describe('reads (every one through roQuery, values only as parameters)', () => {
+  it('fileStates: sorted by file in code-unit order; seq -1 and revision "" when never written', async () => {
+    const { store, calls } = await openStore(() => ({
+      data: [
+        { file: 'src/b.py', seq: 4, revision_id: 'rb', nodeCount: 6 },
+        { file: 'Z.py', seq: null, revision_id: null, nodeCount: 0 },
+        { file: 'src/a.py', seq: 2, revision_id: 'ra', nodeCount: 3 },
+        { file: '/not/workspace', seq: 1, revision_id: 'x', nodeCount: 1 },
+      ],
+    }));
+    expect(await store.fileStates()).toEqual([
+      { file: 'Z.py', seq: -1, revision_id: '', nodeCount: 0 },
+      { file: 'src/a.py', seq: 2, revision_id: 'ra', nodeCount: 3 },
+      { file: 'src/b.py', seq: 4, revision_id: 'rb', nodeCount: 6 },
+    ]);
+    expect(calls.map((call) => call.method)).toEqual(['roQuery']);
+  });
+
+  it('nodeKeys: the label and its declared key property, duplicates kept', async () => {
+    const { store, calls } = await openStore(() => ({
+      data: [{ key: 'a.b' }, { key: 'a.b' }, { key: null }],
+    }));
+    expect(await store.nodeKeys('SYMBOL')).toEqual(['a.b', 'a.b']);
+    expect(await store.nodeKeys('FILE')).toEqual(['a.b', 'a.b']);
+    expect(calls.map((call) => [call.method, call.cypher])).toEqual([
+      ['roQuery', 'MATCH (n:SYMBOL) RETURN n.fqn AS key'],
+      ['roQuery', 'MATCH (n:FILE) RETURN n.path AS key'],
+    ]);
+  });
+
+  it('nodeKeys: META_DATA has no key, so no keys and no query', async () => {
+    const { store, calls } = await openStore(() => ({}));
+    expect(await store.nodeKeys('META_DATA')).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('nodeKeys: a label outside the planner allowlist is STRUCTURAL_TOKEN_REJECTED (INV-9)', async () => {
+    const fake = fakeClient();
+    const store = createFalkorStore({
+      client: fake.client,
+      planner: fakePlanner(() => plan([]), ['FILE']),
+    });
+    await store.open();
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an injected token the store must refuse
+    for (const label of ['SYMBOL', 'X) DETACH DELETE (n'] as NodeLabel[]) {
+      const error = await store.nodeKeys(label).catch((e: unknown) => e);
+      expect(storeErrorCode(error)).toBe('STRUCTURAL_TOKEN_REJECTED');
+    }
+    expect(fake.calls).toEqual([]);
+  });
+
+  it.each([
+    [500_000, false],
+    [500_001, true],
+  ])('stats: %i nodes -> beyondMeasuredScale %s (INV-21)', async (nodeCount, beyond) => {
+    const { store } = await openStore(() => ({ data: [{ nodeCount, edgeCount: 12 }] }));
+    expect(await store.stats()).toEqual({ nodeCount, edgeCount: 12, beyondMeasuredScale: beyond });
+  });
+
+  it('stats: an empty reply is an empty graph', async () => {
+    const { store } = await openStore(() => ({}));
+    expect(await store.stats()).toEqual({ nodeCount: 0, edgeCount: 0, beyondMeasuredScale: false });
+  });
+
+  it('readFile: the FILE row and owned nodes keyed by their label, and the edges leaving them', async () => {
+    const { store, calls } = await openStore((call) => {
+      if (call.cypher.includes('labels(n) AS labels')) {
+        return {
+          data: [
+            {
+              labels: ['FILE'],
+              props: { path: 'src/a.py', revision_id: 'r1', code_seq: 4, code_revision_id: 'r1' },
+            },
+            { labels: ['CPG', 'METHOD'], props: { id: 'file:src/a.py:m', file: 'src/a.py' } },
+            { labels: ['CPG', 'CALL'], props: { id: 'file:src/a.py:c', file: 'src/a.py' } },
+            { labels: ['CPG'], props: { id: 'unlabelled' } },
+          ],
+        };
+      }
+      return {
+        data: [
+          {
+            fromLabels: ['CPG', 'METHOD'],
+            fromId: 'file:src/a.py:m',
+            fromPath: null,
+            type: 'DECLARES',
+            props: {},
+            toLabels: ['CPG', 'CALL'],
+            toId: 'file:src/a.py:c',
+            toFqn: null,
+            toPath: null,
+            toName: null,
+          },
+          {
+            fromLabels: ['CPG', 'CALL'],
+            fromId: 'file:src/a.py:c',
+            fromPath: null,
+            type: 'CALLS',
+            props: { confidence: 1 },
+            toLabels: ['SYMBOL'],
+            toId: null,
+            toFqn: 'pkg.f',
+            toPath: null,
+            toName: null,
+          },
+        ],
+      };
+    });
+    const result = await store.readFile(FILE);
+    expect(result.nodes).toEqual([
+      {
+        label: 'CALL',
+        key: 'file:src/a.py:c',
+        properties: { file: 'src/a.py' },
+      },
+      { label: 'FILE', key: 'src/a.py', properties: { path: 'src/a.py', revision_id: 'r1' } },
+      {
+        label: 'METHOD',
+        key: 'file:src/a.py:m',
+        properties: { file: 'src/a.py' },
+      },
+    ]);
+    expect(result.edges).toEqual([
+      {
+        type: 'CALLS',
+        fromLabel: 'CALL',
+        fromKey: 'file:src/a.py:c',
+        toLabel: 'SYMBOL',
+        toKey: 'pkg.f',
+        properties: { confidence: 1 },
+      },
+      {
+        type: 'DECLARES',
+        fromLabel: 'METHOD',
+        fromKey: 'file:src/a.py:m',
+        toLabel: 'CALL',
+        toKey: 'file:src/a.py:c',
+        properties: {},
+      },
+    ]);
+    expect(calls.every((call) => call.method === 'roQuery')).toBe(true);
+    expect(calls.every((call) => call.params?.['file'] === 'src/a.py')).toBe(true);
+    expect(calls.some((call) => call.cypher.includes('src/a.py'))).toBe(false);
+  });
+
+  it('staleNodes: ONE roQuery, sorted by id (P-B)', async () => {
+    const { store, calls } = await openStore(() => ({
+      data: [
+        { id: 'z', file: 'src/a.py', node_revision: 'r0', file_revision: 'r1' },
+        { id: 'a', file: 'src/b.py', node_revision: 'q0', file_revision: 'q1' },
+        { id: 'bad', file: null, node_revision: 'x', file_revision: 'y' },
+      ],
+    }));
+    expect(await store.staleNodes()).toEqual([
+      { id: 'a', file: 'src/b.py', node_revision: 'q0', file_revision: 'q1' },
+      { id: 'z', file: 'src/a.py', node_revision: 'r0', file_revision: 'r1' },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe('roQuery');
+  });
+
+  it('a failed read is mapped with toStoreError', async () => {
+    const failure = new Error('Query timed out');
+    const { store } = await openStore(() => {
+      throw failure;
+    });
+    await expect(store.staleNodes()).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'staleNodes');
+  });
+
+  it('read(): caller Cypher through roQuery with its params and timeout (default queryTimeoutMs)', async () => {
+    const { store, calls } = await openStore(() => ({ data: [{ n: 1 }] }), undefined, {
+      queryTimeoutMs: 4321,
+    });
+    expect((await store.read('MATCH (n) RETURN n', { x: 1 }, 99)).data).toEqual([{ n: 1 }]);
+    await store.read('RETURN 1');
+    expect(calls).toEqual([
+      {
+        method: 'roQuery',
+        cypher: 'MATCH (n) RETURN n',
+        params: { x: 1 },
+        opts: { timeoutMs: 99 },
+      },
+      { method: 'roQuery', cypher: 'RETURN 1', params: {}, opts: { timeoutMs: 4321 } },
+    ]);
+  });
+
+  it('read(): a refused or timed-out query is mapped with context "query"', async () => {
+    const failure = new Error('graph.RO_QUERY is to be executed only on read-only queries');
+    const { store } = await openStore(() => {
+      throw failure;
+    });
+    await expect(store.read('CREATE (n)')).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'query');
+  });
+
+  it('schemaVersion(): readSchemaVersion over the store client; failures mapped', async () => {
+    const { store, client } = await openStore(() => ({}));
+    expect(await store.schemaVersion()).toBe(3);
+    expect(vi.mocked(readSchemaVersion)).toHaveBeenCalledWith(client, 30_000);
+    const failure = new Error('down');
+    vi.mocked(readSchemaVersion).mockRejectedValueOnce(failure);
+    await expect(store.schemaVersion()).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'schema version');
+  });
+});
+
+const importNode = (status: readonly string[]): NodeRow => ({
+  label: 'IMPORT',
+  key: 'file:src/a.py:import:1',
+  properties: { file: 'src/a.py', resolution_status: status, target_module: ['m', ''] },
+});
+const storedImport = (status: readonly string[]): Record<string, unknown> => ({
+  id: 'file:src/a.py:import:1',
+  resolution_status: status,
+  resolution_reason: null,
+  target_module: ['m', ''],
+});
+const importsEdge = (properties: Record<string, unknown>): EdgeRow => ({
+  type: 'IMPORTS',
+  fromLabel: 'IMPORT',
+  fromKey: 'file:src/a.py:import:1',
+  toLabel: 'FILE',
+  toKey: 'src/b.py',
+  properties,
+});
+
+describe('write: revision-unchanged comparison details', () => {
+  it('compares a string[] carrier element by element (decision 148)', async () => {
+    const same = await openStore(
+      revisionResponder({ revision: 'r1', carriers: [storedImport(['unresolved', ''])] }),
+    );
+    expect(
+      (await same.store.write(replaceFile(4, 'r1', [importNode(['unresolved', ''])]))).applied,
+    ).toBe(false);
+
+    const changed = await openStore(
+      revisionResponder({ revision: 'r1', carriers: [storedImport(['unresolved', ''])] }),
+    );
+    expect(
+      (await changed.store.write(replaceFile(4, 'r1', [importNode(['unresolved', 'x'])]))).applied,
+    ).toBe(true);
+
+    const longer = await openStore(
+      revisionResponder({ revision: 'r1', carriers: [storedImport(['unresolved'])] }),
+    );
+    expect(
+      (await longer.store.write(replaceFile(4, 'r1', [importNode(['unresolved', ''])]))).applied,
+    ).toBe(true);
+  });
+
+  it('a carrier on a different node id is a difference', async () => {
+    const { store } = await openStore(
+      revisionResponder({
+        revision: 'r1',
+        carriers: [{ ...storedImport(['u']), id: 'file:src/a.py:import:9' }],
+      }),
+    );
+    expect((await store.write(replaceFile(4, 'r1', [importNode(['u'])]))).applied).toBe(true);
+  });
+
+  it('edge properties compare by value with key order aside; repeated op rows merge', async () => {
+    const storedRow = {
+      fromKey: 'file:src/a.py:import:1',
+      type: 'IMPORTS',
+      toLabels: ['FILE'],
+      toId: null,
+      toFqn: null,
+      toPath: 'src/b.py',
+      toName: null,
+      props: { b: [1, { c: 2 }], a: 'x' },
+    };
+    const { store } = await openStore(revisionResponder({ revision: 'r1', edges: [storedRow] }));
+    const receipt = await store.write(
+      replaceFile(4, 'r1', [], [importsEdge({ a: 'x' }), importsEdge({ b: [1, { c: 2 }] })]),
+    );
+    expect(receipt.applied).toBe(false);
+
+    const nested = await openStore(
+      revisionResponder({
+        revision: 'r1',
+        edges: [{ ...storedRow, props: { a: 'x', b: [1, { c: 3 }] } }],
+      }),
+    );
+    expect(
+      (
+        await nested.store.write(
+          replaceFile(4, 'r1', [], [importsEdge({ a: 'x', b: [1, { c: 2 }] })]),
+        )
+      ).applied,
+    ).toBe(true);
+  });
+
+  it('ignores stored rows it cannot place (no schema label, no key, malformed columns)', async () => {
+    const { store } = await openStore(
+      revisionResponder({
+        revision: 'r1',
+        edges: [
+          { fromKey: 'f', type: 'CALLS', toLabels: ['CPG'], toId: 'x' },
+          { fromKey: null, type: 'CALLS', toLabels: ['SYMBOL'], toFqn: 'x' },
+          { fromKey: 'f', type: 'CALLS', toLabels: ['SYMBOL'], toFqn: null },
+          { fromKey: 'f', type: 'CALLS', toLabels: 'SYMBOL', toFqn: 'x' },
+        ],
+        carriers: [{ id: null, resolution_status: 'x' }],
+      }),
+    );
+    expect((await store.write(replaceFile(4, 'r1'))).applied).toBe(false);
+  });
+
+  it('a stored edge row with no properties map compares as {}', async () => {
+    const callEdge: EdgeRow = {
+      type: 'CALLS',
+      fromLabel: 'CALL',
+      fromKey: 'c',
+      toLabel: 'SYMBOL',
+      toKey: 'f',
+      properties: {},
+    };
+    const { store } = await openStore(
+      revisionResponder({
+        revision: 'r1',
+        edges: [{ fromKey: 'c', type: 'CALLS', toLabels: ['SYMBOL'], toFqn: 'f', props: null }],
+      }),
+    );
+    expect((await store.write(replaceFile(4, 'r1', [], [callEdge]))).applied).toBe(false);
+  });
+});
+
+describe('readFile: rows it cannot place are skipped', () => {
+  it('drops nodes without a schema label, key or property map, and edges of unknown type or endpoint', async () => {
+    const { store } = await openStore((call) => {
+      if (call.cypher.includes('labels(n) AS labels')) {
+        return {
+          data: [
+            { labels: ['FILE'], props: { path: 'src/a.py' } },
+            { labels: ['METHOD'], props: null },
+            { labels: ['METHOD', 'CPG'], props: { file: 'src/a.py' } },
+          ],
+        };
+      }
+      const base = {
+        fromLabels: ['FILE'],
+        fromId: null,
+        fromPath: 'src/a.py',
+        props: null,
+        toLabels: ['SYMBOL'],
+        toFqn: 'pkg.f',
+      };
+      return {
+        data: [
+          { ...base, type: 'BOGUS' },
+          { ...base, type: 'SOURCE_FILE', toFqn: null },
+          { ...base, type: 'SOURCE_FILE', fromPath: null },
+          { ...base, type: 'SOURCE_FILE', toLabels: ['CPG'] },
+          { ...base, type: 7 },
+          { ...base, type: 'DEFINES' },
+        ],
+      };
+    });
+    expect(await store.readFile(FILE)).toEqual({
+      nodes: [{ label: 'FILE', key: 'src/a.py', properties: { path: 'src/a.py' } }],
+      edges: [
+        {
+          type: 'DEFINES',
+          fromLabel: 'FILE',
+          fromKey: 'src/a.py',
+          toLabel: 'SYMBOL',
+          toKey: 'pkg.f',
+          properties: {},
+        },
+      ],
+    });
+  });
+
+  it('nodes sort by label, then key', async () => {
+    const { store } = await openStore((call) =>
+      call.cypher.includes('labels(n) AS labels')
+        ? {
+            data: [
+              { labels: ['CPG', 'METHOD'], props: { id: 'b' } },
+              { labels: ['CPG', 'METHOD'], props: { id: 'a' } },
+            ],
+          }
+        : {},
+    );
+    expect((await store.readFile(FILE)).nodes.map((node) => node.key)).toEqual(['a', 'b']);
+  });
+});

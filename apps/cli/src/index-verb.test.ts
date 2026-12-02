@@ -4,7 +4,8 @@
 // diagnostics on stderr (I-10); stdout never depends on isTty (I-9); interrupted exits 130 (I-27).
 // U2c.2 (BMO-41): `cpg index` without --dry-run writes the memory store consumer; run builds the
 // engine through RunOptions.createEngine once the config resolves (owner decision 5a), and refuses a
-// switched-on consumer that is not built yet (falkor U5, inspect U2b, vscode U3), naming its source.
+// switched-on consumer that is not built yet (vscode: the extension's own), naming its source.
+// U5.2.1: consumers.store falkor is built: the engine gets the store settings and opens FalkorDB.
 // Controller decision 165a (sprint 62, BMO-149): as verify and analyze do (decision 161g), a root that
 // is not a directory is a workspace error, exit 1, `cpg: workspace root is not a directory: <root>`,
 // nothing on stdout and no engine built, after every usage and not-built refusal; with and without
@@ -23,7 +24,7 @@ import type {
   IndexRequest,
   StoreTarget,
 } from '@cpg/engine';
-import { createEngine } from '@cpg/engine';
+import { createEngine, EngineError } from '@cpg/engine';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { captureIo } from './io';
 import { EXIT, run } from './run';
@@ -101,6 +102,8 @@ function fakeEngine(report: IndexReport = REPORT) {
     verify: () => Promise.reject(new Error('fakeEngine.verify is not driven by these tests')),
     inspect: () => Promise.reject(new Error('fakeEngine.inspect is not driven by these tests')),
     watch: () => Promise.reject(new Error('fakeEngine.watch is not driven by these tests')),
+    read: () => Promise.reject(new Error('fakeEngine.read is not driven by these tests')),
+    doctor: () => Promise.reject(new Error('fakeEngine.doctor is not driven by these tests')),
     schema: () => {
       throw new Error('fakeEngine.schema is not driven by these tests');
     },
@@ -379,19 +382,56 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
     expect(JSON.parse(r.stdout[0] ?? '')).toMatchObject({ body: { dryRun: true, consumers: [] } });
   });
 
+  // U5.2.1: falkor is built, so it runs with the store settings beside its switches.
   it.each([
-    [
-      '--store falkor',
-      ['--store', 'falkor'],
-      undefined,
-      ['consumers.store', 'falkor', '--store', 'U5'],
-    ],
-    [
-      'a file with store: falkor',
+    ['--store falkor', ['--store', 'falkor'], undefined],
+    ['a file with store: falkor', [], 'version: 1\nconsumers: { store: falkor }\n'],
+  ] as const)(
+    '%s: the engine is built with the falkor switch and the store settings, and connects',
+    async (_name, flags, config) => {
+      const root = await workspace(config);
+      const f = fakeEngine();
+      const configs: EngineConfig[] = [];
+      const r = await cli(['index', ...flags, root], f.engine, { configs });
+      expect(r.code).toBe(EXIT.OK);
+      expect(configs).toEqual([
+        {
+          version: '9.8.7',
+          consumers: { ...HEADLESS, store: 'falkor' },
+          store: { mode: 'remote', queryTimeoutMs: 30000 },
+        },
+      ]);
+      expect(f.opened.map((o) => [o.target, o.readOnly])).toEqual([
+        [{ host: '127.0.0.1', port: 6382, graph: 'cpg' }, false],
+      ]);
+    },
+  );
+
+  it('an EngineError from index is its CliError: engine-timeout exits 1 with its message', async () => {
+    const root = await workspace();
+    const f = fakeEngine();
+    const failing: CpgEngine = {
+      ...f.engine,
+      index: () =>
+        Promise.reject(
+          new EngineError({
+            kind: 'engine-timeout',
+            budgetMs: 10,
+            elapsedMs: 11,
+            message: 'the query ran past its 10 ms budget',
+          }),
+        ),
+    };
+    const r = await cli(['index', '--store', 'falkor', root], failing);
+    expect([r.code, r.stdout, r.stderr]).toEqual([
+      EXIT.FAILED,
       [],
-      'version: 1\nconsumers: { store: falkor }\n',
-      ['consumers.store', 'falkor', 'cpg.config.yaml', 'U5'],
-    ],
+      ['cpg: the query ran past its 10 ms budget'],
+    ]);
+    expect(f.log).toEqual(['connect', 'close']);
+  });
+
+  it.each([
     [
       'a file with vscode: true',
       [],
@@ -431,26 +471,25 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
     ]);
   });
 
-  it('every switch that is not built is named, each with its own source', async () => {
+  it('only the switch that is not built is named: --store falkor beside vscode: true names vscode alone', async () => {
     const root = await workspace('version: 1\nconsumers: { vscode: true }\n');
     const r = await cli(['index', '--store', 'falkor', root], fakeEngine().engine);
     expect(r.code).toBe(EXIT.USAGE);
     const err = r.stderr.join('\n');
     expect(err).toContain('consumers.vscode');
     expect(err).toContain(join(root, 'cpg.config.yaml'));
-    expect(err).toContain('consumers.store');
-    expect(err).toContain('--store');
+    expect(err).not.toContain('consumers.store');
   });
 
   // U2b.1 part 3b: the inspector is built, so --inspect is never on the not-built list (stop-list
   // 44, the CLI copy); the switch that is not built still stops the run before any engine.
   it('--inspect beside a switch that is not built: only that switch is named', async () => {
-    const root = await workspace('version: 1\nconsumers: { store: falkor }\n');
+    const root = await workspace('version: 1\nconsumers: { vscode: true }\n');
     const configs: EngineConfig[] = [];
     const r = await cli(['index', '--inspect', root], fakeEngine().engine, { configs });
     expect(r.code).toBe(EXIT.USAGE);
     const err = r.stderr.join('\n');
-    expect(err).toContain('consumers.store');
+    expect(err).toContain('consumers.vscode');
     expect(err).toContain(join(root, 'cpg.config.yaml'));
     expect(err).not.toContain('consumers.inspect');
     expect(configs).toEqual([]);
@@ -544,13 +583,18 @@ describe('cpg index on a root that is not a directory (decision 165a)', () => {
     expect(configs).toEqual([]);
   });
 
+  // U5.2.1: falkor is built, so the not-built switch is vscode, from a --config file.
   it.each([
-    ['a not-built switch', ['--store', 'falkor'], 'not built yet: consumers.store'],
+    ['a not-built switch', ['vscode'], 'not built yet: consumers.vscode'],
     ['--dry-run with --inspect', ['--dry-run', '--inspect'], 'consumers.inspect'],
   ])('%s on a missing root is still exit 2: the refusals come first', async (_n, flags, says) => {
-    const root = join(await workspace(), 'nowhere');
+    const ws = await workspace();
+    const root = join(ws, 'nowhere');
+    const file = join(ws, 'vscode.yaml');
+    await writeFile(file, 'version: 1\nconsumers: { vscode: true }\n');
+    const args = flags[0] === 'vscode' ? ['--config', file] : flags;
     const configs: EngineConfig[] = [];
-    const r = await cli(['index', ...flags, root], fakeEngine().engine, { configs });
+    const r = await cli(['index', ...args, root], fakeEngine().engine, { configs });
     expect(r.code).toBe(EXIT.USAGE);
     expect(r.stderr.join('\n')).toContain(says);
     expect(r.stderr.join('\n')).not.toContain('not a directory');

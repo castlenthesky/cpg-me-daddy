@@ -1,0 +1,47 @@
+# Pinned FalkorDB for cpg's integration harness (U5.1.3; ported from 27361a3 docker/falkordb.yml).
+# Started by `bun run db:test:up` (tools/falkordb-instance.mjs up test), stopped by `db:test:down`.
+#
+# Port 6381, bound to loopback only. 6379 is the conventional dev instance and belongs to the
+# owner: nothing in this repo connects to it, starts it or configures it. A harness that binds a
+# busy port gets "port is already allocated" from Docker while `PING` on that port still answers,
+# from the *foreign* container. tools/lib/compose-instance.mjs fails loudly on that case (the
+# provenance nonce), and packages/store/test/support/falkordb.ts refuses to run against an
+# instance that is not this one.
+#
+# FALKORDB_ARGS rationale:
+#   TIMEOUT_DEFAULT/MAX  recent images ship a 1000ms default that silently rolls back long writes
+#                        (FalkorDB issue #1826); M-FALKOR-timeout measured 30000/60000 as the
+#                        effective values on v4.20.4
+#   CACHE_SIZE           default 25 plan-cache entries; the store has more query shapes than that
+#   NODE_CREATION_BUFFER pre-sized matrix growth for bulk inserts
+# `--save ""` disables RDB so fork() snapshots don't spike latency mid-run, and `--appendonly no`
+# keeps the test instance purely in-memory: a torn-down harness must never leave state on disk
+# to leak into the next run.
+#
+# The image also bundles the FalkorDB Browser (a Next.js app on container port 3000). It is
+# published for read-only human inspection of the graphs this harness's own tests write: every
+# one of them is prefixed `cpg_test_`, and `db:test:down` throws all of it away. Real cpg data
+# lives in the cpg-dev instance (docker/falkordb.dev.yml, 6382), never here; openCpgStore refuses
+# port 6381 and `cpg_test_` keys outside tests.
+#
+# `name:` is pinned rather than left to derive from the containing directory.
+# docker/falkordb.dev.yml lives in this same directory and, without an explicit name, both files
+# would land in the SAME compose project, making the dev instance an "orphan" of
+# `db:test:down` (any `--remove-orphans`, or a shell with COMPOSE_REMOVE_ORPHANS=true, would
+# then destroy it). Two files, two pinned names, two blast radii. tools/falkordb-instance.mjs
+# also passes `-p cpg-test` explicitly.
+name: cpg-test
+services:
+  falkordb:
+    image: falkordb/falkordb:v4.20.4
+    container_name: cpg-test-falkordb
+    ports:
+      - '127.0.0.1:6381:6379'
+      - '127.0.0.1:${CPG_TEST_FALKORDB_UI_PORT:-3033}:3000'
+    environment:
+      FALKORDB_ARGS: ${FALKORDB_ARGS:-TIMEOUT_DEFAULT 30000 TIMEOUT_MAX 60000 CACHE_SIZE 200 NODE_CREATION_BUFFER 65536}
+      REDIS_ARGS: ${REDIS_ARGS:---save "" --appendonly no}
+    deploy:
+      resources:
+        limits:
+          memory: 4g

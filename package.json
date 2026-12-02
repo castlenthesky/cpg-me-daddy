@@ -73,6 +73,10 @@
     "test:vscode-host": "bun run compile && vscode-test --config tools/vscode-host.config.mjs",
     "spike:vscode-host": "bun run compile && vscode-test --config tools/vscode-spikes.config.mjs && node tools/spike-report.mjs",
     "bench:watch": "node tools/bench-watch.mjs",
+    "db:test:up": "node tools/falkordb-instance.mjs up test",
+    "db:test:down": "node tools/falkordb-instance.mjs down test",
+    "db:dev:up": "node tools/falkordb-instance.mjs up dev",
+    "db:dev:down": "node tools/falkordb-instance.mjs down dev",
     "changeset": "changeset",
     "version-packages": "changeset version"
   },

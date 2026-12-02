@@ -1,0 +1,623 @@
+// verifyGraphStoreContract (C-STORE conformance_suite; U5.1.3). REAL. One test per named defect a
+// GraphStore can show. INV-24: MemoryStore and FalkorStore pass this identical suite. U5 runs it
+// against FalkorStore (src/falkor/falkor-store.integration.test.ts); running it against MemoryStore
+// needs a sink-package test that imports this file (a later sprint).
+//
+// Expected values come from the C-STORE text (05-contracts.yaml: INV-3, 7, 8, 9, 11, 13, 14, 15, 20,
+// 21, 25 and amendments F-1 / decision 98) and the hand-written expectations of MemoryStore's own
+// suite (packages/sink/src/file-writes.test.ts, memory-graph-store.test.ts), never from running a
+// store. Receipt node/edge WRITE counts are not pinned: C-STORE says they come "from the server's
+// reply", which may count a MERGE that matched differently from MemoryStore. statementCount,
+// applied, notApplied, nodesDeleted and removedSymbolIds are pinned.
+//
+// Rows carry every property the schema requires (cardinality 'one'), so a FalkorStore harness can
+// end each test with schema conformance.
+
+import type { EdgeType, NodeLabel, WorkspacePath } from '@cpg/model';
+import { isWorkspacePath } from '@cpg/model';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type {
+  EdgeRow,
+  FileState,
+  GraphStore,
+  NodeRow,
+  Properties,
+  WriteOp,
+  WriteReceipt,
+} from '../../src/contract';
+import { storeErrorCode } from '../../src/error';
+
+export interface GraphStoreHarness {
+  /** A fresh, empty, unopened store. The suite opens it. */
+  readonly store: GraphStore;
+  /**
+   * The stored properties of one node, or undefined when absent. INV-11 needs a SYMBOL's
+   * properties, which the GraphStore surface does not read (readFile returns file-owned nodes).
+   */
+  readNode(label: NodeLabel, key: string): Promise<Properties | undefined>;
+  /** Runs after each test, before teardown (FalkorStore: schema conformance + graph invariants). */
+  verify?(): Promise<void>;
+  /** Closes the store and releases what the harness made. */
+  teardown(): Promise<void>;
+}
+
+export interface GraphStoreContractOptions {
+  /** Report every test skipped (e.g. the FalkorDB harness is down). */
+  readonly skip?: boolean;
+}
+
+// ── fixtures ──
+
+function wp(s: string): WorkspacePath {
+  if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
+  return s;
+}
+const base = (p: string): string => p.slice(p.lastIndexOf('/') + 1);
+const REV_A = 'a1'.repeat(32);
+const REV_A2 = 'a2'.repeat(32);
+const REV_B = 'b1'.repeat(32);
+const REV_B2 = 'b2'.repeat(32);
+const RANGE = '1:0-3:0';
+
+const dirRow = (path: string): NodeRow => ({
+  label: 'DIRECTORY',
+  key: path,
+  properties: { path, name: base(path), status: 'ready' },
+});
+const fsFile = (path: string, rev: string): NodeRow => ({
+  label: 'FILE',
+  key: path,
+  properties: { path, name: base(path), language: 'python', content_hash: rev, revision_id: rev },
+});
+const link = (from: string, toLabel: NodeLabel, to: string): EdgeRow => ({
+  type: 'HAS_ENTRY',
+  fromLabel: 'DIRECTORY',
+  fromKey: from,
+  toLabel,
+  toKey: to,
+  properties: {},
+});
+const TREE: WriteOp = {
+  kind: 'merge-filesystem',
+  directories: [dirRow('.'), dirRow('pkg')],
+  files: [fsFile('a.py', REV_A), fsFile('pkg/b.py', REV_B)],
+  links: [
+    link('.', 'DIRECTORY', 'pkg'),
+    link('.', 'FILE', 'a.py'),
+    link('pkg', 'FILE', 'pkg/b.py'),
+  ],
+  moves: [],
+  removals: [],
+};
+const mergeFs = (over: Partial<Extract<WriteOp, { kind: 'merge-filesystem' }>>): WriteOp => ({
+  kind: 'merge-filesystem',
+  directories: [],
+  files: [],
+  links: [],
+  moves: [],
+  removals: [],
+  ...over,
+});
+
+const common = (file: string, rev: string) => ({
+  file,
+  revision_id: rev,
+  range: RANGE,
+  status: 'ready',
+});
+const moduleRow = (id: string, file: string, rev: string, name: string): NodeRow => ({
+  label: 'MODULE',
+  key: id,
+  properties: { name, ...common(file, rev) },
+});
+const methodRow = (
+  id: string,
+  file: string,
+  rev: string,
+  name: string,
+  extra: Properties = {},
+): NodeRow => ({
+  label: 'METHOD',
+  key: id,
+  properties: {
+    name,
+    kind: 'function',
+    signature: `${name}()`,
+    params_count: 0,
+    exported: true,
+    async: false,
+    ...common(file, rev),
+    ...extra,
+  },
+});
+const callRow = (id: string, file: string, rev: string, callee: string): NodeRow => ({
+  label: 'CALL',
+  key: id,
+  properties: { callee_name: callee, args_count: 0, kind: 'call', ...common(file, rev) },
+});
+const sym = (fqn: string, kind: string): NodeRow => ({
+  label: 'SYMBOL',
+  key: fqn,
+  properties: { fqn, language: 'python', kind },
+});
+const codeHalf = (path: string, properties: Properties): NodeRow => ({
+  label: 'FILE',
+  key: path,
+  properties,
+});
+type End = readonly [NodeLabel, string];
+const e = (
+  type: EdgeType,
+  [fromLabel, fromKey]: End,
+  [toLabel, toKey]: End,
+  properties: Properties = {},
+): EdgeRow => ({
+  type,
+  fromLabel,
+  fromKey,
+  toLabel,
+  toKey,
+  properties,
+});
+type ReplaceOp = Extract<WriteOp, { kind: 'replace-file' }>;
+const replace = (
+  file: string,
+  seq: number,
+  rev: string,
+  nodes: readonly NodeRow[],
+  edges: readonly EdgeRow[] = [],
+): ReplaceOp => ({ kind: 'replace-file', file: wp(file), seq, revision_id: rev, nodes, edges });
+const del = (file: string, seq: number): WriteOp => ({ kind: 'delete-file', file: wp(file), seq });
+
+const A_MOD = 'file:a.py:MODULE:$root';
+const A_F = 'file:a.py:METHOD:f';
+const A_G = 'file:a.py:METHOD:g';
+const S_A = '`a.py`/';
+const S_F = '`a.py`/f().';
+const B_MOD = 'file:pkg/b.py:MODULE:$root';
+const B_CALL = 'file:pkg/b.py:CALL:$root:0';
+const S_B = '`pkg/b.py`/';
+const S_H = '`pkg/b.py`/h().';
+const S_Z = '`0.py`/z.';
+const MOD = (key: string): End => ['MODULE', key];
+const METHOD = (key: string): End => ['METHOD', key];
+const SYM = (key: string): End => ['SYMBOL', key];
+const FILE = (key: string): End => ['FILE', key];
+const CALL = (key: string): End => ['CALL', key];
+
+const aCode = (rev: string): NodeRow[] => [
+  moduleRow(A_MOD, 'a.py', rev, 'a'),
+  methodRow(A_F, 'a.py', rev, 'f'),
+  sym(S_A, 'module'),
+  sym(S_F, 'function'),
+];
+const A_FILE_ROW = codeHalf('a.py', { interface_hash: 'i1', loc: 3 });
+const aRows = (rev: string): NodeRow[] => [...aCode(rev), A_FILE_ROW];
+const A_EDGES: readonly EdgeRow[] = [
+  e('DECLARES', MOD(A_MOD), METHOD(A_F)),
+  e('DEFINES', MOD(A_MOD), SYM(S_A)),
+  e('DEFINES', METHOD(A_F), SYM(S_F)),
+  e('SOURCE_FILE', MOD(A_MOD), FILE('a.py')),
+];
+const writeA = (seq: number, rev = REV_A): WriteOp =>
+  replace('a.py', seq, rev, aRows(rev), A_EDGES);
+
+/** The suite's fixtures, for a tier-specific test (the torn-batch test) that builds on them. */
+export const contractFixtures = {
+  wp,
+  REV_A,
+  REV_A2,
+  TREE,
+  A_MOD,
+  writeA,
+  replace,
+  moduleRow,
+  methodRow,
+  edge: e,
+  MOD,
+  METHOD,
+  FILE,
+} as const;
+// b.py calls a.py's f through its SYMBOL: the only cross-file shape (L-03).
+const B_ROWS: readonly NodeRow[] = [
+  moduleRow(B_MOD, 'pkg/b.py', REV_B, 'b'),
+  callRow(B_CALL, 'pkg/b.py', REV_B, 'f'),
+  sym(S_B, 'module'),
+  codeHalf('pkg/b.py', { interface_hash: 'i2', loc: 1 }),
+];
+const B_EDGES: readonly EdgeRow[] = [
+  e('DEFINES', MOD(B_MOD), SYM(S_B)),
+  e('IN_SCOPE', CALL(B_CALL), MOD(B_MOD)),
+  e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved' }),
+  e('SOURCE_FILE', MOD(B_MOD), FILE('pkg/b.py')),
+];
+const writeB = (seq: number): WriteOp => replace('pkg/b.py', seq, REV_B, B_ROWS, B_EDGES);
+const A_FILE_FS = {
+  path: 'a.py',
+  name: 'a.py',
+  language: 'python',
+  content_hash: REV_A,
+  revision_id: REV_A,
+};
+
+/** INV-9's adversarial payloads: each must round-trip as data, never reach Cypher as text. */
+const ADVERSARIAL_VALUES: readonly string[] = [
+  "x'}) MATCH (n) DELETE n //",
+  'x"}) DETACH DELETE n RETURN 1 //',
+  '`) CREATE (:Evil {x: 1}) //',
+  '$file',
+  '{file: $file}',
+  'line1\nline2\r\n\ttab \\ backslash \\\\',
+  'CYPHER timeout=1 MATCH (n) RETURN n',
+  'ünïcödé ✓ 𝔘𝔫𝔦',
+  '',
+];
+
+const order = (a: string, b: string): number => Number(a > b) - Number(a < b);
+const byKey = (rows: readonly NodeRow[]): NodeRow[] => rows.toSorted((x, y) => order(x.key, y.key));
+const edgeLine = (r: EdgeRow): string => `${r.type} ${r.fromKey} -> ${r.toKey}`;
+const edgeLines = (rows: readonly EdgeRow[]): string[] => rows.map(edgeLine).toSorted(order);
+const sorted = (keys: readonly string[]): string[] => keys.toSorted(order);
+
+async function rejection(p: Promise<unknown>): Promise<string> {
+  try {
+    await p;
+    return 'resolved';
+  } catch (error) {
+    return storeErrorCode(error) ?? `not a StoreError: ${String(error)}`;
+  }
+}
+
+/** A receipt that wrote nothing: not applied, no counts, no sweep. */
+function expectNotApplied(receipt: WriteReceipt, notApplied: unknown): void {
+  expect(receipt).toMatchObject({
+    applied: false,
+    notApplied,
+    nodesWritten: 0,
+    edgesWritten: 0,
+    nodesDeleted: 0,
+  });
+  expect(receipt.removedSymbolIds).toBeUndefined();
+}
+
+/**
+ * Registers the C-STORE GraphStore suite under `describe(name)`. `makeHarness` makes a fresh empty
+ * store for each test.
+ */
+export function verifyGraphStoreContract(
+  name: string,
+  makeHarness: () => Promise<GraphStoreHarness>,
+  options: GraphStoreContractOptions = {},
+): void {
+  describe.skipIf(options.skip === true)(`${name}: the C-STORE GraphStore contract`, () => {
+    let h: GraphStoreHarness;
+    let store: GraphStore;
+    beforeEach(async () => {
+      h = await makeHarness();
+      store = h.store;
+      await store.open();
+    });
+    afterEach(async () => {
+      try {
+        await h.verify?.();
+      } finally {
+        await h.teardown();
+      }
+    });
+    const fileOf = async (path: string): Promise<NodeRow | undefined> =>
+      (await store.readFile(wp(path))).nodes.find((n) => n.label === 'FILE');
+    const stateOf = async (path: string): Promise<FileState | undefined> =>
+      (await store.fileStates()).find((s) => s.file === path);
+    /** TREE, then a.py at seq 1, then pkg/b.py at seq 1. */
+    const seed = async (): Promise<void> => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      await store.write(writeB(1));
+    };
+
+    it('declares the safe defaults: no graph drop, a 500k soft limit (INV-7, INV-21)', async () => {
+      expect(store.capabilities).toMatchObject({ allowDropGraph: false, softLimitNodes: 500_000 });
+      await store.write(TREE);
+      expect((await store.stats()).beyondMeasuredScale).toBe(false);
+    });
+
+    it('replace-file and delete-file are each exactly ONE statement (INV-3)', async () => {
+      await store.write(TREE);
+      expect(await store.write(writeA(1))).toMatchObject({ applied: true, statementCount: 1 });
+      expect(await store.write(writeB(1))).toMatchObject({ applied: true, statementCount: 1 });
+      expect(await store.write(del('a.py', 2))).toMatchObject({ applied: true, statementCount: 1 });
+    });
+
+    it('reads its own writes on the same handle with no settling loop (INV-15)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(3));
+      // No wait, no retry: the very next call sees the write.
+      const { nodes, edges } = await store.readFile(wp('a.py'));
+      expect(byKey(nodes)).toEqual([
+        {
+          label: 'FILE',
+          key: 'a.py',
+          properties: { ...A_FILE_FS, interface_hash: 'i1', loc: 3, status: 'ready', version: 1 },
+        },
+        methodRow(A_F, 'a.py', REV_A, 'f'),
+        moduleRow(A_MOD, 'a.py', REV_A, 'a'),
+      ]);
+      expect(edgeLines(edges)).toEqual([
+        `DECLARES ${A_MOD} -> ${A_F}`,
+        `DEFINES ${A_F} -> ${S_F}`,
+        `DEFINES ${A_MOD} -> ${S_A}`,
+        `SOURCE_FILE ${A_MOD} -> a.py`,
+      ]);
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual([S_A, S_F]);
+      await store.write(
+        replace(
+          'a.py',
+          4,
+          REV_A2,
+          [moduleRow(A_MOD, 'a.py', REV_A2, 'a'), methodRow(A_G, 'a.py', REV_A2, 'g')],
+          [e('DECLARES', MOD(A_MOD), METHOD(A_G))],
+        ),
+      );
+      expect(await store.nodeKeys('METHOD')).toEqual([A_G]);
+    });
+
+    it('answers a write at or below the file seq with stale-seq and changes nothing (INV-13)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(5));
+      const before = [await store.readFile(wp('a.py')), await store.fileStates(), store.auditLog()];
+      const late = [
+        await store.write(writeA(5, REV_A2)),
+        await store.write(writeA(4, REV_A2)),
+        await store.write(del('a.py', 5)),
+        await store.write(writeA(5)),
+      ];
+      for (const receipt of late) expectNotApplied(receipt, { reason: 'stale-seq', current: 5 });
+      expect([
+        await store.readFile(wp('a.py')),
+        await store.fileStates(),
+        store.auditLog(),
+      ]).toEqual(before);
+      // The seq is per file: b.py's first write at a lower seq applies.
+      expect((await store.write(writeB(2))).applied).toBe(true);
+      // delete-file moves the seq too.
+      await store.write(del('a.py', 8));
+      expectNotApplied(await store.write(writeA(8, REV_A2)), { reason: 'stale-seq', current: 8 });
+    });
+
+    it('rejects a dangling edge with WRITE_SHAPE_VIOLATION and changes nothing (INV-20, INV-24)', async () => {
+      // MemoryStore's reference behaviour (packages/sink/src/file-writes.ts): an edge whose endpoint
+      // is neither a row of the op nor a node in the graph is a dangling edge, never dropped.
+      await store.write(TREE);
+      await store.write(writeA(1));
+      const before = [await store.readFile(wp('a.py')), await store.fileStates(), store.auditLog()];
+      const dangling = replace('a.py', 2, REV_A2, aRows(REV_A2), [
+        ...A_EDGES,
+        e('DEFINES', METHOD(A_F), SYM('`nowhere.py`/ghost().')),
+      ]);
+      expect(await rejection(store.write(dangling))).toBe('WRITE_SHAPE_VIOLATION');
+      expect([
+        await store.readFile(wp('a.py')),
+        await store.fileStates(),
+        store.auditLog(),
+      ]).toEqual(before);
+    });
+
+    it('reads back the revision each tier wrote; fileStates and staleNodes follow it (INV-14)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      const codeRevisions = async (): Promise<unknown[]> =>
+        (await store.readFile(wp('a.py'))).nodes
+          .filter((n) => n.label !== 'FILE')
+          .map((n) => n.properties['revision_id']);
+      expect(await codeRevisions()).toEqual([REV_A, REV_A]);
+      expect(await store.fileStates()).toEqual([
+        { file: 'a.py', seq: 1, revision_id: REV_A, nodeCount: 2 },
+        { file: 'pkg/b.py', seq: -1, revision_id: REV_B, nodeCount: 0 },
+      ]);
+      // The disk moves on before the code tier does: both code nodes are stale, no SYMBOL is.
+      await store.write(mergeFs({ files: [fsFile('a.py', REV_A2)] }));
+      expect((await stateOf('a.py'))?.revision_id).toBe(REV_A2);
+      expect((await store.staleNodes()).toSorted((x, y) => order(x.id, y.id))).toEqual([
+        { id: A_F, file: 'a.py', node_revision: REV_A, file_revision: REV_A2 },
+        { id: A_MOD, file: 'a.py', node_revision: REV_A, file_revision: REV_A2 },
+      ]);
+      await store.write(writeA(2, REV_A2));
+      expect([await store.staleNodes(), await codeRevisions()]).toEqual([[], [REV_A2, REV_A2]]);
+      // F-1 / decision 98: an unchanged code revision is a reported no-op; its seq still counts.
+      expectNotApplied(await store.write(writeA(3, REV_A2)), {
+        reason: 'revision-unchanged',
+        revision_id: REV_A2,
+      });
+      expect((await stateOf('a.py'))?.seq).toBe(3);
+    });
+
+    it('bumps FILE.version 1, 2, 3 by read-modify-write, never pinned at 1 (F-1)', async () => {
+      await store.write(TREE);
+      const versions: unknown[] = [];
+      for (const [seq, rev] of [
+        [1, REV_A],
+        [2, REV_A2],
+        [3, REV_A],
+      ] as const) {
+        // oxlint-disable-next-line no-await-in-loop -- each write must land before the next
+        expect((await store.write(writeA(seq, rev))).applied).toBe(true);
+        // oxlint-disable-next-line no-await-in-loop
+        versions.push((await fileOf('a.py'))?.properties['version']);
+      }
+      expect(versions).toEqual([1, 2, 3]);
+    });
+
+    it('a MERGE never blanks an identity node: null and undefined are pruned (INV-11)', async () => {
+      await seed();
+      await store.write(
+        replace(
+          'pkg/b.py',
+          2,
+          REV_B2,
+          [
+            moduleRow(B_MOD, 'pkg/b.py', REV_B2, 'b'),
+            callRow(B_CALL, 'pkg/b.py', REV_B2, 'f'),
+            {
+              label: 'SYMBOL',
+              key: S_F,
+              properties: { fqn: S_F, kind: null, language: undefined, package: 'p1' },
+            },
+            {
+              label: 'SYMBOL',
+              key: S_H,
+              properties: { fqn: S_H, kind: null, language: undefined },
+            },
+            codeHalf('pkg/b.py', { interface_hash: null, loc: 4 }),
+          ],
+          [
+            e('DEFINES', MOD(B_MOD), SYM(S_H)),
+            e('IN_SCOPE', CALL(B_CALL), MOD(B_MOD)),
+            e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved', reason: null }),
+            e('SOURCE_FILE', MOD(B_MOD), FILE('pkg/b.py')),
+          ],
+        ),
+      );
+      expect(await h.readNode('SYMBOL', S_F)).toStrictEqual({
+        fqn: S_F,
+        language: 'python',
+        kind: 'function',
+        package: 'p1',
+      });
+      expect(await h.readNode('SYMBOL', S_H)).toStrictEqual({ fqn: S_H });
+      expect((await fileOf('pkg/b.py'))?.properties).toMatchObject({
+        interface_hash: 'i2',
+        loc: 4,
+      });
+      const calls = (await store.readFile(wp('pkg/b.py'))).edges.find((x) => x.type === 'CALLS');
+      expect(calls?.properties).toStrictEqual({ status: 'resolved' });
+    });
+
+    it('adversarial values round-trip intact and never reach Cypher text (INV-9, L-09)', async () => {
+      await seed();
+      const bBefore = await store.readFile(wp('pkg/b.py'));
+      const evilFqn = `\`a.py\`/${ADVERSARIAL_VALUES[0]}().`;
+      const methods = ADVERSARIAL_VALUES.map((value, i) =>
+        methodRow(`file:a.py:METHOD:evil${i}`, 'a.py', REV_A2, value, {
+          signature: value,
+          docstring_head: value,
+        }),
+      );
+      const receipt = await store.write(
+        replace(
+          'a.py',
+          2,
+          REV_A2,
+          [moduleRow(A_MOD, 'a.py', REV_A2, 'a'), ...methods, sym(evilFqn, 'function')],
+          [
+            ...methods.map((m) => e('DECLARES', MOD(A_MOD), METHOD(m.key))),
+            e('DEFINES', METHOD('file:a.py:METHOD:evil0'), SYM(evilFqn)),
+          ],
+        ),
+      );
+      expect(receipt).toMatchObject({ applied: true, statementCount: 1 });
+      const read = await store.readFile(wp('a.py'));
+      expect(byKey(read.nodes.filter((n) => n.label === 'METHOD'))).toEqual(byKey(methods));
+      expect(await store.nodeKeys('SYMBOL')).toContain(evilFqn);
+      expect(await h.readNode('SYMBOL', evilFqn)).toStrictEqual({
+        fqn: evilFqn,
+        language: 'python',
+        kind: 'function',
+      });
+      // Nothing an injected clause could have touched moved.
+      expect(await store.readFile(wp('pkg/b.py'))).toEqual(bBefore);
+      expect(sorted(await store.nodeKeys('DIRECTORY'))).toEqual(['.', 'pkg']);
+    });
+
+    it("delete-file removes the file-owned subgraph and keeps other files' edges into its SYMBOLs (INV-5, INV-12)", async () => {
+      await seed();
+      const fileBefore = await fileOf('a.py');
+      expect(await store.write(del('a.py', 9))).toMatchObject({
+        applied: true,
+        statementCount: 1,
+        nodesDeleted: 3,
+        removedSymbolIds: [S_A],
+      });
+      expect(await store.readFile(wp('a.py'))).toEqual({ nodes: [fileBefore], edges: [] });
+      // S_F has no definer now, but b.py still calls it: it stays (BMO-50 line 3).
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([S_F, S_B]));
+      expect(edgeLines((await store.readFile(wp('pkg/b.py'))).edges)).toContain(
+        `CALLS ${B_CALL} -> ${S_F}`,
+      );
+      expect(await stateOf('a.py')).toEqual({
+        file: 'a.py',
+        seq: 9,
+        revision_id: REV_A,
+        nodeCount: 0,
+      });
+    });
+
+    it('the orphan sweep removes exactly the SYMBOLs a write leaves unreached (INV-25)', async () => {
+      await seed();
+      // a.py drops f and its DEFINES: S_A loses its only incoming edge; S_F keeps b.py's CALLS.
+      expect(
+        await store.write(
+          replace(
+            'a.py',
+            2,
+            REV_A2,
+            [moduleRow(A_MOD, 'a.py', REV_A2, 'a'), methodRow(A_G, 'a.py', REV_A2, 'g')],
+            [e('DECLARES', MOD(A_MOD), METHOD(A_G))],
+          ),
+        ),
+      ).toMatchObject({
+        applied: true,
+        statementCount: 1,
+        nodesDeleted: 3,
+        removedSymbolIds: [S_A],
+      });
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([S_F, S_B]));
+      // The sweep follows ALIAS_OF: a SYMBOL only an orphan reached goes in the same write.
+      await store.write(
+        replace(
+          'a.py',
+          3,
+          REV_A,
+          [...aRows(REV_A), sym(S_Z, 'variable')],
+          [...A_EDGES, e('ALIAS_OF', SYM(S_A), SYM(S_Z))],
+        ),
+      );
+      expect(await store.nodeKeys('SYMBOL')).toContain(S_Z);
+      // a.py's MODULE and METHOD, S_A (its DEFINES gone), then S_Z (S_A's ALIAS_OF gone); sorted
+      // by code unit ('0' < 'a'). S_F stays: b.py's CALLS still reaches it.
+      expect(await store.write(del('a.py', 4))).toMatchObject({
+        applied: true,
+        nodesDeleted: 4,
+        removedSymbolIds: [S_Z, S_A],
+      });
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([S_F, S_B]));
+    });
+
+    it('refuses a whole-graph drop without allowDropGraph and changes nothing (INV-7)', async () => {
+      await seed();
+      const before = [await store.fileStates(), await store.stats(), store.auditLog()];
+      expect(await rejection(store.write(mergeFs({ removals: [wp('.')] })))).toBe(
+        'UNSAFE_DELETE_REFUSED',
+      );
+      expect([await store.fileStates(), await store.stats(), store.auditLog()]).toEqual(before);
+      expect(sorted(await store.nodeKeys('DIRECTORY'))).toEqual(['.', 'pkg']);
+    });
+
+    it('appends one audit entry per destructive write, and none for a write not applied (INV-8)', async () => {
+      await store.write(TREE);
+      expect(store.auditLog()).toEqual([]);
+      await store.write(writeA(1));
+      await store.write(writeA(1, REV_A2));
+      // a.py's MODULE and METHOD, and S_A and S_F, which nothing else reaches.
+      await store.write(del('a.py', 2));
+      const audit = store.auditLog();
+      expect(audit.map((a) => [a.scope, a.nodesDeleted])).toEqual([
+        [{ kind: 'file', file: 'a.py' }, 0],
+        [{ kind: 'file', file: 'a.py' }, 4],
+      ]);
+      for (const entry of audit) {
+        expect(typeof entry.at).toBe('number');
+        expect(entry.calledBy).not.toBe('');
+      }
+    });
+  });
+}

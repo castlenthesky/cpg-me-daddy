@@ -1,0 +1,595 @@
+// The Cypher planner (U5.1.1): the C-STORE planner contract suite plus the archive's hand-written
+// cases (27361a3 packages/engine/test/unit/store/cypher.test.ts), adapted to today's WriteOp. Where
+// the archive's shape is gone (GraphDelta, FsDirectoryRow, chunked replace), the expectation is
+// restated from C-STORE. Expected strings are written by hand from the spec, never from a run.
+
+import type { WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, makeNodeId } from '@cpg/model';
+import { describe, expect, it } from 'vitest';
+import { verifyWritePlannerContract } from '../../test/support/write-planner-contract';
+import type { CypherStatement, EdgeRow, NodeRow, StoreErrorCode, WriteOp } from '../contract';
+import { storeErrorCode } from '../error';
+import { createCypherPlanner } from './cypher';
+
+verifyWritePlannerContract('createCypherPlanner', () => createCypherPlanner());
+
+/** Deliberately ill-typed input: a value the types would refuse, as a JS caller could pass it. */
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- T is the type the input lies about.
+function illTyped<T>(value: unknown): T {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the one sanctioned cast in this file.
+  return value as T;
+}
+
+function wp(s: string): WorkspacePath {
+  if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
+  return s;
+}
+
+function codeOf(fn: () => unknown): StoreErrorCode | 'no throw' | 'not a StoreError' {
+  try {
+    fn();
+  } catch (error) {
+    return storeErrorCode(error) ?? 'not a StoreError';
+  }
+  return 'no throw';
+}
+
+const FILE = wp('src/a.ts');
+const OTHER = wp('src/b.ts');
+const id = (kind: string, name: string, path: WorkspacePath = FILE): string =>
+  makeNodeId({ form: 'scoped', path, kind, scope: [name] });
+
+function row(label: NodeRow['label'], key: string, extra: Record<string, unknown> = {}): NodeRow {
+  return { label, key, properties: { file: FILE, revision_id: 'r1', ...extra } };
+}
+
+function edge(
+  type: EdgeRow['type'],
+  fromLabel: EdgeRow['fromLabel'],
+  fromKey: string,
+  toLabel: EdgeRow['toLabel'],
+  toKey: string,
+  properties: Record<string, unknown> = {},
+): EdgeRow {
+  return { type, fromLabel, fromKey, toLabel, toKey, properties };
+}
+
+function replace(nodes: readonly NodeRow[], edges: readonly EdgeRow[] = []): WriteOp {
+  return { kind: 'replace-file', file: FILE, seq: 7, revision_id: 'r1', nodes, edges };
+}
+
+function only(op: WriteOp, planner = createCypherPlanner()): CypherStatement {
+  const { statements } = planner.plan(op);
+  expect(statements).toHaveLength(1);
+  const [stmt] = statements;
+  if (stmt === undefined) throw new Error('no statement');
+  return stmt;
+}
+
+/** The parameter an UNWIND clause matching `clause` (a literal text after `UNWIND $<p> AS row `) reads. */
+function unwindParam(stmt: CypherStatement, clause: string): unknown {
+  const at = stmt.cypher.indexOf(` AS row ${clause}`);
+  expect(at).toBeGreaterThan(0);
+  const name = /\$(\w+)$/.exec(stmt.cypher.slice(0, at))?.[1];
+  expect(name).toBeDefined();
+  return stmt.params[name ?? ''];
+}
+
+function count(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
+const M1 = id('METHOD', 'foo');
+const M2 = id('METHOD', 'bar');
+
+describe('planScopeDelete', () => {
+  it('file: the exact scope delete, never DETACH DELETE (archive)', () => {
+    const stmt = createCypherPlanner().planScopeDelete({ kind: 'file', file: FILE });
+    expect(stmt).toEqual({
+      cypher: 'MATCH (n:CPG {file: $file}) DELETE n',
+      params: { file: 'src/a.ts' },
+      timeoutMs: 30000,
+      readOnly: false,
+    });
+  });
+
+  it("subtree: :CPG nodes under the directory's '/'-terminated prefix", () => {
+    const stmt = createCypherPlanner().planScopeDelete({ kind: 'subtree', directory: wp('app') });
+    expect(stmt.cypher).toBe('MATCH (n:CPG) WHERE n.file STARTS WITH $prefix DELETE n');
+    expect(stmt.params).toEqual({ prefix: 'app/' });
+  });
+
+  it('whole-graph with the confirm token', () => {
+    const stmt = createCypherPlanner().planScopeDelete({
+      kind: 'whole-graph',
+      confirm: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',
+      reason: 'rebuild',
+    });
+    expect(stmt.cypher).toBe('MATCH (n) DELETE n');
+    expect(stmt.params).toEqual({});
+  });
+
+  it('whole-graph with an empty reason is refused', () => {
+    expect(
+      codeOf(() =>
+        createCypherPlanner().planScopeDelete({
+          kind: 'whole-graph',
+          confirm: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',
+          reason: '',
+        }),
+      ),
+    ).toBe('UNSAFE_DELETE_REFUSED');
+  });
+});
+
+describe('plan(replace-file): one statement', () => {
+  it('opens with the seq guard, the scope delete, a count(*) barrier and the guard again', () => {
+    // Review fix (INV-13, INV-20): the FILE and the seq are checked inside the one statement, before
+    // the delete and again before any write, so a missing FILE or a stale seq writes nothing.
+    const guard = 'MATCH (f:FILE {path: $file}) WHERE coalesce(f.code_seq, -1) < $seq WITH f';
+    const stmt = only(replace([]));
+    expect(
+      stmt.cypher.startsWith(
+        `${guard} MATCH (n:CPG {file: $file}) DELETE n WITH count(*) AS _deleted ${guard} `,
+      ),
+    ).toBe(true);
+    expect(stmt.params['file']).toBe('src/a.ts');
+    expect(stmt.params['seq']).toBe(7);
+  });
+
+  it('delete-create: one CREATE per kind with the :CPG co-label, id from the row key (archive)', () => {
+    const rows = [row('METHOD', M1, { name: 'foo' }), row('METHOD', M2, { name: 'bar' })];
+    const stmt = only(replace(rows));
+    expect(count(stmt.cypher, 'CREATE (n:CPG:METHOD {id: row.key}) SET n += row.props')).toBe(1);
+    expect(unwindParam(stmt, 'CREATE (n:CPG:METHOD {id: row.key})')).toEqual([
+      { key: M1, props: { file: 'src/a.ts', revision_id: 'r1', name: 'foo' } },
+      { key: M2, props: { file: 'src/a.ts', revision_id: 'r1', name: 'bar' } },
+    ]);
+  });
+
+  it('merge-on-key: MERGE on the own key, null/undefined and the key pruned (archive)', () => {
+    const symbol: NodeRow = {
+      label: 'SYMBOL',
+      key: 'src/a.ts#alpha',
+      properties: { fqn: 'src/a.ts#alpha', kind: 'function', scheme: null, manager: undefined },
+    };
+    const stmt = only(replace([symbol]));
+    expect(stmt.cypher).toContain(
+      'UNWIND $nodes0 AS row MERGE (n:SYMBOL {fqn: row.key}) SET n += row.props',
+    );
+    expect(stmt.params['nodes0']).toEqual([{ key: 'src/a.ts#alpha', props: { kind: 'function' } }]);
+  });
+
+  it('one node clause per label however many rows: every writable label once (archive)', () => {
+    const labels = [
+      'MODULE',
+      'TYPE_DECL',
+      'METHOD',
+      'PARAM',
+      'MEMBER',
+      'CALL',
+      'IMPORT',
+      'UNKNOWN',
+    ] as const;
+    const rows: NodeRow[] = labels.flatMap((label) => [
+      row(label, id(label, 'x')),
+      row(label, id(label, 'y')),
+    ]);
+    rows.push(
+      { label: 'SYMBOL', key: 's', properties: { fqn: 's' } },
+      { label: 'TAG', key: 't', properties: { name: 't' } },
+      { label: 'FILE', key: FILE, properties: { loc: 1 } },
+    );
+    const stmt = only(replace(rows));
+    // 8 file-owned + SYMBOL + TAG; the FILE row folds into the FILE clause.
+    expect(count(stmt.cypher, 'UNWIND $nodes')).toBe(10);
+  });
+
+  it('chunking the rows array is gone: above maxRowsPerStatement is CAPACITY (INV-4)', () => {
+    const planner = createCypherPlanner({ maxRowsPerStatement: 2 });
+    const rows = [row('METHOD', M1), row('METHOD', M2)];
+    expect(planner.plan(replace(rows)).statements).toHaveLength(1);
+    expect(
+      codeOf(() => planner.plan(replace(rows, [edge('DECLARES', 'METHOD', M1, 'METHOD', M2)]))),
+    ).toBe('CAPACITY');
+  });
+
+  it('FILE: code-owned row half, status, a version bump and the code tier record', () => {
+    const fileRow: NodeRow = {
+      label: 'FILE',
+      key: FILE,
+      properties: {
+        interface_hash: 'h1',
+        loc: 12,
+        indexed_at: null,
+        version: 1,
+        status: 'indexing',
+      },
+    };
+    const stmt = only(replace([fileRow]));
+    expect(
+      stmt.cypher.endsWith(
+        'WITH f SET f += $fileProps, f.status = $status, ' +
+          'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ' +
+          'RETURN f.version AS version',
+      ),
+    ).toBe(true);
+    expect(stmt.params['fileProps']).toEqual({ interface_hash: 'h1', loc: 12 });
+    expect(stmt.params['status']).toBe('ready');
+    expect(stmt.params['seq']).toBe(7);
+    expect(stmt.params['revision_id']).toBe('r1');
+  });
+
+  // oxlint-disable-next-line vitest/warn-todo -- the INV-25 sweep is a labelled SEAT (U5.1.1 follow-up).
+  it.todo('INV-25 orphan sweep inside the one statement (SEAT: not planned yet)');
+});
+
+describe('plan(replace-file): edges', () => {
+  const base = [
+    row('MODULE', id('MODULE', '$root')),
+    row('METHOD', id('METHOD', 'f')),
+    row('PARAM', id('PARAM', 'p')),
+    row('MEMBER', id('MEMBER', 'x')),
+  ];
+
+  it('collapses DEFINES from several :CPG labels into one clause (archive)', () => {
+    const stmt = only(
+      replace(base, [
+        edge('DEFINES', 'MODULE', id('MODULE', '$root'), 'SYMBOL', 'a#x'),
+        edge('DEFINES', 'METHOD', id('METHOD', 'f'), 'SYMBOL', 'a#f'),
+        edge('DEFINES', 'PARAM', id('PARAM', 'p'), 'SYMBOL', 'a#f.p'),
+      ]),
+    );
+    expect(count(stmt.cypher, '[r:DEFINES]')).toBe(1);
+    expect(unwindParam(stmt, 'OPTIONAL MATCH (s:CPG {id: row.from})')).toEqual([
+      { from: id('MODULE', '$root'), to: 'a#x', props: {} },
+      { from: id('METHOD', 'f'), to: 'a#f', props: {} },
+      { from: id('PARAM', 'p'), to: 'a#f.p', props: {} },
+    ]);
+  });
+
+  it('matches endpoints on the indexed key behind a WITH barrier, never a bare kind label (archive)', () => {
+    const stmt = only(
+      replace(base, [edge('DEFINES', 'METHOD', id('METHOD', 'f'), 'SYMBOL', 'a#f')]),
+    );
+    // OPTIONAL MATCH: a missing endpoint fails the MERGE (and the statement) instead of dropping
+    // the row (review fix, INV-24: MemoryStore rejects a dangling edge).
+    expect(stmt.cypher).toContain(
+      'OPTIONAL MATCH (s:CPG {id: row.from}) WITH f, s, row OPTIONAL MATCH (t:SYMBOL {fqn: row.to}) ' +
+        'MERGE (s)-[r:DEFINES]->(t) SET r += row.props',
+    );
+    expect(stmt.cypher).not.toMatch(/MATCH \(\w+:METHOD/);
+  });
+
+  it('splits an edge type whose rows resolve to different endpoint shapes (TAGGED_BY, archive)', () => {
+    const stmt = only(
+      replace(
+        [...base, { label: 'TAG', key: 'needs_triage', properties: { name: 'needs_triage' } }],
+        [
+          edge('TAGGED_BY', 'SYMBOL', 'a#alpha', 'TAG', 'needs_triage'),
+          edge('TAGGED_BY', 'MEMBER', id('MEMBER', 'x'), 'TAG', 'needs_triage'),
+        ],
+      ),
+    );
+    expect(count(stmt.cypher, '[r:TAGGED_BY]')).toBe(2);
+    expect(stmt.cypher).toContain(
+      'MATCH (s:SYMBOL {fqn: row.from}) WITH f, s, row OPTIONAL MATCH (t:TAG {name: row.to})',
+    );
+    expect(stmt.cypher).toContain(
+      'MATCH (s:CPG {id: row.from}) WITH f, s, row OPTIONAL MATCH (t:TAG {name: row.to})',
+    );
+  });
+
+  it('every edge MERGEs and merges properties (as MemoryStore merges an edge row), pruned', () => {
+    const stmt = only(
+      replace(base, [
+        edge('ALIAS_OF', 'SYMBOL', 'a#alpha', 'SYMBOL', 'a#canonical'),
+        edge('SOURCE_FILE', 'MODULE', id('MODULE', '$root'), 'FILE', FILE, { gone: null }),
+      ]),
+    );
+    expect(stmt.cypher).toContain('MERGE (s)-[r:ALIAS_OF]->(t) SET r += row.props');
+    expect(stmt.cypher).toContain(
+      'MATCH (s:CPG {id: row.from}) WITH f, s, row OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:SOURCE_FILE]->(t)',
+    );
+    expect(
+      unwindParam(
+        stmt,
+        'OPTIONAL MATCH (s:CPG {id: row.from}) WITH f, s, row OPTIONAL MATCH (t:FILE',
+      ),
+    ).toEqual([{ from: id('MODULE', '$root'), to: 'src/a.ts', props: {} }]);
+    expect(stmt.cypher).not.toContain('CREATE (s)');
+  });
+});
+
+describe('plan(replace-file): rejections', () => {
+  const method = row('METHOD', M1);
+  const cases: readonly (readonly [string, WriteOp, StoreErrorCode])[] = [
+    [
+      'an overlay label (COMMUNITY, archive: overlay-job)',
+      replace([{ label: 'COMMUNITY', key: 'c', properties: {} }]),
+      'OWNERSHIP_VIOLATION',
+    ],
+    [
+      'an undeclared label (archive)',
+      replace([{ label: illTyped<NodeRow['label']>('BOGUS'), key: 'k', properties: {} }]),
+      'STRUCTURAL_TOKEN_REJECTED',
+    ],
+    [
+      'HAS_ENTRY in a replace (archive: move-rename-only)',
+      replace([method], [edge('HAS_ENTRY', 'DIRECTORY', 'src', 'FILE', FILE)]),
+      'OWNERSHIP_VIOLATION',
+    ],
+    [
+      'an undeclared edge type (archive)',
+      replace(
+        [method],
+        [edge(illTyped<EdgeRow['type']>('BOGUS_EDGE'), 'METHOD', M1, 'SYMBOL', 's')],
+      ),
+      'STRUCTURAL_TOKEN_REJECTED',
+    ],
+    [
+      'an edge row missing its endpoint key (archive)',
+      replace([method], [edge('DEFINES', 'METHOD', illTyped<string>(undefined), 'SYMBOL', 's')]),
+      'WRITE_SHAPE_VIOLATION',
+    ],
+    [
+      'an undeclared endpoint label for the type',
+      replace([method], [edge('DECLARES', 'METHOD', M1, 'SYMBOL', 's')]),
+      'WRITE_SHAPE_VIOLATION',
+    ],
+    [
+      'a file-owned row of another file (key)',
+      replace([row('METHOD', id('METHOD', 'f', OTHER))]),
+      'OWNERSHIP_VIOLATION',
+    ],
+    [
+      'a file-owned row of another file (file property)',
+      replace([{ ...method, properties: { file: OTHER } }]),
+      'OWNERSHIP_VIOLATION',
+    ],
+    [
+      'a FILE row naming another file',
+      replace([{ label: 'FILE', key: OTHER, properties: {} }]),
+      'OWNERSHIP_VIOLATION',
+    ],
+    [
+      'a FILE row naming a filesystem-owned property',
+      replace([{ label: 'FILE', key: FILE, properties: { content_hash: 'x' } }]),
+      'OWNERSHIP_VIOLATION',
+    ],
+    [
+      'a DIRECTORY row',
+      replace([{ label: 'DIRECTORY', key: 'src', properties: { path: 'src' } }]),
+      'OWNERSHIP_VIOLATION',
+    ],
+    [
+      'a META_DATA row',
+      replace([{ label: 'META_DATA', key: 'm', properties: {} }]),
+      'OWNERSHIP_VIOLATION',
+    ],
+    [
+      "an edge to another file's node (L-03)",
+      replace([method], [edge('DECLARES', 'METHOD', M1, 'METHOD', id('METHOD', 'g', OTHER))]),
+      'OWNERSHIP_VIOLATION',
+    ],
+    [
+      "an edge to another file's FILE",
+      replace(
+        [row('MODULE', id('MODULE', '$root'))],
+        [edge('SOURCE_FILE', 'MODULE', id('MODULE', '$root'), 'FILE', OTHER)],
+      ),
+      'OWNERSHIP_VIOLATION',
+    ],
+    ['a duplicate row', replace([method, method]), 'WRITE_SHAPE_VIOLATION'],
+    [
+      'an identity row whose key property differs',
+      replace([{ label: 'SYMBOL', key: 'a', properties: { fqn: 'b' } }]),
+      'WRITE_SHAPE_VIOLATION',
+    ],
+    [
+      'the root as file',
+      { kind: 'replace-file', file: wp('.'), seq: 1, revision_id: 'r', nodes: [], edges: [] },
+      'WRITE_SHAPE_VIOLATION',
+    ],
+    [
+      'a negative seq',
+      { kind: 'replace-file', file: FILE, seq: -1, revision_id: 'r', nodes: [], edges: [] },
+      'WRITE_SHAPE_VIOLATION',
+    ],
+    [
+      'no revision_id',
+      {
+        kind: 'replace-file',
+        file: FILE,
+        seq: 1,
+        revision_id: illTyped<string>(undefined),
+        nodes: [],
+        edges: [],
+      },
+      'WRITE_SHAPE_VIOLATION',
+    ],
+  ];
+  for (const [name, op, code] of cases) {
+    it(`${name} -> ${code}`, () => {
+      expect(codeOf(() => createCypherPlanner().plan(op))).toBe(code);
+    });
+  }
+});
+
+describe('plan(delete-file)', () => {
+  it('one statement: seq guard, scope delete, guard again, then the code tier record on the FILE when there is one', () => {
+    // The guard UNWINDs a [1]-or-[] list (a `WITH f WHERE f IS NULL OR ...` after the OPTIONAL
+    // MATCH did not stop the delete on falkordb v4.20.4), and the FILE's SET runs through FOREACH
+    // (SET on a null f is an error there, not a no-op). Both checked live on cpg-test.
+    const guard =
+      'OPTIONAL MATCH (f:FILE {path: $file}) WITH f ' +
+      'UNWIND CASE WHEN f IS NULL OR coalesce(f.code_seq, -1) < $seq THEN [1] ELSE [] END AS _ok';
+    const stmt = only({ kind: 'delete-file', file: FILE, seq: 9 });
+    expect(stmt.cypher).toBe(
+      `${guard} MATCH (n:CPG {file: $file}) DELETE n WITH count(*) AS _deleted ${guard} ` +
+        'FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ' +
+        'SET x.code_seq = $seq, x.code_revision_id = null) RETURN $seq AS seq',
+    );
+    expect(stmt.params).toEqual({ file: 'src/a.ts', seq: 9 });
+  });
+
+  it('rejects the root and a non-integer seq', () => {
+    const planner = createCypherPlanner();
+    expect(codeOf(() => planner.plan({ kind: 'delete-file', file: wp('.'), seq: 1 }))).toBe(
+      'WRITE_SHAPE_VIOLATION',
+    );
+    expect(codeOf(() => planner.plan({ kind: 'delete-file', file: FILE, seq: 1.5 }))).toBe(
+      'WRITE_SHAPE_VIOLATION',
+    );
+  });
+});
+
+function dir(path: string, extra: Record<string, unknown> = {}): NodeRow {
+  return {
+    label: 'DIRECTORY',
+    key: path,
+    properties: { path, name: path.split('/').at(-1), ...extra },
+  };
+}
+function fsFile(path: string): NodeRow {
+  return {
+    label: 'FILE',
+    key: path,
+    properties: { path, name: path.split('/').at(-1), content_hash: 'abc' },
+  };
+}
+function fsOp(parts: Partial<Extract<WriteOp, { kind: 'merge-filesystem' }>>): WriteOp {
+  return {
+    kind: 'merge-filesystem',
+    directories: [],
+    files: [],
+    links: [],
+    moves: [],
+    removals: [],
+    ...parts,
+  };
+}
+
+describe('plan(merge-filesystem)', () => {
+  it('MERGEs directories then files on path, then HAS_ENTRY links; never CREATE (archive)', () => {
+    const plan = createCypherPlanner().plan(
+      fsOp({
+        directories: [dir('.'), dir('src', { status: null })],
+        files: [fsFile('src/a.ts')],
+        links: [
+          edge('HAS_ENTRY', 'DIRECTORY', '.', 'DIRECTORY', 'src'),
+          edge('HAS_ENTRY', 'DIRECTORY', 'src', 'FILE', 'src/a.ts'),
+        ],
+      }),
+    );
+    expect(plan.destructive).toBeUndefined();
+    expect(plan.statements.map((s) => s.cypher)).toEqual([
+      'UNWIND $rows AS row MERGE (n:DIRECTORY {path: row.key}) SET n += row.props',
+      'UNWIND $rows AS row MERGE (n:FILE {path: row.key}) SET n += row.props',
+      'UNWIND $rows AS row OPTIONAL MATCH (s:DIRECTORY {path: row.from}) WITH s, row ' +
+        'OPTIONAL MATCH (t:DIRECTORY {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props',
+      'UNWIND $rows AS row OPTIONAL MATCH (s:DIRECTORY {path: row.from}) WITH s, row ' +
+        'OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props',
+    ]);
+    expect(plan.statements[0]?.params).toEqual({
+      rows: [
+        { key: '.', props: { name: '.' } },
+        { key: 'src', props: { name: 'src' } },
+      ],
+    });
+    expect(plan.statements[2]?.params).toEqual({ rows: [{ from: '.', to: 'src', props: {} }] });
+    expect(plan.statements.some((s) => s.cypher.includes('CREATE'))).toBe(false);
+  });
+
+  it('chunks at filesystemChunkRows (archive: batchSize)', () => {
+    const files = ['f0', 'f1', 'f2', 'f3', 'f4'].map((f) => fsFile(`${f}.ts`));
+    const plan = createCypherPlanner({ filesystemChunkRows: 2 }).plan(fsOp({ files }));
+    expect(
+      plan.statements.map((s) => {
+        const rows = s.params['rows'];
+        return Array.isArray(rows) ? rows.length : -1;
+      }),
+    ).toEqual([2, 2, 1]);
+  });
+
+  it('an empty op plans no statement', () => {
+    expect(createCypherPlanner().plan(fsOp({})).statements).toEqual([]);
+  });
+
+  it("removing the root '.' is UNSAFE_DELETE_REFUSED", () => {
+    expect(codeOf(() => createCypherPlanner().plan(fsOp({ removals: [wp('.')] })))).toBe(
+      'UNSAFE_DELETE_REFUSED',
+    );
+  });
+
+  it('moves and removals are SEATs that throw not yet implemented (U5.1.1)', () => {
+    const planner = createCypherPlanner();
+    expect(() =>
+      planner.plan(fsOp({ moves: [{ from: wp('a.ts'), to: wp('lib/a.ts'), kind: 'file' }] })),
+    ).toThrow(/not yet implemented \(U5\.1\.1\)/);
+    expect(() => planner.plan(fsOp({ removals: [wp('src')] }))).toThrow(
+      /not yet implemented \(U5\.1\.1\)/,
+    );
+  });
+
+  it('rejects a mislabelled or mis-keyed row and a non-HAS_ENTRY link', () => {
+    const planner = createCypherPlanner();
+    expect(codeOf(() => planner.plan(fsOp({ directories: [fsFile('a.ts')] })))).toBe(
+      'WRITE_SHAPE_VIOLATION',
+    );
+    expect(
+      codeOf(() =>
+        planner.plan(
+          fsOp({ files: [{ label: 'FILE', key: 'a.ts', properties: { path: 'b.ts' } }] }),
+        ),
+      ),
+    ).toBe('WRITE_SHAPE_VIOLATION');
+    expect(
+      codeOf(() =>
+        planner.plan(fsOp({ links: [edge('SOURCE_FILE', 'MODULE', 'm', 'FILE', 'a.ts')] })),
+      ),
+    ).toBe('WRITE_SHAPE_VIOLATION');
+  });
+});
+
+describe('plan(merge-singleton)', () => {
+  it('one MERGE on META_DATA with the metadata pruned', () => {
+    const stmt = only({
+      kind: 'merge-singleton',
+      metadata: { schema_version: 3, engine_version: null, overlays: ['x'] },
+    });
+    expect(stmt.cypher).toBe('MERGE (m:META_DATA) SET m += $metadata');
+    expect(stmt.params).toEqual({ metadata: { schema_version: 3, overlays: ['x'] } });
+  });
+
+  it('a non-object metadata is WRITE_SHAPE_VIOLATION', () => {
+    const op = illTyped<WriteOp>({ kind: 'merge-singleton', metadata: null });
+    expect(codeOf(() => createCypherPlanner().plan(op))).toBe('WRITE_SHAPE_VIOLATION');
+  });
+});
+
+describe('createCypherPlanner', () => {
+  it('planOverlay is a SEAT until U10', () => {
+    expect(() => createCypherPlanner().planOverlay({ job: 'j', nodes: [], edges: [] })).toThrow(
+      /not yet implemented \(U10\)/,
+    );
+  });
+
+  it('timeoutMs reaches every statement; default 30000', () => {
+    const planner = createCypherPlanner({ timeoutMs: 1234 });
+    expect(only(replace([]), planner).timeoutMs).toBe(1234);
+    expect(planner.planScopeDelete({ kind: 'file', file: FILE }).timeoutMs).toBe(1234);
+    expect(only(replace([])).timeoutMs).toBe(30000);
+  });
+
+  it('a non-positive or non-integer option is a RangeError', () => {
+    expect(() => createCypherPlanner({ timeoutMs: 0 })).toThrow(RangeError);
+    expect(() => createCypherPlanner({ maxRowsPerStatement: -1 })).toThrow(RangeError);
+    expect(() => createCypherPlanner({ filesystemChunkRows: 1.5 })).toThrow(RangeError);
+  });
+
+  it('an unknown op kind is WRITE_SHAPE_VIOLATION', () => {
+    const op = illTyped<WriteOp>({ kind: 'drop-everything' });
+    expect(codeOf(() => createCypherPlanner().plan(op))).toBe('WRITE_SHAPE_VIOLATION');
+  });
+});
