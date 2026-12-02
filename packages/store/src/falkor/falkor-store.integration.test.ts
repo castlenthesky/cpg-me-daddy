@@ -19,6 +19,7 @@ import {
   foreignGraphs,
   harnessAvailable,
   openTestGraph,
+  probeReason,
   readRecordedNonce,
   type TestGraph,
   testGraphKey,
@@ -97,6 +98,49 @@ describe('the integration harness refuses a foreign instance (no FalkorDB needed
       expect(harnessAvailable(root, {})).toBe(false);
       expect(() => harnessAvailable(root, required)).toThrow(
         /^CPG_TEST_FALKORDB_REQUIRED=1 and cpg-test is not usable: (nothing at 127\.0\.0\.1:6381 answered GET cpg:harness:instance|cpg:harness:instance at 127\.0\.0\.1:6381 is not the recorded nonce)\./,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    // Two probes of at most 3 s each when a listener on 6381 stalls.
+  }, 15_000);
+
+  // Round two (review): the live case above accepts either answer, so the verdict on the probe's
+  // result is pinned here without a port.
+  it('reads the probe: a non-zero or killed child answered nothing; stdout must be the nonce', () => {
+    const nothing = 'nothing at 127.0.0.1:6381 answered GET cpg:harness:instance';
+    const other = 'cpg:harness:instance at 127.0.0.1:6381 is not the recorded nonce';
+    expect([
+      probeReason('n1', { status: 0, stdout: 'n1' }),
+      probeReason('n1', { status: 1, stdout: '' }),
+      probeReason('n1', { status: null, stdout: '' }),
+      probeReason('n1', { status: 1, stdout: 'n1' }),
+      probeReason('n1', { status: 0, stdout: 'n2' }),
+      probeReason('n1', { status: 0, stdout: 'n1\n' }),
+      probeReason('n1', { status: 0, stdout: '' }),
+    ]).toEqual([undefined, nothing, nothing, nothing, other, other, other]);
+  });
+
+  // Round two (review): a record that is not cpg-test's is no record, refused before any dial.
+  it.each([
+    ['names 6379', JSON.stringify({ nonce: 'n1', host: '127.0.0.1', port: 6379 })],
+    ['names another host', JSON.stringify({ nonce: 'n1', host: 'localhost', port: 6381 })],
+    [
+      'names the port as a string',
+      JSON.stringify({ nonce: 'n1', host: '127.0.0.1', port: '6381' }),
+    ],
+    ['has an empty nonce', JSON.stringify({ nonce: '', host: '127.0.0.1', port: 6381 })],
+    ['is not JSON', '{"nonce": "n1", '],
+  ])('a record that %s is no record', (_what, body) => {
+    const root = mkdtempSync(join(tmpdir(), 'cpg-harness-record-'));
+    try {
+      mkdirSync(join(root, 'node_modules/.cache/cpg'), { recursive: true });
+      writeFileSync(join(root, 'node_modules/.cache/cpg/falkordb-test.json'), body);
+      expect(readRecordedNonce(root)).toBeUndefined();
+      expect(harnessAvailable(root, {})).toBe(false);
+      expect(() => harnessAvailable(root, { CPG_TEST_FALKORDB_REQUIRED: '1' })).toThrow(
+        'CPG_TEST_FALKORDB_REQUIRED=1 and cpg-test is not usable: no instance record at ' +
+          'node_modules/.cache/cpg/falkordb-test.json.',
       );
     } finally {
       rmSync(root, { recursive: true, force: true });

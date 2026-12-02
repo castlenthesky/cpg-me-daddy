@@ -1,7 +1,9 @@
 // The U5 gate's runner-tolerant ceiling (07-milestones U5 gate.machine; sprint 75, controller
 // decision 183b): "absolute ceiling ~200 ms per replace on the CI runner", on the synthetic
 // 450-node/449-edge file of M-FALKOR-atomic (a MODULE declaring 449 METHODs, 449 DECLARES edges).
-// Each replace is timed around FalkorStore.write, so the store's pre-reads count too. It also holds
+// After one untimed replace, each of five is timed around FalkorStore.write, so the store's
+// pre-reads count too; test:falkordb runs the suites one file at a time, so no other suite's
+// writes share the instance while it is timed. It also holds
 // the gate's "receipt.statementCount === 1 for every replace-file" and "read-back after commit
 // visible with no settling loop" for this file. The local p50 3-8 / p95 <= 16 ms band is
 // tools/bench-falkor.mjs's to report, never this test's. Skips, reporting skipped, when cpg-test is
@@ -48,23 +50,49 @@ describe.skipIf(!available)(
         await bootstrapSchema(graph.client);
         await store.open();
         await store.write(f.TREE);
+        // Round two (review): seq 1 is untimed, so a cold plan cache is not the sample. It writes
+        // into an empty file scope; each timed replace then deletes the previous 450 nodes.
+        expect(await store.write(syntheticFile(1))).toMatchObject({
+          applied: true,
+          statementCount: 1,
+          nodesDeleted: 0,
+        });
         const slow: string[] = [];
-        for (let seq = 1; seq <= REPLACES; seq++) {
+        for (let seq = 2; seq <= REPLACES + 1; seq++) {
           const op = syntheticFile(seq);
           expect([op.nodes.length, op.edges.length]).toEqual([450, 449]);
           const t0 = performance.now();
           // oxlint-disable-next-line no-await-in-loop -- each replace is timed alone, in seq order
           const receipt = await store.write(op);
           const ms = performance.now() - t0;
-          expect(receipt).toMatchObject({ applied: true, statementCount: 1 });
+          expect(receipt).toMatchObject({
+            applied: true,
+            statementCount: 1,
+            nodesWritten: 450,
+            edgesWritten: 449,
+            nodesDeleted: 450,
+          });
           if (ms >= CEILING_MS) slow.push(`seq ${seq}: ${ms.toFixed(1)} ms`);
-          // Read back on the next round trip, with no retry (M-FALKOR-visibility).
+          // Read back on the next round trips, with no retry (M-FALKOR-visibility): every node the
+          // file owns is this revision's (none left from an earlier one, the MODULE included), and
+          // the MODULE declares all 449 METHODs.
           // oxlint-disable-next-line no-await-in-loop
-          const { data } = await graph.client.roQuery<{ rev: string; n: number }>(
+          const owned = await graph.client.roQuery<{ rev: string; n: number }>(
+            'MATCH (n:CPG {file: $file}) RETURN n.revision_id AS rev, count(n) AS n',
+            { file: 'a.py' },
+          );
+          // oxlint-disable-next-line no-await-in-loop
+          const declared = await graph.client.roQuery<{ rev: string; n: number }>(
             'MATCH (:MODULE {id: $mod})-[:DECLARES]->(m:METHOD) RETURN m.revision_id AS rev, count(m) AS n',
             { mod: f.A_MOD },
           );
-          expect(data).toEqual([{ rev: revision(seq), n: METHODS }]);
+          // oxlint-disable-next-line no-await-in-loop
+          const state = (await store.fileStates()).find((s) => s.file === 'a.py');
+          expect([owned.data, declared.data, state]).toEqual([
+            [{ rev: revision(seq), n: 450 }],
+            [{ rev: revision(seq), n: METHODS }],
+            { file: 'a.py', seq, revision_id: revision(seq), nodeCount: 450 },
+          ]);
         }
         expect(slow).toEqual([]);
         await assertSchemaConformance(graph.client, { requireIndexes: true });

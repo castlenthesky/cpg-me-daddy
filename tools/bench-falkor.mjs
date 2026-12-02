@@ -115,9 +115,11 @@ export function fsTree(dirs, filesPerDir) {
 
 /**
  * Checks the parsed instance record (node_modules/.cache/cpg/falkordb-test.json). Returns
- * `{ nonce }`, or `{ error }`: `the instance record is not a JSON object`, `the instance record
- * names <host>:<port>, not 127.0.0.1:6381`, or `the instance record has no nonce` (absent, not a
- * string, or empty), checked in that order.
+ * `{ nonce }`, or `{ error }`: `the instance record is not a JSON object` (null and arrays
+ * included), `the instance record names <host>:<port>, not 127.0.0.1:6381` (host as String()
+ * gives it, port as JSON.stringify does, so the string '6381' shows quoted; the port must be the
+ * number 6381), or `the instance record has no nonce` (absent, not a string, or empty), checked in
+ * that order.
  * @param {unknown} raw
  * @returns {{ nonce: string } | { error: string }}
  */
@@ -141,13 +143,21 @@ export function scanLines(plan) {
  * through `io.stderr` as `bench-falkor: <reason>\n`; a usage error adds USAGE on its own line and
  * is found before anything is read or dialled. cpg-test is then checked in order, each failure
  * reading `bench-falkor: cpg-test is not usable: <why>; start it with \`bun run db:test:up\``:
- * `no instance record at node_modules/.cache/cpg/falkordb-test.json`, checkRecord's error (before
- * any connection), `nothing at 127.0.0.1:6381 answered GET cpg:harness:instance`,
- * `cpg:harness:instance at 127.0.0.1:6381 is not the recorded nonce`, or `graph <name> on
- * 127.0.0.1:6381 is not a cpg_test_ graph`. `io.root` is the repository root (default: this
- * file's parent directory).
+ * `no instance record at node_modules/.cache/cpg/falkordb-test.json`, `the instance record at
+ * node_modules/.cache/cpg/falkordb-test.json is not JSON`, checkRecord's error (all three before
+ * any connection), then through `io.send` to `{ host: '127.0.0.1', port: 6381 }`: `GET
+ * cpg:harness:instance` (a rejection: `nothing at 127.0.0.1:6381 answered GET
+ * cpg:harness:instance`; a reply other than the recorded nonce: `cpg:harness:instance at
+ * 127.0.0.1:6381 is not the recorded nonce`), then `GRAPH.LIST` (a rejection: `nothing at
+ * 127.0.0.1:6381 answered GRAPH.LIST`; the first name in reply order that does not start with
+ * `cpg_test_`: `graph <name> on 127.0.0.1:6381 is not a cpg_test_ graph`). Only then is the store
+ * loaded from its dist (`the store is not built: run \`tsc -b packages/store\``, not with the
+ * cpg-test prefix) and are the measurements run. `io.root` is the repository root (default: the
+ * directory above tools/); `io.send` defaults to sendRespCommand (tools/lib/compose-instance.mjs).
+ * Run as a script, the process exits with main's code.
  * @param {readonly string[]} argv
- * @param {{ root?: string, stdout?: (s: string) => void, stderr?: (s: string) => void }} [io]
+ * @param {{ root?: string, stdout?: (s: string) => void, stderr?: (s: string) => void,
+ *   send?: (target: { host: string, port: number }, args: readonly string[]) => Promise<unknown> }} [io]
  * @returns {Promise<number>} the exit code
  */
 export async function main(argv, io = {}) {

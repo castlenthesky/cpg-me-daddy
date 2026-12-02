@@ -593,12 +593,19 @@ const CASES = [
     // then throws while the suites load, naming the flag and the reason. No FalkorDB is dialled.
     name: 'test:falkordb with CPG_TEST_FALKORDB_REQUIRED=1 fails, not skips, when cpg-test is missing',
     expectOutput: /CPG_TEST_FALKORDB_REQUIRED=1 and cpg-test is not usable: no instance record/,
+    // Every suite must fail: one that still skips (it bypassed the harness) is the gate missing.
+    forbidOutput: /\d+ skipped/,
     run() {
       const record = at('node_modules/.cache/cpg/falkordb-test.json');
       const aside = `${record}.prove-gates`;
-      const held = existsSync(record);
+      // A run killed mid-case left the record aside: put it back first.
+      if (existsSync(aside) && !existsSync(record)) renameSync(aside, record);
+      let held = false;
       try {
-        if (held) renameSync(record, aside);
+        if (existsSync(record)) {
+          renameSync(record, aside);
+          held = true;
+        }
         const r = sh(ROOT, 'bun', ['run', '--silent', 'test:falkordb'], {
           env: { ...PLAIN_ENV, CPG_TEST_FALKORDB_REQUIRED: '1' },
         });

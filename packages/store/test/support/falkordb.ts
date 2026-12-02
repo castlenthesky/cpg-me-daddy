@@ -195,6 +195,24 @@ s.on('data', (c) => {
 export const HARNESS_REQUIRED_ENV = 'CPG_TEST_FALKORDB_REQUIRED';
 
 /**
+ * Why the probe child's result does not prove cpg-test, or undefined when it does: a status other
+ * than 0 (null when the child was killed at its timeout) means nothing answered the GET; stdout
+ * must then equal the recorded nonce exactly.
+ */
+export function probeReason(
+  expected: string,
+  probe: { readonly status: number | null; readonly stdout: string },
+): string | undefined {
+  if (probe.status !== 0) {
+    return `nothing at ${HARNESS_HOST}:${TEST_HARNESS_PORT} answered GET ${HARNESS_NONCE_KEY}`;
+  }
+  if (probe.stdout !== expected) {
+    return `${HARNESS_NONCE_KEY} at ${HARNESS_HOST}:${TEST_HARNESS_PORT} is not the recorded nonce`;
+  }
+  return undefined;
+}
+
+/**
  * Why cpg-test cannot be used from `root`, or undefined when it is up on 6381 and its nonce equals
  * the recorded one. Never throws. No connection is attempted when there is no record.
  */
@@ -208,13 +226,7 @@ function harnessDownReason(root: string): string | undefined {
       ['-e', PROBE_SCRIPT, String(TEST_HARNESS_PORT), HARNESS_NONCE_KEY],
       { encoding: 'utf8', timeout: 3 * PROBE_TIMEOUT_MS },
     );
-    if (probe.status !== 0) {
-      return `nothing at ${HARNESS_HOST}:${TEST_HARNESS_PORT} answered GET ${HARNESS_NONCE_KEY}`;
-    }
-    if (probe.stdout !== expected) {
-      return `${HARNESS_NONCE_KEY} at ${HARNESS_HOST}:${TEST_HARNESS_PORT} is not the recorded nonce`;
-    }
-    return undefined;
+    return probeReason(expected, probe);
   } catch (error) {
     return String(error);
   }

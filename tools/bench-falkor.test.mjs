@@ -7,9 +7,11 @@
 // measurements are report only and run by hand; these cases need no FalkorDB except the last, which
 // dials 6381 and passes whether cpg-test is up or down.
 
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   aliasGraph,
@@ -27,6 +29,7 @@ import {
   USAGE,
 } from './bench-falkor.mjs';
 
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'bench-falkor.mjs');
 const runsError = (v) => ({ error: `--runs must be a positive integer, got '${v}'` });
 
 describe('parseArgs', () => {
@@ -331,8 +334,10 @@ describe('checkRecord', () => {
     expect(checkRecord(raw)).toStrictEqual(expected);
   });
 
-  it('takes the port as the number 6381 only', () => {
-    expect(checkRecord(at('127.0.0.1', '6381', 'n1'))).toHaveProperty('error');
+  it('takes the port as the number 6381 only, and shows a string port quoted', () => {
+    expect(checkRecord(at('127.0.0.1', '6381', 'n1'))).toStrictEqual({
+      error: 'the instance record names 127.0.0.1:"6381", not 127.0.0.1:6381',
+    });
   });
 });
 
@@ -357,71 +362,136 @@ describe('scanLines', () => {
   });
 });
 
-/** Runs main with `root`, collecting what it writes. */
-async function run(argv, root) {
+/**
+ * Runs main with `root`, collecting what it writes. `replies` (round two, review) answers io.send by
+ * command name, an Error rejecting; each call is recorded. Without `replies`, io.send is main's
+ * default, which dials 127.0.0.1:6381.
+ */
+async function run(argv, root, replies) {
   const out = [];
   const err = [];
+  const sent = [];
+  const send = async (target, args) => {
+    sent.push([target, args]);
+    const reply = replies[args[0]];
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
   const code = await main(argv, {
     root,
     stdout: (s) => out.push(s),
     stderr: (s) => err.push(s),
+    ...(replies === undefined ? {} : { send }),
   });
-  return { code, out: out.join(''), err: err.join('') };
+  return { code, out: out.join(''), err: err.join(''), sent };
 }
+
+const CPG_TEST = { host: '127.0.0.1', port: 6381 };
+const GET_NONCE = [CPG_TEST, ['GET', 'cpg:harness:instance']];
+const LIST = [CPG_TEST, ['GRAPH.LIST']];
+const UNUSABLE = 'bench-falkor: cpg-test is not usable: ';
+const REMEDY = '; start it with `bun run db:test:up`\n';
+const failed = (why, sent) => ({ code: 1, out: '', err: `${UNUSABLE}${why}${REMEDY}`, sent });
 
 describe('main (no measurement)', () => {
   const roots = [];
   afterEach(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
+  /** A root whose record is `record` (a string is written as it is), or none when undefined. */
   const rootWith = (record) => {
     const root = mkdtempSync(join(tmpdir(), 'cpg-bench-falkor-'));
     roots.push(root);
     if (record !== undefined) {
       mkdirSync(join(root, 'node_modules/.cache/cpg'), { recursive: true });
-      writeFileSync(
-        join(root, 'node_modules/.cache/cpg/falkordb-test.json'),
-        JSON.stringify(record),
-      );
+      const body = typeof record === 'string' ? record : JSON.stringify(record);
+      writeFileSync(join(root, 'node_modules/.cache/cpg/falkordb-test.json'), body);
     }
     return root;
   };
-  const UNUSABLE = 'bench-falkor: cpg-test is not usable: ';
-  const REMEDY = '; start it with `bun run db:test:up`';
+  const N1 = { host: '127.0.0.1', port: 6381, nonce: 'n1' };
 
   it('exits 2 on a usage error, before looking for cpg-test', async () => {
-    const root = rootWith(undefined);
-    expect(await run(['--runs', '0'], root)).toEqual({
+    expect(await run(['--runs', '0'], rootWith(N1), {})).toEqual({
       code: 2,
       out: '',
       err: `bench-falkor: --runs must be a positive integer, got '0'\n${USAGE}\n`,
+      sent: [],
     });
     expect(USAGE).toBe('usage: node tools/bench-falkor.mjs [--runs N]');
   });
 
-  it('exits 1 when there is no instance record', async () => {
-    expect(await run([], rootWith(undefined))).toEqual({
-      code: 1,
-      out: '',
-      err: `${UNUSABLE}no instance record at node_modules/.cache/cpg/falkordb-test.json${REMEDY}\n`,
-    });
+  it.each([
+    [
+      'there is no instance record',
+      undefined,
+      'no instance record at node_modules/.cache/cpg/falkordb-test.json',
+    ],
+    [
+      'the record is not JSON',
+      '{"nonce": "n1", ',
+      'the instance record at node_modules/.cache/cpg/falkordb-test.json is not JSON',
+    ],
+    [
+      'the record names the owner`s port',
+      { ...N1, port: 6379 },
+      'the instance record names 127.0.0.1:6379, not 127.0.0.1:6381',
+    ],
+    ['the record has no nonce', { ...N1, nonce: '' }, 'the instance record has no nonce'],
+  ])('exits 1 when %s, dialling nothing', async (_what, record, why) => {
+    const replies = { GET: 'n1', 'GRAPH.LIST': [] };
+    expect(await run(['--runs', '3'], rootWith(record), replies)).toEqual(failed(why, []));
   });
 
-  it('exits 1 on a record that names the owner`s port, without dialling it', async () => {
-    const root = rootWith({ host: '127.0.0.1', port: 6379, nonce: 'n1' });
-    expect(await run(['--runs', '3'], root)).toEqual({
-      code: 1,
-      out: '',
-      err: `${UNUSABLE}the instance record names 127.0.0.1:6379, not 127.0.0.1:6381${REMEDY}\n`,
-    });
+  it('exits 1 when nothing answers the nonce GET on 6381', async () => {
+    const replies = { GET: new Error('connect ECONNREFUSED'), 'GRAPH.LIST': [] };
+    expect(await run([], rootWith(N1), replies)).toEqual(
+      failed('nothing at 127.0.0.1:6381 answered GET cpg:harness:instance', [GET_NONCE]),
+    );
   });
 
-  it('exits 1 on a record whose nonce cpg-test does not hold (up or down)', async () => {
-    const root = rootWith({ host: '127.0.0.1', port: 6381, nonce: 'not-any-instance-nonce' });
+  it('exits 1 when 6381 holds another nonce', async () => {
+    for (const nonce of ['n2', null, 'n1 ']) {
+      // oxlint-disable-next-line no-await-in-loop
+      expect(await run([], rootWith(N1), { GET: nonce, 'GRAPH.LIST': [] })).toEqual(
+        failed('cpg:harness:instance at 127.0.0.1:6381 is not the recorded nonce', [GET_NONCE]),
+      );
+    }
+  });
+
+  it('exits 1 on the first graph on cpg-test that is not a cpg_test_ one', async () => {
+    const graphs = ['cpg_test_a', 'cpg_dev', 'cpg_test_b', 'other'];
+    expect(await run([], rootWith(N1), { GET: 'n1', 'GRAPH.LIST': graphs })).toEqual(
+      failed('graph cpg_dev on 127.0.0.1:6381 is not a cpg_test_ graph', [GET_NONCE, LIST]),
+    );
+    const broken = { GET: 'n1', 'GRAPH.LIST': new Error('ERR unknown command') };
+    expect(await run([], rootWith(N1), broken)).toEqual(
+      failed('nothing at 127.0.0.1:6381 answered GRAPH.LIST', [GET_NONCE, LIST]),
+    );
+  });
+
+  // The default io.send against the real port: cpg-test down (nothing answers) or up (another
+  // nonce). Either way the record's nonce is refused.
+  it('dials 6381 by default and refuses a nonce cpg-test does not hold (up or down)', async () => {
+    const root = rootWith({ ...N1, nonce: 'not-any-instance-nonce' });
     const r = await run([], root);
     expect([r.code, r.out]).toEqual([1, '']);
     expect(r.err).toMatch(
       /^bench-falkor: cpg-test is not usable: (nothing at 127\.0\.0\.1:6381 answered GET cpg:harness:instance|cpg:harness:instance at 127\.0\.0\.1:6381 is not the recorded nonce); start it with `bun run db:test:up`\n$/,
     );
-  }, 10_000);
+  }, 15_000);
+});
+
+describe('node tools/bench-falkor.mjs', () => {
+  it('exits with main`s code: 2 and the usage on an unknown argument', () => {
+    const r = spawnSync(process.execPath, [SCRIPT, '--bogus'], {
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    expect([r.status, r.stdout, r.stderr]).toEqual([
+      2,
+      '',
+      `bench-falkor: unknown argument '--bogus'\n${USAGE}\n`,
+    ]);
+  });
 });

@@ -94,6 +94,11 @@ describe('ci.yml', () => {
     expect(install).toBe(3);
     expect(job.steps[1].with).toEqual({ 'node-version-file': '.node-version' });
     expect(job.steps[2].with).toEqual({ 'bun-version-file': 'package.json' });
+    // Round two (review): nothing lets the job pass without its suites. No `needs` (gates is
+    // by hand only, so a job waiting on it would be skipped), no continue-on-error, no step `if:`.
+    expect([job.needs, job['continue-on-error']]).toStrictEqual([undefined, undefined]);
+    const guarded = job.steps.filter((s) => s.if !== undefined || 'continue-on-error' in s);
+    expect(guarded).toEqual([]);
     // A hung instance cannot hold a runner for the default six hours.
     expect(job['timeout-minutes']).toBeGreaterThan(0);
     expect(job['timeout-minutes']).toBeLessThanOrEqual(15);
@@ -105,9 +110,10 @@ describe('ci.yml', () => {
     const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
     expect(pkg.scripts['db:test:up']).toBe('node tools/falkordb-instance.mjs up test');
     // vitest resolves @cpg/* through each package's dist, so the store and its references build
-    // first; the filter selects every *.integration.test.ts, and no other test file.
+    // first; the filter selects every *.integration.test.ts, and no other test file. One file at a
+    // time (round two, review): the ceiling suite's samples share cpg-test with no other suite.
     expect(pkg.scripts['test:falkordb']).toBe(
-      'tsc -b packages/store && vitest run .integration.test.ts',
+      'tsc -b packages/store && vitest run --no-file-parallelism .integration.test.ts',
     );
     const compose = parse(readFileSync(join(REPO, 'docker/falkordb.yml'), 'utf8'));
     const { falkordb } = compose.services;
