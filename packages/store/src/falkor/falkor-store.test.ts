@@ -313,6 +313,72 @@ describe('write: replace-file and delete-file', () => {
     });
   });
 
+  // BMO-158 (controller decision 196.2): the sweep's transient anchor and its ALIAS_OF edges are in
+  // the reply's counts; the statement returns them (sweepScaffoldNodes, sweepScaffoldEdges) and the
+  // receipt and the audit entry are net of them, so they equal MemoryStore's for the same op.
+  it('nets the sweep scaffold out of the reply counts: receipt and audit (decision 196)', async () => {
+    const scope: DeleteScope = { kind: 'file', file: FILE };
+    const { store } = await openStore(
+      (call) =>
+        isFileRecordRead(call)
+          ? {}
+          : {
+              data: [{ removedSymbolIds: ['s'], sweepScaffoldNodes: 1, sweepScaffoldEdges: 5 }],
+              meta: ['Nodes created: 4', 'Nodes deleted: 6', 'Relationships created: 12'],
+            },
+      () => plan([statement('DEL')], scope),
+    );
+    const receipt = await store.write({ kind: 'delete-file', file: FILE, seq: 1 });
+    expect(receipt).toEqual({
+      applied: true,
+      nodesWritten: 3,
+      edgesWritten: 7,
+      nodesDeleted: 5,
+      statementCount: 1,
+      durationMs: 10,
+      removedSymbolIds: ['s'],
+    });
+    expect(store.auditLog()).toEqual([
+      { at: 110, scope, nodesDeleted: 5, calledBy: 'delete-file' },
+    ]);
+  });
+
+  it('sums the scaffold over every row it is given (decision 196)', async () => {
+    const { store } = await openStore((call) =>
+      isFileRecordRead(call)
+        ? {}
+        : {
+            data: [
+              { sweepScaffoldNodes: 1, sweepScaffoldEdges: 2 },
+              { sweepScaffoldNodes: 1, sweepScaffoldEdges: 3 },
+            ],
+            meta: ['Nodes created: 9', 'Nodes deleted: 8', 'Relationships created: 7'],
+          },
+    );
+    const receipt = await store.write(replaceFile(1));
+    expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual([7, 2, 6]);
+  });
+
+  it.each([
+    ['absent', {}],
+    ['null', { sweepScaffoldNodes: null, sweepScaffoldEdges: null }],
+    ['a string', { sweepScaffoldNodes: '1', sweepScaffoldEdges: '2' }],
+    ['negative', { sweepScaffoldNodes: -1, sweepScaffoldEdges: -2 }],
+    ['fractional', { sweepScaffoldNodes: 0.5, sweepScaffoldEdges: 1.5 }],
+    ['not finite', { sweepScaffoldNodes: Number.NaN, sweepScaffoldEdges: Infinity }],
+  ])('a scaffold column %s nets nothing out (decision 196)', async (_what, row) => {
+    const { store } = await openStore((call) =>
+      isFileRecordRead(call)
+        ? {}
+        : {
+            data: [row],
+            meta: ['Nodes created: 4', 'Nodes deleted: 6', 'Relationships created: 12'],
+          },
+    );
+    const receipt = await store.write(replaceFile(1));
+    expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual([4, 12, 6]);
+  });
+
   it('reports 0 for a count the reply does not carry', async () => {
     const { store } = await openStore(() => ({}));
     const receipt = await store.write(replaceFile(1));

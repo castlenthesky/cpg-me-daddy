@@ -261,6 +261,39 @@ describe.skipIf(!available)('FalkorStore on a seeded graph (INV-25, decision 176
     }
   });
 
+  // BMO-158 (controller decision 196): the check every integration test ends with refuses a
+  // committed sweep scaffold, so a write that left its anchor behind fails the suite that made it.
+  it('the graph invariants refuse a committed sweep anchor and an ALIAS_OF out of a non-SYMBOL', async () => {
+    const graph = await openTestGraph('invariants sweep scaffold');
+    const refusal = async (): Promise<string> =>
+      assertGraphInvariants(graph.client).then(
+        () => 'accepted',
+        (error: unknown) => String(error),
+      );
+    const target = "(:SYMBOL {fqn: 't', language: 'python', kind: 'variable'})";
+    try {
+      await graph.client.query(`CREATE (_a)-[:ALIAS_OF]->${target}`);
+      const both = await refusal();
+      expect(both).toContain('1 node(s) with no label: a sweep anchor was committed');
+      expect(both).toContain('1 ALIAS_OF edge(s) out of a node that is no SYMBOL');
+      await graph.client.query('MATCH (n) DELETE n');
+      await graph.client.query(`CREATE (:TAG {name: 'x'})-[:ALIAS_OF]->${target}`);
+      const alias = await refusal();
+      expect(alias).toContain('1 ALIAS_OF edge(s) out of a node that is no SYMBOL');
+      expect(alias).not.toContain('with no label');
+      await graph.client.query('MATCH (n) DELETE n');
+      await graph.client.query(
+        `CREATE (:SYMBOL {fqn: 's', language: 'python', kind: 'variable'})-[:ALIAS_OF]->${target}`,
+      );
+      // An ALIAS_OF between SYMBOLs is no scaffold; the orphan check alone names s.
+      const orphan = await refusal();
+      expect(orphan).not.toContain('ALIAS_OF edge(s)');
+      expect(orphan).toContain('1 orphan SYMBOL(s): s');
+    } finally {
+      await graph.close();
+    }
+  });
+
   it('conformance asks a FILE for status and version once a replace-file wrote it, not before', async () => {
     const graph = await openTestGraph('falkor-store file conformance');
     try {

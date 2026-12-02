@@ -1368,13 +1368,54 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
     });
   });
 
-  it('keeps a SYMBOL cycle: each of its SYMBOLs has an incoming edge', () => {
+  // BMO-158 (controller decision 196): INV-25 as amended, the greatest fixpoint. D is what the
+  // candidates reach over edges into SYMBOLs; a root is a SYMBOL of D with an edge in from outside D;
+  // the SYMBOLs of D that no root reaches go, a cycle or a self-loop among them too.
+  it('removes a cycle nothing outside it reaches', () => {
     const loop = [arc(C1, 'ALIAS_OF', C2), arc(C2, 'ALIAS_OF', C1)];
-    const nodes = [symNode(C1), symNode(C2)];
-    expect(sweep(nodes, loop, [C1, C2])).toStrictEqual({
-      nodes,
-      edges: loop,
-      removed: [],
+    expect(sweep([symNode(C1), symNode(C2), METH_N], loop, [C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C1],
+    });
+  });
+
+  it('removes a self-loop nothing else reaches, with what it reaches', () => {
+    const edges = [arc(C1, 'ALIAS_OF', C1), arc(C1, 'ALIAS_OF', C2)];
+    expect(sweep([symNode(C1), symNode(C2), METH_N], edges, [C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C1],
+    });
+  });
+
+  it('keeps a cycle an edge from outside it reaches, with all the cycle reaches', () => {
+    const edges = [
+      arc(C1, 'ALIAS_OF', C2),
+      arc(C2, 'ALIAS_OF', C1),
+      arc(C2, 'ALIAS_OF', C3),
+      arc(METH_N.id, 'CALLS', C2),
+    ];
+    const nodes = [symNode(C1), symNode(C2), symNode(C3), METH_N];
+    expect(sweep(nodes, edges, [C1])).toStrictEqual({ nodes, edges, removed: [] });
+  });
+
+  it('keeps what a SYMBOL outside the reach of the candidates holds, even one no edge reaches', () => {
+    const held = arc(LO, 'ALIAS_OF', C2);
+    const edges = [held, arc(C1, 'ALIAS_OF', C2)];
+    expect(sweep([symNode(LO), symNode(C1), symNode(C2)], edges, [C1])).toStrictEqual({
+      nodes: [symNode(LO), symNode(C2)],
+      edges: [held],
+      removed: [C1],
+    });
+  });
+
+  it('counts edges one by one: two edges from a removed SYMBOL into one SYMBOL hold nothing', () => {
+    const twice = [arc(C1, 'ALIAS_OF', C2), arc(C1, 'CALLS', C2)];
+    expect(sweep([symNode(C1), symNode(C2), METH_N], twice, [C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C1],
     });
   });
 
