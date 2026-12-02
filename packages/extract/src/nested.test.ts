@@ -178,16 +178,23 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
       '`m.py`/A(). function',
       '`m.py`/A().b(). function',
     ]);
+    // r2 (review 1-1): every DEFINES, each from the declaration itself, the nested TYPE_DECL's too.
     expect(
       file.edges
         .filter((e) => e.type === 'DEFINES')
-        .map((e) => `${short(e.from.key)} -> ${e.to.key}`)
-        .filter((line) => line.includes('inner') || line.includes(':A.b')),
+        .map((e) => `${short(e.from.key)} -> ${e.to.key}`),
     ).toEqual([
+      'MODULE:$root -> `m.py`/',
+      'METHOD:outer -> `m.py`/outer().',
       'METHOD:outer.inner -> `m.py`/outer().inner().',
+      'TYPE_DECL:outer.Local -> `m.py`/outer().Local#',
+      'METHOD:outer.cond -> `m.py`/outer().cond().',
+      'METHOD:outer.deco -> `m.py`/outer().deco().',
       'METHOD:outer.inner:1 -> `m.py`/outer().inner().',
+      'TYPE_DECL:A -> `m.py`/A#',
       'METHOD:A.b -> `m.py`/A#b().',
       'METHOD:A.b.c -> `m.py`/A#b().c().',
+      'METHOD:A -> `m.py`/A().',
       'METHOD:A.b:1 -> `m.py`/A().b().',
     ]);
   });
@@ -281,6 +288,12 @@ describe('the budget (I17) at nested declarations', () => {
       droppedAtNodeType: 'function_definition',
       droppedRange: { startRow: 1, startColumn: 4, endRow: 2, endColumn: 12 },
     });
+    // r2 (review 1-3): checked before g is emitted or counted.
+    expect(passANodes(outcome.file)).toEqual([
+      'MODULE:$root 0:0-5:0',
+      'METHOD:f 0:0-4:12 name 0:4-0:5',
+    ]);
+    expect(outcome.file.stats.astNodesVisited).toBe(2);
     const ok = await extractOk(TWO_NESTED, { maxDepth: 2 });
     expect(ok.stats.astNodesVisited).toBe(4);
   });
@@ -295,6 +308,14 @@ describe('the budget (I17) at nested declarations', () => {
       endRow: 3,
       endColumn: 16,
     });
+    // r2 (review 1-3): K, K.m and its PARAM stay; n is neither emitted nor counted.
+    expect(passANodes(outcome.file)).toEqual([
+      'MODULE:$root 0:0-4:0',
+      'TYPE_DECL:K 0:0-3:16 name 0:6-0:7',
+      'METHOD:K.m 1:4-3:16 name 1:8-1:9',
+      'PARAM:K.m.self 1:10-1:14',
+    ]);
+    expect(outcome.file.stats.astNodesVisited).toBe(3);
     expect((await extractOk(source, { maxDepth: 3 })).nodes.map((n) => short(n.id))).toContain(
       'METHOD:K.m.n',
     );
@@ -318,4 +339,77 @@ describe('the budget (I17) at nested declarations', () => {
     ]);
     expect(file.stats.astNodesVisited).toBe(3);
   });
+
+  // r2 (review 1-2, 1-5): a hit inside a compound statement of a body stops the WHOLE walk: k, the
+  // module function after f, is never reached.
+  const THEN_K = lines(
+    'def f():',
+    '    if x:',
+    '        def g():',
+    '            pass',
+    'def k():',
+    '    pass',
+  );
+  it.each([
+    ['maxNodes', { maxNodes: 2 }, 2],
+    ['maxDepth', { maxDepth: 1 }, 1],
+  ] as const)(
+    '%s: a hit at a nested def inside a compound statement stops the whole walk',
+    async (limit, budget, limitValue) => {
+      const outcome = await extractPy(THEN_K, budget);
+      if (outcome.kind !== 'truncated') throw new Error(`expected truncated, got ${outcome.kind}`);
+      expect(outcome.truncation).toEqual({
+        limit,
+        limitValue,
+        droppedAtNodeType: 'function_definition',
+        droppedRange: { startRow: 2, startColumn: 8, endRow: 3, endColumn: 16 },
+      });
+      expect(passANodes(outcome.file)).toEqual([
+        'MODULE:$root 0:0-6:0',
+        'METHOD:f 0:0-3:16 name 0:4-0:5',
+      ]);
+      expect(outcome.file.stats.astNodesVisited).toBe(2);
+    },
+  );
+
+  // r2 (review 1-4): with no nested declaration, no body statement meets the budget: not a local, a
+  // call or a compound statement, at a maxDepth and a maxNodes any of them would pass.
+  it('a body with no nested declaration never meets the budget', async () => {
+    const source = lines('def f():', '    v = 1', '    w()', '    if x:', '        y = 2');
+    const file = await extractOk(source, { maxDepth: 1, maxNodes: 2 });
+    expect(passANodes(file)).toEqual(['MODULE:$root 0:0-5:0', 'METHOD:f 0:0-4:13 name 0:4-0:5']);
+    expect(file.stats.astNodesVisited).toBe(2);
+  });
+
+  // r2 (review 1-6): maxDepth is checked before maxNodes at a nested declaration, as at any child.
+  it('maxDepth before maxNodes when a nested def passes both', async () => {
+    const outcome = await extractPy(lines('def f():', '    def g():', '        pass'), {
+      maxDepth: 1,
+      maxNodes: 2,
+    });
+    if (outcome.kind !== 'truncated') throw new Error(`expected truncated, got ${outcome.kind}`);
+    expect([outcome.truncation.limit, outcome.truncation.limitValue]).toEqual(['maxDepth', 1]);
+  });
+
+  // r2 (review 1-7): a nested class meets the budget as a nested def does.
+  it.each([
+    ['maxNodes', { maxNodes: 2 }, 2],
+    ['maxDepth', { maxDepth: 1 }, 1],
+  ] as const)(
+    '%s: a nested class is checked and dropped like a nested def',
+    async (limit, budget, limitValue) => {
+      const outcome = await extractPy(lines('def f():', '    class C:', '        pass'), budget);
+      if (outcome.kind !== 'truncated') throw new Error(`expected truncated, got ${outcome.kind}`);
+      expect(outcome.truncation).toEqual({
+        limit,
+        limitValue,
+        droppedAtNodeType: 'class_definition',
+        droppedRange: { startRow: 1, startColumn: 4, endRow: 2, endColumn: 12 },
+      });
+      expect(passANodes(outcome.file)).toEqual([
+        'MODULE:$root 0:0-3:0',
+        'METHOD:f 0:0-2:12 name 0:4-0:5',
+      ]);
+    },
+  );
 });

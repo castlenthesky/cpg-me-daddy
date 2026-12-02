@@ -1054,6 +1054,18 @@ const atNestedInner = (ref: RefSite): Resolution =>
         confidence: 1,
       }
     : unresolved(ref, 'fake', 'no-definition');
+// r2 (review 2-1): a nested class. Row 1 is `    class Local:`, so `Local` starts at 1:10.
+const NESTED_CLASS = { 'n.py': 'def outer():\n    class Local:\n        pass\n\n    Local()\n' };
+const atNestedLocal = (ref: RefSite): Resolution =>
+  ref.kind === 'call'
+    ? {
+        refId: ref.id,
+        status: 'resolved',
+        definition: { filePath: wp('n.py'), position: { row: 1, column: 10 } },
+        resolvedBy: 'fake',
+        confidence: 1,
+      }
+    : unresolved(ref, 'fake', 'no-definition');
 
 describe('runResolvePass: a checker landing on a nested def (BMO-156 78b)', () => {
   it('writes the CALLS edge to `outer().inner().`, the nested SYMBOL', async () => {
@@ -1065,5 +1077,27 @@ describe('runResolvePass: a checker landing on a nested def (BMO-156 78b)', () =
       'CALLS file:n.py:CALL:outer:0 -> `n.py`/outer().inner(). {"status":"resolved","confidence":1,"resolvedBy":"fake"}',
     ]);
     expect(outcome.summary.report.droppedNoSymbol).toBe(0);
+  });
+
+  it('writes the CALLS edge to `outer().Local#`, a nested class (review 2-1)', async () => {
+    const files = await extract(NESTED_CLASS);
+    const outcome = resolved(
+      await pass(files, { createLinks: () => [fake({ answer: atNestedLocal })] }),
+    );
+    expect(lines(fileOf(outcome, 'n.py').resolved)).toEqual([
+      'CALLS file:n.py:CALL:outer:0 -> `n.py`/outer().Local# {"status":"resolved","confidence":1,"resolvedBy":"fake"}',
+    ]);
+  });
+
+  // r2 (review 2-2): the default chain is unchanged. python-path answers the boundLocally call
+  // no-definition, and symbolNamed finds no module-level `inner` for m.py's import (name-not-exported).
+  it('python-path: no edge to a nested def, by call or by import', async () => {
+    const files = await extract({ ...NESTED_DEF, 'm.py': 'from n import inner\n' });
+    const outcome = resolved(await pass(files, {}));
+    expect([fileOf(outcome, 'n.py').resolved, fileOf(outcome, 'm.py').resolved]).toEqual([[], []]);
+    expect(outcome.summary.report.reasonCount).toEqual({
+      'no-definition': 1,
+      'name-not-exported': 1,
+    });
   });
 });
