@@ -128,6 +128,12 @@ jobs:
       - run: bun run test:falkordb
         env:
           CPG_TEST_FALKORDB_REQUIRED: '1'
+      # cpg query and cpg doctor end to end (sprint 83, controller decision 200c): the CLI suite on
+      # cpg-dev, started as a laptop starts it; required, so a missing cpg-dev fails, not skips.
+      - run: bun run db:dev:up
+      - run: bun run test:falkordb:cli
+        env:
+          CPG_DEV_FALKORDB_REQUIRED: '1'
 
   # Proves the gates can actually fail. A rule nobody has seen fail is not a gate: this job
   # plants real violations (tools/prove-gates.mjs) and asserts each gate exits non-zero, so a

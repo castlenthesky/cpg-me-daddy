@@ -3,18 +3,17 @@
 // WriteOp (NodeRow/EdgeRow, WorkspacePath, seq, revision_id, merge-filesystem, merge-singleton).
 // Pure: no client, no I/O.
 //
-// REAL: createCypherPlanner: plan() for replace-file, delete-file (both with the INV-25 orphan
-//   sweep, RETURNING `removedSymbolIds` and scaffold counts for falkor-store.ts), merge-filesystem
-//   (directories, files, HAS_ENTRY links, removals) and merge-singleton; planScopeDelete (file,
-//   subtree, whole-graph, orphan-symbols, entries); allowedLabels/allowedEdgeTypes.
+// REAL: createCypherPlanner: plan() for replace-file, delete-file (both decide their own outcome
+//   before writing — no-file, stale-seq, revision-unchanged as decisions 138 and 148 compare the
+//   resolve output, or applied — with the INV-25 orphan sweep, RETURNING one row: `outcome`,
+//   `storedSeq`, `written`, `removedSymbolIds`, `sweepScaffoldNodes`, `sweepScaffoldEdges`,
+//   controller decision 200), merge-filesystem (directories, files, HAS_ENTRY links, removals) and
+//   merge-singleton; planFileOutcome (U5 S3, BMO-67, controller decision 200: the outcome head
+//   alone for an op the planner refuses); planScopeDelete (file, subtree, whole-graph,
+//   orphan-symbols, entries); allowedLabels/allowedEdgeTypes.
 // SEAT (each throws `not yet implemented (<story>)`):
 //   - planOverlay (U10): the overlay job's own plan.
 //   - merge-filesystem moves (U5.1.1 follow-up): MemoryStore's moves are a SEAT too (U4).
-//   - planFileOutcome (U5 S3, BMO-67, controller decision 200). With it, replace-file's and
-//     delete-file's one statement decides its own outcome (no FILE, stale-seq, revision-unchanged
-//     as decisions 138 and 148 compare the resolve output, applied) before anything is written,
-//     and answers ONE row: outcome, storedSeq, written, removedSymbolIds, sweepScaffoldNodes,
-//     sweepScaffoldEdges. Until then they answer the pre-S3 rows (a row only when they wrote).
 
 import type { EdgeType, EdgeTypeSpec, NodeLabel, NodeLabelSpec } from '@cpg/model';
 import {
@@ -243,8 +242,142 @@ const deleteGuard = (carry = ''): string =>
   `OPTIONAL MATCH (f:FILE {path: $file}) WITH f${carry} ` +
   `UNWIND CASE WHEN f IS NULL OR coalesce(f.${FILE_CODE_SEQ}, -1) < $seq THEN [1] ELSE [] END AS _ok`;
 
+/** The resolve edge types decision 138 compares on a same-revision replace-file. */
+const RESOLVE_EDGE_TYPES: readonly string[] = ['CALLS', 'IMPORTS', 'INHERITS_FROM'];
+
+/** The node properties decision 148's resolution carrier compares on file-owned nodes. */
+const RESOLVE_NODE_PROPERTIES: readonly string[] = [
+  'resolution_status',
+  'resolution_reason',
+  'target_module',
+];
+
+/** The distinct single-property key names declared across all schema node labels. */
+const KEY_PROPS: readonly string[] = [
+  ...new Set(NODE_LABELS.flatMap((spec) => spec.key.slice(0, 1))),
+];
+
+/** Cypher expression reading a matched target node `_m`'s key property named by `_e.keyProp`. */
+const TARGET_KEY = `CASE _e.keyProp ${KEY_PROPS.map((p) => `WHEN '${p}' THEN _m.${p}`).join(' ')} END`;
+
+/** Null-aware equality predicate between stored node `_c` and op carrier `_k` for property `p`. */
+const sameCarrier = (p: string): string =>
+  `(_c.${p} = _k.${p} OR (_c.${p} IS NULL AND _k.${p} IS NULL))`;
+
 /**
- * SEAT (U5 refinement S3, BMO-67; controller decision 200): the outcome statement alone, for a
+ * Subquery deciding whether the file's stored resolve output equals `$resolveEdges` and
+ * `$carriers` (decisions 138, 148, 155); runs only when `_cand` is true and binds `_same`.
+ */
+const RESOLVE_OUTPUT_SAME =
+  'CALL { WITH _cand UNWIND CASE WHEN _cand THEN [1] ELSE [] END AS _go ' +
+  `CALL { OPTIONAL MATCH (:CPG {file: $file})-[_r]->() WHERE type(_r) IN [${RESOLVE_EDGE_TYPES.map((t) => `'${t}'`).join(', ')}] ` +
+  'RETURN count(_r) AS _se } ' +
+  `CALL { OPTIONAL MATCH (_c:CPG {file: $file}) WHERE ${RESOLVE_NODE_PROPERTIES.map((p) => `_c.${p} IS NOT NULL`).join(' OR ')} ` +
+  'RETURN count(_c) AS _sc } ' +
+  'CALL { UNWIND $resolveEdges AS _e OPTIONAL MATCH (_n:CPG {id: _e.from})-[_r]->(_m) ' +
+  `WHERE _n.file = $file AND type(_r) = _e.type AND _e.label IN labels(_m) AND ${TARGET_KEY} = _e.key ` +
+  'AND properties(_r) = _e.props WITH _e.i AS _i, count(_r) AS _hits ' +
+  'RETURN count(CASE WHEN _hits > 0 THEN 1 END) AS _me } ' +
+  'CALL { UNWIND $carriers AS _k OPTIONAL MATCH (_c:CPG {id: _k.id}) ' +
+  `WHERE _c.file = $file AND ${RESOLVE_NODE_PROPERTIES.map(sameCarrier).join(' AND ')} ` +
+  'WITH _k.id AS _i, count(_c) AS _hits RETURN count(CASE WHEN _hits > 0 THEN 1 END) AS _mc } ' +
+  'RETURN count(CASE WHEN _se = size($resolveEdges) AND _me = _se AND _sc = size($carriers) ' +
+  'AND _mc = _sc THEN 1 END) > 0 AS _same }';
+
+/**
+ * Outcome head for replace-file: reads the FILE, decides no-file | stale-seq | revision-unchanged |
+ * applied in MemoryStore's order, and advances code_seq on revision-unchanged (decision 98).
+ */
+const REPLACE_OUTCOME =
+  'OPTIONAL MATCH (f:FILE {path: $file}) ' +
+  `WITH f, f.${FILE_CODE_SEQ} AS _cur, f.${FILE_CODE_SEQ} IS NOT NULL AND f.${FILE_CODE_SEQ} < $seq ` +
+  `AND f.${FILE_CODE_REVISION} = $revision_id AS _cand ${RESOLVE_OUTPUT_SAME} ` +
+  "WITH f, _cur, CASE WHEN f IS NULL THEN 'no-file' WHEN _cur >= $seq THEN 'stale-seq' " +
+  "WHEN _same THEN 'revision-unchanged' ELSE 'applied' END AS outcome " +
+  `FOREACH (_x IN CASE WHEN outcome = 'revision-unchanged' THEN [f] ELSE [] END | SET _x.${FILE_CODE_SEQ} = $seq) ` +
+  'WITH outcome, _cur';
+
+/** Outcome head for delete-file: reads the FILE and decides stale-seq | applied (no FILE applies). */
+const DELETE_OUTCOME =
+  'OPTIONAL MATCH (f:FILE {path: $file}) ' +
+  `WITH f.${FILE_CODE_SEQ} AS _cur, CASE WHEN f.${FILE_CODE_SEQ} >= $seq THEN 'stale-seq' ELSE 'applied' END AS outcome`;
+
+/** Opening of the CALL subquery that runs the write-and-sweep chain only when outcome is applied. */
+const APPLY =
+  "CALL { WITH outcome UNWIND CASE WHEN outcome = 'applied' THEN [1] ELSE [] END AS _go";
+
+/** Closing aggregation of APPLY: one row with written (0 or 1) and the sweep columns. */
+const TALLY =
+  'RETURN count(*) AS written, head(collect(removedSymbolIds)) AS removedSymbolIds, ' +
+  'max(sweepScaffoldNodes) AS sweepScaffoldNodes, max(sweepScaffoldEdges) AS sweepScaffoldEdges }';
+
+/** Final RETURN clause for planned replace-file and delete-file statements (one row, decision 200). */
+const OUTCOME_RETURN = `RETURN outcome, _cur AS storedSeq, written${SWEPT}`;
+
+/** Type guard for a non-null, non-array object record. */
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Decision 138's op side: resolve edge rows merged per (fromKey, type, toLabel, toKey), null-pruned. */
+function resolveEdgeParams(edges: readonly EdgeRow[]): unknown[] {
+  const merged = new Map<
+    string,
+    { from: unknown; type: string; label: unknown; key: unknown; props: Record<string, unknown> }
+  >();
+  for (const edge of edges) {
+    if (!RESOLVE_EDGE_TYPES.includes(edge.type)) continue;
+    const id = JSON.stringify([edge.fromKey, edge.type, edge.toLabel, edge.toKey]);
+    const props = isPlainRecord(edge.properties) ? prune(edge.properties) : {};
+    const prior = merged.get(id);
+    merged.set(id, {
+      from: edge.fromKey,
+      type: edge.type,
+      label: edge.toLabel,
+      key: edge.toKey,
+      props: prior === undefined ? props : { ...prior.props, ...props },
+    });
+  }
+  return [...merged.values()].map((entry, i) => ({
+    i,
+    ...entry,
+    keyProp: (typeof entry.label === 'string' ? nodeSpec(entry.label) : undefined)?.key[0] ?? null,
+  }));
+}
+
+/** Decision 148's op side: each file-owned row's non-null carrier properties by key, the later row winning. */
+function carrierParams(nodes: readonly NodeRow[]): unknown[] {
+  const byKey = new Map<unknown, Record<string, unknown>>();
+  for (const row of nodes) {
+    const spec = typeof row.label === 'string' ? nodeSpec(row.label) : undefined;
+    if (spec?.ownership !== 'file-owned' || !isPlainRecord(row.properties)) continue;
+    let carrier: Record<string, unknown> | undefined;
+    for (const name of RESOLVE_NODE_PROPERTIES) {
+      const value = row.properties[name];
+      if (value === null || value === undefined) continue;
+      carrier ??= {};
+      carrier[name] = value;
+    }
+    if (carrier !== undefined) byKey.set(row.key, carrier);
+  }
+  return [...byKey].map(([id, carrier]) => ({ id, ...carrier }));
+}
+
+/** Parameter bag bound by the outcome head for a replace-file or delete-file op. */
+function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown> {
+  return op.kind === 'replace-file'
+    ? {
+        file: op.file,
+        seq: op.seq,
+        revision_id: op.revision_id,
+        resolveEdges: resolveEdgeParams(op.edges),
+        carriers: carrierParams(op.nodes),
+      }
+    : { file: op.file, seq: op.seq };
+}
+
+/**
+ * REAL (U5 refinement S3, BMO-67; controller decision 200): the outcome statement alone, for a
  * replace-file or delete-file the planner refuses. FalkorStore sends it in place of the plan, so
  * such an op is still answered stale-seq, revision-unchanged or no FILE before its refusal, as
  * MemoryStore answers those before it validates rows; the store throws the refusal only when this
@@ -269,8 +402,14 @@ export function planFileOutcome(
   op: ReplaceFileOp | DeleteFileOp,
   timeoutMs: number,
 ): CypherStatement {
-  // SEAT: U5 S3 (controller decision 200)
-  throw notImplemented('U5 S3', `planFileOutcome(${op.kind}, ${timeoutMs} ms)`);
+  // REAL: U5 S3 (controller decision 200)
+  const head = op.kind === 'replace-file' ? REPLACE_OUTCOME : DELETE_OUTCOME;
+  return {
+    cypher: `${head} RETURN outcome, _cur AS storedSeq, 0 AS written`,
+    params: outcomeParams(op),
+    timeoutMs,
+    readOnly: false,
+  };
 }
 const ORPHAN_SWEEP =
   'WITH _touched + $symbols AS _cands CREATE (_a) WITH _a, _cands ' +
@@ -367,29 +506,36 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  * The C-STORE WritePlanner over FalkorDB Cypher. Defaults: timeoutMs 30000, maxRowsPerStatement
  * 5000, filesystemChunkRows 5000; a non-positive or non-integer option is a RangeError.
  *
- * - replace-file: EXACTLY one statement (INV-3): the seq guard (FILE exists, code_seq < $seq),
- *   the SYMBOLs the file's `:CPG` nodes reach (`_touched`, read before the file scope deletes
- *   their edges), planScopeDelete's file-scope delete and its aggregate barrier (`_touched` rides
- *   `collect(DISTINCT _touched)` so a file with no nodes still produces a row), the guard again
- *   (the delete's aggregate yields a row whatever the guard said, so the guard is re-checked before
- *   any write), then one UNWIND clause per node label (CREATE for delete-create, MERGE on the
- *   declared key for merge-on-key; the key out of and null/undefined pruned from the SET map,
- *   INV-11), then one per edge group (type + resolved endpoint shapes, `WITH f, _touched, s, row`
- *   barrier, INV-22), each clause closed by a `WITH f, _touched, count(*)` barrier, then
- *   planScopeDelete's `'orphan-symbols'` sweep (INV-25, decision 196; binding the op's SYMBOL keys
- *   in row order; linear greatest fixpoint via transient anchor and algo.BFS, never DETACH), the
- *   guard again carrying `removedSymbolIds`, `sweepScaffoldNodes` and `sweepScaffoldEdges` (so no
- *   row back still means nothing written), then the FILE: code-owned row properties, status
- *   'ready', `version = coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, RETURN
- *   version and those three columns. No row back = nothing written (no FILE or stale seq); the
- *   store decides which. A missing edge endpoint fails the statement (see edgeClause). Rows (nodes
- *   + edges) above maxRowsPerStatement -> CAPACITY (INV-4). destructive = the file scope.
- * - delete-file: one statement: the seq guard (no FILE, or code_seq < $seq), the touched SYMBOLs,
- *   the file-scope delete and its aggregate barrier, the guard again carrying `_touched`,
- *   planScopeDelete's `'orphan-symbols'` sweep (`$symbols = []`, INV-25, decision 196), the guard
- *   again carrying `removedSymbolIds`, `sweepScaffoldNodes` and `sweepScaffoldEdges`, then
- *   FILE_CODE_SEQ set and FILE_CODE_REVISION removed when a FILE exists, RETURN seq and those
- *   three columns. No row back = a stale seq, nothing written. destructive = the file scope.
+ * - replace-file: EXACTLY one statement (INV-3, decision 200): the outcome head (`REPLACE_OUTCOME`,
+ *   reading the FILE, comparing the resolve output via `RESOLVE_OUTPUT_SAME` when code_seq < $seq
+ *   and code_revision_id = $revision_id, deciding no-file | stale-seq | revision-unchanged |
+ *   applied, and advancing code_seq on revision-unchanged), then inside `APPLY` (only when
+ *   applied): the seq guard (FILE exists, code_seq < $seq), the SYMBOLs the file's `:CPG` nodes
+ *   reach (`_touched`, read before the file scope deletes their edges), planScopeDelete's
+ *   file-scope delete and its aggregate barrier (`_touched` rides `collect(DISTINCT _touched)` so a
+ *   file with no nodes still produces a row), the guard again (the delete's aggregate yields a row
+ *   whatever the guard said, so the guard is re-checked before any write), then one UNWIND clause
+ *   per node label (CREATE for delete-create, MERGE on the declared key for merge-on-key; the key
+ *   out of and null/undefined pruned from the SET map, INV-11), then one per edge group (type +
+ *   resolved endpoint shapes, `WITH f, _touched, s, row` barrier, INV-22), each clause closed by a
+ *   `WITH f, _touched, count(*)` barrier, then planScopeDelete's `'orphan-symbols'` sweep (INV-25,
+ *   decision 196; binding the op's SYMBOL keys in row order; linear greatest fixpoint via transient
+ *   anchor and algo.BFS, never DETACH), the guard again carrying `removedSymbolIds`,
+ *   `sweepScaffoldNodes` and `sweepScaffoldEdges`, then the FILE: code-owned row properties, status
+ *   'ready', `version = coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, closed
+ *   by `TALLY` and `OUTCOME_RETURN` so the statement always returns ONE row: outcome, storedSeq,
+ *   written (1 only when applied), removedSymbolIds, sweepScaffoldNodes and sweepScaffoldEdges. A
+ *   missing edge endpoint fails the statement (see edgeClause). Rows (nodes + edges) above
+ *   maxRowsPerStatement -> CAPACITY (INV-4). destructive = the file scope.
+ * - delete-file: one statement (decision 200): the outcome head (`DELETE_OUTCOME`, deciding
+ *   stale-seq | applied; no FILE still applies), then inside `APPLY` (only when applied): the seq
+ *   guard (no FILE, or code_seq < $seq), the touched SYMBOLs, the file-scope delete and its
+ *   aggregate barrier, the guard again carrying `_touched`, planScopeDelete's `'orphan-symbols'`
+ *   sweep (`$symbols = []`, INV-25, decision 196), the guard again carrying `removedSymbolIds`,
+ *   `sweepScaffoldNodes` and `sweepScaffoldEdges`, then FILE_CODE_SEQ set and FILE_CODE_REVISION
+ *   removed when a FILE exists, closed by `TALLY` and `OUTCOME_RETURN` so the statement always
+ *   returns ONE row: outcome, storedSeq, written, removedSymbolIds, sweepScaffoldNodes and
+ *   sweepScaffoldEdges. destructive = the file scope.
  * - merge-filesystem: DIRECTORY then FILE MERGE-on-path statements, then HAS_ENTRY links grouped by
  *   endpoint shape; each chunked at filesystemChunkRows. Removing '.' -> UNSAFE_DELETE_REFUSED;
  *   moves are a SEAT. With removals (controller decision 178) the plan is destructive, scope
@@ -638,9 +784,11 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     const params: Record<string, unknown> = {
       ...scopeDelete.params,
       ...sweepDelete.params,
-      seq: op.seq,
+      ...outcomeParams(op),
     };
     const parts: string[] = [
+      REPLACE_OUTCOME,
+      APPLY,
       REPLACE_GUARD,
       TOUCHED,
       scopeDelete.cypher,
@@ -678,7 +826,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     parts.push(
       'SET f += $fileProps, f.status = $status, f.version = coalesce(f.version, 0) + 1, ' +
         `f.${FILE_CODE_SEQ} = $seq, f.${FILE_CODE_REVISION} = $revision_id ` +
-        `RETURN f.version AS version${SWEPT}`,
+        `WITH f.version AS version${SWEPT} ${TALLY} ${OUTCOME_RETURN}`,
     );
 
     return { statements: [statement(parts.join(' '), params)], destructive: scope };
@@ -695,12 +843,13 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     const scopeDelete = planScopeDelete(scope);
     const sweepDelete = planScopeDelete({ kind: 'orphan-symbols', symbols: [] });
     const cypher =
+      `${DELETE_OUTCOME} ${APPLY} ` +
       `${deleteGuard()} ${TOUCHED} ${scopeDelete.cypher} ${AFTER_SCOPE_DELETE} ` +
       `${deleteGuard(CARRY_TOUCHED)} ${sweepDelete.cypher} ${deleteGuard(SWEPT)} ` +
       // FOREACH: SET on a null f (no FILE) is an error on FalkorDB, not a no-op.
       `FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
       `SET x.${FILE_CODE_SEQ} = $seq, x.${FILE_CODE_REVISION} = null) ` +
-      `RETURN $seq AS seq${SWEPT}`;
+      `WITH removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges ${TALLY} ${OUTCOME_RETURN}`;
     return {
       statements: [
         statement(cypher, { ...scopeDelete.params, ...sweepDelete.params, seq: op.seq }),

@@ -49,6 +49,7 @@ Then press F5 in VS Code to launch the Extension Development Host, and run **CPG
 | `bun run spike:vscode-host` | the panel's render-leg and postMessage spikes inside VS Code (§7; not in `check`)                                |
 | `bun run bench:watch`       | `cpg watch`'s T0->T3 over 50 saves, on a built tree (`tools/bench-watch.mjs`, `--saves N`; not in `check`)       |
 | `bun run test:falkordb`     | the FalkorDB integration suites on cpg-test (6381; `db:test:up` first; CI's `falkordb` job; not in `check`)      |
+| `bun run test:falkordb:cli` | the CLI's suite on cpg-dev (6382; `db:dev:up` first; CI's `falkordb` job; not in `check`)                        |
 | `bun run bench:falkor`      | replace, sweep and entries timings on cpg-test (`tools/bench-falkor.mjs`, `--runs N`; report only)               |
 | `bun run harness:resolve`   | resolver vs basedpyright: recall per RefKind, per-save latency, 2 s statement (`[--rounds n]`; not in `check`)   |
 | `bun run clean`             | SAFE FULL RESET: out, dist, tsbuildinfo, turbo, coverage, reports, stryker                                       |
@@ -58,4 +59,4 @@ Then press F5 in VS Code to launch the Extension Development Host, and run **CPG
 
 ## CI
 
-A pull request, and a push to `master`, runs `bun run check` on ubuntu (`.github/workflows/ci.yml`; the macOS leg is commented out for now, since GitHub's macOS runners were not available). Beside it, the `falkordb` job starts cpg-test with `bun run db:test:up` and runs `bun run test:falkordb` with `CPG_TEST_FALKORDB_REQUIRED=1`, so the FalkorDB integration suites fail there instead of skipping. The `gates` job (`check:gates`, fast cases) and the `vscode-host` job (both pins, under `xvfb-run`) run only when CI is dispatched by hand: `gh workflow run ci.yml --ref <branch> -f full=true`. The weekly Mutation workflow runs Stryker and every `check:gates` case.
+A pull request, and a push to `master`, runs `bun run check` on ubuntu (`.github/workflows/ci.yml`; the macOS leg is commented out for now, since GitHub's macOS runners were not available). Beside it, the `falkordb` job starts cpg-test with `bun run db:test:up` and runs `bun run test:falkordb` with `CPG_TEST_FALKORDB_REQUIRED=1`, so the FalkorDB integration suites fail there instead of skipping; then it starts cpg-dev with `bun run db:dev:up` and runs `bun run test:falkordb:cli` (`cpg query` and `cpg doctor` end to end) with `CPG_DEV_FALKORDB_REQUIRED=1`. The `gates` job (`check:gates`, fast cases) and the `vscode-host` job (both pins, under `xvfb-run`) run only when CI is dispatched by hand: `gh workflow run ci.yml --ref <branch> -f full=true`. The weekly Mutation workflow runs Stryker and every `check:gates` case.
