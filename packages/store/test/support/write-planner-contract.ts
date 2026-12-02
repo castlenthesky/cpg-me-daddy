@@ -5,8 +5,9 @@
 // timeout=). Expected values come from the contract, never from running a planner.
 //
 // Assumes the planner's whole-graph needs only the confirm token (allowDropGraph is the store's
-// check) and that a subtree scope binds a '/'-terminated prefix (the segment-boundary test reads
-// the bound string parameters).
+// check), that a subtree scope binds a '/'-terminated prefix (the segment-boundary test reads
+// the bound string parameters), and that the orphan-symbols scope's text does not depend on its
+// symbols (they are values, INV-9), so the INV-6 check can strip it from a composed statement.
 
 import type { WorkspacePath } from '@cpg/model';
 import { EDGE_TYPES, isWorkspacePath, makeNodeId, NODE_LABELS } from '@cpg/model';
@@ -129,7 +130,14 @@ const VALID_SCOPES: readonly DeleteScope[] = [
   { kind: 'file', file: FILE },
   { kind: 'subtree', directory: wp('src/app') },
   { kind: 'whole-graph', confirm: 'I_AM_DROPPING_THE_ENTIRE_GRAPH', reason: 'contract test' },
+  { kind: 'orphan-symbols', symbols: ['app.a.f'] },
 ];
+
+/** INV-25: the sweep a replace-file or delete-file composes after its file scope (decision 176). */
+const sweepScope = (symbols: readonly string[]): DeleteScope => ({
+  kind: 'orphan-symbols',
+  symbols,
+});
 
 function everyStatement(planner: WritePlanner): CypherStatement[] {
   return [
@@ -155,11 +163,20 @@ function keysOf(value: unknown): string[] {
   return [];
 }
 
-/** The statement text minus the plan's own scope delete (the one sanctioned DELETE). */
+/** The statement text minus the plan's own scope delete and, after a file scope, its sweep. */
 function withoutScopeDelete(planner: WritePlanner, plan: WritePlan, cypher: string): string {
   if (plan.destructive === undefined) return cypher;
-  return cypher.split(planner.planScopeDelete(plan.destructive).cypher).join(' ');
+  const sanctioned = [
+    plan.destructive,
+    ...(plan.destructive.kind === 'file' ? [sweepScope([])] : []),
+  ];
+  return sanctioned.reduce(
+    (text, scope) => text.split(planner.planScopeDelete(scope).cypher).join(' '),
+    cypher,
+  );
 }
+
+const occurrences = (text: string, needle: string): number => text.split(needle).length - 1;
 
 const ADVERSARIAL = [
   "x'}) DETACH DELETE n //",
@@ -195,6 +212,9 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
           { kind: 'subtree', directory: 'src/' },
           { kind: 'whole-graph', reason: 'no token' },
           { kind: 'whole-graph', confirm: 'yes', reason: 'wrong token' },
+          { kind: 'orphan-symbols' },
+          { kind: 'orphan-symbols', symbols: 'app.a.f' },
+          { kind: 'orphan-symbols', symbols: ['app.a.f', 7] },
           { kind: 'everything' },
           undefined,
         ];
@@ -239,6 +259,27 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
         for (const stmt of plan.statements) {
           expect(withoutScopeDelete(planner, plan, stmt.cypher)).not.toMatch(/\bDELETE\b/i);
         }
+      }
+    });
+
+    it('replace-file and delete-file compose the sweep once, after the file scope, binding the SYMBOL rows (INV-6, INV-25)', () => {
+      const planner = makePlanner();
+      const fileScope = planner.planScopeDelete({ kind: 'file', file: FILE }).cypher;
+      const op = replaceOp([{ label: 'SYMBOL', key: 'lib.g', properties: { fqn: 'lib.g' } }]);
+      const cases: readonly (readonly [WriteOp, readonly string[]])[] = [
+        [op, ['app.a.f', 'lib.g']],
+        [DELETE_OP, []],
+      ];
+      expect(planner.planScopeDelete(sweepScope(['x'])).cypher).toBe(
+        planner.planScopeDelete(sweepScope([])).cypher,
+      );
+      for (const [each, symbols] of cases) {
+        const [stmt] = planner.plan(each).statements;
+        const sweep = planner.planScopeDelete(sweepScope(symbols));
+        const text = stmt?.cypher ?? '';
+        expect([occurrences(text, fileScope), occurrences(text, sweep.cypher)]).toEqual([1, 1]);
+        expect(text.indexOf(fileScope)).toBeLessThan(text.indexOf(sweep.cypher));
+        expect(stmt?.params).toMatchObject(sweep.params);
       }
     });
 

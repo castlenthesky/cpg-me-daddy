@@ -10,10 +10,11 @@
 //   - merge-filesystem moves and removals (U5.1.1 follow-up): removing a FILE/DIRECTORY node needs a
 //     DELETE no DeleteScope expresses today (the file scope deletes the :CPG subgraph only), and
 //     INV-6 forbids a DELETE outside planScopeDelete. MemoryStore's moves are a SEAT too.
-// SEAT (no throw, clause absent): the INV-25 orphan sweep. replace-file/delete-file statements do
-//   not sweep orphaned SYMBOLs yet, so a store over this planner must not report removedSymbolIds.
-//   When it lands, the statement RETURNs the swept SYMBOL ids as a column named `removedSymbolIds`
-//   (string[]): falkor-store.ts collects that column from the reply (a convention between the two).
+// SEAT: the INV-25 orphan sweep (controller decision 176). planScopeDelete's 'orphan-symbols' scope
+//   throws `not yet implemented`, and replace-file/delete-file do not compose it yet (clause
+//   absent), so a store over this planner must not report removedSymbolIds. When it lands, the
+//   statement RETURNs the swept SYMBOL ids as a column named `removedSymbolIds` (string[]):
+//   falkor-store.ts collects that column from the reply (a convention between the two).
 
 import type { EdgeType, EdgeTypeSpec, NodeLabel, NodeLabelSpec } from '@cpg/model';
 import {
@@ -304,7 +305,21 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     readOnly: false,
   });
 
-  /** The ONLY emitter of the token DELETE (INV-6). Every scope binds its parameter. */
+  /**
+   * The ONLY emitter of the token DELETE (INV-6). Every scope binds its parameter.
+   * 'orphan-symbols' (INV-25, controller decision 176) is not a statement of its own: replace-file
+   * and delete-file compose it into their one statement after the file scope and the writes. It
+   * binds `$symbols` and reads `_touched`, the list of SYMBOL fqns the file scope's edges reached,
+   * which the composing statement binds on one row before it. Its candidates are those fqns and
+   * `$symbols`. It removes the SYMBOLs MemoryStore's sweepOrphanSymbols removes: the least set R in
+   * which a SYMBOL reached from a candidate over ALIAS_OF (the one SYMBOL -> SYMBOL edge type, zero
+   * hops or more) is placed when every edge into it comes from a SYMBOL already in R. So a SYMBOL
+   * stays when an ALIAS_OF ancestor of it (itself included) has an edge in from a node that is not a
+   * SYMBOL, or has no edge in and is not a candidate, or lies on an ALIAS_OF cycle (a self-loop
+   * included). It deletes each such SYMBOL's outgoing edges, then the SYMBOL (never DETACH, INV-5),
+   * and ends on one row binding `removedSymbolIds`, their fqns (empty when none).
+   * A malformed scope (symbols not a list of strings) -> UNSAFE_DELETE_REFUSED.
+   */
   function planScopeDelete(scope: DeleteScope): CypherStatement {
     // A JS caller can pass anything; the union is checked at runtime too.
     const loose = scope as Partial<Record<string, unknown>> | null | undefined;
@@ -344,6 +359,9 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
         }
         return statement('MATCH (n) DELETE n', {});
       }
+      case 'orphan-symbols':
+        // SEAT: U5.1.1 INV-25 orphan sweep (controller decision 176)
+        throw notImplemented('U5.1.1', 'the orphan-symbols scope (INV-25)');
       default:
         throw storeError('UNSAFE_DELETE_REFUSED', 'unknown delete scope');
     }

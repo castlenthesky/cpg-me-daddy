@@ -179,11 +179,25 @@ const B_CALL = 'file:pkg/b.py:CALL:$root:0';
 const S_B = '`pkg/b.py`/';
 const S_H = '`pkg/b.py`/h().';
 const S_Z = '`0.py`/z.';
+// INV-25 sweep fixtures (sprint 70): SYMBOLs that only ALIAS_OF edges reach. '`0' sorts before '`a'.
+const S_Y = '`0.py`/y.';
+const C1 = '`0.py`/c1.';
+const C2 = '`0.py`/c2.';
+const C3 = '`0.py`/c3.';
+const D1 = '`0.py`/d1.';
+const D2 = '`0.py`/d2.';
+const J = '`0.py`/j.';
+const E1 = '`0.py`/e1.';
+const P = '`0.py`/p.';
+const Q = '`0.py`/q.';
+const L = '`0.py`/l.';
 const MOD = (key: string): End => ['MODULE', key];
 const METHOD = (key: string): End => ['METHOD', key];
 const SYM = (key: string): End => ['SYMBOL', key];
 const FILE = (key: string): End => ['FILE', key];
 const CALL = (key: string): End => ['CALL', key];
+const alias = (from: string, to: string): EdgeRow => e('ALIAS_OF', SYM(from), SYM(to));
+const symbols = (keys: readonly string[]): NodeRow[] => keys.map((k) => sym(k, 'variable'));
 
 const aCode = (rev: string): NodeRow[] => [
   moduleRow(A_MOD, 'a.py', rev, 'a'),
@@ -217,6 +231,9 @@ export const contractFixtures = {
   MOD,
   METHOD,
   FILE,
+  S_A,
+  S_F,
+  del,
 } as const;
 // b.py calls a.py's f through its SYMBOL: the only cross-file shape (L-03).
 const B_ROWS: readonly NodeRow[] = [
@@ -590,6 +607,93 @@ export function verifyGraphStoreContract(
         removedSymbolIds: [S_Z, S_A],
       });
       expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([S_F, S_B]));
+    });
+
+    it("a replace-file's own SYMBOL rows that nothing reaches go in the same write (INV-25)", async () => {
+      await store.write(TREE);
+      // S_Y and S_Z are rows of the op, so candidates; S_Y's one edge runs out of it, to S_F.
+      const receipt = await store.write(
+        replace(
+          'a.py',
+          1,
+          REV_A,
+          [...aRows(REV_A), ...symbols([S_Y, S_Z])],
+          [...A_EDGES, alias(S_Y, S_F)],
+        ),
+      );
+      expect(receipt).toMatchObject({
+        applied: true,
+        statementCount: 1,
+        nodesDeleted: 2,
+        removedSymbolIds: [S_Y, S_Z],
+      });
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([S_A, S_F]));
+      expect(store.auditLog().map((a) => a.nodesDeleted)).toEqual([2]);
+    });
+
+    it('the sweep repeats to a fixpoint: a chain and a diamond go whole, what a survivor reaches stays (INV-25)', async () => {
+      await seed();
+      const links = [
+        alias(S_A, C1),
+        alias(C1, C2),
+        alias(C2, C3),
+        alias(S_A, D1),
+        alias(S_A, D2),
+        alias(D1, J),
+        alias(D2, J),
+        alias(S_F, E1),
+      ];
+      const reached = [C1, C2, C3, D1, D2, J, E1];
+      const kept = await store.write(
+        replace('a.py', 2, REV_A2, [...aRows(REV_A2), ...symbols(reached)], [...A_EDGES, ...links]),
+      );
+      // Every SYMBOL keeps an incoming edge: only a.py's MODULE and METHOD go.
+      expect(kept).toMatchObject({ applied: true, nodesDeleted: 2 });
+      expect(kept.removedSymbolIds).toBeUndefined();
+      // a.py's two code nodes; S_A, then C1, C2, C3, D1, D2 and, once both are gone, J. b.py still
+      // calls S_F, so S_F and E1 stay.
+      expect(await store.write(del('a.py', 3))).toMatchObject({
+        applied: true,
+        nodesDeleted: 9,
+        removedSymbolIds: [C1, C2, C3, D1, D2, J, S_A],
+      });
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([S_F, S_B, E1]));
+    });
+
+    it('the sweep stops at a cycle and a self-loop: a SYMBOL an edge still targets stays (INV-25)', async () => {
+      await store.write(TREE);
+      const links = [alias(S_A, P), alias(P, Q), alias(Q, P), alias(S_A, L), alias(L, L)];
+      await store.write(
+        replace('a.py', 1, REV_A, [...aRows(REV_A), ...symbols([P, Q, L])], [...A_EDGES, ...links]),
+      );
+      // S_A and S_F lose their DEFINES; P keeps Q's edge, Q keeps P's, L its own.
+      expect(await store.write(del('a.py', 2))).toMatchObject({
+        applied: true,
+        nodesDeleted: 4,
+        removedSymbolIds: [S_A, S_F],
+      });
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([L, P, Q]));
+    });
+
+    it('delete-file of a FILE the code tier never wrote applies and leaves the walker its FILE (INV-8, INV-25)', async () => {
+      await store.write(TREE);
+      const receipt = await store.write(del('pkg/b.py', 1));
+      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 0 });
+      expect(receipt.removedSymbolIds).toBeUndefined();
+      // No status, no version: those bracket a replace-file, and none ran.
+      expect(await store.readFile(wp('pkg/b.py'))).toEqual({
+        nodes: [fsFile('pkg/b.py', REV_B)],
+        edges: [],
+      });
+      expect(await stateOf('pkg/b.py')).toEqual({
+        file: 'pkg/b.py',
+        seq: 1,
+        revision_id: REV_B,
+        nodeCount: 0,
+      });
+      expect(store.auditLog().map((a) => [a.scope, a.nodesDeleted])).toEqual([
+        [{ kind: 'file', file: 'pkg/b.py' }, 0],
+      ]);
     });
 
     it('refuses a whole-graph drop without allowDropGraph and changes nothing (INV-7)', async () => {
