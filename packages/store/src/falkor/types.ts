@@ -130,8 +130,8 @@ export interface FalkorStore extends GraphStore {
    *
    * Refusal (never a silent drop): a node with no schema label, or whose declared key is not a
    * string (a FILE or DIRECTORY path that is not a WorkspacePath, a FILE at '.'), and an edge whose
-   * type is not a schema edge type or whose endpoint is such a node, throw StoreError
-   * SCHEMA_INVALID naming it.
+   * type is not a schema edge type or whose endpoint is such a node or META_DATA (it would dangle),
+   * throw StoreError SCHEMA_INVALID naming it.
    */
   readAll(): Promise<GraphPayload>;
 }
