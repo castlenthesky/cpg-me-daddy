@@ -3,8 +3,8 @@
 // the archive's shape is gone (GraphDelta, FsDirectoryRow, chunked replace), the expectation is
 // restated from C-STORE. Expected strings are written by hand from the spec, never from a run.
 
-import type { WorkspacePath } from '@cpg/model';
-import { isWorkspacePath, makeNodeId } from '@cpg/model';
+import type { EdgeTypeSpec, WorkspacePath } from '@cpg/model';
+import { EDGE_TYPES, edgeSpec, isWorkspacePath, makeNodeId } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { verifyWritePlannerContract } from '../../test/support/write-planner-contract';
 import type { CypherStatement, EdgeRow, NodeRow, StoreErrorCode, WriteOp } from '../contract';
@@ -79,6 +79,31 @@ function count(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
 
+// INV-25 (controller decision 176): written from the sweep's specification (planScopeDelete's doc
+// comment, C-STORE INV-25 and MemoryStore's sweepOrphanSymbols); checked live on cpg-test against
+// that algorithm's answer on a hand-built graph (a chain, a diamond, a cycle, a self-loop, a SYMBOL
+// another file reaches, an untouched orphan's edge).
+const REPLACE_GUARD = 'MATCH (f:FILE {path: $file}) WHERE coalesce(f.code_seq, -1) < $seq WITH f';
+const TOUCHED =
+  'OPTIONAL MATCH (:CPG {file: $file})--(_t:SYMBOL) WITH f, collect(DISTINCT _t.fqn) AS _touched';
+const SCOPE_THEN_TOUCHED =
+  'MATCH (n:CPG {file: $file}) DELETE n ' +
+  'WITH count(*) AS _deleted, collect(DISTINCT _touched) AS _touchedSets';
+const CARRY_TOUCHED = ', coalesce(head(_touchedSets), []) AS _touched';
+const deleteGuard = (carry: string): string =>
+  `OPTIONAL MATCH (f:FILE {path: $file}) WITH f${carry} ` +
+  'UNWIND CASE WHEN f IS NULL OR coalesce(f.code_seq, -1) < $seq THEN [1] ELSE [] END AS _ok';
+const SWEEP =
+  'WITH _touched + $symbols AS _cands UNWIND _cands AS _fqn ' +
+  'MATCH (_c:SYMBOL {fqn: _fqn})-[:ALIAS_OF*0..]->(_s:SYMBOL) WITH DISTINCT _s, _cands ' +
+  'MATCH _p = (_s)<-[:ALIAS_OF*0..]-(_y:SYMBOL) ' +
+  "WITH _s, sum(CASE WHEN indegree(_y) > indegree(_y, 'ALIAS_OF') " +
+  'OR (indegree(_y) = 0 AND NOT _y.fqn IN _cands) ' +
+  'OR size([_m IN nodes(_p) WHERE _m = _y]) > 1 THEN 1 ELSE 0 END) AS _held ' +
+  'WHERE _held = 0 WITH _s, _s.fqn AS _gone ' +
+  'OPTIONAL MATCH (_s)-[_r]->() DELETE _r WITH DISTINCT _s, _gone DELETE _s ' +
+  'WITH collect(_gone) AS removedSymbolIds';
+
 const M1 = id('METHOD', 'foo');
 const M2 = id('METHOD', 'bar');
 
@@ -109,6 +134,27 @@ describe('planScopeDelete', () => {
     expect(stmt.params).toEqual({});
   });
 
+  it('orphan-symbols: the sweep over _touched and $symbols, edges first, never DETACH (INV-25)', () => {
+    const stmt = createCypherPlanner().planScopeDelete({
+      kind: 'orphan-symbols',
+      symbols: ['a#x', 'a#y'],
+    });
+    expect(stmt).toEqual({
+      cypher: SWEEP,
+      params: { symbols: ['a#x', 'a#y'] },
+      timeoutMs: 30000,
+      readOnly: false,
+    });
+    // The sweep follows ALIAS_OF only, the one SYMBOL -> SYMBOL type, and only from SYMBOL: so
+    // `indegree(_y) > indegree(_y, 'ALIAS_OF')` reads "an edge in from a node that is no SYMBOL".
+    const specs: readonly EdgeTypeSpec[] = EDGE_TYPES;
+    const intoSymbol = specs.filter((spec) => spec.to.includes('SYMBOL'));
+    expect(intoSymbol.filter((spec) => spec.from.includes('SYMBOL')).map((s) => s.type)).toEqual([
+      'ALIAS_OF',
+    ]);
+    expect(edgeSpec('ALIAS_OF')?.from).toEqual(['SYMBOL']);
+  });
+
   it('whole-graph with an empty reason is refused', () => {
     expect(
       codeOf(() =>
@@ -123,14 +169,15 @@ describe('planScopeDelete', () => {
 });
 
 describe('plan(replace-file): one statement', () => {
-  it('opens with the seq guard, the scope delete, a count(*) barrier and the guard again', () => {
+  it('opens with the seq guard, the touched SYMBOLs, the scope delete, a count(*) barrier and the guard again', () => {
     // Review fix (INV-13, INV-20): the FILE and the seq are checked inside the one statement, before
     // the delete and again before any write, so a missing FILE or a stale seq writes nothing.
-    const guard = 'MATCH (f:FILE {path: $file}) WHERE coalesce(f.code_seq, -1) < $seq WITH f';
+    // INV-25: the SYMBOLs the file's nodes reach are collected before the scope delete removes
+    // those edges, and ride its aggregate as one list (collect DISTINCT: none when no node matched).
     const stmt = only(replace([]));
     expect(
       stmt.cypher.startsWith(
-        `${guard} MATCH (n:CPG {file: $file}) DELETE n WITH count(*) AS _deleted ${guard} `,
+        `${REPLACE_GUARD} ${TOUCHED} ${SCOPE_THEN_TOUCHED} ${REPLACE_GUARD}${CARRY_TOUCHED} `,
       ),
     ).toBe(true);
     expect(stmt.params['file']).toBe('src/a.ts');
@@ -209,9 +256,9 @@ describe('plan(replace-file): one statement', () => {
     const stmt = only(replace([fileRow]));
     expect(
       stmt.cypher.endsWith(
-        'WITH f SET f += $fileProps, f.status = $status, ' +
+        `${SWEEP} ${REPLACE_GUARD}, removedSymbolIds SET f += $fileProps, f.status = $status, ` +
           'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ' +
-          'RETURN f.version AS version',
+          'RETURN f.version AS version, removedSymbolIds',
       ),
     ).toBe(true);
     expect(stmt.params['fileProps']).toEqual({ interface_hash: 'h1', loc: 12 });
@@ -220,8 +267,25 @@ describe('plan(replace-file): one statement', () => {
     expect(stmt.params['revision_id']).toBe('r1');
   });
 
-  // oxlint-disable-next-line vitest/warn-todo -- the INV-25 sweep is a labelled SEAT (U5.1.1 follow-up).
-  it.todo('INV-25 orphan sweep inside the one statement (SEAT: not planned yet)');
+  it('INV-25: the sweep follows every write clause; its symbols are the SYMBOL rows in row order', () => {
+    const stmt = only(
+      replace(
+        [
+          { label: 'SYMBOL', key: 'a#z', properties: { fqn: 'a#z' } },
+          row('METHOD', M1),
+          { label: 'SYMBOL', key: 'a#b', properties: { fqn: 'a#b' } },
+        ],
+        [edge('DEFINES', 'METHOD', M1, 'SYMBOL', 'a#b')],
+      ),
+    );
+    const sweepAt = stmt.cypher.indexOf(SWEEP);
+    expect(count(stmt.cypher, SWEEP)).toBe(1);
+    // Two node clauses and one edge clause, each closed by a barrier that carries _touched.
+    expect(count(stmt.cypher, 'WITH f, _touched, count(*) AS _')).toBe(3);
+    expect(stmt.cypher.lastIndexOf('SET n += row.props')).toBeLessThan(sweepAt);
+    expect(stmt.cypher.lastIndexOf('SET r += row.props')).toBeLessThan(sweepAt);
+    expect(stmt.params['symbols']).toEqual(['a#z', 'a#b']);
+  });
 });
 
 describe('plan(replace-file): edges', () => {
@@ -255,7 +319,7 @@ describe('plan(replace-file): edges', () => {
     // OPTIONAL MATCH: a missing endpoint fails the MERGE (and the statement) instead of dropping
     // the row (review fix, INV-24: MemoryStore rejects a dangling edge).
     expect(stmt.cypher).toContain(
-      'OPTIONAL MATCH (s:CPG {id: row.from}) WITH f, s, row OPTIONAL MATCH (t:SYMBOL {fqn: row.to}) ' +
+      'OPTIONAL MATCH (s:CPG {id: row.from}) WITH f, _touched, s, row OPTIONAL MATCH (t:SYMBOL {fqn: row.to}) ' +
         'MERGE (s)-[r:DEFINES]->(t) SET r += row.props',
     );
     expect(stmt.cypher).not.toMatch(/MATCH \(\w+:METHOD/);
@@ -273,10 +337,10 @@ describe('plan(replace-file): edges', () => {
     );
     expect(count(stmt.cypher, '[r:TAGGED_BY]')).toBe(2);
     expect(stmt.cypher).toContain(
-      'MATCH (s:SYMBOL {fqn: row.from}) WITH f, s, row OPTIONAL MATCH (t:TAG {name: row.to})',
+      'MATCH (s:SYMBOL {fqn: row.from}) WITH f, _touched, s, row OPTIONAL MATCH (t:TAG {name: row.to})',
     );
     expect(stmt.cypher).toContain(
-      'MATCH (s:CPG {id: row.from}) WITH f, s, row OPTIONAL MATCH (t:TAG {name: row.to})',
+      'MATCH (s:CPG {id: row.from}) WITH f, _touched, s, row OPTIONAL MATCH (t:TAG {name: row.to})',
     );
   });
 
@@ -289,12 +353,12 @@ describe('plan(replace-file): edges', () => {
     );
     expect(stmt.cypher).toContain('MERGE (s)-[r:ALIAS_OF]->(t) SET r += row.props');
     expect(stmt.cypher).toContain(
-      'MATCH (s:CPG {id: row.from}) WITH f, s, row OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:SOURCE_FILE]->(t)',
+      'MATCH (s:CPG {id: row.from}) WITH f, _touched, s, row OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:SOURCE_FILE]->(t)',
     );
     expect(
       unwindParam(
         stmt,
-        'OPTIONAL MATCH (s:CPG {id: row.from}) WITH f, s, row OPTIONAL MATCH (t:FILE',
+        'OPTIONAL MATCH (s:CPG {id: row.from}) WITH f, _touched, s, row OPTIONAL MATCH (t:FILE',
       ),
     ).toEqual([{ from: id('MODULE', '$root'), to: 'src/a.ts', props: {} }]);
     expect(stmt.cypher).not.toContain('CREATE (s)');
@@ -421,16 +485,15 @@ describe('plan(delete-file)', () => {
     // The guard UNWINDs a [1]-or-[] list (a `WITH f WHERE f IS NULL OR ...` after the OPTIONAL
     // MATCH did not stop the delete on falkordb v4.20.4), and the FILE's SET runs through FOREACH
     // (SET on a null f is an error there, not a no-op). Both checked live on cpg-test.
-    const guard =
-      'OPTIONAL MATCH (f:FILE {path: $file}) WITH f ' +
-      'UNWIND CASE WHEN f IS NULL OR coalesce(f.code_seq, -1) < $seq THEN [1] ELSE [] END AS _ok';
+    // INV-25: the touched SYMBOLs before the scope delete, the sweep (no SYMBOL rows) after it.
+    const guard = deleteGuard;
     const stmt = only({ kind: 'delete-file', file: FILE, seq: 9 });
     expect(stmt.cypher).toBe(
-      `${guard} MATCH (n:CPG {file: $file}) DELETE n WITH count(*) AS _deleted ${guard} ` +
-        'FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ' +
-        'SET x.code_seq = $seq, x.code_revision_id = null) RETURN $seq AS seq',
+      `${guard('')} ${TOUCHED} ${SCOPE_THEN_TOUCHED} ${guard(CARRY_TOUCHED)} ${SWEEP} ` +
+        `${guard(', removedSymbolIds')} FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
+        'SET x.code_seq = $seq, x.code_revision_id = null) RETURN $seq AS seq, removedSymbolIds',
     );
-    expect(stmt.params).toEqual({ file: 'src/a.ts', seq: 9 });
+    expect(stmt.params).toEqual({ file: 'src/a.ts', symbols: [], seq: 9 });
   });
 
   it('rejects the root and a non-integer seq', () => {
