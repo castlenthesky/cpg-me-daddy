@@ -4,10 +4,11 @@
 // that a test could see, so the cases may run in any order.
 
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ParseService } from './contract';
 import { loadNativeParser, NATIVE_ADDONS, type NativeParser } from './native';
 import { BUILTIN_LANGUAGES, createLanguageRegistry } from './registry';
@@ -33,8 +34,28 @@ afterAll(() => {
 });
 const services: ParseService[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const service of services.splice(0)) service.dispose();
 });
+
+/** The resolver every require.resolve goes through, vitest's included. */
+interface Resolver {
+  _resolveFilename(request: string, ...rest: unknown[]): string;
+}
+const isResolver = (value: unknown): value is Resolver =>
+  typeof value === 'function' && typeof Reflect.get(value, '_resolveFilename') === 'function';
+/** Answers `answer()` for @cpg/parse/package.json, and Node's own resolution for the rest. */
+function resolvingParseTo(answer: () => string) {
+  if (!isResolver(Module)) throw new Error('node:module has no _resolveFilename');
+  const resolver: Resolver = Module;
+  // oxlint-disable-next-line no-underscore-dangle -- Node's own name for the resolver
+  const real = resolver._resolveFilename.bind(resolver);
+  return vi
+    .spyOn(resolver, '_resolveFilename')
+    .mockImplementation((request: string, ...rest: unknown[]) =>
+      request === '@cpg/parse/package.json' ? answer() : real(request, ...rest),
+    );
+}
 
 function make(over: Partial<Omit<ParseServiceOptions, 'registry'>>): ParseService {
   const registry = createLanguageRegistry();
@@ -66,6 +87,41 @@ describe('ParseServiceOptions.runtimeDir (stop-list 192, decision 180c)', () => 
     const r = recording();
     expect(await make({ loadParser: r.loadParser }).ensureReady(['python'])).toEqual([]);
     expect(r.dirs).toEqual([ANCHOR]);
+  });
+
+  // Round two (review 2): from where require.resolve finds @cpg/parse's package.json, never from
+  // __dirname or the cwd: here it answers a folder no other rule could name, from another cwd.
+  it('absent: the folder is native/dist beside the package.json require.resolve answers, whatever the cwd', async () => {
+    const r = recording();
+    const elsewhere = folder('anchor-elsewhere');
+    const answered = join(folder('fake-parse'), 'package.json');
+    const resolving = resolvingParseTo(() => answered);
+    const before = process.cwd();
+    process.chdir(elsewhere);
+    try {
+      const s = make({ loadParser: r.loadParser });
+      expect(await s.ensureReady(['python'])).toEqual([]);
+    } finally {
+      process.chdir(before);
+    }
+    const asked = resolving.mock.calls.filter(([request]) => request === '@cpg/parse/package.json');
+    expect([r.dirs, asked.length > 0]).toEqual([[join(dirname(answered), 'native', 'dist')], true]);
+  });
+
+  // Round two (review 10): the anchor not resolving is runtime-unavailable carrying the thrown
+  // message, never a throw, and not memoised.
+  it('absent, and the package anchor does not resolve: runtime-unavailable with its message, not memoised', async () => {
+    let broken = true;
+    resolvingParseTo(() => {
+      if (broken) throw new Error("Cannot find module '@cpg/parse/package.json'");
+      return join(dirname(BUILT), '..', '..', 'package.json');
+    });
+    const s = make({});
+    expect(await s.ensureReady(['python'])).toEqual(
+      unavailable(expect.stringContaining("Cannot find module '@cpg/parse/package.json'")),
+    );
+    broken = false;
+    expect(await s.ensureReady(['python'])).toEqual([]);
   });
 
   it('absent, with the default loader: the built addon parses', async () => {

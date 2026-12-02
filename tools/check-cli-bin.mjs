@@ -139,6 +139,9 @@ try {
   mkdirSync(empty);
   const home = join(aside, 'cwd');
   mkdirSync(join(home, 'grammars'), { recursive: true });
+  mkdirSync(join(home, 'no-grammars'));
+  // .git bounds the config search from this cwd too.
+  mkdirSync(join(home, '.git'));
   // A preload that makes every cpg_parse addon fail to load in the spawned bin alone, as a missing
   // file would; the addon on disk, which other checks load, is never touched.
   const hide = join(aside, 'hide-addon.cjs');
@@ -169,6 +172,28 @@ try {
     0,
     0,
     addon,
+  );
+  // Round two (review 12): CPG_GRAMMAR_DIR still reaches `cpg doctor`, main.ts resolving a relative
+  // value against its cwd: the grammar-dir check names that folder, via explicit. At port 1 the store
+  // check fails too, so the exit is 3 whatever the grammars say.
+  const doctorNames = (label, value, cwd, folder) => {
+    const r = expectRun(['doctor', '--port', '1'], 3, 'stdout', /^grammar-dir fail /m, cwd, {
+      CPG_GRAMMAR_DIR: value,
+    });
+    const line = r.stdout.split('\n').find((l) => l.startsWith('grammar-dir '));
+    if (
+      !line?.startsWith(`grammar-dir fail ${folder} (via explicit) lacks tree-sitter-python.wasm`)
+    )
+      errors.push(
+        `cpg doctor (${label}): expected grammar-dir to fail naming ${folder} via explicit, got ${JSON.stringify(line)}`,
+      );
+  };
+  doctorNames('CPG_GRAMMAR_DIR absolute', empty, ws, empty);
+  doctorNames(
+    'CPG_GRAMMAR_DIR relative to the cwd',
+    'no-grammars',
+    home,
+    join(home, 'no-grammars'),
   );
   expectRun(['index', ws], 0, 'stderr', /consumers: memory$/m);
   // the falkor consumer is built (U5): with no FalkorDB at the target the bin exits 1 naming the

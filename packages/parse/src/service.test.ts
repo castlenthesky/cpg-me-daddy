@@ -7,8 +7,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, type MockInstance, vi } from 'vitest';
 import { Language, Parser } from 'web-tree-sitter';
 import type { LanguageRegistration, ParseHandle, ParseService } from './contract';
 import { loadNativeParser, NATIVE_ADDONS, type NativeAbiRange, type NativeParser } from './native';
@@ -86,6 +87,22 @@ const wrapped =
     };
   };
 const withRange = (range: NativeAbiRange) => wrapped(() => ({ abiRange: range }));
+/** The real parser, with a spy on each tree's release: `releases()` is [text, calls] per tree, in parse order. */
+function spyingTrees() {
+  const trees: { text: string; release: MockInstance<() => void> }[] = [];
+  const loadParser = wrapped((real) => ({
+    parse: (id, text) => {
+      const tree = real.parse(id, text);
+      if (tree !== undefined) trees.push({ text, release: vi.spyOn(tree, 'release') });
+      return tree;
+    },
+  }));
+  const releases = () =>
+    trees.flatMap(({ text, release }) =>
+      release.mock.calls.length > 0 ? [[text, release.mock.calls.length]] : [],
+    );
+  return { loadParser, releases };
+}
 
 async function ok(s: ParseService, key: string, text: string): Promise<ParseHandle> {
   const outcome = await s.parse({ key: wp(key), text });
@@ -138,14 +155,19 @@ describe('parse', () => {
   });
 
   it('counts an ERROR inside an ERROR once, by the outer span', async () => {
-    // tree-sitter: (module (ERROR (identifier) (ERROR) ...)): diagnostics stop at the outer ERROR.
-    const handle = await ok(make(), 'a.py', 'def (((:\n');
-    const d = handle.diagnostics();
-    expect([d.errorNodeCount >= 1, d.errorSpanRatio > 0, d.errorSpanRatio <= 1]).toEqual([
-      true,
-      true,
-      true,
+    // Round two (review 5). web-tree-sitter: (module (ERROR (identifier) (ERROR) (identifier))), the
+    // outer ERROR 18 of the 19 characters; diagnostics stop at the outer ERROR.
+    const handle = await ok(make(), 'a.py', 'def f(:\n  ]]] (( x\n');
+    const outer = handle.root.namedChildren[0];
+    expect([outer?.type, outer?.namedChildren.map((n) => n.type)]).toEqual([
+      'ERROR',
+      ['identifier', 'ERROR', 'identifier'],
     ]);
+    expect(handle.diagnostics()).toEqual({
+      errorNodeCount: 1,
+      missingNodeCount: 0,
+      errorSpanRatio: 18 / 19,
+    });
   });
 
   it('a clean parse has zero diagnostics, including an empty file', async () => {
@@ -282,8 +304,10 @@ describe('failures are outcomes, never throws', () => {
         message: expect.stringContaining('the addon would not load'),
       },
     });
+    // Round two (review 11): grammarLoads counts only attempts made after the runtime started.
+    expect(s.stats().grammarLoads).toBe(0);
     expect(await s.ensureReady(['python'])).toEqual([]);
-    expect(loads).toEqual([ADDON_DIR, ADDON_DIR]);
+    expect([loads, s.stats().grammarLoads]).toEqual([[ADDON_DIR, ADDON_DIR], 1]);
   });
 
   it('a NativeParserLoadError is runtime-unavailable, never a throw (decision 180b)', async () => {
@@ -315,8 +339,11 @@ describe('failures are outcomes, never throws', () => {
       { code: 'grammar-unavailable', language: 'python', message: expect.any(String) },
     ]);
     expect(lacking(errors[0]?.message ?? '', ADDON_FILE, 'python')).toEqual([]);
+    // Round two (review 11): a failed attempt after the runtime and the range counts.
+    expect(s.stats().grammarLoads).toBe(1);
     missing = false;
     expect(await s.ensureReady(['python'])).toEqual([]);
+    expect(s.stats().grammarLoads).toBe(2);
   });
 
   it.each([
@@ -343,6 +370,34 @@ describe('failures are outcomes, never throws', () => {
       expect(s.provenance()).toEqual([]);
     },
   );
+
+  // Round two (review 4): tsx, whose crate (tree-sitter-typescript) does not contain its id, with two
+  // facts skewed: the message names the language, the crate and version, and each differing fact.
+  it('names the language, its crate and version, and every fact that differs (tsx, two facts)', async () => {
+    const tsx = BUILTIN_LANGUAGES.find((r) => r.id === 'tsx');
+    if (tsx === undefined) throw new Error('no tsx builtin');
+    const skewed = { ...tsx, compiled: { ...tsx.compiled, fieldCount: 44, parseStateCount: 5987 } };
+    const errors = await make({}, [skewed]).ensureReady(['tsx']);
+    expect(errors).toEqual([
+      { code: 'grammar-rejected', language: 'tsx', message: expect.any(String) },
+    ]);
+    const message = errors[0]?.message ?? '';
+    // the oracle: tsx has 43 fields and 5986 parse states
+    expect(
+      lacking(
+        message,
+        'tsx',
+        'tree-sitter-typescript',
+        '0.23.2',
+        'fieldCount',
+        '44',
+        '43',
+        'parseStateCount',
+        '5987',
+        '5986',
+      ),
+    ).toEqual([]);
+  });
 
   it("an addon that reports another fact than the registry's is grammar-rejected too", async () => {
     const s = make({
@@ -375,7 +430,8 @@ describe('failures are outcomes, never throws', () => {
         code: 'no-tree',
         key: 'a.py',
         language: 'python',
-        message: expect.any(String),
+        // Round two (review 6): the message names it too.
+        message: expect.stringContaining('python'),
       },
     });
     expect(s.stats().liveHandles).toBe(0);
@@ -421,13 +477,16 @@ describe('grammar loading', () => {
         }))(dir);
       },
     });
-    await Promise.all([1, 2, 3].map((i) => s.parse({ key: wp(`f${String(i)}.py`), text: '' })));
-    await s.parse({ key: wp('g.ts'), text: '' });
-    await s.parse({ key: wp('h.ts'), text: '' });
-    expect([loads, asked, s.stats().grammarLoads]).toEqual([
+    // Round two (review 3): the first uses are concurrent and of three languages, so they share the
+    // runtime's start as well as each grammar's load.
+    await Promise.all(
+      ['f1.py', 'g.ts', 'f2.py', 'h.tsx', 'f3.py'].map((k) => s.parse({ key: wp(k), text: '' })),
+    );
+    await s.parse({ key: wp('i.ts'), text: '' });
+    expect([loads, asked.toSorted(), s.stats().grammarLoads]).toEqual([
       [ADDON_DIR],
-      ['python', 'typescript'],
-      2,
+      ['python', 'tsx', 'typescript'],
+      3,
     ]);
   });
 
@@ -435,22 +494,36 @@ describe('grammar loading', () => {
     expect(await make().ensureReady(['python', 'typescript', 'tsx', 'javascript'])).toEqual([]);
   });
 
+  // Round two (review 9): the bytes are read once per runtime, not once per grammar. A read is
+  // readFileSync, fs.promises.readFile or createReadStream of the addon file.
+  it('reads the addon file once for every grammar it loads', async () => {
+    const fs = process.getBuiltinModule('node:fs');
+    const spies = [
+      vi.spyOn(fs, 'readFileSync'),
+      vi.spyOn(fs.promises, 'readFile'),
+      vi.spyOn(fs, 'createReadStream'),
+    ];
+    syncBuiltinESMExports();
+    const s = make();
+    expect(await s.ensureReady(['python', 'typescript'])).toEqual([]);
+    expect(await s.ensureReady(['tsx', 'javascript'])).toEqual([]);
+    const reads = spies.flatMap((spy) =>
+      spy.mock.calls.filter(
+        ([file]) =>
+          file === ADDON_FILE || (file instanceof URL && fileURLToPath(file) === ADDON_FILE),
+      ),
+    );
+    expect([reads.length, s.provenance().length]).toEqual([1, 4]);
+  });
+
   it('records provenance: the crate, the addon file and its sha256, the ABI and its range (I34)', async () => {
     const s = make();
-    expect(await s.ensureReady(['python', 'tsx'])).toEqual([]);
+    // Round two (review 8): in load order, which here is neither the registry's nor alphabetical.
+    expect(await s.ensureReady(['tsx'])).toEqual([]);
+    expect(await s.ensureReady(['python'])).toEqual([]);
     const sha = createHash('sha256').update(readFileSync(ADDON_FILE)).digest('hex');
     // C-PARSE pinned abi_range "13–15"; the oracle: python 15, tsx 14.
     expect(s.provenance()).toEqual([
-      {
-        language: 'python',
-        packageName: 'tree-sitter-python',
-        packageVersion: pinned('tree-sitter-python'),
-        wasmFile: basename(ADDON_FILE),
-        origin: ADDON_FILE,
-        bytesSha256: sha,
-        abiVersion: oracleAbi.get('python'),
-        abiSupported: { minCompatible: 13, languageVersion: 15 },
-      },
       {
         language: 'tsx',
         packageName: 'tree-sitter-typescript',
@@ -459,6 +532,16 @@ describe('grammar loading', () => {
         origin: ADDON_FILE,
         bytesSha256: sha,
         abiVersion: oracleAbi.get('tsx'),
+        abiSupported: { minCompatible: 13, languageVersion: 15 },
+      },
+      {
+        language: 'python',
+        packageName: 'tree-sitter-python',
+        packageVersion: pinned('tree-sitter-python'),
+        wasmFile: basename(ADDON_FILE),
+        origin: ADDON_FILE,
+        bytesSha256: sha,
+        abiVersion: oracleAbi.get('python'),
         abiSupported: { minCompatible: 13, languageVersion: 15 },
       },
     ]);
@@ -492,7 +575,8 @@ describe('the runtime and the ABI gate (I13, I15)', () => {
         ok: false,
         error: { code: 'abi-unreadable', key: 'a.py' },
       });
-      expect([asked, s.provenance()]).toEqual([[], []]);
+      // Round two (review 11): no grammar attempt is counted before the range is read.
+      expect([asked, s.provenance(), s.stats().grammarLoads]).toEqual([[], [], 0]);
     },
   );
 
@@ -547,23 +631,39 @@ describe('handle lifetime (I24)', () => {
     expect(b.root.type).toBe('module');
   });
 
-  it("a released handle's tree is released: the next parse reuses its table, a live one keeps its own", async () => {
-    const s = make();
+  // Round two (review 1): the tree's own release is observed.
+  it("releasing a handle releases its tree once; a live handle's tree is untouched and still reads", async () => {
+    const r = spyingTrees();
+    const s = make({ loadParser: r.loadParser });
     const kept = await ok(s, 'a.py', 'x = 1\n');
     const dropped = await ok(s, 'b.py', 'def f():\n    pass\n');
     dropped.release();
+    dropped.release();
     const next = await ok(s, 'c.py', 'class C:\n    pass\n');
+    expect(r.releases()).toEqual([['def f():\n    pass\n', 1]]);
     expect([kept.root.namedChildren[0]?.type, next.root.namedChildren[0]?.type]).toEqual([
       'expression_statement',
       'class_definition',
     ]);
   });
 
-  it('dispose reports and releases the handles a caller leaked', async () => {
-    const s = make();
+  it('dispose reports and releases the handles a caller leaked, and forgets every grammar', async () => {
+    // Round two (review 7): the leaked tree itself is released, once, and provenance() empties.
+    const r = spyingTrees();
+    const s = make({ loadParser: r.loadParser });
     const leaked = await ok(s, 'a.py', '');
+    const gone = await ok(s, 'b.py', 'x = 1\n');
+    gone.release();
+    expect(s.provenance().map((p) => p.language)).toEqual(['python']);
     expect(s.dispose()).toEqual({ leakedHandles: 1, cachedTreesReleased: 0 });
-    expect(leaked.released).toBe(true);
+    expect([leaked.released, r.releases(), s.provenance()]).toEqual([
+      true,
+      [
+        ['', 1],
+        ['x = 1\n', 1],
+      ],
+      [],
+    ]);
   });
 
   it('writes no debug dumps and caches no trees (I20, I26)', async () => {
