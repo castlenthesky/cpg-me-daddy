@@ -576,6 +576,14 @@ function fsOp(parts: Partial<Extract<WriteOp, { kind: 'merge-filesystem' }>>): W
   };
 }
 
+/** A chunked removal statement's text and params (decision 178). */
+const removing = (paths: readonly string[]): unknown[] => [`${ENTRIES} ${REMOVED_ROWS}`, { paths }];
+/** An add-only FILE statement for these basenames (fsFile rows). */
+const fileStatement = (names: readonly string[]): unknown[] => [
+  'UNWIND $rows AS row MERGE (n:FILE {path: row.key}) SET n += row.props',
+  { rows: names.map((name) => ({ key: name, props: { name, content_hash: 'abc' } })) },
+];
+
 /** A HAS_ENTRY group's edgeClause inside a composed removals statement: it carries `removed`. */
 function composedLink(to: string): string {
   return (
@@ -716,46 +724,65 @@ describe('plan(merge-filesystem)', () => {
   });
 
   it('above filesystemChunkRows: the removal paths in chunks first, each whole, then the adds as without removals', () => {
-    const removals = ['r0.ts', 'r1', 'r2.ts', 'r3'].map(wp);
-    const op = fsOp({ removals, files: [fsFile('f.ts')] });
-    const fileMerge = 'UNWIND $rows AS row MERGE (n:FILE {path: row.key}) SET n += row.props';
-    const fileRows = { rows: [{ key: 'f.ts', props: { name: 'f.ts', content_hash: 'abc' } }] };
+    // Round two (review): every row kind counts toward the limit, and the adds chunk as well.
+    const removals = ['r0.ts', 'r1', 'r2.ts'].map(wp);
+    const files = ['f0.ts', 'f1.ts', 'f2.ts'].map((f) => fsFile(f));
+    const op = fsOp({
+      removals,
+      directories: [dir('d')],
+      files,
+      links: [edge('HAS_ENTRY', 'DIRECTORY', 'd', 'FILE', 'f0.ts')],
+    });
+    const dirStatement = [
+      'UNWIND $rows AS row MERGE (n:DIRECTORY {path: row.key}) SET n += row.props',
+      { rows: [{ key: 'd', props: { name: 'd' } }] },
+    ];
+    const linkStatement = [
+      'UNWIND $rows AS row OPTIONAL MATCH (s:DIRECTORY {path: row.from}) WITH s, row ' +
+        'OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props',
+      { rows: [{ from: 'd', to: 'f0.ts', props: {} }] },
+    ];
     const shape = (chunk: number): unknown[] =>
       createCypherPlanner({ filesystemChunkRows: chunk })
         .plan(op)
         .statements.map((s) => [s.cypher, s.params]);
-    // Five rows (four removals, one FILE): five fit in one statement, four do not.
-    expect(shape(5)).toHaveLength(1);
-    expect(shape(4)).toEqual([
-      [`${ENTRIES} ${REMOVED_ROWS}`, { paths: ['r0.ts', 'r1', 'r2.ts', 'r3'] }],
-      [fileMerge, fileRows],
+    // Eight rows (three removals, a DIRECTORY, three FILEs, a link): eight fit in one statement,
+    // seven do not.
+    expect(shape(8)).toHaveLength(1);
+    expect(shape(7)).toEqual([
+      removing(['r0.ts', 'r1', 'r2.ts']),
+      dirStatement,
+      fileStatement(['f0.ts', 'f1.ts', 'f2.ts']),
+      linkStatement,
     ]);
-    expect(shape(3)).toEqual([
-      [`${ENTRIES} ${REMOVED_ROWS}`, { paths: ['r0.ts', 'r1', 'r2.ts'] }],
-      [`${ENTRIES} ${REMOVED_ROWS}`, { paths: ['r3'] }],
-      [fileMerge, fileRows],
+    expect(shape(2)).toEqual([
+      removing(['r0.ts', 'r1']),
+      removing(['r2.ts']),
+      dirStatement,
+      fileStatement(['f0.ts', 'f1.ts']),
+      fileStatement(['f2.ts']),
+      linkStatement,
     ]);
-    const chunked = createCypherPlanner({ filesystemChunkRows: 3 }).plan(op);
-    expect(chunked.destructive).toEqual({ kind: 'entries', paths: ['r0.ts', 'r1', 'r2.ts', 'r3'] });
+    const chunked = createCypherPlanner({ filesystemChunkRows: 2 }).plan(op);
+    expect(chunked.destructive).toEqual({ kind: 'entries', paths: ['r0.ts', 'r1', 'r2.ts'] });
   });
 
-  it('rejects a mislabelled or mis-keyed row and a non-HAS_ENTRY link', () => {
+  it('rejects a mislabelled or mis-keyed row and a non-HAS_ENTRY link, with removals or not', () => {
     const planner = createCypherPlanner();
-    expect(codeOf(() => planner.plan(fsOp({ directories: [fsFile('a.ts')] })))).toBe(
-      'WRITE_SHAPE_VIOLATION',
-    );
-    expect(
-      codeOf(() =>
-        planner.plan(
-          fsOp({ files: [{ label: 'FILE', key: 'a.ts', properties: { path: 'b.ts' } }] }),
-        ),
-      ),
-    ).toBe('WRITE_SHAPE_VIOLATION');
-    expect(
-      codeOf(() =>
-        planner.plan(fsOp({ links: [edge('SOURCE_FILE', 'MODULE', 'm', 'FILE', 'a.ts')] })),
-      ),
-    ).toBe('WRITE_SHAPE_VIOLATION');
+    // Round two (review): the removals path validates the adds too.
+    for (const removals of [[], [wp('x.ts')]]) {
+      expect(codeOf(() => planner.plan(fsOp({ removals, directories: [fsFile('a.ts')] })))).toBe(
+        'WRITE_SHAPE_VIOLATION',
+      );
+      const misKeyed: NodeRow = { label: 'FILE', key: 'a.ts', properties: { path: 'b.ts' } };
+      expect(codeOf(() => planner.plan(fsOp({ removals, files: [misKeyed] })))).toBe(
+        'WRITE_SHAPE_VIOLATION',
+      );
+      const sourceFile = edge('SOURCE_FILE', 'MODULE', 'm', 'FILE', 'a.ts');
+      expect(codeOf(() => planner.plan(fsOp({ removals, links: [sourceFile] })))).toBe(
+        'WRITE_SHAPE_VIOLATION',
+      );
+    }
   });
 });
 

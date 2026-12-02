@@ -889,15 +889,18 @@ export function verifyGraphStoreContract(
       expect(auditSince(audited)).toEqual([fileAudit('a.py', 1)]);
     });
 
-    it('a DIRECTORY removal takes its subtree at a segment boundary: pkg never reaches pkg.py or pkgx (decision 178)', async () => {
+    it('a DIRECTORY removal takes its subtree by path at a segment boundary: never pkg.py, pkgx or Pkg (decision 178)', async () => {
       await seed();
       await store.write(
         mergeFs({
-          directories: [dirRow('pkg/sub'), dirRow('pkgx')],
+          directories: [dirRow('pkg/sub'), dirRow('pkgx'), dirRow('Pkg')],
           files: [
             fsFile('pkg/sub/d.py', REV_B),
             fsFile('pkgx/c.py', REV_B),
             fsFile('pkg.py', REV_B),
+            fsFile('Pkg/e.py', REV_B),
+            // Round two (review): under pkg by path, but no HAS_ENTRY reaches it.
+            fsFile('pkg/unlinked.py', REV_B),
           ],
           links: [
             link('pkg', 'DIRECTORY', 'pkg/sub'),
@@ -905,39 +908,54 @@ export function verifyGraphStoreContract(
             link('.', 'DIRECTORY', 'pkgx'),
             link('pkgx', 'FILE', 'pkgx/c.py'),
             link('.', 'FILE', 'pkg.py'),
+            link('.', 'DIRECTORY', 'Pkg'),
+            link('Pkg', 'FILE', 'Pkg/e.py'),
           ],
         }),
       );
       const [nodes, edges] = await counts();
       const audited = store.auditLog().length;
       const receipt = await store.write(mergeFs({ removals: [wp('pkg')] }));
-      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 4 });
-      // pkg, pkg/sub, pkg/b.py and pkg/sub/d.py; four HAS_ENTRY edges and b.py's SOURCE_FILE.
-      expect(await counts()).toEqual([nodes - 4, edges - 5]);
-      expect(sorted(await store.nodeKeys('DIRECTORY'))).toEqual(['.', 'pkgx']);
-      expect(sorted(await store.nodeKeys('FILE'))).toEqual(['a.py', 'pkg.py', 'pkgx/c.py']);
+      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 5 });
+      // pkg, pkg/sub, pkg/b.py, pkg/sub/d.py and pkg/unlinked.py; four HAS_ENTRY edges and b.py's
+      // SOURCE_FILE.
+      expect(await counts()).toEqual([nodes - 5, edges - 5]);
+      expect(sorted(await store.nodeKeys('DIRECTORY'))).toEqual(sorted(['.', 'Pkg', 'pkgx']));
+      expect(sorted(await store.nodeKeys('FILE'))).toEqual(
+        sorted(['Pkg/e.py', 'a.py', 'pkg.py', 'pkgx/c.py']),
+      );
       expect(sorted(await store.nodeKeys('MODULE'))).toEqual(sorted([A_MOD, B_MOD]));
-      expect(auditSince(audited)).toEqual([subtreeAudit('pkg', 4)]);
+      expect(auditSince(audited)).toEqual([subtreeAudit('pkg', 5)]);
     });
 
     it('removals apply in order on what the earlier ones left: one audit entry each, a repeat and a missing path at 0 (decision 178, INV-8)', async () => {
       await store.write(TREE);
       // A FILE and a DIRECTORY at one path: the DIRECTORY makes it a subtree removal of both.
+      // Round two (review): a DIRECTORY under it removed after it, an empty DIRECTORY, and a FILE
+      // under a path that has no DIRECTORY (ghost), which a path with no DIRECTORY never takes.
       await store.write(
         mergeFs({
-          directories: [dirRow('both')],
-          files: [fsFile('both', REV_B), fsFile('both/x.py', REV_B)],
+          directories: [dirRow('both'), dirRow('both/sub'), dirRow('empty')],
+          files: [
+            fsFile('both', REV_B),
+            fsFile('both/x.py', REV_B),
+            fsFile('ghost/child.py', REV_B),
+          ],
           links: [
             link('.', 'DIRECTORY', 'both'),
             link('.', 'FILE', 'both'),
             link('both', 'FILE', 'both/x.py'),
+            link('both', 'DIRECTORY', 'both/sub'),
+            link('.', 'DIRECTORY', 'empty'),
           ],
         }),
       );
       const audited = store.auditLog().length;
-      const removals = ['pkg/b.py', 'pkg', 'pkg', 'missing.py', 'both', 'both/x.py'].map(wp);
+      const removals = 'pkg/b.py pkg pkg missing.py both both/x.py both/sub empty ghost'
+        .split(' ')
+        .map(wp);
       const receipt = await store.write(mergeFs({ removals }));
-      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 5 });
+      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 7 });
       expect(auditSince(audited)).toEqual([
         fileAudit('pkg/b.py', 1),
         // pkg/b.py went with the path before: the DIRECTORY alone is left to take.
@@ -945,11 +963,32 @@ export function verifyGraphStoreContract(
         // Nothing left at pkg, so no DIRECTORY: a file-scope entry that took nothing.
         fileAudit('pkg', 0),
         fileAudit('missing.py', 0),
-        subtreeAudit('both', 3),
+        subtreeAudit('both', 4),
         fileAudit('both/x.py', 0),
+        // both took the DIRECTORY at both/sub: no DIRECTORY left there, so a file-scope entry.
+        fileAudit('both/sub', 0),
+        subtreeAudit('empty', 1),
+        fileAudit('ghost', 0),
       ]);
       expect(sorted(await store.nodeKeys('DIRECTORY'))).toEqual(['.']);
-      expect(sorted(await store.nodeKeys('FILE'))).toEqual(['a.py']);
+      expect(sorted(await store.nodeKeys('FILE'))).toEqual(['a.py', 'ghost/child.py']);
+    });
+
+    it('removal paths that take nothing still run the adds beside them (decision 178, review)', async () => {
+      await store.write(TREE);
+      const [nodes, edges] = await counts();
+      const audited = store.auditLog().length;
+      const receipt = await store.write(
+        mergeFs({
+          removals: [wp('missing.py'), wp('gone')],
+          files: [fsFile('new.py', REV_A)],
+          links: [link('.', 'FILE', 'new.py')],
+        }),
+      );
+      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 0 });
+      expect(await counts()).toEqual([nodes + 1, edges + 1]);
+      expect(sorted(await store.nodeKeys('FILE'))).toEqual(['a.py', 'new.py', 'pkg/b.py']);
+      expect(auditSince(audited)).toEqual([fileAudit('missing.py', 0), fileAudit('gone', 0)]);
     });
 
     it('an entry removed and added again in one op starts fresh, with only the links the op gives it (decision 178)', async () => {

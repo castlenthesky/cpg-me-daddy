@@ -241,20 +241,21 @@ describe.skipIf(!available)(
     it('over the chunk size: the same removals, counts and audit entries as one statement', async () => {
       await withChunkedStore('falkor-store chunked removals', 2, async (store, graph) => {
         const audited = store.auditLog().length;
-        // Five rows (three removals, a FILE, a link) at two a chunk: removals [pkg/b.py, pkg] and
-        // [a.py], then the FILE, then the link.
+        // Five rows (three removals, a FILE, a link) at two a chunk: removals [pkg, a.py] and
+        // [pkg/b.py], then the FILE, then the link. Round two (review): the second chunk's path
+        // went with the first chunk's subtree, so it takes nothing.
         const receipt = await store.write(
           f.mergeFs({
-            removals: [f.wp('pkg/b.py'), f.wp('pkg'), f.wp('a.py')],
+            removals: [f.wp('pkg'), f.wp('a.py'), f.wp('pkg/b.py')],
             files: [f.fsFile('a.py', f.REV_A2)],
             links: [f.link('.', 'FILE', 'a.py')],
           }),
         );
         expect(receipt).toMatchObject({ applied: true, statementCount: 4, nodesDeleted: 3 });
         expect(removalAudit(store, audited)).toEqual([
-          [{ kind: 'file', file: 'pkg/b.py' }, 1, 'merge-filesystem'],
-          [{ kind: 'subtree', directory: 'pkg' }, 1, 'merge-filesystem'],
+          [{ kind: 'subtree', directory: 'pkg' }, 2, 'merge-filesystem'],
           [{ kind: 'file', file: 'a.py' }, 1, 'merge-filesystem'],
+          [{ kind: 'file', file: 'pkg/b.py' }, 0, 'merge-filesystem'],
         ]);
         expect((await store.nodeKeys('FILE')).toSorted()).toEqual(['a.py']);
         expect((await store.nodeKeys('DIRECTORY')).toSorted()).toEqual(['.']);

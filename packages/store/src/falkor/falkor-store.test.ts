@@ -795,7 +795,11 @@ describe('write: merge-filesystem, merge-singleton, whole-graph', () => {
       },
       { scope: { kind: 'file', file: 'gone.py' }, nodesDeleted: 0, calledBy: 'merge-filesystem' },
     ]);
-    for (const entry of store.auditLog()) expect(entry.at).toBeGreaterThan(100);
+    // Stamped by the injected clock (openStore's starts at 100, five a call), not Date.now().
+    for (const entry of store.auditLog()) {
+      expect(entry.at).toBeGreaterThan(100);
+      expect(entry.at).toBeLessThan(200);
+    }
   });
 
   it('entries scope: a later statement that fails keeps the entries of the statements that landed, and throws', async () => {
