@@ -175,36 +175,64 @@ function resolveOutputEqual(
 }
 
 /**
- * The orphan sweep (owner decision 2026-11-29, BMO-147; C-STORE INV-25), over `graph` as a write
- * has just left it and the ids that write touched.
- * - Only a node of type `SYMBOL` is ever removed. A candidate that is not the id of a SYMBOL in
- *   `graph` (a file-owned id, a TAG, a FILE, an id no node has) is ignored, and a SYMBOL that is not
- *   a candidate is never looked at: the sweep is local to the write, never a scan of the graph.
- * - A candidate SYMBOL that no edge of `graph` targets (an edge of any type, DEFINES included) is
- *   removed, with every edge whose source or target it is. Each SYMBOL that one of those edges
- *   targeted becomes a candidate in turn, so a chain of SYMBOL -> SYMBOL edges (ALIAS_OF) that only
- *   the removed SYMBOL reached goes whole. A SYMBOL that any surviving edge targets stays.
+ * The orphan sweep (owner decision 2026-11-29, BMO-147; C-STORE INV-25 as amended by BMO-158,
+ * controller decision 196), over `graph` as a write has just left it and the ids that write
+ * touched.
+ * - Only a SYMBOL (an id with a node copy of type `SYMBOL`) is ever removed. A candidate that is
+ *   no SYMBOL in `graph` (a file-owned id, a TAG, a FILE, an id no node has) is ignored, and a
+ *   SYMBOL outside the reach of the candidates is never looked at: the sweep is local to the
+ *   write, never a scan of the graph and never reads an in-edge list.
+ * - D is the candidate SYMBOLs and every SYMBOL targeted by an edge (of any type, untyped
+ *   included) from a SYMBOL of D, to a fixpoint. A root is a SYMBOL of D with an edge in from
+ *   outside D (a node that is no SYMBOL, a SYMBOL not in D, or an id no node has), detected by
+ *   comparing `inDegree` against the edges from D into it. Live is the roots and every SYMBOL of D
+ *   they reach over out-edges, to a fixpoint. R = D minus Live is removed (every copy of each id,
+ *   with every edge whose source or target it is), so a dead cycle or self-loop goes whole while a
+ *   cycle a live reference reaches stays.
  * - The result is a function of the graph and the candidates alone: their order plays no part.
- * Removes what it takes from `graph`, every other node and edge keeping its place, and returns the
- * ids it removed sorted by code unit (`<`), each once. Changes nothing of `candidates`. It visits
- * the candidates, the SYMBOLs it removes and their edges (controller decision 167, BMO-153).
+ * Removes R from `graph` in place via `removeIds`, every other node and edge keeping its place,
+ * and returns R sorted by code unit (`<`), each id once. Changes nothing of `candidates`. Linear
+ * in D and the edges out of D: visits only the candidates, D, and their out-edges (controller
+ * decision 167, BMO-153).
  */
 export function sweepOrphanSymbols(graph: IndexedGraph, candidates: Iterable<string>): string[] {
   // REAL
-  const queue = [...candidates];
-  const removed = new Set<string>();
-  for (let index = 0; index < queue.length; index += 1) {
-    const id = queue[index];
-    if (id === undefined || removed.has(id)) continue;
-    if (graph.inDegree(id) > 0 || !graph.copies(id).some((node) => node.type === 'SYMBOL')) {
-      continue;
-    }
-    removed.add(id);
-    for (const touched of graph.removeIds([id])) {
-      queue.push(touched);
+  const isSymbol = (id: string): boolean => graph.copies(id).some((node) => node.type === 'SYMBOL');
+
+  const reach = new Set<string>();
+  for (const id of candidates) {
+    if (!reach.has(id) && isSymbol(id)) reach.add(id);
+  }
+
+  const inside = new Map<string, number>();
+  for (const id of reach) {
+    for (const slot of graph.outEdges(id)) {
+      const { target } = slot.edge;
+      if (!reach.has(target)) {
+        if (!isSymbol(target)) continue;
+        reach.add(target);
+      }
+      inside.set(target, (inside.get(target) ?? 0) + 1);
     }
   }
-  return [...removed].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const live = new Set<string>();
+  for (const id of reach) {
+    if (graph.inDegree(id) > (inside.get(id) ?? 0)) live.add(id);
+  }
+  for (const id of live) {
+    for (const slot of graph.outEdges(id)) {
+      const { target } = slot.edge;
+      if (reach.has(target)) live.add(target);
+    }
+  }
+
+  const removed: string[] = [];
+  for (const id of reach) {
+    if (!live.has(id)) removed.push(id);
+  }
+  if (removed.length > 0) graph.removeIds(removed);
+  return removed.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** `nodesDeleted` plus the sweep, and `removedSymbolIds` only when the sweep removed any. */
