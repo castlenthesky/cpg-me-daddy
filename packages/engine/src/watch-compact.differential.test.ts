@@ -16,7 +16,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createExtractor, type ExtractedFile, type Extractor } from '@cpg/extract';
-import type { GraphPayload, WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, type GraphPayload, type WorkspacePath } from '@cpg/model';
 import type { ResolveBatch } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { toWriteOp, type WriteOp } from '@cpg/store';
@@ -217,11 +217,18 @@ async function differential(
   }
   const memory = createMemoryStore();
   const writes: WriteOp[] = [];
+  /** Round two (review A9): every write and every readFile, in the order the watch made them. */
+  const log: string[] = [];
   const recording: MemoryStore = {
     ...memory,
     async write(op) {
       writes.push(op);
+      log.push(`write ${op.kind} ${'file' in op ? op.file : ''}`);
       return memory.write(op);
+    },
+    async readFile(file) {
+      log.push(`read ${file}`);
+      return memory.readFile(file);
     },
   };
   const base = createExtractor();
@@ -278,6 +285,7 @@ async function differential(
     }
     const mark = writes.length;
     const marked = extractions.length;
+    const logged = log.length;
     const before = events.filter((e) => e.kind === 'batch').length;
     backend.fire(...raws);
     // oxlint-disable-next-line no-await-in-loop -- one step after the other
@@ -290,6 +298,21 @@ async function differential(
     // oxlint-disable-next-line no-await-in-loop -- one step after the other
     const expected = await oracle.ops(extractions.slice(marked), deleted, false);
     problems.push(...differences(`step ${String(n)}`, written, expected));
+    // Round two (review A9): one readFile per dependent master wrote, each right before that
+    // dependent's own replace-file, so after every earlier write of the batch (held-files.ts's
+    // rebuildReplaceFile doc).
+    const stepLog = log.slice(logged);
+    const dependents = expected.length - (extractions.length - marked);
+    const reads = stepLog.flatMap((line, i) => (line.startsWith('read ') ? [i] : []));
+    if (reads.length !== dependents) {
+      problems.push({ step: n, reads: reads.length, dependents });
+    }
+    for (const i of reads) {
+      const file = stepLog[i]?.slice('read '.length);
+      if (stepLog[i + 1] !== `write replace-file ${file ?? ''}`) {
+        problems.push({ step: n, read: file, next: stepLog[i + 1] });
+      }
+    }
     // oxlint-disable-next-line no-await-in-loop -- one step after the other
     const [watched, fresh] = await Promise.all([memory.readAll(), freshIndex(root)]);
     if (shapeOf(watched) !== shapeOf(fresh))
@@ -376,7 +399,65 @@ describe('the compact held form writes what the full one wrote (BMO-157)', () =>
     expect(problems).toEqual([]);
     expect(Object.entries(total).filter(([, n]) => n === 0)).toEqual([]);
   }, 120_000);
+
+  it('round two (review A9): a dependent whose store slice does not match its held file is never written; the batch is retried, then reported degraded', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-compact-'));
+    roots.push(root);
+    await writeFile(join(root, 'a.py'), 'def f():\n    return 1\n');
+    await writeFile(join(root, 'b.py'), 'from a import f\n\n\ndef g():\n    return f()\n');
+    const memory = createMemoryStore();
+    const writes: WriteOp[] = [];
+    const recording: MemoryStore = {
+      ...memory,
+      async write(op) {
+        writes.push(op);
+        return memory.write(op);
+      },
+    };
+    const backend = fakeBackend();
+    const engine = createEngine(
+      { version: '0', consumers: HEADLESS },
+      { memoryStore: recording, watchBackend: backend },
+    );
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const events: WatchEvent[] = [];
+    const controller = new AbortController();
+    controllers.push(controller);
+    running.push(
+      engine.watch(
+        { config: { root, trailingMs: 5, ceilingMs: 50 }, session },
+        (e) => events.push(e),
+        controller.signal,
+      ),
+    );
+    await until(() => events.some((e) => e.kind === 'ready'), 'ready');
+    // Behind the watch's back, b.py's file-owned subgraph leaves the store.
+    const bPath = workspacePath('b.py');
+    await memory.write({ kind: 'delete-file', file: bPath, seq: memory.nextWriteSeq() });
+    const mark = writes.length;
+    // a.py stops defining f, so b.py re-resolves (a dependent); its slice is now empty.
+    await writeFile(join(root, 'a.py'), 'def other():\n    return 1\n');
+    backend.fire({
+      kind: 'changed',
+      path: join(root, 'a.py'),
+      entry: 'file',
+      observedAt: Date.now(),
+    });
+    await until(() => events.some(degraded), 'the degraded warning');
+    expect(events.filter((e) => e.kind === 'batch')).toEqual([]);
+    expect(
+      writes.slice(mark).filter((op) => op.kind === 'replace-file' && op.file === bPath),
+    ).toEqual([]);
+  }, 30_000);
 });
+
+const degraded = (e: WatchEvent): boolean =>
+  e.kind === 'warning' && e.message.includes('held file b.py does not match the store');
+
+function workspacePath(s: string): WorkspacePath {
+  if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
+  return s;
+}
 
 const MODULES = ['a', 'b', 'c'];
 const NAMES = ['f', 'len', 'helper'];

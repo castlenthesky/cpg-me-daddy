@@ -11,15 +11,20 @@ import { dirname, join } from 'node:path';
 import {
   createExtractor,
   sealExtractedFiles,
+  type EdgeElement,
   type ExtractedFile,
   type Extractor,
+  type NodeElement,
+  type PropertyValue,
 } from '@cpg/extract';
-import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, type SourceRange, type WorkspacePath } from '@cpg/model';
 import {
+  applyResolutions,
   createDefinitionLookup,
   NullResolver,
   PythonPathResolver,
   type PythonPathOptions,
+  type ResolveBatch,
 } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { toWriteOp, type WriteOp } from '@cpg/store';
@@ -129,6 +134,181 @@ function partsOf(r: ResolvedFile, raw: ExtractedFile): CompactResolution {
 const sorted = <K, V>(m: ReadonlyMap<K, V>): [K, V][] =>
   [...m].toSorted(([a], [b]) => (String(a) < String(b) ? -1 : 1));
 
+/**
+ * Round two (review A5): each file's carrier entries in applyResolutions' own `nodeProperties` order,
+ * from applyResolutions (@cpg/resolve, not the code under test) over the full extractions sealed and
+ * the batches the pass applied, in set order: the order CompactResolution.carrier's doc names.
+ */
+function carrierEntries(
+  files: readonly ExtractedFile[],
+  batches: ReadonlyMap<WorkspacePath, ResolveBatch>,
+): Map<string, [string, Readonly<Record<string, PropertyValue>>][]> {
+  const sealed = sealExtractedFiles(files);
+  if (sealed.kind !== 'ok') throw new Error('seal failed');
+  const inOrder = [...sealed.set.files.keys()].map((path) => {
+    const batch = batches.get(path);
+    if (batch === undefined) throw new Error(`no batch for ${path}`);
+    return batch;
+  });
+  const owner = new Map(sealed.set.refSites.map((site) => [site.nodeId, site.filePath]));
+  const out = new Map<string, [string, Readonly<Record<string, PropertyValue>>][]>();
+  for (const [id, props] of applyResolutions(sealed.set, inOrder).nodeProperties) {
+    const path = owner.get(id);
+    if (path === undefined) continue;
+    const list = out.get(path) ?? [];
+    list.push([id, props]);
+    out.set(path, list);
+  }
+  return out;
+}
+
+/** Checks a CompactResolution against the full file's ResolvedFile, the carrier's order included. */
+function expectParts(
+  got: CompactResolution | undefined,
+  r: ResolvedFile | undefined,
+  raw: ExtractedFile,
+  entries: Map<string, [string, Readonly<Record<string, PropertyValue>>][]>,
+): void {
+  if (got === undefined || r === undefined) throw new Error(`no entry for ${raw.path}`);
+  const want = partsOf(r, raw);
+  expect([...got.carrier]).toEqual(entries.get(raw.path) ?? []);
+  expect(sorted(want.carrier)).toEqual(sorted(new Map(entries.get(raw.path) ?? [])));
+  expect({ carried: got.carried, resolved: got.resolved }).toEqual({
+    carried: want.carried,
+    resolved: want.resolved,
+  });
+}
+
+/** The extraction lookupFile's doc builds from HeldFile.lookup entries, by hand. */
+function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expectedLookup>) {
+  const firstModule = entries.find((e) => e.label === 'MODULE')?.id ?? '';
+  return {
+    path: file.path,
+    grammarId: file.grammarId,
+    revision_id: file.revision_id,
+    stats: file.stats,
+    elementDigest: file.elementDigest,
+    interfaceHash: file.interfaceHash,
+    symbols: file.symbols,
+    refSites: file.refSites,
+    nodes: entries.map((e) => ({
+      label: e.label,
+      id: e.id,
+      file: file.path,
+      revision_id: file.revision_id,
+      tier: 'structural',
+      range: e.range,
+      ...(e.nameRange !== undefined ? { nameRange: e.nameRange } : {}),
+      properties: {
+        ...(e.name !== undefined ? { name: e.name } : {}),
+        ...(e.importFallback === true ? { import_fallback: true } : {}),
+        ...(e.allNames !== undefined ? { all_names: e.allNames } : {}),
+      },
+    })),
+    edges: [
+      ...entries.flatMap((e) =>
+        e.defines === undefined
+          ? []
+          : [
+              {
+                type: 'DEFINES',
+                from: { by: 'id', label: e.label, key: e.id },
+                to: { by: 'fqn', label: 'SYMBOL', key: e.defines },
+                properties: {},
+              },
+            ],
+      ),
+      ...entries
+        .filter((e) => e.declared)
+        .map((e) => ({
+          type: 'DECLARES',
+          from: { by: 'id', label: 'MODULE', key: firstModule },
+          to: { by: 'id', label: e.label, key: e.id },
+          properties: {},
+        })),
+      ...file.edges.filter((e) => e.type === 'CALLS'),
+    ],
+  };
+}
+
+/**
+ * Round two (review A1-A3): a hand-built extraction no parser emits, so the lookup subset's every
+ * rule is exercised: two MODULEs (the second without DEFINES), a node with two DEFINES edges (the
+ * last wins) and one to an id (not a definer), `__all__` MEMBERs declared without DEFINES, defined
+ * but not declared, and declared only from a TYPE_DECL, a declared CALL and UNKNOWN (dropped), a
+ * fallback IMPORT, an undeclared IMPORT, a definer whose `name` is not a string, and CALLS edges
+ * between the others.
+ */
+const rowRange = (row: number): SourceRange => ({
+  startRow: row,
+  startColumn: 0,
+  endRow: row,
+  endColumn: 5,
+});
+const sid = (s: string): string => `file:s.py:${s}`;
+const symRef = (key: string) => ({ by: 'fqn', label: 'SYMBOL', key }) as const;
+const edgeOf = (
+  type: EdgeElement['type'],
+  from: EdgeElement['from'],
+  to: EdgeElement['to'],
+): EdgeElement => ({ type, from, to, properties: {} });
+
+function synthetic(base: ExtractedFile): ExtractedFile {
+  const id = (s: string): string => `file:${base.path}:${s}`;
+  const node = (
+    label: NodeElement['label'],
+    key: string,
+    row: number,
+    properties: Record<string, PropertyValue> = {},
+    nameRange?: SourceRange,
+  ): NodeElement => ({
+    label,
+    id: id(key),
+    file: base.path,
+    revision_id: base.revision_id,
+    tier: 'structural',
+    range: rowRange(row),
+    ...(nameRange !== undefined ? { nameRange } : {}),
+    properties,
+  });
+  const byId = (label: NodeElement['label'], key: string) =>
+    ({ by: 'id', label, key: id(key) }) as const;
+  return {
+    ...base,
+    nodes: [
+      node('MODULE', 'm1', 0, { name: 's' }),
+      node('MODULE', 'm2', 1),
+      node('METHOD', 'f', 2, { name: 'f' }, rowRange(2)),
+      node('MEMBER', 'all1', 3, { name: '__all__', all_names: ['f'] }),
+      node('MEMBER', 'all2', 4, { name: '__all__', all_names: ['g'] }),
+      node('MEMBER', 'all3', 5, { name: '__all__', all_names: ['h'] }),
+      node('CALL', 'call', 6, { name: 'f' }),
+      node('UNKNOWN', 'unk', 7),
+      node('IMPORT', 'imp', 8, { import_fallback: true }),
+      node('IMPORT', 'imp2', 9),
+      node('TYPE_DECL', 't', 10, { name: 7 }),
+      node('PARAM', 'p', 11, { name: 'x' }),
+    ],
+    edges: [
+      edgeOf('DEFINES', byId('MODULE', 'm1'), symRef('`s.py`/')),
+      edgeOf('DEFINES', byId('METHOD', 'f'), symRef('`s.py`/a().')),
+      edgeOf('CALLS', byId('CALL', 'call'), symRef('`s.py`/a().')),
+      edgeOf('DEFINES', byId('METHOD', 'f'), symRef('`s.py`/b().')),
+      edgeOf('DEFINES', byId('METHOD', 'f'), byId('PARAM', 'p')),
+      edgeOf('DECLARES', byId('MODULE', 'm2'), byId('METHOD', 'f')),
+      edgeOf('DECLARES', byId('MODULE', 'm1'), byId('MEMBER', 'all1')),
+      edgeOf('DEFINES', byId('MEMBER', 'all2'), symRef('`s.py`/__all__.')),
+      edgeOf('DECLARES', byId('TYPE_DECL', 't'), byId('MEMBER', 'all3')),
+      edgeOf('DECLARES', byId('MODULE', 'm1'), byId('CALL', 'call')),
+      edgeOf('DECLARES', byId('MODULE', 'm1'), byId('UNKNOWN', 'unk')),
+      edgeOf('DECLARES', byId('MODULE', 'm1'), byId('IMPORT', 'imp')),
+      edgeOf('DEFINES', byId('TYPE_DECL', 't'), symRef('`s.py`/T#')),
+      edgeOf('CALLS', byId('CALL', 'call'), symRef('site:python-stdlib`len().')),
+      edgeOf('HAS_PARAM', byId('METHOD', 'f'), byId('PARAM', 'p')),
+    ],
+  };
+}
+
 /** What HeldFile.lookup's doc keeps, read off the extraction by hand. */
 function expectedLookup(file: ExtractedFile) {
   const modules = new Set(file.nodes.filter((n) => n.label === 'MODULE').map((n) => n.id));
@@ -196,7 +376,11 @@ describe('compactFile: a held file keeps no nodes array and no full edges array 
     const problems: unknown[] = [];
     const tally = { calls: 0, fallback: 0, allNames: 0, dropped: 0 };
     for (const file of await extractAll(WORKSPACE)) {
+      const before = structuredClone(file);
       const held = compactFile(file);
+      // Round two (review B1): pure, and `stats` shared like `symbols` and `refSites`.
+      expect(file).toEqual(before);
+      expect(held.stats === file.stats).toBe(true);
       if (JSON.stringify(Object.keys(held).toSorted()) !== JSON.stringify(HELD_KEYS)) {
         problems.push({ file: file.path, keys: Object.keys(held) });
       }
@@ -241,9 +425,106 @@ describe('compactFile: a held file keeps no nodes array and no full edges array 
     expect(problems).toEqual([]);
     expect(Object.entries(tally).filter(([, n]) => n === 0)).toEqual([]);
   });
+
+  it('round two (review A1-A3): every rule of the lookup subset, on an extraction no parser emits', async () => {
+    const [base] = await extractAll({ 's.py': 'x = 1\n' });
+    if (base === undefined) throw new Error('s.py not extracted');
+    const file = synthetic(base);
+    const id = sid;
+    const held = compactFile(file);
+    // From HeldFile's and HeldLookupNode's docs, entry by entry: m1 a MODULE with DEFINES; m2 a
+    // MODULE (kept by label); f the LAST of its DEFINES-to-fqn edges, declared from the second
+    // MODULE; all1 a declared `__all__` MEMBER with no DEFINES (allNames kept); all2 defined, not
+    // declared (allNames left out); imp a declared IMPORT (importFallback); t a definer whose name
+    // is a number (no `name`). all3 (declared only from a TYPE_DECL), call, unk, imp2 and p are
+    // dropped.
+    expect(held).toStrictEqual({
+      path: file.path,
+      grammarId: file.grammarId,
+      revision_id: file.revision_id,
+      stats: file.stats,
+      elementDigest: file.elementDigest,
+      interfaceHash: file.interfaceHash,
+      symbols: file.symbols,
+      refSites: file.refSites,
+      lookup: [
+        {
+          id: id('m1'),
+          label: 'MODULE',
+          range: rowRange(0),
+          name: 's',
+          defines: '`s.py`/',
+          declared: false,
+        },
+        { id: id('m2'), label: 'MODULE', range: rowRange(1), declared: false },
+        {
+          id: id('f'),
+          label: 'METHOD',
+          range: rowRange(2),
+          nameRange: rowRange(2),
+          name: 'f',
+          defines: '`s.py`/b().',
+          declared: true,
+        },
+        {
+          id: id('all1'),
+          label: 'MEMBER',
+          range: rowRange(3),
+          name: '__all__',
+          allNames: ['f'],
+          declared: true,
+        },
+        {
+          id: id('all2'),
+          label: 'MEMBER',
+          range: rowRange(4),
+          name: '__all__',
+          defines: '`s.py`/__all__.',
+          declared: false,
+        },
+        {
+          id: id('imp'),
+          label: 'IMPORT',
+          range: rowRange(8),
+          importFallback: true,
+          declared: true,
+        },
+        {
+          id: id('t'),
+          label: 'TYPE_DECL',
+          range: rowRange(10),
+          defines: '`s.py`/T#',
+          declared: false,
+        },
+      ],
+      calls: [
+        { index: 2, edge: file.edges[2] },
+        { index: 13, edge: file.edges[13] },
+      ],
+      nodeCount: 12,
+      edgeCount: 15,
+    });
+    // lookupFile's doc: DEFINES in entry order, then DECLARES from the FIRST MODULE entry (m1, though
+    // f was declared from m2), then the held CALLS.
+    const looked = lookupFile(held);
+    expect(looked).toStrictEqual(expectedLookupFile(file, expectedLookup(file)));
+    expect(looked.edges.filter((e) => e.type === 'DECLARES').map((e) => e.from.key)).toEqual([
+      id('m1'),
+      id('m1'),
+      id('m1'),
+    ]);
+  });
 });
 
 describe('lookupFile: the resolve pass reads a held file as it read the extraction', () => {
+  it("round two (review A3): each held file's lookupFile is exactly the extraction its doc names", async () => {
+    for (const file of await extractAll(WORKSPACE)) {
+      expect(lookupFile(compactFile(file))).toStrictEqual(
+        expectedLookupFile(file, expectedLookup(file)),
+      );
+    }
+  });
+
   it('createDefinitionLookup answers every query as over the full extractions', async () => {
     const full = await extractAll(WORKSPACE);
     const mixed = full.map((f, i) => (i % 2 === 0 ? lookupFile(compactFile(f)) : f));
@@ -315,15 +596,16 @@ describe('lookupFile: the resolve pass reads a held file as it read the extracti
     expect(viaHeld.files.get(wp(full[0]?.path ?? ''))).toEqual(
       first.files.get(wp(full[0]?.path ?? '')),
     );
+    // Round two (review A4): `compact` holds the HeldFiles alone, in set (path) order; none without
+    // a HeldFile.
+    expect([...first.compact.keys()]).toEqual([]);
+    expect([...viaHeld.compact.keys()]).toEqual(['main.py', 'pkg/core.py', 'pkg/util.py']);
+    // Round two (review A5): the carrier in nodeProperties order.
+    const firstEntries = carrierEntries(full, first.batches);
     for (const f of full.slice(1)) {
-      const r = first.files.get(f.path);
-      if (r === undefined) throw new Error(`no entry for ${f.path}`);
-      const got = viaHeld.compact.get(f.path);
-      expect(got && { ...got, carrier: sorted(got.carrier) }).toEqual({
-        ...partsOf(r, f),
-        carrier: sorted(partsOf(r, f).carrier),
-      });
+      expectParts(viaHeld.compact.get(f.path), first.files.get(f.path), f, firstEntries);
     }
+    expect([...firstEntries.values()].flat().length).toBeGreaterThan(1);
 
     // A save re-resolves its importers (U6c.2b): the dependents and their parts, held or full.
     const util = await extractOne('pkg/util.py', UTIL_WITHOUT_HELPER);
@@ -337,17 +619,42 @@ describe('lookupFile: the resolve pass reads a held file as it read the extracti
       sorted(wantSave.batches),
       wantSave.summary,
     ]);
-    for (const path of wantSave.dependents) {
-      const r = wantSave.files.get(path);
-      const raw = others.find((f) => f.path === path);
-      const got = gotSave.compact.get(path);
-      if (r === undefined || raw === undefined || got === undefined)
-        throw new Error(`no entry for ${path}`);
-      expect({ ...got, carrier: sorted(got.carrier) }).toEqual({
-        ...partsOf(r, raw),
-        carrier: sorted(partsOf(r, raw).carrier),
-      });
+    // Round two (review A4): every held file has its parts, the dependents and the ones that reused
+    // their batch alike; only the extracted file is in `files`.
+    expect([...gotSave.files.keys()]).toEqual(['pkg/util.py']);
+    expect([...gotSave.compact.keys()]).toEqual(['main.py', 'pkg/__init__.py', 'pkg/core.py']);
+    expect(wantSave.dependents.length).toBeLessThan(others.length);
+    const saveEntries = carrierEntries([util, ...others], wantSave.batches);
+    for (const raw of others) {
+      expectParts(gotSave.compact.get(raw.path), wantSave.files.get(raw.path), raw, saveEntries);
     }
+  });
+
+  it('round two (review B3): a carried SYMBOL two files hold is the one of the first in set order', async () => {
+    const full = await extractAll(WORKSPACE);
+    const helper = full
+      .find((f) => f.path === 'pkg/util.py')
+      ?.symbols.find((s) => s.fqn === '`pkg/util.py`/helper().');
+    if (helper === undefined) throw new Error('no helper SYMBOL');
+    const marked = { ...helper, properties: { ...helper.properties, marker: 'pkg/__init__.py' } };
+    // pkg/__init__.py sorts before pkg/util.py, so its copy is the one the pass carries.
+    const doctored = full.map((f) =>
+      f.path === 'pkg/__init__.py' ? { ...f, symbols: [...f.symbols, marked] } : f,
+    );
+    const want = resolved(await pass(doctored));
+    const got = resolved(
+      await pass(doctored.map((f) => (f.path === 'main.py' ? compactFile(f) : f))),
+    );
+    const main = doctored.find((f) => f.path === 'main.py');
+    if (main === undefined) throw new Error('no main.py');
+    expectParts(
+      got.compact.get(main.path),
+      want.files.get(main.path),
+      main,
+      carrierEntries(doctored, want.batches),
+    );
+    // Anti-vacuity, on the full pass's side: the marked copy is what main.py carries.
+    expect(want.files.get(main.path)?.file.symbols).toContainEqual(marked);
   });
 });
 
@@ -427,16 +734,24 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
       // oxlint-disable-next-line no-await-in-loop -- one file after the other
       const slice = await memory.readFile(raw.path);
       const held = compactFile(raw);
-      const same = attachSourceFile(rebuildReplaceFile(held, slice, partsOf(r, raw), op.seq)).op;
+      const parts = partsOf(r, raw);
+      const empty: CompactResolution = { carrier: new Map(), carried: [], resolved: [] };
+      const before = structuredClone({ held, slice, parts, empty });
+      const built = rebuildReplaceFile(held, slice, parts, op.seq);
+      const same = attachSourceFile(built).op;
       if (JSON.stringify(same) !== JSON.stringify(op)) problems.push({ path, as: 'written' });
-      const none = rebuildReplaceFile(
-        held,
-        slice,
-        { carrier: new Map(), carried: [], resolved: [] },
-        op.seq,
-      );
+      const none = rebuildReplaceFile(held, slice, empty, op.seq);
       if (JSON.stringify(none) !== JSON.stringify(toWriteOp(raw, [], op.seq)))
         problems.push({ path, as: 'unresolved' });
+      // Round two (review B2): pure, and every EdgeElement's row has a copy of its properties.
+      expect({ held, slice, parts, empty }).toEqual(before);
+      const sources = new Set<object>([
+        ...held.calls.map((c) => c.edge.properties),
+        ...parts.resolved.map((e) => e.properties),
+      ]);
+      if ([...built.edges, ...none.edges].some((e) => sources.has(e.properties))) {
+        problems.push({ path, as: 'shares an EdgeElement properties object' });
+      }
       tally.restored +=
         raw.edges.filter((e) => e.type === 'CALLS').length -
         r.file.edges.filter((e) => e.type === 'CALLS').length;
@@ -472,5 +787,105 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
     expect(() =>
       rebuildReplaceFile(held, { ...slice, edges: [...slice.edges, extra] }, none, 9),
     ).toThrow(said(rows, extractorEdges + 1));
+    // Round two (review A8): one row too many, one extractor edge too few, an empty slice.
+    const firstRow = slice.nodes.find((n) => n.label !== 'FILE');
+    if (firstRow === undefined) throw new Error('no file-owned row');
+    expect(() =>
+      rebuildReplaceFile(held, { ...slice, nodes: [...slice.nodes, firstRow] }, none, 9),
+    ).toThrow(said(rows + 1, extractorEdges));
+    expect(() =>
+      rebuildReplaceFile(
+        held,
+        { ...slice, edges: slice.edges.filter((e) => e !== extra) },
+        none,
+        9,
+      ),
+    ).toThrow(said(rows, extractorEdges - 1));
+    expect(() => rebuildReplaceFile(held, { nodes: [], edges: [] }, none, 9)).toThrow(said(0, 0));
+    // The same slice passes the check (so the refusals above are the check's, not another throw).
+    expect(() => rebuildReplaceFile(held, slice, none, 9)).not.toThrow();
+  });
+
+  it("round two (review A6): decisions 139 and 123's drop rule, on resolver answers python-path never gives", async () => {
+    const { memory, raws } = await indexed();
+    const raw = raws.get('pkg/core.py');
+    if (raw === undefined) throw new Error('pkg/core.py not extracted');
+    const held = compactFile(raw);
+    const slice = await memory.readFile(raw.path);
+    const i11 = raw.edges.find((e) => e.type === 'CALLS');
+    const otherCall = raw.nodes.find((n) => n.label === 'CALL' && n.id !== i11?.from.key);
+    if (i11 === undefined || otherCall === undefined) throw new Error('no I11 CALLS to drop');
+    const answer = (status: string, to: string, from = i11.from.key): EdgeElement => ({
+      type: 'CALLS',
+      from: { by: 'id', label: 'CALL', key: from },
+      to: { by: 'fqn', label: 'SYMBOL', key: to },
+      properties: { status, resolvedBy: 'test' },
+    });
+    const without = { ...raw, edges: raw.edges.filter((e) => e !== i11) };
+    // [the resolver's CALLS, whether the I11 edge stays]: ambiguous elsewhere keeps it; ambiguous at
+    // its own target, external or resolved anywhere drop it (139, 123); an answer from another CALL
+    // at the same target keeps it.
+    const cases: [EdgeElement, boolean][] = [
+      [answer('ambiguous', '`pkg/x.py`/other().'), true],
+      [answer('ambiguous', i11.to.key), false],
+      [answer('external', '`pkg/x.py`/other().'), false],
+      [answer('resolved', '`pkg/x.py`/other().'), false],
+      [answer('unresolved', i11.to.key, otherCall.id), true],
+    ];
+    const problems: unknown[] = [];
+    for (const [r, kept] of cases) {
+      const got = rebuildReplaceFile(
+        held,
+        slice,
+        { carrier: new Map(), carried: [], resolved: [r] },
+        7,
+      );
+      const want = toWriteOp(kept ? raw : without, [r], 7);
+      if (JSON.stringify(got) !== JSON.stringify(want))
+        problems.push({ answer: r.properties, kept });
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('round two (review A7): a carrier the store holds is replaced whole, never merged with the new one', async () => {
+    const { memory, raws } = await indexed();
+    const raw = raws.get('pkg/core.py');
+    if (raw === undefined) throw new Error('pkg/core.py not extracted');
+    const held = compactFile(raw);
+    const slice = await memory.readFile(raw.path);
+    const callRow = slice.nodes.find((n) => n.label === 'CALL');
+    if (callRow === undefined) throw new Error('no CALL row');
+    const stale = {
+      ...slice,
+      nodes: slice.nodes.map((n) =>
+        n === callRow
+          ? {
+              ...n,
+              properties: {
+                ...n.properties,
+                resolution_status: 'stale',
+                resolution_reason: 'stale',
+                target_module: 'stale',
+              },
+            }
+          : n,
+      ),
+    };
+    const carrier = new Map([[callRow.key, { resolution_status: 'unresolved' }]]);
+    const got = rebuildReplaceFile(held, stale, { carrier, carried: [], resolved: [] }, 7);
+    // As the pass merges a carrier into the extraction's node: `{ ...properties, ...carrier }`.
+    const want = toWriteOp(
+      {
+        ...raw,
+        nodes: raw.nodes.map((n) =>
+          n.id === callRow.key
+            ? { ...n, properties: { ...n.properties, resolution_status: 'unresolved' } }
+            : n,
+        ),
+      },
+      [],
+      7,
+    );
+    expect(JSON.stringify(got)).toBe(JSON.stringify(want));
   });
 });
