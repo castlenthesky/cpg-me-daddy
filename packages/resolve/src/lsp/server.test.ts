@@ -391,6 +391,18 @@ describe('the readiness gate', () => {
     expect([fake.events, s.restarts, fake.servers.length]).toEqual([['kill 0'], 1, 2]);
   });
 
+  it('those waiters do not go on to the next life, even one that hangs too (sabotage #4, post-implementation)', async () => {
+    vi.useFakeTimers();
+    const fake = fakeLsp((method) => (method === 'initialize' ? 'hang' : undefined));
+    const s = make(fake);
+    s.start();
+    const woke: number[] = [];
+    for (const i of [1, 2, 3]) void s.ready(4000).then(() => woke.push(i));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(woke.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
+    expect([fake.events, s.restarts, s.state]).toEqual([['kill 0'], 1, 'starting']);
+  });
+
   it('close during a wait ends it; start after close does nothing (review r2)', async () => {
     vi.useFakeTimers();
     const fake = fakeLsp((method) => (method === 'initialize' ? 'hang' : undefined));
