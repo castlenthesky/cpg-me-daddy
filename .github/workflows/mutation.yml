@@ -34,6 +34,15 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
+      # Stryker's first run is every vitest test, @cpg/parse's native ones included (BMO-154).
+      # rustc is pinned as Node is; the action has no 1.100.1 ref, so it is pinned by commit.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-12-01
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: packages/parse/native
+      - run: bun run build:native
       - run: bun run test:mutation
       # Upload even when the score is under the threshold: the report shows the survivors.
       - uses: actions/upload-artifact@v7
@@ -60,4 +69,12 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
+      # prove-gates runs `bun run check`, which builds the Rust napi addon (BMO-154).
+      # rustc is pinned as Node is; the action has no 1.100.1 ref, so it is pinned by commit.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-12-01
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: packages/parse/native
       - run: bun run check:gates

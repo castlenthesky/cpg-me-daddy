@@ -908,8 +908,10 @@ for (const r of results)
   console.log(`${r.status.padEnd(5)} ${r.name}${r.detail ? `  (${r.detail})` : ''}`);
 
 const unchecked = selected.filter((c) => c.expectOutput === undefined);
+// stdout, like every result line: a CI log interleaves stdout and stderr, which once put this list's
+// last name under the failure count, as if it were the failed case (sprint 67).
 if (unchecked.length)
-  console.warn(
+  console.log(
     `\nWARNING: ${unchecked.length} case(s) have no expectOutput, so a crash would pass for a rejection:\n` +
       unchecked.map((c) => `  - ${c.name}`).join('\n'),
   );
@@ -917,7 +919,8 @@ if (unchecked.length)
 const bad = results.filter((r) => r.status !== 'ok');
 console.log(
   bad.length
-    ? `\n${bad.length} gate(s) did not fail when they should have`
+    ? `\n${bad.length} gate(s) did not fail when they should have:\n` +
+        bad.map((r) => `  - ${r.status} ${r.name}`).join('\n')
     : '\nall gates fail when violated',
 );
 process.exit(bad.length ? 1 : 0);

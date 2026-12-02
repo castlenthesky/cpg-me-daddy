@@ -1,0 +1,2 @@
+# cargo build output (bun run build:native copies the addon into dist/, which the root .gitignore covers).
+/target/
