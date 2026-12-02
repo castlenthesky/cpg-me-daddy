@@ -20,6 +20,8 @@
         "!**/node_modules/**",
         "!out/**",
         "!**/dist/**",
+        // cargo build state (git-ignored, but turbo hashes ignored files that match a glob).
+        "!packages/parse/native/target/**",
         "!coverage/**",
         "!.turbo/**",
         "!.vscode-test/**",
@@ -53,6 +55,9 @@
         "*.jsonc",
         ".oxlintrc.json",
         "!packages/*/dist/**",
+        // The native addon: cargo state and the built .node (//#build:native's output).
+        "!packages/parse/native/target/**",
+        "!packages/parse/native/dist/**",
         "!apps/*/dist/**",
         "!**/.tsbuildinfo"
       ]
@@ -76,6 +81,9 @@
         ".github/**",
         ".changeset/**",
         "!packages/*/dist/**",
+        // The native addon: cargo state and the built .node (//#build:native's output).
+        "!packages/parse/native/target/**",
+        "!packages/parse/native/dist/**",
         "!apps/*/dist/**",
         "!**/.tsbuildinfo"
       ]
@@ -84,7 +92,14 @@
       // tools/check-deps.mjs walks packages/** and apps/**, and scans packages/*/dist for stale
       // host-SDK imports, so dist is an input here; the script itself is an input.
       "dependsOn": ["//#typecheck"],
-      "inputs": ["apps/**", "packages/**", "tools/**", "!apps/*/dist/**", "!**/.tsbuildinfo"]
+      "inputs": [
+        "apps/**",
+        "packages/**",
+        "tools/**",
+        "!apps/*/dist/**",
+        "!packages/parse/native/target/**",
+        "!**/.tsbuildinfo"
+      ]
     },
     "//#check:pack": {
       // Inspects built output, so it runs after the build and is keyed on that output.
@@ -109,12 +124,31 @@
         "!**/.tsbuildinfo"
       ]
     },
+    "//#build:native": {
+      // The Rust napi addon (BMO-154): cargo builds it and tools/build-native.mjs copies it into
+      // packages/parse/native/dist, the output, so a cache hit replays the .node without cargo.
+      // Cargo.lock pins the crates. The toolchain is not hashed: CI pins it (ci.yml), and a local
+      // rustc change needs TURBO_FORCE=true or `bun run clean`.
+      "inputs": [
+        "packages/parse/native/Cargo.toml",
+        "packages/parse/native/Cargo.lock",
+        "packages/parse/native/build.rs",
+        "packages/parse/native/src/**",
+        "tools/build-native.mjs"
+      ],
+      "outputs": ["packages/parse/native/dist/**"],
+      // Strict env mode drops variables a task does not declare; CARGO names a cargo off ~/.cargo/bin.
+      "passThroughEnv": ["CARGO"]
+    },
     "//#typecheck": {
       "inputs": [
         "apps/**",
         "packages/**",
         "*.json",
         "!packages/*/dist/**",
+        // The native addon: cargo state and the built .node (//#build:native's output).
+        "!packages/parse/native/target/**",
+        "!packages/parse/native/dist/**",
         "!apps/*/dist/**",
         "!**/.tsbuildinfo"
       ],
@@ -194,7 +228,7 @@
       // tools/** holds tools/*.test.mjs and the scripts they run (check-deps.test.mjs).
       // fixtures/** is read by packages/model/src/ladder.test.ts; without it a fixture edit replays
       // a cached pass.
-      "dependsOn": ["//#check:cli-bin"],
+      "dependsOn": ["//#check:cli-bin", "//#build:native"],
       "inputs": [
         "apps/**",
         "packages/**",
@@ -215,6 +249,9 @@
         "*.json",
         "*.jsonc",
         "!packages/*/dist/**",
+        // The native addon: cargo state and the built .node (//#build:native's output).
+        "!packages/parse/native/target/**",
+        "!packages/parse/native/dist/**",
         "!apps/*/dist/**",
         "!**/.tsbuildinfo"
       ],

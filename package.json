@@ -59,6 +59,7 @@
     "schema:doc": "node tools/schema-doc.mjs",
     "check:schema": "node tools/schema-doc.mjs --check",
     "build:inspector": "node tools/build-inspector.mjs",
+    "build:native": "node tools/build-native.mjs",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "verify": "bun run check",

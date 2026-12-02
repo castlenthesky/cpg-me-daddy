@@ -295,6 +295,11 @@ contracts:
       - "export a barrel with implementation"
       - "require the monorepo/bundler/VS Code to run"
     conformance_suite: "verifyParseContract(harness) 30 tests over I5–I34; verifyGrammarDirResolution(resolve) for I10–I12; defect tags DEFECT-REPO-ROOT, -TSX-ROUTING, -JS-ALIAS, -ABI-VACUOUS, -POISONED-INIT, -TRUNCATION, -DUMP-DEFAULT, -TREE-LEAK, -GOD-PACKAGE, -VOCAB-OWNERSHIP, -SILENT-FALLBACK"
+    amended_by:
+      - decision: "ND-13 (owner, 2026-12-01; controller decisions 171, 172, 175; BMO-154 unit 1, sprint 67)"
+        was: "web-tree-sitter (wasm) is the only parser binding (VD-32); two throws exist"
+        now: "@cpg/parse also exports loadNativeParser (src/native.ts): a Rust tree-sitter 0.27.0 addon over Node-API (packages/parse/native) whose parse fills a flat Uint32 node table, read by a SyntaxNode adapter that makes one fresh node object per access. ParseService stays on web-tree-sitter until unit 2. NativeParserLoadError is a third throw: thrown only by the native loader, outside ParseService; unit 2 maps it to runtime-unavailable at the ParseService boundary. The table holds the tree's node fields in one typed array, not JS objects, so may_not 'eagerly copy the tree to plain JS' still holds: the adapter makes a node only when one is read."
+        why: "spike 66: full index 419 -> 367 MB and 3.29 -> 2.71 s with identical extraction; the native trees equal web-tree-sitter's node by node in CI (src/native-equivalence.test.ts)"
     port_from:
       - "27361a3:packages/engine/src/parser/{backend,grammars,abi,wasm-locator,web-tree-sitter-backend}.ts + tests"
       - "27361a3:packages/engine/src/extract/syntax.ts"

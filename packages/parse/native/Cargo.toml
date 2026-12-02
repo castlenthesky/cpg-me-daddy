@@ -1,0 +1,28 @@
+# cpg_parse: C-PARSE's native producer (BMO-154; controller decisions 171, 172). Built for the host by
+# `bun run build:native` (tools/build-native.mjs) into packages/parse/native/dist.
+[package]
+name = "cpg_parse"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# web-tree-sitter 0.27.0's own runtime: 0.27.2 recovers broken input differently (spike 66 finding 3).
+tree-sitter = "=0.27.0"
+# The grammar of @vscode/tree-sitter-wasm 0.3.1's tree-sitter-python.wasm: both report version 0.25.0,
+# ABI 15, 274 node types, 32 fields and 2,786 parse states.
+tree-sitter-python = "=0.25.0"
+# Node-API 4 only: one .node per platform runs on every Node and Electron that has it.
+napi = { version = "3", default-features = false, features = ["napi4"] }
+napi-derive = "3"
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
