@@ -4,7 +4,7 @@
 // rules the file ports (source-file.ts, index-workspace.ts:204), never from running the code.
 
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { ExtractedFile, ExtractOutcome, ExtractRequest, Extractor } from '@cpg/extract';
@@ -12,14 +12,18 @@ import { createExtractor } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
 import { formatRange, isWorkspacePath } from '@cpg/model';
 import type {
-  GrammarDirOutcome,
   ParseHandle,
   ParseOutcome,
   ParseRequest,
   ParseService,
   ParseServiceOptions,
 } from '@cpg/parse';
-import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import {
+  BUILTIN_LANGUAGES,
+  createLanguageRegistry,
+  createParseService,
+  NATIVE_ADDONS,
+} from '@cpg/parse';
 import type { EdgeRow, NodeRow } from '@cpg/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CodeTier, CodeTierFailure, CodeTierOptions, ReplaceFileOp } from './code-tier';
@@ -27,7 +31,6 @@ import {
   failureWarnings,
   attachSourceFile,
   createCodeTier,
-  createDiskGrammarSource,
   decodeSource,
   lineCountOf,
 } from './code-tier';
@@ -52,8 +55,14 @@ const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
 const BOM = [0xef, 0xbb, 0xbf];
 const withBom = (s: string): Uint8Array => Uint8Array.from([...BOM, ...utf8(s)]);
 
-const GRAMMAR_PKG = BUILTIN_LANGUAGES.find((l) => l.id === 'python')?.grammar;
-const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+/** The host's native addon, where `bun run build:native` writes it beside @cpg/parse (BMO-154 unit 2). */
+const ADDON = NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '';
+const BUILT_ADDON = join(
+  dirname(require.resolve('@cpg/parse/package.json')),
+  'native',
+  'dist',
+  ADDON,
+);
 
 function registry() {
   const r = createLanguageRegistry();
@@ -100,53 +109,6 @@ describe('lineCountOf (archive index-workspace.ts:204)', () => {
     ['def greet():\n    pass\n', 3],
   ] as const)('%j has %i lines', (text, lines) => {
     expect(lineCountOf(text)).toBe(lines);
-  });
-});
-
-// ── createDiskGrammarSource ──
-
-describe('createDiskGrammarSource (decision 100)', () => {
-  const REF = { packageName: '@x/grammars', wasmFile: 'g.wasm' };
-
-  it('reads the located file: its bytes, with the path as origin', async () => {
-    const dir = await tmp();
-    const bytes = Uint8Array.from([0x00, 0x61, 0x73, 0x6d, 0x01]);
-    await writeFile(join(dir, 'g.wasm'), bytes);
-    const asked: string[] = [];
-    const source = createDiskGrammarSource((pkg) => {
-      asked.push(pkg);
-      return { ok: true, dir, via: 'explicit' };
-    });
-    const got = await source.load(REF);
-    expect(got.ok && [[...got.bytes], got.origin]).toEqual([[...bytes], join(dir, 'g.wasm')]);
-    expect(asked).toEqual(['@x/grammars']);
-    expect(source.describe()).toBe('node:fs grammar source');
-  });
-
-  it('asks the locator on every load, a failed one included (I15: no failure is memoised)', async () => {
-    const dir = await tmp();
-    let outcome: GrammarDirOutcome = { ok: false, via: 'CPG_GRAMMAR_DIR', message: 'no dir yet' };
-    let asks = 0;
-    const source = createDiskGrammarSource(() => {
-      asks += 1;
-      return outcome;
-    });
-    expect(await source.load(REF)).toEqual({ ok: false, message: 'no dir yet' });
-    await writeFile(join(dir, 'g.wasm'), 'w');
-    outcome = { ok: true, dir, via: 'CPG_GRAMMAR_DIR' };
-    const fixed = await source.load(REF);
-    const again = await source.load(REF);
-    expect([fixed.ok, again.ok, asks]).toEqual([true, true, 3]);
-  });
-
-  it('a missing file is ok:false naming the path, never a throw', async () => {
-    const dir = await tmp();
-    const source = createDiskGrammarSource(() => ({ ok: true, dir, via: 'package-anchor' }));
-    const got = await source.load(REF);
-    expect(got.ok).toBe(false);
-    expect(!got.ok && got.message).toContain(join(dir, 'g.wasm'));
-    // round two (review 11): and the read error itself
-    expect(!got.ok && got.message).toMatch(/ENOENT/);
   });
 });
 
@@ -359,10 +321,12 @@ describe('createCodeTier (decisions 96, 100)', () => {
     await r.tier.run(walked('b.py', utf8('b')), utf8('b'));
     expect(r.created).toHaveLength(1);
     expect(r.created[0]?.registry).toBe(frozen);
-    expect(r.created[0]?.source.describe()).toBe('node:fs grammar source');
+    // BMO-154 unit 2 (decision 180a): grammars are compiled in, so no GrammarSource is built.
+    expect(Object.keys(r.created[0] ?? {})).toEqual(['registry']);
   });
 
-  // Stop-list 192: the folder of web-tree-sitter's own runtime reaches the one ParseService.
+  // Stop-list 192: the folder of the parser's runtime, the native addon since BMO-154 unit 2, reaches
+  // the one ParseService.
   it('hands createParseService the runtimeDir it was given, and no runtimeDir without one', async () => {
     const given = rig({ runtimeDir: '/install/apps/vscode/dist/grammars' });
     // Round two (review 4): an empty folder is given, so the parse service can refuse it.
@@ -486,7 +450,7 @@ describe('createCodeTier (decisions 96, 100)', () => {
 // ── createCodeTier with the real parser and extractor ──
 
 /** A code tier over the real registry, extractor and ParseService, recording every service made. */
-function real(grammarDir?: string) {
+function real(runtimeDir?: string) {
   const services: ParseService[] = [];
   const tier = createCodeTier({
     registry: registry(),
@@ -496,7 +460,7 @@ function real(grammarDir?: string) {
       services.push(service);
       return service;
     },
-    ...(grammarDir !== undefined && { grammarDir }),
+    ...(runtimeDir !== undefined && { runtimeDir }),
   });
   return { tier, services };
 }
@@ -510,7 +474,7 @@ async function moduleRange(tier: CodeTier, path: string, bytes: Uint8Array): Pro
   return formatRange(module.range);
 }
 
-describe('createCodeTier on the real parser (the package anchor when no grammarDir)', () => {
+describe('createCodeTier on the real parser (the package anchor when no runtimeDir)', () => {
   it('a MODULE spans the decoded text: BOM stripped, UTF-16 columns, U+FFFD for a bad byte', async () => {
     const { tier, services } = real();
     expect(await moduleRange(tier, 'a.py', utf8('x = 1'))).toBe('1:0-1:5');
@@ -524,9 +488,9 @@ describe('createCodeTier on the real parser (the package anchor when no grammarD
     expect([services.length, services[0]?.stats().liveHandles]).toEqual([1, 0]);
   });
 
-  // round two (review 13): the locator gets no environment, so a CPG_GRAMMAR_DIR in the process's own
-  // environment changes nothing (only the front door reads it, decision 100)
-  it('ignores CPG_GRAMMAR_DIR in the process environment: no grammarDir is the package anchor', async () => {
+  // round two (review 13): a CPG_GRAMMAR_DIR in the process's own environment changes nothing (only the
+  // front door reads it, decision 100, and since BMO-154 unit 2 only for cpg doctor)
+  it('ignores CPG_GRAMMAR_DIR in the process environment: no runtimeDir is the package anchor', async () => {
     vi.stubEnv('CPG_GRAMMAR_DIR', await tmp());
     try {
       const { tier } = real();
@@ -536,29 +500,25 @@ describe('createCodeTier on the real parser (the package anchor when no grammarD
     }
   });
 
-  it('an explicit grammarDir holding the grammar is used', async () => {
+  it('an explicit runtimeDir holding the addon is used: provenance names the copy there', async () => {
     const dir = await tmp();
-    if (GRAMMAR_PKG === undefined) throw new Error('no python registration');
-    await mkdir(dir, { recursive: true });
-    await copyFile(join(WASM_DIR, GRAMMAR_PKG.wasmFile), join(dir, GRAMMAR_PKG.wasmFile));
+    await copyFile(BUILT_ADDON, join(dir, ADDON));
     const { tier, services } = real(dir);
     expect(await moduleRange(tier, 'a.py', utf8('x = 1\n'))).toBe('1:0-2:0');
-    expect(services[0]?.provenance().map((p) => p.origin)).toEqual([
-      join(dir, GRAMMAR_PKG.wasmFile),
-    ]);
+    expect(services[0]?.provenance().map((p) => p.origin)).toEqual([join(dir, ADDON)]);
   });
 
-  it('a grammarDir without the grammar, or a relative one, is grammar-unavailable, not a throw', async () => {
+  it('a runtimeDir without the addon, or a relative one, is runtime-unavailable, not a throw', async () => {
     const empty = await tmp();
     const missing = await real(empty).tier.run(walked('a.py', utf8('x')), utf8('x'));
-    const relative = await real('wasm').tier.run(walked('a.py', utf8('x')), utf8('x'));
+    const relative = await real('dist').tier.run(walked('a.py', utf8('x')), utf8('x'));
     expect(missing.kind === 'failed' && [missing.code, missing.message]).toEqual([
-      'grammar-unavailable',
-      expect.stringContaining(join(empty, 'tree-sitter-python.wasm')),
+      'runtime-unavailable',
+      expect.stringContaining(join(empty, ADDON)),
     ]);
     expect(relative.kind === 'failed' && [relative.code, relative.message]).toEqual([
-      'grammar-unavailable',
-      expect.stringContaining('must be an absolute path'),
+      'runtime-unavailable',
+      expect.stringContaining('absolute'),
     ]);
   });
 });

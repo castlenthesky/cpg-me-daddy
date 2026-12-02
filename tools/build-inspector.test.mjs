@@ -15,6 +15,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +23,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildInspectorPage, DEFAULT_OUTFILE } from './build-inspector.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+const requireHere = createRequire(import.meta.url);
+const { NATIVE_ADDONS } = requireHere('@cpg/parse');
+/** Where `bun run build:native` writes the host's addon, beside @cpg/parse's package.json. */
+const NATIVE_DIST = join(dirname(requireHere.resolve('@cpg/parse/package.json')), 'native', 'dist');
 const SCRIPT = join(REPO, 'tools', 'build-inspector.mjs');
 const IIFE_START = /^(?:"use strict";\s*)?\(\(\)\s*=>\s*\{/;
 // Inside the repository (dist is git-ignored), so a cwd-relative resolution lands somewhere else.
@@ -181,28 +186,29 @@ describe.each([
 // U3.1.1 part 3 (controller decision 31): `bun run compile`, F5's build task, builds the bundle the
 // panel loads. Its steps after `tsc -b` run here for real; tsc -b itself would rebuild the dist that
 // other tests load. (Round two: RED compared the script's words.) U6a.3-3 part 2 (controller decision
-// 112): it then copies the python grammar into the extension's install, apps/vscode/dist/grammars, and
-// (stop-list 192, sprint 37) web-tree-sitter's own runtime wasm beside it.
+// 112): it then copies the parser into the extension's install, apps/vscode/dist/grammars. Since
+// BMO-154 unit 2 (decision 180c) that is the host's native addon, built first when native/dist has
+// none (`build-native.mjs --if-missing`, which never rebuilds one that is there).
 describe("F5's build task", () => {
-  it('is the compile script: tsc -b, the page bundle, the grammars, stopping on a failure', () => {
+  it('is the compile script: tsc -b, the page bundle, the addon, its copy, stopping on a failure', () => {
     const tasks = JSON.parse(read(join(REPO, '.vscode', 'tasks.json')));
     const build = tasks.tasks.filter((task) => task.group?.isDefault === true);
     expect(build.map((task) => task.script)).toEqual(['compile']);
     const { scripts } = JSON.parse(read(join(REPO, 'package.json')));
     const [first, ...rest] = scripts.compile.split('&&').map((step) => step.trim());
     expect(first).toBe('tsc -b');
-    expect(rest).toHaveLength(2);
-    const grammar = join(REPO, 'apps', 'vscode', 'dist', 'grammars', 'tree-sitter-python.wasm');
-    const runtime = join(REPO, 'apps', 'vscode', 'dist', 'grammars', 'web-tree-sitter.wasm');
+    expect(rest).toHaveLength(3);
+    expect(rest[1]).toBe('node tools/build-native.mjs --if-missing');
+    const addon = NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '';
+    const copied = join(REPO, 'apps', 'vscode', 'dist', 'grammars', addon);
     rmSync(files.defaulted, { force: true });
-    rmSync(grammar, { force: true });
-    rmSync(runtime, { force: true });
+    rmSync(copied, { force: true });
     for (const step of rest) {
       expect(step).not.toMatch(/[;|&]/);
       const r = spawnSync(step, { cwd: REPO, encoding: 'utf8', shell: true });
       expect({ status: r.status, out: `${r.stdout}${r.stderr}` }).toMatchObject({ status: 0 });
     }
     expectDevelopment(files.defaulted);
-    expect([statSync(grammar).size > 0, statSync(runtime).size > 0]).toEqual([true, true]);
+    expect(readFileSync(copied).equals(readFileSync(join(NATIVE_DIST, addon)))).toBe(true);
   }, 60_000);
 });

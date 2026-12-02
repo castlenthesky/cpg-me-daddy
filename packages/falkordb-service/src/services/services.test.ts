@@ -32,10 +32,16 @@ class FakeClient extends FalkorClient {
         return raw;
       },
       list: async () => graphs,
+      isOpen: () => true,
       close: async () => undefined,
     };
-    return { client: new FakeClient('graph_a', driver, 100), calls };
+    return { client: new FakeClient('graph_a', driver, 100, 200, refuseDial), calls };
   }
+}
+
+/** The dial of a client these tests never expect to re-dial. */
+function refuseDial(): Promise<FalkorDriver> {
+  return Promise.reject(new Error('unexpected dial'));
 }
 
 describe('GraphService', () => {

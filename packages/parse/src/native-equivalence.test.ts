@@ -1,8 +1,10 @@
 // BMO-154 unit 1 (controller decision 172g): the native parser against web-tree-sitter, node by node.
-// The oracle is web-tree-sitter 0.27.0 with @vscode/tree-sitter-wasm 0.3.1's python grammar, the
-// parser C-PARSE ships today; nothing here is an answer the native code gave. Spike 66's findings name
-// the two field cases a table must special-case (finding 2) and say which corpus finds them: the
-// repo's Python fixtures, each followed by deterministic mutants that produce ERROR and MISSING nodes.
+// The oracle is web-tree-sitter 0.27.0 with @vscode/tree-sitter-wasm 0.3.1's grammars, the parser
+// C-PARSE shipped before BMO-154 unit 2; nothing here is an answer the native code gave. Spike 66's
+// findings name the two field cases a table must special-case (finding 2) and say which corpus finds
+// them: the repo's Python fixtures, each followed by deterministic mutants that produce ERROR and
+// MISSING nodes. Unit 2 (decision 180a) compiles typescript, tsx and javascript in too: their corpora
+// are the repo's own sources and the ladder's, and a node's toString() is compared as well.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -14,15 +16,29 @@ import type { NativeSyntaxNode } from './native-node';
 const REPO = join(__dirname, '../../..');
 const ADDON_DIR = join(__dirname, '../native/dist');
 const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
-const oracle = { parser: undefined as Parser | undefined, fields: [] as string[] };
+type LanguageId = 'python' | 'typescript' | 'tsx' | 'javascript';
+const LANGUAGES: readonly LanguageId[] = ['python', 'typescript', 'tsx', 'javascript'];
+const oracles = new Map<LanguageId, { parser: Parser; fields: string[] }>();
+/** python's, which the cases written for unit 1 use. */
+const oracle = {
+  get parser() {
+    return oracles.get('python')?.parser;
+  },
+};
 let native: NativeParser;
 beforeAll(async () => {
   native = loadNativeParser({ dir: ADDON_DIR });
   await Parser.init();
-  const python = await Language.load(readFileSync(join(WASM, 'tree-sitter-python.wasm')));
-  oracle.parser = new Parser();
-  oracle.parser.setLanguage(python);
-  oracle.fields = python.fields.filter((name): name is string => name !== null);
+  for (const id of LANGUAGES) {
+    // oxlint-disable-next-line no-await-in-loop -- four grammars, once
+    const language = await Language.load(readFileSync(join(WASM, `tree-sitter-${id}.wasm`)));
+    const parser = new Parser();
+    parser.setLanguage(language);
+    oracles.set(id, {
+      parser,
+      fields: language.fields.filter((name): name is string => name !== null),
+    });
+  }
 });
 
 /** What one comparison saw: enough to show the corpus exercised what it claims to. */
@@ -34,11 +50,14 @@ interface Tally {
   missingNodes: number;
   /** Field answers that are not a child of the node asked (spike 66 finding 2). */
   grandchildAnswers: number;
+  /** Nodes whose toString() was compared. */
+  strings: number;
   problems: string[];
 }
 const tally = (): Tally => ({
   trees: 0,
   nodes: 0,
+  strings: 0,
   errorTrees: 0,
   errorNodes: 0,
   missingNodes: 0,
@@ -52,10 +71,15 @@ const point = (p: { row: number; column: number }): string => `${p.row}:${p.colu
 const SCALARS = ['type', 'startIndex', 'endIndex', 'text'] as const;
 const FLAGS = ['isNamed', 'isMissing', 'isError', 'isExtra', 'hasError'] as const;
 
-/** Parses `source` both ways and compares every node; differences go to `t.problems` (at most 20). */
-function compare(name: string, source: string, t: Tally): void {
-  const want = oracle.parser?.parse(source);
-  const got = native.parse('python', source);
+/**
+ * Parses `source` both ways in `language` (default python) and compares every node, and the toString()
+ * of the root and of its first three named children (each one is a re-parse, so not every node's; the
+ * root's spells out the whole tree); differences go to `t.problems` (at most 20).
+ */
+function compare(name: string, source: string, t: Tally, language: LanguageId = 'python'): void {
+  const { parser, fields } = oracles.get(language) ?? { parser: undefined, fields: [] };
+  const want = parser?.parse(source);
+  const got = native.parse(language, source);
   if (!want || !got) {
     t.problems.push(`${name}: no tree (oracle ${String(!!want)}, native ${String(!!got)})`);
     return;
@@ -66,6 +90,15 @@ function compare(name: string, source: string, t: Tally): void {
   };
   t.trees++;
   if (want.rootNode.hasError) t.errorTrees++;
+  const roots: [Node, NativeSyntaxNode][] = [[want.rootNode, got.root]];
+  for (const [i, kid] of want.rootNode.namedChildren.slice(0, 3).entries()) {
+    const mine = got.root.namedChildren[i];
+    if (kid && mine) roots.push([kid, mine]);
+  }
+  for (const [a, b] of roots) {
+    t.strings++;
+    differ(`toString of ${a.type}@${a.startIndex}`, a.toString(), b.toString());
+  }
   const stack: [Node, NativeSyntaxNode][] = [[want.rootNode, got.root]];
   for (let pair = stack.pop(); pair !== undefined; pair = stack.pop()) {
     const [a, b] = pair;
@@ -82,7 +115,7 @@ function compare(name: string, source: string, t: Tally): void {
     const kids = a.children;
     differ(`children of ${where}`, named(kids), named(b.children));
     if (kids.length === 0 || kids.length !== b.children.length) continue;
-    for (const field of oracle.fields) {
+    for (const field of fields) {
       const answer = a.childForFieldName(field);
       differ(`${where}.${field}`, at(answer), at(b.childForFieldName(field)));
       if (
@@ -275,4 +308,88 @@ describe("the repo's Python fixtures and their mutants (CI corpus)", () => {
     expect(t.errorTrees).toBeGreaterThan(t.trees / 2);
     expect([t.errorNodes > 0, t.missingNodes > 0, nonAscii > 0]).toEqual([true, true, true]);
   });
+});
+
+/** The repo's own files under `dirs` ending in one of `extensions`, tests and builds left out, sorted. */
+function sources(dirs: readonly string[], extensions: readonly string[]): string[] {
+  const found: string[] = [];
+  const visit = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const path = join(dir, entry);
+      if (statSync(path).isDirectory()) {
+        if (!['dist', 'node_modules', 'out'].includes(entry)) visit(path);
+      } else if (extensions.some((e) => entry.endsWith(e)) && !/\.test(-d)?\./.test(entry)) {
+        found.push(path);
+      }
+    }
+  };
+  for (const dir of dirs) visit(join(REPO, dir));
+  return found.toSorted();
+}
+
+// BMO-154 unit 2 (decision 180a). Sprint 73's wide run found zero differences over ~10.6M nodes of
+// these grammars (the whole repo, typescript's lib .d.ts, node_modules' .js and .tsx); CI keeps a
+// slice of it. Each file is followed by its own deterministic mutants.
+describe('typescript, tsx and javascript, compiled in (BMO-154 unit 2)', () => {
+  it.each([
+    ['typescript', 'program', 'const x: number = f<T>(1);\n'],
+    ['tsx', 'program', 'export const v = <div a="1">{x}</div>;\n'],
+    ['javascript', 'program', 'const v = <div a="1" />;\nexport default async function* g() {}\n'],
+  ] as const)('%s: a %s with zero differences', (language, root, source) => {
+    const t = tally();
+    compare(language, source, t, language);
+    expect([t.problems, t.trees]).toEqual([[], 1]);
+    const tree = native.parse(language, source);
+    expect(tree?.root.type).toBe(root);
+    tree?.release();
+  });
+
+  // web-tree-sitter: typeof a.b, typeof f<T> and typeof import(...) answer two fields each from a
+  // grandchild (sprint 73: the only such constructs in the repo's TypeScript).
+  it.each([['typescript'], ['tsx']] as const)(
+    '%s: type_query fields answered from a grandchild, six of them, zero differences',
+    (language) => {
+      const source =
+        "type A = typeof a.b;\ntype B = typeof f<T>;\ntype C = typeof import('./c');\n";
+      const t = tally();
+      compare('type_query', source, t, language);
+      expect([t.problems, t.grandchildAnswers]).toEqual([[], 6]);
+    },
+  );
+
+  it.each([
+    [
+      'typescript',
+      () => [
+        ...sources(['packages/parse/src', 'packages/extract/src', 'packages/engine/src'], ['.ts']),
+        ...sources(['fixtures/ladder'], ['.ts']),
+      ],
+      4,
+    ],
+    ['tsx', () => [...sources(['apps'], ['.ts']), ...sources(['fixtures/ladder'], ['.tsx'])], 2],
+    ['javascript', () => sources(['tools'], ['.mjs']), 3],
+  ] as const)(
+    "%s over the repo's sources and their mutants: zero differences over every node, field, flag and string",
+    { timeout: 120_000 },
+    (language, files, count) => {
+      const corpus = files();
+      const t = tally();
+      for (const [i, file] of corpus.entries()) {
+        const text = readFileSync(file, 'utf8');
+        compare(relative(REPO, file), text, t, language);
+        for (const [k, mutant] of mutants(text, count, 0x6c_07_8b_65 + i).entries())
+          compare(`${relative(REPO, file)}#m${k}`, mutant, t, language);
+      }
+      expect(t.problems).toEqual([]);
+      // Anti-vacuity: the corpus is what it claims to be.
+      expect(corpus.length).toBeGreaterThanOrEqual(20);
+      expect(t.trees).toBe(corpus.length * (count + 1));
+      expect(t.errorTrees).toBeGreaterThan(t.trees / 3);
+      expect([t.errorNodes > 0, t.missingNodes > 0, t.strings > t.trees]).toEqual([
+        true,
+        true,
+        true,
+      ]);
+    },
+  );
 });

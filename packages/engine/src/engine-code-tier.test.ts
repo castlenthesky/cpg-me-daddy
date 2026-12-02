@@ -22,7 +22,7 @@ import { createExtractor } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
 import { isWorkspacePath } from '@cpg/model';
 import type { ParseRequest, ParseService, ParseServiceOptions } from '@cpg/parse';
-import { createParseService } from '@cpg/parse';
+import { createParseService, NATIVE_ADDONS } from '@cpg/parse';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { NodeRow, WriteOp, WriteReceipt } from '@cpg/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -83,12 +83,14 @@ function recorded(memory: MemoryStore = createMemoryStore()) {
   return { memory, sink, writes };
 }
 
-function engineOn(sink: MemoryStore, deps: EngineDeps = {}, grammarDir?: string): CpgEngine {
+function engineOn(sink: MemoryStore, deps: EngineDeps = {}, runtimeDir?: string): CpgEngine {
   return createEngine(
-    { version: '0', consumers: CONSUMERS, ...(grammarDir !== undefined && { grammarDir }) },
+    { version: '0', consumers: CONSUMERS, ...(runtimeDir !== undefined && { runtimeDir }) },
     { ...deps, memoryStore: sink },
   );
 }
+/** The host's native addon file (BMO-154 unit 2). */
+const ADDON = NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '';
 
 async function indexWith(
   engine: CpgEngine,
@@ -454,7 +456,7 @@ describe('EngineConfig.runtimeDir (stop-list 192)', () => {
     const deps: EngineDeps = {
       createParseService: (options) => {
         made.push(options);
-        return createParseService({ registry: options.registry, source: options.source });
+        return createParseService({ registry: options.registry });
       },
     };
     const runtimeDir = '/install/apps/vscode/dist/grammars';
@@ -475,7 +477,7 @@ describe('EngineConfig.runtimeDir (stop-list 192)', () => {
 });
 
 describe('a code tier failure is a warning, never fatal (decision 100)', () => {
-  it('a grammarDir without the grammar: FILE tier only, one warning for every python file', async () => {
+  it('a runtimeDir without the addon: FILE tier only, one warning for every python file', async () => {
     const empty = await tmp();
     const root = await tree({ 'a.py': 'a', 'b/c.py': 'c', 'd.ts': 'd' });
     const r = recorded();
@@ -485,20 +487,36 @@ describe('a code tier failure is a warning, never fatal (decision 100)', () => {
     expect(report.warnings).toHaveLength(2);
     expect(report.warnings[0]).toBe('no extractor for typescript yet (U6b)');
     expect(report.warnings[1]).toMatch(
-      /^code tier: 2 python files at the FILE tier only \(grammar-unavailable\): a\.py: /,
+      /^code tier: 2 python files at the FILE tier only \(runtime-unavailable\): a\.py: /,
     );
-    expect(report.warnings[1]).toContain(join(empty, 'tree-sitter-python.wasm'));
+    expect(report.warnings[1]).toContain(join(empty, ADDON));
   });
 
-  it('a relative grammarDir is refused by the locator: one file, one warning, singular', async () => {
+  it('a relative runtimeDir is refused by the loader: one file, one warning, singular', async () => {
     const report = await indexWith(
-      engineOn(recorded().sink, {}, 'wasm'),
+      engineOn(recorded().sink, {}, 'dist'),
       await tree({ 'a.py': 'a' }),
     );
     expect(report.warnings).toHaveLength(1);
     expect(report.warnings[0]).toMatch(
-      /^code tier: 1 python file at the FILE tier only \(grammar-unavailable\): a\.py: .*must be an absolute path/,
+      /^code tier: 1 python file at the FILE tier only \(runtime-unavailable\): a\.py: .*absolute/,
     );
+  });
+
+  // BMO-154 unit 2 (decision 180a): grammars are compiled in, so the front door's grammarDir (cpg
+  // doctor's) no longer reaches the parser: a folder with no grammar in it parses as before.
+  it('a grammarDir without the grammar changes nothing: the code tier parses, no warning', async () => {
+    const empty = await tmp();
+    const r = recorded();
+    const config = { version: '0', consumers: CONSUMERS, grammarDir: empty };
+    const report = await indexWith(
+      createEngine(config, { memoryStore: r.sink }),
+      await tree({ 'a.py': 'a = 1\n' }),
+    );
+    expect([kinds(r.writes), report.warnings]).toEqual([
+      ['merge-filesystem', 'replace-file a.py'],
+      [],
+    ]);
   });
 
   it('one file failing extract does not stop the others; a failed file keeps the code it had', async () => {

@@ -1,8 +1,7 @@
-// REAL (BMO-154 unit 1; controller decisions 171, 172d-f, 175): the loader for the Rust tree-sitter
-// addon (packages/parse/native) and the parser over it. No runtime caller yet: unit 2 puts
-// ParseService on it. Two platforms only (decision 170) and no fallback: any other host gets a
-// NativeParserLoadError. It is thrown only here, outside ParseService; unit 2 maps it to
-// runtime-unavailable at the ParseService boundary.
+// REAL (BMO-154 units 1–2; controller decisions 171, 172d-f, 175, 180): the loader for the Rust
+// tree-sitter addon (packages/parse/native) and the parser over it. ParseService (service.ts) runs on
+// it. Two platforms only (decision 170) and no fallback: any other host gets a NativeParserLoadError,
+// thrown only here and mapped to runtime-unavailable at the ParseService boundary.
 import { isAbsolute, join } from 'node:path';
 import type { LanguageId } from './contract';
 import { NativeTable, STRIDE, type NativeGrammar, type NativeSyntaxNode } from './native-node';
@@ -30,6 +29,28 @@ export class NativeParserLoadError extends Error {
   }
 }
 
+/**
+ * A compiled-in grammar's build-time facts, as the addon reports them from tree-sitter's `Language`
+ * (lib.rs `grammar`). @cpg/parse's registry holds the facts it expects (LanguageRegistration.compiled).
+ */
+export interface NativeGrammarFacts {
+  readonly abiVersion: number;
+  readonly nodeKindCount: number;
+  readonly fieldCount: number;
+  readonly parseStateCount: number;
+}
+
+/**
+ * The runtime's ABI range as the addon reports it (lib.rs `abiRange`): tree-sitter's compiled-in
+ * MIN_COMPATIBLE_LANGUAGE_VERSION and LANGUAGE_VERSION, its first and second numbers, read once at load
+ * and passed on unchecked (undefined where the addon answered fewer than two). ParseService validates
+ * them through its ABI gate (abi.ts), which calls anything but two positive integers abi-unreadable.
+ */
+export interface NativeAbiRange {
+  readonly minCompatible: number | undefined;
+  readonly languageVersion: number | undefined;
+}
+
 /** One parsed file. Its nodes read a table the next parse may reuse once `release` is called. */
 export interface NativeTree {
   readonly root: NativeSyntaxNode;
@@ -38,9 +59,21 @@ export interface NativeTree {
 }
 
 export interface NativeParser {
+  /** The addon file loaded: `<dir>/<NATIVE_ADDONS[host]>`, absolute. */
+  readonly file: string;
   /** The LanguageIds the addon has a grammar for. */
   readonly languages: readonly LanguageId[];
-  /** undefined when the addon has no grammar for `language`. A syntax error is still a tree. */
+  /** The runtime's ABI range, read from the addon once at load. */
+  readonly abiRange: NativeAbiRange;
+  /**
+   * `language`'s compiled-in grammar facts, asked of the addon on every call (a caller memoises), or
+   * undefined, without asking the addon, when `language` is not one of `languages`.
+   */
+  grammar(language: LanguageId): NativeGrammarFacts | undefined;
+  /**
+   * undefined when the addon has no grammar for `language`. A syntax error is still a tree. Each of
+   * its nodes answers `toString()` with the addon's `sexp(language, source, row)`.
+   */
   parse(language: LanguageId, source: string): NativeTree | undefined;
 }
 
@@ -58,11 +91,23 @@ interface NativeAddon {
   languages(): string[];
   kinds(languageId: string): string[];
   fields(languageId: string): string[];
+  grammar(languageId: string): number[];
+  abiRange(): number[];
   parse(languageId: string, source: string): number;
   fill(table: Uint32Array): number[];
+  sexp(languageId: string, source: string, row: number): string;
 }
 
-const ADDON_EXPORTS = ['languages', 'kinds', 'fields', 'parse', 'fill'];
+const ADDON_EXPORTS = [
+  'languages',
+  'kinds',
+  'fields',
+  'grammar',
+  'abiRange',
+  'parse',
+  'fill',
+  'sexp',
+];
 const INITIAL_POOL_LEN = 1 << 16;
 
 function isNativeAddon(value: unknown): value is NativeAddon {
@@ -75,7 +120,8 @@ function isNativeAddon(value: unknown): value is NativeAddon {
  * - a host not in NATIVE_ADDONS: `unsupported-platform`, before anything is loaded;
  * - a relative or empty `dir`: `not-absolute`, before anything is loaded;
  * - `load(<dir>/<file>)` throws (the cause kept), or answers anything but an object whose
- *   languages, kinds, fields, parse and fill are functions: `load-failed`, naming the file.
+ *   languages, kinds, fields, grammar, abiRange, parse, fill and sexp are functions: `load-failed`,
+ *   naming the file.
  *
  * The parser keeps one table buffer and lends it to a parse while no unreleased tree holds it; a
  * parse while it is held gets a buffer of its own. A larger file grows it.
@@ -120,6 +166,8 @@ export function loadNativeParser({
 
   const addon = loaded;
   const languages: readonly LanguageId[] = addon.languages();
+  const [minCompatible, languageVersion] = addon.abiRange();
+  const abiRange: NativeAbiRange = { minCompatible, languageVersion };
   const supported = new Set<LanguageId>(languages);
   const grammars = new Map<LanguageId, NativeGrammar>();
   let pool = new Uint32Array(INITIAL_POOL_LEN);
@@ -140,7 +188,15 @@ export function loadNativeParser({
   }
 
   return {
+    file,
     languages,
+    abiRange,
+    grammar(language: LanguageId): NativeGrammarFacts | undefined {
+      if (!supported.has(language)) return undefined;
+      const [abiVersion = 0, nodeKindCount = 0, fieldCount = 0, parseStateCount = 0] =
+        addon.grammar(language);
+      return { abiVersion, nodeKindCount, fieldCount, parseStateCount };
+    },
     parse(language: LanguageId, source: string): NativeTree | undefined {
       if (!supported.has(language)) return undefined;
       const grammar = grammarFor(language);
@@ -160,7 +216,9 @@ export function loadNativeParser({
       }
       const overrides = addon.fill(table);
       if (usesPool) poolFree = false;
-      const nativeTable = new NativeTable(source, table, grammar, overrides);
+      const nativeTable = new NativeTable(source, table, grammar, overrides, (row) =>
+        addon.sexp(language, source, row),
+      );
       let released = false;
       return {
         root: nativeTable.node(0),

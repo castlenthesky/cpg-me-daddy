@@ -18,7 +18,8 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-// Round two (review 19): no CPG_GRAMMAR_DIR from the caller's shell, which would move the grammar.
+// Round two (review 19): no CPG_GRAMMAR_DIR from the caller's shell, which moved the grammar until
+// BMO-154 unit 2 compiled the grammars into the native addon.
 const { CPG_GRAMMAR_DIR: _ambient, ...BASE_ENV } = process.env;
 const run = (args, env = {}) =>
   spawnSync(process.execPath, [SCRIPT, ...args], {
@@ -102,13 +103,29 @@ describe('check-sparsity on the ladder through the built bin', () => {
     },
   );
 
+  // BMO-154 unit 2: the bin parses with the native addon, so a preload that makes it fail to load, in
+  // the spawned processes alone, is what keeps the code tier from running; the addon on disk, which
+  // other tests load meanwhile, is never touched.
   it(
-    'fails when the code tier never ran (CPG_GRAMMAR_DIR without the grammar)',
+    'fails when the code tier never ran (the native addon will not load)',
     { timeout: 120_000 },
     () => {
-      const empty = mkdtempSync(join(tmpdir(), 'cpg-sparsity-empty-'));
-      roots.push(empty);
-      const r = run([], { CPG_GRAMMAR_DIR: empty });
+      const aside = mkdtempSync(join(tmpdir(), 'cpg-sparsity-no-addon-'));
+      roots.push(aside);
+      const hide = join(aside, 'hide-addon.cjs');
+      writeFileSync(
+        hide,
+        [
+          'const real = process.dlopen;',
+          'process.dlopen = function (module, file, ...rest) {',
+          "  if (String(file).includes('cpg_parse.')) throw new Error(`Cannot find module '${file}'`);",
+          '  return real.call(this, module, file, ...rest);',
+          '};',
+          '',
+        ].join('\n'),
+      );
+      const options = `${BASE_ENV.NODE_OPTIONS ?? ''} --require ${hide}`.trim();
+      const r = run([], { NODE_OPTIONS: options });
       expect(r.status).toBe(1);
       const named = pyFiles(LADDER).map(
         (f) => `check-sparsity: ${LADDER}/${relative(LADDER, f)}: no code-tier nodes`,

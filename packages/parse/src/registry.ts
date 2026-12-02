@@ -11,30 +11,63 @@ const GRAMMAR_PACKAGE = '@vscode/tree-sitter-wasm';
 /**
  * The four grammars v1 parses. typescript and tsx are separate on purpose: the typescript grammar has
  * no JSX and the tsx grammar rejects `<T>x` casts, so routing `.tsx` to typescript yields an ERROR
- * tree (ladder rung 12). javascript is parseable but has no extract adapter in v1 (C-PARSE Q2).
+ * tree (ladder rung 12). javascript is parseable but has no extract adapter in v1 (C-PARSE Q2). Each is
+ * compiled into the native addon (`compiled`), and `grammar` names the wasm it is held equal to.
  */
 export const BUILTIN_LANGUAGES: readonly LanguageRegistration[] = [
   {
     id: 'python',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-python.wasm' },
+    compiled: {
+      crate: 'tree-sitter-python',
+      crateVersion: '0.25.0',
+      abiVersion: 15,
+      nodeKindCount: 274,
+      fieldCount: 32,
+      parseStateCount: 2786,
+    },
     rootNodeType: 'module',
     extensions: ['.py'],
   },
   {
     id: 'typescript',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-typescript.wasm' },
+    compiled: {
+      crate: 'tree-sitter-typescript',
+      crateVersion: '0.23.2',
+      abiVersion: 14,
+      nodeKindCount: 383,
+      fieldCount: 40,
+      parseStateCount: 5870,
+    },
     rootNodeType: 'program',
     extensions: ['.ts', '.mts', '.cts'],
   },
   {
     id: 'tsx',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-tsx.wasm' },
+    compiled: {
+      crate: 'tree-sitter-typescript',
+      crateVersion: '0.23.2',
+      abiVersion: 14,
+      nodeKindCount: 400,
+      fieldCount: 43,
+      parseStateCount: 5986,
+    },
     rootNodeType: 'program',
     extensions: ['.tsx'],
   },
   {
     id: 'javascript',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-javascript.wasm' },
+    compiled: {
+      crate: 'tree-sitter-javascript',
+      crateVersion: '0.25.0',
+      abiVersion: 15,
+      nodeKindCount: 265,
+      fieldCount: 36,
+      parseStateCount: 1870,
+    },
     rootNodeType: 'program',
     extensions: ['.js', '.jsx', '.mjs', '.cjs'],
   },

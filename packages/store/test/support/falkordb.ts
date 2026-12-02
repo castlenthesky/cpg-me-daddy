@@ -208,15 +208,15 @@ export function harnessAvailable(root: string = repoRoot()): boolean {
   }
 }
 
-function connectTo(graph: string): Promise<FalkorGraphClient> {
+function connectTo(graph: string, queryTimeoutMs: number): Promise<FalkorGraphClient> {
   assertHarnessPort(TEST_HARNESS_PORT);
   return FalkorClient.connect({
     host: HARNESS_HOST,
     port: TEST_HARNESS_PORT,
     graph,
-    queryTimeoutMs: QUERY_TIMEOUT_MS,
+    queryTimeoutMs,
     // C-STORE INV-19: a write's socket timeout is at least twice its TIMEOUT.
-    writeSocketTimeoutMs: 2 * QUERY_TIMEOUT_MS,
+    writeSocketTimeoutMs: 2 * queryTimeoutMs,
   });
 }
 
@@ -236,7 +236,7 @@ function ensureVerified(): Promise<void> {
       );
     });
     assertNonce(readRecordedNonce(), actual);
-    const guard = await connectTo(`${TEST_HARNESS_GRAPH_PREFIX}_guard`);
+    const guard = await connectTo(`${TEST_HARNESS_GRAPH_PREFIX}_guard`, QUERY_TIMEOUT_MS);
     try {
       const foreign = foreignGraphs(await guard.listGraphs());
       if (foreign.length > 0) {
@@ -265,13 +265,17 @@ export interface TestGraph {
  * Opens an isolated graph `cpg_test_<label>_<random>` on cpg-test, after the instance has proven
  * itself (port, key prefix, nonce). The key is materialised with `RETURN 1` (a read against a
  * missing key fails with "Invalid graph operation on empty key"), so a test starts from an empty
- * but present graph.
+ * but present graph. `queryTimeoutMs` (default 30000) sets the connection's TIMEOUT; its
+ * writeSocketTimeoutMs is twice that (C-STORE INV-19).
  */
-export async function openTestGraph(label: string): Promise<TestGraph> {
+export async function openTestGraph(
+  label: string,
+  options: { readonly queryTimeoutMs?: number } = {},
+): Promise<TestGraph> {
   await ensureVerified();
   const key = testGraphKey(label, Math.random().toString(36).slice(2, 10));
   assertTestGraphKey(key);
-  const client = await connectTo(key);
+  const client = await connectTo(key, options.queryTimeoutMs ?? QUERY_TIMEOUT_MS);
   await client.query('RETURN 1');
   let closed = false;
   return {

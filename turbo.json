@@ -156,8 +156,9 @@
     },
     "//#check:cli-bin": {
       // Builds and spawns apps/cli's bin (C-CLI I-6). After typecheck so two tsc -b never race on
-      // apps/cli/dist; before test:coverage ("in CI before vitest").
-      "dependsOn": ["//#typecheck"],
+      // apps/cli/dist; before test:coverage ("in CI before vitest"). After build:native: the bin parses
+      // with the native addon (BMO-154 unit 2), and check:purity and check:sparsity run after this.
+      "dependsOn": ["//#typecheck", "//#build:native"],
       "inputs": [
         "apps/cli/**",
         "packages/*/src/**",

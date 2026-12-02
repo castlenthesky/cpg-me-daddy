@@ -16,9 +16,12 @@ throws `ServerError('unsupported_mode')` whose remedy points at docker and remot
 - Reads go through `GRAPH.RO_QUERY`; `TIMEOUT <ms>` is the driver's trailing argument, never `CYPHER timeout=`
   (INV-18). `explain` alone builds the `CYPHER k=v` prefix (`queryParamsToString`, mirroring the driver's
   unexported serializer).
-- Write socket timeout (INV-19): `writeSocketTimeoutMs` (>= 2 * queryTimeoutMs, enforced in config) goes to
-  node-redis `socket.socketTimeout`, the only driver option that bounds the wait for a reply. It is
-  connection-wide and an idle timeout: an idle connection is dropped and re-dialled after that long.
+- Reply wait (INV-19, controller decision 181): `writeSocketTimeoutMs` (>= 2 * queryTimeoutMs, enforced in
+  config) is NOT a node-redis socket option. `socket.socketTimeout` is Node's idle timer and node-redis never
+  re-dials after it, so an idle connection used to end the client. FalkorClient bounds each command itself
+  at max(writeSocketTimeoutMs, 2 * the statement TIMEOUT); on expiry it closes that connection. node-redis
+  runs with `reconnectStrategy: false`: FalkorClient re-dials a closed connection before the next command
+  and never resends one, so nothing reported failed is sent later.
 - Unit tests only: local node:net RESP fakes on OS-chosen ports, a stand-in `docker` shell script in a temp
   dir, and `FalkorClient` subclasses over a fake `FalkorDriver`. Never connect to port 6379 (the owner's
   instance) from a test. The integration instance is cpg-test on 6381, reached only through

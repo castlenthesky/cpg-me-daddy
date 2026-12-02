@@ -13,13 +13,16 @@
 //! Per file, on the calling thread: `parse` holds the tree and returns its row count, so JS can size
 //! the table; `fill` writes the rows into JS's buffer, frees the tree and returns the field overrides.
 //!
-//! REAL (BMO-154 unit 1): compiled-in python grammar, UTF-16 parse and flat node table.
+//! REAL (BMO-154 units 1–2): compiled-in python, typescript, tsx and javascript grammars, UTF-16
+//! parse, flat node table, grammar facts, runtime ABI range and S-expression formatting.
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 use napi::bindgen_prelude::{Error, Result, Uint32Array, Utf16String};
 use napi_derive::napi;
-use tree_sitter::{Language, Node, Parser, Tree};
+use tree_sitter::{
+    Language, Node, Parser, Tree, LANGUAGE_VERSION, MIN_COMPATIBLE_LANGUAGE_VERSION,
+};
 
 const STRIDE: usize = 11;
 const NONE: u32 = u32::MAX;
@@ -33,14 +36,36 @@ thread_local! {
 fn language(language_id: &str) -> Result<Language> {
     match language_id {
         "python" => Ok(tree_sitter_python::LANGUAGE.into()),
+        "typescript" => Ok(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+        "tsx" => Ok(tree_sitter_typescript::LANGUAGE_TSX.into()),
+        "javascript" => Ok(tree_sitter_javascript::LANGUAGE.into()),
         _ => Err(Error::from_reason(format!("unknown language '{language_id}'"))),
     }
 }
 
-/// The LanguageIds the addon has a grammar for: `python` (unit 1).
+/// Parses `source` as `language_id` on the thread-local parser without touching `TREE`.
+fn parse_tree(language_id: &str, source: &Utf16String) -> Result<Tree> {
+    let lang = language(language_id)?;
+    PARSER.with(|cell| -> Result<Tree> {
+        let mut parser = cell.borrow_mut();
+        parser.set_language(&lang).map_err(|err| {
+            Error::from_reason(format!("failed to set language '{language_id}': {err}"))
+        })?;
+        parser
+            .parse_utf16_le(&**source, None)
+            .ok_or_else(|| Error::from_reason(format!("parse returned no tree for '{language_id}'")))
+    })
+}
+
+/// The LanguageIds the addon has a grammar for: `python`, `typescript`, `tsx` and `javascript`.
 #[napi]
 pub fn languages() -> Vec<String> {
-    vec!["python".to_string()]
+    vec![
+        "python".to_string(),
+        "typescript".to_string(),
+        "tsx".to_string(),
+        "javascript".to_string(),
+    ]
 }
 
 /// Node kind names by kind id. ERROR's id, 0xFFFF, is past the end. An unknown language is an Err.
@@ -61,20 +86,45 @@ pub fn fields(language_id: String) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The build-time facts of `language_id`'s compiled-in grammar, in this order: its ABI version,
+/// node kind count, field count and parse state count (tree-sitter's `Language`). @cpg/parse checks
+/// them against its registry before it parses with the grammar. An unknown language is an Err.
+#[napi]
+pub fn grammar(language_id: String) -> Result<Vec<u32>> {
+    let lang = language(&language_id)?;
+    Ok(vec![
+        lang.abi_version() as u32,
+        lang.node_kind_count() as u32,
+        lang.field_count() as u32,
+        lang.parse_state_count() as u32,
+    ])
+}
+
+/// The grammar ABI range this tree-sitter runtime accepts, compiled in:
+/// [MIN_COMPATIBLE_LANGUAGE_VERSION, LANGUAGE_VERSION].
+#[napi]
+pub fn abi_range() -> Result<Vec<u32>> {
+    Ok(vec![MIN_COMPATIBLE_LANGUAGE_VERSION as u32, LANGUAGE_VERSION as u32])
+}
+
+/// The S-expression of the `row`-th visible node in pre-order (row 0 is the root, as in the table)
+/// of `source` parsed as `language_id`: tree-sitter's `ts_node_string`, the function behind
+/// web-tree-sitter's `Node.toString()`. It parses `source` again and leaves the held tree alone, so
+/// it never sits between a `parse` and its `fill`. For debugging and tests: never on the hot path.
+/// An unknown language is an Err; a row past the last node answers the root's.
+#[napi]
+pub fn sexp(language_id: String, source: Utf16String, row: u32) -> Result<String> {
+    let tree = parse_tree(&language_id, &source)?;
+    let mut cursor = tree.walk();
+    cursor.goto_descendant(row as usize);
+    Ok(cursor.node().to_sexp())
+}
+
 /// Parses `source` and holds the tree (replacing one never filled); returns its row count, the
 /// number of visible nodes, the root included. An unknown language is an Err.
 #[napi]
 pub fn parse(language_id: String, source: Utf16String) -> Result<u32> {
-    let lang = language(&language_id)?;
-    let tree = PARSER.with(|cell| -> Result<Tree> {
-        let mut parser = cell.borrow_mut();
-        parser.set_language(&lang).map_err(|err| {
-            Error::from_reason(format!("failed to set language '{language_id}': {err}"))
-        })?;
-        parser
-            .parse_utf16_le(&*source, None)
-            .ok_or_else(|| Error::from_reason(format!("parse returned no tree for '{language_id}'")))
-    })?;
+    let tree = parse_tree(&language_id, &source)?;
     let rows = u32::try_from(tree.root_node().descendant_count())
         .map_err(|_| Error::from_reason("tree row count exceeds u32"))?;
     TREE.with(|cell| *cell.borrow_mut() = Some(tree));

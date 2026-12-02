@@ -700,3 +700,73 @@ describe('rule 10: apps/vscode/src imports vscode in four files only', () => {
     expect(status).toBe(1);
   });
 });
+
+// BMO-154 unit 2 (controller decision 180d): grammars are compiled into the native addon, so
+// web-tree-sitter is the equivalence suite's oracle and nothing else. No file under packages/** or
+// apps/** loads it at runtime; test files may, and an erased type import is not a load.
+describe('rule 11: web-tree-sitter is dev-only (the oracle)', () => {
+  it.each([
+    [
+      'a value import in packages/parse',
+      'packages/parse/src/service.ts',
+      "import { Parser } from 'web-tree-sitter';\nexport const p = Parser;\n",
+      1,
+    ],
+    [
+      'a require in another package',
+      'packages/extract/src/x.ts',
+      "export const a = 1;\nexport const w = require('web-tree-sitter');\n",
+      2,
+    ],
+    [
+      'a dynamic import',
+      'packages/engine/src/x.ts',
+      "export const w = () => import('web-tree-sitter');\n",
+      1,
+    ],
+    [
+      'the inline { type X } form, which keeps the import',
+      'packages/parse/src/x.ts',
+      "import { type Node } from 'web-tree-sitter';\nexport type N = Node;\n",
+      1,
+    ],
+    [
+      'a side-effect import of a subpath',
+      'packages/parse/src/x.ts',
+      "import 'web-tree-sitter/x';\n",
+      1,
+    ],
+    [
+      'a front door',
+      'apps/vscode/src/graph-session.ts',
+      "import { Parser } from 'web-tree-sitter';\nexport const p = Parser;\n",
+      1,
+    ],
+  ])('rejects %s, naming the file and line', (_name, path, text, line) => {
+    const { status, out } = run({ ...CLEAN, [path]: text });
+    expect(status).toBe(1);
+    expect(out).toMatch(
+      new RegExp(`${path.replace(/[./]/g, '\\$&')}:${line} +\\[web-tree-sitter-dev-only\\]`),
+    );
+    expect(out.match(/\[web-tree-sitter-dev-only\]/g)).toHaveLength(1);
+  });
+
+  // Sabotage (sprint 73): the type test (`.test-d.ts`) case kills a test pattern that forgets it.
+  it('accepts test files, type tests included, statement-level type imports, a word in a string and a look-alike name', () => {
+    const { status, out } = run({
+      ...CLEAN,
+      'packages/parse/src/native-equivalence.test.ts':
+        "import { Language, Parser } from 'web-tree-sitter';\nexport const l = [Language, Parser];\n",
+      'packages/parse/src/registry.test.ts': "export const w = require('web-tree-sitter');\n",
+      'packages/parse/src/service.test-d.ts':
+        "import { Parser } from 'web-tree-sitter';\nexport const p = Parser;\n",
+      'packages/parse/src/types.ts':
+        "import type { Node } from 'web-tree-sitter';\nexport type N = Node;\n",
+      'packages/parse/src/notes.ts':
+        "// web-tree-sitter is the oracle\nexport const s = 'web-tree-sitter';\n",
+      'packages/parse/src/other.ts': "import 'web-tree-sitter-extra';\n",
+    });
+    expect(out).toContain('check-deps: ok');
+    expect(status).toBe(0);
+  });
+});
