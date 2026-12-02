@@ -1,0 +1,81 @@
+// The U5 gate's runner-tolerant ceiling (07-milestones U5 gate.machine; sprint 75, controller
+// decision 183b): "absolute ceiling ~200 ms per replace on the CI runner", on the synthetic
+// 450-node/449-edge file of M-FALKOR-atomic (a MODULE declaring 449 METHODs, 449 DECLARES edges).
+// Each replace is timed around FalkorStore.write, so the store's pre-reads count too. It also holds
+// the gate's "receipt.statementCount === 1 for every replace-file" and "read-back after commit
+// visible with no settling loop" for this file. The local p50 3-8 / p95 <= 16 ms band is
+// tools/bench-falkor.mjs's to report, never this test's. Skips, reporting skipped, when cpg-test is
+// not up on 6381; fails instead in the CI falkordb job (CPG_TEST_FALKORDB_REQUIRED=1).
+
+import { describe, expect, it } from 'vitest';
+import { harnessAvailable, openTestGraph } from '../../test/support/falkordb';
+import { contractFixtures as f } from '../../test/support/graph-store-contract';
+import { assertGraphInvariants } from '../../test/support/invariants';
+import { assertSchemaConformance } from '../../test/support/schema-conformance';
+import { bootstrapSchema } from './bootstrap';
+import { createFalkorStore } from './falkor-store';
+
+const available = harnessAvailable();
+/** The U5 gate's ceiling per replace on the CI runner. */
+const CEILING_MS = 200;
+const METHODS = 449;
+const REPLACES = 5;
+/** A distinct 64-hex revision per seq, so every write is a replace, never a seq bump. */
+const revision = (seq: number): string => seq.toString(16).padStart(2, '0').repeat(32);
+
+const methodKey = (i: number): string => `file:a.py:METHOD:m${i}`;
+const syntheticFile = (seq: number) => {
+  const rev = revision(seq);
+  const methods = Array.from({ length: METHODS }, (_, i) =>
+    f.methodRow(methodKey(i), 'a.py', rev, `m${i}`),
+  );
+  return f.replace(
+    'a.py',
+    seq,
+    rev,
+    [f.moduleRow(f.A_MOD, 'a.py', rev, 'a'), ...methods],
+    methods.map((m) => f.edge('DECLARES', f.MOD(f.A_MOD), f.METHOD(m.key))),
+  );
+};
+
+describe.skipIf(!available)(
+  'FalkorStore: the 450-node/449-edge replace on cpg-test (U5 gate)',
+  () => {
+    it('each replace is one statement, under ~200 ms, and read back at once', async () => {
+      const graph = await openTestGraph('replace ceiling');
+      const store = createFalkorStore({ client: graph.client });
+      try {
+        await bootstrapSchema(graph.client);
+        await store.open();
+        await store.write(f.TREE);
+        const slow: string[] = [];
+        for (let seq = 1; seq <= REPLACES; seq++) {
+          const op = syntheticFile(seq);
+          expect([op.nodes.length, op.edges.length]).toEqual([450, 449]);
+          const t0 = performance.now();
+          // oxlint-disable-next-line no-await-in-loop -- each replace is timed alone, in seq order
+          const receipt = await store.write(op);
+          const ms = performance.now() - t0;
+          expect(receipt).toMatchObject({ applied: true, statementCount: 1 });
+          if (ms >= CEILING_MS) slow.push(`seq ${seq}: ${ms.toFixed(1)} ms`);
+          // Read back on the next round trip, with no retry (M-FALKOR-visibility).
+          // oxlint-disable-next-line no-await-in-loop
+          const { data } = await graph.client.roQuery<{ rev: string; n: number }>(
+            'MATCH (:MODULE {id: $mod})-[:DECLARES]->(m:METHOD) RETURN m.revision_id AS rev, count(m) AS n',
+            { mod: f.A_MOD },
+          );
+          expect(data).toEqual([{ rev: revision(seq), n: METHODS }]);
+        }
+        expect(slow).toEqual([]);
+        await assertSchemaConformance(graph.client, { requireIndexes: true });
+        await assertGraphInvariants(graph.client);
+      } finally {
+        try {
+          await graph.client.dropGraph();
+        } finally {
+          await store.close();
+        }
+      }
+    }, 30_000);
+  },
+);

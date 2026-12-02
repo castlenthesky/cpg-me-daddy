@@ -6,6 +6,9 @@
 // below needs no FalkorDB and always runs; its expected values come from the U5.1.3 acceptance
 // ("refuses a foreign instance three ways") and the brief (6381, cpg_test_, the instance nonce).
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { NodeLabel } from '@cpg/model';
 import { nodeSpec } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
@@ -63,8 +66,41 @@ describe('the integration harness refuses a foreign instance (no FalkorDB needed
     expect(() => assertNonce(undefined, 'n1')).toThrow('no instance record');
     // No record under a directory that holds none.
     expect(readRecordedNonce('/nonexistent-cpg-root')).toBeUndefined();
-    // ...and so the harness is not available there: answered without dialling anything.
-    expect(harnessAvailable('/nonexistent-cpg-root')).toBe(false);
+    // ...and so the harness is not available there: answered without dialling anything. The empty
+    // env keeps this answer when the CI falkordb job sets CPG_TEST_FALKORDB_REQUIRED.
+    expect(harnessAvailable('/nonexistent-cpg-root', {})).toBe(false);
+  });
+
+  // Sprint 75 (controller decision 183a): the CI falkordb job sets CPG_TEST_FALKORDB_REQUIRED=1, so
+  // a harness that is down fails its suites rather than skipping them. Only '1' means required.
+  it('throws instead of answering false when CPG_TEST_FALKORDB_REQUIRED is 1', () => {
+    const none = '/nonexistent-cpg-root';
+    const required = { CPG_TEST_FALKORDB_REQUIRED: '1' };
+    for (const value of ['0', '', 'true', 'yes']) {
+      expect(harnessAvailable(none, { CPG_TEST_FALKORDB_REQUIRED: value })).toBe(false);
+    }
+    expect(harnessAvailable(none, { OTHER: '1' })).toBe(false);
+    expect(() => harnessAvailable(none, required)).toThrow(
+      'CPG_TEST_FALKORDB_REQUIRED=1 and cpg-test is not usable: no instance record at ' +
+        'node_modules/.cache/cpg/falkordb-test.json.',
+    );
+    expect(() => harnessAvailable(none, required)).toThrow('bun run db:test:up');
+    // A record whose nonce no instance holds: cpg-test down (nothing answers) or up (another nonce).
+    const root = mkdtempSync(join(tmpdir(), 'cpg-harness-required-'));
+    try {
+      mkdirSync(join(root, 'node_modules/.cache/cpg'), { recursive: true });
+      writeFileSync(
+        join(root, 'node_modules/.cache/cpg/falkordb-test.json'),
+        JSON.stringify({ nonce: 'not-any-instance-nonce', host: '127.0.0.1', port: 6381 }),
+      );
+      expect(readRecordedNonce(root)).toBe('not-any-instance-nonce');
+      expect(harnessAvailable(root, {})).toBe(false);
+      expect(() => harnessAvailable(root, required)).toThrow(
+        /^CPG_TEST_FALKORDB_REQUIRED=1 and cpg-test is not usable: (nothing at 127\.0\.0\.1:6381 answered GET cpg:harness:instance|cpg:harness:instance at 127\.0\.0\.1:6381 is not the recorded nonce)\./,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

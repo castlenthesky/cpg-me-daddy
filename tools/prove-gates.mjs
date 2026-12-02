@@ -22,6 +22,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -583,6 +584,29 @@ const CASES = [
     },
     cleanup() {
       rmSync(at('packages/model/src/__gate_probe.test.ts'), { force: true });
+    },
+  },
+  {
+    // U5 S5 (BMO-73, controller decision 183a): the CI falkordb job runs `test:falkordb` with
+    // CPG_TEST_FALKORDB_REQUIRED=1, so a missing cpg-test fails the job instead of skipping every
+    // suite. The plant is a missing instance record (moved aside, put back in finally): the harness
+    // then throws while the suites load, naming the flag and the reason. No FalkorDB is dialled.
+    name: 'test:falkordb with CPG_TEST_FALKORDB_REQUIRED=1 fails, not skips, when cpg-test is missing',
+    expectOutput: /CPG_TEST_FALKORDB_REQUIRED=1 and cpg-test is not usable: no instance record/,
+    run() {
+      const record = at('node_modules/.cache/cpg/falkordb-test.json');
+      const aside = `${record}.prove-gates`;
+      const held = existsSync(record);
+      try {
+        if (held) renameSync(record, aside);
+        const r = sh(ROOT, 'bun', ['run', '--silent', 'test:falkordb'], {
+          env: { ...PLAIN_ENV, CPG_TEST_FALKORDB_REQUIRED: '1' },
+        });
+        const problem = verdict(r, this);
+        if (problem) throw new Error(problem);
+      } finally {
+        if (held) renameSync(aside, record);
+      }
     },
   },
   {
