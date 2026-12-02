@@ -1,8 +1,10 @@
 // REAL (U3.1.1 part 4, BMO-52): the VS Code extension's composition root. Glue only: every flow lives
 // in plain-node modules and adapters/. Driven with a vscode stand-in by tools/extension.test.mjs.
 
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createEngine } from '@cpg/engine';
+import { Worker } from 'node:worker_threads';
+import { createParcelWatchBackend } from '@cpg/engine';
 import type { WorkspacePath } from '@cpg/model';
 import * as vscode from 'vscode';
 import { workspaceFileSystem } from './adapters/filesystem-probe';
@@ -13,6 +15,7 @@ import {
   graphPanelSerializer,
 } from './adapters/webview-transport';
 import { analysisDiagnostics, type AnalysisDiagnostic } from './analysis-view';
+import { createWorkerEngine } from './engine-client';
 import { GraphSession } from './graph-session';
 import { pageDirectory } from './panel-page';
 import { panelTheme } from './theme';
@@ -70,12 +73,17 @@ export function activate(context: vscode.ExtensionContext): void {
     diagnostics.set([...verify, ...analysis]);
   };
 
+  // BMO-155 (decisions 177b and 179): each engine runs in a worker with a capped young generation,
+  // while one @parcel/watcher backend stays on the extension host's main thread.
+  const backend = createParcelWatchBackend({ realpath });
+
   const session = new GraphSession({
     root,
     version,
     grammarDir,
     runtimeDir: grammarDir,
-    createEngine,
+    createEngine: (config) =>
+      createWorkerEngine(config, { Worker, entry: join(__dirname, 'engine-worker.js'), backend }),
     fileSystem: workspaceFileSystem(uriOf),
     opener: createSourceOpener(uriOf),
     theme: panelTheme(vscode.window.activeColorTheme.kind),
