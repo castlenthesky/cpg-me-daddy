@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { verifyWritePlannerContract } from '../../test/support/write-planner-contract';
 import type { CypherStatement, EdgeRow, NodeRow, StoreErrorCode, WriteOp } from '../contract';
 import { storeErrorCode } from '../error';
-import { createCypherPlanner } from './cypher';
+import { createCypherPlanner, planFileOutcome } from './cypher';
 
 verifyWritePlannerContract('createCypherPlanner', () => createCypherPlanner());
 
@@ -54,7 +54,10 @@ function edge(
   return { type, fromLabel, fromKey, toLabel, toKey, properties };
 }
 
-function replace(nodes: readonly NodeRow[], edges: readonly EdgeRow[] = []): WriteOp {
+type ReplaceFileOp = Extract<WriteOp, { kind: 'replace-file' }>;
+type DeleteFileOp = Extract<WriteOp, { kind: 'delete-file' }>;
+
+function replace(nodes: readonly NodeRow[], edges: readonly EdgeRow[] = []): ReplaceFileOp {
   return { kind: 'replace-file', file: FILE, seq: 7, revision_id: 'r1', nodes, edges };
 }
 
@@ -92,6 +95,12 @@ const deleteGuard = (carry: string): string =>
   'UNWIND CASE WHEN f IS NULL OR coalesce(f.code_seq, -1) < $seq THEN [1] ELSE [] END AS _ok';
 /** What the sweep binds for the clauses after it: its result and its scaffold counts. */
 const SWEPT = ', removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges';
+// Controller decision 200 (sprint 83): replace-file's and delete-file's statement first reads the
+// FILE by its key (a parameter, INV-9, INV-22), and answers one row, these columns in this order.
+const OUTCOME_READ = 'OPTIONAL MATCH (f:FILE {path: $file})';
+const STATEMENT_RETURN =
+  /RETURN outcome, (?:\w+ AS )?storedSeq, written, removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges$/;
+const OUTCOME_RETURN = /RETURN outcome, (?:\w+ AS )?storedSeq, (?:\w+ AS )?written$/;
 
 // BMO-158 (controller decisions 194 and 196, option A): the linear sweep, written from C-STORE
 // INV-25 as amended (the greatest fixpoint: D is what the candidates reach over ALIAS_OF, a root is
@@ -265,17 +274,18 @@ describe('planScopeDelete', () => {
 });
 
 describe('plan(replace-file): one statement', () => {
-  it('opens with the seq guard, the touched SYMBOLs, the scope delete, a count(*) barrier and the guard again', () => {
+  it('opens with the outcome head, then the seq guard, the touched SYMBOLs, the scope delete, a count(*) barrier and the guard again (decision 200)', () => {
     // Review fix (INV-13, INV-20): the FILE and the seq are checked inside the one statement, before
     // the delete and again before any write, so a missing FILE or a stale seq writes nothing.
     // INV-25: the SYMBOLs the file's nodes reach are collected before the scope delete removes
     // those edges, and ride its aggregate as one list (collect DISTINCT: none when no node matched).
+    // Decision 200: the outcome head reads the FILE first, by its key as a parameter; the chain
+    // follows it whole, once, and the statement answers its one row last.
     const stmt = only(replace([]));
-    expect(
-      stmt.cypher.startsWith(
-        `${REPLACE_GUARD} ${TOUCHED} ${SCOPE_THEN_TOUCHED} ${REPLACE_GUARD}${CARRY_TOUCHED} `,
-      ),
-    ).toBe(true);
+    const chain = `${REPLACE_GUARD} ${TOUCHED} ${SCOPE_THEN_TOUCHED} ${REPLACE_GUARD}${CARRY_TOUCHED} `;
+    expect(stmt.cypher.startsWith(`${OUTCOME_READ} `)).toBe(true);
+    expect(count(stmt.cypher, chain)).toBe(1);
+    expect(stmt.cypher).toMatch(STATEMENT_RETURN);
     expect(stmt.params['file']).toBe('src/a.ts');
     expect(stmt.params['seq']).toBe(7);
   });
@@ -350,13 +360,11 @@ describe('plan(replace-file): one statement', () => {
       },
     };
     const stmt = only(replace([fileRow]));
-    expect(
-      stmt.cypher.endsWith(
-        `${SWEEP} ${REPLACE_GUARD}${SWEPT} SET f += $fileProps, f.status = $status, ` +
-          'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ' +
-          `RETURN f.version AS version${SWEPT}`,
-      ),
-    ).toBe(true);
+    expect(stmt.cypher).toContain(
+      `${SWEEP} ${REPLACE_GUARD}${SWEPT} SET f += $fileProps, f.status = $status, ` +
+        'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ',
+    );
+    expect(stmt.cypher).toMatch(STATEMENT_RETURN);
     expect(stmt.params['fileProps']).toEqual({ interface_hash: 'h1', loc: 12 });
     expect(stmt.params['status']).toBe('ready');
     expect(stmt.params['seq']).toBe(7);
@@ -582,13 +590,17 @@ describe('plan(delete-file)', () => {
     // MATCH did not stop the delete on falkordb v4.20.4), and the FILE's SET runs through FOREACH
     // (SET on a null f is an error there, not a no-op). Both checked live on cpg-test.
     // INV-25: the touched SYMBOLs before the scope delete, the sweep (no SYMBOL rows) after it.
+    // Decision 200: the outcome head first, the chain whole after it, the one row last.
     const guard = deleteGuard;
     const stmt = only({ kind: 'delete-file', file: FILE, seq: 9 });
-    expect(stmt.cypher).toBe(
+    const chain =
       `${guard('')} ${TOUCHED} ${SCOPE_THEN_TOUCHED} ${guard(CARRY_TOUCHED)} ${SWEEP} ` +
-        `${guard(SWEPT)} FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
-        `SET x.code_seq = $seq, x.code_revision_id = null) RETURN $seq AS seq${SWEPT}`,
-    );
+      `${guard(SWEPT)} FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
+      'SET x.code_seq = $seq, x.code_revision_id = null) ';
+    expect(stmt.cypher.startsWith(`${OUTCOME_READ} `)).toBe(true);
+    expect(count(stmt.cypher, chain)).toBe(1);
+    expect(stmt.cypher.indexOf(chain)).toBeGreaterThan(0);
+    expect(stmt.cypher).toMatch(STATEMENT_RETURN);
     expect(stmt.params).toEqual({ file: 'src/a.ts', symbols: [], seq: 9 });
   });
 
@@ -600,6 +612,132 @@ describe('plan(delete-file)', () => {
     expect(codeOf(() => planner.plan({ kind: 'delete-file', file: FILE, seq: 1.5 }))).toBe(
       'WRITE_SHAPE_VIOLATION',
     );
+  });
+});
+
+// Controller decision 200 (sprint 83): what the outcome head compares, bound as parameters. The
+// resolve output is decisions 138 and 148's (05-contracts.yaml C-STORE amended_by): CALLS, IMPORTS
+// and INHERITS_FROM rows merged per (source, type, target) with null-pruned properties, a later
+// row's value winning; the carrier of each file-owned row by key, null-pruned, a row holding none
+// left out. Whether the head compares them right is the cpg-test suites' (both stores, live).
+const symbol = (fqn: string, extra: Record<string, unknown> = {}): NodeRow => ({
+  label: 'SYMBOL',
+  key: fqn,
+  properties: { fqn, ...extra },
+});
+/** One entry of the resolveEdges parameter, its target a SYMBOL (keyed by fqn). */
+const resolveEdge = (
+  i: number,
+  from: string,
+  type: string,
+  key: string,
+  props: Record<string, unknown>,
+): Record<string, unknown> => ({ i, from, type, label: 'SYMBOL', key, keyProp: 'fqn', props });
+
+describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 200)', () => {
+  const C1 = id('CALL', 'c1');
+  const C2 = id('CALL', 'c2');
+  const I1 = id('IMPORT', 'i1');
+  const T1 = id('TYPE_DECL', 'T');
+  const M = id('METHOD', 'm');
+  const nodes: readonly NodeRow[] = [
+    row('CALL', C1, { resolution_status: 'unresolved', resolution_reason: null }),
+    row('IMPORT', I1, { resolution_status: ['', 'unresolved'], target_module: null }),
+    row('METHOD', M, { name: 'm' }),
+    // An identity row is never file-owned: its carrier-named property is no carrier.
+    symbol('p.f', { resolution_status: 'resolved' }),
+    row('TYPE_DECL', T1),
+    row('CALL', C2, { resolution_reason: 'no-definition' }),
+    symbol('p.g'),
+    symbol('p.B'),
+  ];
+  const edges: readonly EdgeRow[] = [
+    edge('CALLS', 'CALL', C1, 'SYMBOL', 'p.f', { status: 'resolved', confidence: null }),
+    edge('DECLARES', 'METHOD', M, 'IMPORT', I1),
+    edge('IMPORTS', 'IMPORT', I1, 'SYMBOL', 'p.g', { status: 'resolved' }),
+    edge('CALLS', 'CALL', C1, 'SYMBOL', 'p.f', { reason: 'x', status: 'ambiguous' }),
+    edge('INHERITS_FROM', 'TYPE_DECL', T1, 'SYMBOL', 'p.B', { relation: 'extends' }),
+    edge('CALLS', 'CALL', C2, 'SYMBOL', 'p.f'),
+  ];
+  const RESOLVE_EDGES = [
+    resolveEdge(0, C1, 'CALLS', 'p.f', { status: 'ambiguous', reason: 'x' }),
+    resolveEdge(1, I1, 'IMPORTS', 'p.g', { status: 'resolved' }),
+    resolveEdge(2, T1, 'INHERITS_FROM', 'p.B', { relation: 'extends' }),
+    resolveEdge(3, C2, 'CALLS', 'p.f', {}),
+  ];
+  const CARRIERS = [
+    { id: C1, resolution_status: 'unresolved' },
+    { id: I1, resolution_status: ['', 'unresolved'] },
+    { id: C2, resolution_reason: 'no-definition' },
+  ];
+  const op = replace(nodes, edges);
+
+  it('plan(replace-file) binds revision_id, resolveEdges and carriers beside file and seq', () => {
+    const { params } = only(op);
+    expect([params['file'], params['seq'], params['revision_id']]).toEqual(['src/a.ts', 7, 'r1']);
+    expect(params['resolveEdges']).toStrictEqual(RESOLVE_EDGES);
+    expect(params['carriers']).toStrictEqual(CARRIERS);
+  });
+
+  it('planFileOutcome binds those same values and no others, with its timeout, readOnly false', () => {
+    expect(planFileOutcome(op, 1234)).toStrictEqual({
+      cypher: expect.any(String),
+      params: {
+        file: 'src/a.ts',
+        seq: 7,
+        revision_id: 'r1',
+        resolveEdges: RESOLVE_EDGES,
+        carriers: CARRIERS,
+      },
+      timeoutMs: 1234,
+      readOnly: false,
+    });
+    expect(planFileOutcome({ kind: 'delete-file', file: FILE, seq: 9 }, 55)).toStrictEqual({
+      cypher: expect.any(String),
+      params: { file: 'src/a.ts', seq: 9 },
+      timeoutMs: 55,
+      readOnly: false,
+    });
+  });
+
+  it('planFileOutcome reads an op the planner refuses: repeated rows, the later one winning; a label outside the schema keys nothing', () => {
+    const refused = replace(
+      [
+        row('CALL', C1, { resolution_status: 'unresolved' }),
+        row('CALL', C2),
+        row('CALL', C1, { resolution_reason: 'no-definition' }),
+      ],
+      [
+        edge('CALLS', 'CALL', C1, 'SYMBOL', 'p.f', { status: 'resolved' }),
+        edge('CALLS', 'CALL', C1, illTyped('NOPE'), 'p.f'),
+      ],
+    );
+    expect(codeOf(() => createCypherPlanner().plan(refused))).not.toBe('no throw');
+    const { params } = planFileOutcome(refused, 1);
+    expect(params['carriers']).toStrictEqual([{ id: C1, resolution_reason: 'no-definition' }]);
+    expect(params['resolveEdges']).toStrictEqual([
+      resolveEdge(0, C1, 'CALLS', 'p.f', { status: 'resolved' }),
+      { i: 1, from: C1, type: 'CALLS', label: 'NOPE', key: 'p.f', keyProp: null, props: {} },
+    ]);
+  });
+
+  it("planFileOutcome is plan()'s outcome head, answering outcome, storedSeq and written; no DELETE, no value of the op (INV-6, INV-9)", () => {
+    const hostile = "x') DETACH DELETE n RETURN 1 //";
+    const hostileOp = replace(
+      [row('CALL', C1, { resolution_reason: hostile }), symbol(hostile)],
+      [edge('CALLS', 'CALL', C1, 'SYMBOL', hostile, { reason: hostile })],
+    );
+    const del: DeleteFileOp = { kind: 'delete-file', file: FILE, seq: 9 };
+    for (const fileOp of [op, hostileOp, del]) {
+      const { cypher } = planFileOutcome(fileOp, 1);
+      expect(cypher.startsWith(`${OUTCOME_READ} `)).toBe(true);
+      expect(cypher).toMatch(OUTCOME_RETURN);
+      expect(cypher).not.toMatch(/DELETE/);
+      expect(cypher).not.toContain(hostile);
+      const head = cypher.slice(0, cypher.lastIndexOf(' RETURN '));
+      // The planned statement opens with the same head, so the two answer alike.
+      expect(only(fileOp).cypher.startsWith(`${head} `)).toBe(true);
+    }
   });
 });
 

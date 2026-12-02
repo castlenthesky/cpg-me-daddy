@@ -3,8 +3,9 @@
 // CLI's query path cannot run on the 6381 harness: openCpgStore refuses that port (C-STORE, C-CLI
 // I-16), so this suite needs cpg-dev and runs only when THIS checkout's `bun run db:dev:up` started
 // it: the record it wrote (node_modules/.cache/cpg/falkordb-dev.json) must match GET cpg:dev:instance
-// over 6382, else the suite is skipped (nothing else is ever dialled; 6379 never). Each graph key it
-// touches is `cpg_e2e_<hex>`, made by the suite, and deleted after it.
+// over 6382, else the suite is skipped (nothing else is ever dialled; 6379 never), or fails when
+// CPG_DEV_FALKORDB_REQUIRED is 1, as the CI falkordb job sets it (sprint 83, controller decision
+// 200c). Each graph key it touches is `cpg_e2e_<hex>`, made by the suite, and deleted after it.
 //
 // Acceptance: "`cpg query "<cypher>"` uses RO_QUERY; rows on stdout (formatTable with alignment
 // asserted via indexOf) or --format=json; `-- N row(s) in X ms` on stderr; a write clause is refused
@@ -70,11 +71,39 @@ s.on('data', (c) => {
 });
 `;
 
-function devAvailable(): boolean {
-  const nonce = recordedDevNonce();
-  if (nonce === undefined) return false;
-  const probe = spawnSync(process.execPath, ['-e', PROBE], { encoding: 'utf8', timeout: 5000 });
-  return probe.status === 0 && probe.stdout === nonce;
+interface ProbeAnswer {
+  readonly status: number | null;
+  readonly stdout: string;
+}
+
+function probeDev(): ProbeAnswer {
+  return spawnSync(process.execPath, ['-e', PROBE], { encoding: 'utf8', timeout: 5000 });
+}
+
+/**
+ * Whether this suite runs: this checkout's record names 127.0.0.1:6382 and GET cpg:dev:instance
+ * there answers its nonce (nothing is dialled without a record). Otherwise false, the suite
+ * skipped; but when CPG_DEV_FALKORDB_REQUIRED is '1' (the CI falkordb job, sprint 83, controller
+ * decision 200c) an error naming why, so the suite fails instead. Only '1' means required.
+ */
+function devAvailable(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  nonce: string | undefined = recordedDevNonce(),
+  probe: () => ProbeAnswer = probeDev,
+): boolean {
+  const refuse = (why: string): false => {
+    if (env['CPG_DEV_FALKORDB_REQUIRED'] === '1') {
+      throw new Error(`CPG_DEV_FALKORDB_REQUIRED is 1, but ${why}`);
+    }
+    return false;
+  };
+  if (nonce === undefined) return refuse('this checkout has no cpg-dev record for 127.0.0.1:6382');
+  const answer = probe();
+  if (answer.status !== 0) return refuse('GET cpg:dev:instance on 127.0.0.1:6382 did not answer');
+  if (answer.stdout !== nonce) {
+    return refuse('the instance on 127.0.0.1:6382 is not the one this checkout started');
+  }
+  return true;
 }
 
 /** One RESP reply at `at`: [value, next offset], or undefined while it is incomplete. */
@@ -198,6 +227,52 @@ async function cli(
 const at = (graph: string): string[] => ['--port', String(PORT), '--graph', graph];
 const ROW_COUNT = /^-- (\d+) row\(s\) in \d+\.\d ms$/;
 const REPO_SCRIPT = /\bbun\b|\bnpm\b|\bnpx\b|tools\//;
+
+// Sprint 83 (controller decision 200c): the CI falkordb job starts cpg-dev and sets
+// CPG_DEV_FALKORDB_REQUIRED=1, so a missing or foreign instance fails this suite there. These need
+// no FalkorDB; their probe is a stand-in that records whether it was asked.
+describe('the cpg-dev suite runs, skips or, when required, fails (no FalkorDB needed)', () => {
+  const asked: string[] = [];
+  const answers =
+    (status: number | null, stdout: string): (() => ProbeAnswer) =>
+    () => {
+      asked.push(stdout);
+      return { status, stdout };
+    };
+
+  it('runs only when the instance answers the recorded nonce, required or not', () => {
+    for (const env of [{}, { CPG_DEV_FALKORDB_REQUIRED: '1' }]) {
+      expect(devAvailable(env, 'n1', answers(0, 'n1'))).toBe(true);
+    }
+  });
+
+  it('skips when not required: no record (nothing dialled), no answer, another nonce', () => {
+    for (const value of [undefined, '0', '', 'true', 'yes']) {
+      const env = { CPG_DEV_FALKORDB_REQUIRED: value };
+      asked.length = 0;
+      expect([
+        devAvailable(env, undefined, answers(0, 'unasked')),
+        devAvailable(env, 'n1', answers(1, '')),
+        devAvailable(env, 'n1', answers(null, 'n1')),
+        devAvailable(env, 'n1', answers(0, 'n2')),
+      ]).toEqual([false, false, false, false]);
+      expect(asked).toEqual(['', 'n1', 'n2']);
+    }
+  });
+
+  it('throws, naming why, where it would skip when CPG_DEV_FALKORDB_REQUIRED is 1', () => {
+    const env = { CPG_DEV_FALKORDB_REQUIRED: '1' };
+    expect(() => devAvailable(env, undefined, answers(0, 'n1'))).toThrow(
+      'CPG_DEV_FALKORDB_REQUIRED is 1, but this checkout has no cpg-dev record for 127.0.0.1:6382',
+    );
+    expect(() => devAvailable(env, 'n1', answers(1, ''))).toThrow(
+      'GET cpg:dev:instance on 127.0.0.1:6382 did not answer',
+    );
+    expect(() => devAvailable(env, 'n1', answers(0, 'n2'))).toThrow(
+      'the instance on 127.0.0.1:6382 is not the one this checkout started',
+    );
+  });
+});
 
 describe.skipIf(!devAvailable())('cpg query and cpg doctor on cpg-dev (127.0.0.1:6382)', () => {
   let ws = '';

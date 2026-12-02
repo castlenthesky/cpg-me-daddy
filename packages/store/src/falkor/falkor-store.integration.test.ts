@@ -30,14 +30,28 @@ import {
 } from '../../test/support/graph-store-contract';
 import { assertGraphInvariants } from '../../test/support/invariants';
 import { assertSchemaConformance } from '../../test/support/schema-conformance';
-import type { AuditEntry, Properties } from '../contract';
+import type { AuditEntry, Properties, WriteOp } from '../contract';
 import { storeErrorCode } from '../error';
 import { bootstrapSchema } from './bootstrap';
 import { createCypherPlanner } from './cypher';
 import { createFalkorStore } from './falkor-store';
-import type { FalkorStore } from './types';
+import type { FalkorGraphClient, FalkorStore, QueryOptions } from './types';
 
 const available = harnessAvailable();
+
+/** The columns of a replace-file's or delete-file's one row (controller decision 200). */
+const STATEMENT_COLUMNS = [
+  'outcome',
+  'removedSymbolIds',
+  'storedSeq',
+  'sweepScaffoldEdges',
+  'sweepScaffoldNodes',
+  'written',
+];
+/** A reply statistics line that reports a write. */
+const WROTE = /^\w+ (created|deleted|set|added|removed): [1-9]/;
+/** A reply statistics line that reports a node, edge or label created or deleted. */
+const CREATED_OR_DELETED = /^(Nodes|Relationships|Labels) (created|deleted|added|removed): [1-9]/;
 
 describe('the integration harness refuses a foreign instance (no FalkorDB needed)', () => {
   it('dials 6381 only: 6379 (the owner) and 6382 (cpg-dev) are refused', () => {
@@ -221,7 +235,9 @@ describe.skipIf(!available)('FalkorStore on a seeded graph (INV-25, decision 176
     }
   });
 
-  it('the planned statement at a stale seq returns no row and changes nothing, the sweep included (INV-13, INV-25)', async () => {
+  // Controller decision 200 (sprint 83): the planned statement decides its own outcome and always
+  // answers ONE row naming it, the stored seq it read, and whether the write ran (written 1 or 0).
+  it('the planned statement answers one row; not applied, it writes nothing, the sweep included (INV-13, INV-25, decision 200)', async () => {
     const graph = await openTestGraph('falkor-store stale statement');
     const store = createFalkorStore({ client: graph.client });
     try {
@@ -229,28 +245,50 @@ describe.skipIf(!available)('FalkorStore on a seeded graph (INV-25, decision 176
       await store.open();
       await store.write(f.TREE);
       await store.write(f.writeA(2));
-      const state = async (): Promise<unknown[]> => [
-        await store.readFile(f.wp('a.py')),
-        (await store.nodeKeys('SYMBOL')).toSorted(),
-      ];
+      const state = async (): Promise<{ graph: unknown; seqs: Record<string, number> }> => ({
+        graph: await store.readAll(),
+        seqs: Object.fromEntries((await store.fileStates()).map((s) => [s.file, s.seq])),
+      });
       const before = await state();
-      // FalkorStore answers a stale seq from its pre-read and never sends the statement. Sent here,
-      // only the guard after each aggregate stops it. Either write would orphan S_A and S_F.
-      const stale = [
-        f.del('a.py', 2),
-        f.replace('a.py', 2, f.REV_A2, [f.moduleRow(f.A_MOD, 'a.py', f.REV_A2, 'a')]),
+      const C_MOD = 'file:pkg/c.py:MODULE:$root';
+      // Sent alone, a stale write would orphan S_A and S_F; pkg/c.py has no FILE.
+      const notApplied: readonly (readonly [WriteOp, string, number | null])[] = [
+        [f.del('a.py', 2), 'stale-seq', 2],
+        [
+          f.replace('a.py', 2, f.REV_A2, [f.moduleRow(f.A_MOD, 'a.py', f.REV_A2, 'a')]),
+          'stale-seq',
+          2,
+        ],
+        [
+          f.replace('pkg/c.py', 3, f.REV_A, [f.moduleRow(C_MOD, 'pkg/c.py', f.REV_A, 'c')]),
+          'no-file',
+          null,
+        ],
       ];
       const planner = createCypherPlanner();
-      for (const op of stale) {
+      for (const [op, outcome, storedSeq] of notApplied) {
         const [stmt] = planner.plan(op).statements;
         // oxlint-disable-next-line no-await-in-loop -- each statement runs on the graph the last left
-        const reply = await graph.client.query(stmt?.cypher ?? '', stmt?.params);
-        expect(reply.data).toEqual([]);
-        expect(
-          reply.meta.filter((line) => /^\w+ (created|deleted|set|added|removed): [1-9]/.test(line)),
-        ).toEqual([]);
+        const reply = await graph.client.query<Record<string, unknown>>(
+          stmt?.cypher ?? '',
+          stmt?.params,
+        );
+        expect(reply.data).toHaveLength(1);
+        const [row] = reply.data;
+        expect(Object.keys(row ?? {}).toSorted()).toEqual(STATEMENT_COLUMNS);
+        expect(row).toMatchObject({ outcome, storedSeq, written: 0 });
+        expect(reply.meta.filter((line) => WROTE.test(line))).toEqual([]);
       }
       expect(await state()).toEqual(before);
+      // revision-unchanged (decision 98): the stored seq advances, and nothing else is written.
+      const [unchanged] = planner.plan(f.writeA(3)).statements;
+      const reply = await graph.client.query(unchanged?.cypher ?? '', unchanged?.params);
+      expect(reply.data).toEqual([
+        expect.objectContaining({ outcome: 'revision-unchanged', storedSeq: 2, written: 0 }),
+      ]);
+      expect(reply.meta.filter((line) => CREATED_OR_DELETED.test(line))).toEqual([]);
+      expect(await state()).toEqual({ graph: before.graph, seqs: { ...before.seqs, 'a.py': 3 } });
+      expect(before.seqs['a.py']).toBe(2);
       await assertSchemaConformance(graph.client, { requireIndexes: true });
       await assertGraphInvariants(graph.client);
     } finally {
@@ -421,6 +459,96 @@ const edgeOrder = (
   b: { source: string; type?: string; target: string },
 ): number =>
   units(a.source, b.source) || units(a.type ?? '', b.type ?? '') || units(a.target, b.target);
+
+/** `client` that records the name of every method FalkorStore calls on it, in order. */
+function counting(client: FalkorGraphClient): { client: FalkorGraphClient; sent: string[] } {
+  const sent: string[] = [];
+  return {
+    sent,
+    client: {
+      graphName: client.graphName,
+      query<T>(cypher: string, params?: Readonly<Record<string, unknown>>, opts?: QueryOptions) {
+        sent.push('query');
+        return client.query<T>(cypher, params, opts);
+      },
+      roQuery<T>(cypher: string, params?: Readonly<Record<string, unknown>>, opts?: QueryOptions) {
+        sent.push('roQuery');
+        return client.roQuery<T>(cypher, params, opts);
+      },
+      raw<T>(args: readonly string[]) {
+        sent.push('raw');
+        return client.raw<T>(args);
+      },
+      listGraphs() {
+        sent.push('listGraphs');
+        return client.listGraphs();
+      },
+      dropGraph() {
+        sent.push('dropGraph');
+        return client.dropGraph();
+      },
+      close: () => client.close(),
+    },
+  };
+}
+
+// Controller decision 200 (sprint 83; U5.1.2, BMO-67): a replace-file and a delete-file are each
+// ONE command to FalkorDB, whatever the outcome: counted at the client seam, never timed. Each
+// outcome is the one the contract suite gives both stores (C-STORE; MemoryStore the reference).
+describe.skipIf(!available)('FalkorStore: one round trip per file op (decision 200)', () => {
+  it('replace-file and delete-file each send exactly one query, in every outcome', async () => {
+    const graph = await openTestGraph('falkor-store round trips');
+    const { client, sent } = counting(graph.client);
+    const store = createFalkorStore({ client });
+    try {
+      await bootstrapSchema(graph.client);
+      await store.open();
+      await store.write(f.TREE);
+      // A file-owned row naming another file: the planner refuses the op (OWNERSHIP_VIOLATION).
+      const stray = f.methodRow('file:pkg/b.py:METHOD:stray', 'a.py', f.REV_B, 'stray');
+      const strayC = f.methodRow('file:pkg/c.py:METHOD:stray', 'a.py', f.REV_B, 'stray');
+      const cModule = f.moduleRow('file:pkg/c.py:MODULE:$root', 'pkg/c.py', f.REV_A, 'c');
+      const steps: readonly (readonly [string, WriteOp, string])[] = [
+        ['a first replace-file', f.writeA(1), 'applied'],
+        ['b.py with its resolve output', f.resolvedB(2), 'applied'],
+        ['the same revision and output', f.resolvedB(3), 'revision-unchanged'],
+        ['the same revision, an edge dropped', f.resolvedB(4, f.CARRIER, [f.CALLS_F]), 'applied'],
+        ['a stale replace-file', f.resolvedB(4), 'stale-seq'],
+        ['no FILE', f.replace('pkg/c.py', 1, f.REV_A, [cModule]), 'WRITE_SHAPE_VIOLATION'],
+        ['refused, stale', f.resolvedB(4, f.CARRIER, [f.CALLS_F], [stray]), 'stale-seq'],
+        [
+          'refused, revision and output unchanged',
+          f.resolvedB(5, f.CARRIER, [f.CALLS_F], [stray]),
+          'revision-unchanged',
+        ],
+        ['refused, no FILE', f.replace('pkg/c.py', 1, f.REV_A, [strayC]), 'WRITE_SHAPE_VIOLATION'],
+        ['refused, would apply', f.resolvedB(6, f.CARRIER, [], [stray]), 'OWNERSHIP_VIOLATION'],
+        ['a stale delete-file', f.del('a.py', 1), 'stale-seq'],
+        ['a delete-file', f.del('a.py', 2), 'applied'],
+        ['a delete-file with no FILE', f.del('pkg/c.py', 1), 'applied'],
+      ];
+      const seen: unknown[] = [];
+      for (const [name, op] of steps) {
+        sent.length = 0;
+        // oxlint-disable-next-line no-await-in-loop -- each write runs on the graph the last left
+        const outcome = await store.write(op).then(
+          (receipt) => (receipt.applied ? 'applied' : receipt.notApplied?.reason),
+          (error: unknown) => storeErrorCode(error),
+        );
+        seen.push([name, outcome, [...sent]]);
+      }
+      expect(seen).toEqual(steps.map(([name, , outcome]) => [name, outcome, ['query']]));
+      await assertSchemaConformance(graph.client, { requireIndexes: true });
+      await assertGraphInvariants(graph.client);
+    } finally {
+      try {
+        await graph.client.dropGraph();
+      } finally {
+        await store.close();
+      }
+    }
+  });
+});
 
 describe.skipIf(!available)('FalkorStore.readAll on cpg-test (decision 198a)', () => {
   it('reads in the order rule, and every window size reads the same payload, gaps included', async () => {

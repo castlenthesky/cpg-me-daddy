@@ -10,6 +10,11 @@
 // SEAT (each throws `not yet implemented (<story>)`):
 //   - planOverlay (U10): the overlay job's own plan.
 //   - merge-filesystem moves (U5.1.1 follow-up): MemoryStore's moves are a SEAT too (U4).
+//   - planFileOutcome (U5 S3, BMO-67, controller decision 200). With it, replace-file's and
+//     delete-file's one statement decides its own outcome (no FILE, stale-seq, revision-unchanged
+//     as decisions 138 and 148 compare the resolve output, applied) before anything is written,
+//     and answers ONE row: outcome, storedSeq, written, removedSymbolIds, sweepScaffoldNodes,
+//     sweepScaffoldEdges. Until then they answer the pre-S3 rows (a row only when they wrote).
 
 import type { EdgeType, EdgeTypeSpec, NodeLabel, NodeLabelSpec } from '@cpg/model';
 import {
@@ -237,6 +242,36 @@ const SWEPT = ', removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges';
 const deleteGuard = (carry = ''): string =>
   `OPTIONAL MATCH (f:FILE {path: $file}) WITH f${carry} ` +
   `UNWIND CASE WHEN f IS NULL OR coalesce(f.${FILE_CODE_SEQ}, -1) < $seq THEN [1] ELSE [] END AS _ok`;
+
+/**
+ * SEAT (U5 refinement S3, BMO-67; controller decision 200): the outcome statement alone, for a
+ * replace-file or delete-file the planner refuses. FalkorStore sends it in place of the plan, so
+ * such an op is still answered stale-seq, revision-unchanged or no FILE before its refusal, as
+ * MemoryStore answers those before it validates rows; the store throws the refusal only when this
+ * statement answers applied.
+ *
+ * One statement, readOnly false (a revision-unchanged answer advances the FILE's code seq,
+ * decision 98), carrying `timeoutMs`. It reads the op only into parameters, so it never throws on
+ * rows the planner refuses. Parameters: file and seq; for a replace-file also revision_id,
+ * resolveEdges and carriers, the values plan() binds for the same op:
+ * - resolveEdges: the op's CALLS, IMPORTS and INHERITS_FROM rows merged per (fromKey, type,
+ *   toLabel, toKey) in first-seen order, each { i (its index), from, type, label, key, keyProp
+ *   (the label's declared key property, null for a label the schema lacks), props (the rows'
+ *   properties null-pruned, a later row's value winning) } (decision 138);
+ * - carriers: per file-owned row key in first-seen order, the later row winning, { id, and each of
+ *   resolution_status, resolution_reason, target_module the row holds non-null }, a row holding
+ *   none left out (decisions 148, 155).
+ * It returns ONE row: outcome ('no-file' | 'stale-seq' | 'revision-unchanged' | 'applied'; a
+ * delete-file only 'stale-seq' | 'applied'), storedSeq (the code seq it read on the FILE, null
+ * when none) and written 0. It contains no DELETE (INV-6) and no value of the op (INV-9).
+ */
+export function planFileOutcome(
+  op: ReplaceFileOp | DeleteFileOp,
+  timeoutMs: number,
+): CypherStatement {
+  // SEAT: U5 S3 (controller decision 200)
+  throw notImplemented('U5 S3', `planFileOutcome(${op.kind}, ${timeoutMs} ms)`);
+}
 const ORPHAN_SWEEP =
   'WITH _touched + $symbols AS _cands CREATE (_a) WITH _a, _cands ' +
   'CALL { WITH _cands UNWIND _cands AS _fqn MATCH (_c:SYMBOL {fqn: _fqn}) ' +

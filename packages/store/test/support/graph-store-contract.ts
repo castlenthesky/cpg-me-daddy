@@ -255,6 +255,54 @@ const B_EDGES: readonly EdgeRow[] = [
   e('SOURCE_FILE', MOD(B_MOD), FILE('pkg/b.py')),
 ];
 const writeB = (seq: number): WriteOp => replace('pkg/b.py', seq, REV_B, B_ROWS, B_EDGES);
+
+// Controller decision 200 (sprint 83): b.py with a whole resolve output (decisions 138, 148, 155):
+// the CALLS and IMPORTS edges into a.py's f, and the IMPORT's resolution carrier (one entry per
+// bound name, '' for a name whose answer wrote an edge).
+const B_IMPORT = 'file:pkg/b.py:IMPORT:$root:0';
+const IMP = (key: string): End => ['IMPORT', key];
+const CARRIER: Properties = {
+  resolution_status: ['', 'unresolved'],
+  resolution_reason: ['', 'name-not-exported'],
+  target_module: ['', 'a.py'],
+};
+const importRow = (carrier: Properties): NodeRow => ({
+  label: 'IMPORT',
+  key: B_IMPORT,
+  properties: {
+    source_text: 'from a import f, g',
+    imported_names: ['f', 'g'],
+    is_type_only: false,
+    ...common('pkg/b.py', REV_B),
+    ...carrier,
+  },
+});
+const CALLS_F = e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved' });
+const IMPORTS_F = e('IMPORTS', IMP(B_IMPORT), SYM(S_F), { status: 'resolved' });
+/**
+ * b.py at REV_B: `resolve` as its resolve edges, `carrier` on its IMPORT, `call` merged into its
+ * CALL row's properties, and `extra` rows.
+ */
+const resolvedB = (
+  seq: number,
+  carrier: Properties = CARRIER,
+  resolve: readonly EdgeRow[] = [CALLS_F, IMPORTS_F],
+  extra: readonly NodeRow[] = [],
+  call: Properties = {},
+): ReplaceOp =>
+  replace(
+    'pkg/b.py',
+    seq,
+    REV_B,
+    [
+      ...B_ROWS.map((row) =>
+        row.key === B_CALL ? { ...row, properties: { ...row.properties, ...call } } : row,
+      ),
+      importRow(carrier),
+      ...extra,
+    ],
+    [...B_EDGES.filter((edge) => edge.type !== 'CALLS'), ...resolve],
+  );
 /** The suite's fixtures, for a tier-specific test (the torn-batch test) that builds on them. */
 export const contractFixtures = {
   wp,
@@ -281,6 +329,9 @@ export const contractFixtures = {
   mergeFs,
   writeB,
   REV_B,
+  resolvedB,
+  CALLS_F,
+  CARRIER,
 } as const;
 const A_FILE_FS = {
   path: 'a.py',
@@ -1578,6 +1629,178 @@ export function verifyGraphStoreContract(
       for (const edge of first.edges) Object.assign(edge, { target: 'changed' });
       Reflect.set(first.nodes, first.nodes.length, gnode('extra', 'TAG', { name: 'extra' }));
       expect(ordered(await h.readAll())).toStrictEqual(ordered(seedWithout(new Set())));
+    });
+
+    // ── controller decision 200 (sprint 83): FalkorStore decides a file op's outcome inside its
+    // one statement; every outcome stays MemoryStore's (decisions 98, 138, 148, 155; INV-24) ──
+
+    /** TREE, a.py at seq 1, b.py with its whole resolve output at seq 2. */
+    const seedResolved = async (): Promise<void> => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      expect((await store.write(resolvedB(2))).applied).toBe(true);
+    };
+
+    it('the same revision and resolve output again: revision-unchanged, the seq advanced, nothing else written (decisions 98, 138, 148)', async () => {
+      await seedResolved();
+      const before = ordered(await h.readAll());
+      // INV-8: the setup's two replace-files are audited; an answer that is no write adds nothing.
+      const audit = store.auditLog();
+      // Edge rows merge as the write merges them, null-pruned, key order aside; a carrier property
+      // that is null is no carrier, and a node holding none is left out (decision 148).
+      const op = resolvedB(
+        3,
+        {
+          target_module: ['', 'a.py'],
+          resolution_reason: ['', 'name-not-exported'],
+          resolution_status: ['', 'unresolved'],
+        },
+        [
+          e('IMPORTS', IMP(B_IMPORT), SYM(S_F), { status: 'resolved', reason: null }),
+          e('CALLS', CALL(B_CALL), SYM(S_F), {}),
+          e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved', confidence: null }),
+        ],
+        [],
+        { resolution_status: null, resolution_reason: null },
+      );
+      expectNotApplied(await store.write(op), {
+        reason: 'revision-unchanged',
+        revision_id: REV_B,
+      });
+      expect((await stateOf('pkg/b.py'))?.seq).toBe(3);
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+      expect(store.auditLog()).toEqual(audit);
+    });
+
+    // Each op below has b.py's revision and differs from what is stored in its resolve output
+    // alone, so each is written: applied, FILE.version 2, its resolve edges as the op gives them.
+    const written: readonly (readonly [string, () => WriteOp, readonly string[]])[] = [
+      [
+        'a stored resolve edge the op drops (decision 138)',
+        () => resolvedB(3, CARRIER, [IMPORTS_F]),
+        [`IMPORTS ${B_IMPORT} -> ${S_F}`],
+      ],
+      [
+        'a resolve edge the op adds (decision 138)',
+        () =>
+          resolvedB(3, CARRIER, [
+            CALLS_F,
+            IMPORTS_F,
+            e('IMPORTS', IMP(B_IMPORT), SYM(S_A), { status: 'resolved' }),
+          ]),
+        [
+          `CALLS ${B_CALL} -> ${S_F}`,
+          `IMPORTS ${B_IMPORT} -> ${S_A}`,
+          `IMPORTS ${B_IMPORT} -> ${S_F}`,
+        ],
+      ],
+      [
+        'the same source and type to another target (decision 138)',
+        () =>
+          resolvedB(3, CARRIER, [
+            e('CALLS', CALL(B_CALL), SYM(S_A), { status: 'resolved' }),
+            IMPORTS_F,
+          ]),
+        [`CALLS ${B_CALL} -> ${S_A}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
+      ],
+      [
+        'one resolve edge property changed (decision 138)',
+        () =>
+          resolvedB(3, CARRIER, [
+            CALLS_F,
+            e('IMPORTS', IMP(B_IMPORT), SYM(S_F), { status: 'ambiguous' }),
+          ]),
+        [`CALLS ${B_CALL} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
+      ],
+      [
+        'a property the stored edge lacks (decision 138)',
+        () =>
+          resolvedB(3, CARRIER, [
+            e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved', confidence: 0.5 }),
+            IMPORTS_F,
+          ]),
+        [`CALLS ${B_CALL} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
+      ],
+      [
+        'one carrier list entry changed (decision 148)',
+        () => resolvedB(3, { ...CARRIER, resolution_reason: ['', 'module-not-found'] }),
+        [`CALLS ${B_CALL} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
+      ],
+      [
+        'the carrier dropped (decision 148)',
+        () => resolvedB(3, {}),
+        [`CALLS ${B_CALL} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
+      ],
+      [
+        'a carrier on a node that held none (decision 148)',
+        () =>
+          resolvedB(3, CARRIER, undefined, [], {
+            resolution_status: 'unresolved',
+            resolution_reason: 'no-definition',
+          }),
+        [`CALLS ${B_CALL} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
+      ],
+    ];
+    it.each(written)('the same revision with %s: written', async (_name, op, resolveLines) => {
+      await seedResolved();
+      expect(await store.write(op())).toMatchObject({ applied: true, statementCount: 1 });
+      expect((await fileOf('pkg/b.py'))?.properties['version']).toBe(2);
+      expect((await stateOf('pkg/b.py'))?.seq).toBe(3);
+      const { edges } = await store.readFile(wp('pkg/b.py'));
+      const resolveTypes = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
+      expect(edgeLines(edges.filter((edge) => resolveTypes.has(edge.type)))).toEqual(resolveLines);
+    });
+
+    it('rows and edges outside the resolve output play no part: still revision-unchanged (decision 148)', async () => {
+      await seedResolved();
+      const before = ordered(await h.readAll());
+      const op = resolvedB(3, CARRIER, undefined, [], { args_count: 4, range: '2:0-2:9' });
+      const changed = { ...op, edges: op.edges.filter((edge) => edge.type !== 'IN_SCOPE') };
+      expectNotApplied(await store.write(changed), {
+        reason: 'revision-unchanged',
+        revision_id: REV_B,
+      });
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+    });
+
+    it("an edge from another file into this file's SYMBOLs is never this file's (decision 138)", async () => {
+      await seedResolved();
+      // b.py's CALLS and IMPORTS end at S_F, which a.py defines; a.py's own resolve output is empty.
+      expectNotApplied(await store.write(writeA(3)), {
+        reason: 'revision-unchanged',
+        revision_id: REV_A,
+      });
+      expect((await stateOf('a.py'))?.seq).toBe(3);
+    });
+
+    it('an op the store refuses is still answered stale-seq, revision-unchanged or no FILE first, in that order (decision 200)', async () => {
+      await seedResolved();
+      // A file-owned row naming another file: OWNERSHIP_VIOLATION in either store's validation.
+      const stray = methodRow('file:pkg/b.py:METHOD:stray', 'a.py', REV_B, 'stray');
+      const before = ordered(await h.readAll());
+      // INV-8: the setup's two replace-files are audited; an answer that is no write adds nothing.
+      const audit = store.auditLog();
+      expectNotApplied(await store.write(resolvedB(2, CARRIER, undefined, [stray])), {
+        reason: 'stale-seq',
+        current: 2,
+      });
+      expectNotApplied(await store.write(resolvedB(4, CARRIER, undefined, [stray])), {
+        reason: 'revision-unchanged',
+        revision_id: REV_B,
+      });
+      expect((await stateOf('pkg/b.py'))?.seq).toBe(4);
+      const strayC = methodRow('file:pkg/c.py:METHOD:stray', 'a.py', REV_B, 'stray');
+      expect(await rejection(store.write(replace('pkg/c.py', 5, REV_B, [strayC])))).toBe(
+        'WRITE_SHAPE_VIOLATION',
+      );
+      // Applied, so the refusal itself: nothing written, the seq where the last answer left it.
+      expect(await rejection(store.write(resolvedB(5, CARRIER, [CALLS_F], [stray])))).toBe(
+        'OWNERSHIP_VIOLATION',
+      );
+      expect((await stateOf('pkg/b.py'))?.seq).toBe(4);
+      expect(await stateOf('pkg/c.py')).toBeUndefined();
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+      expect(store.auditLog()).toEqual(audit);
     });
   });
 }
