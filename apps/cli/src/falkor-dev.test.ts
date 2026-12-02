@@ -88,9 +88,11 @@ function probeDev(): ProbeAnswer {
  */
 function devAvailable(
   env: Readonly<Record<string, string | undefined>> = process.env,
-  nonce: string | undefined = recordedDevNonce(),
+  // A reader, not a value: an explicit undefined argument would take a value parameter's default.
+  readNonce: () => string | undefined = recordedDevNonce,
   probe: () => ProbeAnswer = probeDev,
 ): boolean {
+  const nonce = readNonce();
   const refuse = (why: string): false => {
     if (env['CPG_DEV_FALKORDB_REQUIRED'] === '1') {
       throw new Error(`CPG_DEV_FALKORDB_REQUIRED is 1, but ${why}`);
@@ -242,7 +244,7 @@ describe('the cpg-dev suite runs, skips or, when required, fails (no FalkorDB ne
 
   it('runs only when the instance answers the recorded nonce, required or not', () => {
     for (const env of [{}, { CPG_DEV_FALKORDB_REQUIRED: '1' }]) {
-      expect(devAvailable(env, 'n1', answers(0, 'n1'))).toBe(true);
+      expect(devAvailable(env, () => 'n1', answers(0, 'n1'))).toBe(true);
     }
   });
 
@@ -251,10 +253,10 @@ describe('the cpg-dev suite runs, skips or, when required, fails (no FalkorDB ne
       const env = { CPG_DEV_FALKORDB_REQUIRED: value };
       asked.length = 0;
       expect([
-        devAvailable(env, undefined, answers(0, 'unasked')),
-        devAvailable(env, 'n1', answers(1, '')),
-        devAvailable(env, 'n1', answers(null, 'n1')),
-        devAvailable(env, 'n1', answers(0, 'n2')),
+        devAvailable(env, () => undefined, answers(0, 'unasked')),
+        devAvailable(env, () => 'n1', answers(1, '')),
+        devAvailable(env, () => 'n1', answers(null, 'n1')),
+        devAvailable(env, () => 'n1', answers(0, 'n2')),
       ]).toEqual([false, false, false, false]);
       expect(asked).toEqual(['', 'n1', 'n2']);
     }
@@ -262,13 +264,13 @@ describe('the cpg-dev suite runs, skips or, when required, fails (no FalkorDB ne
 
   it('throws, naming why, where it would skip when CPG_DEV_FALKORDB_REQUIRED is 1', () => {
     const env = { CPG_DEV_FALKORDB_REQUIRED: '1' };
-    expect(() => devAvailable(env, undefined, answers(0, 'n1'))).toThrow(
+    expect(() => devAvailable(env, () => undefined, answers(0, 'n1'))).toThrow(
       'CPG_DEV_FALKORDB_REQUIRED is 1, but this checkout has no cpg-dev record for 127.0.0.1:6382',
     );
-    expect(() => devAvailable(env, 'n1', answers(1, ''))).toThrow(
+    expect(() => devAvailable(env, () => 'n1', answers(1, ''))).toThrow(
       'GET cpg:dev:instance on 127.0.0.1:6382 did not answer',
     );
-    expect(() => devAvailable(env, 'n1', answers(0, 'n2'))).toThrow(
+    expect(() => devAvailable(env, () => 'n1', answers(0, 'n2'))).toThrow(
       'the instance on 127.0.0.1:6382 is not the one this checkout started',
     );
   });
