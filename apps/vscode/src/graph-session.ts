@@ -7,7 +7,6 @@ import {
   analyze,
   type AnalyzeConfig,
   type AnalyzeResult,
-  type CpgEngine,
   type EngineConfig,
   type EngineSession,
   type WatchEvent,
@@ -22,6 +21,7 @@ import type {
   VerificationReport,
 } from '@cpg/model';
 import type { FilesystemProbe, SourceOpener } from './contract';
+import type { HostEngine } from './engine-protocol';
 import { serializeError } from './errors';
 import { PanelGraphHost } from './graph-host';
 import { GraphPanel, type PanelSurface } from './graph-panel';
@@ -48,7 +48,7 @@ export interface GraphSessionOptions {
    * into (stop-list 192, C-PARSE Q1). Absent: web-tree-sitter's own folder.
    */
   readonly runtimeDir?: string;
-  readonly createEngine: (config: EngineConfig) => CpgEngine;
+  readonly createEngine: (config: EngineConfig) => HostEngine;
   /** The workspace at `root`. */
   readonly fileSystem: WorkspaceFileSystem;
   readonly opener: SourceOpener;
@@ -90,7 +90,7 @@ interface Judge {
 /** What a started watch refreshes with: its configuration, its engine and its one session. */
 interface WatchResources {
   readonly workspace: WorkspaceConfig;
-  readonly engine: CpgEngine;
+  readonly engine: HostEngine;
   readonly session: EngineSession;
 }
 
