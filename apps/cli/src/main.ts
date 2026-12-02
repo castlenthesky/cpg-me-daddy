@@ -1,4 +1,8 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --max-semi-space-size=4
+// Controller decision 177a (BMO-155, spike 68): --max-semi-space-size=4 caps V8's young
+// generation, which sets the index's peak RSS (425 to 293 MB on yggdrasil). `env -S` splits the
+// flag because the Linux kernel passes everything after the interpreter as one argument.
+
 // The shebang wrapper: the one file that reads process.argv/env/stdio, and it assigns
 // process.exitCode and nothing else (never process.exit, so stdout always drains; I-3, I-4).
 // Exercised by tools/check-cli-bin.mjs, which spawns the built dist/main.js.
