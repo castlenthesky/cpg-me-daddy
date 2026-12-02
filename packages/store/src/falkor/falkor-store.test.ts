@@ -5,7 +5,7 @@
 // (packages/sink/src/file-writes.ts) as the reference for the not-applied receipts.
 
 import type { NodeLabel, WorkspacePath } from '@cpg/model';
-import { isWorkspacePath, NODE_LABELS } from '@cpg/model';
+import { isWorkspacePath, makeNodeId, NODE_LABELS } from '@cpg/model';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AuditEntry,
@@ -1552,6 +1552,20 @@ describe('readAll: the whole graph, paged by internal id windows (decision 198a)
     const payload = await gap.store.readAll();
     expect(payload.nodes.map((n) => n.id)).toEqual(['a.near', 'm.mid', 'z.far']);
     expect(windows(gap.calls, false)).toEqual(['0-5000', '5000-10000', '10000-15000']);
+    // Round two (review 9): queryTimeoutMs defaults to 30000 (FalkorStoreOptions).
+    for (const call of gap.calls) expect(call.opts?.timeoutMs).toBe(30_000);
+  });
+
+  // Round two (review 10): windows start at 0, not at the lowest id held.
+  it('windows start at internal id 0 even when the lowest id is far above it', async () => {
+    const { store, calls } = await openStore(
+      fakeGraph([
+        fnode(6000, ['TAG'], { name: 'six' }),
+        fnode(12_000, ['TAG'], { name: 'twelve' }),
+      ]),
+    );
+    expect((await store.readAll()).nodes.map((n) => n.id)).toEqual(['six', 'twelve']);
+    expect(windows(calls, false)).toEqual(['0-5000', '5000-10000', '10000-15000']);
   });
 
   it('an empty graph is the ceiling read alone', async () => {
@@ -1605,24 +1619,44 @@ describe('readAll: the whole graph, paged by internal id windows (decision 198a)
     ]);
   });
 
+  // Round two (review 5, 7): the refusal names the row (its labels and properties), and a key that
+  // is not a string is refused whatever the label, never coerced.
   it.each([
-    ['a node with no schema label', fnode(1, ['CPG'], { id: 'file:a.py:X', file: 'a.py' })],
-    ['an unlabelled node', fnode(1, [], { id: 'file:a.py:Y' })],
-    ['a co-labelled node without its id', fnode(1, ['CPG', 'METHOD'], { file: 'a.py' })],
-    ['a SYMBOL whose fqn is no string', fnode(1, ['SYMBOL'], { fqn: 3 })],
-    ['a FILE whose path is no WorkspacePath', fnode(1, ['FILE'], { path: '/abs/a.py' })],
-    ['a FILE at the root', fnode(1, ['FILE'], { path: '.' })],
-    ['a DIRECTORY whose path is no WorkspacePath', fnode(1, ['DIRECTORY'], { path: 'a//b' })],
-  ])('%s is refused with SCHEMA_INVALID, never dropped', async (_what, odd) => {
+    [
+      'a node with no schema label',
+      fnode(1, ['CPG'], { id: 'file:a.py:X', file: 'a.py' }),
+      'file:a.py:X',
+    ],
+    ['an unlabelled node', fnode(1, [], { id: 'file:a.py:Y' }), 'file:a.py:Y'],
+    ['a co-labelled node without its id', fnode(1, ['CPG', 'METHOD'], { file: 'a.py' }), 'METHOD'],
+    ['a SYMBOL whose fqn is no string', fnode(1, ['SYMBOL'], { fqn: 3 }), 'SYMBOL'],
+    [
+      'a FILE whose path is no WorkspacePath',
+      fnode(1, ['FILE'], { path: '/abs/a.py' }),
+      '/abs/a.py',
+    ],
+    ['a FILE at the root', fnode(1, ['FILE'], { path: '.' }), 'FILE'],
+    [
+      'a DIRECTORY whose path is no WorkspacePath',
+      fnode(1, ['DIRECTORY'], { path: 'a//b' }),
+      'a//b',
+    ],
+    ['a FILE whose path is a number', fnode(1, ['FILE'], { path: 1 }), 'FILE'],
+    ['a TAG whose name is a number', fnode(1, ['TAG'], { name: 1 }), 'TAG'],
+  ])('%s is refused with SCHEMA_INVALID naming it, never dropped', async (_what, odd, named) => {
     const { store } = await openStore(fakeGraph([fnode(0, ['TAG'], { name: 't' }), odd]));
     const error = await store.readAll().catch((e: unknown) => e);
     expect(storeErrorCode(error)).toBe('SCHEMA_INVALID');
+    expect(String(error)).toContain(named);
   });
 
   it.each([
     ['of a type outside the schema', fedge(0, 'FROBS', 1), 'FROBS'],
     ['into META_DATA', fedge(0, 'TAGGED_BY', 2), 'TAGGED_BY'],
     ['from a node with no schema label', fedge(3, 'ALIAS_OF', 0), 'ALIAS_OF'],
+    // Round two (review 4): a META_DATA source, and a target with no schema label.
+    ['from META_DATA', fedge(2, 'TAGGED_BY', 0), 'TAGGED_BY'],
+    ['into a node with no schema label', fedge(0, 'ALIAS_OF', 3), 'ALIAS_OF'],
   ])('an edge %s is refused with SCHEMA_INVALID naming its type', async (_what, odd, type) => {
     const graph = fakeGraph(
       [
@@ -1657,14 +1691,89 @@ describe('readAll: the whole graph, paged by internal id windows (decision 198a)
     expect(fake.calls).toEqual([]);
   });
 
-  it('a failed read is mapped with toStoreError, context readAll', async () => {
+  // Round two (review 8): the ceiling and the node read too, not only the edge read.
+  it.each([
+    ['the ceiling', (call: Call) => windowOf(call) === undefined],
+    ['a node window', (call: Call) => windowOf(call) !== undefined && !call.cypher.includes('->')],
+    ['an edge window', (call: Call) => windowOf(call) !== undefined && call.cypher.includes('->')],
+  ])('a failed read of %s is mapped with toStoreError, context readAll', async (_which, fails) => {
     const failure = new Error('Query timed out');
     const { store } = await openStore((call) => {
-      if (windowOf(call) !== undefined && call.cypher.includes('->')) throw failure;
+      if (fails(call)) throw failure;
       return GRAPH(call);
     });
     await expect(store.readAll()).rejects.toMatchObject({ code: 'TIMEOUT' });
     expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'readAll');
+  });
+
+  // Round two (review 11): after close() as before open().
+  it('refuses after close() with STORE_NOT_OPEN, sending nothing more', async () => {
+    const { store, calls } = await openStore(GRAPH);
+    await store.close();
+    const sent = calls.length;
+    expect(storeErrorCode(await store.readAll().catch((e: unknown) => e))).toBe('STORE_NOT_OPEN');
+    expect(calls).toHaveLength(sent);
+  });
+
+  // Round two (review 1): the edge order has no target label in it.
+  it('edges of one source and type order by target id alone, whatever the targets are labelled', async () => {
+    const graph = fakeGraph(
+      [
+        fnode(0, ['CPG', 'CALL'], { id: 'file:a.py:CALL:0', file: 'a.py' }),
+        fnode(1, ['CPG', 'METHOD'], { id: 'z', file: 'a.py' }),
+        fnode(2, ['SYMBOL'], { fqn: 'a' }),
+      ],
+      [fedge(0, 'CALLS', 1), fedge(0, 'CALLS', 2)],
+    );
+    const { store } = await openStore(graph);
+    expect((await store.readAll()).edges.map((x) => x.target)).toEqual(['a', 'z']);
+  });
+
+  // Round two (review 2): FILE and DIRECTORY ids are C-MODEL's makeNodeId, escaping included.
+  it("FILE and DIRECTORY ids are makeNodeId's, escaped, on nodes and on edge endpoints", async () => {
+    const graph = fakeGraph(
+      [fnode(0, ['DIRECTORY'], { path: 'C:x' }), fnode(1, ['FILE'], { path: 'C:x/a%b.ts' })],
+      [fedge(0, 'HAS_ENTRY', 1)],
+    );
+    const { store } = await openStore(graph);
+    const dirId = makeNodeId({ form: 'directory', path: wp('C:x') });
+    const fileId = makeNodeId({ form: 'file', path: wp('C:x/a%b.ts') });
+    const payload = await store.readAll();
+    expect(payload.nodes.map((n) => n.id)).toEqual([dirId, fileId].toSorted());
+    expect(payload.edges).toStrictEqual([{ source: dirId, target: fileId, type: 'HAS_ENTRY' }]);
+  });
+
+  // Round two (review 3): only the named bookkeeping goes, and only on its own labels.
+  it('keeps an id property on a label not keyed on id, and code_seq on a label other than FILE', async () => {
+    const graph = fakeGraph([
+      fnode(0, ['TAG'], { name: 't', id: 'keep' }),
+      fnode(1, ['FILE'], { path: 'a.py', id: 'keep', code_seq: 2, code_revision_id: 'r' }),
+      fnode(2, ['CPG', 'METHOD'], {
+        id: 'file:a.py:METHOD:f',
+        file: 'a.py',
+        code_seq: 1,
+        code_revision_id: 'r',
+      }),
+    ]);
+    const { store } = await openStore(graph);
+    const byType = new Map((await store.readAll()).nodes.map((n) => [n.type, n.data]));
+    expect(byType.get('TAG')).toStrictEqual({ name: 't', id: 'keep' });
+    expect(byType.get('FILE')).toStrictEqual({ path: 'a.py', id: 'keep' });
+    expect(byType.get('METHOD')).toStrictEqual({
+      file: 'a.py',
+      code_seq: 1,
+      code_revision_id: 'r',
+    });
+  });
+
+  // Round two (review 6): the schema label wherever it stands among the labels.
+  it('the type is the schema label wherever it stands among the labels', async () => {
+    const { store } = await openStore(
+      fakeGraph([fnode(0, ['METHOD', 'CPG'], { id: 'file:a.py:METHOD:g', file: 'a.py' })]),
+    );
+    expect((await store.readAll()).nodes).toStrictEqual([
+      { id: 'file:a.py:METHOD:g', type: 'METHOD', data: { file: 'a.py' } },
+    ]);
   });
 
   it('every call builds its payload afresh: changing one leaves the next as read', async () => {

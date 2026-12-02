@@ -59,7 +59,8 @@ const mergeFs = (over: Partial<Extract<WriteOp, { kind: 'merge-filesystem' }>>):
 
 /**
  * One durable FalkorDB graph (`graph`, a MemoryStore), opened by every engine made with `engine()`.
- * `reads` replaces any of the opened FalkorStore's methods (a failing or reordering read).
+ * `setReads` replaces the opened FalkorStore's fileStates, nodeKeys, staleNodes or readAll (a failing
+ * or reordering read), for sessions open now and later.
  */
 async function durableFalkor(sinkId = 'falkor') {
   const graph = createMemoryStore({ id: 'falkor-graph' });
@@ -72,7 +73,11 @@ async function durableFalkor(sinkId = 'falkor') {
         graphName: config.graph,
         read: () => Promise.reject(new Error('read not expected')),
         schemaVersion: () => Promise.resolve(undefined),
-        ...reads,
+        // Resolved at each call, so setReads reaches a session opened before it (round two).
+        fileStates: () => reads.fileStates?.() ?? graph.fileStates(),
+        nodeKeys: (label) => reads.nodeKeys?.(label) ?? graph.nodeKeys(label),
+        staleNodes: () => reads.staleNodes?.() ?? graph.staleNodes(),
+        readAll: () => reads.readAll?.() ?? graph.readAll(),
       },
       bootstrapReport: undefined,
       endpoint: { host: config.host, port: config.port },
@@ -354,25 +359,45 @@ describe('a FalkorDB read that fails is classified (C-CLI I-18)', () => {
     }
   });
 
-  it.each([['fileStates'], ['nodeKeys'], ['staleNodes']] as const)(
-    'a failing %s fails verify, classified',
-    async (method) => {
+  // Round two (review 12): each of verify's other FalkorDB reads, under every failure kind.
+  const READS = ['fileStates', 'nodeKeys', 'staleNodes'] as const;
+  it.each(READS.flatMap((method) => CASES.map(([code, want]) => [method, code, want] as const)))(
+    'a failing %s (%s) fails verify, classified',
+    async (method, code, want) => {
       const falkor = await durableFalkor();
       const root = await tree(ONE);
       const engine = falkor.engine();
       await indexWith(engine, TARGET, root);
-      falkor.setReads({ [method]: () => Promise.reject(storeError('TIMEOUT', 'Query timed out')) });
+      falkor.setReads({ [method]: () => Promise.reject(storeError(code, `${method}: ${code}`)) });
       const session = await engine.connect(TARGET, { readOnly: true });
       try {
-        expect(await failureOf(engine.verify(session, { root }, null))).toMatchObject({
-          kind: 'engine-timeout',
-          budgetMs: QUERY_TIMEOUT_MS,
-        });
+        expect(await failureOf(engine.verify(session, { root }, null))).toMatchObject(want);
       } finally {
         await session.close();
       }
     },
   );
+
+  // Round two (review 13): a write session's reads are classified too.
+  it('a write session: a readAll TIMEOUT is engine-timeout for verify and inspect', async () => {
+    const falkor = await durableFalkor();
+    const root = await tree(ONE);
+    const engine = falkor.engine();
+    const session = await engine.connect(TARGET, { readOnly: false });
+    try {
+      await engine.index(
+        { config: { root }, session, resumeFrom: null },
+        () => {},
+        new AbortController().signal,
+      );
+      falkor.setReads({ readAll: () => Promise.reject(storeError('TIMEOUT', 'Query timed out')) });
+      const want = { kind: 'engine-timeout', budgetMs: QUERY_TIMEOUT_MS };
+      expect(await failureOf(engine.verify(session, { root }, null))).toMatchObject(want);
+      expect(await failureOf(engine.inspect(session, { root }))).toMatchObject(want);
+    } finally {
+      await session.close();
+    }
+  });
 });
 
 describe('neither verify nor a reader of inspect depends on row order (decision 198a)', () => {
