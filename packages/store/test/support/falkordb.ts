@@ -19,8 +19,10 @@
 //         nonce INSIDE the container and records it in node_modules/.cache/cpg/falkordb-test.json;
 //         GET cpg:harness:instance over the published port must return the same nonce.
 //    Any of them failing is a hard, loud error from openTestGraph. harnessAvailable() answers
-//    false instead (never throws), so a suite can `describe.skipIf(!harnessAvailable())`
-//    and report skipped, not failed, when cpg-test is down.
+//    false instead, so a suite can `describe.skipIf(!harnessAvailable())` and report skipped, not
+//    failed, when cpg-test is down. With CPG_TEST_FALKORDB_REQUIRED=1 (the CI falkordb job, sprint
+//    75, controller decision 183a) it throws instead, naming why, so a suite that would have skipped
+//    fails.
 //
 // The archive's config fingerprint (GRAPH.CONFIG GET of the FALKORDB_ARGS) is not ported: the
 // nonce is strictly stronger, and FalkorClient models no GRAPH.CONFIG reply.
@@ -187,25 +189,69 @@ s.on('data', (c) => {
 `;
 
 /**
- * true when cpg-test is up on 6381 and its nonce equals the recorded one. Never throws: false when
- * there is no record (no connection is attempted then), the port is closed, or the nonce differs.
- * Synchronous (a short child process does the GET), so a suite can `describe.skipIf(!available)`
- * without top-level await, which this CommonJS-typed package's tests cannot use.
+ * The environment variable that makes a down harness an error (controller decision 183a): the CI
+ * falkordb job sets it to '1'. Any other value, or none, leaves harnessAvailable answering false.
  */
-export function harnessAvailable(root: string = repoRoot()): boolean {
+const HARNESS_REQUIRED_ENV = 'CPG_TEST_FALKORDB_REQUIRED';
+
+/**
+ * Why the probe child's result does not prove cpg-test, or undefined when it does: a status other
+ * than 0 (null when the child was killed at its timeout) means nothing answered the GET; stdout
+ * must then equal the recorded nonce exactly.
+ */
+export function probeReason(
+  expected: string,
+  probe: { readonly status: number | null; readonly stdout: string },
+): string | undefined {
+  if (probe.status !== 0) {
+    return `nothing at ${HARNESS_HOST}:${TEST_HARNESS_PORT} answered GET ${HARNESS_NONCE_KEY}`;
+  }
+  if (probe.stdout !== expected) {
+    return `${HARNESS_NONCE_KEY} at ${HARNESS_HOST}:${TEST_HARNESS_PORT} is not the recorded nonce`;
+  }
+  return undefined;
+}
+
+/**
+ * Why cpg-test cannot be used from `root`, or undefined when it is up on 6381 and its nonce equals
+ * the recorded one. Never throws. No connection is attempted when there is no record.
+ */
+function harnessDownReason(root: string): string | undefined {
   try {
     const expected = readRecordedNonce(root);
-    if (expected === undefined) return false;
+    if (expected === undefined) return `no instance record at ${HARNESS_RECORD_FILE}`;
     assertHarnessPort(TEST_HARNESS_PORT);
     const probe = spawnSync(
       process.execPath,
       ['-e', PROBE_SCRIPT, String(TEST_HARNESS_PORT), HARNESS_NONCE_KEY],
       { encoding: 'utf8', timeout: 3 * PROBE_TIMEOUT_MS },
     );
-    return probe.status === 0 && probe.stdout === expected;
-  } catch {
-    return false;
+    return probeReason(expected, probe);
+  } catch (error) {
+    return String(error);
   }
+}
+
+/**
+ * true when cpg-test is up on 6381 and its nonce equals the recorded one; else false: there is no
+ * record (no connection is attempted then), the port is closed, or the nonce differs. When
+ * `env[HARNESS_REQUIRED_ENV]` is '1' it throws instead of answering false, with the reason and the
+ * remedy, so a suite in the CI falkordb job fails where it would skip. Synchronous (a short child
+ * process does the GET), so a suite can `describe.skipIf(!available)` without top-level await,
+ * which this CommonJS-typed package's tests cannot use.
+ */
+export function harnessAvailable(
+  root: string = repoRoot(),
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const reason = harnessDownReason(root);
+  if (reason === undefined) return true;
+  if (env[HARNESS_REQUIRED_ENV] === '1') {
+    throw new Error(
+      `${HARNESS_REQUIRED_ENV}=1 and cpg-test is not usable: ${reason}.\n  ${REMEDY}`,
+    );
+  }
+  return false;
 }
 
 function connectTo(graph: string, queryTimeoutMs: number): Promise<FalkorGraphClient> {
