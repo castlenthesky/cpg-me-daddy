@@ -1,11 +1,15 @@
 // FalkorClient and queryParamsToString. Expected strings come from the falkordb driver's own
 // serializer format (27361a3 test/unit/client.test.ts) and from C-STORE INV-17/18 (RO_QUERY for
 // reads, TIMEOUT <ms> as a trailing argument). No live server: a fake driver for the method shapes,
-// and a local RESP fake on an OS-chosen port for the one test that drives the real driver.
+// and a local RESP fake on an OS-chosen port for the tests that drive the real driver.
+// Sprint 74 (controller decision 181): an idle connection never ends the client, a dropped one is
+// re-dialled before the next command, and every reply wait is bounded at
+// max(writeSocketTimeoutMs, 2 * the statement TIMEOUT) (C-STORE INV-19).
 
 import { once } from 'node:events';
 import { createServer, type Server, type Socket } from 'node:net';
-import { afterEach, describe, expect, test } from 'vitest';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { FalkorClient, type FalkorDriver, now, queryParamsToString } from './client';
 import type { FalkorConnectionConfig } from './config';
 
@@ -90,12 +94,18 @@ class TestClient extends FalkorClient {
         calls.push(['list']);
         return replies.graphs ?? [];
       },
+      isOpen: () => true,
       close: async () => {
         calls.push(['close']);
       },
     };
-    return { client: new TestClient('g', driver, queryTimeoutMs), calls };
+    return { client: new TestClient('g', driver, queryTimeoutMs, 60_000, refuseDial), calls };
   }
+}
+
+/** The dial of a client whose test never expects one. */
+function refuseDial(): Promise<FalkorDriver> {
+  return Promise.reject(new Error('unexpected dial'));
 }
 
 describe('FalkorClient over a driver', () => {
@@ -184,6 +194,332 @@ describe('FalkorClient over a driver', () => {
   });
 });
 
+/** A hung server's reply. */
+const NEVER = new Promise<never>(() => {
+  // never settles
+});
+
+/**
+ * One fake connection: it logs what it is sent and answers, unless it is closed or hung. A command
+ * handed to it once closed is logged as `<name> refused <what>` and rejects 'The client is closed',
+ * unsent, as node-redis rejects it (ClientClosedError). Closing it twice rejects the same way.
+ */
+class FakeLife implements FalkorDriver {
+  open = true;
+  /** A hung server: every command waits forever. */
+  hang = false;
+  /** Set: the next command reaches the server, then the connection dies and it rejects with this. */
+  dies: Error | undefined = undefined;
+
+  constructor(
+    readonly name: string,
+    private readonly log: string[],
+  ) {}
+
+  private answer<R>(what: string, value: R): Promise<R> {
+    if (!this.open) {
+      this.log.push(`${this.name} refused ${what}`);
+      return Promise.reject(new Error('The client is closed'));
+    }
+    this.log.push(`${this.name} ${what}`);
+    if (this.dies !== undefined) {
+      this.open = false;
+      return Promise.reject(this.dies);
+    }
+    return this.hang ? NEVER : Promise.resolve(value);
+  }
+
+  query(cypher: string): Promise<{ metadata: string[] }> {
+    return this.answer(`query ${cypher}`, { metadata: [] });
+  }
+  roQuery(cypher: string): Promise<{ metadata: string[] }> {
+    return this.answer(`roQuery ${cypher}`, { metadata: [] });
+  }
+  explain(cypher: string): Promise<unknown> {
+    return this.answer(`explain ${cypher}`, ['plan']);
+  }
+  deleteGraph(): Promise<void> {
+    return this.answer('deleteGraph', undefined);
+  }
+  sendCommand(args: readonly string[]): Promise<unknown> {
+    return this.answer(`raw ${args.join(' ')}`, 'OK');
+  }
+  list(): Promise<string[]> {
+    return this.answer('list', ['g']);
+  }
+  isOpen(): boolean {
+    return this.open;
+  }
+  close(): Promise<void> {
+    this.log.push(`${this.name} close`);
+    if (!this.open) return Promise.reject(new Error('The client is closed'));
+    this.open = false;
+    return Promise.resolve();
+  }
+}
+
+/** What one dial yields: a connection, one that lands later, or a refusal. */
+type DialResult = FalkorDriver | Promise<FalkorDriver> | Error;
+
+class SeamClient extends FalkorClient {
+  /** A client on `first`; each dial logs 'dial' and takes the next of `dials`. */
+  static over(
+    first: FalkorDriver,
+    dials: DialResult[],
+    log: string[],
+    queryTimeoutMs = 100,
+    replyWaitMs = 250,
+  ): SeamClient {
+    const dial = (): Promise<FalkorDriver> => {
+      log.push('dial');
+      const next = dials.shift();
+      if (next === undefined) return Promise.reject(new Error('no connection left to dial'));
+      if (next instanceof Error) return Promise.reject(next);
+      return Promise.resolve(next);
+    };
+    return new SeamClient('g', first, queryTimeoutMs, replyWaitMs, dial);
+  }
+}
+
+interface Outcome {
+  settled: boolean;
+  error: unknown;
+}
+
+/** Watches a promise settle without awaiting it. */
+function track(promise: Promise<unknown>): Outcome {
+  const outcome: Outcome = { settled: false, error: undefined };
+  void promise.then(
+    () => {
+      outcome.settled = true;
+    },
+    (error: unknown) => {
+      outcome.settled = true;
+      outcome.error = error;
+    },
+  );
+  return outcome;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A dial that lands when the test says so. */
+function heldDial(): { readonly landing: Promise<FalkorDriver>; land(d: FalkorDriver): void } {
+  const resolvers: ((d: FalkorDriver) => void)[] = [];
+  const landing = new Promise<FalkorDriver>((resolve) => {
+    resolvers.push(resolve);
+  });
+  return { landing, land: (d) => resolvers.forEach((resolve) => resolve(d)) };
+}
+
+describe('FalkorClient over the driver seam: idle, re-dial, a bounded reply (decision 181)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('idle 10x past the reply bound, then commands: the same driver answers; nothing dials or closes', async () => {
+    vi.useFakeTimers();
+    const log: string[] = [];
+    const client = SeamClient.over(new FakeLife('A', log), [], log);
+    await vi.advanceTimersByTimeAsync(2_500);
+    await client.query('CREATE (n)');
+    await vi.advanceTimersByTimeAsync(2_500);
+    await client.roQuery('MATCH (n) RETURN n');
+    expect(log).toEqual(['A query CREATE (n)', 'A roQuery MATCH (n) RETURN n']);
+  });
+
+  test('a driver the server dropped is replaced by one dial before the next command; later ones reuse it', async () => {
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const b = new FakeLife('B', log);
+    const client = SeamClient.over(a, [b, new FakeLife('C', log)], log);
+    a.open = false;
+    await client.query('CREATE (n)', { k: 1 });
+    await client.raw(['GRAPH.CONFIG', 'GET', '*']);
+    b.open = false;
+    await client.listGraphs();
+    expect(log).toEqual([
+      'dial',
+      'B query CREATE (n)',
+      'B raw GRAPH.CONFIG GET *',
+      'dial',
+      'C list',
+    ]);
+  });
+
+  test('a command whose driver dies mid-flight rejects with the driver error, is never resent, and the next command dials', async () => {
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const client = SeamClient.over(a, [new FakeLife('B', log)], log);
+    const lost = new Error('Socket closed unexpectedly');
+    a.dies = lost;
+    await expect(client.query('CREATE (n)')).rejects.toBe(lost);
+    await client.query('CREATE (m)');
+    expect(log).toEqual(['A query CREATE (n)', 'dial', 'B query CREATE (m)']);
+  });
+
+  test('commands waiting on a dropped driver share one dial', async () => {
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const client = SeamClient.over(a, [new FakeLife('B', log), new FakeLife('C', log)], log);
+    a.open = false;
+    await Promise.all([client.query('X'), client.roQuery('Y'), client.listGraphs()]);
+    expect(log.toSorted()).toEqual(['B list', 'B query X', 'B roQuery Y', 'dial']);
+  });
+
+  test('a refused dial rejects its caller with the dial error itself; the next command dials again', async () => {
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:6382'), {
+      code: 'ECONNREFUSED',
+    });
+    const client = SeamClient.over(a, [refused, new FakeLife('B', log)], log);
+    a.open = false;
+    await expect(client.query('X')).rejects.toBe(refused);
+    await client.query('Y');
+    expect(log).toEqual(['dial', 'dial', 'B query Y']);
+  });
+
+  test('a reply that never comes rejects at 2 x its TIMEOUT (above writeSocketTimeoutMs); that driver is closed and the next command dials', async () => {
+    vi.useFakeTimers();
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const client = SeamClient.over(a, [new FakeLife('B', log)], log, 100, 250);
+    a.hang = true;
+    const outcome = track(client.query('CREATE (n)', undefined, { timeoutMs: 400 }));
+    await vi.advanceTimersByTimeAsync(799);
+    expect(outcome.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcome.settled).toBe(true);
+    expect(messageOf(outcome.error)).toMatch(/timeout/i);
+    expect(messageOf(outcome.error)).not.toContain('Query timed out');
+    await client.roQuery('MATCH (n) RETURN n');
+    expect(log).toEqual(['A query CREATE (n)', 'A close', 'dial', 'B roQuery MATCH (n) RETURN n']);
+  });
+
+  test('a read whose 2 x TIMEOUT is below writeSocketTimeoutMs is bounded at writeSocketTimeoutMs', async () => {
+    vi.useFakeTimers();
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const client = SeamClient.over(a, [], log, 100, 250);
+    a.hang = true;
+    const outcome = track(client.roQuery('MATCH (n) RETURN n', undefined, { timeoutMs: 50 }));
+    await vi.advanceTimersByTimeAsync(249);
+    expect(outcome.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(messageOf(outcome.error)).toMatch(/timeout/i);
+  });
+
+  test('a command without a TIMEOUT is bounded at writeSocketTimeoutMs, not at 2 x the connection TIMEOUT', async () => {
+    vi.useFakeTimers();
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const client = SeamClient.over(a, [], log, 100, 300);
+    a.hang = true;
+    const outcome = track(client.raw(['GRAPH.CONFIG', 'GET', '*']));
+    await vi.advanceTimersByTimeAsync(299);
+    expect(outcome.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(messageOf(outcome.error)).toMatch(/timeout/i);
+    expect(log).toEqual(['A raw GRAPH.CONFIG GET *', 'A close']);
+  });
+
+  test('a command whose bound expires while its dial is pending is never sent', async () => {
+    vi.useFakeTimers();
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const held = heldDial();
+    const client = SeamClient.over(a, [held.landing, new FakeLife('C', log)], log);
+    a.open = false;
+    const outcome = track(client.query('CREATE (n)'));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(messageOf(outcome.error)).toMatch(/timeout/i);
+    held.land(new FakeLife('B', log));
+    await vi.advanceTimersByTimeAsync(1);
+    await client.roQuery('RETURN 1');
+    expect(log.filter((line) => line.includes('CREATE'))).toEqual([]);
+    expect(log.filter((line) => line.endsWith('roQuery RETURN 1'))).toHaveLength(1);
+    expect(log).not.toContain('A close');
+  });
+
+  test('the bound covers the dial and the reply together: a dial that lands late leaves only the rest of it', async () => {
+    vi.useFakeTimers();
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const b = new FakeLife('B', log);
+    b.hang = true;
+    const held = heldDial();
+    const client = SeamClient.over(a, [held.landing], log, 100, 250);
+    a.open = false;
+    const outcome = track(client.query('CREATE (n)'));
+    await vi.advanceTimersByTimeAsync(150);
+    held.land(b);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(outcome.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(messageOf(outcome.error)).toMatch(/timeout/i);
+    expect(log).toEqual(['dial', 'B query CREATE (n)', 'B close']);
+  });
+
+  test('a bound that expires after its driver was replaced never closes the replacement', async () => {
+    vi.useFakeTimers();
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const b = new FakeLife('B', log);
+    const client = SeamClient.over(a, [b], log, 100, 250);
+    a.hang = true;
+    const first = track(client.query('CREATE (x)'));
+    const second = track(client.query('CREATE (y)', undefined, { timeoutMs: 400 }));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(first.settled).toBe(true);
+    await client.roQuery('RETURN 1');
+    await vi.advanceTimersByTimeAsync(550);
+    expect(messageOf(second.error)).toMatch(/timeout/i);
+    expect(b.open).toBe(true);
+    expect(log.filter((line) => line.startsWith('B'))).toEqual(['B roQuery RETURN 1']);
+  });
+
+  test('close() after the server dropped the driver resolves without closing it again', async () => {
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const client = SeamClient.over(a, [], log);
+    a.open = false;
+    await client.close();
+    await client.close();
+    expect(log).toEqual([]);
+  });
+
+  test('after close() a command dials nothing and rejects', async () => {
+    const log: string[] = [];
+    const client = SeamClient.over(new FakeLife('A', log), [new FakeLife('B', log)], log);
+    await client.close();
+    await expect(client.query('X')).rejects.toThrow('The client is closed');
+    expect(log).toEqual(['A close', 'A refused query X']);
+  });
+
+  test('a dial still pending when close() runs is closed when it lands, and nothing is sent on it', async () => {
+    vi.useFakeTimers();
+    const log: string[] = [];
+    const a = new FakeLife('A', log);
+    const held = heldDial();
+    const client = SeamClient.over(a, [held.landing], log);
+    a.open = false;
+    const outcome = track(client.query('X'));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(log).toEqual(['dial']);
+    const closing = client.close();
+    held.land(new FakeLife('B', log));
+    await closing;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(log.filter((line) => !line.includes(' refused '))).toEqual(['dial', 'B close']);
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeInstanceOf(Error);
+    expect(messageOf(outcome.error)).not.toMatch(/timeout/i);
+  });
+});
+
 // A RESP2 fake that understands just what node-redis + falkordb send on connect and on one query.
 function encodeReply(v: unknown): string {
   if (v === null) return '$-1\r\n';
@@ -221,19 +557,32 @@ function parseCommands(buf: string): { commands: string[][]; rest: string } {
 }
 
 const servers: Server[] = [];
+/** Every connection a fake accepted, destroyed before its server is closed. */
+const fakeSockets: Socket[] = [];
 afterEach(async () => {
+  for (const s of fakeSockets.splice(0)) s.destroy();
   for (const s of servers.splice(0)) {
+    // A server a test stopped is already closed.
+    if (!s.listening) continue;
     s.close();
     // oxlint-disable-next-line no-await-in-loop -- one server after the other
     await once(s, 'close');
   }
 });
 
+/** An answer that destroys the connection instead of replying: the server died mid-command. */
+const DROP = Symbol('drop');
+
 async function startRespFake(answer: (args: string[]) => unknown) {
   const seen: string[][] = [];
   const sockets: Socket[] = [];
+  let connections = 0;
   const server = createServer((socket) => {
+    connections += 1;
     sockets.push(socket);
+    fakeSockets.push(socket);
+    // A client that destroys its end can reset this one; that is not a test failure.
+    socket.on('error', () => undefined);
     let buf = '';
     socket.on('data', (chunk: Buffer) => {
       const parsed = parseCommands(buf + chunk.toString('utf8'));
@@ -241,6 +590,10 @@ async function startRespFake(answer: (args: string[]) => unknown) {
       for (const args of parsed.commands) {
         seen.push(args);
         const reply = answer(args);
+        if (reply === DROP) {
+          socket.destroy();
+          return;
+        }
         // undefined: never answer (a hung server).
         if (reply !== undefined) socket.write(encodeReply(reply));
       }
@@ -252,7 +605,49 @@ async function startRespFake(answer: (args: string[]) => unknown) {
   servers.push(server);
   const address = server.address();
   if (address === null || typeof address === 'string') throw new Error('fake did not bind');
-  return { port: address.port, seen, closeSockets: () => sockets.forEach((s) => s.destroy()) };
+  /** Ends every open connection (FIN) and resolves once each is closed on both sides. */
+  const dropConnections = async (): Promise<void> => {
+    const open = sockets.filter((s) => !s.destroyed);
+    const closed = Promise.all(open.map((s) => once(s, 'close')));
+    open.forEach((s) => s.end());
+    await closed;
+  };
+  return {
+    port: address.port,
+    seen,
+    /** Connections accepted so far. */
+    connections: () => connections,
+    closeSockets: () => sockets.forEach((s) => s.destroy()),
+    dropConnections,
+    /** The server goes down for good: it stops listening and ends every connection. */
+    stop: async (): Promise<void> => {
+      const closed = once(server, 'close');
+      server.close();
+      await dropConnections();
+      await closed;
+    },
+  };
+}
+
+/** A FalkorDB that answers every command the client sends. */
+function answerGraph(args: string[]): unknown {
+  const cmd = args[0]?.toUpperCase();
+  if (cmd === 'INFO') return 'redis_mode:standalone\r\n';
+  if (cmd === 'GRAPH.QUERY' || cmd === 'GRAPH.RO_QUERY') {
+    return [['Query internal execution time: 1.5 milliseconds']];
+  }
+  if (cmd === 'GRAPH.LIST') return ['g'];
+  return { status: 'OK' };
+}
+
+/** queryTimeoutMs 100, writeSocketTimeoutMs 200 (the INV-19 minimum) on the fake's port. */
+function shortTimeouts(port: number): FalkorConnectionConfig {
+  return { host: '127.0.0.1', port, graph: 'g', queryTimeoutMs: 100, writeSocketTimeoutMs: 200 };
+}
+
+/** queryTimeoutMs 100 with a roomy writeSocketTimeoutMs, for a test that re-dials. */
+function roomyTimeouts(port: number, writeSocketTimeoutMs = 2_000): FalkorConnectionConfig {
+  return { ...shortTimeouts(port), writeSocketTimeoutMs };
 }
 
 describe('FalkorClient.connect (real driver, RESP fake)', () => {
@@ -356,5 +751,83 @@ describe('FalkorClient.connect (real driver, RESP fake)', () => {
     });
     await client.close();
     expect(fake.seen.some((a) => a[0]?.toUpperCase() === 'AUTH' && a.includes('pw'))).toBe(true);
+  });
+});
+
+describe('FalkorClient.connect over idle, a dropped connection and a hung reply (decision 181)', () => {
+  test('an idle connection outlives writeSocketTimeoutMs: the next query runs on the same connection', async () => {
+    const fake = await startRespFake(answerGraph);
+    const client = await FalkorClient.connect(shortTimeouts(fake.port));
+    try {
+      await sleep(500);
+      expect((await client.query('CREATE (n)')).serverMs).toBe(1.5);
+      expect(fake.connections()).toBe(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('a connection the server drops stays dropped (node-redis does not re-dial) until the next query, which dials once and is sent once', async () => {
+    const fake = await startRespFake(answerGraph);
+    const client = await FalkorClient.connect(roomyTimeouts(fake.port));
+    try {
+      await fake.dropConnections();
+      // Past node-redis's first reconnect delay (50 ms + up to 200 ms jitter): it must not have dialled.
+      await sleep(300);
+      expect(fake.connections()).toBe(1);
+      expect((await client.query('CREATE (n)')).serverMs).toBe(1.5);
+      expect(fake.connections()).toBe(2);
+      expect(fake.seen.filter((a) => a[0] === 'GRAPH.QUERY')).toHaveLength(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('a connection that dies mid-query rejects that query with the driver error; it is not resent and the next query dials', async () => {
+    const fake = await startRespFake((args) =>
+      args[2] === 'CREATE (dies)' ? DROP : answerGraph(args),
+    );
+    const client = await FalkorClient.connect(roomyTimeouts(fake.port));
+    try {
+      await expect(client.query('CREATE (dies)')).rejects.toThrow(
+        /Socket closed unexpectedly|ECONNRESET/,
+      );
+      expect((await client.query('CREATE (n)')).serverMs).toBe(1.5);
+      expect(fake.connections()).toBe(2);
+      expect(fake.seen.filter((a) => a[2] === 'CREATE (dies)')).toHaveLength(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('after a reply that never came the next query runs on a fresh connection; the hung one is not resent', async () => {
+    const fake = await startRespFake((args) =>
+      args[2] === 'CREATE (hung)' ? undefined : answerGraph(args),
+    );
+    const client = await FalkorClient.connect(shortTimeouts(fake.port));
+    try {
+      await expect(client.query('CREATE (hung)')).rejects.toThrow(/timeout/i);
+      const next = await client.query('CREATE (n)', undefined, { timeoutMs: 1_000 });
+      expect(next.serverMs).toBe(1.5);
+      expect(fake.connections()).toBe(2);
+      expect(fake.seen.filter((a) => a[2] === 'CREATE (hung)')).toHaveLength(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  test('a query while the server is down fails fast with the dial error, not after waiting in a queue', async () => {
+    const fake = await startRespFake(answerGraph);
+    const client = await FalkorClient.connect(roomyTimeouts(fake.port, 5_000));
+    try {
+      await fake.stop();
+      const started = Date.now();
+      await expect(client.query('CREATE (lost)')).rejects.toThrow(/ECONNREFUSED/);
+      await expect(client.query('CREATE (again)')).rejects.toThrow(/ECONNREFUSED/);
+      expect(Date.now() - started).toBeLessThan(2_500);
+      expect(fake.seen.filter((a) => a[0] === 'GRAPH.QUERY')).toEqual([]);
+    } finally {
+      await client.close();
+    }
   });
 });
