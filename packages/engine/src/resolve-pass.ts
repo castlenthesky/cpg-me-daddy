@@ -23,6 +23,7 @@ import {
   type Resolver,
   type ResolveReport,
 } from '@cpg/resolve';
+import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
 
 const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -159,8 +160,13 @@ export interface ResolveSummary {
 export type ResolvePassOutcome =
   | {
       readonly kind: 'resolved';
-      /** One entry per file of the set, in set order (path order). */
+      /** One entry per ExtractedFile of the set, in set order (path order); a HeldFile has none. */
       readonly files: ReadonlyMap<WorkspacePath, ResolvedFile>;
+      /**
+       * One entry per HeldFile of the set, in set order (BMO-157): the CompactResolution of the
+       * ResolvedFile the pass would give for that file's full extraction. `{}` with no HeldFile.
+       */
+      readonly compact: ReadonlyMap<WorkspacePath, CompactResolution>;
       /** The batch each file of the set was applied with (resolved now or held), in set order. */
       readonly batches: ReadonlyMap<WorkspacePath, ResolveBatch>;
       readonly summary: ResolveSummary;
@@ -193,7 +199,9 @@ export interface ResolvePassOptions {
 }
 
 /**
- * One resolve pass over `files`. Never throws or rejects. In order:
+ * One resolve pass over `files`. Never throws or rejects. A file is an ExtractedFile, or a HeldFile
+ * (one with no `nodes`: the watch's compact form of a file it does not extract now, BMO-157), which
+ * every step reads as `lookupFile(file)`. In order:
  * 1. `sealExtractedFiles(files)`. `failed` is `{ kind: 'failed', message: 'duplicate paths: <the
  *    duplicate paths joined by ', '>' }`.
  * 2. `sourceRoots` = `options.sourceRoots` when it is a list (as given), else `autoSourceRoots` of the
@@ -218,8 +226,8 @@ export interface ResolvePassOptions {
  *    held file's import sites, every pass.
  * 5. `applyResolutions(set, those batches in set order)`; `summary` from it and from one
  *    `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile says;
- *    `batches` the batch applied for each file (the held one when reused); `dependents` as its own
- *    doc says.
+ *    `batches` the batch applied for each file (the held one when reused); `compact` and
+ *    `dependents` as their own docs say.
  * 6. `await chain.close()`, whether the steps before it succeeded or not.
  * A throw or rejection anywhere from step 1 to step 6 (a link's open, resolve, status or close, or a
  * ChainResolver constructor refusal) is `{ kind: 'failed', message }` with the error's message (an
@@ -227,14 +235,16 @@ export interface ResolvePassOptions {
  * I/O of its own: only the links touch anything.
  */
 export async function runResolvePass(
-  files: readonly ExtractedFile[],
+  files: readonly (ExtractedFile | HeldFile)[],
   options: ResolvePassOptions,
 ): Promise<ResolvePassOutcome> {
-  // REAL
+  // REAL; SEAT: a HeldFile input (BMO-157) reaches lookupFile, a SEAT until the implementation.
   let chain: ChainResolver | undefined;
   let outcome: ResolvePassOutcome;
   try {
-    const sealed = sealExtractedFiles(files);
+    const sealed = sealExtractedFiles(
+      files.map((file) => ('nodes' in file ? file : lookupFile(file))),
+    );
     if (sealed.kind === 'failed') {
       return { kind: 'failed', message: `duplicate paths: ${sealed.duplicatePaths.join(', ')}` };
     }
@@ -385,6 +395,7 @@ export async function runResolvePass(
     outcome = {
       kind: 'resolved',
       files: resolvedFiles,
+      compact: new Map(),
       batches: batchMap,
       summary,
       dependents,
