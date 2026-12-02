@@ -751,12 +751,15 @@ describe('rule 11: web-tree-sitter is dev-only (the oracle)', () => {
     expect(out.match(/\[web-tree-sitter-dev-only\]/g)).toHaveLength(1);
   });
 
-  it('accepts test files, statement-level type imports, a word in a string and a look-alike name', () => {
+  // Sabotage (sprint 73): the type test (`.test-d.ts`) case kills a test pattern that forgets it.
+  it('accepts test files, type tests included, statement-level type imports, a word in a string and a look-alike name', () => {
     const { status, out } = run({
       ...CLEAN,
       'packages/parse/src/native-equivalence.test.ts':
         "import { Language, Parser } from 'web-tree-sitter';\nexport const l = [Language, Parser];\n",
       'packages/parse/src/registry.test.ts': "export const w = require('web-tree-sitter');\n",
+      'packages/parse/src/service.test-d.ts':
+        "import { Parser } from 'web-tree-sitter';\nexport const p = Parser;\n",
       'packages/parse/src/types.ts':
         "import type { Node } from 'web-tree-sitter';\nexport type N = Node;\n",
       'packages/parse/src/notes.ts':
