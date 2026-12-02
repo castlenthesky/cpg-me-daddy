@@ -4,14 +4,23 @@
 // with MemoryStore (packages/sink/src/memory-graph-store.ts, file-writes.ts) as the reference
 // behaviour: one round trip per plan, counts from the server's reply.
 // REAL: open/close, write (stale-seq, revision-unchanged, shape checks, execution, receipt, audit),
-// fileStates, nodeKeys, stats, readFile, staleNodes, read, schemaVersion, auditLog, capabilities.
-// SEAT: overlayWriter (U10); readAll (sprint 81, controller decision 198a).
+// fileStates, nodeKeys, stats, readFile, staleNodes, read, schemaVersion, auditLog, capabilities,
+// readAll.
+// SEAT: overlayWriter (U10).
 // KNOWN GAP (U5.1.2 acceptance "ONE round trip for replace-file"): the stale-seq and
 // revision-unchanged pre-read costs 1-3 RO_QUERY round trips before the one write statement. The
 // statement re-checks the seq itself, so the pre-read is an optimisation, not the guard.
 
-import type { EdgeType, GraphPayload, NodeLabel, NodeLabelSpec, WorkspacePath } from '@cpg/model';
-import { EDGE_TYPES, isWorkspacePath, NODE_LABELS, WORKSPACE_ROOT } from '@cpg/model';
+import type {
+  EdgeType,
+  GraphEdge,
+  GraphNode,
+  GraphPayload,
+  NodeLabel,
+  NodeLabelSpec,
+  WorkspacePath,
+} from '@cpg/model';
+import { EDGE_TYPES, isWorkspacePath, makeNodeId, NODE_LABELS, WORKSPACE_ROOT } from '@cpg/model';
 import type {
   AuditEntry,
   EdgeRow,
@@ -105,6 +114,14 @@ const STALE_NODES =
   'MATCH (f:FILE) WHERE f.revision_id IS NOT NULL WITH f ' +
   'MATCH (n:CPG {file: f.path}) WHERE n.revision_id IS NOT NULL AND n.revision_id <> f.revision_id ' +
   'RETURN n.id AS id, n.file AS file, n.revision_id AS node_revision, f.revision_id AS file_revision';
+const READ_ALL_CEILING = 'MATCH (n) RETURN max(ID(n)) AS top';
+const READ_ALL_NODES =
+  'MATCH (n) WHERE ID(n) >= $from AND ID(n) < $to RETURN labels(n) AS labels, properties(n) AS props';
+const READ_ALL_EDGES =
+  'MATCH (n)-[r]->(m) WHERE ID(n) >= $from AND ID(n) < $to ' +
+  'RETURN labels(n) AS fromLabels, n.id AS fromId, n.path AS fromPath, n.fqn AS fromFqn, ' +
+  'n.name AS fromName, type(r) AS type, properties(r) AS props, ' +
+  'labels(m) AS toLabels, m.id AS toId, m.path AS toPath, m.fqn AS toFqn, m.name AS toName';
 
 type Row = Readonly<Record<string, unknown>>;
 type FileOp = Extract<WriteOp, { readonly kind: 'replace-file' | 'delete-file' }>;
@@ -156,6 +173,93 @@ function keyOf(label: NodeLabel, columns: Readonly<Record<string, unknown>>): st
   const keyProp = NODE_SPEC_BY_LABEL.get(label)?.key[0];
   const value = keyProp === undefined ? undefined : columns[keyProp];
   return typeof value === 'string' ? value : undefined;
+}
+
+/** Node id in GraphPayload form: makeNodeId for FILE/DIRECTORY, else the label's declared key. */
+function nodeIdOf(
+  label: NodeLabel,
+  columns: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const key = keyOf(label, columns);
+  if (key === undefined) return undefined;
+  if (label === 'DIRECTORY' || label === 'FILE') {
+    if (!isWorkspacePath(key) || (label === 'FILE' && key === WORKSPACE_ROOT)) {
+      return undefined;
+    }
+    return makeNodeId({ form: label === 'DIRECTORY' ? 'directory' : 'file', path: key });
+  }
+  return key;
+}
+
+function describeNodeRow(labels: unknown, props: unknown): string {
+  return `labels=${JSON.stringify(labels)} props=${JSON.stringify(props)}`;
+}
+
+function mapReadAllNode(row: Row): GraphNode | undefined {
+  const label = labelOf(row['labels']);
+  if (label === 'META_DATA') return undefined;
+  const props = row['props'];
+  if (label === undefined || !isRecord(props)) {
+    throw storeError(
+      'SCHEMA_INVALID',
+      `readAll: invalid node row (${describeNodeRow(row['labels'], props)})`,
+    );
+  }
+  const id = nodeIdOf(label, props);
+  if (id === undefined) {
+    throw storeError(
+      'SCHEMA_INVALID',
+      `readAll: invalid ${label} node key (${describeNodeRow(row['labels'], props)})`,
+    );
+  }
+  const data: Record<string, unknown> = { ...props };
+  if (NODE_SPEC_BY_LABEL.get(label)?.key[0] === 'id') delete data['id'];
+  if (label === 'FILE') {
+    delete data[FILE_CODE_SEQ];
+    delete data[FILE_CODE_REVISION];
+  }
+  const name = data['name'];
+  return typeof name === 'string' ? { id, type: label, name, data } : { id, type: label, data };
+}
+
+type ReadAllEdge = GraphEdge & { readonly type: EdgeType };
+
+function mapReadAllEdge(row: Row): ReadAllEdge {
+  const rawType = row['type'];
+  const type = typeof rawType === 'string' ? EDGE_TYPE_BY_NAME.get(rawType) : undefined;
+  if (type === undefined) {
+    throw storeError('SCHEMA_INVALID', `readAll: unknown edge type ${JSON.stringify(rawType)}`);
+  }
+  const fromLabel = labelOf(row['fromLabels']);
+  const toLabel = labelOf(row['toLabels']);
+  const source =
+    fromLabel === undefined
+      ? undefined
+      : nodeIdOf(fromLabel, {
+          id: row['fromId'],
+          path: row['fromPath'],
+          fqn: row['fromFqn'],
+          name: row['fromName'],
+        });
+  const target =
+    toLabel === undefined
+      ? undefined
+      : nodeIdOf(toLabel, {
+          id: row['toId'],
+          path: row['toPath'],
+          fqn: row['toFqn'],
+          name: row['toName'],
+        });
+  if (source === undefined || target === undefined) {
+    throw storeError(
+      'SCHEMA_INVALID',
+      `readAll: invalid endpoint on ${type} edge (from=${JSON.stringify(row['fromLabels'])}, to=${JSON.stringify(row['toLabels'])})`,
+    );
+  }
+  const props = row['props'];
+  return isRecord(props) && Object.keys(props).length > 0
+    ? { source, target, type, data: { ...props } }
+    : { source, target, type };
 }
 
 /** `name: N` from the reply metadata ("Nodes created: 3"); 0 when the line is absent. */
@@ -732,9 +836,36 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
     },
 
     async readAll(): Promise<GraphPayload> {
-      // SEAT: sprint 81 (U5.1.2, controller decision 198a): the whole-graph read, paged by
+      // REAL: sprint 81 (U5.1.2, controller decision 198a): the whole-graph read, paged by
       // internal node id windows of readPageSize (FalkorStore.readAll in types.ts).
-      throw new Error(`SEAT: readAll (decision 198a), ${String(readPageSize)} ids per window`);
+      assertOpen();
+      const [ceiling] = await ro(READ_ALL_CEILING, {}, 'readAll');
+      const top = ceiling?.['top'];
+      if (typeof top !== 'number' || !Number.isFinite(top)) {
+        return { seq: -1, nodes: [], edges: [] };
+      }
+      const nodes: GraphNode[] = [];
+      const edges: ReadAllEdge[] = [];
+      for (let w = 0; w <= top; w += readPageSize) {
+        const params = { from: w, to: w + readPageSize };
+        for (const row of await ro(READ_ALL_NODES, params, 'readAll')) {
+          const node = mapReadAllNode(row);
+          if (node !== undefined) nodes.push(node);
+        }
+        for (const row of await ro(READ_ALL_EDGES, params, 'readAll')) {
+          edges.push(mapReadAllEdge(row));
+        }
+      }
+      return {
+        seq: -1,
+        nodes: nodes.toSorted((a, b) => byCodeUnit(a.id, b.id) || byCodeUnit(a.type, b.type)),
+        edges: edges.toSorted(
+          (a, b) =>
+            byCodeUnit(a.source, b.source) ||
+            byCodeUnit(a.type, b.type) ||
+            byCodeUnit(a.target, b.target),
+        ),
+      };
     },
   };
 }

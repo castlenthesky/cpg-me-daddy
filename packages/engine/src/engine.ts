@@ -86,7 +86,7 @@ import {
   type ResolvePassOutcome,
   type SourceRootsSetting,
 } from './resolve-pass';
-import { verifyStore, type ResolveRecord } from './verify';
+import { verifyStore, type ResolveRecord, type VerifySource } from './verify';
 import { filesystemTier, type FilesystemTier } from './walker/filesystem-tier';
 import { walkWorkspace, type WalkedFile, type WalkResult } from './walker/walker';
 import { runWatch, type IndexRun } from './watch';
@@ -300,6 +300,40 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   /** The open write session's FalkorDB sink: one at a time per engine. */
   let falkorWrite: FalkorSession | undefined;
   const readNow = (): number => (deps.now ?? Date.now)();
+
+  async function readFalkor<T>(falkor: FalkorSession, run: () => Promise<T>): Promise<T> {
+    const start = readNow();
+    try {
+      return await run();
+    } catch (error: unknown) {
+      throw storeFailure(error, {
+        target: falkor.target,
+        timeoutMs: storeSettings.queryTimeoutMs,
+        elapsedMs: readNow() - start,
+      });
+    }
+  }
+
+  const memoryVerifySource: VerifySource = {
+    id: memory.id,
+    asOfSeq: async () => (await memory.inspect()).highWaterSeq,
+    fileStates: () => memory.fileStates(),
+    nodeKeys: (label) => memory.nodeKeys(label),
+    staleNodes: () => memory.staleNodes(),
+    readGraph: () => memory.readShared(),
+  };
+
+  function falkorVerifySource(falkor: FalkorSession): VerifySource {
+    const { store } = falkor.opened;
+    return {
+      id: falkor.sink?.id ?? 'falkor',
+      asOfSeq: () => Promise.resolve(-1),
+      fileStates: () => readFalkor(falkor, () => store.fileStates()),
+      nodeKeys: (label) => readFalkor(falkor, () => store.nodeKeys(label)),
+      staleNodes: () => readFalkor(falkor, () => store.staleNodes()),
+      readGraph: () => readFalkor(falkor, () => store.readAll()),
+    };
+  }
 
   /** The ids of the sinks a write session writes, in write order. */
   const writtenIds = (): readonly string[] => [
@@ -759,7 +793,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       expected: IndexReport | null,
     ): Promise<VerifyReport> {
       // REAL for a memory session: the built-in memory store (VerifySource over its reads).
-      // SEAT (sprint 81, controller decision 198b): a session falkorSessions holds (read or write)
+      // REAL (sprint 81, controller decision 198b): a session falkorSessions holds (read or write)
       // verifies the FalkorStore it opened: asOfSeq -1 (no read), its fileStates, nodeKeys,
       // staleNodes and readAll, id the write session's sink id else 'falkor', every store failure
       // classified by storeFailure (C-CLI I-18).
@@ -768,18 +802,18 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           'SEAT: verify against an expected IndexReport lands with its first caller (C-CLI Q9)',
         );
       }
-      if (falkorSessions.has(session)) {
-        throw new Error('SEAT: verify against FalkorDB (controller decision 198b)');
-      }
-      return verifyStore(memory, verifyConfig, languageOf, resolveRecord);
+      const falkor = falkorSessions.get(session);
+      const source = falkor !== undefined ? falkorVerifySource(falkor) : memoryVerifySource;
+      return verifyStore(source, verifyConfig, languageOf, resolveRecord);
     },
 
     async inspect(session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {
       // REAL for a memory session: the built-in memory store whole (MemoryStore.readAll).
-      // SEAT (sprint 81, controller decision 198b): a session falkorSessions holds reads its
+      // REAL (sprint 81, controller decision 198b): a session falkorSessions holds reads its
       // FalkorStore whole (FalkorStore.readAll), failures classified by storeFailure.
-      if (falkorSessions.has(session)) {
-        throw new Error('SEAT: inspect against FalkorDB (controller decision 198b)');
+      const falkor = falkorSessions.get(session);
+      if (falkor !== undefined) {
+        return readFalkor(falkor, () => falkor.opened.store.readAll());
       }
       return memory.readAll();
     },
