@@ -267,17 +267,31 @@ describe.skipIf(!devAvailable())('cpg query and cpg doctor on cpg-dev (127.0.0.1
     'MERGE (n:E2E {a: 1})',
     'MATCH (f:FILE) SET f.e2e = 1',
     'MATCH (f:FILE) DELETE f',
+    'MATCH (f:FILE) REMOVE f.path',
   ])(
     'a write clause is refused by the server: engine-rejected, exit 1, nothing written (%s)',
     async (cypher) => {
       const r = await query(cypher);
       expect([r.code, r.failures, r.stdout]).toEqual([1, ['engine-rejected'], []]);
-      expect(r.stderr).toHaveLength(1);
+      // FalkorDB's own refusal (pinned v4.20.4): the statement reached the server as GRAPH.RO_QUERY,
+      // not a client-side keyword check
+      expect(r.stderr).toEqual([
+        'cpg: query: graph.RO_QUERY is to be executed only on read-only queries',
+      ]);
       expect(await count('MATCH (f:FILE) RETURN count(f) AS n')).toBe('3');
       expect(await count('MATCH (n:E2E) RETURN count(n) AS n')).toBe('0');
       expect(await count('MATCH (f:FILE) WHERE f.e2e IS NOT NULL RETURN count(f) AS n')).toBe('0');
+      expect(await count('MATCH (f:FILE) WHERE f.path IS NULL RETURN count(f) AS n')).toBe('0');
     },
   );
+
+  it('a read whose string literal spells write clauses is a read: it runs', async () => {
+    const r = await query("RETURN 'CREATE (n) SET n.a = 1 DELETE n' AS text", '--format', 'json');
+    expect([r.code, r.failures]).toEqual([0, []]);
+    expect(JSON.parse(r.stdout[0] ?? '')).toMatchObject({
+      body: { rows: [{ text: 'CREATE (n) SET n.a = 1 DELETE n' }], rowCount: 1 },
+    });
+  });
 
   it('a missing graph key errors (engine-unavailable, exit 1) and is never created', async () => {
     const missing = newKey();

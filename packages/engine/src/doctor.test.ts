@@ -40,11 +40,11 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
-const provenanceOf = (language: string): GrammarProvenance => ({
+const provenanceOf = (language: string, origin = ADDON): GrammarProvenance => ({
   language,
   packageName: `tree-sitter-${language}`,
   wasmFile: 'cpg_parse.linux-x64-gnu.node',
-  origin: ADDON,
+  origin,
   bytesSha256: 'ab'.repeat(32),
   abiVersion: 15,
   abiSupported: { minCompatible: 13, languageVersion: 15 },
@@ -57,8 +57,15 @@ interface ParserLog {
   readonly asked: (readonly string[])[];
 }
 
-/** A ParseService whose ensureReady answers `errors` (or rejects with an Error). */
-function fakeParser(log: ParserLog, errors: readonly ParseError[] | Error): ParseService {
+/**
+ * A ParseService whose ensureReady answers `errors` (or rejects with an Error). Ready, its provenance is
+ * `provenance` (default: every language in registry order, each from ADDON).
+ */
+function fakeParser(
+  log: ParserLog,
+  errors: readonly ParseError[] | Error,
+  provenance: readonly GrammarProvenance[] = LANGUAGES.map((l) => provenanceOf(l)),
+): ParseService {
   return {
     ensureReady: (ids) => {
       log.asked.push([...ids]);
@@ -67,8 +74,7 @@ function fakeParser(log: ParserLog, errors: readonly ParseError[] | Error): Pars
     parse: () => Promise.reject(new Error('doctor parses nothing')),
     retain: () => {},
     releaseDocument: () => {},
-    provenance: () =>
-      (errors instanceof Error || errors.length > 0 ? [] : LANGUAGES).map(provenanceOf),
+    provenance: () => (errors instanceof Error || errors.length > 0 ? [] : [...provenance]),
     stats: () => ({ liveHandles: 0, cachedTrees: 0, grammarLoads: 0, debugDumpsWritten: 0 }),
     dispose: () => {
       log.disposes++;
@@ -93,6 +99,8 @@ function probes(
     schemaVersion?: number | undefined | Error;
     /** ensureReady's answer (default: none, all ready), or an Error startParser throws. */
     parser?: readonly ParseError[] | { readonly throws: Error } | { readonly rejects: Error };
+    /** the ready service's provenance (default: every language from ADDON, registry order) */
+    provenance?: readonly GrammarProvenance[];
   } = {},
 ): Recorded {
   const pings: Recorded['pings'] = [];
@@ -128,11 +136,13 @@ function probes(
       parser.starts++;
       const answer = over.parser ?? [];
       if ('throws' in answer) throw answer.throws;
-      return fakeParser(parser, 'rejects' in answer ? answer.rejects : answer);
+      return fakeParser(parser, 'rejects' in answer ? answer.rejects : answer, over.provenance);
     },
   };
   return { probes: fakes, pings, opens, closes: () => closes, parser };
 }
+
+const REINSTALL = 'reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only';
 
 const runtimeUnavailable = (message: string): ParseError => ({
   code: 'runtime-unavailable',
@@ -317,9 +327,30 @@ describe('runDoctor', () => {
       id: 'parser',
       state: 'fail',
       detail: `runtime-unavailable: ${why}`,
-      remedy: 'reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only',
+      remedy: REINSTALL,
     });
     expect(p.parser.disposes).toBe(1);
+  });
+
+  it('a pass names each addon file once, in the order provenance first gave it, then the languages asked', async () => {
+    // origins out of alphabetical order and languages out of registry order: neither is sorted,
+    // the first origin alone is not enough, and the languages are the ones asked, not provenance's
+    const a = '/opt/a/cpg_parse.node';
+    const b = '/opt/b/cpg_parse.node';
+    const p = probes({
+      provenance: [
+        provenanceOf('javascript', b),
+        provenanceOf('tsx', a),
+        provenanceOf('typescript', b),
+        provenanceOf('python', a),
+      ],
+    });
+    const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
+    expect(byId(report, 'parser')).toEqual({
+      id: 'parser',
+      state: 'pass',
+      detail: `${b}, ${a} (python, typescript, tsx, javascript)`,
+    });
   });
 
   it('grammar errors: each distinct one, in the order ensureReady gave them', async () => {
@@ -328,30 +359,44 @@ describe('runDoctor', () => {
       { nodeVersion: '24.0.0' },
       probes({
         parser: [
-          { code: 'grammar-rejected', language: 'tsx', message: 'tsx: nodeKindCount 1 != 2' },
           { code: 'grammar-unavailable', language: 'javascript', message: 'no javascript' },
           { code: 'grammar-rejected', language: 'tsx', message: 'tsx: nodeKindCount 1 != 2' },
+          { code: 'grammar-unavailable', language: 'javascript', message: 'no javascript' },
+          { code: 'grammar-rejected', language: 'python', message: 'python: abi 16 > 15' },
         ],
       }).probes,
     );
-    expect(byId(report, 'parser')?.state).toBe('fail');
-    expect(byId(report, 'parser')?.detail).toBe(
-      'grammar-rejected: tsx: nodeKindCount 1 != 2; grammar-unavailable: no javascript',
-    );
+    // not sorted by code, not one per code: each distinct code-and-message, first-seen order
+    expect(byId(report, 'parser')).toEqual({
+      id: 'parser',
+      state: 'fail',
+      detail:
+        'grammar-unavailable: no javascript; grammar-rejected: tsx: nodeKindCount 1 != 2; grammar-rejected: python: abi 16 > 15',
+      remedy: REINSTALL,
+    });
   });
 
   it('a parser that throws as it starts fails (doctor never throws); nothing to dispose', async () => {
     const p = probes({ parser: { throws: new Error('addon exploded') } });
     const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
-    expect(byId(report, 'parser')).toMatchObject({ state: 'fail', detail: 'addon exploded' });
-    expect(byId(report, 'parser')?.remedy).toContain('reinstall cpg');
+    expect(byId(report, 'parser')).toEqual({
+      id: 'parser',
+      state: 'fail',
+      detail: 'addon exploded',
+      remedy: REINSTALL,
+    });
     expect(p.parser).toEqual({ starts: 1, disposes: 0, asked: [] });
   });
 
   it('an ensureReady that rejects fails with its message and still disposes the service', async () => {
     const p = probes({ parser: { rejects: new Error('ensure blew up') } });
     const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
-    expect(byId(report, 'parser')).toMatchObject({ state: 'fail', detail: 'ensure blew up' });
+    expect(byId(report, 'parser')).toEqual({
+      id: 'parser',
+      state: 'fail',
+      detail: 'ensure blew up',
+      remedy: REINSTALL,
+    });
     expect(p.parser.disposes).toBe(1);
   });
 
