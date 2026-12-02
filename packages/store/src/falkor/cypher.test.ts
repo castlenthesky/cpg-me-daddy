@@ -104,6 +104,33 @@ const SWEEP =
   'OPTIONAL MATCH (_s)-[_r]->() DELETE _r WITH DISTINCT _s, _gone DELETE _s ' +
   'WITH collect(_gone) AS removedSymbolIds';
 
+// Sprint 72 (controller decision 178): the entries scope, written from planScopeDelete's doc comment
+// and MemoryStore's merge-filesystem; checked live on cpg-test against MemoryStore's answer on a
+// hand-built tree (a FILE and a DIRECTORY at one path, a repeated path, a FILE before its parent
+// DIRECTORY, app beside application, a self-loop, a :CPG node with an edge in, 5,000 paths).
+const ENTRIES =
+  'UNWIND range(0, size($paths) - 1) AS _i WITH _i, $paths[_i] AS _p ' +
+  'OPTIONAL MATCH (_d:DIRECTORY {path: _p}) WITH _i, _p, _d ' +
+  "OPTIONAL MATCH (_f:FILE {path: _p}) WITH _i, _d, _f, _p + '/' AS _lo " +
+  'OPTIONAL MATCH (_ud:DIRECTORY) WHERE _d IS NOT NULL AND _ud.path STARTS WITH _lo ' +
+  'WITH _i, _d, _f, _lo, collect(_ud) AS _uds ' +
+  'OPTIONAL MATCH (_uf:FILE) WHERE _d IS NOT NULL AND _uf.path STARTS WITH _lo ' +
+  'WITH _i, _d, _f, _uds, collect(_uf) AS _ufs ' +
+  'WITH _i, _ufs + _uds + [_x IN [_d, _f] WHERE _x IS NOT NULL] AS _cover ' +
+  'UNWIND CASE WHEN size(_cover) = 0 THEN [null] ELSE _cover END AS _n ' +
+  'WITH _n, min(_i) AS _first, collect(_i) AS _is ' +
+  'WITH _n, _first, _is, CASE WHEN _n IS NULL THEN 0 ELSE 1 END AS _took, ' +
+  "CASE WHEN _n IS NOT NULL AND 'DIRECTORY' IN labels(_n) AND _n.path = $paths[_first] " +
+  'THEN 1 ELSE 0 END AS _own ' +
+  'OPTIONAL MATCH (_n)-[_e]-() DELETE _e WITH DISTINCT _n, _first, _is, _took, _own DELETE _n ' +
+  'WITH _first, _is, _took, _own UNWIND _is AS _i ' +
+  'WITH _i, sum(CASE WHEN _first = _i THEN _took ELSE 0 END) AS _deleted, ' +
+  'max(CASE WHEN _first = _i THEN _own ELSE 0 END) AS _subtree ' +
+  'WITH collect({i: _i, path: $paths[_i], subtree: _subtree = 1, deleted: _deleted}) AS removed';
+const REMOVED_ROWS =
+  'UNWIND removed AS _r RETURN _r.i AS removal, _r.path AS path, _r.subtree AS subtree, ' +
+  '_r.deleted AS deleted ORDER BY removal';
+
 const M1 = id('METHOD', 'foo');
 const M2 = id('METHOD', 'bar');
 
@@ -153,6 +180,22 @@ describe('planScopeDelete', () => {
       'ALIAS_OF',
     ]);
     expect(edgeSpec('ALIAS_OF')?.from).toEqual(['SYMBOL']);
+  });
+
+  it('entries: entry nodes per path, edges first, never DETACH, one row of results (decision 178)', () => {
+    const paths = [wp('src/a.ts'), wp('src'), wp('src/a.ts')];
+    const stmt = createCypherPlanner({ timeoutMs: 4321 }).planScopeDelete({
+      kind: 'entries',
+      paths,
+    });
+    expect(stmt).toEqual({
+      cypher: ENTRIES,
+      params: { paths: ['src/a.ts', 'src', 'src/a.ts'] },
+      timeoutMs: 4321,
+      readOnly: false,
+    });
+    // A copy: a caller that changes its list afterwards changes nothing planned.
+    expect(stmt.params['paths']).not.toBe(paths);
   });
 
   it('whole-graph with an empty reason is refused', () => {
@@ -533,6 +576,22 @@ function fsOp(parts: Partial<Extract<WriteOp, { kind: 'merge-filesystem' }>>): W
   };
 }
 
+/** A chunked removal statement's text and params (decision 178). */
+const removing = (paths: readonly string[]): unknown[] => [`${ENTRIES} ${REMOVED_ROWS}`, { paths }];
+/** An add-only FILE statement for these basenames (fsFile rows). */
+const fileStatement = (names: readonly string[]): unknown[] => [
+  'UNWIND $rows AS row MERGE (n:FILE {path: row.key}) SET n += row.props',
+  { rows: names.map((name) => ({ key: name, props: { name, content_hash: 'abc' } })) },
+];
+
+/** A HAS_ENTRY group's edgeClause inside a composed removals statement: it carries `removed`. */
+function composedLink(to: string): string {
+  return (
+    'OPTIONAL MATCH (s:DIRECTORY {path: row.from}) WITH removed, s, row ' +
+    `OPTIONAL MATCH (t:${to} {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props`
+  );
+}
+
 describe('plan(merge-filesystem)', () => {
   it('MERGEs directories then files on path, then HAS_ENTRY links; never CREATE (archive)', () => {
     const plan = createCypherPlanner().plan(
@@ -585,33 +644,145 @@ describe('plan(merge-filesystem)', () => {
     );
   });
 
-  it('moves and removals are SEATs that throw not yet implemented (U5.1.1)', () => {
+  it('a removal path that is no WorkspacePath, or the root among others, is UNSAFE_DELETE_REFUSED', () => {
     const planner = createCypherPlanner();
-    expect(() =>
-      planner.plan(fsOp({ moves: [{ from: wp('a.ts'), to: wp('lib/a.ts'), kind: 'file' }] })),
-    ).toThrow(/not yet implemented \(U5\.1\.1\)/);
-    expect(() => planner.plan(fsOp({ removals: [wp('src')] }))).toThrow(
+    for (const removals of [['src', '.'], ['src/'], ['/etc'], ['a/../b.ts']]) {
+      const op = fsOp({ removals: illTyped<WorkspacePath[]>(removals), files: [fsFile('a.ts')] });
+      expect(codeOf(() => planner.plan(op))).toBe('UNSAFE_DELETE_REFUSED');
+    }
+  });
+
+  it('moves stay a SEAT that throws not yet implemented (U5.1.1), removals or not', () => {
+    const planner = createCypherPlanner();
+    const moves = [{ from: wp('a.ts'), to: wp('lib/a.ts'), kind: 'file' as const }];
+    expect(() => planner.plan(fsOp({ moves }))).toThrow(/not yet implemented \(U5\.1\.1\)/);
+    expect(() => planner.plan(fsOp({ moves, removals: [wp('src')] }))).toThrow(
       /not yet implemented \(U5\.1\.1\)/,
     );
   });
 
-  it('rejects a mislabelled or mis-keyed row and a non-HAS_ENTRY link', () => {
-    const planner = createCypherPlanner();
-    expect(codeOf(() => planner.plan(fsOp({ directories: [fsFile('a.ts')] })))).toBe(
-      'WRITE_SHAPE_VIOLATION',
+  it('with removals that fit one chunk: ONE statement, the entries scope, every add, a row per path (decision 178)', () => {
+    const removals = [wp('src/old.ts'), wp('lib')];
+    const plan = createCypherPlanner({ timeoutMs: 999 }).plan(
+      fsOp({
+        removals,
+        directories: [dir('lib'), dir('lib/x', { status: null })],
+        files: [fsFile('lib/x/a.ts')],
+        links: [
+          edge('HAS_ENTRY', 'DIRECTORY', '.', 'DIRECTORY', 'lib'),
+          edge('HAS_ENTRY', 'DIRECTORY', 'lib/x', 'FILE', 'lib/x/a.ts'),
+          edge('HAS_ENTRY', 'DIRECTORY', 'lib', 'DIRECTORY', 'lib/x', { note: null }),
+        ],
+      }),
     );
-    expect(
-      codeOf(() =>
-        planner.plan(
-          fsOp({ files: [{ label: 'FILE', key: 'a.ts', properties: { path: 'b.ts' } }] }),
-        ),
-      ),
-    ).toBe('WRITE_SHAPE_VIOLATION');
-    expect(
-      codeOf(() =>
-        planner.plan(fsOp({ links: [edge('SOURCE_FILE', 'MODULE', 'm', 'FILE', 'a.ts')] })),
-      ),
-    ).toBe('WRITE_SHAPE_VIOLATION');
+    expect(plan.destructive).toEqual({ kind: 'entries', paths: ['src/old.ts', 'lib'] });
+    const link = composedLink;
+    expect(plan.statements).toEqual([
+      {
+        cypher:
+          `${ENTRIES} ` +
+          'UNWIND $directories AS row MERGE (n:DIRECTORY {path: row.key}) SET n += row.props ' +
+          'WITH removed, count(*) AS _directories ' +
+          'UNWIND $files AS row MERGE (n:FILE {path: row.key}) SET n += row.props ' +
+          'WITH removed, count(*) AS _files ' +
+          `UNWIND $links0 AS row ${link('DIRECTORY')} WITH removed, count(*) AS _links0 ` +
+          `UNWIND $links1 AS row ${link('FILE')} WITH removed, count(*) AS _links1 ` +
+          REMOVED_ROWS,
+        params: {
+          paths: ['src/old.ts', 'lib'],
+          directories: [
+            { key: 'lib', props: { name: 'lib' } },
+            { key: 'lib/x', props: { name: 'x' } },
+          ],
+          files: [{ key: 'lib/x/a.ts', props: { name: 'a.ts', content_hash: 'abc' } }],
+          links0: [
+            { from: '.', to: 'lib', props: {} },
+            { from: 'lib', to: 'lib/x', props: {} },
+          ],
+          links1: [{ from: 'lib/x', to: 'lib/x/a.ts', props: {} }],
+        },
+        timeoutMs: 999,
+        readOnly: false,
+      },
+    ]);
+  });
+
+  it('with removals: an empty add list plans no clause for it', () => {
+    const planner = createCypherPlanner();
+    const removalsOnly = planner.plan(fsOp({ removals: [wp('a.ts')] }));
+    expect(removalsOnly.statements.map((s) => [s.cypher, s.params])).toEqual([
+      [`${ENTRIES} ${REMOVED_ROWS}`, { paths: ['a.ts'] }],
+    ]);
+    const withFile = planner.plan(fsOp({ removals: [wp('a.ts')], files: [fsFile('b.ts')] }));
+    expect(withFile.statements.map((s) => [s.cypher, s.params])).toEqual([
+      [
+        `${ENTRIES} UNWIND $files AS row MERGE (n:FILE {path: row.key}) SET n += row.props ` +
+          `WITH removed, count(*) AS _files ${REMOVED_ROWS}`,
+        { paths: ['a.ts'], files: [{ key: 'b.ts', props: { name: 'b.ts', content_hash: 'abc' } }] },
+      ],
+    ]);
+  });
+
+  it('above filesystemChunkRows: the removal paths in chunks first, each whole, then the adds as without removals', () => {
+    // Round two (review): every row kind counts toward the limit, and the adds chunk as well.
+    const removals = ['r0.ts', 'r1', 'r2.ts'].map(wp);
+    const files = ['f0.ts', 'f1.ts', 'f2.ts'].map((f) => fsFile(f));
+    const op = fsOp({
+      removals,
+      directories: [dir('d')],
+      files,
+      links: [edge('HAS_ENTRY', 'DIRECTORY', 'd', 'FILE', 'f0.ts')],
+    });
+    const dirStatement = [
+      'UNWIND $rows AS row MERGE (n:DIRECTORY {path: row.key}) SET n += row.props',
+      { rows: [{ key: 'd', props: { name: 'd' } }] },
+    ];
+    const linkStatement = [
+      'UNWIND $rows AS row OPTIONAL MATCH (s:DIRECTORY {path: row.from}) WITH s, row ' +
+        'OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props',
+      { rows: [{ from: 'd', to: 'f0.ts', props: {} }] },
+    ];
+    const shape = (chunk: number): unknown[] =>
+      createCypherPlanner({ filesystemChunkRows: chunk })
+        .plan(op)
+        .statements.map((s) => [s.cypher, s.params]);
+    // Eight rows (three removals, a DIRECTORY, three FILEs, a link): eight fit in one statement,
+    // seven do not.
+    expect(shape(8)).toHaveLength(1);
+    expect(shape(7)).toEqual([
+      removing(['r0.ts', 'r1', 'r2.ts']),
+      dirStatement,
+      fileStatement(['f0.ts', 'f1.ts', 'f2.ts']),
+      linkStatement,
+    ]);
+    expect(shape(2)).toEqual([
+      removing(['r0.ts', 'r1']),
+      removing(['r2.ts']),
+      dirStatement,
+      fileStatement(['f0.ts', 'f1.ts']),
+      fileStatement(['f2.ts']),
+      linkStatement,
+    ]);
+    const chunked = createCypherPlanner({ filesystemChunkRows: 2 }).plan(op);
+    expect(chunked.destructive).toEqual({ kind: 'entries', paths: ['r0.ts', 'r1', 'r2.ts'] });
+  });
+
+  it('rejects a mislabelled or mis-keyed row and a non-HAS_ENTRY link, with removals or not', () => {
+    const planner = createCypherPlanner();
+    // Round two (review): the removals path validates the adds too.
+    for (const removals of [[], [wp('x.ts')]]) {
+      expect(codeOf(() => planner.plan(fsOp({ removals, directories: [fsFile('a.ts')] })))).toBe(
+        'WRITE_SHAPE_VIOLATION',
+      );
+      const misKeyed: NodeRow = { label: 'FILE', key: 'a.ts', properties: { path: 'b.ts' } };
+      expect(codeOf(() => planner.plan(fsOp({ removals, files: [misKeyed] })))).toBe(
+        'WRITE_SHAPE_VIOLATION',
+      );
+      const sourceFile = edge('SOURCE_FILE', 'MODULE', 'm', 'FILE', 'a.ts');
+      expect(codeOf(() => planner.plan(fsOp({ removals, links: [sourceFile] })))).toBe(
+        'WRITE_SHAPE_VIOLATION',
+      );
+    }
   });
 });
 

@@ -41,7 +41,15 @@ export type DeleteScope =
    * SYMBOL row keys; none for a delete-file) and the SYMBOLs the file scope's edges reached, which
    * the composing statement collects before that scope runs.
    */
-  | { readonly kind: 'orphan-symbols'; readonly symbols: readonly string[] };
+  | { readonly kind: 'orphan-symbols'; readonly symbols: readonly string[] }
+  /**
+   * merge-filesystem's removals (controller decision 178). Each path, in order, on what the earlier
+   * ones left: a DIRECTORY at the path takes it, the FILE at the path and every DIRECTORY and FILE
+   * under it (segment boundary, as 'subtree'); else the FILE at the path. Entry nodes only, each
+   * with its edges, never DETACH DELETE; the code tier stays. Never an audit scope: the store
+   * appends one AuditEntry per path, 'subtree' when it took a DIRECTORY, else 'file'.
+   */
+  | { readonly kind: 'entries'; readonly paths: readonly WorkspacePath[] };
 
 export interface FilesystemMove {
   readonly from: WorkspacePath;
@@ -136,7 +144,10 @@ export interface CypherStatement {
 export interface WritePlan {
   /** Exactly one for replace-file and delete-file (INV-3). */
   readonly statements: readonly CypherStatement[];
-  /** The scope the plan deletes, when it deletes (INV-8: the store appends one AuditEntry for it). */
+  /**
+   * The scope the plan deletes, when it deletes (INV-8: the store appends one AuditEntry for it;
+   * for 'entries', one per removal path, from the rows the statements return).
+   */
   readonly destructive: DeleteScope | undefined;
 }
 
