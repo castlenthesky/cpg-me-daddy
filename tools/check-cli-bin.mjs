@@ -88,7 +88,7 @@ try {
   expectRun(['index', ws], 0, 'stdout', /^written nodes=8 edges=6 dryRun=false$/m);
   // The code tier at runtime (U6a.3-2, controller decision 100; BMO-154 unit 2, decision 180): the
   // built bin parses with the native addon beside its own @cpg/parse (the package anchor), every grammar
-  // compiled in. CPG_GRAMMAR_DIR feeds `cpg doctor` only since then: whatever it says, b.py parses. An
+  // compiled in. CPG_GRAMMAR_DIR feeds nothing since sprint 82: whatever it says, b.py parses. An
   // addon that will not load is one runtime-unavailable warning naming the file, and exit 0.
   const codeTier = (label, extraEnv, cwd = ROOT) => {
     const r = expectRun(
@@ -173,28 +173,35 @@ try {
     0,
     addon,
   );
-  // Round two (review 12): CPG_GRAMMAR_DIR still reaches `cpg doctor`, main.ts resolving a relative
-  // value against its cwd: the grammar-dir check names that folder, via explicit. At port 1 the store
-  // check fails too, so the exit is 3 whatever the grammars say.
-  const doctorNames = (label, value, cwd, folder) => {
-    const r = expectRun(['doctor', '--port', '1'], 3, 'stdout', /^grammar-dir fail /m, cwd, {
-      CPG_GRAMMAR_DIR: value,
-    });
-    const line = r.stdout.split('\n').find((l) => l.startsWith('grammar-dir '));
-    if (
-      !line?.startsWith(`grammar-dir fail ${folder} (via explicit) lacks tree-sitter-python.wasm`)
-    )
-      errors.push(
-        `cpg doctor (${label}): expected grammar-dir to fail naming ${folder} via explicit, got ${JSON.stringify(line)}`,
-      );
+  // Sprint 82 (controller decision 199c): `cpg doctor`'s sixth check is `parser`, the native addon
+  // loaded as the code tier loads it (the package anchor), every builtin grammar asked; CPG_GRAMMAR_DIR
+  // feeds nothing. At port 1 the store check fails too, so the exit is 3 whatever the parser says.
+  const parserCheck = (label, extraEnv) => {
+    const r = expectRun(['doctor', '--port', '1'], 3, 'stdout', /^parser /m, ws, extraEnv);
+    const lines = r.stdout.split('\n');
+    const at = lines.findIndex((l) => l.startsWith('parser '));
+    return { label, line: lines[at] ?? '', next: lines[at + 1] ?? '' };
   };
-  doctorNames('CPG_GRAMMAR_DIR absolute', empty, ws, empty);
-  doctorNames(
-    'CPG_GRAMMAR_DIR relative to the cwd',
-    'no-grammars',
-    home,
-    join(home, 'no-grammars'),
-  );
+  for (const got of [
+    parserCheck('the package anchor', {}),
+    parserCheck('CPG_GRAMMAR_DIR without the grammar', { CPG_GRAMMAR_DIR: empty }),
+  ])
+    if (got.line !== `parser pass ${addon} (python, typescript, tsx, javascript)`)
+      errors.push(
+        `cpg doctor (${got.label}): expected the parser to pass naming ${addon}, got ${JSON.stringify(got.line)}`,
+      );
+  const hidden = parserCheck('the addon will not load', { NODE_OPTIONS: preload });
+  if (
+    !hidden.line.startsWith('parser fail runtime-unavailable: ') ||
+    // one reason for the four languages (the loader's message names the file, its cause may too)
+    hidden.line.split('runtime-unavailable: ').length !== 2 ||
+    !hidden.line.includes(addon) ||
+    hidden.next !==
+      '  remedy: reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only'
+  )
+    errors.push(
+      `cpg doctor (the addon will not load): expected one runtime-unavailable naming ${addon}, then the reinstall remedy, got ${JSON.stringify([hidden.line, hidden.next])}`,
+    );
   expectRun(['index', ws], 0, 'stderr', /consumers: memory$/m);
   // the falkor consumer is built (U5): with no FalkorDB at the target the bin exits 1 naming the
   // endpoint it dialled. Port 1 has no listener on any machine this runs on, so the gate never

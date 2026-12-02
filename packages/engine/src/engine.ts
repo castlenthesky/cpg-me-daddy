@@ -1,7 +1,7 @@
 // createEngine: the engine's one constructor. Only a front door (apps/*) calls it (03-architecture §2
 // rule 3, check-deps rule engine-call-site); this package defines it and never calls it.
 
-import { access, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { detectDocker, ping } from '@cpg/falkordb-service';
 import { createExtractor, type ExtractedFile, type Extractor } from '@cpg/extract';
 import {
@@ -102,9 +102,9 @@ export interface EngineConfig {
    */
   readonly store?: EngineStoreSettings;
   /**
-   * The grammar directory the front door chose, absolute (C-PARSE I11's `explicit` rule: the CLI
-   * passes CPG_GRAMMAR_DIR resolved against its cwd). Feeds `cpg doctor` only (BMO-154 unit 2):
-   * grammars are compiled into the native addon.
+   * Accepted and unread (sprint 82, controller decision 199c): grammars are compiled into the native
+   * addon (BMO-154 unit 2), and `cpg doctor` checks the addon in `runtimeDir`, not a grammar
+   * directory. The VS Code extension still passes it.
    */
   readonly grammarDir?: string;
   /**
@@ -186,15 +186,6 @@ interface FalkorSession {
   readonly target: StoreTarget;
   /** Present for a write session only: the sink writeAll writes after memory. */
   readonly sink: EngineSink | undefined;
-}
-
-async function fileExists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -314,11 +305,14 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   registry.freeze();
   const languageOf = (p: string): string | undefined => registry.languageForPath(p);
   const extractor = deps.extractor ?? createExtractor();
-  const codeTier = createCodeTier({
+  const parseServiceOptions = {
     registry,
+    ...(config.runtimeDir !== undefined ? { runtimeDir: config.runtimeDir } : {}),
+  };
+  const codeTier = createCodeTier({
+    ...parseServiceOptions,
     extractor,
     createParseService: deps.createParseService ?? createParseService,
-    ...(config.runtimeDir !== undefined ? { runtimeDir: config.runtimeDir } : {}),
   });
 
   const createLinks = deps.createResolvers ?? defaultResolvers;
@@ -795,16 +789,11 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         detectDocker,
         ping,
         openFalkor,
-        resolvePackageJson: (pkg) => require.resolve(`${pkg}/package.json`),
-        fileExists,
+        // The code tier's own parser, built afresh: the check disposes it (decision 199c).
+        startParser: () => (deps.createParseService ?? createParseService)(parseServiceOptions),
         ...deps.doctorProbes,
       };
-      return runDoctor(
-        doctorConfig,
-        env,
-        probes,
-        config.grammarDir !== undefined ? { grammarDir: config.grammarDir } : {},
-      );
+      return runDoctor(doctorConfig, env, probes);
     },
 
     schema(): SchemaDocInput {

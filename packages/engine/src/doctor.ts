@@ -1,10 +1,10 @@
 // cpg doctor (U5.2.1): six checks, each a probe the engine is handed (DoctorProbes), so a test fakes
 // every one and nothing dials a port. Every failing check carries a remedy an INSTALLED user can act
-// on: a cpg command, a config key, an install link; never a repo-local script (C-CLI may_not). REAL.
+// on: a cpg command, a config key, an install link; never a repo-local script (C-CLI may_not). REAL,
+// except the `parser` check (sprint 82), which is a SEAT.
 
-import { join } from 'node:path';
 import { CPG_SCHEMA } from '@cpg/model';
-import { BUILTIN_LANGUAGES, resolveGrammarDir } from '@cpg/parse';
+import type { ParseService } from '@cpg/parse';
 import { TEST_HARNESS_PORT, type CpgStoreConfig, type OpenedCpgStore } from '@cpg/store';
 import type { OpenFalkor } from './falkor-session';
 import type { DoctorCheck, DoctorConfig, DoctorEnv, DoctorReport } from './port';
@@ -26,14 +26,12 @@ export interface DoctorProbes {
   }): Promise<boolean>;
   /** openCpgStore. Called with readOnly: true only: doctor never creates a key. */
   openFalkor: OpenFalkor;
-  /** `require.resolve(`${pkg}/package.json`)`; may throw. */
-  readonly resolvePackageJson: (pkg: string) => string;
-  readonly fileExists: (path: string) => Promise<boolean>;
-}
-
-export interface DoctorOptions {
-  /** The grammar directory the front door chose (EngineConfig.grammarDir), absolute. */
-  readonly grammarDir?: string;
+  /**
+   * A new ParseService built as the code tier builds its own (sprint 82, controller decision 199c):
+   * the engine's frozen registry and EngineConfig.runtimeDir (absent: @cpg/parse's package anchor),
+   * through EngineDeps.createParseService. The parser check owns it and disposes it. May throw.
+   */
+  readonly startParser: () => ParseService;
 }
 
 const messageOf = (error: unknown): string =>
@@ -176,39 +174,18 @@ async function checkGraph(
   }
 }
 
-async function checkGrammarDir(options: DoctorOptions, probes: DoctorProbes): Promise<DoctorCheck> {
-  const remedy =
-    'set CPG_GRAMMAR_DIR to an absolute directory holding the grammar .wasm files, or reinstall cpg';
-  const byPackage = new Map<string, string[]>();
-  for (const lang of BUILTIN_LANGUAGES) {
-    const files = byPackage.get(lang.grammar.packageName) ?? [];
-    files.push(lang.grammar.wasmFile);
-    byPackage.set(lang.grammar.packageName, files);
-  }
-  const found: string[] = [];
-  /* oxlint-disable no-await-in-loop */
-  for (const [packageName, files] of byPackage) {
-    const outcome = resolveGrammarDir({
-      packageName,
-      ...(options.grammarDir !== undefined ? { explicit: options.grammarDir } : {}),
-      resolvePackageJson: (pkg) => probes.resolvePackageJson(pkg),
-    });
-    if (!outcome.ok) return fail('grammar-dir', outcome.message, remedy);
-    const missing: string[] = [];
-    for (const file of files) {
-      if (!(await probes.fileExists(join(outcome.dir, file)))) missing.push(file);
-    }
-    if (missing.length > 0) {
-      return fail(
-        'grammar-dir',
-        `${outcome.dir} (via ${outcome.via}) lacks ${missing.join(', ')}`,
-        remedy,
-      );
-    }
-    found.push(`${outcome.dir} (via ${outcome.via})`);
-  }
-  /* oxlint-enable no-await-in-loop */
-  return pass('grammar-dir', found.join('; '));
+/**
+ * SEAT (sprint 82, controller decision 199c): the `parser` check. It will start the parser through
+ * `probes.startParser()`, call `ensureReady` with every BUILTIN_LANGUAGES id (registry order), and
+ * dispose the service whatever happens. All ready: pass, the detail naming the addon file(s) its
+ * provenance() reports and the languages. Otherwise fail, the detail each distinct `<code>: <message>`
+ * of the errors (a throw from startParser or ensureReady is its message), and a remedy an installed
+ * user can act on: reinstall cpg, naming the platforms its native parser ships for (NATIVE_ADDONS).
+ */
+function checkParser(_probes: DoctorProbes): Promise<DoctorCheck> {
+  return Promise.resolve(
+    unavailable('parser', 'SEAT: the parser check is not built yet (sprint 82)'),
+  );
 }
 
 /** All six checks in DoctorCheckId order; graph-key and schema-version need a reachable store. */
@@ -216,12 +193,11 @@ export async function runDoctor(
   config: DoctorConfig,
   env: DoctorEnv,
   probes: DoctorProbes,
-  options: DoctorOptions = {},
 ): Promise<DoctorReport> {
   const node = checkNodeVersion(env.nodeVersion);
   const docker = await checkDocker(config.store.mode, probes);
   const reachable = await checkReachable(config, probes);
   const [graphKey, schemaVersion] = await checkGraph(config, reachable, probes);
-  const grammar = await checkGrammarDir(options, probes);
-  return { checks: [node, docker, reachable, graphKey, schemaVersion, grammar] };
+  const parser = await checkParser(probes);
+  return { checks: [node, docker, reachable, graphKey, schemaVersion, parser] };
 }
