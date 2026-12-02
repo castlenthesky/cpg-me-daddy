@@ -447,6 +447,7 @@ describe('CALLS (I11): resolved only for a same-file target, external only from 
       [
         '`main.py`/',
         '`main.py`/main().',
+        '`main.py`/main().inner().',
         '`main.py`/helper().',
         '`main.py`/Shape#',
         '`main.py`/Shape#greet().',

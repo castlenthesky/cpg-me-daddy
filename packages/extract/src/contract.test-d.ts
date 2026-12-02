@@ -287,9 +287,10 @@ describe('the language adapter', () => {
     }>();
   });
 
-  it('classifies the direct children of a MODULE or a TYPE_DECL into the three declarations', () => {
+  // Controller decision 193 (4): a METHOD body is a container too, for nested declarations only.
+  it('classifies the direct children of a MODULE, a TYPE_DECL or a METHOD into the three declarations', () => {
     expectTypeOf<Parameters<LanguageAdapter['classify']>[1]>().toEqualTypeOf<ContainerKind>();
-    expectTypeOf<ContainerKind>().toEqualTypeOf<'MODULE' | 'TYPE_DECL'>();
+    expectTypeOf<ContainerKind>().toEqualTypeOf<'MODULE' | 'TYPE_DECL' | 'METHOD'>();
     expectTypeOf<DeclarationInfo['declares']>().toEqualTypeOf<'TYPE_DECL' | 'METHOD' | 'MEMBER'>();
   });
 

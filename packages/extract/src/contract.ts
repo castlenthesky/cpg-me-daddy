@@ -275,8 +275,12 @@ export type TypeDeclKind = (typeof TYPE_DECL_KIND)[number];
 export type MethodKind = (typeof METHOD_KIND)[number];
 export type CallKind = (typeof CALL_KIND)[number];
 
-/** Whose direct children are classified: a Python `def` in a class body is a method, at MODULE a function. */
-export type ContainerKind = 'MODULE' | 'TYPE_DECL';
+/**
+ * Whose direct children are classified: a Python `def` in a class body is a method, at MODULE a function.
+ * `'METHOD'`: a METHOD body, scanned for nested declarations only (controller decision 193 (4)).
+ * SEAT (BMO-156 78b RED): the walker never asks with `'METHOD'` yet.
+ */
+export type ContainerKind = 'MODULE' | 'TYPE_DECL' | 'METHOD';
 
 export interface ParamInfo {
   readonly name: string;

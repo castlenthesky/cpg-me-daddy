@@ -253,12 +253,14 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
     expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
     // Counted in the expected files: rungs 01-09 hold 2+5+9+8+15+10+14+13+5, rung 13 13 (5 nodes,
-    // 3 DECLARES, 5 DEFINES), the Pass A fixture 88 (82, plus sprint 61's two tuple-target MEMBERs,
-    // their DECLARES and DEFINES: decision 137), the Pass B fixture 48 (19 nodes, 10 DECLARES, 8
-    // HAS_PARAM, 11 DEFINES).
+    // 3 DECLARES, 5 DEFINES), the Pass A fixture 91 (82, plus sprint 61's two tuple-target MEMBERs,
+    // their DECLARES and DEFINES: decision 137; plus the nested METHOD greet.inner, its DECLARES and
+    // DEFINES: controller decision 193 (4)), the Pass B fixture 51 (20 nodes, 11 DECLARES, 8
+    // HAS_PARAM, 12 DEFINES: trace.wrapper is decision 193 (4)'s).
     expect(wanted.filter(({ rung }) => !OWN.has(rung)).length).toBe(94);
-    expect(wanted.filter(({ rung }) => rung === 'pass-a').length).toBe(88);
-    expect(wanted.length).toBe(230);
+    expect(wanted.filter(({ rung }) => rung === 'pass-a').length).toBe(91);
+    expect(wanted.filter(({ rung }) => rung === 'pass-b').length).toBe(51);
+    expect(wanted.length).toBe(236);
   });
 
   it('emits every Pass B line of a .py file it can know, with its listed properties (U6a.2-4a)', () => {
