@@ -15,6 +15,7 @@ import { contractFixtures as f } from '../../test/support/graph-store-contract';
 import { assertGraphInvariants } from '../../test/support/invariants';
 import { assertSchemaConformance } from '../../test/support/schema-conformance';
 import { bootstrapSchema } from './bootstrap';
+import { createCypherPlanner } from './cypher';
 import { createFalkorStore } from './falkor-store';
 
 const available = harnessAvailable();
@@ -116,5 +117,122 @@ describe.skipIf(!available)(
         }
       }
     }, 30_000);
+  },
+);
+
+// BMO-158 (controller decisions 194c and 196): the bench's sweep shapes (tools/bench-falkor.mjs,
+// aliasGraph) each write under the same ceiling. A replace-file writes a MODULE that DEFINES s0, a
+// SYMBOL per fqn and an ALIAS_OF per edge; a delete-file of the file then sweeps every SYMBOL. Both
+// are timed around FalkorStore.write, after the same two writes, untimed, on a small graph of the
+// shape (so a cold plan cache is not the sample). Receipts from C-STORE INV-25 and MemoryStore's
+// counts: the op's rows and edges written, the MODULE and every SYMBOL deleted.
+type AliasShape = 'chain' | 'diamond' | 'cycle';
+const ALIAS_SHAPES: readonly (readonly [AliasShape, number])[] = [
+  ['chain', 1000],
+  ['diamond', 100],
+  ['diamond', 1000],
+  ['cycle', 1000],
+];
+/** A statement 10x past the ceiling fails as TIMEOUT rather than holding cpg-test. */
+const SHAPE_TIMEOUT_MS = 2000;
+
+/**
+ * As tools/bench-falkor.mjs aliasGraph: chain [i, i+1]; cycle the chain and [size-1, 0]; diamond a
+ * chain of diamonds, stage k with top t = 3k: [t, t+1], [t, t+2], [t+1, t+3], [t+2, t+3].
+ */
+function aliasEdges(shape: AliasShape, size: number): (readonly [number, number])[] {
+  const edges: (readonly [number, number])[] = [];
+  if (shape === 'diamond') {
+    for (let t = 0; t + 3 < size; t += 3)
+      edges.push([t, t + 1], [t, t + 2], [t + 1, t + 3], [t + 2, t + 3]);
+    return edges;
+  }
+  for (let i = 0; i + 1 < size; i += 1) edges.push([i, i + 1]);
+  if (shape === 'cycle') edges.push([size - 1, 0]);
+  return edges;
+}
+
+/** The replace-file at `seq` and the delete-file at `seq + 1` of a.py for one shape. */
+function shapeOps(shape: AliasShape, size: number, prefix: string, seq: number, rev: string) {
+  const fqns = Array.from({ length: size }, (_, i) => `\`a.py\`/${prefix}${i}.`);
+  const at = (i: number): string => fqns[i] ?? '';
+  const edges = aliasEdges(shape, size);
+  const write = f.replace(
+    'a.py',
+    seq,
+    rev,
+    [f.moduleRow(f.A_MOD, 'a.py', rev, 'a'), ...fqns.map((fqn) => f.symbolRow(fqn, 'variable'))],
+    [
+      f.edge('DEFINES', f.MOD(f.A_MOD), f.SYM(at(0))),
+      ...edges.map(([from, to]) => f.edge('ALIAS_OF', f.SYM(at(from)), f.SYM(at(to)))),
+    ],
+  );
+  return { fqns, edges, write, sweep: f.del('a.py', seq + 1) };
+}
+
+describe.skipIf(!available)(
+  'FalkorStore: the INV-25 sweep on the bench alias shapes (BMO-158)',
+  () => {
+    it.each(ALIAS_SHAPES)(
+      '%s %i: the replace-file and the delete-file that sweeps it, each under ~200 ms',
+      async (shape, size) => {
+        const graph = await openTestGraph(`sweep ceiling ${shape} ${size}`);
+        const store = createFalkorStore({
+          client: graph.client,
+          planner: createCypherPlanner({ timeoutMs: SHAPE_TIMEOUT_MS }),
+        });
+        try {
+          await bootstrapSchema(graph.client);
+          await store.open();
+          await store.write(f.TREE);
+          const warm = shapeOps(shape, shape === 'diamond' ? 4 : 3, 'w', 1, f.REV_A);
+          expect((await store.write(warm.write)).applied).toBe(true);
+          expect((await store.write(warm.sweep)).applied).toBe(true);
+
+          const { fqns, edges, write, sweep } = shapeOps(shape, size, 's', 3, f.REV_A2);
+          const t0 = performance.now();
+          const written = await store.write(write);
+          const writeMs = performance.now() - t0;
+          const t1 = performance.now();
+          const swept = await store.write(sweep);
+          const sweepMs = performance.now() - t1;
+
+          expect(written).toMatchObject({
+            applied: true,
+            statementCount: 1,
+            nodesWritten: size + 1,
+            edgesWritten: edges.length + 1,
+            nodesDeleted: 0,
+          });
+          expect(written.removedSymbolIds).toBeUndefined();
+          expect(swept).toMatchObject({
+            applied: true,
+            statementCount: 1,
+            nodesWritten: 0,
+            edgesWritten: 0,
+            nodesDeleted: size + 1,
+          });
+          expect(swept.removedSymbolIds).toEqual(
+            fqns.toSorted((a, b) => Number(a > b) - Number(a < b)),
+          );
+          expect(await store.nodeKeys('SYMBOL')).toEqual([]);
+          expect(
+            [
+              ['replace-file', writeMs],
+              ['delete-file', sweepMs],
+            ].filter(([, ms]) => Number(ms) >= CEILING_MS),
+          ).toEqual([]);
+          await assertSchemaConformance(graph.client, { requireIndexes: true });
+          await assertGraphInvariants(graph.client);
+        } finally {
+          try {
+            await graph.client.dropGraph();
+          } finally {
+            await store.close();
+          }
+        }
+      },
+      30_000,
+    );
   },
 );

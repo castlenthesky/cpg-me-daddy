@@ -11,7 +11,9 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
 - No host SDK and no I/O.
 - BMO-147 (owner decision 2026-11-29, superseding decision 104; C-STORE INV-25): every applied replace-file and delete-file
   ends with `sweepOrphanSymbols`, which removes each SYMBOL the write touched and left with no incoming edge; the receipt
-  names them (`removedSymbolIds`) and `nodesDeleted` counts them. A SYMBOL another file still references stays.
+  names them (`removedSymbolIds`) and `nodesDeleted` counts them. A SYMBOL another file still references stays. Since
+  BMO-158 (controller decision 196) the sweep is the greatest fixpoint, linear in what the write's SYMBOLs reach: a SYMBOL
+  goes when no edge from outside that region reaches it, so a dead alias cycle goes too.
 - BMO-153 part 1 (controller decision 167): the cell holds an `IndexedGraph` (`indexed-graph.ts`): nodes in
   order with every copy of a repeated id, edge slots with per-node out/in adjacency, and each file's file-owned
   copies. replace-file, delete-file and the sweep change it in place and visit only the file's slice;

@@ -8,7 +8,10 @@
 // suite (packages/sink/src/file-writes.test.ts, memory-graph-store.test.ts), never from running a
 // store. Receipt node/edge WRITE counts are not pinned: C-STORE says they come "from the server's
 // reply", which may count a MERGE that matched differently from MemoryStore. statementCount,
-// applied, notApplied, nodesDeleted and removedSymbolIds are pinned.
+// applied, notApplied, nodesDeleted and removedSymbolIds are pinned. BMO-158 (decision 196.2): where
+// the two readings agree (a delete-file writes nothing; a replace-file whose rows and edges are all
+// new and carry no FILE row writes them all), the sweep cases pin the write counts too, so the
+// sweep's transient scaffold never shows in a receipt or an audit entry.
 //
 // Rows carry every property the schema requires (cardinality 'one'), so a FalkorStore harness can
 // end each test with schema conformance.
@@ -251,9 +254,11 @@ export const contractFixtures = {
   moduleRow,
   methodRow,
   edge: e,
+  symbolRow: sym,
   MOD,
   METHOD,
   FILE,
+  SYM,
   S_A,
   S_F,
   del,
@@ -322,6 +327,275 @@ function expectNotApplied(receipt: WriteReceipt, notApplied: unknown): void {
     nodesDeleted: 0,
   });
   expect(receipt.removedSymbolIds).toBeUndefined();
+}
+
+// ── BMO-158 (controller decision 196b): random alias graphs against a naive model of INV-25 ──
+
+type Pair = readonly [string, string];
+
+/** Cases in the differential, and the seed of its draws: the same graphs on every run. */
+const ALIAS_CASES = 40;
+const ALIAS_SEED = 0x5eed80;
+
+/** A fixed-seed LCG read through its high bits (an LCG's low bits cycle short). */
+function lcg(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+    return (state >>> 16) / 65536;
+  };
+}
+
+/**
+ * One random case, on files and SYMBOLs of its own: b.py DEFINES `refd`; a.py writes every SYMBOL
+ * of `all`, DEFINES `touched` and adds `aliases` (self-loops and cycles among them); then a.py is
+ * deleted or rewritten (`trigger`), and last b.py is deleted.
+ */
+interface AliasCase {
+  readonly index: number;
+  readonly aFile: string;
+  readonly bFile: string;
+  readonly aMod: string;
+  readonly bMod: string;
+  readonly all: readonly string[];
+  readonly aliases: readonly Pair[];
+  readonly refd: readonly string[];
+  readonly touched: readonly string[];
+  readonly trigger:
+    | { readonly kind: 'delete' }
+    | {
+        readonly kind: 'rewrite';
+        readonly rows: readonly string[];
+        readonly defines: readonly string[];
+        readonly aliases: readonly Pair[];
+      };
+}
+
+function aliasCases(count: number, seed: number): AliasCase[] {
+  const r = lcg(seed);
+  const below = (n: number): number => Math.floor(r() * n);
+  const some = (keys: readonly string[], p: number): string[] => keys.filter(() => r() < p);
+  const one = (keys: readonly string[]): string => {
+    const key = keys[below(keys.length)];
+    if (key === undefined) throw new Error('aliasCases: no key to draw');
+    return key;
+  };
+  const pairs = (keys: readonly string[], n: number): Pair[] => {
+    const drawn = new Map<string, Pair>();
+    for (let k = 0; k < n && keys.length > 0; k += 1) {
+      const pair: Pair = [one(keys), one(keys)];
+      drawn.set(pair.join('\u0000'), pair);
+    }
+    return [...drawn.values()];
+  };
+  return Array.from({ length: count }, (_, index) => {
+    const size = 1 + below(7);
+    const all = Array.from({ length: size }, (_slot, k) => `\`0.py\`/x${index}_${k}.`);
+    const aliases = pairs(all, below(2 * size + 1));
+    const refd = some(all, 0.2);
+    const touched = some(all, 0.5);
+    const rows = r() < 0.5 ? undefined : some(all, 0.5);
+    return {
+      index,
+      aFile: `x${index}a.py`,
+      bFile: `x${index}b.py`,
+      aMod: `file:x${index}a.py:MODULE:$root`,
+      bMod: `file:x${index}b.py:MODULE:$root`,
+      all,
+      aliases,
+      refd,
+      touched,
+      trigger:
+        rows === undefined
+          ? { kind: 'delete' }
+          : {
+              kind: 'rewrite',
+              rows,
+              defines: some(rows, 0.5),
+              aliases: pairs(rows, below(rows.length + 1)),
+            },
+    };
+  });
+}
+
+/** One write of a case and what it does to the model's graph. */
+interface AliasStep {
+  readonly name: string;
+  readonly op: WriteOp;
+  /** The file it writes: its MODULE DEFINES `defines` after it (none after a delete-file). */
+  readonly file: string;
+  readonly defines: readonly string[];
+  /** Its SYMBOL rows: sweep candidates beside what the file's old nodes touched. */
+  readonly rows: readonly string[];
+  readonly aliases: readonly Pair[];
+  /** The file's code nodes it removes: its old MODULE, if it had one. */
+  readonly fileNodes: number;
+}
+
+const defining = (mod: string, keys: readonly string[]): EdgeRow[] =>
+  keys.map((key) => e('DEFINES', MOD(mod), SYM(key)));
+const aliasing = (list: readonly Pair[]): EdgeRow[] => list.map(([from, to]) => alias(from, to));
+
+function aliasSteps(c: AliasCase): AliasStep[] {
+  const none = { defines: [], rows: [], aliases: [] };
+  const last: AliasStep =
+    c.trigger.kind === 'delete'
+      ? { name: 'a.py deleted', op: del(c.aFile, 2), file: c.aFile, ...none, fileNodes: 1 }
+      : {
+          name: 'a.py rewritten',
+          op: replace(
+            c.aFile,
+            2,
+            REV_A2,
+            [moduleRow(c.aMod, c.aFile, REV_A2, 'a'), ...symbols(c.trigger.rows)],
+            [...defining(c.aMod, c.trigger.defines), ...aliasing(c.trigger.aliases)],
+          ),
+          file: c.aFile,
+          defines: c.trigger.defines,
+          rows: c.trigger.rows,
+          aliases: c.trigger.aliases,
+          fileNodes: 1,
+        };
+  return [
+    {
+      name: 'b.py defines',
+      op: replace(
+        c.bFile,
+        1,
+        REV_B,
+        [moduleRow(c.bMod, c.bFile, REV_B, 'b'), ...symbols(c.refd)],
+        defining(c.bMod, c.refd),
+      ),
+      file: c.bFile,
+      defines: c.refd,
+      rows: c.refd,
+      aliases: [],
+      fileNodes: 0,
+    },
+    {
+      name: 'a.py writes',
+      op: replace(
+        c.aFile,
+        1,
+        REV_A,
+        [moduleRow(c.aMod, c.aFile, REV_A, 'a'), ...symbols(c.all)],
+        [...defining(c.aMod, c.touched), ...aliasing(c.aliases)],
+      ),
+      file: c.aFile,
+      defines: c.touched,
+      rows: c.all,
+      aliases: c.aliases,
+      fileNodes: 0,
+    },
+    last,
+    { name: 'b.py deleted', op: del(c.bFile, 2), file: c.bFile, ...none, fileNodes: 1 },
+  ];
+}
+
+/** The model's graph: its SYMBOLs, its ALIAS_OF edges, and what each file's MODULE DEFINES. */
+interface AliasModel {
+  readonly symbols: Set<string>;
+  readonly aliases: Map<string, Pair>;
+  readonly defines: Map<string, readonly string[]>;
+}
+
+const newAliasModel = (): AliasModel => ({
+  symbols: new Set(),
+  aliases: new Map(),
+  defines: new Map(),
+});
+
+/** Whether `from` reaches `to` over `pairs` in one edge or more. */
+function reaches(pairs: readonly Pair[], from: string, to: string): boolean {
+  const seen = new Set<string>();
+  const stack = [from];
+  for (let at = stack.pop(); at !== undefined; at = stack.pop()) {
+    for (const [source, target] of pairs) {
+      if (source !== at || seen.has(target)) continue;
+      if (target === to) return true;
+      seen.add(target);
+      stack.push(target);
+    }
+  }
+  return false;
+}
+
+/**
+ * INV-25 as amended (decision 196), naively: D is what the candidate SYMBOLs reach; a SYMBOL of D is
+ * live when a node that is no SYMBOL (`held`) or one outside D has an edge into it, or a live one
+ * does, repeated until nothing changes; the rest of D goes, sorted by code unit.
+ */
+function naiveSweep(
+  symbolSet: ReadonlySet<string>,
+  pairs: readonly Pair[],
+  held: ReadonlySet<string>,
+  candidates: readonly string[],
+): { readonly reach: ReadonlySet<string>; readonly removed: readonly string[] } {
+  const reach = new Set(candidates.filter((key) => symbolSet.has(key)));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [from, to] of pairs) {
+      if (reach.has(from) && !reach.has(to)) {
+        reach.add(to);
+        grew = true;
+      }
+    }
+  }
+  const live = new Set(
+    [...reach].filter(
+      (key) => held.has(key) || pairs.some(([from, to]) => to === key && !reach.has(from)),
+    ),
+  );
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [from, to] of pairs) {
+      if (live.has(from) && reach.has(to) && !live.has(to)) {
+        live.add(to);
+        grew = true;
+      }
+    }
+  }
+  return { reach, removed: [...reach].filter((key) => !live.has(key)).toSorted(order) };
+}
+
+interface AliasTally {
+  deadCycle: number;
+  liveCycle: number;
+  deadSelfLoop: number;
+  chained: number;
+  keptAll: number;
+}
+
+/** Applies `step` to `model` and returns what the write must report. */
+function modelWrite(
+  model: AliasModel,
+  step: AliasStep,
+  tally: AliasTally,
+): { readonly nodesDeleted: number; readonly removed: readonly string[] } {
+  const touched = (model.defines.get(step.file) ?? []).filter((key) => model.symbols.has(key));
+  for (const key of step.rows) model.symbols.add(key);
+  for (const pair of step.aliases) model.aliases.set(pair.join('\u0000'), pair);
+  if (step.op.kind === 'delete-file') model.defines.delete(step.file);
+  else model.defines.set(step.file, step.defines);
+  const pairs = [...model.aliases.values()];
+  const held = new Set([...model.defines.values()].flat());
+  const candidates = [...touched, ...step.rows];
+  const { reach, removed } = naiveSweep(model.symbols, pairs, held, candidates);
+  const gone = new Set(removed);
+  const onCycle = (key: string): boolean =>
+    pairs.some(([from, to]) => from === key && to !== key && reaches(pairs, to, key));
+  for (const key of reach) {
+    if (gone.has(key) && onCycle(key)) tally.deadCycle += 1;
+    if (!gone.has(key) && onCycle(key)) tally.liveCycle += 1;
+    if (gone.has(key) && model.aliases.has(`${key}\u0000${key}`)) tally.deadSelfLoop += 1;
+    if (gone.has(key) && !candidates.includes(key)) tally.chained += 1;
+  }
+  if (reach.size > 0 && removed.length === 0) tally.keptAll += 1;
+  for (const key of removed) model.symbols.delete(key);
+  for (const [key, [from, to]] of model.aliases) {
+    if (gone.has(from) || gone.has(to)) model.aliases.delete(key);
+  }
+  return { nodesDeleted: step.fileNodes + removed.length, removed };
 }
 
 /**
@@ -630,6 +904,8 @@ export function verifyGraphStoreContract(
       // by code unit ('0' < 'a'). S_F stays: b.py's CALLS still reaches it.
       expect(await store.write(del('a.py', 4))).toMatchObject({
         applied: true,
+        nodesWritten: 0,
+        edgesWritten: 0,
         nodesDeleted: 4,
         removedSymbolIds: [S_Z, S_A],
       });
@@ -715,6 +991,8 @@ export function verifyGraphStoreContract(
       // calls S_F, so S_F stays, with E1, with K2 (S_F's edge holds it) and with K3 below K2.
       expect(await store.write(del('a.py', 3))).toMatchObject({
         applied: true,
+        nodesWritten: 0,
+        edgesWritten: 0,
         nodesDeleted: 10,
         removedSymbolIds: [C1, C2, C3, D1, D2, J, K1, S_A],
       });
@@ -722,13 +1000,18 @@ export function verifyGraphStoreContract(
       // b.py's CALLS was S_F's last edge in: b.py's two code nodes, S_B, S_F, then what S_F reached.
       expect(await store.write(del('pkg/b.py', 2))).toMatchObject({
         applied: true,
+        nodesWritten: 0,
+        edgesWritten: 0,
         nodesDeleted: 7,
         removedSymbolIds: [E1, K2, K3, S_F, S_B],
       });
       expect(await store.nodeKeys('SYMBOL')).toEqual([]);
     });
 
-    it('the sweep stops at a cycle and a self-loop: a SYMBOL an edge still targets stays (INV-25)', async () => {
+    // BMO-158 (controller decisions 194b and 196): INV-25 as amended, the greatest fixpoint. D is
+    // what the candidates reach over SYMBOL -> SYMBOL edges; a root is a SYMBOL of D with an edge in
+    // from outside D; the SYMBOLs of D no root reaches go, a cycle or a self-loop among them too.
+    it('a dead cycle and a dead self-loop go whole: nothing outside them reaches them (INV-25, decision 196)', async () => {
       await store.write(TREE);
       const links = [
         alias(S_A, P),
@@ -748,14 +1031,147 @@ export function verifyGraphStoreContract(
           [...A_EDGES, ...links],
         ),
       );
-      // S_A and S_F lose their DEFINES; P keeps Q's edge, Q keeps P's, L its own, R1 Q's, R2 L's.
+      // S_A and S_F lose their DEFINES. P and Q still hold each other and L itself, but no edge from
+      // outside reaches any of them: a.py's MODULE and METHOD go, and all seven SYMBOLs.
       expect(await store.write(del('a.py', 2))).toMatchObject({
         applied: true,
-        nodesDeleted: 4,
-        removedSymbolIds: [S_A, S_F],
+        statementCount: 1,
+        nodesWritten: 0,
+        edgesWritten: 0,
+        nodesDeleted: 9,
+        removedSymbolIds: [L, P, Q, R1, R2, S_A, S_F],
       });
-      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([L, P, Q, R1, R2]));
+      expect(await store.nodeKeys('SYMBOL')).toEqual([]);
+      expect(store.auditLog().map((a) => a.nodesDeleted)).toEqual([0, 9]);
     });
+
+    it('a cycle a live reference reaches stays, with all it reaches; it goes when that reference goes (INV-25, decision 196)', async () => {
+      await store.write(TREE);
+      const links = [
+        alias(S_A, P),
+        alias(P, Q),
+        alias(Q, P),
+        alias(Q, R1),
+        alias(P, L),
+        alias(L, L),
+        alias(S_A, R2),
+        alias(R2, R2),
+      ];
+      await store.write(
+        replace(
+          'a.py',
+          1,
+          REV_A,
+          [...aRows(REV_A), ...symbols([P, Q, R1, L, R2])],
+          [...A_EDGES, ...links],
+        ),
+      );
+      // b.py calls P: an edge into the cycle from a node that is no SYMBOL.
+      await store.write(
+        replace('pkg/b.py', 1, REV_B, B_ROWS, [
+          e('DEFINES', MOD(B_MOD), SYM(S_B)),
+          e('IN_SCOPE', CALL(B_CALL), MOD(B_MOD)),
+          e('CALLS', CALL(B_CALL), SYM(P), { status: 'resolved' }),
+          e('SOURCE_FILE', MOD(B_MOD), FILE('pkg/b.py')),
+        ]),
+      );
+      // a.py goes: S_A and S_F lose their DEFINES, and only its own self-loop reaches R2. b.py's
+      // CALLS still reaches P, so P, Q, R1 below Q and L below P stay.
+      expect(await store.write(del('a.py', 2))).toMatchObject({
+        applied: true,
+        statementCount: 1,
+        nodesWritten: 0,
+        edgesWritten: 0,
+        nodesDeleted: 5,
+        removedSymbolIds: [R2, S_A, S_F],
+      });
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([L, P, Q, R1, S_B]));
+      // b.py goes: the cycle loses its one reference from outside and goes whole, L and R1 with it.
+      expect(await store.write(del('pkg/b.py', 2))).toMatchObject({
+        applied: true,
+        statementCount: 1,
+        nodesWritten: 0,
+        edgesWritten: 0,
+        nodesDeleted: 7,
+        removedSymbolIds: [L, P, Q, R1, S_B],
+      });
+      expect(await store.nodeKeys('SYMBOL')).toEqual([]);
+      expect(store.auditLog().map((a) => a.nodesDeleted)).toEqual([0, 0, 5, 7]);
+    });
+
+    it("the sweep's own work reaches no receipt and no audit entry: the counts are the op's (INV-8, decision 196)", async () => {
+      await store.write(TREE);
+      // Every row and edge new, no FILE row: the op's counts and what a server created agree.
+      const rows = [
+        moduleRow(A_MOD, 'a.py', REV_A, 'a'),
+        sym(S_A, 'module'),
+        ...symbols([P, Q, R1, L]),
+      ];
+      const edges = [
+        e('DEFINES', MOD(A_MOD), SYM(S_A)),
+        e('SOURCE_FILE', MOD(A_MOD), FILE('a.py')),
+        alias(S_A, P),
+        alias(P, Q),
+        alias(Q, P),
+        alias(Q, R1),
+        alias(L, L),
+      ];
+      // Only L's own self-loop reaches L: it goes in the same write.
+      expect(await store.write(replace('a.py', 1, REV_A, rows, edges))).toMatchObject({
+        applied: true,
+        statementCount: 1,
+        nodesWritten: 6,
+        edgesWritten: 7,
+        nodesDeleted: 1,
+        removedSymbolIds: [L],
+      });
+      // a.py goes: its MODULE, then S_A and all it reached, the P-Q cycle included.
+      expect(await store.write(del('a.py', 2))).toMatchObject({
+        applied: true,
+        statementCount: 1,
+        nodesWritten: 0,
+        edgesWritten: 0,
+        nodesDeleted: 5,
+        removedSymbolIds: [P, Q, R1, S_A],
+      });
+      expect(store.auditLog().map((a) => [a.scope, a.nodesDeleted, a.calledBy])).toEqual([
+        [{ kind: 'file', file: 'a.py' }, 1, 'replace-file'],
+        [{ kind: 'file', file: 'a.py' }, 5, 'delete-file'],
+      ]);
+    });
+
+    it('the sweep equals a naive model of INV-25 over random alias graphs (decision 196b)', async () => {
+      const cases = aliasCases(ALIAS_CASES, ALIAS_SEED);
+      await store.write(
+        mergeFs({
+          directories: [dirRow('.')],
+          files: cases.flatMap((c) => [fsFile(c.aFile, REV_A), fsFile(c.bFile, REV_B)]),
+          links: cases.flatMap((c) => [link('.', 'FILE', c.aFile), link('.', 'FILE', c.bFile)]),
+        }),
+      );
+      const model = newAliasModel();
+      const tally = { deadCycle: 0, liveCycle: 0, deadSelfLoop: 0, chained: 0, keptAll: 0 };
+      const want: unknown[] = [];
+      const got: unknown[] = [];
+      for (const c of cases) {
+        for (const step of aliasSteps(c)) {
+          const expected = modelWrite(model, step, tally);
+          want.push({ case: c.index, step: step.name, ...expected });
+          // oxlint-disable-next-line no-await-in-loop -- each write lands on what the last one left
+          const receipt = await store.write(step.op);
+          got.push({
+            case: c.index,
+            step: step.name,
+            nodesDeleted: receipt.nodesDeleted,
+            removed: receipt.removedSymbolIds ?? [],
+          });
+        }
+      }
+      // Anti-vacuity, from the model alone: the draws hold every shape the rule turns on.
+      expect(Object.entries(tally).filter(([, n]) => n < 3)).toEqual([]);
+      expect(got).toEqual(want);
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([...model.symbols]));
+    }, 60_000);
 
     it('a write not applied, or rejected, sweeps nothing, even one that would orphan SYMBOLs (INV-25)', async () => {
       await store.write(TREE);

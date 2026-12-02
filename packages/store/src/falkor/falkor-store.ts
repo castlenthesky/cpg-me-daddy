@@ -173,6 +173,10 @@ function asNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
+function nonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
 /** A resolve edge as (fromKey, type, toLabel, toKey): the same space on the op and stored sides. */
 function edgeKey(fromKey: string, type: string, toLabel: string, toKey: string): string {
   return JSON.stringify([fromKey, type, toLabel, toKey]);
@@ -282,15 +286,17 @@ function entryAuditRow(row: Row, at: () => number, calledBy: string): AuditEntry
  * both before anything reaches the server. Each statement is one client call (query, or roQuery when
  * readOnly) with its own timeoutMs. Receipt counts come from the reply metadata (Nodes created, Nodes
  * deleted, Relationships created), never from the op; removedSymbolIds from a `removedSymbolIds`
- * column a statement returns, sorted and deduplicated, present only when non-empty. One AuditEntry
- * per destructive write (INV-8), except a merge-filesystem's 'entries' scope (controller decision
- * 178): MemoryStore's audit, one entry per removal path, from each row a statement returns with a
- * string `path`, a boolean `subtree` and a number `deleted` (cypher.ts REMOVED_ROWS): scope
- * `{ kind: 'subtree', directory: path }` when subtree, else `{ kind: 'file', file: path }`,
- * nodesDeleted `deleted`, calledBy the op kind, appended in row order as each statement lands, so a
- * chunked op that fails later still audits what it removed. A failure is mapped by toStoreError and
- * thrown, never reported as applied (the server's one atomic statement leaves the prior subgraph
- * intact, INV-20).
+ * column a statement returns, sorted and deduplicated, present only when non-empty. The counts are
+ * net of the INV-25 sweep's transient scaffold, which the statement returns as `sweepScaffoldNodes`
+ * and `sweepScaffoldEdges` (controller decision 196), so they equal MemoryStore's for the same op.
+ * One AuditEntry per destructive write (INV-8), except a merge-filesystem's 'entries' scope
+ * (controller decision 178): MemoryStore's audit, one entry per removal path, from each row a
+ * statement returns with a string `path`, a boolean `subtree` and a number `deleted` (cypher.ts
+ * REMOVED_ROWS): scope `{ kind: 'subtree', directory: path }` when subtree, else
+ * `{ kind: 'file', file: path }`, nodesDeleted `deleted`, calledBy the op kind, appended in row
+ * order as each statement lands, so a chunked op that fails later still audits what it removed. A
+ * failure is mapped by toStoreError and thrown, never reported as applied (the server's one atomic
+ * statement leaves the prior subgraph intact, INV-20).
  */
 export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
   // REAL
@@ -437,6 +443,8 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
     let nodesWritten = 0;
     let edgesWritten = 0;
     let nodesDeleted = 0;
+    let scaffoldNodes = 0;
+    let scaffoldEdges = 0;
     const removed = new Set<string>();
     let rows = 0;
     // Sequential by design: merge-filesystem chunks land in order. A replace-file or delete-file
@@ -454,9 +462,12 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
       edgesWritten += metaCount(reply.meta, 'Relationships created');
       rows += reply.data.length;
       for (const row of reply.data) {
+        scaffoldNodes += nonNegativeInt(row['sweepScaffoldNodes']);
+        scaffoldEdges += nonNegativeInt(row['sweepScaffoldEdges']);
         const ids = row['removedSymbolIds'];
-        if (!Array.isArray(ids)) continue;
-        for (const id of ids) if (typeof id === 'string') removed.add(id);
+        if (Array.isArray(ids)) {
+          for (const id of ids) if (typeof id === 'string') removed.add(id);
+        }
       }
       if (scope?.kind === 'entries') {
         for (const row of reply.data) {
@@ -467,6 +478,9 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
     }
 
     if (onNoRow !== undefined && rows === 0) return onNoRow();
+    nodesWritten -= scaffoldNodes;
+    nodesDeleted -= scaffoldNodes;
+    edgesWritten -= scaffoldEdges;
     if (scope !== undefined && scope.kind !== 'entries') {
       audit.push({ at: now(), scope, nodesDeleted, calledBy: op.kind });
     }

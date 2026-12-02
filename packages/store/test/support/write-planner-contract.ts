@@ -306,9 +306,15 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
         // Round two (review): the symbols reach a parameter, and the sweep follows every write clause.
         expect(Object.values(sweep.params)).toContainEqual(symbols);
         expect(stmt?.params).toMatchObject(sweep.params);
-        const lastWrite = Math.max(text.lastIndexOf('CREATE '), text.lastIndexOf('MERGE '));
-        expect(lastWrite > text.indexOf(fileScope)).toBe(writes);
-        expect(lastWrite).toBeLessThan(text.indexOf(sweep.cypher));
+        // BMO-158 (decision 196): the sweep CREATEs its own transient anchor, so the write clauses
+        // are read off the text outside it: some between the file scope and the sweep exactly when
+        // the op writes, none after the sweep.
+        const sweepAt = text.indexOf(sweep.cypher);
+        const writeClause = /\b(CREATE|MERGE)\b/;
+        expect(writeClause.test(text.slice(text.indexOf(fileScope), sweepAt))).toBe(writes);
+        // Round two (review 1.8): nothing is written before the guard and the file scope.
+        expect(text.slice(0, text.indexOf(fileScope))).not.toMatch(writeClause);
+        expect(text.slice(sweepAt + sweep.cypher.length)).not.toMatch(writeClause);
       }
     });
 

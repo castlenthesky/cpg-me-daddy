@@ -187,9 +187,14 @@ function watched<T extends object>(value: T, tally: Tally): T {
   });
 }
 
-/** The counts and outcomes of the measured writes on a graph that also holds `unrelated` files. */
+/**
+ * The counts and outcomes of the measured writes on a graph that also holds `unrelated` files. With
+ * `holdY` (BMO-158 round two, review 2.2), each unrelated file's MODULE also CALLS S_Y, which the
+ * last delete-file's sweep reaches: a sweep that read S_Y's edges in would count each of them.
+ */
 async function measure(
   unrelated: number,
+  holdY = false,
 ): Promise<{ counts: number[]; outcomes: (WriteReceipt | string)[]; size: number }> {
   let graph = createIndexedGraph();
   const tally: Tally = { on: false, n: 0 };
@@ -217,10 +222,17 @@ async function measure(
   await store.write(Y_OP);
   await store.write(writeX(store.nextWriteSeq(), REV1));
   const plain = graph.payload();
+  const holders = holdY
+    ? others.map((file) => ({
+        source: owned('MODULE', file, '$root').key,
+        target: S_Y.key,
+        type: 'CALLS',
+      }))
+    : [];
   graph = createIndexedGraph({
     seq: plain.seq,
     nodes: plain.nodes.map((node) => watched(node, tally)),
-    edges: plain.edges.map((held) => watched(held, tally)),
+    edges: [...plain.edges, ...holders].map((held) => watched(held, tally)),
   });
 
   const measured: WriteOp[] = [
@@ -279,6 +291,17 @@ describe('a code-tier write visits its own slice, whatever the graph holds (BMO-
       applied(2),
       applied(4, [S_XF, S_Y]),
     ]);
+    expect(large.outcomes).toEqual(small.outcomes);
+    expect(large.counts).toEqual(small.counts);
+  });
+
+  // BMO-158 round two (review 2.2): the sweep reads a SYMBOL's in-degree, never its edges in, so the
+  // edges into S_Y from 2 or from 60 unrelated files cost it the same.
+  it('the sweep counts the same when 2 or 60 unrelated files hold a SYMBOL it reaches (BMO-158)', async () => {
+    const small = await measure(2, true);
+    const large = await measure(60, true);
+    // Anti-vacuity: the unrelated files' CALLS hold S_Y, so the last delete-file sweeps S_XF alone.
+    expect(small.outcomes.at(-1)).toEqual(applied(3, [S_XF]));
     expect(large.outcomes).toEqual(small.outcomes);
     expect(large.counts).toEqual(small.counts);
   });

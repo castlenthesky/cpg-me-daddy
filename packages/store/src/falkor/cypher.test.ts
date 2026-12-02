@@ -79,10 +79,7 @@ function count(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
 
-// INV-25 (controller decision 176): written from the sweep's specification (planScopeDelete's doc
-// comment, C-STORE INV-25 and MemoryStore's sweepOrphanSymbols); checked live on cpg-test against
-// that algorithm's answer on a hand-built graph (a chain, a diamond, a cycle, a self-loop, a SYMBOL
-// another file reaches, an untouched orphan's edge).
+// INV-25 (controller decision 176): the guards and the touched collector around the sweep.
 const REPLACE_GUARD = 'MATCH (f:FILE {path: $file}) WHERE coalesce(f.code_seq, -1) < $seq WITH f';
 const TOUCHED =
   'OPTIONAL MATCH (:CPG {file: $file})--(_t:SYMBOL) WITH f, collect(DISTINCT _t.fqn) AS _touched';
@@ -93,16 +90,54 @@ const CARRY_TOUCHED = ', coalesce(head(_touchedSets), []) AS _touched';
 const deleteGuard = (carry: string): string =>
   `OPTIONAL MATCH (f:FILE {path: $file}) WITH f${carry} ` +
   'UNWIND CASE WHEN f IS NULL OR coalesce(f.code_seq, -1) < $seq THEN [1] ELSE [] END AS _ok';
+/** What the sweep binds for the clauses after it: its result and its scaffold counts. */
+const SWEPT = ', removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges';
+
+// BMO-158 (controller decisions 194 and 196, option A): the linear sweep, written from C-STORE
+// INV-25 as amended (the greatest fixpoint: D is what the candidates reach over ALIAS_OF, a root is
+// a D SYMBOL with an edge in from outside D, and the D SYMBOLs no root reaches go), and checked live
+// on cpg-test (falkordb 4.20.4) against a naive model of that rule: 300 random alias graphs (cycles,
+// self-loops, live references, unknown candidates, graphs that never held an ALIAS_OF) and the
+// bench's chain 1000, diamond 100, diamond 1000 and cycle 1000, all equal; a zero-row (stale) input
+// creates nothing. Its steps:
+// - one transient anchor, CREATEd before any aggregate so a stale input (no row) creates none: no
+//   label, no property, so no reader can match it and no index holds it (decision 196.4);
+// - the suspects: the candidates with no edge in from a node that is no SYMBOL (only those can start
+//   a dead region; ALIAS_OF is the one SYMBOL -> SYMBOL type, pinned below);
+// - D: algo.BFS from the anchor over ALIAS_OF edges to the suspects (one source; maxLevel 0 returns
+//   nothing on 4.20.4, and a source that reaches nothing yields no row, hence the aggregating CALLs);
+// - the roots: per target of an edge out of D or the anchor, edges in beyond those;
+// - the anchor's edges re-pointed at the roots, a second BFS gives Live, R = D minus Live through
+//   list.dedup (hash-linear; `x IN list` and `acc + [x]` are quadratic);
+// - R's outgoing edges, then R, then the anchor, deleted; never DETACH (INV-5).
+// Every edge the sweep counts or deletes is bound and untyped, filtered by type() where it matters:
+// on 4.20.4 a pattern with an anonymous edge yields one row per node pair (parallel edges collapse),
+// and a typed edge variable binds null over a relationship type the statement itself created.
 const SWEEP =
-  'WITH _touched + $symbols AS _cands UNWIND _cands AS _fqn ' +
-  'MATCH (_c:SYMBOL {fqn: _fqn})-[:ALIAS_OF*0..]->(_s:SYMBOL) WITH DISTINCT _s, _cands ' +
-  'MATCH _p = (_s)<-[:ALIAS_OF*0..]-(_y:SYMBOL) ' +
-  "WITH _s, sum(CASE WHEN indegree(_y) > indegree(_y, 'ALIAS_OF') " +
-  'OR (indegree(_y) = 0 AND NOT _y.fqn IN _cands) ' +
-  'OR size([_m IN nodes(_p) WHERE _m = _y]) > 1 THEN 1 ELSE 0 END) AS _held ' +
-  'WHERE _held = 0 WITH _s, _s.fqn AS _gone ' +
-  'OPTIONAL MATCH (_s)-[_r]->() DELETE _r WITH DISTINCT _s, _gone DELETE _s ' +
-  'WITH collect(_gone) AS removedSymbolIds';
+  'WITH _touched + $symbols AS _cands CREATE (_a) WITH _a, _cands ' +
+  'CALL { WITH _cands UNWIND _cands AS _fqn MATCH (_c:SYMBOL {fqn: _fqn}) ' +
+  'RETURN collect(DISTINCT _c) AS _C } ' +
+  "WITH _a, [_x IN _C WHERE indegree(_x) = indegree(_x, 'ALIAS_OF')] AS _S " +
+  'FOREACH (_x IN _S | CREATE (_a)-[:ALIAS_OF]->(_x)) WITH _a, _S ' +
+  'CALL { WITH _a, _S UNWIND CASE WHEN size(_S) = 0 THEN [] ELSE [_a] END AS _from ' +
+  "CALL algo.BFS(_from, 2147483647, 'ALIAS_OF') YIELD nodes UNWIND nodes AS _n " +
+  'RETURN collect(_n) AS _D } ' +
+  'CALL { WITH _a, _D UNWIND [_a] + _D AS _y MATCH (_y)-[_e]->(_s) ' +
+  "WHERE type(_e) = 'ALIAS_OF' WITH _s, count(_e) AS _inside WHERE indegree(_s) > _inside " +
+  'RETURN collect(_s) AS _roots } ' +
+  'CALL { WITH _a MATCH (_a)-[_seed]->() DELETE _seed RETURN count(*) AS _unseeded } ' +
+  'FOREACH (_x IN _roots | CREATE (_a)-[:ALIAS_OF]->(_x)) ' +
+  'WITH _a, _D, _roots, size(_S) + size(_roots) AS _scaffoldEdges ' +
+  'CALL { WITH _a, _roots UNWIND CASE WHEN size(_roots) = 0 THEN [] ELSE [_a] END AS _from ' +
+  "CALL algo.BFS(_from, 2147483647, 'ALIAS_OF') YIELD nodes UNWIND nodes AS _n " +
+  'RETURN collect(_n) AS _L } ' +
+  'WITH _a, _scaffoldEdges, list.dedup(_L + _D)[size(_L)..] AS _R ' +
+  'UNWIND [_a] + _R AS _z ' +
+  'WITH _z, _scaffoldEdges, _z.fqn AS _gone, CASE WHEN _z = _a THEN 1 END AS _anchor ' +
+  'OPTIONAL MATCH (_z)-[_r]->() DELETE _r ' +
+  'WITH DISTINCT _z, _gone, _anchor, _scaffoldEdges DELETE _z ' +
+  'WITH collect(_gone) AS removedSymbolIds, count(_anchor) AS sweepScaffoldNodes, ' +
+  'max(_scaffoldEdges) AS sweepScaffoldEdges';
 
 // Sprint 72 (controller decision 178): the entries scope, written from planScopeDelete's doc comment
 // and MemoryStore's merge-filesystem; checked live on cpg-test against MemoryStore's answer on a
@@ -180,6 +215,24 @@ describe('planScopeDelete', () => {
       'ALIAS_OF',
     ]);
     expect(edgeSpec('ALIAS_OF')?.from).toEqual(['SYMBOL']);
+  });
+
+  it('orphan-symbols: one transient anchor with no label and no property, and nothing else created (decision 196.4)', () => {
+    const { cypher } = createCypherPlanner().planScopeDelete({
+      kind: 'orphan-symbols',
+      symbols: [],
+    });
+    // The anchor: one bare CREATE (_a); the only other CREATEs are ALIAS_OF edges out of it. No
+    // MERGE, no SET, no label or property on it anywhere.
+    expect(cypher.split('CREATE ').length - 1).toBe(3);
+    expect(cypher).toContain('CREATE (_a) WITH _a');
+    expect(cypher.match(/CREATE \(_a\)-\[[^\]]*\]->\(\w+\)/g)).toEqual([
+      'CREATE (_a)-[:ALIAS_OF]->(_x)',
+      'CREATE (_a)-[:ALIAS_OF]->(_x)',
+    ]);
+    expect(cypher).not.toMatch(/\bMERGE\b|\bSET\b|\bREMOVE\b|\(_a[:{ ]/);
+    // It goes at the end, with R: the last UNWIND puts it first among the nodes deleted.
+    expect(cypher).toContain('UNWIND [_a] + _R AS _z');
   });
 
   it('entries: entry nodes per path, edges first, never DETACH, one row of results (decision 178)', () => {
@@ -299,9 +352,9 @@ describe('plan(replace-file): one statement', () => {
     const stmt = only(replace([fileRow]));
     expect(
       stmt.cypher.endsWith(
-        `${SWEEP} ${REPLACE_GUARD}, removedSymbolIds SET f += $fileProps, f.status = $status, ` +
+        `${SWEEP} ${REPLACE_GUARD}${SWEPT} SET f += $fileProps, f.status = $status, ` +
           'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ' +
-          'RETURN f.version AS version, removedSymbolIds',
+          `RETURN f.version AS version${SWEPT}`,
       ),
     ).toBe(true);
     expect(stmt.params['fileProps']).toEqual({ interface_hash: 'h1', loc: 12 });
@@ -533,8 +586,8 @@ describe('plan(delete-file)', () => {
     const stmt = only({ kind: 'delete-file', file: FILE, seq: 9 });
     expect(stmt.cypher).toBe(
       `${guard('')} ${TOUCHED} ${SCOPE_THEN_TOUCHED} ${guard(CARRY_TOUCHED)} ${SWEEP} ` +
-        `${guard(', removedSymbolIds')} FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
-        'SET x.code_seq = $seq, x.code_revision_id = null) RETURN $seq AS seq, removedSymbolIds',
+        `${guard(SWEPT)} FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
+        `SET x.code_seq = $seq, x.code_revision_id = null) RETURN $seq AS seq${SWEPT}`,
     );
     expect(stmt.params).toEqual({ file: 'src/a.ts', symbols: [], seq: 9 });
   });

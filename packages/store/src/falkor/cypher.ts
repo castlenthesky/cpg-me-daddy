@@ -4,9 +4,9 @@
 // Pure: no client, no I/O.
 //
 // REAL: createCypherPlanner: plan() for replace-file, delete-file (both with the INV-25 orphan
-//   sweep, RETURNING `removedSymbolIds` for falkor-store.ts), merge-filesystem (directories,
-//   files, HAS_ENTRY links, removals) and merge-singleton; planScopeDelete (file, subtree,
-//   whole-graph, orphan-symbols, entries); allowedLabels/allowedEdgeTypes.
+//   sweep, RETURNING `removedSymbolIds` and scaffold counts for falkor-store.ts), merge-filesystem
+//   (directories, files, HAS_ENTRY links, removals) and merge-singleton; planScopeDelete (file,
+//   subtree, whole-graph, orphan-symbols, entries); allowedLabels/allowedEdgeTypes.
 // SEAT (each throws `not yet implemented (<story>)`):
 //   - planOverlay (U10): the overlay job's own plan.
 //   - merge-filesystem moves (U5.1.1 follow-up): MemoryStore's moves are a SEAT too (U4).
@@ -223,29 +223,45 @@ function edgeClause(group: EdgeGroup, param: string, carried: readonly string[] 
  * INV-25 sweep framing: the touched SYMBOLs (`TOUCHED`) must be read before the file scope deletes
  * the edges to them; a grouping key on the delete's aggregate would yield no row when the file had
  * no nodes, so `_touched` rides `collect(DISTINCT _touched)` (`AFTER_SCOPE_DELETE`) and is unpacked
- * via `CARRY_TOUCHED` behind the re-checked guard. `ORPHAN_SWEEP` deletes each swept SYMBOL's
- * outgoing edges, then the SYMBOL (never DETACH DELETE, INV-5), and ends in an aggregate with no
- * grouping key (one row even when nothing was swept), so the guard is re-checked after it and a
- * statement that returns no row still means nothing was written.
+ * via `CARRY_TOUCHED` behind the re-checked guard. `ORPHAN_SWEEP` deletes each swept SYMBOL's and
+ * its transient anchor's outgoing edges, then the nodes (never DETACH DELETE, INV-5), and ends in
+ * an ungrouped aggregate (one row even when nothing was swept, binding `SWEPT`), so the guard is
+ * re-checked after it and a statement that returns no row still means nothing was written.
  */
 const REPLACE_GUARD = `MATCH (f:FILE {path: $file}) WHERE coalesce(f.${FILE_CODE_SEQ}, -1) < $seq WITH f`;
 const TOUCHED =
   'OPTIONAL MATCH (:CPG {file: $file})--(_t:SYMBOL) WITH f, collect(DISTINCT _t.fqn) AS _touched';
 const AFTER_SCOPE_DELETE = 'WITH count(*) AS _deleted, collect(DISTINCT _touched) AS _touchedSets';
 const CARRY_TOUCHED = ', coalesce(head(_touchedSets), []) AS _touched';
+const SWEPT = ', removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges';
 const deleteGuard = (carry = ''): string =>
   `OPTIONAL MATCH (f:FILE {path: $file}) WITH f${carry} ` +
   `UNWIND CASE WHEN f IS NULL OR coalesce(f.${FILE_CODE_SEQ}, -1) < $seq THEN [1] ELSE [] END AS _ok`;
 const ORPHAN_SWEEP =
-  'WITH _touched + $symbols AS _cands UNWIND _cands AS _fqn ' +
-  'MATCH (_c:SYMBOL {fqn: _fqn})-[:ALIAS_OF*0..]->(_s:SYMBOL) WITH DISTINCT _s, _cands ' +
-  'MATCH _p = (_s)<-[:ALIAS_OF*0..]-(_y:SYMBOL) ' +
-  "WITH _s, sum(CASE WHEN indegree(_y) > indegree(_y, 'ALIAS_OF') " +
-  'OR (indegree(_y) = 0 AND NOT _y.fqn IN _cands) ' +
-  'OR size([_m IN nodes(_p) WHERE _m = _y]) > 1 THEN 1 ELSE 0 END) AS _held ' +
-  'WHERE _held = 0 WITH _s, _s.fqn AS _gone ' +
-  'OPTIONAL MATCH (_s)-[_r]->() DELETE _r WITH DISTINCT _s, _gone DELETE _s ' +
-  'WITH collect(_gone) AS removedSymbolIds';
+  'WITH _touched + $symbols AS _cands CREATE (_a) WITH _a, _cands ' +
+  'CALL { WITH _cands UNWIND _cands AS _fqn MATCH (_c:SYMBOL {fqn: _fqn}) ' +
+  'RETURN collect(DISTINCT _c) AS _C } ' +
+  "WITH _a, [_x IN _C WHERE indegree(_x) = indegree(_x, 'ALIAS_OF')] AS _S " +
+  'FOREACH (_x IN _S | CREATE (_a)-[:ALIAS_OF]->(_x)) WITH _a, _S ' +
+  'CALL { WITH _a, _S UNWIND CASE WHEN size(_S) = 0 THEN [] ELSE [_a] END AS _from ' +
+  "CALL algo.BFS(_from, 2147483647, 'ALIAS_OF') YIELD nodes UNWIND nodes AS _n " +
+  'RETURN collect(_n) AS _D } ' +
+  'CALL { WITH _a, _D UNWIND [_a] + _D AS _y MATCH (_y)-[_e]->(_s) ' +
+  "WHERE type(_e) = 'ALIAS_OF' WITH _s, count(_e) AS _inside WHERE indegree(_s) > _inside " +
+  'RETURN collect(_s) AS _roots } ' +
+  'CALL { WITH _a MATCH (_a)-[_seed]->() DELETE _seed RETURN count(*) AS _unseeded } ' +
+  'FOREACH (_x IN _roots | CREATE (_a)-[:ALIAS_OF]->(_x)) ' +
+  'WITH _a, _D, _roots, size(_S) + size(_roots) AS _scaffoldEdges ' +
+  'CALL { WITH _a, _roots UNWIND CASE WHEN size(_roots) = 0 THEN [] ELSE [_a] END AS _from ' +
+  "CALL algo.BFS(_from, 2147483647, 'ALIAS_OF') YIELD nodes UNWIND nodes AS _n " +
+  'RETURN collect(_n) AS _L } ' +
+  'WITH _a, _scaffoldEdges, list.dedup(_L + _D)[size(_L)..] AS _R ' +
+  'UNWIND [_a] + _R AS _z ' +
+  'WITH _z, _scaffoldEdges, _z.fqn AS _gone, CASE WHEN _z = _a THEN 1 END AS _anchor ' +
+  'OPTIONAL MATCH (_z)-[_r]->() DELETE _r ' +
+  'WITH DISTINCT _z, _gone, _anchor, _scaffoldEdges DELETE _z ' +
+  'WITH collect(_gone) AS removedSymbolIds, count(_anchor) AS sweepScaffoldNodes, ' +
+  'max(_scaffoldEdges) AS sweepScaffoldEdges';
 const ENTRIES_DELETE =
   'UNWIND range(0, size($paths) - 1) AS _i WITH _i, $paths[_i] AS _p ' +
   'OPTIONAL MATCH (_d:DIRECTORY {path: _p}) WITH _i, _p, _d ' +
@@ -325,21 +341,20 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   declared key for merge-on-key; the key out of and null/undefined pruned from the SET map,
  *   INV-11), then one per edge group (type + resolved endpoint shapes, `WITH f, _touched, s, row`
  *   barrier, INV-22), each clause closed by a `WITH f, _touched, count(*)` barrier, then
- *   planScopeDelete's `'orphan-symbols'` sweep (INV-25, binding the op's SYMBOL row keys in row
- *   order; deletes each orphan's outgoing edges then the SYMBOL, never DETACH DELETE, ending in
- *   `WITH collect(_gone) AS removedSymbolIds`), the guard again (re-checked after the sweep's
- *   ungrouped aggregate so no row back still means nothing was written), then the FILE: its
- *   code-owned row properties, status 'ready', `version = coalesce(f.version, 0) + 1`,
- *   FILE_CODE_SEQ and FILE_CODE_REVISION, RETURN version and removedSymbolIds. No row back =
- *   nothing was written (no FILE, or a stale seq); the store decides which. A missing edge
- *   endpoint fails the statement (see edgeClause). Rows (nodes + edges) above maxRowsPerStatement
- *   -> CAPACITY (INV-4). destructive = the file scope.
+ *   planScopeDelete's `'orphan-symbols'` sweep (INV-25, decision 196; binding the op's SYMBOL keys
+ *   in row order; linear greatest fixpoint via transient anchor and algo.BFS, never DETACH), the
+ *   guard again carrying `removedSymbolIds`, `sweepScaffoldNodes` and `sweepScaffoldEdges` (so no
+ *   row back still means nothing written), then the FILE: code-owned row properties, status
+ *   'ready', `version = coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, RETURN
+ *   version and those three columns. No row back = nothing written (no FILE or stale seq); the
+ *   store decides which. A missing edge endpoint fails the statement (see edgeClause). Rows (nodes
+ *   + edges) above maxRowsPerStatement -> CAPACITY (INV-4). destructive = the file scope.
  * - delete-file: one statement: the seq guard (no FILE, or code_seq < $seq), the touched SYMBOLs,
  *   the file-scope delete and its aggregate barrier, the guard again carrying `_touched`,
- *   planScopeDelete's `'orphan-symbols'` sweep (with `$symbols = []`, INV-25), the guard again
- *   carrying `removedSymbolIds`, then FILE_CODE_SEQ set and FILE_CODE_REVISION removed on the FILE
- *   when one exists, RETURN seq and removedSymbolIds. No row back = a stale seq, nothing written.
- *   destructive = the file scope.
+ *   planScopeDelete's `'orphan-symbols'` sweep (`$symbols = []`, INV-25, decision 196), the guard
+ *   again carrying `removedSymbolIds`, `sweepScaffoldNodes` and `sweepScaffoldEdges`, then
+ *   FILE_CODE_SEQ set and FILE_CODE_REVISION removed when a FILE exists, RETURN seq and those
+ *   three columns. No row back = a stale seq, nothing written. destructive = the file scope.
  * - merge-filesystem: DIRECTORY then FILE MERGE-on-path statements, then HAS_ENTRY links grouped by
  *   endpoint shape; each chunked at filesystemChunkRows. Removing '.' -> UNSAFE_DELETE_REFUSED;
  *   moves are a SEAT. With removals (controller decision 178) the plan is destructive, scope
@@ -389,18 +404,18 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
 
   /**
    * The ONLY emitter of the token DELETE (INV-6). Every scope binds its parameter.
-   * 'orphan-symbols' (INV-25, controller decision 176) is not a statement of its own: replace-file
-   * and delete-file compose it into their one statement after the file scope and the writes. It
-   * binds `$symbols` and reads `_touched`, the list of SYMBOL fqns the file scope's edges reached,
-   * which the composing statement binds on one row before it. Its candidates are those fqns and
-   * `$symbols`. It removes the SYMBOLs MemoryStore's sweepOrphanSymbols removes: the least set R in
-   * which a SYMBOL reached from a candidate over ALIAS_OF (the one SYMBOL -> SYMBOL edge type, zero
-   * hops or more) is placed when every edge into it comes from a SYMBOL already in R. So a SYMBOL
-   * stays when an ALIAS_OF ancestor of it (itself included) has an edge in from a node that is not a
-   * SYMBOL, or has no edge in and is not a candidate, or lies on an ALIAS_OF cycle (a self-loop
-   * included). It deletes each such SYMBOL's outgoing edges, then the SYMBOL (never DETACH, INV-5),
-   * and ends on one row binding `removedSymbolIds`, their fqns (empty when none).
-   * A malformed scope (symbols not a list of strings) -> UNSAFE_DELETE_REFUSED.
+   * 'orphan-symbols' (INV-25, controller decisions 176, 196) is composed into replace-file and
+   * delete-file; it binds `$symbols` and reads `_touched`. Rule: D is the candidates and what they
+   * reach over ALIAS_OF; roots are D with an edge in from outside D; Live is what roots reach;
+   * R = D \ Live goes (dead cycles and self-loops included). Steps: CREATE one transient anchor
+   * first (no label, no property: no reader can match it, no index holds it; deleted in-statement,
+   * never committed, rolled back whole on TIMEOUT); link it to suspects (candidates with no edge in
+   * from a non-SYMBOL) and algo.BFS for D; find roots by counting per-target edges from D and the
+   * anchor against in-degree; re-point the anchor at roots and algo.BFS for Live; R via list.dedup;
+   * delete R's and the anchor's outgoing edges then the nodes (never DETACH, INV-5). Ends on one
+   * row binding `removedSymbolIds`, `sweepScaffoldNodes` (the anchor: 1) and `sweepScaffoldEdges`
+   * (one per suspect plus one per root). Malformed `symbols` (not a list of strings) ->
+   * UNSAFE_DELETE_REFUSED.
    * 'entries' (controller decision 178) is merge-filesystem's removals, a statement of its own or
    * the head of one. It binds `$paths` and removes what MemoryStore's merge-filesystem removes, in
    * the same order: for each path i, on what paths 0..i-1 left, a DIRECTORY at the path takes it,
@@ -618,7 +633,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
       );
     });
 
-    parts.push(sweepDelete.cypher, `${REPLACE_GUARD}, removedSymbolIds`);
+    parts.push(sweepDelete.cypher, `${REPLACE_GUARD}${SWEPT}`);
 
     // FILE: the code-owned half, status, a read-modify-write version bump (never MERGE+SET pinned
     // at 1), and the code tier's record.
@@ -628,7 +643,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     parts.push(
       'SET f += $fileProps, f.status = $status, f.version = coalesce(f.version, 0) + 1, ' +
         `f.${FILE_CODE_SEQ} = $seq, f.${FILE_CODE_REVISION} = $revision_id ` +
-        'RETURN f.version AS version, removedSymbolIds',
+        `RETURN f.version AS version${SWEPT}`,
     );
 
     return { statements: [statement(parts.join(' '), params)], destructive: scope };
@@ -646,11 +661,11 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     const sweepDelete = planScopeDelete({ kind: 'orphan-symbols', symbols: [] });
     const cypher =
       `${deleteGuard()} ${TOUCHED} ${scopeDelete.cypher} ${AFTER_SCOPE_DELETE} ` +
-      `${deleteGuard(CARRY_TOUCHED)} ${sweepDelete.cypher} ${deleteGuard(', removedSymbolIds')} ` +
+      `${deleteGuard(CARRY_TOUCHED)} ${sweepDelete.cypher} ${deleteGuard(SWEPT)} ` +
       // FOREACH: SET on a null f (no FILE) is an error on FalkorDB, not a no-op.
       `FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
       `SET x.${FILE_CODE_SEQ} = $seq, x.${FILE_CODE_REVISION} = null) ` +
-      'RETURN $seq AS seq, removedSymbolIds';
+      `RETURN $seq AS seq${SWEPT}`;
     return {
       statements: [
         statement(cypher, { ...scopeDelete.params, ...sweepDelete.params, seq: op.seq }),
