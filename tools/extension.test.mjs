@@ -19,7 +19,17 @@ import { createRequire, registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 
 // Real paths (review d1): require.resolve and the module cache answer with them.
 const REPO = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'));
@@ -35,6 +45,13 @@ const requireHere = createRequire(import.meta.url);
 const ADDON = requireHere('@cpg/parse').NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '';
 /** Where `bun run build:native` writes it, beside @cpg/parse's package.json. */
 const NATIVE_DIST = join(dirname(requireHere.resolve('@cpg/parse/package.json')), 'native', 'dist');
+// BMO-155 (sprint 71c, controller decisions 177b and 179): the engine runs in a worker_thread. This is
+// the module object the built extension reads its Worker from, so a test can wrap that constructor.
+const threads = createRequire(import.meta.url)('node:worker_threads');
+const ENGINE_WORKER = join(REPO, 'apps', 'vscode', 'dist', 'engine-worker.js');
+// C-WATCH INV-3: packages/watch may not read the file system, so the composition root gives the parcel
+// backend node's realpath. This is the module object the built extension reads it from.
+const fsPromises = createRequire(import.meta.url)('node:fs/promises');
 
 class Uri {
   constructor(path) {
@@ -360,6 +377,75 @@ function hideBuiltAddon() {
   });
   return { loaded, restore: () => spy.mockRestore() };
 }
+/**
+ * Until `restore()`, each Worker made runs `preload` (CommonJS source, written to the test's temp
+ * folder) before its own entry, and is recorded in `made`: its file, the options it was given, the
+ * worker, and its exit code once it has exited. `restore` terminates the ones still running.
+ */
+function workersWith(preload) {
+  const file = join(temp, `preload-${String(workerPreloads++)}.cjs`);
+  writeFileSync(file, preload);
+  const RealWorker = threads.Worker;
+  const made = [];
+  threads.Worker = class extends RealWorker {
+    constructor(filename, options = {}) {
+      const execArgv = [...(options.execArgv ?? process.execArgv), '--require', file];
+      super(filename, { ...options, execArgv });
+      const record = { filename: String(filename), options, worker: this, exited: undefined };
+      this.once('exit', (code) => {
+        record.exited = code;
+      });
+      made.push(record);
+    }
+  };
+  const restore = () => {
+    threads.Worker = RealWorker;
+    for (const { worker, exited } of made) if (exited === undefined) void worker.terminate();
+  };
+  return { made, restore };
+}
+let workerPreloads = 0;
+/**
+ * hideBuiltAddon inside each engine worker (controller decision 179 (3)): the engine parses there, so
+ * a spy on this thread proves nothing about it. The preload makes the worker's own process.dlopen
+ * refuse a .node under NATIVE_DIST, as a missing file would, and appends to `report` one line per load
+ * the worker attempts: `addon <file>` for a cpg_parse addon, `wasm <specifier>` for a web-tree-sitter
+ * or tree-sitter-wasm resolve, and `wasm <file>` for a .wasm read.
+ */
+function hideBuiltAddonInWorkers() {
+  const report = join(temp, 'loaded-in-worker.txt');
+  writeFileSync(report, '');
+  const preload = `
+const fs = require('node:fs');
+const { registerHooks, syncBuiltinESMExports } = require('node:module');
+const { fileURLToPath } = require('node:url');
+const note = (line) => fs.appendFileSync(${JSON.stringify(report)}, line + '\\n');
+const hidden = ${JSON.stringify(NATIVE_DIST + sep)};
+const dlopen = process.dlopen;
+process.dlopen = function (module, file, ...rest) {
+  if (String(file).includes('cpg_parse.')) note('addon ' + file);
+  if (String(file).startsWith(hidden)) throw new Error("Cannot find module '" + file + "'");
+  return dlopen.call(this, module, file, ...rest);
+};
+registerHooks({
+  resolve(specifier, context, next) {
+    if (/web-tree-sitter|tree-sitter-wasm/.test(specifier)) note('wasm ' + specifier);
+    return next(specifier, context);
+  },
+});
+const named = (file) => (file instanceof URL ? fileURLToPath(file) : String(file));
+const noting = (real) =>
+  function (file, ...rest) {
+    if (named(file).endsWith('.wasm')) note('wasm ' + named(file));
+    return real.call(this, file, ...rest);
+  };
+fs.readFileSync = noting(fs.readFileSync);
+fs.readFile = noting(fs.readFile);
+fs.promises.readFile = noting(fs.promises.readFile);
+syncBuiltinESMExports();
+`;
+  return { ...workersWith(preload), report };
+}
 /** What a page holds (sprint 26): its latest graph's node ids with each delta after it applied. */
 function picture(panel) {
   const graph = ofType(panel, 'graph').at(-1);
@@ -565,8 +651,12 @@ describe('the code tier parser', () => {
     expect(first[1].slice(-named.length)).toBe(named);
   });
 
+  // BMO-155 (decision 179 (3), sprint 77): the engine parses in its worker, so the addon is hidden and
+  // recorded there too. The worker loads the install's addon once, and never web-tree-sitter or a .wasm
+  // (decision 180c); this thread, which no longer runs the engine, loads no addon at all.
   it("parses with @cpg/parse's own addon hidden: the install's copy is the one loaded", async () => {
     const { loaded, restore } = hideBuiltAddon();
+    const inWorker = hideBuiltAddonInWorkers();
     try {
       const { seen, run } = activate(root, install, { cold: true });
       await run('cpg.openGraph');
@@ -584,8 +674,12 @@ describe('the code tier parser', () => {
           '`b.py`/',
         ]),
       );
-      expect([seen.errors, loaded]).toEqual([[], [join(install, GRAMMARS, ADDON)]]);
+      expect([seen.errors, loaded]).toEqual([[], []]);
+      expect(inWorker.made.map(({ filename }) => filename)).toEqual([ENGINE_WORKER]);
+      const said = readFileSync(inWorker.report, 'utf8');
+      expect(said).toBe(`addon ${join(install, GRAMMARS, ADDON)}\n`);
     } finally {
+      inWorker.restore();
       restore();
     }
   });
@@ -948,12 +1042,12 @@ describe('deactivation', () => {
     await until(() => seen.diagnostics.size === 1);
     // Round two (review a9): a run is pending, and the editor's own items are released.
     draw(panel);
-    // Round two (R1): the verify run, and the watch's rescan interval (decision 78's 300000).
-    await until(() => vi.getTimerCount() === 2);
+    // Round two (R1): the verify run. BMO-155 (decision 177b): the watch's rescan interval (decision
+    // 78's 300000) runs in the engine worker now, on its own timers; 'the engine worker' below ends it.
+    await until(() => vi.getTimerCount() === 1);
     const before = panel.posted.length;
     deactivate();
-    expect(vi.getTimerCount()).toBe(1);
-    await until(() => vi.getTimerCount() === 0);
+    expect(vi.getTimerCount()).toBe(0);
     expect(new Set(seen.disposed)).toEqual(new Set(['diagnostics', 'status bar', 'log']));
     expect([seen.commands.size, seen.serializers.size, seen.themeListeners.length]).toEqual([
       0, 0, 0,
@@ -964,5 +1058,91 @@ describe('deactivation', () => {
     vi.advanceTimersByTime(5000);
     await tick();
     expect(panel.posted).toHaveLength(before);
+  });
+});
+
+// BMO-155 (sprint 71c, controller decisions 177b and 179): the engine runs in a worker_thread whose
+// young generation is capped at 12 MB (spike 68 Q3/Q4), and the native watcher stays on this thread.
+// Expected values: decisions 177b and 179, createWorkerEngine's doc comment, and graph-session's
+// messages. Each Worker the extension makes is a real one, recorded, with a preload that appends each
+// `@cpg/engine` or `@parcel/watcher*` specifier the worker resolves to a report.
+describe('the engine worker (BMO-155)', () => {
+  let made = [];
+  let report = '';
+  let restore;
+  beforeEach(() => {
+    report = join(temp, 'resolved-in-worker.txt');
+    writeFileSync(report, '');
+    ({ made, restore } = workersWith(`
+const { appendFileSync } = require('node:fs');
+const { registerHooks } = require('node:module');
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '@cpg/engine' || specifier.startsWith('@parcel/watcher')) {
+      appendFileSync(${JSON.stringify(report)}, specifier + '\\n');
+    }
+    return next(specifier, context);
+  },
+});
+`));
+  });
+  afterEach(() => restore?.());
+
+  it('runs the engine from the built entry beside extension.js, with a 12 MB young generation', async () => {
+    const { panel } = await opened();
+    expect(made.map(({ filename }) => filename)).toEqual([ENGINE_WORKER]);
+    expect(made[0].options.resourceLimits).toStrictEqual({ maxYoungGenerationSizeMb: 12 });
+    expect(ofType(panel, 'graph')).toHaveLength(1);
+    // It ships in the VSIX: no .vscodeignore pattern drops it.
+    const patterns = readFileSync(join(REPO, '.vscodeignore'), 'utf8')
+      .split('\n')
+      .filter((line) => line.trim() !== '' && !line.startsWith('#'));
+    const shipped = posix.relative(REPO, ENGINE_WORKER);
+    expect(patterns.filter((pattern) => posix.matchesGlob(shipped, pattern))).toEqual([]);
+  });
+
+  it('watches with the native watcher on this thread: the worker never resolves @parcel/watcher (decision 179)', async () => {
+    const { panel } = await opened();
+    writeFileSync(join(root, 'd.py'), '');
+    await until(() => ofType(panel, 'graph-delta').some(({ delta }) => delta.file === 'd.py'));
+    const parcel = `${sep}node_modules${sep}@parcel${sep}watcher${sep}`;
+    const loaded = Object.keys(createRequire(MAIN).cache).filter((key) => key.includes(parcel));
+    expect(loaded.length).toBeGreaterThan(0);
+    const resolved = readFileSync(report, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '');
+    expect(new Set(resolved)).toEqual(new Set(['@cpg/engine']));
+  });
+
+  // Sprint 77, after the implementation (sabotage #45). macOS FSEvents reports real paths
+  // (/private/var/... for a root at /var/...), and the parcel backend maps them back onto the root
+  // only when it is given a realpath. Linux reports the root as given, so the case asks the backend's
+  // one realpath call for the watched root rather than a macOS event.
+  it("gives the watcher on this thread node's realpath, asked once for the watched root (C-WATCH INV-3)", async () => {
+    const realpath = vi.spyOn(fsPromises, 'realpath');
+    onTestFinished(() => realpath.mockRestore());
+    const { panel } = await opened();
+    writeFileSync(join(root, 'e.py'), '');
+    await until(() => ofType(panel, 'graph-delta').some(({ delta }) => delta.file === 'e.py'));
+    expect(realpath.mock.calls.filter(([path]) => String(path).startsWith(temp))).toEqual([[root]]);
+  });
+
+  it('ends when the extension is deactivated', async () => {
+    const { deactivate } = await opened();
+    expect([made.length, made[0].exited]).toEqual([1, undefined]);
+    deactivate();
+    await until(() => made[0].exited !== undefined);
+  });
+
+  it('a worker that dies is said once, and cpg.openGraph starts a new one', async () => {
+    const { seen, run, panel } = await opened();
+    await made[0].worker.terminate();
+    await until(() => seen.errors.length > 0);
+    expect(seen.errors).toEqual(['CPG: the watch stopped: the engine worker exited with code 1']);
+    await run('cpg.openGraph');
+    expect(made).toHaveLength(2);
+    await until(() => ofType(panel, 'graph').length === 2);
+    expect(ofType(panel, 'graph').map(({ epoch }) => epoch)).toEqual([1, 2]);
+    expect(seen.errors).toHaveLength(1);
   });
 });
