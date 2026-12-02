@@ -1,6 +1,8 @@
 // Loop 7 (owner): a pull request runs only `check`, on ubuntu (macOS commented out, owner 2026-12-01). The `gates` and
 // `vscode-host` jobs stay in ci.yml and run when CI is dispatched by hand with `full`, and the weekly
 // Mutation workflow runs every prove-gates case, so each gate is still seen to fail somewhere.
+// Since sprint 75 (controller decision 183a) a `falkordb` job runs beside `check` on every event: the
+// FalkorDB integration suites, on a cpg-test instance it starts on the runner.
 
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -40,9 +42,15 @@ function rustProblems(job, command) {
 }
 
 describe('ci.yml', () => {
-  it('runs check on every event, and gates and vscode-host, as before, only by hand with full', () => {
+  it('runs check and falkordb on every event, and gates and vscode-host, as before, only by hand with full', () => {
     const conditions = Object.fromEntries(Object.entries(ci.jobs).map(([id, job]) => [id, job.if]));
-    expect(conditions).toEqual({ check: undefined, gates: BY_HAND, 'vscode-host': BY_HAND });
+    // Strict: toEqual would ignore a falkordb key that is absent rather than undefined.
+    expect(conditions).toStrictEqual({
+      check: undefined,
+      falkordb: undefined,
+      gates: BY_HAND,
+      'vscode-host': BY_HAND,
+    });
     expect(ci.on.workflow_dispatch.inputs.full).toMatchObject({ type: 'boolean', default: false });
     expect(Object.keys(ci.on)).toEqual(expect.arrayContaining(['push', 'pull_request']));
     // The jobs are unchanged from before loop 7, except check's macOS leg, commented out on the
@@ -60,6 +68,61 @@ describe('ci.yml', () => {
   it('installs a pinned Rust toolchain and the cargo cache before check and check:gates (BMO-154)', () => {
     expect(rustProblems(ci.jobs.check, 'bun run check')).toEqual([]);
     expect(rustProblems(ci.jobs.gates, 'bun run check:gates')).toEqual([]);
+  });
+
+  // U5 S5 (BMO-73, controller decision 183a): the FalkorDB integration suites run against cpg-test,
+  // which the job starts as a laptop does, with `bun run db:test:up` (the pinned compose file, then
+  // the provenance handshake that writes the record the harness checks), not as a service container.
+  // CPG_TEST_FALKORDB_REQUIRED=1 makes the harness throw where it would answer "down", so a missing
+  // instance fails the job instead of skipping its suites.
+  it('runs the FalkorDB integration suites on cpg-test, after db:test:up, required (BMO-73)', () => {
+    const job = ci.jobs.falkordb;
+    expect(job['runs-on']).toBe('ubuntu-latest');
+    expect(job.services).toBeUndefined();
+    expect(runs(job)).toEqual([
+      'bun install --frozen-lockfile',
+      'bun run db:test:up',
+      'bun run test:falkordb',
+    ]);
+    const suites = job.steps.find((step) => step.run === 'bun run test:falkordb');
+    expect([job.env, suites.env]).toEqual([undefined, { CPG_TEST_FALKORDB_REQUIRED: '1' }]);
+    const at = (prefix) => job.steps.findIndex((step) => step.uses?.startsWith(prefix));
+    const install = job.steps.findIndex((step) => step.run === 'bun install --frozen-lockfile');
+    expect([at('actions/checkout@'), at('actions/setup-node@'), at('oven-sh/setup-bun@')]).toEqual([
+      0, 1, 2,
+    ]);
+    expect(install).toBe(3);
+    expect(job.steps[1].with).toEqual({ 'node-version-file': '.node-version' });
+    expect(job.steps[2].with).toEqual({ 'bun-version-file': 'package.json' });
+    // Round two (review): nothing lets the job pass without its suites. No `needs` (gates is
+    // by hand only, so a job waiting on it would be skipped), no continue-on-error, no step `if:`.
+    expect([job.needs, job['continue-on-error']]).toStrictEqual([undefined, undefined]);
+    const guarded = job.steps.filter((s) => s.if !== undefined || 'continue-on-error' in s);
+    expect(guarded).toEqual([]);
+    // A hung instance cannot hold a runner for the default six hours.
+    expect(job['timeout-minutes']).toBeGreaterThan(0);
+    expect(job['timeout-minutes']).toBeLessThanOrEqual(15);
+    // Nothing in the job names the owner's port.
+    expect(JSON.stringify(job)).not.toContain('6379');
+  });
+
+  it('starts the pinned cpg-test image on 127.0.0.1:6381 only, and builds the store before the suites', () => {
+    const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
+    expect(pkg.scripts['db:test:up']).toBe('node tools/falkordb-instance.mjs up test');
+    // vitest resolves @cpg/* through each package's dist, so the store and its references build
+    // first; the filter selects every *.integration.test.ts, and no other test file. One file at a
+    // time (round two, review): the ceiling suite's samples share cpg-test with no other suite.
+    expect(pkg.scripts['test:falkordb']).toBe(
+      'tsc -b packages/store && vitest run --no-file-parallelism .integration.test.ts',
+    );
+    const compose = parse(readFileSync(join(REPO, 'docker/falkordb.yml'), 'utf8'));
+    const { falkordb } = compose.services;
+    expect(falkordb.image).toBe('falkordb/falkordb:v4.20.4');
+    // FalkorDB's own port (6379 inside the container) is published on loopback 6381 and nowhere else.
+    expect(falkordb.ports.filter((port) => port.endsWith(':6379'))).toEqual([
+      '127.0.0.1:6381:6379',
+    ]);
+    expect(falkordb.ports.every((port) => port.startsWith('127.0.0.1:'))).toBe(true);
   });
 
   // BMO-154 unit 2 (decision 180c): test:vscode-host runs `bun run compile`, which builds the addon

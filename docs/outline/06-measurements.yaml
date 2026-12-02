@@ -271,6 +271,25 @@ falkordb:
       - "with a memory cap and the default policy FalkorDB silently DELETES graph data under pressure: maxmemory-policy noeviction on the dev instance"
       - "a downloaded .so lands 0644 and redis-server refuses it (spawned mode; deferred)"
       - "FalkorDB publishes NO standalone server binary (every asset is a Redis module) — why spawned mode is deferred (ND-2)"
+  # Sprint 75 (BMO-73, controller decision 183c): `bun run bench:falkor` (tools/bench-falkor.mjs), report
+  # only, never a CI gate. Machine: AMD Ryzen 9 7900X (24 threads), Linux 7.0.0-44-generic x64, Node
+  # v24.13.1; cpg-test (falkordb/falkordb:v4.20.4 in Docker, 127.0.0.1:6381); 2026-12-02; two runs of 50,
+  # the first run's numbers below; the second was within 1 ms on every p50 (its chain-100 p95 was 24.16, not
+  # 33.71). Each graph is fresh and holds
+  # only the benchmark's file or tree. CI's own check is the ~200 ms ceiling per replace
+  # (packages/store/src/falkor/ceiling.integration.test.ts, the falkordb job).
+  M-FALKOR-replace-store:
+    value: "FalkorStore.write of the 450-node/449-edge replace-file (its pre-reads, then the planner's one statement with the seq guard and the INV-25 sweep's clauses), after an untimed FILE merge as a save does: p50 10.56 / p95 12.08 / max 14.63 ms (n=49, cold first 15.89); the one statement alone p50 10.39 / p95 11.45 ms; FalkorDB's own time for it p50 8.68 / p95 9.41 ms"
+    boundary: "a graph holding only the one file; M-FALKOR-atomic's band (p50 3–8 / p95 <= 16 ms) was a plain write statement, without the seq guard and the sweep: p95 is inside the band, p50 is 2.5 ms over its top"
+  M-FALKOR-sweep-alias:
+    values:
+      - "delete-file of a file whose MODULE DEFINES s0 of an ALIAS_OF graph (its INV-25 sweep walks the graph): chain 10 p50 1.47 / p95 2.16 ms; chain 100 p50 24.17 / p95 33.71; diamond 10 p50 1.50 / p95 2.10; cycle 10 p50 1.53 / p95 2.30; cycle 100 p50 51.50 / p95 51.65 (n=5 each)"
+      - "not measured, because the replace-file that seeds the file timed out at TIMEOUT 10000 (its own sweep, whose candidates are its SYMBOL rows): chain 1000, diamond 100 (33 stages), diamond 1000, cycle 1000. Growth chain 10 -> 100 is ~16x for 10x the SYMBOLs"
+      - "removed: every SYMBOL for chains and diamonds; 0 of 10 and 0 of 100 for a cycle, as INV-25 states (a SYMBOL any edge still targets stays), so a deleted file's alias cycle remains in the graph"
+    boundary: "the statement enumerates ALIAS_OF paths (packages/store/src/falkor/cypher.ts ORPHAN_SWEEP: `(_c)-[:ALIAS_OF*0..]->(_s)` then every `(_s)<-[:ALIAS_OF*0..]-(_y)` path), so its cost grows with the number of paths, exponentially along a chain of diamonds"
+  M-FALKOR-entries-prefix:
+    value: "merge-filesystem removal in a 10,000-entry tree (99 directories of 100 files): one FILE p50 1.39 / p95 1.92 / max 2.70 ms; one DIRECTORY with its 100 files p50 3.07 / p95 3.58 / max 4.03 ms (n=50 each)"
+    explain: "GRAPH.EXPLAIN of the DIRECTORY removal: Node By Index Scan for the exact path (_d:DIRECTORY, _f:FILE); Node By Label Scan for the STARTS WITH prefix (_ud:DIRECTORY, _uf:FILE). The prefix match uses no index: it reads every DIRECTORY and FILE node, so it grows with the tree"
 
 benchmark_1e6:
   environment: "database-selection benchmark, 2026-09-11 (see header); synthetic graph with calibrated histograms, Zipf cross-file calls, random tree shapes; per-file replace as the worst case"
