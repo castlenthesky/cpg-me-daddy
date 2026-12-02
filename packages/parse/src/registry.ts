@@ -1,5 +1,6 @@
 // REAL. The language registry (C-PARSE I5, I6): extension routing with no aliasing and no default.
 import type {
+  CompiledGrammar,
   LanguageId,
   LanguageRegistration,
   LanguageRegistry,
@@ -9,32 +10,50 @@ import type {
 const GRAMMAR_PACKAGE = '@vscode/tree-sitter-wasm';
 
 /**
+ * SEAT (BMO-154 unit 2): each builtin's CompiledGrammar, the build-time facts of the crate compiled
+ * into the native addon (packages/parse/native/Cargo.toml), equal to its wasm grammar's (GrammarRef).
+ */
+const SEAT_COMPILED: CompiledGrammar = {
+  crate: 'SEAT',
+  crateVersion: 'SEAT',
+  abiVersion: 0,
+  nodeKindCount: 0,
+  fieldCount: 0,
+  parseStateCount: 0,
+};
+
+/**
  * The four grammars v1 parses. typescript and tsx are separate on purpose: the typescript grammar has
  * no JSX and the tsx grammar rejects `<T>x` casts, so routing `.tsx` to typescript yields an ERROR
- * tree (ladder rung 12). javascript is parseable but has no extract adapter in v1 (C-PARSE Q2).
+ * tree (ladder rung 12). javascript is parseable but has no extract adapter in v1 (C-PARSE Q2). Each is
+ * compiled into the native addon (`compiled`), and `grammar` names the wasm it is held equal to.
  */
 export const BUILTIN_LANGUAGES: readonly LanguageRegistration[] = [
   {
     id: 'python',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-python.wasm' },
+    compiled: SEAT_COMPILED,
     rootNodeType: 'module',
     extensions: ['.py'],
   },
   {
     id: 'typescript',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-typescript.wasm' },
+    compiled: SEAT_COMPILED,
     rootNodeType: 'program',
     extensions: ['.ts', '.mts', '.cts'],
   },
   {
     id: 'tsx',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-tsx.wasm' },
+    compiled: SEAT_COMPILED,
     rootNodeType: 'program',
     extensions: ['.tsx'],
   },
   {
     id: 'javascript',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-javascript.wasm' },
+    compiled: SEAT_COMPILED,
     rootNodeType: 'program',
     extensions: ['.js', '.jsx', '.mjs', '.cjs'],
   },

@@ -1,15 +1,19 @@
+// ParseService on the native parser (BMO-154 unit 2, controller decision 180). Expected values come from
+// C-PARSE's invariants, createParseService's doc comment, Cargo.toml's pins and web-tree-sitter's answers
+// for @vscode/tree-sitter-wasm 0.3.1 (the oracle the compiled-in grammars are held equal to), never from
+// the service. Failure paths are driven through ParseServiceOptions.loadParser with a stand-in that wraps
+// the real parser. The addon folder itself (runtimeDir) is runtime-dir.test.ts.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Parser } from 'web-tree-sitter';
-import type { ParserRuntime } from './abi';
-import type { GrammarSource, LanguageRegistration, ParseHandle, ParseService } from './contract';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Language, Parser } from 'web-tree-sitter';
+import type { LanguageRegistration, ParseHandle, ParseService } from './contract';
+import { loadNativeParser, NATIVE_ADDONS, type NativeAbiRange, type NativeParser } from './native';
 import { BUILTIN_LANGUAGES, createLanguageRegistry } from './registry';
-import { createParseService, HandleReleasedError } from './service';
+import { createParseService, HandleReleasedError, type ParseServiceOptions } from './service';
 
 function wp(path: string): WorkspacePath {
   if (!isWorkspacePath(path)) throw new Error(`not a workspace path: ${path}`);
@@ -19,19 +23,29 @@ function wp(path: string): WorkspacePath {
 const shape = (h: ParseHandle): string =>
   JSON.stringify(h.root, ['type', 'namedChildren', 'startIndex']);
 
-// The host's job in production (a GrammarSource reading @vscode/tree-sitter-wasm); a test double here.
+/** Where `bun run build:native` writes the host's addon (tools/build-native.mjs). */
+const ADDON_DIR = join(__dirname, '../native/dist');
+const ADDON_NAME = NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '';
+const ADDON_FILE = join(ADDON_DIR, ADDON_NAME);
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
-const diskSource = (reads: string[] = []): GrammarSource => ({
-  describe: () => `test source ${WASM_DIR}`,
-  async load(ref) {
-    reads.push(ref.wasmFile);
-    try {
-      const origin = join(WASM_DIR, ref.wasmFile);
-      return { ok: true, bytes: new Uint8Array(await readFile(origin)), origin };
-    } catch (cause) {
-      return { ok: false, message: String(cause) };
-    }
-  },
+const CARGO_TOML = readFileSync(join(__dirname, '../native/Cargo.toml'), 'utf8');
+
+/** Cargo.toml's exact pin of `crate` (`<crate> = "=<version>"`). */
+function pinned(crate: string): string {
+  const pin = new RegExp(`^${crate} = "=([^"]+)"$`, 'm').exec(CARGO_TOML)?.[1];
+  if (pin === undefined) throw new Error(`Cargo.toml pins no ${crate}`);
+  return pin;
+}
+
+/** web-tree-sitter's ABI version for each builtin's wasm grammar (the oracle). */
+const oracleAbi = new Map<string, number>();
+beforeAll(async () => {
+  await Parser.init();
+  for (const r of BUILTIN_LANGUAGES) {
+    // oxlint-disable-next-line no-await-in-loop -- four small files, once
+    const lang = await Language.load(readFileSync(join(WASM_DIR, r.grammar.wasmFile)));
+    oracleAbi.set(r.id, lang.abiVersion);
+  }
 });
 
 function registryOf(languages: readonly LanguageRegistration[] = BUILTIN_LANGUAGES) {
@@ -41,16 +55,6 @@ function registryOf(languages: readonly LanguageRegistration[] = BUILTIN_LANGUAG
   return registry;
 }
 
-const sha256File = (path: string): string =>
-  createHash('sha256').update(readFileSync(path)).digest('hex');
-
-/** web-tree-sitter's real init with a chosen ABI range; undefined bindings are the pre-init trap. */
-const runtimeWith = (
-  minCompatible?: number,
-  languageVersion?: number,
-  init = (): Promise<void> => Parser.init(),
-): ParserRuntime => ({ init, abiBindings: () => ({ minCompatible, languageVersion }) });
-
 let service: ParseService | undefined;
 afterEach(() => {
   vi.restoreAllMocks();
@@ -58,21 +62,40 @@ afterEach(() => {
   service?.dispose();
 });
 const make = (
-  source: GrammarSource = diskSource(),
+  over: Partial<Omit<ParseServiceOptions, 'registry'>> = {},
   languages?: readonly LanguageRegistration[],
-  runtime?: ParserRuntime,
 ) =>
   (service = createParseService({
     registry: registryOf(languages),
-    source,
-    ...(runtime === undefined ? {} : { runtime }),
+    runtimeDir: ADDON_DIR,
+    ...over,
   }));
+
+/** The real parser from `dir`, with some of its members replaced. */
+const wrapped =
+  (over: (real: NativeParser) => Partial<NativeParser>) =>
+  (dir: string): NativeParser => {
+    const real = loadNativeParser({ dir });
+    return {
+      file: real.file,
+      languages: real.languages,
+      abiRange: real.abiRange,
+      grammar: (id) => real.grammar(id),
+      parse: (id, text) => real.parse(id, text),
+      ...over(real),
+    };
+  };
+const withRange = (range: NativeAbiRange) => wrapped(() => ({ abiRange: range }));
 
 async function ok(s: ParseService, key: string, text: string): Promise<ParseHandle> {
   const outcome = await s.parse({ key: wp(key), text });
   if (!outcome.ok) throw new Error(`${outcome.error.code}: ${outcome.error.message}`);
   return outcome.handle;
 }
+
+/** The fragments `message` lacks. */
+const lacking = (message: string, ...fragments: string[]): string[] =>
+  fragments.filter((f) => !message.includes(f));
 
 describe('parse', () => {
   it('parses text it is handed, for a key with no file on disk (I19)', async () => {
@@ -114,6 +137,17 @@ describe('parse', () => {
     });
   });
 
+  it('counts an ERROR inside an ERROR once, by the outer span', async () => {
+    // tree-sitter: (module (ERROR (identifier) (ERROR) ...)): diagnostics stop at the outer ERROR.
+    const handle = await ok(make(), 'a.py', 'def (((:\n');
+    const d = handle.diagnostics();
+    expect([d.errorNodeCount >= 1, d.errorSpanRatio > 0, d.errorSpanRatio <= 1]).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+
   it('a clean parse has zero diagnostics, including an empty file', async () => {
     const s = make();
     expect((await ok(s, 'a.py', 'x = 1\n')).diagnostics()).toEqual({
@@ -128,7 +162,7 @@ describe('parse', () => {
     const wrong = BUILTIN_LANGUAGES.map((r) =>
       r.id === 'python' ? { ...r, rootNodeType: 'program' } : r,
     );
-    expect((await ok(make(diskSource(), wrong), 'a.py', 'x = 1\n')).rootTypeMismatch).toBe(true);
+    expect((await ok(make({}, wrong), 'a.py', 'x = 1\n')).rootTypeMismatch).toBe(true);
   });
 
   it('is deterministic: the same text gives the same tree (I33)', async () => {
@@ -150,7 +184,25 @@ describe('parse', () => {
 
   it('routes .jsx to the javascript grammar, which parses JSX the typescript one rejects (I5)', async () => {
     const handle = await ok(make(), 'view.jsx', 'const el = <div className="x" />;\n');
-    expect([handle.language, handle.hasError]).toEqual(['javascript', false]);
+    expect([handle.language, handle.rootType, handle.hasError]).toEqual([
+      'javascript',
+      'program',
+      false,
+    ]);
+  });
+
+  it('the same JSX parses under .tsx and is flagged under .ts (I23, ladder rung 12)', async () => {
+    const s = make();
+    const jsx = 'export const view = <div className="x" />;\n';
+    const tsx = await ok(s, 'view.tsx', jsx);
+    const ts = await ok(s, 'misrouted.ts', jsx);
+    expect([
+      [tsx.language, tsx.rootType, tsx.hasError],
+      [ts.language, ts.rootType, ts.hasError],
+    ]).toEqual([
+      ['tsx', 'program', false],
+      ['typescript', 'program', true],
+    ]);
   });
 
   it('parses a text past 100,000 characters whole (I21)', async () => {
@@ -178,6 +230,21 @@ describe('parse', () => {
     const touched = Object.entries(spies).filter(([, spy]) => spy.mock.calls.length > 0);
     expect([touched.map(([name]) => name), handle.root.text]).toEqual([[], 'x = 1\n']);
   });
+
+  it('ignores a GrammarSource: no grammar bytes are read (RETIRED, decision 180a)', async () => {
+    const asked: string[] = [];
+    const s = make({
+      source: {
+        describe: () => 'retired',
+        load: (ref) => {
+          asked.push(ref.wasmFile);
+          return Promise.resolve({ ok: false, message: 'never read' });
+        },
+      },
+    });
+    const handle = await ok(s, 'a.py', 'x = 1\n');
+    expect([handle.rootType, asked]).toEqual(['module', []]);
+  });
 });
 
 describe('failures are outcomes, never throws', () => {
@@ -196,54 +263,128 @@ describe('failures are outcomes, never throws', () => {
     ]);
   });
 
-  it('missing bytes are grammar-unavailable, and a fixed cause succeeds next time (I15)', async () => {
-    let broken = true;
-    const real = diskSource();
+  it('a load that throws is runtime-unavailable with its message, and a fixed cause succeeds (I15, decision 180b)', async () => {
+    let failures = 1;
+    const loads: string[] = [];
     const s = make({
-      describe: () => 'flaky',
-      load: (ref) => (broken ? Promise.resolve({ ok: false, message: 'gone' }) : real.load(ref)),
+      loadParser: (dir) => {
+        loads.push(dir);
+        if (failures-- > 0) throw new Error('the addon would not load');
+        return loadNativeParser({ dir });
+      },
     });
-    const first = await s.parse({ key: wp('a.py'), text: '' });
-    expect(first).toMatchObject({
+    const first = await s.parse({ key: wp('a.py'), text: 'x = 1\n' });
+    expect(first).toEqual({
       ok: false,
-      error: { code: 'grammar-unavailable', language: 'python', key: 'a.py' },
+      error: {
+        code: 'runtime-unavailable',
+        key: 'a.py',
+        message: expect.stringContaining('the addon would not load'),
+      },
     });
-    const message = first.ok ? '' : first.error.message;
-    expect([message.includes('flaky'), message.includes('gone')]).toEqual([true, true]);
-    broken = false;
-    expect((await s.parse({ key: wp('a.py'), text: '' })).ok).toBe(true);
+    expect(await s.ensureReady(['python'])).toEqual([]);
+    expect(loads).toEqual([ADDON_DIR, ADDON_DIR]);
   });
 
-  it('bytes that are not a grammar are grammar-rejected', async () => {
+  it('a NativeParserLoadError is runtime-unavailable, never a throw (decision 180b)', async () => {
     const s = make({
-      describe: () => 'junk',
-      load: () =>
-        Promise.resolve({ ok: true, bytes: new Uint8Array([1, 2, 3]), origin: 'junk.wasm' }),
+      loadParser: (dir) => loadNativeParser({ dir, platform: 'win32', arch: 'x64' }),
     });
-    expect(await s.ensureReady(['python'])).toMatchObject([
-      { code: 'grammar-rejected', language: 'python' },
+    const errors = await s.ensureReady(['python']);
+    expect(errors).toEqual([{ code: 'runtime-unavailable', message: expect.any(String) }]);
+    expect(lacking(errors[0]?.message ?? '', 'win32-x64', 'linux-x64', 'darwin-arm64')).toEqual([]);
+  });
+
+  it('an addon file that cannot be read for provenance is runtime-unavailable, naming it', async () => {
+    const gone = join(ADDON_DIR, 'no-such-addon.node');
+    const s = make({ loadParser: wrapped(() => ({ file: gone })) });
+    expect(await s.ensureReady(['python'])).toEqual([
+      { code: 'runtime-unavailable', message: expect.stringContaining(gone) },
     ]);
   });
 
-  it('a grammar still loading when dispose() runs is dropped, not leaked', async () => {
-    let entered: (() => void) | undefined;
-    const loading = new Promise<void>((r) => (entered = r));
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((r) => (release = r));
-    const real = diskSource();
+  it('a language the addon has no grammar for is grammar-unavailable, not memoised (I15)', async () => {
+    let missing = true;
     const s = make({
-      describe: () => 'slow',
-      load: async (ref) => {
-        entered?.();
-        await gate;
-        return real.load(ref);
+      loadParser: wrapped((real) => ({
+        grammar: (id) => (missing && id === 'python' ? undefined : real.grammar(id)),
+      })),
+    });
+    const errors = await s.ensureReady(['python']);
+    expect(errors).toEqual([
+      { code: 'grammar-unavailable', language: 'python', message: expect.any(String) },
+    ]);
+    expect(lacking(errors[0]?.message ?? '', ADDON_FILE, 'python')).toEqual([]);
+    missing = false;
+    expect(await s.ensureReady(['python'])).toEqual([]);
+  });
+
+  it.each([
+    ['abiVersion', 14],
+    ['nodeKindCount', 275],
+    ['fieldCount', 31],
+    ['parseStateCount', 2787],
+  ] as const)(
+    "a registry that expects another %s (%i) than the addon's is grammar-rejected, naming both",
+    async (fact, expected) => {
+      const python = BUILTIN_LANGUAGES.find((r) => r.id === 'python');
+      if (python === undefined) throw new Error('no python builtin');
+      const reported = python.compiled[fact];
+      const skewed = { ...python, compiled: { ...python.compiled, [fact]: expected } };
+      const s = make({}, [skewed]);
+      const errors = await s.ensureReady(['python']);
+      expect(errors).toEqual([
+        { code: 'grammar-rejected', language: 'python', message: expect.any(String) },
+      ]);
+      const message = errors[0]?.message ?? '';
+      expect(
+        lacking(message, 'tree-sitter-python', '0.25.0', fact, String(expected), String(reported)),
+      ).toEqual([]);
+      expect(s.provenance()).toEqual([]);
+    },
+  );
+
+  it("an addon that reports another fact than the registry's is grammar-rejected too", async () => {
+    const s = make({
+      loadParser: wrapped((real) => ({
+        grammar: (id) => {
+          const facts = real.grammar(id);
+          return facts && { ...facts, fieldCount: 77 };
+        },
+      })),
+    });
+    const errors = await s.ensureReady(['python']);
+    expect(errors).toMatchObject([{ code: 'grammar-rejected', language: 'python' }]);
+    expect(lacking(errors[0]?.message ?? '', 'fieldCount', '77', '32')).toEqual([]);
+  });
+
+  it.each([
+    ['answers no tree', () => undefined],
+    [
+      'throws',
+      () => {
+        throw new Error('parse returned no tree');
+      },
+    ],
+  ])('a parser that %s is no-tree, naming the language', async (_how, parse) => {
+    const s = make({ loadParser: wrapped(() => ({ parse })) });
+    const outcome = await s.parse({ key: wp('a.py'), text: 'x = 1\n' });
+    expect(outcome).toEqual({
+      ok: false,
+      error: {
+        code: 'no-tree',
+        key: 'a.py',
+        language: 'python',
+        message: expect.any(String),
       },
     });
+    expect(s.stats().liveHandles).toBe(0);
+  });
+
+  it('a grammar still loading when dispose() runs is dropped, not leaked', async () => {
+    const s = make();
     const pending = s.ensureReady(['python']);
-    // Wait for the load itself, not a timer: Parser.init takes real time first (BMO-107).
-    await loading;
     s.dispose();
-    release?.();
     expect(await pending).toMatchObject([{ code: 'disposed', language: 'python' }]);
     expect(s.provenance()).toEqual([]);
     expect(await s.ensureReady(['python'])).toMatchObject([{ code: 'disposed' }]);
@@ -266,43 +407,84 @@ describe('failures are outcomes, never throws', () => {
 });
 
 describe('grammar loading', () => {
-  it('loads each grammar once, shared by concurrent first use (I16)', async () => {
-    const reads: string[] = [];
-    const s = make(diskSource(reads));
+  it('loads the parser once and each grammar once, shared by concurrent first use (I16)', async () => {
+    const loads: string[] = [];
+    const asked: string[] = [];
+    const s = make({
+      loadParser: (dir) => {
+        loads.push(dir);
+        return wrapped((real) => ({
+          grammar: (id) => {
+            asked.push(id);
+            return real.grammar(id);
+          },
+        }))(dir);
+      },
+    });
     await Promise.all([1, 2, 3].map((i) => s.parse({ key: wp(`f${String(i)}.py`), text: '' })));
     await s.parse({ key: wp('g.ts'), text: '' });
     await s.parse({ key: wp('h.ts'), text: '' });
-    expect(reads).toEqual(['tree-sitter-python.wasm', 'tree-sitter-typescript.wasm']);
-    expect(s.stats().grammarLoads).toBe(2);
+    expect([loads, asked, s.stats().grammarLoads]).toEqual([
+      [ADDON_DIR],
+      ['python', 'typescript'],
+      2,
+    ]);
   });
 
-  it('records provenance with a sha256 of the bytes and the ABI range (I34)', async () => {
+  it("checks every builtin's compiled facts against the addon: all four load", async () => {
+    expect(await make().ensureReady(['python', 'typescript', 'tsx', 'javascript'])).toEqual([]);
+  });
+
+  it('records provenance: the crate, the addon file and its sha256, the ABI and its range (I34)', async () => {
     const s = make();
     expect(await s.ensureReady(['python', 'tsx'])).toEqual([]);
-    const provenance = s.provenance();
-    expect(provenance.map((p) => p.language)).toEqual(['python', 'tsx']);
-    for (const p of provenance) {
-      expect(p.bytesSha256).toBe(sha256File(join(WASM_DIR, p.wasmFile)));
-      expect(p.packageName).toBe('@vscode/tree-sitter-wasm');
-      expect(p.abiVersion).toBeGreaterThanOrEqual(p.abiSupported.minCompatible);
-      expect(p.abiVersion).toBeLessThanOrEqual(p.abiSupported.languageVersion);
-      expect(p.origin).toBe(join(WASM_DIR, p.wasmFile));
-    }
+    const sha = createHash('sha256').update(readFileSync(ADDON_FILE)).digest('hex');
+    // C-PARSE pinned abi_range "13–15"; the oracle: python 15, tsx 14.
+    expect(s.provenance()).toEqual([
+      {
+        language: 'python',
+        packageName: 'tree-sitter-python',
+        packageVersion: pinned('tree-sitter-python'),
+        wasmFile: basename(ADDON_FILE),
+        origin: ADDON_FILE,
+        bytesSha256: sha,
+        abiVersion: oracleAbi.get('python'),
+        abiSupported: { minCompatible: 13, languageVersion: 15 },
+      },
+      {
+        language: 'tsx',
+        packageName: 'tree-sitter-typescript',
+        packageVersion: pinned('tree-sitter-typescript'),
+        wasmFile: basename(ADDON_FILE),
+        origin: ADDON_FILE,
+        bytesSha256: sha,
+        abiVersion: oracleAbi.get('tsx'),
+        abiSupported: { minCompatible: 13, languageVersion: 15 },
+      },
+    ]);
   });
 });
 
-// Through the ParserRuntime seam (controller decision 99). The pinned grammars report ABI 15
-// (python, javascript) and 14 (typescript, tsx); web-tree-sitter 0.27.0 accepts 13..15.
+// Through the ABI gate (abi.ts, decision 99): its range is the addon's, compiled in (decision 180a).
+// The pinned grammars report ABI 15 (python, javascript) and 14 (typescript, tsx).
 describe('the runtime and the ABI gate (I13, I15)', () => {
   it.each([
     [undefined, undefined],
     [15, 13],
     [0, 15],
   ])(
-    'a range of %o..%o is abi-unreadable and reads no grammar bytes (DEFECT-ABI-VACUOUS)',
-    async (min, max) => {
-      const reads: string[] = [];
-      const s = make(diskSource(reads), undefined, runtimeWith(min, max));
+    'a range of %o..%o is abi-unreadable and asks the addon for no grammar (DEFECT-ABI-VACUOUS)',
+    async (minCompatible, languageVersion) => {
+      const asked: string[] = [];
+      const s = make({
+        loadParser: wrapped((real) => ({
+          abiRange: { minCompatible, languageVersion },
+          grammar: (id) => {
+            asked.push(id);
+            return real.grammar(id);
+          },
+        })),
+      });
       expect(await s.ensureReady(['python'])).toMatchObject([
         { code: 'abi-unreadable', language: 'python' },
       ]);
@@ -310,44 +492,36 @@ describe('the runtime and the ABI gate (I13, I15)', () => {
         ok: false,
         error: { code: 'abi-unreadable', key: 'a.py' },
       });
-      expect([reads, s.provenance()]).toEqual([[], []]);
+      expect([asked, s.provenance()]).toEqual([[], []]);
     },
   );
 
-  it('reads the range only once init has resolved: bindings that init sets late are seen', async () => {
-    let bindings: ReturnType<ParserRuntime['abiBindings']> = {
-      minCompatible: undefined,
-      languageVersion: undefined,
-    };
-    const late = async (): Promise<void> => {
-      await Parser.init();
-      bindings = { minCompatible: 13, languageVersion: 15 };
-    };
-    const s = make(diskSource(), undefined, { init: late, abiBindings: () => bindings });
-    expect(await s.ensureReady(['python'])).toEqual([]);
-  });
-
   it('an unreadable range is not memoised: a fixed range loads next time (I15)', async () => {
     let languageVersion: number | undefined;
-    const s = make(diskSource(), undefined, {
-      init: () => Parser.init(),
-      abiBindings: () => ({ minCompatible: 13, languageVersion }),
+    const s = make({
+      loadParser: wrapped(() => ({
+        get abiRange() {
+          return { minCompatible: 13, languageVersion };
+        },
+      })),
     });
     expect(await s.ensureReady(['python'])).toMatchObject([{ code: 'abi-unreadable' }]);
     languageVersion = 15;
     expect(await s.ensureReady(['python'])).toEqual([]);
   });
 
-  it('a grammar outside the range is abi-out-of-range at either end', async () => {
-    const upTo14 = make(diskSource(), undefined, runtimeWith(13, 14));
-    expect(await upTo14.ensureReady(['python', 'typescript'])).toMatchObject([
+  it('a grammar outside the range is abi-out-of-range at either end, naming the addon file', async () => {
+    const upTo14 = make({ loadParser: withRange({ minCompatible: 13, languageVersion: 14 }) });
+    const tooNew = await upTo14.ensureReady(['python', 'typescript']);
+    expect(tooNew).toMatchObject([
       { code: 'abi-out-of-range', language: 'python', message: expect.stringContaining('too new') },
     ]);
+    expect(lacking(tooNew[0]?.message ?? '', ADDON_FILE)).toEqual([]);
     expect(upTo14.provenance()).toMatchObject([
       { language: 'typescript', abiSupported: { minCompatible: 13, languageVersion: 14 } },
     ]);
     upTo14.dispose();
-    const from15 = make(diskSource(), undefined, runtimeWith(15, 15));
+    const from15 = make({ loadParser: withRange({ minCompatible: 15, languageVersion: 15 }) });
     expect(await from15.ensureReady(['python', 'typescript'])).toMatchObject([
       {
         code: 'abi-out-of-range',
@@ -355,15 +529,6 @@ describe('the runtime and the ABI gate (I13, I15)', () => {
         message: expect.stringContaining('too old'),
       },
     ]);
-  });
-
-  it('a failed init is runtime-unavailable and is not memoised (DEFECT-POISONED-INIT)', async () => {
-    let failures = 1;
-    const init = (): Promise<void> =>
-      failures-- > 0 ? Promise.reject(new Error('no wasm runtime')) : Parser.init();
-    const s = make(diskSource(), undefined, runtimeWith(13, 15, init));
-    expect(await s.ensureReady(['python'])).toMatchObject([{ code: 'runtime-unavailable' }]);
-    expect(await s.ensureReady(['python'])).toEqual([]);
   });
 });
 
@@ -380,6 +545,18 @@ describe('handle lifetime (I24)', () => {
     expect(() => a.diagnostics()).toThrow(HandleReleasedError);
     expect(a.rootType).toBe('module');
     expect(b.root.type).toBe('module');
+  });
+
+  it("a released handle's tree is released: the next parse reuses its table, a live one keeps its own", async () => {
+    const s = make();
+    const kept = await ok(s, 'a.py', 'x = 1\n');
+    const dropped = await ok(s, 'b.py', 'def f():\n    pass\n');
+    dropped.release();
+    const next = await ok(s, 'c.py', 'class C:\n    pass\n');
+    expect([kept.root.namedChildren[0]?.type, next.root.namedChildren[0]?.type]).toEqual([
+      'expression_statement',
+      'class_definition',
+    ]);
   });
 
   it('dispose reports and releases the handles a caller leaked', async () => {

@@ -27,19 +27,14 @@ const manifest = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
 const MAIN = join(REPO, manifest.main);
 const PAGE_DIRECTORY = join(REPO, 'apps', 'inspector', 'dist', 'page');
 const READY = { type: 'ready', protocol: 1 };
-// Controller decision 112: `bun run compile` copies the python grammar into this folder of the install,
-// and the extension gives the engine that folder (C-PARSE I11's explicit rule, never node_modules).
+// Controller decision 112: `bun run compile` copies the parser into this folder of the install, and the
+// extension names it as the parse service's runtimeDir (stop-list 192), never node_modules. Since
+// BMO-154 unit 2 (decision 180c) that is the host's native addon, every grammar compiled in.
 const GRAMMARS = join('apps', 'vscode', 'dist', 'grammars');
-const PYTHON_WASM = join(
-  dirname(createRequire(import.meta.url).resolve('@vscode/tree-sitter-wasm/package.json')),
-  'wasm',
-  'tree-sitter-python.wasm',
-);
-// Stop-list 192 (sprint 37): compile copies web-tree-sitter's own runtime wasm beside the grammar, and the
-// extension names that folder as the parse service's runtimeDir, so node_modules' copy is never read.
-const RUNTIME_WASM = createRequire(import.meta.url).resolve('web-tree-sitter/web-tree-sitter.wasm');
-/** node:fs as web-tree-sitter's CommonJS build requires it. */
-const cjsFs = createRequire(import.meta.url)('node:fs');
+const requireHere = createRequire(import.meta.url);
+const ADDON = requireHere('@cpg/parse').NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '';
+/** Where `bun run build:native` writes it, beside @cpg/parse's package.json. */
+const NATIVE_DIST = join(dirname(requireHere.resolve('@cpg/parse/package.json')), 'native', 'dist');
 
 class Uri {
   constructor(path) {
@@ -259,21 +254,14 @@ function standIn(root) {
 let stubs = '';
 let install = '';
 let bare = '';
-let noRuntime = '';
 let hooks;
 beforeAll(() => {
   stubs = realpathSync(mkdtempSync(join(tmpdir(), 'extension-vscode-')));
-  // An install as compile leaves it (the grammar and web-tree-sitter's runtime), one without the grammar,
-  // and one without the runtime (stop-list 192).
+  // An install as compile leaves it (the native addon), and one without the addon.
   install = join(stubs, 'install');
   bare = join(stubs, 'bare');
-  noRuntime = join(stubs, 'no-runtime');
-  for (const home of [install, bare, noRuntime])
-    mkdirSync(join(home, GRAMMARS), { recursive: true });
-  copyFileSync(PYTHON_WASM, join(install, GRAMMARS, 'tree-sitter-python.wasm'));
-  copyFileSync(RUNTIME_WASM, join(install, GRAMMARS, 'web-tree-sitter.wasm'));
-  copyFileSync(RUNTIME_WASM, join(bare, GRAMMARS, 'web-tree-sitter.wasm'));
-  copyFileSync(PYTHON_WASM, join(noRuntime, GRAMMARS, 'tree-sitter-python.wasm'));
+  for (const home of [install, bare]) mkdirSync(join(home, GRAMMARS), { recursive: true });
+  copyFileSync(join(NATIVE_DIST, ADDON), join(install, GRAMMARS, ADDON));
   const stub = join(stubs, 'vscode.cjs');
   writeFileSync(stub, 'module.exports = globalThis.vscodeStandIn;\n');
   hooks = registerHooks({
@@ -322,7 +310,7 @@ function activate(folder = root, home = install, { cold = false } = {}) {
   globalThis.vscodeStandIn = vscode;
   const require = createRequire(MAIN);
   const apps = join(REPO, 'apps', 'vscode', 'dist');
-  const reloaded = [join(REPO, 'apps'), join(REPO, 'packages'), dirname(RUNTIME_WASM)];
+  const reloaded = [join(REPO, 'apps'), join(REPO, 'packages')];
   for (const key of Object.keys(require.cache)) {
     if (key.startsWith(apps) || key.startsWith(stubs)) delete require.cache[key];
     else if (cold && reloaded.some((dir) => key.startsWith(dir + sep))) delete require.cache[key];
@@ -357,22 +345,20 @@ async function until(done) {
 }
 const ofType = (panel, type) => panel.posted.filter((message) => message.type === type);
 /**
- * Hides web-tree-sitter's own .wasm files in node_modules, as an install without node_modules would
- * (stop-list 192): web-tree-sitter 0.27.0 reads its runtime with fs.readFileSync, which now fails ENOENT
- * for them. Returns the restore.
+ * Hides @cpg/parse's own native/dist addon, as an install without node_modules would: loading a .node
+ * from there throws, as a missing file would. Records every cpg_parse addon loaded. Returns the
+ * record and the restore.
  */
-function hideNodeModulesRuntime() {
-  const parser = dirname(RUNTIME_WASM) + sep;
-  const real = cjsFs.readFileSync;
-  const spy = vi.spyOn(cjsFs, 'readFileSync').mockImplementation((file, ...rest) => {
-    const path = file instanceof URL ? fileURLToPath(file) : String(file);
-    if (path.startsWith(parser) && path.endsWith('.wasm')) {
-      const error = new Error(`ENOENT: no such file or directory, open '${path}'`);
-      throw Object.assign(error, { code: 'ENOENT' });
-    }
-    return real(file, ...rest);
+function hideBuiltAddon() {
+  const loaded = [];
+  const real = process.dlopen.bind(process);
+  const spy = vi.spyOn(process, 'dlopen').mockImplementation((module, file, ...rest) => {
+    const path = file;
+    if (path.includes('cpg_parse.')) loaded.push(path);
+    if (path.startsWith(NATIVE_DIST + sep)) throw new Error(`Cannot find module '${path}'`);
+    return real(module, file, ...rest);
   });
-  return () => spy.mockRestore();
+  return { loaded, restore: () => spy.mockRestore() };
 }
 /** What a page holds (sprint 26): its latest graph's node ids with each delta after it applied. */
 function picture(panel) {
@@ -550,10 +536,11 @@ describe('cpg.openGraph', () => {
 const lines = (seen, level) =>
   seen.channels[0].lines.filter(([recorded]) => level === undefined || recorded === level);
 
-// Controller decision 112 (C-PARSE Q1): the code tier's grammar comes from the extension's install, so
+// Controller decision 112 (C-PARSE Q1): the code tier's parser comes from the extension's install, so
 // a VSIX finds it beside its own build. Without it there the engine says so once and keeps the FILE
-// tier (decision 100); it never falls back to the grammar package in node_modules.
-describe('the code tier grammar', () => {
+// tier (decision 100); it never falls back to the copy beside @cpg/parse. Since BMO-154 unit 2 the parser
+// is the native addon (decision 180c), and its failure to load is runtime-unavailable (decision 180b).
+describe('the code tier parser', () => {
   it('is read from the install: without it there, one warning and the FILE tier only', async () => {
     const { seen, run } = activate(root, bare);
     await run('cpg.openGraph');
@@ -565,12 +552,9 @@ describe('the code tier grammar', () => {
     );
     await until(() => seen.warnings.length > 0);
     const [said, ...more] = seen.warnings;
-    const failure = 'code tier: 1 python file at the FILE tier only (grammar-unavailable): b.py: ';
-    expect([said.split(failure).length, said.includes(join(bare, GRAMMARS)), more]).toEqual([
-      2,
-      true,
-      [],
-    ]);
+    const failure = 'code tier: 1 python file at the FILE tier only (runtime-unavailable): b.py: ';
+    const file = join(bare, GRAMMARS, ADDON);
+    expect([said.split(failure).length, said.includes(file), more]).toEqual([2, true, []]);
     expect(seen.errors).toEqual([]);
   });
 
@@ -581,29 +565,9 @@ describe('the code tier grammar', () => {
     expect(first[1].slice(-named.length)).toBe(named);
   });
 
-  // Stop-list 192: web-tree-sitter's own runtime comes from the same folder of the install. Cold starts,
-  // so this test's install, not an earlier one's, decides where the runtime loads from.
-  it('takes the parser runtime from the install: without it there, one warning and the FILE tier only', async () => {
-    const { seen, run } = activate(root, noRuntime, { cold: true });
-    await run('cpg.openGraph');
-    const [panel] = seen.panels;
-    panel.send(READY);
-    const ids = ofType(panel, 'graph')[0].payload.nodes.map(({ id }) => id);
-    expect(new Set(ids)).toEqual(
-      new Set(['dir:.', 'dir:sub', 'file:a.ts', 'file:b.py', 'file:sub/c.ts']),
-    );
-    await until(() => seen.warnings.length > 0);
-    const [said, ...more] = seen.warnings;
-    const failure = 'code tier: 1 python file at the FILE tier only (runtime-unavailable): b.py: ';
-    const file = join(noRuntime, GRAMMARS, 'web-tree-sitter.wasm');
-    expect([said.split(failure).length, said.includes(file), more]).toEqual([2, true, []]);
-    expect(seen.errors).toEqual([]);
-  });
-
-  it("parses with node_modules' web-tree-sitter wasm hidden: the install's copy is enough", async () => {
-    const restore = hideNodeModulesRuntime();
+  it("parses with @cpg/parse's own addon hidden: the install's copy is the one loaded", async () => {
+    const { loaded, restore } = hideBuiltAddon();
     try {
-      expect(() => cjsFs.readFileSync(RUNTIME_WASM)).toThrow('ENOENT');
       const { seen, run } = activate(root, install, { cold: true });
       await run('cpg.openGraph');
       const [panel] = seen.panels;
@@ -620,7 +584,7 @@ describe('the code tier grammar', () => {
           '`b.py`/',
         ]),
       );
-      expect(seen.errors).toEqual([]);
+      expect([seen.errors, loaded]).toEqual([[], [join(install, GRAMMARS, ADDON)]]);
     } finally {
       restore();
     }

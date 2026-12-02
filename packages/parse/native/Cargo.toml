@@ -12,9 +12,13 @@ crate-type = ["cdylib"]
 [dependencies]
 # web-tree-sitter 0.27.0's own runtime: 0.27.2 recovers broken input differently (spike 66 finding 3).
 tree-sitter = "=0.27.0"
-# The grammar of @vscode/tree-sitter-wasm 0.3.1's tree-sitter-python.wasm: both report version 0.25.0,
-# ABI 15, 274 node types, 32 fields and 2,786 parse states.
+# The grammars of @vscode/tree-sitter-wasm 0.3.1's wasm files: each crate and its .wasm report the same
+# ABI, node type, field and parse state counts (python 0.25.0: ABI 15, 274, 32, 2,786; javascript
+# 0.25.0: ABI 15, 265, 36, 1,870; typescript 0.23.2: ABI 14, 383, 40, 5,870 and tsx 400, 43, 5,986).
+# @cpg/parse's registry (BUILTIN_LANGUAGES' `compiled`) holds the same facts and checks them at load.
 tree-sitter-python = "=0.25.0"
+tree-sitter-javascript = "=0.25.0"
+tree-sitter-typescript = "=0.23.2"
 # Node-API 4 only: one .node per platform runs on every Node and Electron that has it.
 napi = { version = "3", default-features = false, features = ["napi4"] }
 napi-derive = "3"

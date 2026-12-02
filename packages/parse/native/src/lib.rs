@@ -61,6 +61,37 @@ pub fn fields(language_id: String) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The build-time facts of `language_id`'s compiled-in grammar, in this order: its ABI version,
+/// node kind count, field count and parse state count (tree-sitter's `Language`). @cpg/parse checks
+/// them against its registry before it parses with the grammar. An unknown language is an Err.
+/// SEAT (BMO-154 unit 2).
+#[napi]
+pub fn grammar(language_id: String) -> Result<Vec<u32>> {
+    Err(Error::from_reason(format!(
+        "SEAT: grammar facts for '{language_id}' (BMO-154 unit 2)"
+    )))
+}
+
+/// The grammar ABI range this tree-sitter runtime accepts, compiled in:
+/// [MIN_COMPATIBLE_LANGUAGE_VERSION, LANGUAGE_VERSION]. SEAT (BMO-154 unit 2).
+#[napi]
+pub fn abi_range() -> Result<Vec<u32>> {
+    Err(Error::from_reason("SEAT: the runtime ABI range (BMO-154 unit 2)"))
+}
+
+/// The S-expression of the `row`-th visible node in pre-order (row 0 is the root, as in the table)
+/// of `source` parsed as `language_id`: tree-sitter's `ts_node_string`, the function behind
+/// web-tree-sitter's `Node.toString()`. It parses `source` again and leaves the held tree alone, so
+/// it never sits between a `parse` and its `fill`. For debugging and tests: never on the hot path.
+/// An unknown language is an Err; a row past the last node answers the root's. SEAT (BMO-154 unit 2).
+#[napi]
+pub fn sexp(language_id: String, source: Utf16String, row: u32) -> Result<String> {
+    let _ = (source, row);
+    Err(Error::from_reason(format!(
+        "SEAT: the S-expression for '{language_id}' (BMO-154 unit 2)"
+    )))
+}
+
 /// Parses `source` and holds the tree (replacing one never filled); returns its row count, the
 /// number of visible nodes, the root included. An unknown language is an Err.
 #[napi]
