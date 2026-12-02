@@ -21,8 +21,9 @@
  * Do not parse an id to decide a node's kind: dispatch reads `node.type` (C-MODEL may_not, L-48). parseNodeId's
  * uses are round-trip proof, file-ownership checks and error localisation. Location comes from `data.location`.
  *
- * KNOWN LIMITATION: scope frames are names only, so `TYPE_DECL A > METHOD b` and `METHOD A > METHOD b` both give
- * `A.b`. U6a must not descend into nested named declarations, or raise a schema-version change.
+ * KNOWN LIMITATION: scope frames are still names only, so `TYPE_DECL A > METHOD b` and `METHOD A > METHOD b` both
+ * give `A.b`; since controller decision 193 (4) (CPG_SCHEMA version 4), Pass A declares a METHOD's directly nested
+ * declarations, and such a collision takes the repeat ordinal (I7).
  */
 import { isWorkspacePath, type WorkspacePath } from '../paths';
 

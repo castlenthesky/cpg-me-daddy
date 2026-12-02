@@ -1038,3 +1038,66 @@ describe('runResolvePass never throws: every failure is an outcome', () => {
     expect(outcome).toEqual({ kind: 'failed', message: 'duplicate paths: a.py' });
   });
 });
+
+// BMO-156 78b (controller decision 193 (4), C-EXTRACT and C-RESOLVE amended_by): a def nested in a
+// METHOD is a definer with a name token, so a target-less definition at that token (where basedpyright
+// lands) maps to its SYMBOL through the exact symbolAt and the edge is written. n.py row 1 is
+// `    def inner():`, so `inner` starts at 1:8; the call `inner()` on row 4 is CALL:outer:0.
+const NESTED_DEF = { 'n.py': 'def outer():\n    def inner():\n        pass\n\n    inner()\n' };
+const atNestedInner = (ref: RefSite): Resolution =>
+  ref.kind === 'call'
+    ? {
+        refId: ref.id,
+        status: 'resolved',
+        definition: { filePath: wp('n.py'), position: { row: 1, column: 8 } },
+        resolvedBy: 'fake',
+        confidence: 1,
+      }
+    : unresolved(ref, 'fake', 'no-definition');
+// r2 (review 2-1): a nested class. Row 1 is `    class Local:`, so `Local` starts at 1:10.
+const NESTED_CLASS = { 'n.py': 'def outer():\n    class Local:\n        pass\n\n    Local()\n' };
+const atNestedLocal = (ref: RefSite): Resolution =>
+  ref.kind === 'call'
+    ? {
+        refId: ref.id,
+        status: 'resolved',
+        definition: { filePath: wp('n.py'), position: { row: 1, column: 10 } },
+        resolvedBy: 'fake',
+        confidence: 1,
+      }
+    : unresolved(ref, 'fake', 'no-definition');
+
+describe('runResolvePass: a checker landing on a nested def (BMO-156 78b)', () => {
+  it('writes the CALLS edge to `outer().inner().`, the nested SYMBOL', async () => {
+    const files = await extract(NESTED_DEF);
+    const outcome = resolved(
+      await pass(files, { createLinks: () => [fake({ answer: atNestedInner })] }),
+    );
+    expect(lines(fileOf(outcome, 'n.py').resolved)).toEqual([
+      'CALLS file:n.py:CALL:outer:0 -> `n.py`/outer().inner(). {"status":"resolved","confidence":1,"resolvedBy":"fake"}',
+    ]);
+    expect(outcome.summary.report.droppedNoSymbol).toBe(0);
+  });
+
+  it('writes the CALLS edge to `outer().Local#`, a nested class (review 2-1)', async () => {
+    const files = await extract(NESTED_CLASS);
+    const outcome = resolved(
+      await pass(files, { createLinks: () => [fake({ answer: atNestedLocal })] }),
+    );
+    expect(lines(fileOf(outcome, 'n.py').resolved)).toEqual([
+      'CALLS file:n.py:CALL:outer:0 -> `n.py`/outer().Local# {"status":"resolved","confidence":1,"resolvedBy":"fake"}',
+    ]);
+  });
+
+  // r2 (review 2-2): the default chain is unchanged. python-path answers the boundLocally call
+  // no-definition, and symbolNamed finds no module-level `inner` for m.py's import (name-not-exported).
+  it('python-path: no edge to a nested def, by call or by import', async () => {
+    const files = await extract({ ...NESTED_DEF, 'm.py': 'from n import inner\n' });
+    const outcome = resolved(await pass(files, {}));
+    expect([fileOf(outcome, 'n.py').resolved, fileOf(outcome, 'm.py').resolved]).toEqual([[], []]);
+    expect(outcome.summary.report.reasonCount).toEqual({
+      'no-definition': 1,
+      'name-not-exported': 1,
+    });
+  });
+});

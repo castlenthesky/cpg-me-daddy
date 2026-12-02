@@ -300,14 +300,16 @@ describe('Pass A through every compound form (stop-list 196)', () => {
     ]);
   });
 
-  it('never descends a compound statement inside a METHOD body (decision 92)', async () => {
+  // Controller decision 193 (4): a METHOD body is scanned for nested declarations only, through its
+  // compound statements too (not a scope); a local (`V = 1`) is no MEMBER.
+  it('descends a compound statement inside a METHOD body for nested declarations only (decision 193 (4))', async () => {
     const file = await extractOk(
       rows(
         ['if T:', '    def top():', '        if U:', '            def inner():'],
         ['                pass', '        for i in r:', '            V = 1'],
       ),
     );
-    expect(declIds(file)).toEqual(['METHOD:top']);
+    expect(declIds(file)).toEqual(['METHOD:top', 'METHOD:top.inner']);
   });
 });
 
