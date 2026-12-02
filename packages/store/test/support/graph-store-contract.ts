@@ -1,7 +1,7 @@
 // verifyGraphStoreContract (C-STORE conformance_suite; U5.1.3). REAL. One test per named defect a
 // GraphStore can show. INV-24: MemoryStore and FalkorStore pass this identical suite. U5 runs it
-// against FalkorStore (src/falkor/falkor-store.integration.test.ts); running it against MemoryStore
-// needs a sink-package test that imports this file (a later sprint).
+// against FalkorStore (src/falkor/falkor-store.integration.test.ts) and, since sprint 72, against
+// MemoryStore (packages/sink/src/memory-store.contract.test.ts).
 //
 // Expected values come from the C-STORE text (05-contracts.yaml: INV-3, 7, 8, 9, 11, 13, 14, 15, 20,
 // 21, 25 and amendments F-1 / decision 98) and the hand-written expectations of MemoryStore's own
@@ -225,6 +225,20 @@ const A_EDGES: readonly EdgeRow[] = [
 const writeA = (seq: number, rev = REV_A): WriteOp =>
   replace('a.py', seq, rev, aRows(rev), A_EDGES);
 
+// b.py calls a.py's f through its SYMBOL: the only cross-file shape (L-03).
+const B_ROWS: readonly NodeRow[] = [
+  moduleRow(B_MOD, 'pkg/b.py', REV_B, 'b'),
+  callRow(B_CALL, 'pkg/b.py', REV_B, 'f'),
+  sym(S_B, 'module'),
+  codeHalf('pkg/b.py', { interface_hash: 'i2', loc: 1 }),
+];
+const B_EDGES: readonly EdgeRow[] = [
+  e('DEFINES', MOD(B_MOD), SYM(S_B)),
+  e('IN_SCOPE', CALL(B_CALL), MOD(B_MOD)),
+  e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved' }),
+  e('SOURCE_FILE', MOD(B_MOD), FILE('pkg/b.py')),
+];
+const writeB = (seq: number): WriteOp => replace('pkg/b.py', seq, REV_B, B_ROWS, B_EDGES);
 /** The suite's fixtures, for a tier-specific test (the torn-batch test) that builds on them. */
 export const contractFixtures = {
   wp,
@@ -243,21 +257,13 @@ export const contractFixtures = {
   S_A,
   S_F,
   del,
+  dirRow,
+  fsFile,
+  link,
+  mergeFs,
+  writeB,
+  REV_B,
 } as const;
-// b.py calls a.py's f through its SYMBOL: the only cross-file shape (L-03).
-const B_ROWS: readonly NodeRow[] = [
-  moduleRow(B_MOD, 'pkg/b.py', REV_B, 'b'),
-  callRow(B_CALL, 'pkg/b.py', REV_B, 'f'),
-  sym(S_B, 'module'),
-  codeHalf('pkg/b.py', { interface_hash: 'i2', loc: 1 }),
-];
-const B_EDGES: readonly EdgeRow[] = [
-  e('DEFINES', MOD(B_MOD), SYM(S_B)),
-  e('IN_SCOPE', CALL(B_CALL), MOD(B_MOD)),
-  e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved' }),
-  e('SOURCE_FILE', MOD(B_MOD), FILE('pkg/b.py')),
-];
-const writeB = (seq: number): WriteOp => replace('pkg/b.py', seq, REV_B, B_ROWS, B_EDGES);
 const A_FILE_FS = {
   path: 'a.py',
   name: 'a.py',
@@ -284,6 +290,18 @@ const byKey = (rows: readonly NodeRow[]): NodeRow[] => rows.toSorted((x, y) => o
 const edgeLine = (r: EdgeRow): string => `${r.type} ${r.fromKey} -> ${r.toKey}`;
 const edgeLines = (rows: readonly EdgeRow[]): string[] => rows.map(edgeLine).toSorted(order);
 const sorted = (keys: readonly string[]): string[] => keys.toSorted(order);
+
+/** A merge-filesystem removal's audit entry, as [scope, nodesDeleted, calledBy] (decision 178). */
+const fileAudit = (file: string, n: number): unknown[] => [
+  { kind: 'file', file },
+  n,
+  'merge-filesystem',
+];
+const subtreeAudit = (directory: string, n: number): unknown[] => [
+  { kind: 'subtree', directory },
+  n,
+  'merge-filesystem',
+];
 
 async function rejection(p: Promise<unknown>): Promise<string> {
   try {
@@ -817,6 +835,217 @@ export function verifyGraphStoreContract(
         expect(typeof entry.at).toBe('number');
         expect(entry.calledBy).not.toBe('');
       }
+    });
+
+    // ── merge-filesystem removals (sprint 72, controller decision 178) ──
+    // Expected values from MemoryStore's merge-filesystem (packages/sink/src/memory-graph-store.ts):
+    // each removal path in order, on what the earlier ones left, takes the DIRECTORY at the path,
+    // the FILE at it and every entry under `<path>/`, or else only the FILE at it; one audit entry
+    // per path; the removals come before the op's adds; a dangling link rejects the whole op.
+
+    /** The audit entries appended since `before` entries, as [scope, nodesDeleted, calledBy]. */
+    const auditSince = (before: number): unknown[] =>
+      store
+        .auditLog()
+        .slice(before)
+        .map((a) => [a.scope, a.nodesDeleted, a.calledBy]);
+    const counts = async (): Promise<[number, number]> => {
+      const { nodeCount, edgeCount } = await store.stats();
+      return [nodeCount, edgeCount];
+    };
+    /** What a rejected merge-filesystem must leave as it was (INV-20). */
+    const snapshot = async (): Promise<unknown[]> => [
+      await store.fileStates(),
+      await counts(),
+      store.auditLog(),
+      sorted(await store.nodeKeys('FILE')),
+      sorted(await store.nodeKeys('DIRECTORY')),
+      await h.readNode('FILE', 'a.py'),
+    ];
+
+    it('a FILE removal takes the FILE entry and its edges, and leaves the code tier (decision 178, INV-5, INV-8)', async () => {
+      await seed();
+      const [nodes, edges] = await counts();
+      const audited = store.auditLog().length;
+      const receipt = await store.write(mergeFs({ removals: [wp('a.py')] }));
+      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 1 });
+      expect(receipt.removedSymbolIds).toBeUndefined();
+      // The FILE, its HAS_ENTRY from '.' and the SOURCE_FILE from a.py's MODULE.
+      expect(await counts()).toEqual([nodes - 1, edges - 2]);
+      expect(sorted(await store.nodeKeys('FILE'))).toEqual(['pkg/b.py']);
+      expect(sorted(await store.nodeKeys('DIRECTORY'))).toEqual(['.', 'pkg']);
+      // The code tier is delete-file's: a.py's MODULE and METHOD keep their edges; no sweep runs.
+      const { nodes: owned, edges: leaving } = await store.readFile(wp('a.py'));
+      expect(byKey(owned)).toEqual([
+        methodRow(A_F, 'a.py', REV_A, 'f'),
+        moduleRow(A_MOD, 'a.py', REV_A, 'a'),
+      ]);
+      expect(edgeLines(leaving)).toEqual([
+        `DECLARES ${A_MOD} -> ${A_F}`,
+        `DEFINES ${A_F} -> ${S_F}`,
+        `DEFINES ${A_MOD} -> ${S_A}`,
+      ]);
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted([S_A, S_F, S_B]));
+      expect(auditSince(audited)).toEqual([fileAudit('a.py', 1)]);
+    });
+
+    it('a DIRECTORY removal takes its subtree by path at a segment boundary: never pkg.py, pkgx or Pkg (decision 178)', async () => {
+      await seed();
+      await store.write(
+        mergeFs({
+          directories: [dirRow('pkg/sub'), dirRow('pkgx'), dirRow('Pkg')],
+          files: [
+            fsFile('pkg/sub/d.py', REV_B),
+            fsFile('pkgx/c.py', REV_B),
+            fsFile('pkg.py', REV_B),
+            fsFile('Pkg/e.py', REV_B),
+            // Round two (review): under pkg by path, but no HAS_ENTRY reaches it.
+            fsFile('pkg/unlinked.py', REV_B),
+          ],
+          links: [
+            link('pkg', 'DIRECTORY', 'pkg/sub'),
+            link('pkg/sub', 'FILE', 'pkg/sub/d.py'),
+            link('.', 'DIRECTORY', 'pkgx'),
+            link('pkgx', 'FILE', 'pkgx/c.py'),
+            link('.', 'FILE', 'pkg.py'),
+            link('.', 'DIRECTORY', 'Pkg'),
+            link('Pkg', 'FILE', 'Pkg/e.py'),
+          ],
+        }),
+      );
+      const [nodes, edges] = await counts();
+      const audited = store.auditLog().length;
+      const receipt = await store.write(mergeFs({ removals: [wp('pkg')] }));
+      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 5 });
+      // pkg, pkg/sub, pkg/b.py, pkg/sub/d.py and pkg/unlinked.py; four HAS_ENTRY edges and b.py's
+      // SOURCE_FILE.
+      expect(await counts()).toEqual([nodes - 5, edges - 5]);
+      expect(sorted(await store.nodeKeys('DIRECTORY'))).toEqual(sorted(['.', 'Pkg', 'pkgx']));
+      expect(sorted(await store.nodeKeys('FILE'))).toEqual(
+        sorted(['Pkg/e.py', 'a.py', 'pkg.py', 'pkgx/c.py']),
+      );
+      expect(sorted(await store.nodeKeys('MODULE'))).toEqual(sorted([A_MOD, B_MOD]));
+      expect(auditSince(audited)).toEqual([subtreeAudit('pkg', 5)]);
+    });
+
+    it('removals apply in order on what the earlier ones left: one audit entry each, a repeat and a missing path at 0 (decision 178, INV-8)', async () => {
+      await store.write(TREE);
+      // A FILE and a DIRECTORY at one path: the DIRECTORY makes it a subtree removal of both.
+      // Round two (review): a DIRECTORY under it removed after it, an empty DIRECTORY, and a FILE
+      // under a path that has no DIRECTORY (ghost), which a path with no DIRECTORY never takes.
+      await store.write(
+        mergeFs({
+          directories: [dirRow('both'), dirRow('both/sub'), dirRow('empty')],
+          files: [
+            fsFile('both', REV_B),
+            fsFile('both/x.py', REV_B),
+            fsFile('ghost/child.py', REV_B),
+          ],
+          links: [
+            link('.', 'DIRECTORY', 'both'),
+            link('.', 'FILE', 'both'),
+            link('both', 'FILE', 'both/x.py'),
+            link('both', 'DIRECTORY', 'both/sub'),
+            link('.', 'DIRECTORY', 'empty'),
+          ],
+        }),
+      );
+      const audited = store.auditLog().length;
+      const removals = 'pkg/b.py pkg pkg missing.py both both/x.py both/sub empty ghost'
+        .split(' ')
+        .map(wp);
+      const receipt = await store.write(mergeFs({ removals }));
+      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 7 });
+      expect(auditSince(audited)).toEqual([
+        fileAudit('pkg/b.py', 1),
+        // pkg/b.py went with the path before: the DIRECTORY alone is left to take.
+        subtreeAudit('pkg', 1),
+        // Nothing left at pkg, so no DIRECTORY: a file-scope entry that took nothing.
+        fileAudit('pkg', 0),
+        fileAudit('missing.py', 0),
+        subtreeAudit('both', 4),
+        fileAudit('both/x.py', 0),
+        // both took the DIRECTORY at both/sub: no DIRECTORY left there, so a file-scope entry.
+        fileAudit('both/sub', 0),
+        subtreeAudit('empty', 1),
+        fileAudit('ghost', 0),
+      ]);
+      expect(sorted(await store.nodeKeys('DIRECTORY'))).toEqual(['.']);
+      expect(sorted(await store.nodeKeys('FILE'))).toEqual(['a.py', 'ghost/child.py']);
+    });
+
+    it('removal paths that take nothing still run the adds beside them (decision 178, review)', async () => {
+      await store.write(TREE);
+      const [nodes, edges] = await counts();
+      const audited = store.auditLog().length;
+      const receipt = await store.write(
+        mergeFs({
+          removals: [wp('missing.py'), wp('gone')],
+          files: [fsFile('new.py', REV_A)],
+          links: [link('.', 'FILE', 'new.py')],
+        }),
+      );
+      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 0 });
+      expect(await counts()).toEqual([nodes + 1, edges + 1]);
+      expect(sorted(await store.nodeKeys('FILE'))).toEqual(['a.py', 'new.py', 'pkg/b.py']);
+      expect(auditSince(audited)).toEqual([fileAudit('missing.py', 0), fileAudit('gone', 0)]);
+    });
+
+    it('an entry removed and added again in one op starts fresh, with only the links the op gives it (decision 178)', async () => {
+      await seed();
+      const [nodes, edges] = await counts();
+      const audited = store.auditLog().length;
+      const receipt = await store.write(
+        mergeFs({
+          removals: [wp('a.py'), wp('pkg')],
+          directories: [dirRow('pkg')],
+          files: [fsFile('a.py', REV_A2)],
+          links: [link('.', 'FILE', 'a.py'), link('.', 'DIRECTORY', 'pkg')],
+        }),
+      );
+      expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 3 });
+      // Gone: a.py, pkg, pkg/b.py and five edges (three HAS_ENTRY, two SOURCE_FILE); back: a.py,
+      // pkg and their two HAS_ENTRY links. No SOURCE_FILE comes back with the new a.py.
+      expect(await counts()).toEqual([nodes - 1, edges - 3]);
+      expect(await h.readNode('FILE', 'a.py')).toEqual({
+        ...A_FILE_FS,
+        content_hash: REV_A2,
+        revision_id: REV_A2,
+      });
+      expect(await h.readNode('DIRECTORY', 'pkg')).toEqual(dirRow('pkg').properties);
+      expect(sorted(await store.nodeKeys('FILE'))).toEqual(['a.py']);
+      expect(edgeLines((await store.readFile(wp('a.py'))).edges)).not.toContain(
+        `SOURCE_FILE ${A_MOD} -> a.py`,
+      );
+      expect(auditSince(audited)).toEqual([fileAudit('a.py', 1), subtreeAudit('pkg', 2)]);
+    });
+
+    it('a link to a removed entry the op does not add again is dangling: WRITE_SHAPE_VIOLATION, nothing changes (decision 178, INV-20)', async () => {
+      await seed();
+      const before = await snapshot();
+      const danglingTarget = mergeFs({
+        removals: [wp('pkg')],
+        files: [fsFile('a.py', REV_A2)],
+        links: [link('.', 'FILE', 'pkg/b.py')],
+      });
+      const danglingSource = mergeFs({
+        removals: [wp('pkg')],
+        directories: [dirRow('lib')],
+        links: [link('pkg', 'DIRECTORY', 'lib')],
+      });
+      for (const op of [danglingTarget, danglingSource]) {
+        expect(await rejection(store.write(op))).toBe('WRITE_SHAPE_VIOLATION');
+        expect(await snapshot()).toEqual(before);
+      }
+    });
+
+    it("the root '.' among other removal paths refuses the whole op: nothing removed, nothing audited (INV-7)", async () => {
+      await seed();
+      const before = [await store.fileStates(), await counts(), store.auditLog()];
+      const op = mergeFs({ removals: [wp('pkg'), wp('.')] });
+      expect(await rejection(store.write(op))).toBe('UNSAFE_DELETE_REFUSED');
+      expect([await store.fileStates(), await counts(), store.auditLog()]).toEqual(before);
+      expect(sorted(await store.nodeKeys('DIRECTORY'))).toEqual(['.', 'pkg']);
     });
   });
 }

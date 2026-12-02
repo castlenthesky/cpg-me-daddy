@@ -5,13 +5,11 @@
 //
 // REAL: createCypherPlanner: plan() for replace-file, delete-file (both with the INV-25 orphan
 //   sweep, RETURNING `removedSymbolIds` for falkor-store.ts), merge-filesystem (directories,
-//   files, HAS_ENTRY links) and merge-singleton; planScopeDelete (file, subtree, whole-graph,
-//   orphan-symbols); allowedLabels/allowedEdgeTypes.
+//   files, HAS_ENTRY links, removals) and merge-singleton; planScopeDelete (file, subtree,
+//   whole-graph, orphan-symbols, entries); allowedLabels/allowedEdgeTypes.
 // SEAT (each throws `not yet implemented (<story>)`):
 //   - planOverlay (U10): the overlay job's own plan.
-//   - merge-filesystem moves and removals (U5.1.1 follow-up): removing a FILE/DIRECTORY node needs a
-//     DELETE no DeleteScope expresses today (the file scope deletes the :CPG subgraph only), and
-//     INV-6 forbids a DELETE outside planScopeDelete. MemoryStore's moves are a SEAT too.
+//   - merge-filesystem moves (U5.1.1 follow-up): MemoryStore's moves are a SEAT too (U4).
 
 import type { EdgeType, EdgeTypeSpec, NodeLabel, NodeLabelSpec } from '@cpg/model';
 import {
@@ -154,6 +152,18 @@ function validSymbols(symbols: unknown): symbols is readonly string[] {
   return true;
 }
 
+function validEntryPaths(paths: unknown): paths is readonly string[] {
+  if (!Array.isArray(paths) || paths.length === 0) return false;
+  for (let i = 0; i < paths.length; i += 1) {
+    if (!validFile(paths[i])) return false;
+  }
+  return true;
+}
+
+function fsNodeParamRows(rows: readonly NodeRow[]): unknown[] {
+  return rows.map((row) => ({ key: row.key, props: prune(row.properties, ['path']) }));
+}
+
 interface NodeGroup {
   readonly spec: NodeLabelSpec;
   readonly rows: readonly NodeRow[];
@@ -236,6 +246,28 @@ const ORPHAN_SWEEP =
   'WHERE _held = 0 WITH _s, _s.fqn AS _gone ' +
   'OPTIONAL MATCH (_s)-[_r]->() DELETE _r WITH DISTINCT _s, _gone DELETE _s ' +
   'WITH collect(_gone) AS removedSymbolIds';
+const ENTRIES_DELETE =
+  'UNWIND range(0, size($paths) - 1) AS _i WITH _i, $paths[_i] AS _p ' +
+  'OPTIONAL MATCH (_d:DIRECTORY {path: _p}) WITH _i, _p, _d ' +
+  "OPTIONAL MATCH (_f:FILE {path: _p}) WITH _i, _d, _f, _p + '/' AS _lo " +
+  'OPTIONAL MATCH (_ud:DIRECTORY) WHERE _d IS NOT NULL AND _ud.path STARTS WITH _lo ' +
+  'WITH _i, _d, _f, _lo, collect(_ud) AS _uds ' +
+  'OPTIONAL MATCH (_uf:FILE) WHERE _d IS NOT NULL AND _uf.path STARTS WITH _lo ' +
+  'WITH _i, _d, _f, _uds, collect(_uf) AS _ufs ' +
+  'WITH _i, _ufs + _uds + [_x IN [_d, _f] WHERE _x IS NOT NULL] AS _cover ' +
+  'UNWIND CASE WHEN size(_cover) = 0 THEN [null] ELSE _cover END AS _n ' +
+  'WITH _n, min(_i) AS _first, collect(_i) AS _is ' +
+  'WITH _n, _first, _is, CASE WHEN _n IS NULL THEN 0 ELSE 1 END AS _took, ' +
+  "CASE WHEN _n IS NOT NULL AND 'DIRECTORY' IN labels(_n) AND _n.path = $paths[_first] " +
+  'THEN 1 ELSE 0 END AS _own ' +
+  'OPTIONAL MATCH (_n)-[_e]-() DELETE _e WITH DISTINCT _n, _first, _is, _took, _own DELETE _n ' +
+  'WITH _first, _is, _took, _own UNWIND _is AS _i ' +
+  'WITH _i, sum(CASE WHEN _first = _i THEN _took ELSE 0 END) AS _deleted, ' +
+  'max(CASE WHEN _first = _i THEN _own ELSE 0 END) AS _subtree ' +
+  'WITH collect({i: _i, path: $paths[_i], subtree: _subtree = 1, deleted: _deleted}) AS removed';
+const REMOVED_ROWS =
+  'UNWIND removed AS _r RETURN _r.i AS removal, _r.path AS path, _r.subtree AS subtree, ' +
+  '_r.deleted AS deleted ORDER BY removal';
 
 function edgeParamRows(rows: readonly EdgeRow[]): unknown[] {
   return rows.map((row) => ({ from: row.fromKey, to: row.toKey, props: prune(row.properties) }));
@@ -310,7 +342,20 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   destructive = the file scope.
  * - merge-filesystem: DIRECTORY then FILE MERGE-on-path statements, then HAS_ENTRY links grouped by
  *   endpoint shape; each chunked at filesystemChunkRows. Removing '.' -> UNSAFE_DELETE_REFUSED;
- *   moves/removals are a SEAT.
+ *   moves are a SEAT. With removals (controller decision 178) the plan is destructive, scope
+ *   `{ kind: 'entries', paths: op.removals }` (order and repeats kept), and the removals run before
+ *   every add, as MemoryStore applies them. When the op's rows (removals, directories, files and
+ *   links together) fit in filesystemChunkRows it is ONE statement, so a rejected op (a link to an
+ *   entry that is gone and not added again fails its MERGE) changes nothing (INV-20): the scope,
+ *   then `UNWIND $directories AS row MERGE (n:DIRECTORY {path: row.key}) SET n += row.props`, the
+ *   same for `$files` and FILE, then each HAS_ENTRY group as edgeClause over `$links<i>` carrying
+ *   `removed`, each clause present only for a non-empty list and closed by
+ *   `WITH removed, count(*) AS _<param>`, then REMOVED_ROWS: one row per removal path (removal,
+ *   path, subtree, deleted), in path order. Above the limit: one statement per chunk of
+ *   filesystemChunkRows removal paths (the scope then REMOVED_ROWS) first, then the add statements
+ *   above. A removal path is never split across statements, so no reader sees half a subtree gone;
+ *   between statements a reader can see the earlier removals applied and the later ones or the adds
+ *   not yet (U5.1.1: filesystem ops may chunk at 5000 rows).
  * - merge-singleton: `MERGE (m:META_DATA) SET m += $metadata`, metadata pruned.
  * - Unknown label/type -> STRUCTURAL_TOKEN_REJECTED; overlay -> OWNERSHIP_VIOLATION (INV-10);
  *   DIRECTORY/META_DATA rows, HAS_ENTRY edges, a foreign file-owned row, a FILE row naming another
@@ -322,7 +367,7 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   timeoutMs and readOnly false. The op is never mutated.
  */
 export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlanner {
-  // REAL (planOverlay and merge-filesystem moves/removals are SEATs; see header)
+  // REAL (planOverlay and merge-filesystem moves are SEATs; see header)
   const timeoutMs = positiveInt(opts.timeoutMs, DEFAULT_PLANNER_TIMEOUT_MS, 'timeoutMs');
   const maxRows = positiveInt(
     opts.maxRowsPerStatement,
@@ -356,6 +401,17 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
    * included). It deletes each such SYMBOL's outgoing edges, then the SYMBOL (never DETACH, INV-5),
    * and ends on one row binding `removedSymbolIds`, their fqns (empty when none).
    * A malformed scope (symbols not a list of strings) -> UNSAFE_DELETE_REFUSED.
+   * 'entries' (controller decision 178) is merge-filesystem's removals, a statement of its own or
+   * the head of one. It binds `$paths` and removes what MemoryStore's merge-filesystem removes, in
+   * the same order: for each path i, on what paths 0..i-1 left, a DIRECTORY at the path takes it,
+   * the FILE at the path and every DIRECTORY and FILE whose path starts with `<path>/`; else the
+   * FILE at the path. Computed in one pass: each covered node goes to the first path that covers it
+   * on the graph as the statement found it, which is the sequential answer (when an earlier path
+   * took the DIRECTORY at path i, it took everything at and under path i too). Each taken node's
+   * edges go first, then the node (never DETACH, INV-5); no :CPG node, no SYMBOL. It ends on one row
+   * binding `removed`: per path, `{i, path, subtree, deleted}` (subtree: the path took the DIRECTORY
+   * at it; deleted: the nodes the path took). '.', a path that is no WorkspacePath, or an empty or
+   * non-list `paths` -> UNSAFE_DELETE_REFUSED (the root is whole-graph's, INV-7).
    */
   function planScopeDelete(scope: DeleteScope): CypherStatement {
     // A JS caller can pass anything; the union is checked at runtime too.
@@ -402,6 +458,16 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
           throw storeError('UNSAFE_DELETE_REFUSED', 'orphan-symbols needs a list of symbol fqns');
         }
         return statement(ORPHAN_SWEEP, { symbols: [...symbols] });
+      }
+      case 'entries': {
+        const paths = loose['paths'];
+        if (!validEntryPaths(paths)) {
+          throw storeError(
+            'UNSAFE_DELETE_REFUSED',
+            'entries scope needs a non-empty list of non-root workspace paths',
+          );
+        }
+        return statement(ENTRIES_DELETE, { paths: [...paths] });
       }
       default:
         throw storeError('UNSAFE_DELETE_REFUSED', 'unknown delete scope');
@@ -601,17 +667,16 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
       // SEAT: U5.1.1 merge-filesystem moves
       throw notImplemented('U5.1.1', 'merge-filesystem moves');
     }
-    if (op.removals.length > 0) {
-      // SEAT: U5.1.1 merge-filesystem removals (no DeleteScope removes FILE/DIRECTORY nodes; INV-6)
-      throw notImplemented('U5.1.1', 'merge-filesystem removals');
-    }
 
-    const statements: CypherStatement[] = [];
-    const nodeSets: readonly (readonly [string, readonly NodeRow[]])[] = [
-      ['DIRECTORY', op.directories],
-      ['FILE', op.files],
+    const nodeSets: readonly {
+      readonly label: string;
+      readonly param: string;
+      readonly rows: readonly NodeRow[];
+    }[] = [
+      { label: 'DIRECTORY', param: 'directories', rows: op.directories },
+      { label: 'FILE', param: 'files', rows: op.files },
     ];
-    for (const [label, rows] of nodeSets) {
+    for (const { label, rows } of nodeSets) {
       for (const row of rows) {
         requireNodeSpec(row.label);
         if (
@@ -626,14 +691,6 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
           );
         }
       }
-      const cypher = `UNWIND $rows AS row MERGE (n:${label} {path: row.key}) SET n += row.props`;
-      for (const part of chunk(rows, chunkRows)) {
-        const paramRows = part.map((row) => ({
-          key: row.key,
-          props: prune(row.properties, ['path']),
-        }));
-        statements.push(statement(cypher, { rows: paramRows }));
-      }
     }
 
     const linkGroups = groupEdges(op.links, (_row, spec) => {
@@ -644,13 +701,53 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
         );
       }
     });
+
+    const destructive: DeleteScope | undefined =
+      op.removals.length > 0 ? { kind: 'entries', paths: [...op.removals] } : undefined;
+    const totalRows =
+      op.removals.length + op.directories.length + op.files.length + op.links.length;
+
+    if (destructive !== undefined && totalRows <= chunkRows) {
+      const scope = planScopeDelete(destructive);
+      const parts: string[] = [scope.cypher];
+      const params: Record<string, unknown> = { ...scope.params };
+      for (const { label, param, rows } of nodeSets) {
+        if (rows.length === 0) continue;
+        params[param] = fsNodeParamRows(rows);
+        parts.push(
+          `UNWIND $${param} AS row MERGE (n:${label} {path: row.key}) SET n += row.props`,
+          `WITH removed, count(*) AS _${param}`,
+        );
+      }
+      linkGroups.forEach((group, index) => {
+        const param = `links${String(index)}`;
+        params[param] = edgeParamRows(group.rows);
+        parts.push(edgeClause(group, param, ['removed']), `WITH removed, count(*) AS _${param}`);
+      });
+      parts.push(REMOVED_ROWS);
+      return { statements: [statement(parts.join(' '), params)], destructive };
+    }
+
+    const statements: CypherStatement[] = [];
+    if (destructive !== undefined) {
+      for (const part of chunk(op.removals, chunkRows)) {
+        const scope = planScopeDelete({ kind: 'entries', paths: part });
+        statements.push(statement(`${scope.cypher} ${REMOVED_ROWS}`, scope.params));
+      }
+    }
+    for (const { label, rows } of nodeSets) {
+      const cypher = `UNWIND $rows AS row MERGE (n:${label} {path: row.key}) SET n += row.props`;
+      for (const part of chunk(rows, chunkRows)) {
+        statements.push(statement(cypher, { rows: fsNodeParamRows(part) }));
+      }
+    }
     for (const group of linkGroups) {
       const cypher = edgeClause(group, 'rows');
       for (const part of chunk(group.rows, chunkRows)) {
         statements.push(statement(cypher, { rows: edgeParamRows(part) }));
       }
     }
-    return { statements, destructive: undefined };
+    return { statements, destructive };
   }
 
   function planMergeSingleton(metadata: Properties): WritePlan {
