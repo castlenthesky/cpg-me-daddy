@@ -6,10 +6,14 @@
 // values make collisions, orphans, re-adds, repeated triples, stale seqs and unchanged revisions
 // happen; the anti-vacuity counts check that they did. After the implementation (S64-1 reversed): a
 // snapshot may repeat a node id, as verify's id-uniqueness tests plant one, and the writes after it
-// must treat each copy as the oracle does.
+// must treat each copy as the oracle does. BMO-153 part 2 (controller decision 169): merge-filesystem,
+// the delta apply and the reads leave the whole payload, so the sequences also reach the shapes they
+// index (nested and repeated removals, entries keyed by id, every delta outcome, a re-add into the
+// last of a repeated id), the reads cover more paths, and readShared must equal readAll and stay as
+// it was read through every later step.
 
 import type { GraphDelta, GraphEdge, GraphNode, NodeLabel, WorkspacePath } from '@cpg/model';
-import { isWorkspacePath, makeNodeId, NODE_LABELS } from '@cpg/model';
+import { isWorkspacePath, makeNodeId, NODE_LABELS, removedIdsOf } from '@cpg/model';
 import type { EdgeRow, NodeRow, Properties, WriteOp } from '@cpg/store';
 import { storeErrorCode } from '@cpg/store';
 import { describe, expect, it } from 'vitest';
@@ -60,6 +64,9 @@ function shuffled<T>(r: Rng, xs: readonly T[]): T[] {
 // ── the alphabets ──
 const FILES = ['a.py', 'b.py', 'pkg/c.py'] as const;
 const DIRS = ['.', 'pkg'] as const;
+// BMO-153 part 2: a nested directory and its file, written by merge-filesystem alone.
+const NESTED_DIR = 'pkg/sub';
+const NESTED_FILE = 'pkg/sub/d.py';
 const REVS = ['a1'.repeat(32), 'b2'.repeat(32)] as const;
 const SYMS = ['`a.py`/', '`a.py`/f().', '`b.py`/g().', '`pkg/c.py`/h().', '`ext`/x.'] as const;
 const TAGS = ['t1', 't2'] as const;
@@ -256,10 +263,25 @@ function mergeOp(r: Rng, everything: boolean): WriteOp {
   const links = LINKS.filter(() => everything || r.chance(0.3)).map(([from, to]) =>
     edgeRow('HAS_ENTRY', from, to, { weight: r.pick([1, null]) }),
   );
+  if (r.chance(0.3)) {
+    directories.push(row('DIRECTORY', NESTED_DIR, { path: NESTED_DIR, name: 'sub' }));
+    files.push(row('FILE', NESTED_FILE, { path: NESTED_FILE, name: 'd.py', size: r.pick([1, 2]) }));
+    links.push(edgeRow('HAS_ENTRY', ['DIRECTORY', 'pkg'], ['DIRECTORY', NESTED_DIR]));
+    links.push(edgeRow('HAS_ENTRY', ['DIRECTORY', NESTED_DIR], ['FILE', NESTED_FILE]));
+  }
   if (!everything && r.chance(0.1) && links.length > 0) links.push(r.pick(links));
   const removals: WorkspacePath[] = [];
   if (!everything && r.chance(0.25)) {
-    const pool = ['a.py', 'b.py', 'pkg/c.py', 'pkg', 'nope.py'];
+    const pool = [
+      'a.py',
+      'b.py',
+      'pkg/c.py',
+      'pkg',
+      'nope.py',
+      NESTED_DIR,
+      NESTED_FILE,
+      'file:a.py',
+    ];
     removals.push(wp(r.pick(pool)));
     if (r.chance(0.3)) removals.push(wp(r.pick(pool)));
   }
@@ -275,7 +297,16 @@ function deltaOf(
   heldEdges: readonly GraphEdge[],
 ): GraphDelta | undefined {
   const file = r.pick(FILES);
-  const seq = r.chance(0.85) ? highWater + 1 : r.chance(0.5) ? highWater + 2 : highWater;
+  // BMO-153 part 2: a fractional seq passes the sink's own checks and is applyGraphDelta's gap.
+  const seqRoll = r.int(100);
+  const seq =
+    seqRoll < 80
+      ? highWater + 1
+      : seqRoll < 87
+        ? highWater + 2
+        : seqRoll < 94
+          ? highWater
+          : highWater + 0.5;
   const producer = r.chance(0.6) ? 'code' : 'filesystem';
   const removedNodeIds: string[] = [];
   const count = r.int(3);
@@ -324,6 +355,11 @@ function deltaOf(
     } else {
       addedNodes.push({ id: r.pick(TAGS), type: 'TAG', data: { name: 't' } });
     }
+  }
+  // BMO-153 part 2: the same id added twice in one delta (the second merges into the first).
+  const twice = addedNodes.at(-1);
+  if (twice !== undefined && r.chance(0.15)) {
+    addedNodes.push({ ...twice, name: 'again', data: { ...twice.data, again: r.int(2) } });
   }
   const pool = [...held.map((node) => node.id), ...addedNodes.map((node) => node.id), 'ghost'];
   const addedEdges: GraphEdge[] = [];
@@ -386,7 +422,10 @@ function describeError(error: unknown): unknown {
   return { name: error.name, code: storeErrorCode(error), kind, message: error.message };
 }
 
-async function run(store: MemoryStore, step: Step): Promise<string> {
+/** The oracle is master's store, which has no readShared (BMO-153 part 2). */
+type Store = Omit<MemoryStore, 'readShared'>;
+
+async function run(store: Store, step: Step): Promise<string> {
   try {
     if (step.kind === 'write' && step.op !== undefined) {
       return JSON.stringify({ receipt: await store.write(step.op) });
@@ -413,7 +452,9 @@ function isPayloadShape(value: unknown): value is Parameters<MemoryStore['onSnap
   return typeof value === 'object' && value !== null && 'nodes' in value && 'edges' in value;
 }
 
-async function observe(store: MemoryStore): Promise<string> {
+const READS = [...FILES, 'pkg', NESTED_FILE, 'file:a.py', 'nope.py'];
+
+async function observe(store: Store): Promise<string> {
   return JSON.stringify({
     all: await store.readAll(),
     inspect: await store.inspect(),
@@ -421,7 +462,7 @@ async function observe(store: MemoryStore): Promise<string> {
     stale: await store.staleNodes(),
     stats: await store.stats(),
     keys: await Promise.all(LABELS.map((label) => store.nodeKeys(label))),
-    read: await Promise.all(FILES.map((file) => store.readFile(wp(file)))),
+    read: await Promise.all(READS.map((file) => store.readFile(wp(file)))),
     audit: store.auditLog(),
   });
 }
@@ -511,6 +552,59 @@ function tally(seen: Seen, step: Step, outcome: string, before: Graphish, after:
   for (const id of before.removedEver) {
     if (afterIds.has(id) && !beforeIds.has(id)) bump(seen, 'a removed id came back');
   }
+  tallyPart2(seen, step, outcome, before, after);
+}
+
+const isEntry = (node: GraphNode): boolean => node.type === 'DIRECTORY' || node.type === 'FILE';
+
+/** The shapes BMO-153 part 2 (decision 169) indexes: deltas, removals, entry keys, files. */
+function tallyPart2(
+  seen: Seen,
+  step: Step,
+  outcome: string,
+  before: Graphish,
+  after: Graphish,
+): void {
+  const idCounts = new Map<string, number>();
+  for (const node of before.nodes) idCounts.set(node.id, (idCounts.get(node.id) ?? 0) + 1);
+  const delta = step.delta;
+  if (step.kind === 'delta' && delta !== undefined) {
+    if (!Number.isInteger(delta.seq) && outcome.includes('"out-of-order"')) bump(seen, 'delta gap');
+    for (const code of ['readd-without-removal', 'type-conflict']) {
+      if (outcome.includes(code)) bump(seen, `delta ${code}`);
+    }
+    const removed = new Set(removedIdsOf(delta));
+    const added = delta.addedNodes.map((node) => node.id);
+    if (outcome === 'delivered') {
+      if (added.some((id) => !removed.has(id) && (idCounts.get(id) ?? 0) > 1)) {
+        bump(seen, 'delta merges into the last of a repeated id');
+      }
+      if (new Set(added).size < added.length) bump(seen, 'delta adds an id twice');
+    }
+  }
+  const op = step.op;
+  if (op?.kind === 'merge-filesystem') {
+    if (outcome.includes('dangling link')) bump(seen, 'merge-filesystem dangling link');
+    const takenEarlier = op.removals.some((path, at) =>
+      op.removals.slice(0, at).some((prior) => path === prior || path.startsWith(`${prior}/`)),
+    );
+    if (takenEarlier && outcome.includes('"applied":true')) {
+      bump(seen, 'a removal after one that took its path');
+    }
+    for (const entry of after.audit.slice(before.audit.length)) {
+      if (entry.scope.kind === 'subtree' && entry.nodesDeleted >= 3)
+        bump(seen, 'nested subtree removal');
+    }
+  }
+  if (before.nodes.some((node) => isEntry(node) && typeof node.data?.['path'] !== 'string')) {
+    bump(seen, 'a graph holding an entry keyed by its id');
+  }
+  const unowned = new Set(['SYMBOL', 'TAG', 'FILE', 'DIRECTORY']);
+  if (
+    before.nodes.some((node) => unowned.has(node.type) && typeof node.data?.['file'] === 'string')
+  ) {
+    bump(seen, 'a graph holding a file on a label no file owns');
+  }
 }
 
 interface Graphish {
@@ -548,13 +642,23 @@ const SHAPES = [
   'replace-file on a graph holding a repeated id',
   'delete-file on a graph holding a repeated id',
   'merge-filesystem on a graph holding a repeated id',
+  'delta gap',
+  'delta readd-without-removal',
+  'delta type-conflict',
+  'delta merges into the last of a repeated id',
+  'delta adds an id twice',
+  'merge-filesystem dangling link',
+  'a removal after one that took its path',
+  'nested subtree removal',
+  'a graph holding an entry keyed by its id',
+  'a graph holding a file on a label no file owns',
 ];
 
 /** One seeded sequence through both stores: the first divergence, or undefined. */
 async function runSeed(seed: number, seen: Seen): Promise<string | undefined> {
   const r = rng(seed * 7919);
   const shipped = createMemoryStore({ now: () => 7 });
-  const oracle: MemoryStore = createOracle({ now: () => 7 });
+  const oracle: Store = createOracle({ now: () => 7 });
   await Promise.all([shipped.open(), oracle.open()]);
   const removedEver = new Set<string>();
   let seq = 0;
@@ -579,12 +683,23 @@ async function runSeed(seed: number, seen: Seen): Promise<string | undefined> {
 
     const auditBefore = oracle.auditLog();
     // oxlint-disable-next-line no-await-in-loop
+    const shared = await shipped.readShared();
+    const sharedText = JSON.stringify(shared);
+    // oxlint-disable-next-line no-await-in-loop
     const [got, want] = await Promise.all([run(shipped, step), run(oracle, step)]);
     // oxlint-disable-next-line no-await-in-loop
     const [gotState, wantState] = await Promise.all([observe(shipped), observe(oracle)]);
+    const what = step.op?.kind ?? step.kind;
     if (got !== want || gotState !== wantState) {
-      const what = step.op?.kind ?? step.kind;
       return `seed ${String(seed)} step ${String(index)} ${what}: ${got === want ? 'state' : `${got} vs ${want}`}`;
+    }
+    // oxlint-disable-next-line no-await-in-loop
+    const [sharedNow, copied] = await Promise.all([shipped.readShared(), shipped.readAll()]);
+    if (
+      JSON.stringify(sharedNow) !== JSON.stringify(copied) ||
+      JSON.stringify(shared) !== sharedText
+    ) {
+      return `seed ${String(seed)} step ${String(index)} ${what}: readShared`;
     }
     // oxlint-disable-next-line no-await-in-loop
     const after = await oracle.readAll();

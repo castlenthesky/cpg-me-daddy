@@ -94,3 +94,22 @@ export function assertDeltaWellFormed(
     }
   }
 }
+
+/**
+ * assertDeltaWellFormed over a graph it asks rather than a set of every prior id (controller
+ * decision 169, BMO-153 part 2): `isHeld(id)` answers whether the graph before the delta holds a
+ * node of `id`. The same refusal for the same first dangling edge, and the same TypeError for a
+ * delta whose lists are not iterable; it asks `isHeld` only about added edges' ends, never more than
+ * once per end per edge, so its cost is the delta's.
+ */
+export function assertDeltaEdgesHeld(
+  delta: GraphDelta,
+  isHeld: (id: string) => boolean,
+  sinkId: string,
+  seq: number,
+): void {
+  // SEAT (BMO-153 part 2)
+  throw sinkError('permanent', sinkId, seq, `SEAT: assertDeltaEdgesHeld ${String(isHeld)}`, {
+    cause: delta,
+  });
+}

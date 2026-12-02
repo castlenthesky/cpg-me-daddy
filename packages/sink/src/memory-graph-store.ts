@@ -3,7 +3,26 @@
 // REAL: merge-filesystem (directories, files, links, removals), replace-file and delete-file
 // (file-writes.ts, U6a.3-1) and every read. The cell holds an IndexedGraph (controller decision 167,
 // BMO-153): replace-file and delete-file change it in place; merge-filesystem and the reads still
-// go through a whole payload (BMO-153 part 2 makes merge-filesystem incremental).
+// go through a whole payload until BMO-153 part 2 (controller decision 169) lands them on the index.
+// SEAT (BMO-153 part 2): readShared.
+//
+// BMO-153 part 2, what lands (decision 169; every result, order and error as today):
+// - merge-filesystem changes the graph in place and visits the op's rows and links, the nodes they
+//   name, the removed paths' subtrees and the edges incident to them: never every node or edge.
+//   Every check runs before the first change (INV-20), in today's order: the removals are planned in
+//   op order, each against what the earlier ones leave (a path is a directory when a DIRECTORY entry
+//   keyed by it is left; a directory takes every DIRECTORY and FILE entry keyed by it or under it,
+//   `entriesUnder`; a file takes the FILE entries keyed by it), each with its audit entry; then each
+//   row (`idOf` may throw) merges onto the last copy of its id the removals leave, or onto the op's
+//   earlier row of that id; then each link (`idOf` may throw) is dangling unless a row or a copy the
+//   removals leave holds each end, and is skipped when a kept edge (neither end an id a removal took
+//   a copy of) or an earlier link has its (source, type, target). The change: the removed copies go
+//   with every edge of their ids, every repeated id collapses (its last kept copy in its first kept
+//   copy's place, as today), each row's node is set (in place, else at the end, in row order), and
+//   each new link goes to the end in link order.
+// - readFile visits the file's FILE entries, the copies whose `file` is it, their outgoing edges and
+//   those edges' targets' copies; fileStates the DIRECTORY and FILE entries and each FILE's
+//   `fileSlots`; nodeKeys and staleNodes one pass over `eachNode()`. None builds a payload.
 // SEAT, each with its first caller: merge-filesystem moves (U4), merge-singleton (bootstrap, U5),
 // overlayWriter (U10).
 
@@ -51,6 +70,14 @@ export type StoreHalf = Omit<GraphStore, 'capabilities'> & {
    * Like every read, it throws STORE_NOT_OPEN before open() or after close().
    */
   readAll(): Promise<GraphPayload>;
+  /**
+   * The whole graph as `readAll` reads it, without the copy (controller decision 169): fresh
+   * arrays of the store's own node and edge objects. The store never changes a node or edge object
+   * it holds (a write replaces it), so the payload stays as it was read; a caller that changed one
+   * would change the store, so only a reader that changes nothing may take it (the engine's verify,
+   * whose checks read GraphPayload's readonly types). Throws STORE_NOT_OPEN like every read.
+   */
+  readShared(): Promise<GraphPayload>;
   /**
    * The seq for the next replace-file or delete-file (controller decision 98a: SINK is the one seq
    * allocator, 03-architecture §4; the engine asks, it holds no counter). One more than the highest
@@ -350,6 +377,11 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
       // REAL
       assertOpen();
       return structuredClone(cell.get().payload());
+    },
+
+    async readShared(): Promise<GraphPayload> {
+      // SEAT (BMO-153 part 2, controller decision 169)
+      throw new Error('SEAT: readShared lands with BMO-153 part 2');
     },
 
     async stats(): Promise<{ nodeCount: number; edgeCount: number; beyondMeasuredScale: boolean }> {

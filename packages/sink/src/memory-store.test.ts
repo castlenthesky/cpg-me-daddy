@@ -1,7 +1,8 @@
 // MemoryStore-specific behaviour beyond the shared GraphSink suite (sink.conformance.test.ts).
 
-import type { WorkspacePath } from '@cpg/model';
+import type { GraphPayload, WorkspacePath } from '@cpg/model';
 import { isWorkspacePath } from '@cpg/model';
+import type { WriteOp } from '@cpg/store';
 import { describe, expect, it } from 'vitest';
 import { classifyFailure } from './delta';
 import { createMemoryStore } from './memory-store';
@@ -170,5 +171,104 @@ describe('MemoryStore.onSnapshot and a repeated node id (C-MODEL I-4, BMO-153)',
     await expect(store.onSnapshot(both, { seq: 0, cause: 'initial' })).rejects.toMatchObject({
       message: 'dangling edge dir:. -> nowhere',
     });
+  });
+});
+
+// BMO-153 part 2 (controller decision 169): readShared is readAll without the copy, for the
+// engine's verify. Expected values from its doc comment: the same payload as readAll, fresh arrays,
+// the store's own objects, and a payload that no later write changes.
+const FILE_ID = 'file:a.py';
+const MOD_ID = `${FILE_ID}:MODULE:$root`;
+const REV = 'e1'.repeat(32);
+const SNAP: GraphPayload = {
+  seq: 3,
+  nodes: [
+    { id: 'd', type: 'DIRECTORY', name: '.', data: { path: '.' } },
+    { id: 'f', type: 'FILE', data: { path: 'a.ts', revision_id: 'r1' } },
+  ],
+  edges: [{ source: 'd', target: 'f', type: 'HAS_ENTRY', data: { w: 1 } }],
+};
+const tree = (size: number, removals: readonly WorkspacePath[] = []): WriteOp => ({
+  kind: 'merge-filesystem',
+  directories: [{ label: 'DIRECTORY', key: '.', properties: { path: '.', name: '.' } }],
+  files: [{ label: 'FILE', key: 'a.py', properties: { path: 'a.py', name: 'a.py', size } }],
+  links: [
+    {
+      type: 'HAS_ENTRY',
+      fromLabel: 'DIRECTORY',
+      fromKey: '.',
+      toLabel: 'FILE',
+      toKey: 'a.py',
+      properties: {},
+    },
+  ],
+  moves: [],
+  removals,
+});
+
+describe('MemoryStore.readShared', () => {
+  it('throws STORE_NOT_OPEN before open() and after close(), like every read', async () => {
+    const store = createMemoryStore();
+    await expect(store.readShared()).rejects.toMatchObject({ code: 'STORE_NOT_OPEN' });
+    await store.open();
+    await store.close();
+    await expect(store.readShared()).rejects.toMatchObject({ code: 'STORE_NOT_OPEN' });
+  });
+
+  it("reads what readAll reads: fresh arrays holding the store's own node and edge objects", async () => {
+    const store = createMemoryStore();
+    await store.open();
+    await store.onSnapshot(SNAP, { seq: 3, cause: 'initial' });
+    const first = await store.readShared();
+    const second = await store.readShared();
+    expect(first).toStrictEqual(await store.readAll());
+    expect([
+      first.nodes === second.nodes,
+      first.edges === second.edges,
+      first.nodes[1] === second.nodes[1],
+      first.edges[0] === second.edges[0],
+    ]).toEqual([false, false, true, true]);
+    Reflect.set(first.nodes, 'length', 0);
+    Reflect.set(first.edges, 'length', 0);
+    expect(await store.readShared()).toStrictEqual(second);
+    expect((await store.stats()).nodeCount).toBe(2);
+  });
+
+  it('a later write of every kind leaves a payload read before it as it was', async () => {
+    const store = createMemoryStore();
+    await store.open();
+    await store.write(tree(1));
+    const replace: WriteOp = {
+      kind: 'replace-file',
+      file: wp('a.py'),
+      seq: 0,
+      revision_id: REV,
+      nodes: [{ label: 'MODULE', key: MOD_ID, properties: { file: 'a.py', revision_id: REV } }],
+      edges: [],
+    };
+    await store.write(replace);
+    const before = await store.readShared();
+    const kept = structuredClone(before);
+    await store.write(tree(2));
+    await store.write({ ...replace, seq: 1, revision_id: 'e2'.repeat(32) });
+    await store.onDelta(
+      {
+        seq: 0,
+        file: wp('a.py'),
+        revision_id: REV,
+        producer: 'code',
+        addedNodes: [
+          { id: FILE_ID, type: 'FILE', data: { path: 'a.py', interface_hash: 'h' } },
+          { id: 't', type: 'TAG', data: { name: 't' } },
+        ],
+        addedEdges: [{ source: MOD_ID, target: 't', type: 'TAGGED_BY' }],
+        removedNodeIds: [],
+      },
+      { seq: 0, cause: 'live' },
+    );
+    await store.write({ kind: 'delete-file', file: wp('a.py'), seq: 2 });
+    await store.write(tree(3, [wp('a.py')]));
+    expect(before).toStrictEqual(kept);
+    expect(await store.readShared()).not.toStrictEqual(kept);
   });
 });

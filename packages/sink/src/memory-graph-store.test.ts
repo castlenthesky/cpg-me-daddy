@@ -469,3 +469,100 @@ describe('MemoryStore as a GraphStore', () => {
     expect(await store.inspect()).toEqual(before);
   });
 });
+
+// BMO-153 part 2 (controller decision 169): merge-filesystem plans its removals, rows and links on
+// the index before it changes anything. Expected values from the store half's header comment and
+// master's merge (test/oracle/memory-graph-store.ts): each removal sees what the earlier ones left,
+// a row whose id a removal took is new (at the end), and every check runs before the first change.
+const heldIds = async (store: MemoryStore): Promise<string[]> =>
+  (await store.readAll()).nodes.map((node) => node.id);
+const heldTriples = async (store: MemoryStore): Promise<string[]> =>
+  (await store.readAll()).edges.map(
+    (held) => `${held.source} ${held.type ?? ''} ${held.target} ${JSON.stringify(held.data)}`,
+  );
+const weightedLink = (from: string, toLabel: NodeLabel, to: string): EdgeRow => ({
+  ...link(from, toLabel, to),
+  properties: { weight: 2 },
+});
+
+describe('merge-filesystem in place (BMO-153 part 2)', () => {
+  it('plans each removal on what the earlier ones left', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    const receipt = await store.write(mergeFs({ removals: ['pkg', 'pkg', 'pkg/m.py', 'a.py'] }));
+    expect(receipt.nodesDeleted).toBe(3);
+    expect(store.auditLog().map((a) => [a.scope, a.nodesDeleted])).toEqual([
+      [{ kind: 'subtree', directory: 'pkg' }, 2],
+      [{ kind: 'file', file: 'pkg' }, 0],
+      [{ kind: 'file', file: 'pkg/m.py' }, 0],
+      [{ kind: 'file', file: 'a.py' }, 1],
+    ]);
+    expect([await heldIds(store), await heldTriples(store)]).toEqual([['dir:.'], []]);
+  });
+
+  it('refuses a link onto a path the same op removes, and changes nothing (INV-20, INV-8)', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    const before = await store.readAll();
+    const op = mergeFs({ removals: ['pkg', 'a.py'], links: [link('.', 'FILE', 'a.py')] });
+    expect(await rejection(store.write(op))).toBe('WRITE_SHAPE_VIOLATION');
+    expect(await store.readAll()).toStrictEqual(before);
+    expect(store.auditLog()).toEqual([]);
+  });
+
+  it('writes a removed path that the same op writes again as new, at the end, with its link', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    const op = mergeFs({
+      removals: ['a.py'],
+      files: [fileRow('a.py', 'r9')],
+      links: [link('.', 'FILE', 'a.py')],
+    });
+    expect(await store.write(op)).toMatchObject({
+      nodesWritten: 1,
+      edgesWritten: 1,
+      nodesDeleted: 1,
+    });
+    const { nodes } = await store.readAll();
+    expect(nodes.map((node) => node.id)).toEqual([
+      'dir:.',
+      'dir:pkg',
+      'file:pkg/m.py',
+      'file:a.py',
+    ]);
+    expect(nodes.at(-1)).toStrictEqual({
+      id: 'file:a.py',
+      type: 'FILE',
+      name: 'a.py',
+      data: {
+        path: 'a.py',
+        name: 'a.py',
+        language: 'python',
+        content_hash: 'r9',
+        revision_id: 'r9',
+      },
+    });
+    expect(await heldTriples(store)).toEqual([
+      'dir:. HAS_ENTRY dir:pkg undefined',
+      'dir:pkg HAS_ENTRY file:pkg/m.py undefined',
+      'dir:. HAS_ENTRY file:a.py undefined',
+    ]);
+  });
+
+  it('skips a link the graph already holds, leaving that edge as it was, and adds a new one once', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    const before = await heldTriples(store);
+    await store.write(
+      mergeFs({
+        files: [fileRow('b.py', 'r3')],
+        links: [
+          weightedLink('pkg', 'FILE', 'pkg/m.py'),
+          weightedLink('.', 'FILE', 'b.py'),
+          weightedLink('.', 'FILE', 'b.py'),
+        ],
+      }),
+    );
+    expect(await heldTriples(store)).toEqual([...before, 'dir:. HAS_ENTRY file:b.py {"weight":2}']);
+  });
+});

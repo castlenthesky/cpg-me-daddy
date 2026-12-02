@@ -12,6 +12,7 @@ import {
   makeNodeId,
   NODE_LABELS,
   type GraphNode,
+  type GraphPayload,
   type NodeLabel,
   type WorkspacePath,
 } from '@cpg/model';
@@ -850,5 +851,47 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
     expect(resolutionHealth(ran(none), 6, 9).detail).toBe(
       'no ref sites; edges CALLS 3, IMPORTS 2, INHERITS_FROM 1; droppedNoSymbol 4; degradedBatches 0; backend ready, restarts 5',
     );
+  });
+});
+
+// BMO-153 part 2 (controller decision 169): verify reads the store's graph without readAll's copy
+// (MemoryStore.readShared) and changes nothing of it. Expected: the report the copying read gives
+// (decision 169: no verify result changes), and the store as it was before verify.
+const withoutDuration = ({ durationMs: _durationMs, ...rest }: VerifyReport): object => rest;
+
+describe('verify takes the graph without a copy (decision 169)', () => {
+  it('gives the same report when readAll throws, and leaves the store as it was', async () => {
+    const root = await tree(FILES);
+    const caller = 'file:a.py:CALL:$root:0';
+    const held: GraphPayload = {
+      seq: 5,
+      nodes: [
+        dir('.'),
+        file('a.ts', FILES['a.ts']),
+        owned('a.ts', 'file:a.ts:MODULE:$root', 'stale'),
+        { id: S, type: 'SYMBOL' },
+        { id: caller, type: 'CALL' },
+      ],
+      edges: [{ source: caller, target: S, type: 'CALLS' }],
+    };
+    const copying = createMemoryStore();
+    const sharing = createMemoryStore();
+    await copying.onSnapshot(structuredClone(held), { seq: 5, cause: 'initial' });
+    await sharing.onSnapshot(structuredClone(held), { seq: 5, cause: 'initial' });
+    const noCopy: MemoryStore = {
+      ...sharing,
+      async readAll() {
+        throw new Error('verify copied the graph');
+      },
+    };
+    const want = await verify(engineOn(copying), root);
+    const got = await verify(engineOn(noCopy), root);
+    expect(withoutDuration(got)).toEqual(withoutDuration(want));
+    expect(states(got)).toMatchObject({
+      'identity-invariants': 'fail',
+      'revision-reconciliation': 'fail',
+    });
+    await sharing.open();
+    expect(await sharing.readAll()).toStrictEqual(held);
   });
 });

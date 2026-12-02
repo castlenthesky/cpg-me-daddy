@@ -1,7 +1,7 @@
 // MemoryStore: the always-on, durable, in-memory graph. One graph, two doors: this file is the
 // GraphSink half (C-SINK); memory-graph-store.ts is the GraphStore half (C-STORE). The graph is an
 // IndexedGraph (controller decision 167, BMO-153); a delta still applies through a whole payload
-// (BMO-153 part 2 makes it incremental).
+// until BMO-153 part 2 (controller decision 169) applies it in place. SEAT: createSinkHalf.
 
 import type { GraphDelta, GraphPayload } from '@cpg/model';
 import { applyGraphDelta, graphDigest } from '@cpg/model';
@@ -16,7 +16,12 @@ import type {
 import type { GraphStore } from '@cpg/store';
 import { assertDeltaWellFormed, sinkError } from './delta';
 import { createIndexedGraph, type IndexedGraph } from './indexed-graph';
-import { createStoreHalf, MEMORY_TIER_CAPABILITIES, type StoreHalf } from './memory-graph-store';
+import {
+  createStoreHalf,
+  MEMORY_TIER_CAPABILITIES,
+  type GraphCell,
+  type StoreHalf,
+} from './memory-graph-store';
 
 export interface MemoryStoreOptions {
   /** Default 'memory'. */
@@ -30,7 +35,9 @@ export interface MemoryStoreOptions {
  * `readAll` is the store half's whole-graph read (C-CLI Q6) and `nextWriteSeq` its write seq
  * (decision 98a), both outside both contracts.
  */
-export type MemoryStore = GraphSink & GraphStore & Pick<StoreHalf, 'readAll' | 'nextWriteSeq'>;
+export type MemoryStore = GraphSink &
+  GraphStore &
+  Pick<StoreHalf, 'readAll' | 'readShared' | 'nextWriteSeq'>;
 
 const MEMORY_STORE_CAPABILITIES: SinkCapabilities = {
   durability: 'durable',
@@ -41,6 +48,33 @@ const MEMORY_STORE_CAPABILITIES: SinkCapabilities = {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+/**
+ * The GraphSink half over `cell`, the graph it shares with the store half (controller decision
+ * 169, BMO-153 part 2; createMemoryStore composes it with createStoreHalf, and the locality test
+ * counts its visits through the cell). `id` names it in every SinkError. Every result, error and
+ * read-back is today's:
+ * - onSnapshot replaces the cell's graph (`cell.set`) with one built from a clone of the payload.
+ * - onDelta keeps today's checks in today's order: disposed, not an object, a seq at or below the
+ *   graph's (a no-op), a seq above the graph's + 1 (out-of-order), the clone (`seq` from meta), then
+ *   a dangling added edge (`assertDeltaEdgesHeld`, the same refusal as assertDeltaWellFormed over
+ *   the graph's ids). It then applies the delta to the graph in place, with the outcome, the defects
+ *   in order, the errors and the read-back payload (order included) of `applyGraphDelta` over the
+ *   whole payload: every copy of each removed id goes with every edge of it; an added id the graph
+ *   still holds merges into its LAST copy, in that copy's place, and the other copies stay; every
+ *   other added id goes to the end in the order of its first add, a later add of it merging into it;
+ *   the added edges go to the end in order; seq becomes the delta's. A malformed or gap outcome
+ *   changes nothing (INV-10). It visits the delta's ids, their copies and the edges of the removed
+ *   ids, never every node or edge.
+ * - inspect and dispose as today.
+ */
+export function createSinkHalf(
+  cell: GraphCell,
+  id: string,
+): Omit<GraphSink, 'id' | 'capabilities'> {
+  // SEAT (BMO-153 part 2, controller decision 169)
+  throw new Error(`SEAT: createSinkHalf(${id}) over ${String(cell.get().seq)} lands with part 2`);
 }
 
 export function createMemoryStore(options: MemoryStoreOptions = {}): MemoryStore {

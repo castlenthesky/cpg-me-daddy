@@ -5,13 +5,16 @@
 // writes must count the same whether the graph also holds 2 unrelated files or 60. The quadratic
 // store read every node and edge on every write, so its count grew with the graph.
 
-import type { GraphPayload, WorkspacePath } from '@cpg/model';
+import type { GraphDelta, GraphPayload, WorkspacePath } from '@cpg/model';
 import { isWorkspacePath } from '@cpg/model';
 import type { EdgeRow, NodeRow, WriteOp, WriteReceipt } from '@cpg/store';
 import { storeErrorCode } from '@cpg/store';
 import { describe, expect, it } from 'vitest';
+import type { DeliverableDelta } from './contract';
+import { classifyFailure, makeDelta } from './delta';
 import { createIndexedGraph, type IndexedGraph } from './indexed-graph';
 import { createStoreHalf, type GraphCell, type StoreHalf } from './memory-graph-store';
+import { createSinkHalf } from './memory-store';
 
 function wp(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
@@ -275,6 +278,200 @@ describe('a code-tier write visits its own slice, whatever the graph holds (BMO-
       'WRITE_SHAPE_VIOLATION',
       applied(2),
       applied(4, [S_XF, S_Y]),
+    ]);
+    expect(large.outcomes).toEqual(small.outcomes);
+    expect(large.counts).toEqual(small.counts);
+  });
+});
+
+// ── BMO-153 part 2 (controller decision 169) ──
+// merge-filesystem, the GraphSink half's onDelta and readFile visit their own slice too. Both
+// halves share one GraphCell (createStoreHalf, createSinkHalf), counted as above. The unrelated
+// files sit under the root DIRECTORY with a HAS_ENTRY each, so a link check that scanned the root's
+// out-edges, a removal that scanned the entries, or a delta that built the set of every id, would
+// count more with 60 than with 2.
+
+type MergeFs = Extract<WriteOp, { kind: 'merge-filesystem' }>;
+type SinkHalf = ReturnType<typeof createSinkHalf>;
+const fsOp = (parts: Partial<MergeFs>): MergeFs => ({
+  kind: 'merge-filesystem',
+  directories: [],
+  files: [],
+  links: [],
+  moves: [],
+  removals: [],
+  ...parts,
+});
+const dirRow = (path: string): NodeRow => ({
+  label: 'DIRECTORY',
+  key: path,
+  properties: { path, name: path },
+});
+const hasEntry = (from: NodeRow, to: NodeRow): EdgeRow => edge('HAS_ENTRY', from, to);
+const ROOT = dirRow('.');
+const PKG = dirRow('pkg');
+const SUB = dirRow('pkg/sub');
+const X_FILE = fileRow('x.py');
+const Y_FILE = fileRow('y.py');
+const Z_FILE = fileRow('pkg/z.py');
+const W_FILE = fileRow('pkg/sub/w.py');
+const NEW_FILE = fileRow('new.py');
+
+function codeDelta(seq: number, parts: Partial<GraphDelta>): DeliverableDelta {
+  const delta = makeDelta({
+    seq,
+    file: wp('x.py'),
+    revision_id: REV2,
+    producer: 'code',
+    addedNodes: [],
+    addedEdges: [],
+    removedNodeIds: [],
+    ...parts,
+  });
+  if (delta === undefined) throw new Error('test bug: an empty delta');
+  return delta;
+}
+
+async function delivered(sink: SinkHalf, delta: DeliverableDelta): Promise<string> {
+  try {
+    await sink.onDelta(delta, { seq: delta.seq, cause: 'live' });
+    return 'delivered';
+  } catch (error) {
+    return `${classifyFailure(error)}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+async function read(store: StoreHalf, file: string): Promise<{ nodes: number; edges: number }> {
+  const { nodes, edges } = await store.readFile(wp(file));
+  return { nodes: nodes.length, edges: edges.length };
+}
+
+type Measured = (store: StoreHalf, sink: SinkHalf) => Promise<unknown>;
+const MEASURED: readonly Measured[] = [
+  async (store) => read(store, 'x.py'),
+  async (store) => read(store, 'pkg/z.py'),
+  // A re-merged file and a new one; a link a kept edge already has, and a new one.
+  async (store) =>
+    outcome(
+      store,
+      fsOp({
+        files: [{ ...X_FILE, properties: { ...X_FILE.properties, size: 9 } }, NEW_FILE],
+        links: [hasEntry(ROOT, X_FILE), hasEntry(ROOT, NEW_FILE)],
+      }),
+    ),
+  async (store) => outcome(store, fsOp({ removals: [wp('y.py')] })),
+  async (store) => outcome(store, fsOp({ removals: [wp('pkg')] })),
+  async (store) =>
+    outcome(store, fsOp({ files: [NEW_FILE], links: [hasEntry(ROOT, fileRow('ghost.py'))] })),
+  // x.py's g goes and comes back at the end, its FILE merges the code tier's half, an edge joins.
+  async (_store, sink) =>
+    delivered(
+      sink,
+      codeDelta(0, {
+        removedNodeIds: [X_G.key],
+        addedNodes: [
+          { id: X_G.key, type: 'METHOD', data: { file: 'x.py', name: 'g2' } },
+          { id: 'file:x.py', type: 'FILE', data: { path: 'x.py', interface_hash: REV2 } },
+        ],
+        addedEdges: [{ source: X_MOD.key, target: X_G.key, type: 'DECLARES' }],
+      }),
+    ),
+  async (_store, sink) =>
+    delivered(sink, codeDelta(1, { addedNodes: [{ id: X_F.key, type: 'METHOD', data: {} }] })),
+  async (_store, sink) =>
+    delivered(
+      sink,
+      codeDelta(1, { addedEdges: [{ source: X_MOD.key, target: 'ghost', type: 'CALLS' }] }),
+    ),
+  async (_store, sink) => delivered(sink, codeDelta(3, { removedNodeIds: [X_F.key] })),
+  async (_store, sink) => delivered(sink, codeDelta(0, { removedNodeIds: [X_F.key] })),
+  async (store) => read(store, 'x.py'),
+];
+
+/** The counts and outcomes of MEASURED on a graph that also holds `unrelated` files. */
+async function measureMore(
+  unrelated: number,
+): Promise<{ counts: number[]; outcomes: unknown[]; size: number; rootEntries: number }> {
+  let graph = createIndexedGraph();
+  const tally: Tally = { on: false, n: 0 };
+  const cell: GraphCell = {
+    get: () => (tally.on ? counted(graph, tally) : graph),
+    set: (next) => {
+      graph = next;
+    },
+  };
+  const store = createStoreHalf(cell, () => 0);
+  const sink = createSinkHalf(cell, 'memory');
+  await store.open();
+  const others = Array.from({ length: unrelated }, (_, i) => fileRow(`u${String(i)}.py`));
+  await store.write(
+    fsOp({
+      directories: [ROOT, PKG, SUB],
+      files: [X_FILE, Y_FILE, Z_FILE, W_FILE, ...others],
+      links: [
+        hasEntry(ROOT, X_FILE),
+        hasEntry(ROOT, Y_FILE),
+        hasEntry(ROOT, PKG),
+        hasEntry(PKG, Z_FILE),
+        hasEntry(PKG, SUB),
+        hasEntry(SUB, W_FILE),
+        ...others.map((other) => hasEntry(ROOT, other)),
+      ],
+    }),
+  );
+  for (const other of others) {
+    // oxlint-disable-next-line no-await-in-loop
+    await store.write(loneFile(other.key, store.nextWriteSeq()));
+  }
+  await store.write(loneFile('pkg/z.py', store.nextWriteSeq()));
+  await store.write(Y_OP);
+  await store.write(writeX(store.nextWriteSeq(), REV1));
+  const plain = graph.payload();
+  const rootEntries = plain.edges.filter((held) => held.source === 'dir:.').length;
+  graph = createIndexedGraph({
+    seq: plain.seq,
+    nodes: plain.nodes.map((node) => watched(node, tally)),
+    edges: plain.edges.map((held) => watched(held, tally)),
+  });
+
+  const counts: number[] = [];
+  const outcomes: unknown[] = [];
+  for (const step of MEASURED) {
+    tally.on = true;
+    tally.n = 0;
+    // oxlint-disable-next-line no-await-in-loop
+    outcomes.push(await step(store, sink));
+    tally.on = false;
+    counts.push(tally.n);
+  }
+  return { counts, outcomes, size: (await store.stats()).nodeCount, rootEntries };
+}
+
+const merged = (over: Partial<WriteReceipt>): WriteReceipt => ({ ...applied(0), ...over });
+
+describe('merge-filesystem, onDelta and readFile visit their own slice (BMO-153 part 2)', () => {
+  it('count the same with 2 unrelated files as with 60', async () => {
+    const small = await measureMore(2);
+    const large = await measureMore(60);
+    // Anti-vacuity: the graphs differ in size and in the root's out-edges, every step reached the
+    // graph, and the steps took each path: two reads, a merge with a held and a new link, a file
+    // and a directory removal, a refused merge, a delta applied, refused as malformed twice,
+    // refused out of order, and answered as already applied, then the read it changed.
+    expect([large.size - small.size, large.rootEntries - small.rootEntries]).toEqual([58 * 4, 58]);
+    expect(small.counts.filter((count) => count === 0)).toEqual([]);
+    expect(small.outcomes).toEqual([
+      { nodes: 4, edges: 4 },
+      { nodes: 3, edges: 3 },
+      merged({ nodesWritten: 2, edgesWritten: 2 }),
+      merged({ nodesDeleted: 1 }),
+      merged({ nodesDeleted: 4 }),
+      'WRITE_SHAPE_VIOLATION',
+      'delivered',
+      `malformed: delta malformed (readd-without-removal:${X_F.key})`,
+      `malformed: dangling edge ${X_MOD.key} -> ghost (type=CALLS)`,
+      'out-of-order: expected seq 1, got 3',
+      'delivered',
+      { nodes: 4, edges: 3 },
     ]);
     expect(large.outcomes).toEqual(small.outcomes);
     expect(large.counts).toEqual(small.counts);
