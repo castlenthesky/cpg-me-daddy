@@ -248,6 +248,26 @@ function assertFileOpShape(op: FileOp): void {
   }
 }
 
+function entryAuditRow(row: Row, at: () => number, calledBy: string): AuditEntry | undefined {
+  const path = row['path'];
+  const subtree = row['subtree'];
+  const deleted = row['deleted'];
+  if (
+    typeof path !== 'string' ||
+    !isWorkspacePath(path) ||
+    typeof subtree !== 'boolean' ||
+    typeof deleted !== 'number'
+  ) {
+    return undefined;
+  }
+  return {
+    at: at(),
+    scope: subtree ? { kind: 'subtree', directory: path } : { kind: 'file', file: path },
+    nodesDeleted: deleted,
+    calledBy,
+  };
+}
+
 /**
  * write(op): STORE_NOT_OPEN before open(). A replace-file or delete-file is first validated (seq a
  * non-negative safe integer, file a WorkspacePath other than '.'; WRITE_SHAPE_VIOLATION) and checked
@@ -438,10 +458,18 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
         if (!Array.isArray(ids)) continue;
         for (const id of ids) if (typeof id === 'string') removed.add(id);
       }
+      if (scope?.kind === 'entries') {
+        for (const row of reply.data) {
+          const entry = entryAuditRow(row, now, op.kind);
+          if (entry !== undefined) audit.push(entry);
+        }
+      }
     }
 
     if (onNoRow !== undefined && rows === 0) return onNoRow();
-    if (scope !== undefined) audit.push({ at: now(), scope, nodesDeleted, calledBy: op.kind });
+    if (scope !== undefined && scope.kind !== 'entries') {
+      audit.push({ at: now(), scope, nodesDeleted, calledBy: op.kind });
+    }
     return {
       applied: true,
       nodesWritten,
