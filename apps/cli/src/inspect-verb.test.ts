@@ -637,6 +637,8 @@ function scriptedEngine(
     schema: () => {
       throw new Error('scriptedEngine.schema is not driven by these tests');
     },
+    read: () => Promise.reject(new Error('scriptedEngine.read is not driven by these tests')),
+    doctor: () => Promise.reject(new Error('scriptedEngine.doctor is not driven by these tests')),
   };
   return { engine, log, sessions, verified, inspected };
 }

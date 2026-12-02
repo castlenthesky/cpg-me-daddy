@@ -280,6 +280,8 @@ function fakeEngine(
       return reject ? Promise.reject(new Error('boom')) : Promise.resolve(REPORT(state));
     },
     inspect: () => Promise.reject(new Error('fakeEngine.inspect is not driven by these tests')),
+    read: () => Promise.reject(new Error('fakeEngine.read is not driven by these tests')),
+    doctor: () => Promise.reject(new Error('fakeEngine.doctor is not driven by these tests')),
     watch: () => Promise.reject(new Error('fakeEngine.watch is not driven by these tests')),
     schema: () => {
       throw new Error('fakeEngine.schema is not driven by these tests');
@@ -355,13 +357,25 @@ describe('cpg verify wiring', () => {
     expect(seen).toEqual([controller.signal]);
   });
 
+  // U5.2.1: consumers.store falkor is built. verify indexes through the falkor write session, then
+  // verifies the engine's memory store (the SEAT the engine labels: verify against FalkorDB is later).
+  it('--store falkor: built with the store settings; the write session then the read session', async () => {
+    const root = await workspace();
+    const f = fakeEngine();
+    const configs: EngineConfig[] = [];
+    const r = await cli(['verify', '--store', 'falkor', root], f.engine, { configs });
+    expect(r.code).toBe(EXIT.OK);
+    expect(configs).toEqual([
+      {
+        version: '9.8.7',
+        consumers: { inspect: false, store: 'falkor', vscode: false },
+        store: { mode: 'remote', queryTimeoutMs: 30000 },
+      },
+    ]);
+    expect(f.connects.map((c) => c.readOnly)).toEqual([false, true]);
+  });
+
   it.each([
-    [
-      '--store falkor',
-      ['--store', 'falkor'],
-      undefined,
-      ['consumers.store "falkor"', '--store', 'U5'],
-    ],
     // U2b.1 part 3b: verify does not start the inspector, so the switch is refused with the verb
     // that does (design note 9)
     [
@@ -380,15 +394,15 @@ describe('cpg verify wiring', () => {
         'the VS Code extension turns this on itself; nothing in the CLI does',
       ],
     ],
-    // round two (review b4): a file's store, and two switches each with its own source
+    // round two (review b4): two switches each with its own source (U5.2.1: vscode, since falkor
+    // is built)
     [
-      'a file with store: falkor, plus --inspect',
+      'a file with vscode: true, plus --inspect',
       ['--inspect'],
-      'version: 1\nconsumers: { store: falkor }\n',
+      'version: 1\nconsumers: { vscode: true }\n',
       [
-        'consumers.store "falkor"',
+        'consumers.vscode true',
         'cpg.config.yaml',
-        'U5',
         'consumers.inspect true',
         '--inspect',
         'cpg index --inspect',

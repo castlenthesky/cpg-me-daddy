@@ -8,6 +8,7 @@
     { "path": "packages/resolve" },
     { "path": "packages/watch" },
     { "path": "packages/engine" },
+    { "path": "packages/falkordb-service" },
     { "path": "packages/store" },
     { "path": "packages/sink" },
     { "path": "apps/vscode" },

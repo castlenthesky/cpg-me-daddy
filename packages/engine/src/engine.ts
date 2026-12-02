@@ -1,7 +1,8 @@
 // createEngine: the engine's one constructor. Only a front door (apps/*) calls it (03-architecture §2
 // rule 3, check-deps rule engine-call-site); this package defines it and never calls it.
 
-import { realpath } from 'node:fs/promises';
+import { access, realpath } from 'node:fs/promises';
+import { detectDocker, ping } from '@cpg/falkordb-service';
 import { createExtractor, type ExtractedFile, type Extractor } from '@cpg/extract';
 import {
   CPG_SCHEMA,
@@ -28,8 +29,10 @@ import {
 } from '@cpg/resolve';
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
 import {
+  openCpgStore,
   toWriteOp,
   type EdgeRow,
+  type OpenedCpgStore,
   type GraphStore,
   type NodeRow,
   type WriteOp,
@@ -43,10 +46,25 @@ import {
   type CodeTierFailure,
   type CodeTierResult,
 } from './code-tier';
+import { runDoctor, type DoctorProbes } from './doctor';
+import { createFalkorSink } from './falkor-sink';
+import {
+  DEFAULT_STORE_SETTINGS,
+  EngineError,
+  falkorConfigOf,
+  readQuery,
+  storeFailure,
+  unavailable,
+  type EngineStoreSettings,
+  type OpenFalkor,
+} from './falkor-session';
 import { createNullGraphStore } from './null-graph-store';
 import type {
   ConsumerSwitches,
   CpgEngine,
+  DoctorConfig,
+  DoctorEnv,
+  DoctorReport,
   EngineSession,
   IndexConfig,
   IndexedFile,
@@ -54,6 +72,7 @@ import type {
   IndexReport,
   IndexRequest,
   IndexWalk,
+  QueryResult,
   StoreTarget,
   VerifyConfig,
   VerifyReport,
@@ -77,6 +96,11 @@ export interface EngineConfig {
   /** The resolved switches: the engine builds only the sinks they enable (owner decision 5). */
   readonly consumers: ConsumerSwitches;
   /**
+   * The store settings beside the target (CpgConfigInput's store.mode and queryTimeoutMs), read only
+   * when consumers.store is 'falkor'. Absent: remote mode, 30000 ms (DEFAULT_STORE_SETTINGS).
+   */
+  readonly store?: EngineStoreSettings;
+  /**
    * The grammar directory the front door chose, absolute (controller decision 100; C-PARSE I11's
    * `explicit` rule: the CLI passes CPG_GRAMMAR_DIR resolved against its cwd). Absent: the grammar
    * package's own directory. A directory that does not hold the grammar is a warning, never fatal.
@@ -92,7 +116,7 @@ export interface EngineConfig {
   readonly runtimeDir?: string;
 }
 
-/** A durable store sink: MemoryStore now, FalkorStore at U5. */
+/** A durable store sink: MemoryStore, or FalkorStore composed with its sink half (createFalkorSink). */
 export type EngineSink = GraphSink & GraphStore;
 
 /**
@@ -145,6 +169,32 @@ export interface EngineDeps {
    * Default: @cpg/parse's `createParseService`.
    */
   readonly createParseService?: (options: ParseServiceOptions) => ParseService;
+  /**
+   * Opens FalkorDB when consumers.store is 'falkor' (connect), and for cpg doctor's graph checks.
+   * Default: @cpg/store's `openCpgStore`. A test substitutes a fake so nothing dials a port.
+   */
+  readonly openFalkor?: OpenFalkor;
+  /** Composes an opened FalkorStore into the sink writeAll writes. Default: `createFalkorSink`. */
+  readonly falkorSink?: (opened: OpenedCpgStore) => EngineSink;
+  /** cpg doctor's probes; each absent one is the real probe. */
+  readonly doctorProbes?: Partial<DoctorProbes>;
+}
+
+/** What one connect() opened beyond the built-in sinks. */
+interface FalkorSession {
+  readonly opened: OpenedCpgStore;
+  readonly target: StoreTarget;
+  /** Present for a write session only: the sink writeAll writes after memory. */
+  readonly sink: EngineSink | undefined;
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -237,17 +287,26 @@ function heldCodeFromPayload(payload: GraphPayload): Map<WorkspacePath, string[]
   return held;
 }
 
-function unbuiltConsumers(consumers: ConsumerSwitches): readonly string[] {
-  const parts: string[] = [];
-  if (consumers.store === 'falkor') parts.push('consumers.store falkor (FalkorStore, U5)');
-  return parts;
-}
-
 export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEngine {
   // REAL
   const memory: MemoryStore = deps.memoryStore ?? createMemoryStore({ id: 'memory' });
   const hostSinks: readonly EngineSink[] = deps.sinks ?? [];
   const sinks: readonly EngineSink[] = [memory, ...hostSinks];
+  const storeSettings = config.store ?? DEFAULT_STORE_SETTINGS;
+  const openFalkor: OpenFalkor = deps.openFalkor ?? openCpgStore;
+  const composeFalkorSink =
+    deps.falkorSink ?? ((opened: OpenedCpgStore): EngineSink => createFalkorSink(opened.store));
+  const falkorSessions = new WeakMap<EngineSession, FalkorSession>();
+  /** The open write session's FalkorDB sink: one at a time per engine. */
+  let falkorWrite: FalkorSession | undefined;
+  const readNow = (): number => (deps.now ?? Date.now)();
+
+  /** The ids of the sinks a write session writes, in write order. */
+  const writtenIds = (): readonly string[] => [
+    memory.id,
+    ...(falkorWrite?.sink !== undefined ? [falkorWrite.sink.id] : []),
+    ...hostSinks.map((s) => s.id),
+  ];
   const registry = createLanguageRegistry();
   for (const lang of BUILTIN_LANGUAGES) {
     registry.register(lang);
@@ -276,6 +335,39 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   async function writeAll(op: WriteOp): Promise<WriteReceipt> {
     // Sequential by design: write each sink in order, never Promise.all.
     const first = await memory.write(op);
+    const falkor = falkorWrite;
+    if (falkor?.sink !== undefined) {
+      const start = readNow();
+      let receipt: WriteReceipt;
+      try {
+        // The memory store's receipt stays the one the report counts (decision 102). A torn batch
+        // is a thrown StoreError (TIMEOUT), mapped below; it never returns a receipt.
+        receipt = await falkor.sink.write(op);
+      } catch (error: unknown) {
+        throw storeFailure(error, {
+          target: falkor.target,
+          timeoutMs: storeSettings.queryTimeoutMs,
+          elapsedMs: readNow() - start,
+        });
+      }
+      // INV-13 "never silent": connect raised the seq floor above FalkorDB's stored seqs, so a
+      // stale-seq here means another writer moved the file on since. Memory applied the write and
+      // FalkorDB did not: the two now disagree, so the run fails rather than report success.
+      // (revision-unchanged is fine: FalkorDB already holds that content.)
+      if (
+        first.applied &&
+        (op.kind === 'replace-file' || op.kind === 'delete-file') &&
+        receipt.notApplied?.reason === 'stale-seq'
+      ) {
+        throw new EngineError({
+          kind: 'engine-rejected',
+          message:
+            `FalkorDB ${falkor.target.graph} refused ${op.kind} ${op.file} at seq ` +
+            `${String(op.seq)} as stale (it holds seq ${String(receipt.notApplied.current)}): ` +
+            'another writer is on this graph',
+        });
+      }
+    }
     /* oxlint-disable no-await-in-loop */
     for (const sink of hostSinks) {
       await sink.write(op);
@@ -375,7 +467,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           dryRun: req.session === null,
           interrupted: true,
           warnings,
-          // SEAT: FalkorStore (U5) will report the target it dialled; the memory store dials none.
+          // REAL: nothing was written, so no target was.
           target: null,
           consumers: [],
         },
@@ -532,9 +624,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         dryRun: req.session === null,
         interrupted: false,
         warnings,
-        // SEAT: FalkorStore (U5) will report the target it dialled; the memory store dials none.
-        target: null,
-        consumers: req.session === null ? [] : sinks.map((s) => s.id),
+        // REAL: the FalkorDB endpoint the session wrote; the memory store dials none.
+        target: req.session !== null ? (falkorSessions.get(req.session)?.target ?? null) : null,
+        consumers: req.session === null ? [] : writtenIds(),
       },
       walk: walkResult,
       // REAL
@@ -554,28 +646,71 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
 
     async connect(
       target: StoreTarget,
-      _opts: { readonly readOnly: boolean },
+      opts: { readonly readOnly: boolean },
     ): Promise<EngineSession> {
-      const unbuilt = unbuiltConsumers(config.consumers);
-      if (unbuilt.length > 0) {
-        throw new Error(`SEAT: not built yet: ${unbuilt.join('; ')}`);
+      // REAL. consumers.store 'falkor': FalkorDB opens first (the call most likely to fail, so a
+      // refusal opens no sink); a write session composes it into the sinks writeAll writes, after
+      // memory (U5.1.2); a read session opens it read-only (no key created, I-17) for read().
+      let falkor: FalkorSession | undefined;
+      if (config.consumers.store === 'falkor') {
+        if (!opts.readOnly && falkorWrite !== undefined) {
+          throw new EngineError({
+            kind: 'engine-rejected',
+            message: `a FalkorDB write session to ${falkorWrite.target.graph} is already open on this engine`,
+          });
+        }
+        let opened: OpenedCpgStore;
+        try {
+          opened = await openFalkor(falkorConfigOf(target, storeSettings), {
+            readOnly: opts.readOnly,
+          });
+        } catch (error: unknown) {
+          throw unavailable(target, error);
+        }
+        const dialled: StoreTarget = { ...opened.endpoint, graph: target.graph };
+        let sink: EngineSink | undefined;
+        if (!opts.readOnly) {
+          try {
+            sink = composeFalkorSink(opened);
+            // FalkorDB keeps FILE.code_seq across processes; this process's seqs start above the
+            // highest one it holds, or every write after the first run is refused as stale (INV-13).
+            let storedSeq = -1;
+            for (const state of await opened.store.fileStates()) {
+              storedSeq = Math.max(storedSeq, state.seq);
+            }
+            memory.raiseWriteSeq(storedSeq);
+          } catch (error: unknown) {
+            await opened.close();
+            throw unavailable(target, error);
+          }
+        }
+        falkor = { opened, target: dialled, sink };
+        if (sink !== undefined) falkorWrite = falkor;
       }
-      // SEAT: FalkorStore at U5 — does not dial target.
       /* oxlint-disable no-await-in-loop */
       for (const sink of sinks) {
         await sink.open();
       }
       /* oxlint-enable no-await-in-loop */
-      return {
-        target,
+      const session: EngineSession = {
+        target: falkor?.target ?? target,
         async close(): Promise<void> {
-          /* oxlint-disable no-await-in-loop */
-          for (const sink of sinks) {
-            await sink.close();
+          try {
+            /* oxlint-disable no-await-in-loop */
+            for (const sink of sinks) {
+              await sink.close();
+            }
+            /* oxlint-enable no-await-in-loop */
+          } finally {
+            if (falkor !== undefined) {
+              if (falkorWrite === falkor) falkorWrite = undefined;
+              await falkor.opened.close();
+            }
           }
-          /* oxlint-enable no-await-in-loop */
         },
       };
+      if (falkor !== undefined) falkorSessions.set(session, falkor);
+      return session;
     },
 
     async index(
@@ -591,7 +726,6 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       onEvent: (event: WatchEvent) => void,
       signal: AbortSignal,
     ): Promise<void> {
-      const readNow = (): number => (deps.now ?? Date.now)();
       const backend = deps.watchBackend ?? createParcelWatchBackend({ now: readNow, realpath });
       return runWatch(
         {
@@ -624,8 +758,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       verifyConfig: VerifyConfig,
       expected: IndexReport | null,
     ): Promise<VerifyReport> {
-      // REAL; SEAT: _session is unused because dialling a target is U5 — every session reaches
-      // the built-in memory store.
+      // REAL; SEAT: _session is unused: verify reconciles the built-in memory store even when the
+      // falkor consumer is on. The U5 gate's "verify runs against Falkor" needs verifyStore to read a
+      // FalkorStore (MemoryStore.readShared has no FalkorDB twin yet): a later sprint.
       if (expected !== null) {
         throw new Error(
           'SEAT: verify against an expected IndexReport lands with its first caller (C-CLI Q9)',
@@ -635,9 +770,41 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     },
 
     async inspect(_session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {
-      // REAL; SEAT: _session is unused until a store dials a target (U5) — every session reaches
-      // the built-in memory store.
+      // REAL; SEAT: _session is unused: inspect reads the built-in memory store whole, also when
+      // the falkor consumer is on (a FalkorDB payload read is a later sprint).
       return memory.readAll();
+    },
+
+    async read(session: EngineSession, cypher: string, timeoutMs: number): Promise<QueryResult> {
+      // REAL: ALWAYS read-only; FalkorStore.read is GRAPH.RO_QUERY (C-CLI I-17).
+      const falkor = falkorSessions.get(session);
+      if (falkor === undefined) {
+        throw new EngineError({
+          kind: 'engine-rejected',
+          message:
+            'cpg query needs the falkor store: this session holds only the in-memory store (consumers.store is memory)',
+          query: cypher,
+        });
+      }
+      return readQuery(falkor.opened.store, falkor.target, cypher, timeoutMs, readNow);
+    },
+
+    doctor(doctorConfig: DoctorConfig, env: DoctorEnv): Promise<DoctorReport> {
+      // REAL
+      const probes: DoctorProbes = {
+        detectDocker,
+        ping,
+        openFalkor,
+        resolvePackageJson: (pkg) => require.resolve(`${pkg}/package.json`),
+        fileExists,
+        ...deps.doctorProbes,
+      };
+      return runDoctor(
+        doctorConfig,
+        env,
+        probes,
+        config.grammarDir !== undefined ? { grammarDir: config.grammarDir } : {},
+      );
     },
 
     schema(): SchemaDocInput {

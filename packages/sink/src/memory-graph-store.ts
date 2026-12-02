@@ -69,6 +69,14 @@ export type StoreHalf = Omit<GraphStore, 'capabilities'> & {
    * open() and changes neither the graph nor any record.
    */
   nextWriteSeq(): number;
+  /**
+   * Raises the seq floor so the next nextWriteSeq() returns more than `seq` (a no-op when it already
+   * would). The engine calls it with the highest FileState.seq a durable store (FalkorDB) already
+   * holds, so a new process's seqs continue above the stored ones instead of restarting at 0 and
+   * being refused as stale (INV-13). Allocation stays here (decision 98a); the engine holds no
+   * counter. Synchronous, needs no open(), changes neither the graph nor any record. REAL.
+   */
+  raiseWriteSeq(seq: number): void;
 };
 
 export const MEMORY_TIER_CAPABILITIES: StoreCapabilities = {
@@ -345,6 +353,11 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
       // REAL
       highestSeq += 1;
       return highestSeq;
+    },
+
+    raiseWriteSeq(seq: number): void {
+      // REAL
+      if (Number.isSafeInteger(seq)) highestSeq = Math.max(highestSeq, seq);
     },
 
     async readAll(): Promise<GraphPayload> {

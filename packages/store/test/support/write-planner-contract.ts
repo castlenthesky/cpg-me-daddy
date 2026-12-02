@@ -1,0 +1,456 @@
+// verifyWritePlannerContract (C-STORE conformance_suite, the planner half): one test per named
+// defect a pure WritePlanner can show without a server. Written from the contract's invariants
+// (INV-3,4,5,6,7,9,10,11,22) and the archive's named defects (wildcard delete, DETACH DELETE,
+// unpruned MERGE, injection, FILE.version pinned at 1, many-small, overlay-in-replace, CYPHER
+// timeout=). Expected values come from the contract, never from running a planner.
+//
+// Assumes the planner's whole-graph needs only the confirm token (allowDropGraph is the store's
+// check) and that a subtree scope binds a '/'-terminated prefix (the segment-boundary test reads
+// the bound string parameters).
+
+import type { WorkspacePath } from '@cpg/model';
+import { EDGE_TYPES, isWorkspacePath, makeNodeId, NODE_LABELS } from '@cpg/model';
+import { describe, expect, it } from 'vitest';
+import type {
+  CypherStatement,
+  DeleteScope,
+  EdgeRow,
+  NodeRow,
+  StoreErrorCode,
+  WriteOp,
+  WritePlan,
+  WritePlanner,
+} from '../../src/contract';
+import { storeErrorCode } from '../../src/error';
+
+function wp(s: string): WorkspacePath {
+  if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
+  return s;
+}
+
+/** The StoreErrorCode `fn` throws, or 'no throw' / 'not a StoreError'. */
+function codeOf(fn: () => unknown): StoreErrorCode | 'no throw' | 'not a StoreError' {
+  try {
+    fn();
+  } catch (error) {
+    return storeErrorCode(error) ?? 'not a StoreError';
+  }
+  return 'no throw';
+}
+
+const FILE = wp('src/app/a.py');
+const scoped = (path: WorkspacePath, kind: string, name: string): string =>
+  makeNodeId({ form: 'scoped', path, kind, scope: [name] });
+const MODULE_ID = scoped(FILE, 'MODULE', '$root');
+const METHOD_ID = scoped(FILE, 'METHOD', 'f');
+const CALL_ID = makeNodeId({ form: 'scoped', path: FILE, kind: 'CALL', scope: ['f'], ordinal: 0 });
+
+function codeRow(
+  label: NodeRow['label'],
+  key: string,
+  extra: Record<string, unknown> = {},
+): NodeRow {
+  return { label, key, properties: { file: FILE, revision_id: 'r1', ...extra } };
+}
+
+function edgeRow(
+  type: EdgeRow['type'],
+  fromLabel: EdgeRow['fromLabel'],
+  fromKey: string,
+  toLabel: EdgeRow['toLabel'],
+  toKey: string,
+  properties: Record<string, unknown> = {},
+): EdgeRow {
+  return { type, fromLabel, fromKey, toLabel, toKey, properties };
+}
+
+/** A replace-file touching every write shape: CREATE, MERGE (SYMBOL, TAG), FILE row, edge shapes. */
+function replaceOp(
+  nodes: readonly NodeRow[] = [],
+  edges: readonly EdgeRow[] = [],
+): Extract<WriteOp, { kind: 'replace-file' }> {
+  return {
+    kind: 'replace-file',
+    file: FILE,
+    seq: 3,
+    revision_id: 'r1',
+    nodes: [
+      codeRow('MODULE', MODULE_ID, { name: 'a' }),
+      codeRow('METHOD', METHOD_ID, { name: 'f' }),
+      codeRow('CALL', CALL_ID, { name: 'g' }),
+      { label: 'SYMBOL', key: 'app.a.f', properties: { fqn: 'app.a.f', kind: 'function' } },
+      { label: 'TAG', key: 'needs_triage', properties: { name: 'needs_triage' } },
+      { label: 'FILE', key: FILE, properties: { interface_hash: 'h1', loc: 3 } },
+      ...nodes,
+    ],
+    edges: [
+      edgeRow('DECLARES', 'MODULE', MODULE_ID, 'METHOD', METHOD_ID),
+      edgeRow('DEFINES', 'METHOD', METHOD_ID, 'SYMBOL', 'app.a.f'),
+      edgeRow('CALLS', 'CALL', CALL_ID, 'SYMBOL', 'lib.g', { status: 'resolved' }),
+      edgeRow('SOURCE_FILE', 'MODULE', MODULE_ID, 'FILE', FILE),
+      edgeRow('TAGGED_BY', 'SYMBOL', 'app.a.f', 'TAG', 'needs_triage'),
+      edgeRow('ALIAS_OF', 'SYMBOL', 'app.a.f', 'SYMBOL', 'lib.g'),
+      ...edges,
+    ],
+  };
+}
+
+const DELETE_OP: WriteOp = { kind: 'delete-file', file: FILE, seq: 4 };
+
+const FS_OP: WriteOp = {
+  kind: 'merge-filesystem',
+  directories: [
+    { label: 'DIRECTORY', key: '.', properties: { path: '.', name: '.' } },
+    { label: 'DIRECTORY', key: 'src', properties: { path: 'src', name: 'src', status: null } },
+  ],
+  files: [
+    {
+      label: 'FILE',
+      key: 'src/b.py',
+      properties: { path: 'src/b.py', name: 'b.py', language: undefined, content_hash: 'c' },
+    },
+  ],
+  links: [
+    edgeRow('HAS_ENTRY', 'DIRECTORY', '.', 'DIRECTORY', 'src'),
+    edgeRow('HAS_ENTRY', 'DIRECTORY', 'src', 'FILE', 'src/b.py'),
+  ],
+  moves: [],
+  removals: [],
+};
+
+const SINGLETON_OP: WriteOp = {
+  kind: 'merge-singleton',
+  metadata: { schema_version: 3, engine_version: null, overlays: [] },
+};
+
+const ALL_OPS: readonly WriteOp[] = [replaceOp(), DELETE_OP, FS_OP, SINGLETON_OP];
+
+const VALID_SCOPES: readonly DeleteScope[] = [
+  { kind: 'file', file: FILE },
+  { kind: 'subtree', directory: wp('src/app') },
+  { kind: 'whole-graph', confirm: 'I_AM_DROPPING_THE_ENTIRE_GRAPH', reason: 'contract test' },
+];
+
+function everyStatement(planner: WritePlanner): CypherStatement[] {
+  return [
+    ...ALL_OPS.flatMap((op) => planner.plan(op).statements),
+    ...VALID_SCOPES.map((scope) => planner.planScopeDelete(scope)),
+  ];
+}
+
+/** Every leaf of a params tree (arrays and plain objects walked), with its key path. */
+function leaves(value: unknown, path = '$'): { path: string; value: unknown }[] {
+  if (Array.isArray(value)) return value.flatMap((v, i) => leaves(v, `${path}[${String(i)}]`));
+  if (typeof value === 'object' && value !== null) {
+    return Object.entries(value).flatMap(([k, v]) => leaves(v, `${path}.${k}`));
+  }
+  return [{ path, value }];
+}
+
+function keysOf(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(keysOf);
+  if (typeof value === 'object' && value !== null) {
+    return Object.entries(value).flatMap(([k, v]) => [k, ...keysOf(v)]);
+  }
+  return [];
+}
+
+/** The statement text minus the plan's own scope delete (the one sanctioned DELETE). */
+function withoutScopeDelete(planner: WritePlanner, plan: WritePlan, cypher: string): string {
+  if (plan.destructive === undefined) return cypher;
+  return cypher.split(planner.planScopeDelete(plan.destructive).cypher).join(' ');
+}
+
+const ADVERSARIAL = [
+  "x'}) DETACH DELETE n //",
+  '`evil` label',
+  '"}) MATCH (m) DELETE m',
+  '$file',
+  'line\nCALL db.drop()',
+] as const;
+
+/** Distinctive fragments of ADVERSARIAL that no sane planner text contains. */
+const ADVERSARIAL_MARKERS = ["x'})", '`evil`', '"})', 'line\n', 'db.drop'] as const;
+
+export function verifyWritePlannerContract(name: string, makePlanner: () => WritePlanner): void {
+  describe(`WritePlanner contract: ${name}`, () => {
+    describe('wildcard delete (L-02; fixed twice in the archive)', () => {
+      it('the file scope is exactly MATCH (n:CPG {file:$file}) DELETE n with $file bound', () => {
+        const stmt = makePlanner().planScopeDelete({ kind: 'file', file: FILE });
+        expect(stmt.cypher.replaceAll(/\s+/g, '')).toBe('MATCH(n:CPG{file:$file})DELETEn');
+        expect(stmt.params).toEqual({ file: FILE });
+        expect(stmt.readOnly).toBe(false);
+      });
+
+      it('refuses an unbound, empty, root or malformed scope with UNSAFE_DELETE_REFUSED', () => {
+        const planner = makePlanner();
+        const bad: unknown[] = [
+          { kind: 'file', file: '' },
+          { kind: 'file', file: '.' },
+          { kind: 'file', file: undefined },
+          { kind: 'file', file: '/etc/passwd' },
+          { kind: 'file', file: 'src/../x.py' },
+          { kind: 'subtree', directory: '.' },
+          { kind: 'subtree', directory: '' },
+          { kind: 'subtree', directory: 'src/' },
+          { kind: 'whole-graph', reason: 'no token' },
+          { kind: 'whole-graph', confirm: 'yes', reason: 'wrong token' },
+          { kind: 'everything' },
+          undefined,
+        ];
+        for (const scope of bad) {
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately ill-typed input.
+          expect(codeOf(() => planner.planScopeDelete(scope as DeleteScope))).toBe(
+            'UNSAFE_DELETE_REFUSED',
+          );
+        }
+      });
+
+      it('a subtree scope matches on a segment boundary: app never matches application', () => {
+        const stmt = makePlanner().planScopeDelete({ kind: 'subtree', directory: wp('app') });
+        const bound = leaves(stmt.params)
+          .map((leaf) => leaf.value)
+          .filter((v): v is string => typeof v === 'string');
+        expect(bound.length).toBeGreaterThan(0);
+        expect(bound.some((v) => 'app/x.py'.startsWith(v))).toBe(true);
+        expect(bound.some((v) => 'application/x.py'.startsWith(v))).toBe(false);
+      });
+
+      it('whole-graph is planned only with the literal confirm token (INV-7)', () => {
+        const stmt = makePlanner().planScopeDelete({
+          kind: 'whole-graph',
+          confirm: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',
+          reason: 'rebuild',
+        });
+        expect(stmt.cypher).toMatch(/\bDELETE\b/);
+      });
+    });
+
+    it('DETACH DELETE appears in no statement of any op or scope (INV-5)', () => {
+      for (const stmt of everyStatement(makePlanner())) {
+        expect(stmt.cypher).not.toMatch(/DETACH/i);
+      }
+    });
+
+    it('the token DELETE appears only inside planScopeDelete output (INV-6)', () => {
+      const planner = makePlanner();
+      for (const op of ALL_OPS) {
+        const plan = planner.plan(op);
+        for (const stmt of plan.statements) {
+          expect(withoutScopeDelete(planner, plan, stmt.cypher)).not.toMatch(/\bDELETE\b/i);
+        }
+      }
+    });
+
+    it('replace-file and delete-file plan the file scope as destructive; the merges none', () => {
+      const planner = makePlanner();
+      expect(planner.plan(replaceOp()).destructive).toEqual({ kind: 'file', file: FILE });
+      expect(planner.plan(DELETE_OP).destructive).toEqual({ kind: 'file', file: FILE });
+      expect(planner.plan(FS_OP).destructive).toBeUndefined();
+      expect(planner.plan(SINGLETON_OP).destructive).toBeUndefined();
+    });
+
+    it('replace-file and delete-file are exactly ONE statement, every shape at once (INV-3)', () => {
+      const planner = makePlanner();
+      const many = replaceOp(
+        [
+          codeRow('TYPE_DECL', scoped(FILE, 'TYPE_DECL', 'C')),
+          codeRow('PARAM', scoped(FILE, 'PARAM', 'p')),
+          codeRow('MEMBER', scoped(FILE, 'MEMBER', 'm')),
+          codeRow('IMPORT', scoped(FILE, 'IMPORT', 'i')),
+          codeRow('UNKNOWN', scoped(FILE, 'UNKNOWN', 'u')),
+        ],
+        [edgeRow('INHERITS_FROM', 'TYPE_DECL', scoped(FILE, 'TYPE_DECL', 'C'), 'SYMBOL', 'lib.B')],
+      );
+      expect(planner.plan(many).statements).toHaveLength(1);
+      expect(planner.plan(DELETE_OP).statements).toHaveLength(1);
+    });
+
+    it('above maxRowsPerStatement (default 5000) replace-file throws CAPACITY, never chunks (INV-4)', () => {
+      const rows = Array.from({ length: 5001 }, (_, i) =>
+        codeRow('METHOD', scoped(FILE, 'METHOD', `m${String(i)}`)),
+      );
+      const op: WriteOp = {
+        kind: 'replace-file',
+        file: FILE,
+        seq: 1,
+        revision_id: 'r',
+        nodes: rows,
+        edges: [],
+      };
+      expect(codeOf(() => makePlanner().plan(op))).toBe('CAPACITY');
+      const atLimit: WriteOp = { ...op, nodes: rows.slice(0, 5000) };
+      expect(makePlanner().plan(atLimit).statements).toHaveLength(1);
+    });
+
+    it('unpruned MERGE: no null or undefined reaches any parameter (INV-11)', () => {
+      const planner = makePlanner();
+      const op = replaceOp(
+        [
+          {
+            label: 'SYMBOL',
+            key: 'lib.g',
+            properties: { fqn: 'lib.g', kind: null, doc: undefined },
+          },
+        ],
+        [edgeRow('DEFINES', 'MODULE', MODULE_ID, 'SYMBOL', 'lib.g', { note: null })],
+      );
+      const ops: WriteOp[] = [op, FS_OP, SINGLETON_OP];
+      for (const each of ops) {
+        for (const stmt of planner.plan(each).statements) {
+          const nullish = leaves(stmt.params).filter(
+            (l) => l.value === null || l.value === undefined,
+          );
+          expect(nullish).toEqual([]);
+        }
+      }
+    });
+
+    it('FILE.version is a read-modify-write bump, never pinned (MERGE+SET at 1)', () => {
+      const op = replaceOp();
+      const withVersion: WriteOp = {
+        ...op,
+        nodes: op.nodes.map((row) =>
+          row.label === 'FILE' ? { ...row, properties: { ...row.properties, version: 1 } } : row,
+        ),
+      };
+      for (const each of [op, withVersion]) {
+        const [stmt] = makePlanner().plan(each).statements;
+        expect(stmt?.cypher).toMatch(
+          /\.version\s*=\s*coalesce\(\s*\w+\.version\s*,\s*0\s*\)\s*\+\s*1/,
+        );
+        expect(keysOf(stmt?.params)).not.toContain('version');
+      }
+    });
+
+    describe('injection (INV-9, L-09)', () => {
+      it('adversarial values in keys, properties, paths and metadata never reach cypher text', () => {
+        const planner = makePlanner();
+        const evilFile = wp("src/x'}) DETACH DELETE n -- `b`.py");
+        const evilModule = scoped(evilFile, 'MODULE', '$root');
+        const props = Object.fromEntries(ADVERSARIAL.map((v, i) => [`p${String(i)}`, v]));
+        const ops: WriteOp[] = [
+          {
+            kind: 'replace-file',
+            file: evilFile,
+            seq: 1,
+            revision_id: ADVERSARIAL[0],
+            nodes: [
+              {
+                label: 'MODULE',
+                key: evilModule,
+                properties: { file: evilFile, ...props, 'k`}) DELETE n //': 1 },
+              },
+              ...ADVERSARIAL.map((fqn): NodeRow => ({
+                label: 'SYMBOL',
+                key: fqn,
+                properties: { fqn, ...props },
+              })),
+              { label: 'TAG', key: ADVERSARIAL[1], properties: { name: ADVERSARIAL[1] } },
+            ],
+            edges: ADVERSARIAL.map((fqn) =>
+              edgeRow('DEFINES', 'MODULE', evilModule, 'SYMBOL', fqn, props),
+            ),
+          },
+          { kind: 'delete-file', file: evilFile, seq: 2 },
+          {
+            kind: 'merge-filesystem',
+            directories: [
+              { label: 'DIRECTORY', key: 'src', properties: { path: 'src', ...props } },
+            ],
+            files: [{ label: 'FILE', key: evilFile, properties: { path: evilFile, ...props } }],
+            links: [edgeRow('HAS_ENTRY', 'DIRECTORY', 'src', 'FILE', evilFile, props)],
+            moves: [],
+            removals: [],
+          },
+          { kind: 'merge-singleton', metadata: { ...props, 'k`}) DELETE n //': ADVERSARIAL[0] } },
+        ];
+        for (const op of ops) {
+          const plan = planner.plan(op);
+          const bound = new Set(leaves(plan.statements.map((s) => s.params)).map((l) => l.value));
+          for (const stmt of plan.statements) {
+            for (const marker of [...ADVERSARIAL_MARKERS, 'k`})', '-- `b`']) {
+              expect(stmt.cypher).not.toContain(marker);
+            }
+          }
+          // The values travelled as parameters instead.
+          expect([...ADVERSARIAL, evilFile].some((v) => bound.has(v))).toBe(true);
+        }
+        const scope = planner.planScopeDelete({ kind: 'file', file: evilFile });
+        expect(scope.cypher).not.toContain("x'})");
+        expect(scope.params).toEqual({ file: evilFile });
+      });
+
+      it('a label or edge type outside the schema allowlist is STRUCTURAL_TOKEN_REJECTED', () => {
+        const planner = makePlanner();
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately ill-typed input.
+        const evilLabel = 'METHOD) DETACH DELETE n //' as NodeRow['label'];
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately ill-typed input.
+        const evilType = 'CALLS]->() DELETE n //' as EdgeRow['type'];
+        expect(
+          codeOf(() => planner.plan(replaceOp([{ label: evilLabel, key: 'k', properties: {} }]))),
+        ).toBe('STRUCTURAL_TOKEN_REJECTED');
+        expect(
+          codeOf(() =>
+            planner.plan(
+              replaceOp([], [edgeRow(evilType, 'MODULE', MODULE_ID, 'SYMBOL', 'lib.g')]),
+            ),
+          ),
+        ).toBe('STRUCTURAL_TOKEN_REJECTED');
+        expect(planner.allowedLabels).toEqual(NODE_LABELS.map((s) => s.label));
+        expect(planner.allowedEdgeTypes).toEqual(EDGE_TYPES.map((s) => s.type));
+      });
+    });
+
+    it('overlay-in-replace: an overlay row or edge in plan() is OWNERSHIP_VIOLATION (INV-10)', () => {
+      const planner = makePlanner();
+      const community: NodeRow = { label: 'COMMUNITY', key: 'c1', properties: { id: 'c1' } };
+      expect(codeOf(() => planner.plan(replaceOp([community])))).toBe('OWNERSHIP_VIOLATION');
+      expect(
+        codeOf(() =>
+          planner.plan(
+            replaceOp([], [edgeRow('MEMBER_OF', 'METHOD', METHOD_ID, 'COMMUNITY', 'c1')]),
+          ),
+        ),
+      ).toBe('OWNERSHIP_VIOLATION');
+    });
+
+    it('CYPHER timeout= appears nowhere; every statement carries timeoutMs, writes are not readOnly (INV-18)', () => {
+      for (const stmt of everyStatement(makePlanner())) {
+        expect(stmt.cypher).not.toMatch(/CYPHER\s+timeout/i);
+        expect(stmt.cypher).not.toMatch(/timeout\s*=/i);
+        expect(Number.isSafeInteger(stmt.timeoutMs) && stmt.timeoutMs > 0).toBe(true);
+        expect(stmt.readOnly).toBe(false);
+      }
+    });
+
+    it('edge endpoints match on :CPG{id} or a declared key with a WITH barrier between MATCHes (INV-22)', () => {
+      const planner = makePlanner();
+      const coLabelled = NODE_LABELS.filter((s) => s.cpgCoLabel).map((s) => s.label);
+      for (const op of [replaceOp(), FS_OP]) {
+        const plan = planner.plan(op);
+        for (const stmt of plan.statements) {
+          const text = withoutScopeDelete(planner, plan, stmt.cypher);
+          // A MATCH pattern names a property map (no bare label scan) ...
+          expect(text).not.toMatch(/MATCH\s*\(\w*:\w+\)/);
+          // ... never a co-labelled kind label (those match on :CPG {id}) ...
+          for (const label of coLabelled) {
+            expect(text).not.toMatch(new RegExp(`MATCH\\s*\\(\\w*:${label}\\b`));
+          }
+          // ... and two MATCHes are never adjacent.
+          expect(text).not.toMatch(/MATCH\s*\([^)]*\)\s*MATCH/);
+        }
+      }
+    });
+
+    it('plan() leaves the op untouched', () => {
+      const op = replaceOp(
+        [{ label: 'SYMBOL', key: 'lib.g', properties: { fqn: 'lib.g', kind: null } }],
+        [],
+      );
+      const before = structuredClone(op);
+      makePlanner().plan(op);
+      expect(op).toEqual(before);
+    });
+  });
+}

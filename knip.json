@@ -42,6 +42,11 @@
       "project": ["src/**/*.ts"]
     },
     "packages/store": {
+      // test/support: the FalkorDB integration harness and the shared contract suites (U5.1.3),
+      // imported by src/**/*.test.ts only.
+      "project": ["src/**/*.ts", "test/**/*.ts"]
+    },
+    "packages/falkordb-service": {
       "project": ["src/**/*.ts"]
     },
     "apps/cli": {

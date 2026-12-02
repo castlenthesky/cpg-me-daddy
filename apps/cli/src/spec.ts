@@ -114,9 +114,16 @@ export const COMMANDS: readonly CommandSpec[] = [
     'query',
     'run a read-only query against the graph',
     'read',
-    [format('text', 'json'), ...store, { name: 'timeout', type: 'string', summary: 'ms' }],
+    [
+      workspace,
+      config,
+      format('text', 'json'),
+      ...store,
+      { name: 'timeout', type: 'string', summary: 'ms; default queryTimeoutMs from the config' },
+    ],
     {
-      positionals: [{ name: 'cypher', summary: 'query text (or a document on stdin)' }],
+      // SEAT: the query as a document on stdin (stdin: 'optional-document'); the positional is required.
+      positionals: [{ name: 'cypher', summary: 'the read-only Cypher query' }],
       stdin: 'optional-document',
     },
   ),
@@ -148,9 +155,14 @@ export const COMMANDS: readonly CommandSpec[] = [
       stdout: 'none',
     },
   ),
-  cmd('doctor', 'diagnose the installation and the store', 'none', [format('text', 'json')], {
-    positionals: [],
-  }),
+  // U5.2.1: exit 3 on a failing check (C-CLI EXIT: verify/doctor only).
+  cmd(
+    'doctor',
+    'diagnose the installation and the store; exit 3 on a failing check',
+    'none',
+    [workspace, config, format('text', 'json'), ...store],
+    { positionals: [] },
+  ),
   cmd('config', 'print the resolved config with the layer and source of every key', 'none', [
     workspace,
     config,

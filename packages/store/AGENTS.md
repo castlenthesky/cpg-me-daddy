@@ -1,7 +1,16 @@
 # packages/store: agent notes
 
-Status: the C-STORE types, StoreError and `toWriteOp` (U6a.3-1, controller decision 97). The Cypher planner,
-FalkorStore and bootstrap are U5; see `docs/outline/07-milestones.yaml`.
-Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
+Status: the C-STORE types, StoreError and `toWriteOp` (U6a.3-1, controller decision 97). The FalkorDB tier
+(`src/falkor/`: the Cypher planner, bootstrap, the error mapping, FalkorStore, `openCpgStore`, cpg's FalkorDB config)
+is the U5 skeleton: each stub is labelled REAL / PASSTHROUGH / SEAT; see `docs/outline/07-milestones.yaml` U5.
+Layout and rules: `docs/outline/03-architecture.md` §2 and §12. Root `AGENTS.md` applies.
 
-- No host SDK.
+- No host SDK. No env reads: cpg's store settings arrive as a `CpgStoreConfig`.
+- `src/falkor/` talks to FalkorDB only through `FalkorGraphClient` (`src/falkor/types.ts`); only `open.ts` (and the
+  config) import `@cpg/falkordb-service`.
+- No statement contains DETACH DELETE; `planScopeDelete` is the only DELETE emitter; values reach Cypher only as
+  parameters.
+- FalkorStore is the GraphStore half only: its GraphSink half is `packages/engine/src/falkor-sink.ts`, because
+  `@cpg/sink` depends on this package (a sink import here would be a cycle).
+- `test/support/` holds the FalkorDB integration harness (refuses any instance but cpg-test on 6381) and the
+  shared contract suites. Never connect to 6379.

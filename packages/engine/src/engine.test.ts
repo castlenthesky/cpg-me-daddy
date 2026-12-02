@@ -3,8 +3,9 @@
 // (NullGraphStore backs --dry-run). Revision ids are an independent sha256 of the bytes.
 // U2c.2 (BMO-41, owner decision 5a): createEngine builds its own sinks from the consumer switches.
 // The memory store is always on (03-architecture §8); `memoryStore` substitutes its instance so a
-// test can record it; `sinks` are host-adapter sinks, written after it. falkor (U5) and vscode (U3)
-// are SEATs that connect() refuses before opening anything; inspect is built (U2b.1 part 3b).
+// test can record it; `sinks` are host-adapter sinks, written after it. vscode (U3) builds nothing in
+// the engine; inspect is built (U2b.1 part 3b); falkor (U5.2.1) opens FalkorDB on connect through
+// EngineDeps.openFalkor (faked here: nothing dials a port) and writes it after memory.
 
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -605,30 +606,6 @@ describe('createEngine builds its sinks from the consumer switches (owner decisi
     });
   });
 
-  it.each([
-    ['store falkor', { store: 'falkor' }, /consumers\.store falkor.*FalkorStore.*U5/],
-  ] as const)(
-    '%s: connect refuses with a labelled SEAT and opens no sink',
-    async (_name, consumers, message) => {
-      const log: string[] = [];
-      const memory = recording('memory', undefined, log);
-      const host = recording('host', undefined, log);
-      const engine = engineWith({ memory: memory.sink, sinks: [host.sink], consumers });
-      await expect(engine.connect(TARGET, { readOnly: false })).rejects.toThrow(/^SEAT: /);
-      await expect(engine.connect(TARGET, { readOnly: false })).rejects.toThrow(message);
-      expect(log).toEqual([]);
-      // round two (review a3): only the switch that is on is named
-      const refusal = await engine.connect(TARGET, { readOnly: false }).then(
-        () => '',
-        (e: unknown) => String(e),
-      );
-      const named = ['consumers.store', 'consumers.inspect', 'consumers.vscode'].filter((k) =>
-        refusal.includes(k),
-      );
-      expect(named).toHaveLength(1);
-    },
-  );
-
   // round two (review a2): host sinks alone never replace the always-on memory store
   it('host sinks without a memoryStore: the engine still builds its memory store, first', async () => {
     const root = await tree({ 'm.py': '' });
@@ -653,19 +630,6 @@ describe('createEngine builds its sinks from the consumer switches (owner decisi
       null,
     );
     expect(verified.consumers).toEqual(['memory']);
-  });
-
-  it('only a switch that is not built is named in the refusal: falkor, never vscode or inspect', async () => {
-    const engine = engineWith({ consumers: { store: 'falkor', inspect: true, vscode: true } });
-    const refusal = await engine.connect(TARGET, { readOnly: true }).then(
-      () => '',
-      (e: unknown) => String(e),
-    );
-    expect(refusal).toContain('consumers.store');
-    // U2b.1 part 3b: the inspector is built, so it is never named (stop-list 44, the engine copy)
-    expect(refusal).not.toContain('consumers.inspect');
-    // Decision 25: the panel lives in the VS Code host, so the engine has nothing to build for it.
-    expect(refusal).not.toContain('consumers.vscode');
   });
 
   // Decision 25 (03-architecture §11): the extension passes `consumers { vscode: true }`.

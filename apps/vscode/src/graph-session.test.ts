@@ -449,7 +449,10 @@ function setUp(over: SetUp = {}) {
     createEngine: (config) => {
       engines.push(config);
       const n = engines.length;
-      const real = createEngine(config);
+      // U5.2.1: consumers.store falkor opens FalkorDB on connect; none runs here (nothing dials a port).
+      const real = createEngine(config, {
+        openFalkor: () => Promise.reject(new Error('no FalkorDB in this test')),
+      });
       const connect: CpgEngine['connect'] = async (target, opts) => {
         connects.push([target, opts]);
         const opened = await real.connect(target, opts);
@@ -1212,9 +1215,14 @@ describe('what the watch says (decision 74)', () => {
     );
     await s.session.openGraph();
     expect(s.messages.slice(2)).toEqual([
-      'error: CPG: cannot open the graph store: SEAT: not built yet: consumers.store falkor (FalkorStore, U5)',
+      'error: CPG: cannot open the graph store: cannot open FalkorDB at 127.0.0.1:6382/cpg: no FalkorDB in this test',
     ]);
     expect([s.closes, s.page().graphs.length]).toEqual([[1], 1]);
+    // The store settings reach the engine only when the switch is falkor (defaults: remote, 30000).
+    expect(s.engines.map((config) => config.store)).toEqual([
+      undefined,
+      { mode: 'remote', queryTimeoutMs: 30_000 },
+    ]);
     await rm(join(root, CONFIG));
     expect(await s.verified()).toBe(NOT_DRAWN);
   });

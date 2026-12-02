@@ -1,0 +1,619 @@
+// The Cypher planner (U5.1.1, planner module): WriteOp -> parameterized statements. Ported from
+// 27361a3 packages/engine/src/store/cypher.ts (planDelta/planFilesystem) and adapted to today's
+// WriteOp (NodeRow/EdgeRow, WorkspacePath, seq, revision_id, merge-filesystem, merge-singleton).
+// Pure: no client, no I/O.
+//
+// REAL: createCypherPlanner: plan() for replace-file, delete-file, merge-filesystem (directories,
+//   files, HAS_ENTRY links) and merge-singleton; planScopeDelete; allowedLabels/allowedEdgeTypes.
+// SEAT (each throws `not yet implemented (<story>)`):
+//   - planOverlay (U10): the overlay job's own plan.
+//   - merge-filesystem moves and removals (U5.1.1 follow-up): removing a FILE/DIRECTORY node needs a
+//     DELETE no DeleteScope expresses today (the file scope deletes the :CPG subgraph only), and
+//     INV-6 forbids a DELETE outside planScopeDelete. MemoryStore's moves are a SEAT too.
+// SEAT (no throw, clause absent): the INV-25 orphan sweep. replace-file/delete-file statements do
+//   not sweep orphaned SYMBOLs yet, so a store over this planner must not report removedSymbolIds.
+//   When it lands, the statement RETURNs the swept SYMBOL ids as a column named `removedSymbolIds`
+//   (string[]): falkor-store.ts collects that column from the reply (a convention between the two).
+
+import type { EdgeType, EdgeTypeSpec, NodeLabel, NodeLabelSpec } from '@cpg/model';
+import {
+  EDGE_TYPES,
+  edgeSpec,
+  isWorkspacePath,
+  makeNodeId,
+  NODE_LABELS,
+  nodeSpec,
+  WORKSPACE_ROOT,
+} from '@cpg/model';
+import type {
+  CypherStatement,
+  DeleteScope,
+  EdgeRow,
+  NodeRow,
+  OverlayBatch,
+  Properties,
+  WriteOp,
+  WritePlan,
+  WritePlanner,
+} from '../contract';
+import { storeError } from '../error';
+import { notImplemented } from './not-implemented';
+import type { CypherPlannerOptions } from './types';
+
+const DEFAULT_PLANNER_TIMEOUT_MS = 30_000;
+export const DEFAULT_MAX_ROWS_PER_STATEMENT = 5000;
+const DEFAULT_FILESYSTEM_CHUNK_ROWS = 5000;
+export const WHOLE_GRAPH_CONFIRM = 'I_AM_DROPPING_THE_ENTIRE_GRAPH';
+
+/**
+ * The FILE properties holding the code tier's record (MemoryStore keeps it beside the graph):
+ * FileState.seq is FILE[FILE_CODE_SEQ] (-1 when absent); the revision the code nodes were written at
+ * is FILE[FILE_CODE_REVISION] (removed by delete-file). Distinct from the walker's FILE.revision_id,
+ * which FileState.revision_id reads and delete-file keeps.
+ */
+export const FILE_CODE_SEQ = 'code_seq';
+export const FILE_CODE_REVISION = 'code_revision_id';
+
+const FILE_CODE_OWNED_PROPS: ReadonlySet<string> = new Set(
+  NODE_LABELS.filter((spec) => spec.label === 'FILE').flatMap((spec) =>
+    spec.properties.filter((prop) => prop.owner === 'code').map((prop) => prop.name),
+  ),
+);
+
+type ReplaceFileOp = Extract<WriteOp, { kind: 'replace-file' }>;
+type DeleteFileOp = Extract<WriteOp, { kind: 'delete-file' }>;
+type MergeFilesystemOp = Extract<WriteOp, { kind: 'merge-filesystem' }>;
+
+function positiveInt(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new RangeError(
+      `createCypherPlanner: ${name} must be a positive integer, got ${String(value)}`,
+    );
+  }
+  return value;
+}
+
+/** Drops null/undefined values and the key properties (they live in the MERGE pattern). INV-11. */
+function prune(properties: Properties, drop: readonly string[] = []): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(properties)) {
+    if (value === null || value === undefined || drop.includes(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+function chunk<T>(rows: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size));
+  return out;
+}
+
+/** Buckets in first-appearance order; never an empty bucket. */
+function groupBy<T>(items: readonly T[], keyOf: (item: T) => string): [T, ...T[]][] {
+  const groups = new Map<string, [T, ...T[]]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const bucket = groups.get(key);
+    if (bucket === undefined) groups.set(key, [item]);
+    else bucket.push(item);
+  }
+  return [...groups.values()];
+}
+
+/** The schema's spec for `label`, or STRUCTURAL_TOKEN_REJECTED (the allowlist, L-09). */
+function requireNodeSpec(label: unknown): NodeLabelSpec {
+  const spec = typeof label === 'string' ? nodeSpec(label) : undefined;
+  if (spec === undefined) {
+    throw storeError('STRUCTURAL_TOKEN_REJECTED', `not a schema node label: ${String(label)}`);
+  }
+  return spec;
+}
+
+function requireEdgeSpec(type: unknown): EdgeTypeSpec {
+  const spec = typeof type === 'string' ? edgeSpec(type) : undefined;
+  if (spec === undefined) {
+    throw storeError('STRUCTURAL_TOKEN_REJECTED', `not a schema edge type: ${String(type)}`);
+  }
+  return spec;
+}
+
+/** The single property a label is keyed on (META_DATA has none and is never a row or endpoint). */
+function singleKey(spec: NodeLabelSpec): string {
+  const [key] = spec.key;
+  if (key === undefined || spec.key.length !== 1) {
+    throw storeError('WRITE_SHAPE_VIOLATION', `${spec.label} has no single-property key`);
+  }
+  return key;
+}
+
+interface EndpointShape {
+  readonly matchLabel: string;
+  readonly keyProp: string;
+}
+
+/** `:CPG {id}` when co-labelled, else the label's own declared key; never a bare kind label (INV-22). */
+function endpointShape(spec: NodeLabelSpec): EndpointShape {
+  if (spec.cpgCoLabel) return { matchLabel: 'CPG', keyProp: 'id' };
+  return { matchLabel: spec.label, keyProp: singleKey(spec) };
+}
+
+/** A WorkspacePath other than the root. */
+function validFile(file: unknown): file is string {
+  return typeof file === 'string' && isWorkspacePath(file) && file !== WORKSPACE_ROOT;
+}
+
+function validSeq(seq: unknown): boolean {
+  return typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0;
+}
+
+interface NodeGroup {
+  readonly spec: NodeLabelSpec;
+  readonly rows: readonly NodeRow[];
+}
+
+interface EdgeGroup {
+  readonly spec: EdgeTypeSpec;
+  readonly from: EndpointShape;
+  readonly to: EndpointShape;
+  readonly rows: readonly EdgeRow[];
+}
+
+/** One UNWIND clause for a node group: CREATE for delete-create, MERGE on the key for merge-on-key. */
+function nodeClause(spec: NodeLabelSpec, param: string): string {
+  const keyProp = singleKey(spec);
+  const labels = spec.cpgCoLabel ? `CPG:${spec.label}` : spec.label;
+  const verb = spec.write === 'delete-create' ? 'CREATE' : 'MERGE';
+  return `UNWIND $${param} AS row ${verb} (n:${labels} {${keyProp}: row.key}) SET n += row.props`;
+}
+
+function nodeParamRows(spec: NodeLabelSpec, rows: readonly NodeRow[]): unknown[] {
+  const keyProp = singleKey(spec);
+  return rows.map((row) => ({ key: row.key, props: prune(row.properties, [keyProp]) }));
+}
+
+/**
+ * One UNWIND clause for an edge group, endpoints matched on their indexed key with the `WITH s, row`
+ * barrier between the two MATCHes (INV-22; `carried` variables, e.g. the replace-file's `f`, ride
+ * the barrier). Every edge MERGEs on (source, type, target) with a null-pruned `SET r +=`, as
+ * MemoryStore merges an edge row (INV-24): rows repeating a triple merge.
+ * The endpoints are OPTIONAL MATCHes on purpose: a missing endpoint binds null and the MERGE fails
+ * the whole statement with "Failed to create relationship; endpoint was not found", which FalkorDB
+ * rolls back (checked on cpg-test, falkordb v4.20.4) and toStoreError maps to WRITE_SHAPE_VIOLATION,
+ * as MemoryStore rejects a dangling edge. A plain MATCH would drop the row silently (applied:true
+ * with the edge missing).
+ */
+function edgeClause(group: EdgeGroup, param: string, carried: readonly string[] = []): string {
+  const { from, to, spec } = group;
+  return (
+    `UNWIND $${param} AS row ` +
+    `OPTIONAL MATCH (s:${from.matchLabel} {${from.keyProp}: row.from}) ` +
+    `WITH ${[...carried, 's', 'row'].join(', ')} ` +
+    `OPTIONAL MATCH (t:${to.matchLabel} {${to.keyProp}: row.to}) ` +
+    `MERGE (s)-[r:${spec.type}]->(t) SET r += row.props`
+  );
+}
+
+/**
+ * The code tier's seq guard (INV-13) inside the write statement itself, so the check and the write
+ * are one atomic statement (no read-then-write race between two writers). replace-file: the FILE
+ * must exist and hold a lower code_seq, else no row flows and nothing is written. delete-file: as
+ * replace-file, except that a missing FILE passes (a delete-file needs no FILE, as in MemoryStore).
+ * The delete guard filters by UNWINDing a one-or-zero-element list, never `WITH f WHERE f IS NULL
+ * OR ...`: on falkordb v4.20.4 that WHERE after an OPTIONAL MATCH did NOT stop the delete behind it
+ * (checked on cpg-test: a stale delete-file still deleted the file's nodes).
+ */
+const REPLACE_GUARD = `MATCH (f:FILE {path: $file}) WHERE coalesce(f.${FILE_CODE_SEQ}, -1) < $seq WITH f`;
+const DELETE_GUARD =
+  'OPTIONAL MATCH (f:FILE {path: $file}) WITH f ' +
+  `UNWIND CASE WHEN f IS NULL OR coalesce(f.${FILE_CODE_SEQ}, -1) < $seq THEN [1] ELSE [] END AS _ok`;
+
+function edgeParamRows(rows: readonly EdgeRow[]): unknown[] {
+  return rows.map((row) => ({ from: row.fromKey, to: row.toKey, props: prune(row.properties) }));
+}
+
+/** Groups edge rows by (type, resolved endpoint shapes); checks tokens and declared endpoints. */
+function groupEdges(
+  edges: readonly EdgeRow[],
+  check: (row: EdgeRow, spec: EdgeTypeSpec) => void,
+): EdgeGroup[] {
+  const keyed = edges.map((row) => {
+    const spec = requireEdgeSpec(row.type);
+    const fromSpec = requireNodeSpec(row.fromLabel);
+    const toSpec = requireNodeSpec(row.toLabel);
+    if (typeof row.fromKey !== 'string' || typeof row.toKey !== 'string') {
+      throw storeError('WRITE_SHAPE_VIOLATION', `${spec.type} edge row without endpoint keys`);
+    }
+    check(row, spec);
+    if (!spec.from.includes(fromSpec.label) || !spec.to.includes(toSpec.label)) {
+      throw storeError(
+        'WRITE_SHAPE_VIOLATION',
+        `${spec.type} may not run ${fromSpec.label} -> ${toSpec.label}`,
+      );
+    }
+    const from = endpointShape(fromSpec);
+    const to = endpointShape(toSpec);
+    const key = `${spec.type}|${from.matchLabel}.${from.keyProp}|${to.matchLabel}.${to.keyProp}`;
+    return { key, spec, from, to, row };
+  });
+  return groupBy(keyed, (item) => item.key).map((items) => {
+    const [head] = items;
+    return { spec: head.spec, from: head.from, to: head.to, rows: items.map((i) => i.row) };
+  });
+}
+
+function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
+  if (spec.ownership === 'overlay') {
+    throw storeError(
+      'OWNERSHIP_VIOLATION',
+      `${what} is overlay-owned: only planOverlay writes it (INV-10)`,
+    );
+  }
+}
+
+/**
+ * The C-STORE WritePlanner over FalkorDB Cypher. Defaults: timeoutMs 30000, maxRowsPerStatement
+ * 5000, filesystemChunkRows 5000; a non-positive or non-integer option is a RangeError.
+ *
+ * - replace-file: EXACTLY one statement (INV-3): the seq guard (FILE exists, code_seq < $seq),
+ *   planScopeDelete's file-scope delete, the guard again (the delete's aggregate barrier yields a
+ *   row whatever the guard said, so the guard is re-checked before any write), then one
+ *   UNWIND clause per node label (CREATE for delete-create, MERGE on the declared key for
+ *   merge-on-key; the key out of and null/undefined pruned from the SET map, INV-11), then one per
+ *   edge group (type + resolved endpoint shapes, `WITH s, row` barrier, INV-22), each clause closed
+ *   by a `WITH f, count(*)` barrier, then the FILE: its code-owned row properties, status 'ready',
+ *   `version = coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, RETURN version.
+ *   No row back = nothing was written (no FILE, or a stale seq); the store decides which. A missing
+ *   edge endpoint fails the statement (see edgeClause). Rows (nodes + edges) above maxRowsPerStatement -> CAPACITY (INV-4).
+ *   destructive = the file scope.
+ * - delete-file: one statement: the seq guard (no FILE, or code_seq < $seq), the file-scope delete,
+ *   the guard again, then FILE_CODE_SEQ set and FILE_CODE_REVISION removed on the FILE when one
+ *   exists, RETURN seq. No row back = a stale seq, nothing written. destructive = the file scope.
+ * - merge-filesystem: DIRECTORY then FILE MERGE-on-path statements, then HAS_ENTRY links grouped by
+ *   endpoint shape; each chunked at filesystemChunkRows. Removing '.' -> UNSAFE_DELETE_REFUSED;
+ *   moves/removals are a SEAT.
+ * - merge-singleton: `MERGE (m:META_DATA) SET m += $metadata`, metadata pruned.
+ * - Unknown label/type -> STRUCTURAL_TOKEN_REJECTED; overlay -> OWNERSHIP_VIOLATION (INV-10);
+ *   DIRECTORY/META_DATA rows, HAS_ENTRY edges, a foreign file-owned row, a FILE row naming another
+ *   file or a filesystem-owned property, or an edge endpoint that is not this op's row, an identity
+ *   node or this file's FILE -> OWNERSHIP_VIOLATION (INV-12, L-03); duplicate rows, identity key
+ *   mismatch, undeclared endpoints, bad path/seq -> WRITE_SHAPE_VIOLATION.
+ * - Every value is a parameter (INV-9); labels/types come from the schema spec, never the row.
+ *   No DETACH DELETE (INV-5); only planScopeDelete writes DELETE (INV-6). Every statement carries
+ *   timeoutMs and readOnly false. The op is never mutated.
+ */
+export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlanner {
+  // REAL (planOverlay, merge-filesystem moves/removals and the INV-25 sweep are SEATs; see header)
+  const timeoutMs = positiveInt(opts.timeoutMs, DEFAULT_PLANNER_TIMEOUT_MS, 'timeoutMs');
+  const maxRows = positiveInt(
+    opts.maxRowsPerStatement,
+    DEFAULT_MAX_ROWS_PER_STATEMENT,
+    'maxRowsPerStatement',
+  );
+  const chunkRows = positiveInt(
+    opts.filesystemChunkRows,
+    DEFAULT_FILESYSTEM_CHUNK_ROWS,
+    'filesystemChunkRows',
+  );
+
+  const statement = (cypher: string, params: Record<string, unknown>): CypherStatement => ({
+    cypher,
+    params,
+    timeoutMs,
+    readOnly: false,
+  });
+
+  /** The ONLY emitter of the token DELETE (INV-6). Every scope binds its parameter. */
+  function planScopeDelete(scope: DeleteScope): CypherStatement {
+    // A JS caller can pass anything; the union is checked at runtime too.
+    const loose = scope as Partial<Record<string, unknown>> | null | undefined;
+    switch (loose?.['kind']) {
+      case 'file': {
+        const file = loose['file'];
+        if (!validFile(file)) {
+          throw storeError('UNSAFE_DELETE_REFUSED', `invalid file scope: ${String(file)}`);
+        }
+        return statement('MATCH (n:CPG {file: $file}) DELETE n', { file });
+      }
+      case 'subtree': {
+        // Segment boundary: the prefix ends in '/', so `app` never matches `application/...`.
+        const directory = loose['directory'];
+        if (!validFile(directory)) {
+          throw storeError(
+            'UNSAFE_DELETE_REFUSED',
+            `invalid subtree scope: ${String(directory)} (the root is whole-graph)`,
+          );
+        }
+        return statement('MATCH (n:CPG) WHERE n.file STARTS WITH $prefix DELETE n', {
+          prefix: `${directory}/`,
+        });
+      }
+      case 'whole-graph': {
+        // allowDropGraph is the store's check (INV-7); the confirm token is checked here too.
+        const reason = loose['reason'];
+        if (
+          loose['confirm'] !== WHOLE_GRAPH_CONFIRM ||
+          typeof reason !== 'string' ||
+          reason.length === 0
+        ) {
+          throw storeError(
+            'UNSAFE_DELETE_REFUSED',
+            'whole-graph needs the confirm token and a reason',
+          );
+        }
+        return statement('MATCH (n) DELETE n', {});
+      }
+      default:
+        throw storeError('UNSAFE_DELETE_REFUSED', 'unknown delete scope');
+    }
+  }
+
+  function planReplaceFile(op: ReplaceFileOp): WritePlan {
+    if (!validFile(op.file)) {
+      throw storeError('WRITE_SHAPE_VIOLATION', `invalid file path: ${String(op.file)}`);
+    }
+    if (!validSeq(op.seq)) {
+      throw storeError('WRITE_SHAPE_VIOLATION', `invalid seq: ${String(op.seq)}`);
+    }
+    if (typeof op.revision_id !== 'string') {
+      throw storeError('WRITE_SHAPE_VIOLATION', 'replace-file needs a revision_id');
+    }
+    const file = op.file;
+    const prefix = `${makeNodeId({ form: 'file', path: op.file })}:`;
+
+    // Rows: tokens, ownership (INV-10, INV-12, L-03), duplicates. FILE rows fold into the FILE SET.
+    const seen = new Set<string>();
+    const ownRowKeys = new Set<string>();
+    const nodeRows: { readonly spec: NodeLabelSpec; readonly row: NodeRow }[] = [];
+    let fileProps: Record<string, unknown> = {};
+    for (const row of op.nodes) {
+      const spec = requireNodeSpec(row.label);
+      rejectOverlay(spec, `node label ${spec.label}`);
+      const rowKey = JSON.stringify([spec.label, row.key]);
+      if (seen.has(rowKey)) {
+        throw storeError('WRITE_SHAPE_VIOLATION', `duplicate node row: ${spec.label} ${row.key}`);
+      }
+      seen.add(rowKey);
+      if (spec.ownership === 'file-owned') {
+        if (
+          typeof row.key !== 'string' ||
+          !row.key.startsWith(prefix) ||
+          row.properties['file'] !== file
+        ) {
+          throw storeError(
+            'OWNERSHIP_VIOLATION',
+            `file-owned row ${spec.label} ${row.key} does not belong to ${file}`,
+          );
+        }
+        ownRowKeys.add(row.key);
+        nodeRows.push({ spec, row });
+      } else if (spec.ownership === 'identity') {
+        if (typeof row.key !== 'string' || row.properties[singleKey(spec)] !== row.key) {
+          throw storeError(
+            'WRITE_SHAPE_VIOLATION',
+            `identity row ${spec.label} key mismatch: ${row.key}`,
+          );
+        }
+        nodeRows.push({ spec, row });
+      } else if (spec.label === 'FILE') {
+        if (row.key !== file) {
+          throw storeError('OWNERSHIP_VIOLATION', `FILE row ${row.key} does not match ${file}`);
+        }
+        for (const prop of Object.keys(row.properties)) {
+          if (!FILE_CODE_OWNED_PROPS.has(prop)) {
+            throw storeError(
+              'OWNERSHIP_VIOLATION',
+              `FILE row may only name code-owned properties, got ${prop}`,
+            );
+          }
+        }
+        // status and version are the statement's own (a row's version would pin the bump).
+        fileProps = { ...fileProps, ...prune(row.properties, ['status', 'version']) };
+      } else {
+        throw storeError(
+          'OWNERSHIP_VIOLATION',
+          `disallowed row label in replace-file: ${spec.label}`,
+        );
+      }
+    }
+
+    const edgeGroups = groupEdges(op.edges, (row, spec) => {
+      rejectOverlay(spec, `edge type ${spec.type}`);
+      if (spec.ownership !== 'file-owned' && spec.ownership !== 'identity') {
+        throw storeError(
+          'OWNERSHIP_VIOLATION',
+          `disallowed edge type in replace-file: ${spec.type}`,
+        );
+      }
+      // Cross-file travels through SYMBOL only (L-03): each endpoint is a row of this op, an
+      // identity node, or this file's FILE.
+      const ends: readonly (readonly [string, string])[] = [
+        [row.fromLabel, row.fromKey],
+        [row.toLabel, row.toKey],
+      ];
+      for (const [label, key] of ends) {
+        const endSpec = requireNodeSpec(label);
+        const allowed =
+          endSpec.ownership === 'identity' ||
+          (endSpec.label === 'FILE' && key === file) ||
+          (endSpec.ownership === 'file-owned' && ownRowKeys.has(key));
+        if (!allowed) {
+          throw storeError(
+            'OWNERSHIP_VIOLATION',
+            `edge endpoint outside file scope: ${label}(${key}) on ${spec.type}`,
+          );
+        }
+      }
+    });
+
+    const rowCount = op.nodes.length + op.edges.length;
+    if (rowCount > maxRows) {
+      throw storeError(
+        'CAPACITY',
+        `${file}: ${String(rowCount)} rows exceed maxRowsPerStatement ${String(maxRows)} (INV-4: never chunked)`,
+      );
+    }
+
+    const scope: DeleteScope = { kind: 'file', file: op.file };
+    const scopeDelete = planScopeDelete(scope);
+    const params: Record<string, unknown> = { ...scopeDelete.params, seq: op.seq };
+    const parts: string[] = [
+      REPLACE_GUARD,
+      scopeDelete.cypher,
+      'WITH count(*) AS _deleted',
+      REPLACE_GUARD,
+    ];
+
+    const nodeGroups: NodeGroup[] = groupBy(nodeRows, (entry) => entry.spec.label).map(
+      (entries) => ({
+        spec: entries[0].spec,
+        rows: entries.map((entry) => entry.row),
+      }),
+    );
+    nodeGroups.forEach((group, index) => {
+      const name = `nodes${String(index)}`;
+      params[name] = nodeParamRows(group.spec, group.rows);
+      parts.push(nodeClause(group.spec, name), `WITH f, count(*) AS _${name}`);
+    });
+    edgeGroups.forEach((group, index) => {
+      const name = `edges${String(index)}`;
+      params[name] = edgeParamRows(group.rows);
+      parts.push(edgeClause(group, name, ['f']), `WITH f, count(*) AS _${name}`);
+    });
+
+    // SEAT: INV-25 orphan sweep (U5.1.1 follow-up). No clause yet: a correct single-statement,
+    // DETACH-free, repeat-until-fixpoint sweep needs EXPLAIN and live verification on cpg-test.
+
+    // FILE: the code-owned half, status, a read-modify-write version bump (never MERGE+SET pinned
+    // at 1), and the code tier's record.
+    params['fileProps'] = fileProps;
+    params['status'] = 'ready';
+    params['revision_id'] = op.revision_id;
+    parts.push(
+      'SET f += $fileProps, f.status = $status, f.version = coalesce(f.version, 0) + 1, ' +
+        `f.${FILE_CODE_SEQ} = $seq, f.${FILE_CODE_REVISION} = $revision_id ` +
+        'RETURN f.version AS version',
+    );
+
+    return { statements: [statement(parts.join(' '), params)], destructive: scope };
+  }
+
+  function planDeleteFile(op: DeleteFileOp): WritePlan {
+    if (!validFile(op.file)) {
+      throw storeError('WRITE_SHAPE_VIOLATION', `invalid file path: ${String(op.file)}`);
+    }
+    if (!validSeq(op.seq)) {
+      throw storeError('WRITE_SHAPE_VIOLATION', `invalid seq: ${String(op.seq)}`);
+    }
+    const scope: DeleteScope = { kind: 'file', file: op.file };
+    const scopeDelete = planScopeDelete(scope);
+    // SEAT: INV-25 orphan sweep (see planReplaceFile).
+    const cypher =
+      `${DELETE_GUARD} ${scopeDelete.cypher} WITH count(*) AS _deleted ${DELETE_GUARD} ` +
+      // FOREACH: SET on a null f (no FILE) is an error on FalkorDB, not a no-op.
+      `FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
+      `SET x.${FILE_CODE_SEQ} = $seq, x.${FILE_CODE_REVISION} = null) RETURN $seq AS seq`;
+    return {
+      statements: [statement(cypher, { ...scopeDelete.params, seq: op.seq })],
+      destructive: scope,
+    };
+  }
+
+  function planMergeFilesystem(op: MergeFilesystemOp): WritePlan {
+    if (op.removals.includes(WORKSPACE_ROOT)) {
+      throw storeError('UNSAFE_DELETE_REFUSED', "merge-filesystem may not remove the root '.'");
+    }
+    if (op.moves.length > 0) {
+      // SEAT: U5.1.1 merge-filesystem moves
+      throw notImplemented('U5.1.1', 'merge-filesystem moves');
+    }
+    if (op.removals.length > 0) {
+      // SEAT: U5.1.1 merge-filesystem removals (no DeleteScope removes FILE/DIRECTORY nodes; INV-6)
+      throw notImplemented('U5.1.1', 'merge-filesystem removals');
+    }
+
+    const statements: CypherStatement[] = [];
+    const nodeSets: readonly (readonly [string, readonly NodeRow[]])[] = [
+      ['DIRECTORY', op.directories],
+      ['FILE', op.files],
+    ];
+    for (const [label, rows] of nodeSets) {
+      for (const row of rows) {
+        requireNodeSpec(row.label);
+        if (
+          row.label !== label ||
+          typeof row.key !== 'string' ||
+          !isWorkspacePath(row.key) ||
+          row.properties['path'] !== row.key
+        ) {
+          throw storeError(
+            'WRITE_SHAPE_VIOLATION',
+            `invalid ${label} row: label=${row.label} key=${row.key}`,
+          );
+        }
+      }
+      const cypher = `UNWIND $rows AS row MERGE (n:${label} {path: row.key}) SET n += row.props`;
+      for (const part of chunk(rows, chunkRows)) {
+        const paramRows = part.map((row) => ({
+          key: row.key,
+          props: prune(row.properties, ['path']),
+        }));
+        statements.push(statement(cypher, { rows: paramRows }));
+      }
+    }
+
+    const linkGroups = groupEdges(op.links, (_row, spec) => {
+      if (spec.type !== 'HAS_ENTRY') {
+        throw storeError(
+          'WRITE_SHAPE_VIOLATION',
+          `merge-filesystem links must be HAS_ENTRY, got ${spec.type}`,
+        );
+      }
+    });
+    for (const group of linkGroups) {
+      const cypher = edgeClause(group, 'rows');
+      for (const part of chunk(group.rows, chunkRows)) {
+        statements.push(statement(cypher, { rows: edgeParamRows(part) }));
+      }
+    }
+    return { statements, destructive: undefined };
+  }
+
+  function planMergeSingleton(metadata: Properties): WritePlan {
+    if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
+      throw storeError('WRITE_SHAPE_VIOLATION', 'merge-singleton needs a metadata object');
+    }
+    const cypher = 'MERGE (m:META_DATA) SET m += $metadata';
+    return {
+      statements: [statement(cypher, { metadata: prune(metadata) })],
+      destructive: undefined,
+    };
+  }
+
+  return {
+    plan(op: WriteOp): WritePlan {
+      switch (op.kind) {
+        case 'replace-file':
+          return planReplaceFile(op);
+        case 'delete-file':
+          return planDeleteFile(op);
+        case 'merge-filesystem':
+          return planMergeFilesystem(op);
+        case 'merge-singleton':
+          return planMergeSingleton(op.metadata);
+        default: {
+          const kind: unknown = (op as { readonly kind?: unknown }).kind;
+          throw storeError('WRITE_SHAPE_VIOLATION', `unknown write op kind: ${String(kind)}`);
+        }
+      }
+    },
+    planOverlay(_batch: OverlayBatch): WritePlan {
+      // SEAT: U10 (overlay job)
+      throw notImplemented('U10', 'planOverlay');
+    },
+    planScopeDelete,
+    allowedLabels: NODE_LABELS.map((spec): NodeLabel => spec.label),
+    allowedEdgeTypes: EDGE_TYPES.map((spec): EdgeType => spec.type),
+  };
+}
