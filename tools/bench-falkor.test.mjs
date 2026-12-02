@@ -482,6 +482,155 @@ describe('main (no measurement)', () => {
   }, 15_000);
 });
 
+// After the implementation (sabotage: the read-back and entry-count checks had no test). main runs
+// against stand-ins for the two built packages, written under a temp root as CommonJS dist files:
+// a store that applies each op to a tiny in-memory model and answers the bench's two reads from it.
+// `globalThis.benchFalkorStandIn` makes it lose nodes from each replace (`lost`) or keep a removed
+// DIRECTORY's files (`subtree: false`), so a write that did not land as asked is seen.
+const STAND_IN_STORE = [
+  "'use strict';",
+  'exports.bootstrapSchema = async () => ({});',
+  'exports.createCypherPlanner = () => ({',
+  '  plan: (op) => ({',
+  "    statements: [{ cypher: op.kind === 'merge-filesystem' ? 'STARTS WITH' : 'WRITE', params: { op }, timeoutMs: 1, readOnly: false }],",
+  '  }),',
+  '});',
+  'exports.createFalkorStore = ({ client }) => ({',
+  '  open: async () => {},',
+  '  close: async () => {},',
+  '  write: async (op) => client.standInApply(op),',
+  '});',
+].join('\n');
+const STAND_IN_CLIENT = [
+  "'use strict';",
+  'const receipt = (extra) => ({ applied: true, statementCount: 1, nodesWritten: 0, edgesWritten: 0, nodesDeleted: 0, durationMs: 0, ...extra });',
+  'const timed = (data) => ({ data, wallMs: 1, serverMs: 0.5, meta: [] });',
+  'exports.FalkorClient = {',
+  '  connect: async ({ host, port }) => {',
+  "    if (host !== '127.0.0.1' || port !== 6381) throw new Error('dialled ' + host + ':' + port);",
+  '    const fake = globalThis.benchFalkorStandIn;',
+  '    const entries = new Set();',
+  '    let code = { rev: null, n: 0 };',
+  '    let symbols = [];',
+  '    const apply = (op) => {',
+  "      if (op.kind === 'merge-filesystem') {",
+  '        for (const row of [...op.directories, ...op.files]) entries.add(row.key);',
+  '        for (const path of op.removals)',
+  '          for (const key of [...entries])',
+  "            if (key === path || (fake.subtree && key.startsWith(path + '/'))) entries.delete(key);",
+  '        return receipt({});',
+  '      }',
+  "      if (op.kind === 'replace-file') {",
+  "        code = { rev: op.revision_id, n: op.nodes.filter((n) => n.label !== 'SYMBOL').length - fake.lost };",
+  "        symbols = op.nodes.filter((n) => n.label === 'SYMBOL').map((n) => n.key);",
+  '        return receipt({});',
+  '      }',
+  '      const removed = symbols;',
+  '      code = { rev: null, n: 0 };',
+  '      symbols = [];',
+  '      return receipt(removed.length > 0 ? { removedSymbolIds: removed } : {});',
+  '    };',
+  '    return {',
+  '      standInApply: apply,',
+  '      query: async (_cypher, params) => {',
+  '        if (params && params.op) apply(params.op);',
+  '        return timed([]);',
+  '      },',
+  "      roQuery: async (cypher) => timed(cypher.includes('DIRECTORY OR') ? [{ n: entries.size }] : [{ rev: code.rev, n: code.n }]),",
+  "      explain: async () => ['Results', '    Delete', '        Node By Label Scan | (_ud:DIRECTORY)'],",
+  '      dropGraph: async () => {},',
+  '      close: async () => {},',
+  '    };',
+  '  },',
+  '};',
+].join('\n');
+
+const REPLACE_SERIES = [
+  'replace 450n/449e, FalkorStore.write',
+  'replace 450n/449e, one statement',
+  'replace 450n/449e, one statement, server',
+];
+const SWEEP_SERIES = SHAPES.flatMap((shape) => SIZES.map((size) => `sweep ${shape} ${size}`));
+const ENTRIES_SERIES = [
+  'entries removal, a FILE in a 10k tree',
+  'entries removal, a DIRECTORY subtree in a 10k tree',
+];
+const rev = (seq) => `${'0'.repeat(63)}${seq}`;
+/** The read-back failure for a replace whose last seq is `seq` and that lost one node. */
+const readBack = (seq) =>
+  `not measured: read back [{"rev":"${rev(seq)}","n":449}], expected 450 nodes at ${rev(seq)}`;
+
+describe('main (measured against stand-in packages)', () => {
+  const roots = [];
+  afterEach(() => {
+    delete globalThis.benchFalkorStandIn;
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+  const measure = async (standIn) => {
+    const root = mkdtempSync(join(tmpdir(), 'cpg-bench-falkor-measure-'));
+    roots.push(root);
+    const files = {
+      'node_modules/.cache/cpg/falkordb-test.json': JSON.stringify({
+        host: '127.0.0.1',
+        port: 6381,
+        nonce: 'n1',
+        image: 'falkordb/falkordb:v4.20.4',
+      }),
+      'packages/store/dist/index.js': STAND_IN_STORE,
+      'packages/falkordb-service/dist/index.js': STAND_IN_CLIENT,
+    };
+    for (const [path, body] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), body);
+    }
+    globalThis.benchFalkorStandIn = standIn;
+    const r = await run(['--runs', '2'], root, { GET: 'n1', 'GRAPH.LIST': ['cpg_test_x'] });
+    return { ...r, lines: r.out.trimEnd().split('\n') };
+  };
+
+  it('reports every series from writes that landed as asked', async () => {
+    const r = await measure({ lost: 0, subtree: true });
+    expect([r.code, r.err]).toEqual([0, '']);
+    expect(r.lines[0]).toMatch(
+      /^instance: 127\.0\.0\.1:6381 \(cpg-test\); image: falkordb\/falkordb:v4\.20\.4; platform: .+; cpu: .+ x\d+; node: v\d+\.\d+\.\d+; date: \d{4}-\d{2}-\d{2}; runs: 2$/,
+    );
+    const series = r.lines.slice(1, 15);
+    expect(series.map((line) => line.slice(0, line.indexOf(': ')))).toEqual([
+      ...REPLACE_SERIES,
+      ...SWEEP_SERIES,
+      ...ENTRIES_SERIES,
+    ]);
+    expect(series.filter((line) => !/: p50 \d+\.\d\d ms, p95 \d+\.\d\d ms, /.test(line))).toEqual(
+      [],
+    );
+    expect(series[2]).toMatch(/: p50 0\.50 ms, p95 0\.50 ms, max 0\.50 ms, n=1, first 0\.50 ms$/);
+    expect(r.lines.slice(15)).toEqual([
+      ...SHAPES.flatMap((shape) =>
+        SIZES.map(
+          (size) => `sweep ${shape} ${size}: the last delete removed ${size} of ${size} SYMBOLs`,
+        ),
+      ),
+      'entries plan: Node By Label Scan | (_ud:DIRECTORY)',
+    ]);
+  });
+
+  it('reports not measured, with the reason, when a replace or a removal did not land as asked', async () => {
+    const r = await measure({ lost: 1, subtree: false });
+    expect([r.code, r.err]).toEqual([0, '']);
+    expect(r.lines).toEqual(
+      expect.arrayContaining([
+        `${REPLACE_SERIES[0]}: ${readBack(2)}`,
+        `${REPLACE_SERIES[1]}: ${readBack(4)}`,
+        `${REPLACE_SERIES[2]}: ${readBack(4)}`,
+        `${ENTRIES_SERIES[1]}: not measured: removing d7 left 9999 entries, expected 9899`,
+      ]),
+    );
+    // The FILE removal is unaffected by `subtree`, so it is measured.
+    expect(r.lines.filter((line) => line.startsWith(`${ENTRIES_SERIES[0]}: `))).toHaveLength(1);
+    expect(r.lines.find((line) => line.startsWith(`${ENTRIES_SERIES[0]}: `))).toMatch(/: p50 /);
+  });
+});
+
 describe('node tools/bench-falkor.mjs', () => {
   it('exits with main`s code: 2 and the usage on an unknown argument', () => {
     const r = spawnSync(process.execPath, [SCRIPT, '--bogus'], {
