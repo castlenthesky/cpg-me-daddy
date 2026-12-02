@@ -55,6 +55,11 @@
 // 10. apps/vscode/src IMPORTS vscode IN FOUR FILES ONLY (controller decision 27): extension.ts
 //     and the three adapters (webview-transport, source-opener, filesystem-probe). Tests and type
 //     imports are covered; other directories under apps/vscode are left to rule 2.
+//
+// 11. web-tree-sitter IS DEV-ONLY (BMO-154 unit 2, controller decision 180d): grammars are compiled
+//     into the native addon, so no non-test file under packages/** or apps/** may load
+//     `web-tree-sitter` (or a subpath) at runtime. Statement-level `import type` / `export type`
+//     is not a load; the inline `{ type X }` form is. Test files are exempt.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
@@ -254,6 +259,15 @@ for (const file of files) {
         `reach past the front door of @cpg/${cpg[1]} into "${cpg[2].slice(1)}"`,
       );
     if (cpg && cpg[1] !== 'model' && cpg[1] !== pkg) siblings.add(cpg[1]);
+
+    if (!isTest && !typeOnly && matches(spec, 'web-tree-sitter')) {
+      flag(
+        file,
+        at,
+        'web-tree-sitter-dev-only',
+        `loads "${spec}" at runtime; web-tree-sitter is dev-only (controller decision 180d)`,
+      );
+    }
 
     if (isApp) {
       const allowed =

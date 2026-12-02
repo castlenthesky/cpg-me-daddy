@@ -61,6 +61,17 @@ describe('ci.yml', () => {
     expect(rustProblems(ci.jobs.check, 'bun run check')).toEqual([]);
     expect(rustProblems(ci.jobs.gates, 'bun run check:gates')).toEqual([]);
   });
+
+  // BMO-154 unit 2 (decision 180c): test:vscode-host runs `bun run compile`, which builds the addon
+  // when native/dist has none and copies it into the extension's install.
+  it('installs the pinned Rust toolchain and the cargo cache before test:vscode-host (BMO-154 unit 2)', () => {
+    expect(
+      rustProblems(
+        ci.jobs['vscode-host'],
+        'xvfb-run -a bun run test:vscode-host --label ${{ matrix.pin }}',
+      ),
+    ).toEqual([]);
+  });
 });
 
 describe('mutation.yml', () => {

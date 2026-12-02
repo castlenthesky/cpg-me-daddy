@@ -101,17 +101,16 @@ export interface EngineConfig {
    */
   readonly store?: EngineStoreSettings;
   /**
-   * The grammar directory the front door chose, absolute (controller decision 100; C-PARSE I11's
-   * `explicit` rule: the CLI passes CPG_GRAMMAR_DIR resolved against its cwd). Absent: the grammar
-   * package's own directory. A directory that does not hold the grammar is a warning, never fatal.
+   * The grammar directory the front door chose, absolute (C-PARSE I11's `explicit` rule: the CLI
+   * passes CPG_GRAMMAR_DIR resolved against its cwd). Feeds `cpg doctor` only (BMO-154 unit 2):
+   * grammars are compiled into the native addon.
    */
   readonly grammarDir?: string;
   /**
-   * The folder holding web-tree-sitter's own `web-tree-sitter.wasm`, absolute (stop-list 192;
-   * C-PARSE Q1): the code tier's ParseServiceOptions.runtimeDir. The VS Code extension gives the
-   * folder of its install that `bun run compile` copies it into. Absent: web-tree-sitter's own folder,
-   * so CPG_GRAMMAR_DIR still names a folder of grammars only. A folder without it is a warning
-   * (`runtime-unavailable`), never fatal.
+   * The folder holding the native addon, absolute (stop-list 192; C-PARSE Q1; BMO-154 unit 2): the
+   * code tier's ParseServiceOptions.runtimeDir. The VS Code extension gives the folder of its
+   * install that `bun run compile` copies it into. Absent: the package anchor beside `@cpg/parse`.
+   * A folder without it is a warning (`runtime-unavailable`), never fatal.
    */
   readonly runtimeDir?: string;
 }
@@ -318,7 +317,6 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     registry,
     extractor,
     createParseService: deps.createParseService ?? createParseService,
-    ...(config.grammarDir !== undefined ? { grammarDir: config.grammarDir } : {}),
     ...(config.runtimeDir !== undefined ? { runtimeDir: config.runtimeDir } : {}),
   });
 

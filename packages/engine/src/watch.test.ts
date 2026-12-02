@@ -472,8 +472,11 @@ interface StartOptions {
   readonly rescan?: RescanTrigger;
   /** The code tier's seams (U6a.3-2). */
   readonly codeTier?: Pick<EngineDeps, 'extractor' | 'createParseService'>;
-  /** EngineConfig.grammarDir (U6a.3-3: an empty directory makes every python file fail). */
-  readonly grammarDir?: string;
+  /**
+   * EngineConfig.runtimeDir (U6a.3-3 used grammarDir; since BMO-154 unit 2 the native addon's folder:
+   * an empty directory makes every python file fail).
+   */
+  readonly runtimeDir?: string;
 }
 async function start(root: string, o: StartOptions = {}): Promise<Run> {
   const clock = o.clock ?? fakeClock(5000);
@@ -483,7 +486,7 @@ async function start(root: string, o: StartOptions = {}): Promise<Run> {
     {
       version: '1',
       consumers: HEADLESS,
-      ...(o.grammarDir !== undefined && { grammarDir: o.grammarDir }),
+      ...(o.runtimeDir !== undefined && { runtimeDir: o.runtimeDir }),
     },
     {
       memoryStore: memory.store,
@@ -2564,7 +2567,7 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
 
   it('a failure group the index reported is not said again, a new group is; the FILE tier is written, with no code delta', async () => {
     const root = await tree({ 'a.py': '# a = 1\n' });
-    const empty = await mkdtemp(join(tmpdir(), 'cpg-no-grammar-'));
+    const empty = await mkdtemp(join(tmpdir(), 'cpg-no-addon-'));
     roots.push(empty);
     const host = recorder({
       id: 'host',
@@ -2572,13 +2575,13 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
         if (op.kind === 'merge-filesystem') await rm(join(root, 'c.py'), { force: true });
       },
     });
-    const run = await start(root, { grammarDir: empty, host });
+    const run = await start(root, { runtimeDir: empty, host });
     await ready(run);
     const [readyEvent] = run.events;
     if (readyEvent?.kind !== 'ready') throw new Error('no ready');
     expect(readyEvent.report.warnings).toEqual([
       expect.stringMatching(
-        /^code tier: 1 python file at the FILE tier only \(grammar-unavailable\): a\.py: /,
+        /^code tier: 1 python file at the FILE tier only \(runtime-unavailable\): a\.py: /,
       ),
     ]);
     const skip = run.memory.ops.length;

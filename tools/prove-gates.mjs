@@ -332,6 +332,22 @@ const CASES = [
     "import type { Uri } from 'vscode';\nexport type Probe = Uri;\n",
     /__gate_probe\.ts:1 +\[vscode-importer\]/,
   ),
+  (() => {
+    const file = at('packages/parse/src/service.ts');
+    let original = '';
+    return {
+      name: 'check:deps rejects a runtime web-tree-sitter import in packages/parse/src (web-tree-sitter-dev-only)',
+      expectOutput: /service\.ts:1 +\[web-tree-sitter-dev-only\]/,
+      command: ['bun', 'run', '--silent', 'check:deps'],
+      plant() {
+        original = readFileSync(file, 'utf8');
+        writeFileSync(file, `import { Parser } from 'web-tree-sitter';\n${original}`);
+      },
+      cleanup() {
+        if (original) writeFileSync(file, original);
+      },
+    };
+  })(),
   {
     // The check-deps rules are proven by fixtures in tools/check-deps.test.mjs. If the vitest
     // include stopped matching tools/, that proof would vanish while `bun run test` stayed green.
@@ -444,9 +460,9 @@ const CASES = [
   })(),
   // check:sparsity (U6a.3-2, C-EXTRACT Q6). Real files stay far under the bar (stdlib 0.168 n/LOC
   // after Pass A), so the density plant is a corpus of near-empty modules: 4 MODULEs and (U6a.2-3)
-  // one.py's MEMBER `x`, 5 nodes over 1 LOC; the vacuity
-  // plant is the ladder itself with CPG_GRAMMAR_DIR naming a directory without the grammar, so no
-  // code tier runs and a gate that only divided would pass.
+  // one.py's MEMBER `x`, 5 nodes over 1 LOC; the vacuity plant is the ladder itself with a
+  // NODE_OPTIONS preload that hides the native addon from process.dlopen, so no code tier runs and
+  // a gate that only divided would pass.
   {
     name: 'check:sparsity rejects a corpus denser than 1.5 structural nodes/LOC',
     expectOutput: /structural density 5\.000 n\/LOC is over the bar 1\.5/,
@@ -467,18 +483,31 @@ const CASES = [
     },
   },
   {
-    name: 'check:sparsity rejects the ladder when the code tier never ran (no grammar)',
+    name: 'check:sparsity rejects the ladder when the code tier never ran (native addon hidden)',
     expectOutput: /01-empty-module\/ws\/main\.py: no code-tier nodes/,
     run() {
-      const empty = mkdtempSync(`${tmpdir()}/cpg-sparsity-grammars-`);
+      const aside = mkdtempSync(`${tmpdir()}/cpg-sparsity-no-addon-`);
       try {
+        const hide = `${aside}/hide-addon.cjs`;
+        writeFileSync(
+          hide,
+          [
+            'const real = process.dlopen;',
+            'process.dlopen = function (module, file, ...rest) {',
+            "  if (String(file).includes('cpg_parse.')) throw new Error(`Cannot find module '${file}'`);",
+            '  return real.call(this, module, file, ...rest);',
+            '};',
+            '',
+          ].join('\n'),
+        );
+        const options = `${PLAIN_ENV.NODE_OPTIONS ?? ''} --require ${hide}`.trim();
         const r = sh(ROOT, 'bun', ['run', '--silent', 'check:sparsity'], {
-          env: { ...PLAIN_ENV, CPG_GRAMMAR_DIR: empty },
+          env: { ...PLAIN_ENV, NODE_OPTIONS: options },
         });
         const problem = verdict(r, this);
         if (problem) throw new Error(problem);
       } finally {
-        rmSync(empty, { recursive: true, force: true });
+        rmSync(aside, { recursive: true, force: true });
       }
     },
   },

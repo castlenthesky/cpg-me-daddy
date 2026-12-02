@@ -1,7 +1,8 @@
 // C-PARSE (docs/outline/05-contracts.yaml): text in, a live syntax tree out. Types only, enforced by
-// check-deps rule `contract-types-only`. REAL: the registry (registry.ts), the ParseService over
-// web-tree-sitter (service.ts), the ABI gate (abi.ts), the grammar-dir locator (grammar-dir.ts).
-// SEAT: the retained-tree cache (ParseService.retain / releaseDocument).
+// check-deps rule `contract-types-only`. REAL: the registry (registry.ts), the ParseService over the
+// native addon (service.ts; BMO-154 unit 2), the ABI gate (abi.ts), the grammar-dir locator
+// (grammar-dir.ts, which since unit 2 feeds only cpg doctor). SEAT: the retained-tree cache
+// (ParseService.retain / releaseDocument). RETIRED at runtime: GrammarSource (grammars are compiled in).
 //
 // Shapes the contract names but does not spell out (RegisterOutcome, GrammarBytesOutcome,
 // GrammarDirOutcome, ParserStats, the per-code ParseError fields) are decided here.
@@ -29,15 +30,37 @@ export interface SyntaxNode {
 export type LanguageId = string;
 export type DocumentKey = WorkspacePath;
 
-/** Where a grammar's wasm comes from. Never a filesystem path: a GrammarSource turns it into bytes. */
+/**
+ * The wasm grammar a compiled-in grammar is held equal to (BMO-154 unit 2): the equivalence suite's
+ * oracle, and the file cpg doctor's grammar-dir check looks for. ParseService never reads it. Never a
+ * filesystem path.
+ */
 export interface GrammarRef {
   readonly packageName: string;
   readonly wasmFile: string;
 }
 
+/**
+ * The grammar compiled into the native addon for a language (BMO-154 unit 2): build-time facts. Before
+ * it parses with a grammar, ParseService asks the addon for its facts and refuses the grammar when any
+ * differs (grammar-rejected), so a crate bumped in packages/parse/native/Cargo.toml without this
+ * record fails loudly instead of parsing with a grammar nobody checked.
+ */
+export interface CompiledGrammar {
+  /** The Rust crate compiled in, as Cargo.toml names it (`tree-sitter-python`). */
+  readonly crate: string;
+  /** Its exact version, as Cargo.toml pins it (`0.25.0`). */
+  readonly crateVersion: string;
+  readonly abiVersion: number;
+  readonly nodeKindCount: number;
+  readonly fieldCount: number;
+  readonly parseStateCount: number;
+}
+
 export interface LanguageRegistration {
   readonly id: LanguageId;
   readonly grammar: GrammarRef;
+  readonly compiled: CompiledGrammar;
   /** The root node type a correctly routed file parses to (`module`, `program`). */
   readonly rootNodeType: string;
   /** Lower case, leading dot. */
@@ -72,7 +95,12 @@ export type GrammarBytesOutcome =
   | { readonly ok: true; readonly bytes: Uint8Array; readonly origin: string }
   | { readonly ok: false; readonly message: string };
 
-/** The ONLY byte channel into the parser. Implemented by the host; never throws. */
+/**
+ * RETIRED at runtime (BMO-154 unit 2): grammars are compiled into the native addon, so no grammar bytes
+ * reach the parser and ParseService never calls a GrammarSource. The type remains for
+ * ParseServiceOptions.source, which is accepted and ignored so callers written before the switch
+ * compile. Was: the ONLY byte channel into the parser. Implemented by the host; never throws.
+ */
 export interface GrammarSource {
   load(ref: GrammarRef): Promise<GrammarBytesOutcome>;
   describe(): string;
@@ -95,17 +123,28 @@ export interface GrammarDirRequest {
   resolvePackageJson(pkg: string): string;
 }
 
-/** explicit > CPG_GRAMMAR_DIR > package anchor (I11). Consults no __dirname, repo root or cwd (I10). */
+/**
+ * explicit > CPG_GRAMMAR_DIR > package anchor (I11). Consults no __dirname, repo root or cwd (I10). Since
+ * BMO-154 unit 2 it feeds only cpg doctor's grammar-dir check, never ParseService.
+ */
 export type GrammarDirResolver = (request: GrammarDirRequest) => GrammarDirOutcome;
 
+/** One loaded grammar (BMO-154 unit 2: compiled into the native addon). */
 export interface GrammarProvenance {
   readonly language: LanguageId;
+  /** The crate compiled in (CompiledGrammar.crate). */
   readonly packageName: string;
+  /** Its version (CompiledGrammar.crateVersion). */
   readonly packageVersion?: string;
+  /** The file name of the addon the grammar is compiled into (NATIVE_ADDONS). The name is historical. */
   readonly wasmFile: string;
+  /** The addon file's absolute path. */
   readonly origin: string;
+  /** sha256 of the addon file's bytes, which hold the runtime and every grammar (I33, I34). */
   readonly bytesSha256: string;
+  /** As the addon reports it. */
   readonly abiVersion: number;
+  /** The addon's runtime range. */
   readonly abiSupported: { readonly minCompatible: number; readonly languageVersion: number };
 }
 
@@ -128,7 +167,7 @@ export type ParseErrorCode =
 
 export interface ParseError {
   readonly code: ParseErrorCode;
-  /** Names the cause. grammar-unavailable names the GrammarSource (`describe()`) and its message. */
+  /** Names the cause. grammar-unavailable names the addon file and the language. */
   readonly message: string;
   readonly language?: LanguageId;
   readonly key?: DocumentKey;

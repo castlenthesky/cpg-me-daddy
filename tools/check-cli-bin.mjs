@@ -71,7 +71,7 @@ expectRun(['mcp'], 2, 'stderr', /not built yet/);
 // main.ts is the composition root: run() calls createEngine once the config has resolved, and the
 // engine builds its own sinks from the consumer switches (owner decision 5a, U2c.2).
 const ws = mkdtempSync(join(tmpdir(), 'cpg-cli-bin-'));
-// Grammar directories for the code-tier cases, outside the workspace the cases index.
+// Folders for the code-tier cases, outside the workspace the cases index.
 const aside = mkdtempSync(join(tmpdir(), 'cpg-cli-bin-grammars-'));
 try {
   // .git bounds the config search (U2c.1): a stray cpg.config.yaml above tmpdir is never read.
@@ -86,9 +86,10 @@ try {
   // FILE rows, DEFINES and SOURCE_FILE; and (U6a.2-3) Pass A's MEMBER `b`, its SYMBOL, DECLARES and
   // DEFINES.
   expectRun(['index', ws], 0, 'stdout', /^written nodes=8 edges=6 dryRun=false$/m);
-  // The code tier at runtime (U6a.3-2, controller decision 100): the built bin finds the python
-  // grammar through its own package, and main.ts hands the engine CPG_GRAMMAR_DIR resolved against
-  // its cwd; an empty value is unset, and a directory without the grammar is one warning, exit 0.
+  // The code tier at runtime (U6a.3-2, controller decision 100; BMO-154 unit 2, decision 180): the
+  // built bin parses with the native addon beside its own @cpg/parse (the package anchor), every grammar
+  // compiled in. CPG_GRAMMAR_DIR feeds `cpg doctor` only since then: whatever it says, b.py parses. An
+  // addon that will not load is one runtime-unavailable warning naming the file, and exit 0.
   const codeTier = (label, extraEnv, cwd = ROOT) => {
     const r = expectRun(
       ['index', '--dry-run', '--format', 'json', ws],
@@ -109,10 +110,10 @@ try {
       return { nodes: undefined, edges: undefined, warnings: [] };
     }
   };
-  // `missing`: the grammar file the one code-tier warning must name (round two, review 15: matched
-  // with includes, so a temp path's own characters never act as a pattern).
+  // `missing`: the file the one code-tier warning must name (round two, review 15: matched with
+  // includes, so a temp path's own characters never act as a pattern).
   const unavailable =
-    'code tier: 1 python file at the FILE tier only (grammar-unavailable): b.py: ';
+    'code tier: 1 python file at the FILE tier only (runtime-unavailable): b.py: ';
   const expectCode = (label, got, nodes, edges, missing) => {
     const warned = got.warnings.filter((w) => w !== 'no extractor for typescript yet (U6b)');
     const ok =
@@ -127,48 +128,72 @@ try {
         `cpg index (${label}): expected b.py nodes=${nodes} edges=${edges} and ${missing === undefined ? 'no code-tier warning' : `a warning naming ${missing}`}, got ${JSON.stringify(got)}`,
       );
   };
-  const wasmDir = join(
-    dirname(createRequire(import.meta.url).resolve('@vscode/tree-sitter-wasm/package.json')),
-    'wasm',
+  const requireHere = createRequire(import.meta.url);
+  const addon = join(
+    dirname(requireHere.resolve('@cpg/parse/package.json')),
+    'native',
+    'dist',
+    requireHere('@cpg/parse').NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '',
   );
   const empty = join(aside, 'no-grammars');
   mkdirSync(empty);
   const home = join(aside, 'cwd');
   mkdirSync(join(home, 'grammars'), { recursive: true });
   mkdirSync(join(home, 'no-grammars'));
-  cpSync(
-    join(wasmDir, 'tree-sitter-python.wasm'),
-    join(home, 'grammars', 'tree-sitter-python.wasm'),
+  // .git bounds the config search from this cwd too.
+  mkdirSync(join(home, '.git'));
+  // A preload that makes every cpg_parse addon fail to load in the spawned bin alone, as a missing
+  // file would; the addon on disk, which other checks load, is never touched.
+  const hide = join(aside, 'hide-addon.cjs');
+  writeFileSync(
+    hide,
+    [
+      'const real = process.dlopen;',
+      'process.dlopen = function (module, file, ...rest) {',
+      "  if (String(file).includes('cpg_parse.')) throw new Error(`Cannot find module '${file}'`);",
+      '  return real.call(this, module, file, ...rest);',
+      '};',
+      '',
+    ].join('\n'),
   );
   // U6a.2-3: b.py's code tier is its MODULE and MEMBER `b`; DEFINES, DECLARES, DEFINES, SOURCE_FILE
   expectCode('the package anchor', codeTier('the package anchor', {}), 2, 4);
+  for (const [label, value, cwd] of [
+    ['CPG_GRAMMAR_DIR empty', '', ROOT],
+    ['CPG_GRAMMAR_DIR relative to the cwd', 'grammars', home],
+    ['CPG_GRAMMAR_DIR without the grammar', empty, ROOT],
+    ['CPG_GRAMMAR_DIR relative, without the grammar', 'no-grammars', home],
+  ])
+    expectCode(label, codeTier(label, { CPG_GRAMMAR_DIR: value }, cwd), 2, 4);
+  const preload = `${env.NODE_OPTIONS ?? ''} --require ${hide}`.trim();
   expectCode(
-    'CPG_GRAMMAR_DIR empty',
-    codeTier('CPG_GRAMMAR_DIR empty', { CPG_GRAMMAR_DIR: '' }),
-    2,
-    4,
+    'the addon will not load',
+    codeTier('the addon will not load', { NODE_OPTIONS: preload }),
+    0,
+    0,
+    addon,
   );
-  expectCode(
+  // Round two (review 12): CPG_GRAMMAR_DIR still reaches `cpg doctor`, main.ts resolving a relative
+  // value against its cwd: the grammar-dir check names that folder, via explicit. At port 1 the store
+  // check fails too, so the exit is 3 whatever the grammars say.
+  const doctorNames = (label, value, cwd, folder) => {
+    const r = expectRun(['doctor', '--port', '1'], 3, 'stdout', /^grammar-dir fail /m, cwd, {
+      CPG_GRAMMAR_DIR: value,
+    });
+    const line = r.stdout.split('\n').find((l) => l.startsWith('grammar-dir '));
+    if (
+      !line?.startsWith(`grammar-dir fail ${folder} (via explicit) lacks tree-sitter-python.wasm`)
+    )
+      errors.push(
+        `cpg doctor (${label}): expected grammar-dir to fail naming ${folder} via explicit, got ${JSON.stringify(line)}`,
+      );
+  };
+  doctorNames('CPG_GRAMMAR_DIR absolute', empty, ws, empty);
+  doctorNames(
     'CPG_GRAMMAR_DIR relative to the cwd',
-    codeTier('CPG_GRAMMAR_DIR relative', { CPG_GRAMMAR_DIR: 'grammars' }, home),
-    2,
-    4,
-  );
-  expectCode(
-    'CPG_GRAMMAR_DIR without the grammar',
-    codeTier('CPG_GRAMMAR_DIR without the grammar', { CPG_GRAMMAR_DIR: empty }),
-    0,
-    0,
-    join(empty, 'tree-sitter-python.wasm'),
-  );
-  // round two (review 14): a relative value without the grammar names the cwd-resolved file, so a
-  // main.ts that dropped relative values (the package anchor would answer) fails
-  expectCode(
-    'CPG_GRAMMAR_DIR relative, without the grammar',
-    codeTier('CPG_GRAMMAR_DIR relative, empty', { CPG_GRAMMAR_DIR: 'no-grammars' }, home),
-    0,
-    0,
-    join(home, 'no-grammars', 'tree-sitter-python.wasm'),
+    'no-grammars',
+    home,
+    join(home, 'no-grammars'),
   );
   expectRun(['index', ws], 0, 'stderr', /consumers: memory$/m);
   // the falkor consumer is built (U5): with no FalkorDB at the target the bin exits 1 naming the

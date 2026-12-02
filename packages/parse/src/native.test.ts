@@ -19,7 +19,7 @@ import { NativeTable, type NativeSyntaxNode } from './native-node';
 
 /** Where `bun run build:native` puts the host's addon (tools/build-native.mjs). */
 const ADDON_DIR = join(__dirname, '../native/dist');
-const EXPORTS = ['languages', 'kinds', 'fields', 'parse', 'fill'];
+const EXPORTS = ['languages', 'kinds', 'fields', 'grammar', 'abiRange', 'parse', 'fill', 'sexp'];
 const HOST = `${process.platform}-${process.arch}`;
 const temp = mkdtempSync(join(tmpdir(), 'cpg-native-'));
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
@@ -39,23 +39,27 @@ function fakeBinding(without?: string): Record<string, unknown> {
 interface RawAddon {
   kinds(language: string): string[];
   fields(language: string): string[];
+  grammar(language: string): number[];
+  abiRange(): number[];
   parse(language: string, source: string): number;
   fill(table: Uint32Array): number[];
+  sexp(language: string, source: string, row: number): string;
 }
 const isRaw = (value: unknown): value is RawAddon =>
   typeof value === 'object' &&
   value !== null &&
-  ['kinds', 'fields', 'parse', 'fill'].every((n) => typeof Reflect.get(value, n) === 'function');
+  EXPORTS.every((n) => typeof Reflect.get(value, n) === 'function');
 
 /**
- * A parser over a fake addon whose parse answers `rows(source)`, whose fill records its table, and
- * whose kinds and fields record that they were asked.
+ * A parser over a fake addon whose parse answers `rows(source)`, whose fill records its table, whose
+ * kinds, fields, grammar, abiRange and sexp record that they were asked, and whose abiRange answers
+ * `range`. Its grammar facts and S-expressions are made up, each value distinct.
  */
-function recordingParser(rows: (source: string) => number) {
+function recordingParser(rows: (source: string) => number, range: number[] = [7, 9]) {
   const tables: Uint32Array[] = [];
   const asked: string[] = [];
   const binding = {
-    languages: () => ['python'],
+    languages: () => ['python', 'starlark'],
     kinds: (language: string) => {
       asked.push(`kinds ${language}`);
       return ['module'];
@@ -64,10 +68,22 @@ function recordingParser(rows: (source: string) => number) {
       asked.push(`fields ${language}`);
       return [''];
     },
+    grammar: (language: string) => {
+      asked.push(`grammar ${language}`);
+      return language === 'python' ? [11, 22, 33, 44] : [55, 66, 77, 88];
+    },
+    abiRange: () => {
+      asked.push('abiRange');
+      return range;
+    },
     parse: (_language: string, source: string) => rows(source),
     fill: (table: Uint32Array) => {
       tables.push(table);
       return [];
+    },
+    sexp: (language: string, source: string, row: number) => {
+      asked.push(`sexp ${language} ${source} ${String(row)}`);
+      return `(sexp of ${String(row)})`;
     },
   };
   const parser = loadNativeParser({
@@ -217,11 +233,37 @@ describe("the built addon on this host (bun run build:native's output)", () => {
     parser = loadNativeParser({ dir: ADDON_DIR });
   });
 
-  it('loads with no options but the directory, and compiles in python only (unit 1)', () => {
-    expect(parser.languages).toEqual(['python']);
+  it('loads with no options but the directory, and compiles in the four builtins (decision 180a)', () => {
+    expect([parser.languages, parser.file]).toEqual([
+      ['python', 'typescript', 'tsx', 'javascript'],
+      join(ADDON_DIR, NATIVE_ADDONS[HOST] ?? ''),
+    ]);
   });
 
-  it.each([['typescript'], ['tsx'], ['javascript'], ['Python'], ['']])(
+  it("reports the runtime's ABI range: 13..15 (C-PARSE pinned abi_range, tree-sitter 0.27.0)", () => {
+    expect(parser.abiRange).toEqual({ minCompatible: 13, languageVersion: 15 });
+  });
+
+  it('has no grammar facts for a language it lacks: undefined, not a throw', () => {
+    expect([parser.grammar('ruby'), parser.grammar('Python'), parser.grammar('')]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it.each([
+    ['python', 'module', 'def f(): pass\n'],
+    ['typescript', 'program', 'const x: number = f<T>(1);\n'],
+    ['tsx', 'program', 'const v = <div a="1" />;\n'],
+    ['javascript', 'program', 'const v = <div a="1" />;\n'],
+  ])('parses %s to a %s with no error', (language, root, source) => {
+    const tree = parser.parse(language, source);
+    expect([tree?.root.type, tree?.root.hasError]).toEqual([root, false]);
+    tree?.release();
+  });
+
+  it.each([['ruby'], ['Python'], ['']])(
     "has no grammar for '%s': undefined, not a throw",
     (language) => {
       expect(parser.parse(language, 'x = 1\n')).toBeUndefined();
@@ -372,7 +414,49 @@ describe('the shared table, seen through a recording addon', () => {
   it("reads a grammar's names from the addon once per language (NativeGrammar), not per file", () => {
     const { parser, asked } = recordingParser(() => 1);
     for (const source of ['a', 'b', 'c']) parser.parse('python', source)?.release();
-    expect(asked.toSorted()).toEqual(['fields python', 'kinds python']);
+    expect(asked.filter((a) => /^(kinds|fields)/.test(a)).toSorted()).toEqual([
+      'fields python',
+      'kinds python',
+    ]);
+  });
+
+  it('reads the ABI range once, at load: its first number is minCompatible, its second languageVersion', () => {
+    const { parser, asked } = recordingParser(() => 1);
+    const loaded = asked.filter((a) => a === 'abiRange').length;
+    expect([parser.abiRange, parser.abiRange]).toEqual([
+      { minCompatible: 7, languageVersion: 9 },
+      { minCompatible: 7, languageVersion: 9 },
+    ]);
+    expect([loaded, asked.filter((a) => a === 'abiRange').length]).toEqual([1, 1]);
+  });
+
+  it('passes a short range on as undefined, for the gate to refuse', () => {
+    const { parser } = recordingParser(() => 1, [13]);
+    expect(parser.abiRange).toEqual({ minCompatible: 13, languageVersion: undefined });
+  });
+
+  it("asks the addon for a supported language's facts on every call, in order, and never for another", () => {
+    const { parser, asked } = recordingParser(() => 1);
+    const facts = [parser.grammar('python'), parser.grammar('starlark'), parser.grammar('python')];
+    expect(facts).toEqual([
+      { abiVersion: 11, nodeKindCount: 22, fieldCount: 33, parseStateCount: 44 },
+      { abiVersion: 55, nodeKindCount: 66, fieldCount: 77, parseStateCount: 88 },
+      { abiVersion: 11, nodeKindCount: 22, fieldCount: 33, parseStateCount: 44 },
+    ]);
+    expect(parser.grammar('ruby')).toBeUndefined();
+    expect(asked.filter((a) => a.startsWith('grammar'))).toEqual([
+      'grammar python',
+      'grammar starlark',
+      'grammar python',
+    ]);
+  });
+
+  it("a node's toString() is the addon's sexp of its language, its file's source and its row", () => {
+    const { parser, asked } = recordingParser(() => 1);
+    const tree = parser.parse('starlark', 'src text');
+    expect(tree?.root.toString()).toBe('(sexp of 0)');
+    expect(asked.filter((a) => a.startsWith('sexp'))).toEqual(['sexp starlark src text 0']);
+    tree?.release();
   });
 
   it('a file larger than the table grows it, and the grown table is lent again', () => {
@@ -392,6 +476,10 @@ describe('the shared table, seen through a recording addon', () => {
   });
 });
 
+/** A sexp for tables whose nodes' toString is never asked. */
+const unused = (): string => {
+  throw new Error('toString was not expected here');
+};
 const spanOf = (n: NativeSyntaxNode | null) => (n === null ? 'null' : `${n.type}@${n.startIndex}`);
 const flagsOf = (n?: NativeSyntaxNode) => [
   n?.isNamed,
@@ -422,8 +510,23 @@ describe('NativeTable over a hand-built table (the layout lib.rs documents)', ()
   };
   const FIELDS = ['left', 'right', 'body', 'nope', ''];
 
+  it("toString() answers the table's sexp for the node's own row", () => {
+    const rowsAsked: number[] = [];
+    const table = new NativeTable('ab', rows, grammar, [], (row) => {
+      rowsAsked.push(row);
+      return `<${String(row)}>`;
+    });
+    const [first, second] = table.node(0).children;
+    expect([second?.toString(), first?.toString(), table.node(0).toString()]).toEqual([
+      '<2>',
+      '<1>',
+      '<0>',
+    ]);
+    expect(rowsAsked).toEqual([2, 1, 0]);
+  });
+
   it('without overrides, a field is the first child that carries it, else null', () => {
-    const root = new NativeTable('ab', rows, grammar, []).node(0);
+    const root = new NativeTable('ab', rows, grammar, [], unused).node(0);
     expect(FIELDS.map((f) => spanOf(root.childForFieldName(f)))).toEqual([
       'identifier@0',
       'ERROR@1',
@@ -434,7 +537,9 @@ describe('NativeTable over a hand-built table (the layout lib.rs documents)', ()
   });
 
   it('an override answers first, the first triple for a key wins, and NONE is null', () => {
-    const root = new NativeTable('ab', rows, grammar, [0, 3, 2, 0, 3, 1, 0, 1, NONE]).node(0);
+    const root = new NativeTable('ab', rows, grammar, [0, 3, 2, 0, 3, 1, 0, 1, NONE], unused).node(
+      0,
+    );
     expect(FIELDS.map((f) => spanOf(root.childForFieldName(f)))).toEqual([
       'null',
       'ERROR@1',
@@ -445,7 +550,7 @@ describe('NativeTable over a hand-built table (the layout lib.rs documents)', ()
   });
 
   it('reads type, text, positions and flags from the row', () => {
-    const root = new NativeTable('ab', rows, grammar, []).node(0);
+    const root = new NativeTable('ab', rows, grammar, [], unused).node(0);
     const error = root.children[1];
     expect([root.type, root.hasError, root.isNamed, root.namedChildren.map(spanOf)]).toEqual([
       'module',
@@ -483,6 +588,47 @@ describe("the addon's own checks (lib.rs), called directly", () => {
     expect(() => raw?.kinds('cobol')).toThrow(/cobol/);
     expect(() => raw?.fields('cobol')).toThrow(/cobol/);
     expect(() => raw?.parse('cobol', 'x = 1\n')).toThrow(/cobol/);
+    expect(() => raw?.grammar('cobol')).toThrow(/cobol/);
+    expect(() => raw?.sexp('cobol', 'x = 1\n', 0)).toThrow(/cobol/);
+  });
+
+  it('abiRange is [MIN_COMPATIBLE_LANGUAGE_VERSION, LANGUAGE_VERSION]: [13, 15] in tree-sitter 0.27.0', () => {
+    expect(raw?.abiRange()).toEqual([13, 15]);
+  });
+
+  it('grammar is [ABI, node kinds, fields, parse states], in that order (the wasm oracle, registry.test.ts)', () => {
+    // @vscode/tree-sitter-wasm 0.3.1, read by web-tree-sitter 0.27.0 (sprint 73 design notes, item 1).
+    expect(['python', 'typescript', 'tsx', 'javascript'].map((l) => raw?.grammar(l))).toEqual([
+      [15, 274, 32, 2786],
+      [14, 383, 40, 5870],
+      [14, 400, 43, 5986],
+      [15, 265, 36, 1870],
+    ]);
+  });
+
+  it("sexp answers tree-sitter's S-expression of a row; a row past the last answers the root's", () => {
+    // web-tree-sitter 0.27.0's toString() of the pre-order rows of 'def f(): pass\n' (11 nodes).
+    const source = 'def f(): pass\n';
+    const root =
+      '(module (function_definition name: (identifier) parameters: (parameters) body: (block (pass_statement))))';
+    expect([0, 2, 4, 8, 10, 11, 4000].map((row) => raw?.sexp('python', source, row))).toEqual([
+      root,
+      '("def")',
+      '(parameters)',
+      '(block (pass_statement))',
+      '("pass")',
+      root,
+      root,
+    ]);
+  });
+
+  it('sexp leaves a held tree alone: the fill after it writes the parsed tree', () => {
+    expect(raw?.parse('python', 'x = 1\n')).toBe(6);
+    raw?.sexp('python', 'def f(): pass\n', 0);
+    const table = new Uint32Array(6 * 11);
+    expect(raw?.fill(table)).toEqual([]);
+    // The root row ends at 'x = 1\n'.length, 6.
+    expect([table[2], table[5], table[6]]).toEqual([0xff_ff_ff_ff, 0, 6]);
   });
 
   it("parse answers web-tree-sitter's descendantCount, and a second parse replaces an unfilled tree", () => {

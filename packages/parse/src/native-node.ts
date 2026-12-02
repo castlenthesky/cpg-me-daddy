@@ -30,6 +30,11 @@ export interface NativeSyntaxNode extends SyntaxNode {
   readonly isError: boolean;
   readonly isExtra: boolean;
   readonly hasError: boolean;
+  /**
+   * The node's S-expression, as web-tree-sitter's `Node.toString()` gives it (tree-sitter's
+   * `ts_node_string`): its NativeTable's `sexp(row)`. For debugging and tests, never the hot path.
+   */
+  toString(): string;
 }
 
 /** A compiled-in grammar's names, read from the addon once per language. */
@@ -102,6 +107,9 @@ class FlatSyntaxNode implements NativeSyntaxNode {
     const field = this.#table.grammar.fieldIds.get(name);
     return field === undefined ? null : this.#table.childForField(this.#row, field);
   }
+  toString(): string {
+    return this.#table.sexp(this.#row);
+  }
 }
 
 /**
@@ -120,6 +128,8 @@ export class NativeTable {
     readonly grammar: NativeGrammar,
     /** (parent row, field id, answer row or 0xFFFFFFFF) triples; the first triple for a key wins. */
     readonly overrides: readonly number[],
+    /** The S-expression of the node at a row (the addon's `sexp`), which `toString()` answers. */
+    readonly sexp: (row: number) => string,
   ) {
     for (let i = 0; i + 2 < overrides.length; i += 3) {
       const key = (overrides[i] ?? 0) * FIELD_KEY_SCALE + (overrides[i + 1] ?? 0);

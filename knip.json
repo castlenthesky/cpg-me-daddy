@@ -37,7 +37,10 @@
       "project": ["src/**/*.ts"]
     },
     "packages/engine": {
-      "project": ["src/**/*.ts"]
+      "project": ["src/**/*.ts"],
+      // cpg doctor resolves @vscode/tree-sitter-wasm/package.json dynamically through
+      // BUILTIN_LANGUAGES (engine.ts); grammars are compiled into the native addon for parsing.
+      "ignoreDependencies": ["@vscode/tree-sitter-wasm"]
     },
     "packages/sink": {
       "project": ["src/**/*.ts"]
