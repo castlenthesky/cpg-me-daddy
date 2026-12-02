@@ -8,17 +8,22 @@ import {
   analyze,
   CONFIG_DEFAULTS,
   ConfigError,
+  engineFailureOf,
   toCpgConfigInput,
   type CheckResult,
   type ConfigLayer,
   type ConfigLayerInput,
   type ConsumerSwitches,
+  type CpgConfigInput,
   type CpgEngine,
+  type DoctorEnv,
+  type DoctorReport,
   type EngineConfig,
   type EngineSession,
   type IndexProgress,
   type IndexReport,
   type Provenanced,
+  type QueryResult,
   type RescanTrigger,
   type ResolvedConfig,
   type StoreTarget,
@@ -27,9 +32,11 @@ import {
 import { checkSchemaDoc, type GraphPayload } from '@cpg/model';
 import { analyzeSarif, analyzeTextLines, failsRun } from './analyze-report';
 import { loadConfig } from './config';
+import { doctorTextLines, failedChecks } from './doctor';
 import type { StartInspector } from './inspector-process';
 import type { Io, Manifest } from './io';
 import { parsePayloadDocument, savedPayloadChecks, serveLive, type LiveEnd } from './live';
+import { formatTable, parseTimeoutMs, queryStatusLine } from './query';
 import { COMMANDS, RESERVED_VERBS, flagsOf, renderUsage, type CommandSpec } from './spec';
 import { streamWatch, type WatchEnd } from './watch';
 
@@ -51,6 +58,8 @@ export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
 // (exit 1). 'workspace' and 'engine-rejected' are the two a watch's error event carries (C-CLI
 // WatchEvent; decision 66): both exit 1, as C-CLI states no code for 'workspace' (stop-list 25).
 // 'findings' is `cpg analyze` when a finding is a warning or an error (exit 3, decision 157a).
+// 'engine-timeout' (U5.2.1) is a query past its budget, as the engine classified it (I-18); 'doctor'
+// is `cpg doctor` with a failing check (exit 3, C-CLI EXIT: verify/doctor only).
 export type CliError =
   | { kind: 'usage'; verb?: string; message: string }
   | { kind: 'config'; key: string; layer: ConfigLayer; message: string }
@@ -58,10 +67,12 @@ export type CliError =
   | { kind: 'payload'; message: string }
   | { kind: 'workspace'; path: string; message: string }
   | { kind: 'engine-unavailable'; endpoint: string; message: string }
-  | { kind: 'engine-rejected'; message: string }
+  | { kind: 'engine-timeout'; budgetMs: number; elapsedMs: number; message: string }
+  | { kind: 'engine-rejected'; message: string; query?: string }
   | { kind: 'inspector'; message: string }
   | { kind: 'verification'; failures: readonly CheckResult[] }
   | { kind: 'findings'; message: string }
+  | { kind: 'doctor'; failures: readonly string[]; message: string }
   | { kind: 'schema-check'; message: string }
   | { kind: 'interrupted'; committed: number; pending: number };
 
@@ -73,10 +84,12 @@ const EXIT_FOR: { readonly [K in CliError['kind']]: ExitCode } = {
   payload: EXIT.USAGE,
   workspace: EXIT.FAILED,
   'engine-unavailable': EXIT.FAILED,
+  'engine-timeout': EXIT.FAILED,
   'engine-rejected': EXIT.FAILED,
   inspector: EXIT.FAILED,
   verification: EXIT.VERIFY_FAILED,
   findings: EXIT.FINDINGS,
+  doctor: EXIT.VERIFY_FAILED,
   'schema-check': EXIT.FAILED,
   interrupted: EXIT.INTERRUPTED,
 };
@@ -102,12 +115,27 @@ export interface RunOptions {
   readonly rescan?: RescanTrigger;
   /** The process working directory, read in main.ts: the last workspace-root fallback (C-CLI). */
   readonly cwd?: string;
+  /**
+   * What only main.ts can read for cpg doctor (`process.versions.node`). Absent: the node-version
+   * check is unavailable.
+   */
+  readonly doctorEnv?: DoctorEnv;
 }
 
 class Fail extends Error {
   constructor(readonly error: CliError) {
     super(error.kind);
   }
+}
+
+/** An EngineError as its CliError (the engine classified it; I-18), or the error unchanged. */
+function asFail(caught: unknown): unknown {
+  const failure = engineFailureOf(caught);
+  if (failure === undefined) return caught;
+  if (failure.kind === 'engine-unavailable') {
+    return new Fail({ kind: failure.kind, endpoint: failure.endpoint, message: failure.message });
+  }
+  return new Fail(failure);
 }
 
 export async function run(argv: readonly string[], io: Io, opts: RunOptions): Promise<ExitCode> {
@@ -151,7 +179,7 @@ async function dispatch(argv: readonly string[], io: Io, opts: RunOptions): Prom
   if (spec.verb === 'schema') return runSchema(spec, values, io, opts);
   if (spec.verb === 'config') return runConfig(spec, values, positionals, io, opts);
   if (spec.verb === 'inspect') return runInspect(spec, positionals, io, opts);
-  // SEAT: verbs without a handler yet stop here (query, doctor).
+  // Every verb past here needs the composition root's engine: without one it is a SEAT.
   const seat = new Fail({ kind: 'not-built', verb, message: `'${verb}' is not built yet` });
   if (opts.createEngine === undefined) throw seat;
   if (opts.signal?.aborted) throw new Fail({ kind: 'interrupted', committed: 0, pending: 0 });
@@ -167,16 +195,27 @@ async function dispatch(argv: readonly string[], io: Io, opts: RunOptions): Prom
   if (spec.verb === 'analyze') {
     return runAnalyze(spec, opts.createEngine, values, positionals, io, opts);
   }
-  const target = storeTarget(spec, values);
-  if (target) {
-    const engine = opts.createEngine({
-      version: opts.manifest.version,
-      consumers: DEFAULT_CONSUMERS,
-    });
-    const session = await connectStore(engine, target, spec.session === 'read');
-    await session.close();
+  if (spec.verb === 'query') {
+    return runQuery(spec, opts.createEngine, values, positionals, io, opts);
+  }
+  if (spec.verb === 'doctor') {
+    return runDoctor(spec, opts.createEngine, values, io, opts);
   }
   throw seat;
+}
+
+/**
+ * The EngineConfig a verb builds its engine with: the manifest version and the resolved switches,
+ * plus the store settings when consumers.store is 'falkor' (the engine reads them only then).
+ */
+function engineConfigOf(config: CpgConfigInput, manifest: Manifest): EngineConfig {
+  return {
+    version: manifest.version,
+    consumers: config.consumers,
+    ...(config.consumers.store === 'falkor'
+      ? { store: { mode: config.store.mode, queryTimeoutMs: config.queryTimeoutMs } }
+      : {}),
+  };
 }
 
 const DEFAULT_CONSUMERS: ConsumerSwitches = {
@@ -196,9 +235,9 @@ function describeConsumer(
 }
 
 function refuseUnbuiltConsumers(verb: string, resolved: ResolvedConfig): void {
-  const { store, inspect, vscode } = resolved.consumers;
+  const { inspect, vscode } = resolved.consumers;
   const parts: string[] = [];
-  if (store.value === 'falkor') parts.push(describeConsumer('store', store, 'FalkorStore, U5'));
+  // consumers.store falkor is built (U5): the engine opens FalkorDB on connect.
   if ((verb === 'verify' || verb === 'analyze') && inspect.value) {
     parts.push(
       describeConsumer(
@@ -315,7 +354,12 @@ async function connectStore(
 ): Promise<EngineSession> {
   return engine.connect(target, { readOnly }).catch((e: unknown) => {
     const endpoint = `${target.host}:${target.port}/${target.graph}`;
-    const message = `cannot reach the graph store at ${endpoint}: ${String(e)}`;
+    // An EngineError already names its endpoint and remedy (U5); anything else is described here.
+    const failure = engineFailureOf(e);
+    const message =
+      failure !== undefined
+        ? failure.message
+        : `cannot reach the graph store at ${endpoint}: ${String(e)}`;
     throw new Fail({ kind: 'engine-unavailable', endpoint, message });
   });
 }
@@ -369,7 +413,7 @@ async function runVerify(
   refuseUnbuiltConsumers(spec.verb, resolved);
   await requireDirectory(resolved.root.value);
   const config = toCpgConfigInput(resolved);
-  const engine = buildEngine({ version: opts.manifest.version, consumers: config.consumers });
+  const engine = buildEngine(engineConfigOf(config, opts.manifest));
   const target = targetOf(resolved);
   const writeSession = await connectStore(engine, target, false);
   let indexed: IndexReport;
@@ -379,6 +423,8 @@ async function runVerify(
       noop,
       opts.signal ?? new AbortController().signal,
     );
+  } catch (e: unknown) {
+    throw asFail(e);
   } finally {
     await writeSession.close();
   }
@@ -609,7 +655,12 @@ async function runIndex(
   // decision 165a), with and without --dry-run, after the refusals above.
   await requireDirectory(resolved.root.value);
   const config = toCpgConfigInput(resolved);
-  const engine = buildEngine({ version: opts.manifest.version, consumers: config.consumers });
+  // --dry-run opens no store, so it never needs the store settings.
+  const engine = buildEngine(
+    dryRun
+      ? { version: opts.manifest.version, consumers: config.consumers }
+      : engineConfigOf(config, opts.manifest),
+  );
   const quiet = values['quiet'] === true;
   const onProgress = (p: IndexProgress): void => {
     if (!quiet) io.status(`index: ${p.phase} ${p.filesTotal} files`);
@@ -623,6 +674,8 @@ async function runIndex(
     const session = await connectStore(engine, targetOf(resolved), false);
     try {
       report = await engine.index({ config, session, resumeFrom: null }, onProgress, signal);
+    } catch (e: unknown) {
+      throw asFail(e);
     } finally {
       await session.close();
     }
@@ -701,7 +754,7 @@ async function runWatch(
   }
   await requireDirectory(resolved.root.value);
   const config = toCpgConfigInput(resolved);
-  const engine = buildEngine({ version: opts.manifest.version, consumers: config.consumers });
+  const engine = buildEngine(engineConfigOf(config, opts.manifest));
   const session = await connectStore(engine, targetOf(resolved), false);
   let end: WatchEnd;
   try {
@@ -793,7 +846,7 @@ async function runAnalyze(
   await requireDirectory(root);
 
   const config = toCpgConfigInput(resolved);
-  const engine = buildEngine({ version: opts.manifest.version, consumers: config.consumers });
+  const engine = buildEngine(engineConfigOf(config, opts.manifest));
   const target = targetOf(resolved);
   const signal = opts.signal ?? new AbortController().signal;
 
@@ -907,14 +960,104 @@ function parseFlags(
 
 const isPort = (v: string): boolean => /^\d{1,5}$/.test(v) && Number(v) >= 1 && Number(v) <= 65535;
 
-// SEAT: used only by verbs without a handler yet (query).
-function storeTarget(spec: CommandSpec, values: Values): StoreTarget | null {
-  if (spec.session === 'none') return null;
-  const str = (k: string, d: string) => (typeof values[k] === 'string' ? values[k] : d);
-  return {
-    host: str('host', CONFIG_DEFAULTS['store.host']),
-    port:
-      typeof values['port'] === 'string' ? Number(values['port']) : CONFIG_DEFAULTS['store.port'],
-    graph: str('graph', CONFIG_DEFAULTS['store.graph']),
-  };
+/**
+ * `cpg query "<cypher>"` (U5.2.1; 27361a3 query-cmd.ts, adapted). In order: exactly one cypher
+ * positional and a positive-integer `--timeout` (both usage errors, exit 2, before any config or
+ * engine; I-12); `load()`; one engine built with consumers.store forced to 'falkor' (a query is
+ * Cypher over FalkorDB, C-CLI Q6) and the resolved store settings; one READ-ONLY session (a missing
+ * graph key fails the connect, never created: I-17; engine-unavailable, exit 1); `engine.read`
+ * with `--timeout`, else queryTimeoutMs. stdout: the table (formatTable), or one cpg.query.result
+ * document under --format=json; stderr: `-- <n> row(s) in <ms> ms`. A refused statement (a write
+ * clause) is engine-rejected and a timeout engine-timeout, both exit 1, as the engine classified them.
+ */
+async function runQuery(
+  spec: CommandSpec,
+  buildEngine: (config: EngineConfig) => CpgEngine,
+  values: Values,
+  positionals: readonly string[],
+  io: Io,
+  opts: RunOptions,
+): Promise<ExitCode> {
+  // REAL
+  const cypher = positionals[0];
+  if (cypher === undefined || cypher.trim() === '') {
+    throw new Fail({
+      kind: 'usage',
+      verb: spec.verb,
+      message: 'cpg query needs one <cypher> argument; quote it if it has spaces',
+    });
+  }
+  let timeoutMs: number | undefined;
+  if (typeof values['timeout'] === 'string') {
+    timeoutMs = parseTimeoutMs(values['timeout']);
+    if (timeoutMs === undefined) {
+      throw new Fail({
+        kind: 'usage',
+        verb: spec.verb,
+        message: `--timeout must be a positive integer of ms, got '${values['timeout']}'`,
+      });
+    }
+  }
+  const { resolved } = await load(spec, values, [], io, opts);
+  const config = toCpgConfigInput(resolved);
+  const engine = buildEngine(
+    engineConfigOf(
+      { ...config, consumers: { ...config.consumers, store: 'falkor' } },
+      opts.manifest,
+    ),
+  );
+  const session = await connectStore(engine, targetOf(resolved), true);
+  let result: QueryResult;
+  try {
+    result = await engine.read(session, cypher, timeoutMs ?? config.queryTimeoutMs);
+  } catch (e: unknown) {
+    throw asFail(e);
+  } finally {
+    await session.close();
+  }
+  if (values['format'] === 'json') {
+    io.out(formatDocument('cpg.query.result', result, io, opts.manifest));
+  } else {
+    io.out(formatTable(result.rows, result.columns));
+  }
+  io.err(queryStatusLine(result));
+  return EXIT.OK;
+}
+
+/**
+ * `cpg doctor` (U5.2.1): `load()` for the store settings, then `engine.doctor(config, doctorEnv)`.
+ * stdout: one `<id> <state> <detail>` line per check (a failing one followed by its remedy), or one
+ * cpg.doctor.report document under --format=json; stderr: `cpg: doctor: <n> checks, <f> failed`.
+ * Exit 0 when no check fails (unavailable is not a failure), 3 (a `doctor` CliError) when one does.
+ */
+async function runDoctor(
+  spec: CommandSpec,
+  buildEngine: (config: EngineConfig) => CpgEngine,
+  values: Values,
+  io: Io,
+  opts: RunOptions,
+): Promise<ExitCode> {
+  // REAL
+  const { resolved } = await load(spec, values, [], io, opts);
+  const config = toCpgConfigInput(resolved);
+  const engine = buildEngine(engineConfigOf(config, opts.manifest));
+  const report: DoctorReport = await engine.doctor(
+    config,
+    opts.doctorEnv ?? { nodeVersion: undefined },
+  );
+  if (values['format'] === 'json') {
+    io.out(formatDocument('cpg.doctor.report', report, io, opts.manifest));
+  } else {
+    for (const line of doctorTextLines(report)) io.out(line);
+  }
+  const failures = failedChecks(report);
+  io.err(`cpg: doctor: ${report.checks.length} checks, ${failures.length} failed`);
+  if (failures.length > 0) {
+    throw new Fail({
+      kind: 'doctor',
+      failures,
+      message: `doctor failed: ${failures.join(', ')}`,
+    });
+  }
+  return EXIT.OK;
 }

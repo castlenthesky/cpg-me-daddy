@@ -277,6 +277,8 @@ function scripted(o: ScriptOptions = {}) {
       return Promise.resolve(session);
     },
     index: () => Promise.reject(new Error('scripted.index is not driven by these tests')),
+    read: () => Promise.reject(new Error('scripted.read is not driven by these tests')),
+    doctor: () => Promise.reject(new Error('scripted.doctor is not driven by these tests')),
     watch: (req, cb, sig) => {
       log.push('watch');
       requests.push(req);
@@ -581,13 +583,28 @@ describe('cpg watch: flags and config (decision 64)', () => {
     expect(s.log).toEqual(['connect:write', 'watch', 'watch resolved', 'close']);
   });
 
+  // U5 gate wiring (U5.2.1): `cpg watch . --store falkor` builds the engine with the falkor switch and
+  // the store settings, and watches through the one write session the engine opens FalkorDB on.
+  it('--store falkor: the engine gets the falkor switch and the store settings; one write session', async () => {
+    const root = await workspace('version: 1\nstore: { falkor: { mode: docker } }\n');
+    const configs: EngineConfig[] = [];
+    const s = scripted();
+    const l = live(['watch', root, '--store', 'falkor'], { engine: s.engine, configs });
+    await until(l, () => s.requests.length === 1, 'engine.watch');
+    expect(configs).toEqual([
+      {
+        version: '9.8.7',
+        consumers: { inspect: false, store: 'falkor', vscode: false },
+        store: { mode: 'docker', queryTimeoutMs: 30000 },
+      },
+    ]);
+    expect(s.requests[0]?.session).toBe(s.sessions[0]);
+    l.abort();
+    expect(await l.done).toBe(EXIT.INTERRUPTED);
+    expect(s.log).toEqual(['connect:write', 'watch', 'watch resolved', 'close']);
+  });
+
   it.each([
-    [
-      '--store falkor',
-      ['--store', 'falkor'],
-      undefined,
-      'consumers.store "falkor" from flag --store (FalkorStore, U5)',
-    ],
     [
       'a file with vscode: true',
       [],
@@ -1515,13 +1532,17 @@ describe('cpg watch on a root that is not a directory (decision 165a)', () => {
     expect([l.io.stdout, configs]).toEqual([[], []]);
   });
 
+  // U5.2.1: falkor is built, so the not-built switch is vscode, from a --config file.
   it('a not-built switch on a missing root is still exit 2: the refusal comes first', async () => {
-    const root = join(await workspace(), 'nowhere');
+    const ws = await workspace();
+    const root = join(ws, 'nowhere');
+    const file = join(ws, 'vscode.yaml');
+    await writeFile(file, 'version: 1\nconsumers: { vscode: true }\n');
     const configs: EngineConfig[] = [];
-    const l = live(['watch', '--store', 'falkor', root], { engine: scripted().engine, configs });
+    const l = live(['watch', '--config', file, root], { engine: scripted().engine, configs });
     expect(await l.done).toBe(EXIT.USAGE);
     const err = l.io.stderr.join('\n');
-    expect(err).toContain('not built yet: consumers.store');
+    expect(err).toContain('not built yet: consumers.vscode');
     expect(err).not.toContain('not a directory');
     expect(configs).toEqual([]);
   });

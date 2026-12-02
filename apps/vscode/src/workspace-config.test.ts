@@ -78,7 +78,7 @@ describe('the file', () => {
     ['vscode auto', 'vscode: auto', CONSUMERS],
     ['inspect on', 'inspect: true', CONSUMERS],
     ['both', 'inspect: true, vscode: false', CONSUMERS],
-    ['another store, which the engine refuses', 'store: falkor', { ...CONSUMERS, store: 'falkor' }],
+    ['another store (FalkorDB, U5)', 'store: falkor', { ...CONSUMERS, store: 'falkor' }],
   ])("the extension's switches win over %s", async (_what, switches, expected) => {
     const root = await tree({ [CONFIG_FILE_NAME]: `version: 1\nconsumers: { ${switches} }\n` });
     expect((await loadWorkspaceConfig(root)).config.consumers).toEqual(expected);

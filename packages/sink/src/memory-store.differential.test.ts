@@ -432,8 +432,8 @@ function describeError(error: unknown): unknown {
   };
 }
 
-/** The oracle is master's store, which has no readShared (BMO-153 part 2). */
-type Store = Omit<MemoryStore, 'readShared'>;
+/** The oracle is master's store, which has no readShared (BMO-153 part 2) and no raiseWriteSeq (U5). */
+type Store = Omit<MemoryStore, 'readShared' | 'raiseWriteSeq'>;
 
 async function run(store: Store, step: Step): Promise<string> {
   try {

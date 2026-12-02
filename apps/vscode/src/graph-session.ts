@@ -370,6 +370,9 @@ export class GraphSession {
       const engine = this.options.createEngine({
         version: this.options.version,
         consumers: config.consumers,
+        ...(config.consumers.store === 'falkor'
+          ? { store: { mode: config.store.mode, queryTimeoutMs: config.queryTimeoutMs } }
+          : {}),
         ...(this.options.grammarDir === undefined ? {} : { grammarDir: this.options.grammarDir }),
         ...(this.options.runtimeDir === undefined ? {} : { runtimeDir: this.options.runtimeDir }),
       });

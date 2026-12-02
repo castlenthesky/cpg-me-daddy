@@ -33,11 +33,12 @@ export interface MemoryStoreOptions {
 /**
  * C-SINK's and C-STORE's capabilities share a name but no field, so one object carries both.
  * `readAll` is the store half's whole-graph read (C-CLI Q6) and `nextWriteSeq` its write seq
- * (decision 98a), both outside both contracts.
+ * (decision 98a), `raiseWriteSeq` its floor (a durable store's stored seqs), all outside both
+ * contracts.
  */
 export type MemoryStore = GraphSink &
   GraphStore &
-  Pick<StoreHalf, 'readAll' | 'readShared' | 'nextWriteSeq'>;
+  Pick<StoreHalf, 'readAll' | 'readShared' | 'nextWriteSeq' | 'raiseWriteSeq'>;
 
 const MEMORY_STORE_CAPABILITIES: SinkCapabilities = {
   durability: 'durable',

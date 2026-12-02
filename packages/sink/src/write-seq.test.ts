@@ -120,3 +120,26 @@ describe('MemoryStore.nextWriteSeq (decision 98a)', () => {
     });
   });
 });
+
+describe('MemoryStore.raiseWriteSeq (U5 review fix: a durable store keeps seqs across processes)', () => {
+  it('a fresh store raised to 41 hands out 42, 43', () => {
+    const store = createMemoryStore();
+    store.raiseWriteSeq(41);
+    expect([store.nextWriteSeq(), store.nextWriteSeq()]).toEqual([42, 43]);
+  });
+
+  it('never lowers the floor: raised to 3 after handing out 0..9, the next is 10', () => {
+    const store = createMemoryStore();
+    for (let i = 0; i < 10; i += 1) store.nextWriteSeq();
+    store.raiseWriteSeq(3);
+    expect(store.nextWriteSeq()).toBe(10);
+  });
+
+  it('-1 (a store with no seq yet) and a non-integer change nothing', () => {
+    const store = createMemoryStore();
+    store.raiseWriteSeq(-1);
+    store.raiseWriteSeq(Number.NaN);
+    store.raiseWriteSeq(Number.POSITIVE_INFINITY);
+    expect(store.nextWriteSeq()).toBe(0);
+  });
+});

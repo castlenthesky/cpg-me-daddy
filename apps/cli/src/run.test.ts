@@ -24,6 +24,8 @@ function fakeEngine(fail = false) {
 
     inspect: () => Promise.reject(new Error('fakeEngine.inspect is not driven by these tests')),
     watch: () => Promise.reject(new Error('fakeEngine.watch is not driven by these tests')),
+    read: () => Promise.resolve({ columns: [], rows: [], rowCount: 0, elapsedMs: 0 }),
+    doctor: () => Promise.resolve({ checks: [] }),
     schema: () => {
       throw new Error('fakeEngine.schema is not driven by these tests');
     },
@@ -33,7 +35,13 @@ function fakeEngine(fail = false) {
 
 async function cli(
   argv: string[],
-  o: { isTty?: boolean; engine?: CpgEngine; signal?: AbortSignal; configs?: EngineConfig[] } = {},
+  o: {
+    isTty?: boolean;
+    engine?: CpgEngine;
+    signal?: AbortSignal;
+    configs?: EngineConfig[];
+    cwd?: string;
+  } = {},
 ) {
   const io = captureIo({ isTty: o.isTty ?? false });
   const { engine } = o;
@@ -46,6 +54,7 @@ async function cli(
       },
     }),
     ...(o.signal && { signal: o.signal }),
+    ...(o.cwd !== undefined && { cwd: o.cwd }),
   });
   return { code, out: io.stdout.join('\n'), err: io.stderr.join('\n') };
 }
@@ -111,10 +120,19 @@ describe('exit codes', () => {
   it.each(seats)('%s is a SEAT: exits 2 "not built yet"', async (verb) => {
     // verify (U2a.3, verify-verb.test.ts), schema (U2a.4, schema-verb.test.ts), index (U2c.2,
     // index-verb.test.ts), inspect (U2b.1 part 3b, inspect-verb.test.ts) and watch (U4.2.1 part b,
-    // watch-verb.test.ts) and analyze (U6d.2, analyze-verb.test.ts) are built: only without an engine
-    // (inspect: an inspector) are they still a SEAT. schema needs a mode flag and inspect a payload
-    // to get that far.
-    const built = ['verify', 'schema', 'index', 'inspect', 'watch', 'analyze'].includes(verb);
+    // watch-verb.test.ts), analyze (U6d.2, analyze-verb.test.ts), query and doctor (U5.2.1,
+    // query-verb.test.ts, doctor-verb.test.ts) are built: only without an engine (inspect: an
+    // inspector) are they still a SEAT. schema needs a mode flag and inspect a payload to get that far.
+    const built = [
+      'verify',
+      'schema',
+      'index',
+      'inspect',
+      'watch',
+      'analyze',
+      'query',
+      'doctor',
+    ].includes(verb);
     const argv = verb === 'schema' ? [verb, '--print'] : verb === 'inspect' ? [verb, '-'] : [verb];
     for (const engine of built ? [undefined] : [undefined, fakeEngine().engine]) {
       const r = await cli(argv, engine ? { engine } : {});
@@ -136,13 +154,36 @@ describe('exit codes', () => {
   it('a well-formed --port reaches engine.connect (the test above is not vacuous)', async () => {
     const f = fakeEngine();
     const configs: EngineConfig[] = [];
-    await cli(['query', '--port', '7000', '--graph', 'g'], { engine: f.engine, configs });
-    expect(f.connects).toEqual([{ host: '127.0.0.1', port: 7000, graph: 'g' }]);
-    expect(f.closed()).toBe(1);
-    // a SEAT verb loads no config (#58): its engine gets the manifest version and built-in switches
-    expect(configs).toEqual([
-      { version: '9.8.7', consumers: { inspect: false, store: 'memory', vscode: false } },
-    ]);
+    const cwd = await mkdtemp(join(tmpdir(), 'cpg-cli-run-'));
+    try {
+      await mkdir(join(cwd, '.git'));
+      const r = await cli(['query', 'RETURN 1', '--port', '7000', '--graph', 'g'], {
+        engine: f.engine,
+        configs,
+        cwd,
+      });
+      expect(r.code).toBe(EXIT.OK);
+      expect(f.connects).toEqual([{ host: '127.0.0.1', port: 7000, graph: 'g' }]);
+      expect(f.closed()).toBe(1);
+      // U5.2.1: a query is Cypher over FalkorDB, so its engine always gets the falkor store and the
+      // resolved store settings (built-in defaults here)
+      expect(configs).toEqual([
+        {
+          version: '9.8.7',
+          consumers: { inspect: false, store: 'falkor', vscode: false },
+          store: { mode: 'remote', queryTimeoutMs: 30000 },
+        },
+      ]);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('the engine kinds keep their exit codes: engine-timeout 1, doctor 3', () => {
+    expect(exitCodeFor({ kind: 'engine-timeout', budgetMs: 1, elapsedMs: 2, message: 'm' })).toBe(
+      EXIT.FAILED,
+    );
+    expect(exitCodeFor({ kind: 'doctor', failures: ['docker'], message: 'm' })).toBe(3);
   });
 
   it('a failed connect exits 1', async () => {

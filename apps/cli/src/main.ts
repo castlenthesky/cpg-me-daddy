@@ -26,6 +26,7 @@ const io: Io = {
   },
   env: process.env,
   stdin: {
+    // oxlint-disable-next-line typescript/no-unnecessary-boolean-literal-compare -- @types/node says boolean; at runtime isTTY is undefined off a TTY
     isTty: process.stdin.isTTY === true,
     readText: async () => {
       let text = '';
@@ -33,6 +34,7 @@ const io: Io = {
       return text;
     },
   },
+  // oxlint-disable-next-line typescript/no-unnecessary-boolean-literal-compare -- as above: undefined off a TTY
   isTty: { out: process.stdout.isTTY === true, err: process.stderr.isTTY === true },
   now: () => Date.now(),
 };
@@ -58,6 +60,7 @@ void run(process.argv.slice(2), io, {
     ),
   cwd: process.cwd(),
   signal: controller.signal,
+  doctorEnv: { nodeVersion: process.versions.node },
   // SIGHUP is heard only while a watch is subscribed (decision 79).
   rescan: {
     subscribe(listener) {

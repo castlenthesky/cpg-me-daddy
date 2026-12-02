@@ -1,6 +1,6 @@
 // The CpgEngine port (C-CLI): the one surface a front door sees. C-CLI Q1 puts the contract types in
-// @cpg/engine's public surface. Types only. This is the slice built so far (identity, connect,
-// index, watch, verify, inspect, schema); read and doctor arrive with their units.
+// @cpg/engine's public surface. Types only. Every C-CLI member is typed: identity, connect, index,
+// watch, verify, inspect, schema, and (U5.2.1) read and doctor.
 
 import type {
   CheckResult,
@@ -175,7 +175,7 @@ export interface IndexReport {
   /** The signal fired before the write: nothing was written and `files` is empty. */
   readonly interrupted: boolean;
   readonly warnings: readonly string[];
-  /** null under --dry-run and while no store dials a target (memory; FalkorStore is U5). */
+  /** The FalkorDB endpoint and graph the session wrote; null under --dry-run and for memory alone. */
   readonly target: StoreTarget | null;
   /** The ids of the sinks this run wrote through (P-A); empty under --dry-run. */
   readonly consumers: readonly string[];
@@ -327,6 +327,72 @@ export type WatchEvent =
       readonly reason: 'signal' | 'error' | 'eof';
     };
 
+/**
+ * CpgEngine.read's answer (C-CLI cpg.query.result). `columns` are the keys of the rows in first-seen
+ * order (empty for no rows); `elapsedMs` is the client-observed wall time of the RO_QUERY.
+ */
+export interface QueryResult {
+  readonly columns: readonly string[];
+  readonly rows: readonly Readonly<Record<string, unknown>>[];
+  readonly rowCount: number;
+  readonly elapsedMs: number;
+}
+
+/**
+ * Why a store-facing engine call failed, as the C-CLI CliError kinds a front door maps one to one
+ * (I-18: the engine classifies; the CLI never string-matches a store error). `remedy` is what an
+ * installed user can do about it, when the failure carries one (a ServerError's).
+ */
+export type EngineFailure =
+  | {
+      readonly kind: 'engine-unavailable';
+      readonly endpoint: string;
+      readonly message: string;
+      readonly remedy?: string;
+    }
+  | {
+      readonly kind: 'engine-timeout';
+      readonly budgetMs: number;
+      readonly elapsedMs: number;
+      readonly message: string;
+    }
+  | { readonly kind: 'engine-rejected'; readonly message: string; readonly query?: string };
+
+/** cpg doctor's checks (U5.2.1), in report order. */
+export type DoctorCheckId =
+  | 'node-version'
+  | 'docker'
+  | 'store-reachable'
+  | 'graph-key'
+  | 'schema-version'
+  | 'grammar-dir';
+
+export interface DoctorCheck {
+  readonly id: DoctorCheckId;
+  /** `unavailable`: the check could not run (a check before it failed, or nothing to probe). */
+  readonly state: 'pass' | 'fail' | 'unavailable';
+  readonly detail: string;
+  /** Present on every `fail`: what an INSTALLED user runs or sets (never a repo-local script). */
+  readonly remedy?: string;
+}
+
+/** C-CLI cpg.doctor.report: all six checks, once each, in DoctorCheckId order. */
+export interface DoctorReport {
+  readonly checks: readonly DoctorCheck[];
+}
+
+/** What only the front door can read (the engine reads no env): passed to doctor. */
+export interface DoctorEnv {
+  /** `process.versions.node`; undefined when the front door does not say (the check is unavailable). */
+  readonly nodeVersion: string | undefined;
+}
+
+/** The part of CpgConfigInput cpg doctor reads; a front door passes its CpgConfigInput. */
+export interface DoctorConfig {
+  readonly store: CpgConfigInput['store'];
+  readonly queryTimeoutMs: number;
+}
+
 export interface CpgEngine {
   readonly identity: {
     readonly name: string;
@@ -361,6 +427,18 @@ export interface CpgEngine {
    * the walk scope; the memory store holds one workspace, so it does not narrow the read.
    */
   inspect(session: EngineSession, config: IndexConfig): Promise<GraphPayload>;
+  /**
+   * ALWAYS read-only (C-CLI, I-17): GRAPH.RO_QUERY of `cypher` on the session's FalkorDB graph, with
+   * `timeoutMs` as its TIMEOUT. Rejects with an EngineError (`engineFailureOf`): engine-rejected for a
+   * session without FalkorDB or a statement the server refuses (a write clause), engine-timeout past
+   * the budget, engine-unavailable for a lost connection.
+   */
+  read(session: EngineSession, cypher: string, timeoutMs: number): Promise<QueryResult>;
+  /**
+   * cpg doctor (U5.2.1): node version, docker, the store's reachability, the graph key, its
+   * schema_version, the grammar directory. Opens nothing for writing; never rejects for a failed check.
+   */
+  doctor(config: DoctorConfig, env: DoctorEnv): Promise<DoctorReport>;
   /**
    * The graph schema (CPG_SCHEMA). C-CLI types it `unknown`; the port narrows it to the part the CLI
    * reads: `cpg schema --check` renders its doc region, and `--print` serialises the whole object.

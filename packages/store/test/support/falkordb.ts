@@ -1,0 +1,290 @@
+// The FalkorDB integration harness (U5.1.3; ported from 27361a3 packages/engine/test/support/
+// falkordb.ts, adapted to today's FalkorClient and the cpg-test instance record).
+// REAL: every export. Only *.integration.test.ts import it, and only it dials FalkorDB in tests.
+//
+// Two jobs:
+//
+// 1. Isolation. Every test gets its own graph key `cpg_test_<label>_<random>`, so tests that run
+//    concurrently cannot see or clobber each other's data, and each drops its key on the way out.
+//
+// 2. Refusing a foreign instance. `docker compose up` can fail with "port is already allocated"
+//    while PING on that same port still answers, because a *different* container owns it. A
+//    harness that only checks "did something answer?" then runs its suite against somebody's
+//    database. So before the first test the instance proves it is ours, three ways:
+//      a. Port. The harness dials 127.0.0.1:6381 (TEST_HARNESS_PORT) and nothing else; 6379 is
+//         the owner's and is never dialled.
+//      b. Graph key. Every key the harness opens starts with `cpg_test_`, and every graph already
+//         on the instance must too (one named anything else means real data lives there).
+//      c. Provenance nonce. `bun run db:test:up` (tools/falkordb-instance.mjs) writes a random
+//         nonce INSIDE the container and records it in node_modules/.cache/cpg/falkordb-test.json;
+//         GET cpg:harness:instance over the published port must return the same nonce.
+//    Any of them failing is a hard, loud error from openTestGraph. harnessAvailable() answers
+//    false instead (never throws), so a suite can `describe.skipIf(!harnessAvailable())`
+//    and report skipped, not failed, when cpg-test is down.
+//
+// The archive's config fingerprint (GRAPH.CONFIG GET of the FALKORDB_ARGS) is not ported: the
+// nonce is strictly stronger, and FalkorClient models no GRAPH.CONFIG reply.
+
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { connect } from 'node:net';
+import { dirname, join } from 'node:path';
+import { FalkorClient } from '@cpg/falkordb-service';
+import { TEST_HARNESS_GRAPH_PREFIX, TEST_HARNESS_PORT } from '../../src/falkor/falkordb.config';
+import type { FalkorGraphClient } from '../../src/falkor/types';
+
+const HARNESS_HOST = '127.0.0.1';
+/** Key that db:test:up stamps with the provenance nonce (tools/falkordb-instance.mjs). */
+const HARNESS_NONCE_KEY = 'cpg:harness:instance';
+/** The instance record db:test:up writes, relative to the repo root. */
+const HARNESS_RECORD_FILE = 'node_modules/.cache/cpg/falkordb-test.json';
+const QUERY_TIMEOUT_MS = 30_000;
+const PROBE_TIMEOUT_MS = 1_000;
+/** The owner's FalkorDB. */
+const FORBIDDEN_PORT = 6379;
+
+const REMEDY =
+  'Start the harness with `bun run db:test:up` (compose project cpg-test on 127.0.0.1:6381) and ' +
+  'stop any other server holding 6381. Never point the harness at a database you care about.';
+
+/** Throws unless `port` is the harness port (and so never 6379). */
+export function assertHarnessPort(port: number): void {
+  if (port === FORBIDDEN_PORT || port !== TEST_HARNESS_PORT) {
+    throw new Error(
+      `Refusing to run: the harness only dials port ${TEST_HARNESS_PORT}, not ${port}. ${REMEDY}`,
+    );
+  }
+}
+
+/** Throws unless `key` carries the harness prefix. */
+export function assertTestGraphKey(key: string): void {
+  if (
+    !key.startsWith(TEST_HARNESS_GRAPH_PREFIX) ||
+    key.length === TEST_HARNESS_GRAPH_PREFIX.length
+  ) {
+    throw new Error(
+      `Refusing to run: graph key "${key}" does not start with "${TEST_HARNESS_GRAPH_PREFIX}".`,
+    );
+  }
+}
+
+/** Throws unless the nonce read from the instance equals the recorded one. */
+export function assertNonce(expected: string | undefined, actual: unknown): void {
+  if (expected === undefined) {
+    throw new Error(`Refusing to run: no instance record at ${HARNESS_RECORD_FILE}. ${REMEDY}`);
+  }
+  if (actual !== expected) {
+    throw new Error(
+      `Refusing to run: the FalkorDB at ${HARNESS_HOST}:${TEST_HARNESS_PORT} is NOT the instance ` +
+        `db:test:up started.\n  ${HARNESS_NONCE_KEY} is ${actual === null || actual === undefined ? 'unset' : JSON.stringify(actual)}, ` +
+        `expected "${expected}".\n  ${REMEDY}`,
+    );
+  }
+}
+
+/** Graph keys on the instance that the harness does not own. */
+export function foreignGraphs(keys: readonly string[]): string[] {
+  return keys.filter((k) => !k.startsWith(TEST_HARNESS_GRAPH_PREFIX));
+}
+
+/** `cpg_test_<slug of label>_<suffix>`; the slug is [a-z0-9_], at most 40 characters. */
+export function testGraphKey(label: string, suffix: string): string {
+  const slug = label
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, '_')
+    .replaceAll(/^_+|_+$/g, '')
+    .slice(0, 40);
+  return `${TEST_HARNESS_GRAPH_PREFIX}${slug || 'test'}_${suffix}`;
+}
+
+/** Walks up from `start` to the workspace root (the directory holding bun.lock). */
+function repoRoot(start: string = process.cwd()): string {
+  let dir = start;
+  for (;;) {
+    if (existsSync(join(dir, 'bun.lock'))) return dir;
+    const up = dirname(dir);
+    if (up === dir) return start;
+    dir = up;
+  }
+}
+
+/** The nonce db:test:up recorded, or undefined when there is no usable record for 6381. */
+export function readRecordedNonce(root: string = repoRoot()): string | undefined {
+  const path = join(root, HARNESS_RECORD_FILE);
+  if (!existsSync(path)) return undefined;
+  try {
+    const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (typeof raw !== 'object' || raw === null) return undefined;
+    const { nonce, port, host } = raw as { nonce?: unknown; port?: unknown; host?: unknown };
+    if (port !== TEST_HARNESS_PORT || host !== HARNESS_HOST) return undefined;
+    return typeof nonce === 'string' && nonce.length > 0 ? nonce : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * GET <key> over raw RESP on 127.0.0.1:6381: the bulk string, or null when unset. Rejects on a
+ * connection error, an error reply, or silence past PROBE_TIMEOUT_MS. Independent of FalkorClient,
+ * so availability can be answered before (and without) a client.
+ */
+function getHarnessKey(key: string): Promise<string | null> {
+  assertHarnessPort(TEST_HARNESS_PORT);
+  return new Promise((resolve, reject) => {
+    const socket = connect({ host: HARNESS_HOST, port: TEST_HARNESS_PORT });
+    let buf = '';
+    const finish = (error: Error | undefined, value: string | null = null): void => {
+      socket.destroy();
+      if (error) reject(error);
+      else resolve(value);
+    };
+    socket.setTimeout(PROBE_TIMEOUT_MS, () => finish(new Error('no reply in time')));
+    socket.on('error', (error) => finish(error));
+    socket.on('connect', () => {
+      socket.write(`*2\r\n$3\r\nGET\r\n$${Buffer.byteLength(key)}\r\n${key}\r\n`);
+    });
+    socket.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const lineEnd = buf.indexOf('\r\n');
+      if (lineEnd === -1) return;
+      const head = buf.slice(0, lineEnd);
+      if (head.startsWith('-')) return finish(new Error(head.slice(1)));
+      if (!head.startsWith('$')) return finish(new Error(`unexpected reply ${head}`));
+      const len = Number(head.slice(1));
+      if (len < 0) return finish(undefined, null);
+      const body = Buffer.from(buf.slice(lineEnd + 2), 'utf8');
+      if (body.length < len) return undefined;
+      return finish(undefined, body.subarray(0, len).toString('utf8'));
+    });
+  });
+}
+
+/**
+ * The child-process half of harnessAvailable: GET argv[2] on 127.0.0.1:argv[1], print the bulk
+ * string and exit 0; exit 1 on anything else. Plain JS: it runs under `node -e`.
+ */
+const PROBE_SCRIPT = `
+const net = require('node:net');
+const [port, key] = process.argv.slice(1);
+const s = net.connect({ host: '127.0.0.1', port: Number(port) });
+let buf = Buffer.alloc(0);
+const fail = () => { s.destroy(); process.exit(1); };
+s.setTimeout(${PROBE_TIMEOUT_MS}, fail);
+s.on('error', fail);
+s.on('connect', () => s.write('*2\\r\\n$3\\r\\nGET\\r\\n$' + Buffer.byteLength(key) + '\\r\\n' + key + '\\r\\n'));
+s.on('data', (c) => {
+  buf = Buffer.concat([buf, c]);
+  const end = buf.indexOf('\\r\\n');
+  if (end === -1) return;
+  const head = buf.toString('utf8', 0, end);
+  if (!head.startsWith('$') || Number(head.slice(1)) < 0) fail();
+  const len = Number(head.slice(1));
+  if (buf.length < end + 2 + len) return;
+  process.stdout.write(buf.toString('utf8', end + 2, end + 2 + len));
+  s.destroy();
+  process.exit(0);
+});
+`;
+
+/**
+ * true when cpg-test is up on 6381 and its nonce equals the recorded one. Never throws: false when
+ * there is no record (no connection is attempted then), the port is closed, or the nonce differs.
+ * Synchronous (a short child process does the GET), so a suite can `describe.skipIf(!available)`
+ * without top-level await, which this CommonJS-typed package's tests cannot use.
+ */
+export function harnessAvailable(root: string = repoRoot()): boolean {
+  try {
+    const expected = readRecordedNonce(root);
+    if (expected === undefined) return false;
+    assertHarnessPort(TEST_HARNESS_PORT);
+    const probe = spawnSync(
+      process.execPath,
+      ['-e', PROBE_SCRIPT, String(TEST_HARNESS_PORT), HARNESS_NONCE_KEY],
+      { encoding: 'utf8', timeout: 3 * PROBE_TIMEOUT_MS },
+    );
+    return probe.status === 0 && probe.stdout === expected;
+  } catch {
+    return false;
+  }
+}
+
+function connectTo(graph: string): Promise<FalkorGraphClient> {
+  assertHarnessPort(TEST_HARNESS_PORT);
+  return FalkorClient.connect({
+    host: HARNESS_HOST,
+    port: TEST_HARNESS_PORT,
+    graph,
+    queryTimeoutMs: QUERY_TIMEOUT_MS,
+    // C-STORE INV-19: a write's socket timeout is at least twice its TIMEOUT.
+    writeSocketTimeoutMs: 2 * QUERY_TIMEOUT_MS,
+  });
+}
+
+let verified: Promise<void> | undefined;
+
+/**
+ * Verifies the instance once per process: (c) the nonce, then (b) graph-key hygiene over GRAPH.LIST.
+ * Memoized on the promise, so parallel first calls share one check and a failure reaches every
+ * caller.
+ */
+function ensureVerified(): Promise<void> {
+  verified ??= (async () => {
+    const actual = await getHarnessKey(HARNESS_NONCE_KEY).catch((error: unknown) => {
+      throw new Error(
+        `Cannot reach a FalkorDB at ${HARNESS_HOST}:${TEST_HARNESS_PORT}: ${String(error)}\n  ${REMEDY}`,
+        { cause: error },
+      );
+    });
+    assertNonce(readRecordedNonce(), actual);
+    const guard = await connectTo(`${TEST_HARNESS_GRAPH_PREFIX}_guard`);
+    try {
+      const foreign = foreignGraphs(await guard.listGraphs());
+      if (foreign.length > 0) {
+        throw new Error(
+          `Refusing to run: the FalkorDB at ${HARNESS_HOST}:${TEST_HARNESS_PORT} holds ${foreign.length} ` +
+            `graph(s) the harness does not own: ${foreign.slice(0, 10).join(', ')}.\n  ${REMEDY}`,
+        );
+      }
+    } finally {
+      await guard.close();
+    }
+  })();
+  return verified;
+}
+
+/** A test's private graph and the teardown that removes it. */
+export interface TestGraph {
+  readonly client: FalkorGraphClient;
+  /** The isolated graph key; unique per call. */
+  readonly key: string;
+  /** Drops the graph key and closes the connection. Safe to call twice. */
+  close(): Promise<void>;
+}
+
+/**
+ * Opens an isolated graph `cpg_test_<label>_<random>` on cpg-test, after the instance has proven
+ * itself (port, key prefix, nonce). The key is materialised with `RETURN 1` (a read against a
+ * missing key fails with "Invalid graph operation on empty key"), so a test starts from an empty
+ * but present graph.
+ */
+export async function openTestGraph(label: string): Promise<TestGraph> {
+  await ensureVerified();
+  const key = testGraphKey(label, Math.random().toString(36).slice(2, 10));
+  assertTestGraphKey(key);
+  const client = await connectTo(key);
+  await client.query('RETURN 1');
+  let closed = false;
+  return {
+    client,
+    key,
+    async close(): Promise<void> {
+      if (closed) return;
+      closed = true;
+      try {
+        await client.dropGraph();
+      } finally {
+        await client.close();
+      }
+    },
+  };
+}
