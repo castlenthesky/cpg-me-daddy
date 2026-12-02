@@ -28,9 +28,12 @@ const OUTSIDE = 'file:///usr/lib/python3.12/os.py';
 const INDEXED = new Set(['m.py', 'util.py', 'other.py']);
 // other.py 2:6 is a definition's point (a class name token): the receiver-type answer the resolve
 // tests script lands there, and since decision 193 an answer maps to a target only at such a point.
+// Round two (review of cd88522): hasSymbol holds for that fqn too, as the real lookup's does for every
+// fqn its symbolAt names (C-EXTRACT I9), so the target satisfies INV-13.
 const LOOKUP: DefinitionLookup = {
   ...SUITE_DEFINITIONS,
   isIndexed: (p) => INDEXED.has(p),
+  hasSymbol: (fqn) => fqn === '`other.py`/Shape#' || SUITE_DEFINITIONS.hasSymbol(fqn),
   symbolAt: (p, row, column) =>
     p === 'other.py' && row === 2 && column === 6
       ? '`other.py`/Shape#'
@@ -418,6 +421,9 @@ const POINTS = new Map<string, string>([
   ['util.py 1:4', '`util.py`/one().'],
   ['util.py 3:0', '`util.py`/Three#'],
   ['util.py 4:4', '`util.py`/four().'],
+  // round two: a second definition point of helper's one SYMBOL (a property's setter defines its
+  // getter's), so two distinct locations name one fqn
+  ['util.py 6:4', '`util.py`/helper().'],
   ['other.py 1:2', '`other.py`/h().'],
   ['other.py 2:4', '`other.py`/g().'],
   ['m.py 5:4', '`m.py`/f().'],
@@ -500,6 +506,18 @@ const PLACE: readonly (readonly [string, unknown, string])[] = [
   [
     'outside, then indexed',
     [loc(OUTSIDE, 0, 0), loc(UTIL, 0, 4)],
+    'resolved - util.py 0:4 1 `util.py`/helper().@util.py',
+  ],
+  // round two (review of cd88522): ambiguity counts distinct kept locations, not distinct fqns
+  [
+    'two locations, one fqn',
+    [loc(UTIL, 0, 4), loc(UTIL, 6, 4)],
+    'ambiguous - util.py 0:4 0.5 `util.py`/helper().@util.py',
+  ],
+  // round two: an in-root location the lookup does not index is dropped before any mapping
+  [
+    'in the root not indexed, then a mapped one',
+    [loc('file:///ws/lib/x.py', 0, 4), loc(UTIL, 0, 4)],
     'resolved - util.py 0:4 1 `util.py`/helper().@util.py',
   ],
   // decision 193: every kept location must map; one that does not makes the whole answer the miss

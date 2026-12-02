@@ -106,9 +106,10 @@ const util = extracted(UTIL, {
 });
 
 // odd.py: shapes the extractor does not produce, legal by type, for the rules' edges. f's name token
-// sits inside m's tighter range; m, p and q have no name token (no point, decision 193); g and h share
-// a name token and name two fqns; r and r:1 share a name token and name one fqn; k has a name token
-// and a name but defines nothing.
+// sits inside m's tighter range; m, p and q have no name token (no point, decision 193); g, h and j
+// share a name token and name three fqns (round two: three, so clearing a collision cannot leave the
+// third); r and r:1 share a name token and name one fqn; k has a name token and a name but defines
+// nothing.
 const ODD = wsPath('odd.py');
 const odd = extracted(ODD, {
   nodes: [
@@ -119,6 +120,7 @@ const odd = extracted(ODD, {
     node('MEMBER', 'file:odd.py:MEMBER:q', ODD, [3, 4, 3, 12], { name: 'q' }),
     node('METHOD', 'file:odd.py:METHOD:g', ODD, [5, 0, 6, 0], { name: 'g' }, [5, 4, 5, 5]),
     node('METHOD', 'file:odd.py:METHOD:h', ODD, [5, 0, 6, 0], { name: 'h' }, [5, 4, 5, 5]),
+    node('METHOD', 'file:odd.py:METHOD:j', ODD, [5, 0, 6, 0], { name: 'j' }, [5, 4, 5, 5]),
     node('METHOD', 'file:odd.py:METHOD:r', ODD, [7, 0, 7, 9], { name: 'r' }, [7, 4, 7, 5]),
     node('METHOD', 'file:odd.py:METHOD:r:1', ODD, [7, 0, 7, 9], { name: 'r' }, [7, 4, 7, 5]),
     node('METHOD', 'file:odd.py:METHOD:k', ODD, [8, 0, 9, 0], { name: 'k' }, [8, 4, 8, 5]),
@@ -139,6 +141,7 @@ const odd = extracted(ODD, {
     defines('MEMBER', 'file:odd.py:MEMBER:q', '`odd.py`/q.'),
     defines('METHOD', 'file:odd.py:METHOD:g', '`odd.py`/g().'),
     defines('METHOD', 'file:odd.py:METHOD:h', '`odd.py`/h().'),
+    defines('METHOD', 'file:odd.py:METHOD:j', '`odd.py`/j().'),
     defines('METHOD', 'file:odd.py:METHOD:r', '`odd.py`/r().'),
     defines('METHOD', 'file:odd.py:METHOD:r:1', '`odd.py`/r().'),
     declares('MODULE', 'file:odd.py:MODULE:$root', 'METHOD', 'file:odd.py:METHOD:k'),
@@ -229,7 +232,7 @@ describe('createDefinitionLookup: symbolAt (exact name-token start)', () => {
     expect(lookup().symbolAt(ODD, 0, 0)).toBe('`odd.py`/');
   });
 
-  it('two definers at one point naming two fqns: undefined, never the first in node order', () => {
+  it('three definers at one point naming three fqns: undefined, never the first or the last in node order', () => {
     expect(lookup().symbolAt(ODD, 5, 4)).toBeUndefined();
     expect(lookup().symbolAt(ODD, 5, 1)).toBeUndefined();
   });

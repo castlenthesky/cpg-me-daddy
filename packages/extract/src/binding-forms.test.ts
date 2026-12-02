@@ -288,6 +288,29 @@ describe('the extractor: one MEMBER per bound name, each with its SYMBOL and DEF
     }
   });
 
+  // Round two (review of cd88522, decision 193): entry k of moreNameNodes is the k-th extra MEMBER's
+  // name token, so a statement with two or more extra names pins the index (counted by hand: `*C`'s
+  // star is column 7, C column 8; `type Alias` puts Alias at 5; `class K` K at 6).
+  it("each MEMBER's and the TYPE_DECL's nameRange is its own name's identifier (decision 193)", async () => {
+    const file = await extractOk(SOURCE);
+    const named = file.nodes.filter((n) => n.label === 'MEMBER' || n.label === 'TYPE_DECL');
+    expect(
+      named.map(
+        (n) => `${short(n.id)} ${n.nameRange === undefined ? '-' : r({ range: n.nameRange })}`,
+      ),
+    ).toEqual([
+      'MEMBER:A 0:0-0:1',
+      'MEMBER:B 0:4-0:5',
+      'MEMBER:C 0:8-0:9',
+      'MEMBER:Alias 1:5-1:10',
+      'TYPE_DECL:K 2:6-2:7',
+      'MEMBER:K.p 3:4-3:5',
+      'MEMBER:K.q 3:7-3:8',
+      'MEMBER:K.T 4:9-4:10',
+      'MEMBER:A:1 5:0-5:1',
+    ]);
+  });
+
   it('DECLARES from the container, and a SYMBOL and DEFINES per name (the repeat DEFINES the same one)', async () => {
     const file = await extractOk(SOURCE);
     const edges = file.edges

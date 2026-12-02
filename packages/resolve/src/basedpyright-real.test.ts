@@ -35,9 +35,13 @@ const POINTS = new Map([
   ['app.py 7:4', '`app.py`/main().'],
   ['app.py 17:4', '`app.py`/extra().'],
 ]);
+// Round two (review of cd88522): hasSymbol holds for every fqn POINTS names, as the real lookup's does
+// for every fqn its symbolAt names (C-EXTRACT I9), so each target satisfies INV-13.
+const POINT_FQNS = new Set(POINTS.values());
 const LOOKUP: DefinitionLookup = {
   ...SUITE_DEFINITIONS,
   isIndexed: (p) => INDEXED.has(p),
+  hasSymbol: (fqn) => POINT_FQNS.has(fqn) || SUITE_DEFINITIONS.hasSymbol(fqn),
   symbolAt: (p, row, column) => POINTS.get(`${p} ${String(row)}:${String(column)}`),
 };
 
