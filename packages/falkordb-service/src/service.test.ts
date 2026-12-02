@@ -20,13 +20,19 @@ class FakeClient extends FalkorClient {
       deleteGraph: async () => undefined,
       sendCommand: async () => undefined,
       list: async () => [],
+      isOpen: () => true,
       close: async () => {
         events.push('client.close');
         if (closeFails) throw new Error('close failed');
       },
     };
-    return new FakeClient('g', driver, 100);
+    return new FakeClient('g', driver, 100, 200, refuseDial);
   }
+}
+
+/** The dial of a client these tests never expect to re-dial. */
+function refuseDial(): Promise<FalkorDriver> {
+  return Promise.reject(new Error('unexpected dial'));
 }
 
 const servers: Server[] = [];
