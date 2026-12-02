@@ -40,6 +40,10 @@ const PYTHON_WASM = join(
 const RUNTIME_WASM = createRequire(import.meta.url).resolve('web-tree-sitter/web-tree-sitter.wasm');
 /** node:fs as web-tree-sitter's CommonJS build requires it. */
 const cjsFs = createRequire(import.meta.url)('node:fs');
+// BMO-155 (sprint 71c, controller decisions 177b and 179): the engine runs in a worker_thread. This is
+// the module object the built extension reads its Worker from, so a test can wrap that constructor.
+const threads = createRequire(import.meta.url)('node:worker_threads');
+const ENGINE_WORKER = join(REPO, 'apps', 'vscode', 'dist', 'engine-worker.js');
 
 class Uri {
   constructor(path) {
@@ -374,6 +378,68 @@ function hideNodeModulesRuntime() {
   });
   return () => spy.mockRestore();
 }
+/**
+ * Until `restore()`, each Worker made runs `preload` (CommonJS source, written to the test's temp
+ * folder) before its own entry, and is recorded in `made`: its file, the options it was given, the
+ * worker, and its exit code once it has exited. `restore` terminates the ones still running.
+ */
+function workersWith(preload) {
+  const file = join(temp, `preload-${String(workerPreloads++)}.cjs`);
+  writeFileSync(file, preload);
+  const RealWorker = threads.Worker;
+  const made = [];
+  threads.Worker = class extends RealWorker {
+    constructor(filename, options = {}) {
+      const execArgv = [...(options.execArgv ?? process.execArgv), '--require', file];
+      super(filename, { ...options, execArgv });
+      const record = { filename: String(filename), options, worker: this, exited: undefined };
+      this.once('exit', (code) => {
+        record.exited = code;
+      });
+      made.push(record);
+    }
+  };
+  const restore = () => {
+    threads.Worker = RealWorker;
+    for (const { worker, exited } of made) if (exited === undefined) void worker.terminate();
+  };
+  return { made, restore };
+}
+let workerPreloads = 0;
+/**
+ * hideNodeModulesRuntime inside each engine worker (controller decision 179 (3)): the engine runs
+ * there, so a spy on this thread proves nothing about it. The preload makes the worker's own
+ * fs.readFileSync fail ENOENT for web-tree-sitter's .wasm files in node_modules, then tries
+ * RUNTIME_WASM itself and appends the outcome (the error's code, or `read`) to `report`, one line per
+ * worker.
+ */
+function hideNodeModulesRuntimeInWorkers() {
+  const report = join(temp, 'hidden-in-worker.txt');
+  const preload = `
+const fs = require('node:fs');
+const { syncBuiltinESMExports } = require('node:module');
+const { fileURLToPath } = require('node:url');
+const parser = ${JSON.stringify(dirname(RUNTIME_WASM) + sep)};
+const real = fs.readFileSync;
+fs.readFileSync = function readFileSync(file, ...rest) {
+  const path = file instanceof URL ? fileURLToPath(file) : String(file);
+  if (path.startsWith(parser) && path.endsWith('.wasm')) {
+    const error = new Error("ENOENT: no such file or directory, open '" + path + "'");
+    throw Object.assign(error, { code: 'ENOENT' });
+  }
+  return real.call(this, file, ...rest);
+};
+syncBuiltinESMExports();
+let outcome = 'read';
+try {
+  fs.readFileSync(${JSON.stringify(RUNTIME_WASM)});
+} catch (error) {
+  outcome = error.code;
+}
+fs.appendFileSync(${JSON.stringify(report)}, outcome + '\\n');
+`;
+  return { ...workersWith(preload), report };
+}
 /** What a page holds (sprint 26): its latest graph's node ids with each delta after it applied. */
 function picture(panel) {
   const graph = ofType(panel, 'graph').at(-1);
@@ -602,6 +668,8 @@ describe('the code tier grammar', () => {
 
   it("parses with node_modules' web-tree-sitter wasm hidden: the install's copy is enough", async () => {
     const restore = hideNodeModulesRuntime();
+    // BMO-155 (decision 179 (3)): the engine parses in its worker, so the hide must hold there.
+    const inWorker = hideNodeModulesRuntimeInWorkers();
     try {
       expect(() => cjsFs.readFileSync(RUNTIME_WASM)).toThrow('ENOENT');
       const { seen, run } = activate(root, install, { cold: true });
@@ -621,7 +689,11 @@ describe('the code tier grammar', () => {
         ]),
       );
       expect(seen.errors).toEqual([]);
+      // One engine worker, and inside it node_modules' runtime wasm could not be read.
+      expect(inWorker.made.map(({ filename }) => filename)).toEqual([ENGINE_WORKER]);
+      expect(readFileSync(inWorker.report, 'utf8')).toBe('ENOENT\n');
     } finally {
+      inWorker.restore();
       restore();
     }
   });
@@ -984,12 +1056,12 @@ describe('deactivation', () => {
     await until(() => seen.diagnostics.size === 1);
     // Round two (review a9): a run is pending, and the editor's own items are released.
     draw(panel);
-    // Round two (R1): the verify run, and the watch's rescan interval (decision 78's 300000).
-    await until(() => vi.getTimerCount() === 2);
+    // Round two (R1): the verify run. BMO-155 (decision 177b): the watch's rescan interval (decision
+    // 78's 300000) runs in the engine worker now, on its own timers; 'the engine worker' below ends it.
+    await until(() => vi.getTimerCount() === 1);
     const before = panel.posted.length;
     deactivate();
-    expect(vi.getTimerCount()).toBe(1);
-    await until(() => vi.getTimerCount() === 0);
+    expect(vi.getTimerCount()).toBe(0);
     expect(new Set(seen.disposed)).toEqual(new Set(['diagnostics', 'status bar', 'log']));
     expect([seen.commands.size, seen.serializers.size, seen.themeListeners.length]).toEqual([
       0, 0, 0,
@@ -1000,5 +1072,78 @@ describe('deactivation', () => {
     vi.advanceTimersByTime(5000);
     await tick();
     expect(panel.posted).toHaveLength(before);
+  });
+});
+
+// BMO-155 (sprint 71c, controller decisions 177b and 179): the engine runs in a worker_thread whose
+// young generation is capped at 12 MB (spike 68 Q3/Q4), and the native watcher stays on this thread.
+// Expected values: decisions 177b and 179, createWorkerEngine's doc comment, and graph-session's
+// messages. Each Worker the extension makes is a real one, recorded, with a preload that appends each
+// `@cpg/engine` or `@parcel/watcher*` specifier the worker resolves to a report.
+describe('the engine worker (BMO-155)', () => {
+  let made = [];
+  let report = '';
+  let restore;
+  beforeEach(() => {
+    report = join(temp, 'resolved-in-worker.txt');
+    writeFileSync(report, '');
+    ({ made, restore } = workersWith(`
+const { appendFileSync } = require('node:fs');
+const { registerHooks } = require('node:module');
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '@cpg/engine' || specifier.startsWith('@parcel/watcher')) {
+      appendFileSync(${JSON.stringify(report)}, specifier + '\\n');
+    }
+    return next(specifier, context);
+  },
+});
+`));
+  });
+  afterEach(() => restore?.());
+
+  it('runs the engine from the built entry beside extension.js, with a 12 MB young generation', async () => {
+    const { panel } = await opened();
+    expect(made.map(({ filename }) => filename)).toEqual([ENGINE_WORKER]);
+    expect(made[0].options.resourceLimits).toStrictEqual({ maxYoungGenerationSizeMb: 12 });
+    expect(ofType(panel, 'graph')).toHaveLength(1);
+    // It ships in the VSIX: no .vscodeignore pattern drops it.
+    const patterns = readFileSync(join(REPO, '.vscodeignore'), 'utf8')
+      .split('\n')
+      .filter((line) => line.trim() !== '' && !line.startsWith('#'));
+    const shipped = posix.relative(REPO, ENGINE_WORKER);
+    expect(patterns.filter((pattern) => posix.matchesGlob(shipped, pattern))).toEqual([]);
+  });
+
+  it('watches with the native watcher on this thread: the worker never resolves @parcel/watcher (decision 179)', async () => {
+    const { panel } = await opened();
+    writeFileSync(join(root, 'd.py'), '');
+    await until(() => ofType(panel, 'graph-delta').some(({ delta }) => delta.file === 'd.py'));
+    const parcel = `${sep}node_modules${sep}@parcel${sep}watcher${sep}`;
+    const loaded = Object.keys(createRequire(MAIN).cache).filter((key) => key.includes(parcel));
+    expect(loaded.length).toBeGreaterThan(0);
+    const resolved = readFileSync(report, 'utf8')
+      .split('\n')
+      .filter((line) => line !== '');
+    expect(new Set(resolved)).toEqual(new Set(['@cpg/engine']));
+  });
+
+  it('ends when the extension is deactivated', async () => {
+    const { deactivate } = await opened();
+    expect([made.length, made[0].exited]).toEqual([1, undefined]);
+    deactivate();
+    await until(() => made[0].exited !== undefined);
+  });
+
+  it('a worker that dies is said once, and cpg.openGraph starts a new one', async () => {
+    const { seen, run, panel } = await opened();
+    await made[0].worker.terminate();
+    await until(() => seen.errors.length > 0);
+    expect(seen.errors).toEqual(['CPG: the watch stopped: the engine worker exited with code 1']);
+    await run('cpg.openGraph');
+    expect(made).toHaveLength(2);
+    await until(() => ofType(panel, 'graph').length === 2);
+    expect(ofType(panel, 'graph').map(({ epoch }) => epoch)).toEqual([1, 2]);
+    expect(seen.errors).toHaveLength(1);
   });
 });
