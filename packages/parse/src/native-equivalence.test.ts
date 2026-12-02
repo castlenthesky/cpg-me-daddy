@@ -162,6 +162,25 @@ describe('the cases spike 66 found by hand (finding 2), pinned to web-tree-sitte
     expect([t.problems, t.grandchildAnswers]).toEqual([[], 1]);
   });
 
+  // web-tree-sitter: a comment is the aliased block's first child (it carries no field), and two match
+  // statements give two answers to find; each alternative is a case_clause inside its block.
+  it.each([
+    [
+      'a comment before the first case',
+      'match command:\n    # first\n    case "go":\n        pass\n',
+      1,
+    ],
+    [
+      'two match statements',
+      'match a:\n    case 1:\n        pass\nmatch b:\n    case 2:\n        pass\n',
+      2,
+    ],
+  ])('match_statement.alternative, %s: zero differences', (_name, source, grandchildren) => {
+    const t = tally();
+    compare('match', source, t);
+    expect([t.problems, t.grandchildAnswers]).toEqual([[], grandchildren]);
+  });
+
   it('an ERROR parent answers null for a field its child carries (it has no field map)', () => {
     const source = 'a in b is c.';
     const want = oracle.parser?.parse(source);

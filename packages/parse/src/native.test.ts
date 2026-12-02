@@ -47,13 +47,23 @@ const isRaw = (value: unknown): value is RawAddon =>
   value !== null &&
   ['kinds', 'fields', 'parse', 'fill'].every((n) => typeof Reflect.get(value, n) === 'function');
 
-/** A parser over a fake addon whose parse answers `rows(source)` and whose fill records its table. */
+/**
+ * A parser over a fake addon whose parse answers `rows(source)`, whose fill records its table, and
+ * whose kinds and fields record that they were asked.
+ */
 function recordingParser(rows: (source: string) => number) {
   const tables: Uint32Array[] = [];
+  const asked: string[] = [];
   const binding = {
     languages: () => ['python'],
-    kinds: () => ['module'],
-    fields: () => [''],
+    kinds: (language: string) => {
+      asked.push(`kinds ${language}`);
+      return ['module'];
+    },
+    fields: (language: string) => {
+      asked.push(`fields ${language}`);
+      return [''];
+    },
     parse: (_language: string, source: string) => rows(source),
     fill: (table: Uint32Array) => {
       tables.push(table);
@@ -66,7 +76,7 @@ function recordingParser(rows: (source: string) => number) {
     arch: 'x64',
     load: () => binding,
   });
-  return { parser, tables };
+  return { parser, tables, asked };
 }
 
 /** loadNativeParser on a chosen host, recording what it asked `load` for. */
@@ -359,6 +369,12 @@ describe('the shared table, seen through a recording addon', () => {
     d?.release();
   });
 
+  it("reads a grammar's names from the addon once per language (NativeGrammar), not per file", () => {
+    const { parser, asked } = recordingParser(() => 1);
+    for (const source of ['a', 'b', 'c']) parser.parse('python', source)?.release();
+    expect(asked.toSorted()).toEqual(['fields python', 'kinds python']);
+  });
+
   it('a file larger than the table grows it, and the grown table is lent again', () => {
     const rows = new Map([
       ['small', 10],
@@ -477,6 +493,15 @@ describe("the addon's own checks (lib.rs), called directly", () => {
     expect(raw?.fill(table)).toEqual([]);
     // The root row: no parent, indices 0 to the second source's length.
     expect([table[2], table[5], table[6]]).toEqual([0xff_ff_ff_ff, 0, 14]);
+  });
+
+  it("column 2 is each row's parent row, in pre-order (web-tree-sitter's tree of def f(): pass)", () => {
+    expect(raw?.parse('python', 'def f(): pass\n')).toBe(11);
+    const table = new Uint32Array(11 * 11);
+    raw?.fill(table);
+    // module, function_definition, def, identifier, parameters, (, ), :, block, pass_statement, pass
+    const parents = Array.from({ length: 11 }, (_, row) => table[row * 11 + 2]);
+    expect(parents).toEqual([0xff_ff_ff_ff, 0, 1, 1, 1, 4, 4, 1, 1, 8, 9]);
   });
 
   it('fill frees the tree it wrote, so a second fill has none', () => {
