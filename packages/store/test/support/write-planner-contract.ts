@@ -262,24 +262,30 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
       }
     });
 
-    it('replace-file and delete-file compose the sweep once, after the file scope, binding the SYMBOL rows (INV-6, INV-25)', () => {
+    it('replace-file and delete-file compose the sweep once, after the file scope and every write, binding the SYMBOL rows (INV-6, INV-25)', () => {
       const planner = makePlanner();
       const fileScope = planner.planScopeDelete({ kind: 'file', file: FILE }).cypher;
       const op = replaceOp([{ label: 'SYMBOL', key: 'lib.g', properties: { fqn: 'lib.g' } }]);
-      const cases: readonly (readonly [WriteOp, readonly string[]])[] = [
-        [op, ['app.a.f', 'lib.g']],
-        [DELETE_OP, []],
+      // [op, the sweep's symbols, whether the op has write clauses]
+      const cases: readonly (readonly [WriteOp, readonly string[], boolean])[] = [
+        [op, ['app.a.f', 'lib.g'], true],
+        [DELETE_OP, [], false],
       ];
       expect(planner.planScopeDelete(sweepScope(['x'])).cypher).toBe(
         planner.planScopeDelete(sweepScope([])).cypher,
       );
-      for (const [each, symbols] of cases) {
+      for (const [each, symbols, writes] of cases) {
         const [stmt] = planner.plan(each).statements;
         const sweep = planner.planScopeDelete(sweepScope(symbols));
         const text = stmt?.cypher ?? '';
         expect([occurrences(text, fileScope), occurrences(text, sweep.cypher)]).toEqual([1, 1]);
         expect(text.indexOf(fileScope)).toBeLessThan(text.indexOf(sweep.cypher));
+        // Round two (review): the symbols reach a parameter, and the sweep follows every write clause.
+        expect(Object.values(sweep.params)).toContainEqual(symbols);
         expect(stmt?.params).toMatchObject(sweep.params);
+        const lastWrite = Math.max(text.lastIndexOf('CREATE '), text.lastIndexOf('MERGE '));
+        expect(lastWrite > text.indexOf(fileScope)).toBe(writes);
+        expect(lastWrite).toBeLessThan(text.indexOf(sweep.cypher));
       }
     });
 

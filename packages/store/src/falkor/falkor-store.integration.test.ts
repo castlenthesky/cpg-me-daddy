@@ -27,6 +27,7 @@ import { assertGraphInvariants } from '../../test/support/invariants';
 import { assertSchemaConformance } from '../../test/support/schema-conformance';
 import type { Properties } from '../contract';
 import { bootstrapSchema } from './bootstrap';
+import { createCypherPlanner } from './cypher';
 import { createFalkorStore } from './falkor-store';
 
 const available = harnessAvailable();
@@ -125,6 +126,47 @@ describe.skipIf(!available)('FalkorStore on a seeded graph (INV-25, decision 176
       });
       expect((await store.nodeKeys('SYMBOL')).toSorted()).toEqual([ALONE, HOLDER, f.S_A]);
       await graph.client.query('MATCH (s:SYMBOL) DELETE s');
+      await assertSchemaConformance(graph.client, { requireIndexes: true });
+      await assertGraphInvariants(graph.client);
+    } finally {
+      try {
+        await graph.client.dropGraph();
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  it('the planned statement at a stale seq returns no row and changes nothing, the sweep included (INV-13, INV-25)', async () => {
+    const graph = await openTestGraph('falkor-store stale statement');
+    const store = createFalkorStore({ client: graph.client });
+    try {
+      await bootstrapSchema(graph.client);
+      await store.open();
+      await store.write(f.TREE);
+      await store.write(f.writeA(2));
+      const state = async (): Promise<unknown[]> => [
+        await store.readFile(f.wp('a.py')),
+        (await store.nodeKeys('SYMBOL')).toSorted(),
+      ];
+      const before = await state();
+      // FalkorStore answers a stale seq from its pre-read and never sends the statement. Sent here,
+      // only the guard after each aggregate stops it. Either write would orphan S_A and S_F.
+      const stale = [
+        f.del('a.py', 2),
+        f.replace('a.py', 2, f.REV_A2, [f.moduleRow(f.A_MOD, 'a.py', f.REV_A2, 'a')]),
+      ];
+      const planner = createCypherPlanner();
+      for (const op of stale) {
+        const [stmt] = planner.plan(op).statements;
+        // oxlint-disable-next-line no-await-in-loop -- each statement runs on the graph the last left
+        const reply = await graph.client.query(stmt?.cypher ?? '', stmt?.params);
+        expect(reply.data).toEqual([]);
+        expect(
+          reply.meta.filter((line) => /^\w+ (created|deleted|set|added|removed): [1-9]/.test(line)),
+        ).toEqual([]);
+      }
+      expect(await state()).toEqual(before);
       await assertSchemaConformance(graph.client, { requireIndexes: true });
       await assertGraphInvariants(graph.client);
     } finally {
