@@ -11,6 +11,10 @@
 //                          after any applied write there must be none.
 //   non-ready FILEs        A FILE's status brackets its replace. One left out of 'ready' means a
 //                          replace died mid-flight and that file's slice of the graph is torn.
+//   sweep scaffold         The INV-25 sweep's transient anchor and its ALIAS_OF edges (BMO-158,
+//                          controller decision 196) live only inside the write's one statement:
+//                          never committed, not even by a write that timed out. So no node without
+//                          a label, and no ALIAS_OF edge out of a node that is no SYMBOL.
 
 import type { VerifyResult } from '@cpg/model';
 import type { FalkorGraphClient } from '../../src/falkor/types';
@@ -20,7 +24,7 @@ async function count(client: FalkorGraphClient, cypher: string): Promise<number>
   return data[0]?.n ?? 0;
 }
 
-/** Runs the three global checks and reports every problem, not just the first. */
+/** Runs the global checks and reports every problem, not just the first. */
 async function checkGraphInvariants(client: FalkorGraphClient): Promise<VerifyResult> {
   const problems: string[] = [];
 
@@ -56,6 +60,19 @@ async function checkGraphInvariants(client: FalkorGraphClient): Promise<VerifyRe
     problems.push(
       `${nonReady} FILE(s) left in non-ready status: ${names.data.map((r) => `${r.p}=${r.s}`).join(', ')}`,
     );
+  }
+
+  const unlabeled = await count(client, 'MATCH (n) WHERE size(labels(n)) = 0 RETURN count(n) AS n');
+  if (unlabeled !== 0) {
+    problems.push(`${unlabeled} node(s) with no label: a sweep anchor was committed`);
+  }
+
+  const strayAliases = await count(
+    client,
+    "MATCH (x)-[e]->() WHERE type(e) = 'ALIAS_OF' AND NOT x:SYMBOL RETURN count(e) AS n",
+  );
+  if (strayAliases !== 0) {
+    problems.push(`${strayAliases} ALIAS_OF edge(s) out of a node that is no SYMBOL`);
   }
 
   return { ok: problems.length === 0, problems };

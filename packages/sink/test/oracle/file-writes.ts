@@ -1,6 +1,9 @@
 // TEST-ONLY ORACLE (controller decision 167, BMO-153): a frozen copy of packages/sink/src/file-writes.ts at
 // master 833e244, today's whole-graph MemoryStore. memory-store.differential.test.ts runs it beside
 // the shipped store and expects the same results. Never edit it to make that test pass.
+// Amended once, by contract (BMO-158, controller decision 196): sweepOrphanSymbols follows C-STORE
+// INV-25 as amended, the greatest fixpoint, written naively from the contract and never from the
+// store's linear form.
 
 // The code tier's two writes on MemoryStore (C-STORE; controller decisions 97 and 98): replace-file
 // and delete-file, each one statement over the shared graph. memory-graph-store.ts owns the cell,
@@ -239,15 +242,15 @@ export interface OrphanSweep {
 }
 
 /**
- * The orphan sweep (owner decision 2026-11-29, BMO-147; C-STORE INV-25), over a graph a write has
- * just produced and the ids that write touched.
+ * The orphan sweep (owner decision 2026-11-29, BMO-147; C-STORE INV-25 as amended by BMO-158,
+ * controller decision 196), over a graph a write has just produced and the ids that write touched.
  * - Only a node of type `SYMBOL` is ever removed. A candidate that is not the id of a SYMBOL in
- *   `nodes` (a file-owned id, a TAG, a FILE, an id no node has) is ignored, and a SYMBOL that is not
- *   a candidate is never looked at: the sweep is local to the write, never a scan of the graph.
- * - A candidate SYMBOL that no edge of `edges` targets (an edge of any type, DEFINES included) is
- *   removed, with every edge whose source or target it is. Each SYMBOL that one of those edges
- *   targeted becomes a candidate in turn, so a chain of SYMBOL -> SYMBOL edges (ALIAS_OF) that only
- *   the removed SYMBOL reached goes whole. A SYMBOL that any surviving edge targets stays.
+ *   `nodes` (a file-owned id, a TAG, a FILE, an id no node has) is ignored.
+ * - D is the candidate SYMBOLs and every SYMBOL an edge (of any type) from a SYMBOL of D targets.
+ *   A SYMBOL of D is live when an edge from a node outside D targets it (a node that is no SYMBOL,
+ *   a SYMBOL D does not hold, or an id no node has), or an edge from a live SYMBOL does. The rest of
+ *   D goes, with every edge whose source or target it is: a chain, a diamond, a cycle or a self-loop
+ *   that only the write's candidates reached goes whole.
  * - The result is a function of the inputs alone: the order of `candidates` plays no part.
  * Pure: neither input is changed and nothing of the result is shared with a caller's array.
  */
@@ -257,55 +260,40 @@ export function sweepOrphanSymbols(
   candidates: Iterable<string>,
 ): OrphanSweep {
   // REAL
-  // Only SYMBOL ids are eligible. A non-candidate SYMBOL is recorded so a removed edge can name it,
-  // and is never tested until an edge removal makes it a candidate.
   const symbols = new Set<string>();
   for (const node of nodes) {
     if (node.type === 'SYMBOL') symbols.add(node.id);
   }
 
-  const incoming = new Map<string, number>();
-  const incident = new Map<string, number[]>();
-  const touch = (id: string, index: number): void => {
-    const list = incident.get(id);
-    if (list === undefined) incident.set(id, [index]);
-    else list.push(index);
-  };
-  for (const [index, edge] of edges.entries()) {
-    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
-    touch(edge.source, index);
-    if (edge.source !== edge.target) touch(edge.target, index);
+  // D, to a fixpoint: naive on purpose, a pass over every edge until nothing joins.
+  const reach = new Set<string>();
+  for (const id of candidates) {
+    if (symbols.has(id)) reach.add(id);
   }
-
-  const removed = new Set<string>();
-  const queue: string[] = [];
-  const queued = new Set<string>();
-  const enqueue = (id: string): void => {
-    if (removed.has(id) || queued.has(id)) return;
-    queued.add(id);
-    queue.push(id);
-  };
-  for (const id of candidates) enqueue(id);
-
-  const dropped = new Set<number>();
-  for (let index = 0; index < queue.length; index += 1) {
-    const id = queue[index];
-    if (id === undefined) continue;
-    queued.delete(id);
-    // Not a SYMBOL in this graph (a file-owned id, a TAG, a FILE, an unknown id): ignore it.
-    if (!symbols.has(id) || (incoming.get(id) ?? 0) > 0) continue;
-    removed.add(id);
-    for (const edgeIndex of incident.get(id) ?? []) {
-      if (dropped.has(edgeIndex)) continue;
-      dropped.add(edgeIndex);
-      const edge = edges[edgeIndex];
-      if (edge === undefined || edge.target === id) continue;
-      const next = (incoming.get(edge.target) ?? 0) - 1;
-      incoming.set(edge.target, next);
-      if (next <= 0 && symbols.has(edge.target)) enqueue(edge.target);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const edge of edges) {
+      if (reach.has(edge.source) && symbols.has(edge.target) && !reach.has(edge.target)) {
+        reach.add(edge.target);
+        grew = true;
+      }
     }
   }
 
+  // Live, to a fixpoint: an edge in from outside D, or from a live SYMBOL.
+  const live = new Set<string>();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const edge of edges) {
+      if (!reach.has(edge.target) || live.has(edge.target)) continue;
+      if (!reach.has(edge.source) || live.has(edge.source)) {
+        live.add(edge.target);
+        grew = true;
+      }
+    }
+  }
+
+  const removed = new Set([...reach].filter((id) => !live.has(id)));
   return {
     nodes: nodes.filter((node) => !removed.has(node.id)),
     edges: edges.filter((edge) => !removed.has(edge.source) && !removed.has(edge.target)),

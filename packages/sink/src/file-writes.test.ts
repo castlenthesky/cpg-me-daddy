@@ -1368,13 +1368,102 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
     });
   });
 
-  it('keeps a SYMBOL cycle: each of its SYMBOLs has an incoming edge', () => {
+  // BMO-158 (controller decision 196): INV-25 as amended, the greatest fixpoint. D is what the
+  // candidates reach over edges into SYMBOLs; a root is a SYMBOL of D with an edge in from outside D;
+  // the SYMBOLs of D that no root reaches go, a cycle or a self-loop among them too.
+  it('removes a cycle nothing outside it reaches', () => {
     const loop = [arc(C1, 'ALIAS_OF', C2), arc(C2, 'ALIAS_OF', C1)];
-    const nodes = [symNode(C1), symNode(C2)];
-    expect(sweep(nodes, loop, [C1, C2])).toStrictEqual({
-      nodes,
-      edges: loop,
-      removed: [],
+    expect(sweep([symNode(C1), symNode(C2), METH_N], loop, [C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C1],
+    });
+  });
+
+  it('removes a self-loop nothing else reaches, with what it reaches', () => {
+    const edges = [arc(C1, 'ALIAS_OF', C1), arc(C1, 'ALIAS_OF', C2)];
+    expect(sweep([symNode(C1), symNode(C2), METH_N], edges, [C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C1],
+    });
+  });
+
+  it('keeps a cycle an edge from outside it reaches, with all the cycle reaches', () => {
+    const edges = [
+      arc(C1, 'ALIAS_OF', C2),
+      arc(C2, 'ALIAS_OF', C1),
+      arc(C2, 'ALIAS_OF', C3),
+      arc(METH_N.id, 'CALLS', C2),
+    ];
+    const nodes = [symNode(C1), symNode(C2), symNode(C3), METH_N];
+    expect(sweep(nodes, edges, [C1])).toStrictEqual({ nodes, edges, removed: [] });
+  });
+
+  it('keeps what a SYMBOL outside the reach of the candidates holds, even one no edge reaches', () => {
+    const held = arc(LO, 'ALIAS_OF', C2);
+    const edges = [held, arc(C1, 'ALIAS_OF', C2)];
+    expect(sweep([symNode(LO), symNode(C1), symNode(C2)], edges, [C1])).toStrictEqual({
+      nodes: [symNode(LO), symNode(C2)],
+      edges: [held],
+      removed: [C1],
+    });
+  });
+
+  // Round two (review 1.6): two parallel edges of one type as well.
+  it('counts edges one by one: parallel edges from a removed SYMBOL into one SYMBOL hold nothing', () => {
+    const twice = [arc(C1, 'ALIAS_OF', C2), arc(C1, 'ALIAS_OF', C2), arc(C1, 'CALLS', C2)];
+    expect(sweep([symNode(C1), symNode(C2), METH_N], twice, [C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C1],
+    });
+  });
+
+  // Round two (review 1.3, 1.4): D and Live follow an edge of any type, an untyped one included.
+  it('keeps what a root reaches over edges of any type, an untyped one included', () => {
+    const edges = [
+      arc(C1, 'CALLS', C2),
+      arc(C2, undefined, C3),
+      arc(C3, 'CALLS', C1),
+      arc(METH_N.id, 'CALLS', C2),
+    ];
+    const nodes = [symNode(C1), symNode(C2), symNode(C3), METH_N];
+    expect(sweep(nodes, edges, [C1])).toStrictEqual({ nodes, edges, removed: [] });
+  });
+
+  it('removes a dead cycle of edges of any type, an untyped one included', () => {
+    const loop = [arc(C1, 'CALLS', C2), arc(C2, undefined, C1)];
+    expect(sweep([symNode(C1), symNode(C2), METH_N], loop, [C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C1],
+    });
+  });
+
+  // Round two (review 1.5): D holds SYMBOLs only; an edge through a node that is no SYMBOL is no path.
+  it('never reaches through a node that is no SYMBOL', () => {
+    const intoMethod = arc(C1, 'ALIAS_OF', METH_N.id);
+    const defines = arc(METH_N.id, 'DEFINES', C2);
+    const nodes = [symNode(C1), METH_N, symNode(C2)];
+    for (const candidates of [[C1], [C1, C2]]) {
+      expect(sweep(nodes, [intoMethod, defines], candidates)).toStrictEqual({
+        nodes: [METH_N, symNode(C2)],
+        edges: [defines],
+        removed: [C1],
+      });
+    }
+  });
+
+  // Round two (review 2.1): an edge from an id no node has is an edge from outside D.
+  it('keeps a SYMBOL an edge from no node targets, with what it reaches', () => {
+    const ghost = arc('no-such-id', 'CALLS', C2);
+    const below = arc(C2, 'ALIAS_OF', C3);
+    const nodes = [symNode(C1), symNode(C2), symNode(C3)];
+    expect(sweep(nodes, [ghost, arc(C1, 'ALIAS_OF', C2), below], [C1])).toStrictEqual({
+      nodes: [symNode(C2), symNode(C3)],
+      edges: [ghost, below],
+      removed: [C1],
     });
   });
 
@@ -1418,6 +1507,16 @@ describe('sweepOrphanSymbols (BMO-147)', () => {
       nodes: [METH_N],
       edges: [],
       removed: [KEEP],
+    });
+  });
+
+  // Round two (review 1.7): an id reached through an edge is a SYMBOL's when any copy of it is.
+  it('reaches a repeated id whose last copy is no SYMBOL, and removes every copy', () => {
+    const nodes = [symNode(C1), symNode(C2), bare(C2, 'TAG'), METH_N];
+    expect(sweep(nodes, [arc(C1, 'ALIAS_OF', C2)], [C1])).toStrictEqual({
+      nodes: [METH_N],
+      edges: [],
+      removed: [C2, C1],
     });
   });
 
