@@ -15,6 +15,7 @@ export { filesystemTier } from './walker/filesystem-tier';
 export type { FilesystemTier } from './walker/filesystem-tier';
 export { createEngine, defaultResolvers } from './engine';
 export type { EngineConfig, EngineDeps, EngineSink } from './engine';
+export { createParcelWatchBackend } from '@cpg/watch';
 export { EngineError, engineFailureOf } from './falkor-session';
 export type { EngineStoreSettings, OpenFalkor } from './falkor-session';
 export type { DoctorProbes } from './doctor';

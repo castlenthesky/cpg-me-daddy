@@ -1,4 +1,4 @@
-// SEAT (BMO-155, sprint 71c, controller decision 179): the host's half of the watch backend proxy.
+// REAL (BMO-155, sprint 71c, controller decision 179): the host's half of the watch backend proxy.
 // The engine runs in a worker (engine-server.ts); its watch backend (@parcel/watcher, a native addon
 // that must never load in a worker) runs here, on the extension host's main thread, and answers the
 // worker's `backend-*` messages (engine-protocol.ts). engine-client.ts holds one per worker.
@@ -7,9 +7,13 @@ import {
   toWireError,
   toWireWatchError,
   type FromWorker,
+  type RawWatchEvent,
   type ToWorker,
   type WatchBackend,
+  type WatchError,
 } from './engine-protocol';
+
+type WatchSubscription = Awaited<ReturnType<WatchBackend['subscribe']>>;
 
 /** One worker's subscriptions on the host's backend. */
 export interface WatchHost {
@@ -42,9 +46,98 @@ export function hostWatchBackend(
   backend: WatchBackend,
   post: (message: ToWorker) => void,
 ): WatchHost {
-  void backend;
-  void post;
-  void toWireError;
-  void toWireWatchError;
-  throw new Error('SEAT: hostWatchBackend (BMO-155)');
+  let ended = false;
+  const open = new Map<
+    number,
+    { readonly subscription: WatchSubscription; readonly mute: () => void }
+  >();
+
+  const send = (message: ToWorker): void => {
+    if (!ended) post(message);
+  };
+
+  async function closeQuietly(subscription: WatchSubscription): Promise<void> {
+    try {
+      await subscription.close();
+    } catch {
+      // Dropped: there is no worker to tell.
+    }
+  }
+
+  async function closeAnswered(sub: number, subscription: WatchSubscription): Promise<void> {
+    try {
+      await subscription.close();
+      send({ type: 'backend-closed', sub });
+    } catch (thrown: unknown) {
+      send({ type: 'backend-closed', sub, error: toWireError(thrown) });
+    }
+  }
+
+  async function subscribe(
+    sub: number,
+    root: string,
+    ignore: readonly string[] | undefined,
+  ): Promise<void> {
+    let muted = false;
+    const onEvents = (events: readonly RawWatchEvent[]): void => {
+      if (!muted) send({ type: 'backend-events', sub, events });
+    };
+    const onError = (error: WatchError): void => {
+      if (!muted) send({ type: 'backend-error', sub, error: toWireWatchError(error) });
+    };
+    const options = ignore === undefined ? { onError } : { onError, ignore };
+    let subscription: WatchSubscription;
+    try {
+      subscription = await backend.subscribe(root, onEvents, options);
+    } catch (thrown: unknown) {
+      muted = true;
+      send({ type: 'backend-refused', sub, error: toWireError(thrown) });
+      return;
+    }
+    if (ended) {
+      muted = true;
+      await closeQuietly(subscription);
+      return;
+    }
+    open.set(sub, {
+      subscription,
+      mute: () => {
+        muted = true;
+      },
+    });
+    send({ type: 'backend-subscribed', sub, capabilities: subscription.capabilities });
+  }
+
+  return {
+    hear(message) {
+      if (message.type === 'backend-subscribe') {
+        if (!ended) void subscribe(message.sub, message.root, message.ignore);
+        return true;
+      }
+      if (message.type === 'backend-close') {
+        if (!ended) {
+          const entry = open.get(message.sub);
+          if (entry === undefined) {
+            send({ type: 'backend-closed', sub: message.sub });
+          } else {
+            open.delete(message.sub);
+            entry.mute();
+            void closeAnswered(message.sub, entry.subscription);
+          }
+        }
+        return true;
+      }
+      return false;
+    },
+    end() {
+      if (ended) return;
+      ended = true;
+      const entries = [...open.values()];
+      open.clear();
+      for (const entry of entries) {
+        entry.mute();
+        void closeQuietly(entry.subscription);
+      }
+    },
+  };
 }
