@@ -399,6 +399,28 @@ const CASES = [
     };
   })(),
   (() => {
+    // Controller decision 177a (BMO-155): the built bin's shebang caps V8's young generation.
+    // Realistic failure: it goes back to plain `node`, every index peaks ~130 MB higher, and every
+    // in-process test stays green.
+    const file = at('apps/cli/src/main.ts');
+    const from = '#!/usr/bin/env -S node --max-semi-space-size=4\n';
+    let original = '';
+    return {
+      name: 'check:cli-bin rejects a built bin whose shebang does not cap the young generation',
+      expectOutput: /expected the first line #!\/usr\/bin\/env -S node --max-semi-space-size=4/,
+      command: ['bun', 'run', '--silent', 'check:cli-bin'],
+      plant() {
+        original = readFileSync(file, 'utf8');
+        if (!original.startsWith(from)) throw new Error(`main.ts no longer starts with: ${from}`);
+        writeFileSync(file, `#!/usr/bin/env node\n${original.slice(from.length)}`);
+      },
+      cleanup() {
+        if (original) writeFileSync(file, original);
+        buildCli();
+      },
+    };
+  })(),
+  (() => {
     // The runtime purity proof on the real engine (U2c.3, CS-6): a vscode import planted in
     // packages/engine's source and built into dist must fail check:purity, named by the trap with
     // the file that asked for it. Builds before the run and again after the restore, so the

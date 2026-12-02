@@ -47,6 +47,25 @@ function expectRun(args, status, stream, pattern, cwd = ROOT, extraEnv = {}) {
 
 const banner = `${binName} ${pkg.version}`.replace(/[.]/g, '\\.');
 expectRun(['--version'], 0, 'stdout', new RegExp(`^${banner}\\n$`));
+// Controller decision 177a (BMO-155, spike 68 Q3): the installed bin starts Node with a 4 MB
+// semi-space, which caps V8's young generation (the index's peak). Its first line says so, and it
+// runs as the Linux kernel runs it: the interpreter, the rest of the line as ONE argument, the file.
+// A flag node does not know exits 9 ("bad option").
+const SHEBANG = '#!/usr/bin/env -S node --max-semi-space-size=4';
+const built = readFileSync(`${APP}/${binPath}`, 'utf8');
+const firstLine = built.slice(0, built.indexOf('\n'));
+if (firstLine !== SHEBANG)
+  errors.push(`${binPath}: expected the first line ${SHEBANG}, got ${JSON.stringify(firstLine)}`);
+const [interpreter, ...rest] = firstLine.slice(2).split(' ');
+const direct = spawnSync(interpreter, [rest.join(' '), `${APP}/${binPath}`, '--version'], {
+  env,
+  encoding: 'utf8',
+  timeout: 60_000,
+});
+if (direct.status !== 0 || !new RegExp(`^${banner}\\n$`).test(direct.stdout))
+  errors.push(
+    `${firstLine.slice(2)} ${binPath} --version: expected exit 0 and the banner, got exit ${direct.status}: ${JSON.stringify(`${direct.stdout}${direct.stderr}`)}`,
+  );
 expectRun(['frobnicate'], 2, 'stderr', /unknown command 'frobnicate'/);
 expectRun(['mcp'], 2, 'stderr', /not built yet/);
 // main.ts is the composition root: run() calls createEngine once the config has resolved, and the
