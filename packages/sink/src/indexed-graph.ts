@@ -1,22 +1,37 @@
-// MemoryStore's graph (controller decision 167, BMO-153): the one graph both halves share, held as
-// indexes so that a write visits only the nodes and edges it changes, never the whole graph.
-// REAL (BMO-153 part 1): createIndexedGraph and every method of what it returns.
+// MemoryStore's graph (controller decisions 167 and 169, BMO-153): the one graph both halves share,
+// held as indexes so that a write visits only the nodes and edges it changes, never the whole graph.
+// REAL: createIndexedGraph, entryKey, fileOwnerOf and every method of IndexedGraph (BMO-153 parts 1
+// and 2).
 
 import type { GraphEdge, GraphNode, GraphPayload, NodeLabelSpec } from '@cpg/model';
 import { NODE_LABELS } from '@cpg/model';
 
-/** One edge's place in the edge order. `edge` is the value held there now. */
+/**
+ * One edge's place in the edge order. `edge` is the value held there now; `rank` says where the place
+ * is: of two held slots, the one with the smaller rank comes first in `payload().edges`.
+ */
 export interface EdgeSlot {
   readonly edge: GraphEdge;
+  readonly rank: number;
 }
 
 interface Slot {
   edge: GraphEdge;
+  readonly rank: number;
 }
 
-/** One node's place in the node order. */
-interface NodeSlot {
+/**
+ * One node copy's place in the node order. `node` is the value held there now; `rank` says where the
+ * place is: of two held slots, the one with the smaller rank comes first in `payload().nodes`.
+ */
+export interface NodeSlot {
+  readonly node: GraphNode;
+  readonly rank: number;
+}
+
+interface HeldNode {
   node: GraphNode;
+  readonly rank: number;
 }
 
 /**
@@ -79,6 +94,42 @@ export interface IndexedGraph {
   removeIds(ids: Iterable<string>): string[];
   /** `{ seq, nodes, edges }` in order: fresh arrays of the held node and edge objects. */
   payload(): GraphPayload;
+
+  // BMO-153 part 2 (controller decision 169): what merge-filesystem, the delta apply and the reads
+  // need so that none of them visits the whole graph. Each list is a fresh array.
+  /** Every copy held for `id`, as slots, in node order: one, or none. */
+  slots(id: string): NodeSlot[];
+  /**
+   * Holds `node` in the place of `slot`, a held slot (else does nothing). `node` has the slot's id;
+   * every other copy of it stays as it is. The indexes follow `node`'s file, label and path.
+   */
+  replaceSlot(slot: NodeSlot, node: GraphNode): void;
+  /**
+   * Removes each held slot of `slots` (a copy; the other copies of its id stay) and every held edge
+   * whose source or target is the id of one of them, whether or not a copy of that id stays. A slot
+   * that is not held is ignored.
+   */
+  removeSlots(slots: Iterable<NodeSlot>): void;
+  /**
+   * The DIRECTORY and FILE copies whose entry key is `path`, in node order. A copy's entry key is
+   * its `data.path` when that is a string, else its id (`entryKey`).
+   */
+  entries(path: string): NodeSlot[];
+  /**
+   * The DIRECTORY and FILE copies whose entry key starts with `path` and `/` (a segment boundary:
+   * `app` never reaches `application`), in no particular order.
+   */
+  entriesUnder(path: string): NodeSlot[];
+  /** Every DIRECTORY and FILE copy, in no particular order. */
+  allEntries(): NodeSlot[];
+  /** Every copy whose `data.file` is the string `file`, of any label, in no particular order. */
+  fileSlots(file: string): NodeSlot[];
+  /** The held edges whose target is `id`, in edge order. */
+  inEdges(id: string): EdgeSlot[];
+  /** The number of held edges whose source is `id`, a self-loop included. */
+  outDegree(id: string): number;
+  /** The held nodes in order, read as they are iterated, without an array of them. */
+  eachNode(): IterableIterator<GraphNode>;
 }
 
 const NODE_SPEC_BY_LABEL: ReadonlyMap<string, NodeLabelSpec> = new Map(
@@ -95,6 +146,17 @@ export function fileOwnerOf(node: GraphNode): string | undefined {
   if (typeof file !== 'string') return undefined;
   const spec = NODE_SPEC_BY_LABEL.get(node.type);
   return spec === undefined || spec.ownership === 'file-owned' ? file : undefined;
+}
+
+/**
+ * The key a DIRECTORY or FILE copy is found by (C-STORE NodeRow.key for those labels): its
+ * `data.path` when that is a string, else its id. undefined for any other label.
+ */
+export function entryKey(node: GraphNode): string | undefined {
+  // REAL
+  if (node.type !== 'DIRECTORY' && node.type !== 'FILE') return undefined;
+  const path = node.data?.['path'];
+  return typeof path === 'string' ? path : node.id;
 }
 
 function addToSetMap<V>(index: Map<string, Set<V>>, key: string, value: V): void {
@@ -121,32 +183,54 @@ function removeFromSetMap<V>(index: Map<string, Set<V>>, key: string, value: V):
 export function createIndexedGraph(payload?: GraphPayload): IndexedGraph {
   // REAL
   let seq = payload?.seq ?? -1;
-  const order = new Set<NodeSlot>();
+  let nodeRank = 0;
+  let edgeRank = 0;
+  const order = new Set<HeldNode>();
   // The first copy of each id, and the later copies of a repeated one, in order.
-  const first = new Map<string, NodeSlot>();
-  const later = new Map<string, NodeSlot[]>();
-  const owners = new Map<string, Set<NodeSlot>>();
+  const first = new Map<string, HeldNode>();
+  const later = new Map<string, HeldNode[]>();
+  const byFile = new Map<string, Set<HeldNode>>();
+  const entryIndex = new Map<string, Set<HeldNode>>();
+  const under = new Map<string, Set<HeldNode>>();
+  const allEntrySlots = new Set<HeldNode>();
   const edges = new Set<Slot>();
   const outs = new Map<string, Set<Slot>>();
   const ins = new Map<string, Set<Slot>>();
 
-  function own(slot: NodeSlot): void {
-    const owner = fileOwnerOf(slot.node);
-    if (owner !== undefined) addToSetMap(owners, owner, slot);
+  function own(slot: HeldNode): void {
+    const file = slot.node.data?.['file'];
+    if (typeof file === 'string') addToSetMap(byFile, file, slot);
+    const key = entryKey(slot.node);
+    if (key !== undefined) {
+      addToSetMap(entryIndex, key, slot);
+      allEntrySlots.add(slot);
+      for (let i = key.indexOf('/'); i !== -1; i = key.indexOf('/', i + 1)) {
+        addToSetMap(under, key.slice(0, i), slot);
+      }
+    }
   }
 
-  function disown(slot: NodeSlot): void {
-    const owner = fileOwnerOf(slot.node);
-    if (owner !== undefined) removeFromSetMap(owners, owner, slot);
+  function disown(slot: HeldNode): void {
+    const file = slot.node.data?.['file'];
+    if (typeof file === 'string') removeFromSetMap(byFile, file, slot);
+    const key = entryKey(slot.node);
+    if (key !== undefined) {
+      removeFromSetMap(entryIndex, key, slot);
+      allEntrySlots.delete(slot);
+      for (let i = key.indexOf('/'); i !== -1; i = key.indexOf('/', i + 1)) {
+        removeFromSetMap(under, key.slice(0, i), slot);
+      }
+    }
   }
 
-  function slotsOf(id: string): NodeSlot[] {
+  function slotsOf(id: string): HeldNode[] {
     const head = first.get(id);
     return head === undefined ? [] : [head, ...(later.get(id) ?? [])];
   }
 
   function append(value: GraphNode): void {
-    const slot: NodeSlot = { node: value };
+    const slot: HeldNode = { node: value, rank: nodeRank };
+    nodeRank += 1;
     order.add(slot);
     own(slot);
     if (first.has(value.id)) {
@@ -159,7 +243,7 @@ export function createIndexedGraph(payload?: GraphPayload): IndexedGraph {
   }
 
   /** `head` (the first copy) takes `value`; every later copy goes. */
-  function keepOnly(head: NodeSlot, value: GraphNode): void {
+  function keepOnly(head: HeldNode, value: GraphNode): void {
     for (const extra of later.get(head.node.id) ?? []) {
       order.delete(extra);
       disown(extra);
@@ -170,7 +254,7 @@ export function createIndexedGraph(payload?: GraphPayload): IndexedGraph {
     own(head);
   }
 
-  function dropSlot(slot: NodeSlot): void {
+  function dropSlot(slot: HeldNode): void {
     const { id } = slot.node;
     order.delete(slot);
     disown(slot);
@@ -214,15 +298,23 @@ export function createIndexedGraph(payload?: GraphPayload): IndexedGraph {
   }
 
   function fileOwnedIds(file: string): string[] {
-    const set = owners.get(file);
-    return set === undefined ? [] : [...new Set(Array.from(set, (slot) => slot.node.id))];
+    const set = byFile.get(file);
+    if (set === undefined) return [];
+    const ids = new Set<string>();
+    for (const slot of set) {
+      if (fileOwnerOf(slot.node) !== undefined) ids.add(slot.node.id);
+    }
+    return [...ids];
   }
 
   function removeFileOwned(file: string): { readonly removed: number; readonly ends: string[] } {
-    const slots = [...(owners.get(file) ?? [])];
-    const ids = new Set(slots.map((slot) => slot.node.id));
-    for (const slot of slots) dropSlot(slot);
-    return { removed: slots.length, ends: dropEdgesOf(ids) };
+    const ownedSlots: HeldNode[] = [];
+    for (const slot of byFile.get(file) ?? []) {
+      if (fileOwnerOf(slot.node) !== undefined) ownedSlots.push(slot);
+    }
+    const ids = new Set(ownedSlots.map((slot) => slot.node.id));
+    for (const slot of ownedSlots) dropSlot(slot);
+    return { removed: ownedSlots.length, ends: dropEdgesOf(ids) };
   }
 
   function collapseRepeated(): void {
@@ -244,7 +336,8 @@ export function createIndexedGraph(payload?: GraphPayload): IndexedGraph {
   }
 
   function addEdge(edge: GraphEdge): EdgeSlot {
-    const slot: Slot = { edge };
+    const slot: Slot = { edge, rank: edgeRank };
+    edgeRank += 1;
     edges.add(slot);
     addToSetMap(outs, edge.source, slot);
     addToSetMap(ins, edge.target, slot);
@@ -271,6 +364,61 @@ export function createIndexedGraph(payload?: GraphPayload): IndexedGraph {
       nodes: Array.from(order, (slot) => slot.node),
       edges: Array.from(edges, (slot) => slot.edge),
     };
+  }
+
+  function slots(id: string): NodeSlot[] {
+    return slotsOf(id);
+  }
+
+  function replaceSlot(slot: NodeSlot, next: GraphNode): void {
+    const held: HeldNode = slot;
+    if (!order.has(held)) return;
+    disown(held);
+    held.node = next;
+    own(held);
+  }
+
+  function removeSlots(targetSlots: Iterable<NodeSlot>): void {
+    const ids = new Set<string>();
+    for (const slot of targetSlots) {
+      const held: HeldNode = slot;
+      if (!order.has(held)) continue;
+      ids.add(held.node.id);
+      dropSlot(held);
+    }
+    dropEdgesOf(ids);
+  }
+
+  function entries(path: string): NodeSlot[] {
+    const set = entryIndex.get(path);
+    return set === undefined ? [] : [...set].toSorted((a, b) => a.rank - b.rank);
+  }
+
+  function entriesUnder(path: string): NodeSlot[] {
+    const set = under.get(path);
+    return set === undefined ? [] : [...set];
+  }
+
+  function allEntries(): NodeSlot[] {
+    return [...allEntrySlots];
+  }
+
+  function fileSlots(file: string): NodeSlot[] {
+    const set = byFile.get(file);
+    return set === undefined ? [] : [...set];
+  }
+
+  function inEdges(id: string): EdgeSlot[] {
+    const set = ins.get(id);
+    return set === undefined ? [] : [...set];
+  }
+
+  function outDegree(id: string): number {
+    return outs.get(id)?.size ?? 0;
+  }
+
+  function* eachNode(): IterableIterator<GraphNode> {
+    for (const slot of order) yield slot.node;
   }
 
   if (payload !== undefined) {
@@ -303,5 +451,15 @@ export function createIndexedGraph(payload?: GraphPayload): IndexedGraph {
     replaceEdge,
     removeIds,
     payload: readPayload,
+    slots,
+    replaceSlot,
+    removeSlots,
+    entries,
+    entriesUnder,
+    allEntries,
+    fileSlots,
+    inEdges,
+    outDegree,
+    eachNode,
   };
 }

@@ -3,7 +3,13 @@
 import type { GraphDelta, WorkspacePath } from '@cpg/model';
 import { isWorkspacePath } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
-import { assertDeltaWellFormed, classifyFailure, makeDelta, sinkError } from './delta';
+import {
+  assertDeltaEdgesHeld,
+  assertDeltaWellFormed,
+  classifyFailure,
+  makeDelta,
+  sinkError,
+} from './delta';
 
 function wp(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
@@ -138,5 +144,135 @@ describe('assertDeltaWellFormed (INV-18)', () => {
     const error = thrown(() => assertDeltaWellFormed(parts(over), prior, 'memory', 3));
     expect(classifyFailure(error)).toBe('malformed');
     expect(error).toMatchObject({ sinkId: 'memory', seq: 3 });
+  });
+});
+
+/** What a call threw, as the fields a caller sees (undefined when it returned). */
+const outcome = (fn: () => void): unknown => {
+  const error = thrown(fn);
+  if (!(error instanceof Error)) return error;
+  // Round two (review 12): the sink id and seq the error names, too.
+  const sinkId: unknown = 'sinkId' in error ? error.sinkId : undefined;
+  const seq: unknown = 'seq' in error ? error.seq : undefined;
+  return { name: error.name, kind: classifyFailure(error), message: error.message, sinkId, seq };
+};
+
+// BMO-153 part 2 (controller decision 169): the same check over a graph it asks instead of a set of
+// every prior id. Expected values: assertDeltaWellFormed's, which the doc comment says it keeps.
+describe('assertDeltaEdgesHeld (INV-18, decision 169)', () => {
+  const prior = new Set(['a', 'b']);
+  const CASES: readonly (readonly [string, Partial<GraphDelta>])[] = [
+    [
+      'prior and added ends',
+      { addedNodes: [{ id: 'c', type: 'METHOD' }], addedEdges: [{ source: 'c', target: 'a' }] },
+    ],
+    [
+      'a removed-and-re-added end',
+      {
+        removedNodeIds: ['b'],
+        addedNodes: [{ id: 'b', type: 'METHOD' }],
+        addedEdges: [{ source: 'a', target: 'b' }],
+      },
+    ],
+    [
+      'a removed-and-re-added SYMBOL',
+      {
+        removedSymbolIds: ['b'],
+        addedNodes: [{ id: 'b', type: 'SYMBOL' }],
+        addedEdges: [{ source: 'a', target: 'b' }],
+      },
+    ],
+    ['a missing target', { addedEdges: [{ source: 'a', target: 'z', type: 'CALLS' }] }],
+    ['a missing source', { addedEdges: [{ source: 'z', target: 'a' }] }],
+    [
+      'a removed end',
+      { removedNodeIds: ['b'], addedEdges: [{ source: 'a', target: 'b', type: 'CALLS' }] },
+    ],
+    [
+      'an orphan SYMBOL source',
+      { removedSymbolIds: ['a'], addedEdges: [{ source: 'a', target: 'b' }] },
+    ],
+    [
+      'two dangling edges, the first named',
+      {
+        addedEdges: [
+          { source: 'a', target: 'b' },
+          { source: 'a', target: 'y' },
+          { source: 'x', target: 'a' },
+        ],
+      },
+    ],
+  ];
+
+  it.each(CASES)('refuses or accepts %s as assertDeltaWellFormed does', (_label, over) => {
+    const d = parts(over);
+    // Round two (review 12): a sink id other than 'memory' and a seq other than the delta's.
+    const got = outcome(() => assertDeltaEdgesHeld(d, (id) => prior.has(id), 'other', 9));
+    expect(got).toEqual(outcome(() => assertDeltaWellFormed(d, prior, 'other', 9)));
+  });
+
+  it('names the first dangling edge, and asks only about the ends of added edges', () => {
+    const asked: string[] = [];
+    const held = (id: string): boolean => {
+      asked.push(id);
+      return prior.has(id);
+    };
+    const d = parts({
+      removedNodeIds: ['b'],
+      addedNodes: [{ id: 'c', type: 'METHOD' }],
+      addedEdges: [
+        { source: 'c', target: 'a', type: 'CALLS' },
+        { source: 'a', target: 'y', type: 'CALLS' },
+        { source: 'x', target: 'b', type: 'CALLS' },
+      ],
+    });
+    expect(outcome(() => assertDeltaEdgesHeld(d, held, 'other', 9))).toEqual({
+      name: 'SinkError',
+      kind: 'malformed',
+      message: 'dangling edge a -> y (type=CALLS)',
+      sinkId: 'other',
+      seq: 9,
+    });
+    expect(asked.filter((id) => !['a', 'c', 'y'].includes(id))).toEqual([]);
+    expect(asked.length).toBeLessThanOrEqual(4);
+    asked.length = 0;
+    assertDeltaEdgesHeld(
+      parts({ removedNodeIds: ['a'], addedNodes: [{ id: 'c', type: 'TAG' }] }),
+      held,
+      'memory',
+      3,
+    );
+    expect(asked).toEqual([]);
+  });
+
+  it('throws the TypeError assertDeltaWellFormed throws for a list that is not iterable', () => {
+    // The same check as seen by an untyped producer (method parameters are bivariant).
+    const loose: {
+      edges(delta: unknown, held: (id: string) => boolean, sinkId: string, seq: number): void;
+      set(delta: unknown, prior: ReadonlySet<string>, sinkId: string, seq: number): void;
+    } = { edges: assertDeltaEdgesHeld, set: assertDeltaWellFormed };
+    for (const broken of [
+      { ...parts(), removedNodeIds: null },
+      { ...parts(), addedNodes: 7 },
+      { ...parts(), addedEdges: undefined },
+      { ...parts(), addedNodes: [null] },
+    ]) {
+      const got = outcome(() => loose.edges(broken, (id) => prior.has(id), 'memory', 3));
+      expect(got).toEqual(outcome(() => loose.set(broken, prior, 'memory', 3)));
+      expect(got).toMatchObject({ name: 'TypeError' });
+    }
+  });
+
+  // After the implementation (sabotage #70): the message names an untyped edge's type as empty, as
+  // assertDeltaWellFormed's text always has (`type=${edge.type ?? ''}`).
+  it('names an untyped dangling edge with an empty type', () => {
+    const d = parts({ addedEdges: [{ source: 'a', target: 'z' }] });
+    expect(outcome(() => assertDeltaEdgesHeld(d, (id) => prior.has(id), 'memory', 3))).toEqual({
+      name: 'SinkError',
+      kind: 'malformed',
+      message: 'dangling edge a -> z (type=)',
+      sinkId: 'memory',
+      seq: 3,
+    });
   });
 });

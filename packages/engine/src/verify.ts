@@ -549,7 +549,7 @@ export function renderReconciliation(input: RenderReconciliationInput): CheckRes
 
 /** Internal to @cpg/engine: runs verify's six read-only checks against one store. */
 export async function verifyStore(
-  store: StoreSink & Pick<MemoryStore, 'readAll'>,
+  store: StoreSink & Pick<MemoryStore, 'readShared'>,
   config: VerifyConfig,
   languageOf: (path: string) => string | undefined,
   record: ResolveRecord | undefined,
@@ -571,7 +571,7 @@ export async function verifyStore(
     store.fileStates(),
     Promise.all(NODE_LABELS.map((spec) => store.nodeKeys(spec.label))),
     store.staleNodes(),
-    store.readAll(),
+    store.readShared(),
   ]);
 
   let latestCodeSeq = -1;

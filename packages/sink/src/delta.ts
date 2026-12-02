@@ -80,11 +80,29 @@ export function assertDeltaWellFormed(
   seq: number,
 ): void {
   // REAL
-  const live = new Set(priorNodeIds);
-  for (const id of removedIdsOf(delta)) live.delete(id);
-  for (const node of delta.addedNodes) live.add(node.id);
+  assertDeltaEdgesHeld(delta, (id) => priorNodeIds.has(id), sinkId, seq);
+}
+
+/**
+ * assertDeltaWellFormed over a graph it asks rather than a set of every prior id (controller
+ * decision 169, BMO-153 part 2): `isHeld(id)` answers whether the graph before the delta holds a
+ * node of `id`. The same refusal for the same first dangling edge, and the same TypeError for a
+ * delta whose lists are not iterable; it asks `isHeld` only about added edges' ends, never more than
+ * once per end per edge, so its cost is the delta's.
+ */
+export function assertDeltaEdgesHeld(
+  delta: GraphDelta,
+  isHeld: (id: string) => boolean,
+  sinkId: string,
+  seq: number,
+): void {
+  // REAL
+  const removed = new Set(removedIdsOf(delta));
+  const added = new Set<string>();
+  for (const node of delta.addedNodes) added.add(node.id);
+  const live = (id: string): boolean => added.has(id) || (!removed.has(id) && isHeld(id));
   for (const edge of delta.addedEdges) {
-    if (!live.has(edge.source) || !live.has(edge.target)) {
+    if (!live(edge.source) || !live(edge.target)) {
       throw sinkError(
         'malformed',
         sinkId,
