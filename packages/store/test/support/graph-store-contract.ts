@@ -279,6 +279,23 @@ const importRow = (carrier: Properties): NodeRow => ({
 });
 const CALLS_F = e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved' });
 const IMPORTS_F = e('IMPORTS', IMP(B_IMPORT), SYM(S_F), { status: 'resolved' });
+// Two more sources of resolve edges in b.py: a class (INHERITS_FROM) and a second call of f.
+const B_TYPE = 'file:pkg/b.py:TYPE_DECL:B';
+const B_CALL2 = 'file:pkg/b.py:CALL:$root:1';
+const TD = (key: string): End => ['TYPE_DECL', key];
+const typeDeclRow: NodeRow = {
+  label: 'TYPE_DECL',
+  key: B_TYPE,
+  properties: {
+    name: 'B',
+    kind: 'class',
+    exported: true,
+    structural: false,
+    ...common('pkg/b.py', REV_B),
+  },
+};
+/** The edge types decision 138 compares. */
+const RESOLVE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
 /**
  * b.py at REV_B: `resolve` as its resolve edges, `carrier` on its IMPORT, `call` merged into its
  * CALL row's properties, and `extra` rows.
@@ -331,6 +348,8 @@ export const contractFixtures = {
   REV_B,
   resolvedB,
   CALLS_F,
+  IMPORTS_F,
+  B_CALL,
   CARRIER,
 } as const;
 const A_FILE_FS = {
@@ -1657,8 +1676,10 @@ export function verifyGraphStoreContract(
         },
         [
           e('IMPORTS', IMP(B_IMPORT), SYM(S_F), { status: 'resolved', reason: null }),
-          e('CALLS', CALL(B_CALL), SYM(S_F), {}),
-          e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved', confidence: null }),
+          // Merged in order, a later value over an earlier, a null over nothing: { status: 'resolved' }.
+          e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'ambiguous' }),
+          e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved' }),
+          e('CALLS', CALL(B_CALL), SYM(S_F), { confidence: null, status: null }),
         ],
         [],
         { resolution_status: null, resolution_reason: null },
@@ -1732,6 +1753,25 @@ export function verifyGraphStoreContract(
         [`CALLS ${B_CALL} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
       ],
       [
+        'one carrier property dropped, the others kept (decisions 148, 155)',
+        () =>
+          resolvedB(3, {
+            resolution_status: ['', 'unresolved'],
+            resolution_reason: ['', 'name-not-exported'],
+          }),
+        [`CALLS ${B_CALL} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
+      ],
+      [
+        'target_module alone changed (decision 155)',
+        () => resolvedB(3, { ...CARRIER, target_module: ['', 'b.py'] }),
+        [`CALLS ${B_CALL} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
+      ],
+      [
+        'resolution_status alone changed (decision 148)',
+        () => resolvedB(3, { ...CARRIER, resolution_status: ['unresolved', 'unresolved'] }),
+        [`CALLS ${B_CALL} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
+      ],
+      [
         'a carrier on a node that held none (decision 148)',
         () =>
           resolvedB(3, CARRIER, undefined, [], {
@@ -1747,8 +1787,7 @@ export function verifyGraphStoreContract(
       expect((await fileOf('pkg/b.py'))?.properties['version']).toBe(2);
       expect((await stateOf('pkg/b.py'))?.seq).toBe(3);
       const { edges } = await store.readFile(wp('pkg/b.py'));
-      const resolveTypes = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
-      expect(edgeLines(edges.filter((edge) => resolveTypes.has(edge.type)))).toEqual(resolveLines);
+      expect(edgeLines(edges.filter((edge) => RESOLVE_TYPES.has(edge.type)))).toEqual(resolveLines);
     });
 
     it('rows and edges outside the resolve output play no part: still revision-unchanged (decision 148)', async () => {
@@ -1761,6 +1800,155 @@ export function verifyGraphStoreContract(
         revision_id: REV_B,
       });
       expect(ordered(await h.readAll())).toStrictEqual(before);
+    });
+
+    it('a carrier holding some of the three properties, again: revision-unchanged (decisions 148, 155)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      // The CALL's carrier has no target_module: an absent property equals an absent one.
+      const partial = { resolution_status: 'unresolved', resolution_reason: 'no-definition' };
+      expect((await store.write(resolvedB(2, CARRIER, undefined, [], partial))).applied).toBe(true);
+      const before = ordered(await h.readAll());
+      expectNotApplied(await store.write(resolvedB(3, CARRIER, undefined, [], partial)), {
+        reason: 'revision-unchanged',
+        revision_id: REV_B,
+      });
+      expect((await stateOf('pkg/b.py'))?.seq).toBe(3);
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+    });
+
+    it('a resolve edge is its source, type, target and every property: from any node of the file, INHERITS_FROM included (decision 138)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      const rows = [typeDeclRow, callRow(B_CALL2, 'pkg/b.py', REV_B, 'f')];
+      const inherits = e('INHERITS_FROM', TD(B_TYPE), SYM(S_A), { relation: 'extends' });
+      const calls2 = (properties: Properties): EdgeRow =>
+        e('CALLS', CALL(B_CALL2), SYM(S_F), properties);
+      const steps: readonly (readonly [string, WriteOp, string, number, readonly string[]])[] = [
+        [
+          'the first write',
+          resolvedB(2, CARRIER, [CALLS_F, IMPORTS_F, inherits], rows),
+          'applied',
+          1,
+          [
+            `CALLS ${B_CALL} -> ${S_F}`,
+            `IMPORTS ${B_IMPORT} -> ${S_F}`,
+            `INHERITS_FROM ${B_TYPE} -> ${S_A}`,
+          ],
+        ],
+        [
+          'the same again',
+          resolvedB(3, CARRIER, [CALLS_F, IMPORTS_F, inherits], rows),
+          'revision-unchanged',
+          1,
+          [
+            `CALLS ${B_CALL} -> ${S_F}`,
+            `IMPORTS ${B_IMPORT} -> ${S_F}`,
+            `INHERITS_FROM ${B_TYPE} -> ${S_A}`,
+          ],
+        ],
+        [
+          'the CALLS edge from the other CALL, as like as it can be',
+          resolvedB(
+            4,
+            CARRIER,
+            [calls2({ status: 'resolved', confidence: 0.5 }), IMPORTS_F, inherits],
+            rows,
+          ),
+          'applied',
+          2,
+          [
+            `CALLS ${B_CALL2} -> ${S_F}`,
+            `IMPORTS ${B_IMPORT} -> ${S_F}`,
+            `INHERITS_FROM ${B_TYPE} -> ${S_A}`,
+          ],
+        ],
+        [
+          'a property the stored edge holds, dropped',
+          resolvedB(5, CARRIER, [calls2({ status: 'resolved' }), IMPORTS_F, inherits], rows),
+          'applied',
+          3,
+          [
+            `CALLS ${B_CALL2} -> ${S_F}`,
+            `IMPORTS ${B_IMPORT} -> ${S_F}`,
+            `INHERITS_FROM ${B_TYPE} -> ${S_A}`,
+          ],
+        ],
+        [
+          'the INHERITS_FROM edge dropped',
+          resolvedB(6, CARRIER, [calls2({ status: 'resolved' }), IMPORTS_F], rows),
+          'applied',
+          4,
+          [`CALLS ${B_CALL2} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
+        ],
+      ];
+      const seen: unknown[] = [];
+      for (const [step, op] of steps) {
+        // oxlint-disable-next-line no-await-in-loop -- each write runs on the graph the last left
+        const receipt = await store.write(op);
+        // oxlint-disable-next-line no-await-in-loop -- read after that write
+        const { edges } = await store.readFile(wp('pkg/b.py'));
+        seen.push([
+          step,
+          receipt.applied ? 'applied' : receipt.notApplied?.reason,
+          // oxlint-disable-next-line no-await-in-loop -- read after that write
+          (await fileOf('pkg/b.py'))?.properties['version'],
+          edgeLines(edges.filter((edge) => RESOLVE_TYPES.has(edge.type))),
+        ]);
+      }
+      expect(seen).toEqual(
+        steps.map(([step, , outcome, version, lines]) => [step, outcome, version, lines]),
+      );
+      expect((await stateOf('pkg/b.py'))?.seq).toBe(6);
+    });
+
+    it("an op the store refuses that carries another file's resolve edge or carrier: never this file's, so the refusal (decision 200)", async () => {
+      await seedResolved();
+      // a.py at seq 2 holds an IMPORT with b.py's very carrier and an IMPORTS edge into S_F.
+      const A_IMPORT = 'file:a.py:IMPORT:$root:0';
+      const importA = (carrier: Properties): NodeRow => ({
+        label: 'IMPORT',
+        key: A_IMPORT,
+        properties: {
+          source_text: 'from a import f, g',
+          imported_names: ['f', 'g'],
+          is_type_only: false,
+          ...common('a.py', REV_A),
+          ...carrier,
+        },
+      });
+      const importsA = e('IMPORTS', IMP(A_IMPORT), SYM(S_F), { status: 'resolved' });
+      const aWithImport = replace(
+        'a.py',
+        2,
+        REV_A,
+        [...aRows(REV_A), importA(CARRIER)],
+        [...A_EDGES, importsA],
+      );
+      expect((await store.write(aWithImport)).applied).toBe(true);
+      const before = ordered(await h.readAll());
+      const audit = store.auditLog();
+      // Each has b.py's revision, a resolve output the same size as b.py's, and a row of a.py's
+      // (OWNERSHIP_VIOLATION in either store's validation). a.py's edge and carrier match what a.py
+      // holds, never what b.py holds, so neither op is revision-unchanged.
+      const edgeFromA = resolvedB(3, CARRIER, [CALLS_F, importsA], [importA({})]);
+      const carrierOnA = resolvedB(3, {}, [CALLS_F, IMPORTS_F], [importA(CARRIER)]);
+      expect([
+        await rejection(store.write(edgeFromA)),
+        await rejection(store.write(carrierOnA)),
+      ]).toEqual(['OWNERSHIP_VIOLATION', 'OWNERSHIP_VIOLATION']);
+      expect((await stateOf('pkg/b.py'))?.seq).toBe(2);
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+      expect(store.auditLog()).toEqual(audit);
+    });
+
+    it('seq 0 is a seq: a file never code-written takes it, and then it is stale (INV-13)', async () => {
+      await store.write(TREE);
+      expect((await store.write(writeA(0))).applied).toBe(true);
+      expectNotApplied(await store.write(writeA(0, REV_A2)), { reason: 'stale-seq', current: 0 });
+      expectNotApplied(await store.write(del('a.py', 0)), { reason: 'stale-seq', current: 0 });
+      expect((await store.write(del('pkg/b.py', 0))).applied).toBe(true);
+      expect((await stateOf('a.py'))?.seq).toBe(0);
     });
 
     it("an edge from another file into this file's SYMBOLs is never this file's (decision 138)", async () => {

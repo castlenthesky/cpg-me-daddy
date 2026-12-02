@@ -652,15 +652,16 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
     symbol('p.B'),
   ];
   const edges: readonly EdgeRow[] = [
-    edge('CALLS', 'CALL', C1, 'SYMBOL', 'p.f', { status: 'resolved', confidence: null }),
+    edge('CALLS', 'CALL', C1, 'SYMBOL', 'p.f', { status: 'resolved', confidence: 0.2 }),
     edge('DECLARES', 'METHOD', M, 'IMPORT', I1),
     edge('IMPORTS', 'IMPORT', I1, 'SYMBOL', 'p.g', { status: 'resolved' }),
-    edge('CALLS', 'CALL', C1, 'SYMBOL', 'p.f', { reason: 'x', status: 'ambiguous' }),
+    // Merged onto the first: a later value over an earlier one, a null over nothing.
+    edge('CALLS', 'CALL', C1, 'SYMBOL', 'p.f', { reason: 'x', status: null, confidence: 0.9 }),
     edge('INHERITS_FROM', 'TYPE_DECL', T1, 'SYMBOL', 'p.B', { relation: 'extends' }),
     edge('CALLS', 'CALL', C2, 'SYMBOL', 'p.f'),
   ];
   const RESOLVE_EDGES = [
-    resolveEdge(0, C1, 'CALLS', 'p.f', { status: 'ambiguous', reason: 'x' }),
+    resolveEdge(0, C1, 'CALLS', 'p.f', { status: 'resolved', confidence: 0.9, reason: 'x' }),
     resolveEdge(1, I1, 'IMPORTS', 'p.g', { status: 'resolved' }),
     resolveEdge(2, T1, 'INHERITS_FROM', 'p.B', { relation: 'extends' }),
     resolveEdge(3, C2, 'CALLS', 'p.f', {}),
@@ -700,7 +701,7 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
     });
   });
 
-  it('planFileOutcome reads an op the planner refuses: repeated rows, the later one winning; a label outside the schema keys nothing', () => {
+  it("planFileOutcome reads an op the planner refuses: repeated rows, the later one winning; each target keyed by its label's key property, a label outside the schema keying nothing", () => {
     const refused = replace(
       [
         row('CALL', C1, { resolution_status: 'unresolved' }),
@@ -708,8 +709,13 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
         row('CALL', C1, { resolution_reason: 'no-definition' }),
       ],
       [
-        edge('CALLS', 'CALL', C1, 'SYMBOL', 'p.f', { status: 'resolved' }),
+        edge('CALLS', 'CALL', C1, 'SYMBOL', 'p.f', { status: 'resolved', confidence: undefined }),
         edge('CALLS', 'CALL', C1, illTyped('NOPE'), 'p.f'),
+        // Targets the schema forbids here, each keyed by its label's own key property.
+        edge('IMPORTS', 'IMPORT', I1, 'FILE', 'src/b.ts'),
+        edge('IMPORTS', 'IMPORT', I1, 'TAG', 't'),
+        edge('INHERITS_FROM', 'TYPE_DECL', T1, 'TYPE_DECL', T1),
+        edge('CALLS', 'CALL', C2, 'META_DATA', 'm'),
       ],
     );
     expect(codeOf(() => createCypherPlanner().plan(refused))).not.toBe('no throw');
@@ -718,6 +724,27 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
     expect(params['resolveEdges']).toStrictEqual([
       resolveEdge(0, C1, 'CALLS', 'p.f', { status: 'resolved' }),
       { i: 1, from: C1, type: 'CALLS', label: 'NOPE', key: 'p.f', keyProp: null, props: {} },
+      {
+        i: 2,
+        from: I1,
+        type: 'IMPORTS',
+        label: 'FILE',
+        key: 'src/b.ts',
+        keyProp: 'path',
+        props: {},
+      },
+      { i: 3, from: I1, type: 'IMPORTS', label: 'TAG', key: 't', keyProp: 'name', props: {} },
+      {
+        i: 4,
+        from: T1,
+        type: 'INHERITS_FROM',
+        label: 'TYPE_DECL',
+        key: T1,
+        keyProp: 'id',
+        props: {},
+      },
+      // META_DATA has no key property (a singleton): it keys nothing.
+      { i: 5, from: C2, type: 'CALLS', label: 'META_DATA', key: 'm', keyProp: null, props: {} },
     ]);
   });
 

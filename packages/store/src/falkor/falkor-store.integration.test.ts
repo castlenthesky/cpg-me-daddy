@@ -548,7 +548,85 @@ describe.skipIf(!available)('FalkorStore: one round trip per file op (decision 2
       }
     }
   });
+
+  // The planner refuses an edge to a label outside the schema (STRUCTURAL_TOKEN_REJECTED, L-09),
+  // so the outcome statement compares it on FalkorDB: it keys nothing there, and is no error of
+  // its own. MemoryStore names that refusal otherwise (a dangling edge), so this is FalkorStore's.
+  it('an edge to a label outside the schema: the outcome statement compares it, then the refusal', async () => {
+    const graph = await openTestGraph('falkor-store outcome unknown label');
+    const { client, sent } = counting(graph.client);
+    const store = createFalkorStore({ client });
+    try {
+      await bootstrapSchema(graph.client);
+      await store.open();
+      await store.write(f.TREE);
+      await store.write(f.writeA(1));
+      expect((await store.write(f.resolvedB(2))).applied).toBe(true);
+      const nope = { ...f.CALLS_F, toLabel: outsideSchema('NOPE'), toKey: f.S_A };
+      const resolve = [f.CALLS_F, f.IMPORTS_F, nope];
+      sent.length = 0;
+      const stale = await store.write(f.resolvedB(2, f.CARRIER, resolve));
+      const refused = await store.write(f.resolvedB(3, f.CARRIER, resolve)).then(
+        () => 'no throw',
+        (error: unknown) => storeErrorCode(error),
+      );
+      expect([stale.notApplied, refused, sent]).toEqual([
+        { reason: 'stale-seq', current: 2 },
+        'STRUCTURAL_TOKEN_REJECTED',
+        ['query', 'query'],
+      ]);
+      expect((await store.fileStates()).find((s) => s.file === 'pkg/b.py')?.seq).toBe(2);
+    } finally {
+      try {
+        await graph.client.dropGraph();
+      } finally {
+        await store.close();
+      }
+    }
+  });
+
+  // C-STORE decision 200's reading: two stored edges of one (source, type, target), which only a
+  // corrupt graph holds, are a difference where MemoryStore would merge them; so the write runs,
+  // and leaves the edge once (CALLS is delete-create).
+  it('a stored resolve triple held twice is a difference: the write applies and leaves it once', async () => {
+    const graph = await openTestGraph('falkor-store outcome duplicate triple');
+    const { client, sent } = counting(graph.client);
+    const store = createFalkorStore({ client });
+    try {
+      await bootstrapSchema(graph.client);
+      await store.open();
+      await store.write(f.TREE);
+      await store.write(f.writeA(1));
+      expect((await store.write(f.resolvedB(2))).applied).toBe(true);
+      await graph.client.query(
+        'MATCH (c:CPG {id: $from}), (s:SYMBOL {fqn: $to}) CREATE (c)-[:CALLS {status: $status}]->(s)',
+        { from: f.B_CALL, to: f.S_F, status: 'resolved' },
+      );
+      sent.length = 0;
+      expect(await store.write(f.resolvedB(3))).toMatchObject({ applied: true });
+      expect(sent).toEqual(['query']);
+      const { edges } = await store.readFile(f.wp('pkg/b.py'));
+      const calls = edges.filter((edge) => edge.type === 'CALLS');
+      expect(calls.map((edge) => [edge.fromKey, edge.toKey, edge.properties])).toEqual([
+        [f.B_CALL, f.S_F, { status: 'resolved' }],
+      ]);
+      await assertSchemaConformance(graph.client, { requireIndexes: true });
+      await assertGraphInvariants(graph.client);
+    } finally {
+      try {
+        await graph.client.dropGraph();
+      } finally {
+        await store.close();
+      }
+    }
+  });
 });
+
+/** `label` as a NodeLabel the schema does not have, on purpose. */
+function outsideSchema(label: string): NodeLabel {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the one sanctioned cast in this file.
+  return label as NodeLabel;
+}
 
 describe.skipIf(!available)('FalkorStore.readAll on cpg-test (decision 198a)', () => {
   it('reads in the order rule, and every window size reads the same payload, gaps included', async () => {

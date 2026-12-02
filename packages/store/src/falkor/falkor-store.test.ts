@@ -469,6 +469,27 @@ const answering =
     meta: ['Nodes created: 3', 'Nodes deleted: 2', 'Relationships created: 4'],
   });
 
+// C-STORE may_not: report applied:true for a write that did not reach the backend, or counts it
+// did not compute. A reply the store cannot read as one of the outcomes is BACKEND.
+const unusable: readonly (readonly [string, WriteOp, readonly Record<string, unknown>[]])[] = [
+  ['no row', replaceFile(5), []],
+  ['two rows', replaceFile(5), [APPLIED, APPLIED]],
+  ['no outcome', replaceFile(5), [{ storedSeq: 3, written: 1 }]],
+  ['an outcome it does not know', replaceFile(5), [{ ...APPLIED, outcome: 'written' }]],
+  ['applied, yet nothing written', replaceFile(5), [notWritten('applied', 3)]],
+  ['applied, written not the number 1', replaceFile(5), [{ ...APPLIED, written: true }]],
+  ['stale-seq without a stored seq', replaceFile(5), [notWritten('stale-seq', null)]],
+  ['stale-seq, the stored seq a string', replaceFile(5), [notWritten('stale-seq', '7')]],
+  ['stale-seq, yet written', replaceFile(5), [{ ...notWritten('stale-seq', 7), written: 1 }]],
+  [
+    'revision-unchanged, yet written',
+    replaceFile(5),
+    [{ ...notWritten('revision-unchanged', 3), written: 1 }],
+  ],
+  ['no-file, yet written', replaceFile(5), [{ ...notWritten('no-file', null), written: 1 }]],
+  ['revision-unchanged for a delete-file', deleteFile(5), [notWritten('revision-unchanged', 3)]],
+  ['no-file for a delete-file', deleteFile(5), [notWritten('no-file', null)]],
+];
 describe('write: the outcome the one statement answers (decision 200)', () => {
   const fileScope: DeleteScope = { kind: 'file', file: FILE };
   const destructive = (): WritePlan => plan([statement('WRITE')], fileScope);
@@ -522,32 +543,19 @@ describe('write: the outcome the one statement answers (decision 200)', () => {
     expect(store.auditLog()).toEqual([]);
   });
 
+  it.each(fileOps)(
+    'a %s answered stale-seq at stored seq 0: current 0, a seq like any other (INV-13)',
+    async (_kind, op) => {
+      const { store } = await openStore(answering(notWritten('stale-seq', 0)), destructive);
+      expect((await store.write(op)).notApplied).toEqual({ reason: 'stale-seq', current: 0 });
+    },
+  );
+
   it('a delete-file of a path with no FILE is applied (MemoryStore deletes the owned subgraph)', async () => {
     const { store } = await openStore(answering({ ...APPLIED, storedSeq: null }), destructive);
     expect(await store.write(deleteFile(1))).toMatchObject({ applied: true, nodesDeleted: 2 });
   });
 
-  // C-STORE may_not: report applied:true for a write that did not reach the backend, or counts it
-  // did not compute. A reply the store cannot read as one of the outcomes is BACKEND.
-  const unusable: readonly (readonly [string, WriteOp, readonly Record<string, unknown>[]])[] = [
-    ['no row', replaceFile(5), []],
-    ['two rows', replaceFile(5), [APPLIED, APPLIED]],
-    ['no outcome', replaceFile(5), [{ storedSeq: 3, written: 1 }]],
-    ['an outcome it does not know', replaceFile(5), [{ ...APPLIED, outcome: 'written' }]],
-    ['applied, yet nothing written', replaceFile(5), [notWritten('applied', 3)]],
-    ['applied, written not the number 1', replaceFile(5), [{ ...APPLIED, written: true }]],
-    ['stale-seq without a stored seq', replaceFile(5), [notWritten('stale-seq', null)]],
-    ['stale-seq, the stored seq a string', replaceFile(5), [notWritten('stale-seq', '7')]],
-    ['stale-seq, yet written', replaceFile(5), [{ ...notWritten('stale-seq', 7), written: 1 }]],
-    [
-      'revision-unchanged, yet written',
-      replaceFile(5),
-      [{ ...notWritten('revision-unchanged', 3), written: 1 }],
-    ],
-    ['no-file, yet written', replaceFile(5), [{ ...notWritten('no-file', null), written: 1 }]],
-    ['revision-unchanged for a delete-file', deleteFile(5), [notWritten('revision-unchanged', 3)]],
-    ['no-file for a delete-file', deleteFile(5), [notWritten('no-file', null)]],
-  ];
   it.each(unusable)('a reply of %s is BACKEND: no receipt, no audit', async (_what, op, rows) => {
     const { store } = await openStore(
       () => ({ data: rows, meta: ['Nodes deleted: 2'] }),
@@ -681,19 +689,33 @@ describe('write: an op the planner refuses is answered by the outcome statement 
     expect(calls.map((call) => call.opts)).toEqual([{ timeoutMs: 4321 }]);
   });
 
-  it.each([
-    ['no row', []],
-    ['two rows', [notWritten('stale-seq', 7), notWritten('stale-seq', 7)]],
-    ['an outcome it does not know', [notWritten('done', 3)]],
-  ])('an outcome statement reply of %s is BACKEND', async (_what, rows) => {
-    const { store } = await openStore(
-      () => ({ data: rows }),
-      () => plan([]),
-    );
-    expect(storeErrorCode(await store.write(replaceFile(5)).catch((e: unknown) => e))).toBe(
-      'BACKEND',
-    );
-  });
+  it.each(refused)(
+    'a delete-file: %s, answered applied: the refusal, after the outcome statement alone',
+    async (_what, planFor, code) => {
+      const { store, calls } = await openStore(
+        () => ({ data: [notWritten('applied', 3)] }),
+        planFor,
+      );
+      const op = deleteFile(5);
+      expect(storeErrorCode(await store.write(op).catch((e: unknown) => e))).toBe(code);
+      expect(calls).toEqual([probe]);
+      expect(vi.mocked(planFileOutcome)).toHaveBeenCalledWith(op, 30_000);
+    },
+  );
+
+  // The outcome statement's reply is read as the planned statement's is; only applied differs
+  // (the refusal, after it: the cases above), so every other unusable reply is BACKEND here too.
+  it.each(unusable.filter(([, , rows]) => rows.length !== 1 || rows[0]?.['outcome'] !== 'applied'))(
+    'an outcome statement reply of %s is BACKEND, never a receipt or the refusal',
+    async (_what, op, rows) => {
+      const { store } = await openStore(
+        () => ({ data: rows }),
+        () => plan([]),
+      );
+      expect(storeErrorCode(await store.write(op).catch((e: unknown) => e))).toBe('BACKEND');
+      expect(store.auditLog()).toEqual([]);
+    },
+  );
 
   it('a failing outcome statement is mapped with toStoreError and thrown', async () => {
     const failure = new Error('Connection reset');
