@@ -1,13 +1,27 @@
 // cpg doctor (U5.2.1 acceptance): "checks: node version, docker present, dev instance reachable,
 // graph key exists, schema_version matches, grammar dir resolvable; every failing check has a remedy
 // an INSTALLED user can act on (never 'run bun run x')". Every probe is a fake: nothing dials a port,
-// runs docker or reads the real grammar package. Doctor opens the graph read-only only (I-17).
+// runs docker or loads the native addon, except the cases that name the real default. Doctor opens
+// the graph read-only only (I-17). Sprint 82 (controller decision 199c): grammars are compiled into
+// the native addon (BMO-154), so "grammar dir resolvable" is the `parser` check: the addon loads for
+// this host and every builtin grammar is ready, as the code tier would find them.
 
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DEFAULT_DOCKER_IMAGE } from '@cpg/falkordb-service';
 import { CPG_SCHEMA } from '@cpg/model';
+import {
+  createParseService,
+  NATIVE_ADDONS,
+  type GrammarProvenance,
+  type ParseError,
+  type ParseService,
+  type ParseServiceOptions,
+} from '@cpg/parse';
 import { createMemoryStore } from '@cpg/sink';
 import type { CpgStoreConfig, FalkorStore, OpenCpgStoreOptions, OpenedCpgStore } from '@cpg/store';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { checkNodeVersion, runDoctor, type DoctorProbes } from './doctor';
 import { createEngine } from './engine';
 import type { DoctorCheck, DoctorConfig, DoctorReport } from './port';
@@ -16,19 +30,65 @@ const CONFIG: DoctorConfig = {
   store: { host: '127.0.0.1', port: 6382, graph: 'cpg', mode: 'remote' },
   queryTimeoutMs: 30000,
 };
-const GRAMMAR_PKG = '/opt/cpg/node_modules/@vscode/tree-sitter-wasm';
-const WASM = [
-  'tree-sitter-python.wasm',
-  'tree-sitter-typescript.wasm',
-  'tree-sitter-tsx.wasm',
-  'tree-sitter-javascript.wasm',
-];
+/** The four grammars compiled into the addon, in registry order (C-PARSE, BMO-154 unit 2). */
+const LANGUAGES = ['python', 'typescript', 'tsx', 'javascript'];
+const ADDON = '/opt/cpg/node_modules/@cpg/parse/native/dist/cpg_parse.linux-x64-gnu.node';
+const HOST_ADDON = NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? 'no addon for this host';
+
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+const provenanceOf = (language: string, origin = ADDON): GrammarProvenance => ({
+  language,
+  packageName: `tree-sitter-${language}`,
+  wasmFile: 'cpg_parse.linux-x64-gnu.node',
+  origin,
+  bytesSha256: 'ab'.repeat(32),
+  abiVersion: 15,
+  abiSupported: { minCompatible: 13, languageVersion: 15 },
+});
+
+/** What the fake parser did: how often it was started and disposed, and what it was asked. */
+interface ParserLog {
+  starts: number;
+  disposes: number;
+  readonly asked: (readonly string[])[];
+}
+
+/**
+ * A ParseService whose ensureReady answers `errors` (or rejects with an Error). Ready, its provenance is
+ * `provenance` (default: every language in registry order, each from ADDON).
+ */
+function fakeParser(
+  log: ParserLog,
+  errors: readonly ParseError[] | Error,
+  provenance: readonly GrammarProvenance[] = LANGUAGES.map((l) => provenanceOf(l)),
+): ParseService {
+  return {
+    ensureReady: (ids) => {
+      log.asked.push([...ids]);
+      return errors instanceof Error ? Promise.reject(errors) : Promise.resolve(errors);
+    },
+    parse: () => Promise.reject(new Error('doctor parses nothing')),
+    retain: () => {},
+    releaseDocument: () => {},
+    provenance: () => (errors instanceof Error || errors.length > 0 ? [] : [...provenance]),
+    stats: () => ({ liveHandles: 0, cachedTrees: 0, grammarLoads: 0, debugDumpsWritten: 0 }),
+    dispose: () => {
+      log.disposes++;
+      return { leakedHandles: 0, cachedTreesReleased: 0 };
+    },
+  };
+}
 
 interface Recorded {
   readonly probes: DoctorProbes;
   readonly pings: { host: string; port: number; timeoutMs: number }[];
   readonly opens: { config: CpgStoreConfig; options: OpenCpgStoreOptions }[];
   readonly closes: () => number;
+  readonly parser: ParserLog;
 }
 
 function probes(
@@ -37,12 +97,15 @@ function probes(
     reachable?: boolean;
     open?: 'ok' | Error;
     schemaVersion?: number | undefined | Error;
-    packageJson?: string | Error;
-    missing?: readonly string[];
+    /** ensureReady's answer (default: none, all ready), or an Error startParser throws. */
+    parser?: readonly ParseError[] | { readonly throws: Error } | { readonly rejects: Error };
+    /** the ready service's provenance (default: every language from ADDON, registry order) */
+    provenance?: readonly GrammarProvenance[];
   } = {},
 ): Recorded {
   const pings: Recorded['pings'] = [];
   const opens: Recorded['opens'] = [];
+  const parser: ParserLog = { starts: 0, disposes: 0, asked: [] };
   let closes = 0;
   const version = 'schemaVersion' in over ? over.schemaVersion : CPG_SCHEMA.version;
   const fakes: DoctorProbes = {
@@ -69,15 +132,22 @@ function probes(
       };
       return Promise.resolve(opened);
     },
-    resolvePackageJson: (pkg) => {
-      if (over.packageJson instanceof Error) throw over.packageJson;
-      return over.packageJson ?? `/opt/cpg/node_modules/${pkg}/package.json`;
+    startParser: () => {
+      parser.starts++;
+      const answer = over.parser ?? [];
+      if ('throws' in answer) throw answer.throws;
+      return fakeParser(parser, 'rejects' in answer ? answer.rejects : answer, over.provenance);
     },
-    fileExists: (path) =>
-      Promise.resolve(!(over.missing ?? []).some((m) => path === join(GRAMMAR_PKG, 'wasm', m))),
   };
-  return { probes: fakes, pings, opens, closes: () => closes };
+  return { probes: fakes, pings, opens, closes: () => closes, parser };
 }
+
+const REINSTALL = 'reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only';
+
+const runtimeUnavailable = (message: string): ParseError => ({
+  code: 'runtime-unavailable',
+  message,
+});
 
 const byId = (report: DoctorReport, id: DoctorCheck['id']): DoctorCheck | undefined =>
   report.checks.find((c) => c.id === id);
@@ -93,13 +163,12 @@ describe('runDoctor', () => {
       'store-reachable pass',
       'graph-key pass',
       'schema-version pass',
-      'grammar-dir pass',
+      'parser pass',
     ]);
     expect(report.checks.every((c) => c.remedy === undefined)).toBe(true);
     expect(byId(report, 'docker')?.detail).toBe('Docker version 27.1.1');
-    expect(byId(report, 'grammar-dir')?.detail).toBe(
-      `${join(GRAMMAR_PKG, 'wasm')} (via package-anchor)`,
-    );
+    // the addon file once (every grammar's provenance names it), then the languages asked
+    expect(byId(report, 'parser')?.detail).toBe(`${ADDON} (python, typescript, tsx, javascript)`);
   });
 
   it('pings the configured store, never 6379, and on a budget of at most 2000 ms', async () => {
@@ -137,12 +206,26 @@ describe('runDoctor', () => {
     const p = probes({ reachable: false });
     const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
     expect(byId(report, 'store-reachable')).toMatchObject({ state: 'fail' });
-    expect(byId(report, 'store-reachable')?.remedy).toContain('store.falkor.port');
+    // sprint 82: the image cpg's docker mode runs (pinned), published on the loopback only
+    expect(byId(report, 'store-reachable')?.remedy).toBe(
+      `start FalkorDB on 127.0.0.1:6382 (e.g. docker run -d --name cpg-falkordb -p 127.0.0.1:6382:6379 ${DEFAULT_DOCKER_IMAGE}), or set store.falkor.host / store.falkor.port in cpg.config.yaml to a running instance`,
+    );
     expect([byId(report, 'graph-key')?.state, byId(report, 'schema-version')?.state]).toEqual([
       'unavailable',
       'unavailable',
     ]);
     expect(p.opens).toEqual([]);
+  });
+
+  it('an unreachable store on another host: the pinned image on that host, no docker run here', async () => {
+    const report = await runDoctor(
+      { ...CONFIG, store: { ...CONFIG.store, host: 'db', port: 7100 } },
+      { nodeVersion: '24.0.0' },
+      probes({ reachable: false }).probes,
+    );
+    expect(byId(report, 'store-reachable')?.remedy).toBe(
+      `start FalkorDB (${DEFAULT_DOCKER_IMAGE}) on db:7100, or set store.falkor.host / store.falkor.port in cpg.config.yaml to a running instance`,
+    );
   });
 
   it('port 6381 (the test harness) fails without a ping', async () => {
@@ -230,50 +313,98 @@ describe('runDoctor', () => {
     expect(p.closes()).toBe(1);
   });
 
-  it('a grammar package that does not resolve fails naming CPG_GRAMMAR_DIR', async () => {
-    const report = await runDoctor(
-      CONFIG,
-      { nodeVersion: '24.0.0' },
-      probes({ packageJson: new Error('Cannot find module') }).probes,
-    );
-    expect(byId(report, 'grammar-dir')).toMatchObject({ state: 'fail' });
-    expect(byId(report, 'grammar-dir')?.remedy).toContain('CPG_GRAMMAR_DIR');
-  });
-
-  it('a grammar directory missing a .wasm fails naming the file', async () => {
-    const report = await runDoctor(
-      CONFIG,
-      { nodeVersion: '24.0.0' },
-      probes({ missing: ['tree-sitter-tsx.wasm'] }).probes,
-    );
-    expect(byId(report, 'grammar-dir')?.state).toBe('fail');
-    expect(byId(report, 'grammar-dir')?.detail).toContain('tree-sitter-tsx.wasm');
-    expect(byId(report, 'grammar-dir')?.detail).not.toContain('tree-sitter-python.wasm');
-  });
-
-  it('the front door grammarDir wins (explicit), and must be absolute', async () => {
-    const seen: string[] = [];
+  it('the parser check asks for every builtin language once, in registry order, then disposes', async () => {
     const p = probes();
-    const probesSeeing: DoctorProbes = {
-      ...p.probes,
-      fileExists: (path) => Promise.resolve(void seen.push(path)).then(() => true),
-    };
-    const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, probesSeeing, {
-      grammarDir: '/g',
+    await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
+    expect(p.parser).toEqual({ starts: 1, disposes: 1, asked: [LANGUAGES] });
+  });
+
+  it('a runtime that does not start fails once per distinct reason, with a reinstall remedy', async () => {
+    const why = `cpg native parser on linux-x64 (supported: linux-x64, darwin-arm64): ${ADDON}: Cannot find module`;
+    const p = probes({ parser: LANGUAGES.map(() => runtimeUnavailable(why)) });
+    const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
+    expect(byId(report, 'parser')).toEqual({
+      id: 'parser',
+      state: 'fail',
+      detail: `runtime-unavailable: ${why}`,
+      remedy: REINSTALL,
     });
-    expect(byId(report, 'grammar-dir')?.detail).toBe('/g (via explicit)');
-    expect(seen).toEqual(WASM.map((f) => join('/g', f)));
-    const relative = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes, {
-      grammarDir: 'g',
+    expect(p.parser.disposes).toBe(1);
+  });
+
+  it('a pass names each addon file once, in the order provenance first gave it, then the languages asked', async () => {
+    // origins out of alphabetical order and languages out of registry order: neither is sorted,
+    // the first origin alone is not enough, and the languages are the ones asked, not provenance's
+    const a = '/opt/a/cpg_parse.node';
+    const b = '/opt/b/cpg_parse.node';
+    const p = probes({
+      provenance: [
+        provenanceOf('javascript', b),
+        provenanceOf('tsx', a),
+        provenanceOf('typescript', b),
+        provenanceOf('python', a),
+      ],
     });
-    expect(byId(relative, 'grammar-dir')?.state).toBe('fail');
+    const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
+    expect(byId(report, 'parser')).toEqual({
+      id: 'parser',
+      state: 'pass',
+      detail: `${b}, ${a} (python, typescript, tsx, javascript)`,
+    });
+  });
+
+  it('grammar errors: each distinct one, in the order ensureReady gave them', async () => {
+    const report = await runDoctor(
+      CONFIG,
+      { nodeVersion: '24.0.0' },
+      probes({
+        parser: [
+          { code: 'grammar-unavailable', language: 'javascript', message: 'no javascript' },
+          { code: 'grammar-rejected', language: 'tsx', message: 'tsx: nodeKindCount 1 != 2' },
+          { code: 'grammar-unavailable', language: 'javascript', message: 'no javascript' },
+          { code: 'grammar-rejected', language: 'python', message: 'python: abi 16 > 15' },
+        ],
+      }).probes,
+    );
+    // not sorted by code, not one per code: each distinct code-and-message, first-seen order
+    expect(byId(report, 'parser')).toEqual({
+      id: 'parser',
+      state: 'fail',
+      detail:
+        'grammar-unavailable: no javascript; grammar-rejected: tsx: nodeKindCount 1 != 2; grammar-rejected: python: abi 16 > 15',
+      remedy: REINSTALL,
+    });
+  });
+
+  it('a parser that throws as it starts fails (doctor never throws); nothing to dispose', async () => {
+    const p = probes({ parser: { throws: new Error('addon exploded') } });
+    const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
+    expect(byId(report, 'parser')).toEqual({
+      id: 'parser',
+      state: 'fail',
+      detail: 'addon exploded',
+      remedy: REINSTALL,
+    });
+    expect(p.parser).toEqual({ starts: 1, disposes: 0, asked: [] });
+  });
+
+  it('an ensureReady that rejects fails with its message and still disposes the service', async () => {
+    const p = probes({ parser: { rejects: new Error('ensure blew up') } });
+    const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
+    expect(byId(report, 'parser')).toEqual({
+      id: 'parser',
+      state: 'fail',
+      detail: 'ensure blew up',
+      remedy: REINSTALL,
+    });
+    expect(p.parser.disposes).toBe(1);
   });
 
   it('no remedy anywhere names a repo-local script', async () => {
     const report = await runDoctor(
       { ...CONFIG, store: { ...CONFIG.store, mode: 'docker' } },
       { nodeVersion: '18.0.0' },
-      probes({ docker: undefined, packageJson: new Error('x') }).probes,
+      probes({ docker: undefined, parser: [runtimeUnavailable('x')] }).probes,
     );
     const failing = report.checks.filter((c) => c.state === 'fail');
     expect(failing.length).toBeGreaterThanOrEqual(3);
@@ -311,41 +442,74 @@ describe('checkNodeVersion', () => {
 });
 
 describe('CpgEngine.doctor', () => {
-  it('runs the injected probes with the front door grammarDir', async () => {
+  const CONSUMERS = { inspect: false, store: 'memory', vscode: false } as const;
+
+  it('runs the injected probes', async () => {
     const p = probes();
-    const engine = createEngine(
-      {
-        version: '0',
-        consumers: { inspect: false, store: 'memory', vscode: false },
-        grammarDir: '/gd',
-      },
-      { doctorProbes: p.probes },
-    );
+    const engine = createEngine({ version: '0', consumers: CONSUMERS }, { doctorProbes: p.probes });
     const report = await engine.doctor(CONFIG, { nodeVersion: '24.1.0' });
     expect(states(report).every((s) => s.endsWith(' pass'))).toBe(true);
-    expect(byId(report, 'grammar-dir')?.detail).toBe('/gd (via explicit)');
     expect(p.pings).toHaveLength(1);
+    expect(p.parser.starts).toBe(1);
   });
 
-  it('the default grammar probes read the installed grammar package (no port is dialled)', async () => {
+  it('the default parser probe builds a fresh ParseService as the code tier does, with runtimeDir', async () => {
     const p = probes();
-    const { resolvePackageJson: _r, fileExists: _f, ...rest } = p.probes;
+    const { startParser: _unused, ...rest } = p.probes;
+    const built: ParseServiceOptions[] = [];
+    const log: ParserLog = { starts: 0, disposes: 0, asked: [] };
+    const createParse = (options: ParseServiceOptions): ParseService => {
+      built.push(options);
+      return fakeParser(log, []);
+    };
     const engine = createEngine(
-      { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
-      { doctorProbes: rest },
+      { version: '0', consumers: CONSUMERS, runtimeDir: '/opt/cpg/addon' },
+      { doctorProbes: rest, createParseService: createParse },
     );
     const report = await engine.doctor(CONFIG, { nodeVersion: '24.1.0' });
-    expect(byId(report, 'grammar-dir')?.state).toBe('pass');
-    expect(byId(report, 'grammar-dir')?.detail).toContain('tree-sitter-wasm');
-    const missing = await createEngine(
-      {
-        version: '0',
-        consumers: { inspect: false, store: 'memory', vscode: false },
-        grammarDir: '/nonexistent-cpg-grammar',
-      },
+    await engine.doctor(CONFIG, { nodeVersion: '24.1.0' });
+    expect(byId(report, 'parser')?.state).toBe('pass');
+    expect(built.map((o) => o.runtimeDir)).toEqual(['/opt/cpg/addon', '/opt/cpg/addon']);
+    // the engine's own frozen registry: every builtin, routed by extension
+    expect(built[0]?.registry.frozen).toBe(true);
+    expect(built[0]?.registry.ids()).toEqual(LANGUAGES);
+    expect(log).toEqual({ starts: 0, disposes: 2, asked: [LANGUAGES, LANGUAGES] });
+    const anchor = createEngine(
+      { version: '0', consumers: CONSUMERS },
+      { doctorProbes: rest, createParseService: createParse },
+    );
+    await anchor.doctor(CONFIG, { nodeVersion: '24.1.0' });
+    expect(built.map((o) => Object.hasOwn(o, 'runtimeDir'))).toEqual([true, true, false]);
+  });
+
+  it('the real default loads the addon from @cpg/parse, and grammarDir changes nothing', async () => {
+    const p = probes();
+    const { startParser: _unused, ...rest } = p.probes;
+    const report = await createEngine(
+      { version: '0', consumers: CONSUMERS, grammarDir: '/nonexistent-cpg-grammar' },
       { doctorProbes: rest },
     ).doctor(CONFIG, { nodeVersion: '24.1.0' });
-    expect(byId(missing, 'grammar-dir')?.state).toBe('fail');
+    const detail = byId(report, 'parser')?.detail ?? '';
+    expect(byId(report, 'parser')?.state).toBe('pass');
+    expect(detail.endsWith(`${HOST_ADDON} (python, typescript, tsx, javascript)`)).toBe(true);
+    expect(detail.split(HOST_ADDON)).toHaveLength(2);
+  });
+
+  it('a runtimeDir without the addon fails naming it, with the reinstall remedy', async () => {
+    const empty = await mkdtemp(join(tmpdir(), 'cpg-doctor-addon-'));
+    dirs.push(empty);
+    const p = probes();
+    const { startParser: _unused, ...rest } = p.probes;
+    const report = await createEngine(
+      { version: '0', consumers: CONSUMERS, runtimeDir: empty },
+      { doctorProbes: rest, createParseService },
+    ).doctor(CONFIG, { nodeVersion: '24.1.0' });
+    expect(byId(report, 'parser')?.state).toBe('fail');
+    expect(byId(report, 'parser')?.detail).toContain(join(empty, HOST_ADDON));
+    expect(byId(report, 'parser')?.detail.startsWith('runtime-unavailable: ')).toBe(true);
+    expect(byId(report, 'parser')?.remedy).toBe(
+      'reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only',
+    );
   });
 
   it('EngineDeps.openFalkor is the graph probe when doctorProbes names none', async () => {

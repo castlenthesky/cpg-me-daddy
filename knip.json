@@ -38,8 +38,8 @@
     },
     "packages/engine": {
       "project": ["src/**/*.ts"],
-      // cpg doctor resolves @vscode/tree-sitter-wasm/package.json dynamically through
-      // BUILTIN_LANGUAGES (engine.ts); grammars are compiled into the native addon for parsing.
+      // Unread since sprint 82: grammars are compiled into the native addon, and cpg doctor checks the
+      // addon, not the wasm package. BMO-154 unit 3 drops the dependency (with its lockfile change).
       "ignoreDependencies": ["@vscode/tree-sitter-wasm"]
     },
     "packages/sink": {

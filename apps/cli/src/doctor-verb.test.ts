@@ -34,7 +34,7 @@ const PASSING: DoctorReport = {
     { id: 'store-reachable', state: 'pass', detail: 'FalkorDB answers PING at 127.0.0.1:6382' },
     { id: 'graph-key', state: 'pass', detail: "graph key 'cpg' exists" },
     { id: 'schema-version', state: 'pass', detail: 'schema_version 1' },
-    { id: 'grammar-dir', state: 'pass', detail: '/g (via explicit)' },
+    { id: 'parser', state: 'pass', detail: '/a.node (python)' },
   ],
 };
 const FAILING: DoctorReport = {
@@ -42,7 +42,7 @@ const FAILING: DoctorReport = {
     { id: 'node-version', state: 'pass', detail: 'node 24.1.0' },
     { id: 'store-reachable', state: 'fail', detail: 'no answer', remedy: 'start FalkorDB' },
     { id: 'graph-key', state: 'unavailable', detail: 'the store is not reachable' },
-    { id: 'grammar-dir', state: 'fail', detail: 'lacks x.wasm', remedy: 'set CPG_GRAMMAR_DIR' },
+    { id: 'parser', state: 'fail', detail: 'no addon', remedy: 'reinstall cpg' },
   ],
 };
 
@@ -100,7 +100,7 @@ describe('cpg doctor', () => {
       'store-reachable pass FalkorDB answers PING at 127.0.0.1:6382',
       "graph-key pass graph key 'cpg' exists",
       'schema-version pass schema_version 1',
-      'grammar-dir pass /g (via explicit)',
+      'parser pass /a.node (python)',
     ]);
     expect(r.stderr).toEqual(['cpg: doctor: 6 checks, 0 failed']);
     expect(f.connects()).toBe(0);
@@ -114,12 +114,12 @@ describe('cpg doctor', () => {
       'store-reachable fail no answer',
       '  remedy: start FalkorDB',
       'graph-key unavailable the store is not reachable',
-      'grammar-dir fail lacks x.wasm',
-      '  remedy: set CPG_GRAMMAR_DIR',
+      'parser fail no addon',
+      '  remedy: reinstall cpg',
     ]);
     expect(r.stderr).toEqual([
       'cpg: doctor: 4 checks, 2 failed',
-      'cpg: doctor failed: store-reachable, grammar-dir',
+      'cpg: doctor failed: store-reachable, parser',
     ]);
   });
 
@@ -174,7 +174,7 @@ describe('cpg doctor', () => {
 
 describe('the rendering', () => {
   it('failedChecks lists the failing ids in report order', () => {
-    expect(failedChecks(FAILING)).toEqual(['store-reachable', 'grammar-dir']);
+    expect(failedChecks(FAILING)).toEqual(['store-reachable', 'parser']);
     expect(failedChecks(PASSING)).toEqual([]);
   });
 

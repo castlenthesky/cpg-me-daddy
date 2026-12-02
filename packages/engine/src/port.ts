@@ -358,14 +358,17 @@ export type EngineFailure =
     }
   | { readonly kind: 'engine-rejected'; readonly message: string; readonly query?: string };
 
-/** cpg doctor's checks (U5.2.1), in report order. */
+/**
+ * cpg doctor's checks (U5.2.1), in report order. `parser` (sprint 82, controller decision 199c) was
+ * `grammar-dir`, which looked for a grammar .wasm nothing loads since the native addon (BMO-154).
+ */
 export type DoctorCheckId =
   | 'node-version'
   | 'docker'
   | 'store-reachable'
   | 'graph-key'
   | 'schema-version'
-  | 'grammar-dir';
+  | 'parser';
 
 export interface DoctorCheck {
   readonly id: DoctorCheckId;
