@@ -76,8 +76,10 @@ export class LanguageServer {
    * the current life is `ready`, or when `warmupMs` have passed since that life spawned, whichever
    * comes first; a life that ends meanwhile is replaced by the next, and the wait goes on for that
    * one under its own spawn time. A life still `starting` when its budget runs out is killed: lastError
-   * `initialize did not answer within <warmupMs> ms`, which spends a unit like any exit. Resolves at
-   * once when `degraded` or `stopped`. Never rejects. The caller reads `state` afterwards.
+   * `initialize did not answer within <warmupMs> ms`, which spends a unit like any exit; every wait
+   * on that life resolves then, and the life is killed once, however many wait. Resolves at once when
+   * `degraded` or `stopped`, and when `close` ends a wait. Never rejects. The caller reads `state`
+   * afterwards.
    */
   ready(_warmupMs: number): Promise<void> {
     throw new Error('SEAT: LanguageServer.ready (U8.1.1)');

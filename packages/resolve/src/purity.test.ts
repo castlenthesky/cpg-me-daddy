@@ -127,7 +127,8 @@ afterEach(() => {
 });
 
 function plant(body: string): string {
-  const dir = mkdtempSync(join(tmpdir(), 'resolve-purity-'));
+  // realpath: on macOS tmpdir() is a symlink, and the loader records the real path (review r2).
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'resolve-purity-')));
   temporary.push(dir);
   const file = join(dir, 'plant.cjs');
   writeFileSync(file, body);

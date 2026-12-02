@@ -136,6 +136,27 @@ describe('start and initialize', () => {
     expect(fake.notifications[3]?.params).toEqual({ textDocument: { uri: A } });
   });
 
+  it('a warming life is told at once too; a document opened at initialize changes and closes as any (review r2)', async () => {
+    const fake = fakeLsp();
+    const s = make(fake);
+    s.setDocument(A, 'a1');
+    s.start();
+    await settle();
+    fake.servers[0]?.send(progress('t', 'begin'));
+    await settle();
+    expect(s.state).toBe('warming');
+    s.setDocument(A, 'a2');
+    s.setDocument(B, 'b1');
+    s.removeDocument(A);
+    expect(said(fake)).toEqual([
+      'initialized',
+      `textDocument/didOpen ${A} 1 a1`,
+      `textDocument/didChange ${A} 2 a2`,
+      `textDocument/didOpen ${B} 1 b1`,
+      `textDocument/didClose ${A}`,
+    ]);
+  });
+
   it('removing a document no life opened sends nothing, and no later life opens it', async () => {
     const fake = fakeLsp();
     const s = make(fake);
@@ -210,6 +231,45 @@ describe('progress tokens', () => {
     fake.servers[0]?.send(progress(8, 'end'));
     await settle();
     expect(s.state).toBe('ready');
+  });
+
+  it('tokens before initialize answers leave the life starting, whatever they do (review r2)', async () => {
+    vi.useFakeTimers();
+    const fake = fakeLsp((method) => (method === 'initialize' ? later(100, INIT) : undefined));
+    const s = make(fake);
+    s.start();
+    await vi.advanceTimersByTimeAsync(10);
+    fake.servers[0]?.send({
+      jsonrpc: '2.0',
+      id: 'c',
+      method: 'window/workDoneProgress/create',
+      params: { token: 'a' },
+    });
+    fake.servers[0]?.send(progress('b', 'begin'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(s.state).toBe('starting');
+    fake.servers[0]?.send(progress('a', 'end'));
+    fake.servers[0]?.send(progress('b', 'end'));
+    await vi.advanceTimersByTimeAsync(10);
+    expect([s.state, await s.request('textDocument/definition', {})]).toEqual([
+      'starting',
+      NOT_READY,
+    ]);
+    await vi.advanceTimersByTimeAsync(70);
+    expect(s.state).toBe('ready');
+  });
+
+  it('tokens belong to their life: one life 0 left open does not hold life 1 (review r2)', async () => {
+    const fake = fakeLsp();
+    const s = make(fake);
+    s.start();
+    await settle();
+    fake.servers[0]?.send(progress('t', 'begin'));
+    await settle();
+    expect(s.state).toBe('warming');
+    fake.servers[0]?.exit(1);
+    await settle();
+    expect([s.state, s.restarts, fake.servers.length]).toEqual(['ready', 1, 2]);
   });
 });
 
@@ -313,6 +373,43 @@ describe('the readiness gate', () => {
     expect(done).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect([done, fake.events, s.restarts]).toEqual([true, ['kill 1'], 2]);
+  });
+
+  it('every waiter on a life whose budget ran out wakes then, and the life is killed once (review r2)', async () => {
+    vi.useFakeTimers();
+    const fake = fakeLsp((method, _params, n) =>
+      method === 'initialize' && n === 0 ? 'hang' : undefined,
+    );
+    const s = make(fake);
+    s.start();
+    const woke: number[] = [];
+    for (const i of [1, 2, 3]) void s.ready(4000).then(() => woke.push(i));
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(woke).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(woke.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
+    expect([fake.events, s.restarts, fake.servers.length]).toEqual([['kill 0'], 1, 2]);
+  });
+
+  it('close during a wait ends it; start after close does nothing (review r2)', async () => {
+    vi.useFakeTimers();
+    const fake = fakeLsp((method) => (method === 'initialize' ? 'hang' : undefined));
+    const s = make(fake);
+    s.start();
+    let done = false;
+    void s.ready(4000).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(100);
+    await s.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([done, s.state, fake.events, fake.servers.length]).toEqual([
+      true,
+      'stopped',
+      ['kill 0'],
+      1,
+    ]);
+    s.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect([s.state, fake.servers.length]).toEqual(['stopped', 1]);
   });
 
   it('resolves at once when stopped or degraded', async () => {
@@ -496,6 +593,24 @@ describe('close', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect([closed, fake.events, said(fake)]).toEqual([true, ['kill 0'], ['initialized', 'exit']]);
     expect(SHUTDOWN_MS).toBe(1000);
+  });
+
+  it('a warming life is initialized: it gets shutdown and exit (review r2)', async () => {
+    const fake: FakeLsp = fakeLsp((method, _params, n) => {
+      if (method === 'initialize') fake.servers[n]?.send(progress('t', 'begin'));
+      return undefined;
+    });
+    const s = make(fake);
+    s.start();
+    await settle();
+    expect(s.state).toBe('warming');
+    await s.close();
+    expect([fake.requests.map((r) => r.method), said(fake), fake.events, s.state]).toEqual([
+      ['initialize', 'shutdown'],
+      ['initialized', 'exit'],
+      ['kill 0'],
+      'stopped',
+    ]);
   });
 
   it('a life still starting is killed with no shutdown', async () => {

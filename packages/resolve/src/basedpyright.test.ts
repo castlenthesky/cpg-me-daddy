@@ -100,6 +100,13 @@ function gated() {
 
 const later = (ms: number, result: unknown) =>
   new Promise<{ result: unknown }>((resolve) => setTimeout(() => resolve({ result }), ms));
+/** A read that takes 300 ms (fake timers). */
+const slowRead = () => new Promise<string>((resolve) => setTimeout(() => resolve('src'), 300));
+const tokenOf = (kind: string) => ({
+  jsonrpc: '2.0',
+  method: '$/progress',
+  params: { token: 1, value: { kind } },
+});
 const hang: Handler = (method) => (method === 'textDocument/definition' ? 'hang' : undefined);
 const rootReal = async (p: string) => (p === '/tmp/ws' ? '/private/tmp/ws' : p);
 const rootRefused = async (p: string) =>
@@ -182,6 +189,7 @@ describe('the link', () => {
     const r = resolver(fake);
     expect(r.status()).toEqual({ resolverId: 'basedpyright', state: 'stopped', restarts: 0 });
     await expect(r.resolve(M, [site(4, 4)])).rejects.toThrow('workspace-not-open');
+    await expect(r.resolve(M, [])).rejects.toThrow('workspace-not-open');
     await r.open({ rootPath: '/ws/', definitions: LOOKUP });
     expect(fake.servers.map((s) => [s.command, s.args])).toEqual([['bp', ['--stdio']]]);
     await settle();
@@ -191,6 +199,22 @@ describe('the link', () => {
     expect(r.status().state).toBe('stopped');
     expect(fake.events).toEqual(['kill 0']);
     await expect(r.resolve(M, [site(4, 4)])).rejects.toThrow('workspace-not-open');
+    await expect(r.resolve(M, [])).rejects.toThrow('workspace-not-open');
+  });
+
+  it('options.restartBudget reaches the server: with 1, the first exit degrades it (review r2)', async () => {
+    const fake = fakeLsp();
+    const r = await opened(fake, { restartBudget: 1 });
+    await settle();
+    fake.servers[0]?.exit(1);
+    await settle();
+    expect(r.status()).toEqual({
+      resolverId: 'basedpyright',
+      state: 'degraded',
+      restarts: 0,
+      lastError: { message: 'language server exited with code 1' },
+    });
+    expect(fake.servers).toHaveLength(1);
   });
 
   it('diagnostics of a plain batch', async () => {
@@ -231,6 +255,67 @@ describe('before asking', () => {
       ['initialize -'],
       ['initialized'],
     ]);
+  });
+
+  it('a cancelled token and another language answer before the gate: no wait, no backend-unavailable (review r2)', async () => {
+    const token = { isCancellationRequested: true };
+    const dead = fakeLsp();
+    dead.spawnErrors.push(new Error('x'), new Error('x'), new Error('x'));
+    const rd = await opened(dead);
+    await settle();
+    expect(rd.status().state).toBe('degraded');
+    expect(lines((await rd.resolve(M, [site(4, 4)], { token })).resolutions)).toEqual([
+      'unresolved cancelled - 0',
+    ]);
+    expect((await rd.resolve(wsPath('a.ts'), [site(4, 4)])).resolutions[0]?.reason).toBe(
+      'unsupported-language',
+    );
+
+    vi.useFakeTimers();
+    const fake = fakeLsp((method) => (method === 'initialize' ? 'hang' : undefined));
+    const r = await opened(fake);
+    const answers: string[] = [];
+    const record = (b: { readonly resolutions: readonly Resolution[] }) =>
+      answers.push(...b.resolutions.map((x) => x.reason ?? '-'));
+    void r.resolve(M, [site(4, 4)], { token }).then(record);
+    void r.resolve(wsPath('a.ts'), [site(4, 4)]).then(record);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answers.toSorted()).toEqual(['cancelled', 'unsupported-language']);
+    expect([r.status().state, fake.events]).toEqual(['starting', []]);
+  });
+
+  it('a .pyi file is Python too: read, opened, asked; fileChanged forwards it (review r2)', async () => {
+    const read: string[] = [];
+    const fake = fakeLsp(table({ '4:4': [loc(UTIL, 0, 4)] }));
+    const r = await opened(fake, { readText: async (p) => (read.push(p), 'stub') });
+    const stub = wsPath('m.pyi');
+    await r.fileChanged(wsPath('util.pyi'), 'u');
+    const { resolutions } = await r.resolve(stub, [{ ...site(4, 4), filePath: stub }]);
+    expect(lines(resolutions)).toEqual(['resolved - util.py 0:4 1']);
+    expect(read).toEqual(['/ws/m.pyi']);
+    const opens = fake.notifications.filter((x) => x.method === 'textDocument/didOpen');
+    expect(opens.map((x) => x.params)).toEqual([
+      {
+        textDocument: {
+          uri: 'file:///ws/util.pyi',
+          languageId: 'python',
+          version: 1,
+          text: 'u',
+        },
+      },
+      {
+        textDocument: {
+          uri: 'file:///ws/m.pyi',
+          languageId: 'python',
+          version: 1,
+          text: 'stub',
+        },
+      },
+    ]);
+    expect(fake.requests.at(-1)?.params).toEqual({
+      textDocument: { uri: 'file:///ws/m.pyi' },
+      position: { line: 4, character: 4 },
+    });
   });
 
   it('reads the file once, opens it before the first request, asks each site with its method', async () => {
@@ -412,6 +497,10 @@ describe('canonicalPath: the walker literal form, async (the archive realpathSyn
     ['/tmp/ws', 'file:///usr/lib/os.py', undefined],
     ['/tmp/ws', 'untitled:Untitled-1', undefined],
     ['/tmp/ws', 'not a uri', undefined],
+    // review r2: a file: URI fileURLToPath refuses, and an under-root path toWorkspacePath refuses
+    ['/tmp/ws', 'file://remote/ws/a.py', undefined],
+    ['/tmp/ws', 'file:///tmp/ws/a%2Fb.py', undefined],
+    ['/tmp/ws', 'file:///tmp/ws//a.py', undefined],
   ];
 
   it('maps each URI, and calls realpath only off the literal root', async () => {
@@ -475,6 +564,37 @@ describe('concurrency and cancellation', () => {
       expect(new Set(resolutions.map((x) => x.reason))).toEqual(new Set(['no-definition']));
     },
   );
+
+  it('a slow site holds only its own worker: a pool, not chunks (review r2)', async () => {
+    const gate = deferred<undefined>();
+    const fake = fakeLsp((method, params) =>
+      method !== 'textDocument/definition'
+        ? undefined
+        : askedAt(params) === '0:0'
+          ? gate.promise.then(() => ({ result: null }))
+          : { result: null },
+    );
+    const r = await opened(fake, { concurrency: 2 });
+    const four = [site(0, 0), site(1, 0), site(2, 0), site(3, 0)];
+    const pending = r.resolve(M, four, { budget: budget(60_000, 60_000) });
+    await settle(60);
+    expect(methods(fake)).toEqual([
+      'initialize -',
+      'textDocument/definition 0:0',
+      'textDocument/definition 1:0',
+      'textDocument/definition 2:0',
+      'textDocument/definition 3:0',
+    ]);
+    gate.resolve(undefined);
+    const { resolutions } = await pending;
+    expect(resolutions.map((x) => x.reason)).toEqual([
+      'no-definition',
+      'no-definition',
+      'no-definition',
+      'no-definition',
+    ]);
+    expect(fake.load.max).toBe(2);
+  });
 
   it('a token cancelled during a request: every site not yet asked is cancelled (INV-20)', async () => {
     const token = { isCancellationRequested: false };
@@ -548,6 +668,79 @@ describe('budgets (INV-19) and the readiness gate', () => {
     expect(diagnostics).toMatchObject({ timedOutSites: 1, degraded: true, elapsedMs: 250 });
   });
 
+  it('perFileMs runs from after the gate and the read, elapsedMs from the call (review r2)', async () => {
+    vi.useFakeTimers();
+    const fake = fakeLsp((method) =>
+      method === 'initialize'
+        ? later(500, { capabilities: {} })
+        : method === 'textDocument/definition'
+          ? later(400, [loc(UTIL, 0, 4)])
+          : undefined,
+    );
+    const r = await opened(fake, { concurrency: 1, readText: slowRead });
+    let done = false;
+    // initialize answers at 500 and the read ends at 800: the deadline is 1700, and the third site,
+    // asked at 1600, times out there.
+    const pending = r.resolve(M, [site(1, 0), site(2, 0), site(3, 0)], {
+      budget: budget(1000, 900),
+    });
+    void pending.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(1699);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(true);
+    const { resolutions, diagnostics } = await pending;
+    expect(lines(resolutions)).toEqual([
+      'resolved - util.py 0:4 1',
+      'resolved - util.py 0:4 1',
+      'unresolved timeout - 0',
+    ]);
+    expect(diagnostics).toMatchObject({ timedOutSites: 1, degraded: true, elapsedMs: 1700 });
+  });
+
+  it('perSiteMs runs from each site, not from the batch (review r2)', async () => {
+    vi.useFakeTimers();
+    const fake = fakeLsp((method) =>
+      method === 'textDocument/definition' ? later(200, [loc(UTIL, 0, 4)]) : undefined,
+    );
+    const r = await opened(fake, { concurrency: 1 });
+    const pending = r.resolve(M, [site(1, 0), site(2, 0), site(3, 0)], {
+      budget: budget(250, 60_000),
+    });
+    await vi.advanceTimersByTimeAsync(600);
+    const { resolutions, diagnostics } = await pending;
+    expect(resolutions.map((x) => x.status)).toEqual(['resolved', 'resolved', 'resolved']);
+    expect(diagnostics).toMatchObject({ timedOutSites: 0, elapsedMs: 600 });
+  });
+
+  it("a site waiting on a restarted server's initialize times out at its perSiteMs (review r2)", async () => {
+    vi.useFakeTimers();
+    const fake = fakeLsp((method, params, n) => {
+      if (method === 'initialize') return n === 0 ? undefined : 'hang';
+      if (method !== 'textDocument/definition') return undefined;
+      return askedAt(params) === '4:4' ? 'exit' : { result: [loc(UTIL, 0, 4)] };
+    });
+    const r = await opened(fake, { concurrency: 1 });
+    let done = false;
+    const pending = r.resolve(M, [site(4, 4), site(5, 4)], {
+      budget: budget(250, 60_000, 4000),
+    });
+    void pending.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(done).toBe(true);
+    const { resolutions, diagnostics } = await pending;
+    expect(lines(resolutions)).toEqual([
+      'unresolved backend-unavailable - 0',
+      'unresolved timeout - 0',
+    ]);
+    expect(diagnostics).toMatchObject({
+      backend: 'starting',
+      timedOutSites: 1,
+      degraded: true,
+      elapsedMs: 250,
+    });
+  });
+
   it('the budget: ctx.budget, else options.budget, else DEFAULT_BUDGET', async () => {
     vi.useFakeTimers();
     expect(await timedAt(await opened(fakeLsp(hang)))).toBe(250);
@@ -591,6 +784,25 @@ describe('budgets (INV-19) and the readiness gate', () => {
     const { resolutions, diagnostics } = await pending;
     expect(lines(resolutions)).toEqual(['resolved - util.py 0:4 1', 'unresolved not-warm - 0']);
     expect(diagnostics).toMatchObject({ backend: 'warming', degraded: false });
+  });
+
+  it('warming is read as each answer arrives: a token that ends mid-batch leaves no-definition (review r2)', async () => {
+    vi.useFakeTimers();
+    const fake: FakeLsp = fakeLsp((method, params, n) => {
+      if (method === 'initialize') fake.servers[n]?.send(tokenOf('begin'));
+      if (method === 'textDocument/definition' && askedAt(params) === '4:4')
+        fake.servers[n]?.send(tokenOf('end'));
+      return table({})(method, params, n);
+    });
+    const r = await opened(fake);
+    const pending = r.resolve(M, [site(4, 4), site(5, 4)], { budget: budget(250, 900, 100) });
+    await vi.advanceTimersByTimeAsync(200);
+    const { resolutions, diagnostics } = await pending;
+    expect(lines(resolutions)).toEqual([
+      'unresolved no-definition - 0',
+      'unresolved no-definition - 0',
+    ]);
+    expect(diagnostics).toMatchObject({ backend: 'ready', degraded: false });
   });
 });
 
