@@ -13,40 +13,72 @@
 //! Per file, on the calling thread: `parse` holds the tree and returns its row count, so JS can size
 //! the table; `fill` writes the rows into JS's buffer, frees the tree and returns the field overrides.
 //!
-//! SEAT (sprint 67 RED): every export fails until the implementation lands.
+//! REAL (BMO-154 unit 1): compiled-in python grammar, UTF-16 parse and flat node table.
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use napi::bindgen_prelude::{Error, Result, Uint32Array, Utf16String};
 use napi_derive::napi;
+use tree_sitter::{Language, Node, Parser, Tree};
 
-fn seat() -> Error {
-    Error::from_reason("SEAT: cpg_parse lands with BMO-154 unit 1")
+const STRIDE: usize = 11;
+const NONE: u32 = u32::MAX;
+
+thread_local! {
+    static PARSER: RefCell<Parser> = RefCell::new(Parser::new());
+    static TREE: RefCell<Option<Tree>> = const { RefCell::new(None) };
+}
+
+/// The grammars compiled in, by C-PARSE LanguageId.
+fn language(language_id: &str) -> Result<Language> {
+    match language_id {
+        "python" => Ok(tree_sitter_python::LANGUAGE.into()),
+        _ => Err(Error::from_reason(format!("unknown language '{language_id}'"))),
+    }
 }
 
 /// The LanguageIds the addon has a grammar for: `python` (unit 1).
 #[napi]
 pub fn languages() -> Vec<String> {
-    Vec::new()
+    vec!["python".to_string()]
 }
 
 /// Node kind names by kind id. ERROR's id, 0xFFFF, is past the end. An unknown language is an Err.
 #[napi]
 pub fn kinds(language_id: String) -> Result<Vec<String>> {
-    let _ = language_id;
-    Err(seat())
+    let lang = language(&language_id)?;
+    Ok((0..lang.node_kind_count())
+        .map(|id| lang.node_kind_for_id(id as u16).unwrap_or("").to_string())
+        .collect())
 }
 
 /// Field names by field id; id 0, no field, is "". An unknown language is an Err.
 #[napi]
 pub fn fields(language_id: String) -> Result<Vec<String>> {
-    let _ = language_id;
-    Err(seat())
+    let lang = language(&language_id)?;
+    Ok((0..=lang.field_count())
+        .map(|id| lang.field_name_for_id(id as u16).unwrap_or("").to_string())
+        .collect())
 }
 
 /// Parses `source` and holds the tree (replacing one never filled); returns its row count, the
 /// number of visible nodes, the root included. An unknown language is an Err.
 #[napi]
 pub fn parse(language_id: String, source: Utf16String) -> Result<u32> {
-    let _ = (language_id, source);
-    Err(seat())
+    let lang = language(&language_id)?;
+    let tree = PARSER.with(|cell| -> Result<Tree> {
+        let mut parser = cell.borrow_mut();
+        parser.set_language(&lang).map_err(|err| {
+            Error::from_reason(format!("failed to set language '{language_id}': {err}"))
+        })?;
+        parser
+            .parse_utf16_le(&*source, None)
+            .ok_or_else(|| Error::from_reason(format!("parse returned no tree for '{language_id}'")))
+    })?;
+    let rows = u32::try_from(tree.root_node().descendant_count())
+        .map_err(|_| Error::from_reason("tree row count exceeds u32"))?;
+    TREE.with(|cell| *cell.borrow_mut() = Some(tree));
+    Ok(rows)
 }
 
 /// Writes the held tree's rows into `table` (at least rows * STRIDE long; shorter is an Err), frees
@@ -61,7 +93,164 @@ pub fn parse(language_id: String, source: Utf16String) -> Result<u32> {
 ///   `match_statement.alternative` through `body: block`, an alias of `_match_block`);
 /// - an ERROR parent, for every field its children carry: it has no field map, so it answers null.
 #[napi]
-pub fn fill(table: Uint32Array) -> Result<Vec<u32>> {
-    let _ = table;
-    Err(seat())
+pub fn fill(mut table: Uint32Array) -> Result<Vec<u32>> {
+    // SAFETY: JS does not access `table` while this synchronous napi call runs.
+    let out: &mut [u32] = unsafe { table.as_mut() };
+    let tree = TREE.with(|cell| -> Result<Tree> {
+        let mut slot = cell.borrow_mut();
+        let need = match slot.as_ref() {
+            Some(t) => t
+                .root_node()
+                .descendant_count()
+                .checked_mul(STRIDE)
+                .ok_or_else(|| Error::from_reason("table size overflows usize"))?,
+            None => return Err(Error::from_reason("no tree held; call parse before fill")),
+        };
+        if out.len() < need {
+            return Err(Error::from_reason(format!(
+                "table needs at least {need} u32, got {}",
+                out.len()
+            )));
+        }
+        Ok(slot.take().expect("checked Some above"))
+    })?;
+    Ok(fill_table(&tree, out))
+}
+
+/// Records tree-sitter's own answer for (parent, field): NONE at once, else a node id that
+/// `resolve_overrides` turns into a row after the walk.
+fn record_override(
+    parent: Node<'_>,
+    parent_row: u32,
+    field_id: u16,
+    pending: &mut Vec<(u32, u32, usize)>,
+    overrides: &mut Vec<u32>,
+) {
+    match parent.child_by_field_id(field_id) {
+        Some(target) => pending.push((parent_row, field_id as u32, target.id())),
+        None => overrides.extend_from_slice(&[parent_row, field_id as u32, NONE]),
+    }
+}
+
+/// One pre-order cursor walk writes every row and collects the overrides `fill` documents.
+fn fill_table(tree: &Tree, out: &mut [u32]) -> Vec<u32> {
+    let mut overrides: Vec<u32> = Vec::new();
+    let mut pending: Vec<(u32, u32, usize)> = Vec::new();
+    let mut cursor = tree.walk();
+    let mut next_row: usize = 0;
+    // (parent row, last child row so far or NONE, parent node)
+    let mut stack: Vec<(u32, u32, Node<'_>)> = Vec::with_capacity(64);
+
+    loop {
+        let node = cursor.node();
+        let row = next_row as u32;
+        next_row += 1;
+
+        if node.kind_id() != node.grammar_id() {
+            if let Some(&(parent_row, _, parent)) = stack.last() {
+                let mut child_fields: Vec<u16> = Vec::new();
+                let mut child_cursor = node.walk();
+                let mut more = child_cursor.goto_first_child();
+                while more {
+                    if let Some(id) = child_cursor.field_id().map(|f| f.get()) {
+                        if !child_fields.contains(&id) {
+                            child_fields.push(id);
+                        }
+                    }
+                    more = child_cursor.goto_next_sibling();
+                }
+                for field_id in child_fields {
+                    record_override(parent, parent_row, field_id, &mut pending, &mut overrides);
+                }
+            }
+        }
+
+        let base = row as usize * STRIDE;
+        out[base] = node.kind_id() as u32
+            | (node.is_named() as u32) << 16
+            | (node.is_missing() as u32) << 17
+            | (node.is_error() as u32) << 18
+            | (node.is_extra() as u32) << 19
+            | (node.has_error() as u32) << 20;
+
+        let field_id = cursor.field_id().map_or(0, |f| f.get());
+        out[base + 1] = field_id as u32;
+
+        if field_id != 0 {
+            if let Some(&(parent_row, _, parent)) = stack.last() {
+                if parent.is_error() {
+                    record_override(parent, parent_row, field_id, &mut pending, &mut overrides);
+                }
+            }
+        }
+
+        out[base + 3] = NONE;
+        out[base + 4] = NONE;
+        match stack.last_mut() {
+            Some((parent_row, last_child, _)) => {
+                out[base + 2] = *parent_row;
+                if *last_child == NONE {
+                    out[*parent_row as usize * STRIDE + 3] = row;
+                } else {
+                    out[*last_child as usize * STRIDE + 4] = row;
+                }
+                *last_child = row;
+            }
+            None => out[base + 2] = NONE,
+        }
+
+        let start_pos = node.start_position();
+        let end_pos = node.end_position();
+        out[base + 5] = (node.start_byte() / 2) as u32;
+        out[base + 6] = (node.end_byte() / 2) as u32;
+        out[base + 7] = start_pos.row as u32;
+        out[base + 8] = (start_pos.column / 2) as u32;
+        out[base + 9] = end_pos.row as u32;
+        out[base + 10] = (end_pos.column / 2) as u32;
+
+        if cursor.goto_first_child() {
+            stack.push((row, NONE, node));
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                resolve_overrides(tree, &pending, &mut overrides);
+                return overrides;
+            }
+            stack.pop();
+        }
+    }
+}
+
+/// Appends each pending answer with its row, found by a second pre-order walk.
+fn resolve_overrides(tree: &Tree, pending: &[(u32, u32, usize)], overrides: &mut Vec<u32>) {
+    if pending.is_empty() {
+        return;
+    }
+    let mut by_target: HashMap<usize, Vec<(u32, u32)>> = HashMap::with_capacity(pending.len());
+    for &(parent_row, field_id, target_id) in pending {
+        by_target.entry(target_id).or_default().push((parent_row, field_id));
+    }
+
+    let mut cursor = tree.walk();
+    let mut row: u32 = 0;
+    loop {
+        if let Some(entries) = by_target.remove(&cursor.node().id()) {
+            for (parent_row, field_id) in entries {
+                overrides.extend_from_slice(&[parent_row, field_id, row]);
+            }
+            if by_target.is_empty() {
+                return;
+            }
+        }
+        row += 1;
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
 }
