@@ -13,7 +13,8 @@
     // Entry src/extension.ts is detected from package.json "main" (dist -> src).
     "apps/vscode": {
       // Run by @vscode/test-cli (tools/vscode-host.config.mjs, tools/vscode-spikes.config.mjs).
-      "entry": ["host-tests/*.test.ts", "host-tests/spikes/*.spike.ts"],
+      // src/engine-worker.ts: the engine worker's entry, run as a Worker (tools/engine-worker.test.mjs).
+      "entry": ["host-tests/*.test.ts", "host-tests/spikes/*.spike.ts", "src/engine-worker.ts"],
       "project": ["src/**/*.ts", "host-tests/**/*.ts"],
       // The extension host provides `vscode` at runtime. Its types are @types/vscode in the root
       // manifest, next to engines.vscode.
