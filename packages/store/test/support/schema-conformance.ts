@@ -36,6 +36,16 @@ const STORE_BOOKKEEPING: Readonly<Record<string, readonly string[]>> = {
   FILE: [FILE_CODE_SEQ, FILE_CODE_REVISION],
 };
 
+/**
+ * Controller decision 176c (sprint 70): a code-owned cardinality-'one' property of FILE (status,
+ * version) is required only on a FILE a replace-file has written, which FILE_CODE_REVISION marks
+ * (the replace sets it, delete-file removes it). MemoryStore holds neither property on a FILE that
+ * only merge-filesystem wrote, nor on one a delete-file reached before any replace-file (the FILE
+ * keeps every property), and FalkorStore must match it. Decision 176c named FILE_CODE_SEQ as the
+ * mark; that one would also flag the delete-only FILE, which MemoryStore holds the same way.
+ */
+const CODE_WRITTEN: Readonly<Record<string, string>> = { FILE: FILE_CODE_REVISION };
+
 /** NODE_LABELS widened to its interface type, so optional fields like enumValues are visible. */
 const NODE_SPECS: readonly NodeLabelSpec[] = NODE_LABELS;
 
@@ -120,9 +130,11 @@ async function checkOneLabelProperties(
     ...spec.properties
       .filter((p) => p.cardinality === 'one')
       .map(async (prop): Promise<string[]> => {
+        const mark = prop.owner === 'code' ? CODE_WRITTEN[spec.label] : undefined;
+        const written = mark === undefined ? '' : ` AND n.${q(mark)} IS NOT NULL`;
         const missing = await liveCount(
           client,
-          `MATCH (n:${label}) WHERE n.${q(prop.name)} IS NULL RETURN count(n) AS n`,
+          `MATCH (n:${label}) WHERE n.${q(prop.name)} IS NULL${written} RETURN count(n) AS n`,
         );
         return missing > 0
           ? [`${spec.label}: ${missing} live node(s) missing required property '${prop.name}'`]
