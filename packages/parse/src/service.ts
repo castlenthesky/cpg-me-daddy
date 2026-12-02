@@ -1,8 +1,32 @@
-// ParseService on the native parser (BMO-154 unit 2; controller decision 180): the Rust tree-sitter
-// addon (native.ts) parses, with every grammar compiled in. SEAT until the implementation lands.
+// REAL: ParseService on the native parser (BMO-154 unit 2; controller decision 180): the Rust
+// tree-sitter addon (native.ts) parses, with every grammar compiled in.
 // SEAT: retain/releaseDocument (the retained-tree cache, I25/I26). No caller exists yet, so both throw.
-import type { GrammarSource, LanguageRegistry, ParseService } from './contract';
-import type { NativeParser } from './native';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { checkGrammarAbi, createAbiGate, type AbiRange } from './abi';
+import type {
+  CompiledGrammar,
+  DocumentKey,
+  GrammarProvenance,
+  GrammarSource,
+  LanguageId,
+  LanguageRegistration,
+  LanguageRegistry,
+  ParseDiagnostics,
+  ParseError,
+  ParseHandle,
+  ParseOutcome,
+  ParseService,
+  SyntaxNode,
+} from './contract';
+import {
+  loadNativeParser,
+  type NativeGrammarFacts,
+  type NativeParser,
+  type NativeTree,
+} from './native';
+import type { NativeSyntaxNode } from './native-node';
 
 /** Reading `root` from a released handle is a caller bug (I24), one of the two throws C-PARSE allows. */
 export class HandleReleasedError extends Error {
@@ -36,9 +60,54 @@ export interface ParseServiceOptions {
   readonly loadParser?: (dir: string) => NativeParser;
 }
 
-const seat = (): never => {
-  throw new Error('SEAT: ParseService on the native parser (BMO-154 unit 2)');
-};
+interface StartedRuntime {
+  readonly parser: NativeParser;
+  readonly bytesSha256: string;
+  readonly range: AbiRange;
+}
+
+interface LoadedGrammar {
+  readonly parser: NativeParser;
+  readonly registration: LanguageRegistration;
+  readonly provenance: GrammarProvenance;
+}
+
+const GRAMMAR_FACT_KEYS = ['abiVersion', 'nodeKindCount', 'fieldCount', 'parseStateCount'] as const;
+
+const fail = (error: ParseError): { ok: false; error: ParseError } => ({ ok: false, error });
+
+function errorMessage(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function factMismatches(expected: CompiledGrammar, reported: NativeGrammarFacts): string[] {
+  const mismatches: string[] = [];
+  for (const key of GRAMMAR_FACT_KEYS) {
+    if (reported[key] !== expected[key]) {
+      mismatches.push(`${key} expected ${String(expected[key])}, got ${String(reported[key])}`);
+    }
+  }
+  return mismatches;
+}
+
+function diagnose(root: NativeSyntaxNode): ParseDiagnostics {
+  let errorNodeCount = 0;
+  let missingNodeCount = 0;
+  let errorChars = 0;
+  // An explicit stack: a deeply nested file must not overflow the JS call stack.
+  const stack: NativeSyntaxNode[] = [root];
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (node.isMissing) missingNodeCount++;
+    if (node.isError) {
+      errorNodeCount++;
+      errorChars += node.endIndex - node.startIndex;
+    } else {
+      for (const child of node.children) stack.push(child);
+    }
+  }
+  const total = root.endIndex - root.startIndex;
+  return { errorNodeCount, missingNodeCount, errorSpanRatio: total === 0 ? 0 : errorChars / total };
+}
 
 /**
  * The ParseService over the native parser. Every failure is an outcome, never a throw (C-PARSE may_not;
@@ -80,10 +149,211 @@ const seat = (): never => {
  * parser, and makes every later call `disposed`. `stats()`: live handles, 0 cached trees, grammarLoads,
  * 0 debug dumps.
  */
-export function createParseService(_options: ParseServiceOptions): ParseService {
+export function createParseService({
+  registry,
+  runtimeDir,
+  loadParser = (dir) => loadNativeParser({ dir }),
+}: ParseServiceOptions): ParseService {
+  let ready: Promise<StartedRuntime | ParseError> | undefined;
+  const grammars = new Map<LanguageId, Promise<LoadedGrammar | ParseError>>();
+  const loaded: LoadedGrammar[] = [];
+  const live = new Set<ParseHandle>();
+  let grammarLoads = 0;
+  let disposed = false;
+
+  // A failed start, unreadable range or failed load is forgotten so a fixed cause succeeds next
+  // time (I15); a success is shared by promise, so concurrent first use starts and loads once (I16).
+  async function startRuntime(): Promise<StartedRuntime | ParseError> {
+    let loadedRuntime: { readonly parser: NativeParser; readonly bytesSha256: string } | undefined;
+    const abi = createAbiGate({
+      async init() {
+        const dir =
+          runtimeDir ?? join(dirname(require.resolve('@cpg/parse/package.json')), 'native', 'dist');
+        const parser = loadParser(dir);
+        const bytes = await readFile(parser.file);
+        loadedRuntime = {
+          parser,
+          bytesSha256: createHash('sha256').update(bytes).digest('hex'),
+        };
+      },
+      abiBindings: () =>
+        loadedRuntime?.parser.abiRange ?? { minCompatible: undefined, languageVersion: undefined },
+    });
+    try {
+      await abi.init();
+      if (loadedRuntime === undefined) throw new Error('native parser runtime did not start');
+    } catch (cause) {
+      ready = undefined;
+      return { code: 'runtime-unavailable', message: errorMessage(cause) };
+    }
+    // Only through the gate, which opens when init resolves (I13): an unreadable range is not memoised.
+    const range = abi.range();
+    if (!range.ok) {
+      ready = undefined;
+      return { code: 'abi-unreadable', message: range.message };
+    }
+    return { ...loadedRuntime, range: range.range };
+  }
+  function initRuntime(): Promise<StartedRuntime | ParseError> {
+    ready ??= startRuntime();
+    return ready;
+  }
+
+  async function loadGrammar(
+    registration: LanguageRegistration,
+  ): Promise<LoadedGrammar | ParseError> {
+    const language = registration.id;
+    const runtime = await initRuntime();
+    if (disposed) {
+      ready = undefined;
+      return { code: 'disposed', language, message: 'disposed while loading' };
+    }
+    if ('code' in runtime) {
+      return runtime.code === 'abi-unreadable' ? { ...runtime, language } : runtime;
+    }
+    grammarLoads++;
+    const facts = runtime.parser.grammar(language);
+    if (facts === undefined) {
+      return {
+        code: 'grammar-unavailable',
+        language,
+        message: `${runtime.parser.file}: native addon has no compiled-in grammar for '${language}'`,
+      };
+    }
+    const abiReason = checkGrammarAbi(facts.abiVersion, runtime.range);
+    if (abiReason !== undefined) {
+      return {
+        code: 'abi-out-of-range',
+        language,
+        message: `${runtime.parser.file} ${abiReason}`,
+      };
+    }
+    const mismatches = factMismatches(registration.compiled, facts);
+    if (mismatches.length > 0) {
+      return {
+        code: 'grammar-rejected',
+        language,
+        message:
+          `${runtime.parser.file}: grammar '${language}' ` +
+          `(${registration.compiled.crate} ${registration.compiled.crateVersion}) ` +
+          `fact mismatch: ${mismatches.join('; ')}`,
+      };
+    }
+    const provenance: GrammarProvenance = {
+      language,
+      packageName: registration.compiled.crate,
+      packageVersion: registration.compiled.crateVersion,
+      wasmFile: basename(runtime.parser.file),
+      origin: runtime.parser.file,
+      bytesSha256: runtime.bytesSha256,
+      abiVersion: facts.abiVersion,
+      abiSupported: runtime.range,
+    };
+    const result: LoadedGrammar = { parser: runtime.parser, registration, provenance };
+    loaded.push(result);
+    return result;
+  }
+
+  function grammarFor(registration: LanguageRegistration): Promise<LoadedGrammar | ParseError> {
+    let pending = grammars.get(registration.id);
+    if (pending === undefined) {
+      pending = loadGrammar(registration).then((result) => {
+        if ('code' in result) grammars.delete(registration.id);
+        return result;
+      });
+      grammars.set(registration.id, pending);
+    }
+    return pending;
+  }
+
+  function makeHandle(key: DocumentKey, grammar: LoadedGrammar, tree: NativeTree): ParseHandle {
+    let released = false;
+    const rootNode = tree.root;
+    const handle: ParseHandle = {
+      key,
+      language: grammar.registration.id,
+      get root(): SyntaxNode {
+        if (released) throw new HandleReleasedError(key);
+        return tree.root;
+      },
+      rootType: rootNode.type,
+      hasError: rootNode.hasError,
+      rootTypeMismatch: rootNode.type !== grammar.registration.rootNodeType,
+      get released() {
+        return released;
+      },
+      diagnostics() {
+        if (released) throw new HandleReleasedError(key);
+        return diagnose(tree.root);
+      },
+      release() {
+        if (released) return;
+        released = true;
+        live.delete(handle);
+        tree.release();
+      },
+    };
+    live.add(handle);
+    return handle;
+  }
+
   return {
-    ensureReady: seat,
-    parse: seat,
+    async ensureReady(ids) {
+      if (disposed) return [{ code: 'disposed', message: 'the parse service was disposed' }];
+      const errors: ParseError[] = [];
+      for (const id of ids) {
+        const registration = registry.get(id);
+        // oxlint-disable-next-line no-await-in-loop -- load order defines provenance() order
+        const result = registration
+          ? await grammarFor(registration)
+          : { code: 'unsupported-language' as const, language: id, message: `no language ${id}` };
+        if ('code' in result) errors.push(result);
+      }
+      return errors;
+    },
+
+    async parse({ key, text, language }): Promise<ParseOutcome> {
+      if (disposed)
+        return fail({ code: 'disposed', key, message: 'the parse service was disposed' });
+      const id = language ?? registry.languageForPath(key);
+      const registration = id === undefined ? undefined : registry.get(id);
+      if (registration === undefined)
+        return fail({
+          code: 'unsupported-language',
+          key,
+          ...(id === undefined ? {} : { language: id }),
+          message: `no registered language for ${key}`,
+        });
+      const grammar = await grammarFor(registration);
+      if ('code' in grammar) return fail({ ...grammar, key });
+      if (disposed)
+        return fail({
+          code: 'disposed',
+          key,
+          language: registration.id,
+          message: 'the parse service was disposed',
+        });
+      let tree: NativeTree | undefined;
+      try {
+        tree = grammar.parser.parse(registration.id, text);
+      } catch (cause) {
+        return fail({
+          code: 'no-tree',
+          key,
+          language: registration.id,
+          message: `parser threw for '${registration.id}': ${errorMessage(cause)}`,
+        });
+      }
+      if (tree === undefined)
+        return fail({
+          code: 'no-tree',
+          key,
+          language: registration.id,
+          message: `parser returned no tree for '${registration.id}'`,
+        });
+      return { ok: true, handle: makeHandle(key, grammar, tree) };
+    },
+
     retain() {
       throw new Error(
         'SEAT: the retained-tree cache (C-PARSE I25/I26) lands with its first caller',
@@ -94,8 +364,21 @@ export function createParseService(_options: ParseServiceOptions): ParseService 
         'SEAT: the retained-tree cache (C-PARSE I25/I26) lands with its first caller',
       );
     },
-    provenance: seat,
-    stats: seat,
-    dispose: seat,
+
+    provenance: () => loaded.map((g) => g.provenance),
+
+    stats() {
+      return { liveHandles: live.size, cachedTrees: 0, grammarLoads, debugDumpsWritten: 0 };
+    },
+
+    dispose() {
+      const leakedHandles = live.size;
+      for (const handle of live) handle.release();
+      loaded.length = 0;
+      grammars.clear();
+      ready = undefined;
+      disposed = true;
+      return { leakedHandles, cachedTreesReleased: 0 };
+    },
   };
 }

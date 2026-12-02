@@ -167,7 +167,7 @@ export type ParseErrorCode =
 
 export interface ParseError {
   readonly code: ParseErrorCode;
-  /** Names the cause. grammar-unavailable names the GrammarSource (`describe()`) and its message. */
+  /** Names the cause. grammar-unavailable names the addon file and the language. */
   readonly message: string;
   readonly language?: LanguageId;
   readonly key?: DocumentKey;

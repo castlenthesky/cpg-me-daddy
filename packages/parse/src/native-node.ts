@@ -108,7 +108,7 @@ class FlatSyntaxNode implements NativeSyntaxNode {
     return field === undefined ? null : this.#table.childForField(this.#row, field);
   }
   toString(): string {
-    throw new Error('SEAT: NativeSyntaxNode.toString (BMO-154 unit 2)');
+    return this.#table.sexp(this.#row);
   }
 }
 

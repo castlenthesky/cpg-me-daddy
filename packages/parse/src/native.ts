@@ -1,8 +1,7 @@
-// REAL (BMO-154 unit 1; controller decisions 171, 172d-f, 175): the loader for the Rust tree-sitter
-// addon (packages/parse/native) and the parser over it. No runtime caller yet: unit 2 puts
-// ParseService on it. Two platforms only (decision 170) and no fallback: any other host gets a
-// NativeParserLoadError. It is thrown only here, outside ParseService; unit 2 maps it to
-// runtime-unavailable at the ParseService boundary.
+// REAL (BMO-154 units 1–2; controller decisions 171, 172d-f, 175, 180): the loader for the Rust
+// tree-sitter addon (packages/parse/native) and the parser over it. ParseService (service.ts) runs on
+// it. Two platforms only (decision 170) and no fallback: any other host gets a NativeParserLoadError,
+// thrown only here and mapped to runtime-unavailable at the ParseService boundary.
 import { isAbsolute, join } from 'node:path';
 import type { LanguageId } from './contract';
 import { NativeTable, STRIDE, type NativeGrammar, type NativeSyntaxNode } from './native-node';
@@ -167,6 +166,8 @@ export function loadNativeParser({
 
   const addon = loaded;
   const languages: readonly LanguageId[] = addon.languages();
+  const [minCompatible, languageVersion] = addon.abiRange();
+  const abiRange: NativeAbiRange = { minCompatible, languageVersion };
   const supported = new Set<LanguageId>(languages);
   const grammars = new Map<LanguageId, NativeGrammar>();
   let pool = new Uint32Array(INITIAL_POOL_LEN);
@@ -189,11 +190,12 @@ export function loadNativeParser({
   return {
     file,
     languages,
-    get abiRange(): NativeAbiRange {
-      throw new Error('SEAT: the addon ABI range (BMO-154 unit 2)');
-    },
-    grammar(): NativeGrammarFacts | undefined {
-      throw new Error('SEAT: compiled-in grammar facts (BMO-154 unit 2)');
+    abiRange,
+    grammar(language: LanguageId): NativeGrammarFacts | undefined {
+      if (!supported.has(language)) return undefined;
+      const [abiVersion = 0, nodeKindCount = 0, fieldCount = 0, parseStateCount = 0] =
+        addon.grammar(language);
+      return { abiVersion, nodeKindCount, fieldCount, parseStateCount };
     },
     parse(language: LanguageId, source: string): NativeTree | undefined {
       if (!supported.has(language)) return undefined;
@@ -214,9 +216,9 @@ export function loadNativeParser({
       }
       const overrides = addon.fill(table);
       if (usesPool) poolFree = false;
-      const nativeTable = new NativeTable(source, table, grammar, overrides, () => {
-        throw new Error('SEAT: toString through the addon sexp (BMO-154 unit 2)');
-      });
+      const nativeTable = new NativeTable(source, table, grammar, overrides, (row) =>
+        addon.sexp(language, source, row),
+      );
       let released = false;
       return {
         root: nativeTable.node(0),

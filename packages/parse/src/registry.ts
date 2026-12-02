@@ -1,6 +1,5 @@
 // REAL. The language registry (C-PARSE I5, I6): extension routing with no aliasing and no default.
 import type {
-  CompiledGrammar,
   LanguageId,
   LanguageRegistration,
   LanguageRegistry,
@@ -8,19 +7,6 @@ import type {
 } from './contract';
 
 const GRAMMAR_PACKAGE = '@vscode/tree-sitter-wasm';
-
-/**
- * SEAT (BMO-154 unit 2): each builtin's CompiledGrammar, the build-time facts of the crate compiled
- * into the native addon (packages/parse/native/Cargo.toml), equal to its wasm grammar's (GrammarRef).
- */
-const SEAT_COMPILED: CompiledGrammar = {
-  crate: 'SEAT',
-  crateVersion: 'SEAT',
-  abiVersion: 0,
-  nodeKindCount: 0,
-  fieldCount: 0,
-  parseStateCount: 0,
-};
 
 /**
  * The four grammars v1 parses. typescript and tsx are separate on purpose: the typescript grammar has
@@ -32,28 +18,56 @@ export const BUILTIN_LANGUAGES: readonly LanguageRegistration[] = [
   {
     id: 'python',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-python.wasm' },
-    compiled: SEAT_COMPILED,
+    compiled: {
+      crate: 'tree-sitter-python',
+      crateVersion: '0.25.0',
+      abiVersion: 15,
+      nodeKindCount: 274,
+      fieldCount: 32,
+      parseStateCount: 2786,
+    },
     rootNodeType: 'module',
     extensions: ['.py'],
   },
   {
     id: 'typescript',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-typescript.wasm' },
-    compiled: SEAT_COMPILED,
+    compiled: {
+      crate: 'tree-sitter-typescript',
+      crateVersion: '0.23.2',
+      abiVersion: 14,
+      nodeKindCount: 383,
+      fieldCount: 40,
+      parseStateCount: 5870,
+    },
     rootNodeType: 'program',
     extensions: ['.ts', '.mts', '.cts'],
   },
   {
     id: 'tsx',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-tsx.wasm' },
-    compiled: SEAT_COMPILED,
+    compiled: {
+      crate: 'tree-sitter-typescript',
+      crateVersion: '0.23.2',
+      abiVersion: 14,
+      nodeKindCount: 400,
+      fieldCount: 43,
+      parseStateCount: 5986,
+    },
     rootNodeType: 'program',
     extensions: ['.tsx'],
   },
   {
     id: 'javascript',
     grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-javascript.wasm' },
-    compiled: SEAT_COMPILED,
+    compiled: {
+      crate: 'tree-sitter-javascript',
+      crateVersion: '0.25.0',
+      abiVersion: 15,
+      nodeKindCount: 265,
+      fieldCount: 36,
+      parseStateCount: 1870,
+    },
     rootNodeType: 'program',
     extensions: ['.js', '.jsx', '.mjs', '.cjs'],
   },

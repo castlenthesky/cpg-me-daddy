@@ -5,13 +5,16 @@
 // is the native addon, every grammar compiled in, which replaces the grammar and runtime .wasm files
 // copied before. The extension names the folder as the parse service's runtimeDir
 // (apps/vscode/src/extension.ts). This host's addon only: both platforms in one VSIX are unit 3.
-// SEAT (BMO-154 unit 2).
 //
 // Usage: node tools/copy-grammars.mjs [--outdir <path>]
 
+import { access, copyFile, mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 /** The addon file for each supported `${platform}-${arch}`: @cpg/parse's NATIVE_ADDONS, restated. */
 export const ADDONS = {
@@ -35,9 +38,32 @@ export const DEFAULT_OUTDIR = 'apps/vscode/dist/grammars';
  *   `${process.platform}-${process.arch}`.
  * @returns {Promise<{ outdir: string, files: string[] }>}
  */
-export async function copyGrammars(options = {}) {
-  void options;
-  throw new Error('SEAT: copy the native addon into the install (BMO-154 unit 2)');
+export async function copyGrammars({
+  outdir = DEFAULT_OUTDIR,
+  host = `${process.platform}-${process.arch}`,
+} = {}) {
+  const addon = Object.hasOwn(ADDONS, host) ? ADDONS[host] : undefined;
+  if (addon === undefined) {
+    throw new Error(
+      `copy-grammars: no native addon for ${host}; supported: ${Object.keys(ADDONS).join(', ')}`,
+    );
+  }
+  const requireFromHere = createRequire(import.meta.url);
+  const parsePackageJson = requireFromHere.resolve('@cpg/parse/package.json');
+  const source = join(dirname(parsePackageJson), 'native', 'dist', addon);
+  try {
+    await access(source);
+  } catch (cause) {
+    throw new Error(
+      `copy-grammars: native addon not built at ${source}; run \`bun run build:native\` first`,
+      { cause },
+    );
+  }
+  const targetDir = resolve(ROOT, outdir);
+  await mkdir(targetDir, { recursive: true });
+  const dest = join(targetDir, addon);
+  await copyFile(source, dest);
+  return { outdir: targetDir, files: [dest] };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

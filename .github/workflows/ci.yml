@@ -151,6 +151,13 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
+      # test:vscode-host runs `bun run compile`, which builds the native addon when missing (BMO-154).
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-12-01
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: packages/parse/native
       # CPG_HOST_DISPLAY=1 uses the display there is: here, the virtual one xvfb-run makes.
       - run: xvfb-run -a bun run test:vscode-host --label ${{ matrix.pin }}
         env:
