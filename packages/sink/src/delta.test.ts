@@ -151,7 +151,10 @@ describe('assertDeltaWellFormed (INV-18)', () => {
 const outcome = (fn: () => void): unknown => {
   const error = thrown(fn);
   if (!(error instanceof Error)) return error;
-  return { name: error.name, kind: classifyFailure(error), message: error.message };
+  // Round two (review 12): the sink id and seq the error names, too.
+  const sinkId: unknown = 'sinkId' in error ? error.sinkId : undefined;
+  const seq: unknown = 'seq' in error ? error.seq : undefined;
+  return { name: error.name, kind: classifyFailure(error), message: error.message, sinkId, seq };
 };
 
 // BMO-153 part 2 (controller decision 169): the same check over a graph it asks instead of a set of
@@ -203,8 +206,9 @@ describe('assertDeltaEdgesHeld (INV-18, decision 169)', () => {
 
   it.each(CASES)('refuses or accepts %s as assertDeltaWellFormed does', (_label, over) => {
     const d = parts(over);
-    const got = outcome(() => assertDeltaEdgesHeld(d, (id) => prior.has(id), 'memory', 3));
-    expect(got).toEqual(outcome(() => assertDeltaWellFormed(d, prior, 'memory', 3)));
+    // Round two (review 12): a sink id other than 'memory' and a seq other than the delta's.
+    const got = outcome(() => assertDeltaEdgesHeld(d, (id) => prior.has(id), 'other', 9));
+    expect(got).toEqual(outcome(() => assertDeltaWellFormed(d, prior, 'other', 9)));
   });
 
   it('names the first dangling edge, and asks only about the ends of added edges', () => {
@@ -222,10 +226,12 @@ describe('assertDeltaEdgesHeld (INV-18, decision 169)', () => {
         { source: 'x', target: 'b', type: 'CALLS' },
       ],
     });
-    expect(outcome(() => assertDeltaEdgesHeld(d, held, 'memory', 3))).toEqual({
+    expect(outcome(() => assertDeltaEdgesHeld(d, held, 'other', 9))).toEqual({
       name: 'SinkError',
       kind: 'malformed',
       message: 'dangling edge a -> y (type=CALLS)',
+      sinkId: 'other',
+      seq: 9,
     });
     expect(asked.filter((id) => !['a', 'c', 'y'].includes(id))).toEqual([]);
     expect(asked.length).toBeLessThanOrEqual(4);

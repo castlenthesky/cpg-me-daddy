@@ -566,3 +566,142 @@ describe('merge-filesystem in place (BMO-153 part 2)', () => {
     expect(await heldTriples(store)).toEqual([...before, 'dir:. HAS_ENTRY file:b.py {"weight":2}']);
   });
 });
+
+// Round two (review 13, 14). Expected values from the store half's header comment and master's
+// merge and readFile (test/oracle/memory-graph-store.ts).
+const fileOf = async (store: MemoryStore, id: string): Promise<GraphNode | undefined> =>
+  (await store.readAll()).nodes.find((node) => node.id === id);
+const owned = (id: string, type: string, file: string, extra: object = {}): GraphNode => ({
+  id,
+  type,
+  data: { file, ...extra },
+});
+const tagged = (source: string, target: string): GraphEdge => ({
+  source,
+  target,
+  type: 'TAGGED_BY',
+});
+const taggedRow = (from: string, to: string): EdgeRow => ({
+  type: 'TAGGED_BY',
+  fromLabel: 'MODULE',
+  fromKey: from,
+  toLabel: 'TAG',
+  toKey: to,
+  properties: {},
+});
+
+describe('merge-filesystem and readFile in place, round two (BMO-153 part 2)', () => {
+  it('merges two rows of one id in op order, pruning nulls, onto the held node', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    await store.write(
+      mergeFs({
+        files: [
+          fileRow('a.py', 'r5'),
+          { label: 'FILE', key: 'a.py', properties: { path: 'a.py', size: 5, language: null } },
+        ],
+      }),
+    );
+    expect(await fileOf(store, 'file:a.py')).toStrictEqual({
+      id: 'file:a.py',
+      type: 'FILE',
+      name: 'a.py',
+      data: {
+        path: 'a.py',
+        name: 'a.py',
+        language: 'python',
+        content_hash: 'r5',
+        revision_id: 'r5',
+        size: 5,
+      },
+    });
+  });
+
+  it('writes a path the same op removes as new: nothing of the removed node survives', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    const sized = fileRow('a.py', 'r1');
+    await store.write(
+      mergeFs({ files: [{ ...sized, properties: { ...sized.properties, size: 7 } }] }),
+    );
+    await store.write(mergeFs({ removals: ['a.py'], files: [fileRow('a.py', 'r9')] }));
+    expect((await fileOf(store, 'file:a.py'))?.data).toStrictEqual({
+      path: 'a.py',
+      name: 'a.py',
+      language: 'python',
+      content_hash: 'r9',
+      revision_id: 'r9',
+    });
+  });
+
+  it('refuses a link onto a file under a directory the same op removes, and changes nothing', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    const before = await store.readAll();
+    const op = mergeFs({ removals: ['pkg'], links: [link('.', 'FILE', 'pkg/m.py')] });
+    expect(await rejection(store.write(op))).toBe('WRITE_SHAPE_VIOLATION');
+    expect(await store.readAll()).toStrictEqual(before);
+    expect(store.auditLog()).toEqual([]);
+  });
+
+  it('readFile reads its nodes and edges in graph order, not grouped by node', async () => {
+    const store = await opened();
+    const m1 = owned('file:a.py:MODULE:m1', 'MODULE', 'a.py');
+    const m2 = owned('file:a.py:MODULE:m2', 'MODULE', 'a.py');
+    const file: GraphNode = { id: 'file:a.py', type: 'FILE', data: { path: 'a.py' } };
+    await store.onSnapshot(
+      {
+        seq: 0,
+        nodes: [m2, file, m1, { id: 't1', type: 'TAG' }, { id: 't2', type: 'TAG' }],
+        edges: [tagged(m1.id, 't1'), tagged(m2.id, 't2'), tagged(m1.id, 't2'), tagged('t1', m1.id)],
+      },
+      { seq: 0, cause: 'initial' },
+    );
+    expect(await store.readFile(wp('a.py'))).toStrictEqual({
+      nodes: [
+        { label: 'MODULE', key: m2.id, properties: { file: 'a.py' } },
+        { label: 'FILE', key: 'a.py', properties: { path: 'a.py' } },
+        { label: 'MODULE', key: m1.id, properties: { file: 'a.py' } },
+      ],
+      edges: [taggedRow(m1.id, 't1'), taggedRow(m2.id, 't2'), taggedRow(m1.id, 't2')],
+    });
+  });
+
+  it("readFile takes a repeated owned id once, in its first copy's place, and a target's last known label", async () => {
+    const store = await opened();
+    const m1 = owned('file:a.py:MODULE:m1', 'MODULE', 'a.py');
+    const file: GraphNode = { id: 'file:a.py', type: 'FILE', data: { path: 'a.py' } };
+    await store.onSnapshot(
+      {
+        seq: 0,
+        nodes: [
+          file,
+          owned('y', 'METHOD', 'a.py', { k: 1 }),
+          m1,
+          owned('x', 'METHOD', 'b.py'),
+          owned('y', 'METHOD', 'a.py', { k: 2 }),
+          owned('x', 'WIDGET', 'c.py'),
+        ],
+        edges: [{ source: m1.id, target: 'x', type: 'CALLS' }],
+      },
+      { seq: 0, cause: 'initial' },
+    );
+    expect(await store.readFile(wp('a.py'))).toStrictEqual({
+      nodes: [
+        { label: 'FILE', key: 'a.py', properties: { path: 'a.py' } },
+        { label: 'METHOD', key: 'y', properties: { file: 'a.py', k: 2 } },
+        { label: 'MODULE', key: m1.id, properties: { file: 'a.py' } },
+      ],
+      edges: [
+        {
+          type: 'CALLS',
+          fromLabel: 'MODULE',
+          fromKey: m1.id,
+          toLabel: 'METHOD',
+          toKey: 'x',
+          properties: {},
+        },
+      ],
+    });
+  });
+});

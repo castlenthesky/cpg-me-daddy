@@ -316,6 +316,21 @@ const Y_FILE = fileRow('y.py');
 const Z_FILE = fileRow('pkg/z.py');
 const W_FILE = fileRow('pkg/sub/w.py');
 const NEW_FILE = fileRow('new.py');
+// Round two (review 2): a file every unrelated file's MODULE imports, in a directory of its own,
+// so a link onto it is cheap only from the source's side.
+const HUB_DIR = dirRow('hub');
+const HUB = fileRow('hub/h.py');
+const HUB_ID = 'file:hub/h.py';
+
+/** `graph`, refusing to hand out its whole payload (round two, review 1). */
+function withoutPayload(graph: IndexedGraph): IndexedGraph {
+  return new Proxy(graph, {
+    get(target, key) {
+      if (key === 'payload') throw new Error('read the whole payload');
+      return Reflect.get(target, key);
+    },
+  });
+}
 
 function codeDelta(seq: number, parts: Partial<GraphDelta>): DeliverableDelta {
   const delta = makeDelta({
@@ -359,6 +374,8 @@ const MEASURED: readonly Measured[] = [
         links: [hasEntry(ROOT, X_FILE), hasEntry(ROOT, NEW_FILE)],
       }),
     ),
+  // Round two (review 2): a held link onto a file with many in-edges, from a small directory.
+  async (store) => outcome(store, fsOp({ files: [HUB], links: [hasEntry(HUB_DIR, HUB)] })),
   async (store) => outcome(store, fsOp({ removals: [wp('y.py')] })),
   async (store) => outcome(store, fsOp({ removals: [wp('pkg')] })),
   async (store) =>
@@ -389,13 +406,17 @@ const MEASURED: readonly Measured[] = [
 ];
 
 /** The counts and outcomes of MEASURED on a graph that also holds `unrelated` files. */
-async function measureMore(
-  unrelated: number,
-): Promise<{ counts: number[]; outcomes: unknown[]; size: number; rootEntries: number }> {
+async function measureMore(unrelated: number): Promise<{
+  counts: number[];
+  outcomes: unknown[];
+  size: number;
+  rootEntries: number;
+  hubEntries: number;
+}> {
   let graph = createIndexedGraph();
   const tally: Tally = { on: false, n: 0 };
   const cell: GraphCell = {
-    get: () => (tally.on ? counted(graph, tally) : graph),
+    get: () => (tally.on ? counted(withoutPayload(graph), tally) : graph),
     set: (next) => {
       graph = next;
     },
@@ -406,8 +427,8 @@ async function measureMore(
   const others = Array.from({ length: unrelated }, (_, i) => fileRow(`u${String(i)}.py`));
   await store.write(
     fsOp({
-      directories: [ROOT, PKG, SUB],
-      files: [X_FILE, Y_FILE, Z_FILE, W_FILE, ...others],
+      directories: [ROOT, PKG, SUB, HUB_DIR],
+      files: [X_FILE, Y_FILE, Z_FILE, W_FILE, HUB, ...others],
       links: [
         hasEntry(ROOT, X_FILE),
         hasEntry(ROOT, Y_FILE),
@@ -415,6 +436,8 @@ async function measureMore(
         hasEntry(PKG, Z_FILE),
         hasEntry(PKG, SUB),
         hasEntry(SUB, W_FILE),
+        hasEntry(ROOT, HUB_DIR),
+        hasEntry(HUB_DIR, HUB),
         ...others.map((other) => hasEntry(ROOT, other)),
       ],
     }),
@@ -427,11 +450,18 @@ async function measureMore(
   await store.write(Y_OP);
   await store.write(writeX(store.nextWriteSeq(), REV1));
   const plain = graph.payload();
-  const rootEntries = plain.edges.filter((held) => held.source === 'dir:.').length;
+  const imports = others.map((other) => ({
+    source: owned('MODULE', other.key, '$root').key,
+    target: HUB_ID,
+    type: 'IMPORTS',
+  }));
+  const edges = [...plain.edges, ...imports];
+  const rootEntries = edges.filter((held) => held.source === 'dir:.').length;
+  const hubEntries = edges.filter((held) => held.target === HUB_ID).length;
   graph = createIndexedGraph({
     seq: plain.seq,
     nodes: plain.nodes.map((node) => watched(node, tally)),
-    edges: plain.edges.map((held) => watched(held, tally)),
+    edges: edges.map((held) => watched(held, tally)),
   });
 
   const counts: number[] = [];
@@ -444,7 +474,7 @@ async function measureMore(
     tally.on = false;
     counts.push(tally.n);
   }
-  return { counts, outcomes, size: (await store.stats()).nodeCount, rootEntries };
+  return { counts, outcomes, size: (await store.stats()).nodeCount, rootEntries, hubEntries };
 }
 
 const merged = (over: Partial<WriteReceipt>): WriteReceipt => ({ ...applied(0), ...over });
@@ -457,12 +487,17 @@ describe('merge-filesystem, onDelta and readFile visit their own slice (BMO-153 
     // graph, and the steps took each path: two reads, a merge with a held and a new link, a file
     // and a directory removal, a refused merge, a delta applied, refused as malformed twice,
     // refused out of order, and answered as already applied, then the read it changed.
-    expect([large.size - small.size, large.rootEntries - small.rootEntries]).toEqual([58 * 4, 58]);
+    expect([
+      large.size - small.size,
+      large.rootEntries - small.rootEntries,
+      large.hubEntries - small.hubEntries,
+    ]).toEqual([58 * 4, 58, 58]);
     expect(small.counts.filter((count) => count === 0)).toEqual([]);
     expect(small.outcomes).toEqual([
       { nodes: 4, edges: 4 },
       { nodes: 3, edges: 3 },
       merged({ nodesWritten: 2, edgesWritten: 2 }),
+      merged({ nodesWritten: 1, edgesWritten: 1 }),
       merged({ nodesDeleted: 1 }),
       merged({ nodesDeleted: 4 }),
       'WRITE_SHAPE_VIOLATION',
@@ -475,5 +510,72 @@ describe('merge-filesystem, onDelta and readFile visit their own slice (BMO-153 
     ]);
     expect(large.outcomes).toEqual(small.outcomes);
     expect(large.counts).toEqual(small.counts);
+  });
+});
+
+/**
+ * Round two (review 1): fileStates on a graph that also holds `unrelated` SYMBOLs and TAGs no file
+ * owns, counted; and nodeKeys, staleNodes and readFile on it, refusing the whole payload.
+ */
+async function measureReads(unrelated: number): Promise<{ count: number; reads: unknown[] }> {
+  let graph = createIndexedGraph();
+  const tally: Tally = { on: false, n: 0 };
+  const cell: GraphCell = {
+    get: () => (tally.on ? counted(withoutPayload(graph), tally) : graph),
+    set: (next) => {
+      graph = next;
+    },
+  };
+  const store = createStoreHalf(cell, () => 0);
+  await store.open();
+  await store.write(
+    fsOp({
+      directories: [ROOT],
+      files: [X_FILE, Y_FILE],
+      links: [hasEntry(ROOT, X_FILE), hasEntry(ROOT, Y_FILE)],
+    }),
+  );
+  await store.write(Y_OP);
+  await store.write(writeX(store.nextWriteSeq(), REV1));
+  const plain = graph.payload();
+  const loose = Array.from({ length: unrelated }, (_, i) => [
+    { id: `\`ext\`/s${String(i)}().`, type: 'SYMBOL', data: { kind: 'function' } },
+    { id: `tag${String(i)}`, type: 'TAG', data: { name: `tag${String(i)}` } },
+  ]).flat();
+  graph = createIndexedGraph({
+    seq: plain.seq,
+    nodes: [...plain.nodes, ...loose].map((node) => watched(node, tally)),
+    edges: plain.edges.map((held) => watched(held, tally)),
+  });
+  tally.on = true;
+  tally.n = 0;
+  const states = await store.fileStates();
+  const count = tally.n;
+  const reads = [
+    states,
+    await store.nodeKeys('FILE'),
+    await store.staleNodes(),
+    (await store.readFile(wp('x.py'))).nodes.length,
+  ];
+  tally.on = false;
+  return { count, reads };
+}
+
+describe('the reads read the index (BMO-153 part 2, round two)', () => {
+  it('fileStates counts the same with 2 or 60 SYMBOLs and TAGs no file owns, and no read takes the payload', async () => {
+    const small = await measureReads(2);
+    const large = await measureReads(60);
+    expect(small.reads).toEqual([
+      [
+        { file: 'x.py', seq: 2, revision_id: REV1, nodeCount: 3 },
+        { file: 'y.py', seq: 1, revision_id: REV1, nodeCount: 2 },
+      ],
+      ['x.py', 'y.py'],
+      [],
+      4,
+    ]);
+    expect(large.reads).toEqual(small.reads);
+    expect(large.count).toBe(small.count);
+    expect(small.count).toBeGreaterThan(0);
   });
 });

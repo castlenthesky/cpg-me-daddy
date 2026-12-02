@@ -419,7 +419,17 @@ function snapshotOf(
 function describeError(error: unknown): unknown {
   if (!(error instanceof Error)) return { thrown: String(error) };
   const kind: unknown = 'kind' in error ? error.kind : undefined;
-  return { name: error.name, code: storeErrorCode(error), kind, message: error.message };
+  // Round two (review 12): a SinkError's sink id and seq too.
+  const sinkId: unknown = 'sinkId' in error ? error.sinkId : undefined;
+  const seq: unknown = 'seq' in error ? error.seq : undefined;
+  return {
+    name: error.name,
+    code: storeErrorCode(error),
+    kind,
+    message: error.message,
+    sinkId,
+    seq,
+  };
 }
 
 /** The oracle is master's store, which has no readShared (BMO-153 part 2). */
@@ -575,7 +585,7 @@ function tallyPart2(
     }
     const removed = new Set(removedIdsOf(delta));
     const added = delta.addedNodes.map((node) => node.id);
-    if (outcome === 'delivered') {
+    if (outcome === 'delivered' && delta.seq === before.seq + 1) {
       if (added.some((id) => !removed.has(id) && (idCounts.get(id) ?? 0) > 1)) {
         bump(seen, 'delta merges into the last of a repeated id');
       }
@@ -615,6 +625,8 @@ interface Graphish {
     readonly nodesDeleted: number;
   }[];
   readonly removedEver: ReadonlySet<string>;
+  /** Round two (review 14): the graph's seq, so a no-op delta is told from an applied one. */
+  readonly seq: number;
 }
 
 const BATCHES = [1, 31, 61, 91, 121, 151, 181, 211, 241, 271];
@@ -708,8 +720,20 @@ async function runSeed(seed: number, seen: Seen): Promise<string | undefined> {
       seen,
       step,
       want,
-      { nodes: before.nodes, edges: before.edges, audit: auditBefore, removedEver },
-      { nodes: after.nodes, edges: after.edges, audit: oracle.auditLog(), removedEver },
+      {
+        nodes: before.nodes,
+        edges: before.edges,
+        audit: auditBefore,
+        removedEver,
+        seq: before.seq,
+      },
+      {
+        nodes: after.nodes,
+        edges: after.edges,
+        audit: oracle.auditLog(),
+        removedEver,
+        seq: after.seq,
+      },
     );
     for (const node of before.nodes) if (!afterIds.has(node.id)) removedEver.add(node.id);
   }

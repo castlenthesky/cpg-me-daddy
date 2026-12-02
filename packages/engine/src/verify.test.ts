@@ -884,7 +884,11 @@ describe('verify takes the graph without a copy (decision 169)', () => {
         throw new Error('verify copied the graph');
       },
     };
-    const want = await verify(engineOn(copying), root);
+    // Round two (review 5): the expected report comes from readAll's copy, whatever verify reads.
+    const want = await verify(
+      engineOn({ ...copying, readShared: async () => copying.readAll() }),
+      root,
+    );
     const got = await verify(engineOn(noCopy), root);
     expect(withoutDuration(got)).toEqual(withoutDuration(want));
     expect(states(got)).toMatchObject({

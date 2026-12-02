@@ -8,7 +8,9 @@ import { graphDigest, isWorkspacePath } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import type { DeliverableDelta, DeltaMeta, GraphSink, SinkState } from './contract';
 import { classifyFailure } from './delta';
-import { createMemoryStore } from './memory-store';
+import { createIndexedGraph } from './indexed-graph';
+import type { GraphCell } from './memory-graph-store';
+import { createMemoryStore, createSinkHalf } from './memory-store';
 
 function wp(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
@@ -305,3 +307,25 @@ export function verifyGraphSinkContract(name: string, make: () => GraphSink): vo
 }
 
 verifyGraphSinkContract('MemoryStore', () => createMemoryStore());
+
+// Round two (review 3, BMO-153 part 2): the GraphSink half alone, over a GraphCell of its own.
+function sinkHalfAlone(): GraphSink {
+  let graph = createIndexedGraph();
+  const cell: GraphCell = {
+    get: () => graph,
+    set: (next) => {
+      graph = next;
+    },
+  };
+  return {
+    id: 'half',
+    capabilities: {
+      durability: 'durable',
+      resyncBySnapshot: false,
+      deadlineMs: 1000,
+      maxQueueDepth: 1024,
+    },
+    ...createSinkHalf(cell, 'half'),
+  };
+}
+verifyGraphSinkContract('createSinkHalf', sinkHalfAlone);

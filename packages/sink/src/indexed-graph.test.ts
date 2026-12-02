@@ -644,3 +644,136 @@ describe('IndexedGraph, part 2: fileSlots', () => {
     expect(idsOf(graph.fileSlots('b.py'))).toEqual(sorted([B_CALL.id, TAG.id]));
   });
 });
+
+// Round two (review 6-11): ranks that a constant would fake, repeated ids through eachNode and the
+// file index, entries kept in node order through changes, replaceSlot onto and off the entries, and
+// removeSlots over duplicates, a slot no longer held and a one-pass iterable.
+describe('IndexedGraph, part 2, round two', () => {
+  const XA = n('x', 'METHOD', 'a.py');
+  const XB = n('x', 'METHOD', 'b.py', { k: 2 });
+  const XC = n('x', 'METHOD', 'c.py', { k: 3 });
+  const T = n('t', 'TAG');
+
+  it('ranks order edge slots as payload().edges does, through replaceEdge, addEdge and removals', () => {
+    const e2b = arc('c', 'Q', 'b', { w: 2 });
+    const e5 = arc('z', 'T', 'b');
+    const graph = createIndexedGraph({
+      seq: 0,
+      nodes: [],
+      edges: [arc('a', 'P', 'b'), arc('c', 'Q', 'b'), arc('b', 'R', 'c'), arc('a', 'S', 'c')],
+    });
+    const [, second] = graph.inEdges('b');
+    if (second === undefined) throw new Error('test bug: inEdges');
+    graph.replaceEdge(second, e2b);
+    graph.addEdge(e5);
+    graph.removeIds(['a']);
+    const held = [...graph.inEdges('b'), ...graph.inEdges('c')];
+    expect(
+      held
+        .toReversed()
+        .toSorted(byRank)
+        .map((slot) => slot.edge),
+    ).toStrictEqual(graph.payload().edges);
+    expect(graph.payload().edges).toStrictEqual([e2b, arc('b', 'R', 'c'), e5]);
+    expect(new Set(held.map((slot) => slot.rank)).size).toBe(3);
+    expect([graph.inEdges('absent'), graph.outDegree('z'), graph.outDegree('a')]).toEqual([
+      [],
+      1,
+      0,
+    ]);
+  });
+
+  it('eachNode yields every copy of a repeated id in its place', () => {
+    const graph = createIndexedGraph({ seq: 0, nodes: [XA, T, XB], edges: [] });
+    expect([...graph.eachNode()]).toStrictEqual([XA, T, XB]);
+  });
+
+  it('keeps the entries of one key in node order when a copy is replaced or another moves onto it', () => {
+    const FILE_PKG = entry('file:pkg', 'FILE', 'pkg');
+    const ROOT = entry('dir:.', 'DIRECTORY', '.');
+    const DIR_PKG = entry('dir:pkg', 'DIRECTORY', 'pkg');
+    const AGAIN = { ...FILE_PKG, name: 'again' };
+    const graph = createIndexedGraph({
+      seq: 0,
+      nodes: [FILE_PKG, ROOT, DIR_PKG, AGAIN],
+      edges: [],
+    });
+    const [first] = graph.slots(FILE_PKG.id);
+    if (first === undefined) throw new Error('test bug: slots');
+    const MOVED = { ...FILE_PKG, name: 'moved' };
+    graph.replaceSlot(first, MOVED);
+    expect(nodesOf(graph.entries('pkg'))).toEqual([MOVED, DIR_PKG, AGAIN]);
+    const ROOT_ON_PKG = entry(ROOT.id, 'DIRECTORY', 'pkg');
+    graph.setNode(ROOT_ON_PKG);
+    expect([nodesOf(graph.entries('pkg')), graph.entries('.')]).toEqual([
+      [MOVED, ROOT_ON_PKG, DIR_PKG, AGAIN],
+      [],
+    ]);
+  });
+
+  it('replaceSlot moves an entry, turns a node into an entry and back, and touches one copy', () => {
+    const X_FILE = entry('file:app/x.py', 'FILE', 'app/x.py');
+    const M = entry('app/m.py', 'MODULE', 'app/m.py');
+    const graph = createIndexedGraph({ seq: 0, nodes: [X_FILE, M, XA, XB], edges: [] });
+    const [xFile] = graph.slots(X_FILE.id);
+    const [m] = graph.slots(M.id);
+    const [firstX, lastX] = graph.slots('x');
+    if (xFile === undefined || m === undefined || firstX === undefined || lastX === undefined) {
+      throw new Error('test bug: slots');
+    }
+    const MOVED = entry(X_FILE.id, 'FILE', 'lib/x.py');
+    graph.replaceSlot(xFile, MOVED);
+    const M_FILE = entry(M.id, 'FILE', 'app/m.py');
+    graph.replaceSlot(m, M_FILE);
+    expect([
+      graph.entries('app/x.py'),
+      nodesOf(graph.entries('lib/x.py')),
+      nodesOf(graph.entriesUnder('lib')),
+      nodesOf(graph.entriesUnder('app')),
+      idsOf(graph.allEntries()),
+    ]).toEqual([[], [MOVED], [MOVED], [M_FILE], sorted([X_FILE.id, M.id])]);
+    graph.replaceSlot(m, M);
+    expect([graph.entries('app/m.py'), nodesOf(graph.allEntries())]).toEqual([[], [MOVED]]);
+    graph.replaceSlot(firstX, XC);
+    expect([graph.node('x'), graph.copies('x')]).toEqual([XB, [XC, XB]]);
+    const TAG_B = n('x', 'TAG', 'b.py');
+    graph.replaceSlot(lastX, TAG_B);
+    expect([
+      graph.fileOwnedIds('b.py'),
+      nodesOf(graph.fileSlots('b.py')),
+      graph.fileOwnedIds('c.py'),
+    ]).toEqual([[], [TAG_B], ['x']]);
+  });
+
+  it('removeSlots takes a duplicated slot once, ignores one no longer held, and reads a one-pass iterable', () => {
+    const graph = createIndexedGraph({ seq: 0, nodes: [XA, XB, XC, T], edges: [] });
+    const [, second, third] = graph.slots('x');
+    if (second === undefined || third === undefined) throw new Error('test bug: slots');
+    graph.removeSlots([second, second]);
+    expect([graph.copies('x'), graph.nodeCount]).toEqual([[XA, XC], 3]);
+    const TX = arc('t', 'Z', 'x');
+    graph.addEdge(TX);
+    graph.removeSlots([second]);
+    expect([graph.copies('x'), graph.payload().edges]).toEqual([[XA, XC], [TX]]);
+    graph.removeSlots(oneSlotPass(third));
+    expect(graph.payload()).toStrictEqual({ seq: 0, nodes: [XA, T], edges: [] });
+  });
+
+  it('fileSlots drops the copies a collapse or a set of a repeated id removes', () => {
+    const collapsed = createIndexedGraph({ seq: 0, nodes: [XA, T, XB], edges: [] });
+    collapsed.collapseRepeated();
+    expect([collapsed.fileSlots('a.py'), nodesOf(collapsed.fileSlots('b.py'))]).toEqual([[], [XB]]);
+    const set = createIndexedGraph({ seq: 0, nodes: [XA, T, XB], edges: [] });
+    set.setNode(XC);
+    expect([set.fileSlots('a.py'), set.fileSlots('b.py'), nodesOf(set.fileSlots('c.py'))]).toEqual([
+      [],
+      [],
+      [XC],
+    ]);
+  });
+});
+
+/** `slot` once, through an iterable that can be read only once. */
+function* oneSlotPass(slot: NodeSlot): Generator<NodeSlot> {
+  yield slot;
+}
