@@ -17,6 +17,7 @@ import {
   harnessAvailable,
   openTestGraph,
   readRecordedNonce,
+  type TestGraph,
   testGraphKey,
 } from '../../test/support/falkordb';
 import {
@@ -25,10 +26,12 @@ import {
 } from '../../test/support/graph-store-contract';
 import { assertGraphInvariants } from '../../test/support/invariants';
 import { assertSchemaConformance } from '../../test/support/schema-conformance';
-import type { Properties } from '../contract';
+import type { AuditEntry, Properties } from '../contract';
+import { storeErrorCode } from '../error';
 import { bootstrapSchema } from './bootstrap';
 import { createCypherPlanner } from './cypher';
 import { createFalkorStore } from './falkor-store';
+import type { FalkorStore } from './types';
 
 const available = harnessAvailable();
 
@@ -196,3 +199,92 @@ describe.skipIf(!available)('FalkorStore on a seeded graph (INV-25, decision 176
     }
   });
 });
+
+// FalkorStore only (sprint 72, controller decision 178d): a merge-filesystem whose rows pass
+// filesystemChunkRows runs its removal paths in chunks, each path whole, before the adds. Expected
+// values from MemoryStore's merge-filesystem (the contract suite's removal cases), not from a run.
+const removalAudit = (store: { auditLog(): readonly AuditEntry[] }, since: number): unknown[] =>
+  store
+    .auditLog()
+    .slice(since)
+    .map((a) => [a.scope, a.nodesDeleted, a.calledBy]);
+
+async function withChunkedStore(
+  name: string,
+  chunk: number,
+  body: (store: FalkorStore, graph: TestGraph) => Promise<void>,
+): Promise<void> {
+  const graph = await openTestGraph(name);
+  const planner = createCypherPlanner({ filesystemChunkRows: chunk });
+  const store = createFalkorStore({ client: graph.client, planner });
+  try {
+    await bootstrapSchema(graph.client);
+    await store.open();
+    await store.write(f.TREE);
+    await store.write(f.writeA(1));
+    await store.write(f.writeB(1));
+    await body(store, graph);
+    await assertSchemaConformance(graph.client, { requireIndexes: true });
+    await assertGraphInvariants(graph.client);
+  } finally {
+    try {
+      await graph.client.dropGraph();
+    } finally {
+      await store.close();
+    }
+  }
+}
+
+describe.skipIf(!available)(
+  'FalkorStore: chunked merge-filesystem removals (decision 178d)',
+  () => {
+    it('over the chunk size: the same removals, counts and audit entries as one statement', async () => {
+      await withChunkedStore('falkor-store chunked removals', 2, async (store, graph) => {
+        const audited = store.auditLog().length;
+        // Five rows (three removals, a FILE, a link) at two a chunk: removals [pkg/b.py, pkg] and
+        // [a.py], then the FILE, then the link.
+        const receipt = await store.write(
+          f.mergeFs({
+            removals: [f.wp('pkg/b.py'), f.wp('pkg'), f.wp('a.py')],
+            files: [f.fsFile('a.py', f.REV_A2)],
+            links: [f.link('.', 'FILE', 'a.py')],
+          }),
+        );
+        expect(receipt).toMatchObject({ applied: true, statementCount: 4, nodesDeleted: 3 });
+        expect(removalAudit(store, audited)).toEqual([
+          [{ kind: 'file', file: 'pkg/b.py' }, 1, 'merge-filesystem'],
+          [{ kind: 'subtree', directory: 'pkg' }, 1, 'merge-filesystem'],
+          [{ kind: 'file', file: 'a.py' }, 1, 'merge-filesystem'],
+        ]);
+        expect((await store.nodeKeys('FILE')).toSorted()).toEqual(['a.py']);
+        expect((await store.nodeKeys('DIRECTORY')).toSorted()).toEqual(['.']);
+        const { data } = await graph.client.roQuery<{ p: Properties }>(
+          "MATCH (n:FILE {path: 'a.py'}) RETURN properties(n) AS p",
+        );
+        expect(data.map((row) => row.p)).toEqual([f.fsFile('a.py', f.REV_A2).properties]);
+      });
+    });
+
+    it('a later chunk that fails leaves the removal statements before it applied and audited', async () => {
+      await withChunkedStore('falkor-store chunked removal failure', 1, async (store) => {
+        const audited = store.auditLog().length;
+        // Statements [pkg], [a.py], then the link, whose source went with pkg: dangling.
+        const op = f.mergeFs({
+          removals: [f.wp('pkg'), f.wp('a.py')],
+          links: [f.link('pkg', 'FILE', 'pkg/b.py')],
+        });
+        const code = await store.write(op).then(
+          () => 'resolved',
+          (error: unknown) => storeErrorCode(error),
+        );
+        expect(code).toBe('WRITE_SHAPE_VIOLATION');
+        expect(removalAudit(store, audited)).toEqual([
+          [{ kind: 'subtree', directory: 'pkg' }, 2, 'merge-filesystem'],
+          [{ kind: 'file', file: 'a.py' }, 1, 'merge-filesystem'],
+        ]);
+        expect(await store.nodeKeys('FILE')).toEqual([]);
+        expect(await store.nodeKeys('DIRECTORY')).toEqual(['.']);
+      });
+    });
+  },
+);

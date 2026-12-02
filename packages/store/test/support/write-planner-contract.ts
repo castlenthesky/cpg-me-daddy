@@ -7,7 +7,9 @@
 // Assumes the planner's whole-graph needs only the confirm token (allowDropGraph is the store's
 // check), that a subtree scope binds a '/'-terminated prefix (the segment-boundary test reads
 // the bound string parameters), and that the orphan-symbols scope's text does not depend on its
-// symbols (they are values, INV-9), so the INV-6 check can strip it from a composed statement.
+// symbols (they are values, INV-9), so the INV-6 check can strip it from a composed statement. The
+// same holds for the entries scope (sprint 72, decision 178) and its paths: a merge-filesystem with
+// removals names it as its destructive scope, and the INV-6 check strips that.
 
 import type { WorkspacePath } from '@cpg/model';
 import { EDGE_TYPES, isWorkspacePath, makeNodeId, NODE_LABELS } from '@cpg/model';
@@ -119,18 +121,30 @@ const FS_OP: WriteOp = {
   removals: [],
 };
 
+/** Sprint 72 (decision 178): removals (a repeat kept) beside adds, well inside one chunk. */
+const REMOVALS: readonly WorkspacePath[] = [wp('src/old.py'), wp('lib'), wp('src/old.py')];
+const FS_REMOVE_OP: WriteOp = {
+  kind: 'merge-filesystem',
+  directories: [{ label: 'DIRECTORY', key: 'lib', properties: { path: 'lib', name: 'lib' } }],
+  files: [{ label: 'FILE', key: 'lib/c.py', properties: { path: 'lib/c.py', name: null } }],
+  links: [edgeRow('HAS_ENTRY', 'DIRECTORY', 'lib', 'FILE', 'lib/c.py', { note: null })],
+  moves: [],
+  removals: REMOVALS,
+};
+
 const SINGLETON_OP: WriteOp = {
   kind: 'merge-singleton',
   metadata: { schema_version: 3, engine_version: null, overlays: [] },
 };
 
-const ALL_OPS: readonly WriteOp[] = [replaceOp(), DELETE_OP, FS_OP, SINGLETON_OP];
+const ALL_OPS: readonly WriteOp[] = [replaceOp(), DELETE_OP, FS_OP, FS_REMOVE_OP, SINGLETON_OP];
 
 const VALID_SCOPES: readonly DeleteScope[] = [
   { kind: 'file', file: FILE },
   { kind: 'subtree', directory: wp('src/app') },
   { kind: 'whole-graph', confirm: 'I_AM_DROPPING_THE_ENTIRE_GRAPH', reason: 'contract test' },
   { kind: 'orphan-symbols', symbols: ['app.a.f'] },
+  { kind: 'entries', paths: [wp('src/app'), FILE] },
 ];
 
 /** INV-25: the sweep a replace-file or delete-file composes after its file scope (decision 176). */
@@ -215,6 +229,15 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
           { kind: 'orphan-symbols' },
           { kind: 'orphan-symbols', symbols: 'app.a.f' },
           { kind: 'orphan-symbols', symbols: ['app.a.f', 7] },
+          { kind: 'entries' },
+          { kind: 'entries', paths: [] },
+          { kind: 'entries', paths: 'src' },
+          { kind: 'entries', paths: ['.'] },
+          { kind: 'entries', paths: ['src', '.'] },
+          { kind: 'entries', paths: ['src', ''] },
+          { kind: 'entries', paths: ['src/'] },
+          { kind: 'entries', paths: ['src/../x.py'] },
+          { kind: 'entries', paths: ['src', 7] },
           { kind: 'everything' },
           undefined,
         ];
@@ -295,6 +318,30 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
       expect(planner.plan(DELETE_OP).destructive).toEqual({ kind: 'file', file: FILE });
       expect(planner.plan(FS_OP).destructive).toBeUndefined();
       expect(planner.plan(SINGLETON_OP).destructive).toBeUndefined();
+      // Decision 178: removals are the entries scope, the op's paths in order, a repeat kept.
+      expect(planner.plan(FS_REMOVE_OP).destructive).toEqual({ kind: 'entries', paths: REMOVALS });
+    });
+
+    it('a merge-filesystem with removals that fits one chunk is ONE statement: the entries scope, then every add (INV-6, INV-20)', () => {
+      const planner = makePlanner();
+      const scope = planner.planScopeDelete({ kind: 'entries', paths: REMOVALS });
+      const { statements } = planner.plan(FS_REMOVE_OP);
+      expect(statements).toHaveLength(1);
+      const [stmt] = statements;
+      const text = stmt?.cypher ?? '';
+      // The removals run first, once, with the op's paths bound; nothing is written before them.
+      expect(text.startsWith(scope.cypher)).toBe(true);
+      expect(occurrences(text, scope.cypher)).toBe(1);
+      expect(Object.values(scope.params)).toContainEqual(REMOVALS);
+      expect(stmt?.params).toMatchObject(scope.params);
+      // Every add (two MERGE-on-path clauses and the HAS_ENTRY link) follows the scope.
+      const tail = text.slice(scope.cypher.length);
+      expect(occurrences(tail, 'MERGE ')).toBe(3);
+      expect(occurrences(text, 'MERGE ')).toBe(3);
+      // Ops without removals keep their plan: destructive undefined, no scope text.
+      expect(planner.plan(FS_OP).statements.some((s) => s.cypher.includes(scope.cypher))).toBe(
+        false,
+      );
     });
 
     it('replace-file and delete-file are exactly ONE statement, every shape at once (INV-3)', () => {
@@ -342,7 +389,7 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
         ],
         [edgeRow('DEFINES', 'MODULE', MODULE_ID, 'SYMBOL', 'lib.g', { note: null })],
       );
-      const ops: WriteOp[] = [op, FS_OP, SINGLETON_OP];
+      const ops: WriteOp[] = [op, FS_OP, FS_REMOVE_OP, SINGLETON_OP];
       for (const each of ops) {
         for (const stmt of planner.plan(each).statements) {
           const nullish = leaves(stmt.params).filter(
@@ -408,7 +455,7 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
             files: [{ label: 'FILE', key: evilFile, properties: { path: evilFile, ...props } }],
             links: [edgeRow('HAS_ENTRY', 'DIRECTORY', 'src', 'FILE', evilFile, props)],
             moves: [],
-            removals: [],
+            removals: [evilFile],
           },
           { kind: 'merge-singleton', metadata: { ...props, 'k`}) DELETE n //': ADVERSARIAL[0] } },
         ];
@@ -474,7 +521,7 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
     it('edge endpoints match on :CPG{id} or a declared key with a WITH barrier between MATCHes (INV-22)', () => {
       const planner = makePlanner();
       const coLabelled = NODE_LABELS.filter((s) => s.cpgCoLabel).map((s) => s.label);
-      for (const op of [replaceOp(), FS_OP]) {
+      for (const op of [replaceOp(), FS_OP, FS_REMOVE_OP]) {
         const plan = planner.plan(op);
         for (const stmt of plan.statements) {
           const text = withoutScopeDelete(planner, plan, stmt.cypher);

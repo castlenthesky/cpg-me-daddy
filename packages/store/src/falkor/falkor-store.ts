@@ -263,8 +263,14 @@ function assertFileOpShape(op: FileOp): void {
  * readOnly) with its own timeoutMs. Receipt counts come from the reply metadata (Nodes created, Nodes
  * deleted, Relationships created), never from the op; removedSymbolIds from a `removedSymbolIds`
  * column a statement returns, sorted and deduplicated, present only when non-empty. One AuditEntry
- * per destructive write (INV-8). A failure is mapped by toStoreError and thrown, never reported as
- * applied (the server's one atomic statement leaves the prior subgraph intact, INV-20).
+ * per destructive write (INV-8), except a merge-filesystem's 'entries' scope (controller decision
+ * 178): MemoryStore's audit, one entry per removal path, from each row a statement returns with a
+ * string `path`, a boolean `subtree` and a number `deleted` (cypher.ts REMOVED_ROWS): scope
+ * `{ kind: 'subtree', directory: path }` when subtree, else `{ kind: 'file', file: path }`,
+ * nodesDeleted `deleted`, calledBy the op kind, appended in row order as each statement lands, so a
+ * chunked op that fails later still audits what it removed. A failure is mapped by toStoreError and
+ * thrown, never reported as applied (the server's one atomic statement leaves the prior subgraph
+ * intact, INV-20).
  */
 export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
   // REAL

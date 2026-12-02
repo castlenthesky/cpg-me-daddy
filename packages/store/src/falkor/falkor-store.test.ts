@@ -8,6 +8,7 @@ import type { NodeLabel, WorkspacePath } from '@cpg/model';
 import { isWorkspacePath, NODE_LABELS } from '@cpg/model';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  AuditEntry,
   CypherStatement,
   DeleteScope,
   EdgeRow,
@@ -685,6 +686,17 @@ describe('write: revision-unchanged (decisions 98, 138, 148)', () => {
   });
 });
 
+/** A row a planned removal statement returns (cypher.ts REMOVED_ROWS). */
+const removedRow = (path: string, subtree: boolean, deleted: number) => ({
+  removal: 0,
+  path,
+  subtree,
+  deleted,
+});
+/** The audit log without its timestamps. */
+const withoutAt = (store: { auditLog(): readonly AuditEntry[] }): unknown[] =>
+  store.auditLog().map(({ at: _at, ...rest }) => rest);
+
 describe('write: merge-filesystem, merge-singleton, whole-graph', () => {
   const mergeFs: WriteOp = {
     kind: 'merge-filesystem',
@@ -752,6 +764,99 @@ describe('write: merge-filesystem, merge-singleton, whole-graph', () => {
     const error = await store.write(mergeFs).catch((e: unknown) => e);
     expect(storeErrorCode(error)).toBe('UNSAFE_DELETE_REFUSED');
     expect(calls).toEqual([]);
+  });
+
+  // Sprint 72 (decision 178): merge-filesystem removals audit one entry per removal path, from the
+  // rows the planned statements return, as MemoryStore records them.
+  const entries: DeleteScope = { kind: 'entries', paths: [wp('a.py'), wp('lib'), wp('gone.py')] };
+
+  it('entries scope: one AuditEntry per removal row, in row order across statements, none for the scope itself', async () => {
+    const { store, calls } = await openStore(
+      (call) =>
+        call.cypher === 'R1'
+          ? {
+              data: [removedRow('a.py', false, 1), removedRow('lib', true, 3)],
+              meta: ['Nodes deleted: 4'],
+            }
+          : call.cypher === 'R2'
+            ? { data: [removedRow('gone.py', false, 0)], meta: ['Nodes deleted: 0'] }
+            : { meta: ['Nodes created: 2'] },
+      () => plan([statement('R1'), statement('R2'), statement('ADD')], entries),
+    );
+    const receipt = await store.write(mergeFs);
+    expect(calls.map((call) => call.cypher)).toEqual(['R1', 'R2', 'ADD']);
+    expect(receipt).toMatchObject({ applied: true, statementCount: 3, nodesDeleted: 4 });
+    expect(withoutAt(store)).toEqual([
+      { scope: { kind: 'file', file: 'a.py' }, nodesDeleted: 1, calledBy: 'merge-filesystem' },
+      {
+        scope: { kind: 'subtree', directory: 'lib' },
+        nodesDeleted: 3,
+        calledBy: 'merge-filesystem',
+      },
+      { scope: { kind: 'file', file: 'gone.py' }, nodesDeleted: 0, calledBy: 'merge-filesystem' },
+    ]);
+    for (const entry of store.auditLog()) expect(entry.at).toBeGreaterThan(100);
+  });
+
+  it('entries scope: a later statement that fails keeps the entries of the statements that landed, and throws', async () => {
+    const failure = new Error('Failed to create relationship; endpoint was not found.');
+    const { store } = await openStore(
+      (call) => {
+        if (call.cypher === 'ADD') throw failure;
+        return { data: [removedRow('lib', true, 2)], meta: ['Nodes deleted: 2'] };
+      },
+      () => plan([statement('R1'), statement('ADD')], entries),
+    );
+    const error = await store.write(mergeFs).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('TIMEOUT');
+    expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'merge-filesystem');
+    expect(withoutAt(store)).toEqual([
+      {
+        scope: { kind: 'subtree', directory: 'lib' },
+        nodesDeleted: 2,
+        calledBy: 'merge-filesystem',
+      },
+    ]);
+  });
+
+  it('entries scope: a row without a string path, a boolean subtree and a number deleted is no entry', async () => {
+    const { store } = await openStore(
+      () => ({
+        data: [
+          {},
+          { path: 7, subtree: false, deleted: 1 },
+          { path: 'a.py', subtree: 'false', deleted: 1 },
+          { path: 'a.py', subtree: false, deleted: '1' },
+          { path: 'a.py', deleted: 1 },
+          removedRow('b.py', false, 1),
+        ],
+        meta: ['Nodes deleted: 1'],
+      }),
+      () => plan([statement('R1')], entries),
+    );
+    await store.write(mergeFs);
+    expect(withoutAt(store)).toEqual([
+      { scope: { kind: 'file', file: 'b.py' }, nodesDeleted: 1, calledBy: 'merge-filesystem' },
+    ]);
+  });
+
+  it('a removal-shaped row under any other scope, or none, adds no per-row entry', async () => {
+    const row = { data: [removedRow('a.py', false, 1)], meta: ['Nodes deleted: 1'] };
+    const plain = await openStore(
+      () => row,
+      () => plan([statement('W')]),
+    );
+    await plain.store.write(mergeFs);
+    expect(plain.store.auditLog()).toEqual([]);
+    const subtree: DeleteScope = { kind: 'subtree', directory: wp('lib') };
+    const scoped = await openStore(
+      () => row,
+      () => plan([statement('W')], subtree),
+    );
+    await scoped.store.write(mergeFs);
+    expect(withoutAt(scoped.store)).toEqual([
+      { scope: subtree, nodesDeleted: 1, calledBy: 'merge-filesystem' },
+    ]);
   });
 
   it('runs a whole-graph scope with allowDropGraph and audits it', async () => {

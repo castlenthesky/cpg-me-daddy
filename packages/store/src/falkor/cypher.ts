@@ -9,9 +9,8 @@
 //   orphan-symbols); allowedLabels/allowedEdgeTypes.
 // SEAT (each throws `not yet implemented (<story>)`):
 //   - planOverlay (U10): the overlay job's own plan.
-//   - merge-filesystem moves and removals (U5.1.1 follow-up): removing a FILE/DIRECTORY node needs a
-//     DELETE no DeleteScope expresses today (the file scope deletes the :CPG subgraph only), and
-//     INV-6 forbids a DELETE outside planScopeDelete. MemoryStore's moves are a SEAT too.
+//   - merge-filesystem moves (U5.1.1 follow-up): MemoryStore's moves are a SEAT too (U4).
+//   - merge-filesystem removals and their 'entries' scope (sprint 72, controller decision 178): RED.
 
 import type { EdgeType, EdgeTypeSpec, NodeLabel, NodeLabelSpec } from '@cpg/model';
 import {
@@ -310,7 +309,20 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   destructive = the file scope.
  * - merge-filesystem: DIRECTORY then FILE MERGE-on-path statements, then HAS_ENTRY links grouped by
  *   endpoint shape; each chunked at filesystemChunkRows. Removing '.' -> UNSAFE_DELETE_REFUSED;
- *   moves/removals are a SEAT.
+ *   moves are a SEAT. With removals (controller decision 178) the plan is destructive, scope
+ *   `{ kind: 'entries', paths: op.removals }` (order and repeats kept), and the removals run before
+ *   every add, as MemoryStore applies them. When the op's rows (removals, directories, files and
+ *   links together) fit in filesystemChunkRows it is ONE statement, so a rejected op (a link to an
+ *   entry that is gone and not added again fails its MERGE) changes nothing (INV-20): the scope,
+ *   then `UNWIND $directories AS row MERGE (n:DIRECTORY {path: row.key}) SET n += row.props`, the
+ *   same for `$files` and FILE, then each HAS_ENTRY group as edgeClause over `$links<i>` carrying
+ *   `removed`, each clause present only for a non-empty list and closed by
+ *   `WITH removed, count(*) AS _<param>`, then REMOVED_ROWS: one row per removal path (removal,
+ *   path, subtree, deleted), in path order. Above the limit: one statement per chunk of
+ *   filesystemChunkRows removal paths (the scope then REMOVED_ROWS) first, then the add statements
+ *   above. A removal path is never split across statements, so no reader sees half a subtree gone;
+ *   between statements a reader can see the earlier removals applied and the later ones or the adds
+ *   not yet (U5.1.1: filesystem ops may chunk at 5000 rows).
  * - merge-singleton: `MERGE (m:META_DATA) SET m += $metadata`, metadata pruned.
  * - Unknown label/type -> STRUCTURAL_TOKEN_REJECTED; overlay -> OWNERSHIP_VIOLATION (INV-10);
  *   DIRECTORY/META_DATA rows, HAS_ENTRY edges, a foreign file-owned row, a FILE row naming another
@@ -356,6 +368,17 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
    * included). It deletes each such SYMBOL's outgoing edges, then the SYMBOL (never DETACH, INV-5),
    * and ends on one row binding `removedSymbolIds`, their fqns (empty when none).
    * A malformed scope (symbols not a list of strings) -> UNSAFE_DELETE_REFUSED.
+   * 'entries' (controller decision 178) is merge-filesystem's removals, a statement of its own or
+   * the head of one. It binds `$paths` and removes what MemoryStore's merge-filesystem removes, in
+   * the same order: for each path i, on what paths 0..i-1 left, a DIRECTORY at the path takes it,
+   * the FILE at the path and every DIRECTORY and FILE whose path starts with `<path>/`; else the
+   * FILE at the path. Computed in one pass: each covered node goes to the first path that covers it
+   * on the graph as the statement found it, which is the sequential answer (when an earlier path
+   * took the DIRECTORY at path i, it took everything at and under path i too). Each taken node's
+   * edges go first, then the node (never DETACH, INV-5); no :CPG node, no SYMBOL. It ends on one row
+   * binding `removed`: per path, `{i, path, subtree, deleted}` (subtree: the path took the DIRECTORY
+   * at it; deleted: the nodes the path took). '.', a path that is no WorkspacePath, or an empty or
+   * non-list `paths` -> UNSAFE_DELETE_REFUSED (the root is whole-graph's, INV-7).
    */
   function planScopeDelete(scope: DeleteScope): CypherStatement {
     // A JS caller can pass anything; the union is checked at runtime too.
@@ -403,6 +426,9 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
         }
         return statement(ORPHAN_SWEEP, { symbols: [...symbols] });
       }
+      case 'entries':
+        // SEAT: U5.1.1 merge-filesystem removals (sprint 72, controller decision 178)
+        throw notImplemented('U5.1.1', 'the entries delete scope');
       default:
         throw storeError('UNSAFE_DELETE_REFUSED', 'unknown delete scope');
     }
@@ -602,7 +628,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
       throw notImplemented('U5.1.1', 'merge-filesystem moves');
     }
     if (op.removals.length > 0) {
-      // SEAT: U5.1.1 merge-filesystem removals (no DeleteScope removes FILE/DIRECTORY nodes; INV-6)
+      // SEAT: U5.1.1 merge-filesystem removals (sprint 72, controller decision 178; the 'entries' scope)
       throw notImplemented('U5.1.1', 'merge-filesystem removals');
     }
 

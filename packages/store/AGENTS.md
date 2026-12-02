@@ -10,7 +10,9 @@ Layout and rules: `docs/outline/03-architecture.md` §2 and §12. Root `AGENTS.m
   config) import `@cpg/falkordb-service`.
 - No statement contains DETACH DELETE; `planScopeDelete` is the only DELETE emitter; values reach Cypher only as
   parameters. The INV-25 orphan sweep is its `orphan-symbols` scope, which replace-file and delete-file compose into
-  their one statement (controller decision 176); a new statement shape gets a `GRAPH.EXPLAIN` on cpg-test first.
+  their one statement (controller decision 176). merge-filesystem's removals are its `entries` scope (controller
+  decision 178): FILE and DIRECTORY entries only, audited one entry per removal path from the rows the statement
+  returns. A new statement shape gets a `GRAPH.EXPLAIN` on cpg-test first.
 - FalkorStore is the GraphStore half only: its GraphSink half is `packages/engine/src/falkor-sink.ts`, because
   `@cpg/sink` depends on this package (a sink import here would be a cycle).
 - `test/support/` holds the FalkorDB integration harness (refuses any instance but cpg-test on 6381) and the
