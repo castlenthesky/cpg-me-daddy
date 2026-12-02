@@ -164,7 +164,26 @@ const first = extracted(FIRST, {
   ],
 });
 
-const SET = seal(util, shapes, odd, first);
+// wide.py (sabotage gap, sprint 78a mutant #11): points whose row and column digits run together the
+// same way, 1:23 and 12:3, and 2:11 beside an empty 21:1, so a point is its row AND its column.
+const WIDE = wsPath('wide.py');
+const wide = extracted(WIDE, {
+  nodes: [
+    node('MODULE', 'file:wide.py:MODULE:$root', WIDE, [0, 0, 13, 0], { name: 'wide' }),
+    node('METHOD', 'file:wide.py:METHOD:a', WIDE, [1, 19, 1, 30], { name: 'a' }, [1, 23, 1, 24]),
+    node('METHOD', 'file:wide.py:METHOD:b', WIDE, [12, 0, 12, 10], { name: 'b' }, [12, 3, 12, 4]),
+    node('METHOD', 'file:wide.py:METHOD:c', WIDE, [2, 7, 2, 20], { name: 'c' }, [2, 11, 2, 12]),
+  ],
+  symbols: ['`wide.py`/', '`wide.py`/a().', '`wide.py`/b().', '`wide.py`/c().'],
+  edges: [
+    defines('MODULE', 'file:wide.py:MODULE:$root', '`wide.py`/'),
+    defines('METHOD', 'file:wide.py:METHOD:a', '`wide.py`/a().'),
+    defines('METHOD', 'file:wide.py:METHOD:b', '`wide.py`/b().'),
+    defines('METHOD', 'file:wide.py:METHOD:c', '`wide.py`/c().'),
+  ],
+});
+
+const SET = seal(util, shapes, odd, first, wide);
 let built: DefinitionLookup | undefined;
 /** Built on first use, so a failure lands in each test rather than at file load. */
 function lookup(): DefinitionLookup {
@@ -248,6 +267,13 @@ describe('createDefinitionLookup: symbolAt (exact name-token start)', () => {
 
   it('a node that defines nothing is no candidate, even at its name token', () => {
     expect(lookup().symbolAt(ODD, 8, 4)).toBeUndefined();
+  });
+
+  it('a point is its row and its column: 1:23 and 12:3 are two points, and 21:1 is not 2:11', () => {
+    expect(lookup().symbolAt(WIDE, 1, 23)).toBe('`wide.py`/a().');
+    expect(lookup().symbolAt(WIDE, 12, 3)).toBe('`wide.py`/b().');
+    expect(lookup().symbolAt(WIDE, 2, 11)).toBe('`wide.py`/c().');
+    expect(lookup().symbolAt(WIDE, 21, 1)).toBeUndefined();
   });
 });
 
