@@ -1,9 +1,18 @@
-// SEAT (BMO-155, sprint 71b, controller decisions 177b and 179): the engine worker's side of the
+// REAL (BMO-155, sprint 71b, controller decisions 177b and 179): the engine worker's side of the
 // protocol (engine-protocol.ts), and the worker half of the watch backend proxy. engine-worker.ts runs
 // it on the worker's parentPort; tests run it on a MessageChannel port with a stand-in engine.
 
-import type { EngineConfig } from '@cpg/engine';
-import type { FromWorker, HostEngine, ToWorker, WatchBackend } from './engine-protocol';
+import type { EngineConfig, EngineSession, WatchRequest } from '@cpg/engine';
+import {
+  fromWireError,
+  fromWireWatchError,
+  toWireError,
+  type FromWorker,
+  type HostEngine,
+  type ToWorker,
+  type WatchBackend,
+  type WatchCapabilities,
+} from './engine-protocol';
 
 /** The worker's end of the channel: `parentPort`, or one port of a MessageChannel. */
 export interface ServerPort {
@@ -47,7 +56,144 @@ export function serveEngine(
   port: ServerPort,
   create: (config: EngineConfig, backend: WatchBackend) => HostEngine,
 ): void {
-  void port;
-  void create;
-  throw new Error('SEAT: serveEngine (BMO-155)');
+  const post = (message: FromWorker): void => {
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- MessagePort.postMessage takes no targetOrigin (Window's does).
+    port.postMessage(message);
+  };
+
+  let engine: (() => HostEngine) | undefined;
+  const sessions = new Map<number, EngineSession>();
+  const watches = new Map<number, AbortController>();
+  const rescans = new Map<number, () => void>();
+  const subs = new Map<number, (message: Extract<ToWorker, { readonly sub: number }>) => void>();
+  let nextListener = 0;
+  let nextSub = 0;
+
+  const opened = (sessionId: number): EngineSession => {
+    const session = sessions.get(sessionId);
+    if (session === undefined) throw new Error(`no open engine session ${String(sessionId)}`);
+    return session;
+  };
+
+  async function run(id: number, fn: (current: HostEngine) => Promise<FromWorker>): Promise<void> {
+    if (engine === undefined) return;
+    try {
+      post(await fn(engine()));
+    } catch (thrown: unknown) {
+      post({ type: 'failed', id, error: toWireError(thrown) });
+    }
+  }
+
+  const rescanFor = (id: number): NonNullable<WatchRequest['rescan']> => ({
+    subscribe(listener) {
+      const n = ++nextListener;
+      rescans.set(n, listener);
+      post({ type: 'subscribe', id, listener: n });
+      return () => {
+        if (rescans.delete(n)) post({ type: 'unsubscribe', id, listener: n });
+      };
+    },
+  });
+
+  const makeBackend = (capabilities: WatchCapabilities): WatchBackend => ({
+    capabilities,
+    subscribe(root, onEvents, options) {
+      const sub = ++nextSub;
+      const onError = options?.onError;
+      return new Promise((resolve, reject) => {
+        let closing: Promise<void> | undefined;
+        const close = (): Promise<void> =>
+          (closing ??= new Promise<void>((done, fail) => {
+            subs.set(sub, (m) => {
+              if (m.type !== 'backend-closed') return;
+              subs.delete(sub);
+              if (m.error === undefined) done();
+              else fail(fromWireError(m.error));
+            });
+            post({ type: 'backend-close', sub });
+          }));
+        subs.set(sub, (m) => {
+          if (m.type === 'backend-subscribed') {
+            subs.set(sub, (open) => {
+              if (open.type === 'backend-events') onEvents(open.events);
+              else if (open.type === 'backend-error') onError?.(fromWireWatchError(open.error));
+            });
+            resolve({ capabilities: m.capabilities, close });
+          } else if (m.type === 'backend-refused') {
+            subs.delete(sub);
+            reject(fromWireError(m.error));
+          }
+        });
+        const ignore = options?.ignore;
+        post({ type: 'backend-subscribe', sub, root, ...(ignore !== undefined ? { ignore } : {}) });
+      });
+    },
+  });
+
+  port.on('message', (message: ToWorker) => {
+    if ('sub' in message) {
+      subs.get(message.sub)?.(message);
+      return;
+    }
+    switch (message.type) {
+      case 'create':
+        if (engine !== undefined) return;
+        try {
+          const made = create(message.config, makeBackend(message.watch));
+          engine = () => made;
+        } catch (thrown: unknown) {
+          engine = () => {
+            throw thrown;
+          };
+        }
+        return;
+      case 'connect':
+        void run(message.id, async (current) => {
+          const session = await current.connect(message.target, { readOnly: message.readOnly });
+          sessions.set(message.id, session);
+          return { type: 'connected', id: message.id, target: session.target };
+        });
+        return;
+      case 'watch':
+        void run(message.id, async (current) => {
+          const session = opened(message.session);
+          const controller = new AbortController();
+          watches.set(message.id, controller);
+          try {
+            await current.watch(
+              message.rescan
+                ? { config: message.config, session, rescan: rescanFor(message.id) }
+                : { config: message.config, session },
+              (event) => post({ type: 'event', id: message.id, event }),
+              controller.signal,
+            );
+            return { type: 'done', id: message.id };
+          } finally {
+            watches.delete(message.id);
+          }
+        });
+        return;
+      case 'abort':
+        watches.get(message.id)?.abort();
+        return;
+      case 'rescan':
+        rescans.get(message.listener)?.();
+        return;
+      case 'inspect':
+        void run(message.id, async (current) => ({
+          type: 'inspected',
+          id: message.id,
+          payload: await current.inspect(opened(message.session), message.config),
+        }));
+        return;
+      case 'close':
+        void run(message.id, async () => {
+          const session = opened(message.session);
+          sessions.delete(message.session);
+          await session.close();
+          return { type: 'done', id: message.id };
+        });
+        return;
+    }
+  });
 }

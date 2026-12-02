@@ -1,17 +1,18 @@
-// SEAT (BMO-155, sprint 71b, controller decisions 177b and 179): the messages between the extension
+// REAL (BMO-155, sprint 71b, controller decisions 177b and 179): the messages between the extension
 // host and its engine worker, and how an error crosses them. Every message is plain data: postMessage
 // carries it by structured clone, which keeps no class and no function. The engine runs in the
 // worker; its watch backend (@parcel/watcher, a native addon) stays on the host's main thread, and the
 // worker's engine reaches it through the `backend-*` messages (decision 179).
 
-import type {
-  CpgEngine,
-  EngineConfig,
-  EngineDeps,
-  IndexConfig,
-  StoreTarget,
-  WatchEvent,
-  WatchRequest,
+import {
+  EngineError,
+  type CpgEngine,
+  type EngineConfig,
+  type EngineDeps,
+  type IndexConfig,
+  type StoreTarget,
+  type WatchEvent,
+  type WatchRequest,
 } from '@cpg/engine';
 import type { GraphPayload } from '@cpg/model';
 
@@ -122,8 +123,19 @@ export type FromWorker =
 
 /** `thrown` as a WireError (see there). */
 export function toWireError(thrown: unknown): WireError {
-  void thrown;
-  throw new Error('SEAT: toWireError (BMO-155)');
+  if (!(thrown instanceof Error)) {
+    return { name: 'Error', message: String(thrown), fields: {} };
+  }
+  const fields: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(thrown)) {
+    if (key !== 'name' && key !== 'message' && key !== 'stack') fields[key] = value;
+  }
+  return {
+    name: thrown.name,
+    message: thrown.message,
+    ...(thrown.stack !== undefined ? { stack: thrown.stack } : {}),
+    fields,
+  };
 }
 
 /**
@@ -132,18 +144,34 @@ export function toWireError(thrown: unknown): WireError {
  * so `engineFailureOf` reads its `failure`); any other is an `Error`.
  */
 export function fromWireError(wire: WireError): Error {
-  void wire;
-  throw new Error('SEAT: fromWireError (BMO-155)');
+  const error = new Error(wire.message);
+  if (wire.name === 'EngineError') Object.setPrototypeOf(error, EngineError.prototype);
+  Object.assign(error, wire.fields);
+  error.name = wire.name;
+  if (wire.stack !== undefined) error.stack = wire.stack;
+  return error;
 }
 
 /** `error` as data: `code`, `message`, `fatal`, `rescanRequired`, `path` when it has one, and `cause` as toWireError of it when it has one. */
 export function toWireWatchError(error: WatchError): WireWatchError {
-  void error;
-  throw new Error('SEAT: toWireWatchError (BMO-155)');
+  return {
+    code: error.code,
+    message: error.message,
+    fatal: error.fatal,
+    rescanRequired: error.rescanRequired,
+    ...(error.path !== undefined ? { path: error.path } : {}),
+    ...(error.cause !== undefined ? { cause: toWireError(error.cause) } : {}),
+  };
 }
 
 /** The WatchError a WireWatchError stands for: the same fields, and `cause` (when present) as fromWireError of it. */
 export function fromWireWatchError(wire: WireWatchError): WatchError {
-  void wire;
-  throw new Error('SEAT: fromWireWatchError (BMO-155)');
+  return {
+    code: wire.code,
+    message: wire.message,
+    fatal: wire.fatal,
+    rescanRequired: wire.rescanRequired,
+    ...(wire.path !== undefined ? { path: wire.path } : {}),
+    ...(wire.cause !== undefined ? { cause: fromWireError(wire.cause) } : {}),
+  };
 }
