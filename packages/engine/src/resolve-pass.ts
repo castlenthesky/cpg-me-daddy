@@ -9,6 +9,7 @@ import {
   sealExtractedFiles,
   type EdgeElement,
   type ExtractedFile,
+  type PropertyValue,
   type SymbolElement,
 } from '@cpg/extract';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
@@ -23,6 +24,7 @@ import {
   type Resolver,
   type ResolveReport,
 } from '@cpg/resolve';
+import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
 
 const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -159,8 +161,13 @@ export interface ResolveSummary {
 export type ResolvePassOutcome =
   | {
       readonly kind: 'resolved';
-      /** One entry per file of the set, in set order (path order). */
+      /** One entry per ExtractedFile of the set, in set order (path order); a HeldFile has none. */
       readonly files: ReadonlyMap<WorkspacePath, ResolvedFile>;
+      /**
+       * One entry per HeldFile of the set, in set order (BMO-157): the CompactResolution of the
+       * ResolvedFile the pass would give for that file's full extraction. `{}` with no HeldFile.
+       */
+      readonly compact: ReadonlyMap<WorkspacePath, CompactResolution>;
       /** The batch each file of the set was applied with (resolved now or held), in set order. */
       readonly batches: ReadonlyMap<WorkspacePath, ResolveBatch>;
       readonly summary: ResolveSummary;
@@ -193,7 +200,9 @@ export interface ResolvePassOptions {
 }
 
 /**
- * One resolve pass over `files`. Never throws or rejects. In order:
+ * One resolve pass over `files`. Never throws or rejects. A file is an ExtractedFile, or a HeldFile
+ * (one with no `nodes`: the watch's compact form of a file it does not extract now, BMO-157), which
+ * every step reads as `lookupFile(file)`. In order:
  * 1. `sealExtractedFiles(files)`. `failed` is `{ kind: 'failed', message: 'duplicate paths: <the
  *    duplicate paths joined by ', '>' }`.
  * 2. `sourceRoots` = `options.sourceRoots` when it is a list (as given), else `autoSourceRoots` of the
@@ -218,8 +227,8 @@ export interface ResolvePassOptions {
  *    held file's import sites, every pass.
  * 5. `applyResolutions(set, those batches in set order)`; `summary` from it and from one
  *    `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile says;
- *    `batches` the batch applied for each file (the held one when reused); `dependents` as its own
- *    doc says.
+ *    `batches` the batch applied for each file (the held one when reused); `compact` and
+ *    `dependents` as their own docs say.
  * 6. `await chain.close()`, whether the steps before it succeeded or not.
  * A throw or rejection anywhere from step 1 to step 6 (a link's open, resolve, status or close, or a
  * ChainResolver constructor refusal) is `{ kind: 'failed', message }` with the error's message (an
@@ -227,14 +236,21 @@ export interface ResolvePassOptions {
  * I/O of its own: only the links touch anything.
  */
 export async function runResolvePass(
-  files: readonly ExtractedFile[],
+  files: readonly (ExtractedFile | HeldFile)[],
   options: ResolvePassOptions,
 ): Promise<ResolvePassOutcome> {
   // REAL
   let chain: ChainResolver | undefined;
   let outcome: ResolvePassOutcome;
   try {
-    const sealed = sealExtractedFiles(files);
+    const heldPaths = new Set<WorkspacePath>();
+    const sealed = sealExtractedFiles(
+      files.map((file) => {
+        if ('nodes' in file) return file;
+        heldPaths.add(file.path);
+        return lookupFile(file);
+      }),
+    );
     if (sealed.kind === 'failed') {
       return { kind: 'failed', message: `duplicate paths: ${sealed.duplicatePaths.join(', ')}` };
     }
@@ -313,9 +329,47 @@ export async function runResolvePass(
       }
     }
 
+    const carrierByFile = new Map<
+      WorkspacePath,
+      Map<string, Readonly<Record<string, PropertyValue>>>
+    >();
+    if (heldPaths.size > 0) {
+      for (const [nodeId, props] of nodeProperties) {
+        const owner = fileByRefNodeId.get(nodeId);
+        if (owner === undefined || !heldPaths.has(owner)) continue;
+        const existing = carrierByFile.get(owner);
+        if (existing !== undefined) {
+          existing.set(nodeId, props);
+        } else {
+          carrierByFile.set(owner, new Map([[nodeId, props]]));
+        }
+      }
+    }
+
     const resolvedFiles = new Map<WorkspacePath, ResolvedFile>();
+    const compactFiles = new Map<WorkspacePath, CompactResolution>();
     for (const [path, file] of set.files) {
       const resolved = resolvedByFile.get(path) ?? [];
+      const heldFqns = new Set<string>(file.symbols.map((sym) => sym.fqn));
+      const carriedSymbols: SymbolElement[] = [];
+      for (const edge of resolved) {
+        const fqn = edge.to.key;
+        if (heldFqns.has(fqn)) continue;
+        const definerSymbol = symbolByFqn.get(fqn);
+        if (definerSymbol === undefined) continue;
+        heldFqns.add(fqn);
+        carriedSymbols.push(definerSymbol);
+      }
+
+      if (heldPaths.has(path)) {
+        compactFiles.set(path, {
+          carrier: carrierByFile.get(path) ?? new Map(),
+          carried: carriedSymbols,
+          resolved,
+        });
+        continue;
+      }
+
       const resolvedCallSources = new Set<string>();
       const resolvedCallPairs = new Set<string>();
       for (const edge of resolved) {
@@ -336,17 +390,6 @@ export async function runResolvePass(
                 (!resolvedCallSources.has(edge.from.key) &&
                   !resolvedCallPairs.has(JSON.stringify([edge.from.key, edge.to.key]))),
             );
-
-      const heldFqns = new Set<string>(file.symbols.map((sym) => sym.fqn));
-      const carriedSymbols: SymbolElement[] = [];
-      for (const edge of resolved) {
-        const fqn = edge.to.key;
-        if (heldFqns.has(fqn)) continue;
-        const definerSymbol = symbolByFqn.get(fqn);
-        if (definerSymbol === undefined) continue;
-        heldFqns.add(fqn);
-        carriedSymbols.push(definerSymbol);
-      }
 
       let carried = false;
       const nodes = file.nodes.map((node) => {
@@ -385,6 +428,7 @@ export async function runResolvePass(
     outcome = {
       kind: 'resolved',
       files: resolvedFiles,
+      compact: compactFiles,
       batches: batchMap,
       summary,
       dependents,
