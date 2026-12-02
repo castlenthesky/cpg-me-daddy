@@ -36,6 +36,7 @@ import {
   compactFile,
   lookupFile,
   rebuildReplaceFile,
+  sliceMismatch,
   type CompactResolution,
   type HeldFile,
 } from './held-files';
@@ -804,6 +805,72 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
     expect(() => rebuildReplaceFile(held, { nodes: [], edges: [] }, none, 9)).toThrow(said(0, 0));
     // The same slice passes the check (so the refusals above are the check's, not another throw).
     expect(() => rebuildReplaceFile(held, slice, none, 9)).not.toThrow();
+  });
+
+  it('decision 197: sliceMismatch names the first row, in slice order, whose revision_id is not the held one (the FILE row too), before the counts', async () => {
+    const { memory, raws } = await indexed();
+    const raw = raws.get('pkg/core.py');
+    if (raw === undefined) throw new Error('pkg/core.py not extracted');
+    const held = compactFile(raw);
+    const slice = await memory.readFile(raw.path);
+    const none = { carrier: new Map(), carried: [], resolved: [] };
+    expect(sliceMismatch(held, slice)).toBeUndefined();
+    const at = (label: string, key: string, revision: string) =>
+      `held file pkg/core.py does not match the store: ${label} row ${key} is at revision ${revision}, held ${raw.revision_id}`;
+    type Row = (typeof slice.nodes)[number];
+    const restamp = (row: Row, revision: unknown): Row => ({
+      ...row,
+      properties: { ...row.properties, revision_id: revision },
+    });
+    const ahead = 'f'.repeat(64);
+    const fileRow = slice.nodes.find((n) => n.label === 'FILE');
+    const rows = slice.nodes.filter((n) => n.label !== 'FILE');
+    const first = rows[0];
+    const last = rows.at(-1);
+    if (fileRow === undefined || first === undefined || last === undefined || first === last)
+      throw new Error('pkg/core.py has no FILE row or fewer than two file-owned rows');
+    const only = (target: Row, revision: unknown) => ({
+      ...slice,
+      nodes: slice.nodes.map((n) => (n === target ? restamp(n, revision) : n)),
+    });
+    // FalkorDB down for the whole save: only the FILE row moved on.
+    expect(sliceMismatch(held, only(fileRow, ahead))).toBe(at('FILE', fileRow.key, ahead));
+    // Every row is checked, not only the first or the FILE row.
+    expect(sliceMismatch(held, only(first, ahead))).toBe(at(first.label, first.key, ahead));
+    expect(sliceMismatch(held, only(last, ahead))).toBe(at(last.label, last.key, ahead));
+    // A row with no revision_id does not match; nor does a revision_id of another type.
+    const { revision_id: _dropped, ...bare } = last.properties;
+    expect(
+      sliceMismatch(held, {
+        ...slice,
+        nodes: slice.nodes.map((n) => (n === last ? { ...n, properties: bare } : n)),
+      }),
+    ).toBe(at(last.label, last.key, 'none'));
+    expect(sliceMismatch(held, only(last, 7))).toBe(at(last.label, last.key, '7'));
+    // All rows ahead: the first in slice order is named.
+    const allAhead = { ...slice, nodes: slice.nodes.map((n) => restamp(n, ahead)) };
+    const head = slice.nodes[0];
+    if (head === undefined) throw new Error('empty slice');
+    expect(sliceMismatch(held, allAhead)).toBe(at(head.label, head.key, ahead));
+    // A revision is named before the counts: a row too few and the FILE row ahead.
+    expect(
+      sliceMismatch(held, {
+        ...slice,
+        nodes: only(fileRow, ahead).nodes.filter((n) => n.key !== first.key),
+      }),
+    ).toBe(at('FILE', fileRow.key, ahead));
+    // The counts' message is rebuildReplaceFile's, unchanged.
+    const extractorEdges = raw.edges.length - held.calls.length;
+    expect(sliceMismatch(held, { nodes: [], edges: [] })).toBe(
+      `held file pkg/core.py does not match the store: 0 file-owned rows and 0 extractor edges, held ${String(raw.nodes.length)} and ${String(extractorEdges)}`,
+    );
+    // rebuildReplaceFile refuses a revision mismatch with the same message.
+    expect(() => rebuildReplaceFile(held, only(fileRow, ahead), none, 9)).toThrow(
+      at('FILE', fileRow.key, ahead),
+    );
+    expect(() => rebuildReplaceFile(held, only(first, ahead), none, 9)).toThrow(
+      at(first.label, first.key, ahead),
+    );
   });
 
   it("round two (review A6): decisions 139 and 123's drop rule, on resolver answers python-path never gives", async () => {

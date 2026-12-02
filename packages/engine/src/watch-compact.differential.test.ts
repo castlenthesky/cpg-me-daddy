@@ -400,7 +400,7 @@ describe('the compact held form writes what the full one wrote (BMO-157)', () =>
     expect(Object.entries(total).filter(([, n]) => n === 0)).toEqual([]);
   }, 120_000);
 
-  it('round two (review A9): a dependent whose store slice does not match its held file is never written; the batch is retried, then reported degraded', async () => {
+  it('round two (review A9), as decision 197 amends it: a dependent whose store slice does not match its held file is never written, and the batch is not degraded', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cpg-compact-'));
     roots.push(root);
     await writeFile(join(root, 'a.py'), 'def f():\n    return 1\n');
@@ -443,16 +443,29 @@ describe('the compact held form writes what the full one wrote (BMO-157)', () =>
       entry: 'file',
       observedAt: Date.now(),
     });
-    await until(() => events.some(degraded), 'the degraded warning');
-    expect(events.filter((e) => e.kind === 'batch')).toEqual([]);
+    await until(() => events.some(mismatch), 'the warning naming b.py');
+    // The batch is written and emitted as any other (a.py's save), never reported degraded.
+    expect(events.filter((e) => e.kind === 'warning' && e.message.includes('not written'))).toEqual(
+      [],
+    );
+    expect(
+      events.flatMap((e) =>
+        e.kind === 'batch' ? e.changes.map((c) => `${c.kind} ${c.path}`) : [],
+      ),
+    ).toEqual(['changed a.py']);
     expect(
       writes.slice(mark).filter((op) => op.kind === 'replace-file' && op.file === bPath),
     ).toEqual([]);
   }, 30_000);
 });
 
-const degraded = (e: WatchEvent): boolean =>
-  e.kind === 'warning' && e.message.includes('held file b.py does not match the store');
+// Decision 197: the watch says it did not rebuild the file, and that a rescan re-delivers it. (Here the
+// store was changed behind the watch's back, so the session already knows b.py's bytes and that
+// rescan finds nothing; watch-degraded.test.ts has the degraded path, where it re-delivers b.py.)
+const mismatch = (e: WatchEvent): boolean =>
+  e.kind === 'warning' &&
+  e.message.includes('held file b.py does not match the store') &&
+  e.message.includes('not rebuilt, a rescan re-delivers it');
 
 function workspacePath(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
