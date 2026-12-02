@@ -48,13 +48,13 @@ interface SiteOutcome {
  * site (a site with no reason adds no reason count); `byResolver[resolvedBy]` every answered one.
  *
  * An answer of rank >= 2 (resolved, ambiguous, external) names a symbol by `target.fqn` when it has
- * a target (the target wins, never falling back to `definition`), else by
- * `symbolAt(definition.filePath, row, column)`. It yields an edge only when that fqn exists
- * (`hasSymbol`, INV-13) and the site's kind is `call`, `import`, or a `base` whose status is
- * `resolved` or `external` (an `ambiguous` base yields none, controller decision 126); otherwise it
- * counts in `droppedNoSymbol` (INV-26), and its status stays what the answer said. A `receiver` or
- * `receiver-type` answer never yields an edge in v1 (neither edge type is admitted) and never touches
- * a call's edge. An answer of rank <= 1 yields nothing.
+ * a target (the target wins, never falling back to `definition`), else by the exact
+ * `symbolAt(definition.filePath, row, column)` (controller decision 193). It yields an edge only
+ * when that fqn exists (`hasSymbol`, INV-13) and the site's kind is `call`, `import`, or a `base`
+ * whose status is `resolved` or `external` (an `ambiguous` base yields none, controller decision
+ * 126); otherwise it counts in `droppedNoSymbol` (INV-26), and its status stays what the answer
+ * said. A `receiver` or `receiver-type` answer never yields an edge in v1 (neither edge type is
+ * admitted) and never touches a call's edge. An answer of rank <= 1 yields nothing.
  *
  * - call: CALLS from the CALL (`site.nodeId`, by id) to the SYMBOL (by fqn), properties
  *   `{ status, reason?, confidence, resolvedBy }` (reason only when the answer has one).

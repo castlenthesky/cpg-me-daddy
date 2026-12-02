@@ -102,8 +102,9 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *    is the classified child's (a whole `decorated_definition`, decision 107). It gets a DECLARES edge
  *    from its container, a SYMBOL whose descriptors are its container's plus its own (TYPE_DECL `type`,
  *    METHOD `method`, MEMBER `term`), and a DEFINES edge to it:
- *    - TYPE_DECL: properties `{ name, kind, exported, status: 'ready', structural, docstring_head? }`;
- *      SYMBOL kind `class`. Then its header ERRORs and body are walked as a container.
+ *    - TYPE_DECL: properties `{ name, kind, exported, status: 'ready', structural, docstring_head? }`,
+ *      and nameRange = `info.nameNode`'s range when given (decision 193); SYMBOL kind `class`. Then
+ *      its header ERRORs and body are walked as a container.
  *    - METHOD: properties `{ name, kind, signature, params_count: params.length, exported, async,
  *      status: 'ready', docstring_head? }`, and nameRange = `info.nameNode`'s range when given (decision
  *      113); SYMBOL kind `method` in a TYPE_DECL, `function` in the MODULE. Then one PARAM per param in
@@ -112,11 +113,13 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      decision 114), a HAS_PARAM edge from the METHOD, no SYMBOL (decision 91). Its body is not walked
  *      (Pass B; nested named declarations are never descended, decision 92).
  *    - MEMBER: properties `{ name, type_text?, visibility?, all_names? }` (all_names: a literal
- *      module-level `__all__`'s names, decision 134); SYMBOL kind `variable`. Its value is not walked
- *      (Pass B). When `info.moreNames` is present (decision 137), one more MEMBER per entry right
- *      after it, in order, each the MEMBER of `{ declares: 'MEMBER', name: entry, typeText? }` (the
- *      first's typeText; no value, no allNames) with the same range, each its own Pass B input after
- *      the first's, so Pass B walks the initializer once.
+ *      module-level `__all__`'s names, decision 134), and nameRange = `info.nameNode`'s range when
+ *      given (decision 193); SYMBOL kind `variable`. Its value is not walked (Pass B). When
+ *      `info.moreNames` is present (decision 137), one more MEMBER per entry right after it, in order,
+ *      each the MEMBER of `{ declares: 'MEMBER', name: entry, nameNode?, typeText? }` (entry k of
+ *      `info.moreNameNodes` when given, decision 193; the first's typeText; no value, no allNames)
+ *      with the same range, each its own Pass B input after the first's, so Pass B walks the
+ *      initializer once.
  *    A property marked `?` is present only when its info field is. Each TYPE_DECL, METHOD and MEMBER
  *    (each MEMBER of `moreNames` too) also gets `import_fallback: true`, last, when an entry of
  *    `adapter.importFallbacks(root)` (asked once per file, never for an ERROR root; controller
@@ -277,6 +280,7 @@ export function walkFile(
       revision_id,
       tier: 'structural',
       range: nodeRange(node),
+      ...(info.nameNode !== undefined ? { nameRange: nodeRange(info.nameNode) } : {}),
       properties: {
         name: info.name,
         kind: info.kind,
@@ -389,6 +393,7 @@ export function walkFile(
       revision_id,
       tier: 'structural',
       range: nodeRange(node),
+      ...(info.nameNode !== undefined ? { nameRange: nodeRange(info.nameNode) } : {}),
       properties: {
         name: info.name,
         ...(info.typeText !== undefined ? { type_text: info.typeText } : {}),
@@ -469,10 +474,12 @@ export function walkFile(
             containerId: ctx.parentId,
             declared: emitMember(child, info, ctx),
           });
-          for (const name of info.moreNames ?? []) {
+          for (const [index, name] of (info.moreNames ?? []).entries()) {
+            const nameNode = info.moreNameNodes?.[index];
             const extra: MemberInfo = {
               declares: 'MEMBER',
               name,
+              ...(nameNode !== undefined ? { nameNode } : {}),
               ...(info.typeText !== undefined ? { typeText: info.typeText } : {}),
             };
             visited.push({

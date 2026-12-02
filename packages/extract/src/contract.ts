@@ -296,7 +296,7 @@ export interface TypeDeclInfo {
   readonly name: string;
   /**
    * The name token (the class's `name` field): the TYPE_DECL's nameRange, written as `name_range`
-   * (controller decision 193). SEAT (BMO-156 RED): the Python adapter does not set it yet.
+   * (controller decision 193).
    */
   readonly nameNode?: SyntaxNode;
   readonly kind: TypeDeclKind;
@@ -348,7 +348,7 @@ export interface MemberInfo {
   readonly name: string;
   /**
    * The name token of `name` (the target identifier, or a `type` alias's name): the MEMBER's
-   * nameRange, written as `name_range` (controller decision 193). SEAT (BMO-156 RED): not set yet.
+   * nameRange, written as `name_range` (controller decision 193).
    */
   readonly nameNode?: SyntaxNode;
   readonly typeText?: string;
@@ -368,7 +368,7 @@ export interface MemberInfo {
   readonly moreNames?: readonly string[];
   /**
    * The name token of each `moreNames` entry, entry k for the k-th (decision 193): each such MEMBER's
-   * nameRange. Present exactly when `moreNames` is. SEAT (BMO-156 RED): not set yet.
+   * nameRange. Present exactly when `moreNames` is.
    */
   readonly moreNameNodes?: readonly SyntaxNode[];
 }
