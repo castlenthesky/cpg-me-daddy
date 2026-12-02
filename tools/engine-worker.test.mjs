@@ -109,7 +109,7 @@ function start() {
 const isEvent = (id, kind) => (message) =>
   message.type === 'event' && message.id === id && message.event.kind === kind;
 
-/** create, connect as call 1, watch as call 2 on `root`, up to its ready. */
+/** create, connect as call 1, watch as call 2 on `root`, up to its ready; `warnings` are ready's. */
 async function watching(root) {
   const w = start();
   w.send({ type: 'create', config: CONFIG, watch: CAPS });
@@ -119,7 +119,7 @@ async function watching(root) {
   const toReady = await w.until(isEvent(2, 'ready'));
   expect(toReady.every((message) => message.type === 'event' && message.id === 2)).toBe(true);
   expect(toReady.at(-1)?.event).toMatchObject({ kind: 'ready', root, graphSeq: 0 });
-  return w;
+  return { ...w, warnings: toReady.at(-1)?.event.report.warnings };
 }
 
 describe('the engine worker entry (BMO-155, decision 179)', () => {
@@ -154,6 +154,16 @@ describe('the engine worker entry (BMO-155, decision 179)', () => {
         .filter((node) => node.type === 'FILE')
         .map((node) => node.data.path);
       expect(files).toEqual(expect.arrayContaining(['a.py', 'pkg/b.py', 'c.py']));
+      // Sprint 77 (sprint 73's stop-list): the worker parses through the native addon, which napi loads
+      // per thread, and a failed load there would leave only FILE nodes and a warning. The code tier
+      // comes back: one MODULE per python file (04-schema.yaml's MODULE id), and the index said nothing.
+      const modules = inspected.payload.nodes
+        .filter((node) => node.type === 'MODULE')
+        .map((node) => node.id);
+      expect(new Set(modules)).toEqual(
+        new Set(['file:a.py:MODULE:$root', 'file:pkg/b.py:MODULE:$root', 'file:c.py:MODULE:$root']),
+      );
+      expect(w.warnings).toEqual([]);
 
       w.send({ type: 'abort', id: 2 });
       const toDone = await w.until((message) => message.type === 'done' && message.id === 2);
