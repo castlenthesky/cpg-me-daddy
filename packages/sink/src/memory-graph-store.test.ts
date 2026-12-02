@@ -705,3 +705,63 @@ describe('merge-filesystem and readFile in place, round two (BMO-153 part 2)', (
     });
   });
 });
+
+// After the implementation (sabotage #37, #42, #47): a held edge of another type between a link's
+// ends, and two FILE copies of one path. Expected values from master's merge-filesystem (a triple
+// includes the type) and master's reads (FILE copies in node order; the last one's revision wins).
+const fileA = (revision: string): GraphNode => ({
+  id: 'file:a.py',
+  type: 'FILE',
+  data: { path: 'a.py', revision_id: revision },
+});
+const otherA = (revision: string): GraphNode => ({
+  id: 'file:other',
+  type: 'FILE',
+  data: { path: 'a.py', revision_id: revision },
+});
+
+describe('merge-filesystem and the reads, after sabotage (BMO-153 part 2)', () => {
+  const dirRoot: GraphNode = { id: 'dir:.', type: 'DIRECTORY', data: { path: '.' } };
+
+  it('writes a link whose ends another type of edge already joins', async () => {
+    const store = await opened();
+    await store.onSnapshot(
+      {
+        seq: 0,
+        nodes: [dirRoot, fileA('r1')],
+        edges: [{ source: 'dir:.', target: 'file:a.py', type: 'CALLS' }],
+      },
+      { seq: 0, cause: 'initial' },
+    );
+    await store.write(mergeFs({ links: [link('.', 'FILE', 'a.py')] }));
+    expect(await heldTriples(store)).toEqual([
+      'dir:. CALLS file:a.py undefined',
+      'dir:. HAS_ENTRY file:a.py undefined',
+    ]);
+  });
+
+  it('reads two FILE copies of one path in node order, a re-merged one included', async () => {
+    const store = await opened();
+    await store.onSnapshot(
+      { seq: 0, nodes: [fileA('r1'), otherA('r2')], edges: [] },
+      { seq: 0, cause: 'initial' },
+    );
+    await store.write(mergeFs({ files: [fileRow('a.py', 'r3')] }));
+    expect(await store.fileStates()).toEqual([
+      { file: 'a.py', seq: -1, revision_id: 'r3', nodeCount: 0 },
+      { file: 'a.py', seq: -1, revision_id: 'r2', nodeCount: 0 },
+    ]);
+  });
+
+  it('judges a stale node against the last FILE of its path in node order', async () => {
+    const store = await opened();
+    const module = owned('m', 'MODULE', 'a.py', { revision_id: 'r1' });
+    await store.onSnapshot(
+      { seq: 0, nodes: [fileA('r1'), otherA('r2'), module], edges: [] },
+      { seq: 0, cause: 'initial' },
+    );
+    expect(await store.staleNodes()).toEqual([
+      { id: 'm', file: 'a.py', node_revision: 'r1', file_revision: 'r2' },
+    ]);
+  });
+});

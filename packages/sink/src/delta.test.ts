@@ -262,4 +262,17 @@ describe('assertDeltaEdgesHeld (INV-18, decision 169)', () => {
       expect(got).toMatchObject({ name: 'TypeError' });
     }
   });
+
+  // After the implementation (sabotage #70): the message names an untyped edge's type as empty, as
+  // assertDeltaWellFormed's text always has (`type=${edge.type ?? ''}`).
+  it('names an untyped dangling edge with an empty type', () => {
+    const d = parts({ addedEdges: [{ source: 'a', target: 'z' }] });
+    expect(outcome(() => assertDeltaEdgesHeld(d, (id) => prior.has(id), 'memory', 3))).toEqual({
+      name: 'SinkError',
+      kind: 'malformed',
+      message: 'dangling edge a -> z (type=)',
+      sinkId: 'memory',
+      seq: 3,
+    });
+  });
 });
