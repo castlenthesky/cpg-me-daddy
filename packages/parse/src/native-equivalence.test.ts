@@ -151,6 +151,10 @@ describe('the cases spike 66 found by hand (finding 2), pinned to web-tree-sitte
     const got = native.parse('python', source);
     const nativeMatch = got?.root.namedChildren[0];
     expect(at(nativeMatch?.childForFieldName('alternative') ?? null)).toBe(at(alternative ?? null));
+    // An override answer is a fresh node too (spike 66 finding 4).
+    expect(nativeMatch?.childForFieldName('alternative')).not.toBe(
+      nativeMatch?.childForFieldName('alternative'),
+    );
     want?.delete();
     got?.release();
     const t = tally();
@@ -182,7 +186,10 @@ describe('sources that stress positions, text and recovery', () => {
     ['CRLF and tabs', 'def f(a,\tb):\r\n\treturn a\r\n\r\nx = f(1, 2)\r\n'],
     ['non-ASCII and astral characters', 's = "héllo 😀 wörld"; café = 1\nt = "𝔘" + s  # ok ✓\n'],
     ['a lone surrogate and a NUL', `x = "\uD800" + "\0"\ny = 2\n`],
-    ['a MISSING close paren', 'print(1\nx = [1, 2\n'],
+    [
+      'unclosed brackets (ERROR recovery; web-tree-sitter makes no MISSING node)',
+      'print(1\nx = [1, 2\n',
+    ],
     ['deep nesting', `x = ${'['.repeat(300)}1${']'.repeat(300)}\n`],
     [
       'modern syntax',
@@ -205,6 +212,12 @@ describe('sources that stress positions, text and recovery', () => {
     const t = tally();
     compare(name, source, t);
     expect(t.problems).toEqual([]);
+  });
+
+  it("a MISSING ')' (web-tree-sitter: def f(: has one): zero differences", () => {
+    const t = tally();
+    compare('missing', 'def f(:\n', t);
+    expect([t.problems, t.missingNodes]).toEqual([[], 1]);
   });
 
   it('positions are UTF-16 code units, as web-tree-sitter gives them', () => {

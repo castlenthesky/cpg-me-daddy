@@ -15,7 +15,7 @@ import {
   NativeParserLoadError,
   type NativeParser,
 } from './native';
-import type { NativeSyntaxNode } from './native-node';
+import { NativeTable, type NativeSyntaxNode } from './native-node';
 
 /** Where `bun run build:native` puts the host's addon (tools/build-native.mjs). */
 const ADDON_DIR = join(__dirname, '../native/dist');
@@ -24,12 +24,49 @@ const HOST = `${process.platform}-${process.arch}`;
 const temp = mkdtempSync(join(tmpdir(), 'cpg-native-'));
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
-/** An object with every export the loader checks for, each a function; `without` leaves one out. */
-function fakeBinding(without?: string): Record<string, () => unknown> {
-  const binding: Record<string, () => unknown> = {};
+/**
+ * An object with every export the loader checks for, each a function; `without` leaves one out.
+ * Its languages differ from the real addon's, so a loader that does not ask the addon shows.
+ */
+function fakeBinding(without?: string): Record<string, unknown> {
+  const binding: Record<string, unknown> = {};
   for (const name of EXPORTS) if (name !== without) binding[name] = () => [];
-  if (without !== 'languages') binding['languages'] = () => ['python'];
+  if (without !== 'languages') binding['languages'] = () => ['python', 'starlark'];
   return binding;
+}
+
+/** The raw addon, as lib.rs exports it (round two: its own checks are called directly). */
+interface RawAddon {
+  kinds(language: string): string[];
+  fields(language: string): string[];
+  parse(language: string, source: string): number;
+  fill(table: Uint32Array): number[];
+}
+const isRaw = (value: unknown): value is RawAddon =>
+  typeof value === 'object' &&
+  value !== null &&
+  ['kinds', 'fields', 'parse', 'fill'].every((n) => typeof Reflect.get(value, n) === 'function');
+
+/** A parser over a fake addon whose parse answers `rows(source)` and whose fill records its table. */
+function recordingParser(rows: (source: string) => number) {
+  const tables: Uint32Array[] = [];
+  const binding = {
+    languages: () => ['python'],
+    kinds: () => ['module'],
+    fields: () => [''],
+    parse: (_language: string, source: string) => rows(source),
+    fill: (table: Uint32Array) => {
+      tables.push(table);
+      return [];
+    },
+  };
+  const parser = loadNativeParser({
+    dir: temp,
+    platform: 'linux',
+    arch: 'x64',
+    load: () => binding,
+  });
+  return { parser, tables };
 }
 
 /** loadNativeParser on a chosen host, recording what it asked `load` for. */
@@ -95,7 +132,7 @@ describe('the platform table (decision 170)', () => {
     ['darwin-arm64', 'cpg_parse.darwin-arm64.node'],
   ])('%s loads <dir>/%s, once, and nothing else', (host, file) => {
     const { attempt, files } = loadOn(host, temp, () => fakeBinding());
-    expect(attempt().languages).toEqual(['python']);
+    expect(attempt().languages).toEqual(['python', 'starlark']);
     expect(files).toEqual([join(temp, file)]);
   });
 });
@@ -136,11 +173,18 @@ describe('the directory and the file', () => {
     expect(missing(error, join(temp, 'cpg_parse.linux-x64-gnu.node'))).toEqual([]);
   });
 
+  it.each(EXPORTS)('an addon whose %s is not a function is load-failed', (name) => {
+    const { attempt } = loadOn('linux-x64', temp, () => ({ ...fakeBinding(), [name]: 123 }));
+    expect(caught(attempt)).toEqual(loadError('load-failed', 'linux-x64'));
+  });
+
   it.each([[undefined], [null], ['cpg_parse'], [42]])(
-    'a load answering %s is load-failed',
+    'a load answering %s is load-failed, naming the file',
     (value) => {
       const { attempt } = loadOn('linux-x64', temp, () => value);
-      expect(caught(attempt)).toEqual(loadError('load-failed', 'linux-x64'));
+      const error = caught(attempt);
+      expect(error).toEqual(loadError('load-failed', 'linux-x64'));
+      expect(missing(error, join(temp, 'cpg_parse.linux-x64-gnu.node'))).toEqual([]);
     },
   );
 
@@ -224,6 +268,24 @@ describe("the built addon on this host (bun run build:native's output)", () => {
     const statement = root?.namedChildren[0]?.namedChildren[0];
     expect(statement?.childForFieldName('left')).not.toBe(statement?.childForFieldName('left'));
     expect(statement?.childForFieldName('left')?.text).toBe('x');
+    expect(root?.children).not.toBe(root?.children);
+    expect(root?.children[0]).not.toBe(root?.children[0]);
+    tree?.release();
+  });
+
+  it("childForFieldName is null for a name the grammar lacks, for '', and on a leaf", () => {
+    const tree = parser.parse('python', 'x = 1\n');
+    const root = tree?.root;
+    const assignment = root?.namedChildren[0]?.namedChildren[0];
+    const left = assignment?.childForFieldName('left');
+    expect([
+      assignment?.type,
+      left?.type,
+      root?.childForFieldName(''),
+      root?.childForFieldName('no_such_field'),
+      assignment?.childForFieldName(''),
+      left?.childForFieldName('left'),
+    ]).toEqual(['assignment', 'identifier', null, null, null, null]);
     tree?.release();
   });
 
@@ -238,6 +300,21 @@ describe("the built addon on this host (bun run build:native's output)", () => {
     ]);
     expect(first?.root.namedChildren.map((n) => n.type)).toEqual(['expression_statement']);
     for (const tree of [first, second, third]) tree?.release();
+  });
+
+  it('releasing a tree with a table of its own leaves the shared one to the tree that holds it', () => {
+    const first = parser.parse('python', 'first = 1\n');
+    const second = parser.parse('python', 'def second(): pass\n');
+    second?.release();
+    const third = parser.parse('python', 'class Third: pass\n');
+    const spans = (tree: typeof first) =>
+      tree?.root.namedChildren.map((n) => `${n.type}@${n.startIndex}-${n.endIndex}`);
+    expect([spans(first), spans(third)]).toEqual([
+      ['expression_statement@0-9'],
+      ['class_definition@0-17'],
+    ]);
+    first?.release();
+    third?.release();
   });
 
   it('release is idempotent: a second release does not hand a live tree its table', () => {
@@ -265,5 +342,152 @@ describe("the built addon on this host (bun run build:native's output)", () => {
     const small = parser.parse('python', 'z = 9\n');
     expect(small?.root.namedChildren.map((n) => n.text)).toEqual(['z = 9']);
     small?.release();
+  });
+});
+
+describe('the shared table, seen through a recording addon', () => {
+  it('a released tree lends its table to the next parse; an unreleased one never does', () => {
+    const { parser, tables } = recordingParser(() => 10);
+    parser.parse('python', 'a')?.release();
+    const b = parser.parse('python', 'b');
+    parser.parse('python', 'c')?.release();
+    const d = parser.parse('python', 'd');
+    const [a, bt, c, dt] = tables;
+    expect([bt === a, c === bt, dt === bt, dt === c]).toEqual([true, false, false, false]);
+    expect(tables.map((t) => t.length >= 110)).toEqual([true, true, true, true]);
+    b?.release();
+    d?.release();
+  });
+
+  it('a file larger than the table grows it, and the grown table is lent again', () => {
+    const rows = new Map([
+      ['small', 10],
+      ['big', 100_000],
+      ['after', 20],
+    ]);
+    const { parser, tables } = recordingParser((source) => rows.get(source) ?? 0);
+    for (const source of ['small', 'big', 'after']) parser.parse('python', source)?.release();
+    const [small, big, after] = tables;
+    expect([(big?.length ?? 0) >= 1_100_000, big !== small, after === big]).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+});
+
+const spanOf = (n: NativeSyntaxNode | null) => (n === null ? 'null' : `${n.type}@${n.startIndex}`);
+const flagsOf = (n?: NativeSyntaxNode) => [
+  n?.isNamed,
+  n?.isMissing,
+  n?.isError,
+  n?.isExtra,
+  n?.hasError,
+];
+
+describe('NativeTable over a hand-built table (the layout lib.rs documents)', () => {
+  const NONE = 0xff_ff_ff_ff;
+  // kind | flags, field, parent, first child, next sibling, start/end index, start/end row and column.
+  // module "ab" (has_error) holds identifier "a" (field 1) then an ERROR "b" (field 2).
+  const rows = Uint32Array.from(
+    [
+      [0 | (1 << 16) | (1 << 20), 0, NONE, 1, NONE, 0, 2, 0, 0, 0, 2],
+      [1 | (1 << 16), 1, 0, NONE, 2, 0, 1, 0, 0, 0, 1],
+      [0xff_ff | (1 << 18), 2, 0, NONE, NONE, 1, 2, 3, 4, 5, 6],
+    ].flat(),
+  );
+  const grammar = {
+    kinds: ['module', 'identifier'],
+    fieldIds: new Map([
+      ['left', 1],
+      ['right', 2],
+      ['body', 3],
+    ]),
+  };
+  const FIELDS = ['left', 'right', 'body', 'nope', ''];
+
+  it('without overrides, a field is the first child that carries it, else null', () => {
+    const root = new NativeTable('ab', rows, grammar, []).node(0);
+    expect(FIELDS.map((f) => spanOf(root.childForFieldName(f)))).toEqual([
+      'identifier@0',
+      'ERROR@1',
+      'null',
+      'null',
+      'null',
+    ]);
+  });
+
+  it('an override answers first, the first triple for a key wins, and NONE is null', () => {
+    const root = new NativeTable('ab', rows, grammar, [0, 3, 2, 0, 3, 1, 0, 1, NONE]).node(0);
+    expect(FIELDS.map((f) => spanOf(root.childForFieldName(f)))).toEqual([
+      'null',
+      'ERROR@1',
+      'ERROR@1',
+      'null',
+      'null',
+    ]);
+  });
+
+  it('reads type, text, positions and flags from the row', () => {
+    const root = new NativeTable('ab', rows, grammar, []).node(0);
+    const error = root.children[1];
+    expect([root.type, root.hasError, root.isNamed, root.namedChildren.map(spanOf)]).toEqual([
+      'module',
+      true,
+      true,
+      ['identifier@0'],
+    ]);
+    expect([error?.type, error?.text, error?.startPosition, error?.endPosition]).toEqual([
+      'ERROR',
+      'b',
+      { row: 3, column: 4 },
+      { row: 5, column: 6 },
+    ]);
+    expect([flagsOf(error), flagsOf(root.children[0])]).toEqual([
+      [false, false, true, false, false],
+      [true, false, false, false, false],
+    ]);
+  });
+});
+
+describe("the addon's own checks (lib.rs), called directly", () => {
+  let raw: RawAddon | undefined;
+  beforeAll(() => {
+    loadNativeParser({
+      dir: ADDON_DIR,
+      load: (file) => {
+        const loaded: unknown = require(file);
+        if (isRaw(loaded)) raw = loaded;
+        return loaded;
+      },
+    });
+  });
+
+  it('an unknown language is an error naming it', () => {
+    expect(() => raw?.kinds('cobol')).toThrow(/cobol/);
+    expect(() => raw?.fields('cobol')).toThrow(/cobol/);
+    expect(() => raw?.parse('cobol', 'x = 1\n')).toThrow(/cobol/);
+  });
+
+  it("parse answers web-tree-sitter's descendantCount, and a second parse replaces an unfilled tree", () => {
+    // web-tree-sitter: 'x = 1\n' has 6 nodes, 'def f(): pass\n' 11.
+    expect(raw?.parse('python', 'x = 1\n')).toBe(6);
+    expect(raw?.parse('python', 'def f(): pass\n')).toBe(11);
+    const table = new Uint32Array(11 * 11);
+    expect(raw?.fill(table)).toEqual([]);
+    // The root row: no parent, indices 0 to the second source's length.
+    expect([table[2], table[5], table[6]]).toEqual([0xff_ff_ff_ff, 0, 14]);
+  });
+
+  it('fill frees the tree it wrote, so a second fill has none', () => {
+    raw?.parse('python', 'x = 1\n');
+    expect(raw?.fill(new Uint32Array(66))).toEqual([]);
+    // lib.rs fixes no wording for these errors: any message.
+    expect(() => raw?.fill(new Uint32Array(66))).toThrow(/./);
+  });
+
+  it('a table shorter than rows × 11 is an error', () => {
+    raw?.parse('python', 'x = 1\n');
+    expect(() => raw?.fill(new Uint32Array(65))).toThrow(/./);
   });
 });

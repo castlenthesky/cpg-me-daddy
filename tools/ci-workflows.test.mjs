@@ -24,6 +24,7 @@ function rustProblems(job, command) {
   const toolchain = at((step) => /^dtolnay\/rust-toolchain@[0-9a-f]{40}$/.test(step.uses ?? ''));
   const cache = at((step) => /^Swatinem\/rust-cache@v\d+\.\d+\.\d+$/.test(step.uses ?? ''));
   const run = at((step) => step.run === command);
+  const checkout = at((step) => step.uses?.startsWith('actions/checkout@'));
   const problems = [];
   if (toolchain < 0) problems.push('no dtolnay/rust-toolchain pinned by commit');
   else if (job.steps[toolchain].with?.toolchain !== '1.100.1')
@@ -33,6 +34,8 @@ function rustProblems(job, command) {
     problems.push('the cargo cache is not for packages/parse/native');
   if (run < 0) problems.push(`no step runs ${command}`);
   if (!(toolchain < cache && cache < run)) problems.push(`not toolchain, cache, then ${command}`);
+  // rust-cache keys on packages/parse/native/Cargo.lock, so the checkout comes first.
+  if (!(checkout >= 0 && checkout < cache)) problems.push('the cargo cache before the checkout');
   return problems;
 }
 
