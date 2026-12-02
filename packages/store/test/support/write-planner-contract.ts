@@ -312,6 +312,8 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
         const sweepAt = text.indexOf(sweep.cypher);
         const writeClause = /\b(CREATE|MERGE)\b/;
         expect(writeClause.test(text.slice(text.indexOf(fileScope), sweepAt))).toBe(writes);
+        // Round two (review 1.8): nothing is written before the guard and the file scope.
+        expect(text.slice(0, text.indexOf(fileScope))).not.toMatch(writeClause);
         expect(text.slice(sweepAt + sweep.cypher.length)).not.toMatch(writeClause);
       }
     });

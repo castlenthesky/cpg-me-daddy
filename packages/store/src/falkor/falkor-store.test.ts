@@ -343,20 +343,38 @@ describe('write: replace-file and delete-file', () => {
     ]);
   });
 
+  // Round two (review 1.2): values other than 1, summed over rows, and counts netted to 0.
   it('sums the scaffold over every row it is given (decision 196)', async () => {
     const { store } = await openStore((call) =>
       isFileRecordRead(call)
         ? {}
         : {
             data: [
-              { sweepScaffoldNodes: 1, sweepScaffoldEdges: 2 },
-              { sweepScaffoldNodes: 1, sweepScaffoldEdges: 3 },
+              { sweepScaffoldNodes: 2, sweepScaffoldEdges: 0 },
+              { sweepScaffoldNodes: 3, sweepScaffoldEdges: 5 },
             ],
-            meta: ['Nodes created: 9', 'Nodes deleted: 8', 'Relationships created: 7'],
+            meta: ['Nodes created: 5', 'Nodes deleted: 8', 'Relationships created: 5'],
           },
     );
     const receipt = await store.write(replaceFile(1));
-    expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual([7, 2, 6]);
+    expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual([0, 0, 3]);
+  });
+
+  // Round two (review 1.1): each column counts on its own; one that is no count nets nothing.
+  it.each([
+    ['the edges are not', { sweepScaffoldNodes: 2, sweepScaffoldEdges: -1 }, [2, 12, 4]],
+    ['the nodes are not', { sweepScaffoldNodes: null, sweepScaffoldEdges: 5 }, [4, 7, 6]],
+  ])('nets each scaffold column alone when %s a count (decision 196)', async (_what, row, net) => {
+    const { store } = await openStore((call) =>
+      isFileRecordRead(call)
+        ? {}
+        : {
+            data: [row],
+            meta: ['Nodes created: 4', 'Nodes deleted: 6', 'Relationships created: 12'],
+          },
+    );
+    const receipt = await store.write(replaceFile(1));
+    expect([receipt.nodesWritten, receipt.edgesWritten, receipt.nodesDeleted]).toEqual(net);
   });
 
   it.each([

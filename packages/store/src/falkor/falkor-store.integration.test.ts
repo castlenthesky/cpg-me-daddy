@@ -272,6 +272,12 @@ describe.skipIf(!available)('FalkorStore on a seeded graph (INV-25, decision 176
       );
     const target = "(:SYMBOL {fqn: 't', language: 'python', kind: 'variable'})";
     try {
+      // Round two (review 1.9): a bare anchor, with no edge, is refused on its own.
+      await graph.client.query('CREATE ()');
+      const bare = await refusal();
+      expect(bare).toContain('1 node(s) with no label: a sweep anchor was committed');
+      expect(bare).not.toContain('ALIAS_OF edge(s)');
+      await graph.client.query('MATCH (n) DELETE n');
       await graph.client.query(`CREATE (_a)-[:ALIAS_OF]->${target}`);
       const both = await refusal();
       expect(both).toContain('1 node(s) with no label: a sweep anchor was committed');
