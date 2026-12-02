@@ -35,6 +35,7 @@ import {
   type CodeTierFailure,
   type ReplaceFileOp,
 } from './code-tier';
+import { compactFile, rebuildReplaceFile, type FileSlice, type HeldFile } from './held-files';
 import type {
   IndexProgress,
   IndexReport,
@@ -66,10 +67,11 @@ export interface IndexRun {
   /** The `reported` set `failureWarnings` left after this index's code-tier warnings. */
   readonly reportedFailures: ReadonlySet<string>;
   /**
-   * Each extracted file as extracted, by path, in codeResults order (U6c.2a: seeds the watch's
-   * held extracted files for batch resolve passes). Empty for a dry run or an interrupted run.
+   * Each extracted file in its compact held form (`compactFile`), by path, in codeResults order
+   * (BMO-157: seeds the watch's held files for batch resolve passes, keeping no extraction's nodes
+   * or full edges). Empty for a dry run or an interrupted run.
    */
-  readonly extracted: ReadonlyMap<WorkspacePath, ExtractedFile>;
+  readonly heldFiles: ReadonlyMap<WorkspacePath, HeldFile>;
   /**
    * The ResolveBatch applied to each file by the index's resolve pass (`pass.batches` when it
    * resolved, else empty; empty for an interrupted run). Seeds the watch's held batches.
@@ -100,10 +102,12 @@ export interface WatchDeps {
   readonly nextWriteSeq: () => number;
   /** Runs one resolve pass over `files`, reusing `held` for files not named in `resolve` (U6c.2a). */
   readonly resolvePass: (
-    files: readonly ExtractedFile[],
+    files: readonly (ExtractedFile | HeldFile)[],
     held: ReadonlyMap<WorkspacePath, ResolveBatch>,
     resolve: ReadonlySet<WorkspacePath>,
   ) => Promise<ResolvePassOutcome>;
+  /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
+  readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
   /** Records the batch's resolve outcome and its last code-tier write seq for `verify()` (U6c.2a). */
   readonly recordResolve: (outcome: ResolvePassOutcome, throughSeq: number) => void;
 }
@@ -640,10 +644,10 @@ export function toCodeDelta(
  * 3. A rejected `createWatchSession`: `error` (a WatchError-shaped rejection, such as root-missing,
  *    is `workspace`; anything else `engine-rejected`), then `closed { reason: 'error' }`.
  *
- * The sink (decisions 62, 63, 80, 102; U6c.2a, BMO-50). `heldCode` is a HeldCode of
- * `IndexRun.heldCode`; beside it sit a held file map seeded from `IndexRun.extracted` and held
- * batches seeded from `IndexRun.resolved`. A batch with changes is written through `deps.write`,
- * each write awaited before the next:
+ * The sink (decisions 62, 63, 80, 102; U6c.2a, BMO-50; BMO-157). `heldCode` is a HeldCode of
+ * `IndexRun.heldCode`; beside it sit a held file map of compact `HeldFile`s seeded from
+ * `IndexRun.heldFiles` and held batches seeded from `IndexRun.resolved`. A batch with changes is
+ * written through `deps.write`, each write awaited before the next:
  * 1. First, before any write: `plan = planCodeWrites(changes, heldCode, deps.languageOf,
  *    deps.codeTier.covers)` and the merge-filesystem op `toBatchOp(changes, deps.languageOf)` (so a
  *    file change with no `revision_id` throws before anything is written).
@@ -658,19 +662,24 @@ export function toCodeDelta(
  *    `{ code: 'read-failed', message: the rejection's message }`; a failure writes nothing more for
  *    that file (its FILE row is written; the code tier it held stays held).
  * 5. When the batch wrote at least one delete-file or extracted at least one file: `files` = the
- *    held file map without the paths of this batch's delete-files, then each extracted file set
- *    over it by path; `outcome = await deps.resolvePass([...files.values()], heldBatches, new
- *    Set(the extracted files' paths))`. A failed outcome adds `resolve pass failed: <message>` to
- *    the batch's code warnings (emitted after the no-MODULE warnings).
+ *    held file map (`HeldFile`s) without the paths of this batch's delete-files, then each
+ *    extracted `ExtractedFile` set over it by path; `outcome = await deps.resolvePass(
+ *    [...files.values()], heldBatches, new Set(the extracted files' paths))`. A failed outcome adds
+ *    `resolve pass failed: <message>` to the batch's code warnings (emitted after the no-MODULE
+ *    warnings).
  * 6. For each collected extracted file, in plan order:
  *    `attachSourceFile(toWriteOp(r?.file ?? file, r?.resolved ?? [], deps.nextWriteSeq()))` is
  *    written with `r` from `outcome.files` when the pass resolved (no MODULE: the warning
  *    `code tier: <path>: no MODULE, so no SOURCE_FILE edge`, as index() gives).
- * 7. When the pass resolved, for each path of `outcome.dependents`, in order (U6c.2b: the held files
- *    the batch changed the answers of, none of them extracted now):
- *    `attachSourceFile(toWriteOp(r.file, r.resolved, deps.nextWriteSeq()))` is written with `r =
- *    outcome.files.get(path)`. Its `revision_id` is the held one, so the store applies it only when
- *    its resolve edges differ from what it holds (controller decision 138) and answers
+ * 7. When the pass resolved, for each path of `outcome.dependents`, in order (U6c.2b, BMO-157: the
+ *    held files the batch changed the answers of, none of them extracted now): `slice = await
+ *    deps.readFile(path)` is read from the built-in memory store right before building that
+ *    dependent's op (after the batch's earlier writes), then
+ *    `attachSourceFile(rebuildReplaceFile(heldFile, slice, parts, deps.nextWriteSeq()))` is written
+ *    with `heldFile = heldFiles.get(path)` and `parts = outcome.compact.get(path)` (a throw from
+ *    `readFile` or `rebuildReplaceFile` rejects the batch, which the session retries then reports
+ *    degraded). Its `revision_id` is the held one, so the store applies it only when its resolve
+ *    edges or carrier differ from what it holds (controller decision 138) and answers
  *    `revision-unchanged` otherwise. No no-MODULE warning (that was said when the file was written).
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
@@ -678,11 +687,11 @@ export function toCodeDelta(
  * batches). When every write has resolved and no stop has begun, the held state advances:
  * `heldCode` forgets each deleted file and holds each extracted file's written replace-file's
  * NodeElement ids (`ExtractedFile.nodes`; a dependent's ids are held already, its extraction
- * unchanged); the held file map forgets the deleted files' paths and sets each
- * extracted file; when a pass ran, held batches become `outcome.batches` when it resolved else an
- * empty map (so the next pass resolves every file), and `deps.recordResolve(outcome, the seq of the
- * batch's last delete-file or replace-file)` records the pass. An empty batch writes nothing. Then,
- * with `at = now()`:
+ * unchanged); the held file map forgets the deleted files' paths and sets `compactFile` of each
+ * extracted file (keeping no `ExtractedFile` after the batch); when a pass ran, held batches become
+ * `outcome.batches` when it resolved else an empty map (so the next pass resolves every file), and
+ * `deps.recordResolve(outcome, the seq of the batch's last delete-file or replace-file)` records
+ * the pass. An empty batch writes nothing. Then, with `at = now()`:
  * - the initial batch emits `ready { root: req.config.root, report, graphSeq: 0 }`, the first event
  *   (seq 0), and carries no deltas (what it wrote is in the snapshot a host reads after ready);
  * - every other batch emits `batch { cause: batch.cause, changes, write: { nodesWritten,
@@ -854,7 +863,7 @@ export async function runWatch(
           indexRun.walk.directories.map((dir) => dir.path),
         );
         const heldCode = new HeldCode(indexRun.heldCode);
-        const heldFiles = new Map<WorkspacePath, ExtractedFile>(indexRun.extracted);
+        const heldFiles = new Map<WorkspacePath, HeldFile>(indexRun.heldFiles);
         let heldBatches: ReadonlyMap<WorkspacePath, ResolveBatch> = new Map(indexRun.resolved);
         const reported = new Set<string>(indexRun.reportedFailures);
         let graphSeq = 0;
@@ -960,7 +969,7 @@ export async function runWatch(
               }
 
               if (deletedFiles.length > 0 || extracted.length > 0) {
-                const files = new Map<WorkspacePath, ExtractedFile>(heldFiles);
+                const files = new Map<WorkspacePath, ExtractedFile | HeldFile>(heldFiles);
                 for (const file of deletedFiles) {
                   files.delete(file);
                 }
@@ -1008,11 +1017,14 @@ export async function runWatch(
               if (resolveOutcome?.kind === 'resolved') {
                 for (const path of resolveOutcome.dependents) {
                   if (stop !== undefined) return;
-                  const resolved = resolveOutcome.files.get(path);
-                  if (resolved === undefined) continue;
+                  const parts = resolveOutcome.compact.get(path);
+                  const heldFile = heldFiles.get(path);
+                  if (parts === undefined || heldFile === undefined) continue;
+                  const slice = await deps.readFile(path);
+                  if (stop !== undefined) return;
                   const writeSeq = deps.nextWriteSeq();
                   const { op: repOp } = attachSourceFile(
-                    toWriteOp(resolved.file, resolved.resolved, writeSeq),
+                    rebuildReplaceFile(heldFile, slice, parts, writeSeq),
                   );
                   const receipt = await deps.write(repOp);
                   addReceipt(receipt);
@@ -1038,7 +1050,7 @@ export async function runWatch(
                 heldCode.hold(repOp.file, ids);
               }
               for (const entry of extracted) {
-                heldFiles.set(entry.path, entry.file);
+                heldFiles.set(entry.path, compactFile(entry.file));
               }
               if (resolveOutcome !== undefined && lastCodeSeq !== undefined) {
                 heldBatches =

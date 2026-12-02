@@ -59,6 +59,7 @@ import {
   type OpenFalkor,
 } from './falkor-session';
 import { createNullGraphStore } from './null-graph-store';
+import { compactFile, type HeldFile } from './held-files';
 import type {
   ConsumerSwitches,
   CpgEngine,
@@ -473,7 +474,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         // REAL
         heldCode: new Map(),
         reportedFailures,
-        extracted: new Map(),
+        heldFiles: new Map(),
         resolved: new Map(),
       };
     }
@@ -604,10 +605,10 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       })
       .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
-    const extracted = new Map<WorkspacePath, ExtractedFile>();
+    const heldFiles = new Map<WorkspacePath, HeldFile>();
     if (req.session !== null) {
       for (const file of extractedFiles) {
-        extracted.set(file.path, file);
+        heldFiles.set(file.path, compactFile(file));
       }
     }
 
@@ -630,7 +631,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       // REAL
       heldCode,
       reportedFailures,
-      extracted,
+      heldFiles,
       resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
     };
   }
@@ -740,6 +741,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               held,
               resolve,
             }),
+          readFile: (file) => memory.readFile(file),
           recordResolve,
           backend,
           now: readNow,

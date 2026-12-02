@@ -15,7 +15,7 @@ import type {
   SymbolElement,
 } from '@cpg/extract';
 import type { SourceRange, WorkspacePath } from '@cpg/model';
-import type { EdgeRow, NodeRow } from '@cpg/store';
+import { toWriteOp, type EdgeRow, type NodeRow } from '@cpg/store';
 import type { ReplaceFileOp } from './code-tier';
 
 /**
@@ -50,7 +50,7 @@ export interface HeldLookupNode {
 }
 
 /** One CALLS edge of an extraction (the extractor's I11 edge), with its index in `edges`. */
-export interface HeldCall {
+interface HeldCall {
   readonly index: number;
   readonly edge: EdgeElement;
 }
@@ -110,7 +110,72 @@ export interface FileSlice {
  * `nodes` or `edges` arrays.
  */
 export function compactFile(file: ExtractedFile): HeldFile {
-  throw new Error(`SEAT: compactFile(${file.path}) (BMO-157)`);
+  // REAL
+  const modules = new Set<string>();
+  for (const node of file.nodes) {
+    if (node.label === 'MODULE') modules.add(node.id);
+  }
+
+  const defines = new Map<string, string>();
+  const declared = new Set<string>();
+  const calls: HeldCall[] = [];
+  for (let i = 0; i < file.edges.length; i += 1) {
+    const edge = file.edges[i];
+    if (edge === undefined) continue;
+    if (edge.type === 'CALLS') {
+      calls.push({ index: i, edge });
+      continue;
+    }
+    if (edge.from.by !== 'id') continue;
+    if (edge.type === 'DEFINES' && edge.to.by === 'fqn') {
+      defines.set(edge.from.key, edge.to.key);
+    } else if (edge.type === 'DECLARES' && edge.to.by === 'id' && modules.has(edge.from.key)) {
+      declared.add(edge.to.key);
+    }
+  }
+
+  const lookup: HeldLookupNode[] = [];
+  for (const node of file.nodes) {
+    const isDeclared = declared.has(node.id);
+    const definedFqn = defines.get(node.id);
+    const nameProp = node.properties['name'];
+    const isDeclaredDunderAll = isDeclared && node.label === 'MEMBER' && nameProp === '__all__';
+    if (
+      node.label !== 'MODULE' &&
+      definedFqn === undefined &&
+      !(isDeclared && node.label === 'IMPORT') &&
+      !isDeclaredDunderAll
+    ) {
+      continue;
+    }
+    const allNamesProp = node.properties['all_names'];
+    lookup.push({
+      id: node.id,
+      label: node.label,
+      range: node.range,
+      ...(node.nameRange !== undefined ? { nameRange: node.nameRange } : {}),
+      ...(typeof nameProp === 'string' ? { name: nameProp } : {}),
+      ...(node.properties['import_fallback'] === true ? { importFallback: true } : {}),
+      ...(isDeclaredDunderAll && allNamesProp !== undefined ? { allNames: allNamesProp } : {}),
+      ...(definedFqn !== undefined ? { defines: definedFqn } : {}),
+      declared: isDeclared,
+    });
+  }
+
+  return {
+    path: file.path,
+    grammarId: file.grammarId,
+    revision_id: file.revision_id,
+    stats: file.stats,
+    elementDigest: file.elementDigest,
+    interfaceHash: file.interfaceHash,
+    symbols: file.symbols,
+    refSites: file.refSites,
+    lookup,
+    calls,
+    nodeCount: file.nodes.length,
+    edgeCount: file.edges.length,
+  };
 }
 
 /**
@@ -131,8 +196,76 @@ export function compactFile(file: ExtractedFile): HeldFile {
  * reads the same paths and ref sites, and `applyResolutions` reads the same CALLS sources.
  */
 export function lookupFile(held: HeldFile): ExtractedFile {
-  throw new Error(`SEAT: lookupFile(${held.path}) (BMO-157)`);
+  // REAL
+  const firstModuleId = held.lookup.find((entry) => entry.label === 'MODULE')?.id ?? '';
+  const nodes: NodeElement[] = held.lookup.map((entry) => ({
+    label: entry.label,
+    id: entry.id,
+    file: held.path,
+    revision_id: held.revision_id,
+    tier: 'structural',
+    range: entry.range,
+    ...(entry.nameRange !== undefined ? { nameRange: entry.nameRange } : {}),
+    properties: {
+      ...(entry.name !== undefined ? { name: entry.name } : {}),
+      ...(entry.importFallback === true ? { import_fallback: true } : {}),
+      ...(entry.allNames !== undefined ? { all_names: entry.allNames } : {}),
+    },
+  }));
+
+  const edges: EdgeElement[] = [];
+  for (const entry of held.lookup) {
+    if (entry.defines === undefined) continue;
+    edges.push({
+      type: 'DEFINES',
+      from: { by: 'id', label: entry.label, key: entry.id },
+      to: { by: 'fqn', label: 'SYMBOL', key: entry.defines },
+      properties: {},
+    });
+  }
+  for (const entry of held.lookup) {
+    if (!entry.declared) continue;
+    edges.push({
+      type: 'DECLARES',
+      from: { by: 'id', label: 'MODULE', key: firstModuleId },
+      to: { by: 'id', label: entry.label, key: entry.id },
+      properties: {},
+    });
+  }
+  for (const call of held.calls) {
+    edges.push(call.edge);
+  }
+
+  return {
+    path: held.path,
+    grammarId: held.grammarId,
+    revision_id: held.revision_id,
+    stats: held.stats,
+    elementDigest: held.elementDigest,
+    interfaceHash: held.interfaceHash,
+    nodes,
+    edges,
+    symbols: held.symbols,
+    refSites: held.refSites,
+  };
 }
+
+const OMIT_SLICE_NODE_PROPERTIES: ReadonlySet<string> = new Set([
+  'resolution_status',
+  'resolution_reason',
+  'target_module',
+  'file',
+  'revision_id',
+  'range',
+  'name_range',
+]);
+
+const SKIP_SLICE_EDGE_TYPES: ReadonlySet<EdgeRow['type']> = new Set([
+  'CALLS',
+  'IMPORTS',
+  'INHERITS_FROM',
+  'SOURCE_FILE',
+]);
 
 /**
  * A dependent's replace-file, rebuilt without its extraction (controller decisions 191a, 192):
@@ -171,7 +304,107 @@ export function rebuildReplaceFile(
   resolution: CompactResolution,
   seq: number,
 ): ReplaceFileOp {
-  throw new Error(
-    `SEAT: rebuildReplaceFile(${held.path}, ${String(slice.nodes.length)} rows, ${String(resolution.resolved.length)} edges, ${String(seq)}) (BMO-157)`,
+  // REAL
+  const fileOwnedRows = slice.nodes.filter((row) => row.label !== 'FILE');
+  const sliceExtractorEdges = slice.edges.filter((edge) => !SKIP_SLICE_EDGE_TYPES.has(edge.type));
+  const expectedExtractorEdges = held.edgeCount - held.calls.length;
+  if (
+    fileOwnedRows.length !== held.nodeCount ||
+    sliceExtractorEdges.length !== expectedExtractorEdges
+  ) {
+    throw new Error(
+      `held file ${held.path} does not match the store: ${String(fileOwnedRows.length)} file-owned rows and ${String(sliceExtractorEdges.length)} extractor edges, held ${String(held.nodeCount)} and ${String(expectedExtractorEdges)}`,
+    );
+  }
+
+  const resolvedCallSources = new Set<string>();
+  const resolvedCallPairs = new Set<string>();
+  for (const edge of resolution.resolved) {
+    if (edge.type !== 'CALLS') continue;
+    const edgeStatus = edge.properties['status'];
+    if (edgeStatus === 'resolved' || edgeStatus === 'external') {
+      resolvedCallSources.add(edge.from.key);
+    } else {
+      resolvedCallPairs.add(JSON.stringify([edge.from.key, edge.to.key]));
+    }
+  }
+
+  const callKept: boolean[] = [];
+  const keptCallEdges: EdgeElement[] = [];
+  for (const { edge } of held.calls) {
+    const keep =
+      !resolvedCallSources.has(edge.from.key) &&
+      !resolvedCallPairs.has(JSON.stringify([edge.from.key, edge.to.key]));
+    callKept.push(keep);
+    if (keep) keptCallEdges.push(edge);
+  }
+
+  const baseOp = toWriteOp(
+    {
+      path: held.path,
+      grammarId: held.grammarId,
+      revision_id: held.revision_id,
+      stats: held.stats,
+      elementDigest: held.elementDigest,
+      interfaceHash: held.interfaceHash,
+      nodes: [],
+      edges: keptCallEdges,
+      symbols: [...held.symbols, ...resolution.carried],
+      refSites: held.refSites,
+    },
+    resolution.resolved,
+    seq,
   );
+
+  const rebuiltSliceRows: NodeRow[] = fileOwnedRows.map((row) => {
+    const properties: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(row.properties)) {
+      if (OMIT_SLICE_NODE_PROPERTIES.has(key)) continue;
+      properties[key] = Array.isArray(value) ? [...value] : value;
+    }
+    const carrier = resolution.carrier.get(row.key);
+    if (carrier !== undefined) {
+      for (const [key, value] of Object.entries(carrier)) {
+        properties[key] = Array.isArray(value) ? [...value] : value;
+      }
+    }
+    if (row.properties['file'] !== undefined) properties['file'] = row.properties['file'];
+    if (row.properties['revision_id'] !== undefined) {
+      properties['revision_id'] = row.properties['revision_id'];
+    }
+    if (row.properties['range'] !== undefined) properties['range'] = row.properties['range'];
+    if (row.properties['name_range'] !== undefined) {
+      properties['name_range'] = row.properties['name_range'];
+    }
+    return { label: row.label, key: row.key, properties };
+  });
+
+  const edges: EdgeRow[] = [];
+  let callCursor = 0;
+  let keptCallRowCursor = 0;
+  let sliceCursor = 0;
+  for (let i = 0; i < held.edgeCount; i += 1) {
+    if (held.calls[callCursor]?.index === i) {
+      if (callKept[callCursor]) {
+        const callRow = baseOp.edges[keptCallRowCursor];
+        if (callRow !== undefined) edges.push(callRow);
+        keptCallRowCursor += 1;
+      }
+      callCursor += 1;
+    } else {
+      const sliceEdge = sliceExtractorEdges[sliceCursor];
+      if (sliceEdge !== undefined) edges.push(sliceEdge);
+      sliceCursor += 1;
+    }
+  }
+  for (let i = keptCallEdges.length; i < baseOp.edges.length; i += 1) {
+    const resolvedRow = baseOp.edges[i];
+    if (resolvedRow !== undefined) edges.push(resolvedRow);
+  }
+
+  return {
+    ...baseOp,
+    nodes: [...rebuiltSliceRows, ...baseOp.nodes],
+    edges,
+  };
 }

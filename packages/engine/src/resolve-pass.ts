@@ -9,6 +9,7 @@ import {
   sealExtractedFiles,
   type EdgeElement,
   type ExtractedFile,
+  type PropertyValue,
   type SymbolElement,
 } from '@cpg/extract';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
@@ -238,12 +239,17 @@ export async function runResolvePass(
   files: readonly (ExtractedFile | HeldFile)[],
   options: ResolvePassOptions,
 ): Promise<ResolvePassOutcome> {
-  // REAL; SEAT: a HeldFile input (BMO-157) reaches lookupFile, a SEAT until the implementation.
+  // REAL
   let chain: ChainResolver | undefined;
   let outcome: ResolvePassOutcome;
   try {
+    const heldPaths = new Set<WorkspacePath>();
     const sealed = sealExtractedFiles(
-      files.map((file) => ('nodes' in file ? file : lookupFile(file))),
+      files.map((file) => {
+        if ('nodes' in file) return file;
+        heldPaths.add(file.path);
+        return lookupFile(file);
+      }),
     );
     if (sealed.kind === 'failed') {
       return { kind: 'failed', message: `duplicate paths: ${sealed.duplicatePaths.join(', ')}` };
@@ -323,9 +329,47 @@ export async function runResolvePass(
       }
     }
 
+    const carrierByFile = new Map<
+      WorkspacePath,
+      Map<string, Readonly<Record<string, PropertyValue>>>
+    >();
+    if (heldPaths.size > 0) {
+      for (const [nodeId, props] of nodeProperties) {
+        const owner = fileByRefNodeId.get(nodeId);
+        if (owner === undefined || !heldPaths.has(owner)) continue;
+        const existing = carrierByFile.get(owner);
+        if (existing !== undefined) {
+          existing.set(nodeId, props);
+        } else {
+          carrierByFile.set(owner, new Map([[nodeId, props]]));
+        }
+      }
+    }
+
     const resolvedFiles = new Map<WorkspacePath, ResolvedFile>();
+    const compactFiles = new Map<WorkspacePath, CompactResolution>();
     for (const [path, file] of set.files) {
       const resolved = resolvedByFile.get(path) ?? [];
+      const heldFqns = new Set<string>(file.symbols.map((sym) => sym.fqn));
+      const carriedSymbols: SymbolElement[] = [];
+      for (const edge of resolved) {
+        const fqn = edge.to.key;
+        if (heldFqns.has(fqn)) continue;
+        const definerSymbol = symbolByFqn.get(fqn);
+        if (definerSymbol === undefined) continue;
+        heldFqns.add(fqn);
+        carriedSymbols.push(definerSymbol);
+      }
+
+      if (heldPaths.has(path)) {
+        compactFiles.set(path, {
+          carrier: carrierByFile.get(path) ?? new Map(),
+          carried: carriedSymbols,
+          resolved,
+        });
+        continue;
+      }
+
       const resolvedCallSources = new Set<string>();
       const resolvedCallPairs = new Set<string>();
       for (const edge of resolved) {
@@ -346,17 +390,6 @@ export async function runResolvePass(
                 (!resolvedCallSources.has(edge.from.key) &&
                   !resolvedCallPairs.has(JSON.stringify([edge.from.key, edge.to.key]))),
             );
-
-      const heldFqns = new Set<string>(file.symbols.map((sym) => sym.fqn));
-      const carriedSymbols: SymbolElement[] = [];
-      for (const edge of resolved) {
-        const fqn = edge.to.key;
-        if (heldFqns.has(fqn)) continue;
-        const definerSymbol = symbolByFqn.get(fqn);
-        if (definerSymbol === undefined) continue;
-        heldFqns.add(fqn);
-        carriedSymbols.push(definerSymbol);
-      }
 
       let carried = false;
       const nodes = file.nodes.map((node) => {
@@ -395,7 +428,7 @@ export async function runResolvePass(
     outcome = {
       kind: 'resolved',
       files: resolvedFiles,
-      compact: new Map(),
+      compact: compactFiles,
       batches: batchMap,
       summary,
       dependents,
