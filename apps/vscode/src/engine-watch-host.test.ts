@@ -315,6 +315,8 @@ describe('hostWatchBackend: end', () => {
     expect(h.watchHost.hear(subscribe(2, '/w'))).toBe(true);
     expect(h.watchHost.hear(close(1))).toBe(true);
     expect(h.watchHost.hear(close(7))).toBe(true);
+    // Round two (review): any other message is still not taken.
+    expect(h.watchHost.hear({ type: 'done', id: 1 })).toBe(false);
     await flush();
     expect([h.asked.length, a.closes, h.posted]).toEqual([1, 1, []]);
   });

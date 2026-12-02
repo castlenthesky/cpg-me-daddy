@@ -289,7 +289,17 @@ describe('createWorkerEngine: calls', () => {
     const { engine, worker } = fake();
     const foreign: EngineSession = { target: OPENED, close: () => Promise.resolve() };
     expect(await reasonOf(engine.inspect(foreign, SCOPE))).toBeInstanceOf(TypeError);
-    expect(worker.posted).toHaveLength(1);
+    // Round two (review): watch too, and a session another engine made.
+    const watching = engine.watch(
+      { config: WATCH, session: foreign },
+      () => {},
+      new AbortController().signal,
+    );
+    expect(await reasonOf(watching)).toBeInstanceOf(TypeError);
+    const other = fake();
+    const theirs = await connected(other.engine, other.worker);
+    expect(await reasonOf(engine.inspect(theirs, SCOPE))).toBeInstanceOf(TypeError);
+    expect([worker.posted.length, other.worker.posted.length]).toEqual([1, 2]);
   });
 
   it('the worker ends when no session is open and no connect is pending, after a close or a failed connect', async () => {
@@ -324,12 +334,60 @@ describe('createWorkerEngine: calls', () => {
     expect(worker.posted).toHaveLength(posted);
   });
 
+  it('two sessions open, or two connects pending: one ending is not enough (round two, review)', async () => {
+    const { engine, worker } = fake();
+    const one = await connected(engine, worker);
+    const two = await connected(engine, worker);
+    const closingOne = one.close();
+    worker.answer({ type: 'done', id: 3 });
+    await closingOne;
+    await tick();
+    expect(worker.terminated).toBe(0);
+    const closingTwo = two.close();
+    const refused = reasonOf(engine.connect(ASKED, { readOnly: false }));
+    const later = engine.connect(ASKED, { readOnly: true });
+    worker.answer({ type: 'done', id: 4 });
+    await closingTwo;
+    worker.answer({ type: 'failed', id: 5, error: { name: 'Error', message: 'no', fields: {} } });
+    expect(await refused).toMatchObject({ message: 'no' });
+    await tick();
+    expect(worker.terminated).toBe(0);
+    worker.answer({ type: 'connected', id: 6, target: OPENED });
+    const three = await later;
+    const reading = reasonOf(engine.inspect(three, SCOPE));
+    const watch = watched(engine, { config: WATCH, session: three });
+    const closingThree = three.close();
+    // A session is named by its own connect's id; readOnly is posted as given.
+    expect(worker.posted.slice(1)).toStrictEqual([
+      { type: 'connect', id: 1, target: ASKED, readOnly: false },
+      { type: 'connect', id: 2, target: ASKED, readOnly: false },
+      { type: 'close', id: 3, session: 1 },
+      { type: 'close', id: 4, session: 2 },
+      { type: 'connect', id: 5, target: ASKED, readOnly: false },
+      { type: 'connect', id: 6, target: ASKED, readOnly: true },
+      { type: 'inspect', id: 7, session: 6, config: SCOPE },
+      { type: 'watch', id: 8, session: 6, config: WATCH, rescan: false },
+      { type: 'close', id: 9, session: 6 },
+    ]);
+    worker.answer({ type: 'done', id: 9 });
+    await closingThree;
+    expect(worker.terminated).toBe(1);
+    expect(await reading).toHaveProperty('message', STOPPED);
+    await watch.done;
+  });
+
   it('a connect that fails with no session open ends the worker', async () => {
     const { engine, worker } = fake();
     const connecting = reasonOf(engine.connect(ASKED, { readOnly: false }));
     worker.answer({ type: 'failed', id: 1, error: { name: 'Error', message: 'no', fields: {} } });
     expect(await connecting).toMatchObject({ message: 'no' });
     expect(worker.terminated).toBe(1);
+    // Round two (review): the engine ended with the stop, not with the exit that follows it.
+    await tick();
+    expect(await reasonOf(engine.connect(ASKED, { readOnly: false }))).toHaveProperty(
+      'message',
+      STOPPED,
+    );
   });
 });
 
@@ -355,14 +413,23 @@ describe('createWorkerEngine: watch', () => {
     expect(watch.events).toEqual([READY, WARNING]);
   });
 
-  it('a failed answer rejects the watch', async () => {
+  it('a failed answer rejects the watch, which then drops its rescan listeners and its abort', async () => {
     const { engine, worker } = fake();
     const session = await connected(engine, worker);
+    const removed: string[] = [];
+    const rescan: RescanTrigger = { subscribe: () => () => removed.push('gone') };
+    const stop = new AbortController();
     const watching = reasonOf(
-      engine.watch({ config: WATCH, session }, () => {}, new AbortController().signal),
+      engine.watch({ config: WATCH, session, rescan }, () => {}, stop.signal),
     );
+    worker.answer({ type: 'subscribe', id: 2, listener: 1 });
     worker.answer({ type: 'failed', id: 2, error: { name: 'Error', message: 'lost', fields: {} } });
     expect(await watching).toMatchObject({ message: 'lost' });
+    // Round two (review): the end of the watch, by failed too.
+    expect(removed).toEqual(['gone']);
+    const posted = worker.posted.length;
+    stop.abort();
+    expect(worker.posted).toHaveLength(posted);
   });
 
   it('its signal posts abort once, at once when it has aborted already; none after the watch ends', async () => {
@@ -519,8 +586,8 @@ describe('createWorkerEngine: the worker ends unasked (no hang)', () => {
       expect(reason).toBeInstanceOf(Error);
       expect(reason).toHaveProperty('message', message);
     }
-    await session.close();
     const posted = worker.posted.length;
+    await session.close();
     const later = watched(engine, { config: WATCH, session });
     await later.done;
     expect(later.events).toStrictEqual([
@@ -531,11 +598,34 @@ describe('createWorkerEngine: the worker ends unasked (no hang)', () => {
     expect(worker.posted).toHaveLength(posted);
   });
 
-  it('an exit with no error before it: exited with its code', async () => {
+  it('a close pending when the worker ends resolves (round two, review)', async () => {
     const { engine, worker } = fake();
-    const connecting = reasonOf(engine.connect(ASKED, { readOnly: false }));
-    worker.exit(3);
-    expect(await connecting).toHaveProperty('message', 'the engine worker exited with code 3');
+    const session = await connected(engine, worker);
+    let settled = 'pending';
+    const closing = session.close().then(
+      () => {
+        settled = 'resolved';
+      },
+      () => {
+        settled = 'rejected';
+      },
+    );
+    expect(worker.posted.at(-1)).toStrictEqual({ type: 'close', id: 2, session: 1 });
+    worker.error('error', new Error('boom'));
+    await closing;
+    expect(settled).toBe('resolved');
+  });
+
+  it('an exit with no error before it: exited with its code, 0 too', async () => {
+    for (const code of [3, 0]) {
+      const { engine, worker } = fake();
+      const connecting = reasonOf(engine.connect(ASKED, { readOnly: false }));
+      worker.exit(code);
+      expect(await connecting).toHaveProperty(
+        'message',
+        `the engine worker exited with code ${String(code)}`,
+      );
+    }
   });
 
   it('a messageerror: stopped with its message, and the worker is terminated', async () => {
