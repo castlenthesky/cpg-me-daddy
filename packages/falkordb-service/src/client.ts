@@ -1,5 +1,6 @@
-// FalkorClient: one connection, one graph handle, the timing of everything that crosses it (U5.1.2;
-// ported from 27361a3 client.ts). It speaks RESP and measures; the meaning of a query lives elsewhere.
+// FalkorClient: one connection at a time, one graph handle, the timing of everything that crosses it
+// (U5.1.2; ported from 27361a3 client.ts). It speaks RESP and measures; the meaning of a query lives
+// elsewhere. It re-dials a connection the server dropped and bounds every reply wait (decision 181).
 // The `falkordb` driver is imported here and nowhere else. REAL: every export.
 
 import { FalkorDB, type Graph } from 'falkordb';
@@ -106,17 +107,29 @@ const EXEC_RE = /Query internal execution time:\s*([\d.]+)\s*milliseconds/;
  *   (socket.js:122-124). Kernel probes are invisible to an idle timer.
  * The driver swallows node-redis 'error' events: the in-flight command rejects with the same error.
  */
-function openDriver(config: FalkorConnectionConfig): Promise<FalkorDriver> {
-  // SEAT (sprint 74, decision 181)
-  return Promise.reject(
-    new Error(`SEAT: openDriver(${config.host}:${config.port}) lands in sprint 74 (decision 181)`),
-  );
+async function openDriver(config: FalkorConnectionConfig): Promise<FalkorDriver> {
+  // REAL
+  // A variable, not a literal: the falkordb typings omit reconnectStrategy, and the driver passes
+  // `socket` through to node-redis unchanged.
+  const socket = { host: config.host, port: config.port, reconnectStrategy: false };
+  const options = {
+    socket,
+    ...(config.password === undefined ? {} : { password: config.password }),
+  };
+  const db = await FalkorDB.connect(options);
+  // An EventEmitter with no 'error' listener would throw the event out of the process.
+  db.on('error', ignore);
+  return driverOver(db, db.selectGraph(config.graph), await db.connection);
+}
+
+/** Swallows a failure nobody waits on: the caller it concerns was already answered. */
+function ignore(): undefined {
+  return undefined;
 }
 
 /** The node-redis client under a FalkorDB handle. */
 type RedisConnection = Awaited<FalkorDB['connection']>;
 
-// oxlint-disable-next-line no-unused-vars -- REAL; openDriver (SEAT until sprint 74 lands) calls it.
 function driverOver(db: FalkorDB, graph: Graph, redis: RedisConnection): FalkorDriver {
   // REAL
   // The driver types params as its own QueryParams union (scalars, arrays, plain objects); a value
@@ -188,12 +201,60 @@ export class FalkorClient {
    *   is pending is never sent.
    * - Never resends: a command handed to a driver that then dies rejects with the driver's error.
    */
-  private send<R>(
-    _statementTimeoutMs: number | undefined,
-    _op: (driver: FalkorDriver) => Promise<R>,
+  private async send<R>(
+    statementTimeoutMs: number | undefined,
+    op: (driver: FalkorDriver) => Promise<R>,
   ): Promise<R> {
-    // SEAT (sprint 74, decision 181)
-    return Promise.reject(new Error('SEAT: FalkorClient.send lands in sprint 74 (decision 181)'));
+    // REAL
+    const boundMs = Math.max(this.replyWaitMs, 2 * (statementTimeoutMs ?? 0));
+    let expired = false;
+    let handedTo: FalkorDriver | undefined;
+    const run = async (): Promise<R> => {
+      const driver = await this.driverNow();
+      if (expired) throw new Error('the reply-wait bound expired before the connection opened');
+      handedTo = driver;
+      return op(driver);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expiry = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        expired = true;
+        void handedTo?.close().catch(ignore);
+        reject(
+          new Error(
+            `no reply from FalkorDB within ${boundMs} ms (the client's reply-wait timeout, C-STORE INV-19)`,
+          ),
+        );
+      }, boundMs);
+    });
+    try {
+      return await Promise.race([run(), expiry]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** The re-dial in flight, shared by every command waiting on it. */
+  private dialing: Promise<FalkorDriver> | undefined;
+
+  /** The current driver while it is open (or once the client is closed), else one shared re-dial. */
+  private driverNow(): FalkorDriver | Promise<FalkorDriver> {
+    if (this.closed || this.driver.isOpen()) return this.driver;
+    this.dialing ??= this.redial().finally(() => {
+      this.dialing = undefined;
+    });
+    return this.dialing;
+  }
+
+  /** Dials the next driver; one that lands after close() is closed and handed to nobody. */
+  private async redial(): Promise<FalkorDriver> {
+    const driver = await this.dial();
+    if (this.closed) {
+      await driver.close().catch(ignore);
+      throw new Error(`the FalkorDB client of ${this.graphName} closed while it re-dialled`);
+    }
+    this.driver = driver;
+    return driver;
   }
 
   /** Attaches both timings to a raw driver reply. */
@@ -276,10 +337,10 @@ export class FalkorClient {
    * one: client destroy(), socket.js:298-300). After close() nothing dials, and a dial still pending
    * when close() runs is closed when it lands.
    */
-  close(): Promise<void> {
-    // SEAT (sprint 74, decision 181)
-    return Promise.reject(
-      new Error(`SEAT: FalkorClient.close of ${this.graphName} lands in sprint 74 (decision 181)`),
-    );
+  async close(): Promise<void> {
+    // REAL
+    if (this.closed) return;
+    this.closed = true;
+    if (this.driver.isOpen()) await this.driver.close();
   }
 }
