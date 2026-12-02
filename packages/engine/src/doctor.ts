@@ -1,10 +1,10 @@
 // cpg doctor (U5.2.1): six checks, each a probe the engine is handed (DoctorProbes), so a test fakes
 // every one and nothing dials a port. Every failing check carries a remedy an INSTALLED user can act
-// on: a cpg command, a config key, an install link; never a repo-local script (C-CLI may_not). REAL,
-// except the `parser` check (sprint 82), which is a SEAT.
+// on: a cpg command, a config key, an install link; never a repo-local script (C-CLI may_not). REAL.
 
+import { DEFAULT_DOCKER_IMAGE } from '@cpg/falkordb-service';
 import { CPG_SCHEMA } from '@cpg/model';
-import type { ParseService } from '@cpg/parse';
+import { BUILTIN_LANGUAGES, NATIVE_ADDONS, type ParseService } from '@cpg/parse';
 import { TEST_HARNESS_PORT, type CpgStoreConfig, type OpenedCpgStore } from '@cpg/store';
 import type { OpenFalkor } from './falkor-session';
 import type { DoctorCheck, DoctorConfig, DoctorEnv, DoctorReport } from './port';
@@ -101,10 +101,15 @@ async function checkReachable(config: DoctorConfig, probes: DoctorProbes): Promi
   if (await probes.ping({ host, port, timeoutMs })) {
     return pass('store-reachable', `FalkorDB answers PING at ${host}:${port}`);
   }
+  // The image cpg's docker mode runs, published on the loopback as that mode does.
+  const remedy =
+    host === '127.0.0.1'
+      ? `start FalkorDB on 127.0.0.1:${port} (e.g. docker run -d --name cpg-falkordb -p 127.0.0.1:${port}:6379 ${DEFAULT_DOCKER_IMAGE}), or set store.falkor.host / store.falkor.port in cpg.config.yaml to a running instance`
+      : `start FalkorDB (${DEFAULT_DOCKER_IMAGE}) on ${host}:${port}, or set store.falkor.host / store.falkor.port in cpg.config.yaml to a running instance`;
   return fail(
     'store-reachable',
     `no FalkorDB answers PING at ${host}:${port} within ${timeoutMs} ms`,
-    `start FalkorDB on ${host}:${port} (e.g. docker run -d --name cpg-dev -p ${port}:6379 falkordb/falkordb), or set store.falkor.host / store.falkor.port in cpg.config.yaml to a running instance`,
+    remedy,
   );
 }
 
@@ -174,18 +179,37 @@ async function checkGraph(
   }
 }
 
+const PARSER_REMEDY = `reinstall cpg: its native parser ships for ${Object.keys(NATIVE_ADDONS).join(' and ')} only`;
+
 /**
- * SEAT (sprint 82, controller decision 199c): the `parser` check. It will start the parser through
- * `probes.startParser()`, call `ensureReady` with every BUILTIN_LANGUAGES id (registry order), and
- * dispose the service whatever happens. All ready: pass, the detail naming the addon file(s) its
+ * REAL (sprint 82, controller decision 199c): the `parser` check. It starts the parser through
+ * `probes.startParser()`, calls `ensureReady` with every BUILTIN_LANGUAGES id (registry order), and
+ * disposes the service it started whatever happens. All ready: pass, the detail naming the addon file(s) its
  * provenance() reports and the languages. Otherwise fail, the detail each distinct `<code>: <message>`
  * of the errors (a throw from startParser or ensureReady is its message), and a remedy an installed
  * user can act on: reinstall cpg, naming the platforms its native parser ships for (NATIVE_ADDONS).
  */
-function checkParser(_probes: DoctorProbes): Promise<DoctorCheck> {
-  return Promise.resolve(
-    unavailable('parser', 'SEAT: the parser check is not built yet (sprint 82)'),
-  );
+async function checkParser(probes: DoctorProbes): Promise<DoctorCheck> {
+  const languages = BUILTIN_LANGUAGES.map((lang) => lang.id);
+  let service: ParseService;
+  try {
+    service = probes.startParser();
+  } catch (error: unknown) {
+    return fail('parser', messageOf(error), PARSER_REMEDY);
+  }
+  try {
+    const errors = await service.ensureReady(languages);
+    if (errors.length > 0) {
+      const reasons = [...new Set(errors.map((e) => `${e.code}: ${e.message}`))];
+      return fail('parser', reasons.join('; '), PARSER_REMEDY);
+    }
+    const files = [...new Set(service.provenance().map((p) => p.origin))].join(', ');
+    return pass('parser', `${files} (${languages.join(', ')})`);
+  } catch (error: unknown) {
+    return fail('parser', messageOf(error), PARSER_REMEDY);
+  } finally {
+    service.dispose();
+  }
 }
 
 /** All six checks in DoctorCheckId order; graph-key and schema-version need a reachable store. */
