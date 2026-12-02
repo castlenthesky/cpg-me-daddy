@@ -19,7 +19,17 @@ import { createRequire, registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 
 // Real paths (review d1): require.resolve and the module cache answer with them.
 const REPO = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'));
@@ -39,6 +49,9 @@ const NATIVE_DIST = join(dirname(requireHere.resolve('@cpg/parse/package.json'))
 // the module object the built extension reads its Worker from, so a test can wrap that constructor.
 const threads = createRequire(import.meta.url)('node:worker_threads');
 const ENGINE_WORKER = join(REPO, 'apps', 'vscode', 'dist', 'engine-worker.js');
+// C-WATCH INV-3: packages/watch may not read the file system, so the composition root gives the parcel
+// backend node's realpath. This is the module object the built extension reads it from.
+const fsPromises = createRequire(import.meta.url)('node:fs/promises');
 
 class Uri {
   constructor(path) {
@@ -1099,6 +1112,19 @@ registerHooks({
       .split('\n')
       .filter((line) => line !== '');
     expect(new Set(resolved)).toEqual(new Set(['@cpg/engine']));
+  });
+
+  // Sprint 77, after the implementation (sabotage #45). macOS FSEvents reports real paths
+  // (/private/var/... for a root at /var/...), and the parcel backend maps them back onto the root
+  // only when it is given a realpath. Linux reports the root as given, so the case asks the backend's
+  // one realpath call for the watched root rather than a macOS event.
+  it("gives the watcher on this thread node's realpath, asked once for the watched root (C-WATCH INV-3)", async () => {
+    const realpath = vi.spyOn(fsPromises, 'realpath');
+    onTestFinished(() => realpath.mockRestore());
+    const { panel } = await opened();
+    writeFileSync(join(root, 'e.py'), '');
+    await until(() => ofType(panel, 'graph-delta').some(({ delta }) => delta.file === 'e.py'));
+    expect(realpath.mock.calls.filter(([path]) => String(path).startsWith(temp))).toEqual([[root]]);
   });
 
   it('ends when the extension is deactivated', async () => {
