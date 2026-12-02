@@ -268,18 +268,54 @@ const SKIP_SLICE_EDGE_TYPES: ReadonlySet<EdgeRow['type']> = new Set([
 ]);
 
 /**
+ * Why `slice` (the store's `readFile(held.path)`) cannot rebuild `held`'s replace-file, or
+ * `undefined` when it can (controller decisions 191a, 192, 197). The store holds the file at
+ * another revision than the watch does only after a degraded batch: the memory store applied part
+ * of a save whose batch then failed, and nothing else advanced (C-WATCH INV-22). In order:
+ * - Each row of `slice.nodes`, in order, FILE row included, must have `properties.revision_id ===
+ *   held.revision_id`. The first that does not gives `held file <path> does not match the store:
+ *   <label> row <key> is at revision <revision_id: as it is when a string, JSON otherwise, none when
+ *   absent>, held <held.revision_id>`.
+ * - The rows whose label is not FILE must number `held.nodeCount`, and the edges whose type is none
+ *   of CALLS, IMPORTS, INHERITS_FROM and SOURCE_FILE must number `held.edgeCount -
+ *   held.calls.length`. Otherwise: `held file <path> does not match the store: <rows> file-owned
+ *   rows and <edges> extractor edges, held <nodeCount> and <edgeCount - calls.length>`.
+ * Pure.
+ */
+export function sliceMismatch(held: HeldFile, slice: FileSlice): string | undefined {
+  // REAL
+  const said = `held file ${held.path} does not match the store`;
+  for (const row of slice.nodes) {
+    const revision = row.properties['revision_id'];
+    if (revision !== held.revision_id) {
+      const shown =
+        revision === undefined
+          ? 'none'
+          : typeof revision === 'string'
+            ? revision
+            : JSON.stringify(revision);
+      return `${said}: ${row.label} row ${row.key} is at revision ${shown}, held ${held.revision_id}`;
+    }
+  }
+  const rows = slice.nodes.filter((row) => row.label !== 'FILE').length;
+  const edges = slice.edges.filter((edge) => !SKIP_SLICE_EDGE_TYPES.has(edge.type)).length;
+  const heldEdges = held.edgeCount - held.calls.length;
+  if (rows !== held.nodeCount || edges !== heldEdges) {
+    return `${said}: ${String(rows)} file-owned rows and ${String(edges)} extractor edges, held ${String(held.nodeCount)} and ${String(heldEdges)}`;
+  }
+  return undefined;
+}
+
+/**
  * A dependent's replace-file, rebuilt without its extraction (controller decisions 191a, 192):
  * byte for byte the op `toWriteOp(file, resolution.resolved, seq)` (@cpg/store) of the ResolvedFile
  * the pass would give for the full extraction, where `slice` is the built-in memory store's
  * `readFile(held.path)`, read after the batch's earlier writes. Its rows and edges are those of the
  * file's last applied replace-file, in that op's order. SOURCE_FILE stays the caller's
  * (`attachSourceFile`).
- * - First, a check: the rows of `slice.nodes` whose label is not FILE must number `held.nodeCount`,
- *   and the edges of `slice.edges` whose type is none of CALLS, IMPORTS, INHERITS_FROM and
- *   SOURCE_FILE must number `held.edgeCount - held.calls.length`. Otherwise it throws `Error('held
- *   file <path> does not match the store: <rows> file-owned rows and <edges> extractor edges,
- *   held <nodeCount> and <edgeCount - calls.length>')`, so the batch rejects and is retried or
- *   reported degraded: a write the engine cannot stand behind is never made.
+ * - First, a check: when `sliceMismatch(held, slice)` gives a reason it throws `Error(reason)`, so
+ *   a write the engine cannot stand behind is never made. (The watch asks `sliceMismatch` first and
+ *   never rebuilds a file that fails it: controller decision 197.)
  * - `nodes`: for each row of `slice.nodes` whose label is not FILE, in order, `{ label, key,
  *   properties }` where `properties` is, in this key order: the row's own properties other than
  *   `resolution_status`, `resolution_reason`, `target_module`, `file`, `revision_id`, `range` and
@@ -305,17 +341,10 @@ export function rebuildReplaceFile(
   seq: number,
 ): ReplaceFileOp {
   // REAL
+  const mismatch = sliceMismatch(held, slice);
+  if (mismatch !== undefined) throw new Error(mismatch);
   const fileOwnedRows = slice.nodes.filter((row) => row.label !== 'FILE');
   const sliceExtractorEdges = slice.edges.filter((edge) => !SKIP_SLICE_EDGE_TYPES.has(edge.type));
-  const expectedExtractorEdges = held.edgeCount - held.calls.length;
-  if (
-    fileOwnedRows.length !== held.nodeCount ||
-    sliceExtractorEdges.length !== expectedExtractorEdges
-  ) {
-    throw new Error(
-      `held file ${held.path} does not match the store: ${String(fileOwnedRows.length)} file-owned rows and ${String(sliceExtractorEdges.length)} extractor edges, held ${String(held.nodeCount)} and ${String(expectedExtractorEdges)}`,
-    );
-  }
 
   const resolvedCallSources = new Set<string>();
   const resolvedCallPairs = new Set<string>();

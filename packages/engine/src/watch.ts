@@ -35,7 +35,13 @@ import {
   type CodeTierFailure,
   type ReplaceFileOp,
 } from './code-tier';
-import { compactFile, rebuildReplaceFile, type FileSlice, type HeldFile } from './held-files';
+import {
+  compactFile,
+  rebuildReplaceFile,
+  sliceMismatch,
+  type FileSlice,
+  type HeldFile,
+} from './held-files';
 import type {
   IndexProgress,
   IndexReport,
@@ -674,13 +680,21 @@ export function toCodeDelta(
  * 7. When the pass resolved, for each path of `outcome.dependents`, in order (U6c.2b, BMO-157: the
  *    held files the batch changed the answers of, none of them extracted now): `slice = await
  *    deps.readFile(path)` is read from the built-in memory store right before building that
- *    dependent's op (after the batch's earlier writes), then
- *    `attachSourceFile(rebuildReplaceFile(heldFile, slice, parts, deps.nextWriteSeq()))` is written
- *    with `heldFile = heldFiles.get(path)` and `parts = outcome.compact.get(path)` (a throw from
- *    `readFile` or `rebuildReplaceFile` rejects the batch, which the session retries then reports
- *    degraded). Its `revision_id` is the held one, so the store applies it only when its resolve
- *    edges or carrier differ from what it holds (controller decision 138) and answers
- *    `revision-unchanged` otherwise. No no-MODULE warning (that was said when the file was written).
+ *    dependent's op (after the batch's earlier writes), with `heldFile = heldFiles.get(path)` and
+ *    `parts = outcome.compact.get(path)`. When `sliceMismatch(heldFile, slice)` gives a reason
+ *    (controller decision 197: the store holds the file at another revision, or other counts, after
+ *    a degraded batch), nothing is written for that file: the warning `<reason>; not rebuilt, a
+ *    rescan re-delivers it` is emitted after the batch's resolve warnings, and the batch then calls
+ *    `session.rescan()` (disarming the countdown, as a rescan command does). The batch itself is
+ *    written, held and emitted as any other, never degraded by it. The rescan re-delivers the file as
+ *    a changed file: the session still holds its earlier revision, since the batch that wrote part of
+ *    it was degraded and advanced nothing (C-WATCH INV-22). It is the next batch unless a live window
+ *    was already queued. Otherwise `attachSourceFile(rebuildReplaceFile(heldFile, slice, parts,
+ *    deps.nextWriteSeq()))` is written (a throw from `readFile` rejects the batch, which the session
+ *    retries then reports degraded). Its `revision_id` is the held one, so the store applies it only
+ *    when its resolve edges or carrier differ from what it holds (controller decision 138) and
+ *    answers `revision-unchanged` otherwise. No no-MODULE warning (that was said when the file was
+ *    written).
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
@@ -886,6 +900,8 @@ export async function runWatch(
             const failures: CodeTierFailure[] = [];
             const noModuleWarnings: string[] = [];
             const resolveWarnings: string[] = [];
+            /** Decision 197: one warning per dependent its store slice could not rebuild. */
+            const redeliver: string[] = [];
             const extracted: {
               readonly change: number;
               readonly path: WorkspacePath;
@@ -1022,6 +1038,11 @@ export async function runWatch(
                   if (parts === undefined || heldFile === undefined) continue;
                   const slice = await deps.readFile(path);
                   if (stop !== undefined) return;
+                  const mismatch = sliceMismatch(heldFile, slice);
+                  if (mismatch !== undefined) {
+                    redeliver.push(`${mismatch}; not rebuilt, a rescan re-delivers it`);
+                    continue;
+                  }
                   const writeSeq = deps.nextWriteSeq();
                   const { op: repOp } = attachSourceFile(
                     rebuildReplaceFile(heldFile, slice, parts, writeSeq),
@@ -1069,6 +1090,15 @@ export async function runWatch(
               }
               for (const message of resolveWarnings) {
                 emit({ kind: 'warning', message }, at);
+              }
+              for (const message of redeliver) {
+                emit({ kind: 'warning', message }, at);
+              }
+              // Decision 197: a rescan re-delivers each such dependent as a changed file (the session
+              // still holds its earlier revision: the batch that wrote part of it was degraded).
+              if (redeliver.length > 0) {
+                disarm();
+                session?.rescan();
               }
             };
 
