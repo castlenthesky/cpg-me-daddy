@@ -392,6 +392,47 @@ function workersWith(preload) {
   return { made, restore };
 }
 let workerPreloads = 0;
+/**
+ * hideBuiltAddon inside each engine worker (controller decision 179 (3)): the engine parses there, so
+ * a spy on this thread proves nothing about it. The preload makes the worker's own process.dlopen
+ * refuse a .node under NATIVE_DIST, as a missing file would, and appends to `report` one line per load
+ * the worker attempts: `addon <file>` for a cpg_parse addon, `wasm <specifier>` for a web-tree-sitter
+ * or tree-sitter-wasm resolve, and `wasm <file>` for a .wasm read.
+ */
+function hideBuiltAddonInWorkers() {
+  const report = join(temp, 'loaded-in-worker.txt');
+  writeFileSync(report, '');
+  const preload = `
+const fs = require('node:fs');
+const { registerHooks, syncBuiltinESMExports } = require('node:module');
+const { fileURLToPath } = require('node:url');
+const note = (line) => fs.appendFileSync(${JSON.stringify(report)}, line + '\\n');
+const hidden = ${JSON.stringify(NATIVE_DIST + sep)};
+const dlopen = process.dlopen;
+process.dlopen = function (module, file, ...rest) {
+  if (String(file).includes('cpg_parse.')) note('addon ' + file);
+  if (String(file).startsWith(hidden)) throw new Error("Cannot find module '" + file + "'");
+  return dlopen.call(this, module, file, ...rest);
+};
+registerHooks({
+  resolve(specifier, context, next) {
+    if (/web-tree-sitter|tree-sitter-wasm/.test(specifier)) note('wasm ' + specifier);
+    return next(specifier, context);
+  },
+});
+const named = (file) => (file instanceof URL ? fileURLToPath(file) : String(file));
+const noting = (real) =>
+  function (file, ...rest) {
+    if (named(file).endsWith('.wasm')) note('wasm ' + named(file));
+    return real.call(this, file, ...rest);
+  };
+fs.readFileSync = noting(fs.readFileSync);
+fs.readFile = noting(fs.readFile);
+fs.promises.readFile = noting(fs.promises.readFile);
+syncBuiltinESMExports();
+`;
+  return { ...workersWith(preload), report };
+}
 /** What a page holds (sprint 26): its latest graph's node ids with each delta after it applied. */
 function picture(panel) {
   const graph = ofType(panel, 'graph').at(-1);
@@ -597,8 +638,12 @@ describe('the code tier parser', () => {
     expect(first[1].slice(-named.length)).toBe(named);
   });
 
+  // BMO-155 (decision 179 (3), sprint 77): the engine parses in its worker, so the addon is hidden and
+  // recorded there too. The worker loads the install's addon once, and never web-tree-sitter or a .wasm
+  // (decision 180c); this thread, which no longer runs the engine, loads no addon at all.
   it("parses with @cpg/parse's own addon hidden: the install's copy is the one loaded", async () => {
     const { loaded, restore } = hideBuiltAddon();
+    const inWorker = hideBuiltAddonInWorkers();
     try {
       const { seen, run } = activate(root, install, { cold: true });
       await run('cpg.openGraph');
@@ -616,8 +661,12 @@ describe('the code tier parser', () => {
           '`b.py`/',
         ]),
       );
-      expect([seen.errors, loaded]).toEqual([[], [join(install, GRAMMARS, ADDON)]]);
+      expect([seen.errors, loaded]).toEqual([[], []]);
+      expect(inWorker.made.map(({ filename }) => filename)).toEqual([ENGINE_WORKER]);
+      const said = readFileSync(inWorker.report, 'utf8');
+      expect(said).toBe(`addon ${join(install, GRAMMARS, ADDON)}\n`);
     } finally {
+      inWorker.restore();
       restore();
     }
   });
