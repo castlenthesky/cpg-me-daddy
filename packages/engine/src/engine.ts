@@ -754,24 +754,33 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     },
 
     async verify(
-      _session: EngineSession,
+      session: EngineSession,
       verifyConfig: VerifyConfig,
       expected: IndexReport | null,
     ): Promise<VerifyReport> {
-      // REAL; SEAT: _session is unused: verify reconciles the built-in memory store even when the
-      // falkor consumer is on. The U5 gate's "verify runs against Falkor" needs verifyStore to read a
-      // FalkorStore (MemoryStore.readShared has no FalkorDB twin yet): a later sprint.
+      // REAL for a memory session: the built-in memory store (VerifySource over its reads).
+      // SEAT (sprint 81, controller decision 198b): a session falkorSessions holds (read or write)
+      // verifies the FalkorStore it opened: asOfSeq -1 (no read), its fileStates, nodeKeys,
+      // staleNodes and readAll, id the write session's sink id else 'falkor', every store failure
+      // classified by storeFailure (C-CLI I-18).
       if (expected !== null) {
         throw new Error(
           'SEAT: verify against an expected IndexReport lands with its first caller (C-CLI Q9)',
         );
       }
+      if (falkorSessions.has(session)) {
+        throw new Error('SEAT: verify against FalkorDB (controller decision 198b)');
+      }
       return verifyStore(memory, verifyConfig, languageOf, resolveRecord);
     },
 
-    async inspect(_session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {
-      // REAL; SEAT: _session is unused: inspect reads the built-in memory store whole, also when
-      // the falkor consumer is on (a FalkorDB payload read is a later sprint).
+    async inspect(session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {
+      // REAL for a memory session: the built-in memory store whole (MemoryStore.readAll).
+      // SEAT (sprint 81, controller decision 198b): a session falkorSessions holds reads its
+      // FalkorStore whole (FalkorStore.readAll), failures classified by storeFailure.
+      if (falkorSessions.has(session)) {
+        throw new Error('SEAT: inspect against FalkorDB (controller decision 198b)');
+      }
       return memory.readAll();
     },
 

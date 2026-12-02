@@ -164,6 +164,7 @@ verifyGraphStoreContract(
         );
         return data[0]?.p;
       },
+      readAll: () => store.readAll(),
       async verify(): Promise<void> {
         await assertSchemaConformance(graph.client, { requireIndexes: true });
         await assertGraphInvariants(graph.client);
@@ -408,3 +409,45 @@ describe.skipIf(!available)(
     });
   },
 );
+
+// FalkorStore only (controller decision 198a): readAll's order rule and its paging on a real graph.
+// Expected values from the rule (nodes by id then type, edges by source, type, target, code-unit
+// order) and from the contract's own readAll cases (the content); the window size changes nothing.
+const units = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const nodeOrder = (a: { id: string; type: string }, b: { id: string; type: string }): number =>
+  units(a.id, b.id) || units(a.type, b.type);
+const edgeOrder = (
+  a: { source: string; type?: string; target: string },
+  b: { source: string; type?: string; target: string },
+): number =>
+  units(a.source, b.source) || units(a.type ?? '', b.type ?? '') || units(a.target, b.target);
+
+describe.skipIf(!available)('FalkorStore.readAll on cpg-test (decision 198a)', () => {
+  it('reads in the order rule, and every window size reads the same payload, gaps included', async () => {
+    const graph = await openTestGraph('falkor-store readAll');
+    try {
+      await bootstrapSchema(graph.client);
+      // Both stores share the client; graph.close() drops the key and closes it once.
+      const whole = createFalkorStore({ client: graph.client });
+      const paged = createFalkorStore({ client: graph.client, readPageSize: 2 });
+      await whole.open();
+      await paged.open();
+      await whole.write(f.TREE);
+      await whole.write(f.writeA(1));
+      await whole.write(f.writeB(1));
+      const payload = await whole.readAll();
+      expect(payload.nodes).toHaveLength(11);
+      expect(payload.edges).toHaveLength(11);
+      expect(payload.nodes).toStrictEqual(payload.nodes.toSorted(nodeOrder));
+      expect(payload.edges).toStrictEqual(payload.edges.toSorted(edgeOrder));
+      expect(await paged.readAll()).toStrictEqual(payload);
+      // The delete frees internal ids inside the range (the unit test pins an empty window).
+      await whole.write(f.del('a.py', 2));
+      const after = await whole.readAll();
+      expect(after.nodes).toHaveLength(8);
+      expect(await paged.readAll()).toStrictEqual(after);
+    } finally {
+      await graph.close();
+    }
+  });
+});

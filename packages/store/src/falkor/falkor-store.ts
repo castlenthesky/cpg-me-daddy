@@ -5,12 +5,12 @@
 // behaviour: one round trip per plan, counts from the server's reply.
 // REAL: open/close, write (stale-seq, revision-unchanged, shape checks, execution, receipt, audit),
 // fileStates, nodeKeys, stats, readFile, staleNodes, read, schemaVersion, auditLog, capabilities.
-// SEAT: overlayWriter (U10).
+// SEAT: overlayWriter (U10); readAll (sprint 81, controller decision 198a).
 // KNOWN GAP (U5.1.2 acceptance "ONE round trip for replace-file"): the stale-seq and
 // revision-unchanged pre-read costs 1-3 RO_QUERY round trips before the one write statement. The
 // statement re-checks the seq itself, so the pre-read is an optimisation, not the guard.
 
-import type { EdgeType, NodeLabel, NodeLabelSpec, WorkspacePath } from '@cpg/model';
+import type { EdgeType, GraphPayload, NodeLabel, NodeLabelSpec, WorkspacePath } from '@cpg/model';
 import { EDGE_TYPES, isWorkspacePath, NODE_LABELS, WORKSPACE_ROOT } from '@cpg/model';
 import type {
   AuditEntry,
@@ -39,6 +39,7 @@ import type { FalkorStore, FalkorStoreOptions, Timed } from './types';
 
 const DEFAULT_QUERY_TIMEOUT_MS = 30_000;
 const DEFAULT_SOFT_LIMIT_NODES = 500_000;
+const DEFAULT_READ_PAGE_SIZE = 5000;
 
 const NODE_SPEC_BY_LABEL: ReadonlyMap<string, NodeLabelSpec> = new Map(
   NODE_LABELS.map((spec): [string, NodeLabelSpec] => [spec.label, spec]),
@@ -308,6 +309,7 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
   const now = options.now ?? Date.now;
   const allowDropGraph = options.allowDropGraph ?? false;
   const softLimitNodes = options.softLimitNodes ?? DEFAULT_SOFT_LIMIT_NODES;
+  const readPageSize = options.readPageSize ?? DEFAULT_READ_PAGE_SIZE;
   const audit: AuditEntry[] = [];
   let isOpen = false;
   let closed = false;
@@ -727,6 +729,12 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
       } catch (error) {
         throw toStoreError(error, 'schema version');
       }
+    },
+
+    async readAll(): Promise<GraphPayload> {
+      // SEAT: sprint 81 (U5.1.2, controller decision 198a): the whole-graph read, paged by
+      // internal node id windows of readPageSize (FalkorStore.readAll in types.ts).
+      throw new Error(`SEAT: readAll (decision 198a), ${String(readPageSize)} ids per window`);
     },
   };
 }

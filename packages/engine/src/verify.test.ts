@@ -18,7 +18,6 @@ import {
 } from '@cpg/model';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_EXCLUDES } from './walker/defaults';
 import type { EngineSink } from './engine';
 import { createEngine } from './engine';
 import type {
@@ -39,15 +38,8 @@ import {
   type IdentityGraph,
   type ResolveRecord,
 } from './verify';
+import { verifyDiskCases } from '../test/support/verify-cases';
 
-const IDS: readonly VerifyCheckId[] = [
-  'filesystem-reconciliation',
-  'identity-invariants',
-  'id-uniqueness',
-  'render-reconciliation',
-  'revision-reconciliation',
-  'resolution-health',
-];
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 /** The CLI's switches: memory only, no renderer (owner decision 5a builds the sinks from these). */
 const HEADLESS: ConsumerSwitches = { inspect: false, store: 'memory', vscode: false };
@@ -192,56 +184,16 @@ describe('worstState: fail > stale > unavailable > pass', () => {
   });
 });
 
+// The disk-driven cases (fresh index, --strict, headless, filesystem-reconciliation, a file edited)
+// live in test/support/verify-cases.ts since sprint 81 (controller decision 198c), shared with
+// FalkorDB; here they run on the built-in memory store, expected values unchanged.
+verifyDiskCases('the memory store', {
+  engine: async () => engineOn(createMemoryStore({ id: 'mem-a' })),
+  consumers: ['mem-a'],
+  target: TARGET,
+});
+
 describe('VerifyReport (I-21)', () => {
-  // U6c.2a (BMO-50): identity-invariants and resolution-health are live; src/b.py has no ref site.
-  it('a freshly indexed workspace: five checks pass, render-reconciliation is unavailable (ND-8)', async () => {
-    const { root, engine } = await indexed(FILES, 'mem-a');
-    const report = await verify(engine, root);
-
-    expect(report.checks.map((c) => c.id)).toEqual(IDS);
-    expect(report.checks).toMatchObject([
-      { state: 'pass', observed: 4, expected: 4, localisedTo: [] },
-      { state: 'pass', observed: 0, expected: 0, localisedTo: [] },
-      // three DIRECTORYs and four FILEs, then src/b.py's MODULE and module SYMBOL (U6a.3-2), and
-      // its MEMBER `b` and that SYMBOL (U6a.2-3)
-      { state: 'pass', observed: 11, expected: 11, localisedTo: [] },
-      { state: 'unavailable', localisedTo: [] },
-      { state: 'pass', observed: 0, expected: 0, localisedTo: [] },
-      { state: 'pass', observed: 0, expected: 0, localisedTo: [] },
-    ]);
-    // merge-filesystem carries no seq, so the sink is still at -1 ("-1 for a fresh sink").
-    for (const c of report.checks) expect(c.asOfSeq).toBe(-1);
-    expect(report.state).toBe('unavailable');
-    expect(report.consumers).toEqual(['mem-a']);
-    expect(report.durationMs).toBeGreaterThanOrEqual(0);
-  });
-
-  it('--strict (config.strict) promotes every unavailable check to fail; pass stays pass', async () => {
-    const { root, engine } = await indexed();
-    const report = await verify(engine, root, { strict: true });
-    expect(states(report)).toEqual({
-      'filesystem-reconciliation': 'pass',
-      'identity-invariants': 'pass',
-      'id-uniqueness': 'pass',
-      'render-reconciliation': 'fail',
-      'revision-reconciliation': 'pass',
-      'resolution-health': 'pass',
-    });
-    expect(report.state).toBe('fail');
-  });
-
-  it('headless (no renderer consumer): render-reconciliation is unavailable and says why (ND-8)', async () => {
-    const { root, engine } = await indexed();
-    const report = await verify(engine, root);
-    expect(check(report, 'render-reconciliation')).toMatchObject({
-      state: 'unavailable',
-      observed: 0,
-      expected: 0,
-      localisedTo: [],
-    });
-    expect(check(report, 'render-reconciliation').detail).toMatch(/no renderer consumer/);
-  });
-
   it("the engine's own memory store: verify reads what index wrote, with no store passed in", async () => {
     const root = await tree(FILES);
     const engine = createEngine({ version: '0', consumers: HEADLESS });
@@ -304,104 +256,6 @@ describe('VerifyReport (I-21)', () => {
     expect(calls[0]).toBe('inspect');
     expect(calls.filter((c) => c === 'inspect')).toHaveLength(1);
     expect(calls).toContain('staleNodes');
-  });
-});
-
-describe('filesystem-reconciliation: admitted files vs FILE nodes, per directory', () => {
-  it('a file added after index fails, localised to its own directory, not an ancestor', async () => {
-    const { root, engine } = await indexed();
-    await put(root, { 'src/deep/new.ts': 'export const n = 0;\n' });
-    const report = await verify(engine, root);
-    expect(check(report, 'filesystem-reconciliation')).toMatchObject({
-      state: 'fail',
-      observed: 4,
-      expected: 5,
-      localisedTo: ['src/deep'],
-    });
-    expect(check(report, 'revision-reconciliation').state).toBe('pass');
-    expect(check(report, 'id-uniqueness').state).toBe('pass');
-    expect(report.state).toBe('fail');
-  });
-
-  it('a file deleted after index fails here, not in revision-reconciliation', async () => {
-    const { root, engine } = await indexed();
-    await rm(join(root, 'a.ts'));
-    const report = await verify(engine, root);
-    expect(check(report, 'filesystem-reconciliation')).toMatchObject({
-      state: 'fail',
-      observed: 4,
-      expected: 3,
-      localisedTo: ['.'],
-    });
-    expect(check(report, 'revision-reconciliation')).toMatchObject({ state: 'pass', observed: 0 });
-  });
-
-  it('a dropped subtree names every directory that lost files', async () => {
-    const { root, engine } = await indexed();
-    await rm(join(root, 'src'), { recursive: true });
-    const report = await verify(engine, root);
-    expect(check(report, 'filesystem-reconciliation')).toMatchObject({
-      state: 'fail',
-      observed: 4,
-      expected: 2,
-      localisedTo: ['src', 'src/deep'],
-    });
-  });
-
-  it('equal counts are not enough: one file swapped for another fails', async () => {
-    const { root, engine } = await indexed();
-    await rm(join(root, 'src', 'b.py'));
-    await put(root, { 'src/z.py': 'z = 26\n' });
-    const report = await verify(engine, root);
-    expect(check(report, 'filesystem-reconciliation')).toMatchObject({
-      state: 'fail',
-      observed: 4,
-      expected: 4,
-      localisedTo: ['src'],
-    });
-  });
-
-  it('offending directories are listed once each, in code-unit order', async () => {
-    const { root, engine } = await indexed();
-    await rm(join(root, 'a.ts'));
-    await put(root, { 'src/x.ts': 'x\n', 'src/y.ts': 'y\n', 'aaa/n.ts': 'n\n', 'Zed/q.ts': 'q\n' });
-    const report = await verify(engine, root);
-    expect(check(report, 'filesystem-reconciliation').localisedTo).toEqual([
-      '.',
-      'Zed',
-      'aaa',
-      'src',
-    ]);
-  });
-
-  it("verify walks with the config's scope: include, exclude and maxFileSizeBytes reach its walk", async () => {
-    // Each option alone removes one file: include drops r.py, exclude drops notes.txt (which
-    // include admits), maxFileSizeBytes drops src/big.py. Only src/b.py (6 bytes) survives all three.
-    const root = await tree({
-      'r.py': 'r = 1\n',
-      'notes.txt': 'notes\n',
-      'src/b.py': 'b = 2\n',
-      'src/big.py': 'big = 1234567890\n',
-    });
-    const engine = engineOn(createMemoryStore());
-    const include = ['src/**', '**/*.txt'];
-    const exclude = [...DEFAULT_EXCLUDES, '**/*.txt'];
-    const maxFileSizeBytes = 10;
-    const scope = { include, exclude, maxFileSizeBytes };
-    await indexInto(engine, root, scope);
-    expect(check(await verify(engine, root, scope), 'filesystem-reconciliation')).toMatchObject({
-      state: 'pass',
-      observed: 1,
-      expected: 1,
-    });
-    for (const partial of [
-      { exclude, maxFileSizeBytes },
-      { include, maxFileSizeBytes },
-      { include, exclude },
-    ])
-      expect(check(await verify(engine, root, partial), 'filesystem-reconciliation')).toMatchObject(
-        { state: 'fail', expected: 2 },
-      );
   });
 });
 
@@ -475,21 +329,6 @@ describe('id-uniqueness via store.nodeKeys', () => {
 });
 
 describe('revision-reconciliation via store.staleNodes() and sha256 on disk', () => {
-  it('a file edited after index fails revision-reconciliation alone, localised to the file', async () => {
-    const { root, engine } = await indexed();
-    await put(root, { 'src/b.py': 'b = 3\n' });
-    const report = await verify(engine, root);
-    expect(check(report, 'revision-reconciliation')).toMatchObject({
-      state: 'fail',
-      observed: 1,
-      expected: 0,
-      localisedTo: ['src/b.py'],
-    });
-    expect(check(report, 'filesystem-reconciliation').state).toBe('pass');
-    expect(check(report, 'id-uniqueness').state).toBe('pass');
-    expect(report.state).toBe('fail');
-  });
-
   it('a :CPG node whose revision_id differs from its FILE (staleNodes) fails alone, localised to its file', async () => {
     const ws = { 'a.ts': 'export const a = 1;\n' };
     const nodes = [

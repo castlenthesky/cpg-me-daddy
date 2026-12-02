@@ -5,11 +5,13 @@ import {
   RESOLUTION_STATUS,
   VIRTUAL_ROOT_ID,
   WORKSPACE_ROOT,
+  type GraphPayload,
+  type NodeLabel,
   type RenderReport,
 } from '@cpg/model';
 import type { RefKind } from '@cpg/resolve';
 import type { GraphSink, MemoryStore } from '@cpg/sink';
-import type { GraphStore } from '@cpg/store';
+import type { FileState, GraphStore, StaleNode } from '@cpg/store';
 import type { CheckResult, CheckState, VerifyCheckId, VerifyConfig, VerifyReport } from './port';
 import type { ResolveSummary } from './resolve-pass';
 import { walkWorkspace } from './walker/walker';
@@ -545,6 +547,26 @@ export function renderReconciliation(input: RenderReconciliationInput): CheckRes
     ...(parts.length > 0 ? { detail: parts.join('; ') } : {}),
     asOfSeq: payloadSeq,
   };
+}
+
+/**
+ * The store reads verify's checks take (C-STORE Q8, the reconciliation reads), from the one store
+ * a session verifies (controller decision 198b): the built-in memory store, or the FalkorStore a
+ * falkor session opened. verifyStore only reads; it changes nothing it is given.
+ */
+export interface VerifySource {
+  /** VerifyReport.consumers' one entry: the id of the store read ('memory', 'falkor', ...). */
+  readonly id: string;
+  /** The graph seq every check is stamped with (`asOfSeq`), read before any other read. */
+  asOfSeq(): Promise<number>;
+  /** filesystem-reconciliation, revision-reconciliation, resolution-health's latest code seq. */
+  fileStates(): Promise<readonly FileState[]>;
+  /** id-uniqueness, once per schema label. */
+  nodeKeys(label: NodeLabel): Promise<readonly string[]>;
+  /** revision-reconciliation. */
+  staleNodes(): Promise<readonly StaleNode[]>;
+  /** identity-invariants: the whole graph, read only (MemoryStore.readShared, FalkorStore.readAll). */
+  readGraph(): Promise<GraphPayload>;
 }
 
 /** Internal to @cpg/engine: runs verify's six read-only checks against one store. */

@@ -16,8 +16,15 @@
 // Rows carry every property the schema requires (cardinality 'one'), so a FalkorStore harness can
 // end each test with schema conformance.
 
-import type { EdgeType, NodeLabel, WorkspacePath } from '@cpg/model';
-import { isWorkspacePath } from '@cpg/model';
+import type {
+  EdgeType,
+  GraphEdge,
+  GraphNode,
+  GraphPayload,
+  NodeLabel,
+  WorkspacePath,
+} from '@cpg/model';
+import { isWorkspacePath, makeNodeId } from '@cpg/model';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type {
   EdgeRow,
@@ -38,6 +45,12 @@ export interface GraphStoreHarness {
    * properties, which the GraphStore surface does not read (readFile returns file-owned nodes).
    */
   readNode(label: NodeLabel, key: string): Promise<Properties | undefined>;
+  /**
+   * The store's whole-graph read (controller decision 198a): MemoryStore.readAll, FalkorStore.readAll.
+   * C-STORE's GraphStore does not declare it (NullGraphStore and host sinks have none), so the
+   * harness hands it over.
+   */
+  readAll(): Promise<GraphPayload>;
   /** Runs after each test, before teardown (FalkorStore: schema conformance + graph invariants). */
   verify?(): Promise<void>;
   /** Closes the store and releases what the harness made. */
@@ -295,6 +308,74 @@ const byKey = (rows: readonly NodeRow[]): NodeRow[] => rows.toSorted((x, y) => o
 const edgeLine = (r: EdgeRow): string => `${r.type} ${r.fromKey} -> ${r.toKey}`;
 const edgeLines = (rows: readonly EdgeRow[]): string[] => rows.map(edgeLine).toSorted(order);
 const sorted = (keys: readonly string[]): string[] => keys.toSorted(order);
+
+// ── the whole-graph read (controller decision 198a) ──
+// Written from the fixtures above and C-MODEL's id rule: what MemoryStore holds for these writes. A
+// node is { id, type, name?, data }, name being data's name when that is a string; an edge
+// { source, target, type, data? }, data only when not empty. Compared by the order rule (nodes by
+// id then type, edges by source, type, target), since MemoryStore keeps its insertion order.
+const dirId = (path: string): string => makeNodeId({ form: 'directory', path: wp(path) });
+const fileId = (path: string): string => makeNodeId({ form: 'file', path: wp(path) });
+const gnode = (id: string, type: string, data: Properties): GraphNode => ({
+  id,
+  type,
+  ...(typeof data['name'] === 'string' ? { name: data['name'] } : {}),
+  data,
+});
+const rowNode = (row: NodeRow): GraphNode => gnode(row.key, row.label, row.properties);
+const gedge = (type: string, source: string, target: string, data?: Properties): GraphEdge => ({
+  source,
+  target,
+  type,
+  ...(data !== undefined ? { data } : {}),
+});
+const SEED_NODES: readonly GraphNode[] = [
+  gnode(dirId('.'), 'DIRECTORY', dirRow('.').properties),
+  gnode(dirId('pkg'), 'DIRECTORY', dirRow('pkg').properties),
+  gnode(fileId('a.py'), 'FILE', {
+    ...fsFile('a.py', REV_A).properties,
+    interface_hash: 'i1',
+    loc: 3,
+    status: 'ready',
+    version: 1,
+  }),
+  gnode(fileId('pkg/b.py'), 'FILE', {
+    ...fsFile('pkg/b.py', REV_B).properties,
+    interface_hash: 'i2',
+    loc: 1,
+    status: 'ready',
+    version: 1,
+  }),
+  ...aCode(REV_A).map(rowNode),
+  ...B_ROWS.filter((row) => row.label !== 'FILE').map(rowNode),
+];
+const SEED_EDGES: readonly GraphEdge[] = [
+  gedge('HAS_ENTRY', dirId('.'), dirId('pkg')),
+  gedge('HAS_ENTRY', dirId('.'), fileId('a.py')),
+  gedge('HAS_ENTRY', dirId('pkg'), fileId('pkg/b.py')),
+  gedge('DECLARES', A_MOD, A_F),
+  gedge('DEFINES', A_MOD, S_A),
+  gedge('DEFINES', A_F, S_F),
+  gedge('SOURCE_FILE', A_MOD, fileId('a.py')),
+  gedge('DEFINES', B_MOD, S_B),
+  gedge('IN_SCOPE', B_CALL, B_MOD),
+  gedge('CALLS', B_CALL, S_F, { status: 'resolved' }),
+  gedge('SOURCE_FILE', B_MOD, fileId('pkg/b.py')),
+];
+/** The seed's payload less the nodes in `gone` and every edge touching one. */
+const seedWithout = (gone: ReadonlySet<string>): GraphPayload => ({
+  seq: -1,
+  nodes: SEED_NODES.filter((n) => !gone.has(n.id)),
+  edges: SEED_EDGES.filter((x) => !gone.has(x.source) && !gone.has(x.target)),
+});
+const byNode = (a: GraphNode, b: GraphNode): number => order(a.id, b.id) || order(a.type, b.type);
+const byEdge = (a: GraphEdge, b: GraphEdge): number =>
+  order(a.source, b.source) || order(a.type ?? '', b.type ?? '') || order(a.target, b.target);
+const ordered = (p: GraphPayload): GraphPayload => ({
+  seq: p.seq,
+  nodes: p.nodes.toSorted(byNode),
+  edges: p.edges.toSorted(byEdge),
+});
 
 /** A merge-filesystem removal's audit entry, as [scope, nodesDeleted, calledBy] (decision 178). */
 const fileAudit = (file: string, n: number): unknown[] => [
@@ -1462,6 +1543,41 @@ export function verifyGraphStoreContract(
       expect(await rejection(store.write(op))).toBe('UNSAFE_DELETE_REFUSED');
       expect([await store.fileStates(), await counts(), store.auditLog()]).toEqual(before);
       expect(sorted(await store.nodeKeys('DIRECTORY'))).toEqual(['.', 'pkg']);
+    });
+
+    it('readAll with nothing written: seq -1, no node, no edge (decision 198a)', async () => {
+      expect(await h.readAll()).toStrictEqual({ seq: -1, nodes: [], edges: [] });
+    });
+
+    it('readAll gives every node and edge the writes left, as MemoryStore holds them, and none of the store bookkeeping (decision 198a)', async () => {
+      await seed();
+      expect(ordered(await h.readAll())).toStrictEqual(ordered(seedWithout(new Set())));
+    });
+
+    it('readAll after a delete-file: the subgraph and the SYMBOL it swept are gone, the FILE keeps its properties (decision 198a, INV-25)', async () => {
+      await seed();
+      await store.write(del('a.py', 2));
+      // S_F stays: b.py's CALLS still targets it.
+      expect(ordered(await h.readAll())).toStrictEqual(
+        ordered(seedWithout(new Set([A_MOD, A_F, S_A]))),
+      );
+    });
+
+    it('readAll after removals: the entries go with every edge touching them, the code tier stays (decision 198a, decision 178)', async () => {
+      await seed();
+      await store.write(mergeFs({ removals: [wp('pkg')] }));
+      expect(ordered(await h.readAll())).toStrictEqual(
+        ordered(seedWithout(new Set([dirId('pkg'), fileId('pkg/b.py')]))),
+      );
+    });
+
+    it('readAll is isolated: changing what it returned changes nothing stored (decision 198a)', async () => {
+      await seed();
+      const first = await h.readAll();
+      for (const node of first.nodes) Object.assign(node.data ?? {}, { path: 'changed' });
+      for (const edge of first.edges) Object.assign(edge, { target: 'changed' });
+      Reflect.set(first.nodes, first.nodes.length, gnode('extra', 'TAG', { name: 'extra' }));
+      expect(ordered(await h.readAll())).toStrictEqual(ordered(seedWithout(new Set())));
     });
   });
 }
