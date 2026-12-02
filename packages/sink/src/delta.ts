@@ -80,19 +80,7 @@ export function assertDeltaWellFormed(
   seq: number,
 ): void {
   // REAL
-  const live = new Set(priorNodeIds);
-  for (const id of removedIdsOf(delta)) live.delete(id);
-  for (const node of delta.addedNodes) live.add(node.id);
-  for (const edge of delta.addedEdges) {
-    if (!live.has(edge.source) || !live.has(edge.target)) {
-      throw sinkError(
-        'malformed',
-        sinkId,
-        seq,
-        `dangling edge ${edge.source} -> ${edge.target} (type=${edge.type ?? ''})`,
-      );
-    }
-  }
+  assertDeltaEdgesHeld(delta, (id) => priorNodeIds.has(id), sinkId, seq);
 }
 
 /**
@@ -108,8 +96,19 @@ export function assertDeltaEdgesHeld(
   sinkId: string,
   seq: number,
 ): void {
-  // SEAT (BMO-153 part 2)
-  throw sinkError('permanent', sinkId, seq, `SEAT: assertDeltaEdgesHeld ${String(isHeld)}`, {
-    cause: delta,
-  });
+  // REAL
+  const removed = new Set(removedIdsOf(delta));
+  const added = new Set<string>();
+  for (const node of delta.addedNodes) added.add(node.id);
+  const live = (id: string): boolean => added.has(id) || (!removed.has(id) && isHeld(id));
+  for (const edge of delta.addedEdges) {
+    if (!live(edge.source) || !live(edge.target)) {
+      throw sinkError(
+        'malformed',
+        sinkId,
+        seq,
+        `dangling edge ${edge.source} -> ${edge.target} (type=${edge.type ?? ''})`,
+      );
+    }
+  }
 }

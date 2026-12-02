@@ -15,6 +15,8 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
 - BMO-153 part 1 (controller decision 167): the cell holds an `IndexedGraph` (`indexed-graph.ts`): nodes in
   order with every copy of a repeated id, edge slots with per-node out/in adjacency, and each file's file-owned
   copies. replace-file, delete-file and the sweep change it in place and visit only the file's slice;
-  `payload()` reads back master's order. merge-filesystem, the delta apply and the reads still go through a
-  whole payload (part 2). `test/oracle/` is master 833e244's whole-graph store, test-only:
-  `memory-store.differential.test.ts` compares the two and `write-locality.test.ts` counts a write's visits.
+  `payload()` reads back master's order. Part 2 (controller decision 169) made merge-filesystem, the delta apply
+  (`createSinkHalf`) and the reads (`fileStates`, `nodeKeys`, `readFile`, `staleNodes`) index-backed in place,
+  and added `readShared()`, which `verifyStore` reads without copying. `test/oracle/` is master 833e244's
+  whole-graph store, test-only: `memory-store.differential.test.ts` compares the two and `write-locality.test.ts`
+  counts a write's visits.
