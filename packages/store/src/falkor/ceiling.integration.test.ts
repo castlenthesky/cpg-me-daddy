@@ -50,8 +50,14 @@ describe.skipIf(!available)(
         await bootstrapSchema(graph.client);
         await store.open();
         await store.write(f.TREE);
+        // After the implementation (gate run): as a save does, the walker's FILE takes the new
+        // revision before the file's replace, untimed. FileState.revision_id is that FILE's, and a
+        // code node at another revision would be stale (staleNodes).
+        const saveFile = (seq: number) =>
+          store.write(f.mergeFs({ files: [f.fsFile('a.py', revision(seq))] }));
         // Round two (review): seq 1 is untimed, so a cold plan cache is not the sample. It writes
         // into an empty file scope; each timed replace then deletes the previous 450 nodes.
+        await saveFile(1);
         expect(await store.write(syntheticFile(1))).toMatchObject({
           applied: true,
           statementCount: 1,
@@ -61,6 +67,8 @@ describe.skipIf(!available)(
         for (let seq = 2; seq <= REPLACES + 1; seq++) {
           const op = syntheticFile(seq);
           expect([op.nodes.length, op.edges.length]).toEqual([450, 449]);
+          // oxlint-disable-next-line no-await-in-loop -- the walker's half of the save, untimed
+          await saveFile(seq);
           const t0 = performance.now();
           // oxlint-disable-next-line no-await-in-loop -- each replace is timed alone, in seq order
           const receipt = await store.write(op);
@@ -88,10 +96,13 @@ describe.skipIf(!available)(
           );
           // oxlint-disable-next-line no-await-in-loop
           const state = (await store.fileStates()).find((s) => s.file === 'a.py');
-          expect([owned.data, declared.data, state]).toEqual([
+          // oxlint-disable-next-line no-await-in-loop
+          const stale = await store.staleNodes();
+          expect([owned.data, declared.data, state, stale]).toEqual([
             [{ rev: revision(seq), n: 450 }],
             [{ rev: revision(seq), n: METHODS }],
             { file: 'a.py', seq, revision_id: revision(seq), nodeCount: 450 },
+            [],
           ]);
         }
         expect(slow).toEqual([]);

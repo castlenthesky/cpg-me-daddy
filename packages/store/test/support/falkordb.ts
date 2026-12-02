@@ -192,7 +192,7 @@ s.on('data', (c) => {
  * The environment variable that makes a down harness an error (controller decision 183a): the CI
  * falkordb job sets it to '1'. Any other value, or none, leaves harnessAvailable answering false.
  */
-export const HARNESS_REQUIRED_ENV = 'CPG_TEST_FALKORDB_REQUIRED';
+const HARNESS_REQUIRED_ENV = 'CPG_TEST_FALKORDB_REQUIRED';
 
 /**
  * Why the probe child's result does not prove cpg-test, or undefined when it does: a status other
