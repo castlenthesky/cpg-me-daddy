@@ -350,8 +350,9 @@ describe('write: replace-file and delete-file', () => {
         ? {}
         : {
             data: [
-              { sweepScaffoldNodes: 2, sweepScaffoldEdges: 0 },
-              { sweepScaffoldNodes: 3, sweepScaffoldEdges: 5 },
+              // Sabotage (sprint 80): both rows carry edges, so keeping only the last row's fails.
+              { sweepScaffoldNodes: 2, sweepScaffoldEdges: 1 },
+              { sweepScaffoldNodes: 3, sweepScaffoldEdges: 4 },
             ],
             meta: ['Nodes created: 5', 'Nodes deleted: 8', 'Relationships created: 5'],
           },
