@@ -86,7 +86,7 @@ import {
   type ResolvePassOutcome,
   type SourceRootsSetting,
 } from './resolve-pass';
-import { verifyStore, type ResolveRecord } from './verify';
+import { verifyStore, type ResolveRecord, type VerifySource } from './verify';
 import { filesystemTier, type FilesystemTier } from './walker/filesystem-tier';
 import { walkWorkspace, type WalkedFile, type WalkResult } from './walker/walker';
 import { runWatch, type IndexRun } from './watch';
@@ -291,6 +291,40 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   /** The open write session's FalkorDB sink: one at a time per engine. */
   let falkorWrite: FalkorSession | undefined;
   const readNow = (): number => (deps.now ?? Date.now)();
+
+  async function readFalkor<T>(falkor: FalkorSession, run: () => Promise<T>): Promise<T> {
+    const start = readNow();
+    try {
+      return await run();
+    } catch (error: unknown) {
+      throw storeFailure(error, {
+        target: falkor.target,
+        timeoutMs: storeSettings.queryTimeoutMs,
+        elapsedMs: readNow() - start,
+      });
+    }
+  }
+
+  const memoryVerifySource: VerifySource = {
+    id: memory.id,
+    asOfSeq: async () => (await memory.inspect()).highWaterSeq,
+    fileStates: () => memory.fileStates(),
+    nodeKeys: (label) => memory.nodeKeys(label),
+    staleNodes: () => memory.staleNodes(),
+    readGraph: () => memory.readShared(),
+  };
+
+  function falkorVerifySource(falkor: FalkorSession): VerifySource {
+    const { store } = falkor.opened;
+    return {
+      id: falkor.sink?.id ?? 'falkor',
+      asOfSeq: () => Promise.resolve(-1),
+      fileStates: () => readFalkor(falkor, () => store.fileStates()),
+      nodeKeys: (label) => readFalkor(falkor, () => store.nodeKeys(label)),
+      staleNodes: () => readFalkor(falkor, () => store.staleNodes()),
+      readGraph: () => readFalkor(falkor, () => store.readAll()),
+    };
+  }
 
   /** The ids of the sinks a write session writes, in write order. */
   const writtenIds = (): readonly string[] => [
@@ -748,24 +782,33 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     },
 
     async verify(
-      _session: EngineSession,
+      session: EngineSession,
       verifyConfig: VerifyConfig,
       expected: IndexReport | null,
     ): Promise<VerifyReport> {
-      // REAL; SEAT: _session is unused: verify reconciles the built-in memory store even when the
-      // falkor consumer is on. The U5 gate's "verify runs against Falkor" needs verifyStore to read a
-      // FalkorStore (MemoryStore.readShared has no FalkorDB twin yet): a later sprint.
+      // REAL for a memory session: the built-in memory store (VerifySource over its reads).
+      // REAL (sprint 81, controller decision 198b): a session falkorSessions holds (read or write)
+      // verifies the FalkorStore it opened: asOfSeq -1 (no read), its fileStates, nodeKeys,
+      // staleNodes and readAll, id the write session's sink id else 'falkor', every store failure
+      // classified by storeFailure (C-CLI I-18).
       if (expected !== null) {
         throw new Error(
           'SEAT: verify against an expected IndexReport lands with its first caller (C-CLI Q9)',
         );
       }
-      return verifyStore(memory, verifyConfig, languageOf, resolveRecord);
+      const falkor = falkorSessions.get(session);
+      const source = falkor !== undefined ? falkorVerifySource(falkor) : memoryVerifySource;
+      return verifyStore(source, verifyConfig, languageOf, resolveRecord);
     },
 
-    async inspect(_session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {
-      // REAL; SEAT: _session is unused: inspect reads the built-in memory store whole, also when
-      // the falkor consumer is on (a FalkorDB payload read is a later sprint).
+    async inspect(session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {
+      // REAL for a memory session: the built-in memory store whole (MemoryStore.readAll).
+      // REAL (sprint 81, controller decision 198b): a session falkorSessions holds reads its
+      // FalkorStore whole (FalkorStore.readAll), failures classified by storeFailure.
+      const falkor = falkorSessions.get(session);
+      if (falkor !== undefined) {
+        return readFalkor(falkor, () => falkor.opened.store.readAll());
+      }
       return memory.readAll();
     },
 

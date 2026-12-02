@@ -5,7 +5,7 @@
 // (packages/sink/src/file-writes.ts) as the reference for the not-applied receipts.
 
 import type { NodeLabel, WorkspacePath } from '@cpg/model';
-import { isWorkspacePath, NODE_LABELS } from '@cpg/model';
+import { isWorkspacePath, makeNodeId, NODE_LABELS } from '@cpg/model';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AuditEntry,
@@ -1348,5 +1348,439 @@ describe('readFile: rows it cannot place are skipped', () => {
         : {},
     );
     expect((await store.readFile(FILE)).nodes.map((node) => node.key)).toEqual(['a', 'b']);
+  });
+});
+
+// ── readAll (controller decision 198a; FalkorStore.readAll in types.ts) ──
+// A fake graph answers by the reads' parameters: the read without `from`/`to` is the ceiling (one
+// row, `top`: the highest internal id, null when empty); a window read has `from` (inclusive) and
+// `to` (exclusive) and is the edge read when its Cypher contains `->` (rows: type, props and the
+// endpoints' labels, id, path, fqn and name, as readFile's), else the node read (rows: labels,
+// props). Expected payloads come from the types.ts text and MemoryStore's shape, never from a run.
+interface FakeNode {
+  readonly nid: number;
+  readonly labels: readonly string[];
+  readonly props: Readonly<Record<string, unknown>>;
+}
+interface FakeEdge {
+  readonly from: number;
+  readonly type: string;
+  readonly props: Readonly<Record<string, unknown>>;
+  readonly to: number;
+}
+const fnode = (
+  nid: number,
+  labels: readonly string[],
+  props: Record<string, unknown>,
+): FakeNode => ({
+  nid,
+  labels,
+  props,
+});
+const fedge = (
+  from: number,
+  type: string,
+  to: number,
+  props: Record<string, unknown> = {},
+): FakeEdge => ({
+  from,
+  type,
+  props,
+  to,
+});
+const endpoint = (prefix: 'from' | 'to', node: FakeNode | undefined): Record<string, unknown> => ({
+  [`${prefix}Labels`]: node?.labels ?? [],
+  [`${prefix}Id`]: node?.props['id'] ?? null,
+  [`${prefix}Path`]: node?.props['path'] ?? null,
+  [`${prefix}Fqn`]: node?.props['fqn'] ?? null,
+  [`${prefix}Name`]: node?.props['name'] ?? null,
+});
+const windowOf = (call: Call): readonly [number, number] | undefined => {
+  const from = call.params?.['from'];
+  const to = call.params?.['to'];
+  return typeof from === 'number' && typeof to === 'number' ? [from, to] : undefined;
+};
+function fakeGraph(nodes: readonly FakeNode[], edges: readonly FakeEdge[] = []): Responder {
+  const byNid = new Map(nodes.map((node): [number, FakeNode] => [node.nid, node]));
+  return (call) => {
+    const window = windowOf(call);
+    if (window === undefined) {
+      return { data: [{ top: nodes.length > 0 ? Math.max(...nodes.map((n) => n.nid)) : null }] };
+    }
+    const [from, to] = window;
+    const inside = (nid: number): boolean => nid >= from && nid < to;
+    if (call.cypher.includes('->')) {
+      return {
+        data: edges
+          .filter((x) => inside(x.from))
+          .map((x) => ({
+            ...endpoint('from', byNid.get(x.from)),
+            type: x.type,
+            props: { ...x.props },
+            ...endpoint('to', byNid.get(x.to)),
+          })),
+      };
+    }
+    return {
+      data: nodes
+        .filter((n) => inside(n.nid))
+        .map((n) => ({ labels: [...n.labels], props: { ...n.props } })),
+    };
+  };
+}
+const windows = (calls: readonly Call[], edgesToo: boolean): string[] =>
+  calls
+    .filter((call) => windowOf(call) !== undefined && call.cypher.includes('->') === edgesToo)
+    .map((call) => (windowOf(call) ?? []).join('-'));
+
+describe('readAll: the whole graph, paged by internal id windows (decision 198a)', () => {
+  const DIR = fnode(0, ['DIRECTORY'], { path: '.', name: '.', status: 'ready' });
+  const FILE_A = fnode(1, ['FILE'], {
+    path: 'src/a.py',
+    name: 'a.py',
+    revision_id: 'r1',
+    code_seq: 4,
+    code_revision_id: 'r1',
+    status: 'ready',
+    version: 2,
+  });
+  const METHOD_F = fnode(2, ['CPG', 'METHOD'], {
+    id: 'file:src/a.py:METHOD:f',
+    file: 'src/a.py',
+    name: 'f',
+    revision_id: 'r1',
+  });
+  const SYM_F = fnode(3, ['SYMBOL'], { fqn: 'pkg.f', language: 'python', kind: 'function' });
+  const TAG_SOURCE = fnode(4, ['TAG'], { name: 'source' });
+  const META = fnode(5, ['META_DATA'], { schema_version: 3 });
+  const CALL_F = fnode(6, ['CPG', 'CALL'], {
+    id: 'file:src/a.py:CALL:0',
+    file: 'src/a.py',
+    callee_name: 'f',
+    name: 7,
+  });
+  const GRAPH = fakeGraph(
+    [DIR, FILE_A, METHOD_F, SYM_F, TAG_SOURCE, META, CALL_F],
+    [
+      fedge(0, 'HAS_ENTRY', 1),
+      fedge(2, 'DEFINES', 3),
+      fedge(6, 'CALLS', 3, { status: 'resolved' }),
+      fedge(2, 'SOURCE_FILE', 1),
+      fedge(3, 'TAGGED_BY', 4),
+      fedge(2, 'DECLARES', 6),
+    ],
+  );
+  const DIR_ID = 'dir:.';
+  const FILE_ID = 'file:src/a.py';
+
+  it('maps each node and edge to MemoryStore shape: ids by label, bookkeeping and META_DATA left out', async () => {
+    const { store } = await openStore(GRAPH);
+    expect(await store.readAll()).toStrictEqual({
+      seq: -1,
+      nodes: [
+        {
+          id: DIR_ID,
+          type: 'DIRECTORY',
+          name: '.',
+          data: { path: '.', name: '.', status: 'ready' },
+        },
+        {
+          id: FILE_ID,
+          type: 'FILE',
+          name: 'a.py',
+          data: { path: 'src/a.py', name: 'a.py', revision_id: 'r1', status: 'ready', version: 2 },
+        },
+        // name 7 is no string: data keeps it, the node has no name
+        {
+          id: 'file:src/a.py:CALL:0',
+          type: 'CALL',
+          data: { file: 'src/a.py', callee_name: 'f', name: 7 },
+        },
+        {
+          id: 'file:src/a.py:METHOD:f',
+          type: 'METHOD',
+          name: 'f',
+          data: { file: 'src/a.py', name: 'f', revision_id: 'r1' },
+        },
+        {
+          id: 'pkg.f',
+          type: 'SYMBOL',
+          data: { fqn: 'pkg.f', language: 'python', kind: 'function' },
+        },
+        { id: 'source', type: 'TAG', name: 'source', data: { name: 'source' } },
+      ],
+      edges: [
+        { source: DIR_ID, target: FILE_ID, type: 'HAS_ENTRY' },
+        {
+          source: 'file:src/a.py:CALL:0',
+          target: 'pkg.f',
+          type: 'CALLS',
+          data: { status: 'resolved' },
+        },
+        { source: 'file:src/a.py:METHOD:f', target: 'file:src/a.py:CALL:0', type: 'DECLARES' },
+        { source: 'file:src/a.py:METHOD:f', target: 'pkg.f', type: 'DEFINES' },
+        { source: 'file:src/a.py:METHOD:f', target: FILE_ID, type: 'SOURCE_FILE' },
+        { source: 'pkg.f', target: 'source', type: 'TAGGED_BY' },
+      ],
+    });
+  });
+
+  it('reads the ceiling, then each window [from, to) from 0 through it, nodes and edges, every read RO with queryTimeoutMs', async () => {
+    const { store, calls } = await openStore(GRAPH, undefined, {
+      readPageSize: 2,
+      queryTimeoutMs: 4321,
+    });
+    await store.readAll();
+    expect(windows(calls, false)).toEqual(['0-2', '2-4', '4-6', '6-8']);
+    expect(windows(calls, true)).toEqual(['0-2', '2-4', '4-6', '6-8']);
+    expect(calls).toHaveLength(9);
+    // The ceiling is read once, first.
+    expect(calls.map((call) => windowOf(call) === undefined).indexOf(true)).toBe(0);
+    expect(calls.filter((call) => windowOf(call) === undefined)).toHaveLength(1);
+    for (const call of calls) {
+      expect(call.method).toBe('roQuery');
+      expect(call.opts?.timeoutMs).toBe(4321);
+    }
+  });
+
+  it('a window size of 5000 by default; a page with nothing in it does not end the read', async () => {
+    const far = fnode(7004, ['SYMBOL'], { fqn: 'z.far' });
+    const near = fnode(0, ['SYMBOL'], { fqn: 'a.near' });
+    const gap = await openStore(
+      fakeGraph([near, far, fnode(12_000, ['SYMBOL'], { fqn: 'm.mid' })]),
+    );
+    const payload = await gap.store.readAll();
+    expect(payload.nodes.map((n) => n.id)).toEqual(['a.near', 'm.mid', 'z.far']);
+    expect(windows(gap.calls, false)).toEqual(['0-5000', '5000-10000', '10000-15000']);
+    // Round two (review 9): queryTimeoutMs defaults to 30000 (FalkorStoreOptions).
+    for (const call of gap.calls) expect(call.opts?.timeoutMs).toBe(30_000);
+  });
+
+  // Round two (review 10): windows start at 0, not at the lowest id held.
+  it('windows start at internal id 0 even when the lowest id is far above it', async () => {
+    const { store, calls } = await openStore(
+      fakeGraph([
+        fnode(6000, ['TAG'], { name: 'six' }),
+        fnode(12_000, ['TAG'], { name: 'twelve' }),
+      ]),
+    );
+    expect((await store.readAll()).nodes.map((n) => n.id)).toEqual(['six', 'twelve']);
+    expect(windows(calls, false)).toEqual(['0-5000', '5000-10000', '10000-15000']);
+  });
+
+  it('an empty graph is the ceiling read alone', async () => {
+    const { store, calls } = await openStore(fakeGraph([]));
+    expect(await store.readAll()).toStrictEqual({ seq: -1, nodes: [], edges: [] });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('a graph of one node at id 0 reads one window', async () => {
+    const { store, calls } = await openStore(
+      fakeGraph([fnode(0, ['TAG'], { name: 't' })]),
+      undefined,
+      {
+        readPageSize: 3,
+      },
+    );
+    expect((await store.readAll()).nodes).toStrictEqual([
+      { id: 't', type: 'TAG', name: 't', data: { name: 't' } },
+    ]);
+    expect(windows(calls, false)).toEqual(['0-3']);
+  });
+
+  it('order rule: nodes by id then type, edges by source, type, target, in code-unit order, whatever the reply order', async () => {
+    const graph = fakeGraph(
+      [
+        fnode(0, ['TAG'], { name: 'x' }),
+        fnode(1, ['SYMBOL'], { fqn: 'x' }),
+        fnode(2, ['SYMBOL'], { fqn: 'B' }),
+        fnode(3, ['SYMBOL'], { fqn: 'a' }),
+      ],
+      [
+        fedge(3, 'TAGGED_BY', 0),
+        fedge(3, 'ALIAS_OF', 2),
+        fedge(3, 'ALIAS_OF', 1),
+        fedge(2, 'ALIAS_OF', 3),
+      ],
+    );
+    const { store } = await openStore(graph, undefined, { readPageSize: 1 });
+    const payload = await store.readAll();
+    expect(payload.nodes.map((n) => `${n.type} ${n.id}`)).toEqual([
+      'SYMBOL B',
+      'SYMBOL a',
+      'SYMBOL x',
+      'TAG x',
+    ]);
+    expect(payload.edges.map((x) => `${x.source} ${x.type ?? ''} ${x.target}`)).toEqual([
+      'B ALIAS_OF a',
+      'a ALIAS_OF B',
+      'a ALIAS_OF x',
+      'a TAGGED_BY x',
+    ]);
+  });
+
+  // Round two (review 5, 7): the refusal names the row (its labels and properties), and a key that
+  // is not a string is refused whatever the label, never coerced.
+  it.each([
+    [
+      'a node with no schema label',
+      fnode(1, ['CPG'], { id: 'file:a.py:X', file: 'a.py' }),
+      'file:a.py:X',
+    ],
+    ['an unlabelled node', fnode(1, [], { id: 'file:a.py:Y' }), 'file:a.py:Y'],
+    ['a co-labelled node without its id', fnode(1, ['CPG', 'METHOD'], { file: 'a.py' }), 'METHOD'],
+    ['a SYMBOL whose fqn is no string', fnode(1, ['SYMBOL'], { fqn: 3 }), 'SYMBOL'],
+    [
+      'a FILE whose path is no WorkspacePath',
+      fnode(1, ['FILE'], { path: '/abs/a.py' }),
+      '/abs/a.py',
+    ],
+    ['a FILE at the root', fnode(1, ['FILE'], { path: '.' }), 'FILE'],
+    [
+      'a DIRECTORY whose path is no WorkspacePath',
+      fnode(1, ['DIRECTORY'], { path: 'a//b' }),
+      'a//b',
+    ],
+    ['a FILE whose path is a number', fnode(1, ['FILE'], { path: 1 }), 'FILE'],
+    ['a TAG whose name is a number', fnode(1, ['TAG'], { name: 1 }), 'TAG'],
+  ])('%s is refused with SCHEMA_INVALID naming it, never dropped', async (_what, odd, named) => {
+    const { store } = await openStore(fakeGraph([fnode(0, ['TAG'], { name: 't' }), odd]));
+    const error = await store.readAll().catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('SCHEMA_INVALID');
+    expect(String(error)).toContain(named);
+  });
+
+  it.each([
+    ['of a type outside the schema', fedge(0, 'FROBS', 1), 'FROBS'],
+    ['into META_DATA', fedge(0, 'TAGGED_BY', 2), 'TAGGED_BY'],
+    ['from a node with no schema label', fedge(3, 'ALIAS_OF', 0), 'ALIAS_OF'],
+    // Round two (review 4): a META_DATA source, and a target with no schema label.
+    ['from META_DATA', fedge(2, 'TAGGED_BY', 0), 'TAGGED_BY'],
+    ['into a node with no schema label', fedge(0, 'ALIAS_OF', 3), 'ALIAS_OF'],
+  ])('an edge %s is refused with SCHEMA_INVALID naming its type', async (_what, odd, type) => {
+    const graph = fakeGraph(
+      [
+        fnode(0, ['SYMBOL'], { fqn: 'a' }),
+        fnode(1, ['SYMBOL'], { fqn: 'b' }),
+        fnode(2, ['META_DATA'], { schema_version: 3 }),
+        fnode(3, ['CPG'], { id: 'x' }),
+      ],
+      [odd],
+    );
+    // The unlabelled node 3 would be refused on its own: the edge case runs on 0-2 alone.
+    const nodes = fakeGraph(
+      [
+        fnode(0, ['SYMBOL'], { fqn: 'a' }),
+        fnode(1, ['SYMBOL'], { fqn: 'b' }),
+        fnode(2, ['META_DATA'], { schema_version: 3 }),
+      ],
+      [],
+    );
+    const responder: Responder = (call) =>
+      call.cypher.includes('->') || windowOf(call) === undefined ? graph(call) : nodes(call);
+    const { store } = await openStore(responder);
+    const error = await store.readAll().catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('SCHEMA_INVALID');
+    expect(String(error)).toContain(type);
+  });
+
+  it('refuses before open() with STORE_NOT_OPEN, sending nothing', async () => {
+    const fake = fakeClient(GRAPH);
+    const store = createFalkorStore({ client: fake.client, planner: fakePlanner(() => plan([])) });
+    expect(storeErrorCode(await store.readAll().catch((e: unknown) => e))).toBe('STORE_NOT_OPEN');
+    expect(fake.calls).toEqual([]);
+  });
+
+  // Round two (review 8): the ceiling and the node read too, not only the edge read.
+  it.each([
+    ['the ceiling', (call: Call) => windowOf(call) === undefined],
+    ['a node window', (call: Call) => windowOf(call) !== undefined && !call.cypher.includes('->')],
+    ['an edge window', (call: Call) => windowOf(call) !== undefined && call.cypher.includes('->')],
+  ])('a failed read of %s is mapped with toStoreError, context readAll', async (_which, fails) => {
+    const failure = new Error('Query timed out');
+    const { store } = await openStore((call) => {
+      if (fails(call)) throw failure;
+      return GRAPH(call);
+    });
+    await expect(store.readAll()).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(vi.mocked(toStoreError)).toHaveBeenCalledWith(failure, 'readAll');
+  });
+
+  // Round two (review 11): after close() as before open().
+  it('refuses after close() with STORE_NOT_OPEN, sending nothing more', async () => {
+    const { store, calls } = await openStore(GRAPH);
+    await store.close();
+    const sent = calls.length;
+    expect(storeErrorCode(await store.readAll().catch((e: unknown) => e))).toBe('STORE_NOT_OPEN');
+    expect(calls).toHaveLength(sent);
+  });
+
+  // Round two (review 1): the edge order has no target label in it.
+  it('edges of one source and type order by target id alone, whatever the targets are labelled', async () => {
+    const graph = fakeGraph(
+      [
+        fnode(0, ['CPG', 'CALL'], { id: 'file:a.py:CALL:0', file: 'a.py' }),
+        fnode(1, ['CPG', 'METHOD'], { id: 'z', file: 'a.py' }),
+        fnode(2, ['SYMBOL'], { fqn: 'a' }),
+      ],
+      [fedge(0, 'CALLS', 1), fedge(0, 'CALLS', 2)],
+    );
+    const { store } = await openStore(graph);
+    expect((await store.readAll()).edges.map((x) => x.target)).toEqual(['a', 'z']);
+  });
+
+  // Round two (review 2): FILE and DIRECTORY ids are C-MODEL's makeNodeId, escaping included.
+  it("FILE and DIRECTORY ids are makeNodeId's, escaped, on nodes and on edge endpoints", async () => {
+    const graph = fakeGraph(
+      [fnode(0, ['DIRECTORY'], { path: 'C:x' }), fnode(1, ['FILE'], { path: 'C:x/a%b.ts' })],
+      [fedge(0, 'HAS_ENTRY', 1)],
+    );
+    const { store } = await openStore(graph);
+    const dirId = makeNodeId({ form: 'directory', path: wp('C:x') });
+    const fileId = makeNodeId({ form: 'file', path: wp('C:x/a%b.ts') });
+    const payload = await store.readAll();
+    expect(payload.nodes.map((n) => n.id)).toEqual([dirId, fileId].toSorted());
+    expect(payload.edges).toStrictEqual([{ source: dirId, target: fileId, type: 'HAS_ENTRY' }]);
+  });
+
+  // Round two (review 3): only the named bookkeeping goes, and only on its own labels.
+  it('keeps an id property on a label not keyed on id, and code_seq on a label other than FILE', async () => {
+    const graph = fakeGraph([
+      fnode(0, ['TAG'], { name: 't', id: 'keep' }),
+      fnode(1, ['FILE'], { path: 'a.py', id: 'keep', code_seq: 2, code_revision_id: 'r' }),
+      fnode(2, ['CPG', 'METHOD'], {
+        id: 'file:a.py:METHOD:f',
+        file: 'a.py',
+        code_seq: 1,
+        code_revision_id: 'r',
+      }),
+    ]);
+    const { store } = await openStore(graph);
+    const byType = new Map((await store.readAll()).nodes.map((n) => [n.type, n.data]));
+    expect(byType.get('TAG')).toStrictEqual({ name: 't', id: 'keep' });
+    expect(byType.get('FILE')).toStrictEqual({ path: 'a.py', id: 'keep' });
+    expect(byType.get('METHOD')).toStrictEqual({
+      file: 'a.py',
+      code_seq: 1,
+      code_revision_id: 'r',
+    });
+  });
+
+  // Round two (review 6): the schema label wherever it stands among the labels.
+  it('the type is the schema label wherever it stands among the labels', async () => {
+    const { store } = await openStore(
+      fakeGraph([fnode(0, ['METHOD', 'CPG'], { id: 'file:a.py:METHOD:g', file: 'a.py' })]),
+    );
+    expect((await store.readAll()).nodes).toStrictEqual([
+      { id: 'file:a.py:METHOD:g', type: 'METHOD', data: { file: 'a.py' } },
+    ]);
+  });
+
+  it('every call builds its payload afresh: changing one leaves the next as read', async () => {
+    const { store } = await openStore(GRAPH);
+    const first = await store.readAll();
+    for (const node of first.nodes) Object.assign(node.data ?? {}, { name: 'changed' });
+    const second = await store.readAll();
+    expect(second.nodes.find((n) => n.type === 'TAG')?.data).toStrictEqual({ name: 'source' });
   });
 });

@@ -5,6 +5,7 @@
 // test fakes with a plain object.
 
 import type { FalkorServiceDeps, QueryOptions, Timed } from '@cpg/falkordb-service';
+import type { GraphPayload } from '@cpg/model';
 import type { GraphStore, WritePlanner } from '../contract';
 
 export type { QueryOptions, Timed };
@@ -108,6 +109,31 @@ export interface FalkorStore extends GraphStore {
   ): Promise<Timed<T>>;
   /** META_DATA.schema_version, or undefined when absent (cpg doctor). */
   schemaVersion(): Promise<number | undefined>;
+  /**
+   * The whole graph, as MemoryStore's readAll gives it for the same writes (controller decision
+   * 198a; the twin verify and inspect read when the falkor consumer is on). Isolated: every object
+   * is built from the replies. STORE_NOT_OPEN before open() or after close().
+   *
+   * Reads, each GRAPH.RO_QUERY with queryTimeoutMs, failures through toStoreError: the highest
+   * internal node id, then per window [w, w + readPageSize) of internal ids from 0 through it, the
+   * window's nodes and the window's nodes' outgoing edges (NodeByIdSeek: a reply holds one window).
+   *
+   * Shape: seq -1 (no snapshot or delta reaches this sink). A node is `{ id, type, name?, data }`:
+   * type its schema label (never CPG); id makeNodeId's file or directory form of a FILE's or
+   * DIRECTORY's path, else the label's declared key (id, fqn or name); data its properties less the
+   * store's bookkeeping (the `id` property of a label keyed on id, FILE's code_seq and
+   * code_revision_id); name data.name when that is a string. The keyless META_DATA singleton is not
+   * a node of the payload. An edge is `{ source, target, type, data? }`, endpoints as node ids, data
+   * only when its properties are not empty.
+   *
+   * Order: nodes by (id, type), edges by (source, type, target), code-unit order.
+   *
+   * Refusal (never a silent drop): a node with no schema label, or whose declared key is not a
+   * string (a FILE or DIRECTORY path that is not a WorkspacePath, a FILE at '.'), and an edge whose
+   * type is not a schema edge type or whose endpoint is such a node or META_DATA (it would dangle),
+   * throw StoreError SCHEMA_INVALID naming it.
+   */
+  readAll(): Promise<GraphPayload>;
 }
 
 export interface FalkorStoreOptions {
@@ -121,6 +147,8 @@ export interface FalkorStoreOptions {
   readonly maxRowsPerStatement?: number;
   /** Default 30000. */
   readonly queryTimeoutMs?: number;
+  /** readAll's window: internal node ids per page read. Default 5000. */
+  readonly readPageSize?: number;
   /** Stamps audit entries and durationMs. Default Date.now. */
   readonly now?: () => number;
   /** Default false (INV-7). */

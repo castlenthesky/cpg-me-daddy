@@ -60,6 +60,9 @@ function fakeStore() {
       throw new Error('read is not delegated: it is not a GraphStore member');
     },
     schemaVersion: vi.fn<FalkorStore['schemaVersion']>(),
+    readAll: async () => {
+      throw new Error('readAll is not delegated: it is not a GraphStore member');
+    },
   } satisfies FalkorStore;
   return { store, overlay };
 }

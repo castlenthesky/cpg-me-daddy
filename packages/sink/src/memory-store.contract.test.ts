@@ -21,6 +21,7 @@ verifyGraphStoreContract('MemoryStore', async () => {
       return nodes.findLast((node) => node.type === label && keyOf(node.data, node.id) === key)
         ?.data;
     },
+    readAll: () => store.readAll(),
     async teardown(): Promise<void> {
       await store.close();
     },
