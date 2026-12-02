@@ -16,6 +16,9 @@ Layout and rules: `docs/outline/03-architecture.md` §2 and §12. Root `AGENTS.m
   merge-filesystem's removals are its `entries` scope (controller decision 178): FILE and DIRECTORY entries only,
   audited one entry per removal path from the rows the statement returns. A new statement shape gets a
   `GRAPH.EXPLAIN` on cpg-test first.
+- `FalkorStore.readAll` (controller decision 198a) is the whole graph in MemoryStore's shape, read by windows of
+  `readPageSize` internal node ids (one reply per window), in the order rule nodes (id, type), edges (source, type,
+  target); a row it cannot place is SCHEMA_INVALID, never dropped. Its doc in `src/falkor/types.ts` is the contract.
 - FalkorStore is the GraphStore half only: its GraphSink half is `packages/engine/src/falkor-sink.ts`, because
   `@cpg/sink` depends on this package (a sink import here would be a cycle).
 - `test/support/` holds the FalkorDB integration harness (refuses any instance but cpg-test on 6381) and the
