@@ -294,6 +294,11 @@ export interface ParamInfo {
 export interface TypeDeclInfo {
   readonly declares: 'TYPE_DECL';
   readonly name: string;
+  /**
+   * The name token (the class's `name` field): the TYPE_DECL's nameRange, written as `name_range`
+   * (controller decision 193). SEAT (BMO-156 RED): the Python adapter does not set it yet.
+   */
+  readonly nameNode?: SyntaxNode;
   readonly kind: TypeDeclKind;
   readonly exported: boolean;
   readonly structural: boolean;
@@ -341,6 +346,11 @@ export interface MethodInfo {
 export interface MemberInfo {
   readonly declares: 'MEMBER';
   readonly name: string;
+  /**
+   * The name token of `name` (the target identifier, or a `type` alias's name): the MEMBER's
+   * nameRange, written as `name_range` (controller decision 193). SEAT (BMO-156 RED): not set yet.
+   */
+  readonly nameNode?: SyntaxNode;
   readonly typeText?: string;
   readonly visibility?: string;
   /** Its initializer, an expression region of its own. */
@@ -356,6 +366,11 @@ export interface MemberInfo {
    * and typeText and no value or allNames. Absent when the statement binds one name.
    */
   readonly moreNames?: readonly string[];
+  /**
+   * The name token of each `moreNames` entry, entry k for the k-th (decision 193): each such MEMBER's
+   * nameRange. Present exactly when `moreNames` is. SEAT (BMO-156 RED): not set yet.
+   */
+  readonly moreNameNodes?: readonly SyntaxNode[];
 }
 
 export type DeclarationInfo = TypeDeclInfo | MethodInfo | MemberInfo;

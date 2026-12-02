@@ -80,14 +80,20 @@ const NAMED = new Map([
 ]);
 const SYMBOLS = new Set(['`m.py`/', '`util.py`/', HELPER_FQN, MAIN_FQN, PRINT_FQN]);
 
+/**
+ * The definitions' points, exact as C-RESOLVE's symbolAt is since decision 193: each MODULE at 0:0,
+ * `def helper():` at util.py 0:4 and `def main():` at m.py 3:4 (their name tokens).
+ */
+const POINTS = new Map([
+  [`${SUITE_FILE} 0:0`, '`m.py`/'],
+  [`${SUITE_UTIL} 0:0`, '`util.py`/'],
+  [`${SUITE_UTIL} 0:4`, HELPER_FQN],
+  [`${SUITE_FILE} 3:4`, MAIN_FQN],
+]);
+
 /** A table: util.py's helper and m.py's main are module-level; print is the extractor's builtin. */
 export const SUITE_DEFINITIONS: DefinitionLookup = {
-  symbolAt: (filePath, row) =>
-    filePath === SUITE_UTIL && row === 0
-      ? HELPER_FQN
-      : filePath === SUITE_FILE && row === 3
-        ? MAIN_FQN
-        : undefined,
+  symbolAt: (filePath, row, column) => POINTS.get(`${filePath} ${String(row)}:${String(column)}`),
   symbolNamed: (filePath, name) => NAMED.get(`${filePath}\0${name}`),
   hasSymbol: (fqn) => SYMBOLS.has(fqn),
   isIndexed: (filePath) => filePath === SUITE_FILE || filePath === SUITE_UTIL,

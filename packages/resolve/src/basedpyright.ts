@@ -262,6 +262,7 @@ export class BasedpyrightResolver implements Resolver {
           ? await placeAnswer(ref, out.result, {
               canonical: (u) => canonicalPath(u, s),
               isIndexed: (p) => s.workspace.definitions.isIndexed(p),
+              symbolAt: (p, row, column) => s.workspace.definitions.symbolAt(p, row, column),
               warming: s.server.state === 'warming',
               resolvedBy: this.id,
             })
@@ -295,6 +296,8 @@ export async function placeAnswer(
   ctx: {
     readonly canonical: (uri: string) => Promise<WorkspacePath | undefined>;
     readonly isIndexed: (filePath: WorkspacePath) => boolean;
+    /** SEAT (BMO-156 RED, decision 193): the exact lookup each kept location maps through; not read yet. */
+    readonly symbolAt: (filePath: WorkspacePath, row: number, column: number) => string | undefined;
     readonly warming: boolean;
     readonly resolvedBy: string;
   },

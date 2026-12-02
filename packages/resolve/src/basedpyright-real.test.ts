@@ -17,7 +17,29 @@ const BIN = join(__dirname, '../../../node_modules/.bin/basedpyright-langserver'
 const FIXTURE = join(__dirname, '../test/fixtures/basedpyright');
 const GENEROUS = { perSiteMs: 20_000, perFileMs: 60_000, warmupMs: 20_000 };
 const INDEXED = new Set(['app.py', 'shapes.py']);
-const LOOKUP: DefinitionLookup = { ...SUITE_DEFINITIONS, isIndexed: (p) => INDEXED.has(p) };
+/**
+ * The fixture's definition points, read off its source by hand: each MODULE at 0:0 and each def's or
+ * class's name token (C-RESOLVE symbolAt, exact since decision 193). app.py 17:4 is `def extra():`,
+ * which only the fileChanged edit adds (the engine re-extracts the file; this table stands in).
+ */
+const POINTS = new Map([
+  ['shapes.py 0:0', '`shapes.py`/'],
+  ['shapes.py 0:6', '`shapes.py`/Shape#'],
+  ['shapes.py 1:8', '`shapes.py`/Shape#area().'],
+  ['shapes.py 5:6', '`shapes.py`/Square#'],
+  ['shapes.py 6:8', '`shapes.py`/Square#__init__().'],
+  ['shapes.py 9:8', '`shapes.py`/Square#area().'],
+  ['shapes.py 13:4', '`shapes.py`/make().'],
+  ['app.py 0:0', '`app.py`/'],
+  ['app.py 3:4', '`app.py`/total().'],
+  ['app.py 7:4', '`app.py`/main().'],
+  ['app.py 17:4', '`app.py`/extra().'],
+]);
+const LOOKUP: DefinitionLookup = {
+  ...SUITE_DEFINITIONS,
+  isIndexed: (p) => INDEXED.has(p),
+  symbolAt: (p, row, column) => POINTS.get(`${p} ${String(row)}:${String(column)}`),
+};
 
 const roots: string[] = [];
 const hosts: RecordingHost[] = [];
@@ -64,11 +86,12 @@ function site(file: string, row: number, column: number, kind: RefKind = 'call')
   };
 }
 
+/** status, reason, definition, confidence, then the target fqn (decision 193), each `-` when absent. */
 const line = (r: Resolution): string => {
   const d = r.definition;
   const at =
     d === undefined ? '-' : `${d.filePath} ${String(d.position.row)}:${String(d.position.column)}`;
-  return `${r.status} ${r.reason ?? '-'} ${at} ${String(r.confidence)}`;
+  return `${r.status} ${r.reason ?? '-'} ${at} ${String(r.confidence)} ${r.target?.fqn ?? '-'}`;
 };
 
 async function until(condition: () => boolean, what: string): Promise<void> {
@@ -78,22 +101,26 @@ async function until(condition: () => boolean, what: string): Promise<void> {
 
 /** app.py's sites, each with the answer its source text gives (shapes.py's name tokens). */
 const APP: readonly (readonly [RefSite, string])[] = [
-  [site('app.py', 0, 19, 'import'), 'resolved - shapes.py 0:6 1'], // Shape
-  [site('app.py', 0, 26, 'import'), 'resolved - shapes.py 5:6 1'], // Square
-  [site('app.py', 0, 34, 'import'), 'resolved - shapes.py 13:4 1'], // make
-  [site('app.py', 3, 4), 'unresolved self - 0'], // `total` in its own def
-  [site('app.py', 4, 17), 'resolved - shapes.py 1:8 1'], // s.area(), s: Shape
-  [site('app.py', 8, 9), 'resolved - shapes.py 13:4 1'], // make(2)
-  [site('app.py', 9, 7), 'resolved - shapes.py 9:8 1'], // sq.area(): make returns a Square
-  [site('app.py', 9, 4, 'receiver'), 'resolved - app.py 8:4 1'], // sq is bound by `sq = make(2)`
-  [site('app.py', 9, 4, 'receiver-type'), 'resolved - shapes.py 5:6 1'], // sq's type, Square
-  [site('app.py', 10, 11), 'resolved - shapes.py 0:6 1'], // Shape()
-  [site('app.py', 11, 9), 'resolved - shapes.py 1:8 1'], // base.area()
-  [site('app.py', 12, 4), 'resolved - shapes.py 5:6 1'], // Square(3)
-  [site('app.py', 12, 14), 'resolved - shapes.py 9:8 1'], // Square(3).area()
-  [site('app.py', 13, 4), 'unresolved no-definition - 0'], // print: typeshed, outside the workspace
-  [site('app.py', 13, 10), 'resolved - app.py 3:4 1'], // total
-  [site('app.py', 14, 4), 'unresolved no-definition - 0'], // undefined_name
+  [site('app.py', 0, 19, 'import'), 'resolved - shapes.py 0:6 1 `shapes.py`/Shape#'], // Shape
+  [site('app.py', 0, 26, 'import'), 'resolved - shapes.py 5:6 1 `shapes.py`/Square#'], // Square
+  [site('app.py', 0, 34, 'import'), 'resolved - shapes.py 13:4 1 `shapes.py`/make().'], // make
+  [site('app.py', 3, 4), 'unresolved self - 0 -'], // `total` in its own def
+  [site('app.py', 4, 17), 'resolved - shapes.py 1:8 1 `shapes.py`/Shape#area().'], // s.area(), s: Shape
+  [site('app.py', 8, 9), 'resolved - shapes.py 13:4 1 `shapes.py`/make().'], // make(2)
+  // sq.area(): make returns a Square
+  [site('app.py', 9, 7), 'resolved - shapes.py 9:8 1 `shapes.py`/Square#area().'],
+  // sq is bound by `sq = make(2)`, a local of main: no definition's point (decision 193), so
+  // no-definition, never main() around it
+  [site('app.py', 9, 4, 'receiver'), 'unresolved no-definition - 0 -'],
+  [site('app.py', 9, 4, 'receiver-type'), 'resolved - shapes.py 5:6 1 `shapes.py`/Square#'], // Square
+  [site('app.py', 10, 11), 'resolved - shapes.py 0:6 1 `shapes.py`/Shape#'], // Shape()
+  [site('app.py', 11, 9), 'resolved - shapes.py 1:8 1 `shapes.py`/Shape#area().'], // base.area()
+  [site('app.py', 12, 4), 'resolved - shapes.py 5:6 1 `shapes.py`/Square#'], // Square(3)
+  // Square(3).area()
+  [site('app.py', 12, 14), 'resolved - shapes.py 9:8 1 `shapes.py`/Square#area().'],
+  [site('app.py', 13, 4), 'unresolved no-definition - 0 -'], // print: typeshed, outside the workspace
+  [site('app.py', 13, 10), 'resolved - app.py 3:4 1 `app.py`/total().'], // total
+  [site('app.py', 14, 4), 'unresolved no-definition - 0 -'], // undefined_name
 ];
 
 describe.skipIf(!existsSync(BIN))(
@@ -121,8 +148,8 @@ describe.skipIf(!existsSync(BIN))(
           site('shapes.py', 14, 11),
         ]);
         expect(shapes.resolutions.map(line)).toEqual([
-          'resolved - shapes.py 0:6 1', // class Square(Shape)
-          'resolved - shapes.py 5:6 1', // return Square(side)
+          'resolved - shapes.py 0:6 1 `shapes.py`/Shape#', // class Square(Shape)
+          'resolved - shapes.py 5:6 1 `shapes.py`/Square#', // return Square(side)
         ]);
         expect(r.status()).toEqual({ resolverId: 'basedpyright', state: 'ready', restarts: 0 });
       },
@@ -138,12 +165,12 @@ describe.skipIf(!existsSync(BIN))(
         const app = wsPath('app.py');
         const call = site('app.py', 21, 0);
         expect((await r.resolve(app, [call])).resolutions.map(line)).toEqual([
-          'unresolved no-definition - 0',
+          'unresolved no-definition - 0 -',
         ]);
         const edited = `${readFileSync(join(root, 'app.py'), 'utf8')}\n\ndef extra():\n    return 1\n\n\nextra()\n`;
         await r.fileChanged(app, edited);
         expect((await r.resolve(app, [call])).resolutions.map(line)).toEqual([
-          'resolved - app.py 17:4 1',
+          'resolved - app.py 17:4 1 `app.py`/extra().',
         ]);
       },
     );
@@ -159,7 +186,7 @@ describe.skipIf(!existsSync(BIN))(
           (
             await r.resolve(wsPath('app.py'), [APP[5]?.[0] ?? site('app.py', 8, 9)])
           ).resolutions.map(line),
-        ).toEqual(['resolved - shapes.py 13:4 1']);
+        ).toEqual(['resolved - shapes.py 13:4 1 `shapes.py`/make().']);
         for (const n of [0, 1, 2]) {
           await until(() => host.handles.length > n, `server ${String(n)}`);
           host.handles[n]?.kill();
