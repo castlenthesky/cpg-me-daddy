@@ -70,7 +70,8 @@ const HELPER = '`b.py`/helper().';
 const BASE = '`b.py`/Base#';
 const OTHER = '`c.py`/other().';
 const HELPER_DEF = { filePath: wp('b.py'), range: r(0, 0, 1, 8), nameRange: r(0, 4, 0, 10) };
-const BASE_DEF = { filePath: wp('b.py'), range: r(4, 0, 5, 8) };
+// decision 193: a TYPE_DECL carries its name token (`Base` after `class `, b.py row 4)
+const BASE_DEF = { filePath: wp('b.py'), range: r(4, 0, 5, 8), nameRange: r(4, 6, 4, 10) };
 const OTHER_DEF = { filePath: wp('c.py'), range: r(3, 0, 4, 19), nameRange: r(3, 4, 3, 9) };
 const to = (target: string, definition: NodeLocation): ResolverAnswer => ({
   status: 'resolved',

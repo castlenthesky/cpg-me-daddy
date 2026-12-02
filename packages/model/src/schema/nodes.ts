@@ -171,6 +171,7 @@ export const NODE_LABELS = [
       { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       REVISION_ID,
       { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+      { name: 'name_range', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
       { name: 'exported', type: 'bool', cardinality: 'one', golden: 'include', doc: '' },
       {
         name: 'docstring_head',
@@ -323,6 +324,7 @@ export const NODE_LABELS = [
       { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       REVISION_ID,
       { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+      { name: 'name_range', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
       { name: 'visibility', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
       {
         name: 'all_names',

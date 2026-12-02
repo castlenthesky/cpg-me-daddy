@@ -3055,7 +3055,8 @@ describe('a save writes and replaces what Pass A declares (U6a.2-3)', () => {
       op.nodes.map((r) => [r.label, r.key, r.properties['range'], r.properties['name_range']]),
     ).toEqual([
       ['MODULE', mod('g.py'), '1:0-4:0', undefined],
-      ['TYPE_DECL', G, '1:0-3:12', undefined],
+      // decision 193: a TYPE_DECL carries its name token too (`G` after `class `)
+      ['TYPE_DECL', G, '1:0-3:12', '1:6-1:7'],
       ['METHOD', HI, '2:4-3:12', '2:8-2:10'],
       ['PARAM', SELF, '2:11-2:15', undefined],
       ['PARAM', WHO, '2:17-2:20', undefined],

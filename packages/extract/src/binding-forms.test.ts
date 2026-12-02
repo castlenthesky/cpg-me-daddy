@@ -55,11 +55,22 @@ const at = (node: SyntaxNode | undefined) =>
     ? undefined
     : `${node.type}@${node.startPosition.row}:${node.startPosition.column}`;
 
-/** A MEMBER info with its value as `type@row:col`; every other key as it is (absent stays absent). */
+/** A name token as its text, then `type@row:col`. */
+const token = (node: SyntaxNode) => `${node.text} ${at(node) ?? ''}`;
+
+/**
+ * A MEMBER info with its value as `type@row:col` and its name tokens (decision 193) as `text
+ * type@row:col`; every other key as it is (absent stays absent).
+ */
 function summary(info: DeclarationInfo | undefined): unknown {
   if (info?.declares !== 'MEMBER') return info === undefined ? undefined : info.declares;
-  const { value, ...rest } = info;
-  return value === undefined ? rest : { ...rest, value: at(value) };
+  const { value, nameNode, moreNameNodes, ...rest } = info;
+  return {
+    ...rest,
+    ...(nameNode === undefined ? {} : { nameNode: token(nameNode) }),
+    ...(moreNameNodes === undefined ? {} : { moreNameNodes: moreNameNodes.map(token) }),
+    ...(value === undefined ? {} : { value: at(value) }),
+  };
 }
 
 /** Classifies the first statement of the module, or with `inClass` the first of its first class's body. */
@@ -73,7 +84,10 @@ async function classifyFirst(source: string, inClass = false): Promise<unknown> 
   });
 }
 
-/** `<source> => <names, space-separated> @ <value type@row:col>`, one row per line. */
+/**
+ * `<source> => <name@row:col, space-separated> @ <value type@row:col>`, one row per line. Each name's
+ * `row:col` is its identifier's start (decision 193), counted by hand from the source.
+ */
 function memberRows(table: string): (readonly [string, readonly string[], string])[] {
   return table
     .trim()
@@ -86,29 +100,43 @@ function memberRows(table: string): (readonly [string, readonly string[], string
 }
 
 const TUPLE_TARGETS = memberRows(`
-A, B, C = 1, 2, 3                => A B C       @ expression_list@0:10
-[A, B] = x                       => A B         @ identifier@0:9
-(A, B), [C, *rest] = x           => A B C rest  @ identifier@0:21
-A, *rest = x                     => A rest      @ identifier@0:11
-*R, A = x                        => R A         @ identifier@0:8
-B, A, *Q, C = x                  => B A Q C     @ identifier@0:14
-(A) = 1                          => A           @ integer@0:6
-A, = x                           => A           @ identifier@0:5
-a.b, C = 1, 2                    => C           @ expression_list@0:9
-x[0], (y.z, D) = 1, (2, 3)       => D           @ expression_list@0:17
-A, B = c, d = 1, 2               => A B         @ assignment@0:7
-__all__, x = ['a'], 1            => __all__ x   @ expression_list@0:13
+A, B, C = 1, 2, 3                => A@0:0 B@0:3 C@0:6                  @ expression_list@0:10
+[A, B] = x                       => A@0:1 B@0:4                        @ identifier@0:9
+(A, B), [C, *rest] = x           => A@0:1 B@0:4 C@0:9 rest@0:13        @ identifier@0:21
+A, *rest = x                     => A@0:0 rest@0:4                     @ identifier@0:11
+*R, A = x                        => R@0:1 A@0:4                        @ identifier@0:8
+B, A, *Q, C = x                  => B@0:0 A@0:3 Q@0:7 C@0:10           @ identifier@0:14
+(A) = 1                          => A@0:1                              @ integer@0:6
+A, = x                           => A@0:0                              @ identifier@0:5
+a.b, C = 1, 2                    => C@0:5                              @ expression_list@0:9
+x[0], (y.z, D) = 1, (2, 3)       => D@0:12                             @ expression_list@0:17
+A, B = c, d = 1, 2               => A@0:0 B@0:3                        @ assignment@0:7
+__all__, x = ['a'], 1            => __all__@0:0 x@0:9                  @ expression_list@0:13
 `);
 
 const TYPE_ALIASES = memberRows(`
-type X = int                     => X           @ type@0:9
-type Y[T] = list[T]              => Y           @ type@0:12
-type Z[T: int, *Ts] = T          => Z           @ type@0:22
+type X = int                     => X@0:5                              @ type@0:9
+type Y[T] = list[T]              => Y@0:5                              @ type@0:12
+type Z[T: int, *Ts] = T          => Z@0:5                              @ type@0:22
 `);
 
+/** `NAME@row:col` as the name and its token `NAME identifier@row:col`. */
+const nameAt = (entry: string): readonly [string, string] => {
+  const cut = entry.lastIndexOf('@');
+  return [entry.slice(0, cut), `${entry.slice(0, cut)} identifier@${entry.slice(cut + 1)}`];
+};
+
 const expectedMember = (names: readonly string[], value: string) => {
-  const [name, ...more] = names;
-  return { declares: 'MEMBER', name, ...(more.length > 0 ? { moreNames: more } : {}), value };
+  const [[name, nameNode] = ['', ''], ...more] = names.map(nameAt);
+  return {
+    declares: 'MEMBER',
+    name,
+    nameNode,
+    ...(more.length > 0
+      ? { moreNames: more.map(([n]) => n), moreNameNodes: more.map(([, t]) => t) }
+      : {}),
+    value,
+  };
 };
 
 describe('classify: a tuple or list target is a MEMBER per name (decision 137)', () => {
@@ -133,7 +161,9 @@ describe('classify: a tuple or list target is a MEMBER per name (decision 137)',
     expect(await classifyFirst('class C:\n    a, b = 1, 2', true)).toStrictEqual({
       declares: 'MEMBER',
       name: 'a',
+      nameNode: 'a identifier@1:4',
       moreNames: ['b'],
+      moreNameNodes: ['b identifier@1:7'],
       value: 'expression_list@1:11',
     });
   });
@@ -170,6 +200,7 @@ describe('classify: a PEP 695 `type` alias is a MEMBER (decision 137)', () => {
     expect(await classifyFirst('class C:\n    type Q = int', true)).toStrictEqual({
       declares: 'MEMBER',
       name: 'Q',
+      nameNode: 'Q identifier@1:9',
       value: 'type@1:13',
     });
   });
@@ -178,6 +209,7 @@ describe('classify: a PEP 695 `type` alias is a MEMBER (decision 137)', () => {
     expect(await classifyFirst('type = 1')).toStrictEqual({
       declares: 'MEMBER',
       name: 'type',
+      nameNode: 'type identifier@0:0',
       value: 'integer@0:7',
     });
     expect(await classifyFirst('type(x)')).toBeUndefined();
@@ -189,6 +221,7 @@ describe('classify: a PEP 695 `type` alias is a MEMBER (decision 137)', () => {
     expect(summary(pythonAdapter.classify(alias(named), 'MODULE'))).toStrictEqual({
       declares: 'MEMBER',
       name: 'X',
+      nameNode: 'X identifier@0:0',
     });
     for (const left of [
       null,
@@ -253,6 +286,29 @@ describe('the extractor: one MEMBER per bound name, each with its SYMBOL and DEF
         name: n.id.replace(/^.*[.:]MEMBER:(?:K\.)?/, '').replace(/:1$/, ''),
       });
     }
+  });
+
+  // Round two (review of cd88522, decision 193): entry k of moreNameNodes is the k-th extra MEMBER's
+  // name token, so a statement with two or more extra names pins the index (counted by hand: `*C`'s
+  // star is column 7, C column 8; `type Alias` puts Alias at 5; `class K` K at 6).
+  it("each MEMBER's and the TYPE_DECL's nameRange is its own name's identifier (decision 193)", async () => {
+    const file = await extractOk(SOURCE);
+    const named = file.nodes.filter((n) => n.label === 'MEMBER' || n.label === 'TYPE_DECL');
+    expect(
+      named.map(
+        (n) => `${short(n.id)} ${n.nameRange === undefined ? '-' : r({ range: n.nameRange })}`,
+      ),
+    ).toEqual([
+      'MEMBER:A 0:0-0:1',
+      'MEMBER:B 0:4-0:5',
+      'MEMBER:C 0:8-0:9',
+      'MEMBER:Alias 1:5-1:10',
+      'TYPE_DECL:K 2:6-2:7',
+      'MEMBER:K.p 3:4-3:5',
+      'MEMBER:K.q 3:7-3:8',
+      'MEMBER:K.T 4:9-4:10',
+      'MEMBER:A:1 5:0-5:1',
+    ]);
   });
 
   it('DECLARES from the container, and a SYMBOL and DEFINES per name (the repeat DEFINES the same one)', async () => {
