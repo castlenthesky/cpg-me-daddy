@@ -561,6 +561,11 @@ milestones:
               - "`cpg query \"<cypher>\"` uses RO_QUERY; rows on stdout (formatTable with alignment asserted via indexOf) or --format=json; `-- N row(s) in X ms` on stderr; a write clause is refused server-side and surfaces as engine-rejected exit 1; a missing graph key errors, never created"
               - "`cpg doctor` checks: node version, docker present, dev instance reachable, graph key exists, schema_version matches, grammar dir resolvable; every failing check has a remedy an INSTALLED user can act on (never 'run bun run x')"
             port_from: ["27361a3:packages/cli/src/commands/query-cmd.ts (ADAPT)"]
+    amended_by:
+      - decision: "controller decision 183d (BMO-73, sprint 75): the torn-batch wording (skeleton report open question 3)"
+        was: "gate.machine: 'a fault injected mid-statement leaves the prior subgraph intact and applied:false'; U5.1.3: 'the receipt is applied:false'"
+        now: "a torn batch is rejected with StoreError TIMEOUT, no receipt, prior subgraph intact. FalkorDB answers 'Query timed out' and rolls the one statement back (M-FALKOR-timeout); the store maps it once to StoreError TIMEOUT and returns no receipt, so none is ever applied:true (C-STORE INV-20; packages/store/src/falkor/torn-batch.integration.test.ts)"
+        why: "a rejected write has no receipt to carry applied:false; the implementation and INV-20 already read it this way"
 
   # ═══════════════════════════════════════════════════════════════════════════════════════════════
   - id: U6
