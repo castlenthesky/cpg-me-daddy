@@ -980,8 +980,10 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
     expect(got.findings.map(at)).toStrictEqual([
       `hub/info app/a.py:0:0 module app/a.py: fan-out 2 (modules it imports) | ${M('a.py')} ${M('big.py')} ${M('util.py')}`,
       `hub/info app/a.py:4:4 method fa: fan-out 3 (distinct callees) | ${F('a.py', 'fa')} \`app/big.py\`/Big# \`app/util.py\`/one(). \`app/util.py\`/two().`,
-      `size/warning app/big.py:0:0 large class: Big has 4 members and methods (more than 3) | ${BIG('TYPE_DECL', 'Big')} ${BIG('MEMBER', 'Big.a')} ${BIG('MEMBER', 'Big.b')} ${BIG('METHOD', 'Big.m')} ${BIG('METHOD', 'Big.n')}`,
       `size/warning app/big.py:0:0 large module: app/big.py has 11 declarations (more than 6) | ${M('big.py')} ${BIG_DECLS}`,
+      // decision 193: the TYPE_DECL's name token (`Big` after `class `) is its finding's place, so it
+      // sorts after the module's 0:0
+      `size/warning app/big.py:0:6 large class: Big has 4 members and methods (more than 3) | ${BIG('TYPE_DECL', 'Big')} ${BIG('MEMBER', 'Big.a')} ${BIG('MEMBER', 'Big.b')} ${BIG('METHOD', 'Big.m')} ${BIG('METHOD', 'Big.n')}`,
       `size/warning app/big.py:4:8 long parameter list: m has 4 parameters (more than 3) | ${BIG('METHOD', 'Big.m')}`,
       `hub/info app/util.py:0:0 module app/util.py: fan-in 3 (modules that import it) | ${M('util.py')} ${M('a.py')} ${M('b.py')} ${M('c.py')}`,
       `hub/info app/util.py:0:4 method one: fan-in 2 (distinct callers) | ${F('util.py', 'one')} ${F('a.py', 'fa')} ${F('b.py', 'fb')}`,

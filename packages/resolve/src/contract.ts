@@ -97,7 +97,10 @@ export interface RefSite {
 /** Where a definition lives; mapped back to a symbol through `DefinitionLookup.symbolAt`. */
 export interface DefinitionSite {
   readonly filePath: WorkspacePath;
-  /** The definition's name token when the resolver could narrow to it; otherwise the construct's extent. */
+  /**
+   * The definition's name token when the resolver could narrow to it; otherwise the construct's extent.
+   * Only a name token's start (or a module's 0:0) maps to a symbol (controller decision 193).
+   */
   readonly position: RefPosition;
 }
 
@@ -175,7 +178,11 @@ export interface ResolveContext {
  * not an AST node id: a node id is positional and changes on the defining file's next re-parse.
  */
 export interface DefinitionLookup {
-  /** The fqn of the definition whose name token starts here, or that most tightly encloses it. */
+  /**
+   * EXACT (controller decision 193): the fqn the definitions whose point is (row, column) name, when
+   * they name exactly one; else undefined (none there, or two fqns: refused). A definition's point is
+   * its name token's start; a MODULE's, having none, is 0:0. No enclosing range ever answers.
+   */
   symbolAt(filePath: WorkspacePath, row: number, column: number): string | undefined;
   /**
    * A module-level symbol by simple name. The caller must ALREADY have picked the file. A definer

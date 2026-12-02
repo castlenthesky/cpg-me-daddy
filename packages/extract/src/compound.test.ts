@@ -223,23 +223,24 @@ const EVERY_FORM = rows(
 describe('Pass A through every compound form (stop-list 196)', () => {
   it('declares what each block holds, with the ids a direct declaration has, in pre-order (I3)', async () => {
     const file = await extractOk(EVERY_FORM);
+    // Decision 193: a TYPE_DECL's and a MEMBER's name token is its nameRange, as a METHOD's is.
     expect(nodeLines(file).filter((l) => !l.startsWith('CALL'))).toEqual([
       'MODULE:$root 0:0-34:0',
       'METHOD:f1 1:4-3:18 name 2:8-2:10',
       'PARAM:f1.x 2:11-2:12',
-      'MEMBER:V1 5:4-5:12',
-      'TYPE_DECL:K1 7:4-9:32',
+      'MEMBER:V1 5:4-5:12 name 5:4-5:6',
+      'TYPE_DECL:K1 7:4-9:32 name 7:10-7:12',
       'METHOD:K1.meth 9:12-9:32 name 9:16-9:20',
       'PARAM:K1.meth.self 9:21-9:25',
-      'MEMBER:V2 13:4-13:10',
-      'MEMBER:V3 15:4-15:10',
-      'MEMBER:V4 17:4-17:10',
+      'MEMBER:V2 13:4-13:10 name 13:4-13:6',
+      'MEMBER:V3 15:4-15:10 name 15:4-15:6',
+      'MEMBER:V4 17:4-17:10 name 17:4-17:6',
       'METHOD:f2 19:4-19:18 name 19:8-19:10',
-      'MEMBER:V5 21:4-21:10',
-      'MEMBER:V6 23:4-23:10',
-      'MEMBER:V7 25:4-25:10',
-      'MEMBER:V8 27:4-27:10',
-      'MEMBER:V9 30:8-30:14',
+      'MEMBER:V5 21:4-21:10 name 21:4-21:6',
+      'MEMBER:V6 23:4-23:10 name 23:4-23:6',
+      'MEMBER:V7 25:4-25:10 name 25:4-25:6',
+      'MEMBER:V8 27:4-27:10 name 27:4-27:6',
+      'MEMBER:V9 30:8-30:14 name 30:8-30:10',
       'METHOD:f3 32:8-32:22 name 32:12-32:14',
       // BMO-134: Pass B's IMPORT for the try block's `import os`, in $root after Pass A's nodes.
       'IMPORT:$root:0 11:4-11:13',

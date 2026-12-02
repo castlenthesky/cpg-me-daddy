@@ -4,7 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspacePath } from '@cpg/model';
 import { wsPath } from '../test/chain-contract';
 import { askedAt, fakeLsp, link, loc, settle, type FakeLsp, type Handler } from '../test/fake-lsp';
-import { SUITE_DEFINITIONS, suiteFixture, verifyResolverContract } from '../test/resolver-contract';
+import {
+  HELPER_FQN,
+  MAIN_FQN,
+  SUITE_DEFINITIONS,
+  suiteFixture,
+  verifyResolverContract,
+} from '../test/resolver-contract';
 import {
   BasedpyrightResolver,
   canonicalPath,
@@ -20,7 +26,19 @@ const OTHER = 'file:///ws/other.py';
 const MPY = 'file:///ws/m.py';
 const OUTSIDE = 'file:///usr/lib/python3.12/os.py';
 const INDEXED = new Set(['m.py', 'util.py', 'other.py']);
-const LOOKUP: DefinitionLookup = { ...SUITE_DEFINITIONS, isIndexed: (p) => INDEXED.has(p) };
+// other.py 2:6 is a definition's point (a class name token): the receiver-type answer the resolve
+// tests script lands there, and since decision 193 an answer maps to a target only at such a point.
+// Round two (review of cd88522): hasSymbol holds for that fqn too, as the real lookup's does for every
+// fqn its symbolAt names (C-EXTRACT I9), so the target satisfies INV-13.
+const LOOKUP: DefinitionLookup = {
+  ...SUITE_DEFINITIONS,
+  isIndexed: (p) => INDEXED.has(p),
+  hasSymbol: (fqn) => fqn === '`other.py`/Shape#' || SUITE_DEFINITIONS.hasSymbol(fqn),
+  symbolAt: (p, row, column) =>
+    p === 'other.py' && row === 2 && column === 6
+      ? '`other.py`/Shape#'
+      : SUITE_DEFINITIONS.symbolAt(p, row, column),
+};
 
 const made: BasedpyrightResolver[] = [];
 afterEach(async () => {
@@ -163,6 +181,21 @@ describe('verifyResolverContract (C-RESOLVE suite) on a scripted server', () => 
       'unresolved no-definition - 0',
       'resolved - m.py 3:4 1',
       'resolved - util.py 0:4 1',
+    ]);
+    // decision 193: every answered location is a definition's point, so each answer names its target
+    // (INV-13: an fqn of the set); the ambiguous one names its first location's
+    expect(resolutions.map((x) => x.target?.fqn ?? '-')).toEqual([
+      HELPER_FQN,
+      '-',
+      '-',
+      HELPER_FQN,
+      '-',
+      HELPER_FQN,
+      '-',
+      HELPER_FQN,
+      '-',
+      MAIN_FQN,
+      HELPER_FQN,
     ]);
     expect(new Set(resolutions.map((x) => x.resolvedBy))).toEqual(new Set(['basedpyright']));
   });
@@ -376,53 +409,152 @@ describe('before asking', () => {
 
 // ── The nine behaviours on one answer: placeAnswer, for a call at m.py 4:4 ──
 
+// Controller decision 193 (C-RESOLVE amendment, BMO-156): each kept location maps through the exact
+// symbolAt. When every one maps, the answer carries `target`: the fqn of the first location, in its file
+// (INV-13: an fqn the lookup read from the set). When any one maps to nothing (a parameter, a loop
+// target, a statement keyword, a point two definers share), the answer is the miss: unresolved
+// no-definition (decision 147's precedent), not-warm while warming (C-RESOLVE may_not). The points
+// below are the lookup double's: every other indexed position is on no definition's point.
+const POINTS = new Map<string, string>([
+  ['util.py 0:4', '`util.py`/helper().'],
+  ['util.py 0:9', '`util.py`/nine().'],
+  ['util.py 1:4', '`util.py`/one().'],
+  ['util.py 3:0', '`util.py`/Three#'],
+  ['util.py 4:4', '`util.py`/four().'],
+  // round two: a second definition point of helper's one SYMBOL (a property's setter defines its
+  // getter's), so two distinct locations name one fqn
+  ['util.py 6:4', '`util.py`/helper().'],
+  ['other.py 1:2', '`other.py`/h().'],
+  ['other.py 2:4', '`other.py`/g().'],
+  ['m.py 5:4', '`m.py`/f().'],
+]);
+const pointAt = (p: WorkspacePath, row: number, column: number): string | undefined =>
+  POINTS.get(`${p} ${String(row)}:${String(column)}`);
+
+/** `line`, then the target as `fqn@file`, or `-`. */
+const placed = (r: Resolution): string =>
+  `${line(r)} ${r.target === undefined ? '-' : `${r.target.fqn}@${r.target.filePath ?? '?'}`}`;
+
 const AT = site(4, 4);
 const PLACE: readonly (readonly [string, unknown, string])[] = [
-  ['null', null, 'unresolved no-definition - 0'],
-  ['an empty array', [], 'unresolved no-definition - 0'],
-  ['a Location', [loc(UTIL, 0, 4)], 'resolved - util.py 0:4 1'],
-  ['one Location, not in an array', loc(UTIL, 0, 4), 'resolved - util.py 0:4 1'],
+  ['null', null, 'unresolved no-definition - 0 -'],
+  ['an empty array', [], 'unresolved no-definition - 0 -'],
+  ['a Location', [loc(UTIL, 0, 4)], 'resolved - util.py 0:4 1 `util.py`/helper().@util.py'],
+  [
+    'one Location, not in an array',
+    loc(UTIL, 0, 4),
+    'resolved - util.py 0:4 1 `util.py`/helper().@util.py',
+  ],
   [
     'a LocationLink: targetSelectionRange',
     [link(UTIL, [0, 0], [0, 4])],
-    'resolved - util.py 0:4 1',
+    'resolved - util.py 0:4 1 `util.py`/helper().@util.py',
   ],
   [
     'a LocationLink with no selection: targetRange',
     [link(UTIL, [3, 0])],
-    'resolved - util.py 3:0 1',
+    'resolved - util.py 3:0 1 `util.py`/Three#@util.py',
   ],
-  ['outside the workspace', [loc(OUTSIDE, 0, 0)], 'unresolved no-definition - 0'],
-  ['in the root, not indexed', [loc('file:///ws/lib/x.py', 0, 4)], 'unresolved no-definition - 0'],
-  ['not a file URI', [loc('untitled:Untitled-1', 0, 0)], 'unresolved no-definition - 0'],
-  ['itself', [loc(MPY, 4, 4)], 'unresolved self - 0'],
-  ['itself and another', [loc(MPY, 4, 4), loc(UTIL, 0, 4)], 'resolved - util.py 0:4 1'],
-  ['itself and outside', [loc(MPY, 4, 4), loc(OUTSIDE, 0, 0)], 'unresolved no-definition - 0'],
-  ['the next column of its own file', [loc(MPY, 4, 5)], 'resolved - m.py 4:5 1'],
-  ['the next row of its own file', [loc(MPY, 5, 4)], 'resolved - m.py 5:4 1'],
-  ['its position in another file', [loc(UTIL, 4, 4)], 'resolved - util.py 4:4 1'],
-  ['two files', [loc(UTIL, 0, 4), loc(OTHER, 2, 4)], 'ambiguous - util.py 0:4 0.5'],
+  ['outside the workspace', [loc(OUTSIDE, 0, 0)], 'unresolved no-definition - 0 -'],
+  [
+    'in the root, not indexed',
+    [loc('file:///ws/lib/x.py', 0, 4)],
+    'unresolved no-definition - 0 -',
+  ],
+  ['not a file URI', [loc('untitled:Untitled-1', 0, 0)], 'unresolved no-definition - 0 -'],
+  ['itself', [loc(MPY, 4, 4)], 'unresolved self - 0 -'],
+  [
+    'itself and another',
+    [loc(MPY, 4, 4), loc(UTIL, 0, 4)],
+    'resolved - util.py 0:4 1 `util.py`/helper().@util.py',
+  ],
+  ['itself and outside', [loc(MPY, 4, 4), loc(OUTSIDE, 0, 0)], 'unresolved no-definition - 0 -'],
+  // decision 193: an indexed landing on no definition's point (here the next column: a parameter
+  // or a loop target in real code) is no-definition, never the definition around it
+  ['the next column of its own file', [loc(MPY, 4, 5)], 'unresolved no-definition - 0 -'],
+  ['the next row of its own file', [loc(MPY, 5, 4)], 'resolved - m.py 5:4 1 `m.py`/f().@m.py'],
+  [
+    'its position in another file',
+    [loc(UTIL, 4, 4)],
+    'resolved - util.py 4:4 1 `util.py`/four().@util.py',
+  ],
+  [
+    'two files',
+    [loc(UTIL, 0, 4), loc(OTHER, 2, 4)],
+    'ambiguous - util.py 0:4 0.5 `util.py`/helper().@util.py',
+  ],
   [
     'two files, the other first',
     [loc(OTHER, 2, 4), loc(UTIL, 0, 4)],
-    'ambiguous - other.py 2:4 0.5',
+    'ambiguous - other.py 2:4 0.5 `other.py`/g().@other.py',
   ],
-  ['one file, two columns', [loc(UTIL, 0, 4), loc(UTIL, 0, 9)], 'ambiguous - util.py 0:4 0.5'],
-  ['one file, two rows', [loc(UTIL, 0, 4), loc(UTIL, 1, 4)], 'ambiguous - util.py 0:4 0.5'],
-  ['the same place twice', [loc(UTIL, 0, 4), loc(UTIL, 0, 4)], 'resolved - util.py 0:4 1'],
-  ['outside, then indexed', [loc(OUTSIDE, 0, 0), loc(UTIL, 0, 4)], 'resolved - util.py 0:4 1'],
-  ['a number', 5, 'unresolved provider-error - 0'],
-  ['an array holding junk', [loc(UTIL, 0, 4), 'junk'], 'unresolved provider-error - 0'],
+  [
+    'one file, two columns',
+    [loc(UTIL, 0, 4), loc(UTIL, 0, 9)],
+    'ambiguous - util.py 0:4 0.5 `util.py`/helper().@util.py',
+  ],
+  [
+    'one file, two rows',
+    [loc(UTIL, 0, 4), loc(UTIL, 1, 4)],
+    'ambiguous - util.py 0:4 0.5 `util.py`/helper().@util.py',
+  ],
+  [
+    'the same place twice',
+    [loc(UTIL, 0, 4), loc(UTIL, 0, 4)],
+    'resolved - util.py 0:4 1 `util.py`/helper().@util.py',
+  ],
+  [
+    'outside, then indexed',
+    [loc(OUTSIDE, 0, 0), loc(UTIL, 0, 4)],
+    'resolved - util.py 0:4 1 `util.py`/helper().@util.py',
+  ],
+  // round two (review of cd88522): ambiguity counts distinct kept locations, not distinct fqns
+  [
+    'two locations, one fqn',
+    [loc(UTIL, 0, 4), loc(UTIL, 6, 4)],
+    'ambiguous - util.py 0:4 0.5 `util.py`/helper().@util.py',
+  ],
+  // round two: an in-root location the lookup does not index is dropped before any mapping
+  [
+    'in the root not indexed, then a mapped one',
+    [loc('file:///ws/lib/x.py', 0, 4), loc(UTIL, 0, 4)],
+    'resolved - util.py 0:4 1 `util.py`/helper().@util.py',
+  ],
+  // decision 193: every kept location must map; one that does not makes the whole answer the miss
+  ['an indexed location on no point', [loc(UTIL, 2, 0)], 'unresolved no-definition - 0 -'],
+  [
+    'a mapped location, then one on no point',
+    [loc(UTIL, 0, 4), loc(UTIL, 2, 0)],
+    'unresolved no-definition - 0 -',
+  ],
+  [
+    'a location on no point, then a mapped one',
+    [loc(UTIL, 2, 0), loc(UTIL, 0, 4)],
+    'unresolved no-definition - 0 -',
+  ],
+  [
+    'itself, then a location on no point',
+    [loc(MPY, 4, 4), loc(UTIL, 2, 0)],
+    'unresolved no-definition - 0 -',
+  ],
+  [
+    'outside, then a location on no point',
+    [loc(OUTSIDE, 0, 0), loc(UTIL, 2, 0)],
+    'unresolved no-definition - 0 -',
+  ],
+  ['a name token column on another row', [loc(UTIL, 2, 4)], 'unresolved no-definition - 0 -'],
+  ['a number', 5, 'unresolved provider-error - 0 -'],
+  ['an array holding junk', [loc(UTIL, 0, 4), 'junk'], 'unresolved provider-error - 0 -'],
   [
     'a range with no character',
     [{ uri: UTIL, range: { start: { line: 0 } } }],
-    'unresolved provider-error - 0',
+    'unresolved provider-error - 0 -',
   ],
-  ['a link with no range', [{ targetUri: UTIL }], 'unresolved provider-error - 0'],
+  ['a link with no range', [{ targetUri: UTIL }], 'unresolved provider-error - 0 -'],
   [
     'a uri that is not a string',
     [{ uri: 7, range: { start: { line: 0, character: 0 } } }],
-    'unresolved provider-error - 0',
+    'unresolved provider-error - 0 -',
   ],
 ];
 
@@ -434,21 +566,24 @@ const placeContext = (warming: boolean) => ({
       realpath: (p) => Promise.reject(new Error(p)),
     }),
   isIndexed: (p: WorkspacePath) => INDEXED.has(p),
+  symbolAt: pointAt,
   warming,
   resolvedBy: 'basedpyright',
 });
-const warmLine = async (result: unknown) => line(await placeAnswer(AT, result, placeContext(true)));
+const warmLine = async (result: unknown) =>
+  placed(await placeAnswer(AT, result, placeContext(true)));
 
 describe('placeAnswer', () => {
   it.each(PLACE)('%s', async (_name, result, expected) => {
-    expect(line(await placeAnswer(AT, result, placeContext(false)))).toBe(expected);
+    expect(placed(await placeAnswer(AT, result, placeContext(false)))).toBe(expected);
   });
 
-  it('the resolved and ambiguous shapes, exactly', async () => {
+  it('the resolved and ambiguous shapes, exactly, each with its target (decision 193)', async () => {
     expect(await placeAnswer(AT, [loc(UTIL, 0, 4)], placeContext(false))).toStrictEqual({
       refId: AT.id,
       status: 'resolved',
       definition: { filePath: 'util.py', position: { row: 0, column: 4 } },
+      target: { fqn: '`util.py`/helper().', filePath: 'util.py' },
       resolvedBy: 'basedpyright',
       confidence: 1,
     });
@@ -458,9 +593,35 @@ describe('placeAnswer', () => {
       refId: AT.id,
       status: 'ambiguous',
       definition: { filePath: 'util.py', position: { row: 0, column: 4 } },
+      target: { fqn: '`util.py`/helper().', filePath: 'util.py' },
       resolvedBy: 'basedpyright',
       confidence: 0.5,
     });
+  });
+
+  it('a location on no point is the miss exactly: no definition, no target (decision 193)', async () => {
+    expect(await placeAnswer(AT, [loc(UTIL, 2, 0)], placeContext(false))).toStrictEqual(
+      await placeAnswer(AT, null, placeContext(false)),
+    );
+    const miss = await placeAnswer(AT, [loc(UTIL, 0, 4), loc(UTIL, 2, 0)], placeContext(false));
+    expect([miss.definition, miss.target, miss.status, miss.reason]).toEqual([
+      undefined,
+      undefined,
+      'unresolved',
+      'no-definition',
+    ]);
+  });
+
+  it('asks symbolAt with the canonical path and the location start, for each kept location', async () => {
+    const asked: string[] = [];
+    await placeAnswer(AT, [loc(MPY, 4, 4), loc(OUTSIDE, 0, 0), link(OTHER, [9, 9], [2, 4])], {
+      ...placeContext(false),
+      symbolAt: (p: WorkspacePath, row: number, column: number) => {
+        asked.push(`${p} ${String(row)}:${String(column)}`);
+        return pointAt(p, row, column);
+      },
+    });
+    expect(asked).toEqual(['other.py 2:4']);
   });
 
   it('while warming, a no-definition is not-warm; other answers stand', async () => {
@@ -470,12 +631,17 @@ describe('placeAnswer', () => {
       await warmLine([loc(MPY, 4, 4)]),
       await warmLine([loc(UTIL, 0, 4)]),
       await warmLine(5),
+      // decision 193: a location on no point while warming is not-warm (the may_not), never no-definition
+      await warmLine([loc(UTIL, 2, 0)]),
+      await warmLine([loc(UTIL, 0, 4), loc(UTIL, 2, 0)]),
     ]).toEqual([
-      'unresolved not-warm - 0',
-      'unresolved not-warm - 0',
-      'unresolved self - 0',
-      'resolved - util.py 0:4 1',
-      'unresolved provider-error - 0',
+      'unresolved not-warm - 0 -',
+      'unresolved not-warm - 0 -',
+      'unresolved self - 0 -',
+      'resolved - util.py 0:4 1 `util.py`/helper().@util.py',
+      'unresolved provider-error - 0 -',
+      'unresolved not-warm - 0 -',
+      'unresolved not-warm - 0 -',
     ]);
   });
 });

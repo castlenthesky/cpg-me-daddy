@@ -12,6 +12,7 @@
 # $root, decision 92); a lambda whose call counts in its METHOD; a local variable called (no CALLS, no
 # SYMBOL, I11); a receiver call (no CALLS: resolveCallee is gone); a constructor call (the class, ?Q4);
 # a class member's initializer and module statements, all in $root in source order.
+# Every TYPE_DECL and MEMBER lists its name_range, the name token (controller decision 193).
 #
 # CALL ordinals per region, pre-order (decision 92):
 #   $root: @trace (22) 0, compute(RATE) in Box (29) 1, @trace on grow (31) 2, scale(RATE) (37) 3, print (38) 4
@@ -22,8 +23,8 @@
 
 [structural]
 MODULE file:calls.py:MODULE:$root name=calls range=1:0-39:0
-MEMBER file:calls.py:MEMBER:RATE name=RATE range=1:0-1:8
-MEMBER file:calls.py:MEMBER:RATE:1 name=RATE range=2:0-2:8
+MEMBER file:calls.py:MEMBER:RATE name=RATE range=1:0-1:8 name_range=1:0-1:4
+MEMBER file:calls.py:MEMBER:RATE:1 name=RATE range=2:0-2:8 name_range=2:0-2:4
 METHOD file:calls.py:METHOD:trace name=trace kind=function params_count=1 range=5:0-9:18 name_range=5:4-5:9
 PARAM file:calls.py:PARAM:trace.fn name=fn ordinal=0 range=5:10-5:12
 METHOD file:calls.py:METHOD:scale name=scale kind=function params_count=2 range=12:0-15:29 name_range=12:4-12:9
@@ -34,12 +35,12 @@ PARAM file:calls.py:PARAM:compute.n name=n ordinal=0 range=18:12-18:13
 METHOD file:calls.py:METHOD:later name=later kind=function params_count=2 range=22:0-25:16 name_range=23:4-23:9
 PARAM file:calls.py:PARAM:later.a name=a ordinal=0 range=23:10-23:11
 PARAM file:calls.py:PARAM:later.b name=b ordinal=1 range=23:13-23:14
-TYPE_DECL file:calls.py:TYPE_DECL:Box name=Box kind=class range=28:0-34:20
-MEMBER file:calls.py:MEMBER:Box.size name=size range=29:4-29:24
+TYPE_DECL file:calls.py:TYPE_DECL:Box name=Box kind=class range=28:0-34:20 name_range=28:6-28:9
+MEMBER file:calls.py:MEMBER:Box.size name=size range=29:4-29:24 name_range=29:4-29:8
 METHOD file:calls.py:METHOD:Box.grow name=grow kind=method params_count=2 range=31:4-34:20 name_range=32:8-32:12
 PARAM file:calls.py:PARAM:Box.grow.self name=self ordinal=0 range=32:13-32:17
 PARAM file:calls.py:PARAM:Box.grow.by name=by ordinal=1 range=32:19-32:21
-MEMBER file:calls.py:MEMBER:result name=result range=37:0-37:20
+MEMBER file:calls.py:MEMBER:result name=result range=37:0-37:20 name_range=37:0-37:6
 DECLARES file:calls.py:MODULE:$root -> file:calls.py:MEMBER:RATE
 DECLARES file:calls.py:MODULE:$root -> file:calls.py:MEMBER:RATE:1
 DECLARES file:calls.py:MODULE:$root -> file:calls.py:METHOD:trace
