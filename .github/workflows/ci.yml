@@ -3,12 +3,12 @@ name: CI
 # CI runs the same commands as a laptop, a git hook and an agent: `bun run check` is THE gate.
 # Nothing here re-implements a check; jobs only choose where each command runs.
 #
-# Since loop 7 (owner, 2026-11-28) a pull request and a push run `check` alone. The `gates` and
-# `vscode-host` jobs below are kept, unchanged, behind `if:`: they run when this workflow is
-# dispatched by hand with `full` (`gh workflow run ci.yml --ref <branch> -f full=true`). The sprint
-# loop's gate (`bin/gate.sh`, outside this repo) runs `check:gates` (fast cases) and
-# `test:vscode-host` locally before each merge, and the weekly Mutation workflow runs every
-# `check:gates` case.
+# Since loop 7 (owner, 2026-11-28) a pull request and a push ran `check` alone; since sprint 75
+# (controller decision 183a) they also run the `falkordb` job. The `gates` and `vscode-host` jobs
+# below are kept, unchanged, behind `if:`: they run when this workflow is dispatched by hand with
+# `full` (`gh workflow run ci.yml --ref <branch> -f full=true`). The sprint loop's gate
+# (`bin/gate.sh`, outside this repo) runs `check:gates` (fast cases) and `test:vscode-host` locally
+# before each merge, and the weekly Mutation workflow runs every `check:gates` case.
 
 on:
   push:
@@ -96,6 +96,30 @@ jobs:
           name: coverage
           path: coverage/
           if-no-files-found: error
+
+  # The FalkorDB integration suites (packages/store/src/falkor/*.integration.test.ts) on cpg-test,
+  # which the job starts as a laptop does (sprint 75, controller decision 183a). `bun run
+  # db:test:up` runs docker/falkordb.yml, the pinned image published on 127.0.0.1:6381 only, then
+  # the provenance handshake that writes the record the harness checks; a service container would
+  # repeat the image and FALKORDB_ARGS here and skip the handshake. CPG_TEST_FALKORDB_REQUIRED=1
+  # makes a missing or foreign instance fail the suites instead of skipping them. Needs no Rust
+  # toolchain, because the store's build does not include the parser addon.
+  falkordb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run db:test:up
+      - run: bun run test:falkordb
+        env:
+          CPG_TEST_FALKORDB_REQUIRED: '1'
 
   # Proves the gates can actually fail. A rule nobody has seen fail is not a gate: this job
   # plants real violations (tools/prove-gates.mjs) and asserts each gate exits non-zero, so a

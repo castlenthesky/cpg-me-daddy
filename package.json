@@ -73,6 +73,8 @@
     "test:vscode-host": "bun run compile && vscode-test --config tools/vscode-host.config.mjs",
     "spike:vscode-host": "bun run compile && vscode-test --config tools/vscode-spikes.config.mjs && node tools/spike-report.mjs",
     "bench:watch": "node tools/bench-watch.mjs",
+    "bench:falkor": "tsc -b packages/store && node tools/bench-falkor.mjs",
+    "test:falkordb": "tsc -b packages/store && vitest run --no-file-parallelism .integration.test.ts",
     "db:test:up": "node tools/falkordb-instance.mjs up test",
     "db:test:down": "node tools/falkordb-instance.mjs down test",
     "db:dev:up": "node tools/falkordb-instance.mjs up dev",

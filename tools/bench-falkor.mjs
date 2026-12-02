@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SEAT (U5 refinement S5, BMO-73; controller decision 183c): the local FalkorDB benchmarks. Report
+// REAL (U5 refinement S5, BMO-73; controller decision 183c): the local FalkorDB benchmarks. Report
 // only: never a CI gate and not in `bun run check` (the U5 gate's CI half is
 // packages/store/src/falkor/ceiling.integration.test.ts). The numbers go to
 // docs/outline/06-measurements.yaml (M-FALKOR-*) by hand, with the machine and the date.
@@ -35,6 +35,14 @@
 // Exit 0 after the report; 1 when cpg-test is not up or not proven, or the store is not built
 // (the reason on stderr); 2 on a usage error. NEVER dials 6379.
 
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { arch, cpus, platform, release } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sendRespCommand } from './lib/compose-instance.mjs';
+import { reportLines } from './spike-report.mjs';
+
 /** The usage line. */
 export const USAGE = 'usage: node tools/bench-falkor.mjs [--runs N]';
 /** Samples per series when `--runs` is not given. */
@@ -49,6 +57,69 @@ export const SWEEP_TIMEOUT_MS = 10_000;
 export const TREE_DIRS = 99;
 export const TREE_FILES_PER_DIR = 100;
 
+const HOST = '127.0.0.1';
+const PORT = 6381;
+const NONCE_KEY = 'cpg:harness:instance';
+const GRAPH_PREFIX = 'cpg_test_';
+const RECORD_REL = 'node_modules/.cache/cpg/falkordb-test.json';
+const QUERY_TIMEOUT_MS = 30_000;
+const SWEEP_RUNS = 5;
+const SYNTHETIC_METHODS = 449;
+const BENCH_FILE = 'bench.py';
+const BENCH_MOD = 'file:bench.py:MODULE:$root';
+const FILE_HASH = '5d'.repeat(32);
+const POSITIVE_INT = /^[1-9][0-9]*$/;
+const DEFAULT_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
+
+const revHex = (seq) => seq.toString(16).padStart(64, '0');
+const errMsg = (error) => (error instanceof Error ? error.message : String(error));
+const dirRow = (path, name) => ({
+  label: 'DIRECTORY',
+  key: path,
+  properties: { path, name, status: 'ready' },
+});
+const fileRow = (path, name, rev = FILE_HASH) => ({
+  label: 'FILE',
+  key: path,
+  properties: { path, name, language: 'python', content_hash: rev, revision_id: rev },
+});
+/** The walker's half of a save: bench.py's FILE at `rev`, untimed, before its replace-file. */
+const benchSaveOp = (rev) => mergeFs({ files: [fileRow(BENCH_FILE, BENCH_FILE, rev)] });
+const linkRow = (fromKey, toLabel, toKey) => ({
+  type: 'HAS_ENTRY',
+  fromLabel: 'DIRECTORY',
+  fromKey,
+  toLabel,
+  toKey,
+  properties: {},
+});
+const mergeFs = (part) => ({
+  kind: 'merge-filesystem',
+  directories: [],
+  files: [],
+  links: [],
+  moves: [],
+  removals: [],
+  ...part,
+});
+const benchModuleRow = (rev) => ({
+  label: 'MODULE',
+  key: BENCH_MOD,
+  properties: {
+    name: 'bench',
+    file: BENCH_FILE,
+    revision_id: rev,
+    range: '1:0-3:0',
+    status: 'ready',
+  },
+});
+const benchSeedOp = () =>
+  mergeFs({
+    directories: [dirRow('.', '.')],
+    files: [fileRow(BENCH_FILE, BENCH_FILE)],
+    links: [linkRow('.', 'FILE', BENCH_FILE)],
+  });
+
 /**
  * Parses `[--runs N]`. Returns `{ runs }` (DEFAULT_RUNS without the flag), or `{ error }`:
  * `--runs must be a positive integer, got '<v>'` when N is not decimal digits without a leading
@@ -58,8 +129,18 @@ export const TREE_FILES_PER_DIR = 100;
  * @returns {{ runs: number } | { error: string }}
  */
 export function parseArgs(argv) {
-  // SEAT
-  throw new Error(`SEAT: parseArgs(${argv.length} args)`);
+  // REAL
+  let runs = DEFAULT_RUNS;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] !== '--runs') return { error: `unknown argument '${argv[i]}'` };
+    const value = argv[i + 1] ?? '';
+    i += 1;
+    if (!POSITIVE_INT.test(value)) {
+      return { error: `--runs must be a positive integer, got '${value}'` };
+    }
+    runs = Number(value);
+  }
+  return { runs };
 }
 
 /**
@@ -73,8 +154,39 @@ export function parseArgs(argv) {
  * @param {number} seq
  */
 export function syntheticReplace(seq) {
-  // SEAT
-  throw new Error(`SEAT: syntheticReplace(${seq})`);
+  // REAL
+  const rev = revHex(seq);
+  const nodes = [benchModuleRow(rev)];
+  const edges = [];
+  for (let i = 0; i < SYNTHETIC_METHODS; i += 1) {
+    const name = `m${String(i)}`;
+    const key = `file:bench.py:METHOD:${name}`;
+    nodes.push({
+      label: 'METHOD',
+      key,
+      properties: {
+        name,
+        kind: 'function',
+        signature: `${name}()`,
+        params_count: 0,
+        exported: true,
+        async: false,
+        file: BENCH_FILE,
+        revision_id: rev,
+        range: '1:0-3:0',
+        status: 'ready',
+      },
+    });
+    edges.push({
+      type: 'DECLARES',
+      fromLabel: 'MODULE',
+      fromKey: BENCH_MOD,
+      toLabel: 'METHOD',
+      toKey: key,
+      properties: {},
+    });
+  }
+  return { kind: 'replace-file', file: BENCH_FILE, seq, revision_id: rev, nodes, edges };
 }
 
 /**
@@ -92,8 +204,26 @@ export function syntheticReplace(seq) {
  * @returns {{ fqns: string[], edges: [number, number][] }}
  */
 export function aliasGraph(shape, size) {
-  // SEAT
-  throw new Error(`SEAT: aliasGraph(${shape}, ${size})`);
+  // REAL
+  if (!SHAPES.includes(shape)) throw new RangeError(`unknown alias shape '${shape}'`);
+  if (!Number.isInteger(size) || size < 2) {
+    throw new RangeError(`alias graph size must be an integer >= 2, got ${String(size)}`);
+  }
+  if (shape === 'diamond' && (size - 1) % 3 !== 0) {
+    throw new RangeError(`a diamond chain needs a size of 3k + 1, got ${String(size)}`);
+  }
+  const fqns = Array.from({ length: size }, (_, i) => `\`${BENCH_FILE}\`/s${String(i)}.`);
+  /** @type {[number, number][]} */
+  const edges = [];
+  if (shape === 'diamond') {
+    for (let t = 0; t + 3 < size; t += 3) {
+      edges.push([t, t + 1], [t, t + 2], [t + 1, t + 3], [t + 2, t + 3]);
+    }
+  } else {
+    for (let i = 0; i < size - 1; i += 1) edges.push([i, i + 1]);
+    if (shape === 'cycle') edges.push([size - 1, 0]);
+  }
+  return { fqns, edges };
 }
 
 /**
@@ -109,8 +239,23 @@ export function aliasGraph(shape, size) {
  * @param {number} filesPerDir
  */
 export function fsTree(dirs, filesPerDir) {
-  // SEAT
-  throw new Error(`SEAT: fsTree(${dirs}, ${filesPerDir})`);
+  // REAL
+  const directories = [dirRow('.', '.')];
+  const files = [];
+  const dirLinks = [];
+  const fileLinks = [];
+  for (let i = 0; i < dirs; i += 1) {
+    const d = `d${String(i)}`;
+    directories.push(dirRow(d, d));
+    dirLinks.push(linkRow('.', 'DIRECTORY', d));
+    for (let j = 0; j < filesPerDir; j += 1) {
+      const name = `f${String(j)}.py`;
+      const path = `${d}/${name}`;
+      files.push(fileRow(path, name));
+      fileLinks.push(linkRow(d, 'FILE', path));
+    }
+  }
+  return mergeFs({ directories, files, links: [...dirLinks, ...fileLinks] });
 }
 
 /**
@@ -124,8 +269,23 @@ export function fsTree(dirs, filesPerDir) {
  * @returns {{ nonce: string } | { error: string }}
  */
 export function checkRecord(raw) {
-  // SEAT
-  throw new Error(`SEAT: checkRecord(${typeof raw})`);
+  // REAL
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { error: 'the instance record is not a JSON object' };
+  }
+  const host = 'host' in raw ? raw.host : undefined;
+  const port = 'port' in raw ? raw.port : undefined;
+  const nonce = 'nonce' in raw ? raw.nonce : undefined;
+  if (host !== HOST || port !== PORT) {
+    const portText = port === undefined ? 'undefined' : JSON.stringify(port);
+    return {
+      error: `the instance record names ${String(host)}:${portText}, not ${HOST}:${String(PORT)}`,
+    };
+  }
+  if (typeof nonce !== 'string' || nonce.length === 0) {
+    return { error: 'the instance record has no nonce' };
+  }
+  return { nonce };
 }
 
 /**
@@ -134,8 +294,377 @@ export function checkRecord(raw) {
  * @returns {string[]}
  */
 export function scanLines(plan) {
-  // SEAT
-  throw new Error(`SEAT: scanLines(${plan.length} lines)`);
+  // REAL
+  return plan.filter((line) => line.includes('Scan')).map((line) => line.trim());
+}
+
+/** Opens a fresh `cpg_test_bench_*` graph, bootstraps it, runs `body`, then drops and closes. */
+async function withStore(deps, what, queryTimeoutMs, planner, body) {
+  const graph = `${GRAPH_PREFIX}bench_${what}_${String(process.pid)}_${String(Date.now())}`;
+  const client = await deps.FalkorClient.connect({
+    host: HOST,
+    port: PORT,
+    graph,
+    queryTimeoutMs,
+    writeSocketTimeoutMs: 2 * queryTimeoutMs,
+  });
+  let store;
+  try {
+    await client.query('RETURN 1');
+    await deps.bootstrapSchema(client);
+    store = deps.createFalkorStore({ client, planner });
+    await store.open();
+    return await body(client, store);
+  } finally {
+    try {
+      await client.dropGraph();
+    } finally {
+      try {
+        if (store !== undefined) await store.close();
+      } finally {
+        await client.close();
+      }
+    }
+  }
+}
+
+function seriesEntry(name, samples, failed, first) {
+  return {
+    name,
+    samples,
+    ...(first === undefined ? {} : { first }),
+    ...(failed === undefined ? {} : { failed }),
+  };
+}
+
+function coldSeries(name, times, failed) {
+  const [first, ...samples] = times;
+  return seriesEntry(name, samples, failed, first);
+}
+
+async function verifyReplaceReadback(client, lastSeq) {
+  const rev = revHex(lastSeq);
+  const { data } = await client.roQuery(
+    'MATCH (n:CPG {file: $file}) RETURN n.revision_id AS rev, count(n) AS n',
+    { file: BENCH_FILE },
+  );
+  if (data.length !== 1 || data[0]?.rev !== rev || data[0]?.n !== SYNTHETIC_METHODS + 1) {
+    return `read back ${JSON.stringify(data)}, expected 450 nodes at ${rev}`;
+  }
+  return undefined;
+}
+
+async function measureReplace(deps, runs) {
+  const writeTimes = [];
+  const stmtTimes = [];
+  const serverTimes = [];
+  let writeFailed;
+  let stmtFailed;
+  const planner = deps.createCypherPlanner();
+  try {
+    await withStore(deps, 'replace', QUERY_TIMEOUT_MS, planner, async (client, store) => {
+      await store.write(benchSeedOp());
+      try {
+        for (let seq = 1; seq <= runs; seq += 1) {
+          const op = syntheticReplace(seq);
+          // oxlint-disable-next-line no-await-in-loop -- the FILE first, as a save does; untimed
+          await store.write(benchSaveOp(op.revision_id));
+          const t0 = performance.now();
+          // oxlint-disable-next-line no-await-in-loop -- timed sequentially in seq order
+          const receipt = await store.write(op);
+          const elapsed = performance.now() - t0;
+          if (receipt.applied !== true || receipt.statementCount !== 1) {
+            throw new Error(`seq ${String(seq)}: ${JSON.stringify(receipt)}`);
+          }
+          writeTimes.push(elapsed);
+        }
+        writeFailed = await verifyReplaceReadback(client, runs);
+      } catch (error) {
+        writeFailed = errMsg(error);
+      }
+      try {
+        for (let seq = runs + 1; seq <= 2 * runs; seq += 1) {
+          const op = syntheticReplace(seq);
+          // oxlint-disable-next-line no-await-in-loop -- the FILE first, as a save does; untimed
+          await store.write(benchSaveOp(op.revision_id));
+          const plan = planner.plan(op);
+          if (plan.statements.length !== 1) {
+            throw new Error(
+              `seq ${String(seq)}: expected 1 statement, got ${String(plan.statements.length)}`,
+            );
+          }
+          const [s] = plan.statements;
+          const t0 = performance.now();
+          // oxlint-disable-next-line no-await-in-loop -- timed sequentially in seq order
+          const timed = await client.query(s.cypher, s.params, { timeoutMs: s.timeoutMs });
+          stmtTimes.push(performance.now() - t0);
+          serverTimes.push(timed.serverMs);
+        }
+        stmtFailed = await verifyReplaceReadback(client, 2 * runs);
+      } catch (error) {
+        stmtFailed = errMsg(error);
+      }
+    });
+  } catch (error) {
+    const message = errMsg(error);
+    writeFailed ??= message;
+    stmtFailed ??= message;
+  }
+  return [
+    coldSeries('replace 450n/449e, FalkorStore.write', writeTimes, writeFailed),
+    coldSeries('replace 450n/449e, one statement', stmtTimes, stmtFailed),
+    coldSeries('replace 450n/449e, one statement, server', serverTimes, stmtFailed),
+  ];
+}
+
+async function measureSweepPair(deps, shape, size) {
+  const name = `sweep ${shape} ${String(size)}`;
+  const { fqns, edges } = aliasGraph(shape, size);
+  const symbols = fqns.map((fqn) => ({
+    label: 'SYMBOL',
+    key: fqn,
+    properties: { fqn, language: 'python', kind: 'variable' },
+  }));
+  const pairEdges = [
+    {
+      type: 'DEFINES',
+      fromLabel: 'MODULE',
+      fromKey: BENCH_MOD,
+      toLabel: 'SYMBOL',
+      toKey: fqns[0],
+      properties: {},
+    },
+    ...edges.map(([from, to]) => ({
+      type: 'ALIAS_OF',
+      fromLabel: 'SYMBOL',
+      fromKey: fqns[from],
+      toLabel: 'SYMBOL',
+      toKey: fqns[to],
+      properties: {},
+    })),
+  ];
+  const planner = deps.createCypherPlanner({ timeoutMs: SWEEP_TIMEOUT_MS });
+  const samples = [];
+  let failed;
+  let lastRemoved;
+  try {
+    await withStore(
+      deps,
+      `sweep_${shape}_${String(size)}`,
+      SWEEP_TIMEOUT_MS,
+      planner,
+      async (_client, store) => {
+        for (let k = 0; k < SWEEP_RUNS; k += 1) {
+          const seedSeq = 2 * k + 1;
+          const delSeq = 2 * k + 2;
+          const rev = revHex(seedSeq);
+          try {
+            // oxlint-disable-next-line no-await-in-loop -- sequential benchmark run seeding
+            await store.write(benchSeedOp());
+            // oxlint-disable-next-line no-await-in-loop -- sequential benchmark run seeding
+            const seeded = await store.write({
+              kind: 'replace-file',
+              file: BENCH_FILE,
+              seq: seedSeq,
+              revision_id: rev,
+              nodes: [benchModuleRow(rev), ...symbols],
+              edges: pairEdges,
+            });
+            if (seeded.applied !== true) {
+              throw new Error(`seed seq ${String(seedSeq)}: ${JSON.stringify(seeded)}`);
+            }
+            const t0 = performance.now();
+            // oxlint-disable-next-line no-await-in-loop -- timed delete runs sequentially
+            const receipt = await store.write({
+              kind: 'delete-file',
+              file: BENCH_FILE,
+              seq: delSeq,
+            });
+            const elapsed = performance.now() - t0;
+            if (receipt.applied !== true) {
+              throw new Error(`delete seq ${String(delSeq)}: ${JSON.stringify(receipt)}`);
+            }
+            samples.push(elapsed);
+            lastRemoved = receipt.removedSymbolIds?.length ?? 0;
+          } catch (error) {
+            failed = errMsg(error);
+            break;
+          }
+        }
+      },
+    );
+  } catch (error) {
+    failed ??= errMsg(error);
+  }
+  return {
+    series: seriesEntry(name, samples, failed),
+    extra:
+      lastRemoved === undefined
+        ? undefined
+        : `${name}: the last delete removed ${String(lastRemoved)} of ${String(size)} SYMBOLs`,
+  };
+}
+
+async function measureSweep(deps) {
+  const series = [];
+  const extra = [];
+  for (const shape of SHAPES) {
+    for (const size of SIZES) {
+      // oxlint-disable-next-line no-await-in-loop -- each benchmark pair runs alone against cpg-test
+      const result = await measureSweepPair(deps, shape, size);
+      series.push(result.series);
+      if (result.extra !== undefined) extra.push(result.extra);
+    }
+  }
+  return { series, extra };
+}
+
+async function measureEntries(deps, runs) {
+  const extra = [];
+  let fileRes = { samples: [] };
+  let dirRes = { samples: [] };
+  const planner = deps.createCypherPlanner();
+  const tree = fsTree(TREE_DIRS, TREE_FILES_PER_DIR);
+  const restoreFile = mergeFs({
+    files: tree.files.filter((r) => r.key === 'd7/f42.py'),
+    links: tree.links.filter(
+      (r) => r.fromKey === 'd7' && r.toLabel === 'FILE' && r.toKey === 'd7/f42.py',
+    ),
+  });
+  const restoreDir = mergeFs({
+    directories: tree.directories.filter((r) => r.key === 'd7'),
+    files: tree.files.filter((r) => r.key.startsWith('d7/')),
+    links: [
+      ...tree.links.filter(
+        (r) => r.fromKey === '.' && r.toLabel === 'DIRECTORY' && r.toKey === 'd7',
+      ),
+      ...tree.links.filter((r) => r.fromKey === 'd7' && r.toLabel === 'FILE'),
+    ],
+  });
+
+  try {
+    await withStore(deps, 'entries', QUERY_TIMEOUT_MS, planner, async (client, store) => {
+      const countEntries = async () =>
+        (await client.roQuery('MATCH (e) WHERE e:DIRECTORY OR e:FILE RETURN count(e) AS n')).data[0]
+          ?.n;
+      const timeRemovals = async (path, expected, restore) => {
+        const samples = [];
+        try {
+          for (let i = 0; i < runs; i += 1) {
+            const t0 = performance.now();
+            // oxlint-disable-next-line no-await-in-loop -- timed sequentially with restore between runs
+            const receipt = await store.write(mergeFs({ removals: [path] }));
+            const elapsed = performance.now() - t0;
+            if (receipt.applied !== true) {
+              throw new Error(`removing ${path} was not applied: ${JSON.stringify(receipt)}`);
+            }
+            // oxlint-disable-next-line no-await-in-loop -- verify count after each removal
+            const n = await countEntries();
+            if (n !== expected) {
+              throw new Error(
+                `removing ${path} left ${String(n)} entries, expected ${String(expected)}`,
+              );
+            }
+            samples.push(elapsed);
+            // oxlint-disable-next-line no-await-in-loop -- untimed restore before the next removal
+            await store.write(restore);
+          }
+          return { samples };
+        } catch (error) {
+          return { samples, failed: errMsg(error) };
+        }
+      };
+
+      await store.write(tree);
+      const seeded = await countEntries();
+      if (seeded !== 10_000) {
+        const failed = `seeded tree had ${String(seeded)} entries, expected 10000`;
+        fileRes = { samples: [], failed };
+        dirRes = { samples: [], failed };
+      } else {
+        fileRes = await timeRemovals('d7/f42.py', 9999, restoreFile);
+        dirRes = await timeRemovals('d7', 9899, restoreDir);
+      }
+
+      try {
+        const stmts = planner
+          .plan(mergeFs({ removals: ['d7'] }))
+          .statements.filter((s) => s.cypher.includes('STARTS WITH'));
+        if (stmts.length === 0) {
+          extra.push('entries plan: no statement uses STARTS WITH');
+        } else {
+          for (const s of stmts) {
+            // oxlint-disable-next-line no-await-in-loop -- explain each matching statement in order
+            const plan = await client.explain(s.cypher, s.params);
+            for (const line of scanLines(plan)) extra.push(`entries plan: ${line}`);
+          }
+        }
+      } catch (error) {
+        extra.push(`entries plan: not explained: ${errMsg(error)}`);
+      }
+    });
+  } catch (error) {
+    const failed = errMsg(error);
+    fileRes = { ...fileRes, failed: fileRes.failed ?? failed };
+    dirRes = { ...dirRes, failed: dirRes.failed ?? failed };
+  }
+
+  return {
+    series: [
+      seriesEntry('entries removal, a FILE in a 10k tree', fileRes.samples, fileRes.failed),
+      seriesEntry(
+        'entries removal, a DIRECTORY subtree in a 10k tree',
+        dirRes.samples,
+        dirRes.failed,
+      ),
+    ],
+    extra,
+  };
+}
+
+async function verifyInstance(root, send) {
+  let rawText;
+  try {
+    rawText = readFileSync(join(root, RECORD_REL), 'utf8');
+  } catch {
+    return { error: `no instance record at ${RECORD_REL}` };
+  }
+  let record;
+  try {
+    record = JSON.parse(rawText);
+  } catch {
+    return { error: `the instance record at ${RECORD_REL} is not JSON` };
+  }
+  const checked = checkRecord(record);
+  if ('error' in checked) return checked;
+
+  const target = { host: HOST, port: PORT };
+  let seen;
+  try {
+    seen = await send(target, ['GET', NONCE_KEY]);
+  } catch {
+    return { error: `nothing at ${HOST}:${String(PORT)} answered GET ${NONCE_KEY}` };
+  }
+  if (seen !== checked.nonce) {
+    return { error: `${NONCE_KEY} at ${HOST}:${String(PORT)} is not the recorded nonce` };
+  }
+  let graphs;
+  try {
+    graphs = await send(target, ['GRAPH.LIST']);
+  } catch {
+    return { error: `nothing at ${HOST}:${String(PORT)} answered GRAPH.LIST` };
+  }
+  if (!Array.isArray(graphs)) {
+    return { error: `nothing at ${HOST}:${String(PORT)} answered GRAPH.LIST` };
+  }
+  for (const name of graphs) {
+    if (typeof name !== 'string' || !name.startsWith(GRAPH_PREFIX)) {
+      return {
+        error: `graph ${String(name)} on ${HOST}:${String(PORT)} is not a ${GRAPH_PREFIX} graph`,
+      };
+    }
+  }
+  return { record };
 }
 
 /**
@@ -161,6 +690,70 @@ export function scanLines(plan) {
  * @returns {Promise<number>} the exit code
  */
 export async function main(argv, io = {}) {
-  // SEAT
-  throw new Error(`SEAT: main(${argv.length} args, ${Object.keys(io).length} io)`);
+  // REAL
+  const root = io.root ?? DEFAULT_ROOT;
+  const stdout = io.stdout ?? ((s) => void process.stdout.write(s));
+  const stderr = io.stderr ?? ((s) => void process.stderr.write(s));
+  const send = io.send ?? sendRespCommand;
+
+  const parsed = parseArgs(argv);
+  if ('error' in parsed) {
+    stderr(`bench-falkor: ${parsed.error}\n${USAGE}\n`);
+    return 2;
+  }
+  const { runs } = parsed;
+
+  const checked = await verifyInstance(root, send);
+  if ('error' in checked) {
+    stderr(
+      `bench-falkor: cpg-test is not usable: ${checked.error}; start it with \`bun run db:test:up\`\n`,
+    );
+    return 1;
+  }
+
+  let deps;
+  try {
+    const req = createRequire(import.meta.url);
+    const { createFalkorStore, createCypherPlanner, bootstrapSchema } = req(
+      join(root, 'packages/store/dist/index.js'),
+    );
+    const { FalkorClient } = req(join(root, 'packages/falkordb-service/dist/index.js'));
+    if (
+      typeof createFalkorStore !== 'function' ||
+      typeof createCypherPlanner !== 'function' ||
+      typeof bootstrapSchema !== 'function' ||
+      typeof FalkorClient?.connect !== 'function'
+    ) {
+      throw new Error('store dist missing expected exports');
+    }
+    deps = { createFalkorStore, createCypherPlanner, bootstrapSchema, FalkorClient };
+  } catch {
+    stderr('bench-falkor: the store is not built: run `tsc -b packages/store`\n');
+    return 1;
+  }
+
+  const cpuList = cpus();
+  const conditions = {
+    instance: `${HOST}:${String(PORT)} (cpg-test)`,
+    image: typeof checked.record.image === 'string' ? checked.record.image : 'unknown',
+    platform: `${platform()} ${release()} ${arch()}`,
+    cpu: `${cpuList[0]?.model.trim() || 'unknown'} x${String(cpuList.length)}`,
+    node: process.version,
+    date: new Date().toISOString().slice(0, 10),
+    runs: String(runs),
+  };
+
+  const replaceSeries = await measureReplace(deps, runs);
+  const sweep = await measureSweep(deps);
+  const entries = await measureEntries(deps, runs);
+
+  stdout(
+    `${reportLines({ conditions, series: [...replaceSeries, ...sweep.series, ...entries.series] }).join('\n')}\n`,
+  );
+  for (const line of [...sweep.extra, ...entries.extra]) stdout(`${line}\n`);
+  return 0;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2));
 }
