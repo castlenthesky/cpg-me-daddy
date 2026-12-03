@@ -179,3 +179,68 @@ describe('restore', () => {
     expect(log.slice(5)).toEqual(['reveal 1']);
   });
 });
+
+// ND-14 part 2: the one surface is a WebviewView, which VS Code resolves some time after the view is focused,
+// so `create` may answer later. Expected values: GraphPanelOptions.create and show's doc comments.
+function deferredSetUp() {
+  const log: string[] = [];
+  const made: FakeSurface[] = [];
+  const pending: { resolve: (s: PanelSurface) => void; reject: (e: Error) => void }[] = [];
+  const panel = new GraphPanel({
+    host: {
+      attach: (transport) => {
+        const of = made.find((surface) => surface.transport === transport);
+        log.push(`attach ${of?.name ?? '?'}`);
+      },
+      detach: () => log.push('detach'),
+    },
+    create: () => {
+      log.push(`create ${String(pending.length + 1)}`);
+      return new Promise<PanelSurface>((resolve, reject) => pending.push({ resolve, reject }));
+    },
+    directory,
+  });
+  /** VS Code resolves the view asked for by the `n`th create. */
+  const resolveView = (n: number) => {
+    const surface = new FakeSurface(String(n), log);
+    made.push(surface);
+    pending[n - 1]?.resolve(surface);
+    return surface;
+  };
+  return { log, made, panel, pending, resolveView };
+}
+
+describe('show, with a create that answers later (a WebviewView)', () => {
+  it('attaches the view it is given before its HTML is set', async () => {
+    const { log, made, panel, resolveView } = deferredSetUp();
+    const shown = panel.show();
+    resolveView(1);
+    await shown;
+    expect(log).toEqual(['create 1', 'attach 1', 'html 1']);
+    expect(made[0]?.html).toContain(`src="webview:${join(directory, PAGE_SCRIPT)}"`);
+  });
+
+  it('a second show while the first create has not answered asks for no second view', async () => {
+    const { log, panel, resolveView } = deferredSetUp();
+    const first = panel.show();
+    const second = panel.show();
+    resolveView(1);
+    await Promise.all([first, second]);
+    expect(log.filter((entry) => !entry.startsWith('reveal'))).toEqual([
+      'create 1',
+      'attach 1',
+      'html 1',
+    ]);
+  });
+
+  it('a create that rejects rejects show with its error, and the next show asks again', async () => {
+    const { log, panel, pending, resolveView } = deferredSetUp();
+    const failed = panel.show();
+    pending[0]?.reject(new Error('cannot focus'));
+    await expect(failed).rejects.toThrow('cannot focus');
+    const shown = panel.show();
+    resolveView(2);
+    await shown;
+    expect(log).toEqual(['create 1', 'create 2', 'attach 2', 'html 2']);
+  });
+});

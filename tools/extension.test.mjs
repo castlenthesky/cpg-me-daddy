@@ -91,7 +91,16 @@ function standIn(root) {
   const seen = {
     commands: new Map(),
     serializers: new Map(),
+    /** ND-14: graph views VS Code resolved (cpg.graph), in order: the one graph surface. */
     panels: [],
+    /** Editor-area WebviewPanels: ND-14 retired the graph's, so none should appear. */
+    editorPanels: [],
+    /** ND-14: registerWebviewViewProvider's calls, by view id. */
+    viewProviders: new Map(),
+    /** The live (not disposed) view of each view id. */
+    views: new Map(),
+    /** The view ids `<id>.focus` was executed for. */
+    focused: [],
     statusBars: [],
     diagnostics: new Map(),
     collections: [],
@@ -137,6 +146,10 @@ function standIn(root) {
       reveal: () => {
         made.revealed += 1;
       },
+      /** WebviewView.show: what a view has where a WebviewPanel has reveal. */
+      show: () => {
+        made.revealed += 1;
+      },
       dispose: () => {
         made.closed = true;
         for (const listener of made.disposeListeners.splice(0)) listener();
@@ -148,6 +161,22 @@ function standIn(root) {
     return made;
   };
   seen.panel = panel;
+  /**
+   * As VS Code: a view is resolved when it is first shown, by its provider, with the webview options the
+   * provider was registered with. A view the user closes is disposed; showing it again resolves a new one.
+   */
+  seen.resolveView = async (viewId) => {
+    const registered = seen.viewProviders.get(viewId);
+    if (registered === undefined) throw new Error(`no provider for ${viewId}`);
+    const made = panel(viewId, registered.options?.webviewOptions ?? {});
+    made.disposeListeners.push(() => {
+      if (seen.views.get(viewId) === made) seen.views.delete(viewId);
+    });
+    seen.views.set(viewId, made);
+    if (viewId === 'cpg.graph') seen.panels.push(made);
+    await registered.provider.resolveWebviewView(made, { state: undefined }, {});
+    return made;
+  };
   const FileType = { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 };
   const vscode = {
     version: '1.148.0',
@@ -164,6 +193,15 @@ function standIn(root) {
       registerCommand: (id, run) => {
         seen.commands.set(id, run);
         return disposable(() => seen.commands.delete(id));
+      },
+      // Only what the extension executes: a view's `<id>.focus`, which VS Code adds for each view.
+      executeCommand: async (id) => {
+        if (!id.endsWith('.focus')) throw new Error(`stand-in: command ${id} not found`);
+        const viewId = id.slice(0, -'.focus'.length);
+        seen.focused.push(viewId);
+        const live = seen.views.get(viewId);
+        if (live === undefined) await seen.resolveView(viewId);
+        else live.show();
       },
     },
     languages: {
@@ -203,8 +241,12 @@ function standIn(root) {
         const made = panel(viewType, options);
         Object.assign(made, { title, showOptions });
         made.webview.options = { ...options };
-        seen.panels.push(made);
+        seen.editorPanels.push(made);
         return made;
+      },
+      registerWebviewViewProvider: (viewId, provider, options) => {
+        seen.viewProviders.set(viewId, { provider, options });
+        return disposable(() => seen.viewProviders.delete(viewId));
       },
       registerWebviewPanelSerializer: (viewType, serializer) => {
         seen.serializers.set(viewType, serializer);
@@ -485,20 +527,42 @@ async function opened(folder) {
 
 describe('the manifest', () => {
   // Sprint 25 (controller decision 79): cpg.rescan, "CPG: Rescan Workspace".
-  it('names the four commands and the restored panel, and nothing that activates on startup', () => {
+  // ND-14: the CPG container in the bottom panel holds the three views; the graph is the cpg.graph view, so
+  // nothing serializes an editor panel and the activation events are the three views.
+  it('names the four commands and the CPG container of three views, and nothing that activates on startup', () => {
     expect(manifest.contributes.commands).toEqual([
       { command: 'cpg.openGraph', title: 'CPG: Open Graph' },
       { command: 'cpg.verify', title: 'CPG: Verify' },
       { command: 'cpg.showLog', title: 'CPG: Show Log' },
       { command: 'cpg.rescan', title: 'CPG: Rescan Workspace' },
     ]);
-    expect(manifest.activationEvents).toEqual(['onWebviewPanel:cpg.graph']);
+    expect(manifest.activationEvents).toEqual([
+      'onView:cpg.log',
+      'onView:cpg.graph',
+      'onView:cpg.reserved',
+    ]);
+    expect(manifest.contributes.viewsContainers.panel.map(({ id, title }) => [id, title])).toEqual([
+      ['cpg', 'CPG'],
+    ]);
+    const [{ icon }] = manifest.contributes.viewsContainers.panel;
+    expect(readFileSync(join(REPO, icon), 'utf8')).toContain('<svg');
+    expect(manifest.contributes.views.cpg).toEqual([
+      { type: 'webview', id: 'cpg.log', name: 'Engine Log' },
+      { type: 'webview', id: 'cpg.graph', name: 'Graph' },
+      { type: 'webview', id: 'cpg.reserved', name: 'Reserved' },
+    ]);
     const { seen } = activate();
     expect(new Set(seen.commands.keys())).toEqual(
       new Set(['cpg.openGraph', 'cpg.verify', 'cpg.showLog', 'cpg.rescan']),
     );
-    expect([...seen.serializers.keys()]).toEqual(['cpg.graph']);
-    expect(seen.panels).toEqual([]);
+    expect(new Set(seen.viewProviders.keys())).toEqual(
+      new Set(['cpg.log', 'cpg.graph', 'cpg.reserved']),
+    );
+    // Decision 31's retainContextWhenHidden, now on the view.
+    expect(
+      seen.viewProviders.get('cpg.graph').options?.webviewOptions?.retainContextWhenHidden,
+    ).toBe(true);
+    expect([[...seen.serializers.keys()], seen.panels, seen.editorPanels]).toEqual([[], [], []]);
   });
 
   it('ships every package the extension loads (vsce ships only these)', () => {
@@ -556,14 +620,18 @@ describe('cpg.rescan (decision 79)', () => {
 });
 
 describe('cpg.openGraph', () => {
-  it('makes one WebviewPanel whose only local root is the page bundle', async () => {
+  // ND-14: it focuses the cpg.graph view, which VS Code then resolves; the second call only shows it.
+  it('resolves one cpg.graph view whose only local root is the page bundle', async () => {
     const { seen, run } = activate();
     await run('cpg.openGraph');
     await run('cpg.openGraph');
-    expect(seen.panels).toHaveLength(1);
+    expect([seen.panels.length, seen.editorPanels.length, seen.focused]).toEqual([
+      1,
+      0,
+      ['cpg.graph'],
+    ]);
     const [panel] = seen.panels;
     expect([panel.viewType, panel.options.retainContextWhenHidden]).toEqual(['cpg.graph', true]);
-    expect(panel.title).not.toBe('');
     expect(panel.webview.options.enableScripts).toBe(true);
     expect(panel.webview.options.localResourceRoots.map((uri) => uri.path)).toEqual([
       PAGE_DIRECTORY,
@@ -992,31 +1060,70 @@ describe('click to source', () => {
 
 describe('a panel surface', () => {
   // Round two (review a2): the page's own URIs and CSP source come from the webview, built bundle or not.
-  it("gives the page the webview's own URIs and CSP source", () => {
+  // ND-14: the surface is made from a WebviewView; a view cannot be closed by the extension.
+  it("gives the page the webview's own URIs and CSP source, and its dispose closes nothing", () => {
     const { seen } = activate();
-    const { createGraphPanel } = createRequire(MAIN)('./adapters/webview-transport.js');
-    const surface = createGraphPanel(PAGE_DIRECTORY);
-    expect(seen.panels[0].webview.html).toBe('');
+    const { viewSurface } = createRequire(MAIN)('./adapters/webview-transport.js');
+    const view = seen.panel('cpg.graph', {});
+    const surface = viewSurface(view, PAGE_DIRECTORY);
+    expect(view.webview.html).toBe('');
     expect(surface.asUri('/x/graph.js')).toBe('file:///webview/x/graph.js');
     expect(surface.transport.cspSource).toBe('https://csp.example');
+    surface.reveal();
+    surface.dispose();
+    expect([view.revealed, view.closed]).toEqual([1, false]);
   });
 });
 
-describe('a panel VS Code restores', () => {
-  it('gets the same webview options and HTML, is indexed, and is the one panel', async () => {
+describe('a graph view VS Code resolves on its own (ND-14: the user opened the CPG panel)', () => {
+  it('gets the same webview options and HTML, is indexed, and is the one surface', async () => {
     const { seen, run } = activate();
-    const restored = seen.panel('cpg.graph', { retainContextWhenHidden: true });
-    await seen.serializers.get('cpg.graph').deserializeWebviewPanel(restored, undefined);
-    expect(restored.webview.options.enableScripts).toBe(true);
-    expect(restored.webview.options.localResourceRoots.map((uri) => uri.path)).toEqual([
+    const resolved = await seen.resolveView('cpg.graph');
+    expect(resolved.webview.options.enableScripts).toBe(true);
+    expect(resolved.webview.options.localResourceRoots.map((uri) => uri.path)).toEqual([
       PAGE_DIRECTORY,
     ]);
-    expect(restored.webview.html).toContain("default-src 'none'");
-    expect(restored.webview.html).toContain(join(PAGE_DIRECTORY, 'graph.js'));
-    restored.send(READY);
-    await until(() => ofType(restored, 'graph').length === 1);
+    expect(resolved.webview.html).toContain("default-src 'none'");
+    expect(resolved.webview.html).toContain(join(PAGE_DIRECTORY, 'graph.js'));
+    resolved.send(READY);
+    await until(() => ofType(resolved, 'graph').length === 1);
     await run('cpg.openGraph');
-    expect([seen.panels, restored.revealed]).toEqual([[], 1]);
+    expect([seen.panels.length, resolved.revealed, seen.focused]).toEqual([1, 1, []]);
+  });
+});
+
+describe('the Engine Log view (ND-14 part 3)', () => {
+  it('runs a script, loads no local file, and shows the log so far on ready, then each line', async () => {
+    const { seen, run } = activate();
+    const view = await seen.resolveView('cpg.log');
+    expect(view.webview.options.enableScripts).toBe(true);
+    expect(view.webview.options.localResourceRoots).toEqual([]);
+    expect(view.webview.html).toContain("default-src 'none'");
+    expect(view.posted).toEqual([]);
+    view.send(READY);
+    const [snapshot] = view.posted;
+    expect(snapshot.type).toBe('log-snapshot');
+    // The activation line, the same one the channel got.
+    const [channel] = seen.channels;
+    const [first] = snapshot.entries;
+    expect([first.level, first.text]).toEqual(['info', channel.lines[0][1]]);
+    expect(first.text).toMatch(/^activated: cpg /);
+    await run('cpg.rescan');
+    expect(view.posted.at(-1)).toMatchObject({
+      type: 'log-line',
+      entry: { level: 'warn', text: 'CPG: no graph is being watched' },
+    });
+    expect(channel.lines.at(-1)).toEqual(['warn', 'CPG: no graph is being watched']);
+  });
+});
+
+describe('the Reserved view (ND-14 part 4, SEAT)', () => {
+  it('is a script-free page', async () => {
+    const { seen } = activate();
+    const view = await seen.resolveView('cpg.reserved');
+    expect(view.webview.options.enableScripts).toBe(false);
+    expect(view.webview.html).toContain("default-src 'none'");
+    expect(view.webview.html).not.toContain('<script');
   });
 });
 

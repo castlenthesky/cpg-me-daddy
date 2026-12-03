@@ -440,6 +440,35 @@ new_decisions:
     reopen_when: "the native trees differ from web-tree-sitter's on a corpus the equivalence suite does not cover, or a supported platform cannot load the addon"
     unit: BMO-154 (unit 1 the crate, loader and adapter; unit 2 ParseService on it; unit 3 the VSIX)
 
+  - id: ND-14
+    title: The extension gets a CPG panel container, and the one graph surface moves into it
+    decided_on: 2026-12-02
+    decided_by: owner
+    statement: >
+      (1) The manifest contributes a `CPG` container in VS Code's bottom panel holding three webview views,
+      side by side: `cpg.log` (Engine Log), `cpg.graph` (Graph) and `cpg.reserved` (Reserved). (2) The graph
+      surface of controller decision 38 becomes the `cpg.graph` WebviewView: it is still the one surface,
+      still a PanelSurface to graph-panel.ts, still `retainContextWhenHidden`, and still served the
+      @cpg/inspector page under C-EXT I-27. `cpg.openGraph` reveals it (focusing the view when VS Code has not
+      resolved it yet); a view VS Code resolves on its own (the user opened the panel) takes the restored-panel
+      path. The editor-area WebviewPanel and its serializer are retired. (3) Engine Log shows the extension's
+      log, the same lines as the CPG output channel, streamed: a bounded buffer behind a tee Logger, a
+      snapshot on the page's ready and each line after. It only displays; nothing reads a log line as an
+      event (C-EXT may_not). (4) Reserved is a SEAT: rendered, script-free, no behaviour.
+    owner_words: "Can we add a three-panel setup for the extension? One to stream the engine logs, another for a graph view, and a third empty for now. ... Move graph to panel."
+    rationale: >
+      The owner wants the log, the picture and a free slot together. C-EXT forbids a second graph surface
+      before the first has a second caller, so the graph moves rather than being duplicated. The PanelSurface
+      seam already isolates graph-panel.ts and graph-session.ts from what kind of webview carries the page.
+    consequences:
+      - "activationEvents: onWebviewPanel:cpg.graph becomes onView: for the three views"
+      - a reload no longer needs a serializer; VS Code re-resolves the view when it is shown
+      - the graph shares the bottom panel's height with the terminal; the user can drag the container elsewhere
+      - surface.dispose() on a view is a no-op (an extension cannot close a view)
+    amends: "controller decision 38 (the panel's kind, not its count)"
+    reopen_when: "a second graph surface gets a second caller, or the bottom panel proves too small for the picture"
+    unit: feat/vscode-cpg-panel
+
 vision_decisions:
   # 2026-09-11 session; status reconciled 2026-09-16 (LA1) and against DQ/F/ND above.
   - { id: VD-01, text: "Cypher is a hard requirement.", status: in-force, note: "Scope was narrowed to the FalkorDB tier; HO-b rank 3 restores its reach at U5." }
