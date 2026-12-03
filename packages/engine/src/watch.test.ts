@@ -557,8 +557,10 @@ async function drainRetries(clock: Clock): Promise<void> {
 
 describe('start: index, then ready (decision 60)', () => {
   it('runs index() and emits ready as seq 0 with its report; an unchanged disk writes nothing more', async () => {
+    // Sprint 84: TS now extracts, so a.ts's stand-in is a.js (javascript: parseable, no extractor),
+    // which keeps index()'s one warning on ready. FLAGGED: the JS decision after sprint 86 changes it.
     const root = await tree({
-      'a.ts': 'a',
+      'a.js': 'a',
       'src/b.py': 'b',
       'README.md': 'r',
       'lib.min.js': 'm',
@@ -578,7 +580,9 @@ describe('start: index, then ready (decision 60)', () => {
     // U6a.3-3 (decision 110 reversed): the watch runs index() itself, code tier included, so its
     // report is index()'s: src/b.py's MODULE and its two edges, and index()'s one warning.
     expect(report.files.find((f) => f.path === 'src/b.py')).toMatchObject({ nodes: 1, edges: 2 });
-    expect(report.warnings).toEqual(['no extractor for typescript yet (U6b)']);
+    expect(report.warnings).toEqual([
+      'no extractor for javascript (C-PARSE Q2: parseable, not extractable): FILE tier only',
+    ]);
     expect(run.events).toEqual([
       {
         kind: 'ready',
@@ -599,7 +603,7 @@ describe('start: index, then ready (decision 60)', () => {
       filesTooLarge: 0,
       filesFailed: 0,
     });
-    expect(event.report.files.map((f) => f.path)).toEqual(['a.ts', 'src/b.py']);
+    expect(event.report.files.map((f) => f.path)).toEqual(['a.js', 'src/b.py']);
     expect(event.report.consumers).toEqual(['memory']);
     expect(opKinds(run.memory.ops)).toEqual(['merge-filesystem', 'replace-file src/b.py']);
     expect(run.backend.subscribed).toEqual([root]);
@@ -644,14 +648,20 @@ describe('start: index, then ready (decision 60)', () => {
   });
 
   it('seeds the session from the walk, so the initial batch is only what changed since, written before ready', async () => {
-    const root = await tree({ 'a.ts': 'one', 'gone.ts': 'x', 'keep/k.ts': 'k', 'README.md': 'r' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+    const root = await tree({
+      'a.txt': 'one',
+      'gone.txt': 'x',
+      'keep/k.txt': 'k',
+      'README.md': 'r',
+    });
     const log: string[] = [];
     const clock = fakeClock(5000);
     const backend = backendFor(async () => {
       clock.tick(11);
-      await writeFile(join(root, 'a.ts'), 'two');
-      await writeFile(join(root, 'keep', 'new.ts'), 'fresh');
-      await rm(join(root, 'gone.ts'));
+      await writeFile(join(root, 'a.txt'), 'two');
+      await writeFile(join(root, 'keep', 'new.txt'), 'fresh');
+      await rm(join(root, 'gone.txt'));
     });
     const run = await start(root, {
       backend,
@@ -666,12 +676,12 @@ describe('start: index, then ready (decision 60)', () => {
       kind: 'merge-filesystem',
       directories: [],
       files: [
-        fileRow('a.ts', sha256('two'), 'typescript'),
-        fileRow('keep/new.ts', sha256('fresh'), 'typescript'),
+        fileRow('a.txt', sha256('two'), null),
+        fileRow('keep/new.txt', sha256('fresh'), null),
       ],
-      links: [link('.', 'a.ts', 'FILE'), link('keep', 'keep/new.ts', 'FILE')],
+      links: [link('.', 'a.txt', 'FILE'), link('keep', 'keep/new.txt', 'FILE')],
       moves: [],
-      removals: ['gone.ts'],
+      removals: ['gone.txt'],
     });
     expect(log).toEqual([
       'memory.write',
@@ -687,7 +697,8 @@ describe('start: index, then ready (decision 60)', () => {
 
 describe('live batches (decisions 62, 63)', () => {
   it('a created file is one op through every sink, then a batch event: the first receipt, the three intervals, at from now (I-30)', async () => {
-    const root = await tree({ 'src/a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+    const root = await tree({ 'src/a.txt': 'a' });
     const clock = fakeClock(5000);
     const log: string[] = [];
     let writeTakes = 0;
@@ -705,10 +716,10 @@ describe('live batches (decisions 62, 63)', () => {
     await ready(run);
     writeTakes = 7;
 
-    await writeFile(join(root, 'src', 'new.ts'), 'hello');
+    await writeFile(join(root, 'src', 'new.txt'), 'hello');
     await writeFile(join(root, 'notes.txt'), 'n');
     run.backend.fire(
-      raw(root, 'created', 'src/new.ts', 5040),
+      raw(root, 'created', 'src/new.txt', 5040),
       raw(root, 'created', 'notes.txt', 5030),
     );
     // The window settles at 5100; the clock then stands at 5150 while the probe and the write run.
@@ -732,7 +743,7 @@ describe('live batches (decisions 62, 63)', () => {
         {
           kind: 'created',
           entry: 'file',
-          path: 'src/new.ts',
+          path: 'src/new.txt',
           observedAt: 5040,
           revision_id: sha256('hello'),
           sizeBytes: 5,
@@ -744,8 +755,8 @@ describe('live batches (decisions 62, 63)', () => {
         added(1, fileNode('notes.txt', sha256('n'), null), hasEntry('.', fileId('notes.txt'))),
         added(
           2,
-          fileNode('src/new.ts', sha256('hello'), 'typescript'),
-          hasEntry('src', fileId('src/new.ts')),
+          fileNode('src/new.txt', sha256('hello'), null),
+          hasEntry('src', fileId('src/new.txt')),
         ),
       ],
       graphSeq: 2,
@@ -755,9 +766,9 @@ describe('live batches (decisions 62, 63)', () => {
       directories: [],
       files: [
         fileRow('notes.txt', sha256('n'), null),
-        fileRow('src/new.ts', sha256('hello'), 'typescript'),
+        fileRow('src/new.txt', sha256('hello'), null),
       ],
-      links: [link('.', 'notes.txt', 'FILE'), link('src', 'src/new.ts', 'FILE')],
+      links: [link('.', 'notes.txt', 'FILE'), link('src', 'src/new.txt', 'FILE')],
       moves: [],
       removals: [],
     };
@@ -769,12 +780,13 @@ describe('live batches (decisions 62, 63)', () => {
     const { nodes } = await run.memory.store.readAll();
     expect(nodes.filter((n) => n.data !== undefined && 'seq' in n.data)).toEqual([]);
     expect(nodes.map((n) => n.id)).toEqual(
-      expect.arrayContaining([fileId('notes.txt'), fileId('src/new.ts')]),
+      expect.arrayContaining([fileId('notes.txt'), fileId('src/new.txt')]),
     );
   });
 
   it('a created directory is a DIRECTORY row and its link; the subtree walk finds what is inside', async () => {
-    const root = await tree({ 'a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-in is a plain file.
+    const root = await tree({ 'a.txt': 'a' });
     const run = await start(root);
     await ready(run);
     await mkdir(join(root, 'lib', 'deep'), { recursive: true });
@@ -802,17 +814,18 @@ describe('live batches (decisions 62, 63)', () => {
   });
 
   it('a deleted file and a deleted directory are removals; the store drops the subtree', async () => {
-    const root = await tree({ 'a.ts': 'a', 'b.ts': 'b', 'd/x.ts': 'x', 'd/e/y.ts': 'y' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+    const root = await tree({ 'a.txt': 'a', 'b.txt': 'b', 'd/x.txt': 'x', 'd/e/y.txt': 'y' });
     const run = await start(root);
     await ready(run);
-    await rm(join(root, 'a.ts'));
+    await rm(join(root, 'a.txt'));
     await rm(join(root, 'd'), { recursive: true });
-    run.backend.fire(raw(root, 'deleted', 'a.ts', 5001), raw(root, 'deleted', 'd', 5002));
+    run.backend.fire(raw(root, 'deleted', 'a.txt', 5001), raw(root, 'deleted', 'd', 5002));
     run.clock.advance(100);
     await until(() => batches(run.events).length === 1, 'a batch');
 
     expect(batches(run.events)[0]?.changes).toEqual([
-      { kind: 'deleted', entry: 'file', path: 'a.ts', observedAt: 5001 },
+      { kind: 'deleted', entry: 'file', path: 'a.txt', observedAt: 5001 },
       { kind: 'deleted', entry: 'directory', path: 'd', observedAt: 5002 },
     ]);
     expect(sorted(run.memory.ops[1])).toEqual({
@@ -821,19 +834,20 @@ describe('live batches (decisions 62, 63)', () => {
       files: [],
       links: [],
       moves: [],
-      removals: ['a.ts', 'd'],
+      removals: ['a.txt', 'd'],
     });
-    expect(await nodePaths(run.memory.store)).toEqual(['.', 'b.ts']);
+    expect(await nodePaths(run.memory.store)).toEqual(['.', 'b.txt']);
   });
 
   it('a rename is one moved change, written as a removal and an add with no moves (C-WATCH OQ-8)', async () => {
-    const root = await tree({ 'src/old.ts': 'same bytes' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+    const root = await tree({ 'src/old.txt': 'same bytes' });
     const run = await start(root);
     await ready(run);
-    await rename(join(root, 'src', 'old.ts'), join(root, 'new.ts'));
+    await rename(join(root, 'src', 'old.txt'), join(root, 'new.txt'));
     run.backend.fire(
-      raw(root, 'deleted', 'src/old.ts', 5001),
-      raw(root, 'created', 'new.ts', 5002),
+      raw(root, 'deleted', 'src/old.txt', 5001),
+      raw(root, 'created', 'new.txt', 5002),
     );
     run.clock.advance(100);
     await until(() => batches(run.events).length === 1, 'a batch');
@@ -842,8 +856,8 @@ describe('live batches (decisions 62, 63)', () => {
       {
         kind: 'moved',
         entry: 'file',
-        path: 'new.ts',
-        fromPath: 'src/old.ts',
+        path: 'new.txt',
+        fromPath: 'src/old.txt',
         observedAt: 5002,
         revision_id: sha256('same bytes'),
         sizeBytes: 10,
@@ -852,12 +866,12 @@ describe('live batches (decisions 62, 63)', () => {
     expect(sorted(run.memory.ops[1])).toEqual({
       kind: 'merge-filesystem',
       directories: [],
-      files: [fileRow('new.ts', sha256('same bytes'), 'typescript')],
-      links: [link('.', 'new.ts', 'FILE')],
+      files: [fileRow('new.txt', sha256('same bytes'), null)],
+      links: [link('.', 'new.txt', 'FILE')],
       moves: [],
-      removals: ['src/old.ts'],
+      removals: ['src/old.txt'],
     });
-    expect(await nodePaths(run.memory.store)).toEqual(['.', 'new.ts', 'src']);
+    expect(await nodePaths(run.memory.store)).toEqual(['.', 'new.txt', 'src']);
   });
 
   it('trailingMs and ceilingMs reach the session (decision 59)', async () => {
@@ -881,40 +895,42 @@ describe('live batches (decisions 62, 63)', () => {
 
 describe("admission is the walker's (decision 61)", () => {
   it('what the walk excludes never reaches the store: at start or live', async () => {
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files, so include is
+    // **/*.txt where it was **/*.ts.
     // src/ is a directory far over the 8-byte cap: the cap is for files only. include is files-only
-    // too: src/ is entered although it does not match **/*.ts (round two, R8).
+    // too: src/ is entered although it does not match **/*.txt (round two, R8).
     const root = await tree({
-      'a.ts': 'a',
-      'src/s.ts': 's',
+      'a.txt': 'a',
+      'src/s.txt': 's',
       'notes.md': 'n',
-      'build/pre.ts': 'p',
-      'big-start.ts': '123456789',
+      'build/pre.txt': 'p',
+      'big-start.txt': '123456789',
       'start.log': 'l',
     });
-    // Relative targets: a 4- or 5-byte link is under the size cap, so only the symlink rule refuses it.
-    await symlink('a.ts', join(root, 'link-start.ts'));
-    const config = { include: ['**/*.ts'], exclude: ['build/', '**/*.log'], maxFileSizeBytes: 8 };
+    // Relative targets: a 5- or 6-byte link is under the size cap, so only the symlink rule refuses it.
+    await symlink('a.txt', join(root, 'link-start.txt'));
+    const config = { include: ['**/*.txt'], exclude: ['build/', '**/*.log'], maxFileSizeBytes: 8 };
     const run = await start(root, { config });
     await ready(run);
     expect(run.memory.ops).toHaveLength(1);
 
-    await writeFile(join(root, 'build', 'out.ts'), 'o');
+    await writeFile(join(root, 'build', 'out.txt'), 'o');
     await writeFile(join(root, 'x.log'), 'x');
-    await writeFile(join(root, 'big.ts'), '123456789');
-    await writeFile(join(root, 'ok.ts'), '12345678');
+    await writeFile(join(root, 'big.txt'), '123456789');
+    await writeFile(join(root, 'ok.txt'), '12345678');
     await writeFile(join(root, 'live.md'), 'm');
-    await symlink('ok.ts', join(root, 'link.ts'));
+    await symlink('ok.txt', join(root, 'link.txt'));
     run.backend.fire(
-      ...['build/out.ts', 'x.log', 'big.ts', 'ok.ts', 'live.md', 'link.ts'].map((p) =>
+      ...['build/out.txt', 'x.log', 'big.txt', 'ok.txt', 'live.md', 'link.txt'].map((p) =>
         raw(root, 'created', p, 5001),
       ),
     );
     run.clock.advance(100);
     await until(() => batches(run.events).length === 1, 'a batch');
 
-    expect(batches(run.events)[0]?.changes.map((c) => c.path)).toEqual(['ok.ts']);
+    expect(batches(run.events)[0]?.changes.map((c) => c.path)).toEqual(['ok.txt']);
     expect(sorted(run.memory.ops[1])).toMatchObject({
-      files: [fileRow('ok.ts', sha256('12345678'), 'typescript')],
+      files: [fileRow('ok.txt', sha256('12345678'), null)],
     });
   });
 });
@@ -974,7 +990,8 @@ describe('failures and warnings (decision 63)', () => {
   ])(
     'a fatal backend error, %s, is error then closed, and nothing follows',
     async (_name, path) => {
-      const root = await tree({ 'a.ts': 'a' });
+      // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+      const root = await tree({ 'a.txt': 'a' });
       const run = await start(root);
       await ready(run);
       run.backend.fail(failure('backend-crashed', true, path === undefined ? {} : { path }));
@@ -995,8 +1012,8 @@ describe('failures and warnings (decision 63)', () => {
       ]);
       expect(run.backend.closes).toBe(1);
       expect(run.closesAtClosed()).toBe(1);
-      await writeFile(join(root, 'late.ts'), 'l');
-      run.backend.fire(raw(root, 'created', 'late.ts', 6000));
+      await writeFile(join(root, 'late.txt'), 'l');
+      run.backend.fire(raw(root, 'created', 'late.txt', 6000));
       run.clock.advance(1000);
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(run.events).toHaveLength(3);
@@ -1053,9 +1070,11 @@ describe('failures and warnings (decision 63)', () => {
   });
 
   it('a sink that refuses the initial batch is error { engine-rejected } then closed, with no ready', async () => {
-    const root = await tree({ 'a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files, so the index
+    // is one write again and write 2 is the initial batch's.
+    const root = await tree({ 'a.txt': 'a' });
     const host = recorder({ id: 'host', rejects: (n) => n >= 2 });
-    const backend = backendFor(() => writeFile(join(root, 'b.ts'), 'b'));
+    const backend = backendFor(() => writeFile(join(root, 'b.txt'), 'b'));
     const run = await start(root, { host, backend });
     await drainRetries(run.clock);
     await run.done;
@@ -1089,7 +1108,8 @@ describe('failures and warnings (decision 63)', () => {
   });
 
   it('a throwing onEvent is contained: the batch is not written again', async () => {
-    const root = await tree({ 'a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+    const root = await tree({ 'a.txt': 'a' });
     let throwOnce = true;
     const run = await start(root, {
       onEvent: (event) => {
@@ -1100,18 +1120,18 @@ describe('failures and warnings (decision 63)', () => {
       },
     });
     await ready(run);
-    await writeFile(join(root, 'one.ts'), '1');
-    run.backend.fire(raw(root, 'created', 'one.ts', 5001));
+    await writeFile(join(root, 'one.txt'), '1');
+    run.backend.fire(raw(root, 'created', 'one.txt', 5001));
     run.clock.advance(100);
     await until(() => batches(run.events).length === 1, 'the first batch');
-    await writeFile(join(root, 'two.ts'), '2');
-    run.backend.fire(raw(root, 'created', 'two.ts', 5101));
+    await writeFile(join(root, 'two.txt'), '2');
+    run.backend.fire(raw(root, 'created', 'two.txt', 5101));
     run.clock.advance(300);
     await until(() => batches(run.events).length === 2, 'the second batch');
 
     expect(batches(run.events).map((b) => b.changes.map((c) => c.path))).toEqual([
-      ['one.ts'],
-      ['two.ts'],
+      ['one.txt'],
+      ['two.txt'],
     ]);
     expect(run.memory.ops).toHaveLength(3);
   });
@@ -1119,11 +1139,12 @@ describe('failures and warnings (decision 63)', () => {
 
 // Round two (R13): a throw on ready (inside the initial batch) or on closed is contained too.
 it('an onEvent that throws on every event: ready once, the batch once, closed, and watch() resolves', async () => {
-  const root = await tree({ 'a.ts': 'a' });
+  // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+  const root = await tree({ 'a.txt': 'a' });
   const run = await start(root, { onEvent: throwing });
   await ready(run);
-  await writeFile(join(root, 'one.ts'), '1');
-  run.backend.fire(raw(root, 'created', 'one.ts', 5001));
+  await writeFile(join(root, 'one.txt'), '1');
+  run.backend.fire(raw(root, 'created', 'one.txt', 5001));
   run.clock.advance(100);
   await until(() => batches(run.events).length === 1, 'the batch');
   run.clock.advance(5000);
@@ -1136,7 +1157,8 @@ it('an onEvent that throws on every event: ready once, the batch once, closed, a
 
 describe('stop (decision 63)', () => {
   it('abort closes the session, then closed { signal } is last, and watch() resolves after it', async () => {
-    const root = await tree({ 'a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+    const root = await tree({ 'a.txt': 'a' });
     const run = await start(root);
     await ready(run);
     run.clock.tick(42);
@@ -1149,8 +1171,8 @@ describe('stop (decision 63)', () => {
     expect(run.backend.closes).toBe(1);
     expect(run.closesAtClosed()).toBe(1);
 
-    await writeFile(join(root, 'late.ts'), 'l');
-    run.backend.fire(raw(root, 'created', 'late.ts', 6000));
+    await writeFile(join(root, 'late.txt'), 'l');
+    run.backend.fire(raw(root, 'created', 'late.txt', 6000));
     run.clock.advance(1000);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(run.events).toHaveLength(2);
@@ -1170,7 +1192,9 @@ describe('stop (decision 63)', () => {
 
   // Round two (R7): the signal fires while index() writes, after its own pre-write check.
   it('an abort during the index: closed { signal }, and nothing subscribes', async () => {
-    const root = await tree({ 'a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-in is a plain file, so the index
+    // writes merge-filesystem alone (a code file's replace-file would follow it).
+    const root = await tree({ 'a.txt': 'a' });
     const controller = new AbortController();
     const host = recorder({ id: 'host', during: () => controller.abort() });
     const run = await start(root, { controller, host });
@@ -1194,10 +1218,11 @@ describe('stop (decision 63)', () => {
   // After the implementation (sabotage #36 of the watch group): once a stop has begun, a batch the
   // session still delivers is not written.
   it('an abort during start writes nothing more, though the disk changed', async () => {
-    const root = await tree({ 'a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+    const root = await tree({ 'a.txt': 'a' });
     const controller = new AbortController();
     const backend = backendFor(async () => {
-      await writeFile(join(root, 'b.ts'), 'b');
+      await writeFile(join(root, 'b.txt'), 'b');
       controller.abort();
     });
     const run = await start(root, { controller, backend });
@@ -1284,7 +1309,9 @@ const crawl = (b: BatchEvent): unknown[] => [
 
 describe('the drift crawl (decisions 76-80)', () => {
   it('the interval: armed once ready is out; it runs that long after each rescan ended, empty or not (decision 78)', async () => {
-    const root = await tree({ 'a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files, so the first
+    // rescan is one 400 ms write again (b.ts's replace-file made it two).
+    const root = await tree({ 'a.txt': 'a' });
     const clock = fakeClock(5000);
     let writeTakes = 0;
     const memory = recorder({ during: () => clock.tick(writeTakes) });
@@ -1296,7 +1323,7 @@ describe('the drift crawl (decisions 76-80)', () => {
     const run = await start(root, { clock, memory, config, onEvent });
     await ready(run);
     await until(() => clock.armed() === 1, 'the interval');
-    await writeFile(join(root, 'b.ts'), 'b');
+    await writeFile(join(root, 'b.txt'), 'b');
     writeTakes = 400;
     clock.advance(999);
     expect(clock.armed()).toBe(1);
@@ -1312,14 +1339,14 @@ describe('the drift crawl (decisions 76-80)', () => {
     clock.advance(1);
     expect(clock.armed()).toBe(0);
     await until(() => clock.armed() === 1, 'the interval after an empty rescan');
-    await rm(join(root, 'b.ts'));
+    await rm(join(root, 'b.txt'));
     clock.advance(1000);
     await until(() => batches(run.events).length === 2, 'the third rescan');
     expect(batches(run.events).map(crawl)).toEqual([
-      [1, 6400, 'rescan', ['created b.ts']],
-      [2, 8400, 'rescan', ['deleted b.ts']],
+      [1, 6400, 'rescan', ['created b.txt']],
+      [2, 8400, 'rescan', ['deleted b.txt']],
     ]);
-    expect([armedAtReady, await nodePaths(memory.store)]).toEqual([0, ['.', 'a.ts']]);
+    expect([armedAtReady, await nodePaths(memory.store)]).toEqual([0, ['.', 'a.txt']]);
   });
 
   it('a command: subscribed once ready is out; it rescans now and restarts the countdown; unsubscribed at stop, before closed (decision 79)', async () => {
@@ -1446,7 +1473,8 @@ describe('the drift crawl (decisions 76-80)', () => {
   });
 
   it('a watch on a store that still holds files deleted since an earlier index starts without them (decision 77, stop-list 151)', async () => {
-    const root = await tree({ 'a.ts': 'a', 'gone.ts': 'g', 'old/x.ts': 'x' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+    const root = await tree({ 'a.txt': 'a', 'gone.txt': 'g', 'old/x.txt': 'x' });
     const memory = recorder();
     const first = createEngine(
       { version: '1', consumers: HEADLESS },
@@ -1455,15 +1483,15 @@ describe('the drift crawl (decisions 76-80)', () => {
     const session = await first.connect(TARGET, { readOnly: false });
     const signal = new AbortController().signal;
     await first.index({ config: { root }, session, resumeFrom: null }, () => undefined, signal);
-    await rm(join(root, 'gone.ts'));
+    await rm(join(root, 'gone.txt'));
     await rm(join(root, 'old'), { recursive: true });
     const run = await start(root, { memory });
     await ready(run);
     const op = memory.ops[1];
     const removals = op?.kind === 'merge-filesystem' ? op.removals.toSorted(byText) : undefined;
     expect([removals, await nodePaths(memory.store), memory.ops.length]).toEqual([
-      ['gone.ts', 'old', 'old/x.ts'],
-      ['.', 'a.ts'],
+      ['gone.txt', 'old', 'old/x.txt'],
+      ['.', 'a.txt'],
       2,
     ]);
   });
@@ -1702,18 +1730,20 @@ describe('toBatchDeltas (decisions 81, 82)', () => {
 
 describe('the batch events carry deltas and the graph seq (decisions 81, 82)', () => {
   it('ready is graph seq 0; each delta takes the next, and a batch says the last; other events take none', async () => {
-    const root = await tree({ 'a.ts': 'a', 'b.ts': 'b' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files, so each change
+    // is one delta again (no code delta).
+    const root = await tree({ 'a.txt': 'a', 'b.txt': 'b' });
     const reads: string[] = [];
     const run = await start(root, { memory: recorder({ reads }) });
     await ready(run);
-    await writeFile(join(root, 'c.ts'), 'c');
-    run.backend.fire(raw(root, 'created', 'c.ts', 5001));
+    await writeFile(join(root, 'c.txt'), 'c');
+    run.backend.fire(raw(root, 'created', 'c.txt', 5001));
     run.clock.advance(100);
     await until(() => batches(run.events).length === 1, 'a batch');
     run.backend.fail(failure('permission', false));
-    await writeFile(join(root, 'a.ts'), 'A');
-    await rm(join(root, 'b.ts'));
-    run.backend.fire(raw(root, 'changed', 'a.ts', 5200), raw(root, 'deleted', 'b.ts', 5201));
+    await writeFile(join(root, 'a.txt'), 'A');
+    await rm(join(root, 'b.txt'));
+    run.backend.fire(raw(root, 'changed', 'a.txt', 5200), raw(root, 'deleted', 'b.txt', 5201));
     run.clock.advance(100);
     await until(() => batches(run.events).length === 2, 'a second batch');
 
@@ -1723,10 +1753,10 @@ describe('the batch events carry deltas and the graph seq (decisions 81, 82)', (
       ['warning', 2, '-'],
       ['batch', 3, 3],
     ]);
-    // Round two (R1): C-WATCH INV-16, batch order deleted < changed, so b.ts's delta comes first.
+    // Round two (R1): C-WATCH INV-16, batch order deleted < changed, so b.txt's delta comes first.
     expect(sortedRemovals(batches(run.events)[1]?.deltas ?? [])).toEqual([
-      removed(2, 'b.ts', [fileId('b.ts')]),
-      added(3, fileNode('a.ts', sha256('A'), 'typescript')),
+      removed(2, 'b.txt', [fileId('b.txt')]),
+      added(3, fileNode('a.txt', sha256('A'), null)),
     ]);
     // C-EXT may_not: no delta is derived by reading the store; index() read it once (decision 77).
     expect(reads).toEqual(['memory']);
@@ -1734,13 +1764,14 @@ describe('the batch events carry deltas and the graph seq (decisions 81, 82)', (
 
   // Round two (R3): the initial batch also creates a folder and deletes a file inside one.
   it('what the initial batch wrote is held: folders made or changed before ready are removed whole', async () => {
-    const root = await tree({ 'keep/k.ts': 'k', 'keep/old.ts': 'o', 'gone.ts': 'g' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+    const root = await tree({ 'keep/k.txt': 'k', 'keep/old.txt': 'o', 'gone.txt': 'g' });
     const backend = backendFor(async () => {
-      await writeFile(join(root, 'keep', 'new.ts'), 'fresh');
-      await rm(join(root, 'keep', 'old.ts'));
-      await rm(join(root, 'gone.ts'));
+      await writeFile(join(root, 'keep', 'new.txt'), 'fresh');
+      await rm(join(root, 'keep', 'old.txt'));
+      await rm(join(root, 'gone.txt'));
       await mkdir(join(root, 'fresh'));
-      await writeFile(join(root, 'fresh', 'f.ts'), 'f');
+      await writeFile(join(root, 'fresh', 'f.txt'), 'f');
     });
     const run = await start(root, { backend });
     await ready(run);
@@ -1751,32 +1782,33 @@ describe('the batch events carry deltas and the graph seq (decisions 81, 82)', (
     await until(() => batches(run.events).length === 1, 'a batch');
 
     expect(sortedRemovals(batches(run.events)[0]?.deltas ?? [])).toEqual([
-      removed(1, 'fresh', [dirId('fresh'), fileId('fresh/f.ts')]),
-      removed(2, 'keep', [dirId('keep'), fileId('keep/k.ts'), fileId('keep/new.ts')]),
+      removed(1, 'fresh', [dirId('fresh'), fileId('fresh/f.txt')]),
+      removed(2, 'keep', [dirId('keep'), fileId('keep/k.txt'), fileId('keep/new.txt')]),
     ]);
   });
 
   it('a batch that was never written takes no graph seq; the next one starts at 1', async () => {
-    const root = await tree({ 'a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-ins are plain files.
+    const root = await tree({ 'a.txt': 'a' });
     let refusing = false;
     const run = await start(root, { memory: recorder({ rejects: () => refusing }) });
     await ready(run);
     refusing = true;
-    await writeFile(join(root, 'lost.ts'), 'l');
-    run.backend.fire(raw(root, 'created', 'lost.ts', 5001));
+    await writeFile(join(root, 'lost.txt'), 'l');
+    run.backend.fire(raw(root, 'created', 'lost.txt', 5001));
     run.clock.advance(100);
     await drainRetries(run.clock);
     await until(() => run.events.some((e) => e.kind === 'warning'), 'the warning');
     refusing = false;
-    await writeFile(join(root, 'kept.ts'), 'k');
-    run.backend.fire(raw(root, 'created', 'kept.ts', 9000));
+    await writeFile(join(root, 'kept.txt'), 'k');
+    run.backend.fire(raw(root, 'created', 'kept.txt', 9000));
     run.clock.advance(100);
     await until(() => batches(run.events).length === 1, 'a batch');
 
     const [batch] = batches(run.events);
     expect([batch?.graphSeq, batch?.deltas.map((d) => [d.seq, d.file])]).toEqual([
       1,
-      [[1, 'kept.ts']],
+      [[1, 'kept.txt']],
     ]);
   });
 
@@ -1784,7 +1816,9 @@ describe('the batch events carry deltas and the graph seq (decisions 81, 82)', (
   // batch's deltas holds what the store holds, with no duplicate edge, through a new folder of two
   // files, a save, a rename, a deleted folder, and a rescan that finds an edit no event reported.
   it('the snapshot after ready plus every delta, applied in order, is what the store holds', async () => {
-    const root = await tree({ 'a.ts': 'a', 'd/x.ts': 'x', 'd/e/y.py': 'y', 'r.ts': 'r' });
+    // Sprint 84: TS now extracts; controller ruling: the .ts stand-ins are plain files, so the code
+    // deltas are the python files' alone, as before.
+    const root = await tree({ 'a.txt': 'a', 'd/x.txt': 'x', 'd/e/y.py': 'y', 'r.txt': 'r' });
     const t = commands();
     const run = await start(root, { rescan: t.trigger });
     await ready(run);
@@ -1810,24 +1844,24 @@ describe('the batch events carry deltas and the graph seq (decisions 81, 82)', (
     };
 
     await mkdir(join(root, 'lib'));
-    await writeFile(join(root, 'lib', 'one.ts'), '1');
+    await writeFile(join(root, 'lib', 'one.txt'), '1');
     await writeFile(join(root, 'lib', 'two.py'), '2');
     await step(() => run.backend.fire(raw(root, 'created', 'lib', 5001)), 'the new folder');
-    await writeFile(join(root, 'a.ts'), 'saved');
-    await step(() => run.backend.fire(raw(root, 'changed', 'a.ts', 5101)), 'the save');
-    await rename(join(root, 'r.ts'), join(root, 'lib', 'r2.ts'));
+    await writeFile(join(root, 'a.txt'), 'saved');
+    await step(() => run.backend.fire(raw(root, 'changed', 'a.txt', 5101)), 'the save');
+    await rename(join(root, 'r.txt'), join(root, 'lib', 'r2.txt'));
     await step(
       () =>
         run.backend.fire(
-          raw(root, 'deleted', 'r.ts', 5201),
-          raw(root, 'created', 'lib/r2.ts', 5202),
+          raw(root, 'deleted', 'r.txt', 5201),
+          raw(root, 'created', 'lib/r2.txt', 5202),
         ),
       'the rename',
     );
     await rm(join(root, 'd'), { recursive: true });
     await step(() => run.backend.fire(raw(root, 'deleted', 'd', 5301)), 'the deleted folder');
-    await writeFile(join(root, 'lib', 'one.ts'), 'drifted');
-    await writeFile(join(root, 'quiet.ts'), 'q');
+    await writeFile(join(root, 'lib', 'one.txt'), 'drifted');
+    await writeFile(join(root, 'quiet.txt'), 'q');
     await step(() => t.fire(), 'the rescan');
 
     const store = await run.memory.store.readAll();
@@ -1912,7 +1946,13 @@ const fileChange = (
 const dirChange = (kind: ChangeKind, path: string, from?: string): NormalizedChange =>
   aChange(kind, 'directory', path, from !== undefined ? { fromPath: wp(from) } : {});
 const language = (p: string): string | undefined =>
-  p.endsWith('.py') ? 'python' : p.endsWith('.ts') ? 'typescript' : undefined;
+  p.endsWith('.py')
+    ? 'python'
+    : p.endsWith('.ts')
+      ? 'typescript'
+      : p.endsWith('.js')
+        ? 'javascript'
+        : undefined;
 const covers = (l: string | null): boolean => l === 'python';
 const heldOf = (entries: Record<string, readonly string[]>): HeldCode =>
   new HeldCode(new Map(Object.entries(entries).map(([k, v]) => [wp(k), v])));
@@ -2286,20 +2326,23 @@ async function ownedUnder(store: MemoryStore, file: string): Promise<string[]> {
 // case 'a save writes and replaces what Pass A declares' below.
 describe('the code tier on save (decision 102; BMO-43)', () => {
   it('a created .py: merge-filesystem, then its replace-file; per change, its own delta, then its code delta', async () => {
-    const root = await tree({ 'a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: a.ts's stand-in is a plain file, and t.ts's is
+    // t.js, the parseable file with no extractor. FLAGGED: the JS decision after sprint 86 changes it.
+    const root = await tree({ 'a.txt': 'a' });
     const run = await start(root);
     await ready(run);
     const skip = run.memory.ops.length;
     await writeFile(join(root, 'n.py'), '# n = 1\n');
-    await writeFile(join(root, 't.ts'), 't');
+    await writeFile(join(root, 't.js'), 't');
     const batch = await batchAfter(
       run,
       1,
       raw(root, 'created', 'n.py', 5001),
-      raw(root, 'created', 't.ts', 5002),
+      raw(root, 'created', 't.js', 5002),
     );
 
-    // decision 96: a .ts has no extractor until U6b, so it writes no code op
+    // decision 96: t.js's language has no extractor, so it writes no code op (a .ts had none until
+    // sprint 84; a created .ts is the case below)
     expect(opKinds(after(run.memory, skip))).toEqual(['merge-filesystem', 'replace-file n.py']);
     const op = opOf(run.memory, 'replace-file n.py');
     if (op?.kind !== 'replace-file') throw new Error('no replace-file');
@@ -2341,6 +2384,93 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     // C-SINK INV-18: every edge's ends are in the picture once the batch is applied
     const ids = new Set([
       fileId('n.py'),
+      ...batch.deltas.flatMap((d) => d.addedNodes.map((n) => n.id)),
+    ]);
+    expect(batch.deltas.flatMap((d) => d.addedEdges).every((e) => ids.has(e.target))).toBe(true);
+  });
+
+  // Sprint 84 (controller request): a created .ts takes the created .py case's path. Values by hand
+  // from the TS facts: the MODULE is named by its path without the extension (not dotted), its
+  // SYMBOLs are `typescript`, and `export function f` is a METHOD with one PARAM.
+  it('a created .ts: merge-filesystem, then its replace-file; its own delta, then its code delta', async () => {
+    const root = await tree({ 'src/a.txt': 'a' });
+    const run = await start(root);
+    await ready(run);
+    const skip = run.memory.ops.length;
+    const source = 'export function f(x: number) { return x; }\n';
+    await writeFile(join(root, 'src', 'n.ts'), source);
+    const batch = await batchAfter(run, 1, raw(root, 'created', 'src/n.ts', 5001));
+
+    expect(opKinds(after(run.memory, skip))).toEqual(['merge-filesystem', 'replace-file src/n.ts']);
+    const op = opOf(run.memory, 'replace-file src/n.ts');
+    if (op?.kind !== 'replace-file') throw new Error('no replace-file');
+    const F = 'file:src/n.ts:METHOD:f';
+    const X = 'file:src/n.ts:PARAM:f.x';
+    const FS = '`src/n.ts`/f().';
+    // C-WATCH INV-26: the session's revision on the op and on every node the file owns
+    expect(op.revision_id).toBe(sha256(source));
+    expect(op.nodes.map((r) => [r.label, r.key])).toEqual([
+      ['MODULE', mod('src/n.ts')],
+      ['METHOD', F],
+      ['PARAM', X],
+      ['SYMBOL', sym('src/n.ts')],
+      ['SYMBOL', FS],
+      ['FILE', 'src/n.ts'],
+    ]);
+    expect(
+      op.nodes
+        .filter((r) => r.label !== 'SYMBOL' && r.label !== 'FILE')
+        .map((r) => [r.properties['file'], r.properties['revision_id']]),
+    ).toEqual([
+      ['src/n.ts', sha256(source)],
+      ['src/n.ts', sha256(source)],
+      ['src/n.ts', sha256(source)],
+    ]);
+    expect(op.nodes.map((r) => r.properties)).toMatchObject([
+      { name: 'src/n', range: '1:0-2:0', status: 'ready' },
+      {
+        name: 'f',
+        kind: 'function',
+        exported: true,
+        async: false,
+        params_count: 1,
+        signature: 'f(x: number)',
+      },
+      { ordinal: 0, type_text: 'number' },
+      { fqn: sym('src/n.ts'), kind: 'module', language: 'typescript' },
+      { fqn: FS, kind: 'function', language: 'typescript' },
+      {},
+    ]);
+    expect(op.edges.map((e) => `${e.type} ${e.fromKey} -> ${e.toKey}`).toSorted()).toEqual(
+      [
+        `DEFINES ${mod('src/n.ts')} -> ${sym('src/n.ts')}`,
+        `DECLARES ${mod('src/n.ts')} -> ${F}`,
+        `DEFINES ${F} -> ${FS}`,
+        `HAS_PARAM ${F} -> ${X}`,
+        `SOURCE_FILE ${mod('src/n.ts')} -> src/n.ts`,
+      ].toSorted(),
+    );
+    // C-EXTRACT Q8: SOURCE_FILE attached after the file's own edges
+    expect(op.edges.at(-1)?.type).toBe('SOURCE_FILE');
+    expect(run.memory.receipts.slice(skip).map((r) => r?.applied)).toEqual([true, true]);
+    expect(batch.write).toEqual(sums(run.memory, skip));
+    expect(batch.write.statementCount).toBeGreaterThan(1);
+
+    expect(batch.deltas).toEqual([
+      added(
+        1,
+        fileNode('src/n.ts', sha256(source), 'typescript'),
+        hasEntry('src', fileId('src/n.ts')),
+      ),
+      codeDelta(op, 2, []),
+    ]);
+    expect([batch.graphSeq, batch.deltas.map((d) => d.producer)]).toEqual([
+      2,
+      ['filesystem', 'code'],
+    ]);
+    // C-SINK INV-18: every edge's ends are in the picture once the batch is applied
+    const ids = new Set([
+      fileId('src/n.ts'),
       ...batch.deltas.flatMap((d) => d.addedNodes.map((n) => n.id)),
     ]);
     expect(batch.deltas.flatMap((d) => d.addedEdges).every((e) => ids.has(e.target))).toBe(true);
@@ -2394,11 +2524,53 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     expect(await nodeIds(run.memory.store)).toContain(sym('b.py'));
   });
 
+  // Sprint 84 (controller request): a deleted .ts takes the deleted .py case's path. a.ts holds a
+  // METHOD, so its delete-file removes the MODULE, METHOD and PARAM the index wrote (in that order,
+  // as held) and the store sweeps both SYMBOLs they defined (BMO-147); b.ts keeps its own.
+  it('a deleted .ts: its delete-file, then merge-filesystem; its code delta removes what it held, and only that', async () => {
+    const root = await tree({
+      'a.ts': 'export function f(x: number) { return x; }\n',
+      'b.ts': 'b\n',
+    });
+    const run = await start(root);
+    await ready(run);
+    const skip = run.memory.ops.length;
+    await rm(join(root, 'a.ts'));
+    const batch = await batchAfter(run, 1, raw(root, 'deleted', 'a.ts', 5001));
+
+    expect(opKinds(after(run.memory, skip))).toEqual(['delete-file a.ts', 'merge-filesystem']);
+    const F = 'file:a.ts:METHOD:f';
+    const X = 'file:a.ts:PARAM:f.x';
+    const FS = '`a.ts`/f().';
+    // removedSymbolIds is what the store's sweep reports: compared as a set
+    const symbolsSorted = (d: GraphDelta): GraphDelta =>
+      d.removedSymbolIds === undefined
+        ? d
+        : { ...d, removedSymbolIds: d.removedSymbolIds.toSorted(byText) };
+    expect(batch.deltas.map(symbolsSorted)).toEqual([
+      removed(1, 'a.ts', [fileId('a.ts')]),
+      codeDelta(
+        opOf(run.memory, 'delete-file a.ts'),
+        2,
+        [mod('a.ts'), F, X],
+        [sym('a.ts'), FS].toSorted(byText),
+      ),
+    ]);
+    expect(batch.write).toEqual(sums(run.memory, skip));
+    expect(await ownedUnder(run.memory.store, 'a.ts')).toEqual([]);
+    expect(await ownedUnder(run.memory.store, 'b.ts')).toEqual([mod('b.ts')]);
+    expect(await nodeIds(run.memory.store)).not.toContain(sym('a.ts'));
+    expect(await nodeIds(run.memory.store)).not.toContain(FS);
+    expect(await nodeIds(run.memory.store)).toContain(sym('b.ts'));
+  });
+
   it('a deleted package: one delete-file per held file under it, in path order; never a sibling sharing its prefix', async () => {
+    // Sprint 84: TS now extracts; controller ruling: pkg/n.ts's stand-in is a plain file, which
+    // holds no code under pkg.
     const root = await tree({
       'pkg/sub/m.py': '# m = 1\n',
       'pkg/__init__.py': '',
-      'pkg/n.ts': 'n',
+      'pkg/n.txt': 'n',
       'pkg2/a.py': '# a = 1\n',
     });
     const run = await start(root);
@@ -2417,7 +2589,7 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
         dirId('pkg'),
         dirId('pkg/sub'),
         fileId('pkg/__init__.py'),
-        fileId('pkg/n.ts'),
+        fileId('pkg/n.txt'),
         fileId('pkg/sub/m.py'),
       ]),
       // Reworked for BMO-147: each delete-file sweeps the module SYMBOL it left with no incoming edge.
@@ -2477,7 +2649,8 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
   });
 
   it('the initial batch writes the code tier before ready, with no delta, and holds it: a later delete removes it', async () => {
-    const root = await tree({ 'a.ts': 'a' });
+    // Sprint 84: TS now extracts; controller ruling: the stand-in is a plain file.
+    const root = await tree({ 'a.txt': 'a' });
     const backend = backendFor(async () => {
       await writeFile(join(root, 'late.py'), '# l = 1\n');
     });

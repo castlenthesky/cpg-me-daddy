@@ -2,7 +2,8 @@
 // expected DIRECTORY/FILE/HAS_ENTRY of its ws/ (hand-written from the source, never captured from
 // cpg). The rows carry keys, so each row's id is rebuilt with makeNodeId and compared to the fact.
 // U6a.3-2: the replace-file ops after it carry the MODULE tier of every python file, checked against
-// the MODULE, SOURCE_FILE and module DEFINES lines of [structural] and [symbols].
+// the MODULE, SOURCE_FILE and module DEFINES lines of [structural] and [symbols]. Sprint 84 (U6b.1a):
+// every typescript and tsx file's too.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -114,24 +115,28 @@ describe('the engine writes every ladder rung [filesystem] section as one merge-
 });
 
 // U6a.3-2 (decisions 96, 101; C-EXTRACT Q8): the code tier is the MODULE tier until Pass A (U6a.2-3),
-// so of [structural] and [symbols] only the lines about a python file's MODULE apply: the MODULE with
-// its name and range, its SOURCE_FILE to the FILE, and its DEFINES to the module SYMBOL. A TS file has
-// no extractor yet, so it has no replace-file at all.
+// so of [structural] and [symbols] only the lines about an extracted file's MODULE apply: the MODULE
+// with its name and range, its SOURCE_FILE to the FILE, and its DEFINES to the module SYMBOL. Sprint
+// 84 (U6b.1a, controller decision 201): a typescript or tsx file is extracted too (it had no extractor
+// before, so no replace-file at all).
 const fileOfModule = (id: string): string => id.slice(0, id.indexOf(':MODULE:'));
+const EXTRACTED = ['language=python', 'language=typescript', 'language=tsx'];
 
 function moduleFacts(rung: string): string[] {
-  const python = new Set(
+  const extracted = new Set(
     facts(rung)
-      .filter(([label, , ...props]) => label === 'FILE' && props.includes('language=python'))
+      .filter(([label, , ...props]) => label === 'FILE' && props.some((p) => EXTRACTED.includes(p)))
       .map(([, id]) => id),
   );
-  const isPythonModule = (id = ''): boolean =>
-    id.includes(':MODULE:') && python.has(fileOfModule(id));
+  const isExtractedModule = (id = ''): boolean =>
+    id.includes(':MODULE:') && extracted.has(fileOfModule(id));
   return facts(rung, ['structural', 'symbols'])
     .filter(([label, id, arrow]) =>
       label === 'MODULE'
-        ? isPythonModule(id)
-        : (label === 'SOURCE_FILE' || label === 'DEFINES') && arrow === '->' && isPythonModule(id),
+        ? isExtractedModule(id)
+        : (label === 'SOURCE_FILE' || label === 'DEFINES') &&
+          arrow === '->' &&
+          isExtractedModule(id),
     )
     .map((f) => f.join(' '));
 }
@@ -154,12 +159,13 @@ function moduleLines(ops: readonly WriteOp[]): string[] {
   return out;
 }
 
-describe('the engine writes the MODULE tier of every python file in the ladder (U6a.3-2)', () => {
-  it('the python rungs hold MODULE facts to check (anti-vacuity)', () => {
+describe('the engine writes the MODULE tier of every extracted file in the ladder (U6a.3-2, sprint 84)', () => {
+  it('the code rungs hold MODULE facts to check (anti-vacuity)', () => {
     const counts = RUNGS.map((rung) => moduleFacts(rung).length);
-    // rungs 01-09 and 13 are python (07 has three files, 06 and 13 two); 00 is text, 10-12 are TS
-    expect(counts.filter((n) => n > 0)).toHaveLength(10);
-    expect(counts.reduce((a, b) => a + b, 0)).toBe(3 * 14);
+    // rungs 01-09 and 13 are python (07 has three files, 06 and 13 two): 14 files; 10-12 are TS (10
+    // and 12 have two files, 11 one): 5 files; three lines per file; 00 is text
+    expect(counts.filter((n) => n > 0)).toHaveLength(13);
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(3 * (14 + 5));
   });
 
   it.each(RUNGS)('%s', async (rung) => {

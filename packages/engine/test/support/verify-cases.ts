@@ -141,8 +141,9 @@ export function verifyDiskCases(
           { state: 'pass', observed: 4, expected: 4, localisedTo: [] },
           { state: 'pass', observed: 0, expected: 0, localisedTo: [] },
           // three DIRECTORYs and four FILEs, then src/b.py's MODULE and module SYMBOL (U6a.3-2), and
-          // its MEMBER `b` and that SYMBOL (U6a.2-3)
-          { state: 'pass', observed: 11, expected: 11, localisedTo: [] },
+          // its MEMBER `b` and that SYMBOL (U6a.2-3); sprint 84 (U6b.1a): a.ts's and src/deep/c.ts's
+          // the same, four each (MODULE, module SYMBOL, the MEMBER `a` or `c` and its SYMBOL)
+          { state: 'pass', observed: 19, expected: 19, localisedTo: [] },
           { state: 'unavailable', localisedTo: [] },
           { state: 'pass', observed: 0, expected: 0, localisedTo: [] },
           { state: 'pass', observed: 0, expected: 0, localisedTo: [] },

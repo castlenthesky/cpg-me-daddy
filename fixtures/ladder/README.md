@@ -18,7 +18,7 @@ Use it bottom up. When a stage lands, run it on rung 00 and compare. Climb one r
 | 09-syntax-error     | a file with a syntax error                                                 | parse                         |
 | 10-ts-import        | rung 06 in TypeScript                                                      | parse, extract, resolve       |
 | 11-ts-receiver-call | rung 08 in TypeScript; `new`                                               | resolve (language server, U9) |
-| 12-tsx-routing      | the same JSX under `.tsx` and `.ts`                                        | parse                         |
+| 12-tsx-routing      | the same JSX under `.tsx` and `.ts`                                        | parse, extract                |
 | 13-inherits         | INHERITS_FROM: a base imported from another file, a base in the same file  | extract, resolve (bases)      |
 
 ## Layout

@@ -155,7 +155,9 @@ async function filesOwning(memory: MemoryStore): Promise<string[]> {
 }
 
 describe('index(): the code tier after the filesystem tier (decision 101)', () => {
-  it('merge-filesystem, then one replace-file per python file in walk order, each with SOURCE_FILE', async () => {
+  // Sprint 84 (U6b.1a, controller decision 201): c.ts is extracted too, so it gets its replace-file in
+  // walk order, and no language is left without an extractor.
+  it('merge-filesystem, then one replace-file per extracted file in walk order, each with SOURCE_FILE', async () => {
     const files = { 'a.py': 'a = 1\n', 'c.ts': 'c', 'd.txt': 'd', 'lib/b.py': 'b = 2\nc = 3' };
     const root = await tree(files);
     const r = recorded();
@@ -164,10 +166,12 @@ describe('index(): the code tier after the filesystem tier (decision 101)', () =
     expect(kinds(r.writes)).toEqual([
       'merge-filesystem',
       'replace-file a.py',
+      'replace-file c.ts',
       'replace-file lib/b.py',
     ]);
-    const [, a, b] = r.writes;
+    const [, a, c, b] = r.writes;
     if (a?.op.kind !== 'replace-file' || b?.op.kind !== 'replace-file') throw new Error('ops');
+    if (c?.op.kind !== 'replace-file') throw new Error('ops');
     expect([a.op.revision_id, b.op.revision_id]).toEqual([
       sha256(files['a.py']),
       sha256(files['lib/b.py']),
@@ -186,6 +190,18 @@ describe('index(): the code tier after the filesystem tier (decision 101)', () =
       properties: { name: 'a', file: 'a.py', revision_id: sha256(files['a.py']), range: '1:0-2:0' },
     });
     expect(rowOf(b.op, 'MODULE')?.properties).toMatchObject({ name: 'lib.b', range: '1:0-2:5' });
+    // c.ts (`c` declares nothing): its MODULE, named by its path without the extension, the module
+    // SYMBOL's DEFINES and SOURCE_FILE
+    expect(edgeLines(c.op)).toEqual([
+      `DEFINES MODULE:${mod('c.ts')} -> SYMBOL:\`c.ts\`/`,
+      `SOURCE_FILE MODULE:${mod('c.ts')} -> FILE:c.ts`,
+    ]);
+    expect(rowOf(c.op, 'MODULE')?.properties).toMatchObject({
+      name: 'c',
+      file: 'c.ts',
+      revision_id: sha256(files['c.ts']),
+      range: '1:0-1:1',
+    });
     expect(rowOf(b.op, 'FILE')?.properties).toMatchObject({ loc: 2 });
     // C-STORE INV-3: each per-file write is one applied statement
     expect(
@@ -193,15 +209,16 @@ describe('index(): the code tier after the filesystem tier (decision 101)', () =
     ).toEqual([
       [true, 1],
       [true, 1],
+      [true, 1],
     ]);
     // the counts are the code tier's (stop-list 16); d.txt is not an indexed file. U6a.2-3: each
     // assignment is a MEMBER with a DECLARES and a DEFINES (its SYMBOL is no file-owned node)
     expect(report.files.map((f) => [f.path, f.nodes, f.edges])).toEqual([
       ['a.py', 2, 4],
-      ['c.ts', 0, 0],
+      ['c.ts', 1, 2],
       ['lib/b.py', 3, 6],
     ]);
-    expect(report.warnings).toEqual(['no extractor for typescript yet (U6b)']);
+    expect(report.warnings).toEqual([]);
   });
 
   it('a UTF-8 BOM: the revision hashes the raw bytes, the MODULE range starts after the BOM', async () => {
@@ -321,12 +338,21 @@ describe('removals (decisions 77, 101): delete-file for each removed path the st
   // Reworked for BMO-147 (was: SYMBOLs stay, decision 104): each removed file's module SYMBOL loses
   // its one incoming edge, so its delete-file sweeps it.
   it('after the replace-files; never for a path with no code; the SYMBOLs they leave with no incoming edge go', async () => {
-    const root = await tree({ 'a.py': 'a', 'b.py': 'b', 'pkg/c.py': 'c', 'd.ts': 'd' });
+    // Sprint 84 (U6b.1a): d.txt is the path with no code (a .ts has code now: e.ts, whose MODULE
+    // the store held, so it gets its delete-file like b.py, and its module SYMBOL goes).
+    const root = await tree({
+      'a.py': 'a',
+      'b.py': 'b',
+      'pkg/c.py': 'c',
+      'd.txt': 'd',
+      'e.ts': 'e',
+    });
     const r = recorded();
     const engine = engineOn(r.sink);
     await indexWith(engine, root);
     await unlink(join(root, 'b.py'));
-    await unlink(join(root, 'd.ts'));
+    await unlink(join(root, 'd.txt'));
+    await unlink(join(root, 'e.ts'));
     await rm(join(root, 'pkg'), { recursive: true });
     const before = r.writes.length;
     await indexWith(engine, root);
@@ -335,13 +361,18 @@ describe('removals (decisions 77, 101): delete-file for each removed path the st
     const [fs, ...rest] = run;
     expect(fs?.op.kind === 'merge-filesystem' && [...fs.op.removals].toSorted()).toEqual([
       'b.py',
-      'd.ts',
+      'd.txt',
+      'e.ts',
       'pkg',
       'pkg/c.py',
     ]);
     expect(kinds(rest).slice(0, 1)).toEqual(['replace-file a.py']);
-    expect(kinds(rest.slice(1)).toSorted()).toEqual(['delete-file b.py', 'delete-file pkg/c.py']);
-    expect(rest.map(({ receipt }) => receipt.statementCount)).toEqual([1, 1, 1]);
+    expect(kinds(rest.slice(1)).toSorted()).toEqual([
+      'delete-file b.py',
+      'delete-file e.ts',
+      'delete-file pkg/c.py',
+    ]);
+    expect(rest.map(({ receipt }) => receipt.statementCount)).toEqual([1, 1, 1, 1]);
     const order = seqs(run);
     expect(order).toEqual(order.toSorted((x, y) => x - y));
     expect(new Set(order).size).toBe(order.length);
@@ -477,7 +508,9 @@ describe('EngineConfig.runtimeDir (stop-list 192)', () => {
 });
 
 describe('a code tier failure is a warning, never fatal (decision 100)', () => {
-  it('a runtimeDir without the addon: FILE tier only, one warning for every python file', async () => {
+  // Sprint 84 (U6b.1a): d.ts is in the code tier too, so it is its own failure group (one warning
+  // per language and code, in the order each first failed: decision 101, round two).
+  it('a runtimeDir without the addon: FILE tier only, one warning per language for its files', async () => {
     const empty = await tmp();
     const root = await tree({ 'a.py': 'a', 'b/c.py': 'c', 'd.ts': 'd' });
     const r = recorded();
@@ -485,9 +518,12 @@ describe('a code tier failure is a warning, never fatal (decision 100)', () => {
     expect(kinds(r.writes)).toEqual(['merge-filesystem']);
     expect(report.files.map((f) => f.nodes + f.edges)).toEqual([0, 0, 0]);
     expect(report.warnings).toHaveLength(2);
-    expect(report.warnings[0]).toBe('no extractor for typescript yet (U6b)');
-    expect(report.warnings[1]).toMatch(
+    expect(report.warnings[0]).toMatch(
       /^code tier: 2 python files at the FILE tier only \(runtime-unavailable\): a\.py: /,
+    );
+    expect(report.warnings[0]).toContain(join(empty, ADDON));
+    expect(report.warnings[1]).toMatch(
+      /^code tier: 1 typescript file at the FILE tier only \(runtime-unavailable\): d\.ts: /,
     );
     expect(report.warnings[1]).toContain(join(empty, ADDON));
   });
@@ -575,10 +611,12 @@ describe('the warnings together (decision 101)', () => {
           : got;
       },
     };
-    const root = await tree({ 'a.py': 'a', 'b.py': 'b', 'c.py': 'c', 'd.py': 'd', 'e.ts': 'e' });
+    // Sprint 84 (U6b.1a): e.mjs is the indexed file with no extractor (javascript, C-PARSE Q2; was
+    // e.ts, which has one now). Flagged: the JS decision after sprint 86 changes this case.
+    const root = await tree({ 'a.py': 'a', 'b.py': 'b', 'c.py': 'c', 'd.py': 'd', 'e.mjs': 'e' });
     const report = await indexWith(engineOn(recorded().sink, { extractor: mixed }), root);
     expect(report.warnings).toEqual([
-      'no extractor for typescript yet (U6b)',
+      'no extractor for javascript (C-PARSE Q2: parseable, not extractable): FILE tier only',
       'code tier: 1 python file at the FILE tier only (root-type-mismatch): a.py: a broke',
       'code tier: 2 python files at the FILE tier only (internal): b.py: b broke',
       'code tier: d.py: no MODULE, so no SOURCE_FILE edge',
@@ -664,7 +702,23 @@ describe('the extractor decides which languages run (decision 96)', () => {
       ['a.ts', 1, 1],
       ['b.py', 0, 0],
     ]);
-    expect(report.warnings).toEqual(['no extractor for python yet (U6b)']);
+    expect(report.warnings).toEqual([
+      'no extractor for python (C-PARSE Q2: parseable, not extractable): FILE tier only',
+    ]);
+  });
+
+  // Decision 101, reworded in sprint 84 (controller, from C-PARSE Q2: a language registered with no
+  // adapter is parseable, not extractable). Through the extractor seam, one that covers python only,
+  // so three languages are uncovered, met in walk order typescript, tsx, javascript: listed sorted.
+  it('the no-extractor warning names every uncovered language once, sorted', async () => {
+    const pythonOnly: Extractor = { ...createExtractor(), grammars: ['python'] };
+    const report = await indexWith(
+      engineOn(recorded().sink, { extractor: pythonOnly }),
+      await tree({ 'a.ts': 'a', 'b.tsx': 'b', 'c.mjs': 'c', 'd.py': 'd', 'e.ts': 'e' }),
+    );
+    expect(report.warnings).toEqual([
+      'no extractor for javascript, tsx, typescript (C-PARSE Q2: parseable, not extractable): FILE tier only',
+    ]);
   });
 
   it('an extracted file with no MODULE is written without SOURCE_FILE, and said', async () => {
@@ -715,7 +769,9 @@ describe('one ParseService per engine, bytes read once (decision 100; C-PARSE I1
   it('none until the first python file; one for every index after; never two live trees', async () => {
     const p = parseRig();
     const engine = engineOn(recorded().sink, { createParseService: p.make });
-    await indexWith(engine, await tree({ 'a.ts': 'a', 'n.txt': 'n' }));
+    // Sprint 84 (U6b.1a): a.mjs is the parseable file with no extractor (was a.ts, which has one now):
+    // it makes no service. Flagged: the JS decision after sprint 86 changes this case.
+    await indexWith(engine, await tree({ 'a.mjs': 'a', 'n.txt': 'n' }));
     expect(p.services).toHaveLength(0);
     const root = await tree({ 'a.py': 'a', 'b.py': 'b', 'c/d.py': 'd' });
     await indexWith(engine, root);

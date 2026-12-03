@@ -1,0 +1,604 @@
+// The TypeScript and TSX adapter, declarations only (U6b.1a, sprint 84; controller decision 201).
+// Ported from archive f18ee71:packages/engine/src/extract/typescript.ts (its declaration half; calls
+// and imports land in U6b.1b, BMO-45). One table serves both `typescript` and `tsx` grammar ids with
+// one SYMBOL language (`typescript`). Pure: reads only C-EXTRACT's `SyntaxNode` members, no I/O.
+
+import type { WorkspacePath } from '@cpg/model';
+import type {
+  ConstructGap,
+  ContainerKind,
+  CoverageManifest,
+  DeclarationInfo,
+  Disposition,
+  LanguageAdapter,
+  MemberInfo,
+  MethodInfo,
+  ParamInfo,
+  SyntaxNode,
+  TypeDeclInfo,
+} from './contract';
+import { EXTRACT_CONTRACT_VERSION } from './version';
+
+const emits = (...fromNodeTypes: readonly string[]): Disposition =>
+  Object.freeze({ state: 'emits', fromNodeTypes: Object.freeze([...fromNodeTypes]) });
+
+const notMine = (
+  owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'meta',
+): Disposition => Object.freeze({ state: 'not-mine', owner });
+
+const declaredNotEmitted = (reason: string, trackingId: string): Disposition =>
+  Object.freeze({ state: 'declared-not-emitted', reason, trackingId });
+
+const gap = (
+  construct: string,
+  nodeTypes: readonly string[],
+  reason: string,
+  trackingId = 'BMO-45',
+): ConstructGap =>
+  Object.freeze({ construct, nodeTypes: Object.freeze([...nodeTypes]), reason, trackingId });
+
+const CLASS_NODE_TYPES = ['class_declaration', 'abstract_class_declaration'] as const;
+
+const FUNCTION_LIKE_NODE_TYPES = [
+  'function_declaration',
+  'generator_function_declaration',
+  'function_signature',
+  'method_definition',
+  'method_signature',
+  'abstract_method_signature',
+  'lexical_declaration',
+  'export_statement',
+] as const;
+
+const DECLARED_NODE_TYPES = [
+  ...CLASS_NODE_TYPES,
+  ...FUNCTION_LIKE_NODE_TYPES,
+  'public_field_definition',
+  'variable_declaration',
+] as const;
+
+const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
+  DIRECTORY: notMine('filesystem-tier'),
+  FILE: notMine('filesystem-tier'),
+  MODULE: emits('program'),
+  TYPE_DECL: emits(...CLASS_NODE_TYPES, 'export_statement'),
+  METHOD: emits(...FUNCTION_LIKE_NODE_TYPES),
+  PARAM: emits('identifier', 'optional_parameter', 'required_parameter'),
+  MEMBER: emits(
+    'export_statement',
+    'lexical_declaration',
+    'public_field_definition',
+    'variable_declaration',
+  ),
+  CALL: declaredNotEmitted('TypeScript/TSX call extraction lands in Pass B (U6b.1b)', 'BMO-45'),
+  IMPORT: declaredNotEmitted('TypeScript/TSX import extraction lands in Pass B (U6b.1b)', 'BMO-45'),
+  SYMBOL: emits('program', ...DECLARED_NODE_TYPES),
+  COMMUNITY: notMine('analysis-pass'),
+  TAG: notMine('meta'),
+  UNKNOWN: emits('ERROR'),
+  META_DATA: notMine('meta'),
+});
+
+const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
+  HAS_ENTRY: notMine('filesystem-tier'),
+  DECLARES: emits(...DECLARED_NODE_TYPES),
+  HAS_PARAM: emits(...FUNCTION_LIKE_NODE_TYPES),
+  DEFINES: emits('program', ...DECLARED_NODE_TYPES),
+  CALLS: declaredNotEmitted('TypeScript/TSX call edges land in Pass B (U6b.1b)', 'BMO-45'),
+  IN_SCOPE: declaredNotEmitted('TypeScript/TSX call scope edges land in Pass B (U6b.1b)', 'BMO-45'),
+  IMPORTS: notMine('resolve-pass'),
+  INHERITS_FROM: notMine('resolve-pass'),
+  MEMBER_OF: notMine('analysis-pass'),
+  ALIAS_OF: notMine('resolve-pass'),
+  TAGGED_BY: notMine('meta'),
+  TARGETS: notMine('analysis-pass'),
+  DEPENDS_ON: notMine('analysis-pass'),
+  REACHING_DEF: declaredNotEmitted(
+    'TypeScript/TSX reaching-definition edges land in Pass B (U6b.1b)',
+    'BMO-45',
+  ),
+  SOURCE_FILE: notMine('filesystem-tier'),
+});
+
+const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
+  gap(
+    'interface',
+    ['interface_declaration'],
+    'C-SCHEMA TYPE_DECL.kind admits interface; owner-deferred',
+  ),
+  gap(
+    'type alias',
+    ['type_alias_declaration'],
+    'C-SCHEMA TYPE_DECL.kind admits type_alias; owner-deferred',
+  ),
+  gap('enum', ['enum_declaration'], 'C-SCHEMA TYPE_DECL.kind admits enum; owner-deferred'),
+  gap('namespace or module block', ['internal_module', 'module'], 'Not descended in U6b.1a'),
+  gap('ambient declaration', ['ambient_declaration'], 'Ambient declare is not emitted in U6b.1a'),
+  gap('anonymous default export', ['export_statement'], 'No declaration name to emit'),
+  gap(
+    'multi-declarator variable statement',
+    ['lexical_declaration', 'variable_declaration'],
+    'Single declarator only',
+  ),
+  gap(
+    'destructuring variable declarator',
+    ['object_pattern', 'array_pattern'],
+    'Not unpacked in U6b.1a',
+  ),
+  gap(
+    'destructuring parameter',
+    ['object_pattern', 'array_pattern'],
+    'Keeps ordinal; emits no PARAM',
+  ),
+  gap(
+    'constructor parameter property',
+    ['accessibility_modifier'],
+    'Emits PARAM only, not field MEMBER',
+  ),
+  gap(
+    'computed or literal member name',
+    ['computed_property_name', 'string', 'number'],
+    'Non-identifier member name',
+  ),
+  gap('index signature', ['index_signature'], 'No member name; skipped'),
+  gap('class expression body', ['class'], 'Emits binding MEMBER only, not class body'),
+  gap(
+    'declaration in a nested block',
+    ['statement_block'],
+    'Block-nested declarations not descended',
+  ),
+  gap('decorator', ['decorator'], 'Range included on declaration; calls land in U6b.1b'),
+  gap('doc comment', ['comment'], 'Sibling outside declaration subtree', 'C-PARSE Q4'),
+  gap('class heritage', ['class_heritage'], 'Base ref sites land in Pass B (U6b.1b)'),
+  gap('call site', ['call_expression', 'new_expression'], 'Call sites land in Pass B (U6b.1b)'),
+  gap(
+    'import statement or re-export',
+    ['import_statement', 'export_statement'],
+    'Imports land in Pass B (U6b.1b)',
+  ),
+  gap(
+    'export type *',
+    ['export_statement'],
+    'Deferred per controller decision 105',
+    'decision 105',
+  ),
+]);
+
+function buildCoverage(grammarId: 'typescript' | 'tsx'): CoverageManifest {
+  return Object.freeze({
+    contractVersion: EXTRACT_CONTRACT_VERSION,
+    grammarId,
+    nodes: TS_NODE_COVERAGE,
+    edges: TS_EDGE_COVERAGE,
+    gaps: TS_CONSTRUCT_GAPS,
+  });
+}
+
+/** Strips ONE TypeScript extension anchored at the end, case-insensitive (`.d.*` before plain). */
+const TS_EXTENSION = /(?:\.d\.(?:ts|mts|cts)|\.(?:ts|tsx|mts|cts))$/i;
+
+function moduleName(path: WorkspacePath): string {
+  return path.replace(TS_EXTENSION, '');
+}
+
+function stripTypeAnnotation(node: SyntaxNode | null): string | undefined {
+  return node === null ? undefined : node.text.replace(/^:\s*/, '');
+}
+
+/** A property value string, or `undefined` when absent or containing U+0000 (decision 115, I19). */
+function cleanPropertyText(text: string | undefined): string | undefined {
+  if (text === undefined || text.includes('\u0000')) return undefined;
+  return text;
+}
+
+/**
+ * The unnamed source text inside `node` before `before`, with every intervening named child
+ * (comments, decorators, accessibility/override modifiers) cut out. Lets us read unnamed keywords
+ * (`async`, `get`, `set`, `export =`) without ever matching text in a comment, decorator or body.
+ */
+function unnamedPrefix(node: SyntaxNode, before: SyntaxNode): string {
+  const limit = before.startIndex - node.startIndex;
+  if (limit <= 0) return '';
+  let cursor = 0;
+  let result = '';
+  for (const child of node.namedChildren) {
+    const start = child.startIndex - node.startIndex;
+    if (start >= limit) break;
+    const end = Math.min(child.endIndex - node.startIndex, limit);
+    if (start > cursor) {
+      result += `${node.text.slice(cursor, start)} `;
+    }
+    if (end > cursor) cursor = end;
+  }
+  if (limit > cursor) {
+    result += node.text.slice(cursor, limit);
+  }
+  return result;
+}
+
+const KEYWORD_PATTERN: Readonly<Record<'async' | 'get' | 'set', RegExp>> = {
+  async: /\basync\b/,
+  get: /\bget\b/,
+  set: /\bset\b/,
+};
+
+function hasKeyword(prefix: string, keyword: 'async' | 'get' | 'set'): boolean {
+  return KEYWORD_PATTERN[keyword].test(prefix);
+}
+
+function formatParamSig(
+  patternText: string,
+  optional: boolean,
+  rawType: string | undefined,
+  rawDefault: string | undefined,
+): string {
+  let result = patternText;
+  if (optional) result += '?';
+  if (rawType !== undefined) result += `: ${rawType}`;
+  if (rawDefault !== undefined) result += ` = ${rawDefault}`;
+  return result;
+}
+
+interface ReadParams {
+  readonly params: readonly ParamInfo[];
+  readonly sigParts: readonly string[];
+}
+
+function makeParam(
+  node: SyntaxNode,
+  name: string,
+  ordinal: number,
+  rawType: string | undefined,
+  rawDefault: string | undefined,
+): ParamInfo {
+  const typeText = cleanPropertyText(rawType);
+  const defaultText = cleanPropertyText(rawDefault);
+  return {
+    name,
+    node,
+    ordinal,
+    ...(typeText !== undefined ? { typeText } : {}),
+    ...(defaultText !== undefined ? { defaultText } : {}),
+  };
+}
+
+function readParameters(paramsNode: SyntaxNode | null, singleParam: SyntaxNode | null): ReadParams {
+  if (paramsNode === null) {
+    if (singleParam?.type === 'identifier' && singleParam.text !== '') {
+      return {
+        params: [{ name: singleParam.text, node: singleParam, ordinal: 0 }],
+        sigParts: [singleParam.text],
+      };
+    }
+    return { params: [], sigParts: [] };
+  }
+
+  const params: ParamInfo[] = [];
+  const sigParts: string[] = [];
+  let position = 0;
+
+  for (const child of paramsNode.namedChildren) {
+    if (child.type !== 'required_parameter' && child.type !== 'optional_parameter') continue;
+    const pattern = child.childForFieldName('pattern');
+    if (pattern === null) continue;
+
+    const rawType = stripTypeAnnotation(child.childForFieldName('type'));
+    const rawDefault = child.childForFieldName('value')?.text;
+    const optional = child.type === 'optional_parameter';
+
+    if (pattern.type === 'this') {
+      sigParts.push(formatParamSig('this', false, rawType, undefined));
+      continue;
+    }
+
+    if (pattern.type === 'identifier' || pattern.type === 'rest_pattern') {
+      const target =
+        pattern.type === 'identifier'
+          ? pattern
+          : pattern.namedChildren.find((c) => c.type !== 'comment');
+      if (target?.type === 'identifier') {
+        const ordinal = position;
+        position += 1;
+        if (target.text !== '') {
+          const sigName = pattern.type === 'rest_pattern' ? `...${target.text}` : target.text;
+          params.push(makeParam(child, target.text, ordinal, rawType, rawDefault));
+          sigParts.push(formatParamSig(sigName, optional, rawType, rawDefault));
+        }
+        continue;
+      }
+      if (target?.type === 'object_pattern' || target?.type === 'array_pattern') {
+        position += 1;
+        sigParts.push(formatParamSig(pattern.text, optional, rawType, rawDefault));
+      }
+      continue;
+    }
+
+    if (pattern.type === 'object_pattern' || pattern.type === 'array_pattern') {
+      position += 1;
+      sigParts.push(formatParamSig(pattern.text, optional, rawType, rawDefault));
+    }
+  }
+
+  return { params, sigParts };
+}
+
+function buildSignature(
+  name: string,
+  typeParamsNode: SyntaxNode | null,
+  sigParts: readonly string[],
+  returnTypeNode: SyntaxNode | null,
+): string {
+  const typeParams = typeParamsNode?.text ?? '';
+  const returnType = stripTypeAnnotation(returnTypeNode);
+  return `${name}${typeParams}(${sigParts.join(', ')})${returnType !== undefined ? `: ${returnType}` : ''}`.replaceAll(
+    '\u0000',
+    '',
+  );
+}
+
+function classifyFunctionLike(
+  fnNode: SyntaxNode,
+  nameNode: SyntaxNode,
+  kind: MethodInfo['kind'],
+  exported: boolean,
+  isAsync: boolean,
+): MethodInfo | undefined {
+  const paramsNode = fnNode.childForFieldName('parameters');
+  const singleParam = paramsNode === null ? fnNode.childForFieldName('parameter') : null;
+  if (paramsNode === null && singleParam === null) return undefined;
+
+  const { params, sigParts } = readParameters(paramsNode, singleParam);
+  const signature = buildSignature(
+    nameNode.text,
+    fnNode.childForFieldName('type_parameters'),
+    sigParts,
+    fnNode.childForFieldName('return_type'),
+  );
+  const body = fnNode.childForFieldName('body') ?? undefined;
+
+  return {
+    declares: 'METHOD',
+    name: nameNode.text,
+    nameNode,
+    kind,
+    signature,
+    exported,
+    async: isAsync,
+    params,
+    ...(body !== undefined ? { body } : {}),
+  };
+}
+
+function classifyFunctionDeclaration(node: SyntaxNode, exported: boolean): MethodInfo | undefined {
+  const nameNode = node.childForFieldName('name');
+  if (nameNode === null || nameNode.text === '') return undefined;
+  const isAsync = hasKeyword(unnamedPrefix(node, nameNode), 'async');
+  return classifyFunctionLike(node, nameNode, 'function', exported, isAsync);
+}
+
+function memberNameNode(node: SyntaxNode): SyntaxNode | undefined {
+  const nameNode = node.childForFieldName('name');
+  if (
+    nameNode === null ||
+    (nameNode.type !== 'property_identifier' && nameNode.type !== 'private_property_identifier') ||
+    nameNode.text === ''
+  ) {
+    return undefined;
+  }
+  return nameNode;
+}
+
+/** Always `exported: false`: class members have no `export` of their own. */
+function classifyClassMethod(node: SyntaxNode): MethodInfo | undefined {
+  const nameNode = memberNameNode(node);
+  if (nameNode === undefined) return undefined;
+  const prefix = unnamedPrefix(node, nameNode);
+  const kind: MethodInfo['kind'] = hasKeyword(prefix, 'get')
+    ? 'getter'
+    : hasKeyword(prefix, 'set')
+      ? 'setter'
+      : nameNode.text === 'constructor'
+        ? 'constructor'
+        : 'method';
+  const isAsync = hasKeyword(prefix, 'async');
+  return classifyFunctionLike(node, nameNode, kind, false, isAsync);
+}
+
+function classifyClassDeclaration(node: SyntaxNode, exported: boolean): TypeDeclInfo | undefined {
+  const nameNode = node.childForFieldName('name');
+  if (nameNode === null || nameNode.text === '') return undefined;
+  const body = node.childForFieldName('body') ?? undefined;
+  const headerErrors = node.namedChildren.filter((child) => child.type === 'ERROR');
+  return {
+    declares: 'TYPE_DECL',
+    name: nameNode.text,
+    nameNode,
+    kind: 'class',
+    exported,
+    structural: true,
+    body,
+    ...(headerErrors.length > 0 ? { headerErrors } : {}),
+  };
+}
+
+function classifyFieldDefinition(node: SyntaxNode): MemberInfo | undefined {
+  const nameNode = memberNameNode(node);
+  if (nameNode === undefined) return undefined;
+  const typeText = cleanPropertyText(stripTypeAnnotation(node.childForFieldName('type')));
+  const value = node.childForFieldName('value') ?? undefined;
+  return {
+    declares: 'MEMBER',
+    name: nameNode.text,
+    nameNode,
+    ...(typeText !== undefined ? { typeText } : {}),
+    ...(value !== undefined ? { value } : {}),
+  };
+}
+
+const FUNCTION_EXPRESSION_TYPES: ReadonlySet<string> = new Set([
+  'arrow_function',
+  'function_expression',
+  'generator_function',
+]);
+
+function isAsyncFunctionExpression(fnNode: SyntaxNode): boolean {
+  const before =
+    fnNode.childForFieldName('name') ??
+    fnNode.childForFieldName('type_parameters') ??
+    fnNode.childForFieldName('parameters') ??
+    fnNode.childForFieldName('parameter');
+  return before !== null && hasKeyword(unnamedPrefix(fnNode, before), 'async');
+}
+
+function classifyVariableStatement(
+  node: SyntaxNode,
+  exported: boolean,
+): DeclarationInfo | undefined {
+  const declarators = node.namedChildren.filter((child) => child.type === 'variable_declarator');
+  if (declarators.length !== 1) return undefined;
+  const [declarator] = declarators;
+  if (declarator === undefined) return undefined;
+
+  const nameNode = declarator.childForFieldName('name');
+  if (nameNode === null || nameNode.type !== 'identifier' || nameNode.text === '') {
+    return undefined;
+  }
+
+  const typeText = cleanPropertyText(stripTypeAnnotation(declarator.childForFieldName('type')));
+
+  // Recovery guard (decision 95, sprint 84): a declarator holding an ERROR child (e.g.
+  // `const broken = ;\nfunction after() {}`) is a MEMBER whose value is not read.
+  if (declarator.namedChildren.some((child) => child.type === 'ERROR')) {
+    return {
+      declares: 'MEMBER',
+      name: nameNode.text,
+      nameNode,
+      ...(typeText !== undefined ? { typeText } : {}),
+    };
+  }
+
+  const value = declarator.childForFieldName('value');
+  const isConst =
+    node.type === 'lexical_declaration' && node.childForFieldName('kind')?.text === 'const';
+  if (isConst && value !== null && FUNCTION_EXPRESSION_TYPES.has(value.type)) {
+    return classifyFunctionLike(
+      value,
+      nameNode,
+      'lambda_named',
+      exported,
+      isAsyncFunctionExpression(value),
+    );
+  }
+
+  return {
+    declares: 'MEMBER',
+    name: nameNode.text,
+    nameNode,
+    ...(typeText !== undefined ? { typeText } : {}),
+    ...(value !== null ? { value } : {}),
+  };
+}
+
+function classifyInner(
+  node: SyntaxNode,
+  container: ContainerKind,
+  exported: boolean,
+): DeclarationInfo | undefined {
+  switch (node.type) {
+    case 'class_declaration':
+    case 'abstract_class_declaration':
+      return container === 'TYPE_DECL' ? undefined : classifyClassDeclaration(node, exported);
+    case 'function_declaration':
+    case 'generator_function_declaration':
+    case 'function_signature':
+      return container === 'TYPE_DECL' ? undefined : classifyFunctionDeclaration(node, exported);
+    case 'method_definition':
+    case 'method_signature':
+    case 'abstract_method_signature':
+      return container === 'TYPE_DECL' ? classifyClassMethod(node) : undefined;
+    case 'public_field_definition':
+      return container === 'TYPE_DECL' ? classifyFieldDefinition(node) : undefined;
+    case 'lexical_declaration':
+    case 'variable_declaration':
+      return container === 'TYPE_DECL' ? undefined : classifyVariableStatement(node, exported);
+    default:
+      return undefined;
+  }
+}
+
+function classify(node: SyntaxNode, container: ContainerKind): DeclarationInfo | undefined {
+  if (node.type === 'export_statement') {
+    if (container !== 'MODULE') return undefined;
+    const declaration = node.childForFieldName('declaration');
+    return declaration === null ? undefined : classifyInner(declaration, container, true);
+  }
+  return classifyInner(node, container, false);
+}
+
+/**
+ * Local names exported by the root's direct non-declaring `export_statement`s, in source order:
+ * `export { a, b as c }` (no `from`) yields the local names (`a`, `b`), and `export default <id>;`
+ * and `export = <id>;` yield `<id>`. Re-exports (`from`), `export *`, `export as namespace`,
+ * non-identifier defaults/assignments and exported declarations yield none.
+ */
+function exportedNames(root: SyntaxNode): readonly string[] {
+  const names: string[] = [];
+  for (const child of root.namedChildren) {
+    if (child.type !== 'export_statement') continue;
+    if (child.childForFieldName('source') !== null) continue;
+    if (child.childForFieldName('declaration') !== null) continue;
+
+    const value = child.childForFieldName('value');
+    if (value !== null) {
+      if (value.type === 'identifier' && value.text !== '') {
+        names.push(value.text);
+      }
+      continue;
+    }
+
+    const clause = child.namedChildren.find((c) => c.type === 'export_clause');
+    if (clause !== undefined) {
+      for (const spec of clause.namedChildren) {
+        if (spec.type !== 'export_specifier') continue;
+        const nameNode = spec.childForFieldName('name');
+        if (nameNode?.type === 'identifier' && nameNode.text !== '') {
+          names.push(nameNode.text);
+        }
+      }
+      continue;
+    }
+
+    const nonComments = child.namedChildren.filter((c) => c.type !== 'comment');
+    const [target] = nonComments;
+    if (
+      nonComments.length === 1 &&
+      target?.type === 'identifier' &&
+      target.text !== '' &&
+      /^\s*export\s*=\s*$/.test(unnamedPrefix(child, target))
+    ) {
+      names.push(target.text);
+    }
+  }
+  return names;
+}
+
+/**
+ * The adapter for the `typescript` or the `tsx` grammar: one table, two grammar ids, one SYMBOL
+ * language (`typescript`). C-PARSE I5 routes `.tsx` to `tsx` and `.ts`, `.mts`, `.cts` to
+ * `typescript`; `.js`, `.jsx`, `.mjs`, `.cjs` stay with no adapter (C-PARSE Q2).
+ */
+export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): LanguageAdapter {
+  const manifest = buildCoverage(grammarId);
+  return Object.freeze({
+    grammarId,
+    language: 'typescript',
+    moduleRootType: 'program',
+    moduleName,
+    classify,
+    exportedNames,
+    coverage: (): CoverageManifest => manifest,
+  });
+}
+
+export const typeScriptAdapter: LanguageAdapter = makeTypeScriptAdapter('typescript');
+export const tsxAdapter: LanguageAdapter = makeTypeScriptAdapter('tsx');

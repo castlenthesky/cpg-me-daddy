@@ -32,12 +32,17 @@ let result = null;
 let failure = null;
 try {
   const api = require(process.argv[1]);
+  const grammar = process.argv[2] || 'python';
+  const ts = grammar !== 'python';
   phase = 'run';
   const at = (row, column) => ({ row, column });
   const leaf = (type, row) => ({ type, startPosition: at(row, 0), endPosition: at(row, 5),
     startIndex: 0, endIndex: 5, namedChildren: [], childForFieldName: () => null, text: 'x = 1' });
-  const root = { ...leaf('module', 0), endPosition: at(2, 0), namedChildren: [leaf('expression_statement', 0)] };
-  const out = api.createExtractor().extract({ path: 'main.py', grammarId: 'python', root,
+  const root = { ...leaf(ts ? 'program' : 'module', 0), endPosition: at(2, 0),
+    namedChildren: [leaf(ts ? 'lexical_declaration' : 'expression_statement', 0)] };
+  const extractor = api.createExtractor();
+  if (ts) extractor.coverage(grammar);
+  const out = extractor.extract({ path: ts ? 'main.ts' : 'main.py', grammarId: grammar, root,
     revision_id: '5d'.repeat(32), lineCount: 2 });
   const sealed = out.kind === 'ok' ? api.sealExtractedFiles([out.file]).kind : 'not sealed';
   result = { extract: out.kind, seal: sealed, nodes: out.kind === 'ok' ? out.file.nodes.length : 0 };
@@ -73,9 +78,9 @@ function isProbe(value: unknown): value is Probe {
   );
 }
 
-/** Runs the probe on `entry` in a plain node child. */
-function probe(entry: string): Probe {
-  const run = spawnSync(process.execPath, ['-e', PROBE, entry], {
+/** Runs the probe on `entry` in a plain node child, extracting a `grammar` tree (python by default). */
+function probe(entry: string, grammar = 'python'): Probe {
+  const run = spawnSync(process.execPath, ['-e', PROBE, entry, grammar], {
     encoding: 'utf8',
     timeout: 15_000,
   });
@@ -132,6 +137,20 @@ describe('extract performs no I/O (I2)', () => {
       expect(loaded.loads.require.map((l) => l.request)).toContain('@cpg/model');
       expect(violations(loaded)).toEqual([]);
     },
+  );
+
+  // Review round 2 (sprint 84): the TypeScript adapter's members run under the trap too: its
+  // coverage, then an extract (moduleName, exportedNames, classify). A bare declaration with no
+  // declarator classifies to nothing, so the file is its MODULE.
+  it.each(['typescript', 'tsx'])(
+    '%s: answers its coverage and extracts, loading nothing while it runs',
+    (grammar) => {
+      const loaded = probe(DIST, grammar);
+      expect(loaded.failure).toBeNull();
+      expect(loaded.result).toEqual({ extract: 'ok', seal: 'ok', nodes: 1 });
+      expect(violations(loaded)).toEqual([]);
+    },
+    20_000,
   );
 
   it('anti-vacuity: reports a package that loads node:fs', { timeout: 20_000 }, () => {

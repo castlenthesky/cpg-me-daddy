@@ -462,7 +462,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     }
     if (uncovered.size > 0) {
       const langs = [...uncovered].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      warnings.push(`no extractor for ${langs.join(', ')} yet (U6b)`);
+      warnings.push(
+        `no extractor for ${langs.join(', ')} (C-PARSE Q2: parseable, not extractable): FILE tier only`,
+      );
     }
 
     const reportedFailures = new Set<string>();

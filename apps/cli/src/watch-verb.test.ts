@@ -23,7 +23,7 @@
 // Expected values come from those sources, never from running the code.
 
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -1339,7 +1339,9 @@ describe('cpg watch over the real engine (I-23, decision 67)', () => {
     const b = scriptedBackend();
     const l = live(['watch', root], { deps: { watchBackend: b.backend } });
     await until(l, () => l.io.stdout.length >= 1, 'ready');
-    await b.create(root, 'b.ts');
+    // Sprint 84 (controller ruling): the new file is a plain b.txt, not b.ts, which now extracts (its
+    // code delta would follow the FILE's, graph seq 2). A .txt is one FILE delta, graph seq 1.
+    await b.create(root, 'b.txt');
     await until(l, () => l.io.stdout.length >= 2, 'the batch');
     l.abort();
     expect(await l.done).toBe(EXIT.INTERRUPTED);
@@ -1351,9 +1353,9 @@ describe('cpg watch over the real engine (I-23, decision 67)', () => {
     ]);
     expect(events[0]).toMatchObject({ root });
     expect(events[1]).toMatchObject({
-      changes: [{ kind: 'created', entry: 'file', path: 'b.ts' }],
+      changes: [{ kind: 'created', entry: 'file', path: 'b.txt' }],
       // Sprint 26 (decisions 81, 82): its delta, on the NDJSON line too.
-      deltas: [{ seq: 1, file: 'b.ts', removedNodeIds: [] }],
+      deltas: [{ seq: 1, file: 'b.txt', removedNodeIds: [] }],
       graphSeq: 1,
     });
     expect(events[0]).toMatchObject({ graphSeq: 0 });
@@ -1369,6 +1371,9 @@ describe('cpg watch over the real engine (I-23, decision 67)', () => {
   // Reworked in sprint 26: the store whole at start, then the batch's delta (decision 84).
   it('--inspect: the memory store whole at graph seq 0, then each batch as its deltas', async () => {
     const root = await workspace(FAST);
+    // Sprint 84 (controller ruling): TS now extracts, so the workspace's a.ts becomes a plain a.txt
+    // (graph 0 stays the FILE tier alone) and the new file is a plain b.txt (one FILE delta, no code).
+    await rename(join(root, 'a.ts'), join(root, 'a.txt'));
     const b = scriptedBackend();
     const f = fakeInspector();
     const l = live(['watch', root, '--inspect'], {
@@ -1378,14 +1383,14 @@ describe('cpg watch over the real engine (I-23, decision 67)', () => {
     await until(l, () => f.graphs().length >= 1, 'graph 0');
     expect([f.graphs()[0]?.seq, idsOf(f.graphs()[0])]).toEqual([
       0,
-      fileIds('.', 'a.ts', 'cpg.config.yaml'),
+      fileIds('.', 'a.txt', 'cpg.config.yaml'),
     ]);
-    await b.create(root, 'b.ts');
+    await b.create(root, 'b.txt');
     await until(l, () => f.deltas().length >= 1, 'delta 1');
     expect([
       f.graphs().length,
       f.deltas().map((d) => [d.seq, d.file, d.addedNodes[0]?.id]),
-    ]).toEqual([1, [[1, 'b.ts', fileIds('b.ts')[0]]]]);
+    ]).toEqual([1, [[1, 'b.txt', fileIds('b.txt')[0]]]]);
     l.abort();
     expect(await l.done).toBe(EXIT.INTERRUPTED);
     expect(field(parsed(l).at(-1), 'kind')).toBe('closed');

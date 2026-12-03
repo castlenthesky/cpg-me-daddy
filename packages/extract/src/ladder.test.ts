@@ -12,6 +12,10 @@
 //   rungs 06 and 07 (their IMPORTS lines are the resolver's, U6c);
 // - the whole code tier of rung 01, rung 04 and both fixtures (SOURCE_FILE is the engine's, C-EXTRACT Q8);
 // - coverage is honest both ways (I14): the rows marked `emits` are exactly what the corpus shows.
+// Sprint 84 (U6b.1a, controller decision 201): the TypeScript and TSX files too (rungs 10-12, extract's
+// own ts-decl fixture, fixtures/resolver/ts-layered): precision over every line, recall of every
+// declaration line (Pass A's tier; their IMPORT and CALL lines are sprint 85's), ts-decl's whole code
+// tier, and I14 per adapter: python's, typescript's and tsx's rows against their own files.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -22,13 +26,22 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ExtractedFile, ExtractOutcome, PropertyValue } from './contract';
 import { createExtractor } from './extractor';
 import { pythonAdapter } from './python';
+import { tsxAdapter, typeScriptAdapter } from './typescript';
 
 const LADDER = join(__dirname, '../../../fixtures/ladder');
 const FIXTURES = join(__dirname, '../test/fixtures');
+const RESOLVER = join(__dirname, '../../../fixtures/resolver');
 /** Extract's own fixtures, named like rungs. */
-const OWN = new Set(['pass-a', 'pass-b']);
-/** A rung's directory: a ladder rung, or one of extract's own fixtures. */
-const dirOf = (rung: string): string => (OWN.has(rung) ? join(FIXTURES, rung) : join(LADDER, rung));
+const OWN = new Set(['pass-a', 'pass-b', 'ts-decl']);
+/** The resolver fixtures with a declaration golden (expected.cpg), named like rungs. */
+const LAYERED = new Set(['ts-layered']);
+/** A rung's directory: a ladder rung, one of extract's own fixtures, or a resolver fixture. */
+const dirOf = (rung: string): string =>
+  OWN.has(rung)
+    ? join(FIXTURES, rung)
+    : LAYERED.has(rung)
+      ? join(RESOLVER, rung)
+      : join(LADDER, rung);
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 
 const registry = createLanguageRegistry();
@@ -116,15 +129,21 @@ interface Extracted {
   readonly again: ExtractOutcome;
 }
 
-function pythonFiles(dir: string): string[] {
+/** A Python file, or a TypeScript or TSX one (C-PARSE I5's extensions). */
+const CODE_FILE = /\.(?:py|ts|tsx|mts|cts)$/;
+const isPython = (path: string): boolean => path.endsWith('.py');
+const isTsx = (path: string): boolean => path.endsWith('.tsx');
+const isTypeScript = (path: string): boolean => /\.(?:ts|mts|cts)$/.test(path);
+
+function codeFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = join(dir, entry.name);
-    if (entry.isDirectory()) return pythonFiles(full);
-    return entry.name.endsWith('.py') ? [full] : [];
+    if (entry.isDirectory()) return codeFiles(full);
+    return CODE_FILE.test(entry.name) ? [full] : [];
   });
 }
 
-const RUNGS = [...readdirSync(LADDER).filter((rung) => /^\d\d-/.test(rung)), ...OWN];
+const RUNGS = [...readdirSync(LADDER).filter((rung) => /^\d\d-/.test(rung)), ...OWN, ...LAYERED];
 const extracted: Extracted[] = [];
 
 /** Parses `text` and extracts it, releasing the tree whatever happens. */
@@ -148,7 +167,7 @@ async function parseAndExtract(path: string, source: string): Promise<ExtractOut
 beforeAll(async () => {
   for (const rung of RUNGS) {
     const ws = join(dirOf(rung), 'ws');
-    for (const full of pythonFiles(ws)) {
+    for (const full of codeFiles(ws)) {
       const path = relative(ws, full);
       const source = readFileSync(full, 'utf8');
       const outcome = await parseAndExtract(path, source);
@@ -164,6 +183,11 @@ const PASS_A_EDGES = new Set(['DECLARES', 'HAS_PARAM', 'DEFINES']);
 /** A Pass A line of a .py file: a declaration node, or an edge between declarations (no IMPORT). */
 const passATier = (w: Fact) =>
   /^file:[^ ]*\.py:/.test(w.key) &&
+  (PASS_A_LABELS.has(w.head) || (PASS_A_EDGES.has(w.head) && !w.key.includes(':IMPORT:')));
+
+/** A declaration line of a .ts or .tsx file (sprint 84): Pass A's tier, no IMPORT (sprint 85's). */
+const tsTier = (w: Fact) =>
+  /^file:[^ ]*\.(?:ts|tsx|mts|cts):/.test(w.key) &&
   (PASS_A_LABELS.has(w.head) || (PASS_A_EDGES.has(w.head) && !w.key.includes(':IMPORT:')));
 
 /** A Pass B import line of a .py file (BMO-134): an IMPORT, or a DECLARES to one. */
@@ -215,7 +239,8 @@ const ofRung = (rung: string): Fact[] =>
 
 describe('fixtures/ladder through the real grammar and extract', () => {
   it('extracts every Python file of rungs 01-09, 13 and both fixtures ok, syntax errors included', () => {
-    expect(extracted.map((e) => `${e.rung}/${e.path} ${e.outcome.kind}`)).toEqual(
+    const python = extracted.filter((e) => isPython(e.path));
+    expect(python.map((e) => `${e.rung}/${e.path} ${e.outcome.kind}`)).toEqual(
       expect.arrayContaining([
         '01-empty-module/main.py ok',
         '04-local-call/main.py ok',
@@ -227,8 +252,25 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         '13-inherits/main.py ok',
       ]),
     );
-    expect(extracted.length).toBe(17);
-    expect(extracted.filter((e) => e.outcome.kind !== 'ok')).toEqual([]);
+    expect(python.length).toBe(17);
+    expect(python.filter((e) => e.outcome.kind !== 'ok')).toEqual([]);
+  });
+
+  it('extracts every TypeScript and TSX file ok, syntax errors and a misrouted JSX file included', () => {
+    const typescript = extracted.filter((e) => !isPython(e.path));
+    expect(typescript.map((e) => `${e.rung}/${e.path} ${e.outcome.kind}`).toSorted()).toEqual([
+      '10-ts-import/main.ts ok',
+      '10-ts-import/util.ts ok',
+      '11-ts-receiver-call/main.ts ok',
+      '12-tsx-routing/misrouted.ts ok',
+      '12-tsx-routing/view.tsx ok',
+      'ts-decl/broken.ts ok',
+      'ts-decl/widget.tsx ok',
+      'ts-layered/src/api/routes.ts ok',
+      'ts-layered/src/database/db.ts ok',
+      'ts-layered/src/main.ts ok',
+      'ts-layered/src/services/item_service.ts ok',
+    ]);
   });
 
   it('emits nothing its rung does not hold (precision)', () => {
@@ -261,6 +303,25 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     expect(wanted.filter(({ rung }) => rung === 'pass-a').length).toBe(91);
     expect(wanted.filter(({ rung }) => rung === 'pass-b').length).toBe(51);
     expect(wanted.length).toBe(236);
+  });
+
+  it('emits every declaration line of a .ts or .tsx file, with its listed properties (sprint 84)', () => {
+    const wanted = RUNGS.flatMap((rung) =>
+      factsOf(rung)
+        .filter(tsTier)
+        .map((w) => ({ rung, w })),
+    );
+    const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
+    expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
+    // Counted in the expected files: rung 10 holds 4 nodes, 2 DECLARES and 4 DEFINES (its DECLARES to
+    // an IMPORT is sprint 85's); rung 11 4 nodes, 3 DECLARES, 4 DEFINES; rung 12 4 nodes, 2 DECLARES,
+    // 4 DEFINES; ts-decl 18 nodes, 9 DECLARES, 5 HAS_PARAM, 11 DEFINES; ts-layered 32 nodes,
+    // 18 DECLARES, 10 HAS_PARAM, 22 DEFINES.
+    const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
+    expect(
+      ['10-ts-import', '11-ts-receiver-call', '12-tsx-routing', 'ts-decl', 'ts-layered'].map(count),
+    ).toEqual([10, 11, 10, 43, 82]);
+    expect(wanted.length).toBe(156);
   });
 
   it('emits every Pass B line of a .py file it can know, with its listed properties (U6a.2-4a)', () => {
@@ -306,6 +367,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ['pass-a', ['broken.py', 'decl.py']],
     ['pass-b', ['calls.py']],
     ['04-local-call', ['main.py']],
+    ['ts-decl', ['broken.ts', 'widget.tsx']],
   ])("is %s's whole code tier, SOURCE_FILE aside, each SYMBOL once", (rung, paths) => {
     const fixture = files().filter((f) => f.rung === rung);
     expect(fixture.map((f) => f.path).toSorted()).toEqual(paths);
@@ -333,20 +395,29 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     expect(symbols).toEqual(['`main.py`/']);
   });
 
-  it('marks emits exactly the labels and edge types the corpus shows (I14 both ways)', () => {
-    const manifest = pythonAdapter.coverage();
-    const shown = new Set(
-      files().flatMap(({ file }) => [
-        ...file.nodes.map((n) => n.label),
-        ...(file.symbols.length > 0 ? ['SYMBOL'] : []),
-        ...file.edges.map((e) => e.type),
-      ]),
-    );
-    const marked = [...Object.entries(manifest.nodes), ...Object.entries(manifest.edges)]
-      .filter(([, d]) => d.state === 'emits')
-      .map(([key]) => key);
-    expect([...shown].toSorted()).toEqual(marked.toSorted());
-  });
+  it.each([
+    ['python', pythonAdapter, isPython],
+    ['typescript', typeScriptAdapter, isTypeScript],
+    ['tsx', tsxAdapter, isTsx],
+  ] as const)(
+    '%s: marks emits exactly the labels and edge types its files show (I14 both ways)',
+    (_grammar, adapter, mine) => {
+      const manifest = adapter.coverage();
+      const shown = new Set(
+        files()
+          .filter((f) => mine(f.path))
+          .flatMap(({ file }) => [
+            ...file.nodes.map((n) => n.label),
+            ...(file.symbols.length > 0 ? ['SYMBOL'] : []),
+            ...file.edges.map((e) => e.type),
+          ]),
+      );
+      const marked = [...Object.entries(manifest.nodes), ...Object.entries(manifest.edges)]
+        .filter(([, d]) => d.state === 'emits')
+        .map(([key]) => key);
+      expect([...shown].toSorted()).toEqual(marked.toSorted());
+    },
+  );
 
   it('counts columns in UTF-16 code units on a real tree (I23, r2)', async () => {
     // Line 2 is `x = "` (5), two emoji (2 code units each, 4 UTF-8 bytes each), `"` (1): column 10.
@@ -358,6 +429,17 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       endRow: 1,
       endColumn: 10,
     });
+  });
+
+  it('counts TypeScript columns in UTF-16 code units too (I23, sprint 84)', async () => {
+    // Line 1 is `const x = "` (11), one emoji (2 code units, 4 UTF-8 bytes), `";` (2): column 15.
+    const outcome = await parseAndExtract('emoji.ts', 'const x = "\u{1F600}";\nfunction f() {}\n');
+    if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
+    expect(outcome.file.nodes.map((n) => [n.id, formatRange(n.range)])).toEqual([
+      ['file:emoji.ts:MODULE:$root', '1:0-3:0'],
+      ['file:emoji.ts:MEMBER:x', '1:0-1:15'],
+      ['file:emoji.ts:METHOD:f', '2:0-2:15'],
+    ]);
   });
 
   it('is deterministic over real trees: a second parse gives byte-identical output (I3)', () => {

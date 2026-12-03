@@ -1,6 +1,10 @@
 # Rung 12. The same JSX source under two extensions. Routing is by extension only (C-PARSE I5), so
 # view.tsx goes to the tsx grammar and parses clean, while misrouted.ts goes to the typescript
 # grammar, which has no JSX, and must come back hasError=true (I23), never silently accepted.
+# Sprint 84 (U6b.1a, controller decision 201): the code tier, written by hand from the source. Both
+# files declare `export function View()`, whatever the grammar made of its JSX body: the
+# typescript grammar recovers misrouted.ts with MISSING tokens and no ERROR node, so neither file has an
+# UNKNOWN. An exported declaration's range spans its export_statement (decision 106).
 
 [parse]
 PARSE misrouted.ts language=typescript root=program hasError=true
@@ -12,3 +16,19 @@ FILE file:misrouted.ts name=misrouted.ts language=typescript
 FILE file:view.tsx name=view.tsx language=tsx
 HAS_ENTRY dir:. -> file:misrouted.ts
 HAS_ENTRY dir:. -> file:view.tsx
+
+[structural]
+MODULE file:misrouted.ts:MODULE:$root name=misrouted range=1:0-4:0
+METHOD file:misrouted.ts:METHOD:View name=View kind=function params_count=0 exported=true async=false range=1:0-3:1 name_range=1:16-1:20
+MODULE file:view.tsx:MODULE:$root name=view range=1:0-4:0
+METHOD file:view.tsx:METHOD:View name=View kind=function params_count=0 exported=true async=false range=1:0-3:1 name_range=1:16-1:20
+SOURCE_FILE file:misrouted.ts:MODULE:$root -> file:misrouted.ts
+SOURCE_FILE file:view.tsx:MODULE:$root -> file:view.tsx
+DECLARES file:misrouted.ts:MODULE:$root -> file:misrouted.ts:METHOD:View
+DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:METHOD:View
+
+[symbols]
+DEFINES file:misrouted.ts:MODULE:$root -> `misrouted.ts`/
+DEFINES file:misrouted.ts:METHOD:View -> `misrouted.ts`/View().
+DEFINES file:view.tsx:MODULE:$root -> `view.tsx`/
+DEFINES file:view.tsx:METHOD:View -> `view.tsx`/View().

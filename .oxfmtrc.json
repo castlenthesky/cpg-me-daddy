@@ -20,6 +20,8 @@
     // oxfmt rewrites ~7k lines of it, which is churn with no value. Benchmark JSON is generated data.
     "docs/**",
     // Ladder workspaces are parser input, kept byte-exact; one is invalid TypeScript on purpose.
-    "fixtures/**/ws/**"
+    "fixtures/**/ws/**",
+    // So are a package's own fixture workspaces (packages/extract/test/fixtures/ts-decl: invalid on purpose).
+    "packages/*/test/fixtures/**/ws/**"
   ]
 }

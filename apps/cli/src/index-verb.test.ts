@@ -13,7 +13,7 @@
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -301,11 +301,23 @@ async function workspace(config?: string): Promise<string> {
   return root;
 }
 
+/**
+ * Sprint 84 (controller ruling): TS now extracts, so where a test's a.ts was only "a file", its stand-in
+ * is a plain a.txt: a FILE with no language, counted unsupported, with no code tier and no warning.
+ */
+async function plainWorkspace(): Promise<string> {
+  const root = await workspace();
+  await rename(join(root, 'a.ts'), join(root, 'a.txt'));
+  return root;
+}
+
 const HEADLESS = { inspect: false, store: 'memory', vscode: false };
 
 describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () => {
   it('the real engine writes its memory store: one document, consumers [memory], target null', async () => {
-    const root = await workspace();
+    // Sprint 84 (controller ruling): a.txt in place of a.ts, so a.ts's replace-file is not written and
+    // the counts stay the filesystem tier's and b.py's; a.txt is seen but unsupported, not indexed.
+    const root = await plainWorkspace();
     const configs: EngineConfig[] = [];
     const r = await cli(['index', '--format', 'json', root], createEngine, { configs });
 
@@ -315,7 +327,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       kind: 'cpg.index.report',
       body: {
         root,
-        walk: { filesSeen: 2, filesIndexed: 2 },
+        walk: { filesSeen: 2, filesIndexed: 1, filesUnsupported: 1 },
         // the root DIRECTORY and two FILEs, two HAS_ENTRY; then b.py's replace-file (U6a.3-2): its
         // MODULE, module SYMBOL and FILE rows, DEFINES and SOURCE_FILE
         nodesWritten: 6,
@@ -331,12 +343,13 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
   });
 
   it('text format says dryRun=false', async () => {
-    const root = await workspace();
+    // Sprint 84 (controller ruling): a.txt in place of a.ts: indexed 2 -> 1, unsupported 0 -> 1.
+    const root = await plainWorkspace();
     const r = await cli(['index', root], createEngine);
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout).toEqual([
       `root ${root}`,
-      'files seen=2 indexed=2 excluded=0 unsupported=0 tooLarge=0 failed=0',
+      'files seen=2 indexed=1 excluded=0 unsupported=1 tooLarge=0 failed=0',
       'written nodes=6 edges=4 dryRun=false',
     ]);
   });

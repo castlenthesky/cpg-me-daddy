@@ -593,8 +593,12 @@ describe('cpg.rescan (decision 79)', () => {
   // takes it out of the graph.
   it('during a live watch it crawls now: what no event reported reaches the panel, and nothing is said', async () => {
     writeFileSync(join(root, 'cpg.config.yaml'), 'version: 1\nmax_file_size_bytes: 60\n');
+    // Sprint 84: TS now extracts, so the shared workspace's a.ts and sub/c.ts bring no warning; w.js
+    // (javascript: parseable, no extractor) brings the index's one. FLAGGED: the JS decision after
+    // sprint 86 changes this case.
+    writeFileSync(join(root, 'w.js'), 'w\n');
     const { seen, run, panel } = await opened();
-    // Post-implementation: the first graph brings the index's own U6a warning; the crawl adds none.
+    // Post-implementation: the first graph brings the index's own warning; the crawl adds none.
     const said = [...seen.warnings];
     writeFileSync(join(root, 'b.py'), '#'.repeat(61));
     await run('cpg.rescan');
@@ -616,7 +620,10 @@ describe('cpg.rescan (decision 79)', () => {
       'code',
       ['file:b.py:MODULE:$root'],
     ]);
-    expect([said.length, seen.warnings, seen.errors]).toEqual([1, said, []]);
+    expect(said).toEqual([
+      'CPG: no extractor for javascript (C-PARSE Q2: parseable, not extractable): FILE tier only',
+    ]);
+    expect([seen.warnings, seen.errors]).toEqual([said, []]);
   });
 
   it('with no graph being watched it only says so', async () => {
@@ -664,7 +671,8 @@ describe('cpg.openGraph', () => {
     expect(panel.posted[0].theme.kind).toBe('light');
     const ids = panel.posted[1].payload.nodes.map(({ id }) => id);
     // U6a.3-3 (decision 110 reversed): the watch's index runs the code tier, so b.py's MODULE and
-    // its module SYMBOL are in the first graph too.
+    // its module SYMBOL are in the first graph too. Sprint 84: TS now extracts, so are a.ts's (MODULE,
+    // MEMBER a, their SYMBOLs) and the empty sub/c.ts's (MODULE, its SYMBOL).
     expect(new Set(ids)).toEqual(
       new Set([
         'dir:.',
@@ -674,6 +682,12 @@ describe('cpg.openGraph', () => {
         'file:sub/c.ts',
         'file:b.py:MODULE:$root',
         '`b.py`/',
+        'file:a.ts:MODULE:$root',
+        'file:a.ts:MEMBER:a',
+        '`a.ts`/',
+        '`a.ts`/a.',
+        'file:sub/c.ts:MODULE:$root',
+        '`sub/c.ts`/',
       ]),
     );
   });
@@ -742,6 +756,7 @@ describe('the code tier parser', () => {
       const [panel] = seen.panels;
       panel.send(READY);
       const ids = ofType(panel, 'graph')[0].payload.nodes.map(({ id }) => id);
+      // Sprint 84: TS now extracts, so the install's parser gives a.ts's and sub/c.ts's code tier too.
       expect(new Set(ids)).toEqual(
         new Set([
           'dir:.',
@@ -751,6 +766,12 @@ describe('the code tier parser', () => {
           'file:sub/c.ts',
           'file:b.py:MODULE:$root',
           '`b.py`/',
+          'file:a.ts:MODULE:$root',
+          'file:a.ts:MEMBER:a',
+          '`a.ts`/',
+          '`a.ts`/a.',
+          'file:sub/c.ts:MODULE:$root',
+          '`sub/c.ts`/',
         ]),
       );
       expect([seen.errors, loaded]).toEqual([[], []]);
@@ -802,6 +823,9 @@ describe('the log', () => {
 
 describe('verify in the editor', () => {
   it('cpg.verify and the debounce reach the status bar, the diagnostics and the page', async () => {
+    // Sprint 84 (controller ruling): the file whose bytes go stale is a plain a.txt, not the shared a.ts,
+    // which now extracts: a saved .ts brings a FILE delta and a code delta, a .txt its FILE delta alone.
+    writeFileSync(join(root, 'a.txt'), 'a = 1\n');
     const { seen, run, panel } = await opened();
     expect(seen.statusBars).toHaveLength(1);
     const [status] = seen.statusBars;
@@ -814,15 +838,15 @@ describe('verify in the editor', () => {
       'CPG verify at seq 0: unavailable',
     ]);
     await until(() => ofType(panel, 'verification').length === 1);
-    writeFileSync(join(root, 'a.ts'), 'export const a = 2;\n');
-    draw(panel, { renderedNodeCount: 4, droppedNodeIds: ['file:a.ts'] });
+    writeFileSync(join(root, 'a.txt'), 'a = 2\n');
+    draw(panel, { renderedNodeCount: 4, droppedNodeIds: ['file:a.txt'] });
     await run('cpg.verify');
     await until(() => status.text.startsWith('$(error)'));
     expect(status.text).toBe('$(error) CPG 2');
     expect(seen.collections).toEqual(['cpg']);
-    expect([...seen.diagnostics.keys()]).toEqual([join(root, 'a.ts')]);
+    expect([...seen.diagnostics.keys()]).toEqual([join(root, 'a.txt')]);
     // Round two (review a3): two checks name one file, and both entries stay.
-    const entries = seen.diagnostics.get(join(root, 'a.ts'));
+    const entries = seen.diagnostics.get(join(root, 'a.txt'));
     expect(entries.map(({ code }) => code)).toEqual([
       'render-reconciliation',
       'revision-reconciliation',
@@ -848,7 +872,7 @@ describe('verify in the editor', () => {
     expect([saved.epoch, saved.seq, saved.delta.file, ofType(again, 'graph').length]).toEqual([
       1,
       1,
-      'a.ts',
+      'a.txt',
       1,
     ]);
     draw(again);
