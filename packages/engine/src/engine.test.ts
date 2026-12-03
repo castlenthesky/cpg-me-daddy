@@ -191,16 +191,18 @@ describe('index --dry-run (session null): NullGraphStore, no store', () => {
         filesFailed: 0,
       },
       files: [
-        { path: 'a.ts', revision_id: sha256(files['a.ts']), nodes: 0, edges: 0 },
+        // Sprint 84 (U6b.1a): a.ts has a code tier now, the same shape as b.py's: its MODULE and the
+        // MEMBER `a` (`export const a = 1`, decision 201(a)); DEFINES, DECLARES, DEFINES, SOURCE_FILE
+        { path: 'a.ts', revision_id: sha256(files['a.ts']), nodes: 2, edges: 4 },
         // U6a.3-2 (decision 101): b.py's code tier is its MODULE and (U6a.2-3) the MEMBER `b`; the
         // MODULE's DEFINES, the MEMBER's DECLARES and DEFINES, and SOURCE_FILE
         { path: 'b.py', revision_id: sha256(files['b.py']), nodes: 2, edges: 4 },
       ],
-      // counted by the NullGraphStore: the root DIRECTORY and two FILEs, two HAS_ENTRY; then b.py's
-      // replace-file, five rows (MODULE, MEMBER, their two SYMBOLs, the FILE's code half) and four
-      // edge rows
-      nodesWritten: 8,
-      edgesWritten: 6,
+      // counted by the NullGraphStore: the root DIRECTORY and two FILEs, two HAS_ENTRY; then a.ts's
+      // and b.py's replace-files, five rows each (MODULE, MEMBER, their two SYMBOLs, the FILE's code
+      // half) and four edge rows each
+      nodesWritten: 13,
+      edgesWritten: 10,
       dryRun: true,
       interrupted: false,
       target: null,
@@ -214,7 +216,8 @@ describe('index --dry-run (session null): NullGraphStore, no store', () => {
 
 describe('index with a session: ONE merge-filesystem op, then the code tier, through the sinks', () => {
   it('writes the filesystem tier as one op, no deltas, and reports the receipt counts', async () => {
-    const files = { 'a.ts': 'export {};\n', 'n.txt': 'n', 'src/b.py': 'x = 1\n' };
+    // Sprint 84: the stand-in is a.md, a plain FILE (a.ts has a code tier now, controller ruling).
+    const files = { 'a.md': 'export {};\n', 'n.txt': 'n', 'src/b.py': 'x = 1\n' };
     const root = await tree(files);
     const r = recording('memory', { nodesWritten: 41, edgesWritten: 17 });
     const { report } = await index(root, r.sink);
@@ -234,7 +237,7 @@ describe('index with a session: ONE merge-filesystem op, then the code tier, thr
     expect(op.moves).toEqual([]);
     expect(op.removals).toEqual([]);
     expect(keys(op.directories)).toEqual(['DIRECTORY .', 'DIRECTORY src']);
-    expect(keys(op.files)).toEqual(['FILE a.ts', 'FILE n.txt', 'FILE src/b.py']);
+    expect(keys(op.files)).toEqual(['FILE a.md', 'FILE n.txt', 'FILE src/b.py']);
     // an unsupported file is still written by the filesystem tier, with language null
     expect(op.files.find((f) => f.key === 'n.txt')?.properties['language']).toBeNull();
     expect(op.files.find((f) => f.key === 'src/b.py')?.properties).toMatchObject({
@@ -255,7 +258,7 @@ describe('index with a session: ONE merge-filesystem op, then the code tier, thr
         .toSorted(),
     ).toEqual([
       'HAS_ENTRY DIRECTORY:. -> DIRECTORY:src',
-      'HAS_ENTRY DIRECTORY:. -> FILE:a.ts',
+      'HAS_ENTRY DIRECTORY:. -> FILE:a.md',
       'HAS_ENTRY DIRECTORY:. -> FILE:n.txt',
       'HAS_ENTRY DIRECTORY:src -> FILE:src/b.py',
     ]);
@@ -276,8 +279,9 @@ describe('index with a session: ONE merge-filesystem op, then the code tier, thr
     const root = await tree({ 'a.ts': '', 'b.tsx': '', 'c.mjs': '', 'd.py': '', 'e.txt': '' });
     const memory = createMemoryStore();
     const { report } = await index(root, memory);
-    // U6a.3-2: d.py's MODULE and SYMBOL, DEFINES and SOURCE_FILE (its FILE row merges, no new node)
-    expect(await memory.stats()).toMatchObject({ nodeCount: 8, edgeCount: 7 });
+    // U6a.3-2: d.py's MODULE and SYMBOL, DEFINES and SOURCE_FILE (its FILE row merges, no new node);
+    // sprint 84 (U6b.1a): a.ts's and b.tsx's the same, two nodes and two edges each (c.mjs has none)
+    expect(await memory.stats()).toMatchObject({ nodeCount: 12, edgeCount: 11 });
     expect(await memory.nodeKeys('DIRECTORY')).toEqual(['.']);
     const language = async (p: string) =>
       (await memory.readFile(wp(p))).nodes.find((n) => n.label === 'FILE')?.properties['language'];
@@ -335,39 +339,48 @@ const removalsOf = (op: WriteOp | undefined): readonly string[] | undefined =>
 
 describe('index removes what the store holds that the walk did not find (decision 77)', () => {
   it('a second index drops the nodes of paths gone since; every sink gets the same removals', async () => {
-    const spec = { 'a.ts': 'a', 'b.ts': 'b', 'lib/c.ts': 'c', 'lib/deep/d.ts': 'd', 'k/e.ts': 'e' };
+    // Sprint 84: plain-FILE stand-ins (.txt): a .ts has a code tier now (controller ruling).
+    const spec = {
+      'a.txt': 'a',
+      'b.txt': 'b',
+      'lib/c.txt': 'c',
+      'lib/deep/d.txt': 'd',
+      'k/e.txt': 'e',
+    };
     const root = await tree(spec);
     const memory = recording('memory');
     await index(root, memory.sink);
-    await rm(join(root, 'b.ts'));
+    await rm(join(root, 'b.txt'));
     await rm(join(root, 'lib'), { recursive: true });
     const host = recording('panel');
     const { report } = await index(root, memory.sink, { sinks: [host.sink] });
-    const gone = ['b.ts', 'lib', 'lib/c.ts', 'lib/deep', 'lib/deep/d.ts'];
+    const gone = ['b.txt', 'lib', 'lib/c.txt', 'lib/deep', 'lib/deep/d.txt'];
     expect([removalsOf(memory.ops[1]), host.ops]).toEqual([gone, [memory.ops[1]]]);
     expect(labelled(await memory.memory.readAll())).toEqual([
       'DIRECTORY .',
       'DIRECTORY k',
-      'FILE a.ts',
-      'FILE k/e.ts',
+      'FILE a.txt',
+      'FILE k/e.txt',
     ]);
-    expect(report.walk.filesIndexed).toBe(2);
+    // a plain file is walked as unsupported (I-20), so the two left are counted there
+    expect(report.walk.filesUnsupported).toBe(2);
   });
 
   it('a path whose type changed loses its old node: a file that became a directory, and back (S25-2)', async () => {
-    const root = await tree({ p: 'a file', 'q/r.ts': 'r' });
+    // Sprint 84: plain-FILE stand-ins (.txt), as above.
+    const root = await tree({ p: 'a file', 'q/r.txt': 'r' });
     const memory = createMemoryStore({ id: 'memory' });
     await index(root, memory);
     await rm(join(root, 'p'));
     await rm(join(root, 'q'), { recursive: true });
     await mkdir(join(root, 'p'));
-    await writeFile(join(root, 'p', 's.ts'), 's');
+    await writeFile(join(root, 'p', 's.txt'), 's');
     await writeFile(join(root, 'q'), 'a file now');
     await index(root, memory);
     expect(labelled(await memory.readAll())).toEqual([
       'DIRECTORY .',
       'DIRECTORY p',
-      'FILE p/s.ts',
+      'FILE p/s.txt',
       'FILE q',
     ]);
   });
@@ -422,8 +435,10 @@ describe('IndexReport', () => {
           filesFailed: 1,
         });
         expect(i20(report.walk)).toBe(report.walk.filesSeen);
+        // Sprint 84 (U6b.1a): a.ts's code tier is its MODULE (`x` declares nothing), with its DEFINES
+        // and SOURCE_FILE
         expect(report.files).toEqual([
-          { path: 'a.ts', revision_id: sha256('x'), nodes: 0, edges: 0 },
+          { path: 'a.ts', revision_id: sha256('x'), nodes: 1, edges: 2 },
         ]);
         // the filesystem tier still writes the unsupported file, with no language
         const op = r.ops[0];
@@ -461,7 +476,8 @@ describe('IndexReport', () => {
     });
   });
 
-  // U6a.3-2 (decision 101): the U6a warning is gone; languages with no extractor are named instead
+  // U6a.3-2 (decision 101): the U6a warning is gone; languages with no extractor are named instead.
+  // Sprint 84 (U6b.1a): typescript and tsx have one now, so javascript (c.mjs) is the one named.
   it('warns of indexed languages with no extractor, sorted, of nothing for python, and when no file was indexed', async () => {
     const python = await index(await tree({ 'a.py': '' }), undefined, { dryRun: true });
     expect(python.report.warnings).toEqual([]);
@@ -469,7 +485,7 @@ describe('IndexReport', () => {
     const mixed = await tree({ 'a.ts': '', 'b.tsx': '', 'c.mjs': '', 'd.py': '', 'e.txt': '' });
     const some = await index(mixed, undefined, { dryRun: true });
     expect(some.report.warnings).toEqual([
-      'no extractor for javascript, tsx, typescript yet (U6b)',
+      'no extractor for javascript (C-PARSE Q2: parseable, not extractable): FILE tier only',
     ]);
 
     const none = await tree({ 'notes.txt': '' });
@@ -575,10 +591,10 @@ describe('createEngine builds its sinks from the consumer switches (owner decisi
     await session.close();
     // the memory store's own receipts: the root DIRECTORY and two FILEs, two HAS_ENTRY; then b.py's
     // MODULE, SYMBOL and FILE rows, DEFINES and SOURCE_FILE (U6a.3-2), and (U6a.2-3) the MEMBER `b`,
-    // its SYMBOL, DECLARES and DEFINES
+    // its SYMBOL, DECLARES and DEFINES; sprint 84 (U6b.1a): a.ts's the same, for the MEMBER `a`
     expect(report).toMatchObject({
-      nodesWritten: 8,
-      edgesWritten: 6,
+      nodesWritten: 13,
+      edgesWritten: 10,
       dryRun: false,
       target: null,
       consumers: ['memory'],
@@ -634,7 +650,8 @@ describe('createEngine builds its sinks from the consumer switches (owner decisi
 
   // Decision 25 (03-architecture §11): the extension passes `consumers { vscode: true }`.
   it('vscode true: connect opens every sink and index writes memory, as for any other switch', async () => {
-    const root = await tree({ 'a.ts': '' });
+    // Sprint 84: a plain-FILE stand-in, so the one op is the filesystem tier's (a .ts has a code tier).
+    const root = await tree({ 'a.txt': '' });
     const log: string[] = [];
     const memory = recording('memory', undefined, log);
     const host = recording('host', undefined, log);
@@ -723,8 +740,11 @@ describe('CpgEngine.inspect', () => {
         `DIRECTORY ${dirId('src')}`,
         `FILE ${fileId('a.ts')}`,
         `FILE ${fileId('src/b.py')}`,
-        // U6a.3-2: the code tier of src/b.py (the ladder's id forms; a SYMBOL's id is its fqn)
+        // U6a.3-2: the code tier of src/b.py (the ladder's id forms; a SYMBOL's id is its fqn), and
+        // sprint 84 (U6b.1a) a.ts's, the same shape (an empty file is its MODULE)
+        'MODULE file:a.ts:MODULE:$root',
         'MODULE file:src/b.py:MODULE:$root',
+        'SYMBOL `a.ts`/',
         'SYMBOL `src/b.py`/',
       ].toSorted(byCodeUnits),
     );
@@ -733,6 +753,8 @@ describe('CpgEngine.inspect', () => {
         `${dirId('.')} HAS_ENTRY ${fileId('a.ts')}`,
         `${dirId('.')} HAS_ENTRY ${dirId('src')}`,
         `${dirId('src')} HAS_ENTRY ${fileId('src/b.py')}`,
+        'file:a.ts:MODULE:$root DEFINES `a.ts`/',
+        `file:a.ts:MODULE:$root SOURCE_FILE ${fileId('a.ts')}`,
         'file:src/b.py:MODULE:$root DEFINES `src/b.py`/',
         `file:src/b.py:MODULE:$root SOURCE_FILE ${fileId('src/b.py')}`,
       ].toSorted(byCodeUnits),

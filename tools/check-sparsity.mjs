@@ -10,9 +10,10 @@
 // process's environment (so NODE_OPTIONS reaches it). `--report <file>` reads that document from
 // the file instead and runs nothing (a test seam).
 //
-// - Adapter files: the report body's files whose path ends with one of ADAPTER_EXTENSIONS (`.py`
-//   until U6b). Their structural nodes are `nodes` (the engine never asks for the expression tier).
-//   Every other file is ignored.
+// - Adapter files: the report body's files whose path ends with one of ADAPTER_EXTENSIONS (`.py`,
+//   and since sprint 84 TypeScript's and TSX's C-PARSE I5 extensions `.ts`, `.tsx`, `.mts`, `.cts`).
+//   Their structural nodes are `nodes` (the engine never asks for the expression tier). Every other
+//   file is ignored.
 // - LOC per adapter file, read from `<corpus>/<path>` with the engine's rule: 0 for an empty file,
 //   else `text.split('\n').length` of its UTF-8 text.
 // - Density is nodes / LOC, printed with 3 decimals (`toFixed(3)`); nodes over 0 LOC is Infinity.
@@ -38,7 +39,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-const ADAPTER_EXTENSIONS = ['.py'];
+const ADAPTER_EXTENSIONS = ['.py', '.ts', '.tsx', '.mts', '.cts'];
 const BAR = 1.5;
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const UTF8_DECODER = new TextDecoder('utf-8');

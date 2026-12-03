@@ -126,7 +126,10 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      `info.moreNameNodes` when given, decision 193; the first's typeText; no value, no allNames)
  *      with the same range, each its own Pass B input after the first's, so Pass B walks the
  *      initializer once.
- *    A property marked `?` is present only when its info field is. Each TYPE_DECL, METHOD and MEMBER
+ *    A property marked `?` is present only when its info field is. A TYPE_DECL's or METHOD's
+ *    `exported` is `info.exported`, or true when its container is the MODULE and its name is one of
+ *    `adapter.exportedNames(root)` (asked once per file before the walk, never for an ERROR root;
+ *    controller decision 201), and always false in a METHOD body. Each TYPE_DECL, METHOD and MEMBER
  *    (each MEMBER of `moreNames` too) also gets `import_fallback: true`, last, when an entry of
  *    `adapter.importFallbacks(root)` (asked once per file, never for an ERROR root; controller
  *    decision 166) has the classified child as its `statement` (same type, startIndex and endIndex)
@@ -211,6 +214,16 @@ export function walkFile(
   const visited: ContainerChild[] = [];
   /** Decision 166. Stays empty for an ERROR root, which never asks the adapter. */
   let importFallbacks: readonly ImportFallback[] = [];
+  /** Decision 201. Stays empty for an ERROR root or an adapter without `exportedNames`. */
+  let exportedNames: ReadonlySet<string> = new Set();
+
+  function isDeclarationExported(
+    containerKind: ContainerKind,
+    info: TypeDeclInfo | MethodInfo,
+  ): boolean {
+    if (containerKind === 'METHOD') return false;
+    return info.exported || (containerKind === 'MODULE' && exportedNames.has(info.name));
+  }
 
   function mintId(
     kind: 'TYPE_DECL' | 'METHOD' | 'MEMBER' | 'PARAM',
@@ -319,7 +332,7 @@ export function walkFile(
       properties: {
         name: info.name,
         kind: info.kind,
-        exported: ctx.containerKind === 'METHOD' ? false : info.exported,
+        exported: isDeclarationExported(ctx.containerKind, info),
         status: 'ready',
         structural: info.structural,
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
@@ -366,7 +379,7 @@ export function walkFile(
         kind: info.kind,
         signature: info.signature,
         params_count: info.params.length,
-        exported: ctx.containerKind === 'METHOD' ? false : info.exported,
+        exported: isDeclarationExported(ctx.containerKind, info),
         async: info.async,
         status: 'ready',
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
@@ -568,6 +581,7 @@ export function walkFile(
   }
 
   importFallbacks = adapter.importFallbacks?.(root) ?? [];
+  exportedNames = new Set(adapter.exportedNames?.(root) ?? []);
 
   const truncation = walkContainer(root.namedChildren, {
     containerKind: 'MODULE',

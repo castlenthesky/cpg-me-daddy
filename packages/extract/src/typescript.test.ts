@@ -1,0 +1,275 @@
+// The TypeScript and TSX adapter's surface (U6b.1a, sprint 84, controller decision 201): one table for
+// two grammar ids, the MODULE name rule, and the CoverageManifest. Expected values come from C-EXTRACT
+// (I13 totality, the dispositions), decision 201 (declarations only; calls and imports are sprint 85;
+// every construct read and not emitted is a declared gap), C-PARSE I5 and Q2 (`.ts`/`.mts`/`.cts` are
+// typescript, `.tsx` is tsx, javascript keeps no adapter) and the ladder's rung 10 (`main.ts` is the
+// MODULE `main`). The table on real trees is typescript-decl.test.ts; the corpus is ladder.test.ts.
+import { EDGE_TYPES, NODE_LABELS, isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { describe, expect, it } from 'vitest';
+import type { CoverageManifest, Disposition } from './contract';
+import { createExtractor } from './extractor';
+import { pythonAdapter } from './python';
+import { ADAPTER_GRAMMARS, adapterFor } from './registry';
+import { makeTypeScriptAdapter, tsxAdapter, typeScriptAdapter } from './typescript';
+import { EXTRACT_CONTRACT_VERSION } from './version';
+
+function wsPath(value: string): WorkspacePath {
+  if (!isWorkspacePath(value)) throw new Error(`not a workspace path: ${value}`);
+  return value;
+}
+
+const LABELS: string[] = NODE_LABELS.map((n) => n.label);
+const EDGES: string[] = EDGE_TYPES.map((e) => e.type);
+
+const BOTH = [
+  ['typescript', typeScriptAdapter],
+  ['tsx', tsxAdapter],
+] as const;
+
+describe('the typescript and tsx adapters (decision 201)', () => {
+  it.each(BOTH)('%s: its grammar id, the one SYMBOL language, the program root', (grammarId, a) => {
+    expect(a.grammarId).toBe(grammarId);
+    expect(a.language).toBe('typescript');
+    expect(a.moduleRootType).toBe('program');
+  });
+
+  it('are the registry entries for typescript and tsx, after python; javascript has none', () => {
+    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx']);
+    expect(adapterFor('typescript')).toBe(typeScriptAdapter);
+    expect(adapterFor('tsx')).toBe(tsxAdapter);
+    expect(adapterFor('javascript')).toBeUndefined();
+    expect(createExtractor().grammars).toEqual(['python', 'typescript', 'tsx']);
+  });
+
+  it('makes an adapter for either grammar id that agrees with the registered one', () => {
+    const made = makeTypeScriptAdapter('tsx');
+    expect(made.grammarId).toBe('tsx');
+    expect(made.language).toBe('typescript');
+    expect(made.coverage().grammarId).toBe('tsx');
+    expect(made.coverage().nodes).toEqual(tsxAdapter.coverage().nodes);
+  });
+});
+
+describe("the MODULE's name: the workspace path without its TypeScript extension", () => {
+  it.each([
+    ['main.ts', 'main'],
+    ['util.ts', 'util'],
+    ['view.tsx', 'view'],
+    ['src/api/routes.ts', 'src/api/routes'],
+    ['lib/a.mts', 'lib/a'],
+    ['lib/a.cts', 'lib/a'],
+    ['types.d.ts', 'types'],
+    ['src/env.d.mts', 'src/env'],
+    ['src/env.d.cts', 'src/env'],
+    ['Upper.TS', 'Upper'],
+    ['Page.TSX', 'Page'],
+    ['a.b.ts', 'a.b'],
+    ['src/index.ts', 'src/index'],
+    ['README', 'README'],
+    ['a.js', 'a.js'],
+    ['d.ts', 'd'],
+    // Review round 2: only the last extension, anchored at the end; `.d.` only before ts/mts/cts;
+    // every branch case-insensitive.
+    ['pkg.ts/mod.ts', 'pkg.ts/mod'],
+    ['a.ts.bak', 'a.ts.bak'],
+    ['a.d.tsx', 'a.d'],
+    ['a.ts.d.ts', 'a.ts'],
+    ['types.D.TS', 'types'],
+    ['x.MTS', 'x'],
+    ['y.D.CTS', 'y'],
+  ])('%s is %s', (path, name) => {
+    expect(typeScriptAdapter.moduleName(wsPath(path))).toBe(name);
+    expect(tsxAdapter.moduleName(wsPath(path))).toBe(name);
+  });
+});
+
+const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+const emits = (manifest: CoverageManifest, key: string): Disposition | undefined =>
+  (manifest.nodes as Record<string, Disposition>)[key] ??
+  (manifest.edges as Record<string, Disposition>)[key];
+
+describe('the CoverageManifest (I13, decision 201)', () => {
+  it.each(BOTH)('%s: under the contract version, total over 14 labels and 15 edges', (id, a) => {
+    const manifest = a.coverage();
+    expect(manifest.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
+    expect(manifest.grammarId).toBe(id);
+    expect(Object.keys(manifest.nodes).toSorted()).toEqual(LABELS.toSorted());
+    expect(Object.keys(manifest.edges).toSorted()).toEqual(EDGES.toSorted());
+    expect(Object.isFrozen(manifest)).toBe(true);
+    expect(a.coverage()).toBe(manifest);
+  });
+
+  it.each(BOTH)('%s: each label and edge in its state', (_id, a) => {
+    const manifest = a.coverage();
+    const state = (key: string) => {
+      const d = emits(manifest, key);
+      if (d === undefined) return undefined;
+      if (d.state === 'not-mine') return `not-mine ${d.owner}`;
+      if (d.state === 'declared-not-emitted') return `declared-not-emitted ${d.trackingId}`;
+      return 'emits';
+    };
+    const keys = [...LABELS, ...EDGES];
+    expect(Object.fromEntries(keys.map((k) => [k, state(k)]))).toEqual({
+      DIRECTORY: 'not-mine filesystem-tier',
+      FILE: 'not-mine filesystem-tier',
+      MODULE: 'emits',
+      TYPE_DECL: 'emits',
+      METHOD: 'emits',
+      PARAM: 'emits',
+      MEMBER: 'emits',
+      CALL: 'declared-not-emitted BMO-45',
+      IMPORT: 'declared-not-emitted BMO-45',
+      SYMBOL: 'emits',
+      COMMUNITY: 'not-mine analysis-pass',
+      TAG: 'not-mine meta',
+      UNKNOWN: 'emits',
+      META_DATA: 'not-mine meta',
+      HAS_ENTRY: 'not-mine filesystem-tier',
+      DECLARES: 'emits',
+      HAS_PARAM: 'emits',
+      DEFINES: 'emits',
+      CALLS: 'declared-not-emitted BMO-45',
+      IN_SCOPE: 'declared-not-emitted BMO-45',
+      IMPORTS: 'not-mine resolve-pass',
+      INHERITS_FROM: 'not-mine resolve-pass',
+      MEMBER_OF: 'not-mine analysis-pass',
+      ALIAS_OF: 'not-mine resolve-pass',
+      TAGGED_BY: 'not-mine meta',
+      TARGETS: 'not-mine analysis-pass',
+      DEPENDS_ON: 'not-mine analysis-pass',
+      REACHING_DEF: 'declared-not-emitted BMO-45',
+      SOURCE_FILE: 'not-mine filesystem-tier',
+    });
+  });
+
+  it.each(BOTH)('%s: a declared-not-emitted row says why', (_id, a) => {
+    const manifest = a.coverage();
+    const unexplained = ['CALL', 'IMPORT', 'CALLS', 'IN_SCOPE', 'REACHING_DEF'].filter((key) => {
+      const d = emits(manifest, key);
+      return d?.state !== 'declared-not-emitted' || d.reason.trim() === '';
+    });
+    expect(unexplained).toEqual([]);
+  });
+
+  it.each(BOTH)('%s: the emits rows name the grammar node types they come from', (_id, a) => {
+    const manifest = a.coverage();
+    const from = (key: string) => {
+      const d = emits(manifest, key);
+      return d?.state === 'emits' ? d.fromNodeTypes : [];
+    };
+    // Review round 2: exactly the node types each row comes from (design notes 2 and 3), so a gap's
+    // node type, or one no declaration comes from, cannot hide in a row. PARAM includes `identifier`,
+    // an arrow function's one bare parameter (`x => x`).
+    const classes = ['class_declaration', 'abstract_class_declaration'];
+    const functionLike = [
+      'function_declaration',
+      'generator_function_declaration',
+      'function_signature',
+      'method_definition',
+      'method_signature',
+      'abstract_method_signature',
+      'lexical_declaration',
+      'export_statement',
+    ];
+    const declared = [
+      ...classes,
+      ...functionLike,
+      'public_field_definition',
+      'variable_declaration',
+    ];
+    const rows = Object.fromEntries(
+      ['MODULE', 'UNKNOWN', 'TYPE_DECL', 'METHOD', 'PARAM', 'MEMBER']
+        .concat(['SYMBOL', 'DECLARES', 'HAS_PARAM', 'DEFINES'])
+        .map((key) => [key, from(key).toSorted(byText)]),
+    );
+    expect(rows).toEqual({
+      MODULE: ['program'],
+      UNKNOWN: ['ERROR'],
+      TYPE_DECL: [...classes, 'export_statement'].toSorted(byText),
+      METHOD: functionLike.toSorted(byText),
+      PARAM: ['identifier', 'optional_parameter', 'required_parameter'],
+      MEMBER: [
+        'export_statement',
+        'lexical_declaration',
+        'public_field_definition',
+        'variable_declaration',
+      ],
+      SYMBOL: ['program', ...declared].toSorted(byText),
+      DECLARES: declared.toSorted(byText),
+      HAS_PARAM: functionLike.toSorted(byText),
+      DEFINES: ['program', ...declared].toSorted(byText),
+    });
+  });
+
+  it('python declares no construct gaps (its manifest is unchanged)', () => {
+    expect(pythonAdapter.coverage().gaps).toBeUndefined();
+  });
+
+  // Review round 2 (design note 8): python's export is its name, read by classify.
+  it('python has no exportedNames hook', () => {
+    expect('exportedNames' in pythonAdapter).toBe(false);
+  });
+});
+
+/**
+ * Decision 201(b): never silently drop. Each construct the adapter reads and does not emit is a gap,
+ * in this order, with the node types it is written as and its tracking id: the decision's list
+ * (interface, type alias, enum, namespace/module blocks, anonymous default export, multi-declarator
+ * const, decorators, doc comments, calls and imports) and the sprint's own (ambient declarations,
+ * destructuring, constructor parameter properties, computed names, index signatures, class
+ * expressions, block-nested declarations, class heritage, decision 105's `export type *`).
+ */
+const GAPS = [
+  ['interface', ['interface_declaration'], 'BMO-45'],
+  ['type alias', ['type_alias_declaration'], 'BMO-45'],
+  ['enum', ['enum_declaration'], 'BMO-45'],
+  ['namespace or module block', ['internal_module', 'module'], 'BMO-45'],
+  ['ambient declaration', ['ambient_declaration'], 'BMO-45'],
+  ['anonymous default export', ['export_statement'], 'BMO-45'],
+  [
+    'multi-declarator variable statement',
+    ['lexical_declaration', 'variable_declaration'],
+    'BMO-45',
+  ],
+  ['destructuring variable declarator', ['object_pattern', 'array_pattern'], 'BMO-45'],
+  ['destructuring parameter', ['object_pattern', 'array_pattern'], 'BMO-45'],
+  ['constructor parameter property', ['accessibility_modifier'], 'BMO-45'],
+  ['computed or literal member name', ['computed_property_name', 'string', 'number'], 'BMO-45'],
+  ['index signature', ['index_signature'], 'BMO-45'],
+  ['class expression body', ['class'], 'BMO-45'],
+  ['declaration in a nested block', ['statement_block'], 'BMO-45'],
+  ['decorator', ['decorator'], 'BMO-45'],
+  ['doc comment', ['comment'], 'C-PARSE Q4'],
+  ['class heritage', ['class_heritage'], 'BMO-45'],
+  ['call site', ['call_expression', 'new_expression'], 'BMO-45'],
+  ['import statement or re-export', ['import_statement', 'export_statement'], 'BMO-45'],
+  ['export type *', ['export_statement'], 'decision 105'],
+] as const;
+
+describe('the construct gaps (decision 201(b))', () => {
+  it.each(BOTH)('%s: every construct read and not emitted, in order', (_id, a) => {
+    const gaps = a.coverage().gaps ?? [];
+    expect(gaps.map((g) => [g.construct, g.nodeTypes, g.trackingId])).toEqual(
+      GAPS.map(([c, types, t]) => [c, [...types], t]),
+    );
+  });
+
+  it.each(BOTH)('%s: each says why, and the list is frozen', (_id, a) => {
+    const gaps = a.coverage().gaps ?? [];
+    expect(gaps.filter((g) => g.reason.trim() === '').map((g) => g.construct)).toEqual([]);
+    expect(Object.isFrozen(gaps)).toBe(true);
+    expect(gaps.every((g) => Object.isFrozen(g) && Object.isFrozen(g.nodeTypes))).toBe(true);
+  });
+
+  it('the interface, type alias and enum gaps say C-SCHEMA admits them as TYPE_DECL kinds', () => {
+    const gaps = typeScriptAdapter.coverage().gaps ?? [];
+    for (const [construct, kind] of [
+      ['interface', 'interface'],
+      ['type alias', 'type_alias'],
+      ['enum', 'enum'],
+    ]) {
+      expect(gaps.find((g) => g.construct === construct)?.reason).toContain(kind);
+    }
+  });
+});

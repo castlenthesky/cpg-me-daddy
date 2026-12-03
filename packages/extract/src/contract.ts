@@ -250,12 +250,28 @@ export type Disposition =
       readonly trackingId: string;
     };
 
+/**
+ * One construct of the grammar that the adapter reads and does not emit, though a label it emits
+ * might hold it (controller decision 201(b), an amendment of this type): declared-not-emitted at
+ * the construct level, so a per-label `emits` does not hide it.
+ */
+export interface ConstructGap {
+  /** Its name, unique within the manifest (`interface`, `multi-declarator variable statement`). */
+  readonly construct: string;
+  /** The grammar node types it is written as (`reason` says when only some of them are). */
+  readonly nodeTypes: readonly string[];
+  readonly reason: string;
+  readonly trackingId: string;
+}
+
 /** Total over the 14 labels and 15 edge types: silence is unrepresentable (I13). */
 export interface CoverageManifest {
   readonly contractVersion: string;
   readonly grammarId: GrammarId;
   readonly nodes: Readonly<Record<NodeLabel, Disposition>>;
   readonly edges: Readonly<Record<EdgeType, Disposition>>;
+  /** The constructs read and not emitted, in a fixed order (decision 201(b)); absent: none declared. */
+  readonly gaps?: readonly ConstructGap[];
 }
 
 export interface Extractor {
@@ -554,6 +570,13 @@ export interface LanguageAdapter {
    * language has none.
    */
   importFallbacks?(root: SyntaxNode): readonly ImportFallback[] | undefined;
+  /**
+   * The local names a whole file exports by a statement that declares nothing (controller decision
+   * 201, an amendment of this type: TypeScript's `export { a }`, `export default a;`): Pass A sets
+   * `exported: true` on a MODULE-level TYPE_DECL or METHOD of such a name. `undefined` when the
+   * language has none (Python's export is its name, read by `classify`).
+   */
+  exportedNames?(root: SyntaxNode): readonly string[] | undefined;
   coverage(): CoverageManifest;
 }
 

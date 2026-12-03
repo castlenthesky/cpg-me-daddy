@@ -84,8 +84,8 @@ try {
   // cpg index without --dry-run writes the engine-built memory store (U2c.2): the root DIRECTORY
   // and two FILEs, two HAS_ENTRY; then b.py's replace-file (U6a.3-2): its MODULE, module SYMBOL and
   // FILE rows, DEFINES and SOURCE_FILE; and (U6a.2-3) Pass A's MEMBER `b`, its SYMBOL, DECLARES and
-  // DEFINES.
-  expectRun(['index', ws], 0, 'stdout', /^written nodes=8 edges=6 dryRun=false$/m);
+  // DEFINES. Sprint 84 (U6b.1a): a.ts's replace-file before it, the same rows for the MEMBER `a`.
+  expectRun(['index', ws], 0, 'stdout', /^written nodes=13 edges=10 dryRun=false$/m);
   // The code tier at runtime (U6a.3-2, controller decision 100; BMO-154 unit 2, decision 180): the
   // built bin parses with the native addon beside its own @cpg/parse (the package anchor), every grammar
   // compiled in. CPG_GRAMMAR_DIR feeds nothing since sprint 82: whatever it says, b.py parses. An
@@ -101,31 +101,42 @@ try {
     );
     try {
       const body = JSON.parse(r.stdout).body;
-      const b = body.files.find((f) => f.path === 'b.py');
-      return { nodes: b?.nodes, edges: b?.edges, warnings: body.warnings };
+      const counts = (path) => body.files.find((f) => f.path === path);
+      const [a, b] = [counts('a.ts'), counts('b.py')];
+      return {
+        nodes: [a?.nodes, b?.nodes],
+        edges: [a?.edges, b?.edges],
+        warnings: body.warnings,
+      };
     } catch (e) {
       errors.push(
         `cpg index (${label}): stdout is not one JSON document (${String(e)}): ${r.stdout}`,
       );
-      return { nodes: undefined, edges: undefined, warnings: [] };
+      return { nodes: [], edges: [], warnings: [] };
     }
   };
-  // `missing`: the file the one code-tier warning must name (round two, review 15: matched with
-  // includes, so a temp path's own characters never act as a pattern).
-  const unavailable =
-    'code tier: 1 python file at the FILE tier only (runtime-unavailable): b.py: ';
+  // `missing`: the file each code-tier warning must name (round two, review 15: matched with
+  // includes, so a temp path's own characters never act as a pattern). Sprint 84 (U6b.1a): a.ts is in
+  // the code tier too, so an addon that will not load is one warning per language, a.ts's group first
+  // (it fails first in walk order), and no language is left without an extractor.
+  const unavailable = [
+    'code tier: 1 typescript file at the FILE tier only (runtime-unavailable): a.ts: ',
+    'code tier: 1 python file at the FILE tier only (runtime-unavailable): b.py: ',
+  ];
   const expectCode = (label, got, nodes, edges, missing) => {
-    const warned = got.warnings.filter((w) => w !== 'no extractor for typescript yet (U6b)');
+    const warned = got.warnings;
     const ok =
-      got.nodes === nodes &&
-      got.edges === edges &&
-      got.warnings.includes('no extractor for typescript yet (U6b)') &&
+      got.nodes.length === 2 &&
+      got.nodes.every((n) => n === nodes) &&
+      got.edges.length === 2 &&
+      got.edges.every((n) => n === edges) &&
       (missing === undefined
         ? warned.length === 0
-        : warned.length === 1 && warned[0].startsWith(unavailable) && warned[0].includes(missing));
+        : warned.length === 2 &&
+          warned.every((w, i) => w.startsWith(unavailable[i]) && w.includes(missing)));
     if (!ok)
       errors.push(
-        `cpg index (${label}): expected b.py nodes=${nodes} edges=${edges} and ${missing === undefined ? 'no code-tier warning' : `a warning naming ${missing}`}, got ${JSON.stringify(got)}`,
+        `cpg index (${label}): expected a.ts and b.py nodes=${nodes} edges=${edges} and ${missing === undefined ? 'no code-tier warning' : `a warning per language naming ${missing}`}, got ${JSON.stringify(got)}`,
       );
   };
   const requireHere = createRequire(import.meta.url);
@@ -156,7 +167,8 @@ try {
       '',
     ].join('\n'),
   );
-  // U6a.2-3: b.py's code tier is its MODULE and MEMBER `b`; DEFINES, DECLARES, DEFINES, SOURCE_FILE
+  // U6a.2-3: b.py's code tier is its MODULE and MEMBER `b`; DEFINES, DECLARES, DEFINES, SOURCE_FILE;
+  // sprint 84 (U6b.1a): a.ts's the same, for its MEMBER `a`
   expectCode('the package anchor', codeTier('the package anchor', {}), 2, 4);
   for (const [label, value, cwd] of [
     ['CPG_GRAMMAR_DIR empty', '', ROOT],
