@@ -23,7 +23,13 @@ import { dirname, join } from 'node:path';
 import { formatRange, isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { ExtractedFile, ExtractOutcome, ExtractRequest, PropertyValue } from './contract';
+import type {
+  ExtractedFile,
+  ExtractOutcome,
+  ExtractRequest,
+  PropertyValue,
+  SyntaxNode,
+} from './contract';
 import { createExtractor } from './extractor';
 import { typeScriptAdapter } from './typescript';
 
@@ -59,6 +65,19 @@ async function extract(source: string, path = 'main.ts'): Promise<ExtractedFile>
     });
     if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
     return outcome.file;
+  } finally {
+    parsed.handle.release();
+  }
+}
+
+/** Parses `source` as main.ts and hands its root to `use`, releasing the tree after (review round 2). */
+async function withRoot<T>(source: string, use: (root: SyntaxNode) => T): Promise<T> {
+  const key = 'main.ts';
+  if (!isWorkspacePath(key)) throw new Error(`${key} is not a workspace path`);
+  const parsed = await service.parse({ key, text: source });
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  try {
+    return use(parsed.handle.root);
   } finally {
     parsed.handle.release();
   }
@@ -269,6 +288,28 @@ describe('functions (decision 201(a))', () => {
     expect(ranges(file).find((r) => r.startsWith('file:main.ts:METHOD:shout '))).toBe(
       'file:main.ts:METHOD:shout 2:0-2:29 2:6-2:11',
     );
+    // Review round 2: a variable's MEMBER is its statement, `;` included, and its name_range its
+    // name (decision 193).
+    expect(ranges(file).slice(-4)).toEqual([
+      'file:main.ts:MEMBER:mutable 8:0-8:22 8:4-8:11',
+      'file:main.ts:MEMBER:old 9:0-9:25 9:4-9:7',
+      'file:main.ts:MEMBER:notFn 10:0-10:16 10:6-10:11',
+      'file:main.ts:MEMBER:typed 11:0-11:24 11:6-11:11',
+    ]);
+  });
+
+  // Review round 2 (decisions 106, 193): an exported variable's range is its export statement.
+  it('an exported variable is a MEMBER spanning its export statement, named by its identifier', async () => {
+    const file = await extract('export const x = 1;\nexport let y: number;\n');
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      member('x', { name: 'x' }),
+      member('y', { name: 'y', type_text: 'number' }),
+    ]);
+    expect(ranges(file).slice(1)).toEqual([
+      'file:main.ts:MEMBER:x 1:0-1:19 1:13-1:14',
+      'file:main.ts:MEMBER:y 2:0-2:21 2:11-2:12',
+    ]);
   });
 
   it('parameters: optional, rest, this (no position), destructured (a position, no PARAM)', async () => {
@@ -284,6 +325,52 @@ describe('functions (decision 201(a))', () => {
       }),
       param('f.c', { name: 'c', ordinal: 2, type_text: 'string' }),
       param('f.rest', { name: 'rest', ordinal: 3, type_text: 'number[]' }),
+    ]);
+  });
+
+  // Review round 2 (decision 114): the parser's zero-width MISSING name is an empty name.
+  it('an empty parameter name gives no PARAM, and the parameters after it keep their positions', async () => {
+    const h = await extract('function h(=1, b) {}\n');
+    expect(nodes(h)).toEqual([
+      moduleNode(),
+      fn('h', { name: 'h', signature: 'h(b)', params_count: 1 }),
+      param('h.b', { name: 'b', ordinal: 1 }),
+    ]);
+    const k = await extract('function k(a, ?: number, b) {}\n');
+    expect(nodes(k)).toEqual([
+      moduleNode(),
+      fn('k', { name: 'k', signature: 'k(a, b)', params_count: 2 }),
+      param('k.a', { name: 'a', ordinal: 0 }),
+      param('k.b', { name: 'b', ordinal: 2 }),
+    ]);
+  });
+
+  it('a destructured rest parameter keeps its position and gives no PARAM', async () => {
+    const file = await extract('function r(b: string, ...[a]: number[]) {}\n');
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      fn('r', { name: 'r', signature: 'r(b: string, ...[a]: number[])', params_count: 1 }),
+      param('r.b', { name: 'b', ordinal: 0, type_text: 'string' }),
+    ]);
+  });
+
+  // Review round 2 (decision 115, I19): every annotation, not only a parameter's.
+  it('U+0000 in a variable or field type, a type parameter or a return type: omitted or dropped', async () => {
+    const file = await extract(
+      'const x: "\u0000" = "a";\nclass C {\n  f: "\u0000";\n}\nfunction g<T = "\u0000">(): "\u0000" {}\n',
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      member('x', { name: 'x' }),
+      {
+        id: 'file:main.ts:TYPE_DECL:C',
+        name: 'C',
+        kind: 'class',
+        exported: false,
+        structural: true,
+      },
+      member('C.f', { name: 'f' }),
+      fn('g', { name: 'g', signature: 'g<T = "">(): ""', params_count: 0 }),
     ]);
   });
 
@@ -445,6 +532,118 @@ describe('classes (decision 201(a))', () => {
   });
 });
 
+// Review round 2: a member's kind is read from its own keyword whatever modifiers come before it, on
+// a definition and on a signature alike, never from the text of its body; a member named by a string,
+// a number or a computed expression is a gap (CoverageManifest); a private name is a name.
+describe('class members: kinds by keyword, names (decision 201(a, b))', () => {
+  it('getter and setter whatever the modifiers, constructor overloads, and a method named get', async () => {
+    const file = await extract(
+      [
+        'abstract class K {',
+        '  public get x() { return 1; }',
+        '  static get y() { return 2; }',
+        '  private set z(v: number) {}',
+        '  abstract get w(): number;',
+        '  get () { return 0; }',
+        '  m() { return async () => 1; }',
+        '  #helper() {}',
+        '}',
+        'class L {',
+        '  constructor(a: number);',
+        '  constructor(a: number, b?: string) {}',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    const k = (id: string, over: Record<string, PropertyValue>) =>
+      fn(`K.${id}`, { kind: 'method', params_count: 0, ...over });
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      {
+        id: 'file:main.ts:TYPE_DECL:K',
+        name: 'K',
+        kind: 'class',
+        exported: false,
+        structural: true,
+      },
+      k('x', { name: 'x', kind: 'getter', signature: 'x()' }),
+      k('y', { name: 'y', kind: 'getter', signature: 'y()' }),
+      k('z', { name: 'z', kind: 'setter', signature: 'z(v: number)', params_count: 1 }),
+      param('K.z.v', { name: 'v', ordinal: 0, type_text: 'number' }),
+      k('w', { name: 'w', kind: 'getter', signature: 'w(): number' }),
+      k('get', { name: 'get', signature: 'get()' }),
+      // `async` in its body is not its own
+      k('m', { name: 'm', signature: 'm()' }),
+      k('#helper', { name: '#helper', signature: '#helper()' }),
+      {
+        id: 'file:main.ts:TYPE_DECL:L',
+        name: 'L',
+        kind: 'class',
+        exported: false,
+        structural: true,
+      },
+      fn('L.constructor', {
+        name: 'constructor',
+        kind: 'constructor',
+        signature: 'constructor(a: number)',
+        params_count: 1,
+      }),
+      param('L.constructor.a', { name: 'a', ordinal: 0, type_text: 'number' }),
+      fn('L.constructor:1', {
+        name: 'constructor',
+        kind: 'constructor',
+        signature: 'constructor(a: number, b?: string)',
+        params_count: 2,
+      }),
+      // the second `a` repeats an id minted in this file, so it takes ordinal 1
+      param('L.constructor.a:1', { name: 'a', ordinal: 0, type_text: 'number' }),
+      param('L.constructor.b', { name: 'b', ordinal: 1, type_text: 'string' }),
+    ]);
+  });
+
+  it('a field or method named by a string, a number or a computed name gives nothing', async () => {
+    const file = await extract(
+      [
+        'class N {',
+        '  [k] = 1;',
+        "  'a' = 1;",
+        '  0 = 1;',
+        "  'b'() {}",
+        '  1() {}',
+        '  [k]() {}',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      {
+        id: 'file:main.ts:TYPE_DECL:N',
+        name: 'N',
+        kind: 'class',
+        exported: false,
+        structural: true,
+      },
+    ]);
+  });
+
+  // Decisions 114 and 118: an empty name (the parser's zero-width MISSING one) is no node.
+  it('a method whose name is empty gives no METHOD; the next member stays', async () => {
+    const file = await extract('class C {\n  () {}\n  m() {}\n}\n');
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      {
+        id: 'file:main.ts:TYPE_DECL:C',
+        name: 'C',
+        kind: 'class',
+        exported: false,
+        structural: true,
+      },
+      fn('C.m', { name: 'm', kind: 'method', signature: 'm()', params_count: 0 }),
+    ]);
+  });
+});
+
 describe('exports by a statement that declares nothing (exportedNames)', () => {
   it('export { a, B as Bee, d } and export default e make those module-level names exported', async () => {
     const file = await extract(
@@ -513,6 +712,30 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
     } finally {
       parsed.handle.release();
     }
+  });
+
+  // Review round 2: a namespace's or an ambient module's exports are not the file's; `export =` and
+  // `export default` name a declaration only through an identifier.
+  it('never reads an export statement nested in a namespace or a module, nor a non-identifier', async () => {
+    const source = [
+      'function x() {}',
+      'function z() {}',
+      'namespace N {',
+      '  export { x };',
+      '}',
+      "declare module 'm' {",
+      '  export = z;',
+      '}',
+      'export = 42;',
+      'export default (z);',
+      '',
+    ].join('\n');
+    expect(await withRoot(source, (root) => typeScriptAdapter.exportedNames?.(root))).toEqual([]);
+    expect(nodes(await extract(source))).toEqual([
+      moduleNode(),
+      fn('x', { name: 'x', signature: 'x()', params_count: 0 }),
+      fn('z', { name: 'z', signature: 'z()', params_count: 0 }),
+    ]);
   });
 });
 
@@ -635,6 +858,67 @@ describe('syntax errors (decision 95)', () => {
       fn('x', { name: 'x', kind: 'lambda_named', signature: 'x(a: number)', params_count: 1 }),
       param('x.a', { name: 'a', ordinal: 0, type_text: 'number' }),
     ]);
+  });
+
+  // Review round 2: the MEMBER's value is Pass B's region (contract.ts MemberInfo.value), so the
+  // recovered function must not be handed on as `broken`'s value either.
+  it("the recovered declarator's MEMBER carries no value", async () => {
+    const info = await withRoot('const broken = ;\nfunction after() {}\n', (root) => {
+      const [statement] = root.namedChildren;
+      return statement === undefined ? undefined : typeScriptAdapter.classify(statement, 'MODULE');
+    });
+    expect(info).toMatchObject({ declares: 'MEMBER', name: 'broken' });
+    expect(info?.declares === 'MEMBER' ? info.value : 'not a MEMBER').toBeUndefined();
+  });
+
+  // Review round 2 (decision 117): a class header's ERROR is an UNKNOWN in the class, before its body.
+  it("an ERROR in a class header is an UNKNOWN in the class's scope, before its members", async () => {
+    const file = await extract(
+      'class F extends G ) {\n  m() {}\n}\nabstract class M extends N ] {}\n',
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      {
+        id: 'file:main.ts:TYPE_DECL:F',
+        name: 'F',
+        kind: 'class',
+        exported: false,
+        structural: true,
+      },
+      { id: 'file:main.ts:UNKNOWN:F:0', reason: 'syntax-error' },
+      fn('F.m', { name: 'm', kind: 'method', signature: 'm()', params_count: 0 }),
+      {
+        id: 'file:main.ts:TYPE_DECL:M',
+        name: 'M',
+        kind: 'class',
+        exported: false,
+        structural: true,
+      },
+      { id: 'file:main.ts:UNKNOWN:M:0', reason: 'syntax-error' },
+    ]);
+    expect(ranges(file).filter((r) => r.includes(':UNKNOWN:'))).toEqual([
+      'file:main.ts:UNKNOWN:F:0 1:18-1:19',
+      'file:main.ts:UNKNOWN:M:0 4:27-4:28',
+    ]);
+  });
+
+  // Review round 2 (decision 95): directly under a class body, as under the program.
+  it('an ERROR directly in a class body is an UNKNOWN in the class; the members around it stay', async () => {
+    const file = await extract('class E {\n  a = 1;\n  )\n  m() {}\n}\n');
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      {
+        id: 'file:main.ts:TYPE_DECL:E',
+        name: 'E',
+        kind: 'class',
+        exported: false,
+        structural: true,
+      },
+      member('E.a', { name: 'a' }),
+      { id: 'file:main.ts:UNKNOWN:E:0', reason: 'syntax-error' },
+      fn('E.m', { name: 'm', kind: 'method', signature: 'm()', params_count: 0 }),
+    ]);
+    expect(ranges(file)[3]).toBe('file:main.ts:UNKNOWN:E:0 3:2-3:3');
   });
 });
 

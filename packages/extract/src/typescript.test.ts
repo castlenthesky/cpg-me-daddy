@@ -68,11 +68,22 @@ describe("the MODULE's name: the workspace path without its TypeScript extension
     ['README', 'README'],
     ['a.js', 'a.js'],
     ['d.ts', 'd'],
+    // Review round 2: only the last extension, anchored at the end; `.d.` only before ts/mts/cts;
+    // every branch case-insensitive.
+    ['pkg.ts/mod.ts', 'pkg.ts/mod'],
+    ['a.ts.bak', 'a.ts.bak'],
+    ['a.d.tsx', 'a.d'],
+    ['a.ts.d.ts', 'a.ts'],
+    ['types.D.TS', 'types'],
+    ['x.MTS', 'x'],
+    ['y.D.CTS', 'y'],
   ])('%s is %s', (path, name) => {
     expect(typeScriptAdapter.moduleName(wsPath(path))).toBe(name);
     expect(tsxAdapter.moduleName(wsPath(path))).toBe(name);
   });
 });
+
+const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 const emits = (manifest: CoverageManifest, key: string): Disposition | undefined =>
   (manifest.nodes as Record<string, Disposition>)[key] ??
@@ -147,45 +158,57 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       const d = emits(manifest, key);
       return d?.state === 'emits' ? d.fromNodeTypes : [];
     };
-    expect(from('MODULE')).toEqual(['program']);
-    expect(from('UNKNOWN')).toEqual(['ERROR']);
-    expect(from('TYPE_DECL')).toEqual(
-      expect.arrayContaining([
-        'class_declaration',
-        'abstract_class_declaration',
-        'export_statement',
-      ]),
+    // Review round 2: exactly the node types each row comes from (design notes 2 and 3), so a gap's
+    // node type, or one no declaration comes from, cannot hide in a row. PARAM includes `identifier`,
+    // an arrow function's one bare parameter (`x => x`).
+    const classes = ['class_declaration', 'abstract_class_declaration'];
+    const functionLike = [
+      'function_declaration',
+      'generator_function_declaration',
+      'function_signature',
+      'method_definition',
+      'method_signature',
+      'abstract_method_signature',
+      'lexical_declaration',
+      'export_statement',
+    ];
+    const declared = [
+      ...classes,
+      ...functionLike,
+      'public_field_definition',
+      'variable_declaration',
+    ];
+    const rows = Object.fromEntries(
+      ['MODULE', 'UNKNOWN', 'TYPE_DECL', 'METHOD', 'PARAM', 'MEMBER']
+        .concat(['SYMBOL', 'DECLARES', 'HAS_PARAM', 'DEFINES'])
+        .map((key) => [key, from(key).toSorted(byText)]),
     );
-    expect(from('METHOD')).toEqual(
-      expect.arrayContaining([
-        'function_declaration',
-        'generator_function_declaration',
-        'function_signature',
-        'method_definition',
-        'method_signature',
-        'abstract_method_signature',
+    expect(rows).toEqual({
+      MODULE: ['program'],
+      UNKNOWN: ['ERROR'],
+      TYPE_DECL: [...classes, 'export_statement'].toSorted(byText),
+      METHOD: functionLike.toSorted(byText),
+      PARAM: ['identifier', 'optional_parameter', 'required_parameter'],
+      MEMBER: [
+        'export_statement',
         'lexical_declaration',
-        'export_statement',
-      ]),
-    );
-    expect(from('PARAM')).toEqual(
-      expect.arrayContaining(['required_parameter', 'optional_parameter']),
-    );
-    expect(from('MEMBER')).toEqual(
-      expect.arrayContaining([
         'public_field_definition',
-        'lexical_declaration',
         'variable_declaration',
-        'export_statement',
-      ]),
-    );
-    expect(
-      ['SYMBOL', 'DECLARES', 'HAS_PARAM', 'DEFINES'].filter((k) => from(k).length === 0),
-    ).toEqual([]);
+      ],
+      SYMBOL: ['program', ...declared].toSorted(byText),
+      DECLARES: declared.toSorted(byText),
+      HAS_PARAM: functionLike.toSorted(byText),
+      DEFINES: ['program', ...declared].toSorted(byText),
+    });
   });
 
   it('python declares no construct gaps (its manifest is unchanged)', () => {
     expect(pythonAdapter.coverage().gaps).toBeUndefined();
+  });
+
+  // Review round 2 (design note 8): python's export is its name, read by classify.
+  it('python has no exportedNames hook', () => {
+    expect('exportedNames' in pythonAdapter).toBe(false);
   });
 });
 

@@ -1109,6 +1109,8 @@ describe('an ERROR root is a MODULE and one UNKNOWN (decision 116)', () => {
 // an ERROR root, and a MODULE-level TYPE_DECL or METHOD whose name it lists is `exported: true`; what
 // the adapter said otherwise stands, a class body's declarations keep the adapter's answer, a METHOD
 // body's stay false (decision 193 (4)), and a MEMBER has no `exported` at all.
+const namesAandB = (): readonly string[] => ['a', 'B'];
+
 describe('names a file exports by a statement that declares nothing (exportedNames)', () => {
   const fnA = n('function_definition', [0, 0], [0, 10]);
   const methA = n('function_definition', [2, 4], [2, 14]);
@@ -1170,6 +1172,25 @@ describe('names a file exports by a statement that declares nothing (exportedNam
     const file = ok(extractFile(req(n('ERROR', [0, 0], [1, 0], [fnA])), adapter));
     expect(file.nodes.map((x) => x.label)).toEqual(['MODULE', 'UNKNOWN']);
     expect(asked).toEqual([]);
+  });
+
+  // Review round 2: only the MODULE's own TYPE_DECLs and METHODs; a class in a class keeps the
+  // adapter's answer, as a method in a class does.
+  it("a class nested in a class keeps the adapter's answer, though its name is exported", () => {
+    const innerA = n('class_definition', [2, 4], [2, 14]);
+    const bodyB = n('block', [2, 4], [2, 14], [innerA]);
+    const outerB = n('class_definition', [1, 0], [2, 14], [bodyB]);
+    const nested = new Map<SyntaxNode, DeclarationInfo>([
+      [outerB, typeDecl('B', bodyB, { exported: false })],
+      [innerA, typeDecl('a', undefined, { exported: false })],
+    ]);
+    const adapter: LanguageAdapter = { ...scripted(nested).adapter, exportedNames: namesAandB };
+    const file = ok(extractFile(req(n('module', [0, 0], [3, 0], [outerB])), adapter));
+    expect(file.nodes.map((x) => [x.id, x.properties['exported']])).toEqual([
+      [MOD, undefined],
+      [id('TYPE_DECL', 'B'), true],
+      [id('TYPE_DECL', 'B.a'), false],
+    ]);
   });
 
   it('an adapter without it (python) keeps its own answer', () => {
