@@ -24,6 +24,10 @@
 //   the other specifiers keep theirs. A statement left with no binding is an IMPORT only in a
 //   side-effect form. U+0000 in the module is no IMPORT, in a name no binding (I19: rewriting it
 //   would invent text).
+// - decision 205: each binding of an `export ... from` (named, `export *`, `export * as`) carries
+//   `importBinding.reexport: true`; a plain import's binding never does, exported or not.
+// - decision 204.2: an export specifier whose next non-comment sibling is an ERROR holding only `as`
+//   (`export { a as } from 'm'`) is no binding; an ERROR holding anything else leaves it its binding.
 // - Pass B (pass-b.ts emitImport, decision 92): `IMPORT:<METHOD or $root>:<n>` numbered in source order
 //   per region, status ready, DECLARES from its lexical container, the site `<IMPORT id>#<k>` whose
 //   scope is the METHOD's id or `$root`; interfaceHash (digest.ts, decision 94): an exported
@@ -96,6 +100,8 @@ interface Want {
   readonly bindings: readonly Binding[];
   readonly alias?: string;
   readonly typeOnly?: true;
+  /** An `export ... from` statement: each binding carries `reexport: true` (decision 205). */
+  readonly reexport?: true;
 }
 
 const I = (
@@ -104,7 +110,7 @@ const I = (
   source: string,
   names: readonly string[],
   bindings: readonly Binding[],
-  extra: { readonly alias?: string; readonly typeOnly?: true } = {},
+  extra: { readonly alias?: string; readonly typeOnly?: true; readonly reexport?: true } = {},
 ): Want => ({ at, range, source, names, bindings, ...extra });
 
 /** A re-export entry of the interfaceHash: [local, module[:imported]]. */
@@ -204,6 +210,7 @@ function expected(
             relativeDepth: 0,
             ...(imported !== undefined ? { imported } : {}),
             local,
+            ...(w.reexport === true ? { reexport: true } : {}),
           },
         };
       }),
@@ -639,7 +646,9 @@ describe('re-exports: export ... from (decision 203(b))', () => {
       [['x-y', './m']],
     ],
   ])('%s', async (_name, source, want, reexports = []) => {
-    expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
+    // Every statement here is an `export ... from`: each binding a re-export (decision 205).
+    const marked = want.map((w): Want => ({ ...w, reexport: true }));
+    expect(await graphOf(source)).toStrictEqual(expected(marked, reexports));
   });
 });
 
@@ -697,7 +706,7 @@ describe('a plain import is exported when its local name is (decision 203(b), I2
       "import { a } from './m';\nexport { a } from './n';",
       [
         I('$root:0', '1:0-1:24', './m', ['a'], [['1:9', ['a'], 'a', 'a']]),
-        I('$root:1', '2:0-2:24', './n', ['a'], [['2:9', ['a'], 'a', 'a']]),
+        I('$root:1', '2:0-2:24', './n', ['a'], [['2:9', ['a'], 'a', 'a']], { reexport: true }),
       ],
       [['a', './n:a']],
     ],
@@ -742,7 +751,7 @@ describe('several statements and regions (decision 92)', () => {
       expected(
         [
           I('$root:0', '1:0-1:18', 'a', ['default'], [['1:7', ['default'], 'default', 'a']]),
-          I('$root:1', '3:0-3:18', 'b', ['*'], [['3:14', ['*'], '*', '*']]),
+          I('$root:1', '3:0-3:18', 'b', ['*'], [['3:14', ['*'], '*', '*']], { reexport: true }),
           I('$root:2', '4:0-4:11', 'c', [], []),
         ],
         [['*', 'b:*']],
@@ -786,6 +795,7 @@ describe('several statements and regions (decision 92)', () => {
             [['2:9', ['default'], 'default', 'Button']],
             {
               alias: 'Button',
+              reexport: true,
             },
           ),
         ],
@@ -883,10 +893,38 @@ describe('ERROR and MISSING: never invent, never drop silently (decision 203(d))
       "import 'm' as x;" + Z,
       [I('$root:0', '1:0-1:16', 'm', [], []), z(2, 1)],
     ],
+    // Decision 204.2 (reversing sprint 85's reading): the exported name was cut off, so no binding.
     [
-      'a dangling `as` beside a re-exported name: the name kept as written',
+      'a dangling `as` beside a re-exported name: no binding',
       "export { a as } from 'm';" + Z,
-      [I('$root:0', '1:0-1:25', 'm', ['a'], [['1:9', ['a'], 'a', 'a']]), z(2, 1)],
+      [z(2)],
+    ],
+    [
+      'a dangling `as` after a comment beside the name: no binding',
+      "export { a /* c */ as } from 'm';" + Z,
+      [z(2)],
+    ],
+    [
+      'a dangling `as` before a comment: no binding',
+      "export { a as /* c */ } from 'm';" + Z,
+      [z(2)],
+    ],
+    [
+      'a dangling `as` drops that specifier alone: its sibling keeps its binding',
+      "export { b, a as } from 'm';" + Z,
+      [
+        I('$root:0', '1:0-1:28', 'm', ['b'], [['1:9', ['b'], 'b', 'b']], { reexport: true }),
+        z(2, 1),
+      ],
+      [['b', 'm:b']],
+    ],
+    [
+      'an ERROR holding a name beside a re-exported name: the name kept (decision 203(d))',
+      "export { a b } from 'm';" + Z,
+      [
+        I('$root:0', '1:0-1:24', 'm', ['a'], [['1:9', ['a'], 'a', 'a']], { reexport: true }),
+        z(2, 1),
+      ],
       [['a', 'm:a']],
     ],
     // Round two (review F7, F9, F10, F11): an export-from and a require clause follow the same rules;
@@ -920,7 +958,10 @@ describe('ERROR and MISSING: never invent, never drop silently (decision 203(d))
     [
       'a folded `a as , b` re-export drops that specifier alone',
       "export { a as , b, c } from 'm';" + Z,
-      [I('$root:0', '1:0-1:32', 'm', ['c'], [['1:19', ['c'], 'c', 'c']]), z(2, 1)],
+      [
+        I('$root:0', '1:0-1:32', 'm', ['c'], [['1:19', ['c'], 'c', 'c']], { reexport: true }),
+        z(2, 1),
+      ],
       [['c', 'm:c']],
     ],
   ])('%s', async (_name, source, want, reexports = []) => {

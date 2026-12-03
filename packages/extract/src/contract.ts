@@ -160,6 +160,11 @@ export interface RefSite {
     /** As the target module spells it; `*` for a wildcard; absent for a whole-module import. */
     readonly imported?: string;
     readonly local: string;
+    /**
+     * Only on a binding of a TypeScript `export ... from` statement (controller decision 205, an
+     * amendment of this type): the file exports it under `local` and binds no name in its own scope.
+     */
+    readonly reexport?: true;
   };
   /** Why this site will produce no edge, when the extractor already knows (I12). */
   readonly declined?: ResolutionReason;
@@ -203,6 +208,31 @@ export interface ExtractedFile {
   readonly elementDigest: string;
   /** sha256 of the normalized exported surface; U7 gates the cascade on it (ND-9). */
   readonly interfaceHash: string;
+  /**
+   * The names the file exports by statements of its own, not by `export ... from` (controller
+   * decision 205, an amendment of this type): `LanguageAdapter.moduleExports` of its root, the same
+   * object. Absent when the adapter has no such hook (Python) or the root is an ERROR.
+   */
+  readonly exports?: ModuleExports;
+}
+
+/**
+ * One name a module exports by a statement of its own (controller decision 205): `name` is the name
+ * an importer writes (`default` for a default export), `local` the module-level name it exports;
+ * absent when the export has no name in the module (`export default <expression>`).
+ */
+export interface ModuleExport {
+  readonly name: string;
+  readonly local?: string;
+}
+
+/**
+ * A module's own exports (controller decision 205): `entries` in source order, repeats kept;
+ * `complete` is false when a statement the adapter could not read may export a name `entries` lacks.
+ */
+export interface ModuleExports {
+  readonly entries: readonly ModuleExport[];
+  readonly complete: boolean;
 }
 
 export type ExtractErrorCode =
@@ -579,6 +609,12 @@ export interface LanguageAdapter {
    * name, read by `classify`).
    */
   exportedNames?(root: SyntaxNode): readonly string[] | undefined;
+  /**
+   * The names a whole file exports by statements of its own (controller decision 205, an amendment
+   * of this type): `ExtractedFile.exports`. Never asked for an ERROR root. `undefined` when the
+   * language has none.
+   */
+  moduleExports?(root: SyntaxNode): ModuleExports | undefined;
   coverage(): CoverageManifest;
 }
 

@@ -94,7 +94,7 @@ async function extractOne(path: string, text: string): Promise<ExtractedFile> {
     {
       path: wp(path),
       parent: wp(at === -1 ? '.' : path.slice(0, at)),
-      language: 'python',
+      language: path.endsWith('.tsx') ? 'tsx' : path.endsWith('.ts') ? 'typescript' : 'python',
       sizeBytes: bytes.byteLength,
       revision_id: createHash('sha256').update(bytes).digest('hex'),
     },
@@ -192,6 +192,7 @@ function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expe
     interfaceHash: file.interfaceHash,
     symbols: file.symbols,
     refSites: file.refSites,
+    ...(file.exports !== undefined ? { exports: file.exports } : {}),
     nodes: entries.map((e) => ({
       label: e.label,
       id: e.id,
@@ -203,6 +204,7 @@ function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expe
       properties: {
         ...(e.name !== undefined ? { name: e.name } : {}),
         ...(e.importFallback === true ? { import_fallback: true } : {}),
+        ...(e.exported !== undefined ? { exported: e.exported } : {}),
         ...(e.allNames !== undefined ? { all_names: e.allNames } : {}),
       },
     })),
@@ -339,6 +341,10 @@ function expectedLookup(file: ExtractedFile) {
         ...(n.nameRange !== undefined ? { nameRange: n.nameRange } : {}),
         ...(typeof name === 'string' ? { name } : {}),
         ...(n.properties['import_fallback'] === true ? { importFallback: true } : {}),
+        // Decision 205: `exported` when it is a boolean.
+        ...(typeof n.properties['exported'] === 'boolean'
+          ? { exported: n.properties['exported'] }
+          : {}),
         ...(all && 'all_names' in n.properties ? { allNames: n.properties['all_names'] } : {}),
         ...(defines.has(n.id) ? { defines: defines.get(n.id) } : {}),
         declared: declared.has(n.id),
@@ -656,6 +662,92 @@ describe('lookupFile: the resolve pass reads a held file as it read the extracti
     );
     // Anti-vacuity, on the full pass's side: the marked copy is what main.py carries.
     expect(want.files.get(main.path)?.file.symbols).toContainEqual(marked);
+  });
+});
+
+// Controller decision 205: a TypeScript file's export table and its definers' `exported` flags are
+// part of what createDefinitionLookup reads (moduleExports, definerExported), so the held form keeps
+// both. Expected values come from HeldFile's, HeldLookupNode's and lookupFile's docs applied to the
+// extraction, and from the full extraction where the contract is "as over the full extraction".
+const TS_WORKSPACE: Readonly<Record<string, string>> = {
+  'web/a.ts': [
+    'export function f() {}',
+    'function g() {}',
+    'export default class K {}',
+    'export const m = 1;',
+    'export { g as h };',
+    "export * from './b';",
+    '',
+  ].join('\n'),
+  'web/b.ts': ['export class B {}', "export { f as ff } from './a';", 'class Hidden {}', ''].join(
+    '\n',
+  ),
+  'web/c.tsx': ['export default function App() {', '  return <div />;', '}', ''].join('\n'),
+};
+const PY_SMALL: Readonly<Record<string, string>> = {
+  'p.py': 'def f():\n    pass\n\n\ndef _g():\n    pass\n',
+};
+
+interface ExportAnswers {
+  readonly path: string;
+  readonly table: unknown;
+  readonly flags: readonly (readonly [string, boolean | undefined])[];
+}
+
+describe('decision 205: the export table and the exported flags survive the held form', () => {
+  it("compactFile holds the extraction's exports (the same object) and each lookup node's exported", async () => {
+    const files = await extractAll(TS_WORKSPACE);
+    for (const file of files) {
+      const held = compactFile(file);
+      expect(Object.keys(held).toSorted()).toEqual([...HELD_KEYS, 'exports'].toSorted());
+      expect(held.exports).toBe(file.exports);
+      expect(held.lookup).toStrictEqual(expectedLookup(file));
+      const looked = lookupFile(held);
+      expect(looked).toStrictEqual(expectedLookupFile(file, expectedLookup(file)));
+      expect(looked.exports).toBe(file.exports);
+    }
+    // Anti-vacuity: each TS file has a table, and held lookup nodes carry exported true and false.
+    expect(files.map((f) => f.exports !== undefined)).toEqual([true, true, true]);
+    const flags = files.flatMap((f) => compactFile(f).lookup.map((n) => n.exported));
+    expect([flags.includes(true), flags.includes(false)]).toEqual([true, true]);
+  });
+
+  it('a file with no export table holds no exports key, and its lookupFile has none', async () => {
+    const [py] = await extractAll(PY_SMALL);
+    if (py === undefined) throw new Error('p.py not extracted');
+    expect('exports' in py).toBe(false);
+    expect('exports' in compactFile(py)).toBe(false);
+    expect('exports' in lookupFile(compactFile(py))).toBe(false);
+  });
+
+  it('createDefinitionLookup answers moduleExports and definerExported as over the full extractions', async () => {
+    const full = await extractAll({ ...TS_WORKSPACE, ...PY_SMALL });
+    const names = [
+      ...new Set(full.flatMap((f) => f.nodes.map((n) => n.properties['name']))),
+    ].filter((n): n is string => typeof n === 'string');
+    const answers = (files: readonly ExtractedFile[]): ExportAnswers[] => {
+      const sealed = sealExtractedFiles(files);
+      if (sealed.kind !== 'ok') throw new Error('seal failed');
+      const lookup = createDefinitionLookup(sealed.set);
+      return [...full.map((f) => f.path), wp('nope.ts')].map((path) => ({
+        path,
+        table: lookup.moduleExports?.(path),
+        flags: names.map((name) => [name, lookup.definerExported?.(path, name)] as const),
+      }));
+    };
+    const want = answers(full);
+    expect(answers(full.map((f) => lookupFile(compactFile(f))))).toEqual(want);
+    expect(answers(full.map((f, i) => (i % 2 === 0 ? lookupFile(compactFile(f)) : f)))).toEqual(
+      want,
+    );
+    // Anti-vacuity: the corpus reaches a table, no table, and each definerExported answer.
+    expect(want.map((a) => a.table !== undefined)).toEqual([true, true, true, false, false]);
+    const flat = want.flatMap((a) => a.flags.map(([, v]) => v));
+    expect([flat.includes(true), flat.includes(false), flat.includes(undefined)]).toEqual([
+      true,
+      true,
+      true,
+    ]);
   });
 });
 

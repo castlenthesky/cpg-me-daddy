@@ -707,3 +707,210 @@ describe('createDefinitionLookup: import fallbacks (decision 166)', () => {
     ]);
   });
 });
+
+// Controller decision 205: moduleExports and definerExported, over hand-built files as Pass A and B
+// would write them (a TypeScript file's definers carry `exported`, a MEMBER none: stop-list d).
+// web/api.ts, 0-based rows:
+//  0 export function f() {}              METHOD:f       exported true
+//  1 function g() {}                     METHOD:g       exported false
+//  2 export class C {}                   TYPE_DECL:C    exported true
+//  3 class C {}   (a later C)            TYPE_DECL:C2   exported false
+//  4 export const m = 1;                 MEMBER:m       no exported
+//  5 class K { method() {} }             TYPE_DECL:K    exported false; METHOD:K.method exported true
+//  6 export { x } from './x';            IMPORT:$root:0, its site's binding a re-export
+//  7 import { fb } from './y';           IMPORT:$root:1, an unmarked module-level binding of fb
+//  8 a fallback definer of fb            METHOD:fb      exported true, import_fallback
+//  9 a fallback definer nothing else binds  METHOD:only exported false, import_fallback
+// 10 a definer whose exported is no boolean   METHOD:odd exported 'yes'
+// 11 export function n() {}              METHOD:n       exported true
+// 12 n = 1   (a later module-level n)    MEMBER:n       no exported
+// 13 let p = 1                           MEMBER:p       no exported
+// 14 export function p() {}              METHOD:p       exported true
+const API = wsPath('web/api.ts');
+const aid = (rest: string) => `file:web/api.ts:${rest}`;
+const afqn = (rest: string) => `\`web/api.ts\`/${rest}`;
+const API_MODULE = aid('MODULE:$root');
+const TABLE = {
+  entries: [
+    { name: 'f', local: 'f' },
+    { name: 'C', local: 'C' },
+    { name: 'm', local: 'm' },
+    { name: 'default' },
+  ],
+  complete: false,
+};
+const X_REEXPORT = { module: './x', relativeDepth: 0, imported: 'x', local: 'x', reexport: true };
+const FB_IMPORT = { module: './y', relativeDepth: 0, imported: 'fb', local: 'fb' };
+const apiSite = (importId: string, row: number, binding: typeof FB_IMPORT) => ({
+  id: `${aid(importId)}#0`,
+  nodeId: aid(importId),
+  filePath: API,
+  kind: 'import' as const,
+  scope: '$root',
+  position: { row, column: 9 },
+  nameParts: [binding.imported],
+  importBinding: binding,
+});
+const definer = (
+  label: 'METHOD' | 'TYPE_DECL' | 'MEMBER',
+  name: string,
+  rowAt: number,
+  fqnRest: string,
+  properties: Readonly<Record<string, PropertyValue>>,
+  idRest = `${label}:${name}`,
+) => ({
+  node: node(label, aid(idRest), API, [rowAt, 0, rowAt, 20], { name, ...properties }, [
+    rowAt,
+    9,
+    rowAt,
+    9 + name.length,
+  ]),
+  fqn: afqn(fqnRest),
+  id: aid(idRest),
+  label,
+});
+const API_DEFINERS = [
+  definer('METHOD', 'f', 0, 'f().', { exported: true }),
+  definer('METHOD', 'g', 1, 'g().', { exported: false }),
+  definer('TYPE_DECL', 'C', 2, 'C#', { exported: true }),
+  definer('TYPE_DECL', 'C', 3, 'C2#', { exported: false }, 'TYPE_DECL:C2'),
+  definer('MEMBER', 'm', 4, 'm.', {}),
+  definer('TYPE_DECL', 'K', 5, 'K#', { exported: false }),
+  definer('METHOD', 'fb', 8, 'fb().', { exported: true, import_fallback: true }),
+  definer('METHOD', 'only', 9, 'only().', { exported: false, import_fallback: true }),
+  definer('METHOD', 'odd', 10, 'odd().', { exported: 'yes' }),
+  definer('METHOD', 'n', 11, 'n().', { exported: true }),
+  definer('MEMBER', 'n', 12, 'n.', {}, 'MEMBER:n'),
+  definer('MEMBER', 'p', 13, 'p.', {}),
+  definer('METHOD', 'p', 14, 'p().', { exported: true }),
+];
+const classMethod = definer(
+  'METHOD',
+  'method',
+  5,
+  'K#method().',
+  { exported: true },
+  'METHOD:K.method',
+);
+const api = {
+  ...extracted(API, {
+    nodes: [
+      node('MODULE', API_MODULE, API, [0, 0, 15, 0], { name: 'web/api' }),
+      ...API_DEFINERS.slice(0, 6).map((d) => d.node),
+      classMethod.node,
+      node('IMPORT', aid('IMPORT:$root:0'), API, [6, 0, 6, 24], { source_text: './x' }),
+      node('IMPORT', aid('IMPORT:$root:1'), API, [7, 0, 7, 25], { source_text: './y' }),
+      ...API_DEFINERS.slice(6).map((d) => d.node),
+    ],
+    symbols: [afqn(''), ...API_DEFINERS.map((d) => d.fqn), classMethod.fqn],
+    edges: [
+      defines('MODULE', API_MODULE, afqn('')),
+      ...API_DEFINERS.flatMap((d) => [
+        declares('MODULE', API_MODULE, d.label, d.id),
+        defines(d.label, d.id, d.fqn),
+      ]),
+      declares('TYPE_DECL', aid('TYPE_DECL:K'), 'METHOD', classMethod.id),
+      defines('METHOD', classMethod.id, classMethod.fqn),
+      declares('MODULE', API_MODULE, 'IMPORT', aid('IMPORT:$root:0')),
+      declares('MODULE', API_MODULE, 'IMPORT', aid('IMPORT:$root:1')),
+    ],
+    refSites: [apiSite('IMPORT:$root:0', 6, X_REEXPORT), apiSite('IMPORT:$root:1', 7, FB_IMPORT)],
+  }),
+  exports: TABLE,
+};
+// web/other.ts: `function f() {}`, no export table.
+const OTHER = wsPath('web/other.ts');
+const other = extracted(OTHER, {
+  nodes: [
+    node('MODULE', 'file:web/other.ts:MODULE:$root', OTHER, [0, 0, 1, 0], { name: 'web/other' }),
+    node(
+      'METHOD',
+      'file:web/other.ts:METHOD:f',
+      OTHER,
+      [0, 0, 0, 15],
+      { name: 'f', exported: false },
+      [0, 9, 0, 10],
+    ),
+  ],
+  symbols: ['`web/other.ts`/', '`web/other.ts`/f().'],
+  edges: [
+    defines('MODULE', 'file:web/other.ts:MODULE:$root', '`web/other.ts`/'),
+    declares('MODULE', 'file:web/other.ts:MODULE:$root', 'METHOD', 'file:web/other.ts:METHOD:f'),
+    defines('METHOD', 'file:web/other.ts:METHOD:f', '`web/other.ts`/f().'),
+  ],
+});
+
+/** The lookup's moduleExports; a missing member fails the test rather than answering undefined. */
+function exportsOf(over: DefinitionLookup, path: Parameters<DefinitionLookup['isIndexed']>[0]) {
+  if (over.moduleExports === undefined) throw new Error('moduleExports is missing');
+  return over.moduleExports(path);
+}
+/** The lookup's definerExported; a missing member fails the test rather than answering undefined. */
+function exportedOf(
+  over: DefinitionLookup,
+  path: Parameters<DefinitionLookup['isIndexed']>[0],
+  name: string,
+) {
+  if (over.definerExported === undefined) throw new Error('definerExported is missing');
+  return over.definerExported(path, name);
+}
+
+describe('createDefinitionLookup: moduleExports (decision 205)', () => {
+  const both = createDefinitionLookup(seal(api, other));
+
+  it("is the file's own exports, the same object", () => {
+    expect(exportsOf(both, API)).toBe(TABLE);
+  });
+
+  it('is undefined for a file with no exports, and for a path not held', () => {
+    expect([exportsOf(both, OTHER), exportsOf(both, wsPath('web/nope.ts'))]).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+});
+
+describe('createDefinitionLookup: definerExported (decision 205)', () => {
+  const both = createDefinitionLookup(seal(api, other));
+
+  it.each([
+    ['an exported function', 'f', true],
+    ['a function not exported', 'g', false],
+    ['two classes of one name: the later one, as symbolNamed picks', 'C', false],
+    ['a fallback definer nothing else binds', 'only', false],
+    ['a later METHOD after a MEMBER of its name: the METHOD', 'p', true],
+  ] as const)('%s', (_what, name, expected) => {
+    expect(exportedOf(both, API, name)).toBe(expected);
+    // The definer is the one symbolNamed names.
+    expect(both.symbolNamed(API, name)).toBeDefined();
+  });
+
+  it.each([
+    ['a MEMBER: no exported property (stop-list d)', 'm'],
+    ['a later MEMBER after an exported METHOD of its name: the MEMBER, never the METHOD', 'n'],
+    ['a class member is not module-level', 'method'],
+    ['a fallback definer passed over for an unmarked import binding of its name', 'fb'],
+    ['a definer whose exported is no boolean', 'odd'],
+    ['a re-export binding mints no definer', 'x'],
+    ['an unknown name', 'missing'],
+  ] as const)('undefined: %s', (_what, name) => {
+    expect(exportedOf(both, API, name)).toBeUndefined();
+  });
+
+  it('answers from the file asked: another file, and a path not held', () => {
+    expect([
+      exportedOf(both, OTHER, 'f'),
+      exportedOf(both, API, 'f'),
+      exportedOf(both, wsPath('web/nope.ts'), 'f'),
+    ]).toEqual([false, true, undefined]);
+  });
+});
+
+describe('createDefinitionLookup: importBindings keeps a re-export mark (decision 205)', () => {
+  it("is each binding as extracted, `reexport: true` kept on an `export ... from` binding's", () => {
+    expect(createDefinitionLookup(seal(api)).importBindings(API)).toStrictEqual([
+      X_REEXPORT,
+      FB_IMPORT,
+    ]);
+  });
+});

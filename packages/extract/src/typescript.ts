@@ -17,6 +17,7 @@ import type {
   LanguageAdapter,
   MemberInfo,
   MethodInfo,
+  ModuleExports,
   ParamInfo,
   SyntaxNode,
   TypeDeclInfo,
@@ -612,6 +613,33 @@ function exportedNames(root: SyntaxNode): readonly string[] {
   return names;
 }
 
+/**
+ * SEAT (controller decision 205): the names a module exports by statements of its own,
+ * `ExtractedFile.exports`. Reads only the root's direct `export_statement`s that have no `source`
+ * (`export ... from` is a re-export binding, never an entry), in source order:
+ * - `export <declaration>`: `{ name: n, local: n }` for each name `n` it declares, in order: a
+ *   function (a generator, an `async` one, an overload signature), class, abstract class,
+ *   interface, type alias, enum (a `const` one), namespace or module, `export import n = ...`, a
+ *   `declare` form of any of these, and each declarator of a `const`, `let` or `var` whose name is
+ *   an identifier. A declaration with a name it cannot read (a destructuring declarator, a string
+ *   module name, `declare global`) makes the statement unreadable.
+ * - `export default <declaration>` (decorators and comments before `default` aside):
+ *   `{ name: 'default', local: n }`, `n` the one name it declares; `export default <identifier>;`:
+ *   `{ name: 'default', local: <identifier> }`; any other default value (an anonymous function or
+ *   class, a parenthesised or member expression, a literal): `{ name: 'default' }`, no `local`.
+ * - `export { a, b as c, d as default }` (`export type { ... }` and inline `type` alike):
+ *   `{ name: alias ?? name, local: name }` per specifier, a string alias read as its content;
+ *   `export {}` gives none. A specifier whose local name is not an identifier makes the statement
+ *   unreadable.
+ * - `export as namespace X;` gives none (a UMD global, no module export).
+ * - `export = <anything>;` makes the statement unreadable (CommonJS: what it exports is its value's).
+ * `complete` is false when the root has an ERROR child or some statement is unreadable: one that
+ * holds an ERROR anywhere, or is unreadable by a rule above. An unreadable statement gives no entry.
+ */
+function moduleExports(_root: SyntaxNode): ModuleExports {
+  throw new Error('SEAT: moduleExports (controller decision 205)');
+}
+
 // ── Imports (U6b.1b, sprint 85, controller decision 203) ──
 
 /** Namespace, module and ambient blocks: Pass B never descends one (an import there is a gap). */
@@ -735,7 +763,10 @@ function isEmptyBraces(node: SyntaxNode): boolean {
  *   module string, `nameParts: [module]`; `export * from` is `{ imported: '*', local: '*' }` at the
  *   module string, `nameParts: ['*']`. An ERROR in a clause is no binding; a specifier holding an
  *   ERROR, or whose name or alias is empty (MISSING) or unreadable, is no binding; sibling
- *   specifiers keep theirs.
+ *   specifiers keep theirs. An `export_specifier` whose next non-comment sibling is an ERROR holding
+ *   only the `as` keyword (`export { a as } from 'm'`: the grammar keeps `a` intact and leaves the
+ *   `as` beside it, so the exported name is cut off) is no binding either (controller decision
+ *   204.2); an ERROR holding anything else beside a specifier leaves that specifier its binding.
  * - `importedNames`: each binding's imported name, in order (a whole-module binding adds none).
  *   `alias`: only when there is exactly one binding and it was written with `as` (`b as c`, `* as
  *   ns`, `export * as ns`); a default import and `import x = require` have none.
@@ -744,7 +775,9 @@ function isEmptyBraces(node: SyntaxNode): boolean {
  * - `exported`: true for each binding of an `export ... from` (a re-export binds no local name: its
  *   `local` is the name this module exports, never a name in its scope; sprint 87's call binding
  *   must not read it as one); false for a plain import, whose export Pass B reads from the file's
- *   `exportedNames` (`PassBInput.exportedNames`).
+ *   `exportedNames` (`PassBInput.exportedNames`). Each binding of an `export ... from` (named,
+ *   `export *`, `export * as ns`) also carries `binding.reexport: true` (controller decision 205);
+ *   a plain import's binding has no `reexport` key, exported or not.
  * - no binding left: an IMPORT with no name and no binding only for a side-effect form (`import
  *   'm'`, `import {} from 'm'`, `export {} from 'm'`, comments inside braces allowed); otherwise
  *   `undefined`.
@@ -886,6 +919,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     classify,
     classifyExpression,
     exportedNames,
+    moduleExports,
     coverage: (): CoverageManifest => manifest,
   });
 }

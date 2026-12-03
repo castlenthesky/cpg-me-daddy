@@ -39,6 +39,13 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   `name` property is `__all__`, and that a DECLARES edge from the file's MODULE points at: its
  *   `all_names` property when that is an array of strings, else `null`; `undefined` when there is
  *   no such MEMBER (controller decision 134).
+ * - `moduleExports(path)` (controller decision 205): that file's `exports`, the same object;
+ *   `undefined` when it has none.
+ * - `definerExported(path, name)` (controller decision 205): the `exported` property of the very
+ *   definer whose fqn `symbolNamed(path, name)` returns (the same last-in-node-order and
+ *   `import_fallback` rules), when that property is a boolean; else `undefined` (no such definer, or
+ *   one without a boolean `exported`, as a MEMBER).
+ *   SEAT: both members throw until implemented.
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
@@ -144,5 +151,11 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     isIndexed: (filePath) => byFile.has(filePath),
     importBindings: (filePath) => byFile.get(filePath)?.importBindings ?? [],
     dunderAll: (filePath) => byFile.get(filePath)?.dunderAll,
+    moduleExports: () => {
+      throw new Error('SEAT: moduleExports (controller decision 205)');
+    },
+    definerExported: () => {
+      throw new Error('SEAT: definerExported (controller decision 205)');
+    },
   };
 }

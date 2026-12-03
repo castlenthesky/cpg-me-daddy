@@ -42,6 +42,30 @@ export interface ImportBindingRef {
   readonly imported?: string;
   /** The name bound in the importing file. */
   readonly local: string;
+  /**
+   * Only on a binding of a TypeScript `export ... from` statement (controller decision 205): the
+   * file exports it under `local` and binds no name in its own scope.
+   */
+  readonly reexport?: true;
+}
+
+/**
+ * One name a module exports by a statement of its own, not by `export ... from` (controller decision
+ * 205; C-EXTRACT's ModuleExport): `name` is what an importer writes (`default` for a default export),
+ * `local` the module-level name it exports; absent for `export default <expression>`.
+ */
+export interface ModuleExport {
+  readonly name: string;
+  readonly local?: string;
+}
+
+/**
+ * A module's own exports (controller decision 205; C-EXTRACT's ModuleExports): `entries` in source
+ * order, `complete` false when a statement the extractor could not read may export a name it lacks.
+ */
+export interface ModuleExports {
+  readonly entries: readonly ModuleExport[];
+  readonly complete: boolean;
 }
 
 /**
@@ -209,6 +233,19 @@ export interface DefinitionLookup {
    * indexed. A resolver reads it to follow a wildcard re-export.
    */
   dunderAll(filePath: WorkspacePath): readonly string[] | null | undefined;
+  /**
+   * The file's own export table (controller decision 205, an additive member): its extraction's
+   * `exports`, the same object; `undefined` when the extraction has none (Python, an ERROR root) or
+   * the set does not hold the file.
+   */
+  moduleExports?(filePath: WorkspacePath): ModuleExports | undefined;
+  /**
+   * Whether the definer `symbolNamed(filePath, name)` answers with is exported (controller decision
+   * 205, an additive member): that node's `exported` property when it is a boolean; `undefined` when
+   * it carries none (a MEMBER: stop-list d), when `symbolNamed` answers `undefined`, or when the set
+   * does not hold the file. Never another definer of the name than the one `symbolNamed` picks.
+   */
+  definerExported?(filePath: WorkspacePath, name: string): boolean | undefined;
 }
 
 export interface ResolverWorkspace {
