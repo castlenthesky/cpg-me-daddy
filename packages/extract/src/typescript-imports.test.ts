@@ -437,6 +437,48 @@ describe('import statements (decision 203(b))', () => {
         ),
       ],
     ],
+    // Round two (review F1): alias comes from a written `as`, even one that renames nothing.
+    [
+      '`a as a`: written with `as`, so its alias',
+      "import { a as a } from 'm';",
+      [I('$root:0', '1:0-1:27', 'm', ['a'], [['1:9', ['a'], 'a', 'a']], { alias: 'a' })],
+    ],
+    // Round two (review F2): the keyword prefix never reads a comment's words.
+    [
+      'a comment saying type is not the keyword',
+      "import /* type */ a from 'm';",
+      [I('$root:0', '1:0-1:29', 'm', ['default'], [['1:18', ['default'], 'default', 'a']])],
+    ],
+    // Round two (review F3): a side-effect form keeps its statement-level `type`.
+    [
+      'import type {}: a type-only side-effect form',
+      "import type {} from 'm';",
+      [I('$root:0', '1:0-1:24', 'm', [], [], { typeOnly: true })],
+    ],
+    // Round two (review F5): a comment inside the braces leaves them empty.
+    [
+      'braces holding only a comment: a side-effect import',
+      "import { /* c */ } from 'm';",
+      [I('$root:0', '1:0-1:28', 'm', [], [])],
+    ],
+    // Round two (review F6): single quotes read the same, and an escape stays as written in either.
+    [
+      'a single-quoted string name',
+      "import { 'a-b' as ab } from 'm';",
+      [I('$root:0', '1:0-1:32', 'm', ['a-b'], [['1:9', ['a-b'], 'a-b', 'ab']], { alias: 'ab' })],
+    ],
+    [
+      'the module as written: an escape in double quotes kept, not decoded',
+      'import a from "x\\u0041";',
+      [I('$root:0', '1:0-1:24', 'x\\u0041', ['default'], [['1:7', ['default'], 'default', 'a']])],
+    ],
+    // Round two (review F8): never trimmed.
+    [
+      'the module as written: spaces kept',
+      "import a from ' m ';",
+      [I('$root:0', '1:0-1:20', ' m ', ['default'], [['1:7', ['default'], 'default', 'a']])],
+    ],
+    ['a module of one space is not empty', "import ' ';", [I('$root:0', '1:0-1:11', ' ', [], [])]],
   ])('%s', async (_name, source, want, reexports = []) => {
     expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
   });
@@ -557,6 +599,45 @@ describe('re-exports: export ... from (decision 203(b))', () => {
       "export {} from './m';",
       [I('$root:0', '1:0-1:21', './m', [], [])],
     ],
+    // Round two (review F1, F2, F3, F5, F6, F7).
+    [
+      '`a as a` re-exported: its alias',
+      "export { a as a } from 'm';",
+      [I('$root:0', '1:0-1:27', 'm', ['a'], [['1:9', ['a'], 'a', 'a']], { alias: 'a' })],
+      [['a', 'm:a']],
+    ],
+    [
+      'a comment saying type is not the keyword',
+      "export /* type */ { a } from 'm';",
+      [I('$root:0', '1:0-1:33', 'm', ['a'], [['1:20', ['a'], 'a', 'a']])],
+      [['a', 'm:a']],
+    ],
+    [
+      'a comment between export and type: still type-only',
+      "export /* c */ type { T } from './t';",
+      [I('$root:0', '1:0-1:37', './t', ['T'], [['1:22', ['T'], 'T', 'T']], { typeOnly: true })],
+      [['T', './t:T']],
+    ],
+    [
+      'export type {} from: a type-only side-effect form',
+      "export type {} from 'm';",
+      [I('$root:0', '1:0-1:24', 'm', [], [], { typeOnly: true })],
+    ],
+    [
+      'braces holding only a comment: a side-effect re-export',
+      "export { /* c */ } from 'm';",
+      [I('$root:0', '1:0-1:28', 'm', [], [])],
+    ],
+    [
+      'export * as a single-quoted name',
+      "export * as 'x-y' from './m';",
+      [
+        I('$root:0', '1:0-1:29', './m', [], [['1:23', ['./m'], undefined, 'x-y']], {
+          alias: 'x-y',
+        }),
+      ],
+      [['x-y', './m']],
+    ],
   ])('%s', async (_name, source, want, reexports = []) => {
     expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
   });
@@ -630,6 +711,24 @@ describe('a plain import is exported when its local name is (decision 203(b), I2
       'an import in a function body is not module level: its own region, never exported',
       "function f() {\n  import { a } from './m';\n}\nexport { a };",
       [I('f:0', '2:2-2:26', './m', ['a'], [['2:11', ['a'], 'a', 'a']])],
+    ],
+    // Round two (review F4): each binding on its own.
+    [
+      'two names imported, one exported: only that one',
+      "import { a, b } from './m';\nexport { b };",
+      [
+        I(
+          '$root:0',
+          '1:0-1:27',
+          './m',
+          ['a', 'b'],
+          [
+            ['1:9', ['a'], 'a', 'a'],
+            ['1:12', ['b'], 'b', 'b'],
+          ],
+        ),
+      ],
+      [['b', './m:b']],
     ],
   ])('%s', async (_name, source, want, reexports = []) => {
     expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
@@ -790,6 +889,28 @@ describe('ERROR and MISSING: never invent, never drop silently (decision 203(d))
       [I('$root:0', '1:0-1:25', 'm', ['a'], [['1:9', ['a'], 'a', 'a']]), z(2, 1)],
       [['a', 'm:a']],
     ],
+    // Round two (review F7, F9, F10, F11): an export-from and a require clause follow the same rules;
+    // a specifier's ERROR or MISSING drops that specifier alone.
+    ['an ERROR before the source of an export-from', "export { a } b from 'm';" + Z, [z(2)]],
+    ['an ERROR before a require clause', "import x y = require('m');" + Z, [z(2)]],
+    ['an empty required module', "import x = require('');" + Z, [z(2)]],
+    [
+      'a MISSING alias drops that specifier alone',
+      "import { a, b as } from 'm';" + Z,
+      [I('$root:0', '1:0-1:28', 'm', ['a'], [['1:9', ['a'], 'a', 'a']]), z(2, 1)],
+    ],
+    [
+      'a folded `a as , b` drops that specifier alone',
+      "import { a as , b, c } from 'm';" + Z,
+      [I('$root:0', '1:0-1:32', 'm', ['c'], [['1:19', ['c'], 'c', 'c']]), z(2, 1)],
+    ],
+    ['a folded `a as , b` re-export: no binding', "export { a as , b } from 'm';" + Z, [z(2)]],
+    [
+      'a folded `a as , b` re-export drops that specifier alone',
+      "export { a as , b, c } from 'm';" + Z,
+      [I('$root:0', '1:0-1:32', 'm', ['c'], [['1:19', ['c'], 'c', 'c']]), z(2, 1)],
+      [['c', 'm:c']],
+    ],
   ])('%s', async (_name, source, want, reexports = []) => {
     expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
   });
@@ -805,6 +926,13 @@ describe('U+0000: never rewritten, the file still extracts (I19)', () => {
     ['in the module: no IMPORT', "import a from 'm\u0000x';" + Z, [z(2)]],
     ['in an alias: no binding, so no IMPORT', 'export { a as "b\u0000c" } from \'m\';' + Z, [z(2)]],
     ["in a wildcard's module: no IMPORT", "export * from 'm\u0000';" + Z, [z(2)]],
+    // Round two (review F11, F12).
+    ['in a required module: no IMPORT', "import x = require('m\u0000x');" + Z, [z(2)]],
+    [
+      'in an export * as name: no binding, so no IMPORT',
+      'export * as "a\u0000b" from \'./m\';' + Z,
+      [z(2)],
+    ],
   ])('%s', async (_name, source, want, reexports = []) => {
     expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
   });
