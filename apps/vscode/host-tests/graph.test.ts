@@ -141,7 +141,11 @@ const fileCount = (report: VerificationReport) => {
   const { state, observed, expected } = check(report, 'filesystem-reconciliation');
   return `${state} ${String(observed)}/${String(expected)}`;
 };
-const graphPanels = () =>
+/**
+ * ND-14: editor tabs holding the graph. The graph is the cpg.graph view in the CPG panel, so there are never
+ * any; VS Code has no API that lists views, and the verify reports here are what show the view's page is up.
+ */
+const graphTabs = () =>
   vscode.window.tabGroups.all
     .flatMap(({ tabs }) => tabs)
     .filter(
@@ -215,10 +219,10 @@ suite('the graph in VS Code', () => {
     await vscode.window.showTextDocument(uri('main.py'));
     await delay(2000); // time for an onStartupFinished to have activated it
     assert.equal(extension?.isActive, false);
-    assert.deepEqual(graphPanels(), []);
+    assert.deepEqual(graphTabs(), []);
     await openGraph();
     assert.equal(extension?.isActive, true);
-    assert.equal(graphPanels().length, 1);
+    assert.deepEqual(graphTabs(), []);
   });
 
   test('has WebGL2 in a webview', async function () {
@@ -282,7 +286,7 @@ suite('the graph in VS Code', () => {
       await openGraph();
       const after = await verify();
       assert.equal(after.epoch, before.epoch); // no new initial snapshot (C-EXT I-13)
-      assert.equal(graphPanels().length, 1);
+      assert.deepEqual(graphTabs(), []);
     });
 
     test('a file written on disk joins the graph, and leaves it when deleted, in one epoch', async () => {
@@ -324,7 +328,7 @@ suite('the graph in VS Code', () => {
       // area`, a syntax error, so square.py binds no `area` and main.py's `from shapes.square import
       // area` is name-not-exported, which unresolved-import flags again.
       assert.deepEqual(cpgDiagnostics(), ['main.py unresolved import']);
-      assert.equal(graphPanels().length, 1);
+      assert.deepEqual(graphTabs(), []);
     });
 
     // A reloaded page draws the graph it is then sent. The file is written after the reload, so a

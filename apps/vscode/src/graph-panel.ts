@@ -1,5 +1,5 @@
 // REAL (U3.1.1 part 4, BMO-52): the one graph panel (controller decision 38). Plain node: a panel is a
-// PanelSurface, which adapters/webview-transport.ts makes from VS Code's WebviewPanel.
+// PanelSurface, which adapters/webview-transport.ts makes from VS Code's WebviewView (ND-14 part 2).
 
 import { join } from 'node:path';
 import type { Disposable, GraphHost, WebviewTransport } from './contract';
@@ -21,8 +21,11 @@ export interface PanelSurface {
 
 export interface GraphPanelOptions {
   readonly host: Pick<GraphHost, 'attach' | 'detach'>;
-  /** Makes a new panel. */
-  readonly create: () => PanelSurface;
+  /**
+   * Makes a new panel, or asks for one: a WebviewView is resolved by VS Code some time after it is focused
+   * (ND-14), so the answer may come later. A rejection rejects show, and the next show asks again.
+   */
+  readonly create: () => PanelSurface | Promise<PanelSurface>;
   /** Where the page bundle is: pageDirectory(). */
   readonly directory: string;
 }
@@ -35,6 +38,8 @@ export interface GraphPanelOptions {
 export class GraphPanel {
   private readonly options: GraphPanelOptions;
   private current: PanelSurface | undefined;
+  /** A show waiting for create's answer; a second show waits for the same one. */
+  private creating: Promise<void> | undefined;
 
   constructor(options: GraphPanelOptions) {
     this.options = options;
@@ -46,7 +51,26 @@ export class GraphPanel {
       this.current.reveal();
       return;
     }
-    await this.adopt(this.options.create());
+    if (this.creating !== undefined) {
+      await this.creating;
+      return;
+    }
+    const made = this.options.create();
+    if (!(made instanceof Promise)) {
+      await this.adopt(made);
+      return;
+    }
+    this.creating = made.then(
+      (surface) => {
+        this.creating = undefined;
+        return this.adopt(surface);
+      },
+      (error: unknown) => {
+        this.creating = undefined;
+        throw error;
+      },
+    );
+    await this.creating;
   }
 
   /**

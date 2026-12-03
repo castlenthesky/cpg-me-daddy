@@ -16,7 +16,9 @@
     "Other"
   ],
   "activationEvents": [
-    "onWebviewPanel:cpg.graph"
+    "onView:cpg.log",
+    "onView:cpg.graph",
+    "onView:cpg.reserved"
   ],
   "main": "./apps/vscode/dist/extension.js",
   "contributes": {
@@ -37,7 +39,35 @@
         "command": "cpg.rescan",
         "title": "CPG: Rescan Workspace"
       }
-    ]
+    ],
+    "viewsContainers": {
+      "panel": [
+        {
+          "id": "cpg",
+          "title": "CPG",
+          "icon": "apps/vscode/media/cpg.svg"
+        }
+      ]
+    },
+    "views": {
+      "cpg": [
+        {
+          "type": "webview",
+          "id": "cpg.log",
+          "name": "Engine Log"
+        },
+        {
+          "type": "webview",
+          "id": "cpg.graph",
+          "name": "Graph"
+        },
+        {
+          "type": "webview",
+          "id": "cpg.reserved",
+          "name": "Reserved"
+        }
+      ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "bun run compile",

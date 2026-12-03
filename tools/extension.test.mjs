@@ -1030,13 +1030,14 @@ describe('click to source', () => {
     expect(seen.framed).toMatchObject([[whole, 2]]);
   });
 
-  it('opens a FILE whole, as a preview, where the panel is not', async () => {
+  // ND-14: the graph is a view in the bottom panel, in no editor column, so the old check that it sat
+  // Beside (-2) is gone; source still opens as a preview in the first column.
+  it('opens a FILE whole, as a preview, in the first editor column', async () => {
     const { seen, panel } = await opened();
     panel.send({ type: 'reveal', nodeId: 'file:sub/c.ts' });
     await until(() => seen.opened.length === 1);
     expect(seen.opened).toEqual([[join(root, 'sub', 'c.ts'), { preview: true, viewColumn: 1 }]]);
     expect(seen.framed).toEqual([]);
-    expect(panel.showOptions).toBe(-2);
   });
 
   it('puts the selection on the request and frames the extent', async () => {

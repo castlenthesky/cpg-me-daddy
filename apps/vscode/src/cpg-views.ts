@@ -3,8 +3,7 @@
 
 import type { Disposable } from './contract';
 
-/** The `viewsContainers.panel` entry: the "CPG" tab in VS Code's bottom panel. */
-export const CPG_CONTAINER = 'cpg';
+// The views of the manifest's `viewsContainers.panel` entry `cpg`: the "CPG" tab in VS Code's bottom panel.
 /** Engine Log: the extension's log, streamed (log-view.ts). */
 export const LOG_VIEW = 'cpg.log';
 /** Graph: the one graph surface (controller decision 38, ND-14 part 2). */

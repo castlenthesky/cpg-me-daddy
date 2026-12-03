@@ -53,8 +53,8 @@ export interface GraphSessionOptions {
   readonly fileSystem: WorkspaceFileSystem;
   readonly opener: SourceOpener;
   readonly theme: ThemeSnapshot;
-  /** Makes a panel. */
-  readonly createPanel: () => PanelSurface;
+  /** Makes a panel, or asks VS Code for the graph view (GraphPanelOptions.create, ND-14). */
+  readonly createPanel: () => PanelSurface | Promise<PanelSurface>;
   /** Where the page bundle is. */
   readonly pageDirectory: string;
   /** The verify scheduler's clock. */

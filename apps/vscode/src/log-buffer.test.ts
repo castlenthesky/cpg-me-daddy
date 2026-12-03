@@ -84,13 +84,13 @@ describe('logText', () => {
 
   it('an Error without a stack is `name: message`', () => {
     const error = new TypeError('bad');
-    error.stack = undefined;
+    delete error.stack;
     expect(logText(error, [])).toBe('TypeError: bad');
   });
 
   it('strings as is, Errors as a message is, the rest as JSON, space separated', () => {
     const error = new RangeError('far');
-    error.stack = undefined;
+    delete error.stack;
     expect(logText('batch', ['raw', { changes: 2 }, [1, 'a'], 3, null, error])).toBe(
       'batch raw {"changes":2} [1,"a"] 3 null RangeError: far',
     );
