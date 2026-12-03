@@ -17,7 +17,7 @@ import { measure, within } from './samples';
 // The product's own modules, as built: this file is in apps/vscode/dist/host-tests/spikes.
 const load = createRequire(__filename);
 const DIST = join(__dirname, '..', '..');
-const { createGraphPanel }: typeof import('../../src/adapters/webview-transport') = load(
+const { viewSurface }: typeof import('../../src/adapters/webview-transport') = load(
   join(DIST, 'adapters', 'webview-transport.js'),
 );
 const { PanelGraphHost }: typeof import('../../src/graph-host') = load(join(DIST, 'graph-host.js'));
@@ -70,6 +70,7 @@ suite('SPIKE-3: the render leg of the panel', () => {
   let posted = { at: 0, what: '' };
   let reported: (ms: number) => void = ignore;
   let surface: PanelSurface;
+  let panel: vscode.WebviewPanel | undefined;
   const timed = ({ transport }: PanelSurface): WebviewTransport => ({
     cspSource: transport.cspSource,
     post(message) {
@@ -108,10 +109,23 @@ suite('SPIKE-3: the render leg of the panel', () => {
 
   suiteSetup(async () => {
     payload = await indexed();
-    surface = createGraphPanel(pageDirectory());
+    // ND-14: the product's surface is a WebviewView. The render leg is the webview's, so a panel shaped as a
+    // view runs the product's own adapter over the same page and messages.
+    panel = vscode.window.createWebviewPanel('cpg.spike', 'CPG render leg', vscode.ViewColumn.One, {
+      retainContextWhenHidden: true,
+    });
+    const shown = panel;
+    surface = viewSurface(
+      {
+        webview: shown.webview,
+        onDidDispose: (listener) => shown.onDidDispose(listener),
+        show: () => shown.reveal(),
+      },
+      pageDirectory(),
+    );
     host.attach(timed(surface));
   });
-  suiteTeardown(() => surface.dispose());
+  suiteTeardown(() => panel?.dispose());
 
   // The cold sample is the page's first graph: the host posts it when the page is ready, so it includes
   // what the first use of WebGL costs and not the page's own load.

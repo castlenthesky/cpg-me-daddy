@@ -1,69 +1,112 @@
-// REAL (U3.1.1 part 4, BMO-52): C-EXT's WebviewTransport adapter: VS Code's WebviewPanel and its serializer
-// (AM-2, controller decision 27) as graph-panel.ts's PanelSurface.
+// REAL (U3.1.1 part 4, BMO-52; ND-14): C-EXT's WebviewTransport adapter. VS Code's WebviewViews in the CPG
+// panel container: the graph view as graph-panel.ts's PanelSurface (controller decision 27), and the other
+// views as cpg-views.ts's ViewPage.
 
 import * as vscode from 'vscode';
+import type { ViewPage } from '../cpg-views';
+import { GRAPH_VIEW } from '../cpg-views';
 import type { PanelSurface } from '../graph-panel';
+import { graphIdleHtml, GraphViewSlot, OPEN_GRAPH, type GraphViewSlotOptions } from '../graph-view';
 
-/** The panel's view type; package.json's activationEvents names `onWebviewPanel:` it. */
-export const GRAPH_VIEW_TYPE = 'cpg.graph';
-
-function toSurface(panel: vscode.WebviewPanel, directory: string): PanelSurface {
-  panel.webview.options = {
-    enableScripts: true,
-    localResourceRoots: [vscode.Uri.file(directory)],
-  };
+/**
+ * A graph view as a PanelSurface. The graph page (setHtml) runs with scripts on and `directory` (the page
+ * bundle's) as its only localResourceRoots entry (decision 31). The idle page (idle, controller
+ * decision 202a) runs no script, may load nothing, and may run one command URI: cpg.openGraph.
+ * @public Also loaded from dist by the render-leg spike and tools/extension.test.mjs, which knip cannot see.
+ */
+export function viewSurface(
+  view: Pick<vscode.WebviewView, 'webview' | 'onDidDispose' | 'show'>,
+  directory: string,
+): PanelSurface {
   return {
     transport: {
       post(message) {
         // LOSSY by contract: a dropped post shows up as a missing render-report.
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- VS Code's webview API takes one argument, not Window.postMessage's targetOrigin.
-        void panel.webview.postMessage(message).then(undefined, () => undefined);
+        void view.webview.postMessage(message).then(undefined, () => undefined);
       },
       onMessage(handler) {
-        return panel.webview.onDidReceiveMessage(handler);
+        return view.webview.onDidReceiveMessage(handler);
       },
-      cspSource: panel.webview.cspSource,
+      cspSource: view.webview.cspSource,
     },
     asUri(path) {
-      return panel.webview.asWebviewUri(vscode.Uri.file(path)).toString();
+      return view.webview.asWebviewUri(vscode.Uri.file(path)).toString();
     },
     setHtml(html) {
-      panel.webview.html = html;
+      view.webview.options = {
+        enableScripts: true,
+        localResourceRoots: [vscode.Uri.file(directory)],
+      };
+      view.webview.html = html;
+    },
+    idle() {
+      view.webview.options = {
+        enableScripts: false,
+        enableCommandUris: [OPEN_GRAPH],
+        localResourceRoots: [],
+      };
+      view.webview.html = graphIdleHtml();
     },
     reveal() {
-      panel.reveal();
+      view.show(true);
     },
     onDidDispose(listener) {
-      return panel.onDidDispose(listener);
-    },
-    dispose() {
-      panel.dispose();
+      return view.onDidDispose(listener);
     },
   };
 }
 
-/**
- * A new panel beside the active editor, with scripts on, `retainContextWhenHidden`, and `directory` (the
- * page bundle's) as its only localResourceRoots entry (decision 31).
- */
-export function createGraphPanel(directory: string): PanelSurface {
-  const panel = vscode.window.createWebviewPanel(
-    GRAPH_VIEW_TYPE,
-    'CPG Graph',
-    vscode.ViewColumn.Beside,
-    { retainContextWhenHidden: true },
-  );
-  return toSurface(panel, directory);
+export interface GraphView {
+  /** Registered for GRAPH_VIEW, with `retainContextWhenHidden`. */
+  readonly provider: vscode.WebviewViewProvider;
+  /** GraphPanelOptions.create: GraphViewSlot.create. */
+  create(): Promise<PanelSurface>;
 }
 
-/** Hands a panel VS Code restores to `restore`, with the same webview options as a new one. */
-export function graphPanelSerializer(
+/**
+ * The graph view (controller decision 202b): a GraphViewSlot whose `focus` is VS Code's `cpg.graph.focus`
+ * command, given each view VS Code resolves as a viewSurface.
+ */
+export function graphView(
   directory: string,
-  restore: (surface: PanelSurface) => Promise<void>,
-): vscode.WebviewPanelSerializer {
+  options: Omit<GraphViewSlotOptions, 'focus'>,
+): GraphView {
+  const slot = new GraphViewSlot({
+    ...options,
+    focus: () => vscode.commands.executeCommand(`${GRAPH_VIEW}.focus`),
+  });
   return {
-    deserializeWebviewPanel(panel) {
-      return restore(toSurface(panel, directory));
+    provider: {
+      resolveWebviewView: (view) => slot.resolved(viewSurface(view, directory)),
+    },
+    create: () => slot.create(),
+  };
+}
+
+/**
+ * A view whose page is plain node's: `show` is given it as a ViewPage each time VS Code resolves it. No local
+ * resource root: such a page carries everything inline.
+ */
+export function pageView(options: {
+  readonly scripts: boolean;
+  readonly show: (page: ViewPage) => unknown;
+}): vscode.WebviewViewProvider {
+  return {
+    resolveWebviewView(view) {
+      view.webview.options = { enableScripts: options.scripts, localResourceRoots: [] };
+      options.show({
+        cspSource: view.webview.cspSource,
+        setHtml: (html) => {
+          view.webview.html = html;
+        },
+        post: (message) => {
+          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- VS Code's webview API takes one argument, not Window.postMessage's targetOrigin.
+          void view.webview.postMessage(message).then(undefined, () => undefined);
+        },
+        onMessage: (handler) => view.webview.onDidReceiveMessage(handler),
+        onDidDispose: (listener) => view.onDidDispose(listener),
+      });
     },
   };
 }

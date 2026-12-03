@@ -72,6 +72,18 @@ const ALL_PASS = 'pass pass pass pass pass unavailable';
 const NOT_DRAWN = 'pass pass pass unavailable pass unavailable';
 const READY = { type: 'ready', protocol: 1 };
 const STORE = { host: '127.0.0.1', port: 6382, graph: 'cpg' };
+/** P109 round two (review 1d, 1e): whether a promise has settled by the next turn of the event loop. */
+async function settledYet(promise: Promise<unknown>): Promise<boolean> {
+  let done = false;
+  promise.then(
+    () => (done = true),
+    () => (done = true),
+  );
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  return done;
+}
 const allMicrotasks = () =>
   new Promise<void>((resolve) => {
     setImmediate(resolve);
@@ -321,6 +333,8 @@ class FakeSurface implements PanelSurface {
   html = '';
   revealed = 0;
   disposed = 0;
+  /** P109: how often it was shown the idle page. */
+  idled = 0;
   readonly posted: HostToWebview[] = [];
   private handler: (message: unknown) => void = () => undefined;
   private closed: () => void = () => undefined;
@@ -344,6 +358,9 @@ class FakeSurface implements PanelSurface {
   }
   reveal(): void {
     this.revealed += 1;
+  }
+  idle(): void {
+    this.idled += 1;
   }
   onDidDispose(listener: () => void) {
     this.closed = listener;
@@ -417,6 +434,8 @@ interface SetUp {
   readonly log?: Logger;
   readonly grammarDir?: string;
   readonly runtimeDir?: string;
+  /** P109: which createPanel calls (from 1) are refused: the promise each answers with, which rejects. */
+  readonly panelFails?: (call: number) => Promise<never> | undefined;
 }
 
 function setUp(over: SetUp = {}) {
@@ -426,6 +445,7 @@ function setUp(over: SetUp = {}) {
   const reports: VerificationReport[] = [];
   const analyses: (AnalyzeResult | undefined)[] = [];
   const panels: FakeSurface[] = [];
+  let refusals = 0;
   const engines: EngineConfig[] = [];
   const connects: unknown[] = [];
   const sessions: EngineSession[] = [];
@@ -503,6 +523,11 @@ function setUp(over: SetUp = {}) {
     opener: over.opener ?? { open: () => Promise.resolve() },
     theme: THEME,
     createPanel: () => {
+      const refused = over.panelFails?.(panels.length + refusals + 1);
+      if (refused !== undefined) {
+        refusals += 1;
+        return refused;
+      }
       const panel = new FakeSurface(log);
       panels.push(panel);
       return panel;
@@ -1095,7 +1120,7 @@ describe('while a watch is live (decision 72, BMO-109)', () => {
           done += 1;
         }),
     );
-    await s.session.restorePanel(new FakeSurface());
+    await s.session.viewResolved(new FakeSurface());
     const watch = await s.watching(1);
     await allMicrotasks();
     expect([done, s.engines.length]).toEqual([0, 1]);
@@ -1135,30 +1160,42 @@ describe('while a watch is live (decision 72, BMO-109)', () => {
     expect([stamps(s.page()), deltasOf(s.page())]).toEqual([['1/0'], ['1/1 b.ts']]);
   });
 
-  it('a restored panel is shown at once; it starts a watch when none is live, and none while one is', async () => {
-    // Sprint 84 (controller ruling): a.ts became a.txt, a FILE with no code tier.
+  // P109 (controller decision 202a): a view VS Code resolves on its own takes a live watch's graph at once.
+  // Merged with sprint 84 (controller ruling): the restored-panel test this replaced used a.txt, a FILE
+  // with no code tier, and checked the first graph's names; both are kept here.
+  it('a view VS Code resolves while it indexes (cpg.verify began it) is given its page at once, and its first graph', async () => {
     const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root });
-    const restored = new FakeSurface();
-    await s.session.restorePanel(restored);
-    expect(restored.html).not.toBe('');
-    restored.send(READY);
-    expect(restored.posted.map(({ type }) => type)).toEqual(['theme']);
-    const first = await s.watching(1);
-    await first.ready();
-    await until(() => restored.graphs.length === 1);
-    expect(names(restored.graphs[0])).toEqual(['.', 'a.txt']);
+    const verifying = s.session.verify();
+    const watch = await s.watching(1);
+    const view = new FakeSurface();
+    await s.session.viewResolved(view);
+    expect([view.idled, view.html === '']).toEqual([0, false]);
+    view.send(READY);
+    expect(view.posted.map(({ type }) => type)).toEqual(['theme']);
+    await watch.ready();
+    await verifying;
+    await until(() => view.graphs.length === 1);
+    expect([stamps(view), s.engines.length, s.panels.length]).toEqual([['1/0'], 1, 0]);
+    expect(names(view.graphs[0])).toEqual(['.', 'a.txt']);
     await s.session.openGraph();
-    expect([s.panels.length, restored.revealed, s.engines.length]).toEqual([0, 1, 1]);
-    first.fail('gone');
-    await until(() => s.closes.length === 1);
-    // Round two (m2): VS Code restores one panel; a second is closed, and the one there is revealed.
-    const again = new FakeSurface();
-    await s.session.restorePanel(again);
-    await (await s.watching(2)).ready();
-    // Round two (R3): ready resolves before its refresh lands.
-    await until(() => restored.graphs.length === 2);
-    expect([again.disposed, restored.revealed, stamps(restored)]).toEqual([1, 2, ['1/0', '2/0']]);
+    expect([view.revealed, s.engines.length, s.panels.length]).toEqual([1, 1, 0]);
+  });
+
+  it('a view disposed and resolved again while it is live (the view moved) is sent the graph held', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const s = setUp({ root });
+    await s.opened();
+    s.page().dispose();
+    const resolved = new FakeSurface();
+    await s.session.viewResolved(resolved);
+    resolved.send(READY);
+    expect([resolved.idled, stamps(resolved), s.engines.length, s.panels.length]).toEqual([
+      0,
+      ['1/0'],
+      1,
+      1,
+    ]);
   });
 
   it('cpg.verify with no graph: starts the watch, opens no panel, waits for its first graph, then judges', async () => {
@@ -1412,10 +1449,6 @@ describe('what the watch says (decision 74)', () => {
       'error: CPG: open a folder first',
     ]);
     expect([s.panels.length, s.engines.length, s.reports.length]).toEqual([0, 0, 0]);
-    const restored = new FakeSurface();
-    await s.session.restorePanel(restored);
-    expect(restored.html).not.toBe('');
-    await until(() => s.messages.length === 3);
   });
 });
 
@@ -1950,20 +1983,17 @@ describe('deactivation (decision 74)', () => {
     },
   );
 
-  // Post-implementation (review of the diff): the watch of a restored panel starts after its HTML.
-  it('in a restored panel, before its watch: nothing starts, nothing is said', async () => {
+  // P109 (controller decision 202a): the graph held is not taken by a view once deactivated, though the
+  // aborted watch has not closed yet.
+  it('a view VS Code resolves after deactivation is idle: nothing starts, nothing is said', async () => {
     const root = await directory({ 'a.ts': 'a' });
-    const s = setUp({ root });
-    const restored = new FakeSurface();
-    const shown = s.session.restorePanel(restored);
+    const s = setUp({ root, holdEnd: true });
+    await s.opened([]);
     s.session.dispose();
-    await shown;
-    expect(restored.html).not.toBe('');
-    // A session that is not disposed, started later, makes its engine: time enough for this one.
-    const control = setUp({ root });
-    await control.session.restorePanel(new FakeSurface());
-    await until(() => control.engines.length === 1);
-    expect([s.engines.length, s.messages.length, s.timers.length]).toEqual([0, 0, 0]);
+    const view = new FakeSurface();
+    await s.session.viewResolved(view);
+    await allMicrotasks();
+    expect([view.idled, view.html, s.engines.length, s.messages]).toEqual([1, '', 1, []]);
   });
 });
 
@@ -2061,5 +2091,134 @@ describe('the log', () => {
     const s = setUp({ log });
     await s.session.openGraph();
     expect(lines).toContain('error CPG: open a folder first');
+  });
+});
+
+// P109 (controller decision 202a): a graph view VS Code resolves on its own (the CPG container shown, a reload,
+// the view moved) starts nothing; only cpg.openGraph and cpg.verify start a watch. Expected values: decision
+// 202a and 202c, viewResolved's and openGraph's doc comments, and decision 72.
+describe('a graph view VS Code resolves on its own (decision 202a)', () => {
+  it('with no live watch: idle, and nothing starts: no watch, no engine, no panel, nothing said', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const s = setUp({ root });
+    const view = new FakeSurface();
+    await s.session.viewResolved(view);
+    // A session that begins a watch now makes its engine: time enough for this one to have made one.
+    const control = setUp({ root });
+    void control.session.openGraph();
+    await until(() => control.engines.length === 1);
+    expect([view.idled, view.html, view.revealed, s.engines.length, s.panels.length]).toEqual([
+      1,
+      '',
+      0,
+      0,
+      0,
+    ]);
+    expect([s.watched.length, s.messages]).toEqual([0, []]);
+    s.session.rescan();
+    expect(s.messages).toEqual(['warning: CPG: no graph is being watched']);
+  });
+
+  it('with no folder: idle, and nothing is said', async () => {
+    const s = setUp({ root: undefined });
+    const view = new FakeSurface();
+    await s.session.viewResolved(view);
+    await allMicrotasks();
+    expect([view.idled, view.html, s.engines.length, s.messages]).toEqual([1, '', 0, []]);
+  });
+
+  it('after the watch stopped: idle; cpg.openGraph then starts a new watch', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const s = setUp({ root });
+    const first = await s.opened([]);
+    first.fail('gone');
+    await until(() => s.closes.length === 1);
+    s.page().dispose();
+    const view = new FakeSurface();
+    await s.session.viewResolved(view);
+    expect([view.idled, view.html, s.engines.length]).toEqual([1, '', 1]);
+    const opening = s.session.openGraph();
+    await (await s.watching(2)).ready([]);
+    await opening;
+    expect(s.engines).toHaveLength(2);
+  });
+
+  it('says which it is in the log: idle, or the live graph', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const { log, lines } = recorder();
+    const s = setUp({ root, log });
+    await s.session.viewResolved(new FakeSurface());
+    const verifying = s.session.verify();
+    await (await s.watching(1)).ready([]);
+    await verifying;
+    await s.session.viewResolved(new FakeSurface());
+    expect(lines.filter((line) => line.includes('graph view'))).toEqual([
+      'info the graph view is idle until CPG: Open Graph',
+      'info the graph view takes the live graph',
+    ]);
+  });
+});
+
+// P109 (controller decision 202b): the view's show can reject (VS Code never resolved it within the bound).
+// Expected values: openGraph's doc comment and the session's ("no public method rejects").
+describe('cpg.openGraph when the graph view does not come (decision 202b)', () => {
+  const LOST = 'VS Code did not resolve the cpg.graph view within 15000 ms';
+  const SAID = `CPG: cannot show the graph view: ${LOST}`;
+
+  it('is said as an error with its cause, never rejected; the watch goes on, and the next one shows the graph', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const { log, lines } = recorder();
+    const s = setUp({
+      root,
+      log,
+      panelFails: (call) => (call === 1 ? Promise.reject(new Error(LOST)) : undefined),
+    });
+    const opening = s.session.openGraph();
+    const watch = await s.watching(1);
+    // Round two (review 1d): the failed show does not end openGraph before the watch's first graph.
+    expect(await settledYet(opening)).toBe(false);
+    await watch.ready([]);
+    await expect(opening).resolves.toBeUndefined();
+    expect([s.messages, s.panels.length]).toEqual([[`error: ${SAID}`], 0]);
+    expect(lines).toContain(`error ${SAID} | ${LOST}`);
+    await s.session.openGraph();
+    s.page().send(READY);
+    expect([s.engines.length, s.panels.length, stamps(s.page()), s.messages.length]).toEqual([
+      1,
+      1,
+      ['1/0'],
+      1,
+    ]);
+  });
+
+  // Round two (review 1e): openGraph waits for its show too, not only for the watch's first graph.
+  it('resolves once the show has failed, though the first graph came before', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const held = gate();
+    const s = setUp({
+      root,
+      panelFails: () =>
+        held.opened.then(() => {
+          throw new Error(LOST);
+        }),
+    });
+    const opening = s.session.openGraph();
+    await (await s.watching(1)).ready([]);
+    // cpg.verify resolves with a report only once the first graph has landed.
+    expect(await s.session.verify()).toBeDefined();
+    expect([await settledYet(opening), s.messages]).toEqual([false, []]);
+    held.open();
+    await expect(opening).resolves.toBeUndefined();
+    expect(s.messages).toEqual([`error: ${SAID}`]);
+  });
+
+  it('after deactivation: nothing is said', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const s = setUp({ root, panelFails: () => Promise.reject(new Error(LOST)) });
+    const opening = s.session.openGraph();
+    s.session.dispose();
+    await expect(opening).resolves.toBeUndefined();
+    await allMicrotasks();
+    expect(s.messages).toEqual([]);
   });
 });

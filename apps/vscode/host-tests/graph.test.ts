@@ -1,8 +1,8 @@
 // The U2 gate's assertions inside VS Code (U3.1.2, BMO-56; the retirement battery's Q21). Run by
-// @vscode/test-cli (`bun run test:vscode-host`) on a copy of ladder rung 07; the only thing read of the
-// extension is what `cpg.verify` resolves with (controller decision 40) and what the editor shows.
-// Expected values: 08-verification.md §3, C-EXT, controller decisions 35, 38, 42, 70, 72 and 75, and the
-// rung.
+// @vscode/test-cli (`bun run test:vscode-host`) on a copy of ladder rung 07; the only things read of the
+// extension are what `cpg.verify` resolves with (controller decision 40), what the editor shows, and (P109)
+// the CPG log it writes. Expected values: 08-verification.md §3, C-EXT, controller decisions 35, 38, 42, 70,
+// 72, 75 and 202, and the rung.
 //
 // A `pass` of render-reconciliation here proves that the bundle loaded in a real webview and that its page
 // reported the graph. It does NOT prove that a picture was drawn: the report counts the page's own buffers,
@@ -10,9 +10,9 @@
 // WebGL2, and no test here claims a drawing.
 
 import { strict as assert } from 'node:assert';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createEngine } from '@cpg/engine';
 import { parseWebviewMessage } from '@cpg/inspector';
 import {
@@ -56,6 +56,15 @@ const GRAMMARS = join('apps', 'vscode', 'dist', 'grammars');
 const REPORT_MS = 20_000;
 /** How long the watch may take to bring a change on disk into the graph (decision 75). */
 const FOLLOW_MS = 10_000;
+/**
+ * P109 (controller decision 202a): how long the CPG panel is left shown before its log is read. A view that
+ * started a watch on its resolve logged `watch 1: starting` at once, and its index within a second.
+ */
+const QUIET_MS = 2000;
+/** What the graph view logs when VS Code resolves it with no graph open (GraphSession.viewResolved). */
+const IDLE = 'the graph view is idle until CPG: Open Graph';
+/** A CPG log line that says a watch or an index began. */
+const ENGINE = /watch \d+: starting|indexed \d+ files/;
 const VERIFY_STATES = {
   'filesystem-reconciliation': 'pass',
   'identity-invariants': 'pass', // U6d.2b (decision 162e): on the panel's payload
@@ -141,13 +150,41 @@ const fileCount = (report: VerificationReport) => {
   const { state, observed, expected } = check(report, 'filesystem-reconciliation');
   return `${state} ${String(observed)}/${String(expected)}`;
 };
-const graphPanels = () =>
+/**
+ * ND-14: editor tabs holding the graph. The graph is the cpg.graph view in the CPG panel, so there are never
+ * any; VS Code has no API that lists views, and the verify reports here are what show the view's page is up.
+ */
+const graphTabs = () =>
   vscode.window.tabGroups.all
     .flatMap(({ tabs }) => tabs)
     .filter(
       ({ input }) =>
         input instanceof vscode.TabInputWebview && input.viewType.endsWith('cpg.graph'),
     );
+/**
+ * P109: the CPG log channel's lines, read from the file VS Code writes a LogOutputChannel to,
+ * `<logs>/<session>/<window>/exthost/<extension id>/CPG.log`, under the profile tools/vscode-host.mjs makes
+ * (`u`, beside the workspace `w`).
+ */
+async function cpgLog(): Promise<string[]> {
+  const logs = join(dirname(root), 'u', 'logs');
+  const file = (await readdir(logs, { recursive: true })).find((name) =>
+    name.endsWith(join(extension?.id ?? '(none)', 'CPG.log')),
+  );
+  assert.ok(file, `no CPG.log under ${logs}`);
+  const text = await readFile(join(logs, file), 'utf8');
+  return text.split('\n').filter((line) => line !== '');
+}
+/** Waits until a line of the CPG log has `text`; fails after `ms`. */
+async function logged(text: string, ms: number): Promise<void> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const lines = await cpgLog().catch((): string[] => []);
+    if (lines.some((line) => line.includes(text))) return;
+    assert.ok(Date.now() < deadline, `the CPG log never said: ${text}`);
+    await delay(50);
+  }
+}
 /** Our diagnostics, as `<file> <check id>`: a message starts with its check's id. */
 const cpgDiagnostics = () =>
   vscode.languages
@@ -211,14 +248,32 @@ suite('the graph in VS Code', () => {
     assert.equal(vscode.version, process.env['CPG_HOST_VSCODE']);
   });
 
-  test('is activated by a command, and by nothing before it', async () => {
+  // P109 (controller decision 202a): showing the CPG panel, here by focusing its Engine Log, resolves the
+  // graph view beside it too. That view waits idle: no watch and no index start until CPG: Open Graph.
+  test('is activated by the CPG panel and by nothing before it; the graph view there waits idle, starting nothing', async () => {
     await vscode.window.showTextDocument(uri('main.py'));
     await delay(2000); // time for an onStartupFinished to have activated it
     assert.equal(extension?.isActive, false);
-    assert.deepEqual(graphPanels(), []);
-    await openGraph();
+    assert.deepEqual(graphTabs(), []);
+    const shown = Date.now();
+    await vscode.commands.executeCommand('cpg.log.focus');
+    // Round two (review 4a): VS Code activates for onView inside an unawaited progress, so the focus can
+    // resolve first; the idle line is logged by the activated extension.
+    await logged(IDLE, REPORT_MS);
     assert.equal(extension?.isActive, true);
-    assert.equal(graphPanels().length, 1);
+    // Decision 202b's bound (GRAPH_VIEW_RESOLVE_MS) is set from this, with a wide margin.
+    console.log(
+      `VS Code ${vscode.version}: the graph view was idle ${String(Date.now() - shown)} ms after cpg.log.focus`,
+    );
+    await delay(QUIET_MS);
+    const log = await cpgLog();
+    assert.deepEqual(
+      log.filter((line) => ENGINE.test(line)),
+      [],
+      'the CPG panel started work',
+    );
+    assert.equal(log.filter((line) => line.includes(IDLE)).length, 1);
+    assert.deepEqual(graphTabs(), []);
   });
 
   test('has WebGL2 in a webview', async function () {
@@ -226,6 +281,26 @@ suite('the graph in VS Code', () => {
     console.log(`VS Code ${vscode.version}: WebGL2 ${renderer ?? 'none'}`);
     needsWebGL(this);
     assert.ok(renderer);
+  });
+
+  // P109 (PR #109 defect 4): the positive check that the graph view VS Code resolved idle is the one the
+  // graph is drawn in. Its page's render report is the proof; no second view was resolved for it.
+  test('cpg.openGraph takes that idle view: its page reports every node (no proof of a drawing)', async function () {
+    needsWebGL(this);
+    await openGraph();
+    const render = check(await reported(), 'render-reconciliation');
+    assert.deepEqual([render.state, render.observed, render.expected], ['pass', NODES, NODES]);
+    // Round two (review 4b): the log is read once its watch line is written.
+    await logged('watch 1: starting', REPORT_MS);
+    const log = await cpgLog();
+    assert.deepEqual(
+      [
+        log.filter((line) => line.includes(IDLE)).length,
+        log.filter((line) => /watch \d+: starting/.test(line)).length,
+      ],
+      [1, 1],
+    );
+    assert.deepEqual(graphTabs(), []);
   });
 
   test('passes every check of the U2 gate, on files and ids', async () => {
@@ -282,7 +357,7 @@ suite('the graph in VS Code', () => {
       await openGraph();
       const after = await verify();
       assert.equal(after.epoch, before.epoch); // no new initial snapshot (C-EXT I-13)
-      assert.equal(graphPanels().length, 1);
+      assert.deepEqual(graphTabs(), []);
     });
 
     test('a file written on disk joins the graph, and leaves it when deleted, in one epoch', async () => {
@@ -324,7 +399,7 @@ suite('the graph in VS Code', () => {
       // area`, a syntax error, so square.py binds no `area` and main.py's `from shapes.square import
       // area` is name-not-exported, which unresolved-import flags again.
       assert.deepEqual(cpgDiagnostics(), ['main.py unresolved import']);
-      assert.equal(graphPanels().length, 1);
+      assert.deepEqual(graphTabs(), []);
     });
 
     // A reloaded page draws the graph it is then sent. The file is written after the reload, so a

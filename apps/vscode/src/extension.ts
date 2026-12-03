@@ -9,14 +9,14 @@ import type { WorkspacePath } from '@cpg/model';
 import * as vscode from 'vscode';
 import { workspaceFileSystem } from './adapters/filesystem-probe';
 import { createSourceOpener } from './adapters/source-opener';
-import {
-  createGraphPanel,
-  GRAPH_VIEW_TYPE,
-  graphPanelSerializer,
-} from './adapters/webview-transport';
+import { graphView, pageView } from './adapters/webview-transport';
 import { analysisDiagnostics, type AnalysisDiagnostic } from './analysis-view';
+import { GRAPH_VIEW, LOG_VIEW, RESERVED_VIEW, reservedViewHtml } from './cpg-views';
 import { createWorkerEngine } from './engine-client';
 import { GraphSession } from './graph-session';
+import { GRAPH_VIEW_RESOLVE_MS, OPEN_GRAPH } from './graph-view';
+import { LogBuffer, teeLogger } from './log-buffer';
+import { showLog } from './log-view';
 import { pageDirectory } from './panel-page';
 import { panelTheme } from './theme';
 import {
@@ -47,12 +47,21 @@ function toAnalysisDiagnostic(entry: AnalysisDiagnostic): vscode.Diagnostic {
 /** The command that shows the log, and the button an error offers for it. */
 const SHOW_LOG = 'cpg.showLog';
 
+/** The clock of the verify scheduler and the graph view's bound: `callback` once after `ms`, or cancelled. */
+function after(ms: number, callback: () => void): () => void {
+  const timer = setTimeout(callback, ms);
+  return () => clearTimeout(timer);
+}
+
 /** Where `bun run compile` copies the grammar .wasm files inside the extension install (controller decision 112). */
 const GRAMMAR_DIR_PARTS = ['apps', 'vscode', 'dist', 'grammars'] as const;
 
 export function activate(context: vscode.ExtensionContext): void {
   // Output > CPG. Timestamped; its level follows "Developer: Set Log Level..." (default info).
-  const log = vscode.window.createOutputChannel('CPG', { log: true });
+  const channel = vscode.window.createOutputChannel('CPG', { log: true });
+  // ND-14 part 3: every line also goes to the buffer the Engine Log view streams.
+  const lines = new LogBuffer();
+  const log = teeLogger(channel, lines);
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const uriOf = (path: WorkspacePath): vscode.Uri => vscode.Uri.file(join(root ?? '', path));
   const version = String(context.extension.packageJSON.version);
@@ -77,6 +86,13 @@ export function activate(context: vscode.ExtensionContext): void {
   // while one @parcel/watcher backend stays on the extension host's main thread.
   const backend = createParcelWatchBackend({ realpath });
 
+  // Controller decision 202: a view VS Code resolves on its own starts nothing (GraphSession.viewResolved),
+  // and a show waits for VS Code's resolve at most GRAPH_VIEW_RESOLVE_MS.
+  const graph = graphView(directory, {
+    onUnasked: (surface) => session.viewResolved(surface),
+    resolveMs: GRAPH_VIEW_RESOLVE_MS,
+    after,
+  });
   const session = new GraphSession({
     root,
     version,
@@ -87,12 +103,9 @@ export function activate(context: vscode.ExtensionContext): void {
     fileSystem: workspaceFileSystem(uriOf),
     opener: createSourceOpener(uriOf),
     theme: panelTheme(vscode.window.activeColorTheme.kind),
-    createPanel: () => createGraphPanel(directory),
+    createPanel: () => graph.create(),
     pageDirectory: directory,
-    after: (ms, callback) => {
-      const timer = setTimeout(callback, ms);
-      return () => clearTimeout(timer);
-    },
+    after,
     onReport: (report) => {
       const { text, tooltip } = statusBarView(report);
       statusBar.text = text;
@@ -119,25 +132,33 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     showError: (text) => {
       void vscode.window.showErrorMessage(text, 'Show Log').then((choice) => {
-        if (choice !== undefined) log.show(true);
+        if (choice !== undefined) channel.show(true);
       });
     },
     log,
   });
 
-  // Never put the panel itself in subscriptions: VS Code restores it after a reload.
+  // Never put the graph view itself in subscriptions: VS Code resolves it again after a reload.
   context.subscriptions.push(
-    log,
-    vscode.commands.registerCommand(SHOW_LOG, () => log.show(true)),
+    channel,
+    vscode.commands.registerCommand(SHOW_LOG, () => channel.show(true)),
     statusBar,
     diagnostics,
     session,
-    vscode.commands.registerCommand('cpg.openGraph', () => session.openGraph()),
+    vscode.commands.registerCommand(OPEN_GRAPH, () => session.openGraph()),
     vscode.commands.registerCommand('cpg.verify', () => session.verify()),
     vscode.commands.registerCommand('cpg.rescan', () => session.rescan()),
-    vscode.window.registerWebviewPanelSerializer(
-      GRAPH_VIEW_TYPE,
-      graphPanelSerializer(directory, (surface) => session.restorePanel(surface)),
+    // ND-14: the CPG container in the bottom panel. Decision 31's retainContextWhenHidden, on the view.
+    vscode.window.registerWebviewViewProvider(GRAPH_VIEW, graph.provider, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.window.registerWebviewViewProvider(
+      LOG_VIEW,
+      pageView({ scripts: true, show: (page) => showLog(page, lines) }),
+    ),
+    vscode.window.registerWebviewViewProvider(
+      RESERVED_VIEW,
+      pageView({ scripts: false, show: (page) => page.setHtml(reservedViewHtml()) }),
     ),
     vscode.window.onDidChangeActiveColorTheme((theme) => {
       session.setTheme(panelTheme(theme.kind));

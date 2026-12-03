@@ -1,7 +1,8 @@
 // REAL (U3.1.1 part 4, BMO-52): the extension's flows (controller decision 38), in plain node. Owns the host,
 // the verify scheduler and the panel; extension.ts gives it VS Code. U4.2.2 (BMO-132): one watch keeps the
 // graph current (controller decisions 70 to 74); sprint 26 sends each batch's deltas (decision 83). U6d.2b
-// (BMO-145, controller decision 162): each verify run that is shown also runs `cpg analyze`'s rules.
+// (BMO-145, controller decision 162): each verify run that is shown also runs `cpg analyze`'s rules. P109
+// (controller decision 202): a graph view VS Code resolves on its own starts nothing (`viewResolved`).
 
 import {
   analyze,
@@ -53,8 +54,8 @@ export interface GraphSessionOptions {
   readonly fileSystem: WorkspaceFileSystem;
   readonly opener: SourceOpener;
   readonly theme: ThemeSnapshot;
-  /** Makes a panel. */
-  readonly createPanel: () => PanelSurface;
+  /** Makes a panel, or asks VS Code for the graph view (GraphPanelOptions.create, ND-14). */
+  readonly createPanel: () => PanelSurface | Promise<PanelSurface>;
   /** Where the page bundle is. */
   readonly pageDirectory: string;
   /** The verify scheduler's clock. */
@@ -157,7 +158,8 @@ interface Watch {
  *   before it loads anything. A refresh delivers only while its watch is the latest and the session is
  *   not disposed, so nothing a replaced engine was still delivering lands in the new graph.
  * - A watch is live from its start until its `closed` (or the end of a start that failed). While one is
- *   live, `cpg.openGraph` and a restored panel start nothing (decision 72, BMO-109).
+ *   live, `cpg.openGraph` starts nothing (decision 72, BMO-109). A view VS Code resolves on its own never
+ *   starts one (controller decision 202a): only `cpg.openGraph` and `cpg.verify` do.
  * - Analyze (U6d.2b, controller decision 162a): a verify report that is shown is a current one
  *   (decision 73), so the graph held is the one it judged. Once onReport has been given it, `analyze(
  *   host.snapshot(), config.analyze)` runs on that graph, `config` being the configuration of the watch
@@ -178,6 +180,8 @@ interface Watch {
  *   (the watch goes on); `CPG: cannot close the graph store: <message>`. The graph already held
  *   stays, and so does what verify judges it by;
  * - an error `CPG: verify failed: <message>` for what a verify run, or onReport, threw;
+ * - an error `CPG: cannot show the graph view: <message>` when the panel's show rejects (the view never
+ *   came, decision 202b);
  * - in the log only, an error `CPG: analyze failed: <message>` with the stack, for what analyze, or
  *   onAnalysis with its result, threw (decision 162d). onAnalysis is then given undefined; the verify
  *   report was given to onReport before.
@@ -222,22 +226,32 @@ export class GraphSession {
 
   /**
    * `cpg.openGraph`: shows the panel and starts a watch when none is live. With no folder it only says so.
-   * Resolves when the panel is shown and the watch has delivered its first graph (or ended).
+   * Resolves when the panel is shown (or could not be) and the watch has delivered its first graph (or
+   * ended). A show that fails is said, `CPG: cannot show the graph view: <message>`; the watch goes on, and
+   * the next openGraph asks for the view again.
    */
   async openGraph(): Promise<void> {
     this.log.info('cpg.openGraph');
-    const shown = this.options.root === undefined ? undefined : this.panel.show();
+    const shown = this.options.root === undefined ? undefined : this.showPanel();
     await Promise.all([shown, this.watch()]);
   }
 
   /**
-   * A panel VS Code restored after a reload: shown (GraphPanel.restore), and a watch started as openGraph
-   * does. Resolves when the panel has its HTML; the watch goes on.
+   * The graph view, resolved by VS Code with no show waiting for it: the CPG container shown, a reload, the
+   * view moved (controller decision 202a). It starts nothing: no watch, no engine. While a watch is live
+   * (and the session is not disposed) the view takes the live graph at once (GraphPanel.adopt; info `the
+   * graph view takes the live graph`); otherwise it shows the idle page (PanelSurface.idle; info `the graph
+   * view is idle until CPG: Open Graph`), whose one action runs cpg.openGraph. Resolves when the view has
+   * its page.
    */
-  async restorePanel(surface: PanelSurface): Promise<void> {
-    this.log.info('restoring the graph panel after a reload');
-    await this.panel.restore(surface);
-    void this.watch();
+  async viewResolved(surface: PanelSurface): Promise<void> {
+    if (!this.disposed && this.current?.live === true) {
+      this.log.info('the graph view takes the live graph');
+      await this.panel.adopt(surface);
+      return;
+    }
+    this.log.info('the graph view is idle until CPG: Open Graph');
+    surface.idle();
   }
 
   /**
@@ -278,8 +292,8 @@ export class GraphSession {
 
   /**
    * Deactivation: aborts the watch (it closes itself, then its session) and cancels the pending verify.
-   * Synchronous. What was running delivers nothing and says nothing. The panel is left open, so VS Code
-   * can restore it after a reload.
+   * Synchronous. What was running delivers nothing and says nothing. The panel is left open (an extension
+   * cannot close a view); after a reload VS Code resolves the view again, and it is idle (decision 202a).
    */
   dispose(): void {
     this.log.info('deactivated: the watch stops');
@@ -287,6 +301,17 @@ export class GraphSession {
     this.current?.stop.abort();
     this.judge?.scheduler.dispose();
     this.host.dispose();
+  }
+
+  /** Shows the panel; a rejection is reported unless deactivated, never rethrown (decision 202b). */
+  private async showPanel(): Promise<void> {
+    try {
+      await this.panel.show();
+    } catch (thrown) {
+      if (!this.disposed) {
+        this.fail(`CPG: cannot show the graph view: ${serializeError(thrown).message}`, thrown);
+      }
+    }
   }
 
   /** A warning for the human, logged first. */

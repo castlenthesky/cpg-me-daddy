@@ -44,11 +44,14 @@ class FakeSurface implements PanelSurface {
   reveal(): void {
     this.log.push(`reveal ${this.name}`);
   }
+  idle(): void {
+    this.log.push(`idle ${this.name}`);
+  }
   onDidDispose(listener: () => void) {
     this.closed.push(listener);
     return { dispose: () => undefined };
   }
-  /** As VS Code: the listeners are called whoever closes it, once. */
+  /** As VS Code (ND-14: only VS Code closes a view): the listeners are called once. */
   dispose(): void {
     this.gone = true;
     this.log.push(`close ${this.name}`);
@@ -156,10 +159,13 @@ describe('show', () => {
   });
 });
 
-describe('restore', () => {
-  it("takes over VS Code's panel, which is then the one panel", async () => {
+// P109 (controller decision 202c): a view VS Code resolved on its own, taken as the one panel. VS Code holds one
+// graph view, so the one it resolved last is the view; the panel never leaves it blank. Expected values:
+// decision 202c and adopt's doc comment.
+describe('adopt', () => {
+  it("takes VS Code's view, which is then the one panel, attached before its HTML is set", async () => {
     const { log, panel, restored } = setUp();
-    await panel.restore(restored);
+    await panel.adopt(restored);
     await panel.show();
     expect(log).toEqual(['attach R', 'html R', 'reveal R']);
     expect(restored.html).toContain(`src="webview:${join(directory, PAGE_SCRIPT)}"`);
@@ -168,14 +174,90 @@ describe('restore', () => {
     expect(log.slice(3)).toEqual(['close R', 'detach', 'create 1', 'attach 1', 'html 1']);
   });
 
-  it('with a panel already, closes the restored one and keeps the panel, still attached', async () => {
-    const { log, panel, restored } = setUp();
+  it('with a panel already, the new view replaces it: attached, given its page; the old one closing changes nothing', async () => {
+    const { log, made, panel, restored } = setUp();
     await panel.show();
-    await panel.restore(restored);
-    expect(log.slice(0, 3)).toEqual(['create 1', 'attach 1', 'html 1']);
-    expect(log.slice(3).toSorted()).toEqual(['close R', 'reveal 1']);
-    expect(restored.html).toBeUndefined();
+    await panel.adopt(restored);
+    expect(log).toEqual(['create 1', 'attach 1', 'html 1', 'attach R', 'html R']);
+    expect(restored.html).toContain(`src="webview:${join(directory, PAGE_SCRIPT)}"`);
+    made[0]?.dispose();
     await panel.show();
-    expect(log.slice(5)).toEqual(['reveal 1']);
+    expect(log.slice(5)).toEqual(['close 1', 'reveal R']);
+  });
+
+  it('the old one closing while the new one waits for its HTML leaves the new one its page, still attached', async () => {
+    const { log, made, panel, restored } = setUp();
+    await panel.show();
+    const adopted = panel.adopt(restored);
+    made[0]?.dispose();
+    await adopted;
+    expect(log.slice(3)).toEqual(['attach R', 'close 1', 'html R']);
+    restored.dispose();
+    expect(log.slice(6)).toEqual(['close R', 'detach']);
+  });
+});
+
+// ND-14 part 2: the one surface is a WebviewView, which VS Code resolves some time after the view is focused,
+// so `create` may answer later. Expected values: GraphPanelOptions.create and show's doc comments.
+function deferredSetUp() {
+  const log: string[] = [];
+  const made: FakeSurface[] = [];
+  const pending: { resolve: (s: PanelSurface) => void; reject: (e: Error) => void }[] = [];
+  const panel = new GraphPanel({
+    host: {
+      attach: (transport) => {
+        const of = made.find((surface) => surface.transport === transport);
+        log.push(`attach ${of?.name ?? '?'}`);
+      },
+      detach: () => log.push('detach'),
+    },
+    create: () => {
+      log.push(`create ${String(pending.length + 1)}`);
+      return new Promise<PanelSurface>((resolve, reject) => pending.push({ resolve, reject }));
+    },
+    directory,
+  });
+  /** VS Code resolves the view asked for by the `n`th create. */
+  const resolveView = (n: number) => {
+    const surface = new FakeSurface(String(n), log);
+    made.push(surface);
+    pending[n - 1]?.resolve(surface);
+    return surface;
+  };
+  return { log, made, panel, pending, resolveView };
+}
+
+describe('show, with a create that answers later (a WebviewView)', () => {
+  it('attaches the view it is given before its HTML is set', async () => {
+    const { log, made, panel, resolveView } = deferredSetUp();
+    const shown = panel.show();
+    resolveView(1);
+    await shown;
+    expect(log).toEqual(['create 1', 'attach 1', 'html 1']);
+    expect(made[0]?.html).toContain(`src="webview:${join(directory, PAGE_SCRIPT)}"`);
+  });
+
+  it('a second show while the first create has not answered asks for no second view', async () => {
+    const { log, panel, resolveView } = deferredSetUp();
+    const first = panel.show();
+    const second = panel.show();
+    resolveView(1);
+    await Promise.all([first, second]);
+    expect(log.filter((entry) => !entry.startsWith('reveal'))).toEqual([
+      'create 1',
+      'attach 1',
+      'html 1',
+    ]);
+  });
+
+  it('a create that rejects rejects show with its error, and the next show asks again', async () => {
+    const { log, panel, pending, resolveView } = deferredSetUp();
+    const failed = panel.show();
+    pending[0]?.reject(new Error('cannot focus'));
+    await expect(failed).rejects.toThrow('cannot focus');
+    const shown = panel.show();
+    resolveView(2);
+    await shown;
+    expect(log).toEqual(['create 1', 'create 2', 'attach 2', 'html 2']);
   });
 });
