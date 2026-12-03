@@ -70,6 +70,18 @@ const ALL_PASS = 'pass pass pass pass pass unavailable';
 const NOT_DRAWN = 'pass pass pass unavailable pass unavailable';
 const READY = { type: 'ready', protocol: 1 };
 const STORE = { host: '127.0.0.1', port: 6382, graph: 'cpg' };
+/** P109 round two (review 1d, 1e): whether a promise has settled by the next turn of the event loop. */
+async function settledYet(promise: Promise<unknown>): Promise<boolean> {
+  let done = false;
+  promise.then(
+    () => (done = true),
+    () => (done = true),
+  );
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  return done;
+}
 const allMicrotasks = () =>
   new Promise<void>((resolve) => {
     setImmediate(resolve);
@@ -420,8 +432,8 @@ interface SetUp {
   readonly log?: Logger;
   readonly grammarDir?: string;
   readonly runtimeDir?: string;
-  /** P109: which createPanel calls (from 1) reject, and with what. */
-  readonly panelFails?: (call: number) => Error | undefined;
+  /** P109: which createPanel calls (from 1) are refused: the promise each answers with, which rejects. */
+  readonly panelFails?: (call: number) => Promise<never> | undefined;
 }
 
 function setUp(over: SetUp = {}) {
@@ -431,7 +443,7 @@ function setUp(over: SetUp = {}) {
   const reports: VerificationReport[] = [];
   const analyses: (AnalyzeResult | undefined)[] = [];
   const panels: FakeSurface[] = [];
-  const refusals: Error[] = [];
+  let refusals = 0;
   const engines: EngineConfig[] = [];
   const connects: unknown[] = [];
   const sessions: EngineSession[] = [];
@@ -509,10 +521,10 @@ function setUp(over: SetUp = {}) {
     opener: over.opener ?? { open: () => Promise.resolve() },
     theme: THEME,
     createPanel: () => {
-      const refused = over.panelFails?.(panels.length + refusals.length + 1);
+      const refused = over.panelFails?.(panels.length + refusals + 1);
       if (refused !== undefined) {
-        refusals.push(refused);
-        return Promise.reject(refused);
+        refusals += 1;
+        return refused;
       }
       const panel = new FakeSurface(log);
       panels.push(panel);
@@ -2051,10 +2063,13 @@ describe('cpg.openGraph when the graph view does not come (decision 202b)', () =
     const s = setUp({
       root,
       log,
-      panelFails: (call) => (call === 1 ? new Error(LOST) : undefined),
+      panelFails: (call) => (call === 1 ? Promise.reject(new Error(LOST)) : undefined),
     });
     const opening = s.session.openGraph();
-    await (await s.watching(1)).ready([]);
+    const watch = await s.watching(1);
+    // Round two (review 1d): the failed show does not end openGraph before the watch's first graph.
+    expect(await settledYet(opening)).toBe(false);
+    await watch.ready([]);
     await expect(opening).resolves.toBeUndefined();
     expect([s.messages, s.panels.length]).toEqual([[`error: ${SAID}`], 0]);
     expect(lines).toContain(`error ${SAID} | ${LOST}`);
@@ -2068,9 +2083,30 @@ describe('cpg.openGraph when the graph view does not come (decision 202b)', () =
     ]);
   });
 
+  // Round two (review 1e): openGraph waits for its show too, not only for the watch's first graph.
+  it('resolves once the show has failed, though the first graph came before', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const held = gate();
+    const s = setUp({
+      root,
+      panelFails: () =>
+        held.opened.then(() => {
+          throw new Error(LOST);
+        }),
+    });
+    const opening = s.session.openGraph();
+    await (await s.watching(1)).ready([]);
+    // cpg.verify resolves with a report only once the first graph has landed.
+    expect(await s.session.verify()).toBeDefined();
+    expect([await settledYet(opening), s.messages]).toEqual([false, []]);
+    held.open();
+    await expect(opening).resolves.toBeUndefined();
+    expect(s.messages).toEqual([`error: ${SAID}`]);
+  });
+
   it('after deactivation: nothing is said', async () => {
     const root = await directory({ 'a.ts': 'a' });
-    const s = setUp({ root, panelFails: () => new Error(LOST) });
+    const s = setUp({ root, panelFails: () => Promise.reject(new Error(LOST)) });
     const opening = s.session.openGraph();
     s.session.dispose();
     await expect(opening).resolves.toBeUndefined();

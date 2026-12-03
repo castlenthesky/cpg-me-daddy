@@ -167,7 +167,8 @@ function standIn(root) {
    * As VS Code: a view is resolved when it is first shown, by its provider, with the webview options the
    * provider was registered with. A view the user closes is disposed; showing it again resolves a new one.
    */
-  seen.resolveView = async (viewId) => {
+  // `state`: the view state VS Code hands a view it restores after a reload (P109 round two).
+  seen.resolveView = async (viewId, state) => {
     const registered = seen.viewProviders.get(viewId);
     if (registered === undefined) throw new Error(`no provider for ${viewId}`);
     const made = panel(viewId, registered.options?.webviewOptions ?? {});
@@ -176,7 +177,7 @@ function standIn(root) {
     });
     seen.views.set(viewId, made);
     if (viewId === 'cpg.graph') seen.panels.push(made);
-    await registered.provider.resolveWebviewView(made, { state: undefined }, {});
+    await registered.provider.resolveWebviewView(made, { state }, {});
     return made;
   };
   const FileType = { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 };
@@ -1138,6 +1139,23 @@ describe('the CPG panel shown (controller decision 202)', () => {
     ]);
   });
 
+  // Round two (review 2a): after a reload the view comes up idle, whatever it held before (decision 202a:
+  // no memento, no view state).
+  it('a reload: the graph view VS Code restores, with the state it held, is idle and starts nothing', async () => {
+    const { seen, run } = activate();
+    const restored = await seen.resolveView('cpg.graph', { graph: true, seq: 7 });
+    expect(restored.webview.options).toEqual(IDLE_OPTIONS);
+    expect(restored.webview.html).toContain('href="command:cpg.openGraph"');
+    await tick();
+    await run('cpg.rescan');
+    expect([seen.warnings, seen.errors, engineLines(seen), made.length]).toEqual([
+      ['CPG: no graph is being watched'],
+      [],
+      [],
+      0,
+    ]);
+  });
+
   it('cpg.openGraph then takes that same view, asking no focus: the graph page, and the graph on ready', async () => {
     const { seen, vscode, run } = activate();
     await vscode.commands.executeCommand('cpg.log.focus');
@@ -1175,10 +1193,15 @@ describe('the CPG panel shown (controller decision 202)', () => {
   it('cpg.openGraph that VS Code never answers: an error naming the view at 15 s, and the next one asks again', async () => {
     const { seen, run } = activate();
     seen.unresolved.add('cpg.graph');
-    const opening = run('cpg.openGraph');
+    let settled = false;
+    const opening = run('cpg.openGraph').finally(() => {
+      settled = true;
+    });
     vi.advanceTimersByTime(14_999);
+    // Round two (review 1e): with the first graph in, openGraph still waits for its show.
+    await until(() => engineLines(seen).length === 2);
     await tick();
-    expect(seen.errors).toEqual([]);
+    expect([settled, seen.errors]).toEqual([false, []]);
     vi.advanceTimersByTime(1);
     await opening;
     expect(seen.errors).toEqual([

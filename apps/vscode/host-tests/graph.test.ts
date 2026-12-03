@@ -257,8 +257,10 @@ suite('the graph in VS Code', () => {
     assert.deepEqual(graphTabs(), []);
     const shown = Date.now();
     await vscode.commands.executeCommand('cpg.log.focus');
-    assert.equal(extension?.isActive, true);
+    // Round two (review 4a): VS Code activates for onView inside an unawaited progress, so the focus can
+    // resolve first; the idle line is logged by the activated extension.
     await logged(IDLE, REPORT_MS);
+    assert.equal(extension?.isActive, true);
     // Decision 202b's bound (GRAPH_VIEW_RESOLVE_MS) is set from this, with a wide margin.
     console.log(
       `VS Code ${vscode.version}: the graph view was idle ${String(Date.now() - shown)} ms after cpg.log.focus`,
@@ -288,6 +290,8 @@ suite('the graph in VS Code', () => {
     await openGraph();
     const render = check(await reported(), 'render-reconciliation');
     assert.deepEqual([render.state, render.observed, render.expected], ['pass', NODES, NODES]);
+    // Round two (review 4b): the log is read once its watch line is written.
+    await logged('watch 1: starting', REPORT_MS);
     const log = await cpgLog();
     assert.deepEqual(
       [

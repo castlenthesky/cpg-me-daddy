@@ -145,6 +145,19 @@ describe('GraphViewSlot: a view VS Code resolves', () => {
     await expect(slot.create()).resolves.toBe(second);
     expect(focuses).toHaveLength(0);
   });
+
+  // Round two (review 1a): an unasked view's dispose is followed too, not only an asked one's.
+  it('unasked and then disposed, is never handed out: the next create asks focus and waits', async () => {
+    const { slot, focuses } = setUp();
+    const gone = new View('gone');
+    void slot.resolved(gone);
+    gone.close();
+    const created = slot.create();
+    expect([focuses.length, await settled(created), gone.revealed]).toEqual([1, false, 0]);
+    const next = new View('next');
+    void slot.resolved(next);
+    await expect(created).resolves.toBe(next);
+  });
 });
 
 describe('GraphViewSlot: create with no view held', () => {
@@ -168,6 +181,26 @@ describe('GraphViewSlot: create with no view held', () => {
     const view = new View('1');
     void slot.resolved(view);
     expect(await Promise.all([first, second])).toEqual([view, view]);
+  });
+
+  // Round two (review 2b): a shared wait that ends unanswered rejects every create that shares it.
+  it('creates that share a wait share its rejection: the bound, or focus failing', async () => {
+    const timedOut = setUp(4321);
+    const waits = [timedOut.slot.create(), timedOut.slot.create()];
+    timedOut.elapse();
+    const lost = 'VS Code did not resolve the cpg.graph view within 4321 ms';
+    await expect(Promise.allSettled(waits)).resolves.toEqual([
+      { status: 'rejected', reason: new Error(lost) },
+      { status: 'rejected', reason: new Error(lost) },
+    ]);
+    const refused = setUp();
+    const asked = [refused.slot.create(), refused.slot.create()];
+    refused.focuses[0]?.reject(new Error('refused'));
+    await expect(Promise.allSettled(asked)).resolves.toEqual([
+      { status: 'rejected', reason: new Error('refused') },
+      { status: 'rejected', reason: new Error('refused') },
+    ]);
+    expect([timedOut.focuses.length, refused.focuses.length]).toEqual([1, 1]);
   });
 
   it('with no resolve by resolveMs: rejects with an Error naming the view and the bound; the next create asks again', async () => {
@@ -225,6 +258,22 @@ describe('GraphViewSlot: create with no view held', () => {
     expect([focuses.length, unasked]).toEqual([1, []]);
   });
 
+  // Round two (review 1b): a focus answers only the wait that asked it.
+  it('an old focus that rejects while a later create waits leaves that wait to its own focus and bound', async () => {
+    const { slot, focuses, pending } = setUp();
+    const first = slot.create();
+    const view = new View('1');
+    void slot.resolved(view);
+    await first;
+    view.close();
+    const second = slot.create();
+    focuses[0]?.reject(new Error('stale'));
+    expect([await settled(second), focuses.length, pending()]).toEqual([false, 2, [7777]]);
+    const next = new View('2');
+    void slot.resolved(next);
+    await expect(second).resolves.toBe(next);
+  });
+
   it('the view it was answered with stays held until disposed; then the next create asks again', async () => {
     const { slot, focuses, pending } = setUp();
     const created = slot.create();
@@ -241,6 +290,32 @@ describe('GraphViewSlot: create with no view held', () => {
     await expect(after).resolves.toBe(next);
   });
 });
+
+/**
+ * Round two (review 1c): each declaration of the page's style that can carry a colour (color, background*,
+ * border*, outline*, fill, stroke) whose value is anything but `var(--vscode-*)` (no fallback), lengths, and
+ * the keywords solid, none and inherit, as `<property>: <value>`.
+ */
+function literalColours(html: string): string[] {
+  const style = /<style[^>]*>([\s\S]*?)<\/style>/.exec(html)?.[1] ?? '';
+  return style
+    .replaceAll(/[^{}]*\{|\}/g, ';')
+    .split(';')
+    .map((declaration) => declaration.trim())
+    .filter((declaration) =>
+      /^(color|background[\w-]*|border[\w-]*|outline[\w-]*|fill|stroke)\s*:/.test(declaration),
+    )
+    .filter(
+      (declaration) =>
+        declaration
+          .replace(/^[\w-]+\s*:/, '')
+          .replaceAll(
+            /var\(--vscode-[\w-]+\)|\b\d+(\.\d+)?(px|em|rem|%)?\b|\bsolid\b|\bnone\b|\binherit\b/g,
+            '',
+          )
+          .trim() !== '',
+    );
+}
 
 /** Made in each test, so the SEAT fails its tests one by one. */
 function page() {
@@ -267,6 +342,13 @@ describe('graphIdleHtml: the idle page (decision 202a)', () => {
     expect(html).not.toMatch(/https?:|url\(|\bsrc=/);
     expect(html).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
     expect(html).toContain('var(--vscode-');
+    // Round two (review 1c): no named colour or colour function either, and no fallback inside var().
+    expect(literalColours(html)).toEqual([]);
+    expect(
+      literalColours(
+        '<style n="x">a { color: white; border: 1px solid var(--vscode-x, red) } p { margin: 0; color: var(--vscode-y) }</style>',
+      ),
+    ).toEqual(['color: white', 'border: 1px solid var(--vscode-x, red)']);
   });
 
   it('has one action, a link named Open Graph that runs cpg.openGraph', () => {
