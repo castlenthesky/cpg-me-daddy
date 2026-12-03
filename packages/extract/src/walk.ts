@@ -593,7 +593,7 @@ export function walkFile(
 
   if (truncation !== undefined) return { astNodesVisited, reexports: [], truncation };
   const reexports = walkCalls(
-    { request, adapter, moduleId, children: visited, importFallbacks },
+    { request, adapter, moduleId, children: visited, importFallbacks, exportedNames },
     builder,
   );
   return { astNodesVisited, reexports };

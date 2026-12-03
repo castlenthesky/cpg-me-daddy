@@ -1,7 +1,8 @@
-// The TypeScript and TSX adapter, declarations only (U6b.1a, sprint 84; controller decision 201).
-// Ported from archive f18ee71:packages/engine/src/extract/typescript.ts (its declaration half; calls
-// and imports land in U6b.1b, BMO-45). One table serves both `typescript` and `tsx` grammar ids with
-// one SYMBOL language (`typescript`). Pure: reads only C-EXTRACT's `SyntaxNode` members, no I/O.
+// The TypeScript and TSX adapter: declarations (U6b.1a, sprint 84; controller decision 201) and
+// import statements (U6b.1b, sprint 85; controller decision 203; calls land in sprint 87, BMO-45).
+// Ported from archive f18ee71:packages/engine/src/extract/typescript.ts (declarations). One table
+// serves both `typescript` and `tsx` grammar ids with one SYMBOL language (`typescript`). Pure:
+// reads only C-EXTRACT's `SyntaxNode` members, no I/O.
 
 import type { WorkspacePath } from '@cpg/model';
 import type {
@@ -11,6 +12,7 @@ import type {
   DeclarationInfo,
   Disposition,
   ExpressionVerdict,
+  ImportBindingInfo,
   ImportInfo,
   LanguageAdapter,
   MemberInfo,
@@ -72,8 +74,8 @@ const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
     'public_field_definition',
     'variable_declaration',
   ),
-  CALL: declaredNotEmitted('TypeScript/TSX call extraction lands in Pass B (U6b.1b)', 'BMO-45'),
-  IMPORT: declaredNotEmitted('TypeScript/TSX import extraction lands in Pass B (U6b.1b)', 'BMO-45'),
+  CALL: declaredNotEmitted('TypeScript/TSX call extraction lands in sprint 87', 'BMO-45'),
+  IMPORT: emits('import_statement', 'export_statement'),
   SYMBOL: emits('program', ...DECLARED_NODE_TYPES),
   COMMUNITY: notMine('analysis-pass'),
   TAG: notMine('meta'),
@@ -83,11 +85,11 @@ const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
 
 const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   HAS_ENTRY: notMine('filesystem-tier'),
-  DECLARES: emits(...DECLARED_NODE_TYPES),
+  DECLARES: emits(...DECLARED_NODE_TYPES, 'import_statement'),
   HAS_PARAM: emits(...FUNCTION_LIKE_NODE_TYPES),
   DEFINES: emits('program', ...DECLARED_NODE_TYPES),
-  CALLS: declaredNotEmitted('TypeScript/TSX call edges land in Pass B (U6b.1b)', 'BMO-45'),
-  IN_SCOPE: declaredNotEmitted('TypeScript/TSX call scope edges land in Pass B (U6b.1b)', 'BMO-45'),
+  CALLS: declaredNotEmitted('TypeScript/TSX call edges land in sprint 87', 'BMO-45'),
+  IN_SCOPE: declaredNotEmitted('TypeScript/TSX call scope edges land in sprint 87', 'BMO-45'),
   IMPORTS: notMine('resolve-pass'),
   INHERITS_FROM: notMine('resolve-pass'),
   MEMBER_OF: notMine('analysis-pass'),
@@ -96,7 +98,7 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   TARGETS: notMine('analysis-pass'),
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: declaredNotEmitted(
-    'TypeScript/TSX reaching-definition edges land in Pass B (U6b.1b)',
+    'TypeScript/TSX reaching-definition edges land in sprint 87',
     'BMO-45',
   ),
   SOURCE_FILE: notMine('filesystem-tier'),
@@ -149,14 +151,40 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     ['statement_block'],
     'Block-nested declarations not descended',
   ),
-  gap('decorator', ['decorator'], 'Range included on declaration; calls land in U6b.1b'),
+  gap('decorator', ['decorator'], 'Range included on declaration; calls land in sprint 87'),
   gap('doc comment', ['comment'], 'Sibling outside declaration subtree', 'C-PARSE Q4'),
-  gap('class heritage', ['class_heritage'], 'Base ref sites land in Pass B (U6b.1b)'),
-  gap('call site', ['call_expression', 'new_expression'], 'Call sites land in Pass B (U6b.1b)'),
+  gap('class heritage', ['class_heritage'], 'Base ref sites land in sprint 87'),
+  gap('call site', ['call_expression', 'new_expression'], 'Call sites land in sprint 87'),
   gap(
-    'import statement or re-export',
+    'import in a namespace, module or ambient block',
+    ['import_statement', 'export_statement', 'import_alias'],
+    'Pass B does not descend namespace, module or ambient blocks',
+  ),
+  gap('import alias', ['import_alias'], 'Namespace import alias (`import a = N.b`) is not emitted'),
+  gap(
+    'dynamic import',
+    ['call_expression'],
+    'Dynamic `import()` call expression is not an import statement',
+  ),
+  gap(
+    'require call',
+    ['call_expression'],
+    'CommonJS `require()` call expression is not an import statement',
+  ),
+  gap(
+    'type-level import',
+    ['call_expression'],
+    'Type-level `import()` expression is not an import statement',
+  ),
+  gap(
+    're-export with import attributes',
+    ['labeled_statement'],
+    'Pinned grammar misreads `export ... from ... with {..}` as a labeled statement',
+  ),
+  gap(
+    'unreadable import statement',
     ['import_statement', 'export_statement'],
-    'Imports land in Pass B (U6b.1b)',
+    'Import statement with syntax error, missing name or alias, empty source or U+0000 is not invented',
   ),
   gap(
     'export type *',
@@ -593,37 +621,241 @@ const STOP_NODE_TYPES: ReadonlySet<string> = new Set([
   'ambient_declaration',
 ]);
 
+const IMPORT_TYPE_PREFIX = /^\s*import\s+type\s*$/;
+const EXPORT_TYPE_PREFIX = /^\s*export\s+type\s*$/;
+
+function hasError(node: SyntaxNode): boolean {
+  return node.type === 'ERROR' || node.namedChildren.some(hasError);
+}
+
+function readIdentifier(node: SyntaxNode | null): string | undefined {
+  return node?.type === 'identifier' && node.text !== '' ? node.text : undefined;
+}
+
 /**
- * SEAT (sprint 85 RED): the IMPORT an `import_statement` or an `export_statement` with a `source`
- * gives, or undefined for none. The spec is decision 203 as typescript-imports.test.ts states it:
- * - the module is the `source` string's text between its quotes, as written (escapes kept, never
- *   trimmed or normalised); `sourceText` is the module, each binding's `relativeDepth` 0. A source
- *   that is not a closed quote literal, is empty, holds an ERROR or holds U+0000 gives no IMPORT, and
- *   so does an ERROR directly in the statement before its source (the grammar can take the next
- *   line's string as this statement's source). `import x = require('m')` reads its module from the
- *   `import_require_clause`'s `source`.
+ * Reads a closed single- or double-quoted `string` node as the exact text between its quotes
+ * (escapes and spaces kept, never trimmed or decoded). Returns `undefined` when empty, unclosed,
+ * holding an ERROR subtree or holding U+0000.
+ */
+function readStringLiteral(node: SyntaxNode | null): string | undefined {
+  if (node?.type !== 'string' || hasError(node)) return undefined;
+  const { text } = node;
+  const quote = text[0];
+  if (text.length < 2 || (quote !== "'" && quote !== '"') || text.at(-1) !== quote) {
+    return undefined;
+  }
+  const content = text.slice(1, -1);
+  return content === '' || content.includes('\u0000') ? undefined : content;
+}
+
+function readImportName(node: SyntaxNode | null): string | undefined {
+  if (node?.type === 'identifier') return readIdentifier(node);
+  if (node?.type === 'string') return readStringLiteral(node);
+  return undefined;
+}
+
+interface ParsedBinding {
+  readonly info: ImportBindingInfo;
+  readonly aliased: boolean;
+}
+
+function namedBinding(
+  nameNode: SyntaxNode,
+  module: string,
+  imported: string,
+  local: string,
+  exported: boolean,
+  aliased: boolean,
+): ParsedBinding {
+  return {
+    info: {
+      nameNode,
+      nameParts: [imported],
+      binding: { module, relativeDepth: 0, imported, local },
+      exported,
+    },
+    aliased,
+  };
+}
+
+function wholeModuleBinding(
+  sourceNode: SyntaxNode,
+  module: string,
+  local: string,
+  exported: boolean,
+  aliased: boolean,
+): ParsedBinding {
+  return {
+    info: {
+      nameNode: sourceNode,
+      nameParts: [module],
+      binding: { module, relativeDepth: 0, local },
+      exported,
+    },
+    aliased,
+  };
+}
+
+function readSpecifiers(
+  container: SyntaxNode,
+  specifierType: 'import_specifier' | 'export_specifier',
+  module: string,
+  exported: boolean,
+  out: ParsedBinding[],
+): void {
+  for (const spec of container.namedChildren) {
+    if (spec.type !== specifierType || hasError(spec)) continue;
+    const nameNode = spec.childForFieldName('name');
+    const imported = readImportName(nameNode);
+    if (nameNode === null || imported === undefined) continue;
+    const aliasNode = spec.childForFieldName('alias');
+    const local = aliasNode === null ? imported : readImportName(aliasNode);
+    if (local === undefined) continue;
+    out.push(namedBinding(nameNode, module, imported, local, exported, aliasNode !== null));
+  }
+}
+
+function isEmptyBraces(node: SyntaxNode): boolean {
+  return node.namedChildren.every((child) => child.type === 'comment');
+}
+
+/**
+ * Classifies an `import_statement` or an `export_statement` with a `source` into an `ImportInfo`,
+ * or `undefined` when unreadable or left with no binding outside a side-effect form (decision 203):
+ * - the module is the `source` string's exact text between its quotes (escapes and spaces kept,
+ *   never trimmed or normalised); `sourceText` is the module, each binding's `relativeDepth` is 0.
+ *   A source that is not a closed quote literal, is empty, holds an ERROR or holds U+0000 gives no
+ *   IMPORT, and so does an ERROR directly in the statement before its source. `import x =
+ *   require('m')` reads its module from the `import_require_clause`'s `source`.
  * - bindings, in source order, each `{ nameNode, nameParts, binding, exported }`: a default import
- *   `a` is {imported 'default', local a} at `a`, nameParts ['default']; a named import or re-export
- *   specifier is {imported: its name, local: its alias, else its name} at the name token (I20), a
- *   string name or alias read as its content, nameParts [imported]; `* as ns`, `import x =
- *   require(..)` and `export * as ns` bind the whole module {local}, no imported, at the module
- *   string, nameParts [module]; `export * from` is {imported '*', local '*'} at the module string,
- *   nameParts ['*']. An ERROR in a clause is no binding; a specifier holding an ERROR, or whose name
- *   or alias is empty (MISSING) or unreadable, is no binding; the others keep theirs.
+ *   `a` is `{ imported: 'default', local: a }` at `a`, `nameParts: ['default']`; a named import or
+ *   re-export specifier is `{ imported: name, local: alias ?? name }` at the name token (I20), a
+ *   string name or alias read as its content, `nameParts: [imported]`; `* as ns`, `import x =
+ *   require(..)` and `export * as ns` bind the whole module `{ local }` with no `imported`, at the
+ *   module string, `nameParts: [module]`; `export * from` is `{ imported: '*', local: '*' }` at the
+ *   module string, `nameParts: ['*']`. An ERROR in a clause is no binding; a specifier holding an
+ *   ERROR, or whose name or alias is empty (MISSING) or unreadable, is no binding; sibling
+ *   specifiers keep theirs.
  * - `importedNames`: each binding's imported name, in order (a whole-module binding adds none).
  *   `alias`: only when there is exactly one binding and it was written with `as` (`b as c`, `* as
  *   ns`, `export * as ns`); a default import and `import x = require` have none.
  * - `typeOnly`: the statement's own keywords before its first non-comment named child read `import
- *   type` / `export type` (unnamedPrefix); an inline `{ type T }` and `import type from` are not.
+ *   type` / `export type` (`unnamedPrefix`); an inline `{ type T }` and `import type from` are not.
  * - `exported`: true for each binding of an `export ... from` (a re-export binds no local name: its
  *   `local` is the name this module exports, never a name in its scope; sprint 87's call binding
  *   must not read it as one); false for a plain import, whose export Pass B reads from the file's
- *   `exportedNames` (PassBInput.exportedNames).
- * - no binding left: an IMPORT with no name and no binding only for a side-effect form (`import 'm'`,
- *   `import {} from 'm'`, `export {} from 'm'`); otherwise undefined.
+ *   `exportedNames` (`PassBInput.exportedNames`).
+ * - no binding left: an IMPORT with no name and no binding only for a side-effect form (`import
+ *   'm'`, `import {} from 'm'`, `export {} from 'm'`, comments inside braces allowed); otherwise
+ *   `undefined`.
  */
-function classifyImport(_node: SyntaxNode): ImportInfo | undefined {
-  throw new Error('SEAT: classifyImport is sprint 85 work (U6b.1b, BMO-45)');
+function classifyImport(node: SyntaxNode): ImportInfo | undefined {
+  const isExport = node.type === 'export_statement';
+  const requireClause = isExport
+    ? undefined
+    : node.namedChildren.find((child) => child.type === 'import_require_clause');
+  const sourceNode =
+    requireClause !== undefined
+      ? requireClause.childForFieldName('source')
+      : node.childForFieldName('source');
+  if (sourceNode === null) return undefined;
+
+  if (
+    node.namedChildren.some(
+      (child) => child.type === 'ERROR' && child.endIndex <= sourceNode.startIndex,
+    )
+  ) {
+    return undefined;
+  }
+
+  const module = readStringLiteral(sourceNode);
+  if (module === undefined) return undefined;
+
+  const firstNonComment = node.namedChildren.find((child) => child.type !== 'comment');
+  const prefix = firstNonComment !== undefined ? unnamedPrefix(node, firstNonComment) : '';
+  const typeOnly = (isExport ? EXPORT_TYPE_PREFIX : IMPORT_TYPE_PREFIX).test(prefix);
+
+  const parsed: ParsedBinding[] = [];
+  let sideEffect = false;
+
+  if (isExport) {
+    const exportClause = node.namedChildren.find((child) => child.type === 'export_clause');
+    const nsExport = node.namedChildren.find((child) => child.type === 'namespace_export');
+    if (exportClause !== undefined) {
+      if (isEmptyBraces(exportClause)) {
+        sideEffect = true;
+      } else {
+        readSpecifiers(exportClause, 'export_specifier', module, true, parsed);
+      }
+    } else if (nsExport !== undefined) {
+      if (!hasError(nsExport)) {
+        const target = nsExport.namedChildren.find((child) => child.type !== 'comment') ?? null;
+        const local = readImportName(target);
+        if (local !== undefined) {
+          parsed.push(wholeModuleBinding(sourceNode, module, local, true, true));
+        }
+      }
+    } else {
+      parsed.push(namedBinding(sourceNode, module, '*', '*', true, false));
+    }
+  } else if (requireClause !== undefined) {
+    if (hasError(requireClause)) return undefined;
+    const target = requireClause.namedChildren.find((child) => child.type === 'identifier') ?? null;
+    const local = readIdentifier(target);
+    if (local !== undefined) {
+      parsed.push(wholeModuleBinding(sourceNode, module, local, false, false));
+    }
+  } else {
+    const importClause = node.namedChildren.find((child) => child.type === 'import_clause');
+    if (importClause === undefined) {
+      sideEffect = true;
+    } else {
+      const clauseParts = importClause.namedChildren.filter((child) => child.type !== 'comment');
+      if (
+        clauseParts.length === 1 &&
+        clauseParts[0]?.type === 'named_imports' &&
+        isEmptyBraces(clauseParts[0])
+      ) {
+        sideEffect = true;
+      } else {
+        for (const part of clauseParts) {
+          if (part.type === 'identifier') {
+            const local = readIdentifier(part);
+            if (local !== undefined) {
+              parsed.push(namedBinding(part, module, 'default', local, false, false));
+            }
+          } else if (part.type === 'namespace_import') {
+            if (hasError(part)) continue;
+            const target = part.namedChildren.find((child) => child.type !== 'comment') ?? null;
+            const local = readIdentifier(target);
+            if (local !== undefined) {
+              parsed.push(wholeModuleBinding(sourceNode, module, local, false, true));
+            }
+          } else if (part.type === 'named_imports') {
+            readSpecifiers(part, 'import_specifier', module, false, parsed);
+          }
+        }
+      }
+    }
+  }
+
+  if (parsed.length === 0 && !sideEffect) return undefined;
+
+  const bindings = parsed.map((entry) => entry.info);
+  const importedNames = bindings.flatMap((entry) =>
+    entry.binding.imported !== undefined ? [entry.binding.imported] : [],
+  );
+  const only = parsed.length === 1 ? parsed[0] : undefined;
+  const alias = only !== undefined && only.aliased ? only.info.binding.local : undefined;
+
+  return {
+    emits: 'IMPORT',
+    sourceText: module,
+    importedNames,
+    ...(alias !== undefined ? { alias } : {}),
+    typeOnly,
+    bindings,
+  };
 }
 
 /**

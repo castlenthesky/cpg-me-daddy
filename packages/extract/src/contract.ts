@@ -573,8 +573,10 @@ export interface LanguageAdapter {
   /**
    * The local names a whole file exports by a statement that declares nothing (controller decision
    * 201, an amendment of this type: TypeScript's `export { a }`, `export default a;`): Pass A sets
-   * `exported: true` on a MODULE-level TYPE_DECL or METHOD of such a name. `undefined` when the
-   * language has none (Python's export is its name, read by `classify`).
+   * `exported: true` on a MODULE-level TYPE_DECL or METHOD of such a name, and Pass B also treats a
+   * module-level import binding whose `local` is one of them as exported (an interfaceHash re-export
+   * entry, controller decision 203). `undefined` when the language has none (Python's export is its
+   * name, read by `classify`).
    */
   exportedNames?(root: SyntaxNode): readonly string[] | undefined;
   coverage(): CoverageManifest;
