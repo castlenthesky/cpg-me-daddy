@@ -627,6 +627,35 @@ describe('class members: kinds by keyword, names (decision 201(a, b))', () => {
     ]);
   });
 
+  // Sabotage #4 (sprint 84): a comment inside the member, between its modifiers and its name, is the
+  // member's child, not its keyword; only the member's own unnamed words count.
+  it('a comment before the name is never a keyword: no getter, setter or async from it', async () => {
+    const file = await extract(
+      [
+        'class A {',
+        '  static /* get */ m() {}',
+        '  public /* async */ n() {}',
+        '  private /* set */ o(v: number) {}',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      {
+        id: 'file:main.ts:TYPE_DECL:A',
+        name: 'A',
+        kind: 'class',
+        exported: false,
+        structural: true,
+      },
+      fn('A.m', { name: 'm', kind: 'method', signature: 'm()', params_count: 0 }),
+      fn('A.n', { name: 'n', kind: 'method', signature: 'n()', params_count: 0 }),
+      fn('A.o', { name: 'o', kind: 'method', signature: 'o(v: number)', params_count: 1 }),
+      param('A.o.v', { name: 'v', ordinal: 0, type_text: 'number' }),
+    ]);
+  });
+
   // Decisions 114 and 118: an empty name (the parser's zero-width MISSING one) is no node.
   it('a method whose name is empty gives no METHOD; the next member stays', async () => {
     const file = await extract('class C {\n  () {}\n  m() {}\n}\n');
