@@ -894,6 +894,18 @@ describe('ERROR and MISSING: never invent, never drop silently (decision 203(d))
     ['an ERROR before the source of an export-from', "export { a } b from 'm';" + Z, [z(2)]],
     ['an ERROR before a require clause', "import x y = require('m');" + Z, [z(2)]],
     ['an empty required module', "import x = require('');" + Z, [z(2)]],
+    // Sabotage survivor #24: a require clause holding an ERROR is a binding holding one, so no binding
+    // and, not being a side-effect form, no IMPORT, wherever the ERROR sits in the clause.
+    [
+      'an ERROR inside a require clause, before its source',
+      "import x = require(a 'm');" + Z,
+      [z(2)],
+    ],
+    [
+      'an ERROR inside a require clause, after its source',
+      "import x = require('m' b);" + Z,
+      [z(2)],
+    ],
     [
       'a MISSING alias drops that specifier alone',
       "import { a, b as } from 'm';" + Z,
