@@ -38,8 +38,8 @@ const adapterFiles = (dir) =>
 /**
  * U6a.2-3, U6a.2-4a and BMO-134: the code tier's nodes in the ladder, from its hand-written answer: the
  * [structural] node lines of python files whose label Pass A or Pass B (calls and imports) emits.
- * Sprint 84 (U6b.1a, controller decision 201(a)): and of TypeScript and TSX files, declarations only
- * (their CALL and IMPORT lines are sprint 85's).
+ * Sprint 84 (U6b.1a, controller decision 201(a)): and of TypeScript and TSX files, declarations only.
+ * Sprint 85 (U6b.1b, decision 203): and their IMPORT lines (their CALL lines are sprint 87's).
  */
 const EMITTED = new Set([
   'MODULE',
@@ -62,8 +62,7 @@ function codeNodes(ladder) {
       const [label = '', id = ''] = line.split(/\s+/);
       if (header || section !== 'structural' || !EMITTED.has(label)) continue;
       if (/\.py:/.test(id)) count += 1;
-      else if (/\.(?:ts|tsx|mts|cts):/.test(id) && label !== 'CALL' && label !== 'IMPORT')
-        count += 1;
+      else if (/\.(?:ts|tsx|mts|cts):/.test(id) && label !== 'CALL') count += 1;
     }
   }
   return count;
@@ -107,8 +106,8 @@ describe('check-sparsity on the ladder through the built bin', () => {
       // 33 Pass A lines, the 6 CALL lines of rungs 04 (2), 06 (1), 07 (1) and 08 (2), the IMPORT
       // lines of rungs 06 and 07 (BMO-134), and rung 13's 2 MODULE, 3 TYPE_DECL and 1 IMPORT. Sprint
       // 84: and 5 TS files' 12 declarations: rung 10's 2 MODULEs and 2 METHODs, rung 11's MODULE,
-      // TYPE_DECL and 2 METHODs, rung 12's 2 MODULEs and 2 METHODs.
-      expect([files.length, nodes]).toEqual([19, 59]);
+      // TYPE_DECL and 2 METHODs, rung 12's 2 MODULEs and 2 METHODs. Sprint 85: and rung 10's IMPORT.
+      expect([files.length, nodes]).toEqual([19, 60]);
     },
   );
 

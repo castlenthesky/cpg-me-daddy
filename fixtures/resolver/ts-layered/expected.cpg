@@ -2,10 +2,12 @@
 # src/main.ts uses src/api/routes.ts, which uses src/services/item_service.ts, which uses
 # src/database/db.ts. Written by hand from ws/ in the ladder's format (fixtures/ladder/README.md):
 # the declaration tier, checked by packages/extract/src/ladder.test.ts (precision against every line,
-# recall of every line here). A line states a fact of the source; facts no stage of this sprint
-# produces are not listed yet: the IMPORT and CALL lines (sprint 85), and the cross-file references,
-# which sprint 86 adds as expected.tsv, the resolver harness's golden (the harness reads only a
-# fixture that holds one, so this one is not a harness fixture yet).
+# recall of every line here). A line states a fact of the source; facts no stage produces yet are
+# not listed: the CALL lines (sprint 87), and the cross-file references, which sprint 86 adds as
+# expected.tsv, the resolver harness's golden (the harness reads only a fixture that holds one, so
+# this one is not a harness fixture yet). Sprint 85 (U6b.1b, controller decision 203): each import
+# statement is an IMPORT its MODULE DECLARES, numbered in source order; item_service.ts's
+# `import type` is is_type_only; each imports one or more names, so none has an alias.
 # Not listed, by controller decision 201(b): `interface Row` and `type Handler`. C-SCHEMA's
 # TYPE_DECL.kind admits interface and type_alias, and emitting them is an owner decision.
 # Rules shown: an exported declaration's range spans its export_statement (decision 106); a class
@@ -34,6 +36,10 @@ HAS_PARAM file:src/database/db.ts:METHOD:Database.insert -> file:src/database/db
 SOURCE_FILE file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts
 
 MODULE file:src/services/item_service.ts:MODULE:$root name=src/services/item_service range=1:0-21:0
+IMPORT file:src/services/item_service.ts:IMPORT:$root:0 source_text=../database/db imported_names=[Row] alias=null is_type_only=true range=1:0-1:42
+IMPORT file:src/services/item_service.ts:IMPORT:$root:1 source_text=../database/db imported_names=[Database] alias=null is_type_only=false range=2:0-2:42
+DECLARES file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts:IMPORT:$root:0
+DECLARES file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts:IMPORT:$root:1
 TYPE_DECL file:src/services/item_service.ts:TYPE_DECL:ItemService name=ItemService kind=class exported=true structural=true range=4:0-18:1 name_range=4:13-4:24
 MEMBER file:src/services/item_service.ts:MEMBER:ItemService.db name=db type_text=Database range=5:2-5:31 name_range=5:19-5:21
 METHOD file:src/services/item_service.ts:METHOD:ItemService.constructor name=constructor kind=constructor params_count=1 exported=false async=false range=7:2-9:3 name_range=7:2-7:13
@@ -57,6 +63,8 @@ HAS_PARAM file:src/services/item_service.ts:METHOD:greet -> file:src/services/it
 SOURCE_FILE file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts
 
 MODULE file:src/api/routes.ts:MODULE:$root name=src/api/routes range=1:0-22:0
+IMPORT file:src/api/routes.ts:IMPORT:$root:0 source_text=../services/item_service imported_names=[ItemService] alias=null is_type_only=false range=1:0-1:55
+DECLARES file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts:IMPORT:$root:0
 TYPE_DECL file:src/api/routes.ts:TYPE_DECL:ItemAPI name=ItemAPI kind=class exported=true structural=true range=5:0-17:1 name_range=5:13-5:20
 MEMBER file:src/api/routes.ts:MEMBER:ItemAPI.service name=service type_text=ItemService range=6:2-6:39 name_range=6:19-6:26
 METHOD file:src/api/routes.ts:METHOD:ItemAPI.constructor name=constructor kind=constructor params_count=1 exported=false async=false range=8:2-10:3 name_range=8:2-8:13
@@ -78,6 +86,12 @@ HAS_PARAM file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:PARAM:ro
 SOURCE_FILE file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts
 
 MODULE file:src/main.ts:MODULE:$root name=src/main range=1:0-14:0
+IMPORT file:src/main.ts:IMPORT:$root:0 source_text=./api/routes imported_names=[ItemAPI,route] alias=null is_type_only=false range=1:0-1:46
+IMPORT file:src/main.ts:IMPORT:$root:1 source_text=./database/db imported_names=[Database] alias=null is_type_only=false range=2:0-2:41
+IMPORT file:src/main.ts:IMPORT:$root:2 source_text=./services/item_service imported_names=[ItemService] alias=null is_type_only=false range=3:0-3:54
+DECLARES file:src/main.ts:MODULE:$root -> file:src/main.ts:IMPORT:$root:0
+DECLARES file:src/main.ts:MODULE:$root -> file:src/main.ts:IMPORT:$root:1
+DECLARES file:src/main.ts:MODULE:$root -> file:src/main.ts:IMPORT:$root:2
 METHOD file:src/main.ts:METHOD:main name=main kind=function params_count=1 exported=true async=true range=5:0-11:1 name_range=5:22-5:26
 PARAM file:src/main.ts:PARAM:main.argv name=argv ordinal=0 type_text=string[] range=5:27-5:41
 DECLARES file:src/main.ts:MODULE:$root -> file:src/main.ts:METHOD:main

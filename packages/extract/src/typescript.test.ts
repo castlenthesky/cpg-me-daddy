@@ -1,9 +1,12 @@
 // The TypeScript and TSX adapter's surface (U6b.1a, sprint 84, controller decision 201): one table for
 // two grammar ids, the MODULE name rule, and the CoverageManifest. Expected values come from C-EXTRACT
-// (I13 totality, the dispositions), decision 201 (declarations only; calls and imports are sprint 85;
-// every construct read and not emitted is a declared gap), C-PARSE I5 and Q2 (`.ts`/`.mts`/`.cts` are
-// typescript, `.tsx` is tsx, javascript keeps no adapter) and the ladder's rung 10 (`main.ts` is the
-// MODULE `main`). The table on real trees is typescript-decl.test.ts; the corpus is ladder.test.ts.
+// (I13 totality, the dispositions), decision 201 (declarations; every construct read and not emitted
+// is a declared gap), decision 203 (sprint 85: import statements and `export ... from` are IMPORTs,
+// DECLARES from their container; dynamic and type-level `import()`, `require()`, import aliases and
+// imports in a namespace, module or ambient block are gaps; calls stay sprint 87's), C-PARSE I5 and
+// Q2 (`.ts`/`.mts`/`.cts` are typescript, `.tsx` is tsx, javascript keeps no adapter) and the ladder's
+// rung 10 (`main.ts` is the MODULE `main`). The table on real trees is typescript-decl.test.ts and
+// typescript-imports.test.ts; the corpus is ladder.test.ts.
 import { EDGE_TYPES, NODE_LABELS, isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import type { CoverageManifest, Disposition } from './contract';
@@ -119,7 +122,7 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       PARAM: 'emits',
       MEMBER: 'emits',
       CALL: 'declared-not-emitted BMO-45',
-      IMPORT: 'declared-not-emitted BMO-45',
+      IMPORT: 'emits',
       SYMBOL: 'emits',
       COMMUNITY: 'not-mine analysis-pass',
       TAG: 'not-mine meta',
@@ -145,7 +148,7 @@ describe('the CoverageManifest (I13, decision 201)', () => {
 
   it.each(BOTH)('%s: a declared-not-emitted row says why', (_id, a) => {
     const manifest = a.coverage();
-    const unexplained = ['CALL', 'IMPORT', 'CALLS', 'IN_SCOPE', 'REACHING_DEF'].filter((key) => {
+    const unexplained = ['CALL', 'CALLS', 'IN_SCOPE', 'REACHING_DEF'].filter((key) => {
       const d = emits(manifest, key);
       return d?.state !== 'declared-not-emitted' || d.reason.trim() === '';
     });
@@ -178,8 +181,11 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       'public_field_definition',
       'variable_declaration',
     ];
+    // Sprint 85 (decision 203): an IMPORT comes from an import statement or an `export ... from`, and
+    // its DECLARES from the import statement (an export_statement is already a DECLARES source). An
+    // IMPORT mints no SYMBOL, so SYMBOL and DEFINES keep their rows.
     const rows = Object.fromEntries(
-      ['MODULE', 'UNKNOWN', 'TYPE_DECL', 'METHOD', 'PARAM', 'MEMBER']
+      ['MODULE', 'UNKNOWN', 'TYPE_DECL', 'METHOD', 'PARAM', 'MEMBER', 'IMPORT']
         .concat(['SYMBOL', 'DECLARES', 'HAS_PARAM', 'DEFINES'])
         .map((key) => [key, from(key).toSorted(byText)]),
     );
@@ -195,8 +201,9 @@ describe('the CoverageManifest (I13, decision 201)', () => {
         'public_field_definition',
         'variable_declaration',
       ],
+      IMPORT: ['export_statement', 'import_statement'],
       SYMBOL: ['program', ...declared].toSorted(byText),
-      DECLARES: declared.toSorted(byText),
+      DECLARES: [...declared, 'import_statement'].toSorted(byText),
       HAS_PARAM: functionLike.toSorted(byText),
       DEFINES: ['program', ...declared].toSorted(byText),
     });
@@ -216,9 +223,15 @@ describe('the CoverageManifest (I13, decision 201)', () => {
  * Decision 201(b): never silently drop. Each construct the adapter reads and does not emit is a gap,
  * in this order, with the node types it is written as and its tracking id: the decision's list
  * (interface, type alias, enum, namespace/module blocks, anonymous default export, multi-declarator
- * const, decorators, doc comments, calls and imports) and the sprint's own (ambient declarations,
- * destructuring, constructor parameter properties, computed names, index signatures, class
- * expressions, block-nested declarations, class heritage, decision 105's `export type *`).
+ * const, decorators, doc comments, calls) and the sprint's own (ambient declarations, destructuring,
+ * constructor parameter properties, computed names, index signatures, class expressions,
+ * block-nested declarations, class heritage, decision 105's `export type *`). Sprint 85 (decision
+ * 203(c)): the one import row becomes the import forms that give no IMPORT, in its place: an import
+ * in a namespace, module or ambient block (Pass B does not descend one), an import alias (`import a =
+ * N.b`, `export import a = N.b`), a dynamic `import()`, a `require()` call, a type-level `import()`,
+ * a re-export with import attributes (the pinned grammar reads `export ... from 'm' with {..}` as a
+ * labeled statement and an ERROR), and an import statement the grammar could not read (decision
+ * 203(d): never invent, never drop silently).
  */
 const GAPS = [
   ['interface', ['interface_declaration'], 'BMO-45'],
@@ -243,7 +256,17 @@ const GAPS = [
   ['doc comment', ['comment'], 'C-PARSE Q4'],
   ['class heritage', ['class_heritage'], 'BMO-45'],
   ['call site', ['call_expression', 'new_expression'], 'BMO-45'],
-  ['import statement or re-export', ['import_statement', 'export_statement'], 'BMO-45'],
+  [
+    'import in a namespace, module or ambient block',
+    ['import_statement', 'export_statement', 'import_alias'],
+    'BMO-45',
+  ],
+  ['import alias', ['import_alias'], 'BMO-45'],
+  ['dynamic import', ['call_expression'], 'BMO-45'],
+  ['require call', ['call_expression'], 'BMO-45'],
+  ['type-level import', ['call_expression'], 'BMO-45'],
+  ['re-export with import attributes', ['labeled_statement'], 'BMO-45'],
+  ['unreadable import statement', ['import_statement', 'export_statement'], 'BMO-45'],
   ['export type *', ['export_statement'], 'decision 105'],
 ] as const;
 

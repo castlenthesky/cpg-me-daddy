@@ -10,6 +10,8 @@ import type {
   CoverageManifest,
   DeclarationInfo,
   Disposition,
+  ExpressionVerdict,
+  ImportInfo,
   LanguageAdapter,
   MemberInfo,
   MethodInfo,
@@ -582,6 +584,61 @@ function exportedNames(root: SyntaxNode): readonly string[] {
   return names;
 }
 
+// ── Imports (U6b.1b, sprint 85, controller decision 203) ──
+
+/** Namespace, module and ambient blocks: Pass B never descends one (an import there is a gap). */
+const STOP_NODE_TYPES: ReadonlySet<string> = new Set([
+  'internal_module',
+  'module',
+  'ambient_declaration',
+]);
+
+/**
+ * SEAT (sprint 85 RED): the IMPORT an `import_statement` or an `export_statement` with a `source`
+ * gives, or undefined for none. The spec is decision 203 as typescript-imports.test.ts states it:
+ * - the module is the `source` string's text between its quotes, as written (escapes kept, never
+ *   trimmed or normalised); `sourceText` is the module, each binding's `relativeDepth` 0. A source
+ *   that is not a closed quote literal, is empty, holds an ERROR or holds U+0000 gives no IMPORT, and
+ *   so does an ERROR directly in the statement before its source (the grammar can take the next
+ *   line's string as this statement's source). `import x = require('m')` reads its module from the
+ *   `import_require_clause`'s `source`.
+ * - bindings, in source order, each `{ nameNode, nameParts, binding, exported }`: a default import
+ *   `a` is {imported 'default', local a} at `a`, nameParts ['default']; a named import or re-export
+ *   specifier is {imported: its name, local: its alias, else its name} at the name token (I20), a
+ *   string name or alias read as its content, nameParts [imported]; `* as ns`, `import x =
+ *   require(..)` and `export * as ns` bind the whole module {local}, no imported, at the module
+ *   string, nameParts [module]; `export * from` is {imported '*', local '*'} at the module string,
+ *   nameParts ['*']. An ERROR in a clause is no binding; a specifier holding an ERROR, or whose name
+ *   or alias is empty (MISSING) or unreadable, is no binding; the others keep theirs.
+ * - `importedNames`: each binding's imported name, in order (a whole-module binding adds none).
+ *   `alias`: only when there is exactly one binding and it was written with `as` (`b as c`, `* as
+ *   ns`, `export * as ns`); a default import and `import x = require` have none.
+ * - `typeOnly`: the statement's own keywords before its first non-comment named child read `import
+ *   type` / `export type` (unnamedPrefix); an inline `{ type T }` and `import type from` are not.
+ * - `exported`: true for each binding of an `export ... from` (a re-export binds no local name: its
+ *   `local` is the name this module exports, never a name in its scope; sprint 87's call binding
+ *   must not read it as one); false for a plain import, whose export Pass B reads from the file's
+ *   `exportedNames` (PassBInput.exportedNames).
+ * - no binding left: an IMPORT with no name and no binding only for a side-effect form (`import 'm'`,
+ *   `import {} from 'm'`, `export {} from 'm'`); otherwise undefined.
+ */
+function classifyImport(_node: SyntaxNode): ImportInfo | undefined {
+  throw new Error('SEAT: classifyImport is sprint 85 work (U6b.1b, BMO-45)');
+}
+
+/**
+ * REAL: Pass B's question for each node it walks. An import statement or an `export ... from` is
+ * classifyImport's; a namespace, module or ambient block stops the walk; anything else is undefined
+ * (Pass B descends it).
+ */
+function classifyExpression(node: SyntaxNode): ExpressionVerdict | undefined {
+  if (node.type === 'import_statement') return classifyImport(node);
+  if (node.type === 'export_statement') {
+    return node.childForFieldName('source') === null ? undefined : classifyImport(node);
+  }
+  return STOP_NODE_TYPES.has(node.type) ? { emits: 'none', descend: 'stop' } : undefined;
+}
+
 /**
  * The adapter for the `typescript` or the `tsx` grammar: one table, two grammar ids, one SYMBOL
  * language (`typescript`). C-PARSE I5 routes `.tsx` to `tsx` and `.ts`, `.mts`, `.cts` to
@@ -595,6 +652,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     moduleRootType: 'program',
     moduleName,
     classify,
+    classifyExpression,
     exportedNames,
     coverage: (): CoverageManifest => manifest,
   });
