@@ -16,6 +16,9 @@
 // own ts-decl fixture, fixtures/resolver/ts-layered): precision over every line, recall of every
 // declaration line (Pass A's tier; their IMPORT and CALL lines are sprint 85's), ts-decl's whole code
 // tier, and I14 per adapter: python's, typescript's and tsx's rows against their own files.
+// Sprint 85 (U6b.1b, controller decision 203): extract's own ts-imports fixture too; recall of every
+// IMPORT line of a .ts or .tsx file and its DECLARES (rung 10, ts-layered, ts-imports), and
+// ts-imports' whole code tier. Their CALL lines stay sprint 87's, their IMPORTS lines the resolver's.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -32,7 +35,7 @@ const LADDER = join(__dirname, '../../../fixtures/ladder');
 const FIXTURES = join(__dirname, '../test/fixtures');
 const RESOLVER = join(__dirname, '../../../fixtures/resolver');
 /** Extract's own fixtures, named like rungs. */
-const OWN = new Set(['pass-a', 'pass-b', 'ts-decl']);
+const OWN = new Set(['pass-a', 'pass-b', 'ts-decl', 'ts-imports']);
 /** The resolver fixtures with a declaration golden (expected.cpg), named like rungs. */
 const LAYERED = new Set(['ts-layered']);
 /** A rung's directory: a ladder rung, one of extract's own fixtures, or a resolver fixture. */
@@ -195,6 +198,11 @@ const importTier = (w: Fact) =>
   /^file:[^ ]*\.py:/.test(w.key) &&
   (w.head === 'IMPORT' || (w.head === 'DECLARES' && w.key.includes(':IMPORT:')));
 
+/** An import line of a .ts or .tsx file (sprint 85): an IMPORT, or a DECLARES to one. */
+const tsImportTier = (w: Fact) =>
+  /^file:[^ ]*\.(?:ts|tsx|mts|cts):/.test(w.key) &&
+  (w.head === 'IMPORT' || (w.head === 'DECLARES' && w.key.includes(':IMPORT:')));
+
 const PASS_B_EDGES = new Set(['IN_SCOPE', 'REACHING_DEF']);
 /** A local SYMBOL fqn's file (`` `main.py`/helper(). `` -> `main.py`); undefined for an external one. */
 const fqnFile = (fqn: string): string | undefined => /^`((?:[^`]|``)*)`\//.exec(fqn)?.[1];
@@ -266,6 +274,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       '12-tsx-routing/view.tsx ok',
       'ts-decl/broken.ts ok',
       'ts-decl/widget.tsx ok',
+      'ts-imports/forms.ts ok',
+      'ts-imports/view.tsx ok',
       'ts-layered/src/api/routes.ts ok',
       'ts-layered/src/database/db.ts ok',
       'ts-layered/src/main.ts ok',
@@ -316,12 +326,44 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // Counted in the expected files: rung 10 holds 4 nodes, 2 DECLARES and 4 DEFINES (its DECLARES to
     // an IMPORT is sprint 85's); rung 11 4 nodes, 3 DECLARES, 4 DEFINES; rung 12 4 nodes, 2 DECLARES,
     // 4 DEFINES; ts-decl 18 nodes, 9 DECLARES, 5 HAS_PARAM, 11 DEFINES; ts-layered 32 nodes,
-    // 18 DECLARES, 10 HAS_PARAM, 22 DEFINES.
+    // 18 DECLARES, 10 HAS_PARAM, 22 DEFINES. Sprint 85: ts-imports 6 nodes (2 MODULEs, 2 METHODs,
+    // 2 PARAMs), 2 DECLARES, 2 HAS_PARAM, 4 DEFINES.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
-      ['10-ts-import', '11-ts-receiver-call', '12-tsx-routing', 'ts-decl', 'ts-layered'].map(count),
-    ).toEqual([10, 11, 10, 43, 82]);
-    expect(wanted.length).toBe(156);
+      [
+        '10-ts-import',
+        '11-ts-receiver-call',
+        '12-tsx-routing',
+        'ts-decl',
+        'ts-layered',
+        'ts-imports',
+      ].map(count),
+    ).toEqual([10, 11, 10, 43, 82, 14]);
+    expect(wanted.length).toBe(170);
+  });
+
+  it('emits every IMPORT line of a .ts or .tsx file and its DECLARES, with its listed properties (sprint 85)', () => {
+    const wanted = RUNGS.flatMap((rung) =>
+      factsOf(rung)
+        .filter(tsImportTier)
+        .map((w) => ({ rung, w })),
+    );
+    const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
+    expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
+    // Counted in the expected files: rung 10 holds one IMPORT and its DECLARES; ts-layered six (one
+    // in routes.ts, three in main.ts, two in item_service.ts); ts-imports twelve (nine in forms.ts,
+    // three in view.tsx). Rungs 11 and 12 and ts-decl import nothing.
+    const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
+    expect(
+      [
+        '10-ts-import',
+        '11-ts-receiver-call',
+        '12-tsx-routing',
+        'ts-decl',
+        'ts-layered',
+        'ts-imports',
+      ].map(count),
+    ).toEqual([2, 0, 0, 0, 12, 24]);
   });
 
   it('emits every Pass B line of a .py file it can know, with its listed properties (U6a.2-4a)', () => {
@@ -368,6 +410,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ['pass-b', ['calls.py']],
     ['04-local-call', ['main.py']],
     ['ts-decl', ['broken.ts', 'widget.tsx']],
+    ['ts-imports', ['forms.ts', 'view.tsx']],
   ])("is %s's whole code tier, SOURCE_FILE aside, each SYMBOL once", (rung, paths) => {
     const fixture = files().filter((f) => f.rung === rung);
     expect(fixture.map((f) => f.path).toSorted()).toEqual(paths);

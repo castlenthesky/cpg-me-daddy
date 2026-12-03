@@ -60,6 +60,12 @@ export interface PassBInput {
    * walkFile is the only caller and never asks an ERROR root.
    */
   readonly importFallbacks: readonly ImportFallback[];
+  /**
+   * The file's `adapter.exportedNames(root)` (controller decision 203): a MODULE-level import
+   * binding whose `local` is one of them is exported, as Pass A's declarations are; absent means
+   * none.
+   */
+  readonly exportedNames?: ReadonlySet<string>;
 }
 
 /**
@@ -275,7 +281,7 @@ const position = (node: SyntaxNode) => ({
  * `{ variable }`; one edge per (source, CALL, variable).
  */
 export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly ReExport[] {
-  const { request, adapter, moduleId, children, importFallbacks } = input;
+  const { request, adapter, moduleId, children, importFallbacks, exportedNames } = input;
   const { path, revision_id } = request;
 
   const targets = new Map<string, string>();
@@ -356,7 +362,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   decision 166) has this statement as its `statement` (same type, startIndex and endIndex) and
    *   the binding's `local` among its `names`;
    * - a binding of an IMPORT that the MODULE DECLARES (module level, compound blocks included) whose
-   *   `exported` is true is a re-export: its binding joins the file's interfaceHash (decision 94).
+   *   `exported` is true or whose `local` is in `exportedNames` (controller decision 203) is a
+   *   re-export: its binding joins the file's interfaceHash (decision 94).
    */
   function emitImport(node: SyntaxNode, info: ImportInfo, region: Region): void {
     const base = makeNodeId({ form: 'scoped', path, kind: 'IMPORT', scope: region.scope });
@@ -404,7 +411,10 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         importBinding: entry.binding,
         ...(fallbackBinding(entry.binding.local) ? { importFallback: true } : {}),
       });
-      if (region.lexicalContainer.label === 'MODULE' && entry.exported) {
+      if (
+        region.lexicalContainer.label === 'MODULE' &&
+        (entry.exported || exportedNames?.has(entry.binding.local) === true)
+      ) {
         reexports.push(entry.binding);
       }
     }

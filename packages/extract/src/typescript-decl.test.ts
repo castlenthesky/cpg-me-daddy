@@ -704,6 +704,13 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
       fn('e', { name: 'e', signature: 'e()', params_count: 0, exported: true }),
       // A re-export `from` another module names that module's `f`, not this one.
       fn('f', { name: 'f', signature: 'f()', params_count: 0 }),
+      // Sprint 85 (decision 203(b)): the re-export is an IMPORT of `./elsewhere`'s `f`.
+      {
+        id: 'file:main.ts:IMPORT:$root:0',
+        source_text: './elsewhere',
+        imported_names: ['f'],
+        is_type_only: false,
+      },
     ]);
   });
 
@@ -1076,17 +1083,45 @@ describe("C-EXTRACT's invariants on a TypeScript tree", () => {
     ]);
   });
 
-  it('calls and imports give no CALL, IMPORT, CALLS, IMPORTS or ref site: declared, not emitted (I11, I12)', async () => {
+  // Sprint 85 (decision 203(a)): imports are IMPORTs with one import ref site per bound name; calls
+  // still give no CALL, CALLS, IN_SCOPE or call ref site (sprint 87), and no IMPORTS edge (the
+  // resolver's, I11). typescript-imports.test.ts holds the import forms one by one.
+  it('calls give no CALL, CALLS or call ref site; imports give IMPORTs and import sites, no IMPORTS (I11, I12)', async () => {
     const file = await extract(
       "import { x } from './x';\nimport * as y from 'y';\nexport function f() {\n  return x(1) + y.z();\n}\nf();\n",
     );
-    expect(file.nodes.map((n) => n.label)).toEqual(['MODULE', 'METHOD']);
+    expect(file.nodes.map((n) => n.label)).toEqual(['MODULE', 'METHOD', 'IMPORT', 'IMPORT']);
     expect(edges(file)).toEqual([
+      `DECLARES ${MOD} -> file:main.ts:IMPORT:$root:0`,
+      `DECLARES ${MOD} -> file:main.ts:IMPORT:$root:1`,
       `DECLARES ${MOD} -> file:main.ts:METHOD:f`,
       'DEFINES file:main.ts:METHOD:f -> `main.ts`/f().',
       `DEFINES ${MOD} -> \`main.ts\`/`,
     ]);
-    expect(file.refSites).toEqual([]);
+    // `x` is a named import, its site at the name (I20); `* as y` binds the whole module, its site at
+    // the module string (2:19), its name part the module as written.
+    expect(file.refSites).toEqual([
+      {
+        id: 'file:main.ts:IMPORT:$root:0#0',
+        nodeId: 'file:main.ts:IMPORT:$root:0',
+        filePath: 'main.ts',
+        kind: 'import',
+        scope: '$root',
+        position: { row: 0, column: 9 },
+        nameParts: ['x'],
+        importBinding: { module: './x', relativeDepth: 0, imported: 'x', local: 'x' },
+      },
+      {
+        id: 'file:main.ts:IMPORT:$root:1#0',
+        nodeId: 'file:main.ts:IMPORT:$root:1',
+        filePath: 'main.ts',
+        kind: 'import',
+        scope: '$root',
+        position: { row: 1, column: 19 },
+        nameParts: ['y'],
+        importBinding: { module: 'y', relativeDepth: 0, local: 'y' },
+      },
+    ]);
   });
 
   it('an export statement before the declaration it names exports it all the same (I21)', async () => {
