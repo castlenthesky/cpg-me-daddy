@@ -1,16 +1,19 @@
-// SEAT (P109, controller decision 202; ND-14 amendment 2026-12-02): the cpg.graph view as VS Code resolves
+// REAL (P109, controller decision 202; ND-14 amendment 2026-12-02): the cpg.graph view as VS Code resolves
 // it, and the page it shows when no graph is open. Plain node: adapters/webview-transport.ts's graphView
 // wraps GraphViewSlot around VS Code's WebviewView and its `cpg.graph.focus` command.
 
+import { randomBytes } from 'node:crypto';
+import { GRAPH_VIEW } from './cpg-views';
 import type { PanelSurface } from './graph-panel';
 
 /** The command that opens the graph: the idle page's one action runs it (decision 202a). */
 export const OPEN_GRAPH = 'cpg.openGraph';
 
 /**
- * How long a create waits for VS Code to resolve the graph view it focused (decision 202b). VS Code resolves
- * a view well within a second of showing it; the bound is wide so that a slow or loaded machine never
- * sees the error, and a view that never comes still ends the wait.
+ * How long a create waits for VS Code to resolve the graph view it focused (decision 202b). Measured in the
+ * real-host suite (host-tests/graph.test.ts, VS Code 1.148.0 headless, an idle machine): the view was
+ * resolved 77 ms after `cpg.log.focus`, activation included. 15 s is about 200 times that, so a slow or
+ * loaded machine never sees the error, and a view that never comes still ends the wait.
  */
 export const GRAPH_VIEW_RESOLVE_MS = 15_000;
 
@@ -31,6 +34,42 @@ export interface GraphViewSlotOptions {
   readonly after: (ms: number, callback: () => void) => () => void;
 }
 
+interface PendingView {
+  readonly promise: Promise<PanelSurface>;
+  readonly resolve: (surface: PanelSurface) => void;
+  readonly reject: (reason: unknown) => void;
+  readonly cancel: () => void;
+}
+
+const IDLE_STYLE = `
+body {
+  margin: 0;
+  padding: 16px;
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+  color: var(--vscode-foreground);
+}
+p {
+  margin: 0 0 12px;
+  color: var(--vscode-descriptionForeground);
+}
+.action {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 2px;
+  text-decoration: none;
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+.action:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+.action:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+`;
+
 /**
  * The one graph view (decision 202b): it holds the view VS Code resolved last, idle or adopted, from its
  * resolve until VS Code disposes it.
@@ -44,21 +83,61 @@ export interface GraphViewSlotOptions {
  */
 export class GraphViewSlot {
   private readonly options: GraphViewSlotOptions;
+  private view: PanelSurface | undefined;
+  private wait: PendingView | undefined;
 
   constructor(options: GraphViewSlotOptions) {
     this.options = options;
   }
 
   /** VS Code resolved the view: WebviewViewProvider.resolveWebviewView. */
-  resolved(_surface: PanelSurface): Promise<void> | void {
-    throw new Error(
-      `SEAT: GraphViewSlot.resolved (decision 202b) ${String(this.options.resolveMs)}`,
-    );
+  resolved(surface: PanelSurface): Promise<void> | void {
+    this.view = surface;
+    surface.onDidDispose(() => {
+      if (this.view === surface) this.view = undefined;
+    });
+    const { wait } = this;
+    if (wait !== undefined) {
+      this.wait = undefined;
+      wait.cancel();
+      wait.resolve(surface);
+      return undefined;
+    }
+    return this.options.onUnasked(surface);
   }
 
   /** GraphPanelOptions.create: the view VS Code resolved, or the one it resolves next. */
   create(): Promise<PanelSurface> {
-    throw new Error('SEAT: GraphViewSlot.create (decision 202b)');
+    if (this.view !== undefined) {
+      this.view.reveal();
+      return Promise.resolve(this.view);
+    }
+    if (this.wait !== undefined) return this.wait.promise;
+
+    let resolve!: (surface: PanelSurface) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<PanelSurface>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    const cancel = this.options.after(this.options.resolveMs, () => {
+      if (this.wait !== wait) return;
+      this.wait = undefined;
+      reject(
+        new Error(
+          `VS Code did not resolve the ${GRAPH_VIEW} view within ${String(this.options.resolveMs)} ms`,
+        ),
+      );
+    });
+    const wait: PendingView = { promise, resolve, reject, cancel };
+    this.wait = wait;
+    void this.options.focus().then(undefined, (error: unknown) => {
+      if (this.wait !== wait) return;
+      this.wait = undefined;
+      wait.cancel();
+      wait.reject(error);
+    });
+    return promise;
   }
 }
 
@@ -69,5 +148,17 @@ export class GraphViewSlot {
  * It loads nothing.
  */
 export function graphIdleHtml(): string {
-  throw new Error('SEAT: graphIdleHtml (decision 202a)');
+  const nonce = randomBytes(16).toString('base64');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'" />
+  <style nonce="${nonce}">${IDLE_STYLE}</style>
+</head>
+<body>
+  <p>No graph is open; Open Graph indexes this workspace and keeps it current.</p>
+  <a class="action" href="command:${OPEN_GRAPH}">Open Graph</a>
+</body>
+</html>`;
 }

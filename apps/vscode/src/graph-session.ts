@@ -2,7 +2,7 @@
 // the verify scheduler and the panel; extension.ts gives it VS Code. U4.2.2 (BMO-132): one watch keeps the
 // graph current (controller decisions 70 to 74); sprint 26 sends each batch's deltas (decision 83). U6d.2b
 // (BMO-145, controller decision 162): each verify run that is shown also runs `cpg analyze`'s rules. P109
-// (controller decision 202): a graph view VS Code resolves on its own starts nothing (`viewResolved`, SEAT).
+// (controller decision 202): a graph view VS Code resolves on its own starts nothing (`viewResolved`).
 
 import {
   analyze,
@@ -232,7 +232,7 @@ export class GraphSession {
    */
   async openGraph(): Promise<void> {
     this.log.info('cpg.openGraph');
-    const shown = this.options.root === undefined ? undefined : this.panel.show();
+    const shown = this.options.root === undefined ? undefined : this.showPanel();
     await Promise.all([shown, this.watch()]);
   }
 
@@ -244,8 +244,14 @@ export class GraphSession {
    * view is idle until CPG: Open Graph`), whose one action runs cpg.openGraph. Resolves when the view has
    * its page.
    */
-  async viewResolved(_surface: PanelSurface): Promise<void> {
-    throw new Error('SEAT: GraphSession.viewResolved (decision 202a)');
+  async viewResolved(surface: PanelSurface): Promise<void> {
+    if (!this.disposed && this.current?.live === true) {
+      this.log.info('the graph view takes the live graph');
+      await this.panel.adopt(surface);
+      return;
+    }
+    this.log.info('the graph view is idle until CPG: Open Graph');
+    surface.idle();
   }
 
   /**
@@ -295,6 +301,17 @@ export class GraphSession {
     this.current?.stop.abort();
     this.judge?.scheduler.dispose();
     this.host.dispose();
+  }
+
+  /** Shows the panel; a rejection is reported unless deactivated, never rethrown (decision 202b). */
+  private async showPanel(): Promise<void> {
+    try {
+      await this.panel.show();
+    } catch (thrown) {
+      if (!this.disposed) {
+        this.fail(`CPG: cannot show the graph view: ${serializeError(thrown).message}`, thrown);
+      }
+    }
   }
 
   /** A warning for the human, logged first. */

@@ -6,11 +6,11 @@ import * as vscode from 'vscode';
 import type { ViewPage } from '../cpg-views';
 import { GRAPH_VIEW } from '../cpg-views';
 import type { PanelSurface } from '../graph-panel';
-import { GraphViewSlot, OPEN_GRAPH, type GraphViewSlotOptions } from '../graph-view';
+import { graphIdleHtml, GraphViewSlot, OPEN_GRAPH, type GraphViewSlotOptions } from '../graph-view';
 
 /**
  * A graph view as a PanelSurface. The graph page (setHtml) runs with scripts on and `directory` (the page
- * bundle's) as its only localResourceRoots entry (decision 31). The idle page (idle, SEAT, controller
+ * bundle's) as its only localResourceRoots entry (decision 31). The idle page (idle, controller
  * decision 202a) runs no script, may load nothing, and may run one command URI: cpg.openGraph.
  * @public Also loaded from dist by the render-leg spike and tools/extension.test.mjs, which knip cannot see.
  */
@@ -18,10 +18,6 @@ export function viewSurface(
   view: Pick<vscode.WebviewView, 'webview' | 'onDidDispose' | 'show'>,
   directory: string,
 ): PanelSurface {
-  view.webview.options = {
-    enableScripts: true,
-    localResourceRoots: [vscode.Uri.file(directory)],
-  };
   return {
     transport: {
       post(message) {
@@ -38,10 +34,19 @@ export function viewSurface(
       return view.webview.asWebviewUri(vscode.Uri.file(path)).toString();
     },
     setHtml(html) {
+      view.webview.options = {
+        enableScripts: true,
+        localResourceRoots: [vscode.Uri.file(directory)],
+      };
       view.webview.html = html;
     },
     idle() {
-      throw new Error(`SEAT: viewSurface.idle (decision 202a) ${OPEN_GRAPH}`);
+      view.webview.options = {
+        enableScripts: false,
+        enableCommandUris: [OPEN_GRAPH],
+        localResourceRoots: [],
+      };
+      view.webview.html = graphIdleHtml();
     },
     reveal() {
       view.show(true);

@@ -1,6 +1,6 @@
 // REAL (U3.1.1 part 4, BMO-52): the one graph panel (controller decision 38). Plain node: a panel is a
 // PanelSurface, which adapters/webview-transport.ts makes from VS Code's WebviewView (ND-14 part 2). P109
-// (controller decision 202c): `adopt` (SEAT) takes a view VS Code resolved on its own.
+// (controller decision 202c): `adopt` takes a view VS Code resolved on its own.
 
 import { join } from 'node:path';
 import type { Disposable, GraphHost, WebviewTransport } from './contract';
@@ -87,13 +87,14 @@ export class GraphPanel {
    * replaces it: VS Code holds one graph view, so the view it resolved last is the view, and the host leaves
    * the old one for it (attach replaces). The old one's close then changes nothing. No view is left blank.
    */
-  async adopt(_surface: PanelSurface): Promise<void> {
-    throw new Error('SEAT: GraphPanel.adopt (decision 202c)');
+  async adopt(surface: PanelSurface): Promise<void> {
+    await this.take(surface);
   }
 
   private async take(surface: PanelSurface): Promise<void> {
     this.current = surface;
     surface.onDidDispose(() => {
+      if (this.current !== surface) return;
       this.current = undefined;
       this.options.host.detach();
     });
