@@ -36,7 +36,8 @@
     "unicorn/no-new-array": "error",
     "unicorn/throw-new-error": "error"
   },
-  // fixtures/**/ws/** is parser input for the ladder; one file is invalid TypeScript on purpose.
+  // fixtures/**/ws/** is parser input for the ladder, and packages/*/test/fixtures/**/ws/** a
+  // package's own (extract's ts-decl); a file of each is invalid TypeScript on purpose.
   "ignorePatterns": [
     "dist",
     "out",
@@ -44,6 +45,7 @@
     "docs/**",
     ".vscode-test",
     ".debate",
-    "fixtures/**/ws/**"
+    "fixtures/**/ws/**",
+    "packages/*/test/fixtures/**/ws/**"
   ]
 }

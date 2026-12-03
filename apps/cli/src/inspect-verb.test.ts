@@ -17,7 +17,7 @@
 // Expected values come from those sources and the design notes, never from running the code.
 
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -373,7 +373,8 @@ describe('cpg inspect <payload.json|-> (controller decisions 20 and 22)', () => 
   });
 
   it('cpg index --inspect uses the indexed payload count: a page reporting another count still fails', async () => {
-    const root = await workspace();
+    // Sprint 84 (controller ruling): a.txt in place of a.ts, which would add its 4 code nodes (9 sent).
+    const root = await plainWorkspace();
     const l = live(['index', root, '--inspect']);
     await until(() => l.inspector.sent.length >= 2, 'the verification');
     // 5 nodes sent (both tiers, U6a.3-2); the page claims the payload had 1 and drew 1
@@ -562,6 +563,16 @@ async function workspace(config?: string): Promise<string> {
   return root;
 }
 
+/**
+ * Sprint 84 (controller ruling): TS now extracts, so where a test's a.ts was only "a file", its stand-in
+ * is a plain a.txt: a FILE with no language, counted unsupported, with no code tier and no warning.
+ */
+async function plainWorkspace(): Promise<string> {
+  const root = await workspace();
+  await rename(join(root, 'a.ts'), join(root, 'a.txt'));
+  return root;
+}
+
 const INDEXED: IndexReport = {
   root: '/w',
   walk: {
@@ -654,13 +665,15 @@ const passing = (id: VerifyCheckId): CheckResult => ({
 
 describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
   it('the real engine: the report on stdout, the memory payload and its verdict to the inspector', async () => {
-    const root = await workspace();
+    // Sprint 84 (controller ruling): a.txt in place of a.ts: indexed 2 -> 1, unsupported 0 -> 1, and
+    // its FILE is file:a.txt; the written and sent counts stay the filesystem tier's and b.py's.
+    const root = await plainWorkspace();
     const l = live(['index', root, '--inspect']);
     await until(() => l.inspector.sent.length >= 2, 'the graph and the verification');
     // the index report is printed before the picture starts
     expect(l.io.stdout).toEqual([
       `root ${root}`,
-      'files seen=2 indexed=2 excluded=0 unsupported=0 tooLarge=0 failed=0',
+      'files seen=2 indexed=1 excluded=0 unsupported=1 tooLarge=0 failed=0',
       'written nodes=6 edges=4 dryRun=false',
     ]);
     const [graph] = l.inspector.sent;
@@ -670,7 +683,7 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
     expect(graph.payload.nodes.map((n) => n.id).toSorted()).toEqual(
       [
         makeNodeId({ form: 'directory', path: wp('.') }),
-        makeNodeId({ form: 'file', path: wp('a.ts') }),
+        makeNodeId({ form: 'file', path: wp('a.txt') }),
         makeNodeId({ form: 'file', path: wp('b.py') }),
         // U6a.3-2: b.py's MODULE and its module SYMBOL (a SYMBOL's id is its fqn)
         'file:b.py:MODULE:$root',
@@ -701,7 +714,8 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
   });
 
   it('the page reports every node: render-reconciliation pass in a new verification', async () => {
-    const root = await workspace();
+    // Sprint 84 (controller ruling): a.txt in place of a.ts, which would add its 4 code nodes (9 sent).
+    const root = await plainWorkspace();
     const l = live(['index', root, '--inspect']);
     await until(() => l.inspector.sent.length >= 2, 'the verification');
     // both tiers: the root, two FILEs, b.py's MODULE and SYMBOL (U6a.3-2)

@@ -60,10 +60,12 @@ afterEach(async () => {
 });
 
 const CONFIG = 'cpg.config.yaml';
-// The scripted watch's ready carries a real index()'s report (onDisk), so its warning is index()'s:
-// since U6a.3-2 a TypeScript file has no extractor yet (decision 101). Since U6a.3-3 (decision 110
-// reversed) the real watch's ready carries that same report; the panel shows whichever it is given.
-const U6B = 'no extractor for typescript yet (U6b)';
+// The scripted watch's ready carries a real index()'s report (onDisk), so its warning is index()'s.
+// Since U6a.3-3 (decision 110 reversed) the real watch's ready carries that same report; the panel shows
+// whichever it is given. Sprint 84: TS now extracts, so a .ts file no longer warns `no extractor`;
+// controller ruling: where a test used a .ts as "a file", its stand-in is a plain .txt. A plain file is
+// not counted as indexed (walk.filesUnsupported), so a workspace of plain files alone warns this.
+const noFilesIndexed = (root: string): string => `no files indexed under ${root}`;
 const THEME: ThemeSnapshot = { kind: 'dark', nodeColors: {}, defaultNodeColor: '#999999' };
 // U6d.2b (controller decision 162e, stop-list 216): identity-invariants is computed on the panel's payload.
 const ALL_PASS = 'pass pass pass pass pass unavailable';
@@ -690,7 +692,9 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
   });
 
   it('resolves once ready is a graph: an initial snapshot at seq 0, a new epoch, then the warnings', async () => {
-    const root = await directory({ 'a.ts': 'a', 'b.py': 'b' });
+    // Sprint 84 (controller ruling): a.ts became a.txt. With b.py indexed the real report warns nothing,
+    // so ready is given one warning of its own, to keep "then the warnings".
+    const root = await directory({ 'a.txt': 'a', 'b.py': 'b' });
     const s = setUp({ root });
     let done = false;
     const opening = s.session.openGraph().then(() => {
@@ -700,7 +704,7 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
     s.page().send(READY);
     await allMicrotasks();
     expect([done, s.page().graphs]).toEqual([false, []]);
-    await watch.ready();
+    await watch.ready(['ready warns']);
     await opening;
     expect(s.page().posted.map(({ type, epoch }) => `${type}@${String(epoch)}`)).toEqual([
       'theme@0',
@@ -709,14 +713,83 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
     // U6a.3-2: b.py's MODULE `b` and its module SYMBOL, which has no name
     expect([stamps(s.page()), names(s.page().graphs[0])]).toEqual([
       ['1/0'],
-      ['', '.', 'a.ts', 'b', 'b.py'],
+      ['', '.', 'a.txt', 'b', 'b.py'],
     ]);
-    expect(s.log.slice(-2)).toEqual(['graph 1/0', `warning: CPG: ${U6B}`]);
+    expect(s.log.slice(-2)).toEqual(['graph 1/0', 'warning: CPG: ready warns']);
     // Sabotage: the page directory is the one asked for.
     expect([s.panels.length, s.page().html]).toEqual([
       1,
       expect.stringContaining(join(root, 'page', 'graph.js')),
     ]);
+  });
+
+  // Sprint 84 (U6b, controller's request): a TypeScript file has a code tier like a python one, so the
+  // indexed graph the panel is sent holds its MODULE, its METHOD and PARAM, their SYMBOLs and the edges
+  // between them, and nothing is said. Expected values: the sprint brief's facts and walk.ts's contract
+  // (a METHOD's SYMBOL kind is `function` in the MODULE).
+  it("the indexed graph the panel gets holds a .ts file's MODULE and METHOD, and warns nothing", async () => {
+    const text = 'export function f(x: number) { return x; }\n';
+    const root = await directory({ 'f.ts': text });
+    const s = setUp({ root });
+    await s.opened();
+    const graph = s.page().graphs[0];
+    if (graph?.type !== 'graph') throw new Error('the page has no graph');
+    const { nodes, edges } = graph.payload;
+    const node = (id: string): GraphNode | undefined => nodes.find((n) => n.id === id);
+    expect(nodes.map(({ id }) => id).toSorted()).toEqual(
+      [
+        'dir:.',
+        'file:f.ts',
+        'file:f.ts:MODULE:$root',
+        'file:f.ts:METHOD:f',
+        'file:f.ts:PARAM:f.x',
+        '`f.ts`/',
+        '`f.ts`/f().',
+      ].toSorted(),
+    );
+    const revision = sha256(text);
+    expect(node('file:f.ts:MODULE:$root')).toMatchObject({
+      type: 'MODULE',
+      name: 'f',
+      data: { file: 'f.ts', name: 'f', range: '1:0-2:0', revision_id: revision, status: 'ready' },
+    });
+    expect(node('file:f.ts:METHOD:f')).toMatchObject({
+      type: 'METHOD',
+      name: 'f',
+      data: {
+        file: 'f.ts',
+        revision_id: revision,
+        name: 'f',
+        kind: 'function',
+        exported: true,
+        async: false,
+        params_count: 1,
+        signature: 'f(x: number)',
+      },
+    });
+    expect(node('file:f.ts:PARAM:f.x')).toMatchObject({
+      type: 'PARAM',
+      data: { name: 'x', ordinal: 0, type_text: 'number' },
+    });
+    expect(node('`f.ts`/')).toMatchObject({
+      type: 'SYMBOL',
+      data: { fqn: '`f.ts`/', kind: 'module', language: 'typescript' },
+    });
+    expect(node('`f.ts`/f().')).toMatchObject({
+      type: 'SYMBOL',
+      data: { fqn: '`f.ts`/f().', kind: 'function', language: 'typescript' },
+    });
+    expect(edges.map((e) => `${e.type} ${e.source} ${e.target}`).toSorted()).toEqual(
+      [
+        'HAS_ENTRY dir:. file:f.ts',
+        'DEFINES file:f.ts:MODULE:$root `f.ts`/',
+        'DECLARES file:f.ts:MODULE:$root file:f.ts:METHOD:f',
+        'DEFINES file:f.ts:METHOD:f `f.ts`/f().',
+        'HAS_PARAM file:f.ts:METHOD:f file:f.ts:PARAM:f.x',
+        'SOURCE_FILE file:f.ts:MODULE:$root file:f.ts',
+      ].toSorted(),
+    );
+    expect(s.messages).toEqual([]);
   });
 
   // Reworked in sprint 26: a batch is its deltas, not a catch-up snapshot (decision 83).
@@ -760,7 +833,8 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
   });
 
   it('a refresh that throws is said and the watch goes on; the first graph it brings is the initial one', async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): a.ts became a.txt, so ready's warning is noFilesIndexed, not U6b's.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root, inspectFails: (call) => call === 1 || call === 3 });
     const opening = s.session.openGraph();
     const watch = await s.watching(1);
@@ -785,13 +859,14 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
     expect(stamps(s.page())).toEqual(['1/1', '1/5']);
     expect(s.messages).toEqual([
       'error: CPG: the graph refresh failed: disk on fire',
-      `warning: CPG: ${U6B}`,
+      `warning: CPG: ${noFilesIndexed(root)}`,
       'error: CPG: the graph refresh failed: disk on fire',
     ]);
   });
 
   it('closing the panel keeps the graph: verify judges it, and a new panel is sent it', async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): a.ts became a.txt, a FILE with no code tier.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root });
     await s.opened();
     s.page().draw();
@@ -799,72 +874,86 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
     expect(await s.verified()).toBe(NOT_DRAWN);
     await s.session.openGraph();
     s.page(1).send(READY);
-    expect([names(s.page(1).graphs[0]), s.engines.length]).toEqual([['.', 'a.ts'], 1]);
+    expect([names(s.page(1).graphs[0]), s.engines.length]).toEqual([['.', 'a.txt'], 1]);
   });
 });
 
 describe("each batch's deltas reach the panel (decision 83)", () => {
   it('a file, a folder of two files, a delete and a rename, then a rescan: in order, and the store is never read', async () => {
-    const root = await directory({ 'a.ts': 'a', 'gone.ts': 'g', 'old.ts': 'o' });
+    // Sprint 84 (controller ruling): each .ts became a .txt, a FILE with no code tier; ready's warning is
+    // noFilesIndexed (the workspace holds plain files alone), not U6b's.
+    const root = await directory({ 'a.txt': 'a', 'gone.txt': 'g', 'old.txt': 'o' });
     const s = setUp({ root });
     const watch = await s.opened();
-    await writeFile(join(root, 'new.ts'), 'n');
+    await writeFile(join(root, 'new.txt'), 'n');
     await mkdir(join(root, 'lib'));
-    await writeFile(join(root, 'lib', 'x.ts'), 'x');
+    await writeFile(join(root, 'lib', 'x.txt'), 'x');
     await writeFile(join(root, 'lib', 'y.py'), 'y');
-    await rm(join(root, 'gone.ts'));
-    await rm(join(root, 'old.ts'));
-    await writeFile(join(root, 'lib', 'old.ts'), 'o');
-    watch.batch([created('new.ts', 'n')]);
-    watch.batch([folder('lib'), created('lib/x.ts', 'x'), created('lib/y.py', 'y')]);
-    watch.batch([deleted('gone.ts')]);
-    watch.batch([moved('lib/old.ts', 'old.ts', 'o')], 'rescan');
+    await rm(join(root, 'gone.txt'));
+    await rm(join(root, 'old.txt'));
+    await writeFile(join(root, 'lib', 'old.txt'), 'o');
+    watch.batch([created('new.txt', 'n')]);
+    watch.batch([folder('lib'), created('lib/x.txt', 'x'), created('lib/y.py', 'y')]);
+    watch.batch([deleted('gone.txt')]);
+    watch.batch([moved('lib/old.txt', 'old.txt', 'o')], 'rescan');
     await until(() => deltasOf(s.page()).length === 6);
     expect([stamps(s.page()), deltasOf(s.page()), s.inspected]).toEqual([
       ['1/0'],
-      ['1/1 new.ts', '1/2 lib', '1/3 lib/x.ts', '1/4 lib/y.py', '1/5 gone.ts', '1/6 lib/old.ts'],
+      [
+        '1/1 new.txt',
+        '1/2 lib',
+        '1/3 lib/x.txt',
+        '1/4 lib/y.py',
+        '1/5 gone.txt',
+        '1/6 lib/old.txt',
+      ],
       [1],
     ]);
     const held = s.page().picture();
     expect(held.payload.nodes.map((n) => n.name ?? '').toSorted()).toEqual([
       '.',
-      'a.ts',
+      'a.txt',
       'lib',
-      'new.ts',
-      'old.ts',
-      'x.ts',
+      'new.txt',
+      'old.txt',
+      'x.txt',
       'y.py',
     ]);
     s.page().draw();
     expect(await s.verified()).toBe(ALL_PASS);
-    expect([s.reports.at(-1)?.seq, s.messages]).toEqual([6, [`warning: CPG: ${U6B}`]]);
+    expect([s.reports.at(-1)?.seq, s.messages]).toEqual([
+      6,
+      [`warning: CPG: ${noFilesIndexed(root)}`],
+    ]);
   });
 
   it("a gap: one catch-up snapshot at the batch's graph seq instead, the batch's later deltas dropped, the next batch on top", async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): each .ts became a .txt; ready's warning is noFilesIndexed, not U6b's.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root });
     const watch = await s.opened();
-    await writeFile(join(root, 'b.ts'), 'b');
-    watch.gap([created('b.ts', 'b'), TOUCH]);
+    await writeFile(join(root, 'b.txt'), 'b');
+    watch.gap([created('b.txt', 'b'), TOUCH]);
     await until(() => s.page().graphs.length === 2);
-    await writeFile(join(root, 'c.ts'), 'c');
-    watch.batch([created('c.ts', 'c')]);
+    await writeFile(join(root, 'c.txt'), 'c');
+    watch.batch([created('c.txt', 'c')]);
     await until(() => deltasOf(s.page()).length === 1);
     expect([stamps(s.page()), deltasOf(s.page()), s.inspected.length]).toEqual([
       ['1/0', '1/3'],
-      ['1/4 c.ts'],
+      ['1/4 c.txt'],
       2,
     ]);
-    expect(names(s.page().graphs[1])).toEqual(['.', 'a.ts', 'b.ts']);
-    expect(s.messages).toEqual([`warning: CPG: ${U6B}`]);
+    expect(names(s.page().graphs[1])).toEqual(['.', 'a.txt', 'b.txt']);
+    expect(s.messages).toEqual([`warning: CPG: ${noFilesIndexed(root)}`]);
   });
 
   // Round two (R5): the malformed delta is the batch's only one, so no later gap can stand in for it.
   it('a malformed delta (onDelta rejects): the same fallback, and nothing is said', async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): a.ts became a.txt; ready's warning is noFilesIndexed, not U6b's.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root });
     const watch = await s.opened();
-    const clash = delta('a.ts', { addedNodes: [{ id: fileId('a.ts'), type: 'DIRECTORY' }] });
+    const clash = delta('a.txt', { addedNodes: [{ id: fileId('a.txt'), type: 'DIRECTORY' }] });
     watch.batch([clash]);
     await until(() => s.page().graphs.length === 2);
     await allMicrotasks();
@@ -873,7 +962,7 @@ describe("each batch's deltas reach the panel (decision 83)", () => {
       [],
       2,
     ]);
-    expect(s.messages).toEqual([`warning: CPG: ${U6B}`]);
+    expect(s.messages).toEqual([`warning: CPG: ${noFilesIndexed(root)}`]);
   });
 
   // Round two (R13): C-MODEL I-10, a delta at or below the host's seq is already applied: no fallback.
@@ -897,7 +986,8 @@ describe("each batch's deltas reach the panel (decision 83)", () => {
 
   // Round two (R6): the host still holds the replaced watch's graph, at a seq the new deltas follow.
   it("a new watch whose ready refresh failed never lays its deltas on the old watch's graph", async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): each .ts became a .txt, a FILE with no code tier.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root, inspectFails: (call) => call === 2 });
     const first = await s.opened();
     first.fail('gone');
@@ -906,16 +996,17 @@ describe("each batch's deltas reach the panel (decision 83)", () => {
     const second = await s.watching(2);
     await second.ready();
     await reopening;
-    await writeFile(join(root, 'b.ts'), 'b');
-    second.batch([created('b.ts', 'b')]);
+    await writeFile(join(root, 'b.txt'), 'b');
+    second.batch([created('b.txt', 'b')]);
     await until(() => s.page().graphs.length === 2);
     await allMicrotasks();
     expect([stamps(s.page()), deltasOf(s.page())]).toEqual([['1/0', '2/1'], []]);
-    expect(names(s.page().graphs[1])).toEqual(['.', 'a.ts', 'b.ts']);
+    expect(names(s.page().graphs[1])).toEqual(['.', 'a.txt', 'b.txt']);
   });
 
   it("a batch during ready's refresh waits for it: its deltas land on the initial snapshot", async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): a.ts became a.txt, so its FILE delta leaves no MODULE or SYMBOL.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root });
     const opening = s.session.openGraph();
     const watch = await s.watching(1);
@@ -923,8 +1014,8 @@ describe("each batch's deltas reach the panel (decision 83)", () => {
     const held = s.holdInspect();
     void watch.ready();
     await held.reached;
-    // a.ts is still on disk, so the snapshot holds it; the delta after it takes it out.
-    watch.batch([deleted('a.ts')]);
+    // a.txt is still on disk, so the snapshot holds it; the delta after it takes it out.
+    watch.batch([deleted('a.txt')]);
     await allMicrotasks();
     expect(deltasOf(s.page())).toEqual([]);
     held.open();
@@ -932,7 +1023,7 @@ describe("each batch's deltas reach the panel (decision 83)", () => {
     await until(() => deltasOf(s.page()).length === 1);
     expect([stamps(s.page()), deltasOf(s.page()), s.inspected.length]).toEqual([
       ['1/0'],
-      ['1/1 a.ts'],
+      ['1/1 a.txt'],
       1,
     ]);
     expect(
@@ -948,7 +1039,8 @@ describe('a watch that is replaced (decision 71, BMO-121)', () => {
   // Round two (R7, R8, R9): the old refresh is still in flight when the old watch() resolves, one more is
   // queued behind it, and the configuration changes while the old watch ends.
   it('ends before the new one loads anything, and its late refresh never lands', async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): each .ts became a .txt, a FILE with no code tier.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root, holdEnd: true });
     const first = await s.opened();
     const held = s.holdInspect();
@@ -959,7 +1051,7 @@ describe('a watch that is replaced (decision 71, BMO-121)', () => {
     const reopening = s.session.openGraph();
     await allMicrotasks();
     expect(first.signal.aborted).toBe(true);
-    await writeFile(join(root, 'b.ts'), '');
+    await writeFile(join(root, 'b.txt'), '');
     first.end();
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 50);
@@ -977,7 +1069,7 @@ describe('a watch that is replaced (decision 71, BMO-121)', () => {
       [1, 1, 2],
       ['1/0', '2/0'],
     ]);
-    expect(names(s.page().graphs[1])).toEqual(['.', 'a.ts', 'b.ts', CONFIG]);
+    expect(names(s.page().graphs[1])).toEqual(['.', 'a.txt', 'b.txt', CONFIG]);
     expect(s.log.filter((entry) => !entry.includes(': '))).toEqual([
       'connect 1',
       'watch 1',
@@ -1017,7 +1109,8 @@ describe('while a watch is live (decision 72, BMO-109)', () => {
 
   // Round two (review a5): a watch cpg.verify began is joined, and the panel still opens and reveals.
   it('joins a watch cpg.verify began, and still shows the panel', async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): a.ts became a.txt, a FILE with no code tier.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root });
     const requests = [s.session.verify(), s.session.openGraph(), s.session.openGraph()];
     const watch = await s.watching(1);
@@ -1027,7 +1120,7 @@ describe('while a watch is live (decision 72, BMO-109)', () => {
     await Promise.all(requests);
     await until(() => s.reports.length === 1);
     expect([s.engines.length, s.panels.length, s.page().revealed]).toEqual([1, 1, 1]);
-    expect(names(s.page().graphs[0])).toEqual(['.', 'a.ts']);
+    expect(names(s.page().graphs[0])).toEqual(['.', 'a.txt']);
   });
 
   it('after its first graph: only shows the panel, and an edit since comes with the watch', async () => {
@@ -1043,7 +1136,8 @@ describe('while a watch is live (decision 72, BMO-109)', () => {
   });
 
   it('a restored panel is shown at once; it starts a watch when none is live, and none while one is', async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): a.ts became a.txt, a FILE with no code tier.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root });
     const restored = new FakeSurface();
     await s.session.restorePanel(restored);
@@ -1053,7 +1147,7 @@ describe('while a watch is live (decision 72, BMO-109)', () => {
     const first = await s.watching(1);
     await first.ready();
     await until(() => restored.graphs.length === 1);
-    expect(names(restored.graphs[0])).toEqual(['.', 'a.ts']);
+    expect(names(restored.graphs[0])).toEqual(['.', 'a.txt']);
     await s.session.openGraph();
     expect([s.panels.length, restored.revealed, s.engines.length]).toEqual([0, 1, 1]);
     first.fail('gone');
@@ -1169,12 +1263,14 @@ describe('what the watch says (decision 74)', () => {
   });
 
   it('an error event: said; the graph and what judges it stay; the next openGraph starts a new watch', async () => {
-    const root = await directory({ 'a.ts': 'a', 'b.py': 'b' });
+    // Sprint 84 (controller ruling): a.ts became a.txt; with b.py indexed, ready warns nothing, so the
+    // error is the only message (it was the one after U6b's warning).
+    const root = await directory({ 'a.txt': 'a', 'b.py': 'b' });
     const s = setUp({ root });
     const watch = await s.opened();
     watch.fail('disk on fire');
     await until(() => s.closes.length === 1);
-    expect(s.messages.slice(1)).toEqual(['error: CPG: the watch stopped: disk on fire']);
+    expect(s.messages).toEqual(['error: CPG: the watch stopped: disk on fire']);
     expect(s.page().graphs).toHaveLength(1);
     expect(await s.verified()).toBe(NOT_DRAWN);
     const reopening = s.session.openGraph();
@@ -1184,7 +1280,8 @@ describe('what the watch says (decision 74)', () => {
   });
 
   it('a bad configuration, after a watch stopped: names the file, keeps the graph and what judges it', async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): a.ts became a.txt; ready's warning (message 0) is noFilesIndexed.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root });
     (await s.opened()).fail('gone');
     await writeFile(join(root, CONFIG), 'version: 1\nincludes: [x]\n');
@@ -1206,7 +1303,9 @@ describe('what the watch says (decision 74)', () => {
 
   // Round two (review a6): a narrower scope, so a run that clears the graph, or what judges it, shows.
   it('a refused store, after a watch stopped: said, and the graph is still judged as it was indexed', async () => {
-    const root = await directory({ 'a.ts': 'a', 'b.py': 'b' });
+    // Sprint 84 (controller ruling): a.ts became a.txt; with b.py indexed, ready warns nothing, so the
+    // store's error follows the stop alone (it followed U6b's warning and the stop).
+    const root = await directory({ 'a.txt': 'a', 'b.py': 'b' });
     const s = setUp({ root });
     (await s.opened()).fail('gone');
     await writeFile(
@@ -1214,7 +1313,7 @@ describe('what the watch says (decision 74)', () => {
       'version: 1\ninclude: ["nothing.ts"]\nconsumers: { store: falkor }\n',
     );
     await s.session.openGraph();
-    expect(s.messages.slice(2)).toEqual([
+    expect(s.messages.slice(1)).toEqual([
       'error: CPG: cannot open the graph store: cannot open FalkorDB at 127.0.0.1:6382/cpg: no FalkorDB in this test',
     ]);
     expect([s.closes, s.page().graphs.length]).toEqual([[1], 1]);
@@ -1392,19 +1491,21 @@ describe('cpg.rescan (decisions 78, 79)', () => {
 
 describe('cpg.verify', () => {
   it('judges the graph held: one stale revision fails revision-reconciliation alone (E4), until its batch', async () => {
-    const root = await directory({ 'a.ts': 'a', 'b.py': 'b' });
+    // Sprint 84 (controller ruling): a.ts became a.txt, a FILE with no code tier, so the scripted FILE
+    // delta leaves no MODULE at the old revision.
+    const root = await directory({ 'a.txt': 'a', 'b.py': 'b' });
     const s = setUp({ root });
     const watch = await s.opened();
     s.page().draw();
     expect(await s.verified()).toBe(ALL_PASS);
     // Same length, same names: only the bytes differ.
-    await writeFile(join(root, 'a.ts'), 'A');
+    await writeFile(join(root, 'a.txt'), 'A');
     expect(await s.verified()).toBe('pass pass pass pass fail unavailable');
-    expect(s.reports.at(-1)?.checks[4]?.localisedTo).toEqual(['a.ts']);
+    expect(s.reports.at(-1)?.checks[4]?.localisedTo).toEqual(['a.txt']);
     // At once, in place of the debounced run.
     expect(pending(s.timers)).toEqual([]);
     expect(s.page().verifications).toHaveLength(2);
-    watch.batch([changed('a.ts', 'A')]);
+    watch.batch([changed('a.txt', 'A')]);
     await until(() => deltasOf(s.page()).length === 1);
     s.page().draw();
     expect(await s.verified()).toBe(ALL_PASS);
@@ -1464,7 +1565,8 @@ describe('cpg.verify', () => {
   });
 
   it('says so when a run or its report fails, and the next one still runs', async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): a.ts became a.txt; ready's warning (message 0) is noFilesIndexed.
+    const root = await directory({ 'a.txt': 'a' });
     let broken = true;
     const s = setUp({
       root,
@@ -1733,7 +1835,9 @@ describe('analyze when onReport throws (round two, review 2b)', () => {
 
 describe('the page', () => {
   it('opens source through the opener, and shows what went wrong', async () => {
-    const root = await directory({ 'a.ts': 'a', 'b.py': '' });
+    // Sprint 84 (controller ruling): a.ts became a.txt; with b.py indexed, ready warns nothing, so the
+    // three reveal messages are all there is (they followed U6b's warning: 4 messages, now 3).
+    const root = await directory({ 'a.txt': 'a', 'b.py': '' });
     const asked: unknown[] = [];
     const opener: SourceOpener = {
       open: (request) => {
@@ -1743,12 +1847,12 @@ describe('the page', () => {
     };
     const s = setUp({ root, opener });
     await s.opened();
-    for (const id of ['file:a.ts', 'file:b.py', 'dir:.', 'file:nope']) {
+    for (const id of ['file:a.txt', 'file:b.py', 'dir:.', 'file:nope']) {
       s.page().send({ type: 'reveal', nodeId: id });
     }
-    await until(() => s.messages.length === 4);
-    expect(asked).toEqual([{ filePath: 'a.ts' }, { filePath: 'b.py' }]);
-    expect(s.messages.slice(1).toSorted()).toEqual([
+    await until(() => s.messages.length === 3);
+    expect(asked).toEqual([{ filePath: 'a.txt' }, { filePath: 'b.py' }]);
+    expect(s.messages.toSorted()).toEqual([
       'warning: CPG: cannot open b.py: busy',
       'warning: CPG: dir:. has no source location to open',
       'warning: CPG: the graph has no node file:nope',
@@ -1769,7 +1873,8 @@ describe('the page', () => {
 
 describe('deactivation (decision 74)', () => {
   it('aborts the watch at once, says nothing after, cancels the pending verify, and leaves the panel open', async () => {
-    const root = await directory({ 'a.ts': 'a' });
+    // Sprint 84 (controller ruling): a.ts became a.txt; ready's warning is noFilesIndexed, not U6b's.
+    const root = await directory({ 'a.txt': 'a' });
     const s = setUp({ root, holdEnd: true });
     const watch = await s.opened();
     s.session.dispose();
@@ -1783,7 +1888,7 @@ describe('deactivation (decision 74)', () => {
     await until(() => s.answered.length === s.inspected.length);
     await allMicrotasks();
     expect([s.messages, s.closes, stamps(s.page())]).toEqual([
-      [`warning: CPG: ${U6B}`],
+      [`warning: CPG: ${noFilesIndexed(root)}`],
       [],
       ['1/0'],
     ]);
@@ -1868,11 +1973,12 @@ describe('on the real engine and @parcel/watcher', () => {
     'a file written joins the graph and a deleted one leaves it, in one epoch; dispose closes it',
     { timeout: 30_000 },
     async () => {
-      const root = await directory({ 'a.ts': 'a' });
+      // Sprint 84 (controller ruling): each .ts became a .txt, a FILE with no code tier.
+      const root = await directory({ 'a.txt': 'a' });
       const s = setUp({ root, real: true });
       await s.session.openGraph();
       s.page().send(READY);
-      expect(names(s.page().graphs[0])).toEqual(['.', 'a.ts']);
+      expect(names(s.page().graphs[0])).toEqual(['.', 'a.txt']);
       // Sprint 26: the page is sent one graph, then each batch's deltas (decision 83).
       const held = (): string[] =>
         s
@@ -1880,11 +1986,11 @@ describe('on the real engine and @parcel/watcher', () => {
           .picture()
           .payload.nodes.map((n) => n.name ?? '')
           .toSorted();
-      await writeFile(join(root, 'b.ts'), 'b');
-      await until(() => held().includes('b.ts'), 10_000);
-      await rm(join(root, 'a.ts'));
-      await until(() => !held().includes('a.ts'), 10_000);
-      expect([held(), s.page().graphs.length]).toEqual([['.', 'b.ts'], 1]);
+      await writeFile(join(root, 'b.txt'), 'b');
+      await until(() => held().includes('b.txt'), 10_000);
+      await rm(join(root, 'a.txt'));
+      await until(() => !held().includes('a.txt'), 10_000);
+      expect([held(), s.page().graphs.length]).toEqual([['.', 'b.txt'], 1]);
       const sent = s.page().posted.filter((m) => m.type === 'graph' || m.type === 'graph-delta');
       const seen = sent.map((m) => stamp(m).split('/').map(Number));
       expect([...new Set(seen.map(([epoch]) => epoch))]).toEqual([1]);

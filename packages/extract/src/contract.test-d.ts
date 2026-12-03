@@ -17,6 +17,7 @@ import type {
   BuiltinTarget,
   CallInfo,
   ClassScope,
+  ConstructGap,
   ContainerKind,
   CoverageManifest,
   DeclarationInfo,
@@ -81,6 +82,18 @@ describe('I13: the CoverageManifest is total over 14 labels and 15 edge types', 
   it('its records are keyed by every label and every edge type', () => {
     expectTypeOf<keyof CoverageManifest['nodes']>().toEqualTypeOf<NodeLabel>();
     expectTypeOf<keyof CoverageManifest['edges']>().toEqualTypeOf<EdgeType>();
+  });
+
+  // Controller decision 201(b) (sprint 84): the constructs read and not emitted, optional and
+  // read-only; python declares none.
+  it('may list construct gaps, each with its node types, reason and tracking id', () => {
+    expectTypeOf<CoverageManifest['gaps']>().toEqualTypeOf<readonly ConstructGap[] | undefined>();
+    expectTypeOf<ConstructGap>().toEqualTypeOf<{
+      readonly construct: string;
+      readonly nodeTypes: readonly string[];
+      readonly reason: string;
+      readonly trackingId: string;
+    }>();
   });
 
   it('a manifest that leaves one out does not compile', () => {
@@ -197,6 +210,11 @@ describe('the language adapter', () => {
   it('has the contract members, the expression half optional', () => {
     expectTypeOf<LanguageAdapter['moduleName']>().toEqualTypeOf<(path: WorkspacePath) => string>();
     expectTypeOf<LanguageAdapter['coverage']>().toEqualTypeOf<() => CoverageManifest>();
+    // Controller decision 201 (sprint 84): the names a file exports by a statement that declares
+    // nothing (TypeScript's `export { a }`), asked once per file.
+    expectTypeOf<LanguageAdapter['exportedNames']>().toEqualTypeOf<
+      ((root: SyntaxNode) => readonly string[] | undefined) | undefined
+    >();
     expectTypeOf<LanguageAdapter['classifyExpression']>().toEqualTypeOf<
       ((node: SyntaxNode) => ExpressionVerdict | undefined) | undefined
     >();

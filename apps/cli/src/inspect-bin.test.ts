@@ -211,7 +211,9 @@ describe('cpg inspect through the built bin', () => {
 async function indexInspect() {
   const ws = await tmp();
   await mkdir(join(ws, '.git'));
-  await writeFile(join(ws, 'a.ts'), 'export const a = 1;\n');
+  // Sprint 84 (controller ruling): TS now extracts, and a.ts here was only "a file" (it would add its
+  // replace-file: nodes=11 edges=8), so its stand-in is a plain a.txt: a FILE row, no code tier.
+  await writeFile(join(ws, 'a.txt'), 'export const a = 1;\n');
   // U6a.2-3: a comment only, so b.py's code tier stays one MODULE (Pass A would add a MEMBER)
   await writeFile(join(ws, 'b.py'), '# b = 2\n');
   const run = await cpg(['index', ws, '--inspect'], ws);

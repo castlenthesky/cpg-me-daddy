@@ -28,14 +28,18 @@ const run = (args, env = {}) =>
     encoding: 'utf8',
   });
 const loc = (text) => (text.length === 0 ? 0 : text.split('\n').length);
-const pyFiles = (dir) =>
+/** Sprint 84 (U6b.1a): TypeScript and TSX files are adapter files too (C-PARSE I5's extensions). */
+const ADAPTER_FILE = /\.(?:py|ts|tsx|mts|cts)$/;
+const adapterFiles = (dir) =>
   readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((d) => d.isFile() && d.name.endsWith('.py'))
+    .filter((d) => d.isFile() && ADAPTER_FILE.test(d.name))
     .map((d) => join(d.parentPath, d.name));
 
 /**
  * U6a.2-3, U6a.2-4a and BMO-134: the code tier's nodes in the ladder, from its hand-written answer: the
  * [structural] node lines of python files whose label Pass A or Pass B (calls and imports) emits.
+ * Sprint 84 (U6b.1a, controller decision 201(a)): and of TypeScript and TSX files, declarations only
+ * (their CALL and IMPORT lines are sprint 85's).
  */
 const EMITTED = new Set([
   'MODULE',
@@ -56,7 +60,10 @@ function codeNodes(ladder) {
       const header = /^\[(\w+)\]$/.exec(line);
       if (header) section = header[1];
       const [label = '', id = ''] = line.split(/\s+/);
-      if (!header && section === 'structural' && EMITTED.has(label) && /\.py:/.test(id)) count += 1;
+      if (header || section !== 'structural' || !EMITTED.has(label)) continue;
+      if (/\.py:/.test(id)) count += 1;
+      else if (/\.(?:ts|tsx|mts|cts):/.test(id) && label !== 'CALL' && label !== 'IMPORT')
+        count += 1;
     }
   }
   return count;
@@ -86,10 +93,10 @@ const lines = (text) => text.split('\n').filter((line) => line !== '');
 
 describe('check-sparsity on the ladder through the built bin', () => {
   it(
-    'passes: one summary line of the code tier over every python file',
+    'passes: one summary line of the code tier over every adapter file',
     { timeout: 120_000 },
     () => {
-      const files = pyFiles(LADDER);
+      const files = adapterFiles(LADDER);
       const total = files.reduce((sum, f) => sum + loc(readFileSync(f, 'utf8')), 0);
       const nodes = codeNodes(LADDER);
       const r = run([]);
@@ -98,8 +105,10 @@ describe('check-sparsity on the ladder through the built bin', () => {
         `check-sparsity: ${nodes} nodes / ${total} LOC = ${(nodes / total).toFixed(3)} n/LOC over ${files.length} files (bar 1.5)`,
       ]);
       // 33 Pass A lines, the 6 CALL lines of rungs 04 (2), 06 (1), 07 (1) and 08 (2), the IMPORT
-      // lines of rungs 06 and 07 (BMO-134), and rung 13's 2 MODULE, 3 TYPE_DECL and 1 IMPORT.
-      expect([files.length, nodes]).toEqual([14, 47]);
+      // lines of rungs 06 and 07 (BMO-134), and rung 13's 2 MODULE, 3 TYPE_DECL and 1 IMPORT. Sprint
+      // 84: and 5 TS files' 12 declarations: rung 10's 2 MODULEs and 2 METHODs, rung 11's MODULE,
+      // TYPE_DECL and 2 METHODs, rung 12's 2 MODULEs and 2 METHODs.
+      expect([files.length, nodes]).toEqual([19, 59]);
     },
   );
 
@@ -127,7 +136,7 @@ describe('check-sparsity on the ladder through the built bin', () => {
       const options = `${BASE_ENV.NODE_OPTIONS ?? ''} --require ${hide}`.trim();
       const r = run([], { NODE_OPTIONS: options });
       expect(r.status).toBe(1);
-      const named = pyFiles(LADDER).map(
+      const named = adapterFiles(LADDER).map(
         (f) => `check-sparsity: ${LADDER}/${relative(LADDER, f)}: no code-tier nodes`,
       );
       // round two (review 17): in the report's file order, which is path order (C-CLI IndexReport)
@@ -165,14 +174,16 @@ describe('check-sparsity on a written report (--report)', () => {
     ]);
   });
 
+  // Sprint 84 (U6b.1a): web.js stands for the file with no adapter (was web.ts, an adapter file now).
+  // FLAGGED: the JS decision after sprint 86 changes this case.
   it('a dense file only warns, and files without an adapter are ignored', () => {
     const long = 'x = 1\n'.repeat(39);
     const c = corpus(
-      { 'gen.py': 'a\nb\nc\n', 'lib/big.py': long, 'web.ts': 't', 'notes.txt': 'n' },
-      { 'gen.py': 8, 'lib/big.py': 2, 'web.ts': 900 },
+      { 'gen.py': 'a\nb\nc\n', 'lib/big.py': long, 'web.js': 't', 'notes.txt': 'n' },
+      { 'gen.py': 8, 'lib/big.py': 2, 'web.js': 900 },
     );
     const r = run([c.root, '--report', c.report]);
-    // gen.py 8 / 4 = 2.000 warns; corpus (8 + 2) / (4 + 40) = 0.227; web.ts is not counted
+    // gen.py 8 / 4 = 2.000 warns; corpus (8 + 2) / (4 + 40) = 0.227; web.js is not counted
     expect([r.status, lines(r.stdout), lines(r.stderr)]).toEqual([
       0,
       ['check-sparsity: 10 nodes / 44 LOC = 0.227 n/LOC over 2 files (bar 1.5)'],
@@ -182,7 +193,8 @@ describe('check-sparsity on a written report (--report)', () => {
 
   it('vacuity: an adapter file with no nodes fails, and so does a corpus with no adapter file', () => {
     const half = corpus({ 'a.py': 'a', 'b/c.py': 'c' }, { 'a.py': 0, 'b/c.py': 1 });
-    const none = corpus({ 'x.ts': 'x' }, { 'x.ts': 3 });
+    // Sprint 84: x.js is the file with no adapter (was x.ts). FLAGGED: the JS decision after sprint 86.
+    const none = corpus({ 'x.js': 'x' }, { 'x.js': 3 });
     const h = run([half.root, '--report', half.report]);
     const n = run([none.root, '--report', none.report]);
     expect([h.status, lines(h.stderr)]).toEqual([
@@ -192,6 +204,22 @@ describe('check-sparsity on a written report (--report)', () => {
     expect([n.status, lines(n.stderr)]).toEqual([
       1,
       [`check-sparsity: ${none.root}: no adapter files`],
+    ]);
+  });
+
+  // Sprint 84 (U6b.1a, C-EXTRACT I15): a TypeScript or TSX file is an adapter file, whichever of C-PARSE
+  // I5's extensions it has.
+  it('counts .ts, .tsx, .mts and .cts files', () => {
+    const c = corpus(
+      { 'a.ts': 'a\n', 'b.tsx': 'b\nc\n', 'c.mts': 'c', 'd.cts': 'd' },
+      { 'a.ts': 1, 'b.tsx': 2, 'c.mts': 1, 'd.cts': 1 },
+    );
+    const r = run([c.root, '--report', c.report]);
+    // LOC 2, 3, 1, 1: no file over the bar; the corpus is 5 / 7
+    expect([r.status, lines(r.stdout), lines(r.stderr)]).toEqual([
+      0,
+      ['check-sparsity: 5 nodes / 7 LOC = 0.714 n/LOC over 4 files (bar 1.5)'],
+      [],
     ]);
   });
 

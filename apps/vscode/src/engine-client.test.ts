@@ -70,7 +70,9 @@ const REPORT: IndexReport = {
   durationMs: 12.5,
   dryRun: false,
   interrupted: false,
-  warnings: ['no extractor for typescript yet (U6b)'],
+  warnings: [
+    'no extractor for typescript (C-PARSE Q2: parseable, not extractable): FILE tier only',
+  ],
   target: null,
   consumers: ['memory'],
 };

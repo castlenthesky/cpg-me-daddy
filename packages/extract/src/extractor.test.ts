@@ -13,6 +13,7 @@ import type {
 } from './contract';
 import { createExtractor, extractFile } from './extractor';
 import { pythonAdapter } from './python';
+import { tsxAdapter, typeScriptAdapter } from './typescript';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 function wsPath(value: string): WorkspacePath {
@@ -75,18 +76,23 @@ const STATEMENTS = [
 const THREE = fake('module', [0, 0], [6, 0], STATEMENTS);
 
 describe('Extractor surface (decision 96)', () => {
-  it('extracts python only, under one contract version', () => {
+  // Sprint 84 (U6b.1a, controller decision 201): python, typescript and tsx, each with its adapter's
+  // manifest; javascript is the grammar that parses and has no adapter (C-PARSE Q2), so it is the I25
+  // case now.
+  it('extracts python, typescript and tsx, under one contract version', () => {
     const extractor = createExtractor();
-    expect(extractor.grammars).toEqual(['python']);
+    expect(extractor.grammars).toEqual(['python', 'typescript', 'tsx']);
     expect(extractor.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
     expect(extractor.coverage('python')).toBe(pythonAdapter.coverage());
+    expect(extractor.coverage('typescript')).toBe(typeScriptAdapter.coverage());
+    expect(extractor.coverage('tsx')).toBe(tsxAdapter.coverage());
   });
 
   it('has no CoverageManifest for a grammar it cannot extract', () => {
-    expect(() => createExtractor().coverage('typescript')).toThrow(/typescript/);
+    expect(() => createExtractor().coverage('javascript')).toThrow(/javascript/);
   });
 
-  it.each(['typescript', 'tsx', 'javascript', 'ruby', '', 'toString', '__proto__', 'constructor'])(
+  it.each(['javascript', 'ruby', '', 'toString', '__proto__', 'constructor'])(
     'fails grammar-unsupported for %j, never an empty ok (I25)',
     (grammarId) => {
       const root = fake('program', [0, 0], [1, 0]);
@@ -98,10 +104,10 @@ describe('Extractor surface (decision 96)', () => {
   );
 
   it('checks the grammar before the path', () => {
-    const forged = Object.assign(request({ grammarId: 'typescript' }), { path: '/abs/main.ts' });
+    const forged = Object.assign(request({ grammarId: 'javascript' }), { path: '/abs/main.js' });
     expect(errorOf(createExtractor().extract(forged))).toEqual({
       code: 'grammar-unsupported',
-      path: '/abs/main.ts',
+      path: '/abs/main.js',
     });
   });
 });

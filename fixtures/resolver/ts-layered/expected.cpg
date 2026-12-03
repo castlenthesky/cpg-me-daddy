@@ -1,0 +1,109 @@
+# fixtures/resolver/ts-layered: python-layered's shape in TypeScript (U6b.1a, sprint 84, BMO-45):
+# src/main.ts uses src/api/routes.ts, which uses src/services/item_service.ts, which uses
+# src/database/db.ts. Written by hand from ws/ in the ladder's format (fixtures/ladder/README.md):
+# the declaration tier, checked by packages/extract/src/ladder.test.ts (precision against every line,
+# recall of every line here). A line states a fact of the source; facts no stage of this sprint
+# produces are not listed yet: the IMPORT and CALL lines (sprint 85), and the cross-file references,
+# which sprint 86 adds as expected.tsv, the resolver harness's golden (the harness reads only a
+# fixture that holds one, so this one is not a harness fixture yet).
+# Not listed, by controller decision 201(b): `interface Row` and `type Handler`. C-SCHEMA's
+# TYPE_DECL.kind admits interface and type_alias, and emitting them is an owner decision.
+# Rules shown: an exported declaration's range spans its export_statement (decision 106); a class
+# member is never exported; a field's range ends before its `;`; an arrow bound to one const is a
+# METHOD of kind lambda_named (decision 201(a)), an arrow held by a class field is that field's MEMBER;
+# a local variable in a METHOD body is no MEMBER (decision 193 (4)); a MODULE's name is its path
+# without the extension. Signatures hold spaces, so they are not written here (typescript-decl.test.ts
+# pins them).
+
+[structural]
+MODULE file:src/database/db.ts:MODULE:$root name=src/database/db range=1:0-21:0
+TYPE_DECL file:src/database/db.ts:TYPE_DECL:Database name=Database kind=class exported=true structural=true range=6:0-20:1 name_range=6:13-6:21
+MEMBER file:src/database/db.ts:MEMBER:Database.rows name=rows type_text=Row[] range=7:2-7:35 name_range=7:19-7:23
+METHOD file:src/database/db.ts:METHOD:Database.connect name=connect kind=method params_count=1 exported=false async=false range=9:2-9:32 name_range=9:2-9:9
+PARAM file:src/database/db.ts:PARAM:Database.connect.path name=path ordinal=0 type_text=string range=9:10-9:22
+METHOD file:src/database/db.ts:METHOD:Database.insert name=insert kind=method params_count=1 exported=false async=false range=11:2-15:3 name_range=11:2-11:8
+PARAM file:src/database/db.ts:PARAM:Database.insert.name name=name ordinal=0 type_text=string range=11:9-11:21
+METHOD file:src/database/db.ts:METHOD:Database.all name=all kind=method params_count=0 exported=false async=false range=17:2-19:3 name_range=17:2-17:5
+DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:TYPE_DECL:Database
+DECLARES file:src/database/db.ts:TYPE_DECL:Database -> file:src/database/db.ts:MEMBER:Database.rows
+DECLARES file:src/database/db.ts:TYPE_DECL:Database -> file:src/database/db.ts:METHOD:Database.connect
+DECLARES file:src/database/db.ts:TYPE_DECL:Database -> file:src/database/db.ts:METHOD:Database.insert
+DECLARES file:src/database/db.ts:TYPE_DECL:Database -> file:src/database/db.ts:METHOD:Database.all
+HAS_PARAM file:src/database/db.ts:METHOD:Database.connect -> file:src/database/db.ts:PARAM:Database.connect.path
+HAS_PARAM file:src/database/db.ts:METHOD:Database.insert -> file:src/database/db.ts:PARAM:Database.insert.name
+SOURCE_FILE file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts
+
+MODULE file:src/services/item_service.ts:MODULE:$root name=src/services/item_service range=1:0-21:0
+TYPE_DECL file:src/services/item_service.ts:TYPE_DECL:ItemService name=ItemService kind=class exported=true structural=true range=4:0-18:1 name_range=4:13-4:24
+MEMBER file:src/services/item_service.ts:MEMBER:ItemService.db name=db type_text=Database range=5:2-5:31 name_range=5:19-5:21
+METHOD file:src/services/item_service.ts:METHOD:ItemService.constructor name=constructor kind=constructor params_count=1 exported=false async=false range=7:2-9:3 name_range=7:2-7:13
+PARAM file:src/services/item_service.ts:PARAM:ItemService.constructor.db name=db ordinal=0 type_text=Database range=7:14-7:26
+METHOD file:src/services/item_service.ts:METHOD:ItemService.create name=create kind=method params_count=2 exported=false async=true range=11:2-13:3 name_range=11:8-11:14
+PARAM file:src/services/item_service.ts:PARAM:ItemService.create.name name=name ordinal=0 type_text=string range=11:15-11:27
+PARAM file:src/services/item_service.ts:PARAM:ItemService.create.tags name=tags ordinal=1 type_text=string[] default=[] range=11:29-11:48
+METHOD file:src/services/item_service.ts:METHOD:ItemService.list name=list kind=method params_count=0 exported=false async=false range=15:2-17:3 name_range=15:2-15:6
+METHOD file:src/services/item_service.ts:METHOD:greet name=greet kind=lambda_named params_count=1 exported=true async=false range=20:0-20:64 name_range=20:13-20:18
+PARAM file:src/services/item_service.ts:PARAM:greet.name name=name ordinal=0 type_text=string range=20:22-20:34
+DECLARES file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts:TYPE_DECL:ItemService
+DECLARES file:src/services/item_service.ts:TYPE_DECL:ItemService -> file:src/services/item_service.ts:MEMBER:ItemService.db
+DECLARES file:src/services/item_service.ts:TYPE_DECL:ItemService -> file:src/services/item_service.ts:METHOD:ItemService.constructor
+DECLARES file:src/services/item_service.ts:TYPE_DECL:ItemService -> file:src/services/item_service.ts:METHOD:ItemService.create
+DECLARES file:src/services/item_service.ts:TYPE_DECL:ItemService -> file:src/services/item_service.ts:METHOD:ItemService.list
+DECLARES file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts:METHOD:greet
+HAS_PARAM file:src/services/item_service.ts:METHOD:ItemService.constructor -> file:src/services/item_service.ts:PARAM:ItemService.constructor.db
+HAS_PARAM file:src/services/item_service.ts:METHOD:ItemService.create -> file:src/services/item_service.ts:PARAM:ItemService.create.name
+HAS_PARAM file:src/services/item_service.ts:METHOD:ItemService.create -> file:src/services/item_service.ts:PARAM:ItemService.create.tags
+HAS_PARAM file:src/services/item_service.ts:METHOD:greet -> file:src/services/item_service.ts:PARAM:greet.name
+SOURCE_FILE file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts
+
+MODULE file:src/api/routes.ts:MODULE:$root name=src/api/routes range=1:0-22:0
+TYPE_DECL file:src/api/routes.ts:TYPE_DECL:ItemAPI name=ItemAPI kind=class exported=true structural=true range=5:0-17:1 name_range=5:13-5:20
+MEMBER file:src/api/routes.ts:MEMBER:ItemAPI.service name=service type_text=ItemService range=6:2-6:39 name_range=6:19-6:26
+METHOD file:src/api/routes.ts:METHOD:ItemAPI.constructor name=constructor kind=constructor params_count=1 exported=false async=false range=8:2-10:3 name_range=8:2-8:13
+PARAM file:src/api/routes.ts:PARAM:ItemAPI.constructor.service name=service ordinal=0 type_text=ItemService range=8:14-8:34
+MEMBER file:src/api/routes.ts:MEMBER:ItemAPI.createItem name=createItem range=12:2-12:79 name_range=12:2-12:12
+METHOD file:src/api/routes.ts:METHOD:ItemAPI.getItems name=getItems kind=method params_count=0 exported=false async=false range=14:2-16:3 name_range=14:2-14:10
+METHOD file:src/api/routes.ts:METHOD:route name=route kind=function params_count=2 exported=true async=false range=19:0-21:1 name_range=19:16-19:21
+PARAM file:src/api/routes.ts:PARAM:route.api name=api ordinal=0 type_text=ItemAPI range=19:22-19:34
+PARAM file:src/api/routes.ts:PARAM:route.path name=path ordinal=1 type_text=string range=19:36-19:48
+DECLARES file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts:TYPE_DECL:ItemAPI
+DECLARES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> file:src/api/routes.ts:MEMBER:ItemAPI.service
+DECLARES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> file:src/api/routes.ts:METHOD:ItemAPI.constructor
+DECLARES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> file:src/api/routes.ts:MEMBER:ItemAPI.createItem
+DECLARES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> file:src/api/routes.ts:METHOD:ItemAPI.getItems
+DECLARES file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts:METHOD:route
+HAS_PARAM file:src/api/routes.ts:METHOD:ItemAPI.constructor -> file:src/api/routes.ts:PARAM:ItemAPI.constructor.service
+HAS_PARAM file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:PARAM:route.api
+HAS_PARAM file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:PARAM:route.path
+SOURCE_FILE file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts
+
+MODULE file:src/main.ts:MODULE:$root name=src/main range=1:0-14:0
+METHOD file:src/main.ts:METHOD:main name=main kind=function params_count=1 exported=true async=true range=5:0-11:1 name_range=5:22-5:26
+PARAM file:src/main.ts:PARAM:main.argv name=argv ordinal=0 type_text=string[] range=5:27-5:41
+DECLARES file:src/main.ts:MODULE:$root -> file:src/main.ts:METHOD:main
+HAS_PARAM file:src/main.ts:METHOD:main -> file:src/main.ts:PARAM:main.argv
+SOURCE_FILE file:src/main.ts:MODULE:$root -> file:src/main.ts
+
+[symbols]
+DEFINES file:src/database/db.ts:MODULE:$root -> `src/database/db.ts`/
+DEFINES file:src/database/db.ts:TYPE_DECL:Database -> `src/database/db.ts`/Database#
+DEFINES file:src/database/db.ts:MEMBER:Database.rows -> `src/database/db.ts`/Database#rows.
+DEFINES file:src/database/db.ts:METHOD:Database.connect -> `src/database/db.ts`/Database#connect().
+DEFINES file:src/database/db.ts:METHOD:Database.insert -> `src/database/db.ts`/Database#insert().
+DEFINES file:src/database/db.ts:METHOD:Database.all -> `src/database/db.ts`/Database#all().
+DEFINES file:src/services/item_service.ts:MODULE:$root -> `src/services/item_service.ts`/
+DEFINES file:src/services/item_service.ts:TYPE_DECL:ItemService -> `src/services/item_service.ts`/ItemService#
+DEFINES file:src/services/item_service.ts:MEMBER:ItemService.db -> `src/services/item_service.ts`/ItemService#db.
+DEFINES file:src/services/item_service.ts:METHOD:ItemService.constructor -> `src/services/item_service.ts`/ItemService#constructor().
+DEFINES file:src/services/item_service.ts:METHOD:ItemService.create -> `src/services/item_service.ts`/ItemService#create().
+DEFINES file:src/services/item_service.ts:METHOD:ItemService.list -> `src/services/item_service.ts`/ItemService#list().
+DEFINES file:src/services/item_service.ts:METHOD:greet -> `src/services/item_service.ts`/greet().
+DEFINES file:src/api/routes.ts:MODULE:$root -> `src/api/routes.ts`/
+DEFINES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> `src/api/routes.ts`/ItemAPI#
+DEFINES file:src/api/routes.ts:MEMBER:ItemAPI.service -> `src/api/routes.ts`/ItemAPI#service.
+DEFINES file:src/api/routes.ts:METHOD:ItemAPI.constructor -> `src/api/routes.ts`/ItemAPI#constructor().
+DEFINES file:src/api/routes.ts:MEMBER:ItemAPI.createItem -> `src/api/routes.ts`/ItemAPI#createItem.
+DEFINES file:src/api/routes.ts:METHOD:ItemAPI.getItems -> `src/api/routes.ts`/ItemAPI#getItems().
+DEFINES file:src/api/routes.ts:METHOD:route -> `src/api/routes.ts`/route().
+DEFINES file:src/main.ts:MODULE:$root -> `src/main.ts`/
+DEFINES file:src/main.ts:METHOD:main -> `src/main.ts`/main().

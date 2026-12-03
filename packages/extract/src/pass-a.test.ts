@@ -1103,3 +1103,86 @@ describe('an ERROR root is a MODULE and one UNKNOWN (decision 116)', () => {
     ]);
   });
 });
+
+// Controller decision 201 (sprint 84): the optional `LanguageAdapter.exportedNames` (TypeScript's
+// `export { a }`, `export default a;`). Contract (contract.ts): Pass A asks it once per file, never for
+// an ERROR root, and a MODULE-level TYPE_DECL or METHOD whose name it lists is `exported: true`; what
+// the adapter said otherwise stands, a class body's declarations keep the adapter's answer, a METHOD
+// body's stay false (decision 193 (4)), and a MEMBER has no `exported` at all.
+describe('names a file exports by a statement that declares nothing (exportedNames)', () => {
+  const fnA = n('function_definition', [0, 0], [0, 10]);
+  const methA = n('function_definition', [2, 4], [2, 14]);
+  const classBody = n('block', [2, 4], [2, 14], [methA]);
+  const clsB = n('class_definition', [1, 0], [2, 14], [classBody]);
+  const memA = n('expression_statement', [3, 0], [3, 5]);
+  const fnC = n('function_definition', [4, 0], [4, 10]);
+  const inner = n('function_definition', [6, 4], [6, 14]);
+  const outerBody = n('block', [6, 4], [6, 14], [inner]);
+  const outer = n('function_definition', [5, 0], [6, 14], [outerBody]);
+  const root = n('module', [0, 0], [7, 0], [fnA, clsB, memA, fnC, outer]);
+  const table = new Map<SyntaxNode, DeclarationInfo>([
+    [fnA, method('a', { exported: false })],
+    [clsB, typeDecl('B', classBody, { exported: false })],
+    [methA, method('a', { exported: false })],
+    [memA, member('a')],
+    [fnC, method('c', { exported: true })],
+    [outer, method('outer', { exported: false, body: outerBody })],
+    [inner, method('a', { exported: false })],
+  ]);
+  const exporting = () => {
+    const asked: SyntaxNode[] = [];
+    const adapter: LanguageAdapter = {
+      ...scripted(table).adapter,
+      exportedNames: (node) => {
+        asked.push(node);
+        return ['a', 'B', 'not-declared'];
+      },
+    };
+    return { adapter, asked };
+  };
+
+  it('marks the MODULE-level TYPE_DECL and METHOD it names exported, and nothing else', () => {
+    const { adapter, asked } = exporting();
+    const file = ok(extractFile(req(root), adapter));
+    expect(file.nodes.map((x) => [x.id, x.properties['exported']])).toEqual([
+      [MOD, undefined],
+      [id('METHOD', 'a'), true],
+      [id('TYPE_DECL', 'B'), true],
+      [id('METHOD', 'B.a'), false],
+      [id('MEMBER', 'a'), undefined],
+      [id('METHOD', 'c'), true],
+      [id('METHOD', 'outer'), false],
+      [id('METHOD', 'outer.a'), false],
+    ]);
+    expect(asked).toEqual([root]);
+  });
+
+  it('changes no id, edge or SYMBOL: only the property', () => {
+    const plain = ok(extractFile(req(root), scripted(table).adapter));
+    const marked = ok(extractFile(req(root), exporting().adapter));
+    expect(marked.nodes.map((x) => x.id)).toEqual(plain.nodes.map((x) => x.id));
+    expect(edgeLines(marked)).toEqual(edgeLines(plain));
+    expect(marked.symbols).toEqual(plain.symbols);
+  });
+
+  it('is never asked for an ERROR root', () => {
+    const { adapter, asked } = exporting();
+    const file = ok(extractFile(req(n('ERROR', [0, 0], [1, 0], [fnA])), adapter));
+    expect(file.nodes.map((x) => x.label)).toEqual(['MODULE', 'UNKNOWN']);
+    expect(asked).toEqual([]);
+  });
+
+  it('an adapter without it (python) keeps its own answer', () => {
+    const file = ok(extractFile(req(root), scripted(table).adapter));
+    expect(file.nodes.map((x) => x.properties['exported'])).toEqual([
+      undefined,
+      false,
+      false,
+      false,
+      undefined,
+      true,
+      false,
+      false,
+    ]);
+  });
+});
