@@ -120,8 +120,8 @@ export class GraphViewSlot {
       resolve = res;
       reject = rej;
     });
+    // Every path that ends the wait first cancels this, so when it fires the wait is still this one.
     const cancel = this.options.after(this.options.resolveMs, () => {
-      if (this.wait !== wait) return;
       this.wait = undefined;
       reject(
         new Error(
