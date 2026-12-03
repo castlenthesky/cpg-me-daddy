@@ -44,11 +44,14 @@ class FakeSurface implements PanelSurface {
   reveal(): void {
     this.log.push(`reveal ${this.name}`);
   }
+  idle(): void {
+    this.log.push(`idle ${this.name}`);
+  }
   onDidDispose(listener: () => void) {
     this.closed.push(listener);
     return { dispose: () => undefined };
   }
-  /** As VS Code: the listeners are called whoever closes it, once. */
+  /** As VS Code (ND-14: only VS Code closes a view): the listeners are called once. */
   dispose(): void {
     this.gone = true;
     this.log.push(`close ${this.name}`);
@@ -156,10 +159,13 @@ describe('show', () => {
   });
 });
 
-describe('restore', () => {
-  it("takes over VS Code's panel, which is then the one panel", async () => {
+// P109 (controller decision 202c): a view VS Code resolved on its own, taken as the one panel. VS Code holds one
+// graph view, so the one it resolved last is the view; the panel never leaves it blank. Expected values:
+// decision 202c and adopt's doc comment.
+describe('adopt', () => {
+  it("takes VS Code's view, which is then the one panel, attached before its HTML is set", async () => {
     const { log, panel, restored } = setUp();
-    await panel.restore(restored);
+    await panel.adopt(restored);
     await panel.show();
     expect(log).toEqual(['attach R', 'html R', 'reveal R']);
     expect(restored.html).toContain(`src="webview:${join(directory, PAGE_SCRIPT)}"`);
@@ -168,15 +174,26 @@ describe('restore', () => {
     expect(log.slice(3)).toEqual(['close R', 'detach', 'create 1', 'attach 1', 'html 1']);
   });
 
-  it('with a panel already, closes the restored one and keeps the panel, still attached', async () => {
-    const { log, panel, restored } = setUp();
+  it('with a panel already, the new view replaces it: attached, given its page; the old one closing changes nothing', async () => {
+    const { log, made, panel, restored } = setUp();
     await panel.show();
-    await panel.restore(restored);
-    expect(log.slice(0, 3)).toEqual(['create 1', 'attach 1', 'html 1']);
-    expect(log.slice(3).toSorted()).toEqual(['close R', 'reveal 1']);
-    expect(restored.html).toBeUndefined();
+    await panel.adopt(restored);
+    expect(log).toEqual(['create 1', 'attach 1', 'html 1', 'attach R', 'html R']);
+    expect(restored.html).toContain(`src="webview:${join(directory, PAGE_SCRIPT)}"`);
+    made[0]?.dispose();
     await panel.show();
-    expect(log.slice(5)).toEqual(['reveal 1']);
+    expect(log.slice(5)).toEqual(['close 1', 'reveal R']);
+  });
+
+  it('the old one closing while the new one waits for its HTML leaves the new one its page, still attached', async () => {
+    const { log, made, panel, restored } = setUp();
+    await panel.show();
+    const adopted = panel.adopt(restored);
+    made[0]?.dispose();
+    await adopted;
+    expect(log.slice(3)).toEqual(['attach R', 'close 1', 'html R']);
+    restored.dispose();
+    expect(log.slice(6)).toEqual(['close R', 'detach']);
   });
 });
 

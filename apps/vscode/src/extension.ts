@@ -14,6 +14,7 @@ import { analysisDiagnostics, type AnalysisDiagnostic } from './analysis-view';
 import { GRAPH_VIEW, LOG_VIEW, RESERVED_VIEW, reservedViewHtml } from './cpg-views';
 import { createWorkerEngine } from './engine-client';
 import { GraphSession } from './graph-session';
+import { GRAPH_VIEW_RESOLVE_MS, OPEN_GRAPH } from './graph-view';
 import { LogBuffer, teeLogger } from './log-buffer';
 import { showLog } from './log-view';
 import { pageDirectory } from './panel-page';
@@ -45,6 +46,12 @@ function toAnalysisDiagnostic(entry: AnalysisDiagnostic): vscode.Diagnostic {
 
 /** The command that shows the log, and the button an error offers for it. */
 const SHOW_LOG = 'cpg.showLog';
+
+/** The clock of the verify scheduler and the graph view's bound: `callback` once after `ms`, or cancelled. */
+function after(ms: number, callback: () => void): () => void {
+  const timer = setTimeout(callback, ms);
+  return () => clearTimeout(timer);
+}
 
 /** Where `bun run compile` copies the grammar .wasm files inside the extension install (controller decision 112). */
 const GRAMMAR_DIR_PARTS = ['apps', 'vscode', 'dist', 'grammars'] as const;
@@ -79,8 +86,13 @@ export function activate(context: vscode.ExtensionContext): void {
   // while one @parcel/watcher backend stays on the extension host's main thread.
   const backend = createParcelWatchBackend({ realpath });
 
-  // A view VS Code resolves on its own takes the restored-panel path (ND-14 part 2).
-  const graph = graphView(directory, (surface) => session.restorePanel(surface));
+  // Controller decision 202: a view VS Code resolves on its own starts nothing (GraphSession.viewResolved),
+  // and a show waits for VS Code's resolve at most GRAPH_VIEW_RESOLVE_MS.
+  const graph = graphView(directory, {
+    onUnasked: (surface) => session.viewResolved(surface),
+    resolveMs: GRAPH_VIEW_RESOLVE_MS,
+    after,
+  });
   const session = new GraphSession({
     root,
     version,
@@ -93,10 +105,7 @@ export function activate(context: vscode.ExtensionContext): void {
     theme: panelTheme(vscode.window.activeColorTheme.kind),
     createPanel: () => graph.create(),
     pageDirectory: directory,
-    after: (ms, callback) => {
-      const timer = setTimeout(callback, ms);
-      return () => clearTimeout(timer);
-    },
+    after,
     onReport: (report) => {
       const { text, tooltip } = statusBarView(report);
       statusBar.text = text;
@@ -136,7 +145,7 @@ export function activate(context: vscode.ExtensionContext): void {
     statusBar,
     diagnostics,
     session,
-    vscode.commands.registerCommand('cpg.openGraph', () => session.openGraph()),
+    vscode.commands.registerCommand(OPEN_GRAPH, () => session.openGraph()),
     vscode.commands.registerCommand('cpg.verify', () => session.verify()),
     vscode.commands.registerCommand('cpg.rescan', () => session.rescan()),
     // ND-14: the CPG container in the bottom panel. Decision 31's retainContextWhenHidden, on the view.

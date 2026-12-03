@@ -6,10 +6,12 @@ import * as vscode from 'vscode';
 import type { ViewPage } from '../cpg-views';
 import { GRAPH_VIEW } from '../cpg-views';
 import type { PanelSurface } from '../graph-panel';
+import { GraphViewSlot, OPEN_GRAPH, type GraphViewSlotOptions } from '../graph-view';
 
 /**
- * A graph view as a PanelSurface, with scripts on and `directory` (the page bundle's) as its only
- * localResourceRoots entry (decision 31). An extension cannot close a view, so `dispose` does nothing.
+ * A graph view as a PanelSurface. The graph page (setHtml) runs with scripts on and `directory` (the page
+ * bundle's) as its only localResourceRoots entry (decision 31). The idle page (idle, SEAT, controller
+ * decision 202a) runs no script, may load nothing, and may run one command URI: cpg.openGraph.
  * @public Also loaded from dist by the render-leg spike and tools/extension.test.mjs, which knip cannot see.
  */
 export function viewSurface(
@@ -38,14 +40,14 @@ export function viewSurface(
     setHtml(html) {
       view.webview.html = html;
     },
+    idle() {
+      throw new Error(`SEAT: viewSurface.idle (decision 202a) ${OPEN_GRAPH}`);
+    },
     reveal() {
       view.show(true);
     },
     onDidDispose(listener) {
       return view.onDidDispose(listener);
-    },
-    dispose() {
-      // A WebviewView is closed by the user or VS Code, never by its extension.
     },
   };
 }
@@ -53,50 +55,27 @@ export function viewSurface(
 export interface GraphView {
   /** Registered for GRAPH_VIEW, with `retainContextWhenHidden`. */
   readonly provider: vscode.WebviewViewProvider;
-  /**
-   * GraphPanelOptions.create: focuses the view and answers with the surface VS Code then resolves. Asked
-   * again before that, it answers with the same promise; it rejects when the focus command does.
-   */
+  /** GraphPanelOptions.create: GraphViewSlot.create. */
   create(): Promise<PanelSurface>;
 }
 
 /**
- * The graph view. A view VS Code resolves while `create` waits is that answer; one it resolves on its own (the
- * user opened the panel, or a reload) goes to `onResolved`, the restored-panel path.
+ * The graph view (controller decision 202b): a GraphViewSlot whose `focus` is VS Code's `cpg.graph.focus`
+ * command, given each view VS Code resolves as a viewSurface.
  */
 export function graphView(
   directory: string,
-  onResolved: (surface: PanelSurface) => Promise<void>,
+  options: Omit<GraphViewSlotOptions, 'focus'>,
 ): GraphView {
-  let waiting: { resolve: (s: PanelSurface) => void; reject: (e: unknown) => void } | undefined;
-  let asked: Promise<PanelSurface> | undefined;
-  const settle = () => {
-    const was = waiting;
-    waiting = undefined;
-    asked = undefined;
-    return was;
-  };
+  const slot = new GraphViewSlot({
+    ...options,
+    focus: () => vscode.commands.executeCommand(`${GRAPH_VIEW}.focus`),
+  });
   return {
     provider: {
-      resolveWebviewView(view) {
-        const surface = viewSurface(view, directory);
-        const asker = settle();
-        if (asker === undefined) return onResolved(surface);
-        asker.resolve(surface);
-        return undefined;
-      },
+      resolveWebviewView: (view) => slot.resolved(viewSurface(view, directory)),
     },
-    create() {
-      if (asked !== undefined) return asked;
-      asked = new Promise<PanelSurface>((resolve, reject) => {
-        waiting = { resolve, reject };
-      });
-      const answer = asked;
-      vscode.commands.executeCommand(`${GRAPH_VIEW}.focus`).then(undefined, (error: unknown) => {
-        settle()?.reject(error);
-      });
-      return answer;
-    },
+    create: () => slot.create(),
   };
 }
 

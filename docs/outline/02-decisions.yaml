@@ -468,6 +468,21 @@ new_decisions:
     amends: "controller decision 38 (the panel's kind, not its count)"
     reopen_when: "a second graph surface gets a second caller, or the bottom panel proves too small for the picture"
     unit: feat/vscode-cpg-panel
+    amendment_2026_12_02: >
+      Controller decision 202, from the review of PR #109 (owner: "we're running a full reindex just from
+      opening the panel. So let's go ahead and fix that."). It replaces statement (2)'s "a view VS Code
+      resolves on its own takes the restored-panel path" and the consequence "surface.dispose() on a view is
+      a no-op". (a) Only an explicit request starts a watch: cpg.openGraph, cpg.verify, or the idle page's one
+      action, a link that runs cpg.openGraph. A graph view VS Code resolves on its own (the container shown, a
+      reload, the view moved) shows an idle page (no script, --vscode-* colours only, that one action) and
+      starts no watch, index, engine or worker; when a watch is live then, the view takes the live graph at
+      once. (b) The adapter holds the one view VS Code resolved, idle or adopted, until VS Code disposes it.
+      cpg.openGraph takes a view held at once, and waits for VS Code to resolve one only when none is held,
+      at most GRAPH_VIEW_RESOLVE_MS (15 s); then it says so, and the next cpg.openGraph asks again. (c) A view
+      resolved while another is current replaces it; PanelSurface has no dispose. (d) The controller's
+      tradeoff: after a reload the graph view comes up idle. Nothing records that a graph was open (no
+      memento, no view state), so the graph after a reload costs one click, and no window indexes a
+      workspace nobody asked it to.
 
 vision_decisions:
   # 2026-09-11 session; status reconciled 2026-09-16 (LA1) and against DQ/F/ND above.
