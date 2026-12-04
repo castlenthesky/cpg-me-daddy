@@ -26,7 +26,7 @@ import {
   type TsPathOptions,
   type TsProjectConfig,
 } from '@cpg/resolve';
-import type { FileReads, ReadIndex } from './cascade';
+import { ReadRecorder, type FileReads, type ReadIndex } from './cascade';
 import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
 
 const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -62,12 +62,17 @@ function sameResolution(a: Resolution, b: Resolution): boolean {
   return true;
 }
 
-function probeMatchesHeld(probe: ResolveBatch, held: ResolveBatch): boolean {
+/**
+ * Whether `fresh` is the same batch as `held` (step 4): as many answers, and each answer of `fresh`
+ * the same as the held answer with its `refId`. Diagnostics are not compared.
+ */
+function sameBatch(fresh: ResolveBatch, held: ResolveBatch): boolean {
+  if (fresh.resolutions.length !== held.resolutions.length) return false;
   const heldByRefId = new Map<string, Resolution>();
   for (const answer of held.resolutions) {
     heldByRefId.set(answer.refId, answer);
   }
-  for (const answer of probe.resolutions) {
+  for (const answer of fresh.resolutions) {
     const prior = heldByRefId.get(answer.refId);
     if (prior === undefined || !sameResolution(answer, prior)) {
       return false;
@@ -75,6 +80,9 @@ function probeMatchesHeld(probe: ResolveBatch, held: ResolveBatch): boolean {
   }
   return true;
 }
+
+const sameRoots = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((root, i) => root === b[i]);
 
 /**
  * Config key `resolve.python.sourceRoots` (file `resolve.python.source_roots`, controller decision
@@ -289,6 +297,7 @@ export async function runResolvePass(
 ): Promise<ResolvePassOutcome> {
   // REAL
   let chain: ChainResolver | undefined;
+  let recorder: ReadRecorder | undefined;
   let outcome: ResolvePassOutcome;
   try {
     const heldPaths = new Set<WorkspacePath>();
@@ -308,55 +317,94 @@ export async function runResolvePass(
         ? autoSourceRoots(set.files.keys())
         : options.sourceRoots.filter(isWorkspacePath);
 
-    chain = new ChainResolver(
+    const opened = new ChainResolver(
       options.createLinks(
         options.tsProject === undefined
           ? { sourceRoots }
           : { sourceRoots, tsProject: options.tsProject },
       ),
     );
-    await chain.open({
-      rootPath: options.rootPath,
-      definitions: createDefinitionLookup(set),
-    });
+    chain = opened;
+    const lookup = createDefinitionLookup(set);
+    const reader = new ReadRecorder(lookup);
+    recorder = reader;
+    await opened.open({ rootPath: options.rootPath, definitions: reader.lookup });
+
+    // CASCADE (step 4): undefined resolves every held file whole.
+    let cascadeSet: ReadonlySet<WorkspacePath> | undefined;
+    if (options.cascade !== undefined) {
+      const { index, before } = options.cascade;
+      let moved = false;
+      if (options.sourceRoots === 'auto') {
+        const pathsBefore = new Set<WorkspacePath>(set.files.keys());
+        for (const [path, held] of before) {
+          if (held === undefined) pathsBefore.delete(path);
+          else pathsBefore.add(path);
+        }
+        moved = !sameRoots(autoSourceRoots(pathsBefore), sourceRoots);
+      }
+      if (!moved) cascadeSet = index.cascade(before, set, lookup);
+    }
+
+    const reads = new Map<WorkspacePath, FileReads>();
+    /** Resolves one file whole, recording what its links and its answers read (step 4). */
+    const resolveWhole = async (
+      path: WorkspacePath,
+      file: ExtractedFile,
+    ): Promise<ResolveBatch> => {
+      reader.begin(path, new Set(file.symbols.map((sym) => sym.fqn)));
+      const batch = await opened.resolve(path, file.refSites);
+      for (const answer of batch.resolutions) {
+        if (answer.target !== undefined) {
+          reader.note({ method: 'hasSymbol', fqn: answer.target.fqn });
+        } else if (answer.definition !== undefined) {
+          reader.note({
+            method: 'symbolAt',
+            path: answer.definition.filePath,
+            row: answer.definition.position.row,
+            column: answer.definition.position.column,
+          });
+        }
+        if (answer.module !== undefined) {
+          reader.note({ method: 'isIndexed', path: answer.module });
+        }
+      }
+      reads.set(path, reader.end());
+      return batch;
+    };
 
     const batchMap = new Map<WorkspacePath, ResolveBatch>();
     const batches: ResolveBatch[] = [];
     const dependents: WorkspacePath[] = [];
+    const cascade: WorkspacePath[] = [];
     /* oxlint-disable no-await-in-loop */
     for (const [path, file] of set.files) {
       const heldBatch = options.held?.get(path);
       let batch: ResolveBatch;
       if (options.resolve === undefined || options.resolve.has(path)) {
-        batch = await chain.resolve(path, file.refSites);
+        batch = await resolveWhole(path, file);
       } else if (heldBatch === undefined) {
-        batch = await chain.resolve(path, file.refSites);
+        batch = await resolveWhole(path, file);
+        cascade.push(path);
         dependents.push(path);
-      } else {
-        const importSites = file.refSites.filter((site) => site.kind === 'import');
-        if (importSites.length === 0) {
+      } else if (cascadeSet === undefined || cascadeSet.has(path)) {
+        const fresh = await resolveWhole(path, file);
+        cascade.push(path);
+        if (sameBatch(fresh, heldBatch)) {
           batch = heldBatch;
         } else {
-          const probeSites = file.refSites.filter(
-            (site) =>
-              site.kind === 'import' ||
-              ((site.kind === 'call' || site.kind === 'base') && site.nameParts.length > 1),
-          );
-          const probe = await chain.resolve(path, probeSites);
-          if (probeMatchesHeld(probe, heldBatch)) {
-            batch = heldBatch;
-          } else {
-            batch = await chain.resolve(path, file.refSites);
-            dependents.push(path);
-          }
+          batch = fresh;
+          dependents.push(path);
         }
+      } else {
+        batch = heldBatch;
       }
       batchMap.set(path, batch);
       batches.push(batch);
     }
     /* oxlint-enable no-await-in-loop */
 
-    const status = chain.status();
+    const status = opened.status();
     const { edges, report, nodeProperties } = applyResolutions(set, batches);
 
     let calls = 0;
@@ -491,9 +539,8 @@ export async function runResolvePass(
       batches: batchMap,
       summary,
       dependents,
-      // SEAT (U7.1.1): step 4 still probes every held file; the cascade and the reads are not kept.
-      cascade: [],
-      reads: undefined,
+      cascade,
+      reads,
     };
   } catch (error) {
     outcome = { kind: 'failed', message: errorMessage(error) };
@@ -507,6 +554,11 @@ export async function runResolvePass(
         outcome = { kind: 'failed', message: errorMessage(closeError) };
       }
     }
+  }
+
+  // The reads are judged once the chain is closed: a read outside resolve() leaves them untracked.
+  if (outcome.kind === 'resolved' && recorder?.untracked === true) {
+    outcome = { ...outcome, reads: undefined };
   }
 
   return outcome;

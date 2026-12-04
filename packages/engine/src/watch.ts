@@ -50,7 +50,7 @@ import type {
   WatchFailure,
   WatchRequest,
 } from './port';
-import type { FileReads, ReadIndex } from './cascade';
+import { ReadIndex, type FileReads } from './cascade';
 import type { ResolvePassOutcome } from './resolve-pass';
 import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { createAdmission } from './walker/admission';
@@ -925,6 +925,9 @@ export async function runWatch(
         const heldCode = new HeldCode(indexRun.heldCode);
         const heldFiles = new Map<WorkspacePath, HeldFile>(indexRun.heldFiles);
         let heldBatches: ReadonlyMap<WorkspacePath, ResolveBatch> = new Map(indexRun.resolved);
+        // U7.1.1: the held reads, INCOMPLETE (untrusted) when the index's pass recorded none.
+        const heldReads = new ReadIndex(indexRun.reads ?? new Map());
+        let readsIncomplete = indexRun.reads === undefined;
         let heldConfigTexts = new Map(indexRun.configTexts);
         let heldTsProject = buildTsProject(heldConfigTexts, req.config.root);
         const reported = new Set<string>(indexRun.reportedFailures);
@@ -1087,12 +1090,20 @@ export async function runWatch(
                   files.set(entry.path, entry.file);
                   toResolve.add(entry.path);
                 }
-                // SEAT (U7.1.1): no held reads yet, so no cascade argument; the pass probes.
+                // U7.1.1: the HeldFile each deleted, then each extracted, path had before the batch.
+                const before = new Map<WorkspacePath, HeldFile | undefined>();
+                for (const file of deletedFiles) {
+                  before.set(file, heldFiles.get(file));
+                }
+                for (const entry of extracted) {
+                  before.set(entry.path, heldFiles.get(entry.path));
+                }
                 resolveOutcome = await deps.resolvePass(
                   [...files.values()],
                   heldBatches,
                   toResolve,
                   batchTsProject,
+                  changedConfig || readsIncomplete ? undefined : { index: heldReads, before },
                 );
                 if (stop !== undefined) return;
                 if (resolveOutcome.kind === 'failed') {
@@ -1161,6 +1172,7 @@ export async function runWatch(
               for (const file of deletedFiles) {
                 heldCode.forget(file);
                 heldFiles.delete(file);
+                heldReads.forget(file);
               }
               for (const { op: repOp, ids } of replaceOps.values()) {
                 heldCode.hold(repOp.file, ids);
@@ -1179,6 +1191,14 @@ export async function runWatch(
               } else if (resolveOutcome !== undefined) {
                 heldBatches =
                   resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
+              }
+              if (resolveOutcome !== undefined) {
+                const passReads =
+                  resolveOutcome.kind === 'resolved' ? resolveOutcome.reads : undefined;
+                for (const [path, reads] of passReads ?? []) {
+                  heldReads.hold(path, reads);
+                }
+                readsIncomplete = passReads === undefined;
               }
             };
 

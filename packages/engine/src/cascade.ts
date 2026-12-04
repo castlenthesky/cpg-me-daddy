@@ -11,10 +11,10 @@
 // p.py's bindings). A body-only edit changes no answer, so it re-resolves no other file; a
 // parameter-signature edit changes the hash and no answer of the default chain.
 
-import type { ExtractedFileSet } from '@cpg/extract';
+import { sealExtractedFiles, type ExtractedFile, type ExtractedFileSet } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
-import type { DefinitionLookup } from '@cpg/resolve';
-import type { HeldFile } from './held-files';
+import { createDefinitionLookup, type DefinitionLookup } from '@cpg/resolve';
+import { lookupFile, type HeldFile } from './held-files';
 
 /** One DefinitionLookup call: its member and its arguments. */
 export type LookupQuery =
@@ -38,18 +38,32 @@ export type LookupQuery =
 /** The queries recorded while one file was resolved, by `queryKey`, in first-recorded order. */
 export type FileReads = ReadonlyMap<string, LookupQuery>;
 
-const seat = (what: string): Error => new Error(`SEAT: ${what} is U7.1.1 (sprint 89)`);
-
 /**
  * The JSON text of the array `[method, ...arguments]`, the arguments in the member's own parameter
  * order: `[method, fqn]` for hasSymbol, `[method, path, row, column]` for symbolAt, `[method, path,
  * name]` for symbolNamed, definerExported and symbolsNamed, `[method, path]` for the rest. Two
  * queries have one key exactly when they ask the same member the same arguments.
  */
-export function queryKey(_query: LookupQuery): string {
-  // SEAT
-  throw seat('queryKey');
+export function queryKey(query: LookupQuery): string {
+  // REAL
+  switch (query.method) {
+    case 'hasSymbol':
+      return JSON.stringify([query.method, query.fqn]);
+    case 'symbolAt':
+      return JSON.stringify([query.method, query.path, query.row, query.column]);
+    case 'symbolNamed':
+    case 'definerExported':
+    case 'symbolsNamed':
+      return JSON.stringify([query.method, query.path, query.name]);
+    default:
+      // isIndexed, importBindings, dunderAll, moduleExports.
+      return JSON.stringify([query.method, query.path]);
+  }
 }
+
+/** JSON.stringify of `value`, or `'undefined'` when it is undefined. */
+const answerText = (value: unknown): string =>
+  value === undefined ? 'undefined' : JSON.stringify(value);
 
 /**
  * What `lookup` answers to `query`, as text: `JSON.stringify` of the member's return value, or
@@ -57,9 +71,36 @@ export function queryKey(_query: LookupQuery): string {
  * `lookup` does not have (moduleExports, definerExported, symbolsNamed) answers undefined. So two
  * answers are the same exactly when their JSON is.
  */
-export function askLookup(_lookup: DefinitionLookup, _query: LookupQuery): string {
-  // SEAT
-  throw seat('askLookup');
+export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string {
+  // REAL
+  switch (query.method) {
+    case 'hasSymbol':
+      return answerText(lookup.hasSymbol(query.fqn));
+    case 'symbolAt':
+      return answerText(lookup.symbolAt(query.path, query.row, query.column));
+    case 'symbolNamed':
+      return answerText(lookup.symbolNamed(query.path, query.name));
+    case 'definerExported':
+      return answerText(lookup.definerExported?.(query.path, query.name));
+    case 'symbolsNamed':
+      return answerText(lookup.symbolsNamed?.(query.path, query.name));
+    case 'isIndexed':
+      return answerText(lookup.isIndexed(query.path));
+    case 'importBindings':
+      return answerText(lookup.importBindings(query.path));
+    case 'dunderAll':
+      return answerText(lookup.dunderAll(query.path));
+    default:
+      // moduleExports.
+      return answerText(lookup.moduleExports?.(query.path));
+  }
+}
+
+/** What a ReadRecorder records for the file it is resolving. */
+interface Recording {
+  readonly path: WorkspacePath;
+  readonly own: ReadonlySet<string>;
+  readonly reads: Map<string, LookupQuery>;
 }
 
 /**
@@ -80,32 +121,98 @@ export function askLookup(_lookup: DefinitionLookup, _query: LookupQuery): strin
  */
 export class ReadRecorder {
   readonly lookup: DefinitionLookup;
+  private recording: Recording | undefined;
+  private readOutside = false;
 
   constructor(inner: DefinitionLookup) {
-    // SEAT
-    this.lookup = inner;
-    throw seat('ReadRecorder');
+    // REAL
+    const lookup: DefinitionLookup = {
+      symbolAt: (path, row, column) => {
+        this.note({ method: 'symbolAt', path, row, column });
+        return inner.symbolAt(path, row, column);
+      },
+      symbolNamed: (path, name) => {
+        this.note({ method: 'symbolNamed', path, name });
+        return inner.symbolNamed(path, name);
+      },
+      hasSymbol: (fqn) => {
+        this.note({ method: 'hasSymbol', fqn });
+        return inner.hasSymbol(fqn);
+      },
+      isIndexed: (path) => {
+        this.note({ method: 'isIndexed', path });
+        return inner.isIndexed(path);
+      },
+      importBindings: (path) => {
+        this.note({ method: 'importBindings', path });
+        return inner.importBindings(path);
+      },
+      dunderAll: (path) => {
+        this.note({ method: 'dunderAll', path });
+        return inner.dunderAll(path);
+      },
+    };
+    const moduleExports = inner.moduleExports?.bind(inner);
+    if (moduleExports !== undefined) {
+      lookup.moduleExports = (path) => {
+        this.note({ method: 'moduleExports', path });
+        return moduleExports(path);
+      };
+    }
+    const definerExported = inner.definerExported?.bind(inner);
+    if (definerExported !== undefined) {
+      lookup.definerExported = (path, name) => {
+        this.note({ method: 'definerExported', path, name });
+        return definerExported(path, name);
+      };
+    }
+    const symbolsNamed = inner.symbolsNamed?.bind(inner);
+    if (symbolsNamed !== undefined) {
+      lookup.symbolsNamed = (path, name) => {
+        this.note({ method: 'symbolsNamed', path, name });
+        return symbolsNamed(path, name);
+      };
+    }
+    this.lookup = lookup;
   }
 
   get untracked(): boolean {
-    // SEAT
-    throw seat('ReadRecorder.untracked');
+    // REAL
+    return this.readOutside;
   }
 
-  begin(_path: WorkspacePath, _own: ReadonlySet<string>): void {
-    // SEAT
-    throw seat('ReadRecorder.begin');
+  begin(path: WorkspacePath, own: ReadonlySet<string>): void {
+    // REAL
+    this.recording = { path, own, reads: new Map() };
   }
 
-  note(_query: LookupQuery): void {
-    // SEAT
-    throw seat('ReadRecorder.note');
+  note(query: LookupQuery): void {
+    // REAL
+    const at = this.recording;
+    if (at === undefined) {
+      this.readOutside = true;
+      return;
+    }
+    if (query.method === 'hasSymbol' ? at.own.has(query.fqn) : query.path === at.path) return;
+    const key = queryKey(query);
+    if (!at.reads.has(key)) at.reads.set(key, query);
   }
 
   end(): FileReads {
-    // SEAT
-    throw seat('ReadRecorder.end');
+    // REAL
+    const at = this.recording;
+    this.recording = undefined;
+    return at === undefined ? new Map() : at.reads;
   }
+}
+
+/** One held query and the readers that hold it. */
+interface HeldQuery {
+  readonly key: string;
+  readonly query: LookupQuery;
+  readonly readers: Set<WorkspacePath>;
+  /** The held queries about the same path (the same fqn, for hasSymbol) by key, this one among them. */
+  readonly peers: Map<string, HeldQuery>;
 }
 
 /**
@@ -114,28 +221,74 @@ export class ReadRecorder {
  * a store read.
  */
 export class ReadIndex {
+  /** Each reader's held queries, one per key of the reads it holds. */
+  private readonly byReader = new Map<WorkspacePath, readonly HeldQuery[]>();
+  /** Each key some reader holds. */
+  private readonly byKey = new Map<string, HeldQuery>();
+  /** Each path a held query with a `path` is about, to those queries by key. */
+  private readonly byPath = new Map<string, Map<string, HeldQuery>>();
+  /** Each fqn a held hasSymbol query asks about, to those queries by key. */
+  private readonly byFqn = new Map<string, Map<string, HeldQuery>>();
+
   /** Holds each entry of `entries` as `hold` does, in order. */
-  constructor(_entries: ReadonlyMap<WorkspacePath, FileReads> = new Map()) {
-    // SEAT
-    throw seat('ReadIndex');
+  constructor(entries: ReadonlyMap<WorkspacePath, FileReads> = new Map()) {
+    // REAL
+    for (const [reader, reads] of entries) {
+      this.hold(reader, reads);
+    }
+  }
+
+  /** The index `query` is filed under, and the path or fqn it is about. */
+  private aboutOf(query: LookupQuery): readonly [Map<string, Map<string, HeldQuery>>, string] {
+    return query.method === 'hasSymbol' ? [this.byFqn, query.fqn] : [this.byPath, query.path];
   }
 
   /** Holds `reads` (the map given, not copied) for `reader`, replacing what it held for it. */
-  hold(_reader: WorkspacePath, _reads: FileReads): void {
-    // SEAT
-    throw seat('ReadIndex.hold');
+  hold(reader: WorkspacePath, reads: FileReads): void {
+    // REAL
+    this.forget(reader);
+    const held: HeldQuery[] = [];
+    for (const [key, query] of reads) {
+      let entry = this.byKey.get(key);
+      if (entry === undefined) {
+        const [index, about] = this.aboutOf(query);
+        let peers = index.get(about);
+        if (peers === undefined) {
+          peers = new Map();
+          index.set(about, peers);
+        }
+        entry = { key, query, readers: new Set(), peers };
+        peers.set(key, entry);
+        this.byKey.set(key, entry);
+      }
+      entry.readers.add(reader);
+      held.push(entry);
+    }
+    this.byReader.set(reader, held);
   }
 
   /** Forgets `reader` and its reads; a reader it does not hold is a no-op. */
-  forget(_reader: WorkspacePath): void {
-    // SEAT
-    throw seat('ReadIndex.forget');
+  forget(reader: WorkspacePath): void {
+    // REAL
+    const held = this.byReader.get(reader);
+    if (held === undefined) return;
+    this.byReader.delete(reader);
+    for (const entry of held) {
+      entry.readers.delete(reader);
+      if (entry.readers.size > 0) continue;
+      this.byKey.delete(entry.key);
+      entry.peers.delete(entry.key);
+      if (entry.peers.size === 0) {
+        const [index, about] = this.aboutOf(entry.query);
+        index.delete(about);
+      }
+    }
   }
 
   /** Every reader whose held reads have a query under `key`, in no particular order. */
-  readers(_key: string): ReadonlySet<WorkspacePath> {
-    // SEAT
-    throw seat('ReadIndex.readers');
+  readers(key: string): ReadonlySet<WorkspacePath> {
+    // REAL
+    return new Set(this.byKey.get(key)?.readers);
   }
 
   /**
@@ -156,11 +309,69 @@ export class ReadIndex {
    * Pure: the index is read, never changed.
    */
   cascade(
-    _before: ReadonlyMap<WorkspacePath, HeldFile | undefined>,
-    _set: ExtractedFileSet,
-    _lookup: DefinitionLookup,
+    before: ReadonlyMap<WorkspacePath, HeldFile | undefined>,
+    set: ExtractedFileSet,
+    lookup: DefinitionLookup,
   ): Set<WorkspacePath> {
-    // SEAT
-    throw seat('ReadIndex.cascade');
+    // REAL
+    const reached = new Set<WorkspacePath>();
+    if (before.size === 0) return reached;
+    const reach = (entry: HeldQuery): void => {
+      for (const reader of entry.readers) reached.add(reader);
+    };
+
+    const oldFiles: ExtractedFile[] = [];
+    for (const held of before.values()) {
+      if (held !== undefined) oldFiles.push(lookupFile(held));
+    }
+    const sealed = sealExtractedFiles(oldFiles);
+    if (sealed.kind === 'failed') {
+      throw new Error(`duplicate paths: ${sealed.duplicatePaths.join(', ')}`);
+    }
+    const old = createDefinitionLookup(sealed.set);
+
+    for (const path of before.keys()) {
+      for (const entry of this.byPath.get(path)?.values() ?? []) {
+        if (askLookup(old, entry.query) !== askLookup(lookup, entry.query)) reach(entry);
+      }
+    }
+
+    // The fqns of the set's files at paths `before` does not name, gathered only when needed.
+    let elsewhere: Set<string> | undefined;
+    const asked = new Set<string>();
+    for (const [path, held] of before) {
+      const oldFqns = new Set((held?.symbols ?? []).map((sym) => sym.fqn));
+      const newFqns = new Set((set.files.get(path)?.symbols ?? []).map((sym) => sym.fqn));
+      const moved = [
+        ...[...oldFqns].filter((fqn) => !newFqns.has(fqn)),
+        ...[...newFqns].filter((fqn) => !oldFqns.has(fqn)),
+      ];
+      for (const fqn of moved) {
+        if (asked.has(fqn)) continue;
+        asked.add(fqn);
+        const entries = this.byFqn.get(fqn);
+        if (entries === undefined) continue;
+        const now = lookup.hasSymbol(fqn);
+        let was = old.hasSymbol(fqn);
+        // OLD lacks `fqn` only when a path of `before` gained it, so it was held before exactly
+        // when a file of `set` outside `before` holds it.
+        if (!was) {
+          if (elsewhere === undefined) {
+            elsewhere = new Set();
+            for (const [other, file] of set.files) {
+              if (before.has(other)) continue;
+              for (const sym of file.symbols) elsewhere.add(sym.fqn);
+            }
+          }
+          was = elsewhere.has(fqn);
+        }
+        if (was !== now) {
+          for (const entry of entries.values()) reach(entry);
+        }
+      }
+    }
+
+    for (const path of before.keys()) reached.delete(path);
+    return reached;
   }
 }
