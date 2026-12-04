@@ -1348,6 +1348,11 @@ describe('index hands the links the TypeScript project configuration (sprint 87,
     );
     expect(report.warnings).toEqual(['ts config: tsconfig.json: not valid JSON']);
     expect([...(seen[0]?.tsProject?.tsconfigs.keys() ?? [])]).toEqual(['']);
+    // Review r2-2: the entry itself is unknown, never a guess beside a warning.
+    expect(seen[0]?.tsProject?.tsconfigs.get('')).toStrictEqual({
+      kind: 'unknown',
+      reason: 'tsconfig.json: not valid JSON',
+    });
   });
 });
 
@@ -1402,7 +1407,8 @@ const warningsAfter = (events: readonly WatchEvent[], batch: BatchEvent): string
   events.slice(events.indexOf(batch) + 1).flatMap((e) => (e.kind === 'warning' ? [e.message] : []));
 
 const PATHS = j({ compilerOptions: { paths: { '@/*': ['./src/*'] } } });
-const TS_IMPORTER = { 'tsconfig.json': PATHS, 'src/a.ts': "import { x } from '@/x';\n" };
+const TS_IMPORTER_SOURCE = { 'src/a.ts': "import { x } from '@/x';\n" };
+const TS_IMPORTER = { 'tsconfig.json': PATHS, ...TS_IMPORTER_SOURCE };
 const carrier = (reason: string, file = 'src/a.ts') =>
   `file:${file}:IMPORT:$root:0 ["unresolved"] ["${reason}"] [""]`;
 
@@ -1506,5 +1512,144 @@ describe('watch: a configuration change re-resolves on the same batch (sprint 87
     expect(failNext).toBe(false);
     expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
     expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/a.ts']);
+  });
+});
+
+// ── round two: the cross-model review's named defects (r2-N is the review's finding N) ──
+
+describe('round two: index (sprint 87, decision 214 (a))', () => {
+  it('r2-21: part 1 changes no answer: the same sources resolve alike with or without configuration', async () => {
+    const sources = { 'src/main.ts': "import { a } from '@w/a';\n" };
+    const configured = await indexed(
+      await tree({
+        ...sources,
+        'package.json': j({ name: 'root', workspaces: ['packages/*'] }),
+        'tsconfig.json': j({ compilerOptions: { paths: { '@w/*': ['packages/*/src/index.ts'] } } }),
+        'packages/a/package.json': j({ name: '@w/a' }),
+        'packages/a/src/index.ts': 'export const a = 1;\n',
+      }),
+    );
+    const bare = await indexed(await tree(sources));
+    expect(await carrierLines(configured.memory)).toEqual(await carrierLines(bare.memory));
+    expect(await resolutionLines(configured.memory)).toEqual(await resolutionLines(bare.memory));
+  });
+
+  it('r2-26: the configuration warnings come before a resolve-pass failure', async () => {
+    const root = await tree({ 'tsconfig.json': '{ "compilerOptions": ', ...TS_IMPORTER_SOURCE });
+    const { report } = await indexed(
+      root,
+      build({ createResolvers: () => [{ ...fakeLink({ rejects: true }), capabilities: TS_CAPS }] }),
+    );
+    expect(report.warnings).toEqual([
+      'ts config: tsconfig.json: not valid JSON',
+      'resolve pass failed: resolve broke',
+    ]);
+  });
+});
+
+const batchCount = (events: readonly WatchEvent[]) =>
+  events.filter((e) => e.kind === 'batch').length;
+
+describe('round two: watch (sprint 87, decision 214 (f))', () => {
+  it('r2-22: editing an extended tsconfig.base.json re-resolves', async () => {
+    const root = await tree({
+      'tsconfig.base.json': PATHS,
+      'tsconfig.json': j({ extends: './tsconfig.base.json' }),
+      ...TS_IMPORTER_SOURCE,
+    });
+    const w = await watching(root, { createResolvers: (o) => [configLink(rootTsconfigReason, o)] });
+    expect(await carrierLines(w.memory)).toEqual([carrier('module-not-found')]);
+    await put(root, { 'tsconfig.base.json': '{}' });
+    await w.fire('changed', 'tsconfig.base.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+  });
+
+  it('r2-23: every importer whose answer changes is rewritten', async () => {
+    const root = await tree({ ...TS_IMPORTER, 'lib/b.ts': "import { y } from '@/y';\n" });
+    const w = await watching(root, { createResolvers: (o) => [configLink(rootTsconfigReason, o)] });
+    await put(root, { 'tsconfig.json': '{}' });
+    const batch = await w.fire('changed', 'tsconfig.json');
+    expect(await carrierLines(w.memory)).toEqual([
+      carrier('no-definition', 'lib/b.ts'),
+      carrier('no-definition'),
+    ]);
+    expect(deltaLines(batch).toSorted()).toEqual([
+      'code lib/b.ts',
+      'code src/a.ts',
+      'filesystem tsconfig.json',
+    ]);
+  });
+
+  it('r2-24: a moved configuration file is dropped at fromPath and read at its new path', async () => {
+    const root = await tree({
+      'tsconfig.base.json': PATHS,
+      'tsconfig.json': j({ extends: './tsconfig.base.json' }),
+      ...TS_IMPORTER_SOURCE,
+    });
+    const seen: (TsProjectConfig | undefined)[] = [];
+    const w = await watching(root, {
+      createResolvers: (o) => {
+        seen.push(o.tsProject);
+        return [configLink(rootTsconfigReason, o)];
+      },
+    });
+    await put(root, { 'src/tsconfig.base.json': PATHS });
+    await rm(join(root, 'tsconfig.base.json'));
+    const before = batchCount(w.events);
+    w.backend.fire({
+      kind: 'moved',
+      entry: 'file',
+      path: join(root, 'src', 'tsconfig.base.json'),
+      fromPath: join(root, 'tsconfig.base.json'),
+      observedAt: Date.now(),
+    });
+    await until(() => batchCount(w.events) > before, 'the move batch');
+    // ./tsconfig.base.json is held no more: the root tsconfig's chain is unknown.
+    expect(await carrierLines(w.memory)).toEqual([carrier('wildcard')]);
+    expect(seen.at(-1)?.tsconfigs.get('')).toStrictEqual({
+      kind: 'unknown',
+      reason: 'tsconfig.json: extends ./tsconfig.base.json, which the engine does not read',
+    });
+  });
+
+  it('r2-25: deleting packages/a drops packages/a/package.json and keeps packages/ab/package.json', async () => {
+    const root = await tree({
+      'package.json': j({ workspaces: ['packages/*'] }),
+      'packages/a/package.json': j({ name: '@w/a' }),
+      'packages/ab/package.json': j({ name: '@w/ab' }),
+      'src/m.ts': "import { a } from '@w/a';\n",
+    });
+    const seen: (TsProjectConfig | undefined)[] = [];
+    const w = await watching(root, {
+      createResolvers: (o) => {
+        seen.push(o.tsProject);
+        return [configLink(memberReason, o)];
+      },
+    });
+    await rm(join(root, 'packages', 'a'), { recursive: true, force: true });
+    const before = batchCount(w.events);
+    w.backend.fire({
+      kind: 'deleted',
+      path: join(root, 'packages', 'a'),
+      entry: 'directory',
+      observedAt: Date.now(),
+    });
+    await until(() => batchCount(w.events) > before, 'the directory batch');
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition', 'src/m.ts')]);
+    expect([...(seen.at(-1)?.packageJsons.keys() ?? [])]).toEqual(['', 'packages/ab']);
+    expect(seen.at(-1)?.workspacePackages).toStrictEqual(new Map([['@w/ab', 'packages/ab']]));
+  });
+
+  it('r2-26: a batch says its configuration warnings before a resolve-pass failure', async () => {
+    const root = await tree(TS_IMPORTER);
+    const w = await watching(root, {
+      createResolvers: () => [{ ...fakeLink({ rejects: true }), capabilities: TS_CAPS }],
+    });
+    await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
+    const batch = await w.fire('changed', 'tsconfig.json');
+    expect(warningsAfter(w.events, batch)).toEqual([
+      'ts config: tsconfig.json: not valid JSON',
+      'resolve pass failed: resolve broke',
+    ]);
   });
 });

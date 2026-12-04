@@ -773,3 +773,232 @@ describe('tsProjectWarnings', () => {
     ).toEqual([]);
   });
 });
+
+// ── round two: the cross-model review's named defects (r2-N is the review's finding N) ──
+
+describe('round two: isTsProjectFile, decodeConfigText and parseJsonc', () => {
+  it.each([
+    ['lib/tsconfiglib.json', true], // r2-1: any last segment starting tsconfig and ending .json
+    ['nottsconfig.json', false],
+  ])('%s: %s', (path, expected) => {
+    expect(isTsProjectFile(wp(path))).toBe(expected);
+  });
+
+  it('r2-20: only a leading byte order mark is dropped', () => {
+    expect(decodeConfigText(new Uint8Array([0x61, 0xef, 0xbb, 0xbf, 0x62]))).toBe('a﻿b');
+  });
+
+  it('r2-18: a line comment inside a block comment, and a block comment inside a line comment', () => {
+    expect(parseJsonc('{ "a": /* // */ 1 }')).toEqual({ a: 1 });
+    expect(parseJsonc('{ "a": 1 // /*\n */ }')).toBeUndefined();
+  });
+});
+
+describe('round two: packageJsons', () => {
+  it('r2-17: package.json is read as JSONC too', () => {
+    expect(
+      build({ 'package.json': '{ "name": "r", /* c */ }' }).packageJsons.get(''),
+    ).toStrictEqual({ kind: 'package', name: 'r' });
+  });
+
+  it('r2-19: string exports and imports are kept as written', () => {
+    expect(
+      build({ 'package.json': j({ exports: './index.js', imports: './x.js' }) }).packageJsons.get(
+        '',
+      ),
+    ).toStrictEqual({ kind: 'package', exports: './index.js', imports: './x.js' });
+  });
+});
+
+describe('round two: workspacePackages', () => {
+  it('r2-3: a pattern is anchored at the workspace root', () => {
+    expect(
+      workspaceOf({
+        'package.json': j({ workspaces: ['packages/*'] }),
+        'packages/a/package.json': member('a'),
+        'vendor/packages/a/package.json': member('nested'),
+      }),
+    ).toStrictEqual(new Map([['a', 'packages/a']]));
+  });
+
+  it('r2-4: a negation excludes a directory whatever the order of the patterns', () => {
+    expect(
+      workspaceOf({
+        'package.json': j({ workspaces: ['!packages/a', 'packages/*'] }),
+        'packages/a/package.json': member('a'),
+        'packages/b/package.json': member('b'),
+      }),
+    ).toStrictEqual(new Map([['b', 'packages/b']]));
+  });
+
+  it('r2-8: the ! goes first, then ./ and the trailing /', () => {
+    expect(
+      workspaceOf({
+        'package.json': j({ workspaces: ['packages/*', '!./packages/a/'] }),
+        'packages/a/package.json': member('a'),
+        'packages/b/package.json': member('b'),
+      }),
+    ).toStrictEqual(new Map([['b', 'packages/b']]));
+  });
+
+  it('r2-11: the first unknown wins: a pattern, then the members in texts order', () => {
+    expect(
+      workspaceOf({
+        'package.json': j({ workspaces: ['packages/*', 'bad{'] }),
+        'packages/a/package.json': '{',
+      }),
+    ).toStrictEqual(unknown('package.json: workspaces pattern bad{ is not read'));
+    expect(
+      workspaceOf({
+        'package.json': j({ workspaces: ['packages/*'] }),
+        'packages/a/package.json': member('dup'),
+        'packages/b/package.json': '{',
+        'packages/c/package.json': member('dup'),
+      }),
+    ).toStrictEqual(unknown('packages/b/package.json: not valid JSON'));
+  });
+});
+
+describe('round two: tsconfigs', () => {
+  it('r2-6: a bare extends names a package, even when a file of that name is beside it', () => {
+    expect(
+      tsconfigOf({
+        'tsconfig.base.json': tsconfig({ baseUrl: 'base' }),
+        'tsconfig.json': j({ extends: 'tsconfig.base.json' }),
+      }),
+    ).toStrictEqual(
+      unknown('tsconfig.json: extends tsconfig.base.json, a package the workspace does not hold'),
+    );
+  });
+
+  it('r2-7: an absolute baseUrl under the root is joined, one elsewhere is outside; ../ may stay inside', () => {
+    expect(tsconfigOf({ 'tsconfig.json': tsconfig({ baseUrl: '/ws/src' }) })).toStrictEqual({
+      kind: 'tsconfig',
+      baseUrl: 'src',
+    });
+    expect(tsconfigOf({ 'tsconfig.json': tsconfig({ baseUrl: '/etc/src' }) })).toStrictEqual(
+      unknown('tsconfig.json: baseUrl lies outside the workspace'),
+    );
+    expect(tsconfigOf({ 'a/tsconfig.json': tsconfig({ baseUrl: '../src' }) }, 'a')).toStrictEqual({
+      kind: 'tsconfig',
+      baseUrl: 'src',
+    });
+  });
+
+  it('r2-9: one extends the engine cannot read makes the whole chain unknown', () => {
+    expect(
+      tsconfigOf({
+        'tsconfig.a.json': tsconfig({ baseUrl: 'a' }),
+        'tsconfig.json': j({ extends: ['./tsconfig.a.json', './missing.json'] }),
+      }),
+    ).toStrictEqual(
+      unknown('tsconfig.json: extends ./missing.json, which the engine does not read'),
+    );
+  });
+
+  it.each([
+    // r2-10: compilerOptions (step 2) before extends (step 3) before the own settings (step 4),
+    // and baseUrl before paths within step 4.
+    [
+      j({ compilerOptions: [], extends: './missing.json' }),
+      'tsconfig.json: compilerOptions is not an object',
+    ],
+    [
+      j({ extends: './missing.json', compilerOptions: { baseUrl: 3 } }),
+      'tsconfig.json: extends ./missing.json, which the engine does not read',
+    ],
+    [tsconfig({ baseUrl: 3, paths: { 'a/*': [] } }), 'tsconfig.json: baseUrl is not a string'],
+  ])('r2-10: the first unknown in step order: %s', (text, reason) => {
+    expect(tsconfigOf({ 'tsconfig.json': text })).toStrictEqual(unknown(reason));
+  });
+
+  it('r2-12: files and include replace their bases independently', () => {
+    const NONE = unknown('tsconfig.json: governs no file (files and include empty)');
+    expect(
+      tsconfigOf({
+        'tsconfig.base.json': j({ files: [] }),
+        'tsconfig.json': j({ extends: './tsconfig.base.json' }),
+      }),
+    ).toStrictEqual(NONE);
+    expect(
+      tsconfigOf({
+        'tsconfig.base.json': j({ files: ['a.ts'] }),
+        'tsconfig.json': j({ extends: './tsconfig.base.json', include: [] }),
+      }),
+    ).toStrictEqual({ kind: 'tsconfig' });
+  });
+
+  it('r2-13: a solution-style entry is unknown, but a child extending that file gets its settings', () => {
+    expect(
+      build({
+        'tsconfig.json': j({ include: [], compilerOptions: { baseUrl: 'src' } }),
+        'apps/a/tsconfig.json': j({ extends: '../../tsconfig.json', include: ['src'] }),
+      }).tsconfigs,
+    ).toStrictEqual(
+      new Map<string, TsConfigSettings | TsConfigUnknown>([
+        ['', unknown('tsconfig.json: governs no file (files and include empty)')],
+        ['apps/a', { kind: 'tsconfig', baseUrl: 'src' }],
+      ]),
+    );
+  });
+
+  it("r2-14: an empty paths object replaces the base's paths", () => {
+    expect(
+      tsconfigOf(
+        {
+          'tsconfig.base.json': tsconfig({ paths: { 'a/*': ['a/*'] } }),
+          'p/tsconfig.json': j({
+            extends: '../tsconfig.base.json',
+            compilerOptions: { paths: {} },
+          }),
+        },
+        'p',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig', paths: { base: 'p', entries: [] } });
+  });
+
+  it('r2-15: a base two extends branches share is no cycle', () => {
+    expect(
+      tsconfigOf({
+        'tsconfig.d.json': tsconfig({ baseUrl: 'd' }),
+        'tsconfig.b.json': j({ extends: './tsconfig.d.json', compilerOptions: { baseUrl: 'b' } }),
+        'tsconfig.c.json': j({ extends: './tsconfig.d.json', compilerOptions: { baseUrl: 'c' } }),
+        'tsconfig.json': j({ extends: ['./tsconfig.b.json', './tsconfig.c.json'] }),
+      }),
+    ).toStrictEqual({ kind: 'tsconfig', baseUrl: 'c' });
+  });
+
+  it('r2-5: a cycle names the file entered twice, which can be a base', () => {
+    expect(
+      build({
+        'a/tsconfig.json': j({ extends: '../b/tsconfig.json' }),
+        'b/tsconfig.json': j({ extends: '../c/tsconfig.json' }),
+        'c/tsconfig.json': j({ extends: '../b/tsconfig.json' }),
+      }).tsconfigs,
+    ).toStrictEqual(
+      new Map([
+        ['a', unknown('b/tsconfig.json: extends cycle')],
+        ['b', unknown('b/tsconfig.json: extends cycle')],
+        ['c', unknown('c/tsconfig.json: extends cycle')],
+      ]),
+    );
+  });
+
+  it('r2-16: a package with exports is unknown with no subpath too', () => {
+    expect(
+      tsconfigOf(
+        {
+          'package.json': j({ workspaces: ['packages/*'] }),
+          'packages/exp/package.json': j({ name: '@acme/exp', exports: { './*': './*' } }),
+          'packages/exp/tsconfig.json': tsconfig({}),
+          'apps/a/tsconfig.json': j({ extends: '@acme/exp' }),
+        },
+        'apps/a',
+      ),
+    ).toStrictEqual(
+      unknown(
+        'apps/a/tsconfig.json: extends @acme/exp, through exports, which the engine does not read',
+      ),
+    );
+  });
+});
