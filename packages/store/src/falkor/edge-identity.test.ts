@@ -11,6 +11,8 @@ import { describe, expect, it } from 'vitest';
 import type { CypherStatement, EdgeRow, NodeRow, WriteOp } from '../contract';
 import { storeErrorCode } from '../error';
 import { createCypherPlanner } from './cypher';
+import { createFalkorStore } from './falkor-store';
+import type { FalkorGraphClient, Timed } from './types';
 
 function wp(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
@@ -177,4 +179,101 @@ describe('plan(replace-file): an edge MERGEs on its identity (controller decisio
       expect(code).toBe('WRITE_SHAPE_VIOLATION');
     },
   );
+});
+
+// Post-implementation (CI-only coverage gap): FalkorStore's read order for a parallel pair was tested
+// only on cpg-test (edge-identity.integration.test.ts), which CI's check job skips. A fake client
+// answers the reads with the rows in the order a test gives, as FalkorDB may, so the order seen is the
+// store's own sort (controller decision 251): edges by their ends and type, then the identity values.
+function timed<T>(rows: readonly Record<string, unknown>[]): Timed<T> {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a fake reply: rows are whatever the test says
+  return { data: rows as T[], wallMs: 0, serverMs: 0, meta: [] };
+}
+function fakeClient(
+  answer: (
+    cypher: string,
+    params: Readonly<Record<string, unknown>> | undefined,
+  ) => Record<string, unknown>[],
+): FalkorGraphClient {
+  return {
+    graphName: 'cpg',
+    query: async () => {
+      throw new Error('no write expected');
+    },
+    roQuery: async (cypher, params) => timed(answer(cypher, params)),
+    raw: async () => {
+      throw new Error('raw not expected');
+    },
+    listGraphs: async () => [],
+    dropGraph: async () => {},
+    close: async () => {},
+  };
+}
+const ends = (prefix: 'from' | 'to', label: string, nodeId: string): Record<string, unknown> => ({
+  [`${prefix}Labels`]: ['CPG', label],
+  [`${prefix}Id`]: nodeId,
+  [`${prefix}Path`]: null,
+  [`${prefix}Fqn`]: null,
+  [`${prefix}Name`]: null,
+});
+/** The CFG rows S0 -> EXIT with these kinds, then S0 -> S1 next, as FalkorDB returns them. */
+const cfgRows = (kinds: readonly string[]): Record<string, unknown>[] => [
+  ...kinds.map((kind) => ({
+    ...ends('from', 'STATEMENT', S0),
+    type: 'CFG',
+    props: { kind },
+    ...ends('to', 'METHOD_RETURN', EXIT),
+  })),
+  {
+    ...ends('from', 'STATEMENT', S0),
+    type: 'CFG',
+    props: { kind: 'next' },
+    ...ends('to', 'STATEMENT', S1),
+  },
+];
+const nodeRows = [
+  { labels: ['CPG', 'STATEMENT'], props: { id: S0, file: FILE } },
+  { labels: ['CPG', 'STATEMENT'], props: { id: S1, file: FILE } },
+  { labels: ['CPG', 'METHOD_RETURN'], props: { id: EXIT, file: FILE } },
+];
+
+describe('FalkorStore reads a parallel pair in identity order, whatever order FalkorDB answers (controller decision 251)', () => {
+  const ORDERS: readonly [string, readonly string[]][] = [
+    ['next answered first', ['next', 'exception']],
+    ['exception answered first', ['exception', 'next']],
+  ];
+
+  it.each(ORDERS)('readFile, %s', async (_name, kinds) => {
+    const store = createFalkorStore({
+      client: fakeClient((cypher) =>
+        cypher.includes('labels(n) AS labels') ? nodeRows : cfgRows(kinds),
+      ),
+    });
+    await store.open();
+    const { edges } = await store.readFile(FILE);
+    expect(edges.map((e) => [e.toKey === EXIT ? 'EXIT' : 'S1', e.properties['kind']])).toEqual([
+      ['EXIT', 'exception'],
+      ['EXIT', 'next'],
+      ['S1', 'next'],
+    ]);
+  });
+
+  it.each(ORDERS)('readAll, %s', async (_name, kinds) => {
+    // The ceiling read has no window and answers the top internal id; a window read with `->` is the
+    // edge read, any other the node read.
+    const store = createFalkorStore({
+      client: fakeClient((cypher, params) => {
+        if (params?.['from'] === undefined) return [{ top: 2 }];
+        if (params['from'] !== 0) return [];
+        return cypher.includes('->') ? cfgRows(kinds) : nodeRows;
+      }),
+    });
+    await store.open();
+    const { edges } = await store.readAll();
+    expect(edges.map((e) => [e.target === EXIT ? 'EXIT' : 'S1', e.data?.['kind']])).toEqual([
+      ['EXIT', 'exception'],
+      ['EXIT', 'next'],
+      ['S1', 'next'],
+    ]);
+  });
 });
