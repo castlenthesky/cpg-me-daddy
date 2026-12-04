@@ -343,14 +343,17 @@ function stripTypeAnnotation(node: SyntaxNode | null, scope: SyntaxNode): string
 
 /**
  * PASSTHROUGH (returns false; controller decision 222(3)): whether the grammar ended `node` (a type
- * annotation, a type parameter's constraint or default) early: a direct named child of `scope` (the
- * statement part read with it: a variable declarator, a parameter list, a function for its return
- * type, a class field or signature, a type parameter list) is an ERROR that starts at or after
- * `node`'s end with only whitespace between, and its text does not start with a `=` that is not `=>`
- * (a lone `=` there is a damaged default, `function f(a: number = )`, which leaves the annotation
- * as written, decision 218). `let x: Map<@@> = 1` reads `Map` with the ERROR `<@@>` beside it, and
- * `let x: string | = 1` reads `string` with the ERROR `|`: each text is then a guess (218). A class
- * field's ERROR falls outside the field (in the class body), so it is not seen (a gap row).
+ * annotation, a type parameter's constraint or default) early. Go from `node` up through its
+ * ancestors to `scope` (the statement part read with it: a variable declarator, a parameter list, a
+ * function or signature for its return type, a class field or property signature, a type parameter
+ * list), both included, and take the first of them that has a next named sibling: that sibling is an
+ * ERROR that starts at or after `node`'s end with only whitespace between, and its text does not
+ * start with a `=` that is not `=>` (a lone `=` there is a damaged default, `function f(a: number =
+ * )`, which leaves the annotation as written, decision 218). None of them having a next named
+ * sibling: false. `let x: Map<@@> = 1` reads `Map` with the ERROR `<@@>` beside it, `let x: string |
+ * = 1` reads `string` with the ERROR `|`, and a field, property or method signature, or a declarator,
+ * with no value puts the ERROR one level up (`y: Map<@@>;` in a class body reads the field `y: Map`,
+ * then `<@@>`): each text is then a guess (218). `y: A; @@` has a `;` between and keeps `A`.
  */
 function endsEarly(_node: SyntaxNode, _scope: SyntaxNode): boolean {
   return false;
@@ -359,8 +362,8 @@ function endsEarly(_node: SyntaxNode, _scope: SyntaxNode): boolean {
 /**
  * PASSTHROUGH (returns the node's text; controller decision 222(4)): a `type_parameters` node's text
  * for a signature, each type parameter's damaged `constraint` or `value` (its default) cut out: one
- * that holds an ERROR or a zero-width named node at any depth, or that ends early in `node`
- * (`endsEarly`). A cut runs from the end of the named part before it (the parameter's name, or its
+ * that holds an ERROR or a zero-width named node at any depth, or that ends early with `node` as the
+ * scope (`endsEarly(part, node)`). A cut runs from the end of the named part before it (the parameter's name, or its
  * constraint, kept or cut) to the end of the damaged part, so `<T extends Map<,>, U = X>` gives `<T,
  * U = X>` and `<T extends A = Map<,>>` gives `<T extends A>`. Every other character stays as written
  * (an ERROR among the parameters, `<T, @@>`, is neither and stays). `''` for null.
@@ -1749,8 +1752,8 @@ function classifyCall(node: SyntaxNode): CallInfo | undefined {
  *   type_identifier; an interface or type alias binds no value and is not one);
  * - an ERROR, and a pattern the rules above read that holds an ERROR or a zero-width named node at
  *   any depth: every identifier-shaped word of its source text (`[\p{ID_Start}$_][\p{ID_Continue}$]*`;
- *   the grammar may have swallowed a declaration, or left a name as an unnamed token: `const { ns = }
- *   = o` keeps `ns` as no named node).
+ *   the grammar may have swallowed a declaration, `(const ns = o)` reading `ns` as an ERROR, or kept
+ *   a name only as a key, `const { ns: } = o` with a zero-width value).
  * The pattern names of a node: an identifier is its own text; any other node, every identifier and
  * shorthand_property_identifier_pattern under it at any depth (a default value's and a computed key's
  * names are over-included: a site refused, never a wrong edge).

@@ -892,7 +892,7 @@ describe('a call site whose first name part a local binding may bind (decisions 
     ]);
   });
 
-  it('a method or constructor parameter, a function expression own name; anywhere in the scope; a damaged pattern', async () => {
+  it('a method or constructor parameter, a function expression own name; anywhere in the scope; damage', async () => {
     const file = await extract(
       [
         'class Svc {',
@@ -911,7 +911,11 @@ describe('a call site whose first name part a local binding may bind (decisions 
         '  if (x) { let ns = 1; }',
         '}',
         'export function damaged() {',
-        '  const { ns = } = o;',
+        '  const { ns: } = o;',
+        '  ns.f();',
+        '}',
+        'export function swallowed() {',
+        '  (const ns = o);',
         '  ns.f();',
         '}',
         '',
@@ -926,8 +930,72 @@ describe('a call site whose first name part a local binding may bind (decisions 
       'CALL:named:0 call self @10:2 METHOD:named local',
       // Conservative: a let in an inner block, after the call, marks it (sprint 88b refuses it).
       ...withReceiver('CALL:wide:0 call ns.f @13:5 METHOD:wide local', 'ns @13:2'),
-      // The grammar leaves `ns` as no named node beside the ERROR: when unsure, bound.
+      // Round two: the pattern holds a zero-width name, so every identifier word in it binds (`ns`
+      // is only its key, no identifier): when unsure, bound.
       ...withReceiver('CALL:damaged:0 call ns.f @18:5 METHOD:damaged local', 'ns @18:2'),
+      // The grammar reads `const` as an assignment target and `ns` as an ERROR: its words bind.
+      ...withReceiver('CALL:swallowed:0 call ns.f @22:5 METHOD:swallowed local', 'ns @22:2'),
+    ]);
+  });
+
+  // Review round two (named gaps): the other declaration names, a pattern's default and computed key,
+  // a destructured loop or catch binding.
+  it('a nested enum, generator, abstract class or class expression; pattern defaults and keys; destructured loop and catch', async () => {
+    const file = await extract(
+      [
+        'function more({ a = ns1 }, { [ns2]: b }) {',
+        '  enum E { A }',
+        '  function* gen() {}',
+        '  abstract class Abs {}',
+        '  const x = class Named {};',
+        '  E.A(); gen(); Abs(); Named(); ns1(); ns2();',
+        '}',
+        'export const h = function* own() {',
+        '  own();',
+        '};',
+        'for (const { d } of ds) d();',
+        'try {} catch ({ c }) { c(); }',
+        '',
+      ].join('\n'),
+    );
+    expect(sites(file)).toEqual([
+      ...withReceiver('CALL:more:0 call E.A @6:4 METHOD:more local', 'E @6:2'),
+      'CALL:more:1 call gen @6:9 METHOD:more local',
+      'CALL:more:2 call Abs @6:16 METHOD:more local',
+      'CALL:more:3 call Named @6:23 METHOD:more local',
+      // A default's and a computed key's names are over-included: a site refused, never a wrong edge.
+      'CALL:more:4 call ns1 @6:32 METHOD:more local',
+      'CALL:more:5 call ns2 @6:39 METHOD:more local',
+      // A generator function expression's own name binds in its body.
+      'CALL:h:0 call own @9:2 METHOD:h local',
+      'CALL:$root:0 call d @11:24 $root local',
+      'CALL:$root:1 call c @12:23 $root local',
+    ]);
+  });
+
+  // Review round two: at module level no function frame hides a missing scope.
+  it('at module level a C-style for, a switch body and an unparenthesized arrow parameter are scopes', async () => {
+    const file = await extract(
+      [
+        'for (let i = 0; i < 1; i++) i();',
+        'switch (k) {',
+        '  case 1:',
+        '    const sw = load();',
+        '    sw.f();',
+        '}',
+        'run(ns => ns.f());',
+        'sw.g();',
+        '',
+      ].join('\n'),
+    );
+    expect(sites(file)).toEqual([
+      'CALL:$root:0 call i @1:28 $root local',
+      'CALL:$root:1 call load @4:15 $root',
+      ...withReceiver('CALL:$root:2 call sw.f @5:7 $root local', 'sw @5:4'),
+      'CALL:$root:3 call run @7:0 $root',
+      ...withReceiver('CALL:$root:4 call ns.f @7:13 $root local', 'ns @7:10'),
+      // After the switch: the module's `sw`, if any.
+      ...withReceiver('CALL:$root:5 call sw.g @8:3 $root', 'sw @8:0'),
     ]);
   });
 
@@ -1038,6 +1106,63 @@ describe('REACHING_DEF (decision 224(c))', () => {
       'MEMBER:A -> CALL:$root:1 variable=A',
       'PARAM:K.m.p -> CALL:K.m:0 variable=p',
       'PARAM:k.x -> CALL:k:0 variable=x',
+    ]);
+  });
+
+  // Review round two (named gaps): the last MEMBER decides; a pattern write shadows, a property write
+  // does not; an unparenthesized arrow parameter and a generator expression's own name shadow.
+  it('the last MEMBER of the name decides: a let after a const gives nothing, a const after a let its own', async () => {
+    const file = await extract(
+      [
+        'const A = 1;',
+        'let A = 2;',
+        'const B = 1;',
+        'const B = 2;',
+        'let C = 1;',
+        'const C = 2;',
+        'export function f() {',
+        '  g(A, B, C);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // A repeated MEMBER id takes ordinal 1 (decision 92's walker rule).
+    expect(reaching(file)).toEqual([
+      'MEMBER:B:1 -> CALL:f:0 variable=B',
+      'MEMBER:C:1 -> CALL:f:0 variable=C',
+    ]);
+  });
+
+  it('a pattern write shadows and a property write does not; an unparenthesized arrow parameter and an own name shadow', async () => {
+    const file = await extract(
+      [
+        'const A = 1;',
+        'const x = 2;',
+        'const own = 3;',
+        'export function arr() {',
+        '  [A] = c;',
+        '  g(A);',
+        '}',
+        'export function obj() {',
+        '  ({ A } = e);',
+        '  g(A);',
+        '}',
+        'export function prop() {',
+        '  A.b = 1;',
+        '  g(A);',
+        '}',
+        'xs.map(x => g(x));',
+        'export const h = function* own() {',
+        '  g(own);',
+        '};',
+        'g(x, own);',
+        '',
+      ].join('\n'),
+    );
+    expect(reaching(file)).toEqual([
+      'MEMBER:A -> CALL:prop:0 variable=A',
+      'MEMBER:x -> CALL:$root:2 variable=x',
+      'MEMBER:own -> CALL:$root:2 variable=own',
     ]);
   });
 });

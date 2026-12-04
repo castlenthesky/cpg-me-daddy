@@ -2241,6 +2241,9 @@ describe('a damaged type annotation is not written (controller decision 218)', (
 // parameter's constraint or default that holds an ERROR or a MISSING node, or ends early, is cut from
 // the signature, from the end of the part before it; an ERROR among the parameters stays as written.
 // Trees per the pinned grammar (`function f(a: Map<@@>)` reads `a: Map`, then the ERROR `<@@>`).
+// Review round two: the ERROR is the next named sibling of the annotation or of an ancestor up to the
+// statement part, so it may sit one level up (a field or property with no value, a method signature, a
+// declarator with no value put it in the body or the statement); a `;` between keeps the annotation.
 describe('an annotation ended early, a damaged type parameter (controller decision 222)', () => {
   it('a parameter: an ERROR right after its annotation drops it; a lone `=` keeps it; `=>` does not', async () => {
     const plain = await extract('function f(a: Map<@@>) {}\n');
@@ -2288,6 +2291,31 @@ describe('an annotation ended early, a damaged type parameter (controller decisi
     expect(
       method.nodes.filter((n) => n.label === 'METHOD').map((n) => n.properties['signature']),
     ).toEqual(['m()', 'n(): A']);
+  });
+
+  it('the ERROR one level up: a field, property or method signature, or a declarator, with no value', async () => {
+    const field = await extract('class C {\n  y: Map<@@>;\n  z: B;\n}\n');
+    expect(nodes(field).filter((n) => String(n.id).includes(':MEMBER:'))).toStrictEqual([
+      member('C.y', { name: 'y' }),
+      member('C.z', { name: 'z', type_text: 'B' }),
+    ]);
+    const semicolon = await extract('class C {\n  y: A; @@\n}\n');
+    expect(nodes(semicolon).find((n) => n.id === 'file:main.ts:MEMBER:C.y')).toStrictEqual(
+      member('C.y', { name: 'y', type_text: 'A' }),
+    );
+    const iface = await extract('interface I {\n  y: Map<@@>;\n  z: B;\n  m(): Map<@@>;\n}\n');
+    expect(nodes(iface).filter((n) => String(n.id).includes(':MEMBER:'))).toStrictEqual([
+      member('I.y', { name: 'y' }),
+      member('I.z', { name: 'z', type_text: 'B' }),
+    ]);
+    expect(iface.nodes.find((n) => n.label === 'METHOD')?.properties['signature']).toBe('m()');
+    const abstract = await extract('abstract class C {\n  abstract m(): Map<@@>;\n}\n');
+    expect(abstract.nodes.find((n) => n.label === 'METHOD')?.properties['signature']).toBe('m()');
+    for (const source of ['let x: Map<@@>;\n', 'let x: A |;\n']) {
+      expect(nodes(await extract(source))[1]).toStrictEqual(
+        member('x', { name: 'x', exported: false }),
+      );
+    }
   });
 
   it("a type parameter's damaged or cut-short constraint or default is cut; an ERROR among them stays", async () => {
