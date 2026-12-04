@@ -277,6 +277,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       'ts-imports/forms.ts ok',
       'ts-imports/view.tsx ok',
       'ts-layered/src/api/routes.ts ok',
+      'ts-layered/src/config.ts ok',
       'ts-layered/src/database/db.ts ok',
       'ts-layered/src/main.ts ok',
       'ts-layered/src/services/item_service.ts ok',
@@ -325,9 +326,10 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
     // Counted in the expected files: rung 10 holds 4 nodes, 2 DECLARES and 4 DEFINES (its DECLARES to
     // an IMPORT is sprint 85's); rung 11 4 nodes, 3 DECLARES, 4 DEFINES; rung 12 4 nodes, 2 DECLARES,
-    // 4 DEFINES; ts-decl 18 nodes, 9 DECLARES, 5 HAS_PARAM, 11 DEFINES; ts-layered 32 nodes,
-    // 18 DECLARES, 10 HAS_PARAM, 22 DEFINES. Sprint 85: ts-imports 6 nodes (2 MODULEs, 2 METHODs,
-    // 2 PARAMs), 2 DECLARES, 2 HAS_PARAM, 4 DEFINES.
+    // 4 DEFINES; ts-decl 18 nodes, 9 DECLARES, 5 HAS_PARAM, 11 DEFINES; ts-layered 33 nodes,
+    // 18 DECLARES, 10 HAS_PARAM, 23 DEFINES (sprint 86 adds config.ts's MODULE and its DEFINES).
+    // Sprint 85: ts-imports 6 nodes (2 MODULEs, 2 METHODs, 2 PARAMs), 2 DECLARES, 2 HAS_PARAM,
+    // 4 DEFINES.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -338,8 +340,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-layered',
         'ts-imports',
       ].map(count),
-    ).toEqual([10, 11, 10, 43, 82, 14]);
-    expect(wanted.length).toBe(170);
+    ).toEqual([10, 11, 10, 43, 84, 14]);
+    expect(wanted.length).toBe(172);
   });
 
   it('emits every IMPORT line of a .ts or .tsx file and its DECLARES, with its listed properties (sprint 85)', () => {
@@ -350,9 +352,10 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     );
     const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
     expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
-    // Counted in the expected files: rung 10 holds one IMPORT and its DECLARES; ts-layered six (one
-    // in routes.ts, three in main.ts, two in item_service.ts); ts-imports twelve (nine in forms.ts,
-    // three in view.tsx). Rungs 11 and 12 and ts-decl import nothing.
+    // Counted in the expected files: rung 10 holds one IMPORT and its DECLARES; ts-layered eight (one
+    // in routes.ts, three in main.ts, two in item_service.ts, two in config.ts: sprint 86);
+    // ts-imports twelve (nine in forms.ts, three in view.tsx). Rungs 11 and 12 and ts-decl import
+    // nothing.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -363,7 +366,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-layered',
         'ts-imports',
       ].map(count),
-    ).toEqual([2, 0, 0, 0, 12, 24]);
+    ).toEqual([2, 0, 0, 0, 16, 24]);
   });
 
   it('emits every Pass B line of a .py file it can know, with its listed properties (U6a.2-4a)', () => {

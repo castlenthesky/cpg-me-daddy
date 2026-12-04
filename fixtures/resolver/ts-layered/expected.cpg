@@ -3,9 +3,12 @@
 # src/database/db.ts. Written by hand from ws/ in the ladder's format (fixtures/ladder/README.md):
 # the declaration tier, checked by packages/extract/src/ladder.test.ts (precision against every line,
 # recall of every line here). A line states a fact of the source; facts no stage produces yet are
-# not listed: the CALL lines (sprint 87), and the cross-file references, which sprint 86 adds as
-# expected.tsv, the resolver harness's golden (the harness reads only a fixture that holds one, so
-# this one is not a harness fixture yet). Sprint 85 (U6b.1b, controller decision 203): each import
+# not listed: the CALL lines (sprint 87). Sprint 86 (controller decisions 205, 206) adds the
+# [resolution] section, the IMPORTS edges ts-path writes, checked by packages/engine/src/
+# engine-resolve.test.ts. It is not an expected.tsv: the resolver harness's oracle is basedpyright,
+# which answers Python only, so this is not a harness fixture. src/config.ts imports a package
+# (`node:fs`) and a non-code file (`./defaults.json`): no resolver handles either, so neither writes
+# an edge (unresolved `no-resolver`). Sprint 85 (U6b.1b, controller decision 203): each import
 # statement is an IMPORT its MODULE DECLARES, numbered in source order; item_service.ts's
 # `import type` is is_type_only; each imports one or more names, so none has an alias.
 # Not listed, by controller decision 201(b): `interface Row` and `type Handler`. C-SCHEMA's
@@ -98,6 +101,13 @@ DECLARES file:src/main.ts:MODULE:$root -> file:src/main.ts:METHOD:main
 HAS_PARAM file:src/main.ts:METHOD:main -> file:src/main.ts:PARAM:main.argv
 SOURCE_FILE file:src/main.ts:MODULE:$root -> file:src/main.ts
 
+MODULE file:src/config.ts:MODULE:$root name=src/config range=1:0-4:0
+IMPORT file:src/config.ts:IMPORT:$root:0 source_text=node:fs imported_names=[readFileSync] alias=null is_type_only=false range=2:0-2:39
+IMPORT file:src/config.ts:IMPORT:$root:1 source_text=./defaults.json imported_names=[default] alias=null is_type_only=false range=3:0-3:39
+DECLARES file:src/config.ts:MODULE:$root -> file:src/config.ts:IMPORT:$root:0
+DECLARES file:src/config.ts:MODULE:$root -> file:src/config.ts:IMPORT:$root:1
+SOURCE_FILE file:src/config.ts:MODULE:$root -> file:src/config.ts
+
 [symbols]
 DEFINES file:src/database/db.ts:MODULE:$root -> `src/database/db.ts`/
 DEFINES file:src/database/db.ts:TYPE_DECL:Database -> `src/database/db.ts`/Database#
@@ -121,3 +131,15 @@ DEFINES file:src/api/routes.ts:METHOD:ItemAPI.getItems -> `src/api/routes.ts`/It
 DEFINES file:src/api/routes.ts:METHOD:route -> `src/api/routes.ts`/route().
 DEFINES file:src/main.ts:MODULE:$root -> `src/main.ts`/
 DEFINES file:src/main.ts:METHOD:main -> `src/main.ts`/main().
+DEFINES file:src/config.ts:MODULE:$root -> `src/config.ts`/
+
+# Sprint 86: each named import a relative specifier binds to an exported definition. Not here:
+# item_service.ts's `Row` (an interface: no node, so unresolved `no-definition`), config.ts's two
+# imports (unresolved `no-resolver`), and the CALLS lines (sprint 87).
+[resolution]
+IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/ItemAPI# status=resolved
+IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/route(). status=resolved
+IMPORTS file:src/main.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved
+IMPORTS file:src/main.ts:IMPORT:$root:2 -> `src/services/item_service.ts`/ItemService# status=resolved
+IMPORTS file:src/services/item_service.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved
+IMPORTS file:src/api/routes.ts:IMPORT:$root:0 -> `src/services/item_service.ts`/ItemService# status=resolved

@@ -4,8 +4,9 @@
 // comments of resolve-pass.ts, verify.ts and watch.ts, python-path.ts's rules applied by hand, and
 // controller decisions 121, 123, 131, 138 (a same-revision rewrite applies when its resolve edges
 // differ) and 139 (one CALLS edge per CALL), and for U6d.1b decisions 148 and 155 (the resolution
-// carrier is resolve output too, so it follows every re-resolve). Nothing is captured from running
-// cpg.
+// carrier is resolve output too, so it follows every re-resolve), and for U6c.1-ts part 2 decisions
+// 205 and 206.2 (ts-path.ts's rules applied by hand; fixtures/resolver/ts-layered's [resolution]).
+// Nothing is captured from running cpg.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -16,6 +17,7 @@ import { isWorkspacePath, type GraphDelta, type WorkspacePath } from '@cpg/model
 import {
   NullResolver,
   PythonPathResolver,
+  TsPathResolver,
   unresolved,
   type PythonPathOptions,
   type RefSite,
@@ -192,14 +194,15 @@ const hasPython = (dir: string): boolean =>
   );
 
 describe('defaultResolvers (U6c.3a: the links the harness wraps)', () => {
-  it('builds python-path then null, fresh on every call', () => {
+  // Reworked for controller decision 205: ts-path joins between python-path and null.
+  it('builds python-path, ts-path, then null, fresh on every call', () => {
     const first = defaultResolvers({ sourceRoots: [] });
     const second = defaultResolvers({ sourceRoots: [] });
-    expect(first.map((link) => link.id)).toStrictEqual(['python-path', 'null']);
+    expect(first.map((link) => link.id)).toStrictEqual(['python-path', 'ts-path', 'null']);
     expect(first[0]).toBeInstanceOf(PythonPathResolver);
-    expect(first[1]).toBeInstanceOf(NullResolver);
-    expect(second[0]).not.toBe(first[0]);
-    expect(second[1]).not.toBe(first[1]);
+    expect(first[1]).toBeInstanceOf(TsPathResolver);
+    expect(first[2]).toBeInstanceOf(NullResolver);
+    for (const [n, link] of second.entries()) expect(link).not.toBe(first[n]);
   });
 
   it('hands python-path the options it is given (a source root resolves the import)', async () => {
@@ -282,6 +285,99 @@ describe('index writes the resolve pass into the store (BMO-50; the ladder)', ()
     );
     expect(edgesOf(report.files)).toBe(main.edges.length);
     expect(edgesOf(dry.files)).toBe(main.edges.length);
+  });
+});
+
+// ── TypeScript (controller decisions 205, 206.2): ts-path writes the IMPORTS edges of relative
+// imports; TypeScript calls stay unresolved until sprint 88, so only IMPORTS lines are compared. ──
+
+const TS_LAYERED = join(__dirname, '../../../fixtures/resolver/ts-layered');
+
+function sectionOf(expected: string, name: string): string[] {
+  const out: string[] = [];
+  let inSection = false;
+  for (const raw of readFileSync(expected, 'utf8').split('\n')) {
+    const text = raw.replace(/(^|\s)#.*$/, '').trim();
+    if (text === '') continue;
+    const header = /^\[(\w+)\]$/.exec(text)?.[1];
+    if (header !== undefined) inSection = header === name;
+    else if (inSection) out.push(text.split(/\s+/).join(' '));
+  }
+  return out.toSorted();
+}
+
+const importsOnly = (lines: readonly string[]): string[] =>
+  lines.filter((l) => l.startsWith('IMPORTS '));
+
+const hasTypeScript = (dir: string): boolean =>
+  readdirSync(dir, { withFileTypes: true }).some((e) =>
+    e.isDirectory() ? hasTypeScript(join(dir, e.name)) : /\.(ts|tsx|mts|cts)$/.test(e.name),
+  );
+
+const LAYERED_IMPORTS = [
+  'IMPORTS file:src/api/routes.ts:IMPORT:$root:0 -> `src/services/item_service.ts`/ItemService# status=resolved',
+  'IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/ItemAPI# status=resolved',
+  'IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/route(). status=resolved',
+  'IMPORTS file:src/main.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved',
+  'IMPORTS file:src/main.ts:IMPORT:$root:2 -> `src/services/item_service.ts`/ItemService# status=resolved',
+  'IMPORTS file:src/services/item_service.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved',
+];
+
+describe("index writes ts-path's IMPORTS edges (controller decision 205)", () => {
+  it("every TypeScript rung and ts-layered: the store's IMPORTS equal the [resolution] IMPORTS", async () => {
+    const rungs = readdirSync(LADDER, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && hasTypeScript(join(LADDER, e.name, 'ws')))
+      .map((e) => join(LADDER, e.name));
+    expect(rungs.map((r) => r.slice(LADDER.length + 1))).toEqual(
+      expect.arrayContaining(['10-ts-import', '11-ts-receiver-call', '12-tsx-routing']),
+    );
+    const problems: string[] = [];
+    let compared = 0;
+    for (const dir of [...rungs, TS_LAYERED]) {
+      // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
+      const { memory } = await indexed(join(dir, 'ws'));
+      // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
+      const got = importsOnly(await resolutionLines(memory));
+      const want = importsOnly(sectionOf(join(dir, 'expected.cpg'), 'resolution'));
+      compared += want.length;
+      if (JSON.stringify(got) !== JSON.stringify(want)) {
+        problems.push(`${dir}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+      }
+    }
+    expect(problems).toEqual([]);
+    // Not vacuous: rung 10's one line and ts-layered's six.
+    expect(compared).toBe(7);
+  });
+
+  it('ts-layered: its [resolution] is the six edges; the IMPORTs that write none carry why', async () => {
+    expect(importsOnly(sectionOf(join(TS_LAYERED, 'expected.cpg'), 'resolution'))).toEqual(
+      LAYERED_IMPORTS,
+    );
+    const { memory } = await indexed(join(TS_LAYERED, 'ws'));
+    expect(importsOnly(await resolutionLines(memory))).toEqual(LAYERED_IMPORTS);
+    // `import type { Row }`: an interface, no node (no-definition, its module found); `node:fs`
+    // and `./defaults.json`: no resolver handles either (no-resolver, no module).
+    expect((await carrierLines(memory)).filter((l) => l.includes(':IMPORT:'))).toEqual([
+      'file:src/config.ts:IMPORT:$root:0 ["unresolved"] ["no-resolver"] [""]',
+      'file:src/config.ts:IMPORT:$root:1 ["unresolved"] ["no-resolver"] [""]',
+      'file:src/services/item_service.ts:IMPORT:$root:0 ["unresolved"] ["no-definition"] ["src/database/db.ts"]',
+    ]);
+  });
+
+  it('a TypeScript import whose module is missing, and one whose name is not exported, write no edge and say why', async () => {
+    const root = await tree({
+      'a.ts':
+        "import { gone } from './gone';\nimport { g } from './b';\nimport { f } from './b';\n",
+      'b.ts': 'export function f() {}\nfunction g() {}\n',
+    });
+    const { memory } = await indexed(root);
+    expect(await resolutionLines(memory)).toEqual([
+      'IMPORTS file:a.ts:IMPORT:$root:2 -> `b.ts`/f(). status=resolved',
+    ]);
+    expect(await carrierLines(memory)).toEqual([
+      'file:a.ts:IMPORT:$root:0 ["unresolved"] ["module-not-found"] [""]',
+      'file:a.ts:IMPORT:$root:1 ["unresolved"] ["name-not-exported"] ["b.ts"]',
+    ]);
   });
 });
 
@@ -826,6 +922,45 @@ const noModuleWarnings = (events: readonly WatchEvent[]): string[] =>
 const C_TO_D = 'IMPORTS file:c.py:IMPORT:$root:0 -> `d.py`/h(). status=resolved';
 
 describe('watch: a save rewrites the held files whose import answers it changes (U6c.2b)', () => {
+  // Controller decision 205: the held form keeps each TypeScript file's export table (part 1), so a
+  // save that renames an export re-resolves its importer exactly as a fresh index would.
+  it('saving b.ts renaming the export a.ts imports rewrites a.ts; renaming it back restores the edge', async () => {
+    const edge = 'IMPORTS file:a.ts:IMPORT:$root:0 -> `b.ts`/f(). status=resolved';
+    const root = await tree({
+      'a.ts': "import { f } from './b';\n",
+      'b.ts': 'export function f() {}\n',
+    });
+    const w = await watching(root);
+    expect(await resolutionLines(w.memory)).toEqual([edge]);
+
+    let start = w.ops.length;
+    await put(root, { 'b.ts': 'function f() {}\nexport { f as g };\n' });
+    const renamed = await w.fire('changed', 'b.ts');
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'merge-filesystem',
+      'replace-file b.ts',
+      'replace-file a.ts',
+    ]);
+    expect(deltaLines(renamed)).toEqual(['filesystem b.ts', 'code b.ts', 'code a.ts']);
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await carrierLines(w.memory)).toEqual([
+      'file:a.ts:IMPORT:$root:0 ["unresolved"] ["name-not-exported"] ["b.ts"]',
+    ]);
+
+    start = w.ops.length;
+    await put(root, { 'b.ts': 'export function f() {}\n' });
+    await w.fire('changed', 'b.ts');
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'merge-filesystem',
+      'replace-file b.ts',
+      'replace-file a.ts',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual([edge]);
+    expect(await carrierLines(w.memory)).toEqual([]);
+    const after = await checks(w, root);
+    expect([after.identity.state, after.health.state]).toEqual(['pass', 'pass']);
+  });
+
   it("saving b.py renaming the function a.py imports rewrites a.py, unedited: its code delta carries a.py's new edges", async () => {
     const root = await tree(IMPORTER);
     const w = await watching(root);

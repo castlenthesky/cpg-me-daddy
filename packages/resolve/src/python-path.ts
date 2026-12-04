@@ -204,7 +204,8 @@ export interface PythonPathOptions {
  *
  * `resolve(filePath, refs, ctx)`: before `open`, or after `close`, rejects `workspace-not-open`
  * (INV-6). An already-cancelled `ctx.token`: every site unresolved `cancelled` (INV-20). A `filePath`
- * not ending `.py`: every site unresolved `unsupported-language`. Otherwise one answer per ref, in ref
+ * not ending `.py`: every site unresolved `no-resolver` (it never looked, INV-14; controller decision
+ * 205: so a later link's answer for another language stands). Otherwise one answer per ref, in ref
  * order (INV-1). Every unresolved answer is `unresolved(ref, 'python-path', reason)`. Diagnostics:
  * resolverId `python-path`, the file, siteCount refs.length, backend `ready`, not degraded, 0 ms, 0
  * timed-out sites. `status()`: `ready` while open, else `stopped`; 0 restarts, no lastError.

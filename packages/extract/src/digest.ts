@@ -8,6 +8,7 @@ import type { BuiltElements } from './builder';
 import type {
   ExtractedFile,
   ExtractedFileSet,
+  ModuleExports,
   NodeElement,
   RefSite,
   SealExtractedFiles,
@@ -89,10 +90,20 @@ export function elementDigest(elements: BuiltElements): string {
  * module, then `:` and imported when imported is present (`from .core import Engine` gives
  * `["Engine","reexport",".core:Engine"]`, `import os` gives `["os","reexport","os"]`). No id enters,
  * so reordering the imports changes nothing.
+ *
+ * Controller decision 206.1: with `exports` (a TypeScript file's own export table,
+ * `ExtractedFile.exports`), the sha256 is instead over the UTF-8 of
+ * `JSON.stringify({ surface: sortedEntries, exports: sortedExports, complete })`: sortedExports is
+ * each of its entries as `[name, local]` (`local` `null` when absent), sorted by their JSON text
+ * (UTF-16 code unit), repeats kept; `complete` is the table's. So an exported name, its local and
+ * the table's completeness enter, and the statements' order does not. Without `exports` (Python)
+ * the input is exactly the one above.
+ * SEAT (decision 206.1): `exports` is not read yet.
  */
 export function interfaceHash(
   nodes: readonly NodeElement[],
   reexports: readonly ReExport[] = [],
+  _exports?: ModuleExports,
 ): string {
   const entries: (readonly [string, string | null, string | null])[] = [];
   for (const node of nodes) {

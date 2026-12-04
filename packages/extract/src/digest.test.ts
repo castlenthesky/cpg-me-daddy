@@ -5,7 +5,7 @@
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import type { BuiltElements } from './builder';
-import type { ExtractedFile, NodeElement, RefSite, SymbolElement } from './contract';
+import type { ExtractedFile, ModuleExports, NodeElement, RefSite, SymbolElement } from './contract';
 import { elementDigest, interfaceHash, sealExtractedFiles } from './digest';
 
 function wsPath(value: string): WorkspacePath {
@@ -252,6 +252,98 @@ describe('interfaceHash re-exports (decision 94, BMO-134)', () => {
     ['imported absent', reexport('Engine', 'core', 1)],
   ])('changes with its %s', (_what, changed) => {
     expect(interfaceHash([], [changed])).not.toBe(interfaceHash([], [ENGINE]));
+  });
+});
+
+// Controller decision 206.1: a TypeScript file's own export table enters the hash. Known answers:
+// sha256 over the UTF-8 of JSON.stringify({ surface, exports, complete }), computed by an
+// independent Python script (json.dumps, separators `,` `:`, UTF-16 code-unit sort, hashlib).
+const table = (
+  entries: readonly (readonly [string, string?])[],
+  complete = true,
+): ModuleExports => ({
+  entries: entries.map(([name, local]) => (local === undefined ? { name } : { name, local })),
+  complete,
+});
+
+describe('interfaceHash with a TypeScript export table (controller decision 206.1)', () => {
+  it('matches the oracle for an empty table, complete and not, and neither is the Python empty hash', () => {
+    // {"surface":[],"exports":[],"complete":true}
+    const complete = 'sha256:04dfc19f07eccaf2c56c53d70acac8c339a2b18ec78d8fbdef164b9dd56fe31c';
+    // {"surface":[],"exports":[],"complete":false}
+    const incomplete = 'sha256:8b07b397f4d2ed8431ec8889079dd5b9ad31de02c6441b3de960423e62a1fa75';
+    expect(interfaceHash([], [], table([]))).toBe(complete);
+    expect(interfaceHash([], [], table([], false))).toBe(incomplete);
+    expect(complete).not.toBe(SHA_OF_EMPTY_LIST);
+  });
+
+  it('matches the oracle for an exported function its table names', () => {
+    // {"surface":[["file:main.py:METHOD:greet","function","greet()"]],"exports":[["greet","greet"]],"complete":true}
+    const want = 'sha256:5e641d8c84dd7d2a2c2816d342909c274699115bcdd57a1603045af44aacbecd';
+    expect(interfaceHash([exportedFn('greet')], [], table([['greet', 'greet']]))).toBe(want);
+    expect(
+      interfaceHash([moduleNode(), exportedFn('greet')], [], table([['greet', 'greet']])),
+    ).toBe(want);
+  });
+
+  it('keeps the re-export entries in the surface', () => {
+    // {"surface":[["Engine","reexport",".core:Engine"],["file:main.py:METHOD:greet","function","greet()"]],
+    //  "exports":[["greet","greet"]],"complete":false}
+    const want = 'sha256:2f43e9bf5ee45b204d0cef826433968706886351cffe19d21b8328a7837dcdcc';
+    expect(interfaceHash([exportedFn('greet')], [ENGINE], table([['greet', 'greet']], false))).toBe(
+      want,
+    );
+  });
+
+  it('sorts the entries by their JSON text, by code unit, whatever the statement order', () => {
+    // exports [["Zed","a"],["a","a"],["a",null],["b","z"],["default","f"],["default",null]]
+    const want = 'sha256:61d0eef332a9201ea9ecb22117f9f709a4238f5a59c51144cb5afcc79d7305e6';
+    const entries = [
+      ['b', 'z'],
+      ['Zed', 'a'],
+      ['default'],
+      ['a', 'a'],
+      ['default', 'f'],
+      ['a'],
+    ] as const;
+    expect(interfaceHash([], [], table(entries))).toBe(want);
+    expect(interfaceHash([], [], table(entries.toReversed()))).toBe(want);
+    // [["😀",null],["｡",null]]: U+1F600's first code unit (D83D) sorts before U+FF61.
+    const astral = 'sha256:f32842737e7235855eef369d4dd574059c8e0eaa16f2c8a6fd0dbd372546963e';
+    expect(interfaceHash([], [], table([['\uff61'], ['\u{1F600}']]))).toBe(astral);
+  });
+
+  it('keeps a repeated entry', () => {
+    // exports [["x","x"],["x","x"]]
+    const want = 'sha256:54f393f3279b14dca94558aef0f4a56191c36de4fec27495acb9c45d18f4b5b9';
+    expect(
+      interfaceHash(
+        [],
+        [],
+        table([
+          ['x', 'x'],
+          ['x', 'x'],
+        ]),
+      ),
+    ).toBe(want);
+  });
+
+  // The decision's three pairs: the same nodes, a different table.
+  it.each([
+    ['`export { a as b }` vs `export { a as c }`', [['b', 'a']], [['c', 'a']]],
+    ['`export function f` vs `function f; export default f`', [['f', 'f']], [['default', 'f']]],
+    ['`export { f }` vs `export { f as default }`', [['f', 'f']], [['default', 'f']]],
+    ['a local vs none', [['default', 'f']], [['default']]],
+  ] as const)('%s hash differently', (_what, one, other) => {
+    const nodes = [exportedFn('f')];
+    expect(interfaceHash(nodes, [], table(one))).not.toBe(interfaceHash(nodes, [], table(other)));
+  });
+
+  it('without a table (Python) the input is exactly the one before decision 206.1', () => {
+    // [["Engine","reexport",".core:Engine"],["file:main.py:METHOD:greet","function","greet()"]]
+    const want = 'sha256:be289f406598bd0271574623069205f4a93e7f64f6f77808d0c384365e1bebc2';
+    expect(interfaceHash([exportedFn('greet')], [ENGINE], undefined)).toBe(want);
+    expect(interfaceHash([], [], undefined)).toBe(SHA_OF_EMPTY_LIST);
   });
 });
 
