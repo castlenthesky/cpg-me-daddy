@@ -1,12 +1,14 @@
 // The statement tier's reading of a METHOD body (CPG layers phase 2, BMO-159; ND-14, controller decisions
 // 220 and 231). Language-neutral: an adapter's StatementHook (Python's in python.ts) reads its
-// grammar's statements into StatementShapes, which the CFG builder (L2b) turns into nodes and edges.
+// grammar's statements into StatementShapes, which the CFG builder (build.ts) turns into nodes and edges.
 // Nothing here writes to the graph.
 
-import type { STATEMENT_TYPE } from '@cpg/model';
+import type { CFG_KIND, CONTROL_STRUCTURE_TYPE, STATEMENT_TYPE } from '@cpg/model';
 import type { SyntaxNode } from '../contract';
 
 export type StatementType = (typeof STATEMENT_TYPE)[number];
+export type ControlStructureType = (typeof CONTROL_STRUCTURE_TYPE)[number];
+export type CfgKind = (typeof CFG_KIND)[number];
 
 /**
  * What one statement-tier node stands for and evaluates when it runs.
@@ -104,4 +106,40 @@ export interface StatementHook {
    * read, which drops its METHOD's whole tier (never a guessed one).
    */
   statement(node: SyntaxNode): StatementShape | undefined;
+}
+
+/**
+ * A node of one METHOD's statement tier. METHOD and METHOD_RETURN have no header: their range is the
+ * METHOD's. Every other node takes its header's: TRY the try statement, CATCH an except clause,
+ * FINALLY the finally clause, IF an if statement or an elif clause, CASE a case clause.
+ */
+export type CfgNode =
+  | { readonly label: 'METHOD' | 'METHOD_RETURN' }
+  | { readonly label: 'STATEMENT'; readonly type: StatementType; readonly header: Header }
+  | {
+      readonly label: 'CONTROL_STRUCTURE';
+      readonly type: ControlStructureType;
+      readonly header: Header;
+    }
+  | { readonly label: 'RETURN' | 'IMPORT'; readonly header: Header };
+
+/** A CFG edge between two indices of `MethodCfg.nodes`. */
+export interface CfgEdge {
+  readonly from: number;
+  readonly to: number;
+  readonly kind: CfgKind;
+}
+
+/**
+ * One METHOD's statement-level CFG (build.ts `buildMethodCfg`).
+ * - `nodes`: `[0]` METHOD, `[1]` METHOD_RETURN, then one per statement-tier node in source order of
+ *   their headers' starts (L2c mints per-label pre-order ids from it).
+ * - `edges`: one per (from, to, kind), sorted by `from`, then `to`, then kind in CFG_KIND order.
+ * - `unreachable`: the indices, ascending, of nodes no CFG path from METHOD reaches: a statement after
+ *   a jump, a body under a literal condition that never holds, METHOD_RETURN after an endless loop.
+ */
+export interface MethodCfg {
+  readonly nodes: readonly CfgNode[];
+  readonly edges: readonly CfgEdge[];
+  readonly unreachable: readonly number[];
 }

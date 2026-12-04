@@ -11,7 +11,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { Header, StatementShape } from './cfg/types';
 import type { SyntaxNode } from './contract';
 import { createExtractor } from './extractor';
-import { pythonStatements } from './python';
+import { pythonAdapter, pythonStatements } from './python';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 const registry = createLanguageRegistry();
@@ -411,6 +411,7 @@ describe('statement(): compound statements', () => {
     );
   });
 
+  // L2b, controller decision 235.1: every except with a value raises (its type test can), `except 1:` too.
   it('try: handlers in order, a bare except catches all, else, finally, and except* (both spellings)', async () => {
     const source = String.raw`def f():
     try:
@@ -466,7 +467,7 @@ describe('statement(): compound statements', () => {
         |  pass pass_statement@22:8 safe []
         |try try_statement@23:4 safe []
         |  pass pass_statement@24:8 safe []
-        |except except_clause@25:4 safe []
+        |except except_clause@25:4 raises []
         |  pass pass_statement@26:8 safe []
       `),
     );
@@ -712,13 +713,14 @@ describe('sabotage gaps (post-implementation)', () => {
     ]);
   });
 
-  // Survivor #13: an except value with `as` is judged by its expression, not the as_pattern.
-  it('except 1 as e is judged by the literal before as', async () => {
+  // Survivor #13, changed by controller decision 235.1 (L2b): every type test can raise, so a literal
+  // value with `as` raises too.
+  it('except 1 as e raises: every type test can raise', async () => {
     const source = 'def f():\n    try:\n        pass\n    except 1 as e:\n        pass\n';
     expect(await shapesOf(source)).toEqual([
       'try try_statement@1:4 safe []',
       '  pass pass_statement@2:8 safe []',
-      'except except_clause@3:4 safe []',
+      'except except_clause@3:4 raises []',
       '  pass pass_statement@4:8 safe []',
     ]);
   });
@@ -761,5 +763,33 @@ describe('sabotage gaps (post-implementation)', () => {
       'UNREAD type_alias_statement@2:4',
       'type_alias type_alias_statement@3:4 raises []',
     ]);
+  });
+});
+
+// L2b, controller decisions 235.2 and 236: Python's one construct gap, measured by ast over the walked
+// METHODs of yggdrasil (3,405) and the stdlib corpus (13,470), each nested def or class once.
+describe('the nested def or class gap (decision 235.2)', () => {
+  it('names what a nested def or class statement runs with no CALL node, and its counts', () => {
+    const gaps = pythonAdapter.coverage().gaps ?? [];
+    expect(gaps.map((gap) => [gap.construct, gap.nodeTypes, gap.trackingId])).toEqual([
+      [
+        'nested def or class statement',
+        ['function_definition', 'class_definition', 'decorated_definition'],
+        'BMO-159',
+      ],
+    ]);
+    const reason = gaps[0]?.reason ?? '';
+    expect(reason).toMatch(/decorators, defaults, annotations, bases and keywords/);
+    expect(reason).toMatch(/a nested class its own body/);
+    expect(reason).toMatch(/no CALL node/);
+    expect(reason).toMatch(/yggdrasil 37 header calls and 0 in a class body/);
+    expect(reason).toMatch(/the stdlib 29 and 1/);
+    expect(Object.isFrozen(gaps) && gaps.every((gap) => Object.isFrozen(gap))).toBe(true);
+  });
+
+  // Sabotage gap (post-implementation, after 76a3572): survivor #29 left the node types unfrozen.
+  it("freezes the row's node types too", () => {
+    const gaps = pythonAdapter.coverage().gaps ?? [];
+    expect(gaps.map((gap) => Object.isFrozen(gap.nodeTypes))).toEqual([true]);
   });
 });
