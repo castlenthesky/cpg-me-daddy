@@ -53,6 +53,9 @@ export interface TsConfigSettings {
 /**
  * The fields of one package.json a resolver reads: `name`, `types`, `typings` and `main` when they
  * are strings (TypeScript ignores another type), `exports` and `imports` as written, when present.
+ * `localDependencies` (sprint 87 part 2): the names its dependency lists install from a local
+ * directory (`file:`, `link:`, `portal:`), when there is one; such a name is never external
+ * (C-RESOLVE may_not: external for a definition inside an indexed file).
  */
 export interface PackageJsonFields {
   readonly kind: 'package';
@@ -62,6 +65,7 @@ export interface PackageJsonFields {
   readonly main?: string;
   readonly exports?: JsonValue;
   readonly imports?: JsonValue;
+  readonly localDependencies?: readonly string[];
 }
 
 /**
@@ -84,8 +88,8 @@ export interface TsProjectConfig {
 }
 
 /**
- * ts-path's options (controller decision 214 (a)). Part 1 (sprint 87) carries it to the links and
- * TsPathResolver does not read it yet: its rules for non-relative specifiers are part 2's.
+ * ts-path's options (controller decision 214 (a)): part 1 (sprint 87) carries it to the links, and
+ * part 2's TsPathResolver answers non-relative specifiers by it.
  */
 export interface TsPathOptions {
   readonly tsProject?: TsProjectConfig;

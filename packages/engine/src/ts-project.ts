@@ -72,6 +72,11 @@ function readObject(path: string, files: ReadonlyMap<string, string | undefined>
   if (!isObject(parsed)) return unk(`${path}: not a JSON object`);
   return { kind: 'object', value: parsed };
 }
+const DEPENDENCY_LISTS = 'dependencies devDependencies peerDependencies optionalDependencies'.split(
+  ' ',
+);
+const LOCAL_SPEC = /^(?:file|link|portal):/;
+
 function packageEntry(obj: JsonObject): PackageJsonFields {
   const entry: MutablePackage = { kind: 'package' };
   for (const key of ['name', 'types', 'typings', 'main'] as const) {
@@ -80,6 +85,15 @@ function packageEntry(obj: JsonObject): PackageJsonFields {
   }
   if (obj.exports !== undefined) entry.exports = obj.exports;
   if (obj.imports !== undefined) entry.imports = obj.imports;
+  const local: string[] = [];
+  for (const field of DEPENDENCY_LISTS) {
+    const list = obj[field];
+    if (!isObject(list)) continue;
+    for (const [name, spec] of Object.entries(list)) {
+      if (typeof spec === 'string' && LOCAL_SPEC.test(spec)) local.push(name);
+    }
+  }
+  if (local.length > 0) entry.localDependencies = local;
   return entry;
 }
 function workspaceBody(pattern: string): WorkspacePattern | undefined {
@@ -331,7 +345,10 @@ export const NO_ROOT_PACKAGE_JSON = 'no package.json at the workspace root was r
  *
  * packageJsons: per path P whose last segment is `package.json`, at `dir(P)`: READ(P)'s unknown, else
  * `{ kind: 'package' }` plus `name`, `types`, `typings`, `main` when strings, and `exports`,
- * `imports` as written when present (null included).
+ * `imports` as written when present (null included), and, when there is one, `localDependencies`:
+ * the keys of its `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`
+ * objects, in that order and each list's key order, whose value is a string starting `file:`,
+ * `link:` or `portal:` (sprint 87 part 2).
  *
  * workspacePackages (decision 214 (c); npm and bun `workspaces`), the first unknown found wins:
  * - no root `package.json` in `texts`: unknown NO_ROOT_PACKAGE_JSON; its entry unknown: that unknown;

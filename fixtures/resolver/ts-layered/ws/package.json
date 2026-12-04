@@ -1,0 +1,6 @@
+{
+  "name": "ts-layered",
+  "private": true,
+  "workspaces": ["src/services"],
+  "imports": { "#db": "./src/database/db.ts" }
+}
