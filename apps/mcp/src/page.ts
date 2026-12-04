@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // Token-budget paging (U10.1 part 1b.1, C-MCP paging; the U10 gate: a token budget, about 8k by
 // default, with truncated and a cursor; MC-P2). A tool builds its whole answer in its final order and
 // pages it here; a cursor continues only the call that made it, on the answer it was made from.
@@ -41,9 +43,62 @@ export type Page<R> =
  * An estimate, not a tokenizer: `Math.ceil(JSON.stringify(value).length / 4)`, about four characters
  * a token.
  */
-// SEAT
-export function tokensOf(_value: unknown): number {
-  throw new Error('SEAT: tokensOf');
+// REAL
+export function tokensOf(value: unknown): number {
+  return Math.ceil(JSON.stringify(value).length / 4);
+}
+
+function canonicalEntries(args: Readonly<Record<string, unknown>>): [string, unknown][] {
+  return Object.entries(args)
+    .filter(([, v]) => v !== undefined)
+    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function canonicalArgs(args: Readonly<Record<string, unknown>>): string {
+  return JSON.stringify(canonicalEntries(args));
+}
+
+function digestOf(rows: readonly { readonly id: string }[]): string {
+  return createHash('sha256')
+    .update(rows.map((r) => r.id).join('\n'))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+const NOT_ISSUED = 'the cursor is not one this server issued';
+
+interface Decoded {
+  readonly tool: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  readonly offset: number;
+  readonly digest: string;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function decode(cursor: string): Decoded | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+  const { v, tool, args, offset, digest } = parsed;
+  if (
+    v !== 1 ||
+    typeof tool !== 'string' ||
+    !isPlainObject(args) ||
+    typeof offset !== 'number' ||
+    !Number.isInteger(offset) ||
+    offset < 1 ||
+    typeof digest !== 'string'
+  ) {
+    return null;
+  }
+  return { tool, args, offset, digest };
 }
 
 /**
@@ -72,10 +127,62 @@ export function tokensOf(_value: unknown): number {
  * 4. `offset` must be below rows.length. Otherwise it is `cursor-invalid`, "the cursor is not one
  *    this server issued".
  */
-// SEAT
+// REAL
 export function pageOf<R extends { readonly id: string }>(
-  _rows: readonly R[],
-  _request: PageRequest,
+  rows: readonly R[],
+  request: PageRequest,
 ): Page<R> {
-  throw new Error('SEAT: pageOf');
+  const digest = digestOf(rows);
+  const args = canonicalArgs(request.args);
+  let start = 0;
+  if (request.cursor !== undefined) {
+    const decoded = decode(request.cursor);
+    if (decoded === null) {
+      return { kind: 'refused', code: 'cursor-invalid', message: NOT_ISSUED };
+    }
+    if (decoded.tool !== request.tool || canonicalArgs(decoded.args) !== args) {
+      return {
+        kind: 'refused',
+        code: 'cursor-invalid',
+        message: 'the cursor belongs to another call: repeat the arguments that produced it',
+      };
+    }
+    if (decoded.digest !== digest) {
+      return {
+        kind: 'refused',
+        code: 'cursor-stale',
+        message: 'the graph changed since the cursor was issued: call again without it',
+      };
+    }
+    if (decoded.offset >= rows.length) {
+      return { kind: 'refused', code: 'cursor-invalid', message: NOT_ISSUED };
+    }
+    start = decoded.offset;
+  }
+  const budget = request.budget ?? DEFAULT_BUDGET_TOKENS;
+  const taken: R[] = [];
+  let used = 0;
+  for (let i = start; i < rows.length && taken.length < request.limit; i++) {
+    const row = rows[i];
+    if (row === undefined) break;
+    const cost = tokensOf(row);
+    if (taken.length > 0 && used + cost > budget) break;
+    taken.push(row);
+    used += cost;
+  }
+  const next = start + taken.length;
+  const truncated = next < rows.length;
+  const cursor = truncated
+    ? Buffer.from(
+        JSON.stringify({
+          v: 1,
+          tool: request.tool,
+          args: Object.fromEntries(canonicalEntries(request.args)),
+          offset: next,
+          digest,
+        }),
+        'utf8',
+      ).toString('base64url')
+    : null;
+  return { kind: 'page', rows: taken, total: rows.length, offset: start, truncated, cursor };
 }

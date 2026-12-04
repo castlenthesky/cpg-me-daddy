@@ -1026,7 +1026,7 @@ contracts:
       not partial.
     tools: |
       graph_status {}: see answers.ts (part 1a).
-      find_symbol { query: string 1-200; kind?: class | interface | enum | type_alias | protocol | dataclass | function | method | constructor | getter | setter | lambda_named | module | member; exported_only?: boolean; path?: string (a workspace file or directory); limit?: integer 1-100 (default 20); cursor?: string }
+      find_symbol { query: string 1-200; kind?: class | interface | enum | type_alias | protocol | dataclass | function | method | constructor | getter | setter | lambda_named | module | member; exported_only?: boolean; path?: string 1+ (a workspace file or directory); limit?: integer 1-100 (default 20); cursor?: string 1+ }
         -> { query, total, offset, rows: [{ id, name, kind, fqn, file, range, name_range, signature, exported, status, file_version, stale, match }] }
         Declarations are the graph's MODULE, TYPE_DECL, METHOD and MEMBER nodes. A row matches by name (exact, exact-ignoring-case, prefix, substring, ranked in that order) or by exact fqn; fqn is the DEFINES SYMBOL's, else null. stale_nodes: the page's stale rows.
     invariants:

@@ -71,14 +71,18 @@ export function answerEnvelope(
  * The envelope of one page of an answer: answerEnvelope's, with truncated and cursor from `paging`.
  * A page that continues does not make the answer partial: `partial` keeps answerEnvelope's rule.
  */
-// SEAT
+// REAL
 export function pagedEnvelope(
-  _status: GraphState,
-  _result: unknown,
-  _stale: readonly string[],
-  _paging: Paging,
+  status: GraphState,
+  result: unknown,
+  stale: readonly string[],
+  paging: Paging,
 ): Envelope {
-  throw new Error('SEAT: pagedEnvelope');
+  return {
+    ...answerEnvelope(status, result, stale),
+    truncated: paging.truncated,
+    cursor: paging.cursor,
+  };
 }
 
 /** The envelope of a failure: `partial` true, no stale nodes, not truncated, `result` null. */

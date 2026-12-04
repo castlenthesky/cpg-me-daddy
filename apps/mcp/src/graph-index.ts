@@ -44,11 +44,83 @@ export interface GraphIndex {
   readonly declarations: readonly Declaration[];
 }
 
+const INDEXES = new WeakMap<GraphPayload, GraphIndex>();
+
+const DECLARATION_TYPES = new Set(['MODULE', 'TYPE_DECL', 'METHOD', 'MEMBER']);
+
+function str(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function kindOf(type: string, data: Readonly<Record<string, unknown>>): string | null {
+  if (type === 'MODULE') return 'module';
+  if (type === 'MEMBER') return 'member';
+  return str(data['kind']);
+}
+
+function build(payload: GraphPayload): GraphIndex {
+  const nodes = payload.nodes;
+  const edges = payload.edges;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const fqnOf = new Map<string, string>();
+  for (const e of edges) {
+    if (e.type !== 'DEFINES' || fqnOf.has(e.source)) continue;
+    const target = byId.get(e.target);
+    if (target?.type !== 'SYMBOL') continue;
+    const fqn = str(target.data?.['fqn']);
+    if (fqn !== null) fqnOf.set(e.source, fqn);
+  }
+  const files = new Map<string, Readonly<Record<string, unknown>>>();
+  for (const n of nodes) {
+    if (n.type !== 'FILE') continue;
+    const path = str(n.data?.['path']);
+    if (path !== null && !files.has(path)) files.set(path, n.data ?? {});
+  }
+  const declarations: Declaration[] = [];
+  for (const n of nodes) {
+    if (!DECLARATION_TYPES.has(n.type)) continue;
+    const data = n.data ?? {};
+    const name = str(data['name']);
+    const file = str(data['file']);
+    if (name === null || file === null) continue;
+    const status = str(data['status']);
+    const fileData = files.get(file);
+    const version = fileData?.['version'];
+    const revision = data['revision_id'];
+    const fileRevision = fileData?.['revision_id'];
+    const exported = data['exported'];
+    declarations.push({
+      id: n.id,
+      name,
+      kind: kindOf(n.type, data),
+      fqn: fqnOf.get(n.id) ?? null,
+      file,
+      range: str(data['range']),
+      name_range: str(data['name_range']),
+      signature: str(data['signature']),
+      exported: typeof exported === 'boolean' ? exported : null,
+      status,
+      file_version: typeof version === 'number' ? version : null,
+      stale:
+        (status !== null && status !== 'ready') ||
+        fileData === undefined ||
+        typeof revision !== 'string' ||
+        typeof fileRevision !== 'string' ||
+        revision !== fileRevision,
+    });
+  }
+  return { declarations };
+}
+
 /**
  * The index of `payload`: the same object for the same payload object, built on its first call; a
  * different payload object gets its own.
  */
-// SEAT
-export function indexOf(_payload: GraphPayload): GraphIndex {
-  throw new Error('SEAT: indexOf');
+// REAL
+export function indexOf(payload: GraphPayload): GraphIndex {
+  const cached = INDEXES.get(payload);
+  if (cached !== undefined) return cached;
+  const built = build(payload);
+  INDEXES.set(payload, built);
+  return built;
 }

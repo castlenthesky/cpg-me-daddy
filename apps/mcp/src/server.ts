@@ -8,6 +8,7 @@ import { graphStatus } from './answers';
 import { errorEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
+import { DECLARATION_KINDS, findSymbol } from './symbols';
 
 /** AM-3: never more than 12 tools (Cursor drops past ~40 across servers; OpenAI advises < 20). */
 export const MAX_TOOLS = 12;
@@ -21,6 +22,20 @@ export const TOOLS = [
       'The state of this workspace graph: starting, indexing, ready or error (with why), the store (memory or falkor), the engine, the config file, and node and edge counts by label, edge type and node status. Call it first.',
     inputSchema: z.object({}),
   },
+  {
+    name: 'find_symbol',
+    title: 'Find symbol',
+    description:
+      'Find declarations (modules, classes, interfaces, enums, type aliases, functions, methods, members) by name or exact fqn, as the graph holds them. Each row says how it matched (exact, exact-ignoring-case, prefix, substring) and gives the file, range, fqn, status, file version and whether it is stale; a name the graph does not declare gives no rows. Filter by kind, exported_only or path (a workspace file or directory). Results are paged: to continue, pass the cursor back with the same arguments.',
+    inputSchema: z.object({
+      query: z.string().min(1).max(200),
+      kind: z.enum(DECLARATION_KINDS).optional(),
+      exported_only: z.boolean().optional(),
+      path: z.string().min(1).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+      cursor: z.string().min(1).optional(),
+    }),
+  },
 ] as const;
 
 const ANNOTATIONS = {
@@ -31,10 +46,17 @@ const ANNOTATIONS = {
 } as const;
 
 /** Each tool's body, by name: a tool in TOOLS without one does not compile. */
-const ANSWERS: Record<(typeof TOOLS)[number]['name'], (source: GraphSource) => Promise<Envelope>> =
-  {
-    graph_status: graphStatus,
-  };
+type Tool = (typeof TOOLS)[number];
+type Bodies = {
+  [T in Tool as T['name']]: (
+    source: GraphSource,
+    args: z.infer<T['inputSchema']>,
+  ) => Promise<Envelope>;
+};
+const ANSWERS: Bodies = {
+  graph_status: (source) => graphStatus(source),
+  find_symbol: findSymbol,
+};
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -57,29 +79,39 @@ export function toolResult(envelope: Envelope): CallToolResult {
 // REAL
 export function buildServer(source: GraphSource, version: string): McpServer {
   const server = new McpServer({ name: 'cpg', version });
-  for (const tool of TOOLS) {
-    server.registerTool(
-      tool.name,
-      {
-        title: tool.title,
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-        annotations: ANNOTATIONS,
-      },
-      async () => {
-        try {
-          return toolResult(await ANSWERS[tool.name](source));
-        } catch (error: unknown) {
-          let state: GraphState = 'error';
-          try {
-            state = source.status().state;
-          } catch {
-            // The state itself cannot be read: report the failure as `error`.
-          }
-          return toolResult(errorEnvelope(state, 'read-failed', messageOf(error)));
-        }
-      },
-    );
-  }
+  const guarded = async (body: () => Promise<Envelope>): Promise<CallToolResult> => {
+    try {
+      return toolResult(await body());
+    } catch (error: unknown) {
+      let state: GraphState = 'error';
+      try {
+        state = source.status().state;
+      } catch {
+        // The state itself cannot be read: report the failure as `error`.
+      }
+      return toolResult(errorEnvelope(state, 'read-failed', messageOf(error)));
+    }
+  };
+  const [statusTool, findTool] = TOOLS;
+  server.registerTool(
+    statusTool.name,
+    {
+      title: statusTool.title,
+      description: statusTool.description,
+      inputSchema: statusTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.graph_status(source, args)),
+  );
+  server.registerTool(
+    findTool.name,
+    {
+      title: findTool.title,
+      description: findTool.description,
+      inputSchema: findTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.find_symbol(source, args)),
+  );
   return server;
 }

@@ -2,8 +2,12 @@
 // matches a query. A name the graph does not declare gives no row: it is reported absent, never guessed,
 // and each row says how it matched.
 
+import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
+import { indexOf } from './graph-index';
+import type { Declaration } from './graph-index';
+import { pageOf } from './page';
 
 /** find_symbol's `kind` values: 04-schema's type_decl_kind and method_kind, then module and member. */
 export const DECLARATION_KINDS = [
@@ -35,6 +39,54 @@ export interface FindSymbolArgs {
   readonly path?: string | undefined;
   readonly limit?: number | undefined;
   readonly cursor?: string | undefined;
+}
+
+const RANKS = ['exact', 'exact-ignoring-case', 'prefix', 'substring'] as const;
+type Match = (typeof RANKS)[number];
+
+interface Ranked {
+  readonly row: Declaration & { readonly match: Match };
+  readonly rank: number;
+  readonly pos: readonly [number, number] | null;
+}
+
+function trimSlash(path: string): string {
+  return path.endsWith('/') ? path.slice(0, -1) : path;
+}
+
+function matchOf(d: Declaration, query: string, folded: string): Match | null {
+  if (d.name === query || d.fqn === query) return 'exact';
+  const name = d.name.toLowerCase();
+  if (name === folded) return 'exact-ignoring-case';
+  if (name.startsWith(folded)) return 'prefix';
+  if (name.includes(folded)) return 'substring';
+  return null;
+}
+
+function positionOf(range: string | null): readonly [number, number] | null {
+  if (range === null) return null;
+  const m = /^(\d+):(\d+)/.exec(range);
+  if (m?.[1] === undefined || m[2] === undefined) return null;
+  return [Number(m[1]), Number(m[2])];
+}
+
+function cmp<T extends string | number>(a: T, b: T): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareRanked(a: Ranked, b: Ranked): number {
+  return (
+    cmp(a.rank, b.rank) ||
+    cmp(a.row.file, b.row.file) ||
+    (a.pos !== null && b.pos !== null
+      ? cmp(a.pos[0], b.pos[0]) || cmp(a.pos[1], b.pos[1])
+      : a.pos === null
+        ? b.pos === null
+          ? 0
+          : 1
+        : -1) ||
+    cmp(a.row.id, b.row.id)
+  );
 }
 
 /**
@@ -72,7 +124,53 @@ export interface FindSymbolArgs {
  * - A refused cursor is its code and message.
  * Each failure is under the state read first.
  */
-// SEAT
-export function findSymbol(_source: GraphSource, _args: FindSymbolArgs): Promise<Envelope> {
-  throw new Error('SEAT: findSymbol');
+// REAL
+export async function findSymbol(source: GraphSource, args: FindSymbolArgs): Promise<Envelope> {
+  const { state, error: stateError } = source.status();
+  let payload;
+  try {
+    payload = await source.read();
+  } catch (error: unknown) {
+    return errorEnvelope(
+      state,
+      'read-failed',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (payload === null) {
+    return errorEnvelope(
+      state,
+      'graph-unavailable',
+      stateError === null
+        ? `no graph is open yet (state ${state})`
+        : `no graph is open: ${stateError}`,
+    );
+  }
+  const path = args.path === undefined ? undefined : trimSlash(args.path);
+  const exportedOnly = args.exported_only ?? false;
+  const folded = args.query.toLowerCase();
+  const found: Ranked[] = [];
+  for (const d of indexOf(payload).declarations) {
+    if (args.kind !== undefined && d.kind !== args.kind) continue;
+    if (exportedOnly && d.exported !== true) continue;
+    if (path !== undefined && d.file !== path && !d.file.startsWith(`${path}/`)) continue;
+    const match = matchOf(d, args.query, folded);
+    if (match === null) continue;
+    found.push({ row: { ...d, match }, rank: RANKS.indexOf(match), pos: positionOf(d.range) });
+  }
+  const rows = found.toSorted(compareRanked).map((r) => r.row);
+  const page = pageOf(rows, {
+    tool: 'find_symbol',
+    args: { query: args.query, kind: args.kind, exported_only: exportedOnly, path },
+    limit: args.limit ?? FIND_SYMBOL_DEFAULT_LIMIT,
+    cursor: args.cursor,
+  });
+  if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
+  const stale = page.rows.filter((r) => r.stale).map((r) => r.id);
+  return pagedEnvelope(
+    state,
+    { query: args.query, total: page.total, offset: page.offset, rows: page.rows },
+    stale,
+    { truncated: page.truncated, cursor: page.cursor },
+  );
 }
