@@ -334,21 +334,26 @@ describe('functions (decision 201(a))', () => {
     ]);
   });
 
-  // Review round 2 (decision 114): the parser's zero-width MISSING name is an empty name.
+  // Review round 2 (decision 114): the parser's zero-width MISSING name is an empty name. Sprint 86d
+  // (decision 215): the MISSING name is a syntax error of the function, one zero-width UNKNOWN.
   it('an empty parameter name gives no PARAM, and the parameters after it keep their positions', async () => {
     const h = await extract('function h(=1, b) {}\n');
     expect(nodes(h)).toEqual([
       moduleNode(),
       fn('h', { name: 'h', signature: 'h(b)', params_count: 1 }),
       param('h.b', { name: 'b', ordinal: 1 }),
+      { id: 'file:main.ts:UNKNOWN:$root:0', reason: 'syntax-error' },
     ]);
+    expect(ranges(h).at(-1)).toBe('file:main.ts:UNKNOWN:$root:0 1:11-1:11');
     const k = await extract('function k(a, ?: number, b) {}\n');
     expect(nodes(k)).toEqual([
       moduleNode(),
       fn('k', { name: 'k', signature: 'k(a, b)', params_count: 2 }),
       param('k.a', { name: 'a', ordinal: 0 }),
       param('k.b', { name: 'b', ordinal: 2 }),
+      { id: 'file:main.ts:UNKNOWN:$root:0', reason: 'syntax-error' },
     ]);
+    expect(ranges(k).at(-1)).toBe('file:main.ts:UNKNOWN:$root:0 1:13-1:13');
   });
 
   it('a destructured rest parameter keeps its position and gives no PARAM', async () => {
@@ -360,7 +365,8 @@ describe('functions (decision 201(a))', () => {
     ]);
   });
 
-  // Review round 2 (decision 115, I19): every annotation, not only a parameter's.
+  // Review round 2 (decision 115, I19): every annotation, not only a parameter's. Sprint 86d (decision
+  // 215): the pinned grammar lexes each U+0000 in a string as an ERROR, one UNKNOWN in place.
   it('U+0000 in a variable or field type, a type parameter or a return type: omitted or dropped', async () => {
     const file = await extract(
       'const x: "\u0000" = "a";\nclass C {\n  f: "\u0000";\n}\nfunction g<T = "\u0000">(): "\u0000" {}\n',
@@ -368,6 +374,7 @@ describe('functions (decision 201(a))', () => {
     expect(nodes(file)).toEqual([
       moduleNode(),
       member('x', { name: 'x', exported: false }),
+      { id: 'file:main.ts:UNKNOWN:$root:0', reason: 'syntax-error' },
       {
         id: 'file:main.ts:TYPE_DECL:C',
         name: 'C',
@@ -376,7 +383,16 @@ describe('functions (decision 201(a))', () => {
         structural: true,
       },
       member('C.f', { name: 'f' }),
+      { id: 'file:main.ts:UNKNOWN:C:0', reason: 'syntax-error' },
       fn('g', { name: 'g', signature: 'g<T = "">(): ""', params_count: 0 }),
+      { id: 'file:main.ts:UNKNOWN:$root:1', reason: 'syntax-error' },
+      { id: 'file:main.ts:UNKNOWN:$root:2', reason: 'syntax-error' },
+    ]);
+    expect(ranges(file).filter((r) => r.includes(':UNKNOWN:'))).toEqual([
+      'file:main.ts:UNKNOWN:$root:0 1:10-1:11',
+      'file:main.ts:UNKNOWN:C:0 3:6-3:7',
+      'file:main.ts:UNKNOWN:$root:1 5:16-5:17',
+      'file:main.ts:UNKNOWN:$root:2 5:24-5:25',
     ]);
   });
 
@@ -387,6 +403,12 @@ describe('functions (decision 201(a))', () => {
       fn('f', { name: 'f', signature: 'f(a = "xy", b: "" = "z")', params_count: 2 }),
       param('f.a', { name: 'a', ordinal: 0 }),
       param('f.b', { name: 'b', ordinal: 1, default: '"z"' }),
+      { id: 'file:main.ts:UNKNOWN:$root:0', reason: 'syntax-error' },
+      { id: 'file:main.ts:UNKNOWN:$root:1', reason: 'syntax-error' },
+    ]);
+    expect(ranges(file).slice(-2)).toEqual([
+      'file:main.ts:UNKNOWN:$root:0 1:17-1:19',
+      'file:main.ts:UNKNOWN:$root:1 1:26-1:27',
     ]);
   });
 });
@@ -883,17 +905,19 @@ describe('syntax errors (decision 95)', () => {
     expect(ranges(file)[2]).toBe('file:main.ts:UNKNOWN:$root:0 2:0-2:1');
   });
 
-  it('an ERROR inside a declarator gives a MEMBER whose value is not read, and no UNKNOWN', async () => {
+  it('an ERROR inside a declarator gives a MEMBER whose value is not read, and one UNKNOWN', async () => {
     // The recovered tree reads `const broken = ;` with an ERROR inside its declarator and the next
     // line's function as its value. The const is a MEMBER, as a Python assignment with an ERROR
     // inside it is; its value is not read, so no METHOD `broken` borrows `after`'s parameters and
-    // body (graph accuracy, sprint 84). `after` itself is lost to the recovery, with no UNKNOWN: the
-    // ERROR is not directly under a container (reported, sprint 84).
+    // body (graph accuracy, sprint 84). `after` itself is lost to the recovery; sprint 86d (owner
+    // decision 212, controller decision 215) marks the damage with one UNKNOWN over the ERROR (`;`).
     const file = await extract('const broken = ;\nfunction after() {}\n');
     expect(nodes(file)).toEqual([
       moduleNode(),
       member('broken', { name: 'broken', exported: false }),
+      { id: 'file:main.ts:UNKNOWN:$root:0', reason: 'syntax-error' },
     ]);
+    expect(ranges(file).at(-1)).toBe('file:main.ts:UNKNOWN:$root:0 1:15-1:16');
     // Valid code that reads the same way is a function binding: `const x =` then a function.
     const valid = await extract('const x =\nfunction g(a: number) {}\n');
     expect(nodes(valid)).toEqual([
@@ -1210,6 +1234,7 @@ describe('module-level variables carry exported (decision 211(a))', () => {
     expect(nodes(await extract('export const broken = ;\nfunction after() {}\n'))).toEqual([
       moduleNode(),
       member('broken', { name: 'broken', exported: true }),
+      { id: 'file:main.ts:UNKNOWN:$root:0', reason: 'syntax-error' },
     ]);
   });
 });
@@ -1648,9 +1673,304 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
       moduleNode(),
       typeNode('I', 'I', 'interface', false),
       member('I.p', { name: 'p' }),
+      { id: 'file:main.ts:UNKNOWN:I:0', reason: 'syntax-error' },
       member('I.q', { name: 'q' }),
+      { id: 'file:main.ts:UNKNOWN:I:1', reason: 'syntax-error' },
       member('I.r', { name: 'r', type_text: 'string' }),
       fn('I.m', { name: 'm', kind: 'method', signature: 'm(): ""', params_count: 0 }),
+      { id: 'file:main.ts:UNKNOWN:I:2', reason: 'syntax-error' },
+    ]);
+    expect(ranges(file).filter((r) => r.includes(':UNKNOWN:'))).toEqual([
+      'file:main.ts:UNKNOWN:I:0 2:6-2:7',
+      'file:main.ts:UNKNOWN:I:1 3:7-3:9',
+      'file:main.ts:UNKNOWN:I:2 5:8-5:9',
+    ]);
+  });
+});
+
+// Sprint 86d (U6b.1d; owner decision 212, controller decision 215): a declaration read in a MODULE or
+// TYPE_DECL reports each ERROR subtree and MISSING node in its statement as one UNKNOWN; a METHOD's or
+// MEMBER's in its container's scope, a TYPE_DECL's header (all but its body) in its own scope, as
+// decision 117's. A METHOD body is never searched; the declaration keeps every field it had. Ranges
+// are the ERROR's or the zero-width MISSING node's, read from the pinned grammar's tree of each source.
+/** Each node's id without `file:<path>:`; an UNKNOWN's with its range. */
+const shape = (file: ExtractedFile): string[] =>
+  file.nodes.map((n) => {
+    const bare = n.id.slice(`file:${n.file}:`.length);
+    return n.label === 'UNKNOWN' ? `${bare} ${formatRange(n.range)}` : bare;
+  });
+const shapeOf = async (source: string, path?: string) => shape(await extract(source, path));
+
+describe('a damaged declaration leaves an UNKNOWN (controller decision 215)', () => {
+  it('`const a = ;` then a function: MEMBER a as before, one UNKNOWN in $root, nothing for b', async () => {
+    const file = await extract('const a = ;\nfunction b() {}\n');
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      member('a', { name: 'a', exported: false }),
+      { id: 'file:main.ts:UNKNOWN:$root:0', reason: 'syntax-error' },
+    ]);
+    expect(shape(file)[2]).toBe('UNKNOWN:$root:0 1:10-1:11');
+    expect(file.nodes[2]?.properties).toStrictEqual({ reason: 'syntax-error', status: 'ready' });
+    expect(edges(file)).toEqual([
+      'DECLARES file:main.ts:MODULE:$root -> file:main.ts:MEMBER:a',
+      'DEFINES file:main.ts:MEMBER:a -> `main.ts`/a.',
+      'DEFINES file:main.ts:MODULE:$root -> `main.ts`/',
+    ]);
+  });
+
+  it('an exported declaration, `let x: = 1`, two damaged declarations in a row', async () => {
+    const exported = await extract('export const a = ;\nfunction b() {}\n');
+    expect(nodes(exported)[1]).toEqual(member('a', { name: 'a', exported: true }));
+    expect(shape(exported)).toEqual(['MODULE:$root', 'MEMBER:a', 'UNKNOWN:$root:0 1:17-1:18']);
+    // The annotation's text is read as before (type_text `= 1`); its ERROR is the `=`.
+    const annotated = await extract('let x: = 1\n');
+    expect(nodes(annotated)[1]).toEqual(
+      member('x', { name: 'x', exported: false, type_text: '= 1' }),
+    );
+    expect(shape(annotated)).toEqual(['MODULE:$root', 'MEMBER:x', 'UNKNOWN:$root:0 1:7-1:8']);
+    expect(await shapeOf('const a = ;\nconst b = ;\n')).toEqual([
+      'MODULE:$root',
+      'MEMBER:a',
+      'UNKNOWN:$root:0 1:8-1:9',
+      'MEMBER:b',
+      'UNKNOWN:$root:1 2:8-2:9',
+    ]);
+  });
+
+  it('a class field with a broken initializer: an UNKNOWN in the class, after the field', async () => {
+    expect(await shapeOf('class C {\n  x = [1, @@];\n  m() {}\n}\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'MEMBER:C.x',
+      'UNKNOWN:C:0 2:10-2:12',
+      'METHOD:C.m',
+    ]);
+  });
+
+  it('a function whose parameter list holds an ERROR: its PARAMs as before, then the UNKNOWN', async () => {
+    const file = await extract('function f(a, @@, b) {}\n');
+    expect(nodes(file).slice(1, 4)).toEqual([
+      fn('f', { name: 'f', signature: 'f(a, b)', params_count: 2 }),
+      param('f.a', { name: 'a', ordinal: 0 }),
+      param('f.b', { name: 'b', ordinal: 1 }),
+    ]);
+    expect(shape(file)).toEqual([
+      'MODULE:$root',
+      'METHOD:f',
+      'PARAM:f.a',
+      'PARAM:f.b',
+      'UNKNOWN:$root:0 1:12-1:16',
+    ]);
+    // A `const` arrow function is a METHOD too; its parameter list is not its body.
+    expect(await shapeOf('const f = (a, @@) => {};\n')).toEqual([
+      'MODULE:$root',
+      'METHOD:f',
+      'PARAM:f.a',
+      'UNKNOWN:$root:0 1:14-1:16',
+    ]);
+  });
+
+  it('an intact file has no UNKNOWN, and its declarations report no syntax errors', async () => {
+    const source = [
+      'const ok = 1;',
+      'export function g(a: number): Map<string, number> {}',
+      'class K extends Base<T> {',
+      '  x = [1, 2];',
+      '  m(b = 2) {}',
+      '}',
+      'interface I { p: string; q(r: number): void }',
+      'type T = { s: number };',
+      'enum E { A = 1, B }',
+      '',
+    ].join('\n');
+    const file = await extract(source);
+    expect(file.nodes.filter((n) => n.label === 'UNKNOWN')).toEqual([]);
+    expect(file.nodes).toHaveLength(16);
+    const reported = await withRoot(source, (root) =>
+      root.namedChildren.flatMap((child) => {
+        const info = typeScriptAdapter.classify(child, 'MODULE');
+        return info !== undefined && ('syntaxErrors' in info || 'headerErrors' in info)
+          ? [child.type]
+          : [];
+      }),
+    );
+    expect(reported).toEqual([]);
+  });
+
+  it("decision 95's ERROR and a class header's direct ERROR stay one UNKNOWN; ordinals are shared", async () => {
+    expect(await shapeOf('class C {\n  x = ;\n  m() {}\n}\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'MEMBER:C.x',
+      'UNKNOWN:C:0 2:4-2:5',
+      'METHOD:C.m',
+    ]);
+    expect(await shapeOf('export class C extends G ) {}\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'UNKNOWN:C:0 1:25-1:26',
+    ]);
+    expect(await shapeOf('const a = ;\nconst b = 1;\n)\n')).toEqual([
+      'MODULE:$root',
+      'MEMBER:a',
+      'UNKNOWN:$root:0 1:8-1:9',
+      'MEMBER:b',
+      'UNKNOWN:$root:1 3:0-3:1',
+    ]);
+  });
+
+  it('an ERROR inside an ERROR is one UNKNOWN; two separate ERRORs are two', async () => {
+    expect(await shapeOf('const a = (@@ (@@));\n')).toEqual([
+      'MODULE:$root',
+      'MEMBER:a',
+      'UNKNOWN:$root:0 1:8-1:19',
+    ]);
+    expect(await shapeOf('const a = [@@, [@@]];\n')).toEqual([
+      'MODULE:$root',
+      'MEMBER:a',
+      'UNKNOWN:$root:0 1:11-1:13',
+      'UNKNOWN:$root:1 1:16-1:18',
+    ]);
+  });
+
+  it('an ERROR in a METHOD body, or in a declaration nested there, gives no UNKNOWN', async () => {
+    // The same function's parameter list is not its body: one UNKNOWN, the body's ERROR none.
+    expect(await shapeOf('function h(a, @@) { x = ; }\n')).toEqual([
+      'MODULE:$root',
+      'METHOD:h',
+      'PARAM:h.a',
+      'UNKNOWN:$root:0 1:14-1:16',
+    ]);
+    const bodies =
+      'function f() { const x = ; }\nconst f2 = () => { x = ; };\nclass C {\n  m() { x = ; }\n}\n';
+    expect(await shapeOf(bodies)).toEqual([
+      'MODULE:$root',
+      'METHOD:f',
+      'METHOD:f2',
+      'TYPE_DECL:C',
+      'METHOD:C.m',
+    ]);
+    const nested = 'function outer() {\n  function inner(a, @@) {}\n  class K extends G<,> {}\n}\n';
+    expect(await shapeOf(nested)).toEqual([
+      'MODULE:$root',
+      'METHOD:outer',
+      'METHOD:outer.inner',
+      'PARAM:outer.inner.a',
+      'TYPE_DECL:outer.K',
+    ]);
+    // Review round 2: the adapter itself reports none for a declaration classified in a METHOD body.
+    const reported = await withRoot(nested, (root) =>
+      (root.namedChildren[0]?.childForFieldName('body')?.namedChildren ?? []).map((child) => {
+        const info = typeScriptAdapter.classify(child, 'METHOD');
+        if (info === undefined) return 'none';
+        return `${info.declares} ${String('syntaxErrors' in info || 'headerErrors' in info)}`;
+      }),
+    );
+    expect(reported).toEqual(['METHOD false', 'TYPE_DECL false']);
+  });
+
+  // Review round 2: a class's method, getter, constructor and abstract signature are METHODs of the
+  // class; their damage outside a body is an UNKNOWN in the class.
+  it("a class method's, getter's, constructor's or abstract signature's damage: UNKNOWNs in the class", async () => {
+    expect(await shapeOf('class C {\n  m(a, @@) {}\n}\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'METHOD:C.m',
+      'PARAM:C.m.a',
+      'UNKNOWN:C:0 2:7-2:9',
+    ]);
+    const kinds = 'class C {\n  get g(): Map<,> { return 1; }\n  constructor(a, @@) {}\n}\n';
+    expect(await shapeOf(kinds)).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'METHOD:C.g',
+      'UNKNOWN:C:0 2:15-2:15',
+      'METHOD:C.constructor',
+      'PARAM:C.constructor.a',
+      'UNKNOWN:C:1 3:17-3:19',
+    ]);
+    expect(await shapeOf('abstract class C {\n  abstract m(a, @@): void;\n}\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'METHOD:C.m',
+      'PARAM:C.m.a',
+      'UNKNOWN:C:0 2:16-2:18',
+    ]);
+  });
+
+  it("a function in a MEMBER's value is no METHOD body: its ERROR is the MEMBER's UNKNOWN", async () => {
+    expect(await shapeOf('let f = () => { x = ; };\n')).toEqual([
+      'MODULE:$root',
+      'MEMBER:f',
+      'UNKNOWN:$root:0 1:18-1:19',
+    ]);
+  });
+
+  it('a MISSING node is a zero-width UNKNOWN; a header (all of a type alias) is in its TYPE_DECL', async () => {
+    expect(await shapeOf('const a: Map<, > = new Map();\n')).toEqual([
+      'MODULE:$root',
+      'MEMBER:a',
+      'UNKNOWN:$root:0 1:13-1:13',
+    ]);
+    expect(await shapeOf('class F extends G<,> {\n  m() {}\n}\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:F',
+      'UNKNOWN:F:0 1:18-1:18',
+      'METHOD:F.m',
+    ]);
+    expect(
+      await shapeOf('export default class D extends G<,> {}\nexport function e(a, @@) {}\n'),
+    ).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:D',
+      'UNKNOWN:D:0 1:33-1:33',
+      'METHOD:e',
+      'PARAM:e.a',
+      'UNKNOWN:$root:0 2:21-2:23',
+    ]);
+    expect(await shapeOf('type T = { a: ; };\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:T',
+      'UNKNOWN:T:0 1:12-1:13',
+    ]);
+    // Review round 2: nested deeper in a type alias's value; an ERROR in the export_statement itself.
+    expect(await shapeOf('type T = Map<,>;\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:T',
+      'UNKNOWN:T:0 1:13-1:13',
+    ]);
+    expect(await shapeOf('export @@ class C {}\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'UNKNOWN:C:0 1:7-1:9',
+    ]);
+  });
+
+  it("an interface's and an enum's damaged members: UNKNOWNs in the TYPE_DECL", async () => {
+    expect(await shapeOf('interface I { a: Map<,>; b(x, @@): void }\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:I',
+      'MEMBER:I.a',
+      'UNKNOWN:I:0 1:21-1:21',
+      'METHOD:I.b',
+      'PARAM:I.b.x',
+      'UNKNOWN:I:1 1:30-1:32',
+    ]);
+    // Recovery reads `B` as A's value: B is absent, and the UNKNOWN marks where.
+    expect(await shapeOf('enum E { A = , B }\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:E',
+      'MEMBER:E.A',
+      'UNKNOWN:E:0 1:13-1:14',
+    ]);
+  });
+
+  it('TSX: an attribute string the grammar cannot read, in a MEMBER value', async () => {
+    const source = 'export const S = { render: () => <img src="x?w=8&dpr=2" /> };\n';
+    expect(await shapeOf(source, 'main.tsx')).toEqual([
+      'MODULE:$root',
+      'MEMBER:S',
+      'UNKNOWN:$root:0 1:48-1:54',
     ]);
   });
 });

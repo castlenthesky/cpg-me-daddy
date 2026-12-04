@@ -1426,3 +1426,165 @@ describe('MEMBER.exported, the container TYPE_DECL kind, the TYPE_DECL SYMBOL ki
     ]);
   });
 });
+
+/** An UNKNOWN element of m.py in `scope` over a..b (decision 95's form). */
+const unknown = (scope: string, a: At, b: At) => ({
+  label: 'UNKNOWN',
+  id: id('UNKNOWN', scope),
+  file: 'm.py',
+  revision_id: REV,
+  tier: 'structural',
+  range: range(a, b),
+  properties: { reason: 'syntax-error', status: 'ready' },
+});
+
+describe("a declaration's reported syntax errors (controller decision 215)", () => {
+  // class K ( HM HE ): { x (KFE), m (KME) }; def g(p) (GE1 GE2): { def inner (GNE) }; v, w (VE); R.
+  // HM and GE2 are zero-width MISSING stand-ins (not ERROR-typed). Depths: K, g, v and R 1; K's header
+  // errors and body children 2, their errors 3; g's errors and inner 2; v's error 2.
+  const HM = n('identifier', [0, 8], [0, 8]);
+  const HE = n('ERROR', [0, 10], [0, 11]);
+  const KFE = n('ERROR', [1, 8], [1, 9]);
+  const KF = n('expression_statement', [1, 4], [1, 10], [KFE]);
+  const KME = n('ERROR', [2, 6], [2, 7]);
+  const KM = n('function_definition', [2, 4], [2, 12], [KME]);
+  const KB = n('block', [1, 4], [2, 12], [KF, KM]);
+  const K = n('class_definition', [0, 0], [2, 12], [HM, HE, KB]);
+  const P = n('identifier', [3, 6], [3, 7]);
+  const GE1 = n('ERROR', [3, 8], [3, 10]);
+  const GE2 = n('identifier', [3, 11], [3, 11]);
+  const GNE = n('ERROR', [4, 14], [4, 16]);
+  const GN = n('function_definition', [4, 4], [4, 20], [GNE]);
+  const GB = n('block', [4, 4], [4, 20], [GN]);
+  const G = n('function_definition', [3, 0], [4, 20], [P, GE1, GE2, GB]);
+  const VE = n('ERROR', [5, 5], [5, 6]);
+  const V = n('expression_statement', [5, 0], [5, 9], [VE]);
+  const R = n('ERROR', [6, 0], [6, 1]);
+  const ROOT = n('module', [0, 0], [7, 0], [K, G, V, R]);
+  const run = (budget?: ExtractRequest['budget']) => {
+    const { adapter, calls } = scripted(
+      new Map<SyntaxNode, DeclarationInfo>([
+        [K, typeDecl('K', KB, { headerErrors: [HM, HE] })],
+        [KF, member('x', { syntaxErrors: [KFE] })],
+        [KM, method('m', { syntaxErrors: [KME] })],
+        [G, method('g', { params: [param('p', P)], syntaxErrors: [GE1, GE2], body: GB })],
+        [GN, method('inner', { syntaxErrors: [GNE] })],
+        [V, member('v', { moreNames: ['w'], syntaxErrors: [VE] })],
+      ]),
+    );
+    return { outcome: extractFile(req(ROOT, budget ? { budget } : {}), adapter), calls };
+  };
+
+  it('each is one UNKNOWN in place: header in the class, a METHOD or MEMBER in its container', () => {
+    const file = ok(run().outcome);
+    expect(file.nodes.map((x) => x.id)).toEqual([
+      MOD,
+      id('TYPE_DECL', 'K'),
+      id('UNKNOWN', 'K:0'),
+      id('UNKNOWN', 'K:1'),
+      id('MEMBER', 'K.x'),
+      id('UNKNOWN', 'K:2'),
+      id('METHOD', 'K.m'),
+      id('UNKNOWN', 'K:3'),
+      id('METHOD', 'g'),
+      id('PARAM', 'g.p'),
+      id('UNKNOWN', '$root:0'),
+      id('UNKNOWN', '$root:1'),
+      id('METHOD', 'g.inner'),
+      id('MEMBER', 'v'),
+      id('MEMBER', 'w'),
+      id('UNKNOWN', '$root:2'),
+      id('UNKNOWN', '$root:3'),
+    ]);
+    expect(file.nodes.filter((x) => x.label === 'UNKNOWN')).toStrictEqual([
+      unknown('K:0', [0, 8], [0, 8]),
+      unknown('K:1', [0, 10], [0, 11]),
+      unknown('K:2', [1, 8], [1, 9]),
+      unknown('K:3', [2, 6], [2, 7]),
+      unknown('$root:0', [3, 8], [3, 10]),
+      unknown('$root:1', [3, 11], [3, 11]),
+      unknown('$root:2', [5, 5], [5, 6]),
+      unknown('$root:3', [6, 0], [6, 1]),
+    ]);
+  });
+
+  it('never classifies one, never gives one an edge, and visits each one deeper', () => {
+    const { outcome, calls } = run();
+    const file = ok(outcome);
+    expect(calls.map(([node]) => node)).toEqual([K, KF, KM, G, GN, V]);
+    const keys = new Set(file.edges.flatMap((e) => [e.from.key, e.to.key]));
+    expect(file.nodes.filter((x) => x.label === 'UNKNOWN' && keys.has(x.id))).toEqual([]);
+    // the root, K, its 2 header errors, x and its error, m and its error, g and its 2 errors,
+    // inner, v and its error, R
+    expect(file.stats.astNodesVisited).toBe(15);
+  });
+
+  // Review round 2: a syntax error the declaration's node does not hold, so only a wrong walk could
+  // hand it to Pass B (which would ask classifyExpression about it).
+  it('never hands one to Pass B', () => {
+    const M2 = n('identifier', [0, 6], [0, 6]);
+    const V2 = n('expression_statement', [0, 0], [0, 9]);
+    const M3 = n('identifier', [1, 8], [1, 8]);
+    const K2B = n('block', [2, 4], [2, 9]);
+    const K2 = n('class_definition', [1, 0], [2, 9], [K2B]);
+    const { adapter } = scripted(
+      new Map<SyntaxNode, DeclarationInfo>([
+        [V2, member('v', { syntaxErrors: [M2] })],
+        [K2, typeDecl('K', K2B, { headerErrors: [M3] })],
+      ]),
+    );
+    const asked: SyntaxNode[] = [];
+    const recording: LanguageAdapter = {
+      ...adapter,
+      classifyExpression: (node) => {
+        asked.push(node);
+        return undefined;
+      },
+    };
+    const file = ok(extractFile(req(n('module', [0, 0], [3, 0], [V2, K2])), recording));
+    expect(file.nodes.map((x) => x.id)).toEqual([
+      MOD,
+      id('MEMBER', 'v'),
+      id('UNKNOWN', '$root:0'),
+      id('TYPE_DECL', 'K'),
+      id('UNKNOWN', 'K:0'),
+    ]);
+    expect(asked.filter((x) => x === M2 || x === M3)).toEqual([]);
+  });
+
+  // Post-implementation (sabotage #17): a METHOD's syntax error is one deeper than the METHOD too.
+  it("a METHOD's syntax error is visited one deeper than the METHOD, under maxDepth", () => {
+    const DE = n('ERROR', [0, 6], [0, 8]);
+    const DM = n('function_definition', [0, 0], [0, 12], [DE]);
+    const { adapter } = scripted(new Map([[DM, method('d', { syntaxErrors: [DE] })]]));
+    const root = n('module', [0, 0], [1, 0], [DM]);
+    const outcome = extractFile(req(root, { budget: { maxDepth: 1 } }), adapter);
+    if (outcome.kind !== 'truncated') throw new Error('expected truncated');
+    expect([
+      outcome.truncation.droppedAtNodeType,
+      outcome.truncation.droppedRange,
+      outcome.file.nodes.map((x) => x.id),
+    ]).toEqual(['ERROR', range([0, 6], [0, 8]), [MOD, id('METHOD', 'd')]]);
+  });
+
+  it('a syntax error is visited under maxDepth and against maxNodes, before its UNKNOWN', () => {
+    const deep = run({ maxDepth: 2 }).outcome;
+    const many = run({ maxNodes: 10 }).outcome;
+    if (deep.kind !== 'truncated' || many.kind !== 'truncated')
+      throw new Error('expected truncated');
+    expect([deep.truncation.droppedAtNodeType, deep.truncation.droppedRange]).toEqual([
+      'ERROR',
+      range([1, 8], [1, 9]),
+    ]);
+    expect(deep.file.nodes.map((x) => x.id).at(-1)).toBe(id('MEMBER', 'K.x'));
+    expect([many.truncation.droppedAtNodeType, many.truncation.droppedRange]).toEqual([
+      'identifier',
+      range([3, 11], [3, 11]),
+    ]);
+    expect(many.file.nodes.map((x) => x.id).slice(-3)).toEqual([
+      id('METHOD', 'g'),
+      id('PARAM', 'g.p'),
+      id('UNKNOWN', '$root:0'),
+    ]);
+  });
+});

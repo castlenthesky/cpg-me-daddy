@@ -2,6 +2,8 @@
 // import statements (U6b.1b, sprint 85; controller decision 203; calls land in sprint 87, BMO-45).
 // U6b.1c (sprint 86c; owner decisions 208, 209a; controller decision 211): interface, type alias and
 // enum declarations with their members, and `exported` on every variable statement's MEMBER.
+// U6b.1d (sprint 86d; owner decision 212, controller decision 215): a damaged declaration reports
+// its syntax errors, each one UNKNOWN (`classify`).
 // Ported from archive f18ee71:packages/engine/src/extract/typescript.ts (declarations). One table
 // serves both `typescript` and `tsx` grammar ids with one SYMBOL language (`typescript`). Pure:
 // reads only C-EXTRACT's `SyntaxNode` members, no I/O.
@@ -478,7 +480,6 @@ function classifyTypeDeclaration(
   const nameNode = node.childForFieldName('name');
   if (nameNode === null || nameNode.text === '') return undefined;
   const body = kind === 'type_alias' ? undefined : (node.childForFieldName('body') ?? undefined);
-  const headerErrors = node.namedChildren.filter((child) => child.type === 'ERROR');
   return {
     declares: 'TYPE_DECL',
     name: nameNode.text,
@@ -487,7 +488,6 @@ function classifyTypeDeclaration(
     exported,
     structural: kind !== 'enum',
     body,
-    ...(headerErrors.length > 0 ? { headerErrors } : {}),
   };
 }
 
@@ -652,7 +652,8 @@ function classifyInner(
   }
 }
 
-function classify(
+/** The declaration `node` makes, before its syntax errors are reported. */
+function classifyDeclaration(
   node: SyntaxNode,
   container: ContainerKind,
   containerType?: TypeDeclKind,
@@ -665,6 +666,70 @@ function classify(
       : classifyInner(declaration, container, true, containerType);
   }
   return classifyInner(node, container, false, containerType);
+}
+
+/** True when `node` is `target` by type and span: tree-sitter wrappers are not ===. */
+function sameSpan(node: SyntaxNode, target: SyntaxNode): boolean {
+  return (
+    node.type === target.type &&
+    node.startIndex === target.startIndex &&
+    node.endIndex === target.endIndex
+  );
+}
+
+/** ERROR subtrees and zero-width named nodes under `node`, in source order, skipping `skip`. */
+function collectSyntaxErrors(node: SyntaxNode, skip: SyntaxNode | undefined): SyntaxNode[] {
+  const found: SyntaxNode[] = [];
+  const walk = (current: SyntaxNode): void => {
+    for (const child of current.namedChildren) {
+      if (skip !== undefined && sameSpan(child, skip)) continue;
+      if (child.type === 'ERROR' || child.startIndex === child.endIndex) {
+        found.push(child);
+        continue;
+      }
+      walk(child);
+    }
+  };
+  walk(node);
+  return found;
+}
+
+/**
+ * REAL: the declaration `node` makes in `container` (decisions 201, 211), or `undefined`. One read in
+ * a MODULE or TYPE_DECL also reports its syntax errors (controller decision 215, owner decision 212),
+ * in source order: each ERROR subtree (never descended into, so an ERROR inside an ERROR is one) and
+ * each MISSING node (a zero-width named node: the grammar's stand-in for required syntax) in the
+ * classified statement, its `export_statement` included. A TYPE_DECL's skip its body (each body child
+ * is a statement of its own; an ERROR directly there is decision 95's) and are its `headerErrors`,
+ * UNKNOWNs in its own scope as decision 117's (a type alias's whole value is header). A METHOD's skip
+ * its body (Pass A does not walk it); a MEMBER's cover its whole statement, its value included (a
+ * function in a MEMBER's value is no METHOD body). Both are `syntaxErrors`, UNKNOWNs in the
+ * container's scope. A declaration classified in a METHOD body reports none, and an intact one none.
+ * Every other field stays as it is without them: nothing is read from the damage, and nothing it
+ * swallowed is invented. Decision 95's ERROR (directly under a container) is inside no declaration,
+ * and a class header's direct ERROR is one header error, so nothing counts twice. A MISSING token that
+ * is not a named node (`)`, `;`) is not in `namedChildren`, so it is never found. For example:
+ * - `const a = ;\nfunction b() {}`: the declarator holds the ERROR `;` and reads `function b() {}` as
+ *   its value: MEMBER `a` with no value, one UNKNOWN in `$root` over the `;`, and no `b`;
+ * - `export const a = ;\nfunction b() {}`: the same, `a` exported;
+ * - `let x: = 1`: MEMBER `x` (type_text `= 1`, as before) and one UNKNOWN over the `=`;
+ * - `class C { x = [1, @@]; }`: MEMBER `C.x` and one UNKNOWN in `C` over the `@@`;
+ * - `function f(a, @@, b) {}`: METHOD `f` with PARAMs `a` and `b`, then one UNKNOWN in `$root`;
+ * - `const a = ;\nconst b = ;`: MEMBER `a`, `UNKNOWN:$root:0`, MEMBER `b`, `UNKNOWN:$root:1`;
+ * - `class F extends G<,> {}`: TYPE_DECL `F` and one zero-width UNKNOWN in `F` (a MISSING type).
+ */
+function classify(
+  node: SyntaxNode,
+  container: ContainerKind,
+  containerType?: TypeDeclKind,
+): DeclarationInfo | undefined {
+  const info = classifyDeclaration(node, container, containerType);
+  if (info === undefined || (container !== 'MODULE' && container !== 'TYPE_DECL')) return info;
+  const found = collectSyntaxErrors(node, info.declares === 'MEMBER' ? undefined : info.body);
+  if (found.length === 0) return info;
+  return info.declares === 'TYPE_DECL'
+    ? { ...info, headerErrors: found }
+    : { ...info, syntaxErrors: found };
 }
 
 /**

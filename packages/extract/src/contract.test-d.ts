@@ -270,6 +270,10 @@ describe('the language adapter', () => {
     expectTypeOf<
       Extract<DeclarationInfo, { declares: 'TYPE_DECL' }>['headerErrors']
     >().toEqualTypeOf<readonly SyntaxNode[] | undefined>();
+    // Controller decision 215: a damaged METHOD's or MEMBER's syntax errors, each one UNKNOWN.
+    expectTypeOf<
+      Extract<DeclarationInfo, { declares: 'METHOD' | 'MEMBER' }>['syntaxErrors']
+    >().toEqualTypeOf<readonly SyntaxNode[] | undefined>();
     // Decision 126: a class's positional dotted-name bases, each a base ref site at its last segment.
     expectTypeOf<Extract<DeclarationInfo, { declares: 'TYPE_DECL' }>['bases']>().toEqualTypeOf<
       readonly BaseInfo[] | undefined

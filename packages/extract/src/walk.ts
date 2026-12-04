@@ -97,13 +97,12 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *    range the root's own, properties `{ reason: 'syntax-error', status: 'ready' }`, no edge, no
  *    SYMBOL), do not walk any container or call Pass B, and return `{ astNodesVisited: 1 }` (never
  *    truncated).
- * 2. Pass A over containers: the MODULE's children are `root.namedChildren`, a TYPE_DECL's start with
- *    `info.headerErrors` (decision 117) followed by `info.body.namedChildren` (header ERRORs still walk
- *    when a class has no body). In order, each child is visited, then:
+ * 2. Pass A over containers: the MODULE's children are `root.namedChildren`, a TYPE_DECL's are
+ *    `info.body.namedChildren`. In order, each child is visited, then:
  *    - type `ERROR` (tree-sitter's, any grammar): one UNKNOWN, never classified or descended (decision
  *      95). Id `UNKNOWN:<s>:<n>` with s = `$root` in the MODULE or the TYPE_DECL's scope, and n = the
- *      count of earlier UNKNOWNs with that same scope in this file. Range: the ERROR's. Properties
- *      `{ reason: 'syntax-error', status: 'ready' }`. No edge, no SYMBOL.
+ *      count of earlier UNKNOWNs with that same scope in this file (every UNKNOWN below counts too).
+ *      Range: the ERROR's. Properties `{ reason: 'syntax-error', status: 'ready' }`. No edge, no SYMBOL.
  *    - else `adapter.classify(child, 'MODULE' | 'TYPE_DECL', containerType)`, `containerType` the
  *      container TYPE_DECL's `kind` in a TYPE_DECL and undefined in the MODULE (controller decision
  *      211); when `undefined`,
@@ -111,6 +110,10 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      nothing, do not pass the compound statement to Pass B, and walk those children as children of
  *      the same container (same kind, parent, scope, descriptors), one level deeper; otherwise emit
  *      nothing and pass the child to Pass B.
+ *    A syntax error an adapter reports for a declaration (a TYPE_DECL's `headerErrors`, decisions 117
+ *    and 215; a METHOD's or MEMBER's `syntaxErrors`, controller decision 215) is one UNKNOWN of that
+ *    same form over its own range, whatever its type (an ERROR or a MISSING node): never classified,
+ *    descended or passed to Pass B.
  *    A declaration's scope is its container's scope (`[]` in the MODULE) plus its name, and its range
  *    is the classified child's (a whole `decorated_definition`, decision 107). It gets a DECLARES edge
  *    from its container, a SYMBOL whose descriptors are its container's plus its own (TYPE_DECL `type`,
@@ -120,16 +123,19 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      `type_alias` or `enum` for a TYPE_DECL of that kind and `class` for any other (controller
  *      decision 211); when a TYPE_DECL of this file already minted that SYMBOL (one name declared
  *      twice: interface merging, a class and an interface), it keeps the first one's kind (I7: one
- *      fqn, one SYMBOL). Then its header ERRORs and body are walked as a container.
+ *      fqn, one SYMBOL). Then each `info.headerErrors` entry, in order, is one UNKNOWN in the
+ *      TYPE_DECL's own scope (also when it has no body), and then its body is walked as a container.
  *    - METHOD: properties `{ name, kind, signature, params_count: params.length, exported, async,
  *      status: 'ready', docstring_head? }`, and nameRange = `info.nameNode`'s range when given (decision
  *      113); SYMBOL kind `method` in a TYPE_DECL, `function` in the MODULE or a METHOD. Then one PARAM
  *      per param in order: id `PARAM:<method scope>.<name>`, range the param node's, properties
  *      `{ name, ordinal: param.ordinal, type_text?, default? }` (the ordinal is the param's own and can
  *      skip a number, decision 114), a HAS_PARAM edge from the METHOD, no SYMBOL (decision 91). When
- *      declared in a MODULE or TYPE_DECL, its body (`info.body.namedChildren`) is then scanned in source
- *      order for nested declarations (controller decision 193 (4), amending decision 92): an `ERROR`
- *      child is skipped unasked (no UNKNOWN); any other child is classified with container `'METHOD'`.
+ *      declared in a MODULE or TYPE_DECL, each `info.syntaxErrors` entry, in order, is then one UNKNOWN
+ *      in its container's scope (`$root` in the MODULE, the TYPE_DECL's scope; controller decision
+ *      215), and its body (`info.body.namedChildren`) is then scanned in source order for nested
+ *      declarations (controller decision 193 (4), amending decision 92): an `ERROR` child is skipped
+ *      unasked (no UNKNOWN); any other child is classified with container `'METHOD'`.
  *      A TYPE_DECL or METHOD answer is emitted with container `'METHOD'` (`exported` always false;
  *      nothing inside is walked: no nested TYPE_DECL header ERRORs or body, no nested METHOD body); a
  *      MEMBER is skipped; an `undefined` answer is descended through `adapter.compoundChildren?.(child)`
@@ -142,7 +148,8 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      each the MEMBER of `{ declares: 'MEMBER', name: entry, nameNode?, typeText? }` (entry k of
  *      `info.moreNameNodes` when given, decision 193; the first's typeText; no value, no allNames)
  *      with the same range, each its own Pass B input after the first's, so Pass B walks the
- *      initializer once.
+ *      initializer once. Then, in a MODULE or TYPE_DECL, each `info.syntaxErrors` entry, in order, is
+ *      one UNKNOWN in its container's scope (controller decision 215).
  *    A property marked `?` is present only when its info field is. A TYPE_DECL's or METHOD's
  *    `exported`, and a MEMBER's when `info.exported` is set, is `info.exported`, or true when its
  *    container is the MODULE and its name is one of
@@ -159,8 +166,10 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  * 3. Order (I3): nodes in source pre-order (the MODULE; each declaration, then its PARAMs, then its
  *    body's — for a METHOD, its nested declarations, each followed by its PARAMs, right after the
  *    METHOD's own PARAMs and before the next container child). After a declaration's node: its DECLARES
- *    edge, its SYMBOL and DEFINES edge, then each PARAM node and its HAS_PARAM edge, all before
- *    anything of the next one.
+ *    edge, its SYMBOL and DEFINES edge, then each PARAM node and its HAS_PARAM edge, then the
+ *    UNKNOWNs of its reported syntax errors (a METHOD's before its nested declarations, a MEMBER's
+ *    after the statement's last MEMBER, a TYPE_DECL's before its body's children), all before
+ *    anything of the next one. A declaration in a METHOD body gives no UNKNOWN.
  *
  * Budget (no hidden default, I17): the root is depth 0 and always visited; a container's child is one
  * deeper than the container (a top-level child 1, a top-level class's member 2), a compound
@@ -170,14 +179,17 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  * the body's other statements are never counted; decision 193 (4)). Before visiting a child, the walk
  * stops if its depth exceeds `maxDepth` (limit `maxDepth`) or if visiting it would make
  * `astNodesVisited` exceed `maxNodes` (limit `maxNodes`), checked in that order. Only container
- * children (including a TYPE_DECL's header ERRORs, a MODULE or TYPE_DECL compound statement's children,
- * and a METHOD's nested declarations) count as visited (never a parameter or a body itself). The
+ * children (including a MODULE or TYPE_DECL compound statement's children, and a METHOD's nested
+ * declarations) and reported syntax errors count as visited (never a parameter or a body itself): each
+ * syntax error a declaration reports (a TYPE_DECL's header errors, a METHOD's or MEMBER's
+ * `syntaxErrors`) is one visited child one deeper than its declaration, checked before its UNKNOWN. The
  * truncation names the limit, its value, and the child's type and 0-based range; the whole walk stops
  * there and what was built stays.
  *
  * 4. Pass B (pass-b.ts walkCalls) runs only when Pass A completed the file (I21), over every MODULE or
- *    TYPE_DECL container child Pass A visited except an ERROR and a compound statement (nested
- *    declarations in a METHOD body are not Pass B inputs, decision 193 (4)), in pre-order, each with
+ *    TYPE_DECL container child Pass A visited except an ERROR and a compound statement (never a
+ *    reported syntax error; nested declarations in a METHOD body are not Pass B inputs, decision 193
+ *    (4)), in pre-order, each with
  *    what Pass A declared for it and the file's `importFallbacks` answer (`[]` when the adapter has
  *    none); it emits CALLs and IMPORTs (with their edges and ref sites) and returns the module-level
  *    exported import bindings for `interfaceHash`.
@@ -278,6 +290,20 @@ export function walkFile(
     });
   }
 
+  /** Visits each reported syntax error in order and emits it as an UNKNOWN. */
+  function emitSyntaxErrors(
+    entries: readonly SyntaxNode[],
+    scope: readonly string[],
+    depth: number,
+  ): Truncation | undefined {
+    for (const entry of entries) {
+      const truncated = visitChild(entry, depth);
+      if (truncated !== undefined) return truncated;
+      emitUnknown(entry, scope);
+    }
+    return undefined;
+  }
+
   function defineSymbol(
     fromLabel: 'TYPE_DECL' | 'METHOD' | 'MEMBER',
     fromKey: string,
@@ -373,7 +399,10 @@ export function walkFile(
 
     if (ctx.containerKind === 'METHOD') return undefined;
 
-    return walkContainer([...(info.headerErrors ?? []), ...(info.body?.namedChildren ?? [])], {
+    const headerTruncated = emitSyntaxErrors(info.headerErrors ?? [], scope, childDepth + 1);
+    if (headerTruncated !== undefined) return headerTruncated;
+
+    return walkContainer(info.body?.namedChildren ?? [], {
       containerKind: 'TYPE_DECL',
       containerType: info.kind,
       parentId: id,
@@ -562,6 +591,12 @@ export function walkFile(
             containerId: ctx.parentId,
             declared,
           });
+          const syntaxTruncated = emitSyntaxErrors(
+            info.syntaxErrors ?? [],
+            ctx.scope,
+            childDepth + 1,
+          );
+          if (syntaxTruncated !== undefined) return syntaxTruncated;
           if (info.body !== undefined) {
             const bodyTruncated = scanMethodBody(info.body.namedChildren, {
               containerKind: 'METHOD',
@@ -596,6 +631,12 @@ export function walkFile(
               declared: emitMember(child, extra, ctx),
             });
           }
+          const syntaxTruncated = emitSyntaxErrors(
+            info.syntaxErrors ?? [],
+            ctx.scope,
+            childDepth + 1,
+          );
+          if (syntaxTruncated !== undefined) return syntaxTruncated;
           break;
         }
       }

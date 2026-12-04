@@ -355,9 +355,10 @@ export interface TypeDeclInfo {
   /** Its own body, whose direct children are classified with container `TYPE_DECL`. */
   readonly body: SyntaxNode | undefined;
   /**
-   * The ERROR nodes directly under the class node outside its body (its header), in source order;
-   * absent when there are none. Each is one UNKNOWN in this TYPE_DECL's scope, before its body's
-   * children (decision 117).
+   * The syntax errors of its header, in source order; absent when there are none. Python's are the
+   * ERROR nodes directly under the class node outside its body (decision 117); TypeScript's are every
+   * ERROR subtree and MISSING node in its statement outside its body (controller decision 215). Each
+   * is one UNKNOWN in this TYPE_DECL's scope, whatever its type, before its body's children.
    */
   readonly headerErrors?: readonly SyntaxNode[];
   /** Its positional bases that are dotted names, in source order; absent when there are none (decision 126). */
@@ -390,6 +391,13 @@ export interface MethodInfo {
   readonly params: readonly ParamInfo[];
   /** The region Pass B descends for CALLs. Nested named declarations in it are not descended (decision 92). */
   readonly body?: SyntaxNode;
+  /**
+   * Set only by an adapter that reports damaged declarations (controller decision 215: TypeScript's):
+   * the syntax errors in its statement outside its body, in source order; absent when none. Each is
+   * one UNKNOWN in its container's scope, right after its PARAMs, when it is declared in a MODULE or
+   * TYPE_DECL; none in a METHOD body.
+   */
+  readonly syntaxErrors?: readonly SyntaxNode[];
 }
 
 export interface MemberInfo {
@@ -428,6 +436,12 @@ export interface MemberInfo {
    * nameRange. Present exactly when `moreNames` is.
    */
   readonly moreNameNodes?: readonly SyntaxNode[];
+  /**
+   * Set only by an adapter that reports damaged declarations (controller decision 215: TypeScript's):
+   * the syntax errors in its statement, its value included, in source order; absent when none. Each
+   * is one UNKNOWN in its container's scope, right after the statement's MEMBERs.
+   */
+  readonly syntaxErrors?: readonly SyntaxNode[];
 }
 
 export type DeclarationInfo = TypeDeclInfo | MethodInfo | MemberInfo;
