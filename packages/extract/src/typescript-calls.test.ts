@@ -1015,6 +1015,31 @@ describe('a call site whose first name part a local binding may bind (decisions 
     );
     expect('boundLocallyByFirstPart' in pythonAdapter).toBe(false);
   });
+
+  // Post-implementation (sabotage survivor): a damaged pattern binds its identifier words, `this`
+  // and `super` among them; the first part `this` or `super` is still never bound.
+  it('this and super are never bound, even when a damaged pattern names them', async () => {
+    const file = await extract(
+      [
+        'export function h() {',
+        '  const { a = this @ } = o;',
+        '  this.m();',
+        '}',
+        'class K extends B {',
+        '  m() {',
+        '    const { a = super.x @ } = o;',
+        '    super.m();',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(sites(file)).toEqual([
+      ...withReceiver('CALL:h:0 call this.m @3:7 METHOD:h', 'this @3:2'),
+      'TYPE_DECL:K#base0 base B @5:16 $root',
+      ...withReceiver('CALL:K.m:0 call super.m @8:10 METHOD:K.m', 'super @8:4'),
+    ]);
+  });
 });
 
 /** Each REACHING_DEF as `<source> -> <CALL> variable=<name>`, ids without `file:<path>:`, in edge order. */
@@ -1163,6 +1188,32 @@ describe('REACHING_DEF (decision 224(c))', () => {
       'MEMBER:A -> CALL:prop:0 variable=A',
       'MEMBER:x -> CALL:$root:2 variable=x',
       'MEMBER:own -> CALL:$root:2 variable=own',
+    ]);
+  });
+
+  // Post-implementation (sabotage survivor): a rest parameter's array or object pattern gives no
+  // PARAM, so only bindsOutsideBody shadows its names; a rest identifier is a PARAM.
+  it("a rest parameter's pattern shadows its names; a rest identifier is a PARAM", async () => {
+    const file = await extract(
+      [
+        'const a = 1;',
+        'const b = 2;',
+        'export function arr(...[a]) {',
+        '  g(a, b);',
+        '}',
+        'export function obj(...{ length: b }) {',
+        '  g(a, b);',
+        '}',
+        'export function rest(...a) {',
+        '  g(a);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(reaching(file)).toEqual([
+      'MEMBER:b -> CALL:arr:0 variable=b',
+      'MEMBER:a -> CALL:obj:0 variable=a',
+      'PARAM:rest.a -> CALL:rest:0 variable=a',
     ]);
   });
 });
