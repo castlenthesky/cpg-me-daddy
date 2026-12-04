@@ -32,6 +32,8 @@ export interface HeldLookupNode {
   readonly name?: string;
   /** Present only when `properties.import_fallback` is `true` (controller decision 166). */
   readonly importFallback?: true;
+  /** `properties.exported`, present only when it is a boolean (controller decision 205). */
+  readonly exported?: boolean;
   /**
    * `properties.all_names` as extracted, present only on a MEMBER whose `name` is `__all__` and
    * that `declared` holds for, and only when the extraction has that property (decision 134).
@@ -67,6 +69,11 @@ export interface HeldFile {
   readonly symbols: readonly SymbolElement[];
   /** The extraction's `refSites`, the same array. */
   readonly refSites: readonly RefSite[];
+  /**
+   * The extraction's `exports`, the same object (controller decision 205); no `exports` key when the
+   * extraction has none.
+   */
+  readonly exports?: ExtractedFile['exports'];
   /**
    * One entry per node of the extraction, in node order, that is a MODULE; or that `defines` names
    * a SYMBOL for; or that `declared` holds for and is an IMPORT, or a MEMBER whose `name` property
@@ -148,6 +155,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     ) {
       continue;
     }
+    const exportedProp = node.properties['exported'];
     const allNamesProp = node.properties['all_names'];
     lookup.push({
       id: node.id,
@@ -156,6 +164,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
       ...(node.nameRange !== undefined ? { nameRange: node.nameRange } : {}),
       ...(typeof nameProp === 'string' ? { name: nameProp } : {}),
       ...(node.properties['import_fallback'] === true ? { importFallback: true } : {}),
+      ...(typeof exportedProp === 'boolean' ? { exported: exportedProp } : {}),
       ...(isDeclaredDunderAll && allNamesProp !== undefined ? { allNames: allNamesProp } : {}),
       ...(definedFqn !== undefined ? { defines: definedFqn } : {}),
       declared: isDeclared,
@@ -171,6 +180,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     interfaceHash: file.interfaceHash,
     symbols: file.symbols,
     refSites: file.refSites,
+    ...(file.exports !== undefined ? { exports: file.exports } : {}),
     lookup,
     calls,
     nodeCount: file.nodes.length,
@@ -181,18 +191,19 @@ export function compactFile(file: ExtractedFile): HeldFile {
 /**
  * The extraction the resolve pass seals for a held file: built afresh for each pass and never held.
  * - `path`, `grammarId`, `revision_id`, `stats`, `elementDigest`, `interfaceHash`, `symbols` and
- *   `refSites`: the held file's.
+ *   `refSites`: the held file's; `exports` the held file's when it has one, else no `exports` key.
  * - `nodes`: one NodeElement per `held.lookup` entry, in order: `{ label, id, file: held.path,
  *   revision_id: held.revision_id, tier: 'structural', range, nameRange (when present), properties
  *   }`, where `properties` holds `name` when the entry has one, `import_fallback: true` when it has
- *   `importFallback`, and `all_names` when it has `allNames`.
+ *   `importFallback`, `exported` when it has `exported`, and `all_names` when it has `allNames`.
  * - `edges`: for each entry with `defines`, in order, `{ type: 'DEFINES', from: { by: 'id', label,
  *   key: id }, to: { by: 'fqn', label: 'SYMBOL', key: defines }, properties: {} }`; then for each
  *   entry that is `declared`, in order, `{ type: 'DECLARES', from: { by: 'id', label: 'MODULE', key:
  *   the id of the first MODULE entry }, to: { by: 'id', label, key: id }, properties: {} }`; then
  *   each `held.calls` edge, in order.
  * Over it, `createDefinitionLookup` answers every query (`symbolAt`, `symbolNamed`, `hasSymbol`,
- * `isIndexed`, `importBindings`, `dunderAll`) as over the full extraction, `sealExtractedFiles`
+ * `isIndexed`, `importBindings`, `dunderAll`, `moduleExports`, `definerExported`) as over the full
+ * extraction, `sealExtractedFiles`
  * reads the same paths and ref sites, and `applyResolutions` reads the same CALLS sources.
  */
 export function lookupFile(held: HeldFile): ExtractedFile {
@@ -209,6 +220,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     properties: {
       ...(entry.name !== undefined ? { name: entry.name } : {}),
       ...(entry.importFallback === true ? { import_fallback: true } : {}),
+      ...(entry.exported !== undefined ? { exported: entry.exported } : {}),
       ...(entry.allNames !== undefined ? { all_names: entry.allNames } : {}),
     },
   }));
@@ -247,6 +259,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     edges,
     symbols: held.symbols,
     refSites: held.refSites,
+    ...(held.exports !== undefined ? { exports: held.exports } : {}),
   };
 }
 

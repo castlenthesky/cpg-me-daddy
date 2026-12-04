@@ -49,8 +49,10 @@ function errorMessage(error: unknown): string {
  *    included, is `internal` with the thrown message.
  * The file: the request's path, grammarId and revision_id; the four built arrays; stats
  * `{ astNodesVisited, structuralNodes, expressionNodes, lineCount }`, the middle two counted by node
- * tier and `lineCount` the request's; `elementDigest` and `interfaceHash` over what was built. A walk
- * that stopped on the budget gives `truncated` with its report, never a short `ok` (I17).
+ * tier and `lineCount` the request's; `elementDigest` and `interfaceHash` over what was built;
+ * `exports` (controller decision 205) the adapter's `moduleExports(root)` when it has that hook, the
+ * root is not an ERROR and the hook gives an object, else no `exports` key. A walk that stopped on the
+ * budget gives `truncated` with its report, never a short `ok` (I17).
  */
 export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): ExtractOutcome {
   try {
@@ -107,6 +109,9 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       }
     }
 
+    const exports =
+      request.root.type === 'ERROR' ? undefined : adapter.moduleExports?.(request.root);
+
     const file: ExtractedFile = {
       path: rawPath,
       grammarId: request.grammarId,
@@ -123,6 +128,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       },
       elementDigest: elementDigest(built),
       interfaceHash: interfaceHash(built.nodes, walk.reexports),
+      ...(exports !== undefined ? { exports } : {}),
     };
 
     if (walk.truncation !== undefined) {

@@ -2,7 +2,7 @@
 // open() and applyResolutions reads. Built only from a sealed set: every file is extracted first.
 import type { ExtractedFileSet } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
-import type { DefinitionLookup, ImportBindingRef } from './contract';
+import type { DefinitionLookup, ImportBindingRef, ModuleExports } from './contract';
 
 const pointKey = (row: number, column: number): string => `${String(row)}:${String(column)}`;
 
@@ -39,6 +39,12 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   `name` property is `__all__`, and that a DECLARES edge from the file's MODULE points at: its
  *   `all_names` property when that is an array of strings, else `null`; `undefined` when there is
  *   no such MEMBER (controller decision 134).
+ * - `moduleExports(path)` (controller decision 205): that file's `exports`, the same object;
+ *   `undefined` when it has none.
+ * - `definerExported(path, name)` (controller decision 205): the `exported` property of the very
+ *   definer whose fqn `symbolNamed(path, name)` returns (the same last-in-node-order and
+ *   `import_fallback` rules), when that property is a boolean; else `undefined` (no such definer, or
+ *   one without a boolean `exported`, as a MEMBER).
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
@@ -47,9 +53,10 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     WorkspacePath,
     {
       points: Map<string, string | null>;
-      named: Map<string, string>;
+      named: Map<string, { fqn: string; exported: boolean | undefined }>;
       importBindings: readonly ImportBindingRef[];
       dunderAll: readonly string[] | null | undefined;
+      moduleExports: ModuleExports | undefined;
     }
   >();
 
@@ -65,7 +72,12 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
         declared.add(e.to.key);
     }
     const points = new Map<string, string | null>();
-    const moduleDefiners: { name: string; fqn: string; fallback: boolean }[] = [];
+    const moduleDefiners: {
+      name: string;
+      fqn: string;
+      fallback: boolean;
+      exported: boolean | undefined;
+    }[] = [];
     const moduleImports = new Set<string>();
     let dunderAll: readonly string[] | null | undefined;
     for (const node of file.nodes) {
@@ -93,10 +105,12 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       }
       const name = node.properties['name'];
       if (declared.has(node.id) && typeof name === 'string') {
+        const exportedProp = node.properties['exported'];
         moduleDefiners.push({
           name,
           fqn,
           fallback: node.properties['import_fallback'] === true,
+          exported: typeof exportedProp === 'boolean' ? exportedProp : undefined,
         });
       }
     }
@@ -123,26 +137,34 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     for (const site of moduleImportSites) {
       if (!site.fallback) plainImports.add(site.binding.local);
     }
-    const named = new Map<string, string>();
+    const named = new Map<string, { fqn: string; exported: boolean | undefined }>();
     for (const definer of moduleDefiners) {
       if (definer.fallback && (plainDefiners.has(definer.name) || plainImports.has(definer.name))) {
         continue;
       }
-      named.set(definer.name, definer.fqn);
+      named.set(definer.name, { fqn: definer.fqn, exported: definer.exported });
     }
     const importBindings = moduleImportSites
       .filter((site) => !(site.fallback && plainImports.has(site.binding.local)))
       .map((site) => site.binding);
-    byFile.set(path, { points, named, importBindings, dunderAll });
+    byFile.set(path, {
+      points,
+      named,
+      importBindings,
+      dunderAll,
+      moduleExports: file.exports,
+    });
   }
 
   return {
     symbolAt: (filePath, row, column) =>
       byFile.get(filePath)?.points.get(pointKey(row, column)) ?? undefined,
-    symbolNamed: (filePath, name) => byFile.get(filePath)?.named.get(name),
+    symbolNamed: (filePath, name) => byFile.get(filePath)?.named.get(name)?.fqn,
     hasSymbol: (fqn) => symbols.has(fqn),
     isIndexed: (filePath) => byFile.has(filePath),
     importBindings: (filePath) => byFile.get(filePath)?.importBindings ?? [],
     dunderAll: (filePath) => byFile.get(filePath)?.dunderAll,
+    moduleExports: (filePath) => byFile.get(filePath)?.moduleExports,
+    definerExported: (filePath, name) => byFile.get(filePath)?.named.get(name)?.exported,
   };
 }

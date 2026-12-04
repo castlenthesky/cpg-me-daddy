@@ -17,6 +17,8 @@ import type {
   LanguageAdapter,
   MemberInfo,
   MethodInfo,
+  ModuleExport,
+  ModuleExports,
   ParamInfo,
   SyntaxNode,
   TypeDeclInfo,
@@ -612,6 +614,153 @@ function exportedNames(root: SyntaxNode): readonly string[] {
   return names;
 }
 
+const EXPORT_DEFAULT_PREFIX = /^\s*export\s+default\s*$/;
+const EXPORT_AS_NAMESPACE_PREFIX = /^\s*export\s+as\s+namespace\s*$/;
+
+function readDeclarationNames(node: SyntaxNode): readonly string[] | undefined {
+  const decl =
+    node.type === 'ambient_declaration'
+      ? node.namedChildren.find((child) => child.type !== 'comment')
+      : node;
+  if (decl === undefined) return undefined;
+  switch (decl.type) {
+    case 'function_declaration':
+    case 'generator_function_declaration':
+    case 'function_signature':
+    case 'enum_declaration':
+    case 'internal_module':
+    case 'module': {
+      const name = readIdentifier(decl.childForFieldName('name'));
+      return name === undefined ? undefined : [name];
+    }
+    case 'class_declaration':
+    case 'abstract_class_declaration':
+    case 'interface_declaration':
+    case 'type_alias_declaration': {
+      const nameNode = decl.childForFieldName('name');
+      return nameNode?.type === 'type_identifier' && nameNode.text !== ''
+        ? [nameNode.text]
+        : undefined;
+    }
+    case 'import_alias': {
+      const name = readIdentifier(
+        decl.namedChildren.find((child) => child.type !== 'comment') ?? null,
+      );
+      return name === undefined ? undefined : [name];
+    }
+    case 'lexical_declaration':
+    case 'variable_declaration': {
+      const names: string[] = [];
+      for (const child of decl.namedChildren) {
+        if (child.type === 'comment') continue;
+        if (child.type !== 'variable_declarator') return undefined;
+        const name = readIdentifier(child.childForFieldName('name'));
+        if (name === undefined) return undefined;
+        names.push(name);
+      }
+      return names.length > 0 ? names : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function readModuleExportStatement(stmt: SyntaxNode): readonly ModuleExport[] | undefined {
+  if (hasError(stmt)) return undefined;
+
+  const declaration = stmt.childForFieldName('declaration');
+  if (declaration !== null) {
+    const names = readDeclarationNames(declaration);
+    if (names === undefined) return undefined;
+    if (EXPORT_DEFAULT_PREFIX.test(unnamedPrefix(stmt, declaration))) {
+      return names.length === 1 && names[0] !== undefined
+        ? [{ name: 'default', local: names[0] }]
+        : undefined;
+    }
+    return names.map((name) => ({ name, local: name }));
+  }
+
+  const value = stmt.childForFieldName('value');
+  if (value !== null) {
+    if (value.text === '') return undefined;
+    const local = readIdentifier(value);
+    return [local !== undefined ? { name: 'default', local } : { name: 'default' }];
+  }
+
+  const clause = stmt.namedChildren.find((child) => child.type === 'export_clause');
+  if (clause !== undefined) {
+    const entries: ModuleExport[] = [];
+    for (const spec of clause.namedChildren) {
+      if (spec.type === 'comment') continue;
+      if (spec.type !== 'export_specifier') return undefined;
+      const local = readIdentifier(spec.childForFieldName('name'));
+      if (local === undefined) return undefined;
+      const aliasNode = spec.childForFieldName('alias');
+      const name = aliasNode === null ? local : readImportName(aliasNode);
+      if (name === undefined) return undefined;
+      entries.push({ name, local });
+    }
+    return entries;
+  }
+
+  const nonComments = stmt.namedChildren.filter((child) => child.type !== 'comment');
+  const [target] = nonComments;
+  if (
+    nonComments.length === 1 &&
+    target !== undefined &&
+    readIdentifier(target) !== undefined &&
+    EXPORT_AS_NAMESPACE_PREFIX.test(unnamedPrefix(stmt, target))
+  ) {
+    return [];
+  }
+
+  return undefined;
+}
+
+/**
+ * REAL (controller decision 205): the names a module exports by statements of its own,
+ * `ExtractedFile.exports`. Reads only the root's direct `export_statement`s that have no `source`
+ * (`export ... from` is a re-export binding, never an entry), in source order:
+ * - `export <declaration>`: `{ name: n, local: n }` for each name `n` it declares, in order: a
+ *   function (a generator, an `async` one, an overload signature), class, abstract class,
+ *   interface, type alias, enum (a `const` one), namespace or module, `export import n = ...`, a
+ *   `declare` form of any of these, and each declarator of a `const`, `let` or `var` whose name is
+ *   an identifier. A declaration with a name it cannot read (a destructuring declarator, a string
+ *   module name, `declare global`) makes the statement unreadable.
+ * - `export default <declaration>` (decorators and comments before `default` aside):
+ *   `{ name: 'default', local: n }`, `n` the one name it declares; `export default <identifier>;`:
+ *   `{ name: 'default', local: <identifier> }`; any other default value (an anonymous function or
+ *   class, a parenthesised or member expression, a literal): `{ name: 'default' }`, no `local`; a
+ *   value the grammar left MISSING (`export default ;`) makes the statement unreadable.
+ * - `export { a, b as c, d as default }` (`export type { ... }` and inline `type` alike):
+ *   `{ name: alias ?? name, local: name }` per specifier, a string alias read as its content;
+ *   `export {}` gives none. A specifier whose local name is not an identifier makes the statement
+ *   unreadable.
+ * - `export as namespace X;` gives none (a UMD global, no module export).
+ * - `export = <anything>;` makes the statement unreadable (CommonJS: what it exports is its value's).
+ * `complete` is false when the root has an ERROR child or some statement is unreadable: one that
+ * holds an ERROR anywhere, or is unreadable by a rule above. An unreadable statement gives no entry.
+ */
+function moduleExports(root: SyntaxNode): ModuleExports {
+  const entries: ModuleExport[] = [];
+  let complete = true;
+  for (const child of root.namedChildren) {
+    if (child.type === 'ERROR') {
+      complete = false;
+      continue;
+    }
+    if (child.type !== 'export_statement') continue;
+    if (child.childForFieldName('source') !== null) continue;
+    const stmtEntries = readModuleExportStatement(child);
+    if (stmtEntries === undefined) {
+      complete = false;
+      continue;
+    }
+    entries.push(...stmtEntries);
+  }
+  return { entries, complete };
+}
+
 // ── Imports (U6b.1b, sprint 85, controller decision 203) ──
 
 /** Namespace, module and ambient blocks: Pass B never descends one (an import there is a gap). */
@@ -671,7 +820,13 @@ function namedBinding(
     info: {
       nameNode,
       nameParts: [imported],
-      binding: { module, relativeDepth: 0, imported, local },
+      binding: {
+        module,
+        relativeDepth: 0,
+        imported,
+        local,
+        ...(exported ? { reexport: true } : {}),
+      },
       exported,
     },
     aliased,
@@ -689,11 +844,23 @@ function wholeModuleBinding(
     info: {
       nameNode: sourceNode,
       nameParts: [module],
-      binding: { module, relativeDepth: 0, local },
+      binding: { module, relativeDepth: 0, local, ...(exported ? { reexport: true } : {}) },
       exported,
     },
     aliased,
   };
+}
+
+/** The `as` keyword as a whole first token (`asserts` and `async` are other tokens). */
+const AS_KEYWORD_FIRST = /^as(?![\w$])/;
+
+/** An ERROR whose first token is the `as` keyword: its text before its first named child starts with it. */
+function isDanglingAsError(node: SyntaxNode | undefined): boolean {
+  if (node?.type !== 'ERROR') return false;
+  const first = node.namedChildren[0];
+  const lead =
+    first === undefined ? node.text : node.text.slice(0, first.startIndex - node.startIndex);
+  return AS_KEYWORD_FIRST.test(lead);
 }
 
 function readSpecifiers(
@@ -703,8 +870,11 @@ function readSpecifiers(
   exported: boolean,
   out: ParsedBinding[],
 ): void {
-  for (const spec of container.namedChildren) {
-    if (spec.type !== specifierType || hasError(spec)) continue;
+  const children = container.namedChildren.filter((child) => child.type !== 'comment');
+  for (let i = 0; i < children.length; i += 1) {
+    const spec = children[i];
+    if (spec === undefined || spec.type !== specifierType || hasError(spec)) continue;
+    if (specifierType === 'export_specifier' && isDanglingAsError(children[i + 1])) continue;
     const nameNode = spec.childForFieldName('name');
     const imported = readImportName(nameNode);
     if (nameNode === null || imported === undefined) continue;
@@ -735,7 +905,11 @@ function isEmptyBraces(node: SyntaxNode): boolean {
  *   module string, `nameParts: [module]`; `export * from` is `{ imported: '*', local: '*' }` at the
  *   module string, `nameParts: ['*']`. An ERROR in a clause is no binding; a specifier holding an
  *   ERROR, or whose name or alias is empty (MISSING) or unreadable, is no binding; sibling
- *   specifiers keep theirs.
+ *   specifiers keep theirs. An `export_specifier` whose next non-comment sibling is an ERROR that
+ *   begins with the `as` keyword (`export { a as } from 'm'`, `export { a as ; } from 'm'`: the
+ *   grammar keeps `a` intact and leaves the `as` beside it, so the exported name is cut off) is no
+ *   binding either (controller decision 204.2); an ERROR that begins with anything else (a name, a
+ *   punctuation token) beside a specifier leaves that specifier its binding.
  * - `importedNames`: each binding's imported name, in order (a whole-module binding adds none).
  *   `alias`: only when there is exactly one binding and it was written with `as` (`b as c`, `* as
  *   ns`, `export * as ns`); a default import and `import x = require` have none.
@@ -744,7 +918,9 @@ function isEmptyBraces(node: SyntaxNode): boolean {
  * - `exported`: true for each binding of an `export ... from` (a re-export binds no local name: its
  *   `local` is the name this module exports, never a name in its scope; sprint 87's call binding
  *   must not read it as one); false for a plain import, whose export Pass B reads from the file's
- *   `exportedNames` (`PassBInput.exportedNames`).
+ *   `exportedNames` (`PassBInput.exportedNames`). Each binding of an `export ... from` (named,
+ *   `export *`, `export * as ns`) also carries `binding.reexport: true` (controller decision 205);
+ *   a plain import's binding has no `reexport` key, exported or not.
  * - no binding left: an IMPORT with no name and no binding only for a side-effect form (`import
  *   'm'`, `import {} from 'm'`, `export {} from 'm'`, comments inside braces allowed); otherwise
  *   `undefined`.
@@ -886,6 +1062,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     classify,
     classifyExpression,
     exportedNames,
+    moduleExports,
     coverage: (): CoverageManifest => manifest,
   });
 }
