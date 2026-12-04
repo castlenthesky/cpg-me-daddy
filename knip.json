@@ -56,6 +56,10 @@
     "apps/cli": {
       "project": ["src/**/*.ts"]
     },
+    // Entry src/main.ts is detected from package.json "bin" (dist -> src), as apps/cli's.
+    "apps/mcp": {
+      "project": ["src/**/*.ts"]
+    },
     // The page bundle's entry, built by tools/build-inspector.mjs.
     "apps/inspector": {
       "entry": ["src/graph-page.ts"],

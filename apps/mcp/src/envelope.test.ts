@@ -1,0 +1,58 @@
+// The envelope (U10.1.1, C-MCP I-5, I-6): every tool result's top level. Expected values follow the
+// partial rule and the stale_nodes rule (each id once, first-named order).
+
+import { describe, expect, it } from 'vitest';
+import { answerEnvelope, errorEnvelope } from './envelope';
+
+describe('answerEnvelope', () => {
+  it('is whole and not partial for a ready graph naming no stale node', () => {
+    const result = { a: 1 };
+    expect(answerEnvelope('ready', result, [])).toStrictEqual({
+      status: 'ready',
+      partial: false,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result,
+    });
+  });
+
+  it.each(['starting', 'indexing', 'error'] as const)('is partial while the graph is %s', (s) => {
+    const env = answerEnvelope(s, null, []);
+    expect(env.status).toBe(s);
+    expect(env.partial).toBe(true);
+    expect(env.stale_nodes).toEqual([]);
+  });
+
+  it('is partial on a ready graph when the answer names a stale node, each id once in order', () => {
+    const env = answerEnvelope('ready', { n: 2 }, ['file:b.py', 'file:a.py', 'file:b.py', 'x']);
+    expect(env.partial).toBe(true);
+    expect(env.stale_nodes).toEqual(['file:b.py', 'file:a.py', 'x']);
+    expect(env.result).toStrictEqual({ n: 2 });
+  });
+
+  it('does not keep the caller array (a later push leaves the envelope as it was)', () => {
+    const stale = ['n1'];
+    const env = answerEnvelope('ready', {}, stale);
+    stale.push('n2');
+    expect(env.stale_nodes).toEqual(['n1']);
+  });
+});
+
+describe('errorEnvelope', () => {
+  it('is partial with a null result and the code and message, under the given state', () => {
+    expect(errorEnvelope('ready', 'read-failed', 'boom')).toStrictEqual({
+      status: 'ready',
+      partial: true,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: null,
+      error: { code: 'read-failed', message: 'boom' },
+    });
+  });
+
+  it('keeps the state it is given', () => {
+    expect(errorEnvelope('indexing', 'read-failed', 'm').status).toBe('indexing');
+  });
+});

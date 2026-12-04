@@ -27,6 +27,7 @@ export default defineConfig({
       // tools/engine-worker.test.mjs; engine-server.ts, which it calls, is unit-tested.
       // apps/inspector/src/graph-page.ts is the page bundle's entry: it needs a browser and WebGL.
       // apps/inspector/src/main.ts is the inspector's process wrapper: bin.test.ts spawns it.
+      // apps/mcp/src/main.ts is the MCP server's process wrapper: its bin.test.ts spawns it.
       exclude: [
         '**/*.test.ts',
         '**/*.test-d.ts',
@@ -36,6 +37,7 @@ export default defineConfig({
         'apps/vscode/src/engine-worker.ts',
         'apps/inspector/src/graph-page.ts',
         'apps/inspector/src/main.ts',
+        'apps/mcp/src/main.ts',
       ],
       reporter: ['text-summary', 'lcov', 'json-summary'],
       // Thresholds ONLY RATCHET UP. Set to measured coverage rounded down to the

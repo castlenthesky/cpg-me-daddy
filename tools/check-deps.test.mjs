@@ -650,6 +650,37 @@ describe('check-deps: ws is the inspector WebSocket server (owner decision 8a)',
   });
 });
 
+// Sprint 90 (U10.1.1): apps/mcp validates its tool inputs with zod, the boundary where outside data
+// enters (CLAUDE.md); no other app gets the exemption.
+describe('check-deps: zod is the MCP server input validator (sprint 90)', () => {
+  it('lets apps/mcp import zod and its subpaths at runtime and type-only, tests included', () => {
+    const { status, out } = run({
+      ...CLEAN,
+      'apps/mcp/src/server.ts': "import { z } from 'zod';\nexport { z };\n",
+      'apps/mcp/src/v4.ts': "import * as z from 'zod/v4';\nexport { z };\n",
+      'apps/mcp/src/types.ts': "import type { ZodType } from 'zod';\nexport type S = ZodType;\n",
+      'apps/mcp/src/server.test.ts': "import { z } from 'zod';\nexport { z };\n",
+    });
+    expect(out).toContain('check-deps: ok');
+    expect(status).toBe(0);
+  });
+
+  it.each([
+    ['a name it only prefixes in apps/mcp', 'apps/mcp/src/p.ts', 'zodiac'],
+    ['zod in apps/cli', 'apps/cli/src/p.ts', 'zod'],
+    ['zod in apps/vscode', 'apps/vscode/src/p.ts', 'zod'],
+    ['zod in apps/inspector', 'apps/inspector/src/p.ts', 'zod'],
+  ])('still rejects %s', (_name, path, spec) => {
+    const { status, out } = run({
+      ...CLEAN,
+      [path]: `import { x } from '${spec}';\nexport { x };\n`,
+    });
+    expect(out).toContain('[app-tier]');
+    expect(out).toContain(`"${spec}"`);
+    expect(status).toBe(1);
+  });
+});
+
 // U3.1.1 part 4, controller decision 27: in apps/vscode/src, the three adapters and the composition root.
 describe('rule 10: apps/vscode/src imports vscode in four files only', () => {
   const IMPORT = "import * as vscode from 'vscode';\nexport const v = vscode;\n";

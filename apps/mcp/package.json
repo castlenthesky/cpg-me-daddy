@@ -1,0 +1,25 @@
+{
+  "name": "@cpg/mcp",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The MCP stdio server (U10.1): read-only tools that let agents query the graph in the store.",
+  "bin": {
+    "cpg-mcp": "./dist/main.js"
+  },
+  "files": [
+    "dist",
+    "!dist/.tsbuildinfo"
+  ],
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@cpg/engine": "*",
+    "@cpg/model": "*",
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}

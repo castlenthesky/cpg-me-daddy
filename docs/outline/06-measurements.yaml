@@ -468,7 +468,7 @@ still_unmeasured:
   - { id: SU-10, gap: "@parcel/watcher overflow signalling; case-insensitive volume key folding (Linux event shapes are now M-RESEARCH-watcher-linux)", when: "U4 spikes" }
   - { id: SU-11, gap: "DELETE-only and MERGE rollback under FalkorDB timeout; pipelined many-small writes", when: "U5" }
   - { id: SU-12, gap: "MemoryStore RSS at 488k nodes in the extension host", when: "U7" }
-  - { id: SU-13, gap: "whether any MCP host ships a 2026-07-28-spec client yet", when: "before U10 (AM-6 is time-sensitive)" }
+  - { id: SU-13, gap: "whether any MCP host ships a 2026-07-28-spec client yet", when: "before U10 (AM-6 is time-sensitive)", closed: "2026-12-04, sprint 90: Claude Code does (stdio, by default since 2.1.292); VS Code and Cursor are unconfirmed; dual-era stays (02-decisions AM-6-reverified)" }
   - { id: SU-14, gap: "MEASURED at L1 on 81.4% of the statement tier's rows (M-CFG-budget falkordb_store); the full tier's FalkorDB write cost cannot be measured while 7 yggdrasil files exceed INV-4's 5,000-row statement cap", when: "U11.2, after the controller's ruling on the cap" }
 
 never_requote:
