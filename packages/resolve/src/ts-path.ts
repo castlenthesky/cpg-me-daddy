@@ -1,6 +1,7 @@
 // The headless TypeScript resolver (U6c.1-ts part 2, controller decisions 205 and 206; non-relative
-// specifiers U6c.1-ts-config part 2, sprint 87, decision 214). Like python-path it reads only the
-// DefinitionLookup and the configuration its options carry as data: no file.
+// specifiers U6c.1-ts-config part 2, sprint 87, decision 214; call and base sites U6c.2-ts, sprint
+// 88b, decisions 233 and 234). Like python-path it reads only the DefinitionLookup and the
+// configuration its options carry as data: no file.
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
@@ -460,13 +461,16 @@ function exportsName(
 
 /**
  * `TsPathResolver` (`ts-path`): syntactic, headless, extensions `.ts .tsx .mts .cts`, kinds
- * `['import']`. A module file is found only when `definitions.isIndexed` holds it (no I/O).
+ * `['call', 'import', 'base']`. A module file is found only when `definitions.isIndexed` holds it (no
+ * I/O).
  *
  * `resolve(filePath, refs, ctx)`: before `open`, or after `close`, rejects `workspace-not-open`
  * (INV-6). An already-cancelled `ctx.token`: every site unresolved `cancelled` (INV-20). A `filePath`
- * not ending `.ts`, `.tsx`, `.mts` or `.cts` (`.d.ts` ends `.ts`), and a site whose kind is not
- * `import`: unresolved `no-resolver` (it never looked, INV-14). Otherwise one answer per ref, in ref
- * order; an `import` site with no `importBinding`: unresolved `no-definition`. Diagnostics:
+ * not ending `.ts`, `.tsx`, `.mts` or `.cts` (`.d.ts` ends `.ts`), and a `receiver` or
+ * `receiver-type` site: unresolved `no-resolver` (it never looked, INV-14; a receiver's type is a
+ * checker's question, U9, never guessed syntactically: controller decision 233 (a)). Otherwise one
+ * answer per ref, in ref order; an `import` site with no `importBinding`: unresolved
+ * `no-definition`; a `call` or `base` site: REFERENCE (below). Diagnostics:
  * `{ resolverId: 'ts-path', filePath, siteCount: refs.length, backend: 'ready', degraded: false,
  * elapsedMs: 0, timedOutSites: 0 }`.
  *
@@ -595,13 +599,51 @@ function exportsName(
  * found its module M carries `module: M`, whatever its reason, through every FOLLOW and star; a
  * `resolved` answer, an answer whose own binding found no module (BARE, NON-CODE, EXTERNAL, not
  * found), and a site with no `importBinding` carry none.
+ *
+ * REFERENCE, a `call` or `base` site R of file F (controller decisions 233 and 234, python-path's
+ * precision rules: a dotted name is never resolved by its last segment); the first rule that applies:
+ * 1. R `computedReceiver` (`f().m()`, `a[0].m()`): unresolved `receiver-unknown`.
+ * 2. No `nameParts`: unresolved `no-definition`.
+ * 3. `nameParts` is `super` alone (`super(..)`): unresolved `receiver-unknown`. The constructor it
+ *    runs needs the enclosing class's base and, when that class declares none, an inherited one: a
+ *    guess (controller decision 233 (b)).
+ * 4. R `boundLocally` (for TypeScript, a local binding may shadow its FIRST name part: controller
+ *    decision 234): unresolved `no-definition` with one name part, `receiver-unknown` with more. No
+ *    module-level binding ever answers it.
+ * 5. More than two name parts: unresolved `receiver-unknown`.
+ * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
+ *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
+ *    re-export binds no name in F):
+ *    - D an fqn: when P is empty and `symbolsNamed(F, N)` is that one fqn alone: `resolved`, target
+ *      `{ fqn: D, filePath: F }`, confidence 0.9 (exported or not: F's own scope); else unresolved
+ *      `no-definition` (an import beside a definer of N, two meanings, a lookup without
+ *      `symbolsNamed`).
+ *    - D undefined and P exactly one binding B: A = B read from F with hop count 0 (an import site's
+ *      answer for B, above). A `resolved`: `resolved`, A's target, confidence 0.8; A `external`: A
+ *      itself (no target, confidence 0.6, reason `builtin` when builtin); else unresolved
+ *      `no-definition`.
+ *    - Else (no definer and no binding: a global, or a name the graph does not emit; several
+ *      bindings): unresolved `no-definition`.
+ * 7. Two name parts NS and N: when `symbolNamed(F, NS)` is undefined and the PLAIN elements of
+ *    `importBindings(F)` whose `local` is NS are exactly one binding B with no `imported` (`import *
+ *    as NS from`, `import NS = require(..)`: a whole-module binding, so `NS.N` is N as B's module
+ *    exports it; a module binding, never a receiver's type), FIND(F, B.module):
+ *    - EXTERNAL: `external`, no target, confidence 0.6, reason `builtin` when builtin (an import's);
+ *    - BARE, NON-CODE or not found: unresolved `no-definition`;
+ *    - found M: A = NAME N IN M at hop 0 (above), then as A in rule 6.
+ *    Otherwise (a definer named NS, a named or default import, no binding or several, `this`,
+ *    `super`): unresolved `receiver-unknown`.
+ * 8. A `base` site whose answer by rule 6 or 7 is `resolved` to an fqn that does not end `#` (a
+ *    variable or a function, not a TYPE_DECL's SYMBOL; an fqn ends with its last descriptor's suffix,
+ *    schema 04 SYMBOL.fqn): unresolved `receiver-unknown` (controller decision 233 (c)).
+ * No `call` or `base` answer carries `module`.
  */
 export class TsPathResolver implements Resolver {
   readonly id = 'ts-path';
   readonly precision = 'syntactic';
   readonly capabilities: ResolverCapabilities = {
     extensions: ['.ts', '.tsx', '.mts', '.cts'],
-    kinds: ['import'],
+    kinds: ['call', 'import', 'base'],
     host: 'headless',
     maxConcurrentFiles: Number.POSITIVE_INFINITY,
   };
@@ -669,10 +711,138 @@ export class TsPathResolver implements Resolver {
     ref: RefSite,
     definitions: DefinitionLookup,
   ): Resolution {
+    if (ref.kind === 'call' || ref.kind === 'base') {
+      return this.resolveReference(filePath, ref, definitions);
+    }
     if (ref.kind !== 'import') return unresolved(ref, this.id, 'no-resolver');
     const binding = ref.importBinding;
     if (binding === undefined) return unresolved(ref, this.id, 'no-definition');
     return this.resolveBinding(filePath, ref, binding, definitions, 0);
+  }
+
+  /** REAL: REFERENCE (class doc) for a `call` or `base` site. */
+  private resolveReference(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
+    const parts = ref.nameParts;
+    if (parts.length === 0) return unresolved(ref, this.id, 'no-definition');
+    const head = parts[0];
+    if (head === undefined) return unresolved(ref, this.id, 'no-definition');
+    if (parts.length === 1 && head === 'super') return unresolved(ref, this.id, 'receiver-unknown');
+    if (ref.boundLocally === true) {
+      return unresolved(ref, this.id, parts.length === 1 ? 'no-definition' : 'receiver-unknown');
+    }
+    if (parts.length > 2) return unresolved(ref, this.id, 'receiver-unknown');
+    const member = parts[1];
+    const answer =
+      parts.length === 1
+        ? this.resolveOneName(filePath, head, ref, definitions)
+        : member === undefined
+          ? unresolved(ref, this.id, 'receiver-unknown')
+          : this.resolveTwoNames(filePath, head, member, ref, definitions);
+    return this.typeDeclBase(ref, answer);
+  }
+
+  /** REFERENCE rule 6: one name part, the file's own definer or its one plain binding. */
+  private resolveOneName(
+    filePath: WorkspacePath,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    const defined = definitions.symbolNamed(filePath, name);
+    const plain = this.plainLocals(filePath, name, definitions);
+    if (defined !== undefined) {
+      const named = definitions.symbolsNamed?.(filePath, name);
+      const sole = named !== undefined && named.length === 1 && named[0] === defined;
+      if (plain.length === 0 && sole) {
+        return {
+          refId: ref.id,
+          status: 'resolved',
+          target: { fqn: defined, filePath },
+          resolvedBy: this.id,
+          confidence: 0.9,
+        };
+      }
+      return unresolved(ref, this.id, 'no-definition');
+    }
+    const [only, extra] = plain;
+    if (only !== undefined && extra === undefined) {
+      return this.readAnswer(ref, this.resolveBinding(filePath, ref, only, definitions, 0));
+    }
+    return unresolved(ref, this.id, 'no-definition');
+  }
+
+  /** REFERENCE rule 7: `NS.N` through one whole-module binding of NS. */
+  private resolveTwoNames(
+    filePath: WorkspacePath,
+    namespace: string,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    const plain = this.plainLocals(filePath, namespace, definitions);
+    const [only, extra] = plain;
+    if (
+      definitions.symbolNamed(filePath, namespace) !== undefined ||
+      only === undefined ||
+      extra !== undefined ||
+      only.imported !== undefined
+    ) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
+    const found = findModule(filePath, only.module, definitions, this.tsProject);
+    if (found.kind === 'external') return this.externalAnswer(ref, found.builtin);
+    if (found.kind !== 'found') return unresolved(ref, this.id, 'no-definition');
+    return this.readAnswer(ref, this.resolveName(found.file, name, ref, definitions, 0));
+  }
+
+  /** A's reading in REFERENCE rule 6: resolved at 0.8, external as it is, else no-definition. */
+  private readAnswer(ref: RefSite, answer: Resolution): Resolution {
+    if (answer.status === 'external') return answer;
+    if (answer.status === 'resolved') {
+      return {
+        refId: ref.id,
+        status: 'resolved',
+        ...(answer.target === undefined ? {} : { target: answer.target }),
+        resolvedBy: this.id,
+        confidence: 0.8,
+      };
+    }
+    return unresolved(ref, this.id, 'no-definition');
+  }
+
+  /** REFERENCE rule 8: a base resolved to an fqn that does not end `#` is receiver-unknown. */
+  private typeDeclBase(ref: RefSite, answer: Resolution): Resolution {
+    const fqn = answer.status === 'resolved' ? answer.target?.fqn : undefined;
+    if (ref.kind === 'base' && fqn !== undefined && !fqn.endsWith('#')) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
+    return answer;
+  }
+
+  private plainLocals(
+    filePath: WorkspacePath,
+    name: string,
+    definitions: DefinitionLookup,
+  ): readonly ImportBindingRef[] {
+    return definitions
+      .importBindings(filePath)
+      .filter((binding) => isPlainBinding(binding) && binding.local === name);
+  }
+
+  /** An import's external answer: no target, confidence 0.6, reason `builtin` when builtin. */
+  private externalAnswer(ref: RefSite, builtin: boolean): Resolution {
+    return {
+      refId: ref.id,
+      status: 'external',
+      resolvedBy: this.id,
+      confidence: 0.6,
+      ...(builtin ? { reason: 'builtin' as const } : {}),
+    };
   }
 
   private resolveBinding(
@@ -683,15 +853,7 @@ export class TsPathResolver implements Resolver {
     hops: number,
   ): Resolution {
     const found = findModule(fromFile, binding.module, definitions, this.tsProject);
-    if (found.kind === 'external') {
-      return {
-        refId: ref.id,
-        status: 'external',
-        resolvedBy: this.id,
-        confidence: 0.6,
-        ...(found.builtin ? { reason: 'builtin' as const } : {}),
-      };
-    }
+    if (found.kind === 'external') return this.externalAnswer(ref, found.builtin);
     if (found.kind === 'bare' || found.kind === 'non-code') {
       return unresolved(ref, this.id, hops === 0 ? 'no-resolver' : 'no-definition');
     }

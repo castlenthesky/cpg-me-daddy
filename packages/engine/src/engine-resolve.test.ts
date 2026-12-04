@@ -293,7 +293,8 @@ describe('index writes the resolve pass into the store (BMO-50; the ladder)', ()
 });
 
 // ── TypeScript (controller decisions 205, 206.2): ts-path writes the IMPORTS edges of relative
-// imports; TypeScript calls stay unresolved until sprint 88, so only IMPORTS lines are compared. ──
+// imports. Sprint 88b (decisions 233, 234): it answers call and base sites too, so the store also
+// holds TypeScript CALLS and INHERITS_FROM; the describe after this one compares them. ──
 
 const TS_LAYERED = join(__dirname, '../../../fixtures/resolver/ts-layered');
 
@@ -393,6 +394,123 @@ describe("index writes ts-path's IMPORTS edges (controller decision 205)", () =>
       'file:a.ts:IMPORT:$root:0 ["unresolved"] ["module-not-found"] [""]',
       'file:a.ts:IMPORT:$root:1 ["unresolved"] ["name-not-exported"] ["b.ts"]',
     ]);
+  });
+});
+
+/**
+ * Sprint 88b: lines a TypeScript rung states that need the receiver's type, a checker's (U9), not
+ * ts-path's (a member call on a value is receiver-unknown); NEEDS_U8's counterpart.
+ */
+const NEEDS_U9 = new Set([
+  'CALLS file:main.ts:CALL:main:1 -> `main.ts`/Greeter#greet(). status=resolved',
+]);
+
+describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, decisions 233, 234)", () => {
+  it("every TypeScript rung and ts-layered: the store's resolution edges equal the [resolution]", async () => {
+    const rungs = readdirSync(LADDER, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && hasTypeScript(join(LADDER, e.name, 'ws')))
+      .map((e) => join(LADDER, e.name));
+    const problems: string[] = [];
+    let compared = 0;
+    for (const dir of [...rungs, TS_LAYERED]) {
+      // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
+      const { memory } = await indexed(join(dir, 'ws'));
+      // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
+      const got = await resolutionLines(memory);
+      const want = sectionOf(join(dir, 'expected.cpg'), 'resolution').filter(
+        (l) => !NEEDS_U9.has(l),
+      );
+      compared += want.length;
+      if (JSON.stringify(got) !== JSON.stringify(want)) {
+        problems.push(`${dir}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+      }
+    }
+    expect(problems).toEqual([]);
+    // Not vacuous: rung 10's IMPORTS and CALLS, rung 11's `new Greeter()`, ts-layered's eleven
+    // IMPORTS and five CALLS.
+    expect(compared).toBe(19);
+  });
+
+  it('ts-layered: each member call writes no edge and carries receiver-unknown', async () => {
+    const { memory } = await indexed(join(TS_LAYERED, 'ws'));
+    expect((await carrierLines(memory)).filter((l) => l.includes(':CALL:'))).toEqual(
+      [
+        'api/routes.ts:CALL:$root:0',
+        'api/routes.ts:CALL:ItemAPI.getItems:0',
+        'api/routes.ts:CALL:route:0',
+        'database/db.ts:CALL:Database.insert:0',
+        'main.ts:CALL:$root:1',
+        'main.ts:CALL:main:1',
+        'main.ts:CALL:main:4',
+        'services/item_service.ts:CALL:ItemService.create:0',
+        'services/item_service.ts:CALL:ItemService.list:0',
+      ].map((id) => `file:src/${id} "unresolved" "receiver-unknown"`),
+    );
+  });
+
+  // lib.ts and main.ts by hand: REFERENCE (ts-path.ts) rules 3 (super), 6 (an import binding, the
+  // file's own class, an external binding), 7 (`lib.helper()`, `lib.missing()`, `lib.Base`) and 8
+  // (a class expression's MEMBER is no type); applyResolutions' edge and carrier rules.
+  const NAMESPACE_AND_BASES = {
+    'lib.ts':
+      'export function helper(): void {}\nexport class Base {}\nexport const Mixed = class {};\n',
+    'main.ts': [
+      "import * as lib from './lib';",
+      "import { Base, Mixed, helper } from './lib';",
+      "import { readFileSync } from 'node:fs';",
+      '',
+      'export class A extends Base {}',
+      'export class B extends lib.Base {}',
+      'export class C extends A {',
+      '  constructor() {',
+      '    super();',
+      '    lib.helper();',
+      '    helper();',
+      "    readFileSync('x');",
+      '    lib.missing();',
+      '  }',
+      '}',
+      'export class D extends Mixed {}',
+      '',
+    ].join('\n'),
+  };
+
+  it('a namespace member call, bases across files and a namespace base, external and super(..)', async () => {
+    const root = await tree(NAMESPACE_AND_BASES);
+    const built = build();
+    const { memory } = await indexed(root, built);
+    expect(await resolutionLines(memory)).toEqual([
+      'CALLS file:main.ts:CALL:C.constructor:1 -> `lib.ts`/helper(). status=resolved',
+      'CALLS file:main.ts:CALL:C.constructor:2 -> `lib.ts`/helper(). status=resolved',
+      'IMPORTS file:main.ts:IMPORT:$root:1 -> `lib.ts`/Base# status=resolved',
+      'IMPORTS file:main.ts:IMPORT:$root:1 -> `lib.ts`/Mixed. status=resolved',
+      'IMPORTS file:main.ts:IMPORT:$root:1 -> `lib.ts`/helper(). status=resolved',
+      'INHERITS_FROM file:main.ts:TYPE_DECL:A -> `lib.ts`/Base# relation=extends',
+      'INHERITS_FROM file:main.ts:TYPE_DECL:B -> `lib.ts`/Base# relation=extends',
+      'INHERITS_FROM file:main.ts:TYPE_DECL:C -> `main.ts`/A# relation=extends',
+    ]);
+    expect(await carrierLines(memory)).toEqual([
+      'file:main.ts:CALL:C.constructor:0 "unresolved" "receiver-unknown"',
+      'file:main.ts:CALL:C.constructor:3 "external" "builtin"',
+      'file:main.ts:CALL:C.constructor:4 "unresolved" "no-definition"',
+      'file:main.ts:IMPORT:$root:0 ["unresolved"] ["module-binding"] ["lib.ts"]',
+      'file:main.ts:IMPORT:$root:2 ["external"] ["builtin"] [""]',
+    ]);
+    const { health } = await checks(built, root);
+    expect(health.state).toBe('pass');
+    expect(health.detail).toBe(
+      [
+        'call 5 sites, unresolved 40.0% (resolved 2, external 1, unresolved 2)',
+        'import 5 sites, unresolved 20.0% (resolved 3, external 1, unresolved 1)',
+        'receiver 2 sites, unresolved 100.0% (unresolved 2)',
+        'receiver-type 2 sites, unresolved 100.0% (unresolved 2)',
+        'base 4 sites, unresolved 25.0% (resolved 3, unresolved 1)',
+        'edges CALLS 2, IMPORTS 3, INHERITS_FROM 3',
+        'droppedNoSymbol 2',
+        'degradedBatches 0',
+        'backend ready, restarts 0',
+      ].join('; '),
+    );
   });
 });
 

@@ -105,9 +105,12 @@ export interface RefSite {
    */
   readonly computedReceiver?: true;
   /**
-   * A bare-name `call` (one name part) whose name is bound in an enclosing function scope by Python's
-   * local-scope rule (a parameter, an assignment, a loop or `with` target, a nested def, ...) by a
-   * form other than an import alone: an outer definition is not what it calls (decision 147b).
+   * Python: a bare-name `call` (one name part) whose name is bound in an enclosing function scope by
+   * Python's local-scope rule (a parameter, an assignment, a loop or `with` target, a nested def, ...)
+   * by a form other than an import alone: an outer definition is not what it calls (decision 147b).
+   * TypeScript (controller decisions 232, 234): a `call` or `base` site, of any number of name parts,
+   * whose FIRST name part a local binding may shadow (set when unsure): no module-level binding
+   * answers it, so `ns.f()` with a local `ns` is never the namespace import's `f`.
    */
   readonly boundLocally?: true;
   /**

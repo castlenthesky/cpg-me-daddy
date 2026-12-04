@@ -237,8 +237,15 @@ DEFINES file:src/config.ts:MODULE:$root -> `src/config.ts`/
 # Sprint 86: each named import a relative specifier binds to an exported definition. Sprint 86c
 # (decision 211(c)): an interface, an enum, a type alias and an exported variable are definitions too,
 # `import type` alike; `export { MAX_ROWS as maxRows }` binds maxRows to MAX_ROWS's fqn. Not here:
-# limits.ts's `Mode` (a value and a type, two fqns: unresolved `no-definition`), config.ts's two
-# imports (unresolved `no-resolver`), and the CALLS lines (sprint 88b).
+# limits.ts's `Mode` (a value and a type, two fqns: unresolved `no-definition`) and config.ts's two
+# imports (`node:fs` external builtin, `./defaults.json` unresolved `no-resolver`).
+# Sprint 88b (U6c.2-ts, controller decisions 233, 234): a call of one name resolves through the file's
+# own definer (main.ts's `main(..)` at line 13) or its one import binding of the name, read as the
+# import is (`new Database()` through `#db`, `new ItemAPI(..)` and `route(..)` through the tsconfig
+# path, `new ItemService(db)` through the workspace package); a `new` call names the class itself.
+# Not here: every member call (`db.connect`, `api.createItem`, `this.service.create`, `api.getItems`,
+# `this.db.insert`, `this.db.all`, `this.rows.push`, `process.argv.slice`): its receiver is a value,
+# not a namespace import, so it is unresolved `receiver-unknown` (receiver typing is U9).
 [resolution]
 IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/ItemAPI# status=resolved
 IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/route(). status=resolved
@@ -251,3 +258,8 @@ IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/MAX_R
 IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/Status# status=resolved
 IMPORTS file:src/services/limits.ts:IMPORT:$root:1 -> `src/api/routes.ts`/Handler# status=resolved
 IMPORTS file:src/api/routes.ts:IMPORT:$root:0 -> `src/services/item_service.ts`/ItemService# status=resolved
+CALLS file:src/main.ts:CALL:main:0 -> `src/database/db.ts`/Database# status=resolved
+CALLS file:src/main.ts:CALL:main:2 -> `src/api/routes.ts`/ItemAPI# status=resolved
+CALLS file:src/main.ts:CALL:main:3 -> `src/services/item_service.ts`/ItemService# status=resolved
+CALLS file:src/main.ts:CALL:main:5 -> `src/api/routes.ts`/route(). status=resolved
+CALLS file:src/main.ts:CALL:$root:0 -> `src/main.ts`/main(). status=resolved
