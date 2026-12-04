@@ -298,7 +298,9 @@ describe('the CoverageManifest (I13, decision 201)', () => {
  * call site's local binding (no TypeScript local-scope rule: no boundLocally). Sprint 88a2 (controller
  * decisions 222, 224(c), 232, 234): that last row leaves; in its place what the conservative rules
  * still do not give: a local binding's precise scope (a binding anywhere in an enclosing scope marks
- * every site there) and REACHING_DEF beyond a bare argument from a PARAM or a module const.
+ * every site there), REACHING_DEF beyond a bare argument from a PARAM or a module const, and an
+ * annotation the grammar ended early whose ERROR falls in the class or interface body (a member with
+ * no value: the adapter is not given the body).
  */
 const GAPS = [
   ['type alias type', ['object_type'], 'decision 211'],
@@ -349,6 +351,16 @@ const GAPS = [
     'sparse reaching definition',
     ['call_expression', 'new_expression', 'await_expression', 'decorator'],
     'decision 224',
+  ],
+  [
+    'annotation ended early in a class or interface body',
+    [
+      'public_field_definition',
+      'property_signature',
+      'method_signature',
+      'abstract_method_signature',
+    ],
+    'decision 222',
   ],
   [
     'import in a namespace, module or ambient block',

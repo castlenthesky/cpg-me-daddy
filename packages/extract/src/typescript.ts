@@ -343,17 +343,20 @@ function stripTypeAnnotation(node: SyntaxNode | null, scope: SyntaxNode): string
 
 /**
  * PASSTHROUGH (returns false; controller decision 222(3)): whether the grammar ended `node` (a type
- * annotation, a type parameter's constraint or default) early. Go from `node` up through its
- * ancestors to `scope` (the statement part read with it: a variable declarator, a parameter list, a
- * function or signature for its return type, a class field or property signature, a type parameter
- * list), both included, and take the first of them that has a next named sibling: that sibling is an
- * ERROR that starts at or after `node`'s end with only whitespace between, and its text does not
- * start with a `=` that is not `=>` (a lone `=` there is a damaged default, `function f(a: number =
- * )`, which leaves the annotation as written, decision 218). None of them having a next named
- * sibling: false. `let x: Map<@@> = 1` reads `Map` with the ERROR `<@@>` beside it, `let x: string |
- * = 1` reads `string` with the ERROR `|`, and a field, property or method signature, or a declarator,
- * with no value puts the ERROR one level up (`y: Map<@@>;` in a class body reads the field `y: Map`,
- * then `<@@>`): each text is then a guess (218). `y: A; @@` has a `;` between and keeps `A`.
+ * annotation, a type parameter's constraint or default) early. `scope` is the node read with it that
+ * holds it: a variable statement (for its declarator's annotation), a parameter list, a function or
+ * signature for its return type, a class field or property signature, a type parameter list. Descend
+ * from `scope` to `node` (at each step the named child whose span holds `node`'s); of the nodes on
+ * that path below `scope`, from `node` up, take the first that has a next named sibling (the named
+ * child after it in the node above it): that sibling is an ERROR that starts at or after `node`'s
+ * end with only whitespace between, and its text does not start with a `=` that is not `=>` (a lone
+ * `=` there is a damaged default or initializer, `function f(a: number = )`, which leaves the
+ * annotation as written, decision 218). None having one: false. `let x: Map<@@> = 1` reads `Map` with
+ * the ERROR `<@@>` beside it in the declarator, `let x: Map<@@>;` puts it beside the declarator in
+ * the statement, `let x: string | = 1` reads `string` with the ERROR `|`: each text is then a guess
+ * (218). `function f(a: A, @@)` has a `,` between and keeps `A`. A class or interface body member
+ * with no value (`y: Map<@@>;`, `m(): Map<@@>;`) puts the ERROR in the body, which the adapter is
+ * not given (C-PARSE's SyntaxNode has no parent): not seen, a gap row.
  */
 function endsEarly(_node: SyntaxNode, _scope: SyntaxNode): boolean {
   return false;
@@ -779,7 +782,7 @@ function classifyVariableStatement(
   }
 
   const typeText = cleanPropertyText(
-    stripTypeAnnotation(declarator.childForFieldName('type'), declarator),
+    stripTypeAnnotation(declarator.childForFieldName('type'), node),
   );
 
   // Recovery guard (decision 95, sprint 84): a declarator holding an ERROR child (e.g.
