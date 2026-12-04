@@ -228,18 +228,23 @@ export interface ResolvePassOptions {
  *    when `options.resolve` is absent or names it, or `options.held` has no batch for it. Otherwise
  *    (a held file, U6c.2b: a save re-resolves the files whose imports it changes):
  *    - with no ref site of kind `import`, its `held` batch is reused, unchanged, and no link is asked;
- *    - else `probe = await chain.resolve(path, its import sites in refSites order)`. When every
- *      answer of `probe` is the same as the held batch's answer with its `refId`, the held batch is
- *      reused, unchanged. Otherwise the file is resolved whole, `await chain.resolve(path,
- *      file.refSites)`, after the probe. Two answers are the same when they agree on `status`,
- *      `reason`, `resolvedBy`, `confidence`, `target` (`fqn` and `filePath`), `definition`
- *      (`filePath`, `position.row`, `position.column`) and `module` (decision 155: it becomes the
- *      IMPORT's `target_module`), a field absent on both sides agreeing; an answer the held batch
- *      has no `refId` for is not the same.
- *    For python-path this finds exactly the held files whose answers would change: an import answer
- *    reads only its own binding and the lookup, and a call or base reaches another file only through
- *    an import binding of its own file (or a builtin SYMBOL its own file mints). The cost is every
- *    held file's import sites, every pass.
+ *    - else `probe = await chain.resolve(path, its probe sites in refSites order)`: its `import`
+ *      sites, and its `call` and `base` sites with more than one name part (controller decision
+ *      233: ts-path answers a namespace member `ns.f()` through the module of a whole-module binding,
+ *      whose own import answer names that module alone, so it does not change when the module stops
+ *      exporting `f` or exports another definer as `f`). When every answer of `probe` is the same as
+ *      the held batch's answer with its `refId`, the held batch is reused, unchanged. Otherwise the
+ *      file is resolved whole, `await chain.resolve(path, file.refSites)`, after the probe. Two
+ *      answers are the same when they agree on `status`, `reason`, `resolvedBy`, `confidence`,
+ *      `target` (`fqn` and `filePath`), `definition` (`filePath`, `position.row`, `position.column`)
+ *      and `module` (decision 155: it becomes the IMPORT's `target_module`), a field absent on both
+ *      sides agreeing; an answer the held batch has no `refId` for is not the same.
+ *    For python-path and ts-path this finds exactly the held files whose answers would change: an
+ *    import answer reads only its own binding and the lookup; a call or base of one name part
+ *    reaches another file only through an import binding of its own file, whose import answer it
+ *    follows (or a builtin SYMBOL its own file mints); one of more parts only by ts-path's namespace
+ *    rule, which the probe asks itself (python-path answers it `receiver-unknown`). The cost is every
+ *    held file's import sites and dotted call and base sites, every pass.
  * 5. `applyResolutions(set, those batches in set order)`; `summary` from it and from one
  *    `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile says;
  *    `batches` the batch applied for each file (the held one when reused); `compact` and

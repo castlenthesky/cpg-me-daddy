@@ -218,13 +218,14 @@ const MAIN = 'src/main.ts';
 const A_EXPORTS_X: Files = { [MAIN]: {}, 'src/a.ts': { defs: 'x', exports: 'x' } };
 
 describe('TsPathResolver: identity and lifecycle', () => {
-  it('is ts-path: syntactic, headless, the TypeScript extensions, imports only', () => {
+  // Reworked in sprint 88b's RED (controller decision 233 (a)): call and base are ts-path's kinds too.
+  it('is ts-path: syntactic, headless, the TypeScript extensions; calls, imports and bases', () => {
     const resolver = new TsPathResolver();
     expect(resolver.id).toBe('ts-path');
     expect(resolver.precision).toBe('syntactic');
     expect(resolver.capabilities).toEqual({
       extensions: ['.ts', '.tsx', '.mts', '.cts'],
-      kinds: ['import'],
+      kinds: ['call', 'import', 'base'],
       host: 'headless',
       maxConcurrentFiles: Number.POSITIVE_INFINITY,
     });
@@ -256,10 +257,11 @@ describe('TsPathResolver: identity and lifecycle', () => {
     expect(batch.resolutions.map((r) => `${r.refId} ${r.resolvedBy}`)).toEqual(
       refs.map((r) => `${r.id} ts-path`),
     );
+    // Reworked in sprint 88b's RED: the call `f()` is looked at (REFERENCE rule 6: nothing binds f).
     expect(batch.resolutions.map(line)).toEqual([
       no('module-not-found'),
       ok('src/a.ts', 'x'),
-      no('no-resolver'),
+      no('no-definition'),
       no('no-resolver'),
     ]);
     expect(batch.diagnostics).toEqual({
@@ -322,12 +324,19 @@ describe('TsPathResolver: what it never looks at answers no-resolver (INV-14)', 
     },
   );
 
-  it('a call, receiver, receiver-type or base site in a .ts file: no-resolver', async () => {
+  // Reworked in sprint 88b's RED (decision 233 (a)): a receiver or receiver-type site is never looked
+  // at (U9); a call or base site is (REFERENCE rule 6: nothing binds f, so no-definition).
+  it('a receiver or receiver-type site in a .ts file: no-resolver; a call or base site is looked at', async () => {
     const refs = (['call', 'receiver', 'receiver-type', 'base'] as const).map((k, n) =>
       otherSite(MAIN, k, n),
     );
     const { resolutions } = await answersOf(A_EXPORTS_X, MAIN, refs);
-    expect(resolutions.map(line)).toEqual(refs.map(() => no('no-resolver')));
+    expect(resolutions.map(line)).toEqual([
+      no('no-definition'),
+      no('no-resolver'),
+      no('no-resolver'),
+      no('no-definition'),
+    ]);
   });
 
   it('an import site with no importBinding: no-definition, no module', async () => {
@@ -2040,5 +2049,394 @@ describe('TsPathResolver: round two (sprint 87 part 2 review)', () => {
       `fs BARE \n fs/promises BARE \n node:fs BUILTIN \n path BUILTIN`,
     );
     expect(got).toEqual(want);
+  });
+});
+
+// ── Sprint 88b (U6c.2-ts, controller decisions 233 and 234): REFERENCE, a `call` or `base` site.
+// Every expected value is the class doc's REFERENCE applied by hand to the hand-built lookup. ──
+
+interface SiteMarks {
+  readonly boundLocally?: true;
+  readonly computedReceiver?: true;
+}
+
+/** A `kind` site of MAIN, row n, whose name parts are `dotted` split at `.` (`''`: none). */
+function refSite(kind: 'call' | 'base', dotted: string, n = 0, marks: SiteMarks = {}): RefSite {
+  const nodeId =
+    kind === 'call'
+      ? `file:${MAIN}:CALL:main:${String(n)}`
+      : `file:${MAIN}:TYPE_DECL:C${String(n)}`;
+  return {
+    id: kind === 'call' ? nodeId : `${nodeId}#base0`,
+    nodeId,
+    filePath: wsPath(MAIN),
+    kind,
+    scope: kind === 'call' ? `file:${MAIN}:METHOD:main` : '$root',
+    position: { row: n, column: 4 },
+    nameParts: dotted === '' ? [] : dotted.split('.'),
+    ...marks,
+  };
+}
+
+interface RefOptions {
+  readonly kind?: 'call' | 'base';
+  readonly marks?: SiteMarks;
+  /** A tsProject built from this spec; absent: no options (every non-relative specifier BARE). */
+  readonly project?: ProjectSpec;
+  readonly without?: Without;
+}
+
+/** The answers to one site of MAIN per dotted name, in order. */
+async function refAnswers(
+  files: Files,
+  dotted: readonly string[],
+  o: RefOptions = {},
+): Promise<string[]> {
+  const options = o.project === undefined ? {} : { tsProject: projectOf(o.project) };
+  const resolver = new TsPathResolver(options);
+  await resolver.open({ rootPath: '/ws', definitions: lookup(files, o.without) });
+  const sites = dotted.map((d, n) => refSite(o.kind ?? 'call', d, n, o.marks));
+  return (await resolver.resolve(wsPath(MAIN), sites)).resolutions.map(line);
+}
+
+/** `resolved` to MAIN's own definer `name`: confidence 0.9 (rule 6), no module. */
+const here = (name: string, type = false): string =>
+  `resolved - ${type ? typeFqn(MAIN, name) : fqn(MAIN, name)} ${MAIN} 0.9 -`;
+/** `resolved` through an import binding or a namespace member: confidence 0.8, no module. */
+const via = (file: string, name: string, type = false): string =>
+  `resolved - ${type ? typeFqn(file, name) : fqn(file, name)} ${file} 0.8 -`;
+const NO_DEF = no('no-definition');
+const RECV = no('receiver-unknown');
+const A_TS = 'src/a.ts';
+const B_TS = 'src/b.ts';
+const C_TS = 'src/c.ts';
+
+describe('TsPathResolver: REFERENCE rule 6, one name part (decision 233 (b))', () => {
+  it("the file's own definer: resolved there, 0.9, exported or not; a value and a type: no-definition", async () => {
+    const files: Files = { [MAIN]: { defs: 'f g- h? X', types: 'T X' } };
+    expect(await refAnswers(files, ['f', 'g', 'h', 'T', 'X'])).toEqual([
+      here('f'),
+      here('g'),
+      here('h'),
+      here('T', true),
+      NO_DEF,
+    ]);
+  });
+
+  it("exportedness is never read in the file's own scope: a lookup without definerExported resolves", async () => {
+    const files: Files = { [MAIN]: { defs: 'f g-' } };
+    expect(await refAnswers(files, ['f', 'g'], { without: { definerExported: true } })).toEqual([
+      here('f'),
+      here('g'),
+    ]);
+  });
+
+  it("a lookup without symbolsNamed: even the file's one definer is no-definition", async () => {
+    const files: Files = { [MAIN]: { defs: 'f' } };
+    expect(await refAnswers(files, ['f'], { without: { symbolsNamed: true } })).toEqual([NO_DEF]);
+  });
+
+  it('one import binding of the name: read as the import is, resolved 0.8 to its target', async () => {
+    const files: Files = {
+      [MAIN]: {
+        imports: [
+          imp('./a', 'x'),
+          imp('./a', 'y', 'z'),
+          imp('./a', 'default', 'd'),
+          imp('./b', 'x', 'w'),
+        ],
+      },
+      [A_TS]: { defs: 'x y k', exports: 'x y default=k' },
+      [B_TS]: { imports: [rex('./a', 'x')] },
+    };
+    // `y` is bound in MAIN only as `z`: the imported name binds nothing.
+    expect(await refAnswers(files, ['x', 'z', 'd', 'w', 'y'])).toEqual([
+      via(A_TS, 'x'),
+      via(A_TS, 'y'),
+      via(A_TS, 'k'),
+      via(A_TS, 'x'),
+      NO_DEF,
+    ]);
+  });
+
+  it('an import binding whose answer is unresolved: no-definition, with no module', async () => {
+    const files: Files = {
+      [MAIN]: {
+        imports: [
+          imp('./missing', 'm'),
+          imp('./a', 'gone'),
+          whole('./a', 'ns'),
+          imp('./defaults.json', 'default', 'j'),
+          imp('react', 'useState'),
+        ],
+      },
+      [A_TS]: { defs: 'x', exports: 'x' },
+    };
+    // module-not-found, name-not-exported (module a), module-binding (module a), no-resolver
+    // (non-code), no-resolver (bare: no tsProject): each import says why; the call says no-definition.
+    expect(await refAnswers(files, ['m', 'gone', 'ns', 'j', 'useState'])).toEqual([
+      NO_DEF,
+      NO_DEF,
+      NO_DEF,
+      NO_DEF,
+      NO_DEF,
+    ]);
+  });
+
+  it('an import binding that is external: the call is external as the import is', async () => {
+    const files: Files = {
+      [MAIN]: {
+        imports: [
+          imp('react', 'useState'),
+          imp('node:fs', 'readFileSync'),
+          imp('fs', 'existsSync'),
+          imp('./a', 'useState', 'u'),
+        ],
+      },
+      [A_TS]: { imports: [rex('react', 'useState')] },
+    };
+    expect(
+      await refAnswers(files, ['useState', 'readFileSync', 'existsSync', 'u'], { project: {} }),
+    ).toEqual([EXT, BUILTIN, BUILTIN, EXT]);
+  });
+
+  it('a definer beside an import of the name, or two imports of one name: no-definition', async () => {
+    const files: Files = {
+      [MAIN]: { defs: 'f', imports: [imp('./a', 'f'), imp('./a', 'x', 'y'), imp('./b', 'x', 'y')] },
+      [A_TS]: { defs: 'f x', exports: 'f x' },
+      [B_TS]: { defs: 'x', exports: 'x' },
+    };
+    expect(await refAnswers(files, ['f', 'y'])).toEqual([NO_DEF, NO_DEF]);
+  });
+
+  it('a re-export binds no name in the file: `export { x } from`, `export *`, `export * as ns`', async () => {
+    const files: Files = {
+      [MAIN]: { imports: [rex('./a', 'x'), star('./b'), starAs('./a', 'ns')] },
+      [A_TS]: { defs: 'x', exports: 'x' },
+      [B_TS]: { defs: 'y', exports: 'y' },
+    };
+    expect(await refAnswers(files, ['x', 'y', 'ns', 'ns.x'])).toEqual([
+      NO_DEF,
+      NO_DEF,
+      NO_DEF,
+      RECV,
+    ]);
+  });
+
+  it('a name nothing binds (a global, or a name the graph does not emit): no-definition', async () => {
+    const files: Files = { [MAIN]: { defs: 'f' } };
+    expect(await refAnswers(files, ['parseInt', 'setTimeout'])).toEqual([NO_DEF, NO_DEF]);
+  });
+
+  it("the bindings are the lookup's module-level ones (importBindings), not the batch's import sites", async () => {
+    const files: Files = { [MAIN]: {}, [A_TS]: { defs: 'x', exports: 'x' } };
+    const { resolutions } = await answersOf(files, MAIN, [
+      importSite(MAIN, imp('./a', 'x')),
+      refSite('call', 'x', 1),
+    ]);
+    expect(resolutions.map(line)).toEqual([ok(A_TS, 'x'), NO_DEF]);
+  });
+
+  it('`new X()` names the class the same way: its type fqn, through an import or the file', async () => {
+    const files: Files = {
+      [MAIN]: { types: 'Local', imports: [imp('./a', 'Widget')] },
+      [A_TS]: { types: 'Widget', exports: 'Widget' },
+    };
+    expect(await refAnswers(files, ['Widget', 'Local'])).toEqual([
+      via(A_TS, 'Widget', true),
+      here('Local', true),
+    ]);
+  });
+
+  it('every answer names its own site, in ref order, and diagnostics count every site', async () => {
+    const files: Files = { [MAIN]: { defs: 'f', imports: [whole('./a', 'ns')] }, [A_TS]: X };
+    const sites = [refSite('call', 'ns.x', 0), refSite('base', 'f', 1), refSite('call', 'f', 2)];
+    const batch = await answersOf(files, MAIN, sites);
+    expect(batch.resolutions.map((r) => `${r.refId} ${r.resolvedBy}`)).toEqual(
+      sites.map((s) => `${s.id} ts-path`),
+    );
+    expect(batch.resolutions.map(line)).toEqual([via(A_TS, 'x'), RECV, here('f')]);
+    expect(batch.diagnostics.siteCount).toBe(3);
+  });
+});
+
+describe('TsPathResolver: REFERENCE rules 1-5, refused before any binding (decisions 233, 234)', () => {
+  const FILES: Files = {
+    [MAIN]: {
+      defs: 'f super',
+      types: 'L',
+      imports: [imp('./a', 'x'), imp('./a', 'B'), whole('./a', 'ns')],
+    },
+    [A_TS]: { defs: 'x', types: 'B', exports: 'x B' },
+  };
+
+  it('rule 1: computedReceiver is receiver-unknown, even for a name the file defines, before boundLocally', async () => {
+    expect(await refAnswers(FILES, ['f', 'x'], { marks: { computedReceiver: true } })).toEqual([
+      RECV,
+      RECV,
+    ]);
+    const both = { computedReceiver: true, boundLocally: true } as const;
+    expect(await refAnswers(FILES, ['f', 'ns.x'], { marks: both })).toEqual([RECV, RECV]);
+  });
+
+  it('rule 2: no name parts is no-definition', async () => {
+    expect(await refAnswers(FILES, [''])).toEqual([NO_DEF]);
+    expect(await refAnswers(FILES, [''], { kind: 'base' })).toEqual([NO_DEF]);
+  });
+
+  it('rule 3: `super(..)` is receiver-unknown, whatever binds the name; `super.m()` too', async () => {
+    expect(await refAnswers(FILES, ['super', 'super.m'])).toEqual([RECV, RECV]);
+  });
+
+  it('rule 4: boundLocally is no-definition with one name part, receiver-unknown with more', async () => {
+    const marks = { boundLocally: true } as const;
+    expect(await refAnswers(FILES, ['f', 'x', 'ns.x', 'ns'], { marks })).toEqual([
+      NO_DEF,
+      NO_DEF,
+      RECV,
+      NO_DEF,
+    ]);
+    expect(await refAnswers(FILES, ['L', 'B', 'ns.B'], { kind: 'base', marks })).toEqual([
+      NO_DEF,
+      NO_DEF,
+      RECV,
+    ]);
+  });
+
+  it('rule 5: more than two name parts is receiver-unknown, even through a namespace', async () => {
+    const files: Files = {
+      [MAIN]: { imports: [whole('./a', 'ns')] },
+      [A_TS]: { imports: [starAs('./b', 'inner')] },
+      [B_TS]: X,
+    };
+    expect(await refAnswers(files, ['ns.inner.x', 'a.b.c'])).toEqual([RECV, RECV]);
+  });
+});
+
+describe('TsPathResolver: REFERENCE rule 7, a namespace member `ns.x` (decision 233 (b))', () => {
+  it('a whole-module binding (`import * as ns`, `import ns = require`): x as its module exports it, 0.8', async () => {
+    const files: Files = {
+      [MAIN]: { imports: [whole('./a', 'ns')] },
+      [A_TS]: { defs: 'x k', exports: 'x default=k y=k', imports: [rex('./b', 'r'), star('./c')] },
+      [B_TS]: { defs: 'r', exports: 'r' },
+      [C_TS]: { defs: 's', exports: 's' },
+    };
+    expect(await refAnswers(files, ['ns.x', 'ns.default', 'ns.y', 'ns.r', 'ns.s'])).toEqual([
+      via(A_TS, 'x'),
+      via(A_TS, 'k'),
+      via(A_TS, 'k'),
+      via(B_TS, 'r'),
+      via(C_TS, 's'),
+    ]);
+  });
+
+  it('a name its module does not export, two meanings, a module not found or out of scope: no-definition', async () => {
+    const files: Files = {
+      [MAIN]: {
+        imports: [
+          whole('./a', 'ns'),
+          whole('./missing', 'gone'),
+          whole('./defaults.json', 'j'),
+          whole('react', 'r'),
+        ],
+      },
+      [A_TS]: { defs: 'x h M', types: 'M', exports: 'x M' },
+    };
+    expect(await refAnswers(files, ['ns.nope', 'ns.h', 'ns.M', 'gone.x', 'j.x', 'r.x'])).toEqual([
+      NO_DEF,
+      NO_DEF,
+      NO_DEF,
+      NO_DEF,
+      NO_DEF,
+      NO_DEF,
+    ]);
+  });
+
+  it('an external module: external as its import (builtin for node: and Node.js built-ins)', async () => {
+    const files: Files = {
+      [MAIN]: {
+        imports: [
+          whole('react', 'React'),
+          whole('node:path', 'path'),
+          whole('fs', 'fs'),
+          whole('./a', 'ns'),
+        ],
+      },
+      [A_TS]: { imports: [rex('react', 'useState')] },
+    };
+    expect(
+      await refAnswers(files, ['React.useState', 'path.join', 'fs.readFileSync', 'ns.useState'], {
+        project: {},
+      }),
+    ).toEqual([EXT, BUILTIN, BUILTIN, EXT]);
+  });
+
+  it('a receiver that is no one whole-module binding of the file: receiver-unknown', async () => {
+    const files: Files = {
+      [MAIN]: {
+        defs: 'obj both',
+        imports: [
+          imp('./a', 'api'),
+          imp('./a', 'default', 'React'),
+          whole('./a', 'ns'),
+          whole('./b', 'ns'),
+          whole('./a', 'both'),
+        ],
+      },
+      [A_TS]: { defs: 'x api', exports: 'x api default=x' },
+      [B_TS]: X,
+    };
+    const dotted = ['obj.x', 'api.x', 'React.x', 'ns.x', 'both.x', 'console.log', 'this.x'];
+    expect(await refAnswers(files, dotted)).toEqual(dotted.map(() => RECV));
+  });
+});
+
+describe('TsPathResolver: REFERENCE rule 8, a base names a type (decision 233 (c))', () => {
+  const FILES: Files = {
+    [MAIN]: {
+      defs: 'fn x#y',
+      types: 'Local',
+      imports: [imp('./a', 'Base'), imp('./a', 'make'), whole('./a', 'ns')],
+    },
+    [A_TS]: { defs: 'make', types: 'Base', exports: 'Base make' },
+  };
+
+  it('its own class, an imported one, a namespace member: resolved to the type; a value or function: receiver-unknown', async () => {
+    expect(
+      await refAnswers(FILES, ['Local', 'Base', 'ns.Base', 'fn', 'make', 'ns.make'], {
+        kind: 'base',
+      }),
+    ).toEqual([
+      here('Local', true),
+      via(A_TS, 'Base', true),
+      via(A_TS, 'Base', true),
+      RECV,
+      RECV,
+      RECV,
+    ]);
+  });
+
+  it('the type rule is for bases alone: a call of the same names resolves', async () => {
+    expect(await refAnswers(FILES, ['fn', 'make', 'ns.make'])).toEqual([
+      here('fn'),
+      via(A_TS, 'make'),
+      via(A_TS, 'make'),
+    ]);
+  });
+
+  it('an fqn that holds `#` but does not end with it is no type', async () => {
+    expect(await refAnswers(FILES, ['x#y'], { kind: 'base' })).toEqual([RECV]);
+  });
+
+  it('a base through an external binding is external; one nothing binds is no-definition', async () => {
+    const files: Files = {
+      [MAIN]: { imports: [imp('react', 'Component'), whole('react', 'React')] },
+    };
+    expect(
+      await refAnswers(files, ['Component', 'React.Component', 'Nowhere'], {
+        kind: 'base',
+        project: {},
+      }),
+    ).toEqual([EXT, EXT, NO_DEF]);
   });
 });

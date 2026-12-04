@@ -16,6 +16,7 @@ import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@
 import {
   NullResolver,
   PythonPathResolver,
+  TsPathResolver,
   unresolved,
   type PythonPathOptions,
   type RefSite,
@@ -43,7 +44,10 @@ for (const lang of BUILTIN_LANGUAGES) registry.register(lang);
 registry.freeze();
 const tier = createCodeTier({ registry, extractor: createExtractor(), createParseService });
 
-/** The extractor's output for each file, in the order given (the pass's input). */
+/**
+ * The extractor's output for each file, in the order given (the pass's input): TypeScript for a
+ * path ending `.ts` (sprint 88b), else Python.
+ */
 async function extract(files: Readonly<Record<string, string>>): Promise<ExtractedFile[]> {
   const out: ExtractedFile[] = [];
   for (const [path, text] of Object.entries(files)) {
@@ -54,7 +58,7 @@ async function extract(files: Readonly<Record<string, string>>): Promise<Extract
       {
         path: wp(path),
         parent: wp(at === -1 ? '.' : path.slice(0, at)),
-        language: 'python',
+        language: path.endsWith('.ts') ? 'typescript' : 'python',
         sizeBytes: bytes.byteLength,
         revision_id: createHash('sha256').update(bytes).digest('hex'),
       },
@@ -546,11 +550,14 @@ describe('runResolvePass: the chain, opened once, closed once (C-RESOLVE lifecyc
 
 // ── U6c.2b: a save re-resolves the held files whose import answers it changes ──
 
-/** chain(python-path > null), python-path logging each resolve as `<path> <its sites' kinds>`. */
+/**
+ * chain(link > null), the link (python-path unless `make` builds another: ts-path in sprint 88b)
+ * logging each resolve as `<path> <its sites' kinds>`.
+ */
 const recordingLinks =
-  (log: string[]) =>
-  (o: PythonPathOptions): readonly Resolver[] => {
-    const link = new PythonPathResolver(o);
+  (log: string[], make: (o: ResolverOptions) => Resolver = (o) => new PythonPathResolver(o)) =>
+  (o: ResolverOptions): readonly Resolver[] => {
+    const link = make(o);
     const recording: Resolver = {
       id: link.id,
       precision: link.precision,
@@ -567,14 +574,22 @@ const recordingLinks =
     return [recording, new NullResolver()];
   };
 
+/** ts-path, for `resave` (sprint 88b). */
+const tsPath = (o: ResolverOptions): Resolver => new TsPathResolver(o);
+
 /** `held` from a first pass over `before`, then a pass over `after` resolving `saved` only. */
 async function resave(
   before: Readonly<Record<string, string>>,
   after: Readonly<Record<string, string>>,
   saved: readonly string[],
+  make?: (o: ResolverOptions) => Resolver,
 ) {
   const old = await extract(before);
-  const first = resolved(await pass(old, {}));
+  const links =
+    make === undefined
+      ? {}
+      : { createLinks: (o: ResolverOptions) => [make(o), new NullResolver()] };
+  const first = resolved(await pass(old, links));
   // A file whose text did not change is the very extraction the first pass saw.
   const now = await extract(after);
   const files = now.map((f) => (before[f.path] === after[f.path] ? byPath(old, f.path) : f));
@@ -583,7 +598,7 @@ async function resave(
     await pass(files, {
       held: first.batches,
       resolve: new Set(saved.map(wp)),
-      createLinks: recordingLinks(log),
+      createLinks: recordingLinks(log, make),
     }),
   );
   return { first, outcome, log };
@@ -665,6 +680,39 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', (
       'p.py import',
       'q.py call',
       'z.py import',
+    ]);
+  });
+
+  // Sprint 88b (controller decision 233; step 4's probe sites): a.ts's `b.f()` reads b.ts's export
+  // table through `import * as b`, whose own answer (module-binding, module b.ts) does not change
+  // when b.ts exports g as f. ts-path's REFERENCE rules 6 and 7 by hand; b.ts's `g()` is its own.
+  it('a TypeScript namespace member re-resolves when its module re-points the name: the probe asks it', async () => {
+    const before = {
+      'a.ts': "import * as b from './b';\nimport { g } from './b';\nb.f();\ng();\n",
+      'b.ts': 'export function f() {}\nexport function g() {}\ng();\n',
+    };
+    const after = {
+      ...before,
+      'b.ts': 'function f() {}\nexport function g() {}\nexport { g as f };\ng();\n',
+    };
+    const { first, outcome, log } = await resave(before, after, ['b.ts'], tsPath);
+    const props = '{"status":"resolved","confidence":0.8,"resolvedBy":"ts-path"}';
+    expect(lines(fileOf(first, 'a.ts').resolved)).toEqual([
+      `CALLS file:a.ts:CALL:$root:0 -> \`b.ts\`/f(). ${props}`,
+      `CALLS file:a.ts:CALL:$root:1 -> \`b.ts\`/g(). ${props}`,
+      'IMPORTS file:a.ts:IMPORT:$root:1 -> `b.ts`/g(). {"status":"resolved"}',
+    ]);
+    // The probe: a.ts's two import sites and its dotted call, not the bare `g()`.
+    expect(log).toEqual([
+      'a.ts import,import,call',
+      'a.ts import,import,call,receiver,receiver-type,call',
+      'b.ts call',
+    ]);
+    expect(outcome.dependents).toEqual(['a.ts']);
+    expect(lines(fileOf(outcome, 'a.ts').resolved)).toEqual([
+      `CALLS file:a.ts:CALL:$root:0 -> \`b.ts\`/g(). ${props}`,
+      `CALLS file:a.ts:CALL:$root:1 -> \`b.ts\`/g(). ${props}`,
+      'IMPORTS file:a.ts:IMPORT:$root:1 -> `b.ts`/g(). {"status":"resolved"}',
     ]);
   });
 

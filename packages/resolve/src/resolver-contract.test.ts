@@ -44,12 +44,33 @@ const pyTsNull: MakeResolver = () =>
 const TS_FILE = wsPath('m.ts');
 const TS_UTIL = wsPath('util.ts');
 const TS_HELPER = '`util.ts`/helper().';
+
+const named = (module: string, imported: string) => ({
+  module,
+  relativeDepth: 0,
+  imported,
+  local: imported,
+});
+
+/**
+ * m.ts's module-level bindings, in source order: `import { helper }`, `{ x } from './gone'`,
+ * `export *`, `import * as u`, `{ missing }` (sprint 88b: the lookup now agrees with m.ts's import
+ * sites, as createDefinitionLookup's does, so its calls bind through them).
+ */
+const TS_BINDINGS: readonly ImportBindingRef[] = [
+  named('./util', 'helper'),
+  named('./gone', 'x'),
+  { module: './util', relativeDepth: 0, imported: '*', local: '*', reexport: true },
+  { module: './util', relativeDepth: 0, local: 'u' },
+  named('./util', 'missing'),
+];
+
 const TS_DEFINITIONS: DefinitionLookup = {
   symbolAt: () => undefined,
   symbolNamed: (file, name) => (file === TS_UTIL && name === 'helper' ? TS_HELPER : undefined),
   hasSymbol: (fqn) => ['`m.ts`/', '`util.ts`/', TS_HELPER].includes(fqn),
   isIndexed: (file) => file === TS_FILE || file === TS_UTIL,
-  importBindings: () => [],
+  importBindings: (file) => (file === TS_FILE ? TS_BINDINGS : []),
   dunderAll: () => undefined,
   moduleExports: (file) => {
     if (file === TS_UTIL) return { entries: [{ name: 'helper', local: 'helper' }], complete: true };
@@ -83,21 +104,38 @@ const TS_CALL: RefSite = {
   nameParts: ['helper'],
 };
 
-const named = (module: string, imported: string) => ({
-  module,
-  relativeDepth: 0,
-  imported,
-  local: imported,
-});
+/** Sprint 88b (decision 233): `u.helper()`, its receiver `u`, and `class K extends helper`. */
+const TS_NS_CALL: RefSite = {
+  ...TS_CALL,
+  id: 'file:m.ts:CALL:main:1',
+  nodeId: 'file:m.ts:CALL:main:1',
+  position: { row: 8, column: 4 },
+  nameParts: ['u', 'helper'],
+};
+const TS_RECEIVER: RefSite = {
+  ...TS_NS_CALL,
+  id: 'file:m.ts:CALL:main:1#recv',
+  kind: 'receiver',
+  position: { row: 8, column: 2 },
+  nameParts: ['u'],
+};
+const TS_BASE: RefSite = {
+  id: 'file:m.ts:TYPE_DECL:K#base0',
+  nodeId: 'file:m.ts:TYPE_DECL:K',
+  filePath: TS_FILE,
+  kind: 'base',
+  scope: '$root',
+  position: { row: 10, column: 16 },
+  nameParts: ['helper'],
+};
 
-/** `import { helper }`, `{ x } from './gone'`, `export *`, `import * as u`, `{ missing }`, a call. */
+/** m.ts's import sites (TS_BINDINGS), a call, a namespace call, its receiver, a base. */
 const TS_REFS: readonly RefSite[] = [
-  tsImport(0, named('./util', 'helper')),
-  tsImport(1, named('./gone', 'x')),
-  tsImport(2, { module: './util', relativeDepth: 0, imported: '*', local: '*', reexport: true }),
-  tsImport(3, { module: './util', relativeDepth: 0, local: 'u' }),
-  tsImport(4, named('./util', 'missing')),
+  ...TS_BINDINGS.map((binding, row) => tsImport(row, binding)),
   TS_CALL,
+  TS_NS_CALL,
+  TS_RECEIVER,
+  TS_BASE,
 ];
 
 const tsFixture = (): ResolverFixture => ({
@@ -168,7 +206,13 @@ describe('verifyResolverContract: the real resolvers conform', () => {
       'unresolved wildcard - - 0 util.ts',
       'unresolved module-binding - - 0 util.ts',
       'unresolved name-not-exported - - 0 util.ts',
+      // Reworked in sprint 88b's RED (REFERENCE, decision 233): the call through `import { helper }`
+      // and `u.helper()` through `import * as u` resolve, 0.8; a receiver is never looked at; a base
+      // naming a function (`helper().`, no `#`) is receiver-unknown.
+      `resolved - ${TS_HELPER} util.ts 0.8 -`,
+      `resolved - ${TS_HELPER} util.ts 0.8 -`,
       'unresolved no-resolver - - 0 -',
+      'unresolved receiver-unknown - - 0 -',
     ]);
   });
 
@@ -217,12 +261,24 @@ describe('verifyResolverContract: the real resolvers conform', () => {
       'unresolved wildcard ts-path util.ts',
       'unresolved module-binding ts-path util.ts',
       'unresolved name-not-exported ts-path util.ts',
+      // Reworked in sprint 88b's RED: ts-path answers the calls and the base; the receiver keeps the
+      // first `no-resolver` (no link looks at it), as do the bare and the non-code specifier.
+      'resolved - ts-path -',
+      'resolved - ts-path -',
       'unresolved no-resolver python-path -',
+      'unresolved receiver-unknown ts-path -',
       'unresolved no-resolver python-path -',
       'unresolved no-resolver python-path -',
     ]);
-    // Not verifyResolverContract here: the chain's capabilities are its links' union, so it claims
-    // calls in .ts files (python-path's kind, ts-path's extension), which no link looks at yet.
+    // Sprint 88b: ts-path now looks at the calls and bases the chain declares for .ts files, so the
+    // chain conforms there too (the bare specifier is out of scope, decision 210).
+    expect(
+      await verifyResolverContract(
+        'chain(python-path > ts-path > null) (m.ts, bare)',
+        pyTsNull,
+        tsBareFixture(),
+      ),
+    ).toEqual([]);
   });
 
   it('chain(python-path > null) conforms on every case, INV-14 included', async () => {
