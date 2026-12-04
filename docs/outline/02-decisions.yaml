@@ -471,7 +471,9 @@ new_decisions:
       Measured off-graph on yggdrasil's 496 Python files with an independent CFG builder over Python's ast
       (06-measurements M-CFG-statement-tier): 30,234 new nodes (+42% of 71,279) and 223,059 new edges
       (+243% of 91,945), built and analysed in 0.57 s of CPython over 0.30 s of parsing. Carried through the
-      real CLI's index into the default memory store (M-CFG-budget): +14.3% index time, +41.5% peak memory. The expression tier, which stays
+      real CLI's index into the default memory store (M-CFG-budget): +14.3% index time, +41.5% peak memory;
+      into FalkorDB, 7 yggdrasil files exceed C-STORE INV-4's 5,000-row statement cap and the rest project
+      +53.5% peak memory, so phase 2 waits for the owner's ruling (controller decision 228). The expression tier, which stays
       opt-in (VD-04), multiplies the graph 5.55-5.88x; statement level answers the questions above for a
       fraction of that.
     reopening_test_method_return: >
@@ -485,7 +487,7 @@ new_decisions:
       - "A call whose evaluation is deferred (in a lambda body, or a generator expression's body past its first iterable) has no HAS_CALL: 134 lambda-body calls on yggdrasil. Every other CALL of a CFG'd body has exactly one."
       - "U11.2 builds the tier for METHODs whose body Pass B walks; nested METHOD bodies and module or class bodies are later decisions (U11.8, U11.9). A body holding a syntax error gets no statement tier."
     consequences:
-      - "edges grow about 3.4x on yggdrasil; peak memory is the tight budget term (+41.5% of +50% before the tier is computed, M-CFG-budget); each unit re-measures, and a breach stops the loop for the owner"
+      - "edges grow about 3.4x on yggdrasil: +41.5% peak memory on the memory store; on FalkorDB the full tier cannot be written (INV-4's cap, 7 files) and projects +53.5% peak (M-CFG-budget). U11.2 starts after the owner rules on both (controller decision 228); each unit re-measures, and a breach stops the loop for the owner"
       - "REACHING_DEF's sparse MEMBER/PARAM -> CALL edges stay; inside a CFG'd body the statement-level analysis replaces the localBindings approximation (U11.4), removing the false edges of stop-list 205"
       - "C-EXTRACT gains a 'cfg' tier and ExtractRequest tiers.cfg, and META_DATA records the tiers so a tier change rebuilds (U11.2, with lanes A and C)"
       - "04-schema's reserved names narrow to JUMP_TARGET, BLOCK, the expression tier and the AST sub-edges; CONTAINS leaves permanent_unclaimed, now carrying the meaning it was held for"

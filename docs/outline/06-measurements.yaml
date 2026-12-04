@@ -361,9 +361,15 @@ statement_tier:
       command: "cpg index <yggdrasil> --dry-run --format=json (no store)"
       today: "3.52 s, 400 MB"
       walked_bodies: "3.67 s (+4.3%), 491 MB (+22.8%)"
-    computing_the_tier: "not in the measure above: the spike builds and analyses every function in 0.57 s of CPython, an upper bound for the TypeScript engine's work; added to the memory-store arm it projects about 5.0 s (+29%)"
-    verdict: "within budget; peak memory is the tight term (+41.5% of +50%, about 39 MB of headroom). U11.2 onward re-measures with the real extractor, and a breach stops the loop for the owner"
-    boundary: "the FalkorDB write path is unmeasured (6379 is out of bounds for sprints; SU-14); the CLI, not the VS Code engine worker; a machine shared with other sprints"
+    falkordb_store:
+      command: "the same index into a cpg_test_l1_* graph on cpg-test (falkordb/falkordb:v4.20.4, 127.0.0.1:6381, started and stopped by the sprint, controller decision 226) through the engine's own FalkorDB sink; the store opened as tools/bench-falkor.mjs opens it, because the CLI refuses the harness port"
+      capacity: "with the tier, 7 yggdrasil files exceed C-STORE INV-4's maxRowsPerStatement (5,000, a file's replace is never chunked): audio.py 11,437 rows (3,919 today, the largest today), nature.py 10,451, library.py 7,935, stages.py 6,681, cast.py 6,029, film.py 5,568, narration.py 5,500. The first aborts the index with CAPACITY, so the full tier cannot be written to FalkorDB"
+      today: "10.87 s, CLI peak 465 MiB, FalkorDB used_memory 162 MiB (71,280 nodes, 91,945 edges)"
+      tier_under_the_cap: "the tier on the 367 files whose rows stay at or under 4,500 (9 files keep none; 197,739 of the walked tier's 242,906 rows, 81.4%): 14.68 s (+35.1%), CLI peak 667 MiB (+43.6%), FalkorDB used_memory 283 MiB (+75.2%)"
+      projected_full_tier: "linear in rows, not measured: time +43% (+48% with the tier's compute), CLI peak +53.5% (over the +50% budget), FalkorDB used_memory +92%"
+    computing_the_tier: "not in the measures above: the spike builds and analyses every function in 0.57 s of CPython, an upper bound for the TypeScript engine's work; added to the memory-store arm it projects about 5.0 s (+29%)"
+    verdict: "memory store within budget (+14.3% time, +41.5% peak). FalkorDB store: the full tier cannot be written (INV-4's cap), and the projection breaches peak memory (+53.5%); reported to the controller before ship (decision 220). U11.2 re-measures with the real extractor, and a breach stops the loop for the owner"
+    boundary: "the CLI, not the VS Code engine worker; a machine shared with other sprints (provisional until the controller's idle re-measure); the FalkorDB projection assumes cost linear in rows"
 
 research:
   M-RESEARCH-tree-sitter:
@@ -463,7 +469,7 @@ still_unmeasured:
   - { id: SU-11, gap: "DELETE-only and MERGE rollback under FalkorDB timeout; pipelined many-small writes", when: "U5" }
   - { id: SU-12, gap: "MemoryStore RSS at 488k nodes in the extension host", when: "U7" }
   - { id: SU-13, gap: "whether any MCP host ships a 2026-07-28-spec client yet", when: "before U10 (AM-6 is time-sensitive)" }
-  - { id: SU-14, gap: "the statement tier's FalkorDB write cost: edges written grow 3.3x on yggdrasil (91,945 -> 305,740, M-CFG-budget)", when: "U11.2, on a scratch FalkorDB the controller provides" }
+  - { id: SU-14, gap: "MEASURED at L1 on 81.4% of the statement tier's rows (M-CFG-budget falkordb_store); the full tier's FalkorDB write cost cannot be measured while 7 yggdrasil files exceed INV-4's 5,000-row statement cap", when: "U11.2, after the controller's ruling on the cap" }
 
 never_requote:
   - { figure: "~450 structural / ~3,000 expression nodes per 300-LOC file", replaced_by: "108–112 / 602–796 (M-SPARSITY-anchor-correction)" }

@@ -853,6 +853,7 @@ milestones:
     name: The CPG layers — control flow, control dependence and data flow
     goal: "A statement tier inside every function: CFG, dominator trees, CDG and statement-level REACHING_DEF, on by default under budgets; then interprocedural data flow and taint (ND-14; owner decisions 209 and 216)."
     why_here: "Owner decision 216 runs it now, in lane B beside the TypeScript work; Python first because Python already has CALL nodes inside function bodies."
+    blocked: "U11.2 onward waits for the owner's ruling on the FalkorDB budget and C-STORE INV-4's 5,000-row statement cap (06-measurements M-CFG-budget; controller decision 228)"
     delivers: ["schema version 5 (U11.1)", "Python CFG, dominators, CDG and statement-level REACHING_DEF (U11.2-U11.4)", "the same for TypeScript (U11.5)", "cpg analyze flow rules and MCP flow tools (U11.6)", "interprocedural data flow and taint (U11.7)"]
     gate:
       machine:
