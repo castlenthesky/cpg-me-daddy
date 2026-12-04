@@ -475,3 +475,142 @@ describe('cpg-mcp: graph_status against the engine (layered fixtures)', () => {
     SPAWNED_MS,
   );
 });
+
+/** find_symbol's envelope over the bin. */
+async function findOver(
+  client: Client,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const r = await client.callTool({ name: 'find_symbol', arguments: args });
+  const first = r.content[0];
+  const env: unknown = JSON.parse(first?.type === 'text' ? first.text : '');
+  if (!isRecord(env)) throw new Error('no envelope');
+  return env;
+}
+
+function rowsIn(env: Record<string, unknown>): Record<string, unknown>[] {
+  const result = env['result'];
+  const rows = isRecord(result) ? result['rows'] : undefined;
+  if (!Array.isArray(rows)) throw new Error(`no rows in ${JSON.stringify(env)}`);
+  return rows.filter(isRecord);
+}
+
+const DECLARATION_TYPES = new Set(['MODULE', 'TYPE_DECL', 'METHOD', 'MEMBER']);
+
+/** The oracle (C-MCP I-16), from the engine's payload alone: each declaration's name, file and fqn. */
+function declarationsIn(payload: GraphPayload) {
+  const byId = new Map(payload.nodes.map((n) => [n.id, n]));
+  const fqnOf = new Map<string, string>();
+  for (const e of payload.edges) {
+    const fqn = byId.get(e.target)?.data?.['fqn'];
+    if (e.type === 'DEFINES' && typeof fqn === 'string' && !fqnOf.has(e.source)) {
+      fqnOf.set(e.source, fqn);
+    }
+  }
+  return payload.nodes.flatMap((n) => {
+    const name = n.data?.['name'];
+    const file = n.data?.['file'];
+    if (!DECLARATION_TYPES.has(n.type) || typeof name !== 'string' || typeof file !== 'string') {
+      return [];
+    }
+    return [{ id: n.id, name, file, fqn: fqnOf.get(n.id) ?? null }];
+  });
+}
+
+describe('cpg-mcp: find_symbol against the engine (layered fixtures, I-14, I-16)', () => {
+  it.each([
+    ['python-layered', 'get_item'],
+    ['python-layered', '__init__'],
+    ['python-layered', 'Item'],
+    ['ts-layered', 'constructor'],
+    ['ts-layered', 'Mode'],
+    ['ts-layered', 'item'],
+  ])(
+    '%s: %s finds exactly the declarations the engine holds, with their file and fqn',
+    async (fixture, query) => {
+      const ws = await workspace({}, fixture);
+      const decls = declarationsIn(await enginePayload(ws));
+      const q = query.toLowerCase();
+      const expected = decls.filter((d) => d.name.toLowerCase().includes(q) || d.fqn === query);
+      expect(expected.length).toBeGreaterThan(0);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await findOver(client, { query, limit: 100 });
+      expect(env).toMatchObject({ status: 'ready', partial: false, stale_nodes: [] });
+      const rows = rowsIn(env);
+      expect(rows.map((r) => String(r['id'])).toSorted()).toStrictEqual(
+        expected.map((d) => d.id).toSorted(),
+      );
+      const byId = new Map(expected.map((d) => [d.id, d]));
+      for (const row of rows) {
+        const d = byId.get(String(row['id']));
+        expect({ name: row['name'], file: row['file'], fqn: row['fqn'] }).toStrictEqual({
+          name: d?.name,
+          file: d?.file,
+          fqn: d?.fqn,
+        });
+        expect(row['stale']).toBe(false);
+      }
+      expect(
+        rows
+          .filter((r) => r['match'] === 'exact')
+          .map((r) => String(r['id']))
+          .toSorted(),
+      ).toStrictEqual(
+        expected
+          .filter((d) => d.name === query || d.fqn === query)
+          .map((d) => d.id)
+          .toSorted(),
+      );
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'walks the same answer page by page with the cursor, over stdio in the modern era',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const client = await sdk(['--workspace', ws], { pin: '2026-07-28' });
+      await readyStatus(client);
+      const whole = rowsIn(await findOver(client, { query: '_', limit: 100 })).map((r) => r['id']);
+      expect(whole.length).toBeGreaterThan(6);
+      const walked: unknown[] = [];
+      let cursor: unknown;
+      for (let i = 0; i < 100; i++) {
+        // oxlint-disable-next-line no-await-in-loop -- each page needs the previous cursor
+        const env = await findOver(client, { query: '_', limit: 3, ...(cursor ? { cursor } : {}) });
+        walked.push(...rowsIn(env).map((r) => r['id']));
+        cursor = env['cursor'];
+        if (cursor === null) break;
+      }
+      expect(walked).toStrictEqual(whole);
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'answers a name only an external symbol carries with no row (absent, never guessed)',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const payload = await enginePayload(ws);
+      // The graph holds isinstance only as an undeclared SYMBOL that calls resolve to.
+      expect(
+        payload.nodes.some(
+          (n) => n.type === 'SYMBOL' && String(n.data?.['fqn']).includes('isinstance'),
+        ),
+      ).toBe(true);
+      expect(declarationsIn(payload).some((d) => d.name.includes('isinstance'))).toBe(false);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await findOver(client, { query: 'isinstance' });
+      expect(env).toMatchObject({
+        status: 'ready',
+        partial: false,
+        truncated: false,
+        cursor: null,
+        result: { query: 'isinstance', total: 0, offset: 0, rows: [] },
+      });
+    },
+    SPAWNED_MS,
+  );
+});

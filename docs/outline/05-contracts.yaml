@@ -978,8 +978,8 @@ contracts:
     package: "apps/mcp (@cpg/mcp, bin cpg-mcp)"
     status: >
       U10.1 part 1a (sprint 90): the shim (args, store discovery and attach, the envelope, graph_status).
-      Part 1b: the token budget's paging (truncated, cursor), wait_for_ready, find_symbol, file_outline.
-      Part 1c: callers_of, callees_of, cpg://schema (serialize.ts). Part 2: symbol_details, list_files,
+      Part 1b.1 (sprint 90b): the token budget's paging (truncated, cursor), the per-payload index,
+      find_symbol. Part 1b.2: file_outline, wait_for_ready (file freshness against the disk). Part 1c: callers_of, callees_of, cpg://schema (serialize.ts). Part 2: symbol_details, list_files,
       imports, impact_of_change, path_between, query_cypher, and the AM-3 analytics choice.
     purpose: >
       Everything between an MCP host's stdio and the graph of one workspace. The server sees the graph
@@ -993,8 +993,14 @@ contracts:
       export interface SourceStatus { state: GraphState; root: string; store: 'memory' | 'falkor' | null; engine: CpgEngine['identity'] | null; configFile: string | null; warnings: readonly string[]; generation: number; updatedAt: number | null; error: string | null; }
       export interface GraphSource { status(): SourceStatus; read(): Promise<GraphPayload | null>; close(): Promise<void>; }
       export function attachGraph(opts: { workspace; configFile; version; createEngine; log; now }): GraphSource;   // returns at once
-      export type EnvelopeErrorCode = 'read-failed';   // part 1b adds cursor-invalid, cursor-stale, graph-unavailable
+      export type EnvelopeErrorCode = 'read-failed' | 'cursor-invalid' | 'cursor-stale' | 'graph-unavailable';
       export interface Envelope { status: GraphState; partial: boolean; stale_nodes: readonly string[]; truncated: boolean; cursor: string | null; result: unknown; error?: { code: EnvelopeErrorCode; message: string }; }
+      export function pagedEnvelope(status: GraphState, result: unknown, stale: readonly string[], paging: { truncated: boolean; cursor: string | null }): Envelope;
+      export const DEFAULT_BUDGET_TOKENS = 8000;   // the U10 gate's ~8k
+      export function tokensOf(value: unknown): number;   // ceil(JSON.stringify(value).length / 4): an estimate
+      export function pageOf<R extends { id: string }>(rows: readonly R[], request: { tool: string; args: Record<string, string | number | boolean | null | undefined>; limit: number; budget?: number; cursor: string | undefined }): Page<R>;   // pure; a page or a cursor refusal
+      export function indexOf(payload: GraphPayload): GraphIndex;   // { declarations }; one per payload object
+      export function findSymbol(source: GraphSource, args: { query: string; kind?: DeclarationKind; exported_only?: boolean; path?: string; limit?: number; cursor?: string }): Promise<Envelope>;
       export const MAX_TOOLS = 12;   // AM-3
     invocation: "cpg-mcp --workspace <dir> [--config <file>] | --help | --version. A usage refusal: one `cpg-mcp: <message>` line then USAGE on stderr; a workspace that is not a directory: the one line `cpg-mcp: workspace root is not a directory: <dir>` (no USAGE: argv was well formed); either exits 2 before anything is served. The CLI's reserved `mcp` verb stays reserved (Q1)."
     attach: >
@@ -1008,12 +1014,27 @@ contracts:
       graph key is refused, never created), then ready. Any failure, a watch error event, or a closed
       event the server did not cause, is the final error state with the failure's message (an
       EngineError's already carries its remedy).
+    paging: >
+      A tool that answers in rows builds its whole answer in its final order and returns one page of it
+      (page.ts). A page holds at most `limit` rows and at most DEFAULT_BUDGET_TOKENS (8000) of tokensOf
+      estimate; its first row is always taken, so paging always moves on. When rows remain, truncated is
+      true and the cursor continues the answer: an opaque base64url string naming the tool, the
+      arguments that pick the rows, the next offset, and a digest of the whole answer's ordered row ids.
+      A cursor passed with other arguments (limit apart) is cursor-invalid; a cursor whose answer has
+      changed since (a row added, removed or moved) is cursor-stale and the call is refused, never
+      answered with a page of a different answer. Partial stays a freshness flag: a truncated page is
+      not partial.
+    tools: |
+      graph_status {}: see answers.ts (part 1a).
+      find_symbol { query: string 1-200; kind?: class | interface | enum | type_alias | protocol | dataclass | function | method | constructor | getter | setter | lambda_named | module | member; exported_only?: boolean; path?: string (a workspace file or directory); limit?: integer 1-100 (default 20); cursor?: string }
+        -> { query, total, offset, rows: [{ id, name, kind, fqn, file, range, name_range, signature, exported, status, file_version, stale, match }] }
+        Declarations are the graph's MODULE, TYPE_DECL, METHOD and MEMBER nodes. A row matches by name (exact, exact-ignoring-case, prefix, substring, ranked in that order) or by exact fqn; fqn is the DEFINES SYMBOL's, else null. stale_nodes: the page's stale rows.
     invariants:
       - { id: I-1,  class: T, text: "tools/list is answered from the static TOOLS manifest before the store attaches: a connect that never returns delays no tools/list (Codex's 10 s startup timeout)" }
       - { id: I-2,  class: T, text: "while serving, only the MCP transport writes stdout: every stdout line is one JSON-RPC message; console.log/info/debug/warn go to stderr" }
       - { id: I-3,  class: T, text: "stdin EOF: the process exits with code 0 within 500 ms, also while a connect is in flight; main.ts's 400 ms EOF deadline is the one process.exit" }
       - { id: I-4,  class: T, text: "an engine failure (config, connect, watch, read) never ends the process: it is the error state, or a read-failed envelope for that call" }
-      - { id: I-5,  class: T, text: "every tool result is exactly one text content holding one Envelope as JSON; isError is true exactly when the envelope carries error" }
+      - { id: I-5,  class: T, text: "every result of a call whose arguments pass the tool's input schema is exactly one text content holding one Envelope as JSON; isError is true exactly when the envelope carries error. A call that fails the schema gets the SDK's own isError text result before any tool body runs (amended sprint 90b: SDK 2.4.0 validates before the handler)" }
       - { id: I-6,  class: T, text: "partial is true when status is not ready, stale_nodes is not empty, or error is present; stale_nodes lists each id once, in first-named order" }
       - { id: I-7,  class: C+T, text: "at most MAX_TOOLS (12) tools are registered, counted from tools/list (AM-3)" }
       - { id: I-8,  class: T, text: "dual era (AM-6): a 2025-era client (initialize) and a 2026-07-28 client (server/discover, per-request _meta) both list and call every tool" }
@@ -1022,6 +1043,10 @@ contracts:
       - { id: I-11, class: T, text: "an answer holds only what the graph holds: what it lacks is reported absent, or unresolved with its reason, never guessed (owner: graph accuracy first)" }
       - { id: I-12, class: C+T, text: "the server reads only the workspace it is given (its config file, and the files a tool names) and the store its config names; it sends nothing anywhere else" }
       - { id: I-13, class: C, text: "the graph is reached through CpgEngine's public API alone; among @cpg/* packages apps/mcp imports @cpg/engine and @cpg/model only" }
+      - { id: I-14, class: T, text: "a cursor continues only the call that made it, on the answer it was made from: other arguments (limit apart) are cursor-invalid, a changed answer (its ordered row ids) is cursor-stale; a page of a different answer is never returned" }
+      - { id: I-15, class: T, text: "a page holds at most limit rows and at most the budget in tokensOf units, unless its first row alone is over it; truncated is true exactly when rows remain, and then the cursor is not null" }
+      - { id: I-16, class: T, text: "find_symbol answers as the graph holds it: fqn only from the declaration's DEFINES SYMBOL (else null), staleness by 04-schema's reconciliation rule plus status, a name the graph does not declare is no row (total 0), and every row says how it matched; no graph open is graph-unavailable, never an empty answer" }
+      - { id: I-17, class: C+T, text: "the declaration index is built once per payload object, so a memory store's tools build one per generation (sprint 90 stop-list item 4)" }
     may_not: [call process.exit outside main.ts's EOF deadline, write stdout outside the transport, take the workspace from cwd or env, write to a shared FalkorDB graph, start a daemon or attach to another process, report an answer the graph does not hold, read a file outside the workspace root]
     host_config: |
       Claude Code (the U10 human gate; documented here, never written into anyone's settings by a sprint):

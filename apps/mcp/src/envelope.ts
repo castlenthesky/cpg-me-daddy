@@ -1,12 +1,24 @@
 // Every tool result's top level (U10.1.1, C-MCP; the U10 gate): the graph's state, whether the
-// answer may be incomplete, the nodes it names that are not fresh, and the paging fields. The token
-// budget that sets them (truncated true, a cursor) arrives with the first tool that answers in rows
-// (U10.1 part 1b); until then every answer is whole.
+// answer may be incomplete, the nodes it names that are not fresh, and the paging fields, which a tool
+// that answers in rows takes from pageOf (U10.1 part 1b.1).
 
 import type { GraphState } from './graph-source';
 
-/** `read-failed`: the store refused a read, or a tool body threw. Part 1b adds the cursor codes. */
-export type EnvelopeErrorCode = 'read-failed';
+/**
+ * `read-failed`: the store refused a read, or a tool body threw. `cursor-invalid` and `cursor-stale`:
+ * pageOf refused the cursor. `graph-unavailable`: no graph is open to answer from.
+ */
+export type EnvelopeErrorCode =
+  | 'read-failed'
+  | 'cursor-invalid'
+  | 'cursor-stale'
+  | 'graph-unavailable';
+
+/** A page's continuation: truncated is true exactly when cursor is not null. */
+export interface Paging {
+  readonly truncated: boolean;
+  readonly cursor: string | null;
+}
 
 export interface Envelope {
   readonly status: GraphState;
@@ -53,6 +65,20 @@ export function answerEnvelope(
     cursor: null,
     result,
   };
+}
+
+/**
+ * The envelope of one page of an answer: answerEnvelope's, with truncated and cursor from `paging`.
+ * A page that continues does not make the answer partial: `partial` keeps answerEnvelope's rule.
+ */
+// SEAT
+export function pagedEnvelope(
+  _status: GraphState,
+  _result: unknown,
+  _stale: readonly string[],
+  _paging: Paging,
+): Envelope {
+  throw new Error('SEAT: pagedEnvelope');
 }
 
 /** The envelope of a failure: `partial` true, no stale nodes, not truncated, `result` null. */

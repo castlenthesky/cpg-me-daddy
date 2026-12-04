@@ -1,11 +1,13 @@
-// buildServer (U10.1.1, C-MCP I-1, I-5, I-7): the static manifest, the annotations, and one envelope
-// per call, driven in-process by the SDK's own client over a linked in-memory transport pair.
+// buildServer (U10.1.1 and part 1b.1, C-MCP I-1, I-5, I-7): the static manifest, the annotations,
+// find_symbol's published input schema (C-MCP tools), and one envelope per call, driven in-process by
+// the SDK's own client over a linked in-memory transport pair.
 
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import type { GraphPayload } from '@cpg/model';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GraphSource, SourceStatus } from './graph-source';
 import { buildServer, MAX_TOOLS, TOOLS, toolResult } from './server';
+import { DECLARATION_KINDS } from './symbols';
 
 const STARTING: SourceStatus = {
   state: 'starting',
@@ -95,7 +97,7 @@ describe('the manifest', () => {
       )
     ).listTools();
     expect(tools.map((t) => t.name)).toEqual(TOOLS.map((t) => t.name));
-    expect(tools.map((t) => t.name)).toEqual(['graph_status']);
+    expect(tools.map((t) => t.name)).toEqual(['graph_status', 'find_symbol']);
     for (const [i, t] of tools.entries()) {
       expect(t.title).toBe(TOOLS[i]?.title);
       expect(t.description).toBe(TOOLS[i]?.description);
@@ -247,5 +249,139 @@ describe('toolResult', () => {
     const r = toolResult(failed);
     expect(r.isError).toBe(true);
     expect(envelopeOf(r)).toStrictEqual(failed);
+  });
+});
+
+describe('find_symbol over MCP (part 1b.1)', () => {
+  const DECLS: GraphPayload = {
+    seq: -1,
+    nodes: [
+      { id: 'file:a.py', type: 'FILE', data: { path: 'a.py', revision_id: 'R', version: 1 } },
+      ...['one', 'two', 'three'].map((n, i) => ({
+        id: `a.py:METHOD:run_${n}`,
+        type: 'METHOD',
+        data: {
+          name: `run_${n}`,
+          kind: 'function',
+          file: 'a.py',
+          revision_id: 'R',
+          status: 'ready',
+          range: `${i + 1}:0-${i + 1}:9`,
+        },
+      })),
+    ],
+    edges: [],
+  };
+
+  it('publishes the input schema C-MCP tools gives: query required, the bounds and the kinds', async () => {
+    const { tools } = await (
+      await connected(
+        source(
+          () => STARTING,
+          () => Promise.resolve(null),
+        ),
+      )
+    ).listTools();
+    const schema = tools.find((t) => t.name === 'find_symbol')?.inputSchema;
+    expect(schema?.required).toEqual(['query']);
+    expect(schema?.properties).toMatchObject({
+      query: { type: 'string', minLength: 1, maxLength: 200 },
+      kind: { type: 'string', enum: [...DECLARATION_KINDS] },
+      exported_only: { type: 'boolean' },
+      path: { type: 'string', minLength: 1 },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+      cursor: { type: 'string', minLength: 1 },
+    });
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual([
+      'cursor',
+      'exported_only',
+      'kind',
+      'limit',
+      'path',
+      'query',
+    ]);
+    expect(DECLARATION_KINDS).toEqual([
+      'class',
+      'interface',
+      'enum',
+      'type_alias',
+      'protocol',
+      'dataclass',
+      'function',
+      'method',
+      'constructor',
+      'getter',
+      'setter',
+      'lambda_named',
+      'module',
+      'member',
+    ]);
+  });
+
+  it('answers with one envelope, and its cursor continues over MCP', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(DECLS),
+      ),
+    );
+    const first = await client.callTool({
+      name: 'find_symbol',
+      arguments: { query: 'run_', limit: 2 },
+    });
+    expect(first.isError).not.toBe(true);
+    const env = envelopeOf(first);
+    expect(env).toMatchObject({ status: 'ready', partial: false, truncated: true });
+    const cursor = isRecord(env) ? env['cursor'] : null;
+    expect(typeof cursor).toBe('string');
+    const second = envelopeOf(
+      await client.callTool({
+        name: 'find_symbol',
+        arguments: { query: 'run_', limit: 2, cursor },
+      }),
+    );
+    expect(second).toMatchObject({
+      truncated: false,
+      cursor: null,
+      result: { total: 3, offset: 2, rows: [{ id: 'a.py:METHOD:run_three', match: 'prefix' }] },
+    });
+  });
+
+  it('is an error result carrying a graph-unavailable envelope while no graph is open', async () => {
+    const client = await connected(
+      source(
+        () => STARTING,
+        () => Promise.resolve(null),
+      ),
+    );
+    const result = await client.callTool({ name: 'find_symbol', arguments: { query: 'x' } });
+    expect(result.isError).toBe(true);
+    expect(envelopeOf(result)).toMatchObject({
+      status: 'starting',
+      result: null,
+      error: { code: 'graph-unavailable', message: 'no graph is open yet (state starting)' },
+    });
+  });
+
+  it.each([
+    ['no query', {}],
+    ['an empty query', { query: '' }],
+    ['limit 0', { query: 'x', limit: 0 }],
+    ['limit 101', { query: 'x', limit: 101 }],
+    ['an unknown kind', { query: 'x', kind: 'variable' }],
+  ])('refuses %s before any tool body runs (I-5 as amended)', async (_what, args) => {
+    let reads = 0;
+    const client = await connected(
+      source(
+        () => READY,
+        () => {
+          reads += 1;
+          return Promise.resolve(DECLS);
+        },
+      ),
+    );
+    const result = await client.callTool({ name: 'find_symbol', arguments: args });
+    expect(result.isError).toBe(true);
+    expect(reads).toBe(0);
   });
 });

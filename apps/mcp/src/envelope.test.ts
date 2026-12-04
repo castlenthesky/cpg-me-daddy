@@ -2,7 +2,7 @@
 // partial rule and the stale_nodes rule (each id once, first-named order).
 
 import { describe, expect, it } from 'vitest';
-import { answerEnvelope, errorEnvelope } from './envelope';
+import { answerEnvelope, errorEnvelope, pagedEnvelope } from './envelope';
 
 describe('answerEnvelope', () => {
   it('is whole and not partial for a ready graph naming no stale node', () => {
@@ -68,5 +68,46 @@ describe('errorEnvelope', () => {
 
   it('keeps the state it is given', () => {
     expect(errorEnvelope('indexing', 'read-failed', 'm').status).toBe('indexing');
+  });
+});
+
+describe('pagedEnvelope (part 1b.1, C-MCP paging)', () => {
+  it('carries the page continuation without making a ready, fresh answer partial', () => {
+    const result = { rows: [] };
+    expect(pagedEnvelope('ready', result, [], { truncated: true, cursor: 'abc' })).toStrictEqual({
+      status: 'ready',
+      partial: false,
+      stale_nodes: [],
+      truncated: true,
+      cursor: 'abc',
+      result,
+    });
+  });
+
+  it('is a whole answer for a last page', () => {
+    expect(pagedEnvelope('ready', 1, [], { truncated: false, cursor: null })).toStrictEqual(
+      answerEnvelope('ready', 1, []),
+    );
+  });
+
+  it('keeps the stale and partial rules: each id once, first-named order', () => {
+    expect(
+      pagedEnvelope('ready', null, ['b', 'a', 'b'], { truncated: true, cursor: 'c' }),
+    ).toMatchObject({ partial: true, stale_nodes: ['b', 'a'], truncated: true, cursor: 'c' });
+  });
+
+  it.each(['starting', 'indexing', 'error'] as const)(
+    'is partial while %s, truncated or not',
+    (s) => {
+      expect(pagedEnvelope(s, null, [], { truncated: true, cursor: 'c' }).partial).toBe(true);
+      expect(pagedEnvelope(s, null, [], { truncated: false, cursor: null }).partial).toBe(true);
+    },
+  );
+
+  it('does not keep the caller stale array', () => {
+    const stale = ['x'];
+    const env = pagedEnvelope('ready', null, stale, { truncated: false, cursor: null });
+    stale.push('y');
+    expect(env.stale_nodes).toStrictEqual(['x']);
   });
 });
