@@ -45,6 +45,8 @@ Each arrow is a **seam**: a boundary with a contract (`05-contracts.yaml`). Ever
 
 **Cannot.** What executes before or after a statement (no control-flow graph). Whether a branch is dead (no control dependence). What value a variable holds (no expression tier). Whether attacker input reaches a sink (no taint). Any cross-file data flow. Any flow-sensitive question.
 
+**Being added (ND-14, owner decisions 209 and 216).** A statement tier answers the first two and the flow-sensitive questions inside one function: what runs before or after a statement, which code is unreachable, which branch decides whether a statement runs, which assignment reaches a use (U11.2–U11.4, Python first, then TypeScript in U11.5). Interprocedural data flow and taint follow in U11.7. Schema version 5 admits the tier's names; until those units land, the list above stands.
+
 **Honest scope statement, to appear in the README:** *a fresh, sparse, structural cross-file call-and-import graph, visible and queryable within 2 seconds of saving a file under about 1,000 lines.* (DQ-05 as restated on 2026-11-29: a larger file is degraded, not promised.) It is aligned to Joern's vocabulary so that the flow tiers can be added later without renaming anything, but it is not a code property graph in Joern's sense today. Until the headless Python resolver lands (U8), it also cannot claim full call recall: the CLI-only resolver reaches about a third of achievable call edges, and the whole gap is one capability, receiver type inference (`06-measurements.yaml → resolution`).
 
 ## 5. A primer on code property graphs, and where this product sits
@@ -89,12 +91,12 @@ The working systems that give language models code context hand the model small,
 | structural declarations (MODULE, TYPE_DECL, METHOD, PARAM, MEMBER) | ✔ | | |
 | calls and imports with resolution status (CALL, IMPORT, CALLS, IMPORTS) | ✔ | | |
 | cross-file identity (SYMBOL, DEFINES, ALIAS_OF, INHERITS_FROM) | ✔ | | |
-| sparse data flow (`REACHING_DEF` MEMBER/PARAM → CALL, intra-file) | ✔ | widen | same edge type, wider endpoints |
+| sparse data flow (`REACHING_DEF` MEMBER/PARAM → CALL, intra-file) | ✔ | U11.4: statement level | same edge type; endpoints widened at schema version 5 (ND-14) |
 | receiver-type calls (`EVAL_TYPE`) | reserved | U8, gated ≥95% of ceiling | name and shape reserved in the schema with `producer: none-yet` |
 | analytics overlay (COMMUNITY, TARGETS, DEPENDS_ON, MEMBER_OF) | U10 | | |
-| control flow, dominators, control dependence | ✗ | north star | Joern names reserved; `CONTAINS` held unclaimed; statement-level id slot tested |
+| control flow, dominators, control dependence (STATEMENT, CONTROL_STRUCTURE, RETURN, METHOD_RETURN; CFG, DOMINATE, POST_DOMINATE, CDG, CONTAINS, HAS_CALL) | schema v5 | U11.2–U11.5, on by default under budgets | admitted under Joern's names where Joern has one (ND-14); ids in the ND-10 slot; `tiers.cfg: false` gives the version-4 graph |
 | expression tier (IDENTIFIER, LITERAL, LOCAL) | ✗ | on demand only | extractor emits a `tier` discriminator so an expression pass is additive |
-| taint (sources, sinks, sanitizers, findings) | ✗ | north star | per-call-site annotation slot on `TAGGED_BY` reserved |
+| taint (sources, sinks, sanitizers, findings) and interprocedural data flow | ✗ | U11.7 (owner decision 216) | per-call-site annotation slot on `TAGGED_BY` reserved; designed in its own unit once U11.2–U11.6 are measured |
 | persisted labels, layer rules, agent write-back | ✗ | north star | MCP stays read-only; graph stays a cache |
 
 ### 5.8 Sources

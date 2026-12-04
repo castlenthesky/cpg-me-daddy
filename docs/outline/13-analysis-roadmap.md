@@ -2,7 +2,7 @@
 
 **Status:** adopted by the owner 2026-11-28 (ND-12; order amendment of that date in `07-milestones.yaml`).
 
-`07-milestones.yaml` orders the work by what gets built. This file reads the same work through one question: **what can someone analyse once it lands?** Each analysis milestone (A0–A9) names the questions it lets a developer, CI job or agent answer, the units that deliver it, and a demo on a real workspace. Stories stay in `07-milestones.yaml`; this file is the map.
+`07-milestones.yaml` orders the work by what gets built. This file reads the same work through one question: **what can someone analyse once it lands?** Each analysis milestone (A0–A11) names the questions it lets a developer, CI job or agent answer, the units that deliver it, and a demo on a real workspace. Stories stay in `07-milestones.yaml`; this file is the map.
 
 ## Baseline
 
@@ -78,16 +78,28 @@ Each milestone's demo reruns this census and compares.
 - **Delivered by:** U10.1 (`apps/mcp`); findings becomes one of the analytics tools AM-3 leaves open.
 - **Demo:** Claude Code connected to `cpg mcp` answers "who calls X" and "what breaks if I change Y" on the baseline workspace.
 
+### A10 — Control and data flow inside a function
+- **Enables:** what can run after a statement; unreachable code; which branch decides whether a statement runs; which assignment reaches a use; use before assignment; a literal condition that is always true or false; a function whose every path raises. These are the questions a code property graph adds over a call graph (ND-14, owner decisions 209 and 216).
+- **Delivered by:** U11.1 (schema version 5: the statement tier's names, ids and a measured spike), U11.2 (Python CFG), U11.3 (dominators, control dependence), U11.4 (statement-level REACHING_DEF), U11.5 (TypeScript), U11.6 (`cpg analyze` flow rules, MCP flow tools).
+- **Budget:** on by default only while indexing yggdrasil stays within +50% in time and peak memory; `tiers.cfg: false` returns the graph without the tier.
+- **Demo:** the unreachable-code and use-before-assignment report on the baseline workspace, read by the owner for false positives.
+
+### A11 — Data flow across functions, and taint
+- **Enables:** where a parameter's value goes in its callers and callees; whether configured sources reach configured sinks without a sanitizer.
+- **Delivered by:** U11.7, designed in its own unit once A10 is measured. Its precision follows call resolution (A6): an unresolved call never invents a flow.
+- **Demo:** a source-to-sink finding on a planted fixture, then on the baseline workspace.
+
 ## Order
 
 ```
 A0 → A1 → A2 → A3 → A4 → A5
            └─────────── A6 → A7 → A8 → A9
+           └─────────── A10 ──────────────→ A11 (after A6)
 ```
 
-A2 needs only A1. A3 widens A1 and A2. A9 reads through A4's store. A7 needs A6. A5 and A6 are independent.
+A2 needs only A1. A3 widens A1 and A2. A9 reads through A4's store. A7 needs A6. A5 and A6 are independent. A10 needs only A0's declarations and runs beside A3 (owner decision 216); A11 needs A10 and A6's call recall.
 
-In unit terms: U6c.2, U6c.3, U6d, U6b, U5, U7, U8, U9, A7's rules, U10.2, U10.1, U10.3. The amendment in `07-milestones.yaml` records the changes from the original order.
+In unit terms: U6c.2, U6c.3, U6d, U6b, U5, U7, U8, U9, A7's rules, U10.2, U10.1, U10.3; U11 runs beside them in its own lane. The amendments in `07-milestones.yaml` record the changes from the original order.
 
 ## Trust rules for findings
 

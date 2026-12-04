@@ -62,10 +62,44 @@ export const METHOD_KIND = [
 
 export const CALL_KIND = ['call', 'new', 'decorator', 'await'] as const;
 
-// Decision 220 (CPG layers phase 1): the statement tier's vocabularies. SEAT: empty until the schema
-// admits the tier.
-export const CONTROL_STRUCTURE_TYPE = [] as const;
+/**
+ * `CONTROL_STRUCTURE.control_structure_type` (ND-14): Joern's spelling for the seven values Python shares
+ * with it, then Python's own CATCH (an except clause), FINALLY, WITH, MATCH and CASE. Joern's SWITCH, DO,
+ * GOTO and ELSE wait for a language that writes them (TypeScript, U11.5).
+ */
+export const CONTROL_STRUCTURE_TYPE = [
+  'IF',
+  'WHILE',
+  'FOR',
+  'TRY',
+  'BREAK',
+  'CONTINUE',
+  'THROW',
+  'CATCH',
+  'FINALLY',
+  'WITH',
+  'MATCH',
+  'CASE',
+] as const;
 
-export const STATEMENT_TYPE = [] as const;
+/**
+ * `STATEMENT.statement_type` (ND-14): a body statement that is not a control structure, a return or an
+ * import. `def` and `class` are a nested definition statement, never its METHOD or TYPE_DECL.
+ */
+export const STATEMENT_TYPE = [
+  'assignment',
+  'aug_assignment',
+  'ann_assignment',
+  'expression',
+  'pass',
+  'delete',
+  'assert',
+  'global',
+  'nonlocal',
+  'def',
+  'class',
+  'type_alias',
+] as const;
 
-export const CFG_KIND = [] as const;
+/** `CFG.kind` (ND-14): sequential or unconditional, a branch's two outcomes, or a raise. */
+export const CFG_KIND = ['next', 'true', 'false', 'exception'] as const;

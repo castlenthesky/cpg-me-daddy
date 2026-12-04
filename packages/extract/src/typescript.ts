@@ -103,6 +103,13 @@ const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   TAG: notMine('meta'),
   UNKNOWN: emits('ERROR'),
   META_DATA: notMine('meta'),
+  STATEMENT: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
+  CONTROL_STRUCTURE: declaredNotEmitted(
+    'statement tier: TypeScript in CPG layers phase 5',
+    'BMO-159',
+  ),
+  RETURN: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
+  METHOD_RETURN: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
 });
 
 const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
@@ -124,6 +131,12 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
     'BMO-45',
   ),
   SOURCE_FILE: notMine('filesystem-tier'),
+  CFG: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
+  CONTAINS: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
+  HAS_CALL: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
+  DOMINATE: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
+  POST_DOMINATE: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
+  CDG: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
 });
 
 const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([

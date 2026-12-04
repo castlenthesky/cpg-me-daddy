@@ -332,6 +332,39 @@ benchmark_1e6:
     value: "zero failures in ~9,000 verified cycles across four runs: counts, DEFINES/CALLS counts, inbound cross-file CALLS unchanged across the replace, no orphan SYMBOLs, FILE marker ready, no duplicate SYMBOL.fqn"
   M-BENCH-verdict: "GO. Every threshold met at 1e6 for both profiles; structural leaves 2–3x headroom. Threats to validity: synthetic graph, Docker-on-Apple-silicon, a saturating 4-thread reader loop."
 
+# Environment for the L1 statement-tier measurements (2026-12-04): Linux 7.0.0-44-generic x86_64, 24 CPU,
+# Node 24.13.1, CPython 3.12.3 (`ast`, run `python3 -I`); yggdrasil-monorepo at 542590e, read-only (no file
+# under it changed); cpg at master 87d23df plus sprint L1's schema (version 5). Timings from a machine that
+# other sprints share (provisional until the controller's idle re-measure).
+statement_tier:
+  M-CFG-statement-tier:
+    what: "the statement tier (ND-14) built off-graph by an independent CFG builder over Python's ast (sprint L1's spike, U11.2's oracle seed): one node per function-body statement, entry METHOD and exit METHOD_RETURN, CFG with kinds, immediate dominators and post-dominators, CDG, edge-sensitive reaching definitions, HAS_CALL as evaluation (controller decision 220)"
+    yggdrasil:
+      inputs: "the 496 Python files the index walks, 74,241 LOC, 0 parse errors"
+      functions: "3,632 with a METHOD (3,405 whose body Pass B walks, 227 nested); 13 deeper functions (88 statements) have none"
+      new_nodes: "30,234 (+42% of today's 71,279): STATEMENT 15,968, CONTROL_STRUCTURE 6,868, RETURN 3,766, METHOD_RETURN 3,632; 250 body IMPORTs become CFG nodes, not new"
+      new_edges: "223,059 (+243% of today's 91,945): CFG 37,797 (next 24,644, true 5,040, false 5,035, exception 3,078), CONTAINS 30,484, DOMINATE 30,483, POST_DOMINATE 30,475, CDG 17,927, REACHING_DEF 41,360 to statement-tier nodes + 10,710 to argument CALLs (today's sparse REACHING_DEF: 4,358), HAS_CALL 23,823"
+      no_has_call: "446 calls a CFG'd body holds but does not evaluate: 134 in lambda bodies, 312 in generator expressions' lazy parts"
+      not_covered: "module and class bodies 8,733 statements (U11.9); nested function bodies 1,146 statements (U11.8)"
+      soundness: "0 unreachable statements; 1 function whose exit is never reached (an endless loop)"
+      cpu: "parse 0.30 s, build 0.40 s, analyse 0.17 s (CPython, one thread)"
+    stdlib: "/usr/lib/python3.12, 571 files, 287,094 LOC, 0 parse errors: 13,861 functions; 108,518 new nodes; 759,468 new edges (CFG 142,684, CDG 78,095, REACHING_DEF 126,736 + 34,030, HAS_CALL 50,551); 5 unreachable statements, each checked real by hand; parse 0.61, build 0.88, analyse 0.55 s"
+    boundary: "counts from the spike's model of decision 220, not from a shipped extractor (U11.2 onward), which is held to it as an oracle"
+  M-CFG-budget:
+    what: "owner decision 216's index budget (+50% time and peak memory on yggdrasil with every layer on), measured before any extractor exists: the real CLI's `cpg index` with the real extractor wrapped (a throwaway, never shipped) so each file also carries the spike's statement tier for its functions; HAS_CALL and REACHING_DEF at the spike's counts. Medians of 3 interleaved runs, /usr/bin/time wall and max RSS"
+    default_store_memory:
+      command: "cpg index <yggdrasil> --store memory --format=json (the CLI default store, held in-process)"
+      today: "3.91 s, 456 MB (written nodes 79,890, edges 91,945)"
+      walked_bodies: "4.47 s (+14.3%), 645 MB (+41.5%); +29,111 nodes, +213,795 edges (U11.2's scope)"
+      with_nested_bodies: "4.43 s (+13.3%), 647 MB (+42.0%); +30,484 nodes, +221,846 edges (U11.8's scope too)"
+    dry_run:
+      command: "cpg index <yggdrasil> --dry-run --format=json (no store)"
+      today: "3.52 s, 400 MB"
+      walked_bodies: "3.67 s (+4.3%), 491 MB (+22.8%)"
+    computing_the_tier: "not in the measure above: the spike builds and analyses every function in 0.57 s of CPython, an upper bound for the TypeScript engine's work; added to the memory-store arm it projects about 5.0 s (+29%)"
+    verdict: "within budget; peak memory is the tight term (+41.5% of +50%, about 39 MB of headroom). U11.2 onward re-measures with the real extractor, and a breach stops the loop for the owner"
+    boundary: "the FalkorDB write path is unmeasured (6379 is out of bounds for sprints; SU-14); the CLI, not the VS Code engine worker; a machine shared with other sprints"
+
 research:
   M-RESEARCH-tree-sitter:
     values:
@@ -430,6 +463,7 @@ still_unmeasured:
   - { id: SU-11, gap: "DELETE-only and MERGE rollback under FalkorDB timeout; pipelined many-small writes", when: "U5" }
   - { id: SU-12, gap: "MemoryStore RSS at 488k nodes in the extension host", when: "U7" }
   - { id: SU-13, gap: "whether any MCP host ships a 2026-07-28-spec client yet", when: "before U10 (AM-6 is time-sensitive)" }
+  - { id: SU-14, gap: "the statement tier's FalkorDB write cost: edges written grow 3.3x on yggdrasil (91,945 -> 305,740, M-CFG-budget)", when: "U11.2, on a scratch FalkorDB the controller provides" }
 
 never_requote:
   - { figure: "~450 structural / ~3,000 expression nodes per 300-LOC file", replaced_by: "108–112 / 602–796 (M-SPARSITY-anchor-correction)" }

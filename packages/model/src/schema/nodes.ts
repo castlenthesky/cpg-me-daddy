@@ -1,8 +1,16 @@
 /**
- * The 14 node labels, as data. docs/outline/04-schema.yaml documents each one, including how it
+ * The 18 node labels, as data. docs/outline/04-schema.yaml documents each one, including how it
  * aligns with Joern's CPG.
  */
-import { CALL_KIND, METHOD_KIND, NODE_STATUS, RESOLUTION_STATUS, TYPE_DECL_KIND } from './enums';
+import {
+  CALL_KIND,
+  CONTROL_STRUCTURE_TYPE,
+  METHOD_KIND,
+  NODE_STATUS,
+  RESOLUTION_STATUS,
+  STATEMENT_TYPE,
+  TYPE_DECL_KIND,
+} from './enums';
 import { ownedBy, type UnownedPropertySpec } from './owner';
 import type { NodeLabelSpec } from './types';
 
@@ -627,6 +635,82 @@ export const NODE_LABELS = [
     ]),
     firstWrittenIn: 'M0.4',
     doc: 'The single graph-wide metadata node. Not :CPG; never touched by a per-file replace.',
+  },
+  {
+    label: 'STATEMENT',
+    cpgCoLabel: true,
+    hasFileProperty: true,
+    ownership: 'file-owned',
+    write: 'delete-create',
+    key: ['id'],
+    properties: ownedBy('code', [
+      {
+        name: 'statement_type',
+        type: 'string',
+        cardinality: 'one',
+        enumValues: STATEMENT_TYPE,
+        golden: 'include',
+        doc: 'Which plain statement this is.',
+      },
+      { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+      REVISION_ID,
+      { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+    ]),
+    firstWrittenIn: 'U11.2',
+    doc: 'A plain statement that is not a control structure, a return or an import: assignment, augmented or annotated assignment, an expression, pass, delete, assert, global, nonlocal, a nested def or class, or a type alias. Joern has no statement node, because its statements are expressions.',
+  },
+  {
+    label: 'CONTROL_STRUCTURE',
+    cpgCoLabel: true,
+    hasFileProperty: true,
+    ownership: 'file-owned',
+    write: 'delete-create',
+    key: ['id'],
+    properties: ownedBy('code', [
+      {
+        name: 'control_structure_type',
+        type: 'string',
+        cardinality: 'one',
+        enumValues: CONTROL_STRUCTURE_TYPE,
+        golden: 'include',
+        doc: 'Which control structure this is.',
+      },
+      { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+      REVISION_ID,
+      { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+    ]),
+    firstWrittenIn: 'U11.2',
+    doc: 'A compound statement or a jump, standing for its own header: IF and WHILE test their condition, FOR takes the next item and binds it, CATCH and CASE test their match, WITH enters its managers, MATCH evaluates its subject, TRY and FINALLY start their blocks, and BREAK, CONTINUE and THROW jump.',
+  },
+  {
+    label: 'RETURN',
+    cpgCoLabel: true,
+    hasFileProperty: true,
+    ownership: 'file-owned',
+    write: 'delete-create',
+    key: ['id'],
+    properties: ownedBy('code', [
+      { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+      REVISION_ID,
+      { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+    ]),
+    firstWrittenIn: 'U11.2',
+    doc: 'A return statement. Control goes on to its METHOD_RETURN, through any finally that encloses it.',
+  },
+  {
+    label: 'METHOD_RETURN',
+    cpgCoLabel: true,
+    hasFileProperty: true,
+    ownership: 'file-owned',
+    write: 'delete-create',
+    key: ['id'],
+    properties: ownedBy('code', [
+      { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+      REVISION_ID,
+      { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+    ]),
+    firstWrittenIn: 'U11.2',
+    doc: "A function's one exit, one per METHOD with a statement tier, in that METHOD's scope with its repeat ordinal; its range is its METHOD's. Every return, every fall off the end and every raise the CFG models that leaves the function flows into it.",
   },
 ] as const satisfies readonly NodeLabelSpec[];
 

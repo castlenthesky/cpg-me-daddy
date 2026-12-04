@@ -43,8 +43,9 @@ export const CPG_SCHEMA = {
    * changes. The graph is a cache (design rule 7) — there is no migration
    * path, only rebuild: on start the daemon reads `META_DATA.schema_version`
    * and, on mismatch, drops and re-indexes (GE-FR18, GE-UC1).
+   * Version 5 (controller decision 220) admits the statement tier.
    */
-  version: 4,
+  version: 5,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,
