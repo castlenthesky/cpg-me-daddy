@@ -3,7 +3,7 @@
 # src/database/db.ts. Written by hand from ws/ in the ladder's format (fixtures/ladder/README.md):
 # the declaration tier, checked by packages/extract/src/ladder.test.ts (precision against every line,
 # recall of every line here). A line states a fact of the source; facts no stage produces yet are
-# not listed: the CALL lines (sprint 87). Sprint 86 (controller decisions 205, 206) adds the
+# not listed: the CALL lines (sprint 88). Sprint 86 (controller decisions 205, 206) adds the
 # [resolution] section, the IMPORTS edges ts-path writes, checked by packages/engine/src/
 # engine-resolve.test.ts. It is not an expected.tsv: the resolver harness's oracle is basedpyright,
 # which answers Python only, so this is not a harness fixture. src/config.ts imports a package
@@ -11,8 +11,13 @@
 # an edge (unresolved `no-resolver`). Sprint 85 (U6b.1b, controller decision 203): each import
 # statement is an IMPORT its MODULE DECLARES, numbered in source order; item_service.ts's
 # `import type` is is_type_only; each imports one or more names, so none has an alias.
-# Not listed, by controller decision 201(b): `interface Row` and `type Handler`. C-SCHEMA's
-# TYPE_DECL.kind admits interface and type_alias, and emitting them is an owner decision.
+# Sprint 86c (U6b.1c; owner decisions 208, 209a; controller decision 211): `interface Row`, `enum
+# Status` and the type aliases `Handler` and `Mode` are TYPE_DECLs (structural false only for the
+# enum), with the interface's properties and the enum's members as MEMBERs; a module-level variable's
+# MEMBER carries `exported` (DEFAULT_PATH by `export const`, MAX_ROWS by `export { MAX_ROWS as maxRows
+# }`, draft not exported); a class field carries none. src/services/limits.ts imports those, and the
+# type alias Handler by `import type`. db.ts's `Mode` is a value and a type: two fqns, so an import of
+# it is refused (decision 193), with no edge.
 # Rules shown: an exported declaration's range spans its export_statement (decision 106); a class
 # member is never exported; a field's range ends before its `;`; an arrow bound to one const is a
 # METHOD of kind lambda_named (decision 201(a)), an arrow held by a class field is that field's MEMBER;
@@ -21,7 +26,13 @@
 # pins them).
 
 [structural]
-MODULE file:src/database/db.ts:MODULE:$root name=src/database/db range=1:0-21:0
+MODULE file:src/database/db.ts:MODULE:$root name=src/database/db range=1:0-34:0
+TYPE_DECL file:src/database/db.ts:TYPE_DECL:Row name=Row kind=interface exported=true structural=true range=1:0-4:1 name_range=1:17-1:20
+MEMBER file:src/database/db.ts:MEMBER:Row.id name=id type_text=number range=2:2-2:12 name_range=2:2-2:4
+MEMBER file:src/database/db.ts:MEMBER:Row.name name=name type_text=string range=3:2-3:14 name_range=3:2-3:6
+DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:TYPE_DECL:Row
+DECLARES file:src/database/db.ts:TYPE_DECL:Row -> file:src/database/db.ts:MEMBER:Row.id
+DECLARES file:src/database/db.ts:TYPE_DECL:Row -> file:src/database/db.ts:MEMBER:Row.name
 TYPE_DECL file:src/database/db.ts:TYPE_DECL:Database name=Database kind=class exported=true structural=true range=6:0-20:1 name_range=6:13-6:21
 MEMBER file:src/database/db.ts:MEMBER:Database.rows name=rows type_text=Row[] range=7:2-7:35 name_range=7:19-7:23
 METHOD file:src/database/db.ts:METHOD:Database.connect name=connect kind=method params_count=1 exported=false async=false range=9:2-9:32 name_range=9:2-9:9
@@ -36,6 +47,20 @@ DECLARES file:src/database/db.ts:TYPE_DECL:Database -> file:src/database/db.ts:M
 DECLARES file:src/database/db.ts:TYPE_DECL:Database -> file:src/database/db.ts:METHOD:Database.all
 HAS_PARAM file:src/database/db.ts:METHOD:Database.connect -> file:src/database/db.ts:PARAM:Database.connect.path
 HAS_PARAM file:src/database/db.ts:METHOD:Database.insert -> file:src/database/db.ts:PARAM:Database.insert.name
+TYPE_DECL file:src/database/db.ts:TYPE_DECL:Status name=Status kind=enum exported=true structural=false range=22:0-25:1 name_range=22:12-22:18
+MEMBER file:src/database/db.ts:MEMBER:Status.Active name=Active range=23:2-23:8 name_range=23:2-23:8
+MEMBER file:src/database/db.ts:MEMBER:Status.Archived name=Archived range=24:2-24:23 name_range=24:2-24:10
+DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:TYPE_DECL:Status
+DECLARES file:src/database/db.ts:TYPE_DECL:Status -> file:src/database/db.ts:MEMBER:Status.Active
+DECLARES file:src/database/db.ts:TYPE_DECL:Status -> file:src/database/db.ts:MEMBER:Status.Archived
+MEMBER file:src/database/db.ts:MEMBER:DEFAULT_PATH name=DEFAULT_PATH exported=true range=27:0-27:39 name_range=27:13-27:25
+MEMBER file:src/database/db.ts:MEMBER:MAX_ROWS name=MAX_ROWS exported=true range=28:0-28:22 name_range=28:6-28:14
+MEMBER file:src/database/db.ts:MEMBER:Mode name=Mode exported=true range=32:0-32:27 name_range=32:13-32:17
+TYPE_DECL file:src/database/db.ts:TYPE_DECL:Mode name=Mode kind=type_alias exported=true structural=true range=33:0-33:35 name_range=33:12-33:16
+DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:MEMBER:DEFAULT_PATH
+DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:MEMBER:MAX_ROWS
+DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:MEMBER:Mode
+DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:TYPE_DECL:Mode
 SOURCE_FILE file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts
 
 MODULE file:src/services/item_service.ts:MODULE:$root name=src/services/item_service range=1:0-21:0
@@ -65,9 +90,24 @@ HAS_PARAM file:src/services/item_service.ts:METHOD:ItemService.create -> file:sr
 HAS_PARAM file:src/services/item_service.ts:METHOD:greet -> file:src/services/item_service.ts:PARAM:greet.name
 SOURCE_FILE file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts
 
+MODULE file:src/services/limits.ts:MODULE:$root name=src/services/limits range=1:0-7:0
+IMPORT file:src/services/limits.ts:IMPORT:$root:0 source_text=../database/db imported_names=[DEFAULT_PATH,maxRows,Mode,Status] alias=null is_type_only=false range=1:0-1:69
+IMPORT file:src/services/limits.ts:IMPORT:$root:1 source_text=../api/routes imported_names=[Handler] alias=null is_type_only=true range=2:0-2:45
+DECLARES file:src/services/limits.ts:MODULE:$root -> file:src/services/limits.ts:IMPORT:$root:0
+DECLARES file:src/services/limits.ts:MODULE:$root -> file:src/services/limits.ts:IMPORT:$root:1
+MEMBER file:src/services/limits.ts:MEMBER:LIMIT name=LIMIT type_text=number exported=true range=4:0-4:37 name_range=4:13-4:18
+MEMBER file:src/services/limits.ts:MEMBER:current name=current type_text=Status exported=true range=5:0-5:43 name_range=5:11-5:18
+MEMBER file:src/services/limits.ts:MEMBER:draft name=draft type_text=Handler[] exported=false range=6:0-6:28 name_range=6:6-6:11
+DECLARES file:src/services/limits.ts:MODULE:$root -> file:src/services/limits.ts:MEMBER:LIMIT
+DECLARES file:src/services/limits.ts:MODULE:$root -> file:src/services/limits.ts:MEMBER:current
+DECLARES file:src/services/limits.ts:MODULE:$root -> file:src/services/limits.ts:MEMBER:draft
+SOURCE_FILE file:src/services/limits.ts:MODULE:$root -> file:src/services/limits.ts
+
 MODULE file:src/api/routes.ts:MODULE:$root name=src/api/routes range=1:0-22:0
 IMPORT file:src/api/routes.ts:IMPORT:$root:0 source_text=../services/item_service imported_names=[ItemService] alias=null is_type_only=false range=1:0-1:55
 DECLARES file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts:IMPORT:$root:0
+TYPE_DECL file:src/api/routes.ts:TYPE_DECL:Handler name=Handler kind=type_alias exported=true structural=true range=3:0-3:49 name_range=3:12-3:19
+DECLARES file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts:TYPE_DECL:Handler
 TYPE_DECL file:src/api/routes.ts:TYPE_DECL:ItemAPI name=ItemAPI kind=class exported=true structural=true range=5:0-17:1 name_range=5:13-5:20
 MEMBER file:src/api/routes.ts:MEMBER:ItemAPI.service name=service type_text=ItemService range=6:2-6:39 name_range=6:19-6:26
 METHOD file:src/api/routes.ts:METHOD:ItemAPI.constructor name=constructor kind=constructor params_count=1 exported=false async=false range=8:2-10:3 name_range=8:2-8:13
@@ -110,11 +150,21 @@ SOURCE_FILE file:src/config.ts:MODULE:$root -> file:src/config.ts
 
 [symbols]
 DEFINES file:src/database/db.ts:MODULE:$root -> `src/database/db.ts`/
+DEFINES file:src/database/db.ts:TYPE_DECL:Row -> `src/database/db.ts`/Row#
+DEFINES file:src/database/db.ts:MEMBER:Row.id -> `src/database/db.ts`/Row#id.
+DEFINES file:src/database/db.ts:MEMBER:Row.name -> `src/database/db.ts`/Row#name.
 DEFINES file:src/database/db.ts:TYPE_DECL:Database -> `src/database/db.ts`/Database#
 DEFINES file:src/database/db.ts:MEMBER:Database.rows -> `src/database/db.ts`/Database#rows.
 DEFINES file:src/database/db.ts:METHOD:Database.connect -> `src/database/db.ts`/Database#connect().
 DEFINES file:src/database/db.ts:METHOD:Database.insert -> `src/database/db.ts`/Database#insert().
 DEFINES file:src/database/db.ts:METHOD:Database.all -> `src/database/db.ts`/Database#all().
+DEFINES file:src/database/db.ts:TYPE_DECL:Status -> `src/database/db.ts`/Status#
+DEFINES file:src/database/db.ts:MEMBER:Status.Active -> `src/database/db.ts`/Status#Active.
+DEFINES file:src/database/db.ts:MEMBER:Status.Archived -> `src/database/db.ts`/Status#Archived.
+DEFINES file:src/database/db.ts:MEMBER:DEFAULT_PATH -> `src/database/db.ts`/DEFAULT_PATH.
+DEFINES file:src/database/db.ts:MEMBER:MAX_ROWS -> `src/database/db.ts`/MAX_ROWS.
+DEFINES file:src/database/db.ts:MEMBER:Mode -> `src/database/db.ts`/Mode.
+DEFINES file:src/database/db.ts:TYPE_DECL:Mode -> `src/database/db.ts`/Mode#
 DEFINES file:src/services/item_service.ts:MODULE:$root -> `src/services/item_service.ts`/
 DEFINES file:src/services/item_service.ts:TYPE_DECL:ItemService -> `src/services/item_service.ts`/ItemService#
 DEFINES file:src/services/item_service.ts:MEMBER:ItemService.db -> `src/services/item_service.ts`/ItemService#db.
@@ -122,7 +172,12 @@ DEFINES file:src/services/item_service.ts:METHOD:ItemService.constructor -> `src
 DEFINES file:src/services/item_service.ts:METHOD:ItemService.create -> `src/services/item_service.ts`/ItemService#create().
 DEFINES file:src/services/item_service.ts:METHOD:ItemService.list -> `src/services/item_service.ts`/ItemService#list().
 DEFINES file:src/services/item_service.ts:METHOD:greet -> `src/services/item_service.ts`/greet().
+DEFINES file:src/services/limits.ts:MODULE:$root -> `src/services/limits.ts`/
+DEFINES file:src/services/limits.ts:MEMBER:LIMIT -> `src/services/limits.ts`/LIMIT.
+DEFINES file:src/services/limits.ts:MEMBER:current -> `src/services/limits.ts`/current.
+DEFINES file:src/services/limits.ts:MEMBER:draft -> `src/services/limits.ts`/draft.
 DEFINES file:src/api/routes.ts:MODULE:$root -> `src/api/routes.ts`/
+DEFINES file:src/api/routes.ts:TYPE_DECL:Handler -> `src/api/routes.ts`/Handler#
 DEFINES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> `src/api/routes.ts`/ItemAPI#
 DEFINES file:src/api/routes.ts:MEMBER:ItemAPI.service -> `src/api/routes.ts`/ItemAPI#service.
 DEFINES file:src/api/routes.ts:METHOD:ItemAPI.constructor -> `src/api/routes.ts`/ItemAPI#constructor().
@@ -133,13 +188,20 @@ DEFINES file:src/main.ts:MODULE:$root -> `src/main.ts`/
 DEFINES file:src/main.ts:METHOD:main -> `src/main.ts`/main().
 DEFINES file:src/config.ts:MODULE:$root -> `src/config.ts`/
 
-# Sprint 86: each named import a relative specifier binds to an exported definition. Not here:
-# item_service.ts's `Row` (an interface: no node, so unresolved `no-definition`), config.ts's two
-# imports (unresolved `no-resolver`), and the CALLS lines (sprint 87).
+# Sprint 86: each named import a relative specifier binds to an exported definition. Sprint 86c
+# (decision 211(c)): an interface, an enum, a type alias and an exported variable are definitions too,
+# `import type` alike; `export { MAX_ROWS as maxRows }` binds maxRows to MAX_ROWS's fqn. Not here:
+# limits.ts's `Mode` (a value and a type, two fqns: unresolved `no-definition`), config.ts's two
+# imports (unresolved `no-resolver`), and the CALLS lines (sprint 88).
 [resolution]
 IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/ItemAPI# status=resolved
 IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/route(). status=resolved
 IMPORTS file:src/main.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved
 IMPORTS file:src/main.ts:IMPORT:$root:2 -> `src/services/item_service.ts`/ItemService# status=resolved
+IMPORTS file:src/services/item_service.ts:IMPORT:$root:0 -> `src/database/db.ts`/Row# status=resolved
 IMPORTS file:src/services/item_service.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved
+IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/DEFAULT_PATH. status=resolved
+IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/MAX_ROWS. status=resolved
+IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/Status# status=resolved
+IMPORTS file:src/services/limits.ts:IMPORT:$root:1 -> `src/api/routes.ts`/Handler# status=resolved
 IMPORTS file:src/api/routes.ts:IMPORT:$root:0 -> `src/services/item_service.ts`/ItemService# status=resolved

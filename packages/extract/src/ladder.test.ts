@@ -273,6 +273,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       '12-tsx-routing/misrouted.ts ok',
       '12-tsx-routing/view.tsx ok',
       'ts-decl/broken.ts ok',
+      'ts-decl/types.ts ok',
       'ts-decl/widget.tsx ok',
       'ts-imports/forms.ts ok',
       'ts-imports/view.tsx ok',
@@ -281,6 +282,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       'ts-layered/src/database/db.ts ok',
       'ts-layered/src/main.ts ok',
       'ts-layered/src/services/item_service.ts ok',
+      'ts-layered/src/services/limits.ts ok',
     ]);
   });
 
@@ -329,7 +331,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // 4 DEFINES; ts-decl 18 nodes, 9 DECLARES, 5 HAS_PARAM, 11 DEFINES; ts-layered 33 nodes,
     // 18 DECLARES, 10 HAS_PARAM, 23 DEFINES (sprint 86 adds config.ts's MODULE and its DEFINES).
     // Sprint 85: ts-imports 6 nodes (2 MODULEs, 2 METHODs, 2 PARAMs), 2 DECLARES, 2 HAS_PARAM,
-    // 4 DEFINES.
+    // 4 DEFINES. Sprint 86c (decision 211): ts-decl's types.ts 20 nodes, 17 DECLARES, 2 HAS_PARAM,
+    // 18 DEFINES; ts-layered 15 nodes (db.ts 10, routes.ts 1, limits.ts 4), 14 DECLARES, 15 DEFINES.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -340,8 +343,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-layered',
         'ts-imports',
       ].map(count),
-    ).toEqual([10, 11, 10, 43, 84, 14]);
-    expect(wanted.length).toBe(172);
+    ).toEqual([10, 11, 10, 100, 128, 14]);
+    expect(wanted.length).toBe(273);
   });
 
   it('emits every IMPORT line of a .ts or .tsx file and its DECLARES, with its listed properties (sprint 85)', () => {
@@ -352,8 +355,9 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     );
     const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
     expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
-    // Counted in the expected files: rung 10 holds one IMPORT and its DECLARES; ts-layered eight (one
-    // in routes.ts, three in main.ts, two in item_service.ts, two in config.ts: sprint 86);
+    // Counted in the expected files: rung 10 holds one IMPORT and its DECLARES; ts-layered ten (one
+    // in routes.ts, three in main.ts, two in item_service.ts, two in config.ts: sprint 86; two in
+    // limits.ts: sprint 86c);
     // ts-imports twelve (nine in forms.ts, three in view.tsx). Rungs 11 and 12 and ts-decl import
     // nothing.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
@@ -366,7 +370,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-layered',
         'ts-imports',
       ].map(count),
-    ).toEqual([2, 0, 0, 0, 16, 24]);
+    ).toEqual([2, 0, 0, 0, 20, 24]);
   });
 
   it('emits every Pass B line of a .py file it can know, with its listed properties (U6a.2-4a)', () => {
@@ -412,7 +416,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ['pass-a', ['broken.py', 'decl.py']],
     ['pass-b', ['calls.py']],
     ['04-local-call', ['main.py']],
-    ['ts-decl', ['broken.ts', 'widget.tsx']],
+    ['ts-decl', ['broken.ts', 'types.ts', 'widget.tsx']],
     ['ts-imports', ['forms.ts', 'view.tsx']],
   ])("is %s's whole code tier, SOURCE_FILE aside, each SYMBOL once", (rung, paths) => {
     const fixture = files().filter((f) => f.rung === rung);

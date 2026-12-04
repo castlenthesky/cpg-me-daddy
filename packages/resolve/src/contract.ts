@@ -246,6 +246,15 @@ export interface DefinitionLookup {
    * does not hold the file. Never another definer of the name than the one `symbolNamed` picks.
    */
   definerExported?(filePath: WorkspacePath, name: string): boolean | undefined;
+  /**
+   * Every distinct fqn among the definers `symbolNamed(filePath, name)` chooses among (controller
+   * decision 211, an additive member): the file's module-level definers of `name`, the
+   * `import_fallback` rule applied (decision 166), in node order of first appearance; `[]` when there
+   * are none or the set does not hold the file. Two fqns are two meanings of one name (a TypeScript
+   * value and a type: `const X` beside `type X`), so a resolver that must pick one refuses
+   * (decision 193's "two fqns: refused").
+   */
+  symbolsNamed?(filePath: WorkspacePath, name: string): readonly string[];
 }
 
 export interface ResolverWorkspace {

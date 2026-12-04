@@ -935,3 +935,78 @@ describe('createDefinitionLookup: importBindings keeps a re-export mark (decisio
     ]);
   });
 });
+
+/** The lookup's symbolsNamed; a missing member fails the test rather than answering []. */
+function fqnsOf(
+  over: DefinitionLookup,
+  path: Parameters<DefinitionLookup['isIndexed']>[0],
+  name: string,
+) {
+  if (over.symbolsNamed === undefined) throw new Error('symbolsNamed is missing');
+  return over.symbolsNamed(path, name);
+}
+
+// Controller decision 211 (sprint 86c, an additive member; contract.ts symbolsNamed): every distinct
+// fqn among the definers symbolNamed chooses among, the import_fallback rule applied, in node order of
+// first appearance; [] when there are none or the file is not held. Over web/api.ts and fb.py above.
+describe('createDefinitionLookup: symbolsNamed (decision 211)', () => {
+  const both = createDefinitionLookup(seal(api, other));
+  const fallbacks = createDefinitionLookup(seal(fb));
+
+  it.each([
+    ['one function', 'f', ['f().']],
+    ['two classes of one name defining two fqns: both, in node order', 'C', ['C#', 'C2#']],
+    ['two classes of one name defining one fqn: that fqn once', 'D', ['D#']],
+    ['a MEMBER', 'm', ['m.']],
+    ['a METHOD then a MEMBER of its name: two fqns, the METHOD first', 'n', ['n().', 'n.']],
+    ['a MEMBER then a METHOD of its name: two fqns, the MEMBER first', 'p', ['p.', 'p().']],
+    ['a fallback definer nothing else binds', 'only', ['only().']],
+    ['a fallback definer beside an unmarked definer of its name: only the unmarked', 'q', ['q().']],
+  ] as const)('%s', (_what, name, expected) => {
+    expect(fqnsOf(both, API, name)).toEqual(expected.map(afqn));
+  });
+
+  it.each([
+    ['a class member is not module-level', 'method'],
+    ['a fallback definer passed over for an unmarked import binding of its name', 'fb'],
+    ['a re-export binding mints no definer', 'x'],
+    ['a module-level node with a name and no DEFINES edge is no definer', 'nodef'],
+    ['an unknown name', 'missing'],
+  ] as const)('[]: %s', (_what, name) => {
+    expect(fqnsOf(both, API, name)).toEqual([]);
+  });
+
+  it('the import_fallback rule as symbolNamed applies it (decision 166)', () => {
+    expect(
+      ['_', 'LIMIT', 'only', 'twice'].map((name) => [name, fqnsOf(fallbacks, FB, name)]),
+    ).toEqual([
+      ['_', []],
+      ['LIMIT', [fbFqn('LIMIT().')]],
+      ['only', [fbFqn('only.')]],
+      ['twice', [fbFqn('twice.')]],
+    ]);
+  });
+
+  it('agrees with symbolNamed: no fqn when it answers none, and its one fqn when there is one', () => {
+    const rows = ['f', 'g', 'C', 'D', 'm', 'K', 'n', 'p', 'q', 'odd', 'only', 'fb', 'x'].map(
+      (name) => ({ name, fqns: fqnsOf(both, API, name), picked: both.symbolNamed(API, name) }),
+    );
+    // symbolNamed picks one of them, and none when there are none.
+    expect(
+      rows.filter(({ fqns, picked }) =>
+        fqns.length === 0 ? picked !== undefined : picked === undefined || !fqns.includes(picked),
+      ),
+    ).toEqual([]);
+    expect(rows.filter(({ fqns, picked }) => fqns.length === 1 && picked !== fqns[0])).toEqual([]);
+    // Not vacuous: none, one and two fqns are all reached.
+    expect([0, 1, 2].map((k) => rows.some((r) => r.fqns.length === k))).toEqual([true, true, true]);
+  });
+
+  it('answers from the file asked: another file, and a path not held', () => {
+    expect([
+      fqnsOf(both, OTHER, 'f'),
+      fqnsOf(both, API, 'f'),
+      fqnsOf(both, wsPath('web/nope.ts'), 'f'),
+    ]).toEqual([['`web/other.ts`/f().'], [afqn('f().')], []]);
+  });
+});

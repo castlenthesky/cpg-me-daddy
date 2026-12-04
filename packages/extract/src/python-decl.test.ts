@@ -748,3 +748,21 @@ describe('post-implementation (probe): an unparenthesized tuple is a literal __a
     expect(got).not.toHaveProperty('allNames');
   });
 });
+
+// Sprint 86c (controller decision 211(a, f)): `MemberInfo.exported` is set only by an adapter whose
+// module-level variables can be exported (contract.ts); Python's export is its name, read by
+// classify for a TYPE_DECL or METHOD, so no Python MEMBER info holds the key, at module level or in
+// a class, and the walker writes no `exported` on a Python MEMBER.
+describe("decision 211: a Python MEMBER's info holds no exported", () => {
+  it.each([
+    ['X = 1', [0]],
+    ['_y: int = 2', [0]],
+    ["__all__ = ['X']", [0]],
+    ['a, b = 1, 2', [0]],
+    ['class C:\n    x = 1\n', [0, 0]],
+  ] as const)('%s', async (source, path) => {
+    const got = await classifyAt(source, ...path);
+    expect(got).toMatchObject({ declares: 'MEMBER' });
+    expect(typeof got === 'object' && got !== null && 'exported' in got).toBe(false);
+  });
+});

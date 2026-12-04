@@ -56,6 +56,7 @@ const TS_DEFINITIONS: DefinitionLookup = {
     return file === TS_FILE ? { entries: [], complete: true } : undefined;
   },
   definerExported: (file, name) => (file === TS_UTIL && name === 'helper' ? true : undefined),
+  symbolsNamed: (file, name) => (file === TS_UTIL && name === 'helper' ? [TS_HELPER] : []),
 };
 
 function tsImport(row: number, binding: ImportBindingRef): RefSite {
@@ -108,6 +109,17 @@ const tsFixture = (): ResolverFixture => ({
 
 const withModule = (r: Resolution): string => `${line(r)} ${r.module ?? '-'}`;
 
+// Controller decision 210 (sprint 86c): INV-14 is per site. A bare specifier is outside ts-path's
+// scope by its form, so declining it (`no-resolver`) is not looking; the fixture declares it so.
+const TS_BARE = tsImport(5, named('react', 'useState'));
+const tsBareFixture = (): ResolverFixture => ({
+  ...tsFixture(),
+  refs: [...TS_REFS, TS_BARE],
+  outOfScope: new Set([TS_BARE.id]),
+});
+const INV_14 = RESOLVER_CASES.find((c) => c.id === 'INV-14');
+const tsPath: MakeResolver = () => new TsPathResolver();
+
 const pyThenNull: MakeResolver = () =>
   new ChainResolver([new PythonPathResolver(), new NullResolver()]);
 
@@ -123,6 +135,26 @@ describe('verifyResolverContract: the real resolvers conform', () => {
     expect(
       await verifyResolverContract('ts-path (m.ts)', () => new TsPathResolver(), tsFixture()),
     ).toEqual([]);
+  });
+
+  it('ts-path conforms beside a bare specifier the fixture declares out of scope (decision 210)', async () => {
+    expect(
+      await verifyResolverContract(
+        'ts-path (m.ts, bare)',
+        () => new TsPathResolver(),
+        tsBareFixture(),
+      ),
+    ).toEqual([]);
+  });
+
+  it('INV-14 passes over only the sites declared out of scope, by id', async () => {
+    if (INV_14 === undefined) throw new Error('no INV-14 case');
+    const flagged = [`INV-14: ${TS_BARE.id} (import) answered no-resolver`];
+    const { outOfScope: _declared, ...undeclared } = tsBareFixture();
+    expect(await runResolverCase(INV_14, tsPath, undeclared)).toEqual(flagged);
+    const other = { ...tsBareFixture(), outOfScope: new Set([TS_REFS[0]?.id ?? '']) };
+    expect(await runResolverCase(INV_14, tsPath, other)).toEqual(flagged);
+    expect(await runResolverCase(INV_14, tsPath, tsBareFixture())).toEqual([]);
   });
 
   it('ts-path answers the TypeScript fixture as ts-path.ts says (the cases are not vacuous)', async () => {

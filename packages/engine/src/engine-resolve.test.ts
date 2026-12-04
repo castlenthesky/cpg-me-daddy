@@ -320,7 +320,14 @@ const LAYERED_IMPORTS = [
   'IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/route(). status=resolved',
   'IMPORTS file:src/main.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved',
   'IMPORTS file:src/main.ts:IMPORT:$root:2 -> `src/services/item_service.ts`/ItemService# status=resolved',
+  // Sprint 86c (decision 211(c)): an interface by `import type`, an exported const, a const exported
+  // as another name (its own fqn), an enum, and a type alias by `import type`.
+  'IMPORTS file:src/services/item_service.ts:IMPORT:$root:0 -> `src/database/db.ts`/Row# status=resolved',
   'IMPORTS file:src/services/item_service.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved',
+  'IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/DEFAULT_PATH. status=resolved',
+  'IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/MAX_ROWS. status=resolved',
+  'IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/Status# status=resolved',
+  'IMPORTS file:src/services/limits.ts:IMPORT:$root:1 -> `src/api/routes.ts`/Handler# status=resolved',
 ];
 
 describe("index writes ts-path's IMPORTS edges (controller decision 205)", () => {
@@ -345,22 +352,24 @@ describe("index writes ts-path's IMPORTS edges (controller decision 205)", () =>
       }
     }
     expect(problems).toEqual([]);
-    // Not vacuous: rung 10's one line and ts-layered's six.
-    expect(compared).toBe(7);
+    // Not vacuous: rung 10's one line and ts-layered's eleven.
+    expect(compared).toBe(12);
   });
 
-  it('ts-layered: its [resolution] is the six edges; the IMPORTs that write none carry why', async () => {
+  it('ts-layered: its [resolution] is the eleven edges; the IMPORTs that write none carry why', async () => {
     expect(importsOnly(sectionOf(join(TS_LAYERED, 'expected.cpg'), 'resolution'))).toEqual(
       LAYERED_IMPORTS,
     );
     const { memory } = await indexed(join(TS_LAYERED, 'ws'));
     expect(importsOnly(await resolutionLines(memory))).toEqual(LAYERED_IMPORTS);
-    // `import type { Row }`: an interface, no node (no-definition, its module found); `node:fs`
-    // and `./defaults.json`: no resolver handles either (no-resolver, no module).
+    // `node:fs` and `./defaults.json`: no resolver handles either (no-resolver, no module).
+    // limits.ts's third name, `Mode`, is a value and a type in db.ts: two fqns, refused
+    // (no-definition, its module found, decision 193); its other three names wrote edges ('').
+    // item_service.ts's `import type { Row }` wrote its edge, so it carries nothing.
     expect((await carrierLines(memory)).filter((l) => l.includes(':IMPORT:'))).toEqual([
       'file:src/config.ts:IMPORT:$root:0 ["unresolved"] ["no-resolver"] [""]',
       'file:src/config.ts:IMPORT:$root:1 ["unresolved"] ["no-resolver"] [""]',
-      'file:src/services/item_service.ts:IMPORT:$root:0 ["unresolved"] ["no-definition"] ["src/database/db.ts"]',
+      'file:src/services/limits.ts:IMPORT:$root:0 ["","","unresolved",""] ["","","no-definition",""] ["","","src/database/db.ts",""]',
     ]);
   });
 

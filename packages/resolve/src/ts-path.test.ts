@@ -14,8 +14,13 @@ import { TsPathResolver } from './ts-path';
 
 /** One indexed file of the hand-built lookup. */
 interface FileSpec {
-  /** Module-level definers, space-separated: `f` exported, `f-` exported false, `f?` no flag (a MEMBER). */
+  /** Module-level definers, space-separated: `f` exported, `f-` exported false, `f?` no flag. */
   readonly defs?: string;
+  /**
+   * Module-level type definers (an interface, type alias or enum), space-separated as `defs`: each a
+   * second fqn `name#` beside a `defs` one of the same name (controller decision 211).
+   */
+  readonly types?: string;
   /** The export table, space-separated: `n` (local n), `n=l`, `n=` (no local); absent: no table. */
   readonly exports?: string;
   readonly incomplete?: true;
@@ -63,10 +68,14 @@ const starAs = (module: string, local: string): ImportBindingRef => ({
 });
 
 const fqn = (file: string, name: string): string => `\`${file}\`/${name}.`;
+const typeFqn = (file: string, name: string): string => `\`${file}\`/${name}#`;
 
-function definersOf(spec: FileSpec | undefined): Map<string, boolean | undefined> {
+function definersOf(
+  spec: FileSpec | undefined,
+  field: 'defs' | 'types' = 'defs',
+): Map<string, boolean | undefined> {
   const out = new Map<string, boolean | undefined>();
-  for (const token of (spec?.defs ?? '').split(' ').filter(Boolean)) {
+  for (const token of (spec?.[field] ?? '').split(' ').filter(Boolean)) {
     if (token.endsWith('-')) out.set(token.slice(0, -1), false);
     else if (token.endsWith('?')) out.set(token.slice(0, -1), undefined);
     else out.set(token, true);
@@ -90,12 +99,21 @@ function tableOf(spec: FileSpec | undefined) {
 interface Without {
   readonly moduleExports?: true;
   readonly definerExported?: true;
+  readonly symbolsNamed?: true;
+}
+
+/** The fqns of `name` in `file`: its `defs` one, then its `types` one (contract.ts symbolsNamed). */
+function fqnsOf(files: Files, file: string, name: string): string[] {
+  return [
+    ...(definersOf(files[file]).has(name) ? [fqn(file, name)] : []),
+    ...(definersOf(files[file], 'types').has(name) ? [typeFqn(file, name)] : []),
+  ];
 }
 
 function lookup(files: Files, without: Without = {}): DefinitionLookup {
   const base: DefinitionLookup = {
     symbolAt: () => undefined,
-    symbolNamed: (file, name) => (definersOf(files[file]).has(name) ? fqn(file, name) : undefined),
+    symbolNamed: (file, name) => fqnsOf(files, file, name)[0],
     hasSymbol: () => true,
     isIndexed: (file) => Object.hasOwn(files, file),
     importBindings: (file) => files[file]?.imports ?? [],
@@ -106,7 +124,13 @@ function lookup(files: Files, without: Without = {}): DefinitionLookup {
     ...(without.moduleExports ? {} : { moduleExports: (file) => tableOf(files[file]) }),
     ...(without.definerExported
       ? {}
-      : { definerExported: (file, name) => definersOf(files[file]).get(name) }),
+      : {
+          definerExported: (file, name) =>
+            definersOf(files[file]).has(name)
+              ? definersOf(files[file]).get(name)
+              : definersOf(files[file], 'types').get(name),
+        }),
+    ...(without.symbolsNamed ? {} : { symbolsNamed: (file, name) => fqnsOf(files, file, name) }),
   };
 }
 
@@ -561,8 +585,8 @@ describe("TsPathResolver: NAME rule 1, the module's own export table", () => {
 
   it.each([
     ['the definer is not exported', 'f-', 'f', 'f'],
-    ['the definer carries no flag (a MEMBER)', 'f?', 'f', 'f'],
-    ['no definer (an interface, type alias or enum)', '', 'Row', 'Row'],
+    ['the definer carries no flag (a graph written before decision 211)', 'f?', 'f', 'f'],
+    ['no definer (a declaration the graph does not emit: a namespace)', '', 'Ns', 'Ns'],
     ['`export default <expression>`', 'f', 'default=', 'default'],
     ['two different locals for the name', 'f g', 'n=f n=g', 'n'],
     ['one entry with a local and one without', 'f', 'default=f default=', 'default'],
@@ -870,6 +894,51 @@ describe('TsPathResolver: NAME rule 4, and a lookup without the decision 205 mem
   it('no definerExported member: no-definition', async () => {
     const files: Files = { [A]: { defs: 'f', exports: 'f' } };
     expect(await nameIn(files, 'f', { definerExported: true })).toBe(no('no-definition', A));
+  });
+
+  // Controller decision 211: one fqn cannot be told from two without the member.
+  it('no symbolsNamed member: even one exported definer is no-definition', async () => {
+    const files: Files = { [A]: { defs: 'f', exports: 'f' } };
+    expect(await nameIn(files, 'f', { symbolsNamed: true })).toBe(no('no-definition', A));
+  });
+});
+
+// Controller decision 211 (sprint 86c): an interface, type alias or enum is a definer (its fqn
+// `Name#`), and an exported MEMBER is one too, so rule 1 resolves them as it does a function or class.
+// A name with two meanings (a value and a type, `const X` beside `type X`: two fqns) is refused,
+// decision 193's "two fqns: refused". An `import type` site is an import site like any other (its
+// type-only mark is the IMPORT node's, not the binding's): the ts-layered fixture shows one.
+/** `resolved` to the type `name` defined in `file`, confidence 0.6, no module. */
+const okType = (file: string, name: string): string =>
+  `resolved - ${typeFqn(file, name)} ${file} 0.6 -`;
+
+describe('TsPathResolver: NAME rule 1, types and one name with two meanings (decision 211)', () => {
+  it('an exported type (an interface, type alias or enum): resolved to its fqn', async () => {
+    expect(await nameIn({ [A]: { types: 'Row', exports: 'Row' } }, 'Row')).toBe(okType(A, 'Row'));
+  });
+
+  it('a type exported under another name: resolved to the local type', async () => {
+    expect(await nameIn({ [A]: { types: 'Row', exports: 'R=Row' } }, 'R')).toBe(okType(A, 'Row'));
+  });
+
+  it('a type not exported: no-definition, module M', async () => {
+    expect(await nameIn({ [A]: { types: 'Row-', exports: 'Row' } }, 'Row')).toBe(
+      no('no-definition', A),
+    );
+  });
+
+  it('a value and a type under one exported name: two fqns, no-definition, module M', async () => {
+    expect(await nameIn({ [A]: { defs: 'X', types: 'X', exports: 'X' } }, 'X')).toBe(
+      no('no-definition', A),
+    );
+  });
+
+  it("two meanings reached through a named re-export: no-definition, the site's own module", async () => {
+    const files: Files = {
+      [A]: { exports: '', imports: [rex('./b', 'X')] },
+      [B]: { defs: 'X', types: 'X', exports: 'X' },
+    };
+    expect(await nameIn(files, 'X')).toBe(no('no-definition', A));
   });
 });
 

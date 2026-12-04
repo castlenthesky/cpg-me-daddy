@@ -16,7 +16,12 @@
 //   `name<type params>(params): return`, each param as `pattern?: type = default`, `this` kept in the
 //   signature with no position;
 // - this unit's export reading (contract.ts `exportedNames`): `export { a, b as c }`, `export default
-//   a;` and `export = a;` with no `from` make the module-level `a` exported.
+//   a;` and `export = a;` with no `from` make the module-level `a` exported;
+// - sprint 86c (U6b.1c; owner decisions 208, 209a; controller decision 211): a module-level variable's
+//   MEMBER carries `exported` by the same reading (211a); an interface, a type alias and an enum are
+//   TYPE_DECLs of their kind, `structural` false only for an enum, with an interface's properties and
+//   method signatures and an enum's members (211b); a class member, an interface property and an enum
+//   member carry no `exported`.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -263,11 +268,12 @@ describe('functions (decision 201(a))', () => {
       }),
       param('named.n', { name: 'n', ordinal: 0, type_text: 'number' }),
       fn('gen', { name: 'gen', kind: 'lambda_named', signature: 'gen()', params_count: 0 }),
-      // Only `const` binds a function once; `let` and `var` are variables (MEMBER).
-      member('mutable', { name: 'mutable' }),
-      member('old', { name: 'old' }),
-      member('notFn', { name: 'notFn' }),
-      member('typed', { name: 'typed', type_text: 'number' }),
+      // Only `const` binds a function once; `let` and `var` are variables (MEMBER), each with its
+      // `exported` (decision 211a).
+      member('mutable', { name: 'mutable', exported: false }),
+      member('old', { name: 'old', exported: false }),
+      member('notFn', { name: 'notFn', exported: false }),
+      member('typed', { name: 'typed', type_text: 'number', exported: false }),
     ]);
     expect(file.symbols.map((s) => [s.fqn, s.properties.kind])).toEqual([
       ['`main.ts`/', 'module'],
@@ -303,8 +309,8 @@ describe('functions (decision 201(a))', () => {
     const file = await extract('export const x = 1;\nexport let y: number;\n');
     expect(nodes(file)).toEqual([
       moduleNode(),
-      member('x', { name: 'x' }),
-      member('y', { name: 'y', type_text: 'number' }),
+      member('x', { name: 'x', exported: true }),
+      member('y', { name: 'y', type_text: 'number', exported: true }),
     ]);
     expect(ranges(file).slice(1)).toEqual([
       'file:main.ts:MEMBER:x 1:0-1:19 1:13-1:14',
@@ -361,7 +367,7 @@ describe('functions (decision 201(a))', () => {
     );
     expect(nodes(file)).toEqual([
       moduleNode(),
-      member('x', { name: 'x' }),
+      member('x', { name: 'x', exported: false }),
       {
         id: 'file:main.ts:TYPE_DECL:C',
         name: 'C',
@@ -527,7 +533,7 @@ describe('classes (decision 201(a))', () => {
         exported: true,
         structural: true,
       },
-      member('Anon', { name: 'Anon' }),
+      member('Anon', { name: 'Anon', exported: false }),
     ]);
   });
 });
@@ -700,7 +706,7 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
         structural: true,
       },
       fn('c', { name: 'c', kind: 'lambda_named', signature: 'c()', params_count: 0 }),
-      member('d', { name: 'd' }),
+      member('d', { name: 'd', exported: true }),
       fn('e', { name: 'e', signature: 'e()', params_count: 0, exported: true }),
       // A re-export `from` another module names that module's `f`, not this one.
       fn('f', { name: 'f', signature: 'f()', params_count: 0 }),
@@ -776,12 +782,10 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
 });
 
 describe('what is not emitted gives no node (decision 201(b))', () => {
-  it('interfaces, type aliases, enums, namespaces, ambient and anonymous default declarations', async () => {
+  // Interfaces, type aliases and enums are TYPE_DECLs since sprint 86c (decision 211(b)): below.
+  it('namespaces, ambient and anonymous default declarations', async () => {
     const file = await extract(
       [
-        'export interface I { x: number }',
-        'type T = string;',
-        'export enum E { A }',
         'namespace N { export function inner() {} }',
         'declare function ambient(): void;',
         'declare const env: string;',
@@ -886,7 +890,10 @@ describe('syntax errors (decision 95)', () => {
     // body (graph accuracy, sprint 84). `after` itself is lost to the recovery, with no UNKNOWN: the
     // ERROR is not directly under a container (reported, sprint 84).
     const file = await extract('const broken = ;\nfunction after() {}\n');
-    expect(nodes(file)).toEqual([moduleNode(), member('broken', { name: 'broken' })]);
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      member('broken', { name: 'broken', exported: false }),
+    ]);
     // Valid code that reads the same way is a function binding: `const x =` then a function.
     const valid = await extract('const x =\nfunction g(a: number) {}\n');
     expect(nodes(valid)).toEqual([
@@ -1130,6 +1137,420 @@ describe("C-EXTRACT's invariants on a TypeScript tree", () => {
       [MOD, undefined],
       ['file:main.ts:METHOD:a', true],
       ['file:main.ts:TYPE_DECL:B', true],
+    ]);
+  });
+});
+
+// Sprint 86c (owner decision 208, controller decision 211(a)): a module-level variable's MEMBER is
+// exported when its statement says `export`, or when the file exports its name by a statement that
+// declares nothing (`export { b }`, `export { c as see }`, `export default d;`, `export = z;`); a
+// re-export `from` another module names that module's binding, not this one's. A class field carries
+// no `exported`.
+describe('module-level variables carry exported (decision 211(a))', () => {
+  it('export const, export { b, c as see } and export default d are exported; the rest are not', async () => {
+    const file = await extract(
+      [
+        'export const a = 1;',
+        'const b = 2;',
+        'const c = 3;',
+        'let d = 4;',
+        'var e = 5;',
+        'const f = 6;',
+        'const g = 7;',
+        'export { b, c as see };',
+        'export default d;',
+        "export { g } from './elsewhere';",
+        'class H { field = 1; }',
+        '',
+      ].join('\n'),
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      member('a', { name: 'a', exported: true }),
+      member('b', { name: 'b', exported: true }),
+      member('c', { name: 'c', exported: true }),
+      member('d', { name: 'd', exported: true }),
+      member('e', { name: 'e', exported: false }),
+      member('f', { name: 'f', exported: false }),
+      member('g', { name: 'g', exported: false }),
+      {
+        id: 'file:main.ts:TYPE_DECL:H',
+        name: 'H',
+        kind: 'class',
+        exported: false,
+        structural: true,
+      },
+      member('H.field', { name: 'field' }),
+      {
+        id: 'file:main.ts:IMPORT:$root:0',
+        source_text: './elsewhere',
+        imported_names: ['g'],
+        is_type_only: false,
+      },
+    ]);
+  });
+
+  it('export = z exports the variable z', async () => {
+    expect(nodes(await extract('const z = 1;\nexport = z;\n'))).toEqual([
+      moduleNode(),
+      member('z', { name: 'z', exported: true }),
+    ]);
+  });
+});
+
+// Sprint 86c (owner decision 209a, controller decision 211(b)): an interface, a type alias and an enum
+// are TYPE_DECLs of kind `interface`, `type_alias` and `enum`, each with a SYMBOL of that kind and
+// DEFINES, and `exported` as a class's. `structural` (R6: compared by shape, not by declaration) is
+// true for an interface and a type alias, false for an enum. An interface's property signatures are
+// MEMBERs and its method signatures METHODs (a getter, setter or `constructor` by its keyword or
+// name: in an interface `constructor` names a method); an enum's members are MEMBERs. Call, construct
+// and index signatures, string names, a type alias's type and heritage give no node (gaps). Never
+// inside a namespace or an ambient block. One name declared twice is one SYMBOL, defined twice.
+/** A METHOD of the interface `Shape`. */
+const sig = (id: string, over: Record<string, PropertyValue>) =>
+  fn(`Shape.${id}`, { kind: 'method', ...over });
+/** A TYPE_DECL of main.ts by its id scope: `structural` false only for an enum (decision 211(b)). */
+const typeNode = (id: string, name: string, kind: string, exported: boolean) => ({
+  id: `file:main.ts:TYPE_DECL:${id}`,
+  name,
+  kind,
+  exported,
+  structural: kind !== 'enum',
+});
+
+describe('interfaces, type aliases and enums (decision 211(b))', () => {
+  it('an interface: its property and method signatures; the signatures with no name give nothing', async () => {
+    const file = await extract(
+      [
+        'export interface Shape<T> extends Base {',
+        '  readonly id: number;',
+        '  label?: string;',
+        '  area(scale: number): number;',
+        '  get size(): number;',
+        '  set size(v: number);',
+        '  constructor(): Shape<T>;',
+        '  (x: number): string;',
+        '  new (x: number): Shape<T>;',
+        '  [key: string]: unknown;',
+        "  'quoted': boolean;",
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      {
+        id: 'file:main.ts:TYPE_DECL:Shape',
+        name: 'Shape',
+        kind: 'interface',
+        exported: true,
+        structural: true,
+      },
+      member('Shape.id', { name: 'id', type_text: 'number' }),
+      member('Shape.label', { name: 'label', type_text: 'string' }),
+      sig('area', { name: 'area', signature: 'area(scale: number): number', params_count: 1 }),
+      param('Shape.area.scale', { name: 'scale', ordinal: 0, type_text: 'number' }),
+      sig('size', { name: 'size', kind: 'getter', signature: 'size(): number', params_count: 0 }),
+      sig('size:1', {
+        name: 'size',
+        kind: 'setter',
+        signature: 'size(v: number)',
+        params_count: 1,
+      }),
+      param('Shape.size.v', { name: 'v', ordinal: 0, type_text: 'number' }),
+      sig('constructor', {
+        name: 'constructor',
+        signature: 'constructor(): Shape<T>',
+        params_count: 0,
+      }),
+    ]);
+    expect(edges(file)).toEqual(
+      [
+        'DEFINES file:main.ts:MODULE:$root -> `main.ts`/',
+        'DECLARES file:main.ts:MODULE:$root -> file:main.ts:TYPE_DECL:Shape',
+        'DEFINES file:main.ts:TYPE_DECL:Shape -> `main.ts`/Shape#',
+        'DECLARES file:main.ts:TYPE_DECL:Shape -> file:main.ts:MEMBER:Shape.id',
+        'DEFINES file:main.ts:MEMBER:Shape.id -> `main.ts`/Shape#id.',
+        'DECLARES file:main.ts:TYPE_DECL:Shape -> file:main.ts:MEMBER:Shape.label',
+        'DEFINES file:main.ts:MEMBER:Shape.label -> `main.ts`/Shape#label.',
+        'DECLARES file:main.ts:TYPE_DECL:Shape -> file:main.ts:METHOD:Shape.area',
+        'DEFINES file:main.ts:METHOD:Shape.area -> `main.ts`/Shape#area().',
+        'HAS_PARAM file:main.ts:METHOD:Shape.area -> file:main.ts:PARAM:Shape.area.scale',
+        'DECLARES file:main.ts:TYPE_DECL:Shape -> file:main.ts:METHOD:Shape.size',
+        'DEFINES file:main.ts:METHOD:Shape.size -> `main.ts`/Shape#size().',
+        'DECLARES file:main.ts:TYPE_DECL:Shape -> file:main.ts:METHOD:Shape.size:1',
+        'DEFINES file:main.ts:METHOD:Shape.size:1 -> `main.ts`/Shape#size().',
+        'HAS_PARAM file:main.ts:METHOD:Shape.size:1 -> file:main.ts:PARAM:Shape.size.v',
+        'DECLARES file:main.ts:TYPE_DECL:Shape -> file:main.ts:METHOD:Shape.constructor',
+        'DEFINES file:main.ts:METHOD:Shape.constructor -> `main.ts`/Shape#constructor().',
+      ].toSorted(),
+    );
+    expect(file.symbols.map((s) => [s.fqn, s.properties.kind])).toEqual([
+      ['`main.ts`/', 'module'],
+      ['`main.ts`/Shape#', 'interface'],
+      ['`main.ts`/Shape#id.', 'variable'],
+      ['`main.ts`/Shape#label.', 'variable'],
+      ['`main.ts`/Shape#area().', 'method'],
+      ['`main.ts`/Shape#size().', 'method'],
+      ['`main.ts`/Shape#constructor().', 'method'],
+    ]);
+    // The export statement is the interface's range (decision 106), its name the name_range; a
+    // property signature and a method signature end before their `;`.
+    expect(ranges(file).slice(1, 3)).toEqual([
+      'file:main.ts:TYPE_DECL:Shape 1:0-12:1 1:17-1:22',
+      'file:main.ts:MEMBER:Shape.id 2:2-2:21 2:11-2:13',
+    ]);
+    expect(ranges(file)[4]).toBe('file:main.ts:METHOD:Shape.area 4:2-4:29 4:2-4:6');
+  });
+
+  it('an ERROR directly in an interface body is an UNKNOWN in the interface; the members around it stay', async () => {
+    const file = await extract('interface I { a: number; @@ ; b: string }\n');
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      {
+        id: 'file:main.ts:TYPE_DECL:I',
+        name: 'I',
+        kind: 'interface',
+        exported: false,
+        structural: true,
+      },
+      member('I.a', { name: 'a', type_text: 'number' }),
+      { id: 'file:main.ts:UNKNOWN:I:0', reason: 'syntax-error' },
+      member('I.b', { name: 'b', type_text: 'string' }),
+    ]);
+    expect(ranges(file)[3]).toBe('file:main.ts:UNKNOWN:I:0 1:23-1:27');
+  });
+
+  it('a type alias: a TYPE_DECL with no members, whatever its type', async () => {
+    const file = await extract(
+      [
+        'type Id = string;',
+        'export type Pair<T> = { left: T; right: T };',
+        'export type Fn = (x: number) => void;',
+        '',
+      ].join('\n'),
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      typeNode('Id', 'Id', 'type_alias', false),
+      typeNode('Pair', 'Pair', 'type_alias', true),
+      typeNode('Fn', 'Fn', 'type_alias', true),
+    ]);
+    expect(edges(file)).toEqual(
+      [
+        'DEFINES file:main.ts:MODULE:$root -> `main.ts`/',
+        'DECLARES file:main.ts:MODULE:$root -> file:main.ts:TYPE_DECL:Id',
+        'DECLARES file:main.ts:MODULE:$root -> file:main.ts:TYPE_DECL:Pair',
+        'DECLARES file:main.ts:MODULE:$root -> file:main.ts:TYPE_DECL:Fn',
+        'DEFINES file:main.ts:TYPE_DECL:Id -> `main.ts`/Id#',
+        'DEFINES file:main.ts:TYPE_DECL:Pair -> `main.ts`/Pair#',
+        'DEFINES file:main.ts:TYPE_DECL:Fn -> `main.ts`/Fn#',
+      ].toSorted(),
+    );
+    expect(file.symbols.map((s) => [s.fqn, s.properties.kind])).toEqual([
+      ['`main.ts`/', 'module'],
+      ['`main.ts`/Id#', 'type_alias'],
+      ['`main.ts`/Pair#', 'type_alias'],
+      ['`main.ts`/Fn#', 'type_alias'],
+    ]);
+    expect(ranges(file).slice(1)).toEqual([
+      'file:main.ts:TYPE_DECL:Id 1:0-1:17 1:5-1:7',
+      'file:main.ts:TYPE_DECL:Pair 2:0-2:44 2:12-2:16',
+      'file:main.ts:TYPE_DECL:Fn 3:0-3:37 3:12-3:14',
+    ]);
+  });
+
+  it('an enum, const or not: structural false, its named members; a string name and declare give nothing', async () => {
+    const file = await extract(
+      [
+        "export enum Color { Red, Green = 'g', 'Blue', Gray = Red }",
+        'const enum Flag { A = 1 << 0, B }',
+        'declare enum Ambient { X }',
+        '',
+      ].join('\n'),
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      typeNode('Color', 'Color', 'enum', true),
+      member('Color.Red', { name: 'Red' }),
+      member('Color.Green', { name: 'Green' }),
+      member('Color.Gray', { name: 'Gray' }),
+      typeNode('Flag', 'Flag', 'enum', false),
+      member('Flag.A', { name: 'A' }),
+      member('Flag.B', { name: 'B' }),
+    ]);
+    expect(file.symbols.map((s) => [s.fqn, s.properties.kind])).toEqual([
+      ['`main.ts`/', 'module'],
+      ['`main.ts`/Color#', 'enum'],
+      ['`main.ts`/Color#Red.', 'variable'],
+      ['`main.ts`/Color#Green.', 'variable'],
+      ['`main.ts`/Color#Gray.', 'variable'],
+      ['`main.ts`/Flag#', 'enum'],
+      ['`main.ts`/Flag#A.', 'variable'],
+      ['`main.ts`/Flag#B.', 'variable'],
+    ]);
+    expect(ranges(file).slice(1, 5)).toEqual([
+      'file:main.ts:TYPE_DECL:Color 1:0-1:58 1:12-1:17',
+      'file:main.ts:MEMBER:Color.Red 1:20-1:23 1:20-1:23',
+      'file:main.ts:MEMBER:Color.Green 1:25-1:36 1:25-1:30',
+      'file:main.ts:MEMBER:Color.Gray 1:46-1:56 1:46-1:50',
+    ]);
+  });
+
+  it('export { A, B as Bee }, export type { C }, export default D and export = Z export them', async () => {
+    const file = await extract(
+      [
+        'interface A {}',
+        'type B = number;',
+        'enum C { X }',
+        'interface D {}',
+        'interface Hidden {}',
+        'export { A, B as Bee };',
+        'export type { C };',
+        'export default D;',
+        '',
+      ].join('\n'),
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      typeNode('A', 'A', 'interface', true),
+      typeNode('B', 'B', 'type_alias', true),
+      typeNode('C', 'C', 'enum', true),
+      member('C.X', { name: 'X' }),
+      typeNode('D', 'D', 'interface', true),
+      typeNode('Hidden', 'Hidden', 'interface', false),
+    ]);
+    expect(nodes(await extract('interface Z {}\nexport = Z;\n'))).toEqual([
+      moduleNode(),
+      {
+        id: 'file:main.ts:TYPE_DECL:Z',
+        name: 'Z',
+        kind: 'interface',
+        exported: true,
+        structural: true,
+      },
+    ]);
+    const named = await extract('export default interface E { f(): void }\n');
+    expect(nodes(named)).toEqual([
+      moduleNode(),
+      {
+        id: 'file:main.ts:TYPE_DECL:E',
+        name: 'E',
+        kind: 'interface',
+        exported: true,
+        structural: true,
+      },
+      fn('E.f', { name: 'f', kind: 'method', signature: 'f(): void', params_count: 0 }),
+    ]);
+    expect(ranges(named)[1]).toBe('file:main.ts:TYPE_DECL:E 1:0-1:40 1:25-1:26');
+  });
+
+  it("in a METHOD body they are the METHOD's, unexported, their bodies unread; never in a namespace or ambient block", async () => {
+    const file = await extract(
+      [
+        'function f() {',
+        '  interface L { a: number }',
+        '  type M = 1;',
+        '  enum N { X }',
+        '}',
+        'namespace NS { export interface I { b: string } }',
+        'declare global { interface Window { x: number } }',
+        "declare module 'm' { export type T = 1; }",
+        'declare interface Amb { y: number }',
+        'export declare enum AE { Y }',
+        '',
+      ].join('\n'),
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      fn('f', { name: 'f', signature: 'f()', params_count: 0 }),
+      {
+        id: 'file:main.ts:TYPE_DECL:f.L',
+        name: 'L',
+        kind: 'interface',
+        exported: false,
+        structural: true,
+      },
+      {
+        id: 'file:main.ts:TYPE_DECL:f.M',
+        name: 'M',
+        kind: 'type_alias',
+        exported: false,
+        structural: true,
+      },
+      {
+        id: 'file:main.ts:TYPE_DECL:f.N',
+        name: 'N',
+        kind: 'enum',
+        exported: false,
+        structural: false,
+      },
+    ]);
+    expect(file.symbols.map((s) => [s.fqn, s.properties.kind])).toEqual([
+      ['`main.ts`/', 'module'],
+      ['`main.ts`/f().', 'function'],
+      ['`main.ts`/f().L#', 'interface'],
+      ['`main.ts`/f().M#', 'type_alias'],
+      ['`main.ts`/f().N#', 'enum'],
+    ]);
+  });
+
+  it('one name declared twice is one SYMBOL defined twice, its kind the first; a value and a type are two', async () => {
+    const file = await extract(
+      [
+        'interface M { a: string }',
+        'interface M { b: number }',
+        'class K {}',
+        'interface K { extra: number }',
+        'enum E { A }',
+        'enum E { B = 2 }',
+        'const X = 1;',
+        'type X = number;',
+        '',
+      ].join('\n'),
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      typeNode('M', 'M', 'interface', false),
+      member('M.a', { name: 'a', type_text: 'string' }),
+      typeNode('M:1', 'M', 'interface', false),
+      member('M.b', { name: 'b', type_text: 'number' }),
+      typeNode('K', 'K', 'class', false),
+      typeNode('K:1', 'K', 'interface', false),
+      member('K.extra', { name: 'extra', type_text: 'number' }),
+      typeNode('E', 'E', 'enum', false),
+      member('E.A', { name: 'A' }),
+      typeNode('E:1', 'E', 'enum', false),
+      member('E.B', { name: 'B' }),
+      member('X', { name: 'X', exported: false }),
+      typeNode('X', 'X', 'type_alias', false),
+    ]);
+    expect(file.symbols.map((s) => [s.fqn, s.properties.kind])).toEqual([
+      ['`main.ts`/', 'module'],
+      ['`main.ts`/M#', 'interface'],
+      ['`main.ts`/M#a.', 'variable'],
+      ['`main.ts`/M#b.', 'variable'],
+      ['`main.ts`/K#', 'class'],
+      ['`main.ts`/K#extra.', 'variable'],
+      ['`main.ts`/E#', 'enum'],
+      ['`main.ts`/E#A.', 'variable'],
+      ['`main.ts`/E#B.', 'variable'],
+      ['`main.ts`/X.', 'variable'],
+      ['`main.ts`/X#', 'type_alias'],
+    ]);
+    expect(edges(file).filter((e) => /-> `main\.ts`\/(M|K|E)#$/.test(e))).toEqual([
+      'DEFINES file:main.ts:TYPE_DECL:E -> `main.ts`/E#',
+      'DEFINES file:main.ts:TYPE_DECL:E:1 -> `main.ts`/E#',
+      'DEFINES file:main.ts:TYPE_DECL:K -> `main.ts`/K#',
+      'DEFINES file:main.ts:TYPE_DECL:K:1 -> `main.ts`/K#',
+      'DEFINES file:main.ts:TYPE_DECL:M -> `main.ts`/M#',
+      'DEFINES file:main.ts:TYPE_DECL:M:1 -> `main.ts`/M#',
+    ]);
+    // Reversed, an interface first: the merged SYMBOL keeps the interface's kind.
+    const reversed = await extract('interface K {}\nclass K {}\n');
+    expect(reversed.symbols.map((s) => [s.fqn, s.properties.kind])).toEqual([
+      ['`main.ts`/', 'module'],
+      ['`main.ts`/K#', 'interface'],
     ]);
   });
 });
