@@ -272,10 +272,12 @@ export const EDGE_TYPES = [
     properties: [],
     firstWrittenIn: 'U11.2',
     doc:
-      "Evaluation: a statement -> each CALL that executing its own source (a compound statement's " +
-      'header only) may evaluate; one in-edge for every CALL a body with a statement tier evaluates. ' +
-      "A call whose evaluation is deferred, in a lambda body or a generator expression's body past " +
-      'its first iterable, has none: no statement runs it when it is created (a known gap).',
+      "Evaluation: a statement -> each CALL that running its own source (a compound statement's " +
+      "header only) may evaluate, the CFG's may-semantics (controller decision 231): a call in an " +
+      'and/or operand, a ternary arm or a comprehension counts, though it may not run. One in-edge ' +
+      'for every CALL a body with a statement tier may evaluate. A call in a lambda body, in a ' +
+      "generator expression's lazy parts (past its first iterable), in a local variable annotation " +
+      'or in a type alias value or type parameter has none: no statement runs it (known gaps).',
   },
   {
     type: 'DOMINATE',

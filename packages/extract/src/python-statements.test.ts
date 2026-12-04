@@ -1,0 +1,765 @@
+// The Python statement hook (CPG layers phase 2 part L2a, BMO-159; ND-14, controller decisions 220
+// and 231) on real trees (the pinned wasm grammar). Expected values come from python.ts's
+// `methodBody`/`statement` contract, the L1 design note §1-§2 and CPython's own rules (ast.Constant,
+// docstrings, PEP 526 local annotations, PEP 654 except*, PEP 695 lazy type aliases, PEP 634
+// irrefutable patterns); positions are counted by hand from each source (0-based rows, columns).
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { Header, StatementShape } from './cfg/types';
+import type { SyntaxNode } from './contract';
+import { createExtractor } from './extractor';
+import { pythonStatements } from './python';
+
+const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+const registry = createLanguageRegistry();
+for (const r of BUILTIN_LANGUAGES) registry.register(r);
+registry.freeze();
+const service = createParseService({
+  registry,
+  source: {
+    describe: () => WASM_DIR,
+    load: async (ref) => ({
+      ok: true,
+      bytes: new Uint8Array(await readFile(join(WASM_DIR, ref.wasmFile))),
+      origin: ref.wasmFile,
+    }),
+  },
+});
+afterAll(() => service.dispose());
+
+function wsPath(value: string): WorkspacePath {
+  if (!isWorkspacePath(value)) throw new Error(`not a workspace path: ${value}`);
+  return value;
+}
+const MAIN = wsPath('main.py');
+const REVISION = '5d'.repeat(32);
+
+/** Parses `source` and runs `use` on its root, releasing the tree whatever happens. */
+async function onTree<T>(source: string, use: (root: SyntaxNode) => T): Promise<T> {
+  const parsed = await service.parse({ key: MAIN, text: source });
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  try {
+    return use(parsed.handle.root);
+  } finally {
+    parsed.handle.release();
+  }
+}
+
+/** The `body` block of the first `function_definition` named `name`, in pre-order. */
+function bodyOf(root: SyntaxNode, name: string): SyntaxNode {
+  const stack = [root];
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (node.type === 'function_definition' && node.childForFieldName('name')?.text === name) {
+      const body = node.childForFieldName('body');
+      if (body !== null) return body;
+    }
+    stack.push(...node.namedChildren.toReversed());
+  }
+  throw new Error(`no function ${name}`);
+}
+
+const at = (node: SyntaxNode) =>
+  `${node.type}@${String(node.startPosition.row)}:${String(node.startPosition.column)}`;
+
+function line(tag: string, header: Header): string {
+  const calls = header.calls.map((call) => call.text).join('; ');
+  return `${tag} ${at(header.node)} ${header.raises ? 'raises' : 'safe'} [${calls}]`;
+}
+
+/** One line per statement-tier node, a body indented under its node; an unread statement as UNREAD. */
+function render(nodes: readonly SyntaxNode[], indent: string, out: string[]): void {
+  const deeper = `${indent}  `;
+  for (const node of nodes) {
+    const shape: StatementShape | undefined = pythonStatements.statement(node);
+    if (shape === undefined) {
+      out.push(`${indent}UNREAD ${at(node)}`);
+      continue;
+    }
+    switch (shape.kind) {
+      case 'statement':
+        out.push(line(`${indent}${shape.type}`, shape.header));
+        break;
+      case 'if':
+        for (const branch of shape.branches) {
+          out.push(`${line(`${indent}if`, branch.header)} truth=${String(branch.truth)}`);
+          render(branch.body, deeper, out);
+        }
+        renderElse(shape.orelse, indent, out);
+        break;
+      case 'while':
+        out.push(`${line(`${indent}while`, shape.header)} truth=${String(shape.truth)}`);
+        render(shape.body, deeper, out);
+        renderElse(shape.orelse, indent, out);
+        break;
+      case 'for':
+        out.push(line(`${indent}for`, shape.header));
+        render(shape.body, deeper, out);
+        renderElse(shape.orelse, indent, out);
+        break;
+      case 'with':
+        out.push(line(`${indent}with`, shape.header));
+        render(shape.body, deeper, out);
+        break;
+      case 'try':
+        out.push(line(`${indent}try${shape.star ? '*' : ''}`, shape.header));
+        render(shape.body, deeper, out);
+        for (const handler of shape.handlers) {
+          out.push(line(`${indent}except${handler.catchAll ? ' all' : ''}`, handler.header));
+          render(handler.body, deeper, out);
+        }
+        renderElse(shape.orelse, indent, out);
+        if (shape.final !== undefined) {
+          out.push(line(`${indent}finally`, shape.final.header));
+          render(shape.final.body, deeper, out);
+        }
+        break;
+      case 'match':
+        out.push(line(`${indent}match`, shape.header));
+        for (const c of shape.cases) {
+          out.push(`${line(`${indent}case`, c.header)}${c.irrefutable ? ' irrefutable' : ''}`);
+          render(c.body, deeper, out);
+        }
+        break;
+      default:
+        out.push(line(`${indent}${shape.kind}`, shape.header));
+    }
+  }
+}
+
+function renderElse(orelse: readonly SyntaxNode[], indent: string, out: string[]): void {
+  if (orelse.length === 0) return;
+  out.push(`${indent}else`);
+  render(orelse, `${indent}  `, out);
+}
+
+/** `f`'s body read by the hook and rendered; `['NO TIER']` when methodBody gives undefined. */
+async function shapesOf(source: string, name = 'f'): Promise<string[]> {
+  return onTree(source, (root) => {
+    const statements = pythonStatements.methodBody(bodyOf(root, name));
+    if (statements === undefined) return ['NO TIER'];
+    const out: string[] = [];
+    render(statements, '', out);
+    return out;
+  });
+}
+
+/** A template's lines after each line's `|`, empty lines dropped. */
+function expected(text: string): string[] {
+  return text
+    .split('\n')
+    .map((row) => row.trim())
+    .filter((row) => row !== '')
+    .map((row) => row.slice(row.indexOf('|') + 1));
+}
+
+/** Table rows `a ¦ b ¦ c`, trimmed, empty rows dropped. */
+function rows(text: string): string[][] {
+  return text
+    .split('\n')
+    .map((row) => row.trim())
+    .filter((row) => row !== '')
+    .map((row) => row.split('¦').map((cell) => cell.trim()));
+}
+
+describe('statement(): simple statements, raises and calls', () => {
+  // Each source is the second statement of `f` (after a `pass`), at 2:4.
+  const TABLE = rows(String.raw`
+    x = 1                                ¦ assignment expression_statement@2:4 safe []
+    x = y = None                         ¦ assignment expression_statement@2:4 safe []
+    x = (1)                              ¦ assignment expression_statement@2:4 safe []
+    x = "a" "b"                          ¦ assignment expression_statement@2:4 safe []
+    x = b""                              ¦ assignment expression_statement@2:4 safe []
+    x = ...                              ¦ assignment expression_statement@2:4 safe []
+    x = -1                               ¦ assignment expression_statement@2:4 raises []
+    x = f"a"                             ¦ assignment expression_statement@2:4 raises []
+    x = y                                ¦ assignment expression_statement@2:4 raises []
+    a.b = 1                              ¦ assignment expression_statement@2:4 raises []
+    a[0] = 1                             ¦ assignment expression_statement@2:4 raises []
+    a, b = 1                             ¦ assignment expression_statement@2:4 raises []
+    x = y = g()                          ¦ assignment expression_statement@2:4 raises [g()]
+    x = a.b = 1                          ¦ assignment expression_statement@2:4 raises []
+    (a) = 1                              ¦ assignment expression_statement@2:4 safe []
+    (a,) = 1                             ¦ assignment expression_statement@2:4 raises []
+    a[g()] = 1                           ¦ assignment expression_statement@2:4 raises [g()]
+    x = "a" f"b"                         ¦ assignment expression_statement@2:4 raises []
+    x = g() if c else h()                ¦ assignment expression_statement@2:4 raises [g(); h()]
+    x = (y := g())                       ¦ assignment expression_statement@2:4 raises [g()]
+    x += 1                               ¦ aug_assignment expression_statement@2:4 raises []
+    x += g()                             ¦ aug_assignment expression_statement@2:4 raises [g()]
+    x: int                               ¦ ann_assignment expression_statement@2:4 safe []
+    x: int = 1                           ¦ ann_assignment expression_statement@2:4 safe []
+    x: g() = 1                           ¦ ann_assignment expression_statement@2:4 safe []
+    x: g() = h()                         ¦ ann_assignment expression_statement@2:4 raises [h()]
+    self.x: int                          ¦ ann_assignment expression_statement@2:4 raises []
+    "text"                               ¦ expression expression_statement@2:4 safe []
+    1                                    ¦ expression expression_statement@2:4 safe []
+    None                                 ¦ expression expression_statement@2:4 safe []
+    (...)                                ¦ expression expression_statement@2:4 safe []
+    f"{g()}"                             ¦ expression expression_statement@2:4 raises [g()]
+    g()                                  ¦ expression expression_statement@2:4 raises [g()]
+    obj.m(1)                             ¦ expression expression_statement@2:4 raises [obj.m(1)]
+    await g(h())                         ¦ expression expression_statement@2:4 raises [g(h()); h()]
+    (yield g())                          ¦ expression expression_statement@2:4 raises [g()]
+    a and g() or h()                     ¦ expression expression_statement@2:4 raises [g(); h()]
+    lambda a=d(): w()                    ¦ expression expression_statement@2:4 raises [d()]
+    lambda *, c=e(): w()                 ¦ expression expression_statement@2:4 raises [e()]
+    [g(i) for i in h() if k(i)]          ¦ expression expression_statement@2:4 raises [g(i); h(); k(i)]
+    {a(): b() for i in m()}              ¦ expression expression_statement@2:4 raises [a(); b(); m()]
+    (g(i) for i in h() if k(i))          ¦ expression expression_statement@2:4 raises [h()]
+    (g(i) for i in (k(j) for j in m()))  ¦ expression expression_statement@2:4 raises [m()]
+    f(g(x) for x in h())                 ¦ expression expression_statement@2:4 raises [f(g(x) for x in h()); h()]
+    print >> f, g()                      ¦ expression print_statement@2:4 raises [g()]
+    exec "x"                             ¦ expression exec_statement@2:4 raises []
+    pass                                 ¦ pass pass_statement@2:4 safe []
+    del x, a[g()]                        ¦ delete delete_statement@2:4 raises [g()]
+    assert x, g()                        ¦ assert assert_statement@2:4 raises [g()]
+    global q                             ¦ global global_statement@2:4 safe []
+    nonlocal q                           ¦ nonlocal nonlocal_statement@2:4 safe []
+    type T = g()                         ¦ type_alias type_alias_statement@2:4 raises []
+    def g(a=d()): h()                    ¦ def function_definition@2:4 raises []
+    class K(B()): x = g()                ¦ class class_definition@2:4 raises []
+    import os                            ¦ import import_statement@2:4 raises []
+    from . import z                      ¦ import import_from_statement@2:4 raises []
+    from __future__ import annotations   ¦ import future_import_statement@2:4 raises []
+    return                               ¦ return return_statement@2:4 safe []
+    return (1)                           ¦ return return_statement@2:4 safe []
+    return 1, 2                          ¦ return return_statement@2:4 raises []
+    return g()                           ¦ return return_statement@2:4 raises [g()]
+    raise E(g()) from h()                ¦ throw raise_statement@2:4 raises [E(g()); g(); h()]
+    break                                ¦ break break_statement@2:4 safe []
+    continue                             ¦ continue continue_statement@2:4 safe []
+  `);
+
+  it.each(TABLE)('%s', async (source, line2) => {
+    expect(await shapesOf(`def f():\n    pass\n    ${source ?? ''}\n`)).toEqual([
+      'pass pass_statement@1:4 safe []',
+      line2,
+    ]);
+  });
+
+  it('reads a decorated def or class as the definition it decorates, with no call of its own', async () => {
+    const source = 'def f():\n    @dec(arg())\n    def g(): h()\n    @dec\n    class K: pass\n';
+    expect(await shapesOf(source)).toEqual([
+      'def decorated_definition@1:4 raises []',
+      'class decorated_definition@3:4 raises []',
+    ]);
+  });
+});
+
+describe('statement(): a literal condition and its truth', () => {
+  // `if <condition>: pass`, the body's only statement.
+  const TABLE = rows(String.raw`
+    True       ¦ safe ¦ true
+    (True)     ¦ safe ¦ true
+    ((0))      ¦ safe ¦ false
+    1          ¦ safe ¦ true
+    0          ¦ safe ¦ false
+    00         ¦ safe ¦ false
+    0x0        ¦ safe ¦ false
+    0xF        ¦ safe ¦ true
+    0o7        ¦ safe ¦ true
+    0b0        ¦ safe ¦ false
+    0_0        ¦ safe ¦ false
+    1_0        ¦ safe ¦ true
+    1j         ¦ safe ¦ true
+    u"a"       ¦ safe ¦ true
+    U""        ¦ safe ¦ false
+    0j         ¦ safe ¦ false
+    0.0        ¦ safe ¦ false
+    .5         ¦ safe ¦ true
+    0e0        ¦ safe ¦ false
+    0.0e5      ¦ safe ¦ false
+    1e-400     ¦ safe ¦ false
+    0.0j       ¦ safe ¦ false
+    1.5j       ¦ safe ¦ true
+    ""         ¦ safe ¦ false
+    ''         ¦ safe ¦ false
+    """"""     ¦ safe ¦ false
+    "a"        ¦ safe ¦ true
+    "\n"       ¦ safe ¦ true
+    r""        ¦ safe ¦ false
+    b""        ¦ safe ¦ false
+    b"x"       ¦ safe ¦ true
+    "" ""      ¦ safe ¦ false
+    "" "a"     ¦ safe ¦ true
+    None       ¦ safe ¦ false
+    False      ¦ safe ¦ false
+    ...        ¦ safe ¦ true
+    f""        ¦ raises ¦ undefined
+    f"a"       ¦ raises ¦ undefined
+    -1         ¦ raises ¦ undefined
+    not 0      ¦ raises ¦ undefined
+    (1, 2)     ¦ raises ¦ undefined
+    x          ¦ raises ¦ undefined
+  `);
+
+  it.each(TABLE)('if %s', async (condition, raises, truth) => {
+    const shapes = await shapesOf(`def f():\n    if ${condition ?? ''}: pass\n`);
+    expect(shapes).toEqual([
+      `if if_statement@1:4 ${raises ?? ''} [] truth=${truth ?? ''}`,
+      `  pass pass_statement@1:${String(9 + (condition ?? '').length)} safe []`,
+    ]);
+  });
+
+  // Review round two r6: the with_clause is walked whole, its `as` targets included.
+  it('a with evaluates the calls of its as-targets too', async () => {
+    expect(await shapesOf('def f():\n    with m() as a[g()]: pass\n')).toEqual([
+      'with with_statement@1:4 raises [m(); g()]',
+      '  pass pass_statement@1:24 safe []',
+    ]);
+  });
+
+  // Review round two r1: the spaced spelling alone makes a try star.
+  it('except with a space before * is except*', async () => {
+    expect(
+      await shapesOf('def f():\n    try:\n        pass\n    except *E:\n        pass\n'),
+    ).toEqual([
+      'try* try_statement@1:4 safe []',
+      '  pass pass_statement@2:8 safe []',
+      'except except_clause@3:4 raises []',
+      '  pass pass_statement@4:8 safe []',
+    ]);
+  });
+
+  // Review round two r10: a parenthesised group of a union with a wildcard alternative.
+  it('case (1 | _) is irrefutable', async () => {
+    expect(await shapesOf('def f():\n    match s:\n        case (1 | _): pass\n')).toEqual([
+      'match match_statement@1:4 raises []',
+      'case case_clause@2:8 raises [] irrefutable',
+      '  pass pass_statement@2:22 safe []',
+    ]);
+  });
+
+  it('a string of only escaped newlines is empty, one with anything else is not', async () => {
+    const source = 'def f():\n    if "\\\n": pass\n    while "\\\na": pass\n';
+    expect(await shapesOf(source)).toEqual([
+      'if if_statement@1:4 safe [] truth=false',
+      '  pass pass_statement@2:3 safe []',
+      'while while_statement@3:4 safe [] truth=true',
+      '  pass pass_statement@4:4 safe []',
+    ]);
+  });
+});
+
+describe('statement(): compound statements', () => {
+  it('an if: a branch per elif with its own header, comments dropped, else as the else part', async () => {
+    const source = String.raw`def f():
+    if g():  # c
+        x = 1
+        # c2
+    elif h(): pass
+    elif 0: return
+    else:
+        y = k()
+    if a: pass
+`;
+    expect(await shapesOf(source)).toEqual(
+      expected(`
+        |if if_statement@1:4 raises [g()] truth=undefined
+        |  assignment expression_statement@2:8 safe []
+        |if elif_clause@4:4 raises [h()] truth=undefined
+        |  pass pass_statement@4:14 safe []
+        |if elif_clause@5:4 safe [] truth=false
+        |  return return_statement@5:12 safe []
+        |else
+        |  assignment expression_statement@7:8 raises [k()]
+        |if if_statement@8:4 raises [] truth=undefined
+        |  pass pass_statement@8:10 safe []
+      `),
+    );
+  });
+
+  it('while, for (async too) with their else parts, and with (async too)', async () => {
+    const source = String.raw`def f():
+    while True:
+        break
+    while 0:
+        continue
+    else:
+        pass
+    for a[g()] in h():
+        pass
+    else:
+        x = 1
+    async for i in k(): pass
+    with m() as n, o(p()): pass
+    async with q() as (r, s):
+        pass
+`;
+    expect(await shapesOf(source)).toEqual(
+      expected(`
+        |while while_statement@1:4 safe [] truth=true
+        |  break break_statement@2:8 safe []
+        |while while_statement@3:4 safe [] truth=false
+        |  continue continue_statement@4:8 safe []
+        |else
+        |  pass pass_statement@6:8 safe []
+        |for for_statement@7:4 raises [g(); h()]
+        |  pass pass_statement@8:8 safe []
+        |else
+        |  assignment expression_statement@10:8 safe []
+        |for for_statement@11:4 raises [k()]
+        |  pass pass_statement@11:24 safe []
+        |with with_statement@12:4 raises [m(); o(p()); p()]
+        |  pass pass_statement@12:27 safe []
+        |with with_statement@13:4 raises [q()]
+        |  pass pass_statement@14:8 safe []
+      `),
+    );
+  });
+
+  it('try: handlers in order, a bare except catches all, else, finally, and except* (both spellings)', async () => {
+    const source = String.raw`def f():
+    try:
+        g()
+    except (A, h()) as e:
+        pass
+    except E:
+        pass
+    except:
+        pass
+    else:
+        x = 1
+    finally:
+        y = 2
+    try:
+        pass
+    finally:
+        pass
+    try:
+        pass
+    except* E:
+        pass
+    except *F:
+        pass
+    try:
+        pass
+    except 1:
+        pass
+`;
+    expect(await shapesOf(source)).toEqual(
+      expected(`
+        |try try_statement@1:4 safe []
+        |  expression expression_statement@2:8 raises [g()]
+        |except except_clause@3:4 raises [h()]
+        |  pass pass_statement@4:8 safe []
+        |except except_clause@5:4 raises []
+        |  pass pass_statement@6:8 safe []
+        |except all except_clause@7:4 safe []
+        |  pass pass_statement@8:8 safe []
+        |else
+        |  assignment expression_statement@10:8 safe []
+        |finally finally_clause@11:4 safe []
+        |  assignment expression_statement@12:8 safe []
+        |try try_statement@13:4 safe []
+        |  pass pass_statement@14:8 safe []
+        |finally finally_clause@15:4 safe []
+        |  pass pass_statement@16:8 safe []
+        |try* try_statement@17:4 safe []
+        |  pass pass_statement@18:8 safe []
+        |except except_clause@19:4 raises []
+        |  pass pass_statement@20:8 safe []
+        |except except_clause@21:4 raises []
+        |  pass pass_statement@22:8 safe []
+        |try try_statement@23:4 safe []
+        |  pass pass_statement@24:8 safe []
+        |except except_clause@25:4 safe []
+        |  pass pass_statement@26:8 safe []
+      `),
+    );
+  });
+
+  it('match: the subject, then a case per clause, irrefutable only for an always-matching pattern with no guard', async () => {
+    const source = String.raw`def f():
+    match g(), h():
+        case _:
+            pass
+        case x: pass
+        case a.b: pass
+        case (y) as z: pass
+        case (y,) as z: pass
+        case 1 | _: pass
+        case 1 | 2: pass
+        case x if k(): pass
+        case [x, *_]: pass
+        case Point(x=0): pass
+        case {"k": v}: pass
+        case 1, 2: pass
+        case (x): pass
+        case x as y: pass
+`;
+    expect(await shapesOf(source)).toEqual(
+      expected(`
+        |match match_statement@1:4 raises [g(); h()]
+        |case case_clause@2:8 raises [] irrefutable
+        |  pass pass_statement@3:12 safe []
+        |case case_clause@4:8 raises [] irrefutable
+        |  pass pass_statement@4:16 safe []
+        |case case_clause@5:8 raises []
+        |  pass pass_statement@5:18 safe []
+        |case case_clause@6:8 raises [] irrefutable
+        |  pass pass_statement@6:23 safe []
+        |case case_clause@7:8 raises []
+        |  pass pass_statement@7:24 safe []
+        |case case_clause@8:8 raises [] irrefutable
+        |  pass pass_statement@8:20 safe []
+        |case case_clause@9:8 raises []
+        |  pass pass_statement@9:20 safe []
+        |case case_clause@10:8 raises [k()]
+        |  pass pass_statement@10:23 safe []
+        |case case_clause@11:8 raises []
+        |  pass pass_statement@11:22 safe []
+        |case case_clause@12:8 raises []
+        |  pass pass_statement@12:25 safe []
+        |case case_clause@13:8 raises []
+        |  pass pass_statement@13:23 safe []
+        |case case_clause@14:8 raises []
+        |  pass pass_statement@14:19 safe []
+        |case case_clause@15:8 raises [] irrefutable
+        |  pass pass_statement@15:18 safe []
+        |case case_clause@16:8 raises [] irrefutable
+        |  pass pass_statement@16:21 safe []
+      `),
+    );
+  });
+});
+
+describe('methodBody(): the docstring, comments and damage', () => {
+  // The body's first statement, then `x = 1` at 2:4: what methodBody keeps.
+  const DOCSTRINGS = rows(String.raw`
+    """doc"""     ¦ dropped
+    u"doc"        ¦ dropped
+    R"doc"        ¦ dropped
+    "a" "b"       ¦ dropped
+    ("doc")       ¦ dropped
+    f"doc"        ¦ kept
+    F"doc"        ¦ kept
+    rf"doc"       ¦ kept
+    b"doc"        ¦ kept
+    Rb"doc"       ¦ kept
+    "a" f"b"      ¦ kept
+    "doc" + "x"   ¦ kept
+    ("a", "b")    ¦ kept
+  `);
+
+  it.each(DOCSTRINGS)('first statement %s is %s', async (first, verdict) => {
+    const kept = await onTree(`def f():\n    ${first ?? ''}\n    x = 1\n`, (root) =>
+      pythonStatements.methodBody(bodyOf(root, 'f'))?.map(at),
+    );
+    const tail = 'expression_statement@2:4';
+    expect(kept).toEqual(verdict === 'kept' ? ['expression_statement@1:4', tail] : [tail]);
+  });
+
+  // Review round two r9: a body of only a docstring reads as no statements, not as no tier.
+  it('a body of only a docstring has an empty statement list', async () => {
+    const kept = await onTree('def f():\n    """doc"""\n', (root) =>
+      pythonStatements.methodBody(bodyOf(root, 'f')),
+    );
+    expect(kept).toEqual([]);
+  });
+
+  it('keeps a string that is not the first statement, and drops comments everywhere', async () => {
+    const source = 'def f():\n    # lead\n    x = 1  # trail\n    # mid\n    "late"\n    # end\n';
+    expect(await shapesOf(source)).toEqual([
+      'assignment expression_statement@2:4 safe []',
+      'expression expression_statement@4:4 safe []',
+    ]);
+  });
+
+  it('gives no statement list for a body holding an ERROR or a zero-width node at any depth', async () => {
+    const source = [
+      'def damaged():',
+      '    x = [1,',
+      '    y = 2',
+      'def missing_block():',
+      '    if x:',
+      '    y = 1',
+      'def no_body():',
+      '    g(1',
+      '    return 2',
+      'def bad_header(a b):',
+      '    pass',
+      '',
+    ].join('\n');
+    expect(await shapesOf(source, 'damaged')).toEqual(['NO TIER']);
+    expect(await shapesOf(source, 'missing_block')).toEqual(['NO TIER']);
+    expect(await shapesOf(source, 'no_body')).toEqual(['NO TIER']);
+    expect(await shapesOf(source, 'bad_header')).toEqual(['pass pass_statement@10:4 safe []']);
+  });
+
+  it('statement() reads no comment, block or expression', async () => {
+    const source = 'def f():\n    # c\n    g()\n';
+    const read = await onTree(source, (root) => {
+      const fn = root.namedChildren[0];
+      const body = bodyOf(root, 'f');
+      const comment = fn?.namedChildren.find((child) => child.type === 'comment');
+      const call = body.namedChildren[0]?.namedChildren[0];
+      return [comment, body, call].map((node) =>
+        node === undefined ? 'absent' : pythonStatements.statement(node),
+      );
+    });
+    expect(read).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+/** Every Header's calls under `nodes`, statement bodies included. */
+function headerCalls(nodes: readonly SyntaxNode[], out: SyntaxNode[]): void {
+  for (const node of nodes) {
+    const shape = pythonStatements.statement(node);
+    if (shape === undefined) throw new Error(`unread ${at(node)}`);
+    const parts: { header: Header; body: readonly SyntaxNode[] }[] = [];
+    switch (shape.kind) {
+      case 'if':
+        parts.push(...shape.branches, { header: shape.branches[0].header, body: shape.orelse });
+        break;
+      case 'while':
+      case 'for':
+        parts.push(shape, { header: shape.header, body: shape.orelse });
+        break;
+      case 'with':
+        parts.push(shape);
+        break;
+      case 'try':
+        parts.push(shape, ...shape.handlers, { header: shape.header, body: shape.orelse });
+        if (shape.final !== undefined) parts.push(shape.final);
+        break;
+      case 'match':
+        parts.push({ header: shape.header, body: [] }, ...shape.cases);
+        break;
+      default:
+        parts.push({ header: shape.header, body: [] });
+    }
+    const seen = new Set<Header>();
+    for (const { header, body } of parts) {
+      if (!seen.has(header)) out.push(...header.calls);
+      seen.add(header);
+      headerCalls(body, out);
+    }
+  }
+}
+
+describe('calls against Pass B (decisions 220, 231: every CALL running the body may evaluate, exactly once)', () => {
+  it('every CALL of the METHOD is one header call, but those no statement runs', async () => {
+    const source = String.raw`def f(a):
+    """doc"""
+    x: g1() = h1()
+    type T = g2()
+    y = [h2(i) for i in h3() if h4(i)]
+    z = (g3(i) for i in h5() for j in g4(i) if g5(j))
+    w = lambda b=h6(): g6()
+    if h7() and h8(): h9()
+    elif h10(): pass
+    for i in h11(): h12()
+    while h13(): break
+    with h14() as v: h15()
+    try: h16()
+    except h17(): h18()
+    finally: h19()
+    match h20():
+        case _ if h21(): h22()
+    assert h23(), h24()
+    del a[h25()]
+    return h26(lambda: g7())
+    def inner(q=n1()): n2()
+    class K(n3()): n4()
+`;
+    const { callTexts, passB } = await onTree(source, (root) => {
+      const calls: SyntaxNode[] = [];
+      headerCalls(pythonStatements.methodBody(bodyOf(root, 'f')) ?? [], calls);
+      const outcome = createExtractor().extract({
+        path: MAIN,
+        grammarId: 'python',
+        root,
+        revision_id: REVISION,
+        lineCount: 22,
+      });
+      if (outcome.kind !== 'ok') throw new Error(outcome.kind);
+      const lines = source.split('\n');
+      const textOf = (r: { startRow: number; startColumn: number; endColumn: number }) =>
+        (lines[r.startRow] ?? '').slice(r.startColumn, r.endColumn);
+      const passBCalls = outcome.file.nodes.filter((node) => node.label === 'CALL');
+      return {
+        callTexts: calls.map((call) => call.text),
+        passB: passBCalls.map((node) => textOf(node.range)),
+      };
+    });
+    expect(new Set(callTexts).size).toBe(callTexts.length);
+    expect(callTexts.filter((text) => !passB.includes(text))).toEqual([]);
+    expect(passB.filter((text) => !callTexts.includes(text)).toSorted()).toEqual([
+      'g1()',
+      'g2()',
+      'g3(i)',
+      'g4(i)',
+      'g5(j)',
+      'g6()',
+      'g7()',
+    ]);
+    expect(callTexts.length).toBe(26);
+  });
+});
+
+// Post-implementation gap tests (SPRINT step 6): each closes a sabotage survivor of the L2a hook. The
+// expected values come from CPython and the doc comments, not from the implementation.
+describe('sabotage gaps (post-implementation)', () => {
+  // Survivor #2: a raw string's backslash is content, so r"\<newline>" is '\\\n' and true.
+  it('a raw string holding a backslash-newline is a true condition', async () => {
+    expect(await shapesOf('def f():\n    if r"\\\n": pass\n')).toEqual([
+      'if if_statement@1:4 safe [] truth=true',
+      '  pass pass_statement@2:3 safe []',
+    ]);
+  });
+
+  // Survivor #13: an except value with `as` is judged by its expression, not the as_pattern.
+  it('except 1 as e is judged by the literal before as', async () => {
+    const source = 'def f():\n    try:\n        pass\n    except 1 as e:\n        pass\n';
+    expect(await shapesOf(source)).toEqual([
+      'try try_statement@1:4 safe []',
+      '  pass pass_statement@2:8 safe []',
+      'except except_clause@3:4 safe []',
+      '  pass pass_statement@4:8 safe []',
+    ]);
+  });
+
+  // Survivor #16: an annotated assignment evaluates its target (PEP 526), never its annotation.
+  it('an annotated attribute target evaluates its calls, the annotation none', async () => {
+    expect(await shapesOf('def f():\n    g().x: k() = h()\n')).toEqual([
+      'ann_assignment expression_statement@1:4 raises [g(); h()]',
+    ]);
+  });
+
+  // Survivor #18: only the doc's patterns are irrefutable; a sequence, class or mapping pattern can
+  // fail to match even when what it holds is a capture or `_`.
+  it('a sequence, class or mapping pattern is refutable', async () => {
+    const source =
+      'def f():\n    match s:\n        case [x]: pass\n        case Point(): pass\n' +
+      '        case [_]: pass\n        case {**r}: pass\n        case str(x): pass\n';
+    expect(await shapesOf(source)).toEqual([
+      'match match_statement@1:4 raises []',
+      'case case_clause@2:8 raises []',
+      '  pass pass_statement@2:18 safe []',
+      'case case_clause@3:8 raises []',
+      '  pass pass_statement@3:22 safe []',
+      'case case_clause@4:8 raises []',
+      '  pass pass_statement@4:18 safe []',
+      'case case_clause@5:8 raises []',
+      '  pass pass_statement@5:20 safe []',
+      'case case_clause@6:8 raises []',
+      '  pass pass_statement@6:21 safe []',
+    ]);
+  });
+
+  // Survivor #25: the grammar reads an assignment starting `type(` as a type alias; CPython parses an
+  // assignment that calls `type`. No shape states that truthfully, so the statement is unread.
+  it('an assignment the grammar misreads as a type alias is unread, a real alias is read', async () => {
+    expect(
+      await shapesOf('def f():\n    type(x).y = z\n    type(x)[0] = 1\n    type X = int\n'),
+    ).toEqual([
+      'UNREAD type_alias_statement@1:4',
+      'UNREAD type_alias_statement@2:4',
+      'type_alias type_alias_statement@3:4 raises []',
+    ]);
+  });
+});

@@ -616,6 +616,15 @@ describe('the statement tier (decision 220)', () => {
     expect(hasCall).toMatch(/generator expression[^.]*has none/);
   });
 
+  // L2a, controller decision 231: HAS_CALL has the CFG's may-semantics, and a call no statement runs has none.
+  test('the HAS_CALL doc states decision 231: running the statement may evaluate the call', () => {
+    const hasCall = edgeSpec('HAS_CALL')?.doc ?? '';
+    expect(hasCall).toContain('decision 231');
+    expect(hasCall).toMatch(/an and\/or operand, a ternary arm or a comprehension counts/);
+    expect(hasCall).toMatch(/local variable annotation[^.]*has none/);
+    expect(hasCall).toMatch(/type alias value[^.]*has none/);
+  });
+
   test('JUMP_TARGET, BLOCK and the expression tier stay out; SWITCH, DO, GOTO and ELSE are no control_structure_type (decision 220 (3))', () => {
     for (const name of ['JUMP_TARGET', 'JUMP_LABEL', 'BLOCK', 'IDENTIFIER', 'LITERAL', 'LOCAL']) {
       expect([name, nodeSpec(name)]).toEqual([name, undefined]);
