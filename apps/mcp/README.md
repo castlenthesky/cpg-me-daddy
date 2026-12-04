@@ -4,17 +4,30 @@ The MCP stdio server: up to 12 read-only tools that let agents query the graph i
 (contract C-MCP in `docs/outline/05-contracts.yaml`).
 
 ```sh
-bun run build                          # builds apps/mcp/dist with everything else
+bun install --frozen-lockfile
+bun run build:native --if-missing      # the Rust parser addon the code tier needs
+bunx tsc -b                            # builds apps/mcp/dist with everything else
 node apps/mcp/dist/main.js --workspace <dir> [--config <file>]
 ```
+
+Build the parser addon first. Without it the engine indexes only the filesystem tier and says
+nothing, so `find_symbol` would report every name absent.
 
 `--workspace` is required: a host's working directory is rarely the workspace. The store is the one
 the workspace's `cpg.config.yaml` names (`consumers.store`): memory indexes the workspace and keeps
 watching it; falkor opens a read-only session on an index `cpg index` wrote. The server reads only
 that workspace and its config, and sends nothing off the machine.
 
-Tools so far (U10.1 part 1a): `graph_status`. Every result is one JSON envelope with `status`,
-`partial`, `stale_nodes`, `truncated` and `cursor`.
+Tools so far (U10.1 parts 1a and 1b.1):
+
+- `graph_status`: the graph's state, store, engine and counts. Call it first.
+- `find_symbol`: declarations by name (exact, ignoring case, prefix, substring) or exact fqn, with
+  kind, exported_only and path filters. A name the graph does not declare gives no rows.
+
+Every result is one JSON envelope with `status`, `partial`, `stale_nodes`, `truncated` and `cursor`.
+An answer in rows is paged: at most `limit` rows and about 8,000 tokens a page. To continue, pass
+the `cursor` back with the same arguments; if the graph changed in between, the cursor is refused
+(`cursor-stale`) rather than continued on a different answer.
 
 ## Connect Claude Code
 
@@ -35,4 +48,4 @@ or, in a project's `.mcp.json`:
 }
 ```
 
-Then ask: "what is the state of the cpg graph?"
+Then ask: "what is the state of the cpg graph?", or "where is `<name>` declared?"
