@@ -97,7 +97,7 @@ const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
     ...TYPE_MEMBER_NODE_TYPES,
     'variable_declaration',
   ),
-  CALL: declaredNotEmitted('TypeScript/TSX call extraction lands in sprint 87', 'BMO-45'),
+  CALL: declaredNotEmitted('TypeScript/TSX call extraction lands in sprint 88', 'BMO-45'),
   IMPORT: emits('import_statement', 'export_statement'),
   SYMBOL: emits('program', ...DECLARED_NODE_TYPES),
   COMMUNITY: notMine('analysis-pass'),
@@ -111,8 +111,8 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   DECLARES: emits(...DECLARED_NODE_TYPES, 'import_statement'),
   HAS_PARAM: emits(...FUNCTION_LIKE_NODE_TYPES),
   DEFINES: emits('program', ...DECLARED_NODE_TYPES),
-  CALLS: declaredNotEmitted('TypeScript/TSX call edges land in sprint 87', 'BMO-45'),
-  IN_SCOPE: declaredNotEmitted('TypeScript/TSX call scope edges land in sprint 87', 'BMO-45'),
+  CALLS: declaredNotEmitted('TypeScript/TSX call edges land in sprint 88', 'BMO-45'),
+  IN_SCOPE: declaredNotEmitted('TypeScript/TSX call scope edges land in sprint 88', 'BMO-45'),
   IMPORTS: notMine('resolve-pass'),
   INHERITS_FROM: notMine('resolve-pass'),
   MEMBER_OF: notMine('analysis-pass'),
@@ -121,7 +121,7 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   TARGETS: notMine('analysis-pass'),
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: declaredNotEmitted(
-    'TypeScript/TSX reaching-definition edges land in sprint 87',
+    'TypeScript/TSX reaching-definition edges land in sprint 88',
     'BMO-45',
   ),
   SOURCE_FILE: notMine('filesystem-tier'),
@@ -175,16 +175,16 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     ['statement_block'],
     'Block-nested declarations not descended',
   ),
-  gap('decorator', ['decorator'], 'Range included on declaration; calls land in sprint 87'),
+  gap('decorator', ['decorator'], 'Range included on declaration; calls land in sprint 88'),
   gap('doc comment', ['comment'], 'Sibling outside declaration subtree', 'C-PARSE Q4'),
-  gap('class heritage', ['class_heritage'], 'Base ref sites land in sprint 87'),
+  gap('class heritage', ['class_heritage'], 'Base ref sites land in sprint 88'),
   gap(
     'interface heritage',
     ['extends_type_clause'],
     'Interface extends clauses emit no base ref sites',
     'decision 211',
   ),
-  gap('call site', ['call_expression', 'new_expression'], 'Call sites land in sprint 87'),
+  gap('call site', ['call_expression', 'new_expression'], 'Call sites land in sprint 88'),
   gap(
     'import in a namespace, module or ambient block',
     ['import_statement', 'export_statement', 'import_alias'],
@@ -251,7 +251,8 @@ function moduleName(path: WorkspacePath): string {
  * named node, so it is not seen (as in `classify`).
  */
 function stripTypeAnnotation(node: SyntaxNode | null): string | undefined {
-  return node === null ? undefined : node.text.replace(/^:\s*/, '');
+  if (node === null || collectSyntaxErrors(node, undefined).length > 0) return undefined;
+  return node.text.replace(/^:\s*/, '');
 }
 
 /** A property value string, or `undefined` when absent or containing U+0000 (decision 115, I19). */
