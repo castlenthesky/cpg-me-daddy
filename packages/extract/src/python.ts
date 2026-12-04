@@ -52,6 +52,15 @@ const notMine = (
 const declaredNotEmitted = (reason: string, trackingId: string): Disposition =>
   Object.freeze({ state: 'declared-not-emitted', reason, trackingId });
 
+/** Controller decision 235.2, until Pass B walks nested bodies (a later decision). */
+const NESTED_DEFINITION_GAP = Object.freeze({
+  construct: 'nested def or class statement',
+  nodeTypes: Object.freeze(['function_definition', 'class_definition', 'decorated_definition']),
+  reason:
+    "A def or class statement in a METHOD body runs its decorators, defaults, annotations, bases and keywords at once, and a nested class its own body, but Pass B walks no nested def or class, so those calls have no CALL node. Counted with Python's ast over the walked METHODs: yggdrasil 37 header calls and 0 in a class body, the stdlib 29 and 1.",
+  trackingId: 'BMO-159',
+});
+
 const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
   contractVersion: EXTRACT_CONTRACT_VERSION,
   grammarId: 'python',
@@ -133,6 +142,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     POST_DOMINATE: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
     CDG: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
   }),
+  gaps: Object.freeze([NESTED_DEFINITION_GAP]),
 });
 
 /**
@@ -1827,15 +1837,9 @@ function exceptValues(clause: SyntaxNode): SyntaxNode[] {
   return clause.namedChildren.filter((child) => child.type !== 'block' && child.type !== 'comment');
 }
 
-/** An `as_pattern` value is judged by its expression, its first named child. */
-function literalSubject(node: SyntaxNode): SyntaxNode {
-  return node.type === 'as_pattern' ? (node.namedChildren[0] ?? node) : node;
-}
-
+/** Decision 235.1: any except value can raise, a literal included; a bare `except:` cannot. */
 function exceptMayRaise(clause: SyntaxNode): boolean {
-  const values = exceptValues(clause);
-  if (values.length === 0) return false;
-  return values.some((value) => !isLiteral(literalSubject(value)));
+  return exceptValues(clause).length > 0;
 }
 
 /** `except *E` and `except* E`: the text after `except` and any whitespace starts with `*`. */

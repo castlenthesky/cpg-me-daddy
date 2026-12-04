@@ -1,11 +1,70 @@
 // The statement-level CFG of one METHOD body (CPG layers phase 2, BMO-159; ND-14, controller decisions
 // 220, 231 and 235). Pure: no I/O, no graph write. Nothing in the extractor calls it yet (L2c does).
 
+import { CFG_KIND } from '@cpg/model';
 import type { SyntaxNode } from '../contract';
-import type { MethodCfg, StatementHook } from './types';
+import type {
+  CfgEdge,
+  CfgKind,
+  CfgNode,
+  ControlStructureType,
+  Header,
+  MethodCfg,
+  StatementHook,
+  StatementShape,
+} from './types';
+
+type Headed = Exclude<CfgNode, { readonly label: 'METHOD' | 'METHOD_RETURN' }>;
+
+/** One way control leaves a node, linked later as an edge of `kind`. */
+interface Pair {
+  readonly from: number;
+  readonly kind: CfgKind;
+}
+
+type Way = 'exception' | 'return' | 'break' | 'continue';
+
+interface Ways {
+  exception: boolean;
+  return: boolean;
+  break: boolean;
+  continue: boolean;
+  normal: boolean;
+}
+
+/** A node, a with's collector, or a finally that records which way entered. */
+type Dest =
+  | { readonly type: 'node'; readonly index: number }
+  | { readonly type: 'collect'; readonly pairs: Pair[] }
+  | { readonly type: 'finally'; readonly index: number; readonly way: Way; readonly ways: Ways };
+
+/** Targets of one region. `brk` and `cont` exist only inside a loop. */
+interface Ctx {
+  readonly exc: readonly Dest[];
+  readonly raise: readonly Dest[];
+  readonly ret: readonly Dest[];
+  readonly brk?: readonly Dest[];
+  readonly cont?: readonly Dest[];
+}
+
+const KIND_RANK = new Map<CfgKind, number>(CFG_KIND.map((kind, index) => [kind, index]));
+const pair = (from: number, kind: CfgKind): Pair => ({ from, kind });
+const ctrl = (type: ControlStructureType, header: Header): Headed => ({
+  label: 'CONTROL_STRUCTURE',
+  type,
+  header,
+});
+const startOf = (node: CfgNode): number => ('header' in node ? node.header.node.startIndex : 0);
+const noWays = (): Ways => ({
+  exception: false,
+  return: false,
+  break: false,
+  continue: false,
+  normal: false,
+});
 
 /**
- * SEAT (CPG layers phase 2): `body`'s CFG through `hook`; `undefined` when `hook.methodBody(body)` is
+ * REAL (CPG layers phase 2): `body`'s CFG through `hook`; `undefined` when `hook.methodBody(body)` is
  * undefined (a damaged body) or `hook.statement` cannot read a statement at any depth: no statement
  * tier rather than a guessed one (reading 3.5).
  *
@@ -56,7 +115,300 @@ import type { MethodCfg, StatementHook } from './types';
  *   the last case's `(CASE, false)` unless it is irrefutable.
  */
 export function buildMethodCfg(body: SyntaxNode, hook: StatementHook): MethodCfg | undefined {
-  void body;
-  void hook;
-  throw new Error('SEAT: buildMethodCfg (CPG layers phase 2, BMO-159)');
+  const statements = hook.methodBody(body);
+  if (statements === undefined) return undefined;
+
+  const nodes: CfgNode[] = [{ label: 'METHOD' }, { label: 'METHOD_RETURN' }];
+  const edges: CfgEdge[] = [];
+  const seen = new Set<string>();
+  let failed = false;
+  const exit: Dest = { type: 'node', index: 1 };
+  const root: Ctx = { exc: [], raise: [exit], ret: [exit] };
+
+  const addEdge = (from: number, to: number, kind: CfgKind): void => {
+    const key = `${String(from)}\0${String(to)}\0${kind}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    edges.push({ from, to, kind });
+  };
+  const link = (pairs: readonly Pair[], index: number): void => {
+    for (const item of pairs) addEdge(item.from, index, item.kind);
+  };
+  /** A node edge is stored; a collector records the pair; a finally records the way in. */
+  const deliver = (from: number, kind: CfgKind, dest: Dest): void => {
+    if (dest.type === 'collect') {
+      dest.pairs.push({ from, kind });
+      return;
+    }
+    addEdge(from, dest.index, kind);
+    if (dest.type === 'finally') dest.ways[dest.way] = true;
+  };
+  const emit = (pairs: readonly Pair[], dests: readonly Dest[]): void => {
+    for (const item of pairs) for (const dest of dests) deliver(item.from, item.kind, dest);
+  };
+  const tie = (
+    index: number,
+    header: Header,
+    frontier: readonly Pair[],
+    exc: readonly Dest[],
+  ): void => {
+    link(frontier, index);
+    if (header.raises) emit([pair(index, 'exception')], exc);
+  };
+  const spawn = (node: Headed, frontier: readonly Pair[], exc: readonly Dest[]): number => {
+    const index = nodes.length;
+    nodes.push(node);
+    tie(index, node.header, frontier, exc);
+    return index;
+  };
+  const push = (node: Headed): number => {
+    nodes.push(node);
+    return nodes.length - 1;
+  };
+
+  /** `exc`, `raise` and `ret` lead to the FINALLY; `brk` and `cont` only when the outer context has them. */
+  const finallyContext = (outer: Ctx, index: number, ways: Ways): Ctx => {
+    const lead = (way: Way): Dest => ({ type: 'finally', index, way, ways });
+    return {
+      exc: [lead('exception')],
+      raise: [lead('exception')],
+      ret: [lead('return')],
+      ...(outer.brk !== undefined ? { brk: [lead('break')] } : {}),
+      ...(outer.cont !== undefined ? { cont: [lead('continue')] } : {}),
+    };
+  };
+
+  function buildList(stmts: readonly SyntaxNode[], frontier: readonly Pair[], ctx: Ctx): Pair[] {
+    let incoming = frontier;
+    for (const stmt of stmts) {
+      if (failed) return [];
+      const shape = hook.statement(stmt);
+      if (shape === undefined) {
+        failed = true;
+        return [];
+      }
+      incoming = buildShape(shape, incoming, ctx);
+    }
+    return [...incoming];
+  }
+
+  /** A straight node: linked from the frontier, out `(it, next)`. `exc` is where a raise goes. */
+  const straight = (node: Headed, frontier: readonly Pair[], exc: readonly Dest[]): Pair[] => [
+    pair(spawn(node, frontier, exc), 'next'),
+  ];
+
+  function buildIf(
+    shape: Extract<StatementShape, { kind: 'if' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const outs: Pair[] = [];
+    let incoming = frontier;
+    for (const [i, branch] of shape.branches.entries()) {
+      const index = spawn(ctrl('IF', branch.header), incoming, ctx.exc);
+      outs.push(
+        ...buildList(branch.body, branch.truth === false ? [] : [pair(index, 'true')], ctx),
+      );
+      const last = i === shape.branches.length - 1;
+      const falseEdge = branch.truth === true ? [] : [pair(index, 'false')];
+      if (last) outs.push(...buildList(shape.orelse, falseEdge, ctx));
+      else incoming = falseEdge;
+    }
+    return outs;
+  }
+
+  /** A FOR has no truth: `true` an item, `false` none left. */
+  function buildLoop(
+    shape: Extract<StatementShape, { kind: 'while' | 'for' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const index = spawn(
+      ctrl(shape.kind === 'while' ? 'WHILE' : 'FOR', shape.header),
+      frontier,
+      ctx.exc,
+    );
+    const truth = shape.kind === 'while' ? shape.truth : undefined;
+    const breaks: Pair[] = [];
+    const bodyOut = buildList(shape.body, truth === false ? [] : [pair(index, 'true')], {
+      ...ctx,
+      brk: [{ type: 'collect', pairs: breaks }],
+      cont: [{ type: 'node', index }],
+    });
+    link(bodyOut, index);
+    const leaves = truth === true ? [] : [pair(index, 'false')];
+    return [...buildList(shape.orelse, leaves, ctx), ...breaks];
+  }
+
+  function buildWith(
+    header: Header,
+    suite: readonly SyntaxNode[],
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const index = spawn(ctrl('WITH', header), frontier, ctx.exc);
+    const collected: Pair[] = [];
+    const collector: Dest = { type: 'collect', pairs: collected };
+    const bodyOut = buildList(suite, [pair(index, 'next')], {
+      ...ctx,
+      exc: [collector, ...ctx.exc],
+      raise: [collector, ...ctx.raise],
+    });
+    return [...bodyOut, ...collected];
+  }
+
+  function buildTry(
+    shape: Extract<StatementShape, { kind: 'try' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const index = spawn(ctrl('TRY', shape.header), frontier, ctx.exc);
+    const catches = shape.handlers.map((handler) => push(ctrl('CATCH', handler.header)));
+    const final = shape.final;
+    const finallyAt = final === undefined ? undefined : push(ctrl('FINALLY', final.header));
+    const ways = noWays();
+    const base = finallyAt === undefined ? ctx : finallyContext(ctx, finallyAt, ways);
+    const first = catches[0];
+    const caught: Dest | undefined =
+      first === undefined ? undefined : { type: 'node', index: first };
+    const bodyCtx: Ctx = caught === undefined ? base : { ...base, exc: [caught], raise: [caught] };
+    const bodyOut = buildList(shape.body, [pair(index, 'next')], bodyCtx);
+    const handlerOuts: Pair[] = [];
+    for (const [i, handler] of shape.handlers.entries()) {
+      const catchAt = catches[i];
+      if (catchAt === undefined) continue;
+      tie(catchAt, handler.header, [], base.exc);
+      const handlerOut = buildList(handler.body, [pair(catchAt, 'true')], base);
+      handlerOuts.push(...handlerOut);
+      const onward = [
+        ...(handler.catchAll ? [] : [pair(catchAt, 'false')]),
+        ...(shape.star ? handlerOut : []),
+      ];
+      const next = catches[i + 1];
+      if (next !== undefined) link(onward, next);
+      else emit(onward, base.raise);
+    }
+    const normal = [...buildList(shape.orelse, bodyOut, base), ...handlerOuts];
+    if (finallyAt === undefined || final === undefined) return normal;
+    tie(finallyAt, final.header, [], ctx.exc);
+    if (normal.length > 0) {
+      link(normal, finallyAt);
+      ways.normal = true;
+    }
+    const finOut = buildList(final.body, [pair(finallyAt, 'next')], ctx);
+    if (ways.exception) emit(finOut, ctx.raise);
+    if (ways.return) emit(finOut, ctx.ret);
+    if (ways.break && ctx.brk !== undefined) emit(finOut, ctx.brk);
+    if (ways.continue && ctx.cont !== undefined) emit(finOut, ctx.cont);
+    return ways.normal ? finOut : [];
+  }
+
+  function buildMatch(
+    shape: Extract<StatementShape, { kind: 'match' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const index = spawn(ctrl('MATCH', shape.header), frontier, ctx.exc);
+    const outs: Pair[] = [];
+    let incoming: readonly Pair[] = [pair(index, 'next')];
+    for (const [i, item] of shape.cases.entries()) {
+      const caseAt = spawn(ctrl('CASE', item.header), incoming, ctx.exc);
+      outs.push(...buildList(item.body, [pair(caseAt, 'true')], ctx));
+      const last = i === shape.cases.length - 1;
+      const falseEdge = item.irrefutable ? [] : [pair(caseAt, 'false')];
+      if (last) outs.push(...falseEdge);
+      else incoming = falseEdge;
+    }
+    return outs;
+  }
+
+  function buildShape(shape: StatementShape, frontier: readonly Pair[], ctx: Ctx): Pair[] {
+    switch (shape.kind) {
+      case 'statement':
+        return straight(
+          { label: 'STATEMENT', type: shape.type, header: shape.header },
+          frontier,
+          shape.type === 'assert' ? ctx.raise : ctx.exc,
+        );
+      case 'import':
+        return straight({ label: 'IMPORT', header: shape.header }, frontier, ctx.exc);
+      case 'return': {
+        const index = spawn({ label: 'RETURN', header: shape.header }, frontier, ctx.exc);
+        emit([pair(index, 'next')], ctx.ret);
+        return [];
+      }
+      case 'throw': {
+        const index = push(ctrl('THROW', shape.header));
+        link(frontier, index);
+        emit([pair(index, 'exception')], ctx.raise);
+        return [];
+      }
+      case 'break':
+      case 'continue': {
+        const index = spawn(
+          ctrl(shape.kind === 'break' ? 'BREAK' : 'CONTINUE', shape.header),
+          frontier,
+          ctx.exc,
+        );
+        const dests = shape.kind === 'break' ? ctx.brk : ctx.cont;
+        if (dests !== undefined) emit([pair(index, 'next')], dests);
+        return [];
+      }
+      case 'if':
+        return buildIf(shape, frontier, ctx);
+      case 'while':
+      case 'for':
+        return buildLoop(shape, frontier, ctx);
+      case 'with':
+        return buildWith(shape.header, shape.body, frontier, ctx);
+      case 'try':
+        return buildTry(shape, frontier, ctx);
+    }
+    return buildMatch(shape, frontier, ctx);
+  }
+
+  const out = buildList(statements, [pair(0, 'next')], root);
+  if (failed) return undefined;
+  link(out, 1);
+  return arrange(nodes, edges);
+}
+
+/** `[0]` METHOD, `[1]` METHOD_RETURN, then header starts; edges by from, to, then CFG_KIND. */
+function arrange(nodes: readonly CfgNode[], edges: readonly CfgEdge[]): MethodCfg {
+  const sorted = nodes.slice(0, 2);
+  const remap = nodes.map((_, index) => index);
+  const tail = nodes.slice(2).map((node, offset) => ({ node, old: offset + 2 }));
+  tail.sort((a, b) => startOf(a.node) - startOf(b.node));
+  for (const item of tail) {
+    remap[item.old] = sorted.length;
+    sorted.push(item.node);
+  }
+  const ordered: CfgEdge[] = [];
+  for (const edge of edges) {
+    const from = remap[edge.from];
+    const to = remap[edge.to];
+    if (from !== undefined && to !== undefined) ordered.push({ from, to, kind: edge.kind });
+  }
+  ordered.sort(
+    (a, b) =>
+      a.from - b.from || a.to - b.to || (KIND_RANK.get(a.kind) ?? 0) - (KIND_RANK.get(b.kind) ?? 0),
+  );
+  const next: number[][] = sorted.map(() => []);
+  for (const edge of ordered) next[edge.from]?.push(edge.to);
+  const reach = new Set<number>([0]);
+  const stack = [0];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === undefined) break;
+    for (const to of next[current] ?? []) {
+      if (reach.has(to)) continue;
+      reach.add(to);
+      stack.push(to);
+    }
+  }
+  const unreachable: number[] = [];
+  for (let index = 0; index < sorted.length; index += 1) {
+    if (!reach.has(index)) unreachable.push(index);
+  }
+  return { nodes: sorted, edges: ordered, unreachable };
 }
