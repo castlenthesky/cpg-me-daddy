@@ -483,6 +483,14 @@ describe('classes (decision 201(a))', () => {
       cls('render', { name: 'render', signature: 'render(): void', params_count: 0 }),
       cls('render:1', { name: 'render', signature: 'render(x?: number): void', params_count: 1 }),
       param('Shape.render.x', { name: 'x', ordinal: 0, type_text: 'number' }),
+      // Sprint 88a (decision 224(b)): the constructor's `super()` is a bare call of `super`, after
+      // every declaration (Pass B runs after Pass A, I21).
+      {
+        id: 'file:main.ts:CALL:Shape.constructor:0',
+        callee_name: 'super',
+        args_count: 0,
+        kind: 'call',
+      },
     ]);
   });
 
@@ -523,6 +531,8 @@ describe('classes (decision 201(a))', () => {
     ]);
   });
 
+  // Sprint 88a (decision 224(a)): each decorator is a CALL of kind decorator in `$root`, ranged over the
+  // whole decorator (typescript-calls.test.ts holds the decorator forms).
   it('a decorated class spans its decorator; an unexported class is not exported', async () => {
     const file = await extract('@Component({})\nexport class Card {}\n@sealed class Plain {}\n');
     expect(nodes(file)).toEqual([
@@ -541,10 +551,19 @@ describe('classes (decision 201(a))', () => {
         exported: false,
         structural: true,
       },
+      {
+        id: 'file:main.ts:CALL:$root:0',
+        callee_name: 'Component',
+        args_count: 1,
+        kind: 'decorator',
+      },
+      { id: 'file:main.ts:CALL:$root:1', callee_name: 'sealed', args_count: 0, kind: 'decorator' },
     ]);
     expect(ranges(file).slice(1)).toEqual([
       'file:main.ts:TYPE_DECL:Card 1:0-2:20 2:13-2:17',
       'file:main.ts:TYPE_DECL:Plain 3:0-3:22 3:14-3:19',
+      'file:main.ts:CALL:$root:0 1:0-1:14',
+      'file:main.ts:CALL:$root:1 3:0-3:7',
     ]);
   });
 
@@ -1118,20 +1137,33 @@ describe("C-EXTRACT's invariants on a TypeScript tree", () => {
     ]);
   });
 
-  // Sprint 85 (decision 203(a)): imports are IMPORTs with one import ref site per bound name; calls
-  // still give no CALL, CALLS, IN_SCOPE or call ref site (sprint 88), and no IMPORTS edge (the
-  // resolver's, I11). typescript-imports.test.ts holds the import forms one by one.
-  it('calls give no CALL, CALLS or call ref site; imports give IMPORTs and import sites, no IMPORTS (I11, I12)', async () => {
+  // Sprint 85 (decision 203(a)): imports are IMPORTs with one import ref site per bound name, and no
+  // IMPORTS edge (the resolver's, I11). typescript-imports.test.ts holds the import forms one by one.
+  // Sprint 88a (decisions 224, 227): each call is a CALL IN_SCOPE its METHOD or the MODULE, with a
+  // call site at its last name segment (I20) and, on a name chain, receiver sites declined
+  // receiver-unknown (I12); no CALLS edge, not even to the same file's `f` (the resolver's, 88b).
+  it('calls give CALLs, IN_SCOPE and call sites, no CALLS; imports give IMPORTs and import sites, no IMPORTS (I11, I12)', async () => {
     const file = await extract(
       "import { x } from './x';\nimport * as y from 'y';\nexport function f() {\n  return x(1) + y.z();\n}\nf();\n",
     );
-    expect(file.nodes.map((n) => n.label)).toEqual(['MODULE', 'METHOD', 'IMPORT', 'IMPORT']);
+    expect(file.nodes.map((n) => n.label)).toEqual([
+      'MODULE',
+      'METHOD',
+      'IMPORT',
+      'IMPORT',
+      'CALL',
+      'CALL',
+      'CALL',
+    ]);
     expect(edges(file)).toEqual([
       `DECLARES ${MOD} -> file:main.ts:IMPORT:$root:0`,
       `DECLARES ${MOD} -> file:main.ts:IMPORT:$root:1`,
       `DECLARES ${MOD} -> file:main.ts:METHOD:f`,
       'DEFINES file:main.ts:METHOD:f -> `main.ts`/f().',
       `DEFINES ${MOD} -> \`main.ts\`/`,
+      `IN_SCOPE file:main.ts:CALL:$root:0 -> ${MOD}`,
+      'IN_SCOPE file:main.ts:CALL:f:0 -> file:main.ts:METHOD:f',
+      'IN_SCOPE file:main.ts:CALL:f:1 -> file:main.ts:METHOD:f',
     ]);
     // `x` is a named import, its site at the name (I20); `* as y` binds the whole module, its site at
     // the module string (2:19), its name part the module as written.
@@ -1155,6 +1187,44 @@ describe("C-EXTRACT's invariants on a TypeScript tree", () => {
         position: { row: 1, column: 19 },
         nameParts: ['y'],
         importBinding: { module: 'y', relativeDepth: 0, local: 'y' },
+      },
+      // Line 4 is `  return x(1) + y.z();`: x at 9, y at 16, z at 18; line 6's `f` at 0.
+      {
+        id: 'file:main.ts:CALL:f:0',
+        nodeId: 'file:main.ts:CALL:f:0',
+        filePath: 'main.ts',
+        kind: 'call',
+        scope: 'file:main.ts:METHOD:f',
+        position: { row: 3, column: 9 },
+        nameParts: ['x'],
+      },
+      {
+        id: 'file:main.ts:CALL:f:1',
+        nodeId: 'file:main.ts:CALL:f:1',
+        filePath: 'main.ts',
+        kind: 'call',
+        scope: 'file:main.ts:METHOD:f',
+        position: { row: 3, column: 18 },
+        nameParts: ['y', 'z'],
+      },
+      ...(['receiver', 'receiver-type'] as const).map((kind) => ({
+        id: `file:main.ts:CALL:f:1#${kind === 'receiver' ? 'recv' : 'type'}`,
+        nodeId: 'file:main.ts:CALL:f:1',
+        filePath: 'main.ts',
+        kind,
+        scope: 'file:main.ts:METHOD:f',
+        position: { row: 3, column: 16 },
+        nameParts: ['y'],
+        declined: 'receiver-unknown',
+      })),
+      {
+        id: 'file:main.ts:CALL:$root:0',
+        nodeId: 'file:main.ts:CALL:$root:0',
+        filePath: 'main.ts',
+        kind: 'call',
+        scope: '$root',
+        position: { row: 5, column: 0 },
+        nameParts: ['f'],
       },
     ]);
   });
@@ -1910,11 +1980,13 @@ describe('a damaged declaration leaves an UNKNOWN (controller decision 215)', ()
     ]);
   });
 
+  // Sprint 88a (decision 224(a)): a's value `new Map()` is a CALL, after Pass A's nodes.
   it('a MISSING node is a zero-width UNKNOWN; a header (all of a type alias) is in its TYPE_DECL', async () => {
     expect(await shapeOf('const a: Map<, > = new Map();\n')).toEqual([
       'MODULE:$root',
       'MEMBER:a',
       'UNKNOWN:$root:0 1:13-1:13',
+      'CALL:$root:0',
     ]);
     expect(await shapeOf('class F extends G<,> {\n  m() {}\n}\n')).toEqual([
       'MODULE:$root',

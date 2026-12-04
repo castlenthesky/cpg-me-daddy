@@ -18,9 +18,16 @@
 # 10 `{ draft as }`: the alias is MISSING, so no binding and no IMPORT (Python's rule, sprint 42 S42-7).
 # 11 `export type * from`: the pinned grammar reads `type` as an ERROR; no IMPORT (decision 105).
 # 12-14 a namespace block: not descended, so its import alias gives nothing (decision 203(c)).
-# 16-19 an exported function; its body's calls are sprint 88's.
+# 16-19 an exported function. Sprint 88a (U6b.2a, controller decisions 224, 227): its body's calls,
+#    numbered in pre-order in their region (decision 92), each IN_SCOPE its METHOD: line 17 `persist`
+#    then its argument `load` (a call inside a call is its own CALL), line 18 `path.join`, whose
+#    receiver_text is `path`. No CALLS line: TypeScript writes none from extract (decision 224), and
+#    no REACHING_DEF (sprint 88a2).
 # view.tsx (the tsx grammar): a default plus a named import, a type-only import, and
-# `export { default as Button } from`: one binding written with `as`, so alias=Button.
+# `export { default as Button } from`: one binding written with `as`, so alias=Button. Sprint 88a:
+# line 6 `useState(false)` is a CALL; on line 7 the JSX element `<ul ...>` is no CALL (a gap row),
+# its attribute's arrow is inline, so `setOpen(!open)` is the enclosing METHOD's CALL, and
+# `items.length` is no call.
 
 [structural]
 MODULE file:forms.ts:MODULE:$root name=forms range=1:0-20:0
@@ -35,6 +42,9 @@ IMPORT file:forms.ts:IMPORT:$root:7 source_text=./utils imported_names=[] alias=
 IMPORT file:forms.ts:IMPORT:$root:8 source_text=./theme imported_names=[Theme] alias=null is_type_only=true range=9:0-9:37
 METHOD file:forms.ts:METHOD:run name=run kind=function params_count=1 exported=true async=false range=16:0-19:1 name_range=16:16-16:19
 PARAM file:forms.ts:PARAM:run.config name=config ordinal=0 type_text=Config range=16:20-16:34
+CALL file:forms.ts:CALL:run:0 callee_name=persist receiver_text=null args_count=1 kind=call status=ready range=17:2-17:23
+CALL file:forms.ts:CALL:run:1 callee_name=load receiver_text=null args_count=1 kind=call status=ready range=17:10-17:22
+CALL file:forms.ts:CALL:run:2 callee_name=join receiver_text=path args_count=2 kind=call status=ready range=18:9-18:38
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:0
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:1
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:2
@@ -46,6 +56,9 @@ DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:7
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:8
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:METHOD:run
 HAS_PARAM file:forms.ts:METHOD:run -> file:forms.ts:PARAM:run.config
+IN_SCOPE file:forms.ts:CALL:run:0 -> file:forms.ts:METHOD:run
+IN_SCOPE file:forms.ts:CALL:run:1 -> file:forms.ts:METHOD:run
+IN_SCOPE file:forms.ts:CALL:run:2 -> file:forms.ts:METHOD:run
 SOURCE_FILE file:forms.ts:MODULE:$root -> file:forms.ts
 
 MODULE file:view.tsx:MODULE:$root name=view range=1:0-9:0
@@ -54,11 +67,15 @@ IMPORT file:view.tsx:IMPORT:$root:1 source_text=../api/types imported_names=[Ite
 IMPORT file:view.tsx:IMPORT:$root:2 source_text=./button imported_names=[default] alias=Button is_type_only=false range=3:0-3:45
 METHOD file:view.tsx:METHOD:ItemList name=ItemList kind=function params_count=1 exported=true async=false range=5:0-8:1 name_range=5:16-5:24
 PARAM file:view.tsx:PARAM:ItemList.items name=items ordinal=0 type_text=Item[] range=5:25-5:38
+CALL file:view.tsx:CALL:ItemList:0 callee_name=useState receiver_text=null args_count=1 kind=call status=ready range=6:26-6:41
+CALL file:view.tsx:CALL:ItemList:1 callee_name=setOpen receiver_text=null args_count=1 kind=call status=ready range=7:28-7:42
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:0
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:1
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:2
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:METHOD:ItemList
 HAS_PARAM file:view.tsx:METHOD:ItemList -> file:view.tsx:PARAM:ItemList.items
+IN_SCOPE file:view.tsx:CALL:ItemList:0 -> file:view.tsx:METHOD:ItemList
+IN_SCOPE file:view.tsx:CALL:ItemList:1 -> file:view.tsx:METHOD:ItemList
 SOURCE_FILE file:view.tsx:MODULE:$root -> file:view.tsx
 
 [symbols]

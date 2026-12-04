@@ -187,7 +187,9 @@ export interface RefSite {
   /**
    * Only on a bare-name `call` site (one name part, no receiver) whose name Python's local-scope rule
    * binds in an enclosing function scope by a form other than an import alone (controller decision
-   * 147b; Pass B's walkCalls says which): it does not call an outer definition of that name.
+   * 147b; Pass B's walkCalls says which): it does not call an outer definition of that name. A
+   * TypeScript call site never carries it (no TypeScript local-scope rule yet, controller decision
+   * 224), so there its absence says nothing.
    */
   readonly boundLocally?: true;
   /**
@@ -373,6 +375,13 @@ export interface TypeDeclInfo {
   readonly headerErrors?: readonly SyntaxNode[];
   /** Its positional bases that are dotted names, in source order; absent when there are none (decision 126). */
   readonly bases?: readonly BaseInfo[];
+  /**
+   * Its decorator nodes in source order, when some are not direct children of the classified node
+   * (controller decision 224, additive: TypeScript's `export @d class C {}` holds `@d` in the class
+   * inside the export statement). Pass B visits these in place of the classified node's direct
+   * children; absent: those.
+   */
+  readonly decorators?: readonly SyntaxNode[];
 }
 
 /** One base of a class: a `base` ref site at its last segment (decision 126, I20). */
@@ -487,6 +496,12 @@ export interface CallInfo {
    * of this file binds the name (I11: external only from the adapter's builtin table).
    */
   readonly builtin?: BuiltinTarget;
+  /**
+   * The nodes Pass B walks after this CALL in place of the classified node's named children
+   * (controller decision 224, additive): TypeScript's `await` CALL gives its call's own named
+   * children, so the awaited call is this one CALL. A decorator CALL ignores it (its args are walked).
+   */
+  readonly walkInto?: readonly SyntaxNode[];
 }
 
 /** A builtin's SYMBOL, as `makeSymbolFqn`'s external parts (archive builtins/python-stdlib.ts). */
@@ -658,6 +673,13 @@ export interface LanguageAdapter {
    * language has none.
    */
   moduleExports?(root: SyntaxNode): ModuleExports | undefined;
+  /**
+   * Whether Pass B writes CALLS edges (I11) for this adapter's calls (controller decision 224, an
+   * amendment of this type). Absent or true: I11's same-file and builtin rule (Python's). false: no
+   * CALLS edge for any call, so every call site is left to the resolver (TypeScript's: without a
+   * local-scope rule a same-file name cannot be told from a local binding that shadows it).
+   */
+  readonly writesCallEdges?: boolean;
   coverage(): CoverageManifest;
 }
 

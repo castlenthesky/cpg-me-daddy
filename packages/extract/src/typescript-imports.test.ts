@@ -159,8 +159,10 @@ interface ImportGraph {
 
 /**
  * Extracts `source` and reads what its imports give: each IMPORT node (id, range, every property but
- * `file` and `revision_id`, a name range if it had one), every edge that touches an IMPORT, every ref
- * site (all of them import sites here), and the interfaceHash.
+ * `file` and `revision_id`, a name range if it had one), every edge that touches an IMPORT, every
+ * import ref site, and the interfaceHash. Sprint 88a (controller decision 224): a call's ref sites
+ * (`import('m').then(f)`'s `then`, `require('fs')`) are typescript-calls.test.ts's subject, not read
+ * here.
  */
 async function graphOf(source: string, path = 'main.ts'): Promise<ImportGraph> {
   const file = await extract(source, path);
@@ -179,7 +181,7 @@ async function graphOf(source: string, path = 'main.ts'): Promise<ImportGraph> {
     edges: file.edges
       .filter((e) => e.from.key.includes(':IMPORT:') || e.to.key.includes(':IMPORT:'))
       .map((e) => `${e.type} ${e.from.key} -> ${e.to.key}`),
-    sites: file.refSites,
+    sites: file.refSites.filter((site) => site.kind === 'import'),
     interfaceHash: file.interfaceHash,
     exports: file.exports,
   };

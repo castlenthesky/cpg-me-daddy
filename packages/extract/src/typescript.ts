@@ -4,13 +4,18 @@
 // enum declarations with their members, and `exported` on every variable statement's MEMBER.
 // U6b.1d (sprint 86d; owner decision 212, controller decision 215): a damaged declaration reports
 // its syntax errors, each one UNKNOWN (`classify`). U6b.1e (sprint 86e; controller decision 218): a
-// damaged type annotation's text is not written (`stripTypeAnnotation`).
+// damaged type annotation's text is not written (`stripTypeAnnotation`). U6b.2a part 1 (sprint
+// 88a; controller decision 224): call sites (CALL, IN_SCOPE, call, receiver and base ref sites;
+// `classifyExpression`), no CALLS edge (`writesCallEdges: false`); REACHING_DEF is part 2's.
 // Ported from archive f18ee71:packages/engine/src/extract/typescript.ts (declarations). One table
 // serves both `typescript` and `tsx` grammar ids with one SYMBOL language (`typescript`). Pure:
 // reads only C-EXTRACT's `SyntaxNode` members, no I/O.
 
 import type { WorkspacePath } from '@cpg/model';
 import type {
+  BaseInfo,
+  CallInfo,
+  CallKind,
   ConstructGap,
   ContainerKind,
   CoverageManifest,
@@ -83,6 +88,14 @@ const DECLARED_NODE_TYPES = [
   'variable_declaration',
 ] as const;
 
+/** The node types a CALL comes from (decision 224: kinds call, new, await and decorator). */
+const CALL_NODE_TYPES = [
+  'call_expression',
+  'new_expression',
+  'await_expression',
+  'decorator',
+] as const;
+
 const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   DIRECTORY: notMine('filesystem-tier'),
   FILE: notMine('filesystem-tier'),
@@ -97,7 +110,7 @@ const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
     ...TYPE_MEMBER_NODE_TYPES,
     'variable_declaration',
   ),
-  CALL: declaredNotEmitted('TypeScript/TSX call extraction lands in sprint 88', 'BMO-45'),
+  CALL: emits(...CALL_NODE_TYPES),
   IMPORT: emits('import_statement', 'export_statement'),
   SYMBOL: emits('program', ...DECLARED_NODE_TYPES),
   COMMUNITY: notMine('analysis-pass'),
@@ -118,8 +131,11 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   DECLARES: emits(...DECLARED_NODE_TYPES, 'import_statement'),
   HAS_PARAM: emits(...FUNCTION_LIKE_NODE_TYPES),
   DEFINES: emits('program', ...DECLARED_NODE_TYPES),
-  CALLS: declaredNotEmitted('TypeScript/TSX call edges land in sprint 88', 'BMO-45'),
-  IN_SCOPE: declaredNotEmitted('TypeScript/TSX call scope edges land in sprint 88', 'BMO-45'),
+  CALLS: declaredNotEmitted(
+    "No CALLS edge from extract (no TypeScript local-scope rule): call sites are the resolver's, sprint 88b",
+    'decision 224',
+  ),
+  IN_SCOPE: emits(...CALL_NODE_TYPES),
   IMPORTS: notMine('resolve-pass'),
   INHERITS_FROM: notMine('resolve-pass'),
   MEMBER_OF: notMine('analysis-pass'),
@@ -128,8 +144,8 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   TARGETS: notMine('analysis-pass'),
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: declaredNotEmitted(
-    'TypeScript/TSX reaching-definition edges land in sprint 88',
-    'BMO-45',
+    'TypeScript/TSX reaching-definition edges land in sprint 88a part 2',
+    'decision 224',
   ),
   SOURCE_FILE: notMine('filesystem-tier'),
   CFG: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
@@ -153,7 +169,11 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'Unnamed call and construct signatures in an interface emit no members',
     'decision 211',
   ),
-  gap('namespace or module block', ['internal_module', 'module'], 'Not descended in U6b.1a'),
+  gap(
+    'namespace or module block',
+    ['internal_module', 'module'],
+    'Not descended: no declaration, import or call inside is read',
+  ),
   gap('ambient declaration', ['ambient_declaration'], 'Ambient declare is not emitted in U6b.1a'),
   gap('anonymous default export', ['export_statement'], 'No declaration name to emit'),
   gap(
@@ -182,22 +202,68 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'Non-identifier member name',
   ),
   gap('index signature', ['index_signature'], 'No member name; skipped'),
-  gap('class expression body', ['class'], 'Emits binding MEMBER only, not class body'),
+  gap(
+    'class expression body',
+    ['class'],
+    'Emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside',
+  ),
   gap(
     'declaration in a nested block',
     ['statement_block'],
     'Block-nested declarations not descended',
   ),
-  gap('decorator', ['decorator'], 'Range included on declaration; calls land in sprint 88'),
+  gap(
+    'nested declaration body',
+    [
+      'function_declaration',
+      'generator_function_declaration',
+      'class_declaration',
+      'abstract_class_declaration',
+      'lexical_declaration',
+    ],
+    'A function, class or function-valued const declared inside a function or block is not walked: its calls are no CALL (decision 92)',
+    'decision 224',
+  ),
+  gap(
+    'parameter default or decorator',
+    ['required_parameter', 'optional_parameter'],
+    "Parameters are not walked for calls, as Python's: a default's or a decorator's call is no CALL",
+  ),
   gap('doc comment', ['comment'], 'Sibling outside declaration subtree', 'C-PARSE Q4'),
-  gap('class heritage', ['class_heritage'], 'Base ref sites land in sprint 88'),
+  gap(
+    'class implements',
+    ['implements_clause'],
+    'No base ref site: RefSite has no relation and the resolver writes every base as extends',
+    'decision 224',
+  ),
+  gap(
+    'class heritage expression',
+    ['extends_clause'],
+    'An extends value that is no name chain, or any base of a damaged class header, gives no base site; heritage is not walked for calls',
+  ),
   gap(
     'interface heritage',
     ['extends_type_clause'],
     'Interface extends clauses emit no base ref sites',
     'decision 211',
   ),
-  gap('call site', ['call_expression', 'new_expression'], 'Call sites land in sprint 88'),
+  gap(
+    'computed callee',
+    ['call_expression', 'new_expression', 'decorator'],
+    'A callee that is no name or property (a[0](), f()(), (a.b)()), or one read beside a syntax error (a.(), a..b()), gives no CALL; it is descended. A decorator that is no name and no call of one (@(a.b), @a[0]) gives no CALL: before a method it is descended, on a class or a field it is not walked',
+  ),
+  gap(
+    'JSX element',
+    ['jsx_element', 'jsx_self_closing_element'],
+    'A JSX element is no CALL; calls in its expressions are',
+    'decision 224',
+  ),
+  gap(
+    'call site local binding',
+    ['call_expression', 'new_expression'],
+    'No TypeScript local-scope rule: no call site carries boundLocally',
+    'decision 224',
+  ),
   gap(
     'import in a namespace, module or ambient block',
     ['import_statement', 'export_statement', 'import_alias'],
@@ -207,12 +273,12 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'dynamic import',
     ['call_expression'],
-    'Dynamic `import()` call expression is not an import statement',
+    'Dynamic `import()` is not an import statement, and no CALL: its callee is no name',
   ),
   gap(
     'require call',
     ['call_expression'],
-    'CommonJS `require()` call expression is not an import statement',
+    'CommonJS `require()` is not an import statement: it is a CALL like any other',
   ),
   gap(
     'type-level import',
@@ -495,7 +561,10 @@ function classifyClassMethod(
   return classifyFunctionLike(node, nameNode, kind, false, isAsync);
 }
 
-/** Classifies a class, interface, type alias or enum declaration into a TypeDeclInfo. */
+/**
+ * Classifies a class, interface, type alias or enum declaration into a TypeDeclInfo. A class's
+ * `bases` are `classBases`' (decision 224(a); absent when it gives none).
+ */
 function classifyTypeDeclaration(
   node: SyntaxNode,
   kind: 'class' | 'interface' | 'type_alias' | 'enum',
@@ -504,6 +573,7 @@ function classifyTypeDeclaration(
   const nameNode = node.childForFieldName('name');
   if (nameNode === null || nameNode.text === '') return undefined;
   const body = kind === 'type_alias' ? undefined : (node.childForFieldName('body') ?? undefined);
+  const bases = kind === 'class' ? classBases(node) : undefined;
   return {
     declares: 'TYPE_DECL',
     name: nameNode.text,
@@ -512,7 +582,74 @@ function classifyTypeDeclaration(
     exported,
     structural: kind !== 'enum',
     body,
+    ...(bases !== undefined ? { bases } : {}),
   };
+}
+
+/** One dotted name: its segments, outermost first, and its last token. */
+interface NameChain {
+  readonly parts: readonly string[];
+  readonly last: SyntaxNode;
+}
+
+/** An extends value of identifiers only: no `this`, `super`, `!`, call or parentheses. */
+function identifierChain(node: SyntaxNode): NameChain | undefined {
+  if (node.type === 'identifier' && node.text !== '') return { parts: [node.text], last: node };
+  if (node.type !== 'member_expression') return undefined;
+  const object = node.childForFieldName('object');
+  const property = node.childForFieldName('property');
+  if (object === null || property?.type !== 'property_identifier' || property.text === '') {
+    return undefined;
+  }
+  const inner = identifierChain(object);
+  return inner === undefined
+    ? undefined
+    : { parts: [...inner.parts, property.text], last: property };
+}
+
+/**
+ * REAL (controller decision 224(a)): a class's `base` entries. For the `extends_clause` of its
+ * `class_heritage` child: each named child that is neither `type_arguments` nor a `comment` (an
+ * extended value; the grammar admits several), in order, when it is a name chain of identifiers (an
+ * `identifier`, or a `member_expression` whose `object` is one and whose `property` is a
+ * `property_identifier`; no `this`, `super`, call, parenthesis or `!`): `{ nameParts: its names,
+ * nameNode: its last token }` (type arguments are not read: `G<T>` is G's). None at all when
+ * the class's header (each of its named children but its `body`, the heritage included) is or holds
+ * an ERROR or a zero-width named node at any depth: `class U extends A. {}` reads `extends A` with an
+ * ERROR beside it, so A is the grammar's guess (decision 215's header damage). None for
+ * `implements` (a gap row). Undefined when that leaves no entry.
+ */
+function classBases(node: SyntaxNode): readonly BaseInfo[] | undefined {
+  if (collectSyntaxErrors(node, node.childForFieldName('body') ?? undefined).length > 0) {
+    return undefined;
+  }
+  const heritage = node.namedChildren.find((child) => child.type === 'class_heritage');
+  const extendsClause = heritage?.namedChildren.find((child) => child.type === 'extends_clause');
+  if (extendsClause === undefined) return undefined;
+  const bases: BaseInfo[] = [];
+  for (const child of extendsClause.namedChildren) {
+    if (child.type === 'type_arguments' || child.type === 'comment') continue;
+    const chain = identifierChain(child);
+    if (chain === undefined) continue;
+    bases.push({ nameParts: chain.parts, nameNode: chain.last });
+  }
+  return bases.length === 0 ? undefined : bases;
+}
+
+/**
+ * REAL (controller decision 224(a)): `TypeDeclInfo.decorators` for a class read through an
+ * `export_statement`: the statement's own `decorator` children (`@d export class C {}`), then its
+ * declaration's (`export @d class C {}`), in source order; undefined when there are none.
+ */
+function exportedClassDecorators(statement: SyntaxNode): readonly SyntaxNode[] | undefined {
+  const declaration = statement.childForFieldName('declaration');
+  const decorators = [
+    ...statement.namedChildren.filter((child) => child.type === 'decorator'),
+    ...(declaration === null
+      ? []
+      : declaration.namedChildren.filter((child) => child.type === 'decorator')),
+  ];
+  return decorators.length === 0 ? undefined : decorators;
 }
 
 function classifyFieldDefinition(node: SyntaxNode, allowPrivate = true): MemberInfo | undefined {
@@ -685,9 +822,11 @@ function classifyDeclaration(
   if (node.type === 'export_statement') {
     if (container !== 'MODULE') return undefined;
     const declaration = node.childForFieldName('declaration');
-    return declaration === null
-      ? undefined
-      : classifyInner(declaration, container, true, containerType);
+    if (declaration === null) return undefined;
+    const info = classifyInner(declaration, container, true, containerType);
+    if (info?.declares !== 'TYPE_DECL' || info.kind !== 'class') return info;
+    const decorators = exportedClassDecorators(node);
+    return decorators === undefined ? info : { ...info, decorators };
   }
   return classifyInner(node, container, false, containerType);
 }
@@ -1224,17 +1363,292 @@ function classifyImport(node: SyntaxNode): ImportInfo | undefined {
   };
 }
 
+// ── Calls (U6b.2a, sprint 88a, controller decision 224) ──
+
+/** Nested named declarations: never descended (decision 92), wherever Pass B meets one. */
+const NESTED_DECLARATION_TYPES: ReadonlySet<string> = new Set([
+  'function_declaration',
+  'generator_function_declaration',
+  'class_declaration',
+  'abstract_class_declaration',
+  'class',
+  'interface_declaration',
+  'type_alias_declaration',
+  'enum_declaration',
+]);
+
+/** Inline function values: their calls are the enclosing region's (as Python's lambda). */
+const INLINE_FUNCTION_TYPES: ReadonlySet<string> = new Set([
+  'arrow_function',
+  'function_expression',
+  'generator_function',
+  'method_definition',
+]);
+
 /**
- * REAL: Pass B's question for each node it walks. An import statement or an `export ... from` is
- * classifyImport's; a namespace, module or ambient block stops the walk; anything else is undefined
- * (Pass B descends it).
+ * REAL: Pass B's question for each node it walks (decisions 203, 224), in this order:
+ * - an import statement or an `export ... from`: classifyImport's (never descended);
+ * - a namespace, module or ambient block: `stop` (an import or call there is a gap);
+ * - a nested named declaration (decision 92: never descended, its calls are no region's): a function
+ *   or generator declaration, a class (declaration, abstract declaration, or `class` expression), an
+ *   interface, type alias or enum declaration, and a variable statement that classify reads as a
+ *   METHOD (a `const` whose one declarator's value is a function): `stop`;
+ * - an inline function value: an arrow function, a function expression (named or not), a generator
+ *   function expression, and a `method_definition` Pass B meets (an object literal's method, or a
+ *   class method Pass A did not declare): `transparent` (its calls are the enclosing region's; a
+ *   class field's arrow body is detached from the class as Python's lambda, decision 133);
+ * - a `call_expression`, `new_expression`, `await_expression` or `decorator`: classifyCall's answer;
+ * - anything else: undefined (descended ordinarily).
  */
 function classifyExpression(node: SyntaxNode): ExpressionVerdict | undefined {
   if (node.type === 'import_statement') return classifyImport(node);
   if (node.type === 'export_statement') {
     return node.childForFieldName('source') === null ? undefined : classifyImport(node);
   }
-  return STOP_NODE_TYPES.has(node.type) ? { emits: 'none', descend: 'stop' } : undefined;
+  if (STOP_NODE_TYPES.has(node.type) || NESTED_DECLARATION_TYPES.has(node.type)) {
+    return { emits: 'none', descend: 'stop' };
+  }
+  if (
+    (node.type === 'lexical_declaration' || node.type === 'variable_declaration') &&
+    classifyVariableStatement(node, false)?.declares === 'METHOD'
+  ) {
+    return { emits: 'none', descend: 'stop' };
+  }
+  if (INLINE_FUNCTION_TYPES.has(node.type)) return { emits: 'none', descend: 'transparent' };
+  if (CALL_KIND_OF.has(node.type)) return classifyCall(node);
+  return undefined;
+}
+
+const CALL_KIND_OF: ReadonlyMap<string, CallKind> = new Map([
+  ['call_expression', 'call'],
+  ['new_expression', 'new'],
+  ['await_expression', 'await'],
+  ['decorator', 'decorator'],
+]);
+
+/** The first named child that is not a comment: a node's expression. */
+function firstExpression(node: SyntaxNode): SyntaxNode | undefined {
+  return node.namedChildren.find((child) => child.type !== 'comment');
+}
+
+/** True when a direct named child is an ERROR or zero-width, `skip` (the arguments node) aside. */
+function hasDirectDamage(node: SyntaxNode, skip: SyntaxNode | null): boolean {
+  return node.namedChildren.some(
+    (child) =>
+      (skip === null || !sameSpan(child, skip)) &&
+      (child.type === 'ERROR' || child.startIndex === child.endIndex),
+  );
+}
+
+/** A `non_null_expression` read as its expression, at any depth. */
+function unwrapNonNull(node: SyntaxNode): SyntaxNode {
+  let current = node;
+  while (current.type === 'non_null_expression') {
+    const inner = firstExpression(current);
+    if (inner === undefined) return current;
+    current = inner;
+  }
+  return current;
+}
+
+/** A receiver's name chain: `this` or `super` only as its innermost segment, `!` read through. */
+function callNameChain(node: SyntaxNode): NameChain | undefined {
+  const current = unwrapNonNull(node);
+  if (current.type === 'identifier' && current.text !== '') {
+    return { parts: [current.text], last: current };
+  }
+  if ((current.type === 'this' || current.type === 'super') && current.text !== '') {
+    return { parts: [current.text], last: current };
+  }
+  if (current.type !== 'member_expression') return undefined;
+  const object = current.childForFieldName('object');
+  const property = current.childForFieldName('property');
+  if (object === null || property?.type !== 'property_identifier' || property.text === '') {
+    return undefined;
+  }
+  const inner = callNameChain(object);
+  return inner === undefined
+    ? undefined
+    : { parts: [...inner.parts, property.text], last: property };
+}
+
+/** The args: a tagged template, then its substitutions; else each non-comment child. */
+function readArgs(argsNode: SyntaxNode | null): CallInfo['args'] {
+  if (argsNode === null) return [];
+  if (argsNode.type === 'template_string') {
+    const args: { node: SyntaxNode }[] = [{ node: argsNode }];
+    for (const child of argsNode.namedChildren) {
+      if (child.type !== 'template_substitution') continue;
+      const expr = firstExpression(child);
+      if (expr !== undefined) args.push({ node: expr });
+    }
+    return args;
+  }
+  return argsNode.namedChildren
+    .filter((child) => child.type !== 'comment')
+    .map((node) => ({ node }));
+}
+
+/** A callee read as a CALL, or undefined when it is not a name (`!` unwrapped; no `builtin`). */
+function readCallee(
+  callee: SyntaxNode,
+  kind: CallKind,
+  args: CallInfo['args'],
+): CallInfo | undefined {
+  const node = unwrapNonNull(callee);
+  if ((node.type === 'identifier' || node.type === 'super') && node.text !== '') {
+    return {
+      emits: 'CALL',
+      kind,
+      calleeName: node.text,
+      nameParts: [node.text],
+      nameNode: node,
+      args,
+    };
+  }
+  if (node.type !== 'member_expression') return undefined;
+  const object = node.childForFieldName('object');
+  const property = node.childForFieldName('property');
+  if (
+    object === null ||
+    property === null ||
+    (property.type !== 'property_identifier' && property.type !== 'private_property_identifier') ||
+    property.text === ''
+  ) {
+    return undefined;
+  }
+  const chain = callNameChain(object);
+  return {
+    emits: 'CALL',
+    kind,
+    calleeName: property.text,
+    receiverText: object.text.replaceAll('\u0000', ''),
+    nameParts: chain === undefined ? [property.text] : [...chain.parts, property.text],
+    nameNode: property,
+    ...(chain === undefined ? {} : { receiverNode: chain.last }),
+    args,
+  };
+}
+
+/** True when the callee's path, before unwrapping `!`, holds an ERROR or a zero-width named child. */
+function calleeDamaged(callee: SyntaxNode, argsNode: SyntaxNode | null): boolean {
+  let current: SyntaxNode | null = callee;
+  while (
+    current !== null &&
+    (current.type === 'member_expression' || current.type === 'non_null_expression')
+  ) {
+    if (hasDirectDamage(current, argsNode)) return true;
+    current =
+      current.type === 'member_expression'
+        ? current.childForFieldName('object')
+        : (firstExpression(current) ?? null);
+  }
+  return false;
+}
+
+/** A call or `new` read as one CALL, or undefined when it is damaged or nameless. */
+function readInvoked(
+  host: SyntaxNode,
+  callee: SyntaxNode | null,
+  argsNode: SyntaxNode | null,
+  kind: CallKind,
+): CallInfo | undefined {
+  if (hasDirectDamage(host, argsNode) || callee === null || calleeDamaged(callee, argsNode)) {
+    return undefined;
+  }
+  return readCallee(callee, kind, readArgs(argsNode));
+}
+
+/**
+ * REAL (controller decision 224 (a), (b)): one call site as syntax, or undefined when `node` gives no
+ * CALL (Pass B then descends it ordinarily). No `builtin` (TypeScript has no builtin table, and Pass B
+ * writes no CALLS for it).
+ * - `call_expression`: kind `call`; callee its `function` field, args its `arguments` field. A tagged
+ *   template (`arguments` a `template_string`: tag`a${x}`) is a call, since it invokes the tag: args
+ *   are the template node, then each of its `template_substitution`s' expression (its first named
+ *   child that is not a `comment`), in order. An optional call (`a?.()`, `a.b?.()`) is read as the
+ *   call without `?.`. `require(...)` is an ordinary call; a callee that is the `import` keyword
+ *   (`import('m')`) is no name, so no CALL (the dynamic-import gap row).
+ * - `new_expression`: kind `new`; callee its `constructor` field, args its `arguments` field (`[]`
+ *   when absent: `new Foo`); also when awaited (`await new P()`).
+ * - `await_expression` whose operand (its first named child that is not a `comment`) is a
+ *   `call_expression`: kind `await`, read as that call (callee and args), `walkInto` that call's own
+ *   named children (so the awaited call is this one CALL, ranged over the whole await expression);
+ *   undefined when that call gives none, and for any other operand (`await p`, `await new P()`, `await
+ *   (f())`), which Pass B descends ordinarily.
+ * - `decorator`: kind `decorator`, read from its expression (its first named child that is not a
+ *   `comment`): a `call_expression` (`@Component({...})`) as that call (callee and args; Pass B then
+ *   walks its args only); a name callee (`@Input`, `@dec.a`) with args `[]`; anything else
+ *   (`@(a.b)`, `@a[0]`) none (the computed-callee gap row).
+ * The callee (a `non_null_expression`, `f!`, is read as its expression, at any depth):
+ * - an `identifier`, or `super` (`super(x)`): bare: calleeName and the one name part its text,
+ *   nameNode the token, no receiver. An empty one (a MISSING token: `new ;`) gives no CALL.
+ * - a `member_expression` whose `property` is a `property_identifier` or a
+ *   `private_property_identifier` (`this.#m()`, its text with the `#`): calleeName the property's
+ *   text, nameNode the property token, receiverText the `object` field's text as written (`a?.b` of
+ *   `a?.b?.c()`, `a!` of `a!.b()`) with every U+0000 dropped (I19; decision 115's rule for display
+ *   text: the grammar reads a U+0000 in a string or template as an ERROR, so it is never in a name;
+ *   an empty property, a MISSING token, gives no CALL). When the object is a name chain: nameParts
+ *   the chain's names then the property, receiverNode the chain's last token. Otherwise (`f().m()`,
+ *   `a[0].m()`, `(a).m()`, `(a as T).m()`, `"".m()`): nameParts the property alone and no
+ *   receiverNode (computedReceiver).
+ * - anything else (`a[0]()`, `f()()`, `(a.b)()`, `a['m']()`): no CALL (no callee name: the computed
+ *   callee gap row, Python's rule).
+ * A callee read beside syntax damage is the grammar's guess (as a damaged class header's bases are):
+ * no CALL when a direct named child of the classified node (the call, the `new`, the `await`, the
+ * `decorator`), of the call it reads, or of a `member_expression` or `non_null_expression` on the
+ * callee's path (the callee, then each `object` while it is one of those two) is an `ERROR` or a
+ * zero-width named node, an `arguments` node and a tagged template's `template_string` aside: `a.()`,
+ * `a.b.()` and `a..b()` give none, `f(a b)` is f with two args, `f(a b).then()` is then on `f(a b)`.
+ * A name chain is a non-empty `identifier` (its text); `this` or `super` as its first segment only
+ * (the keyword's text); a `member_expression` whose `object` is a name chain and whose `property` is
+ * a non-empty `property_identifier`; or a `non_null_expression` of a name chain (`a!.b`). `?.` is no
+ * segment.
+ * args: each named child of the arguments node that is not a `comment` (an ERROR among them is one,
+ * as Python's), in order, none with an `identifier` (REACHING_DEF is part 2's, decision 224(c): no
+ * arg is matched before the shadowing rule lands, so Pass B writes no REACHING_DEF for TypeScript
+ * yet).
+ */
+function classifyCall(node: SyntaxNode): CallInfo | undefined {
+  if (node.type === 'await_expression') {
+    const call = firstExpression(node);
+    if (call?.type !== 'call_expression') return undefined;
+    const argsNode = call.childForFieldName('arguments');
+    if (hasDirectDamage(node, argsNode)) return undefined;
+    const info = readInvoked(call, call.childForFieldName('function'), argsNode, 'await');
+    return info === undefined ? undefined : { ...info, walkInto: call.namedChildren };
+  }
+  if (node.type === 'decorator') {
+    const expr = firstExpression(node);
+    if (expr === undefined || hasDirectDamage(node, null)) return undefined;
+    if (expr.type === 'call_expression') {
+      return readInvoked(
+        expr,
+        expr.childForFieldName('function'),
+        expr.childForFieldName('arguments'),
+        'decorator',
+      );
+    }
+    if (calleeDamaged(expr, null)) return undefined;
+    return readCallee(expr, 'decorator', []);
+  }
+  if (node.type === 'call_expression') {
+    return readInvoked(
+      node,
+      node.childForFieldName('function'),
+      node.childForFieldName('arguments'),
+      'call',
+    );
+  }
+  if (node.type === 'new_expression') {
+    return readInvoked(
+      node,
+      node.childForFieldName('constructor'),
+      node.childForFieldName('arguments'),
+      'new',
+    );
+  }
+  return undefined;
 }
 
 /**
@@ -1253,6 +1667,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     classifyExpression,
     exportedNames,
     moduleExports,
+    writesCallEdges: false,
     coverage: (): CoverageManifest => manifest,
   });
 }
