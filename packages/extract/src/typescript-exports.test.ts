@@ -26,6 +26,7 @@ import type {
   ModuleExports,
   SyntaxNode,
 } from './contract';
+import { interfaceHash } from './digest';
 import { createExtractor, extractFile } from './extractor';
 import { adapterFor } from './registry';
 
@@ -353,5 +354,49 @@ describe('which files carry a table (extractFile)', () => {
     const first = (await extract(source)).exports;
     expect(first?.entries.length).toBe(3);
     expect((await extract(source)).exports).toStrictEqual(first);
+  });
+});
+
+// Controller decision 206.1: FILE.interface_hash sees the file's own export table, so a change of
+// exported NAME alone moves it (before it, each pair below hashed the same: sprint 86's probe).
+describe('interfaceHash sees the export table (controller decision 206.1)', () => {
+  it.each([
+    [
+      '`export { a as b }` vs `export { a as c }`',
+      'function a() {}\nexport { a as b };',
+      'function a() {}\nexport { a as c };',
+    ],
+    [
+      '`export function f` vs `function f; export default f`',
+      'export function f() {}',
+      'function f() {}\nexport default f;',
+    ],
+    [
+      '`export { f }` vs `export { f as default }`',
+      'function f() {}\nexport { f };',
+      'function f() {}\nexport { f as default };',
+    ],
+    [
+      'a complete table vs an incomplete one, the same entries',
+      'export function f() {}',
+      'export function f() {}\nexport = g;',
+    ],
+  ])('%s hash differently', async (_what, one, other) => {
+    expect((await extract(one)).interfaceHash).not.toBe((await extract(other)).interfaceHash);
+  });
+
+  it('the statement order of the same entries does not move it', async () => {
+    const one = await extract('function a() {}\nfunction b() {}\nexport { a, b };');
+    const other = await extract('function a() {}\nfunction b() {}\nexport { b };\nexport { a };');
+    expect(other.interfaceHash).toBe(one.interfaceHash);
+  });
+
+  it("a TypeScript file's hash is the one over its nodes and its table; a Python file's has no table", async () => {
+    const ts = await extract('export function f() {}\nconst g = 1;\nexport default g;');
+    expect(ts.exports?.entries.length).toBe(2);
+    expect(ts.interfaceHash).toBe(interfaceHash(ts.nodes, [], ts.exports));
+    expect(ts.interfaceHash).not.toBe(interfaceHash(ts.nodes));
+    const py = await extract('def f():\n    pass\n', 'pkg/m.py');
+    expect(py.interfaceHash).toBe(interfaceHash(py.nodes));
   });
 });

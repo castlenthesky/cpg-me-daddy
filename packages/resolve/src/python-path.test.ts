@@ -821,8 +821,10 @@ describe('PythonPathResolver: lifecycle and batch shape', () => {
     expect(live.resolutions).toStrictEqual((await r.resolve(wsPath(MAIN), MIXED)).resolutions);
   });
 
-  it.each(['app/main.pyi', 'app/main.ts', 'app/main.py.bak'])(
-    '%s is not .py: every site unsupported-language',
+  // Reworked for controller decision 205: python-path never looks at a file not ending `.py`, so it
+  // answers `no-resolver` (INV-14), which never replaces a later link's answer (INV-9, decision 127).
+  it.each(['app/main.pyi', 'app/main.ts', 'app/main.tsx', 'app/main.py.bak'])(
+    '%s is not .py: every site no-resolver',
     async (file) => {
       expect(
         await answers(
@@ -830,7 +832,7 @@ describe('PythonPathResolver: lifecycle and batch shape', () => {
           ['call run', 'from util import helper'],
           'app/util.py:helper app/main.pyi:run',
         ),
-      ).toEqual([expected('unsupported-language'), expected('unsupported-language')]);
+      ).toEqual([expected('no-resolver'), expected('no-resolver')]);
     },
   );
 

@@ -32,14 +32,18 @@
 //   per region, status ready, DECLARES from its lexical container, the site `<IMPORT id>#<k>` whose
 //   scope is the METHOD's id or `$root`; interfaceHash (digest.ts, decision 94): an exported
 //   declaration is [id, kind, signature], a re-export [local, 'reexport', module[:imported]], sorted
-//   by JSON text, sha256 over the JSON list.
+//   by JSON text, sha256 over the JSON list. Controller decision 206.1: with the file's own export
+//   table (every TypeScript file but one whose root is an ERROR), sha256 over
+//   `{"surface":<that list>,"exports":<each entry's [name, local or null], sorted by JSON
+//   text>,"complete":<the table's>}`. The table is typescript-exports.test.ts's subject, so here it
+//   is the one the extraction gives, folded into the hash of the hand-written entries.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { formatRange, isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { ExtractedFile } from './contract';
+import type { ExtractedFile, ModuleExports } from './contract';
 import { createExtractor } from './extractor';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
@@ -118,12 +122,24 @@ type ReExport = readonly [local: string, source: string];
 /** An exported declaration's entry: [id, kind, signature]. */
 type NodeEntry = readonly [id: string, kind: string, signature: string];
 
-/** C-EXTRACT's interfaceHash over hand-written entries: sorted by JSON text, sha256 of the list. */
-function hashOf(entries: readonly (readonly string[])[]): string {
-  const sorted = entries.map((entry) => JSON.stringify(entry)).toSorted();
-  return `sha256:${createHash('sha256')
-    .update(`[${sorted.join(',')}]`, 'utf8')
-    .digest('hex')}`;
+/**
+ * C-EXTRACT's interfaceHash over hand-written entries: sorted by JSON text, sha256 of the list; with
+ * an export table (decision 206.1), sha256 of `{"surface":<the list>,"exports":..,"complete":..}`.
+ */
+function hashOf(entries: readonly (readonly string[])[], table?: ModuleExports): string {
+  const surface = `[${entries
+    .map((entry) => JSON.stringify(entry))
+    .toSorted()
+    .join(',')}]`;
+  const exports = `[${(table?.entries ?? [])
+    .map((e) => JSON.stringify([e.name, e.local ?? null]))
+    .toSorted()
+    .join(',')}]`;
+  const text =
+    table === undefined
+      ? surface
+      : `{"surface":${surface},"exports":${exports},"complete":${String(table.complete)}}`;
+  return `sha256:${createHash('sha256').update(text, 'utf8').digest('hex')}`;
 }
 
 /** The line a side-effect `import 'z';` sentinel sits on, as the file's first IMPORT. */
@@ -137,6 +153,8 @@ interface ImportGraph {
   readonly edges: readonly string[];
   readonly sites: readonly unknown[];
   readonly interfaceHash: string;
+  /** The file's own export table as extracted (decision 206.1 folds it into the hash). */
+  readonly exports: ModuleExports | undefined;
 }
 
 /**
@@ -163,15 +181,17 @@ async function graphOf(source: string, path = 'main.ts'): Promise<ImportGraph> {
       .map((e) => `${e.type} ${e.from.key} -> ${e.to.key}`),
     sites: file.refSites,
     interfaceHash: file.interfaceHash,
+    exports: file.exports,
   };
 }
 
 /**
  * The graph `want` states, written out in full: each IMPORT with status ready and no name range, one
  * DECLARES from its container and no other edge (no IMPORTS: I11), one import site per binding, and
- * the hash of `nodeEntries` and `reexports`.
+ * the hash of `nodeEntries` and `reexports` folded with `table`, the file's extracted export table.
  */
 function expected(
+  table: ModuleExports | undefined,
   want: readonly Want[],
   reexports: readonly ReExport[] = [],
   path = 'main.ts',
@@ -215,10 +235,11 @@ function expected(
         };
       }),
     ),
-    interfaceHash: hashOf([
-      ...nodeEntries,
-      ...reexports.map(([local, from]) => [local, 'reexport', from]),
-    ]),
+    interfaceHash: hashOf(
+      [...nodeEntries, ...reexports.map(([local, from]) => [local, 'reexport', from])],
+      table,
+    ),
+    exports: table,
   };
 }
 
@@ -487,7 +508,8 @@ describe('import statements (decision 203(b))', () => {
     ],
     ['a module of one space is not empty', "import ' ';", [I('$root:0', '1:0-1:11', ' ', [], [])]],
   ])('%s', async (_name, source, want, reexports = []) => {
-    expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
+    const got = await graphOf(source);
+    expect(got).toStrictEqual(expected(got.exports, want, reexports));
   });
 });
 
@@ -648,7 +670,8 @@ describe('re-exports: export ... from (decision 203(b))', () => {
   ])('%s', async (_name, source, want, reexports = []) => {
     // Every statement here is an `export ... from`: each binding a re-export (decision 205).
     const marked = want.map((w): Want => ({ ...w, reexport: true }));
-    expect(await graphOf(source)).toStrictEqual(expected(marked, reexports));
+    const got = await graphOf(source);
+    expect(got).toStrictEqual(expected(got.exports, marked, reexports));
   });
 });
 
@@ -740,15 +763,18 @@ describe('a plain import is exported when its local name is (decision 203(b), I2
       [['b', './m:b']],
     ],
   ])('%s', async (_name, source, want, reexports = []) => {
-    expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
+    const got = await graphOf(source);
+    expect(got).toStrictEqual(expected(got.exports, want, reexports));
   });
 });
 
 describe('several statements and regions (decision 92)', () => {
   it('numbers import statements and re-exports in source order, a declaration between', async () => {
     const source = "import a from 'a';\nexport function f() {}\nexport * from 'b';\nimport 'c';";
-    expect(await graphOf(source)).toStrictEqual(
+    const got = await graphOf(source);
+    expect(got).toStrictEqual(
       expected(
+        got.exports,
         [
           I('$root:0', '1:0-1:18', 'a', ['default'], [['1:7', ['default'], 'default', 'a']]),
           I('$root:1', '3:0-3:18', 'b', ['*'], [['3:14', ['*'], '*', '*']], { reexport: true }),
@@ -763,8 +789,9 @@ describe('several statements and regions (decision 92)', () => {
 
   it('numbers the imports of a function body in its own region, DECLARES from its METHOD', async () => {
     const source = "function f() {\n  import g from 'g';\n  import 'h';\n}";
-    expect(await graphOf(source)).toStrictEqual(
-      expected([
+    const got = await graphOf(source);
+    expect(got).toStrictEqual(
+      expected(got.exports, [
         I('f:0', '2:2-2:20', 'g', ['default'], [['2:9', ['default'], 'default', 'g']]),
         I('f:1', '3:2-3:13', 'h', [], []),
       ]),
@@ -774,8 +801,10 @@ describe('several statements and regions (decision 92)', () => {
   it('reads a .tsx file with the same table', async () => {
     const source =
       "import React, { useState } from 'react';\nexport { default as Button } from './button';\nconst App = () => <Button />;";
-    expect(await graphOf(source, 'src/view.tsx')).toStrictEqual(
+    const got = await graphOf(source, 'src/view.tsx');
+    expect(got).toStrictEqual(
       expected(
+        got.exports,
         [
           I(
             '$root:0',
@@ -839,7 +868,8 @@ describe('what gives no IMPORT: each a declared gap (decision 203(c)); the next 
     ['export type * (decision 105)', "export type * from './t';" + Z, [z(2)]],
     ['export type * as (decision 105)', "export type * as TN from './t';" + Z, [z(2)]],
   ])('%s', async (_name, source, want, reexports = []) => {
-    expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
+    const got = await graphOf(source);
+    expect(got).toStrictEqual(expected(got.exports, want, reexports));
   });
 });
 
@@ -1028,7 +1058,8 @@ describe('ERROR and MISSING: never invent, never drop silently (decision 203(d))
       [['c', 'm:c']],
     ],
   ])('%s', async (_name, source, want, reexports = []) => {
-    expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
+    const got = await graphOf(source);
+    expect(got).toStrictEqual(expected(got.exports, want, reexports));
   });
 });
 
@@ -1050,7 +1081,8 @@ describe('U+0000: never rewritten, the file still extracts (I19)', () => {
       [z(2)],
     ],
   ])('%s', async (_name, source, want, reexports = []) => {
-    expect(await graphOf(source)).toStrictEqual(expected(want, reexports));
+    const got = await graphOf(source);
+    expect(got).toStrictEqual(expected(got.exports, want, reexports));
   });
 });
 

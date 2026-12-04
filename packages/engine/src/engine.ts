@@ -23,6 +23,7 @@ import {
 import {
   NullResolver,
   PythonPathResolver,
+  TsPathResolver,
   type ProcessHost,
   type PythonPathOptions,
   type Resolver,
@@ -121,12 +122,13 @@ export type EngineSink = GraphSink & GraphStore;
 
 /**
  * The chain links the resolve pass builds when `EngineDeps.createResolvers` is absent, fresh on
- * every call, given python-path's options: `[new PythonPathResolver(options), new NullResolver()]`
- * (C-RESOLVE default_chains v1_python_cli). Exported so a caller that wraps the links (the resolver
- * harness, U6c.3a) wraps the ones that ship.
+ * every call, given python-path's options: `[new PythonPathResolver(options), new TsPathResolver(),
+ * new NullResolver()]` (C-RESOLVE default_chains v1_python_cli, plus ts-path by controller decision
+ * 205). Exported so a caller that wraps the links (the resolver harness, U6c.3a) wraps the ones that
+ * ship.
  */
 export function defaultResolvers(options: PythonPathOptions): readonly Resolver[] {
-  return [new PythonPathResolver(options), new NullResolver()];
+  return [new PythonPathResolver(options), new TsPathResolver(), new NullResolver()];
 }
 
 export interface EngineDeps {
