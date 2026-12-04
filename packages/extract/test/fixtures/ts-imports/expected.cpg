@@ -18,7 +18,7 @@
 # 10 `{ draft as }`: the alias is MISSING, so no binding and no IMPORT (Python's rule, sprint 42 S42-7).
 # 11 `export type * from`: the pinned grammar reads `type` as an ERROR; no IMPORT (decision 105).
 # 12-14 a namespace block: not descended, so its import alias gives nothing (decision 203(c)).
-# 16-19 an exported function; its body's calls are sprint 87's.
+# 16-19 an exported function; its body's calls are sprint 88's.
 # view.tsx (the tsx grammar): a default plus a named import, a type-only import, and
 # `export { default as Button } from`: one binding written with `as`, so alias=Button.
 
