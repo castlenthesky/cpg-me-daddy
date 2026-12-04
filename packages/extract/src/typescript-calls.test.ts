@@ -569,3 +569,143 @@ describe('extract never throws on a damaged call (I4)', () => {
     expect((await outcomeOf(source, 'main.ts')).kind).toBe('ok');
   });
 });
+
+// Round two (the RED review's named gaps). Expected values from the same sources as above, plus the
+// spec's damaged-callee rule (classifyCall: a callee read beside an ERROR or a zero-width named node is
+// the grammar's guess, as a damaged class header's bases are) and Pass B's decorator rule (a
+// declaration's decorators are visited only when their verdict is a decorator CALL).
+describe('round two: named review gaps (sprint 88a)', () => {
+  it('an awaited call walks its callee too; an awaited call with no callee name is descended', async () => {
+    const file = await extract(
+      [
+        'async function t() {',
+        '  await f2().m();',
+        '  await g()();',
+        '  await a[0]();',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([
+      // The awaited call's callee holds f2(): walked after the await CALL (its walkInto).
+      't:0 await m recv=f2() args=0 2:2-2:16 -> METHOD:t',
+      't:1 call f2 args=0 2:8-2:12 -> METHOD:t',
+      // g()() has no callee name: no await CALL, its inner g() is an ordinary call; a[0]() nothing.
+      't:2 call g args=0 3:8-3:11 -> METHOD:t',
+    ]);
+    expect(sites(file)).toEqual([
+      'CALL:t:0 call m @2:13 METHOD:t computed',
+      'CALL:t:1 call f2 @2:8 METHOD:t',
+      'CALL:t:2 call g @3:8 METHOD:t',
+    ]);
+  });
+
+  it('a receiver keeps `?.` as written; type arguments leave a call or a new as it is', async () => {
+    const file = await extract(
+      [
+        'function t() {',
+        '  a?.b?.c();',
+        '  f<number>(1);',
+        '  obj.m<T>(1);',
+        '  new Foo<T>();',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([
+      't:0 call c recv=a?.b args=0 2:2-2:11 -> METHOD:t',
+      't:1 call f args=1 3:2-3:14 -> METHOD:t',
+      't:2 call m recv=obj args=1 4:2-4:13 -> METHOD:t',
+      't:3 new Foo args=0 5:2-5:14 -> METHOD:t',
+    ]);
+    expect(sites(file)).toEqual([
+      ...withReceiver('CALL:t:0 call a.b.c @2:8 METHOD:t', 'a.b @2:5'),
+      'CALL:t:1 call f @3:2 METHOD:t',
+      ...withReceiver('CALL:t:2 call obj.m @4:6 METHOD:t', 'obj @4:2'),
+      'CALL:t:3 call Foo @5:6 METHOD:t',
+    ]);
+  });
+
+  it('new.target is no callee; import.meta starts no name chain', async () => {
+    const file = await extract(
+      ['function g() {', '  new.target();', '  import.meta.url.x();', '}', ''].join('\n'),
+    );
+    expect(calls(file)).toEqual(['g:0 call x recv=import.meta.url args=0 3:2-3:21 -> METHOD:g']);
+    expect(sites(file)).toEqual(['CALL:g:0 call x @3:18 METHOD:g computed']);
+  });
+
+  it("a class field's object method is detached as a lambda; a class expression is not walked", async () => {
+    const file = await extract(
+      [
+        'class C {',
+        '  x = { m() { h(); } };',
+        '}',
+        'const R = class { m() { inside(); } };',
+        'use(class { n() { lost(); } });',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([
+      '$root:0 call h args=0 2:14-2:17 -> MODULE:$root',
+      '$root:1 call use args=1 5:0-5:30 -> MODULE:$root',
+    ]);
+    expect(sites(file)).toEqual([
+      // The method's body is detached from the class (decision 133), as a field arrow's is.
+      'CALL:$root:0 call h @2:14 $root',
+      'CALL:$root:1 call use @5:0 $root',
+    ]);
+  });
+
+  it("decorators on an export: the statement's, then the declaration's; one that is no name and no call of one is no CALL", async () => {
+    const file = await extract(
+      [
+        '@a export @b class C {',
+        '  @(f()) x = 1;',
+        '  @(g()) m() {}',
+        '}',
+        '@(h()) class D {}',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([
+      '$root:0 decorator a args=0 1:0-1:2 -> MODULE:$root',
+      '$root:1 decorator b args=0 1:10-1:12 -> MODULE:$root',
+      // A method's decorator is a class-body statement of its own, descended ordinarily; a field's
+      // and a class's are the declaration's decorators, visited only as decorator CALLs: f() and h()
+      // are not walked (the computed-callee gap row).
+      '$root:2 call g args=0 3:4-3:7 -> MODULE:$root',
+    ]);
+    expect(sites(file)).toEqual([
+      'CALL:$root:0 call a @1:1 $root',
+      'CALL:$root:1 call b @1:11 $root',
+      'CALL:$root:2 call g @3:4 TYPE_DECL:C',
+    ]);
+  });
+
+  it('a base is an identifier chain only; damage inside the class body keeps the bases', async () => {
+    const file = await extract(
+      [
+        'class U extends A! {}',
+        'class V extends (A) {}',
+        'class Q extends this.B {}',
+        'class Body extends Base { x: ; }',
+        '',
+      ].join('\n'),
+    );
+    expect(sites(file)).toEqual(['TYPE_DECL:Body#base0 base Base @4:19 $root']);
+    expect(calls(file)).toEqual([]);
+  });
+
+  it('a callee read beside a syntax error gives no CALL; damage inside the arguments does not', async () => {
+    const file = await extract(['a.();', 'a.b.();', 'a..b();', 'f(a b).then();', ''].join('\n'));
+    expect(calls(file)).toEqual([
+      // An ERROR among the arguments is one argument (Python's rule).
+      '$root:0 call then recv=f(a b) args=0 4:0-4:13 -> MODULE:$root',
+      '$root:1 call f args=2 4:0-4:6 -> MODULE:$root',
+    ]);
+    expect(sites(file)).toEqual([
+      'CALL:$root:0 call then @4:7 $root computed',
+      'CALL:$root:1 call f @4:0 $root',
+    ]);
+  });
+});

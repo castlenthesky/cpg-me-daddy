@@ -237,7 +237,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'computed callee',
     ['call_expression', 'new_expression', 'decorator'],
-    'A callee that is no name or property (a[0](), f()(), (a.b)(), @(a.b)) gives no CALL; it is descended',
+    'A callee that is no name or property (a[0](), f()(), (a.b)()), or one read beside a syntax error (a.(), a..b()), gives no CALL; it is descended. A decorator that is no name and no call of one (@(a.b), @a[0]) gives no CALL: before a method it is descended, on a class or a field it is not walked',
   ),
   gap(
     'JSX element',
@@ -1408,6 +1408,12 @@ const CALL_KIND_OF: ReadonlyMap<string, CallKind> = new Map([
  *   receiverNode (computedReceiver).
  * - anything else (`a[0]()`, `f()()`, `(a.b)()`, `a['m']()`): no CALL (no callee name: the computed
  *   callee gap row, Python's rule).
+ * A callee read beside syntax damage is the grammar's guess (as a damaged class header's bases are):
+ * no CALL when a direct named child of the classified node (the call, the `new`, the `await`, the
+ * `decorator`), of the call it reads, or of a `member_expression` or `non_null_expression` on the
+ * callee's path (the callee, then each `object` while it is one of those two) is an `ERROR` or a
+ * zero-width named node, an `arguments` node and a tagged template's `template_string` aside: `a.()`,
+ * `a.b.()` and `a..b()` give none, `f(a b)` is f with two args, `f(a b).then()` is then on `f(a b)`.
  * A name chain is a non-empty `identifier` (its text); `this` or `super` as its first segment only
  * (the keyword's text); a `member_expression` whose `object` is a name chain and whose `property` is
  * a non-empty `property_identifier`; or a `non_null_expression` of a name chain (`a!.b`). `?.` is no
