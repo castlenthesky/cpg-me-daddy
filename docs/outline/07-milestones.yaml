@@ -854,7 +854,7 @@ milestones:
     goal: "A statement tier inside every function: CFG, dominator trees, CDG and statement-level REACHING_DEF, on by default under budgets; then interprocedural data flow and taint (ND-14; owner decisions 209 and 216)."
     why_here: "Owner decision 216 runs it now, in lane B beside the TypeScript work; Python first because Python already has CALL nodes inside function bodies."
     blocked: "U11.2 onward waits for the owner's ruling on the FalkorDB budget and C-STORE INV-4's 5,000-row statement cap (06-measurements M-CFG-budget; controller decision 228)"
-    delivers: ["schema version 5 (U11.1)", "Python CFG, dominators, CDG and statement-level REACHING_DEF (U11.2-U11.4)", "the same for TypeScript (U11.5)", "cpg analyze flow rules and MCP flow tools (U11.6)", "interprocedural data flow and taint (U11.7)"]
+    delivers: ["schema version 5 (U11.1)", "schema version 6: the extractor writes Python's CFG tier (U11.2, sprint L2c)", "Python CFG, dominators, CDG and statement-level REACHING_DEF (U11.2-U11.4)", "the same for TypeScript (U11.5)", "cpg analyze flow rules and MCP flow tools (U11.6)", "interprocedural data flow and taint (U11.7)"]
     gate:
       machine:
         - "each phase's tier agrees with an independent CFG builder (Python's ast in a separate script, the L1 spike) over the stdlib corpus and yggdrasil"
@@ -876,7 +876,7 @@ milestones:
       - id: U11.3
         name: Python dominators and control dependence
         stories:
-          - { id: U11.3.1, title: "DOMINATE, POST_DOMINATE and CDG", epic: E-SCHEMA, acceptance: ["one in-edge per node; property tests against a naive O(n^2) dominator computation", "CDG computed on the finally-expanded CFG and projected"], decisions: [ND-14] }
+          - { id: U11.3.1, title: "DOMINATE, POST_DOMINATE and CDG", epic: E-SCHEMA, acceptance: ["DOMINATE and POST_DOMINATE computed from the stored CFG when a query asks, never stored (owner decision 229a, schema version 6); one in-edge per node; property tests against a naive O(n^2) dominator computation; the two endless-loop METHODs as POST_DOMINATE cases", "CDG computed on the finally-expanded CFG and projected"], decisions: [ND-14] }
       - id: U11.4
         name: Python statement-level data flow
         stories:
