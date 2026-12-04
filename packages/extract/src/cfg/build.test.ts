@@ -134,6 +134,36 @@ describe('buildMethodCfg: sequence, entry and exit', () => {
       unreachable: ['expression@5:4'],
     });
   });
+
+  // Review round 2 (finding 5): assert goes to the raise targets of its context, not always EXIT.
+  it('assert under a try raises to the CATCH; under a with also past the with', async () => {
+    const source = String.raw`def f():
+    try:
+        assert a
+    except AssertionError:
+        pass
+    with m():
+        assert b
+    c()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> assert@2:8
+        assert@2:8 -exception-> CATCH@3:4
+        assert@2:8 -next-> WITH@5:4
+        CATCH@3:4 -true-> pass@4:8
+        CATCH@3:4 -false-> EXIT
+        pass@4:8 -next-> WITH@5:4
+        WITH@5:4 -next-> assert@6:8
+        assert@6:8 -exception-> expression@7:4
+        assert@6:8 -exception-> EXIT
+        assert@6:8 -next-> expression@7:4
+        expression@7:4 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
 });
 
 describe('buildMethodCfg: if', () => {
@@ -196,6 +226,34 @@ describe('buildMethodCfg: if', () => {
         expression@6:8 -next-> EXIT
       `),
       unreachable: ['IF@3:4', 'expression@4:8', 'expression@6:8'],
+    });
+  });
+
+  // Review round 2 (finding 3): an elif's literal condition is honoured too.
+  it('elif 0 has no true edge and elif 1 no false edge; their unentered parts are unreachable', async () => {
+    const source = String.raw`def f():
+    if a:
+        b()
+    elif 0:
+        c()
+    elif 1:
+        d()
+    else:
+        e()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> IF@1:4
+        IF@1:4 -true-> expression@2:8
+        IF@1:4 -false-> IF@3:4
+        IF@3:4 -false-> IF@5:4
+        IF@5:4 -true-> expression@6:8
+        expression@2:8 -next-> EXIT
+        expression@4:8 -next-> EXIT
+        expression@6:8 -next-> EXIT
+        expression@8:8 -next-> EXIT
+      `),
+      unreachable: ['expression@4:8', 'expression@8:8'],
     });
   });
 });
@@ -344,6 +402,39 @@ describe('buildMethodCfg: with', () => {
       unreachable: [],
     });
   });
+
+  // Review round 2 (finding 8): only raises are collected by a with; break, continue and return are not.
+  it('break, continue and return leave a with directly; its raises fall through to the loop', async () => {
+    const source = String.raw`def f():
+    for i in a:
+        with m():
+            if b:
+                break
+            if c:
+                continue
+            return 1
+    g()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> FOR@1:4
+        FOR@1:4 -true-> WITH@2:8
+        FOR@1:4 -false-> expression@8:4
+        WITH@2:8 -next-> IF@3:12
+        IF@3:12 -exception-> FOR@1:4
+        IF@3:12 -true-> BREAK@4:16
+        IF@3:12 -false-> IF@5:12
+        BREAK@4:16 -next-> expression@8:4
+        IF@5:12 -exception-> FOR@1:4
+        IF@5:12 -true-> CONTINUE@6:16
+        IF@5:12 -false-> RETURN@7:12
+        CONTINUE@6:16 -next-> FOR@1:4
+        RETURN@7:12 -next-> EXIT
+        expression@8:4 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
 });
 
 describe('buildMethodCfg: try and except', () => {
@@ -457,6 +548,52 @@ describe('buildMethodCfg: try and except', () => {
         expression@6:8 -next-> EXIT
         expression@6:8 -next-> expression@7:4
         expression@7:4 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  // Review round 2 (finding 4): every pair of a handler body's out, of every kind, and the enclosing
+  // raise targets rather than EXIT.
+  it('except* inside a try: a handler body ending in an if passes both outs on; the last to the outer CATCH', async () => {
+    const source = String.raw`def f():
+    try:
+        try:
+            g()
+        except* A:
+            if a:
+                h()
+        except* B:
+            k()
+    except E:
+        pass
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> TRY@2:8
+        TRY@2:8 -next-> expression@3:12
+        expression@3:12 -exception-> CATCH@4:8
+        expression@3:12 -next-> EXIT
+        CATCH@4:8 -exception-> CATCH@9:4
+        CATCH@4:8 -true-> IF@5:12
+        CATCH@4:8 -false-> CATCH@7:8
+        IF@5:12 -exception-> CATCH@9:4
+        IF@5:12 -true-> expression@6:16
+        IF@5:12 -false-> CATCH@7:8
+        IF@5:12 -false-> EXIT
+        expression@6:16 -exception-> CATCH@9:4
+        expression@6:16 -next-> CATCH@7:8
+        expression@6:16 -next-> EXIT
+        CATCH@7:8 -exception-> CATCH@9:4
+        CATCH@7:8 -true-> expression@8:12
+        CATCH@7:8 -false-> CATCH@9:4
+        expression@8:12 -exception-> CATCH@9:4
+        expression@8:12 -next-> CATCH@9:4
+        expression@8:12 -next-> EXIT
+        CATCH@9:4 -true-> pass@10:8
+        CATCH@9:4 -false-> EXIT
+        pass@10:8 -next-> EXIT
       `),
       unreachable: [],
     });
@@ -586,6 +723,65 @@ describe('buildMethodCfg: finally', () => {
       unreachable: [],
     });
   });
+
+  // Review round 2 (finding 1): the return way leaves by `ret`, never by the raise targets.
+  it('a return through a finally leaves it for EXIT, not for the enclosing CATCH', async () => {
+    const source = String.raw`def f():
+    try:
+        try:
+            return 1
+        finally:
+            g()
+    except E:
+        pass
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> TRY@2:8
+        TRY@2:8 -next-> RETURN@3:12
+        RETURN@3:12 -next-> FINALLY@4:8
+        FINALLY@4:8 -next-> expression@5:12
+        expression@5:12 -exception-> CATCH@6:4
+        expression@5:12 -next-> EXIT
+        CATCH@6:4 -true-> pass@7:8
+        CATCH@6:4 -false-> EXIT
+        pass@7:8 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  // Review round 2 (finding 6): a try's else runs in the finally context, outside the handlers.
+  it('try/except/else/finally: the else raises into the FINALLY, not the CATCH, and leaves through it', async () => {
+    const source = String.raw`def f():
+    try:
+        g()
+    except E:
+        pass
+    else:
+        h()
+    finally:
+        k()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> expression@2:8
+        expression@2:8 -exception-> CATCH@3:4
+        expression@2:8 -next-> expression@6:8
+        CATCH@3:4 -exception-> FINALLY@7:4
+        CATCH@3:4 -true-> pass@4:8
+        CATCH@3:4 -false-> FINALLY@7:4
+        pass@4:8 -next-> FINALLY@7:4
+        expression@6:8 -exception-> FINALLY@7:4
+        expression@6:8 -next-> FINALLY@7:4
+        FINALLY@7:4 -next-> expression@8:8
+        expression@8:8 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
 });
 
 describe('buildMethodCfg: match', () => {
@@ -643,6 +839,29 @@ describe('buildMethodCfg: match', () => {
       unreachable: [],
     });
   });
+
+  // Review round 2 (finding 7): nothing links a case that follows an irrefutable one.
+  it('a case after an irrefutable case is unreachable; its false still falls out of the match', async () => {
+    const source = String.raw`def f():
+    match s:
+        case x:
+            a()
+        case 1:
+            b()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> MATCH@1:4
+        MATCH@1:4 -next-> CASE@2:8
+        CASE@2:8 -true-> expression@3:12
+        expression@3:12 -next-> EXIT
+        CASE@4:8 -true-> expression@5:12
+        CASE@4:8 -false-> EXIT
+        expression@5:12 -next-> EXIT
+      `),
+      unreachable: ['CASE@4:8', 'expression@5:12'],
+    });
+  });
 });
 
 describe('buildMethodCfg: the MethodCfg shape', () => {
@@ -695,25 +914,30 @@ describe('buildMethodCfg: the MethodCfg shape', () => {
     ]);
   });
 
+  // Review round 2 (finding 2): the header's raises and calls are the hook's, not rebuilt.
   it('each node carries its header from the hook: labels, IMPORT and RETURN included', async () => {
-    const source = 'def f():\n    import os\n    return os.sep\n';
+    const source = 'def f():\n    import os\n    pass\n    return g(os.sep, h())\n';
     const nodes = await withCfg(source, (cfg) =>
       (cfg?.nodes ?? []).map((node) => [
         node.label,
         'header' in node ? node.header.node.text : null,
-        'header' in node ? node.header.calls.length : null,
+        'header' in node ? node.header.raises : null,
+        'header' in node ? node.header.calls.map((call) => call.text) : null,
       ]),
     );
     expect(nodes).toEqual([
-      ['METHOD', null, null],
-      ['METHOD_RETURN', null, null],
-      ['IMPORT', 'import os', 0],
-      ['RETURN', 'return os.sep', 0],
+      ['METHOD', null, null, null],
+      ['METHOD_RETURN', null, null, null],
+      ['IMPORT', 'import os', true, []],
+      ['STATEMENT', 'pass', false, []],
+      ['RETURN', 'return g(os.sep, h())', true, ['g(os.sep, h())', 'h()']],
     ]);
   });
 
   it('a damaged body or an unreadable statement at any depth gives no CFG', async () => {
-    const damaged = await withCfg('def f():\n    x = (\n', (cfg) => cfg);
+    // Round 2 (self-found at RED): the first damaged source parsed with no `f`; this one keeps `f`
+    // and holds an ERROR in its body.
+    const damaged = await withCfg('def f():\n    x = [1,\n    y = 2\n', (cfg) => cfg);
     const unreadable = await withCfg('def f():\n    if a:\n        type(x).y = z\n', (cfg) => cfg);
     expect([damaged, unreadable]).toEqual([undefined, undefined]);
   });
