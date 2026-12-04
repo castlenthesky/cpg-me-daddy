@@ -355,7 +355,7 @@ describe('cpg-mcp: the stdio gate lines', () => {
       expect(performance.now() - t0).toBeLessThan(10_000);
       const result = list['result'];
       const tools = isRecord(result) ? result['tools'] : undefined;
-      expect(Array.isArray(tools) && tools.length).toBe(1);
+      expect(Array.isArray(tools) && tools.length).toBe(2);
       srv.send({ id: 2, method: 'tools/call', params: { name: 'graph_status', arguments: {} } });
       expect(envelopeIn(await srv.response(2))).toMatchObject({
         status: 'starting',
@@ -408,7 +408,7 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
       const client = await sdk(['--workspace', ws], mode);
       expect(client.getProtocolEra()).toBe(era);
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(['graph_status']);
+      expect(tools.map((t) => t.name)).toEqual(['graph_status', 'find_symbol']);
       expect((await readyStatus(client))['status']).toBe('ready');
     },
     SPAWNED_MS,
