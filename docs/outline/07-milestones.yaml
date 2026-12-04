@@ -20,7 +20,7 @@
 # Review agents must be explicitly told to use the code-review skill (L-42).
 
 summary:
-  units: 10          # U1..U10 (U0, the foundation, is on develop: merge 20eb683)
+  units: 11          # U1..U11 (U0, the foundation, is on develop: merge 20eb683; U11 added by ND-14)
   prs_in_original_spine: 16
   features: 24      # PR-sized; the 16-PR spine sliced finer, order unchanged
   stories: 53
@@ -37,6 +37,11 @@ summary:
       change: "Work is ordered by what it lets someone analyse (13-analysis-roadmap.md, ND-12): U6c.2, U6c.3, then the new U6d (`cpg analyze`), then U6b, U5, U7, U8, U9, the dead-code and impact rules, U10.2, U10.1, U10.3."
       effect: "U6d adds one feature to U6. U6b's rollback is U6d. U10.1's MCP tools read the overlay U10.2 already wrote."
       recorded_by: "ND-12"
+    - date: 2026-12-04
+      by: owner
+      change: "A new milestone, U11 (the CPG layers: control flow, control dependence and data flow, then interprocedural flow and taint), runs in lane B beside the TypeScript units in lane A (owner decisions 209 and 216)."
+      effect: "U11.1-U11.4 run beside U6b's TypeScript units; U11.5 follows the TypeScript call units. U10's reserved-name absence test covers only the names still reserved."
+      recorded_by: "ND-14 (sprint L1, BMO-159; controller decisions 219-221)"
   first_human_artifact: U2 (the developer's own repository rendered, unit two)
   first_cross_file_edge: U6 (IMPORTS)
   freshness_proven: U7
@@ -819,11 +824,11 @@ milestones:
   # ═══════════════════════════════════════════════════════════════════════════════════════════════
   - id: U10
     name: Refinement — MCP, overlays, reserved tiers
-    goal: "Agents get <=12 read-only tools over stdio; the analytics overlay (TARGETS, DEPENDS_ON, COMMUNITY) runs off the hot path; the expression tier exists behind a flag; the deferred CFG/PDG names are asserted absent."
+    goal: "Agents get <=12 read-only tools over stdio; the analytics overlay (TARGETS, DEPENDS_ON, COMMUNITY) runs off the hot path; the expression tier exists behind a flag; the names still reserved are asserted absent (ND-14 admitted the statement tier's)."
     why_here: "Goal 2 of the charter; last because everything it reads must exist and be verified first."
     delivers: ["apps/mcp (dual-era stdio shim, reads the store, <=12 tools, cpg://schema resource)", "overlay job with computed_at + manual refresh", "expression tier behind tiers.expression", "reserved-name absence test", "cpg status", "serialize.ts for cpg://schema"]
     gate:
-      machine: ["a test counts REGISTERED tools and asserts <= 12", "tools/list answered from a static manifest before the store attaches (Codex 10 s timeout); only the transport writes stdout; exit 0 within 500 ms of stdin EOF; never process.exit on engine errors", "every tool result carries status/partial/stale_nodes and a token budget (~8k default) with truncated + cursor", "raw Cypher tool is RO_QUERY + static write-clause rejection + TIMEOUT", "overlay writes never occur inside a per-file replace (OWNERSHIP_VIOLATION test); TARGETS is a pure projection of CALLS.status === resolved through ALIAS_OF*", "a test asserts none of the reserved CFG/PDG/expression names is ever emitted by default; tiers.expression=true emits expression nodes and the sparsity gate is skipped for that run only", "works under >= 2 MCP hosts in CI (stdio hygiene)"]
+      machine: ["a test counts REGISTERED tools and asserts <= 12", "tools/list answered from a static manifest before the store attaches (Codex 10 s timeout); only the transport writes stdout; exit 0 within 500 ms of stdin EOF; never process.exit on engine errors", "every tool result carries status/partial/stale_nodes and a token budget (~8k default) with truncated + cursor", "raw Cypher tool is RO_QUERY + static write-clause rejection + TIMEOUT", "overlay writes never occur inside a per-file replace (OWNERSHIP_VIOLATION test); TARGETS is a pure projection of CALLS.status === resolved through ALIAS_OF*", "a test asserts none of the still-reserved names (04-schema reserved_names; the statement tier left it in ND-14) is ever emitted by default; tiers.expression=true emits expression nodes and the sparsity gate is skipped for that run only", "works under >= 2 MCP hosts in CI (stdio hygiene)"]
       human: "The owner connects Claude Code to `cpg mcp` and asks 'who calls X'; a community list with cohesion scores renders in the inspector"
     rollback_to: U9
     size: M
@@ -842,6 +847,60 @@ milestones:
         name: Retirement battery re-run and outline refresh
         stories:
           - { id: U10.3.1, title: "Re-run the 21-question battery; refresh 06/07 with measured numbers", epic: E-RETIRE, acceptance: ["an agent given only docs/outline answers >= 18/20; every 'measured at Un' placeholder in 06-measurements is filled or marked still unmeasured"] }
+
+  # ═══════════════════════════════════════════════════════════════════════════════════════════════
+  - id: U11
+    name: The CPG layers — control flow, control dependence and data flow
+    goal: "A statement tier inside every function: CFG, dominator trees, CDG and statement-level REACHING_DEF, on by default under budgets; then interprocedural data flow and taint (ND-14; owner decisions 209 and 216)."
+    why_here: "Owner decision 216 runs it now, in lane B beside the TypeScript work; Python first because Python already has CALL nodes inside function bodies."
+    blocked: "U11.2 onward waits for the owner's ruling on the FalkorDB budget and C-STORE INV-4's 5,000-row statement cap (06-measurements M-CFG-budget; controller decision 228)"
+    delivers: ["schema version 5 (U11.1)", "Python CFG, dominators, CDG and statement-level REACHING_DEF (U11.2-U11.4)", "the same for TypeScript (U11.5)", "cpg analyze flow rules and MCP flow tools (U11.6)", "interprocedural data flow and taint (U11.7)"]
+    gate:
+      machine:
+        - "each phase's tier agrees with an independent CFG builder (Python's ast in a separate script, the L1 spike) over the stdlib corpus and yggdrasil"
+        - "index time and peak memory on yggdrasil at most +50% with every layer on; a save within 2 s; the work in the engine worker; a breach stops the loop for the owner"
+        - "tiers.cfg: false gives the version-4 graph byte for byte"
+        - "statement ids hold under ND-14's operation table: inserting lines above, reformatting, moving a function or adding a docstring changes none"
+      human: "The owner sees unreachable code and use-before-assignment findings from `cpg analyze` on yggdrasil, and one function's control flow in the inspector"
+    rollback_to: "tiers.cfg: false (the version-4 graph content); schema version 5 stays"
+    size: L
+    features:
+      - id: U11.1
+        name: Design, schema admission and a measuring spike (sprint L1, BMO-159)
+        stories:
+          - { id: U11.1.1, title: "The statement tier in the schema at version 5", epic: E-SCHEMA, acceptance: ["4 labels, 6 edge types, 3 enums and REACHING_DEF widened; Joern citations moved and reserved names narrowed", "statement-tier ids mint, round-trip and hold under the operation table", "the spike's counts and the budget measurement in 06-measurements (M-CFG-statement-tier, M-CFG-budget)", "no graph changes: yggdrasil and every ladder graph byte-identical"], decisions: [ND-14, ND-10, VD-23] }
+      - id: U11.2
+        name: Python control flow
+        stories:
+          - { id: U11.2.1, title: "Statement nodes, entry and exit, CFG, CONTAINS and HAS_CALL for walked METHOD bodies", epic: E-SCHEMA, acceptance: ["try/except/else/finally, with, break and continue in nested loops, return in finally, yield, async, match, and/or, comprehensions (one node each)", "the L1 spike builder is the oracle over the stdlib corpus", "Tier 'cfg' in C-EXTRACT, tiers.cfg in cpg.config.yaml and META_DATA.tiers as a rebuild trigger (with lanes A and C)"], decisions: [ND-14] }
+      - id: U11.3
+        name: Python dominators and control dependence
+        stories:
+          - { id: U11.3.1, title: "DOMINATE, POST_DOMINATE and CDG", epic: E-SCHEMA, acceptance: ["one in-edge per node; property tests against a naive O(n^2) dominator computation", "CDG computed on the finally-expanded CFG and projected"], decisions: [ND-14] }
+      - id: U11.4
+        name: Python statement-level data flow
+        stories:
+          - { id: U11.4.1, title: "REACHING_DEF over the CFG", epic: E-SCHEMA, acceptance: ["gen/kill per variable, edge-sensitive; global, nonlocal, closures and del never invent a flow", "the sparse MEMBER/PARAM -> CALL edges stay; stop-list 205's false edges are gone"], decisions: [ND-14] }
+      - id: U11.5
+        name: TypeScript control and data flow
+        stories:
+          - { id: U11.5.1, title: "U11.2-U11.4 for TypeScript, after its CALL units", epic: E-SCHEMA, acceptance: ["switch fall-through, labeled break and continue, optional chaining and ??, try/finally, arrow functions, async", "SWITCH, DO and JUMP_TARGET admitted with a version bump"], decisions: [ND-14] }
+      - id: U11.6
+        name: Use it
+        stories:
+          - { id: U11.6.1, title: "Flow rules in cpg analyze and flow tools for agents", epic: E-VERIFY, acceptance: ["unreachable code, use before assignment, a literal always-true or always-false condition, a function whose every path raises", "MCP: what reaches this use, what controls this statement"], decisions: [ND-12, ND-14] }
+      - id: U11.7
+        name: Interprocedural data flow and taint
+        stories:
+          - { id: U11.7.1, title: "Design unit, then summaries, flow edges, sources, sinks and sanitizers", epic: E-RESOLVE, acceptance: ["parameter-in/return-out summaries over resolved CALLS only; an unresolved call never invents a flow", "a summary hash joins U7's interface-hash cascade gate"], decisions: [ND-14, VD-10] }
+      - id: U11.8
+        name: Nested function bodies (controller decision 220 (4))
+        stories:
+          - { id: U11.8.1, title: "A statement tier for METHODs nested in a METHOD body", epic: E-SCHEMA, acceptance: ["Pass B walks nested bodies first (their CALLs and IMPORTs); then the tier covers them (1,146 statements on yggdrasil)"], decisions: [ND-14] }
+      - id: U11.9
+        name: Module and class bodies (controller decision 220 (4))
+        stories:
+          - { id: U11.9.1, title: "A statement tier for `$root` regions", epic: E-SCHEMA, acceptance: ["a measured decision on the entry and exit (Joern wraps them in a synthetic <module> METHOD); 8,733 statements on yggdrasil"], decisions: [ND-14] }
 
 story_template:
   fields: [id, title, epic, acceptance (2–6 checkable bullets), port_from (archive coordinates), decisions (ids), contracts (ids), measurements (ids), lessons (ids), notes]

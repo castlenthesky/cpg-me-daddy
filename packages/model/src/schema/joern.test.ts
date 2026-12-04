@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 
-import { EDGE_TYPES, NODE_LABELS, RESERVED_EDGES } from '../index';
+import { CONTROL_STRUCTURE_TYPE, EDGE_TYPES, NODE_LABELS, RESERVED_EDGES } from '../index';
 
 /** Our node label -> the Joern node it adopts or renames (04-schema.yaml `joern_name`). */
 const NODE_CITATIONS: Readonly<Record<string, string>> = {
@@ -23,6 +23,10 @@ const NODE_CITATIONS: Readonly<Record<string, string>> = {
   TAG: 'TAG',
   UNKNOWN: 'UNKNOWN',
   META_DATA: 'META_DATA',
+  // The statement tier (decision 220). STATEMENT has no Joern analogue: Joern's statements are expressions.
+  CONTROL_STRUCTURE: 'CONTROL_STRUCTURE',
+  RETURN: 'RETURN',
+  METHOD_RETURN: 'METHOD_RETURN',
 };
 
 /** Our edge type -> the Joern edge it adopts, renames or extends (04-schema.yaml `joern_name`). */
@@ -39,12 +43,18 @@ const EDGE_CITATIONS: Readonly<Record<string, string>> = {
   TARGETS: 'CALL',
   REACHING_DEF: 'REACHING_DEF',
   SOURCE_FILE: 'SOURCE_FILE',
+  // The statement tier (decision 220). CONTAINS keeps Joern's METHOD -> CFG node meaning; HAS_CALL extends AST.
+  CFG: 'CFG',
+  CONTAINS: 'CONTAINS',
+  HAS_CALL: 'AST',
+  DOMINATE: 'DOMINATE',
+  POST_DOMINATE: 'POST_DOMINATE',
+  CDG: 'CDG',
 };
 
 /** Joern nodes we do not ship: rejected, or reserved for a deferred tier. */
 const REJECTED_JOERN_NODES = [
   'MODIFIER',
-  'METHOD_RETURN',
   'ANNOTATION',
   'ANNOTATION_LITERAL',
   'ANNOTATION_PARAMETER',
@@ -54,9 +64,7 @@ const REJECTED_JOERN_NODES = [
   'TYPE',
   'BINDING',
   'CONFIG_FILE',
-  'CONTROL_STRUCTURE',
   'BLOCK',
-  'RETURN',
   'JUMP_TARGET',
   'JUMP_LABEL',
   'IDENTIFIER',
@@ -82,10 +90,6 @@ const REJECTED_JOERN_EDGES = [
   'ARGUMENT',
   'RECEIVER',
   'PARAMETER_LINK',
-  'CFG',
-  'CDG',
-  'DOMINATE',
-  'POST_DOMINATE',
   'CONDITION',
   'EVAL_TYPE',
   'CATCH_BODY',
@@ -102,10 +106,12 @@ const REJECTED_JOERN_EDGES = [
 interface JoernSchemaEntry {
   name: string;
   isAbstract?: boolean;
+  comment?: string;
 }
 interface JoernSchema {
   nodes: JoernSchemaEntry[];
   edges: JoernSchemaEntry[];
+  properties: JoernSchemaEntry[];
 }
 
 const joernSchema: JoernSchema = JSON.parse(
@@ -213,5 +219,52 @@ describe('the two unpublished citations are exactly IMPORT/IMPORTS', () => {
     );
     expect(new Set(unpublished)).toEqual(new Set(['IMPORT', 'IMPORTS']));
     expect(unpublished).toHaveLength(2);
+  });
+});
+
+// Decision 220: control_structure_type keeps Joern's spelling for every value Python shares with it, and
+// adds the ones Joern's vendored spec has no value for (recorded in 04-schema's joern_alignment).
+describe('control_structure_type against Joern (decision 220)', () => {
+  const JOERN_VALUES = [
+    'BREAK',
+    'CONTINUE',
+    'DO',
+    'WHILE',
+    'FOR',
+    'GOTO',
+    'IF',
+    'ELSE',
+    'TRY',
+    'THROW',
+    'SWITCH',
+  ];
+
+  test('the vendored spec lists exactly these eleven values', () => {
+    const comment = joernSchema.properties.find(
+      (p) => p.name === 'CONTROL_STRUCTURE_TYPE',
+    )?.comment;
+    expect(comment).toContain(
+      'BREAK, CONTINUE, DO, WHILE, FOR, GOTO, IF, ELSE, TRY, THROW and SWITCH.',
+    );
+  });
+
+  test('ours keeps seven Joern spellings and adds exactly CATCH, FINALLY, WITH, MATCH and CASE', () => {
+    const ours: readonly string[] = CONTROL_STRUCTURE_TYPE;
+    expect(ours.filter((v) => JOERN_VALUES.includes(v))).toEqual([
+      'IF',
+      'WHILE',
+      'FOR',
+      'TRY',
+      'BREAK',
+      'CONTINUE',
+      'THROW',
+    ]);
+    expect(ours.filter((v) => !JOERN_VALUES.includes(v))).toEqual([
+      'CATCH',
+      'FINALLY',
+      'WITH',
+      'MATCH',
+      'CASE',
+    ]);
   });
 });

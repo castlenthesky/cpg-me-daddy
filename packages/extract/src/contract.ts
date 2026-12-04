@@ -45,9 +45,19 @@ export type GrammarId = string;
 // ── The request ──
 
 /** The labels a file-owned node may carry. Naming any other label does not compile (I8). */
+// Decision 225 (BMO-159): the statement tier stays out until CPG layers phase 2 widens this on purpose.
 export type FileOwnedLabel = Exclude<
   NodeLabel,
-  'DIRECTORY' | 'FILE' | 'SYMBOL' | 'COMMUNITY' | 'TAG' | 'META_DATA'
+  | 'DIRECTORY'
+  | 'FILE'
+  | 'SYMBOL'
+  | 'COMMUNITY'
+  | 'TAG'
+  | 'META_DATA'
+  | 'STATEMENT'
+  | 'CONTROL_STRUCTURE'
+  | 'RETURN'
+  | 'METHOD_RETURN'
 >;
 
 /** Lets a future expression pass be additive (ND-10). */
@@ -296,7 +306,7 @@ export interface ConstructGap {
   readonly trackingId: string;
 }
 
-/** Total over the 14 labels and 15 edge types: silence is unrepresentable (I13). */
+/** Total over the 18 labels and 21 edge types: silence is unrepresentable (I13). */
 export interface CoverageManifest {
   readonly contractVersion: string;
   readonly grammarId: GrammarId;

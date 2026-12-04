@@ -1,9 +1,9 @@
 /**
- * The 15 edge types, as data. Deliberate shapes: INHERITS_FROM points at SYMBOL, not TYPE_DECL, and
- * REACHING_DEF is sparse (MEMBER|PARAM -> CALL). docs/outline/04-schema.yaml documents each edge,
- * including how it aligns with Joern's CPG.
+ * The 21 edge types, as data. Deliberate shapes: INHERITS_FROM points at SYMBOL, not TYPE_DECL, and
+ * REACHING_DEF is sparse, widened at version 5 to statement-tier defs and uses (decision 220).
+ * docs/outline/04-schema.yaml documents each edge, including how it aligns with Joern's CPG.
  */
-import { INHERITS_RELATION, RESOLUTION_STATUS } from './enums';
+import { CFG_KIND, INHERITS_RELATION, RESOLUTION_STATUS } from './enums';
 import { ownedBy } from './owner';
 import type { EdgeTypeSpec } from './types';
 
@@ -196,8 +196,8 @@ export const EDGE_TYPES = [
   },
   {
     type: 'REACHING_DEF',
-    from: ['MEMBER', 'PARAM'],
-    to: ['CALL'],
+    from: ['MEMBER', 'PARAM', 'STATEMENT', 'CONTROL_STRUCTURE', 'IMPORT', 'RETURN'],
+    to: ['CALL', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN'],
     ownership: 'file-owned',
     write: 'delete-create',
     properties: ownedBy('code', [
@@ -206,13 +206,17 @@ export const EDGE_TYPES = [
         type: 'string',
         cardinality: 'one',
         golden: 'include',
-        doc: 'Name of the binding whose definition reaches the call-site use.',
+        doc: 'Name of the binding whose definition reaches the use.',
       },
     ]),
     firstWrittenIn: 'M0.7',
     doc:
-      'Sparse data-flow: a MEMBER or PARAM definition reaches a CALL that uses that binding ' +
-      '(e.g. as an argument). Not full PDG — no CDG, no expression-tier hops.',
+      'Data flow inside one file: a definition reaches a use of its binding along some path with no ' +
+      'redefinition; one edge per (definition, use, variable). Sparse form: a MEMBER or PARAM ' +
+      'definition reaches a CALL that uses the binding (e.g. as an argument). Inside a body with a ' +
+      'statement tier (ND-14): every definition (PARAM, STATEMENT, CONTROL_STRUCTURE, IMPORT, RETURN) ' +
+      'reaches each statement-tier node that reads it and each CALL taking it as a bare argument, ' +
+      'computed on the CFG with each finally copied per way in. No expression-tier hops.',
   },
   {
     type: 'SOURCE_FILE',
@@ -223,6 +227,94 @@ export const EDGE_TYPES = [
     properties: [],
     firstWrittenIn: 'M0.7',
     doc: 'Written by the indexer alongside the filesystem tier, not by extraction.',
+  },
+  {
+    type: 'CFG',
+    from: ['METHOD', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT'],
+    to: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT', 'METHOD_RETURN'],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: ownedBy('code', [
+      {
+        name: 'kind',
+        type: 'string',
+        cardinality: 'one',
+        enumValues: CFG_KIND,
+        golden: 'include',
+        doc: 'next: sequential or unconditional. true/false: the outcome of IF, WHILE, FOR (an item or none left), CATCH and CASE (a match or not). exception: the source raised, so its own bindings may not have happened.',
+      },
+    ]),
+    firstWrittenIn: 'U11.2',
+    doc:
+      'Control flow inside one METHOD: execution can go from the source to the target, one edge per ' +
+      '(source, target, kind); parallel kinds are allowed. A literal condition keeps only its ' +
+      'feasible edge. A raise is an edge only where the function can observe it: from a statement ' +
+      'that can raise inside a try body (to its first CATCH or its FINALLY) or a with body (past the ' +
+      'with, which may suppress it, and outward), and from raise and assert. ' +
+      'An implicit raise outside any try or with, and an asynchronous exception, are not modelled.',
+  },
+  {
+    type: 'CONTAINS',
+    from: ['METHOD'],
+    to: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT', 'METHOD_RETURN'],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: [],
+    firstWrittenIn: 'U11.2',
+    doc: "A METHOD -> each statement-tier node of its body, METHOD_RETURN and body IMPORTs included; one in-edge each. Joern's meaning; a CALL keeps IN_SCOPE instead.",
+  },
+  {
+    type: 'HAS_CALL',
+    from: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN'],
+    to: ['CALL'],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: [],
+    firstWrittenIn: 'U11.2',
+    doc:
+      "Evaluation: a statement -> each CALL that executing its own source (a compound statement's " +
+      'header only) may evaluate; one in-edge for every CALL a body with a statement tier evaluates. ' +
+      "A call whose evaluation is deferred, in a lambda body or a generator expression's body past " +
+      'its first iterable, has none: no statement runs it when it is created (a known gap).',
+  },
+  {
+    type: 'DOMINATE',
+    from: ['METHOD', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT'],
+    to: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT', 'METHOD_RETURN'],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: [],
+    firstWrittenIn: 'U11.3',
+    doc: 'The immediate-dominator tree of the stored CFG: idom(n) -> n. One in-edge for every node the METHOD reaches, other than the METHOD; none for an unreachable node.',
+  },
+  {
+    type: 'POST_DOMINATE',
+    from: ['METHOD_RETURN', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT'],
+    to: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT', 'METHOD'],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: [],
+    firstWrittenIn: 'U11.3',
+    doc:
+      'The immediate-post-dominator tree of the stored CFG: ipdom(n) -> n. One in-edge for every ' +
+      'node that reaches METHOD_RETURN, other than METHOD_RETURN; none for a node only an endless ' +
+      'loop holds. ' +
+      'An implicit raise outside any try or with, and an asynchronous exception, are not modelled.',
+  },
+  {
+    type: 'CDG',
+    from: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT'],
+    to: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT'],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: [],
+    firstWrittenIn: 'U11.3',
+    doc:
+      'Control dependence: whether the target runs depends on which successor the source takes; one ' +
+      'edge per (source, target), never from METHOD or to METHOD_RETURN. Computed on the CFG with ' +
+      'each finally copied per way in, then projected, so no infeasible path through a finally makes ' +
+      'a dependence. ' +
+      'An implicit raise outside any try or with, and an asynchronous exception, are not modelled.',
   },
 ] as const satisfies readonly EdgeTypeSpec[];
 
