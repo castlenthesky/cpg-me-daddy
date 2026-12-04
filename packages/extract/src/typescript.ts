@@ -1,9 +1,10 @@
 // The TypeScript and TSX adapter: declarations (U6b.1a, sprint 84; controller decision 201) and
-// import statements (U6b.1b, sprint 85; controller decision 203; calls land in sprint 87, BMO-45).
+// import statements (U6b.1b, sprint 85; controller decision 203; calls land in sprint 88, BMO-45).
 // U6b.1c (sprint 86c; owner decisions 208, 209a; controller decision 211): interface, type alias and
 // enum declarations with their members, and `exported` on every variable statement's MEMBER.
 // U6b.1d (sprint 86d; owner decision 212, controller decision 215): a damaged declaration reports
-// its syntax errors, each one UNKNOWN (`classify`).
+// its syntax errors, each one UNKNOWN (`classify`). U6b.1e (sprint 86e; controller decision 218): a
+// damaged type annotation's text is not written (`stripTypeAnnotation`).
 // Ported from archive f18ee71:packages/engine/src/extract/typescript.ts (declarations). One table
 // serves both `typescript` and `tsx` grammar ids with one SYMBOL language (`typescript`). Pure:
 // reads only C-EXTRACT's `SyntaxNode` members, no I/O.
@@ -240,6 +241,15 @@ function moduleName(path: WorkspacePath): string {
   return path.replace(TS_EXTENSION, '');
 }
 
+/**
+ * An annotation's type text without its leading `:`, or `undefined` when there is none. Also
+ * `undefined` when the annotation holds an ERROR or a MISSING (zero-width named) node at any depth
+ * (controller decision 218): its text is then the grammar's recovery, a guess, and is never written,
+ * neither as a MEMBER's or PARAM's `type_text` nor in a METHOD's signature (that parameter's type, or
+ * the return type). The damage itself is decision 215's UNKNOWN; damage outside the annotation (its
+ * value, another parameter) leaves its text. An unnamed MISSING token (the `>` of `Map<string`) is no
+ * named node, so it is not seen (as in `classify`).
+ */
 function stripTypeAnnotation(node: SyntaxNode | null): string | undefined {
   return node === null ? undefined : node.text.replace(/^:\s*/, '');
 }
@@ -705,14 +715,15 @@ function collectSyntaxErrors(node: SyntaxNode, skip: SyntaxNode | undefined): Sy
  * its body (Pass A does not walk it); a MEMBER's cover its whole statement, its value included (a
  * function in a MEMBER's value is no METHOD body). Both are `syntaxErrors`, UNKNOWNs in the
  * container's scope. A declaration classified in a METHOD body reports none, and an intact one none.
- * Every other field stays as it is without them: nothing is read from the damage, and nothing it
+ * Every other field stays as it is without them, but a damaged type annotation's text is not written
+ * (decision 218, `stripTypeAnnotation`): nothing is read from the damage, and nothing it
  * swallowed is invented. Decision 95's ERROR (directly under a container) is inside no declaration,
  * and a class header's direct ERROR is one header error, so nothing counts twice. A MISSING token that
  * is not a named node (`)`, `;`) is not in `namedChildren`, so it is never found. For example:
  * - `const a = ;\nfunction b() {}`: the declarator holds the ERROR `;` and reads `function b() {}` as
  *   its value: MEMBER `a` with no value, one UNKNOWN in `$root` over the `;`, and no `b`;
  * - `export const a = ;\nfunction b() {}`: the same, `a` exported;
- * - `let x: = 1`: MEMBER `x` (type_text `= 1`, as before) and one UNKNOWN over the `=`;
+ * - `let x: = 1`: MEMBER `x` without type_text (decision 218) and one UNKNOWN over the `=`;
  * - `class C { x = [1, @@]; }`: MEMBER `C.x` and one UNKNOWN in `C` over the `@@`;
  * - `function f(a, @@, b) {}`: METHOD `f` with PARAMs `a` and `b`, then one UNKNOWN in `$root`;
  * - `const a = ;\nconst b = ;`: MEMBER `a`, `UNKNOWN:$root:0`, MEMBER `b`, `UNKNOWN:$root:1`;
@@ -1081,7 +1092,7 @@ function isEmptyBraces(node: SyntaxNode): boolean {
  * - `typeOnly`: the statement's own keywords before its first non-comment named child read `import
  *   type` / `export type` (`unnamedPrefix`); an inline `{ type T }` and `import type from` are not.
  * - `exported`: true for each binding of an `export ... from` (a re-export binds no local name: its
- *   `local` is the name this module exports, never a name in its scope; sprint 87's call binding
+ *   `local` is the name this module exports, never a name in its scope; sprint 88's call binding
  *   must not read it as one); false for a plain import, whose export Pass B reads from the file's
  *   `exportedNames` (`PassBInput.exportedNames`). Each binding of an `export ... from` (named,
  *   `export *`, `export * as ns`) also carries `binding.reexport: true` (controller decision 205);

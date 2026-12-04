@@ -18,7 +18,7 @@
 // tier, and I14 per adapter: python's, typescript's and tsx's rows against their own files.
 // Sprint 85 (U6b.1b, controller decision 203): extract's own ts-imports fixture too; recall of every
 // IMPORT line of a .ts or .tsx file and its DECLARES (rung 10, ts-layered, ts-imports), and
-// ts-imports' whole code tier. Their CALL lines stay sprint 87's, their IMPORTS lines the resolver's.
+// ts-imports' whole code tier. Their CALL lines stay sprint 88's, their IMPORTS lines the resolver's.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
