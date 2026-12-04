@@ -1653,3 +1653,31 @@ describe('round two: watch (sprint 87, decision 214 (f))', () => {
     ]);
   });
 });
+
+// ── post-implementation (sabotage survivors #33, #34): the held configuration advances with the batch ──
+
+describe('post-implementation: the held configuration advances with a successful batch (sprint 87, decision 214 (f))', () => {
+  it('#33: a later batch that changes another configuration file keeps the earlier change', async () => {
+    const root = await tree({ ...TS_IMPORTER, 'package.json': j({ name: 'root' }) });
+    const w = await watching(root, { createResolvers: (o) => [configLink(rootTsconfigReason, o)] });
+    await put(root, { 'tsconfig.json': '{}' });
+    await w.fire('changed', 'tsconfig.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+    // Step 4b starts from the held texts, which hold the edited tsconfig.json now.
+    await put(root, { 'package.json': j({ name: 'renamed' }) });
+    const batch = await w.fire('changed', 'package.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+    expect(deltaLines(batch)).toEqual(['filesystem package.json']);
+  });
+
+  it('#34: a code-only batch after a configuration change resolves with the new configuration', async () => {
+    const root = await tree(TS_IMPORTER);
+    const w = await watching(root, { createResolvers: (o) => [configLink(rootTsconfigReason, o)] });
+    await put(root, { 'tsconfig.json': '{}' });
+    await w.fire('changed', 'tsconfig.json');
+    // No configuration file in this batch: it resolves with the held tsProject, the edited one.
+    await put(root, { 'src/a.ts': "import { x } from '@/x';\nexport const y = 1;\n" });
+    await w.fire('changed', 'src/a.ts');
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+  });
+});
