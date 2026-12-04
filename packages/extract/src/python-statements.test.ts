@@ -180,9 +180,15 @@ describe('statement(): simple statements, raises and calls', () => {
     a[0] = 1                             ¦ assignment expression_statement@2:4 raises []
     a, b = 1                             ¦ assignment expression_statement@2:4 raises []
     x = y = g()                          ¦ assignment expression_statement@2:4 raises [g()]
+    x = a.b = 1                          ¦ assignment expression_statement@2:4 raises []
+    (a) = 1                              ¦ assignment expression_statement@2:4 safe []
+    (a,) = 1                             ¦ assignment expression_statement@2:4 raises []
+    a[g()] = 1                           ¦ assignment expression_statement@2:4 raises [g()]
+    x = "a" f"b"                         ¦ assignment expression_statement@2:4 raises []
     x = g() if c else h()                ¦ assignment expression_statement@2:4 raises [g(); h()]
     x = (y := g())                       ¦ assignment expression_statement@2:4 raises [g()]
     x += 1                               ¦ aug_assignment expression_statement@2:4 raises []
+    x += g()                             ¦ aug_assignment expression_statement@2:4 raises [g()]
     x: int                               ¦ ann_assignment expression_statement@2:4 safe []
     x: int = 1                           ¦ ann_assignment expression_statement@2:4 safe []
     x: g() = 1                           ¦ ann_assignment expression_statement@2:4 safe []
@@ -199,6 +205,7 @@ describe('statement(): simple statements, raises and calls', () => {
     (yield g())                          ¦ expression expression_statement@2:4 raises [g()]
     a and g() or h()                     ¦ expression expression_statement@2:4 raises [g(); h()]
     lambda a=d(): w()                    ¦ expression expression_statement@2:4 raises [d()]
+    lambda *, c=e(): w()                 ¦ expression expression_statement@2:4 raises [e()]
     [g(i) for i in h() if k(i)]          ¦ expression expression_statement@2:4 raises [g(i); h(); k(i)]
     {a(): b() for i in m()}              ¦ expression expression_statement@2:4 raises [a(); b(); m()]
     (g(i) for i in h() if k(i))          ¦ expression expression_statement@2:4 raises [h()]
@@ -258,6 +265,8 @@ describe('statement(): a literal condition and its truth', () => {
     0_0        ¦ safe ¦ false
     1_0        ¦ safe ¦ true
     1j         ¦ safe ¦ true
+    u"a"       ¦ safe ¦ true
+    U""        ¦ safe ¦ false
     0j         ¦ safe ¦ false
     0.0        ¦ safe ¦ false
     .5         ¦ safe ¦ true
@@ -292,6 +301,35 @@ describe('statement(): a literal condition and its truth', () => {
     expect(shapes).toEqual([
       `if if_statement@1:4 ${raises ?? ''} [] truth=${truth ?? ''}`,
       `  pass pass_statement@1:${String(9 + (condition ?? '').length)} safe []`,
+    ]);
+  });
+
+  // Review round two r6: the with_clause is walked whole, its `as` targets included.
+  it('a with evaluates the calls of its as-targets too', async () => {
+    expect(await shapesOf('def f():\n    with m() as a[g()]: pass\n')).toEqual([
+      'with with_statement@1:4 raises [m(); g()]',
+      '  pass pass_statement@1:24 safe []',
+    ]);
+  });
+
+  // Review round two r1: the spaced spelling alone makes a try star.
+  it('except with a space before * is except*', async () => {
+    expect(
+      await shapesOf('def f():\n    try:\n        pass\n    except *E:\n        pass\n'),
+    ).toEqual([
+      'try* try_statement@1:4 safe []',
+      '  pass pass_statement@2:8 safe []',
+      'except except_clause@3:4 raises []',
+      '  pass pass_statement@4:8 safe []',
+    ]);
+  });
+
+  // Review round two r10: a parenthesised group of a union with a wildcard alternative.
+  it('case (1 | _) is irrefutable', async () => {
+    expect(await shapesOf('def f():\n    match s:\n        case (1 | _): pass\n')).toEqual([
+      'match match_statement@1:4 raises []',
+      'case case_clause@2:8 raises [] irrefutable',
+      '  pass pass_statement@2:22 safe []',
     ]);
   });
 
@@ -513,6 +551,14 @@ describe('methodBody(): the docstring, comments and damage', () => {
     );
     const tail = 'expression_statement@2:4';
     expect(kept).toEqual(verdict === 'kept' ? ['expression_statement@1:4', tail] : [tail]);
+  });
+
+  // Review round two r9: a body of only a docstring reads as no statements, not as no tier.
+  it('a body of only a docstring has an empty statement list', async () => {
+    const kept = await onTree('def f():\n    """doc"""\n', (root) =>
+      pythonStatements.methodBody(bodyOf(root, 'f')),
+    );
+    expect(kept).toEqual([]);
   });
 
   it('keeps a string that is not the first statement, and drops comments everywhere', async () => {
