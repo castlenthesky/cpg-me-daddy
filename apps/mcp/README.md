@@ -11,18 +11,29 @@ node apps/mcp/dist/main.js --workspace <dir> [--config <file>]
 ```
 
 Build the parser addon first. Without it the engine indexes only the filesystem tier and says
-nothing, so `find_symbol` would report every name absent.
+nothing, so `find_symbol` would report every name absent. `graph_status` counts such files as
+`unparsed_files`: code files the graph holds with no parse.
 
 `--workspace` is required: a host's working directory is rarely the workspace. The store is the one
 the workspace's `cpg.config.yaml` names (`consumers.store`): memory indexes the workspace and keeps
 watching it; falkor opens a read-only session on an index `cpg index` wrote. The server reads only
-that workspace and its config, and sends nothing off the machine.
+that workspace, its config and the files a tool names inside it (never through a link), and sends
+nothing off the machine.
 
-Tools so far (U10.1 parts 1a and 1b.1):
+Tools so far (U10.1 parts 1a, 1b.1 and 1b.2):
 
 - `graph_status`: the graph's state, store, engine and counts. Call it first.
 - `find_symbol`: declarations by name (exact, ignoring case, prefix, substring) or exact fqn, with
   kind, exported_only and path filters. A name the graph does not declare gives no rows.
+- `file_outline`: one file's declarations in nesting order, each with its parent and depth, and
+  whether the graph holds the bytes now on disk (`freshness`).
+- `wait_for_ready`: after editing files, waits until the graph holds what they contain now, or until
+  `timeout_ms`; it says how each file stands.
+
+A file is `fresh` only when the graph's FILE revision is the sha256 of the bytes on disk now. The
+other answers are `changed` (the graph is behind), `not-indexed`, `deleted` (gone from disk, still in
+the graph), `absent` (in neither) and `unreadable` (a link, a directory, or a read error: nothing is
+claimed).
 
 Every result is one JSON envelope with `status`, `partial`, `stale_nodes`, `truncated` and `cursor`.
 An answer in rows is paged: at most `limit` rows and about 8,000 tokens a page. To continue, pass
@@ -48,4 +59,5 @@ or, in a project's `.mcp.json`:
 }
 ```
 
-Then ask: "what is the state of the cpg graph?", or "where is `<name>` declared?"
+Then ask: "what is the state of the cpg graph?", "where is `<name>` declared?", or "outline
+`<file>`"
