@@ -290,6 +290,20 @@ export function walkFile(
     });
   }
 
+  /** Visits each reported syntax error in order and emits it as an UNKNOWN. */
+  function emitSyntaxErrors(
+    entries: readonly SyntaxNode[],
+    scope: readonly string[],
+    depth: number,
+  ): Truncation | undefined {
+    for (const entry of entries) {
+      const truncated = visitChild(entry, depth);
+      if (truncated !== undefined) return truncated;
+      emitUnknown(entry, scope);
+    }
+    return undefined;
+  }
+
   function defineSymbol(
     fromLabel: 'TYPE_DECL' | 'METHOD' | 'MEMBER',
     fromKey: string,
@@ -385,7 +399,10 @@ export function walkFile(
 
     if (ctx.containerKind === 'METHOD') return undefined;
 
-    return walkContainer([...(info.headerErrors ?? []), ...(info.body?.namedChildren ?? [])], {
+    const headerTruncated = emitSyntaxErrors(info.headerErrors ?? [], scope, childDepth + 1);
+    if (headerTruncated !== undefined) return headerTruncated;
+
+    return walkContainer(info.body?.namedChildren ?? [], {
       containerKind: 'TYPE_DECL',
       containerType: info.kind,
       parentId: id,
@@ -574,6 +591,12 @@ export function walkFile(
             containerId: ctx.parentId,
             declared,
           });
+          const syntaxTruncated = emitSyntaxErrors(
+            info.syntaxErrors ?? [],
+            ctx.scope,
+            childDepth + 1,
+          );
+          if (syntaxTruncated !== undefined) return syntaxTruncated;
           if (info.body !== undefined) {
             const bodyTruncated = scanMethodBody(info.body.namedChildren, {
               containerKind: 'METHOD',
@@ -608,6 +631,12 @@ export function walkFile(
               declared: emitMember(child, extra, ctx),
             });
           }
+          const syntaxTruncated = emitSyntaxErrors(
+            info.syntaxErrors ?? [],
+            ctx.scope,
+            childDepth + 1,
+          );
+          if (syntaxTruncated !== undefined) return syntaxTruncated;
           break;
         }
       }

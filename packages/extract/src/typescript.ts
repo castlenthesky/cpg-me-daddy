@@ -480,7 +480,6 @@ function classifyTypeDeclaration(
   const nameNode = node.childForFieldName('name');
   if (nameNode === null || nameNode.text === '') return undefined;
   const body = kind === 'type_alias' ? undefined : (node.childForFieldName('body') ?? undefined);
-  const headerErrors = node.namedChildren.filter((child) => child.type === 'ERROR');
   return {
     declares: 'TYPE_DECL',
     name: nameNode.text,
@@ -489,7 +488,6 @@ function classifyTypeDeclaration(
     exported,
     structural: kind !== 'enum',
     body,
-    ...(headerErrors.length > 0 ? { headerErrors } : {}),
   };
 }
 
@@ -654,6 +652,48 @@ function classifyInner(
   }
 }
 
+/** The declaration `node` makes, before its syntax errors are reported. */
+function classifyDeclaration(
+  node: SyntaxNode,
+  container: ContainerKind,
+  containerType?: TypeDeclKind,
+): DeclarationInfo | undefined {
+  if (node.type === 'export_statement') {
+    if (container !== 'MODULE') return undefined;
+    const declaration = node.childForFieldName('declaration');
+    return declaration === null
+      ? undefined
+      : classifyInner(declaration, container, true, containerType);
+  }
+  return classifyInner(node, container, false, containerType);
+}
+
+/** True when `node` is `target` by type and span: tree-sitter wrappers are not ===. */
+function sameSpan(node: SyntaxNode, target: SyntaxNode): boolean {
+  return (
+    node.type === target.type &&
+    node.startIndex === target.startIndex &&
+    node.endIndex === target.endIndex
+  );
+}
+
+/** ERROR subtrees and zero-width named nodes under `node`, in source order, skipping `skip`. */
+function collectSyntaxErrors(node: SyntaxNode, skip: SyntaxNode | undefined): SyntaxNode[] {
+  const found: SyntaxNode[] = [];
+  const walk = (current: SyntaxNode): void => {
+    for (const child of current.namedChildren) {
+      if (skip !== undefined && sameSpan(child, skip)) continue;
+      if (child.type === 'ERROR' || child.startIndex === child.endIndex) {
+        found.push(child);
+        continue;
+      }
+      walk(child);
+    }
+  };
+  walk(node);
+  return found;
+}
+
 /**
  * REAL: the declaration `node` makes in `container` (decisions 201, 211), or `undefined`. One read in
  * a MODULE or TYPE_DECL also reports its syntax errors (controller decision 215, owner decision 212),
@@ -683,14 +723,13 @@ function classify(
   container: ContainerKind,
   containerType?: TypeDeclKind,
 ): DeclarationInfo | undefined {
-  if (node.type === 'export_statement') {
-    if (container !== 'MODULE') return undefined;
-    const declaration = node.childForFieldName('declaration');
-    return declaration === null
-      ? undefined
-      : classifyInner(declaration, container, true, containerType);
-  }
-  return classifyInner(node, container, false, containerType);
+  const info = classifyDeclaration(node, container, containerType);
+  if (info === undefined || (container !== 'MODULE' && container !== 'TYPE_DECL')) return info;
+  const found = collectSyntaxErrors(node, info.declares === 'MEMBER' ? undefined : info.body);
+  if (found.length === 0) return info;
+  return info.declares === 'TYPE_DECL'
+    ? { ...info, headerErrors: found }
+    : { ...info, syntaxErrors: found };
 }
 
 /**
