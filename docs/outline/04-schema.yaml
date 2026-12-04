@@ -236,7 +236,7 @@ nodes:
       - { name: exported,        type: bool,   cardinality: one,       golden: include, owner: code }
       - { name: docstring_head,  type: string, cardinality: zeroOrOne, golden: include, owner: code }
       - { name: status,          type: string, cardinality: one,       golden: include, owner: code, enum: node_status }
-      - { name: structural,      type: bool,   cardinality: one,       golden: include, owner: code, doc: "R6 addition." }
+      - { name: structural,      type: bool,   cardinality: one,       golden: include, owner: code, doc: "R6 addition: whether the type is compared by its shape (structural) rather than by its declaration (nominal). TypeScript writes true for a class, an interface and a type alias and false for an enum (controller decision 211); Python writes true for every class." }
       - { name: import_fallback, type: bool,   cardinality: zeroOrOne, golden: include, owner: code, doc: "Present, true, only for a binding a Python `except ImportError:` or `except ModuleNotFoundError:` handler (a tuple holding one; `as` allowed) makes of a name its try body binds by import, at any depth: the binding the normal path never makes (controller decision 166)." }
     doc: "class | interface | enum | type_alias | protocol | dataclass."
 
@@ -296,6 +296,7 @@ nodes:
       - { name: revision_id,     type: string,     cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
       - { name: range,           type: string,     cardinality: one,       golden: include, owner: code }
       - { name: name_range,      type: string,     cardinality: zeroOrOne, golden: include, owner: code }
+      - { name: exported,        type: bool,       cardinality: zeroOrOne, golden: include, owner: code, doc: "A TypeScript module-level variable only (owner decision 208, controller decision 211(a)): true when its statement is `export const/let/var` or the file exports its name by a statement that declares nothing (`export { x }`, `export { x as y }`, `export default x`, `export = x`), else false. Absent on a class field, an interface property, an enum member and every Python MEMBER." }
       - { name: visibility,      type: string,     cardinality: zeroOrOne, golden: include, owner: code }
       - { name: all_names,       type: "string[]", cardinality: list,      golden: include, owner: code, doc: "A module-level `__all__` written as a literal list or tuple of names: those names, in order (controller decision 134)." }
       - { name: import_fallback, type: bool,       cardinality: zeroOrOne, golden: include, owner: code, doc: "Present, true, only for a binding a Python `except ImportError:` or `except ModuleNotFoundError:` handler (a tuple holding one; `as` allowed) makes of a name its try body binds by import, at any depth: the binding the normal path never makes (controller decision 166)." }

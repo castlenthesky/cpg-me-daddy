@@ -416,7 +416,11 @@ export class TsPathResolver implements Resolver {
         }
         return unresolved(ref, this.id, 'no-definition');
       }
-      if (fqn !== undefined && definitions.definerExported?.(moduleFile, local) === true) {
+      if (
+        fqn !== undefined &&
+        definitions.definerExported?.(moduleFile, local) === true &&
+        definitions.symbolsNamed?.(moduleFile, local).length === 1
+      ) {
         return {
           refId: ref.id,
           status: 'resolved',

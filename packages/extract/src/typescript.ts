@@ -1,5 +1,7 @@
 // The TypeScript and TSX adapter: declarations (U6b.1a, sprint 84; controller decision 201) and
 // import statements (U6b.1b, sprint 85; controller decision 203; calls land in sprint 87, BMO-45).
+// U6b.1c (sprint 86c; owner decisions 208, 209a; controller decision 211): interface, type alias and
+// enum declarations with their members, and `exported` on every variable statement's MEMBER.
 // Ported from archive f18ee71:packages/engine/src/extract/typescript.ts (declarations). One table
 // serves both `typescript` and `tsx` grammar ids with one SYMBOL language (`typescript`). Pure:
 // reads only C-EXTRACT's `SyntaxNode` members, no I/O.
@@ -22,6 +24,7 @@ import type {
   ParamInfo,
   SyntaxNode,
   TypeDeclInfo,
+  TypeDeclKind,
 } from './contract';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
@@ -45,6 +48,18 @@ const gap = (
 
 const CLASS_NODE_TYPES = ['class_declaration', 'abstract_class_declaration'] as const;
 
+const TYPE_LIKE_NODE_TYPES = [
+  'interface_declaration',
+  'type_alias_declaration',
+  'enum_declaration',
+] as const;
+
+const TYPE_MEMBER_NODE_TYPES = [
+  'property_signature',
+  'property_identifier',
+  'enum_assignment',
+] as const;
+
 const FUNCTION_LIKE_NODE_TYPES = [
   'function_declaration',
   'generator_function_declaration',
@@ -58,8 +73,10 @@ const FUNCTION_LIKE_NODE_TYPES = [
 
 const DECLARED_NODE_TYPES = [
   ...CLASS_NODE_TYPES,
+  ...TYPE_LIKE_NODE_TYPES,
   ...FUNCTION_LIKE_NODE_TYPES,
   'public_field_definition',
+  ...TYPE_MEMBER_NODE_TYPES,
   'variable_declaration',
 ] as const;
 
@@ -67,13 +84,14 @@ const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   DIRECTORY: notMine('filesystem-tier'),
   FILE: notMine('filesystem-tier'),
   MODULE: emits('program'),
-  TYPE_DECL: emits(...CLASS_NODE_TYPES, 'export_statement'),
+  TYPE_DECL: emits(...CLASS_NODE_TYPES, ...TYPE_LIKE_NODE_TYPES, 'export_statement'),
   METHOD: emits(...FUNCTION_LIKE_NODE_TYPES),
   PARAM: emits('identifier', 'optional_parameter', 'required_parameter'),
   MEMBER: emits(
     'export_statement',
     'lexical_declaration',
     'public_field_definition',
+    ...TYPE_MEMBER_NODE_TYPES,
     'variable_declaration',
   ),
   CALL: declaredNotEmitted('TypeScript/TSX call extraction lands in sprint 87', 'BMO-45'),
@@ -108,16 +126,17 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
 
 const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
-    'interface',
-    ['interface_declaration'],
-    'C-SCHEMA TYPE_DECL.kind admits interface; owner-deferred',
+    'type alias type',
+    ['object_type'],
+    'A type alias emits no members for its right-hand type',
+    'decision 211',
   ),
   gap(
-    'type alias',
-    ['type_alias_declaration'],
-    'C-SCHEMA TYPE_DECL.kind admits type_alias; owner-deferred',
+    'interface call or construct signature',
+    ['call_signature', 'construct_signature'],
+    'Unnamed call and construct signatures in an interface emit no members',
+    'decision 211',
   ),
-  gap('enum', ['enum_declaration'], 'C-SCHEMA TYPE_DECL.kind admits enum; owner-deferred'),
   gap('namespace or module block', ['internal_module', 'module'], 'Not descended in U6b.1a'),
   gap('ambient declaration', ['ambient_declaration'], 'Ambient declare is not emitted in U6b.1a'),
   gap('anonymous default export', ['export_statement'], 'No declaration name to emit'),
@@ -156,6 +175,12 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap('decorator', ['decorator'], 'Range included on declaration; calls land in sprint 87'),
   gap('doc comment', ['comment'], 'Sibling outside declaration subtree', 'C-PARSE Q4'),
   gap('class heritage', ['class_heritage'], 'Base ref sites land in sprint 87'),
+  gap(
+    'interface heritage',
+    ['extends_type_clause'],
+    'Interface extends clauses emit no base ref sites',
+    'decision 211',
+  ),
   gap('call site', ['call_expression', 'new_expression'], 'Call sites land in sprint 87'),
   gap(
     'import in a namespace, module or ambient block',
@@ -408,11 +433,12 @@ function classifyFunctionDeclaration(node: SyntaxNode, exported: boolean): Metho
   return classifyFunctionLike(node, nameNode, 'function', exported, isAsync);
 }
 
-function memberNameNode(node: SyntaxNode): SyntaxNode | undefined {
+function memberNameNode(node: SyntaxNode, allowPrivate = true): SyntaxNode | undefined {
   const nameNode = node.childForFieldName('name');
   if (
     nameNode === null ||
-    (nameNode.type !== 'property_identifier' && nameNode.type !== 'private_property_identifier') ||
+    (nameNode.type !== 'property_identifier' &&
+      (!allowPrivate || nameNode.type !== 'private_property_identifier')) ||
     nameNode.text === ''
   ) {
     return undefined;
@@ -420,41 +446,53 @@ function memberNameNode(node: SyntaxNode): SyntaxNode | undefined {
   return nameNode;
 }
 
-/** Always `exported: false`: class members have no `export` of their own. */
-function classifyClassMethod(node: SyntaxNode): MethodInfo | undefined {
-  const nameNode = memberNameNode(node);
+/**
+ * Always `exported: false`: class members have no `export` of their own. In an interface a signature
+ * named `constructor` is a method of that name (decision 211); in a class, a constructor.
+ */
+function classifyClassMethod(
+  node: SyntaxNode,
+  containerType?: TypeDeclKind,
+): MethodInfo | undefined {
+  const isInterface = containerType === 'interface';
+  const nameNode = memberNameNode(node, !isInterface);
   if (nameNode === undefined) return undefined;
   const prefix = unnamedPrefix(node, nameNode);
   const kind: MethodInfo['kind'] = hasKeyword(prefix, 'get')
     ? 'getter'
     : hasKeyword(prefix, 'set')
       ? 'setter'
-      : nameNode.text === 'constructor'
+      : !isInterface && nameNode.text === 'constructor'
         ? 'constructor'
         : 'method';
   const isAsync = hasKeyword(prefix, 'async');
   return classifyFunctionLike(node, nameNode, kind, false, isAsync);
 }
 
-function classifyClassDeclaration(node: SyntaxNode, exported: boolean): TypeDeclInfo | undefined {
+/** Classifies a class, interface, type alias or enum declaration into a TypeDeclInfo. */
+function classifyTypeDeclaration(
+  node: SyntaxNode,
+  kind: 'class' | 'interface' | 'type_alias' | 'enum',
+  exported: boolean,
+): TypeDeclInfo | undefined {
   const nameNode = node.childForFieldName('name');
   if (nameNode === null || nameNode.text === '') return undefined;
-  const body = node.childForFieldName('body') ?? undefined;
+  const body = kind === 'type_alias' ? undefined : (node.childForFieldName('body') ?? undefined);
   const headerErrors = node.namedChildren.filter((child) => child.type === 'ERROR');
   return {
     declares: 'TYPE_DECL',
     name: nameNode.text,
     nameNode,
-    kind: 'class',
+    kind,
     exported,
-    structural: true,
+    structural: kind !== 'enum',
     body,
     ...(headerErrors.length > 0 ? { headerErrors } : {}),
   };
 }
 
-function classifyFieldDefinition(node: SyntaxNode): MemberInfo | undefined {
-  const nameNode = memberNameNode(node);
+function classifyFieldDefinition(node: SyntaxNode, allowPrivate = true): MemberInfo | undefined {
+  const nameNode = memberNameNode(node, allowPrivate);
   if (nameNode === undefined) return undefined;
   const typeText = cleanPropertyText(stripTypeAnnotation(node.childForFieldName('type')));
   const value = node.childForFieldName('value') ?? undefined;
@@ -463,6 +501,29 @@ function classifyFieldDefinition(node: SyntaxNode): MemberInfo | undefined {
     name: nameNode.text,
     nameNode,
     ...(typeText !== undefined ? { typeText } : {}),
+    ...(value !== undefined ? { value } : {}),
+  };
+}
+
+/** Classifies an enum body's bare identifier or enum_assignment into a MemberInfo. */
+function classifyEnumMember(node: SyntaxNode): MemberInfo | undefined {
+  if (node.type === 'property_identifier') {
+    if (node.text === '') return undefined;
+    return {
+      declares: 'MEMBER',
+      name: node.text,
+      nameNode: node,
+    };
+  }
+  const nameNode = node.childForFieldName('name');
+  if (nameNode === null || nameNode.type !== 'property_identifier' || nameNode.text === '') {
+    return undefined;
+  }
+  const value = node.childForFieldName('value') ?? undefined;
+  return {
+    declares: 'MEMBER',
+    name: nameNode.text,
+    nameNode,
     ...(value !== undefined ? { value } : {}),
   };
 }
@@ -505,6 +566,7 @@ function classifyVariableStatement(
       declares: 'MEMBER',
       name: nameNode.text,
       nameNode,
+      exported,
       ...(typeText !== undefined ? { typeText } : {}),
     };
   }
@@ -526,6 +588,7 @@ function classifyVariableStatement(
     declares: 'MEMBER',
     name: nameNode.text,
     nameNode,
+    exported,
     ...(typeText !== undefined ? { typeText } : {}),
     ...(value !== null ? { value } : {}),
   };
@@ -535,21 +598,52 @@ function classifyInner(
   node: SyntaxNode,
   container: ContainerKind,
   exported: boolean,
+  containerType?: TypeDeclKind,
 ): DeclarationInfo | undefined {
   switch (node.type) {
     case 'class_declaration':
     case 'abstract_class_declaration':
-      return container === 'TYPE_DECL' ? undefined : classifyClassDeclaration(node, exported);
+      return container === 'TYPE_DECL'
+        ? undefined
+        : classifyTypeDeclaration(node, 'class', exported);
+    case 'interface_declaration':
+      return container === 'TYPE_DECL'
+        ? undefined
+        : classifyTypeDeclaration(node, 'interface', exported);
+    case 'type_alias_declaration':
+      return container === 'TYPE_DECL'
+        ? undefined
+        : classifyTypeDeclaration(node, 'type_alias', exported);
+    case 'enum_declaration':
+      return container === 'TYPE_DECL'
+        ? undefined
+        : classifyTypeDeclaration(node, 'enum', exported);
     case 'function_declaration':
     case 'generator_function_declaration':
     case 'function_signature':
       return container === 'TYPE_DECL' ? undefined : classifyFunctionDeclaration(node, exported);
     case 'method_definition':
-    case 'method_signature':
     case 'abstract_method_signature':
-      return container === 'TYPE_DECL' ? classifyClassMethod(node) : undefined;
+      return container === 'TYPE_DECL' && containerType !== 'interface' && containerType !== 'enum'
+        ? classifyClassMethod(node, containerType)
+        : undefined;
+    case 'method_signature':
+      return container === 'TYPE_DECL' && containerType !== 'enum'
+        ? classifyClassMethod(node, containerType)
+        : undefined;
     case 'public_field_definition':
-      return container === 'TYPE_DECL' ? classifyFieldDefinition(node) : undefined;
+      return container === 'TYPE_DECL' && containerType !== 'interface' && containerType !== 'enum'
+        ? classifyFieldDefinition(node)
+        : undefined;
+    case 'property_signature':
+      return container === 'TYPE_DECL' && containerType === 'interface'
+        ? classifyFieldDefinition(node, false)
+        : undefined;
+    case 'property_identifier':
+    case 'enum_assignment':
+      return container === 'TYPE_DECL' && containerType === 'enum'
+        ? classifyEnumMember(node)
+        : undefined;
     case 'lexical_declaration':
     case 'variable_declaration':
       return container === 'TYPE_DECL' ? undefined : classifyVariableStatement(node, exported);
@@ -558,13 +652,19 @@ function classifyInner(
   }
 }
 
-function classify(node: SyntaxNode, container: ContainerKind): DeclarationInfo | undefined {
+function classify(
+  node: SyntaxNode,
+  container: ContainerKind,
+  containerType?: TypeDeclKind,
+): DeclarationInfo | undefined {
   if (node.type === 'export_statement') {
     if (container !== 'MODULE') return undefined;
     const declaration = node.childForFieldName('declaration');
-    return declaration === null ? undefined : classifyInner(declaration, container, true);
+    return declaration === null
+      ? undefined
+      : classifyInner(declaration, container, true, containerType);
   }
-  return classifyInner(node, container, false);
+  return classifyInner(node, container, false, containerType);
 }
 
 /**

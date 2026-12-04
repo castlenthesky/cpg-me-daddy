@@ -142,8 +142,8 @@ export interface EngineDeps {
   /**
    * The resolve pass's chain links, in chain order, built afresh for each pass (index, and each
    * watch batch that writes the code tier), given python-path's options (`sourceRoots` from config,
-   * decision 131). Default: `[new PythonPathResolver(options), new NullResolver()]` (C-RESOLVE
-   * default_chains v1_python_cli).
+   * decision 131). Default: `defaultResolvers(options)`, `[new PythonPathResolver(options), new
+   * TsPathResolver(), new NullResolver()]` (C-RESOLVE default_chains v1_python_cli).
    */
   readonly createResolvers?: (options: PythonPathOptions) => readonly Resolver[];
   /** SEAT: accepted and unused until the LSP driver (U8). */
