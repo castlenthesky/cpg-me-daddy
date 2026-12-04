@@ -971,6 +971,16 @@ describe('ERROR and MISSING: never invent, never drop silently (decision 203(d))
       ],
       [['b', 'm:b']],
     ],
+    // Sabotage round two (R6, sprint 86): the ERROR's FIRST token decides; an `as` after another one does not.
+    [
+      'an ERROR beginning with a punctuation token, then `as`: the name kept',
+      "export { a @ as } from 'm';" + Z,
+      [
+        I('$root:0', '1:0-1:27', 'm', ['a'], [['1:9', ['a'], 'a', 'a']], { reexport: true }),
+        z(2, 1),
+      ],
+      [['a', 'm:a']],
+    ],
     [
       'an ERROR holding a name beside a re-exported name: the name kept (decision 203(d))',
       "export { a b } from 'm';" + Z,
