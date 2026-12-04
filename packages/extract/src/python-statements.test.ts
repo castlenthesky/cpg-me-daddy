@@ -786,4 +786,10 @@ describe('the nested def or class gap (decision 235.2)', () => {
     expect(reason).toMatch(/the stdlib 29 and 1/);
     expect(Object.isFrozen(gaps) && gaps.every((gap) => Object.isFrozen(gap))).toBe(true);
   });
+
+  // Sabotage gap (post-implementation, after 76a3572): survivor #29 left the node types unfrozen.
+  it("freezes the row's node types too", () => {
+    const gaps = pythonAdapter.coverage().gaps ?? [];
+    expect(gaps.map((gap) => Object.isFrozen(gap.nodeTypes))).toEqual([true]);
+  });
 });

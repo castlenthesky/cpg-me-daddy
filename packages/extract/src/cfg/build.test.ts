@@ -942,3 +942,34 @@ describe('buildMethodCfg: the MethodCfg shape', () => {
     expect([damaged, unreadable]).toEqual([undefined, undefined]);
   });
 });
+
+// Sabotage gaps (post-implementation, after 76a3572): survivors #4 (a raise recorded as the return
+// way) and #20 (a finally's out passed on with no normal way in).
+describe('buildMethodCfg: sabotage gaps (post-implementation)', () => {
+  it('a raise through a finally leaves it for the enclosing CATCH, and nothing passes the try', async () => {
+    const source = String.raw`def f():
+    try:
+        try:
+            raise E
+        finally:
+            g()
+    except E:
+        pass
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> TRY@2:8
+        TRY@2:8 -next-> THROW@3:12
+        THROW@3:12 -exception-> FINALLY@4:8
+        FINALLY@4:8 -next-> expression@5:12
+        expression@5:12 -exception-> CATCH@6:4
+        expression@5:12 -next-> CATCH@6:4
+        CATCH@6:4 -true-> pass@7:8
+        CATCH@6:4 -false-> EXIT
+        pass@7:8 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+});
