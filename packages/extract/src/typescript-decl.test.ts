@@ -1196,6 +1196,22 @@ describe('module-level variables carry exported (decision 211(a))', () => {
       member('z', { name: 'z', exported: true }),
     ]);
   });
+
+  // Review round 2: `export var` (a variable_declaration, not a lexical one), and an exported const
+  // whose declarator holds an ERROR (the recovery read in 'syntax errors (decision 95)').
+  it('export var is exported; so is an exported const whose declarator holds an ERROR', async () => {
+    const file = await extract('export var x = 1;\nvar y = 2;\n');
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      member('x', { name: 'x', exported: true }),
+      member('y', { name: 'y', exported: false }),
+    ]);
+    expect(ranges(file)[1]).toBe('file:main.ts:MEMBER:x 1:0-1:17 1:11-1:12');
+    expect(nodes(await extract('export const broken = ;\nfunction after() {}\n'))).toEqual([
+      moduleNode(),
+      member('broken', { name: 'broken', exported: true }),
+    ]);
+  });
 });
 
 // Sprint 86c (owner decision 209a, controller decision 211(b)): an interface, a type alias and an enum
@@ -1551,6 +1567,79 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
     expect(reversed.symbols.map((s) => [s.fqn, s.properties.kind])).toEqual([
       ['`main.ts`/', 'module'],
       ['`main.ts`/K#', 'interface'],
+    ]);
+  });
+
+  // Review round 2: the first kind is kept per fqn, never per name. A type nested in a function has
+  // its own fqn (`f().K#`), so it keeps its own kind beside a module-level type of its name, before
+  // it or after it.
+  it("the first kind is per fqn: a nested type of a module-level type's name keeps its own kind", async () => {
+    const file = await extract(
+      [
+        'function f() { enum K { A } }',
+        'interface K { a: string }',
+        'function g() { type K = 1; }',
+        '',
+      ].join('\n'),
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      fn('f', { name: 'f', signature: 'f()', params_count: 0 }),
+      typeNode('f.K', 'K', 'enum', false),
+      typeNode('K', 'K', 'interface', false),
+      member('K.a', { name: 'a', type_text: 'string' }),
+      fn('g', { name: 'g', signature: 'g()', params_count: 0 }),
+      typeNode('g.K', 'K', 'type_alias', false),
+    ]);
+    expect(
+      file.symbols.filter((s) => s.fqn.endsWith('K#')).map((s) => [s.fqn, s.properties.kind]),
+    ).toEqual([
+      ['`main.ts`/f().K#', 'enum'],
+      ['`main.ts`/K#', 'interface'],
+      ['`main.ts`/g().K#', 'type_alias'],
+    ]);
+  });
+
+  // Review round 2: a member named by anything but an identifier gives nothing (as a class's).
+  it('an interface property or method named by a number, a string or a computed name gives nothing', async () => {
+    const file = await extract(
+      "interface N { [k]: number; 0: string; 'm'(): void; [s](): void; 1(): void; ok: boolean }\n",
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      typeNode('N', 'N', 'interface', false),
+      member('N.ok', { name: 'ok', type_text: 'boolean' }),
+    ]);
+  });
+
+  it('an enum member named by a string or a number gives nothing, with a value or without', async () => {
+    const file = await extract("enum E { 'Blue' = 1, Ok = 2, 3 = 4, 'Bare' }\n");
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      typeNode('E', 'E', 'enum', false),
+      member('E.Ok', { name: 'Ok' }),
+    ]);
+  });
+
+  // Review round 2: interface heritage is a gap (decision 211): no base ref site.
+  it("an interface's extends gives no base ref site", async () => {
+    const file = await extract('export interface Shape<T> extends Base, Other<T> {}\n');
+    expect(nodes(file)).toEqual([moduleNode(), typeNode('Shape', 'Shape', 'interface', true)]);
+    expect(file.refSites).toEqual([]);
+  });
+
+  // Review round 2 (decision 115, I19): an interface signature's annotation, as a class field's.
+  it('U+0000 in an interface property type omits its type_text; a method signature drops it', async () => {
+    const file = await extract(
+      'interface I {\n  p: "\u0000";\n  q: "a\u0000b";\n  r: string;\n  m(): "\u0000";\n}\n',
+    );
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      typeNode('I', 'I', 'interface', false),
+      member('I.p', { name: 'p' }),
+      member('I.q', { name: 'q' }),
+      member('I.r', { name: 'r', type_text: 'string' }),
+      fn('I.m', { name: 'm', kind: 'method', signature: 'm(): ""', params_count: 0 }),
     ]);
   });
 });

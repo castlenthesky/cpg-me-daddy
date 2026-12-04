@@ -946,6 +946,10 @@ function fqnsOf(
   return over.symbolsNamed(path, name);
 }
 
+/** web/order.ts (review round 2): a node id and an fqn. */
+const oid = (rest: string) => `file:web/order.ts:${rest}`;
+const ofqn = (rest: string) => `\`web/order.ts\`/${rest}`;
+
 // Controller decision 211 (sprint 86c, an additive member; contract.ts symbolsNamed): every distinct
 // fqn among the definers symbolNamed chooses among, the import_fallback rule applied, in node order of
 // first appearance; [] when there are none or the file is not held. Over web/api.ts and fb.py above.
@@ -978,12 +982,53 @@ describe('createDefinitionLookup: symbolsNamed (decision 211)', () => {
 
   it('the import_fallback rule as symbolNamed applies it (decision 166)', () => {
     expect(
-      ['_', 'LIMIT', 'only', 'twice'].map((name) => [name, fqnsOf(fallbacks, FB, name)]),
+      ['_', 'ngettext', 'LIMIT', 'only', 'twice', 'solo', 'kk'].map((name) => [
+        name,
+        fqnsOf(fallbacks, FB, name),
+      ]),
     ).toEqual([
       ['_', []],
+      ['ngettext', []],
       ['LIMIT', [fbFqn('LIMIT().')]],
       ['only', [fbFqn('only.')]],
       ['twice', [fbFqn('twice.')]],
+      // Review round 2: an unmarked import a METHOD or a class holds is not module-level.
+      ['solo', [fbFqn('solo.')]],
+      ['kk', [fbFqn('kk.')]],
+    ]);
+  });
+
+  // Review round 2: web/order.ts, 0-based rows: 0 function r; 1 const r; 2 function r (again, one
+  // fqn with row 0); 3 function s, marked import_fallback, fqn s1(); 4 function s, unmarked.
+  it('first appearance around a repeat; a fallback definer before the unmarked one is passed over', () => {
+    const ORDER = wsPath('web/order.ts');
+    const rows = [
+      ['METHOD:r', 'METHOD', 'r', {}, 'r().'],
+      ['MEMBER:r', 'MEMBER', 'r', {}, 'r.'],
+      ['METHOD:r:1', 'METHOD', 'r', {}, 'r().'],
+      ['METHOD:s', 'METHOD', 's', { import_fallback: true }, 's1().'],
+      ['METHOD:s:1', 'METHOD', 's', {}, 's().'],
+    ] as const;
+    const order = extracted(ORDER, {
+      nodes: [
+        node('MODULE', oid('MODULE:$root'), ORDER, [0, 0, 5, 0], { name: 'web/order' }),
+        ...rows.map(([rest, label, name, more], row) =>
+          node(label, oid(rest), ORDER, [row, 0, row, 20], { name, ...more }),
+        ),
+      ],
+      symbols: [ofqn(''), ofqn('r().'), ofqn('r.'), ofqn('s1().'), ofqn('s().')],
+      edges: [
+        defines('MODULE', oid('MODULE:$root'), ofqn('')),
+        ...rows.flatMap(([rest, label, , , f]) => [
+          declares('MODULE', oid('MODULE:$root'), label, oid(rest)),
+          defines(label, oid(rest), ofqn(f)),
+        ]),
+      ],
+    });
+    const over = createDefinitionLookup(seal(order));
+    expect([fqnsOf(over, ORDER, 'r'), fqnsOf(over, ORDER, 's')]).toEqual([
+      [ofqn('r().'), ofqn('r.')],
+      [ofqn('s().')],
     ]);
   });
 

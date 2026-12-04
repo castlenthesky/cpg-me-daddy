@@ -1313,6 +1313,51 @@ describe('MEMBER.exported, the container TYPE_DECL kind, the TYPE_DECL SYMBOL ki
     ]);
   });
 
+  // Review round 2: the METHOD-body scan asks `classify(child, 'METHOD')` (walk.ts), with no container
+  // type, also for a METHOD a TYPE_DECL holds.
+  it("the METHOD-body scan hands classify no container type, in a TYPE_DECL's METHOD too", () => {
+    // interface I { m() { class X } }; def f(): class Y
+    const x = n('class_definition', [1, 8], [1, 15]);
+    const bodyM = n('block', [1, 8], [1, 15], [x]);
+    const m = n('function_definition', [1, 2], [1, 15], [bodyM]);
+    const bodyI = n('interface_body', [0, 12], [2, 1], [m]);
+    const declI = n('interface_declaration', [0, 0], [2, 1], [bodyI]);
+    const y = n('class_definition', [4, 2], [4, 9]);
+    const bodyF = n('block', [4, 2], [4, 9], [y]);
+    const f = n('function_definition', [3, 0], [4, 9], [bodyF]);
+    const table = new Map<SyntaxNode, DeclarationInfo>([
+      [declI, typeDecl('I', bodyI, { kind: 'interface' })],
+      [m, method('m', { kind: 'method', exported: false, body: bodyM })],
+      [x, typeDecl('X', undefined, { exported: false })],
+      [f, method('f', { body: bodyF })],
+      [y, typeDecl('Y', undefined, { exported: false })],
+    ]);
+    const calls: [string, ContainerKind, string | undefined][] = [];
+    const adapter: LanguageAdapter = {
+      ...scripted(table).adapter,
+      classify: (node, container, containerType) => {
+        calls.push([node.type, container, containerType]);
+        return table.get(node);
+      },
+    };
+    const file = ok(extractFile(req(n('module', [0, 0], [5, 0], [declI, f])), adapter));
+    expect(calls).toStrictEqual([
+      ['interface_declaration', 'MODULE', undefined],
+      ['function_definition', 'TYPE_DECL', 'interface'],
+      ['class_definition', 'METHOD', undefined],
+      ['function_definition', 'MODULE', undefined],
+      ['class_definition', 'METHOD', undefined],
+    ]);
+    expect(file.nodes.map((node) => node.id)).toEqual([
+      MOD,
+      id('TYPE_DECL', 'I'),
+      id('METHOD', 'I.m'),
+      id('TYPE_DECL', 'I.m.X'),
+      id('METHOD', 'f'),
+      id('TYPE_DECL', 'f.Y'),
+    ]);
+  });
+
   it("a SYMBOL's kind is an interface's, type alias's or enum's own, else class; a merged fqn keeps its first", () => {
     const decls = (
       [

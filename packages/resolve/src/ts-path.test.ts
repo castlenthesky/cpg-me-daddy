@@ -933,6 +933,16 @@ describe('TsPathResolver: NAME rule 1, types and one name with two meanings (dec
     );
   });
 
+  // Review round 2: the fqns counted are the export entry's local's, not the name the site asks for.
+  it("a renamed export counts its local's fqns: two refused, one resolved, whatever the name has", async () => {
+    expect(await nameIn({ [A]: { defs: 'X', types: 'X', exports: 'Y=X' } }, 'Y')).toBe(
+      no('no-definition', A),
+    );
+    expect(await nameIn({ [A]: { defs: 'X Y', types: 'Y', exports: 'Y=X' } }, 'Y')).toBe(
+      ok(A, 'X'),
+    );
+  });
+
   it("two meanings reached through a named re-export: no-definition, the site's own module", async () => {
     const files: Files = {
       [A]: { exports: '', imports: [rex('./b', 'X')] },
