@@ -1552,6 +1552,21 @@ describe("a declaration's reported syntax errors (controller decision 215)", () 
     expect(asked.filter((x) => x === M2 || x === M3)).toEqual([]);
   });
 
+  // Post-implementation (sabotage #17): a METHOD's syntax error is one deeper than the METHOD too.
+  it("a METHOD's syntax error is visited one deeper than the METHOD, under maxDepth", () => {
+    const DE = n('ERROR', [0, 6], [0, 8]);
+    const DM = n('function_definition', [0, 0], [0, 12], [DE]);
+    const { adapter } = scripted(new Map([[DM, method('d', { syntaxErrors: [DE] })]]));
+    const root = n('module', [0, 0], [1, 0], [DM]);
+    const outcome = extractFile(req(root, { budget: { maxDepth: 1 } }), adapter);
+    if (outcome.kind !== 'truncated') throw new Error('expected truncated');
+    expect([
+      outcome.truncation.droppedAtNodeType,
+      outcome.truncation.droppedRange,
+      outcome.file.nodes.map((x) => x.id),
+    ]).toEqual(['ERROR', range([0, 6], [0, 8]), [MOD, id('METHOD', 'd')]]);
+  });
+
   it('a syntax error is visited under maxDepth and against maxNodes, before its UNKNOWN', () => {
     const deep = run({ maxDepth: 2 }).outcome;
     const many = run({ maxNodes: 10 }).outcome;
