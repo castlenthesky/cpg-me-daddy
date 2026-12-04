@@ -23,6 +23,7 @@ import {
 import {
   NullResolver,
   PythonPathResolver,
+  TsPathResolver,
   type ProcessHost,
   type PythonPathOptions,
   type Resolver,
@@ -127,7 +128,7 @@ export type EngineSink = GraphSink & GraphStore;
  * ship.
  */
 export function defaultResolvers(options: PythonPathOptions): readonly Resolver[] {
-  return [new PythonPathResolver(options), new NullResolver()];
+  return [new PythonPathResolver(options), new TsPathResolver(), new NullResolver()];
 }
 
 export interface EngineDeps {

@@ -1,9 +1,11 @@
 // The headless TypeScript resolver for relative import specifiers (U6c.1-ts part 2, controller
 // decisions 205 and 206). Like python-path it reads only the DefinitionLookup: no file, no config.
-import type { WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
+  ImportBindingRef,
   RefSite,
+  Resolution,
   ResolveBatch,
   ResolveContext,
   Resolver,
@@ -11,10 +13,190 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
+import { unresolved } from './resolution';
+
+const MAX_REEXPORT_HOPS = 5;
+
+const TS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts'] as const;
+
+const KNOWN_EXTENSIONS = [
+  '.d.ts',
+  '.d.mts',
+  '.d.cts',
+  '.mjs',
+  '.mts',
+  '.cjs',
+  '.cts',
+  '.ts',
+  '.js',
+  '.tsx',
+  '.jsx',
+  '.json',
+] as const;
+
+const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+]);
+
+type FindResult =
+  | { readonly kind: 'found'; readonly file: WorkspacePath }
+  | { readonly kind: 'bare' }
+  | { readonly kind: 'non-code' }
+  | { readonly kind: 'not-found' };
+
+type ExportAnswer = 'yes' | 'no' | 'unknown';
+
+function isTypeScriptFile(filePath: WorkspacePath): boolean {
+  return TS_EXTENSIONS.some((ext) => filePath.endsWith(ext));
+}
+
+function isRelativeSpecifier(specifier: string): boolean {
+  return (
+    specifier === '.' ||
+    specifier === '..' ||
+    specifier.startsWith('./') ||
+    specifier.startsWith('../')
+  );
+}
+
+function subExtensions(ext: string): readonly string[] {
+  switch (ext) {
+    case '.mjs':
+    case '.mts':
+    case '.d.mts':
+      return ['.mts', '.d.mts'];
+    case '.cjs':
+    case '.cts':
+    case '.d.cts':
+      return ['.cts', '.d.cts'];
+    case '.json':
+      return ['.d.json.ts'];
+    case '.tsx':
+    case '.jsx':
+      return ['.tsx', '.ts', '.d.ts'];
+    case '.ts':
+    case '.d.ts':
+    case '.js':
+      return ['.ts', '.tsx', '.d.ts'];
+    default:
+      return [`.d${ext}.ts`];
+  }
+}
+
+function joinRelative(fromFile: WorkspacePath, specifier: string): readonly string[] | undefined {
+  const segments = fromFile.split('/').slice(0, -1);
+  for (const part of specifier.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (segments.length === 0) return undefined;
+      segments.pop();
+    } else {
+      segments.push(part);
+    }
+  }
+  return segments;
+}
+
+function candidatesFor(
+  fromFile: WorkspacePath,
+  specifier: string,
+  lastPart: string,
+  namesDir: boolean,
+): readonly string[] {
+  const segments = joinRelative(fromFile, specifier);
+  if (segments === undefined) return [];
+  const base = segments.join('/');
+  const candidates: string[] = [];
+  if (!namesDir) {
+    const dot = lastPart.lastIndexOf('.');
+    if (dot !== -1) {
+      const ext = KNOWN_EXTENSIONS.find((known) => base.endsWith(known)) ?? lastPart.slice(dot);
+      const stem = base.slice(0, base.length - ext.length);
+      for (const sub of subExtensions(ext)) {
+        candidates.push(`${stem}${sub}`);
+      }
+    }
+    candidates.push(`${base}.ts`, `${base}.tsx`, `${base}.d.ts`);
+  }
+  const indexPrefix = base === '' ? 'index' : `${base}/index`;
+  candidates.push(`${indexPrefix}.ts`, `${indexPrefix}.tsx`, `${indexPrefix}.d.ts`);
+  return candidates;
+}
+
+function findModule(
+  fromFile: WorkspacePath,
+  specifier: string,
+  definitions: DefinitionLookup,
+): FindResult {
+  if (specifier.includes('\\')) return { kind: 'not-found' };
+  if (!isRelativeSpecifier(specifier)) return { kind: 'bare' };
+  const slash = specifier.lastIndexOf('/');
+  const lastPart = slash === -1 ? specifier : specifier.slice(slash + 1);
+  const namesDir = lastPart === '' || lastPart === '.' || lastPart === '..';
+  for (const candidate of candidatesFor(fromFile, specifier, lastPart, namesDir)) {
+    if (isWorkspacePath(candidate) && definitions.isIndexed(candidate)) {
+      return { kind: 'found', file: candidate };
+    }
+  }
+  if (!namesDir) {
+    const dot = lastPart.lastIndexOf('.');
+    if (dot !== -1 && !CODE_EXTENSIONS.has(lastPart.slice(dot))) {
+      return { kind: 'non-code' };
+    }
+  }
+  return { kind: 'not-found' };
+}
+
+function isPlainBinding(binding: ImportBindingRef): boolean {
+  return binding.reexport !== true && binding.imported !== '*';
+}
+
+function isReexportBinding(binding: ImportBindingRef): boolean {
+  return binding.reexport === true && binding.imported !== '*';
+}
+
+function isStarBinding(binding: ImportBindingRef): boolean {
+  return binding.reexport === true && binding.imported === '*';
+}
+
+function exportsName(
+  file: WorkspacePath,
+  name: string,
+  definitions: DefinitionLookup,
+  asked: Set<WorkspacePath>,
+): ExportAnswer {
+  if (asked.has(file)) return 'no';
+  asked.add(file);
+  const table = definitions.moduleExports?.(file);
+  if (table === undefined) return 'unknown';
+  if (table.entries.some((entry) => entry.name === name)) return 'yes';
+  const bindings = definitions.importBindings(file);
+  if (bindings.some((binding) => isReexportBinding(binding) && binding.local === name)) {
+    return 'yes';
+  }
+  let sawUnknown = false;
+  for (const binding of bindings) {
+    if (!isStarBinding(binding)) continue;
+    const found = findModule(file, binding.module, definitions);
+    if (found.kind !== 'found') {
+      sawUnknown = true;
+      continue;
+    }
+    const answer = exportsName(found.file, name, definitions, asked);
+    if (answer === 'yes') return 'yes';
+    if (answer === 'unknown') sawUnknown = true;
+  }
+  return !table.complete || sawUnknown ? 'unknown' : 'no';
+}
 
 /**
- * SEAT (controller decision 205): `resolve` throws until implemented; the rest is REAL.
- *
  * `TsPathResolver` (`ts-path`): syntactic, headless, extensions `.ts .tsx .mts .cts`, kinds
  * `['import']`. A module file is found only when `definitions.isIndexed` holds it (no I/O).
  *
@@ -108,11 +290,35 @@ export class TsPathResolver implements Resolver {
   async fileChanged(_filePath: WorkspacePath, _text: string | null): Promise<void> {}
 
   async resolve(
-    _filePath: WorkspacePath,
-    _refs: readonly RefSite[],
-    _ctx?: ResolveContext,
+    filePath: WorkspacePath,
+    refs: readonly RefSite[],
+    ctx?: ResolveContext,
   ): Promise<ResolveBatch> {
-    throw new Error('SEAT: TsPathResolver.resolve (controller decision 205)');
+    const definitions = this.definitions;
+    if (definitions === undefined) throw new Error('workspace-not-open');
+    const diagnostics = {
+      resolverId: this.id,
+      filePath,
+      siteCount: refs.length,
+      backend: 'ready' as const,
+      degraded: false,
+      elapsedMs: 0,
+      timedOutSites: 0,
+    };
+    if (ctx?.token?.isCancellationRequested) {
+      return {
+        resolutions: refs.map((ref) => unresolved(ref, this.id, 'cancelled')),
+        diagnostics,
+      };
+    }
+    if (!isTypeScriptFile(filePath)) {
+      return {
+        resolutions: refs.map((ref) => unresolved(ref, this.id, 'no-resolver')),
+        diagnostics,
+      };
+    }
+    const resolutions = refs.map((ref) => this.resolveSite(filePath, ref, definitions));
+    return { resolutions, diagnostics };
   }
 
   status(): ResolverStatus {
@@ -125,5 +331,131 @@ export class TsPathResolver implements Resolver {
 
   async close(): Promise<void> {
     this.definitions = undefined;
+  }
+
+  private resolveSite(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    if (ref.kind !== 'import') return unresolved(ref, this.id, 'no-resolver');
+    const binding = ref.importBinding;
+    if (binding === undefined) return unresolved(ref, this.id, 'no-definition');
+    return this.resolveBinding(filePath, ref, binding, definitions, 0);
+  }
+
+  private resolveBinding(
+    fromFile: WorkspacePath,
+    ref: RefSite,
+    binding: ImportBindingRef,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
+    const found = findModule(fromFile, binding.module, definitions);
+    if (found.kind === 'bare' || found.kind === 'non-code') {
+      return unresolved(ref, this.id, hops === 0 ? 'no-resolver' : 'no-definition');
+    }
+    if (found.kind === 'not-found') {
+      return unresolved(ref, this.id, 'module-not-found');
+    }
+    const moduleFile = found.file;
+    let answer: Resolution;
+    if (binding.imported === '*') {
+      answer = unresolved(ref, this.id, 'wildcard');
+    } else if (binding.imported === undefined) {
+      answer = unresolved(ref, this.id, 'module-binding');
+    } else {
+      answer = this.resolveName(moduleFile, binding.imported, ref, definitions, hops);
+    }
+    return hops === 0 && answer.status === 'unresolved'
+      ? { ...answer, module: moduleFile }
+      : answer;
+  }
+
+  private follow(
+    moduleFile: WorkspacePath,
+    binding: ImportBindingRef,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
+    if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
+    return this.resolveBinding(moduleFile, ref, binding, definitions, hops + 1);
+  }
+
+  private resolveName(
+    moduleFile: WorkspacePath,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
+    const table = definitions.moduleExports?.(moduleFile);
+    const bindings = definitions.importBindings(moduleFile);
+
+    const entries = table?.entries.filter((entry) => entry.name === name) ?? [];
+    const [firstEntry] = entries;
+    if (firstEntry !== undefined) {
+      const local = firstEntry.local;
+      if (local === undefined || entries.some((entry) => entry.local !== local)) {
+        return unresolved(ref, this.id, 'no-definition');
+      }
+      const plain = bindings.filter(
+        (binding) => isPlainBinding(binding) && binding.local === local,
+      );
+      const fqn = definitions.symbolNamed(moduleFile, local);
+      const [firstPlain, secondPlain] = plain;
+      if (firstPlain !== undefined) {
+        if (secondPlain === undefined && fqn === undefined) {
+          return this.follow(moduleFile, firstPlain, ref, definitions, hops);
+        }
+        return unresolved(ref, this.id, 'no-definition');
+      }
+      if (fqn !== undefined && definitions.definerExported?.(moduleFile, local) === true) {
+        return {
+          refId: ref.id,
+          status: 'resolved',
+          target: { fqn, filePath: moduleFile },
+          resolvedBy: this.id,
+          confidence: 0.6,
+        };
+      }
+      return unresolved(ref, this.id, 'no-definition');
+    }
+
+    const reexports = bindings.filter(
+      (binding) => isReexportBinding(binding) && binding.local === name,
+    );
+    const [firstReexport, secondReexport] = reexports;
+    if (firstReexport !== undefined) {
+      if (secondReexport === undefined) {
+        return this.follow(moduleFile, firstReexport, ref, definitions, hops);
+      }
+      return unresolved(ref, this.id, 'no-definition');
+    }
+
+    if (name !== 'default') {
+      const providers: WorkspacePath[] = [];
+      for (const binding of bindings) {
+        if (!isStarBinding(binding)) continue;
+        const found = findModule(moduleFile, binding.module, definitions);
+        if (found.kind !== 'found') return unresolved(ref, this.id, 'no-definition');
+        const answer = exportsName(found.file, name, definitions, new Set([moduleFile]));
+        if (answer === 'unknown') return unresolved(ref, this.id, 'no-definition');
+        if (answer === 'yes') providers.push(found.file);
+      }
+      const [firstProvider, secondProvider] = providers;
+      if (firstProvider !== undefined) {
+        if (secondProvider !== undefined) return unresolved(ref, this.id, 'no-definition');
+        if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
+        return this.resolveName(firstProvider, name, ref, definitions, hops + 1);
+      }
+    }
+
+    return unresolved(
+      ref,
+      this.id,
+      table !== undefined && table.complete ? 'name-not-exported' : 'no-definition',
+    );
   }
 }

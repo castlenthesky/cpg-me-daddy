@@ -128,7 +128,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
         lineCount: request.lineCount,
       },
       elementDigest: elementDigest(built),
-      interfaceHash: interfaceHash(built.nodes, walk.reexports),
+      interfaceHash: interfaceHash(built.nodes, walk.reexports, exports),
       ...(exports !== undefined ? { exports } : {}),
     };
 

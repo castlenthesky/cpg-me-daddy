@@ -258,7 +258,7 @@ export class PythonPathResolver implements Resolver {
     }
     if (!filePath.endsWith('.py')) {
       return {
-        resolutions: refs.map((ref) => unresolved(ref, this.id, 'unsupported-language')),
+        resolutions: refs.map((ref) => unresolved(ref, this.id, 'no-resolver')),
         diagnostics,
       };
     }
