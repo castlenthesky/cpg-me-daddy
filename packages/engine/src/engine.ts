@@ -682,6 +682,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       reportedFailures,
       heldFiles,
       resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
+      reads: pass.kind === 'resolved' ? pass.reads : undefined,
       configTexts,
     };
   }
@@ -783,7 +784,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           languageOf,
           codeTier,
           nextWriteSeq: () => memory.nextWriteSeq(),
-          resolvePass: (files, held, resolve, tsProject) =>
+          resolvePass: (files, held, resolve, tsProject, cascade) =>
             runResolvePass(files, {
               rootPath: req.config.root,
               sourceRoots: req.config.resolve?.python?.sourceRoots ?? 'auto',
@@ -791,6 +792,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               createLinks,
               held,
               resolve,
+              ...(cascade !== undefined ? { cascade } : {}),
             }),
           readFile: (file) => memory.readFile(file),
           recordResolve,

@@ -20,6 +20,7 @@ import {
   PythonPathResolver,
   TsPathResolver,
   unresolved,
+  type DefinitionLookup,
   type PythonPathOptions,
   type RefSite,
   type ResolutionReason,
@@ -715,11 +716,19 @@ function fakeLink(
   };
 }
 
-/** Answers every import site resolved to a SYMBOL nothing holds, at `confidence`; the rest unresolved. */
+/**
+ * Answers every import site resolved to a SYMBOL nothing holds, at `confidence`; the rest unresolved.
+ * U7.1.1: it first asks the lookup for b.py's `x`, so a save that changes that answer reaches it.
+ */
 function ghostLink(confidence: number): Resolver {
+  let definitions: DefinitionLookup | undefined;
   return {
     ...fakeLink(),
+    async open(ws) {
+      definitions = ws.definitions;
+    },
     async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
+      definitions?.symbolNamed(wp('b.py'), 'x');
       return {
         resolutions: refs.map((r) =>
           r.kind === 'import'
@@ -1191,6 +1200,7 @@ describe('watch: a save rewrites the held files whose import answers it changes 
 
   // The old case's purpose, kept (decision 138): a dependent whose answers differ only where nothing
   // is written (an import answer's confidence) is rewritten, revision-unchanged, with no delta.
+  // Reworked in U7.1.1's RED: b.py's save renames the `x` the link read, so a.py is in the cascade.
   it('a rewrite whose resolve output stays the same is written, revision-unchanged, and sends no delta', async () => {
     let passes = 0;
     const root = await tree({ 'a.py': 'from b import f\n', 'b.py': 'x = 1\n' });
@@ -1205,7 +1215,7 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'file:a.py:IMPORT:$root:0 ["resolved"] [""] [""]',
     ]);
     const start = w.ops.length;
-    await put(root, { 'b.py': 'x = 2\n' });
+    await put(root, { 'b.py': 'y = 1\n' });
     const changed = await w.fire('changed', 'b.py');
     expect(opLines(w.ops.slice(start))).toEqual([
       'merge-filesystem',
