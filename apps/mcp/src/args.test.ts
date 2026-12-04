@@ -20,6 +20,8 @@ const TABLE = String.raw`
 --version                             => {"kind":"version"}
 --version --help                      => {"kind":"help"}
 --workspace ws --version              => {"kind":"version"}
+--bogus --version                     => {"kind":"version"}
+--workspace --version                 => {"kind":"version"}
 <none>                                => {"kind":"usage","message":"--workspace is required"}
 --config c.yaml                       => {"kind":"usage","message":"--workspace is required"}
 --workspace                           => {"kind":"usage","message":"--workspace needs a value"}
@@ -33,6 +35,7 @@ const TABLE = String.raw`
 -w a                                  => {"kind":"usage","message":"unknown argument: -w"}
 --help=x --workspace ws               => {"kind":"usage","message":"unknown argument: --help=x"}
 extra --workspace                     => {"kind":"usage","message":"unknown argument: extra"}
+extra --workspace a --workspace b     => {"kind":"usage","message":"unknown argument: extra"}
 `;
 
 interface Row {

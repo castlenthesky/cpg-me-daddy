@@ -18,17 +18,27 @@ describe('answerEnvelope', () => {
   });
 
   it.each(['starting', 'indexing', 'error'] as const)('is partial while the graph is %s', (s) => {
-    const env = answerEnvelope(s, null, []);
-    expect(env.status).toBe(s);
-    expect(env.partial).toBe(true);
-    expect(env.stale_nodes).toEqual([]);
+    const result = { kept: s };
+    expect(answerEnvelope(s, result, [])).toStrictEqual({
+      status: s,
+      partial: true,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result,
+    });
   });
 
   it('is partial on a ready graph when the answer names a stale node, each id once in order', () => {
     const env = answerEnvelope('ready', { n: 2 }, ['file:b.py', 'file:a.py', 'file:b.py', 'x']);
-    expect(env.partial).toBe(true);
-    expect(env.stale_nodes).toEqual(['file:b.py', 'file:a.py', 'x']);
-    expect(env.result).toStrictEqual({ n: 2 });
+    expect(env).toStrictEqual({
+      status: 'ready',
+      partial: true,
+      stale_nodes: ['file:b.py', 'file:a.py', 'x'],
+      truncated: false,
+      cursor: null,
+      result: { n: 2 },
+    });
   });
 
   it('does not keep the caller array (a later push leaves the envelope as it was)', () => {

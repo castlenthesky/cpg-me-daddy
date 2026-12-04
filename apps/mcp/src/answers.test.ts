@@ -136,6 +136,21 @@ describe('graph_status', () => {
     expect(env.result).toMatchObject({ updated_at: null, counts: { nodes: 6, edges: 4 } });
   });
 
+  it('reports updatedAt 0 as the epoch, not null', async () => {
+    const env = await graphStatus(
+      source({ ...READY, updatedAt: 0 }, () => Promise.resolve(PAYLOAD)),
+    );
+    expect(env.result).toMatchObject({ updated_at: '1970-01-01T00:00:00.000Z' });
+  });
+
+  it('counts an empty graph as zeros, not null', async () => {
+    const empty: GraphPayload = { seq: -1, nodes: [], edges: [] };
+    const env = await graphStatus(source(READY, () => Promise.resolve(empty)));
+    expect(env.result).toMatchObject({
+      counts: { nodes: 0, edges: 0, node_labels: {}, edge_types: {}, node_status: {} },
+    });
+  });
+
   it('is read-failed when the read rejects, under the state, with the message', async () => {
     const env = await graphStatus(source(READY, () => Promise.reject(new Error('socket closed'))));
     expect(env).toStrictEqual({

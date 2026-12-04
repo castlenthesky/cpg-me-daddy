@@ -652,6 +652,9 @@ describe('check-deps: ws is the inspector WebSocket server (owner decision 8a)',
 
 // Sprint 90 (U10.1.1): apps/mcp validates its tool inputs with zod, the boundary where outside data
 // enters (CLAUDE.md); no other app gets the exemption.
+/** A value import of `spec`, for the zod block's rejections. */
+const valueImport = (spec) => `import { x } from '${spec}';\nexport { x };\n`;
+
 describe('check-deps: zod is the MCP server input validator (sprint 90)', () => {
   it('lets apps/mcp import zod and its subpaths at runtime and type-only, tests included', () => {
     const { status, out } = run({
@@ -666,15 +669,25 @@ describe('check-deps: zod is the MCP server input validator (sprint 90)', () => 
   });
 
   it.each([
-    ['a name it only prefixes in apps/mcp', 'apps/mcp/src/p.ts', 'zodiac'],
-    ['zod in apps/cli', 'apps/cli/src/p.ts', 'zod'],
-    ['zod in apps/vscode', 'apps/vscode/src/p.ts', 'zod'],
-    ['zod in apps/inspector', 'apps/inspector/src/p.ts', 'zod'],
-  ])('still rejects %s', (_name, path, spec) => {
-    const { status, out } = run({
-      ...CLEAN,
-      [path]: `import { x } from '${spec}';\nexport { x };\n`,
-    });
+    ['a name it only prefixes in apps/mcp', 'apps/mcp/src/p.ts', 'zodiac', valueImport('zodiac')],
+    ['zod in apps/cli', 'apps/cli/src/p.ts', 'zod', valueImport('zod')],
+    ['zod in apps/vscode', 'apps/vscode/src/p.ts', 'zod', valueImport('zod')],
+    ['zod in apps/inspector', 'apps/inspector/src/p.ts', 'zod', valueImport('zod')],
+    ['a zod subpath in apps/cli', 'apps/cli/src/p.ts', 'zod/v4', valueImport('zod/v4')],
+    [
+      'a type-only zod import in apps/cli',
+      'apps/cli/src/p.ts',
+      'zod',
+      "import type { ZodType } from 'zod';\nexport type S = ZodType;\n",
+    ],
+    [
+      'a zod require() in apps/cli',
+      'apps/cli/src/p.ts',
+      'zod',
+      "const z = require('zod');\nexport { z };\n",
+    ],
+  ])('still rejects %s', (_name, path, spec, source) => {
+    const { status, out } = run({ ...CLEAN, [path]: source });
     expect(out).toContain('[app-tier]');
     expect(out).toContain(`"${spec}"`);
     expect(status).toBe(1);

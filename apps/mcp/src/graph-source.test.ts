@@ -90,6 +90,8 @@ class FakeEngine {
   readonly configs: EngineConfig[] = [];
   readonly targets: { target: StoreTarget; readOnly: boolean }[] = [];
   readonly watches: FakeWatch[] = [];
+  /** Every session connect opened, in order. */
+  readonly sessions: EngineSession[] = [];
   /** ms the watch takes to end after its signal aborts. */
   watchEndDelayMs = 0;
   connect: () => Promise<EngineSession> = () => Promise.resolve(this.session());
@@ -115,7 +117,10 @@ class FakeEngine {
     connect: (target, opts) => {
       this.calls.push(opts.readOnly ? 'connect-read' : 'connect-write');
       this.targets.push({ target, readOnly: opts.readOnly });
-      return this.connect();
+      return this.connect().then((s) => {
+        this.sessions.push(s);
+        return s;
+      });
     },
     index: () => Promise.reject(new Error('index: not used')),
     watch: (req, onEvent, signal) => {
@@ -169,9 +174,9 @@ async function workspace(config?: string): Promise<string> {
 }
 
 const FALKOR =
-  'version: 1\nconsumers:\n  store: falkor\nstore:\n  falkor:\n    host: 127.0.0.2\n    port: 7001\n    graph: g1\n';
+  'version: 1\nconsumers:\n  store: falkor\nstore:\n  falkor:\n    mode: docker\n    host: 127.0.0.2\n    port: 7001\n    graph: g1\n';
 const MEMORY_TUNED =
-  'version: 1\nconsumers:\n  inspect: true\n  vscode: true\nwatch:\n  debounce_ms: 120\n  ceiling_ms: 700\n  rescan_interval_ms: 0\n';
+  'version: 1\nconsumers:\n  inspect: true\n  vscode: true\nwatch:\n  debounce_ms: 120\n  ceiling_ms: 700\n  rescan_interval_ms: 0\nstore:\n  falkor:\n    host: 127.0.0.9\n    port: 7009\n    graph: g9\n';
 
 interface Harness {
   readonly fake: FakeEngine;
@@ -236,7 +241,7 @@ describe('attachGraph: memory', () => {
       { version: '1.2.3', consumers: { inspect: false, vscode: false, store: 'memory' } },
     ]);
     expect(h.fake.targets).toStrictEqual([
-      { target: { host: '127.0.0.1', port: 6382, graph: 'cpg' }, readOnly: false },
+      { target: { host: '127.0.0.9', port: 7009, graph: 'g9' }, readOnly: false },
     ]);
     expect(h.source.status()).toMatchObject({
       store: 'memory',
@@ -257,6 +262,7 @@ describe('attachGraph: memory', () => {
       rescanIntervalMs: 0,
     });
     expect(h.fake.calls).toEqual(['connect-write', 'watch']);
+    expect(req.session).toBe(h.fake.sessions[0]);
   });
 
   it('is ready on the ready event and counts each batch as a generation', async () => {
@@ -264,10 +270,12 @@ describe('attachGraph: memory', () => {
     await indexing(h);
     h.setNow(5000);
     h.fake.watch().emit(READY_EVENT);
+    h.setNow(6000);
     expect(h.source.status()).toMatchObject({ state: 'ready', generation: 1, updatedAt: 5000 });
     h.setNow(7000);
     h.fake.watch().emit(batchEvent(1));
     h.fake.watch().emit(batchEvent(2));
+    h.setNow(8000);
     expect(h.source.status()).toMatchObject({ state: 'ready', generation: 3, updatedAt: 7000 });
     expect(h.lines.filter((l) => l.includes('ready'))).toHaveLength(1);
     expect(h.lines.some((l) => l.includes('indexing'))).toBe(true);
@@ -299,11 +307,13 @@ describe('attachGraph: memory', () => {
     const h = await attach();
     await indexing(h);
     h.fake.watch().emit(READY_EVENT);
+    const before = h.source.status();
     h.fake.inspect = () => Promise.reject(new Error('read broke'));
     await expect(h.source.read()).rejects.toThrow('read broke');
+    expect(h.source.status()).toStrictEqual(before);
     h.fake.inspect = () => Promise.resolve(payloadOf('again'));
     expect((await h.source.read())?.nodes[0]?.id).toBe('again');
-    expect(h.source.status().state).toBe('ready');
+    expect(h.source.status()).toStrictEqual(before);
   });
 
   it('logs each config warning and keeps them in the status', async () => {
@@ -340,6 +350,30 @@ describe('attachGraph: memory', () => {
       expect(h.fake.calls).toContain('close');
     });
     expect(await h.source.read()).toBeNull();
+  });
+
+  it('is error on a watch error while indexing, and stays error whatever comes after', async () => {
+    const h = await attach();
+    await indexing(h);
+    h.fake.watch().emit({
+      kind: 'error',
+      seq: 0,
+      at: 0,
+      error: { kind: 'engine-rejected', message: 'index failed' },
+    });
+    expect(h.source.status()).toMatchObject({
+      state: 'error',
+      error: 'index failed',
+      generation: 0,
+    });
+    h.fake.watch().emit(READY_EVENT);
+    h.fake.watch().emit(batchEvent(1));
+    expect(h.source.status()).toMatchObject({
+      state: 'error',
+      error: 'index failed',
+      generation: 0,
+      updatedAt: null,
+    });
   });
 
   it('turns a closed event it did not cause into the error state', async () => {
@@ -399,7 +433,7 @@ describe('attachGraph: falkor', () => {
       {
         version: '1.2.3',
         consumers: { inspect: false, vscode: false, store: 'falkor' },
-        store: { mode: 'remote', queryTimeoutMs: 30000 },
+        store: { mode: 'docker', queryTimeoutMs: 30000 },
       },
     ]);
     expect(h.fake.targets).toStrictEqual([

@@ -53,6 +53,18 @@ describe('loadConfig: discovery', () => {
     expect(loaded.config.store).toMatchObject({ port: 7001, graph: 'g1' });
   });
 
+  it('reads the nearest file when the root and a farther ancestor both hold one', async () => {
+    const top = await tree({
+      'repo/.git/': '',
+      'repo/cpg.config.yaml': GRAPH_G2,
+      'repo/a/cpg.config.yaml': FALKOR_G1,
+      'repo/a/b/': '',
+    });
+    const loaded = await loadConfig(join(top, 'repo/a/b'), undefined);
+    expect(loaded.file).toBe(join(top, 'repo/a/cpg.config.yaml'));
+    expect(loaded.config.store.graph).toBe('g1');
+  });
+
   it('climbs to an ancestor holding .git and reads its file; the root does not move', async () => {
     const top = await tree({
       'repo/.git/': '',
@@ -104,6 +116,7 @@ describe('loadConfig: an explicit file', () => {
     });
     const loaded = await loadConfig(join(top, 'repo/ws'), join(top, 'elsewhere/other.yaml'));
     expect(loaded.file).toBe(join(top, 'elsewhere/other.yaml'));
+    expect(loaded.config.root).toBe(join(top, 'repo/ws'));
     expect(loaded.config.store.graph).toBe('g2');
     expect(loaded.config.consumers.store).toBe('memory');
   });

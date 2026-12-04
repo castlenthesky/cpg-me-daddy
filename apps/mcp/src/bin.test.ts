@@ -114,10 +114,16 @@ async function until(
   throw new Error(`timed out waiting for ${what}`);
 }
 
-/** The bin on raw stdio: newline-delimited JSON-RPC in, every stdout line kept. */
-async function raw(args: readonly string[]) {
-  const proc = spawn(process.execPath, [(await manifest()).bin, ...args], {
-    env: cleanEnv(),
+/**
+ * The bin on raw stdio: newline-delimited JSON-RPC in, every stdout line kept. `env` is added to
+ * the clean environment; `node` are node's own flags, before the bin.
+ */
+async function raw(
+  args: readonly string[],
+  opts: { readonly env?: Readonly<Record<string, string>>; readonly node?: readonly string[] } = {},
+) {
+  const proc = spawn(process.execPath, [...(opts.node ?? []), (await manifest()).bin, ...args], {
+    env: { ...cleanEnv(), ...opts.env },
     stdio: 'pipe',
   });
   procs.push(proc);
@@ -251,6 +257,20 @@ describe('cpg-mcp: arguments', () => {
   );
 
   it(
+    'takes nothing from CPG_* variables: still no workspace, exit 2 (I-9)',
+    async () => {
+      const ws = await workspace({});
+      const srv = await raw([], {
+        env: { CPG_WORKSPACE: ws, CPG_HOST: '127.0.0.1', CPG_PORT: '1', CPG_GRAPH: 'g' },
+      });
+      expect((await srv.exited).code).toBe(2);
+      expect(srv.err()).toBe(`cpg-mcp: --workspace is required\n${USAGE}\n`);
+      expect(srv.out()).toBe('');
+    },
+    SPAWNED_MS,
+  );
+
+  it(
     'refuses a workspace that is not a directory, exit 2',
     async () => {
       const ws = await workspace({ 'f.py': 'x = 1\n' });
@@ -291,6 +311,34 @@ describe('cpg-mcp: the stdio gate lines', () => {
       const { code, ms } = await srv.eof();
       expect(code).toBe(0);
       expect(ms).toBeLessThan(EOF_EXIT_MS);
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'sends console.log, info, debug and warn to stderr, never stdout (I-2)',
+    async () => {
+      const ws = await workspace({ 'a.py': 'x = 1\n' });
+      // Loaded before the bin by --require; its timer fires after main.ts has run.
+      const preload = join(ws, '..', 'console-preload.cjs');
+      await writeFile(
+        preload,
+        "setTimeout(() => { console.log('LOG-MARK'); console.info('INFO-MARK'); console.debug('DEBUG-MARK'); console.warn('WARN-MARK'); }, 50);\n",
+      );
+      const srv = await raw(['--workspace', ws], { node: ['--require', preload] });
+      await initialize(srv);
+      await until(
+        () => ['LOG', 'INFO', 'DEBUG', 'WARN'].every((m) => srv.err().includes(`${m}-MARK`)),
+        'the four console lines on stderr',
+        () => srv.proc.exitCode === null,
+      );
+      srv.send({ id: 1, method: 'tools/list' });
+      await srv.response(1);
+      expect(srv.out()).not.toContain('-MARK');
+      for (const line of srv.lines()) {
+        const m: unknown = JSON.parse(line);
+        expect(isRecord(m) && m['jsonrpc'] === '2.0').toBe(true);
+      }
     },
     SPAWNED_MS,
   );
