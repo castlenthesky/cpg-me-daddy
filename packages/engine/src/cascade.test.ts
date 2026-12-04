@@ -1,0 +1,343 @@
+// U7.1.1 (controller decisions 237, 239): the cascade's recorded reads and their index. Expected
+// values come from cascade.ts's doc comments, and from DefinitionLookup's documented answers
+// (lookup.ts) applied by hand to each source text; nothing is captured from running the code. The
+// readers' reads are written by hand here, so these cases do not depend on what a link asks.
+
+import { createHash } from 'node:crypto';
+import { createExtractor, sealExtractedFiles, type ExtractedFile } from '@cpg/extract';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import { createDefinitionLookup, type DefinitionLookup, type ImportBindingRef } from '@cpg/resolve';
+import { describe, expect, it } from 'vitest';
+import { askLookup, queryKey, ReadIndex, ReadRecorder, type LookupQuery } from './cascade';
+import { createCodeTier } from './code-tier';
+import { compactFile, type HeldFile } from './held-files';
+
+function wp(s: string): WorkspacePath {
+  if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
+  return s;
+}
+
+const registry = createLanguageRegistry();
+for (const lang of BUILTIN_LANGUAGES) registry.register(lang);
+registry.freeze();
+const tier = createCodeTier({ registry, extractor: createExtractor(), createParseService });
+
+async function extract(path: string, text: string): Promise<ExtractedFile> {
+  const bytes = new TextEncoder().encode(text);
+  const result = await tier.run(
+    {
+      path: wp(path),
+      parent: wp('.'),
+      language: 'python',
+      sizeBytes: bytes.byteLength,
+      revision_id: createHash('sha256').update(bytes).digest('hex'),
+    },
+    bytes,
+  );
+  if (result.kind !== 'extracted') throw new Error(`${path}: ${result.code}`);
+  return result.file;
+}
+
+const q = {
+  at: (path: string, row: number, column: number): LookupQuery => ({
+    method: 'symbolAt',
+    path: wp(path),
+    row,
+    column,
+  }),
+  named: (path: string, name: string): LookupQuery => ({
+    method: 'symbolNamed',
+    path: wp(path),
+    name,
+  }),
+  exported: (path: string, name: string): LookupQuery => ({
+    method: 'definerExported',
+    path: wp(path),
+    name,
+  }),
+  all: (path: string, name: string): LookupQuery => ({
+    method: 'symbolsNamed',
+    path: wp(path),
+    name,
+  }),
+  indexed: (path: string): LookupQuery => ({ method: 'isIndexed', path: wp(path) }),
+  bindings: (path: string): LookupQuery => ({ method: 'importBindings', path: wp(path) }),
+  dunder: (path: string): LookupQuery => ({ method: 'dunderAll', path: wp(path) }),
+  exports: (path: string): LookupQuery => ({ method: 'moduleExports', path: wp(path) }),
+  has: (fqn: string): LookupQuery => ({ method: 'hasSymbol', fqn }),
+};
+
+describe('queryKey: the JSON of [method, ...arguments in parameter order]', () => {
+  it.each([
+    [q.has('`a.py`/f().'), '["hasSymbol","`a.py`/f()."]'],
+    [q.at('a.py', 3, 4), '["symbolAt","a.py",3,4]'],
+    [q.named('a.py', 'f'), '["symbolNamed","a.py","f"]'],
+    [q.exported('a.py', 'f'), '["definerExported","a.py","f"]'],
+    [q.all('a.py', 'f'), '["symbolsNamed","a.py","f"]'],
+    [q.indexed('a.py'), '["isIndexed","a.py"]'],
+    [q.bindings('a.py'), '["importBindings","a.py"]'],
+    [q.dunder('a.py'), '["dunderAll","a.py"]'],
+    [q.exports('a.py'), '["moduleExports","a.py"]'],
+  ] as const)('%j', (query, key) => {
+    expect(queryKey(query)).toBe(key);
+  });
+});
+
+const BINDINGS: readonly ImportBindingRef[] = [{ module: 'm', relativeDepth: 1, local: 'x' }];
+const EXPORTS = { entries: [{ name: 'x', local: 'y' }], complete: false };
+const NAMED: readonly string[] = ['`a.py`/f().', '`a.py`/f#'];
+/** A lookup whose every member answers something distinct; `full` adds the optional ones. */
+const lean: DefinitionLookup = {
+  symbolAt: (path, row, column) =>
+    row === 9 ? undefined : `${path}@${String(row)}:${String(column)}`,
+  symbolNamed: (path, name) => (name === 'none' ? undefined : `${path}#${name}`),
+  hasSymbol: (fqn) => fqn === 'held',
+  isIndexed: (path) => path === 'a.py',
+  importBindings: (path) => (path === 'a.py' ? BINDINGS : []),
+  dunderAll: (path) => (path === 'a.py' ? ['x', 'y'] : path === 'b.py' ? null : undefined),
+};
+const full: DefinitionLookup = {
+  ...lean,
+  moduleExports: (path) => (path === 'a.py' ? EXPORTS : undefined),
+  definerExported: (_path, name) => (name === 'none' ? undefined : name === 'f'),
+  symbolsNamed: (_path, name) => (name === 'f' ? NAMED : []),
+};
+
+describe('askLookup: the JSON of the answer, `undefined` for none', () => {
+  it.each([
+    [q.at('a.py', 1, 2), '"a.py@1:2"'],
+    [q.at('a.py', 9, 2), 'undefined'],
+    [q.named('a.py', 'f'), '"a.py#f"'],
+    [q.named('a.py', 'none'), 'undefined'],
+    [q.has('held'), 'true'],
+    [q.has('gone'), 'false'],
+    [q.indexed('a.py'), 'true'],
+    [q.indexed('b.py'), 'false'],
+    [q.bindings('a.py'), '[{"module":"m","relativeDepth":1,"local":"x"}]'],
+    [q.bindings('b.py'), '[]'],
+    [q.dunder('a.py'), '["x","y"]'],
+    [q.dunder('b.py'), 'null'],
+    [q.dunder('c.py'), 'undefined'],
+    [q.exports('a.py'), '{"entries":[{"name":"x","local":"y"}],"complete":false}'],
+    [q.exports('b.py'), 'undefined'],
+    [q.exported('a.py', 'f'), 'true'],
+    [q.exported('a.py', 'g'), 'false'],
+    [q.exported('a.py', 'none'), 'undefined'],
+    [q.all('a.py', 'f'), '["`a.py`/f().","`a.py`/f#"]'],
+    [q.all('a.py', 'g'), '[]'],
+  ] as const)('%j', (query, text) => {
+    expect(askLookup(full, query)).toBe(text);
+  });
+
+  it.each([q.exports('a.py'), q.exported('a.py', 'f'), q.all('a.py', 'f')])(
+    'a lookup without the optional member answers %j undefined',
+    (query) => {
+      expect(askLookup(lean, query)).toBe('undefined');
+    },
+  );
+});
+
+describe('ReadRecorder: what the links read while one file resolves', () => {
+  it('answers every member with the very value the inner lookup gives', () => {
+    const { lookup } = new ReadRecorder(full);
+    expect(lookup.importBindings(wp('a.py'))).toBe(BINDINGS);
+    expect(lookup.moduleExports?.(wp('a.py'))).toBe(EXPORTS);
+    expect(lookup.symbolsNamed?.(wp('a.py'), 'f')).toBe(NAMED);
+    expect(lookup.symbolAt(wp('a.py'), 1, 2)).toBe('a.py@1:2');
+    expect(lookup.symbolNamed(wp('a.py'), 'g')).toBe('a.py#g');
+    expect([lookup.hasSymbol('held'), lookup.hasSymbol('x')]).toEqual([true, false]);
+    expect([lookup.isIndexed(wp('a.py')), lookup.isIndexed(wp('z.py'))]).toEqual([true, false]);
+    expect(lookup.dunderAll(wp('b.py'))).toBeNull();
+    expect(lookup.definerExported?.(wp('a.py'), 'f')).toBe(true);
+  });
+
+  it('has the optional members exactly when the inner lookup has them', () => {
+    const optional = ['moduleExports', 'definerExported', 'symbolsNamed'];
+    const { lookup: withAll } = new ReadRecorder(full);
+    const { lookup: without } = new ReadRecorder(lean);
+    expect(optional.map((member) => member in withAll)).toEqual([true, true, true]);
+    expect(optional.map((member) => member in without)).toEqual([false, false, false]);
+  });
+
+  it("records another file's queries once each, in first order; never the file's own", () => {
+    const recorder = new ReadRecorder(full);
+    const { lookup } = recorder;
+    recorder.begin(wp('b.py'), new Set(['own']));
+    lookup.isIndexed(wp('a.py'));
+    lookup.symbolNamed(wp('b.py'), 'f'); // its own path
+    lookup.hasSymbol('own'); // its own symbol
+    lookup.hasSymbol('held');
+    lookup.dunderAll(wp('b.py')); // its own path
+    lookup.isIndexed(wp('a.py')); // again
+    lookup.symbolsNamed?.(wp('c.py'), 'f');
+    recorder.note(q.named('a.py', 'g'));
+    recorder.note(q.has('own'));
+    expect([...recorder.end()]).toEqual([
+      ['["isIndexed","a.py"]', q.indexed('a.py')],
+      ['["hasSymbol","held"]', q.has('held')],
+      ['["symbolsNamed","c.py","f"]', q.all('c.py', 'f')],
+      ['["symbolNamed","a.py","g"]', q.named('a.py', 'g')],
+    ]);
+    expect(recorder.untracked).toBe(false);
+  });
+
+  it('a second begin drops what the first recorded; each end gives its own file', () => {
+    const recorder = new ReadRecorder(full);
+    recorder.begin(wp('b.py'), new Set());
+    recorder.lookup.isIndexed(wp('x.py'));
+    recorder.begin(wp('c.py'), new Set());
+    recorder.lookup.isIndexed(wp('y.py'));
+    expect([...recorder.end().keys()]).toEqual(['["isIndexed","y.py"]']);
+    recorder.begin(wp('d.py'), new Set());
+    recorder.lookup.dunderAll(wp('c.py'));
+    expect([...recorder.end().keys()]).toEqual(['["dunderAll","c.py"]']);
+  });
+
+  it('a read outside begin and end is untracked and recorded nowhere', () => {
+    const before = new ReadRecorder(full);
+    expect(before.untracked).toBe(false);
+    expect(before.end().size).toBe(0);
+    before.lookup.isIndexed(wp('a.py'));
+    expect(before.untracked).toBe(true);
+
+    const after = new ReadRecorder(full);
+    after.begin(wp('b.py'), new Set());
+    after.lookup.isIndexed(wp('a.py'));
+    expect(after.end().size).toBe(1);
+    after.note(q.has('held'));
+    expect(after.untracked).toBe(true);
+    after.begin(wp('c.py'), new Set());
+    expect(after.end().size).toBe(0);
+  });
+});
+
+const reads = (...queries: LookupQuery[]) => new Map(queries.map((x) => [queryKey(x), x]));
+const sorted = (paths: Iterable<string>): string[] => [...paths].toSorted();
+
+describe('ReadIndex: each held reader by the queries it recorded', () => {
+  it('holds, replaces and forgets readers; a key keeps its other readers', () => {
+    const index = new ReadIndex(
+      new Map([
+        [wp('r1.py'), reads(q.named('a.py', 'f'), q.indexed('a.py'))],
+        [wp('r2.py'), reads(q.named('a.py', 'f'))],
+      ]),
+    );
+    const named = queryKey(q.named('a.py', 'f'));
+    const indexed = queryKey(q.indexed('a.py'));
+    expect(sorted(index.readers(named))).toEqual(['r1.py', 'r2.py']);
+    expect(sorted(index.readers(indexed))).toEqual(['r1.py']);
+    index.hold(wp('r1.py'), reads(q.indexed('b.py')));
+    expect(sorted(index.readers(named))).toEqual(['r2.py']);
+    expect(sorted(index.readers(indexed))).toEqual([]);
+    expect(sorted(index.readers(queryKey(q.indexed('b.py'))))).toEqual(['r1.py']);
+    index.forget(wp('r2.py'));
+    index.forget(wp('nobody.py'));
+    expect(sorted(index.readers(named))).toEqual([]);
+    expect(sorted(index.readers(queryKey(q.indexed('b.py'))))).toEqual(['r1.py']);
+  });
+});
+
+// ── cascade: the readers a batch re-resolves ──
+
+const A_OLD = 'def f():\n    pass\n\n\ndef _p():\n    pass\n\n\nlen([])\n';
+const LEN = 'site:python-stdlib`len().';
+/** Hand-written reads: each reader asked one thing about a.py, n.py or a symbol. */
+const readers = () =>
+  new Map([
+    [wp('r1.py'), reads(q.named('a.py', 'f'))],
+    [wp('r2.py'), reads(q.named('a.py', 'g'))],
+    [wp('r3.py'), reads(q.indexed('n.py'))],
+    [wp('r4.py'), reads(q.named('a.py', '_p'))],
+    [wp('r5.py'), reads(q.bindings('a.py'))],
+    [wp('r6.py'), reads(q.has('`a.py`/f().'))],
+    [wp('r7.py'), reads(q.indexed('a.py'))],
+    [wp('r8.py'), reads(q.has(LEN))],
+    [wp('r9.py'), reads(q.dunder('a.py'))],
+  ]);
+
+/** The readers `cascade` names when a.py goes from A_OLD to `after` (undefined: deleted). */
+async function cascadeOf(
+  after: string | undefined,
+  extra: Readonly<Record<string, string | undefined>> = {},
+  unchanged: readonly string[] = [],
+): Promise<string[]> {
+  const before = new Map<WorkspacePath, HeldFile | undefined>([
+    [wp('a.py'), compactFile(await extract('a.py', A_OLD))],
+  ]);
+  const files: ExtractedFile[] = [];
+  if (after !== undefined) files.push(await extract('a.py', after));
+  for (const [path, text] of Object.entries(extra)) {
+    // oxlint-disable-next-line no-await-in-loop -- one tree at a time
+    if (text !== undefined) files.push(await extract(path, text));
+    if (!before.has(wp(path))) before.set(wp(path), undefined);
+  }
+  for (const path of unchanged) before.delete(wp(path));
+  const sealed = sealExtractedFiles(files);
+  if (sealed.kind !== 'ok') throw new Error('duplicate paths');
+  const index = new ReadIndex(readers());
+  return sorted(index.cascade(before, sealed.set, createDefinitionLookup(sealed.set)));
+}
+
+describe('ReadIndex.cascade: every reader of an answer the batch changed (decision 237 (b))', () => {
+  it('a body-only edit changes no answer: no reader, and interface_hash is unchanged', async () => {
+    const body = A_OLD.replace('def f():\n    pass', 'def f():\n    return 1');
+    expect((await extract('a.py', body)).interfaceHash).toBe(
+      (await extract('a.py', A_OLD)).interfaceHash,
+    );
+    expect(await cascadeOf(body)).toEqual([]);
+  });
+
+  it('an export rename: the reader of the old name and the symbol, not the others', async () => {
+    expect(await cascadeOf(A_OLD.replace('def f()', 'def h()'))).toEqual(['r1.py', 'r6.py']);
+  });
+
+  it('a new export: the reader that asked for it and got nothing', async () => {
+    expect(await cascadeOf(`${A_OLD}\n\ndef g():\n    pass\n`)).toEqual(['r2.py']);
+  });
+
+  it('decision 239: a private rename keeps interface_hash and still reaches its reader', async () => {
+    const after = A_OLD.replace('def _p()', 'def _q()');
+    expect((await extract('a.py', after)).interfaceHash).toBe(
+      (await extract('a.py', A_OLD)).interfaceHash,
+    );
+    expect(await cascadeOf(after)).toEqual(['r4.py']);
+  });
+
+  it("decision 239: __all__ (not in Python's interface_hash) reaches its reader", async () => {
+    const after = `__all__ = ['f']\n${A_OLD}`;
+    expect((await extract('a.py', after)).interfaceHash).toBe(
+      (await extract('a.py', A_OLD)).interfaceHash,
+    );
+    expect(await cascadeOf(after)).toEqual(['r9.py']);
+  });
+
+  it("a new import binding reaches the reader of a.py's bindings", async () => {
+    expect(await cascadeOf(`from os import path\n${A_OLD}`)).toEqual(['r5.py']);
+  });
+
+  it('a delete: every reader whose answer about a.py changed; an unchanged empty answer is not', async () => {
+    // a.py had no bindings and no __all__: r5's [] and r9's undefined hold; r2's g was never there.
+    expect(await cascadeOf(undefined)).toEqual(['r1.py', 'r4.py', 'r6.py', 'r7.py', 'r8.py']);
+  });
+
+  it('a created file: the reader that asked whether it is indexed', async () => {
+    expect(await cascadeOf(A_OLD, { 'n.py': 'x = 1\n' })).toEqual(['r3.py']);
+  });
+
+  it('a symbol another unchanged file still holds is no change; with no holder left it is', async () => {
+    const noLen = A_OLD.replace('len([])\n', '');
+    expect(await cascadeOf(noLen)).toEqual(['r8.py']);
+    // u.py is in the set and not in `before`: its own len() keeps LEN, so hasSymbol(LEN) holds.
+    expect(await cascadeOf(noLen, { 'u.py': 'len([])\n' }, ['u.py'])).toEqual([]);
+  });
+
+  it('a reader the batch itself saved or deleted is never named', async () => {
+    expect(
+      await cascadeOf(A_OLD.replace('def f()', 'def h()'), {
+        'r1.py': 'x = 1\n',
+        'r6.py': undefined,
+      }),
+    ).toEqual([]);
+  });
+});
