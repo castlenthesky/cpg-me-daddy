@@ -2288,6 +2288,10 @@ describe('TsPathResolver: REFERENCE rules 1-5, refused before any binding (decis
     expect(await refAnswers(FILES, ['super', 'super.m'])).toEqual([RECV, RECV]);
   });
 
+  it('r2-4: rule 3 comes before rule 4: a boundLocally `super(..)` is receiver-unknown', async () => {
+    expect(await refAnswers(FILES, ['super'], { marks: { boundLocally: true } })).toEqual([RECV]);
+  });
+
   it('rule 4: boundLocally is no-definition with one name part, receiver-unknown with more', async () => {
     const marks = { boundLocally: true } as const;
     expect(await refAnswers(FILES, ['f', 'x', 'ns.x', 'ns'], { marks })).toEqual([
@@ -2391,6 +2395,28 @@ describe('TsPathResolver: REFERENCE rule 7, a namespace member `ns.x` (decision 
   });
 });
 
+describe('TsPathResolver: REFERENCE rules 6 and 7, round two', () => {
+  it('r2-5: a type-only definer of the receiver name blocks rule 7: receiver-unknown', async () => {
+    const files: Files = {
+      [MAIN]: { types: 'tns', imports: [whole('./a', 'tns')] },
+      [A_TS]: X,
+    };
+    expect(await refAnswers(files, ['tns.x'])).toEqual([RECV]);
+  });
+
+  it('r2-6: NAME N IN M at hop 0 for `ns.x`, the binding at hop 0 for `x`: five re-export hops resolve, six do not', async () => {
+    const main = { imports: [whole('./m0', 'ns'), imp('./m0', 'x')] };
+    expect(await refAnswers({ [MAIN]: main, ...chain(5) }, ['ns.x', 'x'])).toEqual([
+      via('src/m5.ts', 'x'),
+      via('src/m5.ts', 'x'),
+    ]);
+    expect(await refAnswers({ [MAIN]: main, ...chain(6) }, ['ns.x', 'x'])).toEqual([
+      NO_DEF,
+      NO_DEF,
+    ]);
+  });
+});
+
 describe('TsPathResolver: REFERENCE rule 8, a base names a type (decision 233 (c))', () => {
   const FILES: Files = {
     [MAIN]: {
@@ -2422,6 +2448,14 @@ describe('TsPathResolver: REFERENCE rule 8, a base names a type (decision 233 (c
       via(A_TS, 'make'),
       via(A_TS, 'make'),
     ]);
+  });
+
+  it('r2-2, r2-3: a base whose name has two meanings, or read without symbolsNamed, is no-definition', async () => {
+    const files: Files = { [MAIN]: { defs: 'X', types: 'X Local' } };
+    expect(await refAnswers(files, ['X'], { kind: 'base' })).toEqual([NO_DEF]);
+    expect(
+      await refAnswers(files, ['Local'], { kind: 'base', without: { symbolsNamed: true } }),
+    ).toEqual([NO_DEF]);
   });
 
   it('an fqn that holds `#` but does not end with it is no type', async () => {

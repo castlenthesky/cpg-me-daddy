@@ -716,6 +716,35 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', (
     ]);
   });
 
+  // r2-1 (round two): a dotted base is a probe site too (`import * as b` answers module-binding before
+  // and after b.ts re-points Base); a bare base is not. ts-path's REFERENCE rules 6, 7 and 8 by hand.
+  it('r2-1: a TypeScript base `extends b.Base` re-resolves when its module re-points Base; a bare base is not probed', async () => {
+    const before = {
+      'a.ts':
+        "import * as b from './b';\nclass Local {}\nexport class C extends b.Base {}\nexport class D extends Local {}\n",
+      'b.ts': 'export class Base {}\nexport class Other {}\n',
+    };
+    const after = {
+      ...before,
+      'b.ts': 'class Base {}\nexport class Other {}\nexport { Other as Base };\n',
+    };
+    const { first, outcome, log } = await resave(before, after, ['b.ts'], tsPath);
+    const props = '{"relation":"extends"}';
+    expect(lines(fileOf(first, 'a.ts').resolved)).toEqual([
+      `INHERITS_FROM file:a.ts:TYPE_DECL:C -> \`b.ts\`/Base# ${props}`,
+      `INHERITS_FROM file:a.ts:TYPE_DECL:D -> \`a.ts\`/Local# ${props}`,
+    ]);
+    // The probe, the pass's first resolve: a.ts's import site and its dotted base, not `extends Local`.
+    const [probedPath, probedKinds = ''] = (log[0] ?? '').split(' ');
+    expect(probedPath).toBe('a.ts');
+    expect(probedKinds.split(',').toSorted()).toEqual(['base', 'import']);
+    expect(outcome.dependents).toEqual(['a.ts']);
+    expect(lines(fileOf(outcome, 'a.ts').resolved)).toEqual([
+      `INHERITS_FROM file:a.ts:TYPE_DECL:C -> \`b.ts\`/Other# ${props}`,
+      `INHERITS_FROM file:a.ts:TYPE_DECL:D -> \`a.ts\`/Local# ${props}`,
+    ]);
+  });
+
   it('a held file `held` has no batch for is resolved and is a dependent (the pass after a failed one)', async () => {
     const files = await extract(TWO);
     const named = resolved(await pass(files, { held: new Map(), resolve: new Set([wp('a.py')]) }));
