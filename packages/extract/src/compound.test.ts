@@ -70,13 +70,18 @@ async function extractOk(source: string): Promise<ExtractedFile> {
 const short = (key: string) => key.replace('file:m.py:', '');
 const fmt = (r: { startRow: number; startColumn: number; endRow: number; endColumn: number }) =>
   `${r.startRow}:${r.startColumn}-${r.endRow}:${r.endColumn}`;
-/** Every node in emission order as `<id without file:m.py:> <range>[ name <range>]`. */
+// L2c (BMO-159): these are Pass A's and Pass B's tests, so the statement tier (tier `cfg`, on by
+// default) is left out of what they read; cfg/emit.test.ts and the ladder's [cfg] sections pin it.
+const untiered = (file: ExtractedFile) => file.nodes.filter((n) => n.tier !== 'cfg');
+/** Every node but the statement tier's, in emission order, as `<id without file:m.py:> <range>[ name <range>]`. */
 const nodeLines = (file: ExtractedFile) =>
-  file.nodes.map(
+  untiered(file).map(
     (n) => `${short(n.id)} ${fmt(n.range)}${n.nameRange ? ` name ${fmt(n.nameRange)}` : ''}`,
   );
 const declIds = (file: ExtractedFile) =>
-  file.nodes.filter((n) => !['MODULE', 'CALL'].includes(n.label)).map((n) => short(n.id));
+  untiered(file)
+    .filter((n) => !['MODULE', 'CALL'].includes(n.label))
+    .map((n) => short(n.id));
 const edgesOf = (file: ExtractedFile, type: string) =>
   file.edges
     .filter((e) => e.type === type)

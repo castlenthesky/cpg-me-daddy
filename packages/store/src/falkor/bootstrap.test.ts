@@ -406,15 +406,17 @@ describe('bootstrapSchema: META_DATA.schema_version', () => {
   // Controller decision 193 (4) (BMO-156 78b): a graph a pre-78b engine wrote at schema_version 3 is
   // dropped and rebuilt on open (it holds no nested METHOD or TYPE_DECL), never read as current. Decision
   // 220 (CPG layers phase 1) admits the statement tier at version 5, so a version-4 graph is rebuilt too.
-  it.each([3, 4])(
-    'a graph written at schema_version %i is dropped and rebuilt at 5 (decisions 193 (4), 220)',
+  // L2c (controller decision 242): version 6, the extractor writes the tier, so a version-5 graph (no
+  // tier) is rebuilt rather than mixing files with and without it.
+  it.each([3, 4, 5])(
+    'a graph written at schema_version %i is dropped and rebuilt at 6 (decisions 193 (4), 220, 242)',
     async (found) => {
       const state = bootstrappedState(found);
       const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
       const report = await bootstrapSchema(client, { sleep });
-      expect(report.schemaVersion).toEqual({ expected: 5, found, action: 'rebuilt' });
+      expect(report.schemaVersion).toEqual({ expected: 6, found, action: 'rebuilt' });
       expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
-      expect(state.metaRows).toEqual([{ schema_version: 5 }]);
+      expect(state.metaRows).toEqual([{ schema_version: 6 }]);
     },
   );
 

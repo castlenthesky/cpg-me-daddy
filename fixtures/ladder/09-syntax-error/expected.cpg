@@ -19,3 +19,13 @@ DECLARES file:main.py:MODULE:$root -> file:main.py:METHOD:broken
 [symbols]
 DEFINES file:main.py:MODULE:$root -> `main.py`/
 DEFINES file:main.py:METHOD:broken -> `main.py`/broken().
+
+[cfg]
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+# The damage is in the parameters, not the body, so broken's body gets a tier (decision 220).
+METHOD_RETURN file:main.py:METHOD_RETURN:broken range=1:0-2:8
+STATEMENT file:main.py:STATEMENT:broken:0 statement_type=pass range=2:4-2:8
+CONTAINS file:main.py:METHOD:broken -> file:main.py:METHOD_RETURN:broken
+CONTAINS file:main.py:METHOD:broken -> file:main.py:STATEMENT:broken:0
+CFG file:main.py:METHOD:broken -> file:main.py:STATEMENT:broken:0 kind=next
+CFG file:main.py:STATEMENT:broken:0 -> file:main.py:METHOD_RETURN:broken kind=next

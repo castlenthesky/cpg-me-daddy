@@ -41,6 +41,8 @@ const adapterFiles = (dir) =>
  * Sprint 84 (U6b.1a, controller decision 201(a)): and of TypeScript and TSX files, declarations only.
  * Sprint 85 (U6b.1b, decision 203): and their IMPORT lines (their CALL lines are sprint 87's).
  * Sprint 88a (U6b.2a part 1, decision 224): and their CALL lines.
+ * L2c (BMO-159, decisions 231 and 240): and the [cfg] node lines of python files, the statement tier
+ * each walked METHOD now carries (the report's per-file nodes count them).
  */
 const EMITTED = new Set([
   'MODULE',
@@ -52,6 +54,7 @@ const EMITTED = new Set([
   'CALL',
   'IMPORT',
 ]);
+const TIER = new Set(['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'METHOD_RETURN']);
 function codeNodes(ladder) {
   let count = 0;
   for (const rung of readdirSync(ladder).filter((name) => /^\d\d-/.test(name))) {
@@ -61,7 +64,9 @@ function codeNodes(ladder) {
       const header = /^\[(\w+)\]$/.exec(line);
       if (header) section = header[1];
       const [label = '', id = ''] = line.split(/\s+/);
-      if (header || section !== 'structural' || !EMITTED.has(label)) continue;
+      const counted =
+        (section === 'structural' && EMITTED.has(label)) || (section === 'cfg' && TIER.has(label));
+      if (header || !counted) continue;
       if (/\.(?:py|ts|tsx|mts|cts):/.test(id)) count += 1;
     }
   }
@@ -99,7 +104,17 @@ describe('check-sparsity on the ladder through the built bin', () => {
       const total = files.reduce((sum, f) => sum + loc(readFileSync(f, 'utf8')), 0);
       const nodes = codeNodes(LADDER);
       const r = run([]);
-      expect([r.status, r.stderr]).toEqual([0, '']);
+      // L2c: two tiny files go over the per-file bar with their tier and only warn (the 1.5 bar and its
+      // warning are the owner's, decision 240): 03-params/ws/main.py 6 nodes / 3 LOC (MODULE, METHOD,
+      // 2 PARAMs, METHOD_RETURN, a pass) and 07-package/ws/shapes/square.py 5 / 3 (MODULE, METHOD,
+      // PARAM, METHOD_RETURN, RETURN).
+      expect([r.status, lines(r.stderr)]).toEqual([
+        0,
+        [
+          'check-sparsity: warning: 03-params/ws/main.py 2.000 n/LOC',
+          'check-sparsity: warning: 07-package/ws/shapes/square.py 1.667 n/LOC',
+        ],
+      ]);
       expect(lines(r.stdout)).toEqual([
         `check-sparsity: ${nodes} nodes / ${total} LOC = ${(nodes / total).toFixed(3)} n/LOC over ${files.length} files (bar 1.5)`,
       ]);
@@ -107,8 +122,10 @@ describe('check-sparsity on the ladder through the built bin', () => {
       // lines of rungs 06 and 07 (BMO-134), and rung 13's 2 MODULE, 3 TYPE_DECL and 1 IMPORT. Sprint
       // 84: and 5 TS files' 12 declarations: rung 10's 2 MODULEs and 2 METHODs, rung 11's MODULE,
       // TYPE_DECL and 2 METHODs, rung 12's 2 MODULEs and 2 METHODs. Sprint 85: and rung 10's IMPORT.
-      // Sprint 88a (decision 224): and the TS CALL lines, rung 10's one and rung 11's two.
-      expect([files.length, nodes]).toEqual([19, 63]);
+      // Sprint 88a (decision 224): and the TS CALL lines, rung 10's one and rung 11's two. L2c: rung
+      // 14's file (MODULE, 3 METHODs, 3 PARAMs, 6 CALLs) and the [cfg] nodes of rungs 02-09 and 14
+      // (2 + 2 + 5 + 2 + 4 + 4 + 5 + 2 + 41): 63 + 13 + 67, over 137 LOC = 1.044, under the bar.
+      expect([files.length, nodes]).toEqual([20, 143]);
     },
   );
 

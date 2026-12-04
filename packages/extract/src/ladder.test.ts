@@ -24,6 +24,9 @@
 // TypeScript call's CALLS lines are the resolver's (sprint 88b), rung 11's same-file one included.
 // Sprint 88a2 (U6b.2a part 2, controller decision 224(c)): recall of every REACHING_DEF line of a .ts
 // or .tsx file too (ts-layered holds one, ts-imports two: forms.ts and view.tsx, the TSX grammar's).
+// L2c (BMO-159, decision 231): the [cfg] section is code tier too. Precision and the whole-tier checks
+// cover it; recall of every [cfg] line of a .py file (each walked METHOD's statement tier, rungs 02-09,
+// 14 and both Python fixtures); no statement-tier element from a .ts or .tsx file (phase 5's).
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -75,9 +78,9 @@ interface Fact {
   readonly props: ReadonlyMap<string, string>;
 }
 
-const CODE_SECTIONS = new Set(['structural', 'symbols', 'resolution']);
+const CODE_SECTIONS = new Set(['structural', 'symbols', 'resolution', 'cfg']);
 
-/** The code-tier facts of one rung: [structural], [symbols] and [resolution]. */
+/** The code-tier facts of one rung: [structural], [symbols], [resolution] and [cfg] (L2c). */
 function factsOf(rung: string): Fact[] {
   const facts: Fact[] = [];
   let section = '';
@@ -208,6 +211,20 @@ const tsImportTier = (w: Fact) =>
   /^file:[^ ]*\.(?:ts|tsx|mts|cts):/.test(w.key) &&
   (w.head === 'IMPORT' || (w.head === 'DECLARES' && w.key.includes(':IMPORT:')));
 
+/** The statement tier's labels and edge types (ND-14): a rung's [cfg] section holds only these. */
+const CFG_HEADS = new Set([
+  'STATEMENT',
+  'CONTROL_STRUCTURE',
+  'RETURN',
+  'METHOD_RETURN',
+  'CONTAINS',
+  'CFG',
+  'HAS_CALL',
+]);
+
+/** A statement-tier line of a .py file (L2c). */
+const cfgTier = (w: Fact) => /^file:[^ ]*\.py:/.test(w.key) && CFG_HEADS.has(w.head);
+
 /** A call line of a .ts or .tsx file (sprints 88a, 88a2): a CALL, an IN_SCOPE or a REACHING_DEF. */
 const tsCallTier = (w: Fact) =>
   /^file:[^ ]*\.(?:ts|tsx|mts|cts):/.test(w.key) && (w.head === 'CALL' || PASS_B_EDGES.has(w.head));
@@ -255,7 +272,7 @@ const ofRung = (rung: string): Fact[] =>
     .flatMap(({ file }) => emitted(file).facts);
 
 describe('fixtures/ladder through the real grammar and extract', () => {
-  it('extracts every Python file of rungs 01-09, 13 and both fixtures ok, syntax errors included', () => {
+  it('extracts every Python file of rungs 01-09, 13, 14 and both fixtures ok, syntax errors included', () => {
     const python = extracted.filter((e) => isPython(e.path));
     expect(python.map((e) => `${e.rung}/${e.path} ${e.outcome.kind}`)).toEqual(
       expect.arrayContaining([
@@ -267,9 +284,10 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'pass-b/calls.py ok',
         '13-inherits/base.py ok',
         '13-inherits/main.py ok',
+        '14-control-flow/main.py ok',
       ]),
     );
-    expect(python.length).toBe(17);
+    expect(python.length).toBe(18);
     expect(python.filter((e) => e.outcome.kind !== 'ok')).toEqual([]);
   });
 
@@ -320,11 +338,12 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // 3 DECLARES, 5 DEFINES), the Pass A fixture 91 (82, plus sprint 61's two tuple-target MEMBERs,
     // their DECLARES and DEFINES: decision 137; plus the nested METHOD greet.inner, its DECLARES and
     // DEFINES: controller decision 193 (4)), the Pass B fixture 51 (20 nodes, 11 DECLARES, 8
-    // HAS_PARAM, 12 DEFINES: trace.wrapper is decision 193 (4)'s).
-    expect(wanted.filter(({ rung }) => !OWN.has(rung)).length).toBe(94);
+    // HAS_PARAM, 12 DEFINES: trace.wrapper is decision 193 (4)'s). L2c: rung 14 17 (MODULE, 3 METHOD,
+    // 3 PARAM, 3 DECLARES, 3 HAS_PARAM, 4 DEFINES).
+    expect(wanted.filter(({ rung }) => !OWN.has(rung)).length).toBe(111);
     expect(wanted.filter(({ rung }) => rung === 'pass-a').length).toBe(91);
     expect(wanted.filter(({ rung }) => rung === 'pass-b').length).toBe(51);
-    expect(wanted.length).toBe(236);
+    expect(wanted.length).toBe(253);
   });
 
   it('emits every declaration line of a .ts or .tsx file, with its listed properties (sprint 84)', () => {
@@ -391,14 +410,15 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
     // Counted in the expected files: rungs 04, 06, 07, 08 hold 6 CALL + 6 IN_SCOPE + 3 CALLS (04's
     // two, 08's constructor); the Pass A fixture 4 + 4 + 1 (property); the Pass B fixture 14 CALL,
-    // 14 IN_SCOPE, 9 REACHING_DEF, 12 CALLS.
+    // 14 IN_SCOPE, 9 REACHING_DEF, 12 CALLS. L2c: rung 14 6 CALL, 6 IN_SCOPE and 1 REACHING_DEF (h1's a).
+    // None of its calls names a builtin or a definition of the file, so it has no CALLS.
     const count = (pick: (rung: string) => boolean) =>
       wanted.filter(({ rung }) => pick(rung)).length;
     expect([
       count((r) => !OWN.has(r)),
       count((r) => r === 'pass-a'),
       count((r) => r === 'pass-b'),
-    ]).toEqual([15, 9, 49]);
+    ]).toEqual([28, 9, 49]);
   });
 
   it('emits every CALL, IN_SCOPE and REACHING_DEF line of a .ts or .tsx file, and no CALLS (sprints 88a, 88a2)', () => {
@@ -432,6 +452,50 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     expect(tsCalls).toEqual([]);
   });
 
+  it('emits every [cfg] line of a .py file, with its listed properties (L2c)', () => {
+    const wanted = RUNGS.flatMap((rung) =>
+      factsOf(rung)
+        .filter(cfgTier)
+        .map((w) => ({ rung, w })),
+    );
+    const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
+    expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
+    // Counted in the expected files' [cfg] sections (hand-derived): rungs 02, 03, 05 and 09 hold one
+    // METHOD's pass (6 lines each); 04 and 08 17 each; 06 and 07 13 each; 14 153 (the three L2b hand
+    // checks: 3 METHOD_RETURN, 12 STATEMENT, 21 CONTROL_STRUCTURE, 5 RETURN, 41 CONTAINS, 65 CFG,
+    // 6 HAS_CALL); the Pass A fixture 39 (six walked METHODs, greet.inner not walked); the Pass B
+    // fixture 53 (five walked METHODs; later's lambda call has no HAS_CALL).
+    const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
+    expect(
+      [
+        '02-one-function',
+        '03-params',
+        '04-local-call',
+        '05-class',
+        '06-import',
+        '07-package',
+        '08-receiver-call',
+        '09-syntax-error',
+        '14-control-flow',
+        'pass-a',
+        'pass-b',
+      ].map(count),
+    ).toEqual([6, 6, 17, 6, 13, 13, 17, 6, 153, 39, 53]);
+    expect(wanted.length).toBe(329);
+    expect(new Set(wanted.map(({ w }) => w.head))).toEqual(CFG_HEADS);
+  });
+
+  it('emits no statement-tier element from a .ts or .tsx file (L2c: TypeScript waits for phase 5)', () => {
+    const typescript = files().filter((f) => !isPython(f.path));
+    expect(typescript.length).toBe(16);
+    const tier = typescript.flatMap(({ path, file }) =>
+      emitted(file)
+        .facts.filter((f) => CFG_HEADS.has(f.head))
+        .map((f) => `${path}: ${f.head} ${f.key}`),
+    );
+    expect(tier).toEqual([]);
+  });
+
   it('emits every IMPORT line of a .py file and its DECLARES, with its listed properties (BMO-134)', () => {
     const wanted = RUNGS.flatMap((rung) =>
       factsOf(rung)
@@ -456,6 +520,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ['pass-a', ['broken.py', 'decl.py']],
     ['pass-b', ['calls.py']],
     ['04-local-call', ['main.py']],
+    ['14-control-flow', ['main.py']],
     ['ts-decl', ['broken.ts', 'types.ts', 'widget.tsx']],
     ['ts-imports', ['forms.ts', 'view.tsx']],
   ])("is %s's whole code tier, SOURCE_FILE aside, each SYMBOL once", (rung, paths) => {

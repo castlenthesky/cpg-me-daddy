@@ -130,3 +130,61 @@ CALLS file:calls.py:CALL:$root:1 -> `calls.py`/compute(). status=resolved
 CALLS file:calls.py:CALL:$root:2 -> `calls.py`/trace(). status=resolved
 CALLS file:calls.py:CALL:$root:3 -> `calls.py`/scale(). status=resolved
 CALLS file:calls.py:CALL:$root:4 -> site:python-stdlib`print(). status=external
+
+[cfg]
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+METHOD_RETURN file:calls.py:METHOD_RETURN:trace range=5:0-9:18
+STATEMENT file:calls.py:STATEMENT:trace:0 statement_type=def range=6:4-7:19
+RETURN file:calls.py:RETURN:trace:0 range=9:4-9:18
+CONTAINS file:calls.py:METHOD:trace -> file:calls.py:METHOD_RETURN:trace
+CONTAINS file:calls.py:METHOD:trace -> file:calls.py:STATEMENT:trace:0
+CONTAINS file:calls.py:METHOD:trace -> file:calls.py:RETURN:trace:0
+CFG file:calls.py:METHOD:trace -> file:calls.py:STATEMENT:trace:0 kind=next
+CFG file:calls.py:STATEMENT:trace:0 -> file:calls.py:RETURN:trace:0 kind=next
+CFG file:calls.py:RETURN:trace:0 -> file:calls.py:METHOD_RETURN:trace kind=next
+METHOD_RETURN file:calls.py:METHOD_RETURN:scale range=12:0-15:29
+STATEMENT file:calls.py:STATEMENT:scale:0 statement_type=assignment range=13:4-13:26
+STATEMENT file:calls.py:STATEMENT:scale:1 statement_type=expression range=14:4-14:24
+RETURN file:calls.py:RETURN:scale:0 range=15:4-15:29
+CONTAINS file:calls.py:METHOD:scale -> file:calls.py:METHOD_RETURN:scale
+CONTAINS file:calls.py:METHOD:scale -> file:calls.py:STATEMENT:scale:0
+CONTAINS file:calls.py:METHOD:scale -> file:calls.py:STATEMENT:scale:1
+CONTAINS file:calls.py:METHOD:scale -> file:calls.py:RETURN:scale:0
+CFG file:calls.py:METHOD:scale -> file:calls.py:STATEMENT:scale:0 kind=next
+CFG file:calls.py:STATEMENT:scale:0 -> file:calls.py:STATEMENT:scale:1 kind=next
+CFG file:calls.py:STATEMENT:scale:1 -> file:calls.py:RETURN:scale:0 kind=next
+CFG file:calls.py:RETURN:scale:0 -> file:calls.py:METHOD_RETURN:scale kind=next
+HAS_CALL file:calls.py:STATEMENT:scale:0 -> file:calls.py:CALL:scale:0
+HAS_CALL file:calls.py:STATEMENT:scale:1 -> file:calls.py:CALL:scale:1
+HAS_CALL file:calls.py:RETURN:scale:0 -> file:calls.py:CALL:scale:2
+METHOD_RETURN file:calls.py:METHOD_RETURN:compute range=18:0-19:22
+RETURN file:calls.py:RETURN:compute:0 range=19:4-19:22
+CONTAINS file:calls.py:METHOD:compute -> file:calls.py:METHOD_RETURN:compute
+CONTAINS file:calls.py:METHOD:compute -> file:calls.py:RETURN:compute:0
+CFG file:calls.py:METHOD:compute -> file:calls.py:RETURN:compute:0 kind=next
+CFG file:calls.py:RETURN:compute:0 -> file:calls.py:METHOD_RETURN:compute kind=next
+HAS_CALL file:calls.py:RETURN:compute:0 -> file:calls.py:CALL:compute:0
+HAS_CALL file:calls.py:RETURN:compute:0 -> file:calls.py:CALL:compute:1
+# later's lambda body call (CALL later:0) runs when the lambda does, not the assignment: no HAS_CALL (decision 220).
+METHOD_RETURN file:calls.py:METHOD_RETURN:later range=22:0-25:16
+STATEMENT file:calls.py:STATEMENT:later:0 statement_type=assignment range=24:4-24:26
+RETURN file:calls.py:RETURN:later:0 range=25:4-25:16
+CONTAINS file:calls.py:METHOD:later -> file:calls.py:METHOD_RETURN:later
+CONTAINS file:calls.py:METHOD:later -> file:calls.py:STATEMENT:later:0
+CONTAINS file:calls.py:METHOD:later -> file:calls.py:RETURN:later:0
+CFG file:calls.py:METHOD:later -> file:calls.py:STATEMENT:later:0 kind=next
+CFG file:calls.py:STATEMENT:later:0 -> file:calls.py:RETURN:later:0 kind=next
+CFG file:calls.py:RETURN:later:0 -> file:calls.py:METHOD_RETURN:later kind=next
+HAS_CALL file:calls.py:RETURN:later:0 -> file:calls.py:CALL:later:1
+METHOD_RETURN file:calls.py:METHOD_RETURN:Box.grow range=31:4-34:20
+STATEMENT file:calls.py:STATEMENT:Box.grow:0 statement_type=expression range=33:8-33:23
+RETURN file:calls.py:RETURN:Box.grow:0 range=34:8-34:20
+CONTAINS file:calls.py:METHOD:Box.grow -> file:calls.py:METHOD_RETURN:Box.grow
+CONTAINS file:calls.py:METHOD:Box.grow -> file:calls.py:STATEMENT:Box.grow:0
+CONTAINS file:calls.py:METHOD:Box.grow -> file:calls.py:RETURN:Box.grow:0
+CFG file:calls.py:METHOD:Box.grow -> file:calls.py:STATEMENT:Box.grow:0 kind=next
+CFG file:calls.py:STATEMENT:Box.grow:0 -> file:calls.py:RETURN:Box.grow:0 kind=next
+CFG file:calls.py:RETURN:Box.grow:0 -> file:calls.py:METHOD_RETURN:Box.grow kind=next
+HAS_CALL file:calls.py:STATEMENT:Box.grow:0 -> file:calls.py:CALL:Box.grow:0
+HAS_CALL file:calls.py:RETURN:Box.grow:0 -> file:calls.py:CALL:Box.grow:1
+# trace.wrapper is nested in a METHOD body: no tier.

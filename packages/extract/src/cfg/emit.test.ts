@@ -1,0 +1,638 @@
+// The statement tier as the extractor writes it (CPG layers phase 2, L2c; ND-14, controller decisions
+// 220, 231 and 235; BMO-159), on real trees (the pinned wasm grammar). Expected values come from the
+// spec, never from running the code: emit.ts's contract, the L1 design note's id rule (decision 220 §3:
+// per-label ordinals in the METHOD's scope, in source order of the headers, continuing across repeated
+// METHODs; METHOD_RETURN from the METHOD's own parts), the CFG builder's rules (L2b, readings 3.1-3.6),
+// HAS_CALL's meaning (decision 231: running the statement may evaluate the call; a lambda body and a
+// generator expression's lazy parts have none) and the schema's endpoints. Rows are 0-based, columns
+// UTF-16, counted by hand from the source.
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { isWorkspacePath, type SourceRange, type WorkspacePath } from '@cpg/model';
+import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import { afterAll, describe, expect, it } from 'vitest';
+import { ElementBuilder } from '../builder';
+import type {
+  EdgeElement,
+  ExtractedFile,
+  ExtractOutcome,
+  ExtractRequest,
+  FileOwnedLabel,
+  NodeElement,
+  SyntaxNode,
+} from '../contract';
+import { elementDigest } from '../digest';
+import { createExtractor } from '../extractor';
+import { pythonStatements } from '../python';
+import { emitMethodTier, nodeKey } from './emit';
+import type { StatementHook } from './types';
+
+const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+const registry = createLanguageRegistry();
+for (const r of BUILTIN_LANGUAGES) registry.register(r);
+registry.freeze();
+const service = createParseService({
+  registry,
+  source: {
+    describe: () => WASM_DIR,
+    load: async (ref) => ({
+      ok: true,
+      bytes: new Uint8Array(await readFile(join(WASM_DIR, ref.wasmFile))),
+      origin: ref.wasmFile,
+    }),
+  },
+});
+afterAll(() => service.dispose());
+
+const lines = (...rows: string[]) => `${rows.join('\n')}\n`;
+
+function wsPath(value: string): WorkspacePath {
+  if (!isWorkspacePath(value)) throw new Error(`not a workspace path: ${value}`);
+  return value;
+}
+const PATH = wsPath('m.py');
+const REV = 'e1'.repeat(32);
+
+/** Parses `source` as m.py, hands its root to `use`, and releases the tree whatever happens. */
+async function withRoot<T>(source: string, use: (root: SyntaxNode) => T): Promise<T> {
+  const parsed = await service.parse({ key: PATH, text: source });
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  try {
+    return use(parsed.handle.root);
+  } finally {
+    parsed.handle.release();
+  }
+}
+
+const extractPy = (
+  source: string,
+  options: Pick<ExtractRequest, 'tiers' | 'budget'> = {},
+): Promise<ExtractOutcome> =>
+  withRoot(source, (root) =>
+    createExtractor().extract({
+      path: PATH,
+      grammarId: 'python',
+      root,
+      revision_id: REV,
+      lineCount: source.split('\n').length,
+      ...options,
+    }),
+  );
+
+async function extractOk(source: string, tiers?: ExtractRequest['tiers']): Promise<ExtractedFile> {
+  const outcome = await extractPy(source, tiers === undefined ? {} : { tiers });
+  if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
+  return outcome.file;
+}
+
+/** `r1:c1-r2:c2`, 0-based, as a SourceRange. */
+function range(text: string): SourceRange {
+  const m = /^(\d+):(\d+)-(\d+):(\d+)$/.exec(text);
+  if (m === null) throw new Error(`bad range ${text}`);
+  return {
+    startRow: Number(m[1]),
+    startColumn: Number(m[2]),
+    endRow: Number(m[3]),
+    endColumn: Number(m[4]),
+  };
+}
+
+const TIER_LABELS: ReadonlySet<string> = new Set([
+  'STATEMENT',
+  'CONTROL_STRUCTURE',
+  'RETURN',
+  'METHOD_RETURN',
+]);
+const TIER_EDGES: ReadonlySet<string> = new Set(['CONTAINS', 'CFG', 'HAS_CALL']);
+
+const short = (key: string) => key.replace('file:m.py:', '');
+const tierNodes = (file: ExtractedFile) => file.nodes.filter((n) => n.tier === 'cfg');
+const tierEdges = (file: ExtractedFile) => file.edges.filter((e) => TIER_EDGES.has(e.type));
+/** `TYPE from -> to`, and the kind of a CFG edge. */
+const edgeLine = (e: EdgeElement) =>
+  `${e.type} ${short(e.from.key)} -> ${short(e.to.key)}${e.type === 'CFG' ? ` ${String(e.properties.kind)}` : ''}`;
+
+/** A statement-tier NodeElement as emit.ts writes it: tier cfg, no nameRange. */
+const tierNode = (
+  label: FileOwnedLabel,
+  id: string,
+  at: string,
+  properties: Record<string, string> = {},
+): NodeElement => ({
+  label,
+  id: `file:m.py:${id}`,
+  file: PATH,
+  revision_id: REV,
+  tier: 'cfg',
+  range: range(at),
+  properties,
+});
+
+/** The label an id names: `file:m.py:STATEMENT:f:0` -> STATEMENT. */
+const labelOfId = (id: string) => /^file:m\.py:([A-Z_]+):/.exec(id)?.[1];
+
+// ── Through the extractor ──
+
+describe('the statement tier of one walked METHOD (L2c)', () => {
+  // Rows: 0 def, 1 assignment with call g (CALL:f:0), 2-3 an if holding a return with call h
+  // (CALL:f:1), 4 an import (Pass B's IMPORT:f:0, no new node), 5 an expression call k (CALL:f:2).
+  // CFG nodes: [0] METHOD, [1] METHOD_RETURN, [2] x = g(a), [3] IF, [4] return h(x), [5] import os,
+  // [6] k(). No try or with, so no exception edge.
+  const SOURCE = lines(
+    'def f(a):',
+    '    x = g(a)',
+    '    if x:',
+    '        return h(x)',
+    '    import os',
+    '    k()',
+  );
+
+  it('writes METHOD_RETURN, then each node in source order: tier cfg, its header range, its type', async () => {
+    const file = await extractOk(SOURCE);
+    expect(tierNodes(file)).toStrictEqual([
+      tierNode('METHOD_RETURN', 'METHOD_RETURN:f', '0:0-5:7'),
+      tierNode('STATEMENT', 'STATEMENT:f:0', '1:4-1:12', { statement_type: 'assignment' }),
+      tierNode('CONTROL_STRUCTURE', 'CONTROL_STRUCTURE:f:0', '2:4-3:19', {
+        control_structure_type: 'IF',
+      }),
+      tierNode('RETURN', 'RETURN:f:0', '3:8-3:19'),
+      tierNode('STATEMENT', 'STATEMENT:f:1', '5:4-5:7', { statement_type: 'expression' }),
+    ]);
+    // The import is Pass B's IMPORT, once: no second node for it.
+    expect(file.nodes.filter((n) => n.label === 'IMPORT').map((n) => short(n.id))).toEqual([
+      'IMPORT:f:0',
+    ]);
+  });
+
+  it("writes each node's CONTAINS and HAS_CALLs in node order, then the CFG edges sorted by node", async () => {
+    const file = await extractOk(SOURCE);
+    expect(tierEdges(file).map(edgeLine)).toEqual([
+      'CONTAINS METHOD:f -> METHOD_RETURN:f',
+      'CONTAINS METHOD:f -> STATEMENT:f:0',
+      'HAS_CALL STATEMENT:f:0 -> CALL:f:0',
+      'CONTAINS METHOD:f -> CONTROL_STRUCTURE:f:0',
+      'CONTAINS METHOD:f -> RETURN:f:0',
+      'HAS_CALL RETURN:f:0 -> CALL:f:1',
+      'CONTAINS METHOD:f -> IMPORT:f:0',
+      'CONTAINS METHOD:f -> STATEMENT:f:1',
+      'HAS_CALL STATEMENT:f:1 -> CALL:f:2',
+      'CFG METHOD:f -> STATEMENT:f:0 next',
+      'CFG STATEMENT:f:0 -> CONTROL_STRUCTURE:f:0 next',
+      'CFG CONTROL_STRUCTURE:f:0 -> RETURN:f:0 true',
+      'CFG CONTROL_STRUCTURE:f:0 -> IMPORT:f:0 false',
+      'CFG RETURN:f:0 -> METHOD_RETURN:f next',
+      'CFG IMPORT:f:0 -> STATEMENT:f:1 next',
+      'CFG STATEMENT:f:1 -> METHOD_RETURN:f next',
+    ]);
+  });
+
+  it('every tier endpoint is by id with the label its id names; CFG carries kind, the rest nothing', async () => {
+    const file = await extractOk(SOURCE);
+    const edges = tierEdges(file);
+    expect(edges.length).toBe(16);
+    const bad = edges.filter(
+      (e) =>
+        e.from.by !== 'id' ||
+        e.to.by !== 'id' ||
+        e.from.label !== labelOfId(e.from.key) ||
+        e.to.label !== labelOfId(e.to.key),
+    );
+    expect(bad).toEqual([]);
+    expect(edges.filter((e) => e.type === 'CFG').map((e) => Object.keys(e.properties))).toEqual(
+      Array.from({ length: 7 }, () => ['kind']),
+    );
+    expect(edges.filter((e) => e.type !== 'CFG').map((e) => e.properties)).toEqual(
+      Array.from({ length: 9 }, () => ({})),
+    );
+  });
+
+  it('counts a tier node in neither structuralNodes nor expressionNodes', async () => {
+    const file = await extractOk(lines('def f():', '    pass'));
+    // MODULE and METHOD are structural; METHOD_RETURN and the pass are the tier's.
+    expect(file.nodes.map((n) => [n.label, n.tier])).toEqual([
+      ['MODULE', 'structural'],
+      ['METHOD', 'structural'],
+      ['METHOD_RETURN', 'cfg'],
+      ['STATEMENT', 'cfg'],
+    ]);
+    expect([file.stats.structuralNodes, file.stats.expressionNodes]).toEqual([2, 0]);
+  });
+
+  it('an unreachable statement is a node with its CONTAINS and HAS_CALL, and no CFG in-edge', async () => {
+    const file = await extractOk(lines('def f():', '    return 1', '    k()'));
+    expect(tierEdges(file).map(edgeLine)).toEqual([
+      'CONTAINS METHOD:f -> METHOD_RETURN:f',
+      'CONTAINS METHOD:f -> RETURN:f:0',
+      'CONTAINS METHOD:f -> STATEMENT:f:0',
+      'HAS_CALL STATEMENT:f:0 -> CALL:f:0',
+      'CFG METHOD:f -> RETURN:f:0 next',
+      'CFG RETURN:f:0 -> METHOD_RETURN:f next',
+      'CFG STATEMENT:f:0 -> METHOD_RETURN:f next',
+    ]);
+  });
+});
+
+describe('ids (decision 220 §3)', () => {
+  // K.m is defined twice: METHOD:K.m and METHOD:K.m:1. The second continues the scope's count per
+  // label (its pass is STATEMENT:K.m:1) and its exit takes the METHOD's repeat ordinal.
+  it('a repeated METHOD continues its scope count, and its METHOD_RETURN takes the repeat ordinal', async () => {
+    const file = await extractOk(
+      lines(
+        'class K:',
+        '    def m(self):',
+        '        pass',
+        '    def m(self):',
+        '        pass',
+        '        return 1',
+      ),
+    );
+    expect(tierNodes(file)).toStrictEqual([
+      tierNode('METHOD_RETURN', 'METHOD_RETURN:K.m', '1:4-2:12'),
+      tierNode('STATEMENT', 'STATEMENT:K.m:0', '2:8-2:12', { statement_type: 'pass' }),
+      tierNode('METHOD_RETURN', 'METHOD_RETURN:K.m:1', '3:4-5:16'),
+      tierNode('STATEMENT', 'STATEMENT:K.m:1', '4:8-4:12', { statement_type: 'pass' }),
+      tierNode('RETURN', 'RETURN:K.m:0', '5:8-5:16'),
+    ]);
+    expect(tierEdges(file).map(edgeLine)).toEqual([
+      'CONTAINS METHOD:K.m -> METHOD_RETURN:K.m',
+      'CONTAINS METHOD:K.m -> STATEMENT:K.m:0',
+      'CFG METHOD:K.m -> STATEMENT:K.m:0 next',
+      'CFG STATEMENT:K.m:0 -> METHOD_RETURN:K.m next',
+      'CONTAINS METHOD:K.m:1 -> METHOD_RETURN:K.m:1',
+      'CONTAINS METHOD:K.m:1 -> STATEMENT:K.m:1',
+      'CONTAINS METHOD:K.m:1 -> RETURN:K.m:0',
+      'CFG METHOD:K.m:1 -> STATEMENT:K.m:1 next',
+      'CFG STATEMENT:K.m:1 -> RETURN:K.m:0 next',
+      'CFG RETURN:K.m:0 -> METHOD_RETURN:K.m:1 next',
+    ]);
+  });
+
+  it('a decorated METHOD exits at its own range, the decorator included', async () => {
+    const file = await extractOk(lines('@d', 'def f():', '    pass'));
+    expect(tierNodes(file)[0]).toStrictEqual(
+      tierNode('METHOD_RETURN', 'METHOD_RETURN:f', '0:0-2:8'),
+    );
+  });
+});
+
+describe('HAS_CALL (decision 231)', () => {
+  // Calls in Pass B's pre-order: h() in the lambda body CALL:f:0, list(...) CALL:f:1, p(x) in the
+  // generator's element CALL:f:2, q(xs) its first iterable CALL:f:3, r() an and-operand CALL:f:4.
+  const SOURCE = lines(
+    'def f(xs):',
+    '    g = lambda: h()',
+    '    return list(p(x) for x in q(xs)) and r()',
+  );
+
+  it('links what running the statement may evaluate: not a lambda body, not a lazy generator part', async () => {
+    const file = await extractOk(SOURCE);
+    expect(
+      file.nodes
+        .filter((n) => n.label === 'CALL')
+        .map((n) => `${short(n.id)} ${String(n.properties.callee_name)}`),
+    ).toEqual(['CALL:f:0 h', 'CALL:f:1 list', 'CALL:f:2 p', 'CALL:f:3 q', 'CALL:f:4 r']);
+    expect(file.edges.filter((e) => e.type === 'HAS_CALL').map(edgeLine)).toEqual([
+      'HAS_CALL RETURN:f:0 -> CALL:f:1',
+      'HAS_CALL RETURN:f:0 -> CALL:f:3',
+      'HAS_CALL RETURN:f:0 -> CALL:f:4',
+    ]);
+  });
+
+  it('gives every CALL of the body exactly one HAS_CALL, but the counted ones no statement runs', async () => {
+    const file = await extractOk(SOURCE);
+    const into = (id: string) =>
+      file.edges.filter((e) => e.type === 'HAS_CALL' && e.to.key === id).length;
+    const counts = file.nodes
+      .filter((n) => n.label === 'CALL')
+      .map((n) => [short(n.id), into(n.id)]);
+    expect(counts).toEqual([
+      ['CALL:f:0', 0],
+      ['CALL:f:1', 1],
+      ['CALL:f:2', 0],
+      ['CALL:f:3', 1],
+      ['CALL:f:4', 1],
+    ]);
+  });
+});
+
+describe('no tier', () => {
+  it('for a module body, a class body or a nested METHOD: only the walked METHOD f has one', async () => {
+    const file = await extractOk(
+      lines(
+        'x = k()',
+        'class C:',
+        '    y = k()',
+        'def f():',
+        '    def g():',
+        '        return k()',
+        '    return g()',
+      ),
+    );
+    expect(tierNodes(file)).toStrictEqual([
+      tierNode('METHOD_RETURN', 'METHOD_RETURN:f', '3:0-6:14'),
+      tierNode('STATEMENT', 'STATEMENT:f:0', '4:4-5:18', { statement_type: 'def' }),
+      tierNode('RETURN', 'RETURN:f:0', '6:4-6:14'),
+    ]);
+    expect(file.edges.filter((e) => e.type === 'HAS_CALL').map(edgeLine)).toEqual([
+      'HAS_CALL RETURN:f:0 -> CALL:f:0',
+    ]);
+  });
+
+  it('for a METHOD whose body is damaged (an ERROR in it, or an empty block); the next keeps its own', async () => {
+    // bad1's ERROR is inside its block; bad2's statement is swallowed by an ERROR before a zero-width
+    // block. Neither may get a flow invented over damaged code (decision 220).
+    const file = await extractOk(
+      lines(
+        'def bad1():',
+        '    x = 1 +',
+        '    return x',
+        'def bad2():',
+        '    return )',
+        'def good():',
+        '    pass',
+      ),
+    );
+    expect(file.nodes.filter((n) => n.label === 'METHOD').map((n) => short(n.id))).toEqual([
+      'METHOD:bad1',
+      'METHOD:bad2',
+      'METHOD:good',
+    ]);
+    expect(tierNodes(file).map((n) => short(n.id))).toEqual([
+      'METHOD_RETURN:good',
+      'STATEMENT:good:0',
+    ]);
+    expect(tierEdges(file).filter((e) => !e.from.key.includes(':good'))).toEqual([]);
+  });
+
+  it('in a truncated file: Pass B does not run, so neither CALLs nor the tier (I17)', async () => {
+    const outcome = await extractPy(lines('def f():', '    pass', 'def g():', '    pass'), {
+      budget: { maxNodes: 2 },
+    });
+    if (outcome.kind !== 'truncated') throw new Error(`expected truncated, got ${outcome.kind}`);
+    expect(outcome.file.nodes.map((n) => short(n.id))).toEqual(['MODULE:$root', 'METHOD:f']);
+    expect(tierEdges(outcome.file)).toEqual([]);
+  });
+
+  it('for TypeScript: phase 5 (TypeScript stays declared-not-emitted)', async () => {
+    const ts = wsPath('m.ts');
+    const source = lines('function f(a: number) {', '  g(a);', '  return a;', '}');
+    const parsed = await service.parse({ key: ts, text: source });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    try {
+      const outcome = createExtractor().extract({
+        path: ts,
+        grammarId: parsed.handle.language,
+        root: parsed.handle.root,
+        revision_id: REV,
+        lineCount: 5,
+      });
+      if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
+      expect(outcome.file.nodes.map((n) => n.label)).toContain('CALL');
+      expect(outcome.file.nodes.filter((n) => TIER_LABELS.has(n.label))).toEqual([]);
+      expect(outcome.file.edges.filter((e) => TIER_EDGES.has(e.type))).toEqual([]);
+    } finally {
+      parsed.handle.release();
+    }
+  });
+});
+
+describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)', () => {
+  const SOURCE = lines(
+    'import os',
+    'class Box:',
+    '    def grow(self, by):',
+    '        if by:',
+    '            self.resize(by)',
+    '        return Box()',
+    'def helper(n):',
+    '    try:',
+    '        return len(str(n))',
+    '    except ValueError:',
+    '        raise',
+  );
+
+  it('off gives the graph without the tier, byte for byte: the on graph minus the tier, digest recomputed', async () => {
+    const on = await extractOk(SOURCE);
+    const off = await extractOk(SOURCE, { cfg: false });
+    expect(tierNodes(on).length).toBeGreaterThan(0);
+    const nodes = on.nodes.filter((n) => !TIER_LABELS.has(n.label));
+    const edges = on.edges.filter((e) => !TIER_EDGES.has(e.type));
+    const expected: ExtractedFile = {
+      ...on,
+      nodes,
+      edges,
+      elementDigest: elementDigest({ nodes, symbols: on.symbols, edges, refSites: on.refSites }),
+    };
+    expect(JSON.stringify(off)).toBe(JSON.stringify(expected));
+    expect(off.elementDigest).not.toBe(on.elementDigest);
+    expect([off.interfaceHash, off.stats]).toEqual([on.interfaceHash, on.stats]);
+  });
+
+  it('absent, {} and cfg: true all mean on', async () => {
+    const absent = JSON.stringify(await extractOk(SOURCE));
+    expect(JSON.stringify(await extractOk(SOURCE, {}))).toBe(absent);
+    expect(JSON.stringify(await extractOk(SOURCE, { cfg: true }))).toBe(absent);
+    expect(JSON.stringify(await extractOk(SOURCE, { cfg: false }))).not.toBe(absent);
+  });
+});
+
+// ── emitMethodTier directly ──
+
+/** Every node of `type` under `node`, in pre-order. */
+function allOfType(node: SyntaxNode, type: string): SyntaxNode[] {
+  return [
+    ...(node.type === type ? [node] : []),
+    ...node.namedChildren.flatMap((child) => allOfType(child, type)),
+  ];
+}
+
+/** A structural stand-in for an element Pass A or Pass B wrote, so the builder's I9 check passes. */
+const structural = (label: FileOwnedLabel, id: string): NodeElement => ({
+  label,
+  id: `file:m.py:${id}`,
+  file: PATH,
+  revision_id: REV,
+  tier: 'structural',
+  range: range('0:0-0:0'),
+  properties: {},
+});
+
+// Rows: 0 def f, 1 x = g() (call g at 1:8-1:11), 2 import os (2:4-2:13).
+const DIRECT = lines('def f():', '    x = g()', '    import os');
+
+/**
+ * Runs emitMethodTier over f's body with Pass B's ids for the call and the import as `known` says,
+ * the ordinals map `ordinals`, and `hook`; returns what the builder built and the map after.
+ */
+function emitDirect(
+  known: { call: boolean; import: boolean },
+  ordinals: Map<string, number>,
+  hook: StatementHook = pythonStatements,
+) {
+  return withRoot(DIRECT, (root) => {
+    const fn = root.namedChildren[0];
+    const body = fn?.childForFieldName('body');
+    const call = allOfType(root, 'call')[0];
+    const importNode = allOfType(root, 'import_statement')[0];
+    if (fn === undefined || body == null || call === undefined || importNode === undefined)
+      throw new Error('unexpected tree');
+    const ids = new Map<string, string>();
+    if (known.call) ids.set(nodeKey(call), 'file:m.py:CALL:f:0');
+    if (known.import) ids.set(nodeKey(importNode), 'file:m.py:IMPORT:f:0');
+    const builder = new ElementBuilder(PATH, REV);
+    builder.addNode(structural('METHOD', 'METHOD:f'));
+    builder.addNode(structural('CALL', 'CALL:f:0'));
+    builder.addNode(structural('IMPORT', 'IMPORT:f:0'));
+    emitMethodTier(
+      {
+        path: PATH,
+        revision_id: REV,
+        method: { id: 'file:m.py:METHOD:f', scope: ['f'], range: range('0:0-2:13') },
+        body,
+        ids,
+        ordinals,
+      },
+      hook,
+      builder,
+    );
+    return builder.build();
+  });
+}
+
+const STAND_INS = ['METHOD:f', 'CALL:f:0', 'IMPORT:f:0'];
+const by = (label: FileOwnedLabel, id: string) => ({ by: 'id', label, key: `file:m.py:${id}` });
+
+describe('emitMethodTier (L2c)', () => {
+  it("continues the scope's count from Pass B's ordinals map, adds one per node, and links by Pass B's ids", async () => {
+    const ordinals = new Map([['file:m.py:STATEMENT:f', 2]]);
+    const built = await emitDirect({ call: true, import: true }, ordinals);
+    expect(built.nodes.slice(3)).toStrictEqual([
+      tierNode('METHOD_RETURN', 'METHOD_RETURN:f', '0:0-2:13'),
+      tierNode('STATEMENT', 'STATEMENT:f:2', '1:4-1:11', { statement_type: 'assignment' }),
+    ]);
+    expect([...ordinals]).toEqual([['file:m.py:STATEMENT:f', 3]]);
+    expect(built.edges).toStrictEqual([
+      {
+        type: 'CONTAINS',
+        from: by('METHOD', 'METHOD:f'),
+        to: by('METHOD_RETURN', 'METHOD_RETURN:f'),
+        properties: {},
+      },
+      {
+        type: 'CONTAINS',
+        from: by('METHOD', 'METHOD:f'),
+        to: by('STATEMENT', 'STATEMENT:f:2'),
+        properties: {},
+      },
+      {
+        type: 'HAS_CALL',
+        from: by('STATEMENT', 'STATEMENT:f:2'),
+        to: by('CALL', 'CALL:f:0'),
+        properties: {},
+      },
+      {
+        type: 'CONTAINS',
+        from: by('METHOD', 'METHOD:f'),
+        to: by('IMPORT', 'IMPORT:f:0'),
+        properties: {},
+      },
+      {
+        type: 'CFG',
+        from: by('METHOD', 'METHOD:f'),
+        to: by('STATEMENT', 'STATEMENT:f:2'),
+        properties: { kind: 'next' },
+      },
+      {
+        type: 'CFG',
+        from: by('STATEMENT', 'STATEMENT:f:2'),
+        to: by('IMPORT', 'IMPORT:f:0'),
+        properties: { kind: 'next' },
+      },
+      {
+        type: 'CFG',
+        from: by('IMPORT', 'IMPORT:f:0'),
+        to: by('METHOD_RETURN', 'METHOD_RETURN:f'),
+        properties: { kind: 'next' },
+      },
+    ]);
+  });
+
+  it.each([
+    ['a header call', { call: false, import: true }],
+    ['an IMPORT', { call: true, import: false }],
+  ] as const)(
+    'writes nothing, and leaves the ordinals as they were, when %s has no id (an edge is never guessed)',
+    async (_what, known) => {
+      const ordinals = new Map([['file:m.py:STATEMENT:f', 2]]);
+      const built = await emitDirect(known, ordinals);
+      expect(built.nodes.map((n) => short(n.id))).toEqual(STAND_INS);
+      expect(built.edges).toEqual([]);
+      expect([...ordinals]).toEqual([['file:m.py:STATEMENT:f', 2]]);
+    },
+  );
+
+  it('writes nothing when the hook cannot read a statement (no tier rather than a guessed one)', async () => {
+    const unreadable: StatementHook = {
+      methodBody: (body) => pythonStatements.methodBody(body),
+      statement: (node) =>
+        node.type === 'import_statement' ? undefined : pythonStatements.statement(node),
+    };
+    const ordinals = new Map<string, number>();
+    const built = await emitDirect({ call: true, import: true }, ordinals, unreadable);
+    expect(built.nodes.map((n) => short(n.id))).toEqual(STAND_INS);
+    expect(built.edges).toEqual([]);
+    expect([...ordinals]).toEqual([]);
+  });
+
+  it("a repeat METHOD's exit carries its ordinal from tier.method, never parsed from its id", async () => {
+    // One ordinals map across both calls, as Pass B shares its own: the second pass is STATEMENT:f:1.
+    const ordinals = new Map<string, number>();
+    const built = await withRoot(lines('def f():', '    pass'), (root) => {
+      const body = root.namedChildren[0]?.childForFieldName('body');
+      if (body == null) throw new Error('unexpected tree');
+      const builder = new ElementBuilder(PATH, REV);
+      // An id whose last segment looks like an ordinal, with no ordinal given: the exit has none.
+      builder.addNode(structural('METHOD', 'METHOD:f:7'));
+      builder.addNode(structural('METHOD', 'METHOD:f:2'));
+      emitMethodTier(
+        {
+          path: PATH,
+          revision_id: REV,
+          method: { id: 'file:m.py:METHOD:f:7', scope: ['f'], range: range('0:0-1:8') },
+          body,
+          ids: new Map(),
+          ordinals,
+        },
+        pythonStatements,
+        builder,
+      );
+      emitMethodTier(
+        {
+          path: PATH,
+          revision_id: REV,
+          method: { id: 'file:m.py:METHOD:f:2', scope: ['f'], range: range('0:0-1:8'), ordinal: 2 },
+          body,
+          ids: new Map(),
+          ordinals,
+        },
+        pythonStatements,
+        builder,
+      );
+      return builder.build();
+    });
+    expect(built.nodes.slice(2).map((n) => short(n.id))).toEqual([
+      'METHOD_RETURN:f',
+      'STATEMENT:f:0',
+      'METHOD_RETURN:f:2',
+      'STATEMENT:f:1',
+    ]);
+    expect(
+      built.edges
+        .filter((e) => e.type === 'CONTAINS' && e.to.label === 'METHOD_RETURN')
+        .map(edgeLine),
+    ).toEqual([
+      'CONTAINS METHOD:f:7 -> METHOD_RETURN:f',
+      'CONTAINS METHOD:f:2 -> METHOD_RETURN:f:2',
+    ]);
+  });
+});

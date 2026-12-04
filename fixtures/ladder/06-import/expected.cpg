@@ -35,3 +35,19 @@ DEFINES file:util.py:METHOD:helper -> `util.py`/helper().
 [resolution]
 IMPORTS file:main.py:IMPORT:$root:0 -> `util.py`/helper(). status=resolved
 CALLS file:main.py:CALL:main:0 -> `util.py`/helper(). status=resolved
+
+[cfg]
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+METHOD_RETURN file:main.py:METHOD_RETURN:main range=4:0-5:12
+STATEMENT file:main.py:STATEMENT:main:0 statement_type=expression range=5:4-5:12
+CONTAINS file:main.py:METHOD:main -> file:main.py:METHOD_RETURN:main
+CONTAINS file:main.py:METHOD:main -> file:main.py:STATEMENT:main:0
+CFG file:main.py:METHOD:main -> file:main.py:STATEMENT:main:0 kind=next
+CFG file:main.py:STATEMENT:main:0 -> file:main.py:METHOD_RETURN:main kind=next
+HAS_CALL file:main.py:STATEMENT:main:0 -> file:main.py:CALL:main:0
+METHOD_RETURN file:util.py:METHOD_RETURN:helper range=1:0-2:8
+STATEMENT file:util.py:STATEMENT:helper:0 statement_type=pass range=2:4-2:8
+CONTAINS file:util.py:METHOD:helper -> file:util.py:METHOD_RETURN:helper
+CONTAINS file:util.py:METHOD:helper -> file:util.py:STATEMENT:helper:0
+CFG file:util.py:METHOD:helper -> file:util.py:STATEMENT:helper:0 kind=next
+CFG file:util.py:STATEMENT:helper:0 -> file:util.py:METHOD_RETURN:helper kind=next

@@ -45,23 +45,18 @@ export type GrammarId = string;
 // ── The request ──
 
 /** The labels a file-owned node may carry. Naming any other label does not compile (I8). */
-// Decision 225 (BMO-159): the statement tier stays out until CPG layers phase 2 widens this on purpose.
+// L2c (BMO-159, decision 231): decision 225's guard is lifted on purpose for exactly the statement
+// tier's four labels (STATEMENT, CONTROL_STRUCTURE, RETURN, METHOD_RETURN), which the extractor writes.
 export type FileOwnedLabel = Exclude<
   NodeLabel,
-  | 'DIRECTORY'
-  | 'FILE'
-  | 'SYMBOL'
-  | 'COMMUNITY'
-  | 'TAG'
-  | 'META_DATA'
-  | 'STATEMENT'
-  | 'CONTROL_STRUCTURE'
-  | 'RETURN'
-  | 'METHOD_RETURN'
+  'DIRECTORY' | 'FILE' | 'SYMBOL' | 'COMMUNITY' | 'TAG' | 'META_DATA'
 >;
 
-/** Lets a future expression pass be additive (ND-10). */
-export type Tier = 'structural' | 'expression';
+/**
+ * Lets a future expression pass be additive (ND-10). `cfg` is the statement tier (ND-14): each walked
+ * METHOD's statements, METHOD_RETURN, CONTAINS, CFG and HAS_CALL (L2c).
+ */
+export type Tier = 'structural' | 'cfg' | 'expression';
 
 export interface ExtractRequest {
   readonly path: WorkspacePath;
@@ -70,8 +65,12 @@ export interface ExtractRequest {
   /** The owning file's content hash. It travels onto every element and NEVER enters an id (I6). */
   readonly revision_id: string;
   readonly lineCount: number;
-  /** The expression tier is off unless asked for (I16). */
-  readonly tiers?: { readonly expression?: boolean };
+  /**
+   * The expression tier is off unless asked for (I16). The statement tier (`cfg`) is on unless
+   * `cfg: false` (L2c, decision 231; the config key that sets it is L2d's): off, the file is the graph
+   * without it, byte for byte.
+   */
+  readonly tiers?: { readonly expression?: boolean; readonly cfg?: boolean };
   /** No hidden default: an absent limit is no limit (I17). */
   readonly budget?: { readonly maxNodes?: number; readonly maxDepth?: number };
 }
