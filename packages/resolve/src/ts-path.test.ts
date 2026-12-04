@@ -313,15 +313,24 @@ describe('TsPathResolver: FIND, the specifiers ts-path handles (decision 205(b))
     'src/util.ts': { defs: 'x', exports: 'x' },
     'util.ts': { defs: 'x', exports: 'x' },
     'src/.util.ts': { defs: 'x', exports: 'x' },
+    'src/..util.ts': { defs: 'x', exports: 'x' },
     'src/util/index.ts': { defs: 'x', exports: 'x' },
   };
 
-  it.each(['util', 'react', '#internal', '@scope/pkg', 'node:fs', '.util', '/src/util', '~/util'])(
-    'a non-relative specifier (%s) is BARE: no-resolver, no module',
-    async (module) => {
-      expect(await answer(near, MAIN, imp(module, 'x'))).toBe(no('no-resolver'));
-    },
-  );
+  // Round two (review F12): `..util` starts `..` but is not `..` nor `../`.
+  it.each([
+    'util',
+    'react',
+    '#internal',
+    '@scope/pkg',
+    'node:fs',
+    '.util',
+    '..util',
+    '/src/util',
+    '~/util',
+  ])('a non-relative specifier (%s) is BARE: no-resolver, no module', async (module) => {
+    expect(await answer(near, MAIN, imp(module, 'x'))).toBe(no('no-resolver'));
+  });
 
   it.each(['.\\util', './util\\', '..\\src\\util', 'pkg\\x'])(
     'a specifier holding a backslash (%s) is never decoded: module-not-found, no module (204.3)',
@@ -379,6 +388,20 @@ describe('TsPathResolver: FIND, the candidates in TypeScript bundler order', () 
     ['./a.cjs', ['src/a.cts', 'src/a.d.cts'], 'src/a.cts'],
     ['./a.cts', ['src/a.d.cts'], 'src/a.d.cts'],
     ['./a.d.cts', ['src/a.cts'], 'src/a.cts'],
+    // Round two (review F8): each SUB group in its order, the first member indexed beside the next.
+    ['./a.tsx', ['src/a.tsx', 'src/a.ts'], 'src/a.tsx'],
+    ['./a.ts', ['src/a.ts', 'src/a.tsx'], 'src/a.ts'],
+    ['./a.d.ts', ['src/a.tsx', 'src/a.d.ts'], 'src/a.tsx'],
+    ['./a.d.ts', ['src/a.d.ts'], 'src/a.d.ts'],
+    ['./a.mts', ['src/a.mts', 'src/a.d.mts'], 'src/a.mts'],
+    ['./a.d.mts', ['src/a.mts', 'src/a.d.mts'], 'src/a.mts'],
+    ['./a.d.mts', ['src/a.d.mts'], 'src/a.d.mts'],
+    ['./a.cjs', ['src/a.d.cts'], 'src/a.d.cts'],
+    ['./a.cts', ['src/a.cts', 'src/a.d.cts'], 'src/a.cts'],
+    ['./a.d.cts', ['src/a.cts', 'src/a.d.cts'], 'src/a.cts'],
+    // Round two (review F13): E is from the LAST `.`; a directory name with a `.` is no file name.
+    ['./v1.0.css', ['src/v1.0.d.css.ts', 'src/v1.d.0.css.ts'], 'src/v1.0.d.css.ts'],
+    ['./a.js/', ['src/a.ts', 'src/a.js.ts', 'src/a.js/index.ts'], 'src/a.js/index.ts'],
     ['./a.json', ['src/a.d.json.ts', 'src/a.json.ts'], 'src/a.d.json.ts'],
     ['./a.json', ['src/a.json.ts'], 'src/a.json.ts'],
     // Any other extension: `.d<E>.ts`, then P + .ts (decision 206.2's reading: found is found).
@@ -847,5 +870,200 @@ describe('TsPathResolver: NAME rule 4, and a lookup without the decision 205 mem
   it('no definerExported member: no-definition', async () => {
     const files: Files = { [A]: { defs: 'f', exports: 'f' } };
     expect(await nameIn(files, 'f', { definerExported: true })).toBe(no('no-definition', A));
+  });
+});
+
+// Round two (review F1-F7, F9-F11, F15, F16): each named wrong implementation, and each rule no test
+// reached, with its input. Expected values from ts-path.ts's doc comment, worked by hand.
+
+/** m0 .. m4 each re-export x from the next, so NAME x IN m5 runs at h = 5; m5 is `m5`. */
+const atHop5 = (m5: FileSpec, more: Files = {}): Files => {
+  const files: Record<string, FileSpec> = { [MAIN]: {}, ...more };
+  for (let i = 0; i < 5; i += 1) {
+    files[`src/m${String(i)}.ts`] = { exports: '', imports: [rex(`./m${String(i + 1)}`, 'x')] };
+  }
+  files['src/m5.ts'] = m5;
+  return files;
+};
+const M0 = 'src/m0.ts';
+
+describe('TsPathResolver: review round two', () => {
+  // F1: FIND reads each binding from the file that holds it.
+  it('a binding met in another directory is found from that directory (FOLLOW, stars, EXPORTS)', async () => {
+    const pkg = 'src/pkg/index.ts';
+    const impl = 'src/pkg/impl.ts';
+    const leaf = 'src/pkg/sub/leaf.ts';
+    const base: Files = {
+      [MAIN]: {},
+      [impl]: { defs: 'x', exports: 'x' },
+      'src/impl.ts': { defs: 'x', exports: 'x' },
+      'src/pkg/sub/index.ts': { exports: '', imports: [star('./leaf')] },
+      [leaf]: { defs: 'y', exports: 'y' },
+      'src/leaf.ts': { defs: 'y', exports: 'y' },
+      // Read from src/pkg/ instead of src/pkg/sub/, `./leaf` would name this one, which lacks y.
+      'src/pkg/leaf.ts': { defs: 'z', exports: 'z' },
+    };
+    const via = (spec: FileSpec, name: string) =>
+      answer({ ...base, [pkg]: spec }, MAIN, imp('./pkg', name));
+    expect(await via({ exports: '', imports: [rex('./impl', 'x')] }, 'x')).toBe(ok(impl, 'x'));
+    expect(await via({ exports: 'x', imports: [imp('./impl', 'x')] }, 'x')).toBe(ok(impl, 'x'));
+    expect(await via({ exports: '', imports: [star('./impl')] }, 'x')).toBe(ok(impl, 'x'));
+    expect(await via({ exports: '', imports: [star('./sub')] }, 'y')).toBe(ok(leaf, 'y'));
+  });
+
+  // F2: only a `reexport` binding re-exports.
+  it('a plain import the module does not export is not exported, nor counted by EXPORTS', async () => {
+    const plainOnly: Files = {
+      [A]: { exports: '', imports: [imp('./b', 'g', 'f')] },
+      [B]: { defs: 'g', exports: 'g' },
+    };
+    expect(await nameIn(plainOnly, 'f')).toBe(no('name-not-exported', A));
+    const viaStars: Files = {
+      [A]: { exports: '', imports: [star('./b'), star('./c')] },
+      [B]: { exports: '', imports: [imp('./c', 'x')] },
+      [C]: { defs: 'x', exports: 'x' },
+    };
+    expect(await nameIn(viaStars, 'x')).toBe(ok(C, 'x'));
+  });
+
+  // F3: rules in order, and rule 1's no-definition is final.
+  it('an own entry answers before a re-export or a star, even with no-definition', async () => {
+    expect(await nameIn({ [A]: { defs: 'x', exports: 'x', imports: [star('react')] } }, 'x')).toBe(
+      ok(A, 'x'),
+    );
+    const rexFirst: Files = {
+      [A]: { exports: '', imports: [rex('./b', 'x'), star('react')] },
+      [B]: { defs: 'x', exports: 'x' },
+    };
+    expect(await nameIn(rexFirst, 'x')).toBe(ok(B, 'x'));
+    const ownUnemitted: Files = {
+      [A]: { exports: 'Row', imports: [rex('./b', 'Row'), star('./b')] },
+      [B]: { defs: 'Row', exports: 'Row' },
+    };
+    expect(await nameIn(ownUnemitted, 'Row')).toBe(no('no-definition', A));
+  });
+
+  // F4: M counts as asked.
+  it('a star that leads back to M adds nothing, so the other star is the one provider', async () => {
+    const files: Files = {
+      [A]: { exports: '', imports: [star('./b'), star('./c')] },
+      [B]: { exports: '', imports: [star('./a')] },
+      [C]: { defs: 'x', exports: 'x' },
+    };
+    expect(await nameIn(files, 'x')).toBe(ok(C, 'x'));
+  });
+
+  // F5: the module through rule 3's recursion is the site's own M.
+  it('an unresolved answer found through a star carries the first module', async () => {
+    const unemitted: Files = {
+      [A]: { exports: '', imports: [star('./b')] },
+      [B]: { exports: 'Row' },
+    };
+    expect(await nameIn(unemitted, 'Row')).toBe(no('no-definition', A));
+    const gone: Files = {
+      [A]: { exports: '', imports: [star('./b')] },
+      [B]: { exports: '', imports: [rex('./gone', 'Row')] },
+    };
+    expect(await nameIn(gone, 'Row')).toBe(no('module-not-found', A));
+  });
+
+  // F6: a star is a hop, and the limit applies only when a provider is followed.
+  it('five star hops resolve and six are reexport-depth; a star at hop 5 with no provider is not', async () => {
+    const stars = (n: number): Files => {
+      const files: Record<string, FileSpec> = { [MAIN]: {} };
+      for (let i = 0; i < n; i += 1) {
+        files[`src/m${String(i)}.ts`] = { exports: '', imports: [star(`./m${String(i + 1)}`)] };
+      }
+      files[`src/m${String(n)}.ts`] = { defs: 'x', exports: 'x' };
+      return files;
+    };
+    expect(await answer(stars(5), MAIN, imp('./m0', 'x'))).toBe(ok('src/m5.ts', 'x'));
+    expect(await answer(stars(6), MAIN, imp('./m0', 'x'))).toBe(no('reexport-depth', M0));
+    const noProvider = atHop5(
+      { exports: '', imports: [star('./m6')] },
+      {
+        'src/m6.ts': { exports: 'y' },
+      },
+    );
+    expect(await answer(noProvider, MAIN, imp('./m0', 'x'))).toBe(no('name-not-exported', M0));
+    const unknownStar = atHop5({ exports: '', imports: [star('react')] });
+    expect(await answer(unknownStar, MAIN, imp('./m0', 'x'))).toBe(no('no-definition', M0));
+  });
+
+  // F7: FOLLOW checks the limit before reading the binding.
+  it.each([
+    ['a missing module', rex('./gone', 'x')],
+    ['a BARE module', rex('react', 'x')],
+    ['an `export * as x`', starAs('./m6', 'x')],
+  ])('a re-export of %s followed at hop 5: reexport-depth', async (_what, binding) => {
+    const files = atHop5({ exports: '', imports: [binding] }, { 'src/m6.ts': { exports: '' } });
+    expect(await answer(files, MAIN, imp('./m0', 'x'))).toBe(no('reexport-depth', M0));
+  });
+
+  // F9: EXPORTS reads T(W) first, and W's bindings before its completeness.
+  it('EXPORTS: no table is unknown first; an incomplete table still says yes by its bindings', async () => {
+    const noTable: Files = {
+      [A]: { exports: '', imports: [star('./b')] },
+      [B]: { imports: [rex('./c', 'x')] },
+      [C]: { defs: 'x', exports: 'x' },
+    };
+    expect(await nameIn(noTable, 'x')).toBe(no('no-definition', A));
+    const byRex: Files = {
+      [A]: { exports: '', imports: [star('./b')] },
+      [B]: { exports: '', incomplete: true, imports: [rex('./c', 'y', 'x')] },
+      [C]: { defs: 'y', exports: 'y' },
+    };
+    expect(await nameIn(byRex, 'x')).toBe(ok(C, 'y'));
+    const byStar: Files = {
+      [A]: { exports: '', imports: [star('./b')] },
+      [B]: { exports: '', incomplete: true, imports: [star('./c')] },
+      [C]: { defs: 'x', exports: 'x' },
+    };
+    expect(await nameIn(byStar, 'x')).toBe(ok(C, 'x'));
+  });
+
+  // F10: `default` skips rule 3 before any FIND.
+  it.each([star('react'), star('./gone'), star('./data.json')])(
+    '`default` with an unfindable star (%j): rule 3 is skipped, name-not-exported',
+    async (unfindable) => {
+      expect(await nameIn({ [A]: { exports: '', imports: [unfindable] } }, 'default')).toBe(
+        no('name-not-exported', A),
+      );
+    },
+  );
+
+  // F11: EXPORTS keeps looking after an unknown star.
+  it('EXPORTS: a later star that says yes outweighs an earlier unknown one', async () => {
+    const files = atHop5(
+      { exports: '', imports: [star('./b')] },
+      {
+        [B]: { exports: '', imports: [star('react'), star('./d')] },
+        'src/d.ts': { defs: 'x', exports: 'x' },
+      },
+    );
+    expect(await answer(files, MAIN, imp('./m0', 'x'))).toBe(no('reexport-depth', M0));
+  });
+
+  // F15: only an already-cancelled token cancels.
+  it('a live token resolves as with none', async () => {
+    const { resolutions } = await answersOf(
+      A_EXPORTS_X,
+      MAIN,
+      [importSite(MAIN, imp('./a', 'x'))],
+      {
+        token: { isCancellationRequested: false },
+      },
+    );
+    expect(resolutions.map(line)).toEqual([ok('src/a.ts', 'x')]);
+  });
+
+  // F16: `export * as ns from` is a RE-EXPORT for EXPORTS too.
+  it('EXPORTS: a starred module that re-exports `* as ns` exports ns', async () => {
+    const files: Files = {
+      [A]: { exports: '', imports: [star('./b')] },
+      [B]: { exports: '', imports: [starAs('./c', 'ns')] },
+      [C]: { exports: '' },
+    };
+    expect(await nameIn(files, 'ns')).toBe(no('module-binding', A));
   });
 });

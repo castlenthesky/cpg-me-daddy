@@ -313,6 +313,22 @@ describe('interfaceHash with a TypeScript export table (controller decision 206.
     expect(interfaceHash([], [], table([['\uff61'], ['\u{1F600}']]))).toBe(astral);
   });
 
+  // Round two (review F14): by JSON text, not by (name, local): `!` (33) sorts before `"` (34).
+  it('sorts by the JSON text of each pair, not by name then local', () => {
+    // exports [["a!","b"],["a","x"]]
+    const want = 'sha256:371c869dadff755321a04152d2072b4d9941512c93702f449805789b6c9ef837';
+    expect(
+      interfaceHash(
+        [],
+        [],
+        table([
+          ['a', 'x'],
+          ['a!', 'b'],
+        ]),
+      ),
+    ).toBe(want);
+  });
+
   it('keeps a repeated entry', () => {
     // exports [["x","x"],["x","x"]]
     const want = 'sha256:54f393f3279b14dca94558aef0f4a56191c36de4fec27495acb9c45d18f4b5b9';
