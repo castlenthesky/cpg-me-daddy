@@ -28,6 +28,12 @@
 //   sites, its body after; a declaration's decorators (a class field's included) before its value. A
 //   class-level site's scope is the TYPE_DECL's id, a site in a METHOD body the METHOD's id, else
 //   `$root`.
+// - Sprint 88a2 (U6b.2a part 2): controller decisions 232 and 234 (a call site whose FIRST name part a
+//   binding of an enclosing function, block, loop or catch scope may bind is `boundLocally`, set when
+//   unsure; a base site never is; Python's bare-name rule unchanged) and 224(c) (sparse REACHING_DEF:
+//   a bare identifier argument from its METHOD's PARAM or the last module `const` before the region,
+//   unless any binding or write of the name anywhere in the region shadows it), as typescript.ts's
+//   functionScope, localBindings and outsideBodyBindings and pass-b.ts's walkCalls specify them.
 // Ranges are 1-based lines and 0-based UTF-16 columns (ladder README), counted from each source.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -447,7 +453,8 @@ describe('regions and scope (decisions 92, 133, 224(b))', () => {
       'CALL:$root:3 call run @4:12 $root',
       'CALL:$root:4 call go @5:27 $root',
       'CALL:$root:5 call init @7:4 TYPE_DECL:C',
-      ...withReceiver('CALL:f:0 call items.map @11:8 METHOD:f', 'items @11:2'),
+      // Sprint 88a2 (decision 234): `items` is f's parameter, so its call site is marked.
+      ...withReceiver('CALL:f:0 call items.map @11:8 METHOD:f local', 'items @11:2'),
       'CALL:f:1 call g @11:19 METHOD:f',
       'CALL:f:2 call w @14:10 METHOD:f',
     ]);
@@ -714,6 +721,323 @@ describe('round two: named review gaps (sprint 88a)', () => {
     expect(sites(file)).toEqual([
       'CALL:$root:0 call then @4:7 $root computed',
       'CALL:$root:1 call f @4:0 $root',
+    ]);
+  });
+});
+
+// Sprint 88a2 (controller decisions 232 and 234): a call site is `boundLocally` when its first name
+// part may be bound by an enclosing function, block, loop or catch scope; columns counted by hand.
+describe('a call site whose first name part a local binding may bind (decisions 232, 234)', () => {
+  it('a namespace name shadowed by a parameter, an arrow parameter or a block const; one not shadowed', async () => {
+    const file = await extract(
+      [
+        "import * as ns from './ns';",
+        'export function viaParam(ns) {',
+        '  ns.f();',
+        '}',
+        'export function viaArrow() {',
+        '  run((ns) => ns.f());',
+        '}',
+        'export function viaBlock() {',
+        '  if (ok) {',
+        '    const ns = load();',
+        '    ns.f();',
+        '  }',
+        '}',
+        'export function unshadowed() {',
+        '  ns.f();',
+        '}',
+        'ns.f();',
+        '',
+      ].join('\n'),
+    );
+    expect(sites(file)).toEqual([
+      ...withReceiver('CALL:viaParam:0 call ns.f @3:5 METHOD:viaParam local', 'ns @3:2'),
+      'CALL:viaArrow:0 call run @6:2 METHOD:viaArrow',
+      ...withReceiver('CALL:viaArrow:1 call ns.f @6:17 METHOD:viaArrow local', 'ns @6:14'),
+      'CALL:viaBlock:0 call load @10:15 METHOD:viaBlock',
+      ...withReceiver('CALL:viaBlock:1 call ns.f @11:7 METHOD:viaBlock local', 'ns @11:4'),
+      // The import binds at module level: no mark, in a function or in `$root`.
+      ...withReceiver('CALL:unshadowed:0 call ns.f @15:5 METHOD:unshadowed', 'ns @15:2'),
+      ...withReceiver('CALL:$root:0 call ns.f @17:3 $root', 'ns @17:0'),
+    ]);
+  });
+
+  it('every binding form marks a bare name or a dotted chain by its first part', async () => {
+    const file = await extract(
+      [
+        'function forms(p, { d }, [e], ...r) {',
+        '  p.x.y();',
+        '  d(); e(); r();',
+        '  for (const k of ks) k();',
+        '  for (let i = 0; i < 1; i++) i();',
+        '  try { t(); } catch (err) { err(); }',
+        '  function inner() {}',
+        '  class Local {}',
+        '  inner(); new Local();',
+        '  var hoisted;',
+        '  hoisted();',
+        '  using res = open();',
+        '  res.close();',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(sites(file)).toEqual([
+      ...withReceiver('CALL:forms:0 call p.x.y @2:6 METHOD:forms local', 'p.x @2:4'),
+      'CALL:forms:1 call d @3:2 METHOD:forms local',
+      'CALL:forms:2 call e @3:7 METHOD:forms local',
+      'CALL:forms:3 call r @3:12 METHOD:forms local',
+      'CALL:forms:4 call k @4:22 METHOD:forms local',
+      'CALL:forms:5 call i @5:30 METHOD:forms local',
+      // t is bound nowhere in forms.
+      'CALL:forms:6 call t @6:8 METHOD:forms',
+      'CALL:forms:7 call err @6:29 METHOD:forms local',
+      'CALL:forms:8 call inner @9:2 METHOD:forms local',
+      'CALL:forms:9 call Local @9:15 METHOD:forms local',
+      'CALL:forms:10 call hoisted @11:2 METHOD:forms local',
+      'CALL:forms:11 call open @12:14 METHOD:forms',
+      ...withReceiver('CALL:forms:12 call res.close @13:6 METHOD:forms local', 'res @13:2'),
+    ]);
+  });
+
+  it('no mark: an own name, a module binding, a write, a type, this, a computed receiver', async () => {
+    const file = await extract(
+      [
+        "import { helper } from './h';",
+        'const top = make();',
+        'let mod = 1;',
+        'export function rec() {',
+        '  rec();',
+        '  top.go();',
+        '  helper();',
+        '  mod = other;',
+        '  mod();',
+        '  for (w of ws) w();',
+        '  this.m();',
+        '  f().g();',
+        '}',
+        'export function typesOnly<T>() {',
+        '  interface Shape {}',
+        '  type Alias = string;',
+        '  Shape(); Alias(); T();',
+        '}',
+        'const g = 1;',
+        'function computed() {',
+        '  const g = 2;',
+        '  h().g();',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(sites(file)).toEqual([
+      'CALL:$root:0 call make @2:12 $root',
+      // A function declaration's own name binds in the enclosing scope: its recursive call is not marked.
+      'CALL:rec:0 call rec @5:2 METHOD:rec',
+      ...withReceiver('CALL:rec:1 call top.go @6:6 METHOD:rec', 'top @6:2'),
+      'CALL:rec:2 call helper @7:2 METHOD:rec',
+      // A write (`mod = other`, `for (w of ws)`) binds nothing.
+      'CALL:rec:3 call mod @9:2 METHOD:rec',
+      'CALL:rec:4 call w @10:16 METHOD:rec',
+      ...withReceiver('CALL:rec:5 call this.m @11:7 METHOD:rec', 'this @11:2'),
+      'CALL:rec:6 call g @12:6 METHOD:rec computed',
+      'CALL:rec:7 call f @12:2 METHOD:rec',
+      // An interface, a type alias and a type parameter bind no value.
+      'CALL:typesOnly:0 call Shape @17:2 METHOD:typesOnly',
+      'CALL:typesOnly:1 call Alias @17:11 METHOD:typesOnly',
+      'CALL:typesOnly:2 call T @17:20 METHOD:typesOnly',
+      // A computed receiver's name part is its property, never a binding.
+      'CALL:computed:0 call g @22:6 METHOD:computed computed',
+      'CALL:computed:1 call h @22:2 METHOD:computed',
+    ]);
+  });
+
+  it('at module level a block, a loop, a catch and an arrow are scopes; a module declaration is not', async () => {
+    const file = await extract(
+      [
+        'const ns = load();',
+        'ns.f();',
+        'if (on) {',
+        '  const ns = other();',
+        '  ns.f();',
+        '} else {',
+        '  ns.f();',
+        '}',
+        'for (const ns of all) ns.f();',
+        'try {} catch (ns) { ns.f(); }',
+        'items.forEach((ns) => ns.f());',
+        'class K {',
+        '  static { const ns = x(); ns.f(); }',
+        '  field = (ns) => ns.f();',
+        '  other = ns.f();',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(sites(file)).toEqual([
+      'CALL:$root:0 call load @1:11 $root',
+      ...withReceiver('CALL:$root:1 call ns.f @2:3 $root', 'ns @2:0'),
+      'CALL:$root:2 call other @4:13 $root',
+      ...withReceiver('CALL:$root:3 call ns.f @5:5 $root local', 'ns @5:2'),
+      // The else block binds no ns: the module's.
+      ...withReceiver('CALL:$root:4 call ns.f @7:5 $root', 'ns @7:2'),
+      ...withReceiver('CALL:$root:5 call ns.f @9:25 $root local', 'ns @9:22'),
+      ...withReceiver('CALL:$root:6 call ns.f @10:23 $root local', 'ns @10:20'),
+      ...withReceiver('CALL:$root:7 call items.forEach @11:6 $root', 'items @11:0'),
+      ...withReceiver('CALL:$root:8 call ns.f @11:25 $root local', 'ns @11:22'),
+      'CALL:$root:9 call x @13:22 TYPE_DECL:K',
+      ...withReceiver('CALL:$root:10 call ns.f @13:30 TYPE_DECL:K local', 'ns @13:27'),
+      ...withReceiver('CALL:$root:11 call ns.f @14:21 $root local', 'ns @14:18'),
+      ...withReceiver('CALL:$root:12 call ns.f @15:13 TYPE_DECL:K', 'ns @15:10'),
+    ]);
+  });
+
+  it('a method or constructor parameter, a function expression own name; anywhere in the scope; a damaged pattern', async () => {
+    const file = await extract(
+      [
+        'class Svc {',
+        '  constructor(private db: Db) {',
+        '    db.open();',
+        '  }',
+        '  run(ns: Ns) {',
+        '    ns.go();',
+        '  }',
+        '}',
+        'export const named = function self() {',
+        '  self();',
+        '};',
+        'export function wide() {',
+        '  ns.f();',
+        '  if (x) { let ns = 1; }',
+        '}',
+        'export function damaged() {',
+        '  const { ns = } = o;',
+        '  ns.f();',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(sites(file)).toEqual([
+      ...withReceiver(
+        'CALL:Svc.constructor:0 call db.open @3:7 METHOD:Svc.constructor local',
+        'db @3:4',
+      ),
+      ...withReceiver('CALL:Svc.run:0 call ns.go @6:7 METHOD:Svc.run local', 'ns @6:4'),
+      'CALL:named:0 call self @10:2 METHOD:named local',
+      // Conservative: a let in an inner block, after the call, marks it (sprint 88b refuses it).
+      ...withReceiver('CALL:wide:0 call ns.f @13:5 METHOD:wide local', 'ns @13:2'),
+      // The grammar leaves `ns` as no named node beside the ERROR: when unsure, bound.
+      ...withReceiver('CALL:damaged:0 call ns.f @18:5 METHOD:damaged local', 'ns @18:2'),
+    ]);
+  });
+
+  it('a base site never carries it; Python keeps its bare-name rule; the TypeScript adapters set the switch', async () => {
+    const file = await extract('function f(ns) { ns.g(); }\nclass A extends ns.Base {}\n');
+    expect(sites(file)).toEqual([
+      ...withReceiver('CALL:f:0 call ns.g @1:20 METHOD:f local', 'ns @1:17'),
+      'TYPE_DECL:A#base0 base ns.Base @2:19 $root',
+    ]);
+    const py = await extract('def f(ns):\n    ns.g()\n    ns()\n', 'main.py');
+    expect(sites(py)).toEqual([
+      ...withReceiver('CALL:f:0 call ns.g @2:7 METHOD:f', 'ns @2:4'),
+      'CALL:f:1 call ns @3:4 METHOD:f local',
+    ]);
+    expect([typeScriptAdapter.boundLocallyByFirstPart, tsxAdapter.boundLocallyByFirstPart]).toEqual(
+      [true, true],
+    );
+    expect('boundLocallyByFirstPart' in pythonAdapter).toBe(false);
+  });
+});
+
+/** Each REACHING_DEF as `<source> -> <CALL> variable=<name>`, ids without `file:<path>:`, in edge order. */
+const reaching = (file: ExtractedFile): string[] =>
+  file.edges
+    .filter((e) => e.type === 'REACHING_DEF')
+    .map(
+      (e) =>
+        `${bare(file, e.from.key)} -> ${bare(file, e.to.key)} variable=${String(e.properties.variable)}`,
+    );
+
+// Sprint 88a2 (controller decision 224(c)): sparse REACHING_DEF, as Python's rule (pass-b.ts) with
+// TypeScript's shadow set (typescript.ts localBindings, outsideBodyBindings) and reassignable MEMBERs.
+describe('REACHING_DEF (decision 224(c))', () => {
+  it("from its METHOD's PARAM or a module const declared before the region; not a let, a var or a later const", async () => {
+    const file = await extract(
+      [
+        'const A = 1;',
+        'let B = 2;',
+        'var C = 3;',
+        'const d = 4;',
+        'export function f(x, { d }) {',
+        '  g(x, A, B, C, D, d, x);',
+        '}',
+        'const D = 5;',
+        'h(A, D, x);',
+        '',
+      ].join('\n'),
+    );
+    expect(reaching(file)).toEqual([
+      // x once (one edge per source, CALL and name); d is the destructured parameter's, no MEMBER's.
+      'PARAM:f.x -> CALL:f:0 variable=x',
+      'MEMBER:A -> CALL:f:0 variable=A',
+      'MEMBER:A -> CALL:$root:0 variable=A',
+      'MEMBER:D -> CALL:$root:0 variable=D',
+    ]);
+  });
+
+  it('any binding or write of the name anywhere in the region shadows it', async () => {
+    const file = await extract(
+      [
+        'const A = 1;',
+        'export function blocks(x) {',
+        '  if (c) { let x = 0; let A = 0; }',
+        '  g(x, A);',
+        '}',
+        'export function arrows(x) {',
+        '  xs.map((x) => g(x));',
+        '  g(A);',
+        '}',
+        'export function writes(x, y, z) {',
+        '  x = 1; y += 1; z++;',
+        '  g(x, y, z);',
+        '}',
+        'export const self = function A() {',
+        '  g(A);',
+        '};',
+        'xs.forEach((A) => g(A));',
+        'export function loops() {',
+        '  for (A of list) {}',
+        '  g(A);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(reaching(file)).toEqual(['MEMBER:A -> CALL:arrows:2 variable=A']);
+  });
+
+  it('only a bare identifier argument; a tagged template substitution, a decorator, a field and a method', async () => {
+    const file = await extract(
+      [
+        'const A = 1;',
+        'export function only(x) {',
+        '  g(x.y, x!, (x), ...x, x as T, -x, `${x}`);',
+        '  tag`a${x}b${A}`;',
+        '}',
+        '@dec(A) export class K {',
+        '  v = g(A);',
+        '  m(p) { g(p); }',
+        '}',
+        'export const k = (x) => g(x);',
+        '',
+      ].join('\n'),
+    );
+    expect(reaching(file)).toEqual([
+      'PARAM:only.x -> CALL:only:1 variable=x',
+      'MEMBER:A -> CALL:only:1 variable=A',
+      'MEMBER:A -> CALL:$root:0 variable=A',
+      'MEMBER:A -> CALL:$root:1 variable=A',
+      'PARAM:K.m.p -> CALL:K.m:0 variable=p',
+      'PARAM:k.x -> CALL:k:0 variable=x',
     ]);
   });
 });

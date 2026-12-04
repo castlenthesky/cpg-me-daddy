@@ -242,7 +242,10 @@ const position = (node: SyntaxNode) => ({
  *   will not resolve); `computedReceiver: true` when the CallInfo has `receiverText` and no
  *   `receiverNode` (an attribute of an expression that is not a name chain, decision 147a);
  *   `boundLocally: true` when it has no `receiverText`, exactly one name part N, and N is bound
- *   locally in the region's frames (below, decision 147b); each property absent otherwise;
+ *   locally in the region's frames (below, decision 147b); when `adapter.boundLocallyByFirstPart`
+ *   is set (controller decision 234: TypeScript's), instead when it is not `computedReceiver` and its
+ *   FIRST name part is bound locally there (`ns.f()`, `a.b.c()`; `this` and `super` never are);
+ *   each property absent otherwise;
  * - when `receiverNode` is set, a `receiver` and a `receiver-type` site: nodeId the CALL's id,
  *   position the start of receiverNode, nameParts the call's minus its last segment, `declined:
  *   'receiver-unknown'` (v1 answers none, so the gap is counted);
@@ -250,7 +253,8 @@ const position = (node: SyntaxNode) => ({
  *   `info.bases`: id `<TYPE_DECL id>#base<k>` (k its 0-based index), nodeId the TYPE_DECL's id,
  *   scope `containerId` when the class's own container is `TYPE_DECL` (a class declared in a class
  *   body) else `$root`, position the start of `base.nameNode`, nameParts `base.nameParts`; no
- *   `declined`, no `importBinding`. For each base with `builtin`, also mint the SYMBOL
+ *   `declined`, no `importBinding`, no `boundLocally` (a declared class sits in a MODULE or a class
+ *   body, never in a function or block scope; decision 234). For each base with `builtin`, also mint the SYMBOL
  *   `makeSymbolFqn({ form: 'external', ...base.builtin })` (origin `builtin`, language
  *   `adapter.language`, properties `{ kind: 'class', scheme: base.builtin.scheme, package:
  *   base.builtin.package }`, kept once by the builder) with no edge (the resolve pass writes
@@ -287,9 +291,11 @@ const position = (node: SyntaxNode) => ({
  *   set of its frame, so the search goes on outward).
  *
  * REACHING_DEF (archive resolveArg; "last match wins"): for each arg with an `identifier`, unless the
- * region's `adapter.localBindings` (of the METHOD body; in `$root`, of the statement or the initializer)
- * names it: from the region METHOD's PARAM of that name; else from the LAST module-level MEMBER of that
- * name declared before the region (the METHOD, or the `$root` statement); else nothing. Properties
+ * region's shadow set names it (`adapter.localBindings` of the METHOD body plus that METHOD info's
+ * `bindsOutsideBody`, controller decision 224(c); in `$root`, of the statement or the initializer):
+ * from the region METHOD's PARAM of that name; else from the LAST module-level MEMBER of that name
+ * declared before the region (the METHOD, or the `$root` statement), unless that MEMBER's info is
+ * `reassignable` (decision 224(c): then nothing, never an earlier MEMBER); else nothing. Properties
  * `{ variable }`; one edge per (source, CALL, variable).
  */
 export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly ReExport[] {

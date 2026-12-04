@@ -6,7 +6,10 @@
 // its syntax errors, each one UNKNOWN (`classify`). U6b.1e (sprint 86e; controller decision 218): a
 // damaged type annotation's text is not written (`stripTypeAnnotation`). U6b.2a part 1 (sprint
 // 88a; controller decision 224): call sites (CALL, IN_SCOPE, call, receiver and base ref sites;
-// `classifyExpression`), no CALLS edge (`writesCallEdges: false`); REACHING_DEF is part 2's.
+// `classifyExpression`), no CALLS edge (`writesCallEdges: false`). U6b.2a part 2 (sprint 88a2;
+// controller decisions 222, 224(c), 232, 234): sparse REACHING_DEF (`localBindings`), boundLocally by
+// a site's first name part (`functionScope`), and annotations and type parameters the grammar ended
+// early or damaged left out (`endsEarly`, `typeParametersText`).
 // Ported from archive f18ee71:packages/engine/src/extract/typescript.ts (declarations). One table
 // serves both `typescript` and `tsx` grammar ids with one SYMBOL language (`typescript`). Pure:
 // reads only C-EXTRACT's `SyntaxNode` members, no I/O.
@@ -22,6 +25,7 @@ import type {
   DeclarationInfo,
   Disposition,
   ExpressionVerdict,
+  FunctionScope,
   ImportBindingInfo,
   ImportInfo,
   LanguageAdapter,
@@ -325,13 +329,44 @@ function moduleName(path: WorkspacePath): string {
  * `undefined` when the annotation holds an ERROR or a MISSING (zero-width named) node at any depth
  * (controller decision 218): its text is then the grammar's recovery, a guess, and is never written,
  * neither as a MEMBER's or PARAM's `type_text` nor in a METHOD's signature (that parameter's type, or
- * the return type). The damage itself is decision 215's UNKNOWN; damage outside the annotation (its
- * value, another parameter) leaves its text. An unnamed MISSING token (the `>` of `Map<string`) is no
- * named node, so it is not seen (as in `classify`).
+ * the return type). Also `undefined` when the grammar ended it early in `scope`, the statement part
+ * it is read from (`endsEarly`, controller decision 222(3)): the same guess. The damage itself is
+ * decision 215's UNKNOWN; damage outside the annotation (its value, another parameter) leaves its
+ * text. An unnamed MISSING token (the `>` of `Map<string`) is no named node, so it is not seen (as in
+ * `classify`).
  */
-function stripTypeAnnotation(node: SyntaxNode | null): string | undefined {
+function stripTypeAnnotation(node: SyntaxNode | null, scope: SyntaxNode): string | undefined {
   if (node === null || collectSyntaxErrors(node, undefined).length > 0) return undefined;
+  if (endsEarly(node, scope)) return undefined;
   return node.text.replace(/^:\s*/, '');
+}
+
+/**
+ * PASSTHROUGH (returns false; controller decision 222(3)): whether the grammar ended `node` (a type
+ * annotation, a type parameter's constraint or default) early: a direct named child of `scope` (the
+ * statement part read with it: a variable declarator, a parameter list, a function for its return
+ * type, a class field or signature, a type parameter list) is an ERROR that starts at or after
+ * `node`'s end with only whitespace between, and its text does not start with a `=` that is not `=>`
+ * (a lone `=` there is a damaged default, `function f(a: number = )`, which leaves the annotation
+ * as written, decision 218). `let x: Map<@@> = 1` reads `Map` with the ERROR `<@@>` beside it, and
+ * `let x: string | = 1` reads `string` with the ERROR `|`: each text is then a guess (218). A class
+ * field's ERROR falls outside the field (in the class body), so it is not seen (a gap row).
+ */
+function endsEarly(_node: SyntaxNode, _scope: SyntaxNode): boolean {
+  return false;
+}
+
+/**
+ * PASSTHROUGH (returns the node's text; controller decision 222(4)): a `type_parameters` node's text
+ * for a signature, each type parameter's damaged `constraint` or `value` (its default) cut out: one
+ * that holds an ERROR or a zero-width named node at any depth, or that ends early in `node`
+ * (`endsEarly`). A cut runs from the end of the named part before it (the parameter's name, or its
+ * constraint, kept or cut) to the end of the damaged part, so `<T extends Map<,>, U = X>` gives `<T,
+ * U = X>` and `<T extends A = Map<,>>` gives `<T extends A>`. Every other character stays as written
+ * (an ERROR among the parameters, `<T, @@>`, is neither and stays). `''` for null.
+ */
+function typeParametersText(node: SyntaxNode | null): string {
+  return node?.text ?? '';
 }
 
 /** A property value string, or `undefined` when absent or containing U+0000 (decision 115, I19). */
@@ -431,7 +466,7 @@ function readParameters(paramsNode: SyntaxNode | null, singleParam: SyntaxNode |
     const pattern = child.childForFieldName('pattern');
     if (pattern === null) continue;
 
-    const rawType = stripTypeAnnotation(child.childForFieldName('type'));
+    const rawType = stripTypeAnnotation(child.childForFieldName('type'), paramsNode);
     const rawDefault = child.childForFieldName('value')?.text;
     const optional = child.type === 'optional_parameter';
 
@@ -476,9 +511,10 @@ function buildSignature(
   typeParamsNode: SyntaxNode | null,
   sigParts: readonly string[],
   returnTypeNode: SyntaxNode | null,
+  fnNode: SyntaxNode,
 ): string {
-  const typeParams = typeParamsNode?.text ?? '';
-  const returnType = stripTypeAnnotation(returnTypeNode);
+  const typeParams = typeParametersText(typeParamsNode);
+  const returnType = stripTypeAnnotation(returnTypeNode, fnNode);
   return `${name}${typeParams}(${sigParts.join(', ')})${returnType !== undefined ? `: ${returnType}` : ''}`.replaceAll(
     '\u0000',
     '',
@@ -502,8 +538,10 @@ function classifyFunctionLike(
     fnNode.childForFieldName('type_parameters'),
     sigParts,
     fnNode.childForFieldName('return_type'),
+    fnNode,
   );
   const body = fnNode.childForFieldName('body') ?? undefined;
+  const outside = outsideBodyBindings(fnNode);
 
   return {
     declares: 'METHOD',
@@ -515,7 +553,20 @@ function classifyFunctionLike(
     async: isAsync,
     params,
     ...(body !== undefined ? { body } : {}),
+    ...(outside.length > 0 ? { bindsOutsideBody: outside } : {}),
   };
+}
+
+/**
+ * PASSTHROUGH (returns []; controller decision 224(c)): `MethodInfo.bindsOutsideBody` of a function
+ * node: the pattern names (`localBindings`' rule) of each parameter in its `parameters` field whose
+ * pattern is an `object_pattern` or an `array_pattern`, or a `rest_pattern` holding one (each gives
+ * no PARAM), in order; then its own `name` when `fnNode` is a `function_expression` or
+ * `generator_function` that has one (`const f = function g() {}` binds `g` in its body). A `this`
+ * parameter and an identifier parameter bind none here (an identifier is a PARAM).
+ */
+function outsideBodyBindings(_fnNode: SyntaxNode): readonly string[] {
+  return [];
 }
 
 function classifyFunctionDeclaration(node: SyntaxNode, exported: boolean): MethodInfo | undefined {
@@ -655,7 +706,7 @@ function exportedClassDecorators(statement: SyntaxNode): readonly SyntaxNode[] |
 function classifyFieldDefinition(node: SyntaxNode, allowPrivate = true): MemberInfo | undefined {
   const nameNode = memberNameNode(node, allowPrivate);
   if (nameNode === undefined) return undefined;
-  const typeText = cleanPropertyText(stripTypeAnnotation(node.childForFieldName('type')));
+  const typeText = cleanPropertyText(stripTypeAnnotation(node.childForFieldName('type'), node));
   const value = node.childForFieldName('value') ?? undefined;
   return {
     declares: 'MEMBER',
@@ -704,6 +755,12 @@ function isAsyncFunctionExpression(fnNode: SyntaxNode): boolean {
   return before !== null && hasKeyword(unnamedPrefix(fnNode, before), 'async');
 }
 
+/**
+ * A single-declarator variable statement: a METHOD (`lambda_named`) for a `const` bound to a function
+ * value, else a MEMBER. A MEMBER of a statement that is not `const` (`let`, `var`) is `reassignable`
+ * (controller decision 224(c): no REACHING_DEF source); a `const` one is not. SEAT: `reassignable`
+ * is not yet set.
+ */
 function classifyVariableStatement(
   node: SyntaxNode,
   exported: boolean,
@@ -718,7 +775,9 @@ function classifyVariableStatement(
     return undefined;
   }
 
-  const typeText = cleanPropertyText(stripTypeAnnotation(declarator.childForFieldName('type')));
+  const typeText = cleanPropertyText(
+    stripTypeAnnotation(declarator.childForFieldName('type'), declarator),
+  );
 
   // Recovery guard (decision 95, sprint 84): a declarator holding an ERROR child (e.g.
   // `const broken = ;\nfunction after() {}`) is a MEMBER whose value is not read.
@@ -1605,9 +1664,9 @@ function readInvoked(
  * a non-empty `property_identifier`; or a `non_null_expression` of a name chain (`a!.b`). `?.` is no
  * segment.
  * args: each named child of the arguments node that is not a `comment` (an ERROR among them is one,
- * as Python's), in order, none with an `identifier` (REACHING_DEF is part 2's, decision 224(c): no
- * arg is matched before the shadowing rule lands, so Pass B writes no REACHING_DEF for TypeScript
- * yet).
+ * as Python's), in order. SEAT (controller decision 224(c)): an arg whose node is an `identifier`
+ * with text other than `''` carries that text as its `identifier` (REACHING_DEF's input; a tagged
+ * template's substitution included, the template itself never); every other arg none.
  */
 function classifyCall(node: SyntaxNode): CallInfo | undefined {
   if (node.type === 'await_expression') {
@@ -1651,6 +1710,72 @@ function classifyCall(node: SyntaxNode): CallInfo | undefined {
   return undefined;
 }
 
+// ── Local bindings (U6b.2a part 2, sprint 88a2; controller decisions 224(c), 232, 234) ──
+
+/**
+ * PASSTHROUGH (returns undefined; controller decisions 232, 234): the scope a node opens, for Pass B's
+ * boundLocally (`LanguageAdapter.functionScope`; `imported` and `outside` always `[]`: a TypeScript
+ * import binds only at module level, and no part of a scope here is evaluated outside it).
+ * Conservative: a name a binding anywhere in the scope's subtree may bind counts for every site in
+ * that scope, so a site may be marked that a precise rule would not (sprint 88b refuses it: an edge
+ * lost, never a wrong one); when unsure, a name is bound.
+ * - an `export_statement` is read as its `declaration` field (undefined without one); a
+ *   `lexical_declaration` or `variable_declaration` with exactly one `variable_declarator` whose
+ *   `value` is an arrow_function, function_expression or generator_function, as that value (Pass B
+ *   asks a METHOD's container child: `export const f = (ns) => ns.g()`);
+ * - a function_declaration, generator_function_declaration, function_expression, generator_function,
+ *   arrow_function or method_definition: `bound` is its own `name` when it is a function_expression
+ *   or generator_function (a declaration's own name binds in the enclosing scope, so its recursive
+ *   call is not marked), then the bindings of its subtree (its parameters and its body);
+ * - a statement_block, for_statement, for_in_statement, catch_clause, switch_body or
+ *   class_static_block: `bound` is the bindings of its subtree;
+ * - anything else: undefined (so a module-level statement's own declarations, which bind at module
+ *   level, are never bound here).
+ *
+ * The bindings of a subtree (localBindings' too), any order, repeats allowed, every named descendant
+ * searched, the root included, never a name that is `''`:
+ * - a variable_declarator's `name` field: its pattern names (below);
+ * - a required_parameter's or optional_parameter's `pattern` field: its pattern names (a `this`
+ *   parameter binds none);
+ * - an arrow_function's `parameter` field (`x => ...`): its text;
+ * - a catch_clause's `parameter` field: its pattern names;
+ * - a for_in_statement with a `kind` field (`for (const x of xs)`, `let`, `var`): its `left` field's
+ *   pattern names (with none, `for (x of xs)` writes an outer `x` and binds nothing);
+ * - an assignment_expression whose source text before its `left` field holds the word `using` (the
+ *   pinned grammar reads `using r = f()` and `await using r = f()` so): its `left`'s pattern names;
+ * - the `name` field's text of a function_declaration, generator_function_declaration,
+ *   class_declaration, abstract_class_declaration, enum_declaration, function_expression,
+ *   generator_function or class below the root, never the root's own (a class's name is a
+ *   type_identifier; an interface or type alias binds no value and is not one);
+ * - an ERROR, and a pattern the rules above read that holds an ERROR or a zero-width named node at
+ *   any depth: every identifier-shaped word of its source text (`[\p{ID_Start}$_][\p{ID_Continue}$]*`;
+ *   the grammar may have swallowed a declaration, or left a name as an unnamed token: `const { ns = }
+ *   = o` keeps `ns` as no named node).
+ * The pattern names of a node: an identifier is its own text; any other node, every identifier and
+ * shorthand_property_identifier_pattern under it at any depth (a default value's and a computed key's
+ * names are over-included: a site refused, never a wrong edge).
+ */
+function functionScope(_node: SyntaxNode): FunctionScope | undefined {
+  return undefined;
+}
+
+/**
+ * PASSTHROUGH (returns []; controller decision 224(c)): the shadow set REACHING_DEF reads for a
+ * region (Pass B: a METHOD body, a `$root` statement or initializer). Conservative and region-wide:
+ * the bindings of the region's subtree (functionScope's rule, root included: nested functions,
+ * classes and blocks too), and every name it writes:
+ * - an assignment_expression's `left` field when it is an identifier, object_pattern or
+ *   array_pattern: its pattern names (`x = 1`, `[a, b] = c`, `({ d } = e)`; `a.b = 1` writes none);
+ * - an augmented_assignment_expression's `left` field when it is an identifier (`x += 1`);
+ * - an update_expression's `argument` field when it is an identifier (`x++`, `--x`);
+ * - a for_in_statement's `left` field's pattern names, whatever its kind.
+ * So a binding in an inner block, or a write anywhere in the region, shadows the name for every call
+ * of the region: an edge may be dropped, never invented.
+ */
+function localBindings(_regionRoot: SyntaxNode): readonly string[] {
+  return [];
+}
+
 /**
  * The adapter for the `typescript` or the `tsx` grammar: one table, two grammar ids, one SYMBOL
  * language (`typescript`). C-PARSE I5 routes `.tsx` to `tsx` and `.ts`, `.mts`, `.cts` to
@@ -1665,9 +1790,12 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     moduleName,
     classify,
     classifyExpression,
+    localBindings,
+    functionScope,
     exportedNames,
     moduleExports,
     writesCallEdges: false,
+    boundLocallyByFirstPart: true,
     coverage: (): CoverageManifest => manifest,
   });
 }

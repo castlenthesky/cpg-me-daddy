@@ -21,8 +21,9 @@
 # 16-19 an exported function. Sprint 88a (U6b.2a, controller decisions 224, 227): its body's calls,
 #    numbered in pre-order in their region (decision 92), each IN_SCOPE its METHOD: line 17 `persist`
 #    then its argument `load` (a call inside a call is its own CALL), line 18 `path.join`, whose
-#    receiver_text is `path`. No CALLS line: TypeScript writes none from extract (decision 224), and
-#    no REACHING_DEF (sprint 88a2).
+#    receiver_text is `path`. No CALLS line: TypeScript writes none from extract (decision 224).
+#    Sprint 88a2 (decision 224(c)): `load(config)`'s bare argument reaches it from run's PARAM
+#    config (REACHING_DEF); `path.join`'s arguments are no bare name.
 # view.tsx (the tsx grammar): a default plus a named import, a type-only import, and
 # `export { default as Button } from`: one binding written with `as`, so alias=Button. Sprint 88a:
 # line 6 `useState(false)` is a CALL; on line 7 the JSX element `<ul ...>` is no CALL (a gap row),
@@ -59,6 +60,7 @@ HAS_PARAM file:forms.ts:METHOD:run -> file:forms.ts:PARAM:run.config
 IN_SCOPE file:forms.ts:CALL:run:0 -> file:forms.ts:METHOD:run
 IN_SCOPE file:forms.ts:CALL:run:1 -> file:forms.ts:METHOD:run
 IN_SCOPE file:forms.ts:CALL:run:2 -> file:forms.ts:METHOD:run
+REACHING_DEF file:forms.ts:PARAM:run.config -> file:forms.ts:CALL:run:1 variable=config
 SOURCE_FILE file:forms.ts:MODULE:$root -> file:forms.ts
 
 MODULE file:view.tsx:MODULE:$root name=view range=1:0-9:0
