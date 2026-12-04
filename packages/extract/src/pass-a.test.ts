@@ -1519,6 +1519,39 @@ describe("a declaration's reported syntax errors (controller decision 215)", () 
     expect(file.stats.astNodesVisited).toBe(15);
   });
 
+  // Review round 2: a syntax error the declaration's node does not hold, so only a wrong walk could
+  // hand it to Pass B (which would ask classifyExpression about it).
+  it('never hands one to Pass B', () => {
+    const M2 = n('identifier', [0, 6], [0, 6]);
+    const V2 = n('expression_statement', [0, 0], [0, 9]);
+    const M3 = n('identifier', [1, 8], [1, 8]);
+    const K2B = n('block', [2, 4], [2, 9]);
+    const K2 = n('class_definition', [1, 0], [2, 9], [K2B]);
+    const { adapter } = scripted(
+      new Map<SyntaxNode, DeclarationInfo>([
+        [V2, member('v', { syntaxErrors: [M2] })],
+        [K2, typeDecl('K', K2B, { headerErrors: [M3] })],
+      ]),
+    );
+    const asked: SyntaxNode[] = [];
+    const recording: LanguageAdapter = {
+      ...adapter,
+      classifyExpression: (node) => {
+        asked.push(node);
+        return undefined;
+      },
+    };
+    const file = ok(extractFile(req(n('module', [0, 0], [3, 0], [V2, K2])), recording));
+    expect(file.nodes.map((x) => x.id)).toEqual([
+      MOD,
+      id('MEMBER', 'v'),
+      id('UNKNOWN', '$root:0'),
+      id('TYPE_DECL', 'K'),
+      id('UNKNOWN', 'K:0'),
+    ]);
+    expect(asked.filter((x) => x === M2 || x === M3)).toEqual([]);
+  });
+
   it('a syntax error is visited under maxDepth and against maxNodes, before its UNKNOWN', () => {
     const deep = run({ maxDepth: 2 }).outcome;
     const many = run({ maxNodes: 10 }).outcome;

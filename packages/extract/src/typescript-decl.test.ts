@@ -1858,6 +1858,44 @@ describe('a damaged declaration leaves an UNKNOWN (controller decision 215)', ()
       'PARAM:outer.inner.a',
       'TYPE_DECL:outer.K',
     ]);
+    // Review round 2: the adapter itself reports none for a declaration classified in a METHOD body.
+    const reported = await withRoot(nested, (root) =>
+      (root.namedChildren[0]?.childForFieldName('body')?.namedChildren ?? []).map((child) => {
+        const info = typeScriptAdapter.classify(child, 'METHOD');
+        if (info === undefined) return 'none';
+        return `${info.declares} ${String('syntaxErrors' in info || 'headerErrors' in info)}`;
+      }),
+    );
+    expect(reported).toEqual(['METHOD false', 'TYPE_DECL false']);
+  });
+
+  // Review round 2: a class's method, getter, constructor and abstract signature are METHODs of the
+  // class; their damage outside a body is an UNKNOWN in the class.
+  it("a class method's, getter's, constructor's or abstract signature's damage: UNKNOWNs in the class", async () => {
+    expect(await shapeOf('class C {\n  m(a, @@) {}\n}\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'METHOD:C.m',
+      'PARAM:C.m.a',
+      'UNKNOWN:C:0 2:7-2:9',
+    ]);
+    const kinds = 'class C {\n  get g(): Map<,> { return 1; }\n  constructor(a, @@) {}\n}\n';
+    expect(await shapeOf(kinds)).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'METHOD:C.g',
+      'UNKNOWN:C:0 2:15-2:15',
+      'METHOD:C.constructor',
+      'PARAM:C.constructor.a',
+      'UNKNOWN:C:1 3:17-3:19',
+    ]);
+    expect(await shapeOf('abstract class C {\n  abstract m(a, @@): void;\n}\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'METHOD:C.m',
+      'PARAM:C.m.a',
+      'UNKNOWN:C:0 2:16-2:18',
+    ]);
   });
 
   it("a function in a MEMBER's value is no METHOD body: its ERROR is the MEMBER's UNKNOWN", async () => {
@@ -1894,6 +1932,17 @@ describe('a damaged declaration leaves an UNKNOWN (controller decision 215)', ()
       'MODULE:$root',
       'TYPE_DECL:T',
       'UNKNOWN:T:0 1:12-1:13',
+    ]);
+    // Review round 2: nested deeper in a type alias's value; an ERROR in the export_statement itself.
+    expect(await shapeOf('type T = Map<,>;\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:T',
+      'UNKNOWN:T:0 1:13-1:13',
+    ]);
+    expect(await shapeOf('export @@ class C {}\n')).toEqual([
+      'MODULE:$root',
+      'TYPE_DECL:C',
+      'UNKNOWN:C:0 1:7-1:9',
     ]);
   });
 
