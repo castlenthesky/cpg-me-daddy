@@ -726,6 +726,12 @@ describe('createDefinitionLookup: import fallbacks (decision 166)', () => {
 // 12 n = 1   (a later module-level n)    MEMBER:n       no exported
 // 13 let p = 1                           MEMBER:p       no exported
 // 14 export function p() {}              METHOD:p       exported true
+// Round two (review F7, F8, F11):
+// 15 export class D {}                   TYPE_DECL:D    exported true, defining D#
+// 16 class D {}   (a later D)            TYPE_DECL:D:1  exported false, defining the same D#
+// 17 export function q() {}              METHOD:q       exported true
+// 18 a fallback definer of q             METHOD:q:1     exported false, import_fallback
+// 19 a module-level node with a name and no DEFINES edge   METHOD:nodef exported true
 const API = wsPath('web/api.ts');
 const aid = (rest: string) => `file:web/api.ts:${rest}`;
 const afqn = (rest: string) => `\`web/api.ts\`/${rest}`;
@@ -783,7 +789,15 @@ const API_DEFINERS = [
   definer('MEMBER', 'n', 12, 'n.', {}, 'MEMBER:n'),
   definer('MEMBER', 'p', 13, 'p.', {}),
   definer('METHOD', 'p', 14, 'p().', { exported: true }),
+  definer('TYPE_DECL', 'D', 15, 'D#', { exported: true }),
+  definer('TYPE_DECL', 'D', 16, 'D#', { exported: false }, 'TYPE_DECL:D:1'),
+  definer('METHOD', 'q', 17, 'q().', { exported: true }),
+  definer('METHOD', 'q', 18, 'q1().', { exported: false, import_fallback: true }, 'METHOD:q:1'),
 ];
+const NO_DEFINES = node('METHOD', aid('METHOD:nodef'), API, [19, 0, 19, 20], {
+  name: 'nodef',
+  exported: true,
+});
 const classMethod = definer(
   'METHOD',
   'method',
@@ -795,12 +809,13 @@ const classMethod = definer(
 const api = {
   ...extracted(API, {
     nodes: [
-      node('MODULE', API_MODULE, API, [0, 0, 15, 0], { name: 'web/api' }),
+      node('MODULE', API_MODULE, API, [0, 0, 20, 0], { name: 'web/api' }),
       ...API_DEFINERS.slice(0, 6).map((d) => d.node),
       classMethod.node,
       node('IMPORT', aid('IMPORT:$root:0'), API, [6, 0, 6, 24], { source_text: './x' }),
       node('IMPORT', aid('IMPORT:$root:1'), API, [7, 0, 7, 25], { source_text: './y' }),
       ...API_DEFINERS.slice(6).map((d) => d.node),
+      NO_DEFINES,
     ],
     symbols: [afqn(''), ...API_DEFINERS.map((d) => d.fqn), classMethod.fqn],
     edges: [
@@ -813,6 +828,7 @@ const api = {
       defines('METHOD', classMethod.id, classMethod.fqn),
       declares('MODULE', API_MODULE, 'IMPORT', aid('IMPORT:$root:0')),
       declares('MODULE', API_MODULE, 'IMPORT', aid('IMPORT:$root:1')),
+      declares('MODULE', API_MODULE, 'METHOD', aid('METHOD:nodef')),
     ],
     refSites: [apiSite('IMPORT:$root:0', 6, X_REEXPORT), apiSite('IMPORT:$root:1', 7, FB_IMPORT)],
   }),
@@ -879,6 +895,9 @@ describe('createDefinitionLookup: definerExported (decision 205)', () => {
     ['two classes of one name: the later one, as symbolNamed picks', 'C', false],
     ['a fallback definer nothing else binds', 'only', false],
     ['a later METHOD after a MEMBER of its name: the METHOD', 'p', true],
+    // Round two (review F7, F11).
+    ['two classes of one name defining one fqn: the later node, never by fqn', 'D', false],
+    ['a fallback definer after an unmarked definer of its name: the unmarked one', 'q', true],
   ] as const)('%s', (_what, name, expected) => {
     expect(exportedOf(both, API, name)).toBe(expected);
     // The definer is the one symbolNamed names.
@@ -893,6 +912,8 @@ describe('createDefinitionLookup: definerExported (decision 205)', () => {
     ['a definer whose exported is no boolean', 'odd'],
     ['a re-export binding mints no definer', 'x'],
     ['an unknown name', 'missing'],
+    // Round two (review F8).
+    ['a module-level node with a name and no DEFINES edge is no definer', 'nodef'],
   ] as const)('undefined: %s', (_what, name) => {
     expect(exportedOf(both, API, name)).toBeUndefined();
   });

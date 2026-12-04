@@ -712,6 +712,37 @@ describe('decision 205: the export table and the exported flags survive the held
     expect([flags.includes(true), flags.includes(false)]).toEqual([true, true]);
   });
 
+  it('round two (review F12): a lookup node keeps exported only when it is a boolean', async () => {
+    const [base] = await extractAll({ 's.py': 'x = 1\n' });
+    if (base === undefined) throw new Error('s.py not extracted');
+    const plain = synthetic(base);
+    const flags: Readonly<Record<string, PropertyValue>> = { m1: true, f: 'yes', t: false };
+    const file: ExtractedFile = {
+      ...plain,
+      nodes: plain.nodes.map((n) => {
+        const flag = flags[n.id.slice(sid('').length)];
+        return flag === undefined ? n : { ...n, properties: { ...n.properties, exported: flag } };
+      }),
+    };
+    const held = compactFile(file);
+    const want = [
+      [sid('m1'), true],
+      [sid('m2'), 'absent'],
+      [sid('f'), 'absent'],
+      [sid('all1'), 'absent'],
+      [sid('all2'), 'absent'],
+      [sid('imp'), 'absent'],
+      [sid('t'), false],
+    ];
+    expect(held.lookup.map((n) => [n.id, 'exported' in n ? n.exported : 'absent'])).toEqual(want);
+    expect(
+      lookupFile(held).nodes.map((n) => [
+        n.id,
+        'exported' in n.properties ? n.properties['exported'] : 'absent',
+      ]),
+    ).toEqual(want);
+  });
+
   it('a file with no export table holds no exports key, and its lookupFile has none', async () => {
     const [py] = await extractAll(PY_SMALL);
     if (py === undefined) throw new Error('p.py not extracted');

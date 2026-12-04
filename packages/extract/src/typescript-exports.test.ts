@@ -104,6 +104,10 @@ describe('export <declaration>: each declared name under itself', () => {
     ['two const declarators, in order', 'export const a = 1, b = 2;', [own('a'), own('b')], true],
     ['a let with no value', 'export let x;', [own('x')], true],
     ['a var', 'export var y = 1;', [own('y')], true],
+    // Round two (review F2): `default` in a comment, a decorator or a value is not the keyword.
+    ['a comment saying default', 'export /* default */ function f() {}', [own('f')], true],
+    ['a decorator argument saying default', "@dec('default') export class C {}", [own('C')], true],
+    ['a value saying default', "export const k = 'default';", [own('k')], true],
     [
       'only the namespace itself, never what it exports inside',
       'export namespace N {\n  export const z = 1;\n}',
@@ -180,6 +184,21 @@ describe('what gives no entry and leaves the table complete', () => {
     ['a default re-export', "export { default } from './m';", [], true],
     ['declarations not exported', 'function f() {}\nclass C {}\nconst a = 1;', [], true],
     ['an import alone', "import { a } from './m';", [], true],
+    // Round two (review F1): only the root's own statements, never one inside a block.
+    ['an export inside a namespace block', 'namespace N { export const z = 1; }', [], true],
+    [
+      'an export inside a declare module block',
+      "declare module 'x' { export function f(): void; }",
+      [],
+      true,
+    ],
+    // Round two (review F3): an ERROR inside another statement is no ERROR child of the root.
+    [
+      'an ERROR inside a function that is not exported',
+      'function broken() { @ }\nexport const a = 1;',
+      [own('a')],
+      true,
+    ],
     ['an empty file', '', [], true],
   ])('%s', async (_what, source, entries, complete) => {
     expect((await extract(source)).exports).toStrictEqual({ entries, complete });
@@ -203,6 +222,12 @@ describe('unreadable: no entry from that statement, and the table incomplete', (
     ['a string local in a clause', "export { 'a' as b };", [], false],
     ['an ERROR in a clause: no name of it listed', 'export { a b };', [], false],
     ['an ERROR after an alias', 'export { a as b c };', [], false],
+    // Round two (review F4): a statement is read whole; its readable specifiers are not listed either.
+    ['a string local after a readable specifier', "export { a, 'b' as c };", [], false],
+    // Round two (review F9): an ERROR anywhere in the statement, not only in a clause.
+    ['an ERROR in an exported function body', 'export function f() { @ }', [], false],
+    ['an ERROR in a default function body', 'export default function () { @ }', [], false],
+    ['an ERROR inside a specifier', 'export { a as , b };', [], false],
     [
       'an ERROR child of the root: the readable statements still listed',
       'export const a = 1;\n)\nexport const b = 2;',
@@ -293,6 +318,29 @@ describe('which files carry a table (extractFile)', () => {
       expect(files[0]?.exports).toBe(given);
       expect(files.slice(1).map((f) => 'exports' in f)).toEqual([false, false]);
       expect(asked).toEqual(['program', 'program']);
+    } finally {
+      parsed.handle.release();
+    }
+  });
+
+  it('round two (review F10): a walk stopped on the budget still carries the table', async () => {
+    const source = 'export const a = 1;\nexport const b = 2;';
+    const path = 'main.ts';
+    if (!isWorkspacePath(path)) throw new Error('main.ts is not a workspace path');
+    const parsed = await service.parse({ key: path, text: source });
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    try {
+      const outcome = createExtractor().extract({
+        path,
+        grammarId: parsed.handle.language,
+        root: parsed.handle.root,
+        revision_id: revisionOf(source),
+        lineCount: 2,
+        budget: { maxNodes: 1 },
+      });
+      if (outcome.kind === 'failed') throw new Error(JSON.stringify(outcome.error));
+      expect(outcome.kind).toBe('truncated');
+      expect(outcome.file.exports).toStrictEqual({ entries: [own('a'), own('b')], complete: true });
     } finally {
       parsed.handle.release();
     }

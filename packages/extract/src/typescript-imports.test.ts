@@ -918,6 +918,37 @@ describe('ERROR and MISSING: never invent, never drop silently (decision 203(d))
       ],
       [['b', 'm:b']],
     ],
+    // Round two (review F5, F6): only an ERROR holding the `as` keyword alone drops the specifier.
+    [
+      'an ERROR holding a name and `as` beside a re-exported name: the name kept',
+      "export { a b as } from 'm';" + Z,
+      [
+        I('$root:0', '1:0-1:27', 'm', ['a'], [['1:9', ['a'], 'a', 'a']], { reexport: true }),
+        z(2, 1),
+      ],
+      [['a', 'm:a']],
+    ],
+    [
+      'an ERROR holding a punctuation token beside a re-exported name: the name kept',
+      "export { a ; } from 'm';" + Z,
+      [
+        I('$root:0', '1:0-1:24', 'm', ['a'], [['1:9', ['a'], 'a', 'a']], { reexport: true }),
+        z(2, 1),
+      ],
+      [['a', 'm:a']],
+    ],
+    [
+      'an ERROR holding the identifier `as` after an intact alias: the renamed name kept',
+      "export { a as b as } from 'm';" + Z,
+      [
+        I('$root:0', '1:0-1:30', 'm', ['a'], [['1:9', ['a'], 'a', 'b']], {
+          alias: 'b',
+          reexport: true,
+        }),
+        z(2, 1),
+      ],
+      [['b', 'm:a']],
+    ],
     [
       'an ERROR holding a name beside a re-exported name: the name kept (decision 203(d))',
       "export { a b } from 'm';" + Z,
