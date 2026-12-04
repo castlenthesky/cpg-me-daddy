@@ -696,6 +696,14 @@ describe('round two: named review gaps (sprint 88a)', () => {
     expect(calls(file)).toEqual([]);
   });
 
+  // Post-implementation (sabotage survivors: the callee path checked one level deep; a name
+  // decorator's callee path not checked).
+  it("damage anywhere on the callee's name path gives no CALL, a decorator's included", async () => {
+    const file = await extract(['x..y.z();', '@a..b class X {}', 'x.y.z();', ''].join('\n'));
+    expect(calls(file)).toEqual(['$root:0 call z recv=x.y args=0 3:0-3:7 -> MODULE:$root']);
+    expect(sites(file)).toEqual(withReceiver('CALL:$root:0 call x.y.z @3:4 $root', 'x.y @3:2'));
+  });
+
   it('a callee read beside a syntax error gives no CALL; damage inside the arguments does not', async () => {
     const file = await extract(['a.();', 'a.b.();', 'a..b();', 'f(a b).then();', ''].join('\n'));
     expect(calls(file)).toEqual([
