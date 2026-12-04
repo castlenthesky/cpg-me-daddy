@@ -50,6 +50,7 @@ import type {
   WatchFailure,
   WatchRequest,
 } from './port';
+import { ReadIndex, type FileReads } from './cascade';
 import type { ResolvePassOutcome } from './resolve-pass';
 import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { createAdmission } from './walker/admission';
@@ -85,6 +86,12 @@ export interface IndexRun {
    */
   readonly resolved: ReadonlyMap<WorkspacePath, ResolveBatch>;
   /**
+   * U7.1.1: the index's resolve pass's `reads` (each file's recorded queries) when it resolved;
+   * absent or undefined otherwise (an interrupted run, a failed pass, an untracked read). Seeds the
+   * watch's held reads; without it the watch's first resolve pass resolves every held file whole.
+   */
+  readonly reads?: ReadonlyMap<WorkspacePath, FileReads> | undefined;
+  /**
    * The walk's configuration files (sprint 87, controller decision 214 (a)): every walked path that
    * `isTsProjectFile` accepts, mapped to `decodeConfigText` of the bytes the walk read, in walk order;
    * the input of the index's `buildTsProject`. Empty for an interrupted run. Seeds the watch's held
@@ -116,13 +123,18 @@ export interface WatchDeps {
   readonly nextWriteSeq: () => number;
   /**
    * Runs one resolve pass over `files`, reusing `held` for files not named in `resolve` (U6c.2a),
-   * its links given `tsProject` (sprint 87).
+   * its links given `tsProject` (sprint 87), and, when `cascade` is given, resolving whole only the
+   * held files its index says a changed answer reaches (U7.1.1: `ResolvePassOptions.cascade`).
    */
   readonly resolvePass: (
     files: readonly (ExtractedFile | HeldFile)[],
     held: ReadonlyMap<WorkspacePath, ResolveBatch>,
     resolve: ReadonlySet<WorkspacePath>,
     tsProject: TsProjectConfig,
+    cascade?: {
+      readonly index: ReadIndex;
+      readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
+    },
   ) => Promise<ResolvePassOutcome>;
   /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
@@ -692,10 +704,15 @@ export function toCodeDelta(
  *    configuration: `files` = the held file map (`HeldFile`s) without the paths of this batch's
  *    delete-files, then each extracted `ExtractedFile` set over it by path; `outcome = await
  *    deps.resolvePass([...files.values()], heldBatches, new Set(the extracted files' paths), the
- *    batch's tsProject)`. So a configuration change re-resolves every held file whose import
- *    answers it changes, on the same batch (step 7's dependents), and no stale edge survives it. A
- *    failed outcome adds `resolve pass failed: <message>` to the batch's code warnings (emitted
- *    after the no-MODULE warnings and the config warnings).
+ *    batch's tsProject, cascade)`. U7.1.1 (controller decisions 237, 239): `cascade` is `{ index:
+ *    the held reads, before }`, where `before` maps each of this batch's delete-file paths, then
+ *    each extracted file's path, to the HeldFile the held file map holds for it (undefined when
+ *    none), unless the batch changed configuration or the held reads are INCOMPLETE; then it is
+ *    undefined, and the pass resolves every held file whole. So a save re-resolves exactly the held
+ *    files a changed answer reaches (none for a body-only edit), a configuration change every held
+ *    file, and no stale edge survives either (step 7's dependents). A failed outcome adds `resolve
+ *    pass failed: <message>` to the batch's code warnings (emitted after the no-MODULE warnings and
+ *    the config warnings).
  * 6. For each collected extracted file, in plan order:
  *    `attachSourceFile(toWriteOp(r?.file ?? file, r?.resolved ?? [], deps.nextWriteSeq()))` is
  *    written with `r` from `outcome.files` when the pass resolved (no MODULE: the warning
@@ -721,16 +738,19 @@ export function toCodeDelta(
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
- * batches; the held configuration). When every write has resolved and no stop has begun, the held
- * state advances (the held configuration texts and tsProject become the batch's when it changed
- * configuration):
+ * batches; the held configuration; the held reads). When every write has resolved and no stop has
+ * begun, the held state advances (the held configuration texts and tsProject become the batch's
+ * when it changed configuration):
  * `heldCode` forgets each deleted file and holds each extracted file's written replace-file's
  * NodeElement ids (`ExtractedFile.nodes`; a dependent's ids are held already, its extraction
  * unchanged); the held file map forgets the deleted files' paths and sets `compactFile` of each
  * extracted file (keeping no `ExtractedFile` after the batch); when a pass ran, held batches become
  * `outcome.batches` when it resolved else an empty map (so the next pass resolves every file), and
  * `deps.recordResolve(outcome, the seq of the batch's last delete-file or replace-file)` records
- * the pass. An empty batch writes nothing. Then, with `at = now()`:
+ * the pass. The held reads (U7.1.1, a ReadIndex seeded from `IndexRun.reads`, INCOMPLETE when that
+ * is absent or undefined) forget each deleted file; when a pass ran, they hold each entry of
+ * `outcome.reads` when it resolved, and are INCOMPLETE from then on exactly when the pass failed
+ * or its `reads` is undefined. An empty batch writes nothing. Then, with `at = now()`:
  * - the initial batch emits `ready { root: req.config.root, report, graphSeq: 0 }`, the first event
  *   (seq 0), and carries no deltas (what it wrote is in the snapshot a host reads after ready);
  * - every other batch emits `batch { cause: batch.cause, changes, write: { nodesWritten,
@@ -905,6 +925,9 @@ export async function runWatch(
         const heldCode = new HeldCode(indexRun.heldCode);
         const heldFiles = new Map<WorkspacePath, HeldFile>(indexRun.heldFiles);
         let heldBatches: ReadonlyMap<WorkspacePath, ResolveBatch> = new Map(indexRun.resolved);
+        // U7.1.1: the held reads, INCOMPLETE (untrusted) when the index's pass recorded none.
+        const heldReads = new ReadIndex(indexRun.reads ?? new Map());
+        let readsIncomplete = indexRun.reads === undefined;
         let heldConfigTexts = new Map(indexRun.configTexts);
         let heldTsProject = buildTsProject(heldConfigTexts, req.config.root);
         const reported = new Set<string>(indexRun.reportedFailures);
@@ -1067,11 +1090,20 @@ export async function runWatch(
                   files.set(entry.path, entry.file);
                   toResolve.add(entry.path);
                 }
+                // U7.1.1: the HeldFile each deleted, then each extracted, path had before the batch.
+                const before = new Map<WorkspacePath, HeldFile | undefined>();
+                for (const file of deletedFiles) {
+                  before.set(file, heldFiles.get(file));
+                }
+                for (const entry of extracted) {
+                  before.set(entry.path, heldFiles.get(entry.path));
+                }
                 resolveOutcome = await deps.resolvePass(
                   [...files.values()],
                   heldBatches,
                   toResolve,
                   batchTsProject,
+                  changedConfig || readsIncomplete ? undefined : { index: heldReads, before },
                 );
                 if (stop !== undefined) return;
                 if (resolveOutcome.kind === 'failed') {
@@ -1140,6 +1172,7 @@ export async function runWatch(
               for (const file of deletedFiles) {
                 heldCode.forget(file);
                 heldFiles.delete(file);
+                heldReads.forget(file);
               }
               for (const { op: repOp, ids } of replaceOps.values()) {
                 heldCode.hold(repOp.file, ids);
@@ -1158,6 +1191,14 @@ export async function runWatch(
               } else if (resolveOutcome !== undefined) {
                 heldBatches =
                   resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
+              }
+              if (resolveOutcome !== undefined) {
+                const passReads =
+                  resolveOutcome.kind === 'resolved' ? resolveOutcome.reads : undefined;
+                for (const [path, reads] of passReads ?? []) {
+                  heldReads.hold(path, reads);
+                }
+                readsIncomplete = passReads === undefined;
               }
             };
 
