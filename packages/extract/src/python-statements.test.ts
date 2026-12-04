@@ -700,3 +700,66 @@ describe('calls against Pass B (decisions 220, 231: every CALL running the body 
     expect(callTexts.length).toBe(26);
   });
 });
+
+// Post-implementation gap tests (SPRINT step 6): each closes a sabotage survivor of the L2a hook. The
+// expected values come from CPython and the doc comments, not from the implementation.
+describe('sabotage gaps (post-implementation)', () => {
+  // Survivor #2: a raw string's backslash is content, so r"\<newline>" is '\\\n' and true.
+  it('a raw string holding a backslash-newline is a true condition', async () => {
+    expect(await shapesOf('def f():\n    if r"\\\n": pass\n')).toEqual([
+      'if if_statement@1:4 safe [] truth=true',
+      '  pass pass_statement@2:3 safe []',
+    ]);
+  });
+
+  // Survivor #13: an except value with `as` is judged by its expression, not the as_pattern.
+  it('except 1 as e is judged by the literal before as', async () => {
+    const source = 'def f():\n    try:\n        pass\n    except 1 as e:\n        pass\n';
+    expect(await shapesOf(source)).toEqual([
+      'try try_statement@1:4 safe []',
+      '  pass pass_statement@2:8 safe []',
+      'except except_clause@3:4 safe []',
+      '  pass pass_statement@4:8 safe []',
+    ]);
+  });
+
+  // Survivor #16: an annotated assignment evaluates its target (PEP 526), never its annotation.
+  it('an annotated attribute target evaluates its calls, the annotation none', async () => {
+    expect(await shapesOf('def f():\n    g().x: k() = h()\n')).toEqual([
+      'ann_assignment expression_statement@1:4 raises [g(); h()]',
+    ]);
+  });
+
+  // Survivor #18: only the doc's patterns are irrefutable; a sequence, class or mapping pattern can
+  // fail to match even when what it holds is a capture or `_`.
+  it('a sequence, class or mapping pattern is refutable', async () => {
+    const source =
+      'def f():\n    match s:\n        case [x]: pass\n        case Point(): pass\n' +
+      '        case [_]: pass\n        case {**r}: pass\n        case str(x): pass\n';
+    expect(await shapesOf(source)).toEqual([
+      'match match_statement@1:4 raises []',
+      'case case_clause@2:8 raises []',
+      '  pass pass_statement@2:18 safe []',
+      'case case_clause@3:8 raises []',
+      '  pass pass_statement@3:22 safe []',
+      'case case_clause@4:8 raises []',
+      '  pass pass_statement@4:18 safe []',
+      'case case_clause@5:8 raises []',
+      '  pass pass_statement@5:20 safe []',
+      'case case_clause@6:8 raises []',
+      '  pass pass_statement@6:21 safe []',
+    ]);
+  });
+
+  // Survivor #25: the grammar reads an assignment starting `type(` as a type alias; CPython parses an
+  // assignment that calls `type`. No shape states that truthfully, so the statement is unread.
+  it('an assignment the grammar misreads as a type alias is unread, a real alias is read', async () => {
+    expect(
+      await shapesOf('def f():\n    type(x).y = z\n    type(x)[0] = 1\n    type X = int\n'),
+    ).toEqual([
+      'UNREAD type_alias_statement@1:4',
+      'UNREAD type_alias_statement@2:4',
+      'type_alias type_alias_statement@3:4 raises []',
+    ]);
+  });
+});
