@@ -182,6 +182,33 @@ describe('ReadRecorder: what the links read while one file resolves', () => {
     expect(recorder.untracked).toBe(false);
   });
 
+  // Post-implementation (sabotage cascade #8, #9): each member notes its own query.
+  it('each member notes its own query, with its own arguments in order', () => {
+    const recorder = new ReadRecorder(full);
+    const { lookup } = recorder;
+    recorder.begin(wp('b.py'), new Set());
+    lookup.symbolAt(wp('a.py'), 3, 7);
+    lookup.symbolNamed(wp('a.py'), 'g');
+    lookup.hasSymbol('held');
+    lookup.isIndexed(wp('c.py'));
+    lookup.importBindings(wp('c.py'));
+    lookup.dunderAll(wp('c.py'));
+    lookup.moduleExports?.(wp('d.py'));
+    lookup.definerExported?.(wp('d.py'), 'h');
+    lookup.symbolsNamed?.(wp('d.py'), 'k');
+    expect([...recorder.end().values()]).toEqual<LookupQuery[]>([
+      q.at('a.py', 3, 7),
+      q.named('a.py', 'g'),
+      q.has('held'),
+      q.indexed('c.py'),
+      q.bindings('c.py'),
+      q.dunder('c.py'),
+      q.exports('d.py'),
+      q.exported('d.py', 'h'),
+      q.all('d.py', 'k'),
+    ]);
+  });
+
   it('a second begin drops what the first recorded; each end gives its own file', () => {
     const recorder = new ReadRecorder(full);
     recorder.begin(wp('b.py'), new Set());
@@ -297,6 +324,22 @@ async function cascadeOf(after: string | undefined, o: CascadeCase = {}): Promis
   return sorted(index.cascade(before, sealed.set, createDefinitionLookup(sealed.set)));
 }
 
+/** The readers of hasSymbol(LEN) when b.py goes from `x = 1` to `len([])`, beside `others`. */
+async function gainOf(others: Readonly<Record<string, string>>): Promise<string[]> {
+  const files = [await extract('b.py', 'len([])\n')];
+  for (const [path, text] of Object.entries(others)) {
+    // oxlint-disable-next-line no-await-in-loop -- one tree at a time
+    files.push(await extract(path, text));
+  }
+  const sealed = sealExtractedFiles(files);
+  if (sealed.kind !== 'ok') throw new Error('duplicate paths');
+  const before = new Map<WorkspacePath, HeldFile | undefined>([
+    [wp('b.py'), compactFile(await extract('b.py', 'x = 1\n'))],
+  ]);
+  const index = new ReadIndex(new Map([[wp('r8.py'), reads(q.has(LEN))]]));
+  return sorted(index.cascade(before, sealed.set, createDefinitionLookup(sealed.set)));
+}
+
 /** A reader of symbolAt(a.py, 0, 4), def f's name token in A_OLD. */
 const at = () => new ReadIndex(new Map([[wp('r10.py'), reads(q.at('a.py', 0, 4))]]));
 
@@ -357,6 +400,13 @@ describe('ReadIndex.cascade: every reader of an answer the batch changed (decisi
     expect(
       await cascadeOf(noLen, { extra: { 'b.py': 'len([])\n' }, was: { 'b.py': 'len([])\n' } }),
     ).toEqual([]);
+  });
+
+  // Post-implementation (sabotage cascade #22, #24, #25): an fqn a path of `before` gains.
+  it('a hasSymbol fqn a batch path gains: changed, unless a file outside the batch held it already', async () => {
+    expect((await extract('b.py', 'len([])\n')).symbols.map((s) => s.fqn)).toContain(LEN);
+    expect(await gainOf({})).toEqual(['r8.py']);
+    expect(await gainOf({ 'u.py': 'len([])\n' })).toEqual([]);
   });
 
   // Review r2-7: a symbolAt query (def f's name token is at 0:4).

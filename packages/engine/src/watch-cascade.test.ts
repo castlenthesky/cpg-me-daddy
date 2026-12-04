@@ -509,6 +509,23 @@ describe('reads the watch cannot trust (U7.1.1)', () => {
   }, 60_000);
 });
 
+describe('reads the watch trusts again (U7.1.1, post-implementation: sabotage watch #16)', () => {
+  it('after an index pass with untrusted reads, the first pass that records them all is held: an export rename then reaches every importer', async () => {
+    let passes = 0;
+    // Only the index's pass peeks.
+    const w = await watched(PY, () => {
+      passes += 1;
+      return passes <= 1;
+    });
+    const everyFile = [ROUTES, DB, MAIN, SERVICE];
+    const body = { file: DB, swap: ['"Database not connected"', '"DB not connected"'] } as const;
+    const rename = { file: DB, swap: ['class Database:', 'class Database2:'] } as const;
+    expect(await w.save(body)).toEqual(everyFile);
+    expect(await w.save(rename)).toEqual([DB, MAIN, SERVICE]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+});
+
 // ── decision 237 (d): seeded save sequences keep the watch equal to a fresh index ──
 
 /** A test-local LCG (Numerical Recipes constants): the same seed, the same sequence. */

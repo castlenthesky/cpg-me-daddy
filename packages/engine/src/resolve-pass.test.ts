@@ -956,6 +956,28 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
     expect(outcome.batches.get(wp('b.py'))).toBe(variant);
   });
 
+  // Post-implementation (sabotage resolve-pass #1): another number of answers is another batch.
+  it('a held batch with one answer more than the fresh one: a dependent, its batch the fresh one', async () => {
+    const files = await extract(TWO);
+    const first = resolved(await pass(files, {}));
+    const heldB = first.batches.get(wp('b.py'));
+    const [answer] = heldB?.resolutions ?? [];
+    if (heldB === undefined || answer === undefined) throw new Error('no b.py answer');
+    const variant: ResolveBatch = {
+      ...heldB,
+      resolutions: [...heldB.resolutions, { ...answer, refId: 'extra' }],
+    };
+    const outcome = resolved(
+      await pass(files, {
+        held: new Map([...first.batches, [wp('b.py'), variant]]),
+        resolve: new Set([wp('a.py')]),
+      }),
+    );
+    expect(outcome.cascade).toEqual(['b.py']);
+    expect(outcome.dependents).toEqual(['b.py']);
+    expect(outcome.batches.get(wp('b.py'))?.resolutions).toEqual(heldB.resolutions);
+  });
+
   // Review A7: every import answer must hold, not only the first.
   it.each([0, 1])('two import sites, the one at %i answered otherwise: a dependent', async (at) => {
     const files = await extract(TWO_IMPORTS);
