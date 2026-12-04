@@ -31,6 +31,7 @@ import type {
   SyntaxNode,
   TypeDeclInfo,
 } from './contract';
+import type { StatementHook, StatementShape } from './cfg/types';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const emits = (...fromNodeTypes: readonly string[]): Disposition =>
@@ -1624,6 +1625,85 @@ function collectImportFallbacks(root: SyntaxNode, enterNested: boolean): readonl
 function importFallbacks(root: SyntaxNode): readonly ImportFallback[] {
   return collectImportFallbacks(root, true);
 }
+
+// ── The statement hook (CPG layers phase 2, BMO-159; ND-14, controller decisions 220 and 231) ──
+
+/**
+ * SEAT (CPG layers phase 2): a METHOD body's statements (cfg/types.ts StatementHook). `undefined` when
+ * the `block`, or any node under it, is an `ERROR` or a zero-width named node (a MISSING token; an
+ * empty `block` where the grammar recovered a missing body). Otherwise its named children in order,
+ * without `comment` nodes and without the docstring: the first of them when it is an
+ * `expression_statement` whose one named child is, parentheses removed, a str literal by CPython's
+ * rule: a `string` whose prefix has no `b`/`B`/`f`/`F` letter, or a `concatenated_string` of only
+ * such strings. That differs from `docstring_head` (any `string`, no parentheses) for an f-string or
+ * bytes first statement, which evaluates (an f-string may hold a call), so it stays a statement.
+ */
+function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
+  void body;
+  throw new Error('SEAT: readMethodBody (CPG layers phase 2, BMO-159)');
+}
+
+/**
+ * SEAT (CPG layers phase 2): one body statement as a StatementShape; `undefined` for a node of a type
+ * not listed here (a comment, an expression, a block). Every statement list drops `comment` nodes.
+ * `header.node` is the statement, or for an elif, an except, a finally and a case its clause node
+ * (`elif_clause`, `except_clause`, `finally_clause`, `case_clause`).
+ * - `expression_statement` whose one named child is an `assignment`: `ann_assignment` when that has a
+ *   `type` field, else `assignment` (a chain `a = b = c` is one); an `augmented_assignment`:
+ *   `aug_assignment`; anything else: `expression`. `pass_statement` pass, `delete_statement` delete,
+ *   `assert_statement` assert, `global_statement` global, `nonlocal_statement` nonlocal,
+ *   `function_definition` def, `class_definition` class, `decorated_definition` its `definition`'s,
+ *   `type_alias_statement` type_alias; `print_statement`, `exec_statement` (Python 2 forms the grammar
+ *   keeps) expression.
+ * - `import_statement`, `import_from_statement`, `future_import_statement`: import.
+ * - `return_statement` return, `raise_statement` throw, `break_statement` break, `continue_statement`
+ *   continue.
+ * - `if_statement`: a branch for itself and one per `elif_clause` (each `condition`, `consequence`);
+ *   `orelse` the `else_clause` body. `while_statement` (`condition`) and `for_statement` (`async for`
+ *   too): `body`, and `orelse` the body of the `alternative` `else_clause`. `with_statement` (`async
+ *   with` too): `body`.
+ * - `try_statement`: `body`; one handler per `except_clause`, `catchAll` when it has no `value`;
+ *   `star` when a clause's text after `except` and any whitespace starts with `*`; `orelse` the
+ *   `else_clause` body; `final` from the `finally_clause`.
+ * - `match_statement`: one case per `case_clause` of its `body` block, `irrefutable` when it has no
+ *   `guard` and exactly one `case_pattern`, and that pattern is irrefutable: `_` (no named child), a
+ *   capture (one `dotted_name` of one identifier), an `as_pattern` whose inner pattern is, a
+ *   `union_pattern` one of whose alternatives is, or a parenthesised group (`(p)`: a `tuple_pattern`
+ *   of one pattern, no trailing comma) whose pattern is.
+ *
+ * `raises` (L1 design §2) is false only for: pass, global, nonlocal; an `expression` that is a
+ * LITERAL; an `assignment` whose targets are all identifiers and whose value (the last `right` of a
+ * chain) is a LITERAL; an `ann_assignment` to an identifier with no value or a LITERAL one; a return
+ * with no value or a LITERAL; an if, elif or while whose condition is a LITERAL; an except with no
+ * value, or whose value (an `as_pattern`'s expression) is a LITERAL; break, continue, try, finally.
+ * LITERAL (CPython's `ast.Constant`, parentheses removed): `integer`, `float`, `true`, `false`, `none`,
+ * `ellipsis`, a `string` with no `interpolation` and no `f`/`F` prefix letter, or a
+ * `concatenated_string` of only those. A tuple of literals is not one.
+ * `truth` of a LITERAL condition (else `undefined`): an `integer` or `float` (an imaginary `j` one too)
+ * is false when the number its text denotes is 0 (`0x0`, `0_0`, `0.0e5`, `0j`, `1e-400`), else true;
+ * `true` and `ellipsis` true; `false` and `none` false; a string true when its content holds anything
+ * but escaped newlines (`\` then a newline), a concatenation when any part is.
+ *
+ * `calls` (decision 231: running the node may evaluate them): in source pre-order, each node
+ * `classifyExpression` emits a CALL for, walking named children (a CALL's too) through the parts the
+ * node runs: a simple statement, return or raise whole, but never an `ann_assignment`'s `type` (a
+ * local annotation is never evaluated) or a `type_alias_statement`'s `right` (lazy); an if's, elif's
+ * or while's `condition`; a for's `left` and `right`; a with's `with_clause`; an except's `value`;
+ * every named child of a match but its `body`; a case's patterns and `guard`; nothing for a try or a
+ * finally. The walk does not enter a `function_definition`, `class_definition` or
+ * `decorated_definition` (Pass B emits no CALL there) or a `lambda`'s `body`, and in a
+ * `generator_expression` enters only its first `for_in_clause`'s `right`: those run later, if ever.
+ */
+function readStatement(node: SyntaxNode): StatementShape | undefined {
+  void node;
+  throw new Error('SEAT: readStatement (CPG layers phase 2, BMO-159)');
+}
+
+/** Python's StatementHook (cfg/types.ts). */
+export const pythonStatements: StatementHook = {
+  methodBody: readMethodBody,
+  statement: readStatement,
+};
 
 /**
  * Total over the 18 labels and 21 edge types (I13), honest against the ladder both ways (I14). The
