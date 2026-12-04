@@ -501,6 +501,8 @@ describe('bootstrapSchema: META_DATA.tiers (L2d, decision 256)', () => {
     ['an L2c graph, no record, the writer with the tier', {}, ['cfg']],
     ['an L2c graph, no record, the writer without the tier', {}, []],
     ['a null record', { tiers: null }, ['cfg']],
+    // Round two (Opus review D3): a record that agrees on cfg but holds another tier still differs.
+    ['another tier beside cfg, the writer with cfg only', { tiers: ['cfg', 'x'] }, ['cfg']],
   ];
   it.each(RECORDS)(
     'different tiers (%s) drop and rebuild at the current version',

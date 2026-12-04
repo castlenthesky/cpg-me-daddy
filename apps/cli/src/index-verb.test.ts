@@ -183,6 +183,26 @@ describe('cpg index --dry-run wiring', () => {
     ]);
   });
 
+  // Round two (L2d, controller decision 256; found in self-review): --dry-run builds its engine without
+  // engineConfigOf, yet still extracts every file, so it gets the resolved tier set, not only the
+  // default one: its report counts what an index with the same configuration would write.
+  it('a file turning the statement tier off: the engine gets tiers cfg false', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-cli-index-'));
+    roots.push(root);
+    await mkdir(join(root, '.git'));
+    await writeFile(join(root, 'cpg.config.yaml'), 'tiers:\n  cfg: false\n');
+    const configs: EngineConfig[] = [];
+    const r = await cli(['index', '--dry-run', root], fakeEngine().engine, { configs });
+    expect(r.code).toBe(EXIT.OK);
+    expect(configs).toEqual([
+      {
+        version: '9.8.7',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+        tiers: { cfg: false },
+      },
+    ]);
+  });
+
   it("hands the engine run()'s own signal", async () => {
     const f = fakeEngine();
     const controller = new AbortController();
