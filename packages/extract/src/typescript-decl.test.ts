@@ -1988,6 +1988,9 @@ describe('a damaged declaration leaves an UNKNOWN (controller decision 215)', ()
 // leaves the annotation's text. Ranges are the pinned grammar's ERROR or zero-width MISSING node.
 /** An UNKNOWN of main.ts by its id scope and ordinal (`$root:0`, `I:1`). */
 const unk = (id: string) => ({ id: `file:main.ts:UNKNOWN:${id}`, reason: 'syntax-error' });
+/** The first METHOD's signature in the file `source` gives (review round 2). */
+const signatureOf = async (source: string) =>
+  (await extract(source)).nodes.find((n) => n.label === 'METHOD')?.properties['signature'];
 
 describe('a damaged type annotation is not written (controller decision 218)', () => {
   it('a MEMBER: no type_text when its annotation holds an ERROR or a MISSING node; its UNKNOWN as before', async () => {
@@ -2123,5 +2126,38 @@ describe('a damaged type annotation is not written (controller decision 218)', (
       fn('outer.inner', { name: 'inner', signature: 'inner(a)', params_count: 1 }),
       param('outer.inner.a', { name: 'a', ordinal: 0 }),
     ]);
+  });
+
+  // Review round 2: every return-type annotation form, a type predicate and `asserts` (the grammar's
+  // asserts_annotation), intact or damaged; a type parameter's constraint is no annotation, so a MISSING
+  // node in it leaves the signature's type parameters (and the annotations beside them) as written.
+  it('round 2: type predicate and asserts return types, intact or damaged; a constraint is no annotation', async () => {
+    expect(await signatureOf('function p(x: number): x is string {}\n')).toBe(
+      'p(x: number): x is string',
+    );
+    expect(await signatureOf('function q(x): asserts x is @@ {}\n')).toBe('q(x)');
+    expect(await signatureOf('function r(x): asserts x is string {}\n')).toBe(
+      'r(x): asserts x is string',
+    );
+    expect(await signatureOf('function s(x): asserts x {}\n')).toBe('s(x): asserts x');
+    const constrained = await extract('function f<T extends Map<,>>(x: number): number {}\n');
+    expect(nodes(constrained).slice(1, 3)).toStrictEqual([
+      fn('f', { name: 'f', signature: 'f<T extends Map<,>>(x: number): number', params_count: 1 }),
+      param('f.x', { name: 'x', ordinal: 0, type_text: 'number' }),
+    ]);
+    expect(shape(constrained)[3]).toBe('UNKNOWN:$root:0 1:25-1:25');
+  });
+
+  // Review round 2: with a `;`, the grammar puts the ERROR `|` in the declarator beside an intact
+  // `: string` (decision 95's guard: no value); without one, inside a union annotation.
+  it('round 2: an ERROR in the declarator beside an intact annotation keeps it; one inside a union does not', async () => {
+    const beside = await extract('let x: string | = 1;\n');
+    expect(nodes(beside)[1]).toStrictEqual(
+      member('x', { name: 'x', exported: false, type_text: 'string' }),
+    );
+    expect(shape(beside)).toEqual(['MODULE:$root', 'MEMBER:x', 'UNKNOWN:$root:0 1:14-1:15']);
+    const inside = await extract('let x: string | = 1\n');
+    expect(nodes(inside)[1]).toStrictEqual(member('x', { name: 'x', exported: false }));
+    expect(shape(inside)).toEqual(['MODULE:$root', 'MEMBER:x', 'UNKNOWN:$root:0 1:16-1:17']);
   });
 });
