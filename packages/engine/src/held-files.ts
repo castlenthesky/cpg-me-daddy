@@ -155,6 +155,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     ) {
       continue;
     }
+    const exportedProp = node.properties['exported'];
     const allNamesProp = node.properties['all_names'];
     lookup.push({
       id: node.id,
@@ -163,6 +164,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
       ...(node.nameRange !== undefined ? { nameRange: node.nameRange } : {}),
       ...(typeof nameProp === 'string' ? { name: nameProp } : {}),
       ...(node.properties['import_fallback'] === true ? { importFallback: true } : {}),
+      ...(typeof exportedProp === 'boolean' ? { exported: exportedProp } : {}),
       ...(isDeclaredDunderAll && allNamesProp !== undefined ? { allNames: allNamesProp } : {}),
       ...(definedFqn !== undefined ? { defines: definedFqn } : {}),
       declared: isDeclared,
@@ -178,6 +180,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     interfaceHash: file.interfaceHash,
     symbols: file.symbols,
     refSites: file.refSites,
+    ...(file.exports !== undefined ? { exports: file.exports } : {}),
     lookup,
     calls,
     nodeCount: file.nodes.length,
@@ -217,6 +220,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     properties: {
       ...(entry.name !== undefined ? { name: entry.name } : {}),
       ...(entry.importFallback === true ? { import_fallback: true } : {}),
+      ...(entry.exported !== undefined ? { exported: entry.exported } : {}),
       ...(entry.allNames !== undefined ? { all_names: entry.allNames } : {}),
     },
   }));
@@ -255,6 +259,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     edges,
     symbols: held.symbols,
     refSites: held.refSites,
+    ...(held.exports !== undefined ? { exports: held.exports } : {}),
   };
 }
 

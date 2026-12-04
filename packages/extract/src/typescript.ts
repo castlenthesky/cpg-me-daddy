@@ -17,6 +17,7 @@ import type {
   LanguageAdapter,
   MemberInfo,
   MethodInfo,
+  ModuleExport,
   ModuleExports,
   ParamInfo,
   SyntaxNode,
@@ -613,8 +614,111 @@ function exportedNames(root: SyntaxNode): readonly string[] {
   return names;
 }
 
+const EXPORT_DEFAULT_PREFIX = /^\s*export\s+default\s*$/;
+const EXPORT_AS_NAMESPACE_PREFIX = /^\s*export\s+as\s+namespace\s*$/;
+
+function readDeclarationNames(node: SyntaxNode): readonly string[] | undefined {
+  const decl =
+    node.type === 'ambient_declaration'
+      ? node.namedChildren.find((child) => child.type !== 'comment')
+      : node;
+  if (decl === undefined) return undefined;
+  switch (decl.type) {
+    case 'function_declaration':
+    case 'generator_function_declaration':
+    case 'function_signature':
+    case 'enum_declaration':
+    case 'internal_module':
+    case 'module': {
+      const name = readIdentifier(decl.childForFieldName('name'));
+      return name === undefined ? undefined : [name];
+    }
+    case 'class_declaration':
+    case 'abstract_class_declaration':
+    case 'interface_declaration':
+    case 'type_alias_declaration': {
+      const nameNode = decl.childForFieldName('name');
+      return nameNode?.type === 'type_identifier' && nameNode.text !== ''
+        ? [nameNode.text]
+        : undefined;
+    }
+    case 'import_alias': {
+      const name = readIdentifier(
+        decl.namedChildren.find((child) => child.type !== 'comment') ?? null,
+      );
+      return name === undefined ? undefined : [name];
+    }
+    case 'lexical_declaration':
+    case 'variable_declaration': {
+      const names: string[] = [];
+      for (const child of decl.namedChildren) {
+        if (child.type === 'comment') continue;
+        if (child.type !== 'variable_declarator') return undefined;
+        const name = readIdentifier(child.childForFieldName('name'));
+        if (name === undefined) return undefined;
+        names.push(name);
+      }
+      return names.length > 0 ? names : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function readModuleExportStatement(stmt: SyntaxNode): readonly ModuleExport[] | undefined {
+  if (hasError(stmt)) return undefined;
+
+  const declaration = stmt.childForFieldName('declaration');
+  if (declaration !== null) {
+    const names = readDeclarationNames(declaration);
+    if (names === undefined) return undefined;
+    if (EXPORT_DEFAULT_PREFIX.test(unnamedPrefix(stmt, declaration))) {
+      return names.length === 1 && names[0] !== undefined
+        ? [{ name: 'default', local: names[0] }]
+        : undefined;
+    }
+    return names.map((name) => ({ name, local: name }));
+  }
+
+  const value = stmt.childForFieldName('value');
+  if (value !== null) {
+    if (value.text === '') return undefined;
+    const local = readIdentifier(value);
+    return [local !== undefined ? { name: 'default', local } : { name: 'default' }];
+  }
+
+  const clause = stmt.namedChildren.find((child) => child.type === 'export_clause');
+  if (clause !== undefined) {
+    const entries: ModuleExport[] = [];
+    for (const spec of clause.namedChildren) {
+      if (spec.type === 'comment') continue;
+      if (spec.type !== 'export_specifier') return undefined;
+      const local = readIdentifier(spec.childForFieldName('name'));
+      if (local === undefined) return undefined;
+      const aliasNode = spec.childForFieldName('alias');
+      const name = aliasNode === null ? local : readImportName(aliasNode);
+      if (name === undefined) return undefined;
+      entries.push({ name, local });
+    }
+    return entries;
+  }
+
+  const nonComments = stmt.namedChildren.filter((child) => child.type !== 'comment');
+  const [target] = nonComments;
+  if (
+    nonComments.length === 1 &&
+    target !== undefined &&
+    readIdentifier(target) !== undefined &&
+    EXPORT_AS_NAMESPACE_PREFIX.test(unnamedPrefix(stmt, target))
+  ) {
+    return [];
+  }
+
+  return undefined;
+}
+
 /**
- * SEAT (controller decision 205): the names a module exports by statements of its own,
+ * REAL (controller decision 205): the names a module exports by statements of its own,
  * `ExtractedFile.exports`. Reads only the root's direct `export_statement`s that have no `source`
  * (`export ... from` is a re-export binding, never an entry), in source order:
  * - `export <declaration>`: `{ name: n, local: n }` for each name `n` it declares, in order: a
@@ -636,8 +740,24 @@ function exportedNames(root: SyntaxNode): readonly string[] {
  * `complete` is false when the root has an ERROR child or some statement is unreadable: one that
  * holds an ERROR anywhere, or is unreadable by a rule above. An unreadable statement gives no entry.
  */
-function moduleExports(_root: SyntaxNode): ModuleExports {
-  throw new Error('SEAT: moduleExports (controller decision 205)');
+function moduleExports(root: SyntaxNode): ModuleExports {
+  const entries: ModuleExport[] = [];
+  let complete = true;
+  for (const child of root.namedChildren) {
+    if (child.type === 'ERROR') {
+      complete = false;
+      continue;
+    }
+    if (child.type !== 'export_statement') continue;
+    if (child.childForFieldName('source') !== null) continue;
+    const stmtEntries = readModuleExportStatement(child);
+    if (stmtEntries === undefined) {
+      complete = false;
+      continue;
+    }
+    entries.push(...stmtEntries);
+  }
+  return { entries, complete };
 }
 
 // ── Imports (U6b.1b, sprint 85, controller decision 203) ──
@@ -699,7 +819,13 @@ function namedBinding(
     info: {
       nameNode,
       nameParts: [imported],
-      binding: { module, relativeDepth: 0, imported, local },
+      binding: {
+        module,
+        relativeDepth: 0,
+        imported,
+        local,
+        ...(exported ? { reexport: true } : {}),
+      },
       exported,
     },
     aliased,
@@ -717,11 +843,20 @@ function wholeModuleBinding(
     info: {
       nameNode: sourceNode,
       nameParts: [module],
-      binding: { module, relativeDepth: 0, local },
+      binding: { module, relativeDepth: 0, local, ...(exported ? { reexport: true } : {}) },
       exported,
     },
     aliased,
   };
+}
+
+function isDanglingAsError(node: SyntaxNode | undefined): boolean {
+  return (
+    node !== undefined &&
+    node.type === 'ERROR' &&
+    node.namedChildren.length === 0 &&
+    node.text === 'as'
+  );
 }
 
 function readSpecifiers(
@@ -731,8 +866,11 @@ function readSpecifiers(
   exported: boolean,
   out: ParsedBinding[],
 ): void {
-  for (const spec of container.namedChildren) {
-    if (spec.type !== specifierType || hasError(spec)) continue;
+  const children = container.namedChildren.filter((child) => child.type !== 'comment');
+  for (let i = 0; i < children.length; i += 1) {
+    const spec = children[i];
+    if (spec === undefined || spec.type !== specifierType || hasError(spec)) continue;
+    if (specifierType === 'export_specifier' && isDanglingAsError(children[i + 1])) continue;
     const nameNode = spec.childForFieldName('name');
     const imported = readImportName(nameNode);
     if (nameNode === null || imported === undefined) continue;

@@ -109,6 +109,9 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       }
     }
 
+    const exports =
+      request.root.type === 'ERROR' ? undefined : adapter.moduleExports?.(request.root);
+
     const file: ExtractedFile = {
       path: rawPath,
       grammarId: request.grammarId,
@@ -125,6 +128,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       },
       elementDigest: elementDigest(built),
       interfaceHash: interfaceHash(built.nodes, walk.reexports),
+      ...(exports !== undefined ? { exports } : {}),
     };
 
     if (walk.truncation !== undefined) {
