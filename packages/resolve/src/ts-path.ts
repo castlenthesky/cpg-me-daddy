@@ -15,7 +15,7 @@ import type {
   ResolverWorkspace,
 } from './contract';
 import { unresolved } from './resolution';
-import type { TsPathOptions, TsProjectConfig } from './ts-project';
+import type { JsonValue, TsPathOptions, TsPathsSetting, TsProjectConfig } from './ts-project';
 
 const MAX_REEXPORT_HOPS = 5;
 
@@ -52,7 +52,6 @@ const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
  * `module.builtinModules` by first segment (`fs/promises` is `fs`), leaving out the `_` internals and
  * the `node:`-only `sea`, `sqlite` and `test`.
  */
-// oxlint-disable-next-line no-unused-vars -- SEAT: findBare (FIND rule 7) reads it
 const NODE_BUILTINS: ReadonlySet<string> = new Set(
   `assert async_hooks buffer child_process cluster console constants crypto dgram
   diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks
@@ -106,8 +105,8 @@ function subExtensions(ext: string): readonly string[] {
   }
 }
 
-function joinRelative(fromFile: WorkspacePath, specifier: string): readonly string[] | undefined {
-  const segments = fromFile.split('/').slice(0, -1);
+function joinRelative(dir: string, specifier: string): readonly string[] | undefined {
+  const segments = dir === '' ? [] : dir.split('/');
   for (const part of specifier.split('/')) {
     if (part === '' || part === '.') continue;
     if (part === '..') {
@@ -121,12 +120,12 @@ function joinRelative(fromFile: WorkspacePath, specifier: string): readonly stri
 }
 
 function candidatesFor(
-  fromFile: WorkspacePath,
+  dir: string,
   specifier: string,
   lastPart: string,
   namesDir: boolean,
 ): readonly string[] {
-  const segments = joinRelative(fromFile, specifier);
+  const segments = joinRelative(dir, specifier);
   if (segments === undefined) return [];
   const base = segments.join('/');
   const candidates: string[] = [];
@@ -146,16 +145,6 @@ function candidatesFor(
   return candidates;
 }
 
-/** SEAT (U6c.1-ts-config part 2): FIND's rules 1-8 for a non-relative specifier (class doc). */
-function findBare(
-  _fromFile: WorkspacePath,
-  _specifier: string,
-  _project: TsProjectConfig,
-  _definitions: DefinitionLookup,
-): FindResult {
-  throw new Error('SEAT: ts-path non-relative specifiers (U6c.1-ts-config part 2)');
-}
-
 function findModule(
   fromFile: WorkspacePath,
   specifier: string,
@@ -167,10 +156,15 @@ function findModule(
     if (project === undefined || specifier.startsWith('/')) return { kind: 'bare' };
     return findBare(fromFile, specifier, project, definitions);
   }
-  const slash = specifier.lastIndexOf('/');
-  const lastPart = slash === -1 ? specifier : specifier.slice(slash + 1);
+  return at(parentDir(fromFile), specifier, definitions);
+}
+
+/** AT(D, R) (class doc): sprint 86's candidates, from directory D. */
+function at(dir: string, rel: string, definitions: DefinitionLookup): FindResult {
+  const slash = rel.lastIndexOf('/');
+  const lastPart = slash === -1 ? rel : rel.slice(slash + 1);
   const namesDir = lastPart === '' || lastPart === '.' || lastPart === '..';
-  for (const candidate of candidatesFor(fromFile, specifier, lastPart, namesDir)) {
+  for (const candidate of candidatesFor(dir, rel, lastPart, namesDir)) {
     if (isWorkspacePath(candidate) && definitions.isIndexed(candidate)) {
       return { kind: 'found', file: candidate };
     }
@@ -182,6 +176,243 @@ function findModule(
     }
   }
   return { kind: 'not-found' };
+}
+
+type JsonObject = { readonly [key: string]: JsonValue };
+
+interface Nearest<T> {
+  readonly dir: string;
+  readonly value: T;
+}
+
+const NOT_FOUND: FindResult = { kind: 'not-found' };
+const BARE: FindResult = { kind: 'bare' };
+const BUILTIN: FindResult = { kind: 'external', builtin: true };
+const CONDITIONS: ReadonlySet<string> = new Set(['types', 'import', 'default']);
+const LEAVES: ReadonlySet<string> = new Set(['.', '..', 'node_modules']);
+const NPM_NAME = /^(?:@[a-z0-9-][a-z0-9._-]*\/)?[a-z0-9-][a-z0-9._-]*$/;
+
+function isJsonObject(value: JsonValue | undefined): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** `exports` counts when truthy: TypeScript passes over `null`, `false`, `0` and `''`. */
+function truthy(value: JsonValue | undefined): boolean {
+  return value !== undefined && value !== null && value !== false && value !== 0 && value !== '';
+}
+
+function parentDir(path: string): string {
+  const slash = path.lastIndexOf('/');
+  return slash === -1 ? '' : path.slice(0, slash);
+}
+
+/** The map's entry for `dir`, else for its nearest ancestor (`''` the root). */
+function nearest<T>(map: ReadonlyMap<string, T>, dir: string): Nearest<T> | undefined {
+  for (let current = dir; ; current = parentDir(current)) {
+    const value = map.get(current);
+    if (value !== undefined) return { dir: current, value };
+    if (current === '') return undefined;
+  }
+}
+
+function indexed(path: string, definitions: DefinitionLookup): FindResult {
+  return isWorkspacePath(path) && definitions.isIndexed(path)
+    ? { kind: 'found', file: path }
+    : NOT_FOUND;
+}
+
+/** FILE(P) (class doc): a TypeScript extension names that file alone; else stem + SUB(E). */
+function fileOf(path: string, definitions: DefinitionLookup): FindResult {
+  if (TS_EXTENSIONS.some((ext) => path.endsWith(ext))) return indexed(path, definitions);
+  const last = path.slice(path.lastIndexOf('/') + 1);
+  const dot = last.lastIndexOf('.');
+  if (dot === -1) return NOT_FOUND;
+  const ext = KNOWN_EXTENSIONS.find((known) => path.endsWith(known)) ?? last.slice(dot);
+  for (const sub of subExtensions(ext)) {
+    const found = indexed(`${path.slice(0, path.length - ext.length)}${sub}`, definitions);
+    if (found.kind === 'found') return found;
+  }
+  return CODE_EXTENSIONS.has(ext) ? NOT_FOUND : { kind: 'non-code' };
+}
+
+/** The text `text` has at a one-`*` pattern's `*` (maybe empty); undefined when it does not match. */
+function starCapture(pattern: string, text: string): string | undefined {
+  const star = pattern.indexOf('*');
+  if (star === -1 || pattern.includes('*', star + 1)) return undefined;
+  const before = pattern.slice(0, star);
+  const after = pattern.slice(star + 1);
+  if (text.length < before.length + after.length) return undefined;
+  if (!text.startsWith(before) || !text.endsWith(after)) return undefined;
+  return text.slice(before.length, text.length - after.length);
+}
+
+/** FIND rule 2: the answer of G's `paths`, or undefined when no pattern matches. */
+function resolvePaths(
+  paths: TsPathsSetting,
+  specifier: string,
+  definitions: DefinitionLookup,
+): FindResult | undefined {
+  let chosen = paths.entries.find((entry) => entry.pattern === specifier);
+  let capture: string | undefined;
+  if (chosen === undefined) {
+    for (const entry of paths.entries) {
+      const text = starCapture(entry.pattern, specifier);
+      const longer =
+        chosen === undefined || entry.pattern.indexOf('*') > chosen.pattern.indexOf('*');
+      if (text !== undefined && longer) [chosen, capture] = [entry, text];
+    }
+  }
+  if (chosen === undefined) return undefined;
+  for (const sub of chosen.substitutions) {
+    const found = at(
+      paths.base,
+      capture === undefined ? sub : sub.replaceAll('*', capture),
+      definitions,
+    );
+    if (found.kind !== 'not-found') return found;
+  }
+  return NOT_FOUND;
+}
+
+function patternBase(key: string): number {
+  return key.includes('*') ? key.indexOf('*') + 1 : key.length;
+}
+
+/** Node.js's key order: the longer text through the `*` (a `/` key whole), a `*` key, the longer. */
+function outranks(next: string, current: string): boolean {
+  if (patternBase(next) !== patternBase(current)) return patternBase(next) > patternBase(current);
+  if (next.includes('*') !== current.includes('*')) return next.includes('*');
+  return next.length > current.length;
+}
+
+/** TARGET(V, STAR) (class doc), in package directory `dir`. */
+function targetOf(
+  value: JsonValue | undefined,
+  star: string,
+  imports: boolean,
+  dir: string,
+  definitions: DefinitionLookup,
+): FindResult {
+  if (typeof value === 'string') {
+    if (!value.startsWith('./')) {
+      return imports && !value.startsWith('../') && !value.startsWith('/') ? BARE : NOT_FOUND;
+    }
+    const parts = [...value.split('/').slice(1), ...star.split('/')];
+    if (parts.some((part) => LEAVES.has(part))) return NOT_FOUND;
+    const joined = joinRelative(dir, value.replaceAll('*', star));
+    return joined === undefined ? NOT_FOUND : fileOf(joined.join('/'), definitions);
+  }
+  const options = Array.isArray(value)
+    ? value
+    : isJsonObject(value)
+      ? Object.entries(value).flatMap(([key, option]) => (CONDITIONS.has(key) ? [option] : []))
+      : [];
+  for (const option of options) {
+    const found = targetOf(option, star, imports, dir, definitions);
+    if (found.kind !== 'not-found') return found;
+  }
+  return NOT_FOUND;
+}
+
+/** ENTRY(D, MAP, K, KIND) (class doc); `imports` when MAP is an `imports` field. */
+function resolveEntry(
+  dir: string,
+  map: JsonObject,
+  key: string,
+  imports: boolean,
+  definitions: DefinitionLookup,
+): FindResult {
+  if (!key.includes('*') && !key.endsWith('/') && Object.hasOwn(map, key)) {
+    return targetOf(map[key], '', imports, dir, definitions);
+  }
+  let best: string | undefined;
+  let capture = '';
+  for (const pattern of Object.keys(map)) {
+    const folder = !pattern.includes('*') && pattern.endsWith('/') && key.startsWith(pattern);
+    const text = folder ? '' : starCapture(pattern, key);
+    if (text === undefined || (best !== undefined && !outranks(pattern, best))) continue;
+    [best, capture] = [pattern, text];
+  }
+  if (best === undefined) return NOT_FOUND;
+  return best.endsWith('/') ? BARE : targetOf(map[best], capture, imports, dir, definitions);
+}
+
+/** An `exports` value as an ENTRY map (PACKAGE, class doc); undefined: BARE. */
+function exportMap(value: JsonValue | undefined): JsonObject | undefined {
+  if (typeof value === 'string' || Array.isArray(value)) return { '.': value };
+  if (!isJsonObject(value)) return undefined;
+  const dotted = Object.keys(value).filter((key) => key.startsWith('.')).length;
+  if (dotted === 0) return { '.': value };
+  return dotted === Object.keys(value).length ? value : undefined;
+}
+
+/** PACKAGE(D, SUB) (class doc). */
+function resolvePackage(
+  dir: string,
+  sub: string,
+  project: TsProjectConfig,
+  definitions: DefinitionLookup,
+): FindResult {
+  const entry = project.packageJsons.get(dir);
+  if (entry === undefined || entry.kind !== 'package') return BARE;
+  if (truthy(entry.exports)) {
+    const map = exportMap(entry.exports);
+    return map === undefined ? BARE : resolveEntry(dir, map, sub, false, definitions);
+  }
+  if (sub !== '.') return at(dir, sub.slice(2), definitions);
+  const declared = entry.typings ?? entry.types ?? entry.main;
+  const found = declared === undefined ? undefined : at(dir, declared, definitions);
+  return found?.kind === 'found' ? found : at(dir, '.', definitions);
+}
+
+/** OUTSIDE (FIND rules 7 and 8): no walked node_modules, and no package.json installs `name`. */
+function isOutside(project: TsProjectConfig, name: string): boolean {
+  return [...project.packageJsons].every(
+    ([dir, entry]) =>
+      !dir.split('/').includes('node_modules') &&
+      (entry.kind !== 'package' || entry.localDependencies?.includes(name) !== true),
+  );
+}
+
+/** FIND rules 1-8 for a non-relative specifier (class doc). */
+function findBare(
+  fromFile: WorkspacePath,
+  specifier: string,
+  project: TsProjectConfig,
+  definitions: DefinitionLookup,
+): FindResult {
+  const dir = parentDir(fromFile);
+  const governing = nearest(project.tsconfigs, dir)?.value;
+  if (governing?.kind === 'unknown') return BARE;
+  if (governing?.paths !== undefined) {
+    const found = resolvePaths(governing.paths, specifier, definitions);
+    if (found !== undefined) return found;
+  }
+  if (governing?.baseUrl !== undefined) {
+    const found = at(governing.baseUrl, specifier, definitions);
+    if (found.kind === 'found') return found;
+  }
+  const scope = nearest(project.packageJsons, dir);
+  if (specifier.startsWith('#')) {
+    if (scope?.value.kind === 'unknown') return BARE;
+    if (scope === undefined || !isJsonObject(scope.value.imports)) return NOT_FOUND;
+    return resolveEntry(scope.dir, scope.value.imports, specifier, true, definitions);
+  }
+  if (specifier.startsWith('node:')) return BUILTIN;
+  const workspace = project.workspacePackages;
+  if (scope?.value.kind === 'unknown' || 'kind' in workspace) return BARE;
+  const parts = specifier.split('/');
+  const width = specifier.startsWith('@') && parts.length > 1 ? 2 : 1;
+  const name = parts.slice(0, width).join('/');
+  const sub = parts.length > width ? `./${parts.slice(width).join('/')}` : '.';
+  const own = scope?.value.name === name;
+  const self = own && truthy(scope?.value.exports) ? scope?.dir : undefined;
+  const packageDir = self ?? workspace.get(name);
+  if (packageDir !== undefined) return resolvePackage(packageDir, sub, project, definitions);
+  const outside = isOutside(project, name);
+  if (NODE_BUILTINS.has(name) && outside) return BUILTIN;
+  if (own) return NOT_FOUND;
+  return NPM_NAME.test(name) && outside ? { kind: 'external', builtin: false } : BARE;
 }
 
 function isPlainBinding(binding: ImportBindingRef): boolean {

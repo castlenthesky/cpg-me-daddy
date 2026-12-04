@@ -72,6 +72,11 @@ function readObject(path: string, files: ReadonlyMap<string, string | undefined>
   if (!isObject(parsed)) return unk(`${path}: not a JSON object`);
   return { kind: 'object', value: parsed };
 }
+const DEPENDENCY_LISTS = 'dependencies devDependencies peerDependencies optionalDependencies'.split(
+  ' ',
+);
+const LOCAL_SPEC = /^(?:file|link|portal):/;
+
 function packageEntry(obj: JsonObject): PackageJsonFields {
   const entry: MutablePackage = { kind: 'package' };
   for (const key of ['name', 'types', 'typings', 'main'] as const) {
@@ -80,6 +85,15 @@ function packageEntry(obj: JsonObject): PackageJsonFields {
   }
   if (obj.exports !== undefined) entry.exports = obj.exports;
   if (obj.imports !== undefined) entry.imports = obj.imports;
+  const local: string[] = [];
+  for (const field of DEPENDENCY_LISTS) {
+    const list = obj[field];
+    if (!isObject(list)) continue;
+    for (const [name, spec] of Object.entries(list)) {
+      if (typeof spec === 'string' && LOCAL_SPEC.test(spec)) local.push(name);
+    }
+  }
+  if (local.length > 0) entry.localDependencies = local;
   return entry;
 }
 function workspaceBody(pattern: string): WorkspacePattern | undefined {
