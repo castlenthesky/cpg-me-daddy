@@ -1,0 +1,477 @@
+// cpg-mcp, the built bin (U10.1.1, the U10 gate lines; C-MCP I-1 to I-4, I-8): spawned over real
+// stdio. It needs apps/mcp/dist, which `tsc -b` builds before vitest in `bun run check`. The falkor
+// cases never reach a FalkorDB: a local socket that accepts and never answers, or a closed port.
+
+import { spawn } from 'node:child_process';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import type { Server, Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { createEngine, resolveConfig, toCpgConfigInput } from '@cpg/engine';
+import type { GraphPayload } from '@cpg/model';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { afterEach, describe, expect, it } from 'vitest';
+import { USAGE } from './args';
+
+const APP = join(__dirname, '..');
+const REPO = join(APP, '..', '..');
+/** The gate's budget from stdin EOF to exit 0. */
+const EOF_EXIT_MS = 500;
+/** A spawned case's own budget (a cold engine index included). */
+const SPAWNED_MS = 60_000;
+
+const dirs: string[] = [];
+const procs: ReturnType<typeof spawn>[] = [];
+const servers: Server[] = [];
+const sockets: Socket[] = [];
+const clients: Client[] = [];
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map((c) => c.close().catch(() => {})));
+  for (const p of procs.splice(0))
+    if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
+  for (const s of sockets.splice(0)) s.destroy();
+  await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null;
+}
+
+async function manifest(): Promise<{ bin: string; version: string }> {
+  const pkg: unknown = JSON.parse(await readFile(join(APP, 'package.json'), 'utf8'));
+  const bin = isRecord(pkg) && isRecord(pkg['bin']) ? pkg['bin']['cpg-mcp'] : undefined;
+  const version = isRecord(pkg) ? pkg['version'] : undefined;
+  if (typeof bin !== 'string' || typeof version !== 'string') throw new Error('no cpg-mcp bin');
+  return { bin: join(APP, bin), version };
+}
+
+/** The caller's environment less anything CPG_ (the server reads none; a stray one proves nothing). */
+function cleanEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env))
+    if (v !== undefined && !k.startsWith('CPG_')) env[k] = v;
+  return env;
+}
+
+/** A temp workspace under its own `.git`: a fixture's `ws/` copied in, else `files`. */
+async function workspace(
+  files: Readonly<Record<string, string>>,
+  fixture?: string,
+): Promise<string> {
+  const top = await mkdtemp(join(tmpdir(), 'cpg-mcp-bin-'));
+  dirs.push(top);
+  await mkdir(join(top, '.git'));
+  const ws = join(top, 'ws');
+  if (fixture === undefined) await mkdir(ws);
+  else await cp(join(REPO, 'fixtures', 'resolver', fixture, 'ws'), ws, { recursive: true });
+  for (const [path, text] of Object.entries(files)) await writeFile(join(ws, path), text);
+  return ws;
+}
+
+/** A local port that accepts connections and never answers: a store whose connect hangs. */
+async function silentPort(): Promise<number> {
+  const server = createServer((s) => sockets.push(s));
+  servers.push(server);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const addr = server.address();
+  if (!isRecord(addr) || typeof addr['port'] !== 'number') throw new Error('no port');
+  return addr['port'];
+}
+
+/** A local port nothing listens on: a store whose connect is refused. */
+async function closedPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const addr = server.address();
+  await new Promise((r) => server.close(r));
+  if (!isRecord(addr) || typeof addr['port'] !== 'number') throw new Error('no port');
+  return addr['port'];
+}
+
+const falkorAt = (port: number): string =>
+  `version: 1\nconsumers:\n  store: falkor\nstore:\n  falkor:\n    host: 127.0.0.1\n    port: ${port}\n    graph: g\n`;
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Polls `check`; gives up at once when `alive` says the child has ended. */
+async function until(
+  check: () => boolean,
+  what: string,
+  alive: () => boolean,
+  ms = 20_000,
+): Promise<void> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (check()) return;
+    if (!alive()) throw new Error(`the server ended before ${what}`);
+    // oxlint-disable-next-line no-await-in-loop -- polling a real child process
+    await sleep(10);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+/**
+ * The bin on raw stdio: newline-delimited JSON-RPC in, every stdout line kept. `env` is added to
+ * the clean environment; `node` are node's own flags, before the bin.
+ */
+async function raw(
+  args: readonly string[],
+  opts: { readonly env?: Readonly<Record<string, string>>; readonly node?: readonly string[] } = {},
+) {
+  const proc = spawn(process.execPath, [...(opts.node ?? []), (await manifest()).bin, ...args], {
+    env: { ...cleanEnv(), ...opts.env },
+    stdio: 'pipe',
+  });
+  procs.push(proc);
+  let out = '';
+  let err = '';
+  proc.stdout.setEncoding('utf8');
+  proc.stderr.setEncoding('utf8');
+  proc.stdout.on('data', (c: string) => (out += c));
+  proc.stderr.on('data', (c: string) => (err += c));
+  const exited = new Promise<{ code: number | null; at: number }>((resolve) =>
+    proc.on('exit', (code) => resolve({ code, at: performance.now() })),
+  );
+  const lines = (): string[] => out.split('\n').slice(0, -1);
+  const alive = (): boolean => proc.exitCode === null && proc.signalCode === null;
+  const messages = (): unknown[] => lines().map((l) => JSON.parse(l) as unknown);
+  const send = (msg: object): void => {
+    proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
+  };
+  const response = async (id: number): Promise<Record<string, unknown>> => {
+    const find = () => messages().find((m) => isRecord(m) && m['id'] === id);
+    await until(() => find() !== undefined, `response ${id}`, alive).catch((e: unknown) => {
+      throw new Error(`${String(e)}; stderr: ${err}`);
+    });
+    const m = find();
+    if (!isRecord(m)) throw new Error('unreachable');
+    return m;
+  };
+  /** Ends stdin and resolves the exit code and the ms from EOF to exit. */
+  const eof = async (): Promise<{ code: number | null; ms: number }> => {
+    const t0 = performance.now();
+    proc.stdin.end();
+    const { code, at } = await exited;
+    return { code, ms: at - t0 };
+  };
+  return { proc, out: () => out, err: () => err, lines, send, response, eof, exited };
+}
+
+/** The 2025 handshake on raw stdio. */
+async function initialize(srv: Awaited<ReturnType<typeof raw>>): Promise<void> {
+  srv.send({
+    id: 0,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 't', version: '0' },
+    },
+  });
+  await srv.response(0);
+  srv.send({ method: 'notifications/initialized' });
+}
+
+/** The envelope in a tools/call response's one text content. */
+function envelopeIn(response: Record<string, unknown>): Record<string, unknown> {
+  const result = response['result'];
+  const content = isRecord(result) ? result['content'] : undefined;
+  const first: unknown = Array.isArray(content) ? content[0] : undefined;
+  const text = isRecord(first) ? first['text'] : undefined;
+  const env: unknown = JSON.parse(String(text));
+  if (!isRecord(env)) throw new Error(`no envelope in ${JSON.stringify(response)}`);
+  return env;
+}
+
+/** The SDK's own client over the bin, in one era. */
+async function sdk(args: readonly string[], mode: 'legacy' | { pin: string }): Promise<Client> {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [(await manifest()).bin, ...args],
+    env: cleanEnv(),
+    stderr: 'pipe',
+  });
+  // Drained, so a chatty child never blocks on a full stderr pipe.
+  transport.stderr?.on('data', () => {});
+  const client = new Client({ name: 'bin-test', version: '0' }, { versionNegotiation: { mode } });
+  clients.push(client);
+  await client.connect(transport);
+  return client;
+}
+
+async function status(client: Client): Promise<Record<string, unknown>> {
+  const r = await client.callTool({ name: 'graph_status', arguments: {} });
+  const first = r.content[0];
+  const env: unknown = JSON.parse(first?.type === 'text' ? first.text : '');
+  if (!isRecord(env)) throw new Error('no envelope');
+  return env;
+}
+
+async function readyStatus(client: Client): Promise<Record<string, unknown>> {
+  for (let i = 0; i < 400; i++) {
+    // oxlint-disable-next-line no-await-in-loop -- polling until the index is done
+    const env = await status(client);
+    if (env['status'] === 'ready') return env;
+    if (env['status'] === 'error') throw new Error(`error: ${JSON.stringify(env)}`);
+    // oxlint-disable-next-line no-await-in-loop -- as above
+    await sleep(50);
+  }
+  throw new Error('never ready');
+}
+
+describe('cpg-mcp: arguments', () => {
+  it(
+    '--version prints the manifest version on stdout, exit 0',
+    async () => {
+      const srv = await raw(['--version']);
+      expect((await srv.exited).code).toBe(0);
+      expect(srv.out()).toBe(`${(await manifest()).version}\n`);
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    '--help prints the usage on stdout, exit 0',
+    async () => {
+      const srv = await raw(['--help']);
+      expect((await srv.exited).code).toBe(0);
+      expect(srv.out()).toBe(`${USAGE}\n`);
+      expect(srv.err()).toBe('');
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'refuses a missing --workspace on stderr with the usage, exit 2, nothing on stdout',
+    async () => {
+      const srv = await raw([]);
+      expect((await srv.exited).code).toBe(2);
+      expect(srv.err()).toBe(`cpg-mcp: --workspace is required\n${USAGE}\n`);
+      expect(srv.out()).toBe('');
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'takes nothing from CPG_* variables: still no workspace, exit 2 (I-9)',
+    async () => {
+      const ws = await workspace({});
+      const srv = await raw([], {
+        env: { CPG_WORKSPACE: ws, CPG_HOST: '127.0.0.1', CPG_PORT: '1', CPG_GRAPH: 'g' },
+      });
+      expect((await srv.exited).code).toBe(2);
+      expect(srv.err()).toBe(`cpg-mcp: --workspace is required\n${USAGE}\n`);
+      expect(srv.out()).toBe('');
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'refuses a workspace that is not a directory, exit 2',
+    async () => {
+      const ws = await workspace({ 'f.py': 'x = 1\n' });
+      const file = join(ws, 'f.py');
+      const srv = await raw(['--workspace', file]);
+      expect((await srv.exited).code).toBe(2);
+      expect(srv.err()).toBe(`cpg-mcp: workspace root is not a directory: ${file}\n`);
+      expect(srv.out()).toBe('');
+    },
+    SPAWNED_MS,
+  );
+});
+
+describe('cpg-mcp: the stdio gate lines', () => {
+  it(
+    'writes only JSON-RPC on stdout, its logs (a config warning) on stderr, and exits 0 at EOF',
+    async () => {
+      const ws = await workspace({
+        'cpg.config.yaml': 'version: 1\nlanguages:\n  python: true\n',
+        'a.py': 'def f():\n    print("hi")\n',
+      });
+      const srv = await raw(['--workspace', ws]);
+      await initialize(srv);
+      srv.send({ id: 1, method: 'tools/list' });
+      srv.send({ id: 2, method: 'tools/call', params: { name: 'graph_status', arguments: {} } });
+      await srv.response(1);
+      await srv.response(2);
+      await until(
+        () => /\bready\b/.test(srv.err()),
+        'the ready log line',
+        () => srv.proc.exitCode === null,
+      );
+      expect(srv.err()).toContain("'languages'");
+      for (const line of srv.lines()) {
+        const m: unknown = JSON.parse(line);
+        expect(isRecord(m) && m['jsonrpc'] === '2.0').toBe(true);
+      }
+      const { code, ms } = await srv.eof();
+      expect(code).toBe(0);
+      expect(ms).toBeLessThan(EOF_EXIT_MS);
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'sends console.log, info, debug and warn to stderr, never stdout (I-2)',
+    async () => {
+      const ws = await workspace({ 'a.py': 'x = 1\n' });
+      // Loaded before the bin by --require; its timer fires after main.ts has run.
+      const preload = join(ws, '..', 'console-preload.cjs');
+      await writeFile(
+        preload,
+        "setTimeout(() => { console.log('LOG-MARK'); console.info('INFO-MARK'); console.debug('DEBUG-MARK'); console.warn('WARN-MARK'); }, 50);\n",
+      );
+      const srv = await raw(['--workspace', ws], { node: ['--require', preload] });
+      await initialize(srv);
+      await until(
+        () => ['LOG', 'INFO', 'DEBUG', 'WARN'].every((m) => srv.err().includes(`${m}-MARK`)),
+        'the four console lines on stderr',
+        () => srv.proc.exitCode === null,
+      );
+      srv.send({ id: 1, method: 'tools/list' });
+      await srv.response(1);
+      expect(srv.out()).not.toContain('-MARK');
+      for (const line of srv.lines()) {
+        const m: unknown = JSON.parse(line);
+        expect(isRecord(m) && m['jsonrpc'] === '2.0').toBe(true);
+      }
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'answers tools/list while the store connect hangs, then exits 0 within the budget at EOF',
+    async () => {
+      const ws = await workspace({ 'cpg.config.yaml': falkorAt(await silentPort()) });
+      const srv = await raw(['--workspace', ws]);
+      const t0 = performance.now();
+      await initialize(srv);
+      srv.send({ id: 1, method: 'tools/list' });
+      const list = await srv.response(1);
+      expect(performance.now() - t0).toBeLessThan(10_000);
+      const result = list['result'];
+      const tools = isRecord(result) ? result['tools'] : undefined;
+      expect(Array.isArray(tools) && tools.length).toBe(1);
+      srv.send({ id: 2, method: 'tools/call', params: { name: 'graph_status', arguments: {} } });
+      expect(envelopeIn(await srv.response(2))).toMatchObject({
+        status: 'starting',
+        partial: true,
+      });
+      const { code, ms } = await srv.eof();
+      expect(code).toBe(0);
+      expect(ms).toBeLessThan(EOF_EXIT_MS);
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'keeps serving after the store refuses the connect: graph_status says error, the process lives',
+    async () => {
+      const ws = await workspace({ 'cpg.config.yaml': falkorAt(await closedPort()) });
+      const srv = await raw(['--workspace', ws]);
+      await initialize(srv);
+      let env: Record<string, unknown> = {};
+      for (let id = 10; id < 400 && env['status'] !== 'error'; id++) {
+        srv.send({ id, method: 'tools/call', params: { name: 'graph_status', arguments: {} } });
+        // oxlint-disable-next-line no-await-in-loop -- polling until the connect fails
+        env = envelopeIn(await srv.response(id));
+        // oxlint-disable-next-line no-await-in-loop -- as above
+        if (env['status'] !== 'error') await sleep(50);
+      }
+      expect(env).toMatchObject({ status: 'error', partial: true });
+      expect(env['result']).toMatchObject({ store: 'falkor', counts: null });
+      const result = env['result'];
+      expect(isRecord(result) && typeof result['error']).toBe('string');
+      srv.send({ id: 500, method: 'tools/list' });
+      await srv.response(500);
+      expect(srv.proc.exitCode).toBeNull();
+      const { code, ms } = await srv.eof();
+      expect(code).toBe(0);
+      expect(ms).toBeLessThan(EOF_EXIT_MS);
+    },
+    SPAWNED_MS,
+  );
+});
+
+describe('cpg-mcp: both protocol eras (AM-6)', () => {
+  it.each([
+    ['legacy (2025, initialize)', 'legacy' as const, 'legacy'],
+    ['modern (2026-07-28, pinned)', { pin: '2026-07-28' }, 'modern'],
+  ])(
+    'serves a %s client',
+    async (_name, mode, era) => {
+      const ws = await workspace({ 'a.py': 'def f():\n    pass\n' });
+      const client = await sdk(['--workspace', ws], mode);
+      expect(client.getProtocolEra()).toBe(era);
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name)).toEqual(['graph_status']);
+      expect((await readyStatus(client))['status']).toBe('ready');
+    },
+    SPAWNED_MS,
+  );
+});
+
+/** The engine's own graph of a workspace (memory store, the config defaults): the oracle. */
+async function enginePayload(root: string): Promise<GraphPayload> {
+  const config = toCpgConfigInput(
+    resolveConfig([{ layer: 'flag', source: '--workspace', values: { root } }]),
+  );
+  const engine = createEngine({
+    version: '0',
+    consumers: { inspect: false, vscode: false, store: 'memory' },
+  });
+  const target = { host: config.store.host, port: config.store.port, graph: config.store.graph };
+  const session = await engine.connect(target, { readOnly: false });
+  try {
+    await engine.index(
+      { config, session, resumeFrom: null },
+      () => {},
+      new AbortController().signal,
+    );
+    return await engine.inspect(session, config);
+  } finally {
+    await session.close();
+  }
+}
+
+function tally(keys: readonly string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const k of keys) out[k] = (out[k] ?? 0) + 1;
+  return out;
+}
+
+describe('cpg-mcp: graph_status against the engine (layered fixtures)', () => {
+  it.each(['python-layered', 'ts-layered'])(
+    'counts %s as the engine inspects it',
+    async (fixture) => {
+      const ws = await workspace({}, fixture);
+      const expected = await enginePayload(ws);
+      expect(expected.nodes.length).toBeGreaterThan(0);
+      const spawned = Date.now();
+      const client = await sdk(['--workspace', ws], 'legacy');
+      const env = await readyStatus(client);
+      expect(env['partial']).toBe(false);
+      const result = env['result'];
+      // updated_at is the wall clock when the graph became ready (sabotage main #15).
+      const updated = Date.parse(String(isRecord(result) ? result['updated_at'] : ''));
+      expect(updated).toBeGreaterThanOrEqual(spawned);
+      expect(updated).toBeLessThanOrEqual(Date.now());
+      expect(isRecord(result) ? result['counts'] : undefined).toStrictEqual({
+        nodes: expected.nodes.length,
+        edges: expected.edges.length,
+        node_labels: tally(expected.nodes.map((n) => n.type)),
+        edge_types: tally(expected.edges.map((e) => e.type ?? '(none)')),
+        node_status: tally(
+          expected.nodes.flatMap((n) =>
+            typeof n.data?.['status'] === 'string' ? [n.data['status']] : [],
+          ),
+        ),
+      });
+    },
+    SPAWNED_MS,
+  );
+});

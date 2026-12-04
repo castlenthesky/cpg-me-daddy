@@ -76,7 +76,8 @@ const ENGINE_CALL = /(?<!function\s+)\bcreateEngine\s*\(/;
 const HOST_SDKS = ['vscode', '@modelcontextprotocol/'];
 const APP_SDKS = {
   vscode: ['vscode'],
-  mcp: ['@modelcontextprotocol/'],
+  // zod validates MCP tool inputs: the boundary where outside data enters (CLAUDE.md). Sprint 90.
+  mcp: ['@modelcontextprotocol/', 'zod'],
   cli: [],
   // Owner decision 7a (2026-11-22): the archived renderer, exact-pinned. Owner decision 8a: ws,
   // the inspector's WebSocket server (and its tests' client), exact-pinned.
