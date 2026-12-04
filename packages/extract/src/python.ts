@@ -31,7 +31,15 @@ import type {
   SyntaxNode,
   TypeDeclInfo,
 } from './contract';
-import type { StatementHook, StatementShape } from './cfg/types';
+import type {
+  Branch,
+  Case,
+  Handler,
+  Header,
+  StatementHook,
+  StatementShape,
+  StatementType,
+} from './cfg/types';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const emits = (...fromNodeTypes: readonly string[]): Disposition =>
@@ -1628,8 +1636,442 @@ function importFallbacks(root: SyntaxNode): readonly ImportFallback[] {
 
 // ── The statement hook (CPG layers phase 2, BMO-159; ND-14, controller decisions 220 and 231) ──
 
+/** Named children that are statements: a `comment` is never one. */
+function statementsIn(block: SyntaxNode | null): readonly SyntaxNode[] {
+  if (block === null) return [];
+  return block.namedChildren.filter((child) => child.type !== 'comment');
+}
+
+function blockChild(node: SyntaxNode): SyntaxNode | null {
+  return node.namedChildren.find((child) => child.type === 'block') ?? null;
+}
+
+function elseStatements(node: SyntaxNode): readonly SyntaxNode[] {
+  const clause = node.namedChildren.find((child) => child.type === 'else_clause');
+  return clause === undefined ? [] : statementsIn(clause.childForFieldName('body'));
+}
+
+/** `ERROR`, or a zero-width named node, at `node` or anywhere under it. */
+function isDamaged(node: SyntaxNode): boolean {
+  if (node.type === 'ERROR' || node.startIndex === node.endIndex) return true;
+  return node.namedChildren.some((child) => isDamaged(child));
+}
+
+/** The `string_start` letters before the opening quote (`rf`, `b`, empty). */
+function stringPrefix(node: SyntaxNode): string {
+  const start = node.namedChildren.find((child) => child.type === 'string_start');
+  const text = start?.text ?? '';
+  const quote = text.search(/['"]/);
+  return quote === -1 ? text : text.slice(0, quote);
+}
+
 /**
- * SEAT (CPG layers phase 2): a METHOD body's statements (cfg/types.ts StatementHook). `undefined` when
+ * The value is empty: the text between the quotes is nothing, or (not raw) only line-continuation
+ * escapes, `\` then a newline (`\r\n` too). Read from the text, not `string_content`: the grammar puts
+ * a raw string's trailing backslash-newline in `string_end`, and a raw string's backslash is content.
+ */
+function stringIsEmpty(node: SyntaxNode): boolean {
+  const prefix = stringPrefix(node);
+  const quoted = node.text.slice(prefix.length);
+  const quote = /^("""|'''|"|')/.exec(quoted)?.[0] ?? '';
+  const body = quoted.slice(quote.length, quoted.length - quote.length);
+  return /[rR]/.test(prefix) ? body === '' : /^(\\\r?\n)*$/.test(body);
+}
+
+function isStringLiteral(node: SyntaxNode): boolean {
+  if (node.namedChildren.some((child) => child.type === 'interpolation')) return false;
+  return !/[fF]/.test(stringPrefix(node));
+}
+
+/** `parenthesized_expression` wrappers only; a trailing comma is a tuple, not one of these. */
+function unwrapParens(node: SyntaxNode): SyntaxNode {
+  let current = node;
+  while (current.type === 'parenthesized_expression') {
+    const inner = current.namedChildren.filter((child) => child.type !== 'comment');
+    if (inner.length !== 1 || inner[0] === undefined) return current;
+    current = inner[0];
+  }
+  return current;
+}
+
+/** CPython's `ast.Constant` after parentheses are removed. A tuple of literals is not one. */
+function isLiteral(node: SyntaxNode): boolean {
+  const inner = unwrapParens(node);
+  switch (inner.type) {
+    case 'integer':
+    case 'float':
+    case 'true':
+    case 'false':
+    case 'none':
+    case 'ellipsis':
+      return true;
+    case 'string':
+      return isStringLiteral(inner);
+    case 'concatenated_string': {
+      const parts = inner.namedChildren.filter((child) => child.type !== 'comment');
+      return (
+        parts.length > 0 && parts.every((part) => part.type === 'string' && isStringLiteral(part))
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+/** The number a literal's text denotes: `_` and a trailing `j`/`J`/`l`/`L` stripped, then `Number`. */
+function numberValue(text: string): number {
+  return Number(text.replaceAll('_', '').replace(/[jJlL]$/, ''));
+}
+
+/** Truth of a node `isLiteral` already accepted; `undefined` for a numeral `Number` cannot read. */
+function literalTruth(node: SyntaxNode): boolean | undefined {
+  const inner = unwrapParens(node);
+  switch (inner.type) {
+    case 'integer':
+    case 'float': {
+      const value = numberValue(inner.text);
+      return Number.isNaN(value) ? undefined : value !== 0;
+    }
+    case 'true':
+    case 'ellipsis':
+      return true;
+    case 'false':
+    case 'none':
+      return false;
+    case 'string':
+      return !stringIsEmpty(inner);
+    case 'concatenated_string':
+      return inner.namedChildren.some((part) => part.type === 'string' && !stringIsEmpty(part));
+    default:
+      return false;
+  }
+}
+
+function conditionFacts(condition: SyntaxNode | null): {
+  raises: boolean;
+  truth: boolean | undefined;
+} {
+  if (condition !== null && isLiteral(condition)) {
+    return { raises: false, truth: literalTruth(condition) };
+  }
+  return { raises: true, truth: undefined };
+}
+
+/**
+ * A str literal by CPython's docstring rule (not `isLiteral`: a `b`/`B` prefix is a bytes constant,
+ * which evaluates). Parentheses removed.
+ */
+function isDocstring(node: SyntaxNode): boolean {
+  const inner = unwrapParens(node);
+  if (inner.type === 'string') return !/[bBfF]/.test(stringPrefix(inner));
+  if (inner.type !== 'concatenated_string') return false;
+  const parts = inner.namedChildren.filter((child) => child.type !== 'comment');
+  return (
+    parts.length > 0 &&
+    parts.every((part) => part.type === 'string' && !/[bBfF]/.test(stringPrefix(part)))
+  );
+}
+
+/** A comma, then only whitespace, before the closing `)`: `(a,)` is a tuple, `(a)` is not. */
+function hasTrailingComma(node: SyntaxNode): boolean {
+  return /,\s*\)\s*$/.test(node.text);
+}
+
+/** An identifier, or `(a)`: one pattern and no trailing comma. `(a,)` is a tuple. */
+function isNameTarget(node: SyntaxNode): boolean {
+  if (node.type === 'identifier') return true;
+  if (node.type !== 'tuple_pattern' && node.type !== 'parenthesized_expression') return false;
+  if (hasTrailingComma(node)) return false;
+  const inner = node.namedChildren.filter((child) => child.type !== 'comment');
+  return inner.length === 1 && inner[0] !== undefined && isNameTarget(inner[0]);
+}
+
+/** Every `left` of an assignment chain, and the last `right` (null when the chain has no value). */
+function chainAssignment(assignment: SyntaxNode): {
+  targets: SyntaxNode[];
+  value: SyntaxNode | null;
+} {
+  const targets: SyntaxNode[] = [];
+  let current: SyntaxNode | null = assignment;
+  let value: SyntaxNode | null = null;
+  while (current?.type === 'assignment') {
+    const left = current.childForFieldName('left');
+    if (left !== null) targets.push(left);
+    value = current.childForFieldName('right');
+    current = value;
+  }
+  return { targets, value };
+}
+
+function assignmentMayRaise(assignment: SyntaxNode): boolean {
+  const { targets, value } = chainAssignment(assignment);
+  if (targets.length === 0 || value === null || !targets.every(isNameTarget)) return true;
+  return !isLiteral(value);
+}
+
+function annMayRaise(assignment: SyntaxNode): boolean {
+  const left = assignment.childForFieldName('left');
+  if (left?.type !== 'identifier') return true;
+  const { value } = chainAssignment(assignment);
+  return value !== null && !isLiteral(value);
+}
+
+function returnMayRaise(node: SyntaxNode): boolean {
+  const values = node.namedChildren.filter((child) => child.type !== 'comment');
+  if (values.length === 0) return false;
+  return !(values.length === 1 && values[0] !== undefined && isLiteral(values[0]));
+}
+
+/** The clause's `value` (an `as_pattern` when it binds), and a Python 2 `except E, e` target. */
+function exceptValues(clause: SyntaxNode): SyntaxNode[] {
+  return clause.namedChildren.filter((child) => child.type !== 'block' && child.type !== 'comment');
+}
+
+/** An `as_pattern` value is judged by its expression, its first named child. */
+function literalSubject(node: SyntaxNode): SyntaxNode {
+  return node.type === 'as_pattern' ? (node.namedChildren[0] ?? node) : node;
+}
+
+function exceptMayRaise(clause: SyntaxNode): boolean {
+  const values = exceptValues(clause);
+  if (values.length === 0) return false;
+  return values.some((value) => !isLiteral(literalSubject(value)));
+}
+
+/** `except *E` and `except* E`: the text after `except` and any whitespace starts with `*`. */
+function isExceptStar(clause: SyntaxNode): boolean {
+  const matched = /^except\s*/.exec(clause.text);
+  return matched !== null && clause.text.startsWith('*', matched[0].length);
+}
+
+/** Nodes whose calls running the statement never evaluates: damage, a nested definition, a type alias. */
+const NOT_RUN: ReadonlySet<string> = new Set([
+  'ERROR',
+  'function_definition',
+  'class_definition',
+  'decorated_definition',
+  'type_alias_statement',
+]);
+
+/**
+ * Calls `classifyExpression` emits, in source pre-order, through the parts that run now.
+ * A CALL's named children are walked too. Never a nested def, class or decorated definition, a
+ * `lambda` body, a `generator_expression` past its first iterable, an annotation `type` or a type
+ * alias statement (its value and type parameters are lazy). `ERROR` nodes are skipped.
+ */
+function collectCalls(roots: readonly (SyntaxNode | null)[]): readonly SyntaxNode[] {
+  const calls: SyntaxNode[] = [];
+  const visit = (node: SyntaxNode | null): void => {
+    if (node === null || NOT_RUN.has(node.type)) return;
+    if (node.type === 'lambda') {
+      visit(node.childForFieldName('parameters'));
+    } else if (node.type === 'generator_expression') {
+      const first = node.namedChildren.find((child) => child.type === 'for_in_clause');
+      visit(first?.childForFieldName('right') ?? null);
+    } else if (node.type === 'assignment' && node.childForFieldName('type') !== null) {
+      visit(node.childForFieldName('left'));
+      visit(node.childForFieldName('right'));
+    } else {
+      if (classifyExpression(node)?.emits === 'CALL') calls.push(node);
+      for (const child of node.namedChildren) visit(child);
+    }
+  };
+  for (const root of roots) visit(root);
+  return calls;
+}
+
+function makeHeader(
+  node: SyntaxNode,
+  raises: boolean,
+  roots: readonly (SyntaxNode | null)[],
+): Header {
+  return { node, raises, calls: collectCalls(roots) };
+}
+
+/** `_` inside a `union_pattern` is an anonymous token, so it covers no named child. */
+function unionHasWildcard(union: SyntaxNode): boolean {
+  const text = union.text;
+  const masked = text.split('');
+  const start = union.startIndex;
+  for (const child of union.namedChildren) {
+    const from = Math.max(0, child.startIndex - start);
+    const to = Math.min(masked.length, child.endIndex - start);
+    for (let index = from; index < to; index += 1) masked[index] = ' ';
+  }
+  return masked
+    .join('')
+    .split('|')
+    .some((arm) => arm.trim() === '_');
+}
+
+function unionIsIrrefutable(union: SyntaxNode): boolean {
+  if (union.namedChildren.some((child) => isIrrefutablePattern(child))) return true;
+  return unionHasWildcard(union);
+}
+
+/** `(p)` with one pattern and no trailing comma. `(p,)` always can fail to match. */
+function parenGroupIrrefutable(tuple: SyntaxNode): boolean {
+  if (hasTrailingComma(tuple)) return false;
+  const inner = tuple.namedChildren.filter((child) => child.type !== 'comment');
+  return inner.length === 1 && inner[0] !== undefined && isIrrefutablePattern(inner[0]);
+}
+
+/** The doc's irrefutable patterns only: a sequence, mapping, class, value or literal one can fail. */
+function isIrrefutablePattern(node: SyntaxNode): boolean {
+  const named = node.namedChildren.filter((child) => child.type !== 'comment');
+  const only = named.length === 1 ? named[0] : undefined;
+  switch (node.type) {
+    case 'case_pattern':
+      if (named.length === 0) return node.text.trim() === '_';
+      return only !== undefined && isIrrefutablePattern(only);
+    case 'dotted_name':
+      return only?.type === 'identifier';
+    case 'as_pattern': {
+      const inner = named.find((child) => child.type === 'case_pattern');
+      return inner !== undefined && isIrrefutablePattern(inner);
+    }
+    case 'union_pattern':
+      return unionIsIrrefutable(node);
+    case 'tuple_pattern':
+      return parenGroupIrrefutable(node);
+    default:
+      return false;
+  }
+}
+
+function isIrrefutableCase(clause: SyntaxNode): boolean {
+  if (clause.childForFieldName('guard') !== null) return false;
+  const patterns = clause.namedChildren.filter((child) => child.type === 'case_pattern');
+  const pattern = patterns.length === 1 ? patterns[0] : undefined;
+  return pattern !== undefined && isIrrefutablePattern(pattern);
+}
+
+function readBranch(node: SyntaxNode): Branch {
+  const condition = node.childForFieldName('condition');
+  const facts = conditionFacts(condition);
+  return {
+    header: makeHeader(node, facts.raises, condition === null ? [] : [condition]),
+    truth: facts.truth,
+    body: statementsIn(node.childForFieldName('consequence')),
+  };
+}
+
+function readHandler(clause: SyntaxNode): Handler {
+  const values = exceptValues(clause);
+  return {
+    header: makeHeader(clause, exceptMayRaise(clause), values),
+    catchAll: clause.childForFieldName('value') === null,
+    body: statementsIn(blockChild(clause)),
+  };
+}
+
+function readCase(clause: SyntaxNode): Case {
+  const guard = clause.childForFieldName('guard');
+  const patterns = clause.namedChildren.filter((child) => child.type === 'case_pattern');
+  return {
+    header: makeHeader(clause, true, guard === null ? patterns : [...patterns, guard]),
+    irrefutable: isIrrefutableCase(clause),
+    body: statementsIn(clause.childForFieldName('consequence')),
+  };
+}
+
+function readExpressionStatement(node: SyntaxNode): StatementShape {
+  const inner = node.namedChildren.filter((child) => child.type !== 'comment');
+  const child = inner.length === 1 ? inner[0] : undefined;
+  if (child?.type === 'assignment') {
+    const annotated = child.childForFieldName('type') !== null;
+    return {
+      kind: 'statement',
+      type: annotated ? 'ann_assignment' : 'assignment',
+      header: makeHeader(node, annotated ? annMayRaise(child) : assignmentMayRaise(child), [node]),
+    };
+  }
+  if (child?.type === 'augmented_assignment') {
+    return { kind: 'statement', type: 'aug_assignment', header: makeHeader(node, true, [node]) };
+  }
+  const literal = child !== undefined && inner.length === 1 && isLiteral(child);
+  return { kind: 'statement', type: 'expression', header: makeHeader(node, !literal, [node]) };
+}
+
+function readIf(node: SyntaxNode): StatementShape {
+  const branches: [Branch, ...Branch[]] = [readBranch(node)];
+  for (const child of node.namedChildren) {
+    if (child.type === 'elif_clause') branches.push(readBranch(child));
+  }
+  return { kind: 'if', branches, orelse: elseStatements(node) };
+}
+
+function readWhile(node: SyntaxNode): StatementShape {
+  const condition = node.childForFieldName('condition');
+  const facts = conditionFacts(condition);
+  return {
+    kind: 'while',
+    header: makeHeader(node, facts.raises, condition === null ? [] : [condition]),
+    truth: facts.truth,
+    body: statementsIn(node.childForFieldName('body')),
+    orelse: elseStatements(node),
+  };
+}
+
+function readFor(node: SyntaxNode): StatementShape {
+  return {
+    kind: 'for',
+    header: makeHeader(node, true, [
+      node.childForFieldName('left'),
+      node.childForFieldName('right'),
+    ]),
+    body: statementsIn(node.childForFieldName('body')),
+    orelse: elseStatements(node),
+  };
+}
+
+function readWith(node: SyntaxNode): StatementShape {
+  const clause = node.namedChildren.find((child) => child.type === 'with_clause') ?? null;
+  return {
+    kind: 'with',
+    header: makeHeader(node, true, clause === null ? [] : [clause]),
+    body: statementsIn(node.childForFieldName('body')),
+  };
+}
+
+function readTry(node: SyntaxNode): StatementShape {
+  const clauses = node.namedChildren.filter((child) => child.type === 'except_clause');
+  const final = node.namedChildren.find((child) => child.type === 'finally_clause');
+  return {
+    kind: 'try',
+    header: makeHeader(node, false, []),
+    star: clauses.some((clause) => isExceptStar(clause)),
+    body: statementsIn(node.childForFieldName('body')),
+    handlers: clauses.map(readHandler),
+    orelse: elseStatements(node),
+    ...(final !== undefined
+      ? {
+          final: {
+            header: makeHeader(final, false, []),
+            body: statementsIn(blockChild(final)),
+          },
+        }
+      : {}),
+  };
+}
+
+function readMatch(node: SyntaxNode): StatementShape {
+  const body = node.childForFieldName('body');
+  const subjects = node.namedChildren.filter(
+    (child) => child.type !== 'comment' && child.type !== 'block',
+  );
+  const cases = (body?.namedChildren ?? [])
+    .filter((child) => child.type === 'case_clause')
+    .map(readCase);
+  return { kind: 'match', header: makeHeader(node, true, subjects), cases };
+}
+
+function statementOf(node: SyntaxNode, type: StatementType, raises: boolean): StatementShape {
+  return { kind: 'statement', type, header: makeHeader(node, raises, [node]) };
+}
+
+/**
+ * REAL (CPG layers phase 2): a METHOD body's statements (cfg/types.ts StatementHook). `undefined` when
  * the `block`, or any node under it, is an `ERROR` or a zero-width named node (a MISSING token; an
  * empty `block` where the grammar recovered a missing body). Otherwise its named children in order,
  * without `comment` nodes and without the docstring: the first of them when it is an
@@ -1639,12 +2081,19 @@ function importFallbacks(root: SyntaxNode): readonly ImportFallback[] {
  * bytes first statement, which evaluates (an f-string may hold a call), so it stays a statement.
  */
 function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
-  void body;
-  throw new Error('SEAT: readMethodBody (CPG layers phase 2, BMO-159)');
+  if (isDamaged(body)) return undefined;
+  const statements = body.namedChildren.filter((child) => child.type !== 'comment');
+  const first = statements[0];
+  if (first?.type !== 'expression_statement') return statements;
+  const inner = first.namedChildren.filter((child) => child.type !== 'comment');
+  if (inner.length === 1 && inner[0] !== undefined && isDocstring(inner[0])) {
+    return statements.slice(1);
+  }
+  return statements;
 }
 
 /**
- * SEAT (CPG layers phase 2): one body statement as a StatementShape; `undefined` for a node of a type
+ * REAL (CPG layers phase 2): one body statement as a StatementShape; `undefined` for a node of a type
  * not listed here (a comment, an expression, a block). Every statement list drops `comment` nodes.
  * `header.node` is the statement, or for an elif, an except, a finally and a case its clause node
  * (`elif_clause`, `except_clause`, `finally_clause`, `case_clause`).
@@ -1653,8 +2102,10 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  *   `aug_assignment`; anything else: `expression`. `pass_statement` pass, `delete_statement` delete,
  *   `assert_statement` assert, `global_statement` global, `nonlocal_statement` nonlocal,
  *   `function_definition` def, `class_definition` class, `decorated_definition` its `definition`'s,
- *   `type_alias_statement` type_alias; `print_statement`, `exec_statement` (Python 2 forms the grammar
- *   keeps) expression.
+ *   `type_alias_statement` type_alias when `typeAliasNameNode` reads its name (Pass A's rule), else
+ *   `undefined`: the grammar reads an assignment starting `type(`, `type(x).y = z`, as a type alias,
+ *   where CPython parses an assignment that calls `type`; `print_statement`, `exec_statement` (Python 2
+ *   forms the grammar keeps) expression.
  * - `import_statement`, `import_from_statement`, `future_import_statement`: import.
  * - `return_statement` return, `raise_statement` throw, `break_statement` break, `continue_statement`
  *   continue.
@@ -1669,25 +2120,31 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  *   `guard` and exactly one `case_pattern`, and that pattern is irrefutable: `_` (no named child), a
  *   capture (one `dotted_name` of one identifier), an `as_pattern` whose inner pattern is, a
  *   `union_pattern` one of whose alternatives is, or a parenthesised group (`(p)`: a `tuple_pattern`
- *   of one pattern, no trailing comma) whose pattern is.
+ *   of one pattern, no trailing comma) whose pattern is. No other pattern is: a sequence, mapping,
+ *   class, value or literal pattern can fail to match (`[x]`, `[_]`, `Point()`, `{**r}`).
  *
  * `raises` (L1 design §2) is false only for: pass, global, nonlocal; an `expression` that is a
- * LITERAL; an `assignment` whose targets are all identifiers and whose value (the last `right` of a
- * chain) is a LITERAL; an `ann_assignment` to an identifier with no value or a LITERAL one; a return
- * with no value or a LITERAL; an if, elif or while whose condition is a LITERAL; an except with no
- * value, or whose value (an `as_pattern`'s expression) is a LITERAL; break, continue, try, finally.
+ * LITERAL; an `assignment` whose targets (every `left` of a chain) are all identifiers and whose
+ * value (the last `right`) is a LITERAL, a target in parentheses being its identifier (CPython: `(a)`
+ * is a name target, a one-element `tuple_pattern` or `parenthesized_expression` with no trailing
+ * comma; `(a,)` is a tuple); an `ann_assignment` to an identifier with no value or a LITERAL one;
+ * a return with no value or a LITERAL; an if, elif or while whose condition is a LITERAL; an except
+ * with no value, or whose value (an `as_pattern`'s expression) is a LITERAL; break, continue, try,
+ * finally.
  * LITERAL (CPython's `ast.Constant`, parentheses removed): `integer`, `float`, `true`, `false`, `none`,
  * `ellipsis`, a `string` with no `interpolation` and no `f`/`F` prefix letter, or a
  * `concatenated_string` of only those. A tuple of literals is not one.
- * `truth` of a LITERAL condition (else `undefined`): an `integer` or `float` (an imaginary `j` one too)
- * is false when the number its text denotes is 0 (`0x0`, `0_0`, `0.0e5`, `0j`, `1e-400`), else true;
- * `true` and `ellipsis` true; `false` and `none` false; a string true when its content holds anything
- * but escaped newlines (`\` then a newline), a concatenation when any part is.
+ * `truth` of a LITERAL condition (else `undefined`): an `integer` or `float` (an imaginary `j` one and
+ * a Python 2 long `l` one too) is false when the number its text denotes is 0 (`0x0`, `0_0`, `0.0e5`,
+ * `0j`, `1e-400`), else true, and `undefined` when its text denotes no number; `true` and `ellipsis`
+ * true; `false` and `none` false; a string true when its content holds anything but escaped newlines
+ * (`\` then a newline; in a raw `r` string the backslash is content), a concatenation when any part is.
  *
  * `calls` (decision 231: running the node may evaluate them): in source pre-order, each node
  * `classifyExpression` emits a CALL for, walking named children (a CALL's too) through the parts the
  * node runs: a simple statement, return or raise whole, but never an `ann_assignment`'s `type` (a
- * local annotation is never evaluated) or a `type_alias_statement`'s `right` (lazy); an if's, elif's
+ * local annotation is never evaluated) or a `type_alias_statement` (its value and its type parameters'
+ * bounds and defaults are lazy, PEP 695); an if's, elif's
  * or while's `condition`; a for's `left` and `right`; a with's `with_clause`; an except's `value`;
  * every named child of a match but its `body`; a case's patterns and `guard`; nothing for a try or a
  * finally. The walk does not enter a `function_definition`, `class_definition` or
@@ -1695,8 +2152,63 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  * `generator_expression` enters only its first `for_in_clause`'s `right`: those run later, if ever.
  */
 function readStatement(node: SyntaxNode): StatementShape | undefined {
-  void node;
-  throw new Error('SEAT: readStatement (CPG layers phase 2, BMO-159)');
+  switch (node.type) {
+    case 'expression_statement':
+      return readExpressionStatement(node);
+    case 'pass_statement':
+      return statementOf(node, 'pass', false);
+    case 'delete_statement':
+      return statementOf(node, 'delete', true);
+    case 'assert_statement':
+      return statementOf(node, 'assert', true);
+    case 'global_statement':
+      return statementOf(node, 'global', false);
+    case 'nonlocal_statement':
+      return statementOf(node, 'nonlocal', false);
+    case 'function_definition':
+      return statementOf(node, 'def', true);
+    case 'class_definition':
+      return statementOf(node, 'class', true);
+    case 'decorated_definition': {
+      const definition = node.childForFieldName('definition');
+      if (definition?.type === 'function_definition') return statementOf(node, 'def', true);
+      if (definition?.type === 'class_definition') return statementOf(node, 'class', true);
+      return undefined;
+    }
+    case 'type_alias_statement':
+      return typeAliasNameNode(node) === undefined
+        ? undefined
+        : statementOf(node, 'type_alias', true);
+    case 'print_statement':
+    case 'exec_statement':
+      return statementOf(node, 'expression', true);
+    case 'import_statement':
+    case 'import_from_statement':
+    case 'future_import_statement':
+      return { kind: 'import', header: makeHeader(node, true, [node]) };
+    case 'return_statement':
+      return { kind: 'return', header: makeHeader(node, returnMayRaise(node), [node]) };
+    case 'raise_statement':
+      return { kind: 'throw', header: makeHeader(node, true, [node]) };
+    case 'break_statement':
+      return { kind: 'break', header: makeHeader(node, false, [node]) };
+    case 'continue_statement':
+      return { kind: 'continue', header: makeHeader(node, false, [node]) };
+    case 'if_statement':
+      return readIf(node);
+    case 'while_statement':
+      return readWhile(node);
+    case 'for_statement':
+      return readFor(node);
+    case 'with_statement':
+      return readWith(node);
+    case 'try_statement':
+      return readTry(node);
+    case 'match_statement':
+      return readMatch(node);
+    default:
+      return undefined;
+  }
 }
 
 /** Python's StatementHook (cfg/types.ts). */
