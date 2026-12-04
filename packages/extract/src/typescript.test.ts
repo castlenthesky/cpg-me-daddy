@@ -3,7 +3,7 @@
 // (I13 totality, the dispositions), decision 201 (declarations; every construct read and not emitted
 // is a declared gap), decision 203 (sprint 85: import statements and `export ... from` are IMPORTs,
 // DECLARES from their container; dynamic and type-level `import()`, `require()`, import aliases and
-// imports in a namespace, module or ambient block are gaps; calls stay sprint 87's), C-PARSE I5 and
+// imports in a namespace, module or ambient block are gaps; calls stay sprint 88's), C-PARSE I5 and
 // Q2 (`.ts`/`.mts`/`.cts` are typescript, `.tsx` is tsx, javascript keeps no adapter) and the ladder's
 // rung 10 (`main.ts` is the MODULE `main`). The table on real trees is typescript-decl.test.ts and
 // typescript-imports.test.ts; the corpus is ladder.test.ts.
@@ -178,6 +178,29 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       return d?.state !== 'declared-not-emitted' || d.reason.trim() === '';
     });
     expect(unexplained).toEqual([]);
+  });
+
+  // Sprint 86e (controller decision 218(2)): TypeScript calls moved to sprint 88 (decision 205), and
+  // with them the decorator calls and class heritage's base ref sites (moved with calls at sprint 85).
+  // Every reason that names a sprint names 88, word for word.
+  it.each(BOTH)('%s: the call rows and gaps say sprint 88', (_id, a) => {
+    const manifest = a.coverage();
+    const reasons = ['CALL', 'CALLS', 'IN_SCOPE', 'REACHING_DEF'].map((key) => {
+      const d = emits(manifest, key);
+      return d?.state === 'declared-not-emitted' ? d.reason : undefined;
+    });
+    expect(reasons).toEqual([
+      'TypeScript/TSX call extraction lands in sprint 88',
+      'TypeScript/TSX call edges land in sprint 88',
+      'TypeScript/TSX call scope edges land in sprint 88',
+      'TypeScript/TSX reaching-definition edges land in sprint 88',
+    ]);
+    const naming = (manifest.gaps ?? []).filter((g) => /sprint/i.test(g.reason));
+    expect(naming.map((g) => [g.construct, g.reason])).toEqual([
+      ['decorator', 'Range included on declaration; calls land in sprint 88'],
+      ['class heritage', 'Base ref sites land in sprint 88'],
+      ['call site', 'Call sites land in sprint 88'],
+    ]);
   });
 
   it.each(BOTH)('%s: the emits rows name the grammar node types they come from', (_id, a) => {
