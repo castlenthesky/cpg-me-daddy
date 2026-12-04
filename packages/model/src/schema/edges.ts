@@ -209,6 +209,7 @@ export const EDGE_TYPES = [
         doc: 'Name of the binding whose definition reaches the use.',
       },
     ]),
+    identityProperties: ['variable'],
     firstWrittenIn: 'M0.7',
     doc:
       'Data flow inside one file: a definition reaches a use of its binding along some path with no ' +
@@ -244,6 +245,7 @@ export const EDGE_TYPES = [
         doc: 'next: sequential or unconditional. true/false: the outcome of IF, WHILE, FOR (an item or none left), CATCH and CASE (a match or not). exception: the source raised, so its own bindings may not have happened.',
       },
     ]),
+    identityProperties: ['kind'],
     firstWrittenIn: 'U11.2',
     doc:
       'Control flow inside one METHOD: execution can go from the source to the target, one edge per ' +

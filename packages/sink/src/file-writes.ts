@@ -87,8 +87,21 @@ function idOf(label: NodeLabel, key: string): string {
   return makeNodeId({ form: label === 'DIRECTORY' ? 'directory' : 'file', path: key });
 }
 
-function edgeTripleKey(source: string, type: string | undefined, target: string): string {
-  return JSON.stringify([source, type, target]);
+/**
+ * An edge's store identity (controller decision 250): (source, type, target) plus the values of the
+ * type's declared identity properties, read from `data`; a type that declares none keys exactly as
+ * (source, type, target) always has.
+ */
+function edgeKey(
+  source: string,
+  type: string | undefined,
+  target: string,
+  data: Readonly<Record<string, unknown>> | undefined,
+): string {
+  const names =
+    (type === undefined ? undefined : EDGE_SPEC_BY_TYPE.get(type))?.identityProperties ?? [];
+  if (names.length === 0) return JSON.stringify([source, type, target]);
+  return JSON.stringify([source, type, target, ...names.map((name) => data?.[name] ?? null)]);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -128,7 +141,7 @@ function resolveOutputEqual(
   for (const id of ownedIds) {
     for (const { edge } of graph.outEdges(id)) {
       if (edge.type === undefined || !RESOLVE_EDGE_TYPES.has(edge.type)) continue;
-      const key = edgeTripleKey(edge.source, edge.type, edge.target);
+      const key = edgeKey(edge.source, edge.type, edge.target, edge.data);
       const pruned = edge.data !== undefined ? pruneAndClone(edge.data) : {};
       const existing = stored.get(key);
       stored.set(key, existing !== undefined ? { ...existing, ...pruned } : pruned);
@@ -140,7 +153,7 @@ function resolveOutputEqual(
     if (!RESOLVE_EDGE_TYPES.has(edgeRow.type)) continue;
     const source = idOf(edgeRow.fromLabel, edgeRow.fromKey);
     const target = idOf(edgeRow.toLabel, edgeRow.toKey);
-    const key = edgeTripleKey(source, edgeRow.type, target);
+    const key = edgeKey(source, edgeRow.type, target, edgeRow.properties);
     const pruned = pruneAndClone(edgeRow.properties);
     const existing = incoming.get(key);
     incoming.set(key, existing !== undefined ? { ...existing, ...pruned } : pruned);
@@ -341,22 +354,28 @@ function planEdges(
   opRowIds: ReadonlySet<string>,
   fileNodeId: string,
 ): ReadonlyMap<string, PlannedEdge> {
-  // An edge merges onto the first edge with its (source, type, target); duplicates elsewhere in the
-  // graph (the GraphSink half concatenates) stay as they are, since they are other files' (INV-12).
+  // An edge merges onto the first edge with its identity: (source, type, target) and its type's
+  // identity property values (controller decision 250). Duplicates elsewhere in the graph (the
+  // GraphSink half concatenates) stay as they are, since they are other files' (INV-12).
   const planned = new Map<string, PlannedEdge>();
   const keptBySource = new Map<string, Map<string, EdgeSlot>>();
-  const firstKeptSlot = (source: string, target: string, triple: string): EdgeSlot | undefined => {
+  const firstKeptSlot = (source: string, target: string, key: string): EdgeSlot | undefined => {
     if (owned.has(source) || owned.has(target)) return undefined;
-    let byTriple = keptBySource.get(source);
-    if (byTriple === undefined) {
-      byTriple = new Map<string, EdgeSlot>();
+    let byKey = keptBySource.get(source);
+    if (byKey === undefined) {
+      byKey = new Map<string, EdgeSlot>();
       for (const slot of graph.outEdges(source)) {
-        const existingTriple = edgeTripleKey(slot.edge.source, slot.edge.type, slot.edge.target);
-        if (!byTriple.has(existingTriple)) byTriple.set(existingTriple, slot);
+        const existingKey = edgeKey(
+          slot.edge.source,
+          slot.edge.type,
+          slot.edge.target,
+          slot.edge.data,
+        );
+        if (!byKey.has(existingKey)) byKey.set(existingKey, slot);
       }
-      keptBySource.set(source, byTriple);
+      keptBySource.set(source, byKey);
     }
-    return byTriple.get(triple);
+    return byKey.get(key);
   };
 
   for (const edgeRow of edgeRows) {
@@ -397,8 +416,17 @@ function planEdges(
       );
     }
 
+    for (const name of spec.identityProperties ?? []) {
+      if (edgeRow.properties[name] === undefined || edgeRow.properties[name] === null) {
+        throw storeError(
+          'WRITE_SHAPE_VIOLATION',
+          `edge ${edgeRow.fromLabel}(${edgeRow.fromKey}) -[${edgeRow.type}]-> ${edgeRow.toLabel}(${edgeRow.toKey}) has no ${name}`,
+        );
+      }
+    }
+
     const pruned = pruneAndClone(edgeRow.properties);
-    const key = edgeTripleKey(source, edgeRow.type, target);
+    const key = edgeKey(source, edgeRow.type, target, edgeRow.properties);
     const prev = planned.get(key);
     const slot = prev !== undefined ? prev.slot : firstKeptSlot(source, target, key);
     const existing = prev !== undefined ? prev.edge : slot?.edge;

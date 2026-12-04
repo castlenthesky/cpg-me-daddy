@@ -610,6 +610,7 @@ edges:
     to: [CALL, STATEMENT, CONTROL_STRUCTURE, RETURN]
     ownership: file-owned
     write: delete-create
+    identity_properties: [variable]
     properties:
       - { name: variable, type: string, cardinality: one, golden: include, owner: code, doc: "Name of the binding whose definition reaches the use." }
     doc: "Data flow inside one file: a definition reaches a use of its binding along some path with no redefinition; one edge per (definition, use, variable). Sparse form: a MEMBER or PARAM definition reaches a CALL that uses the binding (e.g. as an argument). Inside a body with a statement tier (ND-14): every definition (PARAM, STATEMENT, CONTROL_STRUCTURE, IMPORT, RETURN) reaches each statement-tier node that reads it and each CALL taking it as a bare argument, computed on the CFG with each finally copied per way in. No expression-tier hops."
@@ -627,6 +628,7 @@ edges:
     to: [STATEMENT, CONTROL_STRUCTURE, RETURN, IMPORT, METHOD_RETURN]
     ownership: file-owned
     write: delete-create
+    identity_properties: [kind]
     properties:
       - { name: kind, type: string, cardinality: one, golden: include, owner: code, enum: cfg_kind, doc: "next: sequential or unconditional. true/false: the outcome of IF, WHILE, FOR (an item or none left), CATCH and CASE (a match or not). exception: the source raised, so its own bindings may not have happened." }
     doc: "Control flow inside one METHOD: execution can go from the source to the target, one edge per (source, target, kind); parallel kinds are allowed. A literal condition keeps only its feasible edge. A raise is an edge only where the function can observe it: from a statement that can raise inside a try body (to its first CATCH or its FINALLY) or a with body (past the with, which may suppress it, and outward), and from raise and assert. An except clause that names a type may raise, a literal one included (decision 235.1). A finally body is one set of nodes, left by every way it was entered (normal, exception, return, break, continue), each edge out keeping its own kind (reading 3.1). After an except* handler's body, control also goes to the next CATCH, and after the last one's also outward, since every matching handler of a group runs (reading 3.2). An implicit raise outside any try or with, and an asynchronous exception, are not modelled."

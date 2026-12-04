@@ -113,6 +113,9 @@ function edgeEntry(e: EdgeTypeSpec): string[] {
     `    to: ${flowList(e.to)}`,
     `    ownership: ${scalar(e.ownership)}`,
     `    write: ${scalar(e.write)}`,
+    ...(e.identityProperties !== undefined && e.identityProperties.length > 0
+      ? [`    identity_properties: ${flowList(e.identityProperties)}`]
+      : []),
     ...propBlock(e.type, e.properties),
     ...docLine(e.doc),
   ];
