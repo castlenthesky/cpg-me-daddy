@@ -616,23 +616,36 @@ describe('the statement tier (decision 220)', () => {
   // (sprint L2b's report, item 1), now that the edges are stored.
   test('the CFG doc states readings 3.1 and 3.2 and decision 235.1', () => {
     const cfg = edgeSpec('CFG')?.doc ?? '';
+    // Round two (L2c review): the exact sentences, so a doc stating the opposite cannot pass.
     // 3.1: one copy of a finally body, left by every way it was entered, each keeping its kind.
-    expect(cfg).toMatch(
-      /A finally body is one set of nodes[^.]*every way it was entered[^.]*own kind/,
+    expect(cfg).toContain(
+      'A finally body is one set of nodes, left by every way it was entered (normal, exception, ' +
+        'return, break, continue), each edge out keeping its own kind (reading 3.1).',
     );
     // 3.2: after an except* handler's body, the next CATCH is tried too (the last one's goes outward).
-    expect(cfg).toMatch(/except\*[^.]*next CATCH/);
+    expect(cfg).toContain(
+      "After an except* handler's body, control also goes to the next CATCH, and after the last " +
+        "one's also outward, since every matching handler of a group runs (reading 3.2).",
+    );
     // 235.1: an except clause that names a type may raise, a literal one included.
-    expect(cfg).toMatch(/except clause that names a type may raise[^.]*literal/);
+    expect(cfg).toContain(
+      'An except clause that names a type may raise, a literal one included (decision 235.1).',
+    );
   });
 
   // L2a, controller decision 231: HAS_CALL has the CFG's may-semantics, and a call no statement runs has none.
   test('the HAS_CALL doc states decision 231: running the statement may evaluate the call', () => {
     const hasCall = edgeSpec('HAS_CALL')?.doc ?? '';
     expect(hasCall).toContain('decision 231');
-    expect(hasCall).toMatch(/an and\/or operand, a ternary arm or a comprehension counts/);
-    expect(hasCall).toMatch(/local variable annotation[^.]*has none/);
-    expect(hasCall).toMatch(/type alias value[^.]*has none/);
+    // Round two (L2c review, an L2a test): the exact sentences, so a doc stating the reverse cannot pass.
+    expect(hasCall).toContain(
+      'a call in an and/or operand, a ternary arm or a comprehension counts, though it may not run.',
+    );
+    expect(hasCall).toContain(
+      "A call in a lambda body, in a generator expression's lazy parts (past its first iterable), " +
+        'in a local variable annotation or in a type alias value or type parameter has none: no ' +
+        'statement runs it (known gaps).',
+    );
   });
 
   test('JUMP_TARGET, BLOCK and the expression tier stay out; SWITCH, DO, GOTO and ELSE are no control_structure_type (decision 220 (3))', () => {

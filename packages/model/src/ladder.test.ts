@@ -176,6 +176,19 @@ function ordinalProblems(nodeFacts: readonly Fact[], edgeFacts: readonly Fact[])
  * whose scope its id carries (METHOD_RETURN: the METHOD with the same scope and ordinal), and each
  * METHOD that CONTAINS anything has exactly one METHOD_RETURN.
  */
+const rangeOf = (f: Fact) => f.words.find((w) => w.startsWith('range='))?.slice('range='.length);
+
+/** A position as one comparable number: its line, then its column. */
+const position = (line: string | undefined, col: string | undefined) =>
+  Number(line) * 1_000_000 + Number(col);
+
+/** A `line:col-line:col` range as two comparable positions, or undefined. */
+function span(range: string | undefined): readonly [number, number] | undefined {
+  const m = /^(\d+):(\d+)-(\d+):(\d+)$/.exec(range ?? '');
+  if (m === null) return undefined;
+  return [position(m[1], m[2]), position(m[3], m[4])];
+}
+
 function containsProblems(nodeFacts: readonly Fact[], edgeFacts: readonly Fact[]): string[] {
   const problems: string[] = [];
   const contains = edgeFacts.filter((e) => e.words[0] === 'CONTAINS');
@@ -198,8 +211,35 @@ function containsProblems(nodeFacts: readonly Fact[], edgeFacts: readonly Fact[]
       ...repeat,
     });
     const from = contains.filter((e) => e.words[3] === id).map((e) => e.words[1]);
-    if (f.words[0] === 'METHOD_RETURN' ? from.join() !== method : from.length !== 1)
+    if (f.words[0] === 'METHOD_RETURN' ? from.join() !== method : from.length !== 1) {
       problems.push(`${f.at} ${id} must be CONTAINed once, by ${method}: got ${from.join(', ')}`);
+      continue;
+    }
+    // Round two (L2c review): the container is a METHOD of the node's own scope whose range holds the
+    // node (a repeated METHOD shares the scope, so the range tells them apart); an exit's range is its
+    // METHOD's.
+    const container = from[0] ?? '';
+    const owner = parseNodeId(container);
+    const methodFact = nodeFacts.find((x) => x.words[0] === 'METHOD' && x.words[1] === container);
+    const inner = span(rangeOf(f));
+    const outer = methodFact === undefined ? undefined : span(rangeOf(methodFact));
+    const holds =
+      f.words[0] === 'METHOD_RETURN'
+        ? rangeOf(f) === (methodFact && rangeOf(methodFact))
+        : inner !== undefined &&
+          outer !== undefined &&
+          inner[0] >= outer[0] &&
+          inner[1] <= outer[1];
+    if (
+      owner?.form !== 'scoped' ||
+      owner.kind !== 'METHOD' ||
+      owner.path !== parts.path ||
+      owner.scope.join('.') !== parts.scope.join('.') ||
+      !holds
+    )
+      problems.push(
+        `${f.at} ${id} is CONTAINed by ${container}, not a METHOD of its scope that holds it`,
+      );
   }
   const methods = new Set(contains.map((e) => e.words[1]));
   for (const method of methods) {
