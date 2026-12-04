@@ -3,7 +3,244 @@
 // admitted, parsed here, in the composition root, and handed to the chain's links as data
 // (`TsProjectConfig`, @cpg/resolve). No I/O: the walk and the watch hand over the bytes.
 import type { WorkspacePath } from '@cpg/model';
-import type { JsonValue, TsProjectConfig } from '@cpg/resolve';
+import type {
+  JsonValue,
+  PackageJsonFields,
+  TsConfigSettings,
+  TsConfigUnknown,
+  TsProjectConfig,
+} from '@cpg/resolve';
+import { compileMatcher } from './walker/glob';
+
+type JsonObject = { readonly [key: string]: JsonValue };
+type JsonRead = { readonly kind: 'object'; readonly value: JsonObject } | TsConfigUnknown;
+type MutablePackage = { -readonly [K in keyof PackageJsonFields]: PackageJsonFields[K] };
+type PathEntry = { pattern: string; substitutions: readonly string[] };
+type WorkspacePattern = { readonly negation: boolean; readonly body: string };
+interface Settings {
+  baseUrl?: string;
+  paths?: { declaring: string; entries: readonly PathEntry[] };
+  files?: readonly JsonValue[];
+  include?: readonly JsonValue[];
+}
+type ChainResult = { kind: 'settings'; settings: Settings } | TsConfigUnknown;
+interface ChainContext {
+  readonly rootPath: string;
+  readonly files: ReadonlyMap<string, string | undefined>;
+  readonly packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>;
+  readonly rawPackages: ReadonlyMap<string, JsonObject>;
+  readonly workspace: ReadonlyMap<string, string> | TsConfigUnknown;
+  readonly stack: Set<string>;
+}
+const CONFIG_DIR = '${configDir}';
+const WORKSPACES_BAD = 'package.json: workspaces is neither a list of strings nor { packages }';
+const unk = (reason: string): TsConfigUnknown => ({ kind: 'unknown', reason });
+const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+const dirOf = (path: string): string => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
+const isObject = (value: JsonValue | undefined): value is JsonObject =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+function joinInside(dir: string, rel: string): string | undefined {
+  const parts: string[] = [];
+  for (const seg of `${dir}/${rel}`.split('/')) {
+    if (seg === '..' && parts.pop() === undefined) return undefined;
+    if (seg !== '..' && seg !== '' && seg !== '.') parts.push(seg);
+  }
+  return parts.join('/');
+}
+function insideRoot(rootPath: string, absolute: string): string | undefined {
+  const prefix = `${rootPath}/`;
+  return absolute.startsWith(prefix) ? joinInside('', absolute.slice(prefix.length)) : undefined;
+}
+function strings(
+  value: JsonValue | undefined,
+  opts: { bare?: boolean; filled?: boolean; items?: boolean } = {},
+): readonly string[] | undefined {
+  if (opts.bare && typeof value === 'string') return value.length > 0 ? [value] : undefined;
+  if (!Array.isArray(value) || (opts.filled && value.length === 0)) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || (opts.items && item.length === 0)) return undefined;
+    out.push(item);
+  }
+  return out;
+}
+function readObject(path: string, files: ReadonlyMap<string, string | undefined>): JsonRead {
+  const text = files.get(path);
+  if (text === undefined) return unk(`${path}: could not be read as UTF-8 text`);
+  const parsed = parseJsonc(text);
+  if (parsed === undefined) return unk(`${path}: not valid JSON`);
+  if (!isObject(parsed)) return unk(`${path}: not a JSON object`);
+  return { kind: 'object', value: parsed };
+}
+function packageEntry(obj: JsonObject): PackageJsonFields {
+  const entry: MutablePackage = { kind: 'package' };
+  for (const key of ['name', 'types', 'typings', 'main'] as const) {
+    const value = obj[key];
+    if (typeof value === 'string') entry[key] = value;
+  }
+  if (obj.exports !== undefined) entry.exports = obj.exports;
+  if (obj.imports !== undefined) entry.imports = obj.imports;
+  return entry;
+}
+function workspaceBody(pattern: string): WorkspacePattern | undefined {
+  const negation = pattern.startsWith('!');
+  let body = negation ? pattern.slice(1) : pattern;
+  if (body.startsWith('./')) body = body.slice(2);
+  if (body.endsWith('/')) body = body.slice(0, -1);
+  if (body === '' || body.startsWith('/') || body.split('/').includes('..')) return undefined;
+  for (const ch of body) if ('{}[]()!\\'.includes(ch)) return undefined;
+  return { negation, body };
+}
+function workspacePatterns(declared: JsonValue | undefined): readonly string[] | undefined {
+  if (Array.isArray(declared)) return strings(declared);
+  if (isObject(declared)) return declared.packages === undefined ? [] : strings(declared.packages);
+  return declared === undefined ? [] : undefined;
+}
+
+function workspaceOf(
+  files: ReadonlyMap<string, string | undefined>,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+  rawRoot: JsonObject | undefined,
+  rootUnknown: TsConfigUnknown | undefined,
+): ReadonlyMap<string, string> | TsConfigUnknown {
+  if (!files.has('package.json')) return unk(NO_ROOT_PACKAGE_JSON);
+  if (rootUnknown !== undefined) return rootUnknown;
+  const patterns = workspacePatterns(rawRoot?.workspaces);
+  if (patterns === undefined) return unk(WORKSPACES_BAD);
+  const positive: string[] = [];
+  const negative: string[] = [];
+  for (const pattern of patterns) {
+    const parsed = workspaceBody(pattern);
+    if (parsed === undefined) return unk(`package.json: workspaces pattern ${pattern} is not read`);
+    (parsed.negation ? negative : positive).push(`/${parsed.body}`);
+  }
+  const includes = compileMatcher(positive);
+  const excludes = compileMatcher(negative);
+  const named = new Map<string, string>();
+  for (const path of files.keys()) {
+    if (path === 'package.json' || baseName(path) !== 'package.json') continue;
+    const dir = dirOf(path);
+    if (!includes.test(dir, true) || excludes.test(dir, true)) continue;
+    const entry = packageJsons.get(dir);
+    if (entry === undefined) continue;
+    if (entry.kind === 'unknown') return entry;
+    if (entry.name === undefined) continue;
+    const first = named.get(entry.name);
+    if (first !== undefined)
+      return unk(`two workspace packages are named ${entry.name}: ${first}, ${dir}`);
+    named.set(entry.name, dir);
+  }
+  return named;
+}
+
+function extendsTarget(file: string, spec: string, ctx: ChainContext): string | TsConfigUnknown {
+  const bad = (tail: string): TsConfigUnknown => unk(`${file}: extends ${spec}, ${tail}`);
+  const direct = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
+  let path: string;
+  if (direct) {
+    const joined = spec.startsWith('/')
+      ? insideRoot(ctx.rootPath, spec)
+      : joinInside(dirOf(file), spec);
+    if (joined === undefined) return bad('outside the workspace');
+    path = joined;
+  } else {
+    const cut = spec.startsWith('@') ? 2 : 1;
+    const name = spec.split('/').slice(0, cut).join('/');
+    const sub = spec.split('/').slice(cut).join('/');
+    const dir = ctx.workspace instanceof Map ? ctx.workspace.get(name) : undefined;
+    if (dir === undefined) return bad('a package the workspace does not hold');
+    const pkg = ctx.packageJsons.get(dir);
+    if (pkg?.kind === 'package' && pkg.exports !== undefined)
+      return bad('through exports, which the engine does not read');
+    const field = ctx.rawPackages.get(dir)?.tsconfig;
+    const rel = sub !== '' ? sub : typeof field === 'string' ? field : 'tsconfig.json';
+    const joined = joinInside(dir, rel);
+    if (joined === undefined) return bad('which the engine does not read');
+    path = joined;
+  }
+  if (ctx.files.has(path)) return path;
+  if (!path.endsWith('.json') && ctx.files.has(`${path}.json`)) return `${path}.json`;
+  return bad('which the engine does not read');
+}
+
+function substitutionProblem(sub: string): string | undefined {
+  if (sub.includes(CONFIG_DIR)) return `uses ${CONFIG_DIR}, which the engine does not read`;
+  if (sub.startsWith('/')) return 'is absolute, which the engine does not read';
+  return sub.split('*').length > 2 ? 'holds more than one *' : undefined;
+}
+function ownSettings(
+  file: string,
+  obj: JsonObject,
+  options: JsonObject,
+  rootPath: string,
+): ChainResult {
+  const bad = (detail: string): TsConfigUnknown => unk(`${file}: ${detail}`);
+  const dir = dirOf(file);
+  const settings: Settings = {};
+  const baseRaw = options.baseUrl;
+  if (typeof baseRaw === 'string') {
+    if (baseRaw.includes(CONFIG_DIR))
+      return bad(`baseUrl uses ${CONFIG_DIR}, which the engine does not read`);
+    const baseUrl = baseRaw.startsWith('/')
+      ? insideRoot(rootPath, baseRaw)
+      : joinInside(dir, baseRaw);
+    if (baseUrl === undefined) return bad('baseUrl lies outside the workspace');
+    settings.baseUrl = baseUrl;
+  } else if (baseRaw !== undefined) return bad('baseUrl is not a string');
+  const pathsRaw = options.paths;
+  if (pathsRaw !== undefined) {
+    if (!isObject(pathsRaw)) return bad('paths is not an object');
+    const entries: PathEntry[] = [];
+    for (const pattern of Object.keys(pathsRaw)) {
+      if (pattern.split('*').length > 2)
+        return bad(`paths pattern ${pattern} holds more than one *`);
+      const subs = strings(pathsRaw[pattern], { filled: true });
+      if (subs === undefined) return bad(`paths ${pattern} is not a non-empty list of strings`);
+      for (const sub of subs) {
+        const problem = substitutionProblem(sub);
+        if (problem !== undefined) return bad(`paths ${pattern} substitution ${sub} ${problem}`);
+      }
+      entries.push({ pattern, substitutions: subs });
+    }
+    settings.paths = { declaring: dir, entries };
+  }
+  if (Array.isArray(obj.files)) settings.files = obj.files;
+  if (Array.isArray(obj.include)) settings.include = obj.include;
+  return { kind: 'settings', settings };
+}
+
+function chain(file: string, ctx: ChainContext): ChainResult {
+  if (ctx.stack.has(file)) return unk(`${file}: extends cycle`);
+  ctx.stack.add(file);
+  try {
+    const read = readObject(file, ctx.files);
+    if (read.kind === 'unknown') return read;
+    const obj = read.value;
+    const compilerOptions = obj.compilerOptions === undefined ? {} : obj.compilerOptions;
+    if (!isObject(compilerOptions)) return unk(`${file}: compilerOptions is not an object`);
+    const layers: Settings[] = [];
+    const extend = obj.extends;
+    if (extend !== undefined) {
+      const list = strings(extend, { bare: true, items: true });
+      if (list === undefined) return unk(`${file}: extends is not a string or a list of strings`);
+      for (const spec of list) {
+        const target = extendsTarget(file, spec, ctx);
+        if (typeof target !== 'string') return target;
+        const base = chain(target, ctx);
+        if (base.kind === 'unknown') return base;
+        layers.push(base.settings);
+      }
+    }
+    const own = ownSettings(file, obj, compilerOptions, ctx.rootPath);
+    if (own.kind === 'unknown') return own;
+    layers.push(own.settings);
+    const settings: Settings = {};
+    for (const layer of layers) Object.assign(settings, layer);
+    return { kind: 'settings', settings };
+  } finally {
+    ctx.stack.delete(file);
+  }
+}
 
 /**
  * Whether the walk's file at `path` is configuration the engine reads: its last segment is
@@ -11,7 +248,8 @@ import type { JsonValue, TsProjectConfig } from '@cpg/resolve';
  * `tsconfig.base.json`, `tsconfig-build.json`).
  */
 export function isTsProjectFile(path: WorkspacePath): boolean {
-  throw new Error(`SEAT: isTsProjectFile(${path}) is sprint 87 part 1's`);
+  const name = baseName(path);
+  return name === 'package.json' || (name.startsWith('tsconfig') && name.endsWith('.json'));
 }
 
 /**
@@ -19,7 +257,11 @@ export function isTsProjectFile(path: WorkspacePath): boolean {
  * valid UTF-8.
  */
 export function decodeConfigText(bytes: Uint8Array): string | undefined {
-  throw new Error(`SEAT: decodeConfigText(${String(bytes.length)} bytes) is sprint 87 part 1's`);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -29,7 +271,46 @@ export function decodeConfigText(bytes: Uint8Array): string | undefined {
  * `JSON.parse`d. `undefined` when that fails or a block comment is not closed. No other leniency.
  */
 export function parseJsonc(text: string): JsonValue | undefined {
-  throw new Error(`SEAT: parseJsonc(${String(text.length)} chars) is sprint 87 part 1's`);
+  let out = '';
+  let commaAt: number | undefined;
+  for (let i = 0; i < text.length;) {
+    const c = text.charAt(i);
+    const d = text.charAt(i + 1);
+    if (c === '"') {
+      commaAt = undefined;
+      const start = i;
+      i += 1;
+      while (i < text.length && text.charAt(i) !== '"') i += text.charAt(i) === '\\' ? 2 : 1;
+      if (i < text.length) i += 1;
+      out += text.slice(start, i);
+      continue;
+    }
+    if (c === '/' && (d === '/' || d === '*')) {
+      if (d === '*') {
+        const end = text.indexOf('*/', i + 2);
+        if (end === -1) return undefined;
+        i = end + 2;
+      } else {
+        const nl = text.indexOf('\n', i + 2);
+        i = nl === -1 ? text.length : nl;
+      }
+      out += ' ';
+      continue;
+    }
+    if (c === ',') commaAt = out.length;
+    else if (c === '}' || c === ']') {
+      if (commaAt !== undefined) out = `${out.slice(0, commaAt)} ${out.slice(commaAt + 1)}`;
+      commaAt = undefined;
+    } else if (!' \t\n\r'.includes(c)) commaAt = undefined;
+    out += c;
+    i += 1;
+  }
+  try {
+    const value: JsonValue = JSON.parse(out);
+    return value;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -110,9 +391,63 @@ export function buildTsProject(
   texts: ReadonlyMap<WorkspacePath, string | undefined>,
   rootPath: string,
 ): TsProjectConfig {
-  throw new Error(
-    `SEAT: buildTsProject(${String(texts.size)} files under ${rootPath}) is sprint 87 part 1's`,
+  const files = new Map<string, string | undefined>();
+  for (const [path, text] of texts) files.set(path, text);
+  const packageJsons = new Map<string, PackageJsonFields | TsConfigUnknown>();
+  const rawPackages = new Map<string, JsonObject>();
+  for (const path of files.keys()) {
+    if (baseName(path) !== 'package.json') continue;
+    const dir = dirOf(path);
+    const read = readObject(path, files);
+    if (read.kind === 'unknown') packageJsons.set(dir, read);
+    else {
+      rawPackages.set(dir, read.value);
+      packageJsons.set(dir, packageEntry(read.value));
+    }
+  }
+  const root = packageJsons.get('');
+  const workspace = workspaceOf(
+    files,
+    packageJsons,
+    rawPackages.get(''),
+    root?.kind === 'unknown' ? root : undefined,
   );
+  const ctx: ChainContext = {
+    rootPath,
+    files,
+    packageJsons,
+    rawPackages,
+    workspace,
+    stack: new Set(),
+  };
+  const tsconfigs = new Map<string, TsConfigSettings | TsConfigUnknown>();
+  for (const path of files.keys()) {
+    if (baseName(path) !== 'tsconfig.json') continue;
+    ctx.stack.clear();
+    const result = chain(path, ctx);
+    const dir = dirOf(path);
+    if (result.kind === 'unknown') {
+      tsconfigs.set(dir, result);
+      continue;
+    }
+    const { baseUrl, paths, include, files: kept } = result.settings;
+    const governsNone =
+      (include?.length === 0 && (kept === undefined || kept.length === 0)) ||
+      (include === undefined && kept?.length === 0);
+    tsconfigs.set(
+      dir,
+      governsNone
+        ? unk(`${path}: governs no file (files and include empty)`)
+        : {
+            kind: 'tsconfig',
+            ...(baseUrl !== undefined ? { baseUrl } : {}),
+            ...(paths !== undefined
+              ? { paths: { base: baseUrl ?? paths.declaring, entries: paths.entries } }
+              : {}),
+          },
+    );
+  }
+  return { tsconfigs, packageJsons, workspacePackages: workspace };
 }
 
 /**
@@ -121,7 +456,16 @@ export function buildTsProject(
  * reason already said is not said again. Each is `ts config: <reason>`.
  */
 export function tsProjectWarnings(project: TsProjectConfig): readonly string[] {
-  throw new Error(
-    `SEAT: tsProjectWarnings(${String(project.tsconfigs.size)} tsconfigs) is sprint 87 part 1's`,
-  );
+  const reasons: string[] = [];
+  for (const entry of project.packageJsons.values()) {
+    if (entry.kind === 'unknown') reasons.push(entry.reason);
+  }
+  const workspace = project.workspacePackages;
+  if ('reason' in workspace && workspace.reason !== NO_ROOT_PACKAGE_JSON) {
+    reasons.push(workspace.reason);
+  }
+  for (const entry of project.tsconfigs.values()) {
+    if (entry.kind === 'unknown') reasons.push(entry.reason);
+  }
+  return [...new Set(reasons)].map((reason) => `ts config: ${reason}`);
 }

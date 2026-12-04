@@ -275,7 +275,13 @@ export async function runResolvePass(
         ? autoSourceRoots(set.files.keys())
         : options.sourceRoots.filter(isWorkspacePath);
 
-    chain = new ChainResolver(options.createLinks({ sourceRoots }));
+    chain = new ChainResolver(
+      options.createLinks(
+        options.tsProject === undefined
+          ? { sourceRoots }
+          : { sourceRoots, tsProject: options.tsProject },
+      ),
+    );
     await chain.open({
       rootPath: options.rootPath,
       definitions: createDefinitionLookup(set),

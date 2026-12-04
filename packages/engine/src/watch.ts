@@ -51,6 +51,7 @@ import type {
   WatchRequest,
 } from './port';
 import type { ResolvePassOutcome } from './resolve-pass';
+import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { createAdmission } from './walker/admission';
 import { filesystemTier } from './walker/filesystem-tier';
 import type { WalkedDirectory, WalkedFile, WalkResult } from './walker/walker';
@@ -904,6 +905,8 @@ export async function runWatch(
         const heldCode = new HeldCode(indexRun.heldCode);
         const heldFiles = new Map<WorkspacePath, HeldFile>(indexRun.heldFiles);
         let heldBatches: ReadonlyMap<WorkspacePath, ResolveBatch> = new Map(indexRun.resolved);
+        let heldConfigTexts = new Map(indexRun.configTexts);
+        let heldTsProject = buildTsProject(heldConfigTexts, req.config.root);
         const reported = new Set<string>(indexRun.reportedFailures);
         let graphSeq = 0;
         const { report } = indexRun;
@@ -934,6 +937,10 @@ export async function runWatch(
             }[] = [];
             let resolveOutcome: ResolvePassOutcome | undefined;
             let lastCodeSeq: number | undefined;
+            let changedConfig = false;
+            let batchTsProject = heldTsProject;
+            let nextConfigTexts: ReadonlyMap<WorkspacePath, string | undefined> = heldConfigTexts;
+            let configWarnings: readonly string[] = [];
 
             const addReceipt = (receipt: WriteReceipt): void => {
               nodesWritten += receipt.nodesWritten;
@@ -1009,7 +1016,48 @@ export async function runWatch(
                 extracted.push({ change: entry.change, path: change.path, file: result.file });
               }
 
-              if (deletedFiles.length > 0 || extracted.length > 0) {
+              const texts = new Map(heldConfigTexts);
+              for (const change of batch.changes) {
+                if (stop !== undefined) return;
+                const dropAt =
+                  change.kind === 'deleted'
+                    ? change.path
+                    : change.kind === 'moved'
+                      ? change.fromPath
+                      : undefined;
+                if (dropAt !== undefined) {
+                  for (const key of texts.keys()) {
+                    if (key === dropAt || key.startsWith(`${dropAt}/`)) {
+                      texts.delete(key);
+                      changedConfig = true;
+                    }
+                  }
+                }
+                if (
+                  (change.kind === 'created' ||
+                    change.kind === 'changed' ||
+                    change.kind === 'moved') &&
+                  change.entry === 'file' &&
+                  isTsProjectFile(change.path)
+                ) {
+                  let text: string | undefined;
+                  try {
+                    text = decodeConfigText(await probe.read(change.path));
+                  } catch {
+                    text = undefined;
+                  }
+                  if (stop !== undefined) return;
+                  texts.set(change.path, text);
+                  changedConfig = true;
+                }
+              }
+              if (changedConfig) {
+                nextConfigTexts = texts;
+                batchTsProject = buildTsProject(texts, req.config.root);
+                configWarnings = tsProjectWarnings(batchTsProject);
+              }
+
+              if (deletedFiles.length > 0 || extracted.length > 0 || changedConfig) {
                 const files = new Map<WorkspacePath, ExtractedFile | HeldFile>(heldFiles);
                 for (const file of deletedFiles) {
                   files.delete(file);
@@ -1023,8 +1071,7 @@ export async function runWatch(
                   [...files.values()],
                   heldBatches,
                   toResolve,
-                  // SEAT (RED, sprint 87 part 1): the watch holds no configuration yet.
-                  { tsconfigs: new Map(), packageJsons: new Map(), workspacePackages: new Map() },
+                  batchTsProject,
                 );
                 if (stop !== undefined) return;
                 if (resolveOutcome.kind === 'failed') {
@@ -1100,10 +1147,17 @@ export async function runWatch(
               for (const entry of extracted) {
                 heldFiles.set(entry.path, compactFile(entry.file));
               }
+              if (changedConfig) {
+                heldConfigTexts = new Map(nextConfigTexts);
+                heldTsProject = batchTsProject;
+              }
               if (resolveOutcome !== undefined && lastCodeSeq !== undefined) {
                 heldBatches =
                   resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
                 deps.recordResolve(resolveOutcome, lastCodeSeq);
+              } else if (resolveOutcome !== undefined) {
+                heldBatches =
+                  resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
               }
             };
 
@@ -1113,6 +1167,9 @@ export async function runWatch(
                 emit({ kind: 'warning', message }, at);
               }
               for (const message of noModuleWarnings) {
+                emit({ kind: 'warning', message }, at);
+              }
+              for (const message of configWarnings) {
                 emit({ kind: 'warning', message }, at);
               }
               for (const message of resolveWarnings) {

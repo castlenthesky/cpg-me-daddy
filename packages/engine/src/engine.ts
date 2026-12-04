@@ -87,6 +87,7 @@ import {
   type ResolverOptions,
   type SourceRootsSetting,
 } from './resolve-pass';
+import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { verifyStore, type ResolveRecord, type VerifySource } from './verify';
 import { filesystemTier, type FilesystemTier } from './walker/filesystem-tier';
 import { walkWorkspace, type WalkedFile, type WalkResult } from './walker/walker';
@@ -432,6 +433,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     }
     const start = performance.now();
     const codeResults: CodeTierEntry[] = [];
+    const configTexts = new Map<WorkspacePath, string | undefined>();
     const walkResult = await walkWorkspace({
       root: req.config.root,
       languageOf,
@@ -441,6 +443,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         ? { maxFileSizeBytes: req.config.maxFileSizeBytes }
         : {}),
       onFile: async (file, bytes) => {
+        if (isTsProjectFile(file.path)) configTexts.set(file.path, decodeConfigText(bytes));
         if (signal.aborted || file.language === null || !codeTier.covers(file.language)) {
           return;
         }
@@ -521,6 +524,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       };
     }
 
+    const tsProject = buildTsProject(configTexts, req.config.root);
+    warnings.push(...tsProjectWarnings(tsProject));
+
     const extractedFiles: ExtractedFile[] = [];
     for (const entry of codeResults) {
       if (entry.result.kind === 'extracted') {
@@ -531,6 +537,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const pass = await runResolvePass(extractedFiles, {
       rootPath: req.config.root,
       sourceRoots,
+      tsProject,
       createLinks,
     });
     if (pass.kind === 'failed') {
@@ -675,8 +682,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       reportedFailures,
       heldFiles,
       resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
-      // SEAT (RED, sprint 87 part 1): the walk's configuration is not captured yet.
-      configTexts: new Map(),
+      configTexts,
     };
   }
 
