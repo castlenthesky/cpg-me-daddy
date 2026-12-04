@@ -309,7 +309,12 @@ export async function runResolvePass(
         if (importSites.length === 0) {
           batch = heldBatch;
         } else {
-          const probe = await chain.resolve(path, importSites);
+          const probeSites = file.refSites.filter(
+            (site) =>
+              site.kind === 'import' ||
+              ((site.kind === 'call' || site.kind === 'base') && site.nameParts.length > 1),
+          );
+          const probe = await chain.resolve(path, probeSites);
           if (probeMatchesHeld(probe, heldBatch)) {
             batch = heldBatch;
           } else {

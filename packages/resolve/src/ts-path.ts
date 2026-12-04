@@ -643,7 +643,7 @@ export class TsPathResolver implements Resolver {
   readonly precision = 'syntactic';
   readonly capabilities: ResolverCapabilities = {
     extensions: ['.ts', '.tsx', '.mts', '.cts'],
-    kinds: ['import'],
+    kinds: ['call', 'import', 'base'],
     host: 'headless',
     maxConcurrentFiles: Number.POSITIVE_INFINITY,
   };
@@ -720,17 +720,129 @@ export class TsPathResolver implements Resolver {
     return this.resolveBinding(filePath, ref, binding, definitions, 0);
   }
 
-  /**
-   * SEAT (U6c.2-ts, sprint 88b): REFERENCE (class doc) for a `call` or `base` site of `_filePath`.
-   * Until it is implemented it answers as ts-path did before this unit: unresolved `no-resolver`.
-   */
+  /** REAL: REFERENCE (class doc) for a `call` or `base` site. */
   private resolveReference(
-    _filePath: WorkspacePath,
+    filePath: WorkspacePath,
     ref: RefSite,
-    _definitions: DefinitionLookup,
+    definitions: DefinitionLookup,
   ): Resolution {
-    // SEAT
-    return unresolved(ref, this.id, 'no-resolver');
+    if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
+    const parts = ref.nameParts;
+    if (parts.length === 0) return unresolved(ref, this.id, 'no-definition');
+    const head = parts[0];
+    if (head === undefined) return unresolved(ref, this.id, 'no-definition');
+    if (parts.length === 1 && head === 'super') return unresolved(ref, this.id, 'receiver-unknown');
+    if (ref.boundLocally === true) {
+      return unresolved(ref, this.id, parts.length === 1 ? 'no-definition' : 'receiver-unknown');
+    }
+    if (parts.length > 2) return unresolved(ref, this.id, 'receiver-unknown');
+    const member = parts[1];
+    const answer =
+      parts.length === 1
+        ? this.resolveOneName(filePath, head, ref, definitions)
+        : member === undefined
+          ? unresolved(ref, this.id, 'receiver-unknown')
+          : this.resolveTwoNames(filePath, head, member, ref, definitions);
+    return this.typeDeclBase(ref, answer);
+  }
+
+  /** REFERENCE rule 6: one name part, the file's own definer or its one plain binding. */
+  private resolveOneName(
+    filePath: WorkspacePath,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    const defined = definitions.symbolNamed(filePath, name);
+    const plain = this.plainLocals(filePath, name, definitions);
+    if (defined !== undefined) {
+      const named = definitions.symbolsNamed?.(filePath, name);
+      const sole = named !== undefined && named.length === 1 && named[0] === defined;
+      if (plain.length === 0 && sole) {
+        return {
+          refId: ref.id,
+          status: 'resolved',
+          target: { fqn: defined, filePath },
+          resolvedBy: this.id,
+          confidence: 0.9,
+        };
+      }
+      return unresolved(ref, this.id, 'no-definition');
+    }
+    const [only, extra] = plain;
+    if (only !== undefined && extra === undefined) {
+      return this.readAnswer(ref, this.resolveBinding(filePath, ref, only, definitions, 0));
+    }
+    return unresolved(ref, this.id, 'no-definition');
+  }
+
+  /** REFERENCE rule 7: `NS.N` through one whole-module binding of NS. */
+  private resolveTwoNames(
+    filePath: WorkspacePath,
+    namespace: string,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    const plain = this.plainLocals(filePath, namespace, definitions);
+    const [only, extra] = plain;
+    if (
+      definitions.symbolNamed(filePath, namespace) !== undefined ||
+      only === undefined ||
+      extra !== undefined ||
+      only.imported !== undefined
+    ) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
+    const found = findModule(filePath, only.module, definitions, this.tsProject);
+    if (found.kind === 'external') return this.externalAnswer(ref, found.builtin);
+    if (found.kind !== 'found') return unresolved(ref, this.id, 'no-definition');
+    return this.readAnswer(ref, this.resolveName(found.file, name, ref, definitions, 0));
+  }
+
+  /** A's reading in REFERENCE rule 6: resolved at 0.8, external as it is, else no-definition. */
+  private readAnswer(ref: RefSite, answer: Resolution): Resolution {
+    if (answer.status === 'external') return answer;
+    if (answer.status === 'resolved') {
+      return {
+        refId: ref.id,
+        status: 'resolved',
+        ...(answer.target === undefined ? {} : { target: answer.target }),
+        resolvedBy: this.id,
+        confidence: 0.8,
+      };
+    }
+    return unresolved(ref, this.id, 'no-definition');
+  }
+
+  /** REFERENCE rule 8: a base resolved to an fqn that does not end `#` is receiver-unknown. */
+  private typeDeclBase(ref: RefSite, answer: Resolution): Resolution {
+    const fqn = answer.status === 'resolved' ? answer.target?.fqn : undefined;
+    if (ref.kind === 'base' && fqn !== undefined && !fqn.endsWith('#')) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
+    return answer;
+  }
+
+  private plainLocals(
+    filePath: WorkspacePath,
+    name: string,
+    definitions: DefinitionLookup,
+  ): readonly ImportBindingRef[] {
+    return definitions
+      .importBindings(filePath)
+      .filter((binding) => isPlainBinding(binding) && binding.local === name);
+  }
+
+  /** An import's external answer: no target, confidence 0.6, reason `builtin` when builtin. */
+  private externalAnswer(ref: RefSite, builtin: boolean): Resolution {
+    return {
+      refId: ref.id,
+      status: 'external',
+      resolvedBy: this.id,
+      confidence: 0.6,
+      ...(builtin ? { reason: 'builtin' as const } : {}),
+    };
   }
 
   private resolveBinding(
@@ -741,15 +853,7 @@ export class TsPathResolver implements Resolver {
     hops: number,
   ): Resolution {
     const found = findModule(fromFile, binding.module, definitions, this.tsProject);
-    if (found.kind === 'external') {
-      return {
-        refId: ref.id,
-        status: 'external',
-        resolvedBy: this.id,
-        confidence: 0.6,
-        ...(found.builtin ? { reason: 'builtin' as const } : {}),
-      };
-    }
+    if (found.kind === 'external') return this.externalAnswer(ref, found.builtin);
     if (found.kind === 'bare' || found.kind === 'non-code') {
       return unresolved(ref, this.id, hops === 0 ? 'no-resolver' : 'no-definition');
     }
