@@ -464,6 +464,55 @@ describe('attachGraph: falkor', () => {
   });
 });
 
+describe('attachGraph: close() (sabotage #74, #89, #94)', () => {
+  it('resolves only after the session has finished closing', async () => {
+    const fake = new FakeEngine();
+    fake.connect = () =>
+      Promise.resolve({
+        target: { host: 'h', port: 1, graph: 'g' },
+        close: () =>
+          new Promise<void>((resolve) => {
+            setTimeout(() => {
+              fake.calls.push('close');
+              resolve();
+            }, 30);
+          }),
+      });
+    const h = await attach(FALKOR, fake);
+    await vi.waitFor(() => {
+      expect(h.source.status().state).toBe('ready');
+    });
+    await h.source.close();
+    expect(fake.calls).toEqual(['connect-read', 'close']);
+  });
+
+  it('builds no engine and connects nothing when it comes before the config is read', async () => {
+    const h = await attach(FALKOR);
+    await h.source.close();
+    expect(h.fake.configs).toEqual([]);
+    expect(h.fake.calls).toEqual([]);
+    expect(h.source.status().state).toBe('starting');
+  });
+
+  it('reports nothing that fails after it: the state stays and no error is logged', async () => {
+    const fake = new FakeEngine();
+    let fail: ((e: Error) => void) | undefined;
+    fake.connect = () =>
+      new Promise<EngineSession>((_resolve, reject) => {
+        fail = reject;
+      });
+    const h = await attach(FALKOR, fake);
+    await vi.waitFor(() => {
+      expect(fake.calls).toEqual(['connect-read']);
+    });
+    const closing = h.source.close();
+    fail?.(new Error('refused late'));
+    await closing;
+    expect(h.source.status()).toMatchObject({ state: 'starting', error: null });
+    expect(h.lines.some((l) => l.includes('refused late'))).toBe(false);
+  });
+});
+
 describe('attachGraph: failures never end anything but the attach', () => {
   it("is error with an EngineError's message as it is (it already carries the remedy)", async () => {
     const fake = new FakeEngine();

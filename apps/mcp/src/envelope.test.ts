@@ -41,6 +41,10 @@ describe('answerEnvelope', () => {
     });
   });
 
+  it('is partial on a ready graph naming exactly one stale node (sabotage #33)', () => {
+    expect(answerEnvelope('ready', {}, ['only']).partial).toBe(true);
+  });
+
   it('does not keep the caller array (a later push leaves the envelope as it was)', () => {
     const stale = ['n1'];
     const env = answerEnvelope('ready', {}, stale);

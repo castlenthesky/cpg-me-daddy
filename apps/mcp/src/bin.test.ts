@@ -451,10 +451,15 @@ describe('cpg-mcp: graph_status against the engine (layered fixtures)', () => {
       const ws = await workspace({}, fixture);
       const expected = await enginePayload(ws);
       expect(expected.nodes.length).toBeGreaterThan(0);
+      const spawned = Date.now();
       const client = await sdk(['--workspace', ws], 'legacy');
       const env = await readyStatus(client);
       expect(env['partial']).toBe(false);
       const result = env['result'];
+      // updated_at is the wall clock when the graph became ready (sabotage main #15).
+      const updated = Date.parse(String(isRecord(result) ? result['updated_at'] : ''));
+      expect(updated).toBeGreaterThanOrEqual(spawned);
+      expect(updated).toBeLessThanOrEqual(Date.now());
       expect(isRecord(result) ? result['counts'] : undefined).toStrictEqual({
         nodes: expected.nodes.length,
         edges: expected.edges.length,
