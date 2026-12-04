@@ -730,7 +730,8 @@ function readModuleExportStatement(stmt: SyntaxNode): readonly ModuleExport[] | 
  * - `export default <declaration>` (decorators and comments before `default` aside):
  *   `{ name: 'default', local: n }`, `n` the one name it declares; `export default <identifier>;`:
  *   `{ name: 'default', local: <identifier> }`; any other default value (an anonymous function or
- *   class, a parenthesised or member expression, a literal): `{ name: 'default' }`, no `local`.
+ *   class, a parenthesised or member expression, a literal): `{ name: 'default' }`, no `local`; a
+ *   value the grammar left MISSING (`export default ;`) makes the statement unreadable.
  * - `export { a, b as c, d as default }` (`export type { ... }` and inline `type` alike):
  *   `{ name: alias ?? name, local: name }` per specifier, a string alias read as its content;
  *   `export {}` gives none. A specifier whose local name is not an identifier makes the statement
@@ -850,13 +851,16 @@ function wholeModuleBinding(
   };
 }
 
+/** The `as` keyword as a whole first token (`asserts` and `async` are other tokens). */
+const AS_KEYWORD_FIRST = /^as(?![\w$])/;
+
+/** An ERROR whose first token is the `as` keyword: its text before its first named child starts with it. */
 function isDanglingAsError(node: SyntaxNode | undefined): boolean {
-  return (
-    node !== undefined &&
-    node.type === 'ERROR' &&
-    node.namedChildren.length === 0 &&
-    node.text === 'as'
-  );
+  if (node?.type !== 'ERROR') return false;
+  const first = node.namedChildren[0];
+  const lead =
+    first === undefined ? node.text : node.text.slice(0, first.startIndex - node.startIndex);
+  return AS_KEYWORD_FIRST.test(lead);
 }
 
 function readSpecifiers(
@@ -901,10 +905,11 @@ function isEmptyBraces(node: SyntaxNode): boolean {
  *   module string, `nameParts: [module]`; `export * from` is `{ imported: '*', local: '*' }` at the
  *   module string, `nameParts: ['*']`. An ERROR in a clause is no binding; a specifier holding an
  *   ERROR, or whose name or alias is empty (MISSING) or unreadable, is no binding; sibling
- *   specifiers keep theirs. An `export_specifier` whose next non-comment sibling is an ERROR holding
- *   only the `as` keyword (`export { a as } from 'm'`: the grammar keeps `a` intact and leaves the
- *   `as` beside it, so the exported name is cut off) is no binding either (controller decision
- *   204.2); an ERROR holding anything else beside a specifier leaves that specifier its binding.
+ *   specifiers keep theirs. An `export_specifier` whose next non-comment sibling is an ERROR that
+ *   begins with the `as` keyword (`export { a as } from 'm'`, `export { a as ; } from 'm'`: the
+ *   grammar keeps `a` intact and leaves the `as` beside it, so the exported name is cut off) is no
+ *   binding either (controller decision 204.2); an ERROR that begins with anything else (a name, a
+ *   punctuation token) beside a specifier leaves that specifier its binding.
  * - `importedNames`: each binding's imported name, in order (a whole-module binding adds none).
  *   `alias`: only when there is exactly one binding and it was written with `as` (`b as c`, `* as
  *   ns`, `export * as ns`); a default import and `import x = require` have none.
