@@ -22,27 +22,53 @@ export interface Envelope {
   readonly error?: { readonly code: EnvelopeErrorCode; readonly message: string };
 }
 
+/** Each id once, in first-named order. A new array: the caller's list is not kept. */
+function unique(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
 /**
  * The envelope of a whole answer: `stale` deduplicated in first-named order, not truncated, cursor
  * null, `partial` by its rule.
  */
-// SEAT
+// REAL
 export function answerEnvelope(
   status: GraphState,
   result: unknown,
   stale: readonly string[],
 ): Envelope {
-  void [status, result, stale];
-  throw new Error('SEAT: answerEnvelope (U10.1.1)');
+  const staleNodes = unique(stale);
+  return {
+    status,
+    partial: status !== 'ready' || staleNodes.length > 0,
+    stale_nodes: staleNodes,
+    truncated: false,
+    cursor: null,
+    result,
+  };
 }
 
 /** The envelope of a failure: `partial` true, no stale nodes, not truncated, `result` null. */
-// SEAT
+// REAL
 export function errorEnvelope(
   status: GraphState,
   code: EnvelopeErrorCode,
   message: string,
 ): Envelope {
-  void [status, code, message];
-  throw new Error('SEAT: errorEnvelope (U10.1.1)');
+  return {
+    status,
+    partial: true,
+    stale_nodes: [],
+    truncated: false,
+    cursor: null,
+    result: null,
+    error: { code, message },
+  };
 }

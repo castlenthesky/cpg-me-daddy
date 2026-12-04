@@ -21,6 +21,33 @@ export interface LoadedConfig {
   readonly warnings: readonly string[];
 }
 
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The nearest config file at `dir` or an ancestor, stopping at (and not above) a directory holding `.git`. */
+async function discoverConfigFile(dir: string): Promise<string | null> {
+  const candidate = join(dir, CONFIG_FILE_NAME);
+  if (await isFile(candidate)) return candidate;
+  if (await exists(join(dir, '.git'))) return null;
+  const parent = dirname(dir);
+  if (parent === dir) return null;
+  return discoverConfigFile(parent);
+}
+
 /**
  * The resolved config of `workspace` (absolute). Layers: the root as a flag layer (`--workspace`),
  * the file's, then the defaults. The file is `configFile` when given, else the nearest
@@ -28,12 +55,31 @@ export interface LoadedConfig {
  * `.git`; finding one never moves the root (C-CLI workspace_root). Rejects with a ConfigError when
  * the file cannot be read (naming its path) or when parseConfigFile/resolveConfig refuse it.
  */
-// SEAT
+// REAL
 export async function loadConfig(
   workspace: string,
   configFile: string | undefined,
 ): Promise<LoadedConfig> {
-  void [lstat, readFile, stat, dirname, join, CONFIG_FILE_NAME, ConfigError, configFileLayer];
-  void [parseConfigFile, resolveConfig, toCpgConfigInput, workspace, configFile];
-  return Promise.reject(new Error('SEAT: loadConfig (U10.1.1)'));
+  const file = configFile ?? (await discoverConfigFile(workspace));
+  let built: ReturnType<typeof configFileLayer> | undefined;
+  if (file !== null) {
+    let text: string;
+    try {
+      text = await readFile(file, 'utf8');
+    } catch (e: unknown) {
+      const detail = e instanceof Error ? e.message : String(e);
+      throw new ConfigError('', 'file', file, `${file}: cannot read config file: ${detail}`);
+    }
+    built = configFileLayer(parseConfigFile(text, file), file, { vscodeHost: false });
+  }
+
+  const resolved = resolveConfig([
+    { layer: 'flag', source: '--workspace', values: { root: workspace } },
+    ...(built === undefined ? [] : [built.layer]),
+  ]);
+  return {
+    config: toCpgConfigInput(resolved),
+    file,
+    warnings: built === undefined ? [] : built.warnings,
+  };
 }

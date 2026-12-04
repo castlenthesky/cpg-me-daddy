@@ -5,8 +5,9 @@ import { McpServer } from '@modelcontextprotocol/server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { graphStatus } from './answers';
+import { errorEnvelope } from './envelope';
 import type { Envelope } from './envelope';
-import type { GraphSource } from './graph-source';
+import type { GraphSource, GraphState } from './graph-source';
 
 /** AM-3: never more than 12 tools (Cursor drops past ~40 across servers; OpenAI advises < 20). */
 export const MAX_TOOLS = 12;
@@ -22,11 +23,29 @@ export const TOOLS = [
   },
 ] as const;
 
+const ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+/** Each tool's body, by name: a tool in TOOLS without one does not compile. */
+const ANSWERS: Record<(typeof TOOLS)[number]['name'], (source: GraphSource) => Promise<Envelope>> =
+  {
+    graph_status: graphStatus,
+  };
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** One envelope as a tool result: its JSON the one text content, isError exactly with an error. */
-// SEAT
+// REAL
 export function toolResult(envelope: Envelope): CallToolResult {
-  void envelope;
-  throw new Error('SEAT: toolResult (U10.1.1)');
+  const content = [{ type: 'text' as const, text: JSON.stringify(envelope) }];
+  if (envelope.error === undefined) return { content };
+  return { content, isError: true };
 }
 
 /**
@@ -35,8 +54,32 @@ export function toolResult(envelope: Envelope): CallToolResult {
  * never throws: a rejection becomes a `read-failed` envelope with the error's message, under the
  * source's state.
  */
-// SEAT
+// REAL
 export function buildServer(source: GraphSource, version: string): McpServer {
-  void [McpServer, graphStatus, source, version];
-  throw new Error('SEAT: buildServer (U10.1.1)');
+  const server = new McpServer({ name: 'cpg', version });
+  for (const tool of TOOLS) {
+    server.registerTool(
+      tool.name,
+      {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        annotations: ANNOTATIONS,
+      },
+      async () => {
+        try {
+          return toolResult(await ANSWERS[tool.name](source));
+        } catch (error: unknown) {
+          let state: GraphState = 'error';
+          try {
+            state = source.status().state;
+          } catch {
+            // The state itself cannot be read: report the failure as `error`.
+          }
+          return toolResult(errorEnvelope(state, 'read-failed', messageOf(error)));
+        }
+      },
+    );
+  }
+  return server;
 }

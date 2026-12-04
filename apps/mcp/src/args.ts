@@ -27,6 +27,25 @@ export const USAGE = [
   '  --version          print the version and exit',
 ].join('\n');
 
+const VALUE_FLAGS = ['--workspace', '--config'] as const;
+type ValueFlag = (typeof VALUE_FLAGS)[number];
+
+/** `--name` (value is the next argv) or `--name=value` (value may be empty). */
+function valueFlag(
+  arg: string,
+): { readonly name: ValueFlag; readonly value: string | undefined } | undefined {
+  for (const name of VALUE_FLAGS) {
+    if (arg === name) return { name, value: undefined };
+    const prefix = `${name}=`;
+    if (arg.startsWith(prefix)) return { name, value: arg.slice(prefix.length) };
+  }
+  return undefined;
+}
+
+function resolveAgainst(cwd: string, value: string): string {
+  return isAbsolute(value) ? value : resolve(cwd, value);
+}
+
 /**
  * Reads argv (process.argv.slice(2)). An argument exactly `--help` or `--version`, anywhere, wins,
  * help first. Else, left to right, the first problem is the `usage` message: each of `--workspace`
@@ -35,11 +54,35 @@ export const USAGE = [
  * `<flag> given twice`, and any other argument is `unknown argument: <arg>`. No `--workspace` is
  * `--workspace is required`. A relative value resolves against `cwd`; an absolute one is kept.
  */
-// SEAT
+// REAL
 export function parseArgs(argv: readonly string[], cwd: string): McpArgs {
-  void isAbsolute;
-  void resolve;
-  void argv;
-  void cwd;
-  throw new Error('SEAT: parseArgs (U10.1.1)');
+  if (argv.includes('--help')) return { kind: 'help' };
+  if (argv.includes('--version')) return { kind: 'version' };
+
+  let workspace: string | undefined;
+  let config: string | undefined;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? '';
+    const flag = valueFlag(arg);
+    if (flag === undefined) return { kind: 'usage', message: `unknown argument: ${arg}` };
+    const taken = flag.name === '--workspace' ? workspace : config;
+    if (taken !== undefined) return { kind: 'usage', message: `${flag.name} given twice` };
+
+    let value = flag.value;
+    if (value === undefined) {
+      const next = argv[i + 1];
+      if (next === undefined) return { kind: 'usage', message: `${flag.name} needs a value` };
+      i += 1;
+      value = next;
+    }
+    if (value.length === 0 || value.startsWith('--')) {
+      return { kind: 'usage', message: `${flag.name} needs a value` };
+    }
+    const resolved = resolveAgainst(cwd, value);
+    if (flag.name === '--workspace') workspace = resolved;
+    else config = resolved;
+  }
+
+  if (workspace === undefined) return { kind: 'usage', message: '--workspace is required' };
+  return { kind: 'serve', workspace, config };
 }

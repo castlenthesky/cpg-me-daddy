@@ -2,7 +2,13 @@
 // names through CpgEngine alone, keeps it fresh, and reports its state. It never exits the process:
 // every failure is the `error` state, and the tools say so.
 
-import type { CpgEngine, EngineConfig, EngineSession, WatchEvent } from '@cpg/engine';
+import type {
+  CpgConfigInput,
+  CpgEngine,
+  EngineConfig,
+  EngineSession,
+  WatchEvent,
+} from '@cpg/engine';
 import type { GraphPayload } from '@cpg/model';
 import { loadConfig } from './config';
 
@@ -37,7 +43,7 @@ export interface GraphSource {
    * engine's error, changes no state, and is not kept.
    */
   read(): Promise<GraphPayload | null>;
-  /** Aborts the watch, then closes the session; idempotent. */
+  /** Aborts the watch, then closes the session; idempotent. Never rejects: a failed close is logged. */
   close(): Promise<void>;
 }
 
@@ -54,6 +60,29 @@ export interface AttachOptions {
   readonly now: () => number;
 }
 
+type LiveStatus = { -readonly [K in keyof SourceStatus]: SourceStatus[K] };
+
+interface OpenSession {
+  readonly engine: CpgEngine;
+  readonly session: EngineSession;
+  readonly config: CpgConfigInput;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The EngineConfig the CLI's engineConfigOf builds, with only the store consumer left on. */
+function engineConfig(version: string, config: CpgConfigInput): EngineConfig {
+  return {
+    version,
+    consumers: { inspect: false, vscode: false, store: config.consumers.store },
+    ...(config.consumers.store === 'falkor'
+      ? { store: { mode: config.store.mode, queryTimeoutMs: config.queryTimeoutMs } }
+      : {}),
+  };
+}
+
 /**
  * Starts the C-MCP attach steps and returns at once: loadConfig; createEngine with only the store
  * consumer on; memory: a write session and `engine.watch` (`indexing`, then `ready`); falkor: a
@@ -61,13 +90,171 @@ export interface AttachOptions {
  * message), or a `closed` event close() did not cause (`the watch closed: <reason>`), is `error`,
  * and an open session is then closed. A failure's message is the error's (an EngineError's
  * already carries its remedy), or String() of a non-Error. A session that opens after close() is
- * closed at once and nothing more starts. Each state change logs one line naming
- * the state (and the error); each config warning and each watch `warning` event logs one line
- * holding its text.
+ * closed at once, nothing more starts, and a step that fails after close() is not reported (the
+ * state stays as it was). Each state change logs one line naming the state (and
+ * the error); each config warning and each watch `warning` event logs one line holding its text.
  */
-// SEAT
+// REAL
 export function attachGraph(opts: AttachOptions): GraphSource {
-  void [loadConfig, opts];
-  void (undefined as EngineSession | WatchEvent | undefined);
-  throw new Error('SEAT: attachGraph (U10.1.1)');
+  const current: LiveStatus = {
+    state: 'starting',
+    root: opts.workspace,
+    store: null,
+    engine: null,
+    configFile: null,
+    warnings: [],
+    generation: 0,
+    updatedAt: null,
+    error: null,
+  };
+  let closing = false;
+  let sessionClosed = false;
+  /** Set once connect resolves, including when close() already won the race. */
+  let session: EngineSession | undefined;
+  /** Set only when a session is kept: read() is null until then, and after close. */
+  let open: OpenSession | undefined;
+  let watchAbort: AbortController | undefined;
+  let watchDone: Promise<void> = Promise.resolve();
+  let closePromise: Promise<void> | undefined;
+  let cache: { readonly generation: number; readonly promise: Promise<GraphPayload> } | undefined;
+
+  function status(): SourceStatus {
+    return { ...current };
+  }
+
+  async function closeSession(): Promise<void> {
+    if (sessionClosed) return;
+    const loose = session;
+    if (loose === undefined) return;
+    sessionClosed = true;
+    session = undefined;
+    open = undefined;
+    try {
+      await loose.close();
+    } catch (error: unknown) {
+      opts.log(`closing the session failed: ${messageOf(error)}`);
+    }
+  }
+
+  function enterError(message: string): void {
+    if (current.state === 'error') return;
+    current.state = 'error';
+    current.error = message;
+    opts.log(`error: ${message}`);
+    watchAbort?.abort();
+    void closeSession();
+  }
+
+  function onEvent(event: WatchEvent): void {
+    if (closing || current.state === 'error') return;
+    if (event.kind === 'ready') {
+      current.generation += 1;
+      current.updatedAt = opts.now();
+      current.state = 'ready';
+      opts.log('ready');
+      return;
+    }
+    if (event.kind === 'batch') {
+      current.generation += 1;
+      current.updatedAt = opts.now();
+      return;
+    }
+    if (event.kind === 'warning') {
+      opts.log(event.message);
+      return;
+    }
+    if (event.kind === 'error') {
+      enterError(event.error.message);
+      return;
+    }
+    enterError(`the watch closed: ${event.reason}`);
+  }
+
+  async function read(): Promise<GraphPayload | null> {
+    const held = open;
+    if (held === undefined) return null;
+    if (current.store === 'falkor') return held.engine.inspect(held.session, held.config);
+    const generation = current.generation;
+    if (cache !== undefined && cache.generation === generation) return cache.promise;
+    const promise = held.engine.inspect(held.session, held.config);
+    cache = { generation, promise };
+    try {
+      return await promise;
+    } catch (error: unknown) {
+      if (cache !== undefined && cache.promise === promise) cache = undefined;
+      throw error;
+    }
+  }
+
+  async function run(): Promise<void> {
+    try {
+      const loaded = await loadConfig(opts.workspace, opts.configFile);
+      if (closing) return;
+      current.store = loaded.config.consumers.store;
+      current.configFile = loaded.file;
+      current.warnings = loaded.warnings;
+      for (const warning of loaded.warnings) opts.log(warning);
+
+      const built = opts.createEngine(engineConfig(opts.version, loaded.config));
+      current.engine = built.identity;
+      if (closing) return;
+
+      const opened = await built.connect(
+        {
+          host: loaded.config.store.host,
+          port: loaded.config.store.port,
+          graph: loaded.config.store.graph,
+        },
+        { readOnly: loaded.config.consumers.store === 'falkor' },
+      );
+      session = opened;
+      if (closing) return;
+      open = { engine: built, session: opened, config: loaded.config };
+
+      if (loaded.config.consumers.store === 'memory') {
+        current.state = 'indexing';
+        opts.log('indexing');
+        watchAbort = new AbortController();
+        watchDone = built.watch(
+          {
+            config: {
+              ...loaded.config,
+              trailingMs: loaded.config.watch.trailingMs,
+              ceilingMs: loaded.config.watch.ceilingMs,
+              rescanIntervalMs: loaded.config.watch.rescanIntervalMs,
+            },
+            session: opened,
+          },
+          onEvent,
+          watchAbort.signal,
+        );
+        return;
+      }
+
+      current.generation = 1;
+      current.updatedAt = opts.now();
+      current.state = 'ready';
+      opts.log('ready');
+    } catch (error: unknown) {
+      if (closing) return;
+      enterError(messageOf(error));
+    }
+  }
+
+  const started = run();
+
+  async function finish(): Promise<void> {
+    closing = true;
+    watchAbort?.abort();
+    await watchDone;
+    await started;
+    await closeSession();
+  }
+
+  function close(): Promise<void> {
+    closePromise ??= finish();
+    return closePromise;
+  }
+
+  return { status, read, close };
 }

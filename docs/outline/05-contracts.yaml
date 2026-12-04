@@ -996,7 +996,7 @@ contracts:
       export type EnvelopeErrorCode = 'read-failed';   // part 1b adds cursor-invalid, cursor-stale, graph-unavailable
       export interface Envelope { status: GraphState; partial: boolean; stale_nodes: readonly string[]; truncated: boolean; cursor: string | null; result: unknown; error?: { code: EnvelopeErrorCode; message: string }; }
       export const MAX_TOOLS = 12;   // AM-3
-    invocation: "cpg-mcp --workspace <dir> [--config <file>] | --help | --version. A usage refusal or a workspace that is not a directory: one `cpg-mcp: <message>` line and USAGE on stderr, exit 2, before anything is served. The CLI's reserved `mcp` verb stays reserved (Q1)."
+    invocation: "cpg-mcp --workspace <dir> [--config <file>] | --help | --version. A usage refusal: one `cpg-mcp: <message>` line then USAGE on stderr; a workspace that is not a directory: the one line `cpg-mcp: workspace root is not a directory: <dir>` (no USAGE: argv was well formed); either exits 2 before anything is served. The CLI's reserved `mcp` verb stays reserved (Q1)."
     attach: >
       In order, without blocking the transport: (1) loadConfig: the root as a flag layer, then the file
       named by --config or else the nearest cpg.config.yaml in the root or an ancestor, stopping at a
