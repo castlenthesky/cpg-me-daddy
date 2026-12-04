@@ -741,6 +741,12 @@ statement_tier:
     edges:
       - { type: DOMINATE, from: [METHOD, STATEMENT, CONTROL_STRUCTURE, RETURN, IMPORT], to: [STATEMENT, CONTROL_STRUCTURE, RETURN, IMPORT, METHOD_RETURN], joern_name: DOMINATE, verdict: adopt_as_is, doc: "The immediate-dominator tree of the stored CFG: idom(n) -> n. One edge into every node the METHOD reaches, other than the METHOD; none into an unreachable node." }
       - { type: POST_DOMINATE, from: [METHOD_RETURN, STATEMENT, CONTROL_STRUCTURE, RETURN, IMPORT], to: [STATEMENT, CONTROL_STRUCTURE, RETURN, IMPORT, METHOD], joern_name: POST_DOMINATE, verdict: adopt_as_is, doc: "The immediate-post-dominator tree of the stored CFG: ipdom(n) -> n. One edge into every node that reaches METHOD_RETURN, other than METHOD_RETURN; none into a node only an endless loop holds. An implicit raise outside any try or with, and an asynchronous exception, are not modelled." }
+  # Controller decision 250 (L2c, version 6): an edge's store identity. The edge table's
+  # `identity_properties` (generated from EdgeTypeSpec.identityProperties) names them per type.
+  edge_identity:
+    decision: controller decision 250
+    rule: "A store tells two edges apart by (source, type, target) and the values of the edge type's declared identity properties: CFG's kind and REACHING_DEF's variable, so two CFG edges between one pair with different kinds, or two REACHING_DEF edges for different variables, are separate edges. Rows repeating the whole identity merge into one edge (C-STORE INV-24). Every other edge type declares none and keeps (source, type, target). A row of such a type missing an identity value (absent or null) is refused with WRITE_SHAPE_VIOLATION (controller decision 251)."
+    why: "while both stores keyed an edge by (source, type, target), the stored yggdrasil graph lost 340 of 35,882 CFG edges in 247 METHODs (stdlib: 1,306): parallel kinds, mostly exception beside next or false"
 
 # ---------------------------------------------------------------------------------------------
 # Reserved names (three tiers, kept apart deliberately)
