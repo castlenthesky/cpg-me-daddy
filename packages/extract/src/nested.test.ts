@@ -74,10 +74,13 @@ async function extractOk(
 const short = (key: string) => key.replace('file:m.py:', '');
 const fmt = (r: { startRow: number; startColumn: number; endRow: number; endColumn: number }) =>
   `${r.startRow}:${r.startColumn}-${r.endRow}:${r.endColumn}`;
-/** Pass A's nodes in emission order as `<id without file:m.py:> <range>[ name <range>]`. */
+/**
+ * Pass A's nodes in emission order as `<id without file:m.py:> <range>[ name <range>]`. L2c: the
+ * statement tier (tier `cfg`) is not Pass A's; cfg/emit.test.ts pins it.
+ */
 const passANodes = (file: ExtractedFile) =>
   file.nodes
-    .filter((n) => !['CALL', 'IMPORT'].includes(n.label))
+    .filter((n) => n.tier !== 'cfg' && !['CALL', 'IMPORT'].includes(n.label))
     .map((n) => `${short(n.id)} ${fmt(n.range)}${n.nameRange ? ` name ${fmt(n.nameRange)}` : ''}`);
 const edgesOf = (file: ExtractedFile, type: string) =>
   file.edges

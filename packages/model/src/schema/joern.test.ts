@@ -47,10 +47,14 @@ const EDGE_CITATIONS: Readonly<Record<string, string>> = {
   CFG: 'CFG',
   CONTAINS: 'CONTAINS',
   HAS_CALL: 'AST',
-  DOMINATE: 'DOMINATE',
-  POST_DOMINATE: 'POST_DOMINATE',
   CDG: 'CDG',
 };
+
+/**
+ * Joern edges this graph computes on demand from the stored CFG and never stores (owner decision 229a,
+ * L2c): adopted by name, but no edge type ships them (04-schema.yaml statement_tier.computed_not_stored).
+ */
+const COMPUTED_JOERN_EDGES = ['DOMINATE', 'POST_DOMINATE'];
 
 /** Joern nodes we do not ship: rejected, or reserved for a deferred tier. */
 const REJECTED_JOERN_NODES = [
@@ -204,10 +208,21 @@ describe('edge exhaustiveness', () => {
   });
 
   test('every Joern edge is accounted for exactly once', () => {
-    const accounted = new Set([...consumed, ...rejected]);
+    const accounted = new Set([...consumed, ...rejected, ...COMPUTED_JOERN_EDGES]);
     const missing = [...JOERN_EDGES].filter((n) => !accounted.has(n));
     expect(missing).toEqual([]);
     expect(accounted.size).toBe(JOERN_EDGES.size);
+    expect(consumed.length + rejected.length + COMPUTED_JOERN_EDGES.length).toBe(JOERN_EDGES.size);
+  });
+
+  // L2c (owner decision 229a): computed, not stored, so neither cited by a shipped type nor rejected.
+  test('DOMINATE and POST_DOMINATE are real Joern edges that no edge type ships and nothing rejects', () => {
+    expect(COMPUTED_JOERN_EDGES.filter((n) => !JOERN_EDGES.has(n))).toEqual([]);
+    const shipped: string[] = EDGE_TYPES.map((e) => e.type);
+    expect(COMPUTED_JOERN_EDGES.filter((n) => shipped.includes(n))).toEqual([]);
+    expect(
+      COMPUTED_JOERN_EDGES.filter((n) => consumed.includes(n) || rejected.includes(n)),
+    ).toEqual([]);
   });
 });
 

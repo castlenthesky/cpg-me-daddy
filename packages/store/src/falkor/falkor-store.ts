@@ -18,7 +18,14 @@ import type {
   NodeLabelSpec,
   WorkspacePath,
 } from '@cpg/model';
-import { EDGE_TYPES, isWorkspacePath, makeNodeId, NODE_LABELS, WORKSPACE_ROOT } from '@cpg/model';
+import {
+  EDGE_TYPES,
+  edgeSpec,
+  isWorkspacePath,
+  makeNodeId,
+  NODE_LABELS,
+  WORKSPACE_ROOT,
+} from '@cpg/model';
 import type {
   AuditEntry,
   EdgeRow,
@@ -232,6 +239,28 @@ function nonNegativeInt(value: unknown): number {
 /** A resolve edge as (fromKey, type, toLabel, toKey): the same space on the op and stored sides. */
 function edgeKey(fromKey: string, type: string, toLabel: string, toKey: string): string {
   return JSON.stringify([fromKey, type, toLabel, toKey]);
+}
+
+/** An identity value as sort text: '' for none, a string as itself, anything else as JSON. */
+function identityText(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
+/**
+ * The last edge-sort tie-break (controller decision 251): the two edges' identity property values,
+ * in the type's declaration order, each in code-unit order. A type with none compares equal.
+ */
+function byIdentityValues(
+  type: string,
+  a: Readonly<Record<string, unknown>> | undefined,
+  b: Readonly<Record<string, unknown>> | undefined,
+): number {
+  for (const name of edgeSpec(type)?.identityProperties ?? []) {
+    const order = byCodeUnit(identityText(a?.[name]), identityText(b?.[name]));
+    if (order !== 0) return order;
+  }
+  return 0;
 }
 
 /** MemoryStore's not-applied receipt: statementCount 1, as INV-3 types every file write. */
@@ -633,14 +662,16 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
         });
       }
       // FalkorDB returns no insertion order (MemoryStore's readFile gives its own): nodes by
-      // (label, key), edges by (fromKey, type, toLabel, toKey), code-unit order.
+      // (label, key), edges by (fromKey, type, toLabel, toKey), then the identity values
+      // (controller decision 251), code-unit order.
       return {
         nodes: nodes.toSorted((a, b) => byCodeUnit(a.label, b.label) || byCodeUnit(a.key, b.key)),
-        edges: edges.toSorted((a, b) =>
-          byCodeUnit(
-            edgeKey(a.fromKey, a.type, a.toLabel, a.toKey),
-            edgeKey(b.fromKey, b.type, b.toLabel, b.toKey),
-          ),
+        edges: edges.toSorted(
+          (a, b) =>
+            byCodeUnit(
+              edgeKey(a.fromKey, a.type, a.toLabel, a.toKey),
+              edgeKey(b.fromKey, b.type, b.toLabel, b.toKey),
+            ) || byIdentityValues(a.type, a.properties, b.properties),
         ),
       };
     },
@@ -718,7 +749,9 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
           (a, b) =>
             byCodeUnit(a.source, b.source) ||
             byCodeUnit(a.type, b.type) ||
-            byCodeUnit(a.target, b.target),
+            byCodeUnit(a.target, b.target) ||
+            // Then the identity values (controller decision 251).
+            byIdentityValues(a.type ?? '', a.data, b.data),
         ),
       };
     },

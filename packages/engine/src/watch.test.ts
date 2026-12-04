@@ -3217,11 +3217,14 @@ describe('a save writes and replaces what Pass A declares (U6a.2-3)', () => {
     const first = await batchAfter(run, 1, raw(root, 'created', 'g.py', 5001));
     const op = opOf(run.memory, 'replace-file g.py');
     if (op?.kind !== 'replace-file') throw new Error('no replace-file');
-    const [G, HI, SELF, WHO] = [
+    // L2c (BMO-159, decisions 240 and 243): hi is a walked METHOD, so its statement tier travels too.
+    const [G, HI, SELF, WHO, EXIT, PASS] = [
       'TYPE_DECL:G',
       'METHOD:G.hi',
       'PARAM:G.hi.self',
       'PARAM:G.hi.who',
+      'METHOD_RETURN:G.hi',
+      'STATEMENT:G.hi:0',
     ].map((rest) => `file:g.py:${rest}`);
     const [GS, HIS] = ['`g.py`/G#', '`g.py`/G#hi().'];
     expect(
@@ -3233,6 +3236,8 @@ describe('a save writes and replaces what Pass A declares (U6a.2-3)', () => {
       ['METHOD', HI, '2:4-3:12', '2:8-2:10'],
       ['PARAM', SELF, '2:11-2:15', undefined],
       ['PARAM', WHO, '2:17-2:20', undefined],
+      ['METHOD_RETURN', EXIT, '2:4-3:12', undefined],
+      ['STATEMENT', PASS, '3:8-3:12', undefined],
       ['SYMBOL', sym('g.py'), undefined, undefined],
       ['SYMBOL', GS, undefined, undefined],
       ['SYMBOL', HIS, undefined, undefined],
@@ -3248,13 +3253,17 @@ describe('a save writes and replaces what Pass A declares (U6a.2-3)', () => {
         `HAS_PARAM ${HI} -> ${SELF}`,
         `HAS_PARAM ${HI} -> ${WHO}`,
         `SOURCE_FILE ${mod('g.py')} -> g.py`,
+        `CONTAINS ${HI} -> ${EXIT}`,
+        `CONTAINS ${HI} -> ${PASS}`,
+        `CFG ${HI} -> ${PASS}`,
+        `CFG ${PASS} -> ${EXIT}`,
       ].toSorted(),
     );
 
     // the code delta carries the rows to the page, and a METHOD reveals at its name (decision 108)
     const code = first.deltas.find((d) => d.producer === 'code');
     expect(code?.addedNodes.map((n) => n.id).toSorted()).toEqual(
-      [mod('g.py'), G, HI, SELF, WHO, sym('g.py'), GS, HIS].toSorted(),
+      [mod('g.py'), G, HI, SELF, WHO, EXIT, PASS, sym('g.py'), GS, HIS].toSorted(),
     );
     const hi = code?.addedNodes.find((n) => n.id === HI);
     expect(hi === undefined ? undefined : readNodeLocation(hi)).toEqual({
@@ -3271,7 +3280,7 @@ describe('a save writes and replaces what Pass A declares (U6a.2-3)', () => {
     // the delta names it apart
     await writeFile(join(root, 'g.py'), 'class G:\n    pass\n');
     const second = await batchAfter(run, 2, raw(root, 'changed', 'g.py', 5002));
-    expect(codeRemovals(second)).toEqual([['g.py', [mod('g.py'), G, HI, SELF, WHO]]]);
+    expect(codeRemovals(second)).toEqual([['g.py', [mod('g.py'), G, HI, SELF, WHO, EXIT, PASS]]]);
     expect(second.deltas.find((d) => d.producer === 'code')?.removedSymbolIds).toEqual([HIS]);
     const store = await run.memory.store.readAll();
     expect(store.nodes.filter((n) => n.id === HI || n.id === HIS || n.id === GS)).toMatchObject([

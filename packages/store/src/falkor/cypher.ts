@@ -196,8 +196,10 @@ function nodeParamRows(spec: NodeLabelSpec, rows: readonly NodeRow[]): unknown[]
 /**
  * One UNWIND clause for an edge group, endpoints matched on their indexed key with the `WITH s, row`
  * barrier between the two MATCHes (INV-22; `carried` variables, e.g. the replace-file's `f` and
- * `_touched`, ride the barrier). Every edge MERGEs on (source, type, target) with a null-pruned
- * `SET r +=`, as MemoryStore merges an edge row (INV-24): rows repeating a triple merge.
+ * `_touched`, ride the barrier). Every edge MERGEs on (source, type, target) and its type's identity
+ * properties (controller decision 250) with a null-pruned `SET r +=`, as MemoryStore merges an
+ * edge row (INV-24): rows repeating the whole identity merge, and a parallel row (another kind or
+ * variable) MERGEs its own edge.
  * The endpoints are OPTIONAL MATCHes on purpose: a missing endpoint binds null and the MERGE fails
  * the whole statement with "Failed to create relationship; endpoint was not found", which FalkorDB
  * rolls back (checked on cpg-test, falkordb v4.20.4) and toStoreError maps to WRITE_SHAPE_VIOLATION,
@@ -206,12 +208,15 @@ function nodeParamRows(spec: NodeLabelSpec, rows: readonly NodeRow[]): unknown[]
  */
 function edgeClause(group: EdgeGroup, param: string, carried: readonly string[] = []): string {
   const { from, to, spec } = group;
+  const names = spec.identityProperties ?? [];
+  const pattern =
+    names.length === 0 ? '' : ` {${names.map((name) => `${name}: row.props.${name}`).join(', ')}}`;
   return (
     `UNWIND $${param} AS row ` +
     `OPTIONAL MATCH (s:${from.matchLabel} {${from.keyProp}: row.from}) ` +
     `WITH ${[...carried, 's', 'row'].join(', ')} ` +
     `OPTIONAL MATCH (t:${to.matchLabel} {${to.keyProp}: row.to}) ` +
-    `MERGE (s)-[r:${spec.type}]->(t) SET r += row.props`
+    `MERGE (s)-[r:${spec.type}${pattern}]->(t) SET r += row.props`
   );
 }
 
@@ -459,8 +464,27 @@ const REMOVED_ROWS =
   'UNWIND removed AS _r RETURN _r.i AS removal, _r.path AS path, _r.subtree AS subtree, ' +
   '_r.deleted AS deleted ORDER BY removal';
 
-function edgeParamRows(rows: readonly EdgeRow[]): unknown[] {
-  return rows.map((row) => ({ from: row.fromKey, to: row.toKey, props: prune(row.properties) }));
+function edgeParamRows(spec: EdgeTypeSpec, rows: readonly EdgeRow[]): unknown[] {
+  const names = spec.identityProperties ?? [];
+  const held = new Map<string, { from: string; to: string; props: Record<string, unknown> }>();
+  for (const row of rows) {
+    for (const name of names) {
+      if (row.properties[name] === undefined || row.properties[name] === null) {
+        throw storeError(
+          'WRITE_SHAPE_VIOLATION',
+          `edge ${row.fromLabel}(${row.fromKey}) -[${row.type}]-> ${row.toLabel}(${row.toKey}) has no ${name}`,
+        );
+      }
+    }
+    const key = JSON.stringify([row.fromKey, row.toKey, ...names.map((n) => row.properties[n])]);
+    const prior = held.get(key);
+    if (prior === undefined) {
+      held.set(key, { from: row.fromKey, to: row.toKey, props: prune(row.properties) });
+    } else {
+      prior.props = { ...prior.props, ...prune(row.properties) };
+    }
+  }
+  return [...held.values()];
 }
 
 /** Groups edge rows by (type, resolved endpoint shapes); checks tokens and declared endpoints. */
@@ -809,7 +833,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     });
     edgeGroups.forEach((group, index) => {
       const name = `edges${String(index)}`;
-      params[name] = edgeParamRows(group.rows);
+      params[name] = edgeParamRows(group.spec, group.rows);
       parts.push(
         edgeClause(group, name, ['f', '_touched']),
         `WITH f, _touched, count(*) AS _${name}`,
@@ -920,7 +944,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
       }
       linkGroups.forEach((group, index) => {
         const param = `links${String(index)}`;
-        params[param] = edgeParamRows(group.rows);
+        params[param] = edgeParamRows(group.spec, group.rows);
         parts.push(edgeClause(group, param, ['removed']), `WITH removed, count(*) AS _${param}`);
       });
       parts.push(REMOVED_ROWS);
@@ -943,7 +967,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     for (const group of linkGroups) {
       const cypher = edgeClause(group, 'rows');
       for (const part of chunk(group.rows, chunkRows)) {
-        statements.push(statement(cypher, { rows: edgeParamRows(part) }));
+        statements.push(statement(cypher, { rows: edgeParamRows(group.spec, part) }));
       }
     }
     return { statements, destructive };

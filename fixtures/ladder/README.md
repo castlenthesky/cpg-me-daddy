@@ -1,6 +1,6 @@
 # The ladder
 
-Fourteen tiny workspaces, each one concept bigger than the last. Each rung's graph is small enough to check by eye against its source. A rung's `expected.cpg` was written by hand from `ws/` and the schema (`docs/outline/04-schema.yaml`). It was never captured from cpg output.
+Fifteen tiny workspaces, each one concept bigger than the last. Each rung's graph is small enough to check by eye against its source. A rung's `expected.cpg` was written by hand from `ws/` and the schema (`docs/outline/04-schema.yaml`). It was never captured from cpg output.
 
 Use it bottom up. When a stage lands, run it on rung 00 and compare. Climb one rung at a time. When a rung disagrees, the bug is in the one concept that rung added.
 
@@ -20,6 +20,7 @@ Use it bottom up. When a stage lands, run it on rung 00 and compare. Climb one r
 | 11-ts-receiver-call | rung 08 in TypeScript; `new`                                               | resolve (language server, U9) |
 | 12-tsx-routing      | the same JSX under `.tsx` and `.ts`                                        | parse, extract                |
 | 13-inherits         | INHERITS_FROM: a base imported from another file, a base in the same file  | extract, resolve (bases)      |
+| 14-control-flow     | the statement tier: try/except/else/finally, loops, break, continue, match | extract                       |
 
 ## Layout
 
@@ -40,6 +41,7 @@ One fact per line. A `#` that begins a line or follows a space starts a comment.
 | `[structural]` | EXTRACT, plus SOURCE_FILE from the indexer | file-owned nodes and the edges between them                                                                             |
 | `[symbols]`    | EXTRACT                                    | DEFINES edges; each target is the SYMBOL it mints                                                                       |
 | `[resolution]` | RESOLVE                                    | CALLS and IMPORTS with `status`, INHERITS_FROM with `relation`                                                          |
+| `[cfg]`        | EXTRACT                                    | the statement tier of each walked METHOD: its four labels, CONTAINS, CFG with `kind`, HAS_CALL                          |
 
 A node line is `LABEL <id> key=value ...`. An edge line is `TYPE <from> -> <to> key=value ...`. An endpoint is a node id (`makeNodeId` form) or a SYMBOL fqn (SCIP descriptor, backtick-quoted path).
 

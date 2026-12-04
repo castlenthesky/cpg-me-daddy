@@ -105,6 +105,13 @@ export interface EdgeTypeSpec {
   readonly ownership: OwnershipClass;
   readonly write: WriteMechanism;
   readonly properties: readonly PropertySpec[];
+  /**
+   * The edge's identity properties (controller decision 250), each one of its own single-valued
+   * string properties. A store tells two edges apart by (source, type, target) and these
+   * properties' values, so parallel edges between one pair (CFG kinds, REACHING_DEF variables)
+   * stay apart; absent, two rows with one (source, type, target) are one edge (C-STORE INV-24).
+   */
+  readonly identityProperties?: readonly string[];
   readonly firstWrittenIn: string;
   readonly doc: string;
 }

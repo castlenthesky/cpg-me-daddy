@@ -14,7 +14,7 @@ import type {
   LanguageAdapter,
 } from './contract';
 import { elementDigest, interfaceHash } from './digest';
-import { ADAPTER_GRAMMARS, adapterFor } from './registry';
+import { ADAPTER_GRAMMARS, adapterFor, statementsFor } from './registry';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 import { walkFile } from './walk';
 
@@ -45,12 +45,13 @@ function errorMessage(error: unknown): string {
  *    `maxDepth` that is not a non-negative safe integer;
  * 4. `root-type-mismatch`: `root.type` is neither `adapter.moduleRootType` nor `'ERROR'` (tree-sitter's
  *    ERROR, any grammar; decision 116);
- * 5. `walkFile` into an `ElementBuilder`, then `build()`. Anything thrown, an `ExtractInvariantError`
- *    included, is `internal` with the thrown message.
+ * 5. `walkFile` into an `ElementBuilder`, with the grammar's statement reader (`statementsFor`) unless
+ *    `tiers.cfg` is `false` (absent means on, decision 231), then `build()`. Anything thrown, an
+ *    `ExtractInvariantError` included, is `internal` with the thrown message.
  * The file: the request's path, grammarId and revision_id; the four built arrays; stats
  * `{ astNodesVisited, structuralNodes, expressionNodes, lineCount }`, the middle two counted by node
- * tier and `lineCount` the request's; `elementDigest` over what was built; `interfaceHash` over what
- * was built and, controller decision 206.1, the `exports` below (none for Python); `exports`
+ * tier (a `cfg` node counts in neither) and `lineCount` the request's; `elementDigest` over what
+ * was built; `interfaceHash` over what was built and, controller decision 206.1, the `exports` below (none for Python); `exports`
  * (controller decision 205) the adapter's `moduleExports(root)` when it has that hook, the
  * root is not an ERROR and the hook gives an object, else no `exports` key. A walk that stopped on the
  * budget gives `truncated` with its report, never a short `ok` (I17).
@@ -97,7 +98,8 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     }
 
     const builder = new ElementBuilder(rawPath, request.revision_id);
-    const walk = walkFile(request, adapter, builder);
+    const statements = request.tiers?.cfg === false ? undefined : statementsFor(request.grammarId);
+    const walk = walkFile(request, adapter, builder, statements);
     const built = builder.build();
 
     let structuralNodes = 0;
@@ -105,7 +107,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     for (const node of built.nodes) {
       if (node.tier === 'structural') {
         structuralNodes += 1;
-      } else {
+      } else if (node.tier === 'expression') {
         expressionNodes += 1;
       }
     }

@@ -120,7 +120,7 @@ const PY_RUNGS = readdirSync(LADDER, { withFileTypes: true })
   .toSorted();
 
 describe('chain(python-path > null) writes each Python rung [resolution] section', () => {
-  it('finds the ten Python rungs', () => {
+  it('finds the eleven Python rungs', () => {
     expect(PY_RUNGS).toEqual([
       '01-empty-module',
       '02-one-function',
@@ -132,6 +132,7 @@ describe('chain(python-path > null) writes each Python rung [resolution] section
       '08-receiver-call',
       '09-syntax-error',
       '13-inherits',
+      '14-control-flow',
     ]);
   });
 

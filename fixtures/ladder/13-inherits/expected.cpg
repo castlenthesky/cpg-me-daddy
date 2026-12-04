@@ -38,3 +38,7 @@ DEFINES file:main.py:TYPE_DECL:Tile -> `main.py`/Tile#
 IMPORTS file:main.py:IMPORT:$root:0 -> `base.py`/Shape# status=resolved
 INHERITS_FROM file:main.py:TYPE_DECL:Square -> `base.py`/Shape# relation=extends
 INHERITS_FROM file:main.py:TYPE_DECL:Tile -> `main.py`/Square# relation=extends
+
+[cfg]
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+# No walked METHOD: a class body gets no statement tier (BMO-159 known gap), so nothing here.

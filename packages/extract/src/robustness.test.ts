@@ -973,12 +973,13 @@ const PY_RUNGS = [
 /** A node with everything but revision_id, which follows the bytes (and so differs under CRLF). */
 const shape = (n: NodeElement) => ({ ...n, revision_id: '' });
 
-describe('a CRLF copy of every Pass A rung (rungs 01-09, 13 and the Pass A fixture)', () => {
-  it('covers 16 Python files across 11 rungs (ladder.test.ts extracts the same 16)', () => {
+describe('a CRLF copy of every Pass A rung (rungs 01-09, 13, 14 and the Pass A fixture)', () => {
+  it('covers 17 Python files across 12 rungs (ladder.test.ts extracts the same 17)', () => {
     // Rungs 01-05, 08 and 09 hold one file each, 06 two, 07 three, 13 two, the Pass A fixture two.
+    // L2c: rung 14 one.
     const files = PY_RUNGS.flatMap((rung) => pythonFiles(join(dirOf(rung), 'ws')));
-    expect(PY_RUNGS).toHaveLength(11);
-    expect(files).toHaveLength(16);
+    expect(PY_RUNGS).toHaveLength(12);
+    expect(files).toHaveLength(17);
   });
 
   for (const rung of PY_RUNGS) {

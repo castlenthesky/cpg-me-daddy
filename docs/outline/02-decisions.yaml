@@ -492,6 +492,9 @@ new_decisions:
       - "C-EXTRACT gains a 'cfg' tier and ExtractRequest tiers.cfg, and META_DATA records the tiers so a tier change rebuilds (U11.2, with lanes A and C)"
       - "04-schema's reserved names narrow to JUMP_TARGET, BLOCK, the expression tier and the AST sub-edges; CONTAINS leaves permanent_unclaimed, now carrying the meaning it was held for"
     amends: [VD-04, VD-10, VD-23]
+    amendments:
+      - "owner decision 229a (L2c, schema version 6, 2026-12-04): DOMINATE and POST_DOMINATE are computed from the stored CFG when a query asks, never stored; they leave the edge types (21 -> 19) for 04-schema's statement_tier.computed_not_stored, keeping Joern's names and shapes. Four of (2)'s six edge types are stored."
+      - "L2c (controller decision 231, BMO-159): the extractor writes Python's statement tier for each METHOD Pass B walks; `tiers.cfg` is on unless false, and the config key that sets it, with META_DATA's tiers, is L2d's."
     reopen_when: "a budget measurement on yggdrasil shows index time or peak memory above +50% with the tier on"
     unit: U11 (U11.1 is this schema, BMO-159)
 

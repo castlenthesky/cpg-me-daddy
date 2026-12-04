@@ -94,7 +94,7 @@ The working systems that give language models code context hand the model small,
 | sparse data flow (`REACHING_DEF` MEMBER/PARAM → CALL, intra-file) | ✔ | U11.4: statement level | same edge type; endpoints widened at schema version 5 (ND-14) |
 | receiver-type calls (`EVAL_TYPE`) | reserved | U8, gated ≥95% of ceiling | name and shape reserved in the schema with `producer: none-yet` |
 | analytics overlay (COMMUNITY, TARGETS, DEPENDS_ON, MEMBER_OF) | U10 | | |
-| control flow, dominators, control dependence (STATEMENT, CONTROL_STRUCTURE, RETURN, METHOD_RETURN; CFG, DOMINATE, POST_DOMINATE, CDG, CONTAINS, HAS_CALL) | schema v5 | U11.2–U11.5, on by default under budgets | admitted under Joern's names where Joern has one (ND-14); ids in the ND-10 slot; `tiers.cfg: false` gives the version-4 graph |
+| control flow, dominators, control dependence (STATEMENT, CONTROL_STRUCTURE, RETURN, METHOD_RETURN; CFG, CDG, CONTAINS, HAS_CALL; DOMINATE and POST_DOMINATE computed on demand) | schema v5; Python written from v6 | U11.2–U11.5, on by default under budgets | admitted under Joern's names where Joern has one (ND-14); ids in the ND-10 slot; the dominator trees are computed from the stored CFG, never stored (owner decision 229a); `tiers.cfg: false` gives the graph without the tier |
 | expression tier (IDENTIFIER, LITERAL, LOCAL) | ✗ | on demand only | extractor emits a `tier` discriminator so an expression pass is additive |
 | taint (sources, sinks, sanitizers, findings) and interprocedural data flow | ✗ | U11.7 (owner decision 216) | per-call-site annotation slot on `TAGGED_BY` reserved; designed in its own unit once U11.2–U11.6 are measured |
 | persisted labels, layer rules, agent write-back | ✗ | north star | MCP stays read-only; graph stays a cache |

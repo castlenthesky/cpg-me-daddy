@@ -70,8 +70,8 @@ async function opFor(root: string) {
 }
 
 describe('the engine writes every ladder rung [filesystem] section as one merge-filesystem op', () => {
-  it('finds all 14 rungs', () => {
-    expect(RUNGS).toHaveLength(14);
+  it('finds all 15 rungs', () => {
+    expect(RUNGS).toHaveLength(15);
   });
 
   it.each(RUNGS)('%s', async (rung) => {
@@ -162,10 +162,11 @@ function moduleLines(ops: readonly WriteOp[]): string[] {
 describe('the engine writes the MODULE tier of every extracted file in the ladder (U6a.3-2, sprint 84)', () => {
   it('the code rungs hold MODULE facts to check (anti-vacuity)', () => {
     const counts = RUNGS.map((rung) => moduleFacts(rung).length);
-    // rungs 01-09 and 13 are python (07 has three files, 06 and 13 two): 14 files; 10-12 are TS (10
-    // and 12 have two files, 11 one): 5 files; three lines per file; 00 is text
-    expect(counts.filter((n) => n > 0)).toHaveLength(13);
-    expect(counts.reduce((a, b) => a + b, 0)).toBe(3 * (14 + 5));
+    // rungs 01-09, 13 and 14 are python (07 has three files, 06 and 13 two): 15 files; 10-12 are TS
+    // (10 and 12 have two files, 11 one): 5 files; three lines per file; 00 is text (L2c adds rung 14,
+    // decision 244)
+    expect(counts.filter((n) => n > 0)).toHaveLength(14);
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(3 * (15 + 5));
   });
 
   it.each(RUNGS)('%s', async (rung) => {

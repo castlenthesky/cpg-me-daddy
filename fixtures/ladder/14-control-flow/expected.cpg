@@ -1,0 +1,204 @@
+# Rung 14. Control flow: the three L2b hand checks (a try/except/else/finally, loops with break,
+# continue and else, a match in a try), each a function. Its [cfg] edges are those hand lists.
+
+[parse]
+PARSE main.py language=python root=module hasError=false
+
+[filesystem]
+DIRECTORY dir:.
+FILE file:main.py name=main.py language=python
+HAS_ENTRY dir:. -> file:main.py
+
+[structural]
+MODULE file:main.py:MODULE:$root name=main range=1:0-49:0
+METHOD file:main.py:METHOD:h1 name=h1 kind=function params_count=1 range=1:0-15:12
+PARAM file:main.py:PARAM:h1.a name=a ordinal=0
+METHOD file:main.py:METHOD:h2 name=h2 kind=function params_count=1 range=18:0-33:16
+PARAM file:main.py:PARAM:h2.items name=items ordinal=0
+METHOD file:main.py:METHOD:h3 name=h3 kind=function params_count=1 range=36:0-48:16
+PARAM file:main.py:PARAM:h3.cmd name=cmd ordinal=0
+CALL file:main.py:CALL:h1:0 callee_name=g args_count=1 kind=call range=3:12-3:16
+CALL file:main.py:CALL:h1:1 callee_name=log args_count=1 kind=call range=7:8-7:14
+CALL file:main.py:CALL:h1:2 callee_name=close args_count=0 kind=call range=14:8-14:15
+CALL file:main.py:CALL:h3:0 callee_name=split receiver_text=cmd args_count=0 kind=call range=38:14-38:25
+CALL file:main.py:CALL:h3:1 callee_name=move args_count=1 kind=call range=40:16-40:31
+CALL file:main.py:CALL:h3:2 callee_name=log args_count=1 kind=call range=46:16-46:26
+SOURCE_FILE file:main.py:MODULE:$root -> file:main.py
+DECLARES file:main.py:MODULE:$root -> file:main.py:METHOD:h1
+HAS_PARAM file:main.py:METHOD:h1 -> file:main.py:PARAM:h1.a
+DECLARES file:main.py:MODULE:$root -> file:main.py:METHOD:h2
+HAS_PARAM file:main.py:METHOD:h2 -> file:main.py:PARAM:h2.items
+DECLARES file:main.py:MODULE:$root -> file:main.py:METHOD:h3
+HAS_PARAM file:main.py:METHOD:h3 -> file:main.py:PARAM:h3.cmd
+IN_SCOPE file:main.py:CALL:h1:0 -> file:main.py:METHOD:h1
+IN_SCOPE file:main.py:CALL:h1:1 -> file:main.py:METHOD:h1
+IN_SCOPE file:main.py:CALL:h1:2 -> file:main.py:METHOD:h1
+IN_SCOPE file:main.py:CALL:h3:0 -> file:main.py:METHOD:h3
+IN_SCOPE file:main.py:CALL:h3:1 -> file:main.py:METHOD:h3
+IN_SCOPE file:main.py:CALL:h3:2 -> file:main.py:METHOD:h3
+REACHING_DEF file:main.py:PARAM:h1.a -> file:main.py:CALL:h1:0 variable=a
+
+[symbols]
+DEFINES file:main.py:MODULE:$root -> `main.py`/
+DEFINES file:main.py:METHOD:h1 -> `main.py`/h1().
+DEFINES file:main.py:METHOD:h2 -> `main.py`/h2().
+DEFINES file:main.py:METHOD:h3 -> `main.py`/h3().
+
+[resolution]
+# None: no call names a definition of this file or a builtin.
+
+[cfg]
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+METHOD_RETURN file:main.py:METHOD_RETURN:h1 range=1:0-15:12
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h1:0 control_structure_type=TRY range=2:4-14:15
+STATEMENT file:main.py:STATEMENT:h1:0 statement_type=assignment range=3:8-3:16
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h1:1 control_structure_type=IF range=4:8-5:20
+RETURN file:main.py:RETURN:h1:0 range=5:12-5:20
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h1:2 control_structure_type=CATCH range=6:4-8:13
+STATEMENT file:main.py:STATEMENT:h1:1 statement_type=expression range=7:8-7:14
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h1:3 control_structure_type=THROW range=8:8-8:13
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h1:4 control_structure_type=CATCH range=9:4-10:12
+STATEMENT file:main.py:STATEMENT:h1:2 statement_type=pass range=10:8-10:12
+STATEMENT file:main.py:STATEMENT:h1:3 statement_type=assignment range=12:8-12:13
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h1:5 control_structure_type=FINALLY range=13:4-14:15
+STATEMENT file:main.py:STATEMENT:h1:4 statement_type=expression range=14:8-14:15
+RETURN file:main.py:RETURN:h1:1 range=15:4-15:12
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:METHOD_RETURN:h1
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:CONTROL_STRUCTURE:h1:0
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:STATEMENT:h1:0
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:CONTROL_STRUCTURE:h1:1
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:RETURN:h1:0
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:CONTROL_STRUCTURE:h1:2
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:STATEMENT:h1:1
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:CONTROL_STRUCTURE:h1:3
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:CONTROL_STRUCTURE:h1:4
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:STATEMENT:h1:2
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:STATEMENT:h1:3
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:CONTROL_STRUCTURE:h1:5
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:STATEMENT:h1:4
+CONTAINS file:main.py:METHOD:h1 -> file:main.py:RETURN:h1:1
+CFG file:main.py:METHOD:h1 -> file:main.py:CONTROL_STRUCTURE:h1:0 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h1:0 -> file:main.py:STATEMENT:h1:0 kind=next
+CFG file:main.py:STATEMENT:h1:0 -> file:main.py:CONTROL_STRUCTURE:h1:2 kind=exception
+CFG file:main.py:STATEMENT:h1:0 -> file:main.py:CONTROL_STRUCTURE:h1:1 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h1:1 -> file:main.py:CONTROL_STRUCTURE:h1:2 kind=exception
+CFG file:main.py:CONTROL_STRUCTURE:h1:1 -> file:main.py:RETURN:h1:0 kind=true
+CFG file:main.py:CONTROL_STRUCTURE:h1:1 -> file:main.py:STATEMENT:h1:3 kind=false
+CFG file:main.py:RETURN:h1:0 -> file:main.py:CONTROL_STRUCTURE:h1:2 kind=exception
+CFG file:main.py:RETURN:h1:0 -> file:main.py:CONTROL_STRUCTURE:h1:5 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h1:2 -> file:main.py:CONTROL_STRUCTURE:h1:5 kind=exception
+CFG file:main.py:CONTROL_STRUCTURE:h1:2 -> file:main.py:STATEMENT:h1:1 kind=true
+CFG file:main.py:CONTROL_STRUCTURE:h1:2 -> file:main.py:CONTROL_STRUCTURE:h1:4 kind=false
+CFG file:main.py:STATEMENT:h1:1 -> file:main.py:CONTROL_STRUCTURE:h1:5 kind=exception
+CFG file:main.py:STATEMENT:h1:1 -> file:main.py:CONTROL_STRUCTURE:h1:3 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h1:3 -> file:main.py:CONTROL_STRUCTURE:h1:5 kind=exception
+CFG file:main.py:CONTROL_STRUCTURE:h1:4 -> file:main.py:STATEMENT:h1:2 kind=true
+CFG file:main.py:STATEMENT:h1:2 -> file:main.py:CONTROL_STRUCTURE:h1:5 kind=next
+CFG file:main.py:STATEMENT:h1:3 -> file:main.py:CONTROL_STRUCTURE:h1:5 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h1:5 -> file:main.py:STATEMENT:h1:4 kind=next
+CFG file:main.py:STATEMENT:h1:4 -> file:main.py:METHOD_RETURN:h1 kind=next
+CFG file:main.py:STATEMENT:h1:4 -> file:main.py:RETURN:h1:1 kind=next
+CFG file:main.py:RETURN:h1:1 -> file:main.py:METHOD_RETURN:h1 kind=next
+HAS_CALL file:main.py:STATEMENT:h1:0 -> file:main.py:CALL:h1:0
+HAS_CALL file:main.py:STATEMENT:h1:1 -> file:main.py:CALL:h1:1
+HAS_CALL file:main.py:STATEMENT:h1:4 -> file:main.py:CALL:h1:2
+METHOD_RETURN file:main.py:METHOD_RETURN:h2 range=18:0-33:16
+STATEMENT file:main.py:STATEMENT:h2:0 statement_type=assignment range=19:4-19:13
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h2:0 control_structure_type=FOR range=20:4-32:18
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h2:1 control_structure_type=IF range=21:8-22:20
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h2:2 control_structure_type=CONTINUE range=22:12-22:20
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h2:3 control_structure_type=WHILE range=23:8-28:25
+STATEMENT file:main.py:STATEMENT:h2:1 statement_type=aug_assignment range=24:12-24:21
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h2:4 control_structure_type=IF range=25:12-26:21
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h2:5 control_structure_type=BREAK range=26:16-26:21
+STATEMENT file:main.py:STATEMENT:h2:2 statement_type=aug_assignment range=28:12-28:25
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h2:6 control_structure_type=IF range=29:8-30:17
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h2:7 control_structure_type=BREAK range=30:12-30:17
+STATEMENT file:main.py:STATEMENT:h2:3 statement_type=assignment range=32:8-32:18
+RETURN file:main.py:RETURN:h2:0 range=33:4-33:16
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:METHOD_RETURN:h2
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:STATEMENT:h2:0
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:CONTROL_STRUCTURE:h2:0
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:CONTROL_STRUCTURE:h2:1
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:CONTROL_STRUCTURE:h2:2
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:CONTROL_STRUCTURE:h2:3
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:STATEMENT:h2:1
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:CONTROL_STRUCTURE:h2:4
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:CONTROL_STRUCTURE:h2:5
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:STATEMENT:h2:2
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:CONTROL_STRUCTURE:h2:6
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:CONTROL_STRUCTURE:h2:7
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:STATEMENT:h2:3
+CONTAINS file:main.py:METHOD:h2 -> file:main.py:RETURN:h2:0
+CFG file:main.py:METHOD:h2 -> file:main.py:STATEMENT:h2:0 kind=next
+CFG file:main.py:STATEMENT:h2:0 -> file:main.py:CONTROL_STRUCTURE:h2:0 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h2:0 -> file:main.py:CONTROL_STRUCTURE:h2:1 kind=true
+CFG file:main.py:CONTROL_STRUCTURE:h2:1 -> file:main.py:CONTROL_STRUCTURE:h2:2 kind=true
+CFG file:main.py:CONTROL_STRUCTURE:h2:2 -> file:main.py:CONTROL_STRUCTURE:h2:0 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h2:1 -> file:main.py:CONTROL_STRUCTURE:h2:3 kind=false
+CFG file:main.py:CONTROL_STRUCTURE:h2:3 -> file:main.py:STATEMENT:h2:1 kind=true
+CFG file:main.py:STATEMENT:h2:1 -> file:main.py:CONTROL_STRUCTURE:h2:4 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h2:4 -> file:main.py:CONTROL_STRUCTURE:h2:5 kind=true
+CFG file:main.py:CONTROL_STRUCTURE:h2:4 -> file:main.py:CONTROL_STRUCTURE:h2:3 kind=false
+CFG file:main.py:CONTROL_STRUCTURE:h2:3 -> file:main.py:STATEMENT:h2:2 kind=false
+CFG file:main.py:CONTROL_STRUCTURE:h2:5 -> file:main.py:CONTROL_STRUCTURE:h2:6 kind=next
+CFG file:main.py:STATEMENT:h2:2 -> file:main.py:CONTROL_STRUCTURE:h2:6 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h2:6 -> file:main.py:CONTROL_STRUCTURE:h2:7 kind=true
+CFG file:main.py:CONTROL_STRUCTURE:h2:6 -> file:main.py:CONTROL_STRUCTURE:h2:0 kind=false
+CFG file:main.py:CONTROL_STRUCTURE:h2:7 -> file:main.py:RETURN:h2:0 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h2:0 -> file:main.py:STATEMENT:h2:3 kind=false
+CFG file:main.py:STATEMENT:h2:3 -> file:main.py:RETURN:h2:0 kind=next
+CFG file:main.py:RETURN:h2:0 -> file:main.py:METHOD_RETURN:h2 kind=next
+METHOD_RETURN file:main.py:METHOD_RETURN:h3 range=36:0-48:16
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h3:0 control_structure_type=TRY range=37:4-48:16
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h3:1 control_structure_type=MATCH range=38:8-46:26
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h3:2 control_structure_type=CASE range=39:12-40:31
+STATEMENT file:main.py:STATEMENT:h3:0 statement_type=expression range=40:16-40:31
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h3:3 control_structure_type=CASE range=41:12-42:27
+RETURN file:main.py:RETURN:h3:0 range=42:16-42:27
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h3:4 control_structure_type=CASE range=43:12-44:20
+STATEMENT file:main.py:STATEMENT:h3:1 statement_type=pass range=44:16-44:20
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h3:5 control_structure_type=CASE range=45:12-46:26
+STATEMENT file:main.py:STATEMENT:h3:2 statement_type=expression range=46:16-46:26
+CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h3:6 control_structure_type=CATCH range=47:4-48:16
+RETURN file:main.py:RETURN:h3:1 range=48:8-48:16
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:METHOD_RETURN:h3
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:CONTROL_STRUCTURE:h3:0
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:CONTROL_STRUCTURE:h3:1
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:CONTROL_STRUCTURE:h3:2
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:STATEMENT:h3:0
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:CONTROL_STRUCTURE:h3:3
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:RETURN:h3:0
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:CONTROL_STRUCTURE:h3:4
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:STATEMENT:h3:1
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:CONTROL_STRUCTURE:h3:5
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:STATEMENT:h3:2
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:CONTROL_STRUCTURE:h3:6
+CONTAINS file:main.py:METHOD:h3 -> file:main.py:RETURN:h3:1
+CFG file:main.py:METHOD:h3 -> file:main.py:CONTROL_STRUCTURE:h3:0 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h3:0 -> file:main.py:CONTROL_STRUCTURE:h3:1 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h3:1 -> file:main.py:CONTROL_STRUCTURE:h3:6 kind=exception
+CFG file:main.py:CONTROL_STRUCTURE:h3:1 -> file:main.py:CONTROL_STRUCTURE:h3:2 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h3:2 -> file:main.py:CONTROL_STRUCTURE:h3:6 kind=exception
+CFG file:main.py:CONTROL_STRUCTURE:h3:2 -> file:main.py:STATEMENT:h3:0 kind=true
+CFG file:main.py:CONTROL_STRUCTURE:h3:2 -> file:main.py:CONTROL_STRUCTURE:h3:3 kind=false
+CFG file:main.py:STATEMENT:h3:0 -> file:main.py:CONTROL_STRUCTURE:h3:6 kind=exception
+CFG file:main.py:STATEMENT:h3:0 -> file:main.py:METHOD_RETURN:h3 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h3:3 -> file:main.py:CONTROL_STRUCTURE:h3:6 kind=exception
+CFG file:main.py:CONTROL_STRUCTURE:h3:3 -> file:main.py:RETURN:h3:0 kind=true
+CFG file:main.py:CONTROL_STRUCTURE:h3:3 -> file:main.py:CONTROL_STRUCTURE:h3:4 kind=false
+CFG file:main.py:RETURN:h3:0 -> file:main.py:METHOD_RETURN:h3 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h3:4 -> file:main.py:CONTROL_STRUCTURE:h3:6 kind=exception
+CFG file:main.py:CONTROL_STRUCTURE:h3:4 -> file:main.py:STATEMENT:h3:1 kind=true
+CFG file:main.py:CONTROL_STRUCTURE:h3:4 -> file:main.py:CONTROL_STRUCTURE:h3:5 kind=false
+CFG file:main.py:STATEMENT:h3:1 -> file:main.py:METHOD_RETURN:h3 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h3:5 -> file:main.py:CONTROL_STRUCTURE:h3:6 kind=exception
+CFG file:main.py:CONTROL_STRUCTURE:h3:5 -> file:main.py:STATEMENT:h3:2 kind=true
+CFG file:main.py:STATEMENT:h3:2 -> file:main.py:CONTROL_STRUCTURE:h3:6 kind=exception
+CFG file:main.py:STATEMENT:h3:2 -> file:main.py:METHOD_RETURN:h3 kind=next
+CFG file:main.py:CONTROL_STRUCTURE:h3:6 -> file:main.py:RETURN:h3:1 kind=true
+CFG file:main.py:CONTROL_STRUCTURE:h3:6 -> file:main.py:METHOD_RETURN:h3 kind=false
+CFG file:main.py:RETURN:h3:1 -> file:main.py:METHOD_RETURN:h3 kind=next
+HAS_CALL file:main.py:CONTROL_STRUCTURE:h3:1 -> file:main.py:CALL:h3:0
+HAS_CALL file:main.py:STATEMENT:h3:0 -> file:main.py:CALL:h3:1
+HAS_CALL file:main.py:STATEMENT:h3:2 -> file:main.py:CALL:h3:2

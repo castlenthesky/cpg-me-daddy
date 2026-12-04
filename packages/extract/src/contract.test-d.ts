@@ -55,11 +55,31 @@ declare const node: NodeElement;
 declare const file: ExtractedFile;
 
 describe('I8: no SYMBOL/FILE/DIRECTORY/COMMUNITY/TAG/META_DATA in nodes', () => {
-  it('FileOwnedLabel is exactly the eight file-owned labels', () => {
+  // L2c (decision 231): decision 225's guard is lifted on purpose for exactly the statement tier's labels.
+  it('FileOwnedLabel is exactly the twelve file-owned labels, the statement tier included', () => {
     expectTypeOf<FileOwnedLabel>().toEqualTypeOf<
-      'MODULE' | 'TYPE_DECL' | 'METHOD' | 'PARAM' | 'MEMBER' | 'CALL' | 'IMPORT' | 'UNKNOWN'
+      | 'MODULE'
+      | 'TYPE_DECL'
+      | 'METHOD'
+      | 'PARAM'
+      | 'MEMBER'
+      | 'CALL'
+      | 'IMPORT'
+      | 'UNKNOWN'
+      | 'STATEMENT'
+      | 'CONTROL_STRUCTURE'
+      | 'RETURN'
+      | 'METHOD_RETURN'
     >();
     expectTypeOf<NodeElement['label']>().toEqualTypeOf<FileOwnedLabel>();
+  });
+
+  it('an edge element is never a dominator edge (owner decision 229a: computed, not stored)', () => {
+    // @ts-expect-error DOMINATE is no edge type
+    assertType<EdgeElement['type']>('DOMINATE');
+    // @ts-expect-error POST_DOMINATE is no edge type
+    assertType<EdgeElement['type']>('POST_DOMINATE');
+    assertType<EdgeElement['type']>('CFG');
   });
 
   it('a node element naming another label does not compile', () => {
@@ -78,7 +98,7 @@ describe('I8: no SYMBOL/FILE/DIRECTORY/COMMUNITY/TAG/META_DATA in nodes', () => 
   });
 });
 
-describe('I13: the CoverageManifest is total over 18 labels and 21 edge types', () => {
+describe('I13: the CoverageManifest is total over 18 labels and 19 edge types', () => {
   it('its records are keyed by every label and every edge type', () => {
     expectTypeOf<keyof CoverageManifest['nodes']>().toEqualTypeOf<NodeLabel>();
     expectTypeOf<keyof CoverageManifest['edges']>().toEqualTypeOf<EdgeType>();
@@ -152,6 +172,13 @@ describe('the extractor and its outcomes', () => {
     expectTypeOf<NonNullable<ExtractRequest['tiers']>['expression']>().toEqualTypeOf<
       boolean | undefined
     >();
+    // L2c (decision 231): the statement tier's switch; absent means on, inside the extractor.
+    expectTypeOf<NonNullable<ExtractRequest['tiers']>['cfg']>().toEqualTypeOf<
+      boolean | undefined
+    >();
+    expectTypeOf<keyof NonNullable<ExtractRequest['tiers']>>().toEqualTypeOf<
+      'expression' | 'cfg'
+    >();
     assertType<ExtractRequest['budget']>({});
     assertType<ExtractRequest['budget']>(undefined);
     assertType<ExtractRequest['tiers']>({});
@@ -160,7 +187,7 @@ describe('the extractor and its outcomes', () => {
 
   it('elements carry their tier, endpoints and the file-level digests', () => {
     expectTypeOf<NodeElement['tier']>().toEqualTypeOf<Tier>();
-    expectTypeOf<Tier>().toEqualTypeOf<'structural' | 'expression'>();
+    expectTypeOf<Tier>().toEqualTypeOf<'structural' | 'cfg' | 'expression'>();
     expectTypeOf<ExtractedFile['edges']>().toEqualTypeOf<readonly EdgeElement[]>();
     expectTypeOf<EdgeElement['type']>().toEqualTypeOf<EdgeType>();
     expectTypeOf<EdgeElement['from']>().toEqualTypeOf<EndpointRef>();

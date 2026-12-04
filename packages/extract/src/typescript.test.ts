@@ -93,12 +93,13 @@ const emits = (manifest: CoverageManifest, key: string): Disposition | undefined
   (manifest.edges as Record<string, Disposition>)[key];
 
 describe('the CoverageManifest (I13, decision 201)', () => {
-  it.each(BOTH)('%s: under the contract version, total over 18 labels and 21 edges', (id, a) => {
+  it.each(BOTH)('%s: under the contract version, total over 18 labels and 19 edges', (id, a) => {
     const manifest = a.coverage();
     expect(manifest.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
     expect(manifest.grammarId).toBe(id);
     expect(Object.keys(manifest.nodes).toSorted()).toEqual(LABELS.toSorted());
     expect(Object.keys(manifest.edges).toSorted()).toEqual(EDGES.toSorted());
+    expect([LABELS.length, EDGES.length]).toEqual([18, 19]);
     expect(Object.isFrozen(manifest)).toBe(true);
     expect(a.coverage()).toBe(manifest);
   });
@@ -150,10 +151,13 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       CFG: 'declared-not-emitted BMO-159',
       CONTAINS: 'declared-not-emitted BMO-159',
       HAS_CALL: 'declared-not-emitted BMO-159',
-      DOMINATE: 'declared-not-emitted BMO-159',
-      POST_DOMINATE: 'declared-not-emitted BMO-159',
       CDG: 'declared-not-emitted BMO-159',
     });
+    // L2c (owner decision 229a): DOMINATE and POST_DOMINATE are computed, never stored: no row.
+    expect([emits(manifest, 'DOMINATE'), emits(manifest, 'POST_DOMINATE')]).toEqual([
+      undefined,
+      undefined,
+    ]);
   });
 
   it.each(BOTH)('%s: a declared-not-emitted row says why', (_id, a) => {
@@ -167,8 +171,6 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       'CFG',
       'CONTAINS',
       'HAS_CALL',
-      'DOMINATE',
-      'POST_DOMINATE',
       'CDG',
     ].filter((key) => {
       const d = emits(manifest, key);
