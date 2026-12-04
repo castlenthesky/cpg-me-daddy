@@ -18,6 +18,7 @@ import {
   type EdgeTypeSpec,
   type NodeLabelSpec,
   type PropertySpec,
+  type ReservedEdgeSpec,
 } from '../index';
 import { ownedBy } from './owner';
 
@@ -646,6 +647,37 @@ describe('the statement tier (decision 220)', () => {
         'in a local variable annotation or in a type alias value or type parameter has none: no ' +
         'statement runs it (known gaps).',
     );
+  });
+
+  // Controller decision 250 (L2c): a store tells two edges apart by (source, type, target) and the
+  // values of the edge type's declared identity properties, so parallel CFG kinds and parallel
+  // REACHING_DEF variables between one pair stay apart; every other type keeps (source, type, target).
+  test('CFG declares kind and REACHING_DEF variable as identity properties; no other edge type declares one (decision 250)', () => {
+    const specs: readonly EdgeTypeSpec[] = EDGE_TYPES;
+    expect(
+      specs
+        .filter((e) => (e.identityProperties ?? []).length > 0)
+        .map((e) => [e.type, e.identityProperties]),
+    ).toEqual([
+      ['REACHING_DEF', ['variable']],
+      ['CFG', ['kind']],
+    ]);
+    const reserved: readonly ReservedEdgeSpec[] = RESERVED_EDGES;
+    expect(reserved.filter((e) => (e.identityProperties ?? []).length > 0)).toEqual([]);
+  });
+
+  test("each identity property is one of its own edge type's single-valued string properties (decision 250)", () => {
+    const specs: readonly EdgeTypeSpec[] = EDGE_TYPES;
+    const rows = specs.flatMap((spec) =>
+      (spec.identityProperties ?? []).map((name) => {
+        const p = spec.properties.find((x) => x.name === name);
+        return [spec.type, name, p?.type, p?.cardinality];
+      }),
+    );
+    expect(rows).toEqual([
+      ['REACHING_DEF', 'variable', 'string', 'one'],
+      ['CFG', 'kind', 'string', 'one'],
+    ]);
   });
 
   test('JUMP_TARGET, BLOCK and the expression tier stay out; SWITCH, DO, GOTO and ELSE are no control_structure_type (decision 220 (3))', () => {

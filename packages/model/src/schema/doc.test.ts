@@ -209,12 +209,17 @@ describe('renderSchemaRegion faithfulness to CPG_SCHEMA (SD-4, SD-5, SD-11)', ()
     properties: n.properties.map(propRow),
     ...withDoc(n.doc),
   }));
-  const edgeProjection = EDGE_TYPES.map((e) => ({
+  const edgeSpecs: readonly EdgeTypeSpec[] = EDGE_TYPES;
+  const edgeProjection = edgeSpecs.map((e) => ({
     type: e.type,
     from: [...e.from],
     to: [...e.to],
     ownership: e.ownership,
     write: e.write,
+    // Controller decision 250: the identity properties, only where an edge type declares some.
+    ...((e.identityProperties ?? []).length > 0
+      ? { identity_properties: [...(e.identityProperties ?? [])] }
+      : {}),
     properties: e.properties.map(propRow),
     ...withDoc(e.doc),
   }));
@@ -522,6 +527,22 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       NODE_LABELS.map((n) => n.label),
     );
     expect(doc.edges.map((e: { type: string }) => e.type)).toEqual(EDGE_TYPES.map((e) => e.type));
+  });
+
+  it('its generated edge table names CFG kind and REACHING_DEF variable as identity properties, and no other (decision 250)', () => {
+    const withIdentity = doc.edges
+      .filter((e: { identity_properties?: unknown }) => e.identity_properties !== undefined)
+      .map((e: { type: string; identity_properties: unknown }) => [e.type, e.identity_properties]);
+    expect(withIdentity).toEqual([
+      ['REACHING_DEF', ['variable']],
+      ['CFG', ['kind']],
+    ]);
+  });
+
+  it('states the store identity rule beside the statement tier (decision 250)', () => {
+    expect(doc.statement_tier.edge_identity).toMatchObject({ decision: 'controller decision 250' });
+    expect(doc.statement_tier.edge_identity.rule).toMatch(/\(source, type, target\)/);
+    expect(doc.statement_tier.edge_identity.rule).toMatch(/identity propert/);
   });
 
   it('holds the Joern alignment outside the generated region, keyed by exactly the labels and types (D2)', () => {
