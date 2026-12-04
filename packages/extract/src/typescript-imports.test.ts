@@ -949,6 +949,28 @@ describe('ERROR and MISSING: never invent, never drop silently (decision 203(d))
       ],
       [['b', 'm:a']],
     ],
+    // After the implementation (sabotage #21, sprint 86): an ERROR that BEGINS with the `as` keyword
+    // cuts the rename off as much as one holding `as` alone, so the specifier is no binding (204.2). The
+    // round-two cases above keep their names: each ERROR there begins with a name or a punctuation token.
+    [
+      'an ERROR beginning with `as` then a token: no binding (decision 204.2)',
+      "export { a as ; } from 'm';" + Z,
+      [z(2)],
+    ],
+    [
+      'an ERROR beginning with `as` then a comment: no binding (decision 204.2)',
+      "export { a as /* c */ ; } from 'm';" + Z,
+      [z(2)],
+    ],
+    [
+      'an ERROR beginning with `as` beside a re-exported name: that name kept',
+      "export { b, a as ; } from 'm';" + Z,
+      [
+        I('$root:0', '1:0-1:30', 'm', ['b'], [['1:9', ['b'], 'b', 'b']], { reexport: true }),
+        z(2, 1),
+      ],
+      [['b', 'm:b']],
+    ],
     [
       'an ERROR holding a name beside a re-exported name: the name kept (decision 203(d))',
       "export { a b } from 'm';" + Z,

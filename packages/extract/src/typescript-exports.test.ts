@@ -222,6 +222,8 @@ describe('unreadable: no entry from that statement, and the table incomplete', (
     ['a string local in a clause', "export { 'a' as b };", [], false],
     ['an ERROR in a clause: no name of it listed', 'export { a b };', [], false],
     ['an ERROR after an alias', 'export { a as b c };', [], false],
+    // After the implementation (sabotage #7, sprint 86): a MISSING (empty) default value is unreadable.
+    ['a MISSING default value', 'export default ;', [], false],
     // Round two (review F4): a statement is read whole; its readable specifiers are not listed either.
     ['a string local after a readable specifier', "export { a, 'b' as c };", [], false],
     // Round two (review F9): an ERROR anywhere in the statement, not only in a clause.
