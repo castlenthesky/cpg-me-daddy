@@ -190,7 +190,7 @@ describe('cpg index --dry-run wiring', () => {
     const root = await mkdtemp(join(tmpdir(), 'cpg-cli-index-'));
     roots.push(root);
     await mkdir(join(root, '.git'));
-    await writeFile(join(root, 'cpg.config.yaml'), 'tiers:\n  cfg: false\n');
+    await writeFile(join(root, 'cpg.config.yaml'), 'version: 1\ntiers:\n  cfg: false\n');
     const configs: EngineConfig[] = [];
     const r = await cli(['index', '--dry-run', root], fakeEngine().engine, { configs });
     expect(r.code).toBe(EXIT.OK);
