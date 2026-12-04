@@ -198,16 +198,28 @@ const position = (node: SyntaxNode) => ({
  *   MEMBER initializers (module- or class-level); and the decorators of every declaration at module or
  *   class level. An ERROR node is not descended anywhere (decision 95). Parameters'
  *   defaults, annotations and class bases are not walked in v1.
- * - a decorator CALL's walk continues into its arguments only (python.ts); any other CALL's into all
- *   its named children.
+ * - a declaration's decorators (controller decision 224): for each declared child (TYPE_DECL, METHOD
+ *   or MEMBER), before anything else of it (a MEMBER's initializer, a TYPE_DECL's base sites, a
+ *   METHOD's body), each node of `info.decorators` when a TYPE_DECL's info sets it, else each direct
+ *   named child of the child's node, whose verdict is a CALL of kind `decorator` is visited in a
+ *   `$root` region of its container, in order (Python's MEMBER statements hold none; a TypeScript
+ *   class field's do). A statement whose MemberInfo sets `moreNames` is one Pass B input per name, so
+ *   an adapter gives such a statement no decorator child (Python's assignment and TypeScript's
+ *   variable statement hold none).
+ * - a decorator CALL's walk continues into its arguments only (python.ts); any other CALL's into its
+ *   `walkInto` when set (controller decision 224: TypeScript's `await` CALL), else into all its
+ *   named children.
  *
  * Each CALL (adapter.classifyExpression's CallInfo): a NodeElement, tier `structural`, range the
- * classified node's (the `call`, or the whole `decorator` including `@`), no nameRange, properties
- * `{ callee_name: calleeName, receiver_text?: receiverText, args_count: args.length, kind, status:
- * 'ready' }`; then an IN_SCOPE edge CALL -> its region's METHOD or the MODULE.
+ * classified node's (the `call`, the whole `decorator` including `@`, the whole `await_expression`
+ * including `await`), no nameRange, properties `{ callee_name: calleeName, receiver_text?:
+ * receiverText, args_count: args.length, kind, status: 'ready' }`; then an IN_SCOPE edge CALL -> its
+ * region's METHOD or the MODULE.
  *
- * CALLS (I11), only for a CallInfo with no receiverText whose call site is not `boundLocally` (below;
- * controller decision 150: a locally bound name gets no CALLS and no builtin SYMBOL from here):
+ * CALLS (I11), only when `adapter.writesCallEdges` is not false (controller decision 224: TypeScript
+ * writes none, every call site is the resolver's) and only for a CallInfo with no receiverText whose
+ * call site is not `boundLocally` (below; controller decision 150: a locally bound name gets no CALLS
+ * and no builtin SYMBOL from here):
  * - the name of a top-level METHOD or TYPE_DECL of this file (anywhere in the file: forward references
  *   included): CALLS `{ status: 'resolved' }` to that declaration's SYMBOL (`` `path`/name(). ``, or
  *   `` `path`/Name# `` for a class, ladder rung 08);

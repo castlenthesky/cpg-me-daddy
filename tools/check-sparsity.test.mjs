@@ -40,6 +40,7 @@ const adapterFiles = (dir) =>
  * [structural] node lines of python files whose label Pass A or Pass B (calls and imports) emits.
  * Sprint 84 (U6b.1a, controller decision 201(a)): and of TypeScript and TSX files, declarations only.
  * Sprint 85 (U6b.1b, decision 203): and their IMPORT lines (their CALL lines are sprint 87's).
+ * Sprint 88a (U6b.2a part 1, decision 224): and their CALL lines.
  */
 const EMITTED = new Set([
   'MODULE',
@@ -61,8 +62,7 @@ function codeNodes(ladder) {
       if (header) section = header[1];
       const [label = '', id = ''] = line.split(/\s+/);
       if (header || section !== 'structural' || !EMITTED.has(label)) continue;
-      if (/\.py:/.test(id)) count += 1;
-      else if (/\.(?:ts|tsx|mts|cts):/.test(id) && label !== 'CALL') count += 1;
+      if (/\.(?:py|ts|tsx|mts|cts):/.test(id)) count += 1;
     }
   }
   return count;
@@ -107,7 +107,8 @@ describe('check-sparsity on the ladder through the built bin', () => {
       // lines of rungs 06 and 07 (BMO-134), and rung 13's 2 MODULE, 3 TYPE_DECL and 1 IMPORT. Sprint
       // 84: and 5 TS files' 12 declarations: rung 10's 2 MODULEs and 2 METHODs, rung 11's MODULE,
       // TYPE_DECL and 2 METHODs, rung 12's 2 MODULEs and 2 METHODs. Sprint 85: and rung 10's IMPORT.
-      expect([files.length, nodes]).toEqual([19, 60]);
+      // Sprint 88a (decision 224): and the TS CALL lines, rung 10's one and rung 11's two.
+      expect([files.length, nodes]).toEqual([19, 63]);
     },
   );
 

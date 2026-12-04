@@ -19,6 +19,9 @@
 // Sprint 85 (U6b.1b, controller decision 203): extract's own ts-imports fixture too; recall of every
 // IMPORT line of a .ts or .tsx file and its DECLARES (rung 10, ts-layered, ts-imports), and
 // ts-imports' whole code tier. Their CALL lines stay sprint 88's, their IMPORTS lines the resolver's.
+// Sprint 88a (U6b.2a part 1, controller decisions 224, 227): recall of every CALL and IN_SCOPE line of a
+// .ts or .tsx file (rungs 10 and 11, ts-layered, ts-imports), and no CALLS edge from any of them: a
+// TypeScript call's CALLS lines are the resolver's (sprint 88b), rung 11's same-file one included.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -202,6 +205,10 @@ const importTier = (w: Fact) =>
 const tsImportTier = (w: Fact) =>
   /^file:[^ ]*\.(?:ts|tsx|mts|cts):/.test(w.key) &&
   (w.head === 'IMPORT' || (w.head === 'DECLARES' && w.key.includes(':IMPORT:')));
+
+/** A call line of a .ts or .tsx file (sprint 88a): a CALL or its IN_SCOPE (REACHING_DEF is 88a2's). */
+const tsCallTier = (w: Fact) =>
+  /^file:[^ ]*\.(?:ts|tsx|mts|cts):/.test(w.key) && (w.head === 'CALL' || w.head === 'IN_SCOPE');
 
 const PASS_B_EDGES = new Set(['IN_SCOPE', 'REACHING_DEF']);
 /** A local SYMBOL fqn's file (`` `main.py`/helper(). `` -> `main.py`); undefined for an external one. */
@@ -390,6 +397,35 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       count((r) => r === 'pass-a'),
       count((r) => r === 'pass-b'),
     ]).toEqual([15, 9, 49]);
+  });
+
+  it('emits every CALL and IN_SCOPE line of a .ts or .tsx file, and no CALLS (sprint 88a)', () => {
+    const wanted = RUNGS.flatMap((rung) =>
+      factsOf(rung)
+        .filter(tsCallTier)
+        .map((w) => ({ rung, w })),
+    );
+    const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
+    expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
+    // Counted in the expected files: rung 10 holds one CALL and its IN_SCOPE; rung 11 two of each;
+    // ts-layered fourteen of each (main.ts 8, routes.ts 3, item_service.ts 2, db.ts 1); ts-imports
+    // five of each (forms.ts 3, view.tsx 2). Rung 12 and ts-decl call nothing in a walked region.
+    const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
+    expect(
+      [
+        '10-ts-import',
+        '11-ts-receiver-call',
+        '12-tsx-routing',
+        'ts-decl',
+        'ts-layered',
+        'ts-imports',
+      ].map(count),
+    ).toEqual([2, 4, 0, 0, 28, 10]);
+    // Decision 224: extract writes no CALLS for a TypeScript call, though rungs 10 and 11 list some.
+    const tsCalls = files()
+      .filter((f) => !isPython(f.path))
+      .flatMap(({ file }) => file.edges.filter((e) => e.type === 'CALLS'));
+    expect(tsCalls).toEqual([]);
   });
 
   it('emits every IMPORT line of a .py file and its DECLARES, with its listed properties (BMO-134)', () => {

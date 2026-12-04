@@ -1,0 +1,571 @@
+// TypeScript and TSX call sites (U6b.2a part 1, sprint 88a; controller decisions 224 and 227), through
+// the Extractor on real trees: the CALL nodes, their IN_SCOPE edges, the call, receiver and base ref
+// sites, and what gives none. Expected values were written by hand from:
+// - decision 224(a): a CALL per call (`f()`), `new` (`new F()`, `new F`), decorator (`@d`, `@d()`)
+//   and await of a call (`await f()`: one CALL of kind await, ranged over the whole await expression;
+//   `await new P()` is the `new`, `await (f())` and `await p` give no await). Its properties are
+//   callee_name, receiver_text (a member call's object as written), args_count, kind and status
+//   ready. IN_SCOPE to the enclosing METHOD, else the MODULE. Ref sites as Python makes them
+//   (pass-b.ts): one `call` site at the last callee segment (I20) with the callee's name chain;
+//   `receiver` and `receiver-type` sites at the chain's last receiver token, declined
+//   receiver-unknown (I12); computedReceiver and no receiver sites for a receiver that is no name
+//   chain. A class's `extends` names are `base` sites, `<TYPE_DECL id>#base<k>`, after its
+//   decorators; `implements`, an interface's `extends`, an expression and every base of a damaged
+//   header give none. No CALLS edge and no SYMBOL from a TypeScript call (LanguageAdapter
+//   .writesCallEdges false: every call site is the resolver's, sprint 88b); Python's unchanged.
+// - decision 224(b), typescript.ts classifyExpression and classifyCall: an optional call is the call
+//   (`a?.b()` is b on a); a tagged template is a call of its tag, its args the template and each
+//   substitution; `super(x)` a bare call of `super`; `this.m()`, `super.m()`, `this.#m()` member calls
+//   whose chain starts with the keyword; `!` is read through; a callee that is no name (`a[0]()`,
+//   `f()()`, `(a.b)()`) gives no CALL and is descended; `import()` is no CALL, `require()` is one; a
+//   JSX element is no CALL; a type never holds one. An arrow, function expression or object method is
+//   inline (its calls are the enclosing region's; a class field's arrow body is read as Python's
+//   class-level lambda, its sites `$root`'s); a nested named declaration (a function, a class, a const
+//   bound to a function) is not walked (decision 92). Parameters (defaults, decorators) and class
+//   heritage are not walked.
+// - Pass B's regions (pass-b.ts; decisions 92, 133): CALL ids `<METHOD scope or $root>:<n>` counted in
+//   pre-order per region; Pass B's inputs in source order, a class's decorators before its base
+//   sites, its body after; a declaration's decorators (a class field's included) before its value. A
+//   class-level site's scope is the TYPE_DECL's id, a site in a METHOD body the METHOD's id, else
+//   `$root`.
+// Ranges are 1-based lines and 0-based UTF-16 columns (ladder README), counted from each source.
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { formatRange, isWorkspacePath } from '@cpg/model';
+import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { ExtractedFile, ExtractOutcome } from './contract';
+import { createExtractor } from './extractor';
+import { pythonAdapter } from './python';
+import { tsxAdapter, typeScriptAdapter } from './typescript';
+
+const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+const registry = createLanguageRegistry();
+for (const r of BUILTIN_LANGUAGES) registry.register(r);
+registry.freeze();
+const service = createParseService({
+  registry,
+  source: {
+    describe: () => WASM_DIR,
+    load: async (ref) => ({
+      ok: true,
+      bytes: new Uint8Array(await readFile(join(WASM_DIR, ref.wasmFile))),
+      origin: ref.wasmFile,
+    }),
+  },
+});
+afterAll(() => service.dispose());
+
+/** Parses `source` at `path` (its extension picks the grammar, C-PARSE I5) and extracts it. */
+async function outcomeOf(source: string, path: string): Promise<ExtractOutcome> {
+  if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
+  const parsed = await service.parse({ key: path, text: source });
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  try {
+    return createExtractor().extract({
+      path,
+      grammarId: parsed.handle.language,
+      root: parsed.handle.root,
+      revision_id: createHash('sha256').update(source).digest('hex'),
+      lineCount: source.split('\n').length,
+    });
+  } finally {
+    parsed.handle.release();
+  }
+}
+
+async function extract(source: string, path = 'main.ts'): Promise<ExtractedFile> {
+  const outcome = await outcomeOf(source, path);
+  if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
+  return outcome.file;
+}
+
+/** An id without its `file:<path>:` prefix. */
+const bare = (file: ExtractedFile, id: string): string =>
+  id.startsWith(`file:${file.path}:`) ? id.slice(`file:${file.path}:`.length) : id;
+
+/**
+ * Each CALL as `<scope>:<n> <kind> <callee_name>[ recv=<receiver_text>] args=<args_count> <range> ->
+ * <its IN_SCOPE target>`, in the file's node order. Throws when a CALL's status is not `ready`, it has
+ * a property beyond C-SCHEMA's five, or it has no IN_SCOPE edge or more than one.
+ */
+function calls(file: ExtractedFile): string[] {
+  return file.nodes
+    .filter((n) => n.label === 'CALL')
+    .map((n) => {
+      const p = n.properties;
+      const extra = Object.keys(p).filter(
+        (k) =>
+          ![
+            'file',
+            'revision_id',
+            'callee_name',
+            'receiver_text',
+            'args_count',
+            'kind',
+            'status',
+          ].includes(k),
+      );
+      if (p.status !== 'ready' || extra.length > 0) {
+        throw new Error(`${n.id}: status ${String(p.status)}, extra ${extra.join(',')}`);
+      }
+      const scopes = file.edges.filter((e) => e.type === 'IN_SCOPE' && e.from.key === n.id);
+      if (scopes.length !== 1) throw new Error(`${n.id}: ${String(scopes.length)} IN_SCOPE edges`);
+      const recv = p.receiver_text === undefined ? '' : ` recv=${String(p.receiver_text)}`;
+      return `${bare(file, n.id).slice('CALL:'.length)} ${String(p.kind)} ${String(p.callee_name)}${recv} args=${String(p.args_count)} ${formatRange(n.range)} -> ${bare(file, scopes[0]?.to.key ?? '')}`;
+    });
+}
+
+/**
+ * Each ref site but the import ones, in the file's order: `<id> <kind> <nameParts joined by .>
+ * @<line>:<column> <scope>`, then ` computed`, ` declined=<reason>`, ` local` for the flags it carries.
+ * Its nodeId is its id without `#...`; throws otherwise.
+ */
+function sites(file: ExtractedFile): string[] {
+  return file.refSites
+    .filter((s) => s.kind !== 'import')
+    .map((s) => {
+      if (s.nodeId !== s.id.replace(/#.*$/, '') || s.filePath !== file.path) {
+        throw new Error(`${s.id}: nodeId ${s.nodeId}, filePath ${s.filePath}`);
+      }
+      const flags = [
+        s.computedReceiver === true ? ' computed' : '',
+        s.declined !== undefined ? ` declined=${s.declined}` : '',
+        s.boundLocally === true ? ' local' : '',
+      ].join('');
+      return `${bare(file, s.id)} ${s.kind} ${s.nameParts.join('.')} @${String(s.position.row + 1)}:${String(s.position.column)} ${bare(file, s.scope)}${flags}`;
+    });
+}
+
+/** The file's CALL ids without `file:<path>:`, in node order. */
+const callIds = (file: ExtractedFile): string[] =>
+  file.nodes.filter((n) => n.label === 'CALL').map((n) => bare(file, n.id));
+
+/** A call site, then its receiver and receiver-type sites (declined receiver-unknown). */
+const withReceiver = (call: string, recv: string): string[] => {
+  const [id = '', , , , scope = ''] = call.split(' ');
+  return [
+    call,
+    `${id}#recv receiver ${recv} ${scope} declined=receiver-unknown`,
+    `${id}#type receiver-type ${recv} ${scope} declined=receiver-unknown`,
+  ];
+};
+
+describe('call kinds (decision 224(a))', () => {
+  it('call, new with and without arguments, await of a call; await of anything else is not the kind', async () => {
+    const file = await extract(
+      [
+        'async function f() {',
+        '  g(1, 2);',
+        '  new Foo(a);',
+        '  new Bar;',
+        '  await h(x(), y);',
+        '  await new P();',
+        '  await (k());',
+        '  await p;',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([
+      'f:0 call g args=2 2:2-2:9 -> METHOD:f',
+      'f:1 new Foo args=1 3:2-3:12 -> METHOD:f',
+      'f:2 new Bar args=0 4:2-4:9 -> METHOD:f',
+      // One CALL for the awaited call, over the whole await expression; its arguments are walked.
+      'f:3 await h args=2 5:2-5:17 -> METHOD:f',
+      'f:4 call x args=0 5:10-5:13 -> METHOD:f',
+      'f:5 new P args=0 6:8-6:15 -> METHOD:f',
+      'f:6 call k args=0 7:9-7:12 -> METHOD:f',
+    ]);
+    expect(sites(file)).toEqual([
+      'CALL:f:0 call g @2:2 METHOD:f',
+      'CALL:f:1 call Foo @3:6 METHOD:f',
+      'CALL:f:2 call Bar @4:6 METHOD:f',
+      'CALL:f:3 call h @5:8 METHOD:f',
+      'CALL:f:4 call x @5:10 METHOD:f',
+      'CALL:f:5 call P @6:12 METHOD:f',
+      'CALL:f:6 call k @7:9 METHOD:f',
+    ]);
+  });
+
+  it('decorators: a class (before or after `export`), a field, a method; not a parameter', async () => {
+    const file = await extract(
+      [
+        '@Component({ v: make() })',
+        'export class Card extends Base {',
+        '  @Input() name = init();',
+        '  @Output',
+        '  changed = new Emitter();',
+        '  @log() render() {',
+        '    draw();',
+        '  }',
+        '  constructor(@Inject(T) private x: X = dflt()) {}',
+        '}',
+        '@sealed class Plain {}',
+        'export @d.e class Inner {}',
+        'boot();',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([
+      // The whole decorator, `@` included; its arguments walked after it.
+      '$root:0 decorator Component args=1 1:0-1:25 -> MODULE:$root',
+      '$root:1 call make args=0 1:16-1:22 -> MODULE:$root',
+      // A field's decorator before its initializer.
+      '$root:2 decorator Input args=0 3:2-3:10 -> MODULE:$root',
+      '$root:3 call init args=0 3:18-3:24 -> MODULE:$root',
+      // A decorator with no call: args 0.
+      '$root:4 decorator Output args=0 4:2-4:9 -> MODULE:$root',
+      '$root:5 new Emitter args=0 5:12-5:25 -> MODULE:$root',
+      '$root:6 decorator log args=0 6:2-6:8 -> MODULE:$root',
+      'Card.render:0 call draw args=0 7:4-7:10 -> METHOD:Card.render',
+      // The constructor's parameter decorator and default are not walked (a gap row).
+      '$root:7 decorator sealed args=0 11:0-11:7 -> MODULE:$root',
+      '$root:8 decorator e recv=d args=0 12:7-12:11 -> MODULE:$root',
+      '$root:9 call boot args=0 13:0-13:6 -> MODULE:$root',
+    ]);
+    expect(sites(file)).toEqual([
+      'CALL:$root:0 call Component @1:1 $root',
+      'CALL:$root:1 call make @1:16 $root',
+      'TYPE_DECL:Card#base0 base Base @2:26 $root',
+      'CALL:$root:2 call Input @3:3 TYPE_DECL:Card',
+      'CALL:$root:3 call init @3:18 TYPE_DECL:Card',
+      'CALL:$root:4 call Output @4:3 TYPE_DECL:Card',
+      'CALL:$root:5 call Emitter @5:16 TYPE_DECL:Card',
+      'CALL:$root:6 call log @6:3 TYPE_DECL:Card',
+      'CALL:Card.render:0 call draw @7:4 METHOD:Card.render',
+      'CALL:$root:7 call sealed @11:1 $root',
+      ...withReceiver('CALL:$root:8 call d.e @12:10 $root', 'd @12:8'),
+      'CALL:$root:9 call boot @13:0 $root',
+    ]);
+  });
+});
+
+describe('callees (decision 224(b))', () => {
+  const SOURCE = [
+    'function m() {',
+    '  a?.b();',
+    '  a?.();',
+    '  a.b?.c();',
+    '  a!.b();',
+    '  f!();',
+    '  f().g();',
+    '  a[0].h();',
+    '  (a as T).i();',
+    '  a[0]();',
+    '  f2()();',
+    '  (a.b)();',
+    "  a['m']();",
+    '  tag`x${y()}z`;',
+    "  import('m');",
+    "  require('m');",
+    '  f(a, ...xs, /* c */ b);',
+    '}',
+    '',
+  ].join('\n');
+
+  it('a name or a member call gives a CALL; a callee that is no name gives none and is descended', async () => {
+    expect(calls(await extract(SOURCE))).toEqual([
+      // An optional call is the call: b on a, a bare a, c on a.b.
+      'm:0 call b recv=a args=0 2:2-2:8 -> METHOD:m',
+      'm:1 call a args=0 3:2-3:7 -> METHOD:m',
+      'm:2 call c recv=a.b args=0 4:2-4:10 -> METHOD:m',
+      // `!` read through; the receiver text is the object as written.
+      'm:3 call b recv=a! args=0 5:2-5:8 -> METHOD:m',
+      'm:4 call f args=0 6:2-6:6 -> METHOD:m',
+      // A receiver that is no name chain is still a member call; the call inside it is its own.
+      'm:5 call g recv=f() args=0 7:2-7:9 -> METHOD:m',
+      'm:6 call f args=0 7:2-7:5 -> METHOD:m',
+      'm:7 call h recv=a[0] args=0 8:2-8:10 -> METHOD:m',
+      'm:8 call i recv=(a as T) args=0 9:2-9:14 -> METHOD:m',
+      // a[0]() gives nothing; f2()() only its inner call; (a.b)() and a['m']() nothing.
+      'm:9 call f2 args=0 11:2-11:6 -> METHOD:m',
+      // A tagged template calls its tag: the template and its one substitution are its args.
+      'm:10 call tag args=2 14:2-14:15 -> METHOD:m',
+      'm:11 call y args=0 14:9-14:12 -> METHOD:m',
+      // import('m') is no CALL (no callee name); require('m') is one.
+      'm:12 call require args=1 16:2-16:14 -> METHOD:m',
+      // A comment is no argument; a spread is one.
+      'm:13 call f args=3 17:2-17:24 -> METHOD:m',
+    ]);
+  });
+
+  it('the call site is at the last callee segment; a name chain receiver gets declined receiver sites (I12, I20)', async () => {
+    expect(sites(await extract(SOURCE))).toEqual([
+      ...withReceiver('CALL:m:0 call a.b @2:5 METHOD:m', 'a @2:2'),
+      'CALL:m:1 call a @3:2 METHOD:m',
+      ...withReceiver('CALL:m:2 call a.b.c @4:7 METHOD:m', 'a.b @4:4'),
+      ...withReceiver('CALL:m:3 call a.b @5:5 METHOD:m', 'a @5:2'),
+      'CALL:m:4 call f @6:2 METHOD:m',
+      // A computed receiver: the method's name alone, no receiver site.
+      'CALL:m:5 call g @7:6 METHOD:m computed',
+      'CALL:m:6 call f @7:2 METHOD:m',
+      'CALL:m:7 call h @8:7 METHOD:m computed',
+      'CALL:m:8 call i @9:11 METHOD:m computed',
+      'CALL:m:9 call f2 @11:2 METHOD:m',
+      'CALL:m:10 call tag @14:2 METHOD:m',
+      'CALL:m:11 call y @14:9 METHOD:m',
+      'CALL:m:12 call require @16:2 METHOD:m',
+      'CALL:m:13 call f @17:2 METHOD:m',
+    ]);
+  });
+
+  it("a dynamic import gives no CALL; a call on its promise is a computed receiver's", async () => {
+    const file = await extract("import('./m').then(f);\n");
+    expect(calls(file)).toEqual([
+      "$root:0 call then recv=import('./m') args=1 1:0-1:21 -> MODULE:$root",
+    ]);
+    expect(sites(file)).toEqual(['CALL:$root:0 call then @1:14 $root computed']);
+  });
+
+  it('this, super and a private name: a chain starts with the keyword; super(x) is a bare call', async () => {
+    const file = await extract(
+      [
+        'class K extends Base {',
+        '  constructor() {',
+        '    super(1);',
+        '  }',
+        '  m() {',
+        '    this.n();',
+        '    super.o();',
+        '    this.#p();',
+        '  }',
+        '  #p() {}',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([
+      'K.constructor:0 call super args=1 3:4-3:12 -> METHOD:K.constructor',
+      'K.m:0 call n recv=this args=0 6:4-6:12 -> METHOD:K.m',
+      'K.m:1 call o recv=super args=0 7:4-7:13 -> METHOD:K.m',
+      'K.m:2 call #p recv=this args=0 8:4-8:13 -> METHOD:K.m',
+    ]);
+    expect(sites(file)).toEqual([
+      'TYPE_DECL:K#base0 base Base @1:16 $root',
+      'CALL:K.constructor:0 call super @3:4 METHOD:K.constructor',
+      ...withReceiver('CALL:K.m:0 call this.n @6:9 METHOD:K.m', 'this @6:4'),
+      ...withReceiver('CALL:K.m:1 call super.o @7:10 METHOD:K.m', 'super @7:4'),
+      ...withReceiver('CALL:K.m:2 call this.#p @8:9 METHOD:K.m', 'this @8:4'),
+    ]);
+  });
+
+  it('a JSX element is no CALL; the calls in its attributes and children are (TSX)', async () => {
+    const file = await extract(
+      [
+        'export function V(p) {',
+        '  return <Comp a={f()} b={<Inner />}>{g(p)}<div onClick={() => h()} /></Comp>;',
+        '}',
+        '',
+      ].join('\n'),
+      'src/view.tsx',
+    );
+    expect(calls(file)).toEqual([
+      'V:0 call f args=0 2:18-2:21 -> METHOD:V',
+      'V:1 call g args=1 2:38-2:42 -> METHOD:V',
+      'V:2 call h args=0 2:63-2:66 -> METHOD:V',
+    ]);
+  });
+
+  it('a type is never a call: typeof, generics, as, satisfies, a type-level import', async () => {
+    const file = await extract(
+      [
+        'function t(v: typeof f): ReturnType<typeof g> {',
+        '  const a = v as unknown as Map<string, typeof h>;',
+        '  const b = v satisfies T;',
+        "  let c: typeof import('z') = v;",
+        '  let d: typeof q<number> = <T>v;',
+        '  return a;',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([]);
+    expect(sites(file)).toEqual([]);
+  });
+
+  it('a receiver holding U+0000 is written without it (I19): the grammar reads it as an ERROR', async () => {
+    const file = await extract('function n() {\n  "a\u0000b".m();\n}\n');
+    // Line 2 is `  "a` (4), U+0000 (one code unit), `b".` (3), `m` at 8, `()` to 11.
+    expect(calls(file)).toEqual(['n:0 call m recv="ab" args=0 2:2-2:11 -> METHOD:n']);
+    expect(sites(file)).toEqual(['CALL:n:0 call m @2:8 METHOD:n computed']);
+  });
+
+  it('counts columns in UTF-16 code units (I23)', async () => {
+    // Line 2 is `  g("` (5), one emoji (2 code units), `", ` (3), `h()` at 10, the last `)` at 13.
+    const file = await extract('function e() {\n  g("\u{1F600}", h());\n}\n');
+    expect(calls(file)).toEqual([
+      'e:0 call g args=2 2:2-2:14 -> METHOD:e',
+      'e:1 call h args=0 2:10-2:13 -> METHOD:e',
+    ]);
+  });
+});
+
+describe('regions and scope (decisions 92, 133, 224(b))', () => {
+  it('inline functions are the enclosing region; nested named declarations are not walked', async () => {
+    const file = await extract(
+      [
+        'const o = { m() { h(); }, k: () => j() };',
+        'class C {',
+        '  x = make();',
+        '  y = () => run();',
+        '  static z = function () { go(); };',
+        '  static {',
+        '    init();',
+        '  }',
+        '}',
+        'function f(items) {',
+        '  items.map((i) => g(i));',
+        '  function inner() { lost(); }',
+        '  const arrow = () => lost2();',
+        '  let v = w();',
+        '  if (v) { const q = () => lost3(); class D extends E {} }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([
+      // An object literal's method and arrow at module level: `$root`'s.
+      '$root:0 call h args=0 1:18-1:21 -> MODULE:$root',
+      '$root:1 call j args=0 1:35-1:38 -> MODULE:$root',
+      // Class-level: an initializer, a field's arrow or function body, a static block.
+      '$root:2 call make args=0 3:6-3:12 -> MODULE:$root',
+      '$root:3 call run args=0 4:12-4:17 -> MODULE:$root',
+      '$root:4 call go args=0 5:27-5:31 -> MODULE:$root',
+      '$root:5 call init args=0 7:4-7:10 -> MODULE:$root',
+      // A callback's call is its enclosing METHOD's; inner, arrow, q and D are not walked.
+      'f:0 call map recv=items args=1 11:2-11:24 -> METHOD:f',
+      'f:1 call g args=1 11:19-11:23 -> METHOD:f',
+      'f:2 call w args=0 14:10-14:13 -> METHOD:f',
+    ]);
+    expect(sites(file)).toEqual([
+      'CALL:$root:0 call h @1:18 $root',
+      'CALL:$root:1 call j @1:35 $root',
+      // An initializer and a static block are the class's; a function value's body is detached.
+      'CALL:$root:2 call make @3:6 TYPE_DECL:C',
+      'CALL:$root:3 call run @4:12 $root',
+      'CALL:$root:4 call go @5:27 $root',
+      'CALL:$root:5 call init @7:4 TYPE_DECL:C',
+      ...withReceiver('CALL:f:0 call items.map @11:8 METHOD:f', 'items @11:2'),
+      'CALL:f:1 call g @11:19 METHOD:f',
+      'CALL:f:2 call w @14:10 METHOD:f',
+    ]);
+  });
+
+  it("a CALL id is stable across an edit to another METHOD's calls (I6)", async () => {
+    const before = await extract('function a() { x(); }\nfunction b() { y(); z(); }\n');
+    const after = await extract('function a() { x(); w(); }\nfunction b() { y(); z(); }\n');
+    expect(callIds(before)).toEqual(['CALL:a:0', 'CALL:b:0', 'CALL:b:1']);
+    expect(callIds(after)).toEqual(['CALL:a:0', 'CALL:a:1', 'CALL:b:0', 'CALL:b:1']);
+  });
+
+  it("a repeated function's calls continue its scope's count, each IN_SCOPE its own METHOD (I7)", async () => {
+    const file = await extract('function f() { a(); }\nfunction f() { b(); }\n');
+    const methods = file.nodes.filter((n) => n.label === 'METHOD').map((n) => n.id);
+    expect(methods).toHaveLength(2);
+    expect(calls(file)).toEqual([
+      `f:0 call a args=0 1:15-1:18 -> ${bare(file, methods[0] ?? '')}`,
+      `f:1 call b args=0 2:15-2:18 -> ${bare(file, methods[1] ?? '')}`,
+    ]);
+  });
+});
+
+describe('class bases (decision 224(a))', () => {
+  it('each extends name is a base site; implements, an expression, an interface and a class expression give none', async () => {
+    const file = await extract(
+      [
+        'class A extends B {}',
+        'class C2 extends ns.D<T> implements I, J {}',
+        'class E2 extends mixin(F) {}',
+        'class G extends H, K2 {}',
+        'interface N extends O {}',
+        'export abstract class P extends Q {}',
+        'const R = class extends S {};',
+        '',
+      ].join('\n'),
+    );
+    expect(sites(file)).toEqual([
+      'TYPE_DECL:A#base0 base B @1:16 $root',
+      // A dotted name, its type arguments not read: the site at its last segment.
+      'TYPE_DECL:C2#base0 base ns.D @2:20 $root',
+      // The grammar admits several extends values: one site each, in order.
+      'TYPE_DECL:G#base0 base H @4:16 $root',
+      'TYPE_DECL:G#base1 base K2 @4:19 $root',
+      'TYPE_DECL:P#base0 base Q @6:32 $root',
+    ]);
+    // Heritage is not walked: mixin(F) is no CALL.
+    expect(calls(file)).toEqual([]);
+  });
+
+  it.each([
+    ['an ERROR beside the clause (`extends A.`)', 'class U extends A. {}\n'],
+    ['a MISSING type argument (`extends A<,>`)', 'class U extends A<,> {}\n'],
+    ['a stray token in the header (`extends A @`)', 'class U extends A @ {}\n'],
+  ])('a damaged class header gives no base site: %s', async (_name, source) => {
+    const file = await extract(source);
+    expect(file.nodes.map((n) => bare(file, n.id))).toContain('TYPE_DECL:U');
+    expect(sites(file)).toEqual([]);
+  });
+});
+
+describe('no CALLS edge and no SYMBOL from a TypeScript call (I11, decision 224)', () => {
+  it('a same-file function, a same-file class, an unknown name: CALLs, no CALLS, no SYMBOL', async () => {
+    const file = await extract(
+      'function helper() {}\nclass Greeter {}\nfunction main() {\n  helper();\n  new Greeter();\n  print(1);\n}\n',
+    );
+    expect(calls(file)).toEqual([
+      'main:0 call helper args=0 4:2-4:10 -> METHOD:main',
+      'main:1 new Greeter args=0 5:2-5:15 -> METHOD:main',
+      'main:2 call print args=1 6:2-6:10 -> METHOD:main',
+    ]);
+    expect(file.edges.filter((e) => e.type === 'CALLS')).toEqual([]);
+    const defined = file.edges.filter((e) => e.type === 'DEFINES').map((e) => e.to.key);
+    expect(file.symbols.map((s) => s.fqn).toSorted()).toEqual(defined.toSorted());
+    expect(sites(file)).toEqual([
+      'CALL:main:0 call helper @4:2 METHOD:main',
+      'CALL:main:1 call Greeter @5:6 METHOD:main',
+      'CALL:main:2 call print @6:2 METHOD:main',
+    ]);
+  });
+
+  it('the TypeScript and TSX adapters write no CALLS; Python has no such field and still writes them', async () => {
+    expect([typeScriptAdapter.writesCallEdges, tsxAdapter.writesCallEdges]).toEqual([false, false]);
+    expect('writesCallEdges' in pythonAdapter).toBe(false);
+    const file = await extract(
+      'def helper():\n    pass\n\ndef main():\n    helper()\n    print(1)\n',
+      'main.py',
+    );
+    expect(
+      file.edges
+        .filter((e) => e.type === 'CALLS')
+        .map((e) => [
+          e.from.key,
+          e.to.key.startsWith('`main.py`/') ? e.to.key : 'external',
+          e.properties.status,
+        ]),
+    ).toEqual([
+      ['file:main.py:CALL:main:0', '`main.py`/helper().', 'resolved'],
+      ['file:main.py:CALL:main:1', 'external', 'external'],
+    ]);
+  });
+});
+
+describe('extract never throws on a damaged call (I4)', () => {
+  it.each([
+    ['an unclosed call', 'f(\n'],
+    ['new with no constructor', 'new ;\n'],
+    ['a member with no property', 'a.();\n'],
+    ['await with nothing', 'async function q() { await ; }\n'],
+    ['a decorator with nothing', '@ class X {}\n'],
+    ['a missing comma', 'f(a b);\n'],
+    ['an unclosed tag', 'tag`x${\n'],
+    ['extends nothing', 'class X extends {}\n'],
+    ['an optional element call', 'a?.[0]();\n'],
+    ['new.target and import.meta', 'function g() { new.target(); import.meta.url.x(); }\n'],
+    ['a bare super', 'class Y extends Z { m() { super; super[0](); } }\n'],
+    ['an empty decorator call', 'class W { @() m() {} }\n'],
+  ])('%s', async (_name, source) => {
+    expect((await outcomeOf(source, 'main.ts')).kind).toBe('ok');
+  });
+});

@@ -3,7 +3,7 @@
 # src/database/db.ts. Written by hand from ws/ in the ladder's format (fixtures/ladder/README.md):
 # the declaration tier, checked by packages/extract/src/ladder.test.ts (precision against every line,
 # recall of every line here). A line states a fact of the source; facts no stage produces yet are
-# not listed: the CALL lines (sprint 88). Sprint 86 (controller decisions 205, 206) adds the
+# not listed. Sprint 86 (controller decisions 205, 206) adds the
 # [resolution] section, the IMPORTS edges ts-path writes, checked by packages/engine/src/
 # engine-resolve.test.ts. It is not an expected.tsv: the resolver harness's oracle is basedpyright,
 # which answers Python only, so this is not a harness fixture. src/config.ts imports a package
@@ -24,6 +24,17 @@
 # a local variable in a METHOD body is no MEMBER (decision 193 (4)); a MODULE's name is its path
 # without the extension. Signatures hold spaces, so they are not written here (typescript-decl.test.ts
 # pins them).
+# Sprint 88a (U6b.2a, controller decisions 224, 227): each call is a CALL, numbered in pre-order in its
+# region and IN_SCOPE its METHOD (or, in `$root`, its MODULE); a member call's receiver_text is its
+# object as written (`this.service`). main.ts: `new` is its own kind and `new ItemAPI(new
+# ItemService(db))` is two CALLs, outer first; `await api.createItem(..)` is one CALL of kind await,
+# ranged over the whole await expression; `route(api, '/items')?.({})` calls the result of a call, no
+# name, so the outer call is no CALL (a gap row) and the inner `route(..)` is; line 13 is `$root`'s
+# (`main`, then its argument `process.argv.slice`). routes.ts: the class field `createItem`'s arrow
+# body is read as Python reads a class-level lambda (decision 133): detached from the class, its call
+# is `$root`'s, IN_SCOPE the MODULE; route's inline arrow is its enclosing METHOD's. item_service.ts:
+# `greet`'s template literal is no call. No CALLS line (TypeScript writes none from extract) and no
+# REACHING_DEF (sprint 88a2).
 
 [structural]
 MODULE file:src/database/db.ts:MODULE:$root name=src/database/db range=1:0-34:0
@@ -61,6 +72,8 @@ DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:MEMBER:
 DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:MEMBER:MAX_ROWS
 DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:MEMBER:Mode
 DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:TYPE_DECL:Mode
+CALL file:src/database/db.ts:CALL:Database.insert:0 callee_name=push receiver_text=this.rows args_count=1 kind=call range=13:4-13:23 status=ready
+IN_SCOPE file:src/database/db.ts:CALL:Database.insert:0 -> file:src/database/db.ts:METHOD:Database.insert
 SOURCE_FILE file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts
 
 MODULE file:src/services/item_service.ts:MODULE:$root name=src/services/item_service range=1:0-21:0
@@ -88,6 +101,10 @@ HAS_PARAM file:src/services/item_service.ts:METHOD:ItemService.constructor -> fi
 HAS_PARAM file:src/services/item_service.ts:METHOD:ItemService.create -> file:src/services/item_service.ts:PARAM:ItemService.create.name
 HAS_PARAM file:src/services/item_service.ts:METHOD:ItemService.create -> file:src/services/item_service.ts:PARAM:ItemService.create.tags
 HAS_PARAM file:src/services/item_service.ts:METHOD:greet -> file:src/services/item_service.ts:PARAM:greet.name
+CALL file:src/services/item_service.ts:CALL:ItemService.create:0 callee_name=insert receiver_text=this.db args_count=1 kind=call range=12:11-12:31 status=ready
+CALL file:src/services/item_service.ts:CALL:ItemService.list:0 callee_name=all receiver_text=this.db args_count=0 kind=call range=16:11-16:24 status=ready
+IN_SCOPE file:src/services/item_service.ts:CALL:ItemService.create:0 -> file:src/services/item_service.ts:METHOD:ItemService.create
+IN_SCOPE file:src/services/item_service.ts:CALL:ItemService.list:0 -> file:src/services/item_service.ts:METHOD:ItemService.list
 SOURCE_FILE file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts
 
 MODULE file:src/services/limits.ts:MODULE:$root name=src/services/limits range=1:0-7:0
@@ -126,6 +143,12 @@ DECLARES file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts:METHOD:ro
 HAS_PARAM file:src/api/routes.ts:METHOD:ItemAPI.constructor -> file:src/api/routes.ts:PARAM:ItemAPI.constructor.service
 HAS_PARAM file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:PARAM:route.api
 HAS_PARAM file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:PARAM:route.path
+CALL file:src/api/routes.ts:CALL:$root:0 callee_name=create receiver_text=this.service args_count=1 kind=call range=12:49-12:79 status=ready
+CALL file:src/api/routes.ts:CALL:ItemAPI.getItems:0 callee_name=list receiver_text=this.service args_count=0 kind=call range=15:11-15:30 status=ready
+CALL file:src/api/routes.ts:CALL:route:0 callee_name=getItems receiver_text=api args_count=0 kind=call range=20:35-20:49 status=ready
+IN_SCOPE file:src/api/routes.ts:CALL:$root:0 -> file:src/api/routes.ts:MODULE:$root
+IN_SCOPE file:src/api/routes.ts:CALL:ItemAPI.getItems:0 -> file:src/api/routes.ts:METHOD:ItemAPI.getItems
+IN_SCOPE file:src/api/routes.ts:CALL:route:0 -> file:src/api/routes.ts:METHOD:route
 SOURCE_FILE file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts
 
 MODULE file:src/main.ts:MODULE:$root name=src/main range=1:0-14:0
@@ -139,6 +162,22 @@ METHOD file:src/main.ts:METHOD:main name=main kind=function params_count=1 expor
 PARAM file:src/main.ts:PARAM:main.argv name=argv ordinal=0 type_text=string[] range=5:27-5:41
 DECLARES file:src/main.ts:MODULE:$root -> file:src/main.ts:METHOD:main
 HAS_PARAM file:src/main.ts:METHOD:main -> file:src/main.ts:PARAM:main.argv
+CALL file:src/main.ts:CALL:main:0 callee_name=Database receiver_text=null args_count=0 kind=new range=6:13-6:27 status=ready
+CALL file:src/main.ts:CALL:main:1 callee_name=connect receiver_text=db args_count=1 kind=call range=7:2-7:35 status=ready
+CALL file:src/main.ts:CALL:main:2 callee_name=ItemAPI receiver_text=null args_count=1 kind=new range=8:14-8:46 status=ready
+CALL file:src/main.ts:CALL:main:3 callee_name=ItemService receiver_text=null args_count=1 kind=new range=8:26-8:45 status=ready
+CALL file:src/main.ts:CALL:main:4 callee_name=createItem receiver_text=api args_count=1 kind=await range=9:2-9:42 status=ready
+CALL file:src/main.ts:CALL:main:5 callee_name=route receiver_text=null args_count=2 kind=call range=10:2-10:22 status=ready
+CALL file:src/main.ts:CALL:$root:0 callee_name=main receiver_text=null args_count=1 kind=call range=13:5-13:32 status=ready
+CALL file:src/main.ts:CALL:$root:1 callee_name=slice receiver_text=process.argv args_count=1 kind=call range=13:10-13:31 status=ready
+IN_SCOPE file:src/main.ts:CALL:main:0 -> file:src/main.ts:METHOD:main
+IN_SCOPE file:src/main.ts:CALL:main:1 -> file:src/main.ts:METHOD:main
+IN_SCOPE file:src/main.ts:CALL:main:2 -> file:src/main.ts:METHOD:main
+IN_SCOPE file:src/main.ts:CALL:main:3 -> file:src/main.ts:METHOD:main
+IN_SCOPE file:src/main.ts:CALL:main:4 -> file:src/main.ts:METHOD:main
+IN_SCOPE file:src/main.ts:CALL:main:5 -> file:src/main.ts:METHOD:main
+IN_SCOPE file:src/main.ts:CALL:$root:0 -> file:src/main.ts:MODULE:$root
+IN_SCOPE file:src/main.ts:CALL:$root:1 -> file:src/main.ts:MODULE:$root
 SOURCE_FILE file:src/main.ts:MODULE:$root -> file:src/main.ts
 
 MODULE file:src/config.ts:MODULE:$root name=src/config range=1:0-4:0
@@ -192,7 +231,7 @@ DEFINES file:src/config.ts:MODULE:$root -> `src/config.ts`/
 # (decision 211(c)): an interface, an enum, a type alias and an exported variable are definitions too,
 # `import type` alike; `export { MAX_ROWS as maxRows }` binds maxRows to MAX_ROWS's fqn. Not here:
 # limits.ts's `Mode` (a value and a type, two fqns: unresolved `no-definition`), config.ts's two
-# imports (unresolved `no-resolver`), and the CALLS lines (sprint 88).
+# imports (unresolved `no-resolver`), and the CALLS lines (sprint 88b).
 [resolution]
 IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/ItemAPI# status=resolved
 IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/route(). status=resolved
