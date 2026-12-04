@@ -347,6 +347,25 @@ describe('find_symbol over MCP (part 1b.1)', () => {
     });
   });
 
+  it('forwards kind, exported_only and path to the tool body (round two)', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(DECLS),
+      ),
+    );
+    const total = async (args: Record<string, unknown>): Promise<unknown> => {
+      const env = envelopeOf(await client.callTool({ name: 'find_symbol', arguments: args }));
+      const result = isRecord(env) ? env['result'] : undefined;
+      return isRecord(result) ? result['total'] : undefined;
+    };
+    expect(await total({ query: 'run_' })).toBe(3);
+    expect(await total({ query: 'run_', kind: 'class' })).toBe(0);
+    expect(await total({ query: 'run_', exported_only: true })).toBe(0);
+    expect(await total({ query: 'run_', path: 'b.py' })).toBe(0);
+    expect(await total({ query: 'run_', kind: 'function', path: 'a.py' })).toBe(3);
+  });
+
   it('is an error result carrying a graph-unavailable envelope while no graph is open', async () => {
     const client = await connected(
       source(

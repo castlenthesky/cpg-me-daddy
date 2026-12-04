@@ -274,6 +274,40 @@ describe('indexOf: declarations', () => {
   });
 });
 
+describe('indexOf: field rules, round two', () => {
+  it('is stale when both revisions are the same value but not strings', () => {
+    const d = indexOf({
+      seq: -1,
+      nodes: [
+        { id: 'f', type: 'FILE', data: { path: 'x.py', revision_id: 1 } },
+        {
+          id: 'm',
+          type: 'METHOD',
+          data: { name: 'm', file: 'x.py', revision_id: 1, status: 'ready' },
+        },
+      ],
+      edges: [],
+    }).declarations;
+    expect(d.map((x) => x.stale)).toStrictEqual([true]);
+  });
+
+  it('takes the fqn of the first of two qualifying DEFINES edges', () => {
+    const d = indexOf({
+      seq: -1,
+      nodes: [
+        { id: 'm', type: 'METHOD', data: { name: 'm', file: 'x.py' } },
+        { id: 's1', type: 'SYMBOL', data: { fqn: 'first' } },
+        { id: 's2', type: 'SYMBOL', data: { fqn: 'second' } },
+      ],
+      edges: [
+        { source: 'm', target: 's1', type: 'DEFINES' },
+        { source: 'm', target: 's2', type: 'DEFINES' },
+      ],
+    }).declarations;
+    expect(d.map((x) => x.fqn)).toStrictEqual(['first']);
+  });
+});
+
 describe('indexOf: one index per payload object (I-17)', () => {
   it('gives the same object for the same payload', () => {
     expect(indexOf(PAYLOAD)).toBe(indexOf(PAYLOAD));
@@ -283,6 +317,26 @@ describe('indexOf: one index per payload object (I-17)', () => {
     const copy: GraphPayload = { ...PAYLOAD };
     expect(indexOf(copy)).not.toBe(indexOf(PAYLOAD));
     expect(indexOf(copy).declarations).toStrictEqual(EXPECTED);
+  });
+
+  it('keeps each payload index while another payload is indexed (round two)', () => {
+    let reads = 0;
+    const p: GraphPayload = {
+      seq: -1,
+      get nodes() {
+        reads += 1;
+        return PAYLOAD.nodes;
+      },
+      get edges() {
+        reads += 1;
+        return PAYLOAD.edges;
+      },
+    };
+    const first = indexOf(p);
+    const afterFirst = reads;
+    indexOf({ ...PAYLOAD });
+    expect(indexOf(p)).toBe(first);
+    expect(reads).toBe(afterFirst);
   });
 
   it('reads the payload only on the first call for it', () => {

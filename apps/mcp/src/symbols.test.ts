@@ -33,6 +33,23 @@ function sourceOf(
   };
 }
 
+/** A source whose read moves the state on to `after` before it settles (round two). */
+function flipping(
+  before: SourceStatus,
+  after: SourceStatus,
+  settle: () => Promise<GraphPayload | null>,
+): GraphSource {
+  let current = before;
+  return {
+    status: () => current,
+    read: () => {
+      current = after;
+      return settle();
+    },
+    close: () => Promise.resolve(),
+  };
+}
+
 function fixed(payload: GraphPayload, state: GraphState = 'ready'): GraphSource {
   return sourceOf(
     () => Promise.resolve(payload),
@@ -245,6 +262,32 @@ describe('findSymbol: matching and order (I-16)', () => {
     expect(resultOf(env).rows.map((r) => [r.id, r.match])).toStrictEqual([
       ['a:F', 'exact-ignoring-case'],
     ]);
+    expect(resultOf(env).query).toBe('Forget_ITEM');
+  });
+
+  it('never matches an fqn by case or by prefix (round two)', async () => {
+    const upper = await findSymbol(fixed(PAYLOAD), { query: 'GET_ITEM', limit: 100 });
+    expect(idsOf(upper)).not.toContain('c:G');
+    const prefix = await findSymbol(fixed(PAYLOAD), { query: '`src/a.py`/get' });
+    expect(resultOf(prefix).total).toBe(0);
+  });
+
+  it('orders files and ids by code unit, and columns as numbers (round two)', async () => {
+    const payload: GraphPayload = {
+      seq: -1,
+      nodes: [
+        file('src/a.py'),
+        file('src/B.py'),
+        decl('a:b', 'METHOD', 'f', 'src/a.py', '7:1-7:2'),
+        decl('a:Z', 'METHOD', 'f', 'src/a.py', '7:1-7:2'),
+        decl('a:col10', 'METHOD', 'f', 'src/a.py', '5:10-6:0'),
+        decl('a:col9', 'METHOD', 'f', 'src/a.py', '5:9-6:0'),
+        decl('B:one', 'METHOD', 'f', 'src/B.py', '9:0-9:1'),
+      ],
+      edges: [],
+    };
+    const env = await findSymbol(fixed(payload), { query: 'f' });
+    expect(idsOf(env)).toStrictEqual(['B:one', 'a:col9', 'a:col10', 'a:Z', 'a:b']);
   });
 });
 
@@ -281,6 +324,14 @@ describe('findSymbol: filters', () => {
     expect(resultOf(await findSymbol(fixed(PAYLOAD), { ...q, path: 'src/a' })).total).toBe(0);
   });
 
+  it.each(['src//', '/'])(
+    'removes only one trailing /: %s matches nothing (round two)',
+    async (path) => {
+      const env = await findSymbol(fixed(PAYLOAD), { query: 'get_item', path });
+      expect(resultOf(env).total).toBe(0);
+    },
+  );
+
   it('applies every filter together', async () => {
     const env = await findSymbol(fixed(PAYLOAD), {
       query: 'get_item',
@@ -314,17 +365,82 @@ describe('findSymbol: freshness and the envelope', () => {
     expect(idsOf(env)).toStrictEqual(['c:G']);
   });
 
-  it('uses the state read before the read, not after', async () => {
-    let calls = 0;
-    const source = sourceOf(
-      () => Promise.resolve(PAYLOAD),
-      () => {
-        calls += 1;
-        return status(calls === 1 ? 'indexing' : 'ready');
-      },
+  it('answers under the state read before the read, not after it', async () => {
+    const env = await findSymbol(
+      flipping(status('indexing'), status('ready'), () => Promise.resolve(PAYLOAD)),
+      { query: 'get_item' },
     );
-    const env = await findSymbol(source, { query: 'get_item' });
     expect(env.status).toBe('indexing');
+    expect(env.partial).toBe(true);
+  });
+
+  it('reports graph-unavailable from the state read before the read', async () => {
+    const env = await findSymbol(
+      flipping(status('starting'), status('error', 'late failure'), () => Promise.resolve(null)),
+      { query: 'x' },
+    );
+    expect(env.status).toBe('starting');
+    expect(env.error).toStrictEqual({
+      code: 'graph-unavailable',
+      message: 'no graph is open yet (state starting)',
+    });
+  });
+
+  it('reports read-failed under the state read before the read', async () => {
+    const env = await findSymbol(
+      flipping(status('indexing'), status('error', 'x'), () => Promise.reject(new Error('gone'))),
+      { query: 'x' },
+    );
+    expect(env.status).toBe('indexing');
+    expect(env.error).toStrictEqual({ code: 'read-failed', message: 'gone' });
+  });
+
+  it('reports a refused cursor under the state read before the read', async () => {
+    const first = await findSymbol(fixed(PAYLOAD), { query: 'get_item', limit: 2 });
+    const env = await findSymbol(
+      flipping(status('indexing'), status('ready'), () => Promise.resolve(PAYLOAD)),
+      { query: 'get_items', limit: 2, cursor: first.cursor ?? '' },
+    );
+    expect(env.status).toBe('indexing');
+    expect(env.error?.code).toBe('cursor-invalid');
+  });
+
+  it('cuts a page at the 8000-token default budget, measured on the rows as printed (I-15)', async () => {
+    // Forty exact rows of 2006 JSON characters each (502 tokens): 15 fit in 8000 (7530), 16 do not
+    // (8032). Measured without `match` (16 characters) a row would be 498 tokens and 16 would fit.
+    const row = (sig: string) => ({
+      id: 'm10',
+      name: 'big',
+      kind: 'method',
+      fqn: null,
+      file: A,
+      range: '10:0-10:9',
+      name_range: null,
+      signature: sig,
+      exported: null,
+      status: 'ready',
+      file_version: 1,
+      stale: false,
+      match: 'exact',
+    });
+    const sig = 'x'.repeat(2006 - JSON.stringify(row('')).length);
+    expect(JSON.stringify(row(sig))).toHaveLength(2006);
+    const nodes: GraphNode[] = [file(A)];
+    for (let i = 10; i < 50; i += 1) {
+      nodes.push(decl(`m${i}`, 'METHOD', 'big', A, `${i}:0-${i}:9`, { signature: sig }));
+    }
+    const source = fixed({ seq: -1, nodes, edges: [] });
+    const first = await findSymbol(source, { query: 'big', limit: 100 });
+    expect(resultOf(first).rows[0]).toStrictEqual(row(sig));
+    expect(idsOf(first)).toStrictEqual(Array.from({ length: 15 }, (_, i) => `m${i + 10}`));
+    expect(first.truncated).toBe(true);
+    const second = await findSymbol(source, {
+      query: 'big',
+      limit: 100,
+      cursor: first.cursor ?? '',
+    });
+    expect(resultOf(second).offset).toBe(15);
+    expect(idsOf(second)[0]).toBe('m25');
   });
 
   it('pages at FIND_SYMBOL_DEFAULT_LIMIT, 20, without a limit', async () => {
@@ -368,6 +484,33 @@ describe('findSymbol: the cursor (I-14)', () => {
       cursor: first.cursor ?? '',
     });
     expect(idsOf(second)).toStrictEqual(['a:K', 'a:B']);
+  });
+
+  it('continues the cursor at another limit: limit is not one of its arguments (round two)', async () => {
+    const source = fixed(PAYLOAD);
+    const first = await findSymbol(source, { query: 'get_item', limit: 2 });
+    const second = await findSymbol(source, {
+      query: 'get_item',
+      limit: 4,
+      cursor: first.cursor ?? '',
+    });
+    expect(resultOf(second).offset).toBe(2);
+    expect(idsOf(second)).toStrictEqual(ORDER.slice(2, 6).map(([id]) => id));
+  });
+
+  it.each([
+    ['another path', { path: 'src' }, { path: 'src/b.py' }],
+    ['exported_only turned on', {}, { exported_only: true }],
+  ])('refuses the cursor with %s as cursor-invalid (round two)', async (_what, before, after) => {
+    const source = fixed(PAYLOAD);
+    const first = await findSymbol(source, { query: 'get_item', limit: 2, ...before });
+    const env = await findSymbol(source, {
+      query: 'get_item',
+      limit: 2,
+      ...after,
+      cursor: first.cursor ?? '',
+    });
+    expect(env.error?.code).toBe('cursor-invalid');
   });
 
   it('refuses the cursor with another query as cursor-invalid, an error envelope', async () => {
@@ -464,6 +607,7 @@ describe('findSymbol: no graph, and failed reads', () => {
     );
     expect(env.error).toStrictEqual({ code: 'read-failed', message: 'socket closed' });
     expect(env.result).toBeNull();
+    expect(env.status).toBe('ready');
   });
 
   it('is read-failed with String() of a thrown non-Error', async () => {
@@ -472,6 +616,7 @@ describe('findSymbol: no graph, and failed reads', () => {
       { query: 'x' },
     );
     expect(env.error).toStrictEqual({ code: 'read-failed', message: '42' });
+    expect(env.status).toBe('ready');
   });
 });
 
