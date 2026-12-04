@@ -5,8 +5,9 @@
 // controller decisions 121, 123, 131, 138 (a same-revision rewrite applies when its resolve edges
 // differ) and 139 (one CALLS edge per CALL), and for U6d.1b decisions 148 and 155 (the resolution
 // carrier is resolve output too, so it follows every re-resolve), and for U6c.1-ts part 2 decisions
-// 205 and 206.2 (ts-path.ts's rules applied by hand; fixtures/resolver/ts-layered's [resolution]).
-// Nothing is captured from running cpg.
+// 205 and 206.2 (ts-path.ts's rules applied by hand; fixtures/resolver/ts-layered's [resolution]),
+// and for sprint 87 part 1 decision 214 (a), (f) (engine.ts's and watch.ts's doc comments,
+// ts-project.ts's rules applied by hand). Nothing is captured from running cpg.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -21,8 +22,10 @@ import {
   unresolved,
   type PythonPathOptions,
   type RefSite,
+  type ResolutionReason,
   type ResolveBatch,
   type Resolver,
+  type TsProjectConfig,
 } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { WriteOp, WriteReceipt } from '@cpg/store';
@@ -30,6 +33,7 @@ import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine, defaultResolvers, type EngineDeps } from './engine';
 import type { CheckResult, CpgEngine, IndexConfig, StoreTarget, WatchEvent } from './port';
+import type { ResolverOptions } from './resolve-pass';
 
 function wp(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
@@ -1279,5 +1283,228 @@ describe('watch: an __init__.py created or deleted changes what an absolute impo
     ]);
     expect(await resolutionLines(w.memory)).toEqual([FOUND]);
     expect(await carrierLines(w.memory)).toEqual([]);
+  });
+});
+
+// ── sprint 87 part 1 (controller decision 214 (a), (f)): the TypeScript project configuration ──
+
+const j = (value: unknown): string => JSON.stringify(value);
+
+describe('index hands the links the TypeScript project configuration (sprint 87, decision 214 (a))', () => {
+  it('createResolvers gets tsProject, read from the files the walk admitted', async () => {
+    const root = await tree({
+      'package.json': j({ name: 'root', workspaces: ['packages/*'] }),
+      'tsconfig.json': '{ // alias\n "compilerOptions": { "paths": { "@/*": ["./src/*"] } }, }',
+      'packages/a/package.json': j({ name: '@w/a', exports: { '.': './src/index.ts' } }),
+      'packages/a/src/index.ts': 'export const a = 1;\n',
+      'node_modules/dep/package.json': j({ name: 'dep' }),
+      'dist/tsconfig.json': j({ compilerOptions: { baseUrl: '.' } }),
+      'src/main.ts': "import { a } from '@w/a';\n",
+    });
+    const seen: ResolverOptions[] = [];
+    const built = build({
+      createResolvers: (o) => {
+        seen.push(o);
+        return defaultResolvers(o);
+      },
+    });
+    const { report } = await indexed(root, built);
+    expect(seen.map((o) => o.sourceRoots)).toEqual([[]]);
+    expect(seen[0]?.tsProject).toStrictEqual({
+      tsconfigs: new Map([
+        [
+          '',
+          {
+            kind: 'tsconfig',
+            paths: { base: '', entries: [{ pattern: '@/*', substitutions: ['./src/*'] }] },
+          },
+        ],
+      ]),
+      packageJsons: new Map([
+        ['', { kind: 'package', name: 'root' }],
+        ['packages/a', { kind: 'package', name: '@w/a', exports: { '.': './src/index.ts' } }],
+      ]),
+      workspacePackages: new Map([['@w/a', 'packages/a']]),
+    });
+    expect(report.warnings).toEqual([]);
+  });
+
+  it('a configuration file it cannot read is a warning; an ignored one is not read', async () => {
+    const root = await tree({
+      '.gitignore': 'local/\n',
+      'local/tsconfig.json': '{',
+      'tsconfig.json': '{ "compilerOptions": ',
+      'a.ts': 'export const a = 1;\n',
+    });
+    const seen: ResolverOptions[] = [];
+    const { report } = await indexed(
+      root,
+      build({
+        createResolvers: (o) => {
+          seen.push(o);
+          return defaultResolvers(o);
+        },
+      }),
+    );
+    expect(report.warnings).toEqual(['ts config: tsconfig.json: not valid JSON']);
+    expect([...(seen[0]?.tsProject?.tsconfigs.keys() ?? [])]).toEqual(['']);
+  });
+});
+
+const TS_CAPS = {
+  extensions: ['.ts'],
+  kinds: ['import'],
+  host: 'headless',
+  maxConcurrentFiles: 1,
+} as const;
+
+/** Answers every site unresolved, its reason `reasonOf(options.tsProject)`: what the link was given. */
+function configLink(
+  reasonOf: (project: TsProjectConfig | undefined) => ResolutionReason,
+  options: ResolverOptions,
+): Resolver {
+  return {
+    ...fakeLink(),
+    capabilities: TS_CAPS,
+    async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
+      const reason = reasonOf(options.tsProject);
+      return {
+        resolutions: refs.map((r) => unresolved(r, 'fake', reason)),
+        diagnostics: {
+          resolverId: 'fake',
+          filePath,
+          siteCount: refs.length,
+          backend: 'ready',
+          degraded: false,
+          elapsedMs: 0,
+          timedOutSites: 0,
+        },
+      };
+    },
+  };
+}
+
+/** No root tsconfig.json: module-binding; an unknown one: wildcard; paths: module-not-found; else no-definition. */
+function rootTsconfigReason(project: TsProjectConfig | undefined): ResolutionReason {
+  const entry = project?.tsconfigs.get('');
+  if (entry === undefined) return 'module-binding';
+  if (entry.kind === 'unknown') return 'wildcard';
+  return entry.paths !== undefined ? 'module-not-found' : 'no-definition';
+}
+
+/** An unknown workspace: wildcard; packages/a's package.json held: module-not-found; else no-definition. */
+function memberReason(project: TsProjectConfig | undefined): ResolutionReason {
+  if (project === undefined || !(project.workspacePackages instanceof Map)) return 'wildcard';
+  return project.packageJsons.has('packages/a') ? 'module-not-found' : 'no-definition';
+}
+
+const warningsAfter = (events: readonly WatchEvent[], batch: BatchEvent): string[] =>
+  events.slice(events.indexOf(batch) + 1).flatMap((e) => (e.kind === 'warning' ? [e.message] : []));
+
+const PATHS = j({ compilerOptions: { paths: { '@/*': ['./src/*'] } } });
+const TS_IMPORTER = { 'tsconfig.json': PATHS, 'src/a.ts': "import { x } from '@/x';\n" };
+const carrier = (reason: string, file = 'src/a.ts') =>
+  `file:${file}:IMPORT:$root:0 ["unresolved"] ["${reason}"] [""]`;
+
+describe('watch: a configuration change re-resolves on the same batch (sprint 87, decision 214 (f))', () => {
+  it('editing, breaking, deleting and recreating tsconfig.json rewrites the importer each time its answer changes', async () => {
+    const root = await tree(TS_IMPORTER);
+    const w = await watching(root, {
+      createResolvers: (o) => [configLink(rootTsconfigReason, o)],
+    });
+    expect(await carrierLines(w.memory)).toEqual([carrier('module-not-found')]);
+
+    let start = w.ops.length;
+    await put(root, { 'tsconfig.json': '{}' });
+    let batch = await w.fire('changed', 'tsconfig.json');
+    expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem', 'replace-file src/a.ts']);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/a.ts']);
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+    expect(warningsAfter(w.events, batch)).toEqual([]);
+
+    // Decision 138: a configuration change that changes no answer rewrites nothing.
+    start = w.ops.length;
+    await put(root, { 'tsconfig.json': j({ compilerOptions: { strict: true } }) });
+    batch = await w.fire('changed', 'tsconfig.json');
+    expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem']);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+
+    // A file that fails to parse: its answers are unknown, never stale, and the batch says why.
+    await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
+    batch = await w.fire('changed', 'tsconfig.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('wildcard')]);
+    expect(warningsAfter(w.events, batch)).toEqual(['ts config: tsconfig.json: not valid JSON']);
+
+    start = w.ops.length;
+    await writeFile(join(root, 'tsconfig.json'), new Uint8Array([0x7b, 0xff, 0x7d]));
+    batch = await w.fire('changed', 'tsconfig.json');
+    expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem']);
+    expect(warningsAfter(w.events, batch)).toEqual([
+      'ts config: tsconfig.json: could not be read as UTF-8 text',
+    ]);
+
+    await rm(join(root, 'tsconfig.json'));
+    batch = await w.fire('deleted', 'tsconfig.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('module-binding')]);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/a.ts']);
+
+    await put(root, { 'tsconfig.json': PATHS });
+    await w.fire('created', 'tsconfig.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('module-not-found')]);
+  });
+
+  it('a package.json edit re-resolves; deleting the directory that holds one drops it', async () => {
+    const root = await tree({
+      'package.json': j({ workspaces: ['packages/*'] }),
+      'packages/a/package.json': j({ name: '@w/a' }),
+      'src/m.ts': "import { a } from '@w/a';\n",
+    });
+    const w = await watching(root, { createResolvers: (o) => [configLink(memberReason, o)] });
+    expect(await carrierLines(w.memory)).toEqual([carrier('module-not-found', 'src/m.ts')]);
+
+    await put(root, { 'packages/a/package.json': '{' });
+    let batch = await w.fire('changed', 'packages/a/package.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('wildcard', 'src/m.ts')]);
+    expect(warningsAfter(w.events, batch)).toEqual([
+      'ts config: packages/a/package.json: not valid JSON',
+    ]);
+
+    await rm(join(root, 'packages', 'a'), { recursive: true, force: true });
+    const batchCount = () => w.events.filter((e) => e.kind === 'batch').length;
+    const before = batchCount();
+    w.backend.fire({
+      kind: 'deleted',
+      path: join(root, 'packages', 'a'),
+      entry: 'directory',
+      observedAt: Date.now(),
+    });
+    await until(() => batchCount() > before, 'the directory batch');
+    batch = w.events.filter((e): e is BatchEvent => e.kind === 'batch').at(-1) ?? batch;
+    expect(batch.changes.map((c) => `${c.kind} ${c.entry} ${c.path}`)).toEqual([
+      'deleted directory packages/a',
+    ]);
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition', 'src/m.ts')]);
+  });
+
+  it('a batch whose write fails is retried from the same held configuration, so the importer is still rewritten', async () => {
+    const root = await tree(TS_IMPORTER);
+    let failNext = false;
+    const w = await watching(
+      root,
+      { createResolvers: (o) => [configLink(rootTsconfigReason, o)] },
+      {},
+      (op) => {
+        if (failNext && op.kind === 'replace-file' && op.file === 'src/a.ts') {
+          failNext = false;
+          throw new Error('the write broke once');
+        }
+      },
+    );
+    failNext = true;
+    await put(root, { 'tsconfig.json': '{}' });
+    const batch = await w.fire('changed', 'tsconfig.json');
+    expect(failNext).toBe(false);
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/a.ts']);
   });
 });

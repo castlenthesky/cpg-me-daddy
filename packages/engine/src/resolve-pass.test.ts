@@ -22,10 +22,16 @@ import {
   type Resolution,
   type ResolveBatch,
   type Resolver,
+  type TsProjectConfig,
 } from '@cpg/resolve';
 import { describe, expect, it } from 'vitest';
 import { createCodeTier } from './code-tier';
-import { autoSourceRoots, runResolvePass, type ResolvePassOutcome } from './resolve-pass';
+import {
+  autoSourceRoots,
+  runResolvePass,
+  type ResolvePassOutcome,
+  type ResolverOptions,
+} from './resolve-pass';
 
 function wp(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
@@ -1099,5 +1105,31 @@ describe('runResolvePass: a checker landing on a nested def (BMO-156 78b)', () =
       'no-definition': 1,
       'name-not-exported': 1,
     });
+  });
+});
+
+// Sprint 87 part 1 (controller decision 214 (a)): the TypeScript project configuration arrives as
+// data in the links' options, beside sourceRoots (resolve-pass.ts, ResolvePassOptions.createLinks).
+describe('the TypeScript project configuration reaches the links (sprint 87)', () => {
+  it('createLinks gets the very tsProject given, beside sourceRoots; no tsProject key when none is given', async () => {
+    const tsProject: TsProjectConfig = {
+      tsconfigs: new Map([['', { kind: 'tsconfig', baseUrl: '' }]]),
+      packageJsons: new Map(),
+      workspacePackages: new Map([['w', 'packages/w']]),
+    };
+    const files = await extract({ 'src/pkg/m.py': 'x = 1\n' });
+    const seen: ResolverOptions[] = [];
+    const recording = (o: ResolverOptions): readonly Resolver[] => {
+      seen.push(o);
+      return realLinks(o);
+    };
+    resolved(await pass(files, { tsProject, createLinks: recording }));
+    resolved(await pass(files, { createLinks: recording }));
+    expect(seen.map((o) => o.sourceRoots)).toEqual([['src'], ['src']]);
+    expect(seen[0]?.tsProject).toBe(tsProject);
+    expect(seen.map((o) => Object.keys(o).toSorted())).toEqual([
+      ['sourceRoots', 'tsProject'],
+      ['sourceRoots'],
+    ]);
   });
 });

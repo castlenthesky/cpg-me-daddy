@@ -16,7 +16,7 @@ import {
   type GraphNode,
   type WorkspacePath,
 } from '@cpg/model';
-import type { ResolveBatch } from '@cpg/resolve';
+import type { ResolveBatch, TsProjectConfig } from '@cpg/resolve';
 import { toWriteOp, type EdgeRow, type NodeRow, type WriteOp, type WriteReceipt } from '@cpg/store';
 import {
   createWatchSession,
@@ -83,6 +83,13 @@ export interface IndexRun {
    * resolved, else empty; empty for an interrupted run). Seeds the watch's held batches.
    */
   readonly resolved: ReadonlyMap<WorkspacePath, ResolveBatch>;
+  /**
+   * The walk's configuration files (sprint 87, controller decision 214 (a)): every walked path that
+   * `isTsProjectFile` accepts, mapped to `decodeConfigText` of the bytes the walk read, in walk order;
+   * the input of the index's `buildTsProject`. Empty for an interrupted run. Seeds the watch's held
+   * configuration.
+   */
+  readonly configTexts: ReadonlyMap<WorkspacePath, string | undefined>;
 }
 
 /** What `runWatch` takes from createEngine. */
@@ -106,11 +113,15 @@ export interface WatchDeps {
   readonly codeTier: CodeTier;
   /** The store's write seq (decision 98a): every replace-file and delete-file takes the next. */
   readonly nextWriteSeq: () => number;
-  /** Runs one resolve pass over `files`, reusing `held` for files not named in `resolve` (U6c.2a). */
+  /**
+   * Runs one resolve pass over `files`, reusing `held` for files not named in `resolve` (U6c.2a),
+   * its links given `tsProject` (sprint 87).
+   */
   readonly resolvePass: (
     files: readonly (ExtractedFile | HeldFile)[],
     held: ReadonlyMap<WorkspacePath, ResolveBatch>,
     resolve: ReadonlySet<WorkspacePath>,
+    tsProject: TsProjectConfig,
   ) => Promise<ResolvePassOutcome>;
   /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
@@ -667,12 +678,23 @@ export function toCodeDelta(
  *    collected in plan order (not written yet). A read that rejects is a failure
  *    `{ code: 'read-failed', message: the rejection's message }`; a failure writes nothing more for
  *    that file (its FILE row is written; the code tier it held stays held).
- * 5. When the batch wrote at least one delete-file or extracted at least one file: `files` = the
- *    held file map (`HeldFile`s) without the paths of this batch's delete-files, then each
- *    extracted `ExtractedFile` set over it by path; `outcome = await deps.resolvePass(
- *    [...files.values()], heldBatches, new Set(the extracted files' paths))`. A failed outcome adds
- *    `resolve pass failed: <message>` to the batch's code warnings (emitted after the no-MODULE
- *    warnings).
+ * 4b. Configuration (sprint 87 part 1, controller decision 214 (f)), from a copy of the held
+ *    configuration texts (`IndexRun.configTexts` at the start): for each change in order, every
+ *    held path equal to, or under, a deleted change's `path` or a moved change's `fromPath` is
+ *    dropped; then a created, changed or moved change whose `entry` is `'file'` and whose path
+ *    `isTsProjectFile` accepts is read now, `decodeConfigText(await probe.read(path))`, `undefined`
+ *    when the read rejects, and set by its path. When at least one path was dropped or read (the
+ *    batch CHANGED CONFIGURATION), the batch's `tsProject` is `buildTsProject(those texts,
+ *    req.config.root)`, and its `tsProjectWarnings` are the batch's config warnings; else it is the
+ *    held one.
+ * 5. When the batch wrote at least one delete-file, extracted at least one file, or changed
+ *    configuration: `files` = the held file map (`HeldFile`s) without the paths of this batch's
+ *    delete-files, then each extracted `ExtractedFile` set over it by path; `outcome = await
+ *    deps.resolvePass([...files.values()], heldBatches, new Set(the extracted files' paths), the
+ *    batch's tsProject)`. So a configuration change re-resolves every held file whose import
+ *    answers it changes, on the same batch (step 7's dependents), and no stale edge survives it. A
+ *    failed outcome adds `resolve pass failed: <message>` to the batch's code warnings (emitted
+ *    after the no-MODULE warnings and the config warnings).
  * 6. For each collected extracted file, in plan order:
  *    `attachSourceFile(toWriteOp(r?.file ?? file, r?.resolved ?? [], deps.nextWriteSeq()))` is
  *    written with `r` from `outcome.files` when the pass resolved (no MODULE: the warning
@@ -698,7 +720,9 @@ export function toCodeDelta(
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
- * batches). When every write has resolved and no stop has begun, the held state advances:
+ * batches; the held configuration). When every write has resolved and no stop has begun, the held
+ * state advances (the held configuration texts and tsProject become the batch's when it changed
+ * configuration):
  * `heldCode` forgets each deleted file and holds each extracted file's written replace-file's
  * NodeElement ids (`ExtractedFile.nodes`; a dependent's ids are held already, its extraction
  * unchanged); the held file map forgets the deleted files' paths and sets `compactFile` of each
@@ -714,7 +738,8 @@ export function toCodeDelta(
  *   + t2_t3 }, deltas, graphSeq }`;
  * - then the batch's code-tier failures, as `failureWarnings(failures, reported)` in plan order, each
  *   a `warning` (`reported` starts as a copy of `IndexRun.reportedFailures`, so one group is said
- *   once per watch), then its no-MODULE warnings, then any resolve-pass failure warning.
+ *   once per watch), then its no-MODULE warnings, then its config warnings (step 4b), then any
+ *   resolve-pass failure warning.
  * A throw from `onEvent` is contained: it never rejects the batch (that would rewrite it).
  *
  * Deltas (decisions 81, 82, 102): one graph seq counter per watch. `ready` carries `graphSeq: 0`. A
@@ -998,6 +1023,8 @@ export async function runWatch(
                   [...files.values()],
                   heldBatches,
                   toResolve,
+                  // SEAT (RED, sprint 87 part 1): the watch holds no configuration yet.
+                  { tsconfigs: new Map(), packageJsons: new Map(), workspacePackages: new Map() },
                 );
                 if (stop !== undefined) return;
                 if (resolveOutcome.kind === 'failed') {

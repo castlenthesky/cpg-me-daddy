@@ -25,7 +25,6 @@ import {
   PythonPathResolver,
   TsPathResolver,
   type ProcessHost,
-  type PythonPathOptions,
   type Resolver,
 } from '@cpg/resolve';
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
@@ -85,6 +84,7 @@ import {
   runResolvePass,
   type ResolvedFile,
   type ResolvePassOutcome,
+  type ResolverOptions,
   type SourceRootsSetting,
 } from './resolve-pass';
 import { verifyStore, type ResolveRecord, type VerifySource } from './verify';
@@ -122,12 +122,12 @@ export type EngineSink = GraphSink & GraphStore;
 
 /**
  * The chain links the resolve pass builds when `EngineDeps.createResolvers` is absent, fresh on
- * every call, given python-path's options: `[new PythonPathResolver(options), new TsPathResolver(),
+ * every call, given the pass's options: `[new PythonPathResolver(options), new TsPathResolver(),
  * new NullResolver()]` (C-RESOLVE default_chains v1_python_cli, plus ts-path by controller decision
- * 205). Exported so a caller that wraps the links (the resolver harness, U6c.3a) wraps the ones that
- * ship.
+ * 205; ts-path reads `tsProject` from part 2 of sprint 87). Exported so a caller that wraps the links
+ * (the resolver harness, U6c.3a) wraps the ones that ship.
  */
-export function defaultResolvers(options: PythonPathOptions): readonly Resolver[] {
+export function defaultResolvers(options: ResolverOptions): readonly Resolver[] {
   return [new PythonPathResolver(options), new TsPathResolver(), new NullResolver()];
 }
 
@@ -141,11 +141,13 @@ export interface EngineDeps {
   readonly memoryStore?: MemoryStore;
   /**
    * The resolve pass's chain links, in chain order, built afresh for each pass (index, and each
-   * watch batch that writes the code tier), given python-path's options (`sourceRoots` from config,
-   * decision 131). Default: `defaultResolvers(options)`, `[new PythonPathResolver(options), new
-   * TsPathResolver(), new NullResolver()]` (C-RESOLVE default_chains v1_python_cli).
+   * watch batch that writes the code tier), given the pass's options: `sourceRoots` from config
+   * (decision 131) and `tsProject`, the TypeScript project configuration read from the walk's
+   * tsconfig*.json and package.json files (`buildTsProject`; sprint 87, decision 214 (a)), held and
+   * rebuilt by the watch. Default: `defaultResolvers(options)`, `[new PythonPathResolver(options),
+   * new TsPathResolver(), new NullResolver()]` (C-RESOLVE default_chains v1_python_cli).
    */
-  readonly createResolvers?: (options: PythonPathOptions) => readonly Resolver[];
+  readonly createResolvers?: (options: ResolverOptions) => readonly Resolver[];
   /** SEAT: accepted and unused until the LSP driver (U8). */
   readonly processHost?: ProcessHost;
   /**
@@ -412,6 +414,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * not find for their label are removed across every sink (decisions 77, 101); a dry run
    * (`session === null`) reads nothing and writes `merge-filesystem` and `replace-file` ops (no
    * `delete-file`s) to a NullGraphStore.
+   *
+   * Configuration (sprint 87 part 1, controller decision 214 (a)): the walk's `onFile` first keeps
+   * every file `isTsProjectFile` accepts, whatever its language, as `decodeConfigText` of its bytes
+   * (`configTexts`, walk order). After the walk, `tsProject = buildTsProject(configTexts,
+   * req.config.root)`; the pass is given it (`ResolvePassOptions.tsProject`), and its
+   * `tsProjectWarnings` follow the code tier's failure warnings, before any resolve-pass warning.
+   * `IndexRun.configTexts` is `configTexts` (empty for an interrupted run).
    */
   async function runIndex(
     req: IndexRequest,
@@ -508,6 +517,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         reportedFailures,
         heldFiles: new Map(),
         resolved: new Map(),
+        configTexts: new Map(),
       };
     }
 
@@ -665,6 +675,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       reportedFailures,
       heldFiles,
       resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
+      // SEAT (RED, sprint 87 part 1): the walk's configuration is not captured yet.
+      configTexts: new Map(),
     };
   }
 
@@ -765,10 +777,11 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           languageOf,
           codeTier,
           nextWriteSeq: () => memory.nextWriteSeq(),
-          resolvePass: (files, held, resolve) =>
+          resolvePass: (files, held, resolve, tsProject) =>
             runResolvePass(files, {
               rootPath: req.config.root,
               sourceRoots: req.config.resolve?.python?.sourceRoots ?? 'auto',
+              tsProject,
               createLinks,
               held,
               resolve,
