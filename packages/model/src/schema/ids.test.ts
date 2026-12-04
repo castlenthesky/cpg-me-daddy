@@ -125,8 +125,13 @@ describe('escaping (D-7) and suffix disambiguation (D-5)', () => {
 });
 
 describe('every label the rule addresses round-trips', () => {
-  // Typed Record: adding a label to NODE_LABELS fails compilation until it is classified.
-  const ID_FORM: Record<NodeLabel, 'file' | 'directory' | 'scoped' | 'not-id-rule'> = {
+  // Typed Record: adding a label to NODE_LABELS fails compilation until it is classified. The statement
+  // tier's labels (decision 220) are named in the key type too, so the table holds them before admission.
+  type StatementTierLabel = 'STATEMENT' | 'CONTROL_STRUCTURE' | 'RETURN' | 'METHOD_RETURN';
+  const ID_FORM: Record<
+    NodeLabel | StatementTierLabel,
+    'file' | 'directory' | 'scoped' | 'not-id-rule'
+  > = {
     DIRECTORY: 'directory',
     FILE: 'file',
     MODULE: 'scoped',
@@ -141,7 +146,23 @@ describe('every label the rule addresses round-trips', () => {
     TAG: 'not-id-rule', // key is name
     META_DATA: 'not-id-rule', // key is []
     COMMUNITY: 'not-id-rule', // overlay, no file property
+    STATEMENT: 'scoped',
+    CONTROL_STRUCTURE: 'scoped',
+    RETURN: 'scoped',
+    METHOD_RETURN: 'scoped',
   };
+
+  it('the statement tier is in the registry, keyed by id, with a file property (decision 220)', () => {
+    const shaped = (['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'METHOD_RETURN'] as const).map(
+      (label) => [label, nodeSpec(label)?.key, nodeSpec(label)?.hasFileProperty],
+    );
+    expect(shaped).toEqual([
+      ['STATEMENT', ['id'], true],
+      ['CONTROL_STRUCTURE', ['id'], true],
+      ['RETURN', ['id'], true],
+      ['METHOD_RETURN', ['id'], true],
+    ]);
+  });
 
   it('classification agrees with the registry: scoped iff key is [id] and has a file property', () => {
     for (const spec of NODE_LABELS) {
@@ -377,4 +398,204 @@ describe('ND-10 statement-level identity', () => {
   });
   // Documented boundary (not asserted away): inserting a statement INSIDE main above statement 3 shifts later
   // ordinals. That is the rule's stated cost, same as CALL's.
+});
+
+// Decision 220 §3: the statement tier's ids. A statement-tier node is minted in its METHOD's scope; its
+// ordinal counts the earlier nodes OF THE SAME LABEL in that scope in source order (decision 92's CALL
+// rule), and a repeated METHOD continues its scope's count. METHOD_RETURN takes its METHOD's scope and
+// repeat ordinal, so `K.m` and `K.m:1` exit at `METHOD_RETURN:K.m` and `METHOD_RETURN:K.m:1`.
+const mint = (kind: string, scope: readonly [string, ...string[]], ordinal?: number): string =>
+  makeNodeId(
+    ordinal === undefined
+      ? { form: 'scoped', path: wp('src/box.py'), kind, scope }
+      : { form: 'scoped', path: wp('src/box.py'), kind, scope, ordinal },
+  );
+
+// Test scaffolding, as ND-10's: U11.2's extractor implements the rule; this operation table is its
+// acceptance. `start` is the source offset; a docstring, comments and whitespace are not nodes.
+type Stmt = { readonly key: string; readonly label: string; readonly start: number };
+type Fn = {
+  readonly key: string;
+  readonly scope: readonly [string, ...string[]];
+  readonly start: number;
+  readonly stmts: readonly Stmt[];
+};
+type CounterKey = (scope: string, label: string) => string;
+const perScopeAndLabel: CounterKey = (scope, label) => `${scope}\u0000${label}`;
+const perLabelInFile: CounterKey = (_scope, label) => label; // contrast: file-relative
+const perScope: CounterKey = (scope) => scope; // contrast: one counter for every label
+
+const idsOf = (fns: readonly Fn[], counterKey: CounterKey = perScopeAndLabel) => {
+  const counts = new Map<string, number>();
+  const repeats = new Map<string, number>();
+  const out = new Map<string, string>();
+  for (const fn of fns.toSorted((a, b) => a.start - b.start)) {
+    const scope = JSON.stringify(fn.scope);
+    const repeat = repeats.get(scope) ?? 0;
+    repeats.set(scope, repeat + 1);
+    out.set(`${fn.key}:exit`, mint('METHOD_RETURN', fn.scope, repeat === 0 ? undefined : repeat));
+    for (const s of fn.stmts.toSorted((a, b) => a.start - b.start)) {
+      const k = counterKey(scope, s.label);
+      const ordinal = counts.get(k) ?? 0;
+      counts.set(k, ordinal + 1);
+      out.set(s.key, mint(s.label, fn.scope, ordinal));
+    }
+  }
+  return out;
+};
+/** The keys whose id differs, or that exist on one side only. */
+const churn = (before: Map<string, string>, after: Map<string, string>): string[] =>
+  [...new Set([...before.keys(), ...after.keys()])]
+    .filter((k) => before.get(k) !== after.get(k))
+    .toSorted();
+
+const S = (key: string, start: number): Stmt => ({ key, label: 'STATEMENT', start });
+const C = (key: string, start: number): Stmt => ({ key, label: 'CONTROL_STRUCTURE', start });
+const R = (key: string, start: number): Stmt => ({ key, label: 'RETURN', start });
+const shift = (fn: Fn, by: number): Fn => ({
+  ...fn,
+  start: fn.start + by,
+  stmts: fn.stmts.map((s) => ({ ...s, start: s.start + by })),
+});
+
+describe('statement-tier identity (decision 220)', () => {
+  it.each([
+    ['STATEMENT', ['Box', 'grow'], 0, 'file:src/box.py:STATEMENT:Box.grow:0'],
+    ['CONTROL_STRUCTURE', ['Box', 'grow'], 2, 'file:src/box.py:CONTROL_STRUCTURE:Box.grow:2'],
+    ['RETURN', ['grow'], 1, 'file:src/box.py:RETURN:grow:1'],
+    ['METHOD_RETURN', ['Box', 'grow'], undefined, 'file:src/box.py:METHOD_RETURN:Box.grow'],
+    ['METHOD_RETURN', ['Box', 'grow'], 1, 'file:src/box.py:METHOD_RETURN:Box.grow:1'],
+    ['STATEMENT', ['a.b', 'c:d%'], 3, 'file:src/box.py:STATEMENT:a%2Eb.c%3Ad%25:3'],
+  ] as const)(
+    '%s in %j #%s is %s, an admitted label, and parses back',
+    (kind, scope, ordinal, id) => {
+      expect(mint(kind, scope, ordinal)).toBe(id);
+      expect(parseNodeId(id)).toStrictEqual({
+        form: 'scoped',
+        path: 'src/box.py',
+        kind,
+        scope: [...scope],
+        ...(ordinal === undefined ? {} : { ordinal }),
+      });
+      expect(nodeSpec(kind)?.label).toBe(kind);
+    },
+  );
+
+  it('a statement-tier id never equals its METHOD id or a CALL id at the same ordinal', () => {
+    const scope = ['Box', 'grow'] as const;
+    const ids = [
+      mint('METHOD', scope),
+      mint('METHOD_RETURN', scope),
+      mint('CALL', scope, 0),
+      mint('STATEMENT', scope, 0),
+      mint('CONTROL_STRUCTURE', scope, 0),
+      mint('RETURN', scope, 0),
+    ];
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  const grow: Fn = {
+    key: 'F1',
+    scope: ['Box', 'grow'],
+    start: 100,
+    stmts: [S('s0', 110), C('c0', 120), S('s1', 130), R('r0', 140), S('s2', 150), C('c1', 160)],
+  };
+  const helper: Fn = {
+    key: 'F2',
+    scope: ['helper'],
+    start: 300,
+    stmts: [S('t0', 310), C('t1', 320), R('t2', 330)],
+  };
+  const base = [grow, helper];
+  it('mints the base file per label and scope, in source order', () => {
+    expect(Object.fromEntries(idsOf(base))).toEqual({
+      'F1:exit': 'file:src/box.py:METHOD_RETURN:Box.grow',
+      s0: 'file:src/box.py:STATEMENT:Box.grow:0',
+      c0: 'file:src/box.py:CONTROL_STRUCTURE:Box.grow:0',
+      s1: 'file:src/box.py:STATEMENT:Box.grow:1',
+      r0: 'file:src/box.py:RETURN:Box.grow:0',
+      s2: 'file:src/box.py:STATEMENT:Box.grow:2',
+      c1: 'file:src/box.py:CONTROL_STRUCTURE:Box.grow:1',
+      'F2:exit': 'file:src/box.py:METHOD_RETURN:helper',
+      t0: 'file:src/box.py:STATEMENT:helper:0',
+      t1: 'file:src/box.py:CONTROL_STRUCTURE:helper:0',
+      t2: 'file:src/box.py:RETURN:helper:0',
+    });
+  });
+
+  const reformatted: Fn = {
+    ...grow,
+    stmts: [S('s0', 111), C('c0', 140), S('s1', 170), R('r0', 171), S('s2', 200), C('c1', 260)],
+  };
+  const withDocstring: Fn = shift({ ...grow, start: 0 }, 40); // a docstring of 40 bytes, no node
+  const inserted: Fn = { ...grow, stmts: [...grow.stmts, S('n0', 125)] };
+  const relabelled: Fn = {
+    ...grow,
+    stmts: grow.stmts.map((s) => (s.key === 's1' ? C('s1', 130) : s)),
+  };
+  const renamed: Fn = { ...grow, scope: ['Box', 'enlarge'] };
+
+  it.each([
+    ['lines inserted above every function', [shift(grow, 50), shift(helper, 50)], []],
+    ['a function reformatted (offsets move, order kept)', [reformatted, helper], []],
+    ['a function moved above another', [grow, { ...shift(helper, -250) }], []],
+    ['a docstring added to a function', [{ ...withDocstring, start: 100 }, helper], []],
+    [
+      'a STATEMENT inserted in a function: only its later STATEMENTs',
+      [inserted, helper],
+      ['n0', 's1', 's2'],
+    ],
+    [
+      'a STATEMENT becomes a CONTROL_STRUCTURE: the later nodes of both labels',
+      [relabelled, helper],
+      ['c1', 's1', 's2'],
+    ],
+    [
+      'a function renamed: exactly its own body and exit',
+      [renamed, helper],
+      ['F1:exit', 'c0', 'c1', 'r0', 's0', 's1', 's2'],
+    ],
+  ] as const)('%s changes exactly %j', (_edit, after, expected) => {
+    expect(churn(idsOf(base), idsOf(after))).toEqual(expected);
+  });
+
+  it('a file-relative counter would churn on a move, so the move row is not vacuous', () => {
+    const after = [grow, shift(helper, -250)];
+    expect(churn(idsOf(base, perLabelInFile), idsOf(after, perLabelInFile))).not.toEqual([]);
+  });
+
+  it('one counter for every label would churn other labels on an insert, so the insert row is not vacuous', () => {
+    expect(churn(idsOf(base, perScope), idsOf([inserted, helper], perScope))).toEqual([
+      'c1',
+      'n0',
+      'r0',
+      's1',
+      's2',
+    ]);
+  });
+
+  it('a repeated METHOD continues its scope count, and its exit takes the repeat ordinal', () => {
+    const first: Fn = {
+      key: 'M0',
+      scope: ['Box', 'grow'],
+      start: 100,
+      stmts: [S('a0', 110), R('a1', 120)],
+    };
+    const second: Fn = {
+      key: 'M1',
+      scope: ['Box', 'grow'],
+      start: 500,
+      stmts: [S('b0', 510), R('b1', 520)],
+    };
+    const ids = idsOf([first, second]);
+    expect(Object.fromEntries(ids)).toEqual({
+      'M0:exit': 'file:src/box.py:METHOD_RETURN:Box.grow',
+      a0: 'file:src/box.py:STATEMENT:Box.grow:0',
+      a1: 'file:src/box.py:RETURN:Box.grow:0',
+      'M1:exit': 'file:src/box.py:METHOD_RETURN:Box.grow:1',
+      b0: 'file:src/box.py:STATEMENT:Box.grow:1',
+      b1: 'file:src/box.py:RETURN:Box.grow:1',
+    });
+    expect(churn(ids, idsOf([shift(first, 30), shift(second, 30)]))).toEqual([]);
+  });
 });

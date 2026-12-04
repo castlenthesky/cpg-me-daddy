@@ -93,7 +93,7 @@ const emits = (manifest: CoverageManifest, key: string): Disposition | undefined
   (manifest.edges as Record<string, Disposition>)[key];
 
 describe('the CoverageManifest (I13, decision 201)', () => {
-  it.each(BOTH)('%s: under the contract version, total over 14 labels and 15 edges', (id, a) => {
+  it.each(BOTH)('%s: under the contract version, total over 18 labels and 21 edges', (id, a) => {
     const manifest = a.coverage();
     expect(manifest.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
     expect(manifest.grammarId).toBe(id);
@@ -128,6 +128,10 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       TAG: 'not-mine meta',
       UNKNOWN: 'emits',
       META_DATA: 'not-mine meta',
+      STATEMENT: 'declared-not-emitted BMO-159',
+      CONTROL_STRUCTURE: 'declared-not-emitted BMO-159',
+      RETURN: 'declared-not-emitted BMO-159',
+      METHOD_RETURN: 'declared-not-emitted BMO-159',
       HAS_ENTRY: 'not-mine filesystem-tier',
       DECLARES: 'emits',
       HAS_PARAM: 'emits',
@@ -143,12 +147,33 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       DEPENDS_ON: 'not-mine analysis-pass',
       REACHING_DEF: 'declared-not-emitted BMO-45',
       SOURCE_FILE: 'not-mine filesystem-tier',
+      CFG: 'declared-not-emitted BMO-159',
+      CONTAINS: 'declared-not-emitted BMO-159',
+      HAS_CALL: 'declared-not-emitted BMO-159',
+      DOMINATE: 'declared-not-emitted BMO-159',
+      POST_DOMINATE: 'declared-not-emitted BMO-159',
+      CDG: 'declared-not-emitted BMO-159',
     });
   });
 
   it.each(BOTH)('%s: a declared-not-emitted row says why', (_id, a) => {
     const manifest = a.coverage();
-    const unexplained = ['CALL', 'CALLS', 'IN_SCOPE', 'REACHING_DEF'].filter((key) => {
+    const unexplained = [
+      'CALL',
+      'CALLS',
+      'IN_SCOPE',
+      'REACHING_DEF',
+      'STATEMENT',
+      'CONTROL_STRUCTURE',
+      'RETURN',
+      'METHOD_RETURN',
+      'CFG',
+      'CONTAINS',
+      'HAS_CALL',
+      'DOMINATE',
+      'POST_DOMINATE',
+      'CDG',
+    ].filter((key) => {
       const d = emits(manifest, key);
       return d?.state !== 'declared-not-emitted' || d.reason.trim() === '';
     });

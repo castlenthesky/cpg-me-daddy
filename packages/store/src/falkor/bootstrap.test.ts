@@ -404,15 +404,19 @@ describe('bootstrapSchema: META_DATA.schema_version', () => {
   });
 
   // Controller decision 193 (4) (BMO-156 78b): a graph a pre-78b engine wrote at schema_version 3 is
-  // dropped and rebuilt at 4 on open (it holds no nested METHOD or TYPE_DECL), never read as current.
-  it('a graph written at schema_version 3 is dropped and rebuilt at 4 (decision 193 (4))', async () => {
-    const state = bootstrappedState(3);
-    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
-    const report = await bootstrapSchema(client, { sleep });
-    expect(report.schemaVersion).toEqual({ expected: 4, found: 3, action: 'rebuilt' });
-    expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
-    expect(state.metaRows).toEqual([{ schema_version: 4 }]);
-  });
+  // dropped and rebuilt on open (it holds no nested METHOD or TYPE_DECL), never read as current. Decision
+  // 220 (CPG layers phase 1) admits the statement tier at version 5, so a version-4 graph is rebuilt too.
+  it.each([3, 4])(
+    'a graph written at schema_version %i is dropped and rebuilt at 5 (decisions 193 (4), 220)',
+    async (found) => {
+      const state = bootstrappedState(found);
+      const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+      const report = await bootstrapSchema(client, { sleep });
+      expect(report.schemaVersion).toEqual({ expected: 5, found, action: 'rebuilt' });
+      expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
+      expect(state.metaRows).toEqual([{ schema_version: 5 }]);
+    },
+  );
 
   it('a newer recorded version is a mismatch too (rebuild, never a silent downgrade)', async () => {
     const { client, calls, sleep } = fakeClient(bootstrappedState(CPG_SCHEMA.version + 1), {

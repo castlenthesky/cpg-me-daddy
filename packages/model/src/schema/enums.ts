@@ -61,3 +61,11 @@ export const METHOD_KIND = [
 ] as const;
 
 export const CALL_KIND = ['call', 'new', 'decorator', 'await'] as const;
+
+// Decision 220 (CPG layers phase 1): the statement tier's vocabularies. SEAT: empty until the schema
+// admits the tier.
+export const CONTROL_STRUCTURE_TYPE = [] as const;
+
+export const STATEMENT_TYPE = [] as const;
+
+export const CFG_KIND = [] as const;

@@ -2,6 +2,8 @@
 import { describe, expect, test } from 'vitest';
 
 import {
+  CFG_KIND,
+  CONTROL_STRUCTURE_TYPE,
   CPG_SCHEMA,
   EDGE_TYPES,
   ID_RULE,
@@ -10,56 +12,68 @@ import {
   RESOLUTION_STATUS,
   SCHEMA_CONSTRAINTS,
   SCHEMA_INDEXES,
+  STATEMENT_TYPE,
   edgeSpec,
   nodeSpec,
   type EdgeTypeSpec,
   type NodeLabelSpec,
+  type PropertySpec,
 } from '../index';
 import { ownedBy } from './owner';
 
 describe('v1 schema shape', () => {
-  test('declares exactly the 14 R6-approved node labels', () => {
+  test('declares exactly the 14 R6-approved node labels and the 4 statement-tier labels (decision 220)', () => {
     const labels: string[] = NODE_LABELS.map((n) => n.label);
     const expected: string[] = [
       'CALL',
       'COMMUNITY',
+      'CONTROL_STRUCTURE',
       'DIRECTORY',
       'FILE',
       'IMPORT',
       'MEMBER',
       'META_DATA',
       'METHOD',
+      'METHOD_RETURN',
       'MODULE',
       'PARAM',
+      'RETURN',
+      'STATEMENT',
       'SYMBOL',
       'TAG',
       'TYPE_DECL',
       'UNKNOWN',
     ];
-    expect(labels).toHaveLength(14);
+    expect(labels).toHaveLength(18);
     expect(new Set(labels)).toEqual(new Set(expected));
   });
 
-  test('declares exactly the 15 v1 edge types (R6 + sparse REACHING_DEF + SOURCE_FILE)', () => {
+  test('declares exactly the 15 v1 edge types (R6 + sparse REACHING_DEF + SOURCE_FILE) and the 6 statement-tier types (decision 220)', () => {
     const types: string[] = EDGE_TYPES.map((e) => e.type);
     const expected: string[] = [
       'ALIAS_OF',
       'CALLS',
+      'CDG',
+      'CFG',
+      'CONTAINS',
       'DECLARES',
       'DEFINES',
       'DEPENDS_ON',
+      'DOMINATE',
+      'HAS_CALL',
       'HAS_ENTRY',
       'HAS_PARAM',
       'IMPORTS',
       'IN_SCOPE',
       'INHERITS_FROM',
       'MEMBER_OF',
+      'POST_DOMINATE',
       'REACHING_DEF',
       'SOURCE_FILE',
       'TAGGED_BY',
       'TARGETS',
     ];
-    expect(types).toHaveLength(15);
+    expect(types).toHaveLength(21);
     expect(new Set(types)).toEqual(new Set(expected));
   });
 
@@ -90,11 +104,12 @@ describe('v1 schema shape', () => {
 });
 
 // Version 4: controller decision 193 (4) (BMO-156 78b) descends nested declarations, which ids.ts's
-// known limitation (name-only scope frames) says raises a schema-version change.
-describe('schema version 4 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 4 and assembles the registry', () => {
+// known limitation (name-only scope frames) says raises a schema-version change. Version 5: decision
+// 220 admits the statement tier (4 labels, 6 edge types, 3 enums, wider REACHING_DEF endpoints).
+describe('schema version 5 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 5 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 4,
+      version: 5,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -118,6 +133,10 @@ describe('schema version 4 and revision_id (P-B, F-1, ND-5)', () => {
       'CALL',
       'IMPORT',
       'UNKNOWN',
+      'STATEMENT',
+      'CONTROL_STRUCTURE',
+      'RETURN',
+      'METHOD_RETURN',
     ]);
     const cpgLabels = NODE_LABELS.filter((n) => n.cpgCoLabel).map((n) => n.label);
     expect(carriers).toEqual(expect.arrayContaining(cpgLabels));
@@ -160,6 +179,10 @@ describe('ownership, write mechanism and identity key (unchanged from the archiv
       TAG: ['identity', 'merge-on-key', ['name']],
       UNKNOWN: ['file-owned', 'delete-create', ['id']],
       META_DATA: ['graph-singleton', 'merge-on-key', []],
+      STATEMENT: ['file-owned', 'delete-create', ['id']],
+      CONTROL_STRUCTURE: ['file-owned', 'delete-create', ['id']],
+      RETURN: ['file-owned', 'delete-create', ['id']],
+      METHOD_RETURN: ['file-owned', 'delete-create', ['id']],
     });
   });
 
@@ -181,6 +204,12 @@ describe('ownership, write mechanism and identity key (unchanged from the archiv
       DEPENDS_ON: ['overlay', 'overlay-job'],
       REACHING_DEF: ['file-owned', 'delete-create'],
       SOURCE_FILE: ['file-owned', 'delete-create'],
+      CFG: ['file-owned', 'delete-create'],
+      CONTAINS: ['file-owned', 'delete-create'],
+      HAS_CALL: ['file-owned', 'delete-create'],
+      DOMINATE: ['file-owned', 'delete-create'],
+      POST_DOMINATE: ['file-owned', 'delete-create'],
+      CDG: ['file-owned', 'delete-create'],
     });
   });
 });
@@ -415,5 +444,172 @@ describe('MEMBER.exported, a TypeScript module-level variable is exported (decis
     });
     const names = properties.map((p) => p.name);
     expect(names.indexOf('exported')).toBe(names.indexOf('name_range') + 1);
+  });
+});
+
+const columns = (props: readonly PropertySpec[] | undefined) =>
+  (props ?? []).map((p) => [p.name, p.type, p.cardinality, p.golden, p.owner]);
+
+// Decision 220 (CPG layers phase 1; owner decisions 209 and 216): the statement tier, admitted at
+// version 5 and first written by U11.2 (control flow) and U11.3 (dominators, control dependence).
+// Expected values are the approved design note's tables, not the code's.
+describe('the statement tier (decision 220)', () => {
+  const TIER_LABELS = ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'METHOD_RETURN'];
+  const TIER_EDGES = ['CFG', 'CONTAINS', 'HAS_CALL', 'DOMINATE', 'POST_DOMINATE', 'CDG'];
+  // The statement-tier nodes of a body other than its entry and exit (an import statement's node is its IMPORT).
+  const BODY = ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT'];
+
+  test('its labels follow META_DATA and its edge types follow SOURCE_FILE, so the v4 tables keep their order', () => {
+    expect(NODE_LABELS.map((n) => n.label).slice(14)).toEqual(TIER_LABELS);
+    expect(EDGE_TYPES.map((e) => e.type).slice(15)).toEqual(TIER_EDGES);
+  });
+
+  test.each(TIER_LABELS)('%s is :CPG with a file property, first written in U11.2', (label) => {
+    const spec = nodeSpec(label);
+    expect([spec?.cpgCoLabel, spec?.hasFileProperty, spec?.firstWrittenIn]).toEqual([
+      true,
+      true,
+      'U11.2',
+    ]);
+  });
+
+  test.each([
+    ['STATEMENT', 'statement_type', STATEMENT_TYPE],
+    ['CONTROL_STRUCTURE', 'control_structure_type', CONTROL_STRUCTURE_TYPE],
+  ] as const)(
+    '%s: a required %s from its shared enum, then file, revision_id, range',
+    (label, name, values) => {
+      const properties = nodeSpec(label)?.properties;
+      expect(columns(properties)).toEqual([
+        [name, 'string', 'one', 'include', 'code'],
+        ['file', 'string', 'one', 'include', 'code'],
+        ['revision_id', 'string', 'one', 'exclude', 'code'],
+        ['range', 'string', 'one', 'include', 'code'],
+      ]);
+      expect(properties?.[0]?.enumValues).toBe(values);
+    },
+  );
+
+  test.each(['RETURN', 'METHOD_RETURN'])(
+    '%s: file, revision_id and a required range, nothing else',
+    (label) => {
+      expect(columns(nodeSpec(label)?.properties)).toEqual([
+        ['file', 'string', 'one', 'include', 'code'],
+        ['revision_id', 'string', 'one', 'exclude', 'code'],
+        ['range', 'string', 'one', 'include', 'code'],
+      ]);
+    },
+  );
+
+  test('control_structure_type: the seven Joern values Python uses, then the five it adds', () => {
+    expect(CONTROL_STRUCTURE_TYPE).toEqual([
+      'IF',
+      'WHILE',
+      'FOR',
+      'TRY',
+      'BREAK',
+      'CONTINUE',
+      'THROW',
+      'CATCH',
+      'FINALLY',
+      'WITH',
+      'MATCH',
+      'CASE',
+    ]);
+  });
+
+  test('statement_type: every Python simple statement that is not a return, raise, break, continue or import', () => {
+    expect(STATEMENT_TYPE).toEqual([
+      'assignment',
+      'aug_assignment',
+      'ann_assignment',
+      'expression',
+      'pass',
+      'delete',
+      'assert',
+      'global',
+      'nonlocal',
+      'def',
+      'class',
+      'type_alias',
+    ]);
+  });
+
+  test('cfg_kind: next, the two branch outcomes, and exception', () => {
+    expect(CFG_KIND).toEqual(['next', 'true', 'false', 'exception']);
+  });
+
+  test('endpoints: entry METHOD, exit METHOD_RETURN, and REACHING_DEF widened to statement-tier defs and uses', () => {
+    const ends = Object.fromEntries(
+      [...TIER_EDGES, 'REACHING_DEF'].map((t) => [t, [edgeSpec(t)?.from, edgeSpec(t)?.to]]),
+    );
+    expect(ends).toEqual({
+      CFG: [
+        ['METHOD', ...BODY],
+        [...BODY, 'METHOD_RETURN'],
+      ],
+      CONTAINS: [['METHOD'], [...BODY, 'METHOD_RETURN']],
+      HAS_CALL: [['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN'], ['CALL']],
+      DOMINATE: [
+        ['METHOD', ...BODY],
+        [...BODY, 'METHOD_RETURN'],
+      ],
+      POST_DOMINATE: [
+        ['METHOD_RETURN', ...BODY],
+        ['METHOD', ...BODY],
+      ],
+      CDG: [BODY, BODY],
+      REACHING_DEF: [
+        ['MEMBER', 'PARAM', ...BODY],
+        ['CALL', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN'],
+      ],
+    });
+  });
+
+  test('CFG carries a required kind from cfg_kind; the other five carry nothing; REACHING_DEF keeps variable', () => {
+    const cfg = edgeSpec('CFG')?.properties;
+    expect(columns(cfg)).toEqual([['kind', 'string', 'one', 'include', 'code']]);
+    expect(cfg?.[0]?.enumValues).toBe(CFG_KIND);
+    expect(TIER_EDGES.slice(1).map((t) => [t, edgeSpec(t)?.properties])).toEqual(
+      TIER_EDGES.slice(1).map((t) => [t, []]),
+    );
+    expect(columns(edgeSpec('REACHING_DEF')?.properties)).toEqual([
+      ['variable', 'string', 'one', 'include', 'code'],
+    ]);
+  });
+
+  test('control flow, containment and calls are first written in U11.2, the dominator trees and CDG in U11.3', () => {
+    expect(
+      Object.fromEntries(
+        [...TIER_EDGES, 'REACHING_DEF'].map((t) => [t, edgeSpec(t)?.firstWrittenIn]),
+      ),
+    ).toEqual({
+      CFG: 'U11.2',
+      CONTAINS: 'U11.2',
+      HAS_CALL: 'U11.2',
+      DOMINATE: 'U11.3',
+      POST_DOMINATE: 'U11.3',
+      CDG: 'U11.3',
+      REACHING_DEF: 'M0.7',
+    });
+  });
+
+  test('the docs state the decision 220 boundaries: implicit raises, and HAS_CALL means evaluation', () => {
+    for (const t of ['CFG', 'POST_DOMINATE', 'CDG']) {
+      expect([t, edgeSpec(t)?.doc]).toEqual([t, expect.stringMatching(/implicit/i)]);
+    }
+    expect(edgeSpec('HAS_CALL')?.doc).toMatch(/evaluat/);
+    expect(edgeSpec('HAS_CALL')?.doc).toMatch(/lambda/);
+  });
+
+  test('JUMP_TARGET, BLOCK and the expression tier stay out; SWITCH, DO, GOTO and ELSE are no control_structure_type (decision 220 (3))', () => {
+    for (const name of ['JUMP_TARGET', 'JUMP_LABEL', 'BLOCK', 'IDENTIFIER', 'LITERAL', 'LOCAL']) {
+      expect([name, nodeSpec(name)]).toEqual([name, undefined]);
+    }
+    for (const name of ['CONDITION', 'TRUE_BODY', 'FALSE_BODY', 'AST', 'ARGUMENT']) {
+      expect([name, edgeSpec(name)]).toEqual([name, undefined]);
+    }
+    const values: readonly string[] = CONTROL_STRUCTURE_TYPE;
+    expect(values.filter((v) => ['SWITCH', 'DO', 'GOTO', 'ELSE'].includes(v))).toEqual([]);
   });
 });
