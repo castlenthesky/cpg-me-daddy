@@ -641,7 +641,7 @@ edges:
     ownership: file-owned
     write: delete-create
     properties: []
-    doc: "Evaluation: a statement -> each CALL that executing its own source (a compound statement's header only) may evaluate; one in-edge for every CALL a body with a statement tier evaluates. A call whose evaluation is deferred, in a lambda body or a generator expression's body past its first iterable, has none: no statement runs it when it is created (a known gap)."
+    doc: "Evaluation: a statement -> each CALL that running its own source (a compound statement's header only) may evaluate, the CFG's may-semantics (controller decision 231): a call in an and/or operand, a ternary arm or a comprehension counts, though it may not run. One in-edge for every CALL a body with a statement tier may evaluate. A call in a lambda body, in a generator expression's lazy parts (past its first iterable), in a local variable annotation or in a type alias value or type parameter has none: no statement runs it (known gaps)."
 
   - type: DOMINATE
     from: [METHOD, STATEMENT, CONTROL_STRUCTURE, RETURN, IMPORT]
@@ -709,7 +709,7 @@ joern_alignment:
     SOURCE_FILE: { verdict: adopt_as_is, joern_name: SOURCE_FILE, divergence_class: semantic, reason: "Re-adopted 2026-09-13, reversing the spec's earlier rejection. `file` stays a property on every :CPG node for the indexed delete; this edge is independent of that. Narrowed from Joern's one-per-AST-node to exactly one per file from the MODULE root. Restores connectivity: previously the only join between tiers was MODULE.file == FILE.path." }
     CFG: { verdict: extend, joern_name: CFG, divergence_class: semantic, reason: "Statement-level, with a required kind (next, true, false, exception) that Joern's CFG edge does not carry. A raise is an edge only where the function can observe it; an implicit raise outside any try or with, and an asynchronous exception, are not modelled (ND-14)." }
     CONTAINS: { verdict: adopt_as_is, joern_name: CONTAINS, divergence_class: semantic, reason: "Joern's METHOD -> CFG node meaning, held unclaimed until the CFG tier shipped; HAS_ENTRY and IN_SCOPE are renames of earlier uses. Narrowed to statement-tier nodes: a CALL keeps IN_SCOPE." }
-    HAS_CALL: { verdict: extend, joern_name: AST, divergence_class: semantic, reason: "Joern reaches a statement's calls through the generic AST; a specific type asks which statement evaluates a call. Evaluation, not containment (controller decision 220): a call in a lambda body or a generator expression's lazy part has none." }
+    HAS_CALL: { verdict: extend, joern_name: AST, divergence_class: semantic, reason: "Joern reaches a statement's calls through the generic AST; a specific type asks which statement evaluates a call. Evaluation, not containment (controller decision 220): running the statement may evaluate the call (decision 231); a call in a lambda body, a generator expression's lazy part, a local annotation or a type alias value or type parameter has none." }
     DOMINATE: { verdict: adopt_as_is, joern_name: DOMINATE, divergence_class: none, reason: "The immediate-dominator tree of the stored CFG, one in-edge per node, as Joern stores it." }
     POST_DOMINATE: { verdict: adopt_as_is, joern_name: POST_DOMINATE, divergence_class: none, reason: "The immediate-post-dominator tree of the stored CFG, one in-edge per node, as Joern stores it." }
     CDG: { verdict: adopt_as_is, joern_name: CDG, divergence_class: semantic, reason: "Joern's direction (controlling -> dependent), computed on the CFG with each finally copied per way in, so no infeasible path through a finally makes a dependence (ND-14)." }
@@ -732,12 +732,14 @@ statement_tier:
     - "A raise is a CFG edge only where the function can observe it: a statement that can raise inside a try or with body, and raise and assert. An implicit raise outside any try or with, and an asynchronous exception, are not modelled (stated on CFG, POST_DOMINATE and CDG)."
     - "A literal condition keeps only its feasible edge (`while True:` has no false edge)."
     - "A finally body is one set of nodes. CDG and REACHING_DEF are computed on a CFG with the finally copied once per way in (normal, exception, return, break, continue) and projected; DOMINATE and POST_DOMINATE are the trees of the stored CFG."
-    - "Invariant: every CALL a body with a statement tier evaluates has exactly one HAS_CALL in-edge."
+    - "Invariant: every CALL a body with a statement tier may evaluate has exactly one HAS_CALL in-edge (controller decision 231: running the statement may evaluate it, as a CFG edge may be taken)."
   # CoverageManifest's ConstructGap shape (construct, node types, reason, tracking id); U11.2's Python
   # manifest declares them. Counts: yggdrasil, read-only, sprint L1's spike (06-measurements).
   known_gaps:
     - { construct: "call in a lambda body", node_types: [lambda], reason: "evaluated when the lambda runs, not by the statement that creates it: no HAS_CALL (134 calls on yggdrasil)", tracking_id: BMO-159 }
     - { construct: "call in a generator expression's lazy part", node_types: [generator_expression], reason: "its element, conditions and later iterables run when the generator is consumed, not when it is created: no HAS_CALL (312 calls on yggdrasil)", tracking_id: BMO-159 }
+    - { construct: "call in a local variable annotation", node_types: [assignment], reason: "a function never evaluates a local annotation: no HAS_CALL (0 calls on yggdrasil and the stdlib, sprint L2a)", tracking_id: BMO-159 }
+    - { construct: "call in a type alias value or type parameter", node_types: [type_alias_statement], reason: "the value, and a type parameter's bound or default, are evaluated lazily, when first used (PEP 695): no HAS_CALL (0 calls on yggdrasil and the stdlib, sprint L2a)", tracking_id: BMO-159 }
     - { construct: "nested function body", node_types: [function_definition, decorated_definition], reason: "Pass B does not walk it, so it has no CALLs to link; no statement tier until U11.8 (1,146 statements on yggdrasil)", tracking_id: BMO-159 }
     - { construct: "module and class body", node_types: [module, class_definition], reason: "not a function: no entry or exit until U11.9 decides one (8,733 statements on yggdrasil)", tracking_id: BMO-159 }
     - { construct: "function body holding a syntax error", node_types: [ERROR], reason: "a CFG over a damaged body could invent flow; its UNKNOWN marks the damage", tracking_id: BMO-159 }

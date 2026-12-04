@@ -262,6 +262,16 @@ describe('the language adapter', () => {
     expectTypeOf<Extract<DeclarationInfo, { declares: 'MEMBER' }>['moreNames']>().toEqualTypeOf<
       readonly string[] | undefined
     >();
+    // Decision 224(c) (sprint 88a2): names a METHOD binds outside its body, for the REACHING_DEF
+    // shadow set; a reassignable (let or var) MEMBER, no REACHING_DEF source. Decision 234: Pass B
+    // reads boundLocally by a site's first name part.
+    expectTypeOf<
+      Extract<DeclarationInfo, { declares: 'METHOD' }>['bindsOutsideBody']
+    >().toEqualTypeOf<readonly string[] | undefined>();
+    expectTypeOf<Extract<DeclarationInfo, { declares: 'MEMBER' }>['reassignable']>().toEqualTypeOf<
+      true | undefined
+    >();
+    expectTypeOf<LanguageAdapter['boundLocallyByFirstPart']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<FunctionScope>().toEqualTypeOf<{
       readonly bound: readonly string[];
       readonly imported: readonly string[];

@@ -145,7 +145,7 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       TAGGED_BY: 'not-mine meta',
       TARGETS: 'not-mine analysis-pass',
       DEPENDS_ON: 'not-mine analysis-pass',
-      REACHING_DEF: 'declared-not-emitted decision 224',
+      REACHING_DEF: 'emits',
       SOURCE_FILE: 'not-mine filesystem-tier',
       CFG: 'declared-not-emitted BMO-159',
       CONTAINS: 'declared-not-emitted BMO-159',
@@ -160,7 +160,6 @@ describe('the CoverageManifest (I13, decision 201)', () => {
     const manifest = a.coverage();
     const unexplained = [
       'CALLS',
-      'REACHING_DEF',
       'STATEMENT',
       'CONTROL_STRUCTURE',
       'RETURN',
@@ -179,17 +178,18 @@ describe('the CoverageManifest (I13, decision 201)', () => {
   });
 
   // Sprint 88a (controller decisions 224, 227): CALL and IN_SCOPE are emitted. CALLS is no extract
-  // edge for TypeScript (writesCallEdges false: call sites are the resolver's, sprint 88b), and
-  // REACHING_DEF is sprint 88a part 2's; the only reasons that name a sprint, word for word.
-  it.each(BOTH)('%s: the call rows say why CALLS and REACHING_DEF are not emitted', (_id, a) => {
+  // edge for TypeScript (writesCallEdges false: call sites are the resolver's, sprint 88b). Sprint 88a2
+  // (decision 224(c)): REACHING_DEF is emitted, and the CALLS reason no longer says there is no
+  // local-scope rule (decisions 232, 234 add one); the only reason that names a sprint, word for word.
+  it.each(BOTH)('%s: the CALLS row says why it is not emitted', (_id, a) => {
     const manifest = a.coverage();
     const reasons = ['CALLS', 'REACHING_DEF'].map((key) => {
       const d = emits(manifest, key);
       return d?.state === 'declared-not-emitted' ? d.reason : undefined;
     });
     expect(reasons).toEqual([
-      "No CALLS edge from extract (no TypeScript local-scope rule): call sites are the resolver's, sprint 88b",
-      'TypeScript/TSX reaching-definition edges land in sprint 88a part 2',
+      "No CALLS edge from extract: TypeScript call sites are the resolver's, sprint 88b",
+      undefined,
     ]);
     expect((manifest.gaps ?? []).filter((g) => /sprint/i.test(g.reason))).toEqual([]);
   });
@@ -230,11 +230,12 @@ describe('the CoverageManifest (I13, decision 201)', () => {
     // its DECLARES from the import statement (an export_statement is already a DECLARES source). An
     // IMPORT mints no SYMBOL, so SYMBOL and DEFINES keep their rows.
     // Sprint 88a (decision 224(a)): a CALL, and its IN_SCOPE, from a call, a `new`, an await of a
-    // call and a decorator.
+    // call and a decorator. Sprint 88a2 (decision 224(c)): a REACHING_DEF from the same four, as
+    // Python's row names its call and decorator.
     const calls = ['await_expression', 'call_expression', 'decorator', 'new_expression'];
     const rows = Object.fromEntries(
       ['MODULE', 'UNKNOWN', 'TYPE_DECL', 'METHOD', 'PARAM', 'MEMBER', 'IMPORT', 'CALL']
-        .concat(['SYMBOL', 'DECLARES', 'HAS_PARAM', 'DEFINES', 'IN_SCOPE'])
+        .concat(['SYMBOL', 'DECLARES', 'HAS_PARAM', 'DEFINES', 'IN_SCOPE', 'REACHING_DEF'])
         .map((key) => [key, from(key).toSorted(byText)]),
     );
     expect(rows).toEqual({
@@ -257,6 +258,7 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       HAS_PARAM: functionLike.toSorted(byText),
       DEFINES: ['program', ...declared].toSorted(byText),
       IN_SCOPE: calls,
+      REACHING_DEF: calls,
     });
   });
 
@@ -293,7 +295,12 @@ describe('the CoverageManifest (I13, decision 201)', () => {
  * (parameters are not walked, as Python's); after doc comments, `implements` (no base site: a base
  * site has no relation) and an extends value that is no name chain or sits in a damaged header; after
  * interface heritage, a callee that is no name (`decorator` included), a JSX element (no CALL), and a
- * call site's local binding (no TypeScript local-scope rule: no boundLocally).
+ * call site's local binding (no TypeScript local-scope rule: no boundLocally). Sprint 88a2 (controller
+ * decisions 222, 224(c), 232, 234): that last row leaves; in its place what the conservative rules
+ * still do not give: a local binding's precise scope (a binding anywhere in an enclosing scope marks
+ * every site there), REACHING_DEF beyond a bare argument from a PARAM or a module const, and an
+ * annotation the grammar ended early whose ERROR falls in the class or interface body (a member with
+ * no value: the adapter is not given the body).
  */
 const GAPS = [
   ['type alias type', ['object_type'], 'decision 211'],
@@ -335,7 +342,26 @@ const GAPS = [
   ['interface heritage', ['extends_type_clause'], 'decision 211'],
   ['computed callee', ['call_expression', 'new_expression', 'decorator'], 'BMO-45'],
   ['JSX element', ['jsx_element', 'jsx_self_closing_element'], 'decision 224'],
-  ['call site local binding', ['call_expression', 'new_expression'], 'decision 224'],
+  [
+    'call site local binding scope',
+    ['call_expression', 'new_expression', 'await_expression'],
+    'decision 232',
+  ],
+  [
+    'sparse reaching definition',
+    ['call_expression', 'new_expression', 'await_expression', 'decorator'],
+    'decision 224',
+  ],
+  [
+    'annotation ended early in a class or interface body',
+    [
+      'public_field_definition',
+      'property_signature',
+      'method_signature',
+      'abstract_method_signature',
+    ],
+    'decision 222',
+  ],
   [
     'import in a namespace, module or ambient block',
     ['import_statement', 'export_statement', 'import_alias'],

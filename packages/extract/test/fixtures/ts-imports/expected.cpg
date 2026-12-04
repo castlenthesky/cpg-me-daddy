@@ -21,13 +21,16 @@
 # 16-19 an exported function. Sprint 88a (U6b.2a, controller decisions 224, 227): its body's calls,
 #    numbered in pre-order in their region (decision 92), each IN_SCOPE its METHOD: line 17 `persist`
 #    then its argument `load` (a call inside a call is its own CALL), line 18 `path.join`, whose
-#    receiver_text is `path`. No CALLS line: TypeScript writes none from extract (decision 224), and
-#    no REACHING_DEF (sprint 88a2).
+#    receiver_text is `path`. No CALLS line: TypeScript writes none from extract (decision 224).
+#    Sprint 88a2 (decision 224(c)): `load(config)`'s bare argument reaches it from run's PARAM
+#    config (REACHING_DEF); `path.join`'s arguments are no bare name.
 # view.tsx (the tsx grammar): a default plus a named import, a type-only import, and
 # `export { default as Button } from`: one binding written with `as`, so alias=Button. Sprint 88a:
 # line 6 `useState(false)` is a CALL; on line 7 the JSX element `<ul ...>` is no CALL (a gap row),
-# its attribute's arrow is inline, so `setOpen(!open)` is the enclosing METHOD's CALL, and
-# `items.length` is no call.
+# its attribute's arrow is inline, so `setOpen(!open)` is the enclosing METHOD's CALL. Sprint 88a2
+# (decision 224(c); the TSX grammar needs one REACHING_DEF for I14): the JSX expression `{count(items)}`
+# is the third CALL (pre-order, after the attribute's), range 7:45-7:57, and its bare argument `items`
+# reaches it from ItemList's PARAM items (nothing in the body binds or writes `items`).
 
 [structural]
 MODULE file:forms.ts:MODULE:$root name=forms range=1:0-20:0
@@ -59,6 +62,7 @@ HAS_PARAM file:forms.ts:METHOD:run -> file:forms.ts:PARAM:run.config
 IN_SCOPE file:forms.ts:CALL:run:0 -> file:forms.ts:METHOD:run
 IN_SCOPE file:forms.ts:CALL:run:1 -> file:forms.ts:METHOD:run
 IN_SCOPE file:forms.ts:CALL:run:2 -> file:forms.ts:METHOD:run
+REACHING_DEF file:forms.ts:PARAM:run.config -> file:forms.ts:CALL:run:1 variable=config
 SOURCE_FILE file:forms.ts:MODULE:$root -> file:forms.ts
 
 MODULE file:view.tsx:MODULE:$root name=view range=1:0-9:0
@@ -69,6 +73,7 @@ METHOD file:view.tsx:METHOD:ItemList name=ItemList kind=function params_count=1 
 PARAM file:view.tsx:PARAM:ItemList.items name=items ordinal=0 type_text=Item[] range=5:25-5:38
 CALL file:view.tsx:CALL:ItemList:0 callee_name=useState receiver_text=null args_count=1 kind=call status=ready range=6:26-6:41
 CALL file:view.tsx:CALL:ItemList:1 callee_name=setOpen receiver_text=null args_count=1 kind=call status=ready range=7:28-7:42
+CALL file:view.tsx:CALL:ItemList:2 callee_name=count receiver_text=null args_count=1 kind=call status=ready range=7:45-7:57
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:0
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:1
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:2
@@ -76,6 +81,8 @@ DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:METHOD:ItemList
 HAS_PARAM file:view.tsx:METHOD:ItemList -> file:view.tsx:PARAM:ItemList.items
 IN_SCOPE file:view.tsx:CALL:ItemList:0 -> file:view.tsx:METHOD:ItemList
 IN_SCOPE file:view.tsx:CALL:ItemList:1 -> file:view.tsx:METHOD:ItemList
+IN_SCOPE file:view.tsx:CALL:ItemList:2 -> file:view.tsx:METHOD:ItemList
+REACHING_DEF file:view.tsx:PARAM:ItemList.items -> file:view.tsx:CALL:ItemList:2 variable=items
 SOURCE_FILE file:view.tsx:MODULE:$root -> file:view.tsx
 
 [symbols]

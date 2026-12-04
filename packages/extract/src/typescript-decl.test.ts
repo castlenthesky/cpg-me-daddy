@@ -367,9 +367,9 @@ describe('functions (decision 201(a))', () => {
 
   // Review round 2 (decision 115, I19): every annotation, not only a parameter's. Sprint 86d (decision
   // 215): the pinned grammar lexes each U+0000 in a string as an ERROR, one UNKNOWN in place. Sprint
-  // 86e (decision 218): the return type holds that ERROR, so the signature leaves it out; a type
-  // parameter's default is no annotation and keeps decision 115's drop.
-  it('U+0000 in a variable or field type, a type parameter or a return type: omitted or dropped', async () => {
+  // 86e (decision 218): the return type holds that ERROR, so the signature leaves it out. Sprint 88a2
+  // (decision 222(4)): the type parameter's default holds it too, so the signature cuts it.
+  it('U+0000 in a variable or field type, a type parameter or a return type: omitted', async () => {
     const file = await extract(
       'const x: "\u0000" = "a";\nclass C {\n  f: "\u0000";\n}\nfunction g<T = "\u0000">(): "\u0000" {}\n',
     );
@@ -386,7 +386,7 @@ describe('functions (decision 201(a))', () => {
       },
       member('C.f', { name: 'f' }),
       { id: 'file:main.ts:UNKNOWN:C:0', reason: 'syntax-error' },
-      fn('g', { name: 'g', signature: 'g<T = "">()', params_count: 0 }),
+      fn('g', { name: 'g', signature: 'g<T>()', params_count: 0 }),
       { id: 'file:main.ts:UNKNOWN:$root:1', reason: 'syntax-error' },
       { id: 'file:main.ts:UNKNOWN:$root:2', reason: 'syntax-error' },
     ]);
@@ -2201,9 +2201,9 @@ describe('a damaged type annotation is not written (controller decision 218)', (
   });
 
   // Review round 2: every return-type annotation form, a type predicate and `asserts` (the grammar's
-  // asserts_annotation), intact or damaged; a type parameter's constraint is no annotation, so a MISSING
-  // node in it leaves the signature's type parameters (and the annotations beside them) as written.
-  it('round 2: type predicate and asserts return types, intact or damaged; a constraint is no annotation', async () => {
+  // asserts_annotation), intact or damaged. Sprint 88a2 (decision 222(4)): a type parameter's
+  // constraint holding a MISSING node is cut from the signature; the annotations beside it stay.
+  it('round 2: type predicate and asserts return types, intact or damaged; a damaged constraint is cut', async () => {
     expect(await signatureOf('function p(x: number): x is string {}\n')).toBe(
       'p(x: number): x is string',
     );
@@ -2214,22 +2214,115 @@ describe('a damaged type annotation is not written (controller decision 218)', (
     expect(await signatureOf('function s(x): asserts x {}\n')).toBe('s(x): asserts x');
     const constrained = await extract('function f<T extends Map<,>>(x: number): number {}\n');
     expect(nodes(constrained).slice(1, 3)).toStrictEqual([
-      fn('f', { name: 'f', signature: 'f<T extends Map<,>>(x: number): number', params_count: 1 }),
+      fn('f', { name: 'f', signature: 'f<T>(x: number): number', params_count: 1 }),
       param('f.x', { name: 'x', ordinal: 0, type_text: 'number' }),
     ]);
     expect(shape(constrained)[3]).toBe('UNKNOWN:$root:0 1:25-1:25');
   });
 
-  // Review round 2: with a `;`, the grammar puts the ERROR `|` in the declarator beside an intact
-  // `: string` (decision 95's guard: no value); without one, inside a union annotation.
-  it('round 2: an ERROR in the declarator beside an intact annotation keeps it; one inside a union does not', async () => {
+  // Review round 2: with a `;`, the grammar puts the ERROR `|` in the declarator beside `: string`
+  // (decision 95's guard: no value); without one, inside a union annotation. Sprint 88a2 (decision
+  // 222(3)): beside it, the grammar ended the annotation early (a union cut short), so `string` is a
+  // guess too and is not written either.
+  it('round 2: an ERROR in the declarator right after an annotation, or inside a union, leaves no type_text', async () => {
     const beside = await extract('let x: string | = 1;\n');
-    expect(nodes(beside)[1]).toStrictEqual(
-      member('x', { name: 'x', exported: false, type_text: 'string' }),
-    );
+    expect(nodes(beside)[1]).toStrictEqual(member('x', { name: 'x', exported: false }));
     expect(shape(beside)).toEqual(['MODULE:$root', 'MEMBER:x', 'UNKNOWN:$root:0 1:14-1:15']);
     const inside = await extract('let x: string | = 1\n');
     expect(nodes(inside)[1]).toStrictEqual(member('x', { name: 'x', exported: false }));
     expect(shape(inside)).toEqual(['MODULE:$root', 'MEMBER:x', 'UNKNOWN:$root:0 1:16-1:17']);
+  });
+});
+
+// Sprint 88a2 (U6b.2a part 2; controller decision 222 (3), (4)): an annotation the grammar ended early,
+// its ERROR right beside it (only whitespace between) in the statement part it is read from, is a guess
+// like 218's: no type_text, and the signature leaves it out. A lone `=` there is a damaged default or
+// initializer, which leaves the annotation (218's damage outside it); `=>` is no `=`. A type
+// parameter's constraint or default that holds an ERROR or a MISSING node, or ends early, is cut from
+// the signature, from the end of the part before it; an ERROR among the parameters stays as written.
+// Trees per the pinned grammar (`function f(a: Map<@@>)` reads `a: Map`, then the ERROR `<@@>`).
+// Review round two (corrected before implementation): the ERROR is the next named sibling of the
+// annotation or of a node between it and the statement part, so a declarator with no value puts it one
+// level up, in the statement; a `,` between keeps the annotation. A class or interface body member with
+// no value puts it in the body, which the adapter is not given: the gap row (typescript.test.ts).
+describe('an annotation ended early, a damaged type parameter (controller decision 222)', () => {
+  it('a parameter: an ERROR right after its annotation drops it; a lone `=` keeps it; `=>` does not', async () => {
+    const plain = await extract('function f(a: Map<@@>) {}\n');
+    expect(nodes(plain).slice(1, 3)).toStrictEqual([
+      fn('f', { name: 'f', signature: 'f(a)', params_count: 1 }),
+      param('f.a', { name: 'a', ordinal: 0 }),
+    ]);
+    const optional = await extract('function f(a?: Map<@@>, b = 1) {}\n');
+    expect(nodes(optional).slice(1, 4)).toStrictEqual([
+      fn('f', { name: 'f', signature: 'f(a?, b = 1)', params_count: 2 }),
+      param('f.a', { name: 'a', ordinal: 0 }),
+      param('f.b', { name: 'b', ordinal: 1, default: '1' }),
+    ]);
+    const arrowType = await extract('function f(cb: A => B) {}\n');
+    expect(nodes(arrowType).slice(1, 3)).toStrictEqual([
+      fn('f', { name: 'f', signature: 'f(cb)', params_count: 1 }),
+      param('f.cb', { name: 'cb', ordinal: 0 }),
+    ]);
+    const damagedDefault = await extract('function f(a: number = ) {}\n');
+    expect(nodes(damagedDefault).slice(1, 3)).toStrictEqual([
+      fn('f', { name: 'f', signature: 'f(a: number)', params_count: 1 }),
+      param('f.a', { name: 'a', ordinal: 0, type_text: 'number' }),
+    ]);
+    const arrow = await extract('const f = (a: Map<@@>) => a;\n');
+    expect(nodes(arrow).slice(1, 3)).toStrictEqual([
+      fn('f', { name: 'f', kind: 'lambda_named', signature: 'f(a)', params_count: 1 }),
+      param('f.a', { name: 'a', ordinal: 0 }),
+    ]);
+  });
+
+  it('a variable or a class field: an ERROR right after the annotation in its declarator or field', async () => {
+    for (const source of ['let x: Map<@@> = 1;\n', 'let x: A[ = 1;\n', 'let x: number @@ = 1;\n']) {
+      expect(nodes(await extract(source))[1]).toStrictEqual(
+        member('x', { name: 'x', exported: false }),
+      );
+    }
+    const field = await extract('class C {\n  y: A | = 1;\n}\n');
+    expect(nodes(field).find((n) => n.id === 'file:main.ts:MEMBER:C.y')).toStrictEqual(
+      member('C.y', { name: 'y' }),
+    );
+  });
+
+  it('a return type: an ERROR right after it in its method leaves it out of the signature', async () => {
+    const method = await extract('class C {\n  m(): A @@ {}\n  n(): A {}\n}\n');
+    expect(
+      method.nodes.filter((n) => n.label === 'METHOD').map((n) => n.properties['signature']),
+    ).toEqual(['m()', 'n(): A']);
+  });
+
+  it('the ERROR one level up in the statement: a declarator with no value; a `,` between keeps it', async () => {
+    for (const source of ['let x: Map<@@>;\n', 'let x: A |;\n']) {
+      expect(nodes(await extract(source))[1]).toStrictEqual(
+        member('x', { name: 'x', exported: false }),
+      );
+    }
+    expect(nodes(await extract('export let x: Map<@@>;\n'))[1]).toStrictEqual(
+      member('x', { name: 'x', exported: true }),
+    );
+    const comma = await extract('function f(a: A, @@) {}\n');
+    expect(nodes(comma).slice(1, 3)).toStrictEqual([
+      fn('f', { name: 'f', signature: 'f(a: A)', params_count: 1 }),
+      param('f.a', { name: 'a', ordinal: 0, type_text: 'A' }),
+    ]);
+  });
+
+  it("a type parameter's damaged or cut-short constraint or default is cut; an ERROR among them stays", async () => {
+    expect(await signatureOf('function g<T extends A = Map<,>, U = X>() {}\n')).toBe(
+      'g<T extends A, U = X>()',
+    );
+    expect(await signatureOf('function f<T extends Map<,>, U = X>() {}\n')).toBe('f<T, U = X>()');
+    expect(await signatureOf('function k<T extends Map<,> = Map<,>>() {}\n')).toBe('k<T>()');
+    expect(await signatureOf('function e<T extends A @@>() {}\n')).toBe('e<T @@>()');
+    expect(await signatureOf('function d<T = A @@, U>() {}\n')).toBe('d<T @@, U>()');
+    expect(await signatureOf('function c<T, @@>() {}\n')).toBe('c<T, @@>()');
+    expect(await signatureOf('function b<T extends A = B, U>() {}\n')).toBe(
+      'b<T extends A = B, U>()',
+    );
+    const method = await extract('class C {\n  m<T extends Map<,>>() {}\n}\n');
+    expect(method.nodes.find((n) => n.label === 'METHOD')?.properties['signature']).toBe('m<T>()');
   });
 });

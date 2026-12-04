@@ -37,8 +37,10 @@
 # (`main`, then its argument `process.argv.slice`). routes.ts: the class field `createItem`'s arrow
 # body is read as Python reads a class-level lambda (decision 133): detached from the class, its call
 # is `$root`'s, IN_SCOPE the MODULE; route's inline arrow is its enclosing METHOD's. item_service.ts:
-# `greet`'s template literal is no call. No CALLS line (TypeScript writes none from extract) and no
-# REACHING_DEF (sprint 88a2).
+# `greet`'s template literal is no call. No CALLS line (TypeScript writes none from extract).
+# Sprint 88a2 (decision 224(c)): item_service.ts's `this.db.insert(name)` takes create's PARAM name
+# (REACHING_DEF); db.ts's `row` and main.ts's `db` and `api` are local consts, so they shadow and
+# reach nothing.
 
 [structural]
 MODULE file:src/database/db.ts:MODULE:$root name=src/database/db range=1:0-34:0
@@ -109,6 +111,7 @@ CALL file:src/services/item_service.ts:CALL:ItemService.create:0 callee_name=ins
 CALL file:src/services/item_service.ts:CALL:ItemService.list:0 callee_name=all receiver_text=this.db args_count=0 kind=call range=16:11-16:24 status=ready
 IN_SCOPE file:src/services/item_service.ts:CALL:ItemService.create:0 -> file:src/services/item_service.ts:METHOD:ItemService.create
 IN_SCOPE file:src/services/item_service.ts:CALL:ItemService.list:0 -> file:src/services/item_service.ts:METHOD:ItemService.list
+REACHING_DEF file:src/services/item_service.ts:PARAM:ItemService.create.name -> file:src/services/item_service.ts:CALL:ItemService.create:0 variable=name
 SOURCE_FILE file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts
 
 MODULE file:src/services/limits.ts:MODULE:$root name=src/services/limits range=1:0-7:0
