@@ -1805,11 +1805,16 @@ describe('TsPathResolver: rule 8, external only when nothing in the workspace co
     expect(got).toEqual(want);
   });
 
-  it('a walked node_modules makes no package external; built-ins stay builtin (C-RESOLVE may_not)', async () => {
+  it('a walked node_modules makes no package external, nor a bare built-in; node: stays builtin (C-RESOLVE may_not)', async () => {
+    // Round two (review r2-13): rule 7 needs OUTSIDE too, so a bare `fs` is no-resolver here.
     const spec: ProjectSpec = {
       packages: { '': pkg(), 'node_modules/react': pkg({ name: 'react' }) },
     };
-    const [got, want] = await table({}, spec, `react BARE \n lodash BARE \n fs BUILTIN`);
+    const [got, want] = await table(
+      {},
+      spec,
+      `react BARE \n lodash BARE \n fs BARE \n node:fs BUILTIN`,
+    );
     expect(got).toEqual(want);
   });
 
@@ -1898,5 +1903,142 @@ describe('TsPathResolver: names through packages (decision 214 (e))', () => {
       await answerIn(files, spec, imp('ui', 'f')),
     ];
     expect(got).toEqual([ok('packages/ui/src/cn.ts', 'cn'), ok('packages/ui/lib/f.ts', 'f')]);
+  });
+});
+
+// ── Sprint 87 part 2, round two: the defects the RED review (grok-4.7) named, r2-1 to r2-13 (r2-12 not
+// taken: a paths substitution holds at most one `*`, TsPathsSetting, and the engine makes a tsconfig
+// with two unknown). Expected values are the doc comment's rules, as before. ──
+
+describe('TsPathResolver: round two (sprint 87 part 2 review)', () => {
+  it('r2-1: a NON-CODE substitution stops the list, though a later one would find a module', async () => {
+    const spec = { tsconfigs: { '': tsconfig({ '@/*': ['./gen/*', './src/*'] }) } };
+    const [got, want] = await table(withX('src/logo.svg.ts'), spec, `@/logo.svg BARE`);
+    expect(got).toEqual(want);
+  });
+
+  it("r2-2: a self name's exports miss is not found; the workspace's entry is not tried", async () => {
+    const ui = pkg({ name: '@s/ui', exports: { '.': './src/index.ts' } });
+    const spec: ProjectSpec = {
+      packages: { '': pkg(), 'packages/ui': ui, 'packages/old': pkg({ name: '@s/ui' }) },
+      workspace: { '@s/ui': 'packages/old' },
+    };
+    const files = withX('ui/src/index.ts old/y.ts old/index.ts', 'packages/');
+    const [got, want] = await table(files, spec, `@s/ui/y MISSING`, 'packages/ui/src/a.ts');
+    expect(got).toEqual(want);
+  });
+
+  it('r2-3: a `.d.ts` target names that file, never a sibling `.ts` (FILE, not SUB)', async () => {
+    const spec = workspaceOf({ f: { exports: { './dts': './src/t.d.ts', './ts': './src/u.ts' } } });
+    const files = withX('src/t.ts src/t.d.ts src/u.d.ts', 'pkgs/f/');
+    const [got, want] = await table(files, spec, `f/dts pkgs/f/src/t.d.ts \n f/ts MISSING`);
+    expect(got).toEqual(want);
+  });
+
+  it('r2-4: a star or whole-module binding of an external module is external, before wildcard', async () => {
+    const asked = [star('react'), whole('react', 'React'), star('node:fs'), whole('fs', 'fs')];
+    const got = await Promise.all(asked.map(async (b) => answerIn({ [MAIN]: {} }, {}, b)));
+    expect(got).toEqual([EXT, EXT, BUILTIN, BUILTIN]);
+  });
+
+  it('r2-5: a bare built-in name loses to paths, baseUrl and a workspace package (rules 2, 3, 6 first)', async () => {
+    const viaPaths = {
+      tsconfigs: { '': tsconfig({ fs: ['./shims/fs'], 'node:fs': ['./missing'] }) },
+    };
+    const [a, wantA] = await table(
+      withX('shims/fs.ts'),
+      viaPaths,
+      `fs shims/fs.ts \n node:fs MISSING`,
+    );
+    const viaBase = { tsconfigs: { '': tsconfig(undefined, '', 'src') } };
+    const [b, wantB] = await table(withX('src/fs.ts'), viaBase, `fs src/fs.ts \n path BUILTIN`);
+    const viaPkg = workspaceOf({ fs: { main: './index.ts' } });
+    const [c, wantC] = await table(
+      withX('pkgs/fs/index.ts'),
+      viaPkg,
+      `fs pkgs/fs/index.ts \n fs/promises MISSING`,
+    );
+    expect([a, b, c]).toEqual([wantA, wantB, wantC]);
+  });
+
+  it("r2-6: `exports` false, 0 or '' is passed over: `.` is main", async () => {
+    const spec = workspaceOf({
+      f: { exports: false, main: './m.ts' },
+      z: { exports: 0, main: './m.ts' },
+      e: { exports: '', main: './m.ts' },
+    });
+    const [got, want] = await table(
+      withX('f/m.ts z/m.ts e/m.ts', 'pkgs/'),
+      spec,
+      `
+      f pkgs/f/m.ts
+      z pkgs/z/m.ts
+      e pkgs/e/m.ts`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('r2-7: a `*` may match no text', async () => {
+    const spec = { tsconfigs: { '': tsconfig({ 'a*a': ['./aa/*'], '@/*': ['./src/*'] }) } };
+    const [got, want] = await table(
+      withX('aa/index.ts src/index.ts'),
+      spec,
+      `aa aa/index.ts \n @/ src/index.ts`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('r2-8: a pattern with no `*` matches the whole specifier only', async () => {
+    const spec = { tsconfigs: { '': tsconfig({ '@/a': ['./lib/a'] }) } };
+    const [got, want] = await table(
+      withX('lib/a.ts lib/a/b.ts'),
+      spec,
+      `@/a lib/a.ts \n @/a/b BARE`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('r2-9: a `*` key outranks a folder key of the same length, whichever comes first', async () => {
+    const spec = workspaceOf({
+      p: { exports: { './a/': './no/', './a*': './src/ok.ts' } },
+      q: { exports: { './a*': './src/ok.ts', './a/': './no/' } },
+    });
+    const [got, want] = await table(
+      withX('p/src/ok.ts p/no/b.ts q/src/ok.ts q/no/b.ts', 'pkgs/'),
+      spec,
+      `
+      p/a/b pkgs/p/src/ok.ts
+      q/a/b pkgs/q/src/ok.ts`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('r2-10: baseUrl answers only a module; a NON-CODE miss falls through to the later rules', async () => {
+    const spec = { tsconfigs: { '': tsconfig(undefined, '', 'src') } };
+    const [got, want] = await table({}, spec, `logo.svg EXT \n fs/x.css BUILTIN`);
+    expect(got).toEqual(want);
+  });
+
+  it('r2-11: a NON-CODE element or condition stops the array or the conditions', async () => {
+    const spec = workspaceOf({
+      arr: { exports: ['./src/a.css', './src/b.ts'] },
+      cond: { exports: { types: './src/a.css', default: './src/b.ts' } },
+    });
+    const [got, want] = await table(
+      withX('arr/src/b.ts cond/src/b.ts', 'pkgs/'),
+      spec,
+      `arr BARE \n cond BARE`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('r2-13: a built-in name a package.json installs locally is no-resolver; `node:` is still builtin', async () => {
+    const spec: ProjectSpec = { packages: { '': pkg({ localDependencies: ['fs'] }) } };
+    const [got, want] = await table(
+      {},
+      spec,
+      `fs BARE \n fs/promises BARE \n node:fs BUILTIN \n path BUILTIN`,
+    );
+    expect(got).toEqual(want);
   });
 });

@@ -264,12 +264,13 @@ function exportsName(
  *      starts `@`; all of S when it has no such `/`). The package directory D is C's directory when
  *      C's `name` is NAME and its `exports` is truthy (a self name), else `workspacePackages`' entry
  *      for NAME. With D: PACKAGE(D, `.` when S is NAME, else `./` and the rest of S).
- *   7. NAME is a Node.js built-in module (`fs`, `path`, `stream`, ...: NODE_BUILTINS): EXTERNAL
- *      builtin.
+ *   7. NAME is a Node.js built-in module (`fs`, `path`, `stream`, ...: NODE_BUILTINS) and OUTSIDE
+ *      holds (a package of that name would come first): EXTERNAL builtin.
  *   8. C's `name` is NAME: not found (a self name with no `exports` is no package). NAME is an npm
- *      package name (`[a-z0-9-][a-z0-9._-]*`, optionally after `@<same>/`), no `packageJsons`
- *      directory has a `node_modules` segment (none of it is indexed), and no `packageJsons` entry's
- *      `localDependencies` holds NAME (a local directory it installs): EXTERNAL. Else BARE.
+ *      package name (`[a-z0-9-][a-z0-9._-]*`, optionally after `@<same>/`) and OUTSIDE holds:
+ *      EXTERNAL. Else BARE. OUTSIDE: no `packageJsons` directory has a `node_modules` segment (none
+ *      of it is indexed), and no `packageJsons` entry's `localDependencies` holds NAME (a local
+ *      directory it installs).
  * - PACKAGE(D, SUB), P being D's `packageJsons` entry (absent or unknown: BARE):
  *   - P's `exports` truthy (TypeScript passes over `null`, `false`, `0` and `''`): a string, an array
  *     or an object with no key starting `.` stands for `{ ".": it }`; an object whose keys all start
