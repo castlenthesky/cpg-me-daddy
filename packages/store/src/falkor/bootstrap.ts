@@ -228,6 +228,7 @@ async function run(ctx: Ctx): Promise<BootstrapReport> {
     constraintsCreated: constraints.created,
     constraintsExisting: constraints.existing,
     schemaVersion: { expected, found, action },
+    tiers: { expected: ['SEAT'], found: undefined }, // SEAT (L2d): META_DATA.tiers is not read or written yet
   };
 }
 

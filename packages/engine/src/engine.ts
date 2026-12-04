@@ -116,6 +116,14 @@ export interface EngineConfig {
    * A folder without it is a warning (`runtime-unavailable`), never fatal.
    */
   readonly runtimeDir?: string;
+  /**
+   * The one tier set this engine extracts with and records (controller decision 256): CpgConfigInput's
+   * `tiers`, which every front door passes. Absent: the statement tier on. The code tier hands it to
+   * the extractor (CodeTierOptions.tiers); a FalkorDB write session's bootstrap records it in
+   * META_DATA.tiers as the optional tiers on (['cfg'] or []), so a graph built with another set is
+   * dropped and rebuilt, never mixed. A read session never bootstraps and is opened as before.
+   */
+  readonly tiers?: { readonly cfg: boolean };
 }
 
 /** A durable store sink: MemoryStore, or FalkorStore composed with its sink half (createFalkorSink). */

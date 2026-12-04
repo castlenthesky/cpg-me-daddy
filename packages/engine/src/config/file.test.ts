@@ -414,3 +414,61 @@ describe('parseConfigFile', () => {
     expect(e.message).toContain(SRC);
   });
 });
+
+// L2d (controller decisions 231 and 256): `tiers: { cfg: <boolean> }` switches the statement tier. The
+// object is strict like every other, so a tier the file cannot switch (`expression`) or a misspelt one is
+// a ConfigError naming its path; YAML 1.2 reads `off` and `no` as strings, never booleans. Absent, the
+// built-in default true applies (the tier on, as L2c shipped it).
+describe('tiers (L2d, decision 256)', () => {
+  const root = { layer: 'default', source: 'cwd', values: { root: '/w' } } as const;
+
+  it.each([true, false])('tiers.cfg %s maps to tiers.cfg with the file provenance', (cfg) => {
+    const doc = parseConfigFile(`version: 1\ntiers: { cfg: ${String(cfg)} }\n`, SRC);
+    expect(doc).toEqual({ version: 1, tiers: { cfg } });
+    const { layer, warnings } = configFileLayer(doc, SRC, { vscodeHost: false });
+    const given = Object.fromEntries(
+      Object.entries(layer.values).filter(([, v]) => v !== undefined),
+    );
+    expect(given).toEqual({ 'tiers.cfg': cfg });
+    expect(warnings).toEqual([]);
+    expect(resolveConfig([root, layer]).tiers).toEqual({
+      cfg: { value: cfg, layer: 'file', source: SRC },
+    });
+  });
+
+  it.each(['tiers: {}', 'max_file_size_bytes: 1024'])(
+    '%s sets no tier: tiers.cfg is the built-in true',
+    (line) => {
+      const doc = parseConfigFile(`version: 1\n${line}\n`, SRC);
+      const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+      expect(layer.values['tiers.cfg']).toBeUndefined();
+      expect(resolveConfig([root, layer]).tiers).toEqual({
+        cfg: { value: true, layer: 'default', source: 'built-in' },
+      });
+    },
+  );
+
+  it('round-trips through stringifyConfigFile', () => {
+    const doc = parseConfigFile('version: 1\ntiers: { cfg: false }\n', SRC);
+    expect(parseConfigFile(stringifyConfigFile(doc), SRC)).toEqual(doc);
+  });
+
+  it.each([
+    ['a quoted false is a string', 'version: 1\ntiers: { cfg: "false" }\n', 'tiers.cfg'],
+    ['YAML 1.2: off is a string', 'version: 1\ntiers: { cfg: off }\n', 'tiers.cfg'],
+    ['a number is not a boolean', 'version: 1\ntiers: { cfg: 0 }\n', 'tiers.cfg'],
+    ['a null cfg', 'version: 1\ntiers: { cfg: null }\n', 'tiers.cfg'],
+    [
+      'the expression tier is not a file key',
+      'version: 1\ntiers: { expression: true }\n',
+      'tiers.expression',
+    ],
+    ['a misspelt tier', 'version: 1\ntiers: { cgf: false }\n', 'tiers.cgf'],
+    ['tiers as a list', 'version: 1\ntiers: [cfg]\n', 'tiers'],
+    ['tiers as a boolean', 'version: 1\ntiers: false\n', 'tiers'],
+  ])('%s is a ConfigError on its key', (_name, text, key) => {
+    const e = configError(() => parseConfigFile(text, SRC));
+    expect([e.key, e.layer, e.source]).toEqual([key, 'file', SRC]);
+    expect(e.message).toContain(SRC);
+  });
+});

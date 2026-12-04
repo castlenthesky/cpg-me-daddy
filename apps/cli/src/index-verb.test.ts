@@ -339,7 +339,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       },
     });
     expect(r.stderr.at(-1)).toMatch(/^cpg: indexed in \d+ ms; consumers: memory$/);
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
   });
 
   it('text format says dryRun=false', async () => {
@@ -370,7 +370,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
     expect(f.requests).toHaveLength(1);
     expect(f.requests[0]?.session).toBe(f.opened[0]?.session);
     expect(f.requests[0]?.resumeFrom).toBeNull();
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
   });
 
   it('the engine is built with the resolved switches: flags over the file, per switch', async () => {
@@ -382,7 +382,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       configs,
     });
     expect(r.code).toBe(EXIT.OK);
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
   });
 
   it('--dry-run under switches that are not built still runs, and reaches no consumer', async () => {
@@ -410,6 +410,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       expect(configs).toEqual([
         {
           version: '9.8.7',
+          tiers: { cfg: true },
           consumers: { ...HEADLESS, store: 'falkor' },
           store: { mode: 'remote', queryTimeoutMs: 30000 },
         },
@@ -545,7 +546,7 @@ describe('cpg index without --dry-run: round two', () => {
     const configs: EngineConfig[] = [];
     const r = await cli(['index', '--store', 'memory', root], f.engine, { configs });
     expect(r.code).toBe(EXIT.OK);
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
     expect(f.log).toEqual(['connect', 'index', 'close']);
   });
 

@@ -137,6 +137,13 @@ function isConfigKey(key: string): key is ConfigKey {
 
 const rankOf = (layer: ConfigLayer): number => CONFIG_PRECEDENCE.indexOf(layer);
 
+/** SEAT (L2d): `tiers.cfg` is not resolved yet; a placeholder provenance, never a layer's value. */
+const SEAT_TIERS_CFG: Provenanced<boolean> = {
+  value: true,
+  layer: 'default',
+  source: 'SEAT (L2d)',
+};
+
 export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConfig {
   // REAL
   const allLayers: readonly ConfigLayerInput[] = [
@@ -199,6 +206,7 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
     include: pick('include', KEY_SCHEMAS.include),
     exclude: pick('exclude', KEY_SCHEMAS.exclude),
     maxFileSizeBytes: pick('maxFileSizeBytes', KEY_SCHEMAS.maxFileSizeBytes),
+    tiers: { cfg: SEAT_TIERS_CFG },
     consumers: {
       inspect: pick('consumers.inspect', KEY_SCHEMAS['consumers.inspect']),
       store: pick('consumers.store', KEY_SCHEMAS['consumers.store']),
@@ -280,6 +288,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
     include: [...resolved.include.value],
     exclude: [...resolved.exclude.value],
     maxFileSizeBytes: resolved.maxFileSizeBytes.value,
+    tiers: { cfg: true }, // SEAT (L2d): not carried from the resolved config yet
     consumers: {
       inspect: resolved.consumers.inspect.value,
       store: resolved.consumers.store.value,

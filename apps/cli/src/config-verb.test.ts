@@ -32,6 +32,8 @@ const KEYS = [
   'include',
   'exclude',
   'maxFileSizeBytes',
+  // L2d (controller decision 256): the statement tier's switch, after maxFileSizeBytes.
+  'tiers.cfg',
   'consumers.inspect',
   'consumers.store',
   'consumers.vscode',
@@ -151,6 +153,7 @@ const plainDefaults = (root: string) => ({
   include: ['**/*'],
   exclude: [...DEFAULT_EXCLUDES],
   maxFileSizeBytes: 2 * 1024 * 1024,
+  tiers: { cfg: true },
   consumers: { inspect: false, store: 'memory', vscode: false },
   store: { host: '127.0.0.1', port: 6382, graph: 'cpg', mode: 'remote' },
   queryTimeoutMs: 30000,
@@ -568,6 +571,8 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain('consumers.vscode false default built-in');
     // Controller decision 131.
     expect(r.stdout).toContain('resolve.python.sourceRoots "auto" default built-in');
+    // L2d (decision 256): the statement tier is on unless a layer turns it off.
+    expect(r.stdout).toContain('tiers.cfg true default built-in');
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });
@@ -709,6 +714,24 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
     expect(f.requests[0]?.session).not.toBeNull();
     expect(f.connects).toEqual([{ host: 'fh', port: 7100, graph: 'fg' }]);
     expect(r.stderr.join('\n')).toMatch(/warning.*languages/);
+  });
+
+  // L2d (controller decision 256): the file's tier switch is shown with its provenance, builds the
+  // engine (EngineConfig.tiers: extraction and the FalkorDB bootstrap read the one value) and travels in
+  // the walk's CpgConfigInput like every other key.
+  it('a file turning the statement tier off: cpg config shows it; the engine and the index get it', async () => {
+    const ws = await tree({ '.git/': '', [FILE]: 'version: 1\ntiers: { cfg: false }\n' });
+    const shown = await cli(['config', ws]);
+    expect(shown.code).toBe(EXIT.OK);
+    expect(shown.stdout).toContain(`tiers.cfg false file ${join(ws, FILE)}`);
+    const f = fakeEngine();
+    const configs: EngineConfig[] = [];
+    const r = await cli(['index', ws], { engine: f.engine, configs });
+    expect(r.code).toBe(EXIT.OK);
+    expect(configs.map((c) => c.tiers)).toEqual([{ cfg: false }]);
+    expect(f.requests.map((q) => q.config)).toEqual([
+      { ...plainDefaults(ws), tiers: { cfg: false } },
+    ]);
   });
 
   it('--config reaches cpg index --dry-run', async () => {

@@ -134,6 +134,12 @@ export interface CodeTierOptions {
    * ParseService loads from the package anchor beside `@cpg/parse`.
    */
   readonly runtimeDir?: string;
+  /**
+   * EngineConfig.tiers (controller decision 256). `cfg: false` adds `tiers: { cfg: false }` to every
+   * extract request; `cfg: true` or absent leaves the request without `tiers` (C-EXTRACT: absent is
+   * the tier on), exactly as before L2d.
+   */
+  readonly tiers?: { readonly cfg: boolean };
 }
 
 /** One file's code tier. `code` is the ParseError or ExtractOutcome code, or `truncated`/`internal`. */

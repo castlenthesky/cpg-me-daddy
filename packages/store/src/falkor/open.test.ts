@@ -36,6 +36,7 @@ const REPORT: BootstrapReport = {
   constraintsCreated: ['UNIQUE SYMBOL(fqn)'],
   constraintsExisting: [],
   schemaVersion: { expected: 1, found: undefined, action: 'created' },
+  tiers: { expected: ['cfg'], found: undefined },
 };
 
 const config: CpgStoreConfig = {

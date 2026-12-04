@@ -67,6 +67,14 @@ export interface BootstrapReport {
   readonly constraintsCreated: readonly string[];
   readonly constraintsExisting: readonly string[];
   readonly schemaVersion: SchemaVersionResult;
+  /**
+   * META_DATA.tiers (controller decision 256): `expected`, the writer's tiers sorted; `found`, the
+   * record read, undefined when there was no META_DATA node or it held no tiers list.
+   */
+  readonly tiers: {
+    readonly expected: readonly string[];
+    readonly found: readonly string[] | undefined;
+  };
 }
 
 export interface BootstrapOptions {
@@ -80,6 +88,13 @@ export interface BootstrapOptions {
   readonly engineVersion?: string;
   /** timeoutMs on bootstrap's own statements. Default 30000. */
   readonly timeoutMs?: number;
+  /**
+   * The optional tiers the writer's graph holds (controller decision 256; C-EXTRACT's tier names),
+   * recorded sorted in META_DATA.tiers. Read in the one META_DATA read with schema_version: a record
+   * that differs, or none on a graph that has META_DATA (every pre-L2d graph), drops and rebuilds
+   * as a version mismatch does. Default ['cfg'] (an absent tiers.cfg is the statement tier on).
+   */
+  readonly tiers?: readonly string[];
 }
 
 /**
