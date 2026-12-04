@@ -447,6 +447,7 @@ describe('MEMBER.exported, a TypeScript module-level variable is exported (decis
   });
 });
 
+const sorted = (labels: readonly string[] | undefined) => [...(labels ?? [])].toSorted();
 const columns = (props: readonly PropertySpec[] | undefined) =>
   (props ?? []).map((p) => [p.name, p.type, p.cardinality, p.golden, p.owner]);
 
@@ -456,8 +457,6 @@ const columns = (props: readonly PropertySpec[] | undefined) =>
 describe('the statement tier (decision 220)', () => {
   const TIER_LABELS = ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'METHOD_RETURN'];
   const TIER_EDGES = ['CFG', 'CONTAINS', 'HAS_CALL', 'DOMINATE', 'POST_DOMINATE', 'CDG'];
-  // The statement-tier nodes of a body other than its entry and exit (an import statement's node is its IMPORT).
-  const BODY = ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT'];
 
   test('its labels follow META_DATA and its edge types follow SOURCE_FILE, so the v4 tables keep their order', () => {
     expect(NODE_LABELS.map((n) => n.label).slice(14)).toEqual(TIER_LABELS);
@@ -539,29 +538,38 @@ describe('the statement tier (decision 220)', () => {
     expect(CFG_KIND).toEqual(['next', 'true', 'false', 'exception']);
   });
 
+  // Endpoint SETS (sorted): the order inside from/to carries no meaning (review r1).
   test('endpoints: entry METHOD, exit METHOD_RETURN, and REACHING_DEF widened to statement-tier defs and uses', () => {
     const ends = Object.fromEntries(
-      [...TIER_EDGES, 'REACHING_DEF'].map((t) => [t, [edgeSpec(t)?.from, edgeSpec(t)?.to]]),
+      [...TIER_EDGES, 'REACHING_DEF'].map((t) => [
+        t,
+        [sorted(edgeSpec(t)?.from), sorted(edgeSpec(t)?.to)],
+      ]),
     );
+    // A body's statement-tier nodes other than its entry and exit (an import statement's is its IMPORT).
+    const BODY = ['CONTROL_STRUCTURE', 'IMPORT', 'RETURN', 'STATEMENT'];
     expect(ends).toEqual({
       CFG: [
-        ['METHOD', ...BODY],
-        [...BODY, 'METHOD_RETURN'],
+        ['CONTROL_STRUCTURE', 'IMPORT', 'METHOD', 'RETURN', 'STATEMENT'],
+        ['CONTROL_STRUCTURE', 'IMPORT', 'METHOD_RETURN', 'RETURN', 'STATEMENT'],
       ],
-      CONTAINS: [['METHOD'], [...BODY, 'METHOD_RETURN']],
-      HAS_CALL: [['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN'], ['CALL']],
+      CONTAINS: [
+        ['METHOD'],
+        ['CONTROL_STRUCTURE', 'IMPORT', 'METHOD_RETURN', 'RETURN', 'STATEMENT'],
+      ],
+      HAS_CALL: [['CONTROL_STRUCTURE', 'RETURN', 'STATEMENT'], ['CALL']],
       DOMINATE: [
-        ['METHOD', ...BODY],
-        [...BODY, 'METHOD_RETURN'],
+        ['CONTROL_STRUCTURE', 'IMPORT', 'METHOD', 'RETURN', 'STATEMENT'],
+        ['CONTROL_STRUCTURE', 'IMPORT', 'METHOD_RETURN', 'RETURN', 'STATEMENT'],
       ],
       POST_DOMINATE: [
-        ['METHOD_RETURN', ...BODY],
-        ['METHOD', ...BODY],
+        ['CONTROL_STRUCTURE', 'IMPORT', 'METHOD_RETURN', 'RETURN', 'STATEMENT'],
+        ['CONTROL_STRUCTURE', 'IMPORT', 'METHOD', 'RETURN', 'STATEMENT'],
       ],
       CDG: [BODY, BODY],
       REACHING_DEF: [
-        ['MEMBER', 'PARAM', ...BODY],
-        ['CALL', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN'],
+        ['CONTROL_STRUCTURE', 'IMPORT', 'MEMBER', 'PARAM', 'RETURN', 'STATEMENT'],
+        ['CALL', 'CONTROL_STRUCTURE', 'RETURN', 'STATEMENT'],
       ],
     });
   });
@@ -594,12 +602,18 @@ describe('the statement tier (decision 220)', () => {
     });
   });
 
-  test('the docs state the decision 220 boundaries: implicit raises, and HAS_CALL means evaluation', () => {
+  // Review r1: the boundary is that implicit raises are NOT modelled, and a deferred call has NO HAS_CALL.
+  test('the docs state the decision 220 boundaries: implicit raises not modelled, HAS_CALL is evaluation', () => {
+    const boundary =
+      'An implicit raise outside any try or with, and an asynchronous exception, are not modelled.';
     for (const t of ['CFG', 'POST_DOMINATE', 'CDG']) {
-      expect([t, edgeSpec(t)?.doc]).toEqual([t, expect.stringMatching(/implicit/i)]);
+      expect([t, edgeSpec(t)?.doc]).toEqual([t, expect.stringContaining(boundary)]);
     }
-    expect(edgeSpec('HAS_CALL')?.doc).toMatch(/evaluat/);
-    expect(edgeSpec('HAS_CALL')?.doc).toMatch(/lambda/);
+    const hasCall = edgeSpec('HAS_CALL')?.doc ?? '';
+    expect(hasCall).toMatch(/^Evaluation: /);
+    expect(hasCall).toContain('may evaluate');
+    expect(hasCall).toMatch(/lambda body[^.]*has none/);
+    expect(hasCall).toMatch(/generator expression[^.]*has none/);
   });
 
   test('JUMP_TARGET, BLOCK and the expression tier stay out; SWITCH, DO, GOTO and ELSE are no control_structure_type (decision 220 (3))', () => {

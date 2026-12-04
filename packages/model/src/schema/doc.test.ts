@@ -587,6 +587,50 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
   });
 
+  // Review r1: the rows' verdicts and Joern names, from the design note's tables (decision 220).
+  it("the statement tier's Joern rows give each verdict and Joern name (decision 220)", () => {
+    const row = (kind: 'nodes' | 'edges', name: string) => {
+      const r = doc.joern_alignment[kind][name] ?? {};
+      return [r.verdict, r.joern_name];
+    };
+    expect({
+      STATEMENT: row('nodes', 'STATEMENT'),
+      CONTROL_STRUCTURE: row('nodes', 'CONTROL_STRUCTURE'),
+      RETURN: row('nodes', 'RETURN'),
+      METHOD_RETURN: row('nodes', 'METHOD_RETURN'),
+      CFG: row('edges', 'CFG'),
+      CONTAINS: row('edges', 'CONTAINS'),
+      HAS_CALL: row('edges', 'HAS_CALL'),
+      DOMINATE: row('edges', 'DOMINATE'),
+      POST_DOMINATE: row('edges', 'POST_DOMINATE'),
+      CDG: row('edges', 'CDG'),
+    }).toEqual({
+      STATEMENT: ['extend', undefined],
+      CONTROL_STRUCTURE: ['adopt_as_is', 'CONTROL_STRUCTURE'],
+      RETURN: ['adopt_as_is', 'RETURN'],
+      METHOD_RETURN: ['adopt_as_is', 'METHOD_RETURN'],
+      CFG: ['extend', 'CFG'],
+      CONTAINS: ['adopt_as_is', 'CONTAINS'],
+      HAS_CALL: ['extend', 'AST'],
+      DOMINATE: ['adopt_as_is', 'DOMINATE'],
+      POST_DOMINATE: ['adopt_as_is', 'POST_DOMINATE'],
+      CDG: ['adopt_as_is', 'CDG'],
+    });
+    expect(doc.joern_alignment.nodes.STATEMENT?.divergence_class).toBe('gap-fill');
+  });
+
+  it('rejected_from_joern names no shipped label or edge type; METHOD_RETURN left it (decision 220)', () => {
+    const shipped = new Set<string>([
+      ...NODE_LABELS.map((n) => n.label),
+      ...EDGE_TYPES.map((e) => e.type),
+    ]);
+    const rejected: string[] = doc.rejected_from_joern.groups.flatMap(
+      (g: { names: string[] }) => g.names,
+    );
+    expect(rejected.filter((n) => shipped.has(n))).toEqual([]);
+    expect(rejected).not.toContain('METHOD_RETURN');
+  });
+
   // Decision 220: admitting the statement tier narrows the reserved names to what stays reserved
   // (JUMP_TARGET until TypeScript's phase, BLOCK and the AST sub-edges with the expression tier), and
   // CONTAINS leaves permanent_unclaimed because it now carries the meaning it was held for.

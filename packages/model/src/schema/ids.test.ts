@@ -597,5 +597,15 @@ describe('statement-tier identity (decision 220)', () => {
       b1: 'file:src/box.py:RETURN:Box.grow:1',
     });
     expect(churn(ids, idsOf([shift(first, 30), shift(second, 30)]))).toEqual([]);
+    // Review r1: a move that swaps two same-scope repeats churns both bodies and both exits (the
+    // METHOD and CALL rule's stated cost, decision 220 §3).
+    expect(churn(ids, idsOf([shift(first, 400), shift(second, -400)]))).toEqual([
+      'M0:exit',
+      'M1:exit',
+      'a0',
+      'a1',
+      'b0',
+      'b1',
+    ]);
   });
 });
