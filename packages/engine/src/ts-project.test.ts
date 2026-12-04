@@ -1002,3 +1002,44 @@ describe('round two: tsconfigs', () => {
     );
   });
 });
+
+// ── Sprint 87 part 2: localDependencies, the names a package.json installs from a local directory
+// (buildTsProject's doc; ts-path never calls such a name external, C-RESOLVE may_not). ──
+
+describe('buildTsProject: packageJsons localDependencies (sprint 87 part 2)', () => {
+  it('file:, link: and portal: values of the four dependency lists, in list then key order', () => {
+    const entry = build({
+      'package.json': j({
+        optionalDependencies: { opt: 'portal:../opt', z: '1.0.0' },
+        peerDependencies: { peer: 'link:./peer' },
+        devDependencies: { 'dev-b': 'file:./b', 'dev-a': 'file:./a', npm: 'npm:other@1' },
+        dependencies: {
+          lib: 'file:packages/lib',
+          react: '^19',
+          git: 'github:a/b',
+          ws: 'workspace:*',
+        },
+      }),
+    }).packageJsons.get('');
+    expect(entry).toStrictEqual({
+      kind: 'package',
+      localDependencies: ['lib', 'dev-b', 'dev-a', 'peer', 'opt'],
+    });
+  });
+
+  it('none: no field; a list that is not an object, or a value that is not a string, adds nothing', () => {
+    const project = build({
+      'a/package.json': j({ dependencies: { react: '^19' } }),
+      'b/package.json': j({
+        dependencies: ['file:./x'],
+        devDependencies: 'file:./y',
+        peerDependencies: { p: { path: 'file:./p' }, q: 'FILE:./q', r: ' file:./r' },
+        optionalDependencies: null,
+      }),
+    });
+    expect([...project.packageJsons.values()]).toStrictEqual([
+      { kind: 'package' },
+      { kind: 'package' },
+    ]);
+  });
+});
