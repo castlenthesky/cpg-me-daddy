@@ -22,7 +22,7 @@ meta:
     - { version: 3, note: "revision_id required on every :CPG node and on FILE (P-B, F-1); pending U1" }
     - { version: 4, note: "a METHOD's directly nested declarations are declared (controller decision 193 (4))" }
     - { version: 5, note: "the statement tier: STATEMENT, CONTROL_STRUCTURE, RETURN, METHOD_RETURN; CFG, CONTAINS, HAS_CALL, DOMINATE, POST_DOMINATE, CDG; REACHING_DEF's endpoints widened (ND-14, controller decision 220, 2026-12-04). Nothing emits them yet; the version change alone drops and rebuilds a FalkorDB graph written at 4" }
-    - { version: 6, note: "the extractor writes Python's statement tier (L2c, controller decision 231); DOMINATE and POST_DOMINATE leave the edge types for statement_tier.computed_not_stored (owner decision 229a). The version change drops and rebuilds a FalkorDB graph written at 5, so no graph mixes files with and without the tier (controller decision 242)" }
+    - { version: 6, note: "the extractor writes Python's statement tier (L2c, controller decision 231); DOMINATE and POST_DOMINATE leave the edge types for statement_tier.computed_not_stored (owner decision 229a). The version change drops and rebuilds a FalkorDB graph written at 5, so no graph mixes files with and without the tier (controller decision 242). An edge type may declare identity properties (CFG kind, REACHING_DEF variable): a store tells parallel edges apart by them (controller decision 250)" }
   counts:
     node_labels: 18          # the 14 of version 4 + the statement tier's 4 (ND-14)
     edge_types: 19           # 15 of schema version 4, plus the statement tier's 4 stored ones (decisions 220, 229a)
