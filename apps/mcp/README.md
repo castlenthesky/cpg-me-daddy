@@ -4,9 +4,14 @@ The MCP stdio server: up to 12 read-only tools that let agents query the graph i
 (contract C-MCP in `docs/outline/05-contracts.yaml`).
 
 ```sh
-bun run build                          # builds apps/mcp/dist with everything else
+bun install --frozen-lockfile
+bun run build:native --if-missing      # the Rust parser addon the code tier needs
+bunx tsc -b                            # builds apps/mcp/dist with everything else
 node apps/mcp/dist/main.js --workspace <dir> [--config <file>]
 ```
+
+Build the parser addon first. Without it the engine indexes only the filesystem tier and says
+nothing, so `find_symbol` would report every name absent.
 
 `--workspace` is required: a host's working directory is rarely the workspace. The store is the one
 the workspace's `cpg.config.yaml` names (`consumers.store`): memory indexes the workspace and keeps

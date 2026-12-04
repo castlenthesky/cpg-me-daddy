@@ -1050,7 +1050,8 @@ contracts:
     may_not: [call process.exit outside main.ts's EOF deadline, write stdout outside the transport, take the workspace from cwd or env, write to a shared FalkorDB graph, start a daemon or attach to another process, report an answer the graph does not hold, read a file outside the workspace root]
     host_config: |
       Claude Code (the U10 human gate; documented here, never written into anyone's settings by a sprint):
-        bunx tsc -b    # builds apps/mcp/dist
+        bun run build:native --if-missing    # the parser addon: without it no code tier is indexed
+        bunx tsc -b                          # builds apps/mcp/dist
         claude mcp add cpg -- node <checkout>/apps/mcp/dist/main.js --workspace <workspace>
       or a project .mcp.json:
         { "mcpServers": { "cpg": { "command": "node", "args": ["<checkout>/apps/mcp/dist/main.js", "--workspace", "<workspace>"] } } }
