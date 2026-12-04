@@ -1007,7 +1007,8 @@ contracts:
     status: >
       U10.1 part 1a (sprint 90): the shim (args, store discovery and attach, the envelope, graph_status).
       Part 1b.1 (sprint 90b): the token budget's paging (truncated, cursor), the per-payload index,
-      find_symbol. Part 1b.2: file_outline, wait_for_ready (file freshness against the disk). Part 1c: callers_of, callees_of, cpg://schema (serialize.ts). Part 2: symbol_details, list_files,
+      find_symbol. Part 1b.2 (sprint 90c): file_outline, wait_for_ready (file freshness against the disk),
+      graph_status's unparsed_files. Part 1c: callers_of, callees_of, cpg://schema (serialize.ts). Part 2: symbol_details, list_files,
       imports, impact_of_change, path_between, query_cypher, and the AM-3 analytics choice.
     purpose: >
       Everything between an MCP host's stdio and the graph of one workspace. The server sees the graph
@@ -1021,13 +1022,22 @@ contracts:
       export interface SourceStatus { state: GraphState; root: string; store: 'memory' | 'falkor' | null; engine: CpgEngine['identity'] | null; configFile: string | null; warnings: readonly string[]; generation: number; updatedAt: number | null; error: string | null; }
       export interface GraphSource { status(): SourceStatus; read(): Promise<GraphPayload | null>; close(): Promise<void>; }
       export function attachGraph(opts: { workspace; configFile; version; createEngine; log; now }): GraphSource;   // returns at once
-      export type EnvelopeErrorCode = 'read-failed' | 'cursor-invalid' | 'cursor-stale' | 'graph-unavailable';
+      export type EnvelopeErrorCode = 'read-failed' | 'cursor-invalid' | 'cursor-stale' | 'graph-unavailable' | 'invalid-path';
       export interface Envelope { status: GraphState; partial: boolean; stale_nodes: readonly string[]; truncated: boolean; cursor: string | null; result: unknown; error?: { code: EnvelopeErrorCode; message: string }; }
       export function pagedEnvelope(status: GraphState, result: unknown, stale: readonly string[], paging: { truncated: boolean; cursor: string | null }): Envelope;
       export const DEFAULT_BUDGET_TOKENS = 8000;   // the U10 gate's ~8k
       export function tokensOf(value: unknown): number;   // ceil(JSON.stringify(value).length / 4): an estimate
       export function pageOf<R extends { id: string }>(rows: readonly R[], request: { tool: string; args: Record<string, string | number | boolean | null | undefined>; limit: number; budget?: number; cursor: string | undefined }): Page<R>;   // pure; a page or a cursor refusal
-      export function indexOf(payload: GraphPayload): GraphIndex;   // { declarations }; one per payload object
+      export function indexOf(payload: GraphPayload): GraphIndex;   // { declarations, files, parents }; one per payload object
+      export interface FileEntry { path: string; language: string | null; status: string | null; version: number | null; loc: number | null; revision_id: string | null; }
+      export function workspacePathOf(root: string, input: string): string | null;   // pure; null names nothing inside root
+      export type DiskRead = { kind: 'file'; sha256: string } | { kind: 'missing' } | { kind: 'unreadable' };
+      export function readDisk(root: string, path: string): Promise<DiskRead>;   // never rejects; follows no link
+      export type Freshness = 'fresh' | 'changed' | 'not-indexed' | 'deleted' | 'absent' | 'unreadable';
+      export function freshnessOf(disk: DiskRead, file: FileEntry | undefined): Freshness;   // pure
+      export function fileOutline(source: GraphSource, args: { path: string; limit?: number; cursor?: string }): Promise<Envelope>;
+      export interface Clock { now(): number; sleep(ms: number): Promise<void>; }
+      export function waitForReady(source: GraphSource, args: { paths?: readonly string[]; timeout_ms?: number }, clock?: Clock): Promise<Envelope>;
       export function findSymbol(source: GraphSource, args: { query: string; kind?: DeclarationKind; exported_only?: boolean; path?: string; limit?: number; cursor?: string }): Promise<Envelope>;
       export const MAX_TOOLS = 12;   // AM-3
     invocation: "cpg-mcp --workspace <dir> [--config <file>] | --help | --version. A usage refusal: one `cpg-mcp: <message>` line then USAGE on stderr; a workspace that is not a directory: the one line `cpg-mcp: workspace root is not a directory: <dir>` (no USAGE: argv was well formed); either exits 2 before anything is served. The CLI's reserved `mcp` verb stays reserved (Q1)."
@@ -1053,10 +1063,16 @@ contracts:
       answered with a page of a different answer. Partial stays a freshness flag: a truncated page is
       not partial.
     tools: |
-      graph_status {}: see answers.ts (part 1a).
+      graph_status {}: see answers.ts (part 1a). counts gains unparsed_files (part 1b.2): the FILE nodes with a string language and no string status, code files the code tier never wrote.
       find_symbol { query: string 1-200; kind?: class | interface | enum | type_alias | protocol | dataclass | function | method | constructor | getter | setter | lambda_named | module | member; exported_only?: boolean; path?: string 1+ (a workspace file or directory); limit?: integer 1-100 (default 20); cursor?: string 1+ }
         -> { query, total, offset, rows: [{ id, name, kind, fqn, file, range, name_range, signature, exported, status, file_version, stale, match }] }
         Declarations are the graph's MODULE, TYPE_DECL, METHOD and MEMBER nodes. A row matches by name (exact, exact-ignoring-case, prefix, substring, ranked in that order) or by exact fqn; fqn is the DEFINES SYMBOL's, else null. stale_nodes: the page's stale rows.
+      file_outline { path: string 1-4096 (a workspace path, or an absolute path inside the workspace); limit?: integer 1-500 (default 100); cursor?: string 1+ }
+        -> { path, freshness, file: { language, status, version, loc } | null, total, offset, rows: [{ id, name, kind, fqn, range, name_range, signature, exported, status, stale, parent, depth }] }
+        The file's declarations in pre-order of their DECLARES tree, siblings by start position then id. freshness compares the disk's bytes with the graph's FILE (paths.ts). stale_nodes: every page row unless freshness is fresh, else the page's stale rows.
+      wait_for_ready { paths?: string 1-4096, 1-50 of them; timeout_ms?: integer 0-30000 (default 10000) }
+        -> { ready, waited_ms, generation, error, files: [{ path, freshness }] | null }
+        Ready when the state is ready and every named file is fresh or absent; it polls the source's status every 100 ms (memory) or 1000 ms (falkor) until then or the timeout. Not paged.
     invariants:
       - { id: I-1,  class: T, text: "tools/list is answered from the static TOOLS manifest before the store attaches: a connect that never returns delays no tools/list (Codex's 10 s startup timeout)" }
       - { id: I-2,  class: T, text: "while serving, only the MCP transport writes stdout: every stdout line is one JSON-RPC message; console.log/info/debug/warn go to stderr" }
@@ -1075,6 +1091,10 @@ contracts:
       - { id: I-15, class: T, text: "a page holds at most limit rows and at most the budget in tokensOf units, unless its first row alone is over it; truncated is true exactly when rows remain, and then the cursor is not null" }
       - { id: I-16, class: T, text: "find_symbol answers as the graph holds it: fqn only from the declaration's DEFINES SYMBOL (else null), staleness by 04-schema's reconciliation rule plus status, a name the graph does not declare is no row (total 0), and every row says how it matched; no graph open is graph-unavailable, never an empty answer" }
       - { id: I-17, class: C+T, text: "the declaration index is built once per payload object, so a memory store's tools build one per generation (sprint 90 stop-list item 4)" }
+      - { id: I-18, class: T, text: "file_outline answers as the graph holds the file: every declaration of it once, in its DECLARES tree's pre-order, with the graph's own fields; a file the graph holds no FILE for is file null, never an error; a path outside the workspace is invalid-path before any read" }
+      - { id: I-19, class: T, text: "a file is fresh only when the graph's FILE revision_id equals the lowercase hex sha256 of the bytes on disk now (04-schema FILE.revision_id); the server reads only inside the workspace root, follows no link and reads no non-regular file, and what it cannot read is unreadable, never fresh (sprint 90b stop-list item 2)" }
+      - { id: I-20, class: T, text: "wait_for_ready says ready only when the state is ready and every named file is fresh or absent; otherwise it answers not ready at the timeout, or at once in the error state, with each file's freshness from its last check" }
+      - { id: I-21, class: T, text: "graph_status counts unparsed_files, the FILE nodes with a string language and no string status, so an agent can see a code tier that was never written until the engine reports it (controller decision 254; sprint 90b stop-list item 3)" }
     may_not: [call process.exit outside main.ts's EOF deadline, write stdout outside the transport, take the workspace from cwd or env, write to a shared FalkorDB graph, start a daemon or attach to another process, report an answer the graph does not hold, read a file outside the workspace root]
     host_config: |
       Claude Code (the U10 human gate; documented here, never written into anyone's settings by a sprint):

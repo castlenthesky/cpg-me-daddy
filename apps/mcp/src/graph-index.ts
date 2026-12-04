@@ -1,4 +1,4 @@
-// The per-payload index of the graph (U10.1 part 1b.1, C-MCP I-17; sprint 90's stop-list item 4). It
+// The per-payload index of the graph (U10.1 parts 1b.1 and 1b.2, C-MCP I-17; sprint 90's stop-list item 4). It
 // is built once per payload object: a memory store's read() gives one payload per generation, so the
 // tools of one generation share one index; a falkor read is fresh per call, and so is its index.
 // Every value comes from the payload as it is: nothing is derived from an id or a name.
@@ -36,12 +36,40 @@ export interface Declaration {
   readonly stale: boolean;
 }
 
+/** One FILE node (part 1b.2). Keys as tools print them. */
+export interface FileEntry {
+  /** data.path. */
+  readonly path: string;
+  /** data.language when a string, else null: no grammar claims the file. */
+  readonly language: string | null;
+  /** data.status when a string, else null: no code-tier write has reached the file. */
+  readonly status: string | null;
+  /** data.version when a number, else null. */
+  readonly version: number | null;
+  /** data.loc when a number, else null. */
+  readonly loc: number | null;
+  /** data.revision_id when a string, else null. */
+  readonly revision_id: string | null;
+}
+
 export interface GraphIndex {
   /**
    * Every MODULE, TYPE_DECL, METHOD and MEMBER node whose data.name and data.file are strings, in
    * payload order. No other node type is a declaration.
    */
   readonly declarations: readonly Declaration[];
+  /**
+   * Every FILE node whose data.path is a string, keyed by it; of two FILE nodes with one path, the
+   * first in payload order. (A declaration's `stale` and `file_version` read the same entry.)
+   */
+  readonly files: ReadonlyMap<string, FileEntry>;
+  /**
+   * Each declaration's declaring declaration: the source of the first DECLARES edge, in payload
+   * order, whose target is the declaration and whose source is another declaration (an id in
+   * `declarations` other than the target's). A declaration no such edge reaches, as a MODULE, has
+   * no entry.
+   */
+  readonly parents: ReadonlyMap<string, string>;
 }
 
 const INDEXES = new WeakMap<GraphPayload, GraphIndex>();
@@ -109,7 +137,8 @@ function build(payload: GraphPayload): GraphIndex {
         revision !== fileRevision,
     });
   }
-  return { declarations };
+  // SEAT: files and parents (part 1b.2) stay empty until the implementation.
+  return { declarations, files: new Map(), parents: new Map() };
 }
 
 /**

@@ -1,5 +1,6 @@
 // graph_status (U10.1.1, C-MCP) over a fake source: the status fields, the counts (code-unit key
-// order, `(none)` for an untyped edge, string statuses only) and the read-failed path.
+// order, `(none)` for an untyped edge, string statuses only, unparsed_files from part 1b.2, C-MCP
+// I-21) and the read-failed path.
 
 import type { GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
@@ -85,6 +86,7 @@ describe('graph_status', () => {
           node_labels: { FILE: 1, METHOD: 2, SYMBOL: 1, Zeta: 1, alpha: 1 },
           edge_types: { '(none)': 1, CALLS: 1, DEFINES: 2 },
           node_status: { ready: 3, stale: 1 },
+          unparsed_files: 0,
         },
       },
     });
@@ -147,8 +149,40 @@ describe('graph_status', () => {
     const empty: GraphPayload = { seq: -1, nodes: [], edges: [] };
     const env = await graphStatus(source(READY, () => Promise.resolve(empty)));
     expect(env.result).toMatchObject({
-      counts: { nodes: 0, edges: 0, node_labels: {}, edge_types: {}, node_status: {} },
+      counts: {
+        nodes: 0,
+        edges: 0,
+        node_labels: {},
+        edge_types: {},
+        node_status: {},
+        unparsed_files: 0,
+      },
     });
+  });
+
+  it('counts the FILE nodes with a string language and no string status as unparsed_files', async () => {
+    const files: GraphPayload = {
+      seq: -1,
+      nodes: [
+        // Counted: a code file no code-tier write reached, however its status is missing.
+        { id: 'f1', type: 'FILE', data: { path: 'a.py', language: 'python' } },
+        { id: 'f2', type: 'FILE', data: { path: 'b.ts', language: 'typescript', status: null } },
+        { id: 'f3', type: 'FILE', data: { path: 'c.py', language: 'python', status: 3 } },
+        // Not counted: parsed, not code, a language that is not a string, no data, not a FILE.
+        { id: 'f4', type: 'FILE', data: { path: 'd.py', language: 'python', status: 'ready' } },
+        { id: 'f5', type: 'FILE', data: { path: 'e.py', language: 'python', status: 'error' } },
+        { id: 'f6', type: 'FILE', data: { path: 'p.json', language: null } },
+        { id: 'f7', type: 'FILE', data: { path: 'q.txt' } },
+        { id: 'f8', type: 'FILE', data: { path: 'r.py', language: 5 } },
+        { id: 'f9', type: 'FILE' },
+        { id: 'm', type: 'MODULE', data: { file: 'a.py', language: 'python' } },
+      ],
+      edges: [],
+    };
+    const env = await graphStatus(source(READY, () => Promise.resolve(files)));
+    expect(env.result).toMatchObject({ counts: { nodes: 10, unparsed_files: 3 } });
+    expect(env.partial).toBe(false);
+    expect(env.stale_nodes).toStrictEqual([]);
   });
 
   it('is read-failed when the read rejects, under the state, with the message', async () => {

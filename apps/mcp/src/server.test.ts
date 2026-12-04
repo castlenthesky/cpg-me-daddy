@@ -1,6 +1,6 @@
-// buildServer (U10.1.1 and part 1b.1, C-MCP I-1, I-5, I-7): the static manifest, the annotations,
-// find_symbol's published input schema (C-MCP tools), and one envelope per call, driven in-process by
-// the SDK's own client over a linked in-memory transport pair.
+// buildServer (U10.1.1, parts 1b.1 and 1b.2, C-MCP I-1, I-5, I-7): the static manifest, the
+// annotations, each tool's published input schema (C-MCP tools), and one envelope per call, driven
+// in-process by the SDK's own client over a linked in-memory transport pair.
 
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import type { GraphPayload } from '@cpg/model';
@@ -97,7 +97,12 @@ describe('the manifest', () => {
       )
     ).listTools();
     expect(tools.map((t) => t.name)).toEqual(TOOLS.map((t) => t.name));
-    expect(tools.map((t) => t.name)).toEqual(['graph_status', 'find_symbol']);
+    expect(tools.map((t) => t.name)).toEqual([
+      'graph_status',
+      'find_symbol',
+      'file_outline',
+      'wait_for_ready',
+    ]);
     for (const [i, t] of tools.entries()) {
       expect(t.title).toBe(TOOLS[i]?.title);
       expect(t.description).toBe(TOOLS[i]?.description);
@@ -402,5 +407,178 @@ describe('find_symbol over MCP (part 1b.1)', () => {
     const result = await client.callTool({ name: 'find_symbol', arguments: args });
     expect(result.isError).toBe(true);
     expect(reads).toBe(0);
+  });
+});
+
+async function schemaOf(name: string) {
+  const { tools } = await (
+    await connected(
+      source(
+        () => STARTING,
+        () => Promise.resolve(null),
+      ),
+    )
+  ).listTools();
+  return tools.find((t) => t.name === name)?.inputSchema;
+}
+
+describe('file_outline and wait_for_ready over MCP (part 1b.2)', () => {
+  // The workspace /ws does not exist on disk, so a.py is `deleted`: the graph holds it, the disk not.
+  const OUTLINE: GraphPayload = {
+    seq: -1,
+    nodes: [
+      { id: 'file:a.py', type: 'FILE', data: { path: 'a.py', revision_id: 'R', version: 1 } },
+      ...['one', 'two', 'three'].map((n, i) => ({
+        id: `a.py:METHOD:run_${n}`,
+        type: 'METHOD',
+        data: {
+          name: `run_${n}`,
+          kind: 'function',
+          file: 'a.py',
+          revision_id: 'R',
+          status: 'ready',
+          range: `${i + 1}:0-${i + 1}:9`,
+        },
+      })),
+    ],
+    edges: [],
+  };
+
+  it('publishes file_outline input schema: path required, the bounds', async () => {
+    const schema = await schemaOf('file_outline');
+    expect(schema?.required).toEqual(['path']);
+    expect(schema?.properties).toMatchObject({
+      path: { type: 'string', minLength: 1, maxLength: 4096 },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+      cursor: { type: 'string', minLength: 1 },
+    });
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual(['cursor', 'limit', 'path']);
+  });
+
+  it('publishes wait_for_ready input schema: nothing required, the bounds', async () => {
+    const schema = await schemaOf('wait_for_ready');
+    expect(schema?.required ?? []).toEqual([]);
+    expect(schema?.properties).toMatchObject({
+      paths: {
+        type: 'array',
+        items: { type: 'string', minLength: 1, maxLength: 4096 },
+        minItems: 1,
+        maxItems: 50,
+      },
+      timeout_ms: { type: 'integer', minimum: 0, maximum: 30_000 },
+    });
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual(['paths', 'timeout_ms']);
+  });
+
+  it('outlines a file over MCP, forwarding path, limit and the cursor', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(OUTLINE),
+      ),
+    );
+    const first = await client.callTool({
+      name: 'file_outline',
+      arguments: { path: '/ws/a.py', limit: 2 },
+    });
+    expect(first.isError).not.toBe(true);
+    const env = envelopeOf(first);
+    expect(env).toMatchObject({
+      status: 'ready',
+      truncated: true,
+      result: { path: 'a.py', freshness: 'deleted', total: 3, offset: 0 },
+    });
+    const cursor = isRecord(env) ? env['cursor'] : null;
+    const second = envelopeOf(
+      await client.callTool({
+        name: 'file_outline',
+        arguments: { path: 'a.py', limit: 2, cursor },
+      }),
+    );
+    expect(second).toMatchObject({
+      truncated: false,
+      cursor: null,
+      result: { offset: 2, rows: [{ id: 'a.py:METHOD:run_three', depth: 0, parent: null }] },
+    });
+  });
+
+  it('is an error result carrying an invalid-path envelope for a path outside the workspace', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(OUTLINE),
+      ),
+    );
+    const result = await client.callTool({ name: 'file_outline', arguments: { path: '../a.py' } });
+    expect(result.isError).toBe(true);
+    expect(envelopeOf(result)).toMatchObject({
+      status: 'ready',
+      result: null,
+      error: { code: 'invalid-path', message: 'not a path inside the workspace: ../a.py' },
+    });
+  });
+
+  it('waits over MCP, forwarding paths and timeout_ms', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(OUTLINE),
+      ),
+    );
+    const none = envelopeOf(await client.callTool({ name: 'wait_for_ready', arguments: {} }));
+    expect(none).toMatchObject({ status: 'ready', result: { ready: true, files: [] } });
+    const result = await client.callTool({
+      name: 'wait_for_ready',
+      arguments: { paths: ['a.py', 'b.py'], timeout_ms: 0 },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(envelopeOf(result)).toMatchObject({
+      status: 'ready',
+      result: {
+        ready: false,
+        files: [
+          { path: 'a.py', freshness: 'deleted' },
+          { path: 'b.py', freshness: 'absent' },
+        ],
+      },
+    });
+  });
+
+  it.each([
+    ['file_outline', 'no path', {}],
+    ['file_outline', 'an empty path', { path: '' }],
+    ['file_outline', 'a path over 4096', { path: 'a'.repeat(4097) }],
+    ['file_outline', 'limit 0', { path: 'a.py', limit: 0 }],
+    ['file_outline', 'limit 501', { path: 'a.py', limit: 501 }],
+    ['file_outline', 'an empty cursor', { path: 'a.py', cursor: '' }],
+    ['wait_for_ready', 'no paths in the list', { paths: [] }],
+    ['wait_for_ready', 'an empty path', { paths: [''] }],
+    [
+      'wait_for_ready',
+      '51 paths',
+      { paths: Array.from({ length: 51 }, (_, i) => `f${String(i)}.py`) },
+    ],
+    ['wait_for_ready', 'timeout_ms -1', { timeout_ms: -1 }],
+    ['wait_for_ready', 'timeout_ms 30001', { timeout_ms: 30_001 }],
+    ['wait_for_ready', 'a fractional timeout_ms', { timeout_ms: 1.5 }],
+  ])('%s refuses %s before any tool body runs (I-5 as amended)', async (name, _what, args) => {
+    let reads = 0;
+    let states = 0;
+    const client = await connected(
+      source(
+        () => {
+          states += 1;
+          return READY;
+        },
+        () => {
+          reads += 1;
+          return Promise.resolve(OUTLINE);
+        },
+      ),
+    );
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    expect(reads).toBe(0);
+    expect(states).toBe(0);
   });
 });
