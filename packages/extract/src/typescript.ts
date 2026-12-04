@@ -152,8 +152,6 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   CFG: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
   CONTAINS: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
   HAS_CALL: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
-  DOMINATE: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
-  POST_DOMINATE: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
   CDG: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
 });
 

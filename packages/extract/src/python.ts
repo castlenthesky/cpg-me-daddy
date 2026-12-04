@@ -61,6 +61,41 @@ const NESTED_DEFINITION_GAP = Object.freeze({
   trackingId: 'BMO-159',
 });
 
+// The statement tier (CPG layers phase 2, L2c): each label from the node types the statement reader
+// (`readStatement`, below) reads as it, in its switch's order, with the elif, except, finally and case
+// clauses after their statement; METHOD_RETURN, CFG and CONTAINS from each walked METHOD's definition;
+// HAS_CALL from the `call` it ends at (a decorator in a body is a nested def's, with no CALL: 235.2).
+const STATEMENT_FROM = [
+  'expression_statement',
+  'pass_statement',
+  'delete_statement',
+  'assert_statement',
+  'global_statement',
+  'nonlocal_statement',
+  'function_definition',
+  'class_definition',
+  'decorated_definition',
+  'type_alias_statement',
+  'print_statement',
+  'exec_statement',
+] as const;
+const CONTROL_FROM = [
+  'raise_statement',
+  'break_statement',
+  'continue_statement',
+  'if_statement',
+  'elif_clause',
+  'while_statement',
+  'for_statement',
+  'with_statement',
+  'try_statement',
+  'except_clause',
+  'finally_clause',
+  'match_statement',
+  'case_clause',
+] as const;
+const METHOD_FROM = ['function_definition', 'decorated_definition'] as const;
+
 const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
   contractVersion: EXTRACT_CONTRACT_VERSION,
   grammarId: 'python',
@@ -95,13 +130,10 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     TAG: notMine('meta'),
     UNKNOWN: emits('ERROR'),
     META_DATA: notMine('meta'),
-    STATEMENT: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
-    CONTROL_STRUCTURE: declaredNotEmitted(
-      'statement tier: Python in CPG layers phase 2',
-      'BMO-159',
-    ),
-    RETURN: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
-    METHOD_RETURN: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
+    STATEMENT: emits(...STATEMENT_FROM),
+    CONTROL_STRUCTURE: emits(...CONTROL_FROM),
+    RETURN: emits('return_statement'),
+    METHOD_RETURN: emits(...METHOD_FROM),
   }),
   edges: Object.freeze({
     HAS_ENTRY: notMine('filesystem-tier'),
@@ -135,12 +167,10 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     DEPENDS_ON: notMine('analysis-pass'),
     REACHING_DEF: emits('call', 'decorator'),
     SOURCE_FILE: notMine('filesystem-tier'),
-    CFG: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
-    CONTAINS: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
-    HAS_CALL: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
-    DOMINATE: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
-    POST_DOMINATE: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
-    CDG: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
+    CFG: emits(...METHOD_FROM),
+    CONTAINS: emits(...METHOD_FROM),
+    HAS_CALL: emits('call'),
+    CDG: declaredNotEmitted('statement tier: Python CDG in CPG layers phase 3', 'BMO-159'),
   }),
   gaps: Object.freeze([NESTED_DEFINITION_GAP]),
 });
@@ -2223,7 +2253,7 @@ export const pythonStatements: StatementHook = {
 };
 
 /**
- * Total over the 18 labels and 21 edge types (I13), honest against the ladder both ways (I14). The
+ * Total over the 18 labels and 19 edge types (I13), honest against the ladder both ways (I14). The
  * same frozen object on every call (the nodes and edges records frozen too): compiled in, never
  * configuration.
  */

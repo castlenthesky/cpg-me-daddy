@@ -2,10 +2,18 @@
 // one walked METHOD's CFG (build.ts) as nodes and edges, written by Pass B right after it walks the
 // METHOD's body, so every CALL and IMPORT of that body already has its id.
 
-import type { SourceRange, WorkspacePath } from '@cpg/model';
+import { makeNodeId, type SourceRange, type WorkspacePath } from '@cpg/model';
 import type { ElementBuilder } from '../builder';
-import type { SyntaxNode } from '../contract';
-import type { StatementHook } from './types';
+import type { EndpointRef, SyntaxNode } from '../contract';
+import { buildMethodCfg } from './build';
+import type { CfgNode, StatementHook } from './types';
+
+const rangeOf = (node: SyntaxNode): SourceRange => ({
+  startRow: node.startPosition.row,
+  startColumn: node.startPosition.column,
+  endRow: node.endPosition.row,
+  endColumn: node.endPosition.column,
+});
 
 /** The key Pass B files a CALL's or an IMPORT's id under: its node's type and its start and end. */
 export function nodeKey(node: SyntaxNode): string {
@@ -35,7 +43,7 @@ export interface MethodTier {
 }
 
 /**
- * SEAT (L2c): writes one walked METHOD's statement tier into `builder` from
+ * REAL (L2c): writes one walked METHOD's statement tier into `builder` from
  * `buildMethodCfg(tier.body, hook)`; writes nothing when that is `undefined` (a damaged body or a
  * statement the hook cannot read: no tier rather than a guessed one, decision 220).
  *
@@ -68,8 +76,75 @@ export function emitMethodTier(
   hook: StatementHook,
   builder: ElementBuilder,
 ): void {
-  void tier;
-  void hook;
-  void builder;
-  throw new Error('SEAT: emitMethodTier (L2c)');
+  const cfg = buildMethodCfg(tier.body, hook);
+  if (cfg === undefined) return;
+  const { path, revision_id, method, ids, ordinals } = tier;
+
+  // Pass B's ids, every one, before anything is counted or written: a missing one leaves no trace.
+  const imports = new Map<CfgNode, string>();
+  const calls = new Map<CfgNode, readonly string[]>();
+  for (const node of cfg.nodes) {
+    if (node.label === 'IMPORT') {
+      const id = ids.get(nodeKey(node.header.node));
+      if (id === undefined) return;
+      imports.set(node, id);
+    } else if ('header' in node) {
+      const found = node.header.calls.flatMap((call) => ids.get(nodeKey(call)) ?? []);
+      if (found.length !== node.header.calls.length) return;
+      calls.set(node, found);
+    }
+  }
+
+  const scoped = (kind: string, ordinal?: number): string =>
+    ordinal === undefined
+      ? makeNodeId({ form: 'scoped', path, kind, scope: method.scope })
+      : makeNodeId({ form: 'scoped', path, kind, scope: method.scope, ordinal });
+  /** A STATEMENT, CONTROL_STRUCTURE or RETURN takes the next ordinal of its label in the scope. */
+  const idOf = (node: CfgNode): string => {
+    if (node.label === 'METHOD') return method.id;
+    if (node.label === 'METHOD_RETURN') return scoped('METHOD_RETURN', method.ordinal);
+    const given = imports.get(node);
+    if (given !== undefined) return given;
+    const base = scoped(node.label);
+    const k = ordinals.get(base) ?? 0;
+    ordinals.set(base, k + 1);
+    return scoped(node.label, k);
+  };
+  const placed = cfg.nodes.map((node) => {
+    const ref: EndpointRef = { by: 'id', label: node.label, key: idOf(node) };
+    return { node, ref };
+  });
+  const owner: EndpointRef = { by: 'id', label: 'METHOD', key: method.id };
+
+  for (const { node, ref } of placed) {
+    if (node.label === 'METHOD') continue;
+    if (node.label !== 'IMPORT') {
+      builder.addNode({
+        label: node.label,
+        id: ref.key,
+        file: path,
+        revision_id,
+        tier: 'cfg',
+        range: 'header' in node ? rangeOf(node.header.node) : method.range,
+        properties:
+          node.label === 'STATEMENT'
+            ? { statement_type: node.type }
+            : node.label === 'CONTROL_STRUCTURE'
+              ? { control_structure_type: node.type }
+              : {},
+      });
+    }
+    builder.addEdge({ type: 'CONTAINS', from: owner, to: ref, properties: {} });
+    for (const call of calls.get(node) ?? []) {
+      const to: EndpointRef = { by: 'id', label: 'CALL', key: call };
+      builder.addEdge({ type: 'HAS_CALL', from: ref, to, properties: {} });
+    }
+  }
+  for (const edge of cfg.edges) {
+    const from = placed[edge.from]?.ref;
+    const to = placed[edge.to]?.ref;
+    if (from !== undefined && to !== undefined) {
+      builder.addEdge({ type: 'CFG', from, to, properties: { kind: edge.kind } });
+    }
+  }
 }

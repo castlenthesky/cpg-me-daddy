@@ -12,6 +12,7 @@ import {
   type SymbolDescriptor,
 } from '@cpg/model';
 import type { ElementBuilder } from './builder';
+import type { StatementHook } from './cfg/types';
 import type {
   ContainerKind,
   ExtractOutcome,
@@ -190,14 +191,16 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *    TYPE_DECL container child Pass A visited except an ERROR and a compound statement (never a
  *    reported syntax error; nested declarations in a METHOD body are not Pass B inputs, decision 193
  *    (4)), in pre-order, each with
- *    what Pass A declared for it and the file's `importFallbacks` answer (`[]` when the adapter has
- *    none); it emits CALLs and IMPORTs (with their edges and ref sites) and returns the module-level
- *    exported import bindings for `interfaceHash`.
+ *    what Pass A declared for it (a METHOD's `repeat`: the ordinal its id carries, absent for the
+ *    first) and the file's `importFallbacks` answer (`[]` when the adapter has none); it emits CALLs
+ *    and IMPORTs (with their edges and ref sites), and with `statements` each walked METHOD's
+ *    statement tier, and returns the module-level exported import bindings for `interfaceHash`.
  */
 export function walkFile(
   request: ExtractRequest,
   adapter: LanguageAdapter,
   builder: ElementBuilder,
+  statements?: StatementHook,
 ): WalkResult {
   const { path, root, revision_id, budget } = request;
   const moduleId = makeNodeId({ form: 'scoped', path, kind: 'MODULE', scope: [MODULE_SCOPE] });
@@ -418,6 +421,7 @@ export function walkFile(
       ...ctx.descriptors,
       { kind: 'method', name: info.name },
     ];
+    const repeat = idCounts.get(makeNodeId({ form: 'scoped', path, kind: 'METHOD', scope })) ?? 0;
     const id = mintId('METHOD', scope);
 
     builder.addNode({
@@ -479,7 +483,7 @@ export function walkFile(
         properties: {},
       });
     }
-    return { info, id, scope, params };
+    return { info, id, scope, params, ...(repeat > 0 ? { repeat } : {}) };
   }
 
   function emitMember(node: SyntaxNode, info: MemberInfo, ctx: ContainerContext): Declared {
@@ -662,7 +666,15 @@ export function walkFile(
 
   if (truncation !== undefined) return { astNodesVisited, reexports: [], truncation };
   const reexports = walkCalls(
-    { request, adapter, moduleId, children: visited, importFallbacks, exportedNames },
+    {
+      request,
+      adapter,
+      moduleId,
+      children: visited,
+      importFallbacks,
+      exportedNames,
+      ...(statements !== undefined ? { statements } : {}),
+    },
     builder,
   );
   return { astNodesVisited, reexports };

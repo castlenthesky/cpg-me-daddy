@@ -307,7 +307,7 @@ export interface ConstructGap {
   readonly trackingId: string;
 }
 
-/** Total over the 18 labels and 21 edge types: silence is unrepresentable (I13). */
+/** Total over the 18 labels and 19 edge types: silence is unrepresentable (I13). */
 export interface CoverageManifest {
   readonly contractVersion: string;
   readonly grammarId: GrammarId;

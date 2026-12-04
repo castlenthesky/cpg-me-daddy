@@ -7,6 +7,8 @@
 
 import { makeNodeId, makeSymbolFqn, MODULE_SCOPE, type SourceRange } from '@cpg/model';
 import type { ElementBuilder } from './builder';
+import { emitMethodTier, nodeKey } from './cfg/emit';
+import type { StatementHook } from './cfg/types';
 import type {
   CallInfo,
   ClassScope,
@@ -35,6 +37,8 @@ export interface Declared {
   readonly id: string;
   readonly scope: readonly [string, ...string[]];
   readonly params: readonly Binding[];
+  /** A METHOD's repeat ordinal, the one its id carries (`METHOD:K.m:1` has 1); absent for the first. */
+  readonly repeat?: number;
 }
 
 /**
@@ -68,6 +72,8 @@ export interface PassBInput {
    * none.
    */
   readonly exportedNames?: ReadonlySet<string>;
+  /** The grammar's statement reader (CPG layers phase 2); absent: no statement tier is written. */
+  readonly statements?: StatementHook;
 }
 
 /**
@@ -183,8 +189,8 @@ const position = (node: SyntaxNode) => ({
 
 /**
  * Runs only when Pass A finished the whole file (I21): walkFile does not call it after a budget hit, so a
- * truncated file has no CALL, no Pass B edge and no ref site. Pass B does not count toward
- * `astNodesVisited` or the budget (they stay Pass A's container children, as walk.ts states).
+ * truncated file has no CALL, no Pass B edge, no ref site and no statement tier. Pass B does not
+ * count toward `astNodesVisited` or the budget (they stay Pass A's container children, as walk.ts states).
  *
  * Regions and ordinals (controller decision 92, the schema's ordinal_rule): a CALL's region is its
  * enclosing METHOD, or `$root` when no METHOD encloses it. Every CALL in the region counts, in pre-order
@@ -299,9 +305,15 @@ const position = (node: SyntaxNode) => ({
  * declared before the region (the METHOD, or the `$root` statement), unless that MEMBER's info is
  * `reassignable` (decision 224(c): then nothing, never an earlier MEMBER); else nothing. Properties
  * `{ variable }`; one edge per (source, CALL, variable).
+ *
+ * Statement tier (CPG layers phase 2, cfg/emit.ts): with `statements`, right after a declared
+ * METHOD's body is visited, `emitMethodTier` writes that METHOD's tier, given its id, id scope, range
+ * (its container child's, decorators included) and `repeat` as its ordinal, the file's CALL and IMPORT
+ * ids so far (by `nodeKey` of the node each classified) and Pass B's own per-scope ordinal counts.
  */
 export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly ReExport[] {
-  const { request, adapter, moduleId, children, importFallbacks, exportedNames } = input;
+  const { request, adapter, moduleId, children, importFallbacks, exportedNames, statements } =
+    input;
   const { path, revision_id } = request;
 
   const targets = new Map<string, string>();
@@ -314,6 +326,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   }
 
   const ordinals = new Map<string, number>();
+  /** Each CALL's and IMPORT's id, by `nodeKey` of the node it classified: the statement tier's. */
+  const ids = new Map<string, string>();
   const reexports: ReExport[] = [];
   const typeCheckingBlocks = adapter.typeCheckingBlocks?.(request.root) ?? [];
   const inTypeChecking = (node: SyntaxNode): boolean =>
@@ -390,6 +404,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     const ordinal = ordinals.get(base) ?? 0;
     ordinals.set(base, ordinal + 1);
     const id = makeNodeId({ form: 'scoped', path, kind: 'IMPORT', scope: region.scope, ordinal });
+    ids.set(nodeKey(node), id);
     const fallbackBinding = (local: string): boolean =>
       isImportFallback(importFallbacks, node, local);
 
@@ -463,6 +478,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     const ordinal = ordinals.get(base) ?? 0;
     ordinals.set(base, ordinal + 1);
     const id = makeNodeId({ form: 'scoped', path, kind: 'CALL', scope: region.scope, ordinal });
+    ids.set(nodeKey(node), id);
     const callRef = { by: 'id', label: 'CALL', key: id } as const;
 
     builder.addNode({
@@ -730,6 +746,20 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         shadow: new Set([...shadowOf(info.body), ...(info.bindsOutsideBody ?? [])]),
         frames,
       });
+      if (statements !== undefined) {
+        const { id, repeat } = declared;
+        const method = {
+          id,
+          scope: declared.scope,
+          range: nodeRange(node),
+          ...(repeat !== undefined ? { ordinal: repeat } : {}),
+        };
+        emitMethodTier(
+          { path, revision_id, method, body: info.body, ids, ordinals },
+          statements,
+          builder,
+        );
+      }
     }
   }
 

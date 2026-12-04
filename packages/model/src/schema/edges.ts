@@ -1,5 +1,5 @@
 /**
- * The 21 edge types, as data. Deliberate shapes: INHERITS_FROM points at SYMBOL, not TYPE_DECL, and
+ * The 19 edge types, as data. Deliberate shapes: INHERITS_FROM points at SYMBOL, not TYPE_DECL, and
  * REACHING_DEF is sparse, widened at version 5 to statement-tier defs and uses (decision 220).
  * docs/outline/04-schema.yaml documents each edge, including how it aligns with Joern's CPG.
  */
@@ -251,6 +251,11 @@ export const EDGE_TYPES = [
       'feasible edge. A raise is an edge only where the function can observe it: from a statement ' +
       'that can raise inside a try body (to its first CATCH or its FINALLY) or a with body (past the ' +
       'with, which may suppress it, and outward), and from raise and assert. ' +
+      'An except clause that names a type may raise, a literal one included (decision 235.1). ' +
+      'A finally body is one set of nodes, left by every way it was entered (normal, exception, ' +
+      'return, break, continue), each edge out keeping its own kind (reading 3.1). ' +
+      "After an except* handler's body, control also goes to the next CATCH, and after the last " +
+      "one's also outward, since every matching handler of a group runs (reading 3.2). " +
       'An implicit raise outside any try or with, and an asynchronous exception, are not modelled.',
   },
   {
@@ -278,30 +283,6 @@ export const EDGE_TYPES = [
       'for every CALL a body with a statement tier may evaluate. A call in a lambda body, in a ' +
       "generator expression's lazy parts (past its first iterable), in a local variable annotation " +
       'or in a type alias value or type parameter has none: no statement runs it (known gaps).',
-  },
-  {
-    type: 'DOMINATE',
-    from: ['METHOD', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT'],
-    to: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT', 'METHOD_RETURN'],
-    ownership: 'file-owned',
-    write: 'delete-create',
-    properties: [],
-    firstWrittenIn: 'U11.3',
-    doc: 'The immediate-dominator tree of the stored CFG: idom(n) -> n. One in-edge for every node the METHOD reaches, other than the METHOD; none for an unreachable node.',
-  },
-  {
-    type: 'POST_DOMINATE',
-    from: ['METHOD_RETURN', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT'],
-    to: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT', 'METHOD'],
-    ownership: 'file-owned',
-    write: 'delete-create',
-    properties: [],
-    firstWrittenIn: 'U11.3',
-    doc:
-      'The immediate-post-dominator tree of the stored CFG: ipdom(n) -> n. One in-edge for every ' +
-      'node that reaches METHOD_RETURN, other than METHOD_RETURN; none for a node only an endless ' +
-      'loop holds. ' +
-      'An implicit raise outside any try or with, and an asynchronous exception, are not modelled.',
   },
   {
     type: 'CDG',
