@@ -2129,8 +2129,9 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  * is a name target, a one-element `tuple_pattern` or `parenthesized_expression` with no trailing
  * comma; `(a,)` is a tuple); an `ann_assignment` to an identifier with no value or a LITERAL one;
  * a return with no value or a LITERAL; an if, elif or while whose condition is a LITERAL; an except
- * with no value, or whose value (an `as_pattern`'s expression) is a LITERAL; break, continue, try,
- * finally.
+ * with no value (a bare `except:`); break, continue, try, finally. An except with a value always
+ * raises, a LITERAL one too (controller decision 235.1): matching an exception against a value that
+ * is no exception class raises TypeError, so every type test can raise.
  * LITERAL (CPython's `ast.Constant`, parentheses removed): `integer`, `float`, `true`, `false`, `none`,
  * `ellipsis`, a `string` with no `interpolation` and no `f`/`F` prefix letter, or a
  * `concatenated_string` of only those. A tuple of literals is not one.
