@@ -1612,6 +1612,17 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
     ]);
   });
 
+  // Sabotage (post-implementation, sprint 86c): a private name is a class's alone; TypeScript refuses
+  // `#x` in an interface (TS18016), and the grammar still reads it as a signature.
+  it('an interface property or method with a private name gives nothing', async () => {
+    const file = await extract('interface I { #x: number; #m(): void; ok: string }\n');
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      typeNode('I', 'I', 'interface', false),
+      member('I.ok', { name: 'ok', type_text: 'string' }),
+    ]);
+  });
+
   it('an enum member named by a string or a number gives nothing, with a value or without', async () => {
     const file = await extract("enum E { 'Blue' = 1, Ok = 2, 3 = 4, 'Bare' }\n");
     expect(nodes(file)).toEqual([
