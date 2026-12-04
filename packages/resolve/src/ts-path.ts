@@ -1,5 +1,6 @@
-// The headless TypeScript resolver for relative import specifiers (U6c.1-ts part 2, controller
-// decisions 205 and 206). Like python-path it reads only the DefinitionLookup: no file, no config.
+// The headless TypeScript resolver (U6c.1-ts part 2, controller decisions 205 and 206; non-relative
+// specifiers U6c.1-ts-config part 2, sprint 87, decision 214). Like python-path it reads only the
+// DefinitionLookup and the configuration its options carry as data: no file.
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
@@ -14,6 +15,7 @@ import type {
   ResolverWorkspace,
 } from './contract';
 import { unresolved } from './resolution';
+import type { TsPathOptions, TsProjectConfig } from './ts-project';
 
 const MAX_REEXPORT_HOPS = 5;
 
@@ -45,8 +47,22 @@ const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.cjs',
 ]);
 
+/**
+ * The Node.js built-in modules a bare specifier names without `node:` (FIND rule 7): Node.js 24's
+ * `module.builtinModules` by first segment (`fs/promises` is `fs`), leaving out the `_` internals and
+ * the `node:`-only `sea`, `sqlite` and `test`.
+ */
+// oxlint-disable-next-line no-unused-vars -- SEAT: findBare (FIND rule 7) reads it
+const NODE_BUILTINS: ReadonlySet<string> = new Set(
+  `assert async_hooks buffer child_process cluster console constants crypto dgram
+  diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks
+  process punycode querystring readline repl stream string_decoder sys timers tls trace_events tty
+  url util v8 vm wasi worker_threads zlib`.split(/\s+/),
+);
+
 type FindResult =
   | { readonly kind: 'found'; readonly file: WorkspacePath }
+  | { readonly kind: 'external'; readonly builtin: boolean }
   | { readonly kind: 'bare' }
   | { readonly kind: 'non-code' }
   | { readonly kind: 'not-found' };
@@ -130,13 +146,27 @@ function candidatesFor(
   return candidates;
 }
 
+/** SEAT (U6c.1-ts-config part 2): FIND's rules 1-8 for a non-relative specifier (class doc). */
+function findBare(
+  _fromFile: WorkspacePath,
+  _specifier: string,
+  _project: TsProjectConfig,
+  _definitions: DefinitionLookup,
+): FindResult {
+  throw new Error('SEAT: ts-path non-relative specifiers (U6c.1-ts-config part 2)');
+}
+
 function findModule(
   fromFile: WorkspacePath,
   specifier: string,
   definitions: DefinitionLookup,
+  project: TsProjectConfig | undefined,
 ): FindResult {
   if (specifier.includes('\\')) return { kind: 'not-found' };
-  if (!isRelativeSpecifier(specifier)) return { kind: 'bare' };
+  if (!isRelativeSpecifier(specifier)) {
+    if (project === undefined || specifier.startsWith('/')) return { kind: 'bare' };
+    return findBare(fromFile, specifier, project, definitions);
+  }
   const slash = specifier.lastIndexOf('/');
   const lastPart = slash === -1 ? specifier : specifier.slice(slash + 1);
   const namesDir = lastPart === '' || lastPart === '.' || lastPart === '..';
@@ -170,6 +200,7 @@ function exportsName(
   file: WorkspacePath,
   name: string,
   definitions: DefinitionLookup,
+  project: TsProjectConfig | undefined,
   asked: Set<WorkspacePath>,
 ): ExportAnswer {
   if (asked.has(file)) return 'no';
@@ -184,12 +215,12 @@ function exportsName(
   let sawUnknown = false;
   for (const binding of bindings) {
     if (!isStarBinding(binding)) continue;
-    const found = findModule(file, binding.module, definitions);
+    const found = findModule(file, binding.module, definitions, project);
     if (found.kind !== 'found') {
       sawUnknown = true;
       continue;
     }
-    const answer = exportsName(found.file, name, definitions, asked);
+    const answer = exportsName(found.file, name, definitions, project, asked);
     if (answer === 'yes') return 'yes';
     if (answer === 'unknown') sawUnknown = true;
   }
@@ -208,14 +239,68 @@ function exportsName(
  * `{ resolverId: 'ts-path', filePath, siteCount: refs.length, backend: 'ready', degraded: false,
  * elapsedMs: 0, timedOutSites: 0 }`.
  *
+ * `new TsPathResolver(options)`: `options.tsProject` is the workspace's TypeScript configuration
+ * (TsProjectConfig, controller decision 214), read as data; without it every non-relative specifier
+ * is BARE.
+ *
  * FIND(F, S), the module a specifier S names from file F:
  * - S holds a `\`: not found (controller decision 204.3: never decoded).
- * - S is not relative (not `.`, `..`, nor starting `./` or `../`: a package, `#`, `@` or `node:`
- *   specifier): BARE.
- * - Else the candidates, TypeScript 5.9's `moduleResolution: bundler` restricted to TypeScript and
- *   declaration files: P is F's directory joined with S, empty and `.` segments dropped and `..`
- *   popping one (popping above the workspace root: no candidate). Unless S names a directory (its
- *   last `/`-separated part is empty, `.` or `..`):
+ * - S is relative (`.`, `..`, or starting `./` or `../`): AT(F's directory, S).
+ * - Else BARE when there is no `tsProject` or S starts `/`. Else TypeScript's bundler order (paths,
+ *   baseUrl, imports, self name, node_modules; controller decision 214 (b)-(d)), G being the
+ *   `tsconfigs` entry of F's directory, else of its nearest ancestor, and C the `packageJsons` entry
+ *   found the same way (each absent when there is none):
+ *   1. G unknown: BARE.
+ *   2. G's `paths`: the entry whose pattern is S; else, of the patterns holding a `*` whose text
+ *      before it starts S and whose text after it ends S, the two not overlapping, the one with the
+ *      longest text before it, the first on a tie. Its substitutions in order (each `*` replaced by
+ *      the text S has at the pattern's `*`; an exact pattern's as written): the first
+ *      AT(`paths.base`, it) that is not "not found"; none: not found.
+ *   3. G's `baseUrl` B: AT(B, S) when it finds a module.
+ *   4. S starts `#`: C unknown: BARE; C absent, or its `imports` not a JSON object: not found; else
+ *      ENTRY(C's directory, its `imports`, S, imports).
+ *   5. S starts `node:`: EXTERNAL builtin.
+ *   6. C or `workspacePackages` unknown: BARE. NAME is S up to its first `/` (its second when S
+ *      starts `@`; all of S when it has no such `/`). The package directory D is C's directory when
+ *      C's `name` is NAME and its `exports` is truthy (a self name), else `workspacePackages`' entry
+ *      for NAME. With D: PACKAGE(D, `.` when S is NAME, else `./` and the rest of S).
+ *   7. NAME is a Node.js built-in module (`fs`, `path`, `stream`, ...: NODE_BUILTINS): EXTERNAL
+ *      builtin.
+ *   8. C's `name` is NAME: not found (a self name with no `exports` is no package). NAME is an npm
+ *      package name (`[a-z0-9-][a-z0-9._-]*`, optionally after `@<same>/`), no `packageJsons`
+ *      directory has a `node_modules` segment (none of it is indexed), and no `packageJsons` entry's
+ *      `localDependencies` holds NAME (a local directory it installs): EXTERNAL. Else BARE.
+ * - PACKAGE(D, SUB), P being D's `packageJsons` entry (absent or unknown: BARE):
+ *   - P's `exports` truthy (TypeScript passes over `null`, `false`, `0` and `''`): a string, an array
+ *     or an object with no key starting `.` stands for `{ ".": it }`; an object whose keys all start
+ *     `.` is the map itself; any other value: BARE. ENTRY(D, that map, SUB, exports).
+ *   - else SUB `.`: AT(D, T) when it finds a module, T being the first of P's `typings`, `types` and
+ *     `main` that it has; else AT(D, `.`). SUB `./R`: AT(D, R).
+ * - ENTRY(D, MAP, K, KIND) (TypeScript handbook, Modules reference, "package.json "exports"" and
+ *   ""imports""; Node.js's pattern rules): MAP's value for key K, when K holds no `*` and does not end
+ *   `/`, is TARGET(it, ''). Else, of the keys holding one `*` whose text before it starts K and whose
+ *   text after it ends K, the two not overlapping, and of the keys ending `/` that start K, the first
+ *   by Node.js's order (the longer text up to and including the `*`, a `/` key counting whole; then
+ *   a key with a `*` before one without; then the longer key): a `/` key (a folder mapping): BARE;
+ *   else TARGET(its value, the text K has at its `*`). No key: not found.
+ *   TARGET(V, STAR):
+ *   - a string starting `./`: not found when a segment after its first, or a segment of STAR, is
+ *     `.`, `..` or `node_modules` (no target leaves D); else FILE(JOIN(D, V with every `*` replaced
+ *     by STAR));
+ *   - another string: BARE for `imports` when it starts neither `../` nor `/` (a package), else not
+ *     found;
+ *   - an array: the first element's TARGET that is not "not found"; none: not found;
+ *   - an object: its keys in order that are `types`, `import` or `default` (the conditions
+ *     TypeScript's bundler resolution matches), the first such value's TARGET that is not "not
+ *     found"; none: not found;
+ *   - anything else (`null`): not found.
+ *   FILE(P): P ending `.ts`, `.tsx`, `.mts` or `.cts`: P when indexed, else not found. Else when P's
+ *   last segment holds a `.`: the first indexed stem + SUB(E) (E and stem as AT reads them); none:
+ *   NON-CODE when E is not a code extension (below), else not found. Else not found.
+ * - AT(D, R), the module relative path R names from directory D, TypeScript 5.9's `moduleResolution:
+ *   bundler` restricted to TypeScript and declaration files: P is D joined with R, empty and `.`
+ *   segments dropped and `..` popping one (popping above the workspace root: no candidate). Unless R
+ *   names a directory (its last `/`-separated part is empty, `.` or `..`):
  *   - when P's last segment holds a `.`: its extension E is the first of `.d.ts .d.mts .d.cts .mjs
  *     .mts .cjs .cts .ts .js .tsx .jsx .json` that P ends with, else the text from its last `.`;
  *     stem + each of SUB(E), stem being P without E;
@@ -225,12 +310,15 @@ function exportsName(
  *   SUB: `.mjs .mts .d.mts` -> `.mts .d.mts`; `.cjs .cts .d.cts` -> `.cts .d.cts`; `.json` ->
  *   `.d.json.ts`; `.tsx .jsx` -> `.tsx .ts .d.ts`; `.ts .d.ts .js` -> `.ts .tsx .d.ts`; any other E
  *   -> `.d<E>.ts`.
- * - No candidate indexed: NON-CODE (controller decision 206.2) when S's last `/`-separated part is
- *   not empty, `.` or `..`, holds a `.`, and the text from its last `.` is none of `.ts .tsx .mts
- *   .cts .js .jsx .mjs .cjs` (`.json`, `.css`, `.svg`); else not found.
+ *   No candidate indexed: NON-CODE (controller decision 206.2) when R's last `/`-separated part is
+ *   not empty, `.` or `..`, holds a `.`, and the text from its last `.` is not a code extension
+ *   (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`; so `.json`, `.css`, `.svg`); else not found.
  *
  * Binding B read from file F with hop count h (0 for the site's own binding):
- * - FIND(F, B.module) BARE or NON-CODE: unresolved `no-resolver` when h is 0, else `no-definition`.
+ * - FIND(F, B.module) EXTERNAL, at any h (a name a package exports is the package's): `external`,
+ *   no target, confidence 0.6, reason `builtin` when builtin and none otherwise (controller decision
+ *   214 (d): outside the graph, so no edge and no module).
+ * - BARE or NON-CODE: unresolved `no-resolver` when h is 0, else `no-definition`.
  *   Both lie outside ts-path's scope (controller decisions 205(b), 206.2): declining one is not
  *   looking (INV-14), so a later link's answer stands. Not found: unresolved `module-not-found`;
  * - found M: `B.imported` `*` (`export * from`): unresolved `wildcard`; no `imported` (`import * as
@@ -273,8 +361,8 @@ function exportsName(
  *
  * `module` (controller decisions 148, 155, 205(d)): an `unresolved` answer whose own binding (h = 0)
  * found its module M carries `module: M`, whatever its reason, through every FOLLOW and star; a
- * `resolved` answer, an answer whose own binding found no module (BARE, NON-CODE, not found), and a
- * site with no `importBinding` carry none.
+ * `resolved` answer, an answer whose own binding found no module (BARE, NON-CODE, EXTERNAL, not
+ * found), and a site with no `importBinding` carry none.
  */
 export class TsPathResolver implements Resolver {
   readonly id = 'ts-path';
@@ -287,6 +375,12 @@ export class TsPathResolver implements Resolver {
   };
 
   private definitions: DefinitionLookup | undefined;
+
+  private readonly tsProject: TsProjectConfig | undefined;
+
+  constructor(options: TsPathOptions = {}) {
+    this.tsProject = options.tsProject;
+  }
 
   async open(workspace: ResolverWorkspace): Promise<void> {
     this.definitions = workspace.definitions;
@@ -356,7 +450,16 @@ export class TsPathResolver implements Resolver {
     definitions: DefinitionLookup,
     hops: number,
   ): Resolution {
-    const found = findModule(fromFile, binding.module, definitions);
+    const found = findModule(fromFile, binding.module, definitions, this.tsProject);
+    if (found.kind === 'external') {
+      return {
+        refId: ref.id,
+        status: 'external',
+        resolvedBy: this.id,
+        confidence: 0.6,
+        ...(found.builtin ? { reason: 'builtin' as const } : {}),
+      };
+    }
     if (found.kind === 'bare' || found.kind === 'non-code') {
       return unresolved(ref, this.id, hops === 0 ? 'no-resolver' : 'no-definition');
     }
@@ -447,9 +550,15 @@ export class TsPathResolver implements Resolver {
       const providers: WorkspacePath[] = [];
       for (const binding of bindings) {
         if (!isStarBinding(binding)) continue;
-        const found = findModule(moduleFile, binding.module, definitions);
+        const found = findModule(moduleFile, binding.module, definitions, this.tsProject);
         if (found.kind !== 'found') return unresolved(ref, this.id, 'no-definition');
-        const answer = exportsName(found.file, name, definitions, new Set([moduleFile]));
+        const answer = exportsName(
+          found.file,
+          name,
+          definitions,
+          this.tsProject,
+          new Set([moduleFile]),
+        );
         if (answer === 'unknown') return unresolved(ref, this.id, 'no-definition');
         if (answer === 'yes') providers.push(found.file);
       }

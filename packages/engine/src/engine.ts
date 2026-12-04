@@ -123,13 +123,13 @@ export type EngineSink = GraphSink & GraphStore;
 
 /**
  * The chain links the resolve pass builds when `EngineDeps.createResolvers` is absent, fresh on
- * every call, given the pass's options: `[new PythonPathResolver(options), new TsPathResolver(),
- * new NullResolver()]` (C-RESOLVE default_chains v1_python_cli, plus ts-path by controller decision
- * 205; ts-path reads `tsProject` from part 2 of sprint 87). Exported so a caller that wraps the links
- * (the resolver harness, U6c.3a) wraps the ones that ship.
+ * every call, given the pass's options: `[new PythonPathResolver(options), new
+ * TsPathResolver(options), new NullResolver()]` (C-RESOLVE default_chains v1_python_cli, plus ts-path
+ * by controller decision 205, reading `tsProject` by decision 214). Exported so a caller that wraps
+ * the links (the resolver harness, U6c.3a) wraps the ones that ship.
  */
 export function defaultResolvers(options: ResolverOptions): readonly Resolver[] {
-  return [new PythonPathResolver(options), new TsPathResolver(), new NullResolver()];
+  return [new PythonPathResolver(options), new TsPathResolver(options), new NullResolver()];
 }
 
 export interface EngineDeps {
@@ -146,7 +146,7 @@ export interface EngineDeps {
    * (decision 131) and `tsProject`, the TypeScript project configuration read from the walk's
    * tsconfig*.json and package.json files (`buildTsProject`; sprint 87, decision 214 (a)), held and
    * rebuilt by the watch. Default: `defaultResolvers(options)`, `[new PythonPathResolver(options),
-   * new TsPathResolver(), new NullResolver()]` (C-RESOLVE default_chains v1_python_cli).
+   * new TsPathResolver(options), new NullResolver()]` (C-RESOLVE default_chains v1_python_cli).
    */
   readonly createResolvers?: (options: ResolverOptions) => readonly Resolver[];
   /** SEAT: accepted and unused until the LSP driver (U8). */

@@ -6,9 +6,13 @@
 # not listed: the CALL lines (sprint 88). Sprint 86 (controller decisions 205, 206) adds the
 # [resolution] section, the IMPORTS edges ts-path writes, checked by packages/engine/src/
 # engine-resolve.test.ts. It is not an expected.tsv: the resolver harness's oracle is basedpyright,
-# which answers Python only, so this is not a harness fixture. src/config.ts imports a package
-# (`node:fs`) and a non-code file (`./defaults.json`): no resolver handles either, so neither writes
-# an edge (unresolved `no-resolver`). Sprint 85 (U6b.1b, controller decision 203): each import
+# which answers Python only, so this is not a harness fixture. src/config.ts imports a Node.js
+# built-in (`node:fs`: external, reason builtin, no edge; sprint 87 part 2, decision 214 (d)) and a
+# non-code file (`./defaults.json`: unresolved `no-resolver`, decision 206.2). Sprint 87 part 2
+# (decision 214 (b), (c)): ws/tsconfig.json maps `@/*` to `./src/*`, ws/package.json makes
+# src/services the workspace package @layered/services (its own package.json exports `./*` as
+# `./*.ts`) and imports `#db` as `./src/database/db.ts`, so src/main.ts reaches routes.ts through
+# paths, db.ts through `#db` and item_service.ts through the package: the same edges as before. Sprint 85 (U6b.1b, controller decision 203): each import
 # statement is an IMPORT its MODULE DECLARES, numbered in source order; item_service.ts's
 # `import type` is is_type_only; each imports one or more names, so none has an alias.
 # Sprint 86c (U6b.1c; owner decisions 208, 209a; controller decision 211): `interface Row`, `enum
@@ -129,9 +133,9 @@ HAS_PARAM file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:PARAM:ro
 SOURCE_FILE file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts
 
 MODULE file:src/main.ts:MODULE:$root name=src/main range=1:0-14:0
-IMPORT file:src/main.ts:IMPORT:$root:0 source_text=./api/routes imported_names=[ItemAPI,route] alias=null is_type_only=false range=1:0-1:46
-IMPORT file:src/main.ts:IMPORT:$root:1 source_text=./database/db imported_names=[Database] alias=null is_type_only=false range=2:0-2:41
-IMPORT file:src/main.ts:IMPORT:$root:2 source_text=./services/item_service imported_names=[ItemService] alias=null is_type_only=false range=3:0-3:54
+IMPORT file:src/main.ts:IMPORT:$root:0 source_text=@/api/routes imported_names=[ItemAPI,route] alias=null is_type_only=false range=1:0-1:46
+IMPORT file:src/main.ts:IMPORT:$root:1 source_text=#db imported_names=[Database] alias=null is_type_only=false range=2:0-2:31
+IMPORT file:src/main.ts:IMPORT:$root:2 source_text=@layered/services/item_service imported_names=[ItemService] alias=null is_type_only=false range=3:0-3:61
 DECLARES file:src/main.ts:MODULE:$root -> file:src/main.ts:IMPORT:$root:0
 DECLARES file:src/main.ts:MODULE:$root -> file:src/main.ts:IMPORT:$root:1
 DECLARES file:src/main.ts:MODULE:$root -> file:src/main.ts:IMPORT:$root:2

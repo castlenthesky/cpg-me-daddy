@@ -366,12 +366,14 @@ describe("index writes ts-path's IMPORTS edges (controller decision 205)", () =>
     );
     const { memory } = await indexed(join(TS_LAYERED, 'ws'));
     expect(importsOnly(await resolutionLines(memory))).toEqual(LAYERED_IMPORTS);
-    // `node:fs` and `./defaults.json`: no resolver handles either (no-resolver, no module).
+    // Sprint 87 part 2 (decision 214 (d)): `node:fs` is a Node.js built-in, external with reason
+    // builtin and no edge; `./defaults.json` is non-code, which no resolver handles (no-resolver).
     // limits.ts's third name, `Mode`, is a value and a type in db.ts: two fqns, refused
     // (no-definition, its module found, decision 193); its other three names wrote edges ('').
-    // item_service.ts's `import type { Row }` wrote its edge, so it carries nothing.
+    // item_service.ts's `import type { Row }` wrote its edge, so it carries nothing. main.ts now
+    // reaches its three modules through tsconfig paths, a `#` import and a workspace package.
     expect((await carrierLines(memory)).filter((l) => l.includes(':IMPORT:'))).toEqual([
-      'file:src/config.ts:IMPORT:$root:0 ["unresolved"] ["no-resolver"] [""]',
+      'file:src/config.ts:IMPORT:$root:0 ["external"] ["builtin"] [""]',
       'file:src/config.ts:IMPORT:$root:1 ["unresolved"] ["no-resolver"] [""]',
       'file:src/services/limits.ts:IMPORT:$root:0 ["","","unresolved",""] ["","","no-definition",""] ["","","src/database/db.ts",""]',
     ]);
@@ -1518,7 +1520,9 @@ describe('watch: a configuration change re-resolves on the same batch (sprint 87
 // ── round two: the cross-model review's named defects (r2-N is the review's finding N) ──
 
 describe('round two: index (sprint 87, decision 214 (a))', () => {
-  it('r2-21: part 1 changes no answer: the same sources resolve alike with or without configuration', async () => {
+  // Reworked in sprint 87 part 2's RED: part 1's neutrality guard becomes part 2's claim, that the
+  // configuration now decides the answer (paths, rule 2) and its absence is no-resolver (rule 6).
+  it('r2-21: the same sources resolve through the configuration, and say no-resolver without it', async () => {
     const sources = { 'src/main.ts': "import { a } from '@w/a';\n" };
     const configured = await indexed(
       await tree({
@@ -1530,8 +1534,14 @@ describe('round two: index (sprint 87, decision 214 (a))', () => {
       }),
     );
     const bare = await indexed(await tree(sources));
-    expect(await carrierLines(configured.memory)).toEqual(await carrierLines(bare.memory));
-    expect(await resolutionLines(configured.memory)).toEqual(await resolutionLines(bare.memory));
+    expect(await resolutionLines(configured.memory)).toEqual([
+      'IMPORTS file:src/main.ts:IMPORT:$root:0 -> `packages/a/src/index.ts`/a. status=resolved',
+    ]);
+    expect(await carrierLines(configured.memory)).toEqual([]);
+    expect(await resolutionLines(bare.memory)).toEqual([]);
+    expect(await carrierLines(bare.memory)).toEqual([
+      'file:src/main.ts:IMPORT:$root:0 ["unresolved"] ["no-resolver"] [""]',
+    ]);
   });
 
   it('r2-26: the configuration warnings come before a resolve-pass failure', async () => {
@@ -1679,5 +1689,107 @@ describe('post-implementation: the held configuration advances with a successful
     await put(root, { 'src/a.ts': "import { x } from '@/x';\nexport const y = 1;\n" });
     await w.fire('changed', 'src/a.ts');
     expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+  });
+});
+
+// ── Sprint 87 part 2 (U6c.1-ts-config, decision 214 (b)-(f)): the default chain's ts-path reads the
+// configuration the engine hands it. Expected values are ts-path.ts's FIND rules applied by hand. ──
+
+const MAIN_TS = (n: number) => `file:src/main.ts:IMPORT:$root:${String(n)}`;
+/** src/main.ts's first import resolved to `x()` in `file`. */
+const edgeTo = (file: string) => `IMPORTS ${MAIN_TS(0)} -> \`${file}\`/x(). status=resolved`;
+
+describe('index: ts-path answers non-relative specifiers from the configuration (sprint 87 part 2)', () => {
+  it('paths, a workspace package, a # import, a package and a built-in; verify passes and counts them', async () => {
+    const root = await tree({
+      'package.json': j({
+        name: 'app',
+        workspaces: ['packages/*'],
+        imports: { '#util': './src/util.ts' },
+      }),
+      'tsconfig.json': j({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }),
+      'packages/ui/package.json': j({ name: '@w/ui', exports: { '.': './src/index.ts' } }),
+      'packages/ui/src/index.ts': 'export function Button() {}\n',
+      'src/util.ts': 'export const util = 1;\n',
+      'src/lib/date.ts': 'export function format() {}\n',
+      'src/main.ts': [
+        "import { format } from '@/lib/date';",
+        "import { Button } from '@w/ui';",
+        "import { util } from '#util';",
+        "import { useState } from 'react';",
+        "import { readFile } from 'node:fs';",
+        "import { gone } from '@/missing';",
+        '',
+      ].join('\n'),
+    });
+    const built = await indexed(root);
+    expect(await resolutionLines(built.memory)).toEqual([
+      `IMPORTS ${MAIN_TS(0)} -> \`src/lib/date.ts\`/format(). status=resolved`,
+      `IMPORTS ${MAIN_TS(1)} -> \`packages/ui/src/index.ts\`/Button(). status=resolved`,
+      `IMPORTS ${MAIN_TS(2)} -> \`src/util.ts\`/util. status=resolved`,
+    ]);
+    // external writes no edge and names no module; a paths match with no target is not found.
+    expect(await carrierLines(built.memory)).toEqual([
+      `${MAIN_TS(3)} ["external"] [""] [""]`,
+      `${MAIN_TS(4)} ["external"] ["builtin"] [""]`,
+      `${MAIN_TS(5)} ["unresolved"] ["module-not-found"] [""]`,
+    ]);
+    const { identity, health } = await checks(built, root);
+    expect([identity.state, health.state]).toEqual(['pass', 'pass']);
+    expect(health.detail).toMatch(
+      /^import 6 sites, unresolved 16\.7% \(resolved 3, external 2, unresolved 1\); edges CALLS 0, IMPORTS 3, INHERITS_FROM 0; droppedNoSymbol 2;/,
+    );
+  });
+});
+
+describe("watch: a configuration change moves ts-path's answers on the same batch (sprint 87 part 2, decision 214 (f))", () => {
+  it('editing paths moves the edge; a tsconfig that fails to parse makes it no-resolver, never stale', async () => {
+    const root = await tree({
+      'tsconfig.json': j({ compilerOptions: { paths: { '@/*': ['./a/*'] } } }),
+      'a/x.ts': 'export function x() {}\n',
+      'b/x.ts': 'export function x() {}\n',
+      'src/main.ts': "import { x } from '@/x';\n",
+    });
+    const w = await watching(root);
+    expect(await resolutionLines(w.memory)).toEqual([edgeTo('a/x.ts')]);
+
+    await put(root, { 'tsconfig.json': j({ compilerOptions: { paths: { '@/*': ['./b/*'] } } }) });
+    let batch = await w.fire('changed', 'tsconfig.json');
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/main.ts']);
+    expect(await resolutionLines(w.memory)).toEqual([edgeTo('b/x.ts')]);
+
+    await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
+    batch = await w.fire('changed', 'tsconfig.json');
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/main.ts']);
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await carrierLines(w.memory)).toEqual([
+      `${MAIN_TS(0)} ["unresolved"] ["no-resolver"] [""]`,
+    ]);
+  });
+
+  it("editing a workspace package's exports re-resolves its importer; a target not indexed is not found", async () => {
+    const ui = (target: string) => j({ name: '@w/ui', exports: target });
+    const root = await tree({
+      'package.json': j({ workspaces: ['packages/*'] }),
+      'packages/ui/package.json': ui('./src/a.ts'),
+      'packages/ui/src/a.ts': 'export function x() {}\n',
+      'packages/ui/src/b.ts': 'export function x() {}\n',
+      'src/main.ts': "import { x } from '@w/ui';\n",
+    });
+    const w = await watching(root);
+    expect(await resolutionLines(w.memory)).toEqual([edgeTo('packages/ui/src/a.ts')]);
+
+    await put(root, { 'packages/ui/package.json': ui('./src/b.ts') });
+    let batch = await w.fire('changed', 'packages/ui/package.json');
+    expect(deltaLines(batch)).toEqual(['filesystem packages/ui/package.json', 'code src/main.ts']);
+    expect(await resolutionLines(w.memory)).toEqual([edgeTo('packages/ui/src/b.ts')]);
+
+    await put(root, { 'packages/ui/package.json': ui('./src/none.ts') });
+    batch = await w.fire('changed', 'packages/ui/package.json');
+    expect(deltaLines(batch)).toEqual(['filesystem packages/ui/package.json', 'code src/main.ts']);
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await carrierLines(w.memory)).toEqual([
+      `${MAIN_TS(0)} ["unresolved"] ["module-not-found"] [""]`,
+    ]);
   });
 });

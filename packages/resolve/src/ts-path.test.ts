@@ -11,6 +11,12 @@ import type {
   ResolveContext,
 } from './contract';
 import { TsPathResolver } from './ts-path';
+import type {
+  PackageJsonFields,
+  TsConfigSettings,
+  TsConfigUnknown,
+  TsProjectConfig,
+} from './ts-project';
 
 /** One indexed file of the hand-built lookup. */
 interface FileSpec {
@@ -1144,5 +1150,753 @@ describe('TsPathResolver: review round two', () => {
       [C]: { exports: '' },
     };
     expect(await nameIn(files, 'ns')).toBe(no('module-binding', A));
+  });
+});
+
+// ── Sprint 87 part 2 (U6c.1-ts-config, controller decision 214 (b)-(e)): non-relative specifiers,
+// answered from the TsProjectConfig the options carry. Every expected value is FIND's rules 1-8,
+// PACKAGE, ENTRY, TARGET, FILE and AT as ts-path.ts's doc comment states them. A table row is
+// `<specifier> <answer>`: EXT, BUILTIN, BARE (no-resolver), MISSING (module-not-found, no module),
+// or the file that answers, resolved to its `x`. ──
+
+const UNKNOWN: TsConfigUnknown = { kind: 'unknown', reason: 'unread' };
+
+/** The configuration, by directory; packages default to a root package.json, workspace to none. */
+interface ProjectSpec {
+  readonly tsconfigs?: Readonly<Record<string, TsConfigSettings | TsConfigUnknown>>;
+  readonly packages?: Readonly<Record<string, PackageJsonFields | TsConfigUnknown>>;
+  readonly workspace?: Readonly<Record<string, string>> | 'unknown';
+}
+
+const projectOf = (spec: ProjectSpec): TsProjectConfig => ({
+  tsconfigs: new Map(Object.entries(spec.tsconfigs ?? {})),
+  packageJsons: new Map(Object.entries(spec.packages ?? { '': { kind: 'package' } })),
+  workspacePackages:
+    spec.workspace === 'unknown' ? UNKNOWN : new Map(Object.entries(spec.workspace ?? {})),
+});
+
+/** A tsconfig whose `paths` (key order kept) resolve against `base`; `baseUrl` when given. */
+const tsconfig = (
+  paths?: Readonly<Record<string, readonly string[]>>,
+  base = '',
+  baseUrl?: string,
+): TsConfigSettings => ({
+  kind: 'tsconfig',
+  ...(baseUrl === undefined ? {} : { baseUrl }),
+  ...(paths === undefined
+    ? {}
+    : {
+        paths: {
+          base,
+          entries: Object.entries(paths).map(([pattern, substitutions]) => ({
+            pattern,
+            substitutions,
+          })),
+        },
+      }),
+});
+
+const pkg = (fields: Omit<PackageJsonFields, 'kind'> = {}): PackageJsonFields => ({
+  kind: 'package',
+  ...fields,
+});
+
+/** A workspace of packages `name` -> `pkgs/<name>` with these fields, and a root package.json. */
+const workspaceOf = (
+  fields: Readonly<Record<string, Omit<PackageJsonFields, 'kind'>>>,
+): ProjectSpec => ({
+  packages: {
+    '': pkg(),
+    ...Object.fromEntries(
+      Object.entries(fields).map(([name, f]) => [`pkgs/${name}`, pkg({ name, ...f })]),
+    ),
+  },
+  workspace: Object.fromEntries(Object.keys(fields).map((name) => [name, `pkgs/${name}`])),
+});
+
+/** A module exporting `x`, an exported definer. */
+const X: FileSpec = { defs: 'x', exports: 'x' };
+/** MAIN plus each space-separated path (after `prefix`), every one exporting `x`. */
+const withX = (paths: string, prefix = ''): Files => ({
+  [MAIN]: {},
+  ...Object.fromEntries(
+    paths
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((p) => [`${prefix}${p}`, X]),
+  ),
+});
+
+/** The answer to `import { x } from S` for each specifier S, from `from`, under the configuration. */
+async function each(
+  files: Files,
+  spec: ProjectSpec,
+  specifiers: readonly string[],
+  from = MAIN,
+): Promise<string[]> {
+  const resolver = new TsPathResolver({ tsProject: projectOf(spec) });
+  await resolver.open({ rootPath: '/ws', definitions: lookup({ [from]: {}, ...files }) });
+  const refs = specifiers.map((s, n) => importSite(from, imp(s, 'x'), n));
+  return (await resolver.resolve(wsPath(from), refs)).resolutions.map(line);
+}
+
+/** The answer to one import site of MAIN binding `binding`, under the configuration. */
+async function answerIn(
+  files: Files,
+  spec: ProjectSpec,
+  binding: ImportBindingRef,
+): Promise<string> {
+  const resolver = new TsPathResolver({ tsProject: projectOf(spec) });
+  await resolver.open({ rootPath: '/ws', definitions: lookup(files) });
+  const { resolutions } = await resolver.resolve(wsPath(MAIN), [importSite(MAIN, binding)]);
+  return resolutions.map(line).join(' | ');
+}
+
+const EXT = 'external - - - 0.6 -';
+const BUILTIN = 'external builtin - - 0.6 -';
+const WANT: Readonly<Record<string, string>> = {
+  EXT,
+  BUILTIN,
+  BARE: no('no-resolver'),
+  MISSING: no('module-not-found'),
+};
+
+/** `[got, want]` for a table of `<specifier> <answer>` rows asked from `from`. */
+async function table(
+  files: Files,
+  spec: ProjectSpec,
+  rows: string,
+  from = MAIN,
+): Promise<readonly [string[], string[]]> {
+  const parsed = rows
+    .trim()
+    .split('\n')
+    .map((row) => row.trim().split(/\s+/));
+  const got = await each(
+    files,
+    spec,
+    parsed.map(([specifier = '']) => specifier),
+    from,
+  );
+  return [got, parsed.map(([, want = '']) => WANT[want] ?? ok(want, 'x'))];
+}
+
+describe('TsPathResolver: options, BARE and the governing tsconfig (decision 214 (b), (d))', () => {
+  it('no tsProject (no options, or options without it): every non-relative specifier no-resolver', async () => {
+    const refs = ['react', 'node:fs', 'fs', '#a', '@/a'].map((s, n) =>
+      importSite(MAIN, imp(s, 'x'), n),
+    );
+    for (const resolver of [new TsPathResolver(), new TsPathResolver({})]) {
+      // oxlint-disable-next-line no-await-in-loop -- one resolver at a time
+      await resolver.open({ rootPath: '/ws', definitions: lookup(withX('src/a.ts')) });
+      // oxlint-disable-next-line no-await-in-loop -- one resolver at a time
+      const { resolutions } = await resolver.resolve(wsPath(MAIN), refs);
+      expect(resolutions.map(line)).toEqual(refs.map(() => no('no-resolver')));
+    }
+  });
+
+  it('a specifier starting `/` is no-resolver; one holding `\\` is not found', async () => {
+    const spec = { tsconfigs: { '': tsconfig({ '*': ['./*'] }) } };
+    const [got, want] = await table(withX('a.ts'), spec, `/a BARE \n a\\b MISSING`);
+    expect(got).toEqual(want);
+  });
+
+  it('rule 1: an unknown governing tsconfig makes every non-relative specifier no-resolver', async () => {
+    const [got, want] = await table(
+      withX('src/a.ts'),
+      { tsconfigs: { '': UNKNOWN } },
+      `
+      react BARE
+      node:fs BARE
+      fs BARE
+      #a BARE
+      ./a src/a.ts`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it("the governing tsconfig is the file's directory's, else its nearest ancestor's, never a sibling's", async () => {
+    const spec: ProjectSpec = { tsconfigs: { '': tsconfig(), 'apps/web': UNKNOWN } };
+    const from = ['apps/web/main.ts', 'apps/web/src/deep/main.ts', 'apps/web2/main.ts', 'main.ts'];
+    const got = await Promise.all(from.map(async (f) => (await each({}, spec, ['react'], f))[0]));
+    expect(got).toEqual([WANT['BARE'], WANT['BARE'], EXT, EXT]);
+  });
+});
+
+describe('TsPathResolver: rule 2, tsconfig paths (decision 214 (b))', () => {
+  it('an exact pattern first, else the longest text before the `*`, the first on a tie', async () => {
+    const paths = {
+      '*': ['./vendor/*'],
+      '@/*': ['./src/*'],
+      '@/ui/*': ['./ui/*'],
+      '@/a': ['./lib/a'],
+      '@x/*': ['./one/*'],
+      '@x/*z': ['./two/*'],
+    };
+    const files = withX(
+      'src/a.ts lib/a.ts src/b.ts ui/button.ts src/ui/button.ts one/yz.ts two/y.ts',
+    );
+    // `react`: `*` matches it and vendor/react is not indexed: not found, never external.
+    const [got, want] = await table(
+      files,
+      { tsconfigs: { '': tsconfig(paths) } },
+      `
+      @/a lib/a.ts
+      @/b src/b.ts
+      @/ui/button ui/button.ts
+      @x/yz one/yz.ts
+      react MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('the text after the `*` must end the specifier, and the two parts never overlap', async () => {
+    const paths = { 'a*a': ['./aa/*'], '*.svc': ['./services/*'] };
+    // `a` would need its two `a`s to overlap: no pattern matches, so it is a package.
+    const [got, want] = await table(
+      withX('aa/b.ts aa/index.ts services/item.ts'),
+      { tsconfigs: { '': tsconfig(paths) } },
+      `
+      aba aa/b.ts
+      a EXT
+      item.svc services/item.ts
+      item.svcx EXT`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('substitutions in order: the first that is not "not found" answers; NON-CODE stops; none: not found', async () => {
+    const paths = { '@/*': ['./gen/*', './src/*'] };
+    const [got, want] = await table(
+      withX('src/x.ts gen/y.ts src/y.ts'),
+      { tsconfigs: { '': tsconfig(paths) } },
+      `
+      @/x src/x.ts
+      @/y gen/y.ts
+      @/z MISSING
+      @/logo.svg BARE`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it("substitutions resolve against paths.base (not the tsconfig's directory) by AT's candidates", async () => {
+    const paths = {
+      '@/*': ['./src/*'],
+      '~/*': ['src/*/index'],
+      '@cfg': ['./config/main'],
+      '^/*': ['../../../../*'],
+    };
+    const files = withX(
+      'root/src/a.ts root/src/dir/index.ts root/src/b/index.ts root/config/main.ts src/a.ts',
+      'apps/web/',
+    );
+    // `^/q`: four `..` above apps/web/root's three segments: no candidate.
+    const spec = { tsconfigs: { 'apps/web': tsconfig(paths, 'apps/web/root') } };
+    const [got, want] = await table(
+      { ...files, ...withX('q.ts') },
+      spec,
+      `
+      @/a apps/web/root/src/a.ts
+      @/dir apps/web/root/src/dir/index.ts
+      ~/b apps/web/root/src/b/index.ts
+      @cfg apps/web/root/config/main.ts
+      ^/q MISSING`,
+      'apps/web/main.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('a paths match with no target is not found: no baseUrl, no workspace package, no external after it', async () => {
+    const spec: ProjectSpec = {
+      tsconfigs: { '': tsconfig({ '@w/*': ['./nowhere/*'], 'node:*': ['./shims/*'] }, '', '') },
+      packages: { '': pkg(), 'packages/a': pkg({ name: '@w/a' }) },
+      workspace: { '@w/a': 'packages/a' },
+    };
+    const [got, want] = await table(
+      withX('@w/a.ts packages/a/index.ts'),
+      spec,
+      `@w/a MISSING \n node:fs MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+});
+
+describe('TsPathResolver: rule 3, baseUrl', () => {
+  it('a candidate under baseUrl answers; none falls through to the later rules', async () => {
+    const spec: ProjectSpec = { tsconfigs: { '': tsconfig({ '@/*': ['./lib/*'] }, 'src', 'src') } };
+    const [got, want] = await table(
+      withX('src/utils/date.ts src/@/x.ts src/lib/y.ts'),
+      spec,
+      `
+      utils/date src/utils/date.ts
+      react EXT
+      node:fs BUILTIN
+      @/y src/lib/y.ts
+      @/x MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+});
+
+describe('TsPathResolver: rule 4, `#` imports through the nearest package.json (decision 214 (c))', () => {
+  it("the importing file's nearest package.json's `imports`: exact keys, patterns, conditions", async () => {
+    const imports = {
+      '#cn': './src/cn.ts',
+      '#ds/*': './src/components/*/index.ts',
+      '#*': './src/*.tsx',
+      '#dep': 'lodash',
+      '#up': '../x.ts',
+      '#abs': '/x.ts',
+      '#c': { node: './n.ts', import: './i.ts' },
+    };
+    const spec: ProjectSpec = {
+      packages: { '': pkg({ imports: { '#root': './r.ts' } }), 'packages/ui': pkg({ imports }) },
+    };
+    const files = {
+      ...withX('r.ts'),
+      ...withX(
+        'src/cn.ts src/components/button/index.ts src/icon.tsx n.ts i.ts src/root.ts',
+        'packages/ui/',
+      ),
+    };
+    // `#root`: `#*` maps it to src/root.tsx (the root's own `#root` is not this file's scope).
+    // `#dep`: a package target, not read. `#none/x`: `#*`, and src/none/x.tsx is not indexed.
+    const [got, want] = await table(
+      files,
+      spec,
+      `
+      #cn packages/ui/src/cn.ts
+      #ds/button packages/ui/src/components/button/index.ts
+      #icon packages/ui/src/icon.tsx
+      #root MISSING
+      #dep BARE
+      #up MISSING
+      #abs MISSING
+      #c packages/ui/i.ts
+      #none/x MISSING`,
+      'packages/ui/src/a.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('no package.json, `imports` absent or not an object: not found; an unknown scope: no-resolver', async () => {
+    const got = [
+      ...(await each(withX('a.ts'), { packages: {}, workspace: 'unknown' }, ['#a'])),
+      ...(await each(withX('a.ts'), { packages: { '': UNKNOWN } }, ['#a'])),
+    ];
+    for (const imports of [undefined, null, './a.ts', ['./a.ts']]) {
+      const packages = { '': imports === undefined ? pkg() : pkg({ imports }) };
+      // oxlint-disable-next-line no-await-in-loop -- one configuration at a time
+      got.push(...(await each(withX('a.ts'), { packages }, ['#a'])));
+    }
+    const { BARE, MISSING } = WANT;
+    expect(got).toEqual([MISSING, BARE, MISSING, MISSING, MISSING, MISSING]);
+  });
+});
+
+describe('TsPathResolver: rules 5 and 7, node: and Node.js built-ins (decision 214 (d))', () => {
+  it('`node:x` and a built-in name are external builtin; a `node:`-only name bare is a package', async () => {
+    const [got, want] = await table(
+      {},
+      {},
+      `
+      node:fs BUILTIN
+      node:test BUILTIN
+      fs BUILTIN
+      fs/promises BUILTIN
+      path BUILTIN
+      worker_threads BUILTIN
+      test EXT`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('`node:` needs only the tsconfig known; a bare built-in also needs the workspace and scope', async () => {
+    const rows = `node:fs BUILTIN \n fs BARE`;
+    const [a, want] = await table({}, { workspace: 'unknown' }, rows);
+    const [b] = await table({}, { packages: { '': UNKNOWN } }, rows);
+    expect([a, b]).toEqual([want, want]);
+  });
+});
+
+describe('TsPathResolver: rule 6, workspace packages and self names (decision 214 (c))', () => {
+  it('NAME is the first part, the first two after `@`; the rest is the subpath', async () => {
+    const spec: ProjectSpec = {
+      packages: {
+        '': pkg(),
+        'packages/p': pkg({ name: '@s/p' }),
+        'packages/q': pkg({ name: 'q' }),
+      },
+      workspace: { '@s/p': 'packages/p', q: 'packages/q' },
+    };
+    const [got, want] = await table(
+      withX('p/index.ts p/sub/x.ts q/y.ts q/index.ts', 'packages/'),
+      spec,
+      `
+      @s/p packages/p/index.ts
+      @s/p/sub/x packages/p/sub/x.ts
+      q/y packages/q/y.ts
+      q packages/q/index.ts
+      @s BARE
+      @s/other EXT
+      qq EXT`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it("a self name reads the importer's own package.json's exports, before the workspace's entry", async () => {
+    const ui = pkg({ name: '@s/ui', exports: { '.': './src/index.ts', './x': './src/x.ts' } });
+    const old = pkg({ name: '@s/ui', main: './old.ts' });
+    const spec: ProjectSpec = {
+      packages: { '': pkg(), 'packages/ui': ui, 'packages/old': old },
+      workspace: { '@s/ui': 'packages/old' },
+    };
+    const files = withX('ui/src/index.ts ui/src/x.ts old/old.ts', 'packages/');
+    const [got, want] = await table(
+      files,
+      spec,
+      `
+      @s/ui packages/ui/src/index.ts
+      @s/ui/x packages/ui/src/x.ts
+      @s/ui/y MISSING`,
+      'packages/ui/src/a.ts',
+    );
+    expect(got).toEqual(want);
+    // From outside the package the workspace's entry answers.
+    expect(await each(files, spec, ['@s/ui'])).toEqual([ok('packages/old/old.ts', 'x')]);
+  });
+
+  it('a self name with no truthy exports, of no workspace package: not found, never external', async () => {
+    for (const fields of [{}, { exports: null }, { exports: '' }]) {
+      const ui = pkg({ name: '@s/ui', main: './m.ts', ...fields });
+      const spec: ProjectSpec = { packages: { '': pkg(), 'packages/ui': ui } };
+      // oxlint-disable-next-line no-await-in-loop -- one configuration at a time
+      const [got, want] = await table(
+        withX('packages/ui/m.ts'),
+        spec,
+        `@s/ui MISSING \n @s/ui/m MISSING`,
+        'packages/ui/src/a.ts',
+      );
+      expect(got).toEqual(want);
+    }
+  });
+
+  it('an unknown scope or workspace map: every package specifier no-resolver', async () => {
+    const files = withX('packages/p/index.ts');
+    const known = { '': pkg(), 'packages/p': pkg({ name: 'p' }) };
+    const rows = `p BARE \n react BARE`;
+    const [a, want] = await table(files, { packages: known, workspace: 'unknown' }, rows);
+    const [b] = await table(
+      files,
+      { packages: { ...known, src: UNKNOWN }, workspace: { p: 'packages/p' } },
+      rows,
+    );
+    expect([a, b]).toEqual([want, want]);
+  });
+});
+
+describe('TsPathResolver: PACKAGE through `exports` (decision 214 (c); handbook, "package.json exports")', () => {
+  it("`.`'s target: a string, an array, a conditions object, a `.` key; mixed keys or `true`: no-resolver", async () => {
+    const spec = workspaceOf({
+      a: { exports: './src/a.ts' },
+      b: { exports: ['./src/b.ts'] },
+      c: { exports: { types: './src/c.ts' } },
+      d: { exports: { '.': './src/d.ts', './other': './src/o.ts' } },
+      e: { exports: { '.': './src/e.ts', types: './src/e.ts' } },
+      f: { exports: true, main: './src/f.ts' },
+    });
+    // `a/sub`: a string `exports` names `.` alone.
+    const [got, want] = await table(
+      withX('a/src/a.ts b/src/b.ts c/src/c.ts d/src/d.ts e/src/e.ts f/src/f.ts a/sub.ts', 'pkgs/'),
+      spec,
+      `
+      a pkgs/a/src/a.ts
+      b pkgs/b/src/b.ts
+      c pkgs/c/src/c.ts
+      d pkgs/d/src/d.ts
+      e BARE
+      f BARE
+      a/sub MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('conditions in key order (types, import, default only); an unindexed or null target falls through', async () => {
+    const spec = workspaceOf({
+      k1: { exports: { import: './src/i.ts', types: './src/t.ts' } },
+      k2: { exports: { require: './src/r.ts', node: './src/n.ts', default: './src/d.ts' } },
+      k3: { exports: { types: './dist/index.d.ts', import: './src/index.ts' } },
+      k4: { exports: { types: null, default: './src/d.ts' } },
+      k5: { exports: { types: { browser: './src/b.ts', import: './src/nested.ts' } } },
+      k6: { exports: { browser: './src/b.ts', node: './src/n.ts' } },
+      k7: { exports: ['./src/gone.ts', './src/second.ts'] },
+    });
+    const files = withX(
+      'k1/src/i.ts k1/src/t.ts k2/src/r.ts k2/src/n.ts k2/src/d.ts k3/src/index.ts k4/src/d.ts k5/src/b.ts k5/src/nested.ts k6/src/b.ts k6/src/n.ts k7/src/second.ts',
+      'pkgs/',
+    );
+    const [got, want] = await table(
+      files,
+      spec,
+      `
+      k1 pkgs/k1/src/i.ts
+      k2 pkgs/k2/src/d.ts
+      k3 pkgs/k3/src/index.ts
+      k4 pkgs/k4/src/d.ts
+      k5 pkgs/k5/src/nested.ts
+      k6 MISSING
+      k7 pkgs/k7/src/second.ts`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it("subpaths: an exact key, else Node.js's pattern order; a folder key is not read; every `*` replaced", async () => {
+    const spec = workspaceOf({
+      ds: {
+        exports: {
+          './tokens': './src/tokens/index.ts',
+          './*': './src/components/*/index.ts',
+          './tokens/*': './src/tokens/*.ts',
+          './*.js': './src/js/*.ts',
+          './a/b/': './src/ab/',
+          './deep/*': './src/*/*.ts',
+        },
+      },
+    });
+    const files = withX(
+      'tokens/index.ts components/button/index.ts tokens/color.ts js/util.ts components/util.js/index.ts x/x.ts ab/c.ts',
+      'pkgs/ds/src/',
+    );
+    // `ds/util.js`: `./*` and `./*.js` tie on `./*`, and the longer key is first. `ds/a/b/c`: the
+    // folder key `./a/b/` (6 long) outranks `./*` (3), and is not read. `ds`: no `.` key.
+    const [got, want] = await table(
+      files,
+      spec,
+      `
+      ds/tokens pkgs/ds/src/tokens/index.ts
+      ds/button pkgs/ds/src/components/button/index.ts
+      ds/tokens/color pkgs/ds/src/tokens/color.ts
+      ds/util.js pkgs/ds/src/js/util.ts
+      ds/a/b/c BARE
+      ds/deep/x pkgs/ds/src/x/x.ts
+      ds MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('a target that does not start `./`, or that leaves the package, is not found', async () => {
+    const spec = workspaceOf({
+      g: {
+        exports: {
+          './a': 'src/a.ts',
+          './b': '../b.ts',
+          './c': './src/../c.ts',
+          './d': './node_modules/d.ts',
+          './e': './src/./e.ts',
+          './*': './src/*.ts',
+        },
+      },
+    });
+    const files = withX(
+      'g/src/a.ts b.ts g/c.ts g/node_modules/d.ts g/src/e.ts g/src/ok.ts g/secret.ts secret.ts',
+      'pkgs/',
+    );
+    const [got, want] = await table(
+      files,
+      spec,
+      `
+      g/a MISSING
+      g/b MISSING
+      g/c MISSING
+      g/d MISSING
+      g/e MISSING
+      g/ok pkgs/g/src/ok.ts
+      g/../secret MISSING
+      g/x/../../secret MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('FILE: a TypeScript extension names that file alone; `.js` maps; no extension or a non-code one does not', async () => {
+    const spec = workspaceOf({
+      f: {
+        exports: {
+          './ts': './src/a.ts',
+          './js': './src/b.js',
+          './mjs': './src/m.mjs',
+          './none': './src/c',
+          './css': './src/s.css',
+          './dts': './src/t.d.ts',
+          './json': './data.json',
+        },
+      },
+    });
+    // `f/json`: `.json` maps to `.d.json.ts`, not indexed: NON-CODE.
+    const [got, want] = await table(
+      withX('src/a.tsx src/b.ts src/m.mts src/c.ts src/t.d.ts data.json', 'pkgs/f/'),
+      spec,
+      `
+      f/ts MISSING
+      f/js pkgs/f/src/b.ts
+      f/mjs pkgs/f/src/m.mts
+      f/none MISSING
+      f/css BARE
+      f/dts pkgs/f/src/t.d.ts
+      f/json BARE`,
+    );
+    expect(got).toEqual(want);
+  });
+});
+
+describe('TsPathResolver: PACKAGE without `exports`', () => {
+  it('`.`: the first of typings, types and main it has, else index; a subpath through AT', async () => {
+    const spec: ProjectSpec = {
+      packages: {
+        '': pkg(),
+        p1: pkg({ name: 'p1', typings: './a.ts', types: './b.ts', main: './c.ts' }),
+        p2: pkg({ name: 'p2', types: './missing.ts', main: './c.ts' }),
+        p3: pkg({ name: 'p3', main: './lib' }),
+        p4: pkg({ name: 'p4', exports: null, types: './t.ts' }),
+        p5: pkg({ name: 'p5', main: './dist/index.js' }),
+        p7: UNKNOWN,
+      },
+      workspace: { p1: 'p1', p2: 'p2', p3: 'p3', p4: 'p4', p5: 'p5', p6: 'p6', p7: 'p7' },
+    };
+    const files = withX(
+      'p1/a.ts p1/b.ts p1/c.ts p1/index.ts p2/c.ts p2/index.ts p3/lib/index.ts p3/index.ts p4/t.ts p5/src/index.ts p5/x/y.ts p5/x/index.ts p6/index.ts p7/index.ts',
+    );
+    // p2: only the first field present is read, then index. p6 has no package.json entry, p7 an
+    // unknown one: no-resolver.
+    const [got, want] = await table(
+      files,
+      spec,
+      `
+      p1 p1/a.ts
+      p2 p2/index.ts
+      p3 p3/lib/index.ts
+      p4 p4/t.ts
+      p5 MISSING
+      p5/x/y p5/x/y.ts
+      p5/x p5/x/index.ts
+      p6 BARE
+      p7 BARE`,
+    );
+    expect(got).toEqual(want);
+  });
+});
+
+describe('TsPathResolver: rule 8, external only when nothing in the workspace could be it (decision 214 (d))', () => {
+  it('an npm package name is external; any other bare name is no-resolver', async () => {
+    const [got, want] = await table(
+      {},
+      {},
+      `
+      react EXT
+      @tanstack/react-query EXT
+      lodash/fp EXT
+      @scope/name/deep EXT
+      a-b.c_d EXT
+      React BARE
+      ~/x BARE
+      @/x BARE
+      _priv BARE
+      .dot BARE`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('a walked node_modules makes no package external; built-ins stay builtin (C-RESOLVE may_not)', async () => {
+    const spec: ProjectSpec = {
+      packages: { '': pkg(), 'node_modules/react': pkg({ name: 'react' }) },
+    };
+    const [got, want] = await table({}, spec, `react BARE \n lodash BARE \n fs BUILTIN`);
+    expect(got).toEqual(want);
+  });
+
+  it('a name any package.json installs from a local directory is never external', async () => {
+    const packages = {
+      '': pkg({ localDependencies: ['@x/local'] }),
+      tools: pkg({ localDependencies: ['tool-lib'] }),
+    };
+    const [got, want] = await table(
+      {},
+      { packages },
+      `
+      @x/local BARE
+      @x/local/sub BARE
+      tool-lib BARE
+      react EXT`,
+    );
+    expect(got).toEqual(want);
+  });
+});
+
+describe('TsPathResolver: names through packages (decision 214 (e))', () => {
+  it('a name re-exported from a package is external at any hop, with no module', async () => {
+    const files: Files = {
+      [MAIN]: {},
+      'src/m.ts': {
+        exports: 'Y=Z',
+        imports: [rex('lucide-react', 'X'), imp('lucide-react', 'Z'), rex('node:fs', 'readFile')],
+      },
+    };
+    const got = await Promise.all(
+      ['X', 'Y', 'readFile'].map(async (name) => answerIn(files, {}, imp('./m', name))),
+    );
+    expect(got).toEqual([EXT, EXT, BUILTIN]);
+  });
+
+  it('`export * from` a workspace package follows into it; an unknown name says so with the first module', async () => {
+    const tokens = pkg({ name: '@s/tokens', exports: { '.': './src/index.ts' } });
+    const spec: ProjectSpec = {
+      packages: { '': pkg(), 'packages/tokens': tokens },
+      workspace: { '@s/tokens': 'packages/tokens' },
+    };
+    const files: Files = {
+      [MAIN]: {},
+      'src/tokens.ts': { exports: '', imports: [star('@s/tokens')] },
+      'src/icons.ts': { exports: '', imports: [star('lucide-react')] },
+      'packages/tokens/src/index.ts': { defs: 'color', exports: 'color' },
+    };
+    const asked = [
+      imp('./tokens', 'color'),
+      imp('./tokens', 'size'),
+      imp('@s/tokens', 'size'),
+      imp('./icons', 'Plus'),
+    ];
+    // `./icons`: a star into a package outside the graph cannot be read: no-definition, as before.
+    expect(await Promise.all(asked.map(async (b) => answerIn(files, spec, b)))).toEqual([
+      ok('packages/tokens/src/index.ts', 'color'),
+      no('name-not-exported', 'src/tokens.ts'),
+      no('name-not-exported', 'packages/tokens/src/index.ts'),
+      no('no-definition', 'src/icons.ts'),
+    ]);
+  });
+
+  it("a binding met in another file is found by that file's own configuration", async () => {
+    const spec: ProjectSpec = {
+      tsconfigs: {
+        '': tsconfig({ '@/*': ['./src/*'] }),
+        'packages/ui': tsconfig({ '@/*': ['./lib/*'] }, 'packages/ui'),
+      },
+      packages: {
+        '': pkg({ imports: { '#cn': './src/root-cn.ts' } }),
+        'packages/ui': pkg({ name: 'ui', imports: { '#cn': './src/cn.ts' } }),
+      },
+      workspace: { ui: 'packages/ui' },
+    };
+    const files: Files = {
+      [MAIN]: {},
+      'packages/ui/index.ts': { exports: '', imports: [rex('#cn', 'cn'), rex('@/f', 'f')] },
+      'packages/ui/src/cn.ts': { defs: 'cn', exports: 'cn' },
+      'src/root-cn.ts': { defs: 'cn', exports: 'cn' },
+      'packages/ui/lib/f.ts': { defs: 'f', exports: 'f' },
+      'src/f.ts': { defs: 'f', exports: 'f' },
+    };
+    const got = [
+      await answerIn(files, spec, imp('ui', 'cn')),
+      await answerIn(files, spec, imp('ui', 'f')),
+    ];
+    expect(got).toEqual([ok('packages/ui/src/cn.ts', 'cn'), ok('packages/ui/lib/f.ts', 'f')]);
   });
 });
