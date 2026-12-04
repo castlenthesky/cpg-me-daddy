@@ -408,7 +408,7 @@ contracts:
       - { id: I10, class: R+T, text: "no edge endpoint names another file's path; cross-file travels through SYMBOL only (L-03)" }
       - { id: I11, class: R+T, text: "CALLS/IMPORTS carry status; resolved only for a same-file target; external only from the adapter's builtin table; no bare-name SYMBOL is minted for what was not attributed" }
       - { id: I12, class: R+T, text: "every ref site that produced no edge carries a ResolutionReason; receiver sites are emitted even though v1 answers none (declined receiver-unknown) so the 59.3% gap is COUNTED" }
-      - { id: I13, class: C+T, text: "CoverageManifest is total over 14 labels and 15 edge types; silence is unrepresentable (the IMPORT-declared-never-emitted defect: 118 statements uncounted)" }
+      - { id: I13, class: C+T, text: "CoverageManifest is total over 18 labels and 21 edge types; silence is unrepresentable (the IMPORT-declared-never-emitted defect: 118 statements uncounted)" }
       - { id: I14, class: T, text: "coverage is honest both ways against the fixture corpus" }
       - { id: I15, class: T, text: "structural density <= 1.5 nodes/LOC (measured 0.361/0.429; per-file vs corpus-level is Q6)" }
       - { id: I16, class: T, text: "expression tier OFF by default; requesting it either fails tier-disabled or actually emits it — accepted-and-silently-does-nothing is forbidden" }

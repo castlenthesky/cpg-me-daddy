@@ -29,6 +29,9 @@ const ENUM_NAMES: ReadonlyMap<readonly string[], string> = new Map<readonly stri
   [enums.METHOD_KIND, 'method_kind'],
   [enums.CALL_KIND, 'call_kind'],
   [enums.EVAL_TYPE_RELATION, 'eval_type_relation'],
+  [enums.CONTROL_STRUCTURE_TYPE, 'control_structure_type'],
+  [enums.STATEMENT_TYPE, 'statement_type'],
+  [enums.CFG_KIND, 'cfg_kind'],
 ]);
 
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_-]*$/;

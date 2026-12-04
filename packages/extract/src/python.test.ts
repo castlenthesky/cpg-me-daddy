@@ -65,7 +65,14 @@ const SYMBOL_FROM = [...DEFINES_FROM, ...CALL_FROM];
 // BMO-134: an IMPORT, and the DECLARES to it, come from the three import statements (python.ts).
 const IMPORT_FROM = ['import_statement', 'import_from_statement', 'future_import_statement'];
 
-// One row per label and edge type: 14 + 15 (I13).
+// The statement tier (decision 220) is Python's from CPG layers phase 2 (controller decision 221).
+const TIER_LATER = {
+  state: LATER,
+  reason: 'statement tier: Python in CPG layers phase 2',
+  trackingId: 'BMO-159',
+};
+
+// One row per label and edge type: 18 + 21 (I13).
 const NODE_ROWS: Record<string, object | typeof LATER> = {
   DIRECTORY: notMine('filesystem-tier'),
   FILE: notMine('filesystem-tier'),
@@ -88,6 +95,10 @@ const NODE_ROWS: Record<string, object | typeof LATER> = {
   TAG: notMine('meta'),
   UNKNOWN: emits('ERROR'),
   META_DATA: notMine('meta'),
+  STATEMENT: TIER_LATER,
+  CONTROL_STRUCTURE: TIER_LATER,
+  RETURN: TIER_LATER,
+  METHOD_RETURN: TIER_LATER,
 };
 const EDGE_ROWS: Record<string, object | typeof LATER> = {
   HAS_ENTRY: notMine('filesystem-tier'),
@@ -106,6 +117,12 @@ const EDGE_ROWS: Record<string, object | typeof LATER> = {
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: emits(...CALL_FROM),
   SOURCE_FILE: notMine('filesystem-tier'),
+  CFG: TIER_LATER,
+  CONTAINS: TIER_LATER,
+  HAS_CALL: TIER_LATER,
+  DOMINATE: TIER_LATER,
+  POST_DOMINATE: TIER_LATER,
+  CDG: TIER_LATER,
 };
 
 /** Rows that differ from the table, as `<key>: <actual>`. */
@@ -128,7 +145,7 @@ function mismatches(
 describe('the python CoverageManifest (I13)', () => {
   const manifest = pythonAdapter.coverage();
 
-  it('is total over the 14 labels and the 15 edge types, and names nothing else', () => {
+  it('is total over the 18 labels and the 21 edge types, and names nothing else', () => {
     expect(Object.keys(manifest.nodes).toSorted()).toEqual(
       NODE_LABELS.map((n) => n.label).toSorted(),
     );
@@ -136,7 +153,7 @@ describe('the python CoverageManifest (I13)', () => {
       EDGE_TYPES.map((e) => e.type).toSorted(),
     );
     expect([Object.keys(manifest.nodes).length, Object.keys(manifest.edges).length]).toEqual([
-      14, 15,
+      18, 21,
     ]);
   });
 

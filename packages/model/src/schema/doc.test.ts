@@ -83,6 +83,10 @@ const ENUM_BY_NAME: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['method_kind', enums.METHOD_KIND],
   ['call_kind', enums.CALL_KIND],
   ['eval_type_relation', enums.EVAL_TYPE_RELATION],
+  // The statement tier (decision 220).
+  ['control_structure_type', enums.CONTROL_STRUCTURE_TYPE],
+  ['statement_type', enums.STATEMENT_TYPE],
+  ['cfg_kind', enums.CFG_KIND],
 ];
 const enumName = (values: readonly string[] | undefined): string | undefined =>
   ENUM_BY_NAME.find(([, v]) => v === values)?.[0];
@@ -556,6 +560,123 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
 
   it('declares eval_type_relation in the hand enums block (INV-RE-10)', () => {
     expect(doc.enums.eval_type_relation.values).toEqual(['receiver-type']);
+  });
+
+  it('declares the statement-tier enums in the hand enums block with the code values (decision 220)', () => {
+    expect([
+      doc.enums.control_structure_type?.values,
+      doc.enums.statement_type?.values,
+      doc.enums.cfg_kind?.values,
+    ]).toEqual([[...enums.CONTROL_STRUCTURE_TYPE], [...enums.STATEMENT_TYPE], [...enums.CFG_KIND]]);
+    expect(enums.CFG_KIND.length).toBeGreaterThan(0);
+  });
+
+  it('meta carries the code version, the code counts and a history entry for it', () => {
+    expect([
+      doc.meta.version,
+      doc.meta.counts.node_labels,
+      doc.meta.counts.edge_types,
+      doc.meta.counts.edge_types_reserved,
+      doc.meta.version_history.at(-1)?.version,
+    ]).toEqual([5, 18, 21, 1, 5]);
+    expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
+      CPG_SCHEMA.version,
+      NODE_LABELS.length,
+      EDGE_TYPES.length,
+    ]);
+    expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
+  });
+
+  // Review r1: the rows' verdicts and Joern names, from the design note's tables (decision 220).
+  it("the statement tier's Joern rows give each verdict and Joern name (decision 220)", () => {
+    const row = (kind: 'nodes' | 'edges', name: string) => {
+      const r = doc.joern_alignment[kind][name] ?? {};
+      return [r.verdict, r.joern_name];
+    };
+    expect({
+      STATEMENT: row('nodes', 'STATEMENT'),
+      CONTROL_STRUCTURE: row('nodes', 'CONTROL_STRUCTURE'),
+      RETURN: row('nodes', 'RETURN'),
+      METHOD_RETURN: row('nodes', 'METHOD_RETURN'),
+      CFG: row('edges', 'CFG'),
+      CONTAINS: row('edges', 'CONTAINS'),
+      HAS_CALL: row('edges', 'HAS_CALL'),
+      DOMINATE: row('edges', 'DOMINATE'),
+      POST_DOMINATE: row('edges', 'POST_DOMINATE'),
+      CDG: row('edges', 'CDG'),
+    }).toEqual({
+      STATEMENT: ['extend', undefined],
+      CONTROL_STRUCTURE: ['adopt_as_is', 'CONTROL_STRUCTURE'],
+      RETURN: ['adopt_as_is', 'RETURN'],
+      METHOD_RETURN: ['adopt_as_is', 'METHOD_RETURN'],
+      CFG: ['extend', 'CFG'],
+      CONTAINS: ['adopt_as_is', 'CONTAINS'],
+      HAS_CALL: ['extend', 'AST'],
+      DOMINATE: ['adopt_as_is', 'DOMINATE'],
+      POST_DOMINATE: ['adopt_as_is', 'POST_DOMINATE'],
+      CDG: ['adopt_as_is', 'CDG'],
+    });
+    expect(doc.joern_alignment.nodes.STATEMENT?.divergence_class).toBe('gap-fill');
+  });
+
+  it('rejected_from_joern names no shipped label or edge type; METHOD_RETURN left it (decision 220)', () => {
+    const shipped = new Set<string>([
+      ...NODE_LABELS.map((n) => n.label),
+      ...EDGE_TYPES.map((e) => e.type),
+    ]);
+    const rejected: string[] = doc.rejected_from_joern.groups.flatMap(
+      (g: { names: string[] }) => g.names,
+    );
+    expect(rejected.filter((n) => shipped.has(n))).toEqual([]);
+    expect(rejected).not.toContain('METHOD_RETURN');
+  });
+
+  // Decision 220: admitting the statement tier narrows the reserved names to what stays reserved
+  // (JUMP_TARGET until TypeScript's phase, BLOCK and the AST sub-edges with the expression tier), and
+  // CONTAINS leaves permanent_unclaimed because it now carries the meaning it was held for.
+  it('reserved_names holds no shipped name and keeps exactly what stays reserved (decision 220)', () => {
+    const r = doc.reserved_names;
+    const shipped = new Set<string>([
+      ...NODE_LABELS.map((n) => n.label),
+      ...EDGE_TYPES.map((e) => e.type),
+    ]);
+    const named: string[] = [
+      ...r.permanent_unclaimed,
+      ...r.deferred_tier_joern_spelling.nodes,
+      ...r.deferred_tier_joern_spelling.edges,
+      ...r.v2_candidates_not_rejected.nodes,
+      ...r.v2_candidates_not_rejected.edges,
+    ];
+    expect(named.filter((n) => shipped.has(n.split(' ')[0] ?? n))).toEqual([]);
+    expect(r.permanent_unclaimed).toEqual([]);
+    expect(r.deferred_tier_joern_spelling.nodes).toEqual([
+      'BLOCK',
+      'JUMP_TARGET',
+      'JUMP_LABEL',
+      'IDENTIFIER',
+      'LITERAL',
+      'FIELD_IDENTIFIER',
+      'LOCAL',
+      'METHOD_REF',
+      'TYPE_REF',
+      'ARRAY_INITIALIZER',
+      'COMMENT',
+      'FINDING',
+      'KEY_VALUE_PAIR',
+      'TAG_NODE_PAIR',
+    ]);
+    expect(r.deferred_tier_joern_spelling.edges).toEqual([
+      'CONDITION',
+      'CATCH_BODY',
+      'DO_BODY',
+      'FALSE_BODY',
+      'FINALLY_BODY',
+      'FOR_BODY',
+      'FOR_INIT',
+      'FOR_UPDATE',
+      'TRUE_BODY',
+      'TRY_BODY',
+    ]);
   });
 
   it('documents the id encoding next to the id rule, with DIRECTORY examples (U1.1.3 leftover)', () => {

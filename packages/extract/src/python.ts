@@ -40,6 +40,9 @@ const notMine = (
   owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'meta',
 ): Disposition => Object.freeze({ state: 'not-mine', owner });
 
+const declaredNotEmitted = (reason: string, trackingId: string): Disposition =>
+  Object.freeze({ state: 'declared-not-emitted', reason, trackingId });
+
 const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
   contractVersion: EXTRACT_CONTRACT_VERSION,
   grammarId: 'python',
@@ -74,6 +77,13 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     TAG: notMine('meta'),
     UNKNOWN: emits('ERROR'),
     META_DATA: notMine('meta'),
+    STATEMENT: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
+    CONTROL_STRUCTURE: declaredNotEmitted(
+      'statement tier: Python in CPG layers phase 2',
+      'BMO-159',
+    ),
+    RETURN: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
+    METHOD_RETURN: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
   }),
   edges: Object.freeze({
     HAS_ENTRY: notMine('filesystem-tier'),
@@ -107,6 +117,12 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     DEPENDS_ON: notMine('analysis-pass'),
     REACHING_DEF: emits('call', 'decorator'),
     SOURCE_FILE: notMine('filesystem-tier'),
+    CFG: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
+    CONTAINS: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
+    HAS_CALL: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
+    DOMINATE: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
+    POST_DOMINATE: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
+    CDG: declaredNotEmitted('statement tier: Python in CPG layers phase 2', 'BMO-159'),
   }),
 });
 
@@ -1610,7 +1626,7 @@ function importFallbacks(root: SyntaxNode): readonly ImportFallback[] {
 }
 
 /**
- * Total over the 14 labels and 15 edge types (I13), honest against the ladder both ways (I14). The
+ * Total over the 18 labels and 21 edge types (I13), honest against the ladder both ways (I14). The
  * same frozen object on every call (the nodes and edges records frozen too): compiled in, never
  * configuration.
  */
