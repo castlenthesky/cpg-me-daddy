@@ -185,11 +185,13 @@ export interface RefSite {
    */
   readonly computedReceiver?: true;
   /**
-   * Only on a bare-name `call` site (one name part, no receiver) whose name Python's local-scope rule
-   * binds in an enclosing function scope by a form other than an import alone (controller decision
-   * 147b; Pass B's walkCalls says which): it does not call an outer definition of that name. A
-   * TypeScript call site never carries it (no TypeScript local-scope rule yet, controller decision
-   * 224), so there its absence says nothing.
+   * Only on a `call` site whose name a binding of an enclosing function scope may bind (Pass B's
+   * walkCalls says which): it does not call an outer definition of that name. Python's (controller
+   * decision 147b): a bare-name site (one name part, no receiver) whose name Python's local-scope rule
+   * binds by a form other than an import alone. TypeScript's (controller decisions 232, 234;
+   * `LanguageAdapter.boundLocallyByFirstPart`): any site but a computed receiver's whose FIRST name
+   * part a binding of an enclosing function, block, loop or catch scope may bind (`ns.f()` with `ns` a
+   * parameter), set when unsure. A base site never carries it.
    */
   readonly boundLocally?: true;
   /**
@@ -411,6 +413,12 @@ export interface MethodInfo {
   /** The region Pass B descends for CALLs. Nested named declarations in it are not descended (decision 92). */
   readonly body?: SyntaxNode;
   /**
+   * The names its declaration binds outside its body that are no PARAM, in source order; absent when
+   * none (controller decision 224(c), additive: TypeScript's destructured parameters' names and a
+   * function expression's own name). Pass B adds them to its body region's REACHING_DEF shadow set.
+   */
+  readonly bindsOutsideBody?: readonly string[];
+  /**
    * Set only by an adapter that reports damaged declarations (controller decision 215: TypeScript's):
    * the syntax errors in its statement outside its body, in source order; absent when none. Each is
    * one UNKNOWN in its container's scope, right after its PARAMs, when it is declared in a MODULE or
@@ -437,6 +445,12 @@ export interface MemberInfo {
    * enum member, nor by Python.
    */
   readonly exported?: boolean;
+  /**
+   * Set only by an adapter whose variables can be written again after their declaration (controller
+   * decision 224(c), additive: TypeScript's `let` and `var`): a module-level MEMBER with it is no
+   * REACHING_DEF source, since a write elsewhere in the file may come between it and a call.
+   */
+  readonly reassignable?: true;
   /** Its initializer, an expression region of its own. */
   readonly value?: SyntaxNode;
   /**
@@ -628,7 +642,8 @@ export interface LanguageAdapter {
   compoundChildren?(node: SyntaxNode): readonly SyntaxNode[] | undefined;
   /**
    * The function scope a node opens (controller decision 147b, an amendment of this type): what it
-   * binds, for Pass B's `boundLocally`. `undefined` for a node that opens none.
+   * binds, for Pass B's `boundLocally`. `undefined` for a node that opens none. TypeScript's
+   * (controller decision 232) also answers a block, loop, catch or switch scope.
    */
   functionScope?(node: SyntaxNode): FunctionScope | undefined;
   /**
@@ -676,10 +691,16 @@ export interface LanguageAdapter {
   /**
    * Whether Pass B writes CALLS edges (I11) for this adapter's calls (controller decision 224, an
    * amendment of this type). Absent or true: I11's same-file and builtin rule (Python's). false: no
-   * CALLS edge for any call, so every call site is left to the resolver (TypeScript's: without a
-   * local-scope rule a same-file name cannot be told from a local binding that shadows it).
+   * CALLS edge for any call, so every call site is left to the resolver (TypeScript's, decisions 224
+   * and 227: its call sites are sprint 88b's, which reads their `boundLocally`).
    */
   readonly writesCallEdges?: boolean;
+  /**
+   * Whether Pass B marks `boundLocally` by a call site's first name part (controller decision 234, an
+   * amendment of this type: TypeScript's, whose `functionScope` also answers blocks, loops and catch
+   * clauses). Absent: only a bare-name site, by decision 147b's rule (Python's).
+   */
+  readonly boundLocallyByFirstPart?: true;
   coverage(): CoverageManifest;
 }
 
