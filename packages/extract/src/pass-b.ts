@@ -25,6 +25,8 @@ import type { ReExport } from './digest';
 export interface Binding {
   readonly name: string;
   readonly id: string;
+  /** A TS let or var MEMBER: no REACHING_DEF source (decision 224(c)). */
+  readonly reassignable?: true;
 }
 
 /** What Pass A declared for one container child: its reading, its id and id scope, a METHOD's PARAMs. */
@@ -487,10 +489,19 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
 
     const computedReceiver = info.receiverText !== undefined && info.receiverNode === undefined;
     const onlyName = info.nameParts.length === 1 ? info.nameParts[0] : undefined;
+    const candidate =
+      adapter.boundLocallyByFirstPart === true
+        ? computedReceiver
+          ? undefined
+          : info.nameParts[0]
+        : info.receiverText === undefined
+          ? onlyName
+          : undefined;
     const boundLocally =
-      info.receiverText === undefined &&
-      onlyName !== undefined &&
-      isBoundLocally(region.frames, onlyName);
+      candidate !== undefined &&
+      (adapter.boundLocallyByFirstPart !== true ||
+        (candidate !== 'this' && candidate !== 'super')) &&
+      isBoundLocally(region.frames, candidate);
 
     const target =
       boundLocally || adapter.writesCallEdges === false ? undefined : callsTarget(info);
@@ -535,7 +546,13 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const param = region.params.find((b) => b.name === identifier);
       const member = region.members.findLast((b) => b.name === identifier);
       const source = param ?? member;
-      if (source === undefined || reached.has(`${source.id} ${identifier}`)) continue;
+      if (
+        source === undefined ||
+        source.reassignable === true ||
+        reached.has(`${source.id} ${identifier}`)
+      ) {
+        continue;
+      }
       reached.add(`${source.id} ${identifier}`);
       builder.addEdge({
         type: 'REACHING_DEF',
@@ -654,7 +671,13 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       if (info.value !== undefined) {
         visit(info.value, inRoot(info.value, container, containerId, node));
       }
-      if (container === 'MODULE') members.push({ name: info.name, id: declared.id });
+      if (container === 'MODULE') {
+        members.push(
+          info.reassignable === true
+            ? { name: info.name, id: declared.id, reassignable: true }
+            : { name: info.name, id: declared.id },
+        );
+      }
       continue;
     }
     if (info.declares === 'TYPE_DECL') {
@@ -704,7 +727,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         lexicalContainer: { label: 'METHOD', id: declared.id },
         params: declared.params,
         members,
-        shadow: shadowOf(info.body),
+        shadow: new Set([...shadowOf(info.body), ...(info.bindsOutsideBody ?? [])]),
         frames,
       });
     }
