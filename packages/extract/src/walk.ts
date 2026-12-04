@@ -103,10 +103,6 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      95). Id `UNKNOWN:<s>:<n>` with s = `$root` in the MODULE or the TYPE_DECL's scope, and n = the
  *      count of earlier UNKNOWNs with that same scope in this file (every UNKNOWN below counts too).
  *      Range: the ERROR's. Properties `{ reason: 'syntax-error', status: 'ready' }`. No edge, no SYMBOL.
- *    A syntax error an adapter reports for a declaration (a TYPE_DECL's `headerErrors`, decisions 117
- *    and 215; a METHOD's or MEMBER's `syntaxErrors`, controller decision 215) is one UNKNOWN of that
- *    same form over its own range, whatever its type (an ERROR or a MISSING node): never classified,
- *    descended or passed to Pass B.
  *    - else `adapter.classify(child, 'MODULE' | 'TYPE_DECL', containerType)`, `containerType` the
  *      container TYPE_DECL's `kind` in a TYPE_DECL and undefined in the MODULE (controller decision
  *      211); when `undefined`,
@@ -114,6 +110,10 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      nothing, do not pass the compound statement to Pass B, and walk those children as children of
  *      the same container (same kind, parent, scope, descriptors), one level deeper; otherwise emit
  *      nothing and pass the child to Pass B.
+ *    A syntax error an adapter reports for a declaration (a TYPE_DECL's `headerErrors`, decisions 117
+ *    and 215; a METHOD's or MEMBER's `syntaxErrors`, controller decision 215) is one UNKNOWN of that
+ *    same form over its own range, whatever its type (an ERROR or a MISSING node): never classified,
+ *    descended or passed to Pass B.
  *    A declaration's scope is its container's scope (`[]` in the MODULE) plus its name, and its range
  *    is the classified child's (a whole `decorated_definition`, decision 107). It gets a DECLARES edge
  *    from its container, a SYMBOL whose descriptors are its container's plus its own (TYPE_DECL `type`,
@@ -133,9 +133,9 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      skip a number, decision 114), a HAS_PARAM edge from the METHOD, no SYMBOL (decision 91). When
  *      declared in a MODULE or TYPE_DECL, each `info.syntaxErrors` entry, in order, is then one UNKNOWN
  *      in its container's scope (`$root` in the MODULE, the TYPE_DECL's scope; controller decision
- *      215), and its body (`info.body.namedChildren`) is then scanned in source
- *      order for nested declarations (controller decision 193 (4), amending decision 92): an `ERROR`
- *      child is skipped unasked (no UNKNOWN); any other child is classified with container `'METHOD'`.
+ *      215), and its body (`info.body.namedChildren`) is then scanned in source order for nested
+ *      declarations (controller decision 193 (4), amending decision 92): an `ERROR` child is skipped
+ *      unasked (no UNKNOWN); any other child is classified with container `'METHOD'`.
  *      A TYPE_DECL or METHOD answer is emitted with container `'METHOD'` (`exported` always false;
  *      nothing inside is walked: no nested TYPE_DECL header ERRORs or body, no nested METHOD body); a
  *      MEMBER is skipped; an `undefined` answer is descended through `adapter.compoundChildren?.(child)`
@@ -188,8 +188,8 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *
  * 4. Pass B (pass-b.ts walkCalls) runs only when Pass A completed the file (I21), over every MODULE or
  *    TYPE_DECL container child Pass A visited except an ERROR and a compound statement (never a
- *    reported syntax error; nested
- *    declarations in a METHOD body are not Pass B inputs, decision 193 (4)), in pre-order, each with
+ *    reported syntax error; nested declarations in a METHOD body are not Pass B inputs, decision 193
+ *    (4)), in pre-order, each with
  *    what Pass A declared for it and the file's `importFallbacks` answer (`[]` when the adapter has
  *    none); it emits CALLs and IMPORTs (with their edges and ref sites) and returns the module-level
  *    exported import bindings for `interfaceHash`.
