@@ -20,6 +20,7 @@ import {
   TsPathResolver,
   unresolved,
   type PythonPathOptions,
+  type DefinitionLookup,
   type RefSite,
   type Resolution,
   type ResolveBatch,
@@ -934,6 +935,27 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
     expect(outcome.batches.get(wp('b.py'))).toBe(reversed);
   });
 
+  // Review r2-9 (U7.1.1): only the answers decide; diagnostics are not compared.
+  it('a held batch whose answers are the same but whose diagnostics differ is kept: not a dependent', async () => {
+    const files = await extract(TWO);
+    const first = resolved(await pass(files, {}));
+    const heldB = first.batches.get(wp('b.py'));
+    if (heldB === undefined) throw new Error('no b.py batch');
+    const variant: ResolveBatch = {
+      ...heldB,
+      diagnostics: { ...heldB.diagnostics, backend: 'degraded', degraded: true, elapsedMs: 7 },
+    };
+    const outcome = resolved(
+      await pass(files, {
+        held: new Map([...first.batches, [wp('b.py'), variant]]),
+        resolve: new Set([wp('a.py')]),
+      }),
+    );
+    expect(outcome.cascade).toEqual(['b.py']);
+    expect(outcome.dependents).toEqual([]);
+    expect(outcome.batches.get(wp('b.py'))).toBe(variant);
+  });
+
   // Review A7: every import answer must hold, not only the first.
   it.each([0, 1])('two import sites, the one at %i answered otherwise: a dependent', async (at) => {
     const files = await extract(TWO_IMPORTS);
@@ -1011,7 +1033,8 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
     }
   });
 
-  it('the queries the answers make are noted in answer order: hasSymbol of a target, else symbolAt; isIndexed of a module', async () => {
+  // Review r2-2, r2-3: a target nothing holds is noted too; a module follows the target or definition.
+  it('the queries the answers make are noted in answer order: hasSymbol of a target, else symbolAt; then isIndexed of a module', async () => {
     const files = await extract({
       'a.py': 'def f():\n    pass\n',
       'b.py': 'from a import f\nfrom a import g\nimport c\n',
@@ -1025,8 +1048,9 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
         ? {
             refId: ref.id,
             status: 'resolved',
-            target: { fqn: '`a.py`/f().', filePath: wp('a.py') },
+            target: { fqn: '`x.py`/f().', filePath: wp('x.py') },
             definition: at,
+            module: wp('a.py'),
             resolvedBy: 'fake',
             confidence: 0.5,
           }
@@ -1035,6 +1059,7 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
               refId: ref.id,
               status: 'resolved',
               definition: at,
+              module: wp('d.py'),
               resolvedBy: 'fake',
               confidence: 0.5,
             }
@@ -1043,8 +1068,10 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
             : unresolved(ref, 'fake', 'no-definition');
     const outcome = resolved(await pass(files, { createLinks: () => [fake({ answer })] }));
     expect([...(outcome.reads?.get(wp('b.py'))?.values() ?? [])]).toEqual<LookupQuery[]>([
-      { method: 'hasSymbol', fqn: '`a.py`/f().' },
+      { method: 'hasSymbol', fqn: '`x.py`/f().' },
+      { method: 'isIndexed', path: wp('a.py') },
       { method: 'symbolAt', path: wp('a.py'), row: 4, column: 4 },
+      { method: 'isIndexed', path: wp('d.py') },
       { method: 'isIndexed', path: wp('c.py') },
     ]);
   });
@@ -1059,6 +1086,28 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
     };
     const outcome = resolved(await pass(files, { createLinks: () => [peeking] }));
     expect(outcome.reads).toBeUndefined();
+    // Review r2-4: a read in status() or close(), after the last file, is outside resolve too.
+    for (const member of ['status', 'close'] as const) {
+      let definitions: DefinitionLookup | undefined;
+      const base = fake();
+      const late: Resolver = {
+        ...base,
+        async open(ws) {
+          definitions = ws.definitions;
+        },
+        status() {
+          if (member === 'status') definitions?.isIndexed(wp('a.py'));
+          return base.status();
+        },
+        async close() {
+          if (member === 'close') definitions?.isIndexed(wp('a.py'));
+          await base.close();
+        },
+      };
+      // oxlint-disable-next-line no-await-in-loop -- one pass after the other
+      const after = resolved(await pass(files, { createLinks: () => [late] }));
+      expect({ member, reads: after.reads }).toEqual({ member, reads: undefined });
+    }
     // The same link reading nothing outside resolve: reads for both files.
     const plain = resolved(await pass(files, { createLinks: () => [fake()] }));
     expect([...(plain.reads?.keys() ?? ['none'])]).toEqual(['a.py', 'b.py']);
@@ -1076,10 +1125,38 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
     expect(moved.log).toEqual(['a.py import']);
     expect(moved.outcome.cascade).toEqual(['a.py', 'app/src/m.py']);
     expect(moved.outcome.dependents).toEqual(['a.py']);
+    // Review r2-5: deleting the only file under a root moves the roots too.
+    const withN = { ...before, 'lib/src/n.py': 'y = 1\n' };
+    const gone = await resave(withN, before, ['lib/src/n.py']);
+    expect(gone.log).toEqual(['a.py import']);
+    expect(gone.outcome.cascade).toEqual(['a.py', 'app/src/m.py']);
+    expect(gone.outcome.dependents).toEqual(['a.py']);
     const stayed = await resave(before, { ...before, 'app/src/k.py': 'z = 1\n' }, ['app/src/k.py']);
     expect(stayed.log).toEqual([]);
     expect(stayed.outcome.cascade).toEqual([]);
     expect(stayed.outcome.dependents).toEqual([]);
+  });
+
+  // Review r2-6: only 'auto' roots move; a configured list is the same before and after.
+  it('a configured source-root list never moves: the recorded reads alone decide', async () => {
+    const roots = [wp('app/src')];
+    const old = await extract({ 'a.py': 'import n\n', 'app/src/m.py': 'x = 1\n' });
+    const first = resolved(await pass(old, { sourceRoots: roots }));
+    if (first.reads === undefined) throw new Error('no reads');
+    const files = [...old, ...(await extract({ 'lib/src/n.py': 'y = 1\n' }))];
+    const outcome = resolved(
+      await pass(files, {
+        sourceRoots: roots,
+        held: first.batches,
+        resolve: new Set([wp('lib/src/n.py')]),
+        cascade: {
+          index: new ReadIndex(first.reads),
+          before: new Map([[wp('lib/src/n.py'), undefined]]),
+        },
+      }),
+    );
+    expect(outcome.cascade).toEqual([]);
+    expect(outcome.dependents).toEqual([]);
   });
 });
 

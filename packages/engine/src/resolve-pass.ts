@@ -189,8 +189,9 @@ export type ResolvePassOutcome =
       readonly cascade: readonly WorkspacePath[];
       /**
        * U7.1.1: each file step 4 resolved whole, in set order, to the queries recorded while it was
-       * resolved (`ReadRecorder.end()`). `undefined` when the recorder is `untracked` once the last
-       * file is resolved: some link read the lookup outside a resolve call.
+       * resolved (`ReadRecorder.end()`). `undefined` when the recorder is `untracked` once step 6
+       * has closed the chain: some link read the lookup outside a resolve call (in open(), status(),
+       * close() or anywhere else; C-RESOLVE INV-27).
        */
       readonly reads: ReadonlyMap<WorkspacePath, FileReads> | undefined;
     }

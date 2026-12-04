@@ -209,6 +209,15 @@ describe('ReadRecorder: what the links read while one file resolves', () => {
     expect(after.untracked).toBe(true);
     after.begin(wp('c.py'), new Set());
     expect(after.end().size).toBe(0);
+
+    // Review r2-1: a lookup call after `end`, not only a direct note.
+    const late = new ReadRecorder(full);
+    late.begin(wp('b.py'), new Set());
+    late.end();
+    late.lookup.dunderAll(wp('a.py'));
+    expect(late.untracked).toBe(true);
+    late.begin(wp('c.py'), new Set());
+    expect(late.end().size).toBe(0);
   });
 });
 
@@ -256,28 +265,40 @@ const readers = () =>
     [wp('r9.py'), reads(q.dunder('a.py'))],
   ]);
 
+interface CascadeCase {
+  /** Other paths the batch extracted (their text) or deleted (undefined). */
+  readonly extra?: Readonly<Record<string, string | undefined>>;
+  /** The old text of a path of `extra`: `before` holds its HeldFile (else none: created). */
+  readonly was?: Readonly<Record<string, string>>;
+  /** Paths of `extra` the batch did not touch: in the set, not in `before`. */
+  readonly unchanged?: readonly string[];
+  /** The held reads; `readers()` when absent. */
+  readonly index?: ReadIndex;
+}
+
 /** The readers `cascade` names when a.py goes from A_OLD to `after` (undefined: deleted). */
-async function cascadeOf(
-  after: string | undefined,
-  extra: Readonly<Record<string, string | undefined>> = {},
-  unchanged: readonly string[] = [],
-): Promise<string[]> {
+async function cascadeOf(after: string | undefined, o: CascadeCase = {}): Promise<string[]> {
   const before = new Map<WorkspacePath, HeldFile | undefined>([
     [wp('a.py'), compactFile(await extract('a.py', A_OLD))],
   ]);
   const files: ExtractedFile[] = [];
   if (after !== undefined) files.push(await extract('a.py', after));
-  for (const [path, text] of Object.entries(extra)) {
+  for (const [path, text] of Object.entries(o.extra ?? {})) {
     // oxlint-disable-next-line no-await-in-loop -- one tree at a time
     if (text !== undefined) files.push(await extract(path, text));
-    if (!before.has(wp(path))) before.set(wp(path), undefined);
+    const was = o.was?.[path];
+    // oxlint-disable-next-line no-await-in-loop -- one tree at a time
+    before.set(wp(path), was === undefined ? undefined : compactFile(await extract(path, was)));
   }
-  for (const path of unchanged) before.delete(wp(path));
+  for (const path of o.unchanged ?? []) before.delete(wp(path));
   const sealed = sealExtractedFiles(files);
   if (sealed.kind !== 'ok') throw new Error('duplicate paths');
-  const index = new ReadIndex(readers());
+  const index = o.index ?? new ReadIndex(readers());
   return sorted(index.cascade(before, sealed.set, createDefinitionLookup(sealed.set)));
 }
+
+/** A reader of symbolAt(a.py, 0, 4), def f's name token in A_OLD. */
+const at = () => new ReadIndex(new Map([[wp('r10.py'), reads(q.at('a.py', 0, 4))]]));
 
 describe('ReadIndex.cascade: every reader of an answer the batch changed (decision 237 (b))', () => {
   it('a body-only edit changes no answer: no reader, and interface_hash is unchanged', async () => {
@@ -322,21 +343,35 @@ describe('ReadIndex.cascade: every reader of an answer the batch changed (decisi
   });
 
   it('a created file: the reader that asked whether it is indexed', async () => {
-    expect(await cascadeOf(A_OLD, { 'n.py': 'x = 1\n' })).toEqual(['r3.py']);
+    expect(await cascadeOf(A_OLD, { extra: { 'n.py': 'x = 1\n' } })).toEqual(['r3.py']);
   });
 
   it('a symbol another unchanged file still holds is no change; with no holder left it is', async () => {
     const noLen = A_OLD.replace('len([])\n', '');
     expect(await cascadeOf(noLen)).toEqual(['r8.py']);
     // u.py is in the set and not in `before`: its own len() keeps LEN, so hasSymbol(LEN) holds.
-    expect(await cascadeOf(noLen, { 'u.py': 'len([])\n' }, ['u.py'])).toEqual([]);
+    expect(await cascadeOf(noLen, { extra: { 'u.py': 'len([])\n' }, unchanged: ['u.py'] })).toEqual(
+      [],
+    );
+    // Review r2-8: b.py is in `before` too and keeps its len(): LEN is still held.
+    expect(
+      await cascadeOf(noLen, { extra: { 'b.py': 'len([])\n' }, was: { 'b.py': 'len([])\n' } }),
+    ).toEqual([]);
+  });
+
+  // Review r2-7: a symbolAt query (def f's name token is at 0:4).
+  it('a reader of symbolAt: the point names another definer after the edit', async () => {
+    expect(await cascadeOf(A_OLD.replace('def f()', 'def h()'), { index: at() })).toEqual([
+      'r10.py',
+    ]);
+    const body = A_OLD.replace('def f():\n    pass', 'def f():\n    return 1');
+    expect(await cascadeOf(body, { index: at() })).toEqual([]);
   });
 
   it('a reader the batch itself saved or deleted is never named', async () => {
     expect(
       await cascadeOf(A_OLD.replace('def f()', 'def h()'), {
-        'r1.py': 'x = 1\n',
-        'r6.py': undefined,
+        extra: { 'r1.py': 'x = 1\n', 'r6.py': undefined },
       }),
     ).toEqual([]);
   });
