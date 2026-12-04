@@ -782,6 +782,55 @@ describe('decision 205: the export table and the exported flags survive the held
   });
 });
 
+// Controller decision 211 (sprint 86c): an interface, type alias, enum and a module-level variable
+// are definers, a MEMBER's `exported` a flag the held form keeps, and symbolsNamed answers over the
+// held form as over the full extraction (lookupFile's doc: "as over the full extraction"). Expected
+// values by hand from web/t.ts and contract.ts symbolsNamed / definerExported.
+const TS_TYPES: Readonly<Record<string, string>> = {
+  'web/t.ts': [
+    'export const X = 1;',
+    'export type X = number;',
+    'export interface I { a: number }',
+    'export enum E { A }',
+    'const c = 2;',
+    'export { c as see };',
+    'let hidden = 3;',
+    '',
+  ].join('\n'),
+};
+
+const tFqn = (rest: string) => `\`web/t.ts\`/${rest}`;
+
+describe("decision 211: symbolsNamed and a MEMBER's exported survive the held form", () => {
+  it('answers each name as over the full extraction, two fqns for a value and a type', async () => {
+    const full = await extractAll(TS_TYPES);
+    const T = wp('web/t.ts');
+    const NAMES = ['X', 'I', 'E', 'c', 'see', 'hidden', 'a', 'A'];
+    const answers = (files: readonly ExtractedFile[]) => {
+      const sealed = sealExtractedFiles(files);
+      if (sealed.kind !== 'ok') throw new Error('seal failed');
+      const lookup = createDefinitionLookup(sealed.set);
+      return NAMES.map((name) => [
+        name,
+        lookup.symbolsNamed?.(T, name),
+        lookup.definerExported?.(T, name),
+      ]);
+    };
+    const want = [
+      ['X', [tFqn('X.'), tFqn('X#')], true],
+      ['I', [tFqn('I#')], true],
+      ['E', [tFqn('E#')], true],
+      ['c', [tFqn('c.')], true],
+      ['see', [], undefined],
+      ['hidden', [tFqn('hidden.')], false],
+      ['a', [], undefined],
+      ['A', [], undefined],
+    ];
+    expect(answers(full)).toEqual(want);
+    expect(answers(full.map((f) => lookupFile(compactFile(f))))).toEqual(want);
+  });
+});
+
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true })));

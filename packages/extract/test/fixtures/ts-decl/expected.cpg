@@ -1,7 +1,7 @@
 # Extract's own TypeScript and TSX fixture (U6b.1a, sprint 84, controller decision 201), not a ladder
 # rung. Written by hand from ws/ in the ladder's format (fixtures/ladder/README.md) and checked by
 # packages/extract/src/ladder.test.ts as the files' whole code tier (SOURCE_FILE is the engine's,
-# C-EXTRACT Q8). Neither file holds a call or an import (sprint 85's), so declarations are all of it.
+# C-EXTRACT Q8). No file holds a call or an import (sprint 85's), so declarations are all of it.
 #
 # broken.ts (the typescript grammar): an exported class with a typed field and a method, then a stray
 # `)` the grammar reads as an ERROR directly under the program (one UNKNOWN, decision 95), then an
@@ -13,6 +13,15 @@
 # UNKNOWN), and an unexported function with an optional parameter. The SYMBOL language is typescript
 # for both grammars (one adapter table). A class member is never exported (it has no `export` of its
 # own); a MODULE's name is its path without the extension.
+# types.ts (sprint 86c, U6b.1c; owner decisions 208, 209a; controller decision 211): an exported
+# interface declared twice (two TYPE_DECLs, the second with ordinal 1, both defining the one SYMBOL
+# Point#), its property signatures as MEMBERs (a `readonly` and an optional one: the name is the
+# identifier, the type its annotation) and a method signature as a METHOD with its PARAMs; a type
+# alias of a tuple (no members); an enum with a bare and an assigned member, and a `const enum`
+# (structural false, the rest true); `export default interface` (exported); a module-level const
+# exported as another name (`export { ORIGIN as origin }`: exported); and a type alias in a function
+# body (the METHOD's, unexported). A property signature, a method signature and an enum member end
+# before their `;` or `,`.
 
 [structural]
 MODULE file:broken.ts:MODULE:$root name=broken range=1:0-7:0
@@ -51,6 +60,47 @@ HAS_PARAM file:widget.tsx:METHOD:Panel -> file:widget.tsx:PARAM:Panel.title
 HAS_PARAM file:widget.tsx:METHOD:Panel -> file:widget.tsx:PARAM:Panel.open
 SOURCE_FILE file:widget.tsx:MODULE:$root -> file:widget.tsx
 
+MODULE file:types.ts:MODULE:$root name=types range=1:0-21:0
+TYPE_DECL file:types.ts:TYPE_DECL:Point name=Point kind=interface exported=true structural=true range=1:0-5:1 name_range=1:17-1:22
+MEMBER file:types.ts:MEMBER:Point.x name=x type_text=number range=2:2-2:11 name_range=2:2-2:3
+MEMBER file:types.ts:MEMBER:Point.y name=y type_text=number range=3:2-3:21 name_range=3:11-3:12
+METHOD file:types.ts:METHOD:Point.move name=move kind=method params_count=2 exported=false async=false range=4:2-4:37 name_range=4:2-4:6
+PARAM file:types.ts:PARAM:Point.move.dx name=dx ordinal=0 type_text=number range=4:7-4:17
+PARAM file:types.ts:PARAM:Point.move.dy name=dy ordinal=1 type_text=number range=4:19-4:29
+TYPE_DECL file:types.ts:TYPE_DECL:Point:1 name=Point kind=interface exported=true structural=true range=6:0-8:1 name_range=6:17-6:22
+MEMBER file:types.ts:MEMBER:Point.z name=z type_text=number range=7:2-7:11 name_range=7:2-7:3
+TYPE_DECL file:types.ts:TYPE_DECL:Pair name=Pair kind=type_alias exported=true structural=true range=9:0-9:34 name_range=9:12-9:16
+TYPE_DECL file:types.ts:TYPE_DECL:Dir name=Dir kind=enum exported=true structural=false range=10:0-13:1 name_range=10:12-10:15
+MEMBER file:types.ts:MEMBER:Dir.Up name=Up range=11:2-11:4 name_range=11:2-11:4
+MEMBER file:types.ts:MEMBER:Dir.Down name=Down range=12:2-12:15 name_range=12:2-12:6
+TYPE_DECL file:types.ts:TYPE_DECL:Bit name=Bit kind=enum exported=false structural=false range=14:0-14:25 name_range=14:11-14:14
+MEMBER file:types.ts:MEMBER:Bit.On name=On range=14:17-14:23 name_range=14:17-14:19
+TYPE_DECL file:types.ts:TYPE_DECL:Shape name=Shape kind=interface exported=true structural=true range=15:0-15:49 name_range=15:25-15:30
+METHOD file:types.ts:METHOD:Shape.area name=area kind=method params_count=0 exported=false async=false range=15:33-15:47 name_range=15:33-15:37
+MEMBER file:types.ts:MEMBER:ORIGIN name=ORIGIN exported=true range=16:0-16:17 name_range=16:6-16:12
+METHOD file:types.ts:METHOD:make name=make kind=function params_count=0 exported=true async=false range=18:0-20:1 name_range=18:16-18:20
+TYPE_DECL file:types.ts:TYPE_DECL:make.Local name=Local kind=type_alias exported=false structural=true range=19:2-19:22 name_range=19:7-19:12
+DECLARES file:types.ts:MODULE:$root -> file:types.ts:TYPE_DECL:Point
+DECLARES file:types.ts:TYPE_DECL:Point -> file:types.ts:MEMBER:Point.x
+DECLARES file:types.ts:TYPE_DECL:Point -> file:types.ts:MEMBER:Point.y
+DECLARES file:types.ts:TYPE_DECL:Point -> file:types.ts:METHOD:Point.move
+HAS_PARAM file:types.ts:METHOD:Point.move -> file:types.ts:PARAM:Point.move.dx
+HAS_PARAM file:types.ts:METHOD:Point.move -> file:types.ts:PARAM:Point.move.dy
+DECLARES file:types.ts:MODULE:$root -> file:types.ts:TYPE_DECL:Point:1
+DECLARES file:types.ts:TYPE_DECL:Point:1 -> file:types.ts:MEMBER:Point.z
+DECLARES file:types.ts:MODULE:$root -> file:types.ts:TYPE_DECL:Pair
+DECLARES file:types.ts:MODULE:$root -> file:types.ts:TYPE_DECL:Dir
+DECLARES file:types.ts:TYPE_DECL:Dir -> file:types.ts:MEMBER:Dir.Up
+DECLARES file:types.ts:TYPE_DECL:Dir -> file:types.ts:MEMBER:Dir.Down
+DECLARES file:types.ts:MODULE:$root -> file:types.ts:TYPE_DECL:Bit
+DECLARES file:types.ts:TYPE_DECL:Bit -> file:types.ts:MEMBER:Bit.On
+DECLARES file:types.ts:MODULE:$root -> file:types.ts:TYPE_DECL:Shape
+DECLARES file:types.ts:TYPE_DECL:Shape -> file:types.ts:METHOD:Shape.area
+DECLARES file:types.ts:MODULE:$root -> file:types.ts:MEMBER:ORIGIN
+DECLARES file:types.ts:MODULE:$root -> file:types.ts:METHOD:make
+DECLARES file:types.ts:METHOD:make -> file:types.ts:TYPE_DECL:make.Local
+SOURCE_FILE file:types.ts:MODULE:$root -> file:types.ts
+
 [symbols]
 DEFINES file:broken.ts:MODULE:$root -> `broken.ts`/
 DEFINES file:broken.ts:TYPE_DECL:Store -> `broken.ts`/Store#
@@ -63,3 +113,21 @@ DEFINES file:widget.tsx:MEMBER:Counter.count -> `widget.tsx`/Counter#count.
 DEFINES file:widget.tsx:METHOD:Counter.increment -> `widget.tsx`/Counter#increment().
 DEFINES file:widget.tsx:METHOD:Badge -> `widget.tsx`/Badge().
 DEFINES file:widget.tsx:METHOD:Panel -> `widget.tsx`/Panel().
+DEFINES file:types.ts:MODULE:$root -> `types.ts`/
+DEFINES file:types.ts:TYPE_DECL:Point -> `types.ts`/Point#
+DEFINES file:types.ts:TYPE_DECL:Point:1 -> `types.ts`/Point#
+DEFINES file:types.ts:MEMBER:Point.x -> `types.ts`/Point#x.
+DEFINES file:types.ts:MEMBER:Point.y -> `types.ts`/Point#y.
+DEFINES file:types.ts:METHOD:Point.move -> `types.ts`/Point#move().
+DEFINES file:types.ts:MEMBER:Point.z -> `types.ts`/Point#z.
+DEFINES file:types.ts:TYPE_DECL:Pair -> `types.ts`/Pair#
+DEFINES file:types.ts:TYPE_DECL:Dir -> `types.ts`/Dir#
+DEFINES file:types.ts:MEMBER:Dir.Up -> `types.ts`/Dir#Up.
+DEFINES file:types.ts:MEMBER:Dir.Down -> `types.ts`/Dir#Down.
+DEFINES file:types.ts:TYPE_DECL:Bit -> `types.ts`/Bit#
+DEFINES file:types.ts:MEMBER:Bit.On -> `types.ts`/Bit#On.
+DEFINES file:types.ts:TYPE_DECL:Shape -> `types.ts`/Shape#
+DEFINES file:types.ts:METHOD:Shape.area -> `types.ts`/Shape#area().
+DEFINES file:types.ts:MEMBER:ORIGIN -> `types.ts`/ORIGIN.
+DEFINES file:types.ts:METHOD:make -> `types.ts`/make().
+DEFINES file:types.ts:TYPE_DECL:make.Local -> `types.ts`/make().Local#

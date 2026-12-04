@@ -54,6 +54,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     {
       points: Map<string, string | null>;
       named: Map<string, { fqn: string; exported: boolean | undefined }>;
+      namedSymbols: Map<string, readonly string[]>;
       importBindings: readonly ImportBindingRef[];
       dunderAll: readonly string[] | null | undefined;
       moduleExports: ModuleExports | undefined;
@@ -138,11 +139,18 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       if (!site.fallback) plainImports.add(site.binding.local);
     }
     const named = new Map<string, { fqn: string; exported: boolean | undefined }>();
+    const namedSymbols = new Map<string, string[]>();
     for (const definer of moduleDefiners) {
       if (definer.fallback && (plainDefiners.has(definer.name) || plainImports.has(definer.name))) {
         continue;
       }
       named.set(definer.name, { fqn: definer.fqn, exported: definer.exported });
+      const list = namedSymbols.get(definer.name);
+      if (list === undefined) {
+        namedSymbols.set(definer.name, [definer.fqn]);
+      } else if (!list.includes(definer.fqn)) {
+        list.push(definer.fqn);
+      }
     }
     const importBindings = moduleImportSites
       .filter((site) => !(site.fallback && plainImports.has(site.binding.local)))
@@ -150,6 +158,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     byFile.set(path, {
       points,
       named,
+      namedSymbols,
       importBindings,
       dunderAll,
       moduleExports: file.exports,
@@ -166,5 +175,6 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     dunderAll: (filePath) => byFile.get(filePath)?.dunderAll,
     moduleExports: (filePath) => byFile.get(filePath)?.moduleExports,
     definerExported: (filePath, name) => byFile.get(filePath)?.named.get(name)?.exported,
+    symbolsNamed: (filePath, name) => byFile.get(filePath)?.namedSymbols.get(name) ?? [],
   };
 }

@@ -22,6 +22,7 @@ import type {
   MethodInfo,
   SyntaxNode,
   TypeDeclInfo,
+  TypeDeclKind,
 } from './contract';
 import type { ReExport } from './digest';
 import {
@@ -44,8 +45,18 @@ export interface WalkResult {
   readonly truncation?: Truncation;
 }
 
+type TypeSymbolKind = 'class' | 'interface' | 'type_alias' | 'enum';
+type SymbolKind = TypeSymbolKind | 'method' | 'function' | 'variable';
+
+/** Maps a TYPE_DECL kind to its SYMBOL kind: interface, type_alias and enum keep theirs, others are class. */
+function typeSymbolKind(kind: TypeDeclKind): TypeSymbolKind {
+  if (kind === 'interface' || kind === 'type_alias' || kind === 'enum') return kind;
+  return 'class';
+}
+
 interface ContainerContext {
   readonly containerKind: ContainerKind;
+  readonly containerType?: TypeDeclKind;
   readonly parentId: string;
   readonly scope: readonly string[];
   readonly descriptors: readonly SymbolDescriptor[];
@@ -93,7 +104,9 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      95). Id `UNKNOWN:<s>:<n>` with s = `$root` in the MODULE or the TYPE_DECL's scope, and n = the
  *      count of earlier UNKNOWNs with that same scope in this file. Range: the ERROR's. Properties
  *      `{ reason: 'syntax-error', status: 'ready' }`. No edge, no SYMBOL.
- *    - else `adapter.classify(child, 'MODULE' | 'TYPE_DECL')`; when `undefined`,
+ *    - else `adapter.classify(child, 'MODULE' | 'TYPE_DECL', containerType)`, `containerType` the
+ *      container TYPE_DECL's `kind` in a TYPE_DECL and undefined in the MODULE (controller decision
+ *      211); when `undefined`,
  *      `adapter.compoundChildren?.(child)` is checked: if it returns an array (stop-list 196), emit
  *      nothing, do not pass the compound statement to Pass B, and walk those children as children of
  *      the same container (same kind, parent, scope, descriptors), one level deeper; otherwise emit
@@ -103,8 +116,11 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *    from its container, a SYMBOL whose descriptors are its container's plus its own (TYPE_DECL `type`,
  *    METHOD `method`, MEMBER `term`), and a DEFINES edge to it:
  *    - TYPE_DECL: properties `{ name, kind, exported, status: 'ready', structural, docstring_head? }`,
- *      and nameRange = `info.nameNode`'s range when given (decision 193); SYMBOL kind `class`. Then
- *      its header ERRORs and body are walked as a container.
+ *      and nameRange = `info.nameNode`'s range when given (decision 193); SYMBOL kind `interface`,
+ *      `type_alias` or `enum` for a TYPE_DECL of that kind and `class` for any other (controller
+ *      decision 211); when a TYPE_DECL of this file already minted that SYMBOL (one name declared
+ *      twice: interface merging, a class and an interface), it keeps the first one's kind (I7: one
+ *      fqn, one SYMBOL). Then its header ERRORs and body are walked as a container.
  *    - METHOD: properties `{ name, kind, signature, params_count: params.length, exported, async,
  *      status: 'ready', docstring_head? }`, and nameRange = `info.nameNode`'s range when given (decision
  *      113); SYMBOL kind `method` in a TYPE_DECL, `function` in the MODULE or a METHOD. Then one PARAM
@@ -118,7 +134,8 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      nothing inside is walked: no nested TYPE_DECL header ERRORs or body, no nested METHOD body); a
  *      MEMBER is skipped; an `undefined` answer is descended through `adapter.compoundChildren?.(child)`
  *      at the same depth when it returns an array, and otherwise skipped.
- *    - MEMBER: properties `{ name, type_text?, visibility?, all_names? }` (all_names: a literal
+ *    - MEMBER: properties `{ name, type_text?, exported?, visibility?, all_names? }` (exported: only
+ *      when `info.exported` is set, controller decision 211(a); all_names: a literal
  *      module-level `__all__`'s names, decision 134), and nameRange = `info.nameNode`'s range when
  *      given (decision 193); SYMBOL kind `variable`. Its value is not walked (Pass B). When
  *      `info.moreNames` is present (decision 137), one more MEMBER per entry right after it, in order,
@@ -127,7 +144,8 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      with the same range, each its own Pass B input after the first's, so Pass B walks the
  *      initializer once.
  *    A property marked `?` is present only when its info field is. A TYPE_DECL's or METHOD's
- *    `exported` is `info.exported`, or true when its container is the MODULE and its name is one of
+ *    `exported`, and a MEMBER's when `info.exported` is set, is `info.exported`, or true when its
+ *    container is the MODULE and its name is one of
  *    `adapter.exportedNames(root)` (asked once per file before the walk, never for an ERROR root;
  *    controller decision 201), and always false in a METHOD body. Each TYPE_DECL, METHOD and MEMBER
  *    (each MEMBER of `moreNames` too) also gets `import_fallback: true`, last, when an entry of
@@ -210,6 +228,7 @@ export function walkFile(
   const maxNodes = budget?.maxNodes;
   const idCounts = new Map<string, number>();
   const unknownCounts = new Map<string, number>();
+  const typeSymbolKinds = new Map<string, TypeSymbolKind>();
   /** Pass B's input: every MODULE or TYPE_DECL container child Pass A visited but an ERROR or a compound statement. */
   const visited: ContainerChild[] = [];
   /** Decision 166. Stays empty for an ERROR root, which never asks the adapter. */
@@ -219,10 +238,11 @@ export function walkFile(
 
   function isDeclarationExported(
     containerKind: ContainerKind,
-    info: TypeDeclInfo | MethodInfo,
+    name: string,
+    exported: boolean,
   ): boolean {
     if (containerKind === 'METHOD') return false;
-    return info.exported || (containerKind === 'MODULE' && exportedNames.has(info.name));
+    return exported || (containerKind === 'MODULE' && exportedNames.has(name));
   }
 
   function mintId(
@@ -262,7 +282,7 @@ export function walkFile(
     fromLabel: 'TYPE_DECL' | 'METHOD' | 'MEMBER',
     fromKey: string,
     descriptors: readonly SymbolDescriptor[],
-    symbolKind: 'class' | 'method' | 'function' | 'variable',
+    symbolKind: SymbolKind,
   ): void {
     const fqn = makeSymbolFqn({ form: 'local', path, descriptors });
     builder.addSymbol({
@@ -332,7 +352,7 @@ export function walkFile(
       properties: {
         name: info.name,
         kind: info.kind,
-        exported: isDeclarationExported(ctx.containerKind, info),
+        exported: isDeclarationExported(ctx.containerKind, info.name, info.exported),
         status: 'ready',
         structural: info.structural,
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
@@ -345,12 +365,17 @@ export function walkFile(
       to: { by: 'id', label: 'TYPE_DECL', key: id },
       properties: {},
     });
-    defineSymbol('TYPE_DECL', id, descriptors, 'class');
+    const fqn = makeSymbolFqn({ form: 'local', path, descriptors });
+    const existingKind = typeSymbolKinds.get(fqn);
+    const symbolKind = existingKind ?? typeSymbolKind(info.kind);
+    if (existingKind === undefined) typeSymbolKinds.set(fqn, symbolKind);
+    defineSymbol('TYPE_DECL', id, descriptors, symbolKind);
 
     if (ctx.containerKind === 'METHOD') return undefined;
 
     return walkContainer([...(info.headerErrors ?? []), ...(info.body?.namedChildren ?? [])], {
       containerKind: 'TYPE_DECL',
+      containerType: info.kind,
       parentId: id,
       scope,
       descriptors,
@@ -379,7 +404,7 @@ export function walkFile(
         kind: info.kind,
         signature: info.signature,
         params_count: info.params.length,
-        exported: isDeclarationExported(ctx.containerKind, info),
+        exported: isDeclarationExported(ctx.containerKind, info.name, info.exported),
         async: info.async,
         status: 'ready',
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
@@ -447,6 +472,9 @@ export function walkFile(
       properties: {
         name: info.name,
         ...(info.typeText !== undefined ? { type_text: info.typeText } : {}),
+        ...(info.exported !== undefined
+          ? { exported: isDeclarationExported(ctx.containerKind, info.name, info.exported) }
+          : {}),
         ...(info.visibility !== undefined ? { visibility: info.visibility } : {}),
         ...(info.allNames !== undefined ? { all_names: info.allNames } : {}),
         ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
@@ -508,7 +536,7 @@ export function walkFile(
         continue;
       }
 
-      const info = adapter.classify(child, ctx.containerKind);
+      const info = adapter.classify(child, ctx.containerKind, ctx.containerType);
       if (info === undefined) {
         const compound = adapter.compoundChildren?.(child);
         if (compound !== undefined) {

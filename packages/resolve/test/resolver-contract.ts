@@ -27,6 +27,13 @@ export interface ResolverFixture {
   readonly refs: readonly RefSite[];
   /** The fqns defined inside the fixture's indexed files: an external answer never names one. */
   readonly localSymbols: ReadonlySet<string>;
+  /**
+   * The ids of sites outside the resolver's scope by their specifier's form (controller decision
+   * 210: a TypeScript bare or non-code specifier, decisions 205(b), 206.2): declining one is not
+   * looking, so INV-14 passes them over. Scope by kind and by file is read from the resolver's own
+   * declared capabilities; this names only what they cannot say.
+   */
+  readonly outOfScope?: ReadonlySet<string>;
 }
 
 export interface ResolverCase {
@@ -349,13 +356,18 @@ export const RESOLVER_CASES: readonly ResolverCase[] = [
   },
   {
     id: 'INV-14',
-    text: 'a site of a declared kind, in a declared extension, was inspected: never no-resolver',
+    text: 'a site of a declared kind, in a declared extension, not out of scope by its specifier form, was inspected: never no-resolver',
     async run(make, f) {
       const { resolver, batch: b } = await batch(make, f);
       const { kinds, extensions } = resolver.capabilities;
       if (!extensions.includes(extension(f.filePath))) return [];
       return pairs(f.refs, b)
-        .filter(({ site, answer }) => kinds.includes(site.kind) && answer.reason === 'no-resolver')
+        .filter(
+          ({ site, answer }) =>
+            kinds.includes(site.kind) &&
+            f.outOfScope?.has(site.id) !== true &&
+            answer.reason === 'no-resolver',
+        )
         .map(({ site }) => `INV-14: ${site.id} (${site.kind}) answered no-resolver`);
     },
   },

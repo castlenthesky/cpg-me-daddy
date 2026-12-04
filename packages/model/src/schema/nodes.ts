@@ -193,7 +193,7 @@ export const NODE_LABELS = [
         type: 'bool',
         cardinality: 'one',
         golden: 'include',
-        doc: 'R6 addition.',
+        doc: 'R6 addition: whether the type is compared by its shape (structural) rather than by its declaration (nominal). TypeScript writes true for a class, an interface and a type alias and false for an enum (controller decision 211); Python writes true for every class.',
       },
       IMPORT_FALLBACK,
     ]),
@@ -325,6 +325,13 @@ export const NODE_LABELS = [
       REVISION_ID,
       { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       { name: 'name_range', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
+      {
+        name: 'exported',
+        type: 'bool',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: 'A TypeScript module-level variable only (owner decision 208, controller decision 211(a)): true when its statement is `export const/let/var` or the file exports its name by a statement that declares nothing (`export { x }`, `export { x as y }`, `export default x`, `export = x`), else false. Absent on a class field, an interface property, an enum member and every Python MEMBER.',
+      },
       { name: 'visibility', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
       {
         name: 'all_names',

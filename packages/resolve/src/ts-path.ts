@@ -247,9 +247,14 @@ function exportsName(
  * 1. T has entries named N: when their `local`s are all one present name L:
  *    - PLAIN elements of I with `local` L: exactly one and `symbolNamed(M, L)` undefined: FOLLOW it;
  *      more than one, or one beside a definer: unresolved `no-definition`;
- *    - none: `symbolNamed(M, L)` is an fqn and `definerExported(M, L)` is `true`: `resolved`,
- *      target `{ fqn, filePath: M }`, confidence 0.6; else unresolved `no-definition` (a MEMBER, an
- *      interface, type alias or enum the graph does not emit);
+ *    - none: `symbolNamed(M, L)` is an fqn, `definerExported(M, L)` is `true` and
+ *      `symbolsNamed(M, L)` is that one fqn alone: `resolved`, target `{ fqn, filePath: M }`,
+ *      confidence 0.6; else unresolved `no-definition`: a definer not exported, a name with two
+ *      meanings (a value and a type, two fqns: decision 193's "two fqns: refused", controller
+ *      decision 211), a declaration the graph does not emit (a namespace), or a lookup without
+ *      `definerExported` or `symbolsNamed`. A function, class, interface, type alias, enum or
+ *      module-level variable (MEMBER) is a definer (controller decision 211), at an `import type`
+ *      site as at any other;
  *    two different locals, or an entry with none (`export default <expression>`): unresolved
  *    `no-definition`.
  * 2. Else the RE-EXPORT elements of I with `local` N: exactly one: FOLLOW it; more: `no-definition`.
@@ -411,7 +416,11 @@ export class TsPathResolver implements Resolver {
         }
         return unresolved(ref, this.id, 'no-definition');
       }
-      if (fqn !== undefined && definitions.definerExported?.(moduleFile, local) === true) {
+      if (
+        fqn !== undefined &&
+        definitions.definerExported?.(moduleFile, local) === true &&
+        definitions.symbolsNamed?.(moduleFile, local).length === 1
+      ) {
         return {
           refId: ref.id,
           status: 'resolved',

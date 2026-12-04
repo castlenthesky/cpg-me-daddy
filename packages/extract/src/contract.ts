@@ -402,6 +402,14 @@ export interface MemberInfo {
   readonly nameNode?: SyntaxNode;
   readonly typeText?: string;
   readonly visibility?: string;
+  /**
+   * Set only by an adapter whose module-level variables can be exported (owner decision 208,
+   * controller decision 211(a): TypeScript's, on a variable statement's MEMBER): whether the statement
+   * itself exports it (`export const`). The walker writes the MEMBER's `exported` only when this is
+   * set, by a TYPE_DECL's rule (walk.ts); never set on a class field, an interface property or an
+   * enum member, nor by Python.
+   */
+  readonly exported?: boolean;
   /** Its initializer, an expression region of its own. */
   readonly value?: SyntaxNode;
   /**
@@ -558,7 +566,17 @@ export interface LanguageAdapter {
   readonly moduleRootType: string;
   /** The MODULE's `name` (`main.py` -> `main`). Its id scope is always `$root` (decision 92). */
   moduleName(path: WorkspacePath): string;
-  classify(node: SyntaxNode, container: ContainerKind): DeclarationInfo | undefined;
+  /**
+   * What one container child declares. `containerType` (controller decision 211, an amendment of
+   * this type) is the kind of the TYPE_DECL whose body holds `node` when `container` is
+   * `'TYPE_DECL'`, else undefined: an interface's member and a class's can share a node type (a
+   * method signature named `constructor` is a constructor in a class and a method in an interface).
+   */
+  classify(
+    node: SyntaxNode,
+    container: ContainerKind,
+    containerType?: TypeDeclKind,
+  ): DeclarationInfo | undefined;
   classifyExpression?(node: SyntaxNode): ExpressionVerdict | undefined;
   /** Every name a region binds locally, so REACHING_DEF can shadow an outer binding. */
   localBindings?(regionRoot: SyntaxNode): readonly string[] | undefined;
@@ -603,7 +621,8 @@ export interface LanguageAdapter {
   /**
    * The local names a whole file exports by a statement that declares nothing (controller decision
    * 201, an amendment of this type: TypeScript's `export { a }`, `export default a;`): Pass A sets
-   * `exported: true` on a MODULE-level TYPE_DECL or METHOD of such a name, and Pass B also treats a
+   * `exported: true` on a MODULE-level TYPE_DECL or METHOD of such a name, and on a MODULE-level
+   * MEMBER of one whose `MemberInfo.exported` is set (controller decision 211(a)), and Pass B also treats a
    * module-level import binding whose `local` is one of them as exported (an interfaceHash re-export
    * entry, controller decision 203). `undefined` when the language has none (Python's export is its
    * name, read by `classify`).

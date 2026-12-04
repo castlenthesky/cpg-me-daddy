@@ -400,3 +400,20 @@ describe("MEMBER.all_names, a literal __all__'s names (decision 134)", () => {
     });
   });
 });
+
+// Sprint 86c (owner decision 208, controller decision 211(a)): a TypeScript module-level variable's
+// MEMBER says whether the file exports it, so an import of it resolves. Added under the evolution
+// policy's "add a property" (no version bump: it is not required; Python never writes it).
+describe('MEMBER.exported, a TypeScript module-level variable is exported (decision 211(a))', () => {
+  test('is an optional, golden-included, code-owned bool, after name_range', () => {
+    const properties = nodeSpec('MEMBER')?.properties ?? [];
+    expect(properties.find((p) => p.name === 'exported')).toMatchObject({
+      type: 'bool',
+      cardinality: 'zeroOrOne',
+      golden: 'include',
+      owner: 'code',
+    });
+    const names = properties.map((p) => p.name);
+    expect(names.indexOf('exported')).toBe(names.indexOf('name_range') + 1);
+  });
+});

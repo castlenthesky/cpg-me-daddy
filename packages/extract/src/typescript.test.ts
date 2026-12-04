@@ -165,6 +165,10 @@ describe('the CoverageManifest (I13, decision 201)', () => {
     // node type, or one no declaration comes from, cannot hide in a row. PARAM includes `identifier`,
     // an arrow function's one bare parameter (`x => x`).
     const classes = ['class_declaration', 'abstract_class_declaration'];
+    // Sprint 86c (decision 211(b)): an interface, a type alias and an enum are TYPE_DECLs; an
+    // interface's property signature and an enum's member (a bare name or `name = value`) MEMBERs.
+    const typeLike = ['interface_declaration', 'type_alias_declaration', 'enum_declaration'];
+    const typeMembers = ['property_signature', 'property_identifier', 'enum_assignment'];
     const functionLike = [
       'function_declaration',
       'generator_function_declaration',
@@ -177,8 +181,10 @@ describe('the CoverageManifest (I13, decision 201)', () => {
     ];
     const declared = [
       ...classes,
+      ...typeLike,
       ...functionLike,
       'public_field_definition',
+      ...typeMembers,
       'variable_declaration',
     ];
     // Sprint 85 (decision 203): an IMPORT comes from an import statement or an `export ... from`, and
@@ -192,15 +198,16 @@ describe('the CoverageManifest (I13, decision 201)', () => {
     expect(rows).toEqual({
       MODULE: ['program'],
       UNKNOWN: ['ERROR'],
-      TYPE_DECL: [...classes, 'export_statement'].toSorted(byText),
+      TYPE_DECL: [...classes, ...typeLike, 'export_statement'].toSorted(byText),
       METHOD: functionLike.toSorted(byText),
       PARAM: ['identifier', 'optional_parameter', 'required_parameter'],
       MEMBER: [
         'export_statement',
         'lexical_declaration',
         'public_field_definition',
+        ...typeMembers,
         'variable_declaration',
-      ],
+      ].toSorted(byText),
       IMPORT: ['export_statement', 'import_statement'],
       SYMBOL: ['program', ...declared].toSorted(byText),
       DECLARES: [...declared, 'import_statement'].toSorted(byText),
@@ -231,12 +238,19 @@ describe('the CoverageManifest (I13, decision 201)', () => {
  * N.b`, `export import a = N.b`), a dynamic `import()`, a `require()` call, a type-level `import()`,
  * a re-export with import attributes (the pinned grammar reads `export ... from 'm' with {..}` as a
  * labeled statement and an ERROR), and an import statement the grammar could not read (decision
- * 203(d): never invent, never drop silently).
+ * 203(d): never invent, never drop silently). Sprint 86c (decision 211(b)): the interface, type alias
+ * and enum rows leave (they are TYPE_DECLs); in their place what those hold and the graph does not
+ * emit: a type alias's type (an object type included: no MEMBERs) and an interface's call and
+ * construct signatures (no name); and, after class heritage, an interface's `extends`. An index
+ * signature and a string or computed name are the rows already there.
  */
 const GAPS = [
-  ['interface', ['interface_declaration'], 'BMO-45'],
-  ['type alias', ['type_alias_declaration'], 'BMO-45'],
-  ['enum', ['enum_declaration'], 'BMO-45'],
+  ['type alias type', ['object_type'], 'decision 211'],
+  [
+    'interface call or construct signature',
+    ['call_signature', 'construct_signature'],
+    'decision 211',
+  ],
   ['namespace or module block', ['internal_module', 'module'], 'BMO-45'],
   ['ambient declaration', ['ambient_declaration'], 'BMO-45'],
   ['anonymous default export', ['export_statement'], 'BMO-45'],
@@ -255,6 +269,7 @@ const GAPS = [
   ['decorator', ['decorator'], 'BMO-45'],
   ['doc comment', ['comment'], 'C-PARSE Q4'],
   ['class heritage', ['class_heritage'], 'BMO-45'],
+  ['interface heritage', ['extends_type_clause'], 'decision 211'],
   ['call site', ['call_expression', 'new_expression'], 'BMO-45'],
   [
     'import in a namespace, module or ambient block',
@@ -285,14 +300,11 @@ describe('the construct gaps (decision 201(b))', () => {
     expect(gaps.every((g) => Object.isFrozen(g) && Object.isFrozen(g.nodeTypes))).toBe(true);
   });
 
-  it('the interface, type alias and enum gaps say C-SCHEMA admits them as TYPE_DECL kinds', () => {
+  it('no gap names an interface, type alias or enum declaration: they are TYPE_DECLs (decision 211)', () => {
     const gaps = typeScriptAdapter.coverage().gaps ?? [];
-    for (const [construct, kind] of [
-      ['interface', 'interface'],
-      ['type alias', 'type_alias'],
-      ['enum', 'enum'],
-    ]) {
-      expect(gaps.find((g) => g.construct === construct)?.reason).toContain(kind);
-    }
+    const declarations = ['interface_declaration', 'type_alias_declaration', 'enum_declaration'];
+    expect(
+      gaps.filter((g) => g.nodeTypes.some((t) => declarations.includes(t))).map((g) => g.construct),
+    ).toEqual([]);
   });
 });
