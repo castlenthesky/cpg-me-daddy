@@ -486,7 +486,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       onlyName !== undefined &&
       isBoundLocally(region.frames, onlyName);
 
-    const target = boundLocally ? undefined : callsTarget(info);
+    const target =
+      boundLocally || adapter.writesCallEdges === false ? undefined : callsTarget(info);
     if (target !== undefined) {
       builder.addEdge({
         type: 'CALLS',
@@ -567,7 +568,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (verdict?.emits === 'CALL') {
       emitCall(node, verdict, region);
       const next =
-        verdict.kind === 'decorator' ? verdict.args.map((a) => a.node) : node.namedChildren;
+        verdict.kind === 'decorator'
+          ? verdict.args.map((a) => a.node)
+          : (verdict.walkInto ?? node.namedChildren);
       for (const child of next) visit(child, region);
       return;
     }
@@ -631,18 +634,22 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       continue;
     }
     const { info } = declared;
+    const decoratorNodes =
+      info.declares === 'TYPE_DECL' && info.decorators !== undefined
+        ? info.decorators
+        : node.namedChildren;
+    for (const part of decoratorNodes) {
+      const verdict = adapter.classifyExpression?.(part);
+      if (verdict?.emits === 'CALL' && verdict.kind === 'decorator') {
+        visit(part, inRoot(undefined, container, containerId, node));
+      }
+    }
     if (info.declares === 'MEMBER') {
       if (info.value !== undefined) {
         visit(info.value, inRoot(info.value, container, containerId, node));
       }
       if (container === 'MODULE') members.push({ name: info.name, id: declared.id });
       continue;
-    }
-    for (const part of node.namedChildren) {
-      const verdict = adapter.classifyExpression?.(part);
-      if (verdict?.emits === 'CALL' && verdict.kind === 'decorator') {
-        visit(part, inRoot(undefined, container, containerId, node));
-      }
     }
     if (info.declares === 'TYPE_DECL') {
       const opened = adapter.classScope?.(node);

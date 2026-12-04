@@ -573,8 +573,29 @@ function classifyTypeDeclaration(
   };
 }
 
+/** One dotted name: its segments, outermost first, and its last token. */
+interface NameChain {
+  readonly parts: readonly string[];
+  readonly last: SyntaxNode;
+}
+
+/** An extends value of identifiers only: no `this`, `super`, `!`, call or parentheses. */
+function identifierChain(node: SyntaxNode): NameChain | undefined {
+  if (node.type === 'identifier' && node.text !== '') return { parts: [node.text], last: node };
+  if (node.type !== 'member_expression') return undefined;
+  const object = node.childForFieldName('object');
+  const property = node.childForFieldName('property');
+  if (object === null || property?.type !== 'property_identifier' || property.text === '') {
+    return undefined;
+  }
+  const inner = identifierChain(object);
+  return inner === undefined
+    ? undefined
+    : { parts: [...inner.parts, property.text], last: property };
+}
+
 /**
- * PASSTHROUGH (returns undefined; controller decision 224(a)): a class's `base` entries. For the
+ * REAL (controller decision 224(a)): a class's `base` entries. For the
  * `extends_clause` of its `class_heritage` child: each named child that is neither `type_arguments`
  * nor a `comment` (an extended value; the grammar admits several), in order, when it is a name chain
  * of identifiers (an `identifier`, or a `member_expression` whose `object` is one and whose `property`
@@ -585,18 +606,38 @@ function classifyTypeDeclaration(
  * ERROR beside it, so A is the grammar's guess (decision 215's header damage). None for
  * `implements` (a gap row). Undefined when that leaves no entry.
  */
-function classBases(_node: SyntaxNode): readonly BaseInfo[] | undefined {
-  return undefined;
+function classBases(node: SyntaxNode): readonly BaseInfo[] | undefined {
+  if (collectSyntaxErrors(node, node.childForFieldName('body') ?? undefined).length > 0) {
+    return undefined;
+  }
+  const heritage = node.namedChildren.find((child) => child.type === 'class_heritage');
+  const extendsClause = heritage?.namedChildren.find((child) => child.type === 'extends_clause');
+  if (extendsClause === undefined) return undefined;
+  const bases: BaseInfo[] = [];
+  for (const child of extendsClause.namedChildren) {
+    if (child.type === 'type_arguments' || child.type === 'comment') continue;
+    const chain = identifierChain(child);
+    if (chain === undefined) continue;
+    bases.push({ nameParts: chain.parts, nameNode: chain.last });
+  }
+  return bases.length === 0 ? undefined : bases;
 }
 
 /**
- * PASSTHROUGH (returns undefined; controller decision 224(a)): `TypeDeclInfo.decorators` for a
+ * REAL (controller decision 224(a)): `TypeDeclInfo.decorators` for a
  * class read through an `export_statement`: the statement's own `decorator` children (`@d export
  * class C {}`), then its declaration's (`export @d class C {}`), in source order; undefined when
  * there are none.
  */
-function exportedClassDecorators(_statement: SyntaxNode): readonly SyntaxNode[] | undefined {
-  return undefined;
+function exportedClassDecorators(statement: SyntaxNode): readonly SyntaxNode[] | undefined {
+  const declaration = statement.childForFieldName('declaration');
+  const decorators = [
+    ...statement.namedChildren.filter((child) => child.type === 'decorator'),
+    ...(declaration === null
+      ? []
+      : declaration.namedChildren.filter((child) => child.type === 'decorator')),
+  ];
+  return decorators.length === 0 ? undefined : decorators;
 }
 
 function classifyFieldDefinition(node: SyntaxNode, allowPrivate = true): MemberInfo | undefined {
@@ -1373,8 +1414,141 @@ const CALL_KIND_OF: ReadonlyMap<string, CallKind> = new Map([
   ['decorator', 'decorator'],
 ]);
 
+/** The first named child that is not a comment: a node's expression. */
+function firstExpression(node: SyntaxNode): SyntaxNode | undefined {
+  return node.namedChildren.find((child) => child.type !== 'comment');
+}
+
+/** True when a direct named child is an ERROR or zero-width, `skip` (the arguments node) aside. */
+function hasDirectDamage(node: SyntaxNode, skip: SyntaxNode | null): boolean {
+  return node.namedChildren.some(
+    (child) =>
+      (skip === null || !sameSpan(child, skip)) &&
+      (child.type === 'ERROR' || child.startIndex === child.endIndex),
+  );
+}
+
+/** A `non_null_expression` read as its expression, at any depth. */
+function unwrapNonNull(node: SyntaxNode): SyntaxNode {
+  let current = node;
+  while (current.type === 'non_null_expression') {
+    const inner = firstExpression(current);
+    if (inner === undefined) return current;
+    current = inner;
+  }
+  return current;
+}
+
+/** A call receiver's name chain; `this` and `super` only as its innermost segment, `!` read through. */
+function callNameChain(node: SyntaxNode): NameChain | undefined {
+  const current = unwrapNonNull(node);
+  if (current.type === 'identifier' && current.text !== '') {
+    return { parts: [current.text], last: current };
+  }
+  if ((current.type === 'this' || current.type === 'super') && current.text !== '') {
+    return { parts: [current.text], last: current };
+  }
+  if (current.type !== 'member_expression') return undefined;
+  const object = current.childForFieldName('object');
+  const property = current.childForFieldName('property');
+  if (object === null || property?.type !== 'property_identifier' || property.text === '') {
+    return undefined;
+  }
+  const inner = callNameChain(object);
+  return inner === undefined
+    ? undefined
+    : { parts: [...inner.parts, property.text], last: property };
+}
+
+/** The arguments node's args: a tagged template, then its substitutions, else every non-comment child. */
+function readArgs(argsNode: SyntaxNode | null): CallInfo['args'] {
+  if (argsNode === null) return [];
+  if (argsNode.type === 'template_string') {
+    const args: { node: SyntaxNode }[] = [{ node: argsNode }];
+    for (const child of argsNode.namedChildren) {
+      if (child.type !== 'template_substitution') continue;
+      const expr = firstExpression(child);
+      if (expr !== undefined) args.push({ node: expr });
+    }
+    return args;
+  }
+  return argsNode.namedChildren
+    .filter((child) => child.type !== 'comment')
+    .map((node) => ({ node }));
+}
+
+/** A callee read as a CALL, or undefined when it is not a name (`!` unwrapped; no `builtin`). */
+function readCallee(
+  callee: SyntaxNode,
+  kind: CallKind,
+  args: CallInfo['args'],
+): CallInfo | undefined {
+  const node = unwrapNonNull(callee);
+  if ((node.type === 'identifier' || node.type === 'super') && node.text !== '') {
+    return {
+      emits: 'CALL',
+      kind,
+      calleeName: node.text,
+      nameParts: [node.text],
+      nameNode: node,
+      args,
+    };
+  }
+  if (node.type !== 'member_expression') return undefined;
+  const object = node.childForFieldName('object');
+  const property = node.childForFieldName('property');
+  if (
+    object === null ||
+    property === null ||
+    (property.type !== 'property_identifier' && property.type !== 'private_property_identifier') ||
+    property.text === ''
+  ) {
+    return undefined;
+  }
+  const chain = callNameChain(object);
+  return {
+    emits: 'CALL',
+    kind,
+    calleeName: property.text,
+    receiverText: object.text.replaceAll('\u0000', ''),
+    nameParts: chain === undefined ? [property.text] : [...chain.parts, property.text],
+    nameNode: property,
+    ...(chain === undefined ? {} : { receiverNode: chain.last }),
+    args,
+  };
+}
+
+/** True when the callee's path, before unwrapping `!`, holds an ERROR or a zero-width named child. */
+function calleeDamaged(callee: SyntaxNode, argsNode: SyntaxNode | null): boolean {
+  let current: SyntaxNode | null = callee;
+  while (
+    current !== null &&
+    (current.type === 'member_expression' || current.type === 'non_null_expression')
+  ) {
+    if (hasDirectDamage(current, argsNode)) return true;
+    current =
+      current.type === 'member_expression'
+        ? current.childForFieldName('object')
+        : (firstExpression(current) ?? null);
+  }
+  return false;
+}
+
+/** A `call_expression` or `new_expression` read as one CALL, or undefined when it is damaged or nameless. */
+function readInvoked(
+  host: SyntaxNode,
+  callee: SyntaxNode | null,
+  argsNode: SyntaxNode | null,
+  kind: CallKind,
+): CallInfo | undefined {
+  if (hasDirectDamage(host, argsNode) || callee === null || calleeDamaged(callee, argsNode)) {
+    return undefined;
+  }
+  return readCallee(callee, kind, readArgs(argsNode));
+}
+
 /**
- * SEAT (controller decision 224 (a), (b)): one call site as syntax, or undefined when `node` gives no
+ * REAL (controller decision 224 (a), (b)): one call site as syntax, or undefined when `node` gives no
  * CALL (Pass B then descends it ordinarily). No `builtin` (TypeScript has no builtin table, and Pass B
  * writes no CALLS for it).
  * - `call_expression`: kind `call`; callee its `function` field, args its `arguments` field. A tagged
@@ -1424,7 +1598,45 @@ const CALL_KIND_OF: ReadonlyMap<string, CallKind> = new Map([
  * yet).
  */
 function classifyCall(node: SyntaxNode): CallInfo | undefined {
-  throw new Error(`SEAT: TypeScript call site (${node.type}) is sprint 88a's implementation`);
+  if (node.type === 'await_expression') {
+    const call = firstExpression(node);
+    if (call?.type !== 'call_expression') return undefined;
+    const argsNode = call.childForFieldName('arguments');
+    if (hasDirectDamage(node, argsNode)) return undefined;
+    const info = readInvoked(call, call.childForFieldName('function'), argsNode, 'await');
+    return info === undefined ? undefined : { ...info, walkInto: call.namedChildren };
+  }
+  if (node.type === 'decorator') {
+    const expr = firstExpression(node);
+    if (expr === undefined || hasDirectDamage(node, null)) return undefined;
+    if (expr.type === 'call_expression') {
+      return readInvoked(
+        expr,
+        expr.childForFieldName('function'),
+        expr.childForFieldName('arguments'),
+        'decorator',
+      );
+    }
+    if (calleeDamaged(expr, null)) return undefined;
+    return readCallee(expr, 'decorator', []);
+  }
+  if (node.type === 'call_expression') {
+    return readInvoked(
+      node,
+      node.childForFieldName('function'),
+      node.childForFieldName('arguments'),
+      'call',
+    );
+  }
+  if (node.type === 'new_expression') {
+    return readInvoked(
+      node,
+      node.childForFieldName('constructor'),
+      node.childForFieldName('arguments'),
+      'new',
+    );
+  }
+  return undefined;
 }
 
 /**
