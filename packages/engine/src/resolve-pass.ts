@@ -23,6 +23,8 @@ import {
   type ResolveBatch,
   type Resolver,
   type ResolveReport,
+  type TsPathOptions,
+  type TsProjectConfig,
 } from '@cpg/resolve';
 import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
 
@@ -181,15 +183,27 @@ export type ResolvePassOutcome =
     }
   | { readonly kind: 'failed'; readonly message: string };
 
+/**
+ * What the pass hands `createLinks`: python-path's options and ts-path's (controller decision 214
+ * (a): configuration arrives as data, the resolver reads nothing).
+ */
+export type ResolverOptions = PythonPathOptions & TsPathOptions;
+
 export interface ResolvePassOptions {
   /** The workspace root, absolute: the chain's `open({ rootPath })`. */
   readonly rootPath: string;
   readonly sourceRoots: SourceRootsSetting;
   /**
-   * The chain's links, in chain order, built for this pass alone (each is opened once and closed
-   * once), given `{ sourceRoots }` (the setting's list, or `autoSourceRoots` of the set's paths).
+   * The TypeScript project configuration the engine read from the walk's tsconfig*.json and
+   * package.json files (sprint 87, controller decision 214 (a)); absent when the caller read none.
    */
-  readonly createLinks: (options: PythonPathOptions) => readonly Resolver[];
+  readonly tsProject?: TsProjectConfig;
+  /**
+   * The chain's links, in chain order, built for this pass alone (each is opened once and closed
+   * once), given `{ sourceRoots }` (the setting's list, or `autoSourceRoots` of the set's paths)
+   * and, when `options.tsProject` is given, `tsProject`: that very object.
+   */
+  readonly createLinks: (options: ResolverOptions) => readonly Resolver[];
   /** The batches a previous pass applied, by file: reused for each file this pass does not resolve. */
   readonly held?: ReadonlyMap<WorkspacePath, ResolveBatch>;
   /**
@@ -207,7 +221,8 @@ export interface ResolvePassOptions {
  *    duplicate paths joined by ', '>' }`.
  * 2. `sourceRoots` = `options.sourceRoots` when it is a list (as given), else `autoSourceRoots` of the
  *    set's paths.
- * 3. `chain = new ChainResolver(options.createLinks({ sourceRoots }))`, then `await chain.open({
+ * 3. `chain = new ChainResolver(options.createLinks({ sourceRoots, tsProject }))` (`tsProject` only
+ *    when `options.tsProject` is given), then `await chain.open({
  *    rootPath: options.rootPath, definitions: createDefinitionLookup(set) })`, once.
  * 4. Each file of the set, in set order, one at a time: `await chain.resolve(path, file.refSites)`
  *    when `options.resolve` is absent or names it, or `options.held` has no batch for it. Otherwise
@@ -260,7 +275,13 @@ export async function runResolvePass(
         ? autoSourceRoots(set.files.keys())
         : options.sourceRoots.filter(isWorkspacePath);
 
-    chain = new ChainResolver(options.createLinks({ sourceRoots }));
+    chain = new ChainResolver(
+      options.createLinks(
+        options.tsProject === undefined
+          ? { sourceRoots }
+          : { sourceRoots, tsProject: options.tsProject },
+      ),
+    );
     await chain.open({
       rootPath: options.rootPath,
       definitions: createDefinitionLookup(set),
