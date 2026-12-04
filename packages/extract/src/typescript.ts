@@ -595,12 +595,12 @@ function identifierChain(node: SyntaxNode): NameChain | undefined {
 }
 
 /**
- * REAL (controller decision 224(a)): a class's `base` entries. For the
- * `extends_clause` of its `class_heritage` child: each named child that is neither `type_arguments`
- * nor a `comment` (an extended value; the grammar admits several), in order, when it is a name chain
- * of identifiers (an `identifier`, or a `member_expression` whose `object` is one and whose `property`
- * is a `property_identifier`; no `this`, `super`, call, parenthesis or `!`): `{ nameParts: its
- * names, nameNode: its last token }` (type arguments are not read: `G<T>` is G's). None at all when
+ * REAL (controller decision 224(a)): a class's `base` entries. For the `extends_clause` of its
+ * `class_heritage` child: each named child that is neither `type_arguments` nor a `comment` (an
+ * extended value; the grammar admits several), in order, when it is a name chain of identifiers (an
+ * `identifier`, or a `member_expression` whose `object` is one and whose `property` is a
+ * `property_identifier`; no `this`, `super`, call, parenthesis or `!`): `{ nameParts: its names,
+ * nameNode: its last token }` (type arguments are not read: `G<T>` is G's). None at all when
  * the class's header (each of its named children but its `body`, the heritage included) is or holds
  * an ERROR or a zero-width named node at any depth: `class U extends A. {}` reads `extends A` with an
  * ERROR beside it, so A is the grammar's guess (decision 215's header damage). None for
@@ -624,10 +624,9 @@ function classBases(node: SyntaxNode): readonly BaseInfo[] | undefined {
 }
 
 /**
- * REAL (controller decision 224(a)): `TypeDeclInfo.decorators` for a
- * class read through an `export_statement`: the statement's own `decorator` children (`@d export
- * class C {}`), then its declaration's (`export @d class C {}`), in source order; undefined when
- * there are none.
+ * REAL (controller decision 224(a)): `TypeDeclInfo.decorators` for a class read through an
+ * `export_statement`: the statement's own `decorator` children (`@d export class C {}`), then its
+ * declaration's (`export @d class C {}`), in source order; undefined when there are none.
  */
 function exportedClassDecorators(statement: SyntaxNode): readonly SyntaxNode[] | undefined {
   const declaration = statement.childForFieldName('declaration');
@@ -1439,7 +1438,7 @@ function unwrapNonNull(node: SyntaxNode): SyntaxNode {
   return current;
 }
 
-/** A call receiver's name chain; `this` and `super` only as its innermost segment, `!` read through. */
+/** A receiver's name chain: `this` or `super` only as its innermost segment, `!` read through. */
 function callNameChain(node: SyntaxNode): NameChain | undefined {
   const current = unwrapNonNull(node);
   if (current.type === 'identifier' && current.text !== '') {
@@ -1460,7 +1459,7 @@ function callNameChain(node: SyntaxNode): NameChain | undefined {
     : { parts: [...inner.parts, property.text], last: property };
 }
 
-/** The arguments node's args: a tagged template, then its substitutions, else every non-comment child. */
+/** The args: a tagged template, then its substitutions; else each non-comment child. */
 function readArgs(argsNode: SyntaxNode | null): CallInfo['args'] {
   if (argsNode === null) return [];
   if (argsNode.type === 'template_string') {
@@ -1534,7 +1533,7 @@ function calleeDamaged(callee: SyntaxNode, argsNode: SyntaxNode | null): boolean
   return false;
 }
 
-/** A `call_expression` or `new_expression` read as one CALL, or undefined when it is damaged or nameless. */
+/** A call or `new` read as one CALL, or undefined when it is damaged or nameless. */
 function readInvoked(
   host: SyntaxNode,
   callee: SyntaxNode | null,
