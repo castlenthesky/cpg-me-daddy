@@ -313,6 +313,17 @@ describe('HAS_CALL (decision 231)', () => {
       ['CALL:f:4', 1],
     ]);
   });
+
+  // Post-implementation (L2c sabotage gap): a chained call's two CALLs start at one offset, so the key
+  // Pass B files each id under must tell them apart; each still gets exactly one HAS_CALL.
+  it('a chained call: the two CALLs that start at one offset each get their own HAS_CALL', async () => {
+    const file = await extractOk(lines('def f(a):', '    return a.b().c()'));
+    const calls = file.nodes.filter((n) => n.label === 'CALL').map((n) => short(n.id));
+    expect(calls).toHaveLength(2);
+    const hasCall = file.edges.filter((e) => e.type === 'HAS_CALL');
+    expect(hasCall.map((e) => short(e.from.key))).toEqual(['RETURN:f:0', 'RETURN:f:0']);
+    expect(hasCall.map((e) => short(e.to.key)).toSorted()).toEqual(calls.toSorted());
+  });
 });
 
 describe('no tier', () => {
@@ -570,6 +581,37 @@ describe('emitMethodTier (L2c)', () => {
       expect([...ordinals]).toEqual([['file:m.py:STATEMENT:f', 2]]);
     },
   );
+
+  // Post-implementation (L2c sabotage gap): one header with two calls, only one of them filed.
+  it("writes nothing when one of a header's two calls has no id and the other has one", async () => {
+    // Rows: 0 def f, 1 x = g(h()): the header's calls are g(h()) and h(), in pre-order.
+    const ordinals = new Map([['file:m.py:STATEMENT:f', 2]]);
+    const built = await withRoot(lines('def f():', '    x = g(h())'), (root) => {
+      const body = root.namedChildren[0]?.childForFieldName('body');
+      const [outer, inner] = allOfType(root, 'call');
+      if (body == null || outer === undefined || inner === undefined)
+        throw new Error('unexpected tree');
+      const builder = new ElementBuilder(PATH, REV);
+      builder.addNode(structural('METHOD', 'METHOD:f'));
+      builder.addNode(structural('CALL', 'CALL:f:0'));
+      emitMethodTier(
+        {
+          path: PATH,
+          revision_id: REV,
+          method: { id: 'file:m.py:METHOD:f', scope: ['f'], range: range('0:0-1:14') },
+          body,
+          ids: new Map([[nodeKey(outer), 'file:m.py:CALL:f:0']]),
+          ordinals,
+        },
+        pythonStatements,
+        builder,
+      );
+      return builder.build();
+    });
+    expect(built.nodes.map((n) => short(n.id))).toEqual(['METHOD:f', 'CALL:f:0']);
+    expect(built.edges).toEqual([]);
+    expect([...ordinals]).toEqual([['file:m.py:STATEMENT:f', 2]]);
+  });
 
   it('writes nothing when the hook cannot read a statement (no tier rather than a guessed one)', async () => {
     const unreadable: StatementHook = {
