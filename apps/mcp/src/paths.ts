@@ -47,7 +47,7 @@ export type DiskRead =
  */
 // REAL
 export async function readDisk(root: string, path: string): Promise<DiskRead> {
-  // SEAT: step 0, the workspace-path refusal
+  if (workspacePathOf(root, path) !== path) return { kind: 'unreadable' };
   const target = join(root, path);
   let real: string;
   try {

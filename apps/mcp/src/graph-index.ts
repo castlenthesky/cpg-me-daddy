@@ -136,8 +136,7 @@ function build(payload: GraphPayload): GraphIndex {
     const path = str(data['path']);
     if (path === null || files.has(path)) continue;
     files.set(path, {
-      // SEAT: FileEntry.id, the node's id
-      id: '',
+      id: n.id,
       path,
       language: str(data['language']),
       status: str(data['status']),

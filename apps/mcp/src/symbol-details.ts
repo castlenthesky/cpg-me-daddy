@@ -1,9 +1,17 @@
 // symbol_details (U10.1 part 2a, sprint 90g, C-MCP I-28): one declaration as the graph holds it, with
 // its parameters, its members, and how the disk and the graph agree on its file.
 
+import type { GraphPayload } from '@cpg/model';
+import { callIndexOf, resolveTarget } from './calls';
+import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
+import { fileNotReady, indexOf } from './graph-index';
+import type { Declaration, FileEntry } from './graph-index';
 import { compareSiblings } from './outline';
+import { pageOf } from './page';
+import { freshnessOf, readDisk } from './paths';
+import { graphUnavailable } from './symbols';
 
 export const SYMBOL_DETAILS_DEFAULT_LIMIT = 100;
 
@@ -71,11 +79,173 @@ export interface SymbolDetailsArgs {
  *   <state>)", or "no graph is open: <error>" when the status carries an error.
  * - A refused cursor is its code and message.
  */
-// SEAT
-export function symbolDetails(_source: GraphSource, _args: SymbolDetailsArgs): Promise<Envelope> {
-  return Promise.reject(
-    new Error(
-      `SEAT: symbolDetails is not implemented (sprint 90g; members by ${compareSiblings.name})`,
-    ),
+// REAL
+export async function symbolDetails(
+  source: GraphSource,
+  args: SymbolDetailsArgs,
+): Promise<Envelope> {
+  const status = source.status();
+  const { state } = status;
+  let payload: GraphPayload | null;
+  try {
+    payload = await source.read();
+  } catch (error: unknown) {
+    return errorEnvelope(
+      state,
+      'read-failed',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (payload === null) return graphUnavailable(state, status.error);
+  const calls = callIndexOf(payload);
+  const resolved = resolveTarget(calls, args.target);
+  const index = indexOf(payload);
+  const limit = args.limit ?? SYMBOL_DETAILS_DEFAULT_LIMIT;
+  const d = resolved?.declaration ?? null;
+  if (resolved === null || d === null) {
+    const page = pageOf<Declaration>([], {
+      tool: 'symbol_details',
+      args: { target: args.target },
+      limit,
+      cursor: args.cursor,
+    });
+    if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
+    return pagedEnvelope(
+      state,
+      {
+        target: resolved?.target ?? null,
+        declaration: null,
+        file: null,
+        freshness: null,
+        parameters: [],
+        total: page.total,
+        offset: page.offset,
+        rows: page.rows,
+      },
+      [],
+      { truncated: page.truncated, cursor: page.cursor },
+      index.notReadyFiles,
+    );
+  }
+  const entry = index.files.get(d.file);
+  const freshness = freshnessOf(await readDisk(status.root, d.file), entry);
+  const parentId = index.parents.get(d.id);
+  const parentDecl = parentId === undefined ? undefined : calls.declarations.get(parentId);
+  const parent =
+    parentDecl === undefined
+      ? null
+      : { id: parentDecl.id, name: parentDecl.name, kind: parentDecl.kind, fqn: parentDecl.fqn };
+  const data = payload.nodes.find((n) => n.id === d.id)?.data;
+  const properties = Object.fromEntries(
+    Object.entries(data ?? {}).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   );
+  const parameters = parametersOf(payload, d.id, index.files);
+  const members = index.declarations
+    .filter((m) => index.parents.get(m.id) === d.id)
+    .toSorted(compareSiblings)
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      kind: m.kind,
+      fqn: m.fqn,
+      range: m.range,
+      name_range: m.name_range,
+      signature: m.signature,
+      exported: m.exported,
+      status: m.status,
+      stale: m.stale,
+    }));
+  const page = pageOf(members, {
+    tool: 'symbol_details',
+    args: { target: args.target },
+    limit,
+    cursor: args.cursor,
+  });
+  if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
+  const all =
+    freshness !== 'fresh' || (entry !== undefined && fileNotReady(entry.status, entry.language));
+  const stale = [d, ...parameters, ...page.rows].filter((n) => all || n.stale).map((n) => n.id);
+  return pagedEnvelope(
+    state,
+    {
+      target: resolved.target,
+      declaration: {
+        id: d.id,
+        name: d.name,
+        kind: d.kind,
+        fqn: d.fqn,
+        file: d.file,
+        range: d.range,
+        name_range: d.name_range,
+        signature: d.signature,
+        exported: d.exported,
+        status: d.status,
+        stale: d.stale,
+        parent,
+        properties,
+      },
+      file:
+        entry === undefined
+          ? null
+          : {
+              language: entry.language,
+              status: entry.status,
+              version: entry.version,
+              loc: entry.loc,
+              error_reason: entry.error_reason,
+            },
+      freshness,
+      parameters,
+      total: page.total,
+      offset: page.offset,
+      rows: page.rows,
+    },
+    stale,
+    { truncated: page.truncated, cursor: page.cursor },
+  );
+}
+
+function str(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function cmp<T extends string | number>(a: T, b: T): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function parametersOf(payload: GraphPayload, id: string, files: ReadonlyMap<string, FileEntry>) {
+  const targets = new Set<string>();
+  for (const e of payload.edges)
+    if (e.type === 'HAS_PARAM' && e.source === id) targets.add(e.target);
+  const rows = [];
+  const seen = new Set<string>();
+  for (const n of payload.nodes) {
+    if (n.type !== 'PARAM' || !targets.has(n.id) || seen.has(n.id)) continue;
+    seen.add(n.id);
+    const data = n.data ?? {};
+    const file = str(data['file']);
+    const fileEntry = file === null ? undefined : files.get(file);
+    const revision = str(data['revision_id']);
+    const ordinal = data['ordinal'];
+    rows.push({
+      id: n.id,
+      name: str(data['name']),
+      ordinal: typeof ordinal === 'number' ? ordinal : null,
+      type_text: str(data['type_text']),
+      default: str(data['default']),
+      range: str(data['range']),
+      stale:
+        fileEntry === undefined ||
+        revision === null ||
+        fileEntry.revision_id === null ||
+        revision !== fileEntry.revision_id,
+    });
+  }
+  return rows.toSorted((a, b) => {
+    if (a.ordinal !== null && b.ordinal !== null)
+      return cmp(a.ordinal, b.ordinal) || cmp(a.id, b.id);
+    if (a.ordinal !== null) return -1;
+    if (b.ordinal !== null) return 1;
+    return cmp(a.id, b.id);
+  });
 }

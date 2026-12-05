@@ -1,8 +1,14 @@
 // list_files (U10.1 part 2a, sprint 90g, C-MCP I-29): the files the graph holds, by path, each with
 // its own state.
 
+import type { GraphPayload } from '@cpg/model';
+import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
+import { fileNotReady, indexOf } from './graph-index';
+import type { FileEntry } from './graph-index';
+import { pageOf } from './page';
+import { graphUnavailable } from './symbols';
 
 export const LIST_FILES_DEFAULT_LIMIT = 100;
 
@@ -58,7 +64,64 @@ export interface ListFilesArgs {
  *   <state>)", or "no graph is open: <error>" when the status carries an error.
  * - A refused cursor is its code and message.
  */
-// SEAT
-export function listFiles(_source: GraphSource, _args: ListFilesArgs): Promise<Envelope> {
-  return Promise.reject(new Error('SEAT: listFiles is not implemented (sprint 90g)'));
+// REAL
+export async function listFiles(source: GraphSource, args: ListFilesArgs): Promise<Envelope> {
+  const { state, error: stateError } = source.status();
+  let payload: GraphPayload | null;
+  try {
+    payload = await source.read();
+  } catch (error: unknown) {
+    return errorEnvelope(
+      state,
+      'read-failed',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (payload === null) return graphUnavailable(state, stateError);
+  const path = args.path === undefined ? undefined : trimSlash(args.path);
+  const rows = [...indexOf(payload).files.values()]
+    .filter(
+      (f) =>
+        (path === undefined || f.path === path || f.path.startsWith(`${path}/`)) &&
+        (args.language === undefined || f.language === args.language) &&
+        matchesStatus(f, args.status),
+    )
+    .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    .map((f) => ({
+      id: f.id,
+      path: f.path,
+      language: f.language,
+      status: f.status,
+      error_reason: f.error_reason,
+      version: f.version,
+      loc: f.loc,
+    }));
+  const page = pageOf(rows, {
+    tool: 'list_files',
+    args: { path, language: args.language, status: args.status },
+    limit: args.limit ?? LIST_FILES_DEFAULT_LIMIT,
+    cursor: args.cursor,
+  });
+  if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
+  return pagedEnvelope(state, { total: page.total, offset: page.offset, rows: page.rows }, [], {
+    truncated: page.truncated,
+    cursor: page.cursor,
+  });
+}
+
+function trimSlash(path: string): string {
+  return path.endsWith('/') ? path.slice(0, -1) : path;
+}
+
+function matchesStatus(file: FileEntry, filter: ListFilesArgs['status']): boolean {
+  switch (filter) {
+    case undefined:
+      return true;
+    case 'unparsed':
+      return file.status === null && file.language !== null;
+    case 'not_ready':
+      return fileNotReady(file.status, file.language);
+    default:
+      return file.status === filter;
+  }
 }
