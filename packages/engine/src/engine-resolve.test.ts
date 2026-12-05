@@ -1375,6 +1375,55 @@ describe('watch: the resolution carrier follows each re-resolve (U6d.1b)', () =>
   });
 });
 
+// Sprint 89c round two (review B G1; decisions 272, 273, C-RESOLVE INV-28 and INV-29): a save of a
+// definer re-resolves its dependent, and the store then holds the dependent's new base answers and
+// target_symbol, never the old ones. main.py imports Shape from base.py and subclasses it; renaming
+// Shape away leaves both the import and the base without an edge; renaming it back restores both.
+describe('watch: the base carrier and target_symbol follow each re-resolve (decisions 272, 273)', () => {
+  it("a definer's save rewrites its dependent's base lists and target_symbol in the store", async () => {
+    const SHAPE = '`base.py`/Shape#';
+    const root = await tree({
+      'base.py': 'class Shape:\n    pass\n',
+      'main.py': 'from base import Shape\n\n\nclass Square(Shape):\n    pass\n',
+    });
+    const w = await watching(root);
+    const carried = async () => {
+      const { nodes } = await w.memory.readAll();
+      const square = nodes.find((n) => n.id === 'file:main.py:TYPE_DECL:Square')?.data ?? {};
+      const imp = nodes.find((n) => n.id === 'file:main.py:IMPORT:$root:0')?.data ?? {};
+      return {
+        base_names: square['base_names'],
+        base_resolution_status: square['base_resolution_status'],
+        base_target_symbol: square['base_target_symbol'],
+        target_symbol: imp['target_symbol'],
+        inherits: (await resolutionLines(w.memory)).filter((l) => l.startsWith('INHERITS_FROM')),
+      };
+    };
+    const linked = {
+      base_names: ['Shape'],
+      base_resolution_status: ['resolved'],
+      base_target_symbol: [SHAPE],
+      target_symbol: [SHAPE],
+      inherits: [`INHERITS_FROM file:main.py:TYPE_DECL:Square -> ${SHAPE} relation=extends`],
+    };
+    expect(await carried()).toEqual(linked);
+
+    await put(root, { 'base.py': 'class Other:\n    pass\n' });
+    await w.fire('changed', 'base.py');
+    expect(await carried()).toEqual({
+      base_names: ['Shape'],
+      base_resolution_status: ['unresolved'],
+      base_target_symbol: [''],
+      target_symbol: [''],
+      inherits: [],
+    });
+
+    await put(root, { 'base.py': 'class Shape:\n    pass\n' });
+    await w.fire('changed', 'base.py');
+    expect(await carried()).toEqual(linked);
+  });
+});
+
 /** Every IMPORT or CALL the store holds with both a resolve edge from it and a carrier (I: never). */
 async function withEdgeAndCarrier(memory: MemoryStore): Promise<string[]> {
   const { nodes, edges } = await memory.readAll();

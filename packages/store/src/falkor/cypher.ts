@@ -250,11 +250,16 @@ const deleteGuard = (carry = ''): string =>
 /** The resolve edge types decision 138 compares on a same-revision replace-file. */
 const RESOLVE_EDGE_TYPES: readonly string[] = ['CALLS', 'IMPORTS', 'INHERITS_FROM'];
 
-/** The node properties decision 148's resolution carrier compares on file-owned nodes. */
+/** The node properties the resolution carrier (decisions 148, 272, 273) compares on file-owned nodes. */
 const RESOLVE_NODE_PROPERTIES: readonly string[] = [
   'resolution_status',
   'resolution_reason',
   'target_module',
+  'target_symbol',
+  'base_resolution_status',
+  'base_resolution_reason',
+  'base_target_symbol',
+  'base_target_module',
 ];
 
 /** The distinct single-property key names declared across all schema node labels. */
@@ -422,7 +427,8 @@ function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown
  *   (the label's declared key property, null for a label the schema lacks), props (the rows'
  *   properties null-pruned, a later row's value winning) } (decision 138);
  * - carriers: per file-owned row key in first-seen order, the later row winning, { id, and each of
- *   resolution_status, resolution_reason, target_module the row holds non-null }, a row holding
+ *   resolution_status, resolution_reason, target_module, target_symbol, base_resolution_status,
+ *   base_resolution_reason, base_target_symbol, base_target_module the row holds non-null }, a row holding
  *   none left out (decisions 148, 155).
  * It returns ONE row: outcome ('no-file' | 'stale-seq' | 'revision-unchanged' | 'applied'; a
  * delete-file only 'stale-seq' | 'applied'), storedSeq (the code seq it read on the FILE, null

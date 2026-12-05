@@ -56,6 +56,11 @@ const RESOLVE_NODE_PROPERTIES: readonly string[] = [
   'resolution_status',
   'resolution_reason',
   'target_module',
+  'target_symbol',
+  'base_resolution_status',
+  'base_resolution_reason',
+  'base_target_symbol',
+  'base_target_module',
 ];
 
 /** The carrier properties `properties` holds, null-pruned; undefined when it holds none. */
@@ -527,7 +532,9 @@ function storedOutcomeMatches(
  *   built in order, the data null-pruned (as INV-11 prunes) and merged over the data an earlier edge
  *   of that triple gave (as the write merges an edge). The two are equal when they hold the same
  *   triples and, per triple, the same data: the same keys with JSON-equal values, key order aside.
- *   The carrier is the properties `resolution_status`, `resolution_reason` and `target_module`: on
+ *   The carrier is the properties `resolution_status`, `resolution_reason`, `target_module`,
+ *   `target_symbol`, `base_resolution_status`, `base_resolution_reason`, `base_target_symbol` and
+ *   `base_target_module` (decisions 148, 155, 272, 273): on
  *   the stored side, of each node of `file`'s file-owned subgraph; on the op side, of each row of a
  *   file-owned label, by its key. Each side is a map from node id to the null-pruned record of the
  *   carrier properties it holds, a node holding none left out; the two are equal when they hold the

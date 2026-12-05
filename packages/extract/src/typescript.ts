@@ -705,7 +705,9 @@ function classifyClassMethod(
 
 /**
  * Classifies a class, interface, type alias or enum declaration into a TypeDeclInfo. A class's
- * `bases` are `classBases`' (decision 224(a); absent when it gives none).
+ * `bases` are `classBases`' (decision 224(a); absent when it gives none). `basesComplete: false`
+ * (decision 272) is present only for a class or interface that has a base it does not read:
+ * `typeDeclarationBasesComplete`'s rule. A type alias and an enum have no base site.
  */
 function classifyTypeDeclaration(
   node: SyntaxNode,
@@ -725,7 +727,39 @@ function classifyTypeDeclaration(
     structural: kind !== 'enum',
     body,
     ...(bases !== undefined ? { bases } : {}),
+    ...(kind === 'class' || kind === 'interface'
+      ? typeDeclarationBasesComplete(node, kind)
+        ? {}
+        : { basesComplete: false }
+      : {}),
   };
+}
+
+/**
+ * Whether every base of a class or interface is read (controller decision 272): false when its
+ * header is damaged (`classBases`' check, so no base is read), when an interface has an
+ * `extends_type_clause`, when a class's `class_heritage` has an `implements_clause`, or when its
+ * `extends_clause` has a named child, other than `type_arguments` and `comment`, that is no name
+ * chain; else true.
+ */
+function typeDeclarationBasesComplete(node: SyntaxNode, kind: 'class' | 'interface'): boolean {
+  if (collectSyntaxErrors(node, node.childForFieldName('body') ?? undefined).length > 0) {
+    return false;
+  }
+  if (kind === 'interface') {
+    return !node.namedChildren.some((child) => child.type === 'extends_type_clause');
+  }
+  const heritage = node.namedChildren.find((child) => child.type === 'class_heritage');
+  if (heritage === undefined) return true;
+  if (heritage.namedChildren.some((child) => child.type === 'implements_clause')) return false;
+  const extendsClause = heritage.namedChildren.find((child) => child.type === 'extends_clause');
+  if (extendsClause === undefined) return true;
+  return extendsClause.namedChildren.every(
+    (child) =>
+      child.type === 'type_arguments' ||
+      child.type === 'comment' ||
+      identifierChain(child) !== undefined,
+  );
 }
 
 /** One dotted name: its segments, outermost first, and its last token. */

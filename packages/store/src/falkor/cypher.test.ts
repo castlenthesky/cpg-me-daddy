@@ -745,6 +745,30 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
     expect(params['carriers']).toStrictEqual(CARRIERS);
   });
 
+  // Sprint 89c (controller decisions 272, 273): IMPORT.target_symbol and a TYPE_DECL's four base
+  // lists are carrier properties too, bound beside the three of decision 148, null-pruned alike.
+  it('plan(replace-file) binds target_symbol and the base lists as carriers (decisions 272, 273)', () => {
+    const bases = {
+      base_resolution_status: ['resolved', 'unresolved'],
+      base_resolution_reason: ['', 'no-definition'],
+      base_target_symbol: ['p.B', ''],
+      base_target_module: ['', 'src/b.ts'],
+    };
+    const carrying = replace(
+      [
+        row('IMPORT', I1, { target_symbol: ['p.g', ''], target_module: null }),
+        row('TYPE_DECL', T1, bases),
+        row('METHOD', M, { name: 'm' }),
+        symbol('p.B', { base_target_symbol: ['x'] }),
+      ],
+      [],
+    );
+    expect(only(carrying).params['carriers']).toStrictEqual([
+      { id: I1, target_symbol: ['p.g', ''] },
+      { id: T1, ...bases },
+    ]);
+  });
+
   // Round two (decision 259): revision-unchanged also reads the status and error_reason the write
   // would leave (C-STORE INV-26), so the outcome binds them: 'ready' and null for a non-error op.
   it('planFileOutcome binds those same values, the status and error_reason, and no others, with its timeout, readOnly false', () => {

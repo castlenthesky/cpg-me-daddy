@@ -383,6 +383,8 @@ describe('functions (decision 201(a))', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       member('C.f', { name: 'f' }),
       { id: 'file:main.ts:UNKNOWN:C:0', reason: 'syntax-error' },
@@ -450,6 +452,8 @@ describe('classes (decision 201(a))', () => {
         kind: 'class',
         exported: true,
         structural: true,
+        base_names: ['Base'],
+        bases_complete: false,
       },
       member('Shape.unit', { name: 'unit', type_text: 'number' }),
       member('Shape.#secret', { name: '#secret' }),
@@ -543,6 +547,8 @@ describe('classes (decision 201(a))', () => {
         kind: 'class',
         exported: true,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       {
         id: 'file:main.ts:TYPE_DECL:Plain',
@@ -550,6 +556,8 @@ describe('classes (decision 201(a))', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       {
         id: 'file:main.ts:CALL:$root:0',
@@ -577,6 +585,8 @@ describe('classes (decision 201(a))', () => {
         kind: 'class',
         exported: true,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       member('Anon', { name: 'Anon', exported: false }),
     ]);
@@ -616,6 +626,8 @@ describe('class members: kinds by keyword, names (decision 201(a, b))', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       k('x', { name: 'x', kind: 'getter', signature: 'x()' }),
       k('y', { name: 'y', kind: 'getter', signature: 'y()' }),
@@ -632,6 +644,8 @@ describe('class members: kinds by keyword, names (decision 201(a, b))', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       fn('L.constructor', {
         name: 'constructor',
@@ -674,6 +688,8 @@ describe('class members: kinds by keyword, names (decision 201(a, b))', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
     ]);
   });
@@ -699,6 +715,8 @@ describe('class members: kinds by keyword, names (decision 201(a, b))', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       fn('A.m', { name: 'm', kind: 'method', signature: 'm()', params_count: 0 }),
       fn('A.n', { name: 'n', kind: 'method', signature: 'n()', params_count: 0 }),
@@ -718,6 +736,8 @@ describe('class members: kinds by keyword, names (decision 201(a, b))', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       fn('C.m', { name: 'm', kind: 'method', signature: 'm()', params_count: 0 }),
     ]);
@@ -749,6 +769,8 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
         kind: 'class',
         exported: true,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       fn('c', { name: 'c', kind: 'lambda_named', signature: 'c()', params_count: 0 }),
       member('d', { name: 'd', exported: true }),
@@ -894,6 +916,8 @@ describe('nested declarations in a METHOD body (decision 193 (4))', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
     ]);
     expect(edges(file).filter((e) => e.startsWith('DECLARES'))).toEqual([
@@ -925,6 +949,8 @@ describe('syntax errors (decision 95)', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
     ]);
     expect(ranges(file)[2]).toBe('file:main.ts:UNKNOWN:$root:0 2:0-2:1');
@@ -976,6 +1002,8 @@ describe('syntax errors (decision 95)', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: false,
       },
       { id: 'file:main.ts:UNKNOWN:F:0', reason: 'syntax-error' },
       fn('F.m', { name: 'm', kind: 'method', signature: 'm()', params_count: 0 }),
@@ -985,6 +1013,8 @@ describe('syntax errors (decision 95)', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: false,
       },
       { id: 'file:main.ts:UNKNOWN:M:0', reason: 'syntax-error' },
     ]);
@@ -1005,6 +1035,8 @@ describe('syntax errors (decision 95)', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       member('E.a', { name: 'a' }),
       { id: 'file:main.ts:UNKNOWN:E:0', reason: 'syntax-error' },
@@ -1048,6 +1080,8 @@ describe('TSX (C-PARSE I5: .tsx is the tsx grammar, one adapter table)', () => {
         kind: 'class',
         exported: true,
         structural: true,
+        base_names: ['Component'],
+        bases_complete: true,
       },
       { id: tsxId('MEMBER', 'Page.state'), name: 'state' },
       {
@@ -1279,6 +1313,8 @@ describe('module-level variables carry exported (decision 211(a))', () => {
         kind: 'class',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       member('H.field', { name: 'field' }),
       {
@@ -1329,12 +1365,21 @@ describe('module-level variables carry exported (decision 211(a))', () => {
 const sig = (id: string, over: Record<string, PropertyValue>) =>
   fn(`Shape.${id}`, { kind: 'method', ...over });
 /** A TYPE_DECL of main.ts by its id scope: `structural` false only for an enum (decision 211(b)). */
-const typeNode = (id: string, name: string, kind: string, exported: boolean) => ({
+const typeNode = (
+  id: string,
+  name: string,
+  kind: string,
+  exported: boolean,
+  [baseNames, basesComplete]: [string[], boolean] = [[], true],
+) => ({
   id: `file:main.ts:TYPE_DECL:${id}`,
   name,
   kind,
   exported,
   structural: kind !== 'enum',
+  // Sprint 89c (decisions 270 Q4, 272): every TYPE_DECL carries its base carrier.
+  base_names: baseNames,
+  bases_complete: basesComplete,
 });
 
 describe('interfaces, type aliases and enums (decision 211(b))', () => {
@@ -1364,6 +1409,8 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
         kind: 'interface',
         exported: true,
         structural: true,
+        base_names: [],
+        bases_complete: false,
       },
       member('Shape.id', { name: 'id', type_text: 'number' }),
       member('Shape.label', { name: 'label', type_text: 'string' }),
@@ -1432,6 +1479,8 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
         kind: 'interface',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       member('I.a', { name: 'a', type_text: 'number' }),
       { id: 'file:main.ts:UNKNOWN:I:0', reason: 'syntax-error' },
@@ -1547,6 +1596,8 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
         kind: 'interface',
         exported: true,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
     ]);
     const named = await extract('export default interface E { f(): void }\n');
@@ -1558,6 +1609,8 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
         kind: 'interface',
         exported: true,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       fn('E.f', { name: 'f', kind: 'method', signature: 'f(): void', params_count: 0 }),
     ]);
@@ -1589,6 +1642,8 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
         kind: 'interface',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       {
         id: 'file:main.ts:TYPE_DECL:f.M',
@@ -1596,6 +1651,8 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
         kind: 'type_alias',
         exported: false,
         structural: true,
+        base_names: [],
+        bases_complete: true,
       },
       {
         id: 'file:main.ts:TYPE_DECL:f.N',
@@ -1603,6 +1660,8 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
         kind: 'enum',
         exported: false,
         structural: false,
+        base_names: [],
+        bases_complete: true,
       },
     ]);
     expect(file.symbols.map((s) => [s.fqn, s.properties.kind])).toEqual([
@@ -1738,7 +1797,10 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
   // Review round 2: interface heritage is a gap (decision 211): no base ref site.
   it("an interface's extends gives no base ref site", async () => {
     const file = await extract('export interface Shape<T> extends Base, Other<T> {}\n');
-    expect(nodes(file)).toEqual([moduleNode(), typeNode('Shape', 'Shape', 'interface', true)]);
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      typeNode('Shape', 'Shape', 'interface', true, [[], false]),
+    ]);
     expect(file.refSites).toEqual([]);
   });
 

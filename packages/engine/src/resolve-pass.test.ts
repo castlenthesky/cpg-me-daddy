@@ -173,11 +173,19 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
     expect(main.symbols.map((s) => s.fqn)).not.toContain(HELPER);
 
     const outcome = await pass(files, {});
-    // Two edges target it; it is carried once, after main.py's own symbols.
+    // Two edges target it; it is carried once, after main.py's own symbols. Sprint 89c (decision
+    // 273): main.py's one IMPORT, whose one name wrote the IMPORTS edge to helper, carries that
+    // SYMBOL in target_symbol; every other node is the extracted one.
     expect(fileOf(outcome, 'main.py').file).toEqual({
       ...main,
+      nodes: main.nodes.map((n) =>
+        n.label === 'IMPORT'
+          ? { ...n, properties: { ...n.properties, target_symbol: [HELPER] } }
+          : n,
+      ),
       symbols: [...main.symbols, helperSymbol],
     });
+    expect(main.nodes.filter((n) => n.label === 'IMPORT')).toHaveLength(1);
     expect(fileOf(outcome, 'util.py').file).toEqual(util);
   });
 
@@ -1237,11 +1245,14 @@ const X_CARRIED: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
     resolution_status: ['unresolved', ''],
     resolution_reason: ['name-not-exported', ''],
     target_module: ['y.py', ''],
+    // Sprint 89c (decision 273): gone wrote no edge; f wrote the IMPORTS edge to y.py's f.
+    target_symbol: ['', '`y.py`/f().'],
   },
   'file:x.py:IMPORT:$root:1': {
     resolution_status: ['unresolved'],
     resolution_reason: ['module-binding'],
     target_module: ['y.py'],
+    target_symbol: [''],
   },
   'file:x.py:CALL:$root:0': { resolution_status: 'unresolved', resolution_reason: 'no-definition' },
 };
@@ -1608,5 +1619,82 @@ describe('runResolvePass: the budget (U7.1.1 part 2, decision 264)', () => {
     expect(cut.outcome.cascade).toEqual(['p.py']);
     expect(cut.outcome.deferred).toEqual(['z.py']);
     expect(cut.outcome.batches.get(wp('z.py'))).toBe(first.batches.get(wp('z.py')));
+  });
+});
+
+// Sprint 89c (controller decisions 270 Q4, 272, 273): through the real extractor and python-path, a
+// TYPE_DECL's base carrier and an IMPORT's target_symbol reach the resolved file's nodes. Rung 13's
+// main.py (fixtures/ladder/13-inherits): `from base import Shape`, `class Square(Shape)`,
+// `class Tile(Square, metaclass=type)`. Its golden INHERITS_FROM lines are Square -> base.py's Shape
+// and Tile -> main.py's Square, and its IMPORTS line the import's Shape, so each list's one entry
+// names that SYMBOL. Plus `class Odd(Ghost, Shape)`: Ghost is bound nowhere, so it writes no edge.
+const RUNG_13 = {
+  'base.py': 'class Shape:\n    pass\n',
+  'main.py': [
+    'from base import Shape',
+    '',
+    '',
+    'class Square(Shape):',
+    '    pass',
+    '',
+    '',
+    'class Tile(Square, metaclass=type):',
+    '    pass',
+    '',
+    '',
+    'class Odd(Ghost, Shape):',
+    '    pass',
+    '',
+  ].join('\n'),
+};
+
+describe('runResolvePass: the base carrier and target_symbol on the resolved nodes (decisions 272, 273)', () => {
+  it('each TYPE_DECL with a base site carries four lists naming its INHERITS_FROM targets; the IMPORT its target', async () => {
+    const files = await extract(RUNG_13);
+    const main = fileOf(resolved(await pass(files, {})), 'main.py');
+    const props = (id: string) => main.file.nodes.find((n) => n.id === id)?.properties ?? {};
+    const SHAPE = '`base.py`/Shape#';
+    const SQUARE = '`main.py`/Square#';
+    expect(props('file:main.py:TYPE_DECL:Square')['base_target_symbol']).toEqual([SHAPE]);
+    expect(props('file:main.py:TYPE_DECL:Tile')['base_target_symbol']).toEqual([SQUARE]);
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_target_symbol']).toEqual(['', SHAPE]);
+    expect(props('file:main.py:IMPORT:$root:0')['target_symbol']).toEqual([SHAPE]);
+    expect(lines(main.resolved).filter((l) => l.startsWith('INHERITS_FROM'))).toEqual(
+      [
+        `INHERITS_FROM file:main.py:TYPE_DECL:Odd -> ${SHAPE} {"relation":"extends"}`,
+        `INHERITS_FROM file:main.py:TYPE_DECL:Square -> ${SHAPE} {"relation":"extends"}`,
+        `INHERITS_FROM file:main.py:TYPE_DECL:Tile -> ${SQUARE} {"relation":"extends"}`,
+      ].toSorted(),
+    );
+    for (const cls of ['Square', 'Tile', 'Odd']) {
+      const p = props(`file:main.py:TYPE_DECL:${cls}`);
+      const n = Array.isArray(p['base_names']) ? p['base_names'].length : -1;
+      // Each list as long as base_names; an edge-writing entry is resolved or external, and has no
+      // module; Ghost's entry is unresolved.
+      for (const key of [
+        'base_resolution_status',
+        'base_resolution_reason',
+        'base_target_symbol',
+        'base_target_module',
+      ]) {
+        expect([cls, key, Array.isArray(p[key]) ? p[key].length : -1]).toEqual([cls, key, n]);
+      }
+    }
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_resolution_status']).toEqual([
+      'unresolved',
+      'resolved',
+    ]);
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_target_module']).toEqual(['', '']);
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_names']).toEqual(['Ghost', 'Shape']);
+    expect(props('file:main.py:TYPE_DECL:Tile')['bases_complete']).toBe(true);
+    // base.py's Shape has no base site: base_names [], and no resolve list.
+    const shape = fileOf(resolved(await pass(files, {})), 'base.py').file.nodes.find(
+      (n) => n.label === 'TYPE_DECL',
+    )?.properties;
+    expect([
+      shape?.['base_names'],
+      shape?.['bases_complete'],
+      shape?.['base_target_symbol'],
+    ]).toEqual([[], true, undefined]);
   });
 });

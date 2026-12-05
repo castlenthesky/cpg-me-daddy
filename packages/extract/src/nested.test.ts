@@ -213,12 +213,16 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
       async: false,
       status: 'ready',
     });
+    // Sprint 89c (decisions 270 Q4, 272; I27): Pass B reads no base of a class in a METHOD body, so
+    // it has no base site: base_names is [] (aligned with the sites) and Base is a base not read.
     expect(propsOf(file, 'TYPE_DECL:outer.Local')).toStrictEqual({
       name: 'Local',
       kind: 'class',
       exported: false,
       status: 'ready',
       structural: true,
+      base_names: [],
+      bases_complete: false,
     });
     expect(
       ['METHOD:outer', 'METHOD:A.b', 'METHOD:A', 'METHOD:A.b.c', 'METHOD:A.b:1'].map(

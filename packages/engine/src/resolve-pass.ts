@@ -123,8 +123,9 @@ export interface ResolvedFile {
   /**
    * The extracted file with three changes, everything else as extracted:
    * - `nodes`: each node whose id applyResolutions' `nodeProperties` holds carries those properties
-   *   besides its own (the resolution carrier, controller decisions 148, 155: `resolution_status`,
-   *   `resolution_reason`, `target_module`), in place; every other node is the extracted one.
+   *   besides its own (the resolution carrier, controller decisions 148, 155, 272, 273: `resolution_status`,
+   *   `resolution_reason`, `target_module`, `target_symbol`, `base_resolution_status`,
+   *   `base_resolution_reason`, `base_target_symbol`, `base_target_module`), in place; every other node is the extracted one.
    * - `edges` without each CALLS edge E for which `resolved` has a CALLS edge R with `R.from.key ===
    *   E.from.key` and either R's `status` property is `'resolved'` or `'external'`, whatever either
    *   edge's target (controller decision 139: one CALLS edge per CALL; the resolver's edge, with its
