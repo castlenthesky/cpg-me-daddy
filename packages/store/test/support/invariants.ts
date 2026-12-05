@@ -11,6 +11,8 @@
 //                          after any applied write there must be none.
 //   non-ready FILEs        A FILE's status brackets its replace. One left out of 'ready' means a
 //                          replace died mid-flight and that file's slice of the graph is torn.
+//                          'error' is no such FILE: an applied ERROR replace-file leaves it
+//                          (C-STORE INV-26, sprint 89p).
 //   sweep scaffold         The INV-25 sweep's transient anchor and its ALIAS_OF edges (BMO-158,
 //                          controller decision 196) live only inside the write's one statement:
 //                          never committed, not even by a write that timed out. So no node without
@@ -51,11 +53,11 @@ async function checkGraphInvariants(client: FalkorGraphClient): Promise<VerifyRe
 
   const nonReady = await count(
     client,
-    "MATCH (f:FILE) WHERE f.status <> 'ready' RETURN count(f) AS n",
+    "MATCH (f:FILE) WHERE NOT f.status IN ['ready', 'error'] RETURN count(f) AS n",
   );
   if (nonReady !== 0) {
     const names = await client.roQuery<{ p: string; s: string }>(
-      "MATCH (f:FILE) WHERE f.status <> 'ready' RETURN f.path AS p, f.status AS s ORDER BY p LIMIT 10",
+      "MATCH (f:FILE) WHERE NOT f.status IN ['ready', 'error'] RETURN f.path AS p, f.status AS s ORDER BY p LIMIT 10",
     );
     problems.push(
       `${nonReady} FILE(s) left in non-ready status: ${names.data.map((r) => `${r.p}=${r.s}`).join(', ')}`,

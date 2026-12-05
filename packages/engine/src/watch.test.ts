@@ -3270,7 +3270,13 @@ describe('the code tier on save: sabotage gaps (decision 102)', () => {
     );
     // the precondition: the file that fails is planned first
     expect(batch.changes.map((c) => c.path)).toEqual(['a.py', 'c.py']);
-    expect(opKinds(after(run.memory, skip))).toEqual(['merge-filesystem', 'replace-file c.py']);
+    // Sprint 89p (decision 258, C-WATCH): the failed read writes a.py's error replace-file at
+    // once; a.py held no code, so it has no code delta.
+    expect(opKinds(after(run.memory, skip))).toEqual([
+      'merge-filesystem',
+      'replace-file a.py',
+      'replace-file c.py',
+    ]);
     expect(codeRemovals(batch)).toEqual([['c.py', []]]);
   });
 });
