@@ -384,10 +384,14 @@ describe('list_files: paging', () => {
 
 describe('list_files: failures', () => {
   it('reads the state once, before the read, and answers under it', async () => {
-    const states = [status('starting'), status('ready')];
+    // The store turns ready during the read: the answer stays under the state read before it.
+    let state = status('starting');
     const p = probe(
-      () => Promise.resolve(FILES),
-      () => states.shift() ?? status('error', 'late'),
+      () => {
+        state = status('ready');
+        return Promise.resolve(FILES);
+      },
+      () => state,
     );
     const env = await listFiles(p.source, {});
     expect(env.status).toBe('starting');
@@ -395,15 +399,19 @@ describe('list_files: failures', () => {
   });
 
   it('is read-failed when the read rejects, with the message', async () => {
+    let state = status('indexing');
     const env = await listFiles(
       probe(
-        () => Promise.reject(new Error('store went away')),
-        () => status('ready'),
+        () => {
+          state = status('ready');
+          return Promise.reject(new Error('store went away'));
+        },
+        () => state,
       ).source,
       {},
     );
     expect(env).toStrictEqual({
-      status: 'ready',
+      status: 'indexing',
       partial: true,
       stale_nodes: [],
       truncated: false,
@@ -417,10 +425,14 @@ describe('list_files: failures', () => {
   });
 
   it('is graph-unavailable when no graph is open, naming the state or its error', async () => {
+    let state = status('starting');
     const starting = await listFiles(
       probe(
-        () => Promise.resolve(null),
-        () => status('starting'),
+        () => {
+          state = status('error', 'too late');
+          return Promise.resolve(null);
+        },
+        () => state,
       ).source,
       {},
     );

@@ -161,6 +161,8 @@ const NODES: GraphNode[] = [
   // A FILE at a path that is not a workspace path, whose bytes sit outside the root.
   fileNode('../outside.py', { language: 'python', status: 'ready', revision_id: sha(SECRET) }),
   fileNode('src/gone.py', { language: 'python', status: 'ready', revision_id: sha(OLD) }),
+  // A ready FILE that holds no revision: every PARAM at it is stale.
+  fileNode('src/norev.py', { language: 'python', status: 'ready' }),
 
   decl('m:shape', 'MODULE', 'src.shape', '1:0-12:0'),
   decl('t:Shape', 'TYPE_DECL', 'Shape', '1:0-11:0', {
@@ -193,6 +195,22 @@ const NODES: GraphNode[] = [
     exported: false,
   }),
   { id: 'imp', type: 'IMPORT', data: { file: S, revision_id: sha(SHAPE), source_text: 'os' } },
+  // nopos's own parameters and members, in payload order unlike their order. y:norev holds no
+  // revision, and no string name, default or range; y:nullfile holds no revision, at a FILE that
+  // holds none; y:pa and y:pz have no ordinal.
+  param('y:pz', { name: 'z', ordinal: null }),
+  { id: 'y:nullfile', type: 'PARAM', data: { file: 'src/norev.py', name: 'w', ordinal: 2 } },
+  param('y:pa', { name: 'a' }),
+  {
+    id: 'y:norev',
+    type: 'PARAM',
+    data: { file: S, name: 7, ordinal: 1, type_text: 'T', default: 0, range: 12 },
+  },
+  param('y:p0', { name: 'self', ordinal: 0 }),
+  decl('y:ok', 'METHOD', 'ok', '21:4-21:9', { kind: 'method' }),
+  decl('y:sub', 'METHOD', 'sub', '20:4-20:9', { kind: 'method' }, S, sha(OLD)),
+  // A later node with nopos's id: nopos's properties are the first node's data, not this one's.
+  { id: 'y:nopos', type: 'NOTE', data: { name: 'dup', file: S } },
 
   // area's parameters, in payload order unlike their order: by ordinal numerically, then id, a
   // missing ordinal last.
@@ -231,6 +249,8 @@ const NODES: GraphNode[] = [
   // An external symbol, and a workspace one no declaration defines.
   sym('sym:ext', 'site:node`console.log().'),
   sym('sym:lost', '`src/broken.py`/lost().'),
+  // A SYMBOL Shape defines whose fqn is side's id: the id names side (resolveTarget).
+  sym('sym:trick', 'b:side'),
 ];
 
 const EDGES: GraphEdge[] = [
@@ -239,6 +259,11 @@ const EDGES: GraphEdge[] = [
     edge('DECLARES', 't:Shape', m),
   ),
   edge('DECLARES', 'a:area', 'g:inner'),
+  // A repeated edge, a self-loop, and a second parent for corner after its first: index.parents
+  // keeps the first DECLARES edge into each declaration and no self-loop, so none adds a member.
+  edge('DECLARES', 't:Shape', 'b:side'),
+  edge('DECLARES', 'a:area', 'a:area'),
+  edge('DECLARES', 'a:area', 'c:corner'),
   // An IMPORT is no declaration, so no member.
   edge('DECLARES', 't:Shape', 'imp'),
   edge('HAS_PARAM', 'a:area', 'p4'),
@@ -258,8 +283,17 @@ const EDGES: GraphEdge[] = [
   edge('HAS_PARAM', 'ed:fn', 'ed:p1'),
   edge('DECLARES', 'k:left', 'k:sub'),
   edge('HAS_PARAM', 'k:left', 'k:p'),
+  edge('HAS_PARAM', 'y:nopos', 'y:pz'),
+  edge('HAS_PARAM', 'y:nopos', 'y:nullfile'),
+  edge('HAS_PARAM', 'y:nopos', 'y:pa'),
+  edge('HAS_PARAM', 'y:nopos', 'y:norev'),
+  edge('HAS_PARAM', 'y:nopos', 'y:p0'),
+  edge('DECLARES', 'y:nopos', 'y:ok'),
+  edge('DECLARES', 'y:nopos', 'y:sub'),
   edge('DEFINES', 't:Shape', 'sym:Shape'),
   edge('DEFINES', 'a:area', 'sym:area'),
+  // After Shape's own DEFINES: Shape's fqn and SYMBOL stay sym:Shape's.
+  edge('DEFINES', 't:Shape', 'sym:trick'),
   edge('ALIAS_OF', 'sym:reexp', 'sym:Shape'),
 ];
 
@@ -525,6 +559,70 @@ describe('symbol_details: a declaration in a fresh, ready file', () => {
       },
     ]);
   });
+
+  it('lists a stale declaration first, then its stale parameters, then its stale members', async () => {
+    // nopos is behind its file (OLD, not SHAPE) in a fresh, ready file. Stale besides it: y:norev
+    // (no revision), y:nullfile (its FILE holds none) and y:sub (behind its file).
+    const NOPOS_TARGET = { id: 'y:nopos', name: 'nopos', kind: 'method', fqn: null, file: S };
+    const none = { type_text: null, default: null, range: null };
+    expect(await symbolDetails(fixed(GRAPH), { target: 'y:nopos' })).toStrictEqual({
+      status: 'ready',
+      partial: true,
+      stale_nodes: ['y:nopos', 'y:norev', 'y:nullfile', 'y:sub'],
+      truncated: false,
+      cursor: null,
+      result: {
+        target: NOPOS_TARGET,
+        declaration: {
+          ...NOPOS_TARGET,
+          range: null,
+          name_range: null,
+          signature: null,
+          exported: null,
+          status: 'ready',
+          stale: true,
+          parent: { id: 't:Shape', name: 'Shape', kind: 'class', fqn: SHAPE_FQN },
+          properties: {
+            file: S,
+            kind: 'method',
+            name: 'nopos',
+            range: null,
+            revision_id: sha(OLD),
+            status: 'ready',
+          },
+        },
+        file: SHAPE_FILE,
+        freshness: 'fresh',
+        // By ordinal, then the two with none by id.
+        parameters: [
+          { id: 'y:p0', name: 'self', ordinal: 0, ...none, stale: false },
+          { id: 'y:norev', name: null, ordinal: 1, ...none, type_text: 'T', stale: true },
+          { id: 'y:nullfile', name: 'w', ordinal: 2, ...none, stale: true },
+          { id: 'y:pa', name: 'a', ordinal: null, ...none, stale: false },
+          { id: 'y:pz', name: 'z', ordinal: null, ...none, stale: false },
+        ],
+        total: 2,
+        offset: 0,
+        rows: [
+          member('y:sub', 'sub', 'method', '20:4-20:9', { stale: true }),
+          member('y:ok', 'ok', 'method', '21:4-21:9'),
+        ],
+      },
+    });
+  });
+
+  it('takes the parent and members from index.parents, never from every DECLARES edge', async () => {
+    // corner's second parent (area), area's self-loop and Shape's repeated edge to side add nothing:
+    // AREA_RESULT and SHAPE_MEMBERS above hold area's and Shape's members.
+    expect(resultOf(await symbolDetails(fixed(GRAPH), { target: 'c:corner' }))).toMatchObject({
+      declaration: {
+        id: 'c:corner',
+        parent: { id: 't:Shape', name: 'Shape', kind: 'class', fqn: SHAPE_FQN },
+      },
+      total: 0,
+      rows: [],
+    });
+  });
 });
 
 describe('symbol_details: naming the target', () => {
@@ -538,6 +636,14 @@ describe('symbol_details: naming the target', () => {
     expect(await symbolDetails(fixed(GRAPH), { target: '`src/pkg.py`/Shape#' })).toStrictEqual(
       byId,
     );
+  });
+
+  it('names a declaration by its id before a SYMBOL whose fqn is the same string', async () => {
+    // sym:trick's fqn is 'b:side', and Shape defines it: the target is side, not Shape.
+    expect(resultOf(await symbolDetails(fixed(GRAPH), { target: 'b:side' }))).toMatchObject({
+      target: { id: 'b:side', name: 'side', kind: 'member', fqn: null, file: S },
+      declaration: { id: 'b:side', parent: { id: 't:Shape' } },
+    });
   });
 
   it.each([['area'], ['A:AREA'], ['`src/shape.py`/Shape'], ['t:Shape ']])(
@@ -621,6 +727,18 @@ describe('symbol_details: a file that is not fresh, or not ready (I-26, I-28)', 
       ],
     });
     expect(env.not_ready).toBeUndefined();
+  });
+
+  it('lists no parent as stale: the parent is not a node of the answer', async () => {
+    const sub = await symbolDetails(fixed(GRAPH), { target: 'ed:sub1' });
+    expect(sub).toMatchObject({ partial: true, stale_nodes: ['ed:sub1'] });
+    expect(resultOf(sub)).toMatchObject({
+      freshness: 'changed',
+      declaration: { parent: { id: 'ed:fn' } },
+    });
+    const kept = await symbolDetails(fixed(GRAPH), { target: 'k:sub' });
+    expect(kept).toMatchObject({ partial: true, stale_nodes: ['k:sub'] });
+    expect(resultOf(kept)).toMatchObject({ declaration: { parent: { id: 'k:left' } } });
   });
 
   it('lists the page rows, not every member, when the file is not fresh', async () => {
@@ -787,10 +905,14 @@ describe('symbol_details: paging the members', () => {
 
 describe('symbol_details: the state and failures', () => {
   it('answers under the state read once, before the read, and is partial when not ready', async () => {
-    const states = [status('indexing'), status('ready')];
+    // The store turns ready during the read: the answer stays under the state read before it.
+    let state = status('indexing');
     const p = probe(
-      () => Promise.resolve(GRAPH),
-      () => states.shift() ?? status('error', 'late'),
+      () => {
+        state = status('ready');
+        return Promise.resolve(GRAPH);
+      },
+      () => state,
     );
     const env = await symbolDetails(p.source, { target: 'a:area' });
     expect(env).toStrictEqual({
@@ -805,15 +927,19 @@ describe('symbol_details: the state and failures', () => {
   });
 
   it('is read-failed when the read rejects, with the message', async () => {
+    let state = status('indexing');
     const env = await symbolDetails(
       probe(
-        () => Promise.reject(new Error('socket closed')),
-        () => status('ready'),
+        () => {
+          state = status('ready');
+          return Promise.reject(new Error('socket closed'));
+        },
+        () => state,
       ).source,
       { target: 'a:area' },
     );
     expect(env).toStrictEqual({
-      status: 'ready',
+      status: 'indexing',
       partial: true,
       stale_nodes: [],
       truncated: false,
@@ -827,10 +953,14 @@ describe('symbol_details: the state and failures', () => {
   });
 
   it('is graph-unavailable when no graph is open, naming the state or its error', async () => {
+    let state = status('starting');
     const starting = await symbolDetails(
       probe(
-        () => Promise.resolve(null),
-        () => status('starting'),
+        () => {
+          state = status('error', 'too late');
+          return Promise.resolve(null);
+        },
+        () => state,
       ).source,
       { target: 'a:area' },
     );
