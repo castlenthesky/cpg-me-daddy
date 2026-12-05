@@ -10,7 +10,7 @@ import {
   CPG_DEV_ENDPOINT,
   defineCpgFalkorConfig,
   TEST_HARNESS_GRAPH_PREFIX,
-  TEST_HARNESS_PORT,
+  TEST_HARNESS_PORTS,
 } from './falkordb.config';
 import type {
   BootstrapReport,
@@ -23,15 +23,19 @@ import type {
 
 /**
  * Throws an Error (the archive's wording: it names the harness and points at the cpg-dev instance on
- * 6382) for port TEST_HARNESS_PORT (6381) and for any graph key starting TEST_HARNESS_GRAPH_PREFIX.
+ * 6382) for every port in TEST_HARNESS_PORTS (6381, 6383, 6384, 6385; sprint 89h) and for any graph
+ * key starting TEST_HARNESS_GRAPH_PREFIX. The port message names the refused port:
+ *   Refusing to open a store on port <port>: that is the integration test harness
+ *   (docker/falkordb.yml), not a database for real data. Use the cpg-owned dev instance instead
+ *   (`bun run db:dev:up`, port 6382).
  * No env escape hatch, on purpose: integration tests build FalkorStore with createFalkorStore over
  * the harness client instead, so they never pass through here.
  */
 export function assertNotTestHarness(config: CpgStoreConfig): void {
   // REAL
-  if (config.port === TEST_HARNESS_PORT) {
+  if (TEST_HARNESS_PORTS.includes(config.port)) {
     throw new Error(
-      `Refusing to open a store on port ${TEST_HARNESS_PORT}: that is the integration test ` +
+      `Refusing to open a store on port ${config.port}: that is the integration test ` +
         'harness (docker/falkordb.yml), not a database for real data. Use the cpg-owned dev ' +
         `instance instead (\`bun run db:dev:up\`, port ${CPG_DEV_ENDPOINT.port}).`,
     );

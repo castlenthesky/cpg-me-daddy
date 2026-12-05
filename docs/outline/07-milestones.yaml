@@ -539,7 +539,7 @@ milestones:
             epic: E-STORE
             acceptance:
               - "FalkorStore executes plan().statements as ONE round trip for replace-file (WRITE_SHAPE_VIOLATION if the plan has more); implements GraphSink (durable) and GraphStore; staleNodes() is one indexed query; FILE.version is a real read-modify-write bump"
-              - "openCpgStore refuses port 6381 and cpg_test_ keys; RETURN 1 materializes the key before bootstrap; remote (default 127.0.0.1:6382) and docker modes; spawned mode absent with a remedy string pointing at docker"
+              - "openCpgStore refuses port 6381 (since sprint 89h, owner decision 268: every harness port, 6381, 6383, 6384, 6385) and cpg_test_ keys; RETURN 1 materializes the key before bootstrap; remote (default 127.0.0.1:6382) and docker modes; spawned mode absent with a remedy string pointing at docker"
               - "falkordb-service ported minus the spawned pipeline: Timed<T> on every query; RO_QUERY for reads; explain params as a CYPHER k=v prefix"
             port_from:
               - "27361a3:packages/engine/src/store/{falkordb-store,open,falkordb.config}.ts"
@@ -549,7 +549,7 @@ milestones:
             title: Compose files, provenance handshake, integration harness, torn-batch test
             epic: E-STORE
             acceptance:
-              - "docker/falkordb.yml (cpg-test, 6381, in-memory, TIMEOUT_DEFAULT 30000) and docker/falkordb.dev.yml (cpg-dev, 6382, AOF+RDB, noeviction) ported; `bun run db:test:up` / `db:dev:up` with the nonce handshake; test/support/falkordb.ts refuses a foreign instance three ways"
+              - "docker/falkordb.yml (cpg-test, 6381, in-memory, TIMEOUT_DEFAULT 30000; since sprint 89h, owner decision 268, one instance per harness port: CPG_TEST_FALKORDB_PORT picks 6381 when unset, or 6383, 6384, 6385, each its own compose project cpg-test-<port>, record and nonce, any other value refused) and docker/falkordb.dev.yml (cpg-dev, 6382, AOF+RDB, noeviction) ported; `bun run db:test:up` / `db:dev:up` with the nonce handshake; test/support/falkordb.ts refuses a foreign instance three ways"
               - "the torn-batch test injects a fault (timeout via TIMEOUT 1 on a slowed statement) and asserts the prior subgraph is intact and the receipt is applied:false"
               - "schema-conformance.ts and invariants.ts ported (fix the cross-package relative import); they run at the end of every integration test"
             port_from:

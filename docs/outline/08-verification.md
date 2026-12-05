@@ -105,7 +105,7 @@ Every rule below has been seen to fail on a planted violation, or is not a rule.
 
 ## 7. Test runners and conventions
 
-- **vitest** for `packages/*` and `apps/cli`, `apps/inspector`, `apps/mcp`. Integration tests that need FalkorDB use the `cpg-test` compose project on 6381 and refuse a foreign instance three ways (nonce, args fingerprint, key prefix).
+- **vitest** for `packages/*` and `apps/cli`, `apps/inspector`, `apps/mcp`. Integration tests that need FalkorDB use the harness instance on the port `CPG_TEST_FALKORDB_PORT` picks (owner decision 268, one per lane: 6381 when unset, which is CI's and the `cpg-test` compose project; 6383, 6384 or 6385, each its own project `cpg-test-<port>`; any other value fails every suite before anything is dialled) and refuse a foreign instance three ways (port, key prefix, provenance nonce).
 - **`@vscode/test-cli`** for `apps/vscode` host tests (U3.1.2; this answers the retirement battery's question 21).
   - **Run:** `bun run test:vscode-host` builds, then runs `apps/vscode/host-tests/*.test.ts` (mocha, `tdd`) inside the extension host of a downloaded VS Code, on a copy of ladder rung 07 with its own profile. It is not in `bun run check`: it downloads VS Code. `tools/vscode-host.mjs` holds the policy below and `tools/vscode-host.config.mjs` is the configuration.
   - **Versions:** two exact pins, never `stable`: `current`, and `oldest`, which is the floor of `engines.vscode`. Run one with `--label current` or `--label oldest`.

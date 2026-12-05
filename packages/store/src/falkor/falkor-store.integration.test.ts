@@ -54,10 +54,15 @@ const WROTE = /^\w+ (created|deleted|set|added|removed): [1-9]/;
 const CREATED_OR_DELETED = /^(Nodes|Relationships|Labels) (created|deleted|added|removed): [1-9]/;
 
 describe('the integration harness refuses a foreign instance (no FalkorDB needed)', () => {
-  it('dials 6381 only: 6379 (the owner) and 6382 (cpg-dev) are refused', () => {
+  // Sprint 89h (owner decision 268): the four harness ports, one per lane, and nothing else.
+  it('dials the harness ports only: 6379 (the owner) and 6382 (cpg-dev) are refused', () => {
     expect(() => assertHarnessPort(6381)).not.toThrow();
-    expect(() => assertHarnessPort(6379)).toThrow('the harness only dials port 6381, not 6379');
-    expect(() => assertHarnessPort(6382)).toThrow('the harness only dials port 6381, not 6382');
+    expect(() => assertHarnessPort(6379)).toThrow(
+      'the harness only dials 6381, 6383, 6384 or 6385, not 6379',
+    );
+    expect(() => assertHarnessPort(6382)).toThrow(
+      'the harness only dials 6381, 6383, 6384 or 6385, not 6382',
+    );
   });
 
   it('opens only cpg_test_ keys, and names every other graph on the instance foreign', () => {
@@ -75,12 +80,12 @@ describe('the integration harness refuses a foreign instance (no FalkorDB needed
   });
 
   it('requires the nonce db:test:up recorded, read back from the instance', () => {
-    expect(() => assertNonce('n1', 'n1')).not.toThrow();
-    expect(() => assertNonce('n1', 'n2')).toThrow('is NOT the instance db:test:up started');
-    expect(() => assertNonce('n1', null)).toThrow('cpg:harness:instance is unset');
-    expect(() => assertNonce(undefined, 'n1')).toThrow('no instance record');
+    expect(() => assertNonce('n1', 'n1', 6381)).not.toThrow();
+    expect(() => assertNonce('n1', 'n2', 6381)).toThrow('is NOT the instance db:test:up started');
+    expect(() => assertNonce('n1', null, 6381)).toThrow('cpg:harness:instance is unset');
+    expect(() => assertNonce(undefined, 'n1', 6381)).toThrow('no instance record');
     // No record under a directory that holds none.
-    expect(readRecordedNonce('/nonexistent-cpg-root')).toBeUndefined();
+    expect(readRecordedNonce('/nonexistent-cpg-root', 6381)).toBeUndefined();
     // ...and so the harness is not available there: answered without dialling anything. The empty
     // env keeps this answer when the CI falkordb job sets CPG_TEST_FALKORDB_REQUIRED.
     expect(harnessAvailable('/nonexistent-cpg-root', {})).toBe(false);
@@ -108,7 +113,7 @@ describe('the integration harness refuses a foreign instance (no FalkorDB needed
         join(root, 'node_modules/.cache/cpg/falkordb-test.json'),
         JSON.stringify({ nonce: 'not-any-instance-nonce', host: '127.0.0.1', port: 6381 }),
       );
-      expect(readRecordedNonce(root)).toBe('not-any-instance-nonce');
+      expect(readRecordedNonce(root, 6381)).toBe('not-any-instance-nonce');
       expect(harnessAvailable(root, {})).toBe(false);
       expect(() => harnessAvailable(root, required)).toThrow(
         /^CPG_TEST_FALKORDB_REQUIRED=1 and cpg-test is not usable: (nothing at 127\.0\.0\.1:6381 answered GET cpg:harness:instance|cpg:harness:instance at 127\.0\.0\.1:6381 is not the recorded nonce)\./,
@@ -125,13 +130,13 @@ describe('the integration harness refuses a foreign instance (no FalkorDB needed
     const nothing = 'nothing at 127.0.0.1:6381 answered GET cpg:harness:instance';
     const other = 'cpg:harness:instance at 127.0.0.1:6381 is not the recorded nonce';
     expect([
-      probeReason('n1', { status: 0, stdout: 'n1' }),
-      probeReason('n1', { status: 1, stdout: '' }),
-      probeReason('n1', { status: null, stdout: '' }),
-      probeReason('n1', { status: 1, stdout: 'n1' }),
-      probeReason('n1', { status: 0, stdout: 'n2' }),
-      probeReason('n1', { status: 0, stdout: 'n1\n' }),
-      probeReason('n1', { status: 0, stdout: '' }),
+      probeReason('n1', { status: 0, stdout: 'n1' }, 6381),
+      probeReason('n1', { status: 1, stdout: '' }, 6381),
+      probeReason('n1', { status: null, stdout: '' }, 6381),
+      probeReason('n1', { status: 1, stdout: 'n1' }, 6381),
+      probeReason('n1', { status: 0, stdout: 'n2' }, 6381),
+      probeReason('n1', { status: 0, stdout: 'n1\n' }, 6381),
+      probeReason('n1', { status: 0, stdout: '' }, 6381),
     ]).toEqual([undefined, nothing, nothing, nothing, other, other, other]);
   });
 
@@ -150,7 +155,7 @@ describe('the integration harness refuses a foreign instance (no FalkorDB needed
     try {
       mkdirSync(join(root, 'node_modules/.cache/cpg'), { recursive: true });
       writeFileSync(join(root, 'node_modules/.cache/cpg/falkordb-test.json'), body);
-      expect(readRecordedNonce(root)).toBeUndefined();
+      expect(readRecordedNonce(root, 6381)).toBeUndefined();
       expect(harnessAvailable(root, {})).toBe(false);
       expect(() => harnessAvailable(root, { CPG_TEST_FALKORDB_REQUIRED: '1' })).toThrow(
         'CPG_TEST_FALKORDB_REQUIRED=1 and cpg-test is not usable: no instance record at ' +

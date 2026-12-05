@@ -1,12 +1,15 @@
 # Pinned FalkorDB for cpg's integration harness (U5.1.3; ported from 27361a3 docker/falkordb.yml).
 # Started by `bun run db:test:up` (tools/falkordb-instance.mjs up test), stopped by `db:test:down`.
 #
-# Port 6381, bound to loopback only. 6379 is the conventional dev instance and belongs to the
-# owner: nothing in this repo connects to it, starts it or configures it. A harness that binds a
-# busy port gets "port is already allocated" from Docker while `PING` on that port still answers,
-# from the *foreign* container. tools/lib/compose-instance.mjs fails loudly on that case (the
-# provenance nonce), and packages/store/test/support/falkordb.ts refuses to run against an
-# instance that is not this one.
+# The harness runs on the port CPG_TEST_FALKORDB_PORT picks (6381 when unset; 6383, 6384 or 6385),
+# bound to loopback only, one compose project per port (cpg-test for 6381, cpg-test-<port>
+# otherwise). This file reads only the three variables the tool sets after checking that list, each
+# required, so compose refuses the file when it is run by hand. 6379 is the conventional dev
+# instance and belongs to the owner: nothing in this repo connects to it, starts it or configures
+# it. A harness that binds a busy port gets "port is already allocated" from Docker while `PING`
+# on that port still answers, from the *foreign* container. tools/lib/compose-instance.mjs fails
+# loudly on that case (the provenance nonce), and packages/store/test/support/falkordb.ts refuses
+# to run against an instance that is not this one.
 #
 # FALKORDB_ARGS rationale:
 #   TIMEOUT_DEFAULT/MAX  recent images ship a 1000ms default that silently rolls back long writes
@@ -20,24 +23,25 @@
 #
 # The image also bundles the FalkorDB Browser (a Next.js app on container port 3000). It is
 # published for read-only human inspection of the graphs this harness's own tests write: every
-# one of them is prefixed `cpg_test_`, and `db:test:down` throws all of it away. Real cpg data
-# lives in the cpg-dev instance (docker/falkordb.dev.yml, 6382), never here; openCpgStore refuses
-# port 6381 and `cpg_test_` keys outside tests.
+# one of them is prefixed `cpg_test_`, and `db:test:down` throws all of it away. The Browser is on
+# 3033 / 3035 / 3036 / 3037 for 6381 / 6383 / 6384 / 6385. Real cpg data lives in the cpg-dev
+# instance (docker/falkordb.dev.yml, 6382), never here; openCpgStore refuses the harness ports and
+# `cpg_test_` keys outside tests.
 #
-# `name:` is pinned rather than left to derive from the containing directory.
+# `name:` is pinned rather than left to derive from the containing directory, and every project
+# name is pinned, so a `down` of one port never reaches another port's instance or cpg-dev.
 # docker/falkordb.dev.yml lives in this same directory and, without an explicit name, both files
 # would land in the SAME compose project, making the dev instance an "orphan" of
 # `db:test:down` (any `--remove-orphans`, or a shell with COMPOSE_REMOVE_ORPHANS=true, would
-# then destroy it). Two files, two pinned names, two blast radii. tools/falkordb-instance.mjs
-# also passes `-p cpg-test` explicitly.
-name: cpg-test
+# then destroy it). tools/falkordb-instance.mjs also passes `-p <project>` explicitly.
+name: ${CPG_TEST_COMPOSE_PROJECT:?set by bun run db:test:up (tools/falkordb-instance.mjs), which checks CPG_TEST_FALKORDB_PORT}
 services:
   falkordb:
     image: falkordb/falkordb:v4.20.4
-    container_name: cpg-test-falkordb
+    container_name: ${CPG_TEST_COMPOSE_PROJECT:?set by bun run db:test:up (tools/falkordb-instance.mjs), which checks CPG_TEST_FALKORDB_PORT}-falkordb
     ports:
-      - '127.0.0.1:6381:6379'
-      - '127.0.0.1:${CPG_TEST_FALKORDB_UI_PORT:-3033}:3000'
+      - '127.0.0.1:${CPG_TEST_COMPOSE_PORT:?set by bun run db:test:up (tools/falkordb-instance.mjs), which checks CPG_TEST_FALKORDB_PORT}:6379'
+      - '127.0.0.1:${CPG_TEST_COMPOSE_UI_PORT:?set by bun run db:test:up (tools/falkordb-instance.mjs), which checks CPG_TEST_FALKORDB_PORT}:3000'
     environment:
       FALKORDB_ARGS: ${FALKORDB_ARGS:-TIMEOUT_DEFAULT 30000 TIMEOUT_MAX 60000 CACHE_SIZE 200 NODE_CREATION_BUFFER 65536}
       REDIS_ARGS: ${REDIS_ARGS:---save "" --appendonly no}
