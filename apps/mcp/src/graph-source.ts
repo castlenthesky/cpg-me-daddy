@@ -256,13 +256,15 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     }
   }
 
-  // SEAT (sprint 90j): GraphSource.query, by its doc above.
-  function query(
-    _cypher: string,
-    _timeoutMs: number,
-    _params: Readonly<Record<string, unknown>> | undefined,
+  // REAL
+  async function query(
+    cypher: string,
+    timeoutMs: number,
+    params: Readonly<Record<string, unknown>> | undefined,
   ): Promise<QueryResult | null> {
-    return Promise.reject(new Error(`SEAT: GraphSource.query (state ${current.state})`));
+    const held = open;
+    if (held === undefined) return null;
+    return held.engine.read(held.session, cypher, timeoutMs, params);
   }
 
   const started = run();

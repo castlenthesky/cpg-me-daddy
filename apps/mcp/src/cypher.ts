@@ -4,10 +4,15 @@
 // trusted stated on every answer: the rows are whatever the query returns, so the answer says how
 // many code files are not ready and whether the graph changed while it ran.
 
-import { CPG_SCHEMA } from '@cpg/model';
+import { engineFailureOf } from '@cpg/engine';
+import { CPG_SCHEMA, WORKSPACE_ROOT, isWorkspacePath, makeNodeId } from '@cpg/model';
 import type { NodeLabel } from '@cpg/model';
-import type { Envelope } from './envelope';
+import { errorEnvelope, pagedEnvelope } from './envelope';
+import type { Envelope, EnvelopeErrorCode } from './envelope';
+import { fileNotReady } from './graph-index';
 import type { GraphSource } from './graph-source';
+import { DEFAULT_BUDGET_TOKENS, tokensOf } from './page';
+import { graphUnavailable } from './symbols';
 
 /** The longest query text, in UTF-16 code units. */
 export const CYPHER_MAX_QUERY = 16_384;
@@ -123,13 +128,320 @@ export interface QueryCypherArgs {
  * other label: the key's value. Null when no label is known, the label has no key (META_DATA), the
  * value is not a string, or the path test fails. Never guessed.
  */
-// SEAT
-export function queryCypher(_source: GraphSource, _args: QueryCypherArgs): Promise<Envelope> {
-  return Promise.reject(
-    new Error(
-      `SEAT: queryCypher is not implemented (${TRUST_COUNT_QUERY}; ${String(TRUST_COUNT_TIMEOUT_MS)}; ${String(CYPHER_DEFAULT_TIMEOUT_MS)}; ${CYPHER_NEEDS_FALKOR})`,
-    ),
+// REAL
+export async function queryCypher(source: GraphSource, args: QueryCypherArgs): Promise<Envelope> {
+  const status = source.status();
+  const state = status.state;
+  if (status.store === 'memory') {
+    return errorEnvelope(state, 'cypher-needs-falkor', CYPHER_NEEDS_FALKOR);
+  }
+  const unavailable = (): Envelope => graphUnavailable(state, status.error);
+  const failed = (code: EnvelopeErrorCode, message: string): Envelope =>
+    errorEnvelope(state, code, message);
+
+  const generationBefore = source.status().generation;
+  let before: CountRead | 'bad' | null;
+  try {
+    before = await countRead(source);
+  } catch (error: unknown) {
+    return failed(
+      'read-failed',
+      `the FILE count read before the query failed: ${messageOf(error)}`,
+    );
+  }
+  if (before === null) return unavailable();
+  if (before === 'bad') return failed('read-failed', BAD_COUNT);
+
+  let found;
+  try {
+    found = await source.query(
+      args.query,
+      args.timeout_ms ?? CYPHER_DEFAULT_TIMEOUT_MS,
+      args.params,
+    );
+  } catch (error: unknown) {
+    const kind = engineFailureOf(error)?.kind;
+    const code: EnvelopeErrorCode =
+      kind === 'engine-timeout'
+        ? 'query-timeout'
+        : kind === 'engine-rejected'
+          ? 'query-rejected'
+          : 'read-failed';
+    return failed(code, messageOf(error));
+  }
+  if (found === null) return unavailable();
+
+  let after: CountRead | 'bad' | null;
+  try {
+    after = await countRead(source);
+  } catch (error: unknown) {
+    return failed('read-failed', `the FILE count read after the query failed: ${messageOf(error)}`);
+  }
+  if (after === null) return unavailable();
+  if (after === 'bad') return failed('read-failed', BAD_COUNT);
+  const generation = source.status().generation;
+
+  const changed = generation !== generationBefore || rowsKey(before.rows) !== rowsKey(after.rows);
+
+  const ids = new Map<number, string>();
+  for (const row of found.rows) for (const value of Object.values(row)) collectIds(value, ids);
+  const taken: unknown[][] = [];
+  let used = 0;
+  for (const row of found.rows) {
+    const rendered = found.columns.map((c) => renderValue(row[c], ids));
+    used += tokensOf(rendered);
+    if (used > DEFAULT_BUDGET_TOKENS) break;
+    taken.push(rendered);
+  }
+  const result = {
+    columns: found.columns,
+    rows: taken,
+    row_count: found.rowCount,
+    returned: taken.length,
+    elapsed_ms: found.elapsedMs,
+    trust: {
+      state,
+      generation,
+      counted: changed ? 'changed-during-query' : 'before-and-after',
+      code_files_not_ready: after.notReady,
+      stale_files: after.stale,
+      error_files: after.error,
+    },
+  };
+  const envelope = pagedEnvelope(
+    state,
+    result,
+    [],
+    { truncated: taken.length < found.rowCount, cursor: null },
+    after.notReady,
   );
+  return changed ? { ...envelope, partial: true } : envelope;
+}
+
+const BAD_COUNT = 'the FILE count read gave a row without a count';
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+interface CountRow {
+  readonly status: string | null;
+  readonly language: string | null;
+  readonly n: number;
+  readonly versions: number;
+}
+interface CountRead {
+  readonly rows: readonly CountRow[];
+  readonly notReady: number;
+  readonly stale: number;
+  readonly error: number;
+}
+
+// REAL: one FILE count read; null when no session, 'bad' when a row has no usable count.
+async function countRead(source: GraphSource): Promise<CountRead | 'bad' | null> {
+  const found = await source.query(TRUST_COUNT_QUERY, TRUST_COUNT_TIMEOUT_MS, undefined);
+  if (found === null) return null;
+  const rows: CountRow[] = [];
+  let notReady = 0;
+  let stale = 0;
+  let error = 0;
+  for (const row of found.rows) {
+    const n = row['n'];
+    const versions = row['versions'];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return 'bad';
+    if (typeof versions !== 'number' || !Number.isFinite(versions)) return 'bad';
+    const status = typeof row['status'] === 'string' ? row['status'] : null;
+    const language = typeof row['language'] === 'string' ? row['language'] : null;
+    rows.push({ status, language, n, versions });
+    if (fileNotReady(status, language)) notReady += n;
+    if (status === 'stale') stale += n;
+    if (status === 'error') error += n;
+  }
+  return { rows, notReady, stale, error };
+}
+
+// REAL: the rows as a sorted multiset key.
+function rowsKey(rows: readonly CountRow[]): string {
+  return JSON.stringify(
+    rows.map((r) => JSON.stringify([r.status, r.language, r.n, r.versions])).toSorted(),
+  );
+}
+
+type Plain = Readonly<Record<string, unknown>>;
+
+// REAL
+function isPlain(v: unknown): v is Plain {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const proto: unknown = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasKeys(v: Plain, keys: readonly string[]): boolean {
+  const own = Object.keys(v).toSorted();
+  return own.length === keys.length && keys.toSorted().every((k, i) => k === own[i]);
+}
+
+function isStrings(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === 'string');
+}
+
+interface FalkorNode {
+  readonly id: number;
+  readonly labels: string[];
+  readonly properties: Plain;
+}
+interface FalkorEdge {
+  readonly relationshipType: string;
+  readonly sourceId: number;
+  readonly destinationId: number;
+  readonly properties: Plain;
+}
+
+// REAL
+function asNode(v: unknown): FalkorNode | null {
+  if (!isPlain(v) || !hasKeys(v, ['id', 'labels', 'properties'])) return null;
+  const { id, labels, properties } = v;
+  if (typeof id !== 'number' || !isStrings(labels) || !isPlain(properties)) return null;
+  return { id, labels, properties };
+}
+
+// REAL
+function asEdge(v: unknown): FalkorEdge | null {
+  if (
+    !isPlain(v) ||
+    !hasKeys(v, ['id', 'relationshipType', 'sourceId', 'destinationId', 'properties'])
+  ) {
+    return null;
+  }
+  const { id, relationshipType, sourceId, destinationId, properties } = v;
+  if (
+    typeof id !== 'number' ||
+    typeof relationshipType !== 'string' ||
+    typeof sourceId !== 'number' ||
+    typeof destinationId !== 'number' ||
+    !isPlain(properties)
+  ) {
+    return null;
+  }
+  return { relationshipType, sourceId, destinationId, properties };
+}
+
+// REAL
+function asPath(v: unknown): { nodes: FalkorNode[]; edges: FalkorEdge[] } | null {
+  if (!isPlain(v) || !hasKeys(v, ['nodes', 'edges'])) return null;
+  const { nodes, edges } = v;
+  if (!Array.isArray(nodes) || !Array.isArray(edges)) return null;
+  const ns: FalkorNode[] = [];
+  const es: FalkorEdge[] = [];
+  for (const n of nodes) {
+    const node = asNode(n);
+    if (node === null) return null;
+    ns.push(node);
+  }
+  for (const e of edges) {
+    const edge = asEdge(e);
+    if (edge === null) return null;
+    es.push(edge);
+  }
+  return { nodes: ns, edges: es };
+}
+
+const LABELS = new Map<string, (typeof CPG_SCHEMA.nodes)[number]>(
+  CPG_SCHEMA.nodes.map((n) => [n.label, n]),
+);
+
+// REAL: FalkorStore.readAll's id for a node; null when it has none. Never guessed.
+function cpgIdOf(labels: readonly string[], properties: Plain): string | null {
+  const label = labels.find((l) => LABELS.has(l));
+  if (label === undefined) return null;
+  const key = LABELS.get(label)?.key[0];
+  if (key === undefined) return null;
+  const value = properties[key];
+  if (typeof value !== 'string') return null;
+  if (label === 'FILE' || label === 'DIRECTORY') {
+    if (!isWorkspacePath(value) || (label === 'FILE' && value === WORKSPACE_ROOT)) return null;
+    return makeNodeId({ form: label === 'FILE' ? 'file' : 'directory', path: value });
+  }
+  return value;
+}
+
+// REAL: FalkorDB id -> CPG id for every node anywhere in a value.
+function collectIds(v: unknown, ids: Map<number, string>): void {
+  if (Array.isArray(v)) {
+    for (const x of v) collectIds(x, ids);
+    return;
+  }
+  if (!isPlain(v)) return;
+  const node = asNode(v);
+  if (node !== null) {
+    const id = cpgIdOf(node.labels, node.properties);
+    if (id !== null) ids.set(node.id, id);
+    return;
+  }
+  for (const x of Object.values(v)) collectIds(x, ids);
+}
+
+// REAL: a plain object's keys in code-unit order, values rendered.
+function renderMap(v: Plain, ids: ReadonlyMap<number, string>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(v).toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    out[k] = renderValue(v[k], ids);
+  }
+  return out;
+}
+
+// REAL
+function renderNode(n: FalkorNode, ids: ReadonlyMap<number, string>): Record<string, unknown> {
+  return {
+    kind: 'node',
+    id: cpgIdOf(n.labels, n.properties),
+    labels: n.labels.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    properties: renderMap(n.properties, ids),
+  };
+}
+
+// REAL
+function renderEdge(e: FalkorEdge, ids: ReadonlyMap<number, string>): Record<string, unknown> {
+  const from = ids.get(e.sourceId) ?? null;
+  const to = ids.get(e.destinationId) ?? null;
+  return {
+    kind: 'edge',
+    type: e.relationshipType,
+    from,
+    to,
+    falkor_internal_from: from === null ? e.sourceId : null,
+    falkor_internal_to: to === null ? e.destinationId : null,
+    properties: renderMap(e.properties, ids),
+  };
+}
+
+// REAL
+function renderValue(v: unknown, ids: ReadonlyMap<number, string>): unknown {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'string' || typeof v === 'boolean') return v;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : String(v);
+  if (Array.isArray(v)) return v.map((x) => renderValue(x, ids));
+  if (isPlain(v)) {
+    const node = asNode(v);
+    if (node !== null) return renderNode(node, ids);
+    const edge = asEdge(v);
+    if (edge !== null) return renderEdge(edge, ids);
+    const path = asPath(v);
+    if (path !== null) {
+      return {
+        kind: 'path',
+        nodes: path.nodes.map((n) => renderNode(n, ids)),
+        edges: path.edges.map((e) => renderEdge(e, ids)),
+      };
+    }
+    return renderMap(v, ids);
+  }
+  return stringOf(v);
+}
+
+/** Anything else (a temporal value, say) is its String(): its own toString when it has one. */
+function stringOf(value: unknown): string {
+  return String(value);
 }
 
 /** query_cypher's refusal on the memory store (C-MCP I-32), with how to configure falkor. */
