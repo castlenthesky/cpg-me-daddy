@@ -40,6 +40,7 @@ import type {
   StatementShape,
   StatementType,
 } from './cfg/types';
+import { dottedFirstPartBound } from './python-dotted';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const emits = (...fromNodeTypes: readonly string[]): Disposition =>
@@ -866,6 +867,7 @@ function classifyImport(node: SyntaxNode): ImportInfo | undefined {
         nameParts: entry.parts,
         binding: { module: dotted, relativeDepth: 0, local },
         exported: isExported(local),
+        ...(entry.alias !== undefined ? { aliased: true as const } : {}),
       });
       lastAliased = entry.alias !== undefined;
     }
@@ -2285,5 +2287,17 @@ export const pythonAdapter: LanguageAdapter = {
   classScope,
   mainBlocks,
   importFallbacks,
+  dottedFirstPartBound: (root) =>
+    dottedFirstPartBound(root, {
+      bindings: (region) =>
+        collectScopeBindings(region).bindings.map(({ name, imported }) => ({ name, imported })),
+      parameterNames,
+      typeParameterNames,
+      targetNames: (node) => {
+        const out: string[] = [];
+        collectTargetNames(node, out);
+        return out;
+      },
+    }),
   coverage,
 };

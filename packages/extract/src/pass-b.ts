@@ -335,6 +335,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
     );
   const mainBlocks = adapter.mainBlocks?.(request.root) ?? [];
+  const dottedBound = adapter.dottedFirstPartBound?.(request.root);
   const inMain = (node: SyntaxNode): boolean =>
     mainBlocks.some(
       (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
@@ -451,6 +452,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         nameParts: entry.nameParts,
         importBinding: entry.binding,
         ...(fallbackBinding(entry.binding.local) ? { importFallback: true } : {}),
+        ...(entry.aliased === true ? { aliased: true } : {}),
       });
       if (
         region.lexicalContainer.label === 'MODULE' &&
@@ -519,11 +521,20 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         : info.receiverText === undefined
           ? onlyName
           : undefined;
+    const firstPart = info.nameParts[0];
+    const dottedLocally =
+      dottedBound !== undefined &&
+      !computedReceiver &&
+      info.nameParts.length >= 2 &&
+      firstPart !== undefined &&
+      info.nameNode !== undefined &&
+      dottedBound(info.nameNode, firstPart);
     const boundLocally =
-      candidate !== undefined &&
-      (adapter.boundLocallyByFirstPart !== true ||
-        (candidate !== 'this' && candidate !== 'super')) &&
-      isBoundLocally(region.frames, candidate);
+      dottedLocally ||
+      (candidate !== undefined &&
+        (adapter.boundLocallyByFirstPart !== true ||
+          (candidate !== 'this' && candidate !== 'super')) &&
+        isBoundLocally(region.frames, candidate));
 
     const target =
       boundLocally || adapter.writesCallEdges === false ? undefined : callsTarget(info);
@@ -724,6 +735,11 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           scope: baseScope,
           position: position(base.nameNode),
           nameParts: base.nameParts,
+          ...(dottedBound !== undefined &&
+          base.nameParts.length >= 2 &&
+          dottedBound(base.nameNode, base.nameParts[0] ?? '')
+            ? { boundLocally: true }
+            : {}),
         });
         if (base.builtin !== undefined) {
           builder.addSymbol({
