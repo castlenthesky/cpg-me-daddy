@@ -54,9 +54,35 @@ interface ErrorFiles {
  * nodes, files the first LISTED_FILES_LIMIT (20) of them in that order, and truncated true exactly
  * when total is above 20.
  */
-// SEAT
-function errorFiles(_payload: GraphPayload): ErrorFiles {
-  throw new Error(`SEAT: errorFiles, at most ${String(LISTED_FILES_LIMIT)} listed`);
+// REAL
+function errorFiles(payload: GraphPayload): ErrorFiles {
+  const found: { id: string; path: string | null; error_reason: string | null }[] = [];
+  for (const node of payload.nodes) {
+    if (node.type !== 'FILE' || node.data?.['status'] !== 'error') continue;
+    const path: unknown = node.data['path'];
+    const reason: unknown = node.data['error_reason'];
+    found.push({
+      id: node.id,
+      path: typeof path === 'string' ? path : null,
+      error_reason: typeof reason === 'string' ? reason : null,
+    });
+  }
+  const ordered = found.toSorted((a, b) => {
+    if (a.path !== b.path) {
+      if (a.path === null) return 1;
+      if (b.path === null) return -1;
+      return a.path < b.path ? -1 : 1;
+    }
+    if (a.id === b.id) return 0;
+    return a.id < b.id ? -1 : 1;
+  });
+  return {
+    total: ordered.length,
+    truncated: ordered.length > LISTED_FILES_LIMIT,
+    files: ordered
+      .slice(0, LISTED_FILES_LIMIT)
+      .map(({ path, error_reason }) => ({ path, error_reason })),
+  };
 }
 
 function countsOf(payload: GraphPayload) {

@@ -71,9 +71,13 @@ function unique(ids: readonly string[]): string[] {
  * `envelope` with `not_ready` `{ code_files: notReadyFiles, see: NOT_READY_SEE }` and `partial`
  * true, every other field as it is. A new object: `envelope` is not changed.
  */
-// SEAT
-function withNotReady(_envelope: Envelope, _notReadyFiles: number): Envelope {
-  throw new Error(`SEAT: withNotReady, see: ${NOT_READY_SEE}`);
+// REAL
+function withNotReady(envelope: Envelope, notReadyFiles: number): Envelope {
+  return {
+    ...envelope,
+    partial: true,
+    not_ready: { code_files: notReadyFiles, see: NOT_READY_SEE },
+  };
 }
 
 /**

@@ -91,9 +91,10 @@ export interface GraphIndex {
  * with neither is no code FILE (no grammar claims it, no code-tier write): false. `status` and
  * `language` are the FILE's data.status and data.language, each when a string, else null.
  */
-// SEAT
-export function fileNotReady(_status: string | null, _language: string | null): boolean {
-  throw new Error('SEAT: fileNotReady');
+// REAL
+export function fileNotReady(status: string | null, language: string | null): boolean {
+  if (status !== null) return status !== 'ready';
+  return language !== null;
 }
 
 const INDEXES = new WeakMap<GraphPayload, GraphIndex>();
@@ -136,8 +137,7 @@ function build(payload: GraphPayload): GraphIndex {
       path,
       language: str(data['language']),
       status: str(data['status']),
-      // SEAT: error_reason stays null until the implementation (sprint 90e).
-      error_reason: null,
+      error_reason: str(data['error_reason']),
       version: num(data['version']),
       loc: num(data['loc']),
       revision_id: str(data['revision_id']),
@@ -181,8 +181,13 @@ function build(payload: GraphPayload): GraphIndex {
     if (!ids.has(e.source) || !ids.has(e.target) || parents.has(e.target)) continue;
     parents.set(e.target, e.source);
   }
-  // SEAT: notReadyFiles stays 0 until the implementation (sprint 90e, decision 266).
-  return { declarations, files, parents, notReadyFiles: 0 };
+  let notReadyFiles = 0;
+  for (const n of nodes) {
+    if (n.type !== 'FILE') continue;
+    const data = n.data ?? {};
+    if (fileNotReady(str(data['status']), str(data['language']))) notReadyFiles += 1;
+  }
+  return { declarations, files, parents, notReadyFiles };
 }
 
 /**
