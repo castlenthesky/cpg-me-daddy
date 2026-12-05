@@ -291,6 +291,19 @@ describe('records: each vouches for its own port only', () => {
     expect(dials).toStrictEqual({ probe: ['6383', '6383', '6383'], net: [], clients: [] });
   });
 
+  // Post-implementation (sprint 89h sabotage gap: a probe of the port this module loaded with,
+  // not the port harnessAvailable's env argument picks, survived the case above).
+  it('the probe child dials the port the env argument picks, not the one the module loaded with', async () => {
+    const root = rootWith({
+      'falkordb-test-6383.json': at(6383, 'n83'),
+      'falkordb-test-6384.json': at(6384, 'n84'),
+    });
+    const { dials, support } = await loadWithFakes('6383', { probeStdout: 'n84', nonce: 'unused' });
+    expect(support.HARNESS_PORT).toBe(6383);
+    expect(support.harnessAvailable(root, { CPG_TEST_FALKORDB_PORT: '6384' })).toBe(true);
+    expect(dials).toStrictEqual({ probe: ['6384'], net: [], clients: [] });
+  });
+
   // Round two (both reviews): openTestGraph's own path (the nonce GET, the record it is checked
   // against, the guard client and the test graph's client) dials the picked port and no other.
   it('openTestGraph under 6384 checks 6384 record and dials 6384 for the GET and every client', async () => {

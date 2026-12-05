@@ -535,6 +535,15 @@ describe('the harness port (sprint 89h)', () => {
     }
   });
 
+  // Post-implementation (sprint 89h sabotage gap: assertSpec without its array check survived).
+  // An array is an object whose values may all be strings, but its names are indices, not variables.
+  it('assertSpec refuses composeEnv as an array, even one of strings', () => {
+    const spec = specFor('test', ROOT, 6383);
+    expect(() => assertSpec({ ...spec, composeEnv: ['CPG_TEST_COMPOSE_PORT=6383'] })).toThrow(
+      "compose instance spec: 'composeEnv' must map names to strings",
+    );
+  });
+
   it('up on 6384: every compose call carries its variables; the record and the dials are 6384', async () => {
     const f = fakeDeps({ ...publishedOn(6384, 3036), replies: { PING: ['PONG'], GET: [NONCE] } });
     const record = await bringUpComposeInstance(specFor('test', ROOT, 6384), f.deps);
