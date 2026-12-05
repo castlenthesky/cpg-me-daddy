@@ -109,10 +109,12 @@ describe('v1 schema shape', () => {
 // POST_DOMINATE leave the edge types (owner decision 229a), so a graph written at 5 is rebuilt.
 // Version 7 (L3, CPG layers phase 3): the extractor writes CDG, so a graph written at 6 (none) is
 // rebuilt, never mixed (decision 242's rule).
-describe('schema version 7 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 7 and assembles the registry', () => {
+// Version 8 (L3c, controller decision 270): every IMPORT carries bound_names and bound_imports, so a
+// graph written at 7 (IMPORTs without them) is rebuilt, never mixed (decision 242's rule).
+describe('schema version 8 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 8 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 7,
+      version: 8,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -484,6 +486,26 @@ describe('MEMBER.exported, a TypeScript module-level variable is exported (decis
     });
     const names = properties.map((p) => p.name);
     expect(names.indexOf('exported')).toBe(names.indexOf('name_range') + 1);
+  });
+});
+
+// L3c (controller decision 270, C-EXTRACT I26): two lists aligned one-to-one with an IMPORT's import
+// ref sites, entry k for site #k: the name it binds, and the name it imports ('' for a whole module).
+describe('IMPORT.bound_names and bound_imports, the bound-name carrier (decision 270)', () => {
+  test('are golden-included, code-owned string lists, right after imported_names, in that order', () => {
+    const properties = nodeSpec('IMPORT')?.properties ?? [];
+    for (const name of ['bound_names', 'bound_imports']) {
+      expect(properties.find((p) => p.name === name)).toMatchObject({
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        owner: 'code',
+      });
+    }
+    const names = properties.map((p) => p.name);
+    expect(
+      names.slice(names.indexOf('imported_names'), names.indexOf('imported_names') + 3),
+    ).toEqual(['imported_names', 'bound_names', 'bound_imports']);
   });
 });
 

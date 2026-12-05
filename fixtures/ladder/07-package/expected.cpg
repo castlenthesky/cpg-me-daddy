@@ -18,7 +18,7 @@ HAS_ENTRY dir:shapes -> file:shapes/square.py
 
 [structural]
 MODULE file:main.py:MODULE:$root name=main range=1:0-6:0
-IMPORT file:main.py:IMPORT:$root:0 source_text=shapes.square imported_names=[area] is_type_only=false range=1:0-1:30
+IMPORT file:main.py:IMPORT:$root:0 source_text=shapes.square imported_names=[area] bound_names=[area] bound_imports=[area] is_type_only=false range=1:0-1:30
 METHOD file:main.py:METHOD:main name=main kind=function params_count=0 range=4:0-5:11
 CALL file:main.py:CALL:main:0 callee_name=area args_count=1 kind=call range=5:4-5:11
 MODULE file:shapes/__init__.py:MODULE:$root name=shapes range=1:0-1:0

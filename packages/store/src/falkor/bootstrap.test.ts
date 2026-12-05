@@ -423,16 +423,17 @@ describe('bootstrapSchema: META_DATA.schema_version', () => {
   // 220 (CPG layers phase 1) admits the statement tier at version 5, so a version-4 graph is rebuilt too.
   // L2c (controller decision 242): version 6, the extractor writes the tier, so a version-5 graph (no
   // tier) is rebuilt rather than mixing files with and without it. L3: version 7, the extractor writes
-  // CDG, so a version-6 graph (no CDG) is rebuilt by the same rule.
-  it.each([3, 4, 5, 6])(
-    'a graph written at schema_version %i is dropped and rebuilt at 7 (decisions 193 (4), 220, 242; L3)',
+  // CDG, so a version-6 graph (no CDG) is rebuilt by the same rule. L3c (controller decision 270):
+  // version 8, every IMPORT carries bound_names and bound_imports, so a version-7 graph is rebuilt too.
+  it.each([3, 4, 5, 6, 7])(
+    'a graph written at schema_version %i is dropped and rebuilt at 8 (decisions 193 (4), 220, 242, 270)',
     async (found) => {
       const state = bootstrappedState(found);
       const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
       const report = await bootstrapSchema(client, { sleep });
-      expect(report.schemaVersion).toEqual({ expected: 7, found, action: 'rebuilt' });
+      expect(report.schemaVersion).toEqual({ expected: 8, found, action: 'rebuilt' });
       expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
-      expect(state.metaRows).toEqual([{ schema_version: 7, tiers: ['cfg'] }]);
+      expect(state.metaRows).toEqual([{ schema_version: 8, tiers: ['cfg'] }]);
     },
   );
 

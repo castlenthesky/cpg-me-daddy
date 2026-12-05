@@ -210,6 +210,9 @@ function expected(
       properties: {
         source_text: w.source,
         imported_names: [...w.names],
+        // Decision 270: entry k is binding k's local name, and its imported name or '' (whole module).
+        bound_names: w.bindings.map((binding) => binding[3]),
+        bound_imports: w.bindings.map((binding) => binding[2] ?? ''),
         ...(w.alias !== undefined ? { alias: w.alias } : {}),
         is_type_only: w.typeOnly === true,
         status: 'ready',

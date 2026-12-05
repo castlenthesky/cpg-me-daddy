@@ -760,6 +760,8 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
         id: 'file:main.ts:IMPORT:$root:0',
         source_text: './elsewhere',
         imported_names: ['f'],
+        bound_names: ['f'],
+        bound_imports: ['f'],
         is_type_only: false,
       },
     ]);
@@ -1283,6 +1285,8 @@ describe('module-level variables carry exported (decision 211(a))', () => {
         id: 'file:main.ts:IMPORT:$root:0',
         source_text: './elsewhere',
         imported_names: ['g'],
+        bound_names: ['g'],
+        bound_imports: ['g'],
         is_type_only: false,
       },
     ]);

@@ -204,17 +204,36 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
     expect(declares.every((e) => Object.keys(e.properties).length === 0)).toBe(true);
   });
 
-  it('writes source_text, imported_names, alias only for a renamed sole binding, is_type_only, status', async () => {
+  it('writes source_text, imported_names, bound_names, bound_imports, alias only for a renamed sole binding, is_type_only, status', async () => {
     const file = await extractOk(FIXTURE);
     const props = (key: string) => file.nodes.find((n) => n.id === key)?.properties;
     const base = { is_type_only: false, status: 'ready' };
     expect(
       [imp('$root', 0), imp('$root', 1), imp('fn', 1), imp('$root', 5)].map(props),
     ).toStrictEqual([
-      { source_text: 'a', imported_names: [], ...base },
-      { source_text: 'b', imported_names: ['c', '_e'], ...base },
-      { source_text: 'k', imported_names: ['l'], ...base },
-      { source_text: 'q', imported_names: [], alias: 'Q', ...base },
+      { source_text: 'a', imported_names: [], bound_names: ['a'], bound_imports: [''], ...base },
+      {
+        source_text: 'b',
+        imported_names: ['c', '_e'],
+        bound_names: ['d', '_e'],
+        bound_imports: ['c', '_e'],
+        ...base,
+      },
+      {
+        source_text: 'k',
+        imported_names: ['l'],
+        bound_names: ['l'],
+        bound_imports: ['l'],
+        ...base,
+      },
+      {
+        source_text: 'q',
+        imported_names: [],
+        bound_names: ['Q'],
+        bound_imports: [''],
+        alias: 'Q',
+        ...base,
+      },
     ]);
     const node = file.nodes.find((n) => n.id === imp('$root', 0));
     expect([node?.tier, node?.revision_id, node?.file, node?.nameRange]).toEqual([

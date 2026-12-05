@@ -601,7 +601,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       doc.meta.version_history.at(-1)?.version,
-    ]).toEqual([7, 18, 19, 1, 2, 7]);
+    ]).toEqual([8, 18, 19, 1, 2, 8]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,

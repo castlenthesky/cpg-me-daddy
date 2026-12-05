@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { createEngine, resolveConfig, toCpgConfigInput } from '@cpg/engine';
-import type { GraphPayload } from '@cpg/model';
+import { CPG_SCHEMA, type GraphPayload } from '@cpg/model';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -363,7 +363,9 @@ describe('cpg-mcp: the stdio gate lines', () => {
       const contents = isRecord(read) ? read['contents'] : undefined;
       const first: unknown = Array.isArray(contents) ? contents[0] : undefined;
       const text = isRecord(first) ? first['text'] : undefined;
-      expect(typeof text === 'string' ? JSON.parse(text) : null).toMatchObject({ version: 7 });
+      expect(typeof text === 'string' ? JSON.parse(text) : null).toMatchObject({
+        version: CPG_SCHEMA.version,
+      });
       srv.send({ id: 2, method: 'tools/call', params: { name: 'graph_status', arguments: {} } });
       expect(envelopeIn(await srv.response(2))).toMatchObject({
         status: 'starting',
@@ -431,7 +433,7 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
       const [content] = (await client.readResource({ uri: 'cpg://schema' })).contents;
       expect(
         content !== undefined && 'text' in content ? JSON.parse(content.text) : null,
-      ).toMatchObject({ version: 7 });
+      ).toMatchObject({ version: CPG_SCHEMA.version });
       expect((await readyStatus(client))['status']).toBe('ready');
     },
     SPAWNED_MS,
