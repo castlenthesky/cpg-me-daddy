@@ -15,18 +15,22 @@ import type { FlowHook, NodeFlow } from './cfg/types';
  * of its `parameters`), or a binding of its `body` by functionScope's region rule (python.ts: an
  * assignment (an annotated one too, with or without a value), augmented assignment, `for` target,
  * `with ... as` target,
- * `except ... as` name, walrus (also one inside a comprehension), `del` target, case capture, type
- * alias, nested def or class name, import local name; never a comprehension's own target, a lambda's
- * parameter or a walrus inside a lambda, nor anything inside a nested def, class or lambda body).
+ * `except ... as` name, walrus (also one inside a comprehension or a lambda's defaults), `del` target,
+ * case capture, type alias, nested def or class name, import local name; never a comprehension's own
+ * target, a lambda's parameter or a walrus inside a lambda's body, nor anything inside a nested def,
+ * class or lambda body). A walrus in a nested def's decorators or parameter defaults, or in a nested
+ * class's decorators or superclass list, binds in this function (those run in its scope).
  * An annotated name with no value (`x: int`) is a local (PEP 526: CPython treats it as one), though its
  * statement gives no `def`. Type parameters are not locals (PEP 695 evaluates them in an annotation
  * scope).
  *
  * Then these are dropped:
  * - a name a `global` or `nonlocal` statement of the function declares;
- * - a name some nested function (any depth, through nested classes too) declares `nonlocal` and binds,
- *   when the declaration resolves to this function: no function between them binds the name itself
- *   (its own local, not declared `nonlocal` there).
+ * - a name some nested function or class body (any depth) declares `nonlocal` and binds by any binding
+ *   form (an assignment, augmented assignment, `del`, ...), when the declaration resolves to this
+ *   function: no function between them has the name as its own local (a parameter, or a binding not
+ *   declared `nonlocal` there). A class in between never intercepts (CPython skips class scopes). A
+ *   nested `global` declaration drops nothing.
  */
 function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
   throw new Error('SEAT: python-flow locals (L4a)');
@@ -69,7 +73,9 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  *   then the target as an assignment target.
  * - `with_statement`: per item in order, its value, `raise` (`__enter__`), then its `as` target as an
  *   assignment target, if any.
- * - `except_clause`: its exception expression(s), then the `def` of its `as` name, if any.
+ * - `except_clause`: its exception expression(s), then `raise` (matching) when it has one, then the
+ *   `def` of its `as` name, if any. (CPython's implicit `del` of that name when the handler ends is
+ *   L4b's edge rule, not an event here.)
  * - `match_statement`: its subject(s).
  * - `case_clause`: its pattern(s); then the `def` of each capture name (definite), each once, in order
  *   of first appearance; then the guard, if any, and `raise`. A pattern, by CPython's matching order:
@@ -81,7 +87,10 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  *   python.ts's capture rule gives.
  *
  * An assignment target: a name is a `def` (definite); a tuple, list or pattern list is `raise`
- * (unpacking), then each element in order (a starred element, its inner target); a parenthesized
+ * (unpacking), then each element in order (a starred element, its inner target). The unpacking
+ * `raise` is left out when the assignment's value (innermost `right`) is a tuple, list or bare
+ * comma-separated display with no starred element and the target has as many elements and no starred
+ * one (unpacking a display of the same length cannot fail). A parenthesized
  * target, its inner target; an attribute is its object then `raise`; a subscript is its object, its
  * subscript expressions, then `raise`.
  *
@@ -100,8 +109,9 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  * - a walrus: its value, then the `def` of its name (not definite when conditional or inside a
  *   comprehension).
  * - a tuple, list or parenthesized expression: its elements in order (a starred element, its value
- *   then `raise`). A set: its elements, then `raise` (hashing). A dictionary: each pair's key then
- *   value, a `**x` as x then `raise`; then `raise` when it has a pair.
+ *   then `raise`). A set: its elements, then `raise` (hashing). A dictionary, item by item: a pair is
+ *   its key then its value; a `**x` is x then `raise`; a `raise` (building the pairs) comes right
+ *   after each run of pairs, that is after a pair followed by a `**x` or by nothing.
  * - `await`, `yield`, `yield from`: the operand (if any), then `raise`.
  * - a string with interpolations: per interpolation in order, its expression, its format spec's
  *   interpolations, then `raise`.
@@ -111,13 +121,16 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  *   `raise` (`next()`), the attribute or subscript parts of its target (no store event), each `if`
  *   condition then `raise`; then the element (a dictionary's key then value, then `raise`; a set's
  *   element then `raise`); then `raise`. The names the comprehension's targets bind are not the
- *   function's inside it: no `use`, and no `call` argument.
+ *   function's anywhere in it but its first iterable (which runs in the enclosing scope): no `use`,
+ *   and no `call` argument.
  * - a generator expression: its first iterable, `raise`; the rest runs later (`deferred`).
  *
  * `deferred`: every call in code that runs later (a lambda body, a generator expression's parts after
  * its first iterable), at any depth, that classifyExpression emits a CALL for and that has a bare-name
- * argument (as `call.args`) that is the function's: in `locals` and bound by no scope in between (a
- * lambda's parameters and the walrus targets of its body, a comprehension's targets). None from a
+ * argument that is the function's: in `locals` and bound by no scope in between (a lambda's
+ * parameters and the walrus targets of its body, a comprehension's targets outside its first
+ * iterable). Its `args` are those arguments only, in order. Calls are listed in source pre-order (an
+ * outer call before the calls in its arguments). None from a
  * nested def's or class's decorators, defaults or superclass list.
  */
 function flow(_header: SyntaxNode, _locals: ReadonlySet<string>): NodeFlow {

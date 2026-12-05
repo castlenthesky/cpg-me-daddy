@@ -155,10 +155,16 @@ describe('decision 271: the forms whose defs precede a later raising step', () =
       steps: ['use:foo', 'def:x', 'use:g', 'call:1:18:', '!', 'call:1:4:', '!'],
     },
     {
-      title: 'a tuple target with a name then an attribute',
+      title: 'a tuple target with a name then an attribute, from a display: no unpacking raise',
       source: 'def f(obj):\n    y, obj.a = 1, 2\n',
       at: 'STATEMENT/assignment@1:4',
-      steps: ['!', 'def:y', 'use:obj', '!'],
+      steps: ['def:y', 'use:obj', '!'],
+    },
+    {
+      title: 'a tuple target with a name then an attribute, from a name: unpacking can raise',
+      source: 'def f(obj, v):\n    y, obj.a = v\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:v', '!', 'def:y', 'use:obj', '!'],
     },
     {
       title: 'a chained assignment to a name then an attribute',
@@ -214,6 +220,18 @@ describe('decision 271: the forms whose defs precede a later raising step', () =
 
 describe('assignments, deletes and imports', () => {
   check([
+    {
+      title: 'a list target from a list display of the same length: no unpacking raise',
+      source: 'def f(p, q):\n    [a, b] = [p, q]\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:p', 'use:q', 'def:a', 'def:b'],
+    },
+    {
+      title: 'an annotated subscript with no value reads its parts',
+      source: 'def f(d, k, T):\n    d[k]: T\n',
+      at: 'STATEMENT/ann_assignment@1:4',
+      steps: ['use:d', 'use:k'],
+    },
     {
       title: 'a plain assignment',
       source: 'def f(a):\n    x = a\n',
@@ -322,6 +340,42 @@ describe('expressions', () => {
       steps: ['use:a', '!', 'use:b', '!', 'use:c', 'may:x', 'def:y'],
     },
     {
+      title: 'a walrus in the first operand is definite, also under an outer operator',
+      source: 'def f(a, b, c):\n    y = ((x := a) or (z := b)) and c\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:a', 'def:x', '!', 'use:b', 'may:z', '!', 'use:c', 'def:y'],
+    },
+    {
+      title: 'a chained comparison: the second comparand is not conditional',
+      source: 'def f(a, b, c):\n    y = a < (x := b) < c\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:a', 'use:b', 'def:x', '!', 'use:c', '!', 'def:y'],
+    },
+    {
+      title: 'keyword arguments written before a * argument run after it',
+      source: 'def f(g, a, b):\n    g(k=b, *a)\n',
+      at: 'STATEMENT/expression@1:4',
+      steps: ['use:g', 'use:a', '!', 'use:b', 'call:1:4:b', '!'],
+    },
+    {
+      title: 'a call whose callee is a call gets no call event of its own',
+      source: 'def f(g, a, b):\n    g(a)(b)\n',
+      at: 'STATEMENT/expression@1:4',
+      steps: ['use:g', 'use:a', 'call:1:4:a', '!', 'use:b', '!'],
+    },
+    {
+      title: 'a method call',
+      source: 'def f(o, a):\n    o.m(a)\n',
+      at: 'STATEMENT/expression@1:4',
+      steps: ['use:o', '!', 'use:a', 'call:1:4:a', '!'],
+    },
+    {
+      title: 'a starred element in a list display',
+      source: 'def f(a, b):\n    y = [*a, b]\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:a', '!', 'use:b', 'def:y'],
+    },
+    {
       title: 'a ternary evaluates its test first; its arms are conditional',
       source: 'def f(a, b, c):\n    y = (x := a) if c else b\n',
       at: 'STATEMENT/assignment@1:4',
@@ -340,10 +394,16 @@ describe('expressions', () => {
       steps: ['use:a', 'use:b', '!', 'use:c', 'may:x', '!', 'def:y'],
     },
     {
-      title: 'a dict display with a ** unpack',
-      source: 'def f(a, b, c):\n    y = {a: b, **c}\n',
+      title: 'a dict display: the pairs before a ** are built before it',
+      source: 'def f(a, b, c):\n    y = {a: b, **(w := c)}\n',
       at: 'STATEMENT/assignment@1:4',
-      steps: ['use:a', 'use:b', 'use:c', '!', 'def:y'],
+      steps: ['use:a', 'use:b', '!', 'use:c', 'def:w', '!', 'def:y'],
+    },
+    {
+      title: 'a dict display: a pair after a ** is built after it',
+      source: 'def f(a, b, c):\n    y = {**c, (w := a): b}\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:c', '!', 'use:a', 'def:w', 'use:b', '!', 'def:y'],
     },
     {
       title: 'a list display does not raise; its walrus is definite',
@@ -444,6 +504,44 @@ describe('comprehensions, lambdas and generators', () => {
       source: 'def f(xs, b, g, a):\n    y = [g(a, b) for a in xs if (w := a)]\n',
       at: 'STATEMENT/assignment@1:4',
       steps: ['use:xs', '!', 'may:w', '!', 'use:g', 'use:b', 'call:1:9:b', '!', 'def:y'],
+    },
+    {
+      title: "a comprehension's first iterable reads the function's name of its target",
+      source: 'def f(a, g):\n    y = [g(a) for a in g(a)]\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:g', 'use:a', 'call:1:23:a', '!', 'use:g', 'call:1:9:', '!', 'def:y'],
+    },
+    {
+      title: "a comprehension's first iterable, the target read only there",
+      source: 'def f(h, x):\n    y = [x for x in h(x)]\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:h', 'use:x', 'call:1:20:x', '!', 'def:y'],
+    },
+    {
+      title: "a generator expression's first iterable runs now, its call too",
+      source: 'def f(g, h, b):\n    y = (g(a) for a in h(b))\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:h', 'use:b', 'call:1:23:b', '!', 'def:y'],
+    },
+    {
+      title: 'a deferred call lists only its local arguments',
+      source: 'def f(a, h):\n    g = lambda: h(a, j)\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['def:g'],
+      deferred: ['1:16:a'],
+    },
+    {
+      title: 'deferred calls in pre-order',
+      source: 'def f(a, h, k):\n    g = lambda: h(k(a), a)\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['def:g'],
+      deferred: ['1:16:a', '1:18:a'],
+    },
+    {
+      title: "a walrus in a lambda's default binds the function's name",
+      source: 'def f():\n    g = lambda p=(zz := 1): p\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['def:zz', 'def:g'],
     },
     {
       title: "a comprehension's target is no call arg even when it is not a local",
@@ -563,7 +661,7 @@ describe('compound headers', () => {
       source:
         'def f(E):\n    try:\n        pass\n    except (E, ValueError) as e:\n        pass\n    except:\n        raise\n',
       at: 'CONTROL_STRUCTURE/CATCH@3:4',
-      steps: ['use:E', 'def:e'],
+      steps: ['use:E', '!', 'def:e'],
     },
     {
       title: 'a bare except',
@@ -626,6 +724,27 @@ describe('match', () => {
       steps: ['!'],
     },
     { title: 'the wildcard', source: MATCH, at: 'CONTROL_STRUCTURE/CASE@10:8', steps: [] },
+    {
+      title: 'None alone',
+      source:
+        'def f(s):\n    match s:\n        case None:\n            pass\n        case z:\n            pass\n',
+      at: 'CONTROL_STRUCTURE/CASE@2:8',
+      steps: [],
+    },
+    {
+      title: 'a capture alone',
+      source:
+        'def f(s):\n    match s:\n        case None:\n            pass\n        case z:\n            pass\n',
+      at: 'CONTROL_STRUCTURE/CASE@4:8',
+      steps: ['def:z'],
+    },
+    {
+      title: 'a mapping pattern: its keys, then its value patterns',
+      source:
+        'def f(s, A, B, C, D):\n    match s:\n        case {A.a: B.b, C.c: D.d}:\n            pass\n',
+      at: 'CONTROL_STRUCTURE/CASE@2:8',
+      steps: ['use:A', '!', 'use:C', '!', 'use:B', '!', 'use:D', '!'],
+    },
   ]);
 });
 
@@ -672,6 +791,30 @@ describe('other statements', () => {
       source: 'def f(B, M, ks):\n    class C(B, metaclass=M, **ks):\n        x = 1\n',
       at: 'STATEMENT/class@1:4',
       steps: ['use:B', 'use:M', 'use:ks', '!', 'def:C'],
+    },
+    {
+      title: 'a decorated nested class',
+      source: 'def f(d, B):\n    @d\n    class C(B):\n        pass\n',
+      at: 'STATEMENT/class@1:4',
+      steps: ['use:d', 'use:B', '!', 'def:C'],
+    },
+    {
+      title: "a nested def's body is not read",
+      source: 'def f(a, x):\n    def g():\n        x = a\n    class C:\n        x = a\n',
+      at: 'STATEMENT/def@1:4',
+      steps: ['def:g'],
+    },
+    {
+      title: "a nested class's body is not read; it runs",
+      source: 'def f(a, x):\n    def g():\n        x = a\n    class C:\n        x = a\n',
+      at: 'STATEMENT/class@3:4',
+      steps: ['!', 'def:C'],
+    },
+    {
+      title: "a walrus in a nested def's default",
+      source: 'def f():\n    def g(p=(zz := 1)):\n        pass\n',
+      at: 'STATEMENT/def@1:4',
+      steps: ['def:zz', 'def:g'],
     },
     {
       title: 'a type alias binds its name only',
@@ -810,6 +953,83 @@ describe('locals', () => {
       '',
     ].join('\n');
     expect(await localsOf(source)).toEqual(['g']);
+  });
+
+  it('keeps a name a nested function declares global', async () => {
+    const source = 'def f():\n    a = 1\n    def g():\n        global a\n        a = 2\n';
+    expect(await localsOf(source)).toEqual(['a', 'g']);
+  });
+
+  it('drops names a nested function rebinds by augmented assignment or del', async () => {
+    const source = [
+      'def f():',
+      '    a = 1',
+      '    b = 2',
+      '    def g():',
+      '        nonlocal a, b',
+      '        a += 1',
+      '        del b',
+      '',
+    ].join('\n');
+    expect(await localsOf(source)).toEqual(['g']);
+  });
+
+  it('keeps a name a function in between has as a parameter', async () => {
+    const source = [
+      'def f():',
+      '    a = 1',
+      '    def g(a):',
+      '        def h():',
+      '            nonlocal a',
+      '            a = 3',
+      '',
+    ].join('\n');
+    expect(await localsOf(source)).toEqual(['a', 'g']);
+  });
+
+  it('lets no class in between intercept, even one binding the name', async () => {
+    const direct = [
+      'def f():',
+      '    b = 1',
+      '    class K:',
+      '        b = 2',
+      '        def m(self):',
+      '            nonlocal b',
+      '            b = 3',
+      '',
+    ].join('\n');
+    expect(await localsOf(direct)).toEqual(['K']);
+    const deeper = [
+      'def f():',
+      '    b = 1',
+      '    def g():',
+      '        class K:',
+      '            b = 0',
+      '            def m(self):',
+      '                nonlocal b',
+      '                b = 2',
+      '',
+    ].join('\n');
+    expect(await localsOf(deeper)).toEqual(['g']);
+  });
+
+  it('drops a name a nested class body declares nonlocal and binds', async () => {
+    const source =
+      'def f():\n    a = 1\n    class C:\n        nonlocal a\n        a = 2\n    return a\n';
+    expect(await localsOf(source)).toEqual(['C']);
+  });
+
+  it("counts a walrus in a nested def's default, a lambda's default and a class's bases", async () => {
+    const source = [
+      'def f(B):',
+      '    def g(p=(zz := 1)):',
+      '        pass',
+      '    class K((yy := B)):',
+      '        pass',
+      '    h = lambda q=(xx := 2): q',
+      '',
+    ].join('\n');
+    expect(await localsOf(source)).toEqual(['B', 'K', 'g', 'h', 'xx', 'yy', 'zz']);
   });
 
   it('leaves out type parameters', async () => {

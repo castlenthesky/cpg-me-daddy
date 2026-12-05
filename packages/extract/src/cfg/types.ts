@@ -160,13 +160,15 @@ export interface ExpandedCfg {
  * decision 271). Only the function's locals appear in `use`, `def` and `kill`.
  * - `use`: the node reads the local `name` (a load, outside any scope nested in the node).
  * - `def`: the node binds the local `name`. `definite` is false when the binding may not happen each
- *   time the node completes normally: under an `and`/`or` operand after the first, a ternary arm, a
- *   chained comparison's later comparands, or inside a comprehension.
+ *   time the node takes an edge it binds on: under an `and`/`or` operand after the first, a ternary
+ *   arm, a chained comparison's comparands after the second, or inside a comprehension. Which edges a
+ *   node binds on is L4b's edge rule (a FOR's target and a CASE's captures on its true edge only).
  * - `kill`: the node unbinds the local `name` (`del name`).
  * - `call`: the node evaluates `call`, a node the adapter's classifyExpression emits a CALL for, here,
  *   after its callee and arguments. `args`: its bare-name arguments, in order (a positional argument,
  *   then a keyword argument's value, that is an identifier), local or not, except a name a
- *   comprehension enclosing the call binds.
+ *   comprehension enclosing the call binds (unless the call is in that comprehension's first
+ *   iterable, which runs in the enclosing scope).
  * - `raise`: a step that can raise. A def before a later `raise` of the same node can be the state the
  *   node's exception edge carries (decision 271). Never two in a row.
  */
