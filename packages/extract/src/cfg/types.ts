@@ -206,4 +206,10 @@ export interface FlowHook {
   locals(definition: SyntaxNode): ReadonlySet<string> | undefined;
   /** The flow of the statement-tier node whose Header.node is `header`, over the given locals. */
   flow(header: SyntaxNode, locals: ReadonlySet<string>): NodeFlow;
+  /**
+   * The name a CATCH's header node (an exception clause) binds and unbinds again on every way out of
+   * its body (Python's implicit `del e` of `except ... as e`), or `undefined` when it binds none or
+   * `clause` is not one (L4b.1, controller decision 281).
+   */
+  handlerName(clause: SyntaxNode): string | undefined;
 }

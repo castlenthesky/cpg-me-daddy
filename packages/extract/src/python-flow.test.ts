@@ -1293,3 +1293,40 @@ describe('locals', () => {
     });
   });
 });
+
+describe('handlerName (L4b.1, controller decision 281)', () => {
+  const SOURCE = [
+    'try:',
+    '    pass',
+    'except E as e:',
+    '    pass',
+    'except (A, B) as g:',
+    '    pass',
+    'except E:',
+    '    pass',
+    'except:',
+    '    pass',
+    'try:',
+    '    pass',
+    'except* E as eg:',
+    '    pass',
+    '',
+  ].join('\n');
+
+  it('names each except clause by its as name, and nothing else', async () => {
+    const got = await withTree(SOURCE, (root) => {
+      const clauses: SyntaxNode[] = [];
+      const stack = [root];
+      for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+        if (node.type === 'except_clause') clauses.push(node);
+        stack.push(...node.namedChildren.toReversed());
+      }
+      const tries = root.namedChildren.filter((node) => node.type === 'try_statement');
+      return {
+        clauses: clauses.map((clause) => pythonFlow.handlerName(clause) ?? null),
+        others: [...tries, root].map((node) => pythonFlow.handlerName(node) ?? null),
+      };
+    });
+    expect(got).toEqual({ clauses: ['e', 'g', null, null, 'eg'], others: [null, null, null] });
+  });
+});

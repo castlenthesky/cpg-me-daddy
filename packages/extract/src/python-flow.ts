@@ -1038,4 +1038,15 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
 }
 
 /** Python's FlowHook (cfg/types.ts). */
-export const pythonFlow: FlowHook = { locals, flow };
+/**
+ * SEAT (L4b.1, controller decision 281): for an `except_clause` (an `except*` clause is the same node)
+ * whose `value` is an `as_pattern` whose `alias` is an `as_pattern_target` holding one `identifier`:
+ * that identifier's text. `undefined` for an `except_clause` without an `as` name, and for any other
+ * node.
+ */
+function handlerName(clause: SyntaxNode): string | undefined {
+  void clause;
+  throw new Error('SEAT: python-flow handlerName (L4b.1)');
+}
+
+export const pythonFlow: FlowHook = { locals, flow, handlerName };
