@@ -821,6 +821,35 @@ const MATCH = [
   '',
 ].join('\n');
 
+describe('post-implementation gap tests (the corpus check against the oracle)', () => {
+  check([
+    {
+      title: 'a backslash continuation inside a ternary is no operand',
+      source: 'def f(a, b, c):\n    y = (x := a) \\\n        if c else b\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:c', '!', 'use:a', '!', 'may:x', 'use:b', '!', 'def:y'],
+    },
+    {
+      title: 'a backslash continuation inside a binary operator is no operand',
+      source: 'def f(b):\n    y = "%s" \\\n        % b\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:b', '!', 'def:y'],
+    },
+    {
+      title: 'a match on two subjects reads both',
+      source: 'def f(a, b):\n    match a, b:\n        case x, y:\n            pass\n',
+      at: 'CONTROL_STRUCTURE/MATCH@1:4',
+      steps: ['use:a', '!', 'use:b', '!'],
+    },
+    {
+      title: 'a case of two patterns is a sequence pattern',
+      source: 'def f(a, b):\n    match a, b:\n        case x, y:\n            pass\n',
+      at: 'CONTROL_STRUCTURE/CASE@2:8',
+      steps: ['!', 'def:x', 'def:y'],
+    },
+  ]);
+});
+
 describe('match', () => {
   check([
     {
