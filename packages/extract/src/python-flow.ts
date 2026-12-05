@@ -235,6 +235,13 @@ function displayElements(value: SyntaxNode | undefined): readonly SyntaxNode[] |
  * errs toward raising: a step wrongly listed as unable to raise would let the exception edge drop the
  * node's incoming defs of a name the node redefines before it (decision 274), losing a true flow.
  *
+ * Which raises are tagged (decision 282, amending 274 and 275): the raise of a load that gives a `use`
+ * (a function local outside any comprehension mask) and the raise of a `del` that gives a `kill` have
+ * `unbound` set to that name, since loading or deleting a local raises only while it is unbound. Every
+ * other raise has none: a load or `del` of a name that is not a local or is masked, and every other
+ * step. When a raise would follow a raise, the two are one, keeping `unbound` only when both have the
+ * same one (as cfg/types.ts FlowEvent says).
+ *
  * By the header node's type:
  * - `expression_statement`: each named child, as an expression or an assignment, in order.
  * - `assignment` (`left`, `right`, `type`): the value first (`right`; a chained `a = b = v` nests an

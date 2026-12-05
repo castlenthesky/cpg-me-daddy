@@ -286,7 +286,8 @@ describe('the exception edge (decisions 274, 275 and 281)', () => {
       expected: ['obj: param -> L4', 'y: L4 -> L6', 'y: L4 -> use(y)@L6'],
     },
     {
-      title: 'y, obj.a = z, 2: loading z can raise first, so the old y reaches too',
+      title:
+        'y, obj.a = z, 2 with z a parameter: loading a bound local cannot raise (decision 282)',
       source: [
         'def f(obj, z):',
         '    y = 0',
@@ -295,8 +296,19 @@ describe('the exception edge (decisions 274, 275 and 281)', () => {
         '    except E:',
         '        use(y)',
       ],
+      expected: ['z: param -> L4', 'obj: param -> L4', 'y: L4 -> L6', 'y: L4 -> use(y)@L6'],
+    },
+    {
+      title: 'y, obj.a = Z, 2 with Z a global: loading Z can raise first, so the old y reaches too',
+      source: [
+        'def f(obj):',
+        '    y = 0',
+        '    try:',
+        '        y, obj.a = Z, 2',
+        '    except E:',
+        '        use(y)',
+      ],
       expected: [
-        'z: param -> L4',
         'obj: param -> L4',
         'y: L2 -> L6',
         'y: L4 -> L6',
@@ -305,7 +317,7 @@ describe('the exception edge (decisions 274, 275 and 281)', () => {
       ],
     },
     {
-      title: 'del x raises before its kill, so the old x reaches the handler',
+      title: 'del x raises only while x is unbound, so no x reaches the handler (decision 282)',
       source: [
         'def f(a):',
         '    x = 0',
@@ -314,7 +326,7 @@ describe('the exception edge (decisions 274, 275 and 281)', () => {
         '    except E:',
         '        use(x)',
       ],
-      expected: ['a: param -> L4', 'x: L2 -> L6', 'x: L2 -> use(x)@L6'],
+      expected: ['a: param -> L4'],
     },
     {
       title: 'a walrus before the first raise replaces the old def on the exception edge',
@@ -341,12 +353,12 @@ describe('the exception edge (decisions 274, 275 and 281)', () => {
       expected: ['v: param -> L4', 'z: L2 -> L6', 'z: L2 -> use(z)@L6'],
     },
     {
-      title: 'a node with no raise step carries nothing on an exception edge',
+      title: 'a node with an exception edge but no raise step carries nothing on it',
       source: [
         'def f():',
         '    x = 0',
         '    try:',
-        '        x = 1',
+        '        x, y = 1, 2',
         '    except E:',
         '        use(x)',
       ],
@@ -520,6 +532,279 @@ describe('deferred calls (L4 Q2 Option B)', () => {
   ]);
 });
 
+describe('decision 282: a raise only an unbound local can cause', () => {
+  check([
+    {
+      title:
+        "a bound local's load cannot raise, so a later def never reaches the handler through it",
+      source: [
+        'def f(g):',
+        '    text = 0',
+        '    try:',
+        '        text = g()',
+        '        return text',
+        '    except E:',
+        '        use(text)',
+      ],
+      expected: ['g: param -> L4', 'text: L4 -> L5', 'text: L2 -> L7', 'text: L2 -> use(text)@L7'],
+    },
+    {
+      title: 'a local unbound on one path: its load carries the other names, never its own',
+      source: [
+        'def f(c):',
+        '    y = 0',
+        '    if c:',
+        '        x = 1',
+        '    try:',
+        '        y = 1',
+        '        z = x',
+        '    except NameError:',
+        '        use(x, y)',
+      ],
+      expected: ['c: param -> L3', 'x: L4 -> L7', 'y: L6 -> L9', 'y: L6 -> use(x, y)@L9'],
+    },
+    {
+      title: 'a del makes its name unbound',
+      source: [
+        'def f(c):',
+        '    x = 0',
+        '    if c:',
+        '        del x',
+        '    try:',
+        '        y = 1',
+        '        z = x',
+        '    except NameError:',
+        '        use(y)',
+      ],
+      expected: ['c: param -> L3', 'x: L2 -> L7', 'y: L6 -> L9', 'y: L6 -> use(y)@L9'],
+    },
+    {
+      title: 'leaving a handler makes its as name unbound',
+      source: [
+        'def f():',
+        '    e = 0',
+        '    try:',
+        '        g()',
+        '    except E as e:',
+        '        pass',
+        '    y = 0',
+        '    try:',
+        '        y = 1',
+        '        z = e',
+        '    except NameError:',
+        '        use(y)',
+      ],
+      expected: ['e: L2 -> L10', 'y: L9 -> L12', 'y: L9 -> use(y)@L12'],
+    },
+    {
+      title: 'a parameter is bound at entry',
+      source: [
+        'def f(a):',
+        '    y = 0',
+        '    try:',
+        '        y = 1',
+        '        z = a',
+        '    except E:',
+        '        use(y)',
+      ],
+      expected: ['a: param -> L5'],
+    },
+    {
+      title: 'a def that is not definite leaves its name possibly unbound',
+      source: [
+        'def f(c, g):',
+        '    y = 0',
+        '    try:',
+        '        c and (x := g())',
+        '        y = 1',
+        '        z = x',
+        '    except NameError:',
+        '        use(y)',
+      ],
+      expected: [
+        'c: param -> L4',
+        'g: param -> L4',
+        'x: L4 -> L6',
+        'y: L2 -> L8',
+        'y: L5 -> L8',
+        'y: L2 -> use(y)@L8',
+        'y: L5 -> use(y)@L8',
+      ],
+    },
+  ]);
+});
+
+describe('kills and names outside locals', () => {
+  check([
+    {
+      title: "a del removes the name's definitions on a normal edge",
+      source: ['def f():', '    x = 0', '    del x', '    return x'],
+      expected: [],
+    },
+    {
+      title: 'a read after a kill in the same node is satisfied inside it',
+      source: ['def f(a):', '    x = 0', '    del x, a[x]'],
+      expected: ['a: param -> L3'],
+    },
+    {
+      title: 'a parameter outside locals defines nothing, and a call does not read it',
+      source: [
+        'def f(a, h):',
+        '    def g():',
+        '        nonlocal a',
+        '        a = 1',
+        '    g()',
+        '    h(a)',
+      ],
+      expected: ['g: L2 -> L5', 'h: param -> L6'],
+    },
+    {
+      title: 'two calls with the same text are two readers',
+      source: ['def f(a):', '    return k(a) + k(a)'],
+      expected: ['a: param -> L2', 'a: param -> k(a)@L2', 'a: param -> k(a)@L2'],
+    },
+  ]);
+});
+
+describe('loops and handlers, round two', () => {
+  check([
+    {
+      title: "a while test's walrus is done on its false edge",
+      source: ['def f(g):', '    y = 0', '    while (y := g()):', '        pass', '    return y'],
+      expected: ['g: param -> L3', 'y: L3 -> L5'],
+    },
+    {
+      title: 'an exhausted FOR has not bound its target, even with a raise after it',
+      source: [
+        'def f(xs, a):',
+        '    y = 0',
+        '    for y, a.b in xs:',
+        '        return y',
+        '    return y',
+      ],
+      expected: ['xs: param -> L3', 'a: param -> L3', 'y: L3 -> L4', 'y: L2 -> L5'],
+    },
+    {
+      title:
+        "the FOR's exception edge: the entry's cuts over the entering defs, and the loop's over the back edge",
+      source: [
+        'def f(g):',
+        '    y = 0',
+        '    try:',
+        '        for i in (g(), (y := 1)):',
+        '            y = 2',
+        '    except E:',
+        '        use(y)',
+      ],
+      expected: [
+        'g: param -> L4',
+        'y: L2 -> L7',
+        'y: L4 -> L7',
+        'y: L5 -> L7',
+        'y: L2 -> use(y)@L7',
+        'y: L4 -> use(y)@L7',
+        'y: L5 -> use(y)@L7',
+      ],
+    },
+    {
+      title: "the entry's walrus does not replace the back edge's def",
+      source: ['def f(xs):', '    for i in (y := xs):', '        y = 2', '    return y'],
+      expected: ['xs: param -> L2', 'y: L2 -> L4', 'y: L3 -> L4'],
+    },
+    {
+      title: 'the entry part and the loop part read on their own',
+      source: ['def f(a, xs):', '    for a[y] in (y := xs):', '        pass'],
+      expected: ['xs: param -> L2', 'a: param -> L2', 'y: L2 -> L2'],
+    },
+    {
+      title: 'a continue nested in the body is a back edge',
+      source: [
+        'def f(xs, c):',
+        '    for x in xs:',
+        '        if c:',
+        '            xs = g()',
+        '            continue',
+        '        pass',
+      ],
+      expected: ['xs: param -> L2', 'c: param -> L3'],
+    },
+    {
+      title: 'a continue out of a handler deletes its as name',
+      source: [
+        'def f(xs):',
+        '    e = 0',
+        '    for x in xs:',
+        '        use(e)',
+        '        try:',
+        '            g()',
+        '        except E as e:',
+        '            continue',
+      ],
+      expected: ['xs: param -> L3', 'e: L2 -> L4', 'e: L2 -> use(e)@L4'],
+    },
+    {
+      title: 'an edge between two statements of a handler body keeps the as name',
+      source: [
+        'def f():',
+        '    try:',
+        '        g()',
+        '    except E as e:',
+        '        h(e)',
+        '        k(e)',
+      ],
+      expected: ['e: L4 -> L5', 'e: L4 -> h(e)@L5', 'e: L4 -> L6', 'e: L4 -> k(e)@L6'],
+    },
+    {
+      title: 'a return out of a handler deletes its as name before the finally runs',
+      source: [
+        'def f():',
+        '    e = 0',
+        '    try:',
+        '        try:',
+        '            g()',
+        '        except E as e:',
+        '            return',
+        '    finally:',
+        '        use(e)',
+      ],
+      expected: ['e: L2 -> L9', 'e: L2 -> use(e)@L9'],
+    },
+  ]);
+});
+
+describe('deferred calls, round two', () => {
+  check([
+    {
+      title: "a FOR entry's walrus is a definition",
+      source: [
+        'def f(xs, h):',
+        '    for i in (y := xs):',
+        '        pass',
+        '    return lambda: h(y)',
+      ],
+      expected: ['xs: param -> L2', 'y: L2 -> ~h(y)'],
+    },
+    {
+      title: 'a def in a finally body is one definition, however many copies',
+      source: [
+        'def f(h):',
+        '    try:',
+        '        g()',
+        '    finally:',
+        '        b = 1',
+        '    k = lambda: h(b)',
+        '    return k',
+      ],
+      expected: ['b: L5 -> ~h(b)', 'k: L6 -> L7'],
+    },
+    {
+      title: 'two def events in one node are two definitions',
+      source: ['def f(h):', '    x = (x := 1)', '    g = lambda: h(x)', '    return g'],
+      expected: ['g: L3 -> L4'],
+    },
+  ]);
+});
+
 describe('the result', () => {
   it('is ordered by reader (nodes, then calls, then deferred calls), then source, then variable', async () => {
     const got = await analyse(
@@ -534,6 +819,52 @@ describe('the result', () => {
       'c: L2 -> h(c, a)@L3',
       'b: param -> ~h(b)',
     ]);
+  });
+
+  it.each([
+    [
+      'calls by start, then end: an outer call before the call in its argument',
+      ['def f(a):', '    return h(a, g(a))'],
+      ['a: param -> L2', 'a: param -> h(a, g(a))@L2', 'a: param -> g(a)@L2'],
+    ],
+    [
+      'parameters in declaration order, not by name',
+      ['def f(b, a):', '    return a + b'],
+      ['b: param -> L2', 'a: param -> L2'],
+    ],
+    [
+      'variables of one reader and one source by code unit',
+      ['def f():', '    y, x = 1, 2', '    return y + x'],
+      ['x: L2 -> L3', 'y: L2 -> L3'],
+    ],
+    [
+      'deferred calls by start',
+      ['def f(a, b, h):', '    k = lambda: (h(b), h(a))', '    return k'],
+      ['k: L2 -> L3', 'b: param -> ~h(b)', 'a: param -> ~h(a)'],
+    ],
+  ])('is ordered: %s', async (_title, source, expected) => {
+    expect(await analyse([...source, ''].join('\n'))).toEqual(expected);
+  });
+
+  it('is undefined when the finally expansion is', async () => {
+    const source = ['def f(a):', '    return a', 'def other(b):', '    b = 1', '    return b', ''];
+    const got = await withTree(source.join('\n'), (root) => {
+      const [definition, other] = root.namedChildren;
+      const body = definition?.childForFieldName('body');
+      const otherBody = other?.childForFieldName('body');
+      if (definition === undefined || body == null || otherBody == null) throw new Error('no body');
+      const cfg = buildMethodCfg(otherBody, pythonStatements);
+      if (cfg === undefined) throw new Error('no CFG');
+      return reachingDefinitions({
+        definition,
+        body,
+        statements: pythonStatements,
+        flow: pythonFlow,
+        cfg,
+        params: ['a'],
+      });
+    });
+    expect(got).toBeUndefined();
   });
 
   it('is undefined when the definition is not a function the hook reads', async () => {

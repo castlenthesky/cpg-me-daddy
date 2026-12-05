@@ -1,5 +1,5 @@
 // Statement-level reaching definitions of one METHOD (CPG layers phase 2 part L4b.1, U11.4.1; ND-14; L4
-// design Q1-Q5 and controller decisions 271, 274, 275, 277 and 281): computed on the CFG with each
+// design Q1-Q5 and controller decisions 271, 274, 275, 277, 281 and 282): computed on the CFG with each
 // finally copied per way in (build.ts `expandFinally`), projected onto the stored nodes, over an
 // adapter's FlowHook events. Pure: no I/O, no graph write. L4b.2 writes the result as REACHING_DEF.
 
@@ -57,18 +57,23 @@ export interface FlowInput {
  * events, and its definitions and reads are its original's (L4 Q3: the union over copies is exact for
  * a path-existence relation, and a path through a finally keeps its way in).
  *
- * Facts: a definition is (source, name). The METHOD's out edges carry one (param, name) for each
- * parameter in `locals`. Every other node carries, on each out edge of an expanded node, the
- * union over the edge's cuts of `transfer(steps[0..c), IN)`:
- * - `transfer`, the events in order: a `def` with `definite` removes every definition of its name and
- *   adds (node, name); a `def` that is not definite only adds (node, name); a `kill` removes every
- *   definition of its name; `use`, `call` and `raise` change nothing.
- * - cuts (decisions 274 and 281, Q-A), as positions c in `steps`:
+ * Facts: a definition is (source, name); besides them, (unbound, name) says the local `name` may be
+ * unbound there (decision 282). Facts of a name are its definitions and its unbound fact. The METHOD's
+ * out edges carry one (param, name) for each parameter in `locals` and one (unbound, name) for every
+ * other name in `locals`. Every other node carries, on each out edge of an expanded node, the union
+ * over the edge's cuts of `transfer(steps[0..c), IN)`:
+ * - `transfer`, the events in order: a `def` with `definite` removes every fact of its name and adds
+ *   (node, name); a `def` that is not definite only adds (node, name); a `kill` removes every fact of
+ *   its name and adds (unbound, name); `use`, `call` and `raise` change nothing.
+ * - cuts (decisions 274, 281 Q-A and 282), as positions c in `steps`:
  *   - `exception`: c before each `raise` step (none when the node has no `raise`: the edge then
- *     carries nothing);
+ *     carries nothing). Before a `raise` with `unbound` n (decision 282, amending 274 and 275: it can
+ *     only be loading or deleting n while n is unbound), the cut adds nothing unless
+ *     `transfer(steps[0..c), IN)` holds (unbound, n), and then it adds that state without n's
+ *     definitions;
  *   - `next`, `true`, and `false` out of IF and WHILE: c = steps.length;
  *   - FOR `false` (no item left): c before its first `raise` (`next()`), so its target is not bound
- *     (c = 0 when it has none);
+ *     (c = 0 when it has none); here and below, any `raise`, `unbound` or not;
  *   - CATCH `false` (no match): c before its last `raise` (the match), so its `as` store is not done
  *     and a walrus in its type is (c = 0 when it has none);
  *   - CASE `false`: c before its first `def` (steps.length when it has none: a failed pattern binds
@@ -76,7 +81,7 @@ export interface FlowInput {
  *     and failed: the captures stay bound).
  * - the implicit `del` of `except ... as e` (`flow.handlerName` of a CATCH's header node gives e, when e
  *   is in `locals`): an edge from an expanded node in that handler's body to one outside it also
- *   removes every definition of e. The handler's body is the nodes whose header node lies within the
+ *   removes every definition of e and adds (unbound, e). The handler's body is the nodes whose header node lies within the
  *   CATCH's header node (its start and end), the CATCH itself excluded, judged by each copy's original;
  *   METHOD_RETURN is outside every handler.
  *
@@ -87,12 +92,12 @@ export interface FlowInput {
  * - its IN is `transfer(entry, ENTRY)` (its `NodeFlow.entry`: the iterable, then `iter()`) united with
  *   the back edges' out;
  * - its `exception` out also unites the exception cuts of `entry` over ENTRY (`iter()` raised), each
- *   with `entry`'s own `raise` positions.
+ *   with `entry`'s own `raise` positions and the same rule for a `raise` with `unbound`.
  * The least fixpoint of these equations.
  *
  * Reads, for each expanded node (copies give their original's reads), over `entry` with ENTRY (a FOR
  * only) and over `steps` with IN, each part on its own:
- * - a `use` of x reads every definition of x in the part's input, unless a `def` with `definite` or a
+ * - a `use` of x reads every definition of x in the part's input (an unbound fact is no source), unless a `def` with `definite` or a
  *   `kill` of x comes earlier in the same part (then it is satisfied inside the node: no reader); after
  *   a `def` that is not definite it still reads the input (the node's own definition is no reader);
  * - a `call` reads, for each of its `args` in `locals` (each once), the same way: reader `call` with
