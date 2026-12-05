@@ -400,8 +400,10 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
       const ops: WriteOp[] = [op, FS_OP, FS_REMOVE_OP, SINGLETON_OP];
       for (const each of ops) {
         for (const stmt of planner.plan(each).statements) {
+          // Sprint 89p (C-STORE INV-11's one exception, INV-26): the statement's own
+          // $error_reason is null when the write removes FILE.error_reason. No row value is.
           const nullish = leaves(stmt.params).filter(
-            (l) => l.value === null || l.value === undefined,
+            (l) => (l.value === null || l.value === undefined) && l.path !== '$.error_reason',
           );
           expect(nullish).toEqual([]);
         }

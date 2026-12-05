@@ -32,7 +32,11 @@ import {
   attachSourceFile,
   createCodeTier,
   decodeSource,
+  errorFileOp,
+  errorReason,
+  isParserLoadFailure,
   lineCountOf,
+  PARSER_REMEDY,
 } from './code-tier';
 import type { WalkedFile } from './walker/walker';
 
@@ -559,6 +563,9 @@ describe('createCodeTier on the real parser (the package anchor when no runtimeD
 });
 
 // U6a.3-3: one warning text for index() and the watch (decisions 100, 102), said once per group.
+/** cpg doctor's parser remedy, as doctor.test.ts writes it (decision 199c). */
+const REMEDY = 'reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only';
+
 const failed = (
   path: string,
   language: string,
@@ -589,8 +596,9 @@ describe('failureWarnings (decisions 100, 102)', () => {
         reported,
       ),
     ).toEqual([
-      'code tier: 3 python files at the FILE tier only (grammar-unavailable): a.py: m1',
-      'code tier: 1 typescript file at the FILE tier only (grammar-unavailable): b.ts: m2',
+      // Decision 258.3: a load failure's warning names cpg doctor's remedy.
+      `code tier: 3 python files at the FILE tier only (grammar-unavailable): a.py: m1; remedy: ${REMEDY}`,
+      `code tier: 1 typescript file at the FILE tier only (grammar-unavailable): b.ts: m2; remedy: ${REMEDY}`,
       'code tier: 1 python file at the FILE tier only (truncated): d.py: m4',
       'code tier: 1 a,b file at the FILE tier only (c): f: m6',
       'code tier: 1 a file at the FILE tier only (b,c): g: m7',
@@ -613,5 +621,74 @@ describe('failureWarnings (decisions 100, 102)', () => {
     ).toEqual(['code tier: 2 python files at the FILE tier only (read-failed): c.py: m3']);
     expect(failureWarnings([failed('e.py', 'python', 'read-failed', 'm5')], reported)).toEqual([]);
     expect([failureWarnings([], reported), reported.size]).toEqual([[], 2]);
+  });
+});
+
+// Controller decisions 257, 258, 259 (sprint 89p): a covered file the code tier did not extract is an
+// error replace-file (C-STORE INV-26); a parser that could not load says so with doctor's remedy.
+describe('the parser load failures, error_reason and the error replace-file (decision 258)', () => {
+  it('the five load-failure codes, exactly; every other code is a per-file failure', () => {
+    const load = [
+      'runtime-unavailable',
+      'grammar-unavailable',
+      'grammar-rejected',
+      'abi-unreadable',
+      'abi-out-of-range',
+    ];
+    const perFile = [
+      'unsupported-language',
+      'no-tree',
+      'disposed',
+      'truncated',
+      'internal',
+      'read-failed',
+      'root-type-mismatch',
+      'Runtime-unavailable',
+      'runtime-unavailable ',
+      '',
+    ];
+    expect(load.map((code) => isParserLoadFailure(code))).toEqual(load.map(() => true));
+    expect(perFile.map((code) => isParserLoadFailure(code))).toEqual(perFile.map(() => false));
+  });
+
+  it('error_reason is the code and the message; a load failure adds the remedy cpg doctor names', () => {
+    expect(PARSER_REMEDY).toBe(REMEDY);
+    expect([
+      errorReason('runtime-unavailable', 'cpg native parser on linux-x64: Cannot find module'),
+      errorReason('abi-out-of-range', 'abi 16'),
+      errorReason('no-tree', 'planted'),
+      errorReason('read-failed', 'ENOENT: gone'),
+    ]).toEqual([
+      `runtime-unavailable: cpg native parser on linux-x64: Cannot find module; remedy: ${REMEDY}`,
+      `abi-out-of-range: abi 16; remedy: ${REMEDY}`,
+      'no-tree: planted',
+      'read-failed: ENOENT: gone',
+    ]);
+  });
+
+  it('the error replace-file is its FILE row alone, status error and the reason, fresh on every call', () => {
+    const op = errorFileOp(wp('src/a.py'), 'r1', 4, 'no-tree: x');
+    expect(op).toStrictEqual({
+      kind: 'replace-file',
+      file: 'src/a.py',
+      seq: 4,
+      revision_id: 'r1',
+      nodes: [
+        {
+          label: 'FILE',
+          key: 'src/a.py',
+          properties: { status: 'error', error_reason: 'no-tree: x' },
+        },
+      ],
+      edges: [],
+    });
+    const again: ReplaceFileOp = errorFileOp(wp('src/a.py'), 'r1', 4, 'no-tree: x');
+    expect([
+      again === op,
+      again.nodes === op.nodes,
+      again.nodes[0] === op.nodes[0],
+      again.nodes[0]?.properties === op.nodes[0]?.properties,
+      again.edges === op.edges,
+    ]).toEqual([false, false, false, false, false]);
   });
 });

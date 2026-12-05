@@ -4,8 +4,9 @@
 
 import { DEFAULT_DOCKER_IMAGE } from '@cpg/falkordb-service';
 import { CPG_SCHEMA } from '@cpg/model';
-import { BUILTIN_LANGUAGES, NATIVE_ADDONS, type ParseService } from '@cpg/parse';
+import { BUILTIN_LANGUAGES, type ParseService } from '@cpg/parse';
 import { TEST_HARNESS_PORT, type CpgStoreConfig, type OpenedCpgStore } from '@cpg/store';
+import { PARSER_REMEDY } from './code-tier';
 import type { OpenFalkor } from './falkor-session';
 import type { DoctorCheck, DoctorConfig, DoctorEnv, DoctorReport } from './port';
 
@@ -178,8 +179,6 @@ async function checkGraph(
     await opened.close();
   }
 }
-
-const PARSER_REMEDY = `reinstall cpg: its native parser ships for ${Object.keys(NATIVE_ADDONS).join(' and ')} only`;
 
 /**
  * REAL (sprint 82, controller decision 199c): the `parser` check. It starts the parser through
