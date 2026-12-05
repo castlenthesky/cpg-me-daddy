@@ -39,7 +39,10 @@ meta:
   migration_policy: >
     The graph is a cache (PR3). There is no migration path, only rebuild: on start, the engine reads
     META_DATA.schema_version and on mismatch drops and re-indexes. Any change to a label, edge type,
-    required property or enum value set bumps `meta.version`.
+    required property or enum value set bumps `meta.version`. A writer also compares META_DATA.tiers,
+    the optional tiers the graph holds (controller decision 256): another set, or none recorded, drops
+    and re-indexes the same way, so no graph mixes files written with and without a tier. Adding that
+    optional property bumped nothing: a graph without it is rebuilt by this rule.
   shared_co_label: >
     Every code-tier node also carries the label :CPG (cpg_co_label: true below). Indexes exist on
     CPG.id and CPG.file. DIRECTORY, FILE, SYMBOL, TAG, COMMUNITY and META_DATA are NOT :CPG.
@@ -441,6 +444,7 @@ nodes:
       - { name: engine_version, type: string,     cardinality: one,  golden: redact,  owner: code }
       - { name: overlays,       type: "string[]", cardinality: list, golden: include, owner: code }
       - { name: created_at,     type: string,     cardinality: one,  golden: redact,  owner: code }
+      - { name: tiers,          type: "string[]", cardinality: list, golden: include, owner: code, doc: "The optional tiers the graph holds (decision 256). Mismatch on start -> full rebuild." }
     doc: "The single graph-wide metadata node. Not :CPG; never touched by a per-file replace."
 
   - label: STATEMENT
@@ -717,6 +721,9 @@ reserved_edges:
 # ---------------------------------------------------------------------------------------------
 statement_tier:
   decision: ND-14
+  # Optional (controller decision 256): cpg.config.yaml's `tiers: { cfg: false }` extracts without it,
+  # each file then the tiers-on file minus the tier; META_DATA.tiers records which set a graph holds.
+  config_key: tiers.cfg
   boundaries:
     - "A raise is a CFG edge only where the function can observe it: a statement that can raise inside a try or with body, and raise and assert. An implicit raise outside any try or with, and an asynchronous exception, are not modelled (stated on CFG, POST_DOMINATE and CDG)."
     - "A literal condition keeps only its feasible edge (`while True:` has no false edge)."

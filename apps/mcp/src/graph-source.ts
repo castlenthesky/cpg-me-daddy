@@ -77,6 +77,7 @@ function engineConfig(version: string, config: CpgConfigInput): EngineConfig {
   return {
     version,
     consumers: { inspect: false, vscode: false, store: config.consumers.store },
+    tiers: config.tiers,
     ...(config.consumers.store === 'falkor'
       ? { store: { mode: config.store.mode, queryTimeoutMs: config.queryTimeoutMs } }
       : {}),

@@ -371,6 +371,13 @@ statement_tier:
     verdict: "memory store within budget (+14.3% time, +41.5% peak). FalkorDB store: the full tier cannot be written (INV-4's cap), and the projection breaches peak memory (+53.5%); reported to the controller before ship (decision 220). U11.2 re-measures with the real extractor, and a breach stops the loop for the owner"
     boundary: "the CLI, not the VS Code engine worker; a machine shared with other sprints (provisional until the controller's idle re-measure); the FalkorDB projection assumes cost linear in rows"
 
+  M-STORE-row-cap:
+    what: "C-STORE INV-4's maxRowsPerStatement (controller decision 256, owner decision 229 (b)): one replace-file statement of N rows through the real FalkorStore path (createFalkorStore, the default planner with the cap lifted) on cpg-test (falkordb/falkordb:v4.20.4, 127.0.0.1:6381), a synthetic one-file workspace of ~80 rows per function, wall time per statement"
+    curve_ms: "rows 4,808 / 10,008 / 20,008 / 40,008 / 80,008: a new file 67 / 153 / 242 / 474 / 1,004 ms; replacing it 22 / 43 / 77 / 140 / 510 ms; FalkorDB used_memory_peak 255 MB at 80,008"
+    yggdrasil_with_the_tier: "three files exceed the old 5,000-row cap: audio.py 7,834 rows, nature.py 6,372, library.py 5,086 (L1's spike projected 7 files and 11,437 rows before L2c's emitter); the slowest statement of the whole index, audio.py, 81.6 ms wall, 61 ms in FalkorDB"
+    decision: "default 40,000 rows: 474 ms at 40,008 sits 63x under TIMEOUT_DEFAULT (30,000 ms) and the cap is 5x yggdrasil's largest file; each file's write stays one statement (INV-3)"
+    boundary: "one synthetic file shape and one machine shared with other sprints; FalkorDB time is not linear past 40,000 rows (replace 140 -> 510 ms)"
+
 research:
   M-RESEARCH-tree-sitter:
     values:

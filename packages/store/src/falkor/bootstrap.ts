@@ -3,8 +3,10 @@
 // readSchemaVersion.
 //
 // Order of work:
-//   1. Read META_DATA.schema_version (roQuery). Different from CPG_SCHEMA.version -> REBUILD: the
-//      graph is a cache with no migration path (CPG_SCHEMA.version doc), so dropGraph(), then
+//   1. Read META_DATA.schema_version and META_DATA.tiers (one roQuery). A version different from
+//      CPG_SCHEMA.version, or tiers different from the writer's (BootstrapOptions.tiers, sorted; none
+//      recorded counts as different; controller decision 256) -> REBUILD: the graph is a cache with
+//      no migration path (CPG_SCHEMA.version doc), so dropGraph(), then
 //      query('RETURN 1') to re-materialise the empty key. (The archive reported 'mismatch' and left
 //      the rebuild to its caller; U5.1.1 puts it here.) Reading first means a rebuild never creates
 //      indexes only to drop them.
@@ -18,7 +20,7 @@
 //      reply is "PENDING"; db.constraints() is polled to OPERATIONAL. FAILED, or no OPERATIONAL
 //      within constraintTimeoutMs -> StoreError SCHEMA_INVALID.
 //   4. The META_DATA singleton is written (MERGE, keyless) when absent or rebuilt; untouched when
-//      matched.
+//      matched. It records the writer's tiers, sorted (controller decision 256).
 //
 // Every query/roQuery passes { timeoutMs } (trailing TIMEOUT, C-STORE INV-18); every read is
 // roQuery (INV-17). Labels and property names in the DDL text come from the SCHEMA_* constants,
@@ -41,11 +43,11 @@ const DEFAULT_CONSTRAINT_POLL_INTERVAL_MS = 100;
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 const SCHEMA_VERSION_QUERY =
-  'MATCH (m:META_DATA) RETURN m.schema_version AS schema_version LIMIT 1';
+  'MATCH (m:META_DATA) RETURN m.schema_version AS schema_version, m.tiers AS tiers LIMIT 1';
 
 const META_DATA_MERGE =
   'MERGE (m:META_DATA) ON CREATE SET m.schema_version = $version, ' +
-  'm.engine_version = $engineVersion, m.overlays = [], m.created_at = $createdAt';
+  'm.engine_version = $engineVersion, m.overlays = [], m.created_at = $createdAt, m.tiers = $tiers';
 
 interface IndexRow {
   readonly label: string;
@@ -61,6 +63,7 @@ interface ConstraintRow {
 
 interface MetadataRow {
   readonly schema_version: number | null;
+  readonly tiers?: unknown;
 }
 
 interface Ctx {
@@ -70,6 +73,7 @@ interface Ctx {
   readonly pollIntervalMs: number;
   readonly sleep: (ms: number) => Promise<void>;
   readonly engineVersion: string;
+  readonly tiers: readonly string[];
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -93,13 +97,28 @@ function constraintMatches(row: ConstraintRow, spec: SchemaConstraintSpec): bool
   );
 }
 
+async function readMetadata(
+  client: FalkorGraphClient,
+  q: QueryOptions,
+): Promise<{ version: number | undefined; tiers: readonly string[] | undefined }> {
+  const rows = await client.roQuery<MetadataRow>(SCHEMA_VERSION_QUERY, {}, q);
+  const row = rows.data[0];
+  const value = row?.schema_version;
+  const tiers = row?.tiers;
+  return {
+    version: typeof value === 'number' ? value : undefined,
+    tiers:
+      Array.isArray(tiers) && tiers.every((t): t is string => typeof t === 'string')
+        ? tiers
+        : undefined,
+  };
+}
+
 async function readVersion(
   client: FalkorGraphClient,
   q: QueryOptions,
 ): Promise<number | undefined> {
-  const rows = await client.roQuery<MetadataRow>(SCHEMA_VERSION_QUERY, {}, q);
-  const value = rows.data[0]?.schema_version;
-  return typeof value === 'number' ? value : undefined;
+  return (await readMetadata(client, q)).version;
 }
 
 async function createMissingIndexes(ctx: Ctx): Promise<{ created: string[]; existing: string[] }> {
@@ -199,11 +218,16 @@ async function createMissingConstraints(
 
 async function run(ctx: Ctx): Promise<BootstrapReport> {
   const expected = CPG_SCHEMA.version;
-  const found = await readVersion(ctx.client, ctx.q);
+  const { version: found, tiers: foundTiers } = await readMetadata(ctx.client, ctx.q);
   let action: SchemaVersionResult['action'];
   if (found === undefined) {
     action = 'created';
-  } else if (found === expected) {
+  } else if (
+    found === expected &&
+    foundTiers !== undefined &&
+    foundTiers.length === ctx.tiers.length &&
+    foundTiers.toSorted().every((tier, i) => tier === ctx.tiers[i])
+  ) {
     action = 'matched';
   } else {
     action = 'rebuilt';
@@ -217,7 +241,12 @@ async function run(ctx: Ctx): Promise<BootstrapReport> {
   if (action !== 'matched') {
     await ctx.client.query(
       META_DATA_MERGE,
-      { version: expected, engineVersion: ctx.engineVersion, createdAt: new Date().toISOString() },
+      {
+        version: expected,
+        engineVersion: ctx.engineVersion,
+        createdAt: new Date().toISOString(),
+        tiers: ctx.tiers,
+      },
       ctx.q,
     );
   }
@@ -228,7 +257,7 @@ async function run(ctx: Ctx): Promise<BootstrapReport> {
     constraintsCreated: constraints.created,
     constraintsExisting: constraints.existing,
     schemaVersion: { expected, found, action },
-    tiers: { expected: ['SEAT'], found: undefined }, // SEAT (L2d): META_DATA.tiers is not read or written yet
+    tiers: { expected: ctx.tiers, found: foundTiers },
   };
 }
 
@@ -250,6 +279,7 @@ export async function bootstrapSchema(
     pollIntervalMs: opts.constraintPollIntervalMs ?? DEFAULT_CONSTRAINT_POLL_INTERVAL_MS,
     sleep: opts.sleep ?? defaultSleep,
     engineVersion: opts.engineVersion ?? 'unknown',
+    tiers: [...(opts.tiers ?? ['cfg'])].toSorted(),
   };
   try {
     return await run(ctx);

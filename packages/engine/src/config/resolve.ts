@@ -31,6 +31,7 @@ export const CONFIG_DEFAULTS = {
   include: DEFAULT_INCLUDES,
   exclude: DEFAULT_EXCLUDES,
   maxFileSizeBytes: DEFAULT_MAX_FILE_SIZE_BYTES,
+  'tiers.cfg': true,
   'consumers.inspect': false,
   'consumers.store': 'memory',
   'consumers.vscode': false,
@@ -98,6 +99,7 @@ const KEY_SCHEMAS = {
   include: GLOB_LIST,
   exclude: GLOB_LIST,
   maxFileSizeBytes: POSITIVE_INT,
+  'tiers.cfg': z.boolean(),
   'consumers.inspect': z.boolean(),
   'consumers.store': CONSUMER_STORE,
   'consumers.vscode': z.boolean(),
@@ -136,13 +138,6 @@ function isConfigKey(key: string): key is ConfigKey {
 }
 
 const rankOf = (layer: ConfigLayer): number => CONFIG_PRECEDENCE.indexOf(layer);
-
-/** SEAT (L2d): `tiers.cfg` is not resolved yet; a placeholder provenance, never a layer's value. */
-const SEAT_TIERS_CFG: Provenanced<boolean> = {
-  value: true,
-  layer: 'default',
-  source: 'SEAT (L2d)',
-};
 
 export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConfig {
   // REAL
@@ -206,7 +201,7 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
     include: pick('include', KEY_SCHEMAS.include),
     exclude: pick('exclude', KEY_SCHEMAS.exclude),
     maxFileSizeBytes: pick('maxFileSizeBytes', KEY_SCHEMAS.maxFileSizeBytes),
-    tiers: { cfg: SEAT_TIERS_CFG },
+    tiers: { cfg: pick('tiers.cfg', KEY_SCHEMAS['tiers.cfg']) },
     consumers: {
       inspect: pick('consumers.inspect', KEY_SCHEMAS['consumers.inspect']),
       store: pick('consumers.store', KEY_SCHEMAS['consumers.store']),
@@ -288,7 +283,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
     include: [...resolved.include.value],
     exclude: [...resolved.exclude.value],
     maxFileSizeBytes: resolved.maxFileSizeBytes.value,
-    tiers: { cfg: true }, // SEAT (L2d): not carried from the resolved config yet
+    tiers: { cfg: resolved.tiers.cfg.value },
     consumers: {
       inspect: resolved.consumers.inspect.value,
       store: resolved.consumers.store.value,

@@ -298,6 +298,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   const sinks: readonly EngineSink[] = [memory, ...hostSinks];
   const storeSettings = config.store ?? DEFAULT_STORE_SETTINGS;
   const openFalkor: OpenFalkor = deps.openFalkor ?? openCpgStore;
+  const tierCfg = config.tiers?.cfg ?? true;
   const composeFalkorSink =
     deps.falkorSink ?? ((opened: OpenedCpgStore): EngineSink => createFalkorSink(opened.store));
   const falkorSessions = new WeakMap<EngineSession, FalkorSession>();
@@ -358,6 +359,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   };
   const codeTier = createCodeTier({
     ...parseServiceOptions,
+    tiers: { cfg: tierCfg },
     extractor,
     createParseService: deps.createParseService ?? createParseService,
   });
@@ -719,9 +721,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         }
         let opened: OpenedCpgStore;
         try {
-          opened = await openFalkor(falkorConfigOf(target, storeSettings), {
-            readOnly: opts.readOnly,
-          });
+          opened = await openFalkor(
+            falkorConfigOf(target, storeSettings),
+            opts.readOnly
+              ? { readOnly: true }
+              : { readOnly: false, bootstrapOptions: { tiers: tierCfg ? ['cfg'] : [] } },
+          );
         } catch (error: unknown) {
           throw unavailable(target, error);
         }

@@ -157,6 +157,8 @@ The loader ships with `cpg index` at U2c and produces one `CpgConfigInput` objec
 
 `analyze.rules.<id>` (sprint 55, controller decision 157b) configures each `cpg analyze` rule (`import-cycle`, `hub`, `unresolved-import`, `size`): `enabled`, `severity` (`error`, `warning` or `info`), and the rule's thresholds, `hub.top` and `hub.min_count` (integers >= 0) and `size.max_params`, `size.max_class_members` and `size.max_module_declarations` (positive integers). A partial override merges key by key onto the built-in defaults (`ANALYZE_DEFAULTS`); an unknown rule id or key is a config error.
 
+`tiers.cfg` (sprint L2d, controller decision 256; default `true`, no flag or environment variable) chooses whether the extractor writes the statement tier (ND-14: STATEMENT, CONTROL_STRUCTURE, RETURN, METHOD_RETURN, CONTAINS, CFG, HAS_CALL). With `tiers: { cfg: false }` every file is the tiers-on file minus the tier, byte for byte. Every front door hands the value to its engine (`EngineConfig.tiers`), one tier set per engine. A FalkorDB write session records the set in `META_DATA.tiers`, and a writer with another set drops and rebuilds the graph, as a schema-version change does, so a stored graph never mixes files with and without the tier. No front door re-reads the file during a watch, so a change takes effect at the next `cpg index` or watch.
+
 ## 10. CLI surface (`apps/cli`)
 
 | verb | milestone | does |
