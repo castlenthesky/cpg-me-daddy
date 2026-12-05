@@ -146,8 +146,7 @@ function build(payload: GraphPayload): GraphIndex {
       language: str(data['language']),
       status: str(data['status']),
       error_reason: str(data['error_reason']),
-      // SEAT: FileEntry.stale_reason, data.stale_reason when a string
-      stale_reason: null,
+      stale_reason: str(data['stale_reason']),
       version: num(data['version']),
       loc: num(data['loc']),
       revision_id: str(data['revision_id']),

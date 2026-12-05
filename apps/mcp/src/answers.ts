@@ -56,15 +56,37 @@ interface ErrorFiles {
  */
 // REAL
 function errorFiles(payload: GraphPayload): ErrorFiles {
-  const found: { id: string; path: string | null; error_reason: string | null }[] = [];
+  const { total, truncated, files } = listedFiles(payload, 'error', 'error_reason');
+  return {
+    total,
+    truncated,
+    files: files.map(({ path, reason }) => ({ path, error_reason: reason })),
+  };
+}
+
+/**
+ * The FILE nodes whose data.status is `status`, as `{ total, truncated, files }` by errorFiles' order
+ * and limit, each file `{ path, reason }`, the reason read from data[reasonKey].
+ */
+// REAL
+function listedFiles(
+  payload: GraphPayload,
+  status: 'error' | 'stale',
+  reasonKey: 'error_reason' | 'stale_reason',
+): {
+  total: number;
+  truncated: boolean;
+  files: { path: string | null; reason: string | null }[];
+} {
+  const found: { id: string; path: string | null; reason: string | null }[] = [];
   for (const node of payload.nodes) {
-    if (node.type !== 'FILE' || node.data?.['status'] !== 'error') continue;
+    if (node.type !== 'FILE' || node.data?.['status'] !== status) continue;
     const path: unknown = node.data['path'];
-    const reason: unknown = node.data['error_reason'];
+    const reason: unknown = node.data[reasonKey];
     found.push({
       id: node.id,
       path: typeof path === 'string' ? path : null,
-      error_reason: typeof reason === 'string' ? reason : null,
+      reason: typeof reason === 'string' ? reason : null,
     });
   }
   const ordered = found.toSorted((a, b) => {
@@ -79,9 +101,7 @@ function errorFiles(payload: GraphPayload): ErrorFiles {
   return {
     total: ordered.length,
     truncated: ordered.length > LISTED_FILES_LIMIT,
-    files: ordered
-      .slice(0, LISTED_FILES_LIMIT)
-      .map(({ path, error_reason }) => ({ path, error_reason })),
+    files: ordered.slice(0, LISTED_FILES_LIMIT).map(({ path, reason }) => ({ path, reason })),
   };
 }
 
@@ -107,9 +127,14 @@ interface StaleFiles {
  * id in code-unit order; total the number of such nodes, files the first LISTED_FILES_LIMIT (20),
  * truncated true exactly when total is above 20.
  */
-// SEAT
-function staleFiles(_payload: GraphPayload): StaleFiles {
-  return { total: 0, truncated: false, files: [] };
+// REAL
+function staleFiles(payload: GraphPayload): StaleFiles {
+  const { total, truncated, files } = listedFiles(payload, 'stale', 'stale_reason');
+  return {
+    total,
+    truncated,
+    files: files.map(({ path, reason }) => ({ path, stale_reason: reason })),
+  };
 }
 
 function countsOf(payload: GraphPayload) {

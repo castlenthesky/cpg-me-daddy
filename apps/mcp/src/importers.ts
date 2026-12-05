@@ -1,8 +1,15 @@
 // importers (U10.1 part 2b, sprint 90h, C-MCP I-31): the IMPORTs across the graph that depend on a
 // file, by the resolved edge or by the module the resolver found (controller decisions 269, 273).
 
+import type { GraphPayload } from '@cpg/model';
+import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
+import { fileNotReady, indexOf } from './graph-index';
+import { compareIds, compareRanges, importRecordsOf } from './imports';
+import { pageOf } from './page';
+import { workspacePathOf } from './paths';
+import { graphUnavailable } from './symbols';
 
 export const IMPORTERS_DEFAULT_LIMIT = 100;
 
@@ -73,7 +80,143 @@ export interface ImportersArgs {
  * message (String() of a non-Error); a null read is `graph-unavailable`, with find_symbol's messages;
  * a refused cursor is its code and message.
  */
-// SEAT
-export function importers(_source: GraphSource, _args: ImportersArgs): Promise<Envelope> {
-  return Promise.reject(new Error('SEAT: importers is not implemented (sprint 90h)'));
+// REAL
+export async function importers(source: GraphSource, args: ImportersArgs): Promise<Envelope> {
+  const status = source.status();
+  const { state } = status;
+  const file = workspacePathOf(status.root, args.path);
+  if (file === null) {
+    return errorEnvelope(state, 'invalid-path', `not a path inside the workspace: ${args.path}`);
+  }
+  let payload: GraphPayload | null;
+  try {
+    payload = await source.read();
+  } catch (error: unknown) {
+    return errorEnvelope(
+      state,
+      'read-failed',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (payload === null) return graphUnavailable(state, status.error);
+  const index = indexOf(payload);
+  const records = importRecordsOf(payload).toSorted(
+    (a, b) =>
+      compareIds(a.file, b.file) || compareRanges(a.range, b.range) || compareIds(a.id, b.id),
+  );
+  const counted: { id: string; row: Entry }[] = [];
+  const ambiguous: Entry[] = [];
+  const damaged: string[] = [];
+  for (const r of records) {
+    const fileEntry = index.files.get(r.file);
+    const stale =
+      r.stale || (fileEntry !== undefined && fileNotReady(fileEntry.status, fileEntry.language));
+    const base = { import: r.id, file: r.file, range: r.range, source_text: r.source_text };
+    const entries: { key: string; entry: Entry }[] = [];
+    const seen = new Set<string>();
+    for (const e of r.edges) {
+      const d = e.declaration;
+      if ((e.status !== 'resolved' && e.status !== 'ambiguous') || d?.file !== file) continue;
+      if (seen.has(d.id)) continue;
+      seen.add(d.id);
+      entries.push({
+        key: `edge|${e.symbol}`,
+        entry: {
+          ...base,
+          via: 'edge',
+          k: null,
+          site: null,
+          bound_name: null,
+          whole_module: null,
+          status: e.status,
+          reason: null,
+          declaration: { id: d.id, name: d.name, kind: d.kind, fqn: d.fqn },
+          stale,
+        },
+      });
+    }
+    const { carrier } = r;
+    if (carrier.kind !== 'absent' && (r.names === null || carrier.kind === 'broken')) {
+      damaged.push(r.id);
+    } else if (carrier.kind === 'valid' && r.names !== null) {
+      r.names.forEach((name, k) => {
+        if (carrier.module[k] !== file) return;
+        entries.push({
+          key: `carrier|${k}`,
+          entry: {
+            ...base,
+            via: 'carrier',
+            k,
+            site: `${r.id}#${k}`,
+            bound_name: name,
+            whole_module: r.bound?.[k] === '',
+            status: carrier.status[k] ?? null,
+            reason: carrier.reason[k] === '' ? null : (carrier.reason[k] ?? null),
+            declaration: null,
+            stale,
+          },
+        });
+      });
+    }
+    for (const { key, entry } of entries) {
+      if (entry.status === 'ambiguous') ambiguous.push(entry);
+      else counted.push({ id: `${r.id}|${key}`, row: entry });
+    }
+  }
+  const page = pageOf(counted, {
+    tool: 'importers',
+    args: { path: file },
+    limit: args.limit ?? IMPORTERS_DEFAULT_LIMIT,
+    cursor: args.cursor,
+  });
+  if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
+  const rows = page.rows.map((w) => w.row);
+  const stale = [...new Set(rows.filter((r) => r.stale).map((r) => r.import)), ...damaged];
+  const entry = index.files.get(file);
+  return pagedEnvelope(
+    state,
+    {
+      path: file,
+      file:
+        entry === undefined
+          ? null
+          : {
+              language: entry.language,
+              status: entry.status,
+              version: entry.version,
+              loc: entry.loc,
+              error_reason: entry.error_reason,
+              stale_reason: entry.stale_reason,
+            },
+      total: page.total,
+      offset: page.offset,
+      rows,
+      ambiguous,
+      damaged,
+    },
+    stale,
+    { truncated: page.truncated, cursor: page.cursor },
+    index.notReadyFiles,
+  );
+}
+
+interface Entry {
+  readonly import: string;
+  readonly file: string;
+  readonly range: string | null;
+  readonly source_text: string | null;
+  readonly via: 'edge' | 'carrier';
+  readonly k: number | null;
+  readonly site: string | null;
+  readonly bound_name: string | null;
+  readonly whole_module: boolean | null;
+  readonly status: string | null;
+  readonly reason: string | null;
+  readonly declaration: {
+    readonly id: string;
+    readonly name: string;
+    readonly kind: string | null;
+    readonly fqn: string | null;
+  } | null;
+  readonly stale: boolean;
 }
