@@ -168,6 +168,10 @@ const TYPESCRIPT: Row[] = [
   ['interface A extends J, K.L<T> {}', [], false],
   // Decision 215's damaged header: `extends A` beside an ERROR is the grammar's guess, so no base.
   ['class A extends B. {}', [], false],
+  // Round two (review B G3): a damaged header with no heritage at all is damaged too (decision 272:
+  // no base is read under a damaged header, so none can be said to be all of them).
+  ['class A @ {}', [], false],
+  ['class A<T,,> {}', [], false],
 ];
 
 describe('the base carrier on every TYPE_DECL (decisions 270 Q4, 272; C-EXTRACT I27)', () => {

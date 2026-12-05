@@ -119,7 +119,18 @@ function resolved(outcome: ResolvePassOutcome) {
   if (outcome.kind !== 'resolved') throw new Error(`the pass failed: ${outcome.message}`);
   return outcome;
 }
-const CARRIER = ['resolution_status', 'resolution_reason', 'target_module'];
+// Sprint 89c round two (reviews A C1, B C1; C-RESOLVE INV-28, INV-29): the carrier is the three
+// properties of decisions 148 and 155, IMPORT.target_symbol and a TYPE_DECL's four base lists.
+const CARRIER = [
+  'resolution_status',
+  'resolution_reason',
+  'target_module',
+  'target_symbol',
+  'base_resolution_status',
+  'base_resolution_reason',
+  'base_target_symbol',
+  'base_target_module',
+];
 /** The CompactResolution of a full file's ResolvedFile, as CompactResolution's doc defines it. */
 function partsOf(r: ResolvedFile, raw: ExtractedFile): CompactResolution {
   const carrier = new Map<
@@ -1084,6 +1095,52 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
         problems.push({ answer: r.properties, kept });
     }
     expect(problems).toEqual([]);
+  });
+
+  // Sprint 89c round two (review A C1): the five new carrier properties a slice row holds are resolve
+  // output too, so a rebuild drops the stored ones and takes only the new carrier's.
+  it('sprint 89c: a stored target_symbol and base lists are replaced by the new carrier, never kept', async () => {
+    const { memory, raws } = await indexed();
+    const raw = raws.get('pkg/core.py');
+    if (raw === undefined) throw new Error('pkg/core.py not extracted');
+    const held = compactFile(raw);
+    const slice = await memory.readFile(raw.path);
+    const typeRow = slice.nodes.find((n) => n.label === 'TYPE_DECL');
+    const importRow = slice.nodes.find((n) => n.label === 'IMPORT');
+    if (typeRow === undefined || importRow === undefined)
+      throw new Error('no TYPE_DECL or IMPORT row');
+    const STALE = {
+      target_symbol: ['stale'],
+      base_resolution_status: ['stale'],
+      base_resolution_reason: ['stale'],
+      base_target_symbol: ['stale'],
+      base_target_module: ['stale'],
+    };
+    const stale = {
+      ...slice,
+      nodes: slice.nodes.map((n) =>
+        n === typeRow || n === importRow ? { ...n, properties: { ...n.properties, ...STALE } } : n,
+      ),
+    };
+    const fresh = {
+      base_resolution_status: ['unresolved'],
+      base_resolution_reason: ['no-definition'],
+      base_target_symbol: [''],
+      base_target_module: [''],
+    };
+    const carrier = new Map([[typeRow.key, fresh]]);
+    const got = rebuildReplaceFile(held, stale, { carrier, carried: [], resolved: [] }, 7);
+    const want = toWriteOp(
+      {
+        ...raw,
+        nodes: raw.nodes.map((n) =>
+          n.id === typeRow.key ? { ...n, properties: { ...n.properties, ...fresh } } : n,
+        ),
+      },
+      [],
+      7,
+    );
+    expect(JSON.stringify(got)).toBe(JSON.stringify(want));
   });
 
   it('round two (review A7): a carrier the store holds is replaced whole, never merged with the new one', async () => {

@@ -1566,6 +1566,14 @@ describe('applyResolutions: twelve bases share one site order (INV-29, decision 
     expect([report.siteCount.base, report.droppedNoSymbol]).toEqual([12, 2]);
   });
 
+  // Round two (reviews A G1, B W1): the base lists are written only for a file with a batch.
+  it('a TYPE_DECL with base sites in a file with no batch carries nothing', () => {
+    expect(applyResolutions(Q_SET, []).nodeProperties.size).toBe(0);
+    expect(applyResolutions(K_BASES, []).nodeProperties.size).toBe(0);
+    const other = batchOf('qbase.py', [], false);
+    expect(applyResolutions(Q_SET, [other]).nodeProperties.size).toBe(0);
+  });
+
   it('the set holds the sites in id order, which is not k order: the test is not vacuous', () => {
     expect(Q_SET.refSites.map((s) => s.id.slice(Q_ID.length))).toEqual([
       '#base0',
@@ -1613,14 +1621,38 @@ const J_SET = seal(
     symbols: ['`j.py`/'],
     refSites: [jSite(2, 'a2'), jSite(0, 'a'), jSite(1, 'b')],
   }),
-  extracted(wsPath('jm.py'), { symbols: ['`jm.py`/', J_A, J_B] }),
+  // Round two (review A W1): jm.py's def a, so an answer naming it by definition alone finds J_A.
+  extracted(wsPath('jm.py'), {
+    nodes: [
+      node('MODULE', 'file:jm.py:MODULE:$root', wsPath('jm.py'), [0, 0, 2, 0], { name: 'jm' }),
+      node(
+        'METHOD',
+        'file:jm.py:METHOD:a',
+        wsPath('jm.py'),
+        [0, 0, 1, 8],
+        { name: 'a' },
+        [0, 4, 0, 5],
+      ),
+    ],
+    symbols: ['`jm.py`/', J_A, J_B],
+    edges: [
+      defines('MODULE', 'file:jm.py:MODULE:$root', '`jm.py`/'),
+      declares('MODULE', 'file:jm.py:MODULE:$root', 'METHOD', 'file:jm.py:METHOD:a'),
+      defines('METHOD', 'file:jm.py:METHOD:a', J_A),
+    ],
+  }),
 );
 const J_BATCH = batchOf(
   'j.py',
   [
     r(`${J_IMPORT}#0`, 'p', { status: 'resolved', target: { fqn: J_A }, confidence: 1 }),
     r(`${J_IMPORT}#1`, 'p', { status: 'resolved', target: { fqn: J_B }, confidence: 1 }),
-    r(`${J_IMPORT}#2`, 'p', { status: 'resolved', target: { fqn: J_A }, confidence: 1 }),
+    // Round two (review A W1): an edge written through definition alone (symbolAt), no target.
+    r(`${J_IMPORT}#2`, 'p', {
+      status: 'resolved',
+      definition: { filePath: wsPath('jm.py'), position: { row: 0, column: 4 } },
+      confidence: 1,
+    }),
   ],
   false,
 );
@@ -1644,7 +1676,7 @@ describe('applyResolutions: IMPORT.target_symbol pairs each name with its edge (
     ]);
   });
 
-  it('every name wrote an edge: target_symbol alone, two names on one SYMBOL sharing its one edge', () => {
+  it('every name wrote an edge: target_symbol alone, two names on one SYMBOL sharing its one edge, one of them by definition alone', () => {
     const { nodeProperties, edges } = applyResolutions(J_SET, [J_BATCH]);
     expect(nodeProperties.get(J_IMPORT)).toStrictEqual({ target_symbol: [J_A, J_B, J_A] });
     expect(edges.map((edge) => `${edge.type} ${edge.to.key}`)).toStrictEqual([
