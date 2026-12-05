@@ -8,14 +8,20 @@ import type { GraphState } from './graph-source';
 /**
  * `read-failed`: the store refused a read, or a tool body threw. `cursor-invalid` and `cursor-stale`:
  * pageOf refused the cursor. `graph-unavailable`: no graph is open to answer from. `invalid-path`: a
- * path names nothing inside the workspace (part 1b.2).
+ * path names nothing inside the workspace (part 1b.2). query_cypher's (sprint 90j, decision 280):
+ * `cypher-needs-falkor`, the server's store is memory; `query-rejected`, FalkorDB refused the query
+ * (a write clause, a syntax error: an engine-rejected EngineError); `query-timeout`, it ran past
+ * timeout_ms (engine-timeout).
  */
 export type EnvelopeErrorCode =
   | 'read-failed'
   | 'cursor-invalid'
   | 'cursor-stale'
   | 'graph-unavailable'
-  | 'invalid-path';
+  | 'invalid-path'
+  | 'cypher-needs-falkor'
+  | 'query-rejected'
+  | 'query-timeout';
 
 /** A page's continuation: truncated is true exactly when cursor is not null. */
 export interface Paging {
@@ -50,8 +56,9 @@ export interface Envelope {
    * holds code FILEs that are not ready (graph-index.ts fileNotReady), whose code it does not hold, or
    * holds out of date. `code_files` counts them (GraphIndex.notReadyFiles, 1 or more) and `see` is
    * NOT_READY_SEE: counted, never listed, no path named. Present only on a find_symbol, symbol_details
-   * (a target it holds no declaration for), imports, importers (sprint 90h), callers_of or callees_of
-   * answer over such a graph, never with `error`; absent otherwise: no key.
+   * (a target it holds no declaration for), imports, importers (sprint 90h), callers_of, callees_of or
+   * query_cypher (sprint 90j: its after count read's code_files_not_ready) answer over such a graph,
+   * never with `error`; absent otherwise: no key.
    */
   readonly not_ready?: { readonly code_files: number; readonly see: string };
 }

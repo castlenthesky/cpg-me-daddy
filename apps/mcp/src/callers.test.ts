@@ -211,6 +211,7 @@ function fixed(payload: GraphPayload | null, status: SourceStatus = READY) {
       calls.read += 1;
       return Promise.resolve(payload);
     },
+    query: () => Promise.resolve(null),
     close: () => Promise.resolve(),
   };
   return { source, calls };
@@ -813,6 +814,7 @@ describe('paging', () => {
 const failing = (reason: unknown, state: GraphState = 'ready'): GraphSource => ({
   status: () => ({ ...READY, state }),
   read: () => Promise.reject(reason),
+  query: () => Promise.resolve(null),
   close: () => Promise.resolve(),
 });
 
@@ -871,6 +873,7 @@ describe.each([
         state = 'ready';
         return Promise.resolve(PAYLOAD);
       },
+      query: () => Promise.resolve(null),
       close: () => Promise.resolve(),
     };
     // f:caller1's answer has no stale row: partial comes from the state alone.

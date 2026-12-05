@@ -62,7 +62,12 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 function source(status: SourceStatus, read: () => Promise<GraphPayload | null>): GraphSource {
-  return { status: () => status, read, close: () => Promise.resolve() };
+  return {
+    status: () => status,
+    read,
+    query: () => Promise.resolve(null),
+    close: () => Promise.resolve(),
+  };
 }
 
 describe('graph_status', () => {

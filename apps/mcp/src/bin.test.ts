@@ -356,8 +356,8 @@ describe('cpg-mcp: the stdio gate lines', () => {
       expect(performance.now() - t0).toBeLessThan(10_000);
       const result = list['result'];
       const tools = isRecord(result) ? result['tools'] : undefined;
-      // Sprint 90h: imports and importers make ten.
-      expect(Array.isArray(tools) && tools.length).toBe(10);
+      // Sprint 90h: imports and importers make ten; sprint 90j: query_cypher, eleven.
+      expect(Array.isArray(tools) && tools.length).toBe(11);
       // The schema resource needs no store either (part 1c).
       srv.send({ id: 3, method: 'resources/read', params: { uri: 'cpg://schema' } });
       const read = (await srv.response(3))['result'];
@@ -430,6 +430,7 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
         'callers_of',
         'callees_of',
         'wait_for_ready',
+        'query_cypher',
       ]);
       const { resources } = await client.listResources();
       expect(resources.map((r) => [r.uri, r.mimeType])).toEqual([
@@ -1475,6 +1476,53 @@ describe('cpg-mcp: imports and importers against the engine (I-30, I-31)', () =>
         stale: false,
       });
       expect(rows.every((r) => r['stale'] === false && r['status'] !== 'ambiguous')).toBe(true);
+    },
+    SPAWNED_MS,
+  );
+});
+
+// Sprint 90j (C-MCP I-32): query_cypher in the built server. FalkorDB itself is
+// cypher.integration.test.ts's; here the two answers that need no FalkorDB.
+describe('cpg-mcp: query_cypher (sprint 90j)', () => {
+  it(
+    'refuses on the memory store with how to configure falkor, an error result',
+    async () => {
+      const ws = await workspace({ 'a.py': 'def f():\n    pass\n' });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const r = await client.callTool({
+        name: 'query_cypher',
+        arguments: { query: 'MATCH (n) RETURN n' },
+      });
+      expect(r.isError).toBe(true);
+      const env = await call(client, 'query_cypher', { query: 'MATCH (n) RETURN n' });
+      expect(env).toMatchObject({
+        status: 'ready',
+        result: null,
+        error: {
+          code: 'cypher-needs-falkor',
+          message:
+            "query_cypher runs Cypher on FalkorDB, and this server's store is memory. Set consumers.store: falkor (with store.falkor host, port and graph) in cpg.config.yaml, run cpg index to fill that graph, and restart the server.",
+        },
+      });
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'answers graph-unavailable at once while the falkor session has not opened',
+    async () => {
+      const ws = await workspace({ 'cpg.config.yaml': falkorAt(await silentPort()) });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      const t0 = performance.now();
+      const env = await call(client, 'query_cypher', { query: 'RETURN 1' });
+      expect(performance.now() - t0).toBeLessThan(10_000);
+      expect(env).toMatchObject({
+        status: 'starting',
+        partial: true,
+        result: null,
+        error: { code: 'graph-unavailable' },
+      });
     },
     SPAWNED_MS,
   );
