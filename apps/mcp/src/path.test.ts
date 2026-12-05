@@ -1322,3 +1322,34 @@ describe('path_between: round two (review findings)', () => {
     ]);
   });
 });
+
+// Sprint 90k sabotage follow-ups (the sabotage rule): three mutants of path.ts survived the frozen tests.
+describe('path_between: sabotage follow-ups', () => {
+  it('a stale node on two returned paths is named once (M2)', async () => {
+    const nodes = [...CHAIN_NODES, call('c:1b')].map((n) =>
+      n.id === 'm:helper' ? { ...n, data: { ...n.data, status: 'stale' } } : n,
+    );
+    const p = payload(nodes, [
+      ...CHAIN_EDGES,
+      e('c:1b', 'IN_SCOPE', 'm:main'),
+      e('c:1b', 'CALLS', 's:helper', resolved),
+    ]);
+    const envelope = await ask(p, { from: 'm:main', to: 'm:helper', paths: 2 });
+    expect(pathsOf(envelope)).toHaveLength(2);
+    expect(envelope).toMatchObject({ partial: true, stale_nodes: ['m:helper'] });
+  });
+
+  it('paths 2 carries the shortest note (M26)', async () => {
+    const envelope = await ask(CHAIN, { from: 'm:main', to: 'm:leaf', paths: 2 });
+    expect(resultOf(envelope)['notes']).toStrictEqual([PATH_NOTES.shortest]);
+  });
+
+  it('to found at max_depth, with a step left from it: no cut, no depth-limit (M32)', async () => {
+    const envelope = await ask(CHAIN, { from: 'm:main', to: 's:helper', max_depth: 2 });
+    expect(resultOf(envelope)).toMatchObject({
+      found: true,
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 3, depth: 2, cut: 'none' },
+    });
+  });
+});
