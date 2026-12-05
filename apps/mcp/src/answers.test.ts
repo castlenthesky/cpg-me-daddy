@@ -225,13 +225,16 @@ describe('graph_status', () => {
 });
 
 // Sprint 90e: error_files. Paths whose code-unit order is not a locale's ('B' 0x42 before 'a' 0x61,
-// '_' 0x5f before 'b' 0x62), two FILEs at one path given in reverse id order, and two with no string
-// path given in reverse id order.
+// '_' 0x5f before 'b' 0x62), and a path after 'null' ('tests/t.py'). No id follows its path's order,
+// so an order by id alone fails. Two FILEs at one path, and two with no string path, each pair given
+// against its id order, and with ids whose code-unit order is not a locale's ('dupB' before 'dupa',
+// 'Z' before 'a'). Round two (both reviewers): the first fixture let an order by id, a null path
+// keyed as its id or as the string 'null', and a localeCompare id tie-break all pass.
 const ERRORS: GraphPayload = {
   seq: -1,
   nodes: [
     {
-      id: 'file:b.py',
+      id: 'k1',
       type: 'FILE',
       data: {
         path: 'b.py',
@@ -240,20 +243,30 @@ const ERRORS: GraphPayload = {
         error_reason: 'internal: b broke',
       },
     },
-    { id: 'z', type: 'FILE', data: { status: 'error', error_reason: 'no path' } },
+    { id: 'a', type: 'FILE', data: { status: 'error', error_reason: 'no path' } },
     {
-      id: 'file:dup2',
+      id: 'dupa',
       type: 'FILE',
       data: { path: 'dup.py', language: 'python', status: 'error', error_reason: 'two' },
     },
     {
-      id: 'file:ab.py',
+      id: 'b1',
+      type: 'FILE',
+      data: {
+        path: 'tests/t.py',
+        language: 'python',
+        status: 'error',
+        error_reason: 'internal: t',
+      },
+    },
+    {
+      id: 'm1',
       type: 'FILE',
       data: { path: 'ab.py', language: 'python', status: 'error', error_reason: 5 },
     },
-    { id: 'y', type: 'FILE', data: { path: 7, status: 'error' } },
+    { id: 'Z', type: 'FILE', data: { path: 7, status: 'error' } },
     {
-      id: 'file:B.py',
+      id: 'x1',
       type: 'FILE',
       data: {
         path: 'B.py',
@@ -263,12 +276,12 @@ const ERRORS: GraphPayload = {
       },
     },
     {
-      id: 'file:dup1',
+      id: 'dupB',
       type: 'FILE',
       data: { path: 'dup.py', language: 'python', status: 'error', error_reason: 'one' },
     },
     {
-      id: 'file:a_b.py',
+      id: 'c1',
       type: 'FILE',
       data: { path: 'a_b.py', language: 'python', status: 'error' },
     },
@@ -315,7 +328,7 @@ describe('graph_status: error_files (sprint 90e)', () => {
   it('lists each FILE whose status is error, by path in code-unit order, then id, null path last', async () => {
     const env = await graphStatus(source(READY, () => Promise.resolve(ERRORS)));
     expect(isRecord(env.result) ? env.result['error_files'] : undefined).toStrictEqual({
-      total: 8,
+      total: 9,
       truncated: false,
       files: [
         { path: 'B.py', error_reason: 'runtime-unavailable: no addon; remedy: reinstall cpg' },
@@ -324,6 +337,7 @@ describe('graph_status: error_files (sprint 90e)', () => {
         { path: 'b.py', error_reason: 'internal: b broke' },
         { path: 'dup.py', error_reason: 'one' },
         { path: 'dup.py', error_reason: 'two' },
+        { path: 'tests/t.py', error_reason: 'internal: t' },
         { path: null, error_reason: null },
         { path: null, error_reason: 'no path' },
       ],
@@ -332,8 +346,8 @@ describe('graph_status: error_files (sprint 90e)', () => {
 
   it('keeps unparsed_files to FILEs with no status, and counts every not-ready code FILE', async () => {
     const env = await graphStatus(source(READY, () => Promise.resolve(ERRORS)));
-    // Eight error FILEs, s.py stale, u.py 'ERROR', v.py unparsed: eleven; v.py alone is unparsed.
-    expect(env.result).toMatchObject({ counts: { unparsed_files: 1, not_ready_files: 11 } });
+    // Nine error FILEs, s.py stale, u.py 'ERROR', v.py unparsed: twelve; v.py alone is unparsed.
+    expect(env.result).toMatchObject({ counts: { unparsed_files: 1, not_ready_files: 12 } });
   });
 
   it('leaves a ready graph with error FILEs whole: this answer lists them, it misses none', async () => {
@@ -356,6 +370,24 @@ describe('graph_status: error_files (sprint 90e)', () => {
     // The page fields stay a page's: graph_status has no cursor.
     expect(env.truncated).toBe(false);
     expect(env.cursor).toBeNull();
+  });
+
+  it('leaves out a FILE with no path, not one with a path, when the 20 are full (round two)', async () => {
+    // src/... sorts after 'null': a null path keyed as that string would take a place in the 20.
+    const base = numbered(20);
+    const payload: GraphPayload = {
+      ...base,
+      nodes: [
+        { id: 'a', type: 'FILE', data: { status: 'error', error_reason: 'none' } },
+        ...base.nodes,
+      ],
+    };
+    const env = await graphStatus(source(READY, () => Promise.resolve(payload)));
+    expect(isRecord(env.result) ? env.result['error_files'] : undefined).toStrictEqual({
+      total: 21,
+      truncated: true,
+      files: listed(20),
+    });
   });
 
   it('lists exactly 20 whole, not truncated', async () => {

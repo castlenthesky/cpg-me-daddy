@@ -1029,6 +1029,12 @@ describe('callers_of: code FILEs that are not ready (sprint 90e)', () => {
     });
     expect(env.not_ready).toStrictEqual({ code_files: 2, see: SEE });
   });
+
+  it('adds no not_ready to a refusal (round two)', async () => {
+    const env = await callersOf(withSvc(SVC_ERROR), { target: 'f:run', cursor: 'not-a-cursor' });
+    expect(env.error?.code).toBe('cursor-invalid');
+    expect('not_ready' in env).toBe(false);
+  });
 });
 
 describe('callees_of: code FILEs that are not ready (sprint 90e)', () => {
@@ -1046,6 +1052,38 @@ describe('callees_of: code FILEs that are not ready (sprint 90e)', () => {
     expect(resultOf(env)).toStrictEqual({ target: null, total: 0, offset: 0, rows: [] });
     expect(env.partial).toBe(false);
     expect('not_ready' in env).toBe(false);
+  });
+
+  it('adds no not_ready to a refusal (round two)', async () => {
+    const env = await calleesOf(withSvc(SVC_ERROR), { target: 'f:main', cursor: 'not-a-cursor' });
+    expect(env.error?.code).toBe('cursor-invalid');
+    expect('not_ready' in env).toBe(false);
+  });
+
+  it('is partial when a callee was declared in an error FILE: its declaration reads null (round two)', async () => {
+    // main also calls serve, resolved to serve's SYMBOL; svc.py is an error FILE, so the graph holds
+    // no declaration for it, and the callee looks like an external one. partial and not_ready say why.
+    const payload: GraphPayload = {
+      seq: -1,
+      nodes: [
+        codeFile('app.py', { status: 'ready' }),
+        codeFile('svc.py', SVC_ERROR),
+        method('f:main', 'main', 'app.py', '1:0-5:0'),
+        symbol('S:serve', SERVE),
+        call('c:serve', 'app.py', '3:4-3:11', 'serve'),
+      ],
+      edges: [edge('c:serve', 'IN_SCOPE', 'f:main'), edge('c:serve', 'CALLS', 'S:serve', resolved)],
+    };
+    const env = await calleesOf(fixed(payload).source, { target: 'f:main' });
+    expect(idsOf(env)).toStrictEqual(['c:serve']);
+    expect(resultOf(env)['rows']).toMatchObject([
+      {
+        resolution: 'resolved',
+        callees: [{ fqn: SERVE, resolution: 'resolved', reason: null, declaration: null }],
+      },
+    ]);
+    expect(env.partial).toBe(true);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
   });
 
   it('is partial for a target in a ready file too: the graph is read whole', async () => {
