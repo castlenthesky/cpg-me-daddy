@@ -350,7 +350,8 @@ describe('Pass B through every compound form (decision 92: no call counted twice
     ]).toEqual([
       ['CALL:f1:0 -> METHOD:f1'],
       ['CALL:$root:10 -> `m.py`/f1(). resolved'],
-      ['MEMBER:V1 -> CALL:$root:10 V1'],
+      // L4b.2: f1's tier reads its parameter in return x(); it is written with f1, before line 33's call.
+      ['PARAM:f1.x -> RETURN:f1:0 x', 'MEMBER:V1 -> CALL:$root:10 V1'],
     ]);
   });
 

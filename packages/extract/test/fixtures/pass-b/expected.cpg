@@ -188,3 +188,16 @@ CFG file:calls.py:RETURN:Box.grow:0 -> file:calls.py:METHOD_RETURN:Box.grow kind
 HAS_CALL file:calls.py:STATEMENT:Box.grow:0 -> file:calls.py:CALL:Box.grow:0
 HAS_CALL file:calls.py:RETURN:Box.grow:0 -> file:calls.py:CALL:Box.grow:1
 # trace.wrapper is nested in a METHOD body: no tier.
+# L4b.2 (U11.4.1, decisions 281 and 282): each walked METHOD's statement-level REACHING_DEF, every
+# line checked against the sprint's independent CPython ast and symtable oracle, never the extractor.
+REACHING_DEF file:calls.py:PARAM:Box.grow.by -> file:calls.py:STATEMENT:Box.grow:0 variable=by
+REACHING_DEF file:calls.py:PARAM:Box.grow.self -> file:calls.py:STATEMENT:Box.grow:0 variable=self
+REACHING_DEF file:calls.py:PARAM:compute.n -> file:calls.py:RETURN:compute:0 variable=n
+REACHING_DEF file:calls.py:PARAM:scale.factor -> file:calls.py:STATEMENT:scale:1 variable=factor
+REACHING_DEF file:calls.py:PARAM:scale.value -> file:calls.py:STATEMENT:scale:0 variable=value
+REACHING_DEF file:calls.py:STATEMENT:later:0 -> file:calls.py:RETURN:later:0 variable=run
+REACHING_DEF file:calls.py:STATEMENT:scale:0 -> file:calls.py:CALL:scale:1 variable=total
+REACHING_DEF file:calls.py:STATEMENT:scale:0 -> file:calls.py:CALL:scale:2 variable=total
+REACHING_DEF file:calls.py:STATEMENT:scale:0 -> file:calls.py:RETURN:scale:0 variable=total
+REACHING_DEF file:calls.py:STATEMENT:scale:0 -> file:calls.py:STATEMENT:scale:1 variable=total
+REACHING_DEF file:calls.py:STATEMENT:trace:0 -> file:calls.py:RETURN:trace:0 variable=wrapper

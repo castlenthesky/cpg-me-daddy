@@ -497,8 +497,10 @@ describe('bootstrapSchema: META_DATA.schema_version', () => {
   // Sprint 89c (controller decisions 272, 273): the next version, every TYPE_DECL carries base_names
   // and bases_complete, so a version-8 graph is rebuilt too. The current version is CPG_SCHEMA's (its
   // literal lives in schema.test alone, so a concurrent bump merges without touching this file).
-  it.each([3, 4, 5, 6, 7, 8])(
-    'a graph written at schema_version %i is dropped and rebuilt at the current version (decisions 193 (4), 220, 242, 270, 272)',
+  // L4b.2 (controller decision 281): version 10, statement-level REACHING_DEF, so a version-9 graph
+  // (the sparse edges only) is rebuilt too.
+  it.each([3, 4, 5, 6, 7, 8, 9])(
+    'a graph written at schema_version %i is dropped and rebuilt at the current version (decisions 193 (4), 220, 242, 270, 272, 281)',
     async (found) => {
       expect(found).toBeLessThan(CPG_SCHEMA.version);
       const state = bootstrappedState(found);

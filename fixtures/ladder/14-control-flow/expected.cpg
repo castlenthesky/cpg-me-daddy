@@ -245,3 +245,31 @@ CDG file:main.py:CONTROL_STRUCTURE:h3:5 -> file:main.py:STATEMENT:h3:2
 CDG file:main.py:CONTROL_STRUCTURE:h3:5 -> file:main.py:CONTROL_STRUCTURE:h3:6
 CDG file:main.py:STATEMENT:h3:2 -> file:main.py:CONTROL_STRUCTURE:h3:6
 CDG file:main.py:CONTROL_STRUCTURE:h3:6 -> file:main.py:RETURN:h3:1
+# L4b.2 (U11.4.1, decisions 281 and 282): each walked METHOD's statement-level REACHING_DEF, every
+# line checked against the sprint's independent CPython ast and symtable oracle, never the extractor.
+REACHING_DEF file:main.py:CONTROL_STRUCTURE:h1:2 -> file:main.py:CALL:h1:1 variable=e
+REACHING_DEF file:main.py:CONTROL_STRUCTURE:h1:2 -> file:main.py:STATEMENT:h1:1 variable=e
+REACHING_DEF file:main.py:CONTROL_STRUCTURE:h2:0 -> file:main.py:CONTROL_STRUCTURE:h2:1 variable=item
+REACHING_DEF file:main.py:CONTROL_STRUCTURE:h2:0 -> file:main.py:CONTROL_STRUCTURE:h2:3 variable=item
+REACHING_DEF file:main.py:CONTROL_STRUCTURE:h2:0 -> file:main.py:STATEMENT:h2:1 variable=item
+REACHING_DEF file:main.py:CONTROL_STRUCTURE:h2:0 -> file:main.py:STATEMENT:h2:2 variable=item
+REACHING_DEF file:main.py:CONTROL_STRUCTURE:h3:2 -> file:main.py:CALL:h3:1 variable=direction
+REACHING_DEF file:main.py:CONTROL_STRUCTURE:h3:2 -> file:main.py:STATEMENT:h3:0 variable=direction
+REACHING_DEF file:main.py:CONTROL_STRUCTURE:h3:5 -> file:main.py:CALL:h3:2 variable=other
+REACHING_DEF file:main.py:CONTROL_STRUCTURE:h3:5 -> file:main.py:STATEMENT:h3:2 variable=other
+REACHING_DEF file:main.py:PARAM:h1.a -> file:main.py:STATEMENT:h1:0 variable=a
+REACHING_DEF file:main.py:PARAM:h2.items -> file:main.py:CONTROL_STRUCTURE:h2:0 variable=items
+REACHING_DEF file:main.py:PARAM:h3.cmd -> file:main.py:CONTROL_STRUCTURE:h3:1 variable=cmd
+REACHING_DEF file:main.py:STATEMENT:h1:0 -> file:main.py:CONTROL_STRUCTURE:h1:1 variable=x
+REACHING_DEF file:main.py:STATEMENT:h1:0 -> file:main.py:RETURN:h1:0 variable=x
+REACHING_DEF file:main.py:STATEMENT:h2:0 -> file:main.py:CONTROL_STRUCTURE:h2:6 variable=total
+REACHING_DEF file:main.py:STATEMENT:h2:0 -> file:main.py:RETURN:h2:0 variable=total
+REACHING_DEF file:main.py:STATEMENT:h2:0 -> file:main.py:STATEMENT:h2:2 variable=total
+REACHING_DEF file:main.py:STATEMENT:h2:1 -> file:main.py:CONTROL_STRUCTURE:h2:3 variable=item
+REACHING_DEF file:main.py:STATEMENT:h2:1 -> file:main.py:CONTROL_STRUCTURE:h2:4 variable=item
+REACHING_DEF file:main.py:STATEMENT:h2:1 -> file:main.py:STATEMENT:h2:1 variable=item
+REACHING_DEF file:main.py:STATEMENT:h2:1 -> file:main.py:STATEMENT:h2:2 variable=item
+REACHING_DEF file:main.py:STATEMENT:h2:2 -> file:main.py:CONTROL_STRUCTURE:h2:6 variable=total
+REACHING_DEF file:main.py:STATEMENT:h2:2 -> file:main.py:RETURN:h2:0 variable=total
+REACHING_DEF file:main.py:STATEMENT:h2:2 -> file:main.py:STATEMENT:h2:2 variable=total
+REACHING_DEF file:main.py:STATEMENT:h2:3 -> file:main.py:RETURN:h2:0 variable=total

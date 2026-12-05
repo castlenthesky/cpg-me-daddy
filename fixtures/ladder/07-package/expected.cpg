@@ -60,3 +60,6 @@ CONTAINS file:shapes/square.py:METHOD:area -> file:shapes/square.py:METHOD_RETUR
 CONTAINS file:shapes/square.py:METHOD:area -> file:shapes/square.py:RETURN:area:0
 CFG file:shapes/square.py:METHOD:area -> file:shapes/square.py:RETURN:area:0 kind=next
 CFG file:shapes/square.py:RETURN:area:0 -> file:shapes/square.py:METHOD_RETURN:area kind=next
+# L4b.2 (U11.4.1, decisions 281 and 282): each walked METHOD's statement-level REACHING_DEF, every
+# line checked against the sprint's independent CPython ast and symtable oracle, never the extractor.
+REACHING_DEF file:shapes/square.py:PARAM:area.side -> file:shapes/square.py:RETURN:area:0 variable=side

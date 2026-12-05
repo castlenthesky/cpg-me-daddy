@@ -49,6 +49,21 @@ const OWNER: Readonly<Record<string, Section>> = {
   CDG: 'cfg',
 };
 
+/**
+ * Decision 288 (L4b.2; ND-14 as amended by decision 281): a REACHING_DEF is the statement tier's, so
+ * `cfg`'s, when one of its endpoints is a node a METHOD CONTAINS (a STATEMENT, CONTROL_STRUCTURE or
+ * RETURN, or the IMPORT of an import statement in the body); any other REACHING_DEF (a sparse PARAM or
+ * MEMBER edge to a CALL) is `structural`. The engine-tiers and emit tests mark the tier's REACHING_DEF
+ * by the same rule. Every other fact is owned by its first word (OWNER).
+ */
+function ownerOf(fact: Fact, contained: ReadonlySet<string>): Section {
+  const [type, from, , to] = fact.words;
+  if (type === 'REACHING_DEF') {
+    return contained.has(from ?? '') || contained.has(to ?? '') ? 'cfg' : 'structural';
+  }
+  return OWNER[type ?? ''] ?? 'structural';
+}
+
 interface Fact {
   readonly section: Section;
   readonly at: string;
@@ -404,8 +419,11 @@ describe('fixtures/ladder', () => {
     });
 
     it('puts each fact in the section that owns it', () => {
+      const contained = new Set(
+        edgeFacts.filter((e) => e.words[0] === 'CONTAINS').map((e) => e.words[3] ?? ''),
+      );
       const misplaced = [...nodeFacts, ...edgeFacts]
-        .filter((f) => f.section !== (OWNER[f.words[0] ?? ''] ?? 'structural'))
+        .filter((f) => f.section !== ownerOf(f, contained))
         .map((f) => `${f.at} ${f.words[0] ?? ''} belongs in another section`);
       expect(misplaced).toEqual([]);
     });

@@ -115,7 +115,7 @@ describe('v1 schema shape', () => {
 // and bases_complete, so a graph written at 8 (TYPE_DECLs without them) is rebuilt, never mixed.
 // Version 11 (sprint 89e, controller decisions 284, 285; C-STORE INV-28): META_DATA carries
 // write_seq, written on every META_DATA from creation, so a graph written before it is rebuilt
-// (decision 242's rule). Version 10 is lane B's (L4b.2).
+// (decision 242's rule). Version 10 is lane B's (L4b.2, statement-level REACHING_DEF).
 describe('schema version 11 and revision_id (P-B, F-1, ND-5)', () => {
   test('CPG_SCHEMA is version 11 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({

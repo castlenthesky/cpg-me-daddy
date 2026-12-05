@@ -14,7 +14,7 @@ import { buildMethodCfg } from './cfg/build';
 import type { CfgNode, FlowEvent, NodeFlow } from './cfg/types';
 import type { SyntaxNode } from './contract';
 import { pythonStatements } from './python';
-import { pythonFlow } from './python-flow';
+import { pythonFlow, pythonFunctionNames } from './python-flow';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 const registry = createLanguageRegistry();
@@ -1290,6 +1290,310 @@ describe('locals', () => {
       expect([...(pythonFlow.locals(decorated) ?? [])].toSorted()).toEqual(['a', 'b']);
       expect(pythonFlow.locals(find(root, 'class_definition', 'C'))).toBeUndefined();
       expect(pythonFlow.locals(root)).toBeUndefined();
+    });
+  });
+});
+
+describe('handlerName (L4b.1, controller decision 281)', () => {
+  const SOURCE = [
+    'try:',
+    '    pass',
+    'except E as e:',
+    '    pass',
+    'except (A, B) as g:',
+    '    pass',
+    'except E:',
+    '    pass',
+    'except:',
+    '    pass',
+    'try:',
+    '    pass',
+    'except* E as eg:',
+    '    pass',
+    'try:',
+    '    pass',
+    'except E:',
+    '    with g() as w:',
+    '        pass',
+    '',
+  ].join('\n');
+
+  it('names each except clause by its as name, and nothing else', async () => {
+    const got = await withTree(SOURCE, (root) => {
+      const clauses: SyntaxNode[] = [];
+      const withItems: SyntaxNode[] = [];
+      const stack = [root];
+      for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+        if (node.type === 'except_clause') clauses.push(node);
+        // A with item's `value` is an as_pattern too: it is no except clause (sabotage gap).
+        if (node.type === 'with_item') withItems.push(node);
+        stack.push(...node.namedChildren.toReversed());
+      }
+      const tries = root.namedChildren.filter((node) => node.type === 'try_statement');
+      return {
+        clauses: clauses.map((clause) => pythonFlow.handlerName(clause) ?? null),
+        others: [...tries, root, ...withItems].map((node) => pythonFlow.handlerName(node) ?? null),
+      };
+    });
+    expect(got).toEqual({
+      clauses: ['e', 'g', null, null, 'eg', null],
+      others: [null, null, null, null, null],
+    });
+  });
+});
+
+/** Events with tagged raises rendered (decision 282): `!x` has `unbound` x, `!` none. */
+const tagged = (events: readonly FlowEvent[]): string[] =>
+  events.map((e, k) =>
+    e.kind === 'raise'
+      ? e.unbound === undefined
+        ? '!'
+        : `!${e.unbound}`
+      : (render([e])[0] ?? `?${k}`),
+  );
+
+async function tags(source: string, at: string): Promise<{ entry: string[]; steps: string[] }> {
+  return withTree(source, (root) => {
+    const fn = find(root, 'function_definition', 'f');
+    const locals = pythonFlow.locals(fn);
+    const body = fn.childForFieldName('body');
+    if (locals === undefined || body === null) throw new Error('no locals');
+    const cfg = buildMethodCfg(body, pythonStatements);
+    const node = cfg?.nodes.find((n) => nodeName(n) === at);
+    if (node === undefined || !('header' in node)) throw new Error(`no ${at}`);
+    const flow = pythonFlow.flow(node.header.node, locals);
+    return { entry: tagged(flow.entry), steps: tagged(flow.steps) };
+  });
+}
+
+describe('tagged raises (decision 282, amending 274 and 275)', () => {
+  // `!x`: a raise with `unbound` x (only loading or deleting the local x while unbound can cause it);
+  // `!`: any other raise. Hand-derived from the reader's contract: a load that gives a use, and a del
+  // that gives a kill, raise tagged; two adjacent raises are one, tagged only when both share the name.
+  it.each([
+    [
+      'a local loaded in a display is tagged; an attribute store after a load is not',
+      'def f(obj, z):\n    y, obj.a = z, 2\n',
+      'STATEMENT/assignment@1:4',
+      [],
+      ['use:z', '!z', 'def:y', 'use:obj', '!'],
+    ],
+    [
+      'del of a local is tagged',
+      'def f(x):\n    del x\n',
+      'STATEMENT/delete@1:4',
+      [],
+      ['!x', 'kill:x'],
+    ],
+    [
+      'del of a name that is not a local is not',
+      'def f(x):\n    global g\n    del x, g\n',
+      'STATEMENT/delete@2:4',
+      [],
+      ['!x', 'kill:x', '!'],
+    ],
+    [
+      'a tagged raise merged with the operator after it is not tagged',
+      'def f(x):\n    return x + 1\n',
+      'RETURN@1:4',
+      [],
+      ['use:x', '!'],
+    ],
+    [
+      'a raise merged with a del after it is not tagged',
+      'def f(a, x):\n    del a.b, x\n',
+      'STATEMENT/delete@1:4',
+      [],
+      ['use:a', '!', 'kill:x'],
+    ],
+    [
+      "a call's local callee and argument are tagged, the call is not",
+      'def f(g, x):\n    g(x)\n',
+      'STATEMENT/expression@1:4',
+      [],
+      ['use:g', '!g', 'use:x', '!x', 'call:1:4:x', '!'],
+    ],
+    ['a global load is not tagged', 'def f():\n    return g\n', 'RETURN@1:4', [], ['!']],
+    [
+      "a FOR's iterable merges with iter(), and next() is not tagged",
+      'def f(xs):\n    for i in xs:\n        pass\n',
+      'CONTROL_STRUCTURE/FOR@1:4',
+      ['use:xs', '!'],
+      ['!', 'def:i'],
+    ],
+  ])('%s', async (_title, source, at, entry, steps) => {
+    expect(await tags(source, at)).toEqual({ entry, steps });
+  });
+});
+
+// L4b.2 (decision 281 Q-B (b) and Q-C): the names Pass B's sparse rule needs about one top-level
+// function, by CPython's symtable rules (hand-derived):
+// - locals: its parameters and every name its body binds (an import, a walrus anywhere in it, a
+//   comprehension's walrus included), less the names it declares global;
+// - rebound: the parameters its body binds again (assignment, augmented assignment, del, a for, with,
+//   except or import target, a walrus) or a nested scope writes as nonlocal;
+// - writtenGlobals: the names it declares global and binds.
+const lines = (...rows: string[]) => `${rows.join('\n')}\n`;
+
+/** pythonFunctionNames of function `f`, each set sorted. */
+async function namesOf(source: string): Promise<Record<string, string[]>> {
+  return withTree(source, (root) => {
+    const names = pythonFunctionNames(find(root, 'function_definition', 'f'));
+    if (names === undefined) throw new Error('no names for f');
+    return {
+      locals: [...names.locals].toSorted(),
+      rebound: [...names.rebound].toSorted(),
+      writtenGlobals: [...names.writtenGlobals].toSorted(),
+    };
+  });
+}
+describe('pythonFunctionNames (L4b.2)', () => {
+  it('locals, rebound parameters and written globals of one function', async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a, b, c, d, *e, f2=1, **g):',
+          '    global G, H',
+          '    import os',
+          '    b = 1',
+          '    G = 2',
+          '    x = 3',
+          '    def inner():',
+          '        nonlocal c',
+          '        c = 4',
+          '    def reader():',
+          '        return d',
+          '    if (w := 5):',
+          '        pass',
+          '    ys = [(y := v) for v in a]',
+          '    print(H, e, g)',
+        ),
+      ),
+    ).toEqual({
+      locals: ['a', 'b', 'c', 'd', 'e', 'f2', 'g', 'inner', 'os', 'reader', 'w', 'x', 'y', 'ys'],
+      rebound: ['b', 'c'],
+      writtenGlobals: ['G'],
+    });
+  });
+
+  it('every binding form rebinds a parameter', async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a, b, c, d, e, f2, g, h):',
+          '    a += 1',
+          '    del b',
+          '    for c in []:',
+          '        pass',
+          '    with k() as d:',
+          '        pass',
+          '    try:',
+          '        pass',
+          '    except E as e:',
+          '        pass',
+          '    import f2',
+          '    from m import g',
+          '    (h := 1)',
+        ),
+      ),
+    ).toMatchObject({ rebound: ['a', 'b', 'c', 'd', 'e', 'f2', 'g', 'h'], writtenGlobals: [] });
+  });
+
+  it("a name only a lambda, a comprehension or a nested def binds is not the function's", async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a):',
+          '    k = lambda a, z: z',
+          '    m = [a for a in []]',
+          '    def inner(a):',
+          '        q = a',
+          '    class C:',
+          '        z = 1',
+        ),
+      ),
+      // Round two (reviewer 1): a nested class body's names are its own; C is f's.
+    ).toEqual({ locals: ['C', 'a', 'inner', 'k', 'm'], rebound: [], writtenGlobals: [] });
+  });
+
+  // Round two (both reviews): the binding forms the first case leaves out, and nonlocal at depth.
+  it('the remaining binding forms rebind a parameter', async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a, b, c, d, e, f2, g, h, i):',
+          '    a, x = 1, 2',
+          '    *b, y = [1, 2]',
+          '    c: int = 1',
+          '    match 1:',
+          '        case d:',
+          '            pass',
+          '    def e():',
+          '        pass',
+          '    class f2:',
+          '        pass',
+          '    from m import x2 as g',
+          '    import h.q',
+          '    for i, z in []:',
+          '        pass',
+        ),
+      ),
+    ).toMatchObject({
+      rebound: ['a', 'b', 'c', 'd', 'e', 'f2', 'g', 'h', 'i'],
+      writtenGlobals: [],
+    });
+  });
+
+  it('nonlocal: a write at any depth rebinds; a read does not; a function in between that binds the name intercepts', async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a, b, c, d):',
+          '    def one():',
+          '        def two():',
+          '            nonlocal a',
+          '            a = 1',
+          '    def reader():',
+          '        nonlocal b',
+          '        return b',
+          '    def own(c):',
+          '        def inner():',
+          '            nonlocal c',
+          '            c = 1',
+          '    def binds():',
+          '        d = 0',
+          '        def inner():',
+          '            nonlocal d',
+          '            d = 1',
+        ),
+      ),
+    ).toMatchObject({ rebound: ['a'] });
+  });
+
+  it('a global declared and only read is neither local nor written; each write form counts', async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a):',
+          '    global R, W1, W2, W3, W4',
+          '    print(R)',
+          '    W1 += 1',
+          '    del W2',
+          '    for W3 in a:',
+          '        pass',
+          '    import W4',
+        ),
+      ),
+    ).toEqual({ locals: ['a'], rebound: [], writtenGlobals: ['W1', 'W2', 'W3', 'W4'] });
+  });
+
+  it('a decorated function is read through its decorator; anything else gives undefined', async () => {
+    await withTree(lines('@d', 'def f(a):', '    a = 1', 'class K:', '    pass'), (root) => {
+      const decorated = root.namedChildren[0];
+      if (decorated === undefined) throw new Error('no decorated definition');
+      expect(decorated.type).toBe('decorated_definition');
+      expect([...(pythonFunctionNames(decorated)?.rebound ?? [])]).toEqual(['a']);
+      expect(pythonFunctionNames(find(root, 'class_definition', 'K'))).toBeUndefined();
     });
   });
 });
