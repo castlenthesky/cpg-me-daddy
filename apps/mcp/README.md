@@ -10,9 +10,10 @@ bunx tsc -b                            # builds apps/mcp/dist with everything el
 node apps/mcp/dist/main.js --workspace <dir> [--config <file>]
 ```
 
-Build the parser addon first. Without it the engine indexes only the filesystem tier and says
-nothing, so `find_symbol` would report every name absent. `graph_status` counts such files as
-`unparsed_files`: code files the graph holds with no parse.
+Build the parser addon first. Without it no code file is parsed: the engine marks each one an error
+FILE (status `error`, with an `error_reason` that names the remedy), and the graph holds no code for
+it. `graph_status` lists those files (`error_files`) and counts every code file that is not ready
+(`not_ready_files`), `unparsed_files` among them: code files no parse ever reached.
 
 `--workspace` is required: a host's working directory is rarely the workspace. The store is the one
 the workspace's `cpg.config.yaml` names (`consumers.store`): memory indexes the workspace and keeps
@@ -22,11 +23,13 @@ nothing off the machine.
 
 Tools so far (U10.1 parts 1a, 1b.1, 1b.2 and 1c):
 
-- `graph_status`: the graph's state, store, engine and counts. Call it first.
+- `graph_status`: the graph's state, store, engine and counts, and the files whose code failed to
+  index, with why (`error_files`: the first 20 by path and the total). Call it first.
 - `find_symbol`: declarations by name (exact, ignoring case, prefix, substring) or exact fqn, with
   kind, exported_only and path filters. A name the graph does not declare gives no rows.
 - `file_outline`: one file's declarations in nesting order, each with its parent and depth, and
-  whether the graph holds the bytes now on disk (`freshness`).
+  whether the graph holds the bytes now on disk (`freshness`). For a file whose status is not ready
+  (an error FILE says why in `error_reason`) the answer is partial, rows or none.
 - `wait_for_ready`: after editing files, waits until the graph holds what they contain now, or until
   `timeout_ms`; it says how each file stands.
 - `callers_of`: the call sites the graph resolves to a declaration (named by its id or exact fqn,
@@ -46,6 +49,9 @@ the graph), `absent` (in neither) and `unreadable` (a link, a directory, or a re
 claimed).
 
 Every result is one JSON envelope with `status`, `partial`, `stale_nodes`, `truncated` and `cursor`.
+When the graph holds code files that are not ready, `find_symbol`, `callers_of` and `callees_of`
+may miss what those files hold: their answer is partial and carries `not_ready`, the count of such
+files and a pointer to `graph_status`, which lists them.
 An answer in rows is paged: at most `limit` rows and about 8,000 tokens a page. To continue, pass
 the `cursor` back with the same arguments; if the graph changed in between, the cursor is refused
 (`cursor-stale`) rather than continued on a different answer.

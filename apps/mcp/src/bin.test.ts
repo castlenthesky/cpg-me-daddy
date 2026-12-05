@@ -500,6 +500,25 @@ describe('cpg-mcp: graph_status against the engine (layered fixtures)', () => {
             typeof n.data?.['language'] === 'string' &&
             typeof n.data['status'] !== 'string',
         ).length,
+        // Sprint 90e (I-25): a string status other than ready, or none with a string language.
+        not_ready_files: expected.nodes.filter((n) => {
+          const fileStatus = n.data?.['status'];
+          return (
+            n.type === 'FILE' &&
+            (typeof fileStatus === 'string'
+              ? fileStatus !== 'ready'
+              : typeof n.data?.['language'] === 'string')
+          );
+        }).length,
+      });
+      // Sprint 90e: the fixtures are valid source and the addon is built, so no FILE is an error FILE.
+      expect(
+        expected.nodes.filter((n) => n.type === 'FILE' && n.data?.['status'] === 'error'),
+      ).toStrictEqual([]);
+      expect(isRecord(result) ? result['error_files'] : undefined).toStrictEqual({
+        total: 0,
+        truncated: false,
+        files: [],
       });
     },
     SPAWNED_MS,
@@ -602,7 +621,11 @@ describe('cpg-mcp: find_symbol against the engine (layered fixtures, I-14, I-16)
       const ws = await workspace({}, 'python-layered');
       const client = await sdk(['--workspace', ws], { pin: '2026-07-28' });
       await readyStatus(client);
-      const whole = rowsIn(await findOver(client, { query: '_', limit: 100 })).map((r) => r['id']);
+      const first = await findOver(client, { query: '_', limit: 100 });
+      // Sprint 90e (I-27): every code FILE of the fixture is ready, so the answer is whole.
+      expect(first['partial']).toBe(false);
+      expect('not_ready' in first).toBe(false);
+      const whole = rowsIn(first).map((r) => r['id']);
       expect(whole.length).toBeGreaterThan(6);
       const walked: unknown[] = [];
       let cursor: unknown;
@@ -695,6 +718,8 @@ describe('cpg-mcp: file_outline against the engine (I-18, I-19)', () => {
         status: fileData?.['status'],
         version: fileData?.['version'],
         loc: fileData?.['loc'],
+        // Sprint 90e: a ready FILE holds no error_reason (C-STORE INV-26).
+        error_reason: null,
       });
       const rows = rowsIn(env);
       // The nesting, read off the fixture source: the module, then each declaration before its members.
@@ -767,7 +792,7 @@ describe('cpg-mcp: file_outline against the engine (I-18, I-19)', () => {
       expect(resultIn(env)).toStrictEqual({
         path: 'package.json',
         freshness: 'fresh',
-        file: { language: null, status: null, version: null, loc: null },
+        file: { language: null, status: null, version: null, loc: null, error_reason: null },
         total: 0,
         offset: 0,
         rows: [],
@@ -900,6 +925,9 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
       const target = 'file:src/main.py:METHOD:print_response';
       const env = await call(client, 'callers_of', { target });
       expect(env).toMatchObject({ status: 'ready', truncated: false, stale_nodes: [] });
+      // Sprint 90e (I-27): every code FILE of the fixture is ready, so the answer is whole.
+      expect(env['partial']).toBe(false);
+      expect('not_ready' in env).toBe(false);
       // src/main.py spells print_response( 14 times: its def and 13 calls, all in main.
       expect(resultIn(env)).toMatchObject({ total: 13, attributed: 13, offset: 0 });
       const rows = rowsIn(env);

@@ -4,7 +4,7 @@
 
 import type { GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
-import { indexOf } from './graph-index';
+import { fileNotReady, indexOf } from './graph-index';
 import type { Declaration } from './graph-index';
 
 const A = 'src/a.py';
@@ -385,7 +385,15 @@ const TREE: GraphPayload = {
     {
       id: 'file:src/odd.py',
       type: 'FILE',
-      data: { path: 'src/odd.py', language: 5, status: 7, version: '4', loc: '30', revision_id: 9 },
+      data: {
+        path: 'src/odd.py',
+        language: 5,
+        status: 7,
+        version: '4',
+        loc: '30',
+        revision_id: 9,
+        error_reason: 4,
+      },
     },
     // A second FILE at T: the first one wins.
     {
@@ -442,6 +450,7 @@ describe('indexOf: files (part 1b.2)', () => {
         path: T,
         language: 'python',
         status: 'ready',
+        error_reason: null,
         version: 4,
         loc: 30,
         revision_id: 'RT',
@@ -450,6 +459,7 @@ describe('indexOf: files (part 1b.2)', () => {
         path: 'src/odd.py',
         language: null,
         status: null,
+        error_reason: null,
         version: null,
         loc: null,
         revision_id: null,
@@ -459,8 +469,24 @@ describe('indexOf: files (part 1b.2)', () => {
 
   it('gives the 1b.1 payload its two FILE entries', () => {
     expect(Object.fromEntries(indexOf(PAYLOAD).files)).toStrictEqual({
-      [A]: { path: A, language: null, status: 'ready', version: 3, loc: null, revision_id: 'R1' },
-      [B]: { path: B, language: null, status: null, version: null, loc: null, revision_id: 'R2' },
+      [A]: {
+        path: A,
+        language: null,
+        status: 'ready',
+        error_reason: null,
+        version: 3,
+        loc: null,
+        revision_id: 'R1',
+      },
+      [B]: {
+        path: B,
+        language: null,
+        status: null,
+        error_reason: null,
+        version: null,
+        loc: null,
+        revision_id: 'R2',
+      },
     });
   });
 
@@ -490,5 +516,99 @@ describe('indexOf: parents (part 1b.2)', () => {
     expect(indexOf(TREE).declarations.map((d) => Object.keys(d).length)).toStrictEqual(
       Array.from({ length: 8 }, () => 12),
     );
+  });
+});
+
+// Sprint 90e (controller decisions 265, 266): a FILE's error_reason, and the code FILEs that are not
+// ready. Expected values from graph-index.ts's doc and 04-schema (node_status: ready, indexing,
+// stale, error; FILE.error_reason with status error only), counted by hand.
+
+describe('fileNotReady (sprint 90e)', () => {
+  it.each([
+    ['ready', 'python', false],
+    ['ready', null, false],
+    [null, null, false],
+    ['error', 'python', true],
+    ['error', null, true],
+    ['indexing', 'typescript', true],
+    ['stale', 'python', true],
+    ['READY', 'python', true],
+    ['', 'python', true],
+    ['', null, true],
+    [null, 'python', true],
+    [null, '', true],
+  ] as const)('status %j, language %j: %j', (status, language, expected) => {
+    expect(fileNotReady(status, language)).toBe(expected);
+  });
+});
+
+const MIXED: GraphPayload = {
+  seq: -1,
+  nodes: [
+    // Not ready, counted (9):
+    {
+      id: 'f1',
+      type: 'FILE',
+      data: { path: 'a.py', language: 'python', status: 'error', error_reason: 'internal: x' },
+    },
+    { id: 'f3', type: 'FILE', data: { path: 'c.py', language: 'python' } },
+    { id: 'f4', type: 'FILE', data: { path: 'd.ts', language: 'typescript', status: 'indexing' } },
+    { id: 'f5', type: 'FILE', data: { path: 'e.ts', language: 'typescript', status: 'stale' } },
+    // A status that is not a string is none: with a string language, an unparsed FILE.
+    { id: 'f8', type: 'FILE', data: { path: 'r.py', language: 'python', status: 7 } },
+    // A string status other than ready counts whatever the language.
+    { id: 'f9', type: 'FILE', data: { path: 's.py', language: 5, status: 'error' } },
+    // Nodes, not paths: one with no path, and a second FILE at a.py.
+    { id: 'f12', type: 'FILE', data: { language: 'python', status: 'error' } },
+    { id: 'f13', type: 'FILE', data: { path: 'a.py', language: 'python', status: 'error' } },
+    { id: 'f14', type: 'FILE', data: { path: 'u.py', language: 'python', status: 'READY' } },
+    // Not counted: ready, no code FILE, no data, not a FILE.
+    { id: 'f2', type: 'FILE', data: { path: 'b.py', language: 'python', status: 'ready' } },
+    { id: 'f6', type: 'FILE', data: { path: 'p.json', language: null } },
+    { id: 'f7', type: 'FILE', data: { path: 'q.txt' } },
+    { id: 'f10', type: 'FILE', data: { path: 't.py', language: 5 } },
+    { id: 'f11', type: 'FILE' },
+    // A ready FILE holding an error_reason (no store leaves one): ready, and the reason as held.
+    { id: 'f15', type: 'FILE', data: { path: 'v.py', status: 'ready', error_reason: 'old' } },
+    {
+      id: 'm',
+      type: 'MODULE',
+      data: { name: 'a', file: 'a.py', language: 'python', status: 'error' },
+    },
+    { id: 'dir', type: 'DIRECTORY', data: { path: 'src', language: 'python' } },
+  ],
+  edges: [],
+};
+
+describe('indexOf: error_reason and notReadyFiles (sprint 90e)', () => {
+  it('counts every FILE node that is not ready, and no other node', () => {
+    expect(indexOf(MIXED).notReadyFiles).toBe(9);
+  });
+
+  it('counts none in a graph whose FILEs are ready or hold no code', () => {
+    expect(indexOf(PAYLOAD).notReadyFiles).toBe(0);
+    expect(indexOf({ seq: -1, nodes: [], edges: [] }).notReadyFiles).toBe(0);
+  });
+
+  it('counts a FILE the files map drops: the second FILE at one path, stale', () => {
+    // TREE: T ready (the entry), odd (no string status or language), T#2 stale, nopath (neither).
+    expect(indexOf(TREE).files.get(T)?.status).toBe('ready');
+    expect(indexOf(TREE).notReadyFiles).toBe(1);
+  });
+
+  it('keeps a FILE entry error_reason when it is a string, else null', () => {
+    const files = indexOf(MIXED).files;
+    expect(files.get('a.py')).toStrictEqual({
+      path: 'a.py',
+      language: 'python',
+      status: 'error',
+      error_reason: 'internal: x',
+      version: null,
+      loc: null,
+      revision_id: null,
+    });
+    expect(files.get('s.py')?.error_reason).toBeNull();
+    expect(files.get('c.py')?.error_reason).toBeNull();
+    expect(files.get('v.py')?.error_reason).toBe('old');
   });
 });

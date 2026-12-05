@@ -7,6 +7,7 @@ import type { CallEdge, CallIndex, CallSite, ResolvedTarget, Target } from './ca
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
+import { indexOf } from './graph-index';
 import { pageOf } from './page';
 import { graphUnavailable, positionOf } from './symbols';
 
@@ -39,6 +40,8 @@ type Prologue =
       readonly state: GraphState;
       readonly index: CallIndex;
       readonly resolved: ResolvedTarget | null;
+      /** indexOf(payload).notReadyFiles: the envelope's not_ready (decision 266). */
+      readonly notReadyFiles: number;
     };
 
 async function prologue(source: GraphSource, target: string): Promise<Prologue> {
@@ -58,7 +61,13 @@ async function prologue(source: GraphSource, target: string): Promise<Prologue> 
   }
   if (payload === null) return { kind: 'failed', envelope: graphUnavailable(state, error) };
   const index = callIndexOf(payload);
-  return { kind: 'read', state, index, resolved: resolveTarget(index, target) };
+  return {
+    kind: 'read',
+    state,
+    index,
+    resolved: resolveTarget(index, target),
+    notReadyFiles: indexOf(payload).notReadyFiles,
+  };
 }
 
 interface CallerRow {
@@ -182,6 +191,10 @@ function callerRows(index: CallIndex, resolved: ResolvedTarget | null): CallerRo
  * `target` the resolved Target, or null when the graph holds nothing it names (then no row), and
  * `attributed` the number of attributed rows in the whole answer. stale_nodes: the page's stale rows.
  *
+ * The envelope is pagedEnvelope's with notReadyFiles indexOf(payload).notReadyFiles (controller
+ * decision 266): a call in a code FILE that is not ready is missing, so over such a graph the answer
+ * (a null target included) is partial and carries not_ready.
+ *
  * Failures, as find_symbol's: a rejected read is `read-failed` with the error's message (String() of a
  * non-Error); a null read is `graph-unavailable` with find_symbol's messages; a refused cursor is its
  * code and message. Each is under the state read first.
@@ -190,7 +203,7 @@ function callerRows(index: CallIndex, resolved: ResolvedTarget | null): CallerRo
 export async function callersOf(source: GraphSource, args: CallsArgs): Promise<Envelope> {
   const pro = await prologue(source, args.target);
   if (pro.kind === 'failed') return pro.envelope;
-  const { state, index, resolved } = pro;
+  const { state, index, resolved, notReadyFiles } = pro;
   const rows = callerRows(index, resolved).toSorted(compareCallers);
   const attributed = rows.filter((r) => r.attributed).length;
   const page = pageOf(rows, {
@@ -212,6 +225,7 @@ export async function callersOf(source: GraphSource, args: CallsArgs): Promise<E
     },
     stale,
     { truncated: page.truncated, cursor: page.cursor },
+    notReadyFiles,
   );
 }
 
@@ -232,13 +246,15 @@ export async function callersOf(source: GraphSource, args: CallsArgs): Promise<E
  * Order: the range's start line, then start column (a null or unparsable range after every parsable
  * one), then id (code-unit order). Paged by pageOf: tool `callees_of`, args `{ target }` as given,
  * limit `limit` or CALLS_DEFAULT_LIMIT, and the cursor. The result is `{ target, total, offset, rows }`
- * with `target` as callers_of's. stale_nodes: the page's stale rows.
+ * with `target` as callers_of's. stale_nodes: the page's stale rows. The envelope carries not_ready as
+ * callers_of's does (decision 266): a target or callee declared in a code FILE that is not ready is
+ * missing.
  */
 // REAL
 export async function calleesOf(source: GraphSource, args: CallsArgs): Promise<Envelope> {
   const pro = await prologue(source, args.target);
   if (pro.kind === 'failed') return pro.envelope;
-  const { state, index, resolved } = pro;
+  const { state, index, resolved, notReadyFiles } = pro;
   const declaration = resolved?.declaration ?? null;
   const rows = (declaration === null ? [] : index.calls.filter((c) => c.scope === declaration.id))
     .map((call) => {
@@ -282,5 +298,6 @@ export async function calleesOf(source: GraphSource, args: CallsArgs): Promise<E
     { target: targetOrNull(resolved), total: page.total, offset: page.offset, rows: page.rows },
     stale,
     { truncated: page.truncated, cursor: page.cursor },
+    notReadyFiles,
   );
 }

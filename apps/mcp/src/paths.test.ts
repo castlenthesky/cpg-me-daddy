@@ -20,6 +20,7 @@ const entry = (revision_id: string | null): FileEntry => ({
   path: 'src/a.py',
   language: 'python',
   status: 'ready',
+  error_reason: null,
   version: 1,
   loc: 1,
   revision_id,

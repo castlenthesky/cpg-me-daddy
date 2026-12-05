@@ -354,7 +354,7 @@ describe('file_outline: rows', () => {
     expect(resultOf(env)).toStrictEqual({
       path: S,
       freshness: 'fresh',
-      file: SHAPE_FILE,
+      file: { ...SHAPE_FILE, error_reason: null },
       total: ORDER.length,
       offset: 0,
       rows: ORDER,
@@ -387,17 +387,20 @@ describe('file_outline: rows', () => {
     }
   });
 
-  it('reports a code file the code tier never wrote: its facts, no row', async () => {
+  it('reports a code file the code tier never wrote: its facts, no row, partial', async () => {
     const env = await fileOutline(fixed(PAYLOAD), { path: 'src/raw.py' });
     expect(resultOf(env)).toStrictEqual({
       path: 'src/raw.py',
       freshness: 'fresh',
-      file: { language: 'python', status: null, version: null, loc: null },
+      file: { language: 'python', status: null, version: null, loc: null, error_reason: null },
       total: 0,
       offset: 0,
       rows: [],
     });
     expect(env.error).toBeUndefined();
+    // Sprint 90e (I-26): an unparsed FILE is not ready, so its empty outline is partial.
+    expect(env.partial).toBe(true);
+    expect(env.stale_nodes).toStrictEqual([]);
   });
 
   it('lists declarations the graph holds for a path it holds no FILE for, each stale', async () => {
@@ -690,5 +693,168 @@ describe('file_outline: failures and the state', () => {
     expect(afterFirst).toBeGreaterThan(0);
     await fileOutline(fixed(counted), { path: 'src/other.py' });
     expect(reads).toBe(afterFirst);
+  });
+});
+
+// Sprint 90e (controller decision 265; C-MCP I-26): a FILE that is not ready. An error FILE holds no
+// code (C-STORE INV-26: the error replace-file removes it, and loc with it); error_reason is
+// `<code>: <message>`, with `; remedy: <remedy>` for a parser that could not load (04-schema,
+// decision 258). Expected values are read off these hand-built graphs by outline.ts's doc.
+
+const BROKEN = 'def broken(:\n';
+const HELD = 'def f():\n    pass\n';
+const NOTES = 'notes\n';
+const BROKEN_PATH = 'src/broken.py';
+const HELD_PATH = 'src/held.py';
+const REASON =
+  'runtime-unavailable: the native parser could not load; remedy: reinstall cpg: its native parser ships for linux-x64 only';
+
+const brokenFile = fileNode(BROKEN_PATH, {
+  language: 'python',
+  status: 'error',
+  error_reason: REASON,
+  version: 3,
+  revision_id: sha(BROKEN),
+});
+
+/** src/held.py's FILE with `data`, and the two declarations it holds, both fresh and ready. */
+function heldGraph(data: Record<string, unknown>): GraphPayload {
+  const own = { file: HELD_PATH, revision_id: sha(HELD), status: 'ready' };
+  return {
+    seq: -1,
+    nodes: [
+      fileNode(HELD_PATH, { language: 'python', version: 2, revision_id: sha(HELD), ...data }),
+      { id: 'h:mod', type: 'MODULE', data: { name: 'held', range: '1:0-3:0', ...own } },
+      {
+        id: 'h:f',
+        type: 'METHOD',
+        data: { name: 'f', kind: 'function', range: '1:0-2:8', ...own },
+      },
+    ],
+    edges: [declares('h:mod', 'h:f')],
+  };
+}
+
+describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
+  beforeAll(async () => {
+    await writeFile(join(root, BROKEN_PATH), BROKEN);
+    await writeFile(join(root, HELD_PATH), HELD);
+    await writeFile(join(root, 'src/notes.txt'), NOTES);
+  });
+
+  it('answers an error FILE with its status and error_reason, partial: never an empty whole outline', async () => {
+    const payload: GraphPayload = { seq: -1, nodes: [...NODES, brokenFile], edges: EDGES };
+    const env = await fileOutline(fixed(payload), { path: BROKEN_PATH });
+    // The envelope's status is the graph's state, not the FILE's; no not_ready key: file says why.
+    expect(env).toStrictEqual({
+      status: 'ready',
+      partial: true,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: {
+        path: BROKEN_PATH,
+        freshness: 'fresh',
+        file: { language: 'python', status: 'error', version: 3, loc: null, error_reason: REASON },
+        total: 0,
+        offset: 0,
+        rows: [],
+      },
+    });
+  });
+
+  it('keeps the graph state as the envelope status for an error FILE while indexing', async () => {
+    const payload: GraphPayload = { seq: -1, nodes: [brokenFile], edges: [] };
+    const source = probe(
+      () => Promise.resolve(payload),
+      () => status('indexing'),
+    ).source;
+    const env = await fileOutline(source, { path: BROKEN_PATH });
+    expect(env.status).toBe('indexing');
+    expect(env.partial).toBe(true);
+    expect(resultOf(env)['file']).toMatchObject({ status: 'error', error_reason: REASON });
+  });
+
+  it('names every row stale for an error FILE that still holds declarations', async () => {
+    // No store leaves code under an error FILE (INV-26); if a graph does, none of it is vouched for.
+    const env = await fileOutline(
+      fixed(heldGraph({ status: 'error', error_reason: 'internal: x' })),
+      {
+        path: HELD_PATH,
+      },
+    );
+    expect(idsOf(env)).toStrictEqual(['h:mod', 'h:f']);
+    expect(resultOf(env)['rows']).toMatchObject([
+      { id: 'h:mod', stale: false },
+      { id: 'h:f', stale: false },
+    ]);
+    expect(env.stale_nodes).toStrictEqual(['h:mod', 'h:f']);
+    expect(env.partial).toBe(true);
+    expect(resultOf(env)['file']).toStrictEqual({
+      language: 'python',
+      status: 'error',
+      version: 2,
+      loc: null,
+      error_reason: 'internal: x',
+    });
+  });
+
+  it.each(['indexing', 'stale'])(
+    'treats a FILE whose status is %s as not ready: every row stale, partial',
+    async (fileStatus) => {
+      const env = await fileOutline(fixed(heldGraph({ status: fileStatus })), { path: HELD_PATH });
+      expect(resultOf(env)).toMatchObject({
+        freshness: 'fresh',
+        file: { status: fileStatus, error_reason: null },
+        total: 2,
+      });
+      expect(env.stale_nodes).toStrictEqual(['h:mod', 'h:f']);
+      expect(env.partial).toBe(true);
+    },
+  );
+
+  it('is whole for a ready FILE, and reports an error_reason it holds as held', async () => {
+    const env = await fileOutline(
+      fixed(heldGraph({ status: 'ready', error_reason: 'held over' })),
+      {
+        path: HELD_PATH,
+      },
+    );
+    expect(resultOf(env)['file']).toStrictEqual({
+      language: 'python',
+      status: 'ready',
+      version: 2,
+      loc: null,
+      error_reason: 'held over',
+    });
+    expect(env.stale_nodes).toStrictEqual([]);
+    expect(env.partial).toBe(false);
+  });
+
+  it('is whole for a file no grammar claims: no language and no status is no code FILE', async () => {
+    const notes: GraphPayload = {
+      seq: -1,
+      nodes: [fileNode('src/notes.txt', { revision_id: sha(NOTES) })],
+      edges: [],
+    };
+    const env = await fileOutline(fixed(notes), { path: 'src/notes.txt' });
+    expect(resultOf(env)).toStrictEqual({
+      path: 'src/notes.txt',
+      freshness: 'fresh',
+      file: { language: null, status: null, version: null, loc: null, error_reason: null },
+      total: 0,
+      offset: 0,
+      rows: [],
+    });
+    expect(env.partial).toBe(false);
+  });
+
+  it('is not made partial by another FILE that is not ready: the outline reads one file', async () => {
+    const payload: GraphPayload = { seq: -1, nodes: [...NODES, brokenFile], edges: EDGES };
+    const env = await fileOutline(fixed(payload), { path: 'src/other.py' });
+    expect(idsOf(env)).toStrictEqual(['o:mod']);
+    expect(env.stale_nodes).toStrictEqual([]);
+    expect(env.partial).toBe(false);
+    expect('not_ready' in env).toBe(false);
   });
 });

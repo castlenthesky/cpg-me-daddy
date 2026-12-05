@@ -44,6 +44,11 @@ export interface FileEntry {
   readonly language: string | null;
   /** data.status when a string, else null: no code-tier write has reached the file. */
   readonly status: string | null;
+  /**
+   * data.error_reason when a string, else null. 04-schema: set with status error only, why the code
+   * tier wrote no code for the file (decision 258; sprint 90e).
+   */
+  readonly error_reason: string | null;
   /** data.version when a number, else null. */
   readonly version: number | null;
   /** data.loc when a number, else null. */
@@ -70,6 +75,26 @@ export interface GraphIndex {
    * no entry.
    */
   readonly parents: ReadonlyMap<string, string>;
+  /**
+   * How many FILE nodes are not ready by fileNotReady, reading each one's data.status and
+   * data.language (each when a string, else null). Every FILE node counts, one with no string path
+   * included, and two at one path count twice. find_symbol, callers_of and callees_of name it in
+   * not_ready; graph_status reports it as counts.not_ready_files (controller decision 266).
+   */
+  readonly notReadyFiles: number;
+}
+
+/**
+ * Whether a FILE with this status and language is a code FILE that is not ready (controller decisions
+ * 265, 266): its status is a string other than 'ready' (04-schema node_status: error, indexing,
+ * stale), or it has no status while its language is a string (an unparsed FILE, C-MCP I-21). A FILE
+ * with neither is no code FILE (no grammar claims it, no code-tier write): false. `status` and
+ * `language` are the FILE's data.status and data.language, each when a string, else null.
+ */
+// REAL
+export function fileNotReady(status: string | null, language: string | null): boolean {
+  if (status !== null) return status !== 'ready';
+  return language !== null;
 }
 
 const INDEXES = new WeakMap<GraphPayload, GraphIndex>();
@@ -112,6 +137,7 @@ function build(payload: GraphPayload): GraphIndex {
       path,
       language: str(data['language']),
       status: str(data['status']),
+      error_reason: str(data['error_reason']),
       version: num(data['version']),
       loc: num(data['loc']),
       revision_id: str(data['revision_id']),
@@ -155,7 +181,13 @@ function build(payload: GraphPayload): GraphIndex {
     if (!ids.has(e.source) || !ids.has(e.target) || parents.has(e.target)) continue;
     parents.set(e.target, e.source);
   }
-  return { declarations, files, parents };
+  let notReadyFiles = 0;
+  for (const n of nodes) {
+    if (n.type !== 'FILE') continue;
+    const data = n.data ?? {};
+    if (fileNotReady(str(data['status']), str(data['language']))) notReadyFiles += 1;
+  }
+  return { declarations, files, parents, notReadyFiles };
 }
 
 /**
