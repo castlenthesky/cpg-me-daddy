@@ -1594,8 +1594,25 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
       ]);
       expect(isRecord(path['steps'][1]) ? path['steps'][1]['status'] : null).toBe('resolved');
       expect(typeof main.fqn).toBe('string');
-      const byFqn = await call(client, 'path_between', { from: main.fqn, to: helper.fqn });
-      expect(resultIn(byFqn)['paths']).toEqual(result['paths']);
+      // A SYMBOL's id is its fqn, so by step 1 (an exact node id first) an fqn names the SYMBOL node:
+      // the path starts at main's SYMBOL, back to main by DEFINES, and ends at helper's SYMBOL.
+      const byFqn = resultIn(
+        await call(client, 'path_between', { from: main.fqn, to: helper.fqn }),
+      );
+      expect(byFqn).toMatchObject({
+        from: { id: main.fqn, label: 'SYMBOL' },
+        to: { id: helper.fqn, label: 'SYMBOL' },
+        found: true,
+        length: 3,
+      });
+      const fqnPaths = byFqn['paths'];
+      const [fqnPath] = Array.isArray(fqnPaths) ? fqnPaths : [];
+      const fqnSteps = isRecord(fqnPath) && Array.isArray(fqnPath['steps']) ? fqnPath['steps'] : [];
+      expect(fqnSteps.map((s: unknown) => (isRecord(s) ? [s['type'], s['along']] : null))).toEqual([
+        ['DEFINES', false],
+        ['IN_SCOPE', false],
+        ['CALLS', true],
+      ]);
     },
     SPAWNED_MS,
   );

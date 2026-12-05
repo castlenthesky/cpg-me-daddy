@@ -948,7 +948,7 @@ describe('path_between: imports and inherits', () => {
     expect(resultOf(envelope)).toMatchObject({
       layers: ['calls', 'imports'],
       length: 7,
-      notes: [],
+      notes: [PATH_NOTES.shortest],
     });
     expect(pathsOf(envelope)).toHaveLength(1);
     expect(pathsOf(envelope)[0]?.steps.map((x) => [x.type, x.layer])).toStrictEqual([
