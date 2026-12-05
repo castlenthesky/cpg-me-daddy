@@ -20,7 +20,7 @@ watching it; falkor opens a read-only session on an index `cpg index` wrote. The
 that workspace, its config and the files a tool names inside it (never through a link), and sends
 nothing off the machine.
 
-Tools so far (U10.1 parts 1a, 1b.1 and 1b.2):
+Tools so far (U10.1 parts 1a, 1b.1, 1b.2 and 1c):
 
 - `graph_status`: the graph's state, store, engine and counts. Call it first.
 - `find_symbol`: declarations by name (exact, ignoring case, prefix, substring) or exact fqn, with
@@ -29,6 +29,16 @@ Tools so far (U10.1 parts 1a, 1b.1 and 1b.2):
   whether the graph holds the bytes now on disk (`freshness`).
 - `wait_for_ready`: after editing files, waits until the graph holds what they contain now, or until
   `timeout_ms`; it says how each file stands.
+- `callers_of`: the call sites the graph resolves to a declaration (named by its id or exact fqn,
+  through re-exports), each with the declaration it sits in. After them come the calls of the same
+  name the resolver could not answer, marked `attributed: false` with the reason: they are not
+  callers the graph knows, and are listed so that what the answer may miss is visible.
+- `callees_of`: every call a function, method or module body makes, in source order, with the graph's
+  answer: the declarations a resolved or ambiguous call reaches, the external fqn of an external call
+  (a builtin, say), or why an unresolved call has no callee.
+
+One resource, `cpg://schema`: the graph schema (node labels, edge types, their properties, indexes
+and constraints) as JSON, readable before the store attaches.
 
 A file is `fresh` only when the graph's FILE revision is the sha256 of the bytes on disk now. The
 other answers are `changed` (the graph is behind), `not-indexed`, `deleted` (gone from disk, still in

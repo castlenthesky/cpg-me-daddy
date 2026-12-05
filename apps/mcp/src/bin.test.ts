@@ -1,5 +1,5 @@
-// cpg-mcp, the built bin (U10.1.1 to part 1b.2, the U10 gate lines; C-MCP I-1 to I-4, I-8, I-16 to
-// I-21): spawned over real stdio. It needs apps/mcp/dist, which `tsc -b` builds before vitest in
+// cpg-mcp, the built bin (U10.1.1 to part 1c, the U10 gate lines; C-MCP I-1 to I-4, I-8, I-11, I-16
+// to I-24): spawned over real stdio. It needs apps/mcp/dist, which `tsc -b` builds before vitest in
 // `bun run check`. The falkor cases never reach a FalkorDB: a local socket that accepts and never
 // answers, or a closed port.
 
@@ -356,7 +356,14 @@ describe('cpg-mcp: the stdio gate lines', () => {
       expect(performance.now() - t0).toBeLessThan(10_000);
       const result = list['result'];
       const tools = isRecord(result) ? result['tools'] : undefined;
-      expect(Array.isArray(tools) && tools.length).toBe(4);
+      expect(Array.isArray(tools) && tools.length).toBe(6);
+      // The schema resource needs no store either (part 1c).
+      srv.send({ id: 3, method: 'resources/read', params: { uri: 'cpg://schema' } });
+      const read = (await srv.response(3))['result'];
+      const contents = isRecord(read) ? read['contents'] : undefined;
+      const first: unknown = Array.isArray(contents) ? contents[0] : undefined;
+      const text = isRecord(first) ? first['text'] : undefined;
+      expect(typeof text === 'string' ? JSON.parse(text) : null).toMatchObject({ version: 6 });
       srv.send({ id: 2, method: 'tools/call', params: { name: 'graph_status', arguments: {} } });
       expect(envelopeIn(await srv.response(2))).toMatchObject({
         status: 'starting',
@@ -413,8 +420,18 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
         'graph_status',
         'find_symbol',
         'file_outline',
+        'callers_of',
+        'callees_of',
         'wait_for_ready',
       ]);
+      const { resources } = await client.listResources();
+      expect(resources.map((r) => [r.uri, r.mimeType])).toEqual([
+        ['cpg://schema', 'application/json'],
+      ]);
+      const [content] = (await client.readResource({ uri: 'cpg://schema' })).contents;
+      expect(
+        content !== undefined && 'text' in content ? JSON.parse(content.text) : null,
+      ).toMatchObject({ version: 6 });
       expect((await readyStatus(client))['status']).toBe('ready');
     },
     SPAWNED_MS,
@@ -825,6 +842,203 @@ describe('cpg-mcp: wait_for_ready against the watch (I-19, I-20)', () => {
       });
       const outside = await call(client, 'wait_for_ready', { paths: ['../escape.py'] });
       expect(outside).toMatchObject({ error: { code: 'invalid-path' }, result: null });
+    },
+    SPAWNED_MS,
+  );
+});
+
+interface OracleCall {
+  readonly id: string;
+  readonly range: string;
+  readonly scope: string | null;
+  readonly edges: readonly { readonly symbol: string; readonly status: unknown }[];
+  readonly resolution: unknown;
+}
+
+/** The oracle (C-MCP I-22, I-23), from the engine's payload alone: each CALL, its scope and answers. */
+function callsIn(payload: GraphPayload): Map<string, OracleCall> {
+  const out = new Map<string, OracleCall>();
+  for (const n of payload.nodes) {
+    if (n.type !== 'CALL') continue;
+    const scope = payload.edges.find((e) => e.type === 'IN_SCOPE' && e.source === n.id)?.target;
+    const edges = payload.edges
+      .filter((e) => e.type === 'CALLS' && e.source === n.id)
+      .map((e) => ({ symbol: e.target, status: e.data?.['status'] }));
+    out.set(n.id, {
+      id: n.id,
+      range: String(n.data?.['range']),
+      scope: scope ?? null,
+      edges,
+      resolution: edges[0]?.status ?? n.data?.['resolution_status'] ?? null,
+    });
+  }
+  return out;
+}
+
+/** The SYMBOL a declaration DEFINES in the engine's payload. */
+function symbolIn(payload: GraphPayload, id: string): string | undefined {
+  return payload.edges.find((e) => e.type === 'DEFINES' && e.source === id)?.target;
+}
+
+const lineOf = (row: Record<string, unknown>): number => Number(String(row['range']).split(':')[0]);
+
+/** A callees_of row's first callee. */
+const firstCallee = (r: Record<string, unknown>): unknown =>
+  Array.isArray(r['callees']) ? r['callees'][0] : undefined;
+
+/** A range's start, [line, column]. */
+const position = (range: string): number[] => range.split('-')[0]?.split(':').map(Number) ?? [];
+
+describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-23)', () => {
+  it(
+    'lists the 13 calls main makes to print_response in python-layered as its callers',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const payload = await enginePayload(ws);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const target = 'file:src/main.py:METHOD:print_response';
+      const env = await call(client, 'callers_of', { target });
+      expect(env).toMatchObject({ status: 'ready', truncated: false, stale_nodes: [] });
+      // src/main.py spells print_response( 14 times: its def and 13 calls, all in main.
+      expect(resultIn(env)).toMatchObject({ total: 13, attributed: 13, offset: 0 });
+      const rows = rowsIn(env);
+      for (const r of rows) {
+        expect(r).toMatchObject({
+          file: 'src/main.py',
+          callee_name: 'print_response',
+          resolution: 'resolved',
+          attributed: true,
+          via: null,
+          caller: { id: 'file:src/main.py:METHOD:main', name: 'main' },
+        });
+      }
+      const lines = rows.map(lineOf);
+      expect(lines).toStrictEqual(lines.toSorted((a, b) => a - b));
+      const symbol = symbolIn(payload, target);
+      expect(rows.map((r) => String(r['id'])).toSorted()).toStrictEqual(
+        [...callsIn(payload).values()]
+          .filter((c) => c.edges.some((e) => e.symbol === symbol))
+          .map((c) => c.id)
+          .toSorted(),
+      );
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'lists the unanswered get_all_items calls as unresolved, never as callers',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const payload = await enginePayload(ws);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const id = 'file:src/services/item_service.py:METHOD:ItemService.get_all_items';
+      const fqn = payload.nodes.find((n) => n.id === symbolIn(payload, id))?.data?.['fqn'];
+      expect(typeof fqn).toBe('string');
+      const env = await call(client, 'callers_of', { target: fqn });
+      expect(resultIn(env)).toMatchObject({ total: 3, attributed: 0, target: { id } });
+      // The source: self.service.get_all_items() at routes.py 66, self.db.get_all_items() at
+      // item_service.py 123 and 197. The resolver answered none (receiver-unknown).
+      expect(
+        rowsIn(env).map((r) => [r['file'], lineOf(r), r['receiver_text'], r['attributed']]),
+      ).toStrictEqual([
+        ['src/api/routes.py', 66, 'self.service', false],
+        ['src/services/item_service.py', 123, 'self.db', false],
+        ['src/services/item_service.py', 197, 'self.db', false],
+      ]);
+      const oracle = callsIn(payload);
+      for (const r of rowsIn(env)) {
+        const c = oracle.get(String(r['id']));
+        expect(c?.edges).toStrictEqual([]);
+        expect(r).toMatchObject({
+          resolution: c?.resolution,
+          reason: 'receiver-unknown',
+          via: null,
+        });
+      }
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'lists every call of python-layered main across pages, each with the engine’s answer',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const payload = await enginePayload(ws);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const main = 'file:src/main.py:METHOD:main';
+      const rows: Record<string, unknown>[] = [];
+      let cursor: unknown = undefined;
+      for (let page = 0; page < 10; page++) {
+        const args: Record<string, unknown> =
+          cursor === undefined ? { target: main } : { target: main, cursor };
+        // oxlint-disable-next-line no-await-in-loop -- one page after another
+        const env = await call(client, 'callees_of', args);
+        expect(env['error']).toBeUndefined();
+        rows.push(...rowsIn(env));
+        if (env['truncated'] !== true) break;
+        cursor = env['cursor'];
+      }
+      const oracle = [...callsIn(payload).values()].filter((c) => c.scope === main);
+      expect(oracle.length).toBeGreaterThan(50);
+      expect(rows.map((r) => String(r['id'])).toSorted()).toStrictEqual(
+        oracle.map((c) => c.id).toSorted(),
+      );
+      expect(rows.map((r) => position(String(r['range'])))).toStrictEqual(
+        rows
+          .map((r) => position(String(r['range'])))
+          .toSorted((a, b) => (a[0] ?? 0) - (b[0] ?? 0) || (a[1] ?? 0) - (b[1] ?? 0)),
+      );
+      const byId = new Map(oracle.map((c) => [c.id, c]));
+      const printResponse = 'file:src/main.py:METHOD:print_response';
+      for (const r of rows) {
+        const c = byId.get(String(r['id']));
+        expect(r['resolution']).toBe(c?.resolution);
+        expect(Array.isArray(r['callees']) ? r['callees'].length : -1).toBe(c?.edges.length);
+      }
+      const external = rows.filter((r) => r['resolution'] === 'external').map(firstCallee);
+      expect(external.length).toBeGreaterThan(0);
+      for (const e of external) {
+        expect(e).toMatchObject({ declaration: null, resolution: 'external' });
+        expect(isRecord(e) && String(e['fqn']).startsWith('site:')).toBe(true);
+      }
+      const toPrint = rows
+        .map(firstCallee)
+        .filter(
+          (e) =>
+            isRecord(e) && isRecord(e['declaration']) && e['declaration']['id'] === printResponse,
+        );
+      expect(toPrint).toHaveLength(13);
+      for (const kind of ['resolved', 'external', 'unresolved']) {
+        expect(rows.some((r) => r['resolution'] === kind)).toBe(true);
+      }
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'names the one new Database() in ts-layered main as the class’s caller',
+    async () => {
+      const ws = await workspace({}, 'ts-layered');
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'callers_of', { target: '`src/database/db.ts`/Database#' });
+      // src/main.ts line 6: const db = new Database();
+      expect(resultIn(env)).toMatchObject({
+        total: 1,
+        attributed: 1,
+        target: { id: 'file:src/database/db.ts:TYPE_DECL:Database', name: 'Database' },
+      });
+      expect(rowsIn(env)[0]).toMatchObject({
+        file: 'src/main.ts',
+        callee_name: 'Database',
+        kind: 'new',
+        resolution: 'resolved',
+        caller: { name: 'main' },
+      });
+      expect(lineOf(rowsIn(env)[0] ?? {})).toBe(6);
     },
     SPAWNED_MS,
   );
