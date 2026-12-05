@@ -500,6 +500,49 @@ new_decisions:
       - "L4b.2 (U11.4.1; controller decisions 281, 282, 286, 287 and 288; schema version 10): the extractor writes statement-level REACHING_DEF for each METHOD with a tier (identity: variable), computed on the CFG with each finally copied per way in; it equals an independent CPython ast and symtable oracle in every tiered function of yggdrasil (3,405 functions, 39,779 statement and 11,268 call edges) and the 571-file stdlib sample (12,677; 117,430 and 32,977). The tier's REACHING_DEF is every REACHING_DEF with an endpoint its METHOD CONTAINS (a STATEMENT, CONTROL_STRUCTURE or RETURN, or a body import's IMPORT; decision 288). Which edges differ from the version-4 graph, and why: (i) with the tier, a METHOD's locals flow only from the analysis, so no sparse PARAM edge is written there; (ii) without it (tiers.cfg false, or a METHOD the tier skips) a parameter reaches a CALL only if the body never rebinds it and no nested scope writes it as nonlocal (decision 281 Q-B (b): the version-4 edge of a rebound parameter may be false, and the full local rule cannot tell which); (iii) a name a lambda, a comprehension or a type-parameter list binds, or a global the METHOD writes, gets no MEMBER edge (Q-C; in module and class bodies too, decision 287); (iv) a call whose only argument is a generator has one argument and no bare name (decision 286: args_count changes on 459 yggdrasil and 235 stdlib CALLs). Against the version-9 graph with tiers off, oracle-classified: the stdlib sample loses 141 false edges and 261 true ones, yggdrasil 0 and 6 (decision 281 quoted 134 and 254 from its decision-time prototype). With the tier on, 1 true edge is lost (unittest.mock _check_signature, which has no tier) and 2,259 stdlib and 91 yggdrasil true PARAM -> CALL edges are gained that version 4 dropped. So tiers.cfg false is the tiers-on graph minus the tier, apart from a PARAM's REACHING_DEF into a CALL, where the analysis and the full local rule differ. The sparse form may miss flows and never invents one, except a never-rebound parameter's edge to a CALL that no path reaches (0 on both corpora)."
     reopen_when: "a budget measurement on yggdrasil shows index time, CLI peak memory or FalkorDB server memory above +75% with the tier on (owner decisions 229 (c) and 262, which amend the original +50%; recorded at L4b.2, controller decision 289); a breach stops for the owner"
     unit: U11 (U11.1 is this schema, BMO-159)
+  - id: ND-15
+    title: The extension gets a CPG panel container, and the one graph surface moves into it
+    decided_on: 2026-12-02
+    decided_by: owner
+    statement: >
+      (1) The manifest contributes a `CPG` container in VS Code's bottom panel holding three webview views,
+      side by side: `cpg.log` (Engine Log), `cpg.graph` (Graph) and `cpg.reserved` (Reserved). (2) The graph
+      surface of controller decision 38 becomes the `cpg.graph` WebviewView: it is still the one surface,
+      still a PanelSurface to graph-panel.ts, still `retainContextWhenHidden`, and still served the
+      @cpg/inspector page under C-EXT I-27. `cpg.openGraph` reveals it (focusing the view when VS Code has not
+      resolved it yet); a view VS Code resolves on its own (the user opened the panel) takes the restored-panel
+      path. The editor-area WebviewPanel and its serializer are retired. (3) Engine Log shows the extension's
+      log, the same lines as the CPG output channel, streamed: a bounded buffer behind a tee Logger, a
+      snapshot on the page's ready and each line after. It only displays; nothing reads a log line as an
+      event (C-EXT may_not). (4) Reserved is a SEAT: rendered, script-free, no behaviour.
+    owner_words: "Can we add a three-panel setup for the extension? One to stream the engine logs, another for a graph view, and a third empty for now. ... Move graph to panel."
+    rationale: >
+      The owner wants the log, the picture and a free slot together. C-EXT forbids a second graph surface
+      before the first has a second caller, so the graph moves rather than being duplicated. The PanelSurface
+      seam already isolates graph-panel.ts and graph-session.ts from what kind of webview carries the page.
+    consequences:
+      - "activationEvents: onWebviewPanel:cpg.graph becomes onView: for the three views"
+      - a reload no longer needs a serializer; VS Code re-resolves the view when it is shown
+      - the graph shares the bottom panel's height with the terminal; the user can drag the container elsewhere
+      - surface.dispose() on a view is a no-op (an extension cannot close a view)
+    amends: "controller decision 38 (the panel's kind, not its count)"
+    reopen_when: "a second graph surface gets a second caller, or the bottom panel proves too small for the picture"
+    unit: feat/vscode-cpg-panel
+    amendment_2026_12_02: >
+      Controller decision 202, from the review of PR #109 (owner: "we're running a full reindex just from
+      opening the panel. So let's go ahead and fix that."). It replaces statement (2)'s "a view VS Code
+      resolves on its own takes the restored-panel path" and the consequence "surface.dispose() on a view is
+      a no-op". (a) Only an explicit request starts a watch: cpg.openGraph, cpg.verify, or the idle page's one
+      action, a link that runs cpg.openGraph. A graph view VS Code resolves on its own (the container shown, a
+      reload, the view moved) shows an idle page (no script, --vscode-* colours only, that one action) and
+      starts no watch, index, engine or worker; when a watch is live then, the view takes the live graph at
+      once. (b) The adapter holds the one view VS Code resolved, idle or adopted, until VS Code disposes it.
+      cpg.openGraph takes a view held at once, and waits for VS Code to resolve one only when none is held,
+      at most GRAPH_VIEW_RESOLVE_MS (15 s); then it says so, and the next cpg.openGraph asks again. (c) A view
+      resolved while another is current replaces it; PanelSurface has no dispose. (d) The controller's
+      tradeoff: after a reload the graph view comes up idle. Nothing records that a graph was open (no
+      memento, no view state), so the graph after a reload costs one click, and no window indexes a
+      workspace nobody asked it to.
 
 vision_decisions:
   # 2026-09-11 session; status reconciled 2026-09-16 (LA1) and against DQ/F/ND above.
