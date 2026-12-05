@@ -247,6 +247,38 @@ describe.skipIf(!available)('META_DATA.write_seq: every write path (C-STORE INV-
     expect(inv28Breaches(fx.audit.log)).toEqual([]);
   });
 
+  // Post (sabotage): a composed statement whose only adds are links still writes when its removal
+  // finds nothing; it advances because it adds (INV-28: the removal tail's condition is true).
+  it('merge-filesystem: a removal of nothing beside a new HAS_ENTRY link is +1, and the edge is there', async () => {
+    const fx = await fixture('write seq fs links only');
+    await fx.write(f.TREE);
+    const relink: WriteOp = {
+      kind: 'merge-filesystem',
+      directories: [],
+      files: [],
+      links: [
+        {
+          type: 'HAS_ENTRY',
+          fromLabel: 'DIRECTORY',
+          fromKey: 'pkg',
+          toLabel: 'FILE',
+          toKey: 'a.py',
+          properties: {},
+        },
+      ],
+      moves: [],
+      removals: [f.wp('gone.py')],
+    };
+    expect(await deltaOf(fx, () => fx.write(relink))).toBe(1);
+    const edges = (
+      await fx.raw.roQuery<{ n: number }>(
+        "MATCH (:DIRECTORY {path: 'pkg'})-[:HAS_ENTRY]->(:FILE {path: 'a.py'}) RETURN count(*) AS n",
+      )
+    ).data;
+    expect(edges).toEqual([{ n: 1 }]);
+    expect(inv28Breaches(fx.audit.log)).toEqual([]);
+  });
+
   it('mark-stale: +1 when it marks a FILE, 0 when it marks none', async () => {
     const fx = await fixture('write seq stale');
     await fx.write(f.TREE);

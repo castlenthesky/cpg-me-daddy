@@ -1012,6 +1012,22 @@ describe('plan(merge-filesystem)', () => {
     );
   });
 
+  // Post (sabotage): links are adds too. A composed statement whose only adds are links advances
+  // whatever its removal removed (INV-28), or a new HAS_ENTRY beside a removal of nothing is missed.
+  it('with removals and only links to add: the composed statement advances unconditionally', () => {
+    const plan = createCypherPlanner({ timeoutMs: 999 }).plan(
+      fsOp({
+        removals: [wp('gone.ts')],
+        links: [edge('HAS_ENTRY', 'DIRECTORY', 'lib', 'FILE', 'lib/a.ts')],
+      }),
+    );
+    expect(plan.statements).toHaveLength(1);
+    expect(plan.statements[0]?.cypher).toBe(
+      `${ENTRIES} UNWIND $links0 AS row ${composedLink('FILE')} WITH removed, count(*) AS _links0 ` +
+        removedRows(true),
+    );
+  });
+
   it('with removals that fit one chunk: ONE statement, the entries scope, every add, a row per path (decision 178)', () => {
     const removals = [wp('src/old.ts'), wp('lib')];
     const plan = createCypherPlanner({ timeoutMs: 999 }).plan(

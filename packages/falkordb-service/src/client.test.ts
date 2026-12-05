@@ -164,6 +164,14 @@ describe('FalkorClient over a driver', () => {
     expect((await client.query('X')).columns).toEqual([]);
   });
 
+  // Post (sabotage): the columns come from the reply's headers only, never guessed from row keys
+  // (which put an integer-like alias first). A reply that names none has none.
+  test('Timed.columns is never the row keys: rows without named columns give []', async () => {
+    const { client } = TestClient.make({ query: { data: [{ '1': 2, b: 1 }], metadata: [] } });
+    expect((await client.query('X')).columns).toEqual([]);
+    expect((await client.roQuery('X')).columns).toEqual([]);
+  });
+
   test('explain sends params as the CYPHER k=v prefix, and the bare text without params', async () => {
     const { client, calls } = TestClient.make({ explain: ['Results', 'Node By Label Scan'] });
     expect(await client.explain('MATCH (n:FILE {file: $file}) RETURN n', { file: 'a"b' })).toEqual([
