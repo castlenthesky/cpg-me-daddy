@@ -162,10 +162,20 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
         return { ...result.receipt, durationMs: Math.max(0, now() - start) };
       }
       if (op.kind === 'mark-stale') {
-        // SEAT: U7.1.1 part 2 (controller decision 264): markStaleFiles, then the record and the
-        // receipt its doc comment names.
-        markStaleFiles(cell.get(), op, (file) => codeTier.get(file));
-        throw storeError('WRITE_SHAPE_VIOLATION', 'SEAT: mark-stale lands with U7.1.1 part 2');
+        // REAL
+        const marked = markStaleFiles(cell.get(), op, (file) => codeTier.get(file));
+        for (const file of marked) {
+          codeTier.set(file, { seq: op.seq, revision_id: codeTier.get(file)?.revision_id });
+        }
+        if (marked.length > 0) highestSeq = Math.max(highestSeq, op.seq);
+        return {
+          applied: true,
+          nodesWritten: marked.length,
+          edgesWritten: 0,
+          nodesDeleted: 0,
+          statementCount: 1,
+          durationMs: Math.max(0, now() - start),
+        };
       }
       if (op.kind !== 'merge-filesystem') {
         // SEAT: merge-singleton (U5)

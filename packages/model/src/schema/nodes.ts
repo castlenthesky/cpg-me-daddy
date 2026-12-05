@@ -117,6 +117,13 @@ export const NODE_LABELS = [
           doc: 'With status error only: why the code tier wrote no code for the file, `<code>: <message>`, followed for a parser that could not load by `; remedy: <cpg doctor parser remedy>` (decisions 257, 258; C-STORE INV-26).',
         },
         {
+          name: 'stale_reason',
+          type: 'string',
+          cardinality: 'zeroOrOne',
+          golden: 'include',
+          doc: "With status stale only: the files whose saves left this file's answers possibly out of date, as FILE ids in code-unit order of their paths, joined by `, ` (controller decision 264; C-STORE INV-27).",
+        },
+        {
           name: 'version',
           type: 'int',
           cardinality: 'one',

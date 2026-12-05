@@ -460,6 +460,7 @@ function storedOutcomeMatches(
   const stored = graph
     .copies(makeNodeId({ form: 'file', path: file }))
     .find((node) => node.type === 'FILE');
+  if (stored?.data?.['status'] === 'stale') return false;
   if ((stored?.data?.['status'] === 'error') !== isErrorOp) return false;
   const storedReason = stored?.data?.['error_reason'];
   return (
@@ -693,6 +694,7 @@ export function writeFileOp(
       indexed_at: _indexedAt,
       loc: _loc,
       error_reason: _errorReason,
+      stale_reason: _staleReason,
       ...rest
     } = existingFile.data ?? {};
     staged.set(fileNodeId, {
@@ -705,7 +707,7 @@ export function writeFileOp(
       },
     });
   } else {
-    const { error_reason: _errorReason, ...rest } = fileNode.data ?? {};
+    const { error_reason: _errorReason, stale_reason: _staleReason, ...rest } = fileNode.data ?? {};
     staged.set(fileNodeId, {
       ...fileNode,
       data: { ...rest, status: 'ready', version: priorVersion + 1 },
@@ -777,10 +779,46 @@ export type MarkStaleOp = Extract<WriteOp, { readonly kind: 'mark-stale' }>;
  * `notApplied` and no `removedSymbolIds`, with no audit entry (nothing is deleted).
  */
 export function markStaleFiles(
-  _graph: IndexedGraph,
-  _op: MarkStaleOp,
-  _recordOf: (file: WorkspacePath) => CodeTierFile | undefined,
+  graph: IndexedGraph,
+  op: MarkStaleOp,
+  recordOf: (file: WorkspacePath) => CodeTierFile | undefined,
 ): readonly WorkspacePath[] {
-  // SEAT: U7.1.1 part 2 (controller decision 264)
-  throw storeError('WRITE_SHAPE_VIOLATION', 'SEAT: mark-stale lands with U7.1.1 part 2');
+  // REAL
+  if (!Number.isSafeInteger(op.seq) || op.seq < 0) {
+    throw storeError('WRITE_SHAPE_VIOLATION', `invalid seq: ${String(op.seq)}`);
+  }
+  const named = new Set<WorkspacePath>();
+  for (const entry of op.files) {
+    if (!isWorkspacePath(entry.file) || entry.file === WORKSPACE_ROOT) {
+      throw storeError('WRITE_SHAPE_VIOLATION', `invalid file path: ${String(entry.file)}`);
+    }
+    if (named.has(entry.file)) {
+      throw storeError('WRITE_SHAPE_VIOLATION', `mark-stale names ${entry.file} twice`);
+    }
+    named.add(entry.file);
+    if (typeof entry.stale_reason !== 'string' || entry.stale_reason === '') {
+      throw storeError(
+        'WRITE_SHAPE_VIOLATION',
+        `mark-stale for ${entry.file} needs a non-empty stale_reason`,
+      );
+    }
+  }
+
+  const marked: WorkspacePath[] = [];
+  for (const entry of op.files) {
+    const stored = graph
+      .copies(makeNodeId({ form: 'file', path: entry.file }))
+      .find((node) => node.type === 'FILE');
+    if (stored === undefined) continue;
+    const record = recordOf(entry.file);
+    if (record?.revision_id === undefined || record.seq >= op.seq) continue;
+    const status = stored.data?.['status'];
+    if (status !== 'ready' && status !== 'stale') continue;
+    graph.setNode({
+      ...stored,
+      data: { ...stored.data, status: 'stale', stale_reason: entry.stale_reason },
+    });
+    marked.push(entry.file);
+  }
+  return marked;
 }

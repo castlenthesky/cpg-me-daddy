@@ -393,10 +393,9 @@ export function resolutionHealth(
   record: ResolveRecord | undefined,
   latestCodeSeq: number,
   asOfSeq: number,
-  _stalePaths: readonly string[] = [],
+  stalePaths: readonly string[] = [],
 ): CheckResult {
-  // REAL, but for the stale-FILE rule: SEAT (decision 264, sprint 89b round two). verifyStore does
-  // not pass stalePaths yet.
+  // REAL
   const row = (
     state: CheckState,
     observed: number,
@@ -450,6 +449,14 @@ export function resolutionHealth(
 
   if (report.degradedBatches > 0 || summary.backend === 'degraded') {
     return row('fail', observed, distinctSorted(summary.degradedFiles), body);
+  }
+  if (stalePaths.length > 0) {
+    return row(
+      'stale',
+      observed,
+      stalePaths.toSorted(compareCodeUnits),
+      `${String(stalePaths.length)} file(s) stale until the drain resolves them; ${body}`,
+    );
   }
   if (latestCodeSeq > throughSeq) {
     const lag = `resolve pass through write seq ${String(throughSeq)} lags the store's write seq ${String(latestCodeSeq)}`;
@@ -611,7 +618,14 @@ export async function verifyStore(
   const identityCheck = identityInvariants(payload, asOfSeq);
   const idUniquenessCheck = idUniqueness(keyLists, asOfSeq);
   const revisionCheck = revisionReconciliation(walkResult.files, fileStates, staleNodes, asOfSeq);
-  const resolutionCheck = resolutionHealth(record, latestCodeSeq, asOfSeq);
+  const stalePaths: string[] = [];
+  for (const node of payload.nodes) {
+    if (node.type === 'FILE' && node.data?.['status'] === 'stale') {
+      const path = node.data['path'];
+      if (typeof path === 'string') stalePaths.push(path);
+    }
+  }
+  const resolutionCheck = resolutionHealth(record, latestCodeSeq, asOfSeq, stalePaths);
 
   const rawChecks: readonly CheckResult[] = [
     fsCheck,

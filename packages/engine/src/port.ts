@@ -106,6 +106,8 @@ export interface ResolvedConfig {
     readonly bulkThresholdFiles: Provenanced<number>;
     /** The drift crawl's interval (controller decision 78): default 300000; 0 turns it off. */
     readonly rescanIntervalMs: Provenanced<number>;
+    /** The per-save cascade budget in ms: default 1000; 0 marks every cascade file stale (decision 264). */
+    readonly cascadeBudgetMs: Provenanced<number>;
   };
   /**
    * `cpg analyze`'s rules (controller decision 157b). Each leaf carries its own provenance, so a

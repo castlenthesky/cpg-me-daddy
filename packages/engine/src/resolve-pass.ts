@@ -329,10 +329,6 @@ export async function runResolvePass(
   let recorder: ReadRecorder | undefined;
   let outcome: ResolvePassOutcome;
   try {
-    if (options.budget !== undefined || options.stale !== undefined) {
-      // SEAT: U7.1.1 part 2 (controller decision 264): step 4's `stale` and `budget` rules.
-      throw new Error('SEAT: the budget and the stale files land with U7.1.1 part 2');
-    }
     const heldPaths = new Set<WorkspacePath>();
     const sealed = sealExtractedFiles(
       files.map((file) => {
@@ -410,6 +406,8 @@ export async function runResolvePass(
     const batches: ResolveBatch[] = [];
     const dependents: WorkspacePath[] = [];
     const cascade: WorkspacePath[] = [];
+    const deferred: WorkspacePath[] = [];
+    const { budget } = options;
     /* oxlint-disable no-await-in-loop */
     for (const [path, file] of set.files) {
       const heldBatch = options.held?.get(path);
@@ -420,7 +418,22 @@ export async function runResolvePass(
         batch = await resolveWhole(path, file);
         cascade.push(path);
         dependents.push(path);
-      } else if (cascadeSet === undefined || cascadeSet.has(path)) {
+      } else if (
+        (cascadeSet === undefined || cascadeSet.has(path) || options.stale?.has(path) === true) &&
+        budget !== undefined &&
+        file.refSites.length > 0 &&
+        cascade.length >= budget.atLeast &&
+        budget.now() >= budget.deadline
+      ) {
+        deferred.push(path);
+        batchMap.set(path, heldBatch);
+        batches.push(heldBatch);
+        continue;
+      } else if (
+        cascadeSet === undefined ||
+        cascadeSet.has(path) ||
+        options.stale?.has(path) === true
+      ) {
         const fresh = await resolveWhole(path, file);
         cascade.push(path);
         if (sameBatch(fresh, heldBatch)) {
@@ -567,7 +580,7 @@ export async function runResolvePass(
 
     outcome = {
       kind: 'resolved',
-      deferred: [],
+      deferred,
       files: resolvedFiles,
       compact: compactFiles,
       batches: batchMap,

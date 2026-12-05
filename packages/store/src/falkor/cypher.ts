@@ -298,6 +298,7 @@ const REPLACE_OUTCOME =
   `WITH f, f.${FILE_CODE_SEQ} AS _cur, f.${FILE_CODE_SEQ} IS NOT NULL AND f.${FILE_CODE_SEQ} < $seq ` +
   `AND f.${FILE_CODE_REVISION} = $revision_id ` +
   "AND (coalesce(f.status, '') = 'error') = ($status = 'error') " +
+  "AND coalesce(f.status, '') <> 'stale' " +
   'AND (f.error_reason = $error_reason OR (f.error_reason IS NULL AND $error_reason IS NULL)) ' +
   `AS _cand ${RESOLVE_OUTPUT_SAME} ` +
   "WITH f, _cur, CASE WHEN f IS NULL THEN 'no-file' WHEN _cur >= $seq THEN 'stale-seq' " +
@@ -817,7 +818,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
         // status and version are the statement's own (a row's version would pin the bump).
         fileProps = {
           ...fileProps,
-          ...prune(row.properties, ['status', 'version', 'error_reason']),
+          ...prune(row.properties, ['status', 'version', 'error_reason', 'stale_reason']),
         };
       } else {
         throw storeError(
@@ -909,11 +910,14 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     params['fileProps'] = fileProps;
     params['revision_id'] = op.revision_id;
     parts.push(
-      'SET f += $fileProps, f.status = $status, f.error_reason = $error_reason, ' +
+      'SET f += $fileProps, f.status = $status, f.error_reason = $error_reason, f.stale_reason = null, ' +
         (errorRow === undefined
           ? ''
           : [...FILE_CODE_OWNED_PROPS]
-              .filter((p) => p !== 'status' && p !== 'version' && p !== 'error_reason')
+              .filter(
+                (p) =>
+                  p !== 'status' && p !== 'version' && p !== 'error_reason' && p !== 'stale_reason',
+              )
               .map((p) => `f.${p} = null, `)
               .join('')) +
         'f.version = coalesce(f.version, 0) + 1, ' +
@@ -1052,6 +1056,43 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     };
   }
 
+  function planMarkStale(op: Extract<WriteOp, { readonly kind: 'mark-stale' }>): WritePlan {
+    if (!validSeq(op.seq)) {
+      throw storeError('WRITE_SHAPE_VIOLATION', `invalid seq: ${String(op.seq)}`);
+    }
+    const named = new Set<string>();
+    for (const entry of op.files) {
+      if (!validFile(entry.file)) {
+        throw storeError('WRITE_SHAPE_VIOLATION', `invalid file path: ${String(entry.file)}`);
+      }
+      if (named.has(entry.file)) {
+        throw storeError('WRITE_SHAPE_VIOLATION', `mark-stale names ${entry.file} twice`);
+      }
+      named.add(entry.file);
+      if (typeof entry.stale_reason !== 'string' || entry.stale_reason === '') {
+        throw storeError(
+          'WRITE_SHAPE_VIOLATION',
+          `mark-stale for ${entry.file} needs a non-empty stale_reason`,
+        );
+      }
+    }
+    const cypher =
+      'UNWIND $files AS _row MATCH (f:FILE {path: _row.file}) ' +
+      `WHERE f.${FILE_CODE_REVISION} IS NOT NULL AND f.${FILE_CODE_SEQ} < $seq ` +
+      "AND f.status IN ['ready', 'stale'] " +
+      `SET f.status = 'stale', f.stale_reason = _row.stale_reason, f.${FILE_CODE_SEQ} = $seq ` +
+      'RETURN count(f) AS marked';
+    return {
+      statements: [
+        statement(cypher, {
+          seq: op.seq,
+          files: op.files.map((entry) => ({ file: entry.file, stale_reason: entry.stale_reason })),
+        }),
+      ],
+      destructive: undefined,
+    };
+  }
+
   return {
     plan(op: WriteOp): WritePlan {
       switch (op.kind) {
@@ -1064,8 +1105,8 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
         case 'merge-singleton':
           return planMergeSingleton(op.metadata);
         case 'mark-stale':
-          // SEAT: U7.1.1 part 2 (controller decision 264): the statement the header names.
-          throw storeError('WRITE_SHAPE_VIOLATION', 'SEAT: mark-stale lands with U7.1.1 part 2');
+          // REAL
+          return planMarkStale(op);
         default: {
           const kind: unknown = (op as { readonly kind?: unknown }).kind;
           throw storeError('WRITE_SHAPE_VIOLATION', `unknown write op kind: ${String(kind)}`);
