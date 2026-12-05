@@ -795,6 +795,30 @@ describe('post-implementation: an edge no execution takes', () => {
       ],
       expected: ['e: L2 -> L13'],
     },
+    {
+      title: "a handler reached by a name's own NameError still knows the name may be unbound",
+      source: [
+        'def f(c):',
+        '    if c:',
+        '        x = 1',
+        '    try:',
+        '        z = x',
+        '        x = 2',
+        '    except NameError:',
+        '        y = 1',
+        '    try:',
+        '        w = x',
+        '    except NameError:',
+        '        use(y)',
+      ],
+      expected: [
+        'c: param -> L2',
+        'x: L3 -> L5',
+        'x: L6 -> L10',
+        'y: L8 -> L12',
+        'y: L8 -> use(y)@L12',
+      ],
+    },
   ]);
 });
 

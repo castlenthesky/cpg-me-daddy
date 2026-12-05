@@ -1321,20 +1321,23 @@ describe('handlerName (L4b.1, controller decision 281)', () => {
   it('names each except clause by its as name, and nothing else', async () => {
     const got = await withTree(SOURCE, (root) => {
       const clauses: SyntaxNode[] = [];
+      const withItems: SyntaxNode[] = [];
       const stack = [root];
       for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
         if (node.type === 'except_clause') clauses.push(node);
+        // A with item's `value` is an as_pattern too: it is no except clause (sabotage gap).
+        if (node.type === 'with_item') withItems.push(node);
         stack.push(...node.namedChildren.toReversed());
       }
       const tries = root.namedChildren.filter((node) => node.type === 'try_statement');
       return {
         clauses: clauses.map((clause) => pythonFlow.handlerName(clause) ?? null),
-        others: [...tries, root].map((node) => pythonFlow.handlerName(node) ?? null),
+        others: [...tries, root, ...withItems].map((node) => pythonFlow.handlerName(node) ?? null),
       };
     });
     expect(got).toEqual({
       clauses: ['e', 'g', null, null, 'eg', null],
-      others: [null, null, null, null],
+      others: [null, null, null, null, null],
     });
   });
 });
