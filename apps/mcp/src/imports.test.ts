@@ -1234,3 +1234,16 @@ describe('imports: round two', () => {
     expect(env.partial).toBe(true);
   });
 });
+
+// Sabotage (sprint 90h, mutant #13): the column decides the order within a line even against the id
+// order: 'a' at column 10 after 'b' at column 9. Every earlier fixture had its ids in column order.
+describe('imports: sabotage follow-up', () => {
+  it('orders two IMPORTs on one line by column, numerically, before id', async () => {
+    const payload: GraphPayload = {
+      seq: -1,
+      nodes: [APP_FILE, at('a', '9:10-9:20'), at('b', '9:9-9:12')],
+      edges: [],
+    };
+    expect(idsOf(await imports(fixed(payload), { path: APP_PATH }))).toStrictEqual(['b', 'a']);
+  });
+});

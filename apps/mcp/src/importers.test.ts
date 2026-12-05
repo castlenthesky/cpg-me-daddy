@@ -1088,3 +1088,18 @@ describe('importers: round two', () => {
     expect(rowsOf(env)[0]).toMatchObject({ range: null, source_text: null });
   });
 });
+
+// Sabotage (sprint 90h, imports.ts mutant #13, compareRanges shared): within one file and line, the
+// column decides the order even against the id order.
+describe('importers: sabotage follow-up', () => {
+  it('orders two importers on one line by column, numerically, before id', async () => {
+    const nodes = [one('a', 'src/a.py', '9:10-9:20'), one('b', 'src/a.py', '9:9-9:12')];
+    const payload = over(
+      [fileNode('src/a.py'), ...nodes],
+      nodes.map((n) => importsEdge(n.id, 'sym:lib.f', 'resolved')),
+    );
+    expect(
+      rowsOf(await importers(fixed(payload), { path: LIB })).map((r) => r['import']),
+    ).toStrictEqual(['b', 'a']);
+  });
+});
