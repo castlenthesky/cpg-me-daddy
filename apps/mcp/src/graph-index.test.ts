@@ -445,8 +445,10 @@ const TREE: GraphPayload = {
 
 describe('indexOf: files (part 1b.2)', () => {
   it('keys every FILE with a string path by it, the first of two winning, each field by its rule', () => {
+    // Sprint 90g: id is the node's own, the first FILE's at T (not file:src/t.py#2's).
     expect(Object.fromEntries(indexOf(TREE).files)).toStrictEqual({
       [T]: {
+        id: 'file:src/t.py',
         path: T,
         language: 'python',
         status: 'ready',
@@ -456,6 +458,7 @@ describe('indexOf: files (part 1b.2)', () => {
         revision_id: 'RT',
       },
       'src/odd.py': {
+        id: 'file:src/odd.py',
         path: 'src/odd.py',
         language: null,
         status: null,
@@ -470,6 +473,7 @@ describe('indexOf: files (part 1b.2)', () => {
   it('gives the 1b.1 payload its two FILE entries', () => {
     expect(Object.fromEntries(indexOf(PAYLOAD).files)).toStrictEqual({
       [A]: {
+        id: 'file:src/a.py',
         path: A,
         language: null,
         status: 'ready',
@@ -479,6 +483,7 @@ describe('indexOf: files (part 1b.2)', () => {
         revision_id: 'R1',
       },
       [B]: {
+        id: 'file:src/b.ts',
         path: B,
         language: null,
         status: null,
@@ -598,7 +603,9 @@ describe('indexOf: error_reason and notReadyFiles (sprint 90e)', () => {
 
   it('keeps a FILE entry error_reason when it is a string, else null', () => {
     const files = indexOf(MIXED).files;
+    // Sprint 90g: the id is the first FILE node's at a.py, f1, never f13's, and not built from the path.
     expect(files.get('a.py')).toStrictEqual({
+      id: 'f1',
       path: 'a.py',
       language: 'python',
       status: 'error',

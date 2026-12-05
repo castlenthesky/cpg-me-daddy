@@ -21,15 +21,22 @@ watching it; falkor opens a read-only session on an index `cpg index` wrote. The
 that workspace, its config and the files a tool names inside it (never through a link), and sends
 nothing off the machine.
 
-Tools so far (U10.1 parts 1a, 1b.1, 1b.2 and 1c):
+Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c and 2a):
 
 - `graph_status`: the graph's state, store, engine and counts, and the files whose code failed to
   index, with why (`error_files`: the first 20 by path and the total). Call it first.
 - `find_symbol`: declarations by name (exact, ignoring case, prefix, substring) or exact fqn, with
   kind, exported_only and path filters. A name the graph does not declare gives no rows.
+- `symbol_details`: one declaration (named by its id or exact fqn, through re-exports) with every
+  property the graph holds for it, the declaration it sits in, its parameters in order and its
+  members (paged), and its file's freshness and status. When that file is out of date or not ready,
+  every node of the answer is stale and the answer is partial.
 - `file_outline`: one file's declarations in nesting order, each with its parent and depth, and
   whether the graph holds the bytes now on disk (`freshness`). For a file whose status is not ready
   (an error FILE says why in `error_reason`) the answer is partial, rows or none.
+- `list_files`: the files the graph holds, by path, each with its language, status, `error_reason`,
+  version and line count, filtered by path, language or status (`unparsed` and `not_ready` among
+  them). It reads every failed file, past `graph_status`'s first 20.
 - `wait_for_ready`: after editing files, waits until the graph holds what they contain now, or until
   `timeout_ms`; it says how each file stands.
 - `callers_of`: the call sites the graph resolves to a declaration (named by its id or exact fqn,
@@ -51,7 +58,8 @@ claimed).
 Every result is one JSON envelope with `status`, `partial`, `stale_nodes`, `truncated` and `cursor`.
 When the graph holds code files that are not ready, `find_symbol`, `callers_of` and `callees_of`
 may miss what those files hold: their answer is partial and carries `not_ready`, the count of such
-files and a pointer to `graph_status`, which lists them.
+files and a pointer to `graph_status`, which lists them. So does `symbol_details` when it finds no
+declaration for its target.
 An answer in rows is paged: at most `limit` rows and about 8,000 tokens a page. To continue, pass
 the `cursor` back with the same arguments; if the graph changed in between, the cursor is refused
 (`cursor-stale`) rather than continued on a different answer.

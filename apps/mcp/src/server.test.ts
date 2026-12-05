@@ -1,4 +1,4 @@
-// buildServer (U10.1.1, parts 1b.1, 1b.2 and 1c, C-MCP I-1, I-5, I-7, I-24): the static manifest,
+// buildServer (U10.1.1, parts 1b.1, 1b.2, 1c and 2a, C-MCP I-1, I-5, I-7, I-24): the static manifest,
 // the annotations, each tool's published input schema (C-MCP tools), one envelope per call, and the
 // cpg://schema resource, driven in-process by the SDK's own client over a linked in-memory pair.
 
@@ -98,10 +98,13 @@ describe('the manifest', () => {
       )
     ).listTools();
     expect(tools.map((t) => t.name)).toEqual(TOOLS.map((t) => t.name));
+    // U10.1.2's order (sprint 90g): symbol_details after find_symbol, list_files after file_outline.
     expect(tools.map((t) => t.name)).toEqual([
       'graph_status',
       'find_symbol',
+      'symbol_details',
       'file_outline',
+      'list_files',
       'callers_of',
       'callees_of',
       'wait_for_ready',
@@ -791,5 +794,191 @@ describe('the not-ready wording in the descriptions (sprint 90e)', () => {
     expect(described('graph_status')).toContain('not_ready_files');
     expect(described('file_outline')).toContain('error_reason');
     expect(described('file_outline')).toContain('partial');
+  });
+});
+
+// Sprint 90g (U10.1 part 2a, C-MCP I-28, I-29): symbol_details and list_files over MCP. The workspace
+// /ws does not exist on disk, so a.py is `deleted`: the graph holds it, the disk not, and every node of
+// a symbol_details answer on it is stale (I-28).
+describe('symbol_details and list_files over MCP (part 2a)', () => {
+  const PART2A: GraphPayload = {
+    seq: -1,
+    nodes: [
+      {
+        id: 'file:a.py',
+        type: 'FILE',
+        data: { path: 'a.py', language: 'python', status: 'ready', revision_id: 'R', version: 1 },
+      },
+      {
+        id: 'file:b.py',
+        type: 'FILE',
+        data: { path: 'b.py', language: 'python', status: 'error', error_reason: 'no-tree: x' },
+      },
+      { id: 'file:c.txt', type: 'FILE', data: { path: 'c.txt' } },
+      {
+        id: 'f',
+        type: 'METHOD',
+        data: {
+          name: 'f',
+          kind: 'function',
+          file: 'a.py',
+          revision_id: 'R',
+          status: 'ready',
+          range: '1:0-2:0',
+        },
+      },
+      {
+        id: 'p',
+        type: 'PARAM',
+        data: { name: 'x', ordinal: 0, file: 'a.py', revision_id: 'R', range: '1:6-1:7' },
+      },
+    ],
+    edges: [{ source: 'f', target: 'p', type: 'HAS_PARAM' }],
+  };
+
+  it('publishes symbol_details input schema: target required, the bounds', async () => {
+    const schema = await schemaOf('symbol_details');
+    expect(schema?.required).toEqual(['target']);
+    expect(schema?.properties).toMatchObject({
+      target: { type: 'string', minLength: 1, maxLength: 4096 },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+      cursor: { type: 'string', minLength: 1 },
+    });
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual(['cursor', 'limit', 'target']);
+  });
+
+  it('publishes list_files input schema: nothing required, the bounds and the status values', async () => {
+    const schema = await schemaOf('list_files');
+    expect(schema?.required ?? []).toEqual([]);
+    expect(schema?.properties).toMatchObject({
+      path: { type: 'string', minLength: 1, maxLength: 4096 },
+      language: { type: 'string', minLength: 1, maxLength: 200 },
+      status: { enum: ['ready', 'indexing', 'stale', 'error', 'unparsed', 'not_ready'] },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+      cursor: { type: 'string', minLength: 1 },
+    });
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual([
+      'cursor',
+      'language',
+      'limit',
+      'path',
+      'status',
+    ]);
+  });
+
+  it('answers symbol_details over MCP, forwarding the target', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(PART2A),
+      ),
+    );
+    const result = await client.callTool({ name: 'symbol_details', arguments: { target: 'f' } });
+    expect(result.isError).toBeUndefined();
+    expect(envelopeOf(result)).toMatchObject({
+      status: 'ready',
+      partial: true,
+      stale_nodes: ['f', 'p'],
+      result: {
+        target: { id: 'f', name: 'f', kind: 'function', fqn: null, file: 'a.py' },
+        declaration: { id: 'f', parent: null },
+        freshness: 'deleted',
+        parameters: [{ id: 'p', name: 'x', ordinal: 0, stale: false }],
+        total: 0,
+        rows: [],
+      },
+    });
+  });
+
+  it('answers list_files over MCP, forwarding the filters, limit and the cursor', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(PART2A),
+      ),
+    );
+    const first = envelopeOf(
+      await client.callTool({ name: 'list_files', arguments: { language: 'python', limit: 1 } }),
+    );
+    expect(first).toMatchObject({
+      status: 'ready',
+      partial: false,
+      truncated: true,
+      result: { total: 2, offset: 0, rows: [{ id: 'file:a.py', path: 'a.py' }] },
+    });
+    const cursor = isRecord(first) ? first['cursor'] : null;
+    const second = envelopeOf(
+      await client.callTool({ name: 'list_files', arguments: { language: 'python', cursor } }),
+    );
+    expect(second).toMatchObject({
+      truncated: false,
+      cursor: null,
+      result: {
+        offset: 1,
+        rows: [{ id: 'file:b.py', path: 'b.py', status: 'error', error_reason: 'no-tree: x' }],
+      },
+    });
+    const errors = envelopeOf(
+      await client.callTool({ name: 'list_files', arguments: { status: 'error' } }),
+    );
+    expect(errors).toMatchObject({ result: { total: 1, rows: [{ path: 'b.py' }] } });
+  });
+
+  it.each([
+    ['symbol_details', 'no target', {}],
+    ['symbol_details', 'an empty target', { target: '' }],
+    ['symbol_details', 'a target over 4096', { target: 'a'.repeat(4097) }],
+    ['symbol_details', 'limit 0', { target: 'f', limit: 0 }],
+    ['symbol_details', 'limit 501', { target: 'f', limit: 501 }],
+    ['symbol_details', 'a fractional limit', { target: 'f', limit: 1.5 }],
+    ['symbol_details', 'an empty cursor', { target: 'f', cursor: '' }],
+    ['list_files', 'an empty path', { path: '' }],
+    ['list_files', 'a path over 4096', { path: 'a'.repeat(4097) }],
+    ['list_files', 'an empty language', { language: '' }],
+    ['list_files', 'a language over 200', { language: 'a'.repeat(201) }],
+    ['list_files', 'an unknown status', { status: 'broken' }],
+    ['list_files', 'limit 0', { limit: 0 }],
+    ['list_files', 'limit 501', { limit: 501 }],
+    ['list_files', 'an empty cursor', { cursor: '' }],
+  ])('%s refuses %s before any tool body runs (I-5 as amended)', async (name, _what, args) => {
+    let reads = 0;
+    let states = 0;
+    const client = await connected(
+      source(
+        () => {
+          states += 1;
+          return READY;
+        },
+        () => {
+          reads += 1;
+          return Promise.resolve(PART2A);
+        },
+      ),
+    );
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    expect(reads).toBe(0);
+    expect(states).toBe(0);
+  });
+
+  it('says in symbol_details what makes it partial, and when it carries not_ready', () => {
+    const text = described('symbol_details');
+    for (const word of [
+      'freshness',
+      'parameters',
+      'members',
+      'error_reason',
+      'partial',
+      'not_ready',
+    ]) {
+      expect(text).toContain(word);
+    }
+  });
+
+  it('names in list_files every status filter and error_reason', () => {
+    const text = described('list_files');
+    for (const word of ['error_reason', 'unparsed', 'not_ready', 'graph_status']) {
+      expect(text).toContain(word);
+    }
   });
 });

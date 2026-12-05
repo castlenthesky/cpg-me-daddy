@@ -1040,8 +1040,10 @@ contracts:
       graph_status's unparsed_files. Part 1c (sprint 90d): callers_of, callees_of, the call index, the
       cpg://schema resource (serialize.ts adapted). Sprint 90e: error FILEs and code FILEs that are not
       ready (graph_status's error_files and not_ready_files, file_outline's error_reason, the envelope's
-      not_ready; controller decisions 264 to 266). Part 2: symbol_details, list_files,
-      imports, impact_of_change, path_between, query_cypher, and the AM-3 analytics choice.
+      not_ready; controller decisions 264 to 266). Part 2a (sprint 90g): symbol_details, list_files,
+      readDisk's workspace-path refusal. Part 2 still to come: imports (after lane B's bound-name
+      carrier, controller decision 269), impact_of_change, path_between, query_cypher, and the AM-3
+      analytics choice.
     purpose: >
       Everything between an MCP host's stdio and the graph of one workspace. The server sees the graph
       only through CpgEngine (ND-1: the store is the shared surface; no daemon). Read-only toward any
@@ -1062,14 +1064,18 @@ contracts:
       export function tokensOf(value: unknown): number;   // ceil(JSON.stringify(value).length / 4): an estimate
       export function pageOf<R extends { id: string }>(rows: readonly R[], request: { tool: string; args: Record<string, string | number | boolean | null | undefined>; limit: number; budget?: number; cursor: string | undefined }): Page<R>;   // pure; a page or a cursor refusal
       export function indexOf(payload: GraphPayload): GraphIndex;   // { declarations, files, parents, notReadyFiles }; one per payload object
-      export interface FileEntry { path: string; language: string | null; status: string | null; error_reason: string | null /* sprint 90e */; version: number | null; loc: number | null; revision_id: string | null; }
+      export interface FileEntry { id: string /* sprint 90g: the FILE node's */; path: string; language: string | null; status: string | null; error_reason: string | null /* sprint 90e */; version: number | null; loc: number | null; revision_id: string | null; }
       export function fileNotReady(status: string | null, language: string | null): boolean;   // pure; a string status other than 'ready', or no status with a string language
       export function workspacePathOf(root: string, input: string): string | null;   // pure; null names nothing inside root
       export type DiskRead = { kind: 'file'; sha256: string } | { kind: 'missing' } | { kind: 'unreadable' };
-      export function readDisk(root: string, path: string): Promise<DiskRead>;   // never rejects; follows no link
+      export function readDisk(root: string, path: string): Promise<DiskRead>;   // never rejects; follows no link; a path that is not a workspace path (workspacePathOf(root, path) !== path) is unreadable before any disk access (sprint 90g)
       export type Freshness = 'fresh' | 'changed' | 'not-indexed' | 'deleted' | 'absent' | 'unreadable';
       export function freshnessOf(disk: DiskRead, file: FileEntry | undefined): Freshness;   // pure
       export function fileOutline(source: GraphSource, args: { path: string; limit?: number; cursor?: string }): Promise<Envelope>;
+      export function compareSiblings(a: Declaration, b: Declaration): number;   // outline.ts: start line, start column (numeric; no parsable range last), then id
+      export function symbolDetails(source: GraphSource, args: { target: string; limit?: number; cursor?: string }): Promise<Envelope>;   // sprint 90g
+      export const FILE_STATUS_FILTERS = ['ready', 'indexing', 'stale', 'error', 'unparsed', 'not_ready'] as const;
+      export function listFiles(source: GraphSource, args: { path?: string; language?: string; status?: (typeof FILE_STATUS_FILTERS)[number]; limit?: number; cursor?: string }): Promise<Envelope>;   // sprint 90g
       export interface Clock { now(): number; sleep(ms: number): Promise<void>; }
       export function waitForReady(source: GraphSource, args: { paths?: readonly string[]; timeout_ms?: number }, clock?: Clock): Promise<Envelope>;
       export function findSymbol(source: GraphSource, args: { query: string; kind?: DeclarationKind; exported_only?: boolean; path?: string; limit?: number; cursor?: string }): Promise<Envelope>;
@@ -1112,12 +1118,18 @@ contracts:
       find_symbol { query: string 1-200; kind?: class | interface | enum | type_alias | protocol | dataclass | function | method | constructor | getter | setter | lambda_named | module | member; exported_only?: boolean; path?: string 1+ (a workspace file or directory); limit?: integer 1-100 (default 20); cursor?: string 1+ }
         -> { query, total, offset, rows: [{ id, name, kind, fqn, file, range, name_range, signature, exported, status, file_version, stale, match }] }
         Declarations are the graph's MODULE, TYPE_DECL, METHOD and MEMBER nodes. A row matches by name (exact, exact-ignoring-case, prefix, substring, ranked in that order) or by exact fqn; fqn is the DEFINES SYMBOL's, else null. stale_nodes: the page's stale rows. not_ready: I-27, whatever the path filter.
+      symbol_details { target: string 1-4096 (a declaration id, or an exact SYMBOL fqn); limit?: integer 1-500 (default 100); cursor?: string 1+ }
+        -> { target: { id, name, kind, fqn, file } | null, declaration: { id, name, kind, fqn, file, range, name_range, signature, exported, status, stale, parent: { id, name, kind, fqn } | null, properties } | null, file: { language, status, version, loc, error_reason } | null, freshness | null, parameters: [{ id, name, ordinal, type_text, default, range, stale }], total, offset, rows: [{ id, name, kind, fqn, range, name_range, signature, exported, status, stale }] }
+        resolveTarget's declaration (sprint 90g). properties: every property its node holds, keys in code-unit order. parameters: the PARAM nodes its HAS_PARAM edges reach, by ordinal then id. rows: its members, the declarations whose DECLARES parent it is, in compareSiblings order, paged. freshness and file as file_outline's. stale_nodes: every node of the answer when its file is not fresh or its FILE is not ready, else the stale ones. No declaration: no disk read, no rows, not_ready by I-27 (I-28).
       file_outline { path: string 1-4096 (a workspace path, or an absolute path inside the workspace); limit?: integer 1-500 (default 100); cursor?: string 1+ }
         -> { path, freshness, file: { language, status, version, loc, error_reason } | null, total, offset, rows: [{ id, name, kind, fqn, range, name_range, signature, exported, status, stale, parent, depth }] }
         The file's declarations in pre-order of their DECLARES tree, siblings by start position then id. freshness compares the disk's bytes with the graph's FILE (paths.ts). stale_nodes: every page row when freshness is not fresh or the FILE is not ready (I-26), else the page's stale rows.
       wait_for_ready { paths?: string 1-4096, 1-50 of them; timeout_ms?: integer 0-30000 (default 10000) }
         -> { ready, waited_ms, generation, error, files: [{ path, freshness }] | null }
         Ready when the state is ready and every named file is fresh or absent; it polls the source's status every 100 ms (memory) or 1000 ms (falkor) until then or the timeout. Not paged.
+      list_files { path?: string 1-4096 (a workspace file or directory); language?: string 1-200; status?: ready | indexing | stale | error | unparsed | not_ready; limit?: integer 1-500 (default 100); cursor?: string 1+ }
+        -> { total, offset, rows: [{ id, path, language, status, error_reason, version, loc }] }
+        The FILE nodes with a string path, the first at each path, by path in code-unit order (sprint 90g). path filters as find_symbol's; unparsed is I-21's rule, not_ready fileNotReady. stale_nodes is empty and no not_ready is added: it misses no file (I-29).
       callers_of { target: string 1-4096 (a declaration id, or an exact SYMBOL fqn, an external one included); limit?: integer 1-200 (default 50); cursor?: string 1+ }
         -> { target: { id, name, kind, fqn, file } | null, total, attributed, offset, rows: [{ id, file, range, callee_name, receiver_text, kind, args_count, status, stale, resolution, reason, attributed, via, caller: { id, name, kind, fqn } | null }] }
         Attributed rows first: the CALL sites with a CALLS edge whose SYMBOL is the target's or stands for it through ALIAS_OF (followAliases), with that edge's status and reason. Then, for a target declaration that is not a module, the CALL sites with no CALLS edge whose callee_name is its name, attributed false, with their resolution_status and resolution_reason: never counted as callers, listed so the answer's recall is visible. Each group by file, start position, id. stale_nodes: the page's stale rows. not_ready: I-27.
@@ -1145,7 +1157,7 @@ contracts:
       - { id: I-16, class: T, text: "find_symbol answers as the graph holds it: fqn only from the declaration's DEFINES SYMBOL (else null), staleness by 04-schema's reconciliation rule plus status, a name the graph does not declare is no row (total 0), and every row says how it matched; no graph open is graph-unavailable, never an empty answer" }
       - { id: I-17, class: C+T, text: "the declaration index is built once per payload object, so a memory store's tools build one per generation (sprint 90 stop-list item 4)" }
       - { id: I-18, class: T, text: "file_outline answers as the graph holds the file: every declaration of it once, in its DECLARES tree's pre-order, with the graph's own fields; a file the graph holds no FILE for is file null, never an error; a path outside the workspace is invalid-path before any read" }
-      - { id: I-19, class: T, text: "a file is fresh only when the graph's FILE revision_id equals the lowercase hex sha256 of the bytes on disk now (04-schema FILE.revision_id); the server reads only inside the workspace root, follows no link and reads no non-regular file, and what it cannot read is unreadable, never fresh (sprint 90b stop-list item 2)" }
+      - { id: I-19, class: T, text: "a file is fresh only when the graph's FILE revision_id equals the lowercase hex sha256 of the bytes on disk now (04-schema FILE.revision_id); the server reads only inside the workspace root, follows no link and reads no non-regular file, and what it cannot read is unreadable, never fresh (sprint 90b stop-list item 2); a path that is not already a workspace path is unreadable before any disk access, so a path the graph holds never reads outside the root (sprint 90g)" }
       - { id: I-20, class: T, text: "wait_for_ready says ready only when the state is ready and every named file is fresh or absent; otherwise it answers not ready at the timeout, or at once in the error state, with each file's freshness from its last check" }
       - { id: I-21, class: T, text: "graph_status counts unparsed_files, the FILE nodes with a string language and no string status, so an agent can see a code tier that was never written until the engine reports it (controller decision 254; sprint 90b stop-list item 3)" }
       - { id: I-22, class: T, text: "callers_of counts a call as a caller only through a CALLS edge whose SYMBOL is the target's, or stands for it through single-target ALIAS_OF links; an unanswered call (no CALLS edge) is listed apart, attributed false, with its resolution status and reason, and a call answered to another symbol is no row; a target the graph holds nothing for is target null and no row, never an error (I-11; controller rule for part 1c)" }
@@ -1154,11 +1166,13 @@ contracts:
       - { id: I-25, class: T, text: "graph_status lists the error FILEs (status 'error') in error_files with each one's path and error_reason, the first 20 by path in code-unit order with the total and truncated stated, and counts the not-ready code FILEs in counts.not_ready_files; unparsed_files keeps I-21's meaning, so an error FILE is never unparsed (04-schema FILE.error_reason; controller decisions 258, 264, 265)" }
       - { id: I-26, class: T, text: "file_outline on a code FILE that is not ready (fileNotReady: an error FILE, a FILE of any other status but ready, or an unparsed FILE) gives the FILE's status and error_reason and is partial, rows or none, so an empty outline never reads as a file that declares nothing; every page row is then a stale node. The envelope's status stays the graph's state, and no not_ready key is added: file names the cause. Other files never make it partial (controller decision 265; C-STORE INV-26)" }
       - { id: I-27, class: T, text: "find_symbol, callers_of and callees_of read the whole graph: over a graph holding a code FILE that is not ready, every answer of theirs (a null target and an empty answer included, never an error envelope) is partial and carries not_ready { code_files, see }, the count of such FILE nodes and NOT_READY_SEE, naming no path; a graph whose code FILEs are all ready leaves them whole, with no not_ready key (owner rule: an agent must never read a code-free or outdated part of the graph as ready; controller decision 266)" }
+      - { id: I-28, class: T, text: "symbol_details answers one declaration as the graph holds it, named by resolveTarget's rule (a declaration id, else an exact SYMBOL fqn through re-exports, never a name): its own fields and every property its node holds, its DECLARES parent, the PARAM nodes its HAS_PARAM edges reach, and its DECLARES children as members, with its file's freshness and FILE facts as file_outline gives them. Everything it holds lives in the declaration's file, so when that file is not fresh or its FILE is not ready every node of the answer is a stale node (partial), and no other file makes it partial. With no declaration it reads no disk and carries I-27's not_ready over a graph holding a code FILE that is not ready (sprint 90g)" }
+      - { id: I-29, class: T, text: "list_files lists the FILE nodes with a string path, the first at each path, by path in code-unit order, each with its own language, status, error_reason, version and loc, filtered by path, language and status (unparsed is I-21's rule, not_ready fileNotReady). A file keeps its FILE node whatever its code tier holds, so, like graph_status (I-25), the answer misses no file: stale_nodes is empty and it carries no not_ready (sprint 90g)" }
     may_not: [call process.exit outside main.ts's EOF deadline, write stdout outside the transport, take the workspace from cwd or env, write to a shared FalkorDB graph, start a daemon or attach to another process, report an answer the graph does not hold, read a file outside the workspace root]
     host_config: |
       Claude Code (the U10 human gate; documented here, never written into anyone's settings by a sprint):
         bun run build:native --if-missing    # the parser addon: without it no code tier is indexed
-        bunx tsc -b                          # builds apps/mcp/dist
+        bun run compile                      # builds apps/mcp/dist
         claude mcp add cpg -- node <checkout>/apps/mcp/dist/main.js --workspace <workspace>
       or a project .mcp.json:
         { "mcpServers": { "cpg": { "command": "node", "args": ["<checkout>/apps/mcp/dist/main.js", "--workspace", "<workspace>"] } } }

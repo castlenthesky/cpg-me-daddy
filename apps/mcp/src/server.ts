@@ -6,12 +6,14 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { graphStatus } from './answers';
 import { callersOf, calleesOf } from './callers';
+import { FILE_STATUS_FILTERS, listFiles } from './list-files';
 import { fileOutline } from './outline';
 import { waitForReady } from './ready';
 import { errorEnvelope } from './envelope';
 import { SCHEMA_URI, schemaText } from './schema';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
+import { symbolDetails } from './symbol-details';
 import { DECLARATION_KINDS, findSymbol } from './symbols';
 
 /** AM-3: never more than 12 tools (Cursor drops past ~40 across servers; OpenAI advises < 20). */
@@ -49,12 +51,36 @@ export const TOOLS = [
     }),
   },
   {
+    name: 'symbol_details',
+    title: 'Symbol details',
+    description:
+      "One declaration as the graph holds it: its kind, signature, range, fqn, status, every property the graph stores for it (docstring, async and so on) and the declaration it sits in; its parameters in order, for a function or method; and its members, for a class or module. It says whether the graph holds the bytes now on disk for its file (freshness) and gives that file's language, status and error_reason: when the file is out of date or not ready, every node of the answer is stale and the answer is partial. target is a declaration id (from find_symbol or file_outline) or an exact fqn. A target the graph holds no declaration for gives declaration null; then, when the graph holds code files that are not ready, the answer is partial and not_ready gives how many, since the declaration may be in one of them. Members are paged: to continue, pass the cursor back with the same target.",
+    inputSchema: z.object({
+      target: z.string().min(1).max(4096),
+      limit: z.number().int().min(1).max(500).optional(),
+      cursor: z.string().min(1).optional(),
+    }),
+  },
+  {
     name: 'file_outline',
     title: 'File outline',
     description:
       "The declarations of one file (its module, classes, interfaces, enums, type aliases, functions, methods and members) as the graph holds them, in nesting order: each row gives its parent, depth, kind, range, fqn, status and whether it is stale. The result says whether the graph holds the bytes now on disk (freshness: fresh, changed, not-indexed, deleted, absent or unreadable) and gives the file's language, status, version, line count and error_reason. A file whose status is error holds no code in the graph (error_reason says why), a file with a language and no status was never parsed, and a file of any other status but ready is out of date: for each the answer is partial, rows or none. path is a workspace path or an absolute path inside the workspace. Results are paged: to continue, pass the cursor back with the same path.",
     inputSchema: z.object({
       path: z.string().min(1).max(4096),
+      limit: z.number().int().min(1).max(500).optional(),
+      cursor: z.string().min(1).optional(),
+    }),
+  },
+  {
+    name: 'list_files',
+    title: 'List files',
+    description:
+      "The files the graph holds, by path, each with its language, status (ready, indexing, stale or error), error_reason (why a file's code failed to index), version and line count; a file with a language and no status was never parsed. Filter by path (a workspace file or directory), language, or status: ready, indexing, stale, error, unparsed, or not_ready for every code file that is not ready. Use it to read every failed file past graph_status's first 20. Results are paged: to continue, pass the cursor back with the same arguments.",
+    inputSchema: z.object({
+      path: z.string().min(1).max(4096).optional(),
+      language: z.string().min(1).max(200).optional(),
+      status: z.enum(FILE_STATUS_FILTERS).optional(),
       limit: z.number().int().min(1).max(500).optional(),
       cursor: z.string().min(1).optional(),
     }),
@@ -113,7 +139,9 @@ type Bodies = {
 const ANSWERS: Bodies = {
   graph_status: (source) => graphStatus(source),
   find_symbol: findSymbol,
+  symbol_details: symbolDetails,
   file_outline: fileOutline,
+  list_files: listFiles,
   callers_of: callersOf,
   callees_of: calleesOf,
   wait_for_ready: (source, args) => waitForReady(source, args),
@@ -153,7 +181,16 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       return toolResult(errorEnvelope(state, 'read-failed', messageOf(error)));
     }
   };
-  const [statusTool, findTool, outlineTool, callersTool, calleesTool, waitTool] = TOOLS;
+  const [
+    statusTool,
+    findTool,
+    detailsTool,
+    outlineTool,
+    filesTool,
+    callersTool,
+    calleesTool,
+    waitTool,
+  ] = TOOLS;
   server.registerTool(
     statusTool.name,
     {
@@ -175,6 +212,16 @@ export function buildServer(source: GraphSource, version: string): McpServer {
     (args) => guarded(() => ANSWERS.find_symbol(source, args)),
   );
   server.registerTool(
+    detailsTool.name,
+    {
+      title: detailsTool.title,
+      description: detailsTool.description,
+      inputSchema: detailsTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.symbol_details(source, args)),
+  );
+  server.registerTool(
     outlineTool.name,
     {
       title: outlineTool.title,
@@ -183,6 +230,16 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       annotations: ANNOTATIONS,
     },
     (args) => guarded(() => ANSWERS.file_outline(source, args)),
+  );
+  server.registerTool(
+    filesTool.name,
+    {
+      title: filesTool.title,
+      description: filesTool.description,
+      inputSchema: filesTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.list_files(source, args)),
   );
   server.registerTool(
     callersTool.name,

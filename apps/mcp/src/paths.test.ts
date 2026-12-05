@@ -17,6 +17,7 @@ const sha = (bytes: string | Uint8Array): string =>
   createHash('sha256').update(bytes).digest('hex');
 
 const entry = (revision_id: string | null): FileEntry => ({
+  id: 'file:src/a.py',
   path: 'src/a.py',
   language: 'python',
   status: 'ready',
@@ -145,6 +146,26 @@ describe('readDisk', () => {
 
   it('reads no directory', async () => {
     expect(await readDisk(root, 'src')).toStrictEqual({ kind: 'unreadable' });
+  });
+
+  // Sprint 90g, step 0: a path that is not already a workspace path is unreadable. Each names a real
+  // file the later steps would read: the first two top/outside.py, outside the root (node:path join
+  // folds '..' on both sides of step 2's comparison), the rest src/a.py by a path no FILE holds.
+  it.each([
+    ['../outside.py'],
+    ['src/../../outside.py'],
+    ['src/../src/a.py'],
+    ['./src/a.py'],
+    ['src//a.py'],
+    ['src/./a.py'],
+    ['src/a.py/'],
+  ])('is unreadable for %j, which is not a workspace path', async (path) => {
+    expect(await readDisk(root, path)).toStrictEqual({ kind: 'unreadable' });
+  });
+
+  it('is unreadable for an absolute path, inside the root or out', async () => {
+    expect(await readDisk(root, join(root, 'src', 'a.py'))).toStrictEqual({ kind: 'unreadable' });
+    expect(await readDisk(root, join(top, 'outside.py'))).toStrictEqual({ kind: 'unreadable' });
   });
 
   it('reads through a root that is itself reached by a link', async () => {

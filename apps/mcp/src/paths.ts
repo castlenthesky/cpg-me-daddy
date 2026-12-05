@@ -31,6 +31,11 @@ export type DiskRead =
 
 /**
  * Reads the file at workspace path `path` under `root` (absolute), in order:
+ * 0. `path` must already be a workspace path: workspacePathOf(root, path) equals it. Otherwise (a
+ *    leading '..', an absolute path, a '.' or '..' or empty segment, a NUL) it is `unreadable`, and
+ *    nothing is touched on disk. node:path join folds '..' on both sides of step 2's comparison, so
+ *    without this a path such as '../x' would pass it; a path the graph holds (sprint 90g:
+ *    symbol_details reads a declaration's `file`) must never read outside the workspace.
  * 1. realpath of `root` joined with `path`: ENOENT or ENOTDIR is `missing`; any other error is
  *    `unreadable`.
  * 2. When that realpath is not the realpath of `root` joined with `path`, a link is on the way: it is
@@ -42,6 +47,7 @@ export type DiskRead =
  */
 // REAL
 export async function readDisk(root: string, path: string): Promise<DiskRead> {
+  // SEAT: step 0, the workspace-path refusal
   const target = join(root, path);
   let real: string;
   try {
