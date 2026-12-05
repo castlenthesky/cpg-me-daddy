@@ -296,7 +296,10 @@ const RESOLVE_OUTPUT_SAME =
 const REPLACE_OUTCOME =
   'OPTIONAL MATCH (f:FILE {path: $file}) ' +
   `WITH f, f.${FILE_CODE_SEQ} AS _cur, f.${FILE_CODE_SEQ} IS NOT NULL AND f.${FILE_CODE_SEQ} < $seq ` +
-  `AND f.${FILE_CODE_REVISION} = $revision_id AS _cand ${RESOLVE_OUTPUT_SAME} ` +
+  `AND f.${FILE_CODE_REVISION} = $revision_id ` +
+  "AND (coalesce(f.status, '') = 'error') = ($status = 'error') " +
+  'AND (f.error_reason = $error_reason OR (f.error_reason IS NULL AND $error_reason IS NULL)) ' +
+  `AS _cand ${RESOLVE_OUTPUT_SAME} ` +
   "WITH f, _cur, CASE WHEN f IS NULL THEN 'no-file' WHEN _cur >= $seq THEN 'stale-seq' " +
   "WHEN _same THEN 'revision-unchanged' ELSE 'applied' END AS outcome " +
   `FOREACH (_x IN CASE WHEN outcome = 'revision-unchanged' THEN [f] ELSE [] END | SET _x.${FILE_CODE_SEQ} = $seq) ` +
@@ -368,6 +371,23 @@ function carrierParams(nodes: readonly NodeRow[]): unknown[] {
   return [...byKey].map(([id, carrier]) => ({ id, ...carrier }));
 }
 
+/** The FILE row of an ERROR replace-file (C-STORE INV-26): label FILE, key the file, status 'error'. */
+function errorRowOf(op: ReplaceFileOp): NodeRow | undefined {
+  return op.nodes.find(
+    (row) =>
+      row.label === 'FILE' &&
+      row.key === op.file &&
+      isPlainRecord(row.properties) &&
+      row.properties['status'] === 'error',
+  );
+}
+
+/** The error row's error_reason when it is a string, else null. */
+function errorReasonOf(row: NodeRow | undefined): string | null {
+  const reason = row?.properties['error_reason'];
+  return typeof reason === 'string' ? reason : null;
+}
+
 /** Parameter bag bound by the outcome head for a replace-file or delete-file op. */
 function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown> {
   return op.kind === 'replace-file'
@@ -377,6 +397,8 @@ function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown
         revision_id: op.revision_id,
         resolveEdges: resolveEdgeParams(op.edges),
         carriers: carrierParams(op.nodes),
+        status: errorRowOf(op) === undefined ? 'ready' : 'error',
+        error_reason: errorReasonOf(errorRowOf(op)),
       }
     : { file: op.file, seq: op.seq };
 }
@@ -391,7 +413,9 @@ function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown
  * One statement, readOnly false (a revision-unchanged answer advances the FILE's code seq,
  * decision 98), carrying `timeoutMs`. It reads the op only into parameters, so it never throws on
  * rows the planner refuses. Parameters: file and seq; for a replace-file also revision_id,
- * resolveEdges and carriers, the values plan() binds for the same op:
+ * resolveEdges, carriers, status and error_reason, the values plan() binds for the same op:
+ * - status: 'error' when the op is an error replace-file (its FILE row names status 'error'), else
+ *   'ready'; error_reason: that row's error_reason when it is a string, else null (INV-26);
  * - resolveEdges: the op's CALLS, IMPORTS and INHERITS_FROM rows merged per (fromKey, type,
  *   toLabel, toKey) in first-seen order, each { i (its index), from, type, label, key, keyProp
  *   (the label's declared key property, null for a label the schema lacks), props (the rows'
@@ -712,6 +736,24 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     }
     const file = op.file;
     const prefix = `${makeNodeId({ form: 'file', path: op.file })}:`;
+    const errorRow = errorRowOf(op);
+    if (errorRow !== undefined) {
+      const reason = errorRow.properties['error_reason'];
+      const extra = Object.keys(errorRow.properties).find(
+        (name) => name !== 'status' && name !== 'error_reason',
+      );
+      if (
+        op.nodes.length !== 1 ||
+        op.edges.length !== 0 ||
+        extra !== undefined ||
+        (reason !== undefined && reason !== null && typeof reason !== 'string')
+      ) {
+        throw storeError(
+          'WRITE_SHAPE_VIOLATION',
+          `an error replace-file for ${file} must be its FILE row alone, naming only status and error_reason (a string), and no edges`,
+        );
+      }
+    }
 
     // Rows: tokens, ownership (INV-10, INV-12, L-03), duplicates. FILE rows fold into the FILE SET.
     const seen = new Set<string>();
@@ -762,7 +804,10 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
           }
         }
         // status and version are the statement's own (a row's version would pin the bump).
-        fileProps = { ...fileProps, ...prune(row.properties, ['status', 'version']) };
+        fileProps = {
+          ...fileProps,
+          ...prune(row.properties, ['status', 'version', 'error_reason']),
+        };
       } else {
         throw storeError(
           'OWNERSHIP_VIOLATION',
@@ -851,10 +896,16 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     // FILE: the code-owned half, status, a read-modify-write version bump (never MERGE+SET pinned
     // at 1), and the code tier's record.
     params['fileProps'] = fileProps;
-    params['status'] = 'ready';
     params['revision_id'] = op.revision_id;
     parts.push(
-      'SET f += $fileProps, f.status = $status, f.version = coalesce(f.version, 0) + 1, ' +
+      'SET f += $fileProps, f.status = $status, f.error_reason = $error_reason, ' +
+        (errorRow === undefined
+          ? ''
+          : [...FILE_CODE_OWNED_PROPS]
+              .filter((p) => p !== 'status' && p !== 'version' && p !== 'error_reason')
+              .map((p) => `f.${p} = null, `)
+              .join('')) +
+        'f.version = coalesce(f.version, 0) + 1, ' +
         `f.${FILE_CODE_SEQ} = $seq, f.${FILE_CODE_REVISION} = $revision_id ` +
         `WITH f.version AS version${SWEPT} ${TALLY} ${OUTCOME_RETURN}`,
     );

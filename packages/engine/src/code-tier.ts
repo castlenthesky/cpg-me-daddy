@@ -120,8 +120,9 @@ export function failureWarnings(
   const out: string[] = [];
   for (const [key, group] of groups) {
     reported.add(key);
+    const remedy = isParserLoadFailure(group.code) ? `; remedy: ${PARSER_REMEDY}` : '';
     out.push(
-      `code tier: ${String(group.count)} ${group.language} file${group.count === 1 ? '' : 's'} at the FILE tier only (${group.code}): ${group.firstPath}: ${group.firstMessage}`,
+      `code tier: ${String(group.count)} ${group.language} file${group.count === 1 ? '' : 's'} at the FILE tier only (${group.code}): ${group.firstPath}: ${group.firstMessage}${remedy}`,
     );
   }
   return out;
@@ -240,24 +241,33 @@ export function createCodeTier(options: CodeTierOptions): CodeTier {
  */
 export const PARSER_REMEDY = `reinstall cpg: its native parser ships for ${Object.keys(NATIVE_ADDONS).join(' and ')} only`;
 
+const PARSER_LOAD_FAILURES: ReadonlySet<string> = new Set([
+  'runtime-unavailable',
+  'grammar-unavailable',
+  'grammar-rejected',
+  'abi-unreadable',
+  'abi-out-of-range',
+]);
+
 /**
  * Whether `code` says the parser itself could not load (decision 258.3): exactly
  * runtime-unavailable, grammar-unavailable, grammar-rejected, abi-unreadable and abi-out-of-range.
  * Every other code is false: a per-file ParseErrorCode (no-tree, unsupported-language, disposed), an
  * extractor's code, `truncated`, `internal` and the watch's `read-failed`.
  */
-export function isParserLoadFailure(_code: string): boolean {
-  // SEAT
-  throw new Error('SEAT: isParserLoadFailure (decision 258)');
+export function isParserLoadFailure(code: string): boolean {
+  // REAL
+  return PARSER_LOAD_FAILURES.has(code);
 }
 
 /**
  * The error_reason of a covered file the code tier did not extract (decision 258): `<code>:
  * <message>`, followed by `; remedy: <PARSER_REMEDY>` when `isParserLoadFailure(code)`.
  */
-export function errorReason(_code: string, _message: string): string {
-  // SEAT
-  throw new Error('SEAT: errorReason (decision 258)');
+export function errorReason(code: string, message: string): string {
+  // REAL
+  const base = `${code}: ${message}`;
+  return isParserLoadFailure(code) ? `${base}; remedy: ${PARSER_REMEDY}` : base;
 }
 
 /**
@@ -267,11 +277,18 @@ export function errorReason(_code: string, _message: string): string {
  * every call. The store removes the file's code and the FILE's other code-owned properties.
  */
 export function errorFileOp(
-  _file: WorkspacePath,
-  _revision_id: string,
-  _seq: number,
-  _error_reason: string,
+  file: WorkspacePath,
+  revision_id: string,
+  seq: number,
+  error_reason: string,
 ): ReplaceFileOp {
-  // SEAT
-  throw new Error('SEAT: errorFileOp (decision 258)');
+  // REAL
+  return {
+    kind: 'replace-file',
+    file,
+    seq,
+    revision_id,
+    nodes: [{ label: 'FILE', key: file, properties: { status: 'error', error_reason } }],
+    edges: [],
+  };
 }

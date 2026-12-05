@@ -30,6 +30,8 @@ import {
 } from '@cpg/watch';
 import {
   attachSourceFile,
+  errorFileOp,
+  errorReason,
   failureWarnings,
   type CodeTier,
   type CodeTierFailure,
@@ -953,6 +955,8 @@ export async function runWatch(
             /** Each code op's receipt's removedSymbolIds (BMO-147), for that op's delta. */
             const sweptBy = new Map<WriteOp, readonly string[]>();
             const deletedFiles: WorkspacePath[] = [];
+            /** Decisions 258, 259: the batch's covered files written as ERROR replace-files. */
+            const codeless: WorkspacePath[] = [];
             const failures: CodeTierFailure[] = [];
             const noModuleWarnings: string[] = [];
             const resolveWarnings: string[] = [];
@@ -1004,6 +1008,24 @@ export async function runWatch(
               if (stop !== undefined) return;
               addReceipt(await deps.write(fsOp));
 
+              /** Writes the file's error replace-file at once, recorded as an extracted write is. */
+              const writeCodeless = async (
+                entryChange: number,
+                path: WorkspacePath,
+                revisionId: string,
+                code: string,
+                message: string,
+              ): Promise<void> => {
+                const writeSeq = deps.nextWriteSeq();
+                const errOp = errorFileOp(path, revisionId, writeSeq, errorReason(code, message));
+                const receipt = await deps.write(errOp);
+                addReceipt(receipt);
+                sweptBy.set(errOp, receipt.removedSymbolIds ?? []);
+                lastCodeSeq = writeSeq;
+                replaceOps.set(entryChange, { op: errOp, ids: [] });
+                codeless.push(path);
+              };
+
               for (const entry of plan.replaces) {
                 if (stop !== undefined) return;
                 const change = batch.changes[entry.change];
@@ -1018,6 +1040,13 @@ export async function runWatch(
                     code: 'read-failed',
                     message: errorMessage(error),
                   });
+                  await writeCodeless(
+                    entry.change,
+                    change.path,
+                    change.revision_id,
+                    'read-failed',
+                    errorMessage(error),
+                  );
                   continue;
                 }
                 if (stop !== undefined) return;
@@ -1039,6 +1068,13 @@ export async function runWatch(
                     code: result.code,
                     message: result.message,
                   });
+                  await writeCodeless(
+                    entry.change,
+                    change.path,
+                    change.revision_id,
+                    result.code,
+                    result.message,
+                  );
                   continue;
                 }
                 extracted.push({ change: entry.change, path: change.path, file: result.file });
@@ -1085,9 +1121,14 @@ export async function runWatch(
                 configWarnings = tsProjectWarnings(batchTsProject);
               }
 
-              if (deletedFiles.length > 0 || extracted.length > 0 || changedConfig) {
+              if (
+                deletedFiles.length > 0 ||
+                codeless.length > 0 ||
+                extracted.length > 0 ||
+                changedConfig
+              ) {
                 const files = new Map<WorkspacePath, ExtractedFile | HeldFile>(heldFiles);
-                for (const file of deletedFiles) {
+                for (const file of [...deletedFiles, ...codeless]) {
                   files.delete(file);
                 }
                 const toResolve = new Set<WorkspacePath>();
@@ -1097,7 +1138,7 @@ export async function runWatch(
                 }
                 // U7.1.1: the HeldFile each deleted, then each extracted, path had before the batch.
                 const before = new Map<WorkspacePath, HeldFile | undefined>();
-                for (const file of deletedFiles) {
+                for (const file of [...deletedFiles, ...codeless]) {
                   before.set(file, heldFiles.get(file));
                 }
                 for (const entry of extracted) {
@@ -1174,7 +1215,7 @@ export async function runWatch(
             if (stop !== undefined) return;
 
             const advanceHeldCode = (): void => {
-              for (const file of deletedFiles) {
+              for (const file of [...deletedFiles, ...codeless]) {
                 heldCode.forget(file);
                 heldFiles.delete(file);
                 heldReads.forget(file);

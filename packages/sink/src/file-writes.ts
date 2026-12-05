@@ -4,7 +4,14 @@
 // REAL (BMO-153 part 1, controller decision 167): writeFileOp and sweepOrphanSymbols over the indexed
 // graph. The pure versions over a GraphPayload are the oracle in ../test/oracle/file-writes.ts.
 
-import type { EdgeTypeSpec, GraphEdge, GraphNode, NodeLabel, NodeLabelSpec } from '@cpg/model';
+import type {
+  EdgeTypeSpec,
+  GraphEdge,
+  GraphNode,
+  NodeLabel,
+  NodeLabelSpec,
+  WorkspacePath,
+} from '@cpg/model';
 import { EDGE_TYPES, isWorkspacePath, makeNodeId, NODE_LABELS, WORKSPACE_ROOT } from '@cpg/model';
 import type { AuditEntry, EdgeRow, NodeRow, Properties, WriteOp, WriteReceipt } from '@cpg/store';
 import { storeError } from '@cpg/store';
@@ -443,6 +450,23 @@ function planEdges(
   return planned;
 }
 
+/** Whether the stored FILE's status and error_reason are what the write would leave (INV-26). */
+function storedOutcomeMatches(
+  graph: IndexedGraph,
+  file: WorkspacePath,
+  isErrorOp: boolean,
+  opReason: string | undefined,
+): boolean {
+  const stored = graph
+    .copies(makeNodeId({ form: 'file', path: file }))
+    .find((node) => node.type === 'FILE');
+  if ((stored?.data?.['status'] === 'error') !== isErrorOp) return false;
+  const storedReason = stored?.data?.['error_reason'];
+  return (
+    (storedReason === undefined || storedReason === null ? undefined : storedReason) === opReason
+  );
+}
+
 /**
  * One replace-file or delete-file made to `graph` in place, given the file's record (`undefined`:
  * the code tier never wrote it, so its seq is -1). A throw is a StoreError, or the DataCloneError of
@@ -575,9 +599,17 @@ export function writeFileOp(
     };
   }
 
+  const errorRow = op.nodes.find(
+    (row) => row.label === 'FILE' && row.key === op.file && row.properties['status'] === 'error',
+  );
+  const isErrorOp = errorRow !== undefined;
+  const rawReason = errorRow?.properties['error_reason'];
+  const opReason = typeof rawReason === 'string' ? rawReason : undefined;
+
   if (
     record !== undefined &&
     record.revision_id === op.revision_id &&
+    storedOutcomeMatches(graph, op.file, isErrorOp, opReason) &&
     resolveOutputEqual(graph, op.file, op.edges, op.nodes)
   ) {
     return notAppliedResult(
@@ -590,6 +622,23 @@ export function writeFileOp(
   const existingFile = graph.copies(fileNodeId).find((node) => node.type === 'FILE');
   if (existingFile === undefined) {
     throw storeError('WRITE_SHAPE_VIOLATION', `no FILE node for ${op.file}`);
+  }
+
+  if (errorRow !== undefined) {
+    const extra = Object.keys(errorRow.properties).find(
+      (name) => name !== 'status' && name !== 'error_reason',
+    );
+    if (
+      op.nodes.length !== 1 ||
+      op.edges.length !== 0 ||
+      extra !== undefined ||
+      (rawReason !== undefined && rawReason !== null && typeof rawReason !== 'string')
+    ) {
+      throw storeError(
+        'WRITE_SHAPE_VIOLATION',
+        `an error replace-file for ${op.file} must be its FILE row alone, naming only status and error_reason (a string), and no edges`,
+      );
+    }
   }
 
   const validatedRows = validateRows(op.nodes, op.file, fileNodeId);
@@ -634,14 +683,30 @@ export function writeFileOp(
     if (kind === 'file') fileNode = nextNode;
   }
 
-  staged.set(fileNodeId, {
-    ...fileNode,
-    data: {
-      ...fileNode.data,
-      status: 'ready',
-      version: priorVersion + 1,
-    },
-  });
+  if (isErrorOp) {
+    const {
+      interface_hash: _interfaceHash,
+      indexed_at: _indexedAt,
+      loc: _loc,
+      error_reason: _errorReason,
+      ...rest
+    } = existingFile.data ?? {};
+    staged.set(fileNodeId, {
+      ...fileNode,
+      data: {
+        ...rest,
+        status: 'error',
+        version: priorVersion + 1,
+        ...(opReason !== undefined ? { error_reason: opReason } : {}),
+      },
+    });
+  } else {
+    const { error_reason: _errorReason, ...rest } = fileNode.data ?? {};
+    staged.set(fileNodeId, {
+      ...fileNode,
+      data: { ...rest, status: 'ready', version: priorVersion + 1 },
+    });
+  }
 
   const planned = planEdges(graph, owned, op.edges, held, opRowIds, fileNodeId);
 
