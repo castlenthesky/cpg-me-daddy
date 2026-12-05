@@ -190,6 +190,25 @@ const REMOVED_ROWS =
   'UNWIND removed AS _r RETURN _r.i AS removal, _r.path AS path, _r.subtree AS subtree, ' +
   '_r.deleted AS deleted ORDER BY removal';
 
+// Sprint 89e (C-STORE INV-28, controller decision 285): every write statement advances
+// META_DATA.write_seq by 1 inside itself when `cond` holds; the singleton is matched by its label
+// (it has no key) and the advance is skipped when there is none.
+const advance = (cond: string): string =>
+  'OPTIONAL MATCH (_meta:META_DATA) ' +
+  `FOREACH (_m IN CASE WHEN _meta IS NOT NULL AND (${cond}) THEN [_meta] ELSE [] END | ` +
+  'SET _m.write_seq = coalesce(_m.write_seq, 0) + 1)';
+/** The SET every advance carries; a statement carries it exactly once. */
+const ADVANCE_SET = 'SET _m.write_seq = coalesce(_m.write_seq, 0) + 1';
+/** A merge-filesystem add chunk's tail: it advances when its UNWIND had a row. */
+const CHUNK_ADVANCE = `WITH count(*) AS _n ${advance('_n > 0')}`;
+/** A removal statement's tail: it advances when it removed an entry, or always when it also adds. */
+const removedRows = (adds: boolean): string =>
+  'WITH removed, reduce(_s = 0, _r IN removed | _s + _r.deleted) AS _rm ' +
+  `${advance(adds ? 'true' : '_rm > 0')} WITH removed ${REMOVED_ROWS}`;
+/** The outcome head's advance (revision-unchanged writes code_seq) and the planned statement's. */
+const OUTCOME_ADVANCE = advance("outcome = 'revision-unchanged'");
+const STATEMENT_ADVANCE = advance("written = 1 OR outcome = 'revision-unchanged'");
+
 const M1 = id('METHOD', 'foo');
 const M2 = id('METHOD', 'bar');
 
@@ -859,9 +878,20 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
       expect(cypher).toMatch(OUTCOME_RETURN);
       expect(cypher).not.toMatch(/DELETE/);
       expect(cypher).not.toContain(hostile);
-      const head = cypher.slice(0, cypher.lastIndexOf(' RETURN '));
-      // The planned statement opens with the same head, so the two answer alike.
-      expect(only(fileOp).cypher.startsWith(`${head} `)).toBe(true);
+      // Sprint 89e (INV-28): the head, then the advance (revision-unchanged wrote code_seq).
+      const tail = ` ${OUTCOME_ADVANCE} RETURN outcome, _cur AS storedSeq, 0 AS written`;
+      expect(cypher.endsWith(tail)).toBe(true);
+      const head = cypher.slice(0, cypher.length - tail.length);
+      // The planned statement opens with the same head, so the two answer alike, and ends in its
+      // own advance (an applied write, or revision-unchanged) before its one RETURN.
+      const planned = only(fileOp).cypher;
+      expect(planned.startsWith(`${head} `)).toBe(true);
+      expect(
+        planned.endsWith(
+          ` ${STATEMENT_ADVANCE} RETURN outcome, _cur AS storedSeq, written, removedSymbolIds, ` +
+            'sweepScaffoldNodes, sweepScaffoldEdges',
+        ),
+      ).toBe(true);
     }
   });
 });
@@ -893,10 +923,13 @@ function fsOp(parts: Partial<Extract<WriteOp, { kind: 'merge-filesystem' }>>): W
 }
 
 /** A chunked removal statement's text and params (decision 178). */
-const removing = (paths: readonly string[]): unknown[] => [`${ENTRIES} ${REMOVED_ROWS}`, { paths }];
+const removing = (paths: readonly string[]): unknown[] => [
+  `${ENTRIES} ${removedRows(false)}`,
+  { paths },
+];
 /** An add-only FILE statement for these basenames (fsFile rows). */
 const fileStatement = (names: readonly string[]): unknown[] => [
-  'UNWIND $rows AS row MERGE (n:FILE {path: row.key}) SET n += row.props',
+  `UNWIND $rows AS row MERGE (n:FILE {path: row.key}) SET n += row.props ${CHUNK_ADVANCE}`,
   { rows: names.map((name) => ({ key: name, props: { name, content_hash: 'abc' } })) },
 ];
 
@@ -922,12 +955,14 @@ describe('plan(merge-filesystem)', () => {
     );
     expect(plan.destructive).toBeUndefined();
     expect(plan.statements.map((s) => s.cypher)).toEqual([
-      'UNWIND $rows AS row MERGE (n:DIRECTORY {path: row.key}) SET n += row.props',
-      'UNWIND $rows AS row MERGE (n:FILE {path: row.key}) SET n += row.props',
+      `UNWIND $rows AS row MERGE (n:DIRECTORY {path: row.key}) SET n += row.props ${CHUNK_ADVANCE}`,
+      `UNWIND $rows AS row MERGE (n:FILE {path: row.key}) SET n += row.props ${CHUNK_ADVANCE}`,
       'UNWIND $rows AS row OPTIONAL MATCH (s:DIRECTORY {path: row.from}) WITH s, row ' +
-        'OPTIONAL MATCH (t:DIRECTORY {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props',
+        'OPTIONAL MATCH (t:DIRECTORY {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props ' +
+        CHUNK_ADVANCE,
       'UNWIND $rows AS row OPTIONAL MATCH (s:DIRECTORY {path: row.from}) WITH s, row ' +
-        'OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props',
+        'OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props ' +
+        CHUNK_ADVANCE,
     ]);
     expect(plan.statements[0]?.params).toEqual({
       rows: [
@@ -977,6 +1012,22 @@ describe('plan(merge-filesystem)', () => {
     );
   });
 
+  // Post (sabotage): links are adds too. A composed statement whose only adds are links advances
+  // whatever its removal removed (INV-28), or a new HAS_ENTRY beside a removal of nothing is missed.
+  it('with removals and only links to add: the composed statement advances unconditionally', () => {
+    const plan = createCypherPlanner({ timeoutMs: 999 }).plan(
+      fsOp({
+        removals: [wp('gone.ts')],
+        links: [edge('HAS_ENTRY', 'DIRECTORY', 'lib', 'FILE', 'lib/a.ts')],
+      }),
+    );
+    expect(plan.statements).toHaveLength(1);
+    expect(plan.statements[0]?.cypher).toBe(
+      `${ENTRIES} UNWIND $links0 AS row ${composedLink('FILE')} WITH removed, count(*) AS _links0 ` +
+        removedRows(true),
+    );
+  });
+
   it('with removals that fit one chunk: ONE statement, the entries scope, every add, a row per path (decision 178)', () => {
     const removals = [wp('src/old.ts'), wp('lib')];
     const plan = createCypherPlanner({ timeoutMs: 999 }).plan(
@@ -1003,7 +1054,7 @@ describe('plan(merge-filesystem)', () => {
           'WITH removed, count(*) AS _files ' +
           `UNWIND $links0 AS row ${link('DIRECTORY')} WITH removed, count(*) AS _links0 ` +
           `UNWIND $links1 AS row ${link('FILE')} WITH removed, count(*) AS _links1 ` +
-          REMOVED_ROWS,
+          removedRows(true),
         params: {
           paths: ['src/old.ts', 'lib'],
           directories: [
@@ -1027,13 +1078,13 @@ describe('plan(merge-filesystem)', () => {
     const planner = createCypherPlanner();
     const removalsOnly = planner.plan(fsOp({ removals: [wp('a.ts')] }));
     expect(removalsOnly.statements.map((s) => [s.cypher, s.params])).toEqual([
-      [`${ENTRIES} ${REMOVED_ROWS}`, { paths: ['a.ts'] }],
+      [`${ENTRIES} ${removedRows(false)}`, { paths: ['a.ts'] }],
     ]);
     const withFile = planner.plan(fsOp({ removals: [wp('a.ts')], files: [fsFile('b.ts')] }));
     expect(withFile.statements.map((s) => [s.cypher, s.params])).toEqual([
       [
         `${ENTRIES} UNWIND $files AS row MERGE (n:FILE {path: row.key}) SET n += row.props ` +
-          `WITH removed, count(*) AS _files ${REMOVED_ROWS}`,
+          `WITH removed, count(*) AS _files ${removedRows(true)}`,
         { paths: ['a.ts'], files: [{ key: 'b.ts', props: { name: 'b.ts', content_hash: 'abc' } }] },
       ],
     ]);
@@ -1050,12 +1101,13 @@ describe('plan(merge-filesystem)', () => {
       links: [edge('HAS_ENTRY', 'DIRECTORY', 'd', 'FILE', 'f0.ts')],
     });
     const dirStatement = [
-      'UNWIND $rows AS row MERGE (n:DIRECTORY {path: row.key}) SET n += row.props',
+      `UNWIND $rows AS row MERGE (n:DIRECTORY {path: row.key}) SET n += row.props ${CHUNK_ADVANCE}`,
       { rows: [{ key: 'd', props: { name: 'd' } }] },
     ];
     const linkStatement = [
       'UNWIND $rows AS row OPTIONAL MATCH (s:DIRECTORY {path: row.from}) WITH s, row ' +
-        'OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props',
+        'OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:HAS_ENTRY]->(t) SET r += row.props ' +
+        CHUNK_ADVANCE,
       { rows: [{ from: 'd', to: 'f0.ts', props: {} }] },
     ];
     const shape = (chunk: number): unknown[] =>
@@ -1108,8 +1160,18 @@ describe('plan(merge-singleton)', () => {
       kind: 'merge-singleton',
       metadata: { schema_version: 3, engine_version: null, overlays: ['x'] },
     });
-    expect(stmt.cypher).toBe('MERGE (m:META_DATA) SET m += $metadata');
+    // Sprint 89e (INV-28): the same statement advances write_seq.
+    expect(stmt.cypher).toBe(
+      'MERGE (m:META_DATA) SET m += $metadata, m.write_seq = coalesce(m.write_seq, 0) + 1',
+    );
     expect(stmt.params).toEqual({ metadata: { schema_version: 3, overlays: ['x'] } });
+  });
+
+  it('a write_seq key is WRITE_SHAPE_VIOLATION, whatever its value: no caller sets or rewinds the counter (INV-28)', () => {
+    for (const value of [0, -1, 7, null, 'x']) {
+      const op: WriteOp = { kind: 'merge-singleton', metadata: { overlays: [], write_seq: value } };
+      expect(codeOf(() => createCypherPlanner().plan(op))).toBe('WRITE_SHAPE_VIOLATION');
+    }
   });
 
   it('a non-object metadata is WRITE_SHAPE_VIOLATION', () => {
@@ -1141,5 +1203,77 @@ describe('createCypherPlanner', () => {
   it('an unknown op kind is WRITE_SHAPE_VIOLATION', () => {
     const op = illTyped<WriteOp>({ kind: 'drop-everything' });
     expect(codeOf(() => createCypherPlanner().plan(op))).toBe('WRITE_SHAPE_VIOLATION');
+  });
+});
+
+// Sprint 89e (C-STORE INV-28, controller decision 285): a statement shape that forgot the advance
+// would write without moving write_seq. Every statement plan() and planFileOutcome emit, for every
+// write op kind, advances it exactly once, inside itself (never a statement of its own).
+/** How often `part` occurs in `text`. */
+const occurrences = (text: string, part: string): number => text.split(part).length - 1;
+
+describe('META_DATA.write_seq: every planned statement advances it, once (INV-28)', () => {
+  const C1 = id('CALL', 'c1');
+  const ops: readonly [string, WriteOp][] = [
+    ['replace-file', replace([row('CALL', C1)])],
+    ['delete-file', { kind: 'delete-file', file: FILE, seq: 3 }],
+    ['merge-filesystem adds', fsOp({ directories: [dir('src')], files: [fsFile('src/a.ts')] })],
+    ['merge-filesystem removals', fsOp({ removals: [wp('src/old.ts')] })],
+    [
+      'merge-filesystem removals and adds',
+      fsOp({ removals: [wp('src/old.ts')], files: [fsFile('src/b.ts')] }),
+    ],
+    [
+      'mark-stale',
+      { kind: 'mark-stale', seq: 4, files: [{ file: FILE, stale_reason: 'cascade-budget' }] },
+    ],
+  ];
+  for (const [name, op] of ops) {
+    it(`${name}: each statement carries one advance`, () => {
+      const plan = createCypherPlanner({ filesystemChunkRows: 1 }).plan(op);
+      expect(plan.statements.length).toBeGreaterThan(0);
+      for (const stmt of plan.statements) expect(occurrences(stmt.cypher, ADVANCE_SET)).toBe(1);
+    });
+  }
+
+  it('merge-filesystem in chunks: every chunk statement, removals, nodes and links, advances', () => {
+    const plan = createCypherPlanner({ filesystemChunkRows: 1 }).plan(
+      fsOp({
+        removals: [wp('x.ts'), wp('y.ts')],
+        directories: [dir('src'), dir('lib')],
+        files: [fsFile('src/a.ts'), fsFile('lib/b.ts')],
+        links: [
+          edge('HAS_ENTRY', 'DIRECTORY', 'src', 'FILE', 'src/a.ts'),
+          edge('HAS_ENTRY', 'DIRECTORY', 'lib', 'FILE', 'lib/b.ts'),
+        ],
+      }),
+    );
+    expect(plan.statements).toHaveLength(8);
+    for (const stmt of plan.statements) expect(occurrences(stmt.cypher, ADVANCE_SET)).toBe(1);
+  });
+
+  it('mark-stale advances only when it marked a FILE, after counting them', () => {
+    const stmt = only({
+      kind: 'mark-stale',
+      seq: 4,
+      files: [{ file: FILE, stale_reason: 'cascade-budget' }],
+    });
+    expect(
+      stmt.cypher.endsWith(`WITH count(f) AS marked ${advance('marked > 0')} RETURN marked`),
+    ).toBe(true);
+  });
+
+  it('planFileOutcome, for a replace-file and a delete-file, carries one advance', () => {
+    for (const op of [
+      replace([row('CALL', C1)]),
+      { kind: 'delete-file', file: FILE, seq: 3 } satisfies WriteOp,
+    ] as const) {
+      expect(occurrences(planFileOutcome(op, 1).cypher, ADVANCE_SET)).toBe(1);
+    }
+  });
+
+  it('merge-singleton advances in its own SET', () => {
+    const stmt = only({ kind: 'merge-singleton', metadata: { overlays: [] } });
+    expect(occurrences(stmt.cypher, 'm.write_seq = coalesce(m.write_seq, 0) + 1')).toBe(1);
   });
 });

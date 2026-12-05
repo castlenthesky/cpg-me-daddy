@@ -78,6 +78,7 @@ function timed<T>(reply: Reply): Timed<T> {
     wallMs: 0,
     serverMs: 0,
     meta: reply.meta ?? [],
+    columns: reply.columns ?? [],
   };
 }
 

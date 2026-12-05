@@ -51,9 +51,10 @@ export const CPG_SCHEMA = {
    * 270 Q4, 272, 273): every TYPE_DECL carries base_names and bases_complete, and the resolve pass
    * writes the four base lists and IMPORT.target_symbol. Version 10 (L4b.2, controller decision
    * 281): the extractor writes statement-level REACHING_DEF and the sparse rule changes (Q-B (b),
-   * Q-C).
+   * Q-C). Version 11 (sprint 89e, decisions 284, 285): META_DATA.write_seq, the graph-wide write
+   * counter.
    */
-  version: 10,
+  version: 11,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

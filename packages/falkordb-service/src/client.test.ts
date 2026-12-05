@@ -60,7 +60,7 @@ describe('now', () => {
 type Call = readonly [string, ...unknown[]];
 
 interface FakeReplies {
-  readonly query?: { data?: unknown[]; metadata: string[] };
+  readonly query?: { data?: unknown[]; metadata: string[]; columns?: string[] };
   readonly explain?: unknown;
   readonly graphs?: string[];
   readonly raw?: unknown;
@@ -142,6 +142,34 @@ describe('FalkorClient over a driver', () => {
     const r = await client.roQuery('X');
     expect(r.serverMs).toBeNaN();
     expect(r.data).toEqual([]);
+  });
+
+  // Sprint 89e (controller decision 285): the reply's header names, in the server's order.
+  test('Timed.columns is the reply header order, on GRAPH.QUERY and GRAPH.RO_QUERY', async () => {
+    const reply = { data: [{ '1': 2, b: 1, a: 3 }], metadata: [], columns: ['b', '1', 'a'] };
+    const { client } = TestClient.make({ query: reply });
+    expect((await client.query('X')).columns).toEqual(['b', '1', 'a']);
+    expect((await client.roQuery('X')).columns).toEqual(['b', '1', 'a']);
+  });
+
+  test('Timed.columns names the columns of a reply with no rows', async () => {
+    const { client } = TestClient.make({ query: { data: [], metadata: [], columns: ['n', 'm'] } });
+    const r = await client.roQuery('X');
+    expect(r.data).toEqual([]);
+    expect(r.columns).toEqual(['n', 'm']);
+  });
+
+  test('Timed.columns is [] for a reply that carries no result set', async () => {
+    const { client } = TestClient.make({ query: { metadata: ['Properties set: 1'] } });
+    expect((await client.query('X')).columns).toEqual([]);
+  });
+
+  // Post (sabotage): the columns come from the reply's headers only, never guessed from row keys
+  // (which put an integer-like alias first). A reply that names none has none.
+  test('Timed.columns is never the row keys: rows without named columns give []', async () => {
+    const { client } = TestClient.make({ query: { data: [{ '1': 2, b: 1 }], metadata: [] } });
+    expect((await client.query('X')).columns).toEqual([]);
+    expect((await client.roQuery('X')).columns).toEqual([]);
   });
 
   test('explain sends params as the CYPHER k=v prefix, and the bare text without params', async () => {
@@ -651,6 +679,63 @@ function roomyTimeouts(port: number, writeSocketTimeoutMs = 2_000): FalkorConnec
 }
 
 describe('FalkorClient.connect (real driver, RESP fake)', () => {
+  // Post (gate): the header recorder runs through the real driver without a FalkorDB, on a compact
+  // result set as FalkorDB sends it: headers as [column type, name], each value as [value type, v]
+  // (1 a scalar column; 3 an integer). Two replies in flight each keep their own names.
+  test("Timed.columns comes from the reply's headers through the real driver, in their order", async () => {
+    const exec = 'Query internal execution time: 1 milliseconds';
+    const fake = await startRespFake((args) => {
+      const cmd = args[0]?.toUpperCase();
+      if (cmd === 'INFO') return 'redis_mode:standalone\r\n';
+      if (cmd === 'GRAPH.RO_QUERY' && args[2] === 'R1') {
+        return [
+          [
+            [1, 'b'],
+            [1, '1'],
+            [1, 'a'],
+          ],
+          [
+            [
+              [3, 1],
+              [3, 2],
+              [3, 3],
+            ],
+          ],
+          [exec],
+        ];
+      }
+      if (cmd === 'GRAPH.RO_QUERY' && args[2] === 'R2')
+        return [
+          [
+            [1, 'q'],
+            [1, '7'],
+          ],
+          [],
+          [exec],
+        ];
+      if (cmd === 'GRAPH.QUERY') return [[exec]];
+      if (cmd === 'GRAPH.CONFIG') return [['TIMEOUT_DEFAULT', 30000]];
+      return { status: 'OK' };
+    });
+    const client = await FalkorClient.connect({
+      host: '127.0.0.1',
+      port: fake.port,
+      graph: 'g',
+      queryTimeoutMs: 250,
+      writeSocketTimeoutMs: 500,
+    });
+    try {
+      const [first, second] = await Promise.all([client.roQuery('R1'), client.roQuery('R2')]);
+      expect(first.columns).toEqual(['b', '1', 'a']);
+      expect(first.data).toEqual([{ b: 1, '1': 2, a: 3 }]);
+      expect(second.columns).toEqual(['q', '7']);
+      expect(second.data).toEqual([]);
+      expect((await client.query('CREATE ()')).columns).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+
   test('sends GRAPH.QUERY / GRAPH.RO_QUERY with the trailing TIMEOUT argument', async () => {
     const exec = 'Query internal execution time: 1.5 milliseconds';
     const fake = await startRespFake((args) => {

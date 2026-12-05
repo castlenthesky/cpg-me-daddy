@@ -23,6 +23,8 @@ interface MetaRow {
   schema_version: number | null;
   /** L2d (decision 256): the optional tiers the graph holds; absent or null on a pre-L2d graph. */
   tiers?: readonly string[] | null;
+  /** Sprint 89e (INV-28): the graph-wide write counter; absent on a graph before it. */
+  write_seq?: number;
 }
 interface State {
   indexRows: IndexRow[];
@@ -64,7 +66,7 @@ const CONSTRAINT_ARGS = [
 
 function timed<T>(data: readonly unknown[]): Timed<T> {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-only fake: each caller names the row shape.
-  return { data: data as T[], wallMs: 0, serverMs: 0, meta: [] };
+  return { data: data as T[], wallMs: 0, serverMs: 0, meta: [], columns: [] };
 }
 
 /** db.indexes() as FalkorDB returns it for a bootstrapped graph: ONE merged row per label. */
@@ -354,6 +356,73 @@ describe('bootstrapSchema: constraint', () => {
     const report = await bootstrapSchema(client, { sleep });
     expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
     expect(calls.filter((c) => c.kind === 'raw')).toHaveLength(1);
+  });
+});
+
+// Sprint 89e (C-STORE INV-28, controller decision 285): META_DATA.write_seq is created with the
+// singleton, as a parameter: 0 for a new graph; on a rebuild, the value the dropped graph's META_DATA
+// held + 1, read before the drop, so the counter never goes back; 0 when that META_DATA held none.
+/** The bootstrap's one META_DATA write. */
+function onlyMetaWrite(calls: readonly Call[]): Extract<Call, { kind: 'query' | 'roQuery' }> {
+  const meta = calls.find((c) => c.kind === 'query' && c.cypher.includes('META_DATA'));
+  if (meta?.kind !== 'query') throw new Error('no META_DATA write');
+  return meta;
+}
+
+describe('bootstrapSchema: META_DATA.write_seq (INV-28)', () => {
+  it('a new graph: the MERGE sets write_seq from the parameter writeSeq 0, never a literal', async () => {
+    const state = bootstrappedState();
+    state.metaRows = [];
+    const { client, calls, sleep } = fakeClient(state);
+    await bootstrapSchema(client, { sleep });
+    const meta = onlyMetaWrite(calls);
+    expect(meta.cypher).toContain('m.write_seq = $writeSeq');
+    expect(meta.params?.writeSeq).toBe(0);
+  });
+
+  it('a rebuild carries the dropped graph write_seq + 1, read before the drop', async () => {
+    const state = bootstrappedState(CPG_SCHEMA.version - 1);
+    state.metaRows = [{ schema_version: CPG_SCHEMA.version - 1, tiers: ['cfg'], write_seq: 41 }];
+    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+    expect((await bootstrapSchema(client, { sleep })).schemaVersion.action).toBe('rebuilt');
+    const read = calls.findIndex((c) => c.kind === 'roQuery' && c.cypher.includes('META_DATA'));
+    const drop = calls.findIndex((c) => c.kind === 'dropGraph');
+    expect(read).toBeGreaterThanOrEqual(0);
+    expect(read).toBeLessThan(drop);
+    expect(onlyMetaWrite(calls).params?.writeSeq).toBe(42);
+  });
+
+  // Round two (review): a stored 0 is a value, not "none".
+  it('a rebuild of a graph whose write_seq is 0 carries 1', async () => {
+    const state = bootstrappedState(CPG_SCHEMA.version - 1);
+    state.metaRows = [{ schema_version: CPG_SCHEMA.version - 1, tiers: ['cfg'], write_seq: 0 }];
+    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+    expect((await bootstrapSchema(client, { sleep })).schemaVersion.action).toBe('rebuilt');
+    expect(onlyMetaWrite(calls).params?.writeSeq).toBe(1);
+  });
+
+  it('a rebuild of a tiers mismatch carries it too', async () => {
+    const state = bootstrappedState();
+    state.metaRows = [{ schema_version: CPG_SCHEMA.version, tiers: [], write_seq: 7 }];
+    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+    expect((await bootstrapSchema(client, { sleep })).schemaVersion.action).toBe('rebuilt');
+    expect(onlyMetaWrite(calls).params?.writeSeq).toBe(8);
+  });
+
+  it('a rebuild of a META_DATA with no write_seq (a graph before it) starts at 0', async () => {
+    const { client, calls, sleep } = fakeClient(bootstrappedState(CPG_SCHEMA.version - 1), {
+      seededStatus: 'OPERATIONAL',
+    });
+    expect((await bootstrapSchema(client, { sleep })).schemaVersion.action).toBe('rebuilt');
+    expect(onlyMetaWrite(calls).params?.writeSeq).toBe(0);
+  });
+
+  it('a matched graph writes no META_DATA, so write_seq stays', async () => {
+    const state = bootstrappedState();
+    state.metaRows = [{ schema_version: CPG_SCHEMA.version, tiers: ['cfg'], write_seq: 5 }];
+    const { client, calls, sleep } = fakeClient(state);
+    expect((await bootstrapSchema(client, { sleep })).schemaVersion.action).toBe('matched');
+    expect(writes(calls)).toEqual([]);
   });
 });
 
