@@ -44,13 +44,13 @@
 
 [structural]
 MODULE file:src/database/db.ts:MODULE:$root name=src/database/db range=1:0-34:0
-TYPE_DECL file:src/database/db.ts:TYPE_DECL:Row name=Row kind=interface exported=true structural=true range=1:0-4:1 name_range=1:17-1:20
+TYPE_DECL file:src/database/db.ts:TYPE_DECL:Row name=Row kind=interface exported=true structural=true base_names=[] bases_complete=true range=1:0-4:1 name_range=1:17-1:20
 MEMBER file:src/database/db.ts:MEMBER:Row.id name=id type_text=number range=2:2-2:12 name_range=2:2-2:4
 MEMBER file:src/database/db.ts:MEMBER:Row.name name=name type_text=string range=3:2-3:14 name_range=3:2-3:6
 DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:TYPE_DECL:Row
 DECLARES file:src/database/db.ts:TYPE_DECL:Row -> file:src/database/db.ts:MEMBER:Row.id
 DECLARES file:src/database/db.ts:TYPE_DECL:Row -> file:src/database/db.ts:MEMBER:Row.name
-TYPE_DECL file:src/database/db.ts:TYPE_DECL:Database name=Database kind=class exported=true structural=true range=6:0-20:1 name_range=6:13-6:21
+TYPE_DECL file:src/database/db.ts:TYPE_DECL:Database name=Database kind=class exported=true structural=true base_names=[] bases_complete=true range=6:0-20:1 name_range=6:13-6:21
 MEMBER file:src/database/db.ts:MEMBER:Database.rows name=rows type_text=Row[] range=7:2-7:35 name_range=7:19-7:23
 METHOD file:src/database/db.ts:METHOD:Database.connect name=connect kind=method params_count=1 exported=false async=false range=9:2-9:32 name_range=9:2-9:9
 PARAM file:src/database/db.ts:PARAM:Database.connect.path name=path ordinal=0 type_text=string range=9:10-9:22
@@ -64,7 +64,7 @@ DECLARES file:src/database/db.ts:TYPE_DECL:Database -> file:src/database/db.ts:M
 DECLARES file:src/database/db.ts:TYPE_DECL:Database -> file:src/database/db.ts:METHOD:Database.all
 HAS_PARAM file:src/database/db.ts:METHOD:Database.connect -> file:src/database/db.ts:PARAM:Database.connect.path
 HAS_PARAM file:src/database/db.ts:METHOD:Database.insert -> file:src/database/db.ts:PARAM:Database.insert.name
-TYPE_DECL file:src/database/db.ts:TYPE_DECL:Status name=Status kind=enum exported=true structural=false range=22:0-25:1 name_range=22:12-22:18
+TYPE_DECL file:src/database/db.ts:TYPE_DECL:Status name=Status kind=enum exported=true structural=false base_names=[] bases_complete=true range=22:0-25:1 name_range=22:12-22:18
 MEMBER file:src/database/db.ts:MEMBER:Status.Active name=Active range=23:2-23:8 name_range=23:2-23:8
 MEMBER file:src/database/db.ts:MEMBER:Status.Archived name=Archived range=24:2-24:23 name_range=24:2-24:10
 DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:TYPE_DECL:Status
@@ -73,7 +73,7 @@ DECLARES file:src/database/db.ts:TYPE_DECL:Status -> file:src/database/db.ts:MEM
 MEMBER file:src/database/db.ts:MEMBER:DEFAULT_PATH name=DEFAULT_PATH exported=true range=27:0-27:39 name_range=27:13-27:25
 MEMBER file:src/database/db.ts:MEMBER:MAX_ROWS name=MAX_ROWS exported=true range=28:0-28:22 name_range=28:6-28:14
 MEMBER file:src/database/db.ts:MEMBER:Mode name=Mode exported=true range=32:0-32:27 name_range=32:13-32:17
-TYPE_DECL file:src/database/db.ts:TYPE_DECL:Mode name=Mode kind=type_alias exported=true structural=true range=33:0-33:35 name_range=33:12-33:16
+TYPE_DECL file:src/database/db.ts:TYPE_DECL:Mode name=Mode kind=type_alias exported=true structural=true base_names=[] bases_complete=true range=33:0-33:35 name_range=33:12-33:16
 DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:MEMBER:DEFAULT_PATH
 DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:MEMBER:MAX_ROWS
 DECLARES file:src/database/db.ts:MODULE:$root -> file:src/database/db.ts:MEMBER:Mode
@@ -87,7 +87,7 @@ IMPORT file:src/services/item_service.ts:IMPORT:$root:0 source_text=../database/
 IMPORT file:src/services/item_service.ts:IMPORT:$root:1 source_text=../database/db imported_names=[Database] bound_names=[Database] bound_imports=[Database] alias=null is_type_only=false range=2:0-2:42
 DECLARES file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts:IMPORT:$root:0
 DECLARES file:src/services/item_service.ts:MODULE:$root -> file:src/services/item_service.ts:IMPORT:$root:1
-TYPE_DECL file:src/services/item_service.ts:TYPE_DECL:ItemService name=ItemService kind=class exported=true structural=true range=4:0-18:1 name_range=4:13-4:24
+TYPE_DECL file:src/services/item_service.ts:TYPE_DECL:ItemService name=ItemService kind=class exported=true structural=true base_names=[] bases_complete=true range=4:0-18:1 name_range=4:13-4:24
 MEMBER file:src/services/item_service.ts:MEMBER:ItemService.db name=db type_text=Database range=5:2-5:31 name_range=5:19-5:21
 METHOD file:src/services/item_service.ts:METHOD:ItemService.constructor name=constructor kind=constructor params_count=1 exported=false async=false range=7:2-9:3 name_range=7:2-7:13
 PARAM file:src/services/item_service.ts:PARAM:ItemService.constructor.db name=db ordinal=0 type_text=Database range=7:14-7:26
@@ -130,9 +130,9 @@ SOURCE_FILE file:src/services/limits.ts:MODULE:$root -> file:src/services/limits
 MODULE file:src/api/routes.ts:MODULE:$root name=src/api/routes range=1:0-22:0
 IMPORT file:src/api/routes.ts:IMPORT:$root:0 source_text=../services/item_service imported_names=[ItemService] bound_names=[ItemService] bound_imports=[ItemService] alias=null is_type_only=false range=1:0-1:55
 DECLARES file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts:IMPORT:$root:0
-TYPE_DECL file:src/api/routes.ts:TYPE_DECL:Handler name=Handler kind=type_alias exported=true structural=true range=3:0-3:49 name_range=3:12-3:19
+TYPE_DECL file:src/api/routes.ts:TYPE_DECL:Handler name=Handler kind=type_alias exported=true structural=true base_names=[] bases_complete=true range=3:0-3:49 name_range=3:12-3:19
 DECLARES file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts:TYPE_DECL:Handler
-TYPE_DECL file:src/api/routes.ts:TYPE_DECL:ItemAPI name=ItemAPI kind=class exported=true structural=true range=5:0-17:1 name_range=5:13-5:20
+TYPE_DECL file:src/api/routes.ts:TYPE_DECL:ItemAPI name=ItemAPI kind=class exported=true structural=true base_names=[] bases_complete=true range=5:0-17:1 name_range=5:13-5:20
 MEMBER file:src/api/routes.ts:MEMBER:ItemAPI.service name=service type_text=ItemService range=6:2-6:39 name_range=6:19-6:26
 METHOD file:src/api/routes.ts:METHOD:ItemAPI.constructor name=constructor kind=constructor params_count=1 exported=false async=false range=8:2-10:3 name_range=8:2-8:13
 PARAM file:src/api/routes.ts:PARAM:ItemAPI.constructor.service name=service ordinal=0 type_text=ItemService range=8:14-8:34

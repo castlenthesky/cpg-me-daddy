@@ -323,6 +323,11 @@ const typeDeclRow: NodeRow = {
     ...common('pkg/b.py', REV_B),
   },
 };
+/** typeDeclRow with `props` merged in (sprint 89c: the base carrier on a TYPE_DECL). */
+const typeDeclWith = (props: Properties): NodeRow => ({
+  ...typeDeclRow,
+  properties: { ...typeDeclRow.properties, ...props },
+});
 /** The edge types decision 138 compares. */
 const RESOLVE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
 /**
@@ -349,6 +354,9 @@ const resolvedB = (
     ],
     [...B_EDGES.filter((edge) => edge.type !== 'CALLS'), ...resolve],
   );
+/** b.py at `seq` with `imp` on its IMPORT and, when given, `bases` on a TYPE_DECL B (sprint 89c). */
+const bWith = (seq: number, imp: Properties, bases?: Properties): ReplaceOp =>
+  resolvedB(seq, imp, undefined, bases === undefined ? [] : [typeDeclWith(bases)]);
 /** The suite's fixtures, for a tier-specific test (the torn-batch test) that builds on them. */
 export const contractFixtures = {
   wp,
@@ -1818,6 +1826,91 @@ export function verifyGraphStoreContract(
       const { edges } = await store.readFile(wp('pkg/b.py'));
       expect(edgeLines(edges.filter((edge) => RESOLVE_TYPES.has(edge.type)))).toEqual(resolveLines);
     });
+
+    // Sprint 89c (controller decisions 272, 273): IMPORT.target_symbol and a TYPE_DECL's four base
+    // lists are resolve output too (the resolution carrier). A same-revision write that adds, changes or
+    // drops any one of them is written, the store then holds the op's values, and its replay is
+    // revision-unchanged. Expected values from C-STORE INV-26's carrier rule, by hand.
+    const BASES: Properties = {
+      base_resolution_status: ['resolved', 'unresolved'],
+      base_resolution_reason: ['', 'no-definition'],
+      base_target_symbol: [S_A, ''],
+      base_target_module: ['', 'a.py'],
+    };
+    const NEW_KEYS = [
+      'target_symbol',
+      'base_resolution_status',
+      'base_resolution_reason',
+      'base_target_symbol',
+      'base_target_module',
+    ];
+    const carried: readonly (readonly [
+      string,
+      readonly [Properties, Properties | undefined],
+      readonly [Properties, Properties | undefined],
+    ])[] = [
+      [
+        'target_symbol added',
+        [CARRIER, undefined],
+        [{ ...CARRIER, target_symbol: [S_F, ''] }, undefined],
+      ],
+      [
+        'one target_symbol entry changed',
+        [{ ...CARRIER, target_symbol: [S_F, ''] }, undefined],
+        [{ ...CARRIER, target_symbol: ['', ''] }, undefined],
+      ],
+      [
+        'target_symbol dropped',
+        [{ ...CARRIER, target_symbol: [S_F, ''] }, undefined],
+        [CARRIER, undefined],
+      ],
+      ['a base carrier added', [CARRIER, {}], [CARRIER, BASES]],
+      [
+        'base_resolution_status alone changed',
+        [CARRIER, BASES],
+        [CARRIER, { ...BASES, base_resolution_status: ['resolved', 'ambiguous'] }],
+      ],
+      [
+        'base_resolution_reason alone changed',
+        [CARRIER, BASES],
+        [CARRIER, { ...BASES, base_resolution_reason: ['', 'no-resolver'] }],
+      ],
+      [
+        'base_target_symbol alone changed',
+        [CARRIER, BASES],
+        [CARRIER, { ...BASES, base_target_symbol: [S_F, ''] }],
+      ],
+      [
+        'base_target_module alone changed',
+        [CARRIER, BASES],
+        [CARRIER, { ...BASES, base_target_module: ['', ''] }],
+      ],
+      ['the base carrier dropped', [CARRIER, BASES], [CARRIER, {}]],
+    ];
+    it.each(carried)(
+      'the same revision with %s (decisions 272, 273): written, held, and its replay revision-unchanged',
+      async (_name, [seedImp, seedBases], [opImp, opBases]) => {
+        await store.write(TREE);
+        await store.write(writeA(1));
+        expect((await store.write(bWith(2, seedImp, seedBases))).applied).toBe(true);
+        expect(await store.write(bWith(3, opImp, opBases))).toMatchObject({ applied: true });
+        const held = (await store.readFile(wp('pkg/b.py'))).nodes;
+        const newKeysOf = (key: string): Properties =>
+          Object.fromEntries(
+            Object.entries(held.find((row) => row.key === key)?.properties ?? {}).filter(([k]) =>
+              NEW_KEYS.includes(k),
+            ),
+          );
+        expect(newKeysOf(B_IMPORT)).toStrictEqual(
+          Object.fromEntries(Object.entries(opImp).filter(([k]) => NEW_KEYS.includes(k))),
+        );
+        expect(newKeysOf(B_TYPE)).toStrictEqual(opBases ?? {});
+        expectNotApplied(await store.write(bWith(4, opImp, opBases)), {
+          reason: 'revision-unchanged',
+          revision_id: REV_B,
+        });
+      },
+    );
 
     it('rows and edges outside the resolve output play no part: still revision-unchanged (decision 148)', async () => {
       await seedResolved();

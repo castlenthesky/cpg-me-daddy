@@ -651,11 +651,15 @@ describe('absolute imports, namespace packages, own submodules and wildcard impo
     const set = await extractAll(PART_R);
     const chain = new ChainResolver([new PythonPathResolver(), new NullResolver()]);
     const { nodeProperties } = applyResolutions(set, await resolveAll(set, chain));
-    const carrier = [...nodeProperties].map(([id, p]) =>
-      [id, p['resolution_status'], p['resolution_reason'], p['target_module']]
-        .map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
-        .join(' '),
-    );
+    // Sprint 89c rework (decision 273): every IMPORT now carries target_symbol, so the carrier the
+    // import-cycle rule reads is the IMPORTs with resolution_status, as before.
+    const carrier = [...nodeProperties]
+      .filter(([, p]) => p['resolution_status'] !== undefined)
+      .map(([id, p]) =>
+        [id, p['resolution_status'], p['resolution_reason'], p['target_module']]
+          .map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
+          .join(' '),
+      );
     expect(carrier.toSorted()).toEqual(
       [
         `${imp('importlib/_abc.py', 0)} ["unresolved"] ["module-binding"] ["abc.py"]`,
@@ -664,6 +668,29 @@ describe('absolute imports, namespace packages, own submodules and wildcard impo
         `${imp('ns/a.py', 0)} ["unresolved"] ["module-binding"] ["ns/b.py"]`,
         `${imp('ns/sub/c.py', 0)} ["unresolved"] ["module-binding"] ["ns/b.py"]`,
         `${imp('wild/__init__.py', 0)} ["unresolved"] ["wildcard"] [""]`,
+      ].toSorted(),
+    );
+    // Sprint 89c (decision 273): each IMPORT's target_symbol, one entry per bound name, is the
+    // SYMBOL of the IMPORTS edge above that name wrote, '' for a name that wrote none.
+    expect(
+      [...nodeProperties]
+        .map(([id, p]) => `${id} ${JSON.stringify(p['target_symbol'])}`)
+        .toSorted(),
+    ).toEqual(
+      [
+        `${imp('importlib/_abc.py', 0)} [""]`,
+        `${imp('asyncio/events.py', 0)} [""]`,
+        `${imp('asyncio/events.py', 1)} ["\`subprocess.py\`/run()."]`,
+        `${imp('asyncio/subprocess.py', 0)} [""]`,
+        `${imp('tools/run.py', 0)} ["\`tools/helper.py\`/go()."]`,
+        `${imp('ns/a.py', 0)} [""]`,
+        `${imp('ns/sub/c.py', 0)} [""]`,
+        `${imp('pkg/__init__.py', 0)} ["\`pkg/impl.py\`/core()."]`,
+        `${imp('pkg/__init__.py', 1)} ["\`pkg/impl.py\`/core()."]`,
+        `${imp('wild/__init__.py', 0)} [""]`,
+        `${imp('wild/mid.py', 0)} ["\`wild/impl.py\`/Engine#"]`,
+        `${imp('app.py', 0)} ["\`pkg/impl.py\`/core()."]`,
+        `${imp('app.py', 1)} ["\`wild/impl.py\`/Engine#"]`,
       ].toSorted(),
     );
   });

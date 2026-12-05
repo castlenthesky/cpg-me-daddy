@@ -62,6 +62,12 @@ const RESOLVE_NODE_PROPERTIES: readonly string[] = [
   'resolution_status',
   'resolution_reason',
   'target_module',
+  // Sprint 89c (controller decisions 272, 273): the IMPORT's target_symbol and a TYPE_DECL's base lists.
+  'target_symbol',
+  'base_resolution_status',
+  'base_resolution_reason',
+  'base_target_symbol',
+  'base_target_module',
 ];
 
 /** The carrier properties `properties` holds, null-pruned; undefined when it holds none. */
