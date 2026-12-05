@@ -414,13 +414,15 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // two, 08's constructor); the Pass A fixture 4 + 4 + 1 (property); the Pass B fixture 14 CALL,
     // 14 IN_SCOPE, 9 REACHING_DEF, 12 CALLS. L2c: rung 14 6 CALL, 6 IN_SCOPE and 1 REACHING_DEF (h1's a).
     // None of its calls names a builtin or a definition of the file, so it has no CALLS.
+    // L4b.2 (decisions 281 and 282): each walked METHOD's statement-level REACHING_DEF joins the [cfg]
+    // sections, oracle-checked: rungs 07, 08 and 14 add 1, 1 and 26; pass-a 6; pass-b 11.
     const count = (pick: (rung: string) => boolean) =>
       wanted.filter(({ rung }) => pick(rung)).length;
     expect([
       count((r) => !OWN.has(r)),
       count((r) => r === 'pass-a'),
       count((r) => r === 'pass-b'),
-    ]).toEqual([28, 9, 49]);
+    ]).toEqual([56, 15, 60]);
   });
 
   it('emits every CALL, IN_SCOPE and REACHING_DEF line of a .ts or .tsx file, and no CALLS (sprints 88a, 88a2)', () => {

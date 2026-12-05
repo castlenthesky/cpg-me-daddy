@@ -14,7 +14,7 @@ import { buildMethodCfg } from './cfg/build';
 import type { CfgNode, FlowEvent, NodeFlow } from './cfg/types';
 import type { SyntaxNode } from './contract';
 import { pythonStatements } from './python';
-import { pythonFlow } from './python-flow';
+import { pythonFlow, pythonFunctionNames } from './python-flow';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 const registry = createLanguageRegistry();
@@ -1423,5 +1423,120 @@ describe('tagged raises (decision 282, amending 274 and 275)', () => {
     ],
   ])('%s', async (_title, source, at, entry, steps) => {
     expect(await tags(source, at)).toEqual({ entry, steps });
+  });
+});
+
+// L4b.2 (decision 281 Q-B (b) and Q-C): the names Pass B's sparse rule needs about one top-level
+// function, by CPython's symtable rules (hand-derived):
+// - locals: its parameters and every name its body binds (an import, a walrus anywhere in it, a
+//   comprehension's walrus included), less the names it declares global;
+// - rebound: the parameters its body binds again (assignment, augmented assignment, del, a for, with,
+//   except or import target, a walrus) or a nested scope writes as nonlocal;
+// - writtenGlobals: the names it declares global and binds.
+const lines = (...rows: string[]) => `${rows.join('\n')}\n`;
+
+/** pythonFunctionNames of function `f`, each set sorted. */
+async function namesOf(source: string): Promise<Record<string, string[]>> {
+  return withTree(source, (root) => {
+    const names = pythonFunctionNames(find(root, 'function_definition', 'f'));
+    if (names === undefined) throw new Error('no names for f');
+    return {
+      locals: [...names.locals].toSorted(),
+      rebound: [...names.rebound].toSorted(),
+      writtenGlobals: [...names.writtenGlobals].toSorted(),
+    };
+  });
+}
+describe('pythonFunctionNames (L4b.2)', () => {
+  it('locals, rebound parameters and written globals of one function', async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a, b, c, d, *e, f2=1, **g):',
+          '    global G, H',
+          '    import os',
+          '    b = 1',
+          '    G = 2',
+          '    x = 3',
+          '    def inner():',
+          '        nonlocal c',
+          '        c = 4',
+          '    def reader():',
+          '        return d',
+          '    if (w := 5):',
+          '        pass',
+          '    ys = [(y := v) for v in a]',
+          '    print(H, e, g)',
+        ),
+      ),
+    ).toEqual({
+      locals: ['a', 'b', 'c', 'd', 'e', 'f2', 'g', 'inner', 'os', 'reader', 'w', 'x', 'y', 'ys'],
+      rebound: ['b', 'c'],
+      writtenGlobals: ['G'],
+    });
+  });
+
+  it('every binding form rebinds a parameter', async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a, b, c, d, e, f2, g, h):',
+          '    a += 1',
+          '    del b',
+          '    for c in []:',
+          '        pass',
+          '    with k() as d:',
+          '        pass',
+          '    try:',
+          '        pass',
+          '    except E as e:',
+          '        pass',
+          '    import f2',
+          '    from m import g',
+          '    (h := 1)',
+        ),
+      ),
+    ).toMatchObject({ rebound: ['a', 'b', 'c', 'd', 'e', 'f2', 'g', 'h'], writtenGlobals: [] });
+  });
+
+  it("a name only a lambda, a comprehension or a nested def binds is not the function's", async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a):',
+          '    k = lambda a, z: z',
+          '    m = [a for a in []]',
+          '    def inner(a):',
+          '        q = a',
+        ),
+      ),
+    ).toEqual({ locals: ['a', 'inner', 'k', 'm'], rebound: [], writtenGlobals: [] });
+  });
+
+  it('a global declared and only read is neither local nor written; each write form counts', async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a):',
+          '    global R, W1, W2, W3, W4',
+          '    print(R)',
+          '    W1 += 1',
+          '    del W2',
+          '    for W3 in a:',
+          '        pass',
+          '    import W4',
+        ),
+      ),
+    ).toEqual({ locals: ['a'], rebound: [], writtenGlobals: ['W1', 'W2', 'W3', 'W4'] });
+  });
+
+  it('a decorated function is read through its decorator; anything else gives undefined', async () => {
+    await withTree(lines('@d', 'def f(a):', '    a = 1', 'class K:', '    pass'), (root) => {
+      const decorated = root.namedChildren[0];
+      if (decorated === undefined) throw new Error('no decorated definition');
+      expect(decorated.type).toBe('decorated_definition');
+      expect([...(pythonFunctionNames(decorated)?.rebound ?? [])]).toEqual(['a']);
+      expect(pythonFunctionNames(find(root, 'class_definition', 'K'))).toBeUndefined();
+    });
   });
 });

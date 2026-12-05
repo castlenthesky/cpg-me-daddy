@@ -436,7 +436,21 @@ describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)'
     expect(tierNodes(on).length).toBeGreaterThan(0);
     expect(on.edges.filter((e) => e.type === 'CDG').length).toBeGreaterThan(0);
     const nodes = on.nodes.filter((n) => !TIER_LABELS.has(n.label));
-    const edges = on.edges.filter((e) => !TIER_EDGES.has(e.type));
+    // L4b.2 (ND-14 as amended by decision 281 Q-B): a REACHING_DEF with a tier endpoint is the tier's.
+    // by and n are parameters the bodies never rebind, each reaching its call on every path, so the
+    // sparse rule's PARAM edges with the tier off are exactly the analysis's PARAM edges into a CALL.
+    const tierIds = new Set(on.nodes.filter((n) => TIER_LABELS.has(n.label)).map((n) => n.id));
+    const edges = on.edges.filter(
+      (e) =>
+        !TIER_EDGES.has(e.type) &&
+        !(e.type === 'REACHING_DEF' && (tierIds.has(e.from.key) || tierIds.has(e.to.key))),
+    );
+    expect(
+      off.edges.filter((e) => e.type === 'REACHING_DEF').map((e) => `${e.from.key} -> ${e.to.key}`),
+    ).toEqual([
+      'file:m.py:PARAM:Box.grow.by -> file:m.py:CALL:Box.grow:0',
+      'file:m.py:PARAM:helper.n -> file:m.py:CALL:helper:1',
+    ]);
     const expected: ExtractedFile = {
       ...on,
       nodes,

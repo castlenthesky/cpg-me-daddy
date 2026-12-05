@@ -4,7 +4,7 @@
 // silently drop every JS class field, a quietly wrong graph), so extract FAILS `grammar-unsupported`
 // for it (I25).
 
-import type { StatementHook } from './cfg/types';
+import type { FunctionNamesHook, StatementHook } from './cfg/types';
 import type { GrammarId, LanguageAdapter } from './contract';
 import { pythonAdapter, pythonStatements } from './python';
 import { tsxAdapter, typeScriptAdapter } from './typescript';
@@ -37,4 +37,13 @@ export function adapterFor(grammarId: GrammarId): LanguageAdapter | undefined {
  */
 export function statementsFor(grammarId: GrammarId): StatementHook | undefined {
   return grammarId === 'python' ? pythonStatements : undefined;
+}
+
+/**
+ * SEAT (L4b.2): the FunctionNames reader for `grammarId`, for Pass B's sparse REACHING_DEF rule:
+ * python-flow.ts `pythonFunctionNames` for python; none for any other grammar (TypeScript's sparse
+ * edges keep their rule until its statement tier, phase 5).
+ */
+export function namesFor(_grammarId: GrammarId): FunctionNamesHook | undefined {
+  throw new Error('SEAT: namesFor (L4b.2)');
 }

@@ -113,10 +113,12 @@ describe('v1 schema shape', () => {
 // graph written at 7 (IMPORTs without them) is rebuilt, never mixed (decision 242's rule).
 // Version 9 (sprint 89c, controller decisions 270 Q4, 272, 273): every TYPE_DECL carries base_names
 // and bases_complete, so a graph written at 8 (TYPE_DECLs without them) is rebuilt, never mixed.
-describe('schema version 9 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 9 and assembles the registry', () => {
+// Version 10 (L4b.2, controller decision 281): the extractor writes statement-level REACHING_DEF and
+// the sparse edges change (Q-B (b), Q-C), so a graph written at 9 is rebuilt, never mixed.
+describe('schema version 10 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 10 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 9,
+      version: 10,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,

@@ -6,6 +6,9 @@
 // STATEMENT, CONTROL_STRUCTURE, RETURN and METHOD_RETURN, and the edges CFG, CONTAINS, HAS_CALL and (L3) CDG
 // (an import statement's node is its IMPORT, which exists without the tier). Expected values come from
 // that contract and the schema, never from a run: the test compares the engine with itself.
+// L4b.2 (ND-14 as amended by decision 281 Q-B): a REACHING_DEF with a statement-tier endpoint is the
+// tier's too. Off and on also differ in a PARAM's REACHING_DEF into a CALL where the METHOD rebinds the
+// parameter or no path reaches the CALL; no ladder rung has either, so every rung stays line for line.
 
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -45,13 +48,18 @@ interface Line {
 
 /** The whole graph as canonical JSON lines, nodes then edges, each sorted; each marked tier or not. */
 function linesOf(payload: GraphPayload): Line[] {
+  const tierIds = new Set(
+    payload.nodes.filter((n) => TIER_LABELS.includes(n.type ?? '')).map((n) => n.id),
+  );
   const nodes = payload.nodes.map((n) => ({
     text: JSON.stringify(canon({ n })),
     tier: TIER_LABELS.includes(n.type ?? ''),
   }));
   const edges = payload.edges.map((e) => ({
     text: JSON.stringify(canon({ e })),
-    tier: TIER_EDGES.includes(e.type ?? ''),
+    tier:
+      TIER_EDGES.includes(e.type ?? '') ||
+      (e.type === 'REACHING_DEF' && (tierIds.has(e.source) || tierIds.has(e.target))),
   }));
   const byText = (a: Line, b: Line): number => Number(a.text > b.text) - Number(a.text < b.text);
   return [...nodes.toSorted(byText), ...edges.toSorted(byText)];
@@ -88,7 +96,10 @@ describe('EngineConfig.tiers: off is the tiers-on graph minus the statement tier
         seen.add(String(Reflect.get(Object(element), 'type')));
       }
     }
-    expect([...seen].toSorted()).toEqual([...TIER_LABELS, ...TIER_EDGES].toSorted());
+    // L4b.2: and a REACHING_DEF with a tier endpoint (rung 14's statements read their variables).
+    expect([...seen].toSorted()).toEqual(
+      [...TIER_LABELS, ...TIER_EDGES, 'REACHING_DEF'].toSorted(),
+    );
   });
 
   it.each(RUNGS)('%s', async (rung) => {

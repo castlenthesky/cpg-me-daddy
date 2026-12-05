@@ -3,7 +3,7 @@
 // statement-level CFG. Nothing here writes to the graph.
 
 import type { SyntaxNode } from './contract';
-import type { FlowEvent, FlowHook, NodeFlow } from './cfg/types';
+import type { FlowEvent, FlowHook, FunctionNames, NodeFlow } from './cfg/types';
 import {
   bindingNames,
   collectCaptureBindings,
@@ -1078,3 +1078,23 @@ function handlerName(clause: SyntaxNode): string | undefined {
 }
 
 export const pythonFlow: FlowHook = { locals, flow, handlerName };
+
+/**
+ * SEAT (L4b.2): FunctionNames of a top-level `function_definition`, or of the function a
+ * `decorated_definition` wraps; `undefined` for any other node. CPython's symtable rules:
+ * - locals: the parameters (every form: positional, keyword-only, `*args`, `**kwargs`, defaults'
+ *   names excluded) and every name the body binds in the function's own scope: an assignment,
+ *   augmented or annotated assignment target (a bare name, or one inside a tuple or list target),
+ *   `del`, a `for`, `with`, `except ... as` or match capture target, an import's bound name, a
+ *   `def` or `class` name, and a walrus anywhere in the body, a comprehension's walrus included;
+ *   less every name the body declares `global`. A name only a lambda, a comprehension (its targets)
+ *   or a nested def or class binds is not one.
+ * - rebound: the parameters among the body's bindings above, and the parameters a nested function
+ *   (at any depth) declares `nonlocal` and binds.
+ * - writtenGlobals: the names declared `global` in the body that the body binds (any form above).
+ * The function's own name, its decorators, defaults and annotations are read in the enclosing scope:
+ * none of them is a local.
+ */
+export function pythonFunctionNames(_definition: SyntaxNode): FunctionNames | undefined {
+  throw new Error('SEAT: pythonFunctionNames (L4b.2)');
+}

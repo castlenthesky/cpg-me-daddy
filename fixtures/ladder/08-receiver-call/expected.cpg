@@ -54,3 +54,6 @@ CFG file:main.py:STATEMENT:main:0 -> file:main.py:STATEMENT:main:1 kind=next
 CFG file:main.py:STATEMENT:main:1 -> file:main.py:METHOD_RETURN:main kind=next
 HAS_CALL file:main.py:STATEMENT:main:0 -> file:main.py:CALL:main:0
 HAS_CALL file:main.py:STATEMENT:main:1 -> file:main.py:CALL:main:1
+# L4b.2 (U11.4.1, decisions 281 and 282): each walked METHOD's statement-level REACHING_DEF, every
+# line checked against the sprint's independent CPython ast and symtable oracle, never the extractor.
+REACHING_DEF file:main.py:STATEMENT:main:0 -> file:main.py:STATEMENT:main:1 variable=g
