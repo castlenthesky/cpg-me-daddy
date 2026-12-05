@@ -320,6 +320,10 @@ const typeDeclRow: NodeRow = {
     kind: 'class',
     exported: true,
     structural: false,
+    // Sprint 89c (decision 272, C-EXTRACT I27): every TYPE_DECL carries base_names and bases_complete
+    // (required: cardinality one). B's two bases: A (INHERITS_FROM S_A) and Ghost (unresolved).
+    base_names: ['A', 'Ghost'],
+    bases_complete: true,
     ...common('pkg/b.py', REV_B),
   },
 };
