@@ -592,7 +592,7 @@ function classifyAssignment(node: SyntaxNode, container: ContainerKind): MemberI
 }
 
 /** The name identifier of a PEP 695 alias, as classifyTypeAlias reads `left`. */
-function typeAliasNameNode(node: SyntaxNode): SyntaxNode | undefined {
+export function typeAliasNameNode(node: SyntaxNode): SyntaxNode | undefined {
   const left = node.childForFieldName('left');
   if (left?.type !== 'type') return undefined;
   const form = left.namedChildren[0];
@@ -993,7 +993,7 @@ const TARGET_CONTAINERS: ReadonlySet<string> = new Set([
   'as_pattern_target',
 ]);
 
-function collectTargetNames(node: SyntaxNode | null, out: string[]): void {
+export function collectTargetNames(node: SyntaxNode | null, out: string[]): void {
   if (node === null) return;
   if (node.type === 'identifier') {
     if (node.text !== '') out.push(node.text);
@@ -1003,7 +1003,7 @@ function collectTargetNames(node: SyntaxNode | null, out: string[]): void {
   for (const child of node.namedChildren) collectTargetNames(child, out);
 }
 
-function parameterNames(paramsNode: SyntaxNode | null): string[] {
+export function parameterNames(paramsNode: SyntaxNode | null): string[] {
   if (paramsNode === null) return [];
   const names: string[] = [];
   for (const child of paramsNode.namedChildren) {
@@ -1032,7 +1032,7 @@ const CAPTURE_WALK: ReadonlySet<string> = new Set([
 ]);
 
 /** The capture names of a match pattern, each with the identifier that binds it. */
-function collectCaptureBindings(node: SyntaxNode, out: ScopeBinding[]): void {
+export function collectCaptureBindings(node: SyntaxNode, out: ScopeBinding[]): void {
   if (node.type === 'dotted_name') {
     const only = node.namedChildren.length === 1 ? node.namedChildren[0] : undefined;
     if (only?.type === 'identifier' && only.text !== '') {
@@ -1093,7 +1093,7 @@ function typeParameterNames(node: SyntaxNode | null): string[] {
   return names;
 }
 
-function bindingNames(bindings: readonly ScopeBinding[], imported: boolean): string[] {
+export function bindingNames(bindings: readonly ScopeBinding[], imported: boolean): string[] {
   const names: string[] = [];
   for (const binding of bindings) {
     if (binding.imported === imported) names.push(binding.name);
@@ -1101,7 +1101,7 @@ function bindingNames(bindings: readonly ScopeBinding[], imported: boolean): str
   return names;
 }
 
-function collectScopeBindings(root: SyntaxNode | null): {
+export function collectScopeBindings(root: SyntaxNode | null): {
   readonly bindings: readonly ScopeBinding[];
   readonly declared: ReadonlySet<string>;
 } {
@@ -1502,7 +1502,7 @@ function nodeWithin(node: SyntaxNode, statement: SyntaxNode): boolean {
  * try statement importFallbacks finds from `body` without entering a nested def, class or decorated
  * definition, and whose name is in that entry's names (decision 166).
  */
-function withoutImportFallbacks(
+export function withoutImportFallbacks(
   bindings: readonly ScopeBinding[],
   body: SyntaxNode | null,
 ): readonly ScopeBinding[] {
@@ -1518,7 +1518,7 @@ function withoutImportFallbacks(
 }
 
 /** Local names an import statement binds; a wildcard and an empty name give none. */
-function importLocalNames(statement: SyntaxNode): readonly string[] {
+export function importLocalNames(statement: SyntaxNode): readonly string[] {
   const info = classifyImport(statement);
   if (info === undefined) return [];
   const names: string[] = [];
