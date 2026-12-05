@@ -361,8 +361,15 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
   let noDefs = false;
   const masks: ReadonlySet<string>[] = [];
 
-  const raise = (): void => {
-    if (out[out.length - 1]?.kind !== 'raise') out.push({ kind: 'raise' });
+  // `unbound` (decision 282): the local whose load or `del` this raise is. Adjacent raises merge and
+  // keep it only when both have the same one.
+  const raise = (unbound?: string): void => {
+    const last = out[out.length - 1];
+    if (last?.kind !== 'raise') {
+      out.push(unbound === undefined ? { kind: 'raise' } : { kind: 'raise', unbound });
+    } else if (last.unbound !== unbound) {
+      out[out.length - 1] = { kind: 'raise' };
+    }
   };
   const masked = (name: string): boolean => masks.some((mask) => mask.has(name));
   const conditionally = (run: () => void): void => {
@@ -371,8 +378,12 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
     depth -= 1;
   };
   const load = (name: string): void => {
-    if (!masked(name) && tracked.has(name)) out.push({ kind: 'use', name });
-    raise();
+    if (!masked(name) && tracked.has(name)) {
+      out.push({ kind: 'use', name });
+      raise(name);
+    } else {
+      raise();
+    }
   };
   const store = (name: string): void => {
     if (!tracked.has(name)) raise();
@@ -763,8 +774,12 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
 
   const deletion = (node: SyntaxNode): void => {
     if (node.type === 'identifier') {
-      raise();
-      if (tracked.has(node.text)) out.push({ kind: 'kill', name: node.text });
+      if (tracked.has(node.text)) {
+        raise(node.text);
+        out.push({ kind: 'kill', name: node.text });
+      } else {
+        raise();
+      }
     } else if (node.type === 'attribute') {
       exprOf(node.childForFieldName('object'));
       raise();
@@ -1046,14 +1061,20 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
 
 /** Python's FlowHook (cfg/types.ts). */
 /**
- * SEAT (L4b.1, controller decision 281): for an `except_clause` (an `except*` clause is the same node)
+ * REAL (L4b.1, controller decision 281): for an `except_clause` (an `except*` clause is the same node)
  * whose `value` is an `as_pattern` whose `alias` is an `as_pattern_target` holding one `identifier`:
  * that identifier's text. `undefined` for an `except_clause` without an `as` name, and for any other
  * node.
  */
 function handlerName(clause: SyntaxNode): string | undefined {
-  void clause;
-  throw new Error('SEAT: python-flow handlerName (L4b.1)');
+  // REAL
+  if (clause.type !== 'except_clause') return undefined;
+  const value = clause.childForFieldName('value');
+  if (value?.type !== 'as_pattern') return undefined;
+  const alias = value.childForFieldName('alias');
+  if (alias?.type !== 'as_pattern_target') return undefined;
+  const [only, ...rest] = kids(alias);
+  return only?.type === 'identifier' && rest.length === 0 ? only.text : undefined;
 }
 
 export const pythonFlow: FlowHook = { locals, flow, handlerName };
