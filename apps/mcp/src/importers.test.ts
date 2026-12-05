@@ -156,7 +156,8 @@ const IMPORTER_FILES = [
 ];
 
 const IMPORTS_NODES: GraphNode[] = [
-  // f.py: an edge with no status, to lib.C: a row like a resolved one, status null.
+  // f.py: an edge with no status, to lib.C: no importer (decision 269 counts a resolved edge) and
+  // not ambiguous (round two, both reviewers).
   imp('f:1', 'src/f.py', {
     range: '1:0-1:17',
     source_text: 'from lib import C',
@@ -177,8 +178,9 @@ const IMPORTS_NODES: GraphNode[] = [
   imp('c:1', 'src/c.py', {
     range: '1:0-1:17',
     source_text: 'from lib import *',
-    bound_names: ['g'],
-    bound_imports: ['g'],
+    // A star binds `*` and imports `*` (04-schema bound_names, bound_imports).
+    bound_names: ['*'],
+    bound_imports: ['*'],
     resolution_status: ['ambiguous'],
     resolution_reason: ['wildcard'],
     target_module: [LIB],
@@ -356,7 +358,6 @@ const OF = {
   },
   c1: { import: 'c:1', file: 'src/c.py', range: '1:0-1:17', source_text: 'from lib import *' },
   c2: { import: 'c:2', file: 'src/c.py', range: '2:0-2:17', source_text: 'from lib import h' },
-  f1: { import: 'f:1', file: 'src/f.py', range: '1:0-1:17', source_text: 'from lib import C' },
 } as const;
 
 const ROWS = [
@@ -367,12 +368,11 @@ const ROWS = [
   edgeRow(OF.b2, 'resolved', D_F),
   carrierRow(OF.b2, 0, 'missing', false, { status: 'unresolved', reason: 'name-not-exported' }),
   carrierRow(OF.c2, 0, 'h', false, { status: 'resolved', reason: null }),
-  edgeRow(OF.f1, null, D_C),
 ];
 
 const AMBIGUOUS = [
   edgeRow(OF.B1, 'ambiguous', D_F),
-  carrierRow(OF.c1, 0, 'g', false, { status: 'ambiguous', reason: 'wildcard' }),
+  carrierRow(OF.c1, 0, '*', false, { status: 'ambiguous', reason: 'wildcard' }),
 ];
 
 const LIB_FILE = {
@@ -396,7 +396,7 @@ describe('importers: the rows', () => {
       result: {
         path: LIB,
         file: LIB_FILE,
-        total: 8,
+        total: 7,
         offset: 0,
         rows: ROWS,
         ambiguous: AMBIGUOUS,
@@ -472,7 +472,7 @@ describe('importers: the rows', () => {
   it('accepts an absolute path inside the workspace as the same file', async () => {
     const env = await importers(fixed(PAYLOAD), { path: `${ROOT}/${LIB}` });
     expect(resultOf(env)['path']).toBe(LIB);
-    expect(resultOf(env)['total']).toBe(8);
+    expect(resultOf(env)['total']).toBe(7);
   });
 
   it('reads no IMPORTS edge of another IMPORT: the edges a carrier IMPORT holds are its own', async () => {
@@ -600,10 +600,16 @@ describe('importers: partial and stale', () => {
   );
 
   it('names an importer stale when its FILE is gone: the rule Declaration.stale states', async () => {
-    const nodes = PAYLOAD.nodes.filter((n) => n.id !== 'file:src/f.py');
+    // Round two: c.py, since f:1 is no importer. c:1, ambiguous, is stale too, but never a stale node.
+    const nodes = PAYLOAD.nodes.filter((n) => n.id !== 'file:src/c.py');
     const env = await importers(fixed({ ...PAYLOAD, nodes }), { path: LIB });
-    expect(rowsOf(env).find((r) => r['import'] === 'f:1')).toMatchObject({ stale: true });
-    expect(env.stale_nodes).toStrictEqual(['b:1', 'f:1', 'e:1']);
+    expect(rowsOf(env).find((r) => r['import'] === 'c:2')).toMatchObject({ stale: true });
+    const listed = resultOf(env)['ambiguous'];
+    expect(Array.isArray(listed) ? listed[1] : undefined).toMatchObject({
+      import: 'c:1',
+      stale: true,
+    });
+    expect(env.stale_nodes).toStrictEqual(['b:1', 'c:2', 'e:1']);
   });
 
   it('marks an ambiguous entry stale by the same rule, but never names it in stale_nodes', async () => {
@@ -634,7 +640,7 @@ describe('importers: partial and stale', () => {
     expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
     // The rows are the importers', and none of their FILEs is the stale one.
     expect(env.stale_nodes).toStrictEqual(['b:1', 'e:1']);
-    expect(resultOf(env)['total']).toBe(8);
+    expect(resultOf(env)['total']).toBe(7);
   });
 
   it('is whole with no stale importer, no damage and every code FILE ready', async () => {
@@ -718,7 +724,7 @@ describe('importers: paging', () => {
     const first = await importers(fixed(PAYLOAD), { path: LIB, limit: 3 });
     expect(keysOf(first)).toStrictEqual(['a:1/edge/null', 'a:1/edge/null', 'a:2/carrier/0']);
     expect(resultOf(first)).toMatchObject({
-      total: 8,
+      total: 7,
       offset: 0,
       ambiguous: AMBIGUOUS,
       damaged: ['e:1'],
@@ -739,7 +745,7 @@ describe('importers: paging', () => {
       limit: 3,
       cursor: String(second.cursor),
     });
-    expect(keysOf(third)).toStrictEqual(['c:2/carrier/0', 'f:1/edge/null']);
+    expect(keysOf(third)).toStrictEqual(['c:2/carrier/0']);
     expect(third.truncated).toBe(false);
     expect(third.cursor).toBeNull();
   });
@@ -860,5 +866,225 @@ describe('importers: failures and the state', () => {
     expect(env.partial).toBe(true);
     expect(p.calls.status).toBe(1);
     expect(p.calls.read).toBe(1);
+  });
+});
+
+// Round two (sprint 90h, both RED reviewers; decision 269 as applied in the doc): the cases the first
+// round left open. Each payload holds lib.py's f and C and their SYMBOLs, and pkg.f re-exporting lib.f.
+const LIB_NODES: GraphNode[] = [
+  fileNode(LIB),
+  method('lib:f', 'f', LIB),
+  method('lib:C', 'C', LIB, 'class'),
+  symbol('lib.f'),
+  symbol('lib.C'),
+  symbol('pkg.f'),
+];
+const LIB_EDGES: GraphEdge[] = [
+  defines('lib:f', 'lib.f'),
+  defines('lib:C', 'lib.C'),
+  aliasOf('pkg.f', 'lib.f'),
+];
+const over = (nodes: GraphNode[], edges: GraphEdge[] = []): GraphPayload => ({
+  seq: -1,
+  nodes: [...LIB_NODES, ...nodes],
+  edges: [...LIB_EDGES, ...edges],
+});
+
+describe('importers: round two', () => {
+  it('counts only a resolved edge: external and a non-string status are no importer, nor ambiguous', async () => {
+    const payload = over(
+      [
+        fileNode('src/a.py'),
+        imp('a:1', 'src/a.py', { range: '1:0-1:9', bound_names: ['f'], bound_imports: ['f'] }),
+        imp('a:2', 'src/a.py', { range: '2:0-2:9', bound_names: ['C'], bound_imports: ['C'] }),
+      ],
+      [
+        importsEdge('a:1', 'sym:lib.f', 'external'),
+        { source: 'a:2', target: 'sym:lib.C', type: 'IMPORTS', data: { status: 3 } },
+      ],
+    );
+    const env = await importers(fixed(payload), { path: LIB });
+    expect(resultOf(env)).toMatchObject({ total: 0, rows: [], ambiguous: [], damaged: [] });
+    expect(env.partial).toBe(false);
+  });
+
+  it('gives one row per IMPORT and declaration: a second SYMBOL for the same declaration adds none', async () => {
+    // from pkg import f, f as g: two edges, lib.f directly and pkg.f, which stands for lib.f.
+    const payload = over(
+      [
+        fileNode('src/a.py'),
+        imp('a:1', 'src/a.py', {
+          range: '1:0-1:9',
+          bound_names: ['f', 'g'],
+          bound_imports: ['f', 'f'],
+        }),
+      ],
+      [
+        importsEdge('a:1', 'sym:pkg.f', 'resolved'),
+        importsEdge('a:1', 'sym:lib.f', 'resolved'),
+        importsEdge('a:1', 'sym:lib.C', 'resolved'),
+      ],
+    );
+    const env = await importers(fixed(payload), { path: LIB });
+    expect(
+      rowsOf(env).map((r) => isRecord(r['declaration']) && r['declaration']['id']),
+    ).toStrictEqual(['lib:f', 'lib:C']);
+    expect(resultOf(env)['total']).toBe(2);
+  });
+
+  it('takes the first edge to a declaration: an ambiguous one first lists it apart, and a later resolved one adds no row', async () => {
+    const payload = over(
+      [
+        fileNode('src/a.py'),
+        imp('a:1', 'src/a.py', {
+          range: '1:0-1:9',
+          bound_names: ['f', 'g'],
+          bound_imports: ['f', 'g'],
+        }),
+      ],
+      [importsEdge('a:1', 'sym:pkg.f', 'ambiguous'), importsEdge('a:1', 'sym:lib.f', 'resolved')],
+    );
+    const env = await importers(fixed(payload), { path: LIB });
+    expect(resultOf(env)['total']).toBe(0);
+    expect(resultOf(env)['ambiguous']).toMatchObject([
+      { import: 'a:1', via: 'edge', status: 'ambiguous' },
+    ]);
+  });
+
+  it('lists every carrier site of one IMPORT that names the file, in k order', async () => {
+    const payload = over([
+      fileNode('src/a.py'),
+      imp('a:1', 'src/a.py', {
+        range: '1:0-1:30',
+        bound_names: ['x', 'y', 'z'],
+        bound_imports: ['x', 'y', 'z'],
+        resolution_status: ['unresolved', 'unresolved', 'dynamic'],
+        resolution_reason: ['name-not-exported', 'module-not-found', ''],
+        target_module: [LIB, '', LIB],
+      }),
+    ]);
+    const env = await importers(fixed(payload), { path: LIB });
+    expect(
+      rowsOf(env).map((r) => [r['site'], r['bound_name'], r['status'], r['reason']]),
+    ).toStrictEqual([
+      ['a:1#0', 'x', 'unresolved', 'name-not-exported'],
+      ['a:1#2', 'z', 'dynamic', null],
+    ]);
+  });
+
+  it("still reads a damaged IMPORT's edges, names it damaged, and lists it once in stale_nodes", async () => {
+    // Stale by its own revision too: once in stale_nodes, never twice.
+    const payload = over(
+      [
+        fileNode('src/a.py'),
+        imp('a:1', 'src/a.py', {
+          range: '1:0-1:9',
+          revision_id: 'OLD',
+          bound_names: ['f', 'm'],
+          bound_imports: ['f', 'm'],
+          resolution_status: ['', 'unresolved'],
+          target_module: ['', LIB],
+        }),
+      ],
+      [importsEdge('a:1', 'sym:lib.f', 'resolved')],
+    );
+    const env = await importers(fixed(payload), { path: LIB });
+    expect(keysOf(env)).toStrictEqual(['a:1/edge/null']);
+    expect(rowsOf(env)[0]).toMatchObject({ stale: true, declaration: { id: 'lib:f' } });
+    expect(resultOf(env)['damaged']).toStrictEqual(['a:1']);
+    expect(env.stale_nodes).toStrictEqual(['a:1']);
+  });
+
+  it.each([
+    [
+      'resolution_status null',
+      { resolution_status: null, resolution_reason: [''], target_module: [LIB] },
+    ],
+    ['target_module null alone', { target_module: null }],
+  ])('reads a carrier key holding null as present and broken: %s', async (_what, carrier) => {
+    const payload = over([
+      fileNode('src/a.py'),
+      imp('a:1', 'src/a.py', {
+        range: '1:0-1:9',
+        bound_names: ['m'],
+        bound_imports: ['m'],
+        ...carrier,
+      }),
+    ]);
+    const env = await importers(fixed(payload), { path: LIB });
+    expect(resultOf(env)).toMatchObject({ total: 0, damaged: ['a:1'] });
+    expect(env.stale_nodes).toStrictEqual(['a:1']);
+  });
+
+  it('lists damaged IMPORTs in the answer order, not payload order', async () => {
+    const broken = { bound_names: ['f'], bound_imports: ['f'], resolution_status: [] };
+    const payload = over([
+      fileNode('src/b.py'),
+      fileNode('src/a.py'),
+      imp('b:1', 'src/b.py', { range: '1:0-1:9', ...broken }),
+      imp('a:2', 'src/a.py', { range: '10:0-10:9', ...broken }),
+      imp('a:1', 'src/a.py', { range: '9:0-9:9', ...broken }),
+    ]);
+    const env = await importers(fixed(payload), { path: LIB });
+    expect(resultOf(env)['damaged']).toStrictEqual(['a:1', 'a:2', 'b:1']);
+    expect(env.stale_nodes).toStrictEqual(['a:1', 'a:2', 'b:1']);
+  });
+
+  it('is partial with not_ready alone: a not-ready code FILE elsewhere, every row fresh', async () => {
+    const payload = over(
+      [
+        fileNode('src/a.py'),
+        fileNode('src/raw.py', { status: undefined }),
+        imp('a:1', 'src/a.py', { range: '1:0-1:9', bound_names: ['f'], bound_imports: ['f'] }),
+      ],
+      [importsEdge('a:1', 'sym:lib.f', 'resolved')],
+    );
+    const env = await importers(fixed(payload), { path: LIB });
+    expect(env.stale_nodes).toStrictEqual([]);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+    expect(env.partial).toBe(true);
+    expect(resultOf(env)['total']).toBe(1);
+  });
+
+  it.each([
+    ['its own status is not ready', { status: 'indexing' }, {}, true],
+    ['its revision_id is not a string', { revision_id: 7 }, {}, true],
+    ["its FILE's revision_id is null", {}, { revision_id: null }, true],
+    ['both revisions are absent', { revision_id: undefined }, { revision_id: undefined }, true],
+    ['its FILE is unparsed (a language, no status)', {}, { status: undefined }, true],
+    ['its status is not a string', { status: 4 }, {}, false],
+  ])('marks a counted row stale when %s', async (_what, own, file, stale) => {
+    const payload = over(
+      [
+        fileNode('src/a.py', file),
+        imp('a:1', 'src/a.py', {
+          range: '1:0-1:9',
+          bound_names: ['f'],
+          bound_imports: ['f'],
+          ...own,
+        }),
+      ],
+      [importsEdge('a:1', 'sym:lib.f', 'resolved')],
+    );
+    const env = await importers(fixed(payload), { path: LIB });
+    expect(rowsOf(env)).toMatchObject([{ import: 'a:1', stale }]);
+    expect(env.stale_nodes).toStrictEqual(stale ? ['a:1'] : []);
+  });
+
+  it('reads a range or source_text that is not a string as null', async () => {
+    const payload = over(
+      [
+        fileNode('src/a.py'),
+        imp('a:1', 'src/a.py', {
+          range: 5,
+          source_text: ['x'],
+          bound_names: ['f'],
+          bound_imports: ['f'],
+        }),
+      ],
+      [importsEdge('a:1', 'sym:lib.f', 'resolved')],
+    );
+    const env = await importers(fixed(payload), { path: LIB });
+    expect(rowsOf(env)[0]).toMatchObject({ range: null, source_text: null });
   });
 });

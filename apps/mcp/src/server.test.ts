@@ -1220,11 +1220,23 @@ describe('imports and importers over MCP (part 2b)', () => {
       expect(text).toContain(word);
     }
     expect(text).toContain('that never means the site is unresolved');
+    // Round two: a site pairs with its statement's one target whatever that target's status.
+    expect(text).toContain('exactly one target, whatever');
+    expect(text).not.toContain('single resolved target');
   });
 
   it('says in importers what is counted, what is listed apart, and what may be missing', () => {
     const text = described('importers');
-    for (const word of ['ambiguous', 'never counted', 'whole_module', 'damaged', 'not_ready']) {
+    // Round two: decision 269 counts a resolved edge, and total counts rows.
+    for (const word of [
+      'resolved target',
+      'ambiguous',
+      'never counted',
+      'total counts rows',
+      'whole_module',
+      'damaged',
+      'not_ready',
+    ]) {
       expect(text).toContain(word);
     }
   });

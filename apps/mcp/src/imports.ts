@@ -30,7 +30,9 @@ export interface ImportsArgs {
  *   than 'ready', no FILE at data.file, data.revision_id not a string, the FILE's revision_id null, or
  *   the two differ.
  * - edges: the IMPORT's IMPORTS edges whose target is a SYMBOL node, one per target SYMBOL (the first
- *   in payload order; the resolve pass writes one edge per IMPORT and SYMBOL pair), in payload order.
+ *   in payload order), in payload order. The resolve pass writes IMPORTS edges only to SYMBOLs and one
+ *   per IMPORT and SYMBOL pair, so in a graph it wrote, `edges` holds one entry per IMPORTS edge, and
+ *   "exactly one entry" below is decision 273's "exactly one IMPORTS edge".
  *   Each is `{ symbol, fqn, status, declaration }`: the SYMBOL's id; its data.fqn when a string, else
  *   null; the edge's data.status when a string, else null; and the declaration the SYMBOL stands for
  *   (followAliases, then declarationOf, calls.ts) as `{ id, name, kind, file }`, else null (an
@@ -41,13 +43,15 @@ export interface ImportsArgs {
  *   - site `<id>#<k>`; bound_name bound_names[k]; bound_import bound_imports[k]; whole_module true
  *     exactly when bound_imports[k] is '' (a whole-module binding).
  *   - The resolution carrier (data.resolution_status, resolution_reason, target_module: C-RESOLVE
- *     INV-28, entry k for site k) is present when any of the three is not undefined.
+ *     INV-28, entry k for site k) is present when any of the three is not undefined (null counts as
+ *     present, and is then broken: see damaged).
  *   - A site whose carrier entry resolution_status[k] is not '' wrote no edge: answer 'carrier',
  *     status resolution_status[k], reason resolution_reason[k] and target_module target_module[k]
  *     (each null when ''), target null, target_paired null.
  *   - Any other site (no carrier, or resolution_status[k] is '') wrote an edge. With exactly one entry
  *     in `edges`: answer 'edge', status that edge's status, reason null, target_module null, target
- *     that entry, target_paired true: every site that wrote an edge wrote that one. With two or more:
+ *     that entry, target_paired true: every site that wrote an edge wrote that one (its status is
+ *     the edge's, which the first site to write it set: the graph records no other). With two or more:
  *     answer 'edge', status null, reason null, target_module null, target null, target_paired false:
  *     the graph does not record which of the IMPORT's edges this site wrote (one edge per IMPORT and
  *     SYMBOL pair, from the IMPORT, not the site; controller decision 273), so the site is NOT

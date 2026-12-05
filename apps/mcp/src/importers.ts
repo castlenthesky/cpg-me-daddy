@@ -21,12 +21,16 @@ export interface ImportersArgs {
  *
  * Every IMPORT node whose data.file is a string is read, in the order below. It gives entries of two
  * kinds (controller decision 269, as confirmed by decision 273):
- * - edge: for each of its IMPORTS edges to a SYMBOL node, one per target SYMBOL (the first in payload
- *   order), in payload order, whose SYMBOL stands for (followAliases, then declarationOf, calls.ts) a
- *   declaration whose file is the file: `{ import, file, range, source_text, via: 'edge', k: null,
- *   site: null, bound_name: null, whole_module: null, status, reason: null, declaration, stale }`,
- *   status the edge's data.status when a string (else null), declaration that one's `{ id, name,
- *   kind, fqn }`. The edge belongs to the IMPORT, not to a site (decision 273), so it names no site.
+ * - edge: its IMPORTS edges to a SYMBOL node whose data.status is 'resolved' or 'ambiguous', in
+ *   payload order, whose SYMBOL stands for (followAliases, then declarationOf, calls.ts) a declaration
+ *   whose file is the file, one entry per (IMPORT, declaration): the first such edge in payload order
+ *   gives it, and a later edge to that declaration (through another SYMBOL, or with the other status)
+ *   adds none. Each is `{ import, file, range, source_text, via: 'edge', k: null, site: null,
+ *   bound_name: null, whole_module: null, status, reason: null, declaration, stale }`, status that
+ *   edge's status, declaration that one's `{ id, name, kind, fqn }`. The edge belongs to the IMPORT,
+ *   not to a site (decision 273), so it names no site. An edge of any other status (external, or a
+ *   status that is not a string) makes no importer: decision 269 counts a resolved edge, and the
+ *   resolve pass writes no other status to a workspace declaration.
  * - carrier: for each site k, in k order, whose carrier entry target_module[k] is the file (the
  *   module the resolver found for a name that wrote no edge, whatever its status: `from m import
  *   missing` still depends on m's file): `{ import, file, range, source_text, via: 'carrier', k, site:
@@ -35,16 +39,18 @@ export interface ImportersArgs {
  *   Only an IMPORT whose bound_names and bound_imports are arrays of strings of one length n and whose
  *   resolution_status, resolution_reason and target_module are arrays of strings each of length n
  *   (C-EXTRACT I26, C-RESOLVE INV-28) gives carrier entries; one whose arrays break that, when its
- *   carrier is present (any of the three not undefined), gives none, and is `damaged`.
+ *   carrier is present (any of the three not undefined: null counts as present), gives none, and is
+ *   `damaged`; its edge entries are read as any IMPORT's.
  * In each entry: import the IMPORT's id; file its data.file; range and source_text its data's values
  * when strings, else null; stale true when the IMPORT is stale by the rule Declaration.stale states
  * (graph-index.ts: a string status other than 'ready', no FILE at data.file, data.revision_id not a
  * string, the FILE's revision_id null, or the two differ) or its FILE is present and fileNotReady.
  *
- * Counted: an entry whose status is not 'ambiguous'. Each such entry is a row. An entry whose status
- * is 'ambiguous' (an edge or a carrier site) is listed in `ambiguous`, never counted, as callers_of
- * keeps unattributed sites apart. An edge entry of another status than 'resolved' or 'ambiguous'
- * (the resolve pass writes none to a workspace declaration) is a row like a resolved one.
+ * Counted: an entry whose status is not 'ambiguous' (a resolved edge entry, or a carrier entry of any
+ * other status). Each such entry is a row, and `total` counts rows, not IMPORTs: an IMPORT reaching
+ * two declarations of the file, or with two carrier sites naming it, gives two rows. An entry whose
+ * status is 'ambiguous' (an edge or a carrier site) is listed in `ambiguous`, never counted, as
+ * callers_of keeps unattributed sites apart.
  *
  * Order, for rows and for `ambiguous`: by the IMPORT's file in code-unit order, then its start line,
  * then start column (positionOf(range), numerically; a null or unparsable range after every parsable

@@ -1104,3 +1104,133 @@ describe('imports: failures and the state', () => {
     expect(p.calls.read).toBe(1);
   });
 });
+
+// Round two (sprint 90h, both RED reviewers): the cases the first round left open. Expected values by
+// imports.ts's doc, by hand.
+describe('imports: round two', () => {
+  it('pairs a site with the one SYMBOL an IMPORT reaches even through two edges to it', async () => {
+    // No store writes two (one edge per IMPORT and SYMBOL); a reader that counts raw edges would
+    // leave this site unpaired.
+    const payload: GraphPayload = {
+      seq: -1,
+      nodes: [
+        APP_FILE,
+        imp('imp:dup', { range: '1:0-1:9', bound_names: ['a'], bound_imports: ['a'] }),
+        ...TARGETS,
+      ],
+      edges: [
+        importsEdge('imp:dup', 'sym:m.a', 'resolved'),
+        importsEdge('imp:dup', 'sym:m.a', 'ambiguous'),
+        ...TARGET_EDGES,
+      ],
+    };
+    const row = rowsOf(await imports(fixed(payload), { path: APP_PATH }))[0];
+    expect(row?.['sites']).toStrictEqual([edgeSite('imp:dup', 0, 'a', 'a', E_MA)]);
+    expect(row?.['edges']).toStrictEqual([E_MA]);
+  });
+
+  it("reads an edge's status and a SYMBOL's fqn as null when not strings, the paired site's status too", async () => {
+    const payload: GraphPayload = {
+      seq: -1,
+      nodes: [
+        APP_FILE,
+        imp('imp:odd', { range: '1:0-1:9', bound_names: ['q'], bound_imports: ['q'] }),
+        { id: 'sym:odd', type: 'SYMBOL', data: { fqn: 9 } },
+      ],
+      edges: [{ source: 'imp:odd', target: 'sym:odd', type: 'IMPORTS', data: { status: 2 } }],
+    };
+    const odd = { symbol: 'sym:odd', fqn: null, status: null, declaration: null };
+    const row = rowsOf(await imports(fixed(payload), { path: APP_PATH }))[0];
+    expect(row?.['edges']).toStrictEqual([odd]);
+    expect(row?.['sites']).toMatchObject([
+      { answer: 'edge', status: null, target: odd, target_paired: true },
+    ]);
+  });
+
+  it.each([
+    ['resolution_status null', { resolution_status: null }],
+    ['target_module null alone', { target_module: null }],
+  ])('reads a carrier key holding null as present and broken: %s', async (_what, carrier) => {
+    const env = await imports(
+      fixed(one({ bound_names: ['a'], bound_imports: ['a'], ...carrier })),
+      {
+        path: APP_PATH,
+      },
+    );
+    expect(rowsOf(env)[0]).toMatchObject({
+      damaged: true,
+      sites: [{ k: 0, answer: null, status: null, target: null, target_paired: null }],
+    });
+    expect(env.stale_nodes).toStrictEqual(['imp:d']);
+  });
+
+  it('marks a row stale when the graph holds no FILE at its file, or the FILE has no revision', async () => {
+    // src/ghost.py: in neither graph nor disk (absent); src/app.py's FILE with revision_id null
+    // (changed). Each row's own stale is true by the node rule, whatever freshness adds.
+    const ghost: GraphPayload = {
+      seq: -1,
+      nodes: [
+        {
+          id: 'imp:ghost',
+          type: 'IMPORT',
+          data: {
+            file: 'src/ghost.py',
+            revision_id: 'R',
+            status: 'ready',
+            range: '1:0-1:9',
+            bound_names: [],
+            bound_imports: [],
+          },
+        },
+      ],
+      edges: [],
+    };
+    const lost = await imports(fixed(ghost), { path: 'src/ghost.py' });
+    expect(resultOf(lost)).toMatchObject({ file: null, freshness: 'absent', total: 1 });
+    expect(rowsOf(lost)[0]).toMatchObject({ id: 'imp:ghost', stale: true });
+    const norev: GraphPayload = {
+      seq: -1,
+      nodes: [
+        fileNode(APP_PATH, { language: 'python', status: 'ready', revision_id: null }),
+        imp('imp:r', { range: '1:0-1:9', bound_names: [], bound_imports: [] }),
+      ],
+      edges: [],
+    };
+    expect(rowsOf(await imports(fixed(norev), { path: APP_PATH }))[0]).toMatchObject({
+      stale: true,
+    });
+  });
+
+  it('does not mark a row stale for a status that is not a string', async () => {
+    const payload: GraphPayload = {
+      seq: -1,
+      nodes: [
+        APP_FILE,
+        imp('imp:s', { range: '1:0-1:9', status: 3, bound_names: [], bound_imports: [] }),
+      ],
+      edges: [],
+    };
+    const env = await imports(fixed(payload), { path: APP_PATH });
+    expect(rowsOf(env)[0]).toMatchObject({ status: null, stale: false });
+    expect(env.stale_nodes).toStrictEqual([]);
+  });
+
+  it('names every row stale when the file is unparsed (a language and no status), partial', async () => {
+    const nodes = PAYLOAD.nodes.map((n) =>
+      n.id === APP_FILE.id
+        ? fileNode(APP_PATH, { language: 'python', version: 5, loc: 5, revision_id: REV })
+        : n,
+    );
+    const env = await imports(fixed({ ...PAYLOAD, nodes }), { path: APP_PATH });
+    expect(resultOf(env)['freshness']).toBe('fresh');
+    expect(env.stale_nodes).toStrictEqual([
+      'imp:os',
+      'imp:multi',
+      'imp:mixed',
+      'imp:alias',
+      'imp:pkg',
+    ]);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+    expect(env.partial).toBe(true);
+  });
+});
