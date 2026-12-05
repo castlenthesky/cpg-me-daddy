@@ -1084,13 +1084,17 @@ export const pythonFlow: FlowHook = { locals, flow, handlerName };
  * `decorated_definition` wraps; `undefined` for any other node. CPython's symtable rules:
  * - locals: the parameters (every form: positional, keyword-only, `*args`, `**kwargs`, defaults'
  *   names excluded) and every name the body binds in the function's own scope: an assignment,
- *   augmented or annotated assignment target (a bare name, or one inside a tuple or list target),
+ *   augmented or annotated assignment target (a bare name, or one inside a tuple, list or starred
+ *   target),
  *   `del`, a `for`, `with`, `except ... as` or match capture target, an import's bound name, a
- *   `def` or `class` name, and a walrus anywhere in the body, a comprehension's walrus included;
+ *   `def` or `class` name, and a walrus anywhere in the body, a comprehension's walrus included
+ *   (an import binds its alias, or a dotted import its first name);
  *   less every name the body declares `global`. A name only a lambda, a comprehension (its targets)
  *   or a nested def or class binds is not one.
  * - rebound: the parameters among the body's bindings above, and the parameters a nested function
- *   (at any depth) declares `nonlocal` and binds.
+ *   or class body (at any depth) declares `nonlocal` and binds, unless a function in between has the
+ *   name as its own parameter or binding (that function's name, then, which the nonlocal refers to).
+ *   A nested `nonlocal` that only reads the name does not rebind it.
  * - writtenGlobals: the names declared `global` in the body that the body binds (any form above).
  * The function's own name, its decorators, defaults and annotations are read in the enclosing scope:
  * none of them is a local.
