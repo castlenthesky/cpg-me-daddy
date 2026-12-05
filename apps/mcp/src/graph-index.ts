@@ -1,4 +1,4 @@
-// The per-payload index of the graph (U10.1 part 1b.1, C-MCP I-17; sprint 90's stop-list item 4). It
+// The per-payload index of the graph (U10.1 parts 1b.1 and 1b.2, C-MCP I-17; sprint 90's stop-list item 4). It
 // is built once per payload object: a memory store's read() gives one payload per generation, so the
 // tools of one generation share one index; a falkor read is fresh per call, and so is its index.
 // Every value comes from the payload as it is: nothing is derived from an id or a name.
@@ -36,12 +36,40 @@ export interface Declaration {
   readonly stale: boolean;
 }
 
+/** One FILE node (part 1b.2). Keys as tools print them. */
+export interface FileEntry {
+  /** data.path. */
+  readonly path: string;
+  /** data.language when a string, else null: no grammar claims the file. */
+  readonly language: string | null;
+  /** data.status when a string, else null: no code-tier write has reached the file. */
+  readonly status: string | null;
+  /** data.version when a number, else null. */
+  readonly version: number | null;
+  /** data.loc when a number, else null. */
+  readonly loc: number | null;
+  /** data.revision_id when a string, else null. */
+  readonly revision_id: string | null;
+}
+
 export interface GraphIndex {
   /**
    * Every MODULE, TYPE_DECL, METHOD and MEMBER node whose data.name and data.file are strings, in
    * payload order. No other node type is a declaration.
    */
   readonly declarations: readonly Declaration[];
+  /**
+   * Every FILE node whose data.path is a string, keyed by it; of two FILE nodes with one path, the
+   * first in payload order. (A declaration's `stale` and `file_version` read the same entry.)
+   */
+  readonly files: ReadonlyMap<string, FileEntry>;
+  /**
+   * Each declaration's declaring declaration: the source of the first DECLARES edge, in payload
+   * order, whose target is the declaration and whose source is another declaration (an id in
+   * `declarations` other than the target's). A declaration no such edge reaches, as a MODULE, has
+   * no entry.
+   */
+  readonly parents: ReadonlyMap<string, string>;
 }
 
 const INDEXES = new WeakMap<GraphPayload, GraphIndex>();
@@ -50,6 +78,10 @@ const DECLARATION_TYPES = new Set(['MODULE', 'TYPE_DECL', 'METHOD', 'MEMBER']);
 
 function str(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
+}
+
+function num(value: unknown): number | null {
+  return typeof value === 'number' ? value : null;
 }
 
 function kindOf(type: string, data: Readonly<Record<string, unknown>>): string | null {
@@ -70,11 +102,20 @@ function build(payload: GraphPayload): GraphIndex {
     const fqn = str(target.data?.['fqn']);
     if (fqn !== null) fqnOf.set(e.source, fqn);
   }
-  const files = new Map<string, Readonly<Record<string, unknown>>>();
+  const files = new Map<string, FileEntry>();
   for (const n of nodes) {
     if (n.type !== 'FILE') continue;
-    const path = str(n.data?.['path']);
-    if (path !== null && !files.has(path)) files.set(path, n.data ?? {});
+    const data = n.data ?? {};
+    const path = str(data['path']);
+    if (path === null || files.has(path)) continue;
+    files.set(path, {
+      path,
+      language: str(data['language']),
+      status: str(data['status']),
+      version: num(data['version']),
+      loc: num(data['loc']),
+      revision_id: str(data['revision_id']),
+    });
   }
   const declarations: Declaration[] = [];
   for (const n of nodes) {
@@ -84,10 +125,8 @@ function build(payload: GraphPayload): GraphIndex {
     const file = str(data['file']);
     if (name === null || file === null) continue;
     const status = str(data['status']);
-    const fileData = files.get(file);
-    const version = fileData?.['version'];
-    const revision = data['revision_id'];
-    const fileRevision = fileData?.['revision_id'];
+    const fileEntry = files.get(file);
+    const revision = str(data['revision_id']);
     const exported = data['exported'];
     declarations.push({
       id: n.id,
@@ -100,16 +139,23 @@ function build(payload: GraphPayload): GraphIndex {
       signature: str(data['signature']),
       exported: typeof exported === 'boolean' ? exported : null,
       status,
-      file_version: typeof version === 'number' ? version : null,
+      file_version: fileEntry?.version ?? null,
       stale:
         (status !== null && status !== 'ready') ||
-        fileData === undefined ||
-        typeof revision !== 'string' ||
-        typeof fileRevision !== 'string' ||
-        revision !== fileRevision,
+        fileEntry === undefined ||
+        revision === null ||
+        fileEntry.revision_id === null ||
+        revision !== fileEntry.revision_id,
     });
   }
-  return { declarations };
+  const ids = new Set(declarations.map((d) => d.id));
+  const parents = new Map<string, string>();
+  for (const e of edges) {
+    if (e.type !== 'DECLARES' || e.source === e.target) continue;
+    if (!ids.has(e.source) || !ids.has(e.target) || parents.has(e.target)) continue;
+    parents.set(e.target, e.source);
+  }
+  return { declarations, files, parents };
 }
 
 /**

@@ -5,6 +5,8 @@ import { McpServer } from '@modelcontextprotocol/server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { graphStatus } from './answers';
+import { fileOutline } from './outline';
+import { waitForReady } from './ready';
 import { errorEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
@@ -36,6 +38,27 @@ export const TOOLS = [
       cursor: z.string().min(1).optional(),
     }),
   },
+  {
+    name: 'file_outline',
+    title: 'File outline',
+    description:
+      "The declarations of one file (its module, classes, interfaces, enums, type aliases, functions, methods and members) as the graph holds them, in nesting order: each row gives its parent, depth, kind, range, fqn, status and whether it is stale. The result says whether the graph holds the bytes now on disk (freshness: fresh, changed, not-indexed, deleted, absent or unreadable) and gives the file's language, status, version and line count; a file with a language and no status was never parsed. path is a workspace path or an absolute path inside the workspace. Results are paged: to continue, pass the cursor back with the same path.",
+    inputSchema: z.object({
+      path: z.string().min(1).max(4096),
+      limit: z.number().int().min(1).max(500).optional(),
+      cursor: z.string().min(1).optional(),
+    }),
+  },
+  {
+    name: 'wait_for_ready',
+    title: 'Wait for ready',
+    description:
+      "Wait until the graph is ready and holds what the named files contain on disk now (each file fresh, or absent from both disk and graph), or until timeout_ms passes (default 10000, at most 30000). Call it after editing files and before asking about them. Returns ready, the time waited, the graph generation and each file's freshness; a file the configuration excludes stays not-indexed until the timeout. Without paths it waits only for the first index.",
+    inputSchema: z.object({
+      paths: z.array(z.string().min(1).max(4096)).min(1).max(50).optional(),
+      timeout_ms: z.number().int().min(0).max(30_000).optional(),
+    }),
+  },
 ] as const;
 
 const ANNOTATIONS = {
@@ -56,6 +79,8 @@ type Bodies = {
 const ANSWERS: Bodies = {
   graph_status: (source) => graphStatus(source),
   find_symbol: findSymbol,
+  file_outline: fileOutline,
+  wait_for_ready: (source, args) => waitForReady(source, args),
 };
 
 function messageOf(error: unknown): string {
@@ -92,7 +117,7 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       return toolResult(errorEnvelope(state, 'read-failed', messageOf(error)));
     }
   };
-  const [statusTool, findTool] = TOOLS;
+  const [statusTool, findTool, outlineTool, waitTool] = TOOLS;
   server.registerTool(
     statusTool.name,
     {
@@ -112,6 +137,26 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       annotations: ANNOTATIONS,
     },
     (args) => guarded(() => ANSWERS.find_symbol(source, args)),
+  );
+  server.registerTool(
+    outlineTool.name,
+    {
+      title: outlineTool.title,
+      description: outlineTool.description,
+      inputSchema: outlineTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.file_outline(source, args)),
+  );
+  server.registerTool(
+    waitTool.name,
+    {
+      title: waitTool.title,
+      description: waitTool.description,
+      inputSchema: waitTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.wait_for_ready(source, args)),
   );
   return server;
 }

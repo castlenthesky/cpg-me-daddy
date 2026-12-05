@@ -6,13 +6,15 @@ import type { GraphState } from './graph-source';
 
 /**
  * `read-failed`: the store refused a read, or a tool body threw. `cursor-invalid` and `cursor-stale`:
- * pageOf refused the cursor. `graph-unavailable`: no graph is open to answer from.
+ * pageOf refused the cursor. `graph-unavailable`: no graph is open to answer from. `invalid-path`: a
+ * path names nothing inside the workspace (part 1b.2).
  */
 export type EnvelopeErrorCode =
   | 'read-failed'
   | 'cursor-invalid'
   | 'cursor-stale'
-  | 'graph-unavailable';
+  | 'graph-unavailable'
+  | 'invalid-path';
 
 /** A page's continuation: truncated is true exactly when cursor is not null. */
 export interface Paging {

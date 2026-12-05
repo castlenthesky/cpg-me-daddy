@@ -1,6 +1,7 @@
-// cpg-mcp, the built bin (U10.1.1, the U10 gate lines; C-MCP I-1 to I-4, I-8): spawned over real
-// stdio. It needs apps/mcp/dist, which `tsc -b` builds before vitest in `bun run check`. The falkor
-// cases never reach a FalkorDB: a local socket that accepts and never answers, or a closed port.
+// cpg-mcp, the built bin (U10.1.1 to part 1b.2, the U10 gate lines; C-MCP I-1 to I-4, I-8, I-16 to
+// I-21): spawned over real stdio. It needs apps/mcp/dist, which `tsc -b` builds before vitest in
+// `bun run check`. The falkor cases never reach a FalkorDB: a local socket that accepts and never
+// answers, or a closed port.
 
 import { spawn } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -355,7 +356,7 @@ describe('cpg-mcp: the stdio gate lines', () => {
       expect(performance.now() - t0).toBeLessThan(10_000);
       const result = list['result'];
       const tools = isRecord(result) ? result['tools'] : undefined;
-      expect(Array.isArray(tools) && tools.length).toBe(2);
+      expect(Array.isArray(tools) && tools.length).toBe(4);
       srv.send({ id: 2, method: 'tools/call', params: { name: 'graph_status', arguments: {} } });
       expect(envelopeIn(await srv.response(2))).toMatchObject({
         status: 'starting',
@@ -408,7 +409,12 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
       const client = await sdk(['--workspace', ws], mode);
       expect(client.getProtocolEra()).toBe(era);
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(['graph_status', 'find_symbol']);
+      expect(tools.map((t) => t.name)).toEqual([
+        'graph_status',
+        'find_symbol',
+        'file_outline',
+        'wait_for_ready',
+      ]);
       expect((await readyStatus(client))['status']).toBe('ready');
     },
     SPAWNED_MS,
@@ -470,6 +476,13 @@ describe('cpg-mcp: graph_status against the engine (layered fixtures)', () => {
             typeof n.data?.['status'] === 'string' ? [n.data['status']] : [],
           ),
         ),
+        // Part 1b.2 (I-21): code FILEs the code tier never wrote. With the parser addon built, none.
+        unparsed_files: expected.nodes.filter(
+          (n) =>
+            n.type === 'FILE' &&
+            typeof n.data?.['language'] === 'string' &&
+            typeof n.data['status'] !== 'string',
+        ).length,
       });
     },
     SPAWNED_MS,
@@ -610,6 +623,208 @@ describe('cpg-mcp: find_symbol against the engine (layered fixtures, I-14, I-16)
         cursor: null,
         result: { query: 'isinstance', total: 0, offset: 0, rows: [] },
       });
+    },
+    SPAWNED_MS,
+  );
+});
+
+/** One tool's envelope over the bin. */
+async function call(
+  client: Client,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const r = await client.callTool({ name, arguments: args });
+  const first = r.content[0];
+  const env: unknown = JSON.parse(first?.type === 'text' ? first.text : '');
+  if (!isRecord(env)) throw new Error('no envelope');
+  return env;
+}
+
+function resultIn(env: Record<string, unknown>): Record<string, unknown> {
+  const result = env['result'];
+  if (!isRecord(result)) throw new Error(`no result in ${JSON.stringify(env)}`);
+  return result;
+}
+
+/** The oracle for a row's parent: the source of the first DECLARES edge from a declaration. */
+function parentsIn(payload: GraphPayload): Map<string, string> {
+  const declared = new Set(declarationsIn(payload).map((d) => d.id));
+  const parents = new Map<string, string>();
+  for (const e of payload.edges) {
+    if (e.type !== 'DECLARES' || parents.has(e.target) || e.source === e.target) continue;
+    if (declared.has(e.source) && declared.has(e.target)) parents.set(e.target, e.source);
+  }
+  return parents;
+}
+
+describe('cpg-mcp: file_outline against the engine (I-18, I-19)', () => {
+  it(
+    'outlines ts-layered src/database/db.ts in its nesting order, as the engine holds it',
+    async () => {
+      const ws = await workspace({}, 'ts-layered');
+      const payload = await enginePayload(ws);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'file_outline', { path: 'src/database/db.ts' });
+      expect(env).toMatchObject({ status: 'ready', partial: false, stale_nodes: [] });
+      const result = resultIn(env);
+      const fileData = payload.nodes.find(
+        (n) => n.type === 'FILE' && n.data?.['path'] === 'src/database/db.ts',
+      )?.data;
+      expect(result['freshness']).toBe('fresh');
+      expect(result['file']).toStrictEqual({
+        language: fileData?.['language'],
+        status: fileData?.['status'],
+        version: fileData?.['version'],
+        loc: fileData?.['loc'],
+      });
+      const rows = rowsIn(env);
+      // The nesting, read off the fixture source: the module, then each declaration before its members.
+      expect(rows.map((r) => [r['name'], r['depth']])).toStrictEqual([
+        ['src/database/db', 0],
+        ['Row', 1],
+        ['id', 2],
+        ['name', 2],
+        ['Database', 1],
+        ['rows', 2],
+        ['connect', 2],
+        ['insert', 2],
+        ['all', 2],
+        ['Status', 1],
+        ['Active', 2],
+        ['Archived', 2],
+        ['DEFAULT_PATH', 1],
+        ['MAX_ROWS', 1],
+        ['Mode', 1],
+        ['Mode', 1],
+      ]);
+      expect(rows.map((r) => r['kind']).slice(-2)).toStrictEqual(['member', 'type_alias']);
+      // Ids, parents and fqns as the engine's own payload holds them.
+      const parents = parentsIn(payload);
+      const decls = new Map(declarationsIn(payload).map((d) => [d.id, d]));
+      expect(rows.map((r) => String(r['id'])).toSorted()).toStrictEqual(
+        [...decls.values()]
+          .filter((d) => d.file === 'src/database/db.ts')
+          .map((d) => d.id)
+          .toSorted(),
+      );
+      for (const r of rows) {
+        const id = String(r['id']);
+        expect(r['parent']).toBe(parents.get(id) ?? null);
+        expect(r['fqn']).toBe(decls.get(id)?.fqn ?? null);
+        expect(r['stale']).toBe(false);
+      }
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'puts python-layered greeting.py module before the def that starts where it does',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'file_outline', {
+        path: join(ws, 'src/services/greeting.py'),
+      });
+      const rows = rowsIn(env);
+      expect(rows.map((r) => [r['name'], r['kind'], r['range'], r['depth']])).toStrictEqual([
+        ['src.services.greeting', 'module', '1:0-3:0', 0],
+        ['greet_user', 'function', '1:0-2:32', 1],
+      ]);
+      expect(rows[1]?.['parent']).toBe(rows[0]?.['id']);
+      expect(resultIn(env)).toMatchObject({ path: 'src/services/greeting.py', freshness: 'fresh' });
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'gives a file no grammar claims its facts, fresh against its bytes, and no row',
+    async () => {
+      const ws = await workspace({}, 'ts-layered');
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'file_outline', { path: 'package.json' });
+      expect(env['error']).toBeUndefined();
+      expect(resultIn(env)).toStrictEqual({
+        path: 'package.json',
+        freshness: 'fresh',
+        file: { language: null, status: null, version: null, loc: null },
+        total: 0,
+        offset: 0,
+        rows: [],
+      });
+    },
+    SPAWNED_MS,
+  );
+});
+
+describe('cpg-mcp: wait_for_ready against the watch (I-19, I-20)', () => {
+  it(
+    'waits for a save, a new file and a delete to reach the graph, which then answers from them',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const client = await sdk(['--workspace', ws], 'legacy');
+      const indexed = await call(client, 'wait_for_ready', { timeout_ms: 30_000 });
+      expect(indexed).toMatchObject({ status: 'ready', result: { ready: true, files: [] } });
+
+      const greeting = 'src/services/greeting.py';
+      const before = await readFile(join(ws, greeting), 'utf8');
+      await writeFile(
+        join(ws, greeting),
+        `${before}\n\ndef farewell_user(user_name: str):\n    return user_name\n`,
+      );
+      await writeFile(join(ws, 'src/services/extra.py'), 'def extra_fn():\n    return 1\n');
+      await rm(join(ws, 'src/api/routes.py'));
+
+      const env = await call(client, 'wait_for_ready', {
+        paths: [greeting, 'src/services/extra.py', 'src/api/routes.py'],
+        timeout_ms: 30_000,
+      });
+      expect(env).toMatchObject({
+        status: 'ready',
+        result: {
+          ready: true,
+          files: [
+            { path: greeting, freshness: 'fresh' },
+            { path: 'src/services/extra.py', freshness: 'fresh' },
+            { path: 'src/api/routes.py', freshness: 'absent' },
+          ],
+        },
+      });
+
+      const outline = await call(client, 'file_outline', { path: greeting });
+      expect(rowsIn(outline).map((r) => r['name'])).toStrictEqual([
+        'src.services.greeting',
+        'greet_user',
+        'farewell_user',
+      ]);
+      expect(resultIn(outline)['freshness']).toBe('fresh');
+      expect(resultIn(await call(client, 'find_symbol', { query: 'extra_fn' }))['total']).toBe(1);
+      expect(
+        resultIn(await call(client, 'file_outline', { path: 'src/api/routes.py' })),
+      ).toMatchObject({ freshness: 'absent', file: null, total: 0 });
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'answers at once for a file the graph already holds, and refuses a path outside the workspace',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'wait_for_ready', {
+        paths: ['src/main.py'],
+        timeout_ms: 0,
+      });
+      expect(resultIn(env)).toMatchObject({
+        ready: true,
+        files: [{ path: 'src/main.py', freshness: 'fresh' }],
+      });
+      const outside = await call(client, 'wait_for_ready', { paths: ['../escape.py'] });
+      expect(outside).toMatchObject({ error: { code: 'invalid-path' }, result: null });
     },
     SPAWNED_MS,
   );
