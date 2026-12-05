@@ -1104,6 +1104,26 @@ describe('expandFinally (sprint L3; L1 design §2): each finally body copied onc
     });
   });
 
+  it('a finally only the return way enters: one copy, out to the EXIT only, no normal copy', async () => {
+    // Round two (reviewer B). `return 1` cannot raise (a literal) and the TRY header never does, so only
+    // the return way enters; h() after the try is dead code with its own edge out.
+    const source = `def f():
+    try:
+        return 1
+    finally:
+        log()
+    h()
+`;
+    await withExpanded(source, (cfg, expanded) => {
+      if (expanded === undefined) throw new Error('no expansion');
+      expect(copyCounts(cfg, expanded)).toEqual({});
+      expect(finallyCopies(cfg, expanded, 'FINALLY@3:4', 'expression@4:8')).toEqual([
+        'in RETURN@2:8 -next-> | out -next-> EXIT',
+      ]);
+      expect(projected(cfg, expanded)).toEqual(edgeLines(cfg).toSorted());
+    });
+  });
+
   it('a finally no way enters: one copy, no exit, as stored', async () => {
     const source = `def f():
     try:

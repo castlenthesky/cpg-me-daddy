@@ -597,8 +597,11 @@ describe('CDG (L3, CPG layers phase 3): the sprint hand checks through the extra
         e.from.key.includes(`:${scope}`) ? [[e.type, i] as const] : [],
       );
       const lastCfg = Math.max(...mine.filter(([type]) => type === 'CFG').map(([, i]) => i));
-      const firstCdg = Math.min(...mine.filter(([type]) => type === 'CDG').map(([, i]) => i));
-      expect(lastCfg).toBeLessThan(firstCdg);
+      const cdgAt = mine.filter(([type]) => type === 'CDG').map(([, i]) => i);
+      // Right after (round two, reviewers A and B): one run of CDG edges straight after the METHOD's
+      // last CFG edge, nothing between.
+      expect(cdgAt.length).toBeGreaterThan(0);
+      expect(cdgAt).toEqual(cdgAt.map((_at, k) => lastCfg + 1 + k));
     }
     const cdg = file.edges.filter((e) => e.type === 'CDG');
     expect(cdg).toHaveLength(19);
@@ -614,6 +617,17 @@ describe('CDG (L3, CPG layers phase 3): the sprint hand checks through the extra
         Object.keys(e.properties).length > 0,
     );
     expect(bad).toEqual([]);
+  });
+
+  it('a loop whose body always returns to its header: the header depends on itself (written, not dropped)', async () => {
+    // Round two (reviewer B). No try, so no exception edges: M -> WHILE, WHILE -true-> g(), g() -next->
+    // WHILE, WHILE -false-> EXIT. ipdom(g()) = WHILE, ipdom(WHILE) = EXIT: the WHILE controls g() and
+    // itself; sorted by stored node, (WHILE, WHILE) first.
+    const file = await extractOk(lines('def w(c):', '    while c:', '        g()'));
+    expect(cdgOf(file, 'w')).toEqual([
+      'CDG CONTROL_STRUCTURE:w:0 -> CONTROL_STRUCTURE:w:0',
+      'CDG CONTROL_STRUCTURE:w:0 -> STATEMENT:w:0',
+    ]);
   });
 
   it('a METHOD whose exit no path reaches (a `while True` worker, queue `_loop` shape): a CFG, no CDG', async () => {

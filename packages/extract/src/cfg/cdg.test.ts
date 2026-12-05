@@ -45,7 +45,8 @@ describe('controlDependences: Ferrante-Ottenstein-Warren where every node has on
   });
 
   it('a loop whose body always returns to its header: the body and the header itself depend on it', () => {
-    expect(set(cdg('M->W', 'W->B', 'B->W', 'W->X', 'X->EXIT'))).toEqual(['W->B', 'W->W']);
+    // In the order returned (round two, reviewer B): W 2, B 3, X 4, so (W, W) comes before (W, B).
+    expect(cdg('M->W', 'W->B', 'B->W', 'W->X', 'X->EXIT')).toEqual(['W->W', 'W->B']);
   });
 
   it('H1 if/elif/else chain', () => {
@@ -134,6 +135,36 @@ describe('controlDependences: Ferrante-Ottenstein-Warren where every node has on
   });
 });
 
+describe('controlDependences: a METHOD of many thousands of nodes', () => {
+  it('a 100,000-node chain after a finally copied twice: no recursion, the same two pairs', () => {
+    // Round two (reviewer A). Expanded: M 0, EXIT 1, IF 2, A 3, B 4, F#1 5, F#2 6, then c0 .. c(N-1) at
+    // 7 .. N+6, the last to the EXIT. Stored: M 0, EXIT 1, IF 2, A 3, B 4, F 5, c_k at k+6. Both arms
+    // reach a copy of F and the chain, so only A and B depend on IF; the reverse search for F's copies
+    // and any reachability walk cross the whole chain.
+    const n = 100_000;
+    const origin = [0, 1, 2, 3, 4, 5, 5, ...Array.from({ length: n }, (_slot, k) => k + 6)];
+    const edges: CfgEdge[] = [
+      { from: 0, to: 2, kind: 'next' },
+      { from: 2, to: 3, kind: 'true' },
+      { from: 2, to: 4, kind: 'false' },
+      { from: 3, to: 5, kind: 'next' },
+      { from: 4, to: 6, kind: 'next' },
+      { from: 5, to: 7, kind: 'next' },
+      { from: 6, to: 7, kind: 'next' },
+      ...Array.from({ length: n - 1 }, (_slot, k): CfgEdge => ({
+        from: k + 7,
+        to: k + 8,
+        kind: 'next',
+      })),
+      { from: n + 6, to: 1, kind: 'next' },
+    ];
+    expect(controlDependences({ origin, edges })).toEqual([
+      { from: 2, to: 3 },
+      { from: 2, to: 4 },
+    ]);
+  });
+});
+
 describe('controlDependences: a finally copied per way in, projected by the copy-set rule', () => {
   it('H3 try/except/finally: the finally and its body depend on nothing; nothing depends on log()', () => {
     // F#e, F#r, F#n: the FINALLY entered by exception, return and normal; L#k its log(path) in each.
@@ -192,25 +223,25 @@ describe('controlDependences: a finally copied per way in, projected by the copy
     //     more()                  X (normal way only)
     // end()                       E (c false)
     // A per-copy projection misses C -> F and C -> L: neither copy alone post-dominates T.
+    // In the order returned (round two, reviewer A): stored indices C 2, T 3, E 4, D 5, R 6, F 7, L 8,
+    // X 9, so the pairs on the finally's nodes (F, L: several copies) sort among the others.
     expect(
-      set(
-        cdg(
-          'M->C',
-          'C->T',
-          'C->E',
-          'T->D',
-          'D->R',
-          'D->F#n',
-          'R->F#r',
-          'F#n->L#n',
-          'F#r->L#r',
-          'L#n->X',
-          'L#r->EXIT',
-          'X->EXIT',
-          'E->EXIT',
-        ),
+      cdg(
+        'M->C',
+        'C->T',
+        'C->E',
+        'T->D',
+        'D->R',
+        'D->F#n',
+        'R->F#r',
+        'F#n->L#n',
+        'F#r->L#r',
+        'L#n->X',
+        'L#r->EXIT',
+        'X->EXIT',
+        'E->EXIT',
       ),
-    ).toEqual(set(['C->T', 'C->D', 'C->F', 'C->L', 'C->E', 'D->R', 'D->X']));
+    ).toEqual(['C->T', 'C->E', 'C->D', 'C->F', 'C->L', 'D->R', 'D->X']);
   });
 
   it('a branch inside a copied finally body: its copies give one pair; a node after the try depends on the way in', () => {
@@ -260,6 +291,30 @@ describe('controlDependences: a node that cannot reach METHOD_RETURN takes no pa
 
   it('a branch into an endless loop makes no dependence; the loop nodes have none', () => {
     expect(cdg('M->IF', 'IF->W', 'IF->done', 'W->spin', 'spin->W', 'done->EXIT')).toEqual([]);
+  });
+
+  it('a successor that cannot reach the exit makes no branch for a node with several copies either', () => {
+    // Round two (reviewer A). X branches to A, B and the endless W; Y has two copies, one after A and one
+    // after B, and each of A and B may skip it. Every path from A or B meets Y only on one arm, so X does
+    // not control Y. Counting W (from which no path reaches the exit, so "every path meets Y" holds
+    // vacuously) as an arm would invent X -> Y.
+    expect(
+      set(
+        cdg(
+          'M->X',
+          'X->A',
+          'X->B',
+          'X->W',
+          'W->W',
+          'A->Y#1',
+          'A->EXIT',
+          'B->Y#2',
+          'B->EXIT',
+          'Y#1->EXIT',
+          'Y#2->EXIT',
+        ),
+      ),
+    ).toEqual(['A->Y', 'B->Y', 'X->A', 'X->B']);
   });
 
   it('dead code that reaches the exit keeps its dependences (unreachable from the METHOD is no exemption)', () => {
