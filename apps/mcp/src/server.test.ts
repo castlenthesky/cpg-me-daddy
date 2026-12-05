@@ -1,4 +1,4 @@
-// buildServer (U10.1.1, parts 1b.1, 1b.2 and 1c, C-MCP I-1, I-5, I-7, I-24): the static manifest,
+// buildServer (U10.1.1, parts 1b.1, 1b.2, 1c and 2a, C-MCP I-1, I-5, I-7, I-24): the static manifest,
 // the annotations, each tool's published input schema (C-MCP tools), one envelope per call, and the
 // cpg://schema resource, driven in-process by the SDK's own client over a linked in-memory pair.
 
@@ -98,10 +98,16 @@ describe('the manifest', () => {
       )
     ).listTools();
     expect(tools.map((t) => t.name)).toEqual(TOOLS.map((t) => t.name));
+    // U10.1.2's order (sprint 90g): symbol_details after find_symbol, list_files after file_outline;
+    // sprint 90h: imports, then importers, after list_files. Ten of MAX_TOOLS 12.
     expect(tools.map((t) => t.name)).toEqual([
       'graph_status',
       'find_symbol',
+      'symbol_details',
       'file_outline',
+      'list_files',
+      'imports',
+      'importers',
       'callers_of',
       'callees_of',
       'wait_for_ready',
@@ -776,8 +782,9 @@ describe('callers_of, callees_of and cpg://schema over MCP (part 1c)', () => {
 const described = (name: string): string => String(TOOLS.find((t) => t.name === name)?.description);
 
 describe('the not-ready wording in the descriptions (sprint 90e)', () => {
-  it('ends find_symbol, callers_of and callees_of with one same not_ready sentence', () => {
-    const ends = ['find_symbol', 'callers_of', 'callees_of'].map((name) => {
+  it('ends find_symbol, imports, importers, callers_of and callees_of with one same not_ready sentence', () => {
+    // Sprint 90h: imports and importers carry I-27's not_ready too (decision 269).
+    const ends = ['find_symbol', 'imports', 'importers', 'callers_of', 'callees_of'].map((name) => {
       const text = described(name);
       return text.slice(text.indexOf(' When the graph holds code files that are not ready'));
     });
@@ -791,5 +798,446 @@ describe('the not-ready wording in the descriptions (sprint 90e)', () => {
     expect(described('graph_status')).toContain('not_ready_files');
     expect(described('file_outline')).toContain('error_reason');
     expect(described('file_outline')).toContain('partial');
+  });
+
+  it('names stale_files and stale_reason where a stale file shows (sprint 90h)', () => {
+    expect(described('graph_status')).toContain('stale_files');
+    expect(described('graph_status')).toContain('stale_reason');
+    for (const name of ['file_outline', 'symbol_details', 'list_files', 'imports']) {
+      expect(described(name)).toContain('stale_reason');
+    }
+    // The not_ready sentence points at both lists graph_status now gives.
+    expect(described('find_symbol')).toContain('graph_status lists the failed and the stale ones');
+  });
+});
+
+// Sprint 90g (U10.1 part 2a, C-MCP I-28, I-29): symbol_details and list_files over MCP. The workspace
+// /ws does not exist on disk, so a.py is `deleted`: the graph holds it, the disk not, and every node of
+// a symbol_details answer on it is stale (I-28).
+describe('symbol_details and list_files over MCP (part 2a)', () => {
+  const PART2A: GraphPayload = {
+    seq: -1,
+    nodes: [
+      {
+        id: 'file:a.py',
+        type: 'FILE',
+        data: { path: 'a.py', language: 'python', status: 'ready', revision_id: 'R', version: 1 },
+      },
+      {
+        id: 'file:b.py',
+        type: 'FILE',
+        data: { path: 'b.py', language: 'python', status: 'error', error_reason: 'no-tree: x' },
+      },
+      { id: 'file:c.txt', type: 'FILE', data: { path: 'c.txt' } },
+      {
+        id: 'f',
+        type: 'METHOD',
+        data: {
+          name: 'f',
+          kind: 'function',
+          file: 'a.py',
+          revision_id: 'R',
+          status: 'ready',
+          range: '1:0-2:0',
+        },
+      },
+      {
+        id: 'p',
+        type: 'PARAM',
+        data: { name: 'x', ordinal: 0, file: 'a.py', revision_id: 'R', range: '1:6-1:7' },
+      },
+    ],
+    edges: [{ source: 'f', target: 'p', type: 'HAS_PARAM' }],
+  };
+
+  it('publishes symbol_details input schema: target required, the bounds', async () => {
+    const schema = await schemaOf('symbol_details');
+    expect(schema?.required).toEqual(['target']);
+    expect(schema?.properties).toMatchObject({
+      target: { type: 'string', minLength: 1, maxLength: 4096 },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+      cursor: { type: 'string', minLength: 1 },
+    });
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual(['cursor', 'limit', 'target']);
+  });
+
+  it('publishes list_files input schema: nothing required, the bounds and the status values', async () => {
+    const schema = await schemaOf('list_files');
+    expect(schema?.required ?? []).toEqual([]);
+    expect(schema?.properties).toMatchObject({
+      path: { type: 'string', minLength: 1, maxLength: 4096 },
+      language: { type: 'string', minLength: 1, maxLength: 200 },
+      status: { enum: ['ready', 'indexing', 'stale', 'error', 'unparsed', 'not_ready'] },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+      cursor: { type: 'string', minLength: 1 },
+    });
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual([
+      'cursor',
+      'language',
+      'limit',
+      'path',
+      'status',
+    ]);
+  });
+
+  it('answers symbol_details over MCP, forwarding the target', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(PART2A),
+      ),
+    );
+    const result = await client.callTool({ name: 'symbol_details', arguments: { target: 'f' } });
+    expect(result.isError).toBeUndefined();
+    expect(envelopeOf(result)).toMatchObject({
+      status: 'ready',
+      partial: true,
+      stale_nodes: ['f', 'p'],
+      result: {
+        target: { id: 'f', name: 'f', kind: 'function', fqn: null, file: 'a.py' },
+        declaration: { id: 'f', parent: null },
+        freshness: 'deleted',
+        parameters: [{ id: 'p', name: 'x', ordinal: 0, stale: false }],
+        total: 0,
+        rows: [],
+      },
+    });
+  });
+
+  it('answers list_files over MCP, forwarding the filters, limit and the cursor', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(PART2A),
+      ),
+    );
+    const first = envelopeOf(
+      await client.callTool({ name: 'list_files', arguments: { language: 'python', limit: 1 } }),
+    );
+    expect(first).toMatchObject({
+      status: 'ready',
+      partial: false,
+      truncated: true,
+      result: { total: 2, offset: 0, rows: [{ id: 'file:a.py', path: 'a.py' }] },
+    });
+    const cursor = isRecord(first) ? first['cursor'] : null;
+    const second = envelopeOf(
+      await client.callTool({ name: 'list_files', arguments: { language: 'python', cursor } }),
+    );
+    expect(second).toMatchObject({
+      truncated: false,
+      cursor: null,
+      result: {
+        offset: 1,
+        rows: [{ id: 'file:b.py', path: 'b.py', status: 'error', error_reason: 'no-tree: x' }],
+      },
+    });
+    const errors = envelopeOf(
+      await client.callTool({ name: 'list_files', arguments: { status: 'error' } }),
+    );
+    expect(errors).toMatchObject({ result: { total: 1, rows: [{ path: 'b.py' }] } });
+  });
+
+  it.each([
+    ['symbol_details', 'no target', {}],
+    ['symbol_details', 'an empty target', { target: '' }],
+    ['symbol_details', 'a target over 4096', { target: 'a'.repeat(4097) }],
+    ['symbol_details', 'limit 0', { target: 'f', limit: 0 }],
+    ['symbol_details', 'limit 501', { target: 'f', limit: 501 }],
+    ['symbol_details', 'a fractional limit', { target: 'f', limit: 1.5 }],
+    ['symbol_details', 'an empty cursor', { target: 'f', cursor: '' }],
+    ['list_files', 'an empty path', { path: '' }],
+    ['list_files', 'a path over 4096', { path: 'a'.repeat(4097) }],
+    ['list_files', 'an empty language', { language: '' }],
+    ['list_files', 'a language over 200', { language: 'a'.repeat(201) }],
+    ['list_files', 'an unknown status', { status: 'broken' }],
+    ['list_files', 'limit 0', { limit: 0 }],
+    ['list_files', 'limit 501', { limit: 501 }],
+    ['list_files', 'an empty cursor', { cursor: '' }],
+  ])('%s refuses %s before any tool body runs (I-5 as amended)', async (name, _what, args) => {
+    let reads = 0;
+    let states = 0;
+    const client = await connected(
+      source(
+        () => {
+          states += 1;
+          return READY;
+        },
+        () => {
+          reads += 1;
+          return Promise.resolve(PART2A);
+        },
+      ),
+    );
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    expect(reads).toBe(0);
+    expect(states).toBe(0);
+  });
+
+  it('says in symbol_details what makes it partial, and when it carries not_ready', () => {
+    const text = described('symbol_details');
+    for (const word of [
+      'freshness',
+      'parameters',
+      'members',
+      'error_reason',
+      'partial',
+      'not_ready',
+    ]) {
+      expect(text).toContain(word);
+    }
+  });
+
+  it('names in list_files every status filter and error_reason', () => {
+    const text = described('list_files');
+    for (const word of ['error_reason', 'unparsed', 'not_ready', 'graph_status']) {
+      expect(text).toContain(word);
+    }
+  });
+});
+
+// Sprint 90h (U10.1 part 2b, C-MCP I-30, I-31; controller decisions 269, 273): imports and importers
+// over MCP. a.py's one import names g, which the graph resolves to b.py's g: one IMPORTS edge, so the
+// site pairs with it. /ws is not on disk, so a.py is `deleted` and imports names its row stale (I-30);
+// importers reads no disk. Expected values by imports.ts's and importers.ts's docs, by hand.
+describe('imports and importers over MCP (part 2b)', () => {
+  const PART2B: GraphPayload = {
+    seq: -1,
+    nodes: [
+      {
+        id: 'file:a.py',
+        type: 'FILE',
+        data: { path: 'a.py', language: 'python', status: 'ready', revision_id: 'RA', version: 1 },
+      },
+      {
+        id: 'file:b.py',
+        type: 'FILE',
+        data: { path: 'b.py', language: 'python', status: 'ready', revision_id: 'RB', version: 1 },
+      },
+      {
+        id: 'imp',
+        type: 'IMPORT',
+        data: {
+          file: 'a.py',
+          revision_id: 'RA',
+          status: 'ready',
+          range: '1:0-1:15',
+          source_text: 'from b import g',
+          bound_names: ['g'],
+          bound_imports: ['g'],
+        },
+      },
+      {
+        id: 'g',
+        type: 'METHOD',
+        data: {
+          name: 'g',
+          kind: 'function',
+          file: 'b.py',
+          revision_id: 'RB',
+          status: 'ready',
+          range: '1:0-2:0',
+        },
+      },
+      { id: 'sym:b.g', type: 'SYMBOL', data: { fqn: 'b.g' } },
+    ],
+    edges: [
+      { source: 'g', target: 'sym:b.g', type: 'DEFINES' },
+      { source: 'imp', target: 'sym:b.g', type: 'IMPORTS', data: { status: 'resolved' } },
+    ],
+  };
+  const EDGE = {
+    symbol: 'sym:b.g',
+    fqn: 'b.g',
+    status: 'resolved',
+    declaration: { id: 'g', name: 'g', kind: 'function', file: 'b.py' },
+  };
+
+  it.each(['imports', 'importers'])(
+    'publishes %s input schema: path required, the bounds',
+    async (name) => {
+      const schema = await schemaOf(name);
+      expect(schema?.required).toEqual(['path']);
+      expect(schema?.properties).toMatchObject({
+        path: { type: 'string', minLength: 1, maxLength: 4096 },
+        limit: { type: 'integer', minimum: 1, maximum: 500 },
+        cursor: { type: 'string', minLength: 1 },
+      });
+      expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual(['cursor', 'limit', 'path']);
+    },
+  );
+
+  it('answers imports over MCP, forwarding the path: the one site paired with the one edge', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(PART2B),
+      ),
+    );
+    const result = await client.callTool({ name: 'imports', arguments: { path: 'a.py' } });
+    expect(result.isError).toBeUndefined();
+    expect(envelopeOf(result)).toStrictEqual({
+      status: 'ready',
+      partial: true,
+      stale_nodes: ['imp'],
+      truncated: false,
+      cursor: null,
+      result: {
+        path: 'a.py',
+        freshness: 'deleted',
+        file: {
+          language: 'python',
+          status: 'ready',
+          version: 1,
+          loc: null,
+          error_reason: null,
+          stale_reason: null,
+        },
+        total: 1,
+        offset: 0,
+        rows: [
+          {
+            id: 'imp',
+            range: '1:0-1:15',
+            source_text: 'from b import g',
+            is_type_only: null,
+            is_main_only: false,
+            import_fallback: false,
+            status: 'ready',
+            stale: false,
+            damaged: false,
+            sites: [
+              {
+                site: 'imp#0',
+                k: 0,
+                bound_name: 'g',
+                bound_import: 'g',
+                whole_module: false,
+                answer: 'edge',
+                status: 'resolved',
+                reason: null,
+                target_module: null,
+                target: EDGE,
+                target_paired: true,
+              },
+            ],
+            edges: [EDGE],
+          },
+        ],
+      },
+    });
+  });
+
+  it('answers importers over MCP, forwarding the path: a.py imports b.py by the edge', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(PART2B),
+      ),
+    );
+    const result = await client.callTool({ name: 'importers', arguments: { path: 'b.py' } });
+    expect(result.isError).toBeUndefined();
+    expect(envelopeOf(result)).toStrictEqual({
+      status: 'ready',
+      partial: false,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: {
+        path: 'b.py',
+        file: {
+          language: 'python',
+          status: 'ready',
+          version: 1,
+          loc: null,
+          error_reason: null,
+          stale_reason: null,
+        },
+        total: 1,
+        offset: 0,
+        rows: [
+          {
+            import: 'imp',
+            file: 'a.py',
+            range: '1:0-1:15',
+            source_text: 'from b import g',
+            via: 'edge',
+            k: null,
+            site: null,
+            bound_name: null,
+            whole_module: null,
+            status: 'resolved',
+            reason: null,
+            declaration: { id: 'g', name: 'g', kind: 'function', fqn: 'b.g' },
+            stale: false,
+          },
+        ],
+        ambiguous: [],
+        damaged: [],
+      },
+    });
+  });
+
+  it.each([
+    ['imports', 'no path', {}],
+    ['imports', 'an empty path', { path: '' }],
+    ['imports', 'a path over 4096', { path: 'a'.repeat(4097) }],
+    ['imports', 'limit 0', { path: 'a.py', limit: 0 }],
+    ['imports', 'limit 501', { path: 'a.py', limit: 501 }],
+    ['imports', 'a fractional limit', { path: 'a.py', limit: 1.5 }],
+    ['imports', 'an empty cursor', { path: 'a.py', cursor: '' }],
+    ['importers', 'no path', {}],
+    ['importers', 'an empty path', { path: '' }],
+    ['importers', 'a path over 4096', { path: 'a'.repeat(4097) }],
+    ['importers', 'limit 0', { path: 'b.py', limit: 0 }],
+    ['importers', 'limit 501', { path: 'b.py', limit: 501 }],
+    ['importers', 'an empty cursor', { path: 'b.py', cursor: '' }],
+  ])('%s refuses %s before any tool body runs (I-5 as amended)', async (name, _what, args) => {
+    let reads = 0;
+    let states = 0;
+    const client = await connected(
+      source(
+        () => {
+          states += 1;
+          return READY;
+        },
+        () => {
+          reads += 1;
+          return Promise.resolve(PART2B);
+        },
+      ),
+    );
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    expect(reads).toBe(0);
+    expect(states).toBe(0);
+  });
+
+  it('says plainly in imports that an unpaired target never means an unresolved site (decision 273)', () => {
+    const text = described('imports');
+    for (const word of ['target_paired', 'edges', 'whole_module', 'target_module', 'freshness']) {
+      expect(text).toContain(word);
+    }
+    expect(text).toContain('that never means the site is unresolved');
+    // Round two: a site pairs with its statement's one target whatever that target's status.
+    expect(text).toContain('exactly one target, whatever');
+    expect(text).not.toContain('single resolved target');
+  });
+
+  it('says in importers what is counted, what is listed apart, and what may be missing', () => {
+    const text = described('importers');
+    // Round two: decision 269 counts a resolved edge, and total counts rows.
+    for (const word of [
+      'resolved target',
+      'ambiguous',
+      'never counted',
+      'total counts rows',
+      'whole_module',
+      'damaged',
+      'not_ready',
+    ]) {
+      expect(text).toContain(word);
+    }
   });
 });

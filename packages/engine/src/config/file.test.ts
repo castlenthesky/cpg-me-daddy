@@ -188,6 +188,14 @@ describe('parseConfigFile', () => {
     expect(layer.values['watch.rescanIntervalMs']).toBe(ms);
   });
 
+  // Controller decision 264 (sprint 89b): the file key is watch.cascade_budget_ms; 0 marks every
+  // cascade file stale.
+  it.each([0, 250])('watch.cascade_budget_ms %j maps to watch.cascadeBudgetMs', (ms) => {
+    const doc = parseConfigFile(`version: 1\nwatch: { cascade_budget_ms: ${String(ms)} }\n`, SRC);
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    expect(layer.values['watch.cascadeBudgetMs']).toBe(ms);
+  });
+
   // Controller decision 131: the file key is resolve.python.source_roots.
   it.each([
     ['auto', 'auto'],
@@ -351,6 +359,22 @@ describe('parseConfigFile', () => {
       'a fractional rescan interval',
       'version: 1\nwatch: { rescan_interval_ms: 1.5 }\n',
       'watch.rescan_interval_ms',
+    ],
+    // Decision 264.
+    [
+      'a negative cascade budget',
+      'version: 1\nwatch: { cascade_budget_ms: -1 }\n',
+      'watch.cascade_budget_ms',
+    ],
+    [
+      'a fractional cascade budget',
+      'version: 1\nwatch: { cascade_budget_ms: 0.5 }\n',
+      'watch.cascade_budget_ms',
+    ],
+    [
+      'a cascade budget given as text',
+      'version: 1\nwatch: { cascade_budget_ms: "1000" }\n',
+      'watch.cascade_budget_ms',
     ],
     ['YAML 1.2: yes is a string', 'version: 1\nlanguages: { python: yes }\n', 'languages.python'],
     ['include not a list', 'version: 1\ninclude: src\n', 'include'],

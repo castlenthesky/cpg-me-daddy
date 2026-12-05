@@ -1448,6 +1448,20 @@ describe('what the watch says (decision 74)', () => {
 // and 79 (cpg.rescan fires the live watch's trigger, or says there is none).
 const NONE = 'warning: CPG: no graph is being watched';
 
+// Controller decision 264 (sprint 89b): the per-save cascade budget comes from the configuration.
+describe('the cascade budget (decision 264)', () => {
+  it.each([
+    ['the default', undefined, 1000],
+    ["the file's", 'version: 1\nwatch: { cascade_budget_ms: 0 }\n', 0],
+  ] as const)('the watch asks for %s cascade budget', async (_what, file, ms) => {
+    const root = await directory(file === undefined ? {} : { [CONFIG]: file });
+    const s = setUp({ root });
+    void s.session.openGraph();
+    const watch = await s.watching(1);
+    expect(watch.request.config.cascadeBudgetMs).toBe(ms);
+  });
+});
+
 describe('cpg.rescan (decisions 78, 79)', () => {
   it.each([
     ['the default', undefined, 300000],

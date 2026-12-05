@@ -173,11 +173,19 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
     expect(main.symbols.map((s) => s.fqn)).not.toContain(HELPER);
 
     const outcome = await pass(files, {});
-    // Two edges target it; it is carried once, after main.py's own symbols.
+    // Two edges target it; it is carried once, after main.py's own symbols. Sprint 89c (decision
+    // 273): main.py's one IMPORT, whose one name wrote the IMPORTS edge to helper, carries that
+    // SYMBOL in target_symbol; every other node is the extracted one.
     expect(fileOf(outcome, 'main.py').file).toEqual({
       ...main,
+      nodes: main.nodes.map((n) =>
+        n.label === 'IMPORT'
+          ? { ...n, properties: { ...n.properties, target_symbol: [HELPER] } }
+          : n,
+      ),
       symbols: [...main.symbols, helperSymbol],
     });
+    expect(main.nodes.filter((n) => n.label === 'IMPORT')).toHaveLength(1);
     expect(fileOf(outcome, 'util.py').file).toEqual(util);
   });
 
@@ -614,6 +622,8 @@ async function resave(
   after: Readonly<Record<string, string>>,
   saved: readonly string[],
   make?: (o: ResolverOptions) => Resolver,
+  // Decision 264 (sprint 89b): options added to the second pass, given its link log.
+  extra: (log: readonly string[]) => Partial<Parameters<typeof runResolvePass>[1]> = () => ({}),
 ) {
   const old = await extract(before);
   const links =
@@ -638,6 +648,7 @@ async function resave(
       resolve: new Set(saved.map(wp)),
       createLinks: recordingLinks(log, make),
       cascade: { index: new ReadIndex(first.reads), before: heldBefore },
+      ...extra(log),
     }),
   );
   return { first, outcome, log };
@@ -1234,11 +1245,14 @@ const X_CARRIED: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
     resolution_status: ['unresolved', ''],
     resolution_reason: ['name-not-exported', ''],
     target_module: ['y.py', ''],
+    // Sprint 89c (decision 273): gone wrote no edge; f wrote the IMPORTS edge to y.py's f.
+    target_symbol: ['', '`y.py`/f().'],
   },
   'file:x.py:IMPORT:$root:1': {
     resolution_status: ['unresolved'],
     resolution_reason: ['module-binding'],
     target_module: ['y.py'],
+    target_symbol: [''],
   },
   'file:x.py:CALL:$root:0': { resolution_status: 'unresolved', resolution_reason: 'no-definition' },
 };
@@ -1476,5 +1490,211 @@ describe('the TypeScript project configuration reaches the links (sprint 87)', (
       ['sourceRoots', 'tsProject'],
       ['sourceRoots'],
     ]);
+  });
+});
+
+// ── U7.1.1 part 2 (controller decision 264): step 4's budget and the stale files. Expected values
+// from step 4's rules by hand: set order is path order; a deferred file keeps its held batch. ──
+
+/** a.py imports f from p.py, which re-exports it from q.py; z.py imports os (a ref site). */
+const RE_EXPORT = {
+  'a.py': 'from p import f\nf()\n',
+  'p.py': 'from q import f\n',
+  'q.py': 'def f():\n    pass\n\n\nf()\n',
+  'z.py': 'import os\n',
+};
+/** q.py renames f: a.py and p.py read it (their cascade), z.py does not. */
+const RENAMED_Q = { ...RE_EXPORT, 'q.py': 'def g():\n    pass\n\n\ng()\n' };
+const BUDGET_GONE = { deadline: 0, now: () => 0, atLeast: 0 };
+
+describe('runResolvePass: the budget (U7.1.1 part 2, decision 264)', () => {
+  it('past the deadline every cascade file keeps its held batch, unasked, and is deferred in set order; the saved file is resolved', async () => {
+    const { first, outcome, log } = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, () => ({
+      budget: BUDGET_GONE,
+    }));
+    expect(log).toEqual(['q.py call']);
+    expect(outcome.deferred).toEqual(['a.py', 'p.py']);
+    expect(outcome.cascade).toEqual([]);
+    expect(outcome.dependents).toEqual([]);
+    expect(outcome.batches.get(wp('a.py'))).toBe(first.batches.get(wp('a.py')));
+    expect(outcome.batches.get(wp('p.py'))).toBe(first.batches.get(wp('p.py')));
+    expect([...(outcome.reads?.keys() ?? ['none'])]).toEqual(['q.py']);
+  });
+
+  it('atLeast: that many cascade files are resolved whole before the clock may defer one', async () => {
+    const { outcome, log } = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, () => ({
+      budget: { ...BUDGET_GONE, atLeast: 1 },
+    }));
+    expect(log).toEqual(['a.py import,call', 'q.py call']);
+    expect(outcome.cascade).toEqual(['a.py']);
+    expect(outcome.dependents).toEqual(['a.py']);
+    expect(outcome.deferred).toEqual(['p.py']);
+  });
+
+  it('the clock is read before each cascade file: one started before the deadline is resolved whole, the next deferred', async () => {
+    // The clock is the number of files the link has resolved so far: a.py starts at 0, p.py at 1.
+    const { outcome, log } = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, (seen) => ({
+      budget: { deadline: 1, now: () => seen.length, atLeast: 0 },
+    }));
+    expect(log).toEqual(['a.py import,call', 'q.py call']);
+    expect(outcome.cascade).toEqual(['a.py']);
+    expect(outcome.deferred).toEqual(['p.py']);
+    expect([...(outcome.reads?.keys() ?? ['none'])]).toEqual(['a.py', 'q.py']);
+  });
+
+  it('a deadline not reached defers nothing, and without a budget nothing is deferred', async () => {
+    const late = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, () => ({
+      budget: { deadline: Number.MAX_SAFE_INTEGER, now: () => 0, atLeast: 0 },
+    }));
+    expect(late.outcome.cascade).toEqual(['a.py', 'p.py']);
+    expect(late.outcome.dependents).toEqual(['a.py', 'p.py']);
+    expect(late.outcome.deferred).toEqual([]);
+    const none = await resave(RE_EXPORT, RENAMED_Q, ['q.py']);
+    expect(none.outcome.deferred).toEqual([]);
+    expect(none.log).toEqual(late.log);
+  });
+
+  it('never deferred: every file of an index pass, a file `resolve` names, a file `held` has no batch for', async () => {
+    const files = await extract(RE_EXPORT);
+    const log: string[] = [];
+    const index = resolved(
+      await pass(files, { budget: BUDGET_GONE, createLinks: recordingLinks(log) }),
+    );
+    expect(index.deferred).toEqual([]);
+    expect(log).toEqual(['a.py import,call', 'p.py import', 'q.py call', 'z.py import']);
+    const unheld = resolved(
+      await pass(files, {
+        held: new Map(),
+        resolve: new Set([wp('q.py')]),
+        cascade: { index: new ReadIndex(), before: new Map() },
+        budget: BUDGET_GONE,
+      }),
+    );
+    expect(unheld.deferred).toEqual([]);
+    expect(unheld.dependents).toEqual(['a.py', 'p.py', 'z.py']);
+  });
+
+  it('without `cascade` (a configuration change) every held file may be deferred, but one with no ref site is resolved', async () => {
+    const tree = { ...RE_EXPORT, 'n.py': 'x = 1\n' };
+    const files = await extract(tree);
+    const first = resolved(await pass(files, {}));
+    const log: string[] = [];
+    const outcome = resolved(
+      await pass(files, {
+        held: first.batches,
+        resolve: new Set(),
+        createLinks: recordingLinks(log),
+        budget: BUDGET_GONE,
+      }),
+    );
+    expect(log).toEqual([]);
+    expect(outcome.deferred).toEqual(['a.py', 'p.py', 'q.py', 'z.py']);
+    expect(outcome.cascade).toEqual(['n.py']);
+    expect(outcome.dependents).toEqual([]);
+  });
+
+  it('`stale` names held files resolved whole though no answer they read changed; past the deadline they are deferred like any', async () => {
+    const files = await extract(RE_EXPORT);
+    const first = resolved(await pass(files, {}));
+    if (first.reads === undefined) throw new Error('the first pass recorded no reads');
+    const again = (budget?: { deadline: number; now: () => number; atLeast: number }) => {
+      const log: string[] = [];
+      const run = pass(files, {
+        held: first.batches,
+        resolve: new Set(),
+        createLinks: recordingLinks(log),
+        cascade: { index: new ReadIndex(first.reads), before: new Map() },
+        stale: new Set([wp('p.py'), wp('z.py')]),
+        ...(budget === undefined ? {} : { budget }),
+      });
+      return run.then((outcome) => ({ outcome: resolved(outcome), log }));
+    };
+    const whole = await again();
+    expect(whole.log).toEqual(['p.py import', 'z.py import']);
+    expect(whole.outcome.cascade).toEqual(['p.py', 'z.py']);
+    expect(whole.outcome.dependents).toEqual([]);
+    expect(whole.outcome.deferred).toEqual([]);
+    const cut = await again({ ...BUDGET_GONE, atLeast: 1 });
+    expect(cut.log).toEqual(['p.py import']);
+    expect(cut.outcome.cascade).toEqual(['p.py']);
+    expect(cut.outcome.deferred).toEqual(['z.py']);
+    expect(cut.outcome.batches.get(wp('z.py'))).toBe(first.batches.get(wp('z.py')));
+  });
+});
+
+// Sprint 89c (controller decisions 270 Q4, 272, 273): through the real extractor and python-path, a
+// TYPE_DECL's base carrier and an IMPORT's target_symbol reach the resolved file's nodes. Rung 13's
+// main.py (fixtures/ladder/13-inherits): `from base import Shape`, `class Square(Shape)`,
+// `class Tile(Square, metaclass=type)`. Its golden INHERITS_FROM lines are Square -> base.py's Shape
+// and Tile -> main.py's Square, and its IMPORTS line the import's Shape, so each list's one entry
+// names that SYMBOL. Plus `class Odd(Ghost, Shape)`: Ghost is bound nowhere, so it writes no edge.
+const RUNG_13 = {
+  'base.py': 'class Shape:\n    pass\n',
+  'main.py': [
+    'from base import Shape',
+    '',
+    '',
+    'class Square(Shape):',
+    '    pass',
+    '',
+    '',
+    'class Tile(Square, metaclass=type):',
+    '    pass',
+    '',
+    '',
+    'class Odd(Ghost, Shape):',
+    '    pass',
+    '',
+  ].join('\n'),
+};
+
+describe('runResolvePass: the base carrier and target_symbol on the resolved nodes (decisions 272, 273)', () => {
+  it('each TYPE_DECL with a base site carries four lists naming its INHERITS_FROM targets; the IMPORT its target', async () => {
+    const files = await extract(RUNG_13);
+    const main = fileOf(resolved(await pass(files, {})), 'main.py');
+    const props = (id: string) => main.file.nodes.find((n) => n.id === id)?.properties ?? {};
+    const SHAPE = '`base.py`/Shape#';
+    const SQUARE = '`main.py`/Square#';
+    expect(props('file:main.py:TYPE_DECL:Square')['base_target_symbol']).toEqual([SHAPE]);
+    expect(props('file:main.py:TYPE_DECL:Tile')['base_target_symbol']).toEqual([SQUARE]);
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_target_symbol']).toEqual(['', SHAPE]);
+    expect(props('file:main.py:IMPORT:$root:0')['target_symbol']).toEqual([SHAPE]);
+    expect(lines(main.resolved).filter((l) => l.startsWith('INHERITS_FROM'))).toEqual(
+      [
+        `INHERITS_FROM file:main.py:TYPE_DECL:Odd -> ${SHAPE} {"relation":"extends"}`,
+        `INHERITS_FROM file:main.py:TYPE_DECL:Square -> ${SHAPE} {"relation":"extends"}`,
+        `INHERITS_FROM file:main.py:TYPE_DECL:Tile -> ${SQUARE} {"relation":"extends"}`,
+      ].toSorted(),
+    );
+    for (const cls of ['Square', 'Tile', 'Odd']) {
+      const p = props(`file:main.py:TYPE_DECL:${cls}`);
+      const n = Array.isArray(p['base_names']) ? p['base_names'].length : -1;
+      // Each list as long as base_names; an edge-writing entry is resolved or external, and has no
+      // module; Ghost's entry is unresolved.
+      for (const key of [
+        'base_resolution_status',
+        'base_resolution_reason',
+        'base_target_symbol',
+        'base_target_module',
+      ]) {
+        expect([cls, key, Array.isArray(p[key]) ? p[key].length : -1]).toEqual([cls, key, n]);
+      }
+    }
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_resolution_status']).toEqual([
+      'unresolved',
+      'resolved',
+    ]);
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_target_module']).toEqual(['', '']);
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_names']).toEqual(['Ghost', 'Shape']);
+    expect(props('file:main.py:TYPE_DECL:Tile')['bases_complete']).toBe(true);
+    // base.py's Shape has no base site: base_names [], and no resolve list.
+    const shape = fileOf(resolved(await pass(files, {})), 'base.py').file.nodes.find(
+      (n) => n.label === 'TYPE_DECL',
+    )?.properties;
+    expect([
+      shape?.['base_names'],
+      shape?.['bases_complete'],
+      shape?.['base_target_symbol'],
+    ]).toEqual([[], true, undefined]);
   });
 });

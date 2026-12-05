@@ -47,9 +47,11 @@ export const CPG_SCHEMA = {
    * decision 242) writes it and drops DOMINATE and POST_DOMINATE, computed from the stored CFG and
    * never stored (owner decision 229a). Version 7 (L3) writes CDG. Version 8 (L3c, controller
    * decision 270): every IMPORT carries bound_names and bound_imports, so a graph written at 7 is
-   * rebuilt rather than mixing IMPORTs with and without them.
+   * rebuilt rather than mixing IMPORTs with and without them. Version 9 (sprint 89c, decisions
+   * 270 Q4, 272, 273): every TYPE_DECL carries base_names and bases_complete, and the resolve pass
+   * writes the four base lists and IMPORT.target_symbol.
    */
-  version: 8,
+  version: 9,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

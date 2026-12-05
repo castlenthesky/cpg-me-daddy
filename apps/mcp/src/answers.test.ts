@@ -1,7 +1,8 @@
 // graph_status (U10.1.1, C-MCP) over a fake source: the status fields, the counts (code-unit key
 // order, `(none)` for an untyped edge, string statuses only, unparsed_files from part 1b.2, C-MCP
 // I-21; not_ready_files from sprint 90e), error_files (sprint 90e, C-MCP I-25: expected values from
-// 04-schema FILE.error_reason and controller decisions 258, 265, worked out by hand) and the
+// 04-schema FILE.error_reason and controller decisions 258, 265, worked out by hand), stale_files
+// (sprint 90h, C-MCP I-25: 04-schema FILE.stale_reason, decisions 264, 265, by hand) and the
 // read-failed path.
 
 import type { GraphPayload } from '@cpg/model';
@@ -92,6 +93,8 @@ describe('graph_status', () => {
           not_ready_files: 0,
         },
         error_files: { total: 0, truncated: false, files: [] },
+        // Sprint 90h: m2 is stale, but a METHOD: only FILE nodes are listed.
+        stale_files: { total: 0, truncated: false, files: [] },
       },
     });
   });
@@ -124,6 +127,7 @@ describe('graph_status', () => {
       updated_at: null,
       counts: null,
       error_files: null,
+      stale_files: null,
     });
   });
 
@@ -136,6 +140,7 @@ describe('graph_status', () => {
       error: 'cannot reach 127.0.0.1:1',
       counts: null,
       error_files: null,
+      stale_files: null,
     });
   });
 
@@ -168,6 +173,7 @@ describe('graph_status', () => {
         not_ready_files: 0,
       },
       error_files: { total: 0, truncated: false, files: [] },
+      stale_files: { total: 0, truncated: false, files: [] },
     });
   });
 
@@ -199,6 +205,7 @@ describe('graph_status', () => {
     expect(env.result).toMatchObject({
       counts: { not_ready_files: 6 },
       error_files: { total: 1, truncated: false, files: [{ path: 'e.py', error_reason: null }] },
+      stale_files: { total: 0, truncated: false, files: [] },
     });
     expect(env.partial).toBe(false);
     expect(env.stale_nodes).toStrictEqual([]);
@@ -344,6 +351,15 @@ describe('graph_status: error_files (sprint 90e)', () => {
     });
   });
 
+  it('lists the stale FILE apart: s.py in stale_files, never in error_files (sprint 90h)', async () => {
+    const env = await graphStatus(source(READY, () => Promise.resolve(ERRORS)));
+    expect(isRecord(env.result) ? env.result['stale_files'] : undefined).toStrictEqual({
+      total: 1,
+      truncated: false,
+      files: [{ path: 's.py', stale_reason: null }],
+    });
+  });
+
   it('keeps unparsed_files to FILEs with no status, and counts every not-ready code FILE', async () => {
     const env = await graphStatus(source(READY, () => Promise.resolve(ERRORS)));
     // Nine error FILEs, s.py stale, u.py 'ERROR', v.py unparsed: twelve; v.py alone is unparsed.
@@ -404,6 +420,175 @@ describe('graph_status: error_files (sprint 90e)', () => {
     const env = await graphStatus(source(indexing, () => Promise.resolve(numbered(1))));
     expect(env.result).toMatchObject({
       error_files: { total: 1, truncated: false, files: listed(1) },
+    });
+  });
+});
+
+// Sprint 90h (controller decisions 264, 265; 04-schema FILE.stale_reason, written with status stale
+// only; C-MCP I-25): stale_files, listed by error_files' rule. Expected values by hand. The same
+// traps as ERRORS: code-unit path order ('B' before 'a', '_' before 'b'), ids against their path
+// order, two FILEs at one path ('Q' before 'q' by id), two with no string path, a wrong-typed reason.
+const STALES: GraphPayload = {
+  seq: -1,
+  nodes: [
+    {
+      id: 'q',
+      type: 'FILE',
+      data: { path: 'dup.py', language: 'python', status: 'stale', stale_reason: 'file:second' },
+    },
+    { id: 'n2', type: 'FILE', data: { status: 'stale', stale_reason: 'no path' } },
+    {
+      id: 'a1',
+      type: 'FILE',
+      data: { path: 'b.ts', language: 'typescript', status: 'stale', stale_reason: 'file:a.ts' },
+    },
+    { id: 'z1', type: 'FILE', data: { path: 'B.py', language: 'python', status: 'stale' } },
+    {
+      id: 'Q',
+      type: 'FILE',
+      data: { path: 'dup.py', language: 'python', status: 'stale', stale_reason: 'file:first' },
+    },
+    {
+      id: 'm1',
+      type: 'FILE',
+      data: { path: 'a_b.py', language: 'python', status: 'stale', stale_reason: 9 },
+    },
+    // A stale FILE that also holds an error_reason (no store leaves one): listed, its reason not.
+    {
+      id: 'k1',
+      type: 'FILE',
+      data: {
+        path: 'ab.py',
+        language: 'python',
+        status: 'stale',
+        stale_reason: 'file:x.py, file:y.py',
+        error_reason: 'held over',
+      },
+    },
+    { id: 'n1', type: 'FILE', data: { path: 3, status: 'stale' } },
+    // Not listed: an error FILE holding a stale_reason (in error_files), a ready FILE holding one,
+    // a status that is not exactly 'stale', an indexing FILE, an unparsed one, a stale non-FILE.
+    {
+      id: 'e1',
+      type: 'FILE',
+      data: { path: 'e.py', language: 'python', status: 'error', stale_reason: 'file:old' },
+    },
+    {
+      id: 'r1',
+      type: 'FILE',
+      data: { path: 'r.py', language: 'python', status: 'ready', stale_reason: 'file:old' },
+    },
+    { id: 'u1', type: 'FILE', data: { path: 'u.py', language: 'python', status: 'STALE' } },
+    { id: 'i1', type: 'FILE', data: { path: 'i.py', language: 'python', status: 'indexing' } },
+    { id: 'v1', type: 'FILE', data: { path: 'v.py', language: 'python' } },
+    {
+      id: 'meth',
+      type: 'METHOD',
+      data: { name: 'f', file: 'b.ts', path: 'b.ts', status: 'stale', stale_reason: 'not a FILE' },
+    },
+  ],
+  edges: [],
+};
+
+/** `count` stale FILEs src/s00.py upward, given in reverse path order, each with its own reason. */
+function staleNumbered(count: number): GraphPayload {
+  const nodes = Array.from({ length: count }, (_, i) => ({
+    id: `file:src/s${pad(i)}.py`,
+    type: 'FILE',
+    data: {
+      path: `src/s${pad(i)}.py`,
+      language: 'python',
+      status: 'stale',
+      stale_reason: `file:${i}`,
+    },
+  }));
+  return { seq: -1, nodes: nodes.toReversed(), edges: [] };
+}
+
+const staleListed = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({
+    path: `src/s${pad(i)}.py`,
+    stale_reason: `file:${i}`,
+  }));
+
+const staleFilesOf = (env: { result: unknown }): unknown =>
+  isRecord(env.result) ? env.result['stale_files'] : undefined;
+
+describe('graph_status: stale_files (sprint 90h)', () => {
+  it('lists each FILE whose status is stale, by path in code-unit order, then id, null path last', async () => {
+    const env = await graphStatus(source(READY, () => Promise.resolve(STALES)));
+    expect(staleFilesOf(env)).toStrictEqual({
+      total: 8,
+      truncated: false,
+      files: [
+        { path: 'B.py', stale_reason: null },
+        { path: 'a_b.py', stale_reason: null },
+        { path: 'ab.py', stale_reason: 'file:x.py, file:y.py' },
+        { path: 'b.ts', stale_reason: 'file:a.ts' },
+        { path: 'dup.py', stale_reason: 'file:first' },
+        { path: 'dup.py', stale_reason: 'file:second' },
+        { path: null, stale_reason: null },
+        { path: null, stale_reason: 'no path' },
+      ],
+    });
+  });
+
+  it('keeps the error FILE in error_files alone, and counts every not-ready code FILE', async () => {
+    const env = await graphStatus(source(READY, () => Promise.resolve(STALES)));
+    expect(env.result).toMatchObject({
+      error_files: { total: 1, truncated: false, files: [{ path: 'e.py', error_reason: null }] },
+      // Eight stale, e1 error, u1 'STALE', i1 indexing, v1 unparsed: twelve; v1 alone unparsed.
+      counts: { unparsed_files: 1, not_ready_files: 12 },
+    });
+  });
+
+  it('leaves a ready graph with stale FILEs whole: this answer lists them, it misses none', async () => {
+    const env = await graphStatus(source(READY, () => Promise.resolve(STALES)));
+    expect(env.status).toBe('ready');
+    expect(env.partial).toBe(false);
+    expect(env.stale_nodes).toStrictEqual([]);
+    expect('not_ready' in env).toBe(false);
+  });
+
+  it('lists the first 20 by path and states truncated when there are more', async () => {
+    const env = await graphStatus(source(READY, () => Promise.resolve(staleNumbered(21))));
+    expect(staleFilesOf(env)).toStrictEqual({ total: 21, truncated: true, files: staleListed(20) });
+    expect(env.truncated).toBe(false);
+    expect(env.cursor).toBeNull();
+  });
+
+  it('leaves out a FILE with no path, not one with a path, when the 20 are full', async () => {
+    const base = staleNumbered(20);
+    const payload: GraphPayload = {
+      ...base,
+      nodes: [
+        { id: 'a', type: 'FILE', data: { status: 'stale', stale_reason: 'none' } },
+        ...base.nodes,
+      ],
+    };
+    const env = await graphStatus(source(READY, () => Promise.resolve(payload)));
+    expect(staleFilesOf(env)).toStrictEqual({ total: 21, truncated: true, files: staleListed(20) });
+  });
+
+  it('lists exactly 20 whole, not truncated', async () => {
+    const env = await graphStatus(source(READY, () => Promise.resolve(staleNumbered(20))));
+    expect(staleFilesOf(env)).toStrictEqual({
+      total: 20,
+      truncated: false,
+      files: staleListed(20),
+    });
+  });
+
+  it('counts both lists apart in one graph, each capped on its own', async () => {
+    const both: GraphPayload = {
+      seq: -1,
+      nodes: [...numbered(21).nodes, ...staleNumbered(3).nodes],
+      edges: [],
+    };
+    const env = await graphStatus(source(READY, () => Promise.resolve(both)));
+    expect(env.result).toMatchObject({
+      error_files: { total: 21, truncated: true, files: listed(20) },
+      stale_files: { total: 3, truncated: false, files: staleListed(3) },
     });
   });
 });

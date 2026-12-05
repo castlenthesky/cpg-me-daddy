@@ -176,7 +176,7 @@ async function workspace(config?: string): Promise<string> {
 const FALKOR =
   'version: 1\nconsumers:\n  store: falkor\nstore:\n  falkor:\n    mode: docker\n    host: 127.0.0.2\n    port: 7001\n    graph: g1\n';
 const MEMORY_TUNED =
-  'version: 1\nconsumers:\n  inspect: true\n  vscode: true\nwatch:\n  debounce_ms: 120\n  ceiling_ms: 700\n  rescan_interval_ms: 0\nstore:\n  falkor:\n    host: 127.0.0.9\n    port: 7009\n    graph: g9\n';
+  'version: 1\nconsumers:\n  inspect: true\n  vscode: true\nwatch:\n  debounce_ms: 120\n  ceiling_ms: 700\n  rescan_interval_ms: 0\n  cascade_budget_ms: 250\nstore:\n  falkor:\n    host: 127.0.0.9\n    port: 7009\n    graph: g9\n';
 
 interface Harness {
   readonly fake: FakeEngine;
@@ -277,9 +277,22 @@ describe('attachGraph: memory', () => {
       trailingMs: 120,
       ceilingMs: 700,
       rescanIntervalMs: 0,
+      // Sprint 90h: the per-save cascade budget from the file (decision 264), as apps/vscode passes it.
+      cascadeBudgetMs: 250,
     });
     expect(h.fake.calls).toEqual(['connect-write', 'watch']);
     expect(req.session).toBe(h.fake.sessions[0]);
+  });
+
+  // Sprint 90h: with no file value the resolved configuration's default (1000) is passed, not left
+  // to the engine; 0 (every cascade file marked stale) is passed as 0, not dropped as falsy.
+  it('watches with the default cascade budget, and with 0 when the file says 0', async () => {
+    const dflt = await attach();
+    await indexing(dflt);
+    expect(dflt.fake.watch().req.config).toMatchObject({ cascadeBudgetMs: 1000 });
+    const zero = await attach('version: 1\nwatch:\n  cascade_budget_ms: 0\n');
+    await indexing(zero);
+    expect(zero.fake.watch().req.config).toMatchObject({ cascadeBudgetMs: 0 });
   });
 
   it('is ready on the ready event and counts each batch as a generation', async () => {

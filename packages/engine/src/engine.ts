@@ -822,7 +822,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           languageOf,
           codeTier,
           nextWriteSeq: () => memory.nextWriteSeq(),
-          resolvePass: (files, held, resolve, tsProject, cascade) =>
+          resolvePass: (files, held, resolve, tsProject, cascade, extra) =>
             runResolvePass(files, {
               rootPath: req.config.root,
               sourceRoots: req.config.resolve?.python?.sourceRoots ?? 'auto',
@@ -831,6 +831,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               held,
               resolve,
               ...(cascade !== undefined ? { cascade } : {}),
+              ...(extra?.stale !== undefined ? { stale: extra.stale } : {}),
+              ...(extra?.budget !== undefined ? { budget: extra.budget } : {}),
             }),
           readFile: (file) => memory.readFile(file),
           recordResolve,

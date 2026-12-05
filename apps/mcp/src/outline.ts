@@ -45,12 +45,13 @@ export interface FileOutlineArgs {
  * `limit` or FILE_OUTLINE_DEFAULT_LIMIT; and the cursor.
  *
  * The result is `{ path, freshness, file, total, offset, rows }`: path the workspace path; file
- * `{ language, status, version, loc, error_reason }` from the FileEntry, or null when the graph holds
- * no FILE there (its declarations, if the graph holds any, are still rows, each stale).
+ * `{ language, status, version, loc, error_reason, stale_reason }` from the FileEntry (stale_reason:
+ * sprint 90h), or null when the graph holds no FILE there (its declarations, if the graph holds any, are still rows, each stale).
  *
  * Not ready (controller decision 265): the FileEntry is present and fileNotReady(entry.status,
  * entry.language). That is an error FILE, whose code the store removed (C-STORE INV-26; file.status
- * 'error' and file.error_reason say why), a FILE of another status that is not 'ready', or an
+ * 'error' and file.error_reason say why), a stale FILE (file.status 'stale' and file.stale_reason
+ * name the saves that left it out of date: decision 264, sprint 90h), a FILE of another status that is not 'ready', or an
  * unparsed FILE (I-21). Its answer is partial, even with no row, so an empty outline never reads as a
  * file that declares nothing. The envelope's status stays the graph's state (source.status().state),
  * and no `not_ready` key is added: `file` names the cause. A FILE that is not ready says nothing
@@ -117,6 +118,7 @@ export async function fileOutline(source: GraphSource, args: FileOutlineArgs): P
               version: entry.version,
               loc: entry.loc,
               error_reason: entry.error_reason,
+              stale_reason: entry.stale_reason,
             },
       total: page.total,
       offset: page.offset,
@@ -132,7 +134,13 @@ function cmp<T extends string | number>(a: T, b: T): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function compareSiblings(a: Declaration, b: Declaration): number {
+/**
+ * The order of sibling declarations (file_outline's roots and children, symbol_details' members): by
+ * start line, then start column (positionOf: the two leading integers of the range, numerically; a
+ * null or unparsable range after every parsable one), then id in code-unit order.
+ */
+// REAL
+export function compareSiblings(a: Declaration, b: Declaration): number {
   const pa = positionOf(a.range);
   const pb = positionOf(b.range);
   let byPos = 0;

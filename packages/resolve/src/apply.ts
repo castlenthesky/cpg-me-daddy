@@ -27,6 +27,8 @@ interface SiteOutcome {
   readonly reason: ResolutionReason | undefined;
   /** The answer's `module` when the set holds that file, else undefined. */
   readonly module: WorkspacePath | undefined;
+  /** The fqn of the edge the site wrote (an edge an earlier site already wrote included); undefined when it wrote none. */
+  readonly fqn: string | undefined;
 }
 
 /**
@@ -70,24 +72,33 @@ interface SiteOutcome {
  * INV-21); `degradedBatches` the batches with `diagnostics.degraded` (INV-25); `edgeCount`
  * edges.length; `backendRestarts` 0, since no batch carries a restart count.
  *
- * The resolution carrier (controller decisions 148, 155): `nodeProperties` maps a node id to the
- * properties the resolve pass writes on that node, for the answers that write no edge. Only sites of
+ * The resolution carrier (controller decisions 148, 155, 270 Q4, 272, 273): `nodeProperties` maps a
+ * node id to the properties the resolve pass writes on that node. Only sites of
  * files in scope count; a site's status and reason are the ones counted above (so an unanswered
  * site is `unresolved` with its declined reason or `no-resolver`). A site WRITES AN EDGE when its
  * answer meets the edge rule above (rank >= 2, an fqn that `hasSymbol`, an admitted kind), whether
  * or not an earlier site already wrote that edge.
- * - IMPORT (the `nodeId` of `import` sites): its import sites in source order (by `position`: row,
- *   then column; the order of its bound names, which `imported_names` follows, and not `refSites`
- *   order, which sorts `#10` before `#2`) are its names, entry k for the k-th. When at least one
- *   name writes no edge, the IMPORT gets three `string[]`
- *   of one entry per name: `resolution_status` (its status), `resolution_reason` (its reason, `''`
- *   when it has none) and `target_module` (its answer's `module` when `isIndexed` holds for it, else
- *   `''`). A name that writes an edge has `''` in all three. When every name writes an edge: none.
+ * - TYPE_DECL (the `nodeId` of `base` sites; INV-29): its base sites in source order (by `position`:
+ *   row, then column) are its bases, entry k for `#base<k>`. It gets four `string[]` of one entry
+ *   per base, for EVERY base, an edge-writing one included: `base_resolution_status` (its status),
+ *   `base_resolution_reason` (its reason, `''` when it has none), `base_target_symbol` (the fqn of
+ *   the INHERITS_FROM edge it wrote, an edge an earlier site already wrote included; `''` when it
+ *   wrote none) and `base_target_module` (its answer's `module` when it wrote no edge and
+ *   `isIndexed` holds for it, else `''`).
+ * - IMPORT (the `nodeId` of `import` sites; INV-28): its import sites in source order (by
+ *   `position`: row, then column; the order of its bound names, which `imported_names` follows, and
+ *   not `refSites` order, which sorts `#10` before `#2`) are its names, entry k for the k-th. It
+ *   always gets `target_symbol`, one entry per name: the fqn of the IMPORTS edge the name wrote, `''`
+ *   when it wrote none. When at least one name writes no edge it also gets three `string[]` of one
+ *   entry per name: `resolution_status` (its status), `resolution_reason` (its reason, `''` when it
+ *   has none) and `target_module` (its answer's `module` when `isIndexed` holds for it, else `''`).
+ *   A name that writes an edge has `''` in those three. When every name writes an edge: only
+ *   `target_symbol`.
  * - CALL (the `nodeId` of a `call` site): when its answer writes no edge and its file's extracted
  *   `edges` hold no CALLS edge from it (an I11 edge the pass keeps, decision 139):
  *   `resolution_status` (its status) and, when it has one, `resolution_reason` (its reason), as
  *   strings. Its `receiver` and `receiver-type` sites play no part.
- * - Nothing else gets an entry (a `base` site's TYPE_DECL included).
+ * - Nothing else gets an entry.
  */
 export function applyResolutions(
   set: ExtractedFileSet,
@@ -151,6 +162,7 @@ export function applyResolutions(
         answer?.module !== undefined && definitions.isIndexed(answer.module)
           ? answer.module
           : undefined,
+      fqn: undefined,
     };
     if (!answer || statusRank(answer.status) < 2) {
       record(site.nodeId, noEdge);
@@ -175,7 +187,7 @@ export function applyResolutions(
       record(site.nodeId, noEdge);
       continue;
     }
-    record(site.nodeId, { ...noEdge, wroteEdge: true });
+    record(site.nodeId, { ...noEdge, wroteEdge: true, fqn });
 
     const type = isCall ? 'CALLS' : isImport ? 'IMPORTS' : 'INHERITS_FROM';
     const key = `${type}\0${site.nodeId}\0${fqn}`;
@@ -213,10 +225,25 @@ export function applyResolutions(
     const imports = list
       .filter((o) => o.kind === 'import')
       .toSorted((a, b) => a.row - b.row || a.column - b.column);
+    const bases = list
+      .filter((o) => o.kind === 'base')
+      .toSorted((a, b) => a.row - b.row || a.column - b.column);
     const call = list.find((o) => o.kind === 'call');
-    if (imports.length > 0) {
-      if (imports.every((o) => o.wroteEdge)) continue;
+    if (bases.length > 0) {
       nodeProperties.set(nodeId, {
+        base_resolution_status: bases.map((o) => o.status),
+        base_resolution_reason: bases.map((o) => o.reason ?? ''),
+        base_target_symbol: bases.map((o) => o.fqn ?? ''),
+        base_target_module: bases.map((o) => (o.wroteEdge ? '' : (o.module ?? ''))),
+      });
+    } else if (imports.length > 0) {
+      const target_symbol = imports.map((o) => o.fqn ?? '');
+      if (imports.every((o) => o.wroteEdge)) {
+        nodeProperties.set(nodeId, { target_symbol });
+        continue;
+      }
+      nodeProperties.set(nodeId, {
+        target_symbol,
         resolution_status: imports.map((o) => (o.wroteEdge ? '' : o.status)),
         resolution_reason: imports.map((o) => (o.wroteEdge ? '' : (o.reason ?? ''))),
         target_module: imports.map((o) => (o.wroteEdge ? '' : (o.module ?? ''))),

@@ -38,6 +38,8 @@ export interface Declaration {
 
 /** One FILE node (part 1b.2). Keys as tools print them. */
 export interface FileEntry {
+  /** The FILE node's id (sprint 90g: list_files rows carry it). */
+  readonly id: string;
   /** data.path. */
   readonly path: string;
   /** data.language when a string, else null: no grammar claims the file. */
@@ -49,6 +51,11 @@ export interface FileEntry {
    * tier wrote no code for the file (decision 258; sprint 90e).
    */
   readonly error_reason: string | null;
+  /**
+   * data.stale_reason when a string, else null. 04-schema: set with status stale only, the FILE ids
+   * whose saves left this file's answers possibly out of date (controller decision 264; sprint 90h).
+   */
+  readonly stale_reason: string | null;
   /** data.version when a number, else null. */
   readonly version: number | null;
   /** data.loc when a number, else null. */
@@ -134,10 +141,12 @@ function build(payload: GraphPayload): GraphIndex {
     const path = str(data['path']);
     if (path === null || files.has(path)) continue;
     files.set(path, {
+      id: n.id,
       path,
       language: str(data['language']),
       status: str(data['status']),
       error_reason: str(data['error_reason']),
+      stale_reason: str(data['stale_reason']),
       version: num(data['version']),
       loc: num(data['loc']),
       revision_id: str(data['revision_id']),

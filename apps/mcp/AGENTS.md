@@ -6,7 +6,10 @@ Status: U10.1 part 1a (sprint 90): the `cpg-mcp` stdio bin with `graph_status`; 
 and graph_status's `unparsed_files`; part 1c (sprint 90d): the call index (`calls.ts`), `callers_of`
 and `callees_of` (`callers.ts`) and the `cpg://schema` resource (`schema.ts`); sprint 90e: error
 FILEs and code FILEs that are not ready (graph_status's `error_files` and `not_ready_files`,
-file_outline's `error_reason`, the envelope's `not_ready`). Contract C-MCP in
+file_outline's `error_reason`, the envelope's `not_ready`); part 2a (sprint 90g): `symbol_details`
+(`symbol-details.ts`), `list_files` (`list-files.ts`) and readDisk's workspace-path refusal; part 2b
+(sprint 90h): `imports` (`imports.ts`), `importers` (`importers.ts`), graph_status's `stale_files`,
+every FILE's `stale_reason`, and the watch's `cascadeBudgetMs`. Contract C-MCP in
 `docs/outline/05-contracts.yaml`. Part 2 adds the rest.
 Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
 
@@ -17,6 +20,10 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   `process.exit` (the EOF deadline). Only the MCP transport writes stdout.
 - A tool that answers in rows builds its whole answer in order and pages it with `pageOf`; a tool
   that reads declarations uses `indexOf(payload)`, never its own scan of the payload.
+- An import site is entry k of its IMPORT's `bound_names`, `bound_imports` and resolution carrier,
+  never a position in `imported_names` or a name match. An IMPORTS edge belongs to the IMPORT, not a
+  site: pair a site with an edge only when the IMPORT has exactly one (decision 273), and never read
+  lists that break C-EXTRACT I26 or C-RESOLVE INV-28 by position.
 - A tool that reads calls uses `callIndexOf(payload)`. A call is a caller or a callee only through a
   CALLS edge, never by its name; a call with no CALLS edge is shown with its resolution status and
   reason, and re-exports are read through `followAliases` alone.
@@ -24,5 +31,10 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   the whole graph passes `indexOf(payload).notReadyFiles` to its envelope, so its answer is partial
   and says why; it never lists those files' paths.
 - A tool that names a file takes it through `workspacePathOf` (null is `invalid-path`) and reads the
-  disk only through `readDisk`, which follows no link and reads nothing outside the root.
-- `graph-source.ts` belongs to two lanes at once (decision 256): lane C does not change it.
+  disk only through `readDisk`, which follows no link and reads nothing outside the root: a path
+  that is not already a workspace path, such as one the graph holds, is `unreadable` there.
+- A tool whose whole answer lives in one file (file_outline, symbol_details with a declaration) is
+  judged by that file alone: not fresh, or its FILE not ready, makes every node of the answer stale.
+  A tool that lists FILE nodes (graph_status, list_files) misses none, so it adds no `not_ready`.
+- `graph-source.ts` belongs to two lanes at once (decision 256): lane C does not change it unless a
+  brief names the change (sprint 90h's brief: the watch's `cascadeBudgetMs`, one line).

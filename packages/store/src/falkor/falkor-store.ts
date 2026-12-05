@@ -454,6 +454,7 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
       nodesDeleted += metaCount(reply.meta, 'Nodes deleted');
       edgesWritten += metaCount(reply.meta, 'Relationships created');
       for (const row of reply.data) {
+        nodesWritten += nonNegativeInt(row['marked']);
         const scaffoldNodes = nonNegativeInt(row['sweepScaffoldNodes']);
         nodesWritten -= scaffoldNodes;
         nodesDeleted -= scaffoldNodes;

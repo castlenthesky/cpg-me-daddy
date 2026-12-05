@@ -101,6 +101,8 @@ describe('resolveConfig: built-in defaults', () => {
         bulkThresholdFiles: builtIn(50),
         // Sprint 25 (controller decision 78): five minutes.
         rescanIntervalMs: builtIn(300000),
+        // Sprint 89b (controller decision 264): one second from the batch settling.
+        cascadeBudgetMs: builtIn(1000),
       },
       analyze: {
         rules: {
@@ -214,6 +216,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'watch.ceilingMs': 15,
       'watch.bulkThresholdFiles': 16,
       'watch.rescanIntervalMs': 17,
+      'watch.cascadeBudgetMs': 23,
       'analyze.rules.import-cycle.enabled': false,
       'analyze.rules.import-cycle.severity': 'error',
       'analyze.rules.hub.enabled': false,
@@ -243,6 +246,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         ceilingMs: f(15),
         bulkThresholdFiles: f(16),
         rescanIntervalMs: f(17),
+        cascadeBudgetMs: f(23),
       },
       analyze: {
         rules: {
@@ -346,6 +350,11 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['watch.rescanIntervalMs', -1],
     ['watch.rescanIntervalMs', 1.5],
     ['watch.rescanIntervalMs', '300000'],
+    // Decision 264: 0 marks every cascade file stale; otherwise a positive integer.
+    ['watch.cascadeBudgetMs', -1],
+    ['watch.cascadeBudgetMs', 2.5],
+    ['watch.cascadeBudgetMs', '1000'],
+    ['watch.cascadeBudgetMs', null],
     // Decision 157b: a wrong type, a severity outside the three, a threshold that is not a
     // positive integer (hub's top and minCount: not an integer >= 0).
     ['analyze.rules.import-cycle.enabled', 'yes'],
@@ -388,6 +397,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['consumers.vscode', true],
     ['watch.rescanIntervalMs', 0],
     ['watch.rescanIntervalMs', 1],
+    ['watch.cascadeBudgetMs', 0],
+    ['watch.cascadeBudgetMs', 1],
     ['resolve.python.sourceRoots', 'auto'],
     ['resolve.python.sourceRoots', []],
     ['resolve.python.sourceRoots', ['src', 'packages/a/src']],
@@ -532,7 +543,13 @@ describe('toCpgConfigInput', () => {
       store: { host: '127.0.0.1', port: 7000, graph: 'cpg', mode: 'remote' },
       queryTimeoutMs: 30000,
       resolve: { perFileMs: 900, perSiteMs: 250, python: { sourceRoots: 'auto' } },
-      watch: { trailingMs: 5, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+      watch: {
+        trailingMs: 5,
+        ceilingMs: 500,
+        bulkThresholdFiles: 50,
+        rescanIntervalMs: 300000,
+        cascadeBudgetMs: 1000,
+      },
       analyze: {
         rules: {
           'import-cycle': { enabled: true, severity: 'warning' },

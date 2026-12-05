@@ -136,10 +136,33 @@ const B_RENAMED = 'from a import f\n\n\ndef k():\n    return f()\n';
  * (the session retries, then reports the batch degraded), brings FalkorDB back, then saves a.py as A2
  * so b.py is a dependent. Asserts decision 197 on that batch and the next.
  */
+interface Observed {
+  readonly cascades: readonly number[];
+  readonly mismatches: number;
+  readonly statuses: readonly unknown[];
+}
+/** b.py ready, no stale_reason, in the memory store and the fake FalkorDB. */
+const READY = [
+  ['ready', undefined],
+  ['ready', undefined],
+];
+/**
+ * The default budget: a.py's batch rewrites nothing (b.py mismatches), so no cascade event; one
+ * warning (step 7).
+ */
+const AT_DEFAULT: Observed = { cascades: [], mismatches: 1, statuses: READY };
+/**
+ * A budget of 0: a.py's batch marks b.py stale (a mark-only cascade event); the drain step finds
+ * the mismatch, warns once, rewrites nothing (no drain event) and drops b.py from the stale files,
+ * so no step runs again; the rescan makes it ready in both stores.
+ */
+const AT_ZERO: Observed = { cascades: [0], mismatches: 1, statuses: READY };
+
 async function degradedThenDependent(
   b2: string,
   failing: 'every write' | 'the replace-file',
-): Promise<void> {
+  budget?: number,
+): Promise<Observed> {
   const root = await mkdtemp(join(tmpdir(), 'cpg-degraded-'));
   roots.push(root);
   await writeFile(join(root, 'a.py'), A1);
@@ -185,7 +208,15 @@ async function degradedThenDependent(
   controllers.push(controller);
   running.push(
     engine.watch(
-      { config: { root, trailingMs: 5, ceilingMs: 50 }, session },
+      {
+        config: {
+          root,
+          trailingMs: 5,
+          ceilingMs: 50,
+          ...(budget === undefined ? {} : { cascadeBudgetMs: budget }),
+        },
+        session,
+      },
       (event) => seen.push({ event, writes: writes.length }),
       controller.signal,
     ),
@@ -241,11 +272,11 @@ async function degradedThenDependent(
   );
 
   // 3. The very next batch is a rescan that re-delivers b.py as a changed file, at its bytes' digest.
-  await until(
-    () => since().filter((s) => s.event.kind === 'batch').length >= 2,
-    'the batch after a.py',
-  );
-  const next = since().filter((s) => s.event.kind === 'batch')[1]?.event;
+  // (Decision 264: a cascade event is not a batch of its own.)
+  const own = (): typeof seen =>
+    since().filter((s) => s.event.kind === 'batch' && s.event.cause !== 'cascade');
+  await until(() => own().length >= 2, 'the batch after a.py');
+  const next = own()[1]?.event;
   if (next?.kind !== 'batch') throw new Error('no batch after a.py');
   expect(next.cause).toBe('rescan');
   expect(next.changes).toContainEqual(
@@ -268,18 +299,40 @@ async function degradedThenDependent(
     // oxlint-disable-next-line no-await-in-loop -- one store after the other
     expect(shapeOf(await store.readAll())).toBe(fresh);
   }
+  // Reviews A9, B6 (decision 264): the deltas of each cascade event after a.py's save, how often b.py's
+  // mismatch was warned, and b.py's FILE status and stale_reason in each store at the end.
+  const statuses: unknown[] = [];
+  for (const store of [memory, falkor]) {
+    // oxlint-disable-next-line no-await-in-loop -- one store after the other
+    const file = (await store.readAll()).nodes.find((n) => n.id === 'file:b.py');
+    statuses.push([file?.data?.['status'], file?.data?.['stale_reason']]);
+  }
+  return {
+    cascades: since().flatMap((s) =>
+      s.event.kind === 'batch' && s.event.cause === 'cascade' ? [s.event.deltas.length] : [],
+    ),
+    mismatches: since().filter(
+      (s) =>
+        s.event.kind === 'warning' && s.event.message.includes('held file b.py does not match'),
+    ).length,
+    statuses,
+  };
 }
 
 describe('decision 197: a dependent the store holds at another revision is re-delivered, never rebuilt', () => {
   it("FalkorDB down for the whole save: only b.py's FILE row moved on in memory (before: the held, stale form written back)", async () => {
-    await expect(degradedThenDependent(B_MORE, 'every write')).resolves.toBeUndefined();
+    await expect(degradedThenDependent(B_MORE, 'every write')).resolves.toEqual(AT_DEFAULT);
   }, 30_000);
 
   it("FalkorDB fails at b.py's replace-file, the counts differ (before: a.py's batch refused and reported degraded)", async () => {
-    await expect(degradedThenDependent(B_MORE, 'the replace-file')).resolves.toBeUndefined();
+    await expect(degradedThenDependent(B_MORE, 'the replace-file')).resolves.toEqual(AT_DEFAULT);
   }, 30_000);
 
   it("FalkorDB fails at b.py's replace-file, the counts agree (before: a mix of the store's rows and the held CALLS and symbols)", async () => {
-    await expect(degradedThenDependent(B_RENAMED, 'the replace-file')).resolves.toBeUndefined();
+    await expect(degradedThenDependent(B_RENAMED, 'the replace-file')).resolves.toEqual(AT_DEFAULT);
+  }, 30_000);
+
+  it('at a budget of 0 the drain step finds the mismatch: it warns once, rewrites nothing, and the rescan re-delivers b.py (decision 264)', async () => {
+    await expect(degradedThenDependent(B_MORE, 'the replace-file', 0)).resolves.toEqual(AT_ZERO);
   }, 30_000);
 });

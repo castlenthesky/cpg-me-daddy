@@ -342,6 +342,9 @@ describe('a TYPE_DECL and its body (decisions 92, 107)', () => {
         status: 'ready',
         structural: true,
         docstring_head: 'A C.',
+        // Sprint 89c (decisions 270 Q4, 272): no bases from the adapter: none, and none unread.
+        base_names: [],
+        bases_complete: true,
       },
       { name: 'x', type_text: 'int', visibility: 'public' },
       {
@@ -354,7 +357,15 @@ describe('a TYPE_DECL and its body (decisions 92, 107)', () => {
         status: 'ready',
       },
       { name: 'self', ordinal: 0 },
-      { name: 'D', kind: 'protocol', exported: false, status: 'ready', structural: false },
+      {
+        name: 'D',
+        kind: 'protocol',
+        exported: false,
+        status: 'ready',
+        structural: false,
+        base_names: [],
+        bases_complete: true,
+      },
       { name: 'y' },
     ]);
     expect(file().nodes.filter((x) => 'nameRange' in x)).toEqual([]);

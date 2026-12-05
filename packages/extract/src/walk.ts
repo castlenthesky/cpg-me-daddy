@@ -119,7 +119,11 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *    is the classified child's (a whole `decorated_definition`, decision 107). It gets a DECLARES edge
  *    from its container, a SYMBOL whose descriptors are its container's plus its own (TYPE_DECL `type`,
  *    METHOD `method`, MEMBER `term`), and a DEFINES edge to it:
- *    - TYPE_DECL: properties `{ name, kind, exported, status: 'ready', structural, docstring_head? }`,
+ *    - TYPE_DECL: properties `{ name, kind, exported, status: 'ready', structural, base_names,
+ *      bases_complete, docstring_head? }`, where `base_names` has one entry per base ref site Pass B
+ *      emits (`info.bases`' nameParts joined with '.'; `[]` for a TYPE_DECL in a METHOD body, where
+ *      Pass B reads no base) and `bases_complete` is `info.basesComplete ?? true`, and false too
+ *      when a METHOD-body class has an `info.bases` entry (decisions 270 Q4 and 272),
  *      and nameRange = `info.nameNode`'s range when given (decision 193); SYMBOL kind `interface`,
  *      `type_alias` or `enum` for a TYPE_DECL of that kind and `class` for any other (controller
  *      decision 211); when a TYPE_DECL of this file already minted that SYMBOL (one name declared
@@ -384,6 +388,13 @@ export function walkFile(
         exported: isDeclarationExported(ctx.containerKind, info.name, info.exported),
         status: 'ready',
         structural: info.structural,
+        base_names:
+          ctx.containerKind === 'METHOD'
+            ? []
+            : (info.bases ?? []).map((base) => base.nameParts.join('.')),
+        bases_complete:
+          (info.basesComplete ?? true) &&
+          (ctx.containerKind !== 'METHOD' || (info.bases ?? []).length === 0),
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
         ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
       },

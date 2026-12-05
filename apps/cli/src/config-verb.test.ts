@@ -49,6 +49,8 @@ const KEYS = [
   'watch.ceilingMs',
   'watch.bulkThresholdFiles',
   'watch.rescanIntervalMs',
+  // Sprint 89b (controller decision 264): the per-save cascade budget.
+  'watch.cascadeBudgetMs',
   // U6d.2 (controller decision 157b): one key per AnalyzeConfig leaf.
   'analyze.rules.import-cycle.enabled',
   'analyze.rules.import-cycle.severity',
@@ -159,7 +161,14 @@ const plainDefaults = (root: string) => ({
   queryTimeoutMs: 30000,
   // Owner decision 3B (2026-11-29): perFileMs 900, was 500.
   resolve: { perFileMs: 900, perSiteMs: 250, python: { sourceRoots: 'auto' } },
-  watch: { trailingMs: 100, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+  // Decision 264: cascadeBudgetMs 1000.
+  watch: {
+    trailingMs: 100,
+    ceilingMs: 500,
+    bulkThresholdFiles: 50,
+    rescanIntervalMs: 300000,
+    cascadeBudgetMs: 1000,
+  },
   // U6d.2: decision 149's proposed defaults (decision 157b), size at info (owner, analyze severity B).
   analyze: {
     rules: {
@@ -618,6 +627,7 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
             ceilingMs: 500,
             bulkThresholdFiles: 50,
             rescanIntervalMs: 300000,
+            cascadeBudgetMs: 1000,
           },
         },
         session: null,
@@ -641,7 +651,13 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
         exclude: ['**/gen/**'],
         maxFileSizeBytes: 4096,
         store: { ...target, mode: 'remote' },
-        watch: { trailingMs: 7, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+        watch: {
+          trailingMs: 7,
+          ceilingMs: 500,
+          bulkThresholdFiles: 50,
+          rescanIntervalMs: 300000,
+          cascadeBudgetMs: 1000,
+        },
       },
     ]);
     expect(f.verifies).toEqual([
@@ -651,7 +667,13 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
         exclude: ['**/gen/**'],
         maxFileSizeBytes: 4096,
         store: { host: 'fh', port: 7100, graph: 'eg', mode: 'remote' },
-        watch: { trailingMs: 7, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+        watch: {
+          trailingMs: 7,
+          ceilingMs: 500,
+          bulkThresholdFiles: 50,
+          rescanIntervalMs: 300000,
+          cascadeBudgetMs: 1000,
+        },
         strict: true,
       },
     ]);
@@ -708,7 +730,13 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
         exclude: ['**/gen/**'],
         maxFileSizeBytes: 4096,
         store: { host: 'fh', port: 7100, graph: 'fg', mode: 'remote' },
-        watch: { trailingMs: 7, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+        watch: {
+          trailingMs: 7,
+          ceilingMs: 500,
+          bulkThresholdFiles: 50,
+          rescanIntervalMs: 300000,
+          cascadeBudgetMs: 1000,
+        },
       },
     ]);
     expect(f.requests[0]?.session).not.toBeNull();

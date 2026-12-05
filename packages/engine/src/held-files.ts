@@ -267,6 +267,11 @@ const OMIT_SLICE_NODE_PROPERTIES: ReadonlySet<string> = new Set([
   'resolution_status',
   'resolution_reason',
   'target_module',
+  'target_symbol',
+  'base_resolution_status',
+  'base_resolution_reason',
+  'base_target_symbol',
+  'base_target_module',
   'file',
   'revision_id',
   'range',
@@ -331,7 +336,9 @@ export function sliceMismatch(held: HeldFile, slice: FileSlice): string | undefi
  *   never rebuilds a file that fails it: controller decision 197.)
  * - `nodes`: for each row of `slice.nodes` whose label is not FILE, in order, `{ label, key,
  *   properties }` where `properties` is, in this key order: the row's own properties other than
- *   `resolution_status`, `resolution_reason`, `target_module`, `file`, `revision_id`, `range` and
+ *   `resolution_status`, `resolution_reason`, `target_module`, `target_symbol`,
+ *   `base_resolution_status`, `base_resolution_reason`, `base_target_symbol`, `base_target_module`,
+ *   `file`, `revision_id`, `range` and
  *   `name_range`, in their order; then `resolution.carrier.get(key)`'s, in its order; then `file`,
  *   `revision_id` and `range` from the row, and `name_range` when the row has it. Then one row per
  *   element of `[...held.symbols, ...resolution.carried]`, in order: `{ label: 'SYMBOL', key: fqn,

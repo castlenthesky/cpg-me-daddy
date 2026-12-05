@@ -251,6 +251,8 @@ describe('renderSchemaRegion faithfulness to CPG_SCHEMA (SD-4, SD-5, SD-11)', ()
       'interface_hash',
       'status',
       'error_reason',
+      // Decision 264 (sprint 89b).
+      'stale_reason',
       'version',
       'indexed_at',
       'loc',
@@ -601,7 +603,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       doc.meta.version_history.at(-1)?.version,
-    ]).toEqual([8, 18, 19, 1, 2, 8]);
+    ]).toEqual([CPG_SCHEMA.version, 18, 19, 1, 2, CPG_SCHEMA.version]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,

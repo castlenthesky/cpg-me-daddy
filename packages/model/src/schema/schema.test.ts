@@ -111,10 +111,12 @@ describe('v1 schema shape', () => {
 // rebuilt, never mixed (decision 242's rule).
 // Version 8 (L3c, controller decision 270): every IMPORT carries bound_names and bound_imports, so a
 // graph written at 7 (IMPORTs without them) is rebuilt, never mixed (decision 242's rule).
-describe('schema version 8 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 8 and assembles the registry', () => {
+// Version 9 (sprint 89c, controller decisions 270 Q4, 272, 273): every TYPE_DECL carries base_names
+// and bases_complete, so a graph written at 8 (TYPE_DECLs without them) is rebuilt, never mixed.
+describe('schema version 9 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 9 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 8,
+      version: 9,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -354,6 +356,8 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
       interface_hash: 'code',
       status: 'code',
       error_reason: 'code',
+      // Decision 264 (sprint 89b): why a FILE is stale.
+      stale_reason: 'code',
       version: 'code',
       indexed_at: 'code',
       loc: 'code',
@@ -376,6 +380,25 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
       }),
     ]);
     expect(properties[at]).not.toHaveProperty('enumValues');
+  });
+
+  // Decision 264 (sprint 89b, C-STORE INV-27): which files' saves left a FILE stale. Optional (no
+  // version bump), code-owned, compared in goldens, with no enum; status already names 'stale'.
+  test('FILE.stale_reason: an optional code-owned string after error_reason, in goldens (decision 264)', () => {
+    const properties = nodeSpec('FILE')?.properties ?? [];
+    const at = properties.findIndex((p) => p.name === 'stale_reason');
+    expect([properties[at - 1]?.name, properties[at]]).toEqual([
+      'error_reason',
+      expect.objectContaining({
+        name: 'stale_reason',
+        type: 'string',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        owner: 'code',
+      }),
+    ]);
+    expect(properties[at]).not.toHaveProperty('enumValues');
+    expect(properties.find((p) => p.name === 'status')?.enumValues).toContain('stale');
   });
 
   test('DIRECTORY is entirely filesystem-owned', () => {
@@ -506,6 +529,65 @@ describe('IMPORT.bound_names and bound_imports, the bound-name carrier (decision
     expect(
       names.slice(names.indexOf('imported_names'), names.indexOf('imported_names') + 3),
     ).toEqual(['imported_names', 'bound_names', 'bound_imports']);
+  });
+});
+
+// Sprint 89c (controller decisions 270 Q4, 272, 273; C-EXTRACT I27, C-RESOLVE INV-28 and INV-29):
+// TYPE_DECL's base carrier and IMPORT.target_symbol. The extractor writes base_names (one entry per
+// base site) and bases_complete on every TYPE_DECL; the resolve pass writes the four base lists and
+// target_symbol. All are golden-included and code-owned, as IMPORT's resolution lists are.
+const specOf = (label: string, name: string) =>
+  nodeSpec(label)?.properties.find((p) => p.name === name);
+const propertyNames = (label: string) => (nodeSpec(label)?.properties ?? []).map((p) => p.name);
+
+describe('the base carrier and IMPORT.target_symbol (decisions 270 Q4, 272, 273)', () => {
+  test('TYPE_DECL: base_names a string list, bases_complete a required bool', () => {
+    expect(specOf('TYPE_DECL', 'base_names')).toMatchObject({
+      type: 'string[]',
+      cardinality: 'list',
+      golden: 'include',
+      owner: 'code',
+    });
+    expect(specOf('TYPE_DECL', 'bases_complete')).toMatchObject({
+      type: 'bool',
+      cardinality: 'one',
+      golden: 'include',
+      owner: 'code',
+    });
+  });
+
+  test('TYPE_DECL ends with the six carrier properties, in order; IMPORT ends with target_symbol', () => {
+    expect(propertyNames('TYPE_DECL').slice(-7)).toEqual([
+      'structural',
+      'base_names',
+      'bases_complete',
+      'base_resolution_status',
+      'base_resolution_reason',
+      'base_target_symbol',
+      'base_target_module',
+    ]);
+    expect(propertyNames('IMPORT').slice(-4)).toEqual([
+      'resolution_status',
+      'resolution_reason',
+      'target_module',
+      'target_symbol',
+    ]);
+  });
+
+  test('the five resolve-written lists are golden-included, code-owned string lists', () => {
+    for (const [label, name] of [
+      ['TYPE_DECL', 'base_resolution_status'],
+      ['TYPE_DECL', 'base_resolution_reason'],
+      ['TYPE_DECL', 'base_target_symbol'],
+      ['TYPE_DECL', 'base_target_module'],
+      ['IMPORT', 'target_symbol'],
+    ] as const) {
+      expect([label, name, specOf(label, name)]).toMatchObject([
+        label,
+        name,
+        { type: 'string[]', cardinality: 'list', golden: 'include', owner: 'code' },
+      ]);
+    }
   });
 });
 

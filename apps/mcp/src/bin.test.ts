@@ -356,7 +356,8 @@ describe('cpg-mcp: the stdio gate lines', () => {
       expect(performance.now() - t0).toBeLessThan(10_000);
       const result = list['result'];
       const tools = isRecord(result) ? result['tools'] : undefined;
-      expect(Array.isArray(tools) && tools.length).toBe(6);
+      // Sprint 90h: imports and importers make ten.
+      expect(Array.isArray(tools) && tools.length).toBe(10);
       // The schema resource needs no store either (part 1c).
       srv.send({ id: 3, method: 'resources/read', params: { uri: 'cpg://schema' } });
       const read = (await srv.response(3))['result'];
@@ -421,7 +422,11 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
       expect(tools.map((t) => t.name)).toEqual([
         'graph_status',
         'find_symbol',
+        'symbol_details',
         'file_outline',
+        'list_files',
+        'imports',
+        'importers',
         'callers_of',
         'callees_of',
         'wait_for_ready',
@@ -518,6 +523,15 @@ describe('cpg-mcp: graph_status against the engine (layered fixtures)', () => {
         expected.nodes.filter((n) => n.type === 'FILE' && n.data?.['status'] === 'error'),
       ).toStrictEqual([]);
       expect(isRecord(result) ? result['error_files'] : undefined).toStrictEqual({
+        total: 0,
+        truncated: false,
+        files: [],
+      });
+      // Sprint 90h: a fresh index leaves no FILE stale, so stale_files is empty, not null or absent.
+      expect(
+        expected.nodes.filter((n) => n.type === 'FILE' && n.data?.['status'] === 'stale'),
+      ).toStrictEqual([]);
+      expect(isRecord(result) ? result['stale_files'] : undefined).toStrictEqual({
         total: 0,
         truncated: false,
         files: [],
@@ -722,6 +736,8 @@ describe('cpg-mcp: file_outline against the engine (I-18, I-19)', () => {
         loc: fileData?.['loc'],
         // Sprint 90e: a ready FILE holds no error_reason (C-STORE INV-26).
         error_reason: null,
+        // Sprint 90h: nor a stale_reason (04-schema: with status stale only).
+        stale_reason: null,
       });
       const rows = rowsIn(env);
       // The nesting, read off the fixture source: the module, then each declaration before its members.
@@ -794,7 +810,14 @@ describe('cpg-mcp: file_outline against the engine (I-18, I-19)', () => {
       expect(resultIn(env)).toStrictEqual({
         path: 'package.json',
         freshness: 'fresh',
-        file: { language: null, status: null, version: null, loc: null, error_reason: null },
+        file: {
+          language: null,
+          status: null,
+          version: null,
+          loc: null,
+          error_reason: null,
+          stale_reason: null,
+        },
         total: 0,
         offset: 0,
         rows: [],
@@ -1069,6 +1092,389 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
         caller: { name: 'main' },
       });
       expect(lineOf(rowsIn(env)[0] ?? {})).toBe(6);
+    },
+    SPAWNED_MS,
+  );
+});
+
+// Sprint 90g (U10.1 part 2a, C-MCP I-28, I-29). Names, kinds, order, ordinals, types, defaults,
+// signatures and docstrings are read off the fixture source by the Python extractor's documented rules
+// (python.ts classifyFunction: 0-based ordinals, `self` a param, `constructor` for a class's __init__,
+// the signature `<name>(<p>, ...) -> <return>`); ids, fqns and parents are the engine's own payload.
+
+/** The oracle for a METHOD's parameters: the targets of its HAS_PARAM edges that are PARAM nodes. */
+function paramsIn(payload: GraphPayload, method: string): string[] {
+  const params = new Set(payload.nodes.filter((n) => n.type === 'PARAM').map((n) => n.id));
+  return payload.edges
+    .filter((e) => e.type === 'HAS_PARAM' && e.source === method && params.has(e.target))
+    .map((e) => e.target);
+}
+
+const ITEM_SERVICE = 'src/services/item_service.py';
+
+describe('cpg-mcp: symbol_details against the engine (I-28)', () => {
+  it(
+    'gives python-layered ItemService its members in source order, as the engine holds them',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const payload = await enginePayload(ws);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const decls = declarationsIn(payload);
+      const cls = decls.find((d) => d.name === 'ItemService' && d.file === ITEM_SERVICE);
+      expect(cls?.fqn).toEqual(expect.any(String));
+      const env = await call(client, 'symbol_details', { target: cls?.id });
+      expect(env).toMatchObject({ status: 'ready', partial: false, stale_nodes: [] });
+      expect(env['not_ready']).toBeUndefined();
+      const result = resultIn(env);
+      expect(result).toMatchObject({
+        target: {
+          id: cls?.id,
+          name: 'ItemService',
+          kind: 'class',
+          fqn: cls?.fqn,
+          file: ITEM_SERVICE,
+        },
+        declaration: {
+          id: cls?.id,
+          stale: false,
+          parent: { name: 'src.services.item_service', kind: 'module' },
+          // The class body's first statement, a string: its first line, trimmed.
+          properties: {
+            docstring_head: 'Service for managing items with business logic and validation.',
+          },
+        },
+        file: { status: 'ready', error_reason: null },
+        freshness: 'fresh',
+        parameters: [],
+        total: 11,
+      });
+      const declaration = result['declaration'];
+      const parent = isRecord(declaration) ? declaration['parent'] : undefined;
+      expect(isRecord(parent) && parent['id']).toBe(parentsIn(payload).get(String(cls?.id)));
+      const rows = rowsIn(env);
+      expect(rows.map((r) => [r['name'], r['kind'], r['stale']])).toStrictEqual([
+        ['__init__', 'constructor', false],
+        ...[
+          'validate_item_name',
+          'validate_quantity',
+          'create_item',
+          'get_item',
+          'get_all_items',
+          'update_item',
+          'delete_item',
+          'get_low_stock_items',
+          'increase_quantity',
+          'decrease_quantity',
+        ].map((name) => [name, 'method', false]),
+      ]);
+      const parents = parentsIn(payload);
+      expect(rows.map((r) => String(r['id'])).toSorted()).toStrictEqual(
+        decls
+          .filter((d) => parents.get(d.id) === cls?.id)
+          .map((d) => d.id)
+          .toSorted(),
+      );
+      // The same declaration by its fqn.
+      const byFqn = await call(client, 'symbol_details', { target: cls?.fqn });
+      expect(resultIn(byFqn)).toStrictEqual(result);
+      // Members paged: the cursor continues in order.
+      const first = await call(client, 'symbol_details', { target: cls?.id, limit: 4 });
+      expect(first['truncated']).toBe(true);
+      const next = await call(client, 'symbol_details', {
+        target: cls?.id,
+        cursor: first['cursor'],
+      });
+      expect(rowsIn(next).map((r) => r['name'])).toStrictEqual(rows.slice(4).map((r) => r['name']));
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'gives python-layered create_item its parameters in order, with their types and defaults',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const payload = await enginePayload(ws);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const method = declarationsIn(payload).find(
+        (d) => d.name === 'create_item' && d.file === ITEM_SERVICE,
+      );
+      const env = await call(client, 'symbol_details', { target: method?.id });
+      expect(env).toMatchObject({ status: 'ready', partial: false, stale_nodes: [] });
+      const result = resultIn(env);
+      expect(result).toMatchObject({
+        declaration: {
+          kind: 'method',
+          signature:
+            'create_item(self, name: str, description: Optional[str] = None, quantity: int = 0) -> Dict[str, Any]',
+          stale: false,
+        },
+        total: 0,
+        rows: [],
+      });
+      const parameters = result['parameters'];
+      const list = Array.isArray(parameters) ? parameters.filter(isRecord) : [];
+      expect(
+        list.map((p) => [p['name'], p['ordinal'], p['type_text'], p['default'], p['stale']]),
+      ).toStrictEqual([
+        ['self', 0, null, null, false],
+        ['name', 1, 'str', null, false],
+        ['description', 2, 'Optional[str]', 'None', false],
+        ['quantity', 3, 'int', '0', false],
+      ]);
+      expect(list.map((p) => String(p['id'])).toSorted()).toStrictEqual(
+        paramsIn(payload, String(method?.id)).toSorted(),
+      );
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'answers a target the ready graph holds nothing for with nulls, whole, with no not_ready',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'symbol_details', { target: 'no-such-declaration' });
+      expect(env).toStrictEqual({
+        status: 'ready',
+        partial: false,
+        stale_nodes: [],
+        truncated: false,
+        cursor: null,
+        result: {
+          target: null,
+          declaration: null,
+          file: null,
+          freshness: null,
+          parameters: [],
+          total: 0,
+          offset: 0,
+          rows: [],
+        },
+      });
+    },
+    SPAWNED_MS,
+  );
+});
+
+// The six TypeScript files of ts-layered/ws (the fixture's file list), in code-unit order.
+const TS_FILES = [
+  'src/api/routes.ts',
+  'src/config.ts',
+  'src/database/db.ts',
+  'src/main.ts',
+  'src/services/item_service.ts',
+  'src/services/limits.ts',
+];
+
+describe('cpg-mcp: list_files against the engine (I-29)', () => {
+  it(
+    'lists ts-layered FILEs by path in code-unit order, as the engine holds them, and filters them',
+    async () => {
+      const ws = await workspace({}, 'ts-layered');
+      const payload = await enginePayload(ws);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      // The oracle: the first FILE node at each string path, by path in code-unit order.
+      const seen = new Set<string>();
+      const expected: Record<string, unknown>[] = [];
+      for (const n of payload.nodes) {
+        const path = n.data?.['path'];
+        if (n.type !== 'FILE' || typeof path !== 'string' || seen.has(path)) continue;
+        seen.add(path);
+        const field = (key: string, type: string): unknown => {
+          const value = n.data?.[key];
+          return typeof value === type ? value : null;
+        };
+        expected.push({
+          id: n.id,
+          path,
+          language: field('language', 'string'),
+          status: field('status', 'string'),
+          error_reason: field('error_reason', 'string'),
+          stale_reason: field('stale_reason', 'string'),
+          version: field('version', 'number'),
+          loc: field('loc', 'number'),
+        });
+      }
+      expected.sort((a, b) => (String(a['path']) < String(b['path']) ? -1 : 1));
+      const env = await call(client, 'list_files', {});
+      expect(env).toStrictEqual({
+        status: 'ready',
+        partial: false,
+        stale_nodes: [],
+        truncated: false,
+        cursor: null,
+        result: { total: expected.length, offset: 0, rows: expected },
+      });
+      const rows = rowsIn(env);
+      // The fixture holds package.json, which no grammar claims: no language, no status.
+      expect(rows.find((r) => r['path'] === 'package.json')).toMatchObject({
+        language: null,
+        status: null,
+        error_reason: null,
+      });
+      const ready = await call(client, 'list_files', { status: 'ready' });
+      expect(rowsIn(ready).map((r) => r['path'])).toStrictEqual(TS_FILES);
+      const language = rows.find((r) => r['path'] === 'src/main.ts')?.['language'];
+      const typed = await call(client, 'list_files', { language });
+      expect(rowsIn(typed).map((r) => r['path'])).toStrictEqual(TS_FILES);
+      const services = await call(client, 'list_files', { path: 'src/services/' });
+      expect(rowsIn(services).map((r) => r['path'])).toStrictEqual(
+        expected.map((r) => String(r['path'])).filter((p) => p.startsWith('src/services/')),
+      );
+      expect(resultIn(await call(client, 'list_files', { status: 'not_ready' }))).toStrictEqual({
+        total: 0,
+        offset: 0,
+        rows: [],
+      });
+    },
+    SPAWNED_MS,
+  );
+});
+
+// Sprint 90h (C-MCP I-30, I-31; controller decisions 269, 273): imports and importers against the
+// engine. Expected values from fixtures/resolver/ts-layered/expected.cpg (the ladder: its IMPORT lines
+// and its [resolution] IMPORTS edges) and ts-path's module rule (decision 205(d): an unresolved answer
+// whose own binding found its module carries it, whatever its reason). limits.ts's first import names
+// four bindings: three resolve (three edges, so no site pairs with one) and Mode is unresolved
+// `no-definition` with db.ts its module.
+const DB = 'src/database/db.ts';
+const LIMITS_IMPORT = 'file:src/services/limits.ts:IMPORT:$root';
+const dbFqn = (name: string): string => `\`${DB}\`/${name}`;
+
+describe('cpg-mcp: imports and importers against the engine (I-30, I-31)', () => {
+  it(
+    'gives limits.ts its imports from the ladder: unpaired edge sites, the carrier site, the paired one',
+    async () => {
+      const ws = await workspace({}, 'ts-layered');
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'imports', { path: 'src/services/limits.ts' });
+      expect(env).toMatchObject({ status: 'ready', partial: false, stale_nodes: [] });
+      expect('not_ready' in env).toBe(false);
+      expect(resultIn(env)).toMatchObject({ freshness: 'fresh', total: 2, offset: 0 });
+      const [first, second] = rowsIn(env);
+      const unpaired = (k: number, name: string) => ({
+        site: `${LIMITS_IMPORT}:0#${String(k)}`,
+        k,
+        bound_name: name,
+        bound_import: name,
+        whole_module: false,
+        answer: 'edge',
+        status: null,
+        reason: null,
+        target_module: null,
+        target: null,
+        target_paired: false,
+      });
+      expect(first).toMatchObject({
+        id: `${LIMITS_IMPORT}:0`,
+        range: '1:0-1:69',
+        source_text: '../database/db',
+        is_type_only: false,
+        stale: false,
+        damaged: false,
+        sites: [
+          unpaired(0, 'DEFAULT_PATH'),
+          unpaired(1, 'maxRows'),
+          {
+            site: `${LIMITS_IMPORT}:0#2`,
+            k: 2,
+            bound_name: 'Mode',
+            bound_import: 'Mode',
+            whole_module: false,
+            answer: 'carrier',
+            status: 'unresolved',
+            reason: 'no-definition',
+            target_module: DB,
+            target: null,
+            target_paired: null,
+          },
+          unpaired(3, 'Status'),
+        ],
+      });
+      const edges = first?.['edges'];
+      expect(
+        Array.isArray(edges)
+          ? edges
+              .filter(isRecord)
+              .map((e) => String(e['fqn']))
+              .toSorted()
+          : [],
+      ).toStrictEqual([dbFqn('DEFAULT_PATH.'), dbFqn('MAX_ROWS.'), dbFqn('Status#')]);
+      expect(Array.isArray(edges) ? edges : []).toMatchObject([
+        { status: 'resolved', declaration: { file: DB } },
+        { status: 'resolved', declaration: { file: DB } },
+        { status: 'resolved', declaration: { file: DB } },
+      ]);
+      expect(second).toMatchObject({
+        id: `${LIMITS_IMPORT}:1`,
+        range: '2:0-2:45',
+        source_text: '../api/routes',
+        is_type_only: true,
+        stale: false,
+        damaged: false,
+        sites: [
+          {
+            k: 0,
+            bound_name: 'Handler',
+            answer: 'edge',
+            status: 'resolved',
+            target: {
+              fqn: '`src/api/routes.ts`/Handler#',
+              declaration: { file: 'src/api/routes.ts' },
+            },
+            target_paired: true,
+          },
+        ],
+        edges: [{ fqn: '`src/api/routes.ts`/Handler#', status: 'resolved' }],
+      });
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    "gives db.ts its importers from the ladder: six edges, then limits.ts's Mode by its module",
+    async () => {
+      const ws = await workspace({}, 'ts-layered');
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'importers', { path: DB });
+      expect(env).toMatchObject({ status: 'ready', partial: false, stale_nodes: [] });
+      expect('not_ready' in env).toBe(false);
+      expect(resultIn(env)).toMatchObject({ total: 7, offset: 0, ambiguous: [], damaged: [] });
+      const rows = rowsIn(env);
+      expect(rows.map((r) => [r['import'], r['via'], r['k']])).toStrictEqual([
+        ['file:src/main.ts:IMPORT:$root:1', 'edge', null],
+        ['file:src/services/item_service.ts:IMPORT:$root:0', 'edge', null],
+        ['file:src/services/item_service.ts:IMPORT:$root:1', 'edge', null],
+        [`${LIMITS_IMPORT}:0`, 'edge', null],
+        [`${LIMITS_IMPORT}:0`, 'edge', null],
+        [`${LIMITS_IMPORT}:0`, 'edge', null],
+        [`${LIMITS_IMPORT}:0`, 'carrier', 2],
+      ]);
+      expect(
+        rows.slice(0, 3).map((r) => isRecord(r['declaration']) && r['declaration']['fqn']),
+      ).toStrictEqual([dbFqn('Database#'), dbFqn('Row#'), dbFqn('Database#')]);
+      expect(
+        rows
+          .slice(3, 6)
+          .map((r) => String(isRecord(r['declaration']) && r['declaration']['fqn']))
+          .toSorted(),
+      ).toStrictEqual([dbFqn('DEFAULT_PATH.'), dbFqn('MAX_ROWS.'), dbFqn('Status#')]);
+      expect(rows[6]).toMatchObject({
+        site: `${LIMITS_IMPORT}:0#2`,
+        bound_name: 'Mode',
+        whole_module: false,
+        status: 'unresolved',
+        reason: 'no-definition',
+        declaration: null,
+        stale: false,
+      });
+      expect(rows.every((r) => r['stale'] === false && r['status'] !== 'ambiguous')).toBe(true);
     },
     SPAWNED_MS,
   );

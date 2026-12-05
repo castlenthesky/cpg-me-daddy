@@ -26,6 +26,7 @@ import {
   type WatchBackend,
   type WatchError,
   type WatchSession,
+  type ChangeBatch,
   type WatchSink,
 } from '@cpg/watch';
 import {
@@ -53,7 +54,7 @@ import type {
   WatchRequest,
 } from './port';
 import { ReadIndex, type FileReads } from './cascade';
-import type { ResolvePassOutcome } from './resolve-pass';
+import type { ResolvePassOptions, ResolvePassOutcome } from './resolve-pass';
 import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { createAdmission } from './walker/admission';
 import { filesystemTier } from './walker/filesystem-tier';
@@ -127,6 +128,8 @@ export interface WatchDeps {
    * Runs one resolve pass over `files`, reusing `held` for files not named in `resolve` (U6c.2a),
    * its links given `tsProject` (sprint 87), and, when `cascade` is given, resolving whole only the
    * held files its index says a changed answer reaches (U7.1.1: `ResolvePassOptions.cascade`).
+   * `extra` (U7.1.1 part 2, controller decision 264) is `ResolvePassOptions.stale` and `.budget`,
+   * passed through as given.
    */
   readonly resolvePass: (
     files: readonly (ExtractedFile | HeldFile)[],
@@ -137,6 +140,7 @@ export interface WatchDeps {
       readonly index: ReadIndex;
       readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
     },
+    extra?: Pick<ResolvePassOptions, 'stale' | 'budget'>,
   ) => Promise<ResolvePassOutcome>;
   /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
@@ -191,6 +195,10 @@ type WatchEventBody = WatchEvent extends infer E
   : never;
 
 const noop = (): void => {};
+
+const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+type ResolvedOutcome = Extract<ResolvePassOutcome, { readonly kind: 'resolved' }>;
 
 /**
  * One batch's changes as ONE merge-filesystem op (decision 62), with filesystemTier's row shapes:
@@ -719,13 +727,18 @@ export function toCodeDelta(
  *    files a changed answer reaches (none for a body-only edit), a configuration change every held
  *    file, and no stale edge survives either (step 7's dependents). A failed outcome adds `resolve
  *    pass failed: <message>` to the batch's code warnings (emitted after the no-MODULE warnings and
- *    the config warnings).
+ *    the config warnings). U7.1.1 part 2 (controller decision 264): the call's sixth argument is
+ *    `{ budget: { deadline: batch.clock.settledAt + BUDGET, now: deps.now, atLeast: 0 } }`, BUDGET
+ *    being `req.config.cascadeBudgetMs ?? 1000`, so the pass starts no cascade file once the clock
+ *    reads at least the deadline; the cascade files it leaves are `outcome.deferred`.
  * 6. For each collected extracted file, in plan order:
  *    `attachSourceFile(toWriteOp(r?.file ?? file, r?.resolved ?? [], deps.nextWriteSeq()))` is
  *    written with `r` from `outcome.files` when the pass resolved (no MODULE: the warning
  *    `code tier: <path>: no MODULE, so no SOURCE_FILE edge`, as index() gives).
- * 7. When the pass resolved, for each path of `outcome.dependents`, in order (U6c.2b, BMO-157: the
- *    held files the batch changed the answers of, none of them extracted now): `slice = await
+ * 7. When the pass resolved, for each path of `outcome.cascade`, in order, that is in
+ *    `outcome.dependents` or is STALE (see "Stale files and the drain" below; decision 264: a stale
+ *    file the pass resolved whole is rewritten even when its answers did not change, so it is ready
+ *    again), the CASCADE REWRITES (U6c.2b, BMO-157: none of them extracted now): `slice = await
  *    deps.readFile(path)` is read from the built-in memory store right before building that
  *    dependent's op (after the batch's earlier writes), with `heldFile = heldFiles.get(path)` and
  *    `parts = outcome.compact.get(path)`. When `sliceMismatch(heldFile, slice)` gives a reason
@@ -740,8 +753,16 @@ export function toCodeDelta(
  *    deps.nextWriteSeq()))` is written (a throw from `readFile` rejects the batch, which the session
  *    retries then reports degraded). Its `revision_id` is the held one, so the store applies it only
  *    when its resolve edges or carrier differ from what it holds (controller decision 138) and
- *    answers `revision-unchanged` otherwise. No no-MODULE warning (that was said when the file was
- *    written).
+ *    answers `revision-unchanged` otherwise (never for a stale FILE: C-STORE INV-26 as amended by
+ *    decision 264). No no-MODULE warning (that was said when the file was written).
+ * 7b. Then, when `outcome.deferred` is not empty (decision 264): ONE write `{ kind: 'mark-stale',
+ *    seq: deps.nextWriteSeq(), files }` (C-STORE INV-27), one entry per deferred path, in order,
+ *    `{ file, stale_reason }`. Each deferred file's ORIGINS become the batch's ORIGINS united with
+ *    the origins it was stale for (none when it was not stale), and its `stale_reason` is those
+ *    origins as FILE ids (`makeNodeId({ form: 'file', path })`), code-unit order of the paths,
+ *    joined by `, `. The batch's ORIGINS are the paths of its delete-files, its codeless files, its
+ *    extracted files, and the configuration paths step 4b dropped or read, distinct, code-unit
+ *    order.
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
@@ -754,16 +775,23 @@ export function toCodeDelta(
  * extracted file (keeping no `ExtractedFile` after the batch); when a pass ran, held batches become
  * `outcome.batches` when it resolved else an empty map (so the next pass resolves every file), and
  * `deps.recordResolve(outcome, the seq of the batch's last delete-file or replace-file)` records
- * the pass. The held reads (U7.1.1, a ReadIndex seeded from `IndexRun.reads`, INCOMPLETE when that
+ * the pass (a mark-stale is neither; resolution-health says stale while any FILE is stale, since it
+ * reads their status: resolutionHealth's `stalePaths`, round two). The held
+ * STALE files (decision 264) forget the batch's deleted, codeless and extracted files and its
+ * cascade rewrites, then hold each deferred file with its new origins. The held reads (U7.1.1, a ReadIndex seeded from `IndexRun.reads`, INCOMPLETE when that
  * is absent or undefined) forget each deleted file; when a pass ran, they hold each entry of
  * `outcome.reads` when it resolved, and are INCOMPLETE from then on exactly when the pass failed
  * or its `reads` is undefined. An empty batch writes nothing. Then, with `at = now()`:
  * - the initial batch emits `ready { root: req.config.root, report, graphSeq: 0 }`, the first event
  *   (seq 0), and carries no deltas (what it wrote is in the snapshot a host reads after ready);
  * - every other batch emits `batch { cause: batch.cause, changes, write: { nodesWritten,
- *   edgesWritten, statementCount }, each summed over every receipt the batch's writes returned,
- *   latencyMs: { t0_t1: null, t1_t2: settledAt - firstEventAt, t2_t3: at - settledAt, total: t1_t2
- *   + t2_t3 }, deltas, graphSeq }`;
+ *   edgesWritten, statementCount }, each summed over every receipt the batch's writes returned but
+ *   step 7's and 7b's, latencyMs: { t0_t1: null, t1_t2: settledAt - firstEventAt, t2_t3: at -
+ *   settledAt, total: t1_t2 + t2_t3 }, deltas, graphSeq }`;
+ * - then, at once and with the same `at`, when step 7 or 7b wrote anything (decision 264): `batch {
+ *   cause: 'cascade', origins: the batch's ORIGINS, changes: [], write: summed over step 7's and
+ *   7b's receipts, latencyMs: { t0_t1: null, t1_t2: 0, t2_t3: the batch's, total: the same },
+ *   deltas: the cascade deltas, graphSeq }`;
  * - then the batch's code-tier failures, as `failureWarnings(failures, reported)` in plan order, each
  *   a `warning` (`reported` starts as a copy of `IndexRun.reportedFailures`, so one group is said
  *   once per watch), then its no-MODULE warnings, then its config warnings (step 4b), then any
@@ -776,15 +804,48 @@ export function toCodeDelta(
  * that change alone, on `held`), then its code deltas: `toCodeDelta(delete-file op, the ids
  * heldCode held for its file before the batch)` for each of its `plan.deletes` in order, then
  * `toCodeDelta(replace-file op, the ids heldCode held for its path before the batch)` when its
- * replace-file was written. After the last change's deltas, `toCodeDelta(the dependent's
- * replace-file op, the ids heldCode holds for its file)` for each dependent (step 7) whose first
- * receipt is `applied`, in step 7's order: a dependent the store did not apply changed nothing, and
- * sends nothing. Each code delta's `swept` is the `removedSymbolIds` of the receipt its own op's
+ * replace-file was written. The CASCADE DELTAS (decision 264: the cascade event's, after the batch
+ * event's last delta) are `toCodeDelta(the rewrite's replace-file op, the ids heldCode holds for its
+ * file)` for each cascade rewrite (step 7) whose first receipt is `applied`, in step 7's order: a
+ * rewrite the store did not apply changed nothing, and sends nothing. Each code delta's `swept` is the `removedSymbolIds` of the receipt its own op's
  * write returned (none when absent; BMO-147), so the views drop the SYMBOLs the store's orphan
  * sweep removed. Each delta takes the next graph seq; an undefined one takes none. The
  * batch's `graphSeq` is then its last delta's. `held` is a HeldPaths of the walk's files and
  * directories; the initial batch advances it with its changes. A batch whose event is not emitted
  * takes no graph seq.
+ *
+ * Stale files and the drain (U7.1.1 part 2, controller decisions 237 (c), 264). While the watch holds
+ * any STALE file and no stop has begun, a DRAIN STEP is scheduled with a 0 ms timeout on
+ * `deps.timers ?? globalThis` after each batch (the initial one included) and after each step: one
+ * step at a time, none while a batch runs. A step forgets the stale files no longer held, then,
+ * when any remain: `start = deps.now()`; `outcome = await deps.resolvePass([...the held files],
+ * heldBatches, new Set(), the held tsProject, { index: the held reads, before: new Map() }, {
+ * stale: the stale paths, budget: { deadline: start + BUDGET, now: () => (a batch is waiting ?
+ * Infinity : deps.now()), atLeast: 1 } })`, so it resolves whole at least one stale file, in path
+ * order, and more until its budget or a waiting batch. When it resolved, each path of
+ * `outcome.cascade`, in order, that is in `outcome.dependents` or is stale is rewritten as step 7
+ * rewrites (the same slice check, warning and rescan; a file whose slice mismatches is no longer
+ * stale either, but it is not a rewritten file: it adds no origins and, alone, no event). A
+ * dependent that is not stale is a held file the held batches did not cover: after
+ * a save's failed pass, every held file (INV-28), so the step rewrites what that pass left without
+ * its resolve edges (round two, sprint 89b). Then the held batches become
+ * `outcome.batches`, the held reads hold each entry of `outcome.reads` (INCOMPLETE exactly when it
+ * is undefined), `deps.recordResolve(outcome, the last rewrite's seq)` when it wrote any, and each
+ * rewritten file is no longer stale. Then, when it rewrote any file, with `at = now()`: `batch {
+ * cause: 'cascade', origins: the union of the rewritten files' origins (distinct, code-unit order),
+ * changes: [], write: summed over its receipts, latencyMs: { t0_t1: null, t1_t2: 0, t2_t3: at -
+ * start, total: the same }, deltas: the applied rewrites' code deltas, in order, graphSeq }`, then
+ * its slice-mismatch warnings. A failed outcome or a rejected write emits the warning `cascade
+ * drain failed: <message>; <n> file(s) stay stale until a save resolves them`, empties the held
+ * batches, makes the held reads INCOMPLETE and schedules no further step until the next batch
+ * (whose pass then resolves every held file whole). A batch that arrives while a step runs cancels
+ * any scheduled step and waits for the running one only: from then on that step's `now` answers
+ * Infinity, so it starts no further file. Readers never wait for the drain: it holds no lock on the
+ * store, and a stale FILE says so (status 'stale', stale_reason) until its rewrite lands. A file
+ * the code tier fails is not held, so it is never stale: its FILE stays 'error' (error wins). Once a
+ * stop has begun, no step is scheduled and the running one writes and emits nothing more; the stop
+ * does not wait for it (decision 51), and the files it had not rewritten stay stale in the store
+ * until the next index or watch rewrites them.
  *
  * Drift crawl (decisions 78, 79; S25-1, S25-3): `interval = req.config.rescanIntervalMs ?? 0`.
  * `onRescanDone` re-arms a single countdown timer (`deps.timers ?? globalThis`) for `interval` ms
@@ -867,6 +928,55 @@ export async function runWatch(
   /** The armed rescan countdown; a TimerApi handle is `unknown`, so it is boxed. */
   let countdown: { readonly handle: unknown } | undefined;
   let unsubscribe: (() => void) | undefined;
+  // U7.1.1 part 2 (decision 264): the drain's state. A TimerApi handle is `unknown`, so it is boxed.
+  const budgetMs = req.config.cascadeBudgetMs ?? 1000;
+  let drainTimer: { handle: unknown } | undefined;
+  let drainRunning: Promise<void> | undefined;
+  let drainStepFn: (() => Promise<void>) | undefined;
+  let batchWaiting = false;
+  let batchRunning = false;
+  let drainHalted = false;
+  /** The held STALE files, each to its ORIGINS. */
+  const staleOrigins = new Map<WorkspacePath, ReadonlySet<WorkspacePath>>();
+
+  function cancelDrainTimer(): void {
+    if (drainTimer !== undefined) timers.clearTimeout(drainTimer.handle);
+    drainTimer = undefined;
+  }
+
+  function scheduleDrain(): void {
+    if (
+      stop !== undefined ||
+      drainHalted ||
+      staleOrigins.size === 0 ||
+      batchRunning ||
+      batchWaiting ||
+      drainTimer !== undefined ||
+      drainRunning !== undefined ||
+      drainStepFn === undefined
+    ) {
+      return;
+    }
+    const step = drainStepFn;
+    const box: { handle: unknown } = { handle: undefined };
+    drainTimer = box;
+    box.handle = timers.setTimeout(() => {
+      if (drainTimer === box) drainTimer = undefined;
+      if (stop !== undefined || batchRunning || batchWaiting || drainRunning !== undefined) return;
+      let running: Promise<void> | undefined;
+      running = (async (): Promise<void> => {
+        try {
+          await step();
+        } catch {
+          // The step reports its own failures; nothing may reject out of the drain.
+        } finally {
+          if (drainRunning === running) drainRunning = undefined;
+          scheduleDrain();
+        }
+      })();
+      drainRunning = running;
+    }, 0);
+  }
 
   function disarm(): void {
     if (countdown !== undefined) timers.clearTimeout(countdown.handle);
@@ -940,384 +1050,582 @@ export async function runWatch(
         const reported = new Set<string>(indexRun.reportedFailures);
         let graphSeq = 0;
         const { report } = indexRun;
-        const sink: WatchSink = {
-          async onBatch(batch) {
-            if (stop !== undefined) return;
-            let nodesWritten = 0;
-            let edgesWritten = 0;
-            let statementCount = 0;
-            const deleteOps = new Map<number, DeleteFileOp[]>();
-            const replaceOps = new Map<
-              number,
-              { readonly op: ReplaceFileOp; readonly ids: readonly string[] }
-            >();
-            const dependentOps: ReplaceFileOp[] = [];
-            /** Each code op's receipt's removedSymbolIds (BMO-147), for that op's delta. */
-            const sweptBy = new Map<WriteOp, readonly string[]>();
-            const deletedFiles: WorkspacePath[] = [];
-            /** Decisions 258, 259: the batch's covered files written as ERROR replace-files. */
-            const codeless: WorkspacePath[] = [];
-            const failures: CodeTierFailure[] = [];
-            const noModuleWarnings: string[] = [];
-            const resolveWarnings: string[] = [];
-            /** Decision 197: one warning per dependent its store slice could not rebuild. */
-            const redeliver: string[] = [];
-            const extracted: {
-              readonly change: number;
-              readonly path: WorkspacePath;
-              readonly file: ExtractedFile;
-            }[] = [];
-            let resolveOutcome: ResolvePassOutcome | undefined;
-            let lastCodeSeq: number | undefined;
-            let changedConfig = false;
-            let batchTsProject = heldTsProject;
-            let nextConfigTexts: ReadonlyMap<WorkspacePath, string | undefined> = heldConfigTexts;
-            let configWarnings: readonly string[] = [];
 
-            const addReceipt = (receipt: WriteReceipt): void => {
-              nodesWritten += receipt.nodesWritten;
-              edgesWritten += receipt.edgesWritten;
-              statementCount += receipt.statementCount;
+        type CascadeRewrite =
+          | { readonly kind: 'skipped' }
+          | { readonly kind: 'mismatch'; readonly message: string }
+          | {
+              readonly kind: 'written';
+              readonly op: ReplaceFileOp;
+              readonly receipt: WriteReceipt;
+              readonly writeSeq: number;
             };
 
-            if (batch.changes.length > 0) {
-              const plan = planCodeWrites(batch.changes, heldCode, deps.languageOf, (language) =>
-                deps.codeTier.covers(language),
-              );
-              const fsOp = toBatchOp(batch.changes, deps.languageOf);
+        /** One cascade rewrite (step 7, and the drain's): the slice check, then the written op. */
+        const rewriteCascadeFile = async (
+          path: WorkspacePath,
+          outcome: ResolvedOutcome,
+        ): Promise<CascadeRewrite> => {
+          const parts = outcome.compact.get(path);
+          const heldFile = heldFiles.get(path);
+          if (parts === undefined || heldFile === undefined) return { kind: 'skipped' };
+          const slice = await deps.readFile(path);
+          if (stop !== undefined) return { kind: 'skipped' };
+          const mismatch = sliceMismatch(heldFile, slice);
+          if (mismatch !== undefined) {
+            return {
+              kind: 'mismatch',
+              message: `${mismatch}; not rebuilt, a rescan re-delivers it`,
+            };
+          }
+          const writeSeq = deps.nextWriteSeq();
+          const { op } = attachSourceFile(rebuildReplaceFile(heldFile, slice, parts, writeSeq));
+          const receipt = await deps.write(op);
+          return { kind: 'written', op, receipt, writeSeq };
+        };
 
-              /* oxlint-disable no-await-in-loop */
-              for (const entry of plan.deletes) {
-                if (stop !== undefined) return;
-                const writeSeq = deps.nextWriteSeq();
-                const delOp: DeleteFileOp = {
-                  kind: 'delete-file',
-                  file: entry.file,
-                  seq: writeSeq,
-                };
-                const delReceipt = await deps.write(delOp);
-                addReceipt(delReceipt);
-                sweptBy.set(delOp, delReceipt.removedSymbolIds ?? []);
-                lastCodeSeq = writeSeq;
-                deletedFiles.push(entry.file);
-                const list = deleteOps.get(entry.change);
-                if (list !== undefined) list.push(delOp);
-                else deleteOps.set(entry.change, [delOp]);
-              }
-
+        /** One drain step (decision 264): resolves stale files, rewrites them, emits a cascade event. */
+        drainStepFn = async (): Promise<void> => {
+          for (const path of staleOrigins.keys()) {
+            if (!heldFiles.has(path)) staleOrigins.delete(path);
+          }
+          if (staleOrigins.size === 0 || stop !== undefined) return;
+          const start = deps.now();
+          const failStep = (message: string): void => {
+            emitWarning(
+              `cascade drain failed: ${message}; ${String(staleOrigins.size)} file(s) stay stale until a save resolves them`,
+            );
+            heldBatches = new Map();
+            readsIncomplete = true;
+            drainHalted = true;
+          };
+          const outcome = await deps.resolvePass(
+            [...heldFiles.values()],
+            heldBatches,
+            new Set(),
+            heldTsProject,
+            { index: heldReads, before: new Map() },
+            {
+              stale: new Set(staleOrigins.keys()),
+              budget: {
+                deadline: start + budgetMs,
+                now: () => (batchWaiting ? Infinity : deps.now()),
+                atLeast: 1,
+              },
+            },
+          );
+          if (stop !== undefined) return;
+          if (outcome.kind === 'failed') {
+            failStep(outcome.message);
+            return;
+          }
+          const dependents = new Set(outcome.dependents);
+          const rewritten: WorkspacePath[] = [];
+          const mismatched: WorkspacePath[] = [];
+          const warnings: string[] = [];
+          const ops: { readonly op: ReplaceFileOp; readonly swept: readonly string[] }[] = [];
+          let nodesWritten = 0;
+          let edgesWritten = 0;
+          let statementCount = 0;
+          let lastSeq: number | undefined;
+          try {
+            /* oxlint-disable no-await-in-loop */
+            for (const path of outcome.cascade) {
+              if (!dependents.has(path) && !staleOrigins.has(path)) continue;
+              const result = await rewriteCascadeFile(path, outcome);
               if (stop !== undefined) return;
-              addReceipt(await deps.write(fsOp));
-
-              /** Writes the file's error replace-file at once, recorded as an extracted write is. */
-              const writeCodeless = async (
-                entryChange: number,
-                path: WorkspacePath,
-                revisionId: string,
-                code: string,
-                message: string,
-              ): Promise<void> => {
-                const writeSeq = deps.nextWriteSeq();
-                const errOp = errorFileOp(path, revisionId, writeSeq, errorReason(code, message));
-                const receipt = await deps.write(errOp);
-                addReceipt(receipt);
-                sweptBy.set(errOp, receipt.removedSymbolIds ?? []);
-                lastCodeSeq = writeSeq;
-                replaceOps.set(entryChange, { op: errOp, ids: [] });
-                codeless.push(path);
-              };
-
-              for (const entry of plan.replaces) {
-                if (stop !== undefined) return;
-                const change = batch.changes[entry.change];
-                if (change === undefined || change.revision_id === undefined) continue;
-                let bytes: Uint8Array;
-                try {
-                  bytes = await probe.read(change.path);
-                } catch (error) {
-                  failures.push({
-                    path: change.path,
-                    language: entry.language,
-                    code: 'read-failed',
-                    message: errorMessage(error),
-                  });
-                  await writeCodeless(
-                    entry.change,
-                    change.path,
-                    change.revision_id,
-                    'read-failed',
-                    errorMessage(error),
-                  );
-                  continue;
-                }
-                if (stop !== undefined) return;
-                const result = await deps.codeTier.run(
-                  {
-                    path: change.path,
-                    parent: parentOf(change.path),
-                    language: entry.language,
-                    sizeBytes: change.sizeBytes ?? 0,
-                    revision_id: change.revision_id,
-                  },
-                  bytes,
-                );
-                if (stop !== undefined) return;
-                if (result.kind === 'failed') {
-                  failures.push({
-                    path: change.path,
-                    language: entry.language,
-                    code: result.code,
-                    message: result.message,
-                  });
-                  await writeCodeless(
-                    entry.change,
-                    change.path,
-                    change.revision_id,
-                    result.code,
-                    result.message,
-                  );
-                  continue;
-                }
-                extracted.push({ change: entry.change, path: change.path, file: result.file });
+              if (result.kind === 'skipped') continue;
+              if (result.kind === 'mismatch') {
+                mismatched.push(path);
+                warnings.push(result.message);
+                continue;
               }
-
-              const texts = new Map(heldConfigTexts);
-              for (const change of batch.changes) {
-                if (stop !== undefined) return;
-                const dropAt =
-                  change.kind === 'deleted'
-                    ? change.path
-                    : change.kind === 'moved'
-                      ? change.fromPath
-                      : undefined;
-                if (dropAt !== undefined) {
-                  for (const key of texts.keys()) {
-                    if (key === dropAt || key.startsWith(`${dropAt}/`)) {
-                      texts.delete(key);
-                      changedConfig = true;
-                    }
-                  }
-                }
-                if (
-                  (change.kind === 'created' ||
-                    change.kind === 'changed' ||
-                    change.kind === 'moved') &&
-                  change.entry === 'file' &&
-                  isTsProjectFile(change.path)
-                ) {
-                  let text: string | undefined;
-                  try {
-                    text = decodeConfigText(await probe.read(change.path));
-                  } catch {
-                    text = undefined;
-                  }
-                  if (stop !== undefined) return;
-                  texts.set(change.path, text);
-                  changedConfig = true;
-                }
+              nodesWritten += result.receipt.nodesWritten;
+              edgesWritten += result.receipt.edgesWritten;
+              statementCount += result.receipt.statementCount;
+              lastSeq = result.writeSeq;
+              rewritten.push(path);
+              if (result.receipt.applied) {
+                ops.push({ op: result.op, swept: result.receipt.removedSymbolIds ?? [] });
               }
-              if (changedConfig) {
-                nextConfigTexts = texts;
-                batchTsProject = buildTsProject(texts, req.config.root);
-                configWarnings = tsProjectWarnings(batchTsProject);
-              }
-
-              if (
-                deletedFiles.length > 0 ||
-                codeless.length > 0 ||
-                extracted.length > 0 ||
-                changedConfig
-              ) {
-                const files = new Map<WorkspacePath, ExtractedFile | HeldFile>(heldFiles);
-                for (const file of [...deletedFiles, ...codeless]) {
-                  files.delete(file);
-                }
-                const toResolve = new Set<WorkspacePath>();
-                for (const entry of extracted) {
-                  files.set(entry.path, entry.file);
-                  toResolve.add(entry.path);
-                }
-                // U7.1.1: the HeldFile each deleted, then each extracted, path had before the batch.
-                const before = new Map<WorkspacePath, HeldFile | undefined>();
-                for (const file of [...deletedFiles, ...codeless]) {
-                  before.set(file, heldFiles.get(file));
-                }
-                for (const entry of extracted) {
-                  before.set(entry.path, heldFiles.get(entry.path));
-                }
-                resolveOutcome = await deps.resolvePass(
-                  [...files.values()],
-                  heldBatches,
-                  toResolve,
-                  batchTsProject,
-                  changedConfig || readsIncomplete ? undefined : { index: heldReads, before },
-                );
-                if (stop !== undefined) return;
-                if (resolveOutcome.kind === 'failed') {
-                  resolveWarnings.push(`resolve pass failed: ${resolveOutcome.message}`);
-                }
-              }
-
-              for (const entry of extracted) {
-                if (stop !== undefined) return;
-                const resolved =
-                  resolveOutcome?.kind === 'resolved'
-                    ? resolveOutcome.files.get(entry.path)
-                    : undefined;
-                const writeSeq = deps.nextWriteSeq();
-                const { op: repOp, attached } = attachSourceFile(
-                  toWriteOp(resolved?.file ?? entry.file, resolved?.resolved ?? [], writeSeq),
-                );
-                if (!attached) {
-                  noModuleWarnings.push(
-                    `code tier: ${entry.path}: no MODULE, so no SOURCE_FILE edge`,
-                  );
-                }
-                const repReceipt = await deps.write(repOp);
-                addReceipt(repReceipt);
-                sweptBy.set(repOp, repReceipt.removedSymbolIds ?? []);
-                lastCodeSeq = writeSeq;
-                replaceOps.set(entry.change, {
-                  op: repOp,
-                  ids: entry.file.nodes.map((node) => node.id),
-                });
-              }
-
-              if (resolveOutcome?.kind === 'resolved') {
-                for (const path of resolveOutcome.dependents) {
-                  if (stop !== undefined) return;
-                  const parts = resolveOutcome.compact.get(path);
-                  const heldFile = heldFiles.get(path);
-                  if (parts === undefined || heldFile === undefined) continue;
-                  const slice = await deps.readFile(path);
-                  if (stop !== undefined) return;
-                  const mismatch = sliceMismatch(heldFile, slice);
-                  if (mismatch !== undefined) {
-                    redeliver.push(`${mismatch}; not rebuilt, a rescan re-delivers it`);
-                    continue;
-                  }
-                  const writeSeq = deps.nextWriteSeq();
-                  const { op: repOp } = attachSourceFile(
-                    rebuildReplaceFile(heldFile, slice, parts, writeSeq),
-                  );
-                  const receipt = await deps.write(repOp);
-                  addReceipt(receipt);
-                  sweptBy.set(repOp, receipt.removedSymbolIds ?? []);
-                  lastCodeSeq = writeSeq;
-                  if (receipt.applied) {
-                    dependentOps.push(repOp);
-                  }
-                }
-              }
-              /* oxlint-enable no-await-in-loop */
             }
+            /* oxlint-enable no-await-in-loop */
+          } catch (error) {
+            if (stop !== undefined) return;
+            failStep(errorMessage(error));
+            return;
+          }
+          if (stop !== undefined) return;
 
+          heldBatches = outcome.batches;
+          for (const [path, reads] of outcome.reads ?? []) heldReads.hold(path, reads);
+          readsIncomplete = outcome.reads === undefined;
+          if (lastSeq !== undefined) deps.recordResolve(outcome, lastSeq);
+          const origins = new Set<WorkspacePath>();
+          for (const path of rewritten) {
+            for (const origin of staleOrigins.get(path) ?? []) origins.add(origin);
+          }
+          for (const path of [...rewritten, ...mismatched]) staleOrigins.delete(path);
+
+          if (rewritten.length > 0) {
             const at = deps.now();
-            if (stop !== undefined) return;
-
-            const advanceHeldCode = (): void => {
-              for (const file of [...deletedFiles, ...codeless]) {
-                heldCode.forget(file);
-                heldFiles.delete(file);
-                heldReads.forget(file);
-              }
-              for (const { op: repOp, ids } of replaceOps.values()) {
-                heldCode.hold(repOp.file, ids);
-              }
-              for (const entry of extracted) {
-                heldFiles.set(entry.path, compactFile(entry.file));
-              }
-              if (changedConfig) {
-                heldConfigTexts = new Map(nextConfigTexts);
-                heldTsProject = batchTsProject;
-              }
-              if (resolveOutcome !== undefined && lastCodeSeq !== undefined) {
-                heldBatches =
-                  resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
-                deps.recordResolve(resolveOutcome, lastCodeSeq);
-              } else if (resolveOutcome !== undefined) {
-                heldBatches =
-                  resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
-              }
-              if (resolveOutcome !== undefined) {
-                const passReads =
-                  resolveOutcome.kind === 'resolved' ? resolveOutcome.reads : undefined;
-                for (const [path, reads] of passReads ?? []) {
-                  heldReads.hold(path, reads);
-                }
-                readsIncomplete = passReads === undefined;
-              }
-            };
-
-            const emitCodeWarnings = (): void => {
-              if (stop !== undefined) return;
-              for (const message of failureWarnings(failures, reported)) {
-                emit({ kind: 'warning', message }, at);
-              }
-              for (const message of noModuleWarnings) {
-                emit({ kind: 'warning', message }, at);
-              }
-              for (const message of configWarnings) {
-                emit({ kind: 'warning', message }, at);
-              }
-              for (const message of resolveWarnings) {
-                emit({ kind: 'warning', message }, at);
-              }
-              for (const message of redeliver) {
-                emit({ kind: 'warning', message }, at);
-              }
-              // Decision 197: a rescan re-delivers each such dependent as a changed file (the session
-              // still holds its earlier revision: the batch that wrote part of it was degraded).
-              if (redeliver.length > 0) {
-                disarm();
-                session?.rescan();
-              }
-            };
-
-            if (batch.cause === 'initial') {
-              for (const change of batch.changes) {
-                held.advance(change);
-              }
-              advanceHeldCode();
-              emit({ kind: 'ready', root: req.config.root, report, graphSeq: 0 }, at);
-              readyEmitted = true;
-              flushWarnings();
-              emitCodeWarnings();
-              return;
-            }
-
-            if (batch.changes.length === 0) return;
-
             const deltas: GraphDelta[] = [];
-            for (let i = 0; i < batch.changes.length; i += 1) {
-              const change = batch.changes[i];
-              if (change === undefined) continue;
-              const fsDeltas = toBatchDeltas([change], deps.languageOf, held, graphSeq + 1);
-              for (const delta of fsDeltas) {
+            for (const { op, swept } of ops) {
+              const delta = toCodeDelta(op, heldCode.idsOf(op.file), graphSeq + 1, swept);
+              if (delta !== undefined) {
                 deltas.push(delta);
                 graphSeq = delta.seq;
               }
-              const deletesForChange = deleteOps.get(i);
-              if (deletesForChange !== undefined) {
-                for (const delOp of deletesForChange) {
-                  const codeDelta = toCodeDelta(
-                    delOp,
-                    heldCode.idsOf(delOp.file),
-                    graphSeq + 1,
-                    sweptBy.get(delOp),
-                  );
-                  if (codeDelta !== undefined) {
-                    deltas.push(codeDelta);
-                    graphSeq = codeDelta.seq;
+            }
+            const t2_t3 = at - start;
+            emit(
+              {
+                kind: 'batch',
+                cause: 'cascade',
+                origins: [...origins].toSorted(byCodeUnit),
+                changes: [],
+                write: { nodesWritten, edgesWritten, statementCount },
+                latencyMs: { t0_t1: null, t1_t2: 0, t2_t3, total: t2_t3 },
+                deltas,
+                graphSeq,
+              },
+              at,
+            );
+          }
+          for (const message of warnings) emit({ kind: 'warning', message });
+          if (mismatched.length > 0) {
+            disarm();
+            session?.rescan();
+          }
+        };
+
+        const processBatch = async (batch: ChangeBatch): Promise<void> => {
+          if (stop !== undefined) return;
+          let nodesWritten = 0;
+          let edgesWritten = 0;
+          let statementCount = 0;
+          const deleteOps = new Map<number, DeleteFileOp[]>();
+          const replaceOps = new Map<
+            number,
+            { readonly op: ReplaceFileOp; readonly ids: readonly string[] }
+          >();
+          /** The cascade rewrites (step 7) the store applied. */
+          const cascadeOps: ReplaceFileOp[] = [];
+          /** Every path step 7 wrote a rewrite for (applied or not). */
+          const rewritten: WorkspacePath[] = [];
+          /** The deferred files' new ORIGINS (step 7b). */
+          const newStale = new Map<WorkspacePath, ReadonlySet<WorkspacePath>>();
+          const configOrigins = new Set<WorkspacePath>();
+          let cascadeWrote = false;
+          let cascadeNodes = 0;
+          let cascadeEdges = 0;
+          let cascadeStatements = 0;
+          /** Each code op's receipt's removedSymbolIds (BMO-147), for that op's delta. */
+          const sweptBy = new Map<WriteOp, readonly string[]>();
+          const deletedFiles: WorkspacePath[] = [];
+          /** Decisions 258, 259: the batch's covered files written as ERROR replace-files. */
+          const codeless: WorkspacePath[] = [];
+          const failures: CodeTierFailure[] = [];
+          const noModuleWarnings: string[] = [];
+          const resolveWarnings: string[] = [];
+          /** Decision 197: one warning per dependent its store slice could not rebuild. */
+          const redeliver: string[] = [];
+          const extracted: {
+            readonly change: number;
+            readonly path: WorkspacePath;
+            readonly file: ExtractedFile;
+          }[] = [];
+          let resolveOutcome: ResolvePassOutcome | undefined;
+          let lastCodeSeq: number | undefined;
+          let changedConfig = false;
+          let batchTsProject = heldTsProject;
+          let nextConfigTexts: ReadonlyMap<WorkspacePath, string | undefined> = heldConfigTexts;
+          let configWarnings: readonly string[] = [];
+
+          const addReceipt = (receipt: WriteReceipt): void => {
+            nodesWritten += receipt.nodesWritten;
+            edgesWritten += receipt.edgesWritten;
+            statementCount += receipt.statementCount;
+          };
+          const addCascadeReceipt = (receipt: WriteReceipt): void => {
+            cascadeWrote = true;
+            cascadeNodes += receipt.nodesWritten;
+            cascadeEdges += receipt.edgesWritten;
+            cascadeStatements += receipt.statementCount;
+          };
+          /** The batch's ORIGINS: distinct, code-unit order. */
+          const batchOrigins = (): WorkspacePath[] =>
+            [
+              ...new Set<WorkspacePath>([
+                ...deletedFiles,
+                ...codeless,
+                ...extracted.map((entry) => entry.path),
+                ...configOrigins,
+              ]),
+            ].toSorted(byCodeUnit);
+
+          if (batch.changes.length > 0) {
+            const plan = planCodeWrites(batch.changes, heldCode, deps.languageOf, (language) =>
+              deps.codeTier.covers(language),
+            );
+            const fsOp = toBatchOp(batch.changes, deps.languageOf);
+
+            /* oxlint-disable no-await-in-loop */
+            for (const entry of plan.deletes) {
+              if (stop !== undefined) return;
+              const writeSeq = deps.nextWriteSeq();
+              const delOp: DeleteFileOp = {
+                kind: 'delete-file',
+                file: entry.file,
+                seq: writeSeq,
+              };
+              const delReceipt = await deps.write(delOp);
+              addReceipt(delReceipt);
+              sweptBy.set(delOp, delReceipt.removedSymbolIds ?? []);
+              lastCodeSeq = writeSeq;
+              deletedFiles.push(entry.file);
+              const list = deleteOps.get(entry.change);
+              if (list !== undefined) list.push(delOp);
+              else deleteOps.set(entry.change, [delOp]);
+            }
+
+            if (stop !== undefined) return;
+            addReceipt(await deps.write(fsOp));
+
+            /** Writes the file's error replace-file at once, recorded as an extracted write is. */
+            const writeCodeless = async (
+              entryChange: number,
+              path: WorkspacePath,
+              revisionId: string,
+              code: string,
+              message: string,
+            ): Promise<void> => {
+              const writeSeq = deps.nextWriteSeq();
+              const errOp = errorFileOp(path, revisionId, writeSeq, errorReason(code, message));
+              const receipt = await deps.write(errOp);
+              addReceipt(receipt);
+              sweptBy.set(errOp, receipt.removedSymbolIds ?? []);
+              lastCodeSeq = writeSeq;
+              replaceOps.set(entryChange, { op: errOp, ids: [] });
+              codeless.push(path);
+            };
+
+            for (const entry of plan.replaces) {
+              if (stop !== undefined) return;
+              const change = batch.changes[entry.change];
+              if (change === undefined || change.revision_id === undefined) continue;
+              let bytes: Uint8Array;
+              try {
+                bytes = await probe.read(change.path);
+              } catch (error) {
+                failures.push({
+                  path: change.path,
+                  language: entry.language,
+                  code: 'read-failed',
+                  message: errorMessage(error),
+                });
+                await writeCodeless(
+                  entry.change,
+                  change.path,
+                  change.revision_id,
+                  'read-failed',
+                  errorMessage(error),
+                );
+                continue;
+              }
+              if (stop !== undefined) return;
+              const result = await deps.codeTier.run(
+                {
+                  path: change.path,
+                  parent: parentOf(change.path),
+                  language: entry.language,
+                  sizeBytes: change.sizeBytes ?? 0,
+                  revision_id: change.revision_id,
+                },
+                bytes,
+              );
+              if (stop !== undefined) return;
+              if (result.kind === 'failed') {
+                failures.push({
+                  path: change.path,
+                  language: entry.language,
+                  code: result.code,
+                  message: result.message,
+                });
+                await writeCodeless(
+                  entry.change,
+                  change.path,
+                  change.revision_id,
+                  result.code,
+                  result.message,
+                );
+                continue;
+              }
+              extracted.push({ change: entry.change, path: change.path, file: result.file });
+            }
+
+            const texts = new Map(heldConfigTexts);
+            for (const change of batch.changes) {
+              if (stop !== undefined) return;
+              const dropAt =
+                change.kind === 'deleted'
+                  ? change.path
+                  : change.kind === 'moved'
+                    ? change.fromPath
+                    : undefined;
+              if (dropAt !== undefined) {
+                for (const key of texts.keys()) {
+                  if (key === dropAt || key.startsWith(`${dropAt}/`)) {
+                    texts.delete(key);
+                    configOrigins.add(key);
+                    changedConfig = true;
                   }
                 }
               }
-              const replaceForChange = replaceOps.get(i);
-              if (replaceForChange !== undefined) {
+              if (
+                (change.kind === 'created' ||
+                  change.kind === 'changed' ||
+                  change.kind === 'moved') &&
+                change.entry === 'file' &&
+                isTsProjectFile(change.path)
+              ) {
+                let text: string | undefined;
+                try {
+                  text = decodeConfigText(await probe.read(change.path));
+                } catch {
+                  text = undefined;
+                }
+                if (stop !== undefined) return;
+                texts.set(change.path, text);
+                configOrigins.add(change.path);
+                changedConfig = true;
+              }
+            }
+            if (changedConfig) {
+              nextConfigTexts = texts;
+              batchTsProject = buildTsProject(texts, req.config.root);
+              configWarnings = tsProjectWarnings(batchTsProject);
+            }
+
+            if (
+              deletedFiles.length > 0 ||
+              codeless.length > 0 ||
+              extracted.length > 0 ||
+              changedConfig
+            ) {
+              const files = new Map<WorkspacePath, ExtractedFile | HeldFile>(heldFiles);
+              for (const file of [...deletedFiles, ...codeless]) {
+                files.delete(file);
+              }
+              const toResolve = new Set<WorkspacePath>();
+              for (const entry of extracted) {
+                files.set(entry.path, entry.file);
+                toResolve.add(entry.path);
+              }
+              // U7.1.1: the HeldFile each deleted, then each extracted, path had before the batch.
+              const before = new Map<WorkspacePath, HeldFile | undefined>();
+              for (const file of [...deletedFiles, ...codeless]) {
+                before.set(file, heldFiles.get(file));
+              }
+              for (const entry of extracted) {
+                before.set(entry.path, heldFiles.get(entry.path));
+              }
+              resolveOutcome = await deps.resolvePass(
+                [...files.values()],
+                heldBatches,
+                toResolve,
+                batchTsProject,
+                changedConfig || readsIncomplete ? undefined : { index: heldReads, before },
+                {
+                  budget: {
+                    deadline: batch.clock.settledAt + budgetMs,
+                    now: deps.now,
+                    atLeast: 0,
+                  },
+                },
+              );
+              if (stop !== undefined) return;
+              if (resolveOutcome.kind === 'failed') {
+                resolveWarnings.push(`resolve pass failed: ${resolveOutcome.message}`);
+              }
+            }
+
+            for (const entry of extracted) {
+              if (stop !== undefined) return;
+              const resolved =
+                resolveOutcome?.kind === 'resolved'
+                  ? resolveOutcome.files.get(entry.path)
+                  : undefined;
+              const writeSeq = deps.nextWriteSeq();
+              const { op: repOp, attached } = attachSourceFile(
+                toWriteOp(resolved?.file ?? entry.file, resolved?.resolved ?? [], writeSeq),
+              );
+              if (!attached) {
+                noModuleWarnings.push(
+                  `code tier: ${entry.path}: no MODULE, so no SOURCE_FILE edge`,
+                );
+              }
+              const repReceipt = await deps.write(repOp);
+              addReceipt(repReceipt);
+              sweptBy.set(repOp, repReceipt.removedSymbolIds ?? []);
+              lastCodeSeq = writeSeq;
+              replaceOps.set(entry.change, {
+                op: repOp,
+                ids: entry.file.nodes.map((node) => node.id),
+              });
+            }
+
+            if (resolveOutcome?.kind === 'resolved') {
+              const dependentSet = new Set(resolveOutcome.dependents);
+              for (const path of resolveOutcome.cascade) {
+                if (stop !== undefined) return;
+                if (!dependentSet.has(path) && !staleOrigins.has(path)) continue;
+                const result = await rewriteCascadeFile(path, resolveOutcome);
+                if (stop !== undefined) return;
+                if (result.kind === 'skipped') continue;
+                if (result.kind === 'mismatch') {
+                  redeliver.push(result.message);
+                  continue;
+                }
+                addCascadeReceipt(result.receipt);
+                sweptBy.set(result.op, result.receipt.removedSymbolIds ?? []);
+                lastCodeSeq = result.writeSeq;
+                rewritten.push(path);
+                if (result.receipt.applied) {
+                  cascadeOps.push(result.op);
+                }
+              }
+
+              if (resolveOutcome.deferred.length > 0) {
+                if (stop !== undefined) return;
+                const origins = batchOrigins();
+                const entries: { file: WorkspacePath; stale_reason: string }[] = [];
+                for (const path of resolveOutcome.deferred) {
+                  const union = new Set<WorkspacePath>([
+                    ...origins,
+                    ...(staleOrigins.get(path) ?? []),
+                  ]);
+                  newStale.set(path, union);
+                  entries.push({
+                    file: path,
+                    stale_reason: [...union]
+                      .toSorted(byCodeUnit)
+                      .map((origin) => makeNodeId({ form: 'file', path: origin }))
+                      .join(', '),
+                  });
+                }
+                addCascadeReceipt(
+                  await deps.write({
+                    kind: 'mark-stale',
+                    seq: deps.nextWriteSeq(),
+                    files: entries,
+                  }),
+                );
+              }
+            }
+            /* oxlint-enable no-await-in-loop */
+          }
+
+          const at = deps.now();
+          if (stop !== undefined) return;
+
+          const advanceHeldCode = (): void => {
+            for (const file of [...deletedFiles, ...codeless]) {
+              heldCode.forget(file);
+              heldFiles.delete(file);
+              heldReads.forget(file);
+            }
+            for (const { op: repOp, ids } of replaceOps.values()) {
+              heldCode.hold(repOp.file, ids);
+            }
+            for (const entry of extracted) {
+              heldFiles.set(entry.path, compactFile(entry.file));
+            }
+            for (const file of [
+              ...deletedFiles,
+              ...codeless,
+              ...extracted.map((entry) => entry.path),
+              ...rewritten,
+            ]) {
+              staleOrigins.delete(file);
+            }
+            for (const [path, origins] of newStale) staleOrigins.set(path, origins);
+            if (changedConfig) {
+              heldConfigTexts = new Map(nextConfigTexts);
+              heldTsProject = batchTsProject;
+            }
+            if (resolveOutcome !== undefined && lastCodeSeq !== undefined) {
+              heldBatches = resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
+              deps.recordResolve(resolveOutcome, lastCodeSeq);
+            } else if (resolveOutcome !== undefined) {
+              heldBatches = resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
+            }
+            if (resolveOutcome !== undefined) {
+              const passReads =
+                resolveOutcome.kind === 'resolved' ? resolveOutcome.reads : undefined;
+              for (const [path, reads] of passReads ?? []) {
+                heldReads.hold(path, reads);
+              }
+              readsIncomplete = passReads === undefined;
+            }
+          };
+
+          const emitCodeWarnings = (): void => {
+            if (stop !== undefined) return;
+            for (const message of failureWarnings(failures, reported)) {
+              emit({ kind: 'warning', message }, at);
+            }
+            for (const message of noModuleWarnings) {
+              emit({ kind: 'warning', message }, at);
+            }
+            for (const message of configWarnings) {
+              emit({ kind: 'warning', message }, at);
+            }
+            for (const message of resolveWarnings) {
+              emit({ kind: 'warning', message }, at);
+            }
+            for (const message of redeliver) {
+              emit({ kind: 'warning', message }, at);
+            }
+            // Decision 197: a rescan re-delivers each such dependent as a changed file (the session
+            // still holds its earlier revision: the batch that wrote part of it was degraded).
+            if (redeliver.length > 0) {
+              disarm();
+              session?.rescan();
+            }
+          };
+
+          if (batch.cause === 'initial') {
+            for (const change of batch.changes) {
+              held.advance(change);
+            }
+            advanceHeldCode();
+            emit({ kind: 'ready', root: req.config.root, report, graphSeq: 0 }, at);
+            readyEmitted = true;
+            flushWarnings();
+            emitCodeWarnings();
+            return;
+          }
+
+          if (batch.changes.length === 0) return;
+
+          const deltas: GraphDelta[] = [];
+          for (let i = 0; i < batch.changes.length; i += 1) {
+            const change = batch.changes[i];
+            if (change === undefined) continue;
+            const fsDeltas = toBatchDeltas([change], deps.languageOf, held, graphSeq + 1);
+            for (const delta of fsDeltas) {
+              deltas.push(delta);
+              graphSeq = delta.seq;
+            }
+            const deletesForChange = deleteOps.get(i);
+            if (deletesForChange !== undefined) {
+              for (const delOp of deletesForChange) {
                 const codeDelta = toCodeDelta(
-                  replaceForChange.op,
-                  heldCode.idsOf(replaceForChange.op.file),
+                  delOp,
+                  heldCode.idsOf(delOp.file),
                   graphSeq + 1,
-                  sweptBy.get(replaceForChange.op),
+                  sweptBy.get(delOp),
                 );
                 if (codeDelta !== undefined) {
                   deltas.push(codeDelta);
@@ -1325,35 +1633,89 @@ export async function runWatch(
                 }
               }
             }
-            for (const depOp of dependentOps) {
+            const replaceForChange = replaceOps.get(i);
+            if (replaceForChange !== undefined) {
               const codeDelta = toCodeDelta(
-                depOp,
-                heldCode.idsOf(depOp.file),
+                replaceForChange.op,
+                heldCode.idsOf(replaceForChange.op.file),
                 graphSeq + 1,
-                sweptBy.get(depOp),
+                sweptBy.get(replaceForChange.op),
               );
               if (codeDelta !== undefined) {
                 deltas.push(codeDelta);
                 graphSeq = codeDelta.seq;
               }
             }
-            advanceHeldCode();
+          }
+          const ownGraphSeq = graphSeq;
+          const cascadeDeltas: GraphDelta[] = [];
+          for (const depOp of cascadeOps) {
+            const codeDelta = toCodeDelta(
+              depOp,
+              heldCode.idsOf(depOp.file),
+              graphSeq + 1,
+              sweptBy.get(depOp),
+            );
+            if (codeDelta !== undefined) {
+              cascadeDeltas.push(codeDelta);
+              graphSeq = codeDelta.seq;
+            }
+          }
+          advanceHeldCode();
 
-            const t1_t2 = batch.clock.settledAt - batch.clock.firstEventAt;
-            const t2_t3 = at - batch.clock.settledAt;
+          const t1_t2 = batch.clock.settledAt - batch.clock.firstEventAt;
+          const t2_t3 = at - batch.clock.settledAt;
+          emit(
+            {
+              kind: 'batch',
+              cause: batch.cause,
+              changes: batch.changes,
+              write: { nodesWritten, edgesWritten, statementCount },
+              latencyMs: { t0_t1: null, t1_t2, t2_t3, total: t1_t2 + t2_t3 },
+              deltas,
+              graphSeq: ownGraphSeq,
+            },
+            at,
+          );
+          if (cascadeWrote) {
             emit(
               {
                 kind: 'batch',
-                cause: batch.cause,
-                changes: batch.changes,
-                write: { nodesWritten, edgesWritten, statementCount },
-                latencyMs: { t0_t1: null, t1_t2, t2_t3, total: t1_t2 + t2_t3 },
-                deltas,
+                cause: 'cascade',
+                origins: batchOrigins(),
+                changes: [],
+                write: {
+                  nodesWritten: cascadeNodes,
+                  edgesWritten: cascadeEdges,
+                  statementCount: cascadeStatements,
+                },
+                latencyMs: { t0_t1: null, t1_t2: 0, t2_t3, total: t2_t3 },
+                deltas: cascadeDeltas,
                 graphSeq,
               },
               at,
             );
-            emitCodeWarnings();
+          }
+          emitCodeWarnings();
+        };
+
+        const sink: WatchSink = {
+          async onBatch(batch) {
+            if (stop !== undefined) return;
+            batchRunning = true;
+            batchWaiting = true;
+            cancelDrainTimer();
+            try {
+              // Only the running step is awaited; it starts no further file once `batchWaiting` is set.
+              if (drainRunning !== undefined) await drainRunning;
+              batchWaiting = false;
+              drainHalted = false;
+              await processBatch(batch);
+            } finally {
+              batchRunning = false;
+              batchWaiting = false;
+              scheduleDrain();
+            }
           },
         };
 
@@ -1409,6 +1771,7 @@ export async function runWatch(
   } finally {
     signal.removeEventListener('abort', onAbort);
     disarm();
+    cancelDrainTimer();
     unsubscribe?.();
     if (session !== undefined) {
       try {
