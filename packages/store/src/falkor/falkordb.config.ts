@@ -29,9 +29,8 @@ export const TEST_HARNESS_PORT = 6381;
  * test server per lane; CPG_TEST_FALKORDB_PORT picks one, tools/lib/harness-ports.mjs). C-CLI's
  * RESERVED_TEST_PORTS: openCpgStore refuses each and doctor treats each as the harness. Never 6379
  * (the owner's FalkorDB) or 6382 (cpg-dev, CPG_DEV_ENDPOINT).
- * SEAT (sprint 89h): only the default until the implementation; the list is 6381, 6383, 6384, 6385.
  */
-export const TEST_HARNESS_PORTS: readonly number[] = [TEST_HARNESS_PORT];
+export const TEST_HARNESS_PORTS: readonly number[] = [TEST_HARNESS_PORT, 6383, 6384, 6385];
 
 /** Graph keys reserved for the harness: openCpgStore refuses them. */
 export const TEST_HARNESS_GRAPH_PREFIX = 'cpg_test_';

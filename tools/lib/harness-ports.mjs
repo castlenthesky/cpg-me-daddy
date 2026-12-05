@@ -16,9 +16,8 @@ export const DEFAULT_HARNESS_PORT = 6381;
 
 /**
  * Every harness port, the default first. Never 6379 (the owner's FalkorDB) or 6382 (cpg-dev).
- * SEAT (sprint 89h): only the default until the implementation.
  */
-export const HARNESS_PORTS = [6381];
+export const HARNESS_PORTS = [6381, 6383, 6384, 6385];
 
 /**
  * Reads CPG_TEST_FALKORDB_PORT from `env`. Unset (absent or undefined): `{ port: 6381 }`. A value
@@ -30,9 +29,37 @@ export const HARNESS_PORTS = [6381];
  * @returns {{ port: number } | { error: string }}
  */
 export function harnessPortFrom(env) {
-  // SEAT (sprint 89h)
-  throw new Error(`SEAT: harnessPortFrom (sprint 89h) ${Object.keys(env).length}`);
+  // REAL
+  const value = env[HARNESS_PORT_ENV];
+  if (value === undefined) return { port: DEFAULT_HARNESS_PORT };
+  if (HARNESS_PORTS.map(String).includes(value)) return { port: Number(value) };
+  return {
+    error: `${HARNESS_PORT_ENV}=${JSON.stringify(value)} is not a harness port: unset it for 6381 (the default), or set 6383, 6384 or 6385`,
+  };
 }
+
+const HARNESS_INSTANCES = {
+  6381: {
+    project: 'cpg-test',
+    uiPort: 3033,
+    recordFile: 'node_modules/.cache/cpg/falkordb-test.json',
+  },
+  6383: {
+    project: 'cpg-test-6383',
+    uiPort: 3035,
+    recordFile: 'node_modules/.cache/cpg/falkordb-test-6383.json',
+  },
+  6384: {
+    project: 'cpg-test-6384',
+    uiPort: 3036,
+    recordFile: 'node_modules/.cache/cpg/falkordb-test-6384.json',
+  },
+  6385: {
+    project: 'cpg-test-6385',
+    uiPort: 3037,
+    recordFile: 'node_modules/.cache/cpg/falkordb-test-6385.json',
+  },
+};
 
 /**
  * The instance harness port `port` runs as: its compose project, the host port of its FalkorDB
@@ -47,6 +74,10 @@ export function harnessPortFrom(env) {
  * @returns {{ project: string, uiPort: number, recordFile: string }}
  */
 export function harnessInstance(port) {
-  // SEAT (sprint 89h)
-  throw new Error(`SEAT: harnessInstance (sprint 89h) ${port}`);
+  // REAL
+  const inst = HARNESS_INSTANCES[port];
+  if (inst === undefined || !HARNESS_PORTS.includes(port)) {
+    throw new Error(`${port} is not a harness port (6381, 6383, 6384, 6385)`);
+  }
+  return { ...inst };
 }

@@ -22,6 +22,7 @@
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bringUpComposeInstance, takeDownComposeInstance } from './lib/compose-instance.mjs';
+import { harnessInstance, harnessPortFrom } from './lib/harness-ports.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -45,28 +46,32 @@ export const RECORD_FILES = {
  *     CPG_TEST_COMPOSE_UI_PORT: '<uiPort>' }
  * A port that is not a harness port throws (harnessInstance). `dev` ignores `port` and has no
  * composeEnv.
- * SEAT (sprint 89h): `port` and composeEnv; the test spec is still 6381's.
  * @param {'test' | 'dev'} instance
  * @param {string} [root]
  * @param {number} [port]
  */
 export function specFor(instance, root = ROOT, port = 6381) {
-  // REAL, except the SEAT above
-  void port;
+  // REAL
   if (instance === 'test') {
+    const inst = harnessInstance(port);
     return {
-      label: 'test harness (cpg-test)',
+      label: `test harness (${inst.project})`,
       composeFile: join(root, 'docker/falkordb.yml'),
-      project: 'cpg-test',
+      project: inst.project,
       service: 'falkordb',
-      target: { host: '127.0.0.1', port: 6381 },
+      target: { host: '127.0.0.1', port },
       nonceKey: 'cpg:harness:instance',
-      instanceFile: join(root, RECORD_FILES.test),
+      instanceFile: join(root, inst.recordFile),
       upFailureRemedy:
-        'If that says "port is already allocated", another container owns 6381. Do NOT assume the\n' +
+        `If that says "port is already allocated", another container owns ${port}. Do NOT assume the\n` +
         'harness can use it: a PING there will answer, from that other container. Stop it first.',
-      portMismatchRemedy: 'docker/falkordb.yml must publish 127.0.0.1:6381:6379.',
+      portMismatchRemedy: `docker/falkordb.yml must publish 127.0.0.1:${port}:6379 (CPG_TEST_COMPOSE_PORT).`,
       uiLabel: 'read-only, cpg_test_* graphs only',
+      composeEnv: {
+        CPG_TEST_COMPOSE_PROJECT: inst.project,
+        CPG_TEST_COMPOSE_PORT: String(port),
+        CPG_TEST_COMPOSE_UI_PORT: String(inst.uiPort),
+      },
     };
   }
   if (instance === 'dev') {
@@ -116,7 +121,6 @@ export function parseArgs(argv) {
  * (harnessPortFrom): a refused value writes `falkordb-instance: <error>` and a newline to stderr
  * and exits 2 with no docker call; otherwise the spec is specFor('test', root, port). `dev` never
  * reads the variable.
- * SEAT (sprint 89h): the variable is not read yet; test is always 6381.
  * @param {readonly string[]} argv
  * @param {{ env?: Record<string, string | undefined>, root?: string, deps?: object, stderr?: (s: string) => void }} [io]
  * @returns {Promise<number>}
@@ -130,7 +134,16 @@ export async function main(argv, io = {}) {
     stderr(`falkordb-instance: ${parsed.error}\n${USAGE}\n`);
     return 2;
   }
-  const spec = specFor(parsed.instance, io.root);
+  let port = 6381;
+  if (parsed.instance === 'test') {
+    const picked = harnessPortFrom(env);
+    if ('error' in picked) {
+      stderr(`falkordb-instance: ${picked.error}\n`);
+      return 2;
+    }
+    port = picked.port;
+  }
+  const spec = specFor(parsed.instance, io.root, port);
   if (parsed.action === 'down') {
     if (parsed.destroy && env['CPG_DEV_DB_DESTROY'] !== '1') {
       stderr(

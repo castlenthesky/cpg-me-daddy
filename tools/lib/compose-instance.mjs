@@ -201,7 +201,6 @@ const REQUIRED_STRINGS = [
  * Throws unless `spec` names every required field and a target port other than 6379. `composeEnv`
  * is optional; when present it must be an object whose every value is a string, else
  * `compose instance spec: 'composeEnv' must map names to strings`.
- * SEAT (sprint 89h): composeEnv is not checked yet.
  * @param {any} spec
  */
 export function assertSpec(spec) {
@@ -216,6 +215,17 @@ export function assertSpec(spec) {
     throw new Error('compose instance spec: target { host, port } is required');
   }
   assertNotForbidden(port, `compose instance spec '${spec.label}'`);
+  if (spec.composeEnv !== undefined) {
+    const env = spec.composeEnv;
+    if (
+      env === null ||
+      typeof env !== 'object' ||
+      Array.isArray(env) ||
+      !Object.values(env).every((v) => typeof v === 'string')
+    ) {
+      throw new Error("compose instance spec: 'composeEnv' must map names to strings");
+    }
+  }
 }
 
 /**
@@ -230,18 +240,17 @@ export function instanceRecord({ nonce, target, containerId, image, startedAt })
 /**
  * The real docker, network, filesystem and clock. `run` and `runInherit` take `env`, variables
  * added on top of process.env for that one command (a spec's composeEnv).
- * SEAT (sprint 89h): `env` is not passed to the child yet.
  */
 export const defaultDeps = {
-  /** @param {string} cmd @param {readonly string[]} args @param {Record<string, string>} [_env] */
-  run(cmd, args, _env = {}) {
-    const r = spawnSync(cmd, args, { encoding: 'utf8' });
+  /** @param {string} cmd @param {readonly string[]} args @param {Record<string, string>} [env] */
+  run(cmd, args, env = {}) {
+    const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, ...env } });
     if (r.error) throw new Error(`could not run \`${cmd}\`: ${r.error.message}`);
     return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
   },
   /** `docker compose down` inherits the terminal so its progress shows. */
-  runInherit(cmd, args, _env = {}) {
-    return spawnSync(cmd, args, { stdio: 'inherit' }).status ?? 1;
+  runInherit(cmd, args, env = {}) {
+    return spawnSync(cmd, args, { stdio: 'inherit', env: { ...process.env, ...env } }).status ?? 1;
   },
   command: sendRespCommand,
   nonce: () => randomBytes(16).toString('hex'),
@@ -301,7 +310,7 @@ async function awaitProvenance(spec, nonce, deps) {
  * Brings up `spec.composeFile`'s `spec.service` under project `spec.project`, proves the published
  * port reaches that container, and writes and returns the instance record. Every `docker compose`
  * call (up, ps, port) passes `spec.composeEnv` (or `{}`) as deps.run's third argument; the plain
- * docker calls (inspect, exec, logs) need none. SEAT (sprint 89h): composeEnv is not passed yet.
+ * docker calls (inspect, exec, logs) need none.
  *
  *   1. `docker compose -f <file> -p <project> up -d`; a non-zero exit is fatal (upFailureRemedy).
  *      The container must then be running.
@@ -320,7 +329,8 @@ export async function bringUpComposeInstance(spec, overrides = {}) {
   assertSpec(spec);
   const deps = { ...defaultDeps, ...overrides };
   const { label, service, target } = spec;
-  const compose = (...args) => deps.run('docker', composeArgs(spec, ...args));
+  const compose = (...args) =>
+    deps.run('docker', composeArgs(spec, ...args), spec.composeEnv ?? {});
 
   // 1. up, and the container must actually be running.
   const up = compose('up', '-d');
@@ -404,7 +414,7 @@ export async function bringUpComposeInstance(spec, overrides = {}) {
  * `--remove-orphans`), with `spec.composeEnv` (or `{}`) as deps.runInherit's third argument, then
  * removes the instance record so a later run cannot match a nonce from an instance that is gone.
  * Returns the compose exit status. The pinned project is the whole blast radius: another harness
- * port's project is never named. SEAT (sprint 89h): composeEnv is not passed yet.
+ * port's project is never named.
  * @param {any} spec
  * @param {{ destroy: boolean }} options
  * @param {Partial<typeof defaultDeps>} [overrides]
@@ -417,6 +427,7 @@ export function takeDownComposeInstance(spec, options, overrides = {}) {
   const status = deps.runInherit(
     'docker',
     composeArgs(spec, 'down', ...(options.destroy ? ['-v'] : [])),
+    spec.composeEnv ?? {},
   );
   deps.removeRecord(spec.instanceFile);
   return status;
