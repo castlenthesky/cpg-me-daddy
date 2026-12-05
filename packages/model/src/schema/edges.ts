@@ -296,10 +296,14 @@ export const EDGE_TYPES = [
     firstWrittenIn: 'U11.3',
     doc:
       'Control dependence: whether the target runs depends on which successor the source takes; one ' +
-      'edge per (source, target), never from METHOD or to METHOD_RETURN. Computed on the CFG with ' +
-      'each finally copied per way in, then projected, so no infeasible path through a finally makes ' +
-      'a dependence. ' +
-      'An implicit raise outside any try or with, and an asynchronous exception, are not modelled.',
+      'edge per (source, target), with no property, so never parallel; never from METHOD or to ' +
+      'METHOD_RETURN. Computed on the CFG with each finally copied once per way in: the target ' +
+      'depends on the source when some copy of the source has two successors that reach ' +
+      'METHOD_RETURN, every path from one meeting a copy of the target and some path from the other ' +
+      'meeting none (Ferrante, Ottenstein and Warren where each node has one copy). A loop header ' +
+      'whose body always returns to it depends on itself. A node that cannot reach METHOD_RETURN (an ' +
+      'endless loop) has none either way. An implicit raise outside any try or with, and an ' +
+      'asynchronous exception, are not modelled.',
   },
 ] as const satisfies readonly EdgeTypeSpec[];
 

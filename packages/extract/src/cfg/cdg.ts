@@ -12,7 +12,7 @@ export interface CdgPair {
 }
 
 /**
- * SEAT (L3): the CDG of one METHOD from its finally-expanded CFG, as pairs of `MethodCfg.nodes` indices
+ * REAL (L3): the CDG of one METHOD from its finally-expanded CFG, as pairs of `MethodCfg.nodes` indices
  * (`expanded.origin` of each end), one per pair, sorted by `from`, then `to`.
  *
  * The rule: Y depends on X when some copy X' of X has two successors s1 and s2, both reaching the
@@ -36,7 +36,62 @@ export interface CdgPair {
  * among them and another is not.
  */
 export function controlDependences(expanded: ExpandedCfg): CdgPair[] {
-  throw new Error(
-    `SEAT (L3): controlDependences of ${String(expanded.origin.length)} nodes (${String(immediateDominators.length)})`,
-  );
+  const count = expanded.origin.length;
+  const succ: number[][] = Array.from({ length: count }, () => []);
+  const pred: number[][] = Array.from({ length: count }, () => []);
+  for (const edge of expanded.edges) {
+    succ[edge.from]!.push(edge.to);
+    pred[edge.to]!.push(edge.from);
+  }
+  const ipdom = immediateDominators(pred, 1);
+  const reaches = (n: number): boolean => n === 1 || ipdom[n] !== undefined;
+  const copies = new Map<number, number>();
+  for (const origin of expanded.origin) copies.set(origin, (copies.get(origin) ?? 0) + 1);
+  const isMulti = (n: number): boolean => (copies.get(expanded.origin[n]!) ?? 0) >= 2;
+  const branches: { readonly node: number; readonly next: number[] }[] = [];
+  for (let node = 0; node < count; node += 1) {
+    if (!reaches(node)) continue;
+    const next = [...new Set(succ[node])].filter((s) => reaches(s));
+    if (next.length >= 2) branches.push({ node, next });
+  }
+  const found = new Set<string>();
+  const pairs: CdgPair[] = [];
+  const record = (from: number, to: number): void => {
+    const key = `${String(from)}\0${String(to)}`;
+    if (found.has(key)) return;
+    found.add(key);
+    pairs.push({ from, to });
+  };
+  for (const branch of branches) {
+    const stop = ipdom[branch.node];
+    for (const s of branch.next) {
+      let r: number | undefined = s;
+      while (r !== undefined && r !== stop) {
+        if (!isMulti(r)) record(expanded.origin[branch.node]!, expanded.origin[r]!);
+        r = ipdom[r];
+      }
+    }
+  }
+  const multis = new Set<number>();
+  for (let node = 0; node < count; node += 1) {
+    if (isMulti(node)) multis.add(expanded.origin[node]!);
+  }
+  for (const y of multis) {
+    const avoids = new Set<number>([1]);
+    const stack = [1];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      for (const p of pred[current]!) {
+        if (avoids.has(p) || expanded.origin[p] === y) continue;
+        avoids.add(p);
+        stack.push(p);
+      }
+    }
+    for (const branch of branches) {
+      const inside = branch.next.some((s) => avoids.has(s));
+      const outside = branch.next.some((s) => !avoids.has(s));
+      if (inside && outside) record(expanded.origin[branch.node]!, y);
+    }
+  }
+  return pairs.toSorted((a, b) => a.from - b.from || a.to - b.to);
 }

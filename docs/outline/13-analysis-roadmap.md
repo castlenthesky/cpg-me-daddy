@@ -80,7 +80,7 @@ Each milestone's demo reruns this census and compares.
 
 ### A10 — Control and data flow inside a function
 - **Enables:** what can run after a statement; unreachable code; which branch decides whether a statement runs; which assignment reaches a use; use before assignment; a literal condition that is always true or false; a function whose every path raises. These are the questions a code property graph adds over a call graph (ND-14, owner decisions 209 and 216).
-- **Delivered by:** U11.1 (schema version 5: the statement tier's names, ids and a measured spike), U11.2 (Python CFG; the extractor writes it from schema version 6), U11.3 (dominators, computed from the stored CFG on demand per owner decision 229a, and control dependence), U11.4 (statement-level REACHING_DEF), U11.5 (TypeScript), U11.6 (`cpg analyze` flow rules, MCP flow tools).
+- **Delivered by:** U11.1 (schema version 5: the statement tier's names, ids and a measured spike), U11.2 (Python CFG; the extractor writes it from schema version 6), U11.3 (dominators, computed from the stored CFG on demand per owner decision 229a, and control dependence, which the extractor writes from schema version 7), U11.4 (statement-level REACHING_DEF), U11.5 (TypeScript), U11.6 (`cpg analyze` flow rules, MCP flow tools).
 - **Budget:** on by default only while indexing yggdrasil stays within +50% in time and peak memory; `tiers.cfg: false` returns the graph without the tier.
 - **Demo:** the unreachable-code and use-before-assignment report on the baseline workspace, read by the owner for false positives.
 
