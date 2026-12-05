@@ -488,6 +488,11 @@ describe('file_outline and wait_for_ready over MCP (part 1b.2)', () => {
       truncated: true,
       result: { path: 'a.py', freshness: 'deleted', total: 3, offset: 0 },
     });
+    // Not fresh: stale_nodes are the page's two rows, not the answer's three (round two).
+    expect(isRecord(env) ? env['stale_nodes'] : undefined).toStrictEqual([
+      'a.py:METHOD:run_one',
+      'a.py:METHOD:run_two',
+    ]);
     const cursor = isRecord(env) ? env['cursor'] : null;
     const second = envelopeOf(
       await client.callTool({

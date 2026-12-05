@@ -157,15 +157,24 @@ const NODES: GraphNode[] = [
   // One start position: by id.
   decl('t2', 'MEMBER', 't2', '15:0-15:4'),
   decl('t1', 'MEMBER', 't1', '15:0-15:4'),
+  // One line, two columns: 4 before 10 (numeric), against id order and text order (round two).
+  decl('a:col10', 'MEMBER', 'col10', '17:10-17:12'),
+  decl('z:col4', 'MEMBER', 'col4', '17:4-17:6'),
+  // One start: code-unit id order puts 'B' before 'a', where localeCompare would not (round two).
+  decl('a:low', 'MEMBER', 'low', '18:0-18:1'),
+  decl('B:up', 'MEMBER', 'up', '18:0-18:1'),
   // No parsable range: after every parsable one, by id.
   decl('y:norange', 'MEMBER', 'norange', null),
   decl('x:badrange', 'MEMBER', 'badrange', 'x'),
   // Roots: a parent in another file, and none at all.
   decl('j:orphan', 'METHOD', 'orphan', '30:0-31:0', { kind: 'function' }),
   decl('k:cross', 'METHOD', 'cross', '25:0-26:0', { kind: 'function' }),
-  // A DECLARES cycle no root reaches.
-  decl('r:c2', 'METHOD', 'c2', '36:0-36:9', { kind: 'function' }),
-  decl('q:c1', 'METHOD', 'c1', '35:0-35:9', { kind: 'function' }),
+  // Declared first by j:orphan, then by z:mod: once, under its index parent j:orphan (round two).
+  decl('dup', 'METHOD', 'dup', '30:4-30:9', { kind: 'function' }),
+  // A DECLARES cycle no root reaches, on lines before two roots: its trees come after every root's,
+  // and the member that starts first (with the larger id) starts first (round two).
+  decl('q:c1', 'METHOD', 'c1', '23:0-23:9', { kind: 'function' }),
+  decl('r:c2', 'METHOD', 'c2', '22:0-22:9', { kind: 'function' }),
   // Not rows: another file's declaration, and nodes that are not declarations.
   {
     id: 'o:mod',
@@ -235,6 +244,12 @@ const EDGES: GraphEdge[] = [
   declares('c:Shape', 't1'),
   declares('c:Shape', 'y:norange'),
   declares('c:Shape', 'x:badrange'),
+  declares('c:Shape', 'a:col10'),
+  declares('c:Shape', 'z:col4'),
+  declares('c:Shape', 'a:low'),
+  declares('c:Shape', 'B:up'),
+  declares('j:orphan', 'dup'),
+  declares('z:mod', 'dup'),
   declares('o:mod', 'k:cross'),
   declares('q:c1', 'r:c2'),
   declares('r:c2', 'q:c1'),
@@ -305,12 +320,17 @@ const ORDER: readonly Row[] = [
   row('b:w', 'w', 'member', '11:2-11:9', 'c:Shape', 2),
   row('t1', 't1', 'member', '15:0-15:4', 'c:Shape', 2),
   row('t2', 't2', 'member', '15:0-15:4', 'c:Shape', 2),
+  row('z:col4', 'col4', 'member', '17:4-17:6', 'c:Shape', 2),
+  row('a:col10', 'col10', 'member', '17:10-17:12', 'c:Shape', 2),
+  row('B:up', 'up', 'member', '18:0-18:1', 'c:Shape', 2),
+  row('a:low', 'low', 'member', '18:0-18:1', 'c:Shape', 2),
   row('x:badrange', 'badrange', 'member', 'x', 'c:Shape', 2),
   row('y:norange', 'norange', 'member', null, 'c:Shape', 2),
   row('k:cross', 'cross', 'function', '25:0-26:0', null, 0),
   row('j:orphan', 'orphan', 'function', '30:0-31:0', null, 0),
-  row('q:c1', 'c1', 'function', '35:0-35:9', 'r:c2', 0),
-  row('r:c2', 'c2', 'function', '36:0-36:9', 'q:c1', 1),
+  row('dup', 'dup', 'function', '30:4-30:9', 'j:orphan', 1),
+  row('r:c2', 'c2', 'function', '22:0-22:9', 'q:c1', 0),
+  row('q:c1', 'c1', 'function', '23:0-23:9', 'r:c2', 1),
 ];
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -484,6 +504,21 @@ describe('file_outline: paging', () => {
     expect(second.stale_nodes).toStrictEqual(['g:area']);
   });
 
+  it('continues a cursor at another limit, or none: limit is not one of the arguments (round two)', async () => {
+    const first = await fileOutline(fixed(PAYLOAD), { path: S, limit: 5 });
+    const three = await fileOutline(fixed(PAYLOAD), {
+      path: S,
+      limit: 3,
+      cursor: String(first.cursor),
+    });
+    expect(three.error).toBeUndefined();
+    expect(idsOf(three)).toStrictEqual(ORDER.slice(5, 8).map((r) => r.id));
+    const rest = await fileOutline(fixed(PAYLOAD), { path: S, cursor: String(first.cursor) });
+    expect(rest.error).toBeUndefined();
+    expect(idsOf(rest)).toStrictEqual(ORDER.slice(5).map((r) => r.id));
+    expect(rest.truncated).toBe(false);
+  });
+
   it('refuses a cursor made for another file as cursor-invalid', async () => {
     const first = await fileOutline(fixed(PAYLOAD), { path: S, limit: 5 });
     const env = await fileOutline(fixed(PAYLOAD), {
@@ -525,6 +560,9 @@ describe('file_outline: paging', () => {
     expect(idsOf(env)).toHaveLength(100);
     expect(resultOf(env)['total']).toBe(101);
     expect(env.truncated).toBe(true);
+    // Not fresh (absent): stale_nodes are this page's rows, not the whole answer's (round two).
+    expect(resultOf(env)['freshness']).toBe('absent');
+    expect(env.stale_nodes).toStrictEqual(idsOf(env));
   });
 
   it('cuts a page at the default token budget', async () => {

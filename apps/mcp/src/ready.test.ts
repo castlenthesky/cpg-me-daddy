@@ -269,8 +269,35 @@ describe('wait_for_ready: waiting', () => {
     });
     expect(h.sleeps).toStrictEqual([100, 100, 50]);
     expect(h.calls.read).toBe(4);
+    // Four checks, four status() calls: the first check reuses status0 (round two).
+    expect(h.calls.status).toBe(4);
     expect(env.status).toBe('ready');
     expect(env.partial).toBe(false);
+  });
+
+  it('builds no index again while the payload stays one object (round two)', async () => {
+    let reads = 0;
+    const base = graph(A_OLD);
+    const counted: GraphPayload = {
+      seq: -1,
+      get nodes() {
+        reads += 1;
+        return base.nodes;
+      },
+      get edges() {
+        reads += 1;
+        return base.edges;
+      },
+    };
+    let afterFirst = -1;
+    const h = harness({ payload: counted }, (n) => {
+      if (n === 1) afterFirst = reads;
+    });
+    const env = await waitForReady(h.source, { paths: ['src/a.py'], timeout_ms: 250 }, h.clock);
+    expect(resultOf(env)).toMatchObject({ ready: false, files: [{ freshness: 'changed' }] });
+    expect(h.calls.read).toBe(4);
+    expect(afterFirst).toBeGreaterThan(0);
+    expect(reads).toBe(afterFirst);
   });
 
   it('checks once and never sleeps with timeout_ms 0', async () => {
@@ -296,12 +323,43 @@ describe('wait_for_ready: waiting', () => {
     await waitForReady(falkor.source, { paths: ['src/a.py'], timeout_ms: 2500 }, falkor.clock);
     expect(falkor.sleeps).toStrictEqual([1000, 1000, 500]);
     const unknown = harness({ state: 'starting', store: null, generation: 0, payload: null });
-    await waitForReady(unknown.source, { timeout_ms: 250 }, unknown.clock);
+    const env = await waitForReady(unknown.source, { timeout_ms: 250 }, unknown.clock);
     expect(unknown.sleeps).toStrictEqual([100, 100, 50]);
+    // Not ready with no paths named: files is [], not null (round two).
+    expect(resultOf(env)).toStrictEqual({
+      ready: false,
+      waited_ms: 250,
+      generation: 0,
+      error: null,
+      files: [],
+    });
+  });
+
+  it('takes each pause from the check status: the store may become known while waiting (round two)', async () => {
+    const h = harness({ state: 'starting', store: null, generation: 0, payload: null }, (n, w) => {
+      if (n === 1) {
+        w.state = 'indexing';
+        w.store = 'falkor';
+      }
+    });
+    await waitForReady(h.source, { timeout_ms: 2500 }, h.clock);
+    expect(h.sleeps).toStrictEqual([100, 1000, 1000, 400]);
   });
 });
 
 describe('wait_for_ready: states and failures', () => {
+  it('answers [] for files in the error state when no paths were named (round two)', async () => {
+    const h = harness({ state: 'error', error: 'boom', generation: 0 });
+    const env = await waitForReady(h.source, {}, h.clock);
+    expect(resultOf(env)).toStrictEqual({
+      ready: false,
+      waited_ms: 0,
+      generation: 0,
+      error: 'boom',
+      files: [],
+    });
+  });
+
   it('answers at once in the error state: not ready, no files read', async () => {
     const h = harness({ state: 'error', error: 'cannot reach the store', generation: 0 });
     const env = await waitForReady(h.source, { paths: ['src/a.py'] }, h.clock);
@@ -369,6 +427,9 @@ describe('wait_for_ready: states and failures', () => {
     const env = await waitForReady(h.source, { paths: ['src/a.py'] }, h.clock);
     expect(env.status).toBe('ready');
     expect(env.error).toStrictEqual({ code: 'read-failed', message: 'socket closed' });
+    // The failure is that check's answer: no wait after it (round two).
+    expect(h.sleeps).toStrictEqual([100]);
+    expect(h.calls.read).toBe(1);
     const odd = harness({ fail: 42 });
     expect(
       (await waitForReady(odd.source, { paths: ['src/a.py'] }, odd.clock)).error,
@@ -376,6 +437,8 @@ describe('wait_for_ready: states and failures', () => {
       code: 'read-failed',
       message: '42',
     });
+    expect(odd.sleeps).toStrictEqual([]);
+    expect(odd.calls.read).toBe(1);
   });
 
   it('is graph-unavailable when a ready source reads null', async () => {
@@ -385,6 +448,8 @@ describe('wait_for_ready: states and failures', () => {
       code: 'graph-unavailable',
       message: 'no graph is open yet (state ready)',
     });
+    expect(h.sleeps).toStrictEqual([]);
+    expect(h.calls.read).toBe(1);
   });
 });
 

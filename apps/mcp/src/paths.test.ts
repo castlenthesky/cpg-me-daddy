@@ -2,7 +2,9 @@
 // readDisk runs against real files, links and directories in a temp dir; the expected hash is the
 // sha256 of the bytes the test wrote (04-schema FILE.revision_id).
 
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { closeSync, constants, openSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,6 +56,7 @@ describe('workspacePathOf', () => {
     ['/ws2/a.py'],
     ['/ws/../ws2/a.py'],
     ['src/a\0.py'],
+    ['/ws/src/a\0.py'],
   ])('names nothing inside the workspace for %j', (input) => {
     expect(workspacePathOf('/ws', input)).toBeNull();
   });
@@ -79,9 +82,20 @@ describe('readDisk', () => {
     await symlink(join(top, 'outside.py'), join(root, 'link-out.py'));
     await symlink(join(top, 'outdir'), join(root, 'linkdir'));
     await symlink(join(root, 'src'), join(root, 'srclink'));
+    // Round two: a pipe (reading it would block until a writer came), and links that loop (ELOOP).
+    execFileSync('mkfifo', [join(root, 'pipe')]);
+    await symlink('loop-b', join(root, 'loop-a'));
+    await symlink('loop-a', join(root, 'loop-b'));
+    await symlink('self.py', join(root, 'self.py'));
   });
 
   afterAll(async () => {
+    // A wrong readDisk may still hold the pipe open for reading: open it for writing to free it.
+    try {
+      closeSync(openSync(join(root, 'pipe'), constants.O_WRONLY | constants.O_NONBLOCK));
+    } catch {
+      // No reader waits on it.
+    }
     await rm(top, { recursive: true, force: true });
   });
 
@@ -117,6 +131,15 @@ describe('readDisk', () => {
     expect(await readDisk(root, 'link-out.py')).toStrictEqual({ kind: 'unreadable' });
     expect(await readDisk(root, 'linkdir/c.py')).toStrictEqual({ kind: 'unreadable' });
     expect(await readDisk(root, 'srclink/a.py')).toStrictEqual({ kind: 'unreadable' });
+  });
+
+  it('reads no pipe: it is unreadable, and the call returns (round two)', async () => {
+    expect(await readDisk(root, 'pipe')).toStrictEqual({ kind: 'unreadable' });
+  }, 3000);
+
+  it('is unreadable, not missing, when realpath fails another way: a link loop (round two)', async () => {
+    expect(await readDisk(root, 'loop-a')).toStrictEqual({ kind: 'unreadable' });
+    expect(await readDisk(root, 'self.py')).toStrictEqual({ kind: 'unreadable' });
   });
 
   it('reads no directory', async () => {

@@ -176,11 +176,14 @@ describe('graph_status', () => {
         { id: 'f8', type: 'FILE', data: { path: 'r.py', language: 5 } },
         { id: 'f9', type: 'FILE' },
         { id: 'm', type: 'MODULE', data: { file: 'a.py', language: 'python' } },
+        // Counted too: nodes, not paths (round two): a second FILE at a.py, and one with no path.
+        { id: 'f10', type: 'FILE', data: { path: 'a.py', language: 'python' } },
+        { id: 'f11', type: 'FILE', data: { language: 'python' } },
       ],
       edges: [],
     };
     const env = await graphStatus(source(READY, () => Promise.resolve(files)));
-    expect(env.result).toMatchObject({ counts: { nodes: 10, unparsed_files: 3 } });
+    expect(env.result).toMatchObject({ counts: { nodes: 12, unparsed_files: 5 } });
     expect(env.partial).toBe(false);
     expect(env.stale_nodes).toStrictEqual([]);
   });
