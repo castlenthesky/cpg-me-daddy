@@ -1,12 +1,147 @@
 // Python's reading of reaching-definition events (CPG layers phase 2 part L4a, U11.4.1; L4 design Q1-Q4,
-// controller decision 271): the FlowHook (cfg/types.ts) the dataflow pass (L4b) runs over the
+// controller decisions 271, 274, 275 and 277): the FlowHook (cfg/types.ts) the dataflow pass (L4b) runs over the
 // statement-level CFG. Nothing here writes to the graph.
 
 import type { SyntaxNode } from './contract';
-import type { FlowHook, NodeFlow } from './cfg/types';
+import type { FlowEvent, FlowHook, NodeFlow } from './cfg/types';
+import {
+  bindingNames,
+  collectCaptureBindings,
+  collectScopeBindings,
+  collectTargetNames,
+  importLocalNames,
+  parameterNames,
+  pythonAdapter,
+  typeAliasNameNode,
+  withoutImportFallbacks,
+} from './python';
+
+type DeferredCall = NodeFlow['deferred'][number];
+
+const kids = (node: SyntaxNode): readonly SyntaxNode[] =>
+  node.namedChildren.filter(
+    (child) => child.type !== 'comment' && child.type !== 'line_continuation',
+  );
+
+const COMPREHENSIONS: ReadonlySet<string> = new Set([
+  'list_comprehension',
+  'set_comprehension',
+  'dictionary_comprehension',
+  'generator_expression',
+]);
+
+/** The definitions of a region (a function or class body) that the region rule stops at. */
+function nestedDefinitions(root: SyntaxNode | null): readonly SyntaxNode[] {
+  const found: SyntaxNode[] = [];
+  const visit = (node: SyntaxNode): void => {
+    if (node.type === 'ERROR' || node.type === 'lambda') return;
+    if (node.type === 'function_definition' || node.type === 'class_definition') {
+      found.push(node);
+      return;
+    }
+    for (const child of node.namedChildren) visit(child);
+  };
+  if (root !== null) visit(root);
+  return found;
+}
+
+/** The names a region's own `nonlocal` statements declare. */
+function nonlocalNames(root: SyntaxNode | null): ReadonlySet<string> {
+  const names = new Set<string>();
+  const visit = (node: SyntaxNode): void => {
+    if (node.type === 'ERROR' || node.type === 'lambda') return;
+    if (node.type === 'function_definition' || node.type === 'class_definition') return;
+    if (node.type === 'nonlocal_statement') {
+      for (const child of node.namedChildren) {
+        if (child.type === 'identifier' && child.text !== '') names.add(child.text);
+      }
+      return;
+    }
+    for (const child of node.namedChildren) visit(child);
+  };
+  if (root !== null) visit(root);
+  return names;
+}
+
+/** The names of the enclosing function that a nested function or class body declares nonlocal and binds. */
+function nonlocalDrops(body: SyntaxNode | null): ReadonlySet<string> {
+  const drops = new Set<string>();
+  const scan = (region: SyntaxNode | null, between: readonly ReadonlySet<string>[]): void => {
+    for (const definition of nestedDefinitions(region)) {
+      const inner = definition.childForFieldName('body');
+      const own = collectScopeBindings(inner);
+      const bound = new Set(own.bindings.map((binding) => binding.name));
+      for (const name of nonlocalNames(inner)) {
+        if (bound.has(name) && !between.some((scope) => scope.has(name))) drops.add(name);
+      }
+      if (definition.type === 'function_definition') {
+        const mine = new Set([
+          ...parameterNames(definition.childForFieldName('parameters')),
+          ...withoutImportFallbacks(own.bindings, inner).map((binding) => binding.name),
+        ]);
+        for (const name of own.declared) mine.delete(name);
+        scan(inner, [...between, mine]);
+      } else {
+        scan(inner, between);
+      }
+    }
+  };
+  scan(body, []);
+  return drops;
+}
+
+/** The names a walrus binds inside a generator expression's lazy part (decision 277). */
+function lazyWalrusNames(body: SyntaxNode | null): ReadonlySet<string> {
+  const names = new Set<string>();
+  const visit = (node: SyntaxNode, lazy: boolean): void => {
+    if (node.type === 'ERROR' || node.type === 'lambda') return;
+    if (node.type === 'function_definition' || node.type === 'class_definition') {
+      for (const field of ['parameters', 'return_type', 'superclasses']) {
+        const part = node.childForFieldName(field);
+        if (part !== null) visit(part, lazy);
+      }
+      return;
+    }
+    if (lazy && node.type === 'named_expression') {
+      const name = node.childForFieldName('name');
+      if (name !== null) names.add(name.text);
+    }
+    if (node.type === 'generator_expression') {
+      const first = node.namedChildren.find((child) => child.type === 'for_in_clause');
+      const right = first?.childForFieldName('right') ?? null;
+      for (const child of node.namedChildren) {
+        if (child === first && right !== null) {
+          for (const part of child.namedChildren)
+            visit(part, part.startIndex === right.startIndex ? lazy : true);
+        } else {
+          visit(child, true);
+        }
+      }
+      return;
+    }
+    for (const child of node.namedChildren) visit(child, lazy);
+  };
+  if (body !== null) visit(body, false);
+  return names;
+}
+
+/** The walrus targets of a nested def's parameters and return annotation, or a class's superclass list. */
+function headerWalrusNames(body: SyntaxNode | null): readonly string[] {
+  const names: string[] = [];
+  for (const definition of nestedDefinitions(body)) {
+    const parts =
+      definition.type === 'function_definition'
+        ? [definition.childForFieldName('parameters'), definition.childForFieldName('return_type')]
+        : [definition.childForFieldName('superclasses')];
+    for (const part of parts) {
+      for (const binding of collectScopeBindings(part).bindings) names.push(binding.name);
+    }
+  }
+  return names;
+}
 
 /**
- * SEAT (L4a): the names a function's REACHING_DEF analysis tracks: CPython's locals of the function.
+ * REAL (L4a): the names a function's REACHING_DEF analysis tracks: CPython's locals of the function.
  * For a `function_definition`, or a `decorated_definition` whose `definition` is one; `undefined` for
  * any other node.
  *
@@ -33,14 +168,56 @@ import type { FlowHook, NodeFlow } from './cfg/types';
  *   form (an assignment, augmented assignment, `del`, ...), when the declaration resolves to this
  *   function: no function between them has the name as its own local (a parameter, or a binding not
  *   declared `nonlocal` there). A class in between never intercepts (CPython skips class scopes). A
- *   nested `global` declaration drops nothing.
+ *   nested `global` declaration drops nothing;
+ * - a name a walrus binds inside a generator expression's lazy part (anything after its first
+ *   iterable, at any depth, with no lambda in between) (decision 277): the generator writes it from
+ *   its own scope at an unknown later time, the same class as the closure writes above. A walrus in an
+ *   eager comprehension (list, set, dictionary) or in a generator's first iterable stays a local.
  */
-function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
-  throw new Error('SEAT: python-flow locals (L4a)');
+function locals(definition: SyntaxNode): ReadonlySet<string> | undefined {
+  // REAL
+  const fn =
+    definition.type === 'decorated_definition'
+      ? definition.childForFieldName('definition')
+      : definition;
+  if (fn?.type !== 'function_definition') return undefined;
+  const bodyNode = fn.childForFieldName('body');
+  const body = collectScopeBindings(bodyNode);
+  const bindings = withoutImportFallbacks(body.bindings, bodyNode);
+  const names = new Set<string>([
+    ...parameterNames(fn.childForFieldName('parameters')),
+    ...bindingNames(bindings, false),
+    ...bindingNames(bindings, true),
+    ...headerWalrusNames(bodyNode),
+  ]);
+  for (const name of body.declared) names.delete(name);
+  for (const name of nonlocalDrops(bodyNode)) names.delete(name);
+  for (const name of lazyWalrusNames(bodyNode)) names.delete(name);
+  return names;
+}
+
+function callArgNames(call: SyntaxNode): string[] {
+  const list = call.childForFieldName('arguments');
+  if (list?.type !== 'argument_list') return [];
+  const names: string[] = [];
+  for (const arg of kids(list)) {
+    const value = arg.type === 'keyword_argument' ? arg.childForFieldName('value') : arg;
+    if (value?.type === 'identifier') names.push(value.text);
+  }
+  return names;
+}
+
+function displayElements(value: SyntaxNode | undefined): readonly SyntaxNode[] | undefined {
+  if (value === undefined) return undefined;
+  if (value.type !== 'tuple' && value.type !== 'list' && value.type !== 'expression_list') {
+    return undefined;
+  }
+  const items = kids(value);
+  return items.some((item) => item.type === 'list_splat') ? undefined : items;
 }
 
 /**
- * SEAT (L4a): the events of one statement-tier node (cfg/types.ts NodeFlow), read from its Header.node
+ * REAL (L4a): the events of one statement-tier node (cfg/types.ts NodeFlow), read from its Header.node
  * in CPython's evaluation order. Only names in `locals` give `use`, `def` and `kill`; a `raise` step is
  * left out when the step before it is a `raise` (each of `entry` and `steps` on its own).
  *
@@ -166,8 +343,698 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  * outer call before the calls in its arguments). None from a
  * nested def's or class's decorators, defaults or superclass list.
  */
-function flow(_header: SyntaxNode, _locals: ReadonlySet<string>): NodeFlow {
-  throw new Error('SEAT: python-flow flow (L4a)');
+function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
+  // REAL
+  const entry: FlowEvent[] = [];
+  const steps: FlowEvent[] = [];
+  const deferred: DeferredCall[] = [];
+  let out = steps;
+  let depth = 0;
+  let noCall = false;
+  let noDefs = false;
+  const masks: ReadonlySet<string>[] = [];
+
+  const raise = (): void => {
+    if (out[out.length - 1]?.kind !== 'raise') out.push({ kind: 'raise' });
+  };
+  const masked = (name: string): boolean => masks.some((mask) => mask.has(name));
+  const conditionally = (run: () => void): void => {
+    depth += 1;
+    run();
+    depth -= 1;
+  };
+  const load = (name: string): void => {
+    if (!masked(name) && tracked.has(name)) out.push({ kind: 'use', name });
+    raise();
+  };
+  const store = (name: string): void => {
+    if (!tracked.has(name)) raise();
+    else if (!noDefs) out.push({ kind: 'def', name, definite: depth === 0 });
+  };
+
+  // Deferred calls: code that runs later, scanned with the names bound in between.
+  const scan = (node: SyntaxNode, bound: ReadonlySet<string>): void => {
+    if (node.type === 'lambda') {
+      const params = node.childForFieldName('parameters');
+      const body = node.childForFieldName('body');
+      if (params !== null) scan(params, bound);
+      const inner = new Set(bound);
+      for (const name of parameterNames(params)) inner.add(name);
+      for (const binding of collectScopeBindings(body).bindings) inner.add(binding.name);
+      if (body !== null) scan(body, inner);
+      return;
+    }
+    if (COMPREHENSIONS.has(node.type)) {
+      const targets: string[] = [];
+      let first: SyntaxNode | undefined;
+      for (const child of kids(node)) {
+        if (child.type !== 'for_in_clause') continue;
+        first ??= child;
+        collectTargetNames(child.childForFieldName('left'), targets);
+      }
+      const inner = new Set([...bound, ...targets]);
+      for (const child of kids(node)) {
+        if (child === first || (first !== undefined && child.startIndex === first.startIndex)) {
+          const right = child.childForFieldName('right');
+          if (right !== null) scan(right, bound);
+        } else {
+          scan(child, inner);
+        }
+      }
+      return;
+    }
+    if (node.type === 'call' && pythonAdapter.classifyExpression?.(node)?.emits === 'CALL') {
+      const args = callArgNames(node).filter((name) => tracked.has(name) && !bound.has(name));
+      if (args.length > 0) deferred.push({ call: node, args });
+    }
+    for (const child of node.namedChildren) scan(child, bound);
+  };
+  const allMasked = (): Set<string> => new Set(masks.flatMap((mask) => [...mask]));
+
+  // Positional and `*` arguments first, then keyword and `**` ones.
+  const argumentList = (list: SyntaxNode): void => {
+    const all = kids(list);
+    for (const arg of all) {
+      if (arg.type !== 'keyword_argument' && arg.type !== 'dictionary_splat') expr(arg);
+    }
+    for (const arg of all) {
+      if (arg.type === 'dictionary_splat') expr(arg);
+      else if (arg.type === 'keyword_argument') exprOf(arg.childForFieldName('value'));
+    }
+  };
+
+  const exprOf = (node: SyntaxNode | null): void => {
+    if (node !== null) expr(node);
+  };
+
+  const interpolation = (node: SyntaxNode): void => {
+    for (const child of kids(node)) {
+      if (child.type === 'type_conversion') continue;
+      if (child.type === 'format_specifier') {
+        for (const part of child.namedChildren) {
+          if (part.type === 'interpolation' || part.type === 'format_expression') {
+            interpolation(part);
+          }
+        }
+      } else {
+        expr(child);
+      }
+    }
+    raise();
+  };
+
+  const strings = (node: SyntaxNode): void => {
+    if (node.type === 'concatenated_string') {
+      for (const part of node.namedChildren) strings(part);
+      return;
+    }
+    for (const part of node.namedChildren) {
+      if (part.type === 'interpolation') interpolation(part);
+    }
+  };
+
+  const defaults = (params: SyntaxNode | null): void => {
+    if (params === null) return;
+    for (const param of kids(params)) {
+      if (param.type === 'default_parameter' || param.type === 'typed_default_parameter') {
+        exprOf(param.childForFieldName('value'));
+      }
+    }
+  };
+
+  const subscripts = (node: SyntaxNode): void => {
+    const value = node.childForFieldName('value');
+    exprOf(value);
+    for (const part of kids(node)) {
+      if (value === null || part.startIndex !== value.startIndex) expr(part);
+    }
+  };
+
+  const comprehension = (node: SyntaxNode): void => {
+    const all = kids(node);
+    const clauses = all.filter(
+      (child) => child.type === 'for_in_clause' || child.type === 'if_clause',
+    );
+    const targets: string[] = [];
+    for (const clause of clauses) {
+      if (clause.type === 'for_in_clause')
+        collectTargetNames(clause.childForFieldName('left'), targets);
+    }
+    const first = clauses.find((clause) => clause.type === 'for_in_clause');
+    if (first !== undefined) {
+      exprOf(first.childForFieldName('right'));
+      raise();
+    }
+    if (node.type === 'generator_expression') {
+      if (noCall) return;
+      const bound = allMasked();
+      for (const name of targets) bound.add(name);
+      for (const child of all) {
+        if (first !== undefined && child.startIndex === first.startIndex) {
+          continue;
+        }
+        scan(child, bound);
+      }
+      return;
+    }
+    masks.push(new Set(targets));
+    depth += 1;
+    for (const clause of clauses) {
+      if (clause.type === 'if_clause') {
+        for (const condition of kids(clause)) expr(condition);
+        raise();
+        continue;
+      }
+      if (clause !== first) {
+        exprOf(clause.childForFieldName('right'));
+        raise();
+      }
+      raise();
+      targetParts(clause.childForFieldName('left'));
+    }
+    const body = node.childForFieldName('body');
+    exprOf(body);
+    raise();
+    depth -= 1;
+    masks.pop();
+  };
+
+  const display = (node: SyntaxNode, always: boolean): void => {
+    const items = kids(node);
+    for (const item of items) expr(item);
+    if (always || items.some((item) => item.type === 'list_splat')) raise();
+  };
+
+  const dictionary = (node: SyntaxNode): void => {
+    const items = kids(node);
+    if (items.length === 0) raise();
+    let run = false;
+    for (const item of items) {
+      if (item.type === 'pair') {
+        exprOf(item.childForFieldName('key'));
+        exprOf(item.childForFieldName('value'));
+        run = true;
+      } else {
+        if (run) raise();
+        run = false;
+        expr(item);
+      }
+    }
+    if (run) raise();
+  };
+
+  const call = (node: SyntaxNode): void => {
+    exprOf(node.childForFieldName('function'));
+    const list = node.childForFieldName('arguments');
+    if (list?.type === 'argument_list') argumentList(list);
+    else exprOf(list);
+    if (!noCall && pythonAdapter.classifyExpression?.(node)?.emits === 'CALL') {
+      out.push({
+        kind: 'call',
+        call: node,
+        args: callArgNames(node).filter((name) => !masked(name)),
+      });
+    }
+    raise();
+  };
+
+  const lambda = (node: SyntaxNode): void => {
+    defaults(node.childForFieldName('parameters'));
+    raise();
+    if (noCall) return;
+    const params = node.childForFieldName('parameters');
+    const body = node.childForFieldName('body');
+    const bound = allMasked();
+    for (const name of parameterNames(params)) bound.add(name);
+    for (const binding of collectScopeBindings(body).bindings) bound.add(binding.name);
+    if (body !== null) scan(body, bound);
+  };
+
+  const expr = (node: SyntaxNode): void => {
+    switch (node.type) {
+      case 'identifier':
+        load(node.text);
+        return;
+      case 'integer':
+      case 'float':
+      case 'true':
+      case 'false':
+      case 'none':
+      case 'ellipsis':
+        return;
+      case 'string':
+      case 'concatenated_string':
+        strings(node);
+        return;
+      case 'attribute':
+        exprOf(node.childForFieldName('object'));
+        raise();
+        return;
+      case 'subscript':
+        subscripts(node);
+        raise();
+        return;
+      case 'slice':
+      case 'parenthesized_expression':
+      case 'keyword_argument':
+        for (const child of kids(node)) expr(child);
+        return;
+      case 'pair':
+        exprOf(node.childForFieldName('key'));
+        exprOf(node.childForFieldName('value'));
+        return;
+      case 'call':
+        call(node);
+        return;
+      case 'comparison_operator': {
+        const operands = kids(node);
+        operands.slice(0, 2).forEach(expr);
+        raise();
+        conditionally(() => {
+          for (const operand of operands.slice(2)) {
+            expr(operand);
+            raise();
+          }
+        });
+        return;
+      }
+      case 'boolean_operator':
+        exprOf(node.childForFieldName('left'));
+        raise();
+        conditionally(() => exprOf(node.childForFieldName('right')));
+        return;
+      case 'conditional_expression': {
+        const [body, condition, alternative] = kids(node);
+        if (condition !== undefined) expr(condition);
+        raise();
+        conditionally(() => {
+          if (body !== undefined) expr(body);
+          if (alternative !== undefined) expr(alternative);
+        });
+        return;
+      }
+      case 'named_expression': {
+        exprOf(node.childForFieldName('value'));
+        const name = node.childForFieldName('name');
+        if (name !== null) store(name.text);
+        return;
+      }
+      case 'tuple':
+      case 'expression_list':
+      case 'list':
+        display(node, false);
+        return;
+      case 'set':
+        display(node, true);
+        return;
+      case 'dictionary':
+        dictionary(node);
+        return;
+      case 'lambda':
+        lambda(node);
+        return;
+      case 'list_comprehension':
+      case 'set_comprehension':
+      case 'dictionary_comprehension':
+      case 'generator_expression':
+        comprehension(node);
+        return;
+      default:
+        // Operators, splats, await, yield and anything unknown: the operands, then `raise`.
+        for (const child of kids(node)) expr(child);
+        raise();
+    }
+  };
+
+  // Targets.
+  const SEQUENCE_TARGETS: ReadonlySet<string> = new Set([
+    'pattern_list',
+    'tuple_pattern',
+    'list_pattern',
+    'tuple',
+    'list',
+    'expression_list',
+  ]);
+
+  const target = (node: SyntaxNode, value: SyntaxNode | undefined): void => {
+    if (node.type === 'identifier') {
+      store(node.text);
+    } else if (SEQUENCE_TARGETS.has(node.type)) {
+      const items = kids(node);
+      const given = displayElements(value);
+      const same =
+        given !== undefined &&
+        given.length === items.length &&
+        !items.some((item) => item.type === 'list_splat_pattern' || item.type === 'list_splat');
+      if (!same) raise();
+      items.forEach((item, index) => target(item, same ? given[index] : undefined));
+    } else if (node.type === 'parenthesized_expression' || node.type === 'as_pattern_target') {
+      for (const child of kids(node)) target(child, value);
+    } else if (node.type === 'list_splat_pattern' || node.type === 'list_splat') {
+      for (const child of kids(node)) target(child, undefined);
+    } else if (node.type === 'attribute') {
+      exprOf(node.childForFieldName('object'));
+      raise();
+    } else if (node.type === 'subscript') {
+      subscripts(node);
+      raise();
+    } else {
+      expr(node);
+    }
+  };
+
+  // The parts of a target a store would read, with no store event.
+  function targetParts(node: SyntaxNode | null): void {
+    if (node === null) return;
+    if (node.type === 'attribute') exprOf(node.childForFieldName('object'));
+    else if (node.type === 'subscript') subscripts(node);
+    else if (
+      SEQUENCE_TARGETS.has(node.type) ||
+      node.type === 'parenthesized_expression' ||
+      node.type === 'as_pattern_target' ||
+      node.type === 'list_splat_pattern' ||
+      node.type === 'list_splat'
+    ) {
+      for (const child of kids(node)) targetParts(child);
+    }
+  }
+
+  const assignment = (node: SyntaxNode): void => {
+    const targets: SyntaxNode[] = [];
+    let current = node;
+    let value: SyntaxNode | undefined;
+    for (;;) {
+      const left = current.childForFieldName('left');
+      if (left !== null) targets.push(left);
+      const right = current.childForFieldName('right');
+      if (right?.type === 'assignment') {
+        current = right;
+        continue;
+      }
+      value = right ?? undefined;
+      break;
+    }
+    if (value !== undefined) expr(value);
+    for (const t of targets) {
+      if (value === undefined) targetParts(t);
+      else target(t, value);
+    }
+  };
+
+  const augmented = (node: SyntaxNode): void => {
+    const left = node.childForFieldName('left');
+    if (left?.type === 'identifier') load(left.text);
+    else {
+      targetParts(left);
+      raise();
+    }
+    exprOf(node.childForFieldName('right'));
+    raise();
+    if (left?.type === 'identifier') store(left.text);
+    else raise();
+  };
+
+  const deletion = (node: SyntaxNode): void => {
+    if (node.type === 'identifier') {
+      raise();
+      if (tracked.has(node.text)) out.push({ kind: 'kill', name: node.text });
+    } else if (node.type === 'attribute') {
+      exprOf(node.childForFieldName('object'));
+      raise();
+    } else if (node.type === 'subscript') {
+      subscripts(node);
+      raise();
+    } else if (
+      SEQUENCE_TARGETS.has(node.type) ||
+      node.type === 'parenthesized_expression' ||
+      node.type === 'as_pattern_target'
+    ) {
+      for (const child of kids(node)) deletion(child);
+    } else {
+      expr(node);
+    }
+  };
+
+  const imports = (node: SyntaxNode): void => {
+    if (node.type !== 'import_statement') raise();
+    for (const name of importLocalNames(node)) {
+      raise();
+      store(name);
+    }
+  };
+
+  const definition = (node: SyntaxNode): void => {
+    noCall = true;
+    const inner =
+      node.type === 'decorated_definition' ? node.childForFieldName('definition') : node;
+    for (const child of kids(node)) {
+      if (child.type === 'decorator') for (const part of kids(child)) expr(part);
+    }
+    if (inner === null) return;
+    const name = inner.childForFieldName('name');
+    if (inner.type === 'class_definition') {
+      raise();
+      const bases = inner.childForFieldName('superclasses');
+      if (bases !== null) argumentList(bases);
+      raise();
+    } else {
+      defaults(inner.childForFieldName('parameters'));
+      raise();
+    }
+    if (name !== null) store(name.text);
+  };
+
+  // Match patterns.
+  const dottedLoad = (node: SyntaxNode): void => {
+    kids(node).forEach((part, index) => (index === 0 ? load(part.text) : raise()));
+  };
+
+  const pattern = (node: SyntaxNode): void => {
+    switch (node.type) {
+      case 'case_pattern':
+      case 'union_pattern':
+        for (const child of kids(node)) pattern(child);
+        return;
+      case 'as_pattern':
+      case 'keyword_pattern':
+        for (const child of kids(node)) {
+          if (child.type !== 'identifier') pattern(child);
+        }
+        return;
+      case 'list_pattern':
+      case 'tuple_pattern':
+        raise();
+        for (const child of kids(node)) pattern(child);
+        return;
+      case 'class_pattern': {
+        kids(node).forEach((child, index) => {
+          if (index === 0 && child.type === 'dotted_name') {
+            dottedLoad(child);
+            raise();
+          } else {
+            pattern(child);
+          }
+        });
+        return;
+      }
+      case 'dict_pattern': {
+        raise();
+        const items = kids(node);
+        for (const key of items) {
+          if (key.type === 'case_pattern' || key.type === 'splat_pattern') continue;
+          if (key.type === 'dotted_name') dottedLoad(key);
+          else expr(key);
+        }
+        raise();
+        for (const item of items) {
+          if (item.type === 'case_pattern') pattern(item);
+        }
+        return;
+      }
+      case 'splat_pattern':
+        return;
+      case 'dotted_name':
+        if (kids(node).length >= 2) {
+          dottedLoad(node);
+          raise();
+        }
+        return;
+      case 'none':
+      case 'true':
+      case 'false':
+        raise();
+        return;
+      default:
+        expr(node);
+        raise();
+    }
+  };
+
+  const caseClause = (node: SyntaxNode): void => {
+    const captures: Parameters<typeof collectCaptureBindings>[1] = [];
+    if (kids(node).filter((child) => child.type === 'case_pattern').length > 1) raise();
+    for (const child of kids(node)) {
+      if (child.type !== 'case_pattern') continue;
+      pattern(child);
+      collectCaptureBindings(child, captures);
+    }
+    for (const name of new Set(captures.map((capture) => capture.name))) store(name);
+    const guard = node.childForFieldName('guard');
+    if (guard !== null) {
+      if (guard.type === 'if_clause') for (const part of kids(guard)) expr(part);
+      else expr(guard);
+      raise();
+    }
+  };
+
+  const withItems = (node: SyntaxNode): void => {
+    const items: SyntaxNode[] = [];
+    for (const child of node.namedChildren) {
+      if (child.type === 'with_clause') {
+        items.push(...child.namedChildren.filter((part) => part.type === 'with_item'));
+      } else if (child.type === 'with_item') {
+        items.push(child);
+      }
+    }
+    for (const item of items) {
+      const value = item.childForFieldName('value');
+      if (value?.type === 'as_pattern') {
+        const alias = value.childForFieldName('alias');
+        for (const part of kids(value)) {
+          if (alias === null || part.startIndex !== alias.startIndex) expr(part);
+        }
+        raise();
+        if (alias !== null) target(alias, undefined);
+      } else {
+        exprOf(value);
+        raise();
+      }
+    }
+  };
+
+  const exceptClause = (node: SyntaxNode): void => {
+    let alias: SyntaxNode | null = null;
+    let any = false;
+    for (const child of kids(node)) {
+      if (child.type === 'block') continue;
+      any = true;
+      if (child.type === 'as_pattern') {
+        alias = child.childForFieldName('alias');
+        for (const part of kids(child)) {
+          if (alias === null || part.startIndex !== alias.startIndex) expr(part);
+        }
+      } else {
+        expr(child);
+      }
+    }
+    if (any) raise();
+    if (alias !== null) target(alias, undefined);
+  };
+
+  const condition = (node: SyntaxNode): void => {
+    exprOf(node.childForFieldName('condition'));
+    raise();
+  };
+
+  const statement = (node: SyntaxNode): void => {
+    switch (node.type) {
+      case 'expression_statement':
+        for (const child of kids(node)) statement(child);
+        return;
+      case 'assignment':
+        assignment(node);
+        return;
+      case 'augmented_assignment':
+        augmented(node);
+        return;
+      case 'delete_statement':
+        for (const child of kids(node)) deletion(child);
+        return;
+      case 'assert_statement': {
+        const [test, message] = kids(node);
+        if (test !== undefined) expr(test);
+        raise();
+        if (message !== undefined) {
+          noDefs = true;
+          expr(message);
+          noDefs = false;
+          raise();
+        }
+        return;
+      }
+      case 'return_statement':
+        for (const child of kids(node)) expr(child);
+        return;
+      case 'raise_statement':
+        for (const child of kids(node)) expr(child);
+        raise();
+        return;
+      case 'import_statement':
+      case 'import_from_statement':
+      case 'future_import_statement':
+        imports(node);
+        return;
+      case 'function_definition':
+      case 'class_definition':
+      case 'decorated_definition':
+        definition(node);
+        return;
+      case 'type_alias_statement': {
+        raise();
+        const name = typeAliasNameNode(node);
+        if (name !== undefined) store(name.text);
+        return;
+      }
+      case 'pass_statement':
+      case 'break_statement':
+      case 'continue_statement':
+      case 'global_statement':
+      case 'nonlocal_statement':
+      case 'try_statement':
+      case 'finally_clause':
+        return;
+      case 'if_statement':
+      case 'elif_clause':
+      case 'while_statement':
+        condition(node);
+        return;
+      case 'for_statement':
+        out = entry;
+        exprOf(node.childForFieldName('right'));
+        raise();
+        out = steps;
+        raise();
+        {
+          const left = node.childForFieldName('left');
+          if (left !== null) target(left, undefined);
+        }
+        return;
+      case 'with_statement':
+        withItems(node);
+        return;
+      case 'except_clause':
+        exceptClause(node);
+        return;
+      case 'match_statement':
+        {
+          const body = node.childForFieldName('body');
+          for (const child of kids(node)) {
+            if (body === null || child.startIndex < body.startIndex) expr(child);
+          }
+        }
+        return;
+      case 'case_clause':
+        caseClause(node);
+        return;
+      default:
+        expr(node);
+    }
+  };
+
+  statement(header);
+  const order = (a: DeferredCall, b: DeferredCall): number =>
+    a.call.startIndex - b.call.startIndex || b.call.endIndex - a.call.endIndex;
+  return { entry, steps, deferred: deferred.toSorted(order) };
 }
 
 /** Python's FlowHook (cfg/types.ts). */
