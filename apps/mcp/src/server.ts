@@ -6,6 +6,15 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { graphStatus } from './answers';
 import { callersOf, calleesOf } from './callers';
+import {
+  CYPHER_MAX_LIST,
+  CYPHER_MAX_PARAMS,
+  CYPHER_MAX_QUERY,
+  CYPHER_MAX_TIMEOUT_MS,
+  CYPHER_PARAM_NAME,
+  queryCypher,
+  queryCypherDescription,
+} from './cypher';
 import { FILE_STATUS_FILTERS, listFiles } from './list-files';
 import { fileOutline } from './outline';
 import { importers } from './importers';
@@ -27,6 +36,14 @@ export const MAX_TOOLS = 12;
  */
 const NOT_READY_NOTE =
   ' When the graph holds code files that are not ready (failed to parse, stale, being indexed, or never parsed), what they hold is missing from the answer: partial is true and not_ready gives how many such files there are; graph_status lists the failed and the stale ones.';
+
+/** A query_cypher param value: a string, finite number, boolean or null (zod refuses NaN and Infinity). */
+const CYPHER_SCALAR = z.union([
+  z.string().max(CYPHER_MAX_QUERY),
+  z.number(),
+  z.boolean(),
+  z.null(),
+]);
 
 /** The manifest, in tools/list order. Every tool is read-only and reaches only this workspace. */
 export const TOOLS = [
@@ -145,6 +162,25 @@ export const TOOLS = [
       timeout_ms: z.number().int().min(0).max(30_000).optional(),
     }),
   },
+  {
+    name: 'query_cypher',
+    title: 'Query the graph with Cypher',
+    description: queryCypherDescription(),
+    inputSchema: z.object({
+      query: z
+        .string()
+        .max(CYPHER_MAX_QUERY)
+        .refine((q) => q.trim() !== '', 'query is empty'),
+      params: z
+        .record(
+          z.string().regex(CYPHER_PARAM_NAME),
+          z.union([CYPHER_SCALAR, z.array(CYPHER_SCALAR).max(CYPHER_MAX_LIST)]),
+        )
+        .refine((p) => Object.keys(p).length <= CYPHER_MAX_PARAMS, 'at most 64 params')
+        .optional(),
+      timeout_ms: z.number().int().min(1).max(CYPHER_MAX_TIMEOUT_MS).optional(),
+    }),
+  },
 ] as const;
 
 const ANNOTATIONS = {
@@ -173,6 +209,7 @@ const ANSWERS: Bodies = {
   callers_of: callersOf,
   callees_of: calleesOf,
   wait_for_ready: (source, args) => waitForReady(source, args),
+  query_cypher: queryCypher,
 };
 
 function messageOf(error: unknown): string {
@@ -220,6 +257,7 @@ export function buildServer(source: GraphSource, version: string): McpServer {
     callersTool,
     calleesTool,
     waitTool,
+    cypherTool,
   ] = TOOLS;
   server.registerTool(
     statusTool.name,
@@ -320,6 +358,16 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       annotations: ANNOTATIONS,
     },
     (args) => guarded(() => ANSWERS.wait_for_ready(source, args)),
+  );
+  server.registerTool(
+    cypherTool.name,
+    {
+      title: cypherTool.title,
+      description: cypherTool.description,
+      inputSchema: cypherTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.query_cypher(source, args)),
   );
   server.registerResource(
     'schema',

@@ -3,10 +3,13 @@
 // cpg://schema resource, driven in-process by the SDK's own client over a linked in-memory pair.
 
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import type { QueryResult } from '@cpg/engine';
+import { CPG_SCHEMA } from '@cpg/model';
 import type { GraphPayload } from '@cpg/model';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GraphSource, SourceStatus } from './graph-source';
 import { schemaText } from './schema';
+import { QUERY_CYPHER_EXAMPLES } from './cypher';
 import { buildServer, MAX_TOOLS, TOOLS, toolResult } from './server';
 import { DECLARATION_KINDS } from './symbols';
 
@@ -33,7 +36,7 @@ const ONE_FILE: GraphPayload = { seq: -1, nodes: [{ id: 'f', type: 'FILE' }], ed
 
 /** A source frozen in one state; its read is the given function. */
 function source(status: () => SourceStatus, read: () => Promise<GraphPayload | null>): GraphSource {
-  return { status, read, close: () => Promise.resolve() };
+  return { status, read, query: () => Promise.resolve(null), close: () => Promise.resolve() };
 }
 
 const closers: (() => Promise<void>)[] = [];
@@ -99,7 +102,8 @@ describe('the manifest', () => {
     ).listTools();
     expect(tools.map((t) => t.name)).toEqual(TOOLS.map((t) => t.name));
     // U10.1.2's order (sprint 90g): symbol_details after find_symbol, list_files after file_outline;
-    // sprint 90h: imports, then importers, after list_files. Ten of MAX_TOOLS 12.
+    // sprint 90h: imports, then importers, after list_files; sprint 90j: query_cypher last (U10.1.2).
+    // Eleven of MAX_TOOLS 12.
     expect(tools.map((t) => t.name)).toEqual([
       'graph_status',
       'find_symbol',
@@ -111,6 +115,7 @@ describe('the manifest', () => {
       'callers_of',
       'callees_of',
       'wait_for_ready',
+      'query_cypher',
     ]);
     for (const [i, t] of tools.entries()) {
       expect(t.title).toBe(TOOLS[i]?.title);
@@ -1239,5 +1244,198 @@ describe('imports and importers over MCP (part 2b)', () => {
     ]) {
       expect(text).toContain(word);
     }
+  });
+});
+
+// Sprint 90j (C-MCP I-32, controller decision 280): query_cypher over MCP.
+const FALKOR_READY: SourceStatus = { ...READY, store: 'falkor' };
+const FILE_COUNTS: QueryResult = {
+  columns: ['status', 'language', 'n'],
+  rows: [{ status: 'ready', language: 'python', n: 2 }],
+  rowCount: 1,
+  elapsedMs: 1,
+};
+
+/** A falkor source whose query answers the counts, `answer` for the agent's query, then the counts. */
+function cypherSource(
+  answer: QueryResult,
+  status: SourceStatus = FALKOR_READY,
+): {
+  source: GraphSource;
+  calls: { cypher: string; timeoutMs: number; params: unknown }[];
+  states: () => number;
+} {
+  const calls: { cypher: string; timeoutMs: number; params: unknown }[] = [];
+  let states = 0;
+  return {
+    calls,
+    states: () => states,
+    source: {
+      status: () => {
+        states += 1;
+        return status;
+      },
+      read: () => Promise.reject(new Error('read: not used by query_cypher')),
+      query: (cypher, timeoutMs, params) => {
+        calls.push({ cypher, timeoutMs, params });
+        return Promise.resolve(calls.length === 2 ? answer : FILE_COUNTS);
+      },
+      close: () => Promise.resolve(),
+    },
+  };
+}
+
+describe('query_cypher over MCP (sprint 90j)', () => {
+  it('publishes its input schema: query required, the bounds', async () => {
+    const schema = await schemaOf('query_cypher');
+    expect(schema?.required).toEqual(['query']);
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual([
+      'params',
+      'query',
+      'timeout_ms',
+    ]);
+    expect(schema?.properties).toMatchObject({
+      query: { type: 'string', maxLength: 16_384 },
+      timeout_ms: { type: 'integer', minimum: 1, maximum: 30_000 },
+      params: { type: 'object' },
+    });
+  });
+
+  it.each([
+    ['no query', {}],
+    ['an empty query', { query: '' }],
+    ['a query of spaces', { query: '  \n ' }],
+    ['a query over 16384', { query: 'R'.repeat(16_385) }],
+    ['timeout_ms 0', { query: 'RETURN 1', timeout_ms: 0 }],
+    ['timeout_ms 30001', { query: 'RETURN 1', timeout_ms: 30_001 }],
+    ['a fractional timeout_ms', { query: 'RETURN 1', timeout_ms: 1.5 }],
+    ['params that are a list', { query: 'RETURN 1', params: [1] }],
+    ['a param name starting with a digit', { query: 'RETURN 1', params: { '1a': 1 } }],
+    ['a param name with a dash', { query: 'RETURN 1', params: { 'a-b': 1 } }],
+    ['a param name with a quote', { query: 'RETURN 1', params: { 'a"': 1 } }],
+    ['a param name of 65 characters', { query: 'RETURN 1', params: { ['a'.repeat(65)]: 1 } }],
+    [
+      '65 params',
+      {
+        query: 'RETURN 1',
+        params: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`p${i}`, i])),
+      },
+    ],
+    ['a map value', { query: 'RETURN 1', params: { a: { b: 1 } } }],
+    ['a list holding a map', { query: 'RETURN 1', params: { a: [{ b: 1 }] } }],
+    ['a nested list', { query: 'RETURN 1', params: { a: [[1]] } }],
+    ['a list of 1001', { query: 'RETURN 1', params: { a: Array.from({ length: 1001 }, () => 1) } }],
+    ['a string value over 16384', { query: 'RETURN 1', params: { a: 's'.repeat(16_385) } }],
+  ])('refuses %s before any tool body runs', async (_what, args) => {
+    const c = cypherSource({ columns: [], rows: [], rowCount: 0, elapsedMs: 0 });
+    const client = await connected(c.source);
+    const result = await client.callTool({ name: 'query_cypher', arguments: args });
+    expect(result.isError).toBe(true);
+    expect(c.calls).toStrictEqual([]);
+    expect(c.states()).toBe(0);
+  });
+
+  it('accepts every bound at its edge, and runs the body', async () => {
+    const c = cypherSource({ columns: [], rows: [], rowCount: 0, elapsedMs: 0 });
+    const client = await connected(c.source);
+    const params: Record<string, unknown> = Object.fromEntries(
+      Array.from({ length: 62 }, (_, i) => [`p${i}`, i]),
+    );
+    params['_' + 'a'.repeat(63)] = Array.from({ length: 1000 }, () => null);
+    params['s'] = 's'.repeat(16_384);
+    const result = await client.callTool({
+      name: 'query_cypher',
+      arguments: { query: 'R'.repeat(16_384), timeout_ms: 30_000, params },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(c.calls[1]).toStrictEqual({ cypher: 'R'.repeat(16_384), timeoutMs: 30_000, params });
+  });
+
+  it('answers over MCP, forwarding query, timeout_ms and params', async () => {
+    const c = cypherSource({ columns: ['n'], rows: [{ n: 7 }], rowCount: 1, elapsedMs: 2 });
+    const client = await connected(c.source);
+    const result = await client.callTool({
+      name: 'query_cypher',
+      arguments: {
+        query: 'MATCH (n) WHERE n.name = $name RETURN count(n) AS n',
+        timeout_ms: 900,
+        params: { name: 'f', ids: [1, 'a', true, null] },
+      },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(c.calls[1]).toStrictEqual({
+      cypher: 'MATCH (n) WHERE n.name = $name RETURN count(n) AS n',
+      timeoutMs: 900,
+      params: { name: 'f', ids: [1, 'a', true, null] },
+    });
+    expect(envelopeOf(result)).toStrictEqual({
+      status: 'ready',
+      partial: false,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: {
+        columns: ['n'],
+        rows: [[7]],
+        row_count: 1,
+        returned: 1,
+        elapsed_ms: 2,
+        trust: {
+          state: 'ready',
+          generation: READY.generation,
+          counted: 'before-and-after',
+          code_files_not_ready: 0,
+          stale_files: 0,
+          error_files: 0,
+        },
+      },
+    });
+  });
+
+  it('is an error result carrying cypher-needs-falkor on the memory store, and queries nothing', async () => {
+    const c = cypherSource({ columns: [], rows: [], rowCount: 0, elapsedMs: 0 }, READY);
+    const client = await connected(c.source);
+    const result = await client.callTool({
+      name: 'query_cypher',
+      arguments: { query: 'RETURN 1' },
+    });
+    expect(result.isError).toBe(true);
+    expect(envelopeOf(result)).toMatchObject({ error: { code: 'cypher-needs-falkor' } });
+    expect(c.calls).toStrictEqual([]);
+  });
+
+  it('names every CPG_SCHEMA node label with its key, and every edge type', () => {
+    const d = TOOLS.find((t) => t.name === 'query_cypher')?.description ?? '';
+    for (const n of CPG_SCHEMA.nodes) {
+      expect(d).toContain(n.key.length > 0 ? `${n.label} (key ${n.key[0] ?? ''})` : n.label);
+    }
+    for (const e of CPG_SCHEMA.edges) expect(d).toMatch(new RegExp(`\\b${e.type}\\b`));
+  });
+
+  it('says what agents must not guess: the store, the refusals, ids, params, paging and trust', () => {
+    const d = TOOLS.find((t) => t.name === 'query_cypher')?.description ?? '';
+    for (const phrase of [
+      'consumers.store: falkor',
+      'GRAPH.RO_QUERY',
+      'cpg://schema',
+      'falkor_internal_from',
+      'reuses it after a delete',
+      'RETURN a, r, b',
+      '$name',
+      'no cursor',
+      'SKIP and LIMIT',
+      'before and after the query',
+      'changed during the query',
+      'default 5000, at most 30000',
+    ]) {
+      expect(d).toContain(phrase);
+    }
+  });
+
+  it('carries the three examples the integration test runs, each with its query text', () => {
+    const d = TOOLS.find((t) => t.name === 'query_cypher')?.description ?? '';
+    expect(QUERY_CYPHER_EXAMPLES).toHaveLength(3);
+    for (const e of QUERY_CYPHER_EXAMPLES) expect(d).toContain(`${e.what}: ${e.query}`);
+    expect(QUERY_CYPHER_EXAMPLES.map((e) => e.query).join(' ')).not.toContain('DEPENDS_ON');
   });
 });

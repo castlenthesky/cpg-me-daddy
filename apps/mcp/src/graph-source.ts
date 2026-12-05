@@ -7,6 +7,7 @@ import type {
   CpgEngine,
   EngineConfig,
   EngineSession,
+  QueryResult,
   WatchEvent,
 } from '@cpg/engine';
 import type { GraphPayload } from '@cpg/model';
@@ -43,6 +44,18 @@ export interface GraphSource {
    * engine's error, changes no state, and is not kept.
    */
   read(): Promise<GraphPayload | null>;
+  /**
+   * One read-only Cypher query (sprint 90j, query_cypher): `engine.read(session, cypher, timeoutMs,
+   * params)` on the session the source holds, its QueryResult as the engine gives it, or null while
+   * no session is open (before attach, after an error, after close). `params` is handed on as given,
+   * undefined included. It does not look at the store: query_cypher refuses the memory store before
+   * calling it. A rejection is the engine's error, unchanged; nothing is cached and no state changes.
+   */
+  query(
+    cypher: string,
+    timeoutMs: number,
+    params: Readonly<Record<string, unknown>> | undefined,
+  ): Promise<QueryResult | null>;
   /** Aborts the watch, then closes the session; idempotent. Never rejects: a failed close is logged. */
   close(): Promise<void>;
 }
@@ -243,6 +256,15 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     }
   }
 
+  // SEAT (sprint 90j): GraphSource.query, by its doc above.
+  function query(
+    _cypher: string,
+    _timeoutMs: number,
+    _params: Readonly<Record<string, unknown>> | undefined,
+  ): Promise<QueryResult | null> {
+    return Promise.reject(new Error(`SEAT: GraphSource.query (state ${current.state})`));
+  }
+
   const started = run();
 
   async function finish(): Promise<void> {
@@ -258,5 +280,5 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     return closePromise;
   }
 
-  return { status, read, close };
+  return { status, read, query, close };
 }

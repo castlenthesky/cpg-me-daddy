@@ -463,9 +463,16 @@ export interface CpgEngine {
    * ALWAYS read-only (C-CLI, I-17): GRAPH.RO_QUERY of `cypher` on the session's FalkorDB graph, with
    * `timeoutMs` as its TIMEOUT. Rejects with an EngineError (`engineFailureOf`): engine-rejected for a
    * session without FalkorDB or a statement the server refuses (a write clause), engine-timeout past
-   * the budget, engine-unavailable for a lost connection.
+   * the budget, engine-unavailable for a lost connection. `params` (sprint 90j, controller decision
+   * 280), when given, are the query's Cypher parameters (`$name`), handed to FalkorStore.read as they
+   * are; the driver sends them, never pasted into `cypher`. Omitted, FalkorStore.read gets undefined.
    */
-  read(session: EngineSession, cypher: string, timeoutMs: number): Promise<QueryResult>;
+  read(
+    session: EngineSession,
+    cypher: string,
+    timeoutMs: number,
+    params?: Readonly<Record<string, unknown>>,
+  ): Promise<QueryResult>;
   /**
    * cpg doctor (U5.2.1): node version, docker, the store's reachability, the graph key, its
    * schema_version, the grammar directory. Opens nothing for writing; never rejects for a failed check.

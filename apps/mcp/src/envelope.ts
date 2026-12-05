@@ -8,14 +8,20 @@ import type { GraphState } from './graph-source';
 /**
  * `read-failed`: the store refused a read, or a tool body threw. `cursor-invalid` and `cursor-stale`:
  * pageOf refused the cursor. `graph-unavailable`: no graph is open to answer from. `invalid-path`: a
- * path names nothing inside the workspace (part 1b.2).
+ * path names nothing inside the workspace (part 1b.2). query_cypher's (sprint 90j, decision 280):
+ * `cypher-needs-falkor`, the server's store is memory; `query-rejected`, FalkorDB refused the query
+ * (a write clause, a syntax error: an engine-rejected EngineError); `query-timeout`, it ran past
+ * timeout_ms (engine-timeout).
  */
 export type EnvelopeErrorCode =
   | 'read-failed'
   | 'cursor-invalid'
   | 'cursor-stale'
   | 'graph-unavailable'
-  | 'invalid-path';
+  | 'invalid-path'
+  | 'cypher-needs-falkor'
+  | 'query-rejected'
+  | 'query-timeout';
 
 /** A page's continuation: truncated is true exactly when cursor is not null. */
 export interface Paging {
