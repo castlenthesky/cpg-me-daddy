@@ -394,6 +394,7 @@ export class GraphSession {
             trailingMs: config.watch.trailingMs,
             ceilingMs: config.watch.ceilingMs,
             rescanIntervalMs: config.watch.rescanIntervalMs,
+            cascadeBudgetMs: config.watch.cascadeBudgetMs,
           },
           session,
           rescan: {

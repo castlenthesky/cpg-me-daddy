@@ -460,6 +460,7 @@ function storedOutcomeMatches(
   const stored = graph
     .copies(makeNodeId({ form: 'file', path: file }))
     .find((node) => node.type === 'FILE');
+  if (stored?.data?.['status'] === 'stale') return false;
   if ((stored?.data?.['status'] === 'error') !== isErrorOp) return false;
   const storedReason = stored?.data?.['error_reason'];
   return (
@@ -513,7 +514,9 @@ function storedOutcomeMatches(
  *   becomes `seq`. Checked after stale-seq. It also needs the stored FILE to be as the write would
  *   leave it (C-STORE INV-26): status `'error'` exactly when the op is an error replace-file, and an
  *   error_reason equal to the op's FILE row's (absent on both sides counts as equal; a non-error
- *   op's is absent). An op whose revision is unchanged but whose resolve
+ *   op's is absent). A stored status of `'stale'` is never what a write leaves (C-STORE INV-26 as
+ *   amended by controller decision 264), so a replace-file over a stale FILE is always written. An
+ *   op whose revision is unchanged but whose resolve
  *   output differs is written like any other (controller decision 138, amending C-STORE F-1). The
  *   resolve output is the resolve edges and the resolution carrier (decisions 148, 155). The resolve
  *   edges are the edges of type CALLS, IMPORTS and INHERITS_FROM: on the stored side every edge of
@@ -541,14 +544,16 @@ function storedOutcomeMatches(
  * - Merges prune null and undefined first and never remove a property (INV-11).
  * - The statement: delete the file-owned subgraph, create and merge the rows, then set the FILE's
  *   `status` to `'ready'` and its `version` to the prior version + 1 (1 when it had none), and
- *   remove its `error_reason` whatever the FILE row names (the one exception to INV-11).
+ *   remove its `error_reason` and its `stale_reason` whatever the FILE row names (INV-11's two
+ *   exceptions; `stale_reason` by decision 264).
  * - An ERROR replace-file (C-STORE INV-26, decisions 258, 259) is one whose FILE row names status
  *   `'error'`. Its rows must be that FILE row alone, naming only status and error_reason (a string
  *   or absent), and its edges none, else WRITE_SHAPE_VIOLATION, thrown where the other row checks
  *   throw. Applied, the statement deletes the file-owned subgraph and sweeps as above, then sets the
  *   FILE's `status` to `'error'`, its `error_reason` to the row's (removed when the row names none)
  *   and its `version` as above, and removes the FILE's other code-owned properties (interface_hash,
- *   indexed_at, loc). Receipt and record as for any replace-file.
+ *   indexed_at, loc, and stale_reason: an error FILE is never stale, decision 264). Receipt and
+ *   record as for any replace-file.
  * - Edges. An unknown type is WRITE_SHAPE_VIOLATION; an overlay type is OWNERSHIP_VIOLATION
  *   (INV-10). Each endpoint must be a node of that label and key after the rows are
  *   written (else WRITE_SHAPE_VIOLATION, dangling) and must be a row of this op, an identity node,
@@ -689,6 +694,7 @@ export function writeFileOp(
       indexed_at: _indexedAt,
       loc: _loc,
       error_reason: _errorReason,
+      stale_reason: _staleReason,
       ...rest
     } = existingFile.data ?? {};
     staged.set(fileNodeId, {
@@ -701,7 +707,7 @@ export function writeFileOp(
       },
     });
   } else {
-    const { error_reason: _errorReason, ...rest } = fileNode.data ?? {};
+    const { error_reason: _errorReason, stale_reason: _staleReason, ...rest } = fileNode.data ?? {};
     staged.set(fileNodeId, {
       ...fileNode,
       data: { ...rest, status: 'ready', version: priorVersion + 1 },
@@ -743,4 +749,76 @@ export function writeFileOp(
       calledBy: 'replace-file',
     },
   };
+}
+
+export type MarkStaleOp = Extract<WriteOp, { readonly kind: 'mark-stale' }>;
+
+/**
+ * One mark-stale (C-STORE INV-27, controller decision 264, U7.1.1 part 2) made to `graph` in place,
+ * given each file's code tier record (`recordOf`; undefined: the code tier never wrote it). Returns
+ * the files it marked, in `op.files` order. A throw is a StoreError and changes nothing: every check
+ * runs before the graph changes.
+ *
+ * - WRITE_SHAPE_VIOLATION unless `op.seq` is a non-negative safe integer, and each entry's `file` a
+ *   WorkspacePath other than `'.'`, named once in the op, with a `stale_reason` that is a non-empty
+ *   string.
+ * - An entry's FILE is MARKED when the graph holds a FILE for it, its record holds a revision (its
+ *   code was written and not deleted since), the record's seq is below `op.seq`, and the FILE's
+ *   `status` is `'ready'` or `'stale'`. Marked: its `status` becomes `'stale'` and its `stale_reason`
+ *   the entry's; nothing else changes (no other property, `version` included; no node; no edge; no
+ *   sweep).
+ * - Every other entry is left as it is: an ERROR FILE keeps status `'error'` and its error_reason
+ *   (error wins over stale), a FILE whose record's seq is at or above `op.seq` keeps what that later
+ *   write left, and a FILE with no code (never written, or emptied by a delete-file) or no FILE at all
+ *   is not touched.
+ *
+ * The store (MemoryStore's write) then sets each marked file's record seq to `op.seq`, its revision
+ * kept (FileState.seq follows, so resolution-health sees the graph move past the last resolve pass),
+ * raises its highest seq to at least `op.seq` when it marked any, and answers `{ applied: true,
+ * nodesWritten: <files marked>, edgesWritten: 0, nodesDeleted: 0, statementCount: 1 }`, no
+ * `notApplied` and no `removedSymbolIds`, with no audit entry (nothing is deleted).
+ */
+export function markStaleFiles(
+  graph: IndexedGraph,
+  op: MarkStaleOp,
+  recordOf: (file: WorkspacePath) => CodeTierFile | undefined,
+): readonly WorkspacePath[] {
+  // REAL
+  if (!Number.isSafeInteger(op.seq) || op.seq < 0) {
+    throw storeError('WRITE_SHAPE_VIOLATION', `invalid seq: ${String(op.seq)}`);
+  }
+  const named = new Set<WorkspacePath>();
+  for (const entry of op.files) {
+    if (!isWorkspacePath(entry.file) || entry.file === WORKSPACE_ROOT) {
+      throw storeError('WRITE_SHAPE_VIOLATION', `invalid file path: ${String(entry.file)}`);
+    }
+    if (named.has(entry.file)) {
+      throw storeError('WRITE_SHAPE_VIOLATION', `mark-stale names ${entry.file} twice`);
+    }
+    named.add(entry.file);
+    if (typeof entry.stale_reason !== 'string' || entry.stale_reason === '') {
+      throw storeError(
+        'WRITE_SHAPE_VIOLATION',
+        `mark-stale for ${entry.file} needs a non-empty stale_reason`,
+      );
+    }
+  }
+
+  const marked: WorkspacePath[] = [];
+  for (const entry of op.files) {
+    const stored = graph
+      .copies(makeNodeId({ form: 'file', path: entry.file }))
+      .find((node) => node.type === 'FILE');
+    if (stored === undefined) continue;
+    const record = recordOf(entry.file);
+    if (record?.revision_id === undefined || record.seq >= op.seq) continue;
+    const status = stored.data?.['status'];
+    if (status !== 'ready' && status !== 'stale') continue;
+    graph.setNode({
+      ...stored,
+      data: { ...stored.data, status: 'stale', stale_reason: entry.stale_reason },
+    });
+    marked.push(entry.file);
+  }
+  return marked;
 }

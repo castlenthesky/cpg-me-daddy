@@ -851,7 +851,11 @@ async function watching(
   controllers.push(controller);
   running.push(
     built.engine.watch(
-      { config: { root, trailingMs: 5, ceilingMs: 50, ...config }, session },
+      // Decision 264: a cascade budget no save here reaches, so a save resolves its whole cascade.
+      {
+        config: { root, trailingMs: 5, ceilingMs: 50, cascadeBudgetMs: 60_000, ...config },
+        session,
+      },
       (e) => events.push(e),
       controller.signal,
     ),
@@ -865,13 +869,39 @@ async function watching(
         (p) => ({ kind, path: join(root, p), entry: 'file', observedAt: Date.now() }) as const,
       ),
     );
-    await until(() => batches().length > before, `a batch for ${paths.join(', ')}`);
-    const batch = batches().at(-1);
+    // Decision 264: the batch's own event, never the cascade event that follows it.
+    const own = (): BatchEvent | undefined =>
+      batches()
+        .slice(before)
+        .find((e) => e.cause !== 'cascade');
+    await until(() => own() !== undefined, `a batch for ${paths.join(', ')}`);
+    const batch = own();
     if (batch === undefined) throw new Error('no batch');
     return batch;
   };
   return { ...built, events, fire, backend, controller };
 }
+
+/** Decision 264 (C-WATCH INV-33): the cascade event that follows `batch` at once, if any. */
+const cascadeOf = (events: readonly WatchEvent[], batch: BatchEvent): BatchEvent | undefined => {
+  const next = events[events.indexOf(batch) + 1];
+  return next?.kind === 'batch' && next.cause === 'cascade' ? next : undefined;
+};
+const cascadeEvent = (events: readonly WatchEvent[], batch: BatchEvent): BatchEvent => {
+  const next = cascadeOf(events, batch);
+  if (next === undefined) throw new Error('no cascade event follows the batch');
+  return next;
+};
+/** `origins <paths>`, then `<producer> <file>` per delta, of the cascade event; [] when none. */
+const cascadeLines = (events: readonly WatchEvent[], batch: BatchEvent): string[] => {
+  const next = cascadeOf(events, batch);
+  return next === undefined
+    ? []
+    : [
+        `origins ${(next.origins ?? []).join(' ')}`,
+        ...next.deltas.map((d) => `${d.producer} ${d.file}`),
+      ];
+};
 
 const codeDelta = (batch: BatchEvent, file: string): GraphDelta => {
   const delta = batch.deltas.find((d) => d.producer === 'code' && d.file === file);
@@ -902,8 +932,10 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
 
     await rm(join(root, 'b.py'));
     const deleted = await w.fire('deleted', 'b.py');
-    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py', 'code a.py']);
-    expect(resolveEdgesOf(codeDelta(deleted, 'a.py'))).toEqual([]);
+    // Decision 264: a.py's rewrite is the cascade event's, after the batch's own.
+    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py']);
+    expect(cascadeLines(w.events, deleted)).toEqual(['origins b.py', 'code a.py']);
+    expect(resolveEdgesOf(codeDelta(cascadeEvent(w.events, deleted), 'a.py'))).toEqual([]);
     expect(await resolutionLines(w.memory)).toEqual([]);
     const afterDelete = await checks(w, root);
     expect(afterDelete.identity).toMatchObject({ state: 'pass', observed: 0 });
@@ -1083,7 +1115,8 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'replace-file b.ts',
       'replace-file a.ts',
     ]);
-    expect(deltaLines(renamed)).toEqual(['filesystem b.ts', 'code b.ts', 'code a.ts']);
+    expect(deltaLines(renamed)).toEqual(['filesystem b.ts', 'code b.ts']);
+    expect(cascadeLines(w.events, renamed)).toEqual(['origins b.ts', 'code a.ts']);
     expect(await resolutionLines(w.memory)).toEqual([]);
     expect(await carrierLines(w.memory)).toEqual([
       'file:a.ts:IMPORT:$root:0 ["unresolved"] ["name-not-exported"] ["b.ts"]',
@@ -1124,14 +1157,21 @@ describe('watch: a save rewrites the held files whose import answers it changes 
     expect(
       aOp.edges.filter((e) => e.type === 'SOURCE_FILE').map((e) => `${e.fromKey} -> ${e.toKey}`),
     ).toEqual(['file:a.py:MODULE:$root -> a.py']);
-    expect(deltaLines(renamed)).toEqual(['filesystem b.py', 'code b.py', 'code a.py', 'code e.py']);
-    // Review A10: the batch's write sums every receipt, the dependents' included.
-    expect(renamed.write).toEqual(summed(w.receipts.slice(start)));
-    // Review A11: each delta takes the next graph seq; the batch's is its last delta's.
-    expect(seqsOf(renamed)).toEqual([0, 1, 2, 3].map((n) => n + firstSeqOf(renamed)));
-    expect(renamed.graphSeq).toBe(firstSeqOf(renamed) + 3);
-    expect(resolveEdgesOf(codeDelta(renamed, 'e.py'))).toEqual([]);
-    const aDelta = codeDelta(renamed, 'a.py');
+    // Decision 264: the dependents' rewrites are the cascade event's.
+    expect(deltaLines(renamed)).toEqual(['filesystem b.py', 'code b.py']);
+    expect(cascadeLines(w.events, renamed)).toEqual(['origins b.py', 'code a.py', 'code e.py']);
+    const renamedCascade = cascadeEvent(w.events, renamed);
+    // Review A10, as decision 264 splits it: the batch's write sums its own receipts (the
+    // merge-filesystem and b.py's), the cascade event's the dependents'.
+    expect(renamed.write).toEqual(summed(w.receipts.slice(start, start + 2)));
+    expect(renamedCascade.write).toEqual(summed(w.receipts.slice(start + 2)));
+    // Review A11: each delta takes the next graph seq; each event's is its last delta's.
+    expect(seqsOf(renamed)).toEqual([0, 1].map((n) => n + firstSeqOf(renamed)));
+    expect(renamed.graphSeq).toBe(firstSeqOf(renamed) + 1);
+    expect(seqsOf(renamedCascade)).toEqual([2, 3].map((n) => n + firstSeqOf(renamed)));
+    expect(renamedCascade.graphSeq).toBe(firstSeqOf(renamed) + 3);
+    expect(resolveEdgesOf(codeDelta(renamedCascade, 'e.py'))).toEqual([]);
+    const aDelta = codeDelta(renamedCascade, 'a.py');
     expect(aDelta.revision_id).toBe(aRevision);
     expect(aDelta.removedNodeIds).toContain('file:a.py:IMPORT:$root:0');
     expect(resolveEdgesOf(aDelta)).toEqual([]);
@@ -1148,9 +1188,10 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'replace-file a.py',
       'replace-file e.py',
     ]);
-    expect(firstSeqOf(restored)).toBe(renamed.graphSeq + 1);
-    expect(restored.write).toEqual(summed(w.receipts.slice(start)));
-    expect(resolveEdgesOf(codeDelta(restored, 'a.py'))).toEqual([
+    expect(firstSeqOf(restored)).toBe(renamedCascade.graphSeq + 1);
+    expect(restored.write).toEqual(summed(w.receipts.slice(start, start + 2)));
+    expect(cascadeEvent(w.events, restored).write).toEqual(summed(w.receipts.slice(start + 2)));
+    expect(resolveEdgesOf(codeDelta(cascadeEvent(w.events, restored), 'a.py'))).toEqual([
       'CALLS file:a.py:CALL:main:0 -> `b.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
       'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). {"status":"resolved"}',
     ]);
@@ -1188,7 +1229,8 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'merge-filesystem',
       'replace-file a.py',
     ]);
-    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py', 'code a.py']);
+    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py']);
+    expect(cascadeLines(w.events, deleted)).toEqual(['origins b.py', 'code a.py']);
     expect(await carrierLines(w.memory)).toEqual([
       'file:a.py:IMPORT:$root:0 ["unresolved"] ["module-not-found"] [""]',
     ]);
@@ -1223,6 +1265,9 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'replace-file a.py',
     ]);
     expect(deltaLines(changed)).toEqual(['filesystem b.py', 'code b.py']);
+    // Decision 264: the rewrite was written, so a cascade event follows; it was not applied, so it
+    // carries no delta.
+    expect(cascadeLines(w.events, changed)).toEqual(['origins b.py']);
     expect(w.receipts.at(-1)).toMatchObject({ applied: false });
     expect(await carrierLines(w.memory)).toEqual([
       'file:a.py:IMPORT:$root:0 ["resolved"] [""] [""]',
@@ -1264,7 +1309,8 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'replace-file x.py',
     ]);
     // b.py's rewrite changed nothing; a.py's brought its IMPORTS back.
-    expect(deltaLines(healed)).toEqual(['filesystem c.py', 'code c.py', 'code a.py']);
+    expect(deltaLines(healed)).toEqual(['filesystem c.py', 'code c.py']);
+    expect(cascadeLines(w.events, healed)).toEqual(['origins c.py', 'code a.py']);
     expect(await resolutionLines(w.memory)).toEqual([
       'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). status=resolved',
     ]);
@@ -1554,7 +1600,8 @@ describe('watch: a configuration change re-resolves on the same batch (sprint 87
     await put(root, { 'tsconfig.json': '{}' });
     let batch = await w.fire('changed', 'tsconfig.json');
     expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem', 'replace-file src/a.ts']);
-    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/a.ts']);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/a.ts']);
     expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
     expect(warningsAfter(w.events, batch)).toEqual([]);
 
@@ -1564,12 +1611,20 @@ describe('watch: a configuration change re-resolves on the same batch (sprint 87
     batch = await w.fire('changed', 'tsconfig.json');
     expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem']);
     expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    // Decision 264: nothing rewritten or marked, so no cascade event.
+    expect(cascadeLines(w.events, batch)).toEqual([]);
 
     // A file that fails to parse: its answers are unknown, never stale, and the batch says why.
     await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
     batch = await w.fire('changed', 'tsconfig.json');
     expect(await carrierLines(w.memory)).toEqual([carrier('wildcard')]);
     expect(warningsAfter(w.events, batch)).toEqual(['ts config: tsconfig.json: not valid JSON']);
+    // Review A7 (INV-33): the cascade event follows the batch's own at once, then its warnings.
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/a.ts']);
+    expect(w.events[w.events.indexOf(batch) + 2]).toMatchObject({
+      kind: 'warning',
+      message: 'ts config: tsconfig.json: not valid JSON',
+    });
 
     start = w.ops.length;
     await writeFile(join(root, 'tsconfig.json'), new Uint8Array([0x7b, 0xff, 0x7d]));
@@ -1582,7 +1637,8 @@ describe('watch: a configuration change re-resolves on the same batch (sprint 87
     await rm(join(root, 'tsconfig.json'));
     batch = await w.fire('deleted', 'tsconfig.json');
     expect(await carrierLines(w.memory)).toEqual([carrier('module-binding')]);
-    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/a.ts']);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/a.ts']);
 
     await put(root, { 'tsconfig.json': PATHS });
     await w.fire('created', 'tsconfig.json');
@@ -1615,11 +1671,14 @@ describe('watch: a configuration change re-resolves on the same batch (sprint 87
       observedAt: Date.now(),
     });
     await until(() => batchCount() > before, 'the directory batch');
-    batch = w.events.filter((e): e is BatchEvent => e.kind === 'batch').at(-1) ?? batch;
+    // Decision 264: the batch's own event, which a cascade event follows.
+    batch = w.events.filter((e): e is BatchEvent => e.kind === 'batch')[before] ?? batch;
     expect(batch.changes.map((c) => `${c.kind} ${c.entry} ${c.path}`)).toEqual([
       'deleted directory packages/a',
     ]);
     expect(await carrierLines(w.memory)).toEqual([carrier('no-definition', 'src/m.ts')]);
+    // Review B7: the batch's ORIGINS are the configuration path it dropped, not the change's path.
+    expect(cascadeOf(w.events, batch)?.origins).toEqual(['packages/a/package.json']);
   });
 
   it('a batch whose write fails is retried from the same held configuration, so the importer is still rewritten', async () => {
@@ -1641,7 +1700,8 @@ describe('watch: a configuration change re-resolves on the same batch (sprint 87
     const batch = await w.fire('changed', 'tsconfig.json');
     expect(failNext).toBe(false);
     expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
-    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/a.ts']);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/a.ts']);
   });
 });
 
@@ -1711,10 +1771,11 @@ describe('round two: watch (sprint 87, decision 214 (f))', () => {
       carrier('no-definition', 'lib/b.ts'),
       carrier('no-definition'),
     ]);
-    expect(deltaLines(batch).toSorted()).toEqual([
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins tsconfig.json',
       'code lib/b.ts',
       'code src/a.ts',
-      'filesystem tsconfig.json',
     ]);
   });
 
@@ -1883,12 +1944,14 @@ describe("watch: a configuration change moves ts-path's answers on the same batc
 
     await put(root, { 'tsconfig.json': j({ compilerOptions: { paths: { '@/*': ['./b/*'] } } }) });
     let batch = await w.fire('changed', 'tsconfig.json');
-    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/main.ts']);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/main.ts']);
     expect(await resolutionLines(w.memory)).toEqual([edgeTo('b/x.ts')]);
 
     await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
     batch = await w.fire('changed', 'tsconfig.json');
-    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json', 'code src/main.ts']);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/main.ts']);
     expect(await resolutionLines(w.memory)).toEqual([]);
     expect(await carrierLines(w.memory)).toEqual([
       `${MAIN_TS(0)} ["unresolved"] ["no-resolver"] [""]`,
@@ -1909,12 +1972,20 @@ describe("watch: a configuration change moves ts-path's answers on the same batc
 
     await put(root, { 'packages/ui/package.json': ui('./src/b.ts') });
     let batch = await w.fire('changed', 'packages/ui/package.json');
-    expect(deltaLines(batch)).toEqual(['filesystem packages/ui/package.json', 'code src/main.ts']);
+    expect(deltaLines(batch)).toEqual(['filesystem packages/ui/package.json']);
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins packages/ui/package.json',
+      'code src/main.ts',
+    ]);
     expect(await resolutionLines(w.memory)).toEqual([edgeTo('packages/ui/src/b.ts')]);
 
     await put(root, { 'packages/ui/package.json': ui('./src/none.ts') });
     batch = await w.fire('changed', 'packages/ui/package.json');
-    expect(deltaLines(batch)).toEqual(['filesystem packages/ui/package.json', 'code src/main.ts']);
+    expect(deltaLines(batch)).toEqual(['filesystem packages/ui/package.json']);
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins packages/ui/package.json',
+      'code src/main.ts',
+    ]);
     expect(await resolutionLines(w.memory)).toEqual([]);
     expect(await carrierLines(w.memory)).toEqual([
       `${MAIN_TS(0)} ["unresolved"] ["module-not-found"] [""]`,

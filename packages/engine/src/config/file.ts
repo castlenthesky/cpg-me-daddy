@@ -54,6 +54,7 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
       ceiling_ms: POSITIVE_INT.exactOptional(),
       bulk_threshold_files: POSITIVE_INT.exactOptional(),
       rescan_interval_ms: NON_NEGATIVE_INT.exactOptional(),
+      cascade_budget_ms: NON_NEGATIVE_INT.exactOptional(),
     })
     .exactOptional(),
   consumers: z
@@ -180,6 +181,7 @@ export function configFileLayer(
     'watch.ceilingMs': watch?.ceiling_ms,
     'watch.bulkThresholdFiles': watch?.bulk_threshold_files,
     'watch.rescanIntervalMs': watch?.rescan_interval_ms,
+    'watch.cascadeBudgetMs': watch?.cascade_budget_ms,
     'analyze.rules.import-cycle.enabled': cycle?.enabled,
     'analyze.rules.import-cycle.severity': cycle?.severity,
     'analyze.rules.hub.enabled': hub?.enabled,

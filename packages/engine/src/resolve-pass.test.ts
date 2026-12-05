@@ -614,6 +614,8 @@ async function resave(
   after: Readonly<Record<string, string>>,
   saved: readonly string[],
   make?: (o: ResolverOptions) => Resolver,
+  // Decision 264 (sprint 89b): options added to the second pass, given its link log.
+  extra: (log: readonly string[]) => Partial<Parameters<typeof runResolvePass>[1]> = () => ({}),
 ) {
   const old = await extract(before);
   const links =
@@ -638,6 +640,7 @@ async function resave(
       resolve: new Set(saved.map(wp)),
       createLinks: recordingLinks(log, make),
       cascade: { index: new ReadIndex(first.reads), before: heldBefore },
+      ...extra(log),
     }),
   );
   return { first, outcome, log };
@@ -1476,5 +1479,134 @@ describe('the TypeScript project configuration reaches the links (sprint 87)', (
       ['sourceRoots', 'tsProject'],
       ['sourceRoots'],
     ]);
+  });
+});
+
+// ── U7.1.1 part 2 (controller decision 264): step 4's budget and the stale files. Expected values
+// from step 4's rules by hand: set order is path order; a deferred file keeps its held batch. ──
+
+/** a.py imports f from p.py, which re-exports it from q.py; z.py imports os (a ref site). */
+const RE_EXPORT = {
+  'a.py': 'from p import f\nf()\n',
+  'p.py': 'from q import f\n',
+  'q.py': 'def f():\n    pass\n\n\nf()\n',
+  'z.py': 'import os\n',
+};
+/** q.py renames f: a.py and p.py read it (their cascade), z.py does not. */
+const RENAMED_Q = { ...RE_EXPORT, 'q.py': 'def g():\n    pass\n\n\ng()\n' };
+const BUDGET_GONE = { deadline: 0, now: () => 0, atLeast: 0 };
+
+describe('runResolvePass: the budget (U7.1.1 part 2, decision 264)', () => {
+  it('past the deadline every cascade file keeps its held batch, unasked, and is deferred in set order; the saved file is resolved', async () => {
+    const { first, outcome, log } = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, () => ({
+      budget: BUDGET_GONE,
+    }));
+    expect(log).toEqual(['q.py call']);
+    expect(outcome.deferred).toEqual(['a.py', 'p.py']);
+    expect(outcome.cascade).toEqual([]);
+    expect(outcome.dependents).toEqual([]);
+    expect(outcome.batches.get(wp('a.py'))).toBe(first.batches.get(wp('a.py')));
+    expect(outcome.batches.get(wp('p.py'))).toBe(first.batches.get(wp('p.py')));
+    expect([...(outcome.reads?.keys() ?? ['none'])]).toEqual(['q.py']);
+  });
+
+  it('atLeast: that many cascade files are resolved whole before the clock may defer one', async () => {
+    const { outcome, log } = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, () => ({
+      budget: { ...BUDGET_GONE, atLeast: 1 },
+    }));
+    expect(log).toEqual(['a.py import,call', 'q.py call']);
+    expect(outcome.cascade).toEqual(['a.py']);
+    expect(outcome.dependents).toEqual(['a.py']);
+    expect(outcome.deferred).toEqual(['p.py']);
+  });
+
+  it('the clock is read before each cascade file: one started before the deadline is resolved whole, the next deferred', async () => {
+    // The clock is the number of files the link has resolved so far: a.py starts at 0, p.py at 1.
+    const { outcome, log } = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, (seen) => ({
+      budget: { deadline: 1, now: () => seen.length, atLeast: 0 },
+    }));
+    expect(log).toEqual(['a.py import,call', 'q.py call']);
+    expect(outcome.cascade).toEqual(['a.py']);
+    expect(outcome.deferred).toEqual(['p.py']);
+    expect([...(outcome.reads?.keys() ?? ['none'])]).toEqual(['a.py', 'q.py']);
+  });
+
+  it('a deadline not reached defers nothing, and without a budget nothing is deferred', async () => {
+    const late = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, () => ({
+      budget: { deadline: Number.MAX_SAFE_INTEGER, now: () => 0, atLeast: 0 },
+    }));
+    expect(late.outcome.cascade).toEqual(['a.py', 'p.py']);
+    expect(late.outcome.dependents).toEqual(['a.py', 'p.py']);
+    expect(late.outcome.deferred).toEqual([]);
+    const none = await resave(RE_EXPORT, RENAMED_Q, ['q.py']);
+    expect(none.outcome.deferred).toEqual([]);
+    expect(none.log).toEqual(late.log);
+  });
+
+  it('never deferred: every file of an index pass, a file `resolve` names, a file `held` has no batch for', async () => {
+    const files = await extract(RE_EXPORT);
+    const log: string[] = [];
+    const index = resolved(
+      await pass(files, { budget: BUDGET_GONE, createLinks: recordingLinks(log) }),
+    );
+    expect(index.deferred).toEqual([]);
+    expect(log).toEqual(['a.py import,call', 'p.py import', 'q.py call', 'z.py import']);
+    const unheld = resolved(
+      await pass(files, {
+        held: new Map(),
+        resolve: new Set([wp('q.py')]),
+        cascade: { index: new ReadIndex(), before: new Map() },
+        budget: BUDGET_GONE,
+      }),
+    );
+    expect(unheld.deferred).toEqual([]);
+    expect(unheld.dependents).toEqual(['a.py', 'p.py', 'z.py']);
+  });
+
+  it('without `cascade` (a configuration change) every held file may be deferred, but one with no ref site is resolved', async () => {
+    const tree = { ...RE_EXPORT, 'n.py': 'x = 1\n' };
+    const files = await extract(tree);
+    const first = resolved(await pass(files, {}));
+    const log: string[] = [];
+    const outcome = resolved(
+      await pass(files, {
+        held: first.batches,
+        resolve: new Set(),
+        createLinks: recordingLinks(log),
+        budget: BUDGET_GONE,
+      }),
+    );
+    expect(log).toEqual([]);
+    expect(outcome.deferred).toEqual(['a.py', 'p.py', 'q.py', 'z.py']);
+    expect(outcome.cascade).toEqual(['n.py']);
+    expect(outcome.dependents).toEqual([]);
+  });
+
+  it('`stale` names held files resolved whole though no answer they read changed; past the deadline they are deferred like any', async () => {
+    const files = await extract(RE_EXPORT);
+    const first = resolved(await pass(files, {}));
+    if (first.reads === undefined) throw new Error('the first pass recorded no reads');
+    const again = (budget?: { deadline: number; now: () => number; atLeast: number }) => {
+      const log: string[] = [];
+      const run = pass(files, {
+        held: first.batches,
+        resolve: new Set(),
+        createLinks: recordingLinks(log),
+        cascade: { index: new ReadIndex(first.reads), before: new Map() },
+        stale: new Set([wp('p.py'), wp('z.py')]),
+        ...(budget === undefined ? {} : { budget }),
+      });
+      return run.then((outcome) => ({ outcome: resolved(outcome), log }));
+    };
+    const whole = await again();
+    expect(whole.log).toEqual(['p.py import', 'z.py import']);
+    expect(whole.outcome.cascade).toEqual(['p.py', 'z.py']);
+    expect(whole.outcome.dependents).toEqual([]);
+    expect(whole.outcome.deferred).toEqual([]);
+    const cut = await again({ ...BUDGET_GONE, atLeast: 1 });
+    expect(cut.log).toEqual(['p.py import']);
+    expect(cut.outcome.cascade).toEqual(['p.py']);
+    expect(cut.outcome.deferred).toEqual(['z.py']);
+    expect(cut.outcome.batches.get(wp('z.py'))).toBe(first.batches.get(wp('z.py')));
   });
 });

@@ -354,6 +354,8 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
       interface_hash: 'code',
       status: 'code',
       error_reason: 'code',
+      // Decision 264 (sprint 89b): why a FILE is stale.
+      stale_reason: 'code',
       version: 'code',
       indexed_at: 'code',
       loc: 'code',
@@ -376,6 +378,25 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
       }),
     ]);
     expect(properties[at]).not.toHaveProperty('enumValues');
+  });
+
+  // Decision 264 (sprint 89b, C-STORE INV-27): which files' saves left a FILE stale. Optional (no
+  // version bump), code-owned, compared in goldens, with no enum; status already names 'stale'.
+  test('FILE.stale_reason: an optional code-owned string after error_reason, in goldens (decision 264)', () => {
+    const properties = nodeSpec('FILE')?.properties ?? [];
+    const at = properties.findIndex((p) => p.name === 'stale_reason');
+    expect([properties[at - 1]?.name, properties[at]]).toEqual([
+      'error_reason',
+      expect.objectContaining({
+        name: 'stale_reason',
+        type: 'string',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        owner: 'code',
+      }),
+    ]);
+    expect(properties[at]).not.toHaveProperty('enumValues');
+    expect(properties.find((p) => p.name === 'status')?.enumValues).toContain('stale');
   });
 
   test('DIRECTORY is entirely filesystem-owned', () => {

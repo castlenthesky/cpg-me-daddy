@@ -47,6 +47,7 @@ export const CONFIG_DEFAULTS = {
   'watch.ceilingMs': 500,
   'watch.bulkThresholdFiles': 50,
   'watch.rescanIntervalMs': 300000,
+  'watch.cascadeBudgetMs': 1000,
   // Decision 157b: one key per AnalyzeConfig leaf, taken from ANALYZE_DEFAULTS.
   'analyze.rules.import-cycle.enabled': ANALYZE_DEFAULTS.rules['import-cycle'].enabled,
   'analyze.rules.import-cycle.severity': ANALYZE_DEFAULTS.rules['import-cycle'].severity,
@@ -115,6 +116,7 @@ const KEY_SCHEMAS = {
   'watch.ceilingMs': POSITIVE_INT,
   'watch.bulkThresholdFiles': POSITIVE_INT,
   'watch.rescanIntervalMs': NON_NEGATIVE_INT,
+  'watch.cascadeBudgetMs': NON_NEGATIVE_INT,
   'analyze.rules.import-cycle.enabled': z.boolean(),
   'analyze.rules.import-cycle.severity': SEVERITY,
   'analyze.rules.hub.enabled': z.boolean(),
@@ -226,6 +228,7 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
       ceilingMs: pick('watch.ceilingMs', KEY_SCHEMAS['watch.ceilingMs']),
       bulkThresholdFiles: pick('watch.bulkThresholdFiles', KEY_SCHEMAS['watch.bulkThresholdFiles']),
       rescanIntervalMs: pick('watch.rescanIntervalMs', KEY_SCHEMAS['watch.rescanIntervalMs']),
+      cascadeBudgetMs: pick('watch.cascadeBudgetMs', KEY_SCHEMAS['watch.cascadeBudgetMs']),
     },
     analyze: {
       rules: {
@@ -311,6 +314,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
       ceilingMs: resolved.watch.ceilingMs.value,
       bulkThresholdFiles: resolved.watch.bulkThresholdFiles.value,
       rescanIntervalMs: resolved.watch.rescanIntervalMs.value,
+      cascadeBudgetMs: resolved.watch.cascadeBudgetMs.value,
     },
     analyze: {
       rules: {
