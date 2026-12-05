@@ -392,6 +392,15 @@ describe('bootstrapSchema: META_DATA.write_seq (INV-28)', () => {
     expect(onlyMetaWrite(calls).params?.writeSeq).toBe(42);
   });
 
+  // Round two (review): a stored 0 is a value, not "none".
+  it('a rebuild of a graph whose write_seq is 0 carries 1', async () => {
+    const state = bootstrappedState(CPG_SCHEMA.version - 1);
+    state.metaRows = [{ schema_version: CPG_SCHEMA.version - 1, tiers: ['cfg'], write_seq: 0 }];
+    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+    expect((await bootstrapSchema(client, { sleep })).schemaVersion.action).toBe('rebuilt');
+    expect(onlyMetaWrite(calls).params?.writeSeq).toBe(1);
+  });
+
   it('a rebuild of a tiers mismatch carries it too', async () => {
     const state = bootstrappedState();
     state.metaRows = [{ schema_version: CPG_SCHEMA.version, tiers: [], write_seq: 7 }];

@@ -191,6 +191,34 @@ describe.skipIf(!available)('META_DATA.write_seq: every write path (C-STORE INV-
     expect(inv28Breaches(fx.audit.log)).toEqual([]);
   });
 
+  // Round two (review): a delete-file is never answered no FILE. A merge-filesystem removal takes the
+  // FILE alone; the file's code nodes stay until its delete-file, which applies and advances.
+  it('delete-file of a path whose FILE a removal took: applied, +1, and its code nodes go', async () => {
+    const fx = await fixture('write seq delete no file');
+    await fx.write(f.TREE);
+    await fx.write(f.writeA(1));
+    await fx.write(removal('a.py'));
+    const owned = async (): Promise<unknown> =>
+      (await fx.raw.roQuery<{ n: number }>("MATCH (n:CPG {file: 'a.py'}) RETURN count(n) AS n"))
+        .data;
+    expect(await owned()).not.toEqual([{ n: 0 }]);
+    const delta = await deltaOf(fx, async () => {
+      expect((await fx.write(f.del('a.py', 2))).applied).toBe(true);
+    });
+    expect(delta).toBe(1);
+    expect(await owned()).toEqual([{ n: 0 }]);
+    expect(inv28Breaches(fx.audit.log)).toEqual([]);
+  });
+
+  it('delete-file of a path the graph never held: applied, and +1 (the conservative advance)', async () => {
+    const fx = await fixture('write seq delete nothing');
+    await fx.write(f.TREE);
+    const delta = await deltaOf(fx, async () => {
+      expect((await fx.write(f.del('never.py', 1))).applied).toBe(true);
+    });
+    expect(delta).toBe(1);
+  });
+
   it('merge-filesystem: +1 per chunk statement; an empty op sends nothing and moves nothing', async () => {
     const fx = await fixture('write seq fs', { chunkRows: 2 });
     const statementsBefore = fx.audit.log.length;
@@ -350,6 +378,36 @@ describe.skipIf(!available)('META_DATA.write_seq: every write path (C-STORE INV-
   });
 });
 
+/** Every META_DATA's write_seq, as rows. */
+async function metaRows(fx: Fixture): Promise<unknown> {
+  return (await fx.raw.roQuery('MATCH (m:META_DATA) RETURN m.write_seq AS s')).data;
+}
+
+// Round two (review): a graph no bootstrap made has no META_DATA. Every write applies as it would and
+// creates none; a merge-singleton, the singleton's own write, creates it with write_seq 1.
+describe.skipIf(!available)(
+  'META_DATA.write_seq on a graph with no META_DATA (C-STORE INV-28)',
+  () => {
+    it('every write path applies and creates no META_DATA', async () => {
+      const fx = await fixture('write seq no meta', { bootstrap: false });
+      await fx.write(f.TREE);
+      expect((await fx.write(f.writeA(1))).applied).toBe(true);
+      expect((await fx.write(f.writeA(2))).notApplied?.reason).toBe('revision-unchanged');
+      expect((await fx.write(markStale(9, 'a.py'))).nodesWritten).toBe(1);
+      expect((await fx.write(f.writeB(1))).applied).toBe(true);
+      expect((await fx.write(f.del('pkg/b.py', 2))).applied).toBe(true);
+      await fx.write(removal('pkg'));
+      expect(await metaRows(fx)).toEqual([]);
+    });
+
+    it('a merge-singleton creates the singleton, its write_seq 1', async () => {
+      const fx = await fixture('write seq no meta singleton', { bootstrap: false });
+      await fx.write({ kind: 'merge-singleton', metadata: { overlays: [] } });
+      expect(await metaRows(fx)).toEqual([{ s: 1 }]);
+    });
+  },
+);
+
 describe.skipIf(!available)('META_DATA.write_seq across bootstrap (C-STORE INV-28)', () => {
   it('a bootstrap of a current graph leaves it', async () => {
     const fx = await fixture('write seq matched');
@@ -371,6 +429,19 @@ describe.skipIf(!available)('META_DATA.write_seq across bootstrap (C-STORE INV-2
     expect(report.schemaVersion.action).toBe('rebuilt');
     expect(await fx.seq()).toBe((before ?? Number.NaN) + 1);
     expect((await fx.store.stats()).nodeCount).toBe(1);
+  });
+
+  // Round two (review): a META_DATA without a schema_version reads as 'created' with no drop; the
+  // MERGE finds it, and the counter it holds is kept, never reset.
+  it('a bootstrap that finds a META_DATA without a schema_version keeps its write_seq', async () => {
+    const graph = await openTestGraph('write seq half meta');
+    onTestFinished(() => graph.close());
+    await graph.client.query('CREATE (:META_DATA {write_seq: 3})');
+    expect((await bootstrapSchema(graph.client)).schemaVersion.action).toBe('created');
+    const rows = (
+      await graph.client.roQuery<{ s: unknown }>('MATCH (m:META_DATA) RETURN m.write_seq AS s')
+    ).data;
+    expect(rows).toEqual([{ s: 3 }]);
   });
 
   it('a rebuild of a graph whose META_DATA has no write_seq starts it at 0', async () => {
