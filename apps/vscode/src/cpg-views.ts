@@ -1,4 +1,4 @@
-// REAL (ND-14 parts 1 and 4): the CPG panel container's views and what a view's page is to plain node.
+// REAL (ND-15 parts 1 and 4): the CPG panel container's views and what a view's page is to plain node.
 // Reserved is a SEAT: rendered, script-free, no behaviour; what lands there next replaces reservedViewHtml.
 
 import type { Disposable } from './contract';
@@ -6,7 +6,7 @@ import type { Disposable } from './contract';
 // The views of the manifest's `viewsContainers.panel` entry `cpg`: the "CPG" tab in VS Code's bottom panel.
 /** Engine Log: the extension's log, streamed (log-view.ts). */
 export const LOG_VIEW = 'cpg.log';
-/** Graph: the one graph surface (controller decision 38, ND-14 part 2). */
+/** Graph: the one graph surface (controller decision 38, ND-15 part 2). */
 export const GRAPH_VIEW = 'cpg.graph';
 /** Reserved: SEAT. */
 export const RESERVED_VIEW = 'cpg.reserved';

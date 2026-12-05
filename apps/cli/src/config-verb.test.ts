@@ -32,6 +32,8 @@ const KEYS = [
   'include',
   'exclude',
   'maxFileSizeBytes',
+  // L2d (controller decision 256): the statement tier's switch, after maxFileSizeBytes.
+  'tiers.cfg',
   'consumers.inspect',
   'consumers.store',
   'consumers.vscode',
@@ -47,6 +49,8 @@ const KEYS = [
   'watch.ceilingMs',
   'watch.bulkThresholdFiles',
   'watch.rescanIntervalMs',
+  // Sprint 89b (controller decision 264): the per-save cascade budget.
+  'watch.cascadeBudgetMs',
   // U6d.2 (controller decision 157b): one key per AnalyzeConfig leaf.
   'analyze.rules.import-cycle.enabled',
   'analyze.rules.import-cycle.severity',
@@ -151,12 +155,20 @@ const plainDefaults = (root: string) => ({
   include: ['**/*'],
   exclude: [...DEFAULT_EXCLUDES],
   maxFileSizeBytes: 2 * 1024 * 1024,
+  tiers: { cfg: true },
   consumers: { inspect: false, store: 'memory', vscode: false },
   store: { host: '127.0.0.1', port: 6382, graph: 'cpg', mode: 'remote' },
   queryTimeoutMs: 30000,
   // Owner decision 3B (2026-11-29): perFileMs 900, was 500.
   resolve: { perFileMs: 900, perSiteMs: 250, python: { sourceRoots: 'auto' } },
-  watch: { trailingMs: 100, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+  // Decision 264: cascadeBudgetMs 1000.
+  watch: {
+    trailingMs: 100,
+    ceilingMs: 500,
+    bulkThresholdFiles: 50,
+    rescanIntervalMs: 300000,
+    cascadeBudgetMs: 1000,
+  },
   // U6d.2: decision 149's proposed defaults (decision 157b), size at info (owner, analyze severity B).
   analyze: {
     rules: {
@@ -568,6 +580,8 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain('consumers.vscode false default built-in');
     // Controller decision 131.
     expect(r.stdout).toContain('resolve.python.sourceRoots "auto" default built-in');
+    // L2d (decision 256): the statement tier is on unless a layer turns it off.
+    expect(r.stdout).toContain('tiers.cfg true default built-in');
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });
@@ -613,6 +627,7 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
             ceilingMs: 500,
             bulkThresholdFiles: 50,
             rescanIntervalMs: 300000,
+            cascadeBudgetMs: 1000,
           },
         },
         session: null,
@@ -636,7 +651,13 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
         exclude: ['**/gen/**'],
         maxFileSizeBytes: 4096,
         store: { ...target, mode: 'remote' },
-        watch: { trailingMs: 7, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+        watch: {
+          trailingMs: 7,
+          ceilingMs: 500,
+          bulkThresholdFiles: 50,
+          rescanIntervalMs: 300000,
+          cascadeBudgetMs: 1000,
+        },
       },
     ]);
     expect(f.verifies).toEqual([
@@ -646,7 +667,13 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
         exclude: ['**/gen/**'],
         maxFileSizeBytes: 4096,
         store: { host: 'fh', port: 7100, graph: 'eg', mode: 'remote' },
-        watch: { trailingMs: 7, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+        watch: {
+          trailingMs: 7,
+          ceilingMs: 500,
+          bulkThresholdFiles: 50,
+          rescanIntervalMs: 300000,
+          cascadeBudgetMs: 1000,
+        },
         strict: true,
       },
     ]);
@@ -703,12 +730,36 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
         exclude: ['**/gen/**'],
         maxFileSizeBytes: 4096,
         store: { host: 'fh', port: 7100, graph: 'fg', mode: 'remote' },
-        watch: { trailingMs: 7, ceilingMs: 500, bulkThresholdFiles: 50, rescanIntervalMs: 300000 },
+        watch: {
+          trailingMs: 7,
+          ceilingMs: 500,
+          bulkThresholdFiles: 50,
+          rescanIntervalMs: 300000,
+          cascadeBudgetMs: 1000,
+        },
       },
     ]);
     expect(f.requests[0]?.session).not.toBeNull();
     expect(f.connects).toEqual([{ host: 'fh', port: 7100, graph: 'fg' }]);
     expect(r.stderr.join('\n')).toMatch(/warning.*languages/);
+  });
+
+  // L2d (controller decision 256): the file's tier switch is shown with its provenance, builds the
+  // engine (EngineConfig.tiers: extraction and the FalkorDB bootstrap read the one value) and travels in
+  // the walk's CpgConfigInput like every other key.
+  it('a file turning the statement tier off: cpg config shows it; the engine and the index get it', async () => {
+    const ws = await tree({ '.git/': '', [FILE]: 'version: 1\ntiers: { cfg: false }\n' });
+    const shown = await cli(['config', ws]);
+    expect(shown.code).toBe(EXIT.OK);
+    expect(shown.stdout).toContain(`tiers.cfg false file ${join(ws, FILE)}`);
+    const f = fakeEngine();
+    const configs: EngineConfig[] = [];
+    const r = await cli(['index', ws], { engine: f.engine, configs });
+    expect(r.code).toBe(EXIT.OK);
+    expect(configs.map((c) => c.tiers)).toEqual([{ cfg: false }]);
+    expect(f.requests.map((q) => q.config)).toEqual([
+      { ...plainDefaults(ws), tiers: { cfg: false } },
+    ]);
   });
 
   it('--config reaches cpg index --dry-run', async () => {

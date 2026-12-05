@@ -627,14 +627,34 @@ const CASES = [
           renameSync(record, aside);
           held = true;
         }
+        // Round two (sprint 89h, both reviews): the plant is 6381's record, so no ambient
+        // CPG_TEST_FALKORDB_PORT may send the suites to another port's instance or record.
+        const { CPG_TEST_FALKORDB_PORT: _ambient, ...env } = PLAIN_ENV;
         const r = sh(ROOT, 'bun', ['run', '--silent', 'test:falkordb'], {
-          env: { ...PLAIN_ENV, CPG_TEST_FALKORDB_REQUIRED: '1' },
+          env: { ...env, CPG_TEST_FALKORDB_REQUIRED: '1' },
         });
         const problem = verdict(r, this);
         if (problem) throw new Error(problem);
       } finally {
         if (held) renameSync(aside, record);
       }
+    },
+  },
+  {
+    // Sprint 89h (owner decision 268): CPG_TEST_FALKORDB_PORT picks the harness port from a closed
+    // list (6381 unset; 6383, 6384, 6385). The plant is the owner's port, 6379: the store's test
+    // support refuses it when it loads, so every integration suite fails before anything is
+    // dialled, naming the variable and its value. A suite that skipped or passed went around the
+    // support: the gate missing. No FalkorDB is dialled and no record is read.
+    name: 'test:falkordb with CPG_TEST_FALKORDB_PORT=6379 refuses every suite at load',
+    expectOutput: /CPG_TEST_FALKORDB_PORT="6379" is not a harness port/,
+    forbidOutput: /\d+ (skipped|passed)/,
+    run() {
+      const r = sh(ROOT, 'bun', ['run', '--silent', 'test:falkordb'], {
+        env: { ...PLAIN_ENV, CPG_TEST_FALKORDB_PORT: '6379' },
+      });
+      const problem = verdict(r, this);
+      if (problem) throw new Error(problem);
     },
   },
   {
@@ -759,8 +779,20 @@ const CASES = [
         const bare = `${dir}/origin.git`;
         const clone = `${dir}/clone`;
         must(sh(dir, 'git', ['init', '-q', '--bare', bare]), 'init bare');
-        must(git(['push', '-q', bare, `${sha}:refs/heads/probe`]), 'push to throwaway origin');
-        must(sh(dir, 'git', ['clone', '-q', '-b', 'probe', bare, clone]), 'clone');
+        // The origin must hold still while it is cloned and removed. After a push, receive-pack
+        // runs automatic maintenance (receive.autogc) in the background. On CI's git 2.56.1 it was
+        // writing a commit-graph into the origin's objects/info while the clone below hardlinked
+        // that directory file by file, and the clone died "hardlink different from source" (a
+        // check git has made since 2.45.1; run 47417220731 attempt 1). Turn it off for this
+        // origin, and clone through the pack protocol (--no-local), which copies no object file.
+        must(sh(bare, 'git', ['config', 'receive.autogc', 'false']), 'disable auto maintenance');
+        // Only the clone's hook is under test: this tree's own hooks (installed locally, never in
+        // CI) do not run for the push that builds the origin.
+        must(
+          git(['push', '-q', '--no-verify', bare, `${sha}:refs/heads/probe`]),
+          'push to throwaway origin',
+        );
+        must(sh(dir, 'git', ['clone', '-q', '--no-local', '-b', 'probe', bare, clone]), 'clone');
         // The clone is HEAD. Overlay the worktree hook, lockfile, and check runner so the
         // installed tree matches the bun commands this file tests, then install from bun.lock.
         for (const rel of ['lefthook.yml', 'package.json', 'bun.lock', 'tools/check.mjs'])

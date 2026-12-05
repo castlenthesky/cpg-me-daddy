@@ -7,6 +7,8 @@
 
 import { makeNodeId, makeSymbolFqn, MODULE_SCOPE, type SourceRange } from '@cpg/model';
 import type { ElementBuilder } from './builder';
+import { emitMethodTier, nodeKey } from './cfg/emit';
+import type { StatementHook } from './cfg/types';
 import type {
   CallInfo,
   ClassScope,
@@ -25,6 +27,8 @@ import type { ReExport } from './digest';
 export interface Binding {
   readonly name: string;
   readonly id: string;
+  /** A TS let or var MEMBER: no REACHING_DEF source (decision 224(c)). */
+  readonly reassignable?: true;
 }
 
 /** What Pass A declared for one container child: its reading, its id and id scope, a METHOD's PARAMs. */
@@ -33,6 +37,8 @@ export interface Declared {
   readonly id: string;
   readonly scope: readonly [string, ...string[]];
   readonly params: readonly Binding[];
+  /** A METHOD's repeat ordinal, the one its id carries (`METHOD:K.m:1` has 1); absent for the first. */
+  readonly repeat?: number;
 }
 
 /**
@@ -60,6 +66,14 @@ export interface PassBInput {
    * walkFile is the only caller and never asks an ERROR root.
    */
   readonly importFallbacks: readonly ImportFallback[];
+  /**
+   * The file's `adapter.exportedNames(root)` (controller decision 203): a MODULE-level import
+   * binding whose `local` is one of them is exported, as Pass A's declarations are; absent means
+   * none.
+   */
+  readonly exportedNames?: ReadonlySet<string>;
+  /** The grammar's statement reader (CPG layers phase 2); absent: no statement tier is written. */
+  readonly statements?: StatementHook;
 }
 
 /**
@@ -175,8 +189,8 @@ const position = (node: SyntaxNode) => ({
 
 /**
  * Runs only when Pass A finished the whole file (I21): walkFile does not call it after a budget hit, so a
- * truncated file has no CALL, no Pass B edge and no ref site. Pass B does not count toward
- * `astNodesVisited` or the budget (they stay Pass A's container children, as walk.ts states).
+ * truncated file has no CALL, no Pass B edge, no ref site and no statement tier. Pass B does not
+ * count toward `astNodesVisited` or the budget (they stay Pass A's container children, as walk.ts states).
  *
  * Regions and ordinals (controller decision 92, the schema's ordinal_rule): a CALL's region is its
  * enclosing METHOD, or `$root` when no METHOD encloses it. Every CALL in the region counts, in pre-order
@@ -192,16 +206,28 @@ const position = (node: SyntaxNode) => ({
  *   MEMBER initializers (module- or class-level); and the decorators of every declaration at module or
  *   class level. An ERROR node is not descended anywhere (decision 95). Parameters'
  *   defaults, annotations and class bases are not walked in v1.
- * - a decorator CALL's walk continues into its arguments only (python.ts); any other CALL's into all
- *   its named children.
+ * - a declaration's decorators (controller decision 224): for each declared child (TYPE_DECL, METHOD
+ *   or MEMBER), before anything else of it (a MEMBER's initializer, a TYPE_DECL's base sites, a
+ *   METHOD's body), each node of `info.decorators` when a TYPE_DECL's info sets it, else each direct
+ *   named child of the child's node, whose verdict is a CALL of kind `decorator` is visited in a
+ *   `$root` region of its container, in order (Python's MEMBER statements hold none; a TypeScript
+ *   class field's do). A statement whose MemberInfo sets `moreNames` is one Pass B input per name, so
+ *   an adapter gives such a statement no decorator child (Python's assignment and TypeScript's
+ *   variable statement hold none).
+ * - a decorator CALL's walk continues into its arguments only (python.ts); any other CALL's into its
+ *   `walkInto` when set (controller decision 224: TypeScript's `await` CALL), else into all its
+ *   named children.
  *
  * Each CALL (adapter.classifyExpression's CallInfo): a NodeElement, tier `structural`, range the
- * classified node's (the `call`, or the whole `decorator` including `@`), no nameRange, properties
- * `{ callee_name: calleeName, receiver_text?: receiverText, args_count: args.length, kind, status:
- * 'ready' }`; then an IN_SCOPE edge CALL -> its region's METHOD or the MODULE.
+ * classified node's (the `call`, the whole `decorator` including `@`, the whole `await_expression`
+ * including `await`), no nameRange, properties `{ callee_name: calleeName, receiver_text?:
+ * receiverText, args_count: args.length, kind, status: 'ready' }`; then an IN_SCOPE edge CALL -> its
+ * region's METHOD or the MODULE.
  *
- * CALLS (I11), only for a CallInfo with no receiverText whose call site is not `boundLocally` (below;
- * controller decision 150: a locally bound name gets no CALLS and no builtin SYMBOL from here):
+ * CALLS (I11), only when `adapter.writesCallEdges` is not false (controller decision 224: TypeScript
+ * writes none, every call site is the resolver's) and only for a CallInfo with no receiverText whose
+ * call site is not `boundLocally` (below; controller decision 150: a locally bound name gets no CALLS
+ * and no builtin SYMBOL from here):
  * - the name of a top-level METHOD or TYPE_DECL of this file (anywhere in the file: forward references
  *   included): CALLS `{ status: 'resolved' }` to that declaration's SYMBOL (`` `path`/name(). ``, or
  *   `` `path`/Name# `` for a class, ladder rung 08);
@@ -224,7 +250,10 @@ const position = (node: SyntaxNode) => ({
  *   will not resolve); `computedReceiver: true` when the CallInfo has `receiverText` and no
  *   `receiverNode` (an attribute of an expression that is not a name chain, decision 147a);
  *   `boundLocally: true` when it has no `receiverText`, exactly one name part N, and N is bound
- *   locally in the region's frames (below, decision 147b); each property absent otherwise;
+ *   locally in the region's frames (below, decision 147b); when `adapter.boundLocallyByFirstPart`
+ *   is set (controller decision 234: TypeScript's), instead when it is not `computedReceiver` and its
+ *   FIRST name part is bound locally there (`ns.f()`, `a.b.c()`; `this` and `super` never are);
+ *   each property absent otherwise;
  * - when `receiverNode` is set, a `receiver` and a `receiver-type` site: nodeId the CALL's id,
  *   position the start of receiverNode, nameParts the call's minus its last segment, `declined:
  *   'receiver-unknown'` (v1 answers none, so the gap is counted);
@@ -232,7 +261,8 @@ const position = (node: SyntaxNode) => ({
  *   `info.bases`: id `<TYPE_DECL id>#base<k>` (k its 0-based index), nodeId the TYPE_DECL's id,
  *   scope `containerId` when the class's own container is `TYPE_DECL` (a class declared in a class
  *   body) else `$root`, position the start of `base.nameNode`, nameParts `base.nameParts`; no
- *   `declined`, no `importBinding`. For each base with `builtin`, also mint the SYMBOL
+ *   `declined`, no `importBinding`, no `boundLocally` (a declared class sits in a MODULE or a class
+ *   body, never in a function or block scope; decision 234). For each base with `builtin`, also mint the SYMBOL
  *   `makeSymbolFqn({ form: 'external', ...base.builtin })` (origin `builtin`, language
  *   `adapter.language`, properties `{ kind: 'class', scheme: base.builtin.scheme, package:
  *   base.builtin.package }`, kept once by the builder) with no edge (the resolve pass writes
@@ -269,13 +299,21 @@ const position = (node: SyntaxNode) => ({
  *   set of its frame, so the search goes on outward).
  *
  * REACHING_DEF (archive resolveArg; "last match wins"): for each arg with an `identifier`, unless the
- * region's `adapter.localBindings` (of the METHOD body; in `$root`, of the statement or the initializer)
- * names it: from the region METHOD's PARAM of that name; else from the LAST module-level MEMBER of that
- * name declared before the region (the METHOD, or the `$root` statement); else nothing. Properties
+ * region's shadow set names it (`adapter.localBindings` of the METHOD body plus that METHOD info's
+ * `bindsOutsideBody`, controller decision 224(c); in `$root`, of the statement or the initializer):
+ * from the region METHOD's PARAM of that name; else from the LAST module-level MEMBER of that name
+ * declared before the region (the METHOD, or the `$root` statement), unless that MEMBER's info is
+ * `reassignable` (decision 224(c): then nothing, never an earlier MEMBER); else nothing. Properties
  * `{ variable }`; one edge per (source, CALL, variable).
+ *
+ * Statement tier (CPG layers phase 2, cfg/emit.ts): with `statements`, right after a declared
+ * METHOD's body is visited, `emitMethodTier` writes that METHOD's tier, given its id, id scope, range
+ * (its container child's, decorators included) and `repeat` as its ordinal, the file's CALL and IMPORT
+ * ids so far (by `nodeKey` of the node each classified) and Pass B's own per-scope ordinal counts.
  */
 export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly ReExport[] {
-  const { request, adapter, moduleId, children, importFallbacks } = input;
+  const { request, adapter, moduleId, children, importFallbacks, exportedNames, statements } =
+    input;
   const { path, revision_id } = request;
 
   const targets = new Map<string, string>();
@@ -288,6 +326,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   }
 
   const ordinals = new Map<string, number>();
+  /** Each CALL's and IMPORT's id, by `nodeKey` of the node it classified: the statement tier's. */
+  const ids = new Map<string, string>();
   const reexports: ReExport[] = [];
   const typeCheckingBlocks = adapter.typeCheckingBlocks?.(request.root) ?? [];
   const inTypeChecking = (node: SyntaxNode): boolean =>
@@ -295,6 +335,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
     );
   const mainBlocks = adapter.mainBlocks?.(request.root) ?? [];
+  const dottedBound = adapter.dottedFirstPartBound?.(request.root);
   const inMain = (node: SyntaxNode): boolean =>
     mainBlocks.some(
       (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
@@ -337,14 +378,18 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   ordinal counted per scope in pre-order exactly as a CALL's (decision 92), a count of its own
    *   (an IMPORT and a CALL of one region each start at 0);
    * - a NodeElement, tier `structural`, range the statement's, no nameRange, properties
-   *   `{ source_text: sourceText, imported_names: importedNames, alias?, is_type_only, status:
-   *   'ready' }` (alias only when the ImportInfo has one), `is_type_only` true when `typeOnly` is or
+   *   `{ source_text: sourceText, imported_names: importedNames, bound_names, bound_imports, alias?,
+   *   is_type_only, status: 'ready' }` (alias only when the ImportInfo has one), `is_type_only` true when `typeOnly` is or
    *   when one of `adapter.typeCheckingBlocks(request.root)` (asked once per file) holds the
    *   statement: `block.startIndex <= node.startIndex` and `node.endIndex <= block.endIndex`
    *   (controller decision 152); and `is_main_only: true` when one of `adapter.mainBlocks(request.root)`
    *   (asked once per file) holds the statement by the same test (controller decision 164b), absent
    *   otherwise; and `import_fallback: true` after it when one of its bindings is a fallback (below),
    *   absent otherwise (controller decision 166);
+   * - bound_names and bound_imports (controller decision 270, C-EXTRACT I26): entry k is binding k's
+   *   `binding.local`, and its `binding.imported` or `''` for a whole-module binding, in
+   *   `info.bindings` order, which is the ref sites' order below (`<IMPORT id>#k`); both are written
+   *   on every IMPORT, `[]` with no binding;
    * - then a DECLARES edge to it from its lexical container: the region's METHOD for a METHOD body,
    *   else the MODULE or TYPE_DECL that Pass A visited the statement in (a compound statement is not
    *   a scope, so an import in a class-level `if` is the class's);
@@ -356,13 +401,15 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   decision 166) has this statement as its `statement` (same type, startIndex and endIndex) and
    *   the binding's `local` among its `names`;
    * - a binding of an IMPORT that the MODULE DECLARES (module level, compound blocks included) whose
-   *   `exported` is true is a re-export: its binding joins the file's interfaceHash (decision 94).
+   *   `exported` is true or whose `local` is in `exportedNames` (controller decision 203) is a
+   *   re-export: its binding joins the file's interfaceHash (decision 94).
    */
   function emitImport(node: SyntaxNode, info: ImportInfo, region: Region): void {
     const base = makeNodeId({ form: 'scoped', path, kind: 'IMPORT', scope: region.scope });
     const ordinal = ordinals.get(base) ?? 0;
     ordinals.set(base, ordinal + 1);
     const id = makeNodeId({ form: 'scoped', path, kind: 'IMPORT', scope: region.scope, ordinal });
+    ids.set(nodeKey(node), id);
     const fallbackBinding = (local: string): boolean =>
       isImportFallback(importFallbacks, node, local);
 
@@ -376,6 +423,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       properties: {
         source_text: info.sourceText,
         imported_names: info.importedNames,
+        bound_names: info.bindings.map((entry) => entry.binding.local),
+        bound_imports: info.bindings.map((entry) => entry.binding.imported ?? ''),
         ...(info.alias !== undefined ? { alias: info.alias } : {}),
         is_type_only: info.typeOnly || inTypeChecking(node),
         ...(inMain(node) ? { is_main_only: true } : {}),
@@ -403,8 +452,12 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         nameParts: entry.nameParts,
         importBinding: entry.binding,
         ...(fallbackBinding(entry.binding.local) ? { importFallback: true } : {}),
+        ...(entry.aliased === true ? { aliased: true } : {}),
       });
-      if (region.lexicalContainer.label === 'MODULE' && entry.exported) {
+      if (
+        region.lexicalContainer.label === 'MODULE' &&
+        (entry.exported || exportedNames?.has(entry.binding.local) === true)
+      ) {
         reexports.push(entry.binding);
       }
     }
@@ -433,6 +486,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     const ordinal = ordinals.get(base) ?? 0;
     ordinals.set(base, ordinal + 1);
     const id = makeNodeId({ form: 'scoped', path, kind: 'CALL', scope: region.scope, ordinal });
+    ids.set(nodeKey(node), id);
     const callRef = { by: 'id', label: 'CALL', key: id } as const;
 
     builder.addNode({
@@ -459,12 +513,31 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
 
     const computedReceiver = info.receiverText !== undefined && info.receiverNode === undefined;
     const onlyName = info.nameParts.length === 1 ? info.nameParts[0] : undefined;
+    const candidate =
+      adapter.boundLocallyByFirstPart === true
+        ? computedReceiver
+          ? undefined
+          : info.nameParts[0]
+        : info.receiverText === undefined
+          ? onlyName
+          : undefined;
+    const firstPart = info.nameParts[0];
+    const dottedLocally =
+      dottedBound !== undefined &&
+      !computedReceiver &&
+      info.nameParts.length >= 2 &&
+      firstPart !== undefined &&
+      info.nameNode !== undefined &&
+      dottedBound(info.nameNode, firstPart);
     const boundLocally =
-      info.receiverText === undefined &&
-      onlyName !== undefined &&
-      isBoundLocally(region.frames, onlyName);
+      dottedLocally ||
+      (candidate !== undefined &&
+        (adapter.boundLocallyByFirstPart !== true ||
+          (candidate !== 'this' && candidate !== 'super')) &&
+        isBoundLocally(region.frames, candidate));
 
-    const target = boundLocally ? undefined : callsTarget(info);
+    const target =
+      boundLocally || adapter.writesCallEdges === false ? undefined : callsTarget(info);
     if (target !== undefined) {
       builder.addEdge({
         type: 'CALLS',
@@ -506,7 +579,13 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const param = region.params.find((b) => b.name === identifier);
       const member = region.members.findLast((b) => b.name === identifier);
       const source = param ?? member;
-      if (source === undefined || reached.has(`${source.id} ${identifier}`)) continue;
+      if (
+        source === undefined ||
+        source.reassignable === true ||
+        reached.has(`${source.id} ${identifier}`)
+      ) {
+        continue;
+      }
       reached.add(`${source.id} ${identifier}`);
       builder.addEdge({
         type: 'REACHING_DEF',
@@ -545,7 +624,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (verdict?.emits === 'CALL') {
       emitCall(node, verdict, region);
       const next =
-        verdict.kind === 'decorator' ? verdict.args.map((a) => a.node) : node.namedChildren;
+        verdict.kind === 'decorator'
+          ? verdict.args.map((a) => a.node)
+          : (verdict.walkInto ?? node.namedChildren);
       for (const child of next) visit(child, region);
       return;
     }
@@ -609,18 +690,28 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       continue;
     }
     const { info } = declared;
-    if (info.declares === 'MEMBER') {
-      if (info.value !== undefined) {
-        visit(info.value, inRoot(info.value, container, containerId, node));
-      }
-      if (container === 'MODULE') members.push({ name: info.name, id: declared.id });
-      continue;
-    }
-    for (const part of node.namedChildren) {
+    const decoratorNodes =
+      info.declares === 'TYPE_DECL' && info.decorators !== undefined
+        ? info.decorators
+        : node.namedChildren;
+    for (const part of decoratorNodes) {
       const verdict = adapter.classifyExpression?.(part);
       if (verdict?.emits === 'CALL' && verdict.kind === 'decorator') {
         visit(part, inRoot(undefined, container, containerId, node));
       }
+    }
+    if (info.declares === 'MEMBER') {
+      if (info.value !== undefined) {
+        visit(info.value, inRoot(info.value, container, containerId, node));
+      }
+      if (container === 'MODULE') {
+        members.push(
+          info.reassignable === true
+            ? { name: info.name, id: declared.id, reassignable: true }
+            : { name: info.name, id: declared.id },
+        );
+      }
+      continue;
     }
     if (info.declares === 'TYPE_DECL') {
       const opened = adapter.classScope?.(node);
@@ -644,6 +735,11 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           scope: baseScope,
           position: position(base.nameNode),
           nameParts: base.nameParts,
+          ...(dottedBound !== undefined &&
+          base.nameParts.length >= 2 &&
+          dottedBound(base.nameNode, base.nameParts[0] ?? '')
+            ? { boundLocally: true }
+            : {}),
         });
         if (base.builtin !== undefined) {
           builder.addSymbol({
@@ -669,9 +765,23 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         lexicalContainer: { label: 'METHOD', id: declared.id },
         params: declared.params,
         members,
-        shadow: shadowOf(info.body),
+        shadow: new Set([...shadowOf(info.body), ...(info.bindsOutsideBody ?? [])]),
         frames,
       });
+      if (statements !== undefined) {
+        const { id, repeat } = declared;
+        const method = {
+          id,
+          scope: declared.scope,
+          range: nodeRange(node),
+          ...(repeat !== undefined ? { ordinal: repeat } : {}),
+        };
+        emitMethodTier(
+          { path, revision_id, method, body: info.body, ids, ordinals },
+          statements,
+          builder,
+        );
+      }
     }
   }
 

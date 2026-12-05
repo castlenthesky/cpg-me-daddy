@@ -8,6 +8,7 @@ export {
   defineCpgFalkorConfig,
   TEST_HARNESS_GRAPH_PREFIX,
   TEST_HARNESS_PORT,
+  TEST_HARNESS_PORTS,
 } from './falkordb.config';
 export { assertNotTestHarness, openCpgStore } from './open';
 export { toStoreError } from './timeout';

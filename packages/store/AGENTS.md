@@ -21,5 +21,6 @@ Layout and rules: `docs/outline/03-architecture.md` §2 and §12. Root `AGENTS.m
   target); a row it cannot place is SCHEMA_INVALID, never dropped. Its doc in `src/falkor/types.ts` is the contract.
 - FalkorStore is the GraphStore half only: its GraphSink half is `packages/engine/src/falkor-sink.ts`, because
   `@cpg/sink` depends on this package (a sink import here would be a cycle).
-- `test/support/` holds the FalkorDB integration harness (refuses any instance but cpg-test on 6381) and the
-  shared contract suites. Never connect to 6379.
+- `test/support/` holds the FalkorDB integration harness (refuses any instance but the harness on the port
+  `CPG_TEST_FALKORDB_PORT` picks: 6381 unset, or 6383, 6384, 6385, one per lane; any other value fails every suite
+  at import) and the shared contract suites. Never connect to 6379.

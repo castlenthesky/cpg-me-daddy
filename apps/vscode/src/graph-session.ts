@@ -54,7 +54,7 @@ export interface GraphSessionOptions {
   readonly fileSystem: WorkspaceFileSystem;
   readonly opener: SourceOpener;
   readonly theme: ThemeSnapshot;
-  /** Makes a panel, or asks VS Code for the graph view (GraphPanelOptions.create, ND-14). */
+  /** Makes a panel, or asks VS Code for the graph view (GraphPanelOptions.create, ND-15). */
   readonly createPanel: () => PanelSurface | Promise<PanelSurface>;
   /** Where the page bundle is. */
   readonly pageDirectory: string;
@@ -395,6 +395,7 @@ export class GraphSession {
       const engine = this.options.createEngine({
         version: this.options.version,
         consumers: config.consumers,
+        tiers: config.tiers,
         ...(config.consumers.store === 'falkor'
           ? { store: { mode: config.store.mode, queryTimeoutMs: config.queryTimeoutMs } }
           : {}),
@@ -418,6 +419,7 @@ export class GraphSession {
             trailingMs: config.watch.trailingMs,
             ceilingMs: config.watch.ceilingMs,
             rescanIntervalMs: config.watch.rescanIntervalMs,
+            cascadeBudgetMs: config.watch.cascadeBudgetMs,
           },
           session,
           rescan: {

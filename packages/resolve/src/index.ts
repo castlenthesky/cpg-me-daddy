@@ -10,6 +10,16 @@ export { createDefinitionLookup } from './lookup';
 export { NullResolver } from './null';
 export { PythonPathResolver } from './python-path';
 export type { PythonPathOptions } from './python-path';
+export { TsPathResolver } from './ts-path';
+export type {
+  JsonValue,
+  PackageJsonFields,
+  TsConfigSettings,
+  TsConfigUnknown,
+  TsPathOptions,
+  TsPathsSetting,
+  TsProjectConfig,
+} from './ts-project';
 export { BasedpyrightResolver } from './basedpyright';
 export type { BasedpyrightOptions } from './basedpyright';
 export { unresolved } from './resolution';

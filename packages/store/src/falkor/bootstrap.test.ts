@@ -21,6 +21,8 @@ interface ConstraintRow {
 }
 interface MetaRow {
   schema_version: number | null;
+  /** L2d (decision 256): the optional tiers the graph holds; absent or null on a pre-L2d graph. */
+  tiers?: readonly string[] | null;
 }
 interface State {
   indexRows: IndexRow[];
@@ -104,7 +106,13 @@ function fakeClient(state: State, fake: FakeOptions = {}) {
       failIf(cypher);
       if (cypher.startsWith('MERGE (m:META_DATA)') && state.metaRows.length === 0) {
         const version = params?.version;
-        state.metaRows = [{ schema_version: typeof version === 'number' ? version : null }];
+        const tiers = params?.tiers;
+        state.metaRows = [
+          {
+            schema_version: typeof version === 'number' ? version : null,
+            ...(Array.isArray(tiers) ? { tiers: tiers.map(String) } : {}),
+          },
+        ];
       }
       if (cypher.startsWith('CREATE INDEX')) {
         const match = /^CREATE INDEX FOR \(n:(\w+)\) ON \(n\.(\w+)\)$/.exec(cypher);
@@ -184,11 +192,18 @@ function freshState(): State {
   return { indexRows: [], constraintRows: [], metaRows: [] };
 }
 
-function bootstrappedState(version: number = CPG_SCHEMA.version): State {
+/**
+ * L2d (decision 256): a bootstrapped graph records its tiers; by default the tier on, ['cfg']. `{}` is
+ * a graph with no record (any pre-L2d one).
+ */
+function bootstrappedState(
+  version: number = CPG_SCHEMA.version,
+  record: { readonly tiers?: readonly string[] | null } = { tiers: ['cfg'] },
+): State {
   return {
     indexRows: bootstrappedIndexRows(),
     constraintRows: [operationalConstraint()],
-    metaRows: [{ schema_version: version }],
+    metaRows: [{ schema_version: version, ...record }],
   };
 }
 
@@ -400,19 +415,35 @@ describe('bootstrapSchema: META_DATA.schema_version', () => {
       true,
       true,
     ]);
-    expect(state.metaRows).toEqual([{ schema_version: CPG_SCHEMA.version }]);
+    expect(state.metaRows).toEqual([{ schema_version: CPG_SCHEMA.version, tiers: ['cfg'] }]);
   });
 
   // Controller decision 193 (4) (BMO-156 78b): a graph a pre-78b engine wrote at schema_version 3 is
-  // dropped and rebuilt at 4 on open (it holds no nested METHOD or TYPE_DECL), never read as current.
-  it('a graph written at schema_version 3 is dropped and rebuilt at 4 (decision 193 (4))', async () => {
-    const state = bootstrappedState(3);
-    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
-    const report = await bootstrapSchema(client, { sleep });
-    expect(report.schemaVersion).toEqual({ expected: 4, found: 3, action: 'rebuilt' });
-    expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
-    expect(state.metaRows).toEqual([{ schema_version: 4 }]);
-  });
+  // dropped and rebuilt on open (it holds no nested METHOD or TYPE_DECL), never read as current. Decision
+  // 220 (CPG layers phase 1) admits the statement tier at version 5, so a version-4 graph is rebuilt too.
+  // L2c (controller decision 242): version 6, the extractor writes the tier, so a version-5 graph (no
+  // tier) is rebuilt rather than mixing files with and without it. L3: version 7, the extractor writes
+  // CDG, so a version-6 graph (no CDG) is rebuilt by the same rule. L3c (controller decision 270):
+  // version 8, every IMPORT carries bound_names and bound_imports, so a version-7 graph is rebuilt too.
+  // Sprint 89c (controller decisions 272, 273): the next version, every TYPE_DECL carries base_names
+  // and bases_complete, so a version-8 graph is rebuilt too. The current version is CPG_SCHEMA's (its
+  // literal lives in schema.test alone, so a concurrent bump merges without touching this file).
+  it.each([3, 4, 5, 6, 7, 8])(
+    'a graph written at schema_version %i is dropped and rebuilt at the current version (decisions 193 (4), 220, 242, 270, 272)',
+    async (found) => {
+      expect(found).toBeLessThan(CPG_SCHEMA.version);
+      const state = bootstrappedState(found);
+      const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+      const report = await bootstrapSchema(client, { sleep });
+      expect(report.schemaVersion).toEqual({
+        expected: CPG_SCHEMA.version,
+        found,
+        action: 'rebuilt',
+      });
+      expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
+      expect(state.metaRows).toEqual([{ schema_version: CPG_SCHEMA.version, tiers: ['cfg'] }]);
+    },
+  );
 
   it('a newer recorded version is a mismatch too (rebuild, never a silent downgrade)', async () => {
     const { client, calls, sleep } = fakeClient(bootstrappedState(CPG_SCHEMA.version + 1), {
@@ -421,6 +452,126 @@ describe('bootstrapSchema: META_DATA.schema_version', () => {
     const report = await bootstrapSchema(client, { sleep });
     expect(report.schemaVersion.action).toBe('rebuilt');
     expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
+  });
+});
+
+// L2d (controller decision 256): META_DATA.tiers records the optional tiers the graph holds, sorted
+// (['cfg'] with the statement tier, [] without); BootstrapOptions.tiers names the writer's, default
+// ['cfg'] (C-EXTRACT: an absent tiers.cfg is the tier on). Read in the one META_DATA read with the
+// version; a record that differs, or none on a graph that has META_DATA (every pre-L2d graph), drops
+// and rebuilds exactly as a version change does, so no graph mixes files with and without a tier.
+// BootstrapReport.tiers: expected (the writer's, sorted) and found (the record; undefined when none).
+const metaWrite = (calls: readonly Call[]) =>
+  calls.filter((c) => c.kind === 'query' && c.cypher.startsWith('MERGE (m:META_DATA)'));
+const metaReads = (calls: readonly Call[]) =>
+  calls.filter((c) => c.kind === 'roQuery' && c.cypher.includes('META_DATA'));
+
+describe('bootstrapSchema: META_DATA.tiers (L2d, decision 256)', () => {
+  it.each([
+    ['by default, the tier on', undefined, ['cfg']],
+    ['tiers cfg', ['cfg'], ['cfg']],
+    ['no optional tier', [], []],
+  ] as const)(
+    'a fresh graph records its tiers as a parameter: %s',
+    async (_name, tiers, recorded) => {
+      const state = freshState();
+      const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+      const report = await bootstrapSchema(client, {
+        sleep,
+        ...(tiers === undefined ? {} : { tiers }),
+      });
+      expect(report.schemaVersion.action).toBe('created');
+      expect(report.tiers).toEqual({ expected: recorded, found: undefined });
+      const [meta] = metaWrite(calls);
+      expect(meta?.kind === 'query' ? meta.params?.tiers : 'no META_DATA write').toEqual(recorded);
+      expect(state.metaRows).toEqual([{ schema_version: CPG_SCHEMA.version, tiers: recorded }]);
+    },
+  );
+
+  it.each([
+    ['the tier on', ['cfg']],
+    ['no optional tier', []],
+  ] as const)('the same tiers (%s) match: nothing dropped or written', async (_name, tiers) => {
+    const { client, calls, sleep } = fakeClient(bootstrappedState(CPG_SCHEMA.version, { tiers }));
+    const report = await bootstrapSchema(client, { sleep, tiers });
+    expect(report.schemaVersion.action).toBe('matched');
+    expect(report.tiers).toEqual({ expected: tiers, found: tiers });
+    expect(writes(calls)).toEqual([]);
+    expect(calls.some((c) => c.kind === 'dropGraph')).toBe(false);
+    expect(metaReads(calls)).toHaveLength(1);
+  });
+
+  const RECORDS: readonly (readonly [
+    string,
+    { readonly tiers?: readonly string[] | null },
+    readonly string[],
+  ])[] = [
+    ['the tier on, the writer without it', { tiers: ['cfg'] }, []],
+    ['no optional tier, the writer with the tier', { tiers: [] }, ['cfg']],
+    ['an L2c graph, no record, the writer with the tier', {}, ['cfg']],
+    ['an L2c graph, no record, the writer without the tier', {}, []],
+    ['a null record', { tiers: null }, ['cfg']],
+    // Round two (Opus review D3): a record that agrees on cfg but holds another tier still differs.
+    ['another tier beside cfg, the writer with cfg only', { tiers: ['cfg', 'x'] }, ['cfg']],
+  ];
+  it.each(RECORDS)(
+    'different tiers (%s) drop and rebuild at the current version',
+    async (_name, record, tiers) => {
+      const found = record.tiers ?? undefined;
+      const state = bootstrappedState(CPG_SCHEMA.version, record);
+      const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+      const report = await bootstrapSchema(client, { sleep, tiers });
+      expect(report.schemaVersion).toEqual({
+        expected: CPG_SCHEMA.version,
+        found: CPG_SCHEMA.version,
+        action: 'rebuilt',
+      });
+      expect(report.tiers).toEqual({ expected: tiers, found });
+      expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
+      expect(report.indexesCreated).toEqual(ALL_INDEXES);
+      expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+      const drop = at(calls, (c) => c.kind === 'dropGraph');
+      const meta = at(
+        calls,
+        (c) => c.kind === 'query' && c.cypher.startsWith('MERGE (m:META_DATA)'),
+      );
+      expect(drop < meta).toBe(true);
+      expect(state.metaRows).toEqual([{ schema_version: CPG_SCHEMA.version, tiers }]);
+      expect(metaReads(calls)).toHaveLength(1);
+    },
+  );
+
+  it('the record is sorted, so the order a writer names its tiers in never rebuilds', async () => {
+    const fresh = freshState();
+    const created = fakeClient(fresh, { seededStatus: 'OPERATIONAL' });
+    await bootstrapSchema(created.client, { sleep: created.sleep, tiers: ['x', 'cfg'] });
+    expect(fresh.metaRows).toEqual([{ schema_version: CPG_SCHEMA.version, tiers: ['cfg', 'x'] }]);
+    const again = fakeClient(bootstrappedState(CPG_SCHEMA.version, { tiers: ['cfg', 'x'] }));
+    const report = await bootstrapSchema(again.client, { sleep: again.sleep, tiers: ['x', 'cfg'] });
+    expect(report.schemaVersion.action).toBe('matched');
+    expect(report.tiers).toEqual({ expected: ['cfg', 'x'], found: ['cfg', 'x'] });
+  });
+
+  // Post-implementation (L2d sabotage gap, bootstrap #3): the record and the writer's tiers are compared
+  // as sorted sets (controller decision 256: rebuild when the sorted tiers differ), so a record holding
+  // the writer's tiers in another order, one this bootstrap never writes since it sorts, still matches.
+  it('a record holding the same tiers in another order matches: nothing dropped or written', async () => {
+    const state = bootstrappedState(CPG_SCHEMA.version, { tiers: ['x', 'cfg'] });
+    const { client, calls, sleep } = fakeClient(state);
+    const report = await bootstrapSchema(client, { sleep, tiers: ['cfg', 'x'] });
+    expect(report.schemaVersion.action).toBe('matched');
+    expect(writes(calls)).toEqual([]);
+    expect(calls.some((c) => c.kind === 'dropGraph')).toBe(false);
+  });
+
+  it('a version change still rebuilds when the tiers agree, and records the tiers', async () => {
+    const state = bootstrappedState(CPG_SCHEMA.version - 1);
+    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+    const report = await bootstrapSchema(client, { sleep });
+    expect(report.schemaVersion.action).toBe('rebuilt');
+    expect(report.tiers).toEqual({ expected: ['cfg'], found: ['cfg'] });
+    expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
+    expect(state.metaRows).toEqual([{ schema_version: CPG_SCHEMA.version, tiers: ['cfg'] }]);
   });
 });
 

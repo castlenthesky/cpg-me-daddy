@@ -65,7 +65,45 @@ const SYMBOL_FROM = [...DEFINES_FROM, ...CALL_FROM];
 // BMO-134: an IMPORT, and the DECLARES to it, come from the three import statements (python.ts).
 const IMPORT_FROM = ['import_statement', 'import_from_statement', 'future_import_statement'];
 
-// One row per label and edge type: 14 + 15 (I13).
+// The statement tier (decision 220) is Python's from CPG layers phase 2 (controller decision 221);
+// L2c (decision 231) emits it. Each label comes from the node types python.ts's statement reader reads
+// as that label (in its switch's order, elif and except and finally and case clauses after their
+// statement); METHOD_RETURN, CFG and CONTAINS from each walked METHOD's definition; HAS_CALL from the
+// `call` it ends at (a decorator in a body is a nested def's, which has no CALL: decision 235.2).
+const STATEMENT_FROM = [
+  'expression_statement',
+  'pass_statement',
+  'delete_statement',
+  'assert_statement',
+  'global_statement',
+  'nonlocal_statement',
+  'function_definition',
+  'class_definition',
+  'decorated_definition',
+  'type_alias_statement',
+  'print_statement',
+  'exec_statement',
+];
+const CONTROL_FROM = [
+  'raise_statement',
+  'break_statement',
+  'continue_statement',
+  'if_statement',
+  'elif_clause',
+  'while_statement',
+  'for_statement',
+  'with_statement',
+  'try_statement',
+  'except_clause',
+  'finally_clause',
+  'match_statement',
+  'case_clause',
+];
+const METHOD_FROM = ['function_definition', 'decorated_definition'];
+// CDG is emitted from L3 (U11.3.1, CPG layers phase 3), from a walked METHOD as CFG is; DOMINATE and
+// POST_DOMINATE are computed, never stored (owner decision 229a), so they have no row.
+
+// One row per label and edge type: 18 + 19 (I13).
 const NODE_ROWS: Record<string, object | typeof LATER> = {
   DIRECTORY: notMine('filesystem-tier'),
   FILE: notMine('filesystem-tier'),
@@ -88,6 +126,10 @@ const NODE_ROWS: Record<string, object | typeof LATER> = {
   TAG: notMine('meta'),
   UNKNOWN: emits('ERROR'),
   META_DATA: notMine('meta'),
+  STATEMENT: emits(...STATEMENT_FROM),
+  CONTROL_STRUCTURE: emits(...CONTROL_FROM),
+  RETURN: emits('return_statement'),
+  METHOD_RETURN: emits(...METHOD_FROM),
 };
 const EDGE_ROWS: Record<string, object | typeof LATER> = {
   HAS_ENTRY: notMine('filesystem-tier'),
@@ -106,6 +148,10 @@ const EDGE_ROWS: Record<string, object | typeof LATER> = {
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: emits(...CALL_FROM),
   SOURCE_FILE: notMine('filesystem-tier'),
+  CFG: emits(...METHOD_FROM),
+  CONTAINS: emits(...METHOD_FROM),
+  HAS_CALL: emits('call'),
+  CDG: emits(...METHOD_FROM),
 };
 
 /** Rows that differ from the table, as `<key>: <actual>`. */
@@ -128,7 +174,7 @@ function mismatches(
 describe('the python CoverageManifest (I13)', () => {
   const manifest = pythonAdapter.coverage();
 
-  it('is total over the 14 labels and the 15 edge types, and names nothing else', () => {
+  it('is total over the 18 labels and the 19 edge types, and names nothing else', () => {
     expect(Object.keys(manifest.nodes).toSorted()).toEqual(
       NODE_LABELS.map((n) => n.label).toSorted(),
     );
@@ -136,7 +182,7 @@ describe('the python CoverageManifest (I13)', () => {
       EDGE_TYPES.map((e) => e.type).toSorted(),
     );
     expect([Object.keys(manifest.nodes).length, Object.keys(manifest.edges).length]).toEqual([
-      14, 15,
+      18, 19,
     ]);
   });
 

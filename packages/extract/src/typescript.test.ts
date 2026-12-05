@@ -1,9 +1,12 @@
 // The TypeScript and TSX adapter's surface (U6b.1a, sprint 84, controller decision 201): one table for
 // two grammar ids, the MODULE name rule, and the CoverageManifest. Expected values come from C-EXTRACT
-// (I13 totality, the dispositions), decision 201 (declarations only; calls and imports are sprint 85;
-// every construct read and not emitted is a declared gap), C-PARSE I5 and Q2 (`.ts`/`.mts`/`.cts` are
-// typescript, `.tsx` is tsx, javascript keeps no adapter) and the ladder's rung 10 (`main.ts` is the
-// MODULE `main`). The table on real trees is typescript-decl.test.ts; the corpus is ladder.test.ts.
+// (I13 totality, the dispositions), decision 201 (declarations; every construct read and not emitted
+// is a declared gap), decision 203 (sprint 85: import statements and `export ... from` are IMPORTs,
+// DECLARES from their container; dynamic and type-level `import()`, `require()`, import aliases and
+// imports in a namespace, module or ambient block are gaps; calls stay sprint 88's), C-PARSE I5 and
+// Q2 (`.ts`/`.mts`/`.cts` are typescript, `.tsx` is tsx, javascript keeps no adapter) and the ladder's
+// rung 10 (`main.ts` is the MODULE `main`). The table on real trees is typescript-decl.test.ts and
+// typescript-imports.test.ts; the corpus is ladder.test.ts.
 import { EDGE_TYPES, NODE_LABELS, isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import type { CoverageManifest, Disposition } from './contract';
@@ -90,12 +93,13 @@ const emits = (manifest: CoverageManifest, key: string): Disposition | undefined
   (manifest.edges as Record<string, Disposition>)[key];
 
 describe('the CoverageManifest (I13, decision 201)', () => {
-  it.each(BOTH)('%s: under the contract version, total over 14 labels and 15 edges', (id, a) => {
+  it.each(BOTH)('%s: under the contract version, total over 18 labels and 19 edges', (id, a) => {
     const manifest = a.coverage();
     expect(manifest.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
     expect(manifest.grammarId).toBe(id);
     expect(Object.keys(manifest.nodes).toSorted()).toEqual(LABELS.toSorted());
     expect(Object.keys(manifest.edges).toSorted()).toEqual(EDGES.toSorted());
+    expect([LABELS.length, EDGES.length]).toEqual([18, 19]);
     expect(Object.isFrozen(manifest)).toBe(true);
     expect(a.coverage()).toBe(manifest);
   });
@@ -118,19 +122,23 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       METHOD: 'emits',
       PARAM: 'emits',
       MEMBER: 'emits',
-      CALL: 'declared-not-emitted BMO-45',
-      IMPORT: 'declared-not-emitted BMO-45',
+      CALL: 'emits',
+      IMPORT: 'emits',
       SYMBOL: 'emits',
       COMMUNITY: 'not-mine analysis-pass',
       TAG: 'not-mine meta',
       UNKNOWN: 'emits',
       META_DATA: 'not-mine meta',
+      STATEMENT: 'declared-not-emitted BMO-159',
+      CONTROL_STRUCTURE: 'declared-not-emitted BMO-159',
+      RETURN: 'declared-not-emitted BMO-159',
+      METHOD_RETURN: 'declared-not-emitted BMO-159',
       HAS_ENTRY: 'not-mine filesystem-tier',
       DECLARES: 'emits',
       HAS_PARAM: 'emits',
       DEFINES: 'emits',
-      CALLS: 'declared-not-emitted BMO-45',
-      IN_SCOPE: 'declared-not-emitted BMO-45',
+      CALLS: 'declared-not-emitted decision 224',
+      IN_SCOPE: 'emits',
       IMPORTS: 'not-mine resolve-pass',
       INHERITS_FROM: 'not-mine resolve-pass',
       MEMBER_OF: 'not-mine analysis-pass',
@@ -138,18 +146,54 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       TAGGED_BY: 'not-mine meta',
       TARGETS: 'not-mine analysis-pass',
       DEPENDS_ON: 'not-mine analysis-pass',
-      REACHING_DEF: 'declared-not-emitted BMO-45',
+      REACHING_DEF: 'emits',
       SOURCE_FILE: 'not-mine filesystem-tier',
+      CFG: 'declared-not-emitted BMO-159',
+      CONTAINS: 'declared-not-emitted BMO-159',
+      HAS_CALL: 'declared-not-emitted BMO-159',
+      CDG: 'declared-not-emitted BMO-159',
     });
+    // L2c (owner decision 229a): DOMINATE and POST_DOMINATE are computed, never stored: no row.
+    expect([emits(manifest, 'DOMINATE'), emits(manifest, 'POST_DOMINATE')]).toEqual([
+      undefined,
+      undefined,
+    ]);
   });
 
   it.each(BOTH)('%s: a declared-not-emitted row says why', (_id, a) => {
     const manifest = a.coverage();
-    const unexplained = ['CALL', 'IMPORT', 'CALLS', 'IN_SCOPE', 'REACHING_DEF'].filter((key) => {
+    const unexplained = [
+      'CALLS',
+      'STATEMENT',
+      'CONTROL_STRUCTURE',
+      'RETURN',
+      'METHOD_RETURN',
+      'CFG',
+      'CONTAINS',
+      'HAS_CALL',
+      'CDG',
+    ].filter((key) => {
       const d = emits(manifest, key);
       return d?.state !== 'declared-not-emitted' || d.reason.trim() === '';
     });
     expect(unexplained).toEqual([]);
+  });
+
+  // Sprint 88a (controller decisions 224, 227): CALL and IN_SCOPE are emitted. CALLS is no extract
+  // edge for TypeScript (writesCallEdges false: call sites are the resolver's, sprint 88b). Sprint 88a2
+  // (decision 224(c)): REACHING_DEF is emitted, and the CALLS reason no longer says there is no
+  // local-scope rule (decisions 232, 234 add one); the only reason that names a sprint, word for word.
+  it.each(BOTH)('%s: the CALLS row says why it is not emitted', (_id, a) => {
+    const manifest = a.coverage();
+    const reasons = ['CALLS', 'REACHING_DEF'].map((key) => {
+      const d = emits(manifest, key);
+      return d?.state === 'declared-not-emitted' ? d.reason : undefined;
+    });
+    expect(reasons).toEqual([
+      "No CALLS edge from extract: TypeScript call sites are the resolver's, sprint 88b",
+      undefined,
+    ]);
+    expect((manifest.gaps ?? []).filter((g) => /sprint/i.test(g.reason))).toEqual([]);
   });
 
   it.each(BOTH)('%s: the emits rows name the grammar node types they come from', (_id, a) => {
@@ -162,6 +206,10 @@ describe('the CoverageManifest (I13, decision 201)', () => {
     // node type, or one no declaration comes from, cannot hide in a row. PARAM includes `identifier`,
     // an arrow function's one bare parameter (`x => x`).
     const classes = ['class_declaration', 'abstract_class_declaration'];
+    // Sprint 86c (decision 211(b)): an interface, a type alias and an enum are TYPE_DECLs; an
+    // interface's property signature and an enum's member (a bare name or `name = value`) MEMBERs.
+    const typeLike = ['interface_declaration', 'type_alias_declaration', 'enum_declaration'];
+    const typeMembers = ['property_signature', 'property_identifier', 'enum_assignment'];
     const functionLike = [
       'function_declaration',
       'generator_function_declaration',
@@ -174,36 +222,58 @@ describe('the CoverageManifest (I13, decision 201)', () => {
     ];
     const declared = [
       ...classes,
+      ...typeLike,
       ...functionLike,
       'public_field_definition',
+      ...typeMembers,
       'variable_declaration',
     ];
+    // Sprint 85 (decision 203): an IMPORT comes from an import statement or an `export ... from`, and
+    // its DECLARES from the import statement (an export_statement is already a DECLARES source). An
+    // IMPORT mints no SYMBOL, so SYMBOL and DEFINES keep their rows.
+    // Sprint 88a (decision 224(a)): a CALL, and its IN_SCOPE, from a call, a `new`, an await of a
+    // call and a decorator. Sprint 88a2 (decision 224(c)): a REACHING_DEF from the same four, as
+    // Python's row names its call and decorator.
+    const calls = ['await_expression', 'call_expression', 'decorator', 'new_expression'];
     const rows = Object.fromEntries(
-      ['MODULE', 'UNKNOWN', 'TYPE_DECL', 'METHOD', 'PARAM', 'MEMBER']
-        .concat(['SYMBOL', 'DECLARES', 'HAS_PARAM', 'DEFINES'])
+      ['MODULE', 'UNKNOWN', 'TYPE_DECL', 'METHOD', 'PARAM', 'MEMBER', 'IMPORT', 'CALL']
+        .concat(['SYMBOL', 'DECLARES', 'HAS_PARAM', 'DEFINES', 'IN_SCOPE', 'REACHING_DEF'])
         .map((key) => [key, from(key).toSorted(byText)]),
     );
     expect(rows).toEqual({
       MODULE: ['program'],
       UNKNOWN: ['ERROR'],
-      TYPE_DECL: [...classes, 'export_statement'].toSorted(byText),
+      TYPE_DECL: [...classes, ...typeLike, 'export_statement'].toSorted(byText),
       METHOD: functionLike.toSorted(byText),
       PARAM: ['identifier', 'optional_parameter', 'required_parameter'],
       MEMBER: [
         'export_statement',
         'lexical_declaration',
         'public_field_definition',
+        ...typeMembers,
         'variable_declaration',
-      ],
+      ].toSorted(byText),
+      IMPORT: ['export_statement', 'import_statement'],
+      CALL: calls,
       SYMBOL: ['program', ...declared].toSorted(byText),
-      DECLARES: declared.toSorted(byText),
+      DECLARES: [...declared, 'import_statement'].toSorted(byText),
       HAS_PARAM: functionLike.toSorted(byText),
       DEFINES: ['program', ...declared].toSorted(byText),
+      IN_SCOPE: calls,
+      REACHING_DEF: calls,
     });
   });
 
-  it('python declares no construct gaps (its manifest is unchanged)', () => {
-    expect(pythonAdapter.coverage().gaps).toBeUndefined();
+  // Cross-lane change by lane B (L2b, controller decisions 235.2 and 236): python declares one gap.
+  it('python declares one construct gap, a nested def or class statement (decision 235.2)', () => {
+    const gaps = pythonAdapter.coverage().gaps ?? [];
+    expect(gaps.map((g) => [g.construct, g.nodeTypes, g.trackingId])).toEqual([
+      [
+        'nested def or class statement',
+        ['function_definition', 'class_definition', 'decorated_definition'],
+        'BMO-159',
+      ],
+    ]);
   });
 
   // Review round 2 (design note 8): python's export is its name, read by classify.
@@ -216,14 +286,39 @@ describe('the CoverageManifest (I13, decision 201)', () => {
  * Decision 201(b): never silently drop. Each construct the adapter reads and does not emit is a gap,
  * in this order, with the node types it is written as and its tracking id: the decision's list
  * (interface, type alias, enum, namespace/module blocks, anonymous default export, multi-declarator
- * const, decorators, doc comments, calls and imports) and the sprint's own (ambient declarations,
- * destructuring, constructor parameter properties, computed names, index signatures, class
- * expressions, block-nested declarations, class heritage, decision 105's `export type *`).
+ * const, decorators, doc comments, calls) and the sprint's own (ambient declarations, destructuring,
+ * constructor parameter properties, computed names, index signatures, class expressions,
+ * block-nested declarations, class heritage, decision 105's `export type *`). Sprint 85 (decision
+ * 203(c)): the one import row becomes the import forms that give no IMPORT, in its place: an import
+ * in a namespace, module or ambient block (Pass B does not descend one), an import alias (`import a =
+ * N.b`, `export import a = N.b`), a dynamic `import()`, a `require()` call, a type-level `import()`,
+ * a re-export with import attributes (the pinned grammar reads `export ... from 'm' with {..}` as a
+ * labeled statement and an ERROR), and an import statement the grammar could not read (decision
+ * 203(d): never invent, never drop silently). Sprint 86c (decision 211(b)): the interface, type alias
+ * and enum rows leave (they are TYPE_DECLs); in their place what those hold and the graph does not
+ * emit: a type alias's type (an object type included: no MEMBERs) and an interface's call and
+ * construct signatures (no name); and, after class heritage, an interface's `extends`. An index
+ * signature and a string or computed name are the rows already there. Sprint 88a (controller decisions
+ * 224, 227): calls are CALLs, so the decorator, class heritage and call site rows leave; in their
+ * places what a call reading still does not give: after block-nested declarations, a nested
+ * declaration's body (decision 92: its calls are not walked); a parameter's default or decorator
+ * (parameters are not walked, as Python's); after doc comments, `implements` (no base site: a base
+ * site has no relation) and an extends value that is no name chain or sits in a damaged header; after
+ * interface heritage, a callee that is no name (`decorator` included), a JSX element (no CALL), and a
+ * call site's local binding (no TypeScript local-scope rule: no boundLocally). Sprint 88a2 (controller
+ * decisions 222, 224(c), 232, 234): that last row leaves; in its place what the conservative rules
+ * still do not give: a local binding's precise scope (a binding anywhere in an enclosing scope marks
+ * every site there), REACHING_DEF beyond a bare argument from a PARAM or a module const, and an
+ * annotation the grammar ended early whose ERROR falls in the class or interface body (a member with
+ * no value: the adapter is not given the body).
  */
 const GAPS = [
-  ['interface', ['interface_declaration'], 'BMO-45'],
-  ['type alias', ['type_alias_declaration'], 'BMO-45'],
-  ['enum', ['enum_declaration'], 'BMO-45'],
+  ['type alias type', ['object_type'], 'decision 211'],
+  [
+    'interface call or construct signature',
+    ['call_signature', 'construct_signature'],
+    'decision 211',
+  ],
   ['namespace or module block', ['internal_module', 'module'], 'BMO-45'],
   ['ambient declaration', ['ambient_declaration'], 'BMO-45'],
   ['anonymous default export', ['export_statement'], 'BMO-45'],
@@ -239,11 +334,55 @@ const GAPS = [
   ['index signature', ['index_signature'], 'BMO-45'],
   ['class expression body', ['class'], 'BMO-45'],
   ['declaration in a nested block', ['statement_block'], 'BMO-45'],
-  ['decorator', ['decorator'], 'BMO-45'],
+  [
+    'nested declaration body',
+    [
+      'function_declaration',
+      'generator_function_declaration',
+      'class_declaration',
+      'abstract_class_declaration',
+      'lexical_declaration',
+    ],
+    'decision 224',
+  ],
+  ['parameter default or decorator', ['required_parameter', 'optional_parameter'], 'BMO-45'],
   ['doc comment', ['comment'], 'C-PARSE Q4'],
-  ['class heritage', ['class_heritage'], 'BMO-45'],
-  ['call site', ['call_expression', 'new_expression'], 'BMO-45'],
-  ['import statement or re-export', ['import_statement', 'export_statement'], 'BMO-45'],
+  ['class implements', ['implements_clause'], 'decision 224'],
+  ['class heritage expression', ['extends_clause'], 'BMO-45'],
+  ['interface heritage', ['extends_type_clause'], 'decision 211'],
+  ['computed callee', ['call_expression', 'new_expression', 'decorator'], 'BMO-45'],
+  ['JSX element', ['jsx_element', 'jsx_self_closing_element'], 'decision 224'],
+  [
+    'call site local binding scope',
+    ['call_expression', 'new_expression', 'await_expression'],
+    'decision 232',
+  ],
+  [
+    'sparse reaching definition',
+    ['call_expression', 'new_expression', 'await_expression', 'decorator'],
+    'decision 224',
+  ],
+  [
+    'annotation ended early in a class or interface body',
+    [
+      'public_field_definition',
+      'property_signature',
+      'method_signature',
+      'abstract_method_signature',
+    ],
+    'decision 222',
+  ],
+  [
+    'import in a namespace, module or ambient block',
+    ['import_statement', 'export_statement', 'import_alias'],
+    'BMO-45',
+  ],
+  ['import alias', ['import_alias'], 'BMO-45'],
+  ['dynamic import', ['call_expression'], 'BMO-45'],
+  ['require call', ['call_expression'], 'BMO-45'],
+  ['type-level import', ['call_expression'], 'BMO-45'],
+  ['re-export with import attributes', ['labeled_statement'], 'BMO-45'],
+  ['unreadable import statement', ['import_statement', 'export_statement'], 'BMO-45'],
   ['export type *', ['export_statement'], 'decision 105'],
 ] as const;
 
@@ -262,14 +401,11 @@ describe('the construct gaps (decision 201(b))', () => {
     expect(gaps.every((g) => Object.isFrozen(g) && Object.isFrozen(g.nodeTypes))).toBe(true);
   });
 
-  it('the interface, type alias and enum gaps say C-SCHEMA admits them as TYPE_DECL kinds', () => {
+  it('no gap names an interface, type alias or enum declaration: they are TYPE_DECLs (decision 211)', () => {
     const gaps = typeScriptAdapter.coverage().gaps ?? [];
-    for (const [construct, kind] of [
-      ['interface', 'interface'],
-      ['type alias', 'type_alias'],
-      ['enum', 'enum'],
-    ]) {
-      expect(gaps.find((g) => g.construct === construct)?.reason).toContain(kind);
-    }
+    const declarations = ['interface_declaration', 'type_alias_declaration', 'enum_declaration'];
+    expect(
+      gaps.filter((g) => g.nodeTypes.some((t) => declarations.includes(t))).map((g) => g.construct),
+    ).toEqual([]);
   });
 });

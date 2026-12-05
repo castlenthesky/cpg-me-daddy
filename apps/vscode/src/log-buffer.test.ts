@@ -1,4 +1,4 @@
-// ND-14 part 3: the Engine Log's buffer and tee. Expected values: the doc comments of log-buffer.ts.
+// ND-15 part 3: the Engine Log's buffer and tee. Expected values: the doc comments of log-buffer.ts.
 
 import { describe, expect, it } from 'vitest';
 import type { Logger } from './log';

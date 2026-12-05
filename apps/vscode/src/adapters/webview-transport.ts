@@ -1,4 +1,4 @@
-// REAL (U3.1.1 part 4, BMO-52; ND-14): C-EXT's WebviewTransport adapter. VS Code's WebviewViews in the CPG
+// REAL (U3.1.1 part 4, BMO-52; ND-15): C-EXT's WebviewTransport adapter. VS Code's WebviewViews in the CPG
 // panel container: the graph view as graph-panel.ts's PanelSurface (controller decision 27), and the other
 // views as cpg-views.ts's ViewPage.
 

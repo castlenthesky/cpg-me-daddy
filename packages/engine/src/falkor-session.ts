@@ -142,10 +142,11 @@ export async function readQuery(
   cypher: string,
   timeoutMs: number,
   now: () => number,
+  params?: Readonly<Record<string, unknown>>,
 ): Promise<QueryResult> {
   const start = now();
   try {
-    const timed = await store.read(cypher, undefined, timeoutMs);
+    const timed = await store.read(cypher, params, timeoutMs);
     const rows = [...timed.data];
     return { columns: columnsOf(rows), rows, rowCount: rows.length, elapsedMs: timed.wallMs };
   } catch (error: unknown) {

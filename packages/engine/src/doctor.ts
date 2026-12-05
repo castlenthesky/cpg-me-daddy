@@ -4,8 +4,9 @@
 
 import { DEFAULT_DOCKER_IMAGE } from '@cpg/falkordb-service';
 import { CPG_SCHEMA } from '@cpg/model';
-import { BUILTIN_LANGUAGES, NATIVE_ADDONS, type ParseService } from '@cpg/parse';
-import { TEST_HARNESS_PORT, type CpgStoreConfig, type OpenedCpgStore } from '@cpg/store';
+import { BUILTIN_LANGUAGES, type ParseService } from '@cpg/parse';
+import { TEST_HARNESS_PORTS, type CpgStoreConfig, type OpenedCpgStore } from '@cpg/store';
+import { PARSER_REMEDY } from './code-tier';
 import type { OpenFalkor } from './falkor-session';
 import type { DoctorCheck, DoctorConfig, DoctorEnv, DoctorReport } from './port';
 
@@ -85,12 +86,17 @@ async function checkDocker(
   return unavailable('docker', 'docker not found; only store.falkor.mode docker needs it');
 }
 
+/**
+ * store-reachable. Docker mode: unavailable. A port in TEST_HARNESS_PORTS (every harness port,
+ * sprint 89h): fail without a ping, `port <port> is reserved for cpg's test harness`. Otherwise a
+ * PING within min(queryTimeoutMs, PING_TIMEOUT_MS).
+ */
 async function checkReachable(config: DoctorConfig, probes: DoctorProbes): Promise<DoctorCheck> {
   const { host, port, mode } = config.store;
   if (mode === 'docker') {
     return unavailable('store-reachable', 'docker mode starts its own FalkorDB when cpg connects');
   }
-  if (port === TEST_HARNESS_PORT) {
+  if (TEST_HARNESS_PORTS.includes(port)) {
     return fail(
       'store-reachable',
       `port ${port} is reserved for cpg's test harness`,
@@ -178,8 +184,6 @@ async function checkGraph(
     await opened.close();
   }
 }
-
-const PARSER_REMEDY = `reinstall cpg: its native parser ships for ${Object.keys(NATIVE_ADDONS).join(' and ')} only`;
 
 /**
  * REAL (sprint 82, controller decision 199c): the `parser` check. It starts the parser through

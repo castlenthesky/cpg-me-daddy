@@ -2,6 +2,8 @@
 import { describe, expect, test } from 'vitest';
 
 import {
+  CFG_KIND,
+  CONTROL_STRUCTURE_TYPE,
   CPG_SCHEMA,
   EDGE_TYPES,
   ID_RULE,
@@ -10,44 +12,55 @@ import {
   RESOLUTION_STATUS,
   SCHEMA_CONSTRAINTS,
   SCHEMA_INDEXES,
+  STATEMENT_TYPE,
   edgeSpec,
   nodeSpec,
   type EdgeTypeSpec,
   type NodeLabelSpec,
+  type PropertySpec,
+  type ReservedEdgeSpec,
 } from '../index';
 import { ownedBy } from './owner';
 
 describe('v1 schema shape', () => {
-  test('declares exactly the 14 R6-approved node labels', () => {
+  test('declares exactly the 14 R6-approved node labels and the 4 statement-tier labels (decision 220)', () => {
     const labels: string[] = NODE_LABELS.map((n) => n.label);
     const expected: string[] = [
       'CALL',
       'COMMUNITY',
+      'CONTROL_STRUCTURE',
       'DIRECTORY',
       'FILE',
       'IMPORT',
       'MEMBER',
       'META_DATA',
       'METHOD',
+      'METHOD_RETURN',
       'MODULE',
       'PARAM',
+      'RETURN',
+      'STATEMENT',
       'SYMBOL',
       'TAG',
       'TYPE_DECL',
       'UNKNOWN',
     ];
-    expect(labels).toHaveLength(14);
+    expect(labels).toHaveLength(18);
     expect(new Set(labels)).toEqual(new Set(expected));
   });
 
-  test('declares exactly the 15 v1 edge types (R6 + sparse REACHING_DEF + SOURCE_FILE)', () => {
+  test('declares exactly the 15 v1 edge types (R6 + sparse REACHING_DEF + SOURCE_FILE) and the 4 stored statement-tier types (decisions 220, 229a)', () => {
     const types: string[] = EDGE_TYPES.map((e) => e.type);
     const expected: string[] = [
       'ALIAS_OF',
       'CALLS',
+      'CDG',
+      'CFG',
+      'CONTAINS',
       'DECLARES',
       'DEFINES',
       'DEPENDS_ON',
+      'HAS_CALL',
       'HAS_ENTRY',
       'HAS_PARAM',
       'IMPORTS',
@@ -59,7 +72,7 @@ describe('v1 schema shape', () => {
       'TAGGED_BY',
       'TARGETS',
     ];
-    expect(types).toHaveLength(15);
+    expect(types).toHaveLength(19);
     expect(new Set(types)).toEqual(new Set(expected));
   });
 
@@ -90,11 +103,20 @@ describe('v1 schema shape', () => {
 });
 
 // Version 4: controller decision 193 (4) (BMO-156 78b) descends nested declarations, which ids.ts's
-// known limitation (name-only scope frames) says raises a schema-version change.
-describe('schema version 4 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 4 and assembles the registry', () => {
+// known limitation (name-only scope frames) says raises a schema-version change. Version 5: decision
+// 220 admits the statement tier (4 labels, 6 edge types, 3 enums, wider REACHING_DEF endpoints).
+// Version 6 (L2c, controller decision 242): the extractor writes the tier, and DOMINATE and
+// POST_DOMINATE leave the edge types (owner decision 229a), so a graph written at 5 is rebuilt.
+// Version 7 (L3, CPG layers phase 3): the extractor writes CDG, so a graph written at 6 (none) is
+// rebuilt, never mixed (decision 242's rule).
+// Version 8 (L3c, controller decision 270): every IMPORT carries bound_names and bound_imports, so a
+// graph written at 7 (IMPORTs without them) is rebuilt, never mixed (decision 242's rule).
+// Version 9 (sprint 89c, controller decisions 270 Q4, 272, 273): every TYPE_DECL carries base_names
+// and bases_complete, so a graph written at 8 (TYPE_DECLs without them) is rebuilt, never mixed.
+describe('schema version 9 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 9 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 4,
+      version: 9,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -118,6 +140,10 @@ describe('schema version 4 and revision_id (P-B, F-1, ND-5)', () => {
       'CALL',
       'IMPORT',
       'UNKNOWN',
+      'STATEMENT',
+      'CONTROL_STRUCTURE',
+      'RETURN',
+      'METHOD_RETURN',
     ]);
     const cpgLabels = NODE_LABELS.filter((n) => n.cpgCoLabel).map((n) => n.label);
     expect(carriers).toEqual(expect.arrayContaining(cpgLabels));
@@ -160,6 +186,10 @@ describe('ownership, write mechanism and identity key (unchanged from the archiv
       TAG: ['identity', 'merge-on-key', ['name']],
       UNKNOWN: ['file-owned', 'delete-create', ['id']],
       META_DATA: ['graph-singleton', 'merge-on-key', []],
+      STATEMENT: ['file-owned', 'delete-create', ['id']],
+      CONTROL_STRUCTURE: ['file-owned', 'delete-create', ['id']],
+      RETURN: ['file-owned', 'delete-create', ['id']],
+      METHOD_RETURN: ['file-owned', 'delete-create', ['id']],
     });
   });
 
@@ -181,6 +211,10 @@ describe('ownership, write mechanism and identity key (unchanged from the archiv
       DEPENDS_ON: ['overlay', 'overlay-job'],
       REACHING_DEF: ['file-owned', 'delete-create'],
       SOURCE_FILE: ['file-owned', 'delete-create'],
+      CFG: ['file-owned', 'delete-create'],
+      CONTAINS: ['file-owned', 'delete-create'],
+      HAS_CALL: ['file-owned', 'delete-create'],
+      CDG: ['file-owned', 'delete-create'],
     });
   });
 });
@@ -196,6 +230,26 @@ describe('SYMBOL indirection invariants (D5)', () => {
     const metaData = nodeSpec('META_DATA');
     expect(metaData?.cpgCoLabel).toBe(false);
     expect(metaData?.hasFileProperty).toBe(false);
+  });
+
+  // L2d (controller decision 256): META_DATA records the optional tiers the graph holds (['cfg'] or
+  // []); a writer whose tiers differ drops and rebuilds, as on a schema_version mismatch. The record
+  // goes last and is golden-included like overlays, a list owned by the code.
+  test('META_DATA records its tiers: a string list after created_at', () => {
+    const metaData = nodeSpec('META_DATA');
+    expect(metaData?.properties.map((p) => p.name)).toEqual([
+      'schema_version',
+      'engine_version',
+      'overlays',
+      'created_at',
+      'tiers',
+    ]);
+    expect(metaData?.properties.find((p) => p.name === 'tiers')).toMatchObject({
+      type: 'string[]',
+      cardinality: 'list',
+      golden: 'include',
+      owner: 'code',
+    });
   });
 
   test('every other :CPG-bearing label DOES carry a `file` property', () => {
@@ -301,10 +355,50 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
       revision_id: 'filesystem',
       interface_hash: 'code',
       status: 'code',
+      error_reason: 'code',
+      // Decision 264 (sprint 89b): why a FILE is stale.
+      stale_reason: 'code',
       version: 'code',
       indexed_at: 'code',
       loc: 'code',
     });
+  });
+
+  // Decisions 257, 258 (sprint 89p): why a FILE has no code. Optional (CPG_SCHEMA.version bumps only
+  // for a required property), code-owned, compared in goldens, with no enum.
+  test('FILE.error_reason: an optional code-owned string after status, in goldens (decision 258)', () => {
+    const properties = nodeSpec('FILE')?.properties ?? [];
+    const at = properties.findIndex((p) => p.name === 'error_reason');
+    expect([properties[at - 1]?.name, properties[at]]).toEqual([
+      'status',
+      expect.objectContaining({
+        name: 'error_reason',
+        type: 'string',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        owner: 'code',
+      }),
+    ]);
+    expect(properties[at]).not.toHaveProperty('enumValues');
+  });
+
+  // Decision 264 (sprint 89b, C-STORE INV-27): which files' saves left a FILE stale. Optional (no
+  // version bump), code-owned, compared in goldens, with no enum; status already names 'stale'.
+  test('FILE.stale_reason: an optional code-owned string after error_reason, in goldens (decision 264)', () => {
+    const properties = nodeSpec('FILE')?.properties ?? [];
+    const at = properties.findIndex((p) => p.name === 'stale_reason');
+    expect([properties[at - 1]?.name, properties[at]]).toEqual([
+      'error_reason',
+      expect.objectContaining({
+        name: 'stale_reason',
+        type: 'string',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        owner: 'code',
+      }),
+    ]);
+    expect(properties[at]).not.toHaveProperty('enumValues');
+    expect(properties.find((p) => p.name === 'status')?.enumValues).toContain('stale');
   });
 
   test('DIRECTORY is entirely filesystem-owned', () => {
@@ -398,5 +492,347 @@ describe("MEMBER.all_names, a literal __all__'s names (decision 134)", () => {
       golden: 'include',
       owner: 'code',
     });
+  });
+});
+
+// Sprint 86c (owner decision 208, controller decision 211(a)): a TypeScript module-level variable's
+// MEMBER says whether the file exports it, so an import of it resolves. Added under the evolution
+// policy's "add a property" (no version bump: it is not required; Python never writes it).
+describe('MEMBER.exported, a TypeScript module-level variable is exported (decision 211(a))', () => {
+  test('is an optional, golden-included, code-owned bool, after name_range', () => {
+    const properties = nodeSpec('MEMBER')?.properties ?? [];
+    expect(properties.find((p) => p.name === 'exported')).toMatchObject({
+      type: 'bool',
+      cardinality: 'zeroOrOne',
+      golden: 'include',
+      owner: 'code',
+    });
+    const names = properties.map((p) => p.name);
+    expect(names.indexOf('exported')).toBe(names.indexOf('name_range') + 1);
+  });
+});
+
+// L3c (controller decision 270, C-EXTRACT I26): two lists aligned one-to-one with an IMPORT's import
+// ref sites, entry k for site #k: the name it binds, and the name it imports ('' for a whole module).
+describe('IMPORT.bound_names and bound_imports, the bound-name carrier (decision 270)', () => {
+  test('are golden-included, code-owned string lists, right after imported_names, in that order', () => {
+    const properties = nodeSpec('IMPORT')?.properties ?? [];
+    for (const name of ['bound_names', 'bound_imports']) {
+      expect(properties.find((p) => p.name === name)).toMatchObject({
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        owner: 'code',
+      });
+    }
+    const names = properties.map((p) => p.name);
+    expect(
+      names.slice(names.indexOf('imported_names'), names.indexOf('imported_names') + 3),
+    ).toEqual(['imported_names', 'bound_names', 'bound_imports']);
+  });
+});
+
+// Sprint 89c (controller decisions 270 Q4, 272, 273; C-EXTRACT I27, C-RESOLVE INV-28 and INV-29):
+// TYPE_DECL's base carrier and IMPORT.target_symbol. The extractor writes base_names (one entry per
+// base site) and bases_complete on every TYPE_DECL; the resolve pass writes the four base lists and
+// target_symbol. All are golden-included and code-owned, as IMPORT's resolution lists are.
+const specOf = (label: string, name: string) =>
+  nodeSpec(label)?.properties.find((p) => p.name === name);
+const propertyNames = (label: string) => (nodeSpec(label)?.properties ?? []).map((p) => p.name);
+
+describe('the base carrier and IMPORT.target_symbol (decisions 270 Q4, 272, 273)', () => {
+  test('TYPE_DECL: base_names a string list, bases_complete a required bool', () => {
+    expect(specOf('TYPE_DECL', 'base_names')).toMatchObject({
+      type: 'string[]',
+      cardinality: 'list',
+      golden: 'include',
+      owner: 'code',
+    });
+    expect(specOf('TYPE_DECL', 'bases_complete')).toMatchObject({
+      type: 'bool',
+      cardinality: 'one',
+      golden: 'include',
+      owner: 'code',
+    });
+  });
+
+  test('TYPE_DECL ends with the six carrier properties, in order; IMPORT ends with target_symbol', () => {
+    expect(propertyNames('TYPE_DECL').slice(-7)).toEqual([
+      'structural',
+      'base_names',
+      'bases_complete',
+      'base_resolution_status',
+      'base_resolution_reason',
+      'base_target_symbol',
+      'base_target_module',
+    ]);
+    expect(propertyNames('IMPORT').slice(-4)).toEqual([
+      'resolution_status',
+      'resolution_reason',
+      'target_module',
+      'target_symbol',
+    ]);
+  });
+
+  test('the five resolve-written lists are golden-included, code-owned string lists', () => {
+    for (const [label, name] of [
+      ['TYPE_DECL', 'base_resolution_status'],
+      ['TYPE_DECL', 'base_resolution_reason'],
+      ['TYPE_DECL', 'base_target_symbol'],
+      ['TYPE_DECL', 'base_target_module'],
+      ['IMPORT', 'target_symbol'],
+    ] as const) {
+      expect([label, name, specOf(label, name)]).toMatchObject([
+        label,
+        name,
+        { type: 'string[]', cardinality: 'list', golden: 'include', owner: 'code' },
+      ]);
+    }
+  });
+});
+
+const sorted = (labels: readonly string[] | undefined) => [...(labels ?? [])].toSorted();
+const columns = (props: readonly PropertySpec[] | undefined) =>
+  (props ?? []).map((p) => [p.name, p.type, p.cardinality, p.golden, p.owner]);
+
+// Decision 220 (CPG layers phase 1; owner decisions 209 and 216): the statement tier, admitted at
+// version 5 and first written by U11.2 (control flow) and U11.3 (dominators, control dependence).
+// Expected values are the approved design note's tables, not the code's.
+describe('the statement tier (decision 220)', () => {
+  const TIER_LABELS = ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'METHOD_RETURN'];
+  // L2c (owner decision 229a): DOMINATE and POST_DOMINATE are computed from the stored CFG, not stored.
+  const TIER_EDGES = ['CFG', 'CONTAINS', 'HAS_CALL', 'CDG'];
+
+  test('its labels follow META_DATA and its edge types follow SOURCE_FILE, so the v4 tables keep their order', () => {
+    expect(NODE_LABELS.map((n) => n.label).slice(14)).toEqual(TIER_LABELS);
+    expect(EDGE_TYPES.map((e) => e.type).slice(15)).toEqual(TIER_EDGES);
+  });
+
+  test.each(TIER_LABELS)('%s is :CPG with a file property, first written in U11.2', (label) => {
+    const spec = nodeSpec(label);
+    expect([spec?.cpgCoLabel, spec?.hasFileProperty, spec?.firstWrittenIn]).toEqual([
+      true,
+      true,
+      'U11.2',
+    ]);
+  });
+
+  test.each([
+    ['STATEMENT', 'statement_type', STATEMENT_TYPE],
+    ['CONTROL_STRUCTURE', 'control_structure_type', CONTROL_STRUCTURE_TYPE],
+  ] as const)(
+    '%s: a required %s from its shared enum, then file, revision_id, range',
+    (label, name, values) => {
+      const properties = nodeSpec(label)?.properties;
+      expect(columns(properties)).toEqual([
+        [name, 'string', 'one', 'include', 'code'],
+        ['file', 'string', 'one', 'include', 'code'],
+        ['revision_id', 'string', 'one', 'exclude', 'code'],
+        ['range', 'string', 'one', 'include', 'code'],
+      ]);
+      expect(properties?.[0]?.enumValues).toBe(values);
+    },
+  );
+
+  test.each(['RETURN', 'METHOD_RETURN'])(
+    '%s: file, revision_id and a required range, nothing else',
+    (label) => {
+      expect(columns(nodeSpec(label)?.properties)).toEqual([
+        ['file', 'string', 'one', 'include', 'code'],
+        ['revision_id', 'string', 'one', 'exclude', 'code'],
+        ['range', 'string', 'one', 'include', 'code'],
+      ]);
+    },
+  );
+
+  test('control_structure_type: the seven Joern values Python uses, then the five it adds', () => {
+    expect(CONTROL_STRUCTURE_TYPE).toEqual([
+      'IF',
+      'WHILE',
+      'FOR',
+      'TRY',
+      'BREAK',
+      'CONTINUE',
+      'THROW',
+      'CATCH',
+      'FINALLY',
+      'WITH',
+      'MATCH',
+      'CASE',
+    ]);
+  });
+
+  test('statement_type: every Python simple statement that is not a return, raise, break, continue or import', () => {
+    expect(STATEMENT_TYPE).toEqual([
+      'assignment',
+      'aug_assignment',
+      'ann_assignment',
+      'expression',
+      'pass',
+      'delete',
+      'assert',
+      'global',
+      'nonlocal',
+      'def',
+      'class',
+      'type_alias',
+    ]);
+  });
+
+  test('cfg_kind: next, the two branch outcomes, and exception', () => {
+    expect(CFG_KIND).toEqual(['next', 'true', 'false', 'exception']);
+  });
+
+  // Endpoint SETS (sorted): the order inside from/to carries no meaning (review r1).
+  test('endpoints: entry METHOD, exit METHOD_RETURN, and REACHING_DEF widened to statement-tier defs and uses', () => {
+    const ends = Object.fromEntries(
+      [...TIER_EDGES, 'REACHING_DEF'].map((t) => [
+        t,
+        [sorted(edgeSpec(t)?.from), sorted(edgeSpec(t)?.to)],
+      ]),
+    );
+    // A body's statement-tier nodes other than its entry and exit (an import statement's is its IMPORT).
+    const BODY = ['CONTROL_STRUCTURE', 'IMPORT', 'RETURN', 'STATEMENT'];
+    expect(ends).toEqual({
+      CFG: [
+        ['CONTROL_STRUCTURE', 'IMPORT', 'METHOD', 'RETURN', 'STATEMENT'],
+        ['CONTROL_STRUCTURE', 'IMPORT', 'METHOD_RETURN', 'RETURN', 'STATEMENT'],
+      ],
+      CONTAINS: [
+        ['METHOD'],
+        ['CONTROL_STRUCTURE', 'IMPORT', 'METHOD_RETURN', 'RETURN', 'STATEMENT'],
+      ],
+      HAS_CALL: [['CONTROL_STRUCTURE', 'RETURN', 'STATEMENT'], ['CALL']],
+      CDG: [BODY, BODY],
+      REACHING_DEF: [
+        ['CONTROL_STRUCTURE', 'IMPORT', 'MEMBER', 'PARAM', 'RETURN', 'STATEMENT'],
+        ['CALL', 'CONTROL_STRUCTURE', 'RETURN', 'STATEMENT'],
+      ],
+    });
+  });
+
+  test('CFG carries a required kind from cfg_kind; the other three carry nothing; REACHING_DEF keeps variable', () => {
+    const cfg = edgeSpec('CFG')?.properties;
+    expect(columns(cfg)).toEqual([['kind', 'string', 'one', 'include', 'code']]);
+    expect(cfg?.[0]?.enumValues).toBe(CFG_KIND);
+    expect(TIER_EDGES.slice(1).map((t) => [t, edgeSpec(t)?.properties])).toEqual(
+      TIER_EDGES.slice(1).map((t) => [t, []]),
+    );
+    expect(columns(edgeSpec('REACHING_DEF')?.properties)).toEqual([
+      ['variable', 'string', 'one', 'include', 'code'],
+    ]);
+  });
+
+  test('control flow, containment and calls are first written in U11.2, CDG in U11.3', () => {
+    expect(
+      Object.fromEntries(
+        [...TIER_EDGES, 'REACHING_DEF'].map((t) => [t, edgeSpec(t)?.firstWrittenIn]),
+      ),
+    ).toEqual({
+      CFG: 'U11.2',
+      CONTAINS: 'U11.2',
+      HAS_CALL: 'U11.2',
+      CDG: 'U11.3',
+      REACHING_DEF: 'M0.7',
+    });
+  });
+
+  // Review r1: the boundary is that implicit raises are NOT modelled, and a deferred call has NO HAS_CALL.
+  test('the docs state the decision 220 boundaries: implicit raises not modelled, HAS_CALL is evaluation', () => {
+    const boundary =
+      'An implicit raise outside any try or with, and an asynchronous exception, are not modelled.';
+    for (const t of ['CFG', 'CDG']) {
+      expect([t, edgeSpec(t)?.doc]).toEqual([t, expect.stringContaining(boundary)]);
+    }
+    const hasCall = edgeSpec('HAS_CALL')?.doc ?? '';
+    expect(hasCall).toMatch(/^Evaluation: /);
+    expect(hasCall).toContain('may evaluate');
+    expect(hasCall).toMatch(/lambda body[^.]*has none/);
+    expect(hasCall).toMatch(/generator expression[^.]*has none/);
+  });
+
+  // L2c (owner decision 229a): no edge type, so nothing stores them; 04-schema.yaml's
+  // statement_tier.computed_not_stored documents them (doc.test.ts).
+  test('DOMINATE and POST_DOMINATE are no edge type: computed from the stored CFG, never stored', () => {
+    expect([edgeSpec('DOMINATE'), edgeSpec('POST_DOMINATE')]).toEqual([undefined, undefined]);
+    expect(EDGE_TYPES.map((e) => e.type).slice(15)).toEqual(['CFG', 'CONTAINS', 'HAS_CALL', 'CDG']);
+  });
+
+  // Stop list (1), L2c: the stored CFG doc states the builder's readings 3.1 and 3.2 and decision 235.1
+  // (sprint L2b's report, item 1), now that the edges are stored.
+  test('the CFG doc states readings 3.1 and 3.2 and decision 235.1', () => {
+    const cfg = edgeSpec('CFG')?.doc ?? '';
+    // Round two (L2c review): the exact sentences, so a doc stating the opposite cannot pass.
+    // 3.1: one copy of a finally body, left by every way it was entered, each keeping its kind.
+    expect(cfg).toContain(
+      'A finally body is one set of nodes, left by every way it was entered (normal, exception, ' +
+        'return, break, continue), each edge out keeping its own kind (reading 3.1).',
+    );
+    // 3.2: after an except* handler's body, the next CATCH is tried too (the last one's goes outward).
+    expect(cfg).toContain(
+      "After an except* handler's body, control also goes to the next CATCH, and after the last " +
+        "one's also outward, since every matching handler of a group runs (reading 3.2).",
+    );
+    // 235.1: an except clause that names a type may raise, a literal one included.
+    expect(cfg).toContain(
+      'An except clause that names a type may raise, a literal one included (decision 235.1).',
+    );
+  });
+
+  // L2a, controller decision 231: HAS_CALL has the CFG's may-semantics, and a call no statement runs has none.
+  test('the HAS_CALL doc states decision 231: running the statement may evaluate the call', () => {
+    const hasCall = edgeSpec('HAS_CALL')?.doc ?? '';
+    expect(hasCall).toContain('decision 231');
+    // Round two (L2c review, an L2a test): the exact sentences, so a doc stating the reverse cannot pass.
+    expect(hasCall).toContain(
+      'a call in an and/or operand, a ternary arm or a comprehension counts, though it may not run.',
+    );
+    expect(hasCall).toContain(
+      "A call in a lambda body, in a generator expression's lazy parts (past its first iterable), " +
+        'in a local variable annotation or in a type alias value or type parameter has none: no ' +
+        'statement runs it (known gaps).',
+    );
+  });
+
+  // Controller decision 250 (L2c): a store tells two edges apart by (source, type, target) and the
+  // values of the edge type's declared identity properties, so parallel CFG kinds and parallel
+  // REACHING_DEF variables between one pair stay apart; every other type keeps (source, type, target).
+  test('CFG declares kind and REACHING_DEF variable as identity properties; no other edge type declares one (decision 250)', () => {
+    const specs: readonly EdgeTypeSpec[] = EDGE_TYPES;
+    expect(
+      specs
+        .filter((e) => (e.identityProperties ?? []).length > 0)
+        .map((e) => [e.type, e.identityProperties]),
+    ).toEqual([
+      ['REACHING_DEF', ['variable']],
+      ['CFG', ['kind']],
+    ]);
+    const reserved: readonly ReservedEdgeSpec[] = RESERVED_EDGES;
+    expect(reserved.filter((e) => (e.identityProperties ?? []).length > 0)).toEqual([]);
+  });
+
+  test("each identity property is one of its own edge type's single-valued string properties (decision 250)", () => {
+    const specs: readonly EdgeTypeSpec[] = EDGE_TYPES;
+    const rows = specs.flatMap((spec) =>
+      (spec.identityProperties ?? []).map((name) => {
+        const p = spec.properties.find((x) => x.name === name);
+        return [spec.type, name, p?.type, p?.cardinality];
+      }),
+    );
+    expect(rows).toEqual([
+      ['REACHING_DEF', 'variable', 'string', 'one'],
+      ['CFG', 'kind', 'string', 'one'],
+    ]);
+  });
+
+  test('JUMP_TARGET, BLOCK and the expression tier stay out; SWITCH, DO, GOTO and ELSE are no control_structure_type (decision 220 (3))', () => {
+    for (const name of ['JUMP_TARGET', 'JUMP_LABEL', 'BLOCK', 'IDENTIFIER', 'LITERAL', 'LOCAL']) {
+      expect([name, nodeSpec(name)]).toEqual([name, undefined]);
+    }
+    for (const name of ['CONDITION', 'TRUE_BODY', 'FALSE_BODY', 'AST', 'ARGUMENT']) {
+      expect([name, edgeSpec(name)]).toEqual([name, undefined]);
+    }
+    const values: readonly string[] = CONTROL_STRUCTURE_TYPE;
+    expect(values.filter((v) => ['SWITCH', 'DO', 'GOTO', 'ELSE'].includes(v))).toEqual([]);
   });
 });

@@ -1,0 +1,202 @@
+// The tool bodies (U10.1.1, C-MCP). Each answers from what the source reads and returns one Envelope;
+// server.ts registers them. graph_status lives here; each other tool has its own file.
+
+import type { GraphPayload } from '@cpg/model';
+import { answerEnvelope, errorEnvelope } from './envelope';
+import type { Envelope } from './envelope';
+import type { GraphSource } from './graph-source';
+import { indexOf } from './graph-index';
+
+/** How often each key occurs, keyed in code-unit order (the default sort). */
+function tally(keys: readonly string[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const key of keys.toSorted()) counts[key] = (counts[key] ?? 0) + 1;
+  return counts;
+}
+
+/**
+ * The FILE nodes whose data.language is a string and whose data.status is not: code files no
+ * code-tier write has reached (FILE.status brackets the per-file replace, 04-schema), as when the
+ * parser addon is missing (sprint 90b stop-list item 3; controller decision 254).
+ */
+// REAL
+function unparsedFiles(payload: GraphPayload): number {
+  return payload.nodes.filter(
+    (node) =>
+      node.type === 'FILE' &&
+      typeof node.data?.['language'] === 'string' &&
+      typeof node.data['status'] !== 'string',
+  ).length;
+}
+
+/** graph_status lists at most this many error FILEs, and as many stale FILEs (controller decision 265). */
+const LISTED_FILES_LIMIT = 20;
+
+/** One error FILE as graph_status lists it. */
+interface ErrorFile {
+  readonly path: string | null;
+  readonly error_reason: string | null;
+}
+
+/** graph_status's error_files. */
+interface ErrorFiles {
+  readonly total: number;
+  readonly truncated: boolean;
+  readonly files: readonly ErrorFile[];
+}
+
+/**
+ * graph_status's error_files (controller decisions 264, 265; 04-schema FILE.error_reason; C-STORE
+ * INV-26): the FILE nodes whose data.status is exactly 'error', files the code tier wrote no code for.
+ * Each is listed as `{ path, error_reason }`: its data.path and data.error_reason, each when a string,
+ * else null. They are ordered by path in code-unit order, a null path after every string, then by
+ * node id in code-unit order. The result is `{ total, truncated, files }`: total the number of such
+ * nodes, files the first LISTED_FILES_LIMIT (20) of them in that order, and truncated true exactly
+ * when total is above 20.
+ */
+// REAL
+function errorFiles(payload: GraphPayload): ErrorFiles {
+  const { total, truncated, files } = listedFiles(payload, 'error', 'error_reason');
+  return {
+    total,
+    truncated,
+    files: files.map(({ path, reason }) => ({ path, error_reason: reason })),
+  };
+}
+
+/**
+ * The FILE nodes whose data.status is `status`, as `{ total, truncated, files }` by errorFiles' order
+ * and limit, each file `{ path, reason }`, the reason read from data[reasonKey].
+ */
+// REAL
+function listedFiles(
+  payload: GraphPayload,
+  status: 'error' | 'stale',
+  reasonKey: 'error_reason' | 'stale_reason',
+): {
+  total: number;
+  truncated: boolean;
+  files: { path: string | null; reason: string | null }[];
+} {
+  const found: { id: string; path: string | null; reason: string | null }[] = [];
+  for (const node of payload.nodes) {
+    if (node.type !== 'FILE' || node.data?.['status'] !== status) continue;
+    const path: unknown = node.data['path'];
+    const reason: unknown = node.data[reasonKey];
+    found.push({
+      id: node.id,
+      path: typeof path === 'string' ? path : null,
+      reason: typeof reason === 'string' ? reason : null,
+    });
+  }
+  const ordered = found.toSorted((a, b) => {
+    if (a.path !== b.path) {
+      if (a.path === null) return 1;
+      if (b.path === null) return -1;
+      return a.path < b.path ? -1 : 1;
+    }
+    if (a.id === b.id) return 0;
+    return a.id < b.id ? -1 : 1;
+  });
+  return {
+    total: ordered.length,
+    truncated: ordered.length > LISTED_FILES_LIMIT,
+    files: ordered.slice(0, LISTED_FILES_LIMIT).map(({ path, reason }) => ({ path, reason })),
+  };
+}
+
+/** One stale FILE as graph_status lists it. */
+interface StaleFile {
+  readonly path: string | null;
+  readonly stale_reason: string | null;
+}
+
+/** graph_status's stale_files. */
+interface StaleFiles {
+  readonly total: number;
+  readonly truncated: boolean;
+  readonly files: readonly StaleFile[];
+}
+
+/**
+ * graph_status's stale_files (controller decisions 264, 265; 04-schema FILE.stale_reason; C-STORE
+ * INV-27; sprint 90h): the FILE nodes whose data.status is exactly 'stale', files whose code the graph
+ * holds but has not recomputed since a save they depend on. Each is listed as `{ path, stale_reason }`:
+ * its data.path and data.stale_reason, each when a string, else null. Order, the limit and truncated
+ * are error_files' exactly: by path in code-unit order, a null path after every string, then by node
+ * id in code-unit order; total the number of such nodes, files the first LISTED_FILES_LIMIT (20),
+ * truncated true exactly when total is above 20.
+ */
+// REAL
+function staleFiles(payload: GraphPayload): StaleFiles {
+  const { total, truncated, files } = listedFiles(payload, 'stale', 'stale_reason');
+  return {
+    total,
+    truncated,
+    files: files.map(({ path, reason }) => ({ path, stale_reason: reason })),
+  };
+}
+
+function countsOf(payload: GraphPayload) {
+  const statuses = payload.nodes.flatMap((node) => {
+    const status = node.data?.['status'];
+    return typeof status === 'string' ? [status] : [];
+  });
+  return {
+    nodes: payload.nodes.length,
+    edges: payload.edges.length,
+    node_labels: tally(payload.nodes.map((node) => node.type)),
+    edge_types: tally(payload.edges.map((edge) => edge.type ?? '(none)')),
+    node_status: tally(statuses),
+    unparsed_files: unparsedFiles(payload),
+    not_ready_files: indexOf(payload).notReadyFiles,
+  };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * graph_status: `{ root, store, engine, config_file, warnings, error, generation, updated_at, counts,
+ * error_files, stale_files }` from source.status() (`updated_at` an ISO 8601 string, or null). `counts` and
+ * `error_files` and `stale_files` are null when read() gives null. Else counts is `{ nodes, edges, node_labels,
+ * edge_types, node_status, unparsed_files, not_ready_files }`: node_labels, edge_types and node_status
+ * keyed in code-unit order, nodes per `type`, edges per `type` (an untyped edge under `(none)`), and
+ * nodes per `data.status` among the nodes whose `data.status` is a string; unparsed_files the count of
+ * FILE nodes whose `data.language` is a string and whose `data.status` is not (a code file the code
+ * tier never wrote); not_ready_files indexOf(payload).notReadyFiles, the count find_symbol, callers_of
+ * and callees_of name in not_ready (decision 266). error_files is errorFiles(payload), stale_files
+ * staleFiles(payload) (sprint 90h). An error FILE and a stale FILE have a string status, so neither
+ * is ever unparsed, and neither is ever in the other's list; all three are not ready. The answer names no node, so
+ * `stale_nodes` is empty, and error and stale FILEs leave `partial` as the state makes it: this
+ * answer lists them, it misses none. A read that rejects is `read-failed` under the source's state, with the
+ * error's message (String() of a thrown non-Error).
+ */
+// REAL
+export async function graphStatus(source: GraphSource): Promise<Envelope> {
+  const status = source.status();
+  let payload: GraphPayload | null;
+  try {
+    payload = await source.read();
+  } catch (error: unknown) {
+    return errorEnvelope(status.state, 'read-failed', messageOf(error));
+  }
+  return answerEnvelope(
+    status.state,
+    {
+      root: status.root,
+      store: status.store,
+      engine: status.engine,
+      config_file: status.configFile,
+      warnings: status.warnings,
+      error: status.error,
+      generation: status.generation,
+      updated_at: status.updatedAt === null ? null : new Date(status.updatedAt).toISOString(),
+      counts: payload === null ? null : countsOf(payload),
+      error_files: payload === null ? null : errorFiles(payload),
+      stale_files: payload === null ? null : staleFiles(payload),
+    },
+    [],
+  );
+}

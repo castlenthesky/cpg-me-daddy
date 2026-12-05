@@ -1,0 +1,506 @@
+// The statement-level CFG of one METHOD body (CPG layers phase 2, BMO-159; ND-14, controller decisions
+// 220, 231 and 235). Pure: no I/O, no graph write. Nothing in the extractor calls it yet (L2c does).
+
+import { CFG_KIND } from '@cpg/model';
+import type { SyntaxNode } from '../contract';
+import type {
+  CfgEdge,
+  CfgKind,
+  CfgNode,
+  ControlStructureType,
+  ExpandedCfg,
+  Header,
+  MethodCfg,
+  StatementHook,
+  StatementShape,
+} from './types';
+
+type Headed = Exclude<CfgNode, { readonly label: 'METHOD' | 'METHOD_RETURN' }>;
+
+/** One way control leaves a node, linked later as an edge of `kind`. */
+interface Pair {
+  readonly from: number;
+  readonly kind: CfgKind;
+}
+
+type Way = 'exception' | 'return' | 'break' | 'continue' | 'normal';
+
+interface Ways {
+  exception: boolean;
+  return: boolean;
+  break: boolean;
+  continue: boolean;
+  normal: boolean;
+}
+
+/** One finally: the ways that entered it and its FINALLY node per way (one node unless expanding). */
+interface Site {
+  readonly header: Header;
+  readonly exc: readonly Dest[];
+  readonly ways: Ways;
+  readonly copies: Map<Way, number>;
+}
+
+/** A node, a with's collector, or a finally that records which way entered. */
+type Dest =
+  | { readonly type: 'node'; readonly index: number }
+  | { readonly type: 'collect'; readonly pairs: Pair[] }
+  | { readonly type: 'finally'; readonly site: Site; readonly way: Way };
+
+/** Targets of one region. `brk` and `cont` exist only inside a loop. */
+interface Ctx {
+  readonly exc: readonly Dest[];
+  readonly raise: readonly Dest[];
+  readonly ret: readonly Dest[];
+  readonly brk?: readonly Dest[];
+  readonly cont?: readonly Dest[];
+}
+
+const KIND_RANK = new Map<CfgKind, number>(CFG_KIND.map((kind, index) => [kind, index]));
+const pair = (from: number, kind: CfgKind): Pair => ({ from, kind });
+const ctrl = (type: ControlStructureType, header: Header): Headed => ({
+  label: 'CONTROL_STRUCTURE',
+  type,
+  header,
+});
+const startOf = (node: CfgNode): number => ('header' in node ? node.header.node.startIndex : 0);
+const noWays = (): Ways => ({
+  exception: false,
+  return: false,
+  break: false,
+  continue: false,
+  normal: false,
+});
+
+/**
+ * REAL (CPG layers phase 2): `body`'s CFG through `hook`; `undefined` when `hook.methodBody(body)` is
+ * undefined (a damaged body) or `hook.statement` cannot read a statement at any depth: no statement
+ * tier rather than a guessed one (reading 3.5).
+ *
+ * Nodes (MethodCfg): one per shape part. `statement` a STATEMENT of its type; `import` an IMPORT;
+ * `return` a RETURN; `throw`, `break`, `continue` a CONTROL_STRUCTURE THROW, BREAK, CONTINUE; an IF per
+ * if branch; WHILE; FOR; WITH; a TRY, a CATCH per handler and a FINALLY for `final`; a MATCH and a
+ * CASE per case. Every statement list is built, even one no pair enters (after a jump, under a
+ * literal condition that never holds): its nodes are unreachable, and their edges and out are kept.
+ *
+ * Edges are built with a frontier, the (node, kind) pairs control leaves a statement list by: linking
+ * a frontier to a node gives each pair an edge of its own kind. A list runs its statements in turn,
+ * each taking the previous one's out. The context holds the targets: `exc` (where an observed raise
+ * of a may-raise header goes), `raise` (where an explicit raise goes; always a superset of `exc`),
+ * `ret`, and inside a loop `brk` and `cont`. At the METHOD: `exc` none (a raise outside any try or
+ * with is not modelled), `raise` and `ret` METHOD_RETURN, no loop. The body starts from
+ * `(METHOD, next)` and its out links to METHOD_RETURN.
+ * - A statement is linked from its list's frontier; a CATCH, a FINALLY, a later IF branch and a CASE
+ *   from the pairs named below. Any node whose `header.raises` has an `exception` edge to each `exc`
+ *   target of the context it runs in (a rule below may send it to `raise` instead).
+ * - STATEMENT, IMPORT: out `(it, next)`. An `assert` STATEMENT goes to the `raise` targets instead.
+ * - RETURN: `next` to each `ret` target; out none. THROW: `exception` to each `raise` target; out
+ *   none. BREAK, CONTINUE: `next` to each `brk` / `cont` target (none outside a loop); out none.
+ * - IF, each branch in turn: the first takes the frontier, a later one the previous `(IF, false)`.
+ *   Its body takes `(IF, true)` unless `truth === false`; `(IF, false)` exists unless
+ *   `truth === true`, and the last one's goes to `orelse` (or is out). Out: every body's out and the
+ *   else part's.
+ * - WHILE: its body takes `(WHILE, true)` unless `truth === false`, with `brk` collecting into the
+ *   loop's out and `cont` the WHILE; the body's out links back to the WHILE. `(WHILE, false)`, unless
+ *   `truth === true`, goes to `orelse` (or is out). Out: that, plus the breaks.
+ * - FOR: as WHILE with no truth (`true` an item, `false` none left).
+ * - WITH: its body runs with a collector put before `exc` and `raise`: what the body raises also
+ *   leaves the WITH (`__exit__` may suppress it). Out: the body's out plus the collected pairs.
+ * - TRY: the body starts from `(TRY, next)`; with handlers, its `exc` and `raise` are the first
+ *   CATCH. The handlers and `orelse` run in the try's own context (the finally context below, else
+ *   the enclosing one): `orelse` takes the body's out; each handler body takes `(CATCH, true)`;
+ *   unless `catchAll`, `(CATCH, false)` goes to the next CATCH, or from the last to each `raise`
+ *   target. Normal out: the body's (or orelse's) and every handler body's. With `star` (except*,
+ *   PEP 654: each clause tests what earlier ones left), a handler body's out also goes to the next
+ *   CATCH, and the last's also to each `raise` target (reading 3.2).
+ * - With `final`, the body and the handlers run in a context whose `exc`, `raise`, `ret`, `brk` and
+ *   `cont` (each only where the outer context has it) all lead to the FINALLY, recording the way in:
+ *   exception, return, break, continue. The normal out (the way normal, when not empty) links to the
+ *   FINALLY. The finally body runs in the outer context from `(FINALLY, next)`; its out, each pair
+ *   keeping its own kind (reading 3.1), goes to the outer `raise` targets for the way exception,
+ *   `ret` for return, `brk` for break, `cont` for continue, and is the try's out for the way normal.
+ * - MATCH: the first CASE takes `(MATCH, next)`, each later one the previous `(CASE, false)` unless
+ *   that case is irrefutable. Each case body takes `(CASE, true)`. Out: every case body's out, plus
+ *   the last case's `(CASE, false)` unless it is irrefutable.
+ */
+export function buildMethodCfg(body: SyntaxNode, hook: StatementHook): MethodCfg | undefined {
+  const built = construct(body, hook, false);
+  return built === undefined ? undefined : arrange(built.nodes, built.edges);
+}
+
+/**
+ * `buildMethodCfg`'s nodes and edges before `arrange`. With `expand`, each finally gets one FINALLY
+ * node (and one copy of its body) per way in, each copy leaving only by its own way (`expandFinally`).
+ */
+function construct(
+  body: SyntaxNode,
+  hook: StatementHook,
+  expand: boolean,
+): { nodes: CfgNode[]; edges: CfgEdge[] } | undefined {
+  const statements = hook.methodBody(body);
+  if (statements === undefined) return undefined;
+
+  const nodes: CfgNode[] = [{ label: 'METHOD' }, { label: 'METHOD_RETURN' }];
+  const edges: CfgEdge[] = [];
+  const seen = new Set<string>();
+  let failed = false;
+  const exit: Dest = { type: 'node', index: 1 };
+  const root: Ctx = { exc: [], raise: [exit], ret: [exit] };
+
+  const addEdge = (from: number, to: number, kind: CfgKind): void => {
+    const key = `${String(from)}\0${String(to)}\0${kind}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    edges.push({ from, to, kind });
+  };
+  const link = (pairs: readonly Pair[], index: number): void => {
+    for (const item of pairs) addEdge(item.from, index, item.kind);
+  };
+  /** The FINALLY node of `site` for `way`: made when first asked, one for every way unless expanding. */
+  function finallyOf(site: Site, way: Way): number {
+    const key: Way = expand ? way : 'normal';
+    const known = site.copies.get(key);
+    if (known !== undefined) return known;
+    const index = push(ctrl('FINALLY', site.header));
+    site.copies.set(key, index);
+    tie(index, site.header, [], site.exc);
+    return index;
+  }
+  /** A node edge is stored; a collector records the pair; a finally records the way in. */
+  const deliver = (from: number, kind: CfgKind, dest: Dest): void => {
+    if (dest.type === 'collect') {
+      dest.pairs.push({ from, kind });
+      return;
+    }
+    if (dest.type === 'node') {
+      addEdge(from, dest.index, kind);
+      return;
+    }
+    addEdge(from, finallyOf(dest.site, dest.way), kind);
+    dest.site.ways[dest.way] = true;
+  };
+  const emit = (pairs: readonly Pair[], dests: readonly Dest[]): void => {
+    for (const item of pairs) for (const dest of dests) deliver(item.from, item.kind, dest);
+  };
+  const tie = (
+    index: number,
+    header: Header,
+    frontier: readonly Pair[],
+    exc: readonly Dest[],
+  ): void => {
+    link(frontier, index);
+    if (header.raises) emit([pair(index, 'exception')], exc);
+  };
+  const spawn = (node: Headed, frontier: readonly Pair[], exc: readonly Dest[]): number => {
+    const index = nodes.length;
+    nodes.push(node);
+    tie(index, node.header, frontier, exc);
+    return index;
+  };
+  const push = (node: Headed): number => {
+    nodes.push(node);
+    return nodes.length - 1;
+  };
+
+  /** `exc`, `raise` and `ret` lead to the FINALLY; `brk` and `cont` only when the outer context has them. */
+  const finallyContext = (outer: Ctx, site: Site): Ctx => {
+    const lead = (way: Way): Dest => ({ type: 'finally', site, way });
+    return {
+      exc: [lead('exception')],
+      raise: [lead('exception')],
+      ret: [lead('return')],
+      ...(outer.brk !== undefined ? { brk: [lead('break')] } : {}),
+      ...(outer.cont !== undefined ? { cont: [lead('continue')] } : {}),
+    };
+  };
+
+  function buildList(stmts: readonly SyntaxNode[], frontier: readonly Pair[], ctx: Ctx): Pair[] {
+    let incoming = frontier;
+    for (const stmt of stmts) {
+      if (failed) return [];
+      const shape = hook.statement(stmt);
+      if (shape === undefined) {
+        failed = true;
+        return [];
+      }
+      incoming = buildShape(shape, incoming, ctx);
+    }
+    return [...incoming];
+  }
+
+  /** A straight node: linked from the frontier, out `(it, next)`. `exc` is where a raise goes. */
+  const straight = (node: Headed, frontier: readonly Pair[], exc: readonly Dest[]): Pair[] => [
+    pair(spawn(node, frontier, exc), 'next'),
+  ];
+
+  function buildIf(
+    shape: Extract<StatementShape, { kind: 'if' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const outs: Pair[] = [];
+    let incoming = frontier;
+    for (const [i, branch] of shape.branches.entries()) {
+      const index = spawn(ctrl('IF', branch.header), incoming, ctx.exc);
+      outs.push(
+        ...buildList(branch.body, branch.truth === false ? [] : [pair(index, 'true')], ctx),
+      );
+      const last = i === shape.branches.length - 1;
+      const falseEdge = branch.truth === true ? [] : [pair(index, 'false')];
+      if (last) outs.push(...buildList(shape.orelse, falseEdge, ctx));
+      else incoming = falseEdge;
+    }
+    return outs;
+  }
+
+  /** A FOR has no truth: `true` an item, `false` none left. */
+  function buildLoop(
+    shape: Extract<StatementShape, { kind: 'while' | 'for' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const index = spawn(
+      ctrl(shape.kind === 'while' ? 'WHILE' : 'FOR', shape.header),
+      frontier,
+      ctx.exc,
+    );
+    const truth = shape.kind === 'while' ? shape.truth : undefined;
+    const breaks: Pair[] = [];
+    const bodyOut = buildList(shape.body, truth === false ? [] : [pair(index, 'true')], {
+      ...ctx,
+      brk: [{ type: 'collect', pairs: breaks }],
+      cont: [{ type: 'node', index }],
+    });
+    link(bodyOut, index);
+    const leaves = truth === true ? [] : [pair(index, 'false')];
+    return [...buildList(shape.orelse, leaves, ctx), ...breaks];
+  }
+
+  function buildWith(
+    header: Header,
+    suite: readonly SyntaxNode[],
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const index = spawn(ctrl('WITH', header), frontier, ctx.exc);
+    const collected: Pair[] = [];
+    const collector: Dest = { type: 'collect', pairs: collected };
+    const bodyOut = buildList(suite, [pair(index, 'next')], {
+      ...ctx,
+      exc: [collector, ...ctx.exc],
+      raise: [collector, ...ctx.raise],
+    });
+    return [...bodyOut, ...collected];
+  }
+
+  function buildTry(
+    shape: Extract<StatementShape, { kind: 'try' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const index = spawn(ctrl('TRY', shape.header), frontier, ctx.exc);
+    const catches = shape.handlers.map((handler) => push(ctrl('CATCH', handler.header)));
+    const final = shape.final;
+    const site: Site | undefined =
+      final === undefined
+        ? undefined
+        : { header: final.header, exc: ctx.exc, ways: noWays(), copies: new Map() };
+    const base = site === undefined ? ctx : finallyContext(ctx, site);
+    const first = catches[0];
+    const caught: Dest | undefined =
+      first === undefined ? undefined : { type: 'node', index: first };
+    const bodyCtx: Ctx = caught === undefined ? base : { ...base, exc: [caught], raise: [caught] };
+    const bodyOut = buildList(shape.body, [pair(index, 'next')], bodyCtx);
+    const handlerOuts: Pair[] = [];
+    for (const [i, handler] of shape.handlers.entries()) {
+      const catchAt = catches[i];
+      if (catchAt === undefined) continue;
+      tie(catchAt, handler.header, [], base.exc);
+      const handlerOut = buildList(handler.body, [pair(catchAt, 'true')], base);
+      handlerOuts.push(...handlerOut);
+      const onward = [
+        ...(handler.catchAll ? [] : [pair(catchAt, 'false')]),
+        ...(shape.star ? handlerOut : []),
+      ];
+      const next = catches[i + 1];
+      if (next !== undefined) link(onward, next);
+      else emit(onward, base.raise);
+    }
+    const normal = [...buildList(shape.orelse, bodyOut, base), ...handlerOuts];
+    if (site === undefined || final === undefined) return normal;
+    if (normal.length > 0) emit(normal, [{ type: 'finally', site, way: 'normal' }]);
+    if (site.copies.size === 0) finallyOf(site, 'normal');
+    const out: Pair[] = [];
+    for (const [way, at] of site.copies) {
+      const ways: Ways = expand ? { ...noWays(), [way]: site.ways[way] } : site.ways;
+      const finOut = buildList(final.body, [pair(at, 'next')], ctx);
+      if (ways.exception) emit(finOut, ctx.raise);
+      if (ways.return) emit(finOut, ctx.ret);
+      if (ways.break && ctx.brk !== undefined) emit(finOut, ctx.brk);
+      if (ways.continue && ctx.cont !== undefined) emit(finOut, ctx.cont);
+      if (ways.normal) out.push(...finOut);
+    }
+    return out;
+  }
+
+  function buildMatch(
+    shape: Extract<StatementShape, { kind: 'match' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const index = spawn(ctrl('MATCH', shape.header), frontier, ctx.exc);
+    const outs: Pair[] = [];
+    let incoming: readonly Pair[] = [pair(index, 'next')];
+    for (const [i, item] of shape.cases.entries()) {
+      const caseAt = spawn(ctrl('CASE', item.header), incoming, ctx.exc);
+      outs.push(...buildList(item.body, [pair(caseAt, 'true')], ctx));
+      const last = i === shape.cases.length - 1;
+      const falseEdge = item.irrefutable ? [] : [pair(caseAt, 'false')];
+      if (last) outs.push(...falseEdge);
+      else incoming = falseEdge;
+    }
+    return outs;
+  }
+
+  function buildShape(shape: StatementShape, frontier: readonly Pair[], ctx: Ctx): Pair[] {
+    switch (shape.kind) {
+      case 'statement':
+        return straight(
+          { label: 'STATEMENT', type: shape.type, header: shape.header },
+          frontier,
+          shape.type === 'assert' ? ctx.raise : ctx.exc,
+        );
+      case 'import':
+        return straight({ label: 'IMPORT', header: shape.header }, frontier, ctx.exc);
+      case 'return': {
+        const index = spawn({ label: 'RETURN', header: shape.header }, frontier, ctx.exc);
+        emit([pair(index, 'next')], ctx.ret);
+        return [];
+      }
+      case 'throw': {
+        const index = push(ctrl('THROW', shape.header));
+        link(frontier, index);
+        emit([pair(index, 'exception')], ctx.raise);
+        return [];
+      }
+      case 'break':
+      case 'continue': {
+        const index = spawn(
+          ctrl(shape.kind === 'break' ? 'BREAK' : 'CONTINUE', shape.header),
+          frontier,
+          ctx.exc,
+        );
+        const dests = shape.kind === 'break' ? ctx.brk : ctx.cont;
+        if (dests !== undefined) emit([pair(index, 'next')], dests);
+        return [];
+      }
+      case 'if':
+        return buildIf(shape, frontier, ctx);
+      case 'while':
+      case 'for':
+        return buildLoop(shape, frontier, ctx);
+      case 'with':
+        return buildWith(shape.header, shape.body, frontier, ctx);
+      case 'try':
+        return buildTry(shape, frontier, ctx);
+    }
+    return buildMatch(shape, frontier, ctx);
+  }
+
+  const out = buildList(statements, [pair(0, 'next')], root);
+  if (failed) return undefined;
+  link(out, 1);
+  return { nodes, edges };
+}
+
+/**
+ * REAL (L3): `cfg` (buildMethodCfg's answer for this `body` and `hook`) with each finally body copied
+ * once per way in (L1 design note §2): the graph the CDG is computed on (cdg.ts).
+ *
+ * When `cfg` holds no FINALLY: `{ origin: [0, 1, ..., cfg.nodes.length - 1], edges: cfg.edges }`.
+ *
+ * Otherwise the body is built again by buildMethodCfg's rules, changed only at a try with `final`:
+ * instead of one FINALLY and one finally body, one copy of both per way that enters it (exception,
+ * return, break, continue, as buildMethodCfg records each, and normal: the try's normal out), made when
+ * that way first enters. A copy is entered only by its own way's pairs, and its finally body's out goes
+ * only to its own way's targets: the outer `raise` targets for exception, `ret` for return, `brk` for
+ * break, `cont` for continue, and the try's out for normal. A FINALLY no way enters gets one copy with
+ * no exit, as stored. A finally body inside a finally body is copied within each copy. Every other
+ * node, edge and rule is buildMethodCfg's.
+ *
+ * `origin[i]` is the index in `cfg.nodes` of the node expanded node i copies, matched by its label, its
+ * type (a STATEMENT's or CONTROL_STRUCTURE's) and its header node's start and end offsets: `[0]` the
+ * METHOD, `[1]` the METHOD_RETURN. Projecting each expanded edge onto `origin` (kind kept) gives
+ * exactly `cfg.edges`, and every node of `cfg` has at least one copy. Expanded nodes are in build
+ * order, not sorted; `edges` one per (from, to, kind), in no promised order. `undefined` when the body
+ * cannot be built or a copy matches no node of `cfg` (neither happens for the body and hook that built
+ * `cfg`).
+ */
+export function expandFinally(
+  body: SyntaxNode,
+  hook: StatementHook,
+  cfg: MethodCfg,
+): ExpandedCfg | undefined {
+  const hasFinally = cfg.nodes.some(
+    (node) => node.label === 'CONTROL_STRUCTURE' && node.type === 'FINALLY',
+  );
+  if (!hasFinally) return { origin: cfg.nodes.map((_, index) => index), edges: cfg.edges };
+  const built = construct(body, hook, true);
+  if (built === undefined) return undefined;
+  const indexOfKey = new Map<string, number>();
+  for (const [index, node] of cfg.nodes.entries()) indexOfKey.set(keyOf(node), index);
+  const origin: number[] = [];
+  for (const node of built.nodes) {
+    const index = indexOfKey.get(keyOf(node));
+    if (index === undefined) return undefined;
+    origin.push(index);
+  }
+  return { origin, edges: built.edges };
+}
+
+/** A node's identity across the two builds: its label, type and header offsets. */
+const keyOf = (node: CfgNode): string => {
+  if (!('header' in node)) return node.label;
+  const type = node.label === 'STATEMENT' || node.label === 'CONTROL_STRUCTURE' ? node.type : '';
+  return `${node.label}:${type}@${String(node.header.node.startIndex)}-${String(node.header.node.endIndex)}`;
+};
+
+/** `[0]` METHOD, `[1]` METHOD_RETURN, then header starts; edges by from, to, then CFG_KIND. */
+function arrange(nodes: readonly CfgNode[], edges: readonly CfgEdge[]): MethodCfg {
+  const sorted = nodes.slice(0, 2);
+  const remap = nodes.map((_, index) => index);
+  const tail = nodes.slice(2).map((node, offset) => ({ node, old: offset + 2 }));
+  tail.sort((a, b) => startOf(a.node) - startOf(b.node));
+  for (const item of tail) {
+    remap[item.old] = sorted.length;
+    sorted.push(item.node);
+  }
+  const ordered: CfgEdge[] = [];
+  for (const edge of edges) {
+    const from = remap[edge.from];
+    const to = remap[edge.to];
+    if (from !== undefined && to !== undefined) ordered.push({ from, to, kind: edge.kind });
+  }
+  ordered.sort(
+    (a, b) =>
+      a.from - b.from || a.to - b.to || (KIND_RANK.get(a.kind) ?? 0) - (KIND_RANK.get(b.kind) ?? 0),
+  );
+  const next: number[][] = sorted.map(() => []);
+  for (const edge of ordered) next[edge.from]?.push(edge.to);
+  const reach = new Set<number>([0]);
+  const stack = [0];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === undefined) break;
+    for (const to of next[current] ?? []) {
+      if (reach.has(to)) continue;
+      reach.add(to);
+      stack.push(to);
+    }
+  }
+  const unreachable: number[] = [];
+  for (let index = 0; index < sorted.length; index += 1) {
+    if (!reach.has(index)) unreachable.push(index);
+  }
+  return { nodes: sorted, edges: ordered, unreachable };
+}

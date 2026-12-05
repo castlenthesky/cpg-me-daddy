@@ -23,8 +23,8 @@ import {
 import {
   NullResolver,
   PythonPathResolver,
+  TsPathResolver,
   type ProcessHost,
-  type PythonPathOptions,
   type Resolver,
 } from '@cpg/resolve';
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
@@ -42,6 +42,8 @@ import { createParcelWatchBackend, type TimerApi, type WatchBackend } from '@cpg
 import {
   attachSourceFile,
   createCodeTier,
+  errorFileOp,
+  errorReason,
   failureWarnings,
   type CodeTierFailure,
   type CodeTierResult,
@@ -84,8 +86,10 @@ import {
   runResolvePass,
   type ResolvedFile,
   type ResolvePassOutcome,
+  type ResolverOptions,
   type SourceRootsSetting,
 } from './resolve-pass';
+import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { verifyStore, type ResolveRecord, type VerifySource } from './verify';
 import { filesystemTier, type FilesystemTier } from './walker/filesystem-tier';
 import { walkWorkspace, type WalkedFile, type WalkResult } from './walker/walker';
@@ -114,6 +118,14 @@ export interface EngineConfig {
    * A folder without it is a warning (`runtime-unavailable`), never fatal.
    */
   readonly runtimeDir?: string;
+  /**
+   * The one tier set this engine extracts with and records (controller decision 256): CpgConfigInput's
+   * `tiers`, which every front door passes. Absent: the statement tier on. The code tier hands it to
+   * the extractor (CodeTierOptions.tiers); a FalkorDB write session's bootstrap records it in
+   * META_DATA.tiers as the optional tiers on (['cfg'] or []), so a graph built with another set is
+   * dropped and rebuilt, never mixed. A read session never bootstraps and is opened as before.
+   */
+  readonly tiers?: { readonly cfg: boolean };
 }
 
 /** A durable store sink: MemoryStore, or FalkorStore composed with its sink half (createFalkorSink). */
@@ -121,12 +133,13 @@ export type EngineSink = GraphSink & GraphStore;
 
 /**
  * The chain links the resolve pass builds when `EngineDeps.createResolvers` is absent, fresh on
- * every call, given python-path's options: `[new PythonPathResolver(options), new NullResolver()]`
- * (C-RESOLVE default_chains v1_python_cli). Exported so a caller that wraps the links (the resolver
- * harness, U6c.3a) wraps the ones that ship.
+ * every call, given the pass's options: `[new PythonPathResolver(options), new
+ * TsPathResolver(options), new NullResolver()]` (C-RESOLVE default_chains v1_python_cli, plus ts-path
+ * by controller decision 205, reading `tsProject` by decision 214). Exported so a caller that wraps
+ * the links (the resolver harness, U6c.3a) wraps the ones that ship.
  */
-export function defaultResolvers(options: PythonPathOptions): readonly Resolver[] {
-  return [new PythonPathResolver(options), new NullResolver()];
+export function defaultResolvers(options: ResolverOptions): readonly Resolver[] {
+  return [new PythonPathResolver(options), new TsPathResolver(options), new NullResolver()];
 }
 
 export interface EngineDeps {
@@ -139,11 +152,13 @@ export interface EngineDeps {
   readonly memoryStore?: MemoryStore;
   /**
    * The resolve pass's chain links, in chain order, built afresh for each pass (index, and each
-   * watch batch that writes the code tier), given python-path's options (`sourceRoots` from config,
-   * decision 131). Default: `[new PythonPathResolver(options), new NullResolver()]` (C-RESOLVE
-   * default_chains v1_python_cli).
+   * watch batch that writes the code tier), given the pass's options: `sourceRoots` from config
+   * (decision 131) and `tsProject`, the TypeScript project configuration read from the walk's
+   * tsconfig*.json and package.json files (`buildTsProject`; sprint 87, decision 214 (a)), held and
+   * rebuilt by the watch. Default: `defaultResolvers(options)`, `[new PythonPathResolver(options),
+   * new TsPathResolver(options), new NullResolver()]` (C-RESOLVE default_chains v1_python_cli).
    */
-  readonly createResolvers?: (options: PythonPathOptions) => readonly Resolver[];
+  readonly createResolvers?: (options: ResolverOptions) => readonly Resolver[];
   /** SEAT: accepted and unused until the LSP driver (U8). */
   readonly processHost?: ProcessHost;
   /**
@@ -285,6 +300,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   const sinks: readonly EngineSink[] = [memory, ...hostSinks];
   const storeSettings = config.store ?? DEFAULT_STORE_SETTINGS;
   const openFalkor: OpenFalkor = deps.openFalkor ?? openCpgStore;
+  const tierCfg = config.tiers?.cfg ?? true;
   const composeFalkorSink =
     deps.falkorSink ?? ((opened: OpenedCpgStore): EngineSink => createFalkorSink(opened.store));
   const falkorSessions = new WeakMap<EngineSession, FalkorSession>();
@@ -345,6 +361,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   };
   const codeTier = createCodeTier({
     ...parseServiceOptions,
+    tiers: { cfg: tierCfg },
     extractor,
     createParseService: deps.createParseService ?? createParseService,
   });
@@ -410,6 +427,19 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * not find for their label are removed across every sink (decisions 77, 101); a dry run
    * (`session === null`) reads nothing and writes `merge-filesystem` and `replace-file` ops (no
    * `delete-file`s) to a NullGraphStore.
+   *
+   * Configuration (sprint 87 part 1, controller decision 214 (a)): the walk's `onFile` first keeps
+   * every file `isTsProjectFile` accepts, whatever its language, as `decodeConfigText` of its bytes
+   * (`configTexts`, walk order). After the walk, `tsProject = buildTsProject(configTexts,
+   * req.config.root)`; the pass is given it (`ResolvePassOptions.tsProject`), and its
+   * `tsProjectWarnings` follow the code tier's failure warnings, before any resolve-pass warning.
+   * `IndexRun.configTexts` is `configTexts` (empty for an interrupted run).
+   *
+   * A covered file the code tier did not extract (decisions 258, 259; C-PARSE, C-STORE INV-26): in
+   * its place among the replace-files (walk order), `errorFileOp(path, revision_id, seq,
+   * errorReason(code, message))` with the next write seq, written as the others are (dry run
+   * included) and counted in nodesWritten and edgesWritten from its receipt. Its report entry has 0
+   * nodes and 0 edges; applied, it holds no code (heldCode drops it); it is never a held file.
    */
   async function runIndex(
     req: IndexRequest,
@@ -421,6 +451,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     }
     const start = performance.now();
     const codeResults: CodeTierEntry[] = [];
+    const configTexts = new Map<WorkspacePath, string | undefined>();
     const walkResult = await walkWorkspace({
       root: req.config.root,
       languageOf,
@@ -430,6 +461,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         ? { maxFileSizeBytes: req.config.maxFileSizeBytes }
         : {}),
       onFile: async (file, bytes) => {
+        if (isTsProjectFile(file.path)) configTexts.set(file.path, decodeConfigText(bytes));
         if (signal.aborted || file.language === null || !codeTier.covers(file.language)) {
           return;
         }
@@ -506,8 +538,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         reportedFailures,
         heldFiles: new Map(),
         resolved: new Map(),
+        configTexts: new Map(),
       };
     }
+
+    const tsProject = buildTsProject(configTexts, req.config.root);
+    warnings.push(...tsProjectWarnings(tsProject));
 
     const extractedFiles: ExtractedFile[] = [];
     for (const entry of codeResults) {
@@ -519,6 +555,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const pass = await runResolvePass(extractedFiles, {
       rootPath: req.config.root,
       sourceRoots,
+      tsProject,
       createLinks,
     });
     if (pass.kind === 'failed') {
@@ -541,6 +578,23 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       let lastCodeSeq: number | undefined;
       /* oxlint-disable no-await-in-loop */
       for (const entry of codeResults) {
+        if (entry.result.kind === 'failed') {
+          const failedSeq = memory.nextWriteSeq();
+          const failedReceipt = await write(
+            errorFileOp(
+              entry.file.path,
+              entry.file.revision_id,
+              failedSeq,
+              errorReason(entry.result.code, entry.result.message),
+            ),
+          );
+          lastCodeSeq = failedSeq;
+          nodesWritten += failedReceipt.nodesWritten;
+          edgesWritten += failedReceipt.edgesWritten;
+          fileCounts.set(entry.file.path, { nodes: 0, edges: 0 });
+          if (failedReceipt.applied) appliedReplaces.push({ file: entry.file.path, ids: [] });
+          continue;
+        }
         if (entry.result.kind !== 'extracted') continue;
         const resolved: ResolvedFile | undefined =
           pass.kind === 'resolved' ? pass.files.get(entry.file.path) : undefined;
@@ -663,6 +717,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       reportedFailures,
       heldFiles,
       resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
+      reads: pass.kind === 'resolved' ? pass.reads : undefined,
+      configTexts,
     };
   }
 
@@ -690,9 +746,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         }
         let opened: OpenedCpgStore;
         try {
-          opened = await openFalkor(falkorConfigOf(target, storeSettings), {
-            readOnly: opts.readOnly,
-          });
+          opened = await openFalkor(
+            falkorConfigOf(target, storeSettings),
+            opts.readOnly
+              ? { readOnly: true }
+              : { readOnly: false, bootstrapOptions: { tiers: tierCfg ? ['cfg'] : [] } },
+          );
         } catch (error: unknown) {
           throw unavailable(target, error);
         }
@@ -763,13 +822,17 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           languageOf,
           codeTier,
           nextWriteSeq: () => memory.nextWriteSeq(),
-          resolvePass: (files, held, resolve) =>
+          resolvePass: (files, held, resolve, tsProject, cascade, extra) =>
             runResolvePass(files, {
               rootPath: req.config.root,
               sourceRoots: req.config.resolve?.python?.sourceRoots ?? 'auto',
+              tsProject,
               createLinks,
               held,
               resolve,
+              ...(cascade !== undefined ? { cascade } : {}),
+              ...(extra?.stale !== undefined ? { stale: extra.stale } : {}),
+              ...(extra?.budget !== undefined ? { budget: extra.budget } : {}),
             }),
           readFile: (file) => memory.readFile(file),
           recordResolve,
@@ -814,7 +877,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       return memory.readAll();
     },
 
-    async read(session: EngineSession, cypher: string, timeoutMs: number): Promise<QueryResult> {
+    async read(
+      session: EngineSession,
+      cypher: string,
+      timeoutMs: number,
+      params?: Readonly<Record<string, unknown>>,
+    ): Promise<QueryResult> {
       // REAL: ALWAYS read-only; FalkorStore.read is GRAPH.RO_QUERY (C-CLI I-17).
       const falkor = falkorSessions.get(session);
       if (falkor === undefined) {
@@ -825,7 +893,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           query: cypher,
         });
       }
-      return readQuery(falkor.opened.store, falkor.target, cypher, timeoutMs, readNow);
+      return readQuery(falkor.opened.store, falkor.target, cypher, timeoutMs, readNow, params);
     },
 
     doctor(doctorConfig: DoctorConfig, env: DoctorEnv): Promise<DoctorReport> {

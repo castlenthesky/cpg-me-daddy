@@ -42,6 +42,30 @@ export interface ImportBindingRef {
   readonly imported?: string;
   /** The name bound in the importing file. */
   readonly local: string;
+  /**
+   * Only on a binding of a TypeScript `export ... from` statement (controller decision 205): the
+   * file exports it under `local` and binds no name in its own scope.
+   */
+  readonly reexport?: true;
+}
+
+/**
+ * One name a module exports by a statement of its own, not by `export ... from` (controller decision
+ * 205; C-EXTRACT's ModuleExport): `name` is what an importer writes (`default` for a default export),
+ * `local` the module-level name it exports; absent for `export default <expression>`.
+ */
+export interface ModuleExport {
+  readonly name: string;
+  readonly local?: string;
+}
+
+/**
+ * A module's own exports (controller decision 205; C-EXTRACT's ModuleExports): `entries` in source
+ * order, `complete` false when a statement the extractor could not read may export a name it lacks.
+ */
+export interface ModuleExports {
+  readonly entries: readonly ModuleExport[];
+  readonly complete: boolean;
 }
 
 /**
@@ -81,9 +105,12 @@ export interface RefSite {
    */
   readonly computedReceiver?: true;
   /**
-   * A bare-name `call` (one name part) whose name is bound in an enclosing function scope by Python's
-   * local-scope rule (a parameter, an assignment, a loop or `with` target, a nested def, ...) by a
-   * form other than an import alone: an outer definition is not what it calls (decision 147b).
+   * Python: a bare-name `call` (one name part) whose name is bound in an enclosing function scope by
+   * Python's local-scope rule (a parameter, an assignment, a loop or `with` target, a nested def, ...)
+   * by a form other than an import alone: an outer definition is not what it calls (decision 147b).
+   * TypeScript (controller decisions 232, 234): a `call` or `base` site, of any number of name parts,
+   * whose FIRST name part a local binding may shadow (set when unsure): no module-level binding
+   * answers it, so `ns.f()` with a local `ns` is never the namespace import's `f`.
    */
   readonly boundLocally?: true;
   /**
@@ -92,6 +119,8 @@ export interface RefSite {
    * path never makes. A fallback site does not shadow the try body's binding.
    */
   readonly importFallback?: true;
+  /** Only on a Python whole-module import site written with `as` (C-EXTRACT, decision 278). */
+  readonly aliased?: true;
 }
 
 /** Where a definition lives; mapped back to a symbol through `DefinitionLookup.symbolAt`. */
@@ -209,6 +238,28 @@ export interface DefinitionLookup {
    * indexed. A resolver reads it to follow a wildcard re-export.
    */
   dunderAll(filePath: WorkspacePath): readonly string[] | null | undefined;
+  /**
+   * The file's own export table (controller decision 205, an additive member): its extraction's
+   * `exports`, the same object; `undefined` when the extraction has none (Python, an ERROR root) or
+   * the set does not hold the file.
+   */
+  moduleExports?(filePath: WorkspacePath): ModuleExports | undefined;
+  /**
+   * Whether the definer `symbolNamed(filePath, name)` answers with is exported (controller decision
+   * 205, an additive member): that node's `exported` property when it is a boolean; `undefined` when
+   * it carries none (a MEMBER: stop-list d), when `symbolNamed` answers `undefined`, or when the set
+   * does not hold the file. Never another definer of the name than the one `symbolNamed` picks.
+   */
+  definerExported?(filePath: WorkspacePath, name: string): boolean | undefined;
+  /**
+   * Every distinct fqn among the definers `symbolNamed(filePath, name)` chooses among (controller
+   * decision 211, an additive member): the file's module-level definers of `name`, the
+   * `import_fallback` rule applied (decision 166), in node order of first appearance; `[]` when there
+   * are none or the set does not hold the file. Two fqns are two meanings of one name (a TypeScript
+   * value and a type: `const X` beside `type X`), so a resolver that must pick one refuses
+   * (decision 193's "two fqns: refused").
+   */
+  symbolsNamed?(filePath: WorkspacePath, name: string): readonly string[];
 }
 
 export interface ResolverWorkspace {

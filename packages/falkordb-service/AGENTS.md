@@ -24,7 +24,7 @@ throws `ServerError('unsupported_mode')` whose remedy points at docker and remot
   and never resends one, so nothing reported failed is sent later.
 - Unit tests only: local node:net RESP fakes on OS-chosen ports, a stand-in `docker` shell script in a temp
   dir, and `FalkorClient` subclasses over a fake `FalkorDriver`. Never connect to port 6379 (the owner's
-  instance) from a test. The integration instance is cpg-test on 6381, reached only through
+  instance) from a test. The integration instance is the harness on 6381 (or the port `CPG_TEST_FALKORDB_PORT` picks: 6383, 6384, 6385), reached only through
   `packages/store/test/support/falkordb.ts`.
 - Remedies name what an installed user can do, in the caller's own setting names (`FalkorBranding`); never
   a repo script.

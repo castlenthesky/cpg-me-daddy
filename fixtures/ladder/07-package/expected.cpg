@@ -18,7 +18,7 @@ HAS_ENTRY dir:shapes -> file:shapes/square.py
 
 [structural]
 MODULE file:main.py:MODULE:$root name=main range=1:0-6:0
-IMPORT file:main.py:IMPORT:$root:0 source_text=shapes.square imported_names=[area] is_type_only=false range=1:0-1:30
+IMPORT file:main.py:IMPORT:$root:0 source_text=shapes.square imported_names=[area] bound_names=[area] bound_imports=[area] is_type_only=false range=1:0-1:30
 METHOD file:main.py:METHOD:main name=main kind=function params_count=0 range=4:0-5:11
 CALL file:main.py:CALL:main:0 callee_name=area args_count=1 kind=call range=5:4-5:11
 MODULE file:shapes/__init__.py:MODULE:$root name=shapes range=1:0-1:0
@@ -44,3 +44,19 @@ DEFINES file:shapes/square.py:METHOD:area -> `shapes/square.py`/area().
 [resolution]
 IMPORTS file:main.py:IMPORT:$root:0 -> `shapes/square.py`/area(). status=resolved
 CALLS file:main.py:CALL:main:0 -> `shapes/square.py`/area(). status=resolved
+
+[cfg]
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+METHOD_RETURN file:main.py:METHOD_RETURN:main range=4:0-5:11
+STATEMENT file:main.py:STATEMENT:main:0 statement_type=expression range=5:4-5:11
+CONTAINS file:main.py:METHOD:main -> file:main.py:METHOD_RETURN:main
+CONTAINS file:main.py:METHOD:main -> file:main.py:STATEMENT:main:0
+CFG file:main.py:METHOD:main -> file:main.py:STATEMENT:main:0 kind=next
+CFG file:main.py:STATEMENT:main:0 -> file:main.py:METHOD_RETURN:main kind=next
+HAS_CALL file:main.py:STATEMENT:main:0 -> file:main.py:CALL:main:0
+METHOD_RETURN file:shapes/square.py:METHOD_RETURN:area range=1:0-2:22
+RETURN file:shapes/square.py:RETURN:area:0 range=2:4-2:22
+CONTAINS file:shapes/square.py:METHOD:area -> file:shapes/square.py:METHOD_RETURN:area
+CONTAINS file:shapes/square.py:METHOD:area -> file:shapes/square.py:RETURN:area:0
+CFG file:shapes/square.py:METHOD:area -> file:shapes/square.py:RETURN:area:0 kind=next
+CFG file:shapes/square.py:RETURN:area:0 -> file:shapes/square.py:METHOD_RETURN:area kind=next

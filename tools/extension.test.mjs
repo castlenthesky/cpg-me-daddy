@@ -91,11 +91,11 @@ function standIn(root) {
   const seen = {
     commands: new Map(),
     serializers: new Map(),
-    /** ND-14: graph views VS Code resolved (cpg.graph), in order: the one graph surface. */
+    /** ND-15: graph views VS Code resolved (cpg.graph), in order: the one graph surface. */
     panels: [],
-    /** Editor-area WebviewPanels: ND-14 retired the graph's, so none should appear. */
+    /** Editor-area WebviewPanels: ND-15 retired the graph's, so none should appear. */
     editorPanels: [],
-    /** ND-14: registerWebviewViewProvider's calls, by view id. */
+    /** ND-15: registerWebviewViewProvider's calls, by view id. */
     viewProviders: new Map(),
     /** The live (not disposed) view of each view id. */
     views: new Map(),
@@ -538,7 +538,7 @@ async function opened(folder) {
 
 describe('the manifest', () => {
   // Sprint 25 (controller decision 79): cpg.rescan, "CPG: Rescan Workspace".
-  // ND-14: the CPG container in the bottom panel holds the three views; the graph is the cpg.graph view, so
+  // ND-15: the CPG container in the bottom panel holds the three views; the graph is the cpg.graph view, so
   // nothing serializes an editor panel and the activation events are the three views.
   it('names the four commands and the CPG container of three views, and nothing that activates on startup', () => {
     expect(manifest.contributes.commands).toEqual([
@@ -638,7 +638,7 @@ describe('cpg.rescan (decision 79)', () => {
 });
 
 describe('cpg.openGraph', () => {
-  // ND-14: it focuses the cpg.graph view, which VS Code then resolves; the second call only shows it.
+  // ND-15: it focuses the cpg.graph view, which VS Code then resolves; the second call only shows it.
   it('resolves one cpg.graph view whose only local root is the page bundle', async () => {
     const { seen, run } = activate();
     await run('cpg.openGraph');
@@ -1065,7 +1065,7 @@ describe('click to source', () => {
     expect(seen.framed).toMatchObject([[whole, 2]]);
   });
 
-  // ND-14: the graph is a view in the bottom panel, in no editor column, so the old check that it sat
+  // ND-15: the graph is a view in the bottom panel, in no editor column, so the old check that it sat
   // Beside (-2) is gone; source still opens as a preview in the first column.
   it('opens a FILE whole, as a preview, in the first editor column', async () => {
     const { seen, panel } = await opened();
@@ -1096,7 +1096,7 @@ describe('click to source', () => {
 
 describe('a panel surface', () => {
   // Round two (review a2): the page's own URIs and CSP source come from the webview, built bundle or not.
-  // ND-14: the surface is made from a WebviewView; a view cannot be closed by the extension. P109 (controller
+  // ND-15: the surface is made from a WebviewView; a view cannot be closed by the extension. P109 (controller
   // decision 202a): the graph page and the idle page each run under their own options.
   it("gives the page the webview's own URIs and CSP source; each page sets its own options; it cannot close", () => {
     const { seen } = activate();
@@ -1244,7 +1244,7 @@ describe('the CPG panel shown (controller decision 202)', () => {
   });
 });
 
-describe('the Engine Log view (ND-14 part 3)', () => {
+describe('the Engine Log view (ND-15 part 3)', () => {
   it('runs a script, loads no local file, and shows the log so far on ready, then each line', async () => {
     const { seen, run } = activate();
     const view = await seen.resolveView('cpg.log');
@@ -1269,7 +1269,7 @@ describe('the Engine Log view (ND-14 part 3)', () => {
   });
 });
 
-describe('the Reserved view (ND-14 part 4, SEAT)', () => {
+describe('the Reserved view (ND-15 part 4, SEAT)', () => {
   it('is a script-free page', async () => {
     const { seen } = activate();
     const view = await seen.resolveView('cpg.reserved');

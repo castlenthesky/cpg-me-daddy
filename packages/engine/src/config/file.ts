@@ -47,12 +47,14 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
   exclude: GLOB_LIST.exactOptional(),
   max_file_size_bytes: POSITIVE_INT.exactOptional(),
   languages: z.record(z.string(), z.boolean()).exactOptional(),
+  tiers: z.strictObject({ cfg: z.boolean().exactOptional() }).exactOptional(),
   watch: z
     .strictObject({
       debounce_ms: POSITIVE_INT.exactOptional(),
       ceiling_ms: POSITIVE_INT.exactOptional(),
       bulk_threshold_files: POSITIVE_INT.exactOptional(),
       rescan_interval_ms: NON_NEGATIVE_INT.exactOptional(),
+      cascade_budget_ms: NON_NEGATIVE_INT.exactOptional(),
     })
     .exactOptional(),
   consumers: z
@@ -164,6 +166,7 @@ export function configFileLayer(
     include: doc.include,
     exclude: doc.exclude,
     maxFileSizeBytes: doc.max_file_size_bytes,
+    'tiers.cfg': doc.tiers?.cfg,
     'consumers.inspect': consumers?.inspect,
     'consumers.store': consumers?.store,
     'consumers.vscode': consumers?.vscode === 'auto' ? opts.vscodeHost : consumers?.vscode,
@@ -178,6 +181,7 @@ export function configFileLayer(
     'watch.ceilingMs': watch?.ceiling_ms,
     'watch.bulkThresholdFiles': watch?.bulk_threshold_files,
     'watch.rescanIntervalMs': watch?.rescan_interval_ms,
+    'watch.cascadeBudgetMs': watch?.cascade_budget_ms,
     'analyze.rules.import-cycle.enabled': cycle?.enabled,
     'analyze.rules.import-cycle.severity': cycle?.severity,
     'analyze.rules.hub.enabled': hub?.enabled,

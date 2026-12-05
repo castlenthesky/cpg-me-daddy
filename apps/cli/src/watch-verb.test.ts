@@ -576,7 +576,11 @@ describe('cpg watch: flags and config (decision 64)', () => {
     expect(s.requests[0]?.config.root).toBe(root);
     expect(s.targets).toEqual([{ host: 'h', port: 7001, graph: 'eg' }]);
     expect(configs).toEqual([
-      { version: '9.8.7', consumers: { inspect: false, store: 'memory', vscode: false } },
+      {
+        version: '9.8.7',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+        tiers: { cfg: true },
+      },
     ]);
     l.abort();
     await l.done;
@@ -594,6 +598,7 @@ describe('cpg watch: flags and config (decision 64)', () => {
     expect(configs).toEqual([
       {
         version: '9.8.7',
+        tiers: { cfg: true },
         consumers: { inspect: false, store: 'falkor', vscode: false },
         store: { mode: 'docker', queryTimeoutMs: 30000 },
       },
@@ -646,7 +651,11 @@ describe('cpg watch: flags and config (decision 64)', () => {
     s.emit(ready());
     await until(l, () => f.graphs().length >= 1, 'the first graph');
     expect(configs).toEqual([
-      { version: '9.8.7', consumers: { inspect: true, store: 'memory', vscode: false } },
+      {
+        version: '9.8.7',
+        consumers: { inspect: true, store: 'memory', vscode: false },
+        tiers: { cfg: true },
+      },
     ]);
   });
 
@@ -1443,6 +1452,26 @@ function commands() {
   };
   return { trigger, fire, count: () => listeners.size };
 }
+
+// Controller decision 264 (sprint 89b): the per-save cascade budget comes from the configuration.
+describe('cpg watch: the cascade budget (decision 264)', () => {
+  it.each([
+    ['the built-in', undefined, 1000],
+    ['a file', 'version: 1\nwatch: { cascade_budget_ms: 250 }\n', 250],
+    [
+      'a file that marks every cascade file stale',
+      'version: 1\nwatch: { cascade_budget_ms: 0 }\n',
+      0,
+    ],
+  ])('the request carries watch.cascadeBudgetMs: %s', async (_w, file, ms) => {
+    const root = await workspace(file);
+    const s = scripted();
+    const l = await watching(['watch', root], s);
+    expect(s.requests[0]?.config.cascadeBudgetMs).toBe(ms);
+    l.abort();
+    expect(await l.done).toBe(EXIT.INTERRUPTED);
+  });
+});
 
 describe('cpg watch: the drift crawl (decisions 78-80)', () => {
   it.each([

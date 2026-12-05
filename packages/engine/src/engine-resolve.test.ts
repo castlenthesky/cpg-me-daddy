@@ -4,8 +4,10 @@
 // comments of resolve-pass.ts, verify.ts and watch.ts, python-path.ts's rules applied by hand, and
 // controller decisions 121, 123, 131, 138 (a same-revision rewrite applies when its resolve edges
 // differ) and 139 (one CALLS edge per CALL), and for U6d.1b decisions 148 and 155 (the resolution
-// carrier is resolve output too, so it follows every re-resolve). Nothing is captured from running
-// cpg.
+// carrier is resolve output too, so it follows every re-resolve), and for U6c.1-ts part 2 decisions
+// 205 and 206.2 (ts-path.ts's rules applied by hand; fixtures/resolver/ts-layered's [resolution]),
+// and for sprint 87 part 1 decision 214 (a), (f) (engine.ts's and watch.ts's doc comments,
+// ts-project.ts's rules applied by hand). Nothing is captured from running cpg.
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -16,11 +18,15 @@ import { isWorkspacePath, type GraphDelta, type WorkspacePath } from '@cpg/model
 import {
   NullResolver,
   PythonPathResolver,
+  TsPathResolver,
   unresolved,
+  type DefinitionLookup,
   type PythonPathOptions,
   type RefSite,
+  type ResolutionReason,
   type ResolveBatch,
   type Resolver,
+  type TsProjectConfig,
 } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { WriteOp, WriteReceipt } from '@cpg/store';
@@ -28,6 +34,7 @@ import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine, defaultResolvers, type EngineDeps } from './engine';
 import type { CheckResult, CpgEngine, IndexConfig, StoreTarget, WatchEvent } from './port';
+import type { ResolverOptions } from './resolve-pass';
 
 function wp(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
@@ -192,14 +199,15 @@ const hasPython = (dir: string): boolean =>
   );
 
 describe('defaultResolvers (U6c.3a: the links the harness wraps)', () => {
-  it('builds python-path then null, fresh on every call', () => {
+  // Reworked for controller decision 205: ts-path joins between python-path and null.
+  it('builds python-path, ts-path, then null, fresh on every call', () => {
     const first = defaultResolvers({ sourceRoots: [] });
     const second = defaultResolvers({ sourceRoots: [] });
-    expect(first.map((link) => link.id)).toStrictEqual(['python-path', 'null']);
+    expect(first.map((link) => link.id)).toStrictEqual(['python-path', 'ts-path', 'null']);
     expect(first[0]).toBeInstanceOf(PythonPathResolver);
-    expect(first[1]).toBeInstanceOf(NullResolver);
-    expect(second[0]).not.toBe(first[0]);
-    expect(second[1]).not.toBe(first[1]);
+    expect(first[1]).toBeInstanceOf(TsPathResolver);
+    expect(first[2]).toBeInstanceOf(NullResolver);
+    for (const [n, link] of second.entries()) expect(link).not.toBe(first[n]);
   });
 
   it('hands python-path the options it is given (a source root resolves the import)', async () => {
@@ -282,6 +290,228 @@ describe('index writes the resolve pass into the store (BMO-50; the ladder)', ()
     );
     expect(edgesOf(report.files)).toBe(main.edges.length);
     expect(edgesOf(dry.files)).toBe(main.edges.length);
+  });
+});
+
+// ── TypeScript (controller decisions 205, 206.2): ts-path writes the IMPORTS edges of relative
+// imports. Sprint 88b (decisions 233, 234): it answers call and base sites too, so the store also
+// holds TypeScript CALLS and INHERITS_FROM; the describe after this one compares them. ──
+
+const TS_LAYERED = join(__dirname, '../../../fixtures/resolver/ts-layered');
+
+function sectionOf(expected: string, name: string): string[] {
+  const out: string[] = [];
+  let inSection = false;
+  for (const raw of readFileSync(expected, 'utf8').split('\n')) {
+    const text = raw.replace(/(^|\s)#.*$/, '').trim();
+    if (text === '') continue;
+    const header = /^\[(\w+)\]$/.exec(text)?.[1];
+    if (header !== undefined) inSection = header === name;
+    else if (inSection) out.push(text.split(/\s+/).join(' '));
+  }
+  return out.toSorted();
+}
+
+const importsOnly = (lines: readonly string[]): string[] =>
+  lines.filter((l) => l.startsWith('IMPORTS '));
+
+const hasTypeScript = (dir: string): boolean =>
+  readdirSync(dir, { withFileTypes: true }).some((e) =>
+    e.isDirectory() ? hasTypeScript(join(dir, e.name)) : /\.(ts|tsx|mts|cts)$/.test(e.name),
+  );
+
+const LAYERED_IMPORTS = [
+  'IMPORTS file:src/api/routes.ts:IMPORT:$root:0 -> `src/services/item_service.ts`/ItemService# status=resolved',
+  'IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/ItemAPI# status=resolved',
+  'IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/route(). status=resolved',
+  'IMPORTS file:src/main.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved',
+  'IMPORTS file:src/main.ts:IMPORT:$root:2 -> `src/services/item_service.ts`/ItemService# status=resolved',
+  // Sprint 86c (decision 211(c)): an interface by `import type`, an exported const, a const exported
+  // as another name (its own fqn), an enum, and a type alias by `import type`.
+  'IMPORTS file:src/services/item_service.ts:IMPORT:$root:0 -> `src/database/db.ts`/Row# status=resolved',
+  'IMPORTS file:src/services/item_service.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved',
+  'IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/DEFAULT_PATH. status=resolved',
+  'IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/MAX_ROWS. status=resolved',
+  'IMPORTS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/Status# status=resolved',
+  'IMPORTS file:src/services/limits.ts:IMPORT:$root:1 -> `src/api/routes.ts`/Handler# status=resolved',
+];
+
+describe("index writes ts-path's IMPORTS edges (controller decision 205)", () => {
+  it("every TypeScript rung and ts-layered: the store's IMPORTS equal the [resolution] IMPORTS", async () => {
+    const rungs = readdirSync(LADDER, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && hasTypeScript(join(LADDER, e.name, 'ws')))
+      .map((e) => join(LADDER, e.name));
+    expect(rungs.map((r) => r.slice(LADDER.length + 1))).toEqual(
+      expect.arrayContaining(['10-ts-import', '11-ts-receiver-call', '12-tsx-routing']),
+    );
+    const problems: string[] = [];
+    let compared = 0;
+    for (const dir of [...rungs, TS_LAYERED]) {
+      // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
+      const { memory } = await indexed(join(dir, 'ws'));
+      // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
+      const got = importsOnly(await resolutionLines(memory));
+      const want = importsOnly(sectionOf(join(dir, 'expected.cpg'), 'resolution'));
+      compared += want.length;
+      if (JSON.stringify(got) !== JSON.stringify(want)) {
+        problems.push(`${dir}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+      }
+    }
+    expect(problems).toEqual([]);
+    // Not vacuous: rung 10's one line and ts-layered's eleven.
+    expect(compared).toBe(12);
+  });
+
+  it('ts-layered: its [resolution] is the eleven edges; the IMPORTs that write none carry why', async () => {
+    expect(importsOnly(sectionOf(join(TS_LAYERED, 'expected.cpg'), 'resolution'))).toEqual(
+      LAYERED_IMPORTS,
+    );
+    const { memory } = await indexed(join(TS_LAYERED, 'ws'));
+    expect(importsOnly(await resolutionLines(memory))).toEqual(LAYERED_IMPORTS);
+    // Sprint 87 part 2 (decision 214 (d)): `node:fs` is a Node.js built-in, external with reason
+    // builtin and no edge; `./defaults.json` is non-code, which no resolver handles (no-resolver).
+    // limits.ts's third name, `Mode`, is a value and a type in db.ts: two fqns, refused
+    // (no-definition, its module found, decision 193); its other three names wrote edges ('').
+    // item_service.ts's `import type { Row }` wrote its edge, so it carries nothing. main.ts now
+    // reaches its three modules through tsconfig paths, a `#` import and a workspace package.
+    expect((await carrierLines(memory)).filter((l) => l.includes(':IMPORT:'))).toEqual([
+      'file:src/config.ts:IMPORT:$root:0 ["external"] ["builtin"] [""]',
+      'file:src/config.ts:IMPORT:$root:1 ["unresolved"] ["no-resolver"] [""]',
+      'file:src/services/limits.ts:IMPORT:$root:0 ["","","unresolved",""] ["","","no-definition",""] ["","","src/database/db.ts",""]',
+    ]);
+  });
+
+  it('a TypeScript import whose module is missing, and one whose name is not exported, write no edge and say why', async () => {
+    const root = await tree({
+      'a.ts':
+        "import { gone } from './gone';\nimport { g } from './b';\nimport { f } from './b';\n",
+      'b.ts': 'export function f() {}\nfunction g() {}\n',
+    });
+    const { memory } = await indexed(root);
+    expect(await resolutionLines(memory)).toEqual([
+      'IMPORTS file:a.ts:IMPORT:$root:2 -> `b.ts`/f(). status=resolved',
+    ]);
+    expect(await carrierLines(memory)).toEqual([
+      'file:a.ts:IMPORT:$root:0 ["unresolved"] ["module-not-found"] [""]',
+      'file:a.ts:IMPORT:$root:1 ["unresolved"] ["name-not-exported"] ["b.ts"]',
+    ]);
+  });
+});
+
+/**
+ * Sprint 88b: lines a TypeScript rung states that need the receiver's type, a checker's (U9), not
+ * ts-path's (a member call on a value is receiver-unknown); NEEDS_U8's counterpart.
+ */
+const NEEDS_U9 = new Set([
+  'CALLS file:main.ts:CALL:main:1 -> `main.ts`/Greeter#greet(). status=resolved',
+]);
+
+describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, decisions 233, 234)", () => {
+  it("every TypeScript rung and ts-layered: the store's resolution edges equal the [resolution]", async () => {
+    const rungs = readdirSync(LADDER, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && hasTypeScript(join(LADDER, e.name, 'ws')))
+      .map((e) => join(LADDER, e.name));
+    const problems: string[] = [];
+    let compared = 0;
+    for (const dir of [...rungs, TS_LAYERED]) {
+      // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
+      const { memory } = await indexed(join(dir, 'ws'));
+      // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
+      const got = await resolutionLines(memory);
+      const want = sectionOf(join(dir, 'expected.cpg'), 'resolution').filter(
+        (l) => !NEEDS_U9.has(l),
+      );
+      compared += want.length;
+      if (JSON.stringify(got) !== JSON.stringify(want)) {
+        problems.push(`${dir}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+      }
+    }
+    expect(problems).toEqual([]);
+    // Not vacuous: rung 10's IMPORTS and CALLS, rung 11's `new Greeter()`, ts-layered's eleven
+    // IMPORTS and five CALLS.
+    expect(compared).toBe(19);
+  });
+
+  it('ts-layered: each member call writes no edge and carries receiver-unknown', async () => {
+    const { memory } = await indexed(join(TS_LAYERED, 'ws'));
+    expect((await carrierLines(memory)).filter((l) => l.includes(':CALL:'))).toEqual(
+      [
+        'api/routes.ts:CALL:$root:0',
+        'api/routes.ts:CALL:ItemAPI.getItems:0',
+        'api/routes.ts:CALL:route:0',
+        'database/db.ts:CALL:Database.insert:0',
+        'main.ts:CALL:$root:1',
+        'main.ts:CALL:main:1',
+        'main.ts:CALL:main:4',
+        'services/item_service.ts:CALL:ItemService.create:0',
+        'services/item_service.ts:CALL:ItemService.list:0',
+      ].map((id) => `file:src/${id} "unresolved" "receiver-unknown"`),
+    );
+  });
+
+  // lib.ts and main.ts by hand: REFERENCE (ts-path.ts) rules 3 (super), 6 (an import binding, the
+  // file's own class, an external binding), 7 (`lib.helper()`, `lib.missing()`, `lib.Base`) and 8
+  // (a class expression's MEMBER is no type); applyResolutions' edge and carrier rules.
+  const NAMESPACE_AND_BASES = {
+    'lib.ts':
+      'export function helper(): void {}\nexport class Base {}\nexport const Mixed = class {};\n',
+    'main.ts': [
+      "import * as lib from './lib';",
+      "import { Base, Mixed, helper } from './lib';",
+      "import { readFileSync } from 'node:fs';",
+      '',
+      'export class A extends Base {}',
+      'export class B extends lib.Base {}',
+      'export class C extends A {',
+      '  constructor() {',
+      '    super();',
+      '    lib.helper();',
+      '    helper();',
+      "    readFileSync('x');",
+      '    lib.missing();',
+      '  }',
+      '}',
+      'export class D extends Mixed {}',
+      '',
+    ].join('\n'),
+  };
+
+  it('a namespace member call, bases across files and a namespace base, external and super(..)', async () => {
+    const root = await tree(NAMESPACE_AND_BASES);
+    const built = build();
+    const { memory } = await indexed(root, built);
+    expect(await resolutionLines(memory)).toEqual([
+      'CALLS file:main.ts:CALL:C.constructor:1 -> `lib.ts`/helper(). status=resolved',
+      'CALLS file:main.ts:CALL:C.constructor:2 -> `lib.ts`/helper(). status=resolved',
+      'IMPORTS file:main.ts:IMPORT:$root:1 -> `lib.ts`/Base# status=resolved',
+      'IMPORTS file:main.ts:IMPORT:$root:1 -> `lib.ts`/Mixed. status=resolved',
+      'IMPORTS file:main.ts:IMPORT:$root:1 -> `lib.ts`/helper(). status=resolved',
+      'INHERITS_FROM file:main.ts:TYPE_DECL:A -> `lib.ts`/Base# relation=extends',
+      'INHERITS_FROM file:main.ts:TYPE_DECL:B -> `lib.ts`/Base# relation=extends',
+      'INHERITS_FROM file:main.ts:TYPE_DECL:C -> `main.ts`/A# relation=extends',
+    ]);
+    expect(await carrierLines(memory)).toEqual([
+      'file:main.ts:CALL:C.constructor:0 "unresolved" "receiver-unknown"',
+      'file:main.ts:CALL:C.constructor:3 "external" "builtin"',
+      'file:main.ts:CALL:C.constructor:4 "unresolved" "no-definition"',
+      'file:main.ts:IMPORT:$root:0 ["unresolved"] ["module-binding"] ["lib.ts"]',
+      'file:main.ts:IMPORT:$root:2 ["external"] ["builtin"] [""]',
+    ]);
+    const { health } = await checks(built, root);
+    expect(health.state).toBe('pass');
+    expect(health.detail).toBe(
+      [
+        'call 5 sites, unresolved 40.0% (resolved 2, external 1, unresolved 2)',
+        'import 5 sites, unresolved 20.0% (resolved 3, external 1, unresolved 1)',
+        'receiver 2 sites, unresolved 100.0% (unresolved 2)',
+        'receiver-type 2 sites, unresolved 100.0% (unresolved 2)',
+        'base 4 sites, unresolved 25.0% (resolved 3, unresolved 1)',
+        'edges CALLS 2, IMPORTS 3, INHERITS_FROM 3',
+        'droppedNoSymbol 2',
+        'degradedBatches 0',
+        'backend ready, restarts 0',
+      ].join('; '),
+    );
   });
 });
 
@@ -486,11 +716,19 @@ function fakeLink(
   };
 }
 
-/** Answers every import site resolved to a SYMBOL nothing holds, at `confidence`; the rest unresolved. */
+/**
+ * Answers every import site resolved to a SYMBOL nothing holds, at `confidence`; the rest unresolved.
+ * U7.1.1: it first asks the lookup for b.py's `x`, so a save that changes that answer reaches it.
+ */
 function ghostLink(confidence: number): Resolver {
+  let definitions: DefinitionLookup | undefined;
   return {
     ...fakeLink(),
+    async open(ws) {
+      definitions = ws.definitions;
+    },
     async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
+      definitions?.symbolNamed(wp('b.py'), 'x');
       return {
         resolutions: refs.map((r) =>
           r.kind === 'import'
@@ -613,7 +851,11 @@ async function watching(
   controllers.push(controller);
   running.push(
     built.engine.watch(
-      { config: { root, trailingMs: 5, ceilingMs: 50, ...config }, session },
+      // Decision 264: a cascade budget no save here reaches, so a save resolves its whole cascade.
+      {
+        config: { root, trailingMs: 5, ceilingMs: 50, cascadeBudgetMs: 60_000, ...config },
+        session,
+      },
       (e) => events.push(e),
       controller.signal,
     ),
@@ -627,13 +869,39 @@ async function watching(
         (p) => ({ kind, path: join(root, p), entry: 'file', observedAt: Date.now() }) as const,
       ),
     );
-    await until(() => batches().length > before, `a batch for ${paths.join(', ')}`);
-    const batch = batches().at(-1);
+    // Decision 264: the batch's own event, never the cascade event that follows it.
+    const own = (): BatchEvent | undefined =>
+      batches()
+        .slice(before)
+        .find((e) => e.cause !== 'cascade');
+    await until(() => own() !== undefined, `a batch for ${paths.join(', ')}`);
+    const batch = own();
     if (batch === undefined) throw new Error('no batch');
     return batch;
   };
   return { ...built, events, fire, backend, controller };
 }
+
+/** Decision 264 (C-WATCH INV-33): the cascade event that follows `batch` at once, if any. */
+const cascadeOf = (events: readonly WatchEvent[], batch: BatchEvent): BatchEvent | undefined => {
+  const next = events[events.indexOf(batch) + 1];
+  return next?.kind === 'batch' && next.cause === 'cascade' ? next : undefined;
+};
+const cascadeEvent = (events: readonly WatchEvent[], batch: BatchEvent): BatchEvent => {
+  const next = cascadeOf(events, batch);
+  if (next === undefined) throw new Error('no cascade event follows the batch');
+  return next;
+};
+/** `origins <paths>`, then `<producer> <file>` per delta, of the cascade event; [] when none. */
+const cascadeLines = (events: readonly WatchEvent[], batch: BatchEvent): string[] => {
+  const next = cascadeOf(events, batch);
+  return next === undefined
+    ? []
+    : [
+        `origins ${(next.origins ?? []).join(' ')}`,
+        ...next.deltas.map((d) => `${d.producer} ${d.file}`),
+      ];
+};
 
 const codeDelta = (batch: BatchEvent, file: string): GraphDelta => {
   const delta = batch.deltas.find((d) => d.producer === 'code' && d.file === file);
@@ -664,8 +932,10 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
 
     await rm(join(root, 'b.py'));
     const deleted = await w.fire('deleted', 'b.py');
-    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py', 'code a.py']);
-    expect(resolveEdgesOf(codeDelta(deleted, 'a.py'))).toEqual([]);
+    // Decision 264: a.py's rewrite is the cascade event's, after the batch's own.
+    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py']);
+    expect(cascadeLines(w.events, deleted)).toEqual(['origins b.py', 'code a.py']);
+    expect(resolveEdgesOf(codeDelta(cascadeEvent(w.events, deleted), 'a.py'))).toEqual([]);
     expect(await resolutionLines(w.memory)).toEqual([]);
     const afterDelete = await checks(w, root);
     expect(afterDelete.identity).toMatchObject({ state: 'pass', observed: 0 });
@@ -826,6 +1096,46 @@ const noModuleWarnings = (events: readonly WatchEvent[]): string[] =>
 const C_TO_D = 'IMPORTS file:c.py:IMPORT:$root:0 -> `d.py`/h(). status=resolved';
 
 describe('watch: a save rewrites the held files whose import answers it changes (U6c.2b)', () => {
+  // Controller decision 205: the held form keeps each TypeScript file's export table (part 1), so a
+  // save that renames an export re-resolves its importer exactly as a fresh index would.
+  it('saving b.ts renaming the export a.ts imports rewrites a.ts; renaming it back restores the edge', async () => {
+    const edge = 'IMPORTS file:a.ts:IMPORT:$root:0 -> `b.ts`/f(). status=resolved';
+    const root = await tree({
+      'a.ts': "import { f } from './b';\n",
+      'b.ts': 'export function f() {}\n',
+    });
+    const w = await watching(root);
+    expect(await resolutionLines(w.memory)).toEqual([edge]);
+
+    let start = w.ops.length;
+    await put(root, { 'b.ts': 'function f() {}\nexport { f as g };\n' });
+    const renamed = await w.fire('changed', 'b.ts');
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'merge-filesystem',
+      'replace-file b.ts',
+      'replace-file a.ts',
+    ]);
+    expect(deltaLines(renamed)).toEqual(['filesystem b.ts', 'code b.ts']);
+    expect(cascadeLines(w.events, renamed)).toEqual(['origins b.ts', 'code a.ts']);
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await carrierLines(w.memory)).toEqual([
+      'file:a.ts:IMPORT:$root:0 ["unresolved"] ["name-not-exported"] ["b.ts"]',
+    ]);
+
+    start = w.ops.length;
+    await put(root, { 'b.ts': 'export function f() {}\n' });
+    await w.fire('changed', 'b.ts');
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'merge-filesystem',
+      'replace-file b.ts',
+      'replace-file a.ts',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual([edge]);
+    expect(await carrierLines(w.memory)).toEqual([]);
+    const after = await checks(w, root);
+    expect([after.identity.state, after.health.state]).toEqual(['pass', 'pass']);
+  });
+
   it("saving b.py renaming the function a.py imports rewrites a.py, unedited: its code delta carries a.py's new edges", async () => {
     const root = await tree(IMPORTER);
     const w = await watching(root);
@@ -847,14 +1157,21 @@ describe('watch: a save rewrites the held files whose import answers it changes 
     expect(
       aOp.edges.filter((e) => e.type === 'SOURCE_FILE').map((e) => `${e.fromKey} -> ${e.toKey}`),
     ).toEqual(['file:a.py:MODULE:$root -> a.py']);
-    expect(deltaLines(renamed)).toEqual(['filesystem b.py', 'code b.py', 'code a.py', 'code e.py']);
-    // Review A10: the batch's write sums every receipt, the dependents' included.
-    expect(renamed.write).toEqual(summed(w.receipts.slice(start)));
-    // Review A11: each delta takes the next graph seq; the batch's is its last delta's.
-    expect(seqsOf(renamed)).toEqual([0, 1, 2, 3].map((n) => n + firstSeqOf(renamed)));
-    expect(renamed.graphSeq).toBe(firstSeqOf(renamed) + 3);
-    expect(resolveEdgesOf(codeDelta(renamed, 'e.py'))).toEqual([]);
-    const aDelta = codeDelta(renamed, 'a.py');
+    // Decision 264: the dependents' rewrites are the cascade event's.
+    expect(deltaLines(renamed)).toEqual(['filesystem b.py', 'code b.py']);
+    expect(cascadeLines(w.events, renamed)).toEqual(['origins b.py', 'code a.py', 'code e.py']);
+    const renamedCascade = cascadeEvent(w.events, renamed);
+    // Review A10, as decision 264 splits it: the batch's write sums its own receipts (the
+    // merge-filesystem and b.py's), the cascade event's the dependents'.
+    expect(renamed.write).toEqual(summed(w.receipts.slice(start, start + 2)));
+    expect(renamedCascade.write).toEqual(summed(w.receipts.slice(start + 2)));
+    // Review A11: each delta takes the next graph seq; each event's is its last delta's.
+    expect(seqsOf(renamed)).toEqual([0, 1].map((n) => n + firstSeqOf(renamed)));
+    expect(renamed.graphSeq).toBe(firstSeqOf(renamed) + 1);
+    expect(seqsOf(renamedCascade)).toEqual([2, 3].map((n) => n + firstSeqOf(renamed)));
+    expect(renamedCascade.graphSeq).toBe(firstSeqOf(renamed) + 3);
+    expect(resolveEdgesOf(codeDelta(renamedCascade, 'e.py'))).toEqual([]);
+    const aDelta = codeDelta(renamedCascade, 'a.py');
     expect(aDelta.revision_id).toBe(aRevision);
     expect(aDelta.removedNodeIds).toContain('file:a.py:IMPORT:$root:0');
     expect(resolveEdgesOf(aDelta)).toEqual([]);
@@ -871,9 +1188,10 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'replace-file a.py',
       'replace-file e.py',
     ]);
-    expect(firstSeqOf(restored)).toBe(renamed.graphSeq + 1);
-    expect(restored.write).toEqual(summed(w.receipts.slice(start)));
-    expect(resolveEdgesOf(codeDelta(restored, 'a.py'))).toEqual([
+    expect(firstSeqOf(restored)).toBe(renamedCascade.graphSeq + 1);
+    expect(restored.write).toEqual(summed(w.receipts.slice(start, start + 2)));
+    expect(cascadeEvent(w.events, restored).write).toEqual(summed(w.receipts.slice(start + 2)));
+    expect(resolveEdgesOf(codeDelta(cascadeEvent(w.events, restored), 'a.py'))).toEqual([
       'CALLS file:a.py:CALL:main:0 -> `b.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
       'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). {"status":"resolved"}',
     ]);
@@ -911,7 +1229,8 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'merge-filesystem',
       'replace-file a.py',
     ]);
-    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py', 'code a.py']);
+    expect(deltaLines(deleted)).toEqual(['filesystem b.py', 'code b.py']);
+    expect(cascadeLines(w.events, deleted)).toEqual(['origins b.py', 'code a.py']);
     expect(await carrierLines(w.memory)).toEqual([
       'file:a.py:IMPORT:$root:0 ["unresolved"] ["module-not-found"] [""]',
     ]);
@@ -923,6 +1242,7 @@ describe('watch: a save rewrites the held files whose import answers it changes 
 
   // The old case's purpose, kept (decision 138): a dependent whose answers differ only where nothing
   // is written (an import answer's confidence) is rewritten, revision-unchanged, with no delta.
+  // Reworked in U7.1.1's RED: b.py's save renames the `x` the link read, so a.py is in the cascade.
   it('a rewrite whose resolve output stays the same is written, revision-unchanged, and sends no delta', async () => {
     let passes = 0;
     const root = await tree({ 'a.py': 'from b import f\n', 'b.py': 'x = 1\n' });
@@ -937,7 +1257,7 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'file:a.py:IMPORT:$root:0 ["resolved"] [""] [""]',
     ]);
     const start = w.ops.length;
-    await put(root, { 'b.py': 'x = 2\n' });
+    await put(root, { 'b.py': 'y = 1\n' });
     const changed = await w.fire('changed', 'b.py');
     expect(opLines(w.ops.slice(start))).toEqual([
       'merge-filesystem',
@@ -945,6 +1265,9 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'replace-file a.py',
     ]);
     expect(deltaLines(changed)).toEqual(['filesystem b.py', 'code b.py']);
+    // Decision 264: the rewrite was written, so a cascade event follows; it was not applied, so it
+    // carries no delta.
+    expect(cascadeLines(w.events, changed)).toEqual(['origins b.py']);
     expect(w.receipts.at(-1)).toMatchObject({ applied: false });
     expect(await carrierLines(w.memory)).toEqual([
       'file:a.py:IMPORT:$root:0 ["resolved"] [""] [""]',
@@ -986,7 +1309,8 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'replace-file x.py',
     ]);
     // b.py's rewrite changed nothing; a.py's brought its IMPORTS back.
-    expect(deltaLines(healed)).toEqual(['filesystem c.py', 'code c.py', 'code a.py']);
+    expect(deltaLines(healed)).toEqual(['filesystem c.py', 'code c.py']);
+    expect(cascadeLines(w.events, healed)).toEqual(['origins c.py', 'code a.py']);
     expect(await resolutionLines(w.memory)).toEqual([
       'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). status=resolved',
     ]);
@@ -1048,6 +1372,55 @@ describe('watch: the resolution carrier follows each re-resolve (U6d.1b)', () =>
     expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem', 'replace-file c.py']);
     expect(deltaLines(batch)).toEqual(['filesystem c.py', 'code c.py']);
     expect(await carrierLines(w.memory)).toEqual(before);
+  });
+});
+
+// Sprint 89c round two (review B G1; decisions 272, 273, C-RESOLVE INV-28 and INV-29): a save of a
+// definer re-resolves its dependent, and the store then holds the dependent's new base answers and
+// target_symbol, never the old ones. main.py imports Shape from base.py and subclasses it; renaming
+// Shape away leaves both the import and the base without an edge; renaming it back restores both.
+describe('watch: the base carrier and target_symbol follow each re-resolve (decisions 272, 273)', () => {
+  it("a definer's save rewrites its dependent's base lists and target_symbol in the store", async () => {
+    const SHAPE = '`base.py`/Shape#';
+    const root = await tree({
+      'base.py': 'class Shape:\n    pass\n',
+      'main.py': 'from base import Shape\n\n\nclass Square(Shape):\n    pass\n',
+    });
+    const w = await watching(root);
+    const carried = async () => {
+      const { nodes } = await w.memory.readAll();
+      const square = nodes.find((n) => n.id === 'file:main.py:TYPE_DECL:Square')?.data ?? {};
+      const imp = nodes.find((n) => n.id === 'file:main.py:IMPORT:$root:0')?.data ?? {};
+      return {
+        base_names: square['base_names'],
+        base_resolution_status: square['base_resolution_status'],
+        base_target_symbol: square['base_target_symbol'],
+        target_symbol: imp['target_symbol'],
+        inherits: (await resolutionLines(w.memory)).filter((l) => l.startsWith('INHERITS_FROM')),
+      };
+    };
+    const linked = {
+      base_names: ['Shape'],
+      base_resolution_status: ['resolved'],
+      base_target_symbol: [SHAPE],
+      target_symbol: [SHAPE],
+      inherits: [`INHERITS_FROM file:main.py:TYPE_DECL:Square -> ${SHAPE} relation=extends`],
+    };
+    expect(await carried()).toEqual(linked);
+
+    await put(root, { 'base.py': 'class Other:\n    pass\n' });
+    await w.fire('changed', 'base.py');
+    expect(await carried()).toEqual({
+      base_names: ['Shape'],
+      base_resolution_status: ['unresolved'],
+      base_target_symbol: [''],
+      target_symbol: [''],
+      inherits: [],
+    });
+
+    await put(root, { 'base.py': 'class Shape:\n    pass\n' });
+    await w.fire('changed', 'base.py');
+    expect(await carried()).toEqual(linked);
   });
 });
 
@@ -1135,5 +1508,536 @@ describe('watch: an __init__.py created or deleted changes what an absolute impo
     ]);
     expect(await resolutionLines(w.memory)).toEqual([FOUND]);
     expect(await carrierLines(w.memory)).toEqual([]);
+  });
+});
+
+// ── sprint 87 part 1 (controller decision 214 (a), (f)): the TypeScript project configuration ──
+
+const j = (value: unknown): string => JSON.stringify(value);
+
+describe('index hands the links the TypeScript project configuration (sprint 87, decision 214 (a))', () => {
+  it('createResolvers gets tsProject, read from the files the walk admitted', async () => {
+    const root = await tree({
+      'package.json': j({ name: 'root', workspaces: ['packages/*'] }),
+      'tsconfig.json': '{ // alias\n "compilerOptions": { "paths": { "@/*": ["./src/*"] } }, }',
+      'packages/a/package.json': j({ name: '@w/a', exports: { '.': './src/index.ts' } }),
+      'packages/a/src/index.ts': 'export const a = 1;\n',
+      'node_modules/dep/package.json': j({ name: 'dep' }),
+      'dist/tsconfig.json': j({ compilerOptions: { baseUrl: '.' } }),
+      'src/main.ts': "import { a } from '@w/a';\n",
+    });
+    const seen: ResolverOptions[] = [];
+    const built = build({
+      createResolvers: (o) => {
+        seen.push(o);
+        return defaultResolvers(o);
+      },
+    });
+    const { report } = await indexed(root, built);
+    expect(seen.map((o) => o.sourceRoots)).toEqual([[]]);
+    expect(seen[0]?.tsProject).toStrictEqual({
+      tsconfigs: new Map([
+        [
+          '',
+          {
+            kind: 'tsconfig',
+            paths: { base: '', entries: [{ pattern: '@/*', substitutions: ['./src/*'] }] },
+          },
+        ],
+      ]),
+      packageJsons: new Map([
+        ['', { kind: 'package', name: 'root' }],
+        ['packages/a', { kind: 'package', name: '@w/a', exports: { '.': './src/index.ts' } }],
+      ]),
+      workspacePackages: new Map([['@w/a', 'packages/a']]),
+    });
+    expect(report.warnings).toEqual([]);
+  });
+
+  it('a configuration file it cannot read is a warning; an ignored one is not read', async () => {
+    const root = await tree({
+      '.gitignore': 'local/\n',
+      'local/tsconfig.json': '{',
+      'tsconfig.json': '{ "compilerOptions": ',
+      'a.ts': 'export const a = 1;\n',
+    });
+    const seen: ResolverOptions[] = [];
+    const { report } = await indexed(
+      root,
+      build({
+        createResolvers: (o) => {
+          seen.push(o);
+          return defaultResolvers(o);
+        },
+      }),
+    );
+    expect(report.warnings).toEqual(['ts config: tsconfig.json: not valid JSON']);
+    expect([...(seen[0]?.tsProject?.tsconfigs.keys() ?? [])]).toEqual(['']);
+    // Review r2-2: the entry itself is unknown, never a guess beside a warning.
+    expect(seen[0]?.tsProject?.tsconfigs.get('')).toStrictEqual({
+      kind: 'unknown',
+      reason: 'tsconfig.json: not valid JSON',
+    });
+  });
+});
+
+const TS_CAPS = {
+  extensions: ['.ts'],
+  kinds: ['import'],
+  host: 'headless',
+  maxConcurrentFiles: 1,
+} as const;
+
+/** Answers every site unresolved, its reason `reasonOf(options.tsProject)`: what the link was given. */
+function configLink(
+  reasonOf: (project: TsProjectConfig | undefined) => ResolutionReason,
+  options: ResolverOptions,
+): Resolver {
+  return {
+    ...fakeLink(),
+    capabilities: TS_CAPS,
+    async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
+      const reason = reasonOf(options.tsProject);
+      return {
+        resolutions: refs.map((r) => unresolved(r, 'fake', reason)),
+        diagnostics: {
+          resolverId: 'fake',
+          filePath,
+          siteCount: refs.length,
+          backend: 'ready',
+          degraded: false,
+          elapsedMs: 0,
+          timedOutSites: 0,
+        },
+      };
+    },
+  };
+}
+
+/** No root tsconfig.json: module-binding; an unknown one: wildcard; paths: module-not-found; else no-definition. */
+function rootTsconfigReason(project: TsProjectConfig | undefined): ResolutionReason {
+  const entry = project?.tsconfigs.get('');
+  if (entry === undefined) return 'module-binding';
+  if (entry.kind === 'unknown') return 'wildcard';
+  return entry.paths !== undefined ? 'module-not-found' : 'no-definition';
+}
+
+/** An unknown workspace: wildcard; packages/a's package.json held: module-not-found; else no-definition. */
+function memberReason(project: TsProjectConfig | undefined): ResolutionReason {
+  if (project === undefined || !(project.workspacePackages instanceof Map)) return 'wildcard';
+  return project.packageJsons.has('packages/a') ? 'module-not-found' : 'no-definition';
+}
+
+const warningsAfter = (events: readonly WatchEvent[], batch: BatchEvent): string[] =>
+  events.slice(events.indexOf(batch) + 1).flatMap((e) => (e.kind === 'warning' ? [e.message] : []));
+
+const PATHS = j({ compilerOptions: { paths: { '@/*': ['./src/*'] } } });
+const TS_IMPORTER_SOURCE = { 'src/a.ts': "import { x } from '@/x';\n" };
+const TS_IMPORTER = { 'tsconfig.json': PATHS, ...TS_IMPORTER_SOURCE };
+const carrier = (reason: string, file = 'src/a.ts') =>
+  `file:${file}:IMPORT:$root:0 ["unresolved"] ["${reason}"] [""]`;
+
+describe('watch: a configuration change re-resolves on the same batch (sprint 87, decision 214 (f))', () => {
+  it('editing, breaking, deleting and recreating tsconfig.json rewrites the importer each time its answer changes', async () => {
+    const root = await tree(TS_IMPORTER);
+    const w = await watching(root, {
+      createResolvers: (o) => [configLink(rootTsconfigReason, o)],
+    });
+    expect(await carrierLines(w.memory)).toEqual([carrier('module-not-found')]);
+
+    let start = w.ops.length;
+    await put(root, { 'tsconfig.json': '{}' });
+    let batch = await w.fire('changed', 'tsconfig.json');
+    expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem', 'replace-file src/a.ts']);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/a.ts']);
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+    expect(warningsAfter(w.events, batch)).toEqual([]);
+
+    // Decision 138: a configuration change that changes no answer rewrites nothing.
+    start = w.ops.length;
+    await put(root, { 'tsconfig.json': j({ compilerOptions: { strict: true } }) });
+    batch = await w.fire('changed', 'tsconfig.json');
+    expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem']);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    // Decision 264: nothing rewritten or marked, so no cascade event.
+    expect(cascadeLines(w.events, batch)).toEqual([]);
+
+    // A file that fails to parse: its answers are unknown, never stale, and the batch says why.
+    await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
+    batch = await w.fire('changed', 'tsconfig.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('wildcard')]);
+    expect(warningsAfter(w.events, batch)).toEqual(['ts config: tsconfig.json: not valid JSON']);
+    // Review A7 (INV-33): the cascade event follows the batch's own at once, then its warnings.
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/a.ts']);
+    expect(w.events[w.events.indexOf(batch) + 2]).toMatchObject({
+      kind: 'warning',
+      message: 'ts config: tsconfig.json: not valid JSON',
+    });
+
+    start = w.ops.length;
+    await writeFile(join(root, 'tsconfig.json'), new Uint8Array([0x7b, 0xff, 0x7d]));
+    batch = await w.fire('changed', 'tsconfig.json');
+    expect(opLines(w.ops.slice(start))).toEqual(['merge-filesystem']);
+    expect(warningsAfter(w.events, batch)).toEqual([
+      'ts config: tsconfig.json: could not be read as UTF-8 text',
+    ]);
+
+    await rm(join(root, 'tsconfig.json'));
+    batch = await w.fire('deleted', 'tsconfig.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('module-binding')]);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/a.ts']);
+
+    await put(root, { 'tsconfig.json': PATHS });
+    await w.fire('created', 'tsconfig.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('module-not-found')]);
+  });
+
+  it('a package.json edit re-resolves; deleting the directory that holds one drops it', async () => {
+    const root = await tree({
+      'package.json': j({ workspaces: ['packages/*'] }),
+      'packages/a/package.json': j({ name: '@w/a' }),
+      'src/m.ts': "import { a } from '@w/a';\n",
+    });
+    const w = await watching(root, { createResolvers: (o) => [configLink(memberReason, o)] });
+    expect(await carrierLines(w.memory)).toEqual([carrier('module-not-found', 'src/m.ts')]);
+
+    await put(root, { 'packages/a/package.json': '{' });
+    let batch = await w.fire('changed', 'packages/a/package.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('wildcard', 'src/m.ts')]);
+    expect(warningsAfter(w.events, batch)).toEqual([
+      'ts config: packages/a/package.json: not valid JSON',
+    ]);
+
+    await rm(join(root, 'packages', 'a'), { recursive: true, force: true });
+    const batchCount = () => w.events.filter((e) => e.kind === 'batch').length;
+    const before = batchCount();
+    w.backend.fire({
+      kind: 'deleted',
+      path: join(root, 'packages', 'a'),
+      entry: 'directory',
+      observedAt: Date.now(),
+    });
+    await until(() => batchCount() > before, 'the directory batch');
+    // Decision 264: the batch's own event, which a cascade event follows.
+    batch = w.events.filter((e): e is BatchEvent => e.kind === 'batch')[before] ?? batch;
+    expect(batch.changes.map((c) => `${c.kind} ${c.entry} ${c.path}`)).toEqual([
+      'deleted directory packages/a',
+    ]);
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition', 'src/m.ts')]);
+    // Review B7: the batch's ORIGINS are the configuration path it dropped, not the change's path.
+    expect(cascadeOf(w.events, batch)?.origins).toEqual(['packages/a/package.json']);
+  });
+
+  it('a batch whose write fails is retried from the same held configuration, so the importer is still rewritten', async () => {
+    const root = await tree(TS_IMPORTER);
+    let failNext = false;
+    const w = await watching(
+      root,
+      { createResolvers: (o) => [configLink(rootTsconfigReason, o)] },
+      {},
+      (op) => {
+        if (failNext && op.kind === 'replace-file' && op.file === 'src/a.ts') {
+          failNext = false;
+          throw new Error('the write broke once');
+        }
+      },
+    );
+    failNext = true;
+    await put(root, { 'tsconfig.json': '{}' });
+    const batch = await w.fire('changed', 'tsconfig.json');
+    expect(failNext).toBe(false);
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/a.ts']);
+  });
+});
+
+// ── round two: the cross-model review's named defects (r2-N is the review's finding N) ──
+
+describe('round two: index (sprint 87, decision 214 (a))', () => {
+  // Reworked in sprint 87 part 2's RED: part 1's neutrality guard becomes part 2's claim, that the
+  // configuration now decides the answer (paths, rule 2) and its absence is no-resolver (rule 6).
+  it('r2-21: the same sources resolve through the configuration, and say no-resolver without it', async () => {
+    const sources = { 'src/main.ts': "import { a } from '@w/a';\n" };
+    const configured = await indexed(
+      await tree({
+        ...sources,
+        'package.json': j({ name: 'root', workspaces: ['packages/*'] }),
+        'tsconfig.json': j({ compilerOptions: { paths: { '@w/*': ['packages/*/src/index.ts'] } } }),
+        'packages/a/package.json': j({ name: '@w/a' }),
+        'packages/a/src/index.ts': 'export const a = 1;\n',
+      }),
+    );
+    const bare = await indexed(await tree(sources));
+    expect(await resolutionLines(configured.memory)).toEqual([
+      'IMPORTS file:src/main.ts:IMPORT:$root:0 -> `packages/a/src/index.ts`/a. status=resolved',
+    ]);
+    expect(await carrierLines(configured.memory)).toEqual([]);
+    expect(await resolutionLines(bare.memory)).toEqual([]);
+    expect(await carrierLines(bare.memory)).toEqual([
+      'file:src/main.ts:IMPORT:$root:0 ["unresolved"] ["no-resolver"] [""]',
+    ]);
+  });
+
+  it('r2-26: the configuration warnings come before a resolve-pass failure', async () => {
+    const root = await tree({ 'tsconfig.json': '{ "compilerOptions": ', ...TS_IMPORTER_SOURCE });
+    const { report } = await indexed(
+      root,
+      build({ createResolvers: () => [{ ...fakeLink({ rejects: true }), capabilities: TS_CAPS }] }),
+    );
+    expect(report.warnings).toEqual([
+      'ts config: tsconfig.json: not valid JSON',
+      'resolve pass failed: resolve broke',
+    ]);
+  });
+});
+
+const batchCount = (events: readonly WatchEvent[]) =>
+  events.filter((e) => e.kind === 'batch').length;
+
+describe('round two: watch (sprint 87, decision 214 (f))', () => {
+  it('r2-22: editing an extended tsconfig.base.json re-resolves', async () => {
+    const root = await tree({
+      'tsconfig.base.json': PATHS,
+      'tsconfig.json': j({ extends: './tsconfig.base.json' }),
+      ...TS_IMPORTER_SOURCE,
+    });
+    const w = await watching(root, { createResolvers: (o) => [configLink(rootTsconfigReason, o)] });
+    expect(await carrierLines(w.memory)).toEqual([carrier('module-not-found')]);
+    await put(root, { 'tsconfig.base.json': '{}' });
+    await w.fire('changed', 'tsconfig.base.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+  });
+
+  it('r2-23: every importer whose answer changes is rewritten', async () => {
+    const root = await tree({ ...TS_IMPORTER, 'lib/b.ts': "import { y } from '@/y';\n" });
+    const w = await watching(root, { createResolvers: (o) => [configLink(rootTsconfigReason, o)] });
+    await put(root, { 'tsconfig.json': '{}' });
+    const batch = await w.fire('changed', 'tsconfig.json');
+    expect(await carrierLines(w.memory)).toEqual([
+      carrier('no-definition', 'lib/b.ts'),
+      carrier('no-definition'),
+    ]);
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins tsconfig.json',
+      'code lib/b.ts',
+      'code src/a.ts',
+    ]);
+  });
+
+  it('r2-24: a moved configuration file is dropped at fromPath and read at its new path', async () => {
+    const root = await tree({
+      'tsconfig.base.json': PATHS,
+      'tsconfig.json': j({ extends: './tsconfig.base.json' }),
+      ...TS_IMPORTER_SOURCE,
+    });
+    const seen: (TsProjectConfig | undefined)[] = [];
+    const w = await watching(root, {
+      createResolvers: (o) => {
+        seen.push(o.tsProject);
+        return [configLink(rootTsconfigReason, o)];
+      },
+    });
+    await put(root, { 'src/tsconfig.base.json': PATHS });
+    await rm(join(root, 'tsconfig.base.json'));
+    const before = batchCount(w.events);
+    w.backend.fire({
+      kind: 'moved',
+      entry: 'file',
+      path: join(root, 'src', 'tsconfig.base.json'),
+      fromPath: join(root, 'tsconfig.base.json'),
+      observedAt: Date.now(),
+    });
+    await until(() => batchCount(w.events) > before, 'the move batch');
+    // ./tsconfig.base.json is held no more: the root tsconfig's chain is unknown.
+    expect(await carrierLines(w.memory)).toEqual([carrier('wildcard')]);
+    expect(seen.at(-1)?.tsconfigs.get('')).toStrictEqual({
+      kind: 'unknown',
+      reason: 'tsconfig.json: extends ./tsconfig.base.json, which the engine does not read',
+    });
+  });
+
+  it('r2-25: deleting packages/a drops packages/a/package.json and keeps packages/ab/package.json', async () => {
+    const root = await tree({
+      'package.json': j({ workspaces: ['packages/*'] }),
+      'packages/a/package.json': j({ name: '@w/a' }),
+      'packages/ab/package.json': j({ name: '@w/ab' }),
+      'src/m.ts': "import { a } from '@w/a';\n",
+    });
+    const seen: (TsProjectConfig | undefined)[] = [];
+    const w = await watching(root, {
+      createResolvers: (o) => {
+        seen.push(o.tsProject);
+        return [configLink(memberReason, o)];
+      },
+    });
+    await rm(join(root, 'packages', 'a'), { recursive: true, force: true });
+    const before = batchCount(w.events);
+    w.backend.fire({
+      kind: 'deleted',
+      path: join(root, 'packages', 'a'),
+      entry: 'directory',
+      observedAt: Date.now(),
+    });
+    await until(() => batchCount(w.events) > before, 'the directory batch');
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition', 'src/m.ts')]);
+    expect([...(seen.at(-1)?.packageJsons.keys() ?? [])]).toEqual(['', 'packages/ab']);
+    expect(seen.at(-1)?.workspacePackages).toStrictEqual(new Map([['@w/ab', 'packages/ab']]));
+  });
+
+  it('r2-26: a batch says its configuration warnings before a resolve-pass failure', async () => {
+    const root = await tree(TS_IMPORTER);
+    const w = await watching(root, {
+      createResolvers: () => [{ ...fakeLink({ rejects: true }), capabilities: TS_CAPS }],
+    });
+    await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
+    const batch = await w.fire('changed', 'tsconfig.json');
+    expect(warningsAfter(w.events, batch)).toEqual([
+      'ts config: tsconfig.json: not valid JSON',
+      'resolve pass failed: resolve broke',
+    ]);
+  });
+});
+
+// ── post-implementation (sabotage survivors #33, #34): the held configuration advances with the batch ──
+
+describe('post-implementation: the held configuration advances with a successful batch (sprint 87, decision 214 (f))', () => {
+  it('#33: a later batch that changes another configuration file keeps the earlier change', async () => {
+    const root = await tree({ ...TS_IMPORTER, 'package.json': j({ name: 'root' }) });
+    const w = await watching(root, { createResolvers: (o) => [configLink(rootTsconfigReason, o)] });
+    await put(root, { 'tsconfig.json': '{}' });
+    await w.fire('changed', 'tsconfig.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+    // Step 4b starts from the held texts, which hold the edited tsconfig.json now.
+    await put(root, { 'package.json': j({ name: 'renamed' }) });
+    const batch = await w.fire('changed', 'package.json');
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+    expect(deltaLines(batch)).toEqual(['filesystem package.json']);
+  });
+
+  it('#34: a code-only batch after a configuration change resolves with the new configuration', async () => {
+    const root = await tree(TS_IMPORTER);
+    const w = await watching(root, { createResolvers: (o) => [configLink(rootTsconfigReason, o)] });
+    await put(root, { 'tsconfig.json': '{}' });
+    await w.fire('changed', 'tsconfig.json');
+    // No configuration file in this batch: it resolves with the held tsProject, the edited one.
+    await put(root, { 'src/a.ts': "import { x } from '@/x';\nexport const y = 1;\n" });
+    await w.fire('changed', 'src/a.ts');
+    expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
+  });
+});
+
+// ── Sprint 87 part 2 (U6c.1-ts-config, decision 214 (b)-(f)): the default chain's ts-path reads the
+// configuration the engine hands it. Expected values are ts-path.ts's FIND rules applied by hand. ──
+
+const MAIN_TS = (n: number) => `file:src/main.ts:IMPORT:$root:${String(n)}`;
+/** src/main.ts's first import resolved to `x()` in `file`. */
+const edgeTo = (file: string) => `IMPORTS ${MAIN_TS(0)} -> \`${file}\`/x(). status=resolved`;
+
+describe('index: ts-path answers non-relative specifiers from the configuration (sprint 87 part 2)', () => {
+  it('paths, a workspace package, a # import, a package and a built-in; verify passes and counts them', async () => {
+    const root = await tree({
+      'package.json': j({
+        name: 'app',
+        workspaces: ['packages/*'],
+        imports: { '#util': './src/util.ts' },
+      }),
+      'tsconfig.json': j({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }),
+      'packages/ui/package.json': j({ name: '@w/ui', exports: { '.': './src/index.ts' } }),
+      'packages/ui/src/index.ts': 'export function Button() {}\n',
+      'src/util.ts': 'export const util = 1;\n',
+      'src/lib/date.ts': 'export function format() {}\n',
+      'src/main.ts': [
+        "import { format } from '@/lib/date';",
+        "import { Button } from '@w/ui';",
+        "import { util } from '#util';",
+        "import { useState } from 'react';",
+        "import { readFile } from 'node:fs';",
+        "import { gone } from '@/missing';",
+        '',
+      ].join('\n'),
+    });
+    const built = await indexed(root);
+    expect(await resolutionLines(built.memory)).toEqual([
+      `IMPORTS ${MAIN_TS(0)} -> \`src/lib/date.ts\`/format(). status=resolved`,
+      `IMPORTS ${MAIN_TS(1)} -> \`packages/ui/src/index.ts\`/Button(). status=resolved`,
+      `IMPORTS ${MAIN_TS(2)} -> \`src/util.ts\`/util. status=resolved`,
+    ]);
+    // external writes no edge and names no module; a paths match with no target is not found.
+    expect(await carrierLines(built.memory)).toEqual([
+      `${MAIN_TS(3)} ["external"] [""] [""]`,
+      `${MAIN_TS(4)} ["external"] ["builtin"] [""]`,
+      `${MAIN_TS(5)} ["unresolved"] ["module-not-found"] [""]`,
+    ]);
+    const { identity, health } = await checks(built, root);
+    expect([identity.state, health.state]).toEqual(['pass', 'pass']);
+    expect(health.detail).toMatch(
+      /^import 6 sites, unresolved 16\.7% \(resolved 3, external 2, unresolved 1\); edges CALLS 0, IMPORTS 3, INHERITS_FROM 0; droppedNoSymbol 2;/,
+    );
+  });
+});
+
+describe("watch: a configuration change moves ts-path's answers on the same batch (sprint 87 part 2, decision 214 (f))", () => {
+  it('editing paths moves the edge; a tsconfig that fails to parse makes it no-resolver, never stale', async () => {
+    const root = await tree({
+      'tsconfig.json': j({ compilerOptions: { paths: { '@/*': ['./a/*'] } } }),
+      'a/x.ts': 'export function x() {}\n',
+      'b/x.ts': 'export function x() {}\n',
+      'src/main.ts': "import { x } from '@/x';\n",
+    });
+    const w = await watching(root);
+    expect(await resolutionLines(w.memory)).toEqual([edgeTo('a/x.ts')]);
+
+    await put(root, { 'tsconfig.json': j({ compilerOptions: { paths: { '@/*': ['./b/*'] } } }) });
+    let batch = await w.fire('changed', 'tsconfig.json');
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/main.ts']);
+    expect(await resolutionLines(w.memory)).toEqual([edgeTo('b/x.ts')]);
+
+    await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
+    batch = await w.fire('changed', 'tsconfig.json');
+    expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/main.ts']);
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await carrierLines(w.memory)).toEqual([
+      `${MAIN_TS(0)} ["unresolved"] ["no-resolver"] [""]`,
+    ]);
+  });
+
+  it("editing a workspace package's exports re-resolves its importer; a target not indexed is not found", async () => {
+    const ui = (target: string) => j({ name: '@w/ui', exports: target });
+    const root = await tree({
+      'package.json': j({ workspaces: ['packages/*'] }),
+      'packages/ui/package.json': ui('./src/a.ts'),
+      'packages/ui/src/a.ts': 'export function x() {}\n',
+      'packages/ui/src/b.ts': 'export function x() {}\n',
+      'src/main.ts': "import { x } from '@w/ui';\n",
+    });
+    const w = await watching(root);
+    expect(await resolutionLines(w.memory)).toEqual([edgeTo('packages/ui/src/a.ts')]);
+
+    await put(root, { 'packages/ui/package.json': ui('./src/b.ts') });
+    let batch = await w.fire('changed', 'packages/ui/package.json');
+    expect(deltaLines(batch)).toEqual(['filesystem packages/ui/package.json']);
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins packages/ui/package.json',
+      'code src/main.ts',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual([edgeTo('packages/ui/src/b.ts')]);
+
+    await put(root, { 'packages/ui/package.json': ui('./src/none.ts') });
+    batch = await w.fire('changed', 'packages/ui/package.json');
+    expect(deltaLines(batch)).toEqual(['filesystem packages/ui/package.json']);
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins packages/ui/package.json',
+      'code src/main.ts',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await carrierLines(w.memory)).toEqual([
+      `${MAIN_TS(0)} ["unresolved"] ["module-not-found"] [""]`,
+    ]);
   });
 });

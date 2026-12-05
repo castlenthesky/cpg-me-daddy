@@ -281,6 +281,8 @@ describe('Pass A and Pass B: import_fallback and importFallback (decision 166)',
     expect(imp?.properties).toStrictEqual({
       source_text: '._py',
       imported_names: ['f', 'g', 'h'],
+      bound_names: ['f', 'g', 'h'],
+      bound_imports: ['f', 'g', 'h'],
       is_type_only: false,
       import_fallback: true,
       status: 'ready',
@@ -334,7 +336,7 @@ describe('post-implementation: nesting, a try-body assignment, an aliased fallba
 
 // Round two (review 9): the mark's place among IMPORT's properties when is_main_only is set too.
 describe('Pass B: import_fallback beside is_main_only (decision 166, 164b)', () => {
-  it('is_type_only, is_main_only, import_fallback, status, in that order', async () => {
+  it('bound_names and bound_imports after imported_names; is_type_only, is_main_only, import_fallback, status, in that order', async () => {
     const file = await extracted(
       'if __name__ == "__main__":\n    try:\n        from a import f\n    except ImportError:\n        from b import f\n',
     );
@@ -342,6 +344,8 @@ describe('Pass B: import_fallback beside is_main_only (decision 166, 164b)', () 
     expect(Object.entries(imp?.properties ?? {})).toEqual([
       ['source_text', 'b'],
       ['imported_names', ['f']],
+      ['bound_names', ['f']],
+      ['bound_imports', ['f']],
       ['is_type_only', false],
       ['is_main_only', true],
       ['import_fallback', true],

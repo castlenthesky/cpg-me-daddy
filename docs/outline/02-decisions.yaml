@@ -441,6 +441,65 @@ new_decisions:
     unit: BMO-154 (unit 1 the crate, loader and adapter; unit 2 ParseService on it; unit 3 the VSIX)
 
   - id: ND-14
+    title: The statement tier, the control-flow and data-flow layers of a full code property graph (VD-23 amended)
+    decided_on: 2026-12-04
+    decided_by: owner (decisions 209 and 216); the design is controller decision 220
+    statement: >
+      (1) The graph gains a statement tier: one node per statement of a function body. A function's entry is
+      its METHOD and its exit a new METHOD_RETURN. A compound statement or a jump is a CONTROL_STRUCTURE
+      (control_structure_type in Joern's spelling: IF, WHILE, FOR, TRY, BREAK, CONTINUE, THROW; Python adds
+      CATCH, FINALLY, WITH, MATCH and CASE), `return` is a RETURN, every other statement is a STATEMENT
+      (statement_type), and an import statement's node is its existing IMPORT. (2) Six edge types join them:
+      CFG (kind next, true, false or exception), DOMINATE and POST_DOMINATE (the immediate-dominator trees),
+      CDG, CONTAINS (METHOD -> each of its statement-tier nodes, Joern's meaning) and HAS_CALL (a statement ->
+      each CALL that executing its own source may evaluate). REACHING_DEF keeps its type and widens its
+      endpoints to statement-tier definitions and uses. CPG_SCHEMA version 5. (3) Ids use the ND-10 slot:
+      kind = the label, scope = the METHOD's, ordinal = the earlier nodes of the same label in that scope in
+      source order (decision 92's CALL rule); METHOD_RETURN takes its METHOD's scope and repeat ordinal.
+      (4) Every new node and edge is file-owned, inside one METHOD of one file, and replaced with its file;
+      nothing new feeds interface_hash, so the tier never cascades (ND-9). (5) It is on by default under
+      budgets: index time and peak memory on yggdrasil at most +50%, a save within 2 s, the work in the
+      engine worker; `tiers.cfg: false` gives the version-4 graph byte for byte. Python first (U11.2-U11.4),
+      TypeScript after (U11.5); interprocedural data flow and taint are in scope as U11.7.
+    owner_words: "I want symbols and/or nodes for a full CPG including the control and data flow layers. (decision 209)"
+    questions_now_answerable: >
+      What can run after this statement; which code is unreachable; which branch decides whether a statement
+      runs; which assignment reaches this use; whether a variable can be read before it is assigned; whether
+      every path through a function raises; which statement evaluates this call. The version-4 graph stops at
+      declarations and one sparse data-flow edge, and answers none of them.
+    rationale: >
+      Measured off-graph on yggdrasil's 496 Python files with an independent CFG builder over Python's ast
+      (06-measurements M-CFG-statement-tier): 30,234 new nodes (+42% of 71,279) and 223,059 new edges
+      (+243% of 91,945), built and analysed in 0.57 s of CPython over 0.30 s of parsing. Carried through the
+      real CLI's index into the default memory store (M-CFG-budget): +14.3% index time, +41.5% peak memory;
+      into FalkorDB, 7 yggdrasil files exceed C-STORE INV-4's 5,000-row statement cap and the rest project
+      +53.5% peak memory, so phase 2 waits for the owner's ruling (controller decision 228). The expression tier, which stays
+      opt-in (VD-04), multiplies the graph 5.55-5.88x; statement level answers the questions above for a
+      fraction of that.
+    reopening_test_method_return: >
+      METHOD_RETURN was rejected in 04-schema's per-token cardinality group (its return type folds into text).
+      The premise that died: no CFG tier. Evidence dated after: owner decisions 209 and 216. What else
+      breaks: nothing; the return type text stays a property. Cost of keeping the rejection: a CFG with no
+      single exit, so no post-dominator tree and no CDG. Changing wins.
+    boundaries:
+      - "Exceptions are edges only where the function can observe them: a statement that can raise inside a try or with body, and raise and assert. An implicit raise outside any try or with, and an asynchronous exception, are not modelled; the CFG, POST_DOMINATE and CDG docs say so."
+      - "A finally body is one set of nodes. CDG and REACHING_DEF are computed on a CFG with the finally copied once per way in, then projected, so no infeasible path through a finally makes a dependence; DOMINATE and POST_DOMINATE are the trees of the stored CFG."
+      - "A call whose evaluation is deferred (in a lambda body, or a generator expression's body past its first iterable) has no HAS_CALL: 134 lambda-body calls on yggdrasil. Every other CALL of a CFG'd body has exactly one."
+      - "U11.2 builds the tier for METHODs whose body Pass B walks; nested METHOD bodies and module or class bodies are later decisions (U11.8, U11.9). A body holding a syntax error gets no statement tier."
+    consequences:
+      - "edges grow about 3.4x on yggdrasil: +41.5% peak memory on the memory store; on FalkorDB the full tier cannot be written (INV-4's cap, 7 files) and projects +53.5% peak (M-CFG-budget). U11.2 starts after the owner rules on both (controller decision 228); each unit re-measures, and a breach stops the loop for the owner"
+      - "REACHING_DEF's sparse MEMBER/PARAM -> CALL edges stay; inside a CFG'd body the statement-level analysis replaces the localBindings approximation (U11.4), removing the false edges of stop-list 205"
+      - "C-EXTRACT gains a 'cfg' tier and ExtractRequest tiers.cfg, and META_DATA records the tiers so a tier change rebuilds (U11.2, with lanes A and C)"
+      - "04-schema's reserved names narrow to JUMP_TARGET, BLOCK, the expression tier and the AST sub-edges; CONTAINS leaves permanent_unclaimed, now carrying the meaning it was held for"
+    amends: [VD-04, VD-10, VD-23]
+    amendments:
+      - "owner decision 229a (L2c, schema version 6, 2026-12-04): DOMINATE and POST_DOMINATE are computed from the stored CFG when a query asks, never stored; they leave the edge types (21 -> 19) for 04-schema's statement_tier.computed_not_stored, keeping Joern's names and shapes. Four of (2)'s six edge types are stored."
+      - "L2c (controller decision 231, BMO-159): the extractor writes Python's statement tier for each METHOD Pass B walks; `tiers.cfg` is on unless false, and the config key that sets it, with META_DATA's tiers, is L2d's."
+      - "L2d (controller decision 256, owner decision 229 (b) and (c), BMO-159): cpg.config.yaml's `tiers.cfg` (default true) sets the tier; every front door passes it, one tier set per engine. A FalkorDB writer records the set in META_DATA.tiers and a different set rebuilds the graph, so no stored graph mixes files with and without the tier (no schema version change). INV-4's cap is 40,000 rows, so the full tier reaches FalkorDB, one statement per file. Budget on yggdrasil (M-CFG-budget l2d): memory store +28.5% time, +18.9% peak; FalkorDB path +35.2% time, +35.5% CLI peak, +51.9% FalkorDB memory, within 229 (c)'s +75% ceiling."
+      - "L3 (controller decision 267, BMO-159, schema version 7): the extractor writes Python's CDG for each METHOD with a tier, right after its CFG edges. A correction to the L1 design note (section 2), which held the projected union of each finally copy's dependences exact for a may-relation: that holds on the controlling side only, because each copy of a finally statement post-dominates only its own way. Three rules were measured against an independent CPython ast oracle: (a) the per-copy union invented 838 and missed 77 dependences on yggdrasil (in 55 METHODs) and 4,278 and 554 on the stdlib (in 348); (b) Ferrante, Ottenstein and Warren on the stored CFG invented 57 and missed 81 on yggdrasil, 188 and 269 on the stdlib (the infeasible finally paths); (c) the copy-set rule (04-schema statement_tier.boundaries), adopted, agrees on every METHOD of both. In hand check H3 (a try whose body may return early, an except, a finally that calls log(path), then return data), (a) makes the if, data = f.read() and the except each control the finally and log(path), six false edges, and (b) makes return data depend on log(path); (c) gives nine edges, and the finally and log(path) depend on nothing, since every way out of the try runs them. CDG is termination-insensitive (an endless loop takes no part) and keeps a loop header's dependence on itself; it has no property, so it is never parallel and declares no identity (decision 250). DOMINATE and POST_DOMINATE are `dominatorTrees` in @cpg/model, computed on demand. TypeScript stays phase 5."
+    reopen_when: "a budget measurement on yggdrasil shows index time or peak memory above +50% with the tier on"
+    unit: U11 (U11.1 is this schema, BMO-159)
+  - id: ND-15
     title: The extension gets a CPG panel container, and the one graph surface moves into it
     decided_on: 2026-12-02
     decided_by: owner
@@ -489,13 +548,13 @@ vision_decisions:
   - { id: VD-01, text: "Cypher is a hard requirement.", status: in-force, note: "Scope was narrowed to the FalkorDB tier; HO-b rank 3 restores its reach at U5." }
   - { id: VD-02, text: "FalkorDB primary store; LadybugDB fallback with a defined trigger (replace p95 <=150 ms @1e6, reader p95 <=150 ms under writes, no unbounded memory).", status: in-force, note: "Trigger never hit in benchmarks. Entry timing settled by DQ-10/F-2 at U5." }
   - { id: VD-03, text: "macOS + Linux now, Windows eventually.", status: in-force }
-  - { id: VD-04, text: "Structural tier by default, expression tier opt-in.", status: in-force, note: "HO-b ranks sparseness 5th but measurement (S2) settled that the expression tier is never collected by default; 'collect now, prune later' is rejected." }
+  - { id: VD-04, text: "Structural tier by default, expression tier opt-in.", status: amended, note: "HO-b ranks sparseness 5th but measurement (S2) settled that the expression tier is never collected by default; 'collect now, prune later' is rejected. Amended 2026-12-04 (owner decision 216, ND-14): the statement tier (CFG, dominators, CDG, statement-level REACHING_DEF) is on by default under budgets; it is not the expression tier, which stays opt-in." }
   - { id: VD-05, text: "SYMBOL indirection so per-file replace never breaks cross-file edges.", status: in-force, note: "Reaffirmed by the competitive study (4 of 5 tools hit the global-relink trap) and by L-38." }
   - { id: VD-06, text: "Analytics run on projections (call/import/type graphs), not the raw CPG.", status: in-force, note: "Unexercised until U10." }
   - { id: VD-07, text: "Agent-first; MCP is the v1 wedge; visualization ships after.", status: reversed, note: "HO-b rank 2 makes the picture the first human surface (U2) and MCP last (U10). The agent-first GOAL survives as goal 2 in the charter; only the sequencing reversed." }
   - { id: VD-08, text: "Headless engine as a standalone process/CLI; VS Code extension is a thin host.", status: amended, note: "CLI-purity half re-hardened by HO-a/DQ-08. Daemon half deferred (ND-1)." }
   - { id: VD-09, text: "v1 languages: TypeScript and Python.", status: amended, note: "Python first, TypeScript second (2026-09-15, ND-6)." }
-  - { id: VD-10, text: "Taint / interprocedural data flow is north star, not v1.", status: in-force }
+  - { id: VD-10, text: "Taint / interprocedural data flow is north star, not v1.", status: amended, note: "Amended 2026-12-04 (owner decision 216, ND-14): interprocedural data flow and taint are in scope as U11.7, after the intra-procedural phases and designed in their own unit." }
   - { id: VD-11, text: "Save-to-ready <= 2 s hard ceiling.", status: superseded, by: [VD-17, DQ-05] }
   - { id: VD-12, text: "Layers inferred by community detection, labeled by agents via MCP.", status: superseded, by: [VD-15, VD-16] }
   - { id: VD-13, text: "v1 acceptance: quality graph of dogfood repo + save-to-ready < 2 s + agent finds/mitigates seeded bugs > 95% via MCP.", status: in-force, note: "Fixture relocated in-repo (DL-1); the seeded-bug eval is deferred until a hand-audited golden exists (VD-27)." }
@@ -508,7 +567,7 @@ vision_decisions:
   - { id: VD-20, text: "First launch <= 10 min (~100k LOC assumed).", status: in-force }
   - { id: VD-21, text: "Readers never blocked; over-budget cascades mark dependents STALE; explicit status property on every node.", status: in-force, note: "Mechanism is ND-9." }
   - { id: VD-22, text: "MCP serves a partial graph with coverage status during first launch.", status: in-force, note: "Inert until U10." }
-  - { id: VD-23, text: "v1 layers: filesystem, symbols, types, imports, calls, sparse REACHING_DEF; CFG/PDG and expression tier deferred.", status: amended, note: "EVAL_TYPE reserved for U8 (DQ-09)." }
+  - { id: VD-23, text: "v1 layers: filesystem, symbols, types, imports, calls, sparse REACHING_DEF; CFG/PDG and expression tier deferred.", status: amended, note: "EVAL_TYPE reserved for U8 (DQ-09). Owner decisions 209 and 216 (ND-14): the statement-level CFG/PDG layers are admitted at schema version 5 and built from U11.2; the expression tier stays deferred (VD-04)." }
   - { id: VD-24, text: "Engine bundled in VSIX and published as a package; FalkorDB downloaded on first run, pinned + checksummed.", status: amended, by: [ND-2], note: "Package + VSIX distribution stands; the first-run download (spawned mode) is deferred." }
   - { id: VD-25, text: "Privacy and local compute are design principles (PR7).", status: in-force }
   - { id: VD-26, text: "Adapter-native resolution first; unresolved rate tracked; resolver seam designed now.", status: in-force, note: "Restored to primary by HO-a." }
@@ -522,7 +581,7 @@ vision_decisions:
   - { id: VD-32-reopened, of: VD-32, status: amended, by: [ND-13], note: "Native chosen after spike 66: a Rust tree-sitter producer over Node-API, read through a flat node table, no wasm fallback (ND-13); the measured segfault did not recur in spike 66. web-tree-sitter serves ParseService until BMO-154 unit 2." }
   - { id: VD-33, text: "@parcel/watcher is the watcher; VS Code events are hints only.", status: in-force, note: "Under P-A the host never supplies producer input; the VS Code watcher backend is not used by the producer." }
   - { id: VD-34, text: "SYMBOL.fqn uses SCIP descriptor grammar; SCIP indexers are the golden oracle; TS compiler API is the live precise upgrade path.", status: amended, note: "Oracle role stands (AM-4); the live path is now the headless language-server subprocess (U8) and tsserver (U9)." }
-  - { id: VD-35, text: "MCP shim is dual-era (SDK v2 serveStdio), explicit --workspace, <= 12 tools.", status: in-force, note: "Re-verify 'no host ships a modern client' before building (AM-6 is time-sensitive)." }
+  - { id: VD-35, text: "MCP shim is dual-era (SDK v2 serveStdio), explicit --workspace, <= 12 tools.", status: in-force, note: "Re-verify 'no host ships a modern client' before building (AM-6 is time-sensitive). Re-verified 2026-12-04 (AM-6-reverified): dual-era is still required." }
   - { id: VD-36, text: "Detached CLI-owned daemon; extension attaches or spawns, never kills.", status: deferred, by: [ND-1] }
   - { id: VD-37, text: "Schema alignment option (b): Joern names where they overlap; sparse/SCIP divergences documented.", status: in-force }
 
@@ -550,6 +609,8 @@ research_amendments:
   - { id: AM-4, text: "SCIP indexers are whole-project only and never single-file incremental: golden oracle and CI pass, not a live resolver. Live precise path: headless language server (Python: basedpyright over LSP; TS: tsserver or compiler API with Program reuse).", status: in-force as the PRIMARY path under HO-a }
   - { id: AM-5, text: "SYMBOL.fqn = SCIP descriptor only; scheme/manager/package/version as separate properties; no `local N` symbols in the graph.", status: in-force; plus the m0 divergence that EXTERNAL symbols carry scheme:package inside the fqn for UNIQUE safety }
   - { id: AM-6, text: "MCP spec 2026-07-28 removed initialize/sessions; shim must be dual-era; only the transport writes stdout; never process.exit on engine errors.", status: in-force, TIME-SENSITIVE (re-verify host survey before U10) }
+  # AM-6 re-verified (sprint 90, 2026-12-04, controller decision 238a; SU-13): the entry above is kept as first written.
+  - { id: AM-6-reverified, of: AM-6, status: in-force, note: "The 2026-07-28 revision is final (no initialize; server/discover; protocol version and capabilities in each request's _meta). Hosts on 2026-12-04: Claude Code negotiates 2026-07-28 on stdio by default since 2.1.292 (its CHANGELOG; 2.1.337 on this machine; MCP_PROTOCOL_NEGOTIATION=legacy opts out). VS Code (1.148) and Cursor publish no statement (a third-party table checked 2026-10-08 lists both unconfirmed; Cursor's release notes say servers that speak only the stateless handshake now connect). So one host ships a modern client and others still open with initialize: the shim stays dual-era. SDK: @modelcontextprotocol/server 2.4.0 (2026-10-23), whose serveStdio (from /stdio) serves both eras from one factory (legacy 'serve' by default); @modelcontextprotocol/client 2.4.0 drives the tests (legacy by default, or pinned to 2026-07-28); both exact-pinned, their zod ^4.2.0 met by the repo's 4.6.7. v1 @modelcontextprotocol/sdk (npm latest 1.32.2) is not used. Sources, read 2026-12-04: modelcontextprotocol.io/specification/2026-07-28/changelog; raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md (2.1.292, 2.1.299, 2.1.302 entries); mcpstepbystep.com/learn/mcp-client-support (verified 2026-10-08); cursor.com/docs/release-notes/ide.md; ts.sdk.modelcontextprotocol.io/v2 serving/stdio, serving/legacy-clients and protocol-versions; registry.npmjs.org (server and client 2.4.0 published 2026-10-23 from github.com/modelcontextprotocol/typescript-sdk by GitHub Actions with provenance)." }
   - { id: AM-7, text: "Cache tree-sitter trees only for open documents + LRU(100); tree.delete() on eviction; getChangedRanges is a hint not a bound; guard tree.edit with a periodic S-expression equality check.", status: in-force (U6) }
 
 delivery_decisions_carried:
@@ -583,4 +644,4 @@ settled_by_measurement_not_reopenable:
   - the headless resolver is never wrong where it answers (0/305 disagreements)
   - FalkorDB v4.20.4 semantics as tabulated in 06-measurements (RO_QUERY set, TIMEOUT syntax and 30000/60000 defaults, full rollback with ~1.7x overshoot, no settling window)
   - the unit ORDER U0..U10 (endorsed by every reviewer; real data at U2, cross-file edges at U6)
-  - the 14 node labels and 15 edge types (P-C protects them)
+  - the 14 node labels and 15 edge types of schema version 4 (P-C protects them; ND-14 adds the statement tier's 4 labels and 6 edge types under the evolution policy's "add", removing or renaming none)

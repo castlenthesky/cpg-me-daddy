@@ -212,6 +212,7 @@ function engineConfigOf(config: CpgConfigInput, manifest: Manifest): EngineConfi
   return {
     version: manifest.version,
     consumers: config.consumers,
+    tiers: config.tiers,
     ...(config.consumers.store === 'falkor'
       ? { store: { mode: config.store.mode, queryTimeoutMs: config.queryTimeoutMs } }
       : {}),
@@ -658,7 +659,7 @@ async function runIndex(
   // --dry-run opens no store, so it never needs the store settings.
   const engine = buildEngine(
     dryRun
-      ? { version: opts.manifest.version, consumers: config.consumers }
+      ? { version: opts.manifest.version, consumers: config.consumers, tiers: config.tiers }
       : engineConfigOf(config, opts.manifest),
   );
   const quiet = values['quiet'] === true;
@@ -766,6 +767,7 @@ async function runWatch(
           trailingMs: config.watch.trailingMs,
           ceilingMs: config.watch.ceilingMs,
           rescanIntervalMs: config.watch.rescanIntervalMs,
+          cascadeBudgetMs: config.watch.cascadeBudgetMs,
         },
         session,
       },

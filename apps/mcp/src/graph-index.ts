@@ -1,0 +1,213 @@
+// The per-payload index of the graph (U10.1 parts 1b.1 and 1b.2, C-MCP I-17; sprint 90's stop-list item 4). It
+// is built once per payload object: a memory store's read() gives one payload per generation, so the
+// tools of one generation share one index; a falkor read is fresh per call, and so is its index.
+// Every value comes from the payload as it is: nothing is derived from an id or a name.
+
+import type { GraphPayload } from '@cpg/model';
+
+/** One declaration: a row of find_symbol before its match. Keys are as tools print them. */
+export interface Declaration {
+  readonly id: string;
+  /** data.name. */
+  readonly name: string;
+  /** TYPE_DECL and METHOD: data.kind when a string, else null. MODULE: 'module'. MEMBER: 'member'. */
+  readonly kind: string | null;
+  /** data.fqn of the SYMBOL the node's first DEFINES edge to a SYMBOL with a string fqn reaches; else null. */
+  readonly fqn: string | null;
+  /** data.file: the workspace path of the file that declares it. */
+  readonly file: string;
+  /** data.range when a string, else null. */
+  readonly range: string | null;
+  /** data.name_range when a string, else null. */
+  readonly name_range: string | null;
+  /** data.signature when a string, else null. */
+  readonly signature: string | null;
+  /** data.exported when a boolean, else null. */
+  readonly exported: boolean | null;
+  /** data.status when a string, else null. */
+  readonly status: string | null;
+  /** data.version of the FILE whose data.path is `file`, when a number; else null. */
+  readonly file_version: number | null;
+  /**
+   * 04-schema's reconciliation rule plus the node's status: true when `status` is a string other
+   * than `ready`, or when no FILE has data.path `file`, or when the node's data.revision_id and that
+   * FILE's data.revision_id are not both strings and equal.
+   */
+  readonly stale: boolean;
+}
+
+/** One FILE node (part 1b.2). Keys as tools print them. */
+export interface FileEntry {
+  /** The FILE node's id (sprint 90g: list_files rows carry it). */
+  readonly id: string;
+  /** data.path. */
+  readonly path: string;
+  /** data.language when a string, else null: no grammar claims the file. */
+  readonly language: string | null;
+  /** data.status when a string, else null: no code-tier write has reached the file. */
+  readonly status: string | null;
+  /**
+   * data.error_reason when a string, else null. 04-schema: set with status error only, why the code
+   * tier wrote no code for the file (decision 258; sprint 90e).
+   */
+  readonly error_reason: string | null;
+  /**
+   * data.stale_reason when a string, else null. 04-schema: set with status stale only, the FILE ids
+   * whose saves left this file's answers possibly out of date (controller decision 264; sprint 90h).
+   */
+  readonly stale_reason: string | null;
+  /** data.version when a number, else null. */
+  readonly version: number | null;
+  /** data.loc when a number, else null. */
+  readonly loc: number | null;
+  /** data.revision_id when a string, else null. */
+  readonly revision_id: string | null;
+}
+
+export interface GraphIndex {
+  /**
+   * Every MODULE, TYPE_DECL, METHOD and MEMBER node whose data.name and data.file are strings, in
+   * payload order. No other node type is a declaration.
+   */
+  readonly declarations: readonly Declaration[];
+  /**
+   * Every FILE node whose data.path is a string, keyed by it; of two FILE nodes with one path, the
+   * first in payload order. (A declaration's `stale` and `file_version` read the same entry.)
+   */
+  readonly files: ReadonlyMap<string, FileEntry>;
+  /**
+   * Each declaration's declaring declaration: the source of the first DECLARES edge, in payload
+   * order, whose target is the declaration and whose source is another declaration (an id in
+   * `declarations` other than the target's). A declaration no such edge reaches, as a MODULE, has
+   * no entry.
+   */
+  readonly parents: ReadonlyMap<string, string>;
+  /**
+   * How many FILE nodes are not ready by fileNotReady, reading each one's data.status and
+   * data.language (each when a string, else null). Every FILE node counts, one with no string path
+   * included, and two at one path count twice. find_symbol, callers_of and callees_of name it in
+   * not_ready; graph_status reports it as counts.not_ready_files (controller decision 266).
+   */
+  readonly notReadyFiles: number;
+}
+
+/**
+ * Whether a FILE with this status and language is a code FILE that is not ready (controller decisions
+ * 265, 266): its status is a string other than 'ready' (04-schema node_status: error, indexing,
+ * stale), or it has no status while its language is a string (an unparsed FILE, C-MCP I-21). A FILE
+ * with neither is no code FILE (no grammar claims it, no code-tier write): false. `status` and
+ * `language` are the FILE's data.status and data.language, each when a string, else null.
+ */
+// REAL
+export function fileNotReady(status: string | null, language: string | null): boolean {
+  if (status !== null) return status !== 'ready';
+  return language !== null;
+}
+
+const INDEXES = new WeakMap<GraphPayload, GraphIndex>();
+
+const DECLARATION_TYPES = new Set(['MODULE', 'TYPE_DECL', 'METHOD', 'MEMBER']);
+
+function str(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function num(value: unknown): number | null {
+  return typeof value === 'number' ? value : null;
+}
+
+function kindOf(type: string, data: Readonly<Record<string, unknown>>): string | null {
+  if (type === 'MODULE') return 'module';
+  if (type === 'MEMBER') return 'member';
+  return str(data['kind']);
+}
+
+function build(payload: GraphPayload): GraphIndex {
+  const nodes = payload.nodes;
+  const edges = payload.edges;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const fqnOf = new Map<string, string>();
+  for (const e of edges) {
+    if (e.type !== 'DEFINES' || fqnOf.has(e.source)) continue;
+    const target = byId.get(e.target);
+    if (target?.type !== 'SYMBOL') continue;
+    const fqn = str(target.data?.['fqn']);
+    if (fqn !== null) fqnOf.set(e.source, fqn);
+  }
+  const files = new Map<string, FileEntry>();
+  for (const n of nodes) {
+    if (n.type !== 'FILE') continue;
+    const data = n.data ?? {};
+    const path = str(data['path']);
+    if (path === null || files.has(path)) continue;
+    files.set(path, {
+      id: n.id,
+      path,
+      language: str(data['language']),
+      status: str(data['status']),
+      error_reason: str(data['error_reason']),
+      stale_reason: str(data['stale_reason']),
+      version: num(data['version']),
+      loc: num(data['loc']),
+      revision_id: str(data['revision_id']),
+    });
+  }
+  const declarations: Declaration[] = [];
+  for (const n of nodes) {
+    if (!DECLARATION_TYPES.has(n.type)) continue;
+    const data = n.data ?? {};
+    const name = str(data['name']);
+    const file = str(data['file']);
+    if (name === null || file === null) continue;
+    const status = str(data['status']);
+    const fileEntry = files.get(file);
+    const revision = str(data['revision_id']);
+    const exported = data['exported'];
+    declarations.push({
+      id: n.id,
+      name,
+      kind: kindOf(n.type, data),
+      fqn: fqnOf.get(n.id) ?? null,
+      file,
+      range: str(data['range']),
+      name_range: str(data['name_range']),
+      signature: str(data['signature']),
+      exported: typeof exported === 'boolean' ? exported : null,
+      status,
+      file_version: fileEntry?.version ?? null,
+      stale:
+        (status !== null && status !== 'ready') ||
+        fileEntry === undefined ||
+        revision === null ||
+        fileEntry.revision_id === null ||
+        revision !== fileEntry.revision_id,
+    });
+  }
+  const ids = new Set(declarations.map((d) => d.id));
+  const parents = new Map<string, string>();
+  for (const e of edges) {
+    if (e.type !== 'DECLARES' || e.source === e.target) continue;
+    if (!ids.has(e.source) || !ids.has(e.target) || parents.has(e.target)) continue;
+    parents.set(e.target, e.source);
+  }
+  let notReadyFiles = 0;
+  for (const n of nodes) {
+    if (n.type !== 'FILE') continue;
+    const data = n.data ?? {};
+    if (fileNotReady(str(data['status']), str(data['language']))) notReadyFiles += 1;
+  }
+  return { declarations, files, parents, notReadyFiles };
+}
+
+/**
+ * The index of `payload`: the same object for the same payload object, built on its first call; a
+ * different payload object gets its own.
+ */
+// REAL
+export function indexOf(payload: GraphPayload): GraphIndex {
+  const cached = INDEXES.get(payload);
+  if (cached !== undefined) return cached;
+  const built = build(payload);
+  INDEXES.set(payload, built);
+  return built;
+}

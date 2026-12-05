@@ -1054,18 +1054,31 @@ describe('applyResolutions: the resolution carrier (decisions 148, 155)', () => 
       resolution_status: ['', 'unresolved', ...blanks(8), 'unresolved', 'unresolved'],
       resolution_reason: ['', 'name-not-exported', ...blanks(8), 'module-binding', 'no-resolver'],
       target_module: ['', 'm.py', ...blanks(8), 'pkg/sub.py', ''],
+      // Sprint 89c (decision 273): the SYMBOL each name's IMPORTS edge goes to, '' for none.
+      target_symbol: [E_F, '', ...Array.from({ length: 8 }, () => E_F), '', ''],
     });
   });
 
-  it('every carrier, and no entry for a node with an edge, a receiver, a base or a file with no batch', () => {
+  // Sprint 89c reworks this test (decisions 270 Q4, 272, 273): every IMPORT with a site in a file
+  // with a batch now carries target_symbol, even when every name wrote an edge (eImport(1)), and a
+  // base site's TYPE_DECL carries the four base lists (K). Receivers, edge-writing CALLs and a file
+  // with no batch (g.py) still carry nothing.
+  it('every carrier: an IMPORT always has target_symbol, a base its TYPE_DECL lists; nothing for a receiver or a file with no batch', () => {
     const { nodeProperties } = applyResolutions(CARRIER_SET, [CARRIER_BATCH]);
     expect(new Map(nodeProperties)).toStrictEqual(
       new Map<string, unknown>([
         [eImport(0), nodeProperties.get(eImport(0))],
+        // Every name wrote an edge: no status lists, but the SYMBOL of each name's edge.
+        [eImport(1), { target_symbol: [E_F, E_F] }],
         // A rank-2 answer whose fqn the set lacks writes no edge: its status, and no reason.
         [
           eImport(2),
-          { resolution_status: ['resolved'], resolution_reason: [''], target_module: [''] },
+          {
+            resolution_status: ['resolved'],
+            resolution_reason: [''],
+            target_module: [''],
+            target_symbol: [''],
+          },
         ],
         // A module the set does not hold is never a target_module.
         [
@@ -1074,6 +1087,7 @@ describe('applyResolutions: the resolution carrier (decisions 148, 155)', () => 
             resolution_status: ['unresolved'],
             resolution_reason: ['module-binding'],
             target_module: [''],
+            target_symbol: [''],
           },
         ],
         // Source order is row, then column.
@@ -1083,6 +1097,16 @@ describe('applyResolutions: the resolution carrier (decisions 148, 155)', () => 
             resolution_status: ['', '', 'unresolved'],
             resolution_reason: ['', '', 'module-not-found'],
             target_module: ['', '', ''],
+            target_symbol: [E_F, E_F, ''],
+          },
+        ],
+        [
+          'file:e.py:TYPE_DECL:K',
+          {
+            base_resolution_status: ['unresolved'],
+            base_resolution_reason: ['no-definition'],
+            base_target_symbol: [''],
+            base_target_module: [''],
           },
         ],
         [eCall(0), { resolution_status: 'unresolved', resolution_reason: 'no-definition' }],
@@ -1091,7 +1115,7 @@ describe('applyResolutions: the resolution carrier (decisions 148, 155)', () => 
         [eCall(5), { resolution_status: 'unresolved', resolution_reason: 'unsupported-kind' }],
       ]),
     );
-    expect(nodeProperties.size).toBe(8);
+    expect(nodeProperties.size).toBe(10);
   });
 
   it('the edges and the report are what they were without the carrier', () => {
@@ -1105,14 +1129,16 @@ describe('applyResolutions: the resolution carrier (decisions 148, 155)', () => 
     expect([report.edgeCount, report.droppedNoSymbol, report.siteCount.import]).toEqual([4, 2, 19]);
   });
 
+  // Sprint 89c rework (decision 273): eImport(1), all of whose names wrote edges, now carries
+  // target_symbol alone (asserted above); the CALLs still carry nothing.
   it('a CALL whose answer wrote no edge but which keeps an extracted CALLS edge carries nothing', () => {
     const { nodeProperties } = applyResolutions(CARRIER_SET, [CARRIER_BATCH]);
-    expect([eCall(1), eCall(2), eCall(6), eImport(1)].map((id) => nodeProperties.has(id))).toEqual([
-      false,
+    expect([eCall(1), eCall(2), eCall(6)].map((id) => nodeProperties.has(id))).toEqual([
       false,
       false,
       false,
     ]);
+    expect(nodeProperties.get(eImport(1))).toStrictEqual({ target_symbol: [E_F, E_F] });
   });
 });
 
@@ -1202,6 +1228,8 @@ describe('applyResolutions: the resolution carrier, round two (review 1-3)', () 
       resolution_status: ['', '', 'unresolved'],
       resolution_reason: ['', '', 'name-not-exported'],
       target_module: ['', '', 'm.py'],
+      // Sprint 89c (decision 273): an external and an ambiguous name both wrote IMPORTS.
+      target_symbol: [F_PRINT, F_F, ''],
     });
   });
 
@@ -1220,6 +1248,7 @@ describe('applyResolutions: the resolution carrier, round two (review 1-3)', () 
       resolution_status: ['unresolved'],
       resolution_reason: ['name-not-exported'],
       target_module: ['pkg/sub.py'],
+      target_symbol: [''],
     });
     expect(nodeProperties.get(fCall(3))).toStrictEqual({
       resolution_status: 'unresolved',
@@ -1227,5 +1256,449 @@ describe('applyResolutions: the resolution carrier, round two (review 1-3)', () 
     });
     expect(nodeProperties.has(fCall(4))).toBe(false);
     expect(edges.filter((x) => x.type === 'CALLS').map((x) => x.from.key)).toEqual([fCall(4)]);
+  });
+});
+
+// ── L3c (controller decision 270; C-RESOLVE INV-28, C-EXTRACT I26): the extractor's carrier on an
+// IMPORT (bound_names, bound_imports: entry k for site #k) and the three arrays applyResolutions
+// writes for it have one length and one site order, entry k for site #k. The extractor's sites
+// strictly increase in position with k (I26), so the arrays' source order is that order. Twelve
+// sites over two rows, handed to the set out of order: #10 and #11 sort before #2 as text, and the
+// second row's columns are smaller than the first's, so only (row, column) order matches k. ──
+
+const N_PY = wsPath('n.py');
+const N_IMPORT = 'file:n.py:IMPORT:$root:0';
+const N_F = '`n.py`/f().';
+const N_LOCALS = ['q0', 'b1', 'z2', 'k3', 'j4', 'h5', 'g6', 'e7', 'd8', 'p9', 'a10', 'c11'];
+const N_IMPORTED = ['Q', 'B', '', 'K', 'J', 'H', 'G', 'E', 'D', 'P', 'A', 'C'];
+const nSite = (k: number): RefSite => ({
+  id: `${N_IMPORT}#${String(k)}`,
+  nodeId: N_IMPORT,
+  filePath: N_PY,
+  kind: 'import',
+  scope: '$root',
+  position: k < 8 ? { row: 0, column: 20 + 6 * k } : { row: 1, column: 4 + 6 * (k - 8) },
+  nameParts: [N_LOCALS[k] ?? ''],
+  importBinding: {
+    module: 'm',
+    relativeDepth: 0,
+    ...(N_IMPORTED[k] === '' ? {} : { imported: N_IMPORTED[k] }),
+    local: N_LOCALS[k] ?? '',
+  },
+});
+const n = extracted(N_PY, {
+  nodes: [
+    node('IMPORT', N_IMPORT, N_PY, [0, 0, 1, 30], {
+      source_text: 'm',
+      imported_names: N_IMPORTED.filter((name) => name !== ''),
+      bound_names: N_LOCALS,
+      bound_imports: N_IMPORTED,
+    }),
+  ],
+  symbols: ['`n.py`/', N_F],
+  refSites: [11, 3, 0, 10, 7, 2, 9, 5, 1, 8, 6, 4].map(nSite),
+});
+const N_BATCH = batchOf(
+  'n.py',
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((k) =>
+    r(
+      `${N_IMPORT}#${String(k)}`,
+      'p',
+      k === 1
+        ? unresolvedWith('name-not-exported')
+        : k === 2
+          ? unresolvedWith('module-binding')
+          : k === 10
+            ? unresolvedWith('module-not-found')
+            : k === 11
+              ? unresolvedWith('wildcard')
+              : { status: 'resolved', target: { fqn: N_F }, confidence: 0.6 },
+    ),
+  ),
+  false,
+);
+
+describe('applyResolutions: the carrier and the arrays share one site order (INV-28, decision 270)', () => {
+  it('entry k of every array is site #k, the site whose name is bound_names[k]', () => {
+    const { nodeProperties } = applyResolutions(seal(n), [N_BATCH]);
+    const props = nodeProperties.get(N_IMPORT) ?? {};
+    const status = props['resolution_status'];
+    const reason = props['resolution_reason'];
+    const module = props['target_module'];
+    expect(
+      [status, reason, module].map((list) => (Array.isArray(list) ? list.length : -1)),
+    ).toEqual([N_LOCALS.length, N_LOCALS.length, N_LOCALS.length]);
+    expect(
+      N_LOCALS.map((name, k) => [
+        name,
+        Array.isArray(status) ? status[k] : undefined,
+        Array.isArray(reason) ? reason[k] : undefined,
+      ]),
+    ).toStrictEqual([
+      ['q0', '', ''],
+      ['b1', 'unresolved', 'name-not-exported'],
+      ['z2', 'unresolved', 'module-binding'],
+      ['k3', '', ''],
+      ['j4', '', ''],
+      ['h5', '', ''],
+      ['g6', '', ''],
+      ['e7', '', ''],
+      ['d8', '', ''],
+      ['p9', '', ''],
+      ['a10', 'unresolved', 'module-not-found'],
+      ['c11', 'unresolved', 'wildcard'],
+    ]);
+  });
+
+  it('the set holds the sites in id order, which is not k order: the test is not vacuous', () => {
+    const order = seal(n).refSites.map((s) => s.id.slice(N_IMPORT.length));
+    expect(order).toEqual([
+      '#0',
+      '#1',
+      '#10',
+      '#11',
+      '#2',
+      '#3',
+      '#4',
+      '#5',
+      '#6',
+      '#7',
+      '#8',
+      '#9',
+    ]);
+  });
+});
+
+// ── Sprint 89c (controller decisions 270 Q4, 272 and 273; C-RESOLVE INV-29): the base carrier and
+// IMPORT.target_symbol. For every TYPE_DECL with a base site in a file with a batch, four lists, entry
+// k for site #base<k> in position order (row, then column):
+// - base_resolution_status: its status, for EVERY base (an edge-writing one included);
+// - base_resolution_reason: its reason, '' when it has none;
+// - base_target_symbol: the fqn of the INHERITS_FROM edge it wrote (an edge another site already
+//   wrote counts), '' when it wrote none;
+// - base_target_module: the indexed module its answer found when it wrote no edge, else ''.
+// Every IMPORT with an import site in a file with a batch carries target_symbol, entry k for site #k:
+// the fqn of the IMPORTS edge it wrote, '' when it wrote none, even when every name wrote an edge.
+// Expected values from that rule and the fixtures' answers, by hand. ──
+
+describe('applyResolutions: the base carrier (decisions 270 Q4, 272; INV-29)', () => {
+  it('every base of every TYPE_DECL, edge-writing ones included, aligned with its sites', async () => {
+    const { nodeProperties } = await appliedBases();
+    expect(new Map(nodeProperties)).toStrictEqual(
+      new Map<string, unknown>([
+        [
+          cid('TYPE_DECL:Square'),
+          {
+            base_resolution_status: ['resolved'],
+            base_resolution_reason: [''],
+            base_target_symbol: [SHAPE],
+            base_target_module: [''],
+          },
+        ],
+        // Mixin is unresolved; Shape twice: two sites, one edge, both name it.
+        [
+          cid('TYPE_DECL:Tile'),
+          {
+            base_resolution_status: ['resolved', 'unresolved', 'resolved', 'resolved'],
+            base_resolution_reason: ['', 'no-definition', '', ''],
+            base_target_symbol: [SQUARE, '', SHAPE, SHAPE],
+            base_target_module: ['', '', '', ''],
+          },
+        ],
+        // object is external with its reason; Ghost's fqn is no SYMBOL (dropped, still resolved);
+        // Amb is ambiguous (no edge, decision 126) though its definition names Square.
+        [
+          cid('TYPE_DECL:Odd'),
+          {
+            base_resolution_status: ['external', 'resolved', 'ambiguous'],
+            base_resolution_reason: ['builtin', '', ''],
+            base_target_symbol: [OBJECT, '', ''],
+            base_target_module: ['', '', ''],
+          },
+        ],
+      ]),
+    );
+  });
+
+  it('per TYPE_DECL, the non-empty base_target_symbol entries are exactly its INHERITS_FROM targets', async () => {
+    const { nodeProperties, edges } = await appliedBases();
+    for (const cls of ['Square', 'Tile', 'Odd']) {
+      const listed = nodeProperties.get(cid(`TYPE_DECL:${cls}`))?.['base_target_symbol'];
+      const targets = edges
+        .filter(
+          (edge) => edge.type === 'INHERITS_FROM' && edge.from.key === cid(`TYPE_DECL:${cls}`),
+        )
+        .map((edge) => edge.to.key);
+      expect(
+        Array.isArray(listed)
+          ? [...new Set(listed.filter((x) => x !== '').map(String))].toSorted((x, y) =>
+              x.localeCompare(y),
+            )
+          : listed,
+      ).toStrictEqual(targets.toSorted((x, y) => x.localeCompare(y)));
+    }
+  });
+
+  it('the edges and the report are what they were without the carrier', async () => {
+    const { edges, report } = await appliedBases();
+    expect(edges.map(edgeKey).toSorted()).toStrictEqual(
+      [
+        edgeKey(inherits('Square', SHAPE)),
+        edgeKey(inherits('Tile', SQUARE)),
+        edgeKey(inherits('Tile', SHAPE)),
+        edgeKey(inherits('Odd', OBJECT)),
+        `CALLS ${cid('CALL:f:0')} ${SQUARE}`,
+      ].toSorted(),
+    );
+    expect([report.edgeCount, report.droppedNoSymbol, report.siteCount.base]).toEqual([5, 2, 8]);
+  });
+});
+
+// Twelve bases of one class over two rows, handed to the set out of order (#base10 and #base11 sort
+// before #base2 as text; the second row's columns are smaller than the first's), with every kind of
+// answer: an edge, an edge another site already wrote, an indexed module with no edge, a module that
+// is not indexed, an ambiguous answer naming a real SYMBOL, an fqn that is no SYMBOL, no answer.
+//  0 class Q(QB0, U1, N2, A3, C4, O5, G6, X7,        row 0, column 8 + 5k
+//  1     QB8, QB9, U10, QC11): pass                    row 1, column 4 + 5(k - 8)
+const Q_PY = wsPath('q.py');
+const QBASE_PY = wsPath('qbase.py');
+const Q_ID = 'file:q.py:TYPE_DECL:Q';
+const QB = '`qbase.py`/QB#';
+const QC = '`qbase.py`/QC#';
+const qSite = (k: number): RefSite => ({
+  id: `${Q_ID}#base${String(k)}`,
+  nodeId: Q_ID,
+  filePath: Q_PY,
+  kind: 'base',
+  scope: '$root',
+  position: k < 8 ? { row: 0, column: 8 + 5 * k } : { row: 1, column: 4 + 5 * (k - 8) },
+  nameParts: [`B${String(k)}`],
+});
+const Q_SET = seal(
+  extracted(Q_PY, {
+    nodes: [node('TYPE_DECL', Q_ID, Q_PY, [0, 0, 1, 30], { name: 'Q' }, [0, 6, 0, 7])],
+    symbols: ['`q.py`/', '`q.py`/Q#'],
+    builtins: [OBJECT],
+    refSites: [11, 3, 0, 10, 7, 2, 9, 5, 1, 8, 6, 4].map(qSite),
+  }),
+  extracted(QBASE_PY, { symbols: ['`qbase.py`/', QB, QC] }),
+);
+const qModule = { module: QBASE_PY };
+const Q_BATCH = batchOf(
+  'q.py',
+  [
+    r(`${Q_ID}#base0`, 'p', { status: 'resolved', target: { fqn: QB }, confidence: 0.9 }),
+    r(`${Q_ID}#base1`, 'p', unresolvedWith('no-definition', 'qbase.py')),
+    // #base2: no answer.
+    r(`${Q_ID}#base3`, 'p', {
+      status: 'ambiguous',
+      target: { fqn: QB },
+      confidence: 0.5,
+      ...qModule,
+    }),
+    r(`${Q_ID}#base4`, 'p', {
+      status: 'resolved',
+      target: { fqn: QC },
+      confidence: 0.9,
+      ...qModule,
+    }),
+    r(`${Q_ID}#base5`, 'p', {
+      status: 'external',
+      target: { fqn: OBJECT },
+      reason: 'builtin',
+      confidence: 1,
+    }),
+    r(`${Q_ID}#base6`, 'p', {
+      status: 'resolved',
+      target: { fqn: '`qbase.py`/Gone#' },
+      confidence: 0.9,
+    }),
+    r(`${Q_ID}#base7`, 'p', unresolvedWith('no-definition', 'nowhere.py')),
+    r(`${Q_ID}#base8`, 'p', { status: 'resolved', target: { fqn: QB }, confidence: 0.9 }),
+    r(`${Q_ID}#base9`, 'p', { status: 'resolved', target: { fqn: QB }, confidence: 0.9 }),
+    r(`${Q_ID}#base10`, 'p', unresolvedWith('no-definition')),
+    r(`${Q_ID}#base11`, 'p', { status: 'resolved', target: { fqn: QC }, confidence: 0.9 }),
+  ],
+  false,
+);
+
+describe('applyResolutions: twelve bases share one site order (INV-29, decision 272)', () => {
+  it('entry k of every list is site #base<k>', () => {
+    const { nodeProperties } = applyResolutions(Q_SET, [Q_BATCH]);
+    expect(nodeProperties.get(Q_ID)).toStrictEqual({
+      base_resolution_status: [
+        'resolved',
+        'unresolved',
+        'unresolved',
+        'ambiguous',
+        'resolved',
+        'external',
+        'resolved',
+        'unresolved',
+        'resolved',
+        'resolved',
+        'unresolved',
+        'resolved',
+      ],
+      base_resolution_reason: [
+        '',
+        'no-definition',
+        'no-resolver',
+        '',
+        '',
+        'builtin',
+        '',
+        'no-definition',
+        '',
+        '',
+        'no-definition',
+        '',
+      ],
+      base_target_symbol: [QB, '', '', '', QC, OBJECT, '', '', QB, QB, '', QC],
+      base_target_module: ['', 'qbase.py', '', 'qbase.py', '', '', '', '', '', '', '', ''],
+    });
+    expect(nodeProperties.size).toBe(1);
+  });
+
+  it('three INHERITS_FROM edges for six edge-writing sites; two dropped', () => {
+    const { edges, report } = applyResolutions(Q_SET, [Q_BATCH]);
+    expect(edges.map((edge) => edge.to.key).toSorted()).toStrictEqual([OBJECT, QB, QC].toSorted());
+    expect([report.siteCount.base, report.droppedNoSymbol]).toEqual([12, 2]);
+  });
+
+  // Round two (reviews A G1, B W1): the base lists are written only for a file with a batch.
+  it('a TYPE_DECL with base sites in a file with no batch carries nothing', () => {
+    expect(applyResolutions(Q_SET, []).nodeProperties.size).toBe(0);
+    expect(applyResolutions(K_BASES, []).nodeProperties.size).toBe(0);
+    const other = batchOf('qbase.py', [], false);
+    expect(applyResolutions(Q_SET, [other]).nodeProperties.size).toBe(0);
+  });
+
+  it('the set holds the sites in id order, which is not k order: the test is not vacuous', () => {
+    expect(Q_SET.refSites.map((s) => s.id.slice(Q_ID.length))).toEqual([
+      '#base0',
+      '#base1',
+      '#base10',
+      '#base11',
+      '#base2',
+      '#base3',
+      '#base4',
+      '#base5',
+      '#base6',
+      '#base7',
+      '#base8',
+      '#base9',
+    ]);
+  });
+});
+
+// IMPORT.target_symbol (decision 273): the twelve-name IMPORT of n.py (INV-28's fixture above), and an
+// IMPORT whose three names all write edges, two of them to one SYMBOL (one IMPORTS edge for both).
+const J_PY = wsPath('j.py');
+const J_IMPORT = 'file:j.py:IMPORT:$root:0';
+const J_A = '`jm.py`/a().';
+const J_B = '`jm.py`/b().';
+const jSite = (k: number, local: string): RefSite => ({
+  id: `${J_IMPORT}#${String(k)}`,
+  nodeId: J_IMPORT,
+  filePath: J_PY,
+  kind: 'import',
+  scope: '$root',
+  position: { row: 0, column: 15 + 8 * k },
+  nameParts: [local],
+  importBinding: { module: 'jm', relativeDepth: 0, imported: local, local },
+});
+const J_SET = seal(
+  extracted(J_PY, {
+    nodes: [
+      node('IMPORT', J_IMPORT, J_PY, [0, 0, 0, 40], {
+        source_text: 'jm',
+        imported_names: ['a', 'b', 'a2'],
+        bound_names: ['a', 'b', 'a2'],
+        bound_imports: ['a', 'b', 'a2'],
+      }),
+    ],
+    symbols: ['`j.py`/'],
+    refSites: [jSite(2, 'a2'), jSite(0, 'a'), jSite(1, 'b')],
+  }),
+  // Round two (review A W1): jm.py's def a, so an answer naming it by definition alone finds J_A.
+  extracted(wsPath('jm.py'), {
+    nodes: [
+      node('MODULE', 'file:jm.py:MODULE:$root', wsPath('jm.py'), [0, 0, 2, 0], { name: 'jm' }),
+      node(
+        'METHOD',
+        'file:jm.py:METHOD:a',
+        wsPath('jm.py'),
+        [0, 0, 1, 8],
+        { name: 'a' },
+        [0, 4, 0, 5],
+      ),
+    ],
+    symbols: ['`jm.py`/', J_A, J_B],
+    edges: [
+      defines('MODULE', 'file:jm.py:MODULE:$root', '`jm.py`/'),
+      declares('MODULE', 'file:jm.py:MODULE:$root', 'METHOD', 'file:jm.py:METHOD:a'),
+      defines('METHOD', 'file:jm.py:METHOD:a', J_A),
+    ],
+  }),
+);
+const J_BATCH = batchOf(
+  'j.py',
+  [
+    r(`${J_IMPORT}#0`, 'p', { status: 'resolved', target: { fqn: J_A }, confidence: 1 }),
+    r(`${J_IMPORT}#1`, 'p', { status: 'resolved', target: { fqn: J_B }, confidence: 1 }),
+    // Round two (review A W1): an edge written through definition alone (symbolAt), no target.
+    r(`${J_IMPORT}#2`, 'p', {
+      status: 'resolved',
+      definition: { filePath: wsPath('jm.py'), position: { row: 0, column: 4 } },
+      confidence: 1,
+    }),
+  ],
+  false,
+);
+
+describe('applyResolutions: IMPORT.target_symbol pairs each name with its edge (decision 273, INV-28)', () => {
+  it('entry k is the SYMBOL of the IMPORTS edge site #k wrote, in position order, twelve names', () => {
+    const { nodeProperties } = applyResolutions(seal(n), [N_BATCH]);
+    expect(nodeProperties.get(N_IMPORT)?.['target_symbol']).toStrictEqual([
+      N_F,
+      '',
+      '',
+      N_F,
+      N_F,
+      N_F,
+      N_F,
+      N_F,
+      N_F,
+      N_F,
+      '',
+      '',
+    ]);
+  });
+
+  it('every name wrote an edge: target_symbol alone, two names on one SYMBOL sharing its one edge, one of them by definition alone', () => {
+    const { nodeProperties, edges } = applyResolutions(J_SET, [J_BATCH]);
+    expect(nodeProperties.get(J_IMPORT)).toStrictEqual({ target_symbol: [J_A, J_B, J_A] });
+    expect(edges.map((edge) => `${edge.type} ${edge.to.key}`)).toStrictEqual([
+      `IMPORTS ${J_A}`,
+      `IMPORTS ${J_B}`,
+    ]);
+  });
+
+  it('an IMPORT in a file with no batch carries nothing; a site with no answer is blank', () => {
+    const { nodeProperties } = applyResolutions(J_SET, [
+      batchOf(
+        'j.py',
+        [r(`${J_IMPORT}#1`, 'p', { status: 'resolved', target: { fqn: J_B }, confidence: 1 })],
+        false,
+      ),
+    ]);
+    expect(nodeProperties.get(J_IMPORT)).toStrictEqual({
+      resolution_status: ['unresolved', '', 'unresolved'],
+      resolution_reason: ['no-resolver', '', 'no-resolver'],
+      target_module: ['', '', ''],
+      target_symbol: ['', J_B, ''],
+    });
+    expect(applyResolutions(J_SET, []).nodeProperties.size).toBe(0);
   });
 });

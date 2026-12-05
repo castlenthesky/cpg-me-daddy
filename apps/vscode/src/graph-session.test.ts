@@ -667,7 +667,11 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
       void s.session.openGraph();
       const watch = await s.watching(1);
       expect(s.engines).toEqual([
-        { version: '9.8.7', consumers: { inspect: false, store: 'memory', vscode: true } },
+        {
+          version: '9.8.7',
+          consumers: { inspect: false, store: 'memory', vscode: true },
+          tiers: { cfg: true },
+        },
       ]);
       expect(s.connects).toEqual([[STORE, { readOnly: false }]]);
       expect(watch.request.session).toBe(s.sessions[0]);
@@ -681,6 +685,21 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
     },
   );
 
+  // L2d (controller decision 256): the file's tier switch builds the engine, as at the CLI.
+  it('a file turning the statement tier off builds the engine with tiers cfg false', async () => {
+    const root = await directory({ 'a.ts': 'a', [CONFIG]: 'version: 1\ntiers: { cfg: false }\n' });
+    const s = setUp({ root });
+    void s.session.openGraph();
+    await s.watching(1);
+    expect(s.engines).toEqual([
+      {
+        version: '9.8.7',
+        consumers: { inspect: false, store: 'memory', vscode: true },
+        tiers: { cfg: false },
+      },
+    ]);
+  });
+
   // Controller decision 112: the grammar folder of the extension's install reaches the engine.
   it('gives the engine the grammarDir it was given, and none when it was given none', async () => {
     const root = await directory({ 'a.ts': 'a' });
@@ -692,7 +711,9 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
     void none.session.openGraph();
     await none.watching(1);
     const consumers = { inspect: false, store: 'memory', vscode: true };
-    expect(given.engines).toEqual([{ version: '9.8.7', consumers, grammarDir }]);
+    expect(given.engines).toEqual([
+      { version: '9.8.7', consumers, grammarDir, tiers: { cfg: true } },
+    ]);
     expect(none.engines.map((config) => Object.hasOwn(config, 'grammarDir'))).toEqual([false]);
   });
 
@@ -711,8 +732,12 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
     void none.session.openGraph();
     await none.watching(1);
     const consumers = { inspect: false, store: 'memory', vscode: true };
-    expect(given.engines).toEqual([{ version: '9.8.7', consumers, runtimeDir }]);
-    expect(blank.engines).toEqual([{ version: '9.8.7', consumers, runtimeDir: '' }]);
+    expect(given.engines).toEqual([
+      { version: '9.8.7', consumers, runtimeDir, tiers: { cfg: true } },
+    ]);
+    expect(blank.engines).toEqual([
+      { version: '9.8.7', consumers, runtimeDir: '', tiers: { cfg: true } },
+    ]);
     expect(none.engines.map((config) => Object.hasOwn(config, 'runtimeDir'))).toEqual([false]);
   });
 
@@ -1455,6 +1480,20 @@ describe('what the watch says (decision 74)', () => {
 // Sprint 25 (the drift crawl): controller decision 78 (the watch's interval comes from the configuration)
 // and 79 (cpg.rescan fires the live watch's trigger, or says there is none).
 const NONE = 'warning: CPG: no graph is being watched';
+
+// Controller decision 264 (sprint 89b): the per-save cascade budget comes from the configuration.
+describe('the cascade budget (decision 264)', () => {
+  it.each([
+    ['the default', undefined, 1000],
+    ["the file's", 'version: 1\nwatch: { cascade_budget_ms: 0 }\n', 0],
+  ] as const)('the watch asks for %s cascade budget', async (_what, file, ms) => {
+    const root = await directory(file === undefined ? {} : { [CONFIG]: file });
+    const s = setUp({ root });
+    void s.session.openGraph();
+    const watch = await s.watching(1);
+    expect(watch.request.config.cascadeBudgetMs).toBe(ms);
+  });
+});
 
 describe('cpg.rescan (decisions 78, 79)', () => {
   it.each([

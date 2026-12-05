@@ -11,13 +11,18 @@
 //    while PING on that same port still answers, because a *different* container owns it. A
 //    harness that only checks "did something answer?" then runs its suite against somebody's
 //    database. So before the first test the instance proves it is ours, three ways:
-//      a. Port. The harness dials 127.0.0.1:6381 (TEST_HARNESS_PORT) and nothing else; 6379 is
+//      a. Port. The harness dials 127.0.0.1:<HARNESS_PORT> and nothing else: the port
+//         CPG_TEST_FALKORDB_PORT picks from TEST_HARNESS_PORTS (6381 when unset; 6383, 6384, 6385:
+//         one per lane, sprint 89h, owner decision 268). Any other value is refused when this
+//         module loads, so every suite that imports it fails before anything is dialled. 6379 is
 //         the owner's and is never dialled.
 //      b. Graph key. Every key the harness opens starts with `cpg_test_`, and every graph already
 //         on the instance must too (one named anything else means real data lives there).
 //      c. Provenance nonce. `bun run db:test:up` (tools/falkordb-instance.mjs) writes a random
-//         nonce INSIDE the container and records it in node_modules/.cache/cpg/falkordb-test.json;
-//         GET cpg:harness:instance over the published port must return the same nonce.
+//         nonce INSIDE the container and records it in the port's instance record
+//         (harnessRecordFile: node_modules/.cache/cpg/falkordb-test.json for 6381,
+//         falkordb-test-<port>.json for the others); GET cpg:harness:instance over the published
+//         port must return the same nonce.
 //    Any of them failing is a hard, loud error from openTestGraph. harnessAvailable() answers
 //    false instead, so a suite can `describe.skipIf(!harnessAvailable())` and report skipped, not
 //    failed, when cpg-test is down. With CPG_TEST_FALKORDB_REQUIRED=1 (the CI falkordb job, sprint
@@ -32,28 +37,92 @@ import { existsSync, readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
 import { FalkorClient } from '@cpg/falkordb-service';
-import { TEST_HARNESS_GRAPH_PREFIX, TEST_HARNESS_PORT } from '../../src/falkor/falkordb.config';
+import {
+  TEST_HARNESS_GRAPH_PREFIX,
+  TEST_HARNESS_PORT,
+  TEST_HARNESS_PORTS,
+} from '../../src/falkor/falkordb.config';
 import type { FalkorGraphClient } from '../../src/falkor/types';
 
 const HARNESS_HOST = '127.0.0.1';
 /** Key that db:test:up stamps with the provenance nonce (tools/falkordb-instance.mjs). */
 const HARNESS_NONCE_KEY = 'cpg:harness:instance';
-/** The instance record db:test:up writes, relative to the repo root. */
+/** The 6381 instance record db:test:up writes, relative to the repo root. */
 const HARNESS_RECORD_FILE = 'node_modules/.cache/cpg/falkordb-test.json';
+/** The variable that picks the harness port (tools/lib/harness-ports.mjs reads the same one). */
+const HARNESS_PORT_ENV = 'CPG_TEST_FALKORDB_PORT';
+// Sprint 89h: every message about harness port <port> names its compose project <project>
+// (cpg-test for 6381, cpg-test-<port> for the others, as tools/lib/harness-ports.mjs names them)
+// and ends with its remedy, exactly:
+//   Start the harness with `bun run db:test:up` (compose project <project> on 127.0.0.1:<port>;
+//   CPG_TEST_FALKORDB_PORT picks the port, unset is 6381) and stop any other server holding <port>.
+//   Never point the harness at a database you care about.
+// (one line, single spaces).
 const QUERY_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = 1_000;
 /** The owner's FalkorDB. */
 const FORBIDDEN_PORT = 6379;
 
-const REMEDY =
-  'Start the harness with `bun run db:test:up` (compose project cpg-test on 127.0.0.1:6381) and ' +
-  'stop any other server holding 6381. Never point the harness at a database you care about.';
+/** The compose project of harness port `port`. */
+function harnessProject(port: number): string {
+  return port === TEST_HARNESS_PORT ? 'cpg-test' : `cpg-test-${port}`;
+}
 
-/** Throws unless `port` is the harness port (and so never 6379). */
+function remedy(port: number): string {
+  return (
+    `Start the harness with \`bun run db:test:up\` (compose project ${harnessProject(port)} on ` +
+    `127.0.0.1:${port}; ${HARNESS_PORT_ENV} picks the port, unset is 6381) and stop any other ` +
+    `server holding ${port}. Never point the harness at a database you care about.`
+  );
+}
+
+/**
+ * The harness port `env` picks (sprint 89h). CPG_TEST_FALKORDB_PORT absent or undefined:
+ * TEST_HARNESS_PORT (6381). Exactly the decimal digits of a port in TEST_HARNESS_PORTS: that port.
+ * Anything else (the empty string, whitespace, a sign, leading zeros, 6379, 6382, ...) throws an
+ * Error whose message is, with the value as JSON.stringify gives it (tools/lib/harness-ports.mjs
+ * gives the same text):
+ *   CPG_TEST_FALKORDB_PORT="<value>" is not a harness port: unset it for 6381 (the default), or set 6383, 6384 or 6385
+ */
+export function harnessPort(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): number {
+  const value = env[HARNESS_PORT_ENV];
+  if (value === undefined) return TEST_HARNESS_PORT;
+  if (TEST_HARNESS_PORTS.map(String).includes(value)) return Number(value);
+  throw new Error(
+    `${HARNESS_PORT_ENV}=${JSON.stringify(value)} is not a harness port: unset it for 6381 (the default), or set 6383, 6384 or 6385`,
+  );
+}
+
+/**
+ * The instance record db:test:up writes for harness port `port`, relative to the repo root:
+ * node_modules/.cache/cpg/falkordb-test.json for 6381 (unchanged since U5.1.3), else
+ * node_modules/.cache/cpg/falkordb-test-<port>.json. Throws (assertHarnessPort's error) for a port
+ * not in TEST_HARNESS_PORTS.
+ */
+export function harnessRecordFile(port: number): string {
+  assertHarnessPort(port);
+  return port === TEST_HARNESS_PORT
+    ? HARNESS_RECORD_FILE
+    : `node_modules/.cache/cpg/falkordb-test-${port}.json`;
+}
+
+/**
+ * The port this process's harness dials: harnessPort(process.env), read once when this module
+ * loads, so a refused value fails every importing suite before anything is dialled. Integration
+ * tests take their StoreTarget port from here (one source of truth).
+ */
+export const HARNESS_PORT: number = harnessPort();
+
+/**
+ * Throws unless `port` is one of TEST_HARNESS_PORTS (and so never 6379 or 6382), with the message
+ *   Refusing to run: the harness only dials 6381, 6383, 6384 or 6385, not <port>. Never point the harness at a database you care about.
+ */
 export function assertHarnessPort(port: number): void {
-  if (port === FORBIDDEN_PORT || port !== TEST_HARNESS_PORT) {
+  if (port === FORBIDDEN_PORT || !TEST_HARNESS_PORTS.includes(port)) {
     throw new Error(
-      `Refusing to run: the harness only dials port ${TEST_HARNESS_PORT}, not ${port}. ${REMEDY}`,
+      `Refusing to run: the harness only dials 6381, 6383, 6384 or 6385, not ${port}. Never point the harness at a database you care about.`,
     );
   }
 }
@@ -70,16 +139,21 @@ export function assertTestGraphKey(key: string): void {
   }
 }
 
-/** Throws unless the nonce read from the instance equals the recorded one. */
-export function assertNonce(expected: string | undefined, actual: unknown): void {
+/**
+ * Throws unless the nonce read from the instance on harness port `port` equals the recorded one.
+ * The messages name `port` and its record (harnessRecordFile(port)).
+ */
+export function assertNonce(expected: string | undefined, actual: unknown, port: number): void {
   if (expected === undefined) {
-    throw new Error(`Refusing to run: no instance record at ${HARNESS_RECORD_FILE}. ${REMEDY}`);
+    throw new Error(
+      `Refusing to run: no instance record at ${harnessRecordFile(port)}. ${remedy(port)}`,
+    );
   }
   if (actual !== expected) {
     throw new Error(
-      `Refusing to run: the FalkorDB at ${HARNESS_HOST}:${TEST_HARNESS_PORT} is NOT the instance ` +
+      `Refusing to run: the FalkorDB at ${HARNESS_HOST}:${port} is NOT the instance ` +
         `db:test:up started.\n  ${HARNESS_NONCE_KEY} is ${actual === null || actual === undefined ? 'unset' : JSON.stringify(actual)}, ` +
-        `expected "${expected}".\n  ${REMEDY}`,
+        `expected "${expected}".\n  ${remedy(port)}`,
     );
   }
 }
@@ -110,15 +184,24 @@ function repoRoot(start: string = process.cwd()): string {
   }
 }
 
-/** The nonce db:test:up recorded, or undefined when there is no usable record for 6381. */
-export function readRecordedNonce(root: string = repoRoot()): string | undefined {
-  const path = join(root, HARNESS_RECORD_FILE);
+/**
+ * The nonce db:test:up recorded for harness port `port` (its record, harnessRecordFile(port), under
+ * `root`), or undefined when there is no usable record: absent, not JSON, not an object, a host
+ * other than 127.0.0.1, a port other than the number `port`, or no non-empty string nonce. So a
+ * record of one port never vouches for another.
+ */
+export function readRecordedNonce(root: string, port: number): string | undefined {
+  const path = join(root, harnessRecordFile(port));
   if (!existsSync(path)) return undefined;
   try {
     const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
     if (typeof raw !== 'object' || raw === null) return undefined;
-    const { nonce, port, host } = raw as { nonce?: unknown; port?: unknown; host?: unknown };
-    if (port !== TEST_HARNESS_PORT || host !== HARNESS_HOST) return undefined;
+    const {
+      nonce,
+      port: recordedPort,
+      host,
+    } = raw as { nonce?: unknown; port?: unknown; host?: unknown };
+    if (recordedPort !== port || host !== HARNESS_HOST) return undefined;
     return typeof nonce === 'string' && nonce.length > 0 ? nonce : undefined;
   } catch {
     return undefined;
@@ -126,14 +209,14 @@ export function readRecordedNonce(root: string = repoRoot()): string | undefined
 }
 
 /**
- * GET <key> over raw RESP on 127.0.0.1:6381: the bulk string, or null when unset. Rejects on a
+ * GET <key> over raw RESP on 127.0.0.1:<HARNESS_PORT>: the bulk string, or null when unset. Rejects on a
  * connection error, an error reply, or silence past PROBE_TIMEOUT_MS. Independent of FalkorClient,
  * so availability can be answered before (and without) a client.
  */
 function getHarnessKey(key: string): Promise<string | null> {
-  assertHarnessPort(TEST_HARNESS_PORT);
+  assertHarnessPort(HARNESS_PORT);
   return new Promise((resolve, reject) => {
-    const socket = connect({ host: HARNESS_HOST, port: TEST_HARNESS_PORT });
+    const socket = connect({ host: HARNESS_HOST, port: HARNESS_PORT });
     let buf = '';
     const finish = (error: Error | undefined, value: string | null = null): void => {
       socket.destroy();
@@ -195,48 +278,52 @@ s.on('data', (c) => {
 const HARNESS_REQUIRED_ENV = 'CPG_TEST_FALKORDB_REQUIRED';
 
 /**
- * Why the probe child's result does not prove cpg-test, or undefined when it does: a status other
- * than 0 (null when the child was killed at its timeout) means nothing answered the GET; stdout
- * must then equal the recorded nonce exactly.
+ * Why the probe child's result does not prove the harness on `port`, or undefined when it does: a
+ * status other than 0 (null when the child was killed at its timeout) means nothing answered the
+ * GET; stdout must then equal the recorded nonce exactly. The reasons name 127.0.0.1:<port>.
  */
 export function probeReason(
   expected: string,
   probe: { readonly status: number | null; readonly stdout: string },
+  port: number,
 ): string | undefined {
   if (probe.status !== 0) {
-    return `nothing at ${HARNESS_HOST}:${TEST_HARNESS_PORT} answered GET ${HARNESS_NONCE_KEY}`;
+    return `nothing at ${HARNESS_HOST}:${port} answered GET ${HARNESS_NONCE_KEY}`;
   }
   if (probe.stdout !== expected) {
-    return `${HARNESS_NONCE_KEY} at ${HARNESS_HOST}:${TEST_HARNESS_PORT} is not the recorded nonce`;
+    return `${HARNESS_NONCE_KEY} at ${HARNESS_HOST}:${port} is not the recorded nonce`;
   }
   return undefined;
 }
 
 /**
- * Why cpg-test cannot be used from `root`, or undefined when it is up on 6381 and its nonce equals
- * the recorded one. Never throws. No connection is attempted when there is no record.
+ * Why the harness on `port` cannot be used from `root`, or undefined when it is up on `port` and its
+ * nonce equals the recorded one. Never throws. No connection is attempted when there is no record.
  */
-function harnessDownReason(root: string): string | undefined {
+function harnessDownReason(root: string, port: number): string | undefined {
   try {
-    const expected = readRecordedNonce(root);
-    if (expected === undefined) return `no instance record at ${HARNESS_RECORD_FILE}`;
-    assertHarnessPort(TEST_HARNESS_PORT);
+    const expected = readRecordedNonce(root, port);
+    if (expected === undefined) return `no instance record at ${harnessRecordFile(port)}`;
+    assertHarnessPort(port);
     const probe = spawnSync(
       process.execPath,
-      ['-e', PROBE_SCRIPT, String(TEST_HARNESS_PORT), HARNESS_NONCE_KEY],
+      ['-e', PROBE_SCRIPT, String(port), HARNESS_NONCE_KEY],
       { encoding: 'utf8', timeout: 3 * PROBE_TIMEOUT_MS },
     );
-    return probeReason(expected, probe);
+    return probeReason(expected, probe, port);
   } catch (error) {
     return String(error);
   }
 }
 
 /**
- * true when cpg-test is up on 6381 and its nonce equals the recorded one; else false: there is no
- * record (no connection is attempted then), the port is closed, or the nonce differs. When
+ * true when the harness is up on the port `env` picks (harnessPort(env); a refused value throws
+ * here, whatever CPG_TEST_FALKORDB_REQUIRED says, never answering false) and its nonce equals the
+ * one recorded for that port; else false: there is no record for that port (no connection is
+ * attempted then), the port is closed, or the nonce differs. The probe dials that port. When
  * `env[HARNESS_REQUIRED_ENV]` is '1' it throws instead of answering false, with the reason and the
- * remedy, so a suite in the CI falkordb job fails where it would skip. Synchronous (a short child
+ * remedy (`CPG_TEST_FALKORDB_REQUIRED=1 and <project> is not usable: <reason>.` then a newline, two
+ * spaces and the port's remedy), so a suite in the CI falkordb job fails where it would skip. Synchronous (a short child
  * process does the GET), so a suite can `describe.skipIf(!available)` without top-level await,
  * which this CommonJS-typed package's tests cannot use.
  */
@@ -244,21 +331,22 @@ export function harnessAvailable(
   root: string = repoRoot(),
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-  const reason = harnessDownReason(root);
+  const port = harnessPort(env);
+  const reason = harnessDownReason(root, port);
   if (reason === undefined) return true;
   if (env[HARNESS_REQUIRED_ENV] === '1') {
     throw new Error(
-      `${HARNESS_REQUIRED_ENV}=1 and cpg-test is not usable: ${reason}.\n  ${REMEDY}`,
+      `${HARNESS_REQUIRED_ENV}=1 and ${harnessProject(port)} is not usable: ${reason}.\n  ${remedy(port)}`,
     );
   }
   return false;
 }
 
 function connectTo(graph: string, queryTimeoutMs: number): Promise<FalkorGraphClient> {
-  assertHarnessPort(TEST_HARNESS_PORT);
+  assertHarnessPort(HARNESS_PORT);
   return FalkorClient.connect({
     host: HARNESS_HOST,
-    port: TEST_HARNESS_PORT,
+    port: HARNESS_PORT,
     graph,
     queryTimeoutMs,
     // C-STORE INV-19: a write's socket timeout is at least twice its TIMEOUT.
@@ -277,18 +365,18 @@ function ensureVerified(): Promise<void> {
   verified ??= (async () => {
     const actual = await getHarnessKey(HARNESS_NONCE_KEY).catch((error: unknown) => {
       throw new Error(
-        `Cannot reach a FalkorDB at ${HARNESS_HOST}:${TEST_HARNESS_PORT}: ${String(error)}\n  ${REMEDY}`,
+        `Cannot reach a FalkorDB at ${HARNESS_HOST}:${HARNESS_PORT}: ${String(error)}\n  ${remedy(HARNESS_PORT)}`,
         { cause: error },
       );
     });
-    assertNonce(readRecordedNonce(), actual);
+    assertNonce(readRecordedNonce(repoRoot(), HARNESS_PORT), actual, HARNESS_PORT);
     const guard = await connectTo(`${TEST_HARNESS_GRAPH_PREFIX}_guard`, QUERY_TIMEOUT_MS);
     try {
       const foreign = foreignGraphs(await guard.listGraphs());
       if (foreign.length > 0) {
         throw new Error(
-          `Refusing to run: the FalkorDB at ${HARNESS_HOST}:${TEST_HARNESS_PORT} holds ${foreign.length} ` +
-            `graph(s) the harness does not own: ${foreign.slice(0, 10).join(', ')}.\n  ${REMEDY}`,
+          `Refusing to run: the FalkorDB at ${HARNESS_HOST}:${HARNESS_PORT} holds ${foreign.length} ` +
+            `graph(s) the harness does not own: ${foreign.slice(0, 10).join(', ')}.\n  ${remedy(HARNESS_PORT)}`,
         );
       }
     } finally {

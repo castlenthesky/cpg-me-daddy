@@ -74,10 +74,13 @@ async function extractOk(
 const short = (key: string) => key.replace('file:m.py:', '');
 const fmt = (r: { startRow: number; startColumn: number; endRow: number; endColumn: number }) =>
   `${r.startRow}:${r.startColumn}-${r.endRow}:${r.endColumn}`;
-/** Pass A's nodes in emission order as `<id without file:m.py:> <range>[ name <range>]`. */
+/**
+ * Pass A's nodes in emission order as `<id without file:m.py:> <range>[ name <range>]`. L2c: the
+ * statement tier (tier `cfg`) is not Pass A's; cfg/emit.test.ts pins it.
+ */
 const passANodes = (file: ExtractedFile) =>
   file.nodes
-    .filter((n) => !['CALL', 'IMPORT'].includes(n.label))
+    .filter((n) => n.tier !== 'cfg' && !['CALL', 'IMPORT'].includes(n.label))
     .map((n) => `${short(n.id)} ${fmt(n.range)}${n.nameRange ? ` name ${fmt(n.nameRange)}` : ''}`);
 const edgesOf = (file: ExtractedFile, type: string) =>
   file.edges
@@ -210,12 +213,16 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
       async: false,
       status: 'ready',
     });
+    // Sprint 89c (decisions 270 Q4, 272; I27): Pass B reads no base of a class in a METHOD body, so
+    // it has no base site: base_names is [] (aligned with the sites) and Base is a base not read.
     expect(propsOf(file, 'TYPE_DECL:outer.Local')).toStrictEqual({
       name: 'Local',
       kind: 'class',
       exported: false,
       status: 'ready',
       structural: true,
+      base_names: [],
+      bases_complete: false,
     });
     expect(
       ['METHOD:outer', 'METHOD:A.b', 'METHOD:A', 'METHOD:A.b.c', 'METHOD:A.b:1'].map(

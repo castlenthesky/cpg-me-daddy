@@ -24,7 +24,7 @@ vi.mock('./bootstrap', () => ({
 }));
 vi.mock('./cypher', () => ({
   createCypherPlanner: vi.fn<() => unknown>(() => ({ allowedLabels: [], allowedEdgeTypes: [] })),
-  DEFAULT_MAX_ROWS_PER_STATEMENT: 5000,
+  DEFAULT_MAX_ROWS_PER_STATEMENT: 40_000, // round two (L2d): the real constant
   FILE_CODE_SEQ: 'code_seq',
   FILE_CODE_REVISION: 'code_revision_id',
   WHOLE_GRAPH_CONFIRM: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',
@@ -36,6 +36,7 @@ const REPORT: BootstrapReport = {
   constraintsCreated: ['UNIQUE SYMBOL(fqn)'],
   constraintsExisting: [],
   schemaVersion: { expected: 1, found: undefined, action: 'created' },
+  tiers: { expected: ['cfg'], found: undefined },
 };
 
 const config: CpgStoreConfig = {
@@ -113,6 +114,25 @@ describe('assertNotTestHarness', () => {
     );
   });
 
+  // Sprint 89h (owner decision 268): every lane's harness port is refused, not only the default;
+  // the ports between and around them (6382 is cpg-dev, the default store) stay open.
+  it.each([6381, 6383, 6384, 6385])(
+    'refuses harness port %i by name, pointing at cpg-dev',
+    (port) => {
+      expect(() => assertNotTestHarness({ ...config, port })).toThrow(
+        `Refusing to open a store on port ${port}: that is the integration test harness ` +
+          '(docker/falkordb.yml), not a database for real data. Use the cpg-owned dev instance ' +
+          'instead (`bun run db:dev:up`, port 6382).',
+      );
+    },
+  );
+
+  it('allows the ports around the harness ports: 6379, 6380, 6382, 6386', () => {
+    for (const port of [6379, 6380, 6382, 6386]) {
+      expect(() => assertNotTestHarness({ ...config, port })).not.toThrow();
+    }
+  });
+
   it('allows a normal dev target', () => {
     expect(() => assertNotTestHarness(config)).not.toThrow();
     expect(() => assertNotTestHarness({ ...config, graph: 'my_cpg_test_' })).not.toThrow();
@@ -125,6 +145,16 @@ describe('openCpgStore', () => {
       /integration test harness/,
     );
     await expect(openCpgStore({ ...config, graph: 'cpg_test_x' })).rejects.toThrow(/reserved/);
+    expect(vi.mocked(startFalkorService)).not.toHaveBeenCalled();
+  });
+
+  it('refuses every harness port before ever starting a server', async () => {
+    for (const port of [6383, 6384, 6385]) {
+      // oxlint-disable-next-line no-await-in-loop -- each refusal is checked on its own
+      await expect(openCpgStore({ ...config, port })).rejects.toThrow(
+        `Refusing to open a store on port ${port}: that is the integration test harness`,
+      );
+    }
     expect(vi.mocked(startFalkorService)).not.toHaveBeenCalled();
   });
 

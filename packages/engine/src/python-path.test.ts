@@ -120,7 +120,7 @@ const PY_RUNGS = readdirSync(LADDER, { withFileTypes: true })
   .toSorted();
 
 describe('chain(python-path > null) writes each Python rung [resolution] section', () => {
-  it('finds the ten Python rungs', () => {
+  it('finds the eleven Python rungs', () => {
     expect(PY_RUNGS).toEqual([
       '01-empty-module',
       '02-one-function',
@@ -132,6 +132,7 @@ describe('chain(python-path > null) writes each Python rung [resolution] section
       '08-receiver-call',
       '09-syntax-error',
       '13-inherits',
+      '14-control-flow',
     ]);
   });
 
@@ -293,7 +294,8 @@ describe('bases, scopes and re-exports on a parsed workspace (decisions 126, 127
         'file:app.py:IMPORT:$root:2 import $root Shape: resolved - `shapes/impl.py`/Shape# 0.6',
         'file:app.py:TYPE_DECL:A base $root Base: resolved - `lib.py`/Base# 0.8',
         'file:app.py:TYPE_DECL:B base $root Shape: resolved - `shapes/impl.py`/Shape# 0.8',
-        'file:app.py:TYPE_DECL:B base $root abc.ABC: unresolved receiver-unknown - 0',
+        // Decision 278: abc is a whole-module import of a module the workspace does not hold.
+        'file:app.py:TYPE_DECL:B base $root abc.ABC: unresolved module-not-found - 0',
         // Decision 133: Inner's bases are evaluated in B's body, so their scope is B's TYPE_DECL id.
         'file:app.py:TYPE_DECL:B.Inner base file:app.py:TYPE_DECL:B A: resolved - `app.py`/A# 0.9',
         'file:app.py:TYPE_DECL:C base $root A: resolved - `app.py`/A# 0.9',
@@ -328,8 +330,7 @@ describe('bases, scopes and re-exports on a parsed workspace (decisions 126, 127
       0.2,
     ]);
     expect(report.reasonCount).toEqual({
-      'module-not-found': 1,
-      'receiver-unknown': 1,
+      'module-not-found': 2,
       'no-definition': 1,
     });
     expect(report.byResolver).toEqual({ 'python-path': 12 });
@@ -650,11 +651,15 @@ describe('absolute imports, namespace packages, own submodules and wildcard impo
     const set = await extractAll(PART_R);
     const chain = new ChainResolver([new PythonPathResolver(), new NullResolver()]);
     const { nodeProperties } = applyResolutions(set, await resolveAll(set, chain));
-    const carrier = [...nodeProperties].map(([id, p]) =>
-      [id, p['resolution_status'], p['resolution_reason'], p['target_module']]
-        .map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
-        .join(' '),
-    );
+    // Sprint 89c rework (decision 273): every IMPORT now carries target_symbol, so the carrier the
+    // import-cycle rule reads is the IMPORTs with resolution_status, as before.
+    const carrier = [...nodeProperties]
+      .filter(([, p]) => p['resolution_status'] !== undefined)
+      .map(([id, p]) =>
+        [id, p['resolution_status'], p['resolution_reason'], p['target_module']]
+          .map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
+          .join(' '),
+      );
     expect(carrier.toSorted()).toEqual(
       [
         `${imp('importlib/_abc.py', 0)} ["unresolved"] ["module-binding"] ["abc.py"]`,
@@ -663,6 +668,29 @@ describe('absolute imports, namespace packages, own submodules and wildcard impo
         `${imp('ns/a.py', 0)} ["unresolved"] ["module-binding"] ["ns/b.py"]`,
         `${imp('ns/sub/c.py', 0)} ["unresolved"] ["module-binding"] ["ns/b.py"]`,
         `${imp('wild/__init__.py', 0)} ["unresolved"] ["wildcard"] [""]`,
+      ].toSorted(),
+    );
+    // Sprint 89c (decision 273): each IMPORT's target_symbol, one entry per bound name, is the
+    // SYMBOL of the IMPORTS edge above that name wrote, '' for a name that wrote none.
+    expect(
+      [...nodeProperties]
+        .map(([id, p]) => `${id} ${JSON.stringify(p['target_symbol'])}`)
+        .toSorted(),
+    ).toEqual(
+      [
+        `${imp('importlib/_abc.py', 0)} [""]`,
+        `${imp('asyncio/events.py', 0)} [""]`,
+        `${imp('asyncio/events.py', 1)} ["\`subprocess.py\`/run()."]`,
+        `${imp('asyncio/subprocess.py', 0)} [""]`,
+        `${imp('tools/run.py', 0)} ["\`tools/helper.py\`/go()."]`,
+        `${imp('ns/a.py', 0)} [""]`,
+        `${imp('ns/sub/c.py', 0)} [""]`,
+        `${imp('pkg/__init__.py', 0)} ["\`pkg/impl.py\`/core()."]`,
+        `${imp('pkg/__init__.py', 1)} ["\`pkg/impl.py\`/core()."]`,
+        `${imp('wild/__init__.py', 0)} [""]`,
+        `${imp('wild/mid.py', 0)} ["\`wild/impl.py\`/Engine#"]`,
+        `${imp('app.py', 0)} ["\`pkg/impl.py\`/core()."]`,
+        `${imp('app.py', 1)} ["\`wild/impl.py\`/Engine#"]`,
       ].toSorted(),
     );
   });

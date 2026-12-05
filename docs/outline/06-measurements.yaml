@@ -332,6 +332,65 @@ benchmark_1e6:
     value: "zero failures in ~9,000 verified cycles across four runs: counts, DEFINES/CALLS counts, inbound cross-file CALLS unchanged across the replace, no orphan SYMBOLs, FILE marker ready, no duplicate SYMBOL.fqn"
   M-BENCH-verdict: "GO. Every threshold met at 1e6 for both profiles; structural leaves 2–3x headroom. Threats to validity: synthetic graph, Docker-on-Apple-silicon, a saturating 4-thread reader loop."
 
+# Environment for the L1 statement-tier measurements (2026-12-04): Linux 7.0.0-44-generic x86_64, 24 CPU,
+# Node 24.13.1, CPython 3.12.3 (`ast`, run `python3 -I`); yggdrasil-monorepo at 542590e, read-only (no file
+# under it changed); cpg at master 87d23df plus sprint L1's schema (version 5). Timings from a machine that
+# other sprints share (provisional until the controller's idle re-measure).
+statement_tier:
+  M-CFG-statement-tier:
+    what: "the statement tier (ND-14) built off-graph by an independent CFG builder over Python's ast (sprint L1's spike, U11.2's oracle seed): one node per function-body statement, entry METHOD and exit METHOD_RETURN, CFG with kinds, immediate dominators and post-dominators, CDG, edge-sensitive reaching definitions, HAS_CALL as evaluation (controller decision 220)"
+    yggdrasil:
+      inputs: "the 496 Python files the index walks, 74,241 LOC, 0 parse errors"
+      functions: "3,632 with a METHOD (3,405 whose body Pass B walks, 227 nested); 13 deeper functions (88 statements) have none"
+      new_nodes: "30,234 (+42% of today's 71,279): STATEMENT 15,968, CONTROL_STRUCTURE 6,868, RETURN 3,766, METHOD_RETURN 3,632; 250 body IMPORTs become CFG nodes, not new"
+      new_edges: "223,059 (+243% of today's 91,945): CFG 37,797 (next 24,644, true 5,040, false 5,035, exception 3,078), CONTAINS 30,484, DOMINATE 30,483, POST_DOMINATE 30,475, CDG 17,927, REACHING_DEF 41,360 to statement-tier nodes + 10,710 to argument CALLs (today's sparse REACHING_DEF: 4,358), HAS_CALL 23,823"
+      no_has_call: "446 calls a CFG'd body holds but does not evaluate: 134 in lambda bodies, 312 in generator expressions' lazy parts"
+      not_covered: "module and class bodies 8,733 statements (U11.9); nested function bodies 1,146 statements (U11.8)"
+      soundness: "0 unreachable statements; 1 function whose exit is never reached (an endless loop)"
+      cpu: "parse 0.30 s, build 0.40 s, analyse 0.17 s (CPython, one thread)"
+    stdlib: "/usr/lib/python3.12, 571 files, 287,094 LOC, 0 parse errors: 13,861 functions; 108,518 new nodes; 759,468 new edges (CFG 142,684, CDG 78,095, REACHING_DEF 126,736 + 34,030, HAS_CALL 50,551); 5 unreachable statements, each checked real by hand; parse 0.61, build 0.88, analyse 0.55 s"
+    boundary: "counts from the spike's model of decision 220, not from a shipped extractor (U11.2 onward), which is held to it as an oracle"
+  M-CFG-budget:
+    what: "owner decision 216's index budget (+50% time and peak memory on yggdrasil with every layer on), measured before any extractor exists: the real CLI's `cpg index` with the real extractor wrapped (a throwaway, never shipped) so each file also carries the spike's statement tier for its functions; HAS_CALL and REACHING_DEF at the spike's counts. Medians of 3 interleaved runs, /usr/bin/time wall and max RSS"
+    default_store_memory:
+      command: "cpg index <yggdrasil> --store memory --format=json (the CLI default store, held in-process)"
+      today: "3.91 s, 456 MB (written nodes 79,890, edges 91,945)"
+      walked_bodies: "4.47 s (+14.3%), 645 MB (+41.5%); +29,111 nodes, +213,795 edges (U11.2's scope)"
+      with_nested_bodies: "4.43 s (+13.3%), 647 MB (+42.0%); +30,484 nodes, +221,846 edges (U11.8's scope too)"
+    dry_run:
+      command: "cpg index <yggdrasil> --dry-run --format=json (no store)"
+      today: "3.52 s, 400 MB"
+      walked_bodies: "3.67 s (+4.3%), 491 MB (+22.8%)"
+    falkordb_store:
+      command: "the same index into a cpg_test_l1_* graph on cpg-test (falkordb/falkordb:v4.20.4, 127.0.0.1:6381, started and stopped by the sprint, controller decision 226) through the engine's own FalkorDB sink; the store opened as tools/bench-falkor.mjs opens it, because the CLI refuses the harness port"
+      capacity: "with the tier, 7 yggdrasil files exceed C-STORE INV-4's maxRowsPerStatement (5,000, a file's replace is never chunked): audio.py 11,437 rows (3,919 today, the largest today), nature.py 10,451, library.py 7,935, stages.py 6,681, cast.py 6,029, film.py 5,568, narration.py 5,500. The first aborts the index with CAPACITY, so the full tier cannot be written to FalkorDB"
+      today: "10.87 s, CLI peak 465 MiB, FalkorDB used_memory 162 MiB (71,280 nodes, 91,945 edges)"
+      tier_under_the_cap: "the tier on the 367 files whose rows stay at or under 4,500 (9 files keep none; 197,739 of the walked tier's 242,906 rows, 81.4%): 14.68 s (+35.1%), CLI peak 667 MiB (+43.6%), FalkorDB used_memory 283 MiB (+75.2%)"
+      projected_full_tier: "linear in rows, not measured: time +43% (+48% with the tier's compute), CLI peak +53.5% (over the +50% budget), FalkorDB used_memory +92%"
+    computing_the_tier: "not in the measures above: the spike builds and analyses every function in 0.57 s of CPython, an upper bound for the TypeScript engine's work; added to the memory-store arm it projects about 5.0 s (+29%)"
+    verdict: "memory store within budget (+14.3% time, +41.5% peak). FalkorDB store: the full tier cannot be written (INV-4's cap), and the projection breaches peak memory (+53.5%); reported to the controller before ship (decision 220). U11.2 re-measures with the real extractor, and a breach stops the loop for the owner"
+    boundary: "the CLI, not the VS Code engine worker; a machine shared with other sprints (provisional until the controller's idle re-measure); the FalkorDB projection assumes cost linear in rows"
+    l2d:
+      what: "owner decision 229 (c)'s ceiling (+75% index time and peak memory, provisional), controller decision 256: the real CLI's `cpg index` of yggdrasil (read-only), master a756262 (no tier) against the L2d branch (tier on, the default), 3 alternated rounds, node --max-semi-space-size=4, medians"
+      memory_store: "4.91 s -> 6.31 s (+28.5%); CLI peak 469 -> 558 MiB (+18.9%)"
+      falkordb_store: "through the branch's real CLI run() with the default 40,000-row cap into a cpg_test_l2d_* graph on cpg-test (127.0.0.1:6381): 13.61 s -> 18.40 s (+35.2%); CLI peak 554 -> 751 MiB (+35.5%); FalkorDB used_memory 184 -> 280 MiB (+51.9%; 79,852 -> 108,718 nodes, 103,726 -> 191,389 edges); every one of 1,109 file writes one statement, the largest audio.py 7,834 rows in 87.2 ms wall"
+      verdict: "within the +75% ceiling on both paths; the largest rise is FalkorDB's own memory, +51.9% (one pair +54.6%), above ND-14's reopen_when of +50% (02-decisions), which predates 229 (c): reported to the controller"
+      boundary: "a machine shared with other sprints (load 3.1-3.7 through the runs); one corpus"
+    l3:
+      what: "CPG layers phase 3 (sprint L3, controller decision 267): the real CLI's `cpg index` of yggdrasil (read-only), master 09808d4 (the L2c tier, no CDG) against the L3 branch (the tier with CDG), 3 alternated rounds, node --max-semi-space-size=4, medians"
+      memory_store: "7.62 s -> 6.63 s (-13%, noise); CLI peak 575 -> 574 MiB (0.0%)"
+      falkordb_store: "through each worktree's real CLI run() into a cpg_test_l3_* graph on cpg-test (127.0.0.1:6381): 23.18 s -> 19.09 s (-17.6%, noise); CLI peak 742 -> 767 MiB (+3.3%); FalkorDB used_memory 279 -> 287 MiB (+3.0%; 108,718 nodes both, edges 191,389 -> 208,586: the 17,197 CDG edges). Against l2d's pre-tier arm (184 MiB, another day's run) the whole tier now costs FalkorDB about +56%"
+      computing_cdg: "the finally expansion, the dominator trees and the CDG of every walked METHOD, in-process with the branch's build: 74 ms on yggdrasil, 242 ms on the CPython stdlib"
+      verdict: "within the +75% ceiling on both paths: CDG adds about 3% to the FalkorDB path's CLI peak and to FalkorDB's own memory and no measurable index time. FalkorDB's own memory is reported for the owner's open question on its limit"
+      boundary: "a machine shared with other sprints (load average 9.6-13.8 through the runs, against l2d's 3.1-3.7): the time medians are noise in both directions, the peaks and used_memory steadier; one corpus"
+
+  M-STORE-row-cap:
+    what: "C-STORE INV-4's maxRowsPerStatement (controller decision 256, owner decision 229 (b)): one replace-file statement of N rows through the real FalkorStore path (createFalkorStore, the default planner with the cap lifted) on cpg-test (falkordb/falkordb:v4.20.4, 127.0.0.1:6381), a synthetic one-file workspace of ~80 rows per function, wall time per statement"
+    curve_ms: "rows 4,808 / 10,008 / 20,008 / 40,008 / 80,008: a new file 67 / 153 / 242 / 474 / 1,004 ms; replacing it 22 / 43 / 77 / 140 / 510 ms; FalkorDB used_memory_peak 255 MB at 80,008"
+    yggdrasil_with_the_tier: "three files exceed the old 5,000-row cap: audio.py 7,834 rows, nature.py 6,372, library.py 5,086 (L1's spike projected 7 files and 11,437 rows before L2c's emitter); the slowest statement of the whole index, audio.py, 81.6 ms wall, 61 ms in FalkorDB"
+    decision: "default 40,000 rows: 474 ms at 40,008 sits 63x under TIMEOUT_DEFAULT (30,000 ms) and the cap is 5x yggdrasil's largest file; each file's write stays one statement (INV-3)"
+    boundary: "one synthetic file shape and one machine shared with other sprints; FalkorDB time is not linear past 40,000 rows (replace 140 -> 510 ms)"
+
 research:
   M-RESEARCH-tree-sitter:
     values:
@@ -429,7 +488,8 @@ still_unmeasured:
   - { id: SU-10, gap: "@parcel/watcher overflow signalling; case-insensitive volume key folding (Linux event shapes are now M-RESEARCH-watcher-linux)", when: "U4 spikes" }
   - { id: SU-11, gap: "DELETE-only and MERGE rollback under FalkorDB timeout; pipelined many-small writes", when: "U5" }
   - { id: SU-12, gap: "MemoryStore RSS at 488k nodes in the extension host", when: "U7" }
-  - { id: SU-13, gap: "whether any MCP host ships a 2026-07-28-spec client yet", when: "before U10 (AM-6 is time-sensitive)" }
+  - { id: SU-13, gap: "whether any MCP host ships a 2026-07-28-spec client yet", when: "before U10 (AM-6 is time-sensitive)", closed: "2026-12-04, sprint 90: Claude Code does (stdio, by default since 2.1.292); VS Code and Cursor are unconfirmed; dual-era stays (02-decisions AM-6-reverified)" }
+  - { id: SU-14, gap: "MEASURED at L1 on 81.4% of the statement tier's rows (M-CFG-budget falkordb_store); the full tier's FalkorDB write cost cannot be measured while 7 yggdrasil files exceed INV-4's 5,000-row statement cap", when: "U11.2, after the controller's ruling on the cap" , closed: "2026-12-04, sprint L2d: the full tier written to FalkorDB through the 40,000-row cap (M-STORE-row-cap; M-CFG-budget l2d)" }
 
 never_requote:
   - { figure: "~450 structural / ~3,000 expression nodes per 300-LOC file", replaced_by: "108–112 / 602–796 (M-SPARSITY-anchor-correction)" }

@@ -1,5 +1,5 @@
 // The four-step "prove this is our container" handshake (U5.1.3, harness module), shared by the
-// cpg-test (6381) and cpg-dev (6382) instances. Ported from 27361a3 tools/lib/compose-instance.ts.
+// test harness (6381 by default; 6383, 6384 and 6385 since sprint 89h) and cpg-dev (6382) instances. Ported from 27361a3 tools/lib/compose-instance.ts.
 // Plain node: it speaks RESP over node:net itself (a .mjs tool cannot import the TS FalkorClient)
 // and imports no workspace package.
 //
@@ -14,6 +14,9 @@
 //
 // Each spec field is required; there are no defaults for target, nonceKey or instanceFile, so no
 // instance can inherit another's identity by omission. NEVER targets port 6379 (the owner's).
+// A spec may carry `composeEnv` (sprint 89h): variables every `docker compose` call of that spec
+// gets on top of this process's environment. docker/falkordb.yml requires three of them, so the
+// file cannot be brought up or down except through a spec that names its port.
 
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -195,7 +198,9 @@ const REQUIRED_STRINGS = [
 ];
 
 /**
- * Throws unless `spec` names every required field and a target port other than 6379.
+ * Throws unless `spec` names every required field and a target port other than 6379. `composeEnv`
+ * is optional; when present it must be a plain object (not null, not an array) whose every value is
+ * a string, else `compose instance spec: 'composeEnv' must map names to strings`.
  * @param {any} spec
  */
 export function assertSpec(spec) {
@@ -210,6 +215,17 @@ export function assertSpec(spec) {
     throw new Error('compose instance spec: target { host, port } is required');
   }
   assertNotForbidden(port, `compose instance spec '${spec.label}'`);
+  if (spec.composeEnv !== undefined) {
+    const env = spec.composeEnv;
+    if (
+      env === null ||
+      typeof env !== 'object' ||
+      Array.isArray(env) ||
+      !Object.values(env).every((v) => typeof v === 'string')
+    ) {
+      throw new Error("compose instance spec: 'composeEnv' must map names to strings");
+    }
+  }
 }
 
 /**
@@ -221,17 +237,20 @@ export function instanceRecord({ nonce, target, containerId, image, startedAt })
   return { nonce, host: target.host, port: target.port, containerId, image, startedAt };
 }
 
-/** The real docker, network, filesystem and clock. */
-const defaultDeps = {
-  /** @param {string} cmd @param {readonly string[]} args */
-  run(cmd, args) {
-    const r = spawnSync(cmd, args, { encoding: 'utf8' });
+/**
+ * The real docker, network, filesystem and clock. `run` and `runInherit` take `env`, variables
+ * added on top of process.env for that one command (a spec's composeEnv).
+ */
+export const defaultDeps = {
+  /** @param {string} cmd @param {readonly string[]} args @param {Record<string, string>} [env] */
+  run(cmd, args, env = {}) {
+    const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, ...env } });
     if (r.error) throw new Error(`could not run \`${cmd}\`: ${r.error.message}`);
     return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
   },
   /** `docker compose down` inherits the terminal so its progress shows. */
-  runInherit(cmd, args) {
-    return spawnSync(cmd, args, { stdio: 'inherit' }).status ?? 1;
+  runInherit(cmd, args, env = {}) {
+    return spawnSync(cmd, args, { stdio: 'inherit', env: { ...process.env, ...env } }).status ?? 1;
   },
   command: sendRespCommand,
   nonce: () => randomBytes(16).toString('hex'),
@@ -289,7 +308,9 @@ async function awaitProvenance(spec, nonce, deps) {
 
 /**
  * Brings up `spec.composeFile`'s `spec.service` under project `spec.project`, proves the published
- * port reaches that container, and writes and returns the instance record.
+ * port reaches that container, and writes and returns the instance record. Every `docker compose`
+ * call (up, ps, port) passes `spec.composeEnv` (or `{}`) as deps.run's third argument; the plain
+ * docker calls (inspect, exec, logs) need none.
  *
  *   1. `docker compose -f <file> -p <project> up -d`; a non-zero exit is fatal (upFailureRemedy).
  *      The container must then be running.
@@ -308,7 +329,8 @@ export async function bringUpComposeInstance(spec, overrides = {}) {
   assertSpec(spec);
   const deps = { ...defaultDeps, ...overrides };
   const { label, service, target } = spec;
-  const compose = (...args) => deps.run('docker', composeArgs(spec, ...args));
+  const compose = (...args) =>
+    deps.run('docker', composeArgs(spec, ...args), spec.composeEnv ?? {});
 
   // 1. up, and the container must actually be running.
   const up = compose('up', '-d');
@@ -388,9 +410,11 @@ export async function bringUpComposeInstance(spec, overrides = {}) {
 }
 
 /**
- * `docker compose -f <file> -p <project> down` (with `-v` when `destroy`), then removes the
- * instance record so a later run cannot match a nonce from an instance that is gone. Returns the
- * compose exit status.
+ * `docker compose -f <file> -p <project> down` (with `-v` when `destroy`; never
+ * `--remove-orphans`), with `spec.composeEnv` (or `{}`) as deps.runInherit's third argument, then
+ * removes the instance record so a later run cannot match a nonce from an instance that is gone.
+ * Returns the compose exit status. The pinned project is the whole blast radius: another harness
+ * port's project is never named.
  * @param {any} spec
  * @param {{ destroy: boolean }} options
  * @param {Partial<typeof defaultDeps>} [overrides]
@@ -403,6 +427,7 @@ export function takeDownComposeInstance(spec, options, overrides = {}) {
   const status = deps.runInherit(
     'docker',
     composeArgs(spec, 'down', ...(options.destroy ? ['-v'] : [])),
+    spec.composeEnv ?? {},
   );
   deps.removeRecord(spec.instanceFile);
   return status;

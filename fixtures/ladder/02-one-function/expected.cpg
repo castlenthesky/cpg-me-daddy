@@ -17,3 +17,12 @@ DECLARES file:main.py:MODULE:$root -> file:main.py:METHOD:greet
 [symbols]
 DEFINES file:main.py:MODULE:$root -> `main.py`/
 DEFINES file:main.py:METHOD:greet -> `main.py`/greet().
+
+[cfg]
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+METHOD_RETURN file:main.py:METHOD_RETURN:greet range=1:0-2:8
+STATEMENT file:main.py:STATEMENT:greet:0 statement_type=pass range=2:4-2:8
+CONTAINS file:main.py:METHOD:greet -> file:main.py:METHOD_RETURN:greet
+CONTAINS file:main.py:METHOD:greet -> file:main.py:STATEMENT:greet:0
+CFG file:main.py:METHOD:greet -> file:main.py:STATEMENT:greet:0 kind=next
+CFG file:main.py:STATEMENT:greet:0 -> file:main.py:METHOD_RETURN:greet kind=next

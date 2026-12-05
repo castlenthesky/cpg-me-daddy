@@ -94,7 +94,7 @@ async function extractOne(path: string, text: string): Promise<ExtractedFile> {
     {
       path: wp(path),
       parent: wp(at === -1 ? '.' : path.slice(0, at)),
-      language: 'python',
+      language: path.endsWith('.tsx') ? 'tsx' : path.endsWith('.ts') ? 'typescript' : 'python',
       sizeBytes: bytes.byteLength,
       revision_id: createHash('sha256').update(bytes).digest('hex'),
     },
@@ -119,7 +119,18 @@ function resolved(outcome: ResolvePassOutcome) {
   if (outcome.kind !== 'resolved') throw new Error(`the pass failed: ${outcome.message}`);
   return outcome;
 }
-const CARRIER = ['resolution_status', 'resolution_reason', 'target_module'];
+// Sprint 89c round two (reviews A C1, B C1; C-RESOLVE INV-28, INV-29): the carrier is the three
+// properties of decisions 148 and 155, IMPORT.target_symbol and a TYPE_DECL's four base lists.
+const CARRIER = [
+  'resolution_status',
+  'resolution_reason',
+  'target_module',
+  'target_symbol',
+  'base_resolution_status',
+  'base_resolution_reason',
+  'base_target_symbol',
+  'base_target_module',
+];
 /** The CompactResolution of a full file's ResolvedFile, as CompactResolution's doc defines it. */
 function partsOf(r: ResolvedFile, raw: ExtractedFile): CompactResolution {
   const carrier = new Map<
@@ -192,6 +203,7 @@ function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expe
     interfaceHash: file.interfaceHash,
     symbols: file.symbols,
     refSites: file.refSites,
+    ...(file.exports !== undefined ? { exports: file.exports } : {}),
     nodes: entries.map((e) => ({
       label: e.label,
       id: e.id,
@@ -203,6 +215,7 @@ function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expe
       properties: {
         ...(e.name !== undefined ? { name: e.name } : {}),
         ...(e.importFallback === true ? { import_fallback: true } : {}),
+        ...(e.exported !== undefined ? { exported: e.exported } : {}),
         ...(e.allNames !== undefined ? { all_names: e.allNames } : {}),
       },
     })),
@@ -339,6 +352,10 @@ function expectedLookup(file: ExtractedFile) {
         ...(n.nameRange !== undefined ? { nameRange: n.nameRange } : {}),
         ...(typeof name === 'string' ? { name } : {}),
         ...(n.properties['import_fallback'] === true ? { importFallback: true } : {}),
+        // Decision 205: `exported` when it is a boolean.
+        ...(typeof n.properties['exported'] === 'boolean'
+          ? { exported: n.properties['exported'] }
+          : {}),
         ...(all && 'all_names' in n.properties ? { allNames: n.properties['all_names'] } : {}),
         ...(defines.has(n.id) ? { defines: defines.get(n.id) } : {}),
         declared: declared.has(n.id),
@@ -659,6 +676,172 @@ describe('lookupFile: the resolve pass reads a held file as it read the extracti
   });
 });
 
+// Controller decision 205: a TypeScript file's export table and its definers' `exported` flags are
+// part of what createDefinitionLookup reads (moduleExports, definerExported), so the held form keeps
+// both. Expected values come from HeldFile's, HeldLookupNode's and lookupFile's docs applied to the
+// extraction, and from the full extraction where the contract is "as over the full extraction".
+const TS_WORKSPACE: Readonly<Record<string, string>> = {
+  'web/a.ts': [
+    'export function f() {}',
+    'function g() {}',
+    'export default class K {}',
+    'export const m = 1;',
+    'export { g as h };',
+    "export * from './b';",
+    '',
+  ].join('\n'),
+  'web/b.ts': ['export class B {}', "export { f as ff } from './a';", 'class Hidden {}', ''].join(
+    '\n',
+  ),
+  'web/c.tsx': ['export default function App() {', '  return <div />;', '}', ''].join('\n'),
+};
+const PY_SMALL: Readonly<Record<string, string>> = {
+  'p.py': 'def f():\n    pass\n\n\ndef _g():\n    pass\n',
+};
+
+interface ExportAnswers {
+  readonly path: string;
+  readonly table: unknown;
+  readonly flags: readonly (readonly [string, boolean | undefined])[];
+}
+
+describe('decision 205: the export table and the exported flags survive the held form', () => {
+  it("compactFile holds the extraction's exports (the same object) and each lookup node's exported", async () => {
+    const files = await extractAll(TS_WORKSPACE);
+    for (const file of files) {
+      const held = compactFile(file);
+      expect(Object.keys(held).toSorted()).toEqual([...HELD_KEYS, 'exports'].toSorted());
+      expect(held.exports).toBe(file.exports);
+      expect(held.lookup).toStrictEqual(expectedLookup(file));
+      const looked = lookupFile(held);
+      expect(looked).toStrictEqual(expectedLookupFile(file, expectedLookup(file)));
+      expect(looked.exports).toBe(file.exports);
+    }
+    // Anti-vacuity: each TS file has a table, and held lookup nodes carry exported true and false.
+    expect(files.map((f) => f.exports !== undefined)).toEqual([true, true, true]);
+    const flags = files.flatMap((f) => compactFile(f).lookup.map((n) => n.exported));
+    expect([flags.includes(true), flags.includes(false)]).toEqual([true, true]);
+  });
+
+  it('round two (review F12): a lookup node keeps exported only when it is a boolean', async () => {
+    const [base] = await extractAll({ 's.py': 'x = 1\n' });
+    if (base === undefined) throw new Error('s.py not extracted');
+    const plain = synthetic(base);
+    const flags: Readonly<Record<string, PropertyValue>> = { m1: true, f: 'yes', t: false };
+    const file: ExtractedFile = {
+      ...plain,
+      nodes: plain.nodes.map((n) => {
+        const flag = flags[n.id.slice(sid('').length)];
+        return flag === undefined ? n : { ...n, properties: { ...n.properties, exported: flag } };
+      }),
+    };
+    const held = compactFile(file);
+    const want = [
+      [sid('m1'), true],
+      [sid('m2'), 'absent'],
+      [sid('f'), 'absent'],
+      [sid('all1'), 'absent'],
+      [sid('all2'), 'absent'],
+      [sid('imp'), 'absent'],
+      [sid('t'), false],
+    ];
+    expect(held.lookup.map((n) => [n.id, 'exported' in n ? n.exported : 'absent'])).toEqual(want);
+    expect(
+      lookupFile(held).nodes.map((n) => [
+        n.id,
+        'exported' in n.properties ? n.properties['exported'] : 'absent',
+      ]),
+    ).toEqual(want);
+  });
+
+  it('a file with no export table holds no exports key, and its lookupFile has none', async () => {
+    const [py] = await extractAll(PY_SMALL);
+    if (py === undefined) throw new Error('p.py not extracted');
+    expect('exports' in py).toBe(false);
+    expect('exports' in compactFile(py)).toBe(false);
+    expect('exports' in lookupFile(compactFile(py))).toBe(false);
+  });
+
+  it('createDefinitionLookup answers moduleExports and definerExported as over the full extractions', async () => {
+    const full = await extractAll({ ...TS_WORKSPACE, ...PY_SMALL });
+    const names = [
+      ...new Set(full.flatMap((f) => f.nodes.map((n) => n.properties['name']))),
+    ].filter((n): n is string => typeof n === 'string');
+    const answers = (files: readonly ExtractedFile[]): ExportAnswers[] => {
+      const sealed = sealExtractedFiles(files);
+      if (sealed.kind !== 'ok') throw new Error('seal failed');
+      const lookup = createDefinitionLookup(sealed.set);
+      return [...full.map((f) => f.path), wp('nope.ts')].map((path) => ({
+        path,
+        table: lookup.moduleExports?.(path),
+        flags: names.map((name) => [name, lookup.definerExported?.(path, name)] as const),
+      }));
+    };
+    const want = answers(full);
+    expect(answers(full.map((f) => lookupFile(compactFile(f))))).toEqual(want);
+    expect(answers(full.map((f, i) => (i % 2 === 0 ? lookupFile(compactFile(f)) : f)))).toEqual(
+      want,
+    );
+    // Anti-vacuity: the corpus reaches a table, no table, and each definerExported answer.
+    expect(want.map((a) => a.table !== undefined)).toEqual([true, true, true, false, false]);
+    const flat = want.flatMap((a) => a.flags.map(([, v]) => v));
+    expect([flat.includes(true), flat.includes(false), flat.includes(undefined)]).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+});
+
+// Controller decision 211 (sprint 86c): an interface, type alias, enum and a module-level variable
+// are definers, a MEMBER's `exported` a flag the held form keeps, and symbolsNamed answers over the
+// held form as over the full extraction (lookupFile's doc: "as over the full extraction"). Expected
+// values by hand from web/t.ts and contract.ts symbolsNamed / definerExported.
+const TS_TYPES: Readonly<Record<string, string>> = {
+  'web/t.ts': [
+    'export const X = 1;',
+    'export type X = number;',
+    'export interface I { a: number }',
+    'export enum E { A }',
+    'const c = 2;',
+    'export { c as see };',
+    'let hidden = 3;',
+    '',
+  ].join('\n'),
+};
+
+const tFqn = (rest: string) => `\`web/t.ts\`/${rest}`;
+
+describe("decision 211: symbolsNamed and a MEMBER's exported survive the held form", () => {
+  it('answers each name as over the full extraction, two fqns for a value and a type', async () => {
+    const full = await extractAll(TS_TYPES);
+    const T = wp('web/t.ts');
+    const NAMES = ['X', 'I', 'E', 'c', 'see', 'hidden', 'a', 'A'];
+    const answers = (files: readonly ExtractedFile[]) => {
+      const sealed = sealExtractedFiles(files);
+      if (sealed.kind !== 'ok') throw new Error('seal failed');
+      const lookup = createDefinitionLookup(sealed.set);
+      return NAMES.map((name) => [
+        name,
+        lookup.symbolsNamed?.(T, name),
+        lookup.definerExported?.(T, name),
+      ]);
+    };
+    const want = [
+      ['X', [tFqn('X.'), tFqn('X#')], true],
+      ['I', [tFqn('I#')], true],
+      ['E', [tFqn('E#')], true],
+      ['c', [tFqn('c.')], true],
+      ['see', [], undefined],
+      ['hidden', [tFqn('hidden.')], false],
+      ['a', [], undefined],
+      ['A', [], undefined],
+    ];
+    expect(answers(full)).toEqual(want);
+    expect(answers(full.map((f) => lookupFile(compactFile(f))))).toEqual(want);
+  });
+});
+
 const roots: string[] = [];
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true })));
@@ -912,6 +1095,52 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
         problems.push({ answer: r.properties, kept });
     }
     expect(problems).toEqual([]);
+  });
+
+  // Sprint 89c round two (review A C1): the five new carrier properties a slice row holds are resolve
+  // output too, so a rebuild drops the stored ones and takes only the new carrier's.
+  it('sprint 89c: a stored target_symbol and base lists are replaced by the new carrier, never kept', async () => {
+    const { memory, raws } = await indexed();
+    const raw = raws.get('pkg/core.py');
+    if (raw === undefined) throw new Error('pkg/core.py not extracted');
+    const held = compactFile(raw);
+    const slice = await memory.readFile(raw.path);
+    const typeRow = slice.nodes.find((n) => n.label === 'TYPE_DECL');
+    const importRow = slice.nodes.find((n) => n.label === 'IMPORT');
+    if (typeRow === undefined || importRow === undefined)
+      throw new Error('no TYPE_DECL or IMPORT row');
+    const STALE = {
+      target_symbol: ['stale'],
+      base_resolution_status: ['stale'],
+      base_resolution_reason: ['stale'],
+      base_target_symbol: ['stale'],
+      base_target_module: ['stale'],
+    };
+    const stale = {
+      ...slice,
+      nodes: slice.nodes.map((n) =>
+        n === typeRow || n === importRow ? { ...n, properties: { ...n.properties, ...STALE } } : n,
+      ),
+    };
+    const fresh = {
+      base_resolution_status: ['unresolved'],
+      base_resolution_reason: ['no-definition'],
+      base_target_symbol: [''],
+      base_target_module: [''],
+    };
+    const carrier = new Map([[typeRow.key, fresh]]);
+    const got = rebuildReplaceFile(held, stale, { carrier, carried: [], resolved: [] }, 7);
+    const want = toWriteOp(
+      {
+        ...raw,
+        nodes: raw.nodes.map((n) =>
+          n.id === typeRow.key ? { ...n, properties: { ...n.properties, ...fresh } } : n,
+        ),
+      },
+      [],
+      7,
+    );
+    expect(JSON.stringify(got)).toBe(JSON.stringify(want));
   });
 
   it('round two (review A7): a carrier the store holds is replaced whole, never merged with the new one', async () => {

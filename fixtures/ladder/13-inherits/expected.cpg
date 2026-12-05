@@ -15,11 +15,11 @@ HAS_ENTRY dir:. -> file:main.py
 
 [structural]
 MODULE file:base.py:MODULE:$root name=base range=1:0-3:0
-TYPE_DECL file:base.py:TYPE_DECL:Shape name=Shape kind=class range=1:0-2:8
+TYPE_DECL file:base.py:TYPE_DECL:Shape name=Shape kind=class base_names=[] bases_complete=true range=1:0-2:8
 MODULE file:main.py:MODULE:$root name=main range=1:0-10:0
-IMPORT file:main.py:IMPORT:$root:0 source_text=base imported_names=[Shape] is_type_only=false range=1:0-1:22
-TYPE_DECL file:main.py:TYPE_DECL:Square name=Square kind=class range=4:0-5:8
-TYPE_DECL file:main.py:TYPE_DECL:Tile name=Tile kind=class range=8:0-9:8
+IMPORT file:main.py:IMPORT:$root:0 source_text=base imported_names=[Shape] bound_names=[Shape] bound_imports=[Shape] is_type_only=false range=1:0-1:22
+TYPE_DECL file:main.py:TYPE_DECL:Square name=Square kind=class base_names=[Shape] bases_complete=true range=4:0-5:8
+TYPE_DECL file:main.py:TYPE_DECL:Tile name=Tile kind=class base_names=[Square] bases_complete=true range=8:0-9:8
 SOURCE_FILE file:base.py:MODULE:$root -> file:base.py
 SOURCE_FILE file:main.py:MODULE:$root -> file:main.py
 DECLARES file:base.py:MODULE:$root -> file:base.py:TYPE_DECL:Shape
@@ -38,3 +38,7 @@ DEFINES file:main.py:TYPE_DECL:Tile -> `main.py`/Tile#
 IMPORTS file:main.py:IMPORT:$root:0 -> `base.py`/Shape# status=resolved
 INHERITS_FROM file:main.py:TYPE_DECL:Square -> `base.py`/Shape# relation=extends
 INHERITS_FROM file:main.py:TYPE_DECL:Tile -> `main.py`/Square# relation=extends
+
+[cfg]
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+# No walked METHOD: a class body gets no statement tier (BMO-159 known gap), so nothing here.

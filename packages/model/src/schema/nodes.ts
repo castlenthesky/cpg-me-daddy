@@ -1,8 +1,16 @@
 /**
- * The 14 node labels, as data. docs/outline/04-schema.yaml documents each one, including how it
+ * The 18 node labels, as data. docs/outline/04-schema.yaml documents each one, including how it
  * aligns with Joern's CPG.
  */
-import { CALL_KIND, METHOD_KIND, NODE_STATUS, RESOLUTION_STATUS, TYPE_DECL_KIND } from './enums';
+import {
+  CALL_KIND,
+  CONTROL_STRUCTURE_TYPE,
+  METHOD_KIND,
+  NODE_STATUS,
+  RESOLUTION_STATUS,
+  STATEMENT_TYPE,
+  TYPE_DECL_KIND,
+} from './enums';
 import { ownedBy, type UnownedPropertySpec } from './owner';
 import type { NodeLabelSpec } from './types';
 
@@ -102,6 +110,20 @@ export const NODE_LABELS = [
           doc: 'Brackets the per-file replace transaction.',
         },
         {
+          name: 'error_reason',
+          type: 'string',
+          cardinality: 'zeroOrOne',
+          golden: 'include',
+          doc: 'With status error only: why the code tier wrote no code for the file, `<code>: <message>`, followed for a parser that could not load by `; remedy: <cpg doctor parser remedy>` (decisions 257, 258; C-STORE INV-26).',
+        },
+        {
+          name: 'stale_reason',
+          type: 'string',
+          cardinality: 'zeroOrOne',
+          golden: 'include',
+          doc: "With status stale only: the files whose saves left this file's answers possibly out of date, as FILE ids in code-unit order of their paths, joined by `, ` (controller decision 264; C-STORE INV-27).",
+        },
+        {
           name: 'version',
           type: 'int',
           cardinality: 'one',
@@ -188,14 +210,56 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: '',
       },
+      IMPORT_FALLBACK,
       {
         name: 'structural',
         type: 'bool',
         cardinality: 'one',
         golden: 'include',
-        doc: 'R6 addition.',
+        doc: 'R6 addition: whether the type is compared by its shape (structural) rather than by its declaration (nominal). TypeScript writes true for a class, an interface and a type alias and false for an enum (controller decision 211); Python writes true for every class.',
       },
-      IMPORT_FALLBACK,
+      {
+        name: 'base_names',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "Controller decisions 270 Q4 and 272 (C-EXTRACT I27): one entry per base ref site, entry k for <TYPE_DECL id>#base<k>, the base as written (its name parts joined with '.', no type arguments); [] when the declaration has no base site. Complete only when bases_complete is true: with false, the listed bases are right but others exist.",
+      },
+      {
+        name: 'bases_complete',
+        type: 'bool',
+        cardinality: 'one',
+        golden: 'include',
+        doc: 'Controller decision 272 (C-EXTRACT I27): false exactly when the declaration has a base the extractor did not read. Python: a positional entry of the class argument list that is neither a dotted name nor a subscript of one (a splat, a call, a parenthesised or boolean expression). TypeScript: an implements clause, an interface extends clause, an extends value that is no name chain, or a damaged class header. In either language, any base of a TYPE_DECL declared in a METHOD body, where Pass B reads no base.',
+      },
+      {
+        name: 'base_resolution_status',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "Written by the resolve pass whenever the TYPE_DECL has a base site in a file with a batch (controller decisions 270 Q4 and 272, C-RESOLVE INV-29): one entry per base site, entry k for <TYPE_DECL id>#base<k>, that site's resolution_status, for every base, an edge-writing one included.",
+      },
+      {
+        name: 'base_resolution_reason',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "With base_resolution_status, entry for entry: the answer's reason (C-RESOLVE ResolutionReason), '' when it has none.",
+      },
+      {
+        name: 'base_target_symbol',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "With base_resolution_status, entry for entry: the fqn of the INHERITS_FROM edge the site wrote (an edge an earlier site already wrote included), '' when it wrote none. The non-empty entries are exactly the TYPE_DECL's INHERITS_FROM targets.",
+      },
+      {
+        name: 'base_target_module',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "With base_resolution_status, entry for entry: the workspace path of the indexed module file the resolver found (C-RESOLVE Resolution.module) when the site wrote no edge, '' otherwise.",
+      },
     ]),
     firstWrittenIn: 'M0.6',
     doc: 'class | interface | enum | type_alias | protocol | dataclass.',
@@ -325,6 +389,13 @@ export const NODE_LABELS = [
       REVISION_ID,
       { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       { name: 'name_range', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
+      {
+        name: 'exported',
+        type: 'bool',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: 'A TypeScript module-level variable only (owner decision 208, controller decision 211(a)): true when its statement is `export const/let/var` or the file exports its name by a statement that declares nothing (`export { x }`, `export { x as y }`, `export default x`, `export = x`), else false. Absent on a class field, an interface property, an enum member and every Python MEMBER.',
+      },
       { name: 'visibility', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
       {
         name: 'all_names',
@@ -403,6 +474,20 @@ export const NODE_LABELS = [
     properties: ownedBy('code', [
       { name: 'source_text', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       { name: 'imported_names', type: 'string[]', cardinality: 'list', golden: 'include', doc: '' },
+      {
+        name: 'bound_names',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "Controller decision 270 (C-EXTRACT I26): one entry per import ref site, entry k for the site <IMPORT id>#k: the name that site binds in the importing module (its importBinding.local), for every site, a whole-module binding's too (`import os.path` binds os, `import numpy as np` np, TypeScript `* as ns` ns, the import-equals form `import x = require ...` x); `*` for a star; for a TypeScript re-export, which binds no name in the file's own scope (decision 205), the name the file exports. Empty when the IMPORT has no site. The resolve pass's resolution_status, resolution_reason and target_module have entry k for the same site (C-RESOLVE INV-28).",
+      },
+      {
+        name: 'bound_imports',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: 'Controller decision 270 (C-EXTRACT I26): entry k for the site <IMPORT id>#k, the name that site imports as the target module spells it (its importBinding.imported), or the empty string for a whole-module binding (`import m`, `import m as x`, TypeScript `* as ns`, the import-equals form `import x = require ...`, `export * as ns from`). Unlike imported_names, which leaves whole-module bindings out, it is as long as bound_names.',
+      },
       { name: 'alias', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
       {
         name: 'is_type_only',
@@ -451,9 +536,16 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: "With resolution_status, entry for entry: the workspace path of the indexed module file the resolver found (C-RESOLVE Resolution.module), '' when it found none or the name wrote an edge.",
       },
+      {
+        name: 'target_symbol',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "Controller decision 273 (C-RESOLVE INV-28): one entry per bound name, entry k for the site <IMPORT id>#k: the fqn of the IMPORTS edge that site wrote, '' when it wrote none. Written whenever the IMPORT has an import site in a file with a batch, even when every name wrote an edge.",
+      },
     ]),
     firstWrittenIn: 'M0.7',
-    doc: "One per import statement. A bound name's resolution lives on its IMPORTS edge; a name whose answer writes no edge has it in resolution_status, resolution_reason and target_module here (decisions 148, 155).",
+    doc: "One per import statement. A bound name's resolution lives on its IMPORTS edge; a name whose answer writes no edge has it in resolution_status, resolution_reason and target_module here (decisions 148, 155). target_symbol names the SYMBOL each bound name's edge reached, '' for a name with no edge (decision 273).",
   },
   {
     label: 'SYMBOL',
@@ -617,9 +709,92 @@ export const NODE_LABELS = [
       { name: 'engine_version', type: 'string', cardinality: 'one', golden: 'redact', doc: '' },
       { name: 'overlays', type: 'string[]', cardinality: 'list', golden: 'include', doc: '' },
       { name: 'created_at', type: 'string', cardinality: 'one', golden: 'redact', doc: '' },
+      {
+        name: 'tiers',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: 'The optional tiers the graph holds (decision 256). Mismatch on start -> full rebuild.',
+      },
     ]),
     firstWrittenIn: 'M0.4',
     doc: 'The single graph-wide metadata node. Not :CPG; never touched by a per-file replace.',
+  },
+  {
+    label: 'STATEMENT',
+    cpgCoLabel: true,
+    hasFileProperty: true,
+    ownership: 'file-owned',
+    write: 'delete-create',
+    key: ['id'],
+    properties: ownedBy('code', [
+      {
+        name: 'statement_type',
+        type: 'string',
+        cardinality: 'one',
+        enumValues: STATEMENT_TYPE,
+        golden: 'include',
+        doc: 'Which plain statement this is.',
+      },
+      { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+      REVISION_ID,
+      { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+    ]),
+    firstWrittenIn: 'U11.2',
+    doc: 'A plain statement that is not a control structure, a return or an import: assignment, augmented or annotated assignment, an expression, pass, delete, assert, global, nonlocal, a nested def or class, or a type alias. Joern has no statement node, because its statements are expressions.',
+  },
+  {
+    label: 'CONTROL_STRUCTURE',
+    cpgCoLabel: true,
+    hasFileProperty: true,
+    ownership: 'file-owned',
+    write: 'delete-create',
+    key: ['id'],
+    properties: ownedBy('code', [
+      {
+        name: 'control_structure_type',
+        type: 'string',
+        cardinality: 'one',
+        enumValues: CONTROL_STRUCTURE_TYPE,
+        golden: 'include',
+        doc: 'Which control structure this is.',
+      },
+      { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+      REVISION_ID,
+      { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+    ]),
+    firstWrittenIn: 'U11.2',
+    doc: 'A compound statement or a jump, standing for its own header: IF and WHILE test their condition, FOR takes the next item and binds it, CATCH and CASE test their match, WITH enters its managers, MATCH evaluates its subject, TRY and FINALLY start their blocks, and BREAK, CONTINUE and THROW jump.',
+  },
+  {
+    label: 'RETURN',
+    cpgCoLabel: true,
+    hasFileProperty: true,
+    ownership: 'file-owned',
+    write: 'delete-create',
+    key: ['id'],
+    properties: ownedBy('code', [
+      { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+      REVISION_ID,
+      { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+    ]),
+    firstWrittenIn: 'U11.2',
+    doc: 'A return statement. Control goes on to its METHOD_RETURN, through any finally that encloses it.',
+  },
+  {
+    label: 'METHOD_RETURN',
+    cpgCoLabel: true,
+    hasFileProperty: true,
+    ownership: 'file-owned',
+    write: 'delete-create',
+    key: ['id'],
+    properties: ownedBy('code', [
+      { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+      REVISION_ID,
+      { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
+    ]),
+    firstWrittenIn: 'U11.2',
+    doc: "A function's one exit, one per METHOD with a statement tier, in that METHOD's scope with its repeat ordinal; its range is its METHOD's. Every return, every fall off the end and every raise the CFG models that leaves the function flows into it.",
   },
 ] as const satisfies readonly NodeLabelSpec[];
 

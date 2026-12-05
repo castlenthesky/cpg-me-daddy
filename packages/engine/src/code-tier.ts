@@ -7,6 +7,7 @@
 
 import type { ExtractedFile, ExtractOutcome, Extractor } from '@cpg/extract';
 import type { LanguageRegistry, ParseService, ParseServiceOptions } from '@cpg/parse';
+import { NATIVE_ADDONS } from '@cpg/parse';
 import type { WorkspacePath } from '@cpg/model';
 import type { EdgeRow, WriteOp } from '@cpg/store';
 import type { WalkedFile } from './walker/walker';
@@ -65,7 +66,10 @@ export function attachSourceFile(op: ReplaceFileOp): {
   };
 }
 
-/** One file the code tier could not write (decision 100: the FILE tier only, and a warning). */
+/**
+ * One file the code tier could not write (decision 100: a warning; decision 258: its FILE is written
+ * with status error, through errorFileOp).
+ */
 export interface CodeTierFailure {
   readonly path: WorkspacePath;
   readonly language: string;
@@ -87,8 +91,9 @@ interface FailureGroup {
  * (language, code) group of `failures` whose key is not yet in `reported`, in the order each group
  * first fails, `code tier: <n> <language> file<s> at the FILE tier only (<code>): <first path>:
  * <first message>` (`file` when n is 1, else `files`; the first path and message are that group's
- * first failure). Adds each warned group's key to `reported`, so a group is said once per set. The
- * key is opaque to callers: they keep the set, never build one.
+ * first failure). A group whose code `isParserLoadFailure` accepts ends with `; remedy:
+ * <PARSER_REMEDY>` (decision 258.3). Adds each warned group's key to `reported`, so a group is said
+ * once per set. The key is opaque to callers: they keep the set, never build one.
  */
 export function failureWarnings(
   failures: readonly CodeTierFailure[],
@@ -115,8 +120,9 @@ export function failureWarnings(
   const out: string[] = [];
   for (const [key, group] of groups) {
     reported.add(key);
+    const remedy = isParserLoadFailure(group.code) ? `; remedy: ${PARSER_REMEDY}` : '';
     out.push(
-      `code tier: ${String(group.count)} ${group.language} file${group.count === 1 ? '' : 's'} at the FILE tier only (${group.code}): ${group.firstPath}: ${group.firstMessage}`,
+      `code tier: ${String(group.count)} ${group.language} file${group.count === 1 ? '' : 's'} at the FILE tier only (${group.code}): ${group.firstPath}: ${group.firstMessage}${remedy}`,
     );
   }
   return out;
@@ -134,6 +140,12 @@ export interface CodeTierOptions {
    * ParseService loads from the package anchor beside `@cpg/parse`.
    */
   readonly runtimeDir?: string;
+  /**
+   * EngineConfig.tiers (controller decision 256). `cfg: false` adds `tiers: { cfg: false }` to every
+   * extract request; `cfg: true` or absent leaves the request without `tiers` (C-EXTRACT: absent is
+   * the tier on), exactly as before L2d.
+   */
+  readonly tiers?: { readonly cfg: boolean };
 }
 
 /** One file's code tier. `code` is the ParseError or ExtractOutcome code, or `truncated`/`internal`. */
@@ -151,7 +163,8 @@ export interface CodeTier {
    * 2. `text = decodeSource(bytes)`, then `parse({ key: file.path, text, language: file.language })`.
    *    `ok: false` is `failed` with the ParseError's code and message.
    * 3. `extract({ path: file.path, grammarId: file.language, root: handle.root, revision_id:
-   *    file.revision_id, lineCount: lineCountOf(text) })`, no tiers, no budget. The handle is
+   *    file.revision_id, lineCount: lineCountOf(text) })`, plus `tiers: { cfg: false }` only when
+   *    `tiers.cfg` is false (CodeTierOptions.tiers), no budget. The handle is
    *    released in a `finally`, before `run` resolves, so no two trees are ever live.
    * 4. `ok` is `extracted` with its file; `truncated` is `failed` `truncated` (its limit in the
    *    message); `failed` is `failed` with its code and message; a throw from parse or extract is
@@ -164,6 +177,7 @@ export function createCodeTier(options: CodeTierOptions): CodeTier {
   // REAL
   const { registry, extractor, createParseService, runtimeDir } = options;
   const covered = new Set<string>(extractor.grammars);
+  const tiers = options.tiers?.cfg === false ? { tiers: { cfg: false } } : {};
   let service: ParseService | undefined;
 
   function getService(): ParseService {
@@ -205,6 +219,7 @@ export function createCodeTier(options: CodeTierOptions): CodeTier {
             root: parsed.handle.root,
             revision_id: file.revision_id,
             lineCount: lineCountOf(text),
+            ...tiers,
           });
         } finally {
           parsed.handle.release();
@@ -225,5 +240,64 @@ export function createCodeTier(options: CodeTierOptions): CodeTier {
         return { kind: 'failed', code: 'internal', message: errorMessage(error) };
       }
     },
+  };
+}
+
+/**
+ * cpg doctor's parser remedy (decision 199c), and the remedy a load failure's warning and
+ * error_reason name (decision 258): reinstall cpg, naming the platforms its native parser ships for
+ * (NATIVE_ADDONS' keys, joined with ' and ').
+ */
+export const PARSER_REMEDY = `reinstall cpg: its native parser ships for ${Object.keys(NATIVE_ADDONS).join(' and ')} only`;
+
+const PARSER_LOAD_FAILURES: ReadonlySet<string> = new Set([
+  'runtime-unavailable',
+  'grammar-unavailable',
+  'grammar-rejected',
+  'abi-unreadable',
+  'abi-out-of-range',
+]);
+
+/**
+ * Whether `code` says the parser itself could not load (decision 258.3): exactly
+ * runtime-unavailable, grammar-unavailable, grammar-rejected, abi-unreadable and abi-out-of-range.
+ * Every other code is false: a per-file ParseErrorCode (no-tree, unsupported-language, disposed), an
+ * extractor's code, `truncated`, `internal` and the watch's `read-failed`.
+ */
+export function isParserLoadFailure(code: string): boolean {
+  // REAL
+  return PARSER_LOAD_FAILURES.has(code);
+}
+
+/**
+ * The error_reason of a covered file the code tier did not extract (decision 258): `<code>:
+ * <message>`, followed by `; remedy: <PARSER_REMEDY>` when `isParserLoadFailure(code)`.
+ */
+export function errorReason(code: string, message: string): string {
+  // REAL
+  const base = `${code}: ${message}`;
+  return isParserLoadFailure(code) ? `${base}; remedy: ${PARSER_REMEDY}` : base;
+}
+
+/**
+ * The error replace-file for a covered file the code tier did not extract (decisions 258, 259;
+ * C-STORE INV-26): `{ kind: 'replace-file', file, seq, revision_id, nodes: [{ label: 'FILE', key:
+ * file, properties: { status: 'error', error_reason } }], edges: [] }`, fresh arrays and objects on
+ * every call. The store removes the file's code and the FILE's other code-owned properties.
+ */
+export function errorFileOp(
+  file: WorkspacePath,
+  revision_id: string,
+  seq: number,
+  error_reason: string,
+): ReplaceFileOp {
+  // REAL
+  return {
+    kind: 'replace-file',
+    file,
+    seq,
+    revision_id,
+    nodes: [{ label: 'FILE', key: file, properties: { status: 'error', error_reason } }],
+    edges: [],
   };
 }

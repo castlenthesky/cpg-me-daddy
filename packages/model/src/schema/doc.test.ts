@@ -83,6 +83,10 @@ const ENUM_BY_NAME: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['method_kind', enums.METHOD_KIND],
   ['call_kind', enums.CALL_KIND],
   ['eval_type_relation', enums.EVAL_TYPE_RELATION],
+  // The statement tier (decision 220).
+  ['control_structure_type', enums.CONTROL_STRUCTURE_TYPE],
+  ['statement_type', enums.STATEMENT_TYPE],
+  ['cfg_kind', enums.CFG_KIND],
 ];
 const enumName = (values: readonly string[] | undefined): string | undefined =>
   ENUM_BY_NAME.find(([, v]) => v === values)?.[0];
@@ -205,12 +209,17 @@ describe('renderSchemaRegion faithfulness to CPG_SCHEMA (SD-4, SD-5, SD-11)', ()
     properties: n.properties.map(propRow),
     ...withDoc(n.doc),
   }));
-  const edgeProjection = EDGE_TYPES.map((e) => ({
+  const edgeSpecs: readonly EdgeTypeSpec[] = EDGE_TYPES;
+  const edgeProjection = edgeSpecs.map((e) => ({
     type: e.type,
     from: [...e.from],
     to: [...e.to],
     ownership: e.ownership,
     write: e.write,
+    // Controller decision 250: the identity properties, only where an edge type declares some.
+    ...((e.identityProperties ?? []).length > 0
+      ? { identity_properties: [...(e.identityProperties ?? [])] }
+      : {}),
     properties: e.properties.map(propRow),
     ...withDoc(e.doc),
   }));
@@ -241,6 +250,9 @@ describe('renderSchemaRegion faithfulness to CPG_SCHEMA (SD-4, SD-5, SD-11)', ()
     expect(file.properties.filter((p) => p.owner === 'code').map((p) => p.name)).toEqual([
       'interface_hash',
       'status',
+      'error_reason',
+      // Decision 264 (sprint 89b).
+      'stale_reason',
       'version',
       'indexed_at',
       'loc',
@@ -520,6 +532,22 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(doc.edges.map((e: { type: string }) => e.type)).toEqual(EDGE_TYPES.map((e) => e.type));
   });
 
+  it('its generated edge table names CFG kind and REACHING_DEF variable as identity properties, and no other (decision 250)', () => {
+    const withIdentity = doc.edges
+      .filter((e: { identity_properties?: unknown }) => e.identity_properties !== undefined)
+      .map((e: { type: string; identity_properties: unknown }) => [e.type, e.identity_properties]);
+    expect(withIdentity).toEqual([
+      ['REACHING_DEF', ['variable']],
+      ['CFG', ['kind']],
+    ]);
+  });
+
+  it('states the store identity rule beside the statement tier (decision 250)', () => {
+    expect(doc.statement_tier.edge_identity).toMatchObject({ decision: 'controller decision 250' });
+    expect(doc.statement_tier.edge_identity.rule).toMatch(/\(source, type, target\)/);
+    expect(doc.statement_tier.edge_identity.rule).toMatch(/identity propert/);
+  });
+
   it('holds the Joern alignment outside the generated region, keyed by exactly the labels and types (D2)', () => {
     expect(new Set(Object.keys(doc.joern_alignment.nodes))).toEqual(
       new Set(NODE_LABELS.map((n) => n.label)),
@@ -556,6 +584,172 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
 
   it('declares eval_type_relation in the hand enums block (INV-RE-10)', () => {
     expect(doc.enums.eval_type_relation.values).toEqual(['receiver-type']);
+  });
+
+  it('declares the statement-tier enums in the hand enums block with the code values (decision 220)', () => {
+    expect([
+      doc.enums.control_structure_type?.values,
+      doc.enums.statement_type?.values,
+      doc.enums.cfg_kind?.values,
+    ]).toEqual([[...enums.CONTROL_STRUCTURE_TYPE], [...enums.STATEMENT_TYPE], [...enums.CFG_KIND]]);
+    expect(enums.CFG_KIND.length).toBeGreaterThan(0);
+  });
+
+  it('meta carries the code version, the code counts and a history entry for it', () => {
+    expect([
+      doc.meta.version,
+      doc.meta.counts.node_labels,
+      doc.meta.counts.edge_types,
+      doc.meta.counts.edge_types_reserved,
+      doc.meta.counts.edge_types_computed,
+      doc.meta.version_history.at(-1)?.version,
+    ]).toEqual([CPG_SCHEMA.version, 18, 19, 1, 2, CPG_SCHEMA.version]);
+    expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
+      CPG_SCHEMA.version,
+      NODE_LABELS.length,
+      EDGE_TYPES.length,
+    ]);
+    expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
+  });
+
+  // Review r1: the rows' verdicts and Joern names, from the design note's tables (decision 220).
+  it("the statement tier's Joern rows give each verdict and Joern name (decision 220)", () => {
+    const row = (kind: 'nodes' | 'edges', name: string) => {
+      const r = doc.joern_alignment[kind][name] ?? {};
+      return [r.verdict, r.joern_name];
+    };
+    expect({
+      STATEMENT: row('nodes', 'STATEMENT'),
+      CONTROL_STRUCTURE: row('nodes', 'CONTROL_STRUCTURE'),
+      RETURN: row('nodes', 'RETURN'),
+      METHOD_RETURN: row('nodes', 'METHOD_RETURN'),
+      CFG: row('edges', 'CFG'),
+      CONTAINS: row('edges', 'CONTAINS'),
+      HAS_CALL: row('edges', 'HAS_CALL'),
+      CDG: row('edges', 'CDG'),
+    }).toEqual({
+      STATEMENT: ['extend', undefined],
+      CONTROL_STRUCTURE: ['adopt_as_is', 'CONTROL_STRUCTURE'],
+      RETURN: ['adopt_as_is', 'RETURN'],
+      METHOD_RETURN: ['adopt_as_is', 'METHOD_RETURN'],
+      CFG: ['extend', 'CFG'],
+      CONTAINS: ['adopt_as_is', 'CONTAINS'],
+      HAS_CALL: ['extend', 'AST'],
+      CDG: ['adopt_as_is', 'CDG'],
+    });
+    expect(doc.joern_alignment.nodes.STATEMENT?.divergence_class).toBe('gap-fill');
+  });
+
+  // L2c (owner decision 229a): the dominator trees are computed from the stored CFG on demand, never
+  // stored. Their shape, Joern row and doc live in the hand-maintained statement_tier block.
+  it('statement_tier.computed_not_stored holds DOMINATE and POST_DOMINATE (owner decision 229a)', () => {
+    const block = doc.statement_tier.computed_not_stored;
+    expect(block.decision).toBe('owner decision 229a');
+    expect(block.computed_by).toMatch(/stored CFG/);
+    expect(block.computed_by).toMatch(/U11\.3/);
+    const BODY = ['CONTROL_STRUCTURE', 'IMPORT', 'RETURN', 'STATEMENT'];
+    interface Computed {
+      type: string;
+      from: string[];
+      to: string[];
+      joern_name: string;
+      verdict: string;
+      doc: string;
+    }
+    const edges: Computed[] = block.edges;
+    const rows = edges.map((e) => [
+      e.type,
+      e.from.toSorted(),
+      e.to.toSorted(),
+      e.joern_name,
+      e.verdict,
+    ]);
+    expect(rows).toEqual([
+      [
+        'DOMINATE',
+        [...BODY, 'METHOD'].toSorted(),
+        [...BODY, 'METHOD_RETURN'].toSorted(),
+        'DOMINATE',
+        'adopt_as_is',
+      ],
+      [
+        'POST_DOMINATE',
+        [...BODY, 'METHOD_RETURN'].toSorted(),
+        [...BODY, 'METHOD'].toSorted(),
+        'POST_DOMINATE',
+        'adopt_as_is',
+      ],
+    ]);
+    const [dom, post] = edges;
+    expect(dom?.doc).toMatch(/immediate-dominator tree of the stored CFG/);
+    expect(dom?.doc).toMatch(/unreachable/);
+    expect(post?.doc).toMatch(/immediate-post-dominator tree of the stored CFG/);
+    expect(post?.doc).toMatch(/endless loop/);
+    expect(post?.doc).toContain(
+      'An implicit raise outside any try or with, and an asynchronous exception, are not modelled.',
+    );
+    const shipped: string[] = EDGE_TYPES.map((e) => e.type);
+    expect(['DOMINATE', 'POST_DOMINATE'].filter((t) => shipped.includes(t))).toEqual([]);
+  });
+
+  it('rejected_from_joern names no shipped label or edge type; METHOD_RETURN left it (decision 220)', () => {
+    const shipped = new Set<string>([
+      ...NODE_LABELS.map((n) => n.label),
+      ...EDGE_TYPES.map((e) => e.type),
+    ]);
+    const rejected: string[] = doc.rejected_from_joern.groups.flatMap(
+      (g: { names: string[] }) => g.names,
+    );
+    expect(rejected.filter((n) => shipped.has(n))).toEqual([]);
+    expect(rejected).not.toContain('METHOD_RETURN');
+  });
+
+  // Decision 220: admitting the statement tier narrows the reserved names to what stays reserved
+  // (JUMP_TARGET until TypeScript's phase, BLOCK and the AST sub-edges with the expression tier), and
+  // CONTAINS leaves permanent_unclaimed because it now carries the meaning it was held for.
+  it('reserved_names holds no shipped name and keeps exactly what stays reserved (decision 220)', () => {
+    const r = doc.reserved_names;
+    const shipped = new Set<string>([
+      ...NODE_LABELS.map((n) => n.label),
+      ...EDGE_TYPES.map((e) => e.type),
+    ]);
+    const named: string[] = [
+      ...r.permanent_unclaimed,
+      ...r.deferred_tier_joern_spelling.nodes,
+      ...r.deferred_tier_joern_spelling.edges,
+      ...r.v2_candidates_not_rejected.nodes,
+      ...r.v2_candidates_not_rejected.edges,
+    ];
+    expect(named.filter((n) => shipped.has(n.split(' ')[0] ?? n))).toEqual([]);
+    expect(r.permanent_unclaimed).toEqual([]);
+    expect(r.deferred_tier_joern_spelling.nodes).toEqual([
+      'BLOCK',
+      'JUMP_TARGET',
+      'JUMP_LABEL',
+      'IDENTIFIER',
+      'LITERAL',
+      'FIELD_IDENTIFIER',
+      'LOCAL',
+      'METHOD_REF',
+      'TYPE_REF',
+      'ARRAY_INITIALIZER',
+      'COMMENT',
+      'FINDING',
+      'KEY_VALUE_PAIR',
+      'TAG_NODE_PAIR',
+    ]);
+    expect(r.deferred_tier_joern_spelling.edges).toEqual([
+      'CONDITION',
+      'CATCH_BODY',
+      'DO_BODY',
+      'FALSE_BODY',
+      'FINALLY_BODY',
+      'FOR_BODY',
+      'FOR_INIT',
+      'FOR_UPDATE',
+      'TRUE_BODY',
+      'TRY_BODY',
+    ]);
   });
 
   it('documents the id encoding next to the id rule, with DIRECTORY examples (U1.1.3 leftover)', () => {

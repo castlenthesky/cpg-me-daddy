@@ -14,7 +14,7 @@ function toRange(range: SourceRange): vscode.Range {
 
 /**
  * Opens a file's preview in the first editor column; the graph stays in view in the CPG panel below
- * (ND-14). `uriOf` is a workspace path's URI. Rejects when VS Code can't open it.
+ * (ND-15). `uriOf` is a workspace path's URI. Rejects when VS Code can't open it.
  */
 export function createSourceOpener(uriOf: (path: WorkspacePath) => vscode.Uri): SourceOpener {
   return {

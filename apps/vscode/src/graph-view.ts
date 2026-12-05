@@ -1,4 +1,4 @@
-// REAL (P109, controller decision 202; ND-14 amendment 2026-12-02): the cpg.graph view as VS Code resolves
+// REAL (P109, controller decision 202; ND-15 amendment 2026-12-02): the cpg.graph view as VS Code resolves
 // it, and the page it shows when no graph is open. Plain node: adapters/webview-transport.ts's graphView
 // wraps GraphViewSlot around VS Code's WebviewView and its `cpg.graph.focus` command.
 

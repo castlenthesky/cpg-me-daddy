@@ -18,8 +18,19 @@ export const CPG_BRANDING: FalkorBranding = {
 /** The cpg-owned persistent instance (docker/falkordb.dev.yml, compose project cpg-dev). */
 export const CPG_DEV_ENDPOINT = { host: '127.0.0.1', port: 6382 } as const;
 
-/** The integration harness (docker/falkordb.yml, compose project cpg-test): openCpgStore refuses it. */
+/**
+ * The integration harness's default port (docker/falkordb.yml, compose project cpg-test): CI's, and
+ * the one a test run dials with CPG_TEST_FALKORDB_PORT unset. C-CLI's RESERVED_TEST_PORT.
+ */
 export const TEST_HARNESS_PORT = 6381;
+
+/**
+ * Every integration harness port, the default first (sprint 89h, owner decision 268: one FalkorDB
+ * test server per lane; CPG_TEST_FALKORDB_PORT picks one, tools/lib/harness-ports.mjs). C-CLI's
+ * RESERVED_TEST_PORTS: openCpgStore refuses each and doctor treats each as the harness. Never 6379
+ * (the owner's FalkorDB) or 6382 (cpg-dev, CPG_DEV_ENDPOINT).
+ */
+export const TEST_HARNESS_PORTS: readonly number[] = [TEST_HARNESS_PORT, 6383, 6384, 6385];
 
 /** Graph keys reserved for the harness: openCpgStore refuses them. */
 export const TEST_HARNESS_GRAPH_PREFIX = 'cpg_test_';

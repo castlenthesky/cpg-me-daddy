@@ -55,7 +55,7 @@ interface FakeRead {
 /** A fake FalkorDB: records every open, read and close in `log`. */
 function fakeFalkor(log: string[], read: FakeRead = {}, schemaVersion?: number) {
   const opens: { config: CpgStoreConfig; options: OpenCpgStoreOptions }[] = [];
-  const reads: { cypher: string; timeoutMs: number | undefined }[] = [];
+  const reads: { cypher: string; timeoutMs: number | undefined; params: unknown }[] = [];
   const openFalkor = (config: CpgStoreConfig, options: OpenCpgStoreOptions) => {
     opens.push({ config, options });
     log.push(`falkor.open readOnly=${String(options.readOnly)}`);
@@ -66,8 +66,8 @@ function fakeFalkor(log: string[], read: FakeRead = {}, schemaVersion?: number) 
       graphName: config.graph,
       // A generic method faked over fixed rows: the cast is the fake's, never the engine's.
       // oxlint-disable-next-line typescript/no-unnecessary-type-parameters
-      async read<T>(cypher: string, _params?: unknown, timeoutMs?: number) {
-        reads.push({ cypher, timeoutMs });
+      async read<T>(cypher: string, params?: unknown, timeoutMs?: number) {
+        reads.push({ cypher, timeoutMs, params });
         if (read.error !== undefined) throw read.error;
         return {
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -145,7 +145,9 @@ describe('connect under consumers.store falkor', () => {
           graph: 'g',
           queryTimeoutMs: 1234,
         },
-        options: { readOnly: false },
+        // L2d (controller decision 256): a writer bootstraps, so it names the tiers the graph
+        // holds; absent EngineConfig.tiers, the statement tier is on.
+        options: { readOnly: false, bootstrapOptions: { tiers: ['cfg'] } },
       },
     ]);
     expect(session.target).toEqual(TARGET);
@@ -155,6 +157,26 @@ describe('connect under consumers.store falkor', () => {
       'memory.open',
       'memory.close',
       'falkor.close',
+    ]);
+  });
+
+  // L2d (controller decision 256): META_DATA records the optional tiers on, so the bootstrap of a
+  // write session gets exactly EngineConfig.tiers as a tier list: ['cfg'] when on, [] when off. A
+  // read session never bootstraps and is opened as before (the test below).
+  it.each([
+    [{ cfg: true }, ['cfg']],
+    [{ cfg: false }, []],
+  ])('a write session under tiers %j bootstraps with tiers %j', async (tiers, expected) => {
+    const falkor = fakeFalkor([]);
+    const engine = engineWith(
+      { tiers },
+      { openFalkor: falkor.openFalkor, falkorSink: () => recordingSink('falkor', []) },
+    );
+    await (await engine.connect(TARGET, { readOnly: false })).close();
+    await (await engine.connect(TARGET, { readOnly: true })).close();
+    expect(falkor.opens.map((open) => open.options)).toEqual([
+      { readOnly: false, bootstrapOptions: { tiers: expected } },
+      { readOnly: true },
     ]);
   });
 
@@ -458,6 +480,29 @@ describe('CpgEngine.read', () => {
       rowCount: 2,
       elapsedMs: 4.25,
     });
+  });
+
+  // Sprint 90j (controller decision 280): params reach FalkorStore.read as given, never pasted in.
+  it('hands params to FalkorStore.read unchanged, beside the cypher and the timeout', async () => {
+    const falkor = fakeFalkor([], { rows: [{ n: 1 }] });
+    const engine = engineWith({}, { openFalkor: falkor.openFalkor });
+    const session = await engine.connect(TARGET, { readOnly: true });
+    const params = { name: 'a"b', ids: [1, 2], flag: true, none: null };
+    await engine.read(session, 'MATCH (m:METHOD {name: $name}) RETURN 1 AS n', 70, params);
+    await session.close();
+    expect(falkor.reads).toStrictEqual([
+      { cypher: 'MATCH (m:METHOD {name: $name}) RETURN 1 AS n', timeoutMs: 70, params },
+    ]);
+    expect(falkor.reads[0]?.params).toBe(params);
+  });
+
+  it('without params (cpg query), FalkorStore.read gets undefined params', async () => {
+    const falkor = fakeFalkor([], { rows: [] });
+    const engine = engineWith({}, { openFalkor: falkor.openFalkor });
+    const session = await engine.connect(TARGET, { readOnly: true });
+    await engine.read(session, 'RETURN 1', 10);
+    await session.close();
+    expect(falkor.reads).toStrictEqual([{ cypher: 'RETURN 1', timeoutMs: 10, params: undefined }]);
   });
 
   it('no rows: no columns, rowCount 0', async () => {

@@ -27,3 +27,12 @@ DEFINES file:main.py:MODULE:$root -> `main.py`/
 DEFINES file:main.py:TYPE_DECL:Greeter -> `main.py`/Greeter#
 DEFINES file:main.py:MEMBER:Greeter.greeting -> `main.py`/Greeter#greeting.
 DEFINES file:main.py:METHOD:Greeter.greet -> `main.py`/Greeter#greet().
+
+[cfg]
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+METHOD_RETURN file:main.py:METHOD_RETURN:Greeter.greet range=4:4-5:12
+STATEMENT file:main.py:STATEMENT:Greeter.greet:0 statement_type=pass range=5:8-5:12
+CONTAINS file:main.py:METHOD:Greeter.greet -> file:main.py:METHOD_RETURN:Greeter.greet
+CONTAINS file:main.py:METHOD:Greeter.greet -> file:main.py:STATEMENT:Greeter.greet:0
+CFG file:main.py:METHOD:Greeter.greet -> file:main.py:STATEMENT:Greeter.greet:0 kind=next
+CFG file:main.py:STATEMENT:Greeter.greet:0 -> file:main.py:METHOD_RETURN:Greeter.greet kind=next

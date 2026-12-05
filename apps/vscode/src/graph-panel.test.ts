@@ -51,7 +51,7 @@ class FakeSurface implements PanelSurface {
     this.closed.push(listener);
     return { dispose: () => undefined };
   }
-  /** As VS Code (ND-14: only VS Code closes a view): the listeners are called once. */
+  /** As VS Code (ND-15: only VS Code closes a view): the listeners are called once. */
   dispose(): void {
     this.gone = true;
     this.log.push(`close ${this.name}`);
@@ -197,7 +197,7 @@ describe('adopt', () => {
   });
 });
 
-// ND-14 part 2: the one surface is a WebviewView, which VS Code resolves some time after the view is focused,
+// ND-15 part 2: the one surface is a WebviewView, which VS Code resolves some time after the view is focused,
 // so `create` may answer later. Expected values: GraphPanelOptions.create and show's doc comments.
 function deferredSetUp() {
   const log: string[] = [];

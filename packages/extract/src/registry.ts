@@ -4,8 +4,9 @@
 // silently drop every JS class field, a quietly wrong graph), so extract FAILS `grammar-unsupported`
 // for it (I25).
 
+import type { StatementHook } from './cfg/types';
 import type { GrammarId, LanguageAdapter } from './contract';
-import { pythonAdapter } from './python';
+import { pythonAdapter, pythonStatements } from './python';
 import { tsxAdapter, typeScriptAdapter } from './typescript';
 
 /** The grammars with an adapter, in this order: `Extractor.grammars`. */
@@ -27,4 +28,13 @@ const REGISTRY: Readonly<Record<string, LanguageAdapter>> = {
  */
 export function adapterFor(grammarId: GrammarId): LanguageAdapter | undefined {
   return Object.hasOwn(REGISTRY, grammarId) ? REGISTRY[grammarId] : undefined;
+}
+
+/**
+ * The statement reader for `grammarId` (CPG layers phase 2, BMO-159): python's; none for any other
+ * grammar (TypeScript's statement tier is phase 5). It is not on LanguageAdapter: contract.ts may
+ * import only types from @cpg/model (tools/check-deps.mjs).
+ */
+export function statementsFor(grammarId: GrammarId): StatementHook | undefined {
+  return grammarId === 'python' ? pythonStatements : undefined;
 }

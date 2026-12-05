@@ -32,7 +32,7 @@ import type {
   WriteReceipt,
 } from '@cpg/store';
 import { storeError } from '@cpg/store';
-import { writeFileOp, type CodeTierFile } from './file-writes';
+import { markStaleFiles, writeFileOp, type CodeTierFile } from './file-writes';
 import { entryKey, type EdgeSlot, type IndexedGraph, type NodeSlot } from './indexed-graph';
 
 /** The graph both halves share; `set` replaces it whole (a snapshot); every write changes it in place. */
@@ -160,6 +160,22 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
         highestSeq = Math.max(highestSeq, result.file.seq);
         if (result.audit !== undefined) audit.push({ at: now(), ...result.audit });
         return { ...result.receipt, durationMs: Math.max(0, now() - start) };
+      }
+      if (op.kind === 'mark-stale') {
+        // REAL
+        const marked = markStaleFiles(cell.get(), op, (file) => codeTier.get(file));
+        for (const file of marked) {
+          codeTier.set(file, { seq: op.seq, revision_id: codeTier.get(file)?.revision_id });
+        }
+        if (marked.length > 0) highestSeq = Math.max(highestSeq, op.seq);
+        return {
+          applied: true,
+          nodesWritten: marked.length,
+          edgesWritten: 0,
+          nodesDeleted: 0,
+          statementCount: 1,
+          durationMs: Math.max(0, now() - start),
+        };
       }
       if (op.kind !== 'merge-filesystem') {
         // SEAT: merge-singleton (U5)

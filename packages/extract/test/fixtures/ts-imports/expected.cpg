@@ -1,0 +1,94 @@
+# Extract's own TypeScript and TSX import fixture (U6b.1b, sprint 85, controller decision 203), not a
+# ladder rung. Written by hand from ws/ in the ladder's format (fixtures/ladder/README.md) and checked
+# by packages/extract/src/ladder.test.ts as the files' whole code tier (SOURCE_FILE is the engine's,
+# C-EXTRACT Q8). An import statement or an `export ... from` is one IMPORT, numbered in source order in
+# its region (decision 92), DECLARES from its MODULE; its ref sites are typescript-imports.test.ts's.
+#
+# forms.ts (the typescript grammar), line by line:
+#  1 `import type {..}`: is_type_only (a statement-level `type`).
+#  2 named imports, one renamed: imported_names are the names the module spells; two bindings, so no
+#    alias (alias only for exactly one binding written with `as`, Python's rule).
+#  3 `* as path`: a whole-module binding, so no imported name; its `as` gives alias=path.
+#  4 a side-effect import: an IMPORT with no name (a module dependency is never dropped).
+#  5 `import legacy = require(..)`: a whole-module binding with no `as`, so no alias.
+#  6 a re-export with an inline `type`: not type-only (only a statement-level `type` is).
+#  7 `export *`: the wildcard, imported_names=[*].
+#  8 `export * as utils`: a whole-module re-export, alias=utils.
+#  9 `export type {..} from`: is_type_only.
+# 10 `{ draft as }`: the alias is MISSING, so no binding and no IMPORT (Python's rule, sprint 42 S42-7).
+# 11 `export type * from`: the pinned grammar reads `type` as an ERROR; no IMPORT (decision 105).
+# 12-14 a namespace block: not descended, so its import alias gives nothing (decision 203(c)).
+# 16-19 an exported function. Sprint 88a (U6b.2a, controller decisions 224, 227): its body's calls,
+#    numbered in pre-order in their region (decision 92), each IN_SCOPE its METHOD: line 17 `persist`
+#    then its argument `load` (a call inside a call is its own CALL), line 18 `path.join`, whose
+#    receiver_text is `path`. No CALLS line: TypeScript writes none from extract (decision 224).
+#    Sprint 88a2 (decision 224(c)): `load(config)`'s bare argument reaches it from run's PARAM
+#    config (REACHING_DEF); `path.join`'s arguments are no bare name.
+# view.tsx (the tsx grammar): a default plus a named import, a type-only import, and
+# `export { default as Button } from`: one binding written with `as`, so alias=Button. Sprint 88a:
+# line 6 `useState(false)` is a CALL; on line 7 the JSX element `<ul ...>` is no CALL (a gap row),
+# its attribute's arrow is inline, so `setOpen(!open)` is the enclosing METHOD's CALL. Sprint 88a2
+# (decision 224(c); the TSX grammar needs one REACHING_DEF for I14): the JSX expression `{count(items)}`
+# is the third CALL (pre-order, after the attribute's), range 7:45-7:57, and its bare argument `items`
+# reaches it from ItemList's PARAM items (nothing in the body binds or writes `items`).
+
+[structural]
+MODULE file:forms.ts:MODULE:$root name=forms range=1:0-20:0
+# Decision 270: bound_imports=[] on the whole-module bindings ($root:2, 4 and 7) is [''], one entry
+# with the empty marker (the list text writes '' as nothing); on the side-effect $root:3 it is [].
+IMPORT file:forms.ts:IMPORT:$root:0 source_text=./config imported_names=[Config] bound_names=[Config] bound_imports=[Config] alias=null is_type_only=true range=1:0-1:39
+IMPORT file:forms.ts:IMPORT:$root:1 source_text=./store imported_names=[load,save] bound_names=[load,persist] bound_imports=[load,save] alias=null is_type_only=false range=2:0-2:48
+IMPORT file:forms.ts:IMPORT:$root:2 source_text=node:path imported_names=[] bound_names=[path] bound_imports=[] alias=path is_type_only=false range=3:0-3:34
+IMPORT file:forms.ts:IMPORT:$root:3 source_text=reflect-metadata imported_names=[] bound_names=[] bound_imports=[] alias=null is_type_only=false range=4:0-4:26
+IMPORT file:forms.ts:IMPORT:$root:4 source_text=legacy-lib imported_names=[] bound_names=[legacy] bound_imports=[] alias=null is_type_only=false range=5:0-5:38
+IMPORT file:forms.ts:IMPORT:$root:5 source_text=./widget imported_names=[Widget,Props] bound_names=[Widget,Props] bound_imports=[Widget,Props] alias=null is_type_only=false range=6:0-6:46
+IMPORT file:forms.ts:IMPORT:$root:6 source_text=./helpers imported_names=[*] bound_names=[*] bound_imports=[*] alias=null is_type_only=false range=7:0-7:26
+IMPORT file:forms.ts:IMPORT:$root:7 source_text=./utils imported_names=[] bound_names=[utils] bound_imports=[] alias=utils is_type_only=false range=8:0-8:33
+IMPORT file:forms.ts:IMPORT:$root:8 source_text=./theme imported_names=[Theme] bound_names=[Theme] bound_imports=[Theme] alias=null is_type_only=true range=9:0-9:37
+METHOD file:forms.ts:METHOD:run name=run kind=function params_count=1 exported=true async=false range=16:0-19:1 name_range=16:16-16:19
+PARAM file:forms.ts:PARAM:run.config name=config ordinal=0 type_text=Config range=16:20-16:34
+CALL file:forms.ts:CALL:run:0 callee_name=persist receiver_text=null args_count=1 kind=call status=ready range=17:2-17:23
+CALL file:forms.ts:CALL:run:1 callee_name=load receiver_text=null args_count=1 kind=call status=ready range=17:10-17:22
+CALL file:forms.ts:CALL:run:2 callee_name=join receiver_text=path args_count=2 kind=call status=ready range=18:9-18:38
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:0
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:1
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:2
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:3
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:4
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:5
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:6
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:7
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:8
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:METHOD:run
+HAS_PARAM file:forms.ts:METHOD:run -> file:forms.ts:PARAM:run.config
+IN_SCOPE file:forms.ts:CALL:run:0 -> file:forms.ts:METHOD:run
+IN_SCOPE file:forms.ts:CALL:run:1 -> file:forms.ts:METHOD:run
+IN_SCOPE file:forms.ts:CALL:run:2 -> file:forms.ts:METHOD:run
+REACHING_DEF file:forms.ts:PARAM:run.config -> file:forms.ts:CALL:run:1 variable=config
+SOURCE_FILE file:forms.ts:MODULE:$root -> file:forms.ts
+
+MODULE file:view.tsx:MODULE:$root name=view range=1:0-9:0
+IMPORT file:view.tsx:IMPORT:$root:0 source_text=react imported_names=[default,useState] bound_names=[React,useState] bound_imports=[default,useState] alias=null is_type_only=false range=1:0-1:40
+IMPORT file:view.tsx:IMPORT:$root:1 source_text=../api/types imported_names=[Item] bound_names=[Item] bound_imports=[Item] alias=null is_type_only=true range=2:0-2:41
+IMPORT file:view.tsx:IMPORT:$root:2 source_text=./button imported_names=[default] bound_names=[Button] bound_imports=[default] alias=Button is_type_only=false range=3:0-3:45
+METHOD file:view.tsx:METHOD:ItemList name=ItemList kind=function params_count=1 exported=true async=false range=5:0-8:1 name_range=5:16-5:24
+PARAM file:view.tsx:PARAM:ItemList.items name=items ordinal=0 type_text=Item[] range=5:25-5:38
+CALL file:view.tsx:CALL:ItemList:0 callee_name=useState receiver_text=null args_count=1 kind=call status=ready range=6:26-6:41
+CALL file:view.tsx:CALL:ItemList:1 callee_name=setOpen receiver_text=null args_count=1 kind=call status=ready range=7:28-7:42
+CALL file:view.tsx:CALL:ItemList:2 callee_name=count receiver_text=null args_count=1 kind=call status=ready range=7:45-7:57
+DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:0
+DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:1
+DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:2
+DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:METHOD:ItemList
+HAS_PARAM file:view.tsx:METHOD:ItemList -> file:view.tsx:PARAM:ItemList.items
+IN_SCOPE file:view.tsx:CALL:ItemList:0 -> file:view.tsx:METHOD:ItemList
+IN_SCOPE file:view.tsx:CALL:ItemList:1 -> file:view.tsx:METHOD:ItemList
+IN_SCOPE file:view.tsx:CALL:ItemList:2 -> file:view.tsx:METHOD:ItemList
+REACHING_DEF file:view.tsx:PARAM:ItemList.items -> file:view.tsx:CALL:ItemList:2 variable=items
+SOURCE_FILE file:view.tsx:MODULE:$root -> file:view.tsx
+
+[symbols]
+DEFINES file:forms.ts:MODULE:$root -> `forms.ts`/
+DEFINES file:forms.ts:METHOD:run -> `forms.ts`/run().
+DEFINES file:view.tsx:MODULE:$root -> `view.tsx`/
+DEFINES file:view.tsx:METHOD:ItemList -> `view.tsx`/ItemList().

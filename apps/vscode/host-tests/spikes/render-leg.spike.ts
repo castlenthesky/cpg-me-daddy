@@ -109,7 +109,7 @@ suite('SPIKE-3: the render leg of the panel', () => {
 
   suiteSetup(async () => {
     payload = await indexed();
-    // ND-14: the product's surface is a WebviewView. The render leg is the webview's, so a panel shaped as a
+    // ND-15: the product's surface is a WebviewView. The render leg is the webview's, so a panel shaped as a
     // view runs the product's own adapter over the same page and messages.
     panel = vscode.window.createWebviewPanel('cpg.spike', 'CPG render leg', vscode.ViewColumn.One, {
       retainContextWhenHidden: true,

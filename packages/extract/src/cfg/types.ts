@@ -1,0 +1,219 @@
+// The statement tier's reading of a METHOD body (CPG layers phase 2, BMO-159; ND-14, controller decisions
+// 220 and 231). Language-neutral: an adapter's StatementHook (Python's in python.ts) reads its
+// grammar's statements into StatementShapes, which the CFG builder (build.ts) turns into nodes and edges.
+// Nothing here writes to the graph.
+
+import type { CFG_KIND, CONTROL_STRUCTURE_TYPE, STATEMENT_TYPE } from '@cpg/model';
+import type { SyntaxNode } from '../contract';
+
+export type StatementType = (typeof STATEMENT_TYPE)[number];
+export type ControlStructureType = (typeof CONTROL_STRUCTURE_TYPE)[number];
+export type CfgKind = (typeof CFG_KIND)[number];
+
+/**
+ * What one statement-tier node stands for and evaluates when it runs.
+ * - `node`: its source, whose range the node takes: the whole statement, or the whole clause for an
+ *   elif, an except, a finally and a case.
+ * - `raises`: whether running it may raise (L1 design §2's "can raise"). The CFG gives a may-raise
+ *   node an exception edge only where the function observes the raise.
+ * - `calls`: HAS_CALL (controller decisions 220, 231): `s -> c` means running s MAY evaluate c, the
+ *   same may-semantics as a CFG edge. So a call in an `and`/`or` operand, a ternary arm or a
+ *   comprehension counts, though it may not run. A call s never runs has none: one in a lambda body,
+ *   in a generator expression's lazy parts, in a local variable annotation (never evaluated in a
+ *   function) or in a type alias value (evaluated lazily). Each is a node the adapter's
+ *   `classifyExpression` emits a CALL for, in source pre-order, from the node's own source only (a
+ *   compound statement's header, never its body).
+ */
+export interface Header {
+  readonly node: SyntaxNode;
+  readonly raises: boolean;
+  readonly calls: readonly SyntaxNode[];
+}
+
+/** A branch of an `if` (the `if` itself, or one `elif`): an IF node. */
+export interface Branch {
+  readonly header: Header;
+  /** The condition's truth when it is a literal (`while True`, `if 0`), else `undefined`. */
+  readonly truth: boolean | undefined;
+  readonly body: readonly SyntaxNode[];
+}
+
+/** One `except` clause: a CATCH node. `catchAll` (a bare `except:`) has no no-match outcome. */
+export interface Handler {
+  readonly header: Header;
+  readonly catchAll: boolean;
+  readonly body: readonly SyntaxNode[];
+}
+
+/** One `case` clause: a CASE node. `irrefutable` when it always matches (no no-match outcome). */
+export interface Case {
+  readonly header: Header;
+  readonly irrefutable: boolean;
+  readonly body: readonly SyntaxNode[];
+}
+
+/**
+ * One body statement as the adapter reads it. Its statement lists (`body`, `orelse`, ...) hold
+ * statement nodes only, in source order: no comment. An absent else part is `[]`.
+ * - `statement`: a STATEMENT of `type`; `import`: the IMPORT Pass B emits; `return`: a RETURN;
+ * - `throw`, `break`, `continue`: a CONTROL_STRUCTURE THROW, BREAK, CONTINUE;
+ * - `if`: an IF per branch; `while`, `for`: a WHILE, a FOR (with its else part); `with`: a WITH;
+ * - `try`: a TRY (`header`), a CATCH per handler, a FINALLY for `final`; `star` for `except*`;
+ * - `match`: a MATCH (`header`) and a CASE per case.
+ */
+export type StatementShape =
+  | { readonly kind: 'statement'; readonly type: StatementType; readonly header: Header }
+  | { readonly kind: 'import' | 'return' | 'throw' | 'break' | 'continue'; readonly header: Header }
+  | {
+      readonly kind: 'if';
+      readonly branches: readonly [Branch, ...Branch[]];
+      readonly orelse: readonly SyntaxNode[];
+    }
+  | {
+      readonly kind: 'while';
+      readonly header: Header;
+      readonly truth: boolean | undefined;
+      readonly body: readonly SyntaxNode[];
+      readonly orelse: readonly SyntaxNode[];
+    }
+  | {
+      readonly kind: 'for';
+      readonly header: Header;
+      readonly body: readonly SyntaxNode[];
+      readonly orelse: readonly SyntaxNode[];
+    }
+  | { readonly kind: 'with'; readonly header: Header; readonly body: readonly SyntaxNode[] }
+  | {
+      readonly kind: 'try';
+      readonly header: Header;
+      readonly star: boolean;
+      readonly body: readonly SyntaxNode[];
+      readonly handlers: readonly Handler[];
+      readonly orelse: readonly SyntaxNode[];
+      readonly final?: { readonly header: Header; readonly body: readonly SyntaxNode[] };
+    }
+  | { readonly kind: 'match'; readonly header: Header; readonly cases: readonly Case[] };
+
+/** An adapter's reading of statements (phase 2: Python's, python.ts `pythonStatements`). */
+export interface StatementHook {
+  /**
+   * A METHOD body's statements, or `undefined` when the body holds a syntax error anywhere (decision
+   * 220: such a METHOD gets no statement tier, so no flow is invented over damaged code).
+   */
+  methodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined;
+  /**
+   * One statement of a list `methodBody` or a shape gave; `undefined` for one the adapter cannot
+   * read, which drops its METHOD's whole tier (never a guessed one).
+   */
+  statement(node: SyntaxNode): StatementShape | undefined;
+}
+
+/**
+ * A node of one METHOD's statement tier. METHOD and METHOD_RETURN have no header: their range is the
+ * METHOD's. Every other node takes its header's: TRY the try statement, CATCH an except clause,
+ * FINALLY the finally clause, IF an if statement or an elif clause, CASE a case clause.
+ */
+export type CfgNode =
+  | { readonly label: 'METHOD' | 'METHOD_RETURN' }
+  | { readonly label: 'STATEMENT'; readonly type: StatementType; readonly header: Header }
+  | {
+      readonly label: 'CONTROL_STRUCTURE';
+      readonly type: ControlStructureType;
+      readonly header: Header;
+    }
+  | { readonly label: 'RETURN' | 'IMPORT'; readonly header: Header };
+
+/** A CFG edge between two indices of `MethodCfg.nodes`. */
+export interface CfgEdge {
+  readonly from: number;
+  readonly to: number;
+  readonly kind: CfgKind;
+}
+
+/**
+ * One METHOD's statement-level CFG (build.ts `buildMethodCfg`).
+ * - `nodes`: `[0]` METHOD, `[1]` METHOD_RETURN, then one per statement-tier node in source order of
+ *   their headers' starts (L2c mints per-label pre-order ids from it).
+ * - `edges`: one per (from, to, kind), sorted by `from`, then `to`, then kind in CFG_KIND order.
+ * - `unreachable`: the indices, ascending, of nodes no CFG path from METHOD reaches: a statement after
+ *   a jump, a body under a literal condition that never holds, METHOD_RETURN after an endless loop.
+ */
+export interface MethodCfg {
+  readonly nodes: readonly CfgNode[];
+  readonly edges: readonly CfgEdge[];
+  readonly unreachable: readonly number[];
+}
+
+/**
+ * One METHOD's CFG with each finally body copied once per way in (L1 design §2; build.ts
+ * `expandFinally`), the graph CDG is computed on (cdg.ts). `origin[i]` is the index in
+ * `MethodCfg.nodes` of the node expanded node i is a copy of: `[0]` is the METHOD and `[1]` the
+ * METHOD_RETURN, each its own only copy. `edges` join expanded indices, kinds kept.
+ */
+export interface ExpandedCfg {
+  readonly origin: readonly number[];
+  readonly edges: readonly CfgEdge[];
+}
+
+/**
+ * One step of a statement-tier node's evaluation, in CPython's order (L4 design Q1; controller
+ * decision 271). Only the function's locals appear in `use`, `def` and `kill`.
+ * - `use`: the node reads the local `name` (a load, outside any scope nested in the node).
+ * - `def`: the node binds the local `name`. `definite` is false when the binding may not happen each
+ *   time the node takes an edge it binds on: under an `and`/`or` operand after the first, a ternary
+ *   arm, a chained comparison's comparands after the second, or inside a comprehension. Which edges a
+ *   node binds on is L4b's edge rule (a FOR's target and a CASE's captures on its true edge only).
+ * - `kill`: the node unbinds the local `name` (`del name`).
+ * - `call`: the node evaluates `call`, a node the adapter's classifyExpression emits a CALL for, here,
+ *   after its callee and arguments. `args`: its bare-name arguments, in order (a positional argument,
+ *   then a keyword argument's value, that is an identifier), local or not, except a name a
+ *   comprehension enclosing the call binds (unless the call is in that comprehension's first
+ *   iterable, which runs in the enclosing scope).
+ * - `raise`: a step that can raise; every step not on the adapter's closed list of steps that cannot
+ *   (decisions 274 and 275), any name load included. A def before a later `raise` of the same node can
+ *   be the state the node's exception edge carries; a definite def or kill before the node's first
+ *   `raise` replaces the incoming state there. Never two in a row: two adjacent raises are one.
+ *   `unbound` (decision 282, amending 274 and 275): set when the raise can come only from loading or
+ *   deleting the local `unbound` (a `use` or `kill` name: a function local outside any comprehension
+ *   mask), which raises only while that local is unbound. A raise merged from two adjacent raises keeps
+ *   `unbound` only when both have the same one; any other merge has none.
+ */
+export type FlowEvent =
+  | { readonly kind: 'use'; readonly name: string }
+  | { readonly kind: 'def'; readonly name: string; readonly definite: boolean }
+  | { readonly kind: 'kill'; readonly name: string }
+  | { readonly kind: 'call'; readonly call: SyntaxNode; readonly args: readonly string[] }
+  | { readonly kind: 'raise'; readonly unbound?: string };
+
+/** A call that runs later than its node (a lambda body, a generator's lazy part): Q2's deferred CALL. */
+interface DeferredCall {
+  readonly call: SyntaxNode;
+  /** Its bare-name arguments that are the function's locals (no scope between binds them), in order. */
+  readonly args: readonly string[];
+}
+
+/**
+ * One statement-tier node's evaluation (FlowHook.flow).
+ * - `entry`: a FOR header's loop-entry steps (its iterable, then `iter()`); `[]` for any other node.
+ * - `steps`: what runs each time the node runs (a FOR's: `next()`, then its target).
+ * - `deferred`: its deferred calls that have bare-name local arguments, in source pre-order.
+ */
+export interface NodeFlow {
+  readonly entry: readonly FlowEvent[];
+  readonly steps: readonly FlowEvent[];
+  readonly deferred: readonly DeferredCall[];
+}
+
+/** An adapter's reading of reaching-definition events (phase 2: python-flow.ts `pythonFlow`). */
+export interface FlowHook {
+  /** The names a function definition's REACHING_DEF analysis tracks, or `undefined` for another node. */
+  locals(definition: SyntaxNode): ReadonlySet<string> | undefined;
+  /** The flow of the statement-tier node whose Header.node is `header`, over the given locals. */
+  flow(header: SyntaxNode, locals: ReadonlySet<string>): NodeFlow;
+  /**
+   * The name a CATCH's header node (an exception clause) binds and unbinds again on every way out of
+   * its body (Python's implicit `del e` of `except ... as e`), or `undefined` when it binds none or
+   * `clause` is not one (L4b.1, controller decision 281).
+   */
+  handlerName(clause: SyntaxNode): string | undefined;
+}

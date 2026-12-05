@@ -1,4 +1,4 @@
-// REAL (ND-14 part 3): the Engine Log view's source. A bounded buffer of the extension's log lines, filled by a
+// REAL (ND-15 part 3): the Engine Log view's source. A bounded buffer of the extension's log lines, filled by a
 // tee Logger that also writes to VS Code's "CPG" channel. It only displays: nothing reads a line as an event.
 
 import type { Disposable } from './contract';

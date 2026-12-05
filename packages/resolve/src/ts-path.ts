@@ -1,0 +1,973 @@
+// The headless TypeScript resolver (U6c.1-ts part 2, controller decisions 205 and 206; non-relative
+// specifiers U6c.1-ts-config part 2, sprint 87, decision 214; call and base sites U6c.2-ts, sprint
+// 88b, decisions 233 and 234). Like python-path it reads only the DefinitionLookup and the
+// configuration its options carry as data: no file.
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import type {
+  DefinitionLookup,
+  ImportBindingRef,
+  RefSite,
+  Resolution,
+  ResolveBatch,
+  ResolveContext,
+  Resolver,
+  ResolverCapabilities,
+  ResolverStatus,
+  ResolverWorkspace,
+} from './contract';
+import { unresolved } from './resolution';
+import type { JsonValue, TsPathOptions, TsPathsSetting, TsProjectConfig } from './ts-project';
+
+const MAX_REEXPORT_HOPS = 5;
+
+const TS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts'] as const;
+
+const KNOWN_EXTENSIONS = [
+  '.d.ts',
+  '.d.mts',
+  '.d.cts',
+  '.mjs',
+  '.mts',
+  '.cjs',
+  '.cts',
+  '.ts',
+  '.js',
+  '.tsx',
+  '.jsx',
+  '.json',
+] as const;
+
+const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+]);
+
+/**
+ * The Node.js built-in modules a bare specifier names without `node:` (FIND rule 7): Node.js 24's
+ * `module.builtinModules` by first segment (`fs/promises` is `fs`), leaving out the `_` internals and
+ * the `node:`-only `sea`, `sqlite` and `test`.
+ */
+const NODE_BUILTINS: ReadonlySet<string> = new Set(
+  `assert async_hooks buffer child_process cluster console constants crypto dgram
+  diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks
+  process punycode querystring readline repl stream string_decoder sys timers tls trace_events tty
+  url util v8 vm wasi worker_threads zlib`.split(/\s+/),
+);
+
+type FindResult =
+  | { readonly kind: 'found'; readonly file: WorkspacePath }
+  | { readonly kind: 'external'; readonly builtin: boolean }
+  | { readonly kind: 'bare' }
+  | { readonly kind: 'non-code' }
+  | { readonly kind: 'not-found' };
+
+type ExportAnswer = 'yes' | 'no' | 'unknown';
+
+function isTypeScriptFile(filePath: WorkspacePath): boolean {
+  return TS_EXTENSIONS.some((ext) => filePath.endsWith(ext));
+}
+
+function isRelativeSpecifier(specifier: string): boolean {
+  return (
+    specifier === '.' ||
+    specifier === '..' ||
+    specifier.startsWith('./') ||
+    specifier.startsWith('../')
+  );
+}
+
+function subExtensions(ext: string): readonly string[] {
+  switch (ext) {
+    case '.mjs':
+    case '.mts':
+    case '.d.mts':
+      return ['.mts', '.d.mts'];
+    case '.cjs':
+    case '.cts':
+    case '.d.cts':
+      return ['.cts', '.d.cts'];
+    case '.json':
+      return ['.d.json.ts'];
+    case '.tsx':
+    case '.jsx':
+      return ['.tsx', '.ts', '.d.ts'];
+    case '.ts':
+    case '.d.ts':
+    case '.js':
+      return ['.ts', '.tsx', '.d.ts'];
+    default:
+      return [`.d${ext}.ts`];
+  }
+}
+
+function joinRelative(dir: string, specifier: string): readonly string[] | undefined {
+  const segments = dir === '' ? [] : dir.split('/');
+  for (const part of specifier.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (segments.length === 0) return undefined;
+      segments.pop();
+    } else {
+      segments.push(part);
+    }
+  }
+  return segments;
+}
+
+function candidatesFor(
+  dir: string,
+  specifier: string,
+  lastPart: string,
+  namesDir: boolean,
+): readonly string[] {
+  const segments = joinRelative(dir, specifier);
+  if (segments === undefined) return [];
+  const base = segments.join('/');
+  const candidates: string[] = [];
+  if (!namesDir) {
+    const dot = lastPart.lastIndexOf('.');
+    if (dot !== -1) {
+      const ext = KNOWN_EXTENSIONS.find((known) => base.endsWith(known)) ?? lastPart.slice(dot);
+      const stem = base.slice(0, base.length - ext.length);
+      for (const sub of subExtensions(ext)) {
+        candidates.push(`${stem}${sub}`);
+      }
+    }
+    candidates.push(`${base}.ts`, `${base}.tsx`, `${base}.d.ts`);
+  }
+  const indexPrefix = base === '' ? 'index' : `${base}/index`;
+  candidates.push(`${indexPrefix}.ts`, `${indexPrefix}.tsx`, `${indexPrefix}.d.ts`);
+  return candidates;
+}
+
+function findModule(
+  fromFile: WorkspacePath,
+  specifier: string,
+  definitions: DefinitionLookup,
+  project: TsProjectConfig | undefined,
+): FindResult {
+  if (specifier.includes('\\')) return { kind: 'not-found' };
+  if (!isRelativeSpecifier(specifier)) {
+    if (project === undefined || specifier.startsWith('/')) return { kind: 'bare' };
+    return findBare(fromFile, specifier, project, definitions);
+  }
+  return at(parentDir(fromFile), specifier, definitions);
+}
+
+/** AT(D, R) (class doc): sprint 86's candidates, from directory D. */
+function at(dir: string, rel: string, definitions: DefinitionLookup): FindResult {
+  const slash = rel.lastIndexOf('/');
+  const lastPart = slash === -1 ? rel : rel.slice(slash + 1);
+  const namesDir = lastPart === '' || lastPart === '.' || lastPart === '..';
+  for (const candidate of candidatesFor(dir, rel, lastPart, namesDir)) {
+    if (isWorkspacePath(candidate) && definitions.isIndexed(candidate)) {
+      return { kind: 'found', file: candidate };
+    }
+  }
+  if (!namesDir) {
+    const dot = lastPart.lastIndexOf('.');
+    if (dot !== -1 && !CODE_EXTENSIONS.has(lastPart.slice(dot))) {
+      return { kind: 'non-code' };
+    }
+  }
+  return { kind: 'not-found' };
+}
+
+type JsonObject = { readonly [key: string]: JsonValue };
+
+interface Nearest<T> {
+  readonly dir: string;
+  readonly value: T;
+}
+
+const NOT_FOUND: FindResult = { kind: 'not-found' };
+const BARE: FindResult = { kind: 'bare' };
+const BUILTIN: FindResult = { kind: 'external', builtin: true };
+const CONDITIONS: ReadonlySet<string> = new Set(['types', 'import', 'default']);
+const LEAVES: ReadonlySet<string> = new Set(['.', '..', 'node_modules']);
+const NPM_NAME = /^(?:@[a-z0-9-][a-z0-9._-]*\/)?[a-z0-9-][a-z0-9._-]*$/;
+
+function isJsonObject(value: JsonValue | undefined): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** `exports` counts when truthy: TypeScript passes over `null`, `false`, `0` and `''`. */
+function truthy(value: JsonValue | undefined): boolean {
+  return value !== undefined && value !== null && value !== false && value !== 0 && value !== '';
+}
+
+function parentDir(path: string): string {
+  const slash = path.lastIndexOf('/');
+  return slash === -1 ? '' : path.slice(0, slash);
+}
+
+/** The map's entry for `dir`, else for its nearest ancestor (`''` the root). */
+function nearest<T>(map: ReadonlyMap<string, T>, dir: string): Nearest<T> | undefined {
+  for (let current = dir; ; current = parentDir(current)) {
+    const value = map.get(current);
+    if (value !== undefined) return { dir: current, value };
+    if (current === '') return undefined;
+  }
+}
+
+function indexed(path: string, definitions: DefinitionLookup): FindResult {
+  return isWorkspacePath(path) && definitions.isIndexed(path)
+    ? { kind: 'found', file: path }
+    : NOT_FOUND;
+}
+
+/** FILE(P) (class doc): a TypeScript extension names that file alone; else stem + SUB(E). */
+function fileOf(path: string, definitions: DefinitionLookup): FindResult {
+  if (TS_EXTENSIONS.some((ext) => path.endsWith(ext))) return indexed(path, definitions);
+  const last = path.slice(path.lastIndexOf('/') + 1);
+  const dot = last.lastIndexOf('.');
+  if (dot === -1) return NOT_FOUND;
+  const ext = KNOWN_EXTENSIONS.find((known) => path.endsWith(known)) ?? last.slice(dot);
+  for (const sub of subExtensions(ext)) {
+    const found = indexed(`${path.slice(0, path.length - ext.length)}${sub}`, definitions);
+    if (found.kind === 'found') return found;
+  }
+  return CODE_EXTENSIONS.has(ext) ? NOT_FOUND : { kind: 'non-code' };
+}
+
+/** The text `text` has at a one-`*` pattern's `*` (maybe empty); undefined when it does not match. */
+function starCapture(pattern: string, text: string): string | undefined {
+  const star = pattern.indexOf('*');
+  if (star === -1 || pattern.includes('*', star + 1)) return undefined;
+  const before = pattern.slice(0, star);
+  const after = pattern.slice(star + 1);
+  if (text.length < before.length + after.length) return undefined;
+  if (!text.startsWith(before) || !text.endsWith(after)) return undefined;
+  return text.slice(before.length, text.length - after.length);
+}
+
+/** FIND rule 2: the answer of G's `paths`, or undefined when no pattern matches. */
+function resolvePaths(
+  paths: TsPathsSetting,
+  specifier: string,
+  definitions: DefinitionLookup,
+): FindResult | undefined {
+  let chosen = paths.entries.find((entry) => entry.pattern === specifier);
+  let capture: string | undefined;
+  if (chosen === undefined) {
+    for (const entry of paths.entries) {
+      const text = starCapture(entry.pattern, specifier);
+      const longer =
+        chosen === undefined || entry.pattern.indexOf('*') > chosen.pattern.indexOf('*');
+      if (text !== undefined && longer) [chosen, capture] = [entry, text];
+    }
+  }
+  if (chosen === undefined) return undefined;
+  for (const sub of chosen.substitutions) {
+    const found = at(
+      paths.base,
+      capture === undefined ? sub : sub.replaceAll('*', capture),
+      definitions,
+    );
+    if (found.kind !== 'not-found') return found;
+  }
+  return NOT_FOUND;
+}
+
+function patternBase(key: string): number {
+  return key.includes('*') ? key.indexOf('*') + 1 : key.length;
+}
+
+/** Node.js's key order: the longer text through the `*` (a `/` key whole), a `*` key, the longer. */
+function outranks(next: string, current: string): boolean {
+  if (patternBase(next) !== patternBase(current)) return patternBase(next) > patternBase(current);
+  if (next.includes('*') !== current.includes('*')) return next.includes('*');
+  return next.length > current.length;
+}
+
+/** TARGET(V, STAR) (class doc), in package directory `dir`. */
+function targetOf(
+  value: JsonValue | undefined,
+  star: string,
+  imports: boolean,
+  dir: string,
+  definitions: DefinitionLookup,
+): FindResult {
+  if (typeof value === 'string') {
+    if (!value.startsWith('./')) {
+      return imports && !value.startsWith('../') && !value.startsWith('/') ? BARE : NOT_FOUND;
+    }
+    const parts = [...value.split('/').slice(1), ...star.split('/')];
+    if (parts.some((part) => LEAVES.has(part))) return NOT_FOUND;
+    const joined = joinRelative(dir, value.replaceAll('*', star));
+    return joined === undefined ? NOT_FOUND : fileOf(joined.join('/'), definitions);
+  }
+  const options = Array.isArray(value)
+    ? value
+    : isJsonObject(value)
+      ? Object.entries(value).flatMap(([key, option]) => (CONDITIONS.has(key) ? [option] : []))
+      : [];
+  for (const option of options) {
+    const found = targetOf(option, star, imports, dir, definitions);
+    if (found.kind !== 'not-found') return found;
+  }
+  return NOT_FOUND;
+}
+
+/** ENTRY(D, MAP, K, KIND) (class doc); `imports` when MAP is an `imports` field. */
+function resolveEntry(
+  dir: string,
+  map: JsonObject,
+  key: string,
+  imports: boolean,
+  definitions: DefinitionLookup,
+): FindResult {
+  if (!key.includes('*') && !key.endsWith('/') && Object.hasOwn(map, key)) {
+    return targetOf(map[key], '', imports, dir, definitions);
+  }
+  let best: string | undefined;
+  let capture = '';
+  for (const pattern of Object.keys(map)) {
+    const folder = !pattern.includes('*') && pattern.endsWith('/') && key.startsWith(pattern);
+    const text = folder ? '' : starCapture(pattern, key);
+    if (text === undefined || (best !== undefined && !outranks(pattern, best))) continue;
+    [best, capture] = [pattern, text];
+  }
+  if (best === undefined) return NOT_FOUND;
+  return best.endsWith('/') ? BARE : targetOf(map[best], capture, imports, dir, definitions);
+}
+
+/** An `exports` value as an ENTRY map (PACKAGE, class doc); undefined: BARE. */
+function exportMap(value: JsonValue | undefined): JsonObject | undefined {
+  if (typeof value === 'string' || Array.isArray(value)) return { '.': value };
+  if (!isJsonObject(value)) return undefined;
+  const dotted = Object.keys(value).filter((key) => key.startsWith('.')).length;
+  if (dotted === 0) return { '.': value };
+  return dotted === Object.keys(value).length ? value : undefined;
+}
+
+/** PACKAGE(D, SUB) (class doc). */
+function resolvePackage(
+  dir: string,
+  sub: string,
+  project: TsProjectConfig,
+  definitions: DefinitionLookup,
+): FindResult {
+  const entry = project.packageJsons.get(dir);
+  if (entry === undefined || entry.kind !== 'package') return BARE;
+  if (truthy(entry.exports)) {
+    const map = exportMap(entry.exports);
+    return map === undefined ? BARE : resolveEntry(dir, map, sub, false, definitions);
+  }
+  if (sub !== '.') return at(dir, sub.slice(2), definitions);
+  const declared = entry.typings ?? entry.types ?? entry.main;
+  const found = declared === undefined ? undefined : at(dir, declared, definitions);
+  return found?.kind === 'found' ? found : at(dir, '.', definitions);
+}
+
+/** OUTSIDE (FIND rules 7 and 8): no walked node_modules, and no package.json installs `name`. */
+function isOutside(project: TsProjectConfig, name: string): boolean {
+  return [...project.packageJsons].every(
+    ([dir, entry]) =>
+      !dir.split('/').includes('node_modules') &&
+      (entry.kind !== 'package' || entry.localDependencies?.includes(name) !== true),
+  );
+}
+
+/** FIND rules 1-8 for a non-relative specifier (class doc). */
+function findBare(
+  fromFile: WorkspacePath,
+  specifier: string,
+  project: TsProjectConfig,
+  definitions: DefinitionLookup,
+): FindResult {
+  const dir = parentDir(fromFile);
+  const governing = nearest(project.tsconfigs, dir)?.value;
+  if (governing?.kind === 'unknown') return BARE;
+  if (governing?.paths !== undefined) {
+    const found = resolvePaths(governing.paths, specifier, definitions);
+    if (found !== undefined) return found;
+  }
+  if (governing?.baseUrl !== undefined) {
+    const found = at(governing.baseUrl, specifier, definitions);
+    if (found.kind === 'found') return found;
+  }
+  const scope = nearest(project.packageJsons, dir);
+  if (specifier.startsWith('#')) {
+    if (scope?.value.kind === 'unknown') return BARE;
+    if (scope === undefined || !isJsonObject(scope.value.imports)) return NOT_FOUND;
+    return resolveEntry(scope.dir, scope.value.imports, specifier, true, definitions);
+  }
+  if (specifier.startsWith('node:')) return BUILTIN;
+  const workspace = project.workspacePackages;
+  if (scope?.value.kind === 'unknown' || 'kind' in workspace) return BARE;
+  const parts = specifier.split('/');
+  const width = specifier.startsWith('@') && parts.length > 1 ? 2 : 1;
+  const name = parts.slice(0, width).join('/');
+  const sub = parts.length > width ? `./${parts.slice(width).join('/')}` : '.';
+  const own = scope?.value.name === name;
+  const self = own && truthy(scope?.value.exports) ? scope?.dir : undefined;
+  const packageDir = self ?? workspace.get(name);
+  if (packageDir !== undefined) return resolvePackage(packageDir, sub, project, definitions);
+  const outside = isOutside(project, name);
+  if (NODE_BUILTINS.has(name) && outside) return BUILTIN;
+  if (own) return NOT_FOUND;
+  return NPM_NAME.test(name) && outside ? { kind: 'external', builtin: false } : BARE;
+}
+
+function isPlainBinding(binding: ImportBindingRef): boolean {
+  return binding.reexport !== true && binding.imported !== '*';
+}
+
+function isReexportBinding(binding: ImportBindingRef): boolean {
+  return binding.reexport === true && binding.imported !== '*';
+}
+
+function isStarBinding(binding: ImportBindingRef): boolean {
+  return binding.reexport === true && binding.imported === '*';
+}
+
+function exportsName(
+  file: WorkspacePath,
+  name: string,
+  definitions: DefinitionLookup,
+  project: TsProjectConfig | undefined,
+  asked: Set<WorkspacePath>,
+): ExportAnswer {
+  if (asked.has(file)) return 'no';
+  asked.add(file);
+  const table = definitions.moduleExports?.(file);
+  if (table === undefined) return 'unknown';
+  if (table.entries.some((entry) => entry.name === name)) return 'yes';
+  const bindings = definitions.importBindings(file);
+  if (bindings.some((binding) => isReexportBinding(binding) && binding.local === name)) {
+    return 'yes';
+  }
+  let sawUnknown = false;
+  for (const binding of bindings) {
+    if (!isStarBinding(binding)) continue;
+    const found = findModule(file, binding.module, definitions, project);
+    if (found.kind !== 'found') {
+      sawUnknown = true;
+      continue;
+    }
+    const answer = exportsName(found.file, name, definitions, project, asked);
+    if (answer === 'yes') return 'yes';
+    if (answer === 'unknown') sawUnknown = true;
+  }
+  return !table.complete || sawUnknown ? 'unknown' : 'no';
+}
+
+/**
+ * `TsPathResolver` (`ts-path`): syntactic, headless, extensions `.ts .tsx .mts .cts`, kinds
+ * `['call', 'import', 'base']`. A module file is found only when `definitions.isIndexed` holds it (no
+ * I/O).
+ *
+ * `resolve(filePath, refs, ctx)`: before `open`, or after `close`, rejects `workspace-not-open`
+ * (INV-6). An already-cancelled `ctx.token`: every site unresolved `cancelled` (INV-20). A `filePath`
+ * not ending `.ts`, `.tsx`, `.mts` or `.cts` (`.d.ts` ends `.ts`), and a `receiver` or
+ * `receiver-type` site: unresolved `no-resolver` (it never looked, INV-14; a receiver's type is a
+ * checker's question, U9, never guessed syntactically: controller decision 233 (a)). Otherwise one
+ * answer per ref, in ref order; an `import` site with no `importBinding`: unresolved
+ * `no-definition`; a `call` or `base` site: REFERENCE (below). Diagnostics:
+ * `{ resolverId: 'ts-path', filePath, siteCount: refs.length, backend: 'ready', degraded: false,
+ * elapsedMs: 0, timedOutSites: 0 }`.
+ *
+ * `new TsPathResolver(options)`: `options.tsProject` is the workspace's TypeScript configuration
+ * (TsProjectConfig, controller decision 214), read as data; without it every non-relative specifier
+ * is BARE.
+ *
+ * FIND(F, S), the module a specifier S names from file F:
+ * - S holds a `\`: not found (controller decision 204.3: never decoded).
+ * - S is relative (`.`, `..`, or starting `./` or `../`): AT(F's directory, S).
+ * - Else BARE when there is no `tsProject` or S starts `/`. Else TypeScript's bundler order (paths,
+ *   baseUrl, imports, self name, node_modules; controller decision 214 (b)-(d)), G being the
+ *   `tsconfigs` entry of F's directory, else of its nearest ancestor, and C the `packageJsons` entry
+ *   found the same way (each absent when there is none):
+ *   1. G unknown: BARE.
+ *   2. G's `paths`: the entry whose pattern is S; else, of the patterns holding a `*` whose text
+ *      before it starts S and whose text after it ends S, the two not overlapping, the one with the
+ *      longest text before it, the first on a tie. Its substitutions in order (each `*` replaced by
+ *      the text S has at the pattern's `*`; an exact pattern's as written): the first
+ *      AT(`paths.base`, it) that is not "not found"; none: not found.
+ *   3. G's `baseUrl` B: AT(B, S) when it finds a module.
+ *   4. S starts `#`: C unknown: BARE; C absent, or its `imports` not a JSON object: not found; else
+ *      ENTRY(C's directory, its `imports`, S, imports).
+ *   5. S starts `node:`: EXTERNAL builtin.
+ *   6. C or `workspacePackages` unknown: BARE. NAME is S up to its first `/` (its second when S
+ *      starts `@`; all of S when it has no such `/`). The package directory D is C's directory when
+ *      C's `name` is NAME and its `exports` is truthy (a self name), else `workspacePackages`' entry
+ *      for NAME. With D: PACKAGE(D, `.` when S is NAME, else `./` and the rest of S).
+ *   7. NAME is a Node.js built-in module (`fs`, `path`, `stream`, ...: NODE_BUILTINS) and OUTSIDE
+ *      holds (a package of that name would come first): EXTERNAL builtin.
+ *   8. C's `name` is NAME: not found (a self name with no `exports` is no package). NAME is an npm
+ *      package name (`[a-z0-9-][a-z0-9._-]*`, optionally after `@<same>/`) and OUTSIDE holds:
+ *      EXTERNAL. Else BARE. OUTSIDE: no `packageJsons` directory has a `node_modules` segment (none
+ *      of it is indexed), and no `packageJsons` entry's `localDependencies` holds NAME (a local
+ *      directory it installs).
+ * - PACKAGE(D, SUB), P being D's `packageJsons` entry (absent or unknown: BARE):
+ *   - P's `exports` truthy (TypeScript passes over `null`, `false`, `0` and `''`): a string, an array
+ *     or an object with no key starting `.` stands for `{ ".": it }`; an object whose keys all start
+ *     `.` is the map itself; any other value: BARE. ENTRY(D, that map, SUB, exports).
+ *   - else SUB `.`: AT(D, T) when it finds a module, T being the first of P's `typings`, `types` and
+ *     `main` that it has; else AT(D, `.`). SUB `./R`: AT(D, R).
+ * - ENTRY(D, MAP, K, KIND) (TypeScript handbook, Modules reference, "package.json "exports"" and
+ *   ""imports""; Node.js's pattern rules): MAP's value for key K, when K holds no `*` and does not end
+ *   `/`, is TARGET(it, ''). Else, of the keys holding one `*` whose text before it starts K and whose
+ *   text after it ends K, the two not overlapping, and of the keys ending `/` that start K, the first
+ *   by Node.js's order (the longer text up to and including the `*`, a `/` key counting whole; then
+ *   a key with a `*` before one without; then the longer key): a `/` key (a folder mapping): BARE;
+ *   else TARGET(its value, the text K has at its `*`). No key: not found.
+ *   TARGET(V, STAR):
+ *   - a string starting `./`: not found when a segment after its first, or a segment of STAR, is
+ *     `.`, `..` or `node_modules` (no target leaves D); else FILE(JOIN(D, V with every `*` replaced
+ *     by STAR));
+ *   - another string: BARE for `imports` when it starts neither `../` nor `/` (a package), else not
+ *     found;
+ *   - an array: the first element's TARGET that is not "not found"; none: not found;
+ *   - an object: its keys in order that are `types`, `import` or `default` (the conditions
+ *     TypeScript's bundler resolution matches), the first such value's TARGET that is not "not
+ *     found"; none: not found;
+ *   - anything else (`null`): not found.
+ *   FILE(P): P ending `.ts`, `.tsx`, `.mts` or `.cts`: P when indexed, else not found. Else when P's
+ *   last segment holds a `.`: the first indexed stem + SUB(E) (E and stem as AT reads them); none:
+ *   NON-CODE when E is not a code extension (below), else not found. Else not found.
+ * - AT(D, R), the module relative path R names from directory D, TypeScript 5.9's `moduleResolution:
+ *   bundler` restricted to TypeScript and declaration files: P is D joined with R, empty and `.`
+ *   segments dropped and `..` popping one (popping above the workspace root: no candidate). Unless R
+ *   names a directory (its last `/`-separated part is empty, `.` or `..`):
+ *   - when P's last segment holds a `.`: its extension E is the first of `.d.ts .d.mts .d.cts .mjs
+ *     .mts .cjs .cts .ts .js .tsx .jsx .json` that P ends with, else the text from its last `.`;
+ *     stem + each of SUB(E), stem being P without E;
+ *   - then P + `.ts`, P + `.tsx`, P + `.d.ts`.
+ *   Then P + `/index.ts`, `/index.tsx`, `/index.d.ts` (`index.*` when P is the root). The first
+ *   candidate that is a WorkspacePath and `isIndexed` holds is the module M.
+ *   SUB: `.mjs .mts .d.mts` -> `.mts .d.mts`; `.cjs .cts .d.cts` -> `.cts .d.cts`; `.json` ->
+ *   `.d.json.ts`; `.tsx .jsx` -> `.tsx .ts .d.ts`; `.ts .d.ts .js` -> `.ts .tsx .d.ts`; any other E
+ *   -> `.d<E>.ts`.
+ *   No candidate indexed: NON-CODE (controller decision 206.2) when R's last `/`-separated part is
+ *   not empty, `.` or `..`, holds a `.`, and the text from its last `.` is not a code extension
+ *   (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`; so `.json`, `.css`, `.svg`); else not found.
+ *
+ * Binding B read from file F with hop count h (0 for the site's own binding):
+ * - FIND(F, B.module) EXTERNAL, at any h (a name a package exports is the package's): `external`,
+ *   no target, confidence 0.6, reason `builtin` when builtin and none otherwise (controller decision
+ *   214 (d): outside the graph, so no edge and no module).
+ * - BARE or NON-CODE: unresolved `no-resolver` when h is 0, else `no-definition`.
+ *   Both lie outside ts-path's scope (controller decisions 205(b), 206.2): declining one is not
+ *   looking (INV-14), so a later link's answer stands. Not found: unresolved `module-not-found`;
+ * - found M: `B.imported` `*` (`export * from`): unresolved `wildcard`; no `imported` (`import * as
+ *   ns`, `import x = require(..)`, `export * as ns from`): unresolved `module-binding`; else NAME N =
+ *   `B.imported` IN M at h.
+ *
+ * FOLLOW binding B' read from M at h: unresolved `reexport-depth` when h is 5, else B' read from M
+ * at h + 1 (for the original ref).
+ *
+ * NAME N IN M at h, with T = `definitions.moduleExports(M)` (undefined from a lookup without the
+ * member, as `definerExported` is) and I = `definitions.importBindings(M)`;
+ * a PLAIN binding is one with no `reexport` mark and `imported` not `*`, a RE-EXPORT one marked
+ * `reexport` with `imported` not `*`, a STAR one marked `reexport` with `imported` `*`:
+ * 1. T has entries named N: when their `local`s are all one present name L:
+ *    - PLAIN elements of I with `local` L: exactly one and `symbolNamed(M, L)` undefined: FOLLOW it;
+ *      more than one, or one beside a definer: unresolved `no-definition`;
+ *    - none: `symbolNamed(M, L)` is an fqn, `definerExported(M, L)` is `true` and
+ *      `symbolsNamed(M, L)` is that one fqn alone: `resolved`, target `{ fqn, filePath: M }`,
+ *      confidence 0.6; else unresolved `no-definition`: a definer not exported, a name with two
+ *      meanings (a value and a type, two fqns: decision 193's "two fqns: refused", controller
+ *      decision 211), a declaration the graph does not emit (a namespace), or a lookup without
+ *      `definerExported` or `symbolsNamed`. A function, class, interface, type alias, enum or
+ *      module-level variable (MEMBER) is a definer (controller decision 211), at an `import type`
+ *      site as at any other;
+ *    two different locals, or an entry with none (`export default <expression>`): unresolved
+ *    `no-definition`.
+ * 2. Else the RE-EXPORT elements of I with `local` N: exactly one: FOLLOW it; more: `no-definition`.
+ * 3. Else, N not `default` (`export *` never re-exports it), the STAR elements of I in order: when
+ *    FIND(M, its module) finds no module, or EXPORTS(W, N) is unknown for the one it finds:
+ *    unresolved `no-definition`. Exactly one STAR element whose W says yes: `reexport-depth` when h
+ *    is 5, else NAME N IN W at h + 1; more than one (even naming one W twice): `no-definition`;
+ *    none: rule 4.
+ * 4. Else unresolved `name-not-exported` when T is defined and `complete`, else `no-definition`.
+ *
+ * EXPORTS(W, N), no file asked twice in one question (M itself counts as asked, so a cycle adds
+ * nothing): T(W) undefined: unknown; an entry named N, or a RE-EXPORT binding with `local` N: yes;
+ * else each STAR binding of W: FIND finds no module, or EXPORTS of the one it finds is unknown:
+ * unknown, unless a later star says yes; yes: yes. No yes: unknown when T(W) is not `complete` or a
+ * star was unknown, else no.
+ *
+ * `module` (controller decisions 148, 155, 205(d)): an `unresolved` answer whose own binding (h = 0)
+ * found its module M carries `module: M`, whatever its reason, through every FOLLOW and star; a
+ * `resolved` answer, an answer whose own binding found no module (BARE, NON-CODE, EXTERNAL, not
+ * found), and a site with no `importBinding` carry none.
+ *
+ * REFERENCE, a `call` or `base` site R of file F (controller decisions 233 and 234, python-path's
+ * precision rules: a dotted name is never resolved by its last segment); the first rule that applies:
+ * 1. R `computedReceiver` (`f().m()`, `a[0].m()`): unresolved `receiver-unknown`.
+ * 2. No `nameParts`: unresolved `no-definition`.
+ * 3. `nameParts` is `super` alone (`super(..)`): unresolved `receiver-unknown`. The constructor it
+ *    runs needs the enclosing class's base and, when that class declares none, an inherited one: a
+ *    guess (controller decision 233 (b)).
+ * 4. R `boundLocally` (for TypeScript, a local binding may shadow its FIRST name part: controller
+ *    decision 234): unresolved `no-definition` with one name part, `receiver-unknown` with more. No
+ *    module-level binding ever answers it.
+ * 5. More than two name parts: unresolved `receiver-unknown`.
+ * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
+ *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
+ *    re-export binds no name in F):
+ *    - D an fqn: when P is empty and `symbolsNamed(F, N)` is that one fqn alone: `resolved`, target
+ *      `{ fqn: D, filePath: F }`, confidence 0.9 (exported or not: F's own scope); else unresolved
+ *      `no-definition` (an import beside a definer of N, two meanings, a lookup without
+ *      `symbolsNamed`).
+ *    - D undefined and P exactly one binding B: A = B read from F with hop count 0 (an import site's
+ *      answer for B, above). A `resolved`: `resolved`, A's target, confidence 0.8; A `external`: A
+ *      itself (no target, confidence 0.6, reason `builtin` when builtin); else unresolved
+ *      `no-definition`.
+ *    - Else (no definer and no binding: a global, or a name the graph does not emit; several
+ *      bindings): unresolved `no-definition`.
+ * 7. Two name parts NS and N: when `symbolNamed(F, NS)` is undefined and the PLAIN elements of
+ *    `importBindings(F)` whose `local` is NS are exactly one binding B with no `imported` (`import *
+ *    as NS from`, `import NS = require(..)`: a whole-module binding, so `NS.N` is N as B's module
+ *    exports it; a module binding, never a receiver's type), FIND(F, B.module):
+ *    - EXTERNAL: `external`, no target, confidence 0.6, reason `builtin` when builtin (an import's);
+ *    - BARE, NON-CODE or not found: unresolved `no-definition`;
+ *    - found M: A = NAME N IN M at hop 0 (above), then as A in rule 6.
+ *    Otherwise (a definer named NS, a named or default import, no binding or several, `this`,
+ *    `super`): unresolved `receiver-unknown`.
+ * 8. A `base` site whose answer by rule 6 or 7 is `resolved` to an fqn that does not end `#` (a
+ *    variable or a function, not a TYPE_DECL's SYMBOL; an fqn ends with its last descriptor's suffix,
+ *    schema 04 SYMBOL.fqn): unresolved `receiver-unknown` (controller decision 233 (c)).
+ * No `call` or `base` answer carries `module`.
+ */
+export class TsPathResolver implements Resolver {
+  readonly id = 'ts-path';
+  readonly precision = 'syntactic';
+  readonly capabilities: ResolverCapabilities = {
+    extensions: ['.ts', '.tsx', '.mts', '.cts'],
+    kinds: ['call', 'import', 'base'],
+    host: 'headless',
+    maxConcurrentFiles: Number.POSITIVE_INFINITY,
+  };
+
+  private definitions: DefinitionLookup | undefined;
+
+  private readonly tsProject: TsProjectConfig | undefined;
+
+  constructor(options: TsPathOptions = {}) {
+    this.tsProject = options.tsProject;
+  }
+
+  async open(workspace: ResolverWorkspace): Promise<void> {
+    this.definitions = workspace.definitions;
+  }
+
+  async fileChanged(_filePath: WorkspacePath, _text: string | null): Promise<void> {}
+
+  async resolve(
+    filePath: WorkspacePath,
+    refs: readonly RefSite[],
+    ctx?: ResolveContext,
+  ): Promise<ResolveBatch> {
+    const definitions = this.definitions;
+    if (definitions === undefined) throw new Error('workspace-not-open');
+    const diagnostics = {
+      resolverId: this.id,
+      filePath,
+      siteCount: refs.length,
+      backend: 'ready' as const,
+      degraded: false,
+      elapsedMs: 0,
+      timedOutSites: 0,
+    };
+    if (ctx?.token?.isCancellationRequested) {
+      return {
+        resolutions: refs.map((ref) => unresolved(ref, this.id, 'cancelled')),
+        diagnostics,
+      };
+    }
+    if (!isTypeScriptFile(filePath)) {
+      return {
+        resolutions: refs.map((ref) => unresolved(ref, this.id, 'no-resolver')),
+        diagnostics,
+      };
+    }
+    const resolutions = refs.map((ref) => this.resolveSite(filePath, ref, definitions));
+    return { resolutions, diagnostics };
+  }
+
+  status(): ResolverStatus {
+    return {
+      resolverId: this.id,
+      state: this.definitions !== undefined ? 'ready' : 'stopped',
+      restarts: 0,
+    };
+  }
+
+  async close(): Promise<void> {
+    this.definitions = undefined;
+  }
+
+  private resolveSite(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    if (ref.kind === 'call' || ref.kind === 'base') {
+      return this.resolveReference(filePath, ref, definitions);
+    }
+    if (ref.kind !== 'import') return unresolved(ref, this.id, 'no-resolver');
+    const binding = ref.importBinding;
+    if (binding === undefined) return unresolved(ref, this.id, 'no-definition');
+    return this.resolveBinding(filePath, ref, binding, definitions, 0);
+  }
+
+  /** REAL: REFERENCE (class doc) for a `call` or `base` site. */
+  private resolveReference(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
+    const parts = ref.nameParts;
+    if (parts.length === 0) return unresolved(ref, this.id, 'no-definition');
+    const head = parts[0];
+    if (head === undefined) return unresolved(ref, this.id, 'no-definition');
+    if (parts.length === 1 && head === 'super') return unresolved(ref, this.id, 'receiver-unknown');
+    if (ref.boundLocally === true) {
+      return unresolved(ref, this.id, parts.length === 1 ? 'no-definition' : 'receiver-unknown');
+    }
+    if (parts.length > 2) return unresolved(ref, this.id, 'receiver-unknown');
+    const member = parts[1];
+    const answer =
+      parts.length === 1
+        ? this.resolveOneName(filePath, head, ref, definitions)
+        : member === undefined
+          ? unresolved(ref, this.id, 'receiver-unknown')
+          : this.resolveTwoNames(filePath, head, member, ref, definitions);
+    return this.typeDeclBase(ref, answer);
+  }
+
+  /** REFERENCE rule 6: one name part, the file's own definer or its one plain binding. */
+  private resolveOneName(
+    filePath: WorkspacePath,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    const defined = definitions.symbolNamed(filePath, name);
+    const plain = this.plainLocals(filePath, name, definitions);
+    if (defined !== undefined) {
+      const named = definitions.symbolsNamed?.(filePath, name);
+      const sole = named !== undefined && named.length === 1 && named[0] === defined;
+      if (plain.length === 0 && sole) {
+        return {
+          refId: ref.id,
+          status: 'resolved',
+          target: { fqn: defined, filePath },
+          resolvedBy: this.id,
+          confidence: 0.9,
+        };
+      }
+      return unresolved(ref, this.id, 'no-definition');
+    }
+    const [only, extra] = plain;
+    if (only !== undefined && extra === undefined) {
+      return this.readAnswer(ref, this.resolveBinding(filePath, ref, only, definitions, 0));
+    }
+    return unresolved(ref, this.id, 'no-definition');
+  }
+
+  /** REFERENCE rule 7: `NS.N` through one whole-module binding of NS. */
+  private resolveTwoNames(
+    filePath: WorkspacePath,
+    namespace: string,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    const plain = this.plainLocals(filePath, namespace, definitions);
+    const [only, extra] = plain;
+    if (
+      definitions.symbolNamed(filePath, namespace) !== undefined ||
+      only === undefined ||
+      extra !== undefined ||
+      only.imported !== undefined
+    ) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
+    const found = findModule(filePath, only.module, definitions, this.tsProject);
+    if (found.kind === 'external') return this.externalAnswer(ref, found.builtin);
+    if (found.kind !== 'found') return unresolved(ref, this.id, 'no-definition');
+    return this.readAnswer(ref, this.resolveName(found.file, name, ref, definitions, 0));
+  }
+
+  /** A's reading in REFERENCE rule 6: resolved at 0.8, external as it is, else no-definition. */
+  private readAnswer(ref: RefSite, answer: Resolution): Resolution {
+    if (answer.status === 'external') return answer;
+    if (answer.status === 'resolved') {
+      return {
+        refId: ref.id,
+        status: 'resolved',
+        ...(answer.target === undefined ? {} : { target: answer.target }),
+        resolvedBy: this.id,
+        confidence: 0.8,
+      };
+    }
+    return unresolved(ref, this.id, 'no-definition');
+  }
+
+  /** REFERENCE rule 8: a base resolved to an fqn that does not end `#` is receiver-unknown. */
+  private typeDeclBase(ref: RefSite, answer: Resolution): Resolution {
+    const fqn = answer.status === 'resolved' ? answer.target?.fqn : undefined;
+    if (ref.kind === 'base' && fqn !== undefined && !fqn.endsWith('#')) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
+    return answer;
+  }
+
+  private plainLocals(
+    filePath: WorkspacePath,
+    name: string,
+    definitions: DefinitionLookup,
+  ): readonly ImportBindingRef[] {
+    return definitions
+      .importBindings(filePath)
+      .filter((binding) => isPlainBinding(binding) && binding.local === name);
+  }
+
+  /** An import's external answer: no target, confidence 0.6, reason `builtin` when builtin. */
+  private externalAnswer(ref: RefSite, builtin: boolean): Resolution {
+    return {
+      refId: ref.id,
+      status: 'external',
+      resolvedBy: this.id,
+      confidence: 0.6,
+      ...(builtin ? { reason: 'builtin' as const } : {}),
+    };
+  }
+
+  private resolveBinding(
+    fromFile: WorkspacePath,
+    ref: RefSite,
+    binding: ImportBindingRef,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
+    const found = findModule(fromFile, binding.module, definitions, this.tsProject);
+    if (found.kind === 'external') return this.externalAnswer(ref, found.builtin);
+    if (found.kind === 'bare' || found.kind === 'non-code') {
+      return unresolved(ref, this.id, hops === 0 ? 'no-resolver' : 'no-definition');
+    }
+    if (found.kind === 'not-found') {
+      return unresolved(ref, this.id, 'module-not-found');
+    }
+    const moduleFile = found.file;
+    let answer: Resolution;
+    if (binding.imported === '*') {
+      answer = unresolved(ref, this.id, 'wildcard');
+    } else if (binding.imported === undefined) {
+      answer = unresolved(ref, this.id, 'module-binding');
+    } else {
+      answer = this.resolveName(moduleFile, binding.imported, ref, definitions, hops);
+    }
+    return hops === 0 && answer.status === 'unresolved'
+      ? { ...answer, module: moduleFile }
+      : answer;
+  }
+
+  private follow(
+    moduleFile: WorkspacePath,
+    binding: ImportBindingRef,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
+    if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
+    return this.resolveBinding(moduleFile, ref, binding, definitions, hops + 1);
+  }
+
+  private resolveName(
+    moduleFile: WorkspacePath,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    hops: number,
+  ): Resolution {
+    const table = definitions.moduleExports?.(moduleFile);
+    const bindings = definitions.importBindings(moduleFile);
+
+    const entries = table?.entries.filter((entry) => entry.name === name) ?? [];
+    const [firstEntry] = entries;
+    if (firstEntry !== undefined) {
+      const local = firstEntry.local;
+      if (local === undefined || entries.some((entry) => entry.local !== local)) {
+        return unresolved(ref, this.id, 'no-definition');
+      }
+      const plain = bindings.filter(
+        (binding) => isPlainBinding(binding) && binding.local === local,
+      );
+      const fqn = definitions.symbolNamed(moduleFile, local);
+      const [firstPlain, secondPlain] = plain;
+      if (firstPlain !== undefined) {
+        if (secondPlain === undefined && fqn === undefined) {
+          return this.follow(moduleFile, firstPlain, ref, definitions, hops);
+        }
+        return unresolved(ref, this.id, 'no-definition');
+      }
+      if (
+        fqn !== undefined &&
+        definitions.definerExported?.(moduleFile, local) === true &&
+        definitions.symbolsNamed?.(moduleFile, local).length === 1
+      ) {
+        return {
+          refId: ref.id,
+          status: 'resolved',
+          target: { fqn, filePath: moduleFile },
+          resolvedBy: this.id,
+          confidence: 0.6,
+        };
+      }
+      return unresolved(ref, this.id, 'no-definition');
+    }
+
+    const reexports = bindings.filter(
+      (binding) => isReexportBinding(binding) && binding.local === name,
+    );
+    const [firstReexport, secondReexport] = reexports;
+    if (firstReexport !== undefined) {
+      if (secondReexport === undefined) {
+        return this.follow(moduleFile, firstReexport, ref, definitions, hops);
+      }
+      return unresolved(ref, this.id, 'no-definition');
+    }
+
+    if (name !== 'default') {
+      const providers: WorkspacePath[] = [];
+      for (const binding of bindings) {
+        if (!isStarBinding(binding)) continue;
+        const found = findModule(moduleFile, binding.module, definitions, this.tsProject);
+        if (found.kind !== 'found') return unresolved(ref, this.id, 'no-definition');
+        const answer = exportsName(
+          found.file,
+          name,
+          definitions,
+          this.tsProject,
+          new Set([moduleFile]),
+        );
+        if (answer === 'unknown') return unresolved(ref, this.id, 'no-definition');
+        if (answer === 'yes') providers.push(found.file);
+      }
+      const [firstProvider, secondProvider] = providers;
+      if (firstProvider !== undefined) {
+        if (secondProvider !== undefined) return unresolved(ref, this.id, 'no-definition');
+        if (hops === MAX_REEXPORT_HOPS) return unresolved(ref, this.id, 'reexport-depth');
+        return this.resolveName(firstProvider, name, ref, definitions, hops + 1);
+      }
+    }
+
+    return unresolved(
+      ref,
+      this.id,
+      table !== undefined && table.complete ? 'name-not-exported' : 'no-definition',
+    );
+  }
+}

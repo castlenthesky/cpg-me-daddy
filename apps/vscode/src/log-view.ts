@@ -1,4 +1,4 @@
-// REAL (ND-14 part 3): the Engine Log view. Plain node: adapters/webview-transport.ts gives it the WebviewView
+// REAL (ND-15 part 3): the Engine Log view. Plain node: adapters/webview-transport.ts gives it the WebviewView
 // as a ViewPage. It shows the LogBuffer, a snapshot on each `ready` and then each line, and nothing else.
 
 import { randomBytes } from 'node:crypto';

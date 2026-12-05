@@ -9,9 +9,17 @@ import { describe, expect, it } from 'vitest';
 import { verifyWritePlannerContract } from '../../test/support/write-planner-contract';
 import type { CypherStatement, EdgeRow, NodeRow, StoreErrorCode, WriteOp } from '../contract';
 import { storeErrorCode } from '../error';
-import { createCypherPlanner, planFileOutcome } from './cypher';
+import { createCypherPlanner, DEFAULT_MAX_ROWS_PER_STATEMENT, planFileOutcome } from './cypher';
 
 verifyWritePlannerContract('createCypherPlanner', () => createCypherPlanner());
+
+// Round two (L2d, controller decision 256; Opus review D1): FalkorStore builds its planner with this
+// constant, not with the planner's own fallback, and its tests mock it, so the default is pinned here.
+describe('INV-4: the store default cap', () => {
+  it('DEFAULT_MAX_ROWS_PER_STATEMENT is 40,000 rows (C-STORE INV-4)', () => {
+    expect(DEFAULT_MAX_ROWS_PER_STATEMENT).toBe(40_000);
+  });
+});
 
 /** Deliberately ill-typed input: a value the types would refuse, as a JS caller could pass it. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- T is the type the input lies about.
@@ -60,6 +68,13 @@ type DeleteFileOp = Extract<WriteOp, { kind: 'delete-file' }>;
 function replace(nodes: readonly NodeRow[], edges: readonly EdgeRow[] = []): ReplaceFileOp {
   return { kind: 'replace-file', file: FILE, seq: 7, revision_id: 'r1', nodes, edges };
 }
+
+/** A FILE row naming only `properties` (decision 258's error rows among them). */
+const fileOnly = (properties: Record<string, unknown>): NodeRow => ({
+  label: 'FILE',
+  key: FILE,
+  properties,
+});
 
 function only(op: WriteOp, planner = createCypherPlanner()): CypherStatement {
   const { statements } = planner.plan(op);
@@ -361,14 +376,64 @@ describe('plan(replace-file): one statement', () => {
     };
     const stmt = only(replace([fileRow]));
     expect(stmt.cypher).toContain(
-      `${SWEEP} ${REPLACE_GUARD}${SWEPT} SET f += $fileProps, f.status = $status, ` +
-        'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ',
+      `${SWEEP} ${REPLACE_GUARD}${SWEPT} SET f += $fileProps, f.status = $status, `,
+    );
+    expect(stmt.cypher).toContain(
+      'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ',
     );
     expect(stmt.cypher).toMatch(STATEMENT_RETURN);
     expect(stmt.params['fileProps']).toEqual({ interface_hash: 'h1', loc: 12 });
     expect(stmt.params['status']).toBe('ready');
     expect(stmt.params['seq']).toBe(7);
     expect(stmt.params['revision_id']).toBe('r1');
+  });
+
+  // Controller decisions 258, 259 (C-STORE INV-26). The store behaviour is the GraphStore contract
+  // suite's (FalkorStore on the 6381 harness); these pin only what the planner decides at plan time.
+  it('FILE: any other replace-file names no error_reason, even when its row does (INV-26)', () => {
+    const fileRow = fileOnly({ loc: 2, status: 'stale', error_reason: 'stray' });
+    const stmt = only(replace([fileRow]));
+    expect([stmt.params['fileProps'], stmt.params['status'], stmt.params['error_reason']]).toEqual([
+      { loc: 2 },
+      'ready',
+      null,
+    ]);
+  });
+
+  it('FILE: an error replace-file names status error and its reason, and no row property besides (INV-26)', () => {
+    const stmt = only(replace([fileOnly({ status: 'error', error_reason: 'no-tree: x' })]));
+    expect([stmt.params['fileProps'], stmt.params['status'], stmt.params['error_reason']]).toEqual([
+      {},
+      'error',
+      'no-tree: x',
+    ]);
+    const bare = only(replace([fileOnly({ status: 'error' })]));
+    expect([bare.params['status'], bare.params['error_reason']]).toEqual(['error', null]);
+  });
+
+  it('an error replace-file with another row, an edge or another FILE property is WRITE_SHAPE_VIOLATION at plan time (INV-26)', () => {
+    const planner = createCypherPlanner();
+    const err = fileOnly({ status: 'error', error_reason: 'x' });
+    expect([
+      codeOf(() => planner.plan(replace([err, row('METHOD', M1)]))),
+      codeOf(() => planner.plan(replace([row('METHOD', M1), err]))),
+      codeOf(() =>
+        planner.plan(replace([err], [edge('ALIAS_OF', 'SYMBOL', 's1', 'SYMBOL', 's2')])),
+      ),
+      codeOf(() => planner.plan(replace([fileOnly({ status: 'error', loc: 1 })]))),
+      codeOf(() => planner.plan(replace([fileOnly({ status: 'error', error_reason: 7 })]))),
+      // Round two (review B): an identity row is a row too.
+      codeOf(() =>
+        planner.plan(replace([err, { label: 'SYMBOL', key: 's', properties: { fqn: 's' } }])),
+      ),
+    ]).toEqual([
+      'WRITE_SHAPE_VIOLATION',
+      'WRITE_SHAPE_VIOLATION',
+      'WRITE_SHAPE_VIOLATION',
+      'WRITE_SHAPE_VIOLATION',
+      'WRITE_SHAPE_VIOLATION',
+      'WRITE_SHAPE_VIOLATION',
+    ]);
   });
 
   it('INV-25: the sweep follows every write clause; its symbols are the SYMBOL rows in row order', () => {
@@ -680,7 +745,33 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
     expect(params['carriers']).toStrictEqual(CARRIERS);
   });
 
-  it('planFileOutcome binds those same values and no others, with its timeout, readOnly false', () => {
+  // Sprint 89c (controller decisions 272, 273): IMPORT.target_symbol and a TYPE_DECL's four base
+  // lists are carrier properties too, bound beside the three of decision 148, null-pruned alike.
+  it('plan(replace-file) binds target_symbol and the base lists as carriers (decisions 272, 273)', () => {
+    const bases = {
+      base_resolution_status: ['resolved', 'unresolved'],
+      base_resolution_reason: ['', 'no-definition'],
+      base_target_symbol: ['p.B', ''],
+      base_target_module: ['', 'src/b.ts'],
+    };
+    const carrying = replace(
+      [
+        row('IMPORT', I1, { target_symbol: ['p.g', ''], target_module: null }),
+        row('TYPE_DECL', T1, bases),
+        row('METHOD', M, { name: 'm' }),
+        symbol('p.B', { base_target_symbol: ['x'] }),
+      ],
+      [],
+    );
+    expect(only(carrying).params['carriers']).toStrictEqual([
+      { id: I1, target_symbol: ['p.g', ''] },
+      { id: T1, ...bases },
+    ]);
+  });
+
+  // Round two (decision 259): revision-unchanged also reads the status and error_reason the write
+  // would leave (C-STORE INV-26), so the outcome binds them: 'ready' and null for a non-error op.
+  it('planFileOutcome binds those same values, the status and error_reason, and no others, with its timeout, readOnly false', () => {
     expect(planFileOutcome(op, 1234)).toStrictEqual({
       cypher: expect.any(String),
       params: {
@@ -689,9 +780,16 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
         revision_id: 'r1',
         resolveEdges: RESOLVE_EDGES,
         carriers: CARRIERS,
+        status: 'ready',
+        error_reason: null,
       },
       timeoutMs: 1234,
       readOnly: false,
+    });
+    const errorOp = replace([fileOnly({ status: 'error', error_reason: 'no-tree: x' })]);
+    expect(planFileOutcome(errorOp, 5).params).toMatchObject({
+      status: 'error',
+      error_reason: 'no-tree: x',
     });
     expect(planFileOutcome({ kind: 'delete-file', file: FILE, seq: 9 }, 55)).toStrictEqual({
       cypher: expect.any(String),

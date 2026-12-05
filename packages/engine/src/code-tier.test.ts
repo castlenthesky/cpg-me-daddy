@@ -32,7 +32,11 @@ import {
   attachSourceFile,
   createCodeTier,
   decodeSource,
+  errorFileOp,
+  errorReason,
+  isParserLoadFailure,
   lineCountOf,
+  PARSER_REMEDY,
 } from './code-tier';
 import type { WalkedFile } from './walker/walker';
 
@@ -274,6 +278,7 @@ function rig(
     readonly grammars?: readonly string[];
     readonly registry?: CodeTierOptions['registry'];
     readonly runtimeDir?: string;
+    readonly tiers?: CodeTierOptions['tiers'];
   } = {},
 ): Rig {
   const created: ParseServiceOptions[] = [];
@@ -299,6 +304,7 @@ function rig(
       });
     },
     ...(o.runtimeDir !== undefined && { runtimeDir: o.runtimeDir }),
+    ...(o.tiers !== undefined && { tiers: o.tiers }),
   });
   return { tier, created, parses, extracts, handles, releasedAtExtract };
 }
@@ -361,6 +367,39 @@ describe('createCodeTier (decisions 96, 100)', () => {
     ]);
     expect(got).toEqual({ kind: 'extracted', file: EXTRACTED('pkg/m.py') });
   });
+
+  // L2d (controller decisions 231 and 256): CodeTierOptions.tiers is EngineConfig.tiers. cfg false adds
+  // `tiers: { cfg: false }` to every extract request; cfg true, or no tiers, leaves the request exactly
+  // as before (C-EXTRACT: an absent tiers.cfg is the tier on), so the default extracts byte for byte as
+  // L2c did. Round two (Opus review D2): every request means every language, not only the one that
+  // has a statement tier today, so a TypeScript file is asked the same way.
+  it.each([
+    ['no tiers', undefined, false],
+    ['cfg true', { cfg: true }, false],
+    ['cfg false', { cfg: false }, true],
+  ] as const)(
+    '%s: every extract request carries tiers cfg false iff it is off',
+    async (_name, tiers, off) => {
+      const r = rig({
+        grammars: ['python', 'typescript'],
+        ...(tiers === undefined ? {} : { tiers }),
+      });
+      const bytes = utf8('a = 1\n');
+      await r.tier.run(walked('m.py', bytes), bytes);
+      await r.tier.run(walked('pkg/n.py', bytes), bytes);
+      const ts = utf8('export const a = 1;\n');
+      await r.tier.run({ ...walked('c.ts', ts), language: 'typescript' }, ts);
+      expect(r.extracts.map((request) => Object.hasOwn(request, 'tiers'))).toEqual([off, off, off]);
+      expect(r.extracts.map((request) => request.tiers)).toEqual(
+        off ? [{ cfg: false }, { cfg: false }, { cfg: false }] : [undefined, undefined, undefined],
+      );
+      expect(r.extracts.map((request) => [request.path, request.grammarId])).toEqual([
+        ['m.py', 'python'],
+        ['pkg/n.py', 'python'],
+        ['c.ts', 'typescript'],
+      ]);
+    },
+  );
 
   it('extracts while the tree is live and releases it once, before run resolves', async () => {
     const r = rig();
@@ -524,6 +563,9 @@ describe('createCodeTier on the real parser (the package anchor when no runtimeD
 });
 
 // U6a.3-3: one warning text for index() and the watch (decisions 100, 102), said once per group.
+/** cpg doctor's parser remedy, as doctor.test.ts writes it (decision 199c). */
+const REMEDY = 'reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only';
+
 const failed = (
   path: string,
   language: string,
@@ -554,8 +596,9 @@ describe('failureWarnings (decisions 100, 102)', () => {
         reported,
       ),
     ).toEqual([
-      'code tier: 3 python files at the FILE tier only (grammar-unavailable): a.py: m1',
-      'code tier: 1 typescript file at the FILE tier only (grammar-unavailable): b.ts: m2',
+      // Decision 258.3: a load failure's warning names cpg doctor's remedy.
+      `code tier: 3 python files at the FILE tier only (grammar-unavailable): a.py: m1; remedy: ${REMEDY}`,
+      `code tier: 1 typescript file at the FILE tier only (grammar-unavailable): b.ts: m2; remedy: ${REMEDY}`,
       'code tier: 1 python file at the FILE tier only (truncated): d.py: m4',
       'code tier: 1 a,b file at the FILE tier only (c): f: m6',
       'code tier: 1 a file at the FILE tier only (b,c): g: m7',
@@ -578,5 +621,74 @@ describe('failureWarnings (decisions 100, 102)', () => {
     ).toEqual(['code tier: 2 python files at the FILE tier only (read-failed): c.py: m3']);
     expect(failureWarnings([failed('e.py', 'python', 'read-failed', 'm5')], reported)).toEqual([]);
     expect([failureWarnings([], reported), reported.size]).toEqual([[], 2]);
+  });
+});
+
+// Controller decisions 257, 258, 259 (sprint 89p): a covered file the code tier did not extract is an
+// error replace-file (C-STORE INV-26); a parser that could not load says so with doctor's remedy.
+describe('the parser load failures, error_reason and the error replace-file (decision 258)', () => {
+  it('the five load-failure codes, exactly; every other code is a per-file failure', () => {
+    const load = [
+      'runtime-unavailable',
+      'grammar-unavailable',
+      'grammar-rejected',
+      'abi-unreadable',
+      'abi-out-of-range',
+    ];
+    const perFile = [
+      'unsupported-language',
+      'no-tree',
+      'disposed',
+      'truncated',
+      'internal',
+      'read-failed',
+      'root-type-mismatch',
+      'Runtime-unavailable',
+      'runtime-unavailable ',
+      '',
+    ];
+    expect(load.map((code) => isParserLoadFailure(code))).toEqual(load.map(() => true));
+    expect(perFile.map((code) => isParserLoadFailure(code))).toEqual(perFile.map(() => false));
+  });
+
+  it('error_reason is the code and the message; a load failure adds the remedy cpg doctor names', () => {
+    expect(PARSER_REMEDY).toBe(REMEDY);
+    expect([
+      errorReason('runtime-unavailable', 'cpg native parser on linux-x64: Cannot find module'),
+      errorReason('abi-out-of-range', 'abi 16'),
+      errorReason('no-tree', 'planted'),
+      errorReason('read-failed', 'ENOENT: gone'),
+    ]).toEqual([
+      `runtime-unavailable: cpg native parser on linux-x64: Cannot find module; remedy: ${REMEDY}`,
+      `abi-out-of-range: abi 16; remedy: ${REMEDY}`,
+      'no-tree: planted',
+      'read-failed: ENOENT: gone',
+    ]);
+  });
+
+  it('the error replace-file is its FILE row alone, status error and the reason, fresh on every call', () => {
+    const op = errorFileOp(wp('src/a.py'), 'r1', 4, 'no-tree: x');
+    expect(op).toStrictEqual({
+      kind: 'replace-file',
+      file: 'src/a.py',
+      seq: 4,
+      revision_id: 'r1',
+      nodes: [
+        {
+          label: 'FILE',
+          key: 'src/a.py',
+          properties: { status: 'error', error_reason: 'no-tree: x' },
+        },
+      ],
+      edges: [],
+    });
+    const again: ReplaceFileOp = errorFileOp(wp('src/a.py'), 'r1', 4, 'no-tree: x');
+    expect([
+      again === op,
+      again.nodes === op.nodes,
+      again.nodes[0] === op.nodes[0],
+      again.nodes[0]?.properties === op.nodes[0]?.properties,
+      again.edges === op.edges,
+    ]).toEqual([false, false, false, false, false]);
   });
 });

@@ -1,5 +1,5 @@
 // REAL (U3.1.1 part 4, BMO-52): the one graph panel (controller decision 38). Plain node: a panel is a
-// PanelSurface, which adapters/webview-transport.ts makes from VS Code's WebviewView (ND-14 part 2). P109
+// PanelSurface, which adapters/webview-transport.ts makes from VS Code's WebviewView (ND-15 part 2). P109
 // (controller decision 202c): `adopt` takes a view VS Code resolved on its own.
 
 import { join } from 'node:path';
@@ -7,7 +7,7 @@ import type { Disposable, GraphHost, WebviewTransport } from './contract';
 import { PAGE_SCRIPT, panelHtml } from './panel-page';
 
 /**
- * One graph view as GraphPanel uses it (ND-14: VS Code's cpg.graph WebviewView). Only VS Code closes it: an
+ * One graph view as GraphPanel uses it (ND-15: VS Code's cpg.graph WebviewView). Only VS Code closes it: an
  * extension cannot close a view.
  */
 export interface PanelSurface {

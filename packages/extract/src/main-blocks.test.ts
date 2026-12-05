@@ -255,6 +255,8 @@ describe('Pass B: IMPORT.is_main_only (decision 164b)', () => {
       {
         source_text: 'm',
         imported_names: ['x'],
+        bound_names: ['x'],
+        bound_imports: ['x'],
         is_type_only: false,
         is_main_only: true,
         status: 'ready',

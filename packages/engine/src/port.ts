@@ -66,6 +66,11 @@ export interface ResolvedConfig {
   readonly include: Provenanced<readonly string[]>;
   readonly exclude: Provenanced<readonly string[]>;
   readonly maxFileSizeBytes: Provenanced<number>;
+  /**
+   * The optional extraction tiers (controller decisions 231 and 256): `cfg` is the statement tier,
+   * cpg.config.yaml's `tiers.cfg`, default true. Off, every file is the tiers-on file minus the tier.
+   */
+  readonly tiers: { readonly cfg: Provenanced<boolean> };
   /** One provenance per switch (owner decision 1A): `--inspect` over a file's `store` keeps both. */
   readonly consumers: {
     readonly inspect: Provenanced<boolean>;
@@ -101,6 +106,8 @@ export interface ResolvedConfig {
     readonly bulkThresholdFiles: Provenanced<number>;
     /** The drift crawl's interval (controller decision 78): default 300000; 0 turns it off. */
     readonly rescanIntervalMs: Provenanced<number>;
+    /** The per-save cascade budget in ms: default 1000; 0 marks every cascade file stale (decision 264). */
+    readonly cascadeBudgetMs: Provenanced<number>;
   };
   /**
    * `cpg analyze`'s rules (controller decision 157b). Each leaf carries its own provenance, so a
@@ -231,6 +238,14 @@ export interface WatchRequest {
      * door's to pass).
      */
     readonly rescanIntervalMs?: number;
+    /**
+     * U7.1.1 part 2 (controller decision 264): the per-save cascade budget in ms, counted from the
+     * batch's `clock.settledAt` (T2): a save's resolve pass starts no cascade file once the clock
+     * reads at least settledAt + this, and marks the rest stale for the drain. Absent: 1000 (the
+     * config default too, `watch.cascadeBudgetMs`, the front door's to pass). 0: every cascade file
+     * goes stale. A non-negative safe integer.
+     */
+    readonly cascadeBudgetMs?: number;
   };
   readonly session: EngineSession;
   /** Subscribed once the watch has started, unsubscribed when it stops (decision 79). */
@@ -284,13 +299,26 @@ export type WatchEvent =
       readonly kind: 'batch';
       readonly seq: number;
       readonly at: number;
-      /** The session batch's cause: a settled window, or a rescan (decision 80). */
-      readonly cause: 'live' | 'rescan';
+      /**
+       * The session batch's cause: a settled window, or a rescan (decision 80). `'cascade'` (U7.1.1
+       * part 2, controller decision 264): no session batch, but the cascade writes of the batch just
+       * before it (its rewritten and its stale-marked files), or one step of the drain.
+       */
+      readonly cause: 'live' | 'rescan' | 'cascade';
+      /**
+       * A cascade event's alone (decision 264): the files it answers for, distinct, code-unit order.
+       * After a batch, every path that batch extracted, deleted, failed (codeless) or changed as
+       * configuration; after a drain step, the union of the origins its rewritten files were stale
+       * for. A cascade event's `changes` is `[]`.
+       */
+      readonly origins?: readonly WorkspacePath[];
       readonly changes: readonly NormalizedChange[];
       /**
        * Every write of the batch, summed (controller decision 102): its delete-files, its
        * merge-filesystem op and its replace-files, each the first sink's receipt (the built-in memory
-       * store), as IndexReport counts them.
+       * store), as IndexReport counts them. Decision 264: a live or rescan batch's own writes; the
+       * cascade writes (the dependents' and stale files' replace-files and the mark-stale) are its
+       * cascade event's.
        */
       readonly write: {
         readonly nodesWritten: number;
@@ -302,7 +330,8 @@ export type WatchEvent =
        * One per entry of `changes`, in that order (controller decision 81), each followed by that
        * change's code deltas (decision 102: one `producer: 'code'` delta per delete-file and
        * replace-file it wrote), all built from the ops this batch wrote, never from a read of the
-       * store (C-EXT may_not). Each takes the next graph seq.
+       * store (C-EXT may_not). Each takes the next graph seq. Decision 264: a cascade event carries
+       * the code deltas of the replace-files it rewrote, in write order (path order).
        */
       readonly deltas: readonly GraphDelta[];
       /** The graph seq after this batch: its last delta's (decision 82). */
@@ -434,9 +463,16 @@ export interface CpgEngine {
    * ALWAYS read-only (C-CLI, I-17): GRAPH.RO_QUERY of `cypher` on the session's FalkorDB graph, with
    * `timeoutMs` as its TIMEOUT. Rejects with an EngineError (`engineFailureOf`): engine-rejected for a
    * session without FalkorDB or a statement the server refuses (a write clause), engine-timeout past
-   * the budget, engine-unavailable for a lost connection.
+   * the budget, engine-unavailable for a lost connection. `params` (sprint 90j, controller decision
+   * 280), when given, are the query's Cypher parameters (`$name`), handed to FalkorStore.read as they
+   * are; the driver sends them, never pasted into `cypher`. Omitted, FalkorStore.read gets undefined.
    */
-  read(session: EngineSession, cypher: string, timeoutMs: number): Promise<QueryResult>;
+  read(
+    session: EngineSession,
+    cypher: string,
+    timeoutMs: number,
+    params?: Readonly<Record<string, unknown>>,
+  ): Promise<QueryResult>;
   /**
    * cpg doctor (U5.2.1): node version, docker, the store's reachability, the graph key, its
    * schema_version, the grammar directory. Opens nothing for writing; never rejects for a failed check.

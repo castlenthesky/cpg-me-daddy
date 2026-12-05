@@ -45,13 +45,18 @@ export type GrammarId = string;
 // ── The request ──
 
 /** The labels a file-owned node may carry. Naming any other label does not compile (I8). */
+// L2c (BMO-159, decision 231): decision 225's guard is lifted on purpose for exactly the statement
+// tier's four labels (STATEMENT, CONTROL_STRUCTURE, RETURN, METHOD_RETURN), which the extractor writes.
 export type FileOwnedLabel = Exclude<
   NodeLabel,
   'DIRECTORY' | 'FILE' | 'SYMBOL' | 'COMMUNITY' | 'TAG' | 'META_DATA'
 >;
 
-/** Lets a future expression pass be additive (ND-10). */
-export type Tier = 'structural' | 'expression';
+/**
+ * Lets a future expression pass be additive (ND-10). `cfg` is the statement tier (ND-14): each walked
+ * METHOD's statements, METHOD_RETURN, CONTAINS, CFG and HAS_CALL (L2c).
+ */
+export type Tier = 'structural' | 'cfg' | 'expression';
 
 export interface ExtractRequest {
   readonly path: WorkspacePath;
@@ -60,8 +65,12 @@ export interface ExtractRequest {
   /** The owning file's content hash. It travels onto every element and NEVER enters an id (I6). */
   readonly revision_id: string;
   readonly lineCount: number;
-  /** The expression tier is off unless asked for (I16). */
-  readonly tiers?: { readonly expression?: boolean };
+  /**
+   * The expression tier is off unless asked for (I16). The statement tier (`cfg`) is on unless
+   * `cfg: false` (L2c, decision 231; the config key that sets it is L2d's): off, the file is the graph
+   * without it, byte for byte.
+   */
+  readonly tiers?: { readonly expression?: boolean; readonly cfg?: boolean };
   /** No hidden default: an absent limit is no limit (I17). */
   readonly budget?: { readonly maxNodes?: number; readonly maxDepth?: number };
 }
@@ -137,7 +146,11 @@ export type ResolutionReason =
 
 /** One place that points at a definition: a call site, a receiver, or one bound name of an import. */
 export interface RefSite {
-  /** Unique per BOUND NAME: one IMPORT fans out to one site per name. */
+  /**
+   * Unique per BOUND NAME: one IMPORT fans out to one site per name, `<IMPORT id>#k` in source order;
+   * entry k of the IMPORT's bound_names and bound_imports is that site's (controller decision 270,
+   * I26).
+   */
   readonly id: string;
   /** The CALL or IMPORT node it came from; several sites may share one. */
   readonly nodeId: string;
@@ -160,6 +173,11 @@ export interface RefSite {
     /** As the target module spells it; `*` for a wildcard; absent for a whole-module import. */
     readonly imported?: string;
     readonly local: string;
+    /**
+     * Only on a binding of a TypeScript `export ... from` statement (controller decision 205, an
+     * amendment of this type): the file exports it under `local` and binds no name in its own scope.
+     */
+    readonly reexport?: true;
   };
   /** Why this site will produce no edge, when the extractor already knows (I12). */
   readonly declined?: ResolutionReason;
@@ -170,9 +188,25 @@ export interface RefSite {
    */
   readonly computedReceiver?: true;
   /**
-   * Only on a bare-name `call` site (one name part, no receiver) whose name Python's local-scope rule
-   * binds in an enclosing function scope by a form other than an import alone (controller decision
-   * 147b; Pass B's walkCalls says which): it does not call an outer definition of that name.
+   * Only on a `call` site whose name a binding of an enclosing function scope may bind (Pass B's
+   * walkCalls says which): it does not call an outer definition of that name. Python's (controller
+   * decision 147b): a bare-name site (one name part, no receiver) whose name Python's local-scope rule
+   * binds by a form other than an import alone. TypeScript's (controller decisions 232, 234;
+   * `LanguageAdapter.boundLocallyByFirstPart`): any site but a computed receiver's whose FIRST name
+   * part a binding of an enclosing function, block, loop or catch scope may bind (`ns.f()` with `ns` a
+   * parameter), set when unsure. A TypeScript base site never carries it.
+   *
+   * Python's dotted-site rule, a separate rule (controller decision 278; neither is read from the
+   * other): a `call` site with two or more name parts and no computedReceiver, and a `base` site with
+   * two or more, carries it unless its FIRST name part H is definitely the import binding python-path
+   * will read. R, the scope python-path reads: the site's own `scope` when that scope holds an import
+   * of H, else the module. T, the scope CPython resolves H in at the site. Marked when T is not R; or
+   * T binds H by anything but an import (a parameter or type parameter, any assignment, a for, with,
+   * except, match or walrus target, del, a def or class; for the module, a write by any function or
+   * class body that declares H global; for a function, a write by a nested function that declares it
+   * nonlocal); or R is a class body and the lookup that skips it finds a binding of H (or a wildcard
+   * import). No import-fallback exemption (decision 166's applies to imports only). C-EXTRACT's
+   * decision 278 entry states it in full.
    */
   readonly boundLocally?: true;
   /**
@@ -181,6 +215,12 @@ export interface RefSite {
    * path never makes. Pass B sets it from `LanguageAdapter.importFallbacks`.
    */
   readonly importFallback?: true;
+  /**
+   * Only on a Python whole-module import site written with `as` (`import a.b as s`, `import a as
+   * s`): controller decision 278. It tells python-path that `s` names a.b, where an unaliased
+   * `import a.b` binds `a` to the package a.
+   */
+  readonly aliased?: true;
 }
 
 // ── The result ──
@@ -203,6 +243,31 @@ export interface ExtractedFile {
   readonly elementDigest: string;
   /** sha256 of the normalized exported surface; U7 gates the cascade on it (ND-9). */
   readonly interfaceHash: string;
+  /**
+   * The names the file exports by statements of its own, not by `export ... from` (controller
+   * decision 205, an amendment of this type): `LanguageAdapter.moduleExports` of its root, the same
+   * object. Absent when the adapter has no such hook (Python) or the root is an ERROR.
+   */
+  readonly exports?: ModuleExports;
+}
+
+/**
+ * One name a module exports by a statement of its own (controller decision 205): `name` is the name
+ * an importer writes (`default` for a default export), `local` the module-level name it exports;
+ * absent when the export has no name in the module (`export default <expression>`).
+ */
+export interface ModuleExport {
+  readonly name: string;
+  readonly local?: string;
+}
+
+/**
+ * A module's own exports (controller decision 205): `entries` in source order, repeats kept;
+ * `complete` is false when a statement the adapter could not read may export a name `entries` lacks.
+ */
+export interface ModuleExports {
+  readonly entries: readonly ModuleExport[];
+  readonly complete: boolean;
 }
 
 export type ExtractErrorCode =
@@ -264,7 +329,7 @@ export interface ConstructGap {
   readonly trackingId: string;
 }
 
-/** Total over the 14 labels and 15 edge types: silence is unrepresentable (I13). */
+/** Total over the 18 labels and 19 edge types: silence is unrepresentable (I13). */
 export interface CoverageManifest {
   readonly contractVersion: string;
   readonly grammarId: GrammarId;
@@ -325,13 +390,27 @@ export interface TypeDeclInfo {
   /** Its own body, whose direct children are classified with container `TYPE_DECL`. */
   readonly body: SyntaxNode | undefined;
   /**
-   * The ERROR nodes directly under the class node outside its body (its header), in source order;
-   * absent when there are none. Each is one UNKNOWN in this TYPE_DECL's scope, before its body's
-   * children (decision 117).
+   * The syntax errors of its header, in source order; absent when there are none. Python's are the
+   * ERROR nodes directly under the class node outside its body (decision 117); TypeScript's are every
+   * ERROR subtree and MISSING node in its statement outside its body (controller decision 215). Each
+   * is one UNKNOWN in this TYPE_DECL's scope, whatever its type, before its body's children.
    */
   readonly headerErrors?: readonly SyntaxNode[];
   /** Its positional bases that are dotted names, in source order; absent when there are none (decision 126). */
   readonly bases?: readonly BaseInfo[];
+  /**
+   * False when the declaration has a base the adapter did not read into `bases` (an implements or
+   * interface extends clause, a base that is no name chain, a damaged header, a Python splat or
+   * call); absent means true (controller decision 272, C-EXTRACT I27).
+   */
+  readonly basesComplete?: boolean;
+  /**
+   * Its decorator nodes in source order, when some are not direct children of the classified node
+   * (controller decision 224, additive: TypeScript's `export @d class C {}` holds `@d` in the class
+   * inside the export statement). Pass B visits these in place of the classified node's direct
+   * children; absent: those.
+   */
+  readonly decorators?: readonly SyntaxNode[];
 }
 
 /** One base of a class: a `base` ref site at its last segment (decision 126, I20). */
@@ -360,6 +439,19 @@ export interface MethodInfo {
   readonly params: readonly ParamInfo[];
   /** The region Pass B descends for CALLs. Nested named declarations in it are not descended (decision 92). */
   readonly body?: SyntaxNode;
+  /**
+   * The names its declaration binds outside its body that are no PARAM, in source order; absent when
+   * none (controller decision 224(c), additive: TypeScript's destructured parameters' names and a
+   * function expression's own name). Pass B adds them to its body region's REACHING_DEF shadow set.
+   */
+  readonly bindsOutsideBody?: readonly string[];
+  /**
+   * Set only by an adapter that reports damaged declarations (controller decision 215: TypeScript's):
+   * the syntax errors in its statement outside its body, in source order; absent when none. Each is
+   * one UNKNOWN in its container's scope, right after its PARAMs, when it is declared in a MODULE or
+   * TYPE_DECL; none in a METHOD body.
+   */
+  readonly syntaxErrors?: readonly SyntaxNode[];
 }
 
 export interface MemberInfo {
@@ -372,6 +464,20 @@ export interface MemberInfo {
   readonly nameNode?: SyntaxNode;
   readonly typeText?: string;
   readonly visibility?: string;
+  /**
+   * Set only by an adapter whose module-level variables can be exported (owner decision 208,
+   * controller decision 211(a): TypeScript's, on a variable statement's MEMBER): whether the statement
+   * itself exports it (`export const`). The walker writes the MEMBER's `exported` only when this is
+   * set, by a TYPE_DECL's rule (walk.ts); never set on a class field, an interface property or an
+   * enum member, nor by Python.
+   */
+  readonly exported?: boolean;
+  /**
+   * Set only by an adapter whose variables can be written again after their declaration (controller
+   * decision 224(c), additive: TypeScript's `let` and `var`): a module-level MEMBER with it is no
+   * REACHING_DEF source, since a write elsewhere in the file may come between it and a call.
+   */
+  readonly reassignable?: true;
   /** Its initializer, an expression region of its own. */
   readonly value?: SyntaxNode;
   /**
@@ -390,6 +496,12 @@ export interface MemberInfo {
    * nameRange. Present exactly when `moreNames` is.
    */
   readonly moreNameNodes?: readonly SyntaxNode[];
+  /**
+   * Set only by an adapter that reports damaged declarations (controller decision 215: TypeScript's):
+   * the syntax errors in its statement, its value included, in source order; absent when none. Each
+   * is one UNKNOWN in its container's scope, right after the statement's MEMBERs.
+   */
+  readonly syntaxErrors?: readonly SyntaxNode[];
 }
 
 export type DeclarationInfo = TypeDeclInfo | MethodInfo | MemberInfo;
@@ -425,6 +537,12 @@ export interface CallInfo {
    * of this file binds the name (I11: external only from the adapter's builtin table).
    */
   readonly builtin?: BuiltinTarget;
+  /**
+   * The nodes Pass B walks after this CALL in place of the classified node's named children
+   * (controller decision 224, additive): TypeScript's `await` CALL gives its call's own named
+   * children, so the awaited call is this one CALL. A decorator CALL ignores it (its args are walked).
+   */
+  readonly walkInto?: readonly SyntaxNode[];
 }
 
 /** A builtin's SYMBOL, as `makeSymbolFqn`'s external parts (archive builtins/python-stdlib.ts). */
@@ -444,6 +562,8 @@ export interface ImportBindingInfo {
   readonly binding: NonNullable<RefSite['importBinding']>;
   /** Whether the name is part of the file's exported surface when the import is module-level (decision 94). */
   readonly exported: boolean;
+  /** A whole-module import written with `as`: Pass B copies it to the site's `aliased` (decision 278). */
+  readonly aliased?: true;
 }
 
 /** One import statement as syntax (BMO-134): one IMPORT node, one ref site per binding. */
@@ -528,7 +648,17 @@ export interface LanguageAdapter {
   readonly moduleRootType: string;
   /** The MODULE's `name` (`main.py` -> `main`). Its id scope is always `$root` (decision 92). */
   moduleName(path: WorkspacePath): string;
-  classify(node: SyntaxNode, container: ContainerKind): DeclarationInfo | undefined;
+  /**
+   * What one container child declares. `containerType` (controller decision 211, an amendment of
+   * this type) is the kind of the TYPE_DECL whose body holds `node` when `container` is
+   * `'TYPE_DECL'`, else undefined: an interface's member and a class's can share a node type (a
+   * method signature named `constructor` is a constructor in a class and a method in an interface).
+   */
+  classify(
+    node: SyntaxNode,
+    container: ContainerKind,
+    containerType?: TypeDeclKind,
+  ): DeclarationInfo | undefined;
   classifyExpression?(node: SyntaxNode): ExpressionVerdict | undefined;
   /** Every name a region binds locally, so REACHING_DEF can shadow an outer binding. */
   localBindings?(regionRoot: SyntaxNode): readonly string[] | undefined;
@@ -541,7 +671,8 @@ export interface LanguageAdapter {
   compoundChildren?(node: SyntaxNode): readonly SyntaxNode[] | undefined;
   /**
    * The function scope a node opens (controller decision 147b, an amendment of this type): what it
-   * binds, for Pass B's `boundLocally`. `undefined` for a node that opens none.
+   * binds, for Pass B's `boundLocally`. `undefined` for a node that opens none. TypeScript's
+   * (controller decision 232) also answers a block, loop, catch or switch scope.
    */
   functionScope?(node: SyntaxNode): FunctionScope | undefined;
   /**
@@ -573,10 +704,40 @@ export interface LanguageAdapter {
   /**
    * The local names a whole file exports by a statement that declares nothing (controller decision
    * 201, an amendment of this type: TypeScript's `export { a }`, `export default a;`): Pass A sets
-   * `exported: true` on a MODULE-level TYPE_DECL or METHOD of such a name. `undefined` when the
-   * language has none (Python's export is its name, read by `classify`).
+   * `exported: true` on a MODULE-level TYPE_DECL or METHOD of such a name, and on a MODULE-level
+   * MEMBER of one whose `MemberInfo.exported` is set (controller decision 211(a)), and Pass B also treats a
+   * module-level import binding whose `local` is one of them as exported (an interfaceHash re-export
+   * entry, controller decision 203). `undefined` when the language has none (Python's export is its
+   * name, read by `classify`).
    */
   exportedNames?(root: SyntaxNode): readonly string[] | undefined;
+  /**
+   * The names a whole file exports by statements of its own (controller decision 205, an amendment
+   * of this type): `ExtractedFile.exports`. Never asked for an ERROR root. `undefined` when the
+   * language has none.
+   */
+  moduleExports?(root: SyntaxNode): ModuleExports | undefined;
+  /**
+   * Whether Pass B writes CALLS edges (I11) for this adapter's calls (controller decision 224, an
+   * amendment of this type). Absent or true: I11's same-file and builtin rule (Python's). false: no
+   * CALLS edge for any call, so every call site is left to the resolver (TypeScript's, decisions 224
+   * and 227: its call sites are sprint 88b's, which reads their `boundLocally`).
+   */
+  readonly writesCallEdges?: boolean;
+  /**
+   * Whether Pass B marks `boundLocally` by a call site's first name part (controller decision 234, an
+   * amendment of this type: TypeScript's, whose `functionScope` also answers blocks, loops and catch
+   * clauses). Absent: only a bare-name site, by decision 147b's rule (Python's).
+   */
+  readonly boundLocallyByFirstPart?: true;
+  /**
+   * Python's dotted-site rule (controller decision 278; C-EXTRACT states it apart from decision
+   * 147b): asked once per file, it gives the checker Pass B asks, for a call site with two or more
+   * name parts (no computedReceiver) and for a base site with two or more, whether the first name
+   * part, read at the site's node, may be bound by anything but an import statement of the site's
+   * own ref scope or of the module. A true answer sets the site's `boundLocally`.
+   */
+  dottedFirstPartBound?(root: SyntaxNode): (node: SyntaxNode, name: string) => boolean;
   coverage(): CoverageManifest;
 }
 

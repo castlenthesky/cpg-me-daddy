@@ -342,6 +342,9 @@ describe('a TYPE_DECL and its body (decisions 92, 107)', () => {
         status: 'ready',
         structural: true,
         docstring_head: 'A C.',
+        // Sprint 89c (decisions 270 Q4, 272): no bases from the adapter: none, and none unread.
+        base_names: [],
+        bases_complete: true,
       },
       { name: 'x', type_text: 'int', visibility: 'public' },
       {
@@ -354,7 +357,15 @@ describe('a TYPE_DECL and its body (decisions 92, 107)', () => {
         status: 'ready',
       },
       { name: 'self', ordinal: 0 },
-      { name: 'D', kind: 'protocol', exported: false, status: 'ready', structural: false },
+      {
+        name: 'D',
+        kind: 'protocol',
+        exported: false,
+        status: 'ready',
+        structural: false,
+        base_names: [],
+        bases_complete: true,
+      },
       { name: 'y' },
     ]);
     expect(file().nodes.filter((x) => 'nameRange' in x)).toEqual([]);
@@ -1204,6 +1215,387 @@ describe('names a file exports by a statement that declares nothing (exportedNam
       true,
       false,
       false,
+    ]);
+  });
+});
+
+// Sprint 86c (U6b.1c, owner decision 208, controller decision 211): a MEMBER's `exported` when the
+// adapter sets `MemberInfo.exported` (contract.ts), the kind of the TYPE_DECL whose body holds a node
+// (`classify`'s `containerType`), and a TYPE_DECL SYMBOL's kind. Expected values from contract.ts
+// `MemberInfo.exported`, `LanguageAdapter.classify` and `exportedNames`, and walk.ts's rules.
+describe('MEMBER.exported, the container TYPE_DECL kind, the TYPE_DECL SYMBOL kind (decision 211)', () => {
+  it("writes a MEMBER's exported only when the adapter sets it, by a TYPE_DECL's rule", () => {
+    // a (unset, but named); b (set true); c (set false, named); d (set false, not named); class E
+    // { f (set false, named); g (set true) }. A METHOD body gives no MEMBER (decision 193 (4)).
+    const memA = n('expression_statement', [0, 0], [0, 5]);
+    const memB = n('expression_statement', [1, 0], [1, 5]);
+    const memC = n('expression_statement', [2, 0], [2, 5]);
+    const memD = n('expression_statement', [3, 0], [3, 5]);
+    const memF = n('expression_statement', [5, 4], [5, 9]);
+    const memG = n('expression_statement', [6, 4], [6, 9]);
+    const bodyE = n('block', [5, 4], [6, 9], [memF, memG]);
+    const clsE = n('class_definition', [4, 0], [6, 9], [bodyE]);
+    const table = new Map<SyntaxNode, DeclarationInfo>([
+      [memA, member('a')],
+      [memB, member('b', { exported: true })],
+      [memC, member('c', { exported: false })],
+      [memD, member('d', { exported: false })],
+      [clsE, typeDecl('E', bodyE, { exported: false })],
+      [memF, member('f', { exported: false })],
+      [memG, member('g', { exported: true })],
+    ]);
+    const adapter: LanguageAdapter = {
+      ...scripted(table).adapter,
+      exportedNames: () => ['a', 'c', 'f'],
+    };
+    const root = n('module', [0, 0], [7, 0], [memA, memB, memC, memD, clsE]);
+    const file = ok(extractFile(req(root), adapter));
+    expect(file.nodes.map((x) => [x.id, x.properties['exported']])).toEqual([
+      [MOD, undefined],
+      [id('MEMBER', 'a'), undefined],
+      [id('MEMBER', 'b'), true],
+      [id('MEMBER', 'c'), true],
+      [id('MEMBER', 'd'), false],
+      [id('TYPE_DECL', 'E'), false],
+      [id('MEMBER', 'E.f'), false],
+      [id('MEMBER', 'E.g'), true],
+    ]);
+    expect(
+      file.nodes.filter((x) => x.label === 'MEMBER').map((x) => 'exported' in x.properties),
+    ).toEqual([false, true, true, true, true, true]);
+    // Only the property: the ids, edges and SYMBOLs are the ones an unset `exported` gives.
+    const unset = new Map(
+      [...table].map(([node, info]): [SyntaxNode, DeclarationInfo] => [
+        node,
+        info.declares === 'MEMBER' ? member(info.name) : info,
+      ]),
+    );
+    const plain = ok(extractFile(req(root), scripted(unset).adapter));
+    expect(file.nodes.map((x) => x.id)).toEqual(plain.nodes.map((x) => x.id));
+    expect(edgeLines(file)).toEqual(edgeLines(plain));
+    expect(file.symbols).toEqual(plain.symbols);
+  });
+
+  it('hands classify the kind of the TYPE_DECL whose body holds the node, else undefined', () => {
+    // interface I { p }; class C { q; protocol D { r } }; enum E { s }; t (a MODULE member).
+    const p = n('property_signature', [1, 2], [1, 3]);
+    const bodyI = n('interface_body', [0, 12], [2, 1], [p]);
+    const declI = n('interface_declaration', [0, 0], [2, 1], [bodyI]);
+    const q = n('expression_statement', [4, 4], [4, 5]);
+    const r = n('expression_statement', [6, 8], [6, 9]);
+    const bodyD = n('block', [6, 8], [6, 9], [r]);
+    const declD = n('class_definition', [5, 4], [6, 9], [bodyD]);
+    const bodyC = n('block', [4, 4], [6, 9], [q, declD]);
+    const declC = n('class_definition', [3, 0], [6, 9], [bodyC]);
+    const s = n('property_identifier', [7, 9], [7, 10]);
+    const bodyE = n('enum_body', [7, 7], [7, 12], [s]);
+    const declE = n('enum_declaration', [7, 0], [7, 12], [bodyE]);
+    const t = n('expression_statement', [8, 0], [8, 5]);
+    const table = new Map<SyntaxNode, DeclarationInfo>([
+      [declI, typeDecl('I', bodyI, { kind: 'interface' })],
+      [p, member('p')],
+      [declC, typeDecl('C', bodyC)],
+      [q, member('q')],
+      [declD, typeDecl('D', bodyD, { kind: 'protocol' })],
+      [r, member('r')],
+      [declE, typeDecl('E', bodyE, { kind: 'enum', structural: false })],
+      [s, member('s')],
+      [t, member('t')],
+    ]);
+    const calls: [string, ContainerKind, string | undefined][] = [];
+    const adapter: LanguageAdapter = {
+      ...scripted(table).adapter,
+      classify: (node, container, containerType) => {
+        calls.push([node.type, container, containerType]);
+        return table.get(node);
+      },
+    };
+    ok(extractFile(req(n('module', [0, 0], [9, 0], [declI, declC, declE, t])), adapter));
+    expect(calls).toStrictEqual([
+      ['interface_declaration', 'MODULE', undefined],
+      ['property_signature', 'TYPE_DECL', 'interface'],
+      ['class_definition', 'MODULE', undefined],
+      ['expression_statement', 'TYPE_DECL', 'class'],
+      ['class_definition', 'TYPE_DECL', 'class'],
+      ['expression_statement', 'TYPE_DECL', 'protocol'],
+      ['enum_declaration', 'MODULE', undefined],
+      ['property_identifier', 'TYPE_DECL', 'enum'],
+      ['expression_statement', 'MODULE', undefined],
+    ]);
+  });
+
+  // Review round 2: the METHOD-body scan asks `classify(child, 'METHOD')` (walk.ts), with no container
+  // type, also for a METHOD a TYPE_DECL holds.
+  it("the METHOD-body scan hands classify no container type, in a TYPE_DECL's METHOD too", () => {
+    // interface I { m() { class X } }; def f(): class Y
+    const x = n('class_definition', [1, 8], [1, 15]);
+    const bodyM = n('block', [1, 8], [1, 15], [x]);
+    const m = n('function_definition', [1, 2], [1, 15], [bodyM]);
+    const bodyI = n('interface_body', [0, 12], [2, 1], [m]);
+    const declI = n('interface_declaration', [0, 0], [2, 1], [bodyI]);
+    const y = n('class_definition', [4, 2], [4, 9]);
+    const bodyF = n('block', [4, 2], [4, 9], [y]);
+    const f = n('function_definition', [3, 0], [4, 9], [bodyF]);
+    const table = new Map<SyntaxNode, DeclarationInfo>([
+      [declI, typeDecl('I', bodyI, { kind: 'interface' })],
+      [m, method('m', { kind: 'method', exported: false, body: bodyM })],
+      [x, typeDecl('X', undefined, { exported: false })],
+      [f, method('f', { body: bodyF })],
+      [y, typeDecl('Y', undefined, { exported: false })],
+    ]);
+    const calls: [string, ContainerKind, string | undefined][] = [];
+    const adapter: LanguageAdapter = {
+      ...scripted(table).adapter,
+      classify: (node, container, containerType) => {
+        calls.push([node.type, container, containerType]);
+        return table.get(node);
+      },
+    };
+    const file = ok(extractFile(req(n('module', [0, 0], [5, 0], [declI, f])), adapter));
+    expect(calls).toStrictEqual([
+      ['interface_declaration', 'MODULE', undefined],
+      ['function_definition', 'TYPE_DECL', 'interface'],
+      ['class_definition', 'METHOD', undefined],
+      ['function_definition', 'MODULE', undefined],
+      ['class_definition', 'METHOD', undefined],
+    ]);
+    expect(file.nodes.map((node) => node.id)).toEqual([
+      MOD,
+      id('TYPE_DECL', 'I'),
+      id('METHOD', 'I.m'),
+      id('TYPE_DECL', 'I.m.X'),
+      id('METHOD', 'f'),
+      id('TYPE_DECL', 'f.Y'),
+    ]);
+  });
+
+  it("a SYMBOL's kind is an interface's, type alias's or enum's own, else class; a merged fqn keeps its first", () => {
+    const decls = (
+      [
+        ['I', 'interface'],
+        ['T', 'type_alias'],
+        ['E', 'enum'],
+        ['C', 'class'],
+        ['P', 'protocol'],
+        ['DC', 'dataclass'],
+        ['K', 'class'],
+        ['K', 'interface'],
+        ['J', 'interface'],
+        ['J', 'class'],
+        ['J', 'enum'],
+      ] as const
+    ).map(([name, kind], row) => ({
+      node: n('class_definition', [row, 0], [row, 9]),
+      info: typeDecl(name, undefined, { kind }),
+    }));
+    const table = new Map<SyntaxNode, DeclarationInfo>(decls.map((d) => [d.node, d.info]));
+    const file = ok(
+      extractFile(
+        req(
+          n(
+            'module',
+            [0, 0],
+            [12, 0],
+            decls.map((d) => d.node),
+          ),
+        ),
+        scripted(table).adapter,
+      ),
+    );
+    expect(file.symbols.map((s) => [s.fqn, s.properties['kind']])).toEqual([
+      [sym(''), 'module'],
+      [sym('I#'), 'interface'],
+      [sym('T#'), 'type_alias'],
+      [sym('E#'), 'enum'],
+      [sym('C#'), 'class'],
+      [sym('P#'), 'class'],
+      [sym('DC#'), 'class'],
+      [sym('K#'), 'class'],
+      [sym('J#'), 'interface'],
+    ]);
+    // Each TYPE_DECL keeps its own kind, and every declaration DEFINES the one SYMBOL.
+    expect(file.nodes.map((x) => [x.id, x.properties['kind']])).toEqual([
+      [MOD, undefined],
+      [id('TYPE_DECL', 'I'), 'interface'],
+      [id('TYPE_DECL', 'T'), 'type_alias'],
+      [id('TYPE_DECL', 'E'), 'enum'],
+      [id('TYPE_DECL', 'C'), 'class'],
+      [id('TYPE_DECL', 'P'), 'protocol'],
+      [id('TYPE_DECL', 'DC'), 'dataclass'],
+      [id('TYPE_DECL', 'K'), 'class'],
+      [id('TYPE_DECL', 'K:1'), 'interface'],
+      [id('TYPE_DECL', 'J'), 'interface'],
+      [id('TYPE_DECL', 'J:1'), 'class'],
+      [id('TYPE_DECL', 'J:2'), 'enum'],
+    ]);
+    expect(
+      file.edges.filter((e) => e.to.key === sym('J#')).map((e) => `${e.type} ${e.from.key}`),
+    ).toEqual([
+      `DEFINES ${id('TYPE_DECL', 'J')}`,
+      `DEFINES ${id('TYPE_DECL', 'J:1')}`,
+      `DEFINES ${id('TYPE_DECL', 'J:2')}`,
+    ]);
+  });
+});
+
+/** An UNKNOWN element of m.py in `scope` over a..b (decision 95's form). */
+const unknown = (scope: string, a: At, b: At) => ({
+  label: 'UNKNOWN',
+  id: id('UNKNOWN', scope),
+  file: 'm.py',
+  revision_id: REV,
+  tier: 'structural',
+  range: range(a, b),
+  properties: { reason: 'syntax-error', status: 'ready' },
+});
+
+describe("a declaration's reported syntax errors (controller decision 215)", () => {
+  // class K ( HM HE ): { x (KFE), m (KME) }; def g(p) (GE1 GE2): { def inner (GNE) }; v, w (VE); R.
+  // HM and GE2 are zero-width MISSING stand-ins (not ERROR-typed). Depths: K, g, v and R 1; K's header
+  // errors and body children 2, their errors 3; g's errors and inner 2; v's error 2.
+  const HM = n('identifier', [0, 8], [0, 8]);
+  const HE = n('ERROR', [0, 10], [0, 11]);
+  const KFE = n('ERROR', [1, 8], [1, 9]);
+  const KF = n('expression_statement', [1, 4], [1, 10], [KFE]);
+  const KME = n('ERROR', [2, 6], [2, 7]);
+  const KM = n('function_definition', [2, 4], [2, 12], [KME]);
+  const KB = n('block', [1, 4], [2, 12], [KF, KM]);
+  const K = n('class_definition', [0, 0], [2, 12], [HM, HE, KB]);
+  const P = n('identifier', [3, 6], [3, 7]);
+  const GE1 = n('ERROR', [3, 8], [3, 10]);
+  const GE2 = n('identifier', [3, 11], [3, 11]);
+  const GNE = n('ERROR', [4, 14], [4, 16]);
+  const GN = n('function_definition', [4, 4], [4, 20], [GNE]);
+  const GB = n('block', [4, 4], [4, 20], [GN]);
+  const G = n('function_definition', [3, 0], [4, 20], [P, GE1, GE2, GB]);
+  const VE = n('ERROR', [5, 5], [5, 6]);
+  const V = n('expression_statement', [5, 0], [5, 9], [VE]);
+  const R = n('ERROR', [6, 0], [6, 1]);
+  const ROOT = n('module', [0, 0], [7, 0], [K, G, V, R]);
+  const run = (budget?: ExtractRequest['budget']) => {
+    const { adapter, calls } = scripted(
+      new Map<SyntaxNode, DeclarationInfo>([
+        [K, typeDecl('K', KB, { headerErrors: [HM, HE] })],
+        [KF, member('x', { syntaxErrors: [KFE] })],
+        [KM, method('m', { syntaxErrors: [KME] })],
+        [G, method('g', { params: [param('p', P)], syntaxErrors: [GE1, GE2], body: GB })],
+        [GN, method('inner', { syntaxErrors: [GNE] })],
+        [V, member('v', { moreNames: ['w'], syntaxErrors: [VE] })],
+      ]),
+    );
+    return { outcome: extractFile(req(ROOT, budget ? { budget } : {}), adapter), calls };
+  };
+
+  it('each is one UNKNOWN in place: header in the class, a METHOD or MEMBER in its container', () => {
+    const file = ok(run().outcome);
+    expect(file.nodes.map((x) => x.id)).toEqual([
+      MOD,
+      id('TYPE_DECL', 'K'),
+      id('UNKNOWN', 'K:0'),
+      id('UNKNOWN', 'K:1'),
+      id('MEMBER', 'K.x'),
+      id('UNKNOWN', 'K:2'),
+      id('METHOD', 'K.m'),
+      id('UNKNOWN', 'K:3'),
+      id('METHOD', 'g'),
+      id('PARAM', 'g.p'),
+      id('UNKNOWN', '$root:0'),
+      id('UNKNOWN', '$root:1'),
+      id('METHOD', 'g.inner'),
+      id('MEMBER', 'v'),
+      id('MEMBER', 'w'),
+      id('UNKNOWN', '$root:2'),
+      id('UNKNOWN', '$root:3'),
+    ]);
+    expect(file.nodes.filter((x) => x.label === 'UNKNOWN')).toStrictEqual([
+      unknown('K:0', [0, 8], [0, 8]),
+      unknown('K:1', [0, 10], [0, 11]),
+      unknown('K:2', [1, 8], [1, 9]),
+      unknown('K:3', [2, 6], [2, 7]),
+      unknown('$root:0', [3, 8], [3, 10]),
+      unknown('$root:1', [3, 11], [3, 11]),
+      unknown('$root:2', [5, 5], [5, 6]),
+      unknown('$root:3', [6, 0], [6, 1]),
+    ]);
+  });
+
+  it('never classifies one, never gives one an edge, and visits each one deeper', () => {
+    const { outcome, calls } = run();
+    const file = ok(outcome);
+    expect(calls.map(([node]) => node)).toEqual([K, KF, KM, G, GN, V]);
+    const keys = new Set(file.edges.flatMap((e) => [e.from.key, e.to.key]));
+    expect(file.nodes.filter((x) => x.label === 'UNKNOWN' && keys.has(x.id))).toEqual([]);
+    // the root, K, its 2 header errors, x and its error, m and its error, g and its 2 errors,
+    // inner, v and its error, R
+    expect(file.stats.astNodesVisited).toBe(15);
+  });
+
+  // Review round 2: a syntax error the declaration's node does not hold, so only a wrong walk could
+  // hand it to Pass B (which would ask classifyExpression about it).
+  it('never hands one to Pass B', () => {
+    const M2 = n('identifier', [0, 6], [0, 6]);
+    const V2 = n('expression_statement', [0, 0], [0, 9]);
+    const M3 = n('identifier', [1, 8], [1, 8]);
+    const K2B = n('block', [2, 4], [2, 9]);
+    const K2 = n('class_definition', [1, 0], [2, 9], [K2B]);
+    const { adapter } = scripted(
+      new Map<SyntaxNode, DeclarationInfo>([
+        [V2, member('v', { syntaxErrors: [M2] })],
+        [K2, typeDecl('K', K2B, { headerErrors: [M3] })],
+      ]),
+    );
+    const asked: SyntaxNode[] = [];
+    const recording: LanguageAdapter = {
+      ...adapter,
+      classifyExpression: (node) => {
+        asked.push(node);
+        return undefined;
+      },
+    };
+    const file = ok(extractFile(req(n('module', [0, 0], [3, 0], [V2, K2])), recording));
+    expect(file.nodes.map((x) => x.id)).toEqual([
+      MOD,
+      id('MEMBER', 'v'),
+      id('UNKNOWN', '$root:0'),
+      id('TYPE_DECL', 'K'),
+      id('UNKNOWN', 'K:0'),
+    ]);
+    expect(asked.filter((x) => x === M2 || x === M3)).toEqual([]);
+  });
+
+  // Post-implementation (sabotage #17): a METHOD's syntax error is one deeper than the METHOD too.
+  it("a METHOD's syntax error is visited one deeper than the METHOD, under maxDepth", () => {
+    const DE = n('ERROR', [0, 6], [0, 8]);
+    const DM = n('function_definition', [0, 0], [0, 12], [DE]);
+    const { adapter } = scripted(new Map([[DM, method('d', { syntaxErrors: [DE] })]]));
+    const root = n('module', [0, 0], [1, 0], [DM]);
+    const outcome = extractFile(req(root, { budget: { maxDepth: 1 } }), adapter);
+    if (outcome.kind !== 'truncated') throw new Error('expected truncated');
+    expect([
+      outcome.truncation.droppedAtNodeType,
+      outcome.truncation.droppedRange,
+      outcome.file.nodes.map((x) => x.id),
+    ]).toEqual(['ERROR', range([0, 6], [0, 8]), [MOD, id('METHOD', 'd')]]);
+  });
+
+  it('a syntax error is visited under maxDepth and against maxNodes, before its UNKNOWN', () => {
+    const deep = run({ maxDepth: 2 }).outcome;
+    const many = run({ maxNodes: 10 }).outcome;
+    if (deep.kind !== 'truncated' || many.kind !== 'truncated')
+      throw new Error('expected truncated');
+    expect([deep.truncation.droppedAtNodeType, deep.truncation.droppedRange]).toEqual([
+      'ERROR',
+      range([1, 8], [1, 9]),
+    ]);
+    expect(deep.file.nodes.map((x) => x.id).at(-1)).toBe(id('MEMBER', 'K.x'));
+    expect([many.truncation.droppedAtNodeType, many.truncation.droppedRange]).toEqual([
+      'identifier',
+      range([3, 11], [3, 11]),
+    ]);
+    expect(many.file.nodes.map((x) => x.id).slice(-3)).toEqual([
+      id('METHOD', 'g'),
+      id('PARAM', 'g.p'),
+      id('UNKNOWN', '$root:0'),
     ]);
   });
 });

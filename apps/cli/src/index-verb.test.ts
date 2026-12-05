@@ -183,6 +183,26 @@ describe('cpg index --dry-run wiring', () => {
     ]);
   });
 
+  // Round two (L2d, controller decision 256; found in self-review): --dry-run builds its engine without
+  // engineConfigOf, yet still extracts every file, so it gets the resolved tier set, not only the
+  // default one: its report counts what an index with the same configuration would write.
+  it('a file turning the statement tier off: the engine gets tiers cfg false', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-cli-index-'));
+    roots.push(root);
+    await mkdir(join(root, '.git'));
+    await writeFile(join(root, 'cpg.config.yaml'), 'version: 1\ntiers:\n  cfg: false\n');
+    const configs: EngineConfig[] = [];
+    const r = await cli(['index', '--dry-run', root], fakeEngine().engine, { configs });
+    expect(r.code).toBe(EXIT.OK);
+    expect(configs).toEqual([
+      {
+        version: '9.8.7',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+        tiers: { cfg: false },
+      },
+    ]);
+  });
+
   it("hands the engine run()'s own signal", async () => {
     const f = fakeEngine();
     const controller = new AbortController();
@@ -313,6 +333,37 @@ async function plainWorkspace(): Promise<string> {
 
 const HEADLESS = { inspect: false, store: 'memory', vscode: false };
 
+// Controller decision 257 (b) (sprint 89p; C-CLI and C-PARSE amendments): a parser that cannot load
+// is a warning-bearing index. cpg index exits 0 (3 is verify's, doctor's and analyze's), with the
+// warning, cpg doctor's remedy at its end, on stderr in both formats and in --format json's
+// body.warnings. An empty runtimeDir is a folder with no addon: nothing on disk moves. The loader's
+// message runs over several lines (its require stack), so the pattern spans them.
+const NO_ADDON_WARNING =
+  /^code tier: 1 python file at the FILE tier only \(runtime-unavailable\): b\.py: [\s\S]+; remedy: reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only$/;
+
+describe('cpg index with a parser that cannot load (decision 257)', () => {
+  it('exits 0 and says it: the warning with the remedy on stderr, and in json body.warnings', async () => {
+    const root = await plainWorkspace();
+    const empty = await mkdtemp(join(tmpdir(), 'cpg-cli-no-addon-'));
+    roots.push(empty);
+    const noAddon = (config: EngineConfig): CpgEngine =>
+      createEngine({ ...config, runtimeDir: empty });
+
+    const text = await cli(['index', root], noAddon);
+    expect(text.code).toBe(EXIT.OK);
+    const said = text.stderr.filter((line) => line.startsWith('cpg: warning: '));
+    expect(said).toHaveLength(1);
+    expect(said[0]?.slice('cpg: warning: '.length)).toMatch(NO_ADDON_WARNING);
+
+    const json = await cli(['index', '--format', 'json', root], noAddon);
+    expect(json.code).toBe(EXIT.OK);
+    expect(JSON.parse(json.stdout[0] ?? '')).toMatchObject({
+      body: { warnings: [expect.stringMatching(NO_ADDON_WARNING)] },
+    });
+    expect(json.stderr.filter((line) => line.startsWith('cpg: warning: '))).toEqual(said);
+  });
+});
+
 describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () => {
   it('the real engine writes its memory store: one document, consumers [memory], target null', async () => {
     // Sprint 84 (controller ruling): a.txt in place of a.ts, so a.ts's replace-file is not written and
@@ -339,7 +390,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       },
     });
     expect(r.stderr.at(-1)).toMatch(/^cpg: indexed in \d+ ms; consumers: memory$/);
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
   });
 
   it('text format says dryRun=false', async () => {
@@ -370,7 +421,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
     expect(f.requests).toHaveLength(1);
     expect(f.requests[0]?.session).toBe(f.opened[0]?.session);
     expect(f.requests[0]?.resumeFrom).toBeNull();
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
   });
 
   it('the engine is built with the resolved switches: flags over the file, per switch', async () => {
@@ -382,7 +433,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       configs,
     });
     expect(r.code).toBe(EXIT.OK);
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
   });
 
   it('--dry-run under switches that are not built still runs, and reaches no consumer', async () => {
@@ -410,6 +461,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       expect(configs).toEqual([
         {
           version: '9.8.7',
+          tiers: { cfg: true },
           consumers: { ...HEADLESS, store: 'falkor' },
           store: { mode: 'remote', queryTimeoutMs: 30000 },
         },
@@ -545,7 +597,7 @@ describe('cpg index without --dry-run: round two', () => {
     const configs: EngineConfig[] = [];
     const r = await cli(['index', '--store', 'memory', root], f.engine, { configs });
     expect(r.code).toBe(EXIT.OK);
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
     expect(f.log).toEqual(['connect', 'index', 'close']);
   });
 

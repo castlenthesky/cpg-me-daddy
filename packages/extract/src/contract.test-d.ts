@@ -55,11 +55,31 @@ declare const node: NodeElement;
 declare const file: ExtractedFile;
 
 describe('I8: no SYMBOL/FILE/DIRECTORY/COMMUNITY/TAG/META_DATA in nodes', () => {
-  it('FileOwnedLabel is exactly the eight file-owned labels', () => {
+  // L2c (decision 231): decision 225's guard is lifted on purpose for exactly the statement tier's labels.
+  it('FileOwnedLabel is exactly the twelve file-owned labels, the statement tier included', () => {
     expectTypeOf<FileOwnedLabel>().toEqualTypeOf<
-      'MODULE' | 'TYPE_DECL' | 'METHOD' | 'PARAM' | 'MEMBER' | 'CALL' | 'IMPORT' | 'UNKNOWN'
+      | 'MODULE'
+      | 'TYPE_DECL'
+      | 'METHOD'
+      | 'PARAM'
+      | 'MEMBER'
+      | 'CALL'
+      | 'IMPORT'
+      | 'UNKNOWN'
+      | 'STATEMENT'
+      | 'CONTROL_STRUCTURE'
+      | 'RETURN'
+      | 'METHOD_RETURN'
     >();
     expectTypeOf<NodeElement['label']>().toEqualTypeOf<FileOwnedLabel>();
+  });
+
+  it('an edge element is never a dominator edge (owner decision 229a: computed, not stored)', () => {
+    // @ts-expect-error DOMINATE is no edge type
+    assertType<EdgeElement['type']>('DOMINATE');
+    // @ts-expect-error POST_DOMINATE is no edge type
+    assertType<EdgeElement['type']>('POST_DOMINATE');
+    assertType<EdgeElement['type']>('CFG');
   });
 
   it('a node element naming another label does not compile', () => {
@@ -78,7 +98,7 @@ describe('I8: no SYMBOL/FILE/DIRECTORY/COMMUNITY/TAG/META_DATA in nodes', () => 
   });
 });
 
-describe('I13: the CoverageManifest is total over 14 labels and 15 edge types', () => {
+describe('I13: the CoverageManifest is total over 18 labels and 19 edge types', () => {
   it('its records are keyed by every label and every edge type', () => {
     expectTypeOf<keyof CoverageManifest['nodes']>().toEqualTypeOf<NodeLabel>();
     expectTypeOf<keyof CoverageManifest['edges']>().toEqualTypeOf<EdgeType>();
@@ -152,6 +172,13 @@ describe('the extractor and its outcomes', () => {
     expectTypeOf<NonNullable<ExtractRequest['tiers']>['expression']>().toEqualTypeOf<
       boolean | undefined
     >();
+    // L2c (decision 231): the statement tier's switch; absent means on, inside the extractor.
+    expectTypeOf<NonNullable<ExtractRequest['tiers']>['cfg']>().toEqualTypeOf<
+      boolean | undefined
+    >();
+    expectTypeOf<keyof NonNullable<ExtractRequest['tiers']>>().toEqualTypeOf<
+      'expression' | 'cfg'
+    >();
     assertType<ExtractRequest['budget']>({});
     assertType<ExtractRequest['budget']>(undefined);
     assertType<ExtractRequest['tiers']>({});
@@ -160,7 +187,7 @@ describe('the extractor and its outcomes', () => {
 
   it('elements carry their tier, endpoints and the file-level digests', () => {
     expectTypeOf<NodeElement['tier']>().toEqualTypeOf<Tier>();
-    expectTypeOf<Tier>().toEqualTypeOf<'structural' | 'expression'>();
+    expectTypeOf<Tier>().toEqualTypeOf<'structural' | 'cfg' | 'expression'>();
     expectTypeOf<ExtractedFile['edges']>().toEqualTypeOf<readonly EdgeElement[]>();
     expectTypeOf<EdgeElement['type']>().toEqualTypeOf<EdgeType>();
     expectTypeOf<EdgeElement['from']>().toEqualTypeOf<EndpointRef>();
@@ -202,6 +229,8 @@ describe('the extractor and its outcomes', () => {
     expectTypeOf<RefSite['boundLocally']>().toEqualTypeOf<true | undefined>();
     // Decision 166 (U6c.2d part F): an import site an `except ImportError` handler makes.
     expectTypeOf<RefSite['importFallback']>().toEqualTypeOf<true | undefined>();
+    // Decision 278 (sprint 89d).
+    expectTypeOf<RefSite['aliased']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<ExtractedFile['symbols']>().toEqualTypeOf<readonly SymbolElement[]>();
   });
 });
@@ -262,6 +291,20 @@ describe('the language adapter', () => {
     expectTypeOf<Extract<DeclarationInfo, { declares: 'MEMBER' }>['moreNames']>().toEqualTypeOf<
       readonly string[] | undefined
     >();
+    // Decision 224(c) (sprint 88a2): names a METHOD binds outside its body, for the REACHING_DEF
+    // shadow set; a reassignable (let or var) MEMBER, no REACHING_DEF source. Decision 234: Pass B
+    // reads boundLocally by a site's first name part.
+    expectTypeOf<
+      Extract<DeclarationInfo, { declares: 'METHOD' }>['bindsOutsideBody']
+    >().toEqualTypeOf<readonly string[] | undefined>();
+    expectTypeOf<Extract<DeclarationInfo, { declares: 'MEMBER' }>['reassignable']>().toEqualTypeOf<
+      true | undefined
+    >();
+    expectTypeOf<LanguageAdapter['boundLocallyByFirstPart']>().toEqualTypeOf<true | undefined>();
+    // Decision 278 (sprint 89d): Python's dotted-site checker, built once per file.
+    expectTypeOf<LanguageAdapter['dottedFirstPartBound']>().toEqualTypeOf<
+      ((root: SyntaxNode) => (node: SyntaxNode, name: string) => boolean) | undefined
+    >();
     expectTypeOf<FunctionScope>().toEqualTypeOf<{
       readonly bound: readonly string[];
       readonly imported: readonly string[];
@@ -269,6 +312,10 @@ describe('the language adapter', () => {
     }>();
     expectTypeOf<
       Extract<DeclarationInfo, { declares: 'TYPE_DECL' }>['headerErrors']
+    >().toEqualTypeOf<readonly SyntaxNode[] | undefined>();
+    // Controller decision 215: a damaged METHOD's or MEMBER's syntax errors, each one UNKNOWN.
+    expectTypeOf<
+      Extract<DeclarationInfo, { declares: 'METHOD' | 'MEMBER' }>['syntaxErrors']
     >().toEqualTypeOf<readonly SyntaxNode[] | undefined>();
     // Decision 126: a class's positional dotted-name bases, each a base ref site at its last segment.
     expectTypeOf<Extract<DeclarationInfo, { declares: 'TYPE_DECL' }>['bases']>().toEqualTypeOf<
@@ -302,6 +349,8 @@ describe('the language adapter', () => {
       readonly nameParts: readonly string[];
       readonly binding: NonNullable<RefSite['importBinding']>;
       readonly exported: boolean;
+      // Decision 278 (sprint 89d): a whole-module import written with `as`.
+      readonly aliased?: true;
     }>();
   });
 

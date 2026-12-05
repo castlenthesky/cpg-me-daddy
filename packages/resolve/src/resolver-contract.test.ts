@@ -18,17 +18,145 @@ import {
   suiteFixture,
   verifyResolverContract,
   type MakeResolver,
+  type ResolverFixture,
 } from '../test/resolver-contract';
 import { ChainResolver } from './chain';
-import type { Resolution } from './contract';
+import type { DefinitionLookup, ImportBindingRef, RefSite, Resolution } from './contract';
 import { NullResolver } from './null';
 import { PythonPathResolver } from './python-path';
+import { TsPathResolver } from './ts-path';
 
 const CONFORMING: readonly (readonly [string, MakeResolver])[] = [
   ['null', () => new NullResolver()],
   ['python-path', () => new PythonPathResolver()],
   ['python-path with sourceRoots', () => new PythonPathResolver({ sourceRoots: [wsPath('lib')] })],
+  ['ts-path', () => new TsPathResolver()],
 ];
+
+const pyTsNull: MakeResolver = () =>
+  new ChainResolver([new PythonPathResolver(), new TsPathResolver(), new NullResolver()]);
+
+// ── A TypeScript fixture (controller decision 205): m.ts imports from util.ts, which exports
+// helper. Its import sites are all relative, so ts-path looks at every one (INV-14 applies: .ts
+// is a declared extension). A bare or non-code specifier is outside ts-path's scope (decisions
+// 205(b), 206.2) and is answered in the chain test below, not here. ──
+
+const TS_FILE = wsPath('m.ts');
+const TS_UTIL = wsPath('util.ts');
+const TS_HELPER = '`util.ts`/helper().';
+
+const named = (module: string, imported: string) => ({
+  module,
+  relativeDepth: 0,
+  imported,
+  local: imported,
+});
+
+/**
+ * m.ts's module-level bindings, in source order: `import { helper }`, `{ x } from './gone'`,
+ * `export *`, `import * as u`, `{ missing }` (sprint 88b: the lookup now agrees with m.ts's import
+ * sites, as createDefinitionLookup's does, so its calls bind through them).
+ */
+const TS_BINDINGS: readonly ImportBindingRef[] = [
+  named('./util', 'helper'),
+  named('./gone', 'x'),
+  { module: './util', relativeDepth: 0, imported: '*', local: '*', reexport: true },
+  { module: './util', relativeDepth: 0, local: 'u' },
+  named('./util', 'missing'),
+];
+
+const TS_DEFINITIONS: DefinitionLookup = {
+  symbolAt: () => undefined,
+  symbolNamed: (file, name) => (file === TS_UTIL && name === 'helper' ? TS_HELPER : undefined),
+  hasSymbol: (fqn) => ['`m.ts`/', '`util.ts`/', TS_HELPER].includes(fqn),
+  isIndexed: (file) => file === TS_FILE || file === TS_UTIL,
+  importBindings: (file) => (file === TS_FILE ? TS_BINDINGS : []),
+  dunderAll: () => undefined,
+  moduleExports: (file) => {
+    if (file === TS_UTIL) return { entries: [{ name: 'helper', local: 'helper' }], complete: true };
+    return file === TS_FILE ? { entries: [], complete: true } : undefined;
+  },
+  definerExported: (file, name) => (file === TS_UTIL && name === 'helper' ? true : undefined),
+  symbolsNamed: (file, name) => (file === TS_UTIL && name === 'helper' ? [TS_HELPER] : []),
+};
+
+function tsImport(row: number, binding: ImportBindingRef): RefSite {
+  const nodeId = `file:m.ts:IMPORT:$root:${String(row)}`;
+  return {
+    id: `${nodeId}#0`,
+    nodeId,
+    filePath: TS_FILE,
+    kind: 'import',
+    scope: '$root',
+    position: { row, column: 9 },
+    nameParts: [binding.imported ?? binding.module],
+    importBinding: binding,
+  };
+}
+
+const TS_CALL: RefSite = {
+  id: 'file:m.ts:CALL:main:0',
+  nodeId: 'file:m.ts:CALL:main:0',
+  filePath: TS_FILE,
+  kind: 'call',
+  scope: 'file:m.ts:METHOD:main',
+  position: { row: 7, column: 2 },
+  nameParts: ['helper'],
+};
+
+/** Sprint 88b (decision 233): `u.helper()`, its receiver `u`, and `class K extends helper`. */
+const TS_NS_CALL: RefSite = {
+  ...TS_CALL,
+  id: 'file:m.ts:CALL:main:1',
+  nodeId: 'file:m.ts:CALL:main:1',
+  position: { row: 8, column: 4 },
+  nameParts: ['u', 'helper'],
+};
+const TS_RECEIVER: RefSite = {
+  ...TS_NS_CALL,
+  id: 'file:m.ts:CALL:main:1#recv',
+  kind: 'receiver',
+  position: { row: 8, column: 2 },
+  nameParts: ['u'],
+};
+const TS_BASE: RefSite = {
+  id: 'file:m.ts:TYPE_DECL:K#base0',
+  nodeId: 'file:m.ts:TYPE_DECL:K',
+  filePath: TS_FILE,
+  kind: 'base',
+  scope: '$root',
+  position: { row: 10, column: 16 },
+  nameParts: ['helper'],
+};
+
+/** m.ts's import sites (TS_BINDINGS), a call, a namespace call, its receiver, a base. */
+const TS_REFS: readonly RefSite[] = [
+  ...TS_BINDINGS.map((binding, row) => tsImport(row, binding)),
+  TS_CALL,
+  TS_NS_CALL,
+  TS_RECEIVER,
+  TS_BASE,
+];
+
+const tsFixture = (): ResolverFixture => ({
+  workspace: { rootPath: '/ws', definitions: TS_DEFINITIONS },
+  filePath: TS_FILE,
+  localSymbols: new Set(['`m.ts`/', '`util.ts`/', TS_HELPER]),
+  refs: TS_REFS,
+});
+
+const withModule = (r: Resolution): string => `${line(r)} ${r.module ?? '-'}`;
+
+// Controller decision 210 (sprint 86c): INV-14 is per site. A bare specifier is outside ts-path's
+// scope by its form, so declining it (`no-resolver`) is not looking; the fixture declares it so.
+const TS_BARE = tsImport(5, named('react', 'useState'));
+const tsBareFixture = (): ResolverFixture => ({
+  ...tsFixture(),
+  refs: [...TS_REFS, TS_BARE],
+  outOfScope: new Set([TS_BARE.id]),
+});
+const INV_14 = RESOLVER_CASES.find((c) => c.id === 'INV-14');
+const tsPath: MakeResolver = () => new TsPathResolver();
 
 const pyThenNull: MakeResolver = () =>
   new ChainResolver([new PythonPathResolver(), new NullResolver()]);
@@ -39,6 +167,118 @@ const line = (r: Resolution): string =>
 describe('verifyResolverContract: the real resolvers conform', () => {
   it.each(CONFORMING)('%s', async (name, make) => {
     expect(await verifyResolverContract(name, make)).toEqual([]);
+  });
+
+  it('ts-path on a TypeScript file conforms on every case, INV-14 included', async () => {
+    expect(
+      await verifyResolverContract('ts-path (m.ts)', () => new TsPathResolver(), tsFixture()),
+    ).toEqual([]);
+  });
+
+  it('ts-path conforms beside a bare specifier the fixture declares out of scope (decision 210)', async () => {
+    expect(
+      await verifyResolverContract(
+        'ts-path (m.ts, bare)',
+        () => new TsPathResolver(),
+        tsBareFixture(),
+      ),
+    ).toEqual([]);
+  });
+
+  it('INV-14 passes over only the sites declared out of scope, by id', async () => {
+    if (INV_14 === undefined) throw new Error('no INV-14 case');
+    const flagged = [`INV-14: ${TS_BARE.id} (import) answered no-resolver`];
+    const { outOfScope: _declared, ...undeclared } = tsBareFixture();
+    expect(await runResolverCase(INV_14, tsPath, undeclared)).toEqual(flagged);
+    const other = { ...tsBareFixture(), outOfScope: new Set([TS_REFS[0]?.id ?? '']) };
+    expect(await runResolverCase(INV_14, tsPath, other)).toEqual(flagged);
+    expect(await runResolverCase(INV_14, tsPath, tsBareFixture())).toEqual([]);
+  });
+
+  it('ts-path answers the TypeScript fixture as ts-path.ts says (the cases are not vacuous)', async () => {
+    const f = tsFixture();
+    const resolver = new TsPathResolver();
+    await resolver.open(f.workspace);
+    const { resolutions } = await resolver.resolve(f.filePath, f.refs);
+    expect(resolutions.map(withModule)).toEqual([
+      `resolved - ${TS_HELPER} util.ts 0.6 -`,
+      'unresolved module-not-found - - 0 -',
+      'unresolved wildcard - - 0 util.ts',
+      'unresolved module-binding - - 0 util.ts',
+      'unresolved name-not-exported - - 0 util.ts',
+      // Reworked in sprint 88b's RED (REFERENCE, decision 233): the call through `import { helper }`
+      // and `u.helper()` through `import * as u` resolve, 0.8; a receiver is never looked at; a base
+      // naming a function (`helper().`, no `#`) is receiver-unknown.
+      `resolved - ${TS_HELPER} util.ts 0.8 -`,
+      `resolved - ${TS_HELPER} util.ts 0.8 -`,
+      'unresolved no-resolver - - 0 -',
+      'unresolved receiver-unknown - - 0 -',
+    ]);
+  });
+
+  // Decision 205: the shipped chain. ts-path answers a .py file `no-resolver` (it never looked), so
+  // every python-path answer stands, exactly as in chain(python-path > null) above.
+  it('chain(python-path > ts-path > null) keeps every python-path answer on a .py file', async () => {
+    const f = suiteFixture();
+    const chain = pyTsNull();
+    await chain.open(f.workspace);
+    const { resolutions } = await chain.resolve(f.filePath, f.refs);
+    expect(resolutions.map((r) => `${r.status} ${r.reason ?? '-'} ${r.resolvedBy}`)).toEqual([
+      'resolved - python-path',
+      'unresolved module-not-found python-path',
+      'unresolved wildcard python-path',
+      'resolved - python-path',
+      'external builtin python-path',
+      'unresolved receiver-unknown python-path',
+      'unresolved receiver-unknown python-path',
+      'unresolved receiver-unknown python-path',
+      'unresolved no-definition python-path',
+      'resolved - python-path',
+      'resolved - python-path',
+    ]);
+    expect(await verifyResolverContract('chain(python-path > ts-path > null)', pyTsNull)).toEqual(
+      [],
+    );
+  });
+
+  // Decision 205: python-path's `no-resolver` for a .ts file lets ts-path's answers stand; a site
+  // ts-path declines (a call, a bare or non-code specifier) keeps the first `no-resolver`.
+  it('chain(python-path > ts-path > null) on a .ts file: ts-path answers every relative import', async () => {
+    const f = tsFixture();
+    const refs = [
+      ...f.refs,
+      tsImport(5, named('react', 'useState')),
+      tsImport(6, { module: './defaults.json', relativeDepth: 0, imported: 'default', local: 'd' }),
+    ];
+    const chain = pyTsNull();
+    await chain.open(f.workspace);
+    const { resolutions } = await chain.resolve(f.filePath, refs);
+    expect(
+      resolutions.map((r) => `${r.status} ${r.reason ?? '-'} ${r.resolvedBy} ${r.module ?? '-'}`),
+    ).toEqual([
+      'resolved - ts-path -',
+      'unresolved module-not-found ts-path -',
+      'unresolved wildcard ts-path util.ts',
+      'unresolved module-binding ts-path util.ts',
+      'unresolved name-not-exported ts-path util.ts',
+      // Reworked in sprint 88b's RED: ts-path answers the calls and the base; the receiver keeps the
+      // first `no-resolver` (no link looks at it), as do the bare and the non-code specifier.
+      'resolved - ts-path -',
+      'resolved - ts-path -',
+      'unresolved no-resolver python-path -',
+      'unresolved receiver-unknown ts-path -',
+      'unresolved no-resolver python-path -',
+      'unresolved no-resolver python-path -',
+    ]);
+    // Sprint 88b: ts-path now looks at the calls and bases the chain declares for .ts files, so the
+    // chain conforms there too (the bare specifier is out of scope, decision 210).
+    expect(
+      await verifyResolverContract(
+        'chain(python-path > ts-path > null) (m.ts, bare)',
+        pyTsNull,
+        tsBareFixture(),
+      ),
+    ).toEqual([]);
   });
 
   it('chain(python-path > null) conforms on every case, INV-14 included', async () => {

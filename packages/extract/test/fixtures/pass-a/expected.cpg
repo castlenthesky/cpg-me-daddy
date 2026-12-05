@@ -123,3 +123,47 @@ DEFINES file:broken.py:METHOD:C.m -> `broken.py`/C#m().
 
 [resolution]
 CALLS file:decl.py:CALL:$root:2 -> site:python-stdlib`property(). status=external
+
+[cfg]
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+METHOD_RETURN file:broken.py:METHOD_RETURN:C.m range=6:4-7:12
+STATEMENT file:broken.py:STATEMENT:C.m:0 statement_type=pass range=7:8-7:12
+CONTAINS file:broken.py:METHOD:C.m -> file:broken.py:METHOD_RETURN:C.m
+CONTAINS file:broken.py:METHOD:C.m -> file:broken.py:STATEMENT:C.m:0
+CFG file:broken.py:METHOD:C.m -> file:broken.py:STATEMENT:C.m:0 kind=next
+CFG file:broken.py:STATEMENT:C.m:0 -> file:broken.py:METHOD_RETURN:C.m kind=next
+METHOD_RETURN file:decl.py:METHOD_RETURN:greet range=7:0-17:15
+STATEMENT file:decl.py:STATEMENT:greet:0 statement_type=def range=14:4-15:12
+RETURN file:decl.py:RETURN:greet:0 range=17:4-17:15
+CONTAINS file:decl.py:METHOD:greet -> file:decl.py:METHOD_RETURN:greet
+CONTAINS file:decl.py:METHOD:greet -> file:decl.py:STATEMENT:greet:0
+CONTAINS file:decl.py:METHOD:greet -> file:decl.py:RETURN:greet:0
+CFG file:decl.py:METHOD:greet -> file:decl.py:STATEMENT:greet:0 kind=next
+CFG file:decl.py:STATEMENT:greet:0 -> file:decl.py:RETURN:greet:0 kind=next
+CFG file:decl.py:RETURN:greet:0 -> file:decl.py:METHOD_RETURN:greet kind=next
+METHOD_RETURN file:decl.py:METHOD_RETURN:fetch range=20:0-21:8
+STATEMENT file:decl.py:STATEMENT:fetch:0 statement_type=pass range=21:4-21:8
+CONTAINS file:decl.py:METHOD:fetch -> file:decl.py:METHOD_RETURN:fetch
+CONTAINS file:decl.py:METHOD:fetch -> file:decl.py:STATEMENT:fetch:0
+CFG file:decl.py:METHOD:fetch -> file:decl.py:STATEMENT:fetch:0 kind=next
+CFG file:decl.py:STATEMENT:fetch:0 -> file:decl.py:METHOD_RETURN:fetch kind=next
+METHOD_RETURN file:decl.py:METHOD_RETURN:Greeter.__init__ range=31:4-32:24
+STATEMENT file:decl.py:STATEMENT:Greeter.__init__:0 statement_type=assignment range=32:8-32:24
+CONTAINS file:decl.py:METHOD:Greeter.__init__ -> file:decl.py:METHOD_RETURN:Greeter.__init__
+CONTAINS file:decl.py:METHOD:Greeter.__init__ -> file:decl.py:STATEMENT:Greeter.__init__:0
+CFG file:decl.py:METHOD:Greeter.__init__ -> file:decl.py:STATEMENT:Greeter.__init__:0 kind=next
+CFG file:decl.py:STATEMENT:Greeter.__init__:0 -> file:decl.py:METHOD_RETURN:Greeter.__init__ kind=next
+METHOD_RETURN file:decl.py:METHOD_RETURN:Greeter.label range=34:4-36:24
+RETURN file:decl.py:RETURN:Greeter.label:0 range=36:8-36:24
+CONTAINS file:decl.py:METHOD:Greeter.label -> file:decl.py:METHOD_RETURN:Greeter.label
+CONTAINS file:decl.py:METHOD:Greeter.label -> file:decl.py:RETURN:Greeter.label:0
+CFG file:decl.py:METHOD:Greeter.label -> file:decl.py:RETURN:Greeter.label:0 kind=next
+CFG file:decl.py:RETURN:Greeter.label:0 -> file:decl.py:METHOD_RETURN:Greeter.label kind=next
+# The setter repeats Greeter.label: its METHOD_RETURN takes the METHOD's ordinal, its STATEMENT the scope's next.
+METHOD_RETURN file:decl.py:METHOD_RETURN:Greeter.label:1 range=38:4-40:25
+STATEMENT file:decl.py:STATEMENT:Greeter.label:0 statement_type=assignment range=40:8-40:25
+CONTAINS file:decl.py:METHOD:Greeter.label:1 -> file:decl.py:METHOD_RETURN:Greeter.label:1
+CONTAINS file:decl.py:METHOD:Greeter.label:1 -> file:decl.py:STATEMENT:Greeter.label:0
+CFG file:decl.py:METHOD:Greeter.label:1 -> file:decl.py:STATEMENT:Greeter.label:0 kind=next
+CFG file:decl.py:STATEMENT:Greeter.label:0 -> file:decl.py:METHOD_RETURN:Greeter.label:1 kind=next
+# greet.inner is nested in a METHOD body: Pass B does not walk it, so it has no tier (BMO-159 known gap).

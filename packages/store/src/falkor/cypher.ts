@@ -41,7 +41,7 @@ import { notImplemented } from './not-implemented';
 import type { CypherPlannerOptions } from './types';
 
 const DEFAULT_PLANNER_TIMEOUT_MS = 30_000;
-export const DEFAULT_MAX_ROWS_PER_STATEMENT = 5000;
+export const DEFAULT_MAX_ROWS_PER_STATEMENT = 40_000;
 const DEFAULT_FILESYSTEM_CHUNK_ROWS = 5000;
 export const WHOLE_GRAPH_CONFIRM = 'I_AM_DROPPING_THE_ENTIRE_GRAPH';
 
@@ -196,8 +196,10 @@ function nodeParamRows(spec: NodeLabelSpec, rows: readonly NodeRow[]): unknown[]
 /**
  * One UNWIND clause for an edge group, endpoints matched on their indexed key with the `WITH s, row`
  * barrier between the two MATCHes (INV-22; `carried` variables, e.g. the replace-file's `f` and
- * `_touched`, ride the barrier). Every edge MERGEs on (source, type, target) with a null-pruned
- * `SET r +=`, as MemoryStore merges an edge row (INV-24): rows repeating a triple merge.
+ * `_touched`, ride the barrier). Every edge MERGEs on (source, type, target) and its type's identity
+ * properties (controller decision 250) with a null-pruned `SET r +=`, as MemoryStore merges an
+ * edge row (INV-24): rows repeating the whole identity merge, and a parallel row (another kind or
+ * variable) MERGEs its own edge.
  * The endpoints are OPTIONAL MATCHes on purpose: a missing endpoint binds null and the MERGE fails
  * the whole statement with "Failed to create relationship; endpoint was not found", which FalkorDB
  * rolls back (checked on cpg-test, falkordb v4.20.4) and toStoreError maps to WRITE_SHAPE_VIOLATION,
@@ -206,12 +208,15 @@ function nodeParamRows(spec: NodeLabelSpec, rows: readonly NodeRow[]): unknown[]
  */
 function edgeClause(group: EdgeGroup, param: string, carried: readonly string[] = []): string {
   const { from, to, spec } = group;
+  const names = spec.identityProperties ?? [];
+  const pattern =
+    names.length === 0 ? '' : ` {${names.map((name) => `${name}: row.props.${name}`).join(', ')}}`;
   return (
     `UNWIND $${param} AS row ` +
     `OPTIONAL MATCH (s:${from.matchLabel} {${from.keyProp}: row.from}) ` +
     `WITH ${[...carried, 's', 'row'].join(', ')} ` +
     `OPTIONAL MATCH (t:${to.matchLabel} {${to.keyProp}: row.to}) ` +
-    `MERGE (s)-[r:${spec.type}]->(t) SET r += row.props`
+    `MERGE (s)-[r:${spec.type}${pattern}]->(t) SET r += row.props`
   );
 }
 
@@ -245,11 +250,16 @@ const deleteGuard = (carry = ''): string =>
 /** The resolve edge types decision 138 compares on a same-revision replace-file. */
 const RESOLVE_EDGE_TYPES: readonly string[] = ['CALLS', 'IMPORTS', 'INHERITS_FROM'];
 
-/** The node properties decision 148's resolution carrier compares on file-owned nodes. */
+/** The node properties the resolution carrier (decisions 148, 272, 273) compares on file-owned nodes. */
 const RESOLVE_NODE_PROPERTIES: readonly string[] = [
   'resolution_status',
   'resolution_reason',
   'target_module',
+  'target_symbol',
+  'base_resolution_status',
+  'base_resolution_reason',
+  'base_target_symbol',
+  'base_target_module',
 ];
 
 /** The distinct single-property key names declared across all schema node labels. */
@@ -291,7 +301,11 @@ const RESOLVE_OUTPUT_SAME =
 const REPLACE_OUTCOME =
   'OPTIONAL MATCH (f:FILE {path: $file}) ' +
   `WITH f, f.${FILE_CODE_SEQ} AS _cur, f.${FILE_CODE_SEQ} IS NOT NULL AND f.${FILE_CODE_SEQ} < $seq ` +
-  `AND f.${FILE_CODE_REVISION} = $revision_id AS _cand ${RESOLVE_OUTPUT_SAME} ` +
+  `AND f.${FILE_CODE_REVISION} = $revision_id ` +
+  "AND (coalesce(f.status, '') = 'error') = ($status = 'error') " +
+  "AND coalesce(f.status, '') <> 'stale' " +
+  'AND (f.error_reason = $error_reason OR (f.error_reason IS NULL AND $error_reason IS NULL)) ' +
+  `AS _cand ${RESOLVE_OUTPUT_SAME} ` +
   "WITH f, _cur, CASE WHEN f IS NULL THEN 'no-file' WHEN _cur >= $seq THEN 'stale-seq' " +
   "WHEN _same THEN 'revision-unchanged' ELSE 'applied' END AS outcome " +
   `FOREACH (_x IN CASE WHEN outcome = 'revision-unchanged' THEN [f] ELSE [] END | SET _x.${FILE_CODE_SEQ} = $seq) ` +
@@ -363,6 +377,23 @@ function carrierParams(nodes: readonly NodeRow[]): unknown[] {
   return [...byKey].map(([id, carrier]) => ({ id, ...carrier }));
 }
 
+/** The FILE row of an ERROR replace-file (C-STORE INV-26): label FILE, key the file, status 'error'. */
+function errorRowOf(op: ReplaceFileOp): NodeRow | undefined {
+  return op.nodes.find(
+    (row) =>
+      row.label === 'FILE' &&
+      row.key === op.file &&
+      isPlainRecord(row.properties) &&
+      row.properties['status'] === 'error',
+  );
+}
+
+/** The error row's error_reason when it is a string, else null. */
+function errorReasonOf(row: NodeRow | undefined): string | null {
+  const reason = row?.properties['error_reason'];
+  return typeof reason === 'string' ? reason : null;
+}
+
 /** Parameter bag bound by the outcome head for a replace-file or delete-file op. */
 function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown> {
   return op.kind === 'replace-file'
@@ -372,6 +403,8 @@ function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown
         revision_id: op.revision_id,
         resolveEdges: resolveEdgeParams(op.edges),
         carriers: carrierParams(op.nodes),
+        status: errorRowOf(op) === undefined ? 'ready' : 'error',
+        error_reason: errorReasonOf(errorRowOf(op)),
       }
     : { file: op.file, seq: op.seq };
 }
@@ -386,13 +419,16 @@ function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown
  * One statement, readOnly false (a revision-unchanged answer advances the FILE's code seq,
  * decision 98), carrying `timeoutMs`. It reads the op only into parameters, so it never throws on
  * rows the planner refuses. Parameters: file and seq; for a replace-file also revision_id,
- * resolveEdges and carriers, the values plan() binds for the same op:
+ * resolveEdges, carriers, status and error_reason, the values plan() binds for the same op:
+ * - status: 'error' when the op is an error replace-file (its FILE row names status 'error'), else
+ *   'ready'; error_reason: that row's error_reason when it is a string, else null (INV-26);
  * - resolveEdges: the op's CALLS, IMPORTS and INHERITS_FROM rows merged per (fromKey, type,
  *   toLabel, toKey) in first-seen order, each { i (its index), from, type, label, key, keyProp
  *   (the label's declared key property, null for a label the schema lacks), props (the rows'
  *   properties null-pruned, a later row's value winning) } (decision 138);
  * - carriers: per file-owned row key in first-seen order, the later row winning, { id, and each of
- *   resolution_status, resolution_reason, target_module the row holds non-null }, a row holding
+ *   resolution_status, resolution_reason, target_module, target_symbol, base_resolution_status,
+ *   base_resolution_reason, base_target_symbol, base_target_module the row holds non-null }, a row holding
  *   none left out (decisions 148, 155).
  * It returns ONE row: outcome ('no-file' | 'stale-seq' | 'revision-unchanged' | 'applied'; a
  * delete-file only 'stale-seq' | 'applied'), storedSeq (the code seq it read on the FILE, null
@@ -459,8 +495,27 @@ const REMOVED_ROWS =
   'UNWIND removed AS _r RETURN _r.i AS removal, _r.path AS path, _r.subtree AS subtree, ' +
   '_r.deleted AS deleted ORDER BY removal';
 
-function edgeParamRows(rows: readonly EdgeRow[]): unknown[] {
-  return rows.map((row) => ({ from: row.fromKey, to: row.toKey, props: prune(row.properties) }));
+function edgeParamRows(spec: EdgeTypeSpec, rows: readonly EdgeRow[]): unknown[] {
+  const names = spec.identityProperties ?? [];
+  const held = new Map<string, { from: string; to: string; props: Record<string, unknown> }>();
+  for (const row of rows) {
+    for (const name of names) {
+      if (row.properties[name] === undefined || row.properties[name] === null) {
+        throw storeError(
+          'WRITE_SHAPE_VIOLATION',
+          `edge ${row.fromLabel}(${row.fromKey}) -[${row.type}]-> ${row.toLabel}(${row.toKey}) has no ${name}`,
+        );
+      }
+    }
+    const key = JSON.stringify([row.fromKey, row.toKey, ...names.map((n) => row.properties[n])]);
+    const prior = held.get(key);
+    if (prior === undefined) {
+      held.set(key, { from: row.fromKey, to: row.toKey, props: prune(row.properties) });
+    } else {
+      prior.props = { ...prior.props, ...prune(row.properties) };
+    }
+  }
+  return [...held.values()];
 }
 
 /** Groups edge rows by (type, resolved endpoint shapes); checks tokens and declared endpoints. */
@@ -504,12 +559,15 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
 
 /**
  * The C-STORE WritePlanner over FalkorDB Cypher. Defaults: timeoutMs 30000, maxRowsPerStatement
- * 5000, filesystemChunkRows 5000; a non-positive or non-integer option is a RangeError.
+ * 40000, filesystemChunkRows 5000; a non-positive or non-integer option is a RangeError.
  *
  * - replace-file: EXACTLY one statement (INV-3, decision 200): the outcome head (`REPLACE_OUTCOME`,
  *   reading the FILE, comparing the resolve output via `RESOLVE_OUTPUT_SAME` when code_seq < $seq
  *   and code_revision_id = $revision_id, deciding no-file | stale-seq | revision-unchanged |
- *   applied, and advancing code_seq on revision-unchanged), then inside `APPLY` (only when
+ *   applied, and advancing code_seq on revision-unchanged; revision-unchanged also needs the stored
+ *   FILE's status to be 'error' exactly when the op is an error replace-file and its error_reason to
+ *   equal the row's, absent equal to absent: C-STORE INV-26; and never to be 'stale': decision 264),
+ *   then inside `APPLY` (only when
  *   applied): the seq guard (FILE exists, code_seq < $seq), the SYMBOLs the file's `:CPG` nodes
  *   reach (`_touched`, read before the file scope deletes their edges), planScopeDelete's
  *   file-scope delete and its aggregate barrier (`_touched` rides `collect(DISTINCT _touched)` so a
@@ -522,7 +580,10 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   decision 196; binding the op's SYMBOL keys in row order; linear greatest fixpoint via transient
  *   anchor and algo.BFS, never DETACH), the guard again carrying `removedSymbolIds`,
  *   `sweepScaffoldNodes` and `sweepScaffoldEdges`, then the FILE: code-owned row properties, status
- *   'ready', `version = coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, closed
+ *   'ready', error_reason and stale_reason removed (C-STORE INV-26: for an error replace-file, status
+ *   'error', error_reason the row's or removed, and interface_hash, indexed_at, loc and stale_reason
+ *   removed; stale_reason by decision 264), `version =
+ *   coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, closed
  *   by `TALLY` and `OUTCOME_RETURN` so the statement always returns ONE row: outcome, storedSeq,
  *   written (1 only when applied), removedSymbolIds, sweepScaffoldNodes and sweepScaffoldEdges. A
  *   missing edge endpoint fails the statement (see edgeClause). Rows (nodes + edges) above
@@ -553,11 +614,22 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   between statements a reader can see the earlier removals applied and the later ones or the adds
  *   not yet (U5.1.1: filesystem ops may chunk at 5000 rows).
  * - merge-singleton: `MERGE (m:META_DATA) SET m += $metadata`, metadata pruned.
+ * - mark-stale (C-STORE INV-27, controller decision 264): EXACTLY one statement, `UNWIND $files AS
+ *   _row MATCH (f:FILE {path: _row.file}) WHERE f.<FILE_CODE_REVISION> IS NOT NULL AND
+ *   f.<FILE_CODE_SEQ> < $seq AND f.status IN ['ready', 'stale'] SET f.status = 'stale',
+ *   f.stale_reason = _row.stale_reason, f.<FILE_CODE_SEQ> = $seq RETURN count(f) AS marked`,
+ *   binding `seq` and `files` (one `{ file, stale_reason }` per entry, in op order); FalkorStore's
+ *   receipt takes `marked` as nodesWritten (edgesWritten 0, nodesDeleted 0, statementCount 1,
+ *   applied true). Not destructive (no scope delete). A seq that is not a non-negative safe integer, a file that is not a WorkspacePath
+ *   or is '.', a file named twice, or a stale_reason that is not a non-empty string ->
+ *   WRITE_SHAPE_VIOLATION, thrown by plan() before any statement.
  * - Unknown label/type -> STRUCTURAL_TOKEN_REJECTED; overlay -> OWNERSHIP_VIOLATION (INV-10);
  *   DIRECTORY/META_DATA rows, HAS_ENTRY edges, a foreign file-owned row, a FILE row naming another
  *   file or a filesystem-owned property, or an edge endpoint that is not this op's row, an identity
  *   node or this file's FILE -> OWNERSHIP_VIOLATION (INV-12, L-03); duplicate rows, identity key
- *   mismatch, undeclared endpoints, bad path/seq -> WRITE_SHAPE_VIOLATION.
+ *   mismatch, undeclared endpoints, bad path/seq, and an error replace-file (its FILE row names
+ *   status 'error') with another row, an edge, or a FILE row property besides status and
+ *   error_reason -> WRITE_SHAPE_VIOLATION (C-STORE INV-26).
  * - Every value is a parameter (INV-9); labels/types come from the schema spec, never the row.
  *   No DETACH DELETE (INV-5); only planScopeDelete writes DELETE (INV-6). Every statement carries
  *   timeoutMs and readOnly false. The op is never mutated.
@@ -682,6 +754,24 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     }
     const file = op.file;
     const prefix = `${makeNodeId({ form: 'file', path: op.file })}:`;
+    const errorRow = errorRowOf(op);
+    if (errorRow !== undefined) {
+      const reason = errorRow.properties['error_reason'];
+      const extra = Object.keys(errorRow.properties).find(
+        (name) => name !== 'status' && name !== 'error_reason',
+      );
+      if (
+        op.nodes.length !== 1 ||
+        op.edges.length !== 0 ||
+        extra !== undefined ||
+        (reason !== undefined && reason !== null && typeof reason !== 'string')
+      ) {
+        throw storeError(
+          'WRITE_SHAPE_VIOLATION',
+          `an error replace-file for ${file} must be its FILE row alone, naming only status and error_reason (a string), and no edges`,
+        );
+      }
+    }
 
     // Rows: tokens, ownership (INV-10, INV-12, L-03), duplicates. FILE rows fold into the FILE SET.
     const seen = new Set<string>();
@@ -732,7 +822,10 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
           }
         }
         // status and version are the statement's own (a row's version would pin the bump).
-        fileProps = { ...fileProps, ...prune(row.properties, ['status', 'version']) };
+        fileProps = {
+          ...fileProps,
+          ...prune(row.properties, ['status', 'version', 'error_reason', 'stale_reason']),
+        };
       } else {
         throw storeError(
           'OWNERSHIP_VIOLATION',
@@ -809,7 +902,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     });
     edgeGroups.forEach((group, index) => {
       const name = `edges${String(index)}`;
-      params[name] = edgeParamRows(group.rows);
+      params[name] = edgeParamRows(group.spec, group.rows);
       parts.push(
         edgeClause(group, name, ['f', '_touched']),
         `WITH f, _touched, count(*) AS _${name}`,
@@ -821,10 +914,19 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     // FILE: the code-owned half, status, a read-modify-write version bump (never MERGE+SET pinned
     // at 1), and the code tier's record.
     params['fileProps'] = fileProps;
-    params['status'] = 'ready';
     params['revision_id'] = op.revision_id;
     parts.push(
-      'SET f += $fileProps, f.status = $status, f.version = coalesce(f.version, 0) + 1, ' +
+      'SET f += $fileProps, f.status = $status, f.error_reason = $error_reason, f.stale_reason = null, ' +
+        (errorRow === undefined
+          ? ''
+          : [...FILE_CODE_OWNED_PROPS]
+              .filter(
+                (p) =>
+                  p !== 'status' && p !== 'version' && p !== 'error_reason' && p !== 'stale_reason',
+              )
+              .map((p) => `f.${p} = null, `)
+              .join('')) +
+        'f.version = coalesce(f.version, 0) + 1, ' +
         `f.${FILE_CODE_SEQ} = $seq, f.${FILE_CODE_REVISION} = $revision_id ` +
         `WITH f.version AS version${SWEPT} ${TALLY} ${OUTCOME_RETURN}`,
     );
@@ -920,7 +1022,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
       }
       linkGroups.forEach((group, index) => {
         const param = `links${String(index)}`;
-        params[param] = edgeParamRows(group.rows);
+        params[param] = edgeParamRows(group.spec, group.rows);
         parts.push(edgeClause(group, param, ['removed']), `WITH removed, count(*) AS _${param}`);
       });
       parts.push(REMOVED_ROWS);
@@ -943,7 +1045,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     for (const group of linkGroups) {
       const cypher = edgeClause(group, 'rows');
       for (const part of chunk(group.rows, chunkRows)) {
-        statements.push(statement(cypher, { rows: edgeParamRows(part) }));
+        statements.push(statement(cypher, { rows: edgeParamRows(group.spec, part) }));
       }
     }
     return { statements, destructive };
@@ -960,6 +1062,43 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     };
   }
 
+  function planMarkStale(op: Extract<WriteOp, { readonly kind: 'mark-stale' }>): WritePlan {
+    if (!validSeq(op.seq)) {
+      throw storeError('WRITE_SHAPE_VIOLATION', `invalid seq: ${String(op.seq)}`);
+    }
+    const named = new Set<string>();
+    for (const entry of op.files) {
+      if (!validFile(entry.file)) {
+        throw storeError('WRITE_SHAPE_VIOLATION', `invalid file path: ${String(entry.file)}`);
+      }
+      if (named.has(entry.file)) {
+        throw storeError('WRITE_SHAPE_VIOLATION', `mark-stale names ${entry.file} twice`);
+      }
+      named.add(entry.file);
+      if (typeof entry.stale_reason !== 'string' || entry.stale_reason === '') {
+        throw storeError(
+          'WRITE_SHAPE_VIOLATION',
+          `mark-stale for ${entry.file} needs a non-empty stale_reason`,
+        );
+      }
+    }
+    const cypher =
+      'UNWIND $files AS _row MATCH (f:FILE {path: _row.file}) ' +
+      `WHERE f.${FILE_CODE_REVISION} IS NOT NULL AND f.${FILE_CODE_SEQ} < $seq ` +
+      "AND f.status IN ['ready', 'stale'] " +
+      `SET f.status = 'stale', f.stale_reason = _row.stale_reason, f.${FILE_CODE_SEQ} = $seq ` +
+      'RETURN count(f) AS marked';
+    return {
+      statements: [
+        statement(cypher, {
+          seq: op.seq,
+          files: op.files.map((entry) => ({ file: entry.file, stale_reason: entry.stale_reason })),
+        }),
+      ],
+      destructive: undefined,
+    };
+  }
+
   return {
     plan(op: WriteOp): WritePlan {
       switch (op.kind) {
@@ -971,6 +1110,9 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
           return planMergeFilesystem(op);
         case 'merge-singleton':
           return planMergeSingleton(op.metadata);
+        case 'mark-stale':
+          // REAL
+          return planMarkStale(op);
         default: {
           const kind: unknown = (op as { readonly kind?: unknown }).kind;
           throw storeError('WRITE_SHAPE_VIOLATION', `unknown write op kind: ${String(kind)}`);

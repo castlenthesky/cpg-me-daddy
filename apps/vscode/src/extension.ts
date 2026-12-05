@@ -59,7 +59,7 @@ const GRAMMAR_DIR_PARTS = ['apps', 'vscode', 'dist', 'grammars'] as const;
 export function activate(context: vscode.ExtensionContext): void {
   // Output > CPG. Timestamped; its level follows "Developer: Set Log Level..." (default info).
   const channel = vscode.window.createOutputChannel('CPG', { log: true });
-  // ND-14 part 3: every line also goes to the buffer the Engine Log view streams.
+  // ND-15 part 3: every line also goes to the buffer the Engine Log view streams.
   const lines = new LogBuffer();
   const log = teeLogger(channel, lines);
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -148,7 +148,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(OPEN_GRAPH, () => session.openGraph()),
     vscode.commands.registerCommand('cpg.verify', () => session.verify()),
     vscode.commands.registerCommand('cpg.rescan', () => session.rescan()),
-    // ND-14: the CPG container in the bottom panel. Decision 31's retainContextWhenHidden, on the view.
+    // ND-15: the CPG container in the bottom panel. Decision 31's retainContextWhenHidden, on the view.
     vscode.window.registerWebviewViewProvider(GRAPH_VIEW, graph.provider, {
       webviewOptions: { retainContextWhenHidden: true },
     }),

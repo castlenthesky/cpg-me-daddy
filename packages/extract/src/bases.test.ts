@@ -175,7 +175,9 @@ describe('base ref sites: one per positional dotted-name superclass (decision 12
     expect(basesOf(file)).toStrictEqual([
       base('Outer', 0, 1, 12, ['Base']),
       // Decision 133: a class nested in Outer's body has its bases evaluated there.
-      base('Outer.Inner', 0, 2, 22, ['Outer', 'Mixin'], T('Outer')),
+      // Decision 278 (sprint 89d): its first part Outer is bound at module level by a class
+      // statement, not an import, so the dotted-site rule marks it.
+      { ...base('Outer.Inner', 0, 2, 22, ['Outer', 'Mixin'], T('Outer')), boundLocally: true },
       base('Cond', 0, 7, 15, ['Base']),
     ]);
     // The decorator's CALL site comes before its class's bases.

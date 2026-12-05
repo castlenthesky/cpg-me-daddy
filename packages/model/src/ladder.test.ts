@@ -9,7 +9,7 @@ import type { PropertySpec, SymbolDescriptor, SymbolDescriptorKind } from './sch
 import { edgeSpec, makeNodeId, makeSymbolFqn, MODULE_SCOPE, nodeSpec, parseNodeId } from './schema';
 
 const LADDER = join(__dirname, '../../../fixtures/ladder');
-const SECTIONS = ['parse', 'filesystem', 'structural', 'symbols', 'resolution'] as const;
+const SECTIONS = ['parse', 'filesystem', 'structural', 'symbols', 'resolution', 'cfg'] as const;
 type Section = (typeof SECTIONS)[number];
 const isSection = (name: string): name is Section => (SECTIONS as readonly string[]).includes(name);
 
@@ -37,6 +37,16 @@ const OWNER: Readonly<Record<string, Section>> = {
   CALLS: 'resolution',
   IMPORTS: 'resolution',
   INHERITS_FROM: 'resolution',
+  // L2c (ND-14): the statement tier has its own section.
+  STATEMENT: 'cfg',
+  CONTROL_STRUCTURE: 'cfg',
+  RETURN: 'cfg',
+  METHOD_RETURN: 'cfg',
+  CFG: 'cfg',
+  CONTAINS: 'cfg',
+  HAS_CALL: 'cfg',
+  // L3 (CPG layers phase 3): CDG is the statement tier's too.
+  CDG: 'cfg',
 };
 
 interface Fact {
@@ -114,9 +124,13 @@ function rangeStart(fact: Fact): readonly [number, number] | undefined {
   return m === null ? undefined : [Number(m[1]), Number(m[2])];
 }
 
+/** L2c (L1 design note section 3): these labels count per label in their METHOD's scope, as CALL does. */
+const COUNTED = new Set(['CALL', 'IMPORT', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN']);
+
 /**
  * Decision 92: CALL and IMPORT ordinals count every one in its region from 0, in pre-order source order,
- * and a CALL is IN_SCOPE of its region's METHOD, or of the MODULE at `$root`.
+ * and a CALL is IN_SCOPE of its region's METHOD, or of the MODULE at `$root`. L2c: a STATEMENT's,
+ * CONTROL_STRUCTURE's and RETURN's count the same way, per label, in their METHOD's scope.
  */
 function ordinalProblems(nodeFacts: readonly Fact[], edgeFacts: readonly Fact[]): string[] {
   const problems: string[] = [];
@@ -124,7 +138,7 @@ function ordinalProblems(nodeFacts: readonly Fact[], edgeFacts: readonly Fact[])
     string,
     { ordinal: number; start: readonly [number, number]; at: string }[]
   >();
-  for (const f of nodeFacts.filter((x) => x.words[0] === 'CALL' || x.words[0] === 'IMPORT')) {
+  for (const f of nodeFacts.filter((x) => COUNTED.has(x.words[0] ?? ''))) {
     const id = f.words[1] ?? '';
     const parts = parseNodeId(id);
     const start = rangeStart(f);
@@ -155,6 +169,87 @@ function ordinalProblems(nodeFacts: readonly Fact[], edgeFacts: readonly Fact[])
           `${c.at} ${key}: ordinal ${String(c.ordinal)} starts before ordinal ${String(i - 1)}`,
         );
     });
+  }
+  return problems;
+}
+
+/**
+ * L2c (ND-14): each statement-tier node (and METHOD_RETURN) has exactly one CONTAINS, from the METHOD
+ * whose scope its id carries (METHOD_RETURN: the METHOD with the same scope and ordinal), and each
+ * METHOD that CONTAINS anything has exactly one METHOD_RETURN.
+ */
+const rangeOf = (f: Fact) => f.words.find((w) => w.startsWith('range='))?.slice('range='.length);
+
+/** A position as one comparable number: its line, then its column. */
+const position = (line: string | undefined, col: string | undefined) =>
+  Number(line) * 1_000_000 + Number(col);
+
+/** A `line:col-line:col` range as two comparable positions, or undefined. */
+function span(range: string | undefined): readonly [number, number] | undefined {
+  const m = /^(\d+):(\d+)-(\d+):(\d+)$/.exec(range ?? '');
+  if (m === null) return undefined;
+  return [position(m[1], m[2]), position(m[3], m[4])];
+}
+
+function containsProblems(nodeFacts: readonly Fact[], edgeFacts: readonly Fact[]): string[] {
+  const problems: string[] = [];
+  const contains = edgeFacts.filter((e) => e.words[0] === 'CONTAINS');
+  for (const f of nodeFacts.filter(
+    (x) => COUNTED.has(x.words[0] ?? '') || x.words[0] === 'METHOD_RETURN',
+  )) {
+    if (f.words[0] === 'CALL' || f.words[0] === 'IMPORT') continue;
+    const id = f.words[1] ?? '';
+    const parts = parseNodeId(id);
+    if (parts?.form !== 'scoped') continue;
+    const repeat =
+      f.words[0] === 'METHOD_RETURN' && parts.ordinal !== undefined
+        ? { ordinal: parts.ordinal }
+        : {};
+    const method = makeNodeId({
+      form: 'scoped',
+      path: parts.path,
+      kind: 'METHOD',
+      scope: parts.scope,
+      ...repeat,
+    });
+    const from = contains.filter((e) => e.words[3] === id).map((e) => e.words[1]);
+    if (f.words[0] === 'METHOD_RETURN' ? from.join() !== method : from.length !== 1) {
+      problems.push(`${f.at} ${id} must be CONTAINed once, by ${method}: got ${from.join(', ')}`);
+      continue;
+    }
+    // Round two (L2c review): the container is a METHOD of the node's own scope whose range holds the
+    // node (a repeated METHOD shares the scope, so the range tells them apart); an exit's range is its
+    // METHOD's.
+    const container = from[0] ?? '';
+    const owner = parseNodeId(container);
+    const methodFact = nodeFacts.find((x) => x.words[0] === 'METHOD' && x.words[1] === container);
+    const inner = span(rangeOf(f));
+    const outer = methodFact === undefined ? undefined : span(rangeOf(methodFact));
+    const holds =
+      f.words[0] === 'METHOD_RETURN'
+        ? rangeOf(f) === (methodFact && rangeOf(methodFact))
+        : inner !== undefined &&
+          outer !== undefined &&
+          inner[0] >= outer[0] &&
+          inner[1] <= outer[1];
+    if (
+      owner?.form !== 'scoped' ||
+      owner.kind !== 'METHOD' ||
+      owner.path !== parts.path ||
+      owner.scope.join('.') !== parts.scope.join('.') ||
+      !holds
+    )
+      problems.push(
+        `${f.at} ${id} is CONTAINed by ${container}, not a METHOD of its scope that holds it`,
+      );
+  }
+  const methods = new Set(contains.map((e) => e.words[1]));
+  for (const method of methods) {
+    const exits = contains.filter(
+      (e) => e.words[1] === method && labelOf(e.words[3] ?? '') === 'METHOD_RETURN',
+    );
+    if (exits.length !== 1)
+      problems.push(`${method ?? ''} CONTAINS ${String(exits.length)} METHOD_RETURNs`);
   }
   return problems;
 }
@@ -295,6 +390,10 @@ describe('fixtures/ladder', () => {
 
     it('CALL and IMPORT ordinals count every one in its region, in source order', () => {
       expect(ordinalProblems(nodeFacts, edgeFacts)).toEqual([]);
+    });
+
+    it('each statement-tier node is CONTAINed once by its METHOD, one METHOD_RETURN each (L2c)', () => {
+      expect(containsProblems(nodeFacts, edgeFacts)).toEqual([]);
     });
 
     it('no PARAM defines a SYMBOL in v1 (controller decision 91)', () => {

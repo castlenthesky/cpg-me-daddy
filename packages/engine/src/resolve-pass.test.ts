@@ -3,7 +3,8 @@
 // through a $root import is rule 3, confidence 0.8; a same-file definition rule 2, 0.9; a builtin rule
 // 4, external/builtin, 1), from controller decisions 121 (restarts), 123 (one CALLS edge per pair),
 // 131 (auto source roots) and 139 (the resolver's CALLS replaces the I11 edge of that CALL), from the
-// stub's step 4 for the held files a save re-resolves (U6c.2b), and from the extractor's own output
+// stub's step 4 for the held files a save re-resolves (U6c.2b; U7.1.1's cascade over the recorded
+// reads, controller decisions 237 and 239), and from the extractor's own output
 // for the input files (the pass's input, never its result). The resolution carrier (U6d.1b, decisions
 // 148, 155) is read from apply.ts's and python-path.ts's docs applied by hand to the source text.
 // Nothing is captured from running the pass.
@@ -16,16 +17,26 @@ import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@
 import {
   NullResolver,
   PythonPathResolver,
+  TsPathResolver,
   unresolved,
   type PythonPathOptions,
+  type DefinitionLookup,
   type RefSite,
   type Resolution,
   type ResolveBatch,
   type Resolver,
+  type TsProjectConfig,
 } from '@cpg/resolve';
 import { describe, expect, it } from 'vitest';
+import { ReadIndex, type LookupQuery } from './cascade';
 import { createCodeTier } from './code-tier';
-import { autoSourceRoots, runResolvePass, type ResolvePassOutcome } from './resolve-pass';
+import { compactFile } from './held-files';
+import {
+  autoSourceRoots,
+  runResolvePass,
+  type ResolvePassOutcome,
+  type ResolverOptions,
+} from './resolve-pass';
 
 function wp(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
@@ -37,7 +48,10 @@ for (const lang of BUILTIN_LANGUAGES) registry.register(lang);
 registry.freeze();
 const tier = createCodeTier({ registry, extractor: createExtractor(), createParseService });
 
-/** The extractor's output for each file, in the order given (the pass's input). */
+/**
+ * The extractor's output for each file, in the order given (the pass's input): TypeScript for a
+ * path ending `.ts` (sprint 88b), else Python.
+ */
 async function extract(files: Readonly<Record<string, string>>): Promise<ExtractedFile[]> {
   const out: ExtractedFile[] = [];
   for (const [path, text] of Object.entries(files)) {
@@ -48,7 +62,7 @@ async function extract(files: Readonly<Record<string, string>>): Promise<Extract
       {
         path: wp(path),
         parent: wp(at === -1 ? '.' : path.slice(0, at)),
-        language: 'python',
+        language: path.endsWith('.ts') ? 'typescript' : 'python',
         sizeBytes: bytes.byteLength,
         revision_id: createHash('sha256').update(bytes).digest('hex'),
       },
@@ -159,11 +173,19 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
     expect(main.symbols.map((s) => s.fqn)).not.toContain(HELPER);
 
     const outcome = await pass(files, {});
-    // Two edges target it; it is carried once, after main.py's own symbols.
+    // Two edges target it; it is carried once, after main.py's own symbols. Sprint 89c (decision
+    // 273): main.py's one IMPORT, whose one name wrote the IMPORTS edge to helper, carries that
+    // SYMBOL in target_symbol; every other node is the extracted one.
     expect(fileOf(outcome, 'main.py').file).toEqual({
       ...main,
+      nodes: main.nodes.map((n) =>
+        n.label === 'IMPORT'
+          ? { ...n, properties: { ...n.properties, target_symbol: [HELPER] } }
+          : n,
+      ),
       symbols: [...main.symbols, helperSymbol],
     });
+    expect(main.nodes.filter((n) => n.label === 'IMPORT')).toHaveLength(1);
     expect(fileOf(outcome, 'util.py').file).toEqual(util);
   });
 
@@ -456,9 +478,9 @@ describe('runResolvePass: the chain, opened once, closed once (C-RESOLVE lifecyc
     expect(log.indexOf('status')).toBeLessThan(log.indexOf('close'));
   });
 
-  // Reworked in U6c.2b's RED: a held file with an import site is probed on its import sites; it
-  // keeps its held batch only while those answers are the held ones.
-  it('only the files named in `resolve` are resolved; the rest reuse their held batch', async () => {
+  // Reworked in U7.1.1's RED: with the watch's cascade, a held file no changed answer reaches keeps
+  // its held batch and no link is asked about it; without one, every held file is resolved whole.
+  it('only the files named in `resolve` and the cascade are resolved; the rest reuse their held batch', async () => {
     const files = await extract(TWO);
     const first = resolved(await pass(files, {}));
     const heldB = first.batches.get(wp('b.py'));
@@ -479,28 +501,52 @@ describe('runResolvePass: the chain, opened once, closed once (C-RESOLVE lifecyc
       ...heldA,
       resolutions: heldA.resolutions.map((r) => ({ ...r, status: 'dynamic', confidence: 0 })),
     };
+    const held = new Map([
+      [wp('a.py'), oddA],
+      [wp('b.py'), odd],
+    ]);
     const log: string[] = [];
     // Review r2-1: a.py is both held and named: `resolve` wins, so its held batch is not reused.
     const again = resolved(
       await pass(files, {
-        held: new Map([
-          [wp('a.py'), oddA],
-          [wp('b.py'), odd],
-        ]),
+        held,
         resolve: new Set([wp('a.py')]),
         createLinks: (o) => [fake({ log }), ...realLinks(o)],
+        // No held reads: nothing reaches b.py.
+        cascade: {
+          index: new ReadIndex(),
+          before: new Map([[wp('a.py'), compactFile(byPath(files, 'a.py'))]]),
+        },
       }),
     );
-    // a.py resolved; b.py only probed.
-    expect(log.filter((l) => l.startsWith('resolve'))).toEqual(['resolve a.py', 'resolve b.py']);
+    // a.py resolved; b.py not asked.
+    expect(log.filter((l) => l.startsWith('resolve'))).toEqual(['resolve a.py']);
     expect(again.batches.get(wp('b.py'))).toBe(odd);
     expect(again.batches.get(wp('a.py'))).not.toBe(oddA);
+    expect(again.cascade).toEqual([]);
     expect(again.dependents).toEqual([]);
     // b.py's call is dynamic now (its import is still resolved); a.py's call is resolved afresh.
     expect(again.summary.report.statusCount).toMatchObject({
       import: { resolved: 1 },
       call: { resolved: 1, dynamic: 1 },
     });
+
+    // Without `cascade` (a configuration change): b.py is resolved whole, and its odd batch goes.
+    const wholeLog: string[] = [];
+    const whole = resolved(
+      await pass(files, {
+        held,
+        resolve: new Set([wp('a.py')]),
+        createLinks: (o) => [fake({ log: wholeLog }), ...realLinks(o)],
+      }),
+    );
+    expect(wholeLog.filter((l) => l.startsWith('resolve'))).toEqual([
+      'resolve a.py',
+      'resolve b.py',
+    ]);
+    expect(whole.cascade).toEqual(['b.py']);
+    expect(whole.dependents).toEqual(['b.py']);
+    expect(whole.batches.get(wp('b.py'))).not.toBe(odd);
   });
 
   // Review r2-12: a held batch for a file no longer in the set (deleted) is dropped, not applied.
@@ -538,13 +584,16 @@ describe('runResolvePass: the chain, opened once, closed once (C-RESOLVE lifecyc
   });
 });
 
-// ── U6c.2b: a save re-resolves the held files whose import answers it changes ──
+// ── U6c.2b, U7.1.1: a save re-resolves the held files whose recorded reads it changes ──
 
-/** chain(python-path > null), python-path logging each resolve as `<path> <its sites' kinds>`. */
+/**
+ * chain(link > null), the link (python-path unless `make` builds another: ts-path in sprint 88b)
+ * logging each resolve as `<path> <its sites' kinds>`.
+ */
 const recordingLinks =
-  (log: string[]) =>
-  (o: PythonPathOptions): readonly Resolver[] => {
-    const link = new PythonPathResolver(o);
+  (log: string[], make: (o: ResolverOptions) => Resolver = (o) => new PythonPathResolver(o)) =>
+  (o: ResolverOptions): readonly Resolver[] => {
+    const link = make(o);
     const recording: Resolver = {
       id: link.id,
       precision: link.precision,
@@ -561,23 +610,45 @@ const recordingLinks =
     return [recording, new NullResolver()];
   };
 
-/** `held` from a first pass over `before`, then a pass over `after` resolving `saved` only. */
+/** ts-path, for `resave` (sprint 88b). */
+const tsPath = (o: ResolverOptions): Resolver => new TsPathResolver(o);
+
+/**
+ * `held` from a first pass over `before`, then a pass over `after` resolving `saved`, its cascade the
+ * first pass's reads with `before` the first pass's file at each saved path (U7.1.1).
+ */
 async function resave(
   before: Readonly<Record<string, string>>,
   after: Readonly<Record<string, string>>,
   saved: readonly string[],
+  make?: (o: ResolverOptions) => Resolver,
+  // Decision 264 (sprint 89b): options added to the second pass, given its link log.
+  extra: (log: readonly string[]) => Partial<Parameters<typeof runResolvePass>[1]> = () => ({}),
 ) {
   const old = await extract(before);
-  const first = resolved(await pass(old, {}));
+  const links =
+    make === undefined
+      ? {}
+      : { createLinks: (o: ResolverOptions) => [make(o), new NullResolver()] };
+  const first = resolved(await pass(old, links));
+  if (first.reads === undefined) throw new Error('the first pass recorded no reads');
   // A file whose text did not change is the very extraction the first pass saw.
   const now = await extract(after);
   const files = now.map((f) => (before[f.path] === after[f.path] ? byPath(old, f.path) : f));
+  const heldBefore = new Map(
+    saved.map((path) => {
+      const was = old.find((f) => f.path === path);
+      return [wp(path), was === undefined ? undefined : compactFile(was)] as const;
+    }),
+  );
   const log: string[] = [];
   const outcome = resolved(
     await pass(files, {
       held: first.batches,
       resolve: new Set(saved.map(wp)),
-      createLinks: recordingLinks(log),
+      createLinks: recordingLinks(log, make),
+      cascade: { index: new ReadIndex(first.reads), before: heldBefore },
+      ...extra(log),
     }),
   );
   return { first, outcome, log };
@@ -604,25 +675,33 @@ const definitionLinks = (): readonly Resolver[] => [fake({ answer: importsWithDe
 
 const A_IMPORTS_B = { 'a.py': 'from b import f\nf()\n', 'b.py': 'def f():\n    pass\n\n\nf()\n' };
 
-describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', () => {
-  it('a held file whose import answers hold keeps its held batch after one probe of its imports', async () => {
-    const { first, outcome, log } = await resave(TWO, TWO, ['a.py']);
-    expect(log).toEqual(['a.py call', 'b.py import']);
+// Reworked in U7.1.1's RED (controller decisions 237, 239): the probe of every held file's import
+// sites is gone; a held file is resolved whole exactly when an answer it recorded changed.
+describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, step 4)', () => {
+  it('a body-only edit re-resolves no other file: the held files keep their batches, unasked', async () => {
+    const body = { ...TWO, 'a.py': 'def f():\n    return 1\n\n\nf()\n' };
+    const { first, outcome, log } = await resave(TWO, body, ['a.py']);
+    expect(log).toEqual(['a.py call']);
     expect(outcome.batches.get(wp('b.py'))).toBe(first.batches.get(wp('b.py')));
+    expect(outcome.cascade).toEqual([]);
     expect(outcome.dependents).toEqual([]);
+    // Only the file resolved whole has reads; b.py's held reads stand.
+    expect([...(outcome.reads?.keys() ?? ['none'])]).toEqual(['a.py']);
   });
 
-  it('a held file with no import site is never probed', async () => {
+  it('a held file that read nothing of the saved file keeps its held batch, unasked', async () => {
     const { first, outcome, log } = await resave(TWO, TWO, ['b.py']);
     expect(log).toEqual(['b.py import,call']);
     expect(outcome.batches.get(wp('a.py'))).toBe(first.batches.get(wp('a.py')));
+    expect(outcome.cascade).toEqual([]);
     expect(outcome.dependents).toEqual([]);
   });
 
-  it('a held file whose import answer changed is resolved whole after the probe: a dependent', async () => {
+  it('a held file whose recorded answer changed is resolved whole: a cascade file and a dependent', async () => {
     const renamed = { ...A_IMPORTS_B, 'b.py': 'def g():\n    pass\n\n\ng()\n' };
     const { first, outcome, log } = await resave(A_IMPORTS_B, renamed, ['b.py']);
-    expect(log).toEqual(['a.py import', 'a.py import,call', 'b.py call']);
+    expect(log).toEqual(['a.py import,call', 'b.py call']);
+    expect(outcome.cascade).toEqual(['a.py']);
     expect(outcome.dependents).toEqual(['a.py']);
     expect(outcome.batches.get(wp('a.py'))).not.toBe(first.batches.get(wp('a.py')));
     // Before: a.py's import and call both resolved into b.py.
@@ -642,7 +721,7 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', (
     });
   });
 
-  it("through a re-export: the importer's importer is a dependent too; an unrelated import is only probed", async () => {
+  it("through a re-export: the importer's importer is a dependent too; an unrelated import is not asked", async () => {
     const before = {
       'a.py': 'from p import f\nf()\n',
       'p.py': 'from q import f\n',
@@ -651,14 +730,95 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', (
     };
     const after = { ...before, 'q.py': 'def g():\n    pass\n\n\ng()\n' };
     const { outcome, log } = await resave(before, after, ['q.py']);
+    expect(outcome.cascade).toEqual(['a.py', 'p.py']);
     expect(outcome.dependents).toEqual(['a.py', 'p.py']);
-    expect(log).toEqual([
-      'a.py import',
-      'a.py import,call',
-      'p.py import',
-      'p.py import',
-      'q.py call',
-      'z.py import',
+    expect(log).toEqual(['a.py import,call', 'p.py import', 'q.py call']);
+  });
+
+  // Decision 239's re-export hop: p.py's interface_hash changes, yet a.py's edges never named p.py
+  // (they end on q.py's f); a.py read p.py's import bindings, so it is resolved whole.
+  it("a re-export hop that re-points: the importer whose edges name the old module's symbol re-resolves", async () => {
+    const before = {
+      'a.py': 'from p import f\nf()\n',
+      'p.py': 'from q import f\n',
+      'q.py': 'def f():\n    pass\n',
+      'r.py': 'def f():\n    pass\n',
+    };
+    const after = { ...before, 'p.py': 'from r import f\n' };
+    const { first, outcome, log } = await resave(before, after, ['p.py']);
+    expect(lines(fileOf(first, 'a.py').resolved)).toEqual([
+      'CALLS file:a.py:CALL:$root:0 -> `q.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
+      'IMPORTS file:a.py:IMPORT:$root:0 -> `q.py`/f(). {"status":"resolved"}',
+    ]);
+    const [oldP, newP] = [
+      byPath(await extract(before), 'p.py'),
+      byPath(await extract(after), 'p.py'),
+    ];
+    expect(newP.interfaceHash).not.toBe(oldP.interfaceHash);
+    expect(log).toEqual(['a.py import,call', 'p.py import']);
+    expect(outcome.cascade).toEqual(['a.py']);
+    expect(outcome.dependents).toEqual(['a.py']);
+    expect(lines(fileOf(outcome, 'a.py').resolved)).toEqual([
+      'CALLS file:a.py:CALL:$root:0 -> `r.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
+      'IMPORTS file:a.py:IMPORT:$root:0 -> `r.py`/f(). {"status":"resolved"}',
+    ]);
+  });
+
+  // Sprint 88b (controller decision 233): a.ts's `b.f()` reads b.ts's export table through
+  // `import * as b`, whose own answer (module-binding, module b.ts) does not change when b.ts
+  // exports g as f; U7.1.1: the table is a recorded read. ts-path's REFERENCE rules 6 and 7 by hand;
+  // b.ts's `g()` is its own.
+  it('a TypeScript namespace member re-resolves when its module re-points the name', async () => {
+    const before = {
+      'a.ts': "import * as b from './b';\nimport { g } from './b';\nb.f();\ng();\n",
+      'b.ts': 'export function f() {}\nexport function g() {}\ng();\n',
+    };
+    const after = {
+      ...before,
+      'b.ts': 'function f() {}\nexport function g() {}\nexport { g as f };\ng();\n',
+    };
+    const { first, outcome, log } = await resave(before, after, ['b.ts'], tsPath);
+    const props = '{"status":"resolved","confidence":0.8,"resolvedBy":"ts-path"}';
+    expect(lines(fileOf(first, 'a.ts').resolved)).toEqual([
+      `CALLS file:a.ts:CALL:$root:0 -> \`b.ts\`/f(). ${props}`,
+      `CALLS file:a.ts:CALL:$root:1 -> \`b.ts\`/g(). ${props}`,
+      'IMPORTS file:a.ts:IMPORT:$root:1 -> `b.ts`/g(). {"status":"resolved"}',
+    ]);
+    expect(log).toEqual(['a.ts import,import,call,receiver,receiver-type,call', 'b.ts call']);
+    expect(outcome.cascade).toEqual(['a.ts']);
+    expect(outcome.dependents).toEqual(['a.ts']);
+    expect(lines(fileOf(outcome, 'a.ts').resolved)).toEqual([
+      `CALLS file:a.ts:CALL:$root:0 -> \`b.ts\`/g(). ${props}`,
+      `CALLS file:a.ts:CALL:$root:1 -> \`b.ts\`/g(). ${props}`,
+      'IMPORTS file:a.ts:IMPORT:$root:1 -> `b.ts`/g(). {"status":"resolved"}',
+    ]);
+  });
+
+  // r2-1 (round two): a dotted base reads b.ts's table (`import * as b` answers module-binding before
+  // and after b.ts re-points Base). ts-path's REFERENCE rules 6, 7 and 8 by hand.
+  it('r2-1: a TypeScript base `extends b.Base` re-resolves when its module re-points Base', async () => {
+    const before = {
+      'a.ts':
+        "import * as b from './b';\nclass Local {}\nexport class C extends b.Base {}\nexport class D extends Local {}\n",
+      'b.ts': 'export class Base {}\nexport class Other {}\n',
+    };
+    const after = {
+      ...before,
+      'b.ts': 'class Base {}\nexport class Other {}\nexport { Other as Base };\n',
+    };
+    const { first, outcome, log } = await resave(before, after, ['b.ts'], tsPath);
+    const props = '{"relation":"extends"}';
+    expect(lines(fileOf(first, 'a.ts').resolved)).toEqual([
+      `INHERITS_FROM file:a.ts:TYPE_DECL:C -> \`b.ts\`/Base# ${props}`,
+      `INHERITS_FROM file:a.ts:TYPE_DECL:D -> \`a.ts\`/Local# ${props}`,
+    ]);
+    // a.ts is asked once, whole (no probe first).
+    expect(log.map((l) => l.split(' ')[0]).filter((path) => path === 'a.ts')).toEqual(['a.ts']);
+    expect(outcome.cascade).toEqual(['a.ts']);
+    expect(outcome.dependents).toEqual(['a.ts']);
+    expect(lines(fileOf(outcome, 'a.ts').resolved)).toEqual([
+      `INHERITS_FROM file:a.ts:TYPE_DECL:C -> \`b.ts\`/Other# ${props}`,
+      `INHERITS_FROM file:a.ts:TYPE_DECL:D -> \`a.ts\`/Local# ${props}`,
     ]);
   });
 
@@ -666,16 +826,31 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', (
     const files = await extract(TWO);
     const named = resolved(await pass(files, { held: new Map(), resolve: new Set([wp('a.py')]) }));
     expect(named.dependents).toEqual(['b.py']);
+    expect(named.cascade).toEqual(['b.py']);
     const none = resolved(await pass(files, { held: new Map(), resolve: new Set() }));
     expect(none.dependents).toEqual(['a.py', 'b.py']);
+    // A file with no held batch is resolved even when the cascade does not name it (U7.1.1).
+    const index = new ReadIndex();
+    const cascaded = resolved(
+      await pass(files, {
+        held: new Map(),
+        resolve: new Set(),
+        cascade: { index, before: new Map() },
+      }),
+    );
+    expect(cascaded.dependents).toEqual(['a.py', 'b.py']);
+    expect(cascaded.cascade).toEqual(['a.py', 'b.py']);
   });
 
   it('without `resolve` (an index) every file is resolved and nothing is a dependent', async () => {
     const files = await extract(A_IMPORTS_B);
     const first = resolved(await pass(files, {}));
     expect(first.dependents).toEqual([]);
+    expect(first.cascade).toEqual([]);
     const again = resolved(await pass(files, { held: first.batches }));
     expect(again.dependents).toEqual([]);
+    expect(again.cascade).toEqual([]);
+    expect([...(again.reads?.keys() ?? ['none'])]).toEqual(['a.py', 'b.py']);
   });
 
   // A held import answer that differs from the probe's in one field only.
@@ -771,6 +946,49 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', (
     expect(outcome.batches.get(wp('b.py'))).toBe(reversed);
   });
 
+  // Review r2-9 (U7.1.1): only the answers decide; diagnostics are not compared.
+  it('a held batch whose answers are the same but whose diagnostics differ is kept: not a dependent', async () => {
+    const files = await extract(TWO);
+    const first = resolved(await pass(files, {}));
+    const heldB = first.batches.get(wp('b.py'));
+    if (heldB === undefined) throw new Error('no b.py batch');
+    const variant: ResolveBatch = {
+      ...heldB,
+      diagnostics: { ...heldB.diagnostics, backend: 'degraded', degraded: true, elapsedMs: 7 },
+    };
+    const outcome = resolved(
+      await pass(files, {
+        held: new Map([...first.batches, [wp('b.py'), variant]]),
+        resolve: new Set([wp('a.py')]),
+      }),
+    );
+    expect(outcome.cascade).toEqual(['b.py']);
+    expect(outcome.dependents).toEqual([]);
+    expect(outcome.batches.get(wp('b.py'))).toBe(variant);
+  });
+
+  // Post-implementation (sabotage resolve-pass #1): another number of answers is another batch.
+  it('a held batch with one answer more than the fresh one: a dependent, its batch the fresh one', async () => {
+    const files = await extract(TWO);
+    const first = resolved(await pass(files, {}));
+    const heldB = first.batches.get(wp('b.py'));
+    const [answer] = heldB?.resolutions ?? [];
+    if (heldB === undefined || answer === undefined) throw new Error('no b.py answer');
+    const variant: ResolveBatch = {
+      ...heldB,
+      resolutions: [...heldB.resolutions, { ...answer, refId: 'extra' }],
+    };
+    const outcome = resolved(
+      await pass(files, {
+        held: new Map([...first.batches, [wp('b.py'), variant]]),
+        resolve: new Set([wp('a.py')]),
+      }),
+    );
+    expect(outcome.cascade).toEqual(['b.py']);
+    expect(outcome.dependents).toEqual(['b.py']);
+    expect(outcome.batches.get(wp('b.py'))?.resolutions).toEqual(heldB.resolutions);
+  });
+
   // Review A7: every import answer must hold, not only the first.
   it.each([0, 1])('two import sites, the one at %i answered otherwise: a dependent', async (at) => {
     const files = await extract(TWO_IMPORTS);
@@ -831,6 +1049,150 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, step 4)', (
   );
 });
 
+// U7.1.1 (controller decisions 237, 239): the reads step 4 records, which the watch's cascade reads.
+describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
+  it("each file resolved whole has its reads, in set order; another file's queries, never its own", async () => {
+    const first = resolved(await pass(await extract(TWO), {}));
+    if (first.reads === undefined) throw new Error('no reads');
+    expect([...first.reads.keys()]).toEqual(['a.py', 'b.py']);
+    // a.py's call finds its own f (python-path rule 2): nothing about another file.
+    expect(first.reads.get(wp('a.py'))?.size).toBe(0);
+    // b.py's import asks a.py for f, and its answer's target is noted.
+    expect([...(first.reads.get(wp('b.py'))?.keys() ?? [])]).toEqual(
+      expect.arrayContaining(['["symbolNamed","a.py","f"]', '["hasSymbol","`a.py`/f()."]']),
+    );
+    for (const query of first.reads.get(wp('b.py'))?.values() ?? []) {
+      expect('path' in query ? query.path : 'no path').not.toBe('b.py');
+    }
+  });
+
+  // Review r2-2, r2-3: a target nothing holds is noted too; a module follows the target or definition.
+  it('the queries the answers make are noted in answer order: hasSymbol of a target, else symbolAt; then isIndexed of a module', async () => {
+    const files = await extract({
+      'a.py': 'def f():\n    pass\n',
+      'b.py': 'from a import f\nfrom a import g\nimport c\n',
+    });
+    const sites = byPath(files, 'b.py').refSites.filter((site) => site.kind === 'import');
+    expect(sites).toHaveLength(3);
+    const [targeted, located, missing] = sites;
+    const at = { filePath: wp('a.py'), position: { row: 4, column: 4 } };
+    const answer = (ref: RefSite): Resolution =>
+      ref.id === targeted?.id
+        ? {
+            refId: ref.id,
+            status: 'resolved',
+            target: { fqn: '`x.py`/f().', filePath: wp('x.py') },
+            definition: at,
+            module: wp('a.py'),
+            resolvedBy: 'fake',
+            confidence: 0.5,
+          }
+        : ref.id === located?.id
+          ? {
+              refId: ref.id,
+              status: 'resolved',
+              definition: at,
+              module: wp('d.py'),
+              resolvedBy: 'fake',
+              confidence: 0.5,
+            }
+          : ref.id === missing?.id
+            ? { ...unresolved(ref, 'fake', 'module-not-found'), module: wp('c.py') }
+            : unresolved(ref, 'fake', 'no-definition');
+    const outcome = resolved(await pass(files, { createLinks: () => [fake({ answer })] }));
+    expect([...(outcome.reads?.get(wp('b.py'))?.values() ?? [])]).toEqual<LookupQuery[]>([
+      { method: 'hasSymbol', fqn: '`x.py`/f().' },
+      { method: 'isIndexed', path: wp('a.py') },
+      { method: 'symbolAt', path: wp('a.py'), row: 4, column: 4 },
+      { method: 'isIndexed', path: wp('d.py') },
+      { method: 'isIndexed', path: wp('c.py') },
+    ]);
+  });
+
+  it('a link that reads the lookup outside a resolve call leaves the pass with no reads', async () => {
+    const files = await extract(TWO);
+    const peeking: Resolver = {
+      ...fake(),
+      async open(ws) {
+        ws.definitions.isIndexed(wp('a.py'));
+      },
+    };
+    const outcome = resolved(await pass(files, { createLinks: () => [peeking] }));
+    expect(outcome.reads).toBeUndefined();
+    // Review r2-4: a read in status() or close(), after the last file, is outside resolve too.
+    for (const member of ['status', 'close'] as const) {
+      let definitions: DefinitionLookup | undefined;
+      const base = fake();
+      const late: Resolver = {
+        ...base,
+        async open(ws) {
+          definitions = ws.definitions;
+        },
+        status() {
+          if (member === 'status') definitions?.isIndexed(wp('a.py'));
+          return base.status();
+        },
+        async close() {
+          if (member === 'close') definitions?.isIndexed(wp('a.py'));
+          await base.close();
+        },
+      };
+      // oxlint-disable-next-line no-await-in-loop -- one pass after the other
+      const after = resolved(await pass(files, { createLinks: () => [late] }));
+      expect({ member, reads: after.reads }).toEqual({ member, reads: undefined });
+    }
+    // The same link reading nothing outside resolve: reads for both files.
+    const plain = resolved(await pass(files, { createLinks: () => [fake()] }));
+    expect([...(plain.reads?.keys() ?? ['none'])]).toEqual(['a.py', 'b.py']);
+  });
+
+  // python-path searches the auto roots (decision 131); a file read only the paths under the roots
+  // it was resolved with, so a new root is a change no recorded query sees.
+  it("'auto' source roots that move resolve every held file whole; roots that stay do not", async () => {
+    const before = { 'a.py': 'import n\n', 'app/src/m.py': 'x = 1\n' };
+    const moved = await resave(before, { ...before, 'lib/src/n.py': 'y = 1\n' }, ['lib/src/n.py']);
+    expect(autoSourceRoots([wp('a.py'), wp('app/src/m.py'), wp('lib/src/n.py')])).toEqual([
+      'app/src',
+      'lib/src',
+    ]);
+    expect(moved.log).toEqual(['a.py import']);
+    expect(moved.outcome.cascade).toEqual(['a.py', 'app/src/m.py']);
+    expect(moved.outcome.dependents).toEqual(['a.py']);
+    // Review r2-5: deleting the only file under a root moves the roots too.
+    const withN = { ...before, 'lib/src/n.py': 'y = 1\n' };
+    const gone = await resave(withN, before, ['lib/src/n.py']);
+    expect(gone.log).toEqual(['a.py import']);
+    expect(gone.outcome.cascade).toEqual(['a.py', 'app/src/m.py']);
+    expect(gone.outcome.dependents).toEqual(['a.py']);
+    const stayed = await resave(before, { ...before, 'app/src/k.py': 'z = 1\n' }, ['app/src/k.py']);
+    expect(stayed.log).toEqual([]);
+    expect(stayed.outcome.cascade).toEqual([]);
+    expect(stayed.outcome.dependents).toEqual([]);
+  });
+
+  // Review r2-6: only 'auto' roots move; a configured list is the same before and after.
+  it('a configured source-root list never moves: the recorded reads alone decide', async () => {
+    const roots = [wp('app/src')];
+    const old = await extract({ 'a.py': 'import n\n', 'app/src/m.py': 'x = 1\n' });
+    const first = resolved(await pass(old, { sourceRoots: roots }));
+    if (first.reads === undefined) throw new Error('no reads');
+    const files = [...old, ...(await extract({ 'lib/src/n.py': 'y = 1\n' }))];
+    const outcome = resolved(
+      await pass(files, {
+        sourceRoots: roots,
+        held: first.batches,
+        resolve: new Set([wp('lib/src/n.py')]),
+        cascade: {
+          index: new ReadIndex(first.reads),
+          before: new Map([[wp('lib/src/n.py'), undefined]]),
+        },
+      }),
+    );
+    expect(outcome.cascade).toEqual([]);
+    expect(outcome.dependents).toEqual([]);
+  });
+});
+
 // U6d.1b (decisions 148, 155): a held unresolved import answer's module is part of the answer, so a
 // change of the module it found alone makes a dependent (it is the IMPORT's target_module).
 const WHOLE = { 'a.py': 'x = 1\n', 'b.py': 'import a\n' };
@@ -883,11 +1245,14 @@ const X_CARRIED: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
     resolution_status: ['unresolved', ''],
     resolution_reason: ['name-not-exported', ''],
     target_module: ['y.py', ''],
+    // Sprint 89c (decision 273): gone wrote no edge; f wrote the IMPORTS edge to y.py's f.
+    target_symbol: ['', '`y.py`/f().'],
   },
   'file:x.py:IMPORT:$root:1': {
     resolution_status: ['unresolved'],
     resolution_reason: ['module-binding'],
     target_module: ['y.py'],
+    target_symbol: [''],
   },
   'file:x.py:CALL:$root:0': { resolution_status: 'unresolved', resolution_reason: 'no-definition' },
 };
@@ -1099,5 +1464,237 @@ describe('runResolvePass: a checker landing on a nested def (BMO-156 78b)', () =
       'no-definition': 1,
       'name-not-exported': 1,
     });
+  });
+});
+
+// Sprint 87 part 1 (controller decision 214 (a)): the TypeScript project configuration arrives as
+// data in the links' options, beside sourceRoots (resolve-pass.ts, ResolvePassOptions.createLinks).
+describe('the TypeScript project configuration reaches the links (sprint 87)', () => {
+  it('createLinks gets the very tsProject given, beside sourceRoots; no tsProject key when none is given', async () => {
+    const tsProject: TsProjectConfig = {
+      tsconfigs: new Map([['', { kind: 'tsconfig', baseUrl: '' }]]),
+      packageJsons: new Map(),
+      workspacePackages: new Map([['w', 'packages/w']]),
+    };
+    const files = await extract({ 'src/pkg/m.py': 'x = 1\n' });
+    const seen: ResolverOptions[] = [];
+    const recording = (o: ResolverOptions): readonly Resolver[] => {
+      seen.push(o);
+      return realLinks(o);
+    };
+    resolved(await pass(files, { tsProject, createLinks: recording }));
+    resolved(await pass(files, { createLinks: recording }));
+    expect(seen.map((o) => o.sourceRoots)).toEqual([['src'], ['src']]);
+    expect(seen[0]?.tsProject).toBe(tsProject);
+    expect(seen.map((o) => Object.keys(o).toSorted())).toEqual([
+      ['sourceRoots', 'tsProject'],
+      ['sourceRoots'],
+    ]);
+  });
+});
+
+// ── U7.1.1 part 2 (controller decision 264): step 4's budget and the stale files. Expected values
+// from step 4's rules by hand: set order is path order; a deferred file keeps its held batch. ──
+
+/** a.py imports f from p.py, which re-exports it from q.py; z.py imports os (a ref site). */
+const RE_EXPORT = {
+  'a.py': 'from p import f\nf()\n',
+  'p.py': 'from q import f\n',
+  'q.py': 'def f():\n    pass\n\n\nf()\n',
+  'z.py': 'import os\n',
+};
+/** q.py renames f: a.py and p.py read it (their cascade), z.py does not. */
+const RENAMED_Q = { ...RE_EXPORT, 'q.py': 'def g():\n    pass\n\n\ng()\n' };
+const BUDGET_GONE = { deadline: 0, now: () => 0, atLeast: 0 };
+
+describe('runResolvePass: the budget (U7.1.1 part 2, decision 264)', () => {
+  it('past the deadline every cascade file keeps its held batch, unasked, and is deferred in set order; the saved file is resolved', async () => {
+    const { first, outcome, log } = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, () => ({
+      budget: BUDGET_GONE,
+    }));
+    expect(log).toEqual(['q.py call']);
+    expect(outcome.deferred).toEqual(['a.py', 'p.py']);
+    expect(outcome.cascade).toEqual([]);
+    expect(outcome.dependents).toEqual([]);
+    expect(outcome.batches.get(wp('a.py'))).toBe(first.batches.get(wp('a.py')));
+    expect(outcome.batches.get(wp('p.py'))).toBe(first.batches.get(wp('p.py')));
+    expect([...(outcome.reads?.keys() ?? ['none'])]).toEqual(['q.py']);
+  });
+
+  it('atLeast: that many cascade files are resolved whole before the clock may defer one', async () => {
+    const { outcome, log } = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, () => ({
+      budget: { ...BUDGET_GONE, atLeast: 1 },
+    }));
+    expect(log).toEqual(['a.py import,call', 'q.py call']);
+    expect(outcome.cascade).toEqual(['a.py']);
+    expect(outcome.dependents).toEqual(['a.py']);
+    expect(outcome.deferred).toEqual(['p.py']);
+  });
+
+  it('the clock is read before each cascade file: one started before the deadline is resolved whole, the next deferred', async () => {
+    // The clock is the number of files the link has resolved so far: a.py starts at 0, p.py at 1.
+    const { outcome, log } = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, (seen) => ({
+      budget: { deadline: 1, now: () => seen.length, atLeast: 0 },
+    }));
+    expect(log).toEqual(['a.py import,call', 'q.py call']);
+    expect(outcome.cascade).toEqual(['a.py']);
+    expect(outcome.deferred).toEqual(['p.py']);
+    expect([...(outcome.reads?.keys() ?? ['none'])]).toEqual(['a.py', 'q.py']);
+  });
+
+  it('a deadline not reached defers nothing, and without a budget nothing is deferred', async () => {
+    const late = await resave(RE_EXPORT, RENAMED_Q, ['q.py'], undefined, () => ({
+      budget: { deadline: Number.MAX_SAFE_INTEGER, now: () => 0, atLeast: 0 },
+    }));
+    expect(late.outcome.cascade).toEqual(['a.py', 'p.py']);
+    expect(late.outcome.dependents).toEqual(['a.py', 'p.py']);
+    expect(late.outcome.deferred).toEqual([]);
+    const none = await resave(RE_EXPORT, RENAMED_Q, ['q.py']);
+    expect(none.outcome.deferred).toEqual([]);
+    expect(none.log).toEqual(late.log);
+  });
+
+  it('never deferred: every file of an index pass, a file `resolve` names, a file `held` has no batch for', async () => {
+    const files = await extract(RE_EXPORT);
+    const log: string[] = [];
+    const index = resolved(
+      await pass(files, { budget: BUDGET_GONE, createLinks: recordingLinks(log) }),
+    );
+    expect(index.deferred).toEqual([]);
+    expect(log).toEqual(['a.py import,call', 'p.py import', 'q.py call', 'z.py import']);
+    const unheld = resolved(
+      await pass(files, {
+        held: new Map(),
+        resolve: new Set([wp('q.py')]),
+        cascade: { index: new ReadIndex(), before: new Map() },
+        budget: BUDGET_GONE,
+      }),
+    );
+    expect(unheld.deferred).toEqual([]);
+    expect(unheld.dependents).toEqual(['a.py', 'p.py', 'z.py']);
+  });
+
+  it('without `cascade` (a configuration change) every held file may be deferred, but one with no ref site is resolved', async () => {
+    const tree = { ...RE_EXPORT, 'n.py': 'x = 1\n' };
+    const files = await extract(tree);
+    const first = resolved(await pass(files, {}));
+    const log: string[] = [];
+    const outcome = resolved(
+      await pass(files, {
+        held: first.batches,
+        resolve: new Set(),
+        createLinks: recordingLinks(log),
+        budget: BUDGET_GONE,
+      }),
+    );
+    expect(log).toEqual([]);
+    expect(outcome.deferred).toEqual(['a.py', 'p.py', 'q.py', 'z.py']);
+    expect(outcome.cascade).toEqual(['n.py']);
+    expect(outcome.dependents).toEqual([]);
+  });
+
+  it('`stale` names held files resolved whole though no answer they read changed; past the deadline they are deferred like any', async () => {
+    const files = await extract(RE_EXPORT);
+    const first = resolved(await pass(files, {}));
+    if (first.reads === undefined) throw new Error('the first pass recorded no reads');
+    const again = (budget?: { deadline: number; now: () => number; atLeast: number }) => {
+      const log: string[] = [];
+      const run = pass(files, {
+        held: first.batches,
+        resolve: new Set(),
+        createLinks: recordingLinks(log),
+        cascade: { index: new ReadIndex(first.reads), before: new Map() },
+        stale: new Set([wp('p.py'), wp('z.py')]),
+        ...(budget === undefined ? {} : { budget }),
+      });
+      return run.then((outcome) => ({ outcome: resolved(outcome), log }));
+    };
+    const whole = await again();
+    expect(whole.log).toEqual(['p.py import', 'z.py import']);
+    expect(whole.outcome.cascade).toEqual(['p.py', 'z.py']);
+    expect(whole.outcome.dependents).toEqual([]);
+    expect(whole.outcome.deferred).toEqual([]);
+    const cut = await again({ ...BUDGET_GONE, atLeast: 1 });
+    expect(cut.log).toEqual(['p.py import']);
+    expect(cut.outcome.cascade).toEqual(['p.py']);
+    expect(cut.outcome.deferred).toEqual(['z.py']);
+    expect(cut.outcome.batches.get(wp('z.py'))).toBe(first.batches.get(wp('z.py')));
+  });
+});
+
+// Sprint 89c (controller decisions 270 Q4, 272, 273): through the real extractor and python-path, a
+// TYPE_DECL's base carrier and an IMPORT's target_symbol reach the resolved file's nodes. Rung 13's
+// main.py (fixtures/ladder/13-inherits): `from base import Shape`, `class Square(Shape)`,
+// `class Tile(Square, metaclass=type)`. Its golden INHERITS_FROM lines are Square -> base.py's Shape
+// and Tile -> main.py's Square, and its IMPORTS line the import's Shape, so each list's one entry
+// names that SYMBOL. Plus `class Odd(Ghost, Shape)`: Ghost is bound nowhere, so it writes no edge.
+const RUNG_13 = {
+  'base.py': 'class Shape:\n    pass\n',
+  'main.py': [
+    'from base import Shape',
+    '',
+    '',
+    'class Square(Shape):',
+    '    pass',
+    '',
+    '',
+    'class Tile(Square, metaclass=type):',
+    '    pass',
+    '',
+    '',
+    'class Odd(Ghost, Shape):',
+    '    pass',
+    '',
+  ].join('\n'),
+};
+
+describe('runResolvePass: the base carrier and target_symbol on the resolved nodes (decisions 272, 273)', () => {
+  it('each TYPE_DECL with a base site carries four lists naming its INHERITS_FROM targets; the IMPORT its target', async () => {
+    const files = await extract(RUNG_13);
+    const main = fileOf(resolved(await pass(files, {})), 'main.py');
+    const props = (id: string) => main.file.nodes.find((n) => n.id === id)?.properties ?? {};
+    const SHAPE = '`base.py`/Shape#';
+    const SQUARE = '`main.py`/Square#';
+    expect(props('file:main.py:TYPE_DECL:Square')['base_target_symbol']).toEqual([SHAPE]);
+    expect(props('file:main.py:TYPE_DECL:Tile')['base_target_symbol']).toEqual([SQUARE]);
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_target_symbol']).toEqual(['', SHAPE]);
+    expect(props('file:main.py:IMPORT:$root:0')['target_symbol']).toEqual([SHAPE]);
+    expect(lines(main.resolved).filter((l) => l.startsWith('INHERITS_FROM'))).toEqual(
+      [
+        `INHERITS_FROM file:main.py:TYPE_DECL:Odd -> ${SHAPE} {"relation":"extends"}`,
+        `INHERITS_FROM file:main.py:TYPE_DECL:Square -> ${SHAPE} {"relation":"extends"}`,
+        `INHERITS_FROM file:main.py:TYPE_DECL:Tile -> ${SQUARE} {"relation":"extends"}`,
+      ].toSorted(),
+    );
+    for (const cls of ['Square', 'Tile', 'Odd']) {
+      const p = props(`file:main.py:TYPE_DECL:${cls}`);
+      const n = Array.isArray(p['base_names']) ? p['base_names'].length : -1;
+      // Each list as long as base_names; an edge-writing entry is resolved or external, and has no
+      // module; Ghost's entry is unresolved.
+      for (const key of [
+        'base_resolution_status',
+        'base_resolution_reason',
+        'base_target_symbol',
+        'base_target_module',
+      ]) {
+        expect([cls, key, Array.isArray(p[key]) ? p[key].length : -1]).toEqual([cls, key, n]);
+      }
+    }
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_resolution_status']).toEqual([
+      'unresolved',
+      'resolved',
+    ]);
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_target_module']).toEqual(['', '']);
+    expect(props('file:main.py:TYPE_DECL:Odd')['base_names']).toEqual(['Ghost', 'Shape']);
+    expect(props('file:main.py:TYPE_DECL:Tile')['bases_complete']).toBe(true);
+    // base.py's Shape has no base site: base_names [], and no resolve list.
+    const shape = fileOf(resolved(await pass(files, {})), 'base.py').file.nodes.find(
+      (n) => n.label === 'TYPE_DECL',
+    )?.properties;
+    expect([
+      shape?.['base_names'],
+      shape?.['bases_complete'],
+      shape?.['base_target_symbol'],
+    ]).toEqual([[], true, undefined]);
   });
 });

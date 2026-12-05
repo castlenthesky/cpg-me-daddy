@@ -27,7 +27,7 @@ Exit codes: `0` all checks pass · `3` a check failed (the tool worked; the grap
 | `id-uniqueness` | duplicated cluster (C3a) | node ids are unique in the store/payload | `store.nodeKeys(label)` | U2a |
 | `render-reconciliation` | silent renderer dedupe (C3b: 699 payload nodes rendered and *reported* as 658) | `renderedNodeCount === payload.nodes.length` | the renderer's `render-report` message | U2b; **`unavailable`** whenever no renderer consumer is enabled (ND-8) |
 | `revision-reconciliation` | stale subgraph (C4) | every `:CPG` node's `revision_id` equals its `FILE`'s; every `FILE`'s `revision_id` equals sha256 of the bytes on disk | `store.staleNodes()` (one indexed query) + `FilesystemProbe.digest` | U2a (files), U6 (code tier) |
-| `resolution-health` | a resolver that died mid-save leaving 59% of edges absent while everything else reconciles (CS-5) | `ResolveReport.degradedBatches === 0`; no backend `degraded`; `unresolvedRate` per kind reported and, from U8, within the declared threshold | `ResolveReport` | U6c.2a (`unavailable` before); `stale` when the store holds a code-tier write later than the pass's |
+| `resolution-health` | a resolver that died mid-save leaving 59% of edges absent while everything else reconciles (CS-5) | `ResolveReport.degradedBatches === 0`; no backend `degraded`; `unresolvedRate` per kind reported and, from U8, within the declared threshold | `ResolveReport` | U6c.2a (`unavailable` before); `stale` when the store holds a code-tier write later than the pass's, or while any FILE is stale (decision 264), localised to those FILEs |
 
 States: `pass` · `fail` · `stale` (the check's inputs lag the graph's `seq`) · `unavailable` (the check cannot be computed with the enabled consumer set). Report state is the worst of the six: `fail > stale > unavailable > pass`. Every `CheckResult` carries `observed`, `expected`, `localisedTo` (paths or ids), and `asOfSeq`, snapshotted before the check's first `await`.
 
@@ -105,7 +105,7 @@ Every rule below has been seen to fail on a planted violation, or is not a rule.
 
 ## 7. Test runners and conventions
 
-- **vitest** for `packages/*` and `apps/cli`, `apps/inspector`, `apps/mcp`. Integration tests that need FalkorDB use the `cpg-test` compose project on 6381 and refuse a foreign instance three ways (nonce, args fingerprint, key prefix).
+- **vitest** for `packages/*` and `apps/cli`, `apps/inspector`, `apps/mcp`. Integration tests that need FalkorDB use the harness instance on the port `CPG_TEST_FALKORDB_PORT` picks (owner decision 268, one per lane: 6381 when unset, which is CI's and the `cpg-test` compose project; 6383, 6384 or 6385, each its own project `cpg-test-<port>`; any other value fails every suite before anything is dialled) and refuse a foreign instance three ways (port, key prefix, provenance nonce).
 - **`@vscode/test-cli`** for `apps/vscode` host tests (U3.1.2; this answers the retirement battery's question 21).
   - **Run:** `bun run test:vscode-host` builds, then runs `apps/vscode/host-tests/*.test.ts` (mocha, `tdd`) inside the extension host of a downloaded VS Code, on a copy of ladder rung 07 with its own profile. It is not in `bun run check`: it downloads VS Code. `tools/vscode-host.mjs` holds the policy below and `tools/vscode-host.config.mjs` is the configuration.
   - **Versions:** two exact pins, never `stable`: `current`, and `oldest`, which is the floor of `engines.vscode`. Run one with `--label current` or `--label oldest`.

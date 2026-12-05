@@ -681,6 +681,30 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
     expect(resolutionHealth(ran(s, 1), 6, 9)).toStrictEqual(health('fail', 1, ['a.py'], body(1)));
   });
 
+  // Decision 264 (sprint 89b, review B5): FILEs a watch marked stale make the check stale whatever
+  // the seqs say, localised to them; a degraded pass still fails.
+  it('stale FILEs: stale, localised to them in code-unit order, before the seq comparison', () => {
+    expect(resolutionHealth(ran(summary(), 6), 6, 9, ['src/b.py', 'src/a.py'])).toStrictEqual(
+      health(
+        'stale',
+        0,
+        ['src/a.py', 'src/b.py'],
+        `2 file(s) stale until the drain resolves them; ${body(0)}`,
+      ),
+    );
+    expect(resolutionHealth(ran(summary(), 4), 6, 9, ['a.py']).detail).toBe(
+      `1 file(s) stale until the drain resolves them; ${body(0)}`,
+    );
+    expect(resolutionHealth(ran(summary(), 6), 6, 9, []).state).toBe('pass');
+  });
+
+  it('degraded with stale FILEs: fail, not stale', () => {
+    const s = summary({ degradedBatches: 1 }, { degradedFiles: [wpath('a.py')] });
+    expect(resolutionHealth(ran(s), 6, 9, ['b.py'])).toStrictEqual(
+      health('fail', 1, ['a.py'], body(1)),
+    );
+  });
+
   it('no kind has sites: the body says so', () => {
     const none = summary({
       siteCount: { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0 },

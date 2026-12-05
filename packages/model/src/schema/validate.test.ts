@@ -431,6 +431,16 @@ describe('kind labels, list values and null values', () => {
     ]);
   });
 
+  test("decision 211(a): a MEMBER's exported is an optional bool property", () => {
+    const where = 'node MEMBER (file:src/a.py:MEMBER:__all__)';
+    expect(validateRowDelta(member({ exported: true })).problems).toEqual([]);
+    expect(validateRowDelta(member({ exported: false })).problems).toEqual([]);
+    expect(validateRowDelta(member({})).problems).toEqual([]);
+    expect(validateRowDelta(member({ exported: 'yes' })).problems).toEqual([
+      `${where}: property 'exported' should be bool, got "yes"`,
+    ]);
+  });
+
   test('a null value counts as absent: fine when optional, missing when required', () => {
     const delta = validDelta();
     at(delta.nodes, 1).properties = { ...at(delta.nodes, 1).properties, docstring_head: null };

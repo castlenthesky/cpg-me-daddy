@@ -1,4 +1,4 @@
-// ND-14 part 3: the Engine Log view. The page is a fake; expected values: the doc comments of log-view.ts and
+// ND-15 part 3: the Engine Log view. The page is a fake; expected values: the doc comments of log-view.ts and
 // cpg-views.ts, and C-EXT I-2's handshake (nothing posted before ready), which this view mirrors.
 
 import { describe, expect, it } from 'vitest';
