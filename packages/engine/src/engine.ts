@@ -42,6 +42,8 @@ import { createParcelWatchBackend, type TimerApi, type WatchBackend } from '@cpg
 import {
   attachSourceFile,
   createCodeTier,
+  errorFileOp,
+  errorReason,
   failureWarnings,
   type CodeTierFailure,
   type CodeTierResult,
@@ -432,6 +434,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * req.config.root)`; the pass is given it (`ResolvePassOptions.tsProject`), and its
    * `tsProjectWarnings` follow the code tier's failure warnings, before any resolve-pass warning.
    * `IndexRun.configTexts` is `configTexts` (empty for an interrupted run).
+   *
+   * A covered file the code tier did not extract (decisions 258, 259; C-PARSE, C-STORE INV-26): in
+   * its place among the replace-files (walk order), `errorFileOp(path, revision_id, seq,
+   * errorReason(code, message))` with the next write seq, written as the others are (dry run
+   * included) and counted in nodesWritten and edgesWritten from its receipt. Its report entry has 0
+   * nodes and 0 edges; applied, it holds no code (heldCode drops it); it is never a held file.
    */
   async function runIndex(
     req: IndexRequest,
@@ -570,6 +578,23 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       let lastCodeSeq: number | undefined;
       /* oxlint-disable no-await-in-loop */
       for (const entry of codeResults) {
+        if (entry.result.kind === 'failed') {
+          const failedSeq = memory.nextWriteSeq();
+          const failedReceipt = await write(
+            errorFileOp(
+              entry.file.path,
+              entry.file.revision_id,
+              failedSeq,
+              errorReason(entry.result.code, entry.result.message),
+            ),
+          );
+          lastCodeSeq = failedSeq;
+          nodesWritten += failedReceipt.nodesWritten;
+          edgesWritten += failedReceipt.edgesWritten;
+          fileCounts.set(entry.file.path, { nodes: 0, edges: 0 });
+          if (failedReceipt.applied) appliedReplaces.push({ file: entry.file.path, ids: [] });
+          continue;
+        }
         if (entry.result.kind !== 'extracted') continue;
         const resolved: ResolvedFile | undefined =
           pass.kind === 'resolved' ? pass.files.get(entry.file.path) : undefined;

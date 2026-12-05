@@ -333,6 +333,37 @@ async function plainWorkspace(): Promise<string> {
 
 const HEADLESS = { inspect: false, store: 'memory', vscode: false };
 
+// Controller decision 257 (b) (sprint 89p; C-CLI and C-PARSE amendments): a parser that cannot load
+// is a warning-bearing index. cpg index exits 0 (3 is verify's, doctor's and analyze's), with the
+// warning, cpg doctor's remedy at its end, on stderr in both formats and in --format json's
+// body.warnings. An empty runtimeDir is a folder with no addon: nothing on disk moves. The loader's
+// message runs over several lines (its require stack), so the pattern spans them.
+const NO_ADDON_WARNING =
+  /^code tier: 1 python file at the FILE tier only \(runtime-unavailable\): b\.py: [\s\S]+; remedy: reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only$/;
+
+describe('cpg index with a parser that cannot load (decision 257)', () => {
+  it('exits 0 and says it: the warning with the remedy on stderr, and in json body.warnings', async () => {
+    const root = await plainWorkspace();
+    const empty = await mkdtemp(join(tmpdir(), 'cpg-cli-no-addon-'));
+    roots.push(empty);
+    const noAddon = (config: EngineConfig): CpgEngine =>
+      createEngine({ ...config, runtimeDir: empty });
+
+    const text = await cli(['index', root], noAddon);
+    expect(text.code).toBe(EXIT.OK);
+    const said = text.stderr.filter((line) => line.startsWith('cpg: warning: '));
+    expect(said).toHaveLength(1);
+    expect(said[0]?.slice('cpg: warning: '.length)).toMatch(NO_ADDON_WARNING);
+
+    const json = await cli(['index', '--format', 'json', root], noAddon);
+    expect(json.code).toBe(EXIT.OK);
+    expect(JSON.parse(json.stdout[0] ?? '')).toMatchObject({
+      body: { warnings: [expect.stringMatching(NO_ADDON_WARNING)] },
+    });
+    expect(json.stderr.filter((line) => line.startsWith('cpg: warning: '))).toEqual(said);
+  });
+});
+
 describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () => {
   it('the real engine writes its memory store: one document, consumers [memory], target null', async () => {
     // Sprint 84 (controller ruling): a.txt in place of a.ts, so a.ts's replace-file is not written and
