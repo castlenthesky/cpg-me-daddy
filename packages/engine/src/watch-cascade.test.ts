@@ -254,8 +254,22 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
     }));
   };
   const memory: MemoryStore = createMemoryStore();
+  /** The next store read of each path (a cascade rewrite's slice) answers at another revision. */
+  const diverged = new Set<string>();
   const sink: MemoryStore = {
     ...memory,
+    async readFile(file) {
+      const slice = await memory.readFile(file);
+      if (!diverged.delete(file)) return slice;
+      return {
+        ...slice,
+        nodes: slice.nodes.map((row) =>
+          row.properties['revision_id'] === undefined
+            ? row
+            : { ...row, properties: { ...row.properties, revision_id: 'another writer' } },
+        ),
+      };
+    },
     async write(op) {
       clock.now += options.jumpAtWrite?.(op.kind) ?? 0;
       if (breakDrainWrite && !inFlight && op.kind === 'replace-file') {
@@ -432,6 +446,13 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
     /** Arm just before `save()`: that save's resolve pass fails. */
     breakSave: (): void => {
       breakSavePass = true;
+    },
+    /**
+     * The store's next slice of `path` is at another revision than the watch holds, as when a
+     * degraded save moved the store on (decision 197): a cascade rewrite of it mismatches.
+     */
+    diverge: (path: string): void => {
+      diverged.add(path);
     },
     warnings: (): string[] => events.flatMap((e) => (e.kind === 'warning' ? [e.message] : [])),
     verify: (): Promise<VerifyReport> => engine.verify(session, { root }, null),
@@ -1170,6 +1191,70 @@ describe('the drain and a save (decision 264, INV-32)', () => {
     expect(await w.drift()).toEqual([]);
   }, 60_000);
 
+  it('a drain step whose pass reads the lookup outside a resolve call leaves the reads untrusted: the next save resolves every held file (post-implementation: sabotage watch #15)', async () => {
+    let slow = true;
+    let passes = 0;
+    const w = await watched(PY, {
+      jump: (path) => (slow && path === DB ? 1000 : 0),
+      // The index's pass (1) and the rename's (2) record their reads; the drain step's (3) peeks.
+      peek: () => {
+        passes += 1;
+        return passes === 3;
+      },
+    });
+    await w.save(RENAME);
+    await w.settle();
+    slow = false;
+    // The drain recorded no reads it can trust, so the index's reads (the class found, no binding
+    // read) are all the watch holds for main.py and item_service.py: only a whole pass reaches them.
+    expect(await w.save(DB_BINDING)).toEqual([ROUTES, DB, MAIN, SERVICE]);
+    await w.settle();
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it("a drain step that rewrites one stale file and finds the store moved another on: its event names the rewritten file's origins alone, and the rescan makes the other ready (post-implementation: sabotage watch #17)", async () => {
+    if (ROUTES_STAR === undefined) throw new Error('no step');
+    const w = await watched(PY, { budget: 15, jump: (path) => (path === DB ? 15 : 0) });
+    const mark = w.snaps.length;
+    const both = reasonOf([DB, GREETING]);
+    const routesDb = reasonOf([ROUTES, DB]);
+    const all = reasonOf([ROUTES, DB, GREETING]);
+    // Save 1: db.py's ask moves the clock to 15, so main.py and item_service.py are marked with
+    // both saved files. Save 2 lands while the drain resolves main.py: main.py, drained, is marked
+    // again with save 2's origins alone; item_service.py, still stale, with the union.
+    const first = w.holdAsk(MAIN);
+    await w.save(RENAME, { file: GREETING, swap: ['f"Hello, ', 'f"Hi, '] });
+    await first.engaged;
+    const second = w.holdAsk(MAIN);
+    const undo = w.save(RENAME, ROUTES_STAR);
+    await sleep(300);
+    first.release();
+    await undo;
+    await second.engaged;
+    // While the next step resolves main.py, the store moves item_service.py on (decision 197): it
+    // changed on disk with no event, and the store's slice of it is at another revision.
+    const servicePath = join(w.root, SERVICE);
+    const service = await readFile(servicePath, 'utf8');
+    await writeFile(servicePath, `# changed while the drain resolved main.py\n${service}`);
+    w.diverge(SERVICE);
+    second.release();
+    await w.settle();
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [DB], null, staleMap([MAIN, SERVICE], both)],
+      ['cascade', [], [DB, GREETING], staleMap([MAIN, SERVICE], both)],
+      ['cascade', [MAIN], [DB, GREETING], staleMap([SERVICE], both)],
+      ['live', [ROUTES, DB], null, { [MAIN]: routesDb, [SERVICE]: all }],
+      ['cascade', [], [ROUTES, DB], { [MAIN]: routesDb, [SERVICE]: all }],
+      // The step resolves both and rewrites main.py; item_service.py's slice mismatches, so it is
+      // not rewritten and adds no origins (greeting.py is its alone). The rescan re-delivers it.
+      ['cascade', [MAIN, SERVICE], [ROUTES, DB], staleMap([SERVICE], all)],
+      ['rescan', [SERVICE], null, {}],
+    ]);
+    expect(w.snaps[mark + 5]?.event.deltas.map((d) => d.file)).toEqual([MAIN]);
+    expect(w.warnings().filter((m) => m.includes(SERVICE))).toHaveLength(1);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
   it("a save's pass that resolves a stale file whose answers did not change still rewrites it, so it is ready (step 7)", async () => {
     let slow = true;
     const w = await watched(PY, { budget: 15, jump: (path) => (slow && path === DB ? 15 : 0) });
@@ -1195,6 +1280,59 @@ describe('the drain and a save (decision 264, INV-32)', () => {
       ['cascade', [], [DB], {}],
     ]);
     expect(w.snaps.at(-1)?.event.deltas.map((d) => d.file)).toEqual([MAIN, SERVICE]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it('a stale file a save rewrites is no longer stale: no drain step rewrites it again (post-implementation: sabotage watch #30, #31)', async () => {
+    let slow = true;
+    const w = await watched(PY, { budget: 15, jump: (path) => (slow && path === DB ? 15 : 0) });
+    const mark = w.snaps.length;
+    const hold = w.holdDrain();
+    await w.save(RENAME);
+    await hold.engaged;
+    slow = false;
+    const undo = w.save(RENAME);
+    await sleep(300);
+    hold.release();
+    await undo;
+    await w.settle();
+    // The drain's timer fires after the undo's events: give it the time to show itself.
+    await sleep(300);
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [DB], null, staleMap([MAIN, SERVICE], ID(DB))],
+      ['cascade', [], [DB], staleMap([MAIN, SERVICE], ID(DB))],
+      ['cascade', [MAIN], [DB], staleMap([SERVICE], ID(DB))],
+      ['live', [DB, MAIN, SERVICE], null, {}],
+      ['cascade', [], [DB], {}],
+    ]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it('a re-mark keeps code-unit order whichever save named an origin first: the stale_reason and the drain event both (post-implementation: sabotage watch #21, #28)', async () => {
+    const w = await watched(PY, { budget: 0 });
+    const mark = w.snaps.length;
+    const routesDb = reasonOf([ROUTES, DB]);
+    const hold = w.holdDrain();
+    // Save 1 names routes.py and db.py; main.py and item_service.py are stale with both.
+    await w.save(RENAME, ROUTES_BODY);
+    await hold.engaged;
+    // Save 2 names db.py alone and waits for the held step, which resolves main.py alone. It marks
+    // main.py with db.py, and item_service.py with the union: db.py first by arrival, routes.py
+    // first in code-unit order.
+    const undo = w.save(RENAME);
+    await sleep(300);
+    hold.release();
+    await undo;
+    await w.settle();
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [ROUTES, DB], null, staleMap([MAIN, SERVICE], routesDb)],
+      ['cascade', [], [ROUTES, DB], staleMap([MAIN, SERVICE], routesDb)],
+      ['cascade', [MAIN], [ROUTES, DB], staleMap([SERVICE], routesDb)],
+      ['live', [DB], null, { [MAIN]: ID(DB), [SERVICE]: routesDb }],
+      ['cascade', [], [DB], { [MAIN]: ID(DB), [SERVICE]: routesDb }],
+      ['cascade', [MAIN], [DB], staleMap([SERVICE], routesDb)],
+      ['cascade', [SERVICE], [ROUTES, DB], {}],
+    ]);
     expect(await w.drift()).toEqual([]);
   }, 60_000);
 
