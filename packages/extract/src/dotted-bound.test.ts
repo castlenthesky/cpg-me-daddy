@@ -296,6 +296,12 @@ const FUNCTION_SCOPE: readonly Row[] = [
     ],
     ['base.h'],
   ],
+  // Post-implementation (sabotage survivors).
+  [
+    'post: a function that declares it global and imports it reads the module',
+    ['def f():', '    global base', '    import base', '    base.g()'],
+    ['base.g L'],
+  ],
 ];
 
 const CLASS_SCOPE: readonly Row[] = [
@@ -409,6 +415,12 @@ const CLASS_SCOPE: readonly Row[] = [
     "r2: a class's type parameter binds its methods",
     ['import base', 'class K[base]:', '    def m(self):', '        return base.f()'],
     ['base.f L'],
+  ],
+  // Post-implementation (sabotage survivor): the module binds nothing, so only T is not R marks it.
+  [
+    'post: a comprehension over a class import, nothing outside binds the name',
+    ['class K:', '    import other as base', '    ys = [y for y in xs if base.ok(y)]'],
+    ['base.ok L'],
   ],
 ];
 

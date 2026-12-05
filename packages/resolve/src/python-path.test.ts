@@ -646,6 +646,8 @@ D58 r2: a whole-module import after a from-import  | app/main.py | from x import
 D59 r2: a whole-module import after an aliased one | app/main.py | import a as util; import util; call util.helper                     | app/a.py:helper app/util.py:helper                        |  |  | receiver-unknown
 D60 r2: a relative from-import inside a package    | pkg/main.py | from . import util; call util.helper                                | pkg/__init__.py: pkg/util.py:helper util.py:helper        |  |  | pkg/util.py helper 0.8
 D61 r2: a wildcard before the import               | app/main.py | from star import *; import util; call util.helper                   | app/util.py:helper app/star.py:util                       |  |  | receiver-unknown
+D62 post: a plain module's import is no submodule step | app/main.py | import shapes; call shapes.square.area             | app/shapes.py: app/square.py:area                         |  |  | receiver-unknown | app/shapes.py: import square
+D63 post: a METHOD's own import loads the submodule | app/main.py | in f: import shapes.square; in f: call shapes.square.area     | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | app/shapes/square.py area 0.8
 `);
 
 const FALLBACK_ROWS = table(`
@@ -703,7 +705,7 @@ describe('PythonPathResolver: one site at a time', () => {
       DOTTED_ROWS,
     ];
     expect(rows.map((t) => t.length)).toEqual([
-      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11, 61,
+      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11, 63,
     ]);
   });
 });
