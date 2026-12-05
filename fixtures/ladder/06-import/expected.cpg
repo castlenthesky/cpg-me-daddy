@@ -1,5 +1,7 @@
 # Rung 06. Two files; main.py imports a function from util.py and calls it.
 # The first cross-file edges. Both point at util.py's SYMBOL, never at util.py's nodes (L-03).
+# Decision 288 (L4b.2): load imports helper inside its body; that IMPORT is a statement of load's tier
+# (ND-14) and the reaching definition of its later use, so its REACHING_DEF edges are the tier's.
 
 [parse]
 PARSE main.py language=python root=module hasError=false
@@ -13,28 +15,37 @@ HAS_ENTRY dir:. -> file:main.py
 HAS_ENTRY dir:. -> file:util.py
 
 [structural]
-MODULE file:main.py:MODULE:$root name=main range=1:0-6:0
+MODULE file:main.py:MODULE:$root name=main range=1:0-11:0
 IMPORT file:main.py:IMPORT:$root:0 source_text=util imported_names=[helper] bound_names=[helper] bound_imports=[helper] is_type_only=false range=1:0-1:23
 METHOD file:main.py:METHOD:main name=main kind=function params_count=0 range=4:0-5:12
 CALL file:main.py:CALL:main:0 callee_name=helper args_count=0 kind=call range=5:4-5:12
+METHOD file:main.py:METHOD:load name=load kind=function params_count=0 range=8:0-10:22
+IMPORT file:main.py:IMPORT:load:0 source_text=util imported_names=[helper] bound_names=[helper] bound_imports=[helper] is_type_only=false range=9:4-9:27
+CALL file:main.py:CALL:load:0 callee_name=log args_count=1 kind=call range=10:11-10:22
 MODULE file:util.py:MODULE:$root name=util range=1:0-3:0
 METHOD file:util.py:METHOD:helper name=helper kind=function params_count=0 range=1:0-2:8
 SOURCE_FILE file:main.py:MODULE:$root -> file:main.py
 SOURCE_FILE file:util.py:MODULE:$root -> file:util.py
 DECLARES file:main.py:MODULE:$root -> file:main.py:IMPORT:$root:0
 DECLARES file:main.py:MODULE:$root -> file:main.py:METHOD:main
+DECLARES file:main.py:MODULE:$root -> file:main.py:METHOD:load
+DECLARES file:main.py:METHOD:load -> file:main.py:IMPORT:load:0
 DECLARES file:util.py:MODULE:$root -> file:util.py:METHOD:helper
 IN_SCOPE file:main.py:CALL:main:0 -> file:main.py:METHOD:main
+IN_SCOPE file:main.py:CALL:load:0 -> file:main.py:METHOD:load
 
 [symbols]
 DEFINES file:main.py:MODULE:$root -> `main.py`/
 DEFINES file:main.py:METHOD:main -> `main.py`/main().
+DEFINES file:main.py:METHOD:load -> `main.py`/load().
 DEFINES file:util.py:MODULE:$root -> `util.py`/
 DEFINES file:util.py:METHOD:helper -> `util.py`/helper().
 
 [resolution]
 IMPORTS file:main.py:IMPORT:$root:0 -> `util.py`/helper(). status=resolved
 CALLS file:main.py:CALL:main:0 -> `util.py`/helper(). status=resolved
+IMPORTS file:main.py:IMPORT:load:0 -> `util.py`/helper(). status=resolved
+# log names no definition of the workspace and no builtin: no CALLS.
 
 [cfg]
 # The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
@@ -45,6 +56,17 @@ CONTAINS file:main.py:METHOD:main -> file:main.py:STATEMENT:main:0
 CFG file:main.py:METHOD:main -> file:main.py:STATEMENT:main:0 kind=next
 CFG file:main.py:STATEMENT:main:0 -> file:main.py:METHOD_RETURN:main kind=next
 HAS_CALL file:main.py:STATEMENT:main:0 -> file:main.py:CALL:main:0
+METHOD_RETURN file:main.py:METHOD_RETURN:load range=8:0-10:22
+RETURN file:main.py:RETURN:load:0 range=10:4-10:22
+CONTAINS file:main.py:METHOD:load -> file:main.py:METHOD_RETURN:load
+CONTAINS file:main.py:METHOD:load -> file:main.py:IMPORT:load:0
+CONTAINS file:main.py:METHOD:load -> file:main.py:RETURN:load:0
+CFG file:main.py:METHOD:load -> file:main.py:IMPORT:load:0 kind=next
+CFG file:main.py:IMPORT:load:0 -> file:main.py:RETURN:load:0 kind=next
+CFG file:main.py:RETURN:load:0 -> file:main.py:METHOD_RETURN:load kind=next
+HAS_CALL file:main.py:RETURN:load:0 -> file:main.py:CALL:load:0
+REACHING_DEF file:main.py:IMPORT:load:0 -> file:main.py:RETURN:load:0 variable=helper
+REACHING_DEF file:main.py:IMPORT:load:0 -> file:main.py:CALL:load:0 variable=helper
 METHOD_RETURN file:util.py:METHOD_RETURN:helper range=1:0-2:8
 STATEMENT file:util.py:STATEMENT:helper:0 statement_type=pass range=2:4-2:8
 CONTAINS file:util.py:METHOD:helper -> file:util.py:METHOD_RETURN:helper

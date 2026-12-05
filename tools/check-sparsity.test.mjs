@@ -125,7 +125,8 @@ describe('check-sparsity on the ladder through the built bin', () => {
       // Sprint 88a (decision 224): and the TS CALL lines, rung 10's one and rung 11's two. L2c: rung
       // 14's file (MODULE, 3 METHODs, 3 PARAMs, 6 CALLs) and the [cfg] nodes of rungs 02-09 and 14
       // (2 + 2 + 5 + 2 + 4 + 4 + 5 + 2 + 41): 63 + 13 + 67, over 137 LOC = 1.044, under the bar.
-      expect([files.length, nodes]).toEqual([20, 143]);
+      // Decision 288: rung 06's load() adds its METHOD, IMPORT and CALL and its [cfg] METHOD_RETURN and RETURN.
+      expect([files.length, nodes]).toEqual([20, 148]);
     },
   );
 

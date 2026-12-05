@@ -537,7 +537,7 @@ describe('REACHING_DEF: a binding reaches the CALL that takes it as an argument 
     'print(X, Y)',
   );
 
-  it('from a PARAM or the last earlier module MEMBER; never a locally assigned name; one edge per variable', async () => {
+  it('from a PARAM or the last earlier module MEMBER, and inside a tier from each local definition (L4b.2); one edge per variable', async () => {
     const file = await extractOk(SRC);
     expect(callsOf(file)).toEqual([
       `${call('$root', 0)} print`,
@@ -553,6 +553,13 @@ describe('REACHING_DEF: a binding reaches the CALL that takes it as an argument 
         `file:main.py:MEMBER:X:1 -> ${call('f', 0)} X`,
         `file:main.py:PARAM:f.a -> ${call('f', 2)} a`,
         `file:main.py:PARAM:f.a -> ${call('f', 4)} a`,
+        // L4b.2: f has a statement tier, so its locals' flows come from the analysis: b = 3 (STATEMENT
+        // f:0) reaches g(a, a, b, X) (STATEMENT f:1 and its CALL), and a each statement reading it.
+        `file:main.py:PARAM:f.a -> file:main.py:STATEMENT:f:1 a`,
+        `file:main.py:PARAM:f.a -> file:main.py:STATEMENT:f:3 a`,
+        `file:main.py:PARAM:f.a -> file:main.py:STATEMENT:f:4 a`,
+        `file:main.py:STATEMENT:f:0 -> ${call('f', 0)} b`,
+        `file:main.py:STATEMENT:f:0 -> file:main.py:STATEMENT:f:1 b`,
         `file:main.py:MEMBER:X:1 -> ${call('$root', 0)} X`,
         `file:main.py:MEMBER:Y -> ${call('$root', 0)} Y`,
       ].toSorted(),
@@ -583,7 +590,11 @@ describe('REACHING_DEF: a binding reaches the CALL that takes it as an argument 
 
   it("prefers the region METHOD's PARAM to an earlier module MEMBER of the same name", async () => {
     const file = await extractOk(lines('X = 1', '', '', 'def f(X):', '    g(X)'));
-    expect(edgesOf(file, 'REACHING_DEF')).toEqual([`file:main.py:PARAM:f.X -> ${call('f', 0)} X`]);
+    expect(edgesOf(file, 'REACHING_DEF')).toEqual([
+      `file:main.py:PARAM:f.X -> ${call('f', 0)} X`,
+      // L4b.2: and the statement g(X) itself reads it.
+      `file:main.py:PARAM:f.X -> file:main.py:STATEMENT:f:0 X`,
+    ]);
   });
 
   it('never reaches from a class-level MEMBER (only module MEMBERs are sources)', async () => {
@@ -761,6 +772,8 @@ describe('decorators: a decorated function gets a METHOD and a CALL of kind deco
     ]);
     expect(edgesOf(file, 'REACHING_DEF')).toEqual([
       `file:main.py:PARAM:K.m.v -> ${call('K.m', 1)} v`,
+      // L4b.2: the setter's statement store(v) reads v too (STATEMENT K.m:0: the getter has none).
+      `file:main.py:PARAM:K.m.v -> file:main.py:STATEMENT:K.m:0 v`,
     ]);
   });
 });

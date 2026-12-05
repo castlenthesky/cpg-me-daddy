@@ -3,7 +3,7 @@
 // statement-level CFG. Nothing here writes to the graph.
 
 import type { SyntaxNode } from './contract';
-import type { FlowEvent, FlowHook, NodeFlow } from './cfg/types';
+import type { FlowEvent, FlowHook, FunctionNames, NodeFlow } from './cfg/types';
 import {
   bindingNames,
   collectCaptureBindings,
@@ -1078,3 +1078,50 @@ function handlerName(clause: SyntaxNode): string | undefined {
 }
 
 export const pythonFlow: FlowHook = { locals, flow, handlerName };
+
+/**
+ * REAL (L4b.2): FunctionNames of a top-level `function_definition`, or of the function a
+ * `decorated_definition` wraps; `undefined` for any other node. CPython's symtable rules:
+ * - locals: the parameters (every form: positional, keyword-only, `*args`, `**kwargs`, defaults'
+ *   names excluded) and every name the body binds in the function's own scope: an assignment,
+ *   augmented or annotated assignment target (a bare name, or one inside a tuple, list or starred
+ *   target),
+ *   `del`, a `for`, `with`, `except ... as` or match capture target, an import's bound name, a
+ *   `def` or `class` name, and a walrus anywhere in the body, a comprehension's walrus included
+ *   (an import binds its alias, or a dotted import its first name);
+ *   less every name the body declares `global`. A name only a lambda, a comprehension (its targets)
+ *   or a nested def or class binds is not one.
+ * - rebound: the parameters among the body's bindings above, and the parameters a nested function
+ *   or class body (at any depth) declares `nonlocal` and binds, unless a function in between has the
+ *   name as its own parameter or binding (that function's name, then, which the nonlocal refers to).
+ *   A nested `nonlocal` that only reads the name does not rebind it.
+ * - writtenGlobals: the names declared `global` in the body that the body binds (any form above).
+ * The function's own name, its decorators, defaults and annotations are read in the enclosing scope:
+ * none of them is a local.
+ */
+export function pythonFunctionNames(definition: SyntaxNode): FunctionNames | undefined {
+  const fn =
+    definition.type === 'decorated_definition'
+      ? definition.childForFieldName('definition')
+      : definition;
+  if (fn?.type !== 'function_definition') return undefined;
+  const bodyNode = fn.childForFieldName('body');
+  const params = parameterNames(fn.childForFieldName('parameters'));
+  const body = collectScopeBindings(bodyNode);
+  const bindings = withoutImportFallbacks(body.bindings, bodyNode);
+  // A walrus in a nested def's defaults or a nested class's bases binds here too (the contract's "a
+  // walrus anywhere in the body"), so it rebinds a parameter or writes a declared global.
+  const bound = new Set([
+    ...bindingNames(bindings, false),
+    ...bindingNames(bindings, true),
+    ...headerWalrusNames(bodyNode),
+  ]);
+  const names = new Set<string>([...params, ...bound]);
+  for (const name of body.declared) names.delete(name);
+  const dropped = nonlocalDrops(bodyNode);
+  return {
+    locals: names,
+    rebound: new Set(params.filter((name) => bound.has(name) || dropped.has(name))),
+    writtenGlobals: new Set([...body.declared].filter((name) => bound.has(name))),
+  };
+}

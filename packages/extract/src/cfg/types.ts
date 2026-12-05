@@ -106,7 +106,28 @@ export interface StatementHook {
    * read, which drops its METHOD's whole tier (never a guessed one).
    */
   statement(node: SyntaxNode): StatementShape | undefined;
+  /**
+   * The grammar's reaching-definition reader (L4b.2): when present, every METHOD whose tier is written
+   * also gets its statement-level REACHING_DEF (cfg/dataflow.ts over this hook).
+   */
+  readonly flow?: FlowHook;
 }
+
+/**
+ * What Pass B's sparse REACHING_DEF rule must know about one walked METHOD (L4b.2, controller
+ * decision 281 Q-B (b) and Q-C), by the language's scoping rules (Python: CPython's symtable).
+ */
+export interface FunctionNames {
+  /** Its local names: its parameters and every name its body binds, less those it declares global. */
+  readonly locals: ReadonlySet<string>;
+  /** The parameters its body binds again, or a nested scope writes as nonlocal. */
+  readonly rebound: ReadonlySet<string>;
+  /** The names it declares global and binds. */
+  readonly writtenGlobals: ReadonlySet<string>;
+}
+
+/** A grammar's reading of FunctionNames from a METHOD's definition node; `undefined`: not a function. */
+export type FunctionNamesHook = (definition: SyntaxNode) => FunctionNames | undefined;
 
 /**
  * A node of one METHOD's statement tier. METHOD and METHOD_RETURN have no header: their range is the

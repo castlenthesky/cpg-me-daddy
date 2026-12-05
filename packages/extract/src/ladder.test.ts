@@ -341,11 +341,12 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // their DECLARES and DEFINES: decision 137; plus the nested METHOD greet.inner, its DECLARES and
     // DEFINES: controller decision 193 (4)), the Pass B fixture 51 (20 nodes, 11 DECLARES, 8
     // HAS_PARAM, 12 DEFINES: trace.wrapper is decision 193 (4)'s). L2c: rung 14 17 (MODULE, 3 METHOD,
-    // 3 PARAM, 3 DECLARES, 3 HAS_PARAM, 4 DEFINES).
-    expect(wanted.filter(({ rung }) => !OWN.has(rung)).length).toBe(111);
+    // 3 PARAM, 3 DECLARES, 3 HAS_PARAM, 4 DEFINES). Decision 288: rung 06's load adds its METHOD, DECLARES
+    // and DEFINES.
+    expect(wanted.filter(({ rung }) => !OWN.has(rung)).length).toBe(114);
     expect(wanted.filter(({ rung }) => rung === 'pass-a').length).toBe(91);
     expect(wanted.filter(({ rung }) => rung === 'pass-b').length).toBe(51);
-    expect(wanted.length).toBe(253);
+    expect(wanted.length).toBe(256);
   });
 
   it('emits every declaration line of a .ts or .tsx file, with its listed properties (sprint 84)', () => {
@@ -414,13 +415,16 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // two, 08's constructor); the Pass A fixture 4 + 4 + 1 (property); the Pass B fixture 14 CALL,
     // 14 IN_SCOPE, 9 REACHING_DEF, 12 CALLS. L2c: rung 14 6 CALL, 6 IN_SCOPE and 1 REACHING_DEF (h1's a).
     // None of its calls names a builtin or a definition of the file, so it has no CALLS.
+    // L4b.2 (decisions 281 and 282): each walked METHOD's statement-level REACHING_DEF joins the [cfg]
+    // sections, oracle-checked: rungs 07, 08 and 14 add 1, 1 and 26; pass-a 6; pass-b 11. Decision 288:
+    // rung 06's load adds a CALL, its IN_SCOPE and its import's 2 REACHING_DEF.
     const count = (pick: (rung: string) => boolean) =>
       wanted.filter(({ rung }) => pick(rung)).length;
     expect([
       count((r) => !OWN.has(r)),
       count((r) => r === 'pass-a'),
       count((r) => r === 'pass-b'),
-    ]).toEqual([28, 9, 49]);
+    ]).toEqual([60, 15, 60]);
   });
 
   it('emits every CALL, IN_SCOPE and REACHING_DEF line of a .ts or .tsx file, and no CALLS (sprints 88a, 88a2)', () => {
@@ -483,8 +487,9 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'pass-a',
         'pass-b',
       ].map(count),
-    ).toEqual([6, 6, 17, 6, 13, 13, 17, 6, 194, 39, 53]);
-    expect(wanted.length).toBe(370);
+      // Decision 288: rung 06's load adds 9 (METHOD_RETURN, RETURN, 3 CONTAINS, 3 CFG, HAS_CALL).
+    ).toEqual([6, 6, 17, 6, 22, 13, 17, 6, 194, 39, 53]);
+    expect(wanted.length).toBe(379);
     expect(new Set(wanted.map(({ w }) => w.head))).toEqual(CFG_HEADS);
   });
 
@@ -507,10 +512,13 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     );
     const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
     expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
-    // Counted in the expected files: rungs 06, 07 and 13 hold one IMPORT and its DECLARES each.
+    // Counted in the expected files: rungs 06, 07 and 13 hold one IMPORT and its DECLARES each; decision
+    // 288 adds rung 06's load's IMPORT, DECLARES METHOD -> IMPORT.
     // r2 (review 1): compared sorted, whatever order the directory listing gives.
     expect(wanted.map(({ rung, w }) => `${rung} ${w.head}`).toSorted()).toEqual([
       '06-import DECLARES',
+      '06-import DECLARES',
+      '06-import IMPORT',
       '06-import IMPORT',
       '07-package DECLARES',
       '07-package IMPORT',
