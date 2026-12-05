@@ -163,12 +163,12 @@ describe('the cpg://schema text', () => {
     expect(SCHEMA_URI).toBe('cpg://schema');
   });
 
-  it('is the unindented JSON of CPG_SCHEMA sorted: version 6, every label and type once', () => {
+  it('is the unindented JSON of CPG_SCHEMA sorted: version 7, every label and type once', () => {
     const text = schemaText();
     expect(text).toBe(JSON.stringify(schemaToJson(CPG_SCHEMA)));
     expect(text).not.toContain('\n');
     const parsed: unknown = JSON.parse(text);
-    expect(parsed).toMatchObject({ version: 6, idRule: CPG_SCHEMA.idRule });
+    expect(parsed).toMatchObject({ version: 7, idRule: CPG_SCHEMA.idRule });
     const labels = CPG_SCHEMA.nodes.map((n) => n.label);
     const types = CPG_SCHEMA.edges.map((e) => e.type);
     expect(

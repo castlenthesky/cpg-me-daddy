@@ -49,9 +49,6 @@ const notMine = (
   owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'meta',
 ): Disposition => Object.freeze({ state: 'not-mine', owner });
 
-const declaredNotEmitted = (reason: string, trackingId: string): Disposition =>
-  Object.freeze({ state: 'declared-not-emitted', reason, trackingId });
-
 /** Controller decision 235.2, until Pass B walks nested bodies (a later decision). */
 const NESTED_DEFINITION_GAP = Object.freeze({
   construct: 'nested def or class statement',
@@ -170,7 +167,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     CFG: emits(...METHOD_FROM),
     CONTAINS: emits(...METHOD_FROM),
     HAS_CALL: emits('call'),
-    CDG: declaredNotEmitted('statement tier: Python CDG in CPG layers phase 3', 'BMO-159'),
+    CDG: emits(...METHOD_FROM),
   }),
   gaps: Object.freeze([NESTED_DEFINITION_GAP]),
 });

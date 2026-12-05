@@ -103,7 +103,8 @@ const TIER_LABELS: ReadonlySet<string> = new Set([
   'RETURN',
   'METHOD_RETURN',
 ]);
-const TIER_EDGES: ReadonlySet<string> = new Set(['CONTAINS', 'CFG', 'HAS_CALL']);
+// The tier's edge types: CDG joins them in L3 (CPG layers phase 3).
+const TIER_EDGES: ReadonlySet<string> = new Set(['CONTAINS', 'CFG', 'HAS_CALL', 'CDG']);
 
 const short = (key: string) => key.replace('file:m.py:', '');
 const tierNodes = (file: ExtractedFile) => file.nodes.filter((n) => n.tier === 'cfg');
@@ -127,6 +128,10 @@ const tierNode = (
   range: range(at),
   properties,
 });
+
+/** The CDG edges from METHOD `scope`'s tier nodes, as edge lines, in file order. */
+const cdgOf = (file: ExtractedFile, scope: string): string[] =>
+  file.edges.filter((e) => e.type === 'CDG' && e.from.key.includes(`:${scope}:`)).map(edgeLine);
 
 /** The label an id names: `file:m.py:STATEMENT:f:0` -> STATEMENT. */
 const labelOfId = (id: string) => /^file:m\.py:([A-Z_]+):/.exec(id)?.[1];
@@ -164,7 +169,7 @@ describe('the statement tier of one walked METHOD (L2c)', () => {
     ]);
   });
 
-  it("writes each node's CONTAINS and HAS_CALLs in node order, then the CFG edges sorted by node", async () => {
+  it("writes each node's CONTAINS and HAS_CALLs in node order, then the CFG edges, then the CDG edges, sorted by node", async () => {
     const file = await extractOk(SOURCE);
     expect(tierEdges(file).map(edgeLine)).toEqual([
       'CONTAINS METHOD:f -> METHOD_RETURN:f',
@@ -183,13 +188,16 @@ describe('the statement tier of one walked METHOD (L2c)', () => {
       'CFG RETURN:f:0 -> METHOD_RETURN:f next',
       'CFG IMPORT:f:0 -> STATEMENT:f:1 next',
       'CFG STATEMENT:f:1 -> METHOD_RETURN:f next',
+      'CDG CONTROL_STRUCTURE:f:0 -> RETURN:f:0',
+      'CDG CONTROL_STRUCTURE:f:0 -> IMPORT:f:0',
+      'CDG CONTROL_STRUCTURE:f:0 -> STATEMENT:f:1',
     ]);
   });
 
   it('every tier endpoint is by id with the label its id names; CFG carries kind, the rest nothing', async () => {
     const file = await extractOk(SOURCE);
     const edges = tierEdges(file);
-    expect(edges.length).toBe(16);
+    expect(edges.length).toBe(19);
     const bad = edges.filter(
       (e) =>
         e.from.by !== 'id' ||
@@ -202,7 +210,7 @@ describe('the statement tier of one walked METHOD (L2c)', () => {
       Array.from({ length: 7 }, () => ['kind']),
     );
     expect(edges.filter((e) => e.type !== 'CFG').map((e) => e.properties)).toEqual(
-      Array.from({ length: 9 }, () => ({})),
+      Array.from({ length: 12 }, () => ({})),
     );
   });
 
@@ -426,6 +434,7 @@ describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)'
     const on = await extractOk(SOURCE);
     const off = await extractOk(SOURCE, { cfg: false });
     expect(tierNodes(on).length).toBeGreaterThan(0);
+    expect(on.edges.filter((e) => e.type === 'CDG').length).toBeGreaterThan(0);
     const nodes = on.nodes.filter((n) => !TIER_LABELS.has(n.label));
     const edges = on.edges.filter((e) => !TIER_EDGES.has(e.type));
     const expected: ExtractedFile = {
@@ -512,6 +521,136 @@ function emitDirect(
 
 const STAND_INS = ['METHOD:f', 'CALL:f:0', 'IMPORT:f:0'];
 const by = (label: FileOwnedLabel, id: string) => ({ by: 'id', label, key: `file:m.py:${id}` });
+
+describe('CDG (L3, CPG layers phase 3): the sprint hand checks through the extractor', () => {
+  // H1-H3 of `.ctl/l3/hand-checks.md`, ids by the L1 note §3 rule (per label, source pre-order, in the
+  // METHOD's scope). CDG edges follow every CFG edge, sorted by node (source order), one per pair.
+  const SOURCE = lines(
+    'def h1(a, b):',
+    '    n = len(a)',
+    '    if n > 1:',
+    '        x = f(a)',
+    '    elif b:',
+    '        x = g(b)',
+    '        h(x)',
+    '    else:',
+    '        x = 0',
+    '    return x',
+    'def h2(items):',
+    '    for it in items:',
+    '        if it is None:',
+    '            break',
+    '        use(it)',
+    '    else:',
+    '        done()',
+    '    end()',
+    'def h3(path):',
+    '    try:',
+    '        f = open(path)',
+    '        if f.closed:',
+    '            return None',
+    '        data = f.read()',
+    '    except OSError:',
+    "        data = ''",
+    '    finally:',
+    '        log(path)',
+    '    return data',
+  );
+  it('H1 if/elif/else chain', async () => {
+    expect(cdgOf(await extractOk(SOURCE), 'h1')).toEqual([
+      'CDG CONTROL_STRUCTURE:h1:0 -> STATEMENT:h1:1',
+      'CDG CONTROL_STRUCTURE:h1:0 -> CONTROL_STRUCTURE:h1:1',
+      'CDG CONTROL_STRUCTURE:h1:1 -> STATEMENT:h1:2',
+      'CDG CONTROL_STRUCTURE:h1:1 -> STATEMENT:h1:3',
+      'CDG CONTROL_STRUCTURE:h1:1 -> STATEMENT:h1:4',
+    ]);
+  });
+
+  it('H2 a loop with break and else', async () => {
+    expect(cdgOf(await extractOk(SOURCE), 'h2')).toEqual([
+      'CDG CONTROL_STRUCTURE:h2:0 -> CONTROL_STRUCTURE:h2:1',
+      'CDG CONTROL_STRUCTURE:h2:0 -> STATEMENT:h2:1',
+      'CDG CONTROL_STRUCTURE:h2:1 -> CONTROL_STRUCTURE:h2:0',
+      'CDG CONTROL_STRUCTURE:h2:1 -> CONTROL_STRUCTURE:h2:2',
+      'CDG CONTROL_STRUCTURE:h2:1 -> STATEMENT:h2:0',
+    ]);
+  });
+
+  it('H3 try/except/finally: nothing depends on the finally, and the finally depends on nothing', async () => {
+    expect(cdgOf(await extractOk(SOURCE), 'h3')).toEqual([
+      'CDG STATEMENT:h3:0 -> CONTROL_STRUCTURE:h3:1',
+      'CDG STATEMENT:h3:0 -> CONTROL_STRUCTURE:h3:2',
+      'CDG CONTROL_STRUCTURE:h3:1 -> RETURN:h3:0',
+      'CDG CONTROL_STRUCTURE:h3:1 -> STATEMENT:h3:1',
+      'CDG CONTROL_STRUCTURE:h3:1 -> CONTROL_STRUCTURE:h3:2',
+      'CDG STATEMENT:h3:1 -> CONTROL_STRUCTURE:h3:2',
+      'CDG STATEMENT:h3:1 -> RETURN:h3:1',
+      'CDG CONTROL_STRUCTURE:h3:2 -> STATEMENT:h3:2',
+      'CDG CONTROL_STRUCTURE:h3:2 -> RETURN:h3:1',
+    ]);
+  });
+
+  it("after its METHOD's CFG edges; by id, labelled as the id says; no property; never from METHOD or to METHOD_RETURN", async () => {
+    const file = await extractOk(SOURCE);
+    for (const scope of ['h1', 'h2', 'h3']) {
+      const mine = file.edges.flatMap((e, i) =>
+        e.from.key.includes(`:${scope}`) ? [[e.type, i] as const] : [],
+      );
+      const lastCfg = Math.max(...mine.filter(([type]) => type === 'CFG').map(([, i]) => i));
+      const cdgAt = mine.filter(([type]) => type === 'CDG').map(([, i]) => i);
+      // Right after (round two, reviewers A and B): one run of CDG edges straight after the METHOD's
+      // last CFG edge, nothing between.
+      expect(cdgAt.length).toBeGreaterThan(0);
+      expect(cdgAt).toEqual(cdgAt.map((_at, k) => lastCfg + 1 + k));
+    }
+    const cdg = file.edges.filter((e) => e.type === 'CDG');
+    expect(cdg).toHaveLength(19);
+    const labels = new Set(['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT']);
+    const bad = cdg.filter(
+      (e) =>
+        e.from.by !== 'id' ||
+        e.to.by !== 'id' ||
+        !labels.has(e.from.label) ||
+        !labels.has(e.to.label) ||
+        e.from.label !== labelOfId(e.from.key) ||
+        e.to.label !== labelOfId(e.to.key) ||
+        Object.keys(e.properties).length > 0,
+    );
+    expect(bad).toEqual([]);
+  });
+
+  it('a loop whose body always returns to its header: the header depends on itself (written, not dropped)', async () => {
+    // Round two (reviewer B). No try, so no exception edges: M -> WHILE, WHILE -true-> g(), g() -next->
+    // WHILE, WHILE -false-> EXIT. ipdom(g()) = WHILE, ipdom(WHILE) = EXIT: the WHILE controls g() and
+    // itself; sorted by stored node, (WHILE, WHILE) first.
+    const file = await extractOk(lines('def w(c):', '    while c:', '        g()'));
+    expect(cdgOf(file, 'w')).toEqual([
+      'CDG CONTROL_STRUCTURE:w:0 -> CONTROL_STRUCTURE:w:0',
+      'CDG CONTROL_STRUCTURE:w:0 -> STATEMENT:w:0',
+    ]);
+  });
+
+  it('a METHOD whose exit no path reaches (a `while True` worker, queue `_loop` shape): a CFG, no CDG', async () => {
+    const file = await extractOk(
+      lines(
+        'def loop(q):',
+        '    while True:',
+        '        item = q.get()',
+        '        if item is None:',
+        '            q.idle()',
+        '            continue',
+        '        q.handle(item)',
+      ),
+    );
+    expect(file.edges.filter((e) => e.type === 'CFG').length).toBeGreaterThan(0);
+    expect(file.edges.filter((e) => e.type === 'CDG')).toEqual([]);
+  });
+
+  it('a damaged METHOD body: no CDG, as no tier', async () => {
+    const file = await extractOk(lines('def f(a):', '    if a:', '        g(', '    return a'));
+    expect(file.edges.filter((e) => e.type === 'CDG')).toEqual([]);
+  });
+});
 
 describe('emitMethodTier (L2c)', () => {
   it("continues the scope's count from Pass B's ordinals map, adds one per node, and links by Pass B's ids", async () => {

@@ -363,7 +363,7 @@ describe('cpg-mcp: the stdio gate lines', () => {
       const contents = isRecord(read) ? read['contents'] : undefined;
       const first: unknown = Array.isArray(contents) ? contents[0] : undefined;
       const text = isRecord(first) ? first['text'] : undefined;
-      expect(typeof text === 'string' ? JSON.parse(text) : null).toMatchObject({ version: 6 });
+      expect(typeof text === 'string' ? JSON.parse(text) : null).toMatchObject({ version: 7 });
       srv.send({ id: 2, method: 'tools/call', params: { name: 'graph_status', arguments: {} } });
       expect(envelopeIn(await srv.response(2))).toMatchObject({
         status: 'starting',
@@ -431,7 +431,7 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
       const [content] = (await client.readResource({ uri: 'cpg://schema' })).contents;
       expect(
         content !== undefined && 'text' in content ? JSON.parse(content.text) : null,
-      ).toMatchObject({ version: 6 });
+      ).toMatchObject({ version: 7 });
       expect((await readyStatus(client))['status']).toBe('ready');
     },
     SPAWNED_MS,

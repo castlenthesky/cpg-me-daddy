@@ -294,3 +294,4 @@ export * from './payload';
 export * from './schema';
 export * from './paths';
 export * from './digest';
+export * from './dominance';
