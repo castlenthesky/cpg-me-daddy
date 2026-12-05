@@ -366,8 +366,10 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
       expect(planner.plan(DELETE_OP).statements).toHaveLength(1);
     });
 
-    it('above maxRowsPerStatement (default 5000) replace-file throws CAPACITY, never chunks (INV-4)', () => {
-      const rows = Array.from({ length: 5001 }, (_, i) =>
+    // L2d (controller decision 256, owner decision 229(b)): the default is 40,000, measured on cpg-test
+    // (a 40,008-row replace in 474 ms, 63x under the 30,000 ms TIMEOUT_DEFAULT; 06-measurements).
+    it('above maxRowsPerStatement (default 40000) replace-file throws CAPACITY, never chunks (INV-4)', () => {
+      const rows = Array.from({ length: 40_001 }, (_, i) =>
         codeRow('METHOD', scoped(FILE, 'METHOD', `m${String(i)}`)),
       );
       const op: WriteOp = {
@@ -379,7 +381,7 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
         edges: [],
       };
       expect(codeOf(() => makePlanner().plan(op))).toBe('CAPACITY');
-      const atLimit: WriteOp = { ...op, nodes: rows.slice(0, 5000) };
+      const atLimit: WriteOp = { ...op, nodes: rows.slice(0, 40_000) };
       expect(makePlanner().plan(atLimit).statements).toHaveLength(1);
     });
 

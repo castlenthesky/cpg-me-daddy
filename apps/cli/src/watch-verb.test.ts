@@ -576,7 +576,11 @@ describe('cpg watch: flags and config (decision 64)', () => {
     expect(s.requests[0]?.config.root).toBe(root);
     expect(s.targets).toEqual([{ host: 'h', port: 7001, graph: 'eg' }]);
     expect(configs).toEqual([
-      { version: '9.8.7', consumers: { inspect: false, store: 'memory', vscode: false } },
+      {
+        version: '9.8.7',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+        tiers: { cfg: true },
+      },
     ]);
     l.abort();
     await l.done;
@@ -594,6 +598,7 @@ describe('cpg watch: flags and config (decision 64)', () => {
     expect(configs).toEqual([
       {
         version: '9.8.7',
+        tiers: { cfg: true },
         consumers: { inspect: false, store: 'falkor', vscode: false },
         store: { mode: 'docker', queryTimeoutMs: 30000 },
       },
@@ -646,7 +651,11 @@ describe('cpg watch: flags and config (decision 64)', () => {
     s.emit(ready());
     await until(l, () => f.graphs().length >= 1, 'the first graph');
     expect(configs).toEqual([
-      { version: '9.8.7', consumers: { inspect: true, store: 'memory', vscode: false } },
+      {
+        version: '9.8.7',
+        consumers: { inspect: true, store: 'memory', vscode: false },
+        tiers: { cfg: true },
+      },
     ]);
   });
 

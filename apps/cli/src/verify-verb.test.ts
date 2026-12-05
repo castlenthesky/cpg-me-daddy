@@ -136,7 +136,11 @@ describe('cpg verify with the real engine (BMO-80)', () => {
       detail: expect.stringMatching(/no renderer consumer/),
     });
     expect(configs).toEqual([
-      { version: '9.8.7', consumers: { inspect: false, store: 'memory', vscode: false } },
+      {
+        version: '9.8.7',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+        tiers: { cfg: true },
+      },
     ]);
   });
 
@@ -368,6 +372,7 @@ describe('cpg verify wiring', () => {
     expect(configs).toEqual([
       {
         version: '9.8.7',
+        tiers: { cfg: true },
         consumers: { inspect: false, store: 'falkor', vscode: false },
         store: { mode: 'remote', queryTimeoutMs: 30000 },
       },

@@ -238,7 +238,11 @@ describe('attachGraph: memory', () => {
     const h = await attach(MEMORY_TUNED);
     await indexing(h);
     expect(h.fake.configs).toStrictEqual([
-      { version: '1.2.3', consumers: { inspect: false, vscode: false, store: 'memory' } },
+      {
+        version: '1.2.3',
+        consumers: { inspect: false, vscode: false, store: 'memory' },
+        tiers: { cfg: true },
+      },
     ]);
     expect(h.fake.targets).toStrictEqual([
       { target: { host: '127.0.0.9', port: 7009, graph: 'g9' }, readOnly: false },
@@ -249,6 +253,19 @@ describe('attachGraph: memory', () => {
       configFile: expect.stringMatching(/cpg\.config\.yaml$/),
       generation: 0,
     });
+  });
+
+  // L2d (controller decision 256): the file's tier switch builds the engine, as at the CLI.
+  it('a file turning the statement tier off builds the engine with tiers cfg false', async () => {
+    const h = await attach(`${MEMORY_TUNED}tiers:\n  cfg: false\n`);
+    await indexing(h);
+    expect(h.fake.configs).toStrictEqual([
+      {
+        version: '1.2.3',
+        consumers: { inspect: false, vscode: false, store: 'memory' },
+        tiers: { cfg: false },
+      },
+    ]);
   });
 
   it('watches with the config and its watch timings on the write session', async () => {
@@ -434,6 +451,7 @@ describe('attachGraph: falkor', () => {
         version: '1.2.3',
         consumers: { inspect: false, vscode: false, store: 'falkor' },
         store: { mode: 'docker', queryTimeoutMs: 30000 },
+        tiers: { cfg: true },
       },
     ]);
     expect(h.fake.targets).toStrictEqual([

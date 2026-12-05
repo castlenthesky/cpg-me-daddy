@@ -205,6 +205,7 @@ describe('cpg query: the read', () => {
     expect(configs).toEqual([
       {
         version: '9.8.7',
+        tiers: { cfg: true },
         consumers: { inspect: false, store: 'falkor', vscode: false },
         store: { mode: 'remote', queryTimeoutMs: 30000 },
       },

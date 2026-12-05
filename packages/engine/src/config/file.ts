@@ -47,6 +47,7 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
   exclude: GLOB_LIST.exactOptional(),
   max_file_size_bytes: POSITIVE_INT.exactOptional(),
   languages: z.record(z.string(), z.boolean()).exactOptional(),
+  tiers: z.strictObject({ cfg: z.boolean().exactOptional() }).exactOptional(),
   watch: z
     .strictObject({
       debounce_ms: POSITIVE_INT.exactOptional(),
@@ -164,6 +165,7 @@ export function configFileLayer(
     include: doc.include,
     exclude: doc.exclude,
     maxFileSizeBytes: doc.max_file_size_bytes,
+    'tiers.cfg': doc.tiers?.cfg,
     'consumers.inspect': consumers?.inspect,
     'consumers.store': consumers?.store,
     'consumers.vscode': consumers?.vscode === 'auto' ? opts.vscodeHost : consumers?.vscode,

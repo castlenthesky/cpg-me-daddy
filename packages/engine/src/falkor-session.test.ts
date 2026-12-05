@@ -145,7 +145,9 @@ describe('connect under consumers.store falkor', () => {
           graph: 'g',
           queryTimeoutMs: 1234,
         },
-        options: { readOnly: false },
+        // L2d (controller decision 256): a writer bootstraps, so it names the tiers the graph
+        // holds; absent EngineConfig.tiers, the statement tier is on.
+        options: { readOnly: false, bootstrapOptions: { tiers: ['cfg'] } },
       },
     ]);
     expect(session.target).toEqual(TARGET);
@@ -155,6 +157,26 @@ describe('connect under consumers.store falkor', () => {
       'memory.open',
       'memory.close',
       'falkor.close',
+    ]);
+  });
+
+  // L2d (controller decision 256): META_DATA records the optional tiers on, so the bootstrap of a
+  // write session gets exactly EngineConfig.tiers as a tier list: ['cfg'] when on, [] when off. A
+  // read session never bootstraps and is opened as before (the test below).
+  it.each([
+    [{ cfg: true }, ['cfg']],
+    [{ cfg: false }, []],
+  ])('a write session under tiers %j bootstraps with tiers %j', async (tiers, expected) => {
+    const falkor = fakeFalkor([]);
+    const engine = engineWith(
+      { tiers },
+      { openFalkor: falkor.openFalkor, falkorSink: () => recordingSink('falkor', []) },
+    );
+    await (await engine.connect(TARGET, { readOnly: false })).close();
+    await (await engine.connect(TARGET, { readOnly: true })).close();
+    expect(falkor.opens.map((open) => open.options)).toEqual([
+      { readOnly: false, bootstrapOptions: { tiers: expected } },
+      { readOnly: true },
     ]);
   });
 

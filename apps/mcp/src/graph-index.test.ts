@@ -1,4 +1,4 @@
-// The per-payload declaration index (U10.1 part 1b.1, C-MCP I-16, I-17). Expected values follow
+// The per-payload declaration index (U10.1 parts 1b.1 and 1b.2, C-MCP I-16, I-17, I-18). Expected values follow
 // graph-index.ts's field rules and 04-schema's reconciliation rule (a node is stale unless its
 // revision_id equals its FILE's), read off the hand-built payload below.
 
@@ -358,5 +358,137 @@ describe('indexOf: one index per payload object (I-17)', () => {
     indexOf(counted);
     indexOf(counted);
     expect(reads).toBe(afterFirst);
+  });
+});
+
+// Part 1b.2: the FILE entries and each declaration's declaring declaration (graph-index.ts's doc).
+
+const T = 'src/t.py';
+
+const TREE: GraphPayload = {
+  seq: -1,
+  nodes: [
+    {
+      id: 'file:src/t.py',
+      type: 'FILE',
+      data: {
+        path: T,
+        language: 'python',
+        status: 'ready',
+        version: 4,
+        loc: 30,
+        revision_id: 'RT',
+        content_hash: 'RT',
+      },
+    },
+    // Every FILE field of the wrong type: each is null.
+    {
+      id: 'file:src/odd.py',
+      type: 'FILE',
+      data: { path: 'src/odd.py', language: 5, status: 7, version: '4', loc: '30', revision_id: 9 },
+    },
+    // A second FILE at T: the first one wins.
+    {
+      id: 'file:src/t.py#2',
+      type: 'FILE',
+      data: { path: T, language: 'typescript', status: 'stale', version: 9, revision_id: 'RX' },
+    },
+    // No string path: not an entry. A DIRECTORY with a path: not a FILE.
+    { id: 'file:nopath', type: 'FILE', data: { path: 3, revision_id: 'RN' } },
+    { id: 'dir:src', type: 'DIRECTORY', data: { path: 'src', name: 'src' } },
+    { id: 'mod', type: 'MODULE', data: { name: 't', file: T, revision_id: 'RT' } },
+    { id: 'cls', type: 'TYPE_DECL', data: { name: 'C', file: T, revision_id: 'RT' } },
+    { id: 'm1', type: 'METHOD', data: { name: 'm1', file: T, revision_id: 'RT' } },
+    { id: 'inner', type: 'METHOD', data: { name: 'inner', file: T, revision_id: 'RT' } },
+    { id: 'mem', type: 'MEMBER', data: { name: 'x', file: T, revision_id: 'RT' } },
+    { id: 'm2', type: 'METHOD', data: { name: 'm2', file: T, revision_id: 'RT' } },
+    { id: 'loop', type: 'METHOD', data: { name: 'loop', file: T, revision_id: 'RT' } },
+    { id: 'late', type: 'METHOD', data: { name: 'late', file: T, revision_id: 'RT' } },
+    // Not declarations.
+    { id: 'imp', type: 'IMPORT', data: { name: 'os', file: T, revision_id: 'RT' } },
+    { id: 'p', type: 'PARAM', data: { name: 'self', file: T, revision_id: 'RT' } },
+    { id: 'noname', type: 'METHOD', data: { name: 1, file: T, revision_id: 'RT' } },
+  ],
+  edges: [
+    { source: 'mod', target: 'cls', type: 'DECLARES' },
+    { source: 'cls', target: 'm1', type: 'DECLARES' },
+    { source: 'm1', target: 'inner', type: 'DECLARES' },
+    { source: 'cls', target: 'mem', type: 'DECLARES' },
+    // m2: declared twice; the first edge in payload order wins.
+    { source: 'cls', target: 'm2', type: 'DECLARES' },
+    { source: 'mod', target: 'm2', type: 'DECLARES' },
+    // A self-loop is not a parent; nor is another edge type, an untyped edge, or a source that is
+    // not a declaration.
+    { source: 'loop', target: 'loop', type: 'DECLARES' },
+    { source: 'mod', target: 'loop', type: 'CONTAINS' },
+    { source: 'mod', target: 'late' },
+    { source: 'noname', target: 'late', type: 'DECLARES' },
+    { source: 'imp', target: 'late', type: 'DECLARES' },
+    { source: 'file:src/t.py', target: 'late', type: 'DECLARES' },
+    // So late's parent is the first DECLARES from a declaration: m1.
+    { source: 'm1', target: 'late', type: 'DECLARES' },
+    { source: 'mod', target: 'late', type: 'DECLARES' },
+    // A DECLARES to a node that is not a declaration gives no entry.
+    { source: 'mod', target: 'imp', type: 'DECLARES' },
+    { source: 'm1', target: 'p', type: 'DECLARES' },
+    { source: 'mod', target: 'noname', type: 'DECLARES' },
+  ],
+};
+
+describe('indexOf: files (part 1b.2)', () => {
+  it('keys every FILE with a string path by it, the first of two winning, each field by its rule', () => {
+    expect(Object.fromEntries(indexOf(TREE).files)).toStrictEqual({
+      [T]: {
+        path: T,
+        language: 'python',
+        status: 'ready',
+        version: 4,
+        loc: 30,
+        revision_id: 'RT',
+      },
+      'src/odd.py': {
+        path: 'src/odd.py',
+        language: null,
+        status: null,
+        version: null,
+        loc: null,
+        revision_id: null,
+      },
+    });
+  });
+
+  it('gives the 1b.1 payload its two FILE entries', () => {
+    expect(Object.fromEntries(indexOf(PAYLOAD).files)).toStrictEqual({
+      [A]: { path: A, language: null, status: 'ready', version: 3, loc: null, revision_id: 'R1' },
+      [B]: { path: B, language: null, status: null, version: null, loc: null, revision_id: 'R2' },
+    });
+  });
+
+  it('is empty for a payload with no FILE', () => {
+    expect(indexOf({ seq: -1, nodes: [], edges: [] }).files.size).toBe(0);
+  });
+});
+
+describe('indexOf: parents (part 1b.2)', () => {
+  it('maps each declaration to the source of the first DECLARES edge from another declaration', () => {
+    expect(Object.fromEntries(indexOf(TREE).parents)).toStrictEqual({
+      cls: 'mod',
+      m1: 'cls',
+      inner: 'm1',
+      mem: 'cls',
+      m2: 'cls',
+      late: 'm1',
+    });
+  });
+
+  it('gives no entry to a root, a self-declared node, or a node that is not a declaration', () => {
+    const parents = indexOf(TREE).parents;
+    for (const id of ['mod', 'loop', 'imp', 'p', 'noname']) expect(parents.has(id)).toBe(false);
+  });
+
+  it('leaves the declarations as they were: the new maps add no field to a row', () => {
+    expect(indexOf(TREE).declarations.map((d) => Object.keys(d).length)).toStrictEqual(
+      Array.from({ length: 8 }, () => 12),
+    );
   });
 });

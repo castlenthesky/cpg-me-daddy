@@ -140,6 +140,12 @@ export interface CodeTierOptions {
    * ParseService loads from the package anchor beside `@cpg/parse`.
    */
   readonly runtimeDir?: string;
+  /**
+   * EngineConfig.tiers (controller decision 256). `cfg: false` adds `tiers: { cfg: false }` to every
+   * extract request; `cfg: true` or absent leaves the request without `tiers` (C-EXTRACT: absent is
+   * the tier on), exactly as before L2d.
+   */
+  readonly tiers?: { readonly cfg: boolean };
 }
 
 /** One file's code tier. `code` is the ParseError or ExtractOutcome code, or `truncated`/`internal`. */
@@ -157,7 +163,8 @@ export interface CodeTier {
    * 2. `text = decodeSource(bytes)`, then `parse({ key: file.path, text, language: file.language })`.
    *    `ok: false` is `failed` with the ParseError's code and message.
    * 3. `extract({ path: file.path, grammarId: file.language, root: handle.root, revision_id:
-   *    file.revision_id, lineCount: lineCountOf(text) })`, no tiers, no budget. The handle is
+   *    file.revision_id, lineCount: lineCountOf(text) })`, plus `tiers: { cfg: false }` only when
+   *    `tiers.cfg` is false (CodeTierOptions.tiers), no budget. The handle is
    *    released in a `finally`, before `run` resolves, so no two trees are ever live.
    * 4. `ok` is `extracted` with its file; `truncated` is `failed` `truncated` (its limit in the
    *    message); `failed` is `failed` with its code and message; a throw from parse or extract is
@@ -170,6 +177,7 @@ export function createCodeTier(options: CodeTierOptions): CodeTier {
   // REAL
   const { registry, extractor, createParseService, runtimeDir } = options;
   const covered = new Set<string>(extractor.grammars);
+  const tiers = options.tiers?.cfg === false ? { tiers: { cfg: false } } : {};
   let service: ParseService | undefined;
 
   function getService(): ParseService {
@@ -211,6 +219,7 @@ export function createCodeTier(options: CodeTierOptions): CodeTier {
             root: parsed.handle.root,
             revision_id: file.revision_id,
             lineCount: lineCountOf(text),
+            ...tiers,
           });
         } finally {
           parsed.handle.release();

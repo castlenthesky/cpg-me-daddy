@@ -4,7 +4,7 @@
 
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
-import type { GraphSource } from './graph-source';
+import type { GraphSource, GraphState } from './graph-source';
 import { indexOf } from './graph-index';
 import type { Declaration } from './graph-index';
 import { pageOf } from './page';
@@ -63,7 +63,7 @@ function matchOf(d: Declaration, query: string, folded: string): Match | null {
   return null;
 }
 
-function positionOf(range: string | null): readonly [number, number] | null {
+export function positionOf(range: string | null): readonly [number, number] | null {
   if (range === null) return null;
   const m = /^(\d+):(\d+)/.exec(range);
   if (m?.[1] === undefined || m[2] === undefined) return null;
@@ -86,6 +86,15 @@ function compareRanked(a: Ranked, b: Ranked): number {
           : 1
         : -1) ||
     cmp(a.row.id, b.row.id)
+  );
+}
+
+/** The `graph-unavailable` envelope of a null read, under `state`; `error` is the status's error. */
+export function graphUnavailable(state: GraphState, error: string | null): Envelope {
+  return errorEnvelope(
+    state,
+    'graph-unavailable',
+    error === null ? `no graph is open yet (state ${state})` : `no graph is open: ${error}`,
   );
 }
 
@@ -137,15 +146,7 @@ export async function findSymbol(source: GraphSource, args: FindSymbolArgs): Pro
       error instanceof Error ? error.message : String(error),
     );
   }
-  if (payload === null) {
-    return errorEnvelope(
-      state,
-      'graph-unavailable',
-      stateError === null
-        ? `no graph is open yet (state ${state})`
-        : `no graph is open: ${stateError}`,
-    );
-  }
+  if (payload === null) return graphUnavailable(state, stateError);
   const path = args.path === undefined ? undefined : trimSlash(args.path);
   const exportedOnly = args.exported_only ?? false;
   const folded = args.query.toLowerCase();

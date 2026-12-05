@@ -639,6 +639,13 @@ export const NODE_LABELS = [
       { name: 'engine_version', type: 'string', cardinality: 'one', golden: 'redact', doc: '' },
       { name: 'overlays', type: 'string[]', cardinality: 'list', golden: 'include', doc: '' },
       { name: 'created_at', type: 'string', cardinality: 'one', golden: 'redact', doc: '' },
+      {
+        name: 'tiers',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: 'The optional tiers the graph holds (decision 256). Mismatch on start -> full rebuild.',
+      },
     ]),
     firstWrittenIn: 'M0.4',
     doc: 'The single graph-wide metadata node. Not :CPG; never touched by a per-file replace.',

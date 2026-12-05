@@ -183,6 +183,26 @@ describe('cpg index --dry-run wiring', () => {
     ]);
   });
 
+  // Round two (L2d, controller decision 256; found in self-review): --dry-run builds its engine without
+  // engineConfigOf, yet still extracts every file, so it gets the resolved tier set, not only the
+  // default one: its report counts what an index with the same configuration would write.
+  it('a file turning the statement tier off: the engine gets tiers cfg false', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-cli-index-'));
+    roots.push(root);
+    await mkdir(join(root, '.git'));
+    await writeFile(join(root, 'cpg.config.yaml'), 'version: 1\ntiers:\n  cfg: false\n');
+    const configs: EngineConfig[] = [];
+    const r = await cli(['index', '--dry-run', root], fakeEngine().engine, { configs });
+    expect(r.code).toBe(EXIT.OK);
+    expect(configs).toEqual([
+      {
+        version: '9.8.7',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+        tiers: { cfg: false },
+      },
+    ]);
+  });
+
   it("hands the engine run()'s own signal", async () => {
     const f = fakeEngine();
     const controller = new AbortController();
@@ -370,7 +390,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       },
     });
     expect(r.stderr.at(-1)).toMatch(/^cpg: indexed in \d+ ms; consumers: memory$/);
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
   });
 
   it('text format says dryRun=false', async () => {
@@ -401,7 +421,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
     expect(f.requests).toHaveLength(1);
     expect(f.requests[0]?.session).toBe(f.opened[0]?.session);
     expect(f.requests[0]?.resumeFrom).toBeNull();
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
   });
 
   it('the engine is built with the resolved switches: flags over the file, per switch', async () => {
@@ -413,7 +433,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       configs,
     });
     expect(r.code).toBe(EXIT.OK);
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
   });
 
   it('--dry-run under switches that are not built still runs, and reaches no consumer', async () => {
@@ -441,6 +461,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       expect(configs).toEqual([
         {
           version: '9.8.7',
+          tiers: { cfg: true },
           consumers: { ...HEADLESS, store: 'falkor' },
           store: { mode: 'remote', queryTimeoutMs: 30000 },
         },
@@ -576,7 +597,7 @@ describe('cpg index without --dry-run: round two', () => {
     const configs: EngineConfig[] = [];
     const r = await cli(['index', '--store', 'memory', root], f.engine, { configs });
     expect(r.code).toBe(EXIT.OK);
-    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS }]);
+    expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
     expect(f.log).toEqual(['connect', 'index', 'close']);
   });
 

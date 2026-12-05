@@ -966,7 +966,11 @@ describe('cpg inspect and cpg index --inspect: round two', () => {
     const l = live(['index', root, '--inspect'], { configs });
     await until(() => l.inspector.sent.length >= 2, 'the verification');
     expect(configs).toEqual([
-      { version: '9.8.7', consumers: { inspect: true, store: 'memory', vscode: false } },
+      {
+        version: '9.8.7',
+        consumers: { inspect: true, store: 'memory', vscode: false },
+        tiers: { cfg: true },
+      },
     ]);
     l.abort();
     await l.done;

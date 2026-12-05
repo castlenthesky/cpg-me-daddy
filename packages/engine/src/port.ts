@@ -66,6 +66,11 @@ export interface ResolvedConfig {
   readonly include: Provenanced<readonly string[]>;
   readonly exclude: Provenanced<readonly string[]>;
   readonly maxFileSizeBytes: Provenanced<number>;
+  /**
+   * The optional extraction tiers (controller decisions 231 and 256): `cfg` is the statement tier,
+   * cpg.config.yaml's `tiers.cfg`, default true. Off, every file is the tiers-on file minus the tier.
+   */
+  readonly tiers: { readonly cfg: Provenanced<boolean> };
   /** One provenance per switch (owner decision 1A): `--inspect` over a file's `store` keeps both. */
   readonly consumers: {
     readonly inspect: Provenanced<boolean>;
