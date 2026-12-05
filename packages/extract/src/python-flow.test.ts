@@ -824,6 +824,25 @@ const MATCH = [
 describe('post-implementation gap tests (the corpus check against the oracle)', () => {
   check([
     {
+      title:
+        'sabotage gap: the pairs before a ** are built before it, so the first raise precedes its walrus',
+      source: 'def f():\n    y = {(x := 1): 2, **(w := 3)}\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['def:x', '!', 'def:w', '!', 'def:y'],
+    },
+    {
+      title: 'sabotage gap: matching an except type raises after a walrus in it',
+      source: 'def f(E):\n    try:\n        pass\n    except (x := E):\n        pass\n',
+      at: 'CONTROL_STRUCTURE/CATCH@3:4',
+      steps: ['use:E', '!', 'def:x', '!'],
+    },
+    {
+      title: 'sabotage gap: a walrus in a lambda nested in deferred code binds that lambda',
+      source: 'def f(h, s):\n    g = lambda: lambda: h((s := 1), s)\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['!', 'def:g'],
+    },
+    {
       title: "a lambda inside a comprehension: the comprehension's target is bound in its body",
       source: 'def f(a, h, xs, s):\n    y = [lambda: h(a, s) for a in xs]\n',
       at: 'STATEMENT/assignment@1:4',
