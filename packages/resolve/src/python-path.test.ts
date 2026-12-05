@@ -635,6 +635,17 @@ D47 a wildcard that does not bind it               | app/main.py | import util; 
 D48 a wildcard whose __all__ leaves it out         | app/main.py | import util; from star import *; call util.helper                   | app/util.py:helper app/star.py:util                       |  |  | app/util.py helper 0.8 |  | app/star.py: other
 D49 a wildcard that binds it by import (136)       | app/main.py | import util; from star import *; call util.helper                   | app/util.py:helper app/star.py: app/other.py:             |  |  | receiver-unknown | app/star.py: import other as util
 D50 a receiver site stays declined                 | app/main.py | import util; receiver util                                          | app/util.py:helper                                        |  |  | receiver-unknown
+D51 r2: a $root wildcard seen from a METHOD site    | app/main.py | import util; from star import *; in f: call util.helper            | app/util.py:helper app/star.py:util                       |  |  | receiver-unknown
+D52 r2: a plain module is no package               | app/main.py | import shapes.square; call shapes.square.area                       | app/shapes.py: app/shapes/square.py:area                  |  |  | receiver-unknown
+D53 r2: the last module's wildcard keeps its __all__ | app/main.py | import shapes; call shapes.Shape                                  | app/shapes/__init__.py: app/shapes/impl.py:Shape          |  |  | name-not-exported | app/shapes/__init__.py: from .impl import * | app/shapes/impl.py: other
+D54 r2: the last module's re-exports, past depth 5 | main.py     | import a1; call a1.X                                                | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X         |  |  | reexport-depth | ${A6}; a6.py: from a7 import X
+D55 r2: a from-import of a submodule, aliased      | app/main.py | from shapes import square as sq; call sq.area                       | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | app/shapes/square.py area 0.8
+D56 r2: a from-import of a submodule loads it      | app/main.py | from shapes import square; import shapes; call shapes.square.area   | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | app/shapes/square.py area 0.8
+D57 r2: the package's own name, not its submodule  | app/main.py | from shapes import square; call square.area                         | app/shapes/__init__.py:square app/shapes/square.py:area   |  |  | receiver-unknown
+D58 r2: a whole-module import after a from-import  | app/main.py | from x import util; import util; call util.helper                   | app/util.py:helper app/x.py:util                          |  |  | receiver-unknown
+D59 r2: a whole-module import after an aliased one | app/main.py | import a as util; import util; call util.helper                     | app/a.py:helper app/util.py:helper                        |  |  | receiver-unknown
+D60 r2: a relative from-import inside a package    | pkg/main.py | from . import util; call util.helper                                | pkg/__init__.py: pkg/util.py:helper util.py:helper        |  |  | pkg/util.py helper 0.8
+D61 r2: a wildcard before the import               | app/main.py | from star import *; import util; call util.helper                   | app/util.py:helper app/star.py:util                       |  |  | receiver-unknown
 `);
 
 const FALLBACK_ROWS = table(`
@@ -692,7 +703,7 @@ describe('PythonPathResolver: one site at a time', () => {
       DOTTED_ROWS,
     ];
     expect(rows.map((t) => t.length)).toEqual([
-      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11, 50,
+      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11, 61,
     ]);
   });
 });

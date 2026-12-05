@@ -241,6 +241,61 @@ const FUNCTION_SCOPE: readonly Row[] = [
     ['import base', 'def g():', '    global base', '    base = 2', 'def f():', '    base.h()'],
     ['base.h L'],
   ],
+  // Round two (the two Opus reviews of RED).
+  [
+    'r2: global in a function over a module-level for target',
+    ['import base', 'for base in xs:', '    pass', 'def f():', '    global base', '    base.g()'],
+    ['base.g L'],
+  ],
+  [
+    'r2: a function site over a module-level assignment',
+    ['import base', 'base = None', 'def f():', '    base.g()'],
+    ['base.g L'],
+  ],
+  [
+    "r2: a lambda over the function's parameter",
+    ['import base', 'def f(base):', '    return lambda: base.g()'],
+    ['base.g L'],
+  ],
+  [
+    "r2: a lambda over the function's local",
+    ['import base', 'def f():', '    base = 1', '    return lambda: base.g()'],
+    ['base.g L'],
+  ],
+  [
+    "r2: a comprehension over the function's parameter",
+    ['import base', 'def f(base):', '    return [x for x in xs if base.ok(x)]'],
+    ['base.ok L'],
+  ],
+  [
+    "r2: a comprehension over the function's local",
+    ['import base', 'def f():', '    base = 1', '    return [x for x in xs if base.ok(x)]'],
+    ['base.ok L'],
+  ],
+  [
+    "r2: a nested function writes the function's import through nonlocal",
+    [
+      'def f():',
+      '    import base',
+      '    def g():',
+      '        nonlocal base',
+      '        base = 1',
+      '    base.h()',
+    ],
+    ['base.h L'],
+  ],
+  [
+    'r2: a nonlocal declaration that writes nothing',
+    [
+      'def f():',
+      '    import base',
+      '    def g():',
+      '        nonlocal base',
+      '        return 1',
+      '    base.h()',
+    ],
+    ['base.h'],
+  ],
 ];
 
 const CLASS_SCOPE: readonly Row[] = [
@@ -296,6 +351,64 @@ const CLASS_SCOPE: readonly Row[] = [
     "a comprehension's first iterable in a class body does",
     ['import base', 'class K:', '    base = 1', '    ys = [y for y in base.items()]'],
     ['base.items L'],
+  ],
+  // Round two (the two Opus reviews of RED). A class body reads its own names first and then falls
+  // through to the enclosing lookup, so its import is definitely in effect only when that lookup
+  // finds no binding of the name.
+  [
+    "r2: a comprehension in a class body that imports the name reads the module's",
+    [
+      'import base',
+      'class K:',
+      '    import other as base',
+      '    ys = [y for y in xs if base.ok(y)]',
+    ],
+    ['base.ok L'],
+  ],
+  [
+    "r2: a lambda in a class body is the module's site and reads the module's import",
+    ['import base', 'class K:', '    import other as base', '    f = lambda: base.ok()'],
+    ['base.ok'],
+  ],
+  [
+    'r2: a class-body import after the site',
+    ['import base', 'class K:', '    x = base.f()', '    import other as base'],
+    ['base.f L'],
+  ],
+  [
+    'r2: a class-body import before the site, the module binding it too',
+    ['import base', 'class K:', '    import other as base', '    x = base.f()'],
+    ['base.f L'],
+  ],
+  [
+    'r2: a class-body import beside a module wildcard',
+    ['from star import *', 'class K:', '    import base', '    x = base.f()'],
+    ['base.f L'],
+  ],
+  [
+    'r2: a conditional class-body import, nothing outside binds the name',
+    ['class K:', '    if c:', '        import base', '    x = base.f()'],
+    ['base.f'],
+  ],
+  [
+    'r2: a class body that writes the module name through global',
+    ['import base', 'class G:', '    global base', '    base = None', 'base.f()'],
+    ['base.f L'],
+  ],
+  [
+    "r2: a class's type parameter binds its bases",
+    ['import base', 'class K[base](base.B):', '    pass'],
+    ['base base.B L'],
+  ],
+  [
+    "r2: a class's type parameter binds its body",
+    ['import base', 'class K[base]:', '    x = base.f()'],
+    ['base.f L'],
+  ],
+  [
+    "r2: a class's type parameter binds its methods",
+    ['import base', 'class K[base]:', '    def m(self):', '        return base.f()'],
+    ['base.f L'],
   ],
 ];
 

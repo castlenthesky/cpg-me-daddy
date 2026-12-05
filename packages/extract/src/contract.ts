@@ -198,13 +198,15 @@ export interface RefSite {
    *
    * Python's dotted-site rule, a separate rule (controller decision 278; neither is read from the
    * other): a `call` site with two or more name parts and no computedReceiver, and a `base` site with
-   * two or more, carries it when its FIRST name part, in the scope CPython resolves it in at that
-   * site, module scope included, has any binding but an import statement: a parameter, an
-   * assignment of any form, a for, with, except, match or walrus target, del, a def or class, a type
-   * parameter, or a write from any function that declares the name global. Position-blind, and with
-   * no import-fallback exemption (decision 166's applies to imports only). A site whose name
-   * resolves in a scope other than its ref scope (a comprehension's or lambda's own binding) carries
-   * it too.
+   * two or more, carries it unless its FIRST name part H is definitely the import binding python-path
+   * will read. R, the scope python-path reads: the site's own `scope` when that scope holds an import
+   * of H, else the module. T, the scope CPython resolves H in at the site. Marked when T is not R; or
+   * T binds H by anything but an import (a parameter or type parameter, any assignment, a for, with,
+   * except, match or walrus target, del, a def or class; for the module, a write by any function or
+   * class body that declares H global; for a function, a write by a nested function that declares it
+   * nonlocal); or R is a class body and the lookup that skips it finds a binding of H (or a wildcard
+   * import). No import-fallback exemption (decision 166's applies to imports only). C-EXTRACT's
+   * decision 278 entry states it in full.
    */
   readonly boundLocally?: true;
   /**
