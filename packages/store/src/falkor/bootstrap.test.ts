@@ -542,6 +542,18 @@ describe('bootstrapSchema: META_DATA.tiers (L2d, decision 256)', () => {
     expect(report.tiers).toEqual({ expected: ['cfg', 'x'], found: ['cfg', 'x'] });
   });
 
+  // Post-implementation (L2d sabotage gap, bootstrap #3): the record and the writer's tiers are compared
+  // as sorted sets (controller decision 256: rebuild when the sorted tiers differ), so a record holding
+  // the writer's tiers in another order, one this bootstrap never writes since it sorts, still matches.
+  it('a record holding the same tiers in another order matches: nothing dropped or written', async () => {
+    const state = bootstrappedState(CPG_SCHEMA.version, { tiers: ['x', 'cfg'] });
+    const { client, calls, sleep } = fakeClient(state);
+    const report = await bootstrapSchema(client, { sleep, tiers: ['cfg', 'x'] });
+    expect(report.schemaVersion.action).toBe('matched');
+    expect(writes(calls)).toEqual([]);
+    expect(calls.some((c) => c.kind === 'dropGraph')).toBe(false);
+  });
+
   it('a version change still rebuilds when the tiers agree, and records the tiers', async () => {
     const state = bootstrappedState(CPG_SCHEMA.version - 1);
     const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
