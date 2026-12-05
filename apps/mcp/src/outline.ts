@@ -132,7 +132,13 @@ function cmp<T extends string | number>(a: T, b: T): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function compareSiblings(a: Declaration, b: Declaration): number {
+/**
+ * The order of sibling declarations (file_outline's roots and children, symbol_details' members): by
+ * start line, then start column (positionOf: the two leading integers of the range, numerically; a
+ * null or unparsable range after every parsable one), then id in code-unit order.
+ */
+// REAL
+export function compareSiblings(a: Declaration, b: Declaration): number {
   const pa = positionOf(a.range);
   const pb = positionOf(b.range);
   let byPos = 0;

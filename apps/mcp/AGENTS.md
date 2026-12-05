@@ -6,8 +6,9 @@ Status: U10.1 part 1a (sprint 90): the `cpg-mcp` stdio bin with `graph_status`; 
 and graph_status's `unparsed_files`; part 1c (sprint 90d): the call index (`calls.ts`), `callers_of`
 and `callees_of` (`callers.ts`) and the `cpg://schema` resource (`schema.ts`); sprint 90e: error
 FILEs and code FILEs that are not ready (graph_status's `error_files` and `not_ready_files`,
-file_outline's `error_reason`, the envelope's `not_ready`). Contract C-MCP in
-`docs/outline/05-contracts.yaml`. Part 2 adds the rest.
+file_outline's `error_reason`, the envelope's `not_ready`); part 2a (sprint 90g): `symbol_details`
+(`symbol-details.ts`), `list_files` (`list-files.ts`) and readDisk's workspace-path refusal. Contract
+C-MCP in `docs/outline/05-contracts.yaml`. Part 2 adds the rest.
 Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
 
 - May import the MCP SDK (`@modelcontextprotocol/server`) and zod (input validation). Read-only: never
@@ -24,5 +25,9 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   the whole graph passes `indexOf(payload).notReadyFiles` to its envelope, so its answer is partial
   and says why; it never lists those files' paths.
 - A tool that names a file takes it through `workspacePathOf` (null is `invalid-path`) and reads the
-  disk only through `readDisk`, which follows no link and reads nothing outside the root.
+  disk only through `readDisk`, which follows no link and reads nothing outside the root: a path
+  that is not already a workspace path, such as one the graph holds, is `unreadable` there.
+- A tool whose whole answer lives in one file (file_outline, symbol_details with a declaration) is
+  judged by that file alone: not fresh, or its FILE not ready, makes every node of the answer stale.
+  A tool that lists FILE nodes (graph_status, list_files) misses none, so it adds no `not_ready`.
 - `graph-source.ts` belongs to two lanes at once (decision 256): lane C does not change it.

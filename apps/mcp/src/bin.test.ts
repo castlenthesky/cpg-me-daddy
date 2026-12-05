@@ -356,7 +356,7 @@ describe('cpg-mcp: the stdio gate lines', () => {
       expect(performance.now() - t0).toBeLessThan(10_000);
       const result = list['result'];
       const tools = isRecord(result) ? result['tools'] : undefined;
-      expect(Array.isArray(tools) && tools.length).toBe(6);
+      expect(Array.isArray(tools) && tools.length).toBe(8);
       // The schema resource needs no store either (part 1c).
       srv.send({ id: 3, method: 'resources/read', params: { uri: 'cpg://schema' } });
       const read = (await srv.response(3))['result'];
@@ -421,7 +421,9 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
       expect(tools.map((t) => t.name)).toEqual([
         'graph_status',
         'find_symbol',
+        'symbol_details',
         'file_outline',
+        'list_files',
         'callers_of',
         'callees_of',
         'wait_for_ready',
@@ -1069,6 +1071,243 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
         caller: { name: 'main' },
       });
       expect(lineOf(rowsIn(env)[0] ?? {})).toBe(6);
+    },
+    SPAWNED_MS,
+  );
+});
+
+// Sprint 90g (U10.1 part 2a, C-MCP I-28, I-29). Names, kinds, order, ordinals, types, defaults,
+// signatures and docstrings are read off the fixture source by the Python extractor's documented rules
+// (python.ts classifyFunction: 0-based ordinals, `self` a param, `constructor` for a class's __init__,
+// the signature `<name>(<p>, ...) -> <return>`); ids, fqns and parents are the engine's own payload.
+
+/** The oracle for a METHOD's parameters: the targets of its HAS_PARAM edges that are PARAM nodes. */
+function paramsIn(payload: GraphPayload, method: string): string[] {
+  const params = new Set(payload.nodes.filter((n) => n.type === 'PARAM').map((n) => n.id));
+  return payload.edges
+    .filter((e) => e.type === 'HAS_PARAM' && e.source === method && params.has(e.target))
+    .map((e) => e.target);
+}
+
+const ITEM_SERVICE = 'src/services/item_service.py';
+
+describe('cpg-mcp: symbol_details against the engine (I-28)', () => {
+  it(
+    'gives python-layered ItemService its members in source order, as the engine holds them',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const payload = await enginePayload(ws);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const decls = declarationsIn(payload);
+      const cls = decls.find((d) => d.name === 'ItemService' && d.file === ITEM_SERVICE);
+      expect(cls?.fqn).toEqual(expect.any(String));
+      const env = await call(client, 'symbol_details', { target: cls?.id });
+      expect(env).toMatchObject({ status: 'ready', partial: false, stale_nodes: [] });
+      expect(env['not_ready']).toBeUndefined();
+      const result = resultIn(env);
+      expect(result).toMatchObject({
+        target: {
+          id: cls?.id,
+          name: 'ItemService',
+          kind: 'class',
+          fqn: cls?.fqn,
+          file: ITEM_SERVICE,
+        },
+        declaration: {
+          id: cls?.id,
+          stale: false,
+          parent: { name: 'src.services.item_service', kind: 'module' },
+          // The class body's first statement, a string: its first line, trimmed.
+          properties: {
+            docstring_head: 'Service for managing items with business logic and validation.',
+          },
+        },
+        file: { status: 'ready', error_reason: null },
+        freshness: 'fresh',
+        parameters: [],
+        total: 11,
+      });
+      const declaration = result['declaration'];
+      const parent = isRecord(declaration) ? declaration['parent'] : undefined;
+      expect(isRecord(parent) && parent['id']).toBe(parentsIn(payload).get(String(cls?.id)));
+      const rows = rowsIn(env);
+      expect(rows.map((r) => [r['name'], r['kind'], r['stale']])).toStrictEqual([
+        ['__init__', 'constructor', false],
+        ...[
+          'validate_item_name',
+          'validate_quantity',
+          'create_item',
+          'get_item',
+          'get_all_items',
+          'update_item',
+          'delete_item',
+          'get_low_stock_items',
+          'increase_quantity',
+          'decrease_quantity',
+        ].map((name) => [name, 'method', false]),
+      ]);
+      const parents = parentsIn(payload);
+      expect(rows.map((r) => String(r['id'])).toSorted()).toStrictEqual(
+        decls
+          .filter((d) => parents.get(d.id) === cls?.id)
+          .map((d) => d.id)
+          .toSorted(),
+      );
+      // The same declaration by its fqn.
+      const byFqn = await call(client, 'symbol_details', { target: cls?.fqn });
+      expect(resultIn(byFqn)).toStrictEqual(result);
+      // Members paged: the cursor continues in order.
+      const first = await call(client, 'symbol_details', { target: cls?.id, limit: 4 });
+      expect(first['truncated']).toBe(true);
+      const next = await call(client, 'symbol_details', {
+        target: cls?.id,
+        cursor: first['cursor'],
+      });
+      expect(rowsIn(next).map((r) => r['name'])).toStrictEqual(rows.slice(4).map((r) => r['name']));
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'gives python-layered create_item its parameters in order, with their types and defaults',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const payload = await enginePayload(ws);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const method = declarationsIn(payload).find(
+        (d) => d.name === 'create_item' && d.file === ITEM_SERVICE,
+      );
+      const env = await call(client, 'symbol_details', { target: method?.id });
+      expect(env).toMatchObject({ status: 'ready', partial: false, stale_nodes: [] });
+      const result = resultIn(env);
+      expect(result).toMatchObject({
+        declaration: {
+          kind: 'method',
+          signature:
+            'create_item(self, name: str, description: Optional[str] = None, quantity: int = 0) -> Dict[str, Any]',
+          stale: false,
+        },
+        total: 0,
+        rows: [],
+      });
+      const parameters = result['parameters'];
+      const list = Array.isArray(parameters) ? parameters.filter(isRecord) : [];
+      expect(
+        list.map((p) => [p['name'], p['ordinal'], p['type_text'], p['default'], p['stale']]),
+      ).toStrictEqual([
+        ['self', 0, null, null, false],
+        ['name', 1, 'str', null, false],
+        ['description', 2, 'Optional[str]', 'None', false],
+        ['quantity', 3, 'int', '0', false],
+      ]);
+      expect(list.map((p) => String(p['id'])).toSorted()).toStrictEqual(
+        paramsIn(payload, String(method?.id)).toSorted(),
+      );
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'answers a target the ready graph holds nothing for with nulls, whole, with no not_ready',
+    async () => {
+      const ws = await workspace({}, 'python-layered');
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'symbol_details', { target: 'no-such-declaration' });
+      expect(env).toStrictEqual({
+        status: 'ready',
+        partial: false,
+        stale_nodes: [],
+        truncated: false,
+        cursor: null,
+        result: {
+          target: null,
+          declaration: null,
+          file: null,
+          freshness: null,
+          parameters: [],
+          total: 0,
+          offset: 0,
+          rows: [],
+        },
+      });
+    },
+    SPAWNED_MS,
+  );
+});
+
+// The six TypeScript files of ts-layered/ws (the fixture's file list), in code-unit order.
+const TS_FILES = [
+  'src/api/routes.ts',
+  'src/config.ts',
+  'src/database/db.ts',
+  'src/main.ts',
+  'src/services/item_service.ts',
+  'src/services/limits.ts',
+];
+
+describe('cpg-mcp: list_files against the engine (I-29)', () => {
+  it(
+    'lists ts-layered FILEs by path in code-unit order, as the engine holds them, and filters them',
+    async () => {
+      const ws = await workspace({}, 'ts-layered');
+      const payload = await enginePayload(ws);
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      // The oracle: the first FILE node at each string path, by path in code-unit order.
+      const seen = new Set<string>();
+      const expected: Record<string, unknown>[] = [];
+      for (const n of payload.nodes) {
+        const path = n.data?.['path'];
+        if (n.type !== 'FILE' || typeof path !== 'string' || seen.has(path)) continue;
+        seen.add(path);
+        const field = (key: string, type: string): unknown => {
+          const value = n.data?.[key];
+          return typeof value === type ? value : null;
+        };
+        expected.push({
+          id: n.id,
+          path,
+          language: field('language', 'string'),
+          status: field('status', 'string'),
+          error_reason: field('error_reason', 'string'),
+          version: field('version', 'number'),
+          loc: field('loc', 'number'),
+        });
+      }
+      expected.sort((a, b) => (String(a['path']) < String(b['path']) ? -1 : 1));
+      const env = await call(client, 'list_files', {});
+      expect(env).toStrictEqual({
+        status: 'ready',
+        partial: false,
+        stale_nodes: [],
+        truncated: false,
+        cursor: null,
+        result: { total: expected.length, offset: 0, rows: expected },
+      });
+      const rows = rowsIn(env);
+      // The fixture holds package.json, which no grammar claims: no language, no status.
+      expect(rows.find((r) => r['path'] === 'package.json')).toMatchObject({
+        language: null,
+        status: null,
+        error_reason: null,
+      });
+      const ready = await call(client, 'list_files', { status: 'ready' });
+      expect(rowsIn(ready).map((r) => r['path'])).toStrictEqual(TS_FILES);
+      const language = rows.find((r) => r['path'] === 'src/main.ts')?.['language'];
+      const typed = await call(client, 'list_files', { language });
+      expect(rowsIn(typed).map((r) => r['path'])).toStrictEqual(TS_FILES);
+      const services = await call(client, 'list_files', { path: 'src/services/' });
+      expect(rowsIn(services).map((r) => r['path'])).toStrictEqual(
+        expected.map((r) => String(r['path'])).filter((p) => p.startsWith('src/services/')),
+      );
+      expect(resultIn(await call(client, 'list_files', { status: 'not_ready' }))).toStrictEqual({
+        total: 0,
+        offset: 0,
+        rows: [],
+      });
     },
     SPAWNED_MS,
   );

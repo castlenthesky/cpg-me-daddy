@@ -38,6 +38,8 @@ export interface Declaration {
 
 /** One FILE node (part 1b.2). Keys as tools print them. */
 export interface FileEntry {
+  /** The FILE node's id (sprint 90g: list_files rows carry it). */
+  readonly id: string;
   /** data.path. */
   readonly path: string;
   /** data.language when a string, else null: no grammar claims the file. */
@@ -134,6 +136,7 @@ function build(payload: GraphPayload): GraphIndex {
     const path = str(data['path']);
     if (path === null || files.has(path)) continue;
     files.set(path, {
+      id: n.id,
       path,
       language: str(data['language']),
       status: str(data['status']),
