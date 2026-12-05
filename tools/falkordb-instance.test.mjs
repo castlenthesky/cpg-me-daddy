@@ -543,7 +543,7 @@ describe('the harness port (sprint 89h)', () => {
       '/repo/node_modules/.cache/cpg/falkordb-test-6384.json',
     ]);
     const composeCalls = f.envs.filter(([argv]) => argv[1] === 'compose');
-    expect(composeCalls.map(([argv]) => argv.slice(5).join(' '))).toEqual([
+    expect(composeCalls.map(([argv]) => argv.slice(6).join(' '))).toEqual([
       'up -d',
       'ps -q falkordb',
       'port falkordb 6379',
