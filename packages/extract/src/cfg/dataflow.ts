@@ -8,7 +8,7 @@ import { expandFinally } from './build';
 import type { CfgEdge, FlowEvent, FlowHook, MethodCfg, NodeFlow, StatementHook } from './types';
 
 /** Where a definition is: a parameter (bound at METHOD entry), or a node of `MethodCfg.nodes`. */
-export type FlowSource =
+type FlowSource =
   | { readonly kind: 'param'; readonly name: string }
   | { readonly kind: 'node'; readonly index: number };
 
@@ -19,7 +19,7 @@ export type FlowSource =
  * - `deferred`: a deferred call (NodeFlow.deferred: a lambda body's, a generator's lazy part's), by a
  *   bare argument.
  */
-export type FlowReader =
+type FlowReader =
   | { readonly kind: 'node'; readonly index: number }
   | { readonly kind: 'call'; readonly index: number; readonly call: SyntaxNode }
   | { readonly kind: 'deferred'; readonly call: SyntaxNode };
