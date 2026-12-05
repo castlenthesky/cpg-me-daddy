@@ -8,12 +8,13 @@
 import { makeNodeId, makeSymbolFqn, MODULE_SCOPE, type SourceRange } from '@cpg/model';
 import type { ElementBuilder } from './builder';
 import { emitMethodTier, nodeKey } from './cfg/emit';
-import type { StatementHook } from './cfg/types';
+import type { FunctionNames, FunctionNamesHook, StatementHook } from './cfg/types';
 import type {
   CallInfo,
   ClassScope,
   ContainerKind,
   DeclarationInfo,
+  EndpointRef,
   ExtractRequest,
   FunctionScope,
   ImportFallback,
@@ -74,6 +75,11 @@ export interface PassBInput {
   readonly exportedNames?: ReadonlySet<string>;
   /** The grammar's statement reader (CPG layers phase 2); absent: no statement tier is written. */
   readonly statements?: StatementHook;
+  /**
+   * The grammar's FunctionNames reader (L4b.2, controller decision 281): with it, a METHOD region's
+   * sparse REACHING_DEF rule follows the function's scoping (below); absent: today's rule.
+   */
+  readonly names?: FunctionNamesHook;
 }
 
 /**
@@ -100,6 +106,16 @@ interface ScopeFrame {
   readonly imported: ReadonlySet<string>;
   /** A class body's bindings (decision 154). Dropped inside a function scope; type-parameter frames stay. */
   readonly classBody?: boolean;
+  /** Pushed by `visit` for a lambda or comprehension inside the region, not the region's own (L4b.2). */
+  readonly inner?: boolean;
+}
+
+/** A sparse REACHING_DEF edge a METHOD region holds until its tier is written (L4b.2). */
+interface HeldEdge {
+  readonly label: 'PARAM' | 'MEMBER';
+  readonly id: string;
+  readonly to: EndpointRef;
+  readonly variable: string;
 }
 
 interface Region {
@@ -117,6 +133,12 @@ interface Region {
   readonly shadow: ReadonlySet<string>;
   /** Enclosing function-scope frames, innermost last (decision 147b). */
   readonly frames: readonly ScopeFrame[];
+  /**
+   * L4b.2: the grammar has a names hook, so a name an `inner` frame binds gets no sparse edge (rule 1).
+   */
+  readonly scoped?: boolean;
+  /** L4b.2: the METHOD's FunctionNames and the sparse edges held until its tier is written. */
+  readonly function?: { readonly names: FunctionNames; readonly held: HeldEdge[] };
 }
 
 function toFrame(scope: FunctionScope): ScopeFrame {
@@ -125,6 +147,11 @@ function toFrame(scope: FunctionScope): ScopeFrame {
     imported: new Set(scope.imported),
   };
 }
+
+const toInnerFrame = (scope: FunctionScope): ScopeFrame => ({ ...toFrame(scope), inner: true });
+
+const bindsName = (frame: ScopeFrame, name: string): boolean =>
+  frame.bound.has(name) || frame.imported.has(name);
 
 function dropClassBody(frames: readonly ScopeFrame[]): readonly ScopeFrame[] {
   return frames.filter((frame) => frame.classBody !== true);
@@ -335,6 +362,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
     );
   const mainBlocks = adapter.mainBlocks?.(request.root) ?? [];
+  const dottedBound = adapter.dottedFirstPartBound?.(request.root);
   const inMain = (node: SyntaxNode): boolean =>
     mainBlocks.some(
       (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
@@ -451,6 +479,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         nameParts: entry.nameParts,
         importBinding: entry.binding,
         ...(fallbackBinding(entry.binding.local) ? { importFallback: true } : {}),
+        ...(entry.aliased === true ? { aliased: true } : {}),
       });
       if (
         region.lexicalContainer.label === 'MODULE' &&
@@ -519,11 +548,20 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         : info.receiverText === undefined
           ? onlyName
           : undefined;
+    const firstPart = info.nameParts[0];
+    const dottedLocally =
+      dottedBound !== undefined &&
+      !computedReceiver &&
+      info.nameParts.length >= 2 &&
+      firstPart !== undefined &&
+      info.nameNode !== undefined &&
+      dottedBound(info.nameNode, firstPart);
     const boundLocally =
-      candidate !== undefined &&
-      (adapter.boundLocallyByFirstPart !== true ||
-        (candidate !== 'this' && candidate !== 'super')) &&
-      isBoundLocally(region.frames, candidate);
+      dottedLocally ||
+      (candidate !== undefined &&
+        (adapter.boundLocallyByFirstPart !== true ||
+          (candidate !== 'this' && candidate !== 'super')) &&
+        isBoundLocally(region.frames, candidate));
 
     const target =
       boundLocally || adapter.writesCallEdges === false ? undefined : callsTarget(info);
@@ -564,7 +602,46 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
 
     const reached = new Set<string>();
     for (const { identifier } of info.args) {
-      if (identifier === undefined || region.shadow.has(identifier)) continue;
+      if (identifier === undefined) continue;
+      if (region.function !== undefined) {
+        const { names, held } = region.function;
+        if (region.frames.some((frame) => frame.inner === true && bindsName(frame, identifier))) {
+          continue;
+        }
+        let label: 'PARAM' | 'MEMBER';
+        let source: Binding | undefined;
+        if (names.locals.has(identifier)) {
+          if (names.rebound.has(identifier)) continue;
+          label = 'PARAM';
+          source = region.params.find((b) => b.name === identifier);
+        } else {
+          if (
+            region.frames.some((frame) => bindsName(frame, identifier)) ||
+            names.writtenGlobals.has(identifier)
+          ) {
+            continue;
+          }
+          label = 'MEMBER';
+          source = region.members.findLast((b) => b.name === identifier);
+        }
+        if (
+          source === undefined ||
+          source.reassignable === true ||
+          reached.has(`${source.id} ${identifier}`)
+        ) {
+          continue;
+        }
+        reached.add(`${source.id} ${identifier}`);
+        held.push({ label, id: source.id, to: callRef, variable: identifier });
+        continue;
+      }
+      if (region.shadow.has(identifier)) continue;
+      if (
+        region.scoped === true &&
+        region.frames.some((frame) => frame.inner === true && bindsName(frame, identifier))
+      ) {
+        continue;
+      }
       const param = region.params.find((b) => b.name === identifier);
       const member = region.members.findLast((b) => b.name === identifier);
       const source = param ?? member;
@@ -632,7 +709,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         ...region,
         detachedFromClass: true,
         ...(scope !== undefined
-          ? { frames: [...dropClassBody(region.frames), toFrame(scope)] }
+          ? { frames: [...dropClassBody(region.frames), toInnerFrame(scope)] }
           : {}),
       };
       for (const child of node.namedChildren) {
@@ -643,7 +720,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (scope !== undefined) {
       const innerRegion: Region = {
         ...region,
-        frames: [...dropClassBody(region.frames), toFrame(scope)],
+        frames: [...dropClassBody(region.frames), toInnerFrame(scope)],
       };
       if (scope.outside.length === 0) {
         for (const child of node.namedChildren) visit(child, innerRegion);
@@ -671,6 +748,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     members,
     shadow: shadowOf(root),
     frames: classChildFrames(container, containerId, cutoff),
+    ...(input.names !== undefined ? { scoped: true } : {}),
   });
 
   for (const { node, container, containerId, declared } of children) {
@@ -724,6 +802,11 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           scope: baseScope,
           position: position(base.nameNode),
           nameParts: base.nameParts,
+          ...(dottedBound !== undefined &&
+          base.nameParts.length >= 2 &&
+          dottedBound(base.nameNode, base.nameParts[0] ?? '')
+            ? { boundLocally: true }
+            : {}),
         });
         if (base.builtin !== undefined) {
           builder.addSymbol({
@@ -743,6 +826,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const scope = adapter.functionScope?.(node);
       const frames = [...typeParamFramesOf(container, containerId)];
       if (scope !== undefined) frames.push(toFrame(scope));
+      const names = input.names?.(node);
+      const held: HeldEdge[] = [];
       visit(info.body, {
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
@@ -751,7 +836,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         members,
         shadow: new Set([...shadowOf(info.body), ...(info.bindsOutsideBody ?? [])]),
         frames,
+        ...(names !== undefined ? { function: { names, held } } : {}),
       });
+      let tierWritten = false;
       if (statements !== undefined) {
         const { id, repeat } = declared;
         const method = {
@@ -760,11 +847,29 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           range: nodeRange(node),
           ...(repeat !== undefined ? { ordinal: repeat } : {}),
         };
-        emitMethodTier(
-          { path, revision_id, method, body: info.body, ids, ordinals },
+        tierWritten = emitMethodTier(
+          {
+            path,
+            revision_id,
+            method,
+            definition: node,
+            body: info.body,
+            params: declared.params,
+            ids,
+            ordinals,
+          },
           statements,
           builder,
         );
+      }
+      for (const edge of held) {
+        if (edge.label === 'PARAM' && tierWritten) continue;
+        builder.addEdge({
+          type: 'REACHING_DEF',
+          from: { by: 'id', label: edge.label, key: edge.id },
+          to: edge.to,
+          properties: { variable: edge.variable },
+        });
       }
     }
   }

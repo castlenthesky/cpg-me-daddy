@@ -294,7 +294,8 @@ describe('bases, scopes and re-exports on a parsed workspace (decisions 126, 127
         'file:app.py:IMPORT:$root:2 import $root Shape: resolved - `shapes/impl.py`/Shape# 0.6',
         'file:app.py:TYPE_DECL:A base $root Base: resolved - `lib.py`/Base# 0.8',
         'file:app.py:TYPE_DECL:B base $root Shape: resolved - `shapes/impl.py`/Shape# 0.8',
-        'file:app.py:TYPE_DECL:B base $root abc.ABC: unresolved receiver-unknown - 0',
+        // Decision 278: abc is a whole-module import of a module the workspace does not hold.
+        'file:app.py:TYPE_DECL:B base $root abc.ABC: unresolved module-not-found - 0',
         // Decision 133: Inner's bases are evaluated in B's body, so their scope is B's TYPE_DECL id.
         'file:app.py:TYPE_DECL:B.Inner base file:app.py:TYPE_DECL:B A: resolved - `app.py`/A# 0.9',
         'file:app.py:TYPE_DECL:C base $root A: resolved - `app.py`/A# 0.9',
@@ -329,8 +330,7 @@ describe('bases, scopes and re-exports on a parsed workspace (decisions 126, 127
       0.2,
     ]);
     expect(report.reasonCount).toEqual({
-      'module-not-found': 1,
-      'receiver-unknown': 1,
+      'module-not-found': 2,
       'no-definition': 1,
     });
     expect(report.byResolver).toEqual({ 'python-path': 12 });

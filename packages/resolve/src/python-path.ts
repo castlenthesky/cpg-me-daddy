@@ -286,6 +286,13 @@ export class PythonPathResolver implements Resolver {
     const resolutions = refs.map((ref, i): Resolution => {
       const answered = importAnswers.get(i);
       if (answered !== undefined) return answered;
+      if (
+        (ref.kind === 'call' || ref.kind === 'base') &&
+        ref.nameParts.length > 1 &&
+        ref.computedReceiver !== true
+      ) {
+        return this.resolveDotted(filePath, ref, refs, definitions);
+      }
       if (ref.kind === 'call' || ref.kind === 'base') {
         return this.resolveCall(filePath, ref, definitions, bindingsByScope);
       }
@@ -458,6 +465,148 @@ export class PythonPathResolver implements Resolver {
     return false;
   }
 
+  /**
+   * A call or base site H.P1...Pk.N through a whole-module import of H (controller decision 278,
+   * C-RESOLVE steps 1 to 5). Anything the rule does not state stays receiver-unknown.
+   */
+  private resolveDotted(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    refs: readonly RefSite[],
+    definitions: DefinitionLookup,
+  ): Resolution {
+    const unknown = unresolved(ref, this.id, 'receiver-unknown');
+    const [head, ...rest] = ref.nameParts;
+    const last = rest.pop();
+    if (head === undefined || last === undefined) return unknown;
+    // (1)
+    if (ref.boundLocally === true || definitions.symbolNamed(filePath, head) !== undefined) {
+      return unknown;
+    }
+    // (2) the import sites binding H in the site's scope when it has any, else in $root.
+    const importsIn = (scope: string): RefSite[] =>
+      refs.filter((r) => r.kind === 'import' && r.scope === scope && r.importBinding !== undefined);
+    const binders = (scope: string): RefSite[] =>
+      importsIn(scope).filter((r) => {
+        const b = r.importBinding;
+        return b !== undefined && b.imported !== '*' && b.local === head;
+      });
+    let scope: string = ref.scope;
+    let found = binders(scope);
+    if (found.length === 0) {
+      scope = MODULE_SCOPE;
+      found = binders(scope);
+    }
+    if (found.some((r) => r.importFallback !== true)) {
+      found = found.filter((r) => r.importFallback !== true);
+    }
+    const first = found[0];
+    if (first === undefined) return unknown;
+    for (const r of importsIn(scope)) {
+      const b = r.importBinding;
+      if (b?.imported !== '*') continue;
+      const wildcardFile = this.findModule(filePath, b.module, b.relativeDepth, definitions);
+      if (wildcardFile === undefined) return unknown;
+      if (
+        nameVisible(wildcardFile, head, definitions) &&
+        this.moduleBinds(wildcardFile, head, definitions, new Set())
+      ) {
+        return unknown;
+      }
+    }
+    const wholeModule = (r: RefSite): boolean =>
+      r.importBinding?.imported === undefined &&
+      r.aliased !== true &&
+      r.importBinding?.module.split('.')[0] === head;
+    if (found.length > 1 && !found.every(wholeModule)) return unknown;
+
+    // (3) the module H denotes.
+    const binding = first.importBinding;
+    if (binding === undefined) return unknown;
+    let moduleFile: WorkspacePath | undefined;
+    if (binding.imported === undefined) {
+      const dotted = first.aliased === true ? binding.module : head;
+      moduleFile = this.findModule(filePath, dotted, binding.relativeDepth, definitions);
+      if (moduleFile === undefined) return unresolved(ref, this.id, 'module-not-found');
+    } else {
+      const own = this.resolveBinding(filePath, first, binding, definitions, 0);
+      if (own.status !== 'unresolved' || own.reason !== 'module-binding') return unknown;
+      const dotted =
+        binding.module === '' ? binding.imported : `${binding.module}.${binding.imported}`;
+      moduleFile = this.findModule(filePath, dotted, binding.relativeDepth, definitions);
+      if (moduleFile === undefined) return unknown;
+    }
+
+    // (4) each middle part: a submodule step.
+    let reach: Set<WorkspacePath> | undefined;
+    for (const part of rest) {
+      if (!isPackageInit(moduleFile)) return unknown;
+      const sub = findUnder(dirOf(moduleFile), part, definitions);
+      if (sub === undefined) return unknown;
+      reach ??= this.reachSet(
+        filePath,
+        [...importsIn(scope), ...importsIn(MODULE_SCOPE)],
+        definitions,
+      );
+      if (!reach.has(sub) && !this.initBinds(moduleFile, part, sub, definitions)) return unknown;
+      moduleFile = sub;
+    }
+
+    // (5) N in the last module.
+    const answer = this.resolveName(moduleFile, last, ref, definitions, 0);
+    const { module: _module, ...bare } = answer;
+    return answer.status === 'resolved' ? { ...bare, confidence: 0.8 } : bare;
+  }
+
+  /** The module files this file's imports of the scope and of $root load (decision 278 step 4). */
+  private reachSet(
+    filePath: WorkspacePath,
+    imports: readonly RefSite[],
+    definitions: DefinitionLookup,
+  ): Set<WorkspacePath> {
+    const reach = new Set<WorkspacePath>();
+    const add = (module: string, depth: number): void => {
+      const file = this.findModule(filePath, module, depth, definitions);
+      if (file !== undefined) reach.add(file);
+    };
+    for (const r of imports) {
+      const b = r.importBinding;
+      if (b === undefined || b.imported === '*') continue;
+      const segments = b.module === '' ? [] : b.module.split('.');
+      for (let n = 1; n <= segments.length; n += 1)
+        add(segments.slice(0, n).join('.'), b.relativeDepth);
+      if (b.imported !== undefined) {
+        add(b.module === '' ? b.imported : `${b.module}.${b.imported}`, b.relativeDepth);
+      }
+    }
+    return reach;
+  }
+
+  /** M defines no P, and M's last non-wildcard import binding of P finds the submodule file. */
+  private initBinds(
+    moduleFile: WorkspacePath,
+    part: string,
+    sub: WorkspacePath,
+    definitions: DefinitionLookup,
+  ): boolean {
+    if (definitions.symbolNamed(moduleFile, part) !== undefined) return false;
+    const bindings = definitions.importBindings(moduleFile);
+    for (let i = bindings.length - 1; i >= 0; i -= 1) {
+      const b = bindings[i];
+      if (b === undefined || b.imported === '*' || b.local !== part) continue;
+      let dotted: string;
+      if (b.imported !== undefined) {
+        dotted = b.module === '' ? b.imported : `${b.module}.${b.imported}`;
+      } else if (b.module.includes('.') && b.module.split('.')[0] === b.local) {
+        return false; // `import a.b` or `import a.b as a`: the binding does not say which
+      } else {
+        dotted = b.module;
+      }
+      return this.findModule(moduleFile, dotted, b.relativeDepth, definitions) === sub;
+    }
+    return false;
+  }
+
   private resolveCall(
     filePath: WorkspacePath,
     ref: RefSite,
@@ -465,7 +614,6 @@ export class PythonPathResolver implements Resolver {
     bindingsByScope: ReadonlyMap<string, ReadonlyMap<string, Resolution['target']>>,
   ): Resolution {
     if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
-    if (ref.nameParts.length > 1) return unresolved(ref, this.id, 'receiver-unknown');
     const name = ref.nameParts[0];
     if (name === undefined) return unresolved(ref, this.id, 'no-definition');
     if (ref.boundLocally === true) return unresolved(ref, this.id, 'no-definition');

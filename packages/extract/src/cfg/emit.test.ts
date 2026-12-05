@@ -415,6 +415,12 @@ describe('no tier', () => {
   });
 });
 
+/** A file with its edges as sorted JSON lines (L4b.2 round two: edge order is not the contract). */
+const canonEdges = (f: ExtractedFile) => ({
+  ...f,
+  edges: f.edges.map((e) => JSON.stringify(e)).toSorted(),
+});
+
 describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)', () => {
   const SOURCE = lines(
     'import os',
@@ -436,14 +442,31 @@ describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)'
     expect(tierNodes(on).length).toBeGreaterThan(0);
     expect(on.edges.filter((e) => e.type === 'CDG').length).toBeGreaterThan(0);
     const nodes = on.nodes.filter((n) => !TIER_LABELS.has(n.label));
-    const edges = on.edges.filter((e) => !TIER_EDGES.has(e.type));
+    // L4b.2 (ND-14 as amended by decision 281 Q-B): a REACHING_DEF with a tier endpoint is the tier's.
+    // by and n are parameters the bodies never rebind, each reaching its call on every path, so the
+    // sparse rule's PARAM edges with the tier off are exactly the analysis's PARAM edges into a CALL.
+    // Decision 288: an endpoint a METHOD CONTAINS (the model ladder test's rule).
+    const tierIds = new Set(on.edges.filter((e) => e.type === 'CONTAINS').map((e) => e.to.key));
+    const edges = on.edges.filter(
+      (e) =>
+        !TIER_EDGES.has(e.type) &&
+        !(e.type === 'REACHING_DEF' && (tierIds.has(e.from.key) || tierIds.has(e.to.key))),
+    );
+    expect(
+      off.edges.filter((e) => e.type === 'REACHING_DEF').map((e) => `${e.from.key} -> ${e.to.key}`),
+    ).toEqual([
+      'file:m.py:PARAM:Box.grow.by -> file:m.py:CALL:Box.grow:0',
+      'file:m.py:PARAM:helper.n -> file:m.py:CALL:helper:1',
+    ]);
     const expected: ExtractedFile = {
       ...on,
       nodes,
       edges,
       elementDigest: elementDigest({ nodes, symbols: on.symbols, edges, refSites: on.refSites }),
     };
-    expect(JSON.stringify(off)).toBe(JSON.stringify(expected));
+    // Round two (both reviews): edges compared as a sorted set; the contract does not fix the order in
+    // which Pass B and the tier write them (the digest is order-free).
+    expect(JSON.stringify(canonEdges(off))).toBe(JSON.stringify(canonEdges(expected)));
     expect(off.elementDigest).not.toBe(on.elementDigest);
     expect([off.interfaceHash, off.stats]).toEqual([on.interfaceHash, on.stats]);
   });

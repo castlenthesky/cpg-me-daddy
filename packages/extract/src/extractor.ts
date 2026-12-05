@@ -14,7 +14,7 @@ import type {
   LanguageAdapter,
 } from './contract';
 import { elementDigest, interfaceHash } from './digest';
-import { ADAPTER_GRAMMARS, adapterFor, statementsFor } from './registry';
+import { ADAPTER_GRAMMARS, adapterFor, namesFor, statementsFor } from './registry';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 import { walkFile } from './walk';
 
@@ -99,7 +99,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
 
     const builder = new ElementBuilder(rawPath, request.revision_id);
     const statements = request.tiers?.cfg === false ? undefined : statementsFor(request.grammarId);
-    const walk = walkFile(request, adapter, builder, statements);
+    const walk = walkFile(request, adapter, builder, statements, namesFor(request.grammarId));
     const built = builder.build();
 
     let structuralNodes = 0;

@@ -113,10 +113,13 @@ describe('v1 schema shape', () => {
 // graph written at 7 (IMPORTs without them) is rebuilt, never mixed (decision 242's rule).
 // Version 9 (sprint 89c, controller decisions 270 Q4, 272, 273): every TYPE_DECL carries base_names
 // and bases_complete, so a graph written at 8 (TYPE_DECLs without them) is rebuilt, never mixed.
-describe('schema version 9 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 9 and assembles the registry', () => {
+// Version 11 (sprint 89e, controller decisions 284, 285; C-STORE INV-28): META_DATA carries
+// write_seq, written on every META_DATA from creation, so a graph written before it is rebuilt
+// (decision 242's rule). Version 10 is lane B's (L4b.2, statement-level REACHING_DEF).
+describe('schema version 11 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 11 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 9,
+      version: 11,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -243,11 +246,23 @@ describe('SYMBOL indirection invariants (D5)', () => {
       'overlays',
       'created_at',
       'tiers',
+      'write_seq',
     ]);
     expect(metaData?.properties.find((p) => p.name === 'tiers')).toMatchObject({
       type: 'string[]',
       cardinality: 'list',
       golden: 'include',
+      owner: 'code',
+    });
+  });
+
+  // Sprint 89e (C-STORE INV-28): the graph-wide write counter goes last. It moves with every write,
+  // so a golden graph redacts it, as it does created_at.
+  test('META_DATA carries write_seq: one int after tiers, owned by the code, redacted in goldens', () => {
+    expect(nodeSpec('META_DATA')?.properties.find((p) => p.name === 'write_seq')).toMatchObject({
+      type: 'int',
+      cardinality: 'one',
+      golden: 'redact',
       owner: 'code',
     });
   });

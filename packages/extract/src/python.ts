@@ -40,6 +40,7 @@ import type {
   StatementShape,
   StatementType,
 } from './cfg/types';
+import { dottedFirstPartBound } from './python-dotted';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const emits = (...fromNodeTypes: readonly string[]): Disposition =>
@@ -688,7 +689,12 @@ function callInfo(
   kind: CallKind,
   argList: SyntaxNode | null,
 ): CallInfo | undefined {
-  const args = (argList?.namedChildren ?? []).map(argInfo);
+  // `f(x for x in y)`: the `arguments` field is the generator_expression itself, one argument and no
+  // bare name (decision 286).
+  const args =
+    argList?.type === 'generator_expression'
+      ? [{ node: argList }]
+      : (argList?.namedChildren ?? []).map(argInfo);
   if (callee.type === 'identifier') {
     const name = callee.text;
     const builtin: BuiltinTarget | undefined = PYTHON_BUILTINS.has(name)
@@ -866,6 +872,7 @@ function classifyImport(node: SyntaxNode): ImportInfo | undefined {
         nameParts: entry.parts,
         binding: { module: dotted, relativeDepth: 0, local },
         exported: isExported(local),
+        ...(entry.alias !== undefined ? { aliased: true as const } : {}),
       });
       lastAliased = entry.alias !== undefined;
     }
@@ -2285,5 +2292,17 @@ export const pythonAdapter: LanguageAdapter = {
   classScope,
   mainBlocks,
   importFallbacks,
+  dottedFirstPartBound: (root) =>
+    dottedFirstPartBound(root, {
+      bindings: (region) =>
+        collectScopeBindings(region).bindings.map(({ name, imported }) => ({ name, imported })),
+      parameterNames,
+      typeParameterNames,
+      targetNames: (node) => {
+        const out: string[] = [];
+        collectTargetNames(node, out);
+        return out;
+      },
+    }),
   coverage,
 };

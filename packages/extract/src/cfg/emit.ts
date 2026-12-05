@@ -1,5 +1,5 @@
 // The statement tier's writer (CPG layers phase 2, BMO-159; ND-14, controller decisions 220 and 231):
-// one walked METHOD's CFG (build.ts) and CDG (cdg.ts) as nodes and edges, written by Pass B right
+// one walked METHOD's CFG (build.ts), CDG (cdg.ts) and REACHING_DEF (dataflow.ts, L4b.2) as nodes and edges, written by Pass B right
 // after it walks the METHOD's body, so every CALL and IMPORT of that body already has its id.
 
 import { makeNodeId, type SourceRange, type WorkspacePath } from '@cpg/model';
@@ -7,6 +7,7 @@ import type { ElementBuilder } from '../builder';
 import type { EndpointRef, SyntaxNode } from '../contract';
 import { buildMethodCfg, expandFinally } from './build';
 import { controlDependences } from './cdg';
+import { reachingDefinitions } from './dataflow';
 import type { CfgNode, StatementHook } from './types';
 
 const rangeOf = (node: SyntaxNode): SourceRange => ({
@@ -32,8 +33,12 @@ export interface MethodTier {
     readonly range: SourceRange;
     readonly ordinal?: number;
   };
+  /** The METHOD's definition node, as Pass B holds it (what `hook.flow.locals` reads). Absent: no REACHING_DEF is written. */
+  readonly definition?: SyntaxNode;
   /** The METHOD's body (`MethodInfo.body`). */
   readonly body: SyntaxNode;
+  /** The METHOD's PARAMs from Pass A, in order: the name and the PARAM's id. Absent: none. */
+  readonly params?: readonly { readonly name: string; readonly id: string }[];
   /** Pass B's CALL and IMPORT ids of the file so far, by `nodeKey` of the node it classified. */
   readonly ids: ReadonlyMap<string, string>;
   /**
@@ -44,9 +49,10 @@ export interface MethodTier {
 }
 
 /**
- * REAL (L2c): writes one walked METHOD's statement tier into `builder` from
+ * REAL (L2c, L4b.2): writes one walked METHOD's statement tier into `builder` from
  * `buildMethodCfg(tier.body, hook)`; writes nothing when that is `undefined` (a damaged body or a
- * statement the hook cannot read: no tier rather than a guessed one, decision 220).
+ * statement the hook cannot read: no tier rather than a guessed one, decision 220). Returns `true`
+ * when it wrote the tier, `false` at every early return (nothing written).
  *
  * Nothing is written either (the METHOD gets no tier) when a node of the CFG has no id to stand on:
  * an IMPORT whose header node, or a STATEMENT, CONTROL_STRUCTURE or RETURN with a header call, whose
@@ -73,16 +79,24 @@ export interface MethodTier {
  * pair of `controlDependences` over the CFG with each finally copied per way in (`expandFinally`),
  * in its order (L3). When that expansion is undefined, nothing is written. Every other edge has
  * properties `{}`, and every endpoint is `by: 'id'` with the node's label.
+ *
+ * Then, when `hook.flow` is present, one REACHING_DEF edge per item of `reachingDefinitions` (over
+ * `tier.definition`, `tier.body`, `hook`, the same CFG, and `tier.params`' names in order), in its
+ * order, properties `{ variable }`. From: a parameter name gives that PARAM's id (label PARAM); a node
+ * index gives that node's ref. To: a node index gives that node's ref; a call or deferred call gives
+ * the CALL id `tier.ids.get(nodeKey(call))` (label CALL). An edge with an endpoint that has no id is
+ * skipped, never guessed. When `reachingDefinitions` is `undefined`, no REACHING_DEF is written and
+ * the rest of the tier stays.
  */
 export function emitMethodTier(
   tier: MethodTier,
   hook: StatementHook,
   builder: ElementBuilder,
-): void {
+): boolean {
   const cfg = buildMethodCfg(tier.body, hook);
-  if (cfg === undefined) return;
+  if (cfg === undefined) return false;
   const expanded = expandFinally(tier.body, hook, cfg);
-  if (expanded === undefined) return;
+  if (expanded === undefined) return false;
   const { path, revision_id, method, ids, ordinals } = tier;
 
   // Pass B's ids, every one, before anything is counted or written: a missing one leaves no trace.
@@ -91,11 +105,11 @@ export function emitMethodTier(
   for (const node of cfg.nodes) {
     if (node.label === 'IMPORT') {
       const id = ids.get(nodeKey(node.header.node));
-      if (id === undefined) return;
+      if (id === undefined) return false;
       imports.set(node, id);
     } else if ('header' in node) {
       const found = node.header.calls.flatMap((call) => ids.get(nodeKey(call)) ?? []);
-      if (found.length !== node.header.calls.length) return;
+      if (found.length !== node.header.calls.length) return false;
       calls.set(node, found);
     }
   }
@@ -159,4 +173,41 @@ export function emitMethodTier(
       builder.addEdge({ type: 'CDG', from, to, properties: {} });
     }
   }
+  const { definition, params = [] } = tier;
+  if (hook.flow !== undefined && definition !== undefined) {
+    const found = reachingDefinitions({
+      definition,
+      body: tier.body,
+      statements: hook,
+      flow: hook.flow,
+      cfg,
+      params: params.map((param) => param.name),
+    });
+    for (const item of found ?? []) {
+      let from: EndpointRef | undefined;
+      if (item.from.kind === 'node') {
+        from = placed[item.from.index]?.ref;
+      } else {
+        const name = item.from.name;
+        const param = params.find((entry) => entry.name === name);
+        from = param === undefined ? undefined : { by: 'id', label: 'PARAM', key: param.id };
+      }
+      let to: EndpointRef | undefined;
+      if (item.to.kind === 'node') {
+        to = placed[item.to.index]?.ref;
+      } else {
+        const call = ids.get(nodeKey(item.to.call));
+        to = call === undefined ? undefined : { by: 'id', label: 'CALL', key: call };
+      }
+      if (from !== undefined && to !== undefined) {
+        builder.addEdge({
+          type: 'REACHING_DEF',
+          from,
+          to,
+          properties: { variable: item.variable },
+        });
+      }
+    }
+  }
+  return true;
 }

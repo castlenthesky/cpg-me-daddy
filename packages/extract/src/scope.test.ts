@@ -267,9 +267,11 @@ describe('boundLocally: a bare name bound in an enclosing function scope (decisi
     expect(marks(file, 'g')).toBe('L');
   });
 
-  it('marks only a bare name: a receiver call on a local name has receiver sites, no mark', async () => {
+  // Reworked for decision 278 (sprint 89d): 147b still marks only bare names; the dotted-site rule
+  // now marks a receiver call whose first name part is a parameter, and its receiver sites stay.
+  it('a receiver call on a local name has receiver sites; the dotted-site rule marks it (decision 278)', async () => {
     const file = await extractOk('def g(): pass\ndef f(g):\n    g.g()\n');
-    expect(marks(file, 'g')).toBe('r');
+    expect(marks(file, 'g')).toBe('Lr');
   });
 
   it("copy.py:196's shape: both locally bound calls marked, neither gets CALLS", async () => {

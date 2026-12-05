@@ -2,6 +2,7 @@
 // 27361a3 packages/engine/src/store/cypher.ts (planDelta/planFilesystem) and adapted to today's
 // WriteOp (NodeRow/EdgeRow, WorkspacePath, seq, revision_id, merge-filesystem, merge-singleton).
 // Pure: no client, no I/O.
+// INV-28 (sprint 89e): every statement that writes also advances META_DATA.write_seq inside itself.
 //
 // REAL: createCypherPlanner: plan() for replace-file, delete-file (both decide their own outcome
 //   before writing — no-file, stale-seq, revision-unchanged as decisions 138 and 148 compare the
@@ -325,6 +326,20 @@ const TALLY =
   'RETURN count(*) AS written, head(collect(removedSymbolIds)) AS removedSymbolIds, ' +
   'max(sweepScaffoldNodes) AS sweepScaffoldNodes, max(sweepScaffoldEdges) AS sweepScaffoldEdges }';
 
+/**
+ * INV-28: the clause that advances META_DATA.write_seq by 1 inside a statement when `cond` holds.
+ * The singleton is matched by its label (it has no key); the advance is skipped when there is none.
+ */
+const advance = (cond: string): string =>
+  'OPTIONAL MATCH (_meta:META_DATA) ' +
+  `FOREACH (_m IN CASE WHEN _meta IS NOT NULL AND (${cond}) THEN [_meta] ELSE [] END | ` +
+  'SET _m.write_seq = coalesce(_m.write_seq, 0) + 1)';
+/** INV-28: a merge-filesystem add chunk's tail; it advances when its UNWIND had a row. */
+const CHUNK_ADVANCE = `WITH count(*) AS _n ${advance('_n > 0')}`;
+/** INV-28: the outcome head's advance (revision-unchanged wrote code_seq) and the planned statement's. */
+const OUTCOME_ADVANCE = advance("outcome = 'revision-unchanged'");
+const STATEMENT_ADVANCE = advance("written = 1 OR outcome = 'revision-unchanged'");
+
 /** Final RETURN clause for planned replace-file and delete-file statements (one row, decision 200). */
 const OUTCOME_RETURN = `RETURN outcome, _cur AS storedSeq, written${SWEPT}`;
 
@@ -441,7 +456,7 @@ export function planFileOutcome(
   // REAL: U5 S3 (controller decision 200)
   const head = op.kind === 'replace-file' ? REPLACE_OUTCOME : DELETE_OUTCOME;
   return {
-    cypher: `${head} RETURN outcome, _cur AS storedSeq, 0 AS written`,
+    cypher: `${head} ${OUTCOME_ADVANCE} RETURN outcome, _cur AS storedSeq, 0 AS written`,
     params: outcomeParams(op),
     timeoutMs,
     readOnly: false,
@@ -494,6 +509,10 @@ const ENTRIES_DELETE =
 const REMOVED_ROWS =
   'UNWIND removed AS _r RETURN _r.i AS removal, _r.path AS path, _r.subtree AS subtree, ' +
   '_r.deleted AS deleted ORDER BY removal';
+/** INV-28: a removal statement's tail: advances when it removed an entry, or always when it also adds. */
+const removedRows = (adds: boolean): string =>
+  'WITH removed, reduce(_s = 0, _r IN removed | _s + _r.deleted) AS _rm ' +
+  `${advance(adds ? 'true' : '_rm > 0')} WITH removed ${REMOVED_ROWS}`;
 
 function edgeParamRows(spec: EdgeTypeSpec, rows: readonly EdgeRow[]): unknown[] {
   const names = spec.identityProperties ?? [];
@@ -928,7 +947,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
               .join('')) +
         'f.version = coalesce(f.version, 0) + 1, ' +
         `f.${FILE_CODE_SEQ} = $seq, f.${FILE_CODE_REVISION} = $revision_id ` +
-        `WITH f.version AS version${SWEPT} ${TALLY} ${OUTCOME_RETURN}`,
+        `WITH f.version AS version${SWEPT} ${TALLY} ${STATEMENT_ADVANCE} ${OUTCOME_RETURN}`,
     );
 
     return { statements: [statement(parts.join(' '), params)], destructive: scope };
@@ -951,7 +970,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
       // FOREACH: SET on a null f (no FILE) is an error on FalkorDB, not a no-op.
       `FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
       `SET x.${FILE_CODE_SEQ} = $seq, x.${FILE_CODE_REVISION} = null) ` +
-      `WITH removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges ${TALLY} ${OUTCOME_RETURN}`;
+      `WITH removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges ${TALLY} ${STATEMENT_ADVANCE} ${OUTCOME_RETURN}`;
     return {
       statements: [
         statement(cypher, { ...scopeDelete.params, ...sweepDelete.params, seq: op.seq }),
@@ -1025,7 +1044,8 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
         params[param] = edgeParamRows(group.spec, group.rows);
         parts.push(edgeClause(group, param, ['removed']), `WITH removed, count(*) AS _${param}`);
       });
-      parts.push(REMOVED_ROWS);
+      const adds = nodeSets.some(({ rows }) => rows.length > 0) || linkGroups.length > 0;
+      parts.push(removedRows(adds));
       return { statements: [statement(parts.join(' '), params)], destructive };
     }
 
@@ -1033,17 +1053,17 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     if (destructive !== undefined) {
       for (const part of chunk(op.removals, chunkRows)) {
         const scope = planScopeDelete({ kind: 'entries', paths: part });
-        statements.push(statement(`${scope.cypher} ${REMOVED_ROWS}`, scope.params));
+        statements.push(statement(`${scope.cypher} ${removedRows(false)}`, scope.params));
       }
     }
     for (const { label, rows } of nodeSets) {
-      const cypher = `UNWIND $rows AS row MERGE (n:${label} {path: row.key}) SET n += row.props`;
+      const cypher = `UNWIND $rows AS row MERGE (n:${label} {path: row.key}) SET n += row.props ${CHUNK_ADVANCE}`;
       for (const part of chunk(rows, chunkRows)) {
         statements.push(statement(cypher, { rows: fsNodeParamRows(part) }));
       }
     }
     for (const group of linkGroups) {
-      const cypher = edgeClause(group, 'rows');
+      const cypher = `${edgeClause(group, 'rows')} ${CHUNK_ADVANCE}`;
       for (const part of chunk(group.rows, chunkRows)) {
         statements.push(statement(cypher, { rows: edgeParamRows(group.spec, part) }));
       }
@@ -1055,7 +1075,12 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
       throw storeError('WRITE_SHAPE_VIOLATION', 'merge-singleton needs a metadata object');
     }
-    const cypher = 'MERGE (m:META_DATA) SET m += $metadata';
+    // INV-28: write_seq belongs to the statement; no caller sets or rewinds it (null included).
+    if (Object.hasOwn(metadata, 'write_seq')) {
+      throw storeError('WRITE_SHAPE_VIOLATION', 'merge-singleton may not carry write_seq (INV-28)');
+    }
+    const cypher =
+      'MERGE (m:META_DATA) SET m += $metadata, m.write_seq = coalesce(m.write_seq, 0) + 1';
     return {
       statements: [statement(cypher, { metadata: prune(metadata) })],
       destructive: undefined,
@@ -1087,7 +1112,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
       `WHERE f.${FILE_CODE_REVISION} IS NOT NULL AND f.${FILE_CODE_SEQ} < $seq ` +
       "AND f.status IN ['ready', 'stale'] " +
       `SET f.status = 'stale', f.stale_reason = _row.stale_reason, f.${FILE_CODE_SEQ} = $seq ` +
-      'RETURN count(f) AS marked';
+      `WITH count(f) AS marked ${advance('marked > 0')} RETURN marked`;
     return {
       statements: [
         statement(cypher, {

@@ -123,15 +123,6 @@ export function storeFailure(
   );
 }
 
-/** Row keys in first-seen order across every row. */
-function columnsOf(rows: readonly Readonly<Record<string, unknown>>[]): string[] {
-  const seen = new Set<string>();
-  for (const row of rows) {
-    for (const key of Object.keys(row)) seen.add(key);
-  }
-  return [...seen];
-}
-
 /**
  * CpgEngine.read over one FalkorStore: FalkorStore.read is GRAPH.RO_QUERY (INV-17), so a write
  * clause is refused by the server, never run. `now` measures elapsed time for a timeout's report.
@@ -148,7 +139,8 @@ export async function readQuery(
   try {
     const timed = await store.read(cypher, params, timeoutMs);
     const rows = [...timed.data];
-    return { columns: columnsOf(rows), rows, rowCount: rows.length, elapsedMs: timed.wallMs };
+    // The server's header order (INV-28 sprint 89e), never the row keys: a column of an empty result still shows.
+    return { columns: [...timed.columns], rows, rowCount: rows.length, elapsedMs: timed.wallMs };
   } catch (error: unknown) {
     throw storeFailure(error, {
       target,

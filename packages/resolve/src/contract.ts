@@ -119,6 +119,8 @@ export interface RefSite {
    * path never makes. A fallback site does not shadow the try body's binding.
    */
   readonly importFallback?: true;
+  /** Only on a Python whole-module import site written with `as` (C-EXTRACT, decision 278). */
+  readonly aliased?: true;
 }
 
 /** Where a definition lives; mapped back to a symbol through `DefinitionLookup.symbolAt`. */

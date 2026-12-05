@@ -187,7 +187,7 @@ describe('plan(replace-file): an edge MERGEs on its identity (controller decisio
 // store's own sort (controller decision 251): edges by their ends and type, then the identity values.
 function timed<T>(rows: readonly Record<string, unknown>[]): Timed<T> {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a fake reply: rows are whatever the test says
-  return { data: rows as T[], wallMs: 0, serverMs: 0, meta: [] };
+  return { data: rows as T[], wallMs: 0, serverMs: 0, meta: [], columns: [] };
 }
 function fakeClient(
   answer: (

@@ -999,7 +999,9 @@ describe('a call site whose first name part a local binding may bind (decisions 
     ]);
   });
 
-  it('a base site never carries it; Python keeps its bare-name rule; the TypeScript adapters set the switch', async () => {
+  // Decision 278 (sprint 89d) reworked the Python half: a dotted Python site is marked by its own
+  // rule (a parameter binds ns), not by this switch, which Python still lacks.
+  it('a TypeScript base site never carries it; Python marks a dotted site by decision 278; the TypeScript adapters set the switch', async () => {
     const file = await extract('function f(ns) { ns.g(); }\nclass A extends ns.Base {}\n');
     expect(sites(file)).toEqual([
       ...withReceiver('CALL:f:0 call ns.g @1:20 METHOD:f local', 'ns @1:17'),
@@ -1007,7 +1009,7 @@ describe('a call site whose first name part a local binding may bind (decisions 
     ]);
     const py = await extract('def f(ns):\n    ns.g()\n    ns()\n', 'main.py');
     expect(sites(py)).toEqual([
-      ...withReceiver('CALL:f:0 call ns.g @2:7 METHOD:f', 'ns @2:4'),
+      ...withReceiver('CALL:f:0 call ns.g @2:7 METHOD:f local', 'ns @2:4'),
       'CALL:f:1 call ns @3:4 METHOD:f local',
     ]);
     expect([typeScriptAdapter.boundLocallyByFirstPart, tsxAdapter.boundLocallyByFirstPart]).toEqual(

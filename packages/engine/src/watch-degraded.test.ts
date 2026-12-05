@@ -74,7 +74,13 @@ async function openFake(config: CpgStoreConfig, _options: OpenCpgStoreOptions) {
     ...backing,
     graphName: config.graph,
     // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- a fake with no rows
-    read: async <T>() => ({ data: [] as readonly T[], wallMs: 1, serverMs: 1, meta: [] }),
+    read: async <T>() => ({
+      data: [] as readonly T[],
+      wallMs: 1,
+      serverMs: 1,
+      meta: [],
+      columns: [],
+    }),
     schemaVersion: () => Promise.resolve(undefined),
   };
   const opened: OpenedCpgStore = {

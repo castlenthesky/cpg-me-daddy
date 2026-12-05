@@ -727,6 +727,71 @@ describe('the cascade on the layered fixtures (U7.1.1, decision 237 (b))', () =>
   }, 120_000);
 });
 
+// Decision 278 (sprint 89d): a dotted base through a whole-module import reads, through the lookup,
+// whether the module file is indexed and the name it defines there, so a save that creates,
+// renames or deletes it reaches the importer, and only the importer: base.py has no ref site, so it
+// is never asked (see the header). src/main.py's `import base` finds src/base.py (the importing
+// directory and the src root both name it).
+const BASE = 'src/base.py';
+const C_DECL = 'file:src/main.py:TYPE_DECL:C';
+const BASE_STEPS: readonly (Step & { readonly bases: readonly string[] })[] = [
+  {
+    label: 'main imports base and subclasses base.B; base.py does not exist',
+    edit: {
+      file: MAIN,
+      swap: ['import sys\n', 'import sys\nimport base\n\n\nclass C(base.B):\n    pass\n'],
+    },
+    asked: [MAIN],
+    bases: [],
+  },
+  {
+    label: 'base.py is created with B',
+    edit: { file: BASE, text: 'class B:\n    pass\n' },
+    asked: [MAIN],
+    bases: ['`src/base.py`/B#'],
+  },
+  {
+    label: 'B renamed',
+    edit: { file: BASE, swap: ['class B:', 'class B2:'] },
+    asked: [MAIN],
+    bases: [],
+  },
+  {
+    label: 'the rename undone',
+    edit: { file: BASE, swap: ['class B:', 'class B2:'] },
+    asked: [MAIN],
+    bases: ['`src/base.py`/B#'],
+  },
+  {
+    label: 'base.py deleted',
+    edit: { file: BASE, deleted: true },
+    asked: [MAIN],
+    bases: [],
+  },
+];
+
+describe('a dotted base through a whole-module import follows its module (decision 278)', () => {
+  it('each save asks only main.py; the INHERITS_FROM edge comes, goes and comes back; the store equals a fresh index', async () => {
+    const w = await watched(PY, { budget: WIDE });
+    const got: unknown[] = [];
+    const want: unknown[] = [];
+    for (const step of BASE_STEPS) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(step.edit);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const graph = await w.memory.readAll();
+      const bases = graph.edges
+        .filter((e) => e.type === 'INHERITS_FROM' && e.source === C_DECL)
+        .map((e) => e.target)
+        .toSorted(byText);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([step.label, asked, bases, await w.drift()]);
+      want.push([step.label, step.asked, step.bases, []]);
+    }
+    expect(got).toEqual(want);
+  }, 120_000);
+});
+
 describe('reads the watch cannot trust (U7.1.1)', () => {
   it('a link that reads the lookup outside a resolve call: every save resolves every held file, until a pass records its reads', async () => {
     let passes = 0;
