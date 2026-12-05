@@ -19,7 +19,10 @@ import type { FlowHook, NodeFlow } from './cfg/types';
  * case capture, type alias, nested def or class name, import local name; never a comprehension's own
  * target, a lambda's parameter or a walrus inside a lambda's body, nor anything inside a nested def,
  * class or lambda body). A walrus in a nested def's decorators or parameter defaults, or in a nested
- * class's decorators or superclass list, binds in this function (those run in its scope).
+ * class's decorators or superclass list, binds in this function (those run in its scope). So does a
+ * walrus in a nested def's parameter or return annotation: CPython up to 3.13 evaluates them in this
+ * scope (decision 271's residual: the reader never reads annotations, but tracking such a name keeps
+ * the sparse rule from giving it a module MEMBER's flow).
  * An annotated name with no value (`x: int`) is a local (PEP 526: CPython treats it as one), though its
  * statement gives no `def`. Type parameters are not locals (PEP 695 evaluates them in an annotation
  * scope).
@@ -77,9 +80,10 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  *   parameter default in source order, then `raise` (creating the function and applying any
  *   decorator), then the `def` of the function's name. No `call` event inside them (Pass B makes no CALL there);
  *   annotations and type parameters are not read; the body is the nested function's.
- * - `class_definition` (also decorated): each decorator, then each argument of its superclass list
- *   (positional and `*` ones, then keyword and `**` ones, as a call's), with no `call` event; then
- *   `raise` (the class body runs), then the `def` of its name.
+ * - `class_definition` (also decorated): each decorator, then `raise` (loading `__build_class__` and
+ *   creating the body's function, which CPython does before the superclass list), then each argument
+ *   of its superclass list (positional and `*` ones, then keyword and `**` ones, as a call's), with no
+ *   `call` event; then `raise` (the class body runs), then the `def` of its name.
  * - `type_alias_statement`: `raise` (creating the alias; its value is lazy), then the `def` of its name.
  * - `pass`, `break`, `continue`, `global`, `nonlocal` statements, `try_statement`, `finally_clause`:
  *   nothing.
@@ -97,16 +101,24 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  *   a value pattern (a literal, a dotted name of two or more parts) is its expression then `raise`
  *   (the comparison); `None`, `True`, `False` are `raise` (an identity comparison); a capture and `_`
  *   are nothing; a sequence pattern is
- *   `raise`, then its subpatterns; a mapping pattern is its keys, `raise`, then its value patterns; a
+ *   `raise`, then its subpatterns; a mapping pattern is `raise` (its type and length checks), its
+ *   keys, `raise`, then its value patterns; a
  *   class pattern is its class expression, `raise`, then its positional, then its keyword subpatterns;
  *   an `as` pattern, its inner pattern; a union, each alternative in order. Capture names are those
  *   python.ts's capture rule gives.
  *
- * An assignment target: a name is a `def` (definite); a tuple, list or pattern list is `raise`
- * (unpacking), then each element in order (a starred element, its inner target). The unpacking
- * `raise` is left out when the assignment's value (innermost `right`) is a tuple, list or bare
- * comma-separated display with no starred element and the target has as many elements and no starred
- * one (unpacking a display of the same length cannot fail). A parenthesized
+ * A store to a name, here and in every other binding form (a walrus, a `for`, `with` or `except`
+ * target, a case capture, an import, a def, class or type alias name): a `def` (definite unless the
+ * rules above say otherwise) when the name is a local; otherwise `raise` (a store to a global or a
+ * closure cell is not on the closed list).
+ *
+ * An assignment target: a name is a store (above); a tuple, list or pattern list is `raise`
+ * (unpacking), then each element in order (a starred element, its inner target). The unpacking `raise`
+ * is left out when the value the target receives is a tuple, list or bare comma-separated display
+ * with no starred element and the target has as many elements and no starred one (unpacking a display
+ * of the same length cannot fail); each element then receives the matching display element, so the
+ * rule applies again to a nested target. The value the outermost targets receive is the assignment's
+ * value (innermost `right`). A parenthesized
  * target, its inner target; an attribute is its object then `raise`; a subscript is its object, its
  * subscript expressions, then `raise`.
  *
@@ -125,7 +137,7 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  * - a walrus: its value, then the `def` of its name (not definite when conditional or inside a
  *   comprehension).
  * - a tuple, list or parenthesized expression: its elements in order (a starred element, its value
- *   then `raise`). A set: its elements, then `raise` (hashing). A dictionary, item by item: a pair is
+ *   then `raise`); a display with a starred element then `raise` (building it). A set: its elements, then `raise` (hashing). A dictionary, item by item: a pair is
  *   its key then its value; a `**x` is x then `raise`; a `raise` (building the pairs) comes right
  *   after each run of pairs, that is after a pair followed by a `**x` or by nothing; an empty
  *   dictionary is `raise`.

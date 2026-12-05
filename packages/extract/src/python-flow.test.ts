@@ -164,10 +164,40 @@ describe('decisions 271, 274 and 275: the forms whose defs precede a later raisi
     },
     {
       title:
-        'decision 275: constants, displays, a same-length unpack and local stores cannot raise; a nested unpack can',
+        'decision 275: constants, displays, same-length unpacks (nested too) and local stores cannot raise',
       source: 'def f():\n    a, (b, c) = (1, "s"), [None, (True, ...)]\n',
       at: 'STATEMENT/assignment@1:4',
-      steps: ['def:a', '!', 'def:b', 'def:c'],
+      steps: ['def:a', 'def:b', 'def:c'],
+    },
+    {
+      title: 'a nested unpack from a value that is not a display raises',
+      source: 'def f(v):\n    a, (b, c) = (1, "s"), v\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:v', '!', 'def:a', '!', 'def:b', 'def:c'],
+    },
+    {
+      title: 'a store to a name that is not a local raises',
+      source: 'def f():\n    global x\n    y, x = 1, 2\n',
+      at: 'STATEMENT/assignment@2:4',
+      steps: ['def:y', '!'],
+    },
+    {
+      title: 'del of a name that is not a local raises, with no kill',
+      source: 'def f(x):\n    global g\n    del x, g\n',
+      at: 'STATEMENT/delete@2:4',
+      steps: ['!', 'kill:x', '!'],
+    },
+    {
+      title: 'building a display with a starred element raises after its last element',
+      source: 'def f(a):\n    y = [*a, (w := 1)]\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:a', '!', 'def:w', '!', 'def:y'],
+    },
+    {
+      title: 'a class is created before its superclass list runs',
+      source: 'def f():\n    class K((yy := 1)):\n        pass\n',
+      at: 'STATEMENT/class@1:4',
+      steps: ['!', 'def:yy', '!', 'def:K'],
     },
     {
       title: 'decision 275: an empty dict display raises',
@@ -812,11 +842,11 @@ describe('match', () => {
       steps: ['def:z'],
     },
     {
-      title: 'a mapping pattern: its keys, then its value patterns',
+      title: 'a mapping pattern: its checks, its keys, then its value patterns',
       source:
         'def f(s, A, B, C, D):\n    match s:\n        case {A.a: B.b, C.c: D.d}:\n            pass\n',
       at: 'CONTROL_STRUCTURE/CASE@2:8',
-      steps: ['use:A', '!', 'use:C', '!', 'use:B', '!', 'use:D', '!'],
+      steps: ['!', 'use:A', '!', 'use:C', '!', 'use:B', '!', 'use:D', '!'],
     },
   ]);
 });
@@ -860,10 +890,10 @@ describe('other statements', () => {
       steps: ['use:b', '!', 'def:g'],
     },
     {
-      title: 'a nested class: bases, keywords, the body runs, bind',
+      title: 'a nested class: created first, then bases, keywords, the body runs, bind',
       source: 'def f(B, M, ks):\n    class C(B, metaclass=M, **ks):\n        x = 1\n',
       at: 'STATEMENT/class@1:4',
-      steps: ['use:B', '!', 'use:M', '!', 'use:ks', '!', 'def:C'],
+      steps: ['!', 'use:B', '!', 'use:M', '!', 'use:ks', '!', 'def:C'],
     },
     {
       title: 'a decorated nested class',
@@ -1103,6 +1133,11 @@ describe('locals', () => {
       '',
     ].join('\n');
     expect(await localsOf(source)).toEqual(['B', 'K', 'g', 'h', 'xx', 'yy', 'zz']);
+  });
+
+  it("counts a walrus in a nested def's annotations", async () => {
+    const source = 'def f():\n    def g(p: (zz := int)) -> (ww := int):\n        pass\n';
+    expect(await localsOf(source)).toEqual(['g', 'ww', 'zz']);
   });
 
   it('leaves out type parameters', async () => {
