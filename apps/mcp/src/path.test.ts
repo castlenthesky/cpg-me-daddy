@@ -440,8 +440,8 @@ describe('path_between: ambiguous calls, aliases and what the search could not f
   });
 
   it('paths: the first k shortest by step keys, never a longer one; notes say so', async () => {
-    // Three shortest paths main -> helper (through c:1, c:1b, and c:1 again by a second CALLS edge
-    // later in the payload), and a longer one through other.
+    // Two shortest paths main -> helper (through c:1 and c:1b; c:1's second CALLS edge to s:helper,
+    // later in the payload, is no step of its own), and a longer one through other.
     const p = payload(
       [
         ...CHAIN_NODES,
@@ -467,28 +467,20 @@ describe('path_between: ambiguous calls, aliases and what the search could not f
     expect(pathsOf(one).map(idsOf)).toStrictEqual([['m:main', 'c:1', 's:helper', 'm:helper']]);
     expect(resultOf(one)['notes']).toStrictEqual([]);
     const many = await ask(p, { from: 'm:main', to: 'm:helper', paths: 10 });
-    // c:1 has two CALLS edges to s:helper: the earlier payload edge first (alternatives 2 each).
+    // c:1 has two CALLS edges to the one SYMBOL s:helper: one alternative, one step (the first edge).
     expect(pathsOf(many).map((x) => x.steps[1])).toStrictEqual([
-      step('CALLS', 'c:1', 's:helper', true, {
-        status: 'resolved',
-        alternatives: 2,
-        crossing: 'call',
-      }),
-      step('CALLS', 'c:1', 's:helper', true, {
-        status: 'resolved',
-        alternatives: 2,
-        crossing: 'call',
-      }),
+      step('CALLS', 'c:1', 's:helper', true, CALLS_STEP),
       step('CALLS', 'c:1b', 's:helper', true, CALLS_STEP),
     ]);
     expect(pathsOf(many).map(idsOf)).toStrictEqual([
-      ['m:main', 'c:1', 's:helper', 'm:helper'],
       ['m:main', 'c:1', 's:helper', 'm:helper'],
       ['m:main', 'c:1b', 's:helper', 'm:helper'],
     ]);
     expect(resultOf(many)).toMatchObject({ length: 3, notes: [PATH_NOTES.shortest] });
     const two = await ask(p, { from: 'm:main', to: 'm:helper', paths: 2 });
     expect(pathsOf(two)).toHaveLength(2);
+    // The search stops at helper's depth: m:other (depth 3, beside m:helper) is not expanded.
+    expect(resultOf(two)['searched']).toStrictEqual({ visited: 8, depth: 3, cut: 'none' });
   });
 
   it('ALIAS_OF is followed as a re-export (a hand-built edge: the graph does not write it yet)', async () => {
@@ -745,7 +737,7 @@ describe('path_between: statement layers, bridges and crossings', () => {
     expect(resultOf(envelope)).toMatchObject({
       layers: ['calls', 'dfg'],
       found: true,
-      notes: [PATH_NOTES.dfg, PATH_NOTES.statements, PATH_NOTES.noReturn],
+      notes: [PATH_NOTES.dfg, PATH_NOTES.noReturn],
     });
     expect(pathsOf(envelope)[0]?.steps).toStrictEqual([
       step('REACHING_DEF', 'p:x', 'c:9', true, { layer: 'dfg' }),
@@ -773,7 +765,7 @@ describe('path_between: statement layers, bridges and crossings', () => {
     const envelope = await ask(P, { from: 'mem:k', to: 'c:9', layers: ['dfg'] });
     expect(resultOf(envelope)).toMatchObject({
       found: true,
-      notes: [PATH_NOTES.dfg, PATH_NOTES.statements],
+      notes: [PATH_NOTES.dfg],
     });
     expect(pathsOf(envelope)[0]).toStrictEqual({
       length: 1,
@@ -802,17 +794,106 @@ describe('path_between: statement layers, bridges and crossings', () => {
     ]);
   });
 
-  it('a CALL whose scope is no METHOD takes its method from its statement (HAS_CALL, CONTAINS)', async () => {
+  it("a CALL takes its method from IN_SCOPE alone: a lambda call is its METHOD's, a module-scope call none", async () => {
     const p = payload(
-      [...NODES, call('c:lam')],
-      [...EDGES, e('st:r', 'HAS_CALL', 'c:lam'), e('c:lam', 'CALLS', 's:g', resolved)],
+      [...NODES, decl('mod:a', 'MODULE', 'a'), call('c:lam'), call('c:mod')],
+      [
+        ...EDGES,
+        e('st:r', 'HAS_CALL', 'c:lam'),
+        e('c:lam', 'IN_SCOPE', 'm:f'),
+        e('c:lam', 'CALLS', 's:g', resolved),
+        e('st:cs', 'HAS_CALL', 'c:mod'),
+        e('c:mod', 'IN_SCOPE', 'mod:a'),
+        e('c:mod', 'CALLS', 's:g', resolved),
+      ],
     );
-    const envelope = await ask(p, { from: 'st:r', to: 'm:g', layers: ['cfg', 'calls'] });
-    expect(pathsOf(envelope)[0]?.nodes.map((x) => [x.id, x.method])).toStrictEqual([
+    const lam = await ask(p, { from: 'st:r', to: 'm:g', layers: ['cfg', 'calls'] });
+    expect(pathsOf(lam)[0]?.nodes.map((x) => [x.id, x.method])).toStrictEqual([
       ['st:r', 'm:f'],
       ['c:lam', 'm:f'],
       ['s:g', null],
       ['m:g', 'm:g'],
+    ]);
+    const mod = await ask(p, { from: 'st:cs', to: 'c:mod', layers: ['cfg', 'calls'] });
+    expect(pathsOf(mod)[0]?.nodes.map((x) => [x.id, x.method])).toStrictEqual([
+      ['st:cs', 'm:f'],
+      ['c:mod', null],
+    ]);
+  });
+
+  it('a module-level MEMBER into a module-level call crosses nothing; backward keeps the crossing', async () => {
+    const p = payload(
+      [...NODES, decl('mod:a', 'MODULE', 'a'), call('c:top')],
+      [
+        ...EDGES,
+        e('c:top', 'IN_SCOPE', 'mod:a'),
+        e('mem:k', 'REACHING_DEF', 'c:top', { variable: 'k' }),
+      ],
+    );
+    const flat = await ask(p, { from: 'mem:k', to: 'c:top', layers: ['dfg'] });
+    expect(pathsOf(flat)[0]?.steps).toStrictEqual([
+      step('REACHING_DEF', 'mem:k', 'c:top', true, { layer: 'dfg' }),
+    ]);
+    const back = await ask(p, { from: 'c:9', to: 'mem:k', layers: ['dfg'], direction: 'backward' });
+    expect(pathsOf(back)[0]?.steps).toStrictEqual([
+      step('REACHING_DEF', 'mem:k', 'c:9', false, { layer: 'dfg', crossing: 'module-data-flow' }),
+    ]);
+  });
+
+  it('no-statement-tier is counted under cdg, never under dfg alone (TypeScript writes REACHING_DEF)', async () => {
+    const cdg = await ask(P, { from: 'm:t', to: 'm:f', layers: ['cdg'] });
+    expect(resultOf(cdg)).toMatchObject({
+      verdict: PATH_VERDICTS.frontier,
+      frontier: { total: 1, kinds: [{ kind: 'no-statement-tier', count: 1, sample: ['m:t'] }] },
+      notes: [PATH_NOTES.statements],
+    });
+    const dfg = await ask(P, { from: 'm:t', to: 'm:f', layers: ['dfg'] });
+    expect(resultOf(dfg)).toMatchObject({
+      verdict: PATH_VERDICTS.complete,
+      frontier: { total: 0, kinds: [] },
+      notes: [PATH_NOTES.dfg],
+    });
+  });
+
+  it('a stale statement on a cfg path is a stale node, and the answer partial', async () => {
+    const nodes = NODES.map((n) =>
+      n.id === 'st:cs' ? { ...n, data: { ...n.data, revision_id: 'OLD' } } : n,
+    );
+    const envelope = await ask(payload(nodes, EDGES), {
+      from: 'm:f',
+      to: 'st:mr',
+      layers: ['cfg'],
+    });
+    expect(envelope).toMatchObject({ partial: true, stale_nodes: ['st:cs'] });
+  });
+
+  it('steps are ordered by edge type before the next id: HAS_CALL before REACHING_DEF', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        tier('st:a', 'STATEMENT'),
+        call('c:aa'),
+        call('c:zz'),
+        decl('m:g', 'METHOD', 'g'),
+        sym('s:g', 'a.g'),
+      ],
+      [
+        e('st:a', 'REACHING_DEF', 'c:aa', { variable: 'v' }),
+        e('st:a', 'HAS_CALL', 'c:zz'),
+        e('c:aa', 'CALLS', 's:g', resolved),
+        e('c:zz', 'CALLS', 's:g', resolved),
+        e('m:g', 'DEFINES', 's:g'),
+      ],
+    );
+    const envelope = await ask(p, {
+      from: 'st:a',
+      to: 'm:g',
+      layers: ['cfg', 'dfg', 'calls'],
+      paths: 2,
+    });
+    expect(pathsOf(envelope).map(idsOf)).toStrictEqual([
+      ['st:a', 'c:zz', 's:g', 'm:g'],
+      ['st:a', 'c:aa', 's:g', 'm:g'],
     ]);
   });
 });
@@ -855,6 +936,101 @@ describe('path_between: imports and inherits', () => {
       step('IMPORTS', 'imp:b', 's:c', true, { layer: 'imports', status: 'resolved' }),
       step('DEFINES', 'mod:c', 's:c', false, { layer: 'imports' }),
     ]);
+  });
+
+  it('imports with calls: an edge two layers allow is one step, labelled by the first (calls)', async () => {
+    const envelope = await ask(P, {
+      from: 'mod:a',
+      to: 'mod:c',
+      layers: ['imports', 'calls'],
+      paths: 10,
+    });
+    expect(resultOf(envelope)).toMatchObject({
+      layers: ['calls', 'imports'],
+      length: 7,
+      notes: [],
+    });
+    expect(pathsOf(envelope)).toHaveLength(1);
+    expect(pathsOf(envelope)[0]?.steps.map((x) => [x.type, x.layer])).toStrictEqual([
+      ['DECLARES', 'imports'],
+      ['IMPORTS', 'imports'],
+      ['DEFINES', 'calls'],
+      ['DECLARES', 'imports'],
+      ['DECLARES', 'imports'],
+      ['IMPORTS', 'imports'],
+      ['DEFINES', 'calls'],
+    ]);
+  });
+
+  it("an import inside a function is reached down DECLARES; an IMPORT's method by CONTAINS, else a declaring METHOD", async () => {
+    const p = payload(
+      [
+        ...NODES,
+        decl('m:run', 'METHOD', 'run', 'a.py'),
+        decl('m:run2', 'METHOD', 'run2', 'a.py'),
+        { id: 'imp:n', type: 'IMPORT', data: { file: 'a.py', range: '5:4-5:12', ...REV } },
+        { id: 'imp:k', type: 'IMPORT', data: { file: 'a.py', range: '9:4-9:12', ...REV } },
+      ],
+      [
+        ...EDGES,
+        e('mod:a', 'DECLARES', 'm:run'),
+        e('m:run', 'DECLARES', 'imp:n'),
+        e('imp:n', 'IMPORTS', 's:c', resolved),
+        e('mod:a', 'DECLARES', 'imp:k'),
+        e('m:run2', 'CONTAINS', 'imp:k'),
+      ],
+    );
+    const envelope = await ask(p, { from: 'mod:a', to: 'mod:c', layers: ['imports'] });
+    expect(resultOf(envelope)).toMatchObject({ found: true, length: 4 });
+    expect(pathsOf(envelope)[0]?.steps).toStrictEqual([
+      step('DECLARES', 'mod:a', 'm:run', true, { layer: 'imports' }),
+      step('DECLARES', 'm:run', 'imp:n', true, { layer: 'imports' }),
+      step('IMPORTS', 'imp:n', 's:c', true, { layer: 'imports', status: 'resolved' }),
+      step('DEFINES', 'mod:c', 's:c', false, { layer: 'imports' }),
+    ]);
+    expect(pathsOf(envelope)[0]?.nodes.map((x) => x.method)).toStrictEqual([
+      null,
+      'm:run',
+      'm:run',
+      null,
+      null,
+    ]);
+    const k = await ask(p, { from: 'mod:a', to: 'imp:k', layers: ['imports'] });
+    expect(pathsOf(k)[0]?.nodes.map((x) => x.method)).toStrictEqual([null, 'm:run2']);
+    const a = await ask(p, { from: 'mod:a', to: 'imp:a', layers: ['imports'] });
+    expect(pathsOf(a)[0]?.nodes.map((x) => x.method)).toStrictEqual([null, null]);
+  });
+
+  it('frontier kinds are read only under their layer: a base with no edge counts with inherits alone', async () => {
+    const p = payload(
+      [
+        ...NODES,
+        decl('m:iso', 'METHOD', 'iso'),
+        {
+          id: 't:T',
+          type: 'TYPE_DECL',
+          data: { name: 'T', file: 'b.py', range: '9:0-9:9', base_target_symbol: [''], ...REV },
+        },
+        sym('s:T', 'b.T'),
+        { id: 'imp:t', type: 'IMPORT', data: { file: 'a.py', range: '6:0-6:9', ...REV } },
+      ],
+      [
+        ...EDGES,
+        e('t:T', 'DEFINES', 's:T'),
+        e('mod:a', 'DECLARES', 'imp:t'),
+        e('imp:t', 'IMPORTS', 's:T', resolved),
+      ],
+    );
+    const imports = await ask(p, { from: 'mod:a', to: 'm:iso', layers: ['imports'] });
+    expect(resultOf(imports)).toMatchObject({
+      verdict: PATH_VERDICTS.complete,
+      frontier: { total: 0, kinds: [] },
+    });
+    const both = await ask(p, { from: 'mod:a', to: 'm:iso', layers: ['imports', 'inherits'] });
+    expect(frontierOf(both)).toStrictEqual({
+      total: 1,
+      kinds: [{ kind: 'base-no-edge', count: 1, sample: ['t:T'] }],
+    });
   });
 
   it('imports is not calls: the same payload under calls has no path', async () => {
@@ -1005,5 +1181,144 @@ describe('path_between: the answer', () => {
     );
     const envelope = await ask(p, { from: 'm:a', to: 'm:b' });
     expect(envelope.stale_nodes).toStrictEqual(['m:a', 'c:1', 'm:b']);
+  });
+});
+
+describe('path_between: round two (review findings)', () => {
+  it("every shortest path into to, through different parents; the nodes at to's depth are not expanded", async () => {
+    const p = payload(
+      [...CHAIN_NODES, call('c:len1'), call('c:len2'), sym('s:len', 'builtins.len')],
+      [
+        ...CHAIN_EDGES,
+        e('c:len1', 'IN_SCOPE', 'm:main'),
+        e('c:len1', 'CALLS', 's:len', { status: 'external' }),
+        e('c:len2', 'IN_SCOPE', 'm:main'),
+        e('c:len2', 'CALLS', 's:len', { status: 'external' }),
+      ],
+    );
+    const envelope = await ask(p, { from: 'm:main', to: 'builtins.len', paths: 10 });
+    expect(pathsOf(envelope).map(idsOf)).toStrictEqual([
+      ['m:main', 'c:len1', 's:len'],
+      ['m:main', 'c:len2', 's:len'],
+    ]);
+    expect(resultOf(envelope)).toMatchObject({
+      length: 2,
+      searched: { visited: 6, depth: 2, cut: 'none' },
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('a node at max_depth with no step: no cut, nothing counted; one with a step: depth-limit', async () => {
+    const p = payload([...CHAIN_NODES, decl('m:iso', 'METHOD', 'iso')], CHAIN_EDGES);
+    expect(resultOf(await ask(p, { from: 'm:main', to: 'm:iso', max_depth: 6 }))).toMatchObject({
+      verdict: PATH_VERDICTS.complete,
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 7, depth: 6, cut: 'none' },
+    });
+    expect(resultOf(await ask(p, { from: 'm:main', to: 'm:iso', max_depth: 3 }))).toMatchObject({
+      verdict: PATH_VERDICTS.frontier,
+      frontier: { total: 1, kinds: [{ kind: 'depth-limit', count: 1, sample: ['m:helper'] }] },
+      searched: { visited: 4, depth: 3, cut: 'depth' },
+    });
+  });
+
+  it('ALIAS_OF backward: one target is walked against its direction, two are not', async () => {
+    const p = payload(
+      [...CHAIN_NODES, sym('s:alias', 'pkg.helper'), call('c:3')],
+      [
+        ...CHAIN_EDGES,
+        e('s:alias', 'ALIAS_OF', 's:helper'),
+        e('c:3', 'IN_SCOPE', 'm:leaf'),
+        e('c:3', 'CALLS', 's:alias', resolved),
+      ],
+    );
+    const back = await ask(p, { from: 'm:helper', to: 'm:leaf', direction: 'backward' });
+    expect(pathsOf(back)[0]?.steps).toStrictEqual([
+      step('DEFINES', 'm:helper', 's:helper', true),
+      step('ALIAS_OF', 's:alias', 's:helper', false),
+      step('CALLS', 'c:3', 's:alias', false, CALLS_STEP),
+      step('IN_SCOPE', 'c:3', 'm:leaf', true),
+    ]);
+    const fork = payload(
+      [...CHAIN_NODES, sym('s:fork', 'pkg.fork'), call('c:f')],
+      [
+        e('m:helper', 'DEFINES', 's:helper'),
+        e('m:leaf', 'DEFINES', 's:leaf'),
+        e('s:fork', 'ALIAS_OF', 's:helper'),
+        e('s:fork', 'ALIAS_OF', 's:leaf'),
+        e('c:f', 'IN_SCOPE', 'm:main'),
+        e('c:f', 'CALLS', 's:fork', resolved),
+      ],
+    );
+    expect(
+      resultOf(await ask(fork, { from: 'm:helper', to: 'm:main', direction: 'backward' })),
+    ).toMatchObject({ found: false, verdict: PATH_VERDICTS.complete });
+  });
+
+  it('a SYMBOL a declaration defines takes no ALIAS_OF step (as followAliases)', async () => {
+    const p = payload(
+      [...CHAIN_NODES, sym('s:alias', 'pkg.helper'), call('c:3'), decl('m:al', 'METHOD', 'al')],
+      [
+        ...CHAIN_EDGES,
+        e('s:alias', 'ALIAS_OF', 's:helper'),
+        e('m:al', 'DEFINES', 's:alias'),
+        e('c:3', 'IN_SCOPE', 'm:leaf'),
+        e('c:3', 'CALLS', 's:alias', resolved),
+      ],
+    );
+    expect(resultOf(await ask(p, { from: 'm:leaf', to: 'm:helper' }))).toMatchObject({
+      found: false,
+      verdict: PATH_VERDICTS.complete,
+    });
+  });
+
+  it('a call to a class or a value ends at a TYPE_DECL or MEMBER: callee-not-method', async () => {
+    const p = payload(
+      [
+        ...CHAIN_NODES,
+        decl('m:iso', 'METHOD', 'iso'),
+        decl('t:K', 'TYPE_DECL', 'K'),
+        decl('mem:v', 'MEMBER', 'v'),
+        sym('s:K', 'a.K'),
+        sym('s:v', 'a.v'),
+        call('c:k'),
+        call('c:v'),
+      ],
+      [
+        ...CHAIN_EDGES,
+        e('t:K', 'DEFINES', 's:K'),
+        e('mem:v', 'DEFINES', 's:v'),
+        e('c:k', 'IN_SCOPE', 'm:main'),
+        e('c:k', 'CALLS', 's:K', resolved),
+        e('c:v', 'IN_SCOPE', 'm:main'),
+        e('c:v', 'CALLS', 's:v', resolved),
+      ],
+    );
+    expect(resultOf(await ask(p, { from: 'm:main', to: 'm:iso' }))).toMatchObject({
+      verdict: PATH_VERDICTS.frontier,
+      frontier: {
+        total: 2,
+        kinds: [{ kind: 'callee-not-method', count: 2, sample: ['t:K', 'mem:v'] }],
+      },
+    });
+  });
+
+  it('an fqn through an alias no declaration ends names the SYMBOL the alias walk ends on', async () => {
+    const p = payload(
+      [...CHAIN_NODES, sym('s:a', 'pkg.x'), sym('s:b', 'ext.y')],
+      [...CHAIN_EDGES, e('s:a', 'ALIAS_OF', 's:b')],
+    );
+    expect(resultOf(await ask(p, { from: 'pkg.x', to: 'm:main' }))['from']).toMatchObject({
+      id: 's:b',
+      label: 'SYMBOL',
+    });
+  });
+
+  it('each endpoint is resolved on its own: to is shown when from names nothing', async () => {
+    const r = resultOf(await ask(CHAIN, { from: 'nope', to: 'm:leaf' }));
+    expect([r['from'], r['to']]).toStrictEqual([
+      null,
+      node('m:leaf', 'METHOD', 'leaf', 'm:leaf', '10:0-12:0'),
+    ]);
   });
 });

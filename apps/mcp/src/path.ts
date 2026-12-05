@@ -63,7 +63,13 @@ const STEP_TABLE: readonly StepRule[] = [
   { layer: 'calls', type: 'CALLS', source: ['CALL'], target: ['SYMBOL'], along: true },
   { layer: 'calls', type: 'ALIAS_OF', source: ['SYMBOL'], target: ['SYMBOL'], along: true },
   { layer: 'calls', type: 'DEFINES', source: DECLARATION, target: ['SYMBOL'], along: false },
-  { layer: 'imports', type: 'DECLARES', source: DECLARATION, target: ['IMPORT'], along: true },
+  {
+    layer: 'imports',
+    type: 'DECLARES',
+    source: DECLARATION,
+    target: [...DECLARATION, 'IMPORT'],
+    along: true,
+  },
   { layer: 'imports', type: 'IMPORTS', source: ['IMPORT'], target: ['SYMBOL'], along: true },
   { layer: 'imports', type: 'ALIAS_OF', source: ['SYMBOL'], target: ['SYMBOL'], along: true },
   { layer: 'imports', type: 'DEFINES', source: DECLARATION, target: ['SYMBOL'], along: false },
@@ -105,9 +111,9 @@ const STEP_TABLE: readonly StepRule[] = [
 /** The answer's notes, each added by the rule beside it (pathBetween's doc, step 7). */
 // REAL
 export const PATH_NOTES = {
-  dfg: "dfg is REACHING_DEF, which is sparse: today it runs only from a METHOD parameter, or the last module-level MEMBER of a name, to a call argument that names it, never statement to statement, until lane B's L4b.2 makes it statement-level for Python (and L4b.2 also narrows the module-level edges: none for a global the METHOD writes or a name bound by a scope in between). A step marked crossing module-data-flow comes from that sparse module-level rule.",
+  dfg: "dfg is REACHING_DEF, which is sparse in Python and TypeScript alike: today it runs only from a METHOD parameter, or the last module-level MEMBER of a name, to a call argument that names it, never statement to statement, until lane B's L4b.2 makes it statement-level for Python (and L4b.2 also narrows the module-level edges: none for a global the METHOD writes or a name bound by a scope in between); TypeScript has no statement layers yet. A step marked crossing module-data-flow comes from that sparse module-level rule. With calls, a method reaches each of its parameters (HAS_PARAM), not the one a given argument binds: a path through a callee's parameter does not say the argument flows into it.",
   statements:
-    'cfg, cdg and dfg exist for Python only: TypeScript has no statement layers yet, so a TypeScript method has no control or data flow to follow (frontier kind no-statement-tier).',
+    'cfg and cdg exist for Python only: TypeScript has no statement layers yet, so a TypeScript method has no control flow to follow (frontier kind no-statement-tier).',
   noReturn:
     'A path never comes back from a callee to its call site: the graph holds no return edge, so calls steps only go down a call chain (forward) or up it (backward).',
   shortest:
@@ -127,6 +133,7 @@ export const PATH_VERDICTS = {
 /** The frontier kinds, in the order the answer lists them. */
 const FRONTIER_KINDS = [
   'call-no-edge',
+  'callee-not-method',
   'import-no-edge',
   'base-no-edge',
   'symbol-no-declaration',
@@ -144,7 +151,9 @@ const FRONTIER_KINDS = [
  * 1. Endpoints. `from` and `to` each name a node: the payload node with exactly that id (the first
  *    in payload order), else the declaration an exact SYMBOL fqn stands for (calls.ts
  *    resolveTarget's rule: callIndexOf's symbolByFqn, then followAliases, then declarationOf), else
- *    that SYMBOL node itself, else nothing. With either missing, nothing is searched: found false,
+ *    the SYMBOL followAliases ends on (resolveTarget's `symbol`), else nothing. Each endpoint is
+ *    resolved on its own, so one is shown when the other is missing. With either missing, nothing is
+ *    searched: found false,
  *    verdict PATH_VERDICTS.noFrom (checked first) or noTo, paths [], length null, frontier
  *    { total: 0, kinds: [] }, searched { visited: 0, depth: 0, cut: 'none' }.
  * 2. Steps. The layers chosen (default PATH_DEFAULT_LAYERS; duplicates count once) admit their rows
@@ -156,18 +165,21 @@ const FRONTIER_KINDS = [
  *    and E.source's label is in R.source, the next node being E.source. A node's label is its
  *    payload `type`; an edge whose other end is not a payload node is never taken. The step's
  *    `along` is whether it went from E.source to E.target, and its `layer` is the first admitted row
- *    that allows it, in STEP_TABLE order. An edge allowed by two rows is still one step.
- *    The ALIAS_OF rule: a SYMBOL with two or more ALIAS_OF edges to other SYMBOL nodes (callIndexOf's
- *    aliasOf) takes none of them (going forward); backward, an ALIAS_OF edge is taken against its
- *    direction only when its source has exactly one such target.
+ *    that allows it, in STEP_TABLE order. An edge allowed by two rows is still one step, and an edge
+ *    with the same (type, source, target) as an earlier payload edge is no step of its own.
+ *    The ALIAS_OF rule, as followAliases: an ALIAS_OF edge is taken only when its source SYMBOL has
+ *    exactly one ALIAS_OF target (callIndexOf's aliasOf) and no declaration DEFINES it (declarationOf);
+ *    the same test applies to the edge's source going backward.
  * 3. Search. Breadth-first from `from`, depth by depth, each node visited once (at its least
- *    depth). Expanding a node at depth d takes its steps when d < max_depth (default
+ *    depth). Visit order is the order nodes are first reached: depth d's nodes are expanded in visit
+ *    order, each taking its steps in the order below. Expanding a node at depth d takes its steps when d < max_depth (default
  *    PATH_DEFAULT_DEPTH), in order of (edge type, the next node's id, the edge's payload index), each
  *    in code-unit order; every step from depth d to a node at depth d + 1 is kept (the shortest-path
- *    DAG). Once `to` is visited at depth d, the nodes at depth d are not expanded (every shortest path
- *    into `to` is then known). The search also stops when nothing is left to expand, at max_depth, or
- *    when the number of visited nodes reaches PATH_MAX_VISITED (cut 'budget': the nodes visited and
- *    not yet expanded stay so). `searched` is { visited (nodes visited, `from` included), depth (the deepest depth
+ *    DAG). Once `to` is visited at depth d, the other nodes at depth d - 1 are still expanded but no
+ *    node at depth d is (every shortest path into `to` is then known). The search also stops when
+ *    nothing is left to expand, or at max_depth. A new node is visited only while fewer than
+ *    PATH_MAX_VISITED are; a step that would visit one more stops the search there (cut 'budget':
+ *    the nodes visited and not yet expanded stay so; found is still true when `to` was visited). `searched` is { visited (nodes visited, `from` included), depth (the deepest depth
  *    visited), cut: 'budget' when the budget stopped it, else 'depth' when `to` was not reached and
  *    a node at max_depth had a step it could have taken, else 'none' }. `from` equal to `to` is a
  *    path of length 0.
@@ -177,35 +189,39 @@ const FRONTIER_KINDS = [
  *    certain (false when a step's status is 'ambiguous'), nodes (length + 1 of them, from `from` to
  *    `to`), steps }. A node is { id, label, name (data.name when a string, else null), file
  *    (data.file when a string, else null), range (data.range when a string, else null), method }.
- *    `method` is the METHOD the node sits in: the node's own id for a METHOD; the source of the
- *    first CONTAINS edge into it for a statement-tier node or an IMPORT (for an IMPORT with none, the
- *    source of the first DECLARES edge into it when that is a METHOD); of the first HAS_PARAM
- *    edge into it for a PARAM; the target of the CALL's first IN_SCOPE edge when that target is a
- *    METHOD, else the source of the first CONTAINS edge into the statement whose HAS_CALL edge
- *    reaches the CALL; else null (a MODULE, TYPE_DECL, MEMBER, SYMBOL, a module-level CALL).
+ *    `method` is the METHOD the node sits in: the node's own id for a METHOD; for a STATEMENT,
+ *    CONTROL_STRUCTURE, RETURN, METHOD_RETURN or IMPORT, the source of the first CONTAINS edge into
+ *    it (for an IMPORT with none, the source of the first DECLARES edge into it when that is a
+ *    METHOD, else null); for a PARAM, the source of the first HAS_PARAM edge into it; for a CALL,
+ *    the target of its first IN_SCOPE edge when that is a METHOD (a lambda's calls are its
+ *    METHOD's), else null; else null (a MODULE, TYPE_DECL, MEMBER, SYMBOL).
  *    A step is { type, source (E.source), target (E.target), along, layer, status (E.data.status
- *    when a string, else null), alternatives (for a CALLS step, how many CALLS edges to SYMBOL nodes
- *    its CALL has; else null), crossing }. crossing: 'call' for a CALLS step; 'module-data-flow' for
- *    a REACHING_DEF step from a node whose method is null to one whose method is not (controller
- *    decision 283, Q1); else null.
- * 5. Frontier, over the nodes whose steps were taken (expanded), each counted once per kind, and
- *    the nodes the search left: by FRONTIER_KINDS order, only kinds with a count, each { kind, count,
- *    sample (the first PATH_FRONTIER_SAMPLE ids, in visit order) }; total sums the counts.
+ *    when a string, else null), alternatives (for a CALLS step, how many distinct SYMBOL nodes its
+ *    CALL's CALLS edges reach; else null), crossing }. crossing: 'call' for a CALLS step; 'module-data-flow' for
+ *    a REACHING_DEF step whose E.source's method is null and E.target's is not, in either direction
+ *    (controller decision 283, Q1); else null.
+ * 5. Frontier. Every kind but depth-limit and budget is read on every visited node other than `to`
+ *    and other than the nodes the budget left unexpanded (those count as budget only), nodes at
+ *    max_depth and at `to`'s depth included; each node counted once per kind. By FRONTIER_KINDS
+ *    order, only kinds with a count, each { kind, count, sample (the first PATH_FRONTIER_SAMPLE ids,
+ *    in visit order) }; total sums the counts.
  *    - call-no-edge (calls chosen): a CALL with no CALLS edge to a SYMBOL node.
+ *    - callee-not-method (calls chosen): a TYPE_DECL or MEMBER that DEFINES a SYMBOL some CALLS edge
+ *      targets (a constructor call or a callable value: no edge leads on to the code that runs).
  *    - import-no-edge (imports chosen): an IMPORT whose data.target_symbol is a string list with an
  *      entry '' (a site that wrote no IMPORTS edge, C-RESOLVE INV-28), or that has no IMPORTS edge
  *      and a data.resolution_status list.
  *    - base-no-edge (inherits chosen): a TYPE_DECL whose data.base_target_symbol is a string list
  *      with an entry '' (INV-29).
  *    - symbol-no-declaration: a SYMBOL that no DEFINES edge from a declaration reaches and that has
- *      no ALIAS_OF target (an external or unindexed symbol), unless it is `to`.
+ *      no ALIAS_OF target (an external or unindexed symbol).
  *    - alias-ambiguous: a SYMBOL with two or more ALIAS_OF targets (step 2's rule).
- *    - no-statement-tier (cfg, cdg or dfg chosen): a METHOD with no CONTAINS edge from it.
+ *    - no-statement-tier (cfg or cdg chosen): a METHOD with no CONTAINS edge from it.
  *    - depth-limit: a node at max_depth with a step it could have taken, `to` not reached.
  *    - budget: each node queued and not expanded when the budget stopped the search.
  * 6. Verdict: PATH_VERDICTS.found when a path was found; else frontier when the frontier's total is
  *    above 0; else complete. Never "unreachable".
- * 7. notes, in this order: PATH_NOTES.dfg when dfg is chosen; statements when cfg, cdg or dfg is;
+ * 7. notes, in this order: PATH_NOTES.dfg when dfg is chosen; statements when cfg or cdg is;
  *    noReturn when calls is chosen with cfg, cdg or dfg; shortest when `paths` is above 1.
  * 8. result { from (step 4's node, or null), to (likewise), layers (the chosen ones, in PATH_LAYERS
  *    order), direction (default 'forward'), max_depth, found, verdict, length (the paths' length, or
@@ -232,9 +248,9 @@ export function pathBetween(_source: GraphSource, _args: PathArgs): Promise<Enve
 export function pathBetweenDescription(): string {
   return [
     'The shortest paths between two nodes over the layers you choose, made only of edges the graph holds. from and to are a node id (a declaration from find_symbol or file_outline, a call, an import, a parameter, a statement) or an exact SYMBOL fqn.',
-    'layers (default calls): calls (a body to its call sites IN_SCOPE, CALLS to the SYMBOL, DEFINES back to the declaration), imports (a declaration DECLARES an IMPORT, IMPORTS to the SYMBOL, DEFINES back, and up DECLARES to the enclosing module), inherits (INHERITS_FROM to the SYMBOL, DEFINES back to the base), cfg (CFG), cdg (CDG) and dfg (REACHING_DEF). With calls and a statement layer, a statement reaches its calls (HAS_CALL) and a method its parameters (HAS_PARAM), so a path enters a callee through a calls step: crossing call. A dfg step from a module-level binding into a method is crossing module-data-flow. ALIAS_OF is followed as a re-export, though the graph does not write ALIAS_OF yet (the resolver follows re-exports itself).',
+    'layers (default calls): calls (a body to its call sites IN_SCOPE, CALLS to the SYMBOL, DEFINES back to the declaration), imports (a declaration DECLARES an IMPORT, IMPORTS to the SYMBOL, DEFINES back, and DECLARES up to the enclosing declaration or down to a nested one), inherits (INHERITS_FROM to the SYMBOL, DEFINES back to the base), cfg (CFG), cdg (CDG) and dfg (REACHING_DEF). With calls and a statement layer, a statement reaches its calls (HAS_CALL) and a method its parameters (HAS_PARAM), so a path enters a callee through a calls step: crossing call. A dfg step from a module-level binding into a method is crossing module-data-flow. ALIAS_OF is followed as a re-export, though the graph does not write ALIAS_OF yet (the resolver follows re-exports itself).',
     'direction backward walks every step the other way (who reaches to). max_depth counts edges (default 40, at most 200); paths asks for up to 10 shortest paths, in a fixed order.',
-    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, methods with no statement layers, the depth limit and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
-    'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is sparse until statement-level REACHING_DEF lands, and TypeScript has no statement layers yet.',
+    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement layers, the depth limit and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
+    'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is sparse until statement-level REACHING_DEF lands, and TypeScript has no statement layers yet (no cfg or cdg).',
   ].join(' ');
 }

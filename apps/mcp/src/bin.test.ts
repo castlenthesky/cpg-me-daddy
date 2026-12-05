@@ -1645,7 +1645,7 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
         verdict: 'no path among the edges the graph holds',
         frontier: { total: 1, kinds: [{ kind: 'no-statement-tier', count: 1, sample: [main.id] }] },
         notes: [
-          'cfg, cdg and dfg exist for Python only: TypeScript has no statement layers yet, so a TypeScript method has no control or data flow to follow (frontier kind no-statement-tier).',
+          'cfg and cdg exist for Python only: TypeScript has no statement layers yet, so a TypeScript method has no control flow to follow (frontier kind no-statement-tier).',
         ],
       });
     },
