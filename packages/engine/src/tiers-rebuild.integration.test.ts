@@ -24,7 +24,7 @@ import {
 } from '@cpg/store';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
-import { harnessAvailable, openTestGraph } from '../../store/test/support/falkordb';
+import { HARNESS_PORT, harnessAvailable, openTestGraph } from '../../store/test/support/falkordb';
 import { createEngine, type EngineConfig } from './engine';
 import type { StoreTarget, WatchEvent } from './port';
 
@@ -32,7 +32,7 @@ import type { StoreTarget, WatchEvent } from './port';
 // rather than skips (tools/prove-gates.mjs).
 const available = harnessAvailable();
 
-const TARGET: StoreTarget = { host: '127.0.0.1', port: 6381, graph: 'cpg-test' };
+const TARGET: StoreTarget = { host: '127.0.0.1', port: HARNESS_PORT, graph: 'cpg-test' };
 const FALKOR = { inspect: false, store: 'falkor', vscode: false } as const;
 const TIER_LABELS: readonly string[] = [
   'STATEMENT',

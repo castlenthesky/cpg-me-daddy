@@ -17,7 +17,7 @@ import {
   type OpenedCpgStore,
 } from '@cpg/store';
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
-import { harnessAvailable, openTestGraph } from '../../store/test/support/falkordb';
+import { HARNESS_PORT, harnessAvailable, openTestGraph } from '../../store/test/support/falkordb';
 import {
   checkOf,
   indexWith,
@@ -33,7 +33,7 @@ import type { CpgEngine, StoreTarget } from './port';
 // rather than skips (tools/prove-gates.mjs).
 const available = harnessAvailable();
 
-const TARGET: StoreTarget = { host: '127.0.0.1', port: 6381, graph: 'cpg-test' };
+const TARGET: StoreTarget = { host: '127.0.0.1', port: HARNESS_PORT, graph: 'cpg-test' };
 
 /** The graph's client, except close: sessions come and go, the test graph closes it once. */
 function sharedClient(client: FalkorGraphClient): FalkorGraphClient {
