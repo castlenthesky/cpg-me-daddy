@@ -679,6 +679,63 @@ function roomyTimeouts(port: number, writeSocketTimeoutMs = 2_000): FalkorConnec
 }
 
 describe('FalkorClient.connect (real driver, RESP fake)', () => {
+  // Post (gate): the header recorder runs through the real driver without a FalkorDB, on a compact
+  // result set as FalkorDB sends it: headers as [column type, name], each value as [value type, v]
+  // (1 a scalar column; 3 an integer). Two replies in flight each keep their own names.
+  test("Timed.columns comes from the reply's headers through the real driver, in their order", async () => {
+    const exec = 'Query internal execution time: 1 milliseconds';
+    const fake = await startRespFake((args) => {
+      const cmd = args[0]?.toUpperCase();
+      if (cmd === 'INFO') return 'redis_mode:standalone\r\n';
+      if (cmd === 'GRAPH.RO_QUERY' && args[2] === 'R1') {
+        return [
+          [
+            [1, 'b'],
+            [1, '1'],
+            [1, 'a'],
+          ],
+          [
+            [
+              [3, 1],
+              [3, 2],
+              [3, 3],
+            ],
+          ],
+          [exec],
+        ];
+      }
+      if (cmd === 'GRAPH.RO_QUERY' && args[2] === 'R2')
+        return [
+          [
+            [1, 'q'],
+            [1, '7'],
+          ],
+          [],
+          [exec],
+        ];
+      if (cmd === 'GRAPH.QUERY') return [[exec]];
+      if (cmd === 'GRAPH.CONFIG') return [['TIMEOUT_DEFAULT', 30000]];
+      return { status: 'OK' };
+    });
+    const client = await FalkorClient.connect({
+      host: '127.0.0.1',
+      port: fake.port,
+      graph: 'g',
+      queryTimeoutMs: 250,
+      writeSocketTimeoutMs: 500,
+    });
+    try {
+      const [first, second] = await Promise.all([client.roQuery('R1'), client.roQuery('R2')]);
+      expect(first.columns).toEqual(['b', '1', 'a']);
+      expect(first.data).toEqual([{ b: 1, '1': 2, a: 3 }]);
+      expect(second.columns).toEqual(['q', '7']);
+      expect(second.data).toEqual([]);
+      expect((await client.query('CREATE ()')).columns).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+
   test('sends GRAPH.QUERY / GRAPH.RO_QUERY with the trailing TIMEOUT argument', async () => {
     const exec = 'Query internal execution time: 1.5 milliseconds';
     const fake = await startRespFake((args) => {

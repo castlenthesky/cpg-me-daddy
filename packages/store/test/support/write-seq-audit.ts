@@ -33,7 +33,7 @@ function stat(meta: readonly string[], name: string): number {
 }
 
 /** True when the statistics name a write besides `delta` counter writes (0 or 1). */
-export function wroteBesidesCounter(meta: readonly string[], delta: number): boolean {
+function wroteBesidesCounter(meta: readonly string[], delta: number): boolean {
   const counter = delta === 1 ? 1 : 0;
   return (
     stat(meta, 'Nodes created') > 0 ||
@@ -109,10 +109,7 @@ export function auditWriteSeq(inner: FalkorGraphClient): WriteSeqAudit {
 }
 
 /** The tags under which INV-28 allows an advance FalkorDB reports as no write (identical re-merge). */
-export const CONSERVATIVE_TAGS: ReadonlySet<string> = new Set([
-  'merge-filesystem',
-  'merge-singleton',
-]);
+const CONSERVATIVE_TAGS: ReadonlySet<string> = new Set(['merge-filesystem', 'merge-singleton']);
 
 /**
  * The statements of `log` that break INV-28, each with why; [] when every statement keeps it. A
