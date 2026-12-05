@@ -302,6 +302,47 @@ const FUNCTION_SCOPE: readonly Row[] = [
     ['def f():', '    global base', '    import base', '    base.g()'],
     ['base.g L'],
   ],
+  // Post-implementation (C3, branch coverage on master 7fd0163): expected values from CPython.
+  [
+    "post: a method's nonlocal write skips its class and reaches the function",
+    [
+      'def f():',
+      '    import base',
+      '    class K:',
+      '        def m(self):',
+      '            nonlocal base',
+      '            base = 1',
+      '    base.h()',
+    ],
+    ['base.h L'],
+  ],
+  [
+    'post: a nonlocal write through a function that is itself nonlocal',
+    [
+      'def f():',
+      '    import base',
+      '    def g():',
+      '        nonlocal base',
+      '        def h():',
+      '            nonlocal base',
+      '            base = 1',
+      '    base.h()',
+    ],
+    ['base.h L'],
+  ],
+  [
+    'post: a nonlocal write through a function that does not bind the name',
+    [
+      'def f():',
+      '    import base',
+      '    def g():',
+      '        def h():',
+      '            nonlocal base',
+      '            base = 1',
+      '    base.h()',
+    ],
+    ['base.h L'],
+  ],
 ];
 
 const CLASS_SCOPE: readonly Row[] = [

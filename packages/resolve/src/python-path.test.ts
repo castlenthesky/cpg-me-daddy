@@ -648,6 +648,12 @@ D60 r2: a relative from-import inside a package    | pkg/main.py | from . import
 D61 r2: a wildcard before the import               | app/main.py | from star import *; import util; call util.helper                   | app/util.py:helper app/star.py:util                       |  |  | receiver-unknown
 D62 post: a plain module's import is no submodule step | app/main.py | import shapes; call shapes.square.area             | app/shapes.py: app/square.py:area                         |  |  | receiver-unknown | app/shapes.py: import square
 D63 post: a METHOD's own import loads the submodule | app/main.py | in f: import shapes.square; in f: call shapes.square.area     | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | app/shapes/square.py area 0.8
+D64 post: a middle part no submodule names       | app/main.py | import shapes; call shapes.missing.area                             | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | receiver-unknown
+D65 post: a wildcard loads no submodule           | app/main.py | from star import *; import shapes; call shapes.square.area          | app/star.py:other app/shapes/__init__.py: app/shapes/square.py:area |  |  | receiver-unknown
+D66 post: a from-dot import loads its sibling only | app/main.py | from . import other; import shapes; call shapes.square.area        | app/other.py: app/shapes/__init__.py: app/shapes/square.py:area |  |  | receiver-unknown
+D67 post: __init__'s last binding of the name, past others | main.py | import shapes; call shapes.square.area                            | shapes/__init__.py: shapes/square.py:area shapes/x.py:other shapes/other.py: |  |  | shapes/square.py area 0.8 | shapes/__init__.py: from . import square; shapes/__init__.py: from .x import *; shapes/__init__.py: from . import other
+D68 post: __init__ binds it by an aliased whole-module import | main.py | import shapes; call shapes.square.area                        | shapes/__init__.py: shapes/square.py:area                 |  |  | shapes/square.py area 0.8 | shapes/__init__.py: import shapes.square as square
+D69 post: __init__'s import square.sub binds the top-level square | main.py | import shapes; call shapes.square.area                   | shapes/__init__.py: shapes/square.py:area square/__init__.py: square/sub.py: |  |  | receiver-unknown | shapes/__init__.py: import square.sub
 `);
 
 const FALLBACK_ROWS = table(`
@@ -705,7 +711,7 @@ describe('PythonPathResolver: one site at a time', () => {
       DOTTED_ROWS,
     ];
     expect(rows.map((t) => t.length)).toEqual([
-      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11, 63,
+      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11, 69,
     ]);
   });
 });
