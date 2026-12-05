@@ -143,3 +143,14 @@ export interface MethodCfg {
   readonly edges: readonly CfgEdge[];
   readonly unreachable: readonly number[];
 }
+
+/**
+ * One METHOD's CFG with each finally body copied once per way in (L1 design §2; build.ts
+ * `expandFinally`), the graph CDG is computed on (cdg.ts). `origin[i]` is the index in
+ * `MethodCfg.nodes` of the node expanded node i is a copy of: `[0]` is the METHOD and `[1]` the
+ * METHOD_RETURN, each its own only copy. `edges` join expanded indices, kinds kept.
+ */
+export interface ExpandedCfg {
+  readonly origin: readonly number[];
+  readonly edges: readonly CfgEdge[];
+}

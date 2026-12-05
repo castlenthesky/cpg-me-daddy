@@ -8,6 +8,7 @@ import type {
   CfgKind,
   CfgNode,
   ControlStructureType,
+  ExpandedCfg,
   Header,
   MethodCfg,
   StatementHook,
@@ -22,7 +23,7 @@ interface Pair {
   readonly kind: CfgKind;
 }
 
-type Way = 'exception' | 'return' | 'break' | 'continue';
+type Way = 'exception' | 'return' | 'break' | 'continue' | 'normal';
 
 interface Ways {
   exception: boolean;
@@ -32,11 +33,19 @@ interface Ways {
   normal: boolean;
 }
 
+/** One finally: the ways that entered it and its FINALLY node per way (one node unless expanding). */
+interface Site {
+  readonly header: Header;
+  readonly exc: readonly Dest[];
+  readonly ways: Ways;
+  readonly copies: Map<Way, number>;
+}
+
 /** A node, a with's collector, or a finally that records which way entered. */
 type Dest =
   | { readonly type: 'node'; readonly index: number }
   | { readonly type: 'collect'; readonly pairs: Pair[] }
-  | { readonly type: 'finally'; readonly index: number; readonly way: Way; readonly ways: Ways };
+  | { readonly type: 'finally'; readonly site: Site; readonly way: Way };
 
 /** Targets of one region. `brk` and `cont` exist only inside a loop. */
 interface Ctx {
@@ -115,6 +124,19 @@ const noWays = (): Ways => ({
  *   the last case's `(CASE, false)` unless it is irrefutable.
  */
 export function buildMethodCfg(body: SyntaxNode, hook: StatementHook): MethodCfg | undefined {
+  const built = construct(body, hook, false);
+  return built === undefined ? undefined : arrange(built.nodes, built.edges);
+}
+
+/**
+ * `buildMethodCfg`'s nodes and edges before `arrange`. With `expand`, each finally gets one FINALLY
+ * node (and one copy of its body) per way in, each copy leaving only by its own way (`expandFinally`).
+ */
+function construct(
+  body: SyntaxNode,
+  hook: StatementHook,
+  expand: boolean,
+): { nodes: CfgNode[]; edges: CfgEdge[] } | undefined {
   const statements = hook.methodBody(body);
   if (statements === undefined) return undefined;
 
@@ -134,14 +156,28 @@ export function buildMethodCfg(body: SyntaxNode, hook: StatementHook): MethodCfg
   const link = (pairs: readonly Pair[], index: number): void => {
     for (const item of pairs) addEdge(item.from, index, item.kind);
   };
+  /** The FINALLY node of `site` for `way`: made when first asked, one for every way unless expanding. */
+  function finallyOf(site: Site, way: Way): number {
+    const key: Way = expand ? way : 'normal';
+    const known = site.copies.get(key);
+    if (known !== undefined) return known;
+    const index = push(ctrl('FINALLY', site.header));
+    site.copies.set(key, index);
+    tie(index, site.header, [], site.exc);
+    return index;
+  }
   /** A node edge is stored; a collector records the pair; a finally records the way in. */
   const deliver = (from: number, kind: CfgKind, dest: Dest): void => {
     if (dest.type === 'collect') {
       dest.pairs.push({ from, kind });
       return;
     }
-    addEdge(from, dest.index, kind);
-    if (dest.type === 'finally') dest.ways[dest.way] = true;
+    if (dest.type === 'node') {
+      addEdge(from, dest.index, kind);
+      return;
+    }
+    addEdge(from, finallyOf(dest.site, dest.way), kind);
+    dest.site.ways[dest.way] = true;
   };
   const emit = (pairs: readonly Pair[], dests: readonly Dest[]): void => {
     for (const item of pairs) for (const dest of dests) deliver(item.from, item.kind, dest);
@@ -167,8 +203,8 @@ export function buildMethodCfg(body: SyntaxNode, hook: StatementHook): MethodCfg
   };
 
   /** `exc`, `raise` and `ret` lead to the FINALLY; `brk` and `cont` only when the outer context has them. */
-  const finallyContext = (outer: Ctx, index: number, ways: Ways): Ctx => {
-    const lead = (way: Way): Dest => ({ type: 'finally', index, way, ways });
+  const finallyContext = (outer: Ctx, site: Site): Ctx => {
+    const lead = (way: Way): Dest => ({ type: 'finally', site, way });
     return {
       exc: [lead('exception')],
       raise: [lead('exception')],
@@ -265,9 +301,11 @@ export function buildMethodCfg(body: SyntaxNode, hook: StatementHook): MethodCfg
     const index = spawn(ctrl('TRY', shape.header), frontier, ctx.exc);
     const catches = shape.handlers.map((handler) => push(ctrl('CATCH', handler.header)));
     const final = shape.final;
-    const finallyAt = final === undefined ? undefined : push(ctrl('FINALLY', final.header));
-    const ways = noWays();
-    const base = finallyAt === undefined ? ctx : finallyContext(ctx, finallyAt, ways);
+    const site: Site | undefined =
+      final === undefined
+        ? undefined
+        : { header: final.header, exc: ctx.exc, ways: noWays(), copies: new Map() };
+    const base = site === undefined ? ctx : finallyContext(ctx, site);
     const first = catches[0];
     const caught: Dest | undefined =
       first === undefined ? undefined : { type: 'node', index: first };
@@ -289,18 +327,20 @@ export function buildMethodCfg(body: SyntaxNode, hook: StatementHook): MethodCfg
       else emit(onward, base.raise);
     }
     const normal = [...buildList(shape.orelse, bodyOut, base), ...handlerOuts];
-    if (finallyAt === undefined || final === undefined) return normal;
-    tie(finallyAt, final.header, [], ctx.exc);
-    if (normal.length > 0) {
-      link(normal, finallyAt);
-      ways.normal = true;
+    if (site === undefined || final === undefined) return normal;
+    if (normal.length > 0) emit(normal, [{ type: 'finally', site, way: 'normal' }]);
+    if (site.copies.size === 0) finallyOf(site, 'normal');
+    const out: Pair[] = [];
+    for (const [way, at] of site.copies) {
+      const ways: Ways = expand ? { ...noWays(), [way]: site.ways[way] } : site.ways;
+      const finOut = buildList(final.body, [pair(at, 'next')], ctx);
+      if (ways.exception) emit(finOut, ctx.raise);
+      if (ways.return) emit(finOut, ctx.ret);
+      if (ways.break && ctx.brk !== undefined) emit(finOut, ctx.brk);
+      if (ways.continue && ctx.cont !== undefined) emit(finOut, ctx.cont);
+      if (ways.normal) out.push(...finOut);
     }
-    const finOut = buildList(final.body, [pair(finallyAt, 'next')], ctx);
-    if (ways.exception) emit(finOut, ctx.raise);
-    if (ways.return) emit(finOut, ctx.ret);
-    if (ways.break && ctx.brk !== undefined) emit(finOut, ctx.brk);
-    if (ways.continue && ctx.cont !== undefined) emit(finOut, ctx.cont);
-    return ways.normal ? finOut : [];
+    return out;
   }
 
   function buildMatch(
@@ -370,8 +410,60 @@ export function buildMethodCfg(body: SyntaxNode, hook: StatementHook): MethodCfg
   const out = buildList(statements, [pair(0, 'next')], root);
   if (failed) return undefined;
   link(out, 1);
-  return arrange(nodes, edges);
+  return { nodes, edges };
 }
+
+/**
+ * REAL (L3): `cfg` (buildMethodCfg's answer for this `body` and `hook`) with each finally body copied
+ * once per way in (L1 design note §2): the graph the CDG is computed on (cdg.ts).
+ *
+ * When `cfg` holds no FINALLY: `{ origin: [0, 1, ..., cfg.nodes.length - 1], edges: cfg.edges }`.
+ *
+ * Otherwise the body is built again by buildMethodCfg's rules, changed only at a try with `final`:
+ * instead of one FINALLY and one finally body, one copy of both per way that enters it (exception,
+ * return, break, continue, as buildMethodCfg records each, and normal: the try's normal out), made when
+ * that way first enters. A copy is entered only by its own way's pairs, and its finally body's out goes
+ * only to its own way's targets: the outer `raise` targets for exception, `ret` for return, `brk` for
+ * break, `cont` for continue, and the try's out for normal. A FINALLY no way enters gets one copy with
+ * no exit, as stored. A finally body inside a finally body is copied within each copy. Every other
+ * node, edge and rule is buildMethodCfg's.
+ *
+ * `origin[i]` is the index in `cfg.nodes` of the node expanded node i copies, matched by its label, its
+ * type (a STATEMENT's or CONTROL_STRUCTURE's) and its header node's start and end offsets: `[0]` the
+ * METHOD, `[1]` the METHOD_RETURN. Projecting each expanded edge onto `origin` (kind kept) gives
+ * exactly `cfg.edges`, and every node of `cfg` has at least one copy. Expanded nodes are in build
+ * order, not sorted; `edges` one per (from, to, kind), in no promised order. `undefined` when the body
+ * cannot be built or a copy matches no node of `cfg` (neither happens for the body and hook that built
+ * `cfg`).
+ */
+export function expandFinally(
+  body: SyntaxNode,
+  hook: StatementHook,
+  cfg: MethodCfg,
+): ExpandedCfg | undefined {
+  const hasFinally = cfg.nodes.some(
+    (node) => node.label === 'CONTROL_STRUCTURE' && node.type === 'FINALLY',
+  );
+  if (!hasFinally) return { origin: cfg.nodes.map((_, index) => index), edges: cfg.edges };
+  const built = construct(body, hook, true);
+  if (built === undefined) return undefined;
+  const indexOfKey = new Map<string, number>();
+  for (const [index, node] of cfg.nodes.entries()) indexOfKey.set(keyOf(node), index);
+  const origin: number[] = [];
+  for (const node of built.nodes) {
+    const index = indexOfKey.get(keyOf(node));
+    if (index === undefined) return undefined;
+    origin.push(index);
+  }
+  return { origin, edges: built.edges };
+}
+
+/** A node's identity across the two builds: its label, type and header offsets. */
+const keyOf = (node: CfgNode): string => {
+  if (!('header' in node)) return node.label;
+  const type = node.label === 'STATEMENT' || node.label === 'CONTROL_STRUCTURE' ? node.type : '';
+  return `${node.label}:${type}@${String(node.header.node.startIndex)}-${String(node.header.node.endIndex)}`;
+};
 
 /** `[0]` METHOD, `[1]` METHOD_RETURN, then header starts; edges by from, to, then CFG_KIND. */
 function arrange(nodes: readonly CfgNode[], edges: readonly CfgEdge[]): MethodCfg {

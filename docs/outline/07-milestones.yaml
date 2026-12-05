@@ -876,7 +876,7 @@ milestones:
       - id: U11.3
         name: Python dominators and control dependence
         stories:
-          - { id: U11.3.1, title: "DOMINATE, POST_DOMINATE and CDG", epic: E-SCHEMA, acceptance: ["DOMINATE and POST_DOMINATE computed from the stored CFG when a query asks, never stored (owner decision 229a, schema version 6); one in-edge per node; property tests against a naive O(n^2) dominator computation; the two endless-loop METHODs as POST_DOMINATE cases", "CDG computed on the finally-expanded CFG and projected"], decisions: [ND-14] }
+          - { id: U11.3.1, title: "DOMINATE, POST_DOMINATE and CDG", epic: E-SCHEMA, acceptance: ["DOMINATE and POST_DOMINATE computed from the stored CFG when a query asks, never stored (owner decision 229a, schema version 6); one in-edge per node; property tests against a naive O(n^2) dominator computation; the two endless-loop METHODs as POST_DOMINATE cases", "CDG computed on the finally-expanded CFG and projected by the copy-set rule; Python only, TypeScript in U11.5 (controller decision 267, schema version 7)", "an independent ast oracle agrees with every METHOD's trees and CDG over the stdlib corpus and yggdrasil"], decisions: [ND-14] }
       - id: U11.4
         name: Python statement-level data flow
         stories:

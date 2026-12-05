@@ -45,6 +45,8 @@ const OWNER: Readonly<Record<string, Section>> = {
   CFG: 'cfg',
   CONTAINS: 'cfg',
   HAS_CALL: 'cfg',
+  // L3 (CPG layers phase 3): CDG is the statement tier's too.
+  CDG: 'cfg',
 };
 
 interface Fact {

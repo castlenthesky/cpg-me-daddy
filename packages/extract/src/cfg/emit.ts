@@ -1,11 +1,12 @@
 // The statement tier's writer (CPG layers phase 2, BMO-159; ND-14, controller decisions 220 and 231):
-// one walked METHOD's CFG (build.ts) as nodes and edges, written by Pass B right after it walks the
-// METHOD's body, so every CALL and IMPORT of that body already has its id.
+// one walked METHOD's CFG (build.ts) and CDG (cdg.ts) as nodes and edges, written by Pass B right
+// after it walks the METHOD's body, so every CALL and IMPORT of that body already has its id.
 
 import { makeNodeId, type SourceRange, type WorkspacePath } from '@cpg/model';
 import type { ElementBuilder } from '../builder';
 import type { EndpointRef, SyntaxNode } from '../contract';
-import { buildMethodCfg } from './build';
+import { buildMethodCfg, expandFinally } from './build';
+import { controlDependences } from './cdg';
 import type { CfgNode, StatementHook } from './types';
 
 const rangeOf = (node: SyntaxNode): SourceRange => ({
@@ -68,7 +69,9 @@ export interface MethodTier {
  *   for RETURN and METHOD_RETURN;
  * - then, for every node, an IMPORT included: a CONTAINS edge from the METHOD to it; then one
  *   HAS_CALL from it to the CALL of each of its header's calls, in order (an IMPORT has none).
- * Then one CFG edge per edge of the CFG, in its order, properties `{ kind }`. Every other edge has
+ * Then one CFG edge per edge of the CFG, in its order, properties `{ kind }`; then one CDG edge per
+ * pair of `controlDependences` over the CFG with each finally copied per way in (`expandFinally`),
+ * in its order (L3). When that expansion is undefined, nothing is written. Every other edge has
  * properties `{}`, and every endpoint is `by: 'id'` with the node's label.
  */
 export function emitMethodTier(
@@ -78,6 +81,8 @@ export function emitMethodTier(
 ): void {
   const cfg = buildMethodCfg(tier.body, hook);
   if (cfg === undefined) return;
+  const expanded = expandFinally(tier.body, hook, cfg);
+  if (expanded === undefined) return;
   const { path, revision_id, method, ids, ordinals } = tier;
 
   // Pass B's ids, every one, before anything is counted or written: a missing one leaves no trace.
@@ -145,6 +150,13 @@ export function emitMethodTier(
     const to = placed[edge.to]?.ref;
     if (from !== undefined && to !== undefined) {
       builder.addEdge({ type: 'CFG', from, to, properties: { kind: edge.kind } });
+    }
+  }
+  for (const item of controlDependences(expanded)) {
+    const from = placed[item.from]?.ref;
+    const to = placed[item.to]?.ref;
+    if (from !== undefined && to !== undefined) {
+      builder.addEdge({ type: 'CDG', from, to, properties: {} });
     }
   }
 }
