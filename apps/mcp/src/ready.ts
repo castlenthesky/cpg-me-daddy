@@ -83,7 +83,7 @@ export async function waitForReady(
   }
   const start = clock.now();
   const deadline = start + (args.timeout_ms ?? WAIT_DEFAULT_TIMEOUT_MS);
-  let known: { path: string; freshness: Freshness }[] | null = args.paths === undefined ? [] : null;
+  let known: { path: string; freshness: Freshness }[] | null = files.length === 0 ? [] : null;
   let first = true;
   for (;;) {
     const status = first ? status0 : source.status();
