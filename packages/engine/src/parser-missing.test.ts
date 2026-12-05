@@ -150,6 +150,9 @@ function resolveStatuses(g: GraphPayload, file: string): unknown[] {
 const A = 'def f():\n    return 1\n';
 const B = 'from a import f\n\nf()\n';
 const C = 'export const c = 1;\n';
+/** a.py importing c.py's g, its body numbered so each save changes its bytes. */
+const aText = (n: number): string =>
+  `from c import g\n\n\ndef f():\n    return g() + ${String(n)}\n`;
 
 describe('index with a parser that cannot load (decision 258.3)', () => {
   it('every covered FILE says error and why, no code is invented, and each language is warned once with the remedy', async () => {
@@ -181,6 +184,9 @@ describe('index with a parser that cannot load (decision 258.3)', () => {
       ['src/b.py', 0, 0],
       ['src/c.ts', 0, 0],
     ]);
+    // Round two (reviews A, B): merge-filesystem's rows ('.', 'src', four FILEs; five HAS_ENTRY),
+    // then one FILE row per error replace-file, each receipt counted.
+    expect([report.nodesWritten, report.edgesWritten]).toEqual([9, 5]);
     const g = await payloadOf(r.memory);
     expect(g.nodes.filter((n) => n.type !== 'DIRECTORY' && n.type !== 'FILE')).toEqual([]);
     expect(fileData(g, 'src/a.py')).toEqual({
@@ -193,6 +199,41 @@ describe('index with a parser that cannot load (decision 258.3)', () => {
       error_reason: reason,
       version: 1,
     });
+  });
+
+  // Round two (reviews A, B): the dry run writes the same ops to the NullGraphStore and counts them.
+  it('a dry run counts the same error replace-files and says the same', async () => {
+    const root = await tree({ 'src/a.py': A, 'src/b.py': B, 'src/c.ts': C, 'notes.txt': 'x' });
+    const engine = createEngine(
+      { version: '0', consumers: HEADLESS },
+      { createParseService: unloadable(['src/a.py', 'src/b.py', 'src/c.ts']) },
+    );
+    const report = await engine.index(
+      { config: { root }, session: null, resumeFrom: null },
+      noop,
+      never,
+    );
+    expect([report.dryRun, report.nodesWritten, report.edgesWritten]).toEqual([true, 9, 5]);
+    expect(report.warnings.map((w) => w.endsWith(`; remedy: ${REMEDY}`))).toEqual([true, true]);
+  });
+
+  // Round two (reviews A, B): a failed file before an extracted one, so the order is the walk's.
+  it('each failed file is written in its place among the replace-files, in walk order, with the next write seq', async () => {
+    const root = await tree({ 'a.py': A, 'b.py': B, 'c.py': 'c = 1\n' });
+    const r = recorded();
+    await indexWith(r.sink, root, {
+      createParseService: failingFor(new Set(['a.py', 'c.py']), 'no-tree', 'planted'),
+    });
+    const replaces = r.ops.flatMap((op) => (op.kind === 'replace-file' ? [op] : []));
+    const isError = (op: (typeof replaces)[number]): boolean =>
+      op.nodes.length === 1 && op.nodes[0]?.label === 'FILE';
+    expect(replaces.map((op) => [op.file, isError(op)])).toEqual([
+      ['a.py', true],
+      ['b.py', false],
+      ['c.py', true],
+    ]);
+    const seqs = replaces.map((op) => op.seq);
+    expect(seqs.slice(1).map((seq, i) => seq > (seqs[i] ?? seq))).toEqual([true, true]);
   });
 
   it('the parser comes back at the same bytes: every FILE is ready with no error_reason, and the graph equals a fresh index', async () => {
@@ -310,16 +351,22 @@ describe('watch with a parser that cannot load, or a file it cannot parse (decis
     expect(w.events.filter((e) => e.kind === 'warning')).toEqual([]);
   });
 
-  it('a held file another imports fails to parse, then parses again: its importer re-resolves, and the watch equals a fresh index under the same parser each time', async () => {
-    const root = await tree({ 'a.py': A, 'b.py': B });
+  // Round two (reviews A, B): a.py itself imports c.py, so it holds reads; saving c.py while a.py is
+  // codeless must neither cascade into a.py nor fail the pass (C-WATCH: forgotten from the held reads).
+  it('a held file another imports fails to parse, its own import changes, then it parses again: the watch equals a fresh index under the same parser each time', async () => {
+    const root = await tree({ 'c.py': 'def g():\n    return 0\n', 'a.py': aText(1), 'b.py': B });
     const failing = new Set<string>();
     const deps: EngineDeps = { createParseService: failingFor(failing, 'no-tree', 'planted') };
     const w = await watched(root, deps);
-    // Anti-vacuity: b.py's import and call reach a.py's f while a.py parses.
-    expect(resolveStatuses(await w.graph(), 'b.py')).toContain('resolved');
+    // Anti-vacuity: b.py reaches a.py's f, and a.py reaches c.py's g, while a.py parses.
+    const g0 = await w.graph();
+    expect([resolveStatuses(g0, 'b.py'), resolveStatuses(g0, 'a.py')]).toEqual([
+      expect.arrayContaining(['resolved']),
+      expect.arrayContaining(['resolved']),
+    ]);
 
     failing.add('a.py');
-    const broken = await w.save('a.py', 'def f():\n    return 2\n', 'changed');
+    const broken = await w.save('a.py', aText(2), 'changed');
     expect(broken.deltas.some((d) => d.file === 'a.py' && d.removedNodeIds.length > 0)).toBe(true);
     const g1 = await w.graph();
     expect(fileData(g1, 'a.py')).toMatchObject({
@@ -330,8 +377,16 @@ describe('watch with a parser that cannot load, or a file it cannot parse (decis
     expect(resolveStatuses(g1, 'b.py')).not.toContain('resolved');
     expect(differences(shapeOf(g1), await freshIndex(root, deps))).toEqual([]);
 
+    // c.py renames g: the answer a.py read before it failed changes.
+    await w.save('c.py', 'def h():\n    return 0\n', 'changed');
+    expect(fileData(await w.graph(), 'a.py')?.['status']).toBe('error');
+    expect(differences(shapeOf(await w.graph()), await freshIndex(root, deps))).toEqual([]);
+    expect(w.events.flatMap((e) => (e.kind === 'warning' ? [e.message] : []))).toEqual([
+      'code tier: 1 python file at the FILE tier only (no-tree): a.py: planted',
+    ]);
+
     failing.delete('a.py');
-    await w.save('a.py', 'def f():\n    return 3\n', 'changed');
+    await w.save('a.py', aText(3), 'changed');
     const g2 = await w.graph();
     expect(fileData(g2, 'a.py')?.['status']).toBe('ready');
     expect(fileData(g2, 'a.py')).not.toHaveProperty('error_reason');

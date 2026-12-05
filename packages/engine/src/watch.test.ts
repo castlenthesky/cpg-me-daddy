@@ -2893,8 +2893,9 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
   });
 
   // Round two (review 2): IndexRun.heldCode is the store's own code for a file the index did not
-  // rewrite (revision-unchanged, or its code tier failed), never a SYMBOL, and nothing for a file
-  // the index deleted.
+  // rewrite (revision-unchanged), never a SYMBOL, and nothing for a file the index deleted. Sprint
+  // 89p (decision 258; round two, review B): a file whose code tier failed is rewritten as an error
+  // FILE, so it holds no code: its delete writes no delete-file and removes no code.
   it("the index's held code: the store's for a file not rewritten, never a SYMBOL, none for a removed file", async () => {
     const root = await tree({ 'a.py': '# a = 1\n', 'f.py': '# f = 1\n', 'd/keep.py': '# k = 1\n' });
     const memory = recorder();
@@ -2962,16 +2963,15 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
       raw(root, 'deleted', 'f.py', 5002),
       raw(root, 'deleted', 'd', 5003),
     );
+    expect(opKinds(run.memory.ops.slice(0, skip))).toContain('replace-file f.py');
     expect(opKinds(after(run.memory, skip)).toSorted()).toEqual([
       'delete-file d/keep.py',
-      'delete-file f.py',
       'merge-filesystem',
       'replace-file a.py',
     ]);
     expect(codeRemovals(batch).toSorted((x, y) => byText(x[0], y[0]))).toEqual([
       ['a.py', [mod('a.py')]],
       ['d/keep.py', [mod('d/keep.py')]],
-      ['f.py', [mod('f.py')]],
     ]);
   });
 
@@ -3060,6 +3060,49 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     const deleted = await batchAfter(run, 2, raw(root, 'deleted', 'a.py', 5100));
     expect(codeRemovals(deleted)).toEqual([]);
     expect(opKinds(after(run.memory, skip2))).toEqual(['merge-filesystem']);
+  });
+
+  // Sprint 89p round two (reviews A, B; C-WATCH amendment for decision 258): a failure's error
+  // replace-file is written at once, before the next planned file is read. The write of a.py's error
+  // op rewrites b.py, so b.py's code shows which bytes its read saw.
+  it("a failed file's error replace-file is written before the next planned file is read", async () => {
+    const root = await tree({ 'a.py': '# a = 1\n', 'b.py': '# b = 1\n' });
+    let failing = false;
+    const memory = recorder({
+      during: async (op) => {
+        if (op.kind === 'replace-file' && op.file === 'a.py' && failing)
+          await writeFile(join(root, 'b.py'), 'def late():\n    pass\n');
+      },
+    });
+    const run = await start(root, {
+      memory,
+      codeTier: {
+        createParseService: (options) => {
+          const service = createParseService(options);
+          return {
+            ...service,
+            parse: (request) =>
+              failing && request.key === 'a.py'
+                ? Promise.resolve({ ok: false, error: { code: 'no-tree', message: 'planted' } })
+                : service.parse(request),
+          };
+        },
+      },
+    });
+    await ready(run);
+    failing = true;
+    await writeFile(join(root, 'a.py'), '# a = 2\n');
+    await writeFile(join(root, 'b.py'), '# b = 2\n');
+    await batchAfter(
+      run,
+      1,
+      raw(root, 'changed', 'a.py', 5001),
+      raw(root, 'changed', 'b.py', 5002),
+    );
+    const methods = (await memory.store.readAll()).nodes.filter(
+      (n) => n.type === 'METHOD' && n.data?.['file'] === 'b.py',
+    );
+    expect(methods.map((n) => n.data?.['name'])).toEqual(['late']);
   });
 
   // Round two (review 7): a file extracted with no MODULE is written and said after the failures; its

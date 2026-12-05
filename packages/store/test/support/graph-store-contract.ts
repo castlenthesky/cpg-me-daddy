@@ -2012,7 +2012,14 @@ export function verifyGraphStoreContract(
         ?.data;
 
     it('an error replace-file over a ready FILE at its own revision: the code goes, the FILE says why and keeps nothing derived from code (INV-26)', async () => {
-      await seed();
+      // Round two (reviews A, B): a.py's FILE holds all three code-derived properties first.
+      await store.write(TREE);
+      const derived = { interface_hash: 'i1', loc: 3, indexed_at: '2026-12-04T00:00:00Z' };
+      await store.write(
+        replace('a.py', 1, REV_A, [...aCode(REV_A), codeHalf('a.py', derived)], A_EDGES),
+      );
+      await store.write(writeB(1));
+      expect(await fileData('a.py')).toMatchObject(derived);
       // a.py's resolve output is empty both sides, at the same revision: only the status differs.
       const receipt = await store.write(errorA(2, 'runtime-unavailable: no addon'));
       expect(receipt).toMatchObject({
@@ -2081,6 +2088,29 @@ export function verifyGraphStoreContract(
       });
     });
 
+    // Round two (reviews A, B): each op below keeps the revision and the (absent) reason, so the
+    // status alone decides whether it is revision-unchanged.
+    it('the status alone decides revision-unchanged too: a reasonless error over a ready FILE is written, a good replace over it is written, a row naming another status is not (INV-26)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      // A non-error row naming a status leaves 'ready', which is what is stored.
+      const named = codeHalf('a.py', { interface_hash: 'i1', loc: 3, status: 'stale' });
+      expectNotApplied(
+        await store.write(replace('a.py', 2, REV_A, [...aCode(REV_A), named], A_EDGES)),
+        { reason: 'revision-unchanged', revision_id: REV_A },
+      );
+      expect((await store.write(errorA(3))).applied).toBe(true);
+      expect(await fileData('a.py')).toEqual({ ...A_FS, status: 'error', version: 2 });
+      expect((await store.write(writeA(4))).applied).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'ready',
+        version: 3,
+      });
+    });
+
     it('any other replace-file leaves status ready and no error_reason, whatever its FILE row names (INV-26, the INV-11 exception)', async () => {
       await store.write(TREE);
       await store.write(errorA(1, 'r1'));
@@ -2113,13 +2143,15 @@ export function verifyGraphStoreContract(
           codeHalf('a.py', { status: 'error', error_reason: 'x', loc: 3 }),
         ]),
         replace('a.py', 2, REV_A2, [codeHalf('a.py', { status: 'error', error_reason: 7 })]),
+        // Round two (review B): an identity row is a row too.
+        replace('a.py', 2, REV_A2, [errorRow('a.py', 'x'), sym(S_Z, 'variable')]),
       ];
       const codes: string[] = [];
       for (const op of refused) {
         // oxlint-disable-next-line no-await-in-loop -- each refusal on the same graph
         codes.push(await rejection(store.write(op)));
       }
-      expect(codes).toEqual(Array.from({ length: 4 }, () => 'WRITE_SHAPE_VIOLATION'));
+      expect(codes).toEqual(Array.from({ length: 5 }, () => 'WRITE_SHAPE_VIOLATION'));
       expect((await stateOf('a.py'))?.seq).toBe(1);
       expect(ordered(await h.readAll())).toStrictEqual(before);
       expect(store.auditLog()).toEqual(audit);

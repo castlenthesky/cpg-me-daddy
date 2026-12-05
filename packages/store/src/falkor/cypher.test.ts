@@ -414,7 +414,12 @@ describe('plan(replace-file): one statement', () => {
       ),
       codeOf(() => planner.plan(replace([fileOnly({ status: 'error', loc: 1 })]))),
       codeOf(() => planner.plan(replace([fileOnly({ status: 'error', error_reason: 7 })]))),
+      // Round two (review B): an identity row is a row too.
+      codeOf(() =>
+        planner.plan(replace([err, { label: 'SYMBOL', key: 's', properties: { fqn: 's' } }])),
+      ),
     ]).toEqual([
+      'WRITE_SHAPE_VIOLATION',
       'WRITE_SHAPE_VIOLATION',
       'WRITE_SHAPE_VIOLATION',
       'WRITE_SHAPE_VIOLATION',
@@ -732,7 +737,9 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
     expect(params['carriers']).toStrictEqual(CARRIERS);
   });
 
-  it('planFileOutcome binds those same values and no others, with its timeout, readOnly false', () => {
+  // Round two (decision 259): revision-unchanged also reads the status and error_reason the write
+  // would leave (C-STORE INV-26), so the outcome binds them: 'ready' and null for a non-error op.
+  it('planFileOutcome binds those same values, the status and error_reason, and no others, with its timeout, readOnly false', () => {
     expect(planFileOutcome(op, 1234)).toStrictEqual({
       cypher: expect.any(String),
       params: {
@@ -741,9 +748,16 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
         revision_id: 'r1',
         resolveEdges: RESOLVE_EDGES,
         carriers: CARRIERS,
+        status: 'ready',
+        error_reason: null,
       },
       timeoutMs: 1234,
       readOnly: false,
+    });
+    const errorOp = replace([fileOnly({ status: 'error', error_reason: 'no-tree: x' })]);
+    expect(planFileOutcome(errorOp, 5).params).toMatchObject({
+      status: 'error',
+      error_reason: 'no-tree: x',
     });
     expect(planFileOutcome({ kind: 'delete-file', file: FILE, seq: 9 }, 55)).toStrictEqual({
       cypher: expect.any(String),
