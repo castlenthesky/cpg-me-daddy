@@ -9,9 +9,17 @@ import { describe, expect, it } from 'vitest';
 import { verifyWritePlannerContract } from '../../test/support/write-planner-contract';
 import type { CypherStatement, EdgeRow, NodeRow, StoreErrorCode, WriteOp } from '../contract';
 import { storeErrorCode } from '../error';
-import { createCypherPlanner, planFileOutcome } from './cypher';
+import { createCypherPlanner, DEFAULT_MAX_ROWS_PER_STATEMENT, planFileOutcome } from './cypher';
 
 verifyWritePlannerContract('createCypherPlanner', () => createCypherPlanner());
+
+// Round two (L2d, controller decision 256; Opus review D1): FalkorStore builds its planner with this
+// constant, not with the planner's own fallback, and its tests mock it, so the default is pinned here.
+describe('INV-4: the store default cap', () => {
+  it('DEFAULT_MAX_ROWS_PER_STATEMENT is 40,000 rows (C-STORE INV-4)', () => {
+    expect(DEFAULT_MAX_ROWS_PER_STATEMENT).toBe(40_000);
+  });
+});
 
 /** Deliberately ill-typed input: a value the types would refuse, as a JS caller could pass it. */
 // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- T is the type the input lies about.

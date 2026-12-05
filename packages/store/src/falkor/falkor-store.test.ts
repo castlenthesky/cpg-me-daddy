@@ -46,8 +46,8 @@ vi.mock('./cypher', () => ({
     timeoutMs,
     readOnly: false,
   })),
-  // The real constants (the planner's names for the code tier's record on FILE).
-  DEFAULT_MAX_ROWS_PER_STATEMENT: 5000,
+  // The real constants (the planner's names for the code tier's record on FILE). Round two (L2d): 40,000.
+  DEFAULT_MAX_ROWS_PER_STATEMENT: 40_000,
   FILE_CODE_SEQ: 'code_seq',
   FILE_CODE_REVISION: 'code_revision_id',
   WHOLE_GRAPH_CONFIRM: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',
@@ -194,7 +194,7 @@ describe('createFalkorStore: capabilities and lifecycle', () => {
       dialect: 'cypher',
       allowDropGraph: false,
       softLimitNodes: 500_000,
-      maxRowsPerStatement: 5000,
+      maxRowsPerStatement: 40_000,
     });
     expect(store.graphName).toBe('cpg');
   });
@@ -216,7 +216,7 @@ describe('createFalkorStore: capabilities and lifecycle', () => {
     createFalkorStore({ client: fakeClient().client, queryTimeoutMs: 1234 });
     expect(vi.mocked(createCypherPlanner)).toHaveBeenCalledWith({
       timeoutMs: 1234,
-      maxRowsPerStatement: 5000,
+      maxRowsPerStatement: 40_000,
     });
     createFalkorStore({ client: fakeClient().client, maxRowsPerStatement: 40 });
     expect(vi.mocked(createCypherPlanner)).toHaveBeenLastCalledWith({

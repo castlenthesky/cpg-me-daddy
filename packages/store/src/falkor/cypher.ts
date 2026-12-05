@@ -41,7 +41,7 @@ import { notImplemented } from './not-implemented';
 import type { CypherPlannerOptions } from './types';
 
 const DEFAULT_PLANNER_TIMEOUT_MS = 30_000;
-export const DEFAULT_MAX_ROWS_PER_STATEMENT = 5000;
+export const DEFAULT_MAX_ROWS_PER_STATEMENT = 40_000;
 const DEFAULT_FILESYSTEM_CHUNK_ROWS = 5000;
 export const WHOLE_GRAPH_CONFIRM = 'I_AM_DROPPING_THE_ENTIRE_GRAPH';
 
@@ -528,7 +528,7 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
 
 /**
  * The C-STORE WritePlanner over FalkorDB Cypher. Defaults: timeoutMs 30000, maxRowsPerStatement
- * 5000, filesystemChunkRows 5000; a non-positive or non-integer option is a RangeError.
+ * 40000, filesystemChunkRows 5000; a non-positive or non-integer option is a RangeError.
  *
  * - replace-file: EXACTLY one statement (INV-3, decision 200): the outcome head (`REPLACE_OUTCOME`,
  *   reading the FILE, comparing the resolve output via `RESOLVE_OUTPUT_SAME` when code_seq < $seq

@@ -226,6 +226,26 @@ describe('SYMBOL indirection invariants (D5)', () => {
     expect(metaData?.hasFileProperty).toBe(false);
   });
 
+  // L2d (controller decision 256): META_DATA records the optional tiers the graph holds (['cfg'] or
+  // []); a writer whose tiers differ drops and rebuilds, as on a schema_version mismatch. The record
+  // goes last and is golden-included like overlays, a list owned by the code.
+  test('META_DATA records its tiers: a string list after created_at', () => {
+    const metaData = nodeSpec('META_DATA');
+    expect(metaData?.properties.map((p) => p.name)).toEqual([
+      'schema_version',
+      'engine_version',
+      'overlays',
+      'created_at',
+      'tiers',
+    ]);
+    expect(metaData?.properties.find((p) => p.name === 'tiers')).toMatchObject({
+      type: 'string[]',
+      cardinality: 'list',
+      golden: 'include',
+      owner: 'code',
+    });
+  });
+
   test('every other :CPG-bearing label DOES carry a `file` property', () => {
     const nodes: readonly NodeLabelSpec[] = NODE_LABELS;
     expect(nodes.filter((n) => n.cpgCoLabel && !n.hasFileProperty)).toEqual([]);

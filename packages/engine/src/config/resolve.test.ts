@@ -75,6 +75,8 @@ describe('resolveConfig: built-in defaults', () => {
       include: builtIn(['**/*']),
       exclude: builtIn([...DEFAULT_EXCLUDES]),
       maxFileSizeBytes: builtIn(2 * 1024 * 1024),
+      // L2d (decision 256): the statement tier is on unless a layer turns it off.
+      tiers: { cfg: builtIn(true) },
       consumers: {
         inspect: builtIn(false),
         store: builtIn('memory'),
@@ -196,6 +198,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       include: ['a/**'],
       exclude: ['b/**'],
       maxFileSizeBytes: 10,
+      'tiers.cfg': false,
       'consumers.inspect': true,
       'consumers.store': 'falkor',
       'consumers.vscode': true,
@@ -230,6 +233,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       include: f(['a/**']),
       exclude: f(['b/**']),
       maxFileSizeBytes: f(10),
+      tiers: { cfg: f(false) },
       consumers: { inspect: f(true), store: f('falkor'), vscode: f(true) },
       store: { host: f('h'), port: f(1), graph: f('g'), mode: f('docker') },
       queryTimeoutMs: f(11),
@@ -306,6 +310,10 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['maxFileSizeBytes', '10'],
     ['consumers.inspect', 'yes'],
     ['consumers.inspect', 1],
+    // L2d (decision 256): a boolean, nothing else.
+    ['tiers.cfg', 'false'],
+    ['tiers.cfg', 0],
+    ['tiers.cfg', null],
     ['consumers.store', 'memory | falkor'],
     ['consumers.store', 'none'],
     ['consumers.vscode', 'auto'],
@@ -506,7 +514,12 @@ describe('toCpgConfigInput', () => {
     const r = resolveConfig([
       CWD,
       at('flag', '--port', { 'store.port': 7000 }),
-      at('file', 'F', { include: ['src/**'], 'watch.trailingMs': 5, 'consumers.store': 'falkor' }),
+      at('file', 'F', {
+        include: ['src/**'],
+        'watch.trailingMs': 5,
+        'consumers.store': 'falkor',
+        'tiers.cfg': false,
+      }),
       at('flag', '--inspect', { 'consumers.inspect': true }),
     ]);
     expect(toCpgConfigInput(r)).toEqual({
@@ -514,6 +527,7 @@ describe('toCpgConfigInput', () => {
       include: ['src/**'],
       exclude: [...DEFAULT_EXCLUDES],
       maxFileSizeBytes: 2 * 1024 * 1024,
+      tiers: { cfg: false },
       consumers: { inspect: true, store: 'falkor', vscode: false },
       store: { host: '127.0.0.1', port: 7000, graph: 'cpg', mode: 'remote' },
       queryTimeoutMs: 30000,

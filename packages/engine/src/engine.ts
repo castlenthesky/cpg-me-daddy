@@ -116,6 +116,14 @@ export interface EngineConfig {
    * A folder without it is a warning (`runtime-unavailable`), never fatal.
    */
   readonly runtimeDir?: string;
+  /**
+   * The one tier set this engine extracts with and records (controller decision 256): CpgConfigInput's
+   * `tiers`, which every front door passes. Absent: the statement tier on. The code tier hands it to
+   * the extractor (CodeTierOptions.tiers); a FalkorDB write session's bootstrap records it in
+   * META_DATA.tiers as the optional tiers on (['cfg'] or []), so a graph built with another set is
+   * dropped and rebuilt, never mixed. A read session never bootstraps and is opened as before.
+   */
+  readonly tiers?: { readonly cfg: boolean };
 }
 
 /** A durable store sink: MemoryStore, or FalkorStore composed with its sink half (createFalkorSink). */
@@ -290,6 +298,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   const sinks: readonly EngineSink[] = [memory, ...hostSinks];
   const storeSettings = config.store ?? DEFAULT_STORE_SETTINGS;
   const openFalkor: OpenFalkor = deps.openFalkor ?? openCpgStore;
+  const tierCfg = config.tiers?.cfg ?? true;
   const composeFalkorSink =
     deps.falkorSink ?? ((opened: OpenedCpgStore): EngineSink => createFalkorSink(opened.store));
   const falkorSessions = new WeakMap<EngineSession, FalkorSession>();
@@ -350,6 +359,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   };
   const codeTier = createCodeTier({
     ...parseServiceOptions,
+    tiers: { cfg: tierCfg },
     extractor,
     createParseService: deps.createParseService ?? createParseService,
   });
@@ -711,9 +721,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         }
         let opened: OpenedCpgStore;
         try {
-          opened = await openFalkor(falkorConfigOf(target, storeSettings), {
-            readOnly: opts.readOnly,
-          });
+          opened = await openFalkor(
+            falkorConfigOf(target, storeSettings),
+            opts.readOnly
+              ? { readOnly: true }
+              : { readOnly: false, bootstrapOptions: { tiers: tierCfg ? ['cfg'] : [] } },
+          );
         } catch (error: unknown) {
           throw unavailable(target, error);
         }

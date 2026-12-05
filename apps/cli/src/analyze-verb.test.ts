@@ -455,7 +455,11 @@ describe('cpg analyze: what it reads and where it writes', () => {
     const r = await cli(['analyze', ws], { engine: recording, configs });
     expect(r.code).toBe(EXIT.FINDINGS);
     expect(configs).toEqual([
-      { version: '9.8.7', consumers: { inspect: false, store: 'memory', vscode: false } },
+      {
+        version: '9.8.7',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+        tiers: { cfg: true },
+      },
     ]);
     const target = { host: '127.0.0.1', port: 6382, graph: 'cpg' };
     expect(opened.map((o) => o.target)).toEqual([target, target]);

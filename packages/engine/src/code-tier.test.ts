@@ -274,6 +274,7 @@ function rig(
     readonly grammars?: readonly string[];
     readonly registry?: CodeTierOptions['registry'];
     readonly runtimeDir?: string;
+    readonly tiers?: CodeTierOptions['tiers'];
   } = {},
 ): Rig {
   const created: ParseServiceOptions[] = [];
@@ -299,6 +300,7 @@ function rig(
       });
     },
     ...(o.runtimeDir !== undefined && { runtimeDir: o.runtimeDir }),
+    ...(o.tiers !== undefined && { tiers: o.tiers }),
   });
   return { tier, created, parses, extracts, handles, releasedAtExtract };
 }
@@ -361,6 +363,39 @@ describe('createCodeTier (decisions 96, 100)', () => {
     ]);
     expect(got).toEqual({ kind: 'extracted', file: EXTRACTED('pkg/m.py') });
   });
+
+  // L2d (controller decisions 231 and 256): CodeTierOptions.tiers is EngineConfig.tiers. cfg false adds
+  // `tiers: { cfg: false }` to every extract request; cfg true, or no tiers, leaves the request exactly
+  // as before (C-EXTRACT: an absent tiers.cfg is the tier on), so the default extracts byte for byte as
+  // L2c did. Round two (Opus review D2): every request means every language, not only the one that
+  // has a statement tier today, so a TypeScript file is asked the same way.
+  it.each([
+    ['no tiers', undefined, false],
+    ['cfg true', { cfg: true }, false],
+    ['cfg false', { cfg: false }, true],
+  ] as const)(
+    '%s: every extract request carries tiers cfg false iff it is off',
+    async (_name, tiers, off) => {
+      const r = rig({
+        grammars: ['python', 'typescript'],
+        ...(tiers === undefined ? {} : { tiers }),
+      });
+      const bytes = utf8('a = 1\n');
+      await r.tier.run(walked('m.py', bytes), bytes);
+      await r.tier.run(walked('pkg/n.py', bytes), bytes);
+      const ts = utf8('export const a = 1;\n');
+      await r.tier.run({ ...walked('c.ts', ts), language: 'typescript' }, ts);
+      expect(r.extracts.map((request) => Object.hasOwn(request, 'tiers'))).toEqual([off, off, off]);
+      expect(r.extracts.map((request) => request.tiers)).toEqual(
+        off ? [{ cfg: false }, { cfg: false }, { cfg: false }] : [undefined, undefined, undefined],
+      );
+      expect(r.extracts.map((request) => [request.path, request.grammarId])).toEqual([
+        ['m.py', 'python'],
+        ['pkg/n.py', 'python'],
+        ['c.ts', 'typescript'],
+      ]);
+    },
+  );
 
   it('extracts while the tree is live and releases it once, before run resolves', async () => {
     const r = rig();

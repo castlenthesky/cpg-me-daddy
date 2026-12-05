@@ -31,6 +31,7 @@ export const CONFIG_DEFAULTS = {
   include: DEFAULT_INCLUDES,
   exclude: DEFAULT_EXCLUDES,
   maxFileSizeBytes: DEFAULT_MAX_FILE_SIZE_BYTES,
+  'tiers.cfg': true,
   'consumers.inspect': false,
   'consumers.store': 'memory',
   'consumers.vscode': false,
@@ -98,6 +99,7 @@ const KEY_SCHEMAS = {
   include: GLOB_LIST,
   exclude: GLOB_LIST,
   maxFileSizeBytes: POSITIVE_INT,
+  'tiers.cfg': z.boolean(),
   'consumers.inspect': z.boolean(),
   'consumers.store': CONSUMER_STORE,
   'consumers.vscode': z.boolean(),
@@ -199,6 +201,7 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
     include: pick('include', KEY_SCHEMAS.include),
     exclude: pick('exclude', KEY_SCHEMAS.exclude),
     maxFileSizeBytes: pick('maxFileSizeBytes', KEY_SCHEMAS.maxFileSizeBytes),
+    tiers: { cfg: pick('tiers.cfg', KEY_SCHEMAS['tiers.cfg']) },
     consumers: {
       inspect: pick('consumers.inspect', KEY_SCHEMAS['consumers.inspect']),
       store: pick('consumers.store', KEY_SCHEMAS['consumers.store']),
@@ -280,6 +283,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
     include: [...resolved.include.value],
     exclude: [...resolved.exclude.value],
     maxFileSizeBytes: resolved.maxFileSizeBytes.value,
+    tiers: { cfg: resolved.tiers.cfg.value },
     consumers: {
       inspect: resolved.consumers.inspect.value,
       store: resolved.consumers.store.value,
