@@ -9,7 +9,8 @@ FILEs and code FILEs that are not ready (graph_status's `error_files` and `not_r
 file_outline's `error_reason`, the envelope's `not_ready`); part 2a (sprint 90g): `symbol_details`
 (`symbol-details.ts`), `list_files` (`list-files.ts`) and readDisk's workspace-path refusal; part 2b
 (sprint 90h): `imports` (`imports.ts`), `importers` (`importers.ts`), graph_status's `stale_files`,
-every FILE's `stale_reason`, and the watch's `cascadeBudgetMs`. Contract C-MCP in
+every FILE's `stale_reason`, and the watch's `cascadeBudgetMs`; part 2c (sprint 90j): `query_cypher`
+(`cypher.ts`), read-only Cypher through `GraphSource.query` and `CpgEngine.read`. Contract C-MCP in
 `docs/outline/05-contracts.yaml`. Part 2 adds the rest.
 Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
 
@@ -37,4 +38,8 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   judged by that file alone: not fresh, or its FILE not ready, makes every node of the answer stale.
   A tool that lists FILE nodes (graph_status, list_files) misses none, so it adds no `not_ready`.
 - `graph-source.ts` belongs to two lanes at once (decision 256): lane C does not change it unless a
-  brief names the change (sprint 90h's brief: the watch's `cascadeBudgetMs`, one line).
+  brief names the change (sprint 90h's brief: the watch's `cascadeBudgetMs`, one line; sprint 90j's:
+  `GraphSource.query`, engine.read on the held session, for query_cypher).
+- query_cypher never reaches FalkorDB but through `GraphSource.query` (no driver, no store import in
+  `src/**` outside tests). `cypher.integration.test.ts` runs it on the cpg-test harness
+  (`CPG_TEST_FALKORDB_PORT`, lane C's 6385); `@cpg/store` is a devDependency for that test alone.

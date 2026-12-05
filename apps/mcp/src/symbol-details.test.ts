@@ -86,6 +86,7 @@ function probe(
         calls.read += 1;
         return read();
       },
+      query: () => Promise.resolve(null),
       close: () => Promise.resolve(),
     },
   };

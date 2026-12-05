@@ -124,6 +124,7 @@ function harness(
         if (w.fail !== undefined) return Promise.reject(w.fail);
         return Promise.resolve(w.payload);
       },
+      query: () => Promise.resolve(null),
       close: () => Promise.resolve(),
     },
   };

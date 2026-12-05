@@ -59,6 +59,14 @@ Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c, 2a and 2b):
 - `callees_of`: every call a function, method or module body makes, in source order, with the graph's
   answer: the declarations a resolved or ambiguous call reaches, the external fqn of an external call
   (a builtin, say), or why an unresolved call has no callee.
+- `query_cypher` (listed last): one read-only Cypher query on the FalkorDB graph, for the questions
+  the other tools do not ask. It needs the falkor store (`consumers.store: falkor`); with the memory
+  store it refuses and says how to configure falkor. FalkorDB itself refuses writes. Pass values as
+  `params`, never pasted into the query. Nodes come back with the ids the other tools use; an edge
+  names its endpoints only when they are in the result too. Every answer says how far the graph can
+  be trusted (`trust`: the not-ready, stale and error code files, counted before and after the
+  query), and is partial when any of those is above zero or the graph changed meanwhile. Rows past
+  the token budget are cut with no cursor: page with `ORDER BY` and `SKIP` / `LIMIT`.
 
 One resource, `cpg://schema`: the graph schema (node labels, edge types, their properties, indexes
 and constraints) as JSON, readable before the store attaches.
