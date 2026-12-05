@@ -1016,7 +1016,8 @@ contracts:
       U10.1 part 1a (sprint 90): the shim (args, store discovery and attach, the envelope, graph_status).
       Part 1b.1 (sprint 90b): the token budget's paging (truncated, cursor), the per-payload index,
       find_symbol. Part 1b.2 (sprint 90c): file_outline, wait_for_ready (file freshness against the disk),
-      graph_status's unparsed_files. Part 1c: callers_of, callees_of, cpg://schema (serialize.ts). Part 2: symbol_details, list_files,
+      graph_status's unparsed_files. Part 1c (sprint 90d): callers_of, callees_of, the call index, the
+      cpg://schema resource (serialize.ts adapted). Part 2: symbol_details, list_files,
       imports, impact_of_change, path_between, query_cypher, and the AM-3 analytics choice.
     purpose: >
       Everything between an MCP host's stdio and the graph of one workspace. The server sees the graph
@@ -1047,6 +1048,16 @@ contracts:
       export interface Clock { now(): number; sleep(ms: number): Promise<void>; }
       export function waitForReady(source: GraphSource, args: { paths?: readonly string[]; timeout_ms?: number }, clock?: Clock): Promise<Envelope>;
       export function findSymbol(source: GraphSource, args: { query: string; kind?: DeclarationKind; exported_only?: boolean; path?: string; limit?: number; cursor?: string }): Promise<Envelope>;
+      export interface CallEdge { symbol: string; fqn: string | null; resolution: string | null; reason: string | null; }   // one CALLS edge to a SYMBOL node
+      export interface CallSite { id: string; file: string; range: string | null; callee_name: string | null; receiver_text: string | null; kind: string | null; args_count: number | null; status: string | null; stale: boolean; resolution_status: string | null; resolution_reason: string | null; scope: string | null /* first IN_SCOPE target */; edges: readonly CallEdge[]; }
+      export function callIndexOf(payload: GraphPayload): CallIndex;   // { calls, declarations, symbolOf, declarationOf, symbolByFqn, aliasOf }; one per payload object
+      export function followAliases(index: CallIndex, symbol: string): string;   // the SYMBOL a symbol stands for: itself if defined or not a one-target ALIAS_OF, else its target's, each visited once
+      export function resolveTarget(index: CallIndex, target: string): { target: Target; declaration: Declaration | null; symbol: string | null } | null;   // a declaration id, else an exact SYMBOL fqn; else null
+      export function callersOf(source: GraphSource, args: { target: string; limit?: number; cursor?: string }): Promise<Envelope>;
+      export function calleesOf(source: GraphSource, args: { target: string; limit?: number; cursor?: string }): Promise<Envelope>;
+      export const SCHEMA_URI = 'cpg://schema';
+      export function schemaToJson(schema: SchemaShape): SchemaShape;   // a code-unit sorted copy of { version, idRule, nodes, edges, indexes, constraints }
+      export function schemaText(): string;   // JSON.stringify(schemaToJson(CPG_SCHEMA))
       export const MAX_TOOLS = 12;   // AM-3
     invocation: "cpg-mcp --workspace <dir> [--config <file>] | --help | --version. A usage refusal: one `cpg-mcp: <message>` line then USAGE on stderr; a workspace that is not a directory: the one line `cpg-mcp: workspace root is not a directory: <dir>` (no USAGE: argv was well formed); either exits 2 before anything is served. The CLI's reserved `mcp` verb stays reserved (Q1)."
     attach: >
@@ -1081,6 +1092,14 @@ contracts:
       wait_for_ready { paths?: string 1-4096, 1-50 of them; timeout_ms?: integer 0-30000 (default 10000) }
         -> { ready, waited_ms, generation, error, files: [{ path, freshness }] | null }
         Ready when the state is ready and every named file is fresh or absent; it polls the source's status every 100 ms (memory) or 1000 ms (falkor) until then or the timeout. Not paged.
+      callers_of { target: string 1-4096 (a declaration id, or an exact SYMBOL fqn, an external one included); limit?: integer 1-200 (default 50); cursor?: string 1+ }
+        -> { target: { id, name, kind, fqn, file } | null, total, attributed, offset, rows: [{ id, file, range, callee_name, receiver_text, kind, args_count, status, stale, resolution, reason, attributed, via, caller: { id, name, kind, fqn } | null }] }
+        Attributed rows first: the CALL sites with a CALLS edge whose SYMBOL is the target's or stands for it through ALIAS_OF (followAliases), with that edge's status and reason. Then, for a target declaration that is not a module, the CALL sites with no CALLS edge whose callee_name is its name, attributed false, with their resolution_status and resolution_reason: never counted as callers, listed so the answer's recall is visible. Each group by file, start position, id. stale_nodes: the page's stale rows.
+      callees_of { target: string 1-4096; limit?: integer 1-200 (default 50); cursor?: string 1+ }
+        -> { target | null, total, offset, rows: [{ id, file, range, callee_name, receiver_text, kind, args_count, status, stale, resolution, reason, callees: [{ fqn, resolution, reason, declaration: { id, name, kind, file } | null }] }] }
+        The CALL sites whose IN_SCOPE is the target declaration (a nested function's calls are its own), by start position then id. resolution and reason: the first CALLS edge's, else the CALL's resolution_status and resolution_reason. One callee per CALLS edge; declaration is what its SYMBOL stands for, null for an external SYMBOL. stale_nodes: the page's stale rows.
+    resources: |
+      cpg://schema (name schema, title "CPG schema", mimeType application/json): the text schemaText(), CPG_SCHEMA as deterministic JSON (schema.ts, adapted from the archive's serialize.ts). Static: listed and read before the store attaches; reading it touches no graph.
     invariants:
       - { id: I-1,  class: T, text: "tools/list is answered from the static TOOLS manifest before the store attaches: a connect that never returns delays no tools/list (Codex's 10 s startup timeout)" }
       - { id: I-2,  class: T, text: "while serving, only the MCP transport writes stdout: every stdout line is one JSON-RPC message; console.log/info/debug/warn go to stderr" }
@@ -1103,6 +1122,9 @@ contracts:
       - { id: I-19, class: T, text: "a file is fresh only when the graph's FILE revision_id equals the lowercase hex sha256 of the bytes on disk now (04-schema FILE.revision_id); the server reads only inside the workspace root, follows no link and reads no non-regular file, and what it cannot read is unreadable, never fresh (sprint 90b stop-list item 2)" }
       - { id: I-20, class: T, text: "wait_for_ready says ready only when the state is ready and every named file is fresh or absent; otherwise it answers not ready at the timeout, or at once in the error state, with each file's freshness from its last check" }
       - { id: I-21, class: T, text: "graph_status counts unparsed_files, the FILE nodes with a string language and no string status, so an agent can see a code tier that was never written until the engine reports it (controller decision 254; sprint 90b stop-list item 3)" }
+      - { id: I-22, class: T, text: "callers_of counts a call as a caller only through a CALLS edge whose SYMBOL is the target's, or stands for it through single-target ALIAS_OF links; an unanswered call (no CALLS edge) is listed apart, attributed false, with its resolution status and reason, and a call answered to another symbol is no row; a target the graph holds nothing for is target null and no row, never an error (I-11; controller rule for part 1c)" }
+      - { id: I-23, class: T, text: "callees_of lists every call whose IN_SCOPE is the target, each with the graph's answer: resolved and ambiguous calls name the declaration their SYMBOL stands for, an external call its external fqn with no declaration, and an unresolved or dynamic call its reason with no callee; a callee is never inferred from a call's name" }
+      - { id: I-24, class: T, text: "cpg://schema is CPG_SCHEMA's version, id rule, nodes, edges, indexes and constraints as JSON sorted in code-unit order, the same bytes on every host; it is served before the store attaches and reads no graph" }
     may_not: [call process.exit outside main.ts's EOF deadline, write stdout outside the transport, take the workspace from cwd or env, write to a shared FalkorDB graph, start a daemon or attach to another process, report an answer the graph does not hold, read a file outside the workspace root]
     host_config: |
       Claude Code (the U10 human gate; documented here, never written into anyone's settings by a sprint):
