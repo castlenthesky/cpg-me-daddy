@@ -3,16 +3,20 @@
 // of 27361a3 tools/lib/compose-instance.ts, the archive's dev-down double gate (--destroy AND
 // CPG_DEV_DB_DESTROY=1), and the RESP2 wire format (redis.io protocol spec). Docker, the clock and
 // the record file are faked; the one socket test dials a node:net server on an OS-chosen port.
-// Nothing here runs docker or touches 6379, 6381 or 6382.
+// Nothing here runs docker or touches 6379, 6381 or 6382. Sprint 89h (owner decision 268): the
+// harness port CPG_TEST_FALKORDB_PORT picks (6381 unset; 6383, 6384, 6385), each its own compose
+// project, Browser port and record, and the three variables docker/falkordb.yml requires passed to
+// every compose call; expected values from the brief and tools/lib/harness-ports.mjs's table.
 
 import { createServer } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { main, parseArgs, RECORD_FILES, specFor } from './falkordb-instance.mjs';
 import {
   assertSpec,
   bringUpComposeInstance,
   ComposeInstanceError,
   composeArgs,
+  defaultDeps,
   encodeCommand,
   FORBIDDEN_PORT,
   instanceRecord,
@@ -229,6 +233,8 @@ describe('compose helpers', () => {
 /** A fake docker + network + filesystem. `docker` maps a joined argv prefix to a result. */
 function fakeDeps(over = {}) {
   const calls = [];
+  /** [argv, env] of every docker call, env being run's or runInherit's third argument. */
+  const envs = [];
   const written = [];
   const removed = [];
   const logs = [];
@@ -247,16 +253,18 @@ function fakeDeps(over = {}) {
   };
   const replies = over.replies ?? { PING: ['PONG'], GET: [NONCE] };
   const deps = {
-    run(cmd, args) {
+    run(cmd, args, env) {
       calls.push([cmd, ...args]);
+      envs.push([[cmd, ...args], env]);
       const rest = args[0] === 'compose' ? args.slice(5) : args;
       const line = rest.join(' ');
       const key = Object.keys(docker).find((k) => line.startsWith(k));
       if (key === undefined) throw new Error(`unexpected docker call: ${line}`);
       return docker[key];
     },
-    runInherit(cmd, args) {
+    runInherit(cmd, args, env) {
       calls.push([cmd, ...args]);
+      envs.push([[cmd, ...args], env]);
       return over.downStatus ?? 0;
     },
     async command(target, args) {
@@ -276,7 +284,7 @@ function fakeDeps(over = {}) {
     removeRecord: (path) => removed.push(path),
     log: (line) => logs.push(line),
   };
-  return { deps, calls, written, removed, logs, sleeps };
+  return { deps, calls, envs, written, removed, logs, sleeps };
 }
 
 describe('bringUpComposeInstance', () => {
@@ -452,5 +460,245 @@ describe('main', () => {
     const b = io(bad);
     expect(await main(['up', 'test'], b.opts)).toBe(1);
     expect(b.err.join('')).toContain('is NOT the container just started');
+  });
+});
+
+const REFUSED = (shown) =>
+  `falkordb-instance: CPG_TEST_FALKORDB_PORT=${shown} is not a harness port: unset it for 6381 ` +
+  '(the default), or set 6383, 6384 or 6385\n';
+/** The variables docker/falkordb.yml requires, for one harness port. */
+const composeEnv = (project, port, ui) => ({
+  CPG_TEST_COMPOSE_PROJECT: project,
+  CPG_TEST_COMPOSE_PORT: port,
+  CPG_TEST_COMPOSE_UI_PORT: ui,
+});
+const ENV_6381 = composeEnv('cpg-test', '6381', '3033');
+const ENV_6384 = composeEnv('cpg-test-6384', '6384', '3036');
+/** Fake docker answers for an instance published on `port` with its Browser on `ui`. */
+const publishedOn = (port, ui) => ({
+  docker: {
+    'port falkordb 6379': { code: 0, stdout: `127.0.0.1:${port}\n`, stderr: '' },
+    'port falkordb 3000': { code: 0, stdout: `127.0.0.1:${ui}\n`, stderr: '' },
+  },
+});
+
+describe('the harness port (sprint 89h)', () => {
+  it('specFor test defaults to 6381 with every name it had, and the compose variables', () => {
+    const spec = specFor('test', ROOT);
+    expect(spec).toMatchObject({
+      label: 'test harness (cpg-test)',
+      project: 'cpg-test',
+      target: { host: '127.0.0.1', port: 6381 },
+      instanceFile: '/repo/node_modules/.cache/cpg/falkordb-test.json',
+    });
+    expect(spec.composeEnv).toStrictEqual(ENV_6381);
+  });
+
+  it.each([
+    [6383, '3035'],
+    [6384, '3036'],
+    [6385, '3037'],
+  ])('specFor test on %i: its own project, record, Browser port and remedies', (port, ui) => {
+    const spec = specFor('test', ROOT, port);
+    expect(spec).toMatchObject({
+      label: `test harness (cpg-test-${port})`,
+      composeFile: '/repo/docker/falkordb.yml',
+      project: `cpg-test-${port}`,
+      service: 'falkordb',
+      target: { host: '127.0.0.1', port },
+      nonceKey: 'cpg:harness:instance',
+      instanceFile: `/repo/node_modules/.cache/cpg/falkordb-test-${port}.json`,
+    });
+    expect(spec.composeEnv).toStrictEqual(composeEnv(`cpg-test-${port}`, String(port), ui));
+    expect(spec.upFailureRemedy).toContain(`another container owns ${port}.`);
+    expect(spec.portMismatchRemedy).toContain(String(port));
+    expect(spec.portMismatchRemedy).not.toContain('6381');
+    expect(() => assertSpec(spec)).not.toThrow();
+  });
+
+  it('specFor test refuses a port off the list; dev ignores the port and has no compose variables', () => {
+    for (const port of [6379, 6380, 6382, 6386]) {
+      expect(() => specFor('test', ROOT, port)).toThrow(`${port} is not a harness port`);
+    }
+    const dev = specFor('dev', ROOT, 6383);
+    expect(dev).toMatchObject({ project: 'cpg-dev', target: { host: '127.0.0.1', port: 6382 } });
+    expect(dev.composeEnv).toBeUndefined();
+  });
+
+  it('assertSpec takes composeEnv only as names mapped to strings', () => {
+    const spec = specFor('test', ROOT);
+    expect(() => assertSpec({ ...spec, composeEnv: undefined })).not.toThrow();
+    for (const bad of [null, 'CPG_TEST_COMPOSE_PORT=6383', { CPG_TEST_COMPOSE_PORT: 6383 }]) {
+      expect(() => assertSpec({ ...spec, composeEnv: bad })).toThrow(
+        "compose instance spec: 'composeEnv' must map names to strings",
+      );
+    }
+  });
+
+  // Post-implementation (sprint 89h sabotage gap: assertSpec without its array check survived).
+  // An array is an object whose values may all be strings, but its names are indices, not variables.
+  it('assertSpec refuses composeEnv as an array, even one of strings', () => {
+    const spec = specFor('test', ROOT, 6383);
+    expect(() => assertSpec({ ...spec, composeEnv: ['CPG_TEST_COMPOSE_PORT=6383'] })).toThrow(
+      "compose instance spec: 'composeEnv' must map names to strings",
+    );
+  });
+
+  it('up on 6384: every compose call carries its variables; the record and the dials are 6384', async () => {
+    const f = fakeDeps({ ...publishedOn(6384, 3036), replies: { PING: ['PONG'], GET: [NONCE] } });
+    const record = await bringUpComposeInstance(specFor('test', ROOT, 6384), f.deps);
+    expect(record).toMatchObject({ host: '127.0.0.1', port: 6384, nonce: NONCE });
+    expect(f.written.map(([path]) => path)).toEqual([
+      '/repo/node_modules/.cache/cpg/falkordb-test-6384.json',
+    ]);
+    const composeCalls = f.envs.filter(([argv]) => argv[1] === 'compose');
+    expect(composeCalls.map(([argv]) => argv.slice(6).join(' '))).toEqual([
+      'up -d',
+      'ps -q falkordb',
+      'port falkordb 6379',
+      'port falkordb 3000',
+    ]);
+    for (const [argv, env] of composeCalls) {
+      expect(argv.slice(0, 6)).toEqual([
+        'docker',
+        'compose',
+        '-f',
+        '/repo/docker/falkordb.yml',
+        '-p',
+        'cpg-test-6384',
+      ]);
+      expect(env).toStrictEqual(ENV_6384);
+    }
+    expect(f.calls.filter((c) => c[0] === 'resp').map((c) => c[1])).toEqual([
+      '127.0.0.1:6384',
+      '127.0.0.1:6384',
+    ]);
+    expect(f.logs[1]).toBe(
+      'FalkorDB Browser (read-only, cpg_test_* graphs only): http://127.0.0.1:3036',
+    );
+  });
+
+  // Controller C2 (1): db:test:down for one port must leave another port's instance up. Its whole
+  // blast radius is one `compose down` naming its own project, and no orphan removal.
+  it('down on 6384 names only cpg-test-6384, never removes orphans, and drops only its record', () => {
+    const f = fakeDeps();
+    expect(takeDownComposeInstance(specFor('test', ROOT, 6384), { destroy: true }, f.deps)).toBe(0);
+    expect(f.envs).toStrictEqual([
+      [
+        [
+          'docker',
+          'compose',
+          '-f',
+          '/repo/docker/falkordb.yml',
+          '-p',
+          'cpg-test-6384',
+          'down',
+          '-v',
+        ],
+        ENV_6384,
+      ],
+    ]);
+    expect(f.removed).toEqual(['/repo/node_modules/.cache/cpg/falkordb-test-6384.json']);
+    const said = JSON.stringify([f.calls, f.envs]);
+    for (const other of [
+      'cpg-test-6383',
+      'cpg-test-6385',
+      '"cpg-test"',
+      'remove-orphans',
+      '6381',
+    ]) {
+      expect(said).not.toContain(other);
+    }
+  });
+
+  it('main refuses a bad CPG_TEST_FALKORDB_PORT for up and down test with exit 2, before any docker call', async () => {
+    for (const [argv, value, shown] of [
+      [['up', 'test'], '6379', '"6379"'],
+      [['down', 'test'], '6382', '"6382"'],
+      [['up', 'test'], '', '""'],
+      [['down', 'test'], '6383 ', '"6383 "'],
+    ]) {
+      const f = fakeDeps();
+      const { err, opts } = io(f, { CPG_TEST_FALKORDB_PORT: value });
+      expect(await main(argv, opts)).toBe(2);
+      expect(err.join('')).toBe(REFUSED(shown));
+      expect([f.calls, f.written, f.removed]).toEqual([[], [], []]);
+    }
+  });
+
+  it('main up test on 6383 brings up cpg-test-6383 and records it in its own file', async () => {
+    const f = fakeDeps(publishedOn(6383, 3035));
+    expect(await main(['up', 'test'], io(f, { CPG_TEST_FALKORDB_PORT: '6383' }).opts)).toBe(0);
+    expect(f.calls[0]).toEqual([
+      'docker',
+      'compose',
+      '-f',
+      '/repo/docker/falkordb.yml',
+      '-p',
+      'cpg-test-6383',
+      'up',
+      '-d',
+    ]);
+    expect(f.envs[0][1]).toStrictEqual(composeEnv('cpg-test-6383', '6383', '3035'));
+    expect(f.written).toEqual([
+      [
+        '/repo/node_modules/.cache/cpg/falkordb-test-6383.json',
+        expect.objectContaining({ host: '127.0.0.1', port: 6383 }),
+      ],
+    ]);
+  });
+
+  it('main down test on 6385 takes down cpg-test-6385 only; unset is cpg-test', async () => {
+    const f = fakeDeps();
+    expect(await main(['down', 'test'], io(f, { CPG_TEST_FALKORDB_PORT: '6385' }).opts)).toBe(0);
+    expect(f.calls).toEqual([
+      ['docker', 'compose', '-f', '/repo/docker/falkordb.yml', '-p', 'cpg-test-6385', 'down', '-v'],
+    ]);
+    expect(f.removed).toEqual(['/repo/node_modules/.cache/cpg/falkordb-test-6385.json']);
+    const d = fakeDeps();
+    expect(await main(['down', 'test'], io(d).opts)).toBe(0);
+    expect(d.calls[0].slice(5)).toEqual(['cpg-test', 'down', '-v']);
+    expect(d.envs[0][1]).toStrictEqual(ENV_6381);
+  });
+
+  it('dev never reads CPG_TEST_FALKORDB_PORT', async () => {
+    const f = fakeDeps();
+    expect(await main(['down', 'dev'], io(f, { CPG_TEST_FALKORDB_PORT: '6379' }).opts)).toBe(0);
+    expect(f.calls).toEqual([
+      ['docker', 'compose', '-f', '/repo/docker/falkordb.dev.yml', '-p', 'cpg-dev', 'down'],
+    ]);
+  });
+});
+
+/** A stray compose variable already exported, and an ambient one the child must keep. */
+function stray() {
+  vi.stubEnv('CPG_TEST_COMPOSE_PORT', '6379');
+  vi.stubEnv('CPG_89H_AMBIENT', 'kept');
+}
+
+// Round two (both reviews): the real child processes, which every other test fakes. A compose call
+// needs this process's environment (PATH, HOME, DOCKER_HOST) with the spec's variables on top, and
+// those variables must win over a stray one already exported; for down as for up.
+describe('defaultDeps: the compose variables reach the real child', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const ENV = { CPG_TEST_COMPOSE_PORT: '6384' };
+
+  it('run: the child sees the variables over this process environment, which it keeps', () => {
+    stray();
+    const script =
+      'process.stdout.write(JSON.stringify([process.env.CPG_TEST_COMPOSE_PORT, ' +
+      'process.env.CPG_89H_AMBIENT, typeof process.env.PATH]))';
+    expect(defaultDeps.run(process.execPath, ['-e', script], ENV)).toMatchObject({
+      code: 0,
+      stdout: '["6384","kept","string"]',
+    });
+  });
+
+  it('runInherit: the same, seen through the exit status', () => {
+    stray();
+    const script =
+      "process.exit(process.env.CPG_TEST_COMPOSE_PORT === '6384' && " +
+      "process.env.CPG_89H_AMBIENT === 'kept' && typeof process.env.PATH === 'string' ? 0 : 3)";
+    expect(defaultDeps.runInherit(process.execPath, ['-e', script], ENV)).toBe(0);
   });
 });
