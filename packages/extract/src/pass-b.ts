@@ -377,14 +377,18 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   ordinal counted per scope in pre-order exactly as a CALL's (decision 92), a count of its own
    *   (an IMPORT and a CALL of one region each start at 0);
    * - a NodeElement, tier `structural`, range the statement's, no nameRange, properties
-   *   `{ source_text: sourceText, imported_names: importedNames, alias?, is_type_only, status:
-   *   'ready' }` (alias only when the ImportInfo has one), `is_type_only` true when `typeOnly` is or
+   *   `{ source_text: sourceText, imported_names: importedNames, bound_names, bound_imports, alias?,
+   *   is_type_only, status: 'ready' }` (alias only when the ImportInfo has one), `is_type_only` true when `typeOnly` is or
    *   when one of `adapter.typeCheckingBlocks(request.root)` (asked once per file) holds the
    *   statement: `block.startIndex <= node.startIndex` and `node.endIndex <= block.endIndex`
    *   (controller decision 152); and `is_main_only: true` when one of `adapter.mainBlocks(request.root)`
    *   (asked once per file) holds the statement by the same test (controller decision 164b), absent
    *   otherwise; and `import_fallback: true` after it when one of its bindings is a fallback (below),
    *   absent otherwise (controller decision 166);
+   * - bound_names and bound_imports (controller decision 270, C-EXTRACT I26): entry k is binding k's
+   *   `binding.local`, and its `binding.imported` or `''` for a whole-module binding, in
+   *   `info.bindings` order, which is the ref sites' order below (`<IMPORT id>#k`); both are written
+   *   on every IMPORT, `[]` with no binding;
    * - then a DECLARES edge to it from its lexical container: the region's METHOD for a METHOD body,
    *   else the MODULE or TYPE_DECL that Pass A visited the statement in (a compound statement is not
    *   a scope, so an import in a class-level `if` is the class's);
@@ -418,6 +422,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       properties: {
         source_text: info.sourceText,
         imported_names: info.importedNames,
+        bound_names: info.bindings.map((entry) => entry.binding.local),
+        bound_imports: info.bindings.map((entry) => entry.binding.imported ?? ''),
         ...(info.alias !== undefined ? { alias: info.alias } : {}),
         is_type_only: info.typeOnly || inTypeChecking(node),
         ...(inMain(node) ? { is_main_only: true } : {}),

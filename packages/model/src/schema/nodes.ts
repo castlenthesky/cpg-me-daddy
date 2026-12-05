@@ -425,6 +425,20 @@ export const NODE_LABELS = [
     properties: ownedBy('code', [
       { name: 'source_text', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       { name: 'imported_names', type: 'string[]', cardinality: 'list', golden: 'include', doc: '' },
+      {
+        name: 'bound_names',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: "Controller decision 270 (C-EXTRACT I26): one entry per import ref site, entry k for the site <IMPORT id>#k: the name that site binds in the importing module (its importBinding.local), for every site, a whole-module binding's too (`import os.path` binds os, `import numpy as np` np, TypeScript `* as ns` ns, the import-equals form `import x = require ...` x); `*` for a star; for a TypeScript re-export, which binds no name in the file's own scope (decision 205), the name the file exports. Empty when the IMPORT has no site. The resolve pass's resolution_status, resolution_reason and target_module have entry k for the same site (C-RESOLVE INV-28).",
+      },
+      {
+        name: 'bound_imports',
+        type: 'string[]',
+        cardinality: 'list',
+        golden: 'include',
+        doc: 'Controller decision 270 (C-EXTRACT I26): entry k for the site <IMPORT id>#k, the name that site imports as the target module spells it (its importBinding.imported), or the empty string for a whole-module binding (`import m`, `import m as x`, TypeScript `* as ns`, the import-equals form `import x = require ...`, `export * as ns from`). Unlike imported_names, which leaves whole-module bindings out, it is as long as bound_names.',
+      },
       { name: 'alias', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
       {
         name: 'is_type_only',
