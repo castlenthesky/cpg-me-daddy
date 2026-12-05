@@ -12,7 +12,7 @@ import {
   type SymbolDescriptor,
 } from '@cpg/model';
 import type { ElementBuilder } from './builder';
-import type { StatementHook } from './cfg/types';
+import type { FunctionNamesHook, StatementHook } from './cfg/types';
 import type {
   ContainerKind,
   ExtractOutcome,
@@ -198,13 +198,15 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *    what Pass A declared for it (a METHOD's `repeat`: the ordinal its id carries, absent for the
  *    first) and the file's `importFallbacks` answer (`[]` when the adapter has none); it emits CALLs
  *    and IMPORTs (with their edges and ref sites), and with `statements` each walked METHOD's
- *    statement tier, and returns the module-level exported import bindings for `interfaceHash`.
+ *    statement tier, `names` (the grammar's FunctionNames reader) for Pass B's sparse REACHING_DEF rule,
+ *    and returns the module-level exported import bindings for `interfaceHash`.
  */
 export function walkFile(
   request: ExtractRequest,
   adapter: LanguageAdapter,
   builder: ElementBuilder,
   statements?: StatementHook,
+  names?: FunctionNamesHook,
 ): WalkResult {
   const { path, root, revision_id, budget } = request;
   const moduleId = makeNodeId({ form: 'scoped', path, kind: 'MODULE', scope: [MODULE_SCOPE] });
@@ -685,6 +687,7 @@ export function walkFile(
       importFallbacks,
       exportedNames,
       ...(statements !== undefined ? { statements } : {}),
+      ...(names !== undefined ? { names } : {}),
     },
     builder,
   );
