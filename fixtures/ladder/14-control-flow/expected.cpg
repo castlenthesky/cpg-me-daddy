@@ -48,7 +48,9 @@ DEFINES file:main.py:METHOD:h3 -> `main.py`/h3().
 # None: no call names a definition of this file or a builtin.
 
 [cfg]
-# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL.
+# The statement tier (ND-14): each walked METHOD's METHOD_RETURN and statements, CONTAINS, CFG, HAS_CALL,
+# then (sprint L3, CPG layers phase 3) its CDG edges, derived by the sprint's independent CPython ast
+# oracle, never by the extractor.
 METHOD_RETURN file:main.py:METHOD_RETURN:h1 range=1:0-15:12
 CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h1:0 control_structure_type=TRY range=2:4-14:15
 STATEMENT file:main.py:STATEMENT:h1:0 statement_type=assignment range=3:8-3:16
@@ -102,6 +104,18 @@ CFG file:main.py:RETURN:h1:1 -> file:main.py:METHOD_RETURN:h1 kind=next
 HAS_CALL file:main.py:STATEMENT:h1:0 -> file:main.py:CALL:h1:0
 HAS_CALL file:main.py:STATEMENT:h1:1 -> file:main.py:CALL:h1:1
 HAS_CALL file:main.py:STATEMENT:h1:4 -> file:main.py:CALL:h1:2
+CDG file:main.py:STATEMENT:h1:0 -> file:main.py:CONTROL_STRUCTURE:h1:1
+CDG file:main.py:STATEMENT:h1:0 -> file:main.py:CONTROL_STRUCTURE:h1:2
+CDG file:main.py:CONTROL_STRUCTURE:h1:1 -> file:main.py:RETURN:h1:0
+CDG file:main.py:CONTROL_STRUCTURE:h1:1 -> file:main.py:CONTROL_STRUCTURE:h1:2
+CDG file:main.py:CONTROL_STRUCTURE:h1:1 -> file:main.py:STATEMENT:h1:3
+CDG file:main.py:CONTROL_STRUCTURE:h1:1 -> file:main.py:RETURN:h1:1
+CDG file:main.py:RETURN:h1:0 -> file:main.py:CONTROL_STRUCTURE:h1:2
+CDG file:main.py:CONTROL_STRUCTURE:h1:2 -> file:main.py:STATEMENT:h1:1
+CDG file:main.py:CONTROL_STRUCTURE:h1:2 -> file:main.py:CONTROL_STRUCTURE:h1:4
+CDG file:main.py:CONTROL_STRUCTURE:h1:2 -> file:main.py:STATEMENT:h1:2
+CDG file:main.py:CONTROL_STRUCTURE:h1:2 -> file:main.py:RETURN:h1:1
+CDG file:main.py:STATEMENT:h1:1 -> file:main.py:CONTROL_STRUCTURE:h1:3
 METHOD_RETURN file:main.py:METHOD_RETURN:h2 range=18:0-33:16
 STATEMENT file:main.py:STATEMENT:h2:0 statement_type=assignment range=19:4-19:13
 CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h2:0 control_structure_type=FOR range=20:4-32:18
@@ -149,6 +163,19 @@ CFG file:main.py:CONTROL_STRUCTURE:h2:7 -> file:main.py:RETURN:h2:0 kind=next
 CFG file:main.py:CONTROL_STRUCTURE:h2:0 -> file:main.py:STATEMENT:h2:3 kind=false
 CFG file:main.py:STATEMENT:h2:3 -> file:main.py:RETURN:h2:0 kind=next
 CFG file:main.py:RETURN:h2:0 -> file:main.py:METHOD_RETURN:h2 kind=next
+CDG file:main.py:CONTROL_STRUCTURE:h2:0 -> file:main.py:CONTROL_STRUCTURE:h2:1
+CDG file:main.py:CONTROL_STRUCTURE:h2:0 -> file:main.py:STATEMENT:h2:3
+CDG file:main.py:CONTROL_STRUCTURE:h2:1 -> file:main.py:CONTROL_STRUCTURE:h2:0
+CDG file:main.py:CONTROL_STRUCTURE:h2:1 -> file:main.py:CONTROL_STRUCTURE:h2:2
+CDG file:main.py:CONTROL_STRUCTURE:h2:1 -> file:main.py:CONTROL_STRUCTURE:h2:3
+CDG file:main.py:CONTROL_STRUCTURE:h2:1 -> file:main.py:CONTROL_STRUCTURE:h2:6
+CDG file:main.py:CONTROL_STRUCTURE:h2:3 -> file:main.py:STATEMENT:h2:1
+CDG file:main.py:CONTROL_STRUCTURE:h2:3 -> file:main.py:CONTROL_STRUCTURE:h2:4
+CDG file:main.py:CONTROL_STRUCTURE:h2:3 -> file:main.py:STATEMENT:h2:2
+CDG file:main.py:CONTROL_STRUCTURE:h2:4 -> file:main.py:CONTROL_STRUCTURE:h2:3
+CDG file:main.py:CONTROL_STRUCTURE:h2:4 -> file:main.py:CONTROL_STRUCTURE:h2:5
+CDG file:main.py:CONTROL_STRUCTURE:h2:6 -> file:main.py:CONTROL_STRUCTURE:h2:0
+CDG file:main.py:CONTROL_STRUCTURE:h2:6 -> file:main.py:CONTROL_STRUCTURE:h2:7
 METHOD_RETURN file:main.py:METHOD_RETURN:h3 range=36:0-48:16
 CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h3:0 control_structure_type=TRY range=37:4-48:16
 CONTROL_STRUCTURE file:main.py:CONTROL_STRUCTURE:h3:1 control_structure_type=MATCH range=38:8-46:26
@@ -202,3 +229,19 @@ CFG file:main.py:RETURN:h3:1 -> file:main.py:METHOD_RETURN:h3 kind=next
 HAS_CALL file:main.py:CONTROL_STRUCTURE:h3:1 -> file:main.py:CALL:h3:0
 HAS_CALL file:main.py:STATEMENT:h3:0 -> file:main.py:CALL:h3:1
 HAS_CALL file:main.py:STATEMENT:h3:2 -> file:main.py:CALL:h3:2
+CDG file:main.py:CONTROL_STRUCTURE:h3:1 -> file:main.py:CONTROL_STRUCTURE:h3:2
+CDG file:main.py:CONTROL_STRUCTURE:h3:1 -> file:main.py:CONTROL_STRUCTURE:h3:6
+CDG file:main.py:CONTROL_STRUCTURE:h3:2 -> file:main.py:STATEMENT:h3:0
+CDG file:main.py:CONTROL_STRUCTURE:h3:2 -> file:main.py:CONTROL_STRUCTURE:h3:3
+CDG file:main.py:CONTROL_STRUCTURE:h3:2 -> file:main.py:CONTROL_STRUCTURE:h3:6
+CDG file:main.py:STATEMENT:h3:0 -> file:main.py:CONTROL_STRUCTURE:h3:6
+CDG file:main.py:CONTROL_STRUCTURE:h3:3 -> file:main.py:RETURN:h3:0
+CDG file:main.py:CONTROL_STRUCTURE:h3:3 -> file:main.py:CONTROL_STRUCTURE:h3:4
+CDG file:main.py:CONTROL_STRUCTURE:h3:3 -> file:main.py:CONTROL_STRUCTURE:h3:6
+CDG file:main.py:CONTROL_STRUCTURE:h3:4 -> file:main.py:STATEMENT:h3:1
+CDG file:main.py:CONTROL_STRUCTURE:h3:4 -> file:main.py:CONTROL_STRUCTURE:h3:5
+CDG file:main.py:CONTROL_STRUCTURE:h3:4 -> file:main.py:CONTROL_STRUCTURE:h3:6
+CDG file:main.py:CONTROL_STRUCTURE:h3:5 -> file:main.py:STATEMENT:h3:2
+CDG file:main.py:CONTROL_STRUCTURE:h3:5 -> file:main.py:CONTROL_STRUCTURE:h3:6
+CDG file:main.py:STATEMENT:h3:2 -> file:main.py:CONTROL_STRUCTURE:h3:6
+CDG file:main.py:CONTROL_STRUCTURE:h3:6 -> file:main.py:RETURN:h3:1

@@ -2,7 +2,7 @@
 // BMO-159). Written after the implementation of sprint L1 (its sabotage: a TypeScript row with
 // Python's reason, or another phase's, survived typescript.test.ts, whose table pins state and
 // tracking id only). L2c (decision 231): Python emits its 4 labels and CFG, CONTAINS and HAS_CALL
-// (python.test.ts pins the node types); CDG waits for phase 3. TypeScript's 8 rows wait for phase 5.
+// (python.test.ts pins the node types); L3 (phase 3) adds CDG. TypeScript's 8 rows wait for phase 5.
 // DOMINATE and POST_DOMINATE are computed, never stored (owner decision 229a): no adapter has a row.
 import { describe, expect, it } from 'vitest';
 import type { CoverageManifest, Disposition } from './contract';
@@ -35,7 +35,7 @@ const later = (reason: string): Disposition => ({
 });
 
 describe("the statement tier's coverage rows (decisions 220, 221, 231)", () => {
-  it('Python: emits the tier (L2c); CDG in CPG layers phase 3', () => {
+  it('Python: emits the whole tier (L2c; CDG from L3, CPG layers phase 3)', () => {
     const rows = rowsOf(pythonAdapter.coverage());
     expect(Object.fromEntries(Object.entries(rows).map(([key, d]) => [key, d?.state]))).toEqual({
       STATEMENT: 'emits',
@@ -45,9 +45,9 @@ describe("the statement tier's coverage rows (decisions 220, 221, 231)", () => {
       CFG: 'emits',
       CONTAINS: 'emits',
       HAS_CALL: 'emits',
-      CDG: 'declared-not-emitted',
+      CDG: 'emits',
     });
-    expect(rows.CDG).toEqual(later('statement tier: Python CDG in CPG layers phase 3'));
+    expect(rows.CDG).toEqual(rows.CFG);
   });
 
   it.each([

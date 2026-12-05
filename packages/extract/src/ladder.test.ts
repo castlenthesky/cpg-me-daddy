@@ -27,6 +27,7 @@
 // L2c (BMO-159, decision 231): the [cfg] section is code tier too. Precision and the whole-tier checks
 // cover it; recall of every [cfg] line of a .py file (each walked METHOD's statement tier, rungs 02-09,
 // 14 and both Python fixtures); no statement-tier element from a .ts or .tsx file (phase 5's).
+// L3 (CPG layers phase 3): CDG joins the tier; rung 14 holds 41 CDG lines, from the sprint's ast oracle.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -220,6 +221,7 @@ const CFG_HEADS = new Set([
   'CONTAINS',
   'CFG',
   'HAS_CALL',
+  'CDG',
 ]);
 
 /** A statement-tier line of a .py file (L2c). */
@@ -461,10 +463,11 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
     expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
     // Counted in the expected files' [cfg] sections (hand-derived): rungs 02, 03, 05 and 09 hold one
-    // METHOD's pass (6 lines each); 04 and 08 17 each; 06 and 07 13 each; 14 153 (the three L2b hand
+    // METHOD's pass (6 lines each); 04 and 08 17 each; 06 and 07 13 each; 14 194 (the three L2b hand
     // checks: 3 METHOD_RETURN, 12 STATEMENT, 21 CONTROL_STRUCTURE, 5 RETURN, 41 CONTAINS, 65 CFG,
-    // 6 HAS_CALL); the Pass A fixture 39 (six walked METHODs, greet.inner not walked); the Pass B
-    // fixture 53 (five walked METHODs; later's lambda call has no HAS_CALL).
+    // 6 HAS_CALL, and L3's 41 CDG: h1 12, h2 13, h3 16); the Pass A fixture 39 (six walked METHODs,
+    // greet.inner not walked); the Pass B fixture 53 (five walked METHODs; later's lambda call has no
+    // HAS_CALL). No other rung's METHOD branches, so only 14 holds CDG.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -480,8 +483,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'pass-a',
         'pass-b',
       ].map(count),
-    ).toEqual([6, 6, 17, 6, 13, 13, 17, 6, 153, 39, 53]);
-    expect(wanted.length).toBe(329);
+    ).toEqual([6, 6, 17, 6, 13, 13, 17, 6, 194, 39, 53]);
+    expect(wanted.length).toBe(370);
     expect(new Set(wanted.map(({ w }) => w.head))).toEqual(CFG_HEADS);
   });
 

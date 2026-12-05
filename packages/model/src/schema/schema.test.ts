@@ -107,10 +107,12 @@ describe('v1 schema shape', () => {
 // 220 admits the statement tier (4 labels, 6 edge types, 3 enums, wider REACHING_DEF endpoints).
 // Version 6 (L2c, controller decision 242): the extractor writes the tier, and DOMINATE and
 // POST_DOMINATE leave the edge types (owner decision 229a), so a graph written at 5 is rebuilt.
-describe('schema version 6 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 6 and assembles the registry', () => {
+// Version 7 (L3, CPG layers phase 3): the extractor writes CDG, so a graph written at 6 (none) is
+// rebuilt, never mixed (decision 242's rule).
+describe('schema version 7 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 7 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 6,
+      version: 7,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,

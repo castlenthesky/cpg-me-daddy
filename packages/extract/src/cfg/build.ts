@@ -8,6 +8,7 @@ import type {
   CfgKind,
   CfgNode,
   ControlStructureType,
+  ExpandedCfg,
   Header,
   MethodCfg,
   StatementHook,
@@ -371,6 +372,39 @@ export function buildMethodCfg(body: SyntaxNode, hook: StatementHook): MethodCfg
   if (failed) return undefined;
   link(out, 1);
   return arrange(nodes, edges);
+}
+
+/**
+ * SEAT (L3): `cfg` (buildMethodCfg's answer for this `body` and `hook`) with each finally body copied
+ * once per way in (L1 design note §2): the graph the CDG is computed on (cdg.ts).
+ *
+ * When `cfg` holds no FINALLY: `{ origin: [0, 1, ..., cfg.nodes.length - 1], edges: cfg.edges }`.
+ *
+ * Otherwise the body is built again by buildMethodCfg's rules, changed only at a try with `final`:
+ * instead of one FINALLY and one finally body, one copy of both per way that enters it (exception,
+ * return, break, continue, as buildMethodCfg records each, and normal: the try's normal out), made when
+ * that way first enters. A copy is entered only by its own way's pairs, and its finally body's out goes
+ * only to its own way's targets: the outer `raise` targets for exception, `ret` for return, `brk` for
+ * break, `cont` for continue, and the try's out for normal. A FINALLY no way enters gets one copy with
+ * no exit, as stored. A finally body inside a finally body is copied within each copy. Every other
+ * node, edge and rule is buildMethodCfg's.
+ *
+ * `origin[i]` is the index in `cfg.nodes` of the node expanded node i copies, matched by its label, its
+ * type (a STATEMENT's or CONTROL_STRUCTURE's) and its header node's start and end offsets: `[0]` the
+ * METHOD, `[1]` the METHOD_RETURN. Projecting each expanded edge onto `origin` (kind kept) gives
+ * exactly `cfg.edges`, and every node of `cfg` has at least one copy. Expanded nodes are in build
+ * order, not sorted; `edges` one per (from, to, kind), in no promised order. `undefined` when the body
+ * cannot be built or a copy matches no node of `cfg` (neither happens for the body and hook that built
+ * `cfg`).
+ */
+export function expandFinally(
+  body: SyntaxNode,
+  hook: StatementHook,
+  cfg: MethodCfg,
+): ExpandedCfg | undefined {
+  throw new Error(
+    `SEAT (L3): expandFinally of ${body.type} (${String(cfg.nodes.length)} nodes, hook ${typeof hook})`,
+  );
 }
 
 /** `[0]` METHOD, `[1]` METHOD_RETURN, then header starts; edges by from, to, then CFG_KIND. */
