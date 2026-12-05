@@ -858,8 +858,8 @@ milestones:
     gate:
       machine:
         - "each phase's tier agrees with an independent CFG builder (Python's ast in a separate script, the L1 spike) over the stdlib corpus and yggdrasil"
-        - "index time and peak memory on yggdrasil at most +50% with every layer on; a save within 2 s; the work in the engine worker; a breach stops the loop for the owner"
-        - "tiers.cfg: false gives the version-4 graph byte for byte"
+        - "index time and peak memory on yggdrasil at most +50% with every layer on (+75% for index time, CLI peak and FalkorDB server memory since owner decisions 229 (c) and 262; ND-14 reopen_when, controller decision 289); a save within 2 s; the work in the engine worker; a breach stops the loop for the owner"
+        - "tiers.cfg: false gives the version-4 graph byte for byte (from schema version 10, decision 281: the tiers-on graph minus the tier, apart from a PARAM's REACHING_DEF into a CALL; 02-decisions ND-14's L4b.2 amendment)"
         - "statement ids hold under ND-14's operation table: inserting lines above, reformatting, moving a function or adding a docstring changes none"
       human: "The owner sees unreachable code and use-before-assignment findings from `cpg analyze` on yggdrasil, and one function's control flow in the inspector"
     rollback_to: "tiers.cfg: false (the version-4 graph content); schema version 5 stays"
@@ -880,7 +880,7 @@ milestones:
       - id: U11.4
         name: Python statement-level data flow
         stories:
-          - { id: U11.4.1, title: "REACHING_DEF over the CFG", epic: E-SCHEMA, acceptance: ["gen/kill per variable, edge-sensitive; global, nonlocal, closures and del never invent a flow", "the sparse MEMBER/PARAM -> CALL edges stay; stop-list 205's false edges are gone"], decisions: [ND-14] }
+          - { id: U11.4.1, title: "REACHING_DEF over the CFG", epic: E-SCHEMA, acceptance: ["gen/kill per variable, edge-sensitive; global, nonlocal, closures and del never invent a flow", "the sparse MEMBER/PARAM -> CALL edges stay; stop-list 205's false edges are gone", "L4b.1 (decisions 274-282): the analysis in cfg/dataflow.ts, equal to an independent CPython oracle; L4b.2 (decisions 281, 282, 286, 287, 288; schema version 10): the edges written for every METHOD with a tier, equal to the oracle per function on yggdrasil and the stdlib sample, and the sparse rule made conservative by CPython scoping (it may miss a flow and never invents one; 06-measurements M-CFG-budget l4b2)"], decisions: [ND-14] }
       - id: U11.5
         name: TypeScript control and data flow
         stories:

@@ -217,7 +217,12 @@ export const EDGE_TYPES = [
       'definition reaches a CALL that uses the binding (e.g. as an argument). Inside a body with a ' +
       'statement tier (ND-14): every definition (PARAM, STATEMENT, CONTROL_STRUCTURE, IMPORT, RETURN) ' +
       'reaches each statement-tier node that reads it and each CALL taking it as a bare argument, ' +
-      'computed on the CFG with each finally copied per way in. No expression-tier hops.',
+      'computed on the CFG with each finally copied per way in. No expression-tier hops. Version 10 ' +
+      '(L4b.2, decision 281): outside a statement tier the sparse form is conservative, by CPython ' +
+      'scoping: a parameter reaches a CALL only if the function never rebinds it, a name a lambda, ' +
+      'comprehension or type-parameter list binds or a global the function writes gets no edge, and a ' +
+      'sole generator argument is no bare name. It may miss flows and never invents one, except a ' +
+      "never-rebound parameter's edge to a CALL that no path reaches.",
   },
   {
     type: 'SOURCE_FILE',
