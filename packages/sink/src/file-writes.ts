@@ -486,7 +486,10 @@ function planEdges(
  * replace-file:
  * - `revision_id` equal to the record's AND resolve output equal to the stored one is `applied:
  *   false`, `notApplied: { reason: 'revision-unchanged', revision_id }`; the record's seq still
- *   becomes `seq`. Checked after stale-seq. An op whose revision is unchanged but whose resolve
+ *   becomes `seq`. Checked after stale-seq. It also needs the stored FILE to be as the write would
+ *   leave it (C-STORE INV-26): status `'error'` exactly when the op is an error replace-file, and an
+ *   error_reason equal to the op's FILE row's (absent on both sides counts as equal; a non-error
+ *   op's is absent). An op whose revision is unchanged but whose resolve
  *   output differs is written like any other (controller decision 138, amending C-STORE F-1). The
  *   resolve output is the resolve edges and the resolution carrier (decisions 148, 155). The resolve
  *   edges are the edges of type CALLS, IMPORTS and INHERITS_FROM: on the stored side every edge of
@@ -513,7 +516,15 @@ function planEdges(
  *   (DIRECTORY, COMMUNITY, META_DATA) is OWNERSHIP_VIOLATION (INV-10).
  * - Merges prune null and undefined first and never remove a property (INV-11).
  * - The statement: delete the file-owned subgraph, create and merge the rows, then set the FILE's
- *   `status` to `'ready'` and its `version` to the prior version + 1 (1 when it had none).
+ *   `status` to `'ready'` and its `version` to the prior version + 1 (1 when it had none), and
+ *   remove its `error_reason` whatever the FILE row names (the one exception to INV-11).
+ * - An ERROR replace-file (C-STORE INV-26, decisions 258, 259) is one whose FILE row names status
+ *   `'error'`. Its rows must be that FILE row alone, naming only status and error_reason (a string
+ *   or absent), and its edges none, else WRITE_SHAPE_VIOLATION, thrown where the other row checks
+ *   throw. Applied, the statement deletes the file-owned subgraph and sweeps as above, then sets the
+ *   FILE's `status` to `'error'`, its `error_reason` to the row's (removed when the row names none)
+ *   and its `version` as above, and removes the FILE's other code-owned properties (interface_hash,
+ *   indexed_at, loc). Receipt and record as for any replace-file.
  * - Edges. An unknown type is WRITE_SHAPE_VIOLATION; an overlay type is OWNERSHIP_VIOLATION
  *   (INV-10). Each endpoint must be a node of that label and key after the rows are
  *   written (else WRITE_SHAPE_VIOLATION, dangling) and must be a row of this op, an identity node,

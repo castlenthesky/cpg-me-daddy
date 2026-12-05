@@ -689,8 +689,13 @@ export function toCodeDelta(
  *    (C-WATCH INV-26): the nodes carry the change's `revision_id` even when the bytes changed after
  *    the session's digest, and the batch that change brings rewrites them. Each extracted file is
  *    collected in plan order (not written yet). A read that rejects is a failure
- *    `{ code: 'read-failed', message: the rejection's message }`; a failure writes nothing more for
- *    that file (its FILE row is written; the code tier it held stays held).
+ *    `{ code: 'read-failed', message: the rejection's message }`. A failure (decisions 258, 259)
+ *    writes, before the next planned file is read, `errorFileOp(path, change.revision_id,
+ *    deps.nextWriteSeq(), errorReason(code, message))`, held as the change's replace op with no
+ *    ids; the file is then CODELESS for the batch: for the resolve pass it is as a deleted file is
+ *    (dropped from the pass's files, its HeldFile before the batch in `before`, and enough on its
+ *    own to run the pass), and after the batch it is forgotten from the held files and the held
+ *    reads. Its code delta removes what HeldCode held (none when it held nothing).
  * 4b. Configuration (sprint 87 part 1, controller decision 214 (f)), from a copy of the held
  *    configuration texts (`IndexRun.configTexts` at the start): for each change in order, every
  *    held path equal to, or under, a deleted change's `path` or a moved change's `fromPath` is

@@ -256,6 +256,20 @@ const B_EDGES: readonly EdgeRow[] = [
 ];
 const writeB = (seq: number): WriteOp => replace('pkg/b.py', seq, REV_B, B_ROWS, B_EDGES);
 
+// Controller decisions 258, 259 (C-STORE INV-26): the error replace-file, its FILE row alone.
+const errorRow = (path: string, reason?: string): NodeRow =>
+  codeHalf(path, { status: 'error', ...(reason !== undefined && { error_reason: reason }) });
+const errorA = (seq: number, reason?: string): WriteOp =>
+  replace('a.py', seq, REV_A, [errorRow('a.py', reason)]);
+/** a.py's FILE as TREE writes it: the filesystem half. */
+const A_FS = {
+  path: 'a.py',
+  name: 'a.py',
+  language: 'python',
+  content_hash: REV_A,
+  revision_id: REV_A,
+};
+
 // Controller decision 200 (sprint 83): b.py with a whole resolve output (decisions 138, 148, 155):
 // the CALLS and IMPORTS edges into a.py's f, and the IMPORT's resolution carrier (one entry per
 // bound name, '' for a name whose answer wrote an edge).
@@ -1987,6 +2001,126 @@ export function verifyGraphStoreContract(
       );
       expect((await stateOf('pkg/b.py'))?.seq).toBe(4);
       expect(await stateOf('pkg/c.py')).toBeUndefined();
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+      expect(store.auditLog()).toEqual(audit);
+    });
+
+    // ── controller decisions 257, 258, 259 (sprint 89p): C-STORE INV-26 ──
+
+    const fileData = async (path: string): Promise<unknown> =>
+      (await h.readAll()).nodes.find((n) => n.id === makeNodeId({ form: 'file', path: wp(path) }))
+        ?.data;
+
+    it('an error replace-file over a ready FILE at its own revision: the code goes, the FILE says why and keeps nothing derived from code (INV-26)', async () => {
+      await seed();
+      // a.py's resolve output is empty both sides, at the same revision: only the status differs.
+      const receipt = await store.write(errorA(2, 'runtime-unavailable: no addon'));
+      expect(receipt).toMatchObject({
+        applied: true,
+        statementCount: 1,
+        nodesDeleted: 3,
+        removedSymbolIds: [S_A],
+      });
+      expect((await store.readFile(wp('a.py'))).nodes.map((n) => n.label)).toEqual(['FILE']);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        status: 'error',
+        error_reason: 'runtime-unavailable: no addon',
+        version: 2,
+      });
+      expect(await stateOf('a.py')).toEqual({
+        file: 'a.py',
+        seq: 2,
+        revision_id: REV_A,
+        nodeCount: 0,
+      });
+      // b.py's CALLS still reaches S_F, so S_F stays (INV-25); b.py is untouched.
+      expect((await store.readFile(wp('pkg/b.py'))).nodes).toHaveLength(3);
+      expect((await h.readNode('SYMBOL', S_F))?.['fqn']).toBe(S_F);
+    });
+
+    it('a good replace-file at the revision an error FILE holds is written: ready, no error_reason, the code back (INV-26, decision 258.2)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      await store.write(errorA(2, 'runtime-unavailable: no addon'));
+      expect((await store.write(writeA(3))).applied).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'ready',
+        version: 3,
+      });
+      expect((await store.readFile(wp('a.py'))).nodes.map((n) => n.label).toSorted(order)).toEqual([
+        'FILE',
+        'METHOD',
+        'MODULE',
+      ]);
+    });
+
+    it('an error replace-file again: the same reason is revision-unchanged, another reason or none is written (INV-26)', async () => {
+      await store.write(TREE);
+      expect((await store.write(errorA(1, 'r1'))).applied).toBe(true);
+      expectNotApplied(await store.write(errorA(2, 'r1')), {
+        reason: 'revision-unchanged',
+        revision_id: REV_A,
+      });
+      expect((await stateOf('a.py'))?.seq).toBe(2);
+      expect((await store.write(errorA(3, 'r2'))).applied).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        status: 'error',
+        error_reason: 'r2',
+        version: 2,
+      });
+      expect((await store.write(errorA(4))).applied).toBe(true);
+      expect(await fileData('a.py')).toEqual({ ...A_FS, status: 'error', version: 3 });
+      expectNotApplied(await store.write(errorA(5)), {
+        reason: 'revision-unchanged',
+        revision_id: REV_A,
+      });
+    });
+
+    it('any other replace-file leaves status ready and no error_reason, whatever its FILE row names (INV-26, the INV-11 exception)', async () => {
+      await store.write(TREE);
+      await store.write(errorA(1, 'r1'));
+      const row = codeHalf('a.py', {
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'stale',
+        error_reason: 'stray',
+      });
+      expect(
+        (await store.write(replace('a.py', 2, REV_A2, [...aCode(REV_A2), row], A_EDGES))).applied,
+      ).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'ready',
+        version: 2,
+      });
+    });
+
+    it('an error replace-file carries its FILE row alone, naming status and a string error_reason: anything else is refused and changes nothing (INV-26)', async () => {
+      await seed();
+      const before = ordered(await h.readAll());
+      const audit = store.auditLog();
+      const refused = [
+        replace('a.py', 2, REV_A2, [errorRow('a.py', 'x'), moduleRow(A_MOD, 'a.py', REV_A2, 'a')]),
+        replace('a.py', 2, REV_A2, [errorRow('a.py', 'x')], [alias(S_F, S_A)]),
+        replace('a.py', 2, REV_A2, [
+          codeHalf('a.py', { status: 'error', error_reason: 'x', loc: 3 }),
+        ]),
+        replace('a.py', 2, REV_A2, [codeHalf('a.py', { status: 'error', error_reason: 7 })]),
+      ];
+      const codes: string[] = [];
+      for (const op of refused) {
+        // oxlint-disable-next-line no-await-in-loop -- each refusal on the same graph
+        codes.push(await rejection(store.write(op)));
+      }
+      expect(codes).toEqual(Array.from({ length: 4 }, () => 'WRITE_SHAPE_VIOLATION'));
+      expect((await stateOf('a.py'))?.seq).toBe(1);
       expect(ordered(await h.readAll())).toStrictEqual(before);
       expect(store.auditLog()).toEqual(audit);
     });

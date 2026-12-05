@@ -61,6 +61,13 @@ function replace(nodes: readonly NodeRow[], edges: readonly EdgeRow[] = []): Rep
   return { kind: 'replace-file', file: FILE, seq: 7, revision_id: 'r1', nodes, edges };
 }
 
+/** A FILE row naming only `properties` (decision 258's error rows among them). */
+const fileOnly = (properties: Record<string, unknown>): NodeRow => ({
+  label: 'FILE',
+  key: FILE,
+  properties,
+});
+
 function only(op: WriteOp, planner = createCypherPlanner()): CypherStatement {
   const { statements } = planner.plan(op);
   expect(statements).toHaveLength(1);
@@ -361,14 +368,59 @@ describe('plan(replace-file): one statement', () => {
     };
     const stmt = only(replace([fileRow]));
     expect(stmt.cypher).toContain(
-      `${SWEEP} ${REPLACE_GUARD}${SWEPT} SET f += $fileProps, f.status = $status, ` +
-        'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ',
+      `${SWEEP} ${REPLACE_GUARD}${SWEPT} SET f += $fileProps, f.status = $status, `,
+    );
+    expect(stmt.cypher).toContain(
+      'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ',
     );
     expect(stmt.cypher).toMatch(STATEMENT_RETURN);
     expect(stmt.params['fileProps']).toEqual({ interface_hash: 'h1', loc: 12 });
     expect(stmt.params['status']).toBe('ready');
     expect(stmt.params['seq']).toBe(7);
     expect(stmt.params['revision_id']).toBe('r1');
+  });
+
+  // Controller decisions 258, 259 (C-STORE INV-26). The store behaviour is the GraphStore contract
+  // suite's (FalkorStore on the 6381 harness); these pin only what the planner decides at plan time.
+  it('FILE: any other replace-file names no error_reason, even when its row does (INV-26)', () => {
+    const fileRow = fileOnly({ loc: 2, status: 'stale', error_reason: 'stray' });
+    const stmt = only(replace([fileRow]));
+    expect([stmt.params['fileProps'], stmt.params['status'], stmt.params['error_reason']]).toEqual([
+      { loc: 2 },
+      'ready',
+      null,
+    ]);
+  });
+
+  it('FILE: an error replace-file names status error and its reason, and no row property besides (INV-26)', () => {
+    const stmt = only(replace([fileOnly({ status: 'error', error_reason: 'no-tree: x' })]));
+    expect([stmt.params['fileProps'], stmt.params['status'], stmt.params['error_reason']]).toEqual([
+      {},
+      'error',
+      'no-tree: x',
+    ]);
+    const bare = only(replace([fileOnly({ status: 'error' })]));
+    expect([bare.params['status'], bare.params['error_reason']]).toEqual(['error', null]);
+  });
+
+  it('an error replace-file with another row, an edge or another FILE property is WRITE_SHAPE_VIOLATION at plan time (INV-26)', () => {
+    const planner = createCypherPlanner();
+    const err = fileOnly({ status: 'error', error_reason: 'x' });
+    expect([
+      codeOf(() => planner.plan(replace([err, row('METHOD', M1)]))),
+      codeOf(() => planner.plan(replace([row('METHOD', M1), err]))),
+      codeOf(() =>
+        planner.plan(replace([err], [edge('ALIAS_OF', 'SYMBOL', 's1', 'SYMBOL', 's2')])),
+      ),
+      codeOf(() => planner.plan(replace([fileOnly({ status: 'error', loc: 1 })]))),
+      codeOf(() => planner.plan(replace([fileOnly({ status: 'error', error_reason: 7 })]))),
+    ]).toEqual([
+      'WRITE_SHAPE_VIOLATION',
+      'WRITE_SHAPE_VIOLATION',
+      'WRITE_SHAPE_VIOLATION',
+      'WRITE_SHAPE_VIOLATION',
+      'WRITE_SHAPE_VIOLATION',
+    ]);
   });
 
   it('INV-25: the sweep follows every write clause; its symbols are the SYMBOL rows in row order', () => {

@@ -2704,7 +2704,8 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     expect(file?.data?.['revision_id']).toBe(sha256(v2));
   });
 
-  it('a file gone before its read: its FILE is written, no replace-file, and one read-failed warning per watch', async () => {
+  // Decision 258.4 (sprint 89p): a failed file's FILE is written with status error and why.
+  it('a file gone before its read: its FILE says error and why, and one read-failed warning per watch', async () => {
     const root = await tree({ 'a.ts': 'a' });
     const host = recorder({
       id: 'host',
@@ -2718,8 +2719,14 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     const skip = run.memory.ops.length;
     await writeFile(join(root, 'n.py'), '# n = 1\n');
     const first = await batchAfter(run, 1, raw(root, 'created', 'n.py', 5001));
-    expect(opKinds(after(run.memory, skip))).toEqual(['merge-filesystem']);
+    expect(opKinds(after(run.memory, skip))).toEqual(['merge-filesystem', 'replace-file n.py']);
+    // n.py held no code, so its error replace-file sends no code delta
     expect(first.deltas.map((d) => [d.file, d.producer])).toEqual([['n.py', 'filesystem']]);
+    const n = (await run.memory.store.readAll()).nodes.find((x) => x.id === fileId('n.py'));
+    expect([
+      n?.data?.['status'],
+      String(n?.data?.['error_reason']).startsWith('read-failed: '),
+    ]).toEqual(['error', true]);
     const warnings = (): string[] =>
       run.events.flatMap((e) => (e.kind === 'warning' ? [e.message] : []));
     expect(warnings()).toEqual([
@@ -2738,7 +2745,7 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     expect(opKinds(after(run.memory, skip2))).toEqual(['merge-filesystem']);
   });
 
-  it('a failure group the index reported is not said again, a new group is; the FILE tier is written, with no code delta', async () => {
+  it('a failure group the index reported is not said again, a new group is; the FILE says error, with no code delta', async () => {
     const root = await tree({ 'a.py': '# a = 1\n' });
     const empty = await mkdtemp(join(tmpdir(), 'cpg-no-addon-'));
     roots.push(empty);
@@ -2760,7 +2767,7 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     const skip = run.memory.ops.length;
     await writeFile(join(root, 'b.py'), '# b = 1\n');
     const batch = await batchAfter(run, 1, raw(root, 'created', 'b.py', 5001));
-    expect(opKinds(after(run.memory, skip))).toEqual(['merge-filesystem']);
+    expect(opKinds(after(run.memory, skip))).toEqual(['merge-filesystem', 'replace-file b.py']);
     expect(batch.deltas.map((d) => d.producer)).toEqual(['filesystem']);
     expect(kinds(run.events)).toEqual(['ready', 'batch']);
     await writeFile(join(root, 'c.py'), '# c = 1\n');
@@ -2998,9 +3005,9 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     expect(batch?.write).toEqual(sums(memory, 5));
   });
 
-  // Round two (review 8): a failing save of a held file keeps what it held, and the batch's other
-  // files are still written.
-  it('a held file whose save fails keeps its code; the files after it in the batch are written', async () => {
+  // Round two (review 8): the batch's other files are still written. Decision 258.4 (sprint 89p,
+  // superseding "keeps what it held"): the failed held file loses its code and its FILE says why.
+  it('a held file whose save fails loses its code and says why; the files after it in the batch are written', async () => {
     const root = await tree({ 'a.py': '# a = 1\n', 'b.py': '# b = 1\n' });
     let failing = false;
     const run = await start(root, {
@@ -3028,16 +3035,31 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
       raw(root, 'changed', 'a.py', 5001),
       raw(root, 'changed', 'b.py', 5002),
     );
-    expect(opKinds(after(run.memory, skip))).toEqual(['merge-filesystem', 'replace-file b.py']);
-    expect(codeRemovals(saved)).toEqual([['b.py', [mod('b.py')]]]);
+    expect(opKinds(after(run.memory, skip))).toEqual([
+      'merge-filesystem',
+      'replace-file a.py',
+      'replace-file b.py',
+    ]);
+    expect(codeRemovals(saved)).toEqual([
+      ['a.py', [mod('a.py')]],
+      ['b.py', [mod('b.py')]],
+    ]);
     expect(run.events.flatMap((e) => (e.kind === 'warning' ? [e.message] : []))).toEqual([
       'code tier: 1 python file at the FILE tier only (no-tree): a.py: planted',
     ]);
-    const module = (await run.memory.store.readAll()).nodes.find((n) => n.id === mod('a.py'));
-    expect(module?.data?.['revision_id']).toBe(sha256('# a = 1\n'));
+    const nodes = (await run.memory.store.readAll()).nodes;
+    expect(nodes.find((n) => n.id === mod('a.py'))).toBeUndefined();
+    expect(nodes.find((n) => n.id === fileId('a.py'))?.data).toMatchObject({
+      revision_id: sha256('# a = 2\n'),
+      status: 'error',
+      error_reason: 'no-tree: planted',
+    });
+    // a.py holds no code now, so its delete writes no delete-file and sends no code delta
     await rm(join(root, 'a.py'));
+    const skip2 = run.memory.ops.length;
     const deleted = await batchAfter(run, 2, raw(root, 'deleted', 'a.py', 5100));
-    expect(codeRemovals(deleted)).toEqual([['a.py', [mod('a.py')]]]);
+    expect(codeRemovals(deleted)).toEqual([]);
+    expect(opKinds(after(run.memory, skip2))).toEqual(['merge-filesystem']);
   });
 
   // Round two (review 7): a file extracted with no MODULE is written and said after the failures; its
@@ -3071,7 +3093,12 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
       raw(root, 'created', 'bare.py', 5001),
       raw(root, 'created', 'gone.py', 5002),
     );
-    expect(opKinds(after(run.memory, skip))).toEqual(['merge-filesystem', 'replace-file bare.py']);
+    // gone.py's error replace-file is written when its read fails, before bare.py's (decision 258)
+    expect(opKinds(after(run.memory, skip))).toEqual([
+      'merge-filesystem',
+      'replace-file gone.py',
+      'replace-file bare.py',
+    ]);
     expect([batch.deltas.map((d) => [d.seq, d.producer]), batch.graphSeq]).toEqual([
       [
         [1, 'filesystem'],

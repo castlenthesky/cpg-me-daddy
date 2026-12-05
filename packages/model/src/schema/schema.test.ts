@@ -329,10 +329,29 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
       revision_id: 'filesystem',
       interface_hash: 'code',
       status: 'code',
+      error_reason: 'code',
       version: 'code',
       indexed_at: 'code',
       loc: 'code',
     });
+  });
+
+  // Decisions 257, 258 (sprint 89p): why a FILE has no code. Optional (CPG_SCHEMA.version bumps only
+  // for a required property), code-owned, compared in goldens, with no enum.
+  test('FILE.error_reason: an optional code-owned string after status, in goldens (decision 258)', () => {
+    const properties = nodeSpec('FILE')?.properties ?? [];
+    const at = properties.findIndex((p) => p.name === 'error_reason');
+    expect([properties[at - 1]?.name, properties[at]]).toEqual([
+      'status',
+      expect.objectContaining({
+        name: 'error_reason',
+        type: 'string',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        owner: 'code',
+      }),
+    ]);
+    expect(properties[at]).not.toHaveProperty('enumValues');
   });
 
   test('DIRECTORY is entirely filesystem-owned', () => {

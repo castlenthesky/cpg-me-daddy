@@ -422,6 +422,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * req.config.root)`; the pass is given it (`ResolvePassOptions.tsProject`), and its
    * `tsProjectWarnings` follow the code tier's failure warnings, before any resolve-pass warning.
    * `IndexRun.configTexts` is `configTexts` (empty for an interrupted run).
+   *
+   * A covered file the code tier did not extract (decisions 258, 259; C-PARSE, C-STORE INV-26): in
+   * its place among the replace-files (walk order), `errorFileOp(path, revision_id, seq,
+   * errorReason(code, message))` with the next write seq, written as the others are (dry run
+   * included) and counted in nodesWritten and edgesWritten from its receipt. Its report entry has 0
+   * nodes and 0 edges; applied, it holds no code (heldCode drops it); it is never a held file.
    */
   async function runIndex(
     req: IndexRequest,

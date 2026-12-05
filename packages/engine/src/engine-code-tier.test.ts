@@ -89,6 +89,8 @@ function engineOn(sink: MemoryStore, deps: EngineDeps = {}, runtimeDir?: string)
     { ...deps, memoryStore: sink },
   );
 }
+/** cpg doctor's parser remedy (decision 199c), which a load failure names (decision 258). */
+const REMEDY = 'reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only';
 /** The host's native addon file (BMO-154 unit 2). */
 const ADDON = NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '';
 
@@ -510,13 +512,33 @@ describe('EngineConfig.runtimeDir (stop-list 192)', () => {
 describe('a code tier failure is a warning, never fatal (decision 100)', () => {
   // Sprint 84 (U6b.1a): d.ts is in the code tier too, so it is its own failure group (one warning
   // per language and code, in the order each first failed: decision 101, round two).
-  it('a runtimeDir without the addon: FILE tier only, one warning per language for its files', async () => {
+  // Decisions 257, 258 (sprint 89p): each FILE is written with status error and why; no code.
+  it('a runtimeDir without the addon: every FILE says error and why, one warning per language with the remedy', async () => {
     const empty = await tmp();
     const root = await tree({ 'a.py': 'a', 'b/c.py': 'c', 'd.ts': 'd' });
     const r = recorded();
     const report = await indexWith(engineOn(r.sink, {}, empty), root);
-    expect(kinds(r.writes)).toEqual(['merge-filesystem']);
+    expect(kinds(r.writes)).toEqual([
+      'merge-filesystem',
+      'replace-file a.py',
+      'replace-file b/c.py',
+      'replace-file d.ts',
+    ]);
     expect(report.files.map((f) => f.nodes + f.edges)).toEqual([0, 0, 0]);
+    const payload = await payloadOf(r.memory);
+    expect(payload.nodes.filter((n) => n.type !== 'DIRECTORY' && n.type !== 'FILE')).toEqual([]);
+    const files = payload.nodes.filter((n) => n.type === 'FILE').map((n) => n.data ?? {});
+    expect(files.map((d) => [d['path'], d['status'], d['version']])).toEqual([
+      ['a.py', 'error', 1],
+      ['b/c.py', 'error', 1],
+      ['d.ts', 'error', 1],
+    ]);
+    for (const d of files) {
+      expect(String(d['error_reason'])).toMatch(/^runtime-unavailable: /);
+      expect(String(d['error_reason'])).toContain(join(empty, ADDON));
+      expect(String(d['error_reason']).endsWith(`; remedy: ${REMEDY}`)).toBe(true);
+    }
+    expect(report.warnings.map((w) => w.endsWith(`; remedy: ${REMEDY}`))).toEqual([true, true]);
     expect(report.warnings).toHaveLength(2);
     expect(report.warnings[0]).toMatch(
       /^code tier: 2 python files at the FILE tier only \(runtime-unavailable\): a\.py: /,
@@ -537,6 +559,7 @@ describe('a code tier failure is a warning, never fatal (decision 100)', () => {
     expect(report.warnings[0]).toMatch(
       /^code tier: 1 python file at the FILE tier only \(runtime-unavailable\): a\.py: .*absolute/,
     );
+    expect(report.warnings[0]?.endsWith(`; remedy: ${REMEDY}`)).toBe(true);
   });
 
   // BMO-154 unit 2 (decision 180a): grammars are compiled in, so the front door's grammarDir (cpg
@@ -555,7 +578,8 @@ describe('a code tier failure is a warning, never fatal (decision 100)', () => {
     ]);
   });
 
-  it('one file failing extract does not stop the others; a failed file keeps the code it had', async () => {
+  // Decision 258.4 (superseding decision 100's "keeps the code it had"): a failed file loses its code.
+  it('one file failing extract does not stop the others; the failed file loses the code it had and says why', async () => {
     const root = await tree({ 'a.py': 'a = 1\n', 'b.py': 'b = 1\n' });
     const r = recorded();
     await indexWith(engineOn(r.sink), root);
@@ -573,7 +597,11 @@ describe('a code tier failure is a warning, never fatal (decision 100)', () => {
     const before = r.writes.length;
     const report = await indexWith(engine, root);
 
-    expect(kinds(r.writes.slice(before))).toEqual(['merge-filesystem', 'replace-file a.py']);
+    expect(kinds(r.writes.slice(before))).toEqual([
+      'merge-filesystem',
+      'replace-file a.py',
+      'replace-file b.py',
+    ]);
     expect(report.warnings).toEqual([
       'code tier: 1 python file at the FILE tier only (internal): b.py: b broke',
     ]);
@@ -581,11 +609,26 @@ describe('a code tier failure is a warning, never fatal (decision 100)', () => {
       ['a.py', 2],
       ['b.py', 0],
     ]);
-    // b.py keeps its MODULE and its MEMBER (U6a.2-3) at the old revision, and revision-reconciliation
-    // says so (BMO-43): two stale nodes, one file
-    expect(await nodeData(r.memory, mod('b.py'))).toMatchObject({ revision_id: sha256('b = 1\n') });
+    // b.py's MODULE and MEMBER are gone; its FILE is at the new bytes, says why and holds nothing
+    // derived from code (C-STORE INV-26), so nothing is stale.
+    expect(await filesOwning(r.memory)).toEqual(['a.py']);
+    expect(await nodeData(r.memory, 'file:b.py')).toEqual({
+      path: 'b.py',
+      name: 'b.py',
+      language: 'python',
+      content_hash: sha256('b = 2\n'),
+      revision_id: sha256('b = 2\n'),
+      status: 'error',
+      error_reason: 'internal: b broke',
+      version: 2,
+    });
     const stale = check(await verifyWith(engine, root), 'revision-reconciliation');
-    expect([stale?.state, stale?.observed, stale?.localisedTo]).toEqual(['fail', 2, ['b.py']]);
+    expect([stale?.state, stale?.observed]).toEqual(['pass', 0]);
+    // The extractor works again on the same bytes: the FILE is ready and the code is back.
+    await indexWith(engineOn(r.sink), root);
+    expect(await filesOwning(r.memory)).toEqual(['a.py', 'b.py']);
+    expect(await nodeData(r.memory, 'file:b.py')).toMatchObject({ status: 'ready', version: 3 });
+    expect(await nodeData(r.memory, 'file:b.py')).not.toHaveProperty('error_reason');
   });
 });
 

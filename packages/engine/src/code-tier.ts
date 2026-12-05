@@ -7,6 +7,7 @@
 
 import type { ExtractedFile, ExtractOutcome, Extractor } from '@cpg/extract';
 import type { LanguageRegistry, ParseService, ParseServiceOptions } from '@cpg/parse';
+import { NATIVE_ADDONS } from '@cpg/parse';
 import type { WorkspacePath } from '@cpg/model';
 import type { EdgeRow, WriteOp } from '@cpg/store';
 import type { WalkedFile } from './walker/walker';
@@ -65,7 +66,10 @@ export function attachSourceFile(op: ReplaceFileOp): {
   };
 }
 
-/** One file the code tier could not write (decision 100: the FILE tier only, and a warning). */
+/**
+ * One file the code tier could not write (decision 100: a warning; decision 258: its FILE is written
+ * with status error, through errorFileOp).
+ */
 export interface CodeTierFailure {
   readonly path: WorkspacePath;
   readonly language: string;
@@ -87,8 +91,9 @@ interface FailureGroup {
  * (language, code) group of `failures` whose key is not yet in `reported`, in the order each group
  * first fails, `code tier: <n> <language> file<s> at the FILE tier only (<code>): <first path>:
  * <first message>` (`file` when n is 1, else `files`; the first path and message are that group's
- * first failure). Adds each warned group's key to `reported`, so a group is said once per set. The
- * key is opaque to callers: they keep the set, never build one.
+ * first failure). A group whose code `isParserLoadFailure` accepts ends with `; remedy:
+ * <PARSER_REMEDY>` (decision 258.3). Adds each warned group's key to `reported`, so a group is said
+ * once per set. The key is opaque to callers: they keep the set, never build one.
  */
 export function failureWarnings(
   failures: readonly CodeTierFailure[],
@@ -226,4 +231,47 @@ export function createCodeTier(options: CodeTierOptions): CodeTier {
       }
     },
   };
+}
+
+/**
+ * cpg doctor's parser remedy (decision 199c), and the remedy a load failure's warning and
+ * error_reason name (decision 258): reinstall cpg, naming the platforms its native parser ships for
+ * (NATIVE_ADDONS' keys, joined with ' and ').
+ */
+export const PARSER_REMEDY = `reinstall cpg: its native parser ships for ${Object.keys(NATIVE_ADDONS).join(' and ')} only`;
+
+/**
+ * Whether `code` says the parser itself could not load (decision 258.3): exactly
+ * runtime-unavailable, grammar-unavailable, grammar-rejected, abi-unreadable and abi-out-of-range.
+ * Every other code is false: a per-file ParseErrorCode (no-tree, unsupported-language, disposed), an
+ * extractor's code, `truncated`, `internal` and the watch's `read-failed`.
+ */
+export function isParserLoadFailure(_code: string): boolean {
+  // SEAT
+  throw new Error('SEAT: isParserLoadFailure (decision 258)');
+}
+
+/**
+ * The error_reason of a covered file the code tier did not extract (decision 258): `<code>:
+ * <message>`, followed by `; remedy: <PARSER_REMEDY>` when `isParserLoadFailure(code)`.
+ */
+export function errorReason(_code: string, _message: string): string {
+  // SEAT
+  throw new Error('SEAT: errorReason (decision 258)');
+}
+
+/**
+ * The error replace-file for a covered file the code tier did not extract (decisions 258, 259;
+ * C-STORE INV-26): `{ kind: 'replace-file', file, seq, revision_id, nodes: [{ label: 'FILE', key:
+ * file, properties: { status: 'error', error_reason } }], edges: [] }`, fresh arrays and objects on
+ * every call. The store removes the file's code and the FILE's other code-owned properties.
+ */
+export function errorFileOp(
+  _file: WorkspacePath,
+  _revision_id: string,
+  _seq: number,
+  _error_reason: string,
+): ReplaceFileOp {
+  // SEAT
+  throw new Error('SEAT: errorFileOp (decision 258)');
 }

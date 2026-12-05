@@ -533,7 +533,9 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  * - replace-file: EXACTLY one statement (INV-3, decision 200): the outcome head (`REPLACE_OUTCOME`,
  *   reading the FILE, comparing the resolve output via `RESOLVE_OUTPUT_SAME` when code_seq < $seq
  *   and code_revision_id = $revision_id, deciding no-file | stale-seq | revision-unchanged |
- *   applied, and advancing code_seq on revision-unchanged), then inside `APPLY` (only when
+ *   applied, and advancing code_seq on revision-unchanged; revision-unchanged also needs the stored
+ *   FILE's status to be 'error' exactly when the op is an error replace-file and its error_reason to
+ *   equal the row's, absent equal to absent: C-STORE INV-26), then inside `APPLY` (only when
  *   applied): the seq guard (FILE exists, code_seq < $seq), the SYMBOLs the file's `:CPG` nodes
  *   reach (`_touched`, read before the file scope deletes their edges), planScopeDelete's
  *   file-scope delete and its aggregate barrier (`_touched` rides `collect(DISTINCT _touched)` so a
@@ -546,7 +548,9 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   decision 196; binding the op's SYMBOL keys in row order; linear greatest fixpoint via transient
  *   anchor and algo.BFS, never DETACH), the guard again carrying `removedSymbolIds`,
  *   `sweepScaffoldNodes` and `sweepScaffoldEdges`, then the FILE: code-owned row properties, status
- *   'ready', `version = coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, closed
+ *   'ready' and error_reason removed (C-STORE INV-26: for an error replace-file, status 'error',
+ *   error_reason the row's or removed, and interface_hash, indexed_at and loc removed), `version =
+ *   coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, closed
  *   by `TALLY` and `OUTCOME_RETURN` so the statement always returns ONE row: outcome, storedSeq,
  *   written (1 only when applied), removedSymbolIds, sweepScaffoldNodes and sweepScaffoldEdges. A
  *   missing edge endpoint fails the statement (see edgeClause). Rows (nodes + edges) above
@@ -581,7 +585,9 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   DIRECTORY/META_DATA rows, HAS_ENTRY edges, a foreign file-owned row, a FILE row naming another
  *   file or a filesystem-owned property, or an edge endpoint that is not this op's row, an identity
  *   node or this file's FILE -> OWNERSHIP_VIOLATION (INV-12, L-03); duplicate rows, identity key
- *   mismatch, undeclared endpoints, bad path/seq -> WRITE_SHAPE_VIOLATION.
+ *   mismatch, undeclared endpoints, bad path/seq, and an error replace-file (its FILE row names
+ *   status 'error') with another row, an edge, or a FILE row property besides status and
+ *   error_reason -> WRITE_SHAPE_VIOLATION (C-STORE INV-26).
  * - Every value is a parameter (INV-9); labels/types come from the schema spec, never the row.
  *   No DETACH DELETE (INV-5); only planScopeDelete writes DELETE (INV-6). Every statement carries
  *   timeoutMs and readOnly false. The op is never mutated.
