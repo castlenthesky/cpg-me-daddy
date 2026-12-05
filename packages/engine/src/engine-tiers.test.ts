@@ -48,9 +48,9 @@ interface Line {
 
 /** The whole graph as canonical JSON lines, nodes then edges, each sorted; each marked tier or not. */
 function linesOf(payload: GraphPayload): Line[] {
-  const tierIds = new Set(
-    payload.nodes.filter((n) => TIER_LABELS.includes(n.type ?? '')).map((n) => n.id),
-  );
+  // Decision 288: a REACHING_DEF is the tier's when an endpoint is a node a METHOD CONTAINS (a
+  // STATEMENT, CONTROL_STRUCTURE or RETURN, or a body import's IMPORT): the model ladder test's rule.
+  const tierIds = new Set(payload.edges.filter((e) => e.type === 'CONTAINS').map((e) => e.target));
   const nodes = payload.nodes.map((n) => ({
     text: JSON.stringify(canon({ n })),
     tier: TIER_LABELS.includes(n.type ?? ''),

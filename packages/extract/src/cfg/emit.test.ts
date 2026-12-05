@@ -445,7 +445,8 @@ describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)'
     // L4b.2 (ND-14 as amended by decision 281 Q-B): a REACHING_DEF with a tier endpoint is the tier's.
     // by and n are parameters the bodies never rebind, each reaching its call on every path, so the
     // sparse rule's PARAM edges with the tier off are exactly the analysis's PARAM edges into a CALL.
-    const tierIds = new Set(on.nodes.filter((n) => TIER_LABELS.has(n.label)).map((n) => n.id));
+    // Decision 288: an endpoint a METHOD CONTAINS (the model ladder test's rule).
+    const tierIds = new Set(on.edges.filter((e) => e.type === 'CONTAINS').map((e) => e.to.key));
     const edges = on.edges.filter(
       (e) =>
         !TIER_EDGES.has(e.type) &&
