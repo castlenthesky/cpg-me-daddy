@@ -143,14 +143,20 @@ describe('ci.yml', () => {
     expect(falkordb.ports).toHaveLength(2);
     expect(falkordb.ports[0]).toMatch(/^127\.0\.0\.1:\$\{CPG_TEST_COMPOSE_PORT:\?[^}]+\}:6379$/);
     expect(falkordb.ports[1]).toMatch(/^127\.0\.0\.1:\$\{CPG_TEST_COMPOSE_UI_PORT:\?[^}]+\}:3000$/);
-    // Every variable the file reads outside its comments, and how: the three required (`:?`, no
-    // default), FalkorDB's tuning with defaults. CPG_TEST_FALKORDB_PORT is not among them.
+    // Every variable the file reads outside its comments, in any form ($X, ${X}, ${X-d}, ${X:-d},
+    // ${X?e}, ${X:?e}; `$$` is a literal dollar), and how: the three required (`:?`, no default),
+    // FalkorDB's tuning with defaults. CPG_TEST_FALKORDB_PORT is not among them (round two, both
+    // reviews: the first draft saw only the `:?` and `:-` forms).
     const code = text
       .split('\n')
       .filter((line) => !line.trim().startsWith('#'))
       .join('\n');
-    const reads = new Set([...code.matchAll(/\$\{(\w+)(:[?-])/g)].map((m) => `${m[1]}${m[2]}`));
-    expect([...reads].toSorted()).toEqual([
+    const reads = new Set(
+      [...code.replaceAll('$$', '').matchAll(/\$(?:\{(\w+)([^}]*)\}|(\w+))/g)].map((m) =>
+        m[3] === undefined ? `${m[1]}${/^:?[?-]?/.exec(m[2])[0]}` : m[3],
+      ),
+    );
+    expect([...reads].toSorted((a, b) => (a < b ? -1 : 1))).toEqual([
       'CPG_TEST_COMPOSE_PORT:?',
       'CPG_TEST_COMPOSE_PROJECT:?',
       'CPG_TEST_COMPOSE_UI_PORT:?',

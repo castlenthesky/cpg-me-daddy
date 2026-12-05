@@ -47,6 +47,13 @@ const HARNESS_NONCE_KEY = 'cpg:harness:instance';
 const HARNESS_RECORD_FILE = 'node_modules/.cache/cpg/falkordb-test.json';
 /** The variable that picks the harness port (tools/lib/harness-ports.mjs reads the same one). */
 const HARNESS_PORT_ENV = 'CPG_TEST_FALKORDB_PORT';
+// Sprint 89h: every message about harness port <port> names its compose project <project>
+// (cpg-test for 6381, cpg-test-<port> for the others, as tools/lib/harness-ports.mjs names them)
+// and ends with its remedy, exactly:
+//   Start the harness with `bun run db:test:up` (compose project <project> on 127.0.0.1:<port>;
+//   CPG_TEST_FALKORDB_PORT picks the port, unset is 6381) and stop any other server holding <port>.
+//   Never point the harness at a database you care about.
+// (one line, single spaces). SEAT (sprint 89h): the remedy is still 6381's for every port.
 const QUERY_TIMEOUT_MS = 30_000;
 const PROBE_TIMEOUT_MS = 1_000;
 /** The owner's FalkorDB. */
@@ -295,7 +302,8 @@ function harnessDownReason(root: string): string | undefined {
  * one recorded for that port; else false: there is no record for that port (no connection is
  * attempted then), the port is closed, or the nonce differs. The probe dials that port. When
  * `env[HARNESS_REQUIRED_ENV]` is '1' it throws instead of answering false, with the reason and the
- * remedy, so a suite in the CI falkordb job fails where it would skip. Synchronous (a short child
+ * remedy (`CPG_TEST_FALKORDB_REQUIRED=1 and <project> is not usable: <reason>.` then a newline, two
+ * spaces and the port's remedy), so a suite in the CI falkordb job fails where it would skip. Synchronous (a short child
  * process does the GET), so a suite can `describe.skipIf(!available)` without top-level await,
  * which this CommonJS-typed package's tests cannot use.
  * SEAT (sprint 89h): the port is always 6381 yet, and `env` only says whether the harness is required.

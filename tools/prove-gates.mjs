@@ -627,8 +627,11 @@ const CASES = [
           renameSync(record, aside);
           held = true;
         }
+        // Round two (sprint 89h, both reviews): the plant is 6381's record, so no ambient
+        // CPG_TEST_FALKORDB_PORT may send the suites to another port's instance or record.
+        const { CPG_TEST_FALKORDB_PORT: _ambient, ...env } = PLAIN_ENV;
         const r = sh(ROOT, 'bun', ['run', '--silent', 'test:falkordb'], {
-          env: { ...PLAIN_ENV, CPG_TEST_FALKORDB_REQUIRED: '1' },
+          env: { ...env, CPG_TEST_FALKORDB_REQUIRED: '1' },
         });
         const problem = verdict(r, this);
         if (problem) throw new Error(problem);

@@ -232,7 +232,7 @@ export function instanceRecord({ nonce, target, containerId, image, startedAt })
  * added on top of process.env for that one command (a spec's composeEnv).
  * SEAT (sprint 89h): `env` is not passed to the child yet.
  */
-const defaultDeps = {
+export const defaultDeps = {
   /** @param {string} cmd @param {readonly string[]} args @param {Record<string, string>} [_env] */
   run(cmd, args, _env = {}) {
     const r = spawnSync(cmd, args, { encoding: 'utf8' });

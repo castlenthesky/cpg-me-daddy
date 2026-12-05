@@ -9,13 +9,14 @@
 // every compose call; expected values from the brief and tools/lib/harness-ports.mjs's table.
 
 import { createServer } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { main, parseArgs, RECORD_FILES, specFor } from './falkordb-instance.mjs';
 import {
   assertSpec,
   bringUpComposeInstance,
   ComposeInstanceError,
   composeArgs,
+  defaultDeps,
   encodeCommand,
   FORBIDDEN_PORT,
   instanceRecord,
@@ -657,5 +658,38 @@ describe('the harness port (sprint 89h)', () => {
     expect(f.calls).toEqual([
       ['docker', 'compose', '-f', '/repo/docker/falkordb.dev.yml', '-p', 'cpg-dev', 'down'],
     ]);
+  });
+});
+
+/** A stray compose variable already exported, and an ambient one the child must keep. */
+function stray() {
+  vi.stubEnv('CPG_TEST_COMPOSE_PORT', '6379');
+  vi.stubEnv('CPG_89H_AMBIENT', 'kept');
+}
+
+// Round two (both reviews): the real child processes, which every other test fakes. A compose call
+// needs this process's environment (PATH, HOME, DOCKER_HOST) with the spec's variables on top, and
+// those variables must win over a stray one already exported; for down as for up.
+describe('defaultDeps: the compose variables reach the real child', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const ENV = { CPG_TEST_COMPOSE_PORT: '6384' };
+
+  it('run: the child sees the variables over this process environment, which it keeps', () => {
+    stray();
+    const script =
+      'process.stdout.write(JSON.stringify([process.env.CPG_TEST_COMPOSE_PORT, ' +
+      'process.env.CPG_89H_AMBIENT, typeof process.env.PATH]))';
+    expect(defaultDeps.run(process.execPath, ['-e', script], ENV)).toMatchObject({
+      code: 0,
+      stdout: '["6384","kept","string"]',
+    });
+  });
+
+  it('runInherit: the same, seen through the exit status', () => {
+    stray();
+    const script =
+      "process.exit(process.env.CPG_TEST_COMPOSE_PORT === '6384' && " +
+      "process.env.CPG_89H_AMBIENT === 'kept' && typeof process.env.PATH === 'string' ? 0 : 3)";
+    expect(defaultDeps.runInherit(process.execPath, ['-e', script], ENV)).toBe(0);
   });
 });
