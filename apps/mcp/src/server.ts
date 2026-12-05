@@ -5,9 +5,11 @@ import { McpServer } from '@modelcontextprotocol/server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { graphStatus } from './answers';
+import { callersOf, calleesOf } from './callers';
 import { fileOutline } from './outline';
 import { waitForReady } from './ready';
 import { errorEnvelope } from './envelope';
+import { SCHEMA_URI, schemaText } from './schema';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
 import { DECLARATION_KINDS, findSymbol } from './symbols';
@@ -50,6 +52,28 @@ export const TOOLS = [
     }),
   },
   {
+    name: 'callers_of',
+    title: 'Callers of',
+    description:
+      "Who calls a declaration: the call sites the graph resolves to it, a call through a re-export included, each with the declaration it sits in. target is a declaration id (from find_symbol or file_outline) or an exact fqn, an external one included. After them come the call sites the resolver could not answer (unresolved or dynamic, with the reason) whose callee name is the target's name, marked attributed false: they are not callers the graph knows, and are listed so that what the answer may miss is visible. A target the graph holds nothing for gives target null and no rows. Results are paged: to continue, pass the cursor back with the same target.",
+    inputSchema: z.object({
+      target: z.string().min(1).max(4096),
+      limit: z.number().int().min(1).max(200).optional(),
+      cursor: z.string().min(1).optional(),
+    }),
+  },
+  {
+    name: 'callees_of',
+    title: 'Callees of',
+    description:
+      "What a function, method or module body calls: every call site whose enclosing body is the target, in source order, each with the graph's answer. Resolved and ambiguous calls name the declarations they reach, external calls the external fqn (a builtin, say), and unresolved or dynamic calls give their reason instead of a callee. Calls inside a nested function belong to that function. target is a declaration id (from find_symbol or file_outline) or an exact fqn. Results are paged: to continue, pass the cursor back with the same target.",
+    inputSchema: z.object({
+      target: z.string().min(1).max(4096),
+      limit: z.number().int().min(1).max(200).optional(),
+      cursor: z.string().min(1).optional(),
+    }),
+  },
+  {
     name: 'wait_for_ready',
     title: 'Wait for ready',
     description:
@@ -80,6 +104,8 @@ const ANSWERS: Bodies = {
   graph_status: (source) => graphStatus(source),
   find_symbol: findSymbol,
   file_outline: fileOutline,
+  callers_of: callersOf,
+  callees_of: calleesOf,
   wait_for_ready: (source, args) => waitForReady(source, args),
 };
 
@@ -99,7 +125,7 @@ export function toolResult(envelope: Envelope): CallToolResult {
  * A server named `cpg` at `version` with TOOLS registered in order, each with the annotations
  * readOnlyHint true, destructiveHint false, idempotentHint true and openWorldHint false. A handler
  * never throws: a rejection becomes a `read-failed` envelope with the error's message, under the
- * source's state.
+ * source's state. The cpg://schema resource is registered after them; reading it reads no graph.
  */
 // REAL
 export function buildServer(source: GraphSource, version: string): McpServer {
@@ -117,7 +143,7 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       return toolResult(errorEnvelope(state, 'read-failed', messageOf(error)));
     }
   };
-  const [statusTool, findTool, outlineTool, waitTool] = TOOLS;
+  const [statusTool, findTool, outlineTool, callersTool, calleesTool, waitTool] = TOOLS;
   server.registerTool(
     statusTool.name,
     {
@@ -149,6 +175,26 @@ export function buildServer(source: GraphSource, version: string): McpServer {
     (args) => guarded(() => ANSWERS.file_outline(source, args)),
   );
   server.registerTool(
+    callersTool.name,
+    {
+      title: callersTool.title,
+      description: callersTool.description,
+      inputSchema: callersTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.callers_of(source, args)),
+  );
+  server.registerTool(
+    calleesTool.name,
+    {
+      title: calleesTool.title,
+      description: calleesTool.description,
+      inputSchema: calleesTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.callees_of(source, args)),
+  );
+  server.registerTool(
     waitTool.name,
     {
       title: waitTool.title,
@@ -157,6 +203,17 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       annotations: ANNOTATIONS,
     },
     (args) => guarded(() => ANSWERS.wait_for_ready(source, args)),
+  );
+  server.registerResource(
+    'schema',
+    SCHEMA_URI,
+    {
+      title: 'CPG schema',
+      description:
+        'The graph schema as JSON: its version, id rule, node labels and edge types with their properties, indexes and constraints, sorted. It needs no graph and is the same on every host.',
+      mimeType: 'application/json',
+    },
+    (uri) => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: schemaText() }] }),
   );
   return server;
 }

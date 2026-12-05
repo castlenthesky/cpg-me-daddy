@@ -2,6 +2,7 @@
 // adapted from the archive's packages/engine/src/schema/serialize.ts (11-salvage). It needs no graph:
 // it is CPG_SCHEMA, the object the engine writes by, sorted.
 
+import { CPG_SCHEMA } from '@cpg/model';
 import type {
   EdgeTypeSpec,
   NodeLabelSpec,
@@ -21,6 +22,21 @@ export interface SchemaShape {
   readonly constraints: readonly SchemaConstraintSpec[];
 }
 
+function cmp(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function byName(a: { readonly name: string }, b: { readonly name: string }): number {
+  return cmp(a.name, b.name);
+}
+
+function byLabelThenProperties(
+  a: { readonly label: string; readonly properties: readonly string[] },
+  b: { readonly label: string; readonly properties: readonly string[] },
+): number {
+  return cmp(a.label, b.label) || cmp(a.properties.join(','), b.properties.join(','));
+}
+
 /**
  * A new, deterministically ordered copy of `schema` (the input is not changed):
  * `{ version, idRule, nodes, edges, indexes, constraints }`, where
@@ -31,13 +47,27 @@ export interface SchemaShape {
  *   case and the like by the host's locale, and two hosts must give the same bytes.
  * Nothing else of the schema is copied (CPG_SCHEMA's reservedEdges are not admitted names, DQ-09).
  */
-// SEAT
-export function schemaToJson(_schema: SchemaShape): SchemaShape {
-  throw new Error('SEAT: schemaToJson');
+// REAL
+export function schemaToJson(schema: SchemaShape): SchemaShape {
+  return {
+    version: schema.version,
+    idRule: schema.idRule,
+    nodes: schema.nodes
+      .map((n) => ({ ...n, properties: n.properties.toSorted(byName) }))
+      .toSorted((a, b) => cmp(a.label, b.label)),
+    edges: schema.edges
+      .map((e) => ({ ...e, properties: e.properties.toSorted(byName) }))
+      .toSorted((a, b) => cmp(a.type, b.type)),
+    indexes: schema.indexes.toSorted(byLabelThenProperties),
+    constraints: schema.constraints.toSorted(byLabelThenProperties),
+  };
 }
 
+let text: string | undefined;
+
 /** The resource's text: JSON.stringify(schemaToJson(CPG_SCHEMA)), with no indentation. */
-// SEAT
+// REAL
 export function schemaText(): string {
-  throw new Error('SEAT: schemaText');
+  text ??= JSON.stringify(schemaToJson(CPG_SCHEMA));
+  return text;
 }
