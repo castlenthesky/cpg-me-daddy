@@ -638,6 +638,23 @@ const CASES = [
     },
   },
   {
+    // Sprint 89h (owner decision 268): CPG_TEST_FALKORDB_PORT picks the harness port from a closed
+    // list (6381 unset; 6383, 6384, 6385). The plant is the owner's port, 6379: the store's test
+    // support refuses it when it loads, so every integration suite fails before anything is
+    // dialled, naming the variable and its value. A suite that skipped or passed went around the
+    // support: the gate missing. No FalkorDB is dialled and no record is read.
+    name: 'test:falkordb with CPG_TEST_FALKORDB_PORT=6379 refuses every suite at load',
+    expectOutput: /CPG_TEST_FALKORDB_PORT="6379" is not a harness port/,
+    forbidOutput: /\d+ (skipped|passed)/,
+    run() {
+      const r = sh(ROOT, 'bun', ['run', '--silent', 'test:falkordb'], {
+        env: { ...PLAIN_ENV, CPG_TEST_FALKORDB_PORT: '6379' },
+      });
+      const problem = verdict(r, this);
+      if (problem) throw new Error(problem);
+    },
+  },
+  {
     name: 'vitest with an include glob matching no files exits non-zero (passWithNoTests: false)',
     expectOutput: /No test files found/i,
     command: ['bun', 'run', 'vitest', 'run', '--typecheck.enabled=false', 'no-such-dir-probe'],

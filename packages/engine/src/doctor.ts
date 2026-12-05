@@ -86,6 +86,12 @@ async function checkDocker(
   return unavailable('docker', 'docker not found; only store.falkor.mode docker needs it');
 }
 
+/**
+ * store-reachable. Docker mode: unavailable. A port in TEST_HARNESS_PORTS (every harness port,
+ * sprint 89h): fail without a ping, `port <port> is reserved for cpg's test harness`. Otherwise a
+ * PING within min(queryTimeoutMs, PING_TIMEOUT_MS).
+ * SEAT (sprint 89h): only TEST_HARNESS_PORT is treated as the harness yet.
+ */
 async function checkReachable(config: DoctorConfig, probes: DoctorProbes): Promise<DoctorCheck> {
   const { host, port, mode } = config.store;
   if (mode === 'docker') {

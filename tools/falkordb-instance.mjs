@@ -1,9 +1,14 @@
 #!/usr/bin/env node
 // REAL (U5.1.3, harness module): `bun run db:test:up|db:test:down|db:dev:up|db:dev:down`.
 // Usage: node tools/falkordb-instance.mjs <up|down> <test|dev> [--destroy]
-//   test: docker/falkordb.yml, compose project cpg-test, 127.0.0.1:6381, in-memory, nonce key
-//         cpg:harness:instance, record node_modules/.cache/cpg/falkordb-test.json. `down` always
-//         removes the (anonymous) volumes: the harness keeps nothing.
+//   test: docker/falkordb.yml, in-memory, nonce key cpg:harness:instance, on the harness port
+//         CPG_TEST_FALKORDB_PORT picks (tools/lib/harness-ports.mjs; sprint 89h, owner decision
+//         268): unset, 127.0.0.1:6381 as compose project cpg-test with the record
+//         node_modules/.cache/cpg/falkordb-test.json; 6383, 6384 or 6385, its own project
+//         cpg-test-<port>, Browser port and record falkordb-test-<port>.json. Any other value is a
+//         usage error before anything runs. `up` and `down` touch only the selected port's project,
+//         so one lane's down never stops another's instance. `down` always removes the (anonymous)
+//         volumes: the harness keeps nothing.
 //   dev:  docker/falkordb.dev.yml, compose project cpg-dev, 127.0.0.1:6382, AOF+RDB, nonce key
 //         cpg:dev:instance, record node_modules/.cache/cpg/falkordb-dev.json. `down` keeps the
 //         cpg-dev-falkordb-data volume; `down dev --destroy` deletes it and also requires
@@ -22,19 +27,32 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 export const USAGE = 'usage: node tools/falkordb-instance.mjs <up|down> <test|dev> [--destroy]';
 
-/** The instance record path, relative to the repo root. */
+/** The instance record path, relative to the repo root (test: the default port 6381's). */
 export const RECORD_FILES = {
   test: 'node_modules/.cache/cpg/falkordb-test.json',
   dev: 'node_modules/.cache/cpg/falkordb-dev.json',
 };
 
 /**
- * The compose-instance spec of `instance`, with paths resolved under `root`.
+ * The compose-instance spec of `instance`, with paths resolved under `root`. For `test`, `port` is
+ * the harness port (default 6381) and the spec is harnessInstance(port)'s: project, label
+ * `test harness (<project>)`, target 127.0.0.1:<port>, instanceFile <root>/<recordFile>, the
+ * remedies naming <port> (upFailureRemedy: `If that says "port is already allocated", another
+ * container owns <port>. Do NOT assume the` + the rest as today; portMismatchRemedy:
+ * `docker/falkordb.yml must publish 127.0.0.1:<port>:6379 (CPG_TEST_COMPOSE_PORT).`), and
+ * `composeEnv`, the three variables docker/falkordb.yml requires:
+ *   { CPG_TEST_COMPOSE_PROJECT: <project>, CPG_TEST_COMPOSE_PORT: '<port>',
+ *     CPG_TEST_COMPOSE_UI_PORT: '<uiPort>' }
+ * A port that is not a harness port throws (harnessInstance). `dev` ignores `port` and has no
+ * composeEnv.
+ * SEAT (sprint 89h): `port` and composeEnv; the test spec is still 6381's.
  * @param {'test' | 'dev'} instance
  * @param {string} [root]
+ * @param {number} [port]
  */
-export function specFor(instance, root = ROOT) {
-  // REAL
+export function specFor(instance, root = ROOT, port = 6381) {
+  // REAL, except the SEAT above
+  void port;
   if (instance === 'test') {
     return {
       label: 'test harness (cpg-test)',
@@ -94,6 +112,11 @@ export function parseArgs(argv) {
 
 /**
  * Runs the command. Returns the exit code; writes messages to `io.stderr` / through `deps.log`.
+ * For `test` (up and down alike) it first reads CPG_TEST_FALKORDB_PORT from `io.env`
+ * (harnessPortFrom): a refused value writes `falkordb-instance: <error>` and a newline to stderr
+ * and exits 2 with no docker call; otherwise the spec is specFor('test', root, port). `dev` never
+ * reads the variable.
+ * SEAT (sprint 89h): the variable is not read yet; test is always 6381.
  * @param {readonly string[]} argv
  * @param {{ env?: Record<string, string | undefined>, root?: string, deps?: object, stderr?: (s: string) => void }} [io]
  * @returns {Promise<number>}

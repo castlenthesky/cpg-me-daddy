@@ -116,7 +116,7 @@ describe('ci.yml', () => {
     expect(JSON.stringify(job)).not.toContain('6379');
   });
 
-  it('starts the pinned cpg-test image on 127.0.0.1:6381 only, and builds the store before the suites', () => {
+  it('starts the pinned harness image through the tool only (6381 in CI), and builds the store before the suites', () => {
     const pkg = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
     expect(pkg.scripts['db:test:up']).toBe('node tools/falkordb-instance.mjs up test');
     // vitest resolves @cpg/* through each package's dist, so the store and its references build
@@ -128,14 +128,37 @@ describe('ci.yml', () => {
       'node tools/build-native.mjs --if-missing && tsc -b packages/store packages/engine && ' +
         'vitest run --no-file-parallelism .integration.test.ts',
     );
-    const compose = parse(readFileSync(join(REPO, 'docker/falkordb.yml'), 'utf8'));
+    const text = readFileSync(join(REPO, 'docker/falkordb.yml'), 'utf8');
+    const compose = parse(text);
     const { falkordb } = compose.services;
     expect(falkordb.image).toBe('falkordb/falkordb:v4.20.4');
-    // FalkorDB's own port (6379 inside the container) is published on loopback 6381 and nowhere else.
-    expect(falkordb.ports.filter((port) => port.endsWith(':6379'))).toEqual([
-      '127.0.0.1:6381:6379',
+    // Sprint 89h (owner decision 268): the file names no port, project or container of its own.
+    // Three variables that only tools/falkordb-instance.mjs sets, after checking
+    // CPG_TEST_FALKORDB_PORT, are each REQUIRED, so compose itself refuses the file run by hand
+    // with any CPG_TEST_FALKORDB_PORT. The tool's default, the variable unset as in this job,
+    // publishes 127.0.0.1:6381 as cpg-test (tools/falkordb-instance.test.mjs). FalkorDB's own port
+    // (6379 inside the container) and the Browser are published on loopback only.
+    expect(compose.name).toMatch(/^\$\{CPG_TEST_COMPOSE_PROJECT:\?[^}]+\}$/);
+    expect(falkordb.container_name).toMatch(/^\$\{CPG_TEST_COMPOSE_PROJECT:\?[^}]+\}-falkordb$/);
+    expect(falkordb.ports).toHaveLength(2);
+    expect(falkordb.ports[0]).toMatch(/^127\.0\.0\.1:\$\{CPG_TEST_COMPOSE_PORT:\?[^}]+\}:6379$/);
+    expect(falkordb.ports[1]).toMatch(/^127\.0\.0\.1:\$\{CPG_TEST_COMPOSE_UI_PORT:\?[^}]+\}:3000$/);
+    // Every variable the file reads outside its comments, and how: the three required (`:?`, no
+    // default), FalkorDB's tuning with defaults. CPG_TEST_FALKORDB_PORT is not among them.
+    const code = text
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+    const reads = new Set([...code.matchAll(/\$\{(\w+)(:[?-])/g)].map((m) => `${m[1]}${m[2]}`));
+    expect([...reads].toSorted()).toEqual([
+      'CPG_TEST_COMPOSE_PORT:?',
+      'CPG_TEST_COMPOSE_PROJECT:?',
+      'CPG_TEST_COMPOSE_UI_PORT:?',
+      'FALKORDB_ARGS:-',
+      'REDIS_ARGS:-',
     ]);
-    expect(falkordb.ports.every((port) => port.startsWith('127.0.0.1:'))).toBe(true);
+    // CI stays on the default port: nothing in the workflow sets the harness port.
+    expect(JSON.stringify(ci)).not.toContain('CPG_TEST_FALKORDB_PORT');
   });
 
   it('starts the pinned cpg-dev image on 127.0.0.1:6382, and builds what the CLI suite runs (sprint 83)', () => {

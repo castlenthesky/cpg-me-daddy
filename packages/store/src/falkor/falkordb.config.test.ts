@@ -10,6 +10,7 @@ import {
   defineCpgFalkorConfig,
   TEST_HARNESS_GRAPH_PREFIX,
   TEST_HARNESS_PORT,
+  TEST_HARNESS_PORTS,
 } from './falkordb.config';
 import type { CpgStoreConfig } from './types';
 
@@ -92,5 +93,14 @@ describe('constants', () => {
   it('the harness is port 6381 and graph prefix cpg_test_', () => {
     expect(TEST_HARNESS_PORT).toBe(6381);
     expect(TEST_HARNESS_GRAPH_PREFIX).toBe('cpg_test_');
+  });
+
+  // Sprint 89h (owner decision 268): one harness port per lane, the default (CI's) first; never the
+  // owner's 6379 or the cpg-dev endpoint, which openCpgStore must keep opening.
+  it('the harness ports are 6381, 6383, 6384, 6385: never 6379 or the dev endpoint', () => {
+    expect(TEST_HARNESS_PORTS).toEqual([6381, 6383, 6384, 6385]);
+    expect(TEST_HARNESS_PORTS[0]).toBe(TEST_HARNESS_PORT);
+    expect(TEST_HARNESS_PORTS).not.toContain(6379);
+    expect(TEST_HARNESS_PORTS).not.toContain(CPG_DEV_ENDPOINT.port);
   });
 });

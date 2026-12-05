@@ -1,5 +1,5 @@
 // The four-step "prove this is our container" handshake (U5.1.3, harness module), shared by the
-// cpg-test (6381) and cpg-dev (6382) instances. Ported from 27361a3 tools/lib/compose-instance.ts.
+// test harness (6381 by default; 6383, 6384 and 6385 since sprint 89h) and cpg-dev (6382) instances. Ported from 27361a3 tools/lib/compose-instance.ts.
 // Plain node: it speaks RESP over node:net itself (a .mjs tool cannot import the TS FalkorClient)
 // and imports no workspace package.
 //
@@ -14,6 +14,9 @@
 //
 // Each spec field is required; there are no defaults for target, nonceKey or instanceFile, so no
 // instance can inherit another's identity by omission. NEVER targets port 6379 (the owner's).
+// A spec may carry `composeEnv` (sprint 89h): variables every `docker compose` call of that spec
+// gets on top of this process's environment. docker/falkordb.yml requires three of them, so the
+// file cannot be brought up or down except through a spec that names its port.
 
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -195,7 +198,10 @@ const REQUIRED_STRINGS = [
 ];
 
 /**
- * Throws unless `spec` names every required field and a target port other than 6379.
+ * Throws unless `spec` names every required field and a target port other than 6379. `composeEnv`
+ * is optional; when present it must be an object whose every value is a string, else
+ * `compose instance spec: 'composeEnv' must map names to strings`.
+ * SEAT (sprint 89h): composeEnv is not checked yet.
  * @param {any} spec
  */
 export function assertSpec(spec) {
@@ -221,16 +227,20 @@ export function instanceRecord({ nonce, target, containerId, image, startedAt })
   return { nonce, host: target.host, port: target.port, containerId, image, startedAt };
 }
 
-/** The real docker, network, filesystem and clock. */
+/**
+ * The real docker, network, filesystem and clock. `run` and `runInherit` take `env`, variables
+ * added on top of process.env for that one command (a spec's composeEnv).
+ * SEAT (sprint 89h): `env` is not passed to the child yet.
+ */
 const defaultDeps = {
-  /** @param {string} cmd @param {readonly string[]} args */
-  run(cmd, args) {
+  /** @param {string} cmd @param {readonly string[]} args @param {Record<string, string>} [_env] */
+  run(cmd, args, _env = {}) {
     const r = spawnSync(cmd, args, { encoding: 'utf8' });
     if (r.error) throw new Error(`could not run \`${cmd}\`: ${r.error.message}`);
     return { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
   },
   /** `docker compose down` inherits the terminal so its progress shows. */
-  runInherit(cmd, args) {
+  runInherit(cmd, args, _env = {}) {
     return spawnSync(cmd, args, { stdio: 'inherit' }).status ?? 1;
   },
   command: sendRespCommand,
@@ -289,7 +299,9 @@ async function awaitProvenance(spec, nonce, deps) {
 
 /**
  * Brings up `spec.composeFile`'s `spec.service` under project `spec.project`, proves the published
- * port reaches that container, and writes and returns the instance record.
+ * port reaches that container, and writes and returns the instance record. Every `docker compose`
+ * call (up, ps, port) passes `spec.composeEnv` (or `{}`) as deps.run's third argument; the plain
+ * docker calls (inspect, exec, logs) need none. SEAT (sprint 89h): composeEnv is not passed yet.
  *
  *   1. `docker compose -f <file> -p <project> up -d`; a non-zero exit is fatal (upFailureRemedy).
  *      The container must then be running.
@@ -388,9 +400,11 @@ export async function bringUpComposeInstance(spec, overrides = {}) {
 }
 
 /**
- * `docker compose -f <file> -p <project> down` (with `-v` when `destroy`), then removes the
- * instance record so a later run cannot match a nonce from an instance that is gone. Returns the
- * compose exit status.
+ * `docker compose -f <file> -p <project> down` (with `-v` when `destroy`; never
+ * `--remove-orphans`), with `spec.composeEnv` (or `{}`) as deps.runInherit's third argument, then
+ * removes the instance record so a later run cannot match a nonce from an instance that is gone.
+ * Returns the compose exit status. The pinned project is the whole blast radius: another harness
+ * port's project is never named. SEAT (sprint 89h): composeEnv is not passed yet.
  * @param {any} spec
  * @param {{ destroy: boolean }} options
  * @param {Partial<typeof defaultDeps>} [overrides]
