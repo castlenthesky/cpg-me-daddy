@@ -194,7 +194,34 @@ describe('decisions 271, 274 and 275: the forms whose defs precede a later raisi
       steps: ['use:a', '!', 'def:w', '!', 'def:y'],
     },
     {
-      title: 'a class is created before its superclass list runs',
+      title: 'C7: a class base walrus, then a metaclass keyword, then the build call',
+      source: 'def f(B, M):\n    class C((b := B), metaclass=M):\n        pass\n',
+      at: 'STATEMENT/class@1:4',
+      steps: ['!', 'use:B', '!', 'def:b', 'use:M', '!', 'def:C'],
+    },
+    {
+      title:
+        'C7: decorators, defaults, keyword defaults, creation and decorator calls, then the store',
+      source:
+        'def f(d, e, b, c):\n    @d\n    @e\n    def g(p=(x := b), *, q=(y := c)):\n        pass\n',
+      at: 'STATEMENT/def@1:4',
+      steps: [
+        'use:d',
+        '!',
+        'use:e',
+        '!',
+        'use:b',
+        '!',
+        'def:x',
+        'use:c',
+        '!',
+        'def:y',
+        '!',
+        'def:g',
+      ],
+    },
+    {
+      title: 'a class body function is made before its bases; the build call after them',
       source: 'def f():\n    class K((yy := 1)):\n        pass\n',
       at: 'STATEMENT/class@1:4',
       steps: ['!', 'def:yy', '!', 'def:K'],

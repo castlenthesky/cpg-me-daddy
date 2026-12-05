@@ -77,13 +77,16 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  *   `import a.b as c` binds `c`). `import_from_statement`: `raise` (the import), then per name
  *   `raise` and the `def` of its local name; a wildcard binds none.
  * - `function_definition`, `decorated_definition`: each decorator expression in order, then each
- *   parameter default in source order, then `raise` (creating the function and applying any
- *   decorator), then the `def` of the function's name. No `call` event inside them (Pass B makes no CALL there);
- *   annotations and type parameters are not read; the body is the nested function's.
+ *   parameter default in source order, then `raise` (creating the function, then calling the
+ *   decorators innermost first), then the `def` of the function's name. No `call` event inside them
+ *   (Pass B makes no CALL there); annotations and type parameters are not read; the body is the
+ *   nested function's.
  * - `class_definition` (also decorated): each decorator, then `raise` (loading `__build_class__` and
  *   creating the body's function, which CPython does before the superclass list), then each argument
  *   of its superclass list (positional and `*` ones, then keyword and `**` ones, as a call's), with no
- *   `call` event; then `raise` (the class body runs), then the `def` of its name.
+ *   `call` event; then `raise` (the build call: the class body and the metaclass run and the class
+ *   is created there, after every base and keyword), then the store of its name (a `def`; cannot
+ *   raise).
  * - `type_alias_statement`: `raise` (creating the alias; its value is lazy), then the `def` of its name.
  * - `pass`, `break`, `continue`, `global`, `nonlocal` statements, `try_statement`, `finally_clause`:
  *   nothing.
