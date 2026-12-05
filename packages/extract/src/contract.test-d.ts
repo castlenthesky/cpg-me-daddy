@@ -229,6 +229,8 @@ describe('the extractor and its outcomes', () => {
     expectTypeOf<RefSite['boundLocally']>().toEqualTypeOf<true | undefined>();
     // Decision 166 (U6c.2d part F): an import site an `except ImportError` handler makes.
     expectTypeOf<RefSite['importFallback']>().toEqualTypeOf<true | undefined>();
+    // Decision 278 (sprint 89d).
+    expectTypeOf<RefSite['aliased']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<ExtractedFile['symbols']>().toEqualTypeOf<readonly SymbolElement[]>();
   });
 });
@@ -299,6 +301,10 @@ describe('the language adapter', () => {
       true | undefined
     >();
     expectTypeOf<LanguageAdapter['boundLocallyByFirstPart']>().toEqualTypeOf<true | undefined>();
+    // Decision 278 (sprint 89d): Python's dotted-site checker, built once per file.
+    expectTypeOf<LanguageAdapter['dottedFirstPartBound']>().toEqualTypeOf<
+      ((root: SyntaxNode) => (node: SyntaxNode, name: string) => boolean) | undefined
+    >();
     expectTypeOf<FunctionScope>().toEqualTypeOf<{
       readonly bound: readonly string[];
       readonly imported: readonly string[];
@@ -343,6 +349,8 @@ describe('the language adapter', () => {
       readonly nameParts: readonly string[];
       readonly binding: NonNullable<RefSite['importBinding']>;
       readonly exported: boolean;
+      // Decision 278 (sprint 89d): a whole-module import written with `as`.
+      readonly aliased?: true;
     }>();
   });
 

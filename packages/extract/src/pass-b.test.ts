@@ -353,6 +353,8 @@ describe('a CALL node, its IN_SCOPE, its ref sites (I12, I20)', () => {
         scope: 'file:main.py:METHOD:main',
         position: { row: 7, column: 6 },
         nameParts: ['g', 'greet'],
+        // Decision 278 (sprint 89d): g is main's local (`g = Greeter()`), not an import.
+        boundLocally: true,
       },
       { ...recv, kind: 'receiver' },
       { ...recv, kind: 'receiver-type' },
@@ -694,6 +696,8 @@ describe('decorators: a decorated function gets a METHOD and a CALL of kind deco
         // `    @m.setter`: `@` 4, `m` 5, `.` 6, `setter` 7 (I20: the last segment)
         position: { row: 15, column: 7 },
         nameParts: ['m', 'setter'],
+        // Decision 278 (sprint 89d): K's body binds m by its def, not by an import.
+        boundLocally: true,
       },
       { ...recv, kind: 'receiver' },
       { ...recv, kind: 'receiver-type' },

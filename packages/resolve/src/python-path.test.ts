@@ -32,7 +32,10 @@ const OTHER = /^(call|receiver|receiver-type|base) ?(\S*)$/;
  * body (decision 133); otherwise it is at `$root`.
  */
 const IN = /^in (class )?([\w.]+): (.*)$/;
-/** A call spec ending ` !computed` or ` !local` carries the extractor's decision 147 mark. */
+/**
+ * A call spec ending ` !computed` or ` !local` carries the extractor's decision 147 mark; a base
+ * spec ending ` !local` carries decision 278's dotted-site mark.
+ */
 const MARK = /^(.*) !(computed|local)$/;
 /** An import spec ending ` !fallback` carries decision 166's importFallback. */
 const FALLBACK = / !fallback$/;
@@ -131,6 +134,8 @@ function sites(file: string, specs: readonly string[]): RefSite[] {
         nameParts: binding?.imported ? [binding.imported] : (binding?.module.split('.') ?? []),
         ...(binding === undefined ? {} : { importBinding: binding }),
         ...(FALLBACK.test(marked166) ? { importFallback: true } : {}),
+        // Decision 278: a whole-module import written with `as` carries `aliased`.
+        ...(IMPORT.exec(spec)?.[2] !== undefined ? { aliased: true } : {}),
       };
     }
     const marked = MARK.exec(spec);
@@ -138,7 +143,14 @@ function sites(file: string, specs: readonly string[]): RefSite[] {
     const nameParts = parts.split('.').filter(Boolean);
     if (kind === 'base') {
       const typeDecl = `file:${file}:TYPE_DECL:K${String(n)}`;
-      return { ...common, id: `${typeDecl}#base0`, nodeId: typeDecl, kind: 'base', nameParts };
+      return {
+        ...common,
+        id: `${typeDecl}#base0`,
+        nodeId: typeDecl,
+        kind: 'base',
+        nameParts,
+        ...(marked?.[2] === 'local' ? { boundLocally: true } : {}),
+      };
     }
     return {
       ...common,
@@ -298,7 +310,7 @@ an unresolved import unbinds the name         | app/main.py | from a import B; f
 a builtin base: the type SYMBOL (decision 132) | app/main.py | base object                                  |                                       | object# |  | builtin-type object
 an import-bound builtin name is no builtin    | app/main.py | from gone import object; base object          |                                       | object# |  | no-definition
 a builtin name with no builtin SYMBOL         | app/main.py | base object                                  |                                       |        |  | no-definition
-a dotted base                                 | app/main.py | import abc; base abc.ABC                      | app/abc.py:ABC                        |        |  | receiver-unknown
+a dotted base through its import (278)        | app/main.py | import abc; base abc.ABC                      | app/abc.py:ABC                        |        |  | app/abc.py ABC 0.8
 no name parts                                 | app/main.py | base                                         | app/main.py:Shape                     |        |  | no-definition
 a name nothing binds                          | app/main.py | base Missing                                 | app/main.py:Shape                     |        |  | no-definition
 a METHOD's import does not bind a base        | app/main.py | in f: from shapes import Shape; base Shape    | app/shapes.py:Shape                   |        |  | no-definition
@@ -565,6 +577,66 @@ a chained wildcard, its inner __all__ non-literal, decides (r2) | main.py | from
 // Decision 166: a site marked importFallback (an `except ImportError` handler's rebinding of a name
 // its try body imports) binds nothing when its scope already binds the local; its own answer is
 // its module's. The lookup's own fallback rules (symbolNamed, importBindings) are lookup.ts's.
+// Controller decision 278 (sprint 89d): a call or base site H.P1...Pk.N (two or more name parts,
+// no computedReceiver) through a whole-module import of H. Written from C-RESOLVE's python-path
+// dotted rule and Python's import system (CPython 3.12: `import a.b` binds `a` and sets `b` on
+// package a; `import a.b as s` binds `s` to a.b; `from p import sub` binds the submodule when p
+// names no `sub`; an attribute of a package is a submodule only once something imported it, which
+// this file's own imports or the package's __init__ show; a wildcard may bind any name), never from
+// running the code. Every row's answer is a site that answers receiver-unknown before this unit.
+const DOTTED_ROWS = table(`
+D1 a whole-module import                           | app/main.py | import util; call util.helper                                       | app/util.py:helper                                        |  |  | app/util.py helper 0.8
+D2 a base through it                               | app/main.py | import shapes; base shapes.Shape                                    | app/shapes.py:Shape                                       |  |  | app/shapes.py Shape 0.8
+D3 the module lacks the name                       | app/main.py | import util; call util.missing                                      | app/util.py:helper                                        |  |  | name-not-exported
+D4 the module is not in the graph                  | app/main.py | import os; call os.getcwd                                           | app/main.py:                                              |  |  | module-not-found
+D5 a base whose module is not in the graph         | app/main.py | import abc; base abc.ABC                                            | app/main.py:                                              |  |  | module-not-found
+D6 the extractor's mark                            | app/main.py | import util; call util.helper !local                                | app/util.py:helper                                        |  |  | receiver-unknown
+D7 the extractor's mark on a base                  | app/main.py | import shapes; base shapes.Shape !local                             | app/shapes.py:Shape                                       |  |  | receiver-unknown
+D8 a module-level definer of the first name        | app/main.py | import util; call util.helper                                       | app/util.py:helper app/main.py:util                       |  |  | receiver-unknown
+D9 a computed receiver                             | app/main.py | import util; call util.helper !computed                             | app/util.py:helper                                        |  |  | receiver-unknown
+D10 nothing binds the first name                   | app/main.py | call util.helper                                                    | app/util.py:helper                                        |  |  | receiver-unknown
+D11 the module search: the root's, not the package's own directory (163a) | importlib/_abc.py | import abc; call abc.f        | importlib/__init__.py: importlib/abc.py:f abc.py:g        |  |  | name-not-exported
+D12 the module search: src                         | app/main.py | import util; call util.helper                                       | src/util.py:helper                                        |  |  | src/util.py helper 0.8
+D13 an alias names the dotted module               | app/main.py | import shapes.square as sq; call sq.area                            | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | app/shapes/square.py area 0.8
+D14 an alias that reuses the package's name        | app/main.py | import shapes.square as shapes; call shapes.area                    | app/shapes/__init__.py:area app/shapes/square.py:other    |  |  | name-not-exported
+D15 an aliased module not in the graph             | app/main.py | import shapes.square as sq; call sq.area                            | app/shapes/__init__.py:                                   |  |  | module-not-found
+D16 import a.b binds the package a                 | app/main.py | import shapes.square; call shapes.area                              | app/shapes/__init__.py:area app/shapes/square.py:area     |  |  | app/shapes/__init__.py area 0.8
+D17 a submodule the file imports                   | app/main.py | import shapes.square; call shapes.square.area                       | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | app/shapes/square.py area 0.8
+D18 three levels                                   | app/main.py | import a.b.c; call a.b.c.f                                          | app/a/__init__.py: app/a/b/__init__.py: app/a/b/c.py:f    |  |  | app/a/b/c.py f 0.8
+D19 a prefix of an imported path                   | app/main.py | import a.b.c; call a.b.f                                            | app/a/__init__.py: app/a/b/__init__.py:f app/a/b/c.py:    |  |  | app/a/b/__init__.py f 0.8
+D20 a submodule nothing imports                    | app/main.py | import shapes; call shapes.square.area                              | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | receiver-unknown
+D21 a submodule a from-import loads                | app/main.py | from shapes.square import other; import shapes; call shapes.square.area | app/shapes/__init__.py: app/shapes/square.py:area     |  |  | app/shapes/square.py area 0.8
+D22 a submodule the package's __init__ imports     | app/main.py | import shapes; call shapes.square.area                              | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | app/shapes/square.py area 0.8 | app/shapes/__init__.py: from . import square
+D23 __init__'s last binding of the name decides    | app/main.py | import shapes; call shapes.square.area                              | app/shapes/__init__.py: app/shapes/square.py:area app/other.py:square |  |  | receiver-unknown | app/shapes/__init__.py: from . import square; app/shapes/__init__.py: from other import square
+D24 __init__ defines the name itself               | app/main.py | import shapes; call shapes.square.area                              | app/shapes/__init__.py:square app/shapes/square.py:area   |  |  | receiver-unknown | app/shapes/__init__.py: from . import square
+D25 a METHOD's import is not the module's reach    | app/main.py | in f: import shapes.square; import shapes; call shapes.square.area  | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | receiver-unknown
+D26 the module's import is a METHOD's reach        | app/main.py | import shapes.square; in f: import shapes; in f: call shapes.square.area | app/shapes/__init__.py: app/shapes/square.py:area    |  |  | app/shapes/square.py area 0.8
+D27 a middle part of a plain module                | app/main.py | import util; call util.Helper.run                                   | app/util.py:Helper                                        |  |  | receiver-unknown
+D28 the last part is a submodule                   | app/main.py | import shapes; call shapes.square                                   | app/shapes/__init__.py: app/shapes/square.py:             |  |  | module-binding
+D29 through a re-export                            | app/main.py | import shapes; call shapes.Shape                                    | app/shapes/__init__.py: app/shapes/impl.py:Shape          |  |  | app/shapes/impl.py Shape 0.8 | app/shapes/__init__.py: from .impl import Shape
+D30 a from-import of a submodule                   | app/main.py | from shapes import square; call square.area                         | app/shapes/__init__.py: app/shapes/square.py:area         |  |  | app/shapes/square.py area 0.8
+D31 a from-dot sibling (163b)                      | app/main.py | from . import util; call util.helper                                | app/util.py:helper                                        |  |  | app/util.py helper 0.8
+D32 a from-import of a name, not a module          | app/main.py | from util import helper; call helper.run                            | app/util.py:helper                                        |  |  | receiver-unknown
+D33 a from-import whose module is missing          | app/main.py | from gone import sub; call sub.f                                    | app/main.py:                                              |  |  | receiver-unknown
+D34 two imports of different modules               | app/main.py | import a as m; import b as m; call m.f                              | app/a.py:f app/b.py:f                                     |  |  | receiver-unknown
+D35 one package imported twice                     | app/main.py | import shapes; import shapes.square; call shapes.area               | app/shapes/__init__.py:area app/shapes/square.py:         |  |  | app/shapes/__init__.py area 0.8
+D36 an alias beside a plain import                 | app/main.py | import shapes; import shapes.square as shapes; call shapes.area     | app/shapes/__init__.py:area app/shapes/square.py:area     |  |  | receiver-unknown
+D37 a from-import beside a whole-module import     | app/main.py | import util; from x import util; call util.helper                   | app/util.py:helper app/x.py:util                          |  |  | receiver-unknown
+D38 an import fallback is passed over (166)        | app/main.py | import json; import simplejson as json !fallback; call json.dumps   | app/json.py:dumps app/simplejson.py:other                 |  |  | app/json.py dumps 0.8
+D39 a METHOD's own import                          | app/main.py | in f: import util; in f: call util.helper                           | app/util.py:helper                                        |  |  | app/util.py helper 0.8
+D40 a METHOD's import binds nothing at $root       | app/main.py | in f: import util; call util.helper                                 | app/util.py:helper                                        |  |  | receiver-unknown
+D41 the module's import in a METHOD                | app/main.py | import util; in f: call util.helper                                 | app/util.py:helper                                        |  |  | app/util.py helper 0.8
+D42 a METHOD's import shadows the module's         | app/main.py | import a as m; in f: import b as m; in f: call m.f                  | app/a.py:f app/b.py:g                                     |  |  | name-not-exported
+D43 a class-body import                            | app/main.py | in class K: import util; in class K: call util.helper               | app/util.py:helper                                        |  |  | app/util.py helper 0.8
+D44 a class-body base through the module's import  | app/main.py | import shapes; in class K: base shapes.Shape                        | app/shapes.py:Shape                                       |  |  | app/shapes.py Shape 0.8
+D45 a wildcard that may bind the first name        | app/main.py | import util; from star import *; call util.helper                   | app/util.py:helper app/star.py:util                       |  |  | receiver-unknown
+D46 a wildcard whose module is missing             | app/main.py | import util; from gone import *; call util.helper                   | app/util.py:helper                                        |  |  | receiver-unknown
+D47 a wildcard that does not bind it               | app/main.py | import util; from star import *; call util.helper                   | app/util.py:helper app/star.py:other                      |  |  | app/util.py helper 0.8
+D48 a wildcard whose __all__ leaves it out         | app/main.py | import util; from star import *; call util.helper                   | app/util.py:helper app/star.py:util                       |  |  | app/util.py helper 0.8 |  | app/star.py: other
+D49 a wildcard that binds it by import (136)       | app/main.py | import util; from star import *; call util.helper                   | app/util.py:helper app/star.py: app/other.py:             |  |  | receiver-unknown | app/star.py: import other as util
+D50 a receiver site stays declined                 | app/main.py | import util; receiver util                                          | app/util.py:helper                                        |  |  | receiver-unknown
+`);
+
 const FALLBACK_ROWS = table(`
 a fallback site does not shadow the try body's binding    | main.py | from fast import f; from slow import f !fallback; call f                      | fast.py:f slow.py:f,g            |  |  | fast.py f 0.8
 without the mark the last binding decides                  | main.py | from fast import f; from slow import f; call f                                | fast.py:f slow.py:f,g            |  |  | slow.py f 0.8
@@ -595,6 +667,7 @@ describe('PythonPathResolver: one site at a time', () => {
     ...OWN_SUBMODULE_ROWS,
     ...WILDCARD_IMPORT_ROWS,
     ...FALLBACK_ROWS,
+    ...DOTTED_ROWS,
   ])('%s', async (_what, file, specs, index, builtins, sourceRoots, answer, bindings, alls) => {
     const got = await answers(file, specs, index, { sourceRoots }, builtins, bindings, alls);
     expect(got.at(-1)).toBe(expected(answer));
@@ -616,9 +689,10 @@ describe('PythonPathResolver: one site at a time', () => {
       OWN_SUBMODULE_ROWS,
       WILDCARD_IMPORT_ROWS,
       FALLBACK_ROWS,
+      DOTTED_ROWS,
     ];
     expect(rows.map((t) => t.length)).toEqual([
-      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11,
+      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11, 50,
     ]);
   });
 });
@@ -681,11 +755,21 @@ an earlier wildcard lacking N: the submodule (r2, 135)    | main.py     | from a
 a namespace sibling: .py beats __init__.pyi (r2, 163b)    | ns/a.py     | from . import b      | ns/b.py: ns/b/__init__.pyi: |  |  | module-binding ns/b.py
 `);
 
+// Decision 278 Q3: a call or base answer names no module, whatever its reason.
+const DOTTED_MODULE_ROWS = table(`
+a resolved dotted call                    | app/main.py | import util; call util.helper              | app/util.py:helper                                   |  |  | resolved -
+the module lacks the name                 | app/main.py | import util; call util.missing             | app/util.py:helper                                   |  |  | name-not-exported -
+the module is not in the graph            | app/main.py | import os; call os.getcwd                  | app/main.py:                                         |  |  | module-not-found -
+the last part is a submodule              | app/main.py | import shapes; call shapes.square          | app/shapes/__init__.py: app/shapes/square.py:        |  |  | module-binding -
+a base whose module lacks the name        | app/main.py | import shapes; base shapes.Shape           | app/shapes.py:Other                                  |  |  | name-not-exported -
+a re-export that fails at its next module | app/main.py | import app; call app.Engine                | app/__init__.py:                                     |  |  | module-not-found - | app/__init__.py: from .gone import Engine
+`);
+
 const moduleOf = (r: Resolution): string =>
   `${r.reason ?? r.status} ${Object.hasOwn(r, 'module') ? String(r.module) : '-'}`;
 
 describe('PythonPathResolver: the module an unresolved import found (decisions 148, 155)', () => {
-  it.each([...MODULE_ROWS, ...PART_R_MODULE_ROWS])(
+  it.each([...MODULE_ROWS, ...PART_R_MODULE_ROWS, ...DOTTED_MODULE_ROWS])(
     '%s',
     async (_what, file, specs, index, builtins, sourceRoots, answer, bindings, alls) => {
       const resolver = new PythonPathResolver({ sourceRoots });
@@ -697,7 +781,9 @@ describe('PythonPathResolver: the module an unresolved import found (decisions 1
   );
 
   it('the table holds every row it was written with', () => {
-    expect([MODULE_ROWS.length, PART_R_MODULE_ROWS.length]).toEqual([30, 15]);
+    expect([MODULE_ROWS.length, PART_R_MODULE_ROWS.length, DOTTED_MODULE_ROWS.length]).toEqual([
+      30, 15, 6,
+    ]);
   });
 });
 

@@ -267,7 +267,8 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       site(imp('fn', 0), 0, [10, 11], ['j'], whole('j', 'j'), 'file:main.py:METHOD:fn'),
       site(imp('fn', 1), 0, [12, 22], ['l'], from('k', 'l'), 'file:main.py:METHOD:fn'),
       site(imp('$root', 4), 0, [17, 11], ['p'], whole('p', 'p')),
-      site(imp('$root', 5), 0, [20, 7], ['q'], whole('q', 'Q')),
+      // Decision 278 (sprint 89d): a whole-module import written with `as` carries `aliased`.
+      { ...site(imp('$root', 5), 0, [20, 7], ['q'], whole('q', 'Q')), aliased: true },
     ]);
     const ids = file.refSites.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);

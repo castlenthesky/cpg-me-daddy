@@ -194,7 +194,17 @@ export interface RefSite {
    * binds by a form other than an import alone. TypeScript's (controller decisions 232, 234;
    * `LanguageAdapter.boundLocallyByFirstPart`): any site but a computed receiver's whose FIRST name
    * part a binding of an enclosing function, block, loop or catch scope may bind (`ns.f()` with `ns` a
-   * parameter), set when unsure. A base site never carries it.
+   * parameter), set when unsure. A TypeScript base site never carries it.
+   *
+   * Python's dotted-site rule, a separate rule (controller decision 278; neither is read from the
+   * other): a `call` site with two or more name parts and no computedReceiver, and a `base` site with
+   * two or more, carries it when its FIRST name part, in the scope CPython resolves it in at that
+   * site, module scope included, has any binding but an import statement: a parameter, an
+   * assignment of any form, a for, with, except, match or walrus target, del, a def or class, a type
+   * parameter, or a write from any function that declares the name global. Position-blind, and with
+   * no import-fallback exemption (decision 166's applies to imports only). A site whose name
+   * resolves in a scope other than its ref scope (a comprehension's or lambda's own binding) carries
+   * it too.
    */
   readonly boundLocally?: true;
   /**
@@ -203,6 +213,12 @@ export interface RefSite {
    * path never makes. Pass B sets it from `LanguageAdapter.importFallbacks`.
    */
   readonly importFallback?: true;
+  /**
+   * Only on a Python whole-module import site written with `as` (`import a.b as s`, `import a as
+   * s`): controller decision 278. It tells python-path that `s` names a.b, where an unaliased
+   * `import a.b` binds `a` to the package a.
+   */
+  readonly aliased?: true;
 }
 
 // ── The result ──
@@ -544,6 +560,8 @@ export interface ImportBindingInfo {
   readonly binding: NonNullable<RefSite['importBinding']>;
   /** Whether the name is part of the file's exported surface when the import is module-level (decision 94). */
   readonly exported: boolean;
+  /** A whole-module import written with `as`: Pass B copies it to the site's `aliased` (decision 278). */
+  readonly aliased?: true;
 }
 
 /** One import statement as syntax (BMO-134): one IMPORT node, one ref site per binding. */
@@ -710,6 +728,14 @@ export interface LanguageAdapter {
    * clauses). Absent: only a bare-name site, by decision 147b's rule (Python's).
    */
   readonly boundLocallyByFirstPart?: true;
+  /**
+   * Python's dotted-site rule (controller decision 278; C-EXTRACT states it apart from decision
+   * 147b): asked once per file, it gives the checker Pass B asks, for a call site with two or more
+   * name parts (no computedReceiver) and for a base site with two or more, whether the first name
+   * part, read at the site's node, may be bound by anything but an import statement of the site's
+   * own ref scope or of the module. A true answer sets the site's `boundLocally`.
+   */
+  dottedFirstPartBound?(root: SyntaxNode): (node: SyntaxNode, name: string) => boolean;
   coverage(): CoverageManifest;
 }
 
