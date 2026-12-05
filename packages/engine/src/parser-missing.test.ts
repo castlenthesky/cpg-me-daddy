@@ -19,7 +19,7 @@ import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { EngineDeps } from './engine';
 import { createEngine } from './engine';
-import type { IndexReport, StoreTarget, WatchEvent } from './port';
+import type { IndexReport, StoreTarget, VerifyReport, WatchEvent } from './port';
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
@@ -330,7 +330,8 @@ async function watched(root: string, deps: EngineDeps) {
     if (batch === undefined) throw new Error('no batch');
     return batch;
   }
-  return { memory, events, save, graph: async () => memory.readAll() };
+  const verify = async (): Promise<VerifyReport> => engine.verify(session, { root }, null);
+  return { memory, events, save, verify, graph: async () => memory.readAll() };
 }
 
 describe('watch with a parser that cannot load, or a file it cannot parse (decision 258)', () => {
@@ -349,6 +350,10 @@ describe('watch with a parser that cannot load, or a file it cannot parse (decis
       error_reason: `runtime-unavailable: ${LOAD}; remedy: ${REMEDY}`,
     });
     expect(w.events.filter((e) => e.kind === 'warning')).toEqual([]);
+    // Sabotage gap (sprint 89p): b.py's error replace-file is the batch's last code-tier write, so
+    // the batch records its resolve pass through that seq (watch step 5) and nothing lags.
+    const health = (await w.verify()).checks.find((c) => c.id === 'resolution-health');
+    expect(health?.state).toBe('pass');
   });
 
   // Round two (reviews A, B): a.py itself imports c.py, so it holds reads; saving c.py while a.py is

@@ -622,8 +622,12 @@ describe('a code tier failure is a warning, never fatal (decision 100)', () => {
       error_reason: 'internal: b broke',
       version: 2,
     });
-    const stale = check(await verifyWith(engine, root), 'revision-reconciliation');
+    const verified = await verifyWith(engine, root);
+    const stale = check(verified, 'revision-reconciliation');
     expect([stale?.state, stale?.observed]).toEqual(['pass', 0]);
+    // Sabotage gap (sprint 89p): b.py's error replace-file is the index's last code-tier write, so
+    // the resolve record runs through its seq (verify.ts ResolveRecord) and nothing lags.
+    expect(check(verified, 'resolution-health')?.state).toBe('pass');
     // The extractor works again on the same bytes: the FILE is ready and the code is back.
     await indexWith(engineOn(r.sink), root);
     expect(await filesOwning(r.memory)).toEqual(['a.py', 'b.py']);
