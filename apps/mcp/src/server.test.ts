@@ -1,11 +1,12 @@
-// buildServer (U10.1.1 and part 1b.1, C-MCP I-1, I-5, I-7): the static manifest, the annotations,
-// find_symbol's published input schema (C-MCP tools), and one envelope per call, driven in-process by
-// the SDK's own client over a linked in-memory transport pair.
+// buildServer (U10.1.1, parts 1b.1, 1b.2 and 1c, C-MCP I-1, I-5, I-7, I-24): the static manifest,
+// the annotations, each tool's published input schema (C-MCP tools), one envelope per call, and the
+// cpg://schema resource, driven in-process by the SDK's own client over a linked in-memory pair.
 
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import type { GraphPayload } from '@cpg/model';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GraphSource, SourceStatus } from './graph-source';
+import { schemaText } from './schema';
 import { buildServer, MAX_TOOLS, TOOLS, toolResult } from './server';
 import { DECLARATION_KINDS } from './symbols';
 
@@ -97,7 +98,14 @@ describe('the manifest', () => {
       )
     ).listTools();
     expect(tools.map((t) => t.name)).toEqual(TOOLS.map((t) => t.name));
-    expect(tools.map((t) => t.name)).toEqual(['graph_status', 'find_symbol']);
+    expect(tools.map((t) => t.name)).toEqual([
+      'graph_status',
+      'find_symbol',
+      'file_outline',
+      'callers_of',
+      'callees_of',
+      'wait_for_ready',
+    ]);
     for (const [i, t] of tools.entries()) {
       expect(t.title).toBe(TOOLS[i]?.title);
       expect(t.description).toBe(TOOLS[i]?.description);
@@ -402,5 +410,386 @@ describe('find_symbol over MCP (part 1b.1)', () => {
     const result = await client.callTool({ name: 'find_symbol', arguments: args });
     expect(result.isError).toBe(true);
     expect(reads).toBe(0);
+  });
+});
+
+async function schemaOf(name: string) {
+  const { tools } = await (
+    await connected(
+      source(
+        () => STARTING,
+        () => Promise.resolve(null),
+      ),
+    )
+  ).listTools();
+  return tools.find((t) => t.name === name)?.inputSchema;
+}
+
+describe('file_outline and wait_for_ready over MCP (part 1b.2)', () => {
+  // The workspace /ws does not exist on disk, so a.py is `deleted`: the graph holds it, the disk not.
+  const OUTLINE: GraphPayload = {
+    seq: -1,
+    nodes: [
+      { id: 'file:a.py', type: 'FILE', data: { path: 'a.py', revision_id: 'R', version: 1 } },
+      ...['one', 'two', 'three'].map((n, i) => ({
+        id: `a.py:METHOD:run_${n}`,
+        type: 'METHOD',
+        data: {
+          name: `run_${n}`,
+          kind: 'function',
+          file: 'a.py',
+          revision_id: 'R',
+          status: 'ready',
+          range: `${i + 1}:0-${i + 1}:9`,
+        },
+      })),
+    ],
+    edges: [],
+  };
+
+  it('publishes file_outline input schema: path required, the bounds', async () => {
+    const schema = await schemaOf('file_outline');
+    expect(schema?.required).toEqual(['path']);
+    expect(schema?.properties).toMatchObject({
+      path: { type: 'string', minLength: 1, maxLength: 4096 },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+      cursor: { type: 'string', minLength: 1 },
+    });
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual(['cursor', 'limit', 'path']);
+  });
+
+  it('publishes wait_for_ready input schema: nothing required, the bounds', async () => {
+    const schema = await schemaOf('wait_for_ready');
+    expect(schema?.required ?? []).toEqual([]);
+    expect(schema?.properties).toMatchObject({
+      paths: {
+        type: 'array',
+        items: { type: 'string', minLength: 1, maxLength: 4096 },
+        minItems: 1,
+        maxItems: 50,
+      },
+      timeout_ms: { type: 'integer', minimum: 0, maximum: 30_000 },
+    });
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual(['paths', 'timeout_ms']);
+  });
+
+  it('outlines a file over MCP, forwarding path, limit and the cursor', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(OUTLINE),
+      ),
+    );
+    const first = await client.callTool({
+      name: 'file_outline',
+      arguments: { path: '/ws/a.py', limit: 2 },
+    });
+    expect(first.isError).not.toBe(true);
+    const env = envelopeOf(first);
+    expect(env).toMatchObject({
+      status: 'ready',
+      truncated: true,
+      result: { path: 'a.py', freshness: 'deleted', total: 3, offset: 0 },
+    });
+    // Not fresh: stale_nodes are the page's two rows, not the answer's three (round two).
+    expect(isRecord(env) ? env['stale_nodes'] : undefined).toStrictEqual([
+      'a.py:METHOD:run_one',
+      'a.py:METHOD:run_two',
+    ]);
+    const cursor = isRecord(env) ? env['cursor'] : null;
+    const second = envelopeOf(
+      await client.callTool({
+        name: 'file_outline',
+        arguments: { path: 'a.py', limit: 2, cursor },
+      }),
+    );
+    expect(second).toMatchObject({
+      truncated: false,
+      cursor: null,
+      result: { offset: 2, rows: [{ id: 'a.py:METHOD:run_three', depth: 0, parent: null }] },
+    });
+  });
+
+  it('is an error result carrying an invalid-path envelope for a path outside the workspace', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(OUTLINE),
+      ),
+    );
+    const result = await client.callTool({ name: 'file_outline', arguments: { path: '../a.py' } });
+    expect(result.isError).toBe(true);
+    expect(envelopeOf(result)).toMatchObject({
+      status: 'ready',
+      result: null,
+      error: { code: 'invalid-path', message: 'not a path inside the workspace: ../a.py' },
+    });
+  });
+
+  it('waits over MCP, forwarding paths and timeout_ms', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(OUTLINE),
+      ),
+    );
+    const none = envelopeOf(await client.callTool({ name: 'wait_for_ready', arguments: {} }));
+    expect(none).toMatchObject({ status: 'ready', result: { ready: true, files: [] } });
+    const result = await client.callTool({
+      name: 'wait_for_ready',
+      arguments: { paths: ['a.py', 'b.py'], timeout_ms: 0 },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(envelopeOf(result)).toMatchObject({
+      status: 'ready',
+      result: {
+        ready: false,
+        files: [
+          { path: 'a.py', freshness: 'deleted' },
+          { path: 'b.py', freshness: 'absent' },
+        ],
+      },
+    });
+  });
+
+  it.each([
+    ['file_outline', 'no path', {}],
+    ['file_outline', 'an empty path', { path: '' }],
+    ['file_outline', 'a path over 4096', { path: 'a'.repeat(4097) }],
+    ['file_outline', 'limit 0', { path: 'a.py', limit: 0 }],
+    ['file_outline', 'limit 501', { path: 'a.py', limit: 501 }],
+    ['file_outline', 'an empty cursor', { path: 'a.py', cursor: '' }],
+    ['wait_for_ready', 'no paths in the list', { paths: [] }],
+    ['wait_for_ready', 'an empty path', { paths: [''] }],
+    [
+      'wait_for_ready',
+      '51 paths',
+      { paths: Array.from({ length: 51 }, (_, i) => `f${String(i)}.py`) },
+    ],
+    ['wait_for_ready', 'timeout_ms -1', { timeout_ms: -1 }],
+    ['wait_for_ready', 'timeout_ms 30001', { timeout_ms: 30_001 }],
+    ['wait_for_ready', 'a fractional timeout_ms', { timeout_ms: 1.5 }],
+  ])('%s refuses %s before any tool body runs (I-5 as amended)', async (name, _what, args) => {
+    let reads = 0;
+    let states = 0;
+    const client = await connected(
+      source(
+        () => {
+          states += 1;
+          return READY;
+        },
+        () => {
+          reads += 1;
+          return Promise.resolve(OUTLINE);
+        },
+      ),
+    );
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    expect(reads).toBe(0);
+    expect(states).toBe(0);
+  });
+});
+
+describe('callers_of, callees_of and cpg://schema over MCP (part 1c)', () => {
+  const CALLS: GraphPayload = {
+    seq: -1,
+    nodes: [
+      { id: 'file:a.py', type: 'FILE', data: { path: 'a.py', revision_id: 'R' } },
+      {
+        id: 'f',
+        type: 'METHOD',
+        data: { name: 'f', kind: 'function', file: 'a.py', revision_id: 'R', status: 'ready' },
+      },
+      { id: 'S:f', type: 'SYMBOL', data: { fqn: '`a.py`/f().' } },
+      ...[1, 2, 3].map((i) => ({
+        id: `c${String(i)}`,
+        type: 'CALL',
+        data: {
+          callee_name: 'f',
+          kind: 'call',
+          args_count: 0,
+          file: 'a.py',
+          range: `${String(i + 5)}:0-${String(i + 5)}:3`,
+          revision_id: 'R',
+          status: 'ready',
+        },
+      })),
+    ],
+    edges: [
+      { source: 'f', target: 'S:f', type: 'DEFINES' },
+      ...[1, 2, 3].map((i) => ({
+        source: `c${String(i)}`,
+        target: 'S:f',
+        type: 'CALLS',
+        data: { status: 'resolved' },
+      })),
+      ...[1, 2, 3].map((i) => ({ source: `c${String(i)}`, target: 'f', type: 'IN_SCOPE' })),
+    ],
+  };
+
+  it.each([['callers_of'], ['callees_of']])(
+    'publishes %s input schema: target required, the bounds',
+    async (name) => {
+      const schema = await schemaOf(name);
+      expect(schema?.required).toEqual(['target']);
+      expect(schema?.properties).toMatchObject({
+        target: { type: 'string', minLength: 1, maxLength: 4096 },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        cursor: { type: 'string', minLength: 1 },
+      });
+      expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual([
+        'cursor',
+        'limit',
+        'target',
+      ]);
+    },
+  );
+
+  it('answers callers_of over MCP, forwarding target, limit and the cursor', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(CALLS),
+      ),
+    );
+    const first = envelopeOf(
+      await client.callTool({ name: 'callers_of', arguments: { target: 'f', limit: 2 } }),
+    );
+    expect(first).toMatchObject({
+      status: 'ready',
+      truncated: true,
+      result: { target: { id: 'f', fqn: '`a.py`/f().' }, total: 3, attributed: 3, offset: 0 },
+    });
+    const cursor = isRecord(first) ? first['cursor'] : null;
+    const second = envelopeOf(
+      await client.callTool({ name: 'callers_of', arguments: { target: 'f', cursor } }),
+    );
+    expect(second).toMatchObject({
+      truncated: false,
+      result: { offset: 2, rows: [{ id: 'c3', attributed: true, caller: { id: 'f' } }] },
+    });
+  });
+
+  it('answers callees_of over MCP, forwarding target, limit and the cursor', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(CALLS),
+      ),
+    );
+    const first = envelopeOf(
+      await client.callTool({ name: 'callees_of', arguments: { target: '`a.py`/f().', limit: 1 } }),
+    );
+    expect(first).toMatchObject({
+      truncated: true,
+      result: { target: { id: 'f' }, total: 3, rows: [{ id: 'c1' }] },
+    });
+    const cursor = isRecord(first) ? first['cursor'] : null;
+    const second = envelopeOf(
+      await client.callTool({
+        name: 'callees_of',
+        arguments: { target: '`a.py`/f().', limit: 1, cursor },
+      }),
+    );
+    expect(second).toMatchObject({
+      result: {
+        offset: 1,
+        rows: [
+          {
+            id: 'c2',
+            resolution: 'resolved',
+            callees: [{ fqn: '`a.py`/f().', declaration: { id: 'f' } }],
+          },
+        ],
+      },
+    });
+  });
+
+  it.each([
+    ['callers_of', 'no target', {}],
+    ['callers_of', 'an empty target', { target: '' }],
+    ['callers_of', 'a target over 4096', { target: 'a'.repeat(4097) }],
+    ['callers_of', 'limit 0', { target: 'f', limit: 0 }],
+    ['callers_of', 'limit 201', { target: 'f', limit: 201 }],
+    ['callers_of', 'a fractional limit', { target: 'f', limit: 1.5 }],
+    ['callers_of', 'an empty cursor', { target: 'f', cursor: '' }],
+    ['callees_of', 'no target', {}],
+    ['callees_of', 'an empty target', { target: '' }],
+    ['callees_of', 'a target over 4096', { target: 'a'.repeat(4097) }],
+    ['callees_of', 'limit 0', { target: 'f', limit: 0 }],
+    ['callees_of', 'limit 201', { target: 'f', limit: 201 }],
+    ['callees_of', 'an empty cursor', { target: 'f', cursor: '' }],
+  ])('%s refuses %s before any tool body runs (I-5 as amended)', async (name, _what, args) => {
+    let reads = 0;
+    let states = 0;
+    const client = await connected(
+      source(
+        () => {
+          states += 1;
+          return READY;
+        },
+        () => {
+          reads += 1;
+          return Promise.resolve(CALLS);
+        },
+      ),
+    );
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    expect(reads).toBe(0);
+    expect(states).toBe(0);
+  });
+
+  it('lists and reads cpg://schema before the store attaches, never touching the source', async () => {
+    let touched = 0;
+    const client = await connected(
+      source(
+        () => {
+          touched += 1;
+          return STARTING;
+        },
+        () => {
+          touched += 1;
+          return Promise.resolve(null);
+        },
+      ),
+    );
+    const { resources } = await client.listResources();
+    expect(resources).toHaveLength(1);
+    expect(resources[0]).toMatchObject({
+      uri: 'cpg://schema',
+      name: 'schema',
+      title: 'CPG schema',
+      mimeType: 'application/json',
+    });
+    expect(typeof resources[0]?.description).toBe('string');
+    const read = await client.readResource({ uri: 'cpg://schema' });
+    expect(read.contents).toStrictEqual([
+      { uri: 'cpg://schema', mimeType: 'application/json', text: schemaText() },
+    ]);
+    expect(touched).toBe(0);
+  });
+});
+
+// Sprint 90e (controller decisions 265, 266): each tool description says what an agent meets.
+const described = (name: string): string => String(TOOLS.find((t) => t.name === name)?.description);
+
+describe('the not-ready wording in the descriptions (sprint 90e)', () => {
+  it('ends find_symbol, callers_of and callees_of with one same not_ready sentence', () => {
+    const ends = ['find_symbol', 'callers_of', 'callees_of'].map((name) => {
+      const text = described(name);
+      return text.slice(text.indexOf(' When the graph holds code files that are not ready'));
+    });
+    expect(ends[0]).toContain('partial is true and not_ready gives how many');
+    expect(ends[0]).toContain('graph_status');
+    expect(new Set(ends).size).toBe(1);
+  });
+
+  it('names error_files and not_ready_files in graph_status, error_reason in file_outline', () => {
+    expect(described('graph_status')).toContain('error_files');
+    expect(described('graph_status')).toContain('not_ready_files');
+    expect(described('file_outline')).toContain('error_reason');
+    expect(described('file_outline')).toContain('partial');
   });
 });

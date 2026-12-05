@@ -233,6 +233,7 @@ nodes:
       - { name: revision_id,    type: string, cardinality: one,       golden: exclude, owner: filesystem, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
       - { name: interface_hash, type: string, cardinality: zeroOrOne, golden: include, owner: code,       doc: "Hash of the exported-declaration surface (names, kinds, signatures, re-exports). Gates cascades (ND-9)." }
       - { name: status,         type: string, cardinality: one,       golden: include, owner: code,       enum: node_status, doc: "Brackets the per-file replace transaction." }
+      - { name: error_reason,   type: string, cardinality: zeroOrOne, golden: include, owner: code,       doc: "With status error only: why the code tier wrote no code for the file, `<code>: <message>`, followed for a parser that could not load by `; remedy: <cpg doctor parser remedy>` (decisions 257, 258; C-STORE INV-26)." }
       - { name: version,        type: int,    cardinality: one,       golden: redact,  owner: code,       doc: "Monotonic per-file version, bumped every replace. NOTE the archived indexer pinned this at 1 (MERGE + SET += resets it); U5 must implement a real read-modify-write bump." }
       - { name: indexed_at,     type: string, cardinality: zeroOrOne, golden: redact,  owner: code }
       - { name: loc,            type: int,    cardinality: zeroOrOne, golden: include, owner: code }

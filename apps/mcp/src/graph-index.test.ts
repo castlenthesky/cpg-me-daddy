@@ -1,10 +1,10 @@
-// The per-payload declaration index (U10.1 part 1b.1, C-MCP I-16, I-17). Expected values follow
+// The per-payload declaration index (U10.1 parts 1b.1 and 1b.2, C-MCP I-16, I-17, I-18). Expected values follow
 // graph-index.ts's field rules and 04-schema's reconciliation rule (a node is stale unless its
 // revision_id equals its FILE's), read off the hand-built payload below.
 
 import type { GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
-import { indexOf } from './graph-index';
+import { fileNotReady, indexOf } from './graph-index';
 import type { Declaration } from './graph-index';
 
 const A = 'src/a.py';
@@ -358,5 +358,257 @@ describe('indexOf: one index per payload object (I-17)', () => {
     indexOf(counted);
     indexOf(counted);
     expect(reads).toBe(afterFirst);
+  });
+});
+
+// Part 1b.2: the FILE entries and each declaration's declaring declaration (graph-index.ts's doc).
+
+const T = 'src/t.py';
+
+const TREE: GraphPayload = {
+  seq: -1,
+  nodes: [
+    {
+      id: 'file:src/t.py',
+      type: 'FILE',
+      data: {
+        path: T,
+        language: 'python',
+        status: 'ready',
+        version: 4,
+        loc: 30,
+        revision_id: 'RT',
+        content_hash: 'RT',
+      },
+    },
+    // Every FILE field of the wrong type: each is null.
+    {
+      id: 'file:src/odd.py',
+      type: 'FILE',
+      data: {
+        path: 'src/odd.py',
+        language: 5,
+        status: 7,
+        version: '4',
+        loc: '30',
+        revision_id: 9,
+        error_reason: 4,
+      },
+    },
+    // A second FILE at T: the first one wins.
+    {
+      id: 'file:src/t.py#2',
+      type: 'FILE',
+      data: { path: T, language: 'typescript', status: 'stale', version: 9, revision_id: 'RX' },
+    },
+    // No string path: not an entry. A DIRECTORY with a path: not a FILE.
+    { id: 'file:nopath', type: 'FILE', data: { path: 3, revision_id: 'RN' } },
+    { id: 'dir:src', type: 'DIRECTORY', data: { path: 'src', name: 'src' } },
+    { id: 'mod', type: 'MODULE', data: { name: 't', file: T, revision_id: 'RT' } },
+    { id: 'cls', type: 'TYPE_DECL', data: { name: 'C', file: T, revision_id: 'RT' } },
+    { id: 'm1', type: 'METHOD', data: { name: 'm1', file: T, revision_id: 'RT' } },
+    { id: 'inner', type: 'METHOD', data: { name: 'inner', file: T, revision_id: 'RT' } },
+    { id: 'mem', type: 'MEMBER', data: { name: 'x', file: T, revision_id: 'RT' } },
+    { id: 'm2', type: 'METHOD', data: { name: 'm2', file: T, revision_id: 'RT' } },
+    { id: 'loop', type: 'METHOD', data: { name: 'loop', file: T, revision_id: 'RT' } },
+    { id: 'late', type: 'METHOD', data: { name: 'late', file: T, revision_id: 'RT' } },
+    // Not declarations.
+    { id: 'imp', type: 'IMPORT', data: { name: 'os', file: T, revision_id: 'RT' } },
+    { id: 'p', type: 'PARAM', data: { name: 'self', file: T, revision_id: 'RT' } },
+    { id: 'noname', type: 'METHOD', data: { name: 1, file: T, revision_id: 'RT' } },
+  ],
+  edges: [
+    { source: 'mod', target: 'cls', type: 'DECLARES' },
+    { source: 'cls', target: 'm1', type: 'DECLARES' },
+    { source: 'm1', target: 'inner', type: 'DECLARES' },
+    { source: 'cls', target: 'mem', type: 'DECLARES' },
+    // m2: declared twice; the first edge in payload order wins.
+    { source: 'cls', target: 'm2', type: 'DECLARES' },
+    { source: 'mod', target: 'm2', type: 'DECLARES' },
+    // A self-loop is not a parent; nor is another edge type, an untyped edge, or a source that is
+    // not a declaration.
+    { source: 'loop', target: 'loop', type: 'DECLARES' },
+    { source: 'mod', target: 'loop', type: 'CONTAINS' },
+    { source: 'mod', target: 'late' },
+    { source: 'noname', target: 'late', type: 'DECLARES' },
+    { source: 'imp', target: 'late', type: 'DECLARES' },
+    { source: 'file:src/t.py', target: 'late', type: 'DECLARES' },
+    // So late's parent is the first DECLARES from a declaration: m1.
+    { source: 'm1', target: 'late', type: 'DECLARES' },
+    { source: 'mod', target: 'late', type: 'DECLARES' },
+    // A DECLARES to a node that is not a declaration gives no entry.
+    { source: 'mod', target: 'imp', type: 'DECLARES' },
+    { source: 'm1', target: 'p', type: 'DECLARES' },
+    { source: 'mod', target: 'noname', type: 'DECLARES' },
+  ],
+};
+
+describe('indexOf: files (part 1b.2)', () => {
+  it('keys every FILE with a string path by it, the first of two winning, each field by its rule', () => {
+    expect(Object.fromEntries(indexOf(TREE).files)).toStrictEqual({
+      [T]: {
+        path: T,
+        language: 'python',
+        status: 'ready',
+        error_reason: null,
+        version: 4,
+        loc: 30,
+        revision_id: 'RT',
+      },
+      'src/odd.py': {
+        path: 'src/odd.py',
+        language: null,
+        status: null,
+        error_reason: null,
+        version: null,
+        loc: null,
+        revision_id: null,
+      },
+    });
+  });
+
+  it('gives the 1b.1 payload its two FILE entries', () => {
+    expect(Object.fromEntries(indexOf(PAYLOAD).files)).toStrictEqual({
+      [A]: {
+        path: A,
+        language: null,
+        status: 'ready',
+        error_reason: null,
+        version: 3,
+        loc: null,
+        revision_id: 'R1',
+      },
+      [B]: {
+        path: B,
+        language: null,
+        status: null,
+        error_reason: null,
+        version: null,
+        loc: null,
+        revision_id: 'R2',
+      },
+    });
+  });
+
+  it('is empty for a payload with no FILE', () => {
+    expect(indexOf({ seq: -1, nodes: [], edges: [] }).files.size).toBe(0);
+  });
+});
+
+describe('indexOf: parents (part 1b.2)', () => {
+  it('maps each declaration to the source of the first DECLARES edge from another declaration', () => {
+    expect(Object.fromEntries(indexOf(TREE).parents)).toStrictEqual({
+      cls: 'mod',
+      m1: 'cls',
+      inner: 'm1',
+      mem: 'cls',
+      m2: 'cls',
+      late: 'm1',
+    });
+  });
+
+  it('gives no entry to a root, a self-declared node, or a node that is not a declaration', () => {
+    const parents = indexOf(TREE).parents;
+    for (const id of ['mod', 'loop', 'imp', 'p', 'noname']) expect(parents.has(id)).toBe(false);
+  });
+
+  it('leaves the declarations as they were: the new maps add no field to a row', () => {
+    expect(indexOf(TREE).declarations.map((d) => Object.keys(d).length)).toStrictEqual(
+      Array.from({ length: 8 }, () => 12),
+    );
+  });
+});
+
+// Sprint 90e (controller decisions 265, 266): a FILE's error_reason, and the code FILEs that are not
+// ready. Expected values from graph-index.ts's doc and 04-schema (node_status: ready, indexing,
+// stale, error; FILE.error_reason with status error only), counted by hand.
+
+describe('fileNotReady (sprint 90e)', () => {
+  it.each([
+    ['ready', 'python', false],
+    ['ready', null, false],
+    [null, null, false],
+    ['error', 'python', true],
+    ['error', null, true],
+    ['indexing', 'typescript', true],
+    ['stale', 'python', true],
+    ['READY', 'python', true],
+    ['', 'python', true],
+    ['', null, true],
+    [null, 'python', true],
+    [null, '', true],
+  ] as const)('status %j, language %j: %j', (status, language, expected) => {
+    expect(fileNotReady(status, language)).toBe(expected);
+  });
+});
+
+const MIXED: GraphPayload = {
+  seq: -1,
+  nodes: [
+    // Not ready, counted (9):
+    {
+      id: 'f1',
+      type: 'FILE',
+      data: { path: 'a.py', language: 'python', status: 'error', error_reason: 'internal: x' },
+    },
+    { id: 'f3', type: 'FILE', data: { path: 'c.py', language: 'python' } },
+    { id: 'f4', type: 'FILE', data: { path: 'd.ts', language: 'typescript', status: 'indexing' } },
+    { id: 'f5', type: 'FILE', data: { path: 'e.ts', language: 'typescript', status: 'stale' } },
+    // A status that is not a string is none: with a string language, an unparsed FILE.
+    { id: 'f8', type: 'FILE', data: { path: 'r.py', language: 'python', status: 7 } },
+    // A string status other than ready counts whatever the language.
+    { id: 'f9', type: 'FILE', data: { path: 's.py', language: 5, status: 'error' } },
+    // Nodes, not paths: one with no path, and a second FILE at a.py.
+    { id: 'f12', type: 'FILE', data: { language: 'python', status: 'error' } },
+    { id: 'f13', type: 'FILE', data: { path: 'a.py', language: 'python', status: 'error' } },
+    { id: 'f14', type: 'FILE', data: { path: 'u.py', language: 'python', status: 'READY' } },
+    // Not counted: ready, no code FILE, no data, not a FILE.
+    { id: 'f2', type: 'FILE', data: { path: 'b.py', language: 'python', status: 'ready' } },
+    { id: 'f6', type: 'FILE', data: { path: 'p.json', language: null } },
+    { id: 'f7', type: 'FILE', data: { path: 'q.txt' } },
+    { id: 'f10', type: 'FILE', data: { path: 't.py', language: 5 } },
+    { id: 'f11', type: 'FILE' },
+    // A ready FILE holding an error_reason (no store leaves one): ready, and the reason as held.
+    { id: 'f15', type: 'FILE', data: { path: 'v.py', status: 'ready', error_reason: 'old' } },
+    {
+      id: 'm',
+      type: 'MODULE',
+      data: { name: 'a', file: 'a.py', language: 'python', status: 'error' },
+    },
+    { id: 'dir', type: 'DIRECTORY', data: { path: 'src', language: 'python' } },
+  ],
+  edges: [],
+};
+
+describe('indexOf: error_reason and notReadyFiles (sprint 90e)', () => {
+  it('counts every FILE node that is not ready, and no other node', () => {
+    expect(indexOf(MIXED).notReadyFiles).toBe(9);
+  });
+
+  it('counts none in a graph whose FILEs are ready or hold no code', () => {
+    expect(indexOf(PAYLOAD).notReadyFiles).toBe(0);
+    expect(indexOf({ seq: -1, nodes: [], edges: [] }).notReadyFiles).toBe(0);
+  });
+
+  it('counts a FILE the files map drops: the second FILE at one path, stale', () => {
+    // TREE: T ready (the entry), odd (no string status or language), T#2 stale, nopath (neither).
+    expect(indexOf(TREE).files.get(T)?.status).toBe('ready');
+    expect(indexOf(TREE).notReadyFiles).toBe(1);
+  });
+
+  it('keeps a FILE entry error_reason when it is a string, else null', () => {
+    const files = indexOf(MIXED).files;
+    expect(files.get('a.py')).toStrictEqual({
+      path: 'a.py',
+      language: 'python',
+      status: 'error',
+      error_reason: 'internal: x',
+      version: null,
+      loc: null,
+      revision_id: null,
+    });
+    expect(files.get('s.py')?.error_reason).toBeNull();
+    expect(files.get('c.py')?.error_reason).toBeNull();
+    expect(files.get('v.py')?.error_reason).toBe('old');
   });
 });

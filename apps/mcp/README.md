@@ -10,21 +10,48 @@ bunx tsc -b                            # builds apps/mcp/dist with everything el
 node apps/mcp/dist/main.js --workspace <dir> [--config <file>]
 ```
 
-Build the parser addon first. Without it the engine indexes only the filesystem tier and says
-nothing, so `find_symbol` would report every name absent.
+Build the parser addon first. Without it no code file is parsed: the engine marks each one an error
+FILE (status `error`, with an `error_reason` that names the remedy), and the graph holds no code for
+it. `graph_status` lists those files (`error_files`) and counts every code file that is not ready
+(`not_ready_files`), `unparsed_files` among them: code files no parse ever reached.
 
 `--workspace` is required: a host's working directory is rarely the workspace. The store is the one
 the workspace's `cpg.config.yaml` names (`consumers.store`): memory indexes the workspace and keeps
 watching it; falkor opens a read-only session on an index `cpg index` wrote. The server reads only
-that workspace and its config, and sends nothing off the machine.
+that workspace, its config and the files a tool names inside it (never through a link), and sends
+nothing off the machine.
 
-Tools so far (U10.1 parts 1a and 1b.1):
+Tools so far (U10.1 parts 1a, 1b.1, 1b.2 and 1c):
 
-- `graph_status`: the graph's state, store, engine and counts. Call it first.
+- `graph_status`: the graph's state, store, engine and counts, and the files whose code failed to
+  index, with why (`error_files`: the first 20 by path and the total). Call it first.
 - `find_symbol`: declarations by name (exact, ignoring case, prefix, substring) or exact fqn, with
   kind, exported_only and path filters. A name the graph does not declare gives no rows.
+- `file_outline`: one file's declarations in nesting order, each with its parent and depth, and
+  whether the graph holds the bytes now on disk (`freshness`). For a file whose status is not ready
+  (an error FILE says why in `error_reason`) the answer is partial, rows or none.
+- `wait_for_ready`: after editing files, waits until the graph holds what they contain now, or until
+  `timeout_ms`; it says how each file stands.
+- `callers_of`: the call sites the graph resolves to a declaration (named by its id or exact fqn,
+  through re-exports), each with the declaration it sits in. After them come the calls of the same
+  name the resolver could not answer, marked `attributed: false` with the reason: they are not
+  callers the graph knows, and are listed so that what the answer may miss is visible.
+- `callees_of`: every call a function, method or module body makes, in source order, with the graph's
+  answer: the declarations a resolved or ambiguous call reaches, the external fqn of an external call
+  (a builtin, say), or why an unresolved call has no callee.
+
+One resource, `cpg://schema`: the graph schema (node labels, edge types, their properties, indexes
+and constraints) as JSON, readable before the store attaches.
+
+A file is `fresh` only when the graph's FILE revision is the sha256 of the bytes on disk now. The
+other answers are `changed` (the graph is behind), `not-indexed`, `deleted` (gone from disk, still in
+the graph), `absent` (in neither) and `unreadable` (a link, a directory, or a read error: nothing is
+claimed).
 
 Every result is one JSON envelope with `status`, `partial`, `stale_nodes`, `truncated` and `cursor`.
+When the graph holds code files that are not ready, `find_symbol`, `callers_of` and `callees_of`
+may miss what those files hold: their answer is partial and carries `not_ready`, the count of such
+files and a pointer to `graph_status`, which lists them.
 An answer in rows is paged: at most `limit` rows and about 8,000 tokens a page. To continue, pass
 the `cursor` back with the same arguments; if the graph changed in between, the cursor is refused
 (`cursor-stale`) rather than continued on a different answer.
@@ -48,4 +75,5 @@ or, in a project's `.mcp.json`:
 }
 ```
 
-Then ask: "what is the state of the cpg graph?", or "where is `<name>` declared?"
+Then ask: "what is the state of the cpg graph?", "where is `<name>` declared?", or "outline
+`<file>`"

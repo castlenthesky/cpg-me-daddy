@@ -110,6 +110,13 @@ export const NODE_LABELS = [
           doc: 'Brackets the per-file replace transaction.',
         },
         {
+          name: 'error_reason',
+          type: 'string',
+          cardinality: 'zeroOrOne',
+          golden: 'include',
+          doc: 'With status error only: why the code tier wrote no code for the file, `<code>: <message>`, followed for a parser that could not load by `; remedy: <cpg doctor parser remedy>` (decisions 257, 258; C-STORE INV-26).',
+        },
+        {
           name: 'version',
           type: 'int',
           cardinality: 'one',

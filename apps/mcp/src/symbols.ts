@@ -4,7 +4,7 @@
 
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
-import type { GraphSource } from './graph-source';
+import type { GraphSource, GraphState } from './graph-source';
 import { indexOf } from './graph-index';
 import type { Declaration } from './graph-index';
 import { pageOf } from './page';
@@ -63,7 +63,7 @@ function matchOf(d: Declaration, query: string, folded: string): Match | null {
   return null;
 }
 
-function positionOf(range: string | null): readonly [number, number] | null {
+export function positionOf(range: string | null): readonly [number, number] | null {
   if (range === null) return null;
   const m = /^(\d+):(\d+)/.exec(range);
   if (m?.[1] === undefined || m[2] === undefined) return null;
@@ -86,6 +86,15 @@ function compareRanked(a: Ranked, b: Ranked): number {
           : 1
         : -1) ||
     cmp(a.row.id, b.row.id)
+  );
+}
+
+/** The `graph-unavailable` envelope of a null read, under `state`; `error` is the status's error. */
+export function graphUnavailable(state: GraphState, error: string | null): Envelope {
+  return errorEnvelope(
+    state,
+    'graph-unavailable',
+    error === null ? `no graph is open yet (state ${state})` : `no graph is open: ${error}`,
   );
 }
 
@@ -115,7 +124,10 @@ function compareRanked(a: Ranked, b: Ranked): number {
  * FIND_SYMBOL_DEFAULT_LIMIT; and the cursor.
  *
  * The result is `{ query, total, offset, rows }`, with `stale_nodes` the ids of the page's rows whose
- * stale is true, in row order, and the page's truncated and cursor.
+ * stale is true, in row order, and the page's truncated and cursor. The envelope is pagedEnvelope's
+ * with notReadyFiles the index's notReadyFiles (controller decision 266): a declaration in a code FILE
+ * that is not ready may be missing, so over such a graph the answer is partial and carries not_ready,
+ * whatever the `path` filter.
  *
  * Failures:
  * - A rejected read is `read-failed`, with the error's message (String() of a non-Error).
@@ -137,20 +149,13 @@ export async function findSymbol(source: GraphSource, args: FindSymbolArgs): Pro
       error instanceof Error ? error.message : String(error),
     );
   }
-  if (payload === null) {
-    return errorEnvelope(
-      state,
-      'graph-unavailable',
-      stateError === null
-        ? `no graph is open yet (state ${state})`
-        : `no graph is open: ${stateError}`,
-    );
-  }
+  if (payload === null) return graphUnavailable(state, stateError);
   const path = args.path === undefined ? undefined : trimSlash(args.path);
   const exportedOnly = args.exported_only ?? false;
   const folded = args.query.toLowerCase();
   const found: Ranked[] = [];
-  for (const d of indexOf(payload).declarations) {
+  const index = indexOf(payload);
+  for (const d of index.declarations) {
     if (args.kind !== undefined && d.kind !== args.kind) continue;
     if (exportedOnly && d.exported !== true) continue;
     if (path !== undefined && d.file !== path && !d.file.startsWith(`${path}/`)) continue;
@@ -172,5 +177,6 @@ export async function findSymbol(source: GraphSource, args: FindSymbolArgs): Pro
     { query: args.query, total: page.total, offset: page.offset, rows: page.rows },
     stale,
     { truncated: page.truncated, cursor: page.cursor },
+    index.notReadyFiles,
   );
 }

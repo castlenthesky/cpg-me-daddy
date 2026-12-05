@@ -250,6 +250,7 @@ describe('renderSchemaRegion faithfulness to CPG_SCHEMA (SD-4, SD-5, SD-11)', ()
     expect(file.properties.filter((p) => p.owner === 'code').map((p) => p.name)).toEqual([
       'interface_hash',
       'status',
+      'error_reason',
       'version',
       'indexed_at',
       'loc',
