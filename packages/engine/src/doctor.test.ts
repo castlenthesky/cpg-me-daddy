@@ -240,6 +240,21 @@ describe('runDoctor', () => {
     expect([p.pings, p.opens]).toEqual([[], []]);
   });
 
+  // Sprint 89h (owner decision 268): each lane's harness port is the harness too.
+  it.each([6383, 6384, 6385])('harness port %i fails without a ping', async (port) => {
+    const p = probes();
+    const report = await runDoctor(
+      { ...CONFIG, store: { ...CONFIG.store, port } },
+      { nodeVersion: '24.0.0' },
+      p.probes,
+    );
+    expect(byId(report, 'store-reachable')).toMatchObject({
+      state: 'fail',
+      detail: `port ${port} is reserved for cpg's test harness`,
+    });
+    expect([p.pings, p.opens]).toEqual([[], []]);
+  });
+
   it('docker mode: no ping and no open (that would start a container); docker missing fails', async () => {
     const p = probes({ docker: undefined });
     const report = await runDoctor(
