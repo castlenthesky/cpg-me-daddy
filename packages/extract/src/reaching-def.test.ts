@@ -436,6 +436,44 @@ describe('a sole generator-expression argument has no bare-name argument (C-EXTR
   });
 });
 
+// Decision 287 (controller C6): the inner-scope rule reaches module and class-body regions too. A name a
+// comprehension or lambda binds gets no MEMBER edge from the uses it binds; the module MEMBER still
+// reaches uses outside that frame. Expected values from CPython's scoping, confirmed by running each
+// source with recording callees: the module X (1) reaches exactly h, k (nested), g (class) and h (default).
+describe('decision 287: module and class bodies, a name a comprehension or lambda binds', () => {
+  it.each([
+    ['a comprehension', ['X = 1', 'a = [g(X) for X in y]', 'h(X)'], ['MEMBER:X -> CALL h X']],
+    ['a lambda', ['X = 1', 'b = lambda X: k(X)', 'h(X)'], ['MEMBER:X -> CALL h X']],
+    [
+      'nested comprehensions (the outer target, then a generator in the first iterable)',
+      ['X = 1', 'c = [[g(X) for z in w] for X in y]', 'd = [k(X) for z in (m(X) for X in y)]'],
+      ['MEMBER:X -> CALL k X'],
+    ],
+    [
+      "a lambda's default runs outside it",
+      ['X = 1', 'e = lambda X=h(X): k(X)'],
+      ['MEMBER:X -> CALL h X'],
+    ],
+  ])('module level, %s', async (_title, source, expected) => {
+    expect(reaching(await extractOk(lines(...source)))).toEqual(expected);
+  });
+
+  it('a class body: its comprehension cannot see class names, so the module X reaches g; a comprehension target hides it from k', async () => {
+    const file = await extractOk(
+      lines(
+        'X = 1',
+        'class K:',
+        '    X = 2',
+        '    a = [g(X) for z in y]',
+        '    b = [k(X) for X in y]',
+      ),
+    );
+    expect(reaching(file).filter((e) => / -> CALL [gk] /.test(e))).toEqual([
+      'MEMBER:X -> CALL g X',
+    ]);
+  });
+});
+
 // Decision 286 (C5): a CALL whose only argument is a generator expression has args_count 1, as
 // CPython passes one argument. Every expected count is CPython's: len(call.args) + len(call.keywords)
 // from Python's ast, never the extractor's.
