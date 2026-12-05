@@ -1,0 +1,222 @@
+// importers (U10.1 part 2b, sprint 90h, C-MCP I-31): the IMPORTs across the graph that depend on a
+// file, by the resolved edge or by the module the resolver found (controller decisions 269, 273).
+
+import type { GraphPayload } from '@cpg/model';
+import { errorEnvelope, pagedEnvelope } from './envelope';
+import type { Envelope } from './envelope';
+import type { GraphSource } from './graph-source';
+import { fileNotReady, indexOf } from './graph-index';
+import { compareIds, compareRanges, importRecordsOf } from './imports';
+import { pageOf } from './page';
+import { workspacePathOf } from './paths';
+import { graphUnavailable } from './symbols';
+
+export const IMPORTERS_DEFAULT_LIMIT = 100;
+
+export interface ImportersArgs {
+  readonly path: string;
+  readonly limit?: number | undefined;
+  readonly cursor?: string | undefined;
+}
+
+/**
+ * importers, answered from the payload source.read() gives, through indexOf and callIndexOf, under
+ * the state of source.status(), read once and before anything else.
+ *
+ * The file is workspacePathOf(status.root, path) (paths.ts). Null is `invalid-path`, "not a path
+ * inside the workspace: <path as given>", before any read. No disk is read.
+ *
+ * Every IMPORT node whose data.file is a string is read, in the order below. It gives entries of two
+ * kinds (controller decision 269, as confirmed by decision 273):
+ * - edge: its IMPORTS edges to a SYMBOL node whose data.status is 'resolved' or 'ambiguous', in
+ *   payload order, whose SYMBOL stands for (followAliases, then declarationOf, calls.ts) a declaration
+ *   whose file is the file, one entry per (IMPORT, declaration): the first such edge in payload order
+ *   gives it, and a later edge to that declaration (through another SYMBOL, or with the other status)
+ *   adds none. Each is `{ import, file, range, source_text, via: 'edge', k: null, site: null,
+ *   bound_name: null, whole_module: null, status, reason: null, declaration, stale }`, status that
+ *   edge's status, declaration that one's `{ id, name, kind, fqn }`. The edge belongs to the IMPORT,
+ *   not to a site (decision 273), so it names no site. An edge of any other status (external, or a
+ *   status that is not a string) makes no importer: decision 269 counts a resolved edge, and the
+ *   resolve pass writes no other status to a workspace declaration.
+ * - carrier: for each site k, in k order, whose carrier entry target_module[k] is the file (the
+ *   module the resolver found for a name that wrote no edge, whatever its status: `from m import
+ *   missing` still depends on m's file): `{ import, file, range, source_text, via: 'carrier', k, site:
+ *   '<import>#<k>', bound_name: bound_names[k], whole_module: bound_imports[k] is '', status:
+ *   resolution_status[k], reason: resolution_reason[k] or null when '', declaration: null, stale }`.
+ *   Only an IMPORT whose bound_names and bound_imports are arrays of strings of one length n and whose
+ *   resolution_status, resolution_reason and target_module are arrays of strings each of length n
+ *   (C-EXTRACT I26, C-RESOLVE INV-28) gives carrier entries; one whose arrays break that, when its
+ *   carrier is present (any of the three not undefined: null counts as present), gives none, and is
+ *   `damaged`; its edge entries are read as any IMPORT's.
+ * In each entry: import the IMPORT's id; file its data.file; range and source_text its data's values
+ * when strings, else null; stale true when the IMPORT is stale by the rule Declaration.stale states
+ * (graph-index.ts: a string status other than 'ready', no FILE at data.file, data.revision_id not a
+ * string, the FILE's revision_id null, or the two differ) or its FILE is present and fileNotReady.
+ *
+ * Counted: an entry whose status is not 'ambiguous' (a resolved edge entry, or a carrier entry of any
+ * other status). Each such entry is a row, and `total` counts rows, not IMPORTs: an IMPORT reaching
+ * two declarations of the file, or with two carrier sites naming it, gives two rows. An entry whose
+ * status is 'ambiguous' (an edge or a carrier site) is listed in `ambiguous`, never counted, as
+ * callers_of keeps unattributed sites apart.
+ *
+ * Order, for rows and for `ambiguous`: by the IMPORT's file in code-unit order, then its start line,
+ * then start column (positionOf(range), numerically; a null or unparsable range after every parsable
+ * one), then its id (code-unit order); within one IMPORT, its edge entries in the order above, then
+ * its carrier entries by k.
+ *
+ * The rows are paged by pageOf: tool `importers`; args `{ path: <the workspace path> }`; limit `limit`
+ * or IMPORTERS_DEFAULT_LIMIT; and the cursor. `ambiguous` is listed whole, unpaged.
+ *
+ * The result is `{ path, file, total, offset, rows, ambiguous, damaged }`: file `{ language, status,
+ * version, loc, error_reason, stale_reason }` from the FileEntry at the path, or null; damaged the ids
+ * of the IMPORTs whose carrier broke I26 or INV-28, in the order above.
+ *
+ * Partial (C-MCP I-31): stale_nodes are the import ids of the page rows whose stale is true, each once,
+ * in row order, then each id in `damaged` not already listed (an IMPORT whose names cannot be read
+ * may be an importer the answer cannot show). The envelope gets notReadyFiles = index.notReadyFiles
+ * (I-27, decision 269): an importer may be missing because its code FILE is not ready.
+ *
+ * Failures, each under the state read first: a rejected read is `read-failed`, with the error's
+ * message (String() of a non-Error); a null read is `graph-unavailable`, with find_symbol's messages;
+ * a refused cursor is its code and message.
+ */
+// REAL
+export async function importers(source: GraphSource, args: ImportersArgs): Promise<Envelope> {
+  const status = source.status();
+  const { state } = status;
+  const file = workspacePathOf(status.root, args.path);
+  if (file === null) {
+    return errorEnvelope(state, 'invalid-path', `not a path inside the workspace: ${args.path}`);
+  }
+  let payload: GraphPayload | null;
+  try {
+    payload = await source.read();
+  } catch (error: unknown) {
+    return errorEnvelope(
+      state,
+      'read-failed',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (payload === null) return graphUnavailable(state, status.error);
+  const index = indexOf(payload);
+  const records = importRecordsOf(payload).toSorted(
+    (a, b) =>
+      compareIds(a.file, b.file) || compareRanges(a.range, b.range) || compareIds(a.id, b.id),
+  );
+  const counted: { id: string; row: Entry }[] = [];
+  const ambiguous: Entry[] = [];
+  const damaged: string[] = [];
+  for (const r of records) {
+    const fileEntry = index.files.get(r.file);
+    const stale =
+      r.stale || (fileEntry !== undefined && fileNotReady(fileEntry.status, fileEntry.language));
+    const base = { import: r.id, file: r.file, range: r.range, source_text: r.source_text };
+    const entries: { key: string; entry: Entry }[] = [];
+    const seen = new Set<string>();
+    for (const e of r.edges) {
+      const d = e.declaration;
+      if ((e.status !== 'resolved' && e.status !== 'ambiguous') || d?.file !== file) continue;
+      if (seen.has(d.id)) continue;
+      seen.add(d.id);
+      entries.push({
+        key: `edge|${e.symbol}`,
+        entry: {
+          ...base,
+          via: 'edge',
+          k: null,
+          site: null,
+          bound_name: null,
+          whole_module: null,
+          status: e.status,
+          reason: null,
+          declaration: { id: d.id, name: d.name, kind: d.kind, fqn: d.fqn },
+          stale,
+        },
+      });
+    }
+    const { carrier } = r;
+    if (carrier.kind !== 'absent' && (r.names === null || carrier.kind === 'broken')) {
+      damaged.push(r.id);
+    } else if (carrier.kind === 'valid' && r.names !== null) {
+      r.names.forEach((name, k) => {
+        if (carrier.module[k] !== file) return;
+        entries.push({
+          key: `carrier|${k}`,
+          entry: {
+            ...base,
+            via: 'carrier',
+            k,
+            site: `${r.id}#${k}`,
+            bound_name: name,
+            whole_module: r.bound?.[k] === '',
+            status: carrier.status[k] ?? null,
+            reason: carrier.reason[k] === '' ? null : (carrier.reason[k] ?? null),
+            declaration: null,
+            stale,
+          },
+        });
+      });
+    }
+    for (const { key, entry } of entries) {
+      if (entry.status === 'ambiguous') ambiguous.push(entry);
+      else counted.push({ id: `${r.id}|${key}`, row: entry });
+    }
+  }
+  const page = pageOf(counted, {
+    tool: 'importers',
+    args: { path: file },
+    limit: args.limit ?? IMPORTERS_DEFAULT_LIMIT,
+    cursor: args.cursor,
+  });
+  if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
+  const rows = page.rows.map((w) => w.row);
+  const stale = [...new Set(rows.filter((r) => r.stale).map((r) => r.import)), ...damaged];
+  const entry = index.files.get(file);
+  return pagedEnvelope(
+    state,
+    {
+      path: file,
+      file:
+        entry === undefined
+          ? null
+          : {
+              language: entry.language,
+              status: entry.status,
+              version: entry.version,
+              loc: entry.loc,
+              error_reason: entry.error_reason,
+              stale_reason: entry.stale_reason,
+            },
+      total: page.total,
+      offset: page.offset,
+      rows,
+      ambiguous,
+      damaged,
+    },
+    stale,
+    { truncated: page.truncated, cursor: page.cursor },
+    index.notReadyFiles,
+  );
+}
+
+interface Entry {
+  readonly import: string;
+  readonly file: string;
+  readonly range: string | null;
+  readonly source_text: string | null;
+  readonly via: 'edge' | 'carrier';
+  readonly k: number | null;
+  readonly site: string | null;
+  readonly bound_name: string | null;
+  readonly whole_module: boolean | null;
+  readonly status: string | null;
+  readonly reason: string | null;
+  readonly declaration: {
+    readonly id: string;
+    readonly name: string;
+    readonly kind: string | null;
+    readonly fqn: string | null;
+  } | null;
+  readonly stale: boolean;
+}

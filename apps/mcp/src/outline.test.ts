@@ -354,7 +354,7 @@ describe('file_outline: rows', () => {
     expect(resultOf(env)).toStrictEqual({
       path: S,
       freshness: 'fresh',
-      file: { ...SHAPE_FILE, error_reason: null },
+      file: { ...SHAPE_FILE, error_reason: null, stale_reason: null },
       total: ORDER.length,
       offset: 0,
       rows: ORDER,
@@ -392,7 +392,14 @@ describe('file_outline: rows', () => {
     expect(resultOf(env)).toStrictEqual({
       path: 'src/raw.py',
       freshness: 'fresh',
-      file: { language: 'python', status: null, version: null, loc: null, error_reason: null },
+      file: {
+        language: 'python',
+        status: null,
+        version: null,
+        loc: null,
+        error_reason: null,
+        stale_reason: null,
+      },
       total: 0,
       offset: 0,
       rows: [],
@@ -755,7 +762,14 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
       result: {
         path: BROKEN_PATH,
         freshness: 'fresh',
-        file: { language: 'python', status: 'error', version: 3, loc: null, error_reason: REASON },
+        file: {
+          language: 'python',
+          status: 'error',
+          version: 3,
+          loc: null,
+          error_reason: REASON,
+          stale_reason: null,
+        },
         total: 0,
         offset: 0,
         rows: [],
@@ -796,6 +810,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
       version: 2,
       loc: null,
       error_reason: 'internal: x',
+      stale_reason: null,
     });
   });
 
@@ -805,13 +820,44 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
       const env = await fileOutline(fixed(heldGraph({ status: fileStatus })), { path: HELD_PATH });
       expect(resultOf(env)).toMatchObject({
         freshness: 'fresh',
-        file: { status: fileStatus, error_reason: null },
+        file: { status: fileStatus, error_reason: null, stale_reason: null },
         total: 2,
       });
       expect(env.stale_nodes).toStrictEqual(['h:mod', 'h:f']);
       expect(env.partial).toBe(true);
     },
   );
+
+  // Sprint 90h (decision 264; 04-schema FILE.stale_reason): a stale FILE says which saves left it so.
+  it('answers a stale FILE with its stale_reason: every row stale, partial, no not_ready key', async () => {
+    const reason = 'file:src/base.py, file:src/util.py';
+    const env = await fileOutline(fixed(heldGraph({ status: 'stale', stale_reason: reason })), {
+      path: HELD_PATH,
+    });
+    expect(env).toStrictEqual({
+      status: 'ready',
+      partial: true,
+      stale_nodes: ['h:mod', 'h:f'],
+      truncated: false,
+      cursor: null,
+      result: {
+        path: HELD_PATH,
+        freshness: 'fresh',
+        file: {
+          language: 'python',
+          status: 'stale',
+          version: 2,
+          loc: null,
+          error_reason: null,
+          stale_reason: reason,
+        },
+        total: 2,
+        offset: 0,
+        rows: resultOf(env)['rows'],
+      },
+    });
+    expect(idsOf(env)).toStrictEqual(['h:mod', 'h:f']);
+  });
 
   it('is whole for a ready FILE, and reports an error_reason it holds as held', async () => {
     const env = await fileOutline(
@@ -826,6 +872,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
       version: 2,
       loc: null,
       error_reason: 'held over',
+      stale_reason: null,
     });
     expect(env.stale_nodes).toStrictEqual([]);
     expect(env.partial).toBe(false);
@@ -841,7 +888,14 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
     expect(resultOf(env)).toStrictEqual({
       path: 'src/notes.txt',
       freshness: 'fresh',
-      file: { language: null, status: null, version: null, loc: null, error_reason: null },
+      file: {
+        language: null,
+        status: null,
+        version: null,
+        loc: null,
+        error_reason: null,
+        stale_reason: null,
+      },
       total: 0,
       offset: 0,
       rows: [],
