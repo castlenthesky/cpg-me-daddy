@@ -850,6 +850,63 @@ describe('post-implementation gap tests (the corpus check against the oracle)', 
   ]);
 });
 
+const LAZY = [
+  'def f(xs):',
+  '    d = 1',
+  '    g = ((d := x) for x in xs)',
+  '    d = 2',
+  '    next(g)',
+  '    use(d)',
+  '',
+].join('\n');
+
+describe("decision 277: a walrus in a generator expression's lazy part drops the name", () => {
+  it('leaves the name out of the locals', async () => {
+    expect(await localsOf(LAZY)).toEqual(['g', 'xs']);
+  });
+
+  check([
+    {
+      title: 'no def from the first assignment: a store to a name outside the analysis raises',
+      source: LAZY,
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['!'],
+    },
+    {
+      title: 'the generator: its first iterable runs now; its walrus gives no event',
+      source: LAZY,
+      at: 'STATEMENT/assignment@2:4',
+      steps: ['use:xs', '!', 'def:g'],
+    },
+    {
+      title: 'no def from the second assignment: a store to a name outside the analysis raises',
+      source: LAZY,
+      at: 'STATEMENT/assignment@3:4',
+      steps: ['!'],
+    },
+    {
+      title: 'running the generator',
+      source: LAZY,
+      at: 'STATEMENT/expression@4:4',
+      steps: ['!', 'use:g', '!', 'call:4:4:g', '!'],
+    },
+    {
+      title: 'no use of the name; it is still a call arg (the sparse rule shadows it in L4b)',
+      source: LAZY,
+      at: 'STATEMENT/expression@5:4',
+      steps: ['!', 'call:5:4:d', '!'],
+    },
+  ]);
+
+  it("keeps an eager comprehension's walrus and a first iterable's as locals", async () => {
+    expect(await localsOf('def f(xs):\n    y = [(d := x) for x in xs]\n    return d\n')).toEqual([
+      'd',
+      'xs',
+      'y',
+    ]);
+  });
+});
+
 describe('match', () => {
   check([
     {
