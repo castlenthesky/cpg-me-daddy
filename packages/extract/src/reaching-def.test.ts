@@ -137,8 +137,9 @@ describe('a walked METHOD with a statement tier: its locals flow from the analys
   });
 
   it("an IMPORT in the body is a definition (Pass B's IMPORT id)", async () => {
-    // CPython: os is f's local; the module's import does not reach g(os).
-    const file = await extractOk(lines('import os', 'def f():', '    import os', '    g(os)'));
+    // CPython: os is f's local; the module MEMBER os does not reach g(os) (round two: a MEMBER, not
+    // an import, so the sparse rule could reach it).
+    const file = await extractOk(lines('os = None', 'def f():', '    import os', '    g(os)'));
     expect(reaching(file)).toEqual(
       sorted(['IMPORT:f:0 -> STATEMENT:f:0 os', 'IMPORT:f:0 -> CALL g os']),
     );
@@ -181,6 +182,20 @@ describe('decision 281 Q-B (b): a rebound parameter', () => {
       'written by a nested scope as nonlocal',
       ['    def inner():', '        nonlocal a', '        a = 2'],
     ],
+    // Round two (both reviews): the remaining binding forms, and a nonlocal write two levels down.
+    ['a tuple target', ['    a, b2 = 1, 2']],
+    ['a starred target', ['    *a, b2 = [1, 2]']],
+    ['a for tuple target', ['    for a, b2 in []:', '        pass']],
+    ['an annotated assignment', ['    a: int = 1']],
+    ['a match capture', ['    match 1:', '        case a:', '            pass']],
+    ['a def name', ['    def a():', '        pass']],
+    ['a class name', ['    class a:', '        pass']],
+    ['an aliased import', ['    from m import x as a']],
+    ['a dotted import (binds its first name)', ['    import a.b']],
+    [
+      'written as nonlocal two scopes down',
+      ['    def inner():', '        def deeper():', '            nonlocal a', '            a = 2'],
+    ],
   ])('tiers off, %s: no PARAM edge to g(a)', async (_title, body) => {
     const file = await extractOk(lines('def f(a):', ...body, '    g(a)'), { cfg: false });
     expect(reaching(file)).toEqual([]);
@@ -193,6 +208,15 @@ describe('decision 281 Q-B (b): a rebound parameter', () => {
     ['a comprehension target of its name', ['    h = [a for a in []]']],
     ['an attribute of it assigned', ['    a.x = 1']],
     ['an item of it assigned', ['    a[0] = 1']],
+    // Round two (both reviews): a nonlocal that only reads, and one an inner parameter intercepts.
+    [
+      'declared nonlocal by a nested scope that only reads it',
+      ['    def inner():', '        nonlocal a', '        return a'],
+    ],
+    [
+      "written as nonlocal below a nested function's own parameter a",
+      ['    def inner(a):', '        def deeper():', '            nonlocal a', '            a = 2'],
+    ],
   ])('tiers off, %s: the PARAM edge to g(a) stays', async (_title, body) => {
     const file = await extractOk(lines('def f(a):', ...body, '    g(a)'), { cfg: false });
     expect(reaching(file).filter((e) => e.endsWith('-> CALL g a'))).toEqual([
@@ -202,10 +226,55 @@ describe('decision 281 Q-B (b): a rebound parameter', () => {
 
   it('a METHOD the tier skips (a damaged body) takes the full local rule with tiers on', async () => {
     const file = await extractOk(
-      lines('def f(a, b):', '    b = 2', '    g(a, b)', '    x = 1 +', 'def k():', '    pass'),
+      // Round two: b += 2, which the old rule's shadow set does not see, so only the new rule drops b.
+      lines('def f(a, b):', '    b += 2', '    g(a, b)', '    x = 1 +', 'def k():', '    pass'),
     );
     expect(tierIds(file)).toEqual(['METHOD_RETURN:k', 'STATEMENT:k:0']);
     expect(reaching(file)).toEqual(['PARAM:f.a -> CALL g a']);
+  });
+
+  // Round two (both reviews).
+  it.each([[{ cfg: true }], [{ cfg: false }]] as const)(
+    'tiers %j: a nested scope writing the parameter as nonlocal drops it from both rules',
+    async (tiers) => {
+      const file = await extractOk(
+        lines('def f(a):', '    def inner():', '        nonlocal a', '        a = 2', '    g(a)'),
+        tiers,
+      );
+      expect(reaching(file)).toEqual([]);
+    },
+  );
+
+  it.each([[{ cfg: true }], [{ cfg: false }]] as const)(
+    "tiers %j: a lambda or comprehension binding the parameter's name hides it from calls inside",
+    async (tiers) => {
+      for (const body of [['    h = lambda a: g(a)'], ['    return [g(a) for a in x]']]) {
+        // oxlint-disable-next-line no-await-in-loop -- two small sources, one at a time
+        expect(reaching(await extractOk(lines('def f(a):', ...body), tiers))).toEqual([]);
+      }
+    },
+  );
+
+  it.each([[{ cfg: true }], [{ cfg: false }]] as const)(
+    'tiers %j: a call inside a lambda still takes the parameter and a module MEMBER it does not bind',
+    async (tiers) => {
+      // With the tier, a's edge is the analysis's deferred edge (Option B: a has one definition).
+      const file = await extractOk(lines('X = 1', 'def f(a):', '    h = lambda: g(a, X)'), tiers);
+      expect(reaching(file)).toEqual(sorted(['MEMBER:X -> CALL g X', 'PARAM:f.a -> CALL g a']));
+    },
+  );
+
+  it('a call no path reaches: no edge with the tier; the full local rule keeps it (its one exception to never inventing)', async () => {
+    const source = lines('def f(a):', '    return 1', '    g(a)');
+    expect(reaching(await extractOk(source))).toEqual([]);
+    expect(reaching(await extractOk(source, { cfg: false }))).toEqual(['PARAM:f.a -> CALL g a']);
+  });
+
+  it("a nested def's decorator call has no CALL in the METHOD: only the statement reads a", async () => {
+    const file = await extractOk(
+      lines('def f(a):', '    @d(a)', '    def inner():', '        pass'),
+    );
+    expect(reaching(file)).toEqual(['PARAM:f.a -> STATEMENT:f:0 a']);
   });
 });
 
@@ -241,6 +310,68 @@ describe("decision 281 Q-C: CPython resolution of a name that is not the METHOD'
     expect(reaching(file)).toEqual([]);
   });
 
+  // Round two (reviewer 1): the rule is the symtable's, not flow-sensitive.
+  it.each([[{ cfg: true }], [{ cfg: false }]] as const)(
+    'tiers %j: a global the METHOD writes after the call gets no MEMBER edge',
+    async (tiers) => {
+      const file = await extractOk(
+        lines('X = 1', 'def f():', '    global X', '    g(X)', '    X = 2'),
+        tiers,
+      );
+      expect(reaching(file)).toEqual([]);
+    },
+  );
+
+  it.each([
+    [
+      'a nested function declares it global and writes it',
+      ['    def inner():', '        global X', '        X = 2'],
+    ],
+    [
+      'the METHOD declares it global and only a nested function binds its own X',
+      ['    global X', '    def inner():', '        X = 2'],
+    ],
+  ])('%s: the MEMBER edge stays', async (_title, body) => {
+    const file = await extractOk(lines('X = 1', 'def f():', ...body, '    g(X)'));
+    expect(reaching(file)).toEqual(['MEMBER:X -> CALL g X']);
+  });
+
+  it.each([
+    ['a for target', ['    for X in h():', '        pass']],
+    ['a with target', ['    with h() as X:', '        pass']],
+    ['an import', ['    import X']],
+    ['an except name', ['    try:', '        pass', '    except E as X:', '        pass']],
+    ['a walrus', ['    if (X := 3):', '        pass']],
+    ['a tuple target', ['    X, Y = 1, 2']],
+    ['an augmented assignment', ['    X += 1']],
+  ])('tiers off, a local bound by %s hides the module MEMBER', async (_title, body) => {
+    const file = await extractOk(lines('X = 1', 'def f():', ...body, '    g(X)'), { cfg: false });
+    expect(reaching(file)).toEqual([]);
+  });
+
+  it('tiers on, a for target: the analysis gives the local flows, no MEMBER edge', async () => {
+    const file = await extractOk(lines('X = 1', 'def f():', '    for X in h():', '        g(X)'));
+    expect(reaching(file)).toEqual(
+      sorted(['CONTROL_STRUCTURE:f:0 -> STATEMENT:f:0 X', 'CONTROL_STRUCTURE:f:0 -> CALL g X']),
+    );
+  });
+
+  it.each([[{ cfg: true }], [{ cfg: false }]] as const)(
+    "tiers %j: a comprehension's first iterable and a lambda's defaults run in the METHOD",
+    async (tiers) => {
+      const file = await extractOk(
+        lines('X = 1', 'def f():', '    a = [X for X in g(X)]', '    return lambda X=h(X): k(X)'),
+        tiers,
+      );
+      expect(reaching(file)).toEqual(sorted(['MEMBER:X -> CALL g X', 'MEMBER:X -> CALL h X']));
+    },
+  );
+
+  it("a class's type parameter is seen from its methods (PEP 695)", async () => {
+    const file = await extractOk(lines('X = 1', 'class K[X]:', '    def m(self):', '        g(X)'));
+    expect(reaching(file).filter((e) => e.endsWith(' X'))).toEqual([]);
+  });
+
   it('a global the METHOD declares but never writes keeps its MEMBER edge (the prototype slips)', async () => {
     // As cgi.initlog's logfile and _strptime._strptime's _regex_cache: global, then only read.
     const file = await extractOk(lines('X = 1', 'def f():', '    global X', '    g(X)'));
@@ -261,11 +392,14 @@ describe("decision 281 Q-C: CPython resolution of a name that is not the METHOD'
     expect(reaching(file).filter((e) => e.endsWith(' X'))).toEqual(['MEMBER:X -> CALL g X']);
   });
 
-  it('a local the METHOD binds after the call is still local: no MEMBER edge', async () => {
-    // CPython: X is f's local throughout, so g(X) raises UnboundLocalError; nothing reaches it.
-    const file = await extractOk(lines('X = 1', 'def f():', '    g(X)', '    X = 2'));
-    expect(reaching(file)).toEqual([]);
-  });
+  it.each([[{ cfg: true }], [{ cfg: false }]] as const)(
+    'tiers %j: a local the METHOD binds after the call is still local: no MEMBER edge',
+    async (tiers) => {
+      // CPython: X is f's local throughout, so g(X) raises UnboundLocalError; nothing reaches it.
+      const file = await extractOk(lines('X = 1', 'def f():', '    g(X)', '    X = 2'), tiers);
+      expect(reaching(file)).toEqual([]);
+    },
+  );
 
   it('the module body and a class body keep the sparse rule', async () => {
     const file = await extractOk(lines('X = 1', 'g(X)', 'class K:', '    h(X)'));
@@ -299,6 +433,36 @@ describe('a sole generator-expression argument has no bare-name argument (C-EXTR
   it('a parenthesized generator among other arguments is not a name either; a bare one beside it is', async () => {
     const file = await extractOk(lines('X = 1', 'g((X for z in y), X)'));
     expect(reaching(file)).toEqual(['MEMBER:X -> CALL g X']);
+  });
+});
+
+// Decision 286 (C5): a CALL whose only argument is a generator expression has args_count 1, as
+// CPython passes one argument. Every expected count is CPython's: len(call.args) + len(call.keywords)
+// from Python's ast, never the extractor's.
+describe('decision 286: args_count of a call whose only argument is a generator', () => {
+  it('counts the generator once; other argument lists as before', async () => {
+    const file = await extractOk(
+      lines(
+        'a = tuple(x for x in y)',
+        'b = frozenset(x for x in y if z)',
+        'c = h(x for x in y for w in x)',
+        'g((x for x in y), 2)',
+        'k(v=(x for x in y))',
+        'm(a, *b, kw=1, **c)',
+        'n()',
+        '@deco(x for x in y)',
+        'def f():',
+        '    return sum(v for v in w)',
+      ),
+    );
+    expect(
+      file.nodes
+        .filter((n) => n.label === 'CALL')
+        .map((n) => `${String(n.properties['callee_name'])} ${String(n.properties['args_count'])}`)
+        .toSorted(),
+    ).toEqual(
+      sorted(['tuple 1', 'frozenset 1', 'h 1', 'g 2', 'k 1', 'm 4', 'n 0', 'deco 1', 'sum 1']),
+    );
   });
 });
 

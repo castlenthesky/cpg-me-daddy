@@ -415,6 +415,12 @@ describe('no tier', () => {
   });
 });
 
+/** A file with its edges as sorted JSON lines (L4b.2 round two: edge order is not the contract). */
+const canonEdges = (f: ExtractedFile) => ({
+  ...f,
+  edges: f.edges.map((e) => JSON.stringify(e)).toSorted(),
+});
+
 describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)', () => {
   const SOURCE = lines(
     'import os',
@@ -457,7 +463,9 @@ describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)'
       edges,
       elementDigest: elementDigest({ nodes, symbols: on.symbols, edges, refSites: on.refSites }),
     };
-    expect(JSON.stringify(off)).toBe(JSON.stringify(expected));
+    // Round two (both reviews): edges compared as a sorted set; the contract does not fix the order in
+    // which Pass B and the tier write them (the digest is order-free).
+    expect(JSON.stringify(canonEdges(off))).toBe(JSON.stringify(canonEdges(expected)));
     expect(off.elementDigest).not.toBe(on.elementDigest);
     expect([off.interfaceHash, off.stats]).toEqual([on.interfaceHash, on.stats]);
   });

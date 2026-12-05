@@ -1508,9 +1508,66 @@ describe('pythonFunctionNames (L4b.2)', () => {
           '    m = [a for a in []]',
           '    def inner(a):',
           '        q = a',
+          '    class C:',
+          '        z = 1',
         ),
       ),
-    ).toEqual({ locals: ['a', 'inner', 'k', 'm'], rebound: [], writtenGlobals: [] });
+      // Round two (reviewer 1): a nested class body's names are its own; C is f's.
+    ).toEqual({ locals: ['C', 'a', 'inner', 'k', 'm'], rebound: [], writtenGlobals: [] });
+  });
+
+  // Round two (both reviews): the binding forms the first case leaves out, and nonlocal at depth.
+  it('the remaining binding forms rebind a parameter', async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a, b, c, d, e, f2, g, h, i):',
+          '    a, x = 1, 2',
+          '    *b, y = [1, 2]',
+          '    c: int = 1',
+          '    match 1:',
+          '        case d:',
+          '            pass',
+          '    def e():',
+          '        pass',
+          '    class f2:',
+          '        pass',
+          '    from m import x2 as g',
+          '    import h.q',
+          '    for i, z in []:',
+          '        pass',
+        ),
+      ),
+    ).toMatchObject({
+      rebound: ['a', 'b', 'c', 'd', 'e', 'f2', 'g', 'h', 'i'],
+      writtenGlobals: [],
+    });
+  });
+
+  it('nonlocal: a write at any depth rebinds; a read does not; a function in between that binds the name intercepts', async () => {
+    expect(
+      await namesOf(
+        lines(
+          'def f(a, b, c, d):',
+          '    def one():',
+          '        def two():',
+          '            nonlocal a',
+          '            a = 1',
+          '    def reader():',
+          '        nonlocal b',
+          '        return b',
+          '    def own(c):',
+          '        def inner():',
+          '            nonlocal c',
+          '            c = 1',
+          '    def binds():',
+          '        d = 0',
+          '        def inner():',
+          '            nonlocal d',
+          '            d = 1',
+        ),
+      ),
+    ).toMatchObject({ rebound: ['a'] });
   });
 
   it('a global declared and only read is neither local nor written; each write form counts', async () => {
