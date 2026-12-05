@@ -3,7 +3,7 @@
 // byte for byte. So over every ladder rung the engine's whole graph with tiers { cfg: false } is its graph
 // with the tier on minus the tier, line for line as canonical JSON, and holds no element of the tier;
 // tiers absent and tiers { cfg: true } are one graph. The tier is 04-schema's statement_tier: the labels
-// STATEMENT, CONTROL_STRUCTURE, RETURN and METHOD_RETURN, and the edges CFG, CONTAINS and HAS_CALL
+// STATEMENT, CONTROL_STRUCTURE, RETURN and METHOD_RETURN, and the edges CFG, CONTAINS, HAS_CALL and (L3) CDG
 // (an import statement's node is its IMPORT, which exists without the tier). Expected values come from
 // that contract and the schema, never from a run: the test compares the engine with itself.
 
@@ -23,7 +23,8 @@ const TIER_LABELS: readonly string[] = [
   'RETURN',
   'METHOD_RETURN',
 ];
-const TIER_EDGES: readonly string[] = ['CFG', 'CONTAINS', 'HAS_CALL'];
+// CDG joins the tier in L3 (CPG layers phase 3).
+const TIER_EDGES: readonly string[] = ['CFG', 'CONTAINS', 'HAS_CALL', 'CDG'];
 
 const canon = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(canon);

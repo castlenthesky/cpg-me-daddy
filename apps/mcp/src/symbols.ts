@@ -124,7 +124,10 @@ export function graphUnavailable(state: GraphState, error: string | null): Envel
  * FIND_SYMBOL_DEFAULT_LIMIT; and the cursor.
  *
  * The result is `{ query, total, offset, rows }`, with `stale_nodes` the ids of the page's rows whose
- * stale is true, in row order, and the page's truncated and cursor.
+ * stale is true, in row order, and the page's truncated and cursor. The envelope is pagedEnvelope's
+ * with notReadyFiles the index's notReadyFiles (controller decision 266): a declaration in a code FILE
+ * that is not ready may be missing, so over such a graph the answer is partial and carries not_ready,
+ * whatever the `path` filter.
  *
  * Failures:
  * - A rejected read is `read-failed`, with the error's message (String() of a non-Error).
@@ -151,7 +154,8 @@ export async function findSymbol(source: GraphSource, args: FindSymbolArgs): Pro
   const exportedOnly = args.exported_only ?? false;
   const folded = args.query.toLowerCase();
   const found: Ranked[] = [];
-  for (const d of indexOf(payload).declarations) {
+  const index = indexOf(payload);
+  for (const d of index.declarations) {
     if (args.kind !== undefined && d.kind !== args.kind) continue;
     if (exportedOnly && d.exported !== true) continue;
     if (path !== undefined && d.file !== path && !d.file.startsWith(`${path}/`)) continue;
@@ -173,5 +177,6 @@ export async function findSymbol(source: GraphSource, args: FindSymbolArgs): Pro
     { query: args.query, total: page.total, offset: page.offset, rows: page.rows },
     stale,
     { truncated: page.truncated, cursor: page.cursor },
+    index.notReadyFiles,
   );
 }

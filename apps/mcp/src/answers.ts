@@ -5,6 +5,7 @@ import type { GraphPayload } from '@cpg/model';
 import { answerEnvelope, errorEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
+import { indexOf } from './graph-index';
 
 /** How often each key occurs, keyed in code-unit order (the default sort). */
 function tally(keys: readonly string[]): Record<string, number> {
@@ -28,6 +29,62 @@ function unparsedFiles(payload: GraphPayload): number {
   ).length;
 }
 
+/** graph_status lists at most this many error FILEs (controller decision 265). */
+const LISTED_FILES_LIMIT = 20;
+
+/** One error FILE as graph_status lists it. */
+interface ErrorFile {
+  readonly path: string | null;
+  readonly error_reason: string | null;
+}
+
+/** graph_status's error_files. */
+interface ErrorFiles {
+  readonly total: number;
+  readonly truncated: boolean;
+  readonly files: readonly ErrorFile[];
+}
+
+/**
+ * graph_status's error_files (controller decisions 264, 265; 04-schema FILE.error_reason; C-STORE
+ * INV-26): the FILE nodes whose data.status is exactly 'error', files the code tier wrote no code for.
+ * Each is listed as `{ path, error_reason }`: its data.path and data.error_reason, each when a string,
+ * else null. They are ordered by path in code-unit order, a null path after every string, then by
+ * node id in code-unit order. The result is `{ total, truncated, files }`: total the number of such
+ * nodes, files the first LISTED_FILES_LIMIT (20) of them in that order, and truncated true exactly
+ * when total is above 20.
+ */
+// REAL
+function errorFiles(payload: GraphPayload): ErrorFiles {
+  const found: { id: string; path: string | null; error_reason: string | null }[] = [];
+  for (const node of payload.nodes) {
+    if (node.type !== 'FILE' || node.data?.['status'] !== 'error') continue;
+    const path: unknown = node.data['path'];
+    const reason: unknown = node.data['error_reason'];
+    found.push({
+      id: node.id,
+      path: typeof path === 'string' ? path : null,
+      error_reason: typeof reason === 'string' ? reason : null,
+    });
+  }
+  const ordered = found.toSorted((a, b) => {
+    if (a.path !== b.path) {
+      if (a.path === null) return 1;
+      if (b.path === null) return -1;
+      return a.path < b.path ? -1 : 1;
+    }
+    if (a.id === b.id) return 0;
+    return a.id < b.id ? -1 : 1;
+  });
+  return {
+    total: ordered.length,
+    truncated: ordered.length > LISTED_FILES_LIMIT,
+    files: ordered
+      .slice(0, LISTED_FILES_LIMIT)
+      .map(({ path, error_reason }) => ({ path, error_reason })),
+  };
+}
+
 function countsOf(payload: GraphPayload) {
   const statuses = payload.nodes.flatMap((node) => {
     const status = node.data?.['status'];
@@ -40,6 +97,7 @@ function countsOf(payload: GraphPayload) {
     edge_types: tally(payload.edges.map((edge) => edge.type ?? '(none)')),
     node_status: tally(statuses),
     unparsed_files: unparsedFiles(payload),
+    not_ready_files: indexOf(payload).notReadyFiles,
   };
 }
 
@@ -48,14 +106,18 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * graph_status: `{ root, store, engine, config_file, warnings, error, generation, updated_at, counts }`
- * from source.status() (`updated_at` an ISO 8601 string, or null). `counts` is null when read()
- * gives null; else `{ nodes, edges, node_labels, edge_types, node_status, unparsed_files }`:
- * node_labels, edge_types and node_status keyed in code-unit order, nodes per `type`, edges per
- * `type` (an untyped edge under `(none)`), and nodes per `data.status` among the nodes whose
- * `data.status` is a string; unparsed_files the count of FILE nodes whose `data.language` is a
- * string and whose `data.status` is not (a code file the code tier never wrote). It names no node, so
- * `stale_nodes` is empty. A read that rejects is `read-failed` under the source's state, with the
+ * graph_status: `{ root, store, engine, config_file, warnings, error, generation, updated_at, counts,
+ * error_files }` from source.status() (`updated_at` an ISO 8601 string, or null). `counts` and
+ * `error_files` are null when read() gives null. Else counts is `{ nodes, edges, node_labels,
+ * edge_types, node_status, unparsed_files, not_ready_files }`: node_labels, edge_types and node_status
+ * keyed in code-unit order, nodes per `type`, edges per `type` (an untyped edge under `(none)`), and
+ * nodes per `data.status` among the nodes whose `data.status` is a string; unparsed_files the count of
+ * FILE nodes whose `data.language` is a string and whose `data.status` is not (a code file the code
+ * tier never wrote); not_ready_files indexOf(payload).notReadyFiles, the count find_symbol, callers_of
+ * and callees_of name in not_ready (decision 266). error_files is errorFiles(payload). An error FILE
+ * has a string status, so it is never unparsed; both are not ready. The answer names no node, so
+ * `stale_nodes` is empty, and error FILEs leave `partial` as the state makes it: this answer lists
+ * them, it misses none. A read that rejects is `read-failed` under the source's state, with the
  * error's message (String() of a thrown non-Error).
  */
 // REAL
@@ -79,6 +141,7 @@ export async function graphStatus(source: GraphSource): Promise<Envelope> {
       generation: status.generation,
       updated_at: status.updatedAt === null ? null : new Date(status.updatedAt).toISOString(),
       counts: payload === null ? null : countsOf(payload),
+      error_files: payload === null ? null : errorFiles(payload),
     },
     [],
   );

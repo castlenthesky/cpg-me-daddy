@@ -5,9 +5,11 @@ import { McpServer } from '@modelcontextprotocol/server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { graphStatus } from './answers';
+import { callersOf, calleesOf } from './callers';
 import { fileOutline } from './outline';
 import { waitForReady } from './ready';
 import { errorEnvelope } from './envelope';
+import { SCHEMA_URI, schemaText } from './schema';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
 import { DECLARATION_KINDS, findSymbol } from './symbols';
@@ -15,20 +17,28 @@ import { DECLARATION_KINDS, findSymbol } from './symbols';
 /** AM-3: never more than 12 tools (Cursor drops past ~40 across servers; OpenAI advises < 20). */
 export const MAX_TOOLS = 12;
 
+/**
+ * The one sentence find_symbol, callers_of and callees_of end with (controller decision 266): an answer
+ * over a graph holding code files that are not ready says so, the same way in all three.
+ */
+const NOT_READY_NOTE =
+  ' When the graph holds code files that are not ready (failed to parse, stale, being indexed, or never parsed), what they hold is missing from the answer: partial is true and not_ready gives how many such files there are; graph_status lists the failed ones.';
+
 /** The manifest, in tools/list order. Every tool is read-only and reaches only this workspace. */
 export const TOOLS = [
   {
     name: 'graph_status',
     title: 'Graph status',
     description:
-      'The state of this workspace graph: starting, indexing, ready or error (with why), the store (memory or falkor), the engine, the config file, and node and edge counts by label, edge type and node status. Call it first.',
+      'The state of this workspace graph: starting, indexing, ready or error (with why), the store (memory or falkor), the engine, the config file, node and edge counts by label, edge type and node status, how many code files are not ready (not_ready_files) or were never parsed (unparsed_files), and the files whose code failed to index, with why (error_files: the first 20 by path, each with its error_reason, and the total). Call it first.',
     inputSchema: z.object({}),
   },
   {
     name: 'find_symbol',
     title: 'Find symbol',
     description:
-      'Find declarations (modules, classes, interfaces, enums, type aliases, functions, methods, members) by name or exact fqn, as the graph holds them. Each row says how it matched (exact, exact-ignoring-case, prefix, substring) and gives the file, range, fqn, status, file version and whether it is stale; a name the graph does not declare gives no rows. Filter by kind, exported_only or path (a workspace file or directory). Results are paged: to continue, pass the cursor back with the same arguments.',
+      'Find declarations (modules, classes, interfaces, enums, type aliases, functions, methods, members) by name or exact fqn, as the graph holds them. Each row says how it matched (exact, exact-ignoring-case, prefix, substring) and gives the file, range, fqn, status, file version and whether it is stale; a name the graph does not declare gives no rows. Filter by kind, exported_only or path (a workspace file or directory). Results are paged: to continue, pass the cursor back with the same arguments.' +
+      NOT_READY_NOTE,
     inputSchema: z.object({
       query: z.string().min(1).max(200),
       kind: z.enum(DECLARATION_KINDS).optional(),
@@ -42,10 +52,34 @@ export const TOOLS = [
     name: 'file_outline',
     title: 'File outline',
     description:
-      "The declarations of one file (its module, classes, interfaces, enums, type aliases, functions, methods and members) as the graph holds them, in nesting order: each row gives its parent, depth, kind, range, fqn, status and whether it is stale. The result says whether the graph holds the bytes now on disk (freshness: fresh, changed, not-indexed, deleted, absent or unreadable) and gives the file's language, status, version and line count; a file with a language and no status was never parsed. path is a workspace path or an absolute path inside the workspace. Results are paged: to continue, pass the cursor back with the same path.",
+      "The declarations of one file (its module, classes, interfaces, enums, type aliases, functions, methods and members) as the graph holds them, in nesting order: each row gives its parent, depth, kind, range, fqn, status and whether it is stale. The result says whether the graph holds the bytes now on disk (freshness: fresh, changed, not-indexed, deleted, absent or unreadable) and gives the file's language, status, version, line count and error_reason. A file whose status is error holds no code in the graph (error_reason says why), a file with a language and no status was never parsed, and a file of any other status but ready is out of date: for each the answer is partial, rows or none. path is a workspace path or an absolute path inside the workspace. Results are paged: to continue, pass the cursor back with the same path.",
     inputSchema: z.object({
       path: z.string().min(1).max(4096),
       limit: z.number().int().min(1).max(500).optional(),
+      cursor: z.string().min(1).optional(),
+    }),
+  },
+  {
+    name: 'callers_of',
+    title: 'Callers of',
+    description:
+      "Who calls a declaration: the call sites the graph resolves to it, a call through a re-export included, each with the declaration it sits in. target is a declaration id (from find_symbol or file_outline) or an exact fqn, an external one included. After them come the call sites the resolver could not answer (unresolved or dynamic, with the reason) whose callee name is the target's name, marked attributed false: they are not callers the graph knows, and are listed so that what the answer may miss is visible. A target the graph holds nothing for gives target null and no rows. Results are paged: to continue, pass the cursor back with the same target." +
+      NOT_READY_NOTE,
+    inputSchema: z.object({
+      target: z.string().min(1).max(4096),
+      limit: z.number().int().min(1).max(200).optional(),
+      cursor: z.string().min(1).optional(),
+    }),
+  },
+  {
+    name: 'callees_of',
+    title: 'Callees of',
+    description:
+      "What a function, method or module body calls: every call site whose enclosing body is the target, in source order, each with the graph's answer. Resolved and ambiguous calls name the declarations they reach, external calls the external fqn (a builtin, say), and unresolved or dynamic calls give their reason instead of a callee. Calls inside a nested function belong to that function. target is a declaration id (from find_symbol or file_outline) or an exact fqn. Results are paged: to continue, pass the cursor back with the same target." +
+      NOT_READY_NOTE,
+    inputSchema: z.object({
+      target: z.string().min(1).max(4096),
+      limit: z.number().int().min(1).max(200).optional(),
       cursor: z.string().min(1).optional(),
     }),
   },
@@ -80,6 +114,8 @@ const ANSWERS: Bodies = {
   graph_status: (source) => graphStatus(source),
   find_symbol: findSymbol,
   file_outline: fileOutline,
+  callers_of: callersOf,
+  callees_of: calleesOf,
   wait_for_ready: (source, args) => waitForReady(source, args),
 };
 
@@ -99,7 +135,7 @@ export function toolResult(envelope: Envelope): CallToolResult {
  * A server named `cpg` at `version` with TOOLS registered in order, each with the annotations
  * readOnlyHint true, destructiveHint false, idempotentHint true and openWorldHint false. A handler
  * never throws: a rejection becomes a `read-failed` envelope with the error's message, under the
- * source's state.
+ * source's state. The cpg://schema resource is registered after them; reading it reads no graph.
  */
 // REAL
 export function buildServer(source: GraphSource, version: string): McpServer {
@@ -117,7 +153,7 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       return toolResult(errorEnvelope(state, 'read-failed', messageOf(error)));
     }
   };
-  const [statusTool, findTool, outlineTool, waitTool] = TOOLS;
+  const [statusTool, findTool, outlineTool, callersTool, calleesTool, waitTool] = TOOLS;
   server.registerTool(
     statusTool.name,
     {
@@ -149,6 +185,26 @@ export function buildServer(source: GraphSource, version: string): McpServer {
     (args) => guarded(() => ANSWERS.file_outline(source, args)),
   );
   server.registerTool(
+    callersTool.name,
+    {
+      title: callersTool.title,
+      description: callersTool.description,
+      inputSchema: callersTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.callers_of(source, args)),
+  );
+  server.registerTool(
+    calleesTool.name,
+    {
+      title: calleesTool.title,
+      description: calleesTool.description,
+      inputSchema: calleesTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.callees_of(source, args)),
+  );
+  server.registerTool(
     waitTool.name,
     {
       title: waitTool.title,
@@ -157,6 +213,17 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       annotations: ANNOTATIONS,
     },
     (args) => guarded(() => ANSWERS.wait_for_ready(source, args)),
+  );
+  server.registerResource(
+    'schema',
+    SCHEMA_URI,
+    {
+      title: 'CPG schema',
+      description:
+        'The graph schema as JSON: its version, id rule, node labels and edge types with their properties, indexes and constraints, sorted. It needs no graph and is the same on every host.',
+      mimeType: 'application/json',
+    },
+    (uri) => ({ contents: [{ uri: uri.href, mimeType: 'application/json', text: schemaText() }] }),
   );
   return server;
 }

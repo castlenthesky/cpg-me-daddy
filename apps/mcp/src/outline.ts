@@ -5,7 +5,7 @@ import type { GraphPayload } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
-import { indexOf } from './graph-index';
+import { fileNotReady, indexOf } from './graph-index';
 import type { Declaration } from './graph-index';
 import { pageOf } from './page';
 import { freshnessOf, readDisk, workspacePathOf } from './paths';
@@ -45,10 +45,20 @@ export interface FileOutlineArgs {
  * `limit` or FILE_OUTLINE_DEFAULT_LIMIT; and the cursor.
  *
  * The result is `{ path, freshness, file, total, offset, rows }`: path the workspace path; file
- * `{ language, status, version, loc }` from the FileEntry, or null when the graph holds no FILE there
- * (its declarations, if the graph holds any, are still rows, each stale). stale_nodes: every page row when freshness is not `fresh` (the graph does not hold
- * the disk's bytes, or the disk could not be read); otherwise the page rows whose stale is true. In
- * row order. The page's truncated and cursor.
+ * `{ language, status, version, loc, error_reason }` from the FileEntry, or null when the graph holds
+ * no FILE there (its declarations, if the graph holds any, are still rows, each stale).
+ *
+ * Not ready (controller decision 265): the FileEntry is present and fileNotReady(entry.status,
+ * entry.language). That is an error FILE, whose code the store removed (C-STORE INV-26; file.status
+ * 'error' and file.error_reason say why), a FILE of another status that is not 'ready', or an
+ * unparsed FILE (I-21). Its answer is partial, even with no row, so an empty outline never reads as a
+ * file that declares nothing. The envelope's status stays the graph's state (source.status().state),
+ * and no `not_ready` key is added: `file` names the cause. A FILE that is not ready says nothing
+ * about other files: the rest of the graph never makes this answer partial.
+ *
+ * stale_nodes: every page row when freshness is not `fresh` (the graph does not hold the disk's
+ * bytes, or the disk could not be read) or the FILE is not ready; otherwise the page rows whose stale
+ * is true. In row order. The page's truncated and cursor.
  *
  * Failures, each under the state read first:
  * - A rejected read is `read-failed`, with the error's message (String() of a non-Error).
@@ -81,6 +91,7 @@ export async function fileOutline(source: GraphSource, args: FileOutlineArgs): P
     index.parents,
   );
   const entry = index.files.get(file);
+  const notReady = entry !== undefined && fileNotReady(entry.status, entry.language);
   const freshness = freshnessOf(await readDisk(status.root, file), entry);
   const page = pageOf(rows, {
     tool: 'file_outline',
@@ -89,8 +100,10 @@ export async function fileOutline(source: GraphSource, args: FileOutlineArgs): P
     cursor: args.cursor,
   });
   if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
-  const stale = page.rows.filter((r) => freshness !== 'fresh' || r.stale).map((r) => r.id);
-  return pagedEnvelope(
+  const stale = page.rows
+    .filter((r) => notReady || freshness !== 'fresh' || r.stale)
+    .map((r) => r.id);
+  const envelope = pagedEnvelope(
     state,
     {
       path: file,
@@ -103,6 +116,7 @@ export async function fileOutline(source: GraphSource, args: FileOutlineArgs): P
               status: entry.status,
               version: entry.version,
               loc: entry.loc,
+              error_reason: entry.error_reason,
             },
       total: page.total,
       offset: page.offset,
@@ -111,6 +125,7 @@ export async function fileOutline(source: GraphSource, args: FileOutlineArgs): P
     stale,
     { truncated: page.truncated, cursor: page.cursor },
   );
+  return notReady ? { ...envelope, partial: true } : envelope;
 }
 
 function cmp<T extends string | number>(a: T, b: T): number {

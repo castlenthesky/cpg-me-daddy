@@ -100,13 +100,8 @@ const CONTROL_FROM = [
   'case_clause',
 ];
 const METHOD_FROM = ['function_definition', 'decorated_definition'];
-// CDG is phase 3's (U11.3.1); DOMINATE and POST_DOMINATE are computed, never stored (owner decision
-// 229a), so they have no row.
-const CDG_LATER = {
-  state: LATER,
-  reason: 'statement tier: Python CDG in CPG layers phase 3',
-  trackingId: 'BMO-159',
-};
+// CDG is emitted from L3 (U11.3.1, CPG layers phase 3), from a walked METHOD as CFG is; DOMINATE and
+// POST_DOMINATE are computed, never stored (owner decision 229a), so they have no row.
 
 // One row per label and edge type: 18 + 19 (I13).
 const NODE_ROWS: Record<string, object | typeof LATER> = {
@@ -156,7 +151,7 @@ const EDGE_ROWS: Record<string, object | typeof LATER> = {
   CFG: emits(...METHOD_FROM),
   CONTAINS: emits(...METHOD_FROM),
   HAS_CALL: emits('call'),
-  CDG: CDG_LATER,
+  CDG: emits(...METHOD_FROM),
 };
 
 /** Rows that differ from the table, as `<key>: <actual>`. */

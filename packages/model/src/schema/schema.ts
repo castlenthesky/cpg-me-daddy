@@ -47,7 +47,7 @@ export const CPG_SCHEMA = {
    * decision 242) writes it and drops DOMINATE and POST_DOMINATE, computed from the stored CFG and
    * never stored (owner decision 229a).
    */
-  version: 6,
+  version: 7,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,
