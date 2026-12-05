@@ -140,6 +140,24 @@ describe('schemaToJson', () => {
   });
 });
 
+// Post-implementation (sprint 90d sabotage gap): the expected order comes from schema.ts's doc.
+describe('schemaToJson: a gap sabotage found', () => {
+  it('joins an index’s properties with commas before comparing them', () => {
+    // 'a,c' sorts before 'ab' (',' is 0x2c, 'b' 0x62); joined with nothing, 'ac' would sort after.
+    const out = schemaToJson({
+      ...MIXED,
+      indexes: [
+        { label: 'L', properties: ['ab'], kind: 'RANGE' },
+        { label: 'L', properties: ['a', 'c'], kind: 'RANGE' },
+      ],
+    });
+    expect(out.indexes).toStrictEqual([
+      { label: 'L', properties: ['a', 'c'], kind: 'RANGE' },
+      { label: 'L', properties: ['ab'], kind: 'RANGE' },
+    ]);
+  });
+});
+
 describe('the cpg://schema text', () => {
   it('is named cpg://schema', () => {
     expect(SCHEMA_URI).toBe('cpg://schema');

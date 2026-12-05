@@ -902,3 +902,47 @@ describe.each([
     expect(reads).toBe(after);
   });
 });
+
+// Post-implementation (sprint 90d sabotage gaps): each test fails on a mutant the frozen tests let
+// through, and its expected values come from callers.ts's doc.
+describe('callers_of: gaps sabotage found', () => {
+  it('counts a call straight to the target SYMBOL when that SYMBOL sits in an alias cycle', async () => {
+    // P1 and P2 alias each other, so P1 stands for P2 (followAliases) and P2 stands for P1. The
+    // target `p1.py`/y(). names P1, standing for P2: q1 reaches P2 through P1, q2 calls P2 itself.
+    const loop: GraphPayload = {
+      seq: -1,
+      nodes: [
+        fileNode('q.py'),
+        symbol('P1', '`p1.py`/y().'),
+        symbol('P2', '`p2.py`/y().'),
+        call('q1', 'q.py', '1:0-1:3', 'y'),
+        call('q2', 'q.py', '2:0-2:3', 'y'),
+      ],
+      edges: [
+        edge('P1', 'ALIAS_OF', 'P2'),
+        edge('P2', 'ALIAS_OF', 'P1'),
+        edge('q1', 'CALLS', 'P1', resolved),
+        edge('q2', 'CALLS', 'P2', resolved),
+      ],
+    };
+    const env = await callersOf(fixed(loop).source, { target: '`p1.py`/y().' });
+    expect(resultOf(env)).toStrictEqual({
+      target: { id: null, name: null, kind: null, fqn: '`p1.py`/y().', file: null },
+      total: 2,
+      attributed: 2,
+      offset: 0,
+      rows: [
+        callerRow('q1', 'q.py', '1:0-1:3', { callee_name: 'y', via: '`p1.py`/y().' }),
+        callerRow('q2', 'q.py', '2:0-2:3', { callee_name: 'y' }),
+      ],
+    });
+  });
+
+  it('names only the page’s stale rows: none on a first page that holds no stale row', async () => {
+    const first = await callersOf(fixed(PAYLOAD).source, { target: 'f:target', limit: 2 });
+    expect(idsOf(first)).toStrictEqual(['c:upper', 'c:d4']);
+    expect(first.stale_nodes).toStrictEqual([]);
+    expect(first.partial).toBe(false);
+    expect(first.truncated).toBe(true);
+  });
+});
