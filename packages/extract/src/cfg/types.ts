@@ -154,3 +154,56 @@ export interface ExpandedCfg {
   readonly origin: readonly number[];
   readonly edges: readonly CfgEdge[];
 }
+
+/**
+ * One step of a statement-tier node's evaluation, in CPython's order (L4 design Q1; controller
+ * decision 271). Only the function's locals appear in `use`, `def` and `kill`.
+ * - `use`: the node reads the local `name` (a load, outside any scope nested in the node).
+ * - `def`: the node binds the local `name`. `definite` is false when the binding may not happen each
+ *   time the node takes an edge it binds on: under an `and`/`or` operand after the first, a ternary
+ *   arm, a chained comparison's comparands after the second, or inside a comprehension. Which edges a
+ *   node binds on is L4b's edge rule (a FOR's target and a CASE's captures on its true edge only).
+ * - `kill`: the node unbinds the local `name` (`del name`).
+ * - `call`: the node evaluates `call`, a node the adapter's classifyExpression emits a CALL for, here,
+ *   after its callee and arguments. `args`: its bare-name arguments, in order (a positional argument,
+ *   then a keyword argument's value, that is an identifier), local or not, except a name a
+ *   comprehension enclosing the call binds (unless the call is in that comprehension's first
+ *   iterable, which runs in the enclosing scope).
+ * - `raise`: a step that can raise; every step not on the adapter's closed list of steps that cannot
+ *   (decisions 274 and 275), any name load included. A def before a later `raise` of the same node can
+ *   be the state the node's exception edge carries; a definite def or kill before the node's first
+ *   `raise` replaces the incoming state there. Never two in a row.
+ */
+export type FlowEvent =
+  | { readonly kind: 'use'; readonly name: string }
+  | { readonly kind: 'def'; readonly name: string; readonly definite: boolean }
+  | { readonly kind: 'kill'; readonly name: string }
+  | { readonly kind: 'call'; readonly call: SyntaxNode; readonly args: readonly string[] }
+  | { readonly kind: 'raise' };
+
+/** A call that runs later than its node (a lambda body, a generator's lazy part): Q2's deferred CALL. */
+interface DeferredCall {
+  readonly call: SyntaxNode;
+  /** Its bare-name arguments that are the function's locals (no scope between binds them), in order. */
+  readonly args: readonly string[];
+}
+
+/**
+ * One statement-tier node's evaluation (FlowHook.flow).
+ * - `entry`: a FOR header's loop-entry steps (its iterable, then `iter()`); `[]` for any other node.
+ * - `steps`: what runs each time the node runs (a FOR's: `next()`, then its target).
+ * - `deferred`: its deferred calls that have bare-name local arguments, in source pre-order.
+ */
+export interface NodeFlow {
+  readonly entry: readonly FlowEvent[];
+  readonly steps: readonly FlowEvent[];
+  readonly deferred: readonly DeferredCall[];
+}
+
+/** An adapter's reading of reaching-definition events (phase 2: python-flow.ts `pythonFlow`). */
+export interface FlowHook {
+  /** The names a function definition's REACHING_DEF analysis tracks, or `undefined` for another node. */
+  locals(definition: SyntaxNode): ReadonlySet<string> | undefined;
+  /** The flow of the statement-tier node whose Header.node is `header`, over the given locals. */
+  flow(header: SyntaxNode, locals: ReadonlySet<string>): NodeFlow;
+}

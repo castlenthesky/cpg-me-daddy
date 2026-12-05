@@ -29,6 +29,7 @@ function sourceOf(
   return {
     status: states,
     read,
+    query: () => Promise.resolve(null),
     close: () => Promise.resolve(),
   };
 }
@@ -46,6 +47,7 @@ function flipping(
       current = after;
       return settle();
     },
+    query: () => Promise.resolve(null),
     close: () => Promise.resolve(),
   };
 }
@@ -647,7 +649,7 @@ describe('findSymbol: one index per payload (I-17)', () => {
 // ready, a match that FILE would declare is missing, so the answer is partial and says why: the count
 // and a pointer, never a path. An error FILE holds no code (C-STORE INV-26).
 const SEE =
-  'graph_status lists the error FILEs (error_files) and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
 const BROKEN = 'src/broken.py';
 
 /** A python FILE with `data` (status and error_reason as given), at revision rev:<path>. */

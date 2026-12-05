@@ -3,10 +3,13 @@
 // cpg://schema resource, driven in-process by the SDK's own client over a linked in-memory pair.
 
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import type { QueryResult } from '@cpg/engine';
+import { CPG_SCHEMA } from '@cpg/model';
 import type { GraphPayload } from '@cpg/model';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GraphSource, SourceStatus } from './graph-source';
 import { schemaText } from './schema';
+import { QUERY_CYPHER_EXAMPLES } from './cypher';
 import { buildServer, MAX_TOOLS, TOOLS, toolResult } from './server';
 import { DECLARATION_KINDS } from './symbols';
 
@@ -33,7 +36,7 @@ const ONE_FILE: GraphPayload = { seq: -1, nodes: [{ id: 'f', type: 'FILE' }], ed
 
 /** A source frozen in one state; its read is the given function. */
 function source(status: () => SourceStatus, read: () => Promise<GraphPayload | null>): GraphSource {
-  return { status, read, close: () => Promise.resolve() };
+  return { status, read, query: () => Promise.resolve(null), close: () => Promise.resolve() };
 }
 
 const closers: (() => Promise<void>)[] = [];
@@ -98,16 +101,21 @@ describe('the manifest', () => {
       )
     ).listTools();
     expect(tools.map((t) => t.name)).toEqual(TOOLS.map((t) => t.name));
-    // U10.1.2's order (sprint 90g): symbol_details after find_symbol, list_files after file_outline.
+    // U10.1.2's order (sprint 90g): symbol_details after find_symbol, list_files after file_outline;
+    // sprint 90h: imports, then importers, after list_files; sprint 90j: query_cypher last (U10.1.2).
+    // Eleven of MAX_TOOLS 12.
     expect(tools.map((t) => t.name)).toEqual([
       'graph_status',
       'find_symbol',
       'symbol_details',
       'file_outline',
       'list_files',
+      'imports',
+      'importers',
       'callers_of',
       'callees_of',
       'wait_for_ready',
+      'query_cypher',
     ]);
     for (const [i, t] of tools.entries()) {
       expect(t.title).toBe(TOOLS[i]?.title);
@@ -779,8 +787,9 @@ describe('callers_of, callees_of and cpg://schema over MCP (part 1c)', () => {
 const described = (name: string): string => String(TOOLS.find((t) => t.name === name)?.description);
 
 describe('the not-ready wording in the descriptions (sprint 90e)', () => {
-  it('ends find_symbol, callers_of and callees_of with one same not_ready sentence', () => {
-    const ends = ['find_symbol', 'callers_of', 'callees_of'].map((name) => {
+  it('ends find_symbol, imports, importers, callers_of and callees_of with one same not_ready sentence', () => {
+    // Sprint 90h: imports and importers carry I-27's not_ready too (decision 269).
+    const ends = ['find_symbol', 'imports', 'importers', 'callers_of', 'callees_of'].map((name) => {
       const text = described(name);
       return text.slice(text.indexOf(' When the graph holds code files that are not ready'));
     });
@@ -794,6 +803,16 @@ describe('the not-ready wording in the descriptions (sprint 90e)', () => {
     expect(described('graph_status')).toContain('not_ready_files');
     expect(described('file_outline')).toContain('error_reason');
     expect(described('file_outline')).toContain('partial');
+  });
+
+  it('names stale_files and stale_reason where a stale file shows (sprint 90h)', () => {
+    expect(described('graph_status')).toContain('stale_files');
+    expect(described('graph_status')).toContain('stale_reason');
+    for (const name of ['file_outline', 'symbol_details', 'list_files', 'imports']) {
+      expect(described(name)).toContain('stale_reason');
+    }
+    // The not_ready sentence points at both lists graph_status now gives.
+    expect(described('find_symbol')).toContain('graph_status lists the failed and the stale ones');
   });
 });
 
@@ -979,6 +998,463 @@ describe('symbol_details and list_files over MCP (part 2a)', () => {
     const text = described('list_files');
     for (const word of ['error_reason', 'unparsed', 'not_ready', 'graph_status']) {
       expect(text).toContain(word);
+    }
+  });
+});
+
+// Sprint 90h (U10.1 part 2b, C-MCP I-30, I-31; controller decisions 269, 273): imports and importers
+// over MCP. a.py's one import names g, which the graph resolves to b.py's g: one IMPORTS edge, so the
+// site pairs with it. /ws is not on disk, so a.py is `deleted` and imports names its row stale (I-30);
+// importers reads no disk. Expected values by imports.ts's and importers.ts's docs, by hand.
+describe('imports and importers over MCP (part 2b)', () => {
+  const PART2B: GraphPayload = {
+    seq: -1,
+    nodes: [
+      {
+        id: 'file:a.py',
+        type: 'FILE',
+        data: { path: 'a.py', language: 'python', status: 'ready', revision_id: 'RA', version: 1 },
+      },
+      {
+        id: 'file:b.py',
+        type: 'FILE',
+        data: { path: 'b.py', language: 'python', status: 'ready', revision_id: 'RB', version: 1 },
+      },
+      {
+        id: 'imp',
+        type: 'IMPORT',
+        data: {
+          file: 'a.py',
+          revision_id: 'RA',
+          status: 'ready',
+          range: '1:0-1:15',
+          source_text: 'from b import g',
+          bound_names: ['g'],
+          bound_imports: ['g'],
+        },
+      },
+      {
+        id: 'g',
+        type: 'METHOD',
+        data: {
+          name: 'g',
+          kind: 'function',
+          file: 'b.py',
+          revision_id: 'RB',
+          status: 'ready',
+          range: '1:0-2:0',
+        },
+      },
+      { id: 'sym:b.g', type: 'SYMBOL', data: { fqn: 'b.g' } },
+    ],
+    edges: [
+      { source: 'g', target: 'sym:b.g', type: 'DEFINES' },
+      { source: 'imp', target: 'sym:b.g', type: 'IMPORTS', data: { status: 'resolved' } },
+    ],
+  };
+  const EDGE = {
+    symbol: 'sym:b.g',
+    fqn: 'b.g',
+    status: 'resolved',
+    declaration: { id: 'g', name: 'g', kind: 'function', file: 'b.py' },
+  };
+
+  it.each(['imports', 'importers'])(
+    'publishes %s input schema: path required, the bounds',
+    async (name) => {
+      const schema = await schemaOf(name);
+      expect(schema?.required).toEqual(['path']);
+      expect(schema?.properties).toMatchObject({
+        path: { type: 'string', minLength: 1, maxLength: 4096 },
+        limit: { type: 'integer', minimum: 1, maximum: 500 },
+        cursor: { type: 'string', minLength: 1 },
+      });
+      expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual(['cursor', 'limit', 'path']);
+    },
+  );
+
+  it('answers imports over MCP, forwarding the path: the one site paired with the one edge', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(PART2B),
+      ),
+    );
+    const result = await client.callTool({ name: 'imports', arguments: { path: 'a.py' } });
+    expect(result.isError).toBeUndefined();
+    expect(envelopeOf(result)).toStrictEqual({
+      status: 'ready',
+      partial: true,
+      stale_nodes: ['imp'],
+      truncated: false,
+      cursor: null,
+      result: {
+        path: 'a.py',
+        freshness: 'deleted',
+        file: {
+          language: 'python',
+          status: 'ready',
+          version: 1,
+          loc: null,
+          error_reason: null,
+          stale_reason: null,
+        },
+        total: 1,
+        offset: 0,
+        rows: [
+          {
+            id: 'imp',
+            range: '1:0-1:15',
+            source_text: 'from b import g',
+            is_type_only: null,
+            is_main_only: false,
+            import_fallback: false,
+            status: 'ready',
+            stale: false,
+            damaged: false,
+            sites: [
+              {
+                site: 'imp#0',
+                k: 0,
+                bound_name: 'g',
+                bound_import: 'g',
+                whole_module: false,
+                answer: 'edge',
+                status: 'resolved',
+                reason: null,
+                target_module: null,
+                target: EDGE,
+                target_paired: true,
+              },
+            ],
+            edges: [EDGE],
+          },
+        ],
+      },
+    });
+  });
+
+  it('answers importers over MCP, forwarding the path: a.py imports b.py by the edge', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(PART2B),
+      ),
+    );
+    const result = await client.callTool({ name: 'importers', arguments: { path: 'b.py' } });
+    expect(result.isError).toBeUndefined();
+    expect(envelopeOf(result)).toStrictEqual({
+      status: 'ready',
+      partial: false,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: {
+        path: 'b.py',
+        file: {
+          language: 'python',
+          status: 'ready',
+          version: 1,
+          loc: null,
+          error_reason: null,
+          stale_reason: null,
+        },
+        total: 1,
+        offset: 0,
+        rows: [
+          {
+            import: 'imp',
+            file: 'a.py',
+            range: '1:0-1:15',
+            source_text: 'from b import g',
+            via: 'edge',
+            k: null,
+            site: null,
+            bound_name: null,
+            whole_module: null,
+            status: 'resolved',
+            reason: null,
+            declaration: { id: 'g', name: 'g', kind: 'function', fqn: 'b.g' },
+            stale: false,
+          },
+        ],
+        ambiguous: [],
+        damaged: [],
+      },
+    });
+  });
+
+  it.each([
+    ['imports', 'no path', {}],
+    ['imports', 'an empty path', { path: '' }],
+    ['imports', 'a path over 4096', { path: 'a'.repeat(4097) }],
+    ['imports', 'limit 0', { path: 'a.py', limit: 0 }],
+    ['imports', 'limit 501', { path: 'a.py', limit: 501 }],
+    ['imports', 'a fractional limit', { path: 'a.py', limit: 1.5 }],
+    ['imports', 'an empty cursor', { path: 'a.py', cursor: '' }],
+    ['importers', 'no path', {}],
+    ['importers', 'an empty path', { path: '' }],
+    ['importers', 'a path over 4096', { path: 'a'.repeat(4097) }],
+    ['importers', 'limit 0', { path: 'b.py', limit: 0 }],
+    ['importers', 'limit 501', { path: 'b.py', limit: 501 }],
+    ['importers', 'an empty cursor', { path: 'b.py', cursor: '' }],
+  ])('%s refuses %s before any tool body runs (I-5 as amended)', async (name, _what, args) => {
+    let reads = 0;
+    let states = 0;
+    const client = await connected(
+      source(
+        () => {
+          states += 1;
+          return READY;
+        },
+        () => {
+          reads += 1;
+          return Promise.resolve(PART2B);
+        },
+      ),
+    );
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).toBe(true);
+    expect(reads).toBe(0);
+    expect(states).toBe(0);
+  });
+
+  it('says plainly in imports that an unpaired target never means an unresolved site (decision 273)', () => {
+    const text = described('imports');
+    for (const word of ['target_paired', 'edges', 'whole_module', 'target_module', 'freshness']) {
+      expect(text).toContain(word);
+    }
+    expect(text).toContain('that never means the site is unresolved');
+    // Round two: a site pairs with its statement's one target whatever that target's status.
+    expect(text).toContain('exactly one target, whatever');
+    expect(text).not.toContain('single resolved target');
+  });
+
+  it('says in importers what is counted, what is listed apart, and what may be missing', () => {
+    const text = described('importers');
+    // Round two: decision 269 counts a resolved edge, and total counts rows.
+    for (const word of [
+      'resolved target',
+      'ambiguous',
+      'never counted',
+      'total counts rows',
+      'whole_module',
+      'damaged',
+      'not_ready',
+    ]) {
+      expect(text).toContain(word);
+    }
+  });
+});
+
+// Sprint 90j (C-MCP I-32, controller decision 280): query_cypher over MCP.
+const FALKOR_READY: SourceStatus = { ...READY, store: 'falkor' };
+const FILE_COUNTS: QueryResult = {
+  columns: ['status', 'language', 'n', 'versions'],
+  rows: [{ status: 'ready', language: 'python', n: 2, versions: 2 }],
+  rowCount: 1,
+  elapsedMs: 1,
+};
+
+/** A falkor source whose query answers the counts, `answer` for the agent's query, then the counts. */
+function cypherSource(
+  answer: QueryResult,
+  status: SourceStatus = FALKOR_READY,
+): {
+  source: GraphSource;
+  calls: { cypher: string; timeoutMs: number; params: unknown }[];
+  states: () => number;
+} {
+  const calls: { cypher: string; timeoutMs: number; params: unknown }[] = [];
+  let states = 0;
+  return {
+    calls,
+    states: () => states,
+    source: {
+      status: () => {
+        states += 1;
+        return status;
+      },
+      read: () => Promise.reject(new Error('read: not used by query_cypher')),
+      query: (cypher, timeoutMs, params) => {
+        calls.push({ cypher, timeoutMs, params });
+        return Promise.resolve(calls.length === 2 ? answer : FILE_COUNTS);
+      },
+      close: () => Promise.resolve(),
+    },
+  };
+}
+
+describe('query_cypher over MCP (sprint 90j)', () => {
+  it('publishes its input schema: query required, the bounds', async () => {
+    const schema = await schemaOf('query_cypher');
+    expect(schema?.required).toEqual(['query']);
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual([
+      'params',
+      'query',
+      'timeout_ms',
+    ]);
+    expect(schema?.properties).toMatchObject({
+      query: { type: 'string', maxLength: 16_384 },
+      timeout_ms: { type: 'integer', minimum: 1, maximum: 30_000 },
+      params: { type: 'object' },
+    });
+  });
+
+  it.each([
+    ['no query', {}],
+    ['an empty query', { query: '' }],
+    ['a query of spaces', { query: '  \n ' }],
+    ['a query over 16384', { query: 'R'.repeat(16_385) }],
+    ['timeout_ms 0', { query: 'RETURN 1', timeout_ms: 0 }],
+    ['timeout_ms 30001', { query: 'RETURN 1', timeout_ms: 30_001 }],
+    ['a fractional timeout_ms', { query: 'RETURN 1', timeout_ms: 1.5 }],
+    ['params that are a list', { query: 'RETURN 1', params: [1] }],
+    ['a param name starting with a digit', { query: 'RETURN 1', params: { '1a': 1 } }],
+    ['a param name with a dash', { query: 'RETURN 1', params: { 'a-b': 1 } }],
+    ['a param name with a quote', { query: 'RETURN 1', params: { 'a"': 1 } }],
+    ['a param name of 65 characters', { query: 'RETURN 1', params: { ['a'.repeat(65)]: 1 } }],
+    [
+      '65 params',
+      {
+        query: 'RETURN 1',
+        params: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`p${i}`, i])),
+      },
+    ],
+    ['a map value', { query: 'RETURN 1', params: { a: { b: 1 } } }],
+    ['a list holding a map', { query: 'RETURN 1', params: { a: [{ b: 1 }] } }],
+    ['a nested list', { query: 'RETURN 1', params: { a: [[1]] } }],
+    ['a list of 1001', { query: 'RETURN 1', params: { a: Array.from({ length: 1001 }, () => 1) } }],
+    ['a string value over 16384', { query: 'RETURN 1', params: { a: 's'.repeat(16_385) } }],
+  ])('refuses %s before any tool body runs', async (_what, args) => {
+    const c = cypherSource({ columns: [], rows: [], rowCount: 0, elapsedMs: 0 });
+    const client = await connected(c.source);
+    const result = await client.callTool({ name: 'query_cypher', arguments: args });
+    expect(result.isError).toBe(true);
+    expect(c.calls).toStrictEqual([]);
+    expect(c.states()).toBe(0);
+  });
+
+  it('accepts every bound at its edge, and runs the body', async () => {
+    const c = cypherSource({ columns: [], rows: [], rowCount: 0, elapsedMs: 0 });
+    const client = await connected(c.source);
+    const params: Record<string, unknown> = Object.fromEntries(
+      Array.from({ length: 62 }, (_, i) => [`p${i}`, i]),
+    );
+    params['_' + 'a'.repeat(63)] = Array.from({ length: 1000 }, () => null);
+    params['s'] = 's'.repeat(16_384);
+    const result = await client.callTool({
+      name: 'query_cypher',
+      arguments: { query: 'R'.repeat(16_384), timeout_ms: 30_000, params },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(c.calls[1]).toStrictEqual({ cypher: 'R'.repeat(16_384), timeoutMs: 30_000, params });
+  });
+
+  it('answers over MCP, forwarding query, timeout_ms and params', async () => {
+    const c = cypherSource({ columns: ['n'], rows: [{ n: 7 }], rowCount: 1, elapsedMs: 2 });
+    const client = await connected(c.source);
+    const result = await client.callTool({
+      name: 'query_cypher',
+      arguments: {
+        query: 'MATCH (n) WHERE n.name = $name RETURN count(n) AS n',
+        timeout_ms: 900,
+        params: { name: 'f', ids: [1, 'a', true, null] },
+      },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(c.calls[1]).toStrictEqual({
+      cypher: 'MATCH (n) WHERE n.name = $name RETURN count(n) AS n',
+      timeoutMs: 900,
+      params: { name: 'f', ids: [1, 'a', true, null] },
+    });
+    expect(envelopeOf(result)).toStrictEqual({
+      status: 'ready',
+      partial: false,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: {
+        columns: ['n'],
+        rows: [[7]],
+        row_count: 1,
+        returned: 1,
+        elapsed_ms: 2,
+        trust: {
+          state: 'ready',
+          generation: READY.generation,
+          counted: 'before-and-after',
+          code_files_not_ready: 0,
+          stale_files: 0,
+          error_files: 0,
+        },
+      },
+    });
+  });
+
+  it('is an error result carrying cypher-needs-falkor on the memory store, and queries nothing', async () => {
+    const c = cypherSource({ columns: [], rows: [], rowCount: 0, elapsedMs: 0 }, READY);
+    const client = await connected(c.source);
+    const result = await client.callTool({
+      name: 'query_cypher',
+      arguments: { query: 'RETURN 1' },
+    });
+    expect(result.isError).toBe(true);
+    expect(envelopeOf(result)).toMatchObject({ error: { code: 'cypher-needs-falkor' } });
+    expect(c.calls).toStrictEqual([]);
+  });
+
+  it('names every CPG_SCHEMA node label with its key, and every edge type', () => {
+    const d = TOOLS.find((t) => t.name === 'query_cypher')?.description ?? '';
+    for (const n of CPG_SCHEMA.nodes) {
+      expect(d).toContain(n.key.length > 0 ? `${n.label} (key ${n.key[0] ?? ''})` : n.label);
+    }
+    for (const e of CPG_SCHEMA.edges) expect(d).toMatch(new RegExp(`\\b${e.type}\\b`));
+  });
+
+  it('says what agents must not guess: the store, the refusals, ids, params, paging and trust', () => {
+    const d = TOOLS.find((t) => t.name === 'query_cypher')?.description ?? '';
+    for (const phrase of [
+      'consumers.store: falkor',
+      'GRAPH.RO_QUERY',
+      'cpg://schema',
+      'falkor_internal_from',
+      'reuses it after a delete',
+      'RETURN a, r, b',
+      '$name',
+      'no cursor',
+      'SKIP and LIMIT',
+      'before and after the query',
+      'changed during the query',
+      'default 5000, at most 30000',
+      // Round two (RED review): what each error code covers, what the trust count misses, and the
+      // traps a query writer cannot see.
+      'query-rejected',
+      'query-timeout',
+      'its own status property',
+      "the resolver's edges between files are not counted",
+      'filter on status "resolved"',
+      'arrives as an integer',
+      'aliases that start with a letter',
+    ]) {
+      expect(d).toContain(phrase);
+    }
+  });
+
+  it('carries the three examples the integration test runs, each with its query text', () => {
+    const d = TOOLS.find((t) => t.name === 'query_cypher')?.description ?? '';
+    expect(QUERY_CYPHER_EXAMPLES).toHaveLength(3);
+    for (const e of QUERY_CYPHER_EXAMPLES) expect(d).toContain(`${e.what}: ${e.query}`);
+    expect(QUERY_CYPHER_EXAMPLES.map((e) => e.query).join(' ')).not.toContain('DEPENDS_ON');
+  });
+
+  it('an example that walks CALLS or IMPORTS keeps resolved edges only and follows re-exports', () => {
+    const walking = QUERY_CYPHER_EXAMPLES.filter((e) => /\[:(CALLS|IMPORTS)/.test(e.query));
+    expect(walking.map((e) => e.what)).toHaveLength(2);
+    for (const e of walking) {
+      const walks = e.query.match(/\[:(CALLS|IMPORTS)[^\]]*\]/g) ?? [];
+      expect(walks.every((w) => w.includes('{status: "resolved"}'))).toBe(true);
+      expect(e.query).toContain('[:ALIAS_OF*0..');
     }
   });
 });

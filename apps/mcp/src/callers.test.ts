@@ -211,6 +211,7 @@ function fixed(payload: GraphPayload | null, status: SourceStatus = READY) {
       calls.read += 1;
       return Promise.resolve(payload);
     },
+    query: () => Promise.resolve(null),
     close: () => Promise.resolve(),
   };
   return { source, calls };
@@ -813,6 +814,7 @@ describe('paging', () => {
 const failing = (reason: unknown, state: GraphState = 'ready'): GraphSource => ({
   status: () => ({ ...READY, state }),
   read: () => Promise.reject(reason),
+  query: () => Promise.resolve(null),
   close: () => Promise.resolve(),
 });
 
@@ -871,6 +873,7 @@ describe.each([
         state = 'ready';
         return Promise.resolve(PAYLOAD);
       },
+      query: () => Promise.resolve(null),
       close: () => Promise.resolve(),
     };
     // f:caller1's answer has no stale row: partial comes from the state alone.
@@ -951,7 +954,7 @@ describe('callers_of: gaps sabotage found', () => {
 // ready, what that FILE would hold is missing, so the answer is partial and says why: the count and a
 // pointer, never a path. An error FILE holds no code (C-STORE INV-26).
 const SEE =
-  'graph_status lists the error FILEs (error_files) and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
 
 const codeFile = (path: string, data: Record<string, unknown>) => ({
   id: `file:${path}`,

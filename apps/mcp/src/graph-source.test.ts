@@ -11,6 +11,7 @@ import type {
   EngineConfig,
   EngineSession,
   IndexReport,
+  QueryResult,
   StoreTarget,
   WatchEvent,
   WatchRequest,
@@ -61,6 +62,7 @@ const batchEvent = (seq: number): WatchEvent => ({
   deltas: [],
   graphSeq: seq,
 });
+const RESULT: QueryResult = { columns: ['n'], rows: [{ n: 1 }], rowCount: 1, elapsedMs: 2 };
 const closedEvent = (reason: 'signal' | 'error' | 'eof'): WatchEvent => ({
   kind: 'closed',
   seq: 99,
@@ -96,6 +98,14 @@ class FakeEngine {
   watchEndDelayMs = 0;
   connect: () => Promise<EngineSession> = () => Promise.resolve(this.session());
   inspect: () => Promise<GraphPayload> = () => Promise.resolve(payloadOf('n'));
+  /** Every engine.read, with the session it was given. */
+  readonly reads: {
+    session: EngineSession;
+    cypher: string;
+    timeoutMs: number;
+    params: unknown;
+  }[] = [];
+  readResult: () => Promise<QueryResult> = () => Promise.resolve(RESULT);
 
   readonly create = (config: EngineConfig): CpgEngine => {
     this.configs.push(config);
@@ -141,7 +151,11 @@ class FakeEngine {
       this.calls.push('inspect');
       return this.inspect();
     },
-    read: () => Promise.reject(new Error('read: not used')),
+    read: (session, cypher, timeoutMs, params) => {
+      this.calls.push('read');
+      this.reads.push({ session, cypher, timeoutMs, params });
+      return this.readResult();
+    },
     doctor: () => Promise.reject(new Error('doctor: not used')),
     schema: () => {
       throw new Error('schema: not used');
@@ -176,7 +190,7 @@ async function workspace(config?: string): Promise<string> {
 const FALKOR =
   'version: 1\nconsumers:\n  store: falkor\nstore:\n  falkor:\n    mode: docker\n    host: 127.0.0.2\n    port: 7001\n    graph: g1\n';
 const MEMORY_TUNED =
-  'version: 1\nconsumers:\n  inspect: true\n  vscode: true\nwatch:\n  debounce_ms: 120\n  ceiling_ms: 700\n  rescan_interval_ms: 0\nstore:\n  falkor:\n    host: 127.0.0.9\n    port: 7009\n    graph: g9\n';
+  'version: 1\nconsumers:\n  inspect: true\n  vscode: true\nwatch:\n  debounce_ms: 120\n  ceiling_ms: 700\n  rescan_interval_ms: 0\n  cascade_budget_ms: 250\nstore:\n  falkor:\n    host: 127.0.0.9\n    port: 7009\n    graph: g9\n';
 
 interface Harness {
   readonly fake: FakeEngine;
@@ -277,9 +291,22 @@ describe('attachGraph: memory', () => {
       trailingMs: 120,
       ceilingMs: 700,
       rescanIntervalMs: 0,
+      // Sprint 90h: the per-save cascade budget from the file (decision 264), as apps/vscode passes it.
+      cascadeBudgetMs: 250,
     });
     expect(h.fake.calls).toEqual(['connect-write', 'watch']);
     expect(req.session).toBe(h.fake.sessions[0]);
+  });
+
+  // Sprint 90h: with no file value the resolved configuration's default (1000) is passed, not left
+  // to the engine; 0 (every cascade file marked stale) is passed as 0, not dropped as falsy.
+  it('watches with the default cascade budget, and with 0 when the file says 0', async () => {
+    const dflt = await attach();
+    await indexing(dflt);
+    expect(dflt.fake.watch().req.config).toMatchObject({ cascadeBudgetMs: 1000 });
+    const zero = await attach('version: 1\nwatch:\n  cascade_budget_ms: 0\n');
+    await indexing(zero);
+    expect(zero.fake.watch().req.config).toMatchObject({ cascadeBudgetMs: 0 });
   });
 
   it('is ready on the ready event and counts each batch as a generation', async () => {
@@ -479,6 +506,105 @@ describe('attachGraph: falkor', () => {
     });
     await h.source.close();
     expect(h.fake.calls).toEqual(['connect-read', 'close']);
+  });
+});
+
+// Sprint 90j: GraphSource.query, engine.read on the held session, for query_cypher.
+/** A ready source: falkor with `config`, else memory after the watch's ready event. */
+async function ready(config?: string): Promise<Harness> {
+  const h = await attach(config);
+  if (config === undefined) {
+    await indexing(h);
+    h.fake.watch().emit(READY_EVENT);
+  }
+  await vi.waitFor(() => {
+    expect(h.source.status().state).toBe('ready');
+  });
+  return h;
+}
+
+describe('attachGraph: query', () => {
+  it("hands the cypher, the timeout and the params to engine.read on the session it holds, and gives the engine's result", async () => {
+    const h = await ready(FALKOR);
+    const params = { name: 'f', ids: [1, 2] };
+    const result = await h.source.query('MATCH (n) RETURN n', 750, params);
+    expect(result).toBe(RESULT);
+    expect(h.fake.reads).toHaveLength(1);
+    expect(h.fake.reads[0]?.session).toBe(h.fake.sessions[0]);
+    expect(h.fake.reads[0]).toMatchObject({ cypher: 'MATCH (n) RETURN n', timeoutMs: 750 });
+    expect(h.fake.reads[0]?.params).toBe(params);
+  });
+
+  it('hands undefined params on as undefined', async () => {
+    const h = await ready(FALKOR);
+    await h.source.query('RETURN 1', 10, undefined);
+    expect(h.fake.reads).toStrictEqual([
+      { session: h.fake.sessions[0], cypher: 'RETURN 1', timeoutMs: 10, params: undefined },
+    ]);
+  });
+
+  it('does not look at the store: on a memory source it reads through the write session too', async () => {
+    const h = await ready();
+    await h.source.query('RETURN 1', 10, undefined);
+    expect(h.fake.reads[0]?.session).toBe(h.fake.sessions[0]);
+    expect(h.fake.calls).toEqual(['connect-write', 'watch', 'read']);
+  });
+
+  it('passes a rejection on unchanged, keeps the state, and the next call reads again', async () => {
+    const h = await ready(FALKOR);
+    const failure = new EngineError({
+      kind: 'engine-timeout',
+      budgetMs: 5,
+      elapsedMs: 6,
+      message: 'slow',
+    });
+    h.fake.readResult = () => Promise.reject(failure);
+    await expect(h.source.query('RETURN 1', 5, undefined)).rejects.toBe(failure);
+    expect(h.source.status()).toMatchObject({ state: 'ready', error: null, generation: 1 });
+    h.fake.readResult = () => Promise.resolve(RESULT);
+    expect(await h.source.query('RETURN 1', 5, undefined)).toBe(RESULT);
+    expect(h.fake.reads).toHaveLength(2);
+  });
+
+  it('is null before any session opens, and reads nothing', async () => {
+    const fake = new FakeEngine();
+    let open: ((s: EngineSession) => void) | undefined;
+    fake.connect = () =>
+      new Promise<EngineSession>((resolve) => {
+        open = resolve;
+      });
+    const h = await attach(FALKOR, fake);
+    await vi.waitFor(() => {
+      expect(fake.calls).toEqual(['connect-read']);
+    });
+    expect(await h.source.query('RETURN 1', 10, undefined)).toBeNull();
+    open?.(fake.session());
+    await vi.waitFor(() => {
+      expect(h.source.status().state).toBe('ready');
+    });
+    expect(fake.reads).toStrictEqual([]);
+  });
+
+  it('is null after close(), and reads nothing', async () => {
+    const h = await ready(FALKOR);
+    await h.source.close();
+    expect(await h.source.query('RETURN 1', 10, undefined)).toBeNull();
+    expect(h.fake.reads).toStrictEqual([]);
+  });
+
+  it('is null in the error state (the session is closed), and reads nothing', async () => {
+    const h = await ready();
+    h.fake.watch().emit({
+      kind: 'error',
+      seq: 1,
+      at: 0,
+      error: { kind: 'workspace', path: '/ws', message: 'root-missing: /ws' },
+    });
+    await vi.waitFor(() => {
+      expect(h.fake.calls).toContain('close');
+    });
+    expect(await h.source.query('RETURN 1', 10, undefined)).toBeNull();
+    expect(h.fake.reads).toStrictEqual([]);
   });
 });
 

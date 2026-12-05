@@ -393,13 +393,21 @@ const TREE: GraphPayload = {
         loc: '30',
         revision_id: 9,
         error_reason: 4,
+        stale_reason: 6,
       },
     },
     // A second FILE at T: the first one wins.
     {
       id: 'file:src/t.py#2',
       type: 'FILE',
-      data: { path: T, language: 'typescript', status: 'stale', version: 9, revision_id: 'RX' },
+      data: {
+        path: T,
+        language: 'typescript',
+        status: 'stale',
+        stale_reason: 'file:src/z.py',
+        version: 9,
+        revision_id: 'RX',
+      },
     },
     // No string path: not an entry. A DIRECTORY with a path: not a FILE.
     { id: 'file:nopath', type: 'FILE', data: { path: 3, revision_id: 'RN' } },
@@ -453,6 +461,7 @@ describe('indexOf: files (part 1b.2)', () => {
         language: 'python',
         status: 'ready',
         error_reason: null,
+        stale_reason: null,
         version: 4,
         loc: 30,
         revision_id: 'RT',
@@ -463,6 +472,7 @@ describe('indexOf: files (part 1b.2)', () => {
         language: null,
         status: null,
         error_reason: null,
+        stale_reason: null,
         version: null,
         loc: null,
         revision_id: null,
@@ -478,6 +488,7 @@ describe('indexOf: files (part 1b.2)', () => {
         language: null,
         status: 'ready',
         error_reason: null,
+        stale_reason: null,
         version: 3,
         loc: null,
         revision_id: 'R1',
@@ -488,6 +499,7 @@ describe('indexOf: files (part 1b.2)', () => {
         language: null,
         status: null,
         error_reason: null,
+        stale_reason: null,
         version: null,
         loc: null,
         revision_id: 'R2',
@@ -558,7 +570,16 @@ const MIXED: GraphPayload = {
     },
     { id: 'f3', type: 'FILE', data: { path: 'c.py', language: 'python' } },
     { id: 'f4', type: 'FILE', data: { path: 'd.ts', language: 'typescript', status: 'indexing' } },
-    { id: 'f5', type: 'FILE', data: { path: 'e.ts', language: 'typescript', status: 'stale' } },
+    {
+      id: 'f5',
+      type: 'FILE',
+      data: {
+        path: 'e.ts',
+        language: 'typescript',
+        status: 'stale',
+        stale_reason: 'file:src/b.py, file:src/c.py',
+      },
+    },
     // A status that is not a string is none: with a string language, an unparsed FILE.
     { id: 'f8', type: 'FILE', data: { path: 'r.py', language: 'python', status: 7 } },
     // A string status other than ready counts whatever the language.
@@ -575,6 +596,8 @@ const MIXED: GraphPayload = {
     { id: 'f11', type: 'FILE' },
     // A ready FILE holding an error_reason (no store leaves one): ready, and the reason as held.
     { id: 'f15', type: 'FILE', data: { path: 'v.py', status: 'ready', error_reason: 'old' } },
+    // A ready FILE holding a stale_reason (no store leaves one): the reason as held.
+    { id: 'f16', type: 'FILE', data: { path: 'w.py', status: 'ready', stale_reason: 'file:old' } },
     {
       id: 'm',
       type: 'MODULE',
@@ -610,6 +633,7 @@ describe('indexOf: error_reason and notReadyFiles (sprint 90e)', () => {
       language: 'python',
       status: 'error',
       error_reason: 'internal: x',
+      stale_reason: null,
       version: null,
       loc: null,
       revision_id: null,
@@ -617,5 +641,16 @@ describe('indexOf: error_reason and notReadyFiles (sprint 90e)', () => {
     expect(files.get('s.py')?.error_reason).toBeNull();
     expect(files.get('c.py')?.error_reason).toBeNull();
     expect(files.get('v.py')?.error_reason).toBe('old');
+  });
+
+  // Sprint 90h (decision 264; 04-schema FILE.stale_reason, with status stale only).
+  it('keeps a FILE entry stale_reason when it is a string, else null', () => {
+    const files = indexOf(MIXED).files;
+    expect(files.get('e.ts')?.stale_reason).toBe('file:src/b.py, file:src/c.py');
+    expect(files.get('w.py')?.stale_reason).toBe('file:old');
+    expect(files.get('a.py')?.stale_reason).toBeNull();
+    expect(files.get('d.ts')?.stale_reason).toBeNull();
+    // Of two FILEs at T, the first's: none, not T#2's.
+    expect(indexOf(TREE).files.get(T)?.stale_reason).toBeNull();
   });
 });

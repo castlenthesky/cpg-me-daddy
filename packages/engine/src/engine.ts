@@ -877,7 +877,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       return memory.readAll();
     },
 
-    async read(session: EngineSession, cypher: string, timeoutMs: number): Promise<QueryResult> {
+    async read(
+      session: EngineSession,
+      cypher: string,
+      timeoutMs: number,
+      params?: Readonly<Record<string, unknown>>,
+    ): Promise<QueryResult> {
       // REAL: ALWAYS read-only; FalkorStore.read is GRAPH.RO_QUERY (C-CLI I-17).
       const falkor = falkorSessions.get(session);
       if (falkor === undefined) {
@@ -888,7 +893,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           query: cypher,
         });
       }
-      return readQuery(falkor.opened.store, falkor.target, cypher, timeoutMs, readNow);
+      return readQuery(falkor.opened.store, falkor.target, cypher, timeoutMs, readNow, params);
     },
 
     doctor(doctorConfig: DoctorConfig, env: DoctorEnv): Promise<DoctorReport> {

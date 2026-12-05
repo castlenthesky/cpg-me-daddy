@@ -7,6 +7,7 @@ import type {
   CpgEngine,
   EngineConfig,
   EngineSession,
+  QueryResult,
   WatchEvent,
 } from '@cpg/engine';
 import type { GraphPayload } from '@cpg/model';
@@ -43,6 +44,18 @@ export interface GraphSource {
    * engine's error, changes no state, and is not kept.
    */
   read(): Promise<GraphPayload | null>;
+  /**
+   * One read-only Cypher query (sprint 90j, query_cypher): `engine.read(session, cypher, timeoutMs,
+   * params)` on the session the source holds, its QueryResult as the engine gives it, or null while
+   * no session is open (before attach, after an error, after close). `params` is handed on as given,
+   * undefined included. It does not look at the store: query_cypher refuses the memory store before
+   * calling it. A rejection is the engine's error, unchanged; nothing is cached and no state changes.
+   */
+  query(
+    cypher: string,
+    timeoutMs: number,
+    params: Readonly<Record<string, unknown>> | undefined,
+  ): Promise<QueryResult | null>;
   /** Aborts the watch, then closes the session; idempotent. Never rejects: a failed close is logged. */
   close(): Promise<void>;
 }
@@ -223,6 +236,7 @@ export function attachGraph(opts: AttachOptions): GraphSource {
               trailingMs: loaded.config.watch.trailingMs,
               ceilingMs: loaded.config.watch.ceilingMs,
               rescanIntervalMs: loaded.config.watch.rescanIntervalMs,
+              cascadeBudgetMs: loaded.config.watch.cascadeBudgetMs,
             },
             session: opened,
           },
@@ -242,6 +256,17 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     }
   }
 
+  // REAL
+  async function query(
+    cypher: string,
+    timeoutMs: number,
+    params: Readonly<Record<string, unknown>> | undefined,
+  ): Promise<QueryResult | null> {
+    const held = open;
+    if (held === undefined) return null;
+    return held.engine.read(held.session, cypher, timeoutMs, params);
+  }
+
   const started = run();
 
   async function finish(): Promise<void> {
@@ -257,5 +282,5 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     return closePromise;
   }
 
-  return { status, read, close };
+  return { status, read, query, close };
 }

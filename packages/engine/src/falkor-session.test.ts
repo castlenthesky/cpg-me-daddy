@@ -55,7 +55,7 @@ interface FakeRead {
 /** A fake FalkorDB: records every open, read and close in `log`. */
 function fakeFalkor(log: string[], read: FakeRead = {}, schemaVersion?: number) {
   const opens: { config: CpgStoreConfig; options: OpenCpgStoreOptions }[] = [];
-  const reads: { cypher: string; timeoutMs: number | undefined }[] = [];
+  const reads: { cypher: string; timeoutMs: number | undefined; params: unknown }[] = [];
   const openFalkor = (config: CpgStoreConfig, options: OpenCpgStoreOptions) => {
     opens.push({ config, options });
     log.push(`falkor.open readOnly=${String(options.readOnly)}`);
@@ -66,8 +66,8 @@ function fakeFalkor(log: string[], read: FakeRead = {}, schemaVersion?: number) 
       graphName: config.graph,
       // A generic method faked over fixed rows: the cast is the fake's, never the engine's.
       // oxlint-disable-next-line typescript/no-unnecessary-type-parameters
-      async read<T>(cypher: string, _params?: unknown, timeoutMs?: number) {
-        reads.push({ cypher, timeoutMs });
+      async read<T>(cypher: string, params?: unknown, timeoutMs?: number) {
+        reads.push({ cypher, timeoutMs, params });
         if (read.error !== undefined) throw read.error;
         return {
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -480,6 +480,29 @@ describe('CpgEngine.read', () => {
       rowCount: 2,
       elapsedMs: 4.25,
     });
+  });
+
+  // Sprint 90j (controller decision 280): params reach FalkorStore.read as given, never pasted in.
+  it('hands params to FalkorStore.read unchanged, beside the cypher and the timeout', async () => {
+    const falkor = fakeFalkor([], { rows: [{ n: 1 }] });
+    const engine = engineWith({}, { openFalkor: falkor.openFalkor });
+    const session = await engine.connect(TARGET, { readOnly: true });
+    const params = { name: 'a"b', ids: [1, 2], flag: true, none: null };
+    await engine.read(session, 'MATCH (m:METHOD {name: $name}) RETURN 1 AS n', 70, params);
+    await session.close();
+    expect(falkor.reads).toStrictEqual([
+      { cypher: 'MATCH (m:METHOD {name: $name}) RETURN 1 AS n', timeoutMs: 70, params },
+    ]);
+    expect(falkor.reads[0]?.params).toBe(params);
+  });
+
+  it('without params (cpg query), FalkorStore.read gets undefined params', async () => {
+    const falkor = fakeFalkor([], { rows: [] });
+    const engine = engineWith({}, { openFalkor: falkor.openFalkor });
+    const session = await engine.connect(TARGET, { readOnly: true });
+    await engine.read(session, 'RETURN 1', 10);
+    await session.close();
+    expect(falkor.reads).toStrictEqual([{ cypher: 'RETURN 1', timeoutMs: 10, params: undefined }]);
   });
 
   it('no rows: no columns, rowCount 0', async () => {

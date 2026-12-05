@@ -22,11 +22,13 @@ const NEW = 'new\n';
 const BROKEN = 'def left(:\n';
 const RAW = 'def raw(): pass\n';
 const HELD = 'def held(): pass\n';
+const STALE = 'def kept(): pass\n';
+const STALE_REASON = 'file:src/base.py, file:src/shape.py';
 const SECRET = 'secret\n';
 
 const S = 'src/shape.py';
 const NOT_READY_SEE =
-  'graph_status lists the error FILEs (error_files) and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
 
 let top = '';
 let root = '';
@@ -40,6 +42,7 @@ beforeAll(async () => {
   await writeFile(join(root, 'src/broken.py'), BROKEN);
   await writeFile(join(root, 'src/raw.py'), RAW);
   await writeFile(join(root, 'src/held.py'), HELD);
+  await writeFile(join(root, 'src/stale.py'), STALE);
   // Outside the workspace, with the bytes the graph's '../outside.py' FILE claims.
   await writeFile(join(top, 'outside.py'), SECRET);
 });
@@ -83,6 +86,7 @@ function probe(
         calls.read += 1;
         return read();
       },
+      query: () => Promise.resolve(null),
       close: () => Promise.resolve(),
     },
   };
@@ -158,6 +162,14 @@ const NODES: GraphNode[] = [
   // Unparsed (I-21): a language and no status.
   fileNode('src/raw.py', { language: 'python', revision_id: sha(RAW) }),
   fileNode('src/held.py', { language: 'python', status: 'indexing', revision_id: sha(HELD) }),
+  // Stale (sprint 90h, decision 264): its code is held but not recomputed since the saves it names.
+  fileNode('src/stale.py', {
+    language: 'python',
+    status: 'stale',
+    stale_reason: STALE_REASON,
+    version: 4,
+    revision_id: sha(STALE),
+  }),
   // A FILE at a path that is not a workspace path, whose bytes sit outside the root.
   fileNode('../outside.py', { language: 'python', status: 'ready', revision_id: sha(SECRET) }),
   fileNode('src/gone.py', { language: 'python', status: 'ready', revision_id: sha(OLD) }),
@@ -238,6 +250,7 @@ const NODES: GraphNode[] = [
 
   decl('r:fn', 'METHOD', 'raw', '1:0-1:15', {}, 'src/raw.py', sha(RAW)),
   decl('hd:fn', 'METHOD', 'held', '1:0-1:16', {}, 'src/held.py', sha(HELD)),
+  decl('st:fn', 'METHOD', 'kept', '1:0-1:16', {}, 'src/stale.py', sha(STALE)),
   decl('o:fn', 'METHOD', 'out', '1:0-1:9', {}, '../outside.py', sha(SECRET)),
   decl('gn:fn', 'METHOD', 'gone', '1:0-1:9', {}, 'src/gone.py', sha(OLD)),
   decl('nf:fn', 'METHOD', 'nofile', '1:0-1:9', {}, 'src/nofile.py', sha(OLD)),
@@ -299,11 +312,11 @@ const EDGES: GraphEdge[] = [
 
 const GRAPH: GraphPayload = { seq: -1, nodes: NODES, edges: EDGES };
 
-// Three code FILEs are not ready (broken: error; raw: unparsed; held: indexing).
-const NOT_READY = { code_files: 3, see: NOT_READY_SEE };
+// Four code FILEs are not ready (broken: error; raw: unparsed; held: indexing; stale: stale).
+const NOT_READY = { code_files: 4, see: NOT_READY_SEE };
 
 // The same graph with every FILE ready: those three, and their nodes, left out.
-const NOT_READY_FILES = new Set(['src/broken.py', 'src/raw.py', 'src/held.py']);
+const NOT_READY_FILES = new Set(['src/broken.py', 'src/raw.py', 'src/held.py', 'src/stale.py']);
 const READY_GRAPH: GraphPayload = {
   seq: -1,
   nodes: NODES.filter((n) => {
@@ -313,7 +326,14 @@ const READY_GRAPH: GraphPayload = {
   edges: EDGES,
 };
 
-const SHAPE_FILE = { language: 'python', status: 'ready', version: 3, loc: 12, error_reason: null };
+const SHAPE_FILE = {
+  language: 'python',
+  status: 'ready',
+  version: 3,
+  loc: 12,
+  error_reason: null,
+  stale_reason: null,
+};
 
 const SHAPE_TARGET = { id: 't:Shape', name: 'Shape', kind: 'class', fqn: SHAPE_FQN, file: S };
 
@@ -449,7 +469,7 @@ function resultOf(env: Envelope): Record<string, unknown> {
 
 describe('symbol_details: a declaration in a fresh, ready file', () => {
   it('gives a method its fields, every property, its parent, parameters in order and members', async () => {
-    // The graph holds three code FILEs that are not ready, none of them area's: the answer is whole
+    // The graph holds four code FILEs that are not ready, none of them area's: the answer is whole
     // and carries no not_ready (I-28).
     expect(await symbolDetails(fixed(GRAPH), { target: 'a:area' })).toStrictEqual({
       status: 'ready',
@@ -777,6 +797,25 @@ describe('symbol_details: a file that is not fresh, or not ready (I-26, I-28)', 
     expect(env).toMatchObject({ partial: true, stale_nodes: [target] });
     expect(resultOf(env)['freshness']).toBe('fresh');
     expect(env.not_ready).toBeUndefined();
+  });
+
+  // Sprint 90h (decision 264): a stale FILE holds code it has not recomputed; file says which saves.
+  it('lists every node as stale in a stale FILE, fresh as it is, and gives its stale_reason', async () => {
+    const env = await symbolDetails(fixed(GRAPH), { target: 'st:fn' });
+    expect(env).toMatchObject({ status: 'ready', partial: true, stale_nodes: ['st:fn'] });
+    expect(env.not_ready).toBeUndefined();
+    expect(resultOf(env)).toMatchObject({
+      freshness: 'fresh',
+      declaration: { id: 'st:fn', stale: false },
+    });
+    expect(resultOf(env)['file']).toStrictEqual({
+      language: 'python',
+      status: 'stale',
+      version: 4,
+      loc: null,
+      error_reason: null,
+      stale_reason: STALE_REASON,
+    });
   });
 
   it('never reads a file the graph places outside the workspace: unreadable, not fresh', async () => {
