@@ -196,6 +196,15 @@ describe('decision 281 Q-B (b): a rebound parameter', () => {
       'written as nonlocal two scopes down',
       ['    def inner():', '        def deeper():', '            nonlocal a', '            a = 2'],
     ],
+    // Post-implementation gap (sabotage of c486ee3): a walrus in a nested def's or class's header is
+    // evaluated in, and binds in, the METHOD (CPython symtable: a is assigned in f).
+    ['a walrus in a nested def default', ['    def inner(x=(a := 2)):', '        pass']],
+    ['a walrus in a nested def annotation', ['    def inner(x: (a := int)):', '        pass']],
+    [
+      'a walrus in a nested def return annotation',
+      ['    def inner() -> (a := int):', '        pass'],
+    ],
+    ['a walrus in a nested class base list', ['    class C((a := object)):', '        pass']],
   ])('tiers off, %s: no PARAM edge to g(a)', async (_title, body) => {
     const file = await extractOk(lines('def f(a):', ...body, '    g(a)'), { cfg: false });
     expect(reaching(file)).toEqual([]);
@@ -335,6 +344,26 @@ describe("decision 281 Q-C: CPython resolution of a name that is not the METHOD'
     const file = await extractOk(lines('X = 1', 'def f():', ...body, '    g(X)'));
     expect(reaching(file)).toEqual(['MEMBER:X -> CALL g X']);
   });
+
+  // Post-implementation gap (sabotage of c486ee3): the METHOD declares X global and a walrus in a nested
+  // def's default writes it in the METHOD's scope (CPython symtable: X global and assigned in f).
+  it.each([[{ cfg: true }], [{ cfg: false }]] as const)(
+    'a global written by a walrus in a nested def header: no MEMBER edge (tiers %o)',
+    async (tiers) => {
+      const file = await extractOk(
+        lines(
+          'X = 1',
+          'def f():',
+          '    global X',
+          '    def inner(y=(X := 2)):',
+          '        pass',
+          '    g(X)',
+        ),
+        tiers,
+      );
+      expect(reaching(file).filter((edge) => edge.startsWith('MEMBER'))).toEqual([]);
+    },
+  );
 
   it.each([
     ['a for target', ['    for X in h():', '        pass']],
