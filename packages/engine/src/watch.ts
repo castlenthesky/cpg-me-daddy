@@ -53,7 +53,7 @@ import type {
   WatchRequest,
 } from './port';
 import { ReadIndex, type FileReads } from './cascade';
-import type { ResolvePassOutcome } from './resolve-pass';
+import type { ResolvePassOptions, ResolvePassOutcome } from './resolve-pass';
 import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { createAdmission } from './walker/admission';
 import { filesystemTier } from './walker/filesystem-tier';
@@ -127,6 +127,8 @@ export interface WatchDeps {
    * Runs one resolve pass over `files`, reusing `held` for files not named in `resolve` (U6c.2a),
    * its links given `tsProject` (sprint 87), and, when `cascade` is given, resolving whole only the
    * held files its index says a changed answer reaches (U7.1.1: `ResolvePassOptions.cascade`).
+   * `extra` (U7.1.1 part 2, controller decision 264) is `ResolvePassOptions.stale` and `.budget`,
+   * passed through as given.
    */
   readonly resolvePass: (
     files: readonly (ExtractedFile | HeldFile)[],
@@ -137,6 +139,7 @@ export interface WatchDeps {
       readonly index: ReadIndex;
       readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
     },
+    extra?: Pick<ResolvePassOptions, 'stale' | 'budget'>,
   ) => Promise<ResolvePassOutcome>;
   /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
@@ -719,13 +722,18 @@ export function toCodeDelta(
  *    files a changed answer reaches (none for a body-only edit), a configuration change every held
  *    file, and no stale edge survives either (step 7's dependents). A failed outcome adds `resolve
  *    pass failed: <message>` to the batch's code warnings (emitted after the no-MODULE warnings and
- *    the config warnings).
+ *    the config warnings). U7.1.1 part 2 (controller decision 264): the call's sixth argument is
+ *    `{ budget: { deadline: batch.clock.settledAt + BUDGET, now: deps.now, atLeast: 0 } }`, BUDGET
+ *    being `req.config.cascadeBudgetMs ?? 1000`, so the pass starts no cascade file once the clock
+ *    reads at least the deadline; the cascade files it leaves are `outcome.deferred`.
  * 6. For each collected extracted file, in plan order:
  *    `attachSourceFile(toWriteOp(r?.file ?? file, r?.resolved ?? [], deps.nextWriteSeq()))` is
  *    written with `r` from `outcome.files` when the pass resolved (no MODULE: the warning
  *    `code tier: <path>: no MODULE, so no SOURCE_FILE edge`, as index() gives).
- * 7. When the pass resolved, for each path of `outcome.dependents`, in order (U6c.2b, BMO-157: the
- *    held files the batch changed the answers of, none of them extracted now): `slice = await
+ * 7. When the pass resolved, for each path of `outcome.cascade`, in order, that is in
+ *    `outcome.dependents` or is STALE (see "Stale files and the drain" below; decision 264: a stale
+ *    file the pass resolved whole is rewritten even when its answers did not change, so it is ready
+ *    again), the CASCADE REWRITES (U6c.2b, BMO-157: none of them extracted now): `slice = await
  *    deps.readFile(path)` is read from the built-in memory store right before building that
  *    dependent's op (after the batch's earlier writes), with `heldFile = heldFiles.get(path)` and
  *    `parts = outcome.compact.get(path)`. When `sliceMismatch(heldFile, slice)` gives a reason
@@ -740,8 +748,16 @@ export function toCodeDelta(
  *    deps.nextWriteSeq()))` is written (a throw from `readFile` rejects the batch, which the session
  *    retries then reports degraded). Its `revision_id` is the held one, so the store applies it only
  *    when its resolve edges or carrier differ from what it holds (controller decision 138) and
- *    answers `revision-unchanged` otherwise. No no-MODULE warning (that was said when the file was
- *    written).
+ *    answers `revision-unchanged` otherwise (never for a stale FILE: C-STORE INV-26 as amended by
+ *    decision 264). No no-MODULE warning (that was said when the file was written).
+ * 7b. Then, when `outcome.deferred` is not empty (decision 264): ONE write `{ kind: 'mark-stale',
+ *    seq: deps.nextWriteSeq(), files }` (C-STORE INV-27), one entry per deferred path, in order,
+ *    `{ file, stale_reason }`. Each deferred file's ORIGINS become the batch's ORIGINS united with
+ *    the origins it was stale for (none when it was not stale), and its `stale_reason` is those
+ *    origins as FILE ids (`makeNodeId({ form: 'file', path })`), code-unit order of the paths,
+ *    joined by `, `. The batch's ORIGINS are the paths of its delete-files, its codeless files, its
+ *    extracted files, and the configuration paths step 4b dropped or read, distinct, code-unit
+ *    order.
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
@@ -754,16 +770,22 @@ export function toCodeDelta(
  * extracted file (keeping no `ExtractedFile` after the batch); when a pass ran, held batches become
  * `outcome.batches` when it resolved else an empty map (so the next pass resolves every file), and
  * `deps.recordResolve(outcome, the seq of the batch's last delete-file or replace-file)` records
- * the pass. The held reads (U7.1.1, a ReadIndex seeded from `IndexRun.reads`, INCOMPLETE when that
+ * the pass (a mark-stale is neither, so resolution-health says stale while any file is). The held
+ * STALE files (decision 264) forget the batch's deleted, codeless and extracted files and its
+ * cascade rewrites, then hold each deferred file with its new origins. The held reads (U7.1.1, a ReadIndex seeded from `IndexRun.reads`, INCOMPLETE when that
  * is absent or undefined) forget each deleted file; when a pass ran, they hold each entry of
  * `outcome.reads` when it resolved, and are INCOMPLETE from then on exactly when the pass failed
  * or its `reads` is undefined. An empty batch writes nothing. Then, with `at = now()`:
  * - the initial batch emits `ready { root: req.config.root, report, graphSeq: 0 }`, the first event
  *   (seq 0), and carries no deltas (what it wrote is in the snapshot a host reads after ready);
  * - every other batch emits `batch { cause: batch.cause, changes, write: { nodesWritten,
- *   edgesWritten, statementCount }, each summed over every receipt the batch's writes returned,
- *   latencyMs: { t0_t1: null, t1_t2: settledAt - firstEventAt, t2_t3: at - settledAt, total: t1_t2
- *   + t2_t3 }, deltas, graphSeq }`;
+ *   edgesWritten, statementCount }, each summed over every receipt the batch's writes returned but
+ *   step 7's and 7b's, latencyMs: { t0_t1: null, t1_t2: settledAt - firstEventAt, t2_t3: at -
+ *   settledAt, total: t1_t2 + t2_t3 }, deltas, graphSeq }`;
+ * - then, at once and with the same `at`, when step 7 or 7b wrote anything (decision 264): `batch {
+ *   cause: 'cascade', origins: the batch's ORIGINS, changes: [], write: summed over step 7's and
+ *   7b's receipts, latencyMs: { t0_t1: null, t1_t2: 0, t2_t3: the batch's, total: the same },
+ *   deltas: the cascade deltas, graphSeq }`;
  * - then the batch's code-tier failures, as `failureWarnings(failures, reported)` in plan order, each
  *   a `warning` (`reported` starts as a copy of `IndexRun.reportedFailures`, so one group is said
  *   once per watch), then its no-MODULE warnings, then its config warnings (step 4b), then any
@@ -776,15 +798,44 @@ export function toCodeDelta(
  * that change alone, on `held`), then its code deltas: `toCodeDelta(delete-file op, the ids
  * heldCode held for its file before the batch)` for each of its `plan.deletes` in order, then
  * `toCodeDelta(replace-file op, the ids heldCode held for its path before the batch)` when its
- * replace-file was written. After the last change's deltas, `toCodeDelta(the dependent's
- * replace-file op, the ids heldCode holds for its file)` for each dependent (step 7) whose first
- * receipt is `applied`, in step 7's order: a dependent the store did not apply changed nothing, and
- * sends nothing. Each code delta's `swept` is the `removedSymbolIds` of the receipt its own op's
+ * replace-file was written. The CASCADE DELTAS (decision 264: the cascade event's, after the batch
+ * event's last delta) are `toCodeDelta(the rewrite's replace-file op, the ids heldCode holds for its
+ * file)` for each cascade rewrite (step 7) whose first receipt is `applied`, in step 7's order: a
+ * rewrite the store did not apply changed nothing, and sends nothing. Each code delta's `swept` is the `removedSymbolIds` of the receipt its own op's
  * write returned (none when absent; BMO-147), so the views drop the SYMBOLs the store's orphan
  * sweep removed. Each delta takes the next graph seq; an undefined one takes none. The
  * batch's `graphSeq` is then its last delta's. `held` is a HeldPaths of the walk's files and
  * directories; the initial batch advances it with its changes. A batch whose event is not emitted
  * takes no graph seq.
+ *
+ * Stale files and the drain (U7.1.1 part 2, controller decisions 237 (c), 264). While the watch holds
+ * any STALE file and no stop has begun, a DRAIN STEP is scheduled with a 0 ms timeout on
+ * `deps.timers ?? globalThis` after each batch (the initial one included) and after each step: one
+ * step at a time, none while a batch runs. A step forgets the stale files no longer held, then,
+ * when any remain: `start = deps.now()`; `outcome = await deps.resolvePass([...the held files],
+ * heldBatches, new Set(), the held tsProject, { index: the held reads, before: new Map() }, {
+ * stale: the stale paths, budget: { deadline: start + BUDGET, now: () => (a batch is waiting ?
+ * Infinity : deps.now()), atLeast: 1 } })`, so it resolves whole at least one stale file, in path
+ * order, and more until its budget or a waiting batch. When it resolved, each stale path of
+ * `outcome.cascade`, in order, is rewritten as step 7 rewrites (the same slice check, warning and
+ * rescan; a file whose slice mismatches is no longer stale either); then the held batches become
+ * `outcome.batches`, the held reads hold each entry of `outcome.reads` (INCOMPLETE exactly when it
+ * is undefined), `deps.recordResolve(outcome, the last rewrite's seq)` when it wrote any, and each
+ * rewritten file is no longer stale. Then, when it rewrote any file, with `at = now()`: `batch {
+ * cause: 'cascade', origins: the union of the rewritten files' origins (distinct, code-unit order),
+ * changes: [], write: summed over its receipts, latencyMs: { t0_t1: null, t1_t2: 0, t2_t3: at -
+ * start, total: the same }, deltas: the applied rewrites' code deltas, in order, graphSeq }`, then
+ * its slice-mismatch warnings. A failed outcome or a rejected write emits the warning `cascade
+ * drain failed: <message>; <n> file(s) stay stale until a save resolves them`, empties the held
+ * batches, makes the held reads INCOMPLETE and schedules no further step until the next batch
+ * (whose pass then resolves every held file whole). A batch that arrives while a step runs cancels
+ * any scheduled step and waits for the running one only: from then on that step's `now` answers
+ * Infinity, so it starts no further file. Readers never wait for the drain: it holds no lock on the
+ * store, and a stale FILE says so (status 'stale', stale_reason) until its rewrite lands. A file
+ * the code tier fails is not held, so it is never stale: its FILE stays 'error' (error wins). Once a
+ * stop has begun, no step is scheduled and the running one writes and emits nothing more; the stop
+ * does not wait for it (decision 51), and the files it had not rewritten stay stale in the store
+ * until the next index or watch rewrites them.
  *
  * Drift crawl (decisions 78, 79; S25-1, S25-3): `interval = req.config.rescanIntervalMs ?? 0`.
  * `onRescanDone` re-arms a single countdown timer (`deps.timers ?? globalThis`) for `interval` ms

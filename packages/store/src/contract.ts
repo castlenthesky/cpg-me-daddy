@@ -77,7 +77,19 @@ export type WriteOp =
       /** Each a file or directory path; a directory removes its whole subtree. */
       readonly removals: readonly WorkspacePath[];
     }
-  | { readonly kind: 'merge-singleton'; readonly metadata: Properties };
+  | { readonly kind: 'merge-singleton'; readonly metadata: Properties }
+  /**
+   * C-STORE INV-27 (controller decision 264, U7.1.1 part 2): marks each named FILE stale, its
+   * `stale_reason` the entry's, when its code tier record holds a revision below `seq` and its status
+   * is 'ready' or 'stale'; any other FILE (an error FILE included) is left as it is. One statement;
+   * no node, edge or other property changes. The watch writes it for the cascade files a save's
+   * budget left unresolved.
+   */
+  | {
+      readonly kind: 'mark-stale';
+      readonly seq: number;
+      readonly files: readonly { readonly file: WorkspacePath; readonly stale_reason: string }[];
+    };
 
 export type NotApplied =
   | { readonly reason: 'stale-seq'; readonly current: number }

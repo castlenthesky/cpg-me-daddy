@@ -251,6 +251,8 @@ describe('renderSchemaRegion faithfulness to CPG_SCHEMA (SD-4, SD-5, SD-11)', ()
       'interface_hash',
       'status',
       'error_reason',
+      // Decision 264 (sprint 89b).
+      'stale_reason',
       'version',
       'indexed_at',
       'loc',

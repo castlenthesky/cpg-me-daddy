@@ -202,6 +202,12 @@ export type ResolvePassOutcome =
        * close() or anywhere else; C-RESOLVE INV-27).
        */
       readonly reads: ReadonlyMap<WorkspacePath, FileReads> | undefined;
+      /**
+       * U7.1.1 part 2 (controller decision 264): the held files, in set order, that step 4 would
+       * have resolved whole as cascade files but left with their held batch because
+       * `options.budget` had run out. `[]` without `options.budget`.
+       */
+      readonly deferred: readonly WorkspacePath[];
     }
   | { readonly kind: 'failed'; readonly message: string };
 
@@ -242,6 +248,23 @@ export interface ResolvePassOptions {
     readonly index: ReadIndex;
     readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
   };
+  /**
+   * U7.1.1 part 2 (controller decision 264): held files step 4 resolves whole as cascade files
+   * whatever CASCADE says: the watch's drain names its stale files here.
+   */
+  readonly stale?: ReadonlySet<WorkspacePath>;
+  /**
+   * U7.1.1 part 2 (controller decision 264): step 4's budget. A held file with a held batch that
+   * step 4 would resolve whole as a cascade file is DEFERRED once `cascade` holds at least
+   * `atLeast` files and `now()`, read before the file, is at least `deadline`. Files `resolve` names
+   * (or every file, `resolve` absent), files `held` has no batch for, and files with no ref site
+   * (no link is asked about them) are never deferred.
+   */
+  readonly budget?: {
+    readonly deadline: number;
+    readonly now: () => number;
+    readonly atLeast: number;
+  };
 }
 
 /**
@@ -265,7 +288,13 @@ export interface ResolvePassOptions {
  *    file's `reads` entry. Which files (U6c.2b; U7.1.1, controller decisions 237, 239):
  *    - `options.resolve` absent or naming it: resolved whole;
  *    - else, `options.held` has no batch for it: resolved whole, a cascade file and a dependent;
- *    - else, when CASCADE is undefined or holds it: resolved whole and a cascade file; a dependent
+ *    - else, when the next rule would resolve it whole, `options.budget` is given, its `refSites`
+ *      are not empty, `cascade` already holds at least `budget.atLeast` files, and `budget.now()`,
+ *      read before it, is at least `budget.deadline`: DEFERRED (U7.1.1 part 2, controller decision
+ *      264). It keeps its held batch, no link is asked about it, it has no `reads` entry, it is in
+ *      neither `cascade` nor `dependents`, and it is appended to `deferred`;
+ *    - else, when CASCADE is undefined or holds it, or `options.stale` names it: resolved whole and
+ *      a cascade file; a dependent
  *      when its batch differs from the held one (another number of answers, or an answer that is
  *      not the same as the held answer with its `refId`, or has none), and then its batch is the new
  *      one; else its batch is the held one;
@@ -284,7 +313,7 @@ export interface ResolvePassOptions {
  * 5. `applyResolutions(set, those batches in set order)`; `summary` from it and from one
  *    `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile says;
  *    `batches` the batch applied for each file (the held one when reused); `compact`,
- *    `dependents`, `cascade` and `reads` as their own docs say.
+ *    `dependents`, `cascade`, `reads` and `deferred` as their own docs say.
  * 6. `await chain.close()`, whether the steps before it succeeded or not.
  * A throw or rejection anywhere from step 1 to step 6 (a link's open, resolve, status or close, or a
  * ChainResolver constructor refusal) is `{ kind: 'failed', message }` with the error's message (an
@@ -300,6 +329,10 @@ export async function runResolvePass(
   let recorder: ReadRecorder | undefined;
   let outcome: ResolvePassOutcome;
   try {
+    if (options.budget !== undefined || options.stale !== undefined) {
+      // SEAT: U7.1.1 part 2 (controller decision 264): step 4's `stale` and `budget` rules.
+      throw new Error('SEAT: the budget and the stale files land with U7.1.1 part 2');
+    }
     const heldPaths = new Set<WorkspacePath>();
     const sealed = sealExtractedFiles(
       files.map((file) => {
@@ -534,6 +567,7 @@ export async function runResolvePass(
 
     outcome = {
       kind: 'resolved',
+      deferred: [],
       files: resolvedFiles,
       compact: compactFiles,
       batches: batchMap,

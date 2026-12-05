@@ -135,7 +135,8 @@ async function watching(root: string) {
   controllers.push(controller);
   running.push(
     engine.watch(
-      { config: { root, trailingMs: 5, ceilingMs: 50 }, session },
+      // Decision 264: a cascade budget no save here reaches, so a save resolves its whole cascade.
+      { config: { root, trailingMs: 5, ceilingMs: 50, cascadeBudgetMs: 60_000 }, session },
       (e) => events.push(e),
       controller.signal,
     ),
@@ -158,11 +159,19 @@ async function watching(root: string) {
       }
     }
     folded = batches().length;
-    const last = batches().at(-1);
-    if (last === undefined) throw new Error('no batch');
-    return last;
+    // Decision 264: the batch's own event, never the cascade event that follows it.
+    const own = batches()
+      .slice(before)
+      .find((e) => e.cause !== 'cascade');
+    if (own === undefined) throw new Error('no batch');
+    return own;
   };
-  return { memory, writes, fire, picture: () => picture, outcomes };
+  /** The cascade event that follows `batch` at once (C-WATCH INV-33), if any. */
+  const cascadeAfter = (batch: BatchEvent): BatchEvent | undefined => {
+    const next = events[events.indexOf(batch) + 1];
+    return next?.kind === 'batch' && next.cause === 'cascade' ? next : undefined;
+  };
+  return { memory, writes, fire, cascadeAfter, picture: () => picture, outcomes };
 }
 
 const event = (root: string, kind: RawWatchEvent['kind'], path: string): RawWatchEvent => ({
@@ -234,10 +243,15 @@ describe('a watched graph equals a fresh index (BMO-147)', () => {
     problems.push(...(await problemsAfter(root, w, 'delete b.py')));
     expect((await ids()).filter((id) => id.startsWith('`b.py`/'))).toEqual([]);
     // Round two (review R8): each delta carries the ids its own op's write swept: b.py's delete-file
-    // its module SYMBOL (a.py still reached f), then a.py's rewrite (a dependent) f.
+    // its module SYMBOL (a.py still reached f), then a.py's rewrite (a dependent) f, which decision
+    // 264 moves to the cascade event that follows the batch's own.
     expect(deleted.deltas.map((d) => [d.producer, d.file, d.removedSymbolIds ?? []])).toEqual([
       ['filesystem', 'b.py', []],
       ['code', 'b.py', ['`b.py`/']],
+    ]);
+    const cascade = w.cascadeAfter(deleted);
+    expect(cascade?.origins).toEqual(['b.py']);
+    expect(cascade?.deltas.map((d) => [d.producer, d.file, d.removedSymbolIds ?? []])).toEqual([
       ['code', 'a.py', ['`b.py`/f().']],
     ]);
 

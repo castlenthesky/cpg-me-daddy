@@ -559,7 +559,8 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   and code_revision_id = $revision_id, deciding no-file | stale-seq | revision-unchanged |
  *   applied, and advancing code_seq on revision-unchanged; revision-unchanged also needs the stored
  *   FILE's status to be 'error' exactly when the op is an error replace-file and its error_reason to
- *   equal the row's, absent equal to absent: C-STORE INV-26), then inside `APPLY` (only when
+ *   equal the row's, absent equal to absent: C-STORE INV-26; and never to be 'stale': decision 264),
+ *   then inside `APPLY` (only when
  *   applied): the seq guard (FILE exists, code_seq < $seq), the SYMBOLs the file's `:CPG` nodes
  *   reach (`_touched`, read before the file scope deletes their edges), planScopeDelete's
  *   file-scope delete and its aggregate barrier (`_touched` rides `collect(DISTINCT _touched)` so a
@@ -572,8 +573,9 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   decision 196; binding the op's SYMBOL keys in row order; linear greatest fixpoint via transient
  *   anchor and algo.BFS, never DETACH), the guard again carrying `removedSymbolIds`,
  *   `sweepScaffoldNodes` and `sweepScaffoldEdges`, then the FILE: code-owned row properties, status
- *   'ready' and error_reason removed (C-STORE INV-26: for an error replace-file, status 'error',
- *   error_reason the row's or removed, and interface_hash, indexed_at and loc removed), `version =
+ *   'ready', error_reason and stale_reason removed (C-STORE INV-26: for an error replace-file, status
+ *   'error', error_reason the row's or removed, and interface_hash, indexed_at, loc and stale_reason
+ *   removed; stale_reason by decision 264), `version =
  *   coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, closed
  *   by `TALLY` and `OUTCOME_RETURN` so the statement always returns ONE row: outcome, storedSeq,
  *   written (1 only when applied), removedSymbolIds, sweepScaffoldNodes and sweepScaffoldEdges. A
@@ -605,6 +607,15 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   between statements a reader can see the earlier removals applied and the later ones or the adds
  *   not yet (U5.1.1: filesystem ops may chunk at 5000 rows).
  * - merge-singleton: `MERGE (m:META_DATA) SET m += $metadata`, metadata pruned.
+ * - mark-stale (C-STORE INV-27, controller decision 264): EXACTLY one statement, `UNWIND $files AS
+ *   _row MATCH (f:FILE {path: _row.file}) WHERE f.<FILE_CODE_REVISION> IS NOT NULL AND
+ *   f.<FILE_CODE_SEQ> < $seq AND f.status IN ['ready', 'stale'] SET f.status = 'stale',
+ *   f.stale_reason = _row.stale_reason, f.<FILE_CODE_SEQ> = $seq RETURN count(f) AS marked`,
+ *   binding `seq` and `files` (one `{ file, stale_reason }` per entry, in op order); FalkorStore's
+ *   receipt takes `marked` as nodesWritten (edgesWritten 0, nodesDeleted 0, statementCount 1,
+ *   applied true). Not destructive (no scope delete). A seq that is not a non-negative safe integer, a file that is not a WorkspacePath
+ *   or is '.', a file named twice, or a stale_reason that is not a non-empty string ->
+ *   WRITE_SHAPE_VIOLATION, thrown by plan() before any statement.
  * - Unknown label/type -> STRUCTURAL_TOKEN_REJECTED; overlay -> OWNERSHIP_VIOLATION (INV-10);
  *   DIRECTORY/META_DATA rows, HAS_ENTRY edges, a foreign file-owned row, a FILE row naming another
  *   file or a filesystem-owned property, or an edge endpoint that is not this op's row, an identity
@@ -1052,6 +1063,9 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
           return planMergeFilesystem(op);
         case 'merge-singleton':
           return planMergeSingleton(op.metadata);
+        case 'mark-stale':
+          // SEAT: U7.1.1 part 2 (controller decision 264): the statement the header names.
+          throw storeError('WRITE_SHAPE_VIOLATION', 'SEAT: mark-stale lands with U7.1.1 part 2');
         default: {
           const kind: unknown = (op as { readonly kind?: unknown }).kind;
           throw storeError('WRITE_SHAPE_VIOLATION', `unknown write op kind: ${String(kind)}`);

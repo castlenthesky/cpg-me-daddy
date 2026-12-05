@@ -137,7 +137,29 @@ const SINGLETON_OP: WriteOp = {
   metadata: { schema_version: 3, engine_version: null, overlays: [] },
 };
 
-const ALL_OPS: readonly WriteOp[] = [replaceOp(), DELETE_OP, FS_OP, FS_REMOVE_OP, SINGLETON_OP];
+// Controller decision 264 (sprint 89b, C-STORE INV-27): mark-stale, two files in op order.
+const MARK_OP: WriteOp = {
+  kind: 'mark-stale',
+  seq: 9,
+  files: [
+    { file: wp('src/app/c.py'), stale_reason: 'file:src/app/b.py, file:tsconfig.json' },
+    { file: FILE, stale_reason: 'file:src/app/b.py' },
+  ],
+};
+/** A one-file mark-stale, its fields as given (ill-typed on purpose). */
+const markOne = (file: unknown, stale_reason: unknown, seq: unknown = 9): unknown => ({
+  kind: 'mark-stale',
+  seq,
+  files: [{ file, stale_reason }],
+});
+const ALL_OPS: readonly WriteOp[] = [
+  replaceOp(),
+  DELETE_OP,
+  FS_OP,
+  FS_REMOVE_OP,
+  SINGLETON_OP,
+  MARK_OP,
+];
 
 const VALID_SCOPES: readonly DeleteScope[] = [
   { kind: 'file', file: FILE },
@@ -397,7 +419,7 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
         ],
         [edgeRow('DEFINES', 'MODULE', MODULE_ID, 'SYMBOL', 'lib.g', { note: null })],
       );
-      const ops: WriteOp[] = [op, FS_OP, FS_REMOVE_OP, SINGLETON_OP];
+      const ops: WriteOp[] = [op, FS_OP, FS_REMOVE_OP, SINGLETON_OP, MARK_OP];
       for (const each of ops) {
         for (const stmt of planner.plan(each).statements) {
           // Sprint 89p (C-STORE INV-11's one exception, INV-26): the statement's own
@@ -468,6 +490,15 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
             removals: [evilFile],
           },
           { kind: 'merge-singleton', metadata: { ...props, 'k`}) DELETE n //': ADVERSARIAL[0] } },
+          // Decision 264: a mark-stale's paths and reasons are values too.
+          {
+            kind: 'mark-stale',
+            seq: 3,
+            files: [
+              { file: evilFile, stale_reason: ADVERSARIAL[0] },
+              { file: wp('src/a.py'), stale_reason: ADVERSARIAL[4] },
+            ],
+          },
         ];
         for (const op of ops) {
           const plan = planner.plan(op);
@@ -545,6 +576,52 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
           expect(text).not.toMatch(/MATCH\s*\([^)]*\)\s*MATCH/);
         }
       }
+    });
+
+    it('mark-stale is exactly ONE statement, not destructive, binding seq and its files in op order (INV-3, INV-27)', () => {
+      const plan = makePlanner().plan(MARK_OP);
+      expect(plan.statements).toHaveLength(1);
+      expect(plan.destructive).toBeUndefined();
+      expect(plan.statements[0]?.params).toEqual({
+        seq: 9,
+        files: [
+          { file: 'src/app/c.py', stale_reason: 'file:src/app/b.py, file:tsconfig.json' },
+          { file: FILE, stale_reason: 'file:src/app/b.py' },
+        ],
+      });
+      expect(plan.statements[0]?.readOnly).toBe(false);
+    });
+
+    it('mark-stale refuses a bad seq, a bad, root or repeated path and a reason that is not a non-empty string, with WRITE_SHAPE_VIOLATION (INV-27)', () => {
+      const planner = makePlanner();
+      const one = markOne;
+      const bad: unknown[] = [
+        one('src/a.py', 'r', -1),
+        one('src/a.py', 'r', 1.5),
+        one('src/a.py', 'r', '9'),
+        one('.', 'r'),
+        one('', 'r'),
+        one('/etc/passwd', 'r'),
+        one('src/../x.py', 'r'),
+        one('src/a.py', ''),
+        one('src/a.py', 7),
+        one('src/a.py', undefined),
+        {
+          kind: 'mark-stale',
+          seq: 9,
+          files: [
+            { file: 'src/a.py', stale_reason: 'r' },
+            { file: 'src/a.py', stale_reason: 's' },
+          ],
+        },
+      ];
+      for (const op of bad) {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately ill-typed input.
+        expect(codeOf(() => planner.plan(op as WriteOp))).toBe('WRITE_SHAPE_VIOLATION');
+      }
+      // The control: the same shape with good values plans.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- built by the same helper.
+      expect(codeOf(() => planner.plan(one('src/a.py', 'r') as WriteOp))).toBe('no throw');
     });
 
     it('plan() leaves the op untouched', () => {

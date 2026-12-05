@@ -21,7 +21,7 @@ import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine, defaultResolvers } from './engine';
-import type { StoreTarget, WatchEvent } from './port';
+import type { StoreTarget, VerifyReport, WatchEvent } from './port';
 import type { ResolverOptions } from './resolve-pass';
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
@@ -86,12 +86,15 @@ function shapeOf(g: GraphPayload): string[] {
   return [...nodes, ...edges].toSorted(byText);
 }
 
-async function freshIndex(root: string): Promise<string[]> {
-  const memory = createMemoryStore();
+/** `memory` after an index of `root` (a new store when none is given). */
+async function indexed(root: string, memory: MemoryStore = createMemoryStore()) {
   const engine = createEngine({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
   const session = await engine.connect(TARGET, { readOnly: false });
   await engine.index({ config: { root }, session, resumeFrom: null }, noop, never);
-  return shapeOf(await memory.readAll());
+  return memory.readAll();
+}
+async function freshIndex(root: string): Promise<string[]> {
+  return shapeOf(await indexed(root));
 }
 
 /** The lines one graph has and the other lacks: `-` the watch's, `+` the fresh index's. */
@@ -109,32 +112,6 @@ function wp(s: string): WorkspacePath {
   return s;
 }
 
-/**
- * The default chain, each link noting the files it is asked about. `peek`, asked once per pass:
- * when true, each link reads the lookup in open(), outside a resolve call (an untracked read).
- */
-const counting =
-  (asked: Set<string>, peek: () => boolean = () => false) =>
-  (o: ResolverOptions): readonly Resolver[] => {
-    const peeking = peek();
-    return defaultResolvers(o).map((link): Resolver => ({
-      id: link.id,
-      precision: link.precision,
-      capabilities: link.capabilities,
-      open: async (ws) => {
-        if (peeking) ws.definitions.isIndexed(wp('src/main.py'));
-        await link.open(ws);
-      },
-      fileChanged: (path, text) => link.fileChanged(path, text),
-      resolve: (path, refs, ctx) => {
-        asked.add(path);
-        return link.resolve(path, refs, ctx);
-      },
-      status: () => link.status(),
-      close: () => link.close(),
-    }));
-  };
-
 type BatchEvent = Extract<WatchEvent, { kind: 'batch' }>;
 
 /** One edit: replace `[from, to]` in `file` (toggled back when `to` is there), write, or delete. */
@@ -145,33 +122,164 @@ interface Edit {
   readonly deleted?: true;
 }
 
-async function watched(fixture: string, peek?: () => boolean) {
+/** A point a link waits at: `engaged` settles when a link reaches it, `release()` lets it go on. */
+interface Hold {
+  readonly engaged: Promise<void>;
+  release(): void;
+}
+function holdPoint(): Hold & { reach(): Promise<void> } {
+  let engage = noop;
+  let release = noop;
+  const engaged = new Promise<void>((done) => {
+    engage = done;
+  });
+  const released = new Promise<void>((done) => {
+    release = done;
+  });
+  return {
+    engaged,
+    release: () => release(),
+    reach: async () => {
+      engage();
+      await released;
+    },
+  };
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+/** `p`, or a rejection after `ms`: a reader that waits on the drain fails here. */
+const within = <T>(ms: number, p: Promise<T>): Promise<T> =>
+  Promise.race([
+    p,
+    sleep(ms).then(() => Promise.reject(new Error(`still waiting after ${String(ms)} ms`))),
+  ]);
+
+/** A budget no save here reaches: part 1's cascade, whole, inside the save. */
+const WIDE = 60_000;
+
+/** Decision 264: each stale FILE's path to its stale_reason. */
+function staleOf(g: GraphPayload): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const n of g.nodes) {
+    if (n.type === 'FILE' && n.data?.['status'] === 'stale') {
+      out[String(n.data['path'])] = String(n.data['stale_reason']);
+    }
+  }
+  return out;
+}
+
+/** One batch event, the asks since the event before it (sorted), and the store as it emitted. */
+interface Snap {
+  readonly event: BatchEvent;
+  readonly asked: readonly string[];
+  readonly state: Promise<GraphPayload>;
+}
+/** `[cause, asked, origins (null: none), the stale files with their reasons]`. */
+type Row = readonly [string, readonly string[], readonly string[] | null, Record<string, string>];
+
+interface WatchedOptions {
+  /** Asked once per pass: when true, each link reads the lookup in open(), outside resolve(). */
+  readonly peek?: () => boolean;
+  /** `cascadeBudgetMs` for the request; absent, the request names none (the default, 1000). */
+  readonly budget?: number;
+  /**
+   * Decision 264's budget without wall time: the engine's clock is frozen, and the first ask of a
+   * file in a pass moves it on by `jump(path)` ms.
+   */
+  readonly jump?: (path: string) => number;
+}
+
+async function watched(fixture: string, options: WatchedOptions = {}) {
   const root = await mkdtemp(join(tmpdir(), 'cpg-cascade-'));
   roots.push(root);
   await cp(fixture, root, { recursive: true });
   const asked = new Set<string>();
+  const sinceEvent = new Set<string>();
+  const clock = { now: Date.now() };
+  const askHolds = new Map<string, ReturnType<typeof holdPoint>>();
+  /** Between a save's first write and its own event: a pass that opens then is never a drain hold's. */
+  let inFlight = false;
+  let drainHold: ReturnType<typeof holdPoint> | undefined;
+  /** The default chain, each link noting the files it is asked about (once per pass). */
+  const createResolvers = (o: ResolverOptions): readonly Resolver[] => {
+    const peeking = options.peek?.() ?? false;
+    const seen = new Set<string>();
+    return defaultResolvers(o).map((link, i): Resolver => ({
+      id: link.id,
+      precision: link.precision,
+      capabilities: link.capabilities,
+      open: async (ws) => {
+        const held = drainHold;
+        if (i === 0 && held !== undefined && !inFlight) {
+          drainHold = undefined;
+          await held.reach();
+        }
+        if (peeking) ws.definitions.isIndexed(wp('src/main.py'));
+        await link.open(ws);
+      },
+      fileChanged: (path, text) => link.fileChanged(path, text),
+      resolve: async (path, refs, ctx) => {
+        asked.add(path);
+        sinceEvent.add(path);
+        if (!seen.has(path)) {
+          seen.add(path);
+          clock.now += options.jump?.(path) ?? 0;
+          const hold = askHolds.get(path);
+          askHolds.delete(path);
+          if (hold !== undefined) await hold.reach();
+        }
+        return link.resolve(path, refs, ctx);
+      },
+      status: () => link.status(),
+      close: () => link.close(),
+    }));
+  };
   const memory: MemoryStore = createMemoryStore();
   const backend = fakeBackend();
   const engine = createEngine(
     { version: '0', consumers: HEADLESS },
-    { memoryStore: memory, watchBackend: backend, createResolvers: counting(asked, peek) },
+    {
+      memoryStore: memory,
+      watchBackend: backend,
+      createResolvers,
+      ...(options.jump === undefined ? {} : { now: () => clock.now }),
+    },
   );
   const session = await engine.connect(TARGET, { readOnly: false });
   const events: WatchEvent[] = [];
+  const snaps: Snap[] = [];
   const controller = new AbortController();
   controllers.push(controller);
-  running.push(
-    engine.watch(
-      { config: { root, trailingMs: 5, ceilingMs: 50 }, session },
-      (e) => events.push(e),
-      controller.signal,
-    ),
+  const done = engine.watch(
+    {
+      config: {
+        root,
+        trailingMs: 5,
+        ceilingMs: 50,
+        ...(options.budget === undefined ? {} : { cascadeBudgetMs: options.budget }),
+      },
+      session,
+    },
+    (e) => {
+      events.push(e);
+      if (e.kind === 'ready') sinceEvent.clear();
+      if (e.kind !== 'batch') return;
+      if (e.cause !== 'cascade') inFlight = false;
+      // MemoryStore's readAll copies the graph before its first await: the store as it emitted.
+      snaps.push({ event: e, asked: [...sinceEvent].toSorted(byText), state: memory.readAll() });
+      sinceEvent.clear();
+    },
+    controller.signal,
   );
+  running.push(done);
   await until(() => events.some((e) => e.kind === 'ready'), 'ready');
-  const batches = () => events.filter((e): e is BatchEvent => e.kind === 'batch');
+  /** A live or rescan batch's own event: never a cascade event (decision 264). */
+  const own = () =>
+    events.filter((e): e is BatchEvent => e.kind === 'batch' && e.cause !== 'cascade');
 
-  /** Applies `edits` as one batch; the files the links were asked about in it, sorted. */
+  /** Applies `edits` as one batch; resolves at its own event with the files asked in it, sorted. */
   async function save(...edits: readonly Edit[]): Promise<string[]> {
+    inFlight = true;
     const fired: RawWatchEvent[] = [];
     for (const edit of edits) {
       const abs = join(root, edit.file);
@@ -195,12 +303,9 @@ async function watched(fixture: string, peek?: () => boolean) {
       fired.push({ kind, path: abs, entry: 'file', observedAt: Date.now() });
     }
     asked.clear();
-    const before = batches().length;
+    const before = own().length;
     backend.fire(...fired);
-    await until(
-      () => batches().length > before,
-      `a batch for ${edits.map((e) => e.file).join(', ')}`,
-    );
+    await until(() => own().length > before, `a batch for ${edits.map((e) => e.file).join(', ')}`);
     return [...asked].toSorted(byText);
   }
 
@@ -218,12 +323,82 @@ async function watched(fixture: string, peek?: () => boolean) {
       () => false,
     );
 
+  /** `path <- stale_reason` per stale FILE, sorted. */
+  const staleNow = async (): Promise<string[]> =>
+    Object.entries(staleOf(await memory.readAll()))
+      .map(([path, reason]) => `${path} <- ${reason}`)
+      .toSorted(byText);
+
+  /** Until the drain is done: no stale FILE, and the last event emitted shows none. */
+  async function settle(): Promise<void> {
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      // oxlint-disable-next-line no-await-in-loop -- polling the watch
+      const last = await snaps.at(-1)?.state;
+      // oxlint-disable-next-line no-await-in-loop -- polling the watch
+      const now = await staleNow();
+      if (now.length === 0 && (last === undefined || Object.keys(staleOf(last)).length === 0)) {
+        return;
+      }
+      if (Date.now() > deadline) throw new Error(`the drain did not finish: ${now.join(' | ')}`);
+      // oxlint-disable-next-line no-await-in-loop -- polling the real event loop
+      await sleep(5);
+    }
+  }
+
+  /** Each event from snapshot `mark` on, as a Row. */
+  const rowsFrom = (mark: number): Promise<Row[]> =>
+    Promise.all(
+      snaps
+        .slice(mark)
+        .map(async (s): Promise<Row> => [
+          s.event.cause,
+          s.asked,
+          s.event.origins ?? null,
+          staleOf(await s.state),
+        ]),
+    );
+
   return {
     root,
+    memory,
+    events,
+    snaps,
     save,
     drift,
     hashOf,
     exists,
+    staleNow,
+    settle,
+    rowsFrom,
+    /** The first ask of `path` from now on waits at the hold. */
+    holdAsk: (path: string): Hold => {
+      const hold = holdPoint();
+      askHolds.set(path, hold);
+      return hold;
+    },
+    /**
+     * The next pass that opens while no save is in flight (a drain step's) waits at the hold;
+     * `disarm()` drops it while no pass has taken it. Arm it just before `save()`: the save's own
+     * pass passes, and the first drain step after the save's event is held.
+     */
+    holdDrain: (): Hold & { disarm(): boolean } => {
+      const hold = holdPoint();
+      drainHold = hold;
+      return {
+        ...hold,
+        disarm: () => {
+          const armed = drainHold === hold;
+          if (armed) drainHold = undefined;
+          return armed;
+        },
+      };
+    },
+    verify: (): Promise<VerifyReport> => engine.verify(session, { root }, null),
+    stop: async (): Promise<void> => {
+      controller.abort();
+      await done;
+    },
     original: (path: string) => readFile(join(fixture, path), 'utf8'),
   };
 }
@@ -239,7 +414,7 @@ interface Step {
 
 /** Runs `steps` in order; per step, `[label, asked, hash verdict?, drift lines]`. */
 async function run(fixture: string, steps: readonly Step[]) {
-  const w = await watched(fixture);
+  const w = await watched(fixture, { budget: WIDE });
   const got: unknown[] = [];
   const want: unknown[] = [];
   for (const step of steps) {
@@ -495,9 +670,12 @@ describe('reads the watch cannot trust (U7.1.1)', () => {
   it('a link that reads the lookup outside a resolve call: every save resolves every held file, until a pass records its reads', async () => {
     let passes = 0;
     // The index's pass and the first save's pass peek; the passes after do not.
-    const w = await watched(PY, () => {
-      passes += 1;
-      return passes <= 2;
+    const w = await watched(PY, {
+      peek: () => {
+        passes += 1;
+        return passes <= 2;
+      },
+      budget: WIDE,
     });
     // Every Python file with a ref site (greeting.py and the __init__.py files have none).
     const everyFile = [ROUTES, DB, MAIN, SERVICE];
@@ -513,9 +691,12 @@ describe('reads the watch trusts again (U7.1.1, post-implementation: sabotage wa
   it('after an index pass with untrusted reads, the first pass that records them all is held: an export rename then reaches every importer', async () => {
     let passes = 0;
     // Only the index's pass peeks.
-    const w = await watched(PY, () => {
-      passes += 1;
-      return passes <= 1;
+    const w = await watched(PY, {
+      peek: () => {
+        passes += 1;
+        return passes <= 1;
+      },
+      budget: WIDE,
     });
     const everyFile = [ROUTES, DB, MAIN, SERVICE];
     const body = { file: DB, swap: ['"Database not connected"', '"DB not connected"'] } as const;
@@ -571,7 +752,7 @@ const TS_ORIGINALS: Readonly<Record<string, string>> = {
 };
 
 async function seeded(fixture: string, pool: readonly Edit[], seed: number, saves: number) {
-  const w = await watched(fixture);
+  const w = await watched(fixture, { budget: WIDE });
   const next = lcg(seed);
   const tally = { cascaded: 0, alone: 0, drift: [] as string[] };
   for (let i = 0; i < saves; i += 1) {
@@ -626,5 +807,611 @@ describe('decision 237 (d): the watch equals a fresh index after every seeded sa
       expect(tally.alone).toBeGreaterThan(0);
     },
     120_000,
+  );
+});
+
+// ── U7.1.1 part 2 (controller decision 264): the per-save budget, stale marking and the drain.
+// Expected values by hand from runWatch's doc (steps 5, 7, 7b, "Stale files and the drain") and the
+// steps tables above: a step's cascade is its asked set less the files it saved. ──
+
+const ID = (path: string): string => `file:${path}`;
+/** A stale_reason: the origins' FILE ids, code-unit order, joined by `, `. */
+const reasonOf = (origins: readonly string[]): string =>
+  origins.toSorted(byText).map(ID).join(', ');
+const staleMap = (paths: readonly string[], reason: string): Record<string, string> =>
+  Object.fromEntries(paths.map((path) => [path, reason]));
+
+/**
+ * The events of one step at a budget of 0, from its live event on. The save resolves only what it
+ * saved and marks every cascade file stale, reason the saved file; its cascade event follows; then
+ * one drain step per stale file, path order, each resolving that file whole.
+ */
+function zeroRows(step: Step): Row[] {
+  const saved = [step.edit.file];
+  const asked = step.asked.toSorted(byText);
+  const left = asked.filter((path) => !saved.includes(path));
+  const reason = reasonOf(saved);
+  const rows: Row[] = [
+    ['live', asked.filter((path) => saved.includes(path)), null, staleMap(left, reason)],
+  ];
+  if (left.length > 0) rows.push(['cascade', [], saved, staleMap(left, reason)]);
+  left.forEach((path, i) => {
+    rows.push(['cascade', [path], saved, staleMap(left.slice(i + 1), reason)]);
+  });
+  return rows;
+}
+
+async function runAtZero(fixture: string, steps: readonly Step[]) {
+  const w = await watched(fixture, { budget: 0 });
+  const got: unknown[] = [];
+  const want: unknown[] = [];
+  for (const step of steps) {
+    const mark = w.snaps.length;
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    await w.save(step.edit);
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    await w.settle();
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    got.push([step.label, await w.rowsFrom(mark), await w.drift()]);
+    want.push([step.label, zeroRows(step), []]);
+  }
+  return { got, want };
+}
+
+const RENAME: Edit = { file: DB, swap: ['class Database:', 'class Database2:'] };
+const TSCONFIG = TS_STEPS[0]?.edit;
+const ROUTES_SIGNATURE = TS_STEPS[6]?.edit;
+const SERVICE_EXPORT = PY_STEPS[4]?.edit;
+
+describe('a budget of 0 marks every cascade file stale and the drain resolves them one per step (decision 264, INV-31, INV-32)', () => {
+  it('Python: each step of the table', async () => {
+    const { got, want } = await runAtZero(PY, PY_STEPS);
+    expect(got).toEqual(want);
+  }, 120_000);
+
+  it('TypeScript: each step of the table, the configuration change marking every held file with a ref site', async () => {
+    const { got, want } = await runAtZero(TS, TS_STEPS);
+    expect(got).toEqual(want);
+  }, 120_000);
+});
+
+describe('the cascade event (decision 264, INV-33)', () => {
+  it("a save's own event carries its own deltas; the cascade event follows at once with its origins, no change, the rewrites' deltas and graph seqs, and its own totals", async () => {
+    const w = await watched(PY, { budget: WIDE });
+    const mark = w.snaps.length;
+    await w.save(RENAME);
+    await w.settle();
+    expect(w.snaps).toHaveLength(mark + 2);
+    const live = w.snaps[mark]?.event;
+    const cascade = w.snaps[mark + 1]?.event;
+    if (live === undefined || cascade === undefined) throw new Error('no events');
+    // At once: no event of any kind between the two.
+    expect(w.events.indexOf(cascade)).toBe(w.events.indexOf(live) + 1);
+    expect(live.cause).toBe('live');
+    expect(live.origins).toBeUndefined();
+    expect([...new Set(live.deltas.map((d) => d.file))]).toEqual([DB]);
+    expect(live.graphSeq).toBe(live.deltas.at(-1)?.seq);
+    expect(cascade).toMatchObject({
+      kind: 'batch',
+      cause: 'cascade',
+      origins: [DB],
+      changes: [],
+      at: live.at,
+      latencyMs: {
+        t0_t1: null,
+        t1_t2: 0,
+        t2_t3: live.latencyMs.t2_t3,
+        total: live.latencyMs.t2_t3,
+      },
+    });
+    expect(cascade.deltas.map((d) => [d.file, d.producer, d.seq])).toEqual([
+      [MAIN, 'code', live.graphSeq + 1],
+      [SERVICE, 'code', live.graphSeq + 2],
+    ]);
+    expect(cascade.graphSeq).toBe(live.graphSeq + 2);
+    expect(cascade.write.nodesWritten).toBeGreaterThan(0);
+    expect(cascade.write.edgesWritten).toBeGreaterThan(0);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it('a save whose cascade the budget wholly leaves: the cascade event carries the mark only, no delta', async () => {
+    const w = await watched(PY, { budget: 0 });
+    const mark = w.snaps.length;
+    await w.save(RENAME);
+    const cascade = w.snaps[mark + 1]?.event;
+    expect(cascade?.cause).toBe('cascade');
+    expect(cascade?.deltas).toEqual([]);
+    expect(cascade?.write.nodesWritten).toBe(2);
+    expect(cascade?.write.statementCount).toBe(1);
+    await w.settle();
+  }, 60_000);
+});
+
+describe('the budget on a clock only the links move (decision 264, INV-31)', () => {
+  it('the default is 1000 ms from the batch settling: a dependent started at 999 ms is resolved in the save, one at 1000 ms is marked stale', async () => {
+    const cases: [number, Record<string, string>][] = [
+      [999, {}],
+      [1000, staleMap([MAIN, SERVICE], ID(DB))],
+    ];
+    for (const [jump, stale] of cases) {
+      // oxlint-disable-next-line no-await-in-loop -- one watch after the other
+      const w = await watched(PY, { jump: (path) => (path === DB ? jump : 0) });
+      const mark = w.snaps.length;
+      // oxlint-disable-next-line no-await-in-loop -- one watch after the other
+      await w.save(RENAME);
+      // oxlint-disable-next-line no-await-in-loop -- one watch after the other
+      const [live] = await w.rowsFrom(mark);
+      expect([jump, live?.[1], live?.[3]]).toEqual([
+        jump,
+        jump < 1000 ? [DB, MAIN, SERVICE] : [DB],
+        stale,
+      ]);
+      // oxlint-disable-next-line no-await-in-loop -- one watch after the other
+      await w.settle();
+      // oxlint-disable-next-line no-await-in-loop -- one watch after the other
+      expect(await w.drift()).toEqual([]);
+      // oxlint-disable-next-line no-await-in-loop -- one watch after the other
+      await w.stop();
+    }
+  }, 60_000);
+
+  it('15 ms at 10 ms a file: the save resolves the dependent it starts in time and marks the next; a drain step resolves at least one, and reports its own time', async () => {
+    const w = await watched(PY, { budget: 15, jump: () => 10 });
+    const mark = w.snaps.length;
+    await w.save(RENAME);
+    await w.settle();
+    // db.py at 0 (+10), main.py at 10 (+10), item_service.py at 20: past 15.
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [DB, MAIN], null, staleMap([SERVICE], ID(DB))],
+      ['cascade', [], [DB], staleMap([SERVICE], ID(DB))],
+      ['cascade', [SERVICE], [DB], {}],
+    ]);
+    const [live, cascade, drain] = w.snaps.slice(mark).map((s) => s.event);
+    expect(live?.latencyMs.t2_t3).toBe(20);
+    expect(cascade?.latencyMs).toEqual({ t0_t1: null, t1_t2: 0, t2_t3: 20, total: 20 });
+    expect(cascade?.deltas.map((d) => d.file)).toEqual([MAIN]);
+    expect(drain?.latencyMs).toEqual({ t0_t1: null, t1_t2: 0, t2_t3: 10, total: 10 });
+    expect(drain?.deltas.map((d) => d.file)).toEqual([SERVICE]);
+    expect(drain?.changes).toEqual([]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+});
+
+describe('the drain and a save (decision 264, INV-32)', () => {
+  it('a save during a drain step cuts the step at its next file and is answered; readers never wait; resolution-health says stale until the drain is done', async () => {
+    if (TSCONFIG === undefined || ROUTES_SIGNATURE === undefined) throw new Error('no step');
+    const w = await watched(TS, { budget: 15, jump: () => 10 });
+    const health = async (): Promise<unknown> =>
+      (await w.verify()).checks.find((c) => c.id === 'resolution-health')?.state;
+    expect(await health()).toBe('pass');
+    const mark = w.snaps.length;
+    const hold = w.holdAsk(T_DB);
+    // routes.ts at 0 (+10), config.ts at 10 (+10), db.ts at 20: past 15.
+    await w.save(TSCONFIG);
+    await hold.engaged;
+    const routes = w.save(ROUTES_SIGNATURE);
+    await sleep(300);
+    const during = await within(2000, w.memory.readAll());
+    expect(Object.keys(staleOf(during)).toSorted(byText)).toEqual([
+      T_DB,
+      T_MAIN,
+      T_SERVICE,
+      T_LIMITS,
+    ]);
+    expect(await within(5000, health())).toBe('stale');
+    hold.release();
+    await routes;
+    await w.settle();
+    const config = reasonOf(['tsconfig.json']);
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [T_ROUTES, T_CONFIG], null, staleMap([T_DB, T_MAIN, T_SERVICE, T_LIMITS], config)],
+      ['cascade', [], ['tsconfig.json'], staleMap([T_DB, T_MAIN, T_SERVICE, T_LIMITS], config)],
+      // The cut: the step had started db.ts; the waiting save stops it there.
+      ['cascade', [T_DB], ['tsconfig.json'], staleMap([T_MAIN, T_SERVICE, T_LIMITS], config)],
+      ['live', [T_ROUTES], null, staleMap([T_MAIN, T_SERVICE, T_LIMITS], config)],
+      // The drain resumes: main.ts at 0 (+10), item_service.ts at 10 (+10), limits.ts at 20.
+      ['cascade', [T_MAIN, T_SERVICE], ['tsconfig.json'], staleMap([T_LIMITS], config)],
+      ['cascade', [T_LIMITS], ['tsconfig.json'], {}],
+    ]);
+    expect(await health()).toBe('pass');
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it('a file stale for two saves names both origins; a drain cut by a save; a save of a stale file makes it ready', async () => {
+    if (SERVICE_EXPORT === undefined) throw new Error('no step');
+    const w = await watched(PY, { budget: 0 });
+    const mark = w.snaps.length;
+    const both = reasonOf([DB, GREETING]);
+    const db = reasonOf([DB]);
+    // Save 1: the rename beside a body edit of greeting.py, which nobody reads.
+    const first = w.holdAsk(MAIN);
+    await w.save(RENAME, { file: GREETING, swap: ['f"Hello, ', 'f"Hi, '] });
+    await first.engaged;
+    // Save 2 lands while the drain resolves main.py: the rename undone.
+    const second = w.holdAsk(MAIN);
+    const undo = w.save(RENAME);
+    await sleep(300);
+    first.release();
+    await undo;
+    await second.engaged;
+    // Save 3 lands while the drain resolves main.py again: item_service.py, still stale, saved.
+    const service = w.save(SERVICE_EXPORT);
+    await sleep(300);
+    second.release();
+    await service;
+    await w.settle();
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [DB], null, staleMap([MAIN, SERVICE], both)],
+      ['cascade', [], [DB, GREETING], staleMap([MAIN, SERVICE], both)],
+      ['cascade', [MAIN], [DB, GREETING], staleMap([SERVICE], both)],
+      ['live', [DB], null, { [MAIN]: db, [SERVICE]: both }],
+      ['cascade', [], [DB], { [MAIN]: db, [SERVICE]: both }],
+      ['cascade', [MAIN], [DB], staleMap([SERVICE], both)],
+      ['live', [SERVICE], null, {}],
+    ]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it('a stop during a drain step waits for nothing; the files left stale stay so until an index rewrites them', async () => {
+    const w = await watched(PY, { budget: 0 });
+    const hold = w.holdAsk(MAIN);
+    await w.save(RENAME);
+    await hold.engaged;
+    const batches = w.snaps.length;
+    await within(5000, w.stop());
+    hold.release();
+    await sleep(200);
+    expect(w.snaps).toHaveLength(batches);
+    expect(await w.staleNow()).toEqual([`${MAIN} <- ${ID(DB)}`, `${SERVICE} <- ${ID(DB)}`]);
+    const after = await indexed(w.root, w.memory);
+    expect(staleOf(after)).toEqual({});
+    expect(differences(shapeOf(after), await freshIndex(w.root))).toEqual([]);
+  }, 60_000);
+});
+
+// ── decision 264 (c): seeded sequences against a twin watch with a budget no save reaches. The twin
+// gives each save's whole cascade (the files it asks, less those saved) and the dependents it
+// rewrites; a fresh index of its tree gives the graph. The budgeted watch is then checked at every
+// event it emits. ──
+
+/** The file a node id is scoped to (`file:<path>` or `file:<path>:...`), a `dir:` id, or ''. */
+function ownerOf(id: string): string {
+  if (id.startsWith('dir:')) return id;
+  if (!id.startsWith('file:')) return '';
+  const rest = id.slice('file:'.length);
+  const end = rest.indexOf(':');
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/** The paths a stale_reason names. */
+const originsOf = (reason: string): Set<string> =>
+  new Set(reason.split(', ').map((id) => id.slice('file:'.length)));
+
+/** Each node and edge line, by the file (or `dir:` directory) that owns it; no SYMBOL is a file's. */
+function owned(g: GraphPayload): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  const add = (owner: string, line: string): void => {
+    if (owner === '') return;
+    const lines = out.get(owner) ?? new Set<string>();
+    lines.add(line);
+    out.set(owner, lines);
+  };
+  for (const n of g.nodes) {
+    if (n.type === 'SYMBOL') continue;
+    const { version: _version, indexed_at: _at, ...rest } = n.data ?? {};
+    add(ownerOf(n.id), `${n.id} ${sortedEntries(rest)}`);
+  }
+  for (const e of g.edges) {
+    add(ownerOf(e.source), `${e.source} -${String(e.type)}-> ${e.target} ${sortedEntries(e.data)}`);
+  }
+  return out;
+}
+
+/** The owners whose lines differ, sorted. */
+function drifted(ours: Map<string, Set<string>>, fresh: Map<string, Set<string>>): string[] {
+  const none = new Set<string>();
+  return [...new Set([...ours.keys(), ...fresh.keys()])]
+    .filter((owner) => {
+      const a = ours.get(owner) ?? none;
+      const b = fresh.get(owner) ?? none;
+      return a.size !== b.size || [...a].some((line) => !b.has(line));
+    })
+    .toSorted(byText);
+}
+
+interface Planned {
+  readonly edits: readonly Edit[];
+  /** Every path the save edited, sorted: its origins. */
+  readonly saved: readonly string[];
+  /** C_k: the files the twin asked, less those saved. */
+  readonly cascade: ReadonlySet<string>;
+  /** The files the twin's cascade event rewrote. */
+  readonly dependents: ReadonlySet<string>;
+  readonly fresh: Map<string, Set<string>>;
+}
+
+type Watched = Awaited<ReturnType<typeof watched>>;
+
+/**
+ * One or two pool edits that apply to the tree as it is; two times in three from the pool's edits
+ * of the last path of `near` (the file a drain reaches last), or of any path of `near` when the
+ * pool has none for the last.
+ */
+async function choose(
+  w: Watched,
+  pool: readonly Edit[],
+  next: (n: number) => number,
+  near: ReadonlySet<string>,
+): Promise<Edit[]> {
+  const last = [...near].toSorted(byText).at(-1);
+  const lastOnes = pool.filter((e) => e.file === last);
+  const close = lastOnes.length > 0 ? lastOnes : pool.filter((e) => near.has(e.file));
+  const candidates = close.length > 0 && next(3) !== 0 ? close : pool;
+  const edits: Edit[] = [];
+  for (const _ of next(3) === 0 ? [0, 1] : [0]) {
+    const pick = candidates[next(candidates.length)];
+    if (pick === undefined || edits.some((e) => e.file === pick.file)) continue;
+    // oxlint-disable-next-line no-await-in-loop -- the tree as it is now
+    const present = await w.exists(pick.file);
+    if (pick.deleted === true) {
+      const original = TS_ORIGINALS[pick.file] ?? (await w.original(pick.file));
+      edits.push(present ? pick : { file: pick.file, text: original });
+    } else if (present) {
+      // oxlint-disable-next-line no-await-in-loop -- the tree as it is now
+      const text = await readFile(join(w.root, pick.file), 'utf8');
+      const [from, to] = pick.swap ?? ['', ''];
+      if (text.includes(from) || text.includes(to)) edits.push(pick);
+    }
+  }
+  return edits;
+}
+
+async function plan(fixture: string, pool: readonly Edit[], seed: number, saves: number) {
+  const twin = await watched(fixture, { budget: WIDE });
+  const next = lcg(seed);
+  const planned: Planned[] = [];
+  const problems: string[] = [];
+  let near = new Set<string>();
+  for (let i = 0; i < saves; i += 1) {
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    const edits = await choose(twin, pool, next, near);
+    if (edits.length === 0) continue;
+    const mark = twin.snaps.length;
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    const asked = await twin.save(...edits);
+    const saved = edits.map((e) => e.file).toSorted(byText);
+    const cascade = new Set(asked.filter((path) => !saved.includes(path)));
+    const dependents = new Set(
+      twin.snaps
+        .slice(mark)
+        .filter((s) => s.event.cause === 'cascade')
+        .flatMap((s) => s.event.deltas.map((d) => d.file)),
+    );
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    const fresh = owned(await indexed(twin.root));
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    const twinDrift = drifted(owned(await twin.memory.readAll()), fresh);
+    if (twinDrift.length > 0) problems.push(`twin, save ${String(i)}: ${twinDrift.join(', ')}`);
+    planned.push({ edits, saved, cascade, dependents, fresh });
+    near = cascade;
+  }
+  await twin.stop();
+  return { planned, problems };
+}
+
+type Mode = 'settled' | 'stale' | 'held';
+
+/** Replays `planned` on a budgeted watch; each save lands settled, while files are stale, or during a held drain step. */
+async function replay(fixture: string, planned: readonly Planned[], seed: number, budget: number) {
+  const clocked = budget > 0;
+  const w = await watched(fixture, clocked ? { budget, jump: () => 10 } : { budget });
+  const how = lcg(seed ^ 0x2_64);
+  const wanted: Mode[] = planned.map((_, k) =>
+    k === 0 ? 'settled' : ((['settled', 'stale', 'held'] as const)[how(3)] ?? 'settled'),
+  );
+  const used: Mode[] = [];
+  const problems: string[] = [];
+  const tally = { held: 0, onStale: 0, marked: 0, drained: 0, cut: 0 };
+  let armed: (Hold & { disarm(): boolean }) | undefined;
+  for (const [k, p] of planned.entries()) {
+    let mode = wanted[k] ?? 'settled';
+    const hold = armed;
+    armed = undefined;
+    if (mode === 'held' && hold !== undefined) {
+      const last = w.snaps.findLast((s) => s.event.cause === 'live');
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const stale = last === undefined ? {} : staleOf(await last.state);
+      if (Object.keys(stale).length === 0) {
+        if (!hold.disarm())
+          problems.push(`save ${String(k)}: a pass took the drain hold with nothing stale`);
+        mode = 'settled';
+      } else {
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        await within(10_000, hold.engaged);
+        tally.held += 1;
+      }
+    } else if (mode === 'held') {
+      mode = 'settled';
+    }
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    if (mode === 'settled') await w.settle();
+    used.push(mode);
+    if (wanted[k + 1] === 'held') armed = w.holdDrain();
+    const saving = w.save(...p.edits);
+    if (mode === 'held') {
+      // oxlint-disable-next-line no-await-in-loop -- the batch reaches the watch, then the step goes on
+      await sleep(150);
+      hold?.release();
+    }
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    await saving;
+  }
+  armed?.disarm();
+  await w.settle();
+
+  // The oracle, event by event. E: each stale path with its origins.
+  let stale = new Map<string, ReadonlySet<string>>();
+  let k = -1;
+  let live:
+    | { at: number; marked: number; deltas: string[]; stale: Record<string, string> }
+    | undefined;
+  let followed = true;
+  const say = (what: string): void => {
+    problems.push(`save ${String(k)}: ${what}`);
+  };
+  for (const [j, s] of w.snaps.entries()) {
+    const ev = s.event;
+    // oxlint-disable-next-line no-await-in-loop -- snapshots in order
+    const state = await s.state;
+    const got = staleOf(state);
+    const keys = Object.keys(got).toSorted(byText);
+    if (ev.cause === 'live') {
+      if (!followed) say('no cascade event after a save that marked or rewrote a file');
+      k += 1;
+      const p = planned[k];
+      if (p === undefined) {
+        say('an event past the plan');
+        break;
+      }
+      const saved = new Set(p.saved);
+      const resolved = s.asked.filter((path) => !saved.has(path));
+      if (!clocked && resolved.length > 0) say(`a budget of 0 resolved ${resolved.join(', ')}`);
+      for (const path of resolved) {
+        if (!p.cascade.has(path) && !stale.has(path))
+          say(`resolved ${path}, neither cascade nor stale`);
+      }
+      if (p.saved.some((path) => stale.has(path))) tally.onStale += 1;
+      const want = new Set([...stale.keys(), ...p.cascade]);
+      for (const path of [...resolved, ...p.saved]) want.delete(path);
+      const wantKeys = [...want].toSorted(byText);
+      if (keys.join('|') !== wantKeys.join('|'))
+        say(`stale [${keys.join(', ')}], want [${wantKeys.join(', ')}]`);
+      let marked = 0;
+      for (const path of keys) {
+        const before = stale.get(path);
+        const reason = got[path] ?? '';
+        if (before === undefined) {
+          marked += 1;
+          if (reason !== reasonOf(p.saved))
+            say(`${path} newly stale for "${reason}", want "${reasonOf(p.saved)}"`);
+        } else {
+          const now = originsOf(reason);
+          if (
+            ![...before].every((o) => now.has(o)) ||
+            ![...now].every((o) => before.has(o) || saved.has(o))
+          ) {
+            say(`${path} stale for "${reason}", was ${[...before].join(', ')}`);
+          }
+        }
+      }
+      tally.marked += marked;
+      const off = drifted(owned(state), p.fresh).filter((owner) => !(owner in got));
+      if (off.length > 0) say(`fresh files differ from a fresh index: ${off.join(', ')}`);
+      live = {
+        at: ev.at,
+        marked,
+        deltas: resolved
+          .filter((path) => p.dependents.has(path) || stale.has(path))
+          .toSorted(byText),
+        stale: got,
+      };
+      followed = marked === 0 && live.deltas.length === 0;
+      stale = new Map(keys.map((path) => [path, originsOf(got[path] ?? '')]));
+    } else if (s.asked.length === 0) {
+      // The save's cascade event.
+      const p = planned[k];
+      if (live === undefined || p === undefined || w.snaps[j - 1]?.event.cause !== 'live') {
+        say('a cascade event that asked nothing and follows no save');
+        continue;
+      }
+      followed = true;
+      if (JSON.stringify(ev.origins) !== JSON.stringify(p.saved))
+        say(`origins ${JSON.stringify(ev.origins)}`);
+      if (ev.changes.length > 0) say('a cascade event with changes');
+      if (ev.at !== live.at) say('a cascade event later than its save');
+      const files = ev.deltas.map((d) => d.file);
+      if (files.join('|') !== live.deltas.join('|'))
+        say(`cascade deltas [${files.join(', ')}], want [${live.deltas.join(', ')}]`);
+      if (JSON.stringify(got) !== JSON.stringify(live.stale))
+        say('the stale set moved between a save and its cascade event');
+    } else {
+      // A drain step.
+      tally.drained += 1;
+      const p = planned[k];
+      if (p === undefined) continue;
+      const resolved = s.asked;
+      const order = [...stale.keys()].toSorted(byText);
+      if (resolved.join('|') !== order.slice(0, resolved.length).join('|')) {
+        say(
+          `drain resolved [${resolved.join(', ')}], not a path-order prefix of [${order.join(', ')}]`,
+        );
+      }
+      const files = ev.deltas.map((d) => d.file);
+      if (files.join('|') !== resolved.join('|')) say(`drain deltas [${files.join(', ')}]`);
+      const origins = [
+        ...new Set(resolved.flatMap((path) => [...(stale.get(path) ?? [])])),
+      ].toSorted(byText);
+      if (JSON.stringify(ev.origins) !== JSON.stringify(origins))
+        say(`drain origins ${JSON.stringify(ev.origins)}, want ${JSON.stringify(origins)}`);
+      const rest = order.slice(resolved.length);
+      if (keys.join('|') !== rest.join('|'))
+        say(`after a drain step stale [${keys.join(', ')}], want [${rest.join(', ')}]`);
+      for (const path of keys) {
+        if (got[path] !== reasonOf([...(stale.get(path) ?? [])]))
+          say(`${path}'s reason moved in a drain step`);
+      }
+      const nextMode = w.snaps[j + 1]?.event.cause === 'live' ? used[k + 1] : undefined;
+      const full = clocked ? Math.min(2, order.length) : 1;
+      if (nextMode === 'held') {
+        if (resolved.length !== 1) say(`a held step cut after ${String(resolved.length)} files`);
+        if (order.length >= 2) tally.cut += 1;
+      } else if (resolved.length !== full && !(nextMode === 'stale' && resolved.length >= 1)) {
+        say(`a drain step resolved ${String(resolved.length)} of ${String(order.length)}`);
+      }
+      if (clocked && ev.latencyMs.t2_t3 !== 10 * resolved.length)
+        say(`a drain step took ${String(ev.latencyMs.t2_t3)} ms`);
+      const off = drifted(owned(state), p.fresh).filter((owner) => !(owner in got));
+      if (off.length > 0) say(`after a drain step, fresh files differ: ${off.join(', ')}`);
+      stale = new Map(keys.map((path) => [path, stale.get(path) ?? new Set<string>()]));
+    }
+  }
+  if (!followed) say('no cascade event after the last save');
+  if (k !== planned.length - 1)
+    problems.push(`${String(k + 1)} save events for ${String(planned.length)} saves`);
+  const last = planned.at(-1);
+  const end = last === undefined ? [] : drifted(owned(await w.memory.readAll()), last.fresh);
+  return { tally, problems, end, drift: await w.drift(), used };
+}
+
+describe('decision 264 (c): at every event the stale set is exactly the cascade not yet re-resolved, and the drained watch equals a fresh index', () => {
+  const FIXTURES = { Python: [PY, PY_POOL], TypeScript: [TS, TS_POOL] } as const;
+  type Tally = Awaited<ReturnType<typeof replay>>['tally'];
+  const ALL: readonly (keyof Tally)[] = ['marked', 'drained', 'onStale', 'held', 'cut'];
+  // Python's cascades hold two files at most: at 15 ms a save resolves the first itself, and a held
+  // drain step always clears the one file left, so no save lands on a stale file and no step is
+  // cut there. The TypeScript cases carry those.
+  it.each([
+    ['Python', 0, 264, ALL],
+    ['Python', 15, 84, ['marked', 'drained', 'held']],
+    ['TypeScript', 0, 264, ALL],
+    ['TypeScript', 15, 88, ALL],
+  ] as const)(
+    '%s, budget %i, seed %i',
+    async (name, budget, seed, needed) => {
+      const [fixture, pool] = FIXTURES[name];
+      const twin = await plan(fixture, pool, seed, 14);
+      expect(twin.problems).toEqual([]);
+      const replayed = await replay(fixture, twin.planned, seed, budget);
+      expect(replayed.problems).toEqual([]);
+      expect(replayed.end).toEqual([]);
+      expect(replayed.drift).toEqual([]);
+      // Anti-vacuity: files went stale and drained, a save landed during a held drain step, one
+      // landed on a stale file, and a held step was cut with files left (`cut`).
+      const { tally } = replayed;
+      expect(Object.fromEntries(needed.map((key) => [key, tally[key] > 0]))).toEqual(
+        Object.fromEntries(needed.map((key) => [key, true])),
+      );
+    },
+    180_000,
   );
 });

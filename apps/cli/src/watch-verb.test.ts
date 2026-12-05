@@ -1453,6 +1453,26 @@ function commands() {
   return { trigger, fire, count: () => listeners.size };
 }
 
+// Controller decision 264 (sprint 89b): the per-save cascade budget comes from the configuration.
+describe('cpg watch: the cascade budget (decision 264)', () => {
+  it.each([
+    ['the built-in', undefined, 1000],
+    ['a file', 'version: 1\nwatch: { cascade_budget_ms: 250 }\n', 250],
+    [
+      'a file that marks every cascade file stale',
+      'version: 1\nwatch: { cascade_budget_ms: 0 }\n',
+      0,
+    ],
+  ])('the request carries watch.cascadeBudgetMs: %s', async (_w, file, ms) => {
+    const root = await workspace(file);
+    const s = scripted();
+    const l = await watching(['watch', root], s);
+    expect(s.requests[0]?.config.cascadeBudgetMs).toBe(ms);
+    l.abort();
+    expect(await l.done).toBe(EXIT.INTERRUPTED);
+  });
+});
+
 describe('cpg watch: the drift crawl (decisions 78-80)', () => {
   it.each([
     ['the built-in', undefined, 300000],

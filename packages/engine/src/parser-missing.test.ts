@@ -147,6 +147,12 @@ function resolveStatuses(g: GraphPayload, file: string): unknown[] {
     .map((e) => e.data?.['status']);
 }
 
+/** A FILE's `[status, error_reason, stale_reason]` (decision 264). */
+const statusOf = (g: GraphPayload, path: string): unknown[] => {
+  const data = fileData(g, path) ?? {};
+  return [data['status'], data['error_reason'], data['stale_reason']];
+};
+
 const A = 'def f():\n    return 1\n';
 const B = 'from a import f\n\nf()\n';
 const C = 'export const c = 1;\n';
@@ -296,7 +302,11 @@ async function until(cond: () => boolean, what: string): Promise<void> {
 
 type BatchEvent = Extract<WatchEvent, { kind: 'batch' }>;
 
-async function watched(root: string, deps: EngineDeps) {
+/**
+ * `budget` is the request's cascadeBudgetMs (decision 264): by default one no save here reaches, so
+ * a save resolves its whole cascade, as before the budget.
+ */
+async function watched(root: string, deps: EngineDeps, budget = 60_000) {
   const memory = createMemoryStore();
   const backend = fakeBackend();
   const engine = createEngine(
@@ -305,18 +315,26 @@ async function watched(root: string, deps: EngineDeps) {
   );
   const session = await engine.connect(TARGET, { readOnly: false });
   const events: WatchEvent[] = [];
+  // MemoryStore's readAll copies the graph before its first await: the store as each batch emitted.
+  const states = new Map<WatchEvent, Promise<GraphPayload>>();
   const controller = new AbortController();
   controllers.push(controller);
   running.push(
     engine.watch(
-      { config: { root, trailingMs: 5, ceilingMs: 50 }, session },
-      (e) => events.push(e),
+      { config: { root, trailingMs: 5, ceilingMs: 50, cascadeBudgetMs: budget }, session },
+      (e) => {
+        events.push(e);
+        if (e.kind === 'batch') states.set(e, memory.readAll());
+      },
       controller.signal,
     ),
   );
   await until(() => events.some((e) => e.kind === 'ready'), 'ready');
   const batches = (): BatchEvent[] => events.filter((e): e is BatchEvent => e.kind === 'batch');
-  /** Writes `text` to `path` and fires one event for it; resolves on the batch it brings. */
+  /**
+   * Writes `text` to `path` and fires one event for it; resolves on the batch's own event (decision
+   * 264: never the cascade event that may follow it).
+   */
   async function save(
     path: string,
     text: string,
@@ -325,13 +343,29 @@ async function watched(root: string, deps: EngineDeps) {
     await writeFile(join(root, path), text);
     const before = batches().length;
     backend.fire({ kind, path: join(root, path), entry: 'file', observedAt: Date.now() });
-    await until(() => batches().length > before, `a batch for ${path}`);
-    const batch = batches().at(-1);
+    const own = (): BatchEvent | undefined =>
+      batches()
+        .slice(before)
+        .find((e) => e.cause !== 'cascade');
+    await until(() => own() !== undefined, `a batch for ${path}`);
+    const batch = own();
     if (batch === undefined) throw new Error('no batch');
     return batch;
   }
   const verify = async (): Promise<VerifyReport> => engine.verify(session, { root }, null);
-  return { memory, events, save, verify, graph: async () => memory.readAll() };
+  /** Until no FILE is stale: the drain is done. */
+  async function drained(): Promise<void> {
+    const deadline = Date.now() + 20_000;
+    // oxlint-disable-next-line no-await-in-loop -- polling the watch
+    while ((await memory.readAll()).nodes.some((n) => n.data?.['status'] === 'stale')) {
+      if (Date.now() > deadline) throw new Error('the drain did not finish');
+      // oxlint-disable-next-line no-await-in-loop -- polling the real event loop
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+  const stateAt = (e: WatchEvent): Promise<GraphPayload> =>
+    states.get(e) ?? Promise.reject(new Error('no state for that event'));
+  return { memory, events, save, verify, drained, stateAt, graph: async () => memory.readAll() };
 }
 
 describe('watch with a parser that cannot load, or a file it cannot parse (decision 258)', () => {
@@ -397,5 +431,56 @@ describe('watch with a parser that cannot load, or a file it cannot parse (decis
     expect(fileData(g2, 'a.py')).not.toHaveProperty('error_reason');
     expect(resolveStatuses(g2, 'b.py')).toContain('resolved');
     expect(differences(shapeOf(g2), await freshIndex(root, deps))).toEqual([]);
+  });
+
+  // Controller decision 264 (C-WATCH INV-34): a budget of 0 marks every cascade file stale, and
+  // error wins: a file the code tier failed is not held, so no cascade reaches it.
+  it('error wins over stale: an error FILE is never marked while a reader beside it is, and the watch drains to a fresh index each time', async () => {
+    const D = 'from c import g\n\ng()\n';
+    const root = await tree({
+      'c.py': 'def g():\n    return 0\n',
+      'a.py': aText(1),
+      'b.py': B,
+      'd.py': D,
+    });
+    const failing = new Set<string>();
+    const deps: EngineDeps = { createParseService: failingFor(failing, 'no-tree', 'planted') };
+    const w = await watched(root, deps, 0);
+
+    // a.py fails: it is CODELESS, an origin; b.py, which imports f from it, goes stale.
+    failing.add('a.py');
+    const g1 = await w.stateAt(await w.save('a.py', aText(2), 'changed'));
+    expect(['a.py', 'b.py', 'c.py', 'd.py'].map((path) => statusOf(g1, path))).toEqual([
+      ['error', 'no-tree: planted', undefined],
+      ['stale', undefined, 'file:a.py'],
+      ['ready', undefined, undefined],
+      ['ready', undefined, undefined],
+    ]);
+    await w.drained();
+    expect(differences(shapeOf(await w.graph()), await freshIndex(root, deps))).toEqual([]);
+
+    // c.py renames g: a.py read it before it failed, d.py reads it now. Only d.py is marked.
+    const g2 = await w.stateAt(await w.save('c.py', 'def h():\n    return 0\n', 'changed'));
+    expect(['a.py', 'b.py', 'c.py', 'd.py'].map((path) => statusOf(g2, path))).toEqual([
+      ['error', 'no-tree: planted', undefined],
+      ['ready', undefined, undefined],
+      ['ready', undefined, undefined],
+      ['stale', undefined, 'file:c.py'],
+    ]);
+    await w.drained();
+    expect(differences(shapeOf(await w.graph()), await freshIndex(root, deps))).toEqual([]);
+
+    // a.py parses again: ready at once, and b.py stale until the drain re-resolves it.
+    failing.delete('a.py');
+    const g3 = await w.stateAt(await w.save('a.py', aText(3), 'changed'));
+    expect(['a.py', 'b.py'].map((path) => statusOf(g3, path))).toEqual([
+      ['ready', undefined, undefined],
+      ['stale', undefined, 'file:a.py'],
+    ]);
+    await w.drained();
+    const g4 = await w.graph();
+    expect(statusOf(g4, 'b.py')).toEqual(['ready', undefined, undefined]);
+    expect(resolveStatuses(g4, 'b.py')).toContain('resolved');
+    expect(differences(shapeOf(g4), await freshIndex(root, deps))).toEqual([]);
   });
 });

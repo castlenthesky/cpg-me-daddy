@@ -261,6 +261,21 @@ const errorRow = (path: string, reason?: string): NodeRow =>
   codeHalf(path, { status: 'error', ...(reason !== undefined && { error_reason: reason }) });
 const errorA = (seq: number, reason?: string): WriteOp =>
   replace('a.py', seq, REV_A, [errorRow('a.py', reason)]);
+// Controller decision 264 (C-STORE INV-27): mark-stale, one `[file, stale_reason]` per entry.
+const mark = (seq: number, ...files: readonly (readonly [string, string])[]): WriteOp => ({
+  kind: 'mark-stale',
+  seq,
+  files: files.map(([file, reason]) => ({ file: wp(file), stale_reason: reason })),
+});
+/** `p` with the FILE at `path`'s data merged with `data` (every other node and edge as it is). */
+const withFile = (p: GraphPayload, path: string, data: Record<string, unknown>): GraphPayload => ({
+  ...p,
+  nodes: p.nodes.map((n) =>
+    n.id === makeNodeId({ form: 'file', path: wp(path) })
+      ? { ...n, data: { ...n.data, ...data } }
+      : n,
+  ),
+});
 /** a.py's FILE as TREE writes it: the filesystem half. */
 const A_FS = {
   path: 'a.py',
@@ -2155,6 +2170,213 @@ export function verifyGraphStoreContract(
       expect((await stateOf('a.py'))?.seq).toBe(1);
       expect(ordered(await h.readAll())).toStrictEqual(before);
       expect(store.auditLog()).toEqual(audit);
+    });
+
+    // ── controller decision 264 (sprint 89b): C-STORE INV-27, mark-stale; INV-26 as amended ──
+
+    it('mark-stale marks a ready FILE: status stale, the reason, the seq; nothing else changes (INV-27)', async () => {
+      await seed();
+      const before = ordered(await h.readAll());
+      const audit = store.auditLog();
+      const aState = await stateOf('a.py');
+      const bState = await stateOf('pkg/b.py');
+      const receipt = await store.write(mark(5, ['a.py', 'file:pkg/b.py']));
+      expect(receipt).toMatchObject({
+        applied: true,
+        nodesWritten: 1,
+        edgesWritten: 0,
+        nodesDeleted: 0,
+        statementCount: 1,
+      });
+      expect(receipt.notApplied).toBeUndefined();
+      expect(receipt.removedSymbolIds).toBeUndefined();
+      // The version stays: no code was written.
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'stale',
+        stale_reason: 'file:pkg/b.py',
+        version: 1,
+      });
+      expect(ordered(await h.readAll())).toStrictEqual(
+        withFile(before, 'a.py', { status: 'stale', stale_reason: 'file:pkg/b.py' }),
+      );
+      expect(await stateOf('a.py')).toEqual({ ...aState, seq: 5 });
+      expect(await stateOf('pkg/b.py')).toEqual(bState);
+      expect(store.auditLog()).toEqual(audit);
+    });
+
+    it('error wins, and a later write wins: mark-stale leaves an error FILE and a FILE at or past its seq as they are (INV-27)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      // b.py's CALLS keeps a.py's f SYMBOL through a.py's error replace-file.
+      await store.write(writeB(5));
+      await store.write(errorA(2, 'runtime-unavailable: no addon'));
+      const before = ordered(await h.readAll());
+      const aState = await stateOf('a.py');
+      const bState = await stateOf('pkg/b.py');
+      // a.py's record holds REV_A at seq 2 < 5: only its status keeps it. b.py's seq equals 5.
+      const receipt = await store.write(mark(5, ['a.py', 'file:c.py'], ['pkg/b.py', 'file:c.py']));
+      expect(receipt).toMatchObject({ applied: true, nodesWritten: 0, statementCount: 1 });
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        status: 'error',
+        error_reason: 'runtime-unavailable: no addon',
+        version: 2,
+      });
+      expect(await stateOf('a.py')).toEqual(aState);
+      expect(await stateOf('pkg/b.py')).toEqual(bState);
+      // One seq further, b.py is marked; a.py still is not.
+      expect((await store.write(mark(6, ['a.py', 'r'], ['pkg/b.py', 'r']))).nodesWritten).toBe(1);
+      expect(await fileData('a.py')).not.toHaveProperty('stale_reason');
+      expect(await fileData('pkg/b.py')).toMatchObject({
+        status: 'stale',
+        stale_reason: 'r',
+      });
+    });
+
+    it('a FILE with no code is never marked: one a delete-file emptied, one never code-written, and a path with no FILE (INV-27)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      // a.py keeps status 'ready' after the delete-file, but its record holds no revision.
+      await store.write(del('a.py', 2));
+      const before = ordered(await h.readAll());
+      const bState = await stateOf('pkg/b.py');
+      const receipt = await store.write(
+        mark(5, ['a.py', 'r'], ['pkg/b.py', 'r'], ['pkg/none.py', 'r']),
+      );
+      expect(receipt).toMatchObject({ applied: true, nodesWritten: 0, statementCount: 1 });
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+      expect((await stateOf('a.py'))?.seq).toBe(2);
+      expect(await stateOf('pkg/b.py')).toEqual(bState);
+      expect(await stateOf('pkg/none.py')).toBeUndefined();
+    });
+
+    it('a stale FILE is marked again with the new reason; a replace-file at its own revision is then written, never revision-unchanged: ready, no stale_reason (INV-26, INV-27)', async () => {
+      await seed();
+      await store.write(mark(2, ['a.py', 'file:pkg/b.py']));
+      const again = await store.write(mark(3, ['a.py', 'file:c.py, file:pkg/b.py']));
+      expect(again).toMatchObject({ applied: true, nodesWritten: 1 });
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'stale',
+        stale_reason: 'file:c.py, file:pkg/b.py',
+        version: 1,
+      });
+      expect((await stateOf('a.py'))?.seq).toBe(3);
+      // The revision and the resolve output are what the store holds: only the status differs.
+      const receipt = await store.write(writeA(4));
+      expect(receipt.applied).toBe(true);
+      expect(receipt.notApplied).toBeUndefined();
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'ready',
+        version: 2,
+      });
+      expect((await store.readFile(wp('a.py'))).nodes.map((n) => n.label).toSorted(order)).toEqual([
+        'FILE',
+        'METHOD',
+        'MODULE',
+      ]);
+      // Ready again, the same write is revision-unchanged once more.
+      expectNotApplied(await store.write(writeA(5)), {
+        reason: 'revision-unchanged',
+        revision_id: REV_A,
+      });
+    });
+
+    it('an error replace-file over a stale FILE leaves error and its reason, no stale_reason; a row naming stale_reason is still refused (INV-26)', async () => {
+      await seed();
+      await store.write(mark(2, ['a.py', 'file:pkg/b.py']));
+      const stale = ordered(await h.readAll());
+      expect(
+        await rejection(
+          store.write(
+            replace('a.py', 3, REV_A, [
+              codeHalf('a.py', { status: 'error', error_reason: 'x', stale_reason: 'y' }),
+            ]),
+          ),
+        ),
+      ).toBe('WRITE_SHAPE_VIOLATION');
+      expect(ordered(await h.readAll())).toStrictEqual(stale);
+      expect((await store.write(errorA(3, 'r1'))).applied).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        status: 'error',
+        error_reason: 'r1',
+        version: 2,
+      });
+      // An error FILE is never marked afterwards (error wins).
+      expect((await store.write(mark(4, ['a.py', 'r']))).nodesWritten).toBe(0);
+      expect(await fileData('a.py')).not.toHaveProperty('stale_reason');
+    });
+
+    it('any good replace-file over a stale FILE leaves ready and no stale_reason, whatever its FILE row names (INV-26, the INV-11 exception)', async () => {
+      await seed();
+      await store.write(mark(2, ['a.py', 'file:pkg/b.py']));
+      const row = codeHalf('a.py', {
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'stale',
+        stale_reason: 'stray',
+      });
+      expect(
+        (await store.write(replace('a.py', 3, REV_A2, [...aCode(REV_A2), row], A_EDGES))).applied,
+      ).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'ready',
+        version: 2,
+      });
+    });
+
+    it('mark-stale refuses a bad op whole and changes nothing: a seq, a root path, a file named twice, an empty or non-string reason (INV-27, INV-20)', async () => {
+      await seed();
+      const before = ordered(await h.readAll());
+      const audit = store.auditLog();
+      const forged: unknown[] = [
+        { kind: 'mark-stale', seq: -1, files: [{ file: 'a.py', stale_reason: 'r' }] },
+        { kind: 'mark-stale', seq: 1.5, files: [{ file: 'a.py', stale_reason: 'r' }] },
+        { kind: 'mark-stale', seq: 7, files: [{ file: '.', stale_reason: 'r' }] },
+        { kind: 'mark-stale', seq: 7, files: [{ file: '/abs/a.py', stale_reason: 'r' }] },
+        {
+          kind: 'mark-stale',
+          seq: 7,
+          files: [
+            { file: 'a.py', stale_reason: 'r' },
+            { file: 'a.py', stale_reason: 's' },
+          ],
+        },
+        // A good entry beside a bad one: the whole op is refused, a.py unmarked.
+        {
+          kind: 'mark-stale',
+          seq: 7,
+          files: [
+            { file: 'a.py', stale_reason: 'r' },
+            { file: 'pkg/b.py', stale_reason: '' },
+          ],
+        },
+        { kind: 'mark-stale', seq: 7, files: [{ file: 'a.py', stale_reason: 7 }] },
+      ];
+      const codes: string[] = [];
+      for (const op of forged) {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion, no-await-in-loop -- deliberately ill-typed input, each on the same graph
+        codes.push(await rejection(store.write(op as WriteOp)));
+      }
+      expect(codes).toEqual(Array.from({ length: 7 }, () => 'WRITE_SHAPE_VIOLATION'));
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+      expect((await stateOf('a.py'))?.seq).toBe(1);
+      expect(store.auditLog()).toEqual(audit);
+      // The control: the good entry alone is applied.
+      expect((await store.write(mark(7, ['a.py', 'r']))).nodesWritten).toBe(1);
     });
   });
 }

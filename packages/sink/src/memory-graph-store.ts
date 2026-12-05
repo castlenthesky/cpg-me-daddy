@@ -32,7 +32,7 @@ import type {
   WriteReceipt,
 } from '@cpg/store';
 import { storeError } from '@cpg/store';
-import { writeFileOp, type CodeTierFile } from './file-writes';
+import { markStaleFiles, writeFileOp, type CodeTierFile } from './file-writes';
 import { entryKey, type EdgeSlot, type IndexedGraph, type NodeSlot } from './indexed-graph';
 
 /** The graph both halves share; `set` replaces it whole (a snapshot); every write changes it in place. */
@@ -160,6 +160,12 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
         highestSeq = Math.max(highestSeq, result.file.seq);
         if (result.audit !== undefined) audit.push({ at: now(), ...result.audit });
         return { ...result.receipt, durationMs: Math.max(0, now() - start) };
+      }
+      if (op.kind === 'mark-stale') {
+        // SEAT: U7.1.1 part 2 (controller decision 264): markStaleFiles, then the record and the
+        // receipt its doc comment names.
+        markStaleFiles(cell.get(), op, (file) => codeTier.get(file));
+        throw storeError('WRITE_SHAPE_VIOLATION', 'SEAT: mark-stale lands with U7.1.1 part 2');
       }
       if (op.kind !== 'merge-filesystem') {
         // SEAT: merge-singleton (U5)
