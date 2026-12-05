@@ -133,6 +133,28 @@ describe('controlDependences: Ferrante-Ottenstein-Warren where every node has on
       { from: 5, to: 7 },
     ]);
   });
+
+  it('two pairs whose indices read alike side by side stay two: (2, 22) and (22, 2)', () => {
+    // Sabotage gap (L3, post-implementation): a pair key with no separator merges them. W (2) is a loop
+    // header, s3 .. s21 its body, IF (22) goes back to W or breaks to BRK (23). W controls the body and
+    // IF; IF controls W (only one arm returns to it) and BRK; the break means W does not control itself.
+    const body = Array.from({ length: 19 }, (_slot, k) => `s${String(k + 3)}`);
+    const chain = body.slice(1).map((name, k) => `${body[k] ?? ''}->${name}`);
+    const pairs = cdg(
+      'M->W',
+      `W->${body[0] ?? ''}`,
+      ...chain,
+      `${body.at(-1) ?? ''}->IF`,
+      'IF->W',
+      'IF->BRK',
+      'BRK->EXIT',
+      'W->EXIT',
+    );
+    expect(set(pairs)).toEqual(
+      set([...body.map((name) => `W->${name}`), 'W->IF', 'IF->W', 'IF->BRK']),
+    );
+    expect(pairs).toHaveLength(22);
+  });
 });
 
 describe('controlDependences: a METHOD of many thousands of nodes', () => {
