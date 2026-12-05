@@ -15,6 +15,12 @@ export interface Timed<T = unknown> {
   readonly serverMs: number;
   /** Raw metadata lines as FalkorDB returned them (e.g. "Nodes created: 3"). */
   readonly meta: readonly string[];
+  /**
+   * The result set's column names in the server's header order (sprint 89e, controller decision
+   * 285): an alias that reads as an array index keeps its place, and a result with no rows still
+   * names its columns. [] when the reply carries no result set (a write without RETURN).
+   */
+  readonly columns: readonly string[];
 }
 
 /** Per-call options. `timeoutMs` is sent as the trailing `TIMEOUT <ms>` argument. */
@@ -65,6 +71,8 @@ function queryParamToString(param: unknown): string {
 interface DriverReply {
   readonly data?: readonly unknown[];
   readonly metadata: readonly string[];
+  /** The reply's header names in order; absent when it carries no result set. */
+  readonly columns?: readonly string[];
 }
 
 interface DriverQueryOptions {
@@ -265,8 +273,15 @@ export class FalkorClient {
       const m = EXEC_RE.exec(line);
       if (m?.[1] !== undefined) serverMs = Number.parseFloat(m[1]);
     }
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- T is the caller's declared row shape; the wire carries no type.
-    return { data: (reply.data ?? []) as readonly T[], wallMs, serverMs, meta: reply.metadata };
+    // SEAT (sprint 89e): columns from reply.columns.
+    return {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- T is the caller's declared row shape; the wire carries no type.
+      data: (reply.data ?? []) as readonly T[],
+      wallMs,
+      serverMs,
+      meta: reply.metadata,
+      columns: [],
+    };
   }
 
   private options(

@@ -61,11 +61,11 @@ function fakeService(graphs: readonly string[] = ['cpg']): FakeService {
     async query(cypher: string, params: unknown, opts: unknown) {
       queries.push({ cypher, params, opts });
       events.push(`query ${cypher}`);
-      return { data: [], wallMs: 0, serverMs: 0, meta: [] };
+      return { data: [], wallMs: 0, serverMs: 0, meta: [], columns: [] };
     },
     async roQuery() {
       events.push('roQuery');
-      return { data: [], wallMs: 0, serverMs: 0, meta: [] };
+      return { data: [], wallMs: 0, serverMs: 0, meta: [], columns: [] };
     },
     async raw() {
       events.push('raw');

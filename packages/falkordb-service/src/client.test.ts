@@ -60,7 +60,7 @@ describe('now', () => {
 type Call = readonly [string, ...unknown[]];
 
 interface FakeReplies {
-  readonly query?: { data?: unknown[]; metadata: string[] };
+  readonly query?: { data?: unknown[]; metadata: string[]; columns?: string[] };
   readonly explain?: unknown;
   readonly graphs?: string[];
   readonly raw?: unknown;
@@ -142,6 +142,26 @@ describe('FalkorClient over a driver', () => {
     const r = await client.roQuery('X');
     expect(r.serverMs).toBeNaN();
     expect(r.data).toEqual([]);
+  });
+
+  // Sprint 89e (controller decision 285): the reply's header names, in the server's order.
+  test('Timed.columns is the reply header order, on GRAPH.QUERY and GRAPH.RO_QUERY', async () => {
+    const reply = { data: [{ '1': 2, b: 1, a: 3 }], metadata: [], columns: ['b', '1', 'a'] };
+    const { client } = TestClient.make({ query: reply });
+    expect((await client.query('X')).columns).toEqual(['b', '1', 'a']);
+    expect((await client.roQuery('X')).columns).toEqual(['b', '1', 'a']);
+  });
+
+  test('Timed.columns names the columns of a reply with no rows', async () => {
+    const { client } = TestClient.make({ query: { data: [], metadata: [], columns: ['n', 'm'] } });
+    const r = await client.roQuery('X');
+    expect(r.data).toEqual([]);
+    expect(r.columns).toEqual(['n', 'm']);
+  });
+
+  test('Timed.columns is [] for a reply that carries no result set', async () => {
+    const { client } = TestClient.make({ query: { metadata: ['Properties set: 1'] } });
+    expect((await client.query('X')).columns).toEqual([]);
   });
 
   test('explain sends params as the CYPHER k=v prefix, and the bare text without params', async () => {

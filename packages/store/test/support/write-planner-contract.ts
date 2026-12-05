@@ -565,7 +565,12 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
       for (const op of [replaceOp(), FS_OP, FS_REMOVE_OP]) {
         const plan = planner.plan(op);
         for (const stmt of plan.statements) {
-          const text = withoutScopeDelete(planner, plan, stmt.cypher);
+          // Sprint 89e (C-STORE INV-28): the write_seq advance matches the META_DATA singleton by
+          // its label, which has no key; it is no edge endpoint, and the one keyless MATCH allowed.
+          const text = withoutScopeDelete(planner, plan, stmt.cypher).replaceAll(
+            'OPTIONAL MATCH (_meta:META_DATA) ',
+            '',
+          );
           // A MATCH pattern names a property map (no bare label scan) ...
           expect(text).not.toMatch(/MATCH\s*\(\w*:\w+\)/);
           // ... never a co-labelled kind label (those match on :CPG {id}) ...

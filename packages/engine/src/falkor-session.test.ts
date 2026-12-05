@@ -48,6 +48,8 @@ const MEMORY: ConsumerSwitches = { inspect: false, store: 'memory', vscode: fals
 
 interface FakeRead {
   rows?: readonly Record<string, unknown>[];
+  /** The reply's header names (Timed.columns); [] when not given. */
+  columns?: readonly string[];
   wallMs?: number;
   error?: unknown;
 }
@@ -75,6 +77,7 @@ function fakeFalkor(log: string[], read: FakeRead = {}, schemaVersion?: number) 
           wallMs: read.wallMs ?? 1.5,
           serverMs: 1,
           meta: [],
+          columns: read.columns ?? [],
         };
       },
       schemaVersion: () => Promise.resolve(schemaVersion),
@@ -452,12 +455,15 @@ describe('index under consumers.store falkor', () => {
 });
 
 describe('CpgEngine.read', () => {
-  it('runs the cypher on the read session with the timeout, columns in first-seen order', async () => {
+  // Sprint 89e (controller decision 285): the columns are the reply's headers (Timed.columns), in
+  // the server's order, never the row keys (JS puts an integer-like key first).
+  it('runs the cypher on the read session with the timeout, columns as the reply names them', async () => {
     const falkor = fakeFalkor([], {
       rows: [
         { label: 'FILE', n: 3 },
-        { label: 'DIRECTORY', n: 1, extra: true },
+        { label: 'DIRECTORY', n: 1 },
       ],
+      columns: ['n', 'label'],
       wallMs: 4.25,
     });
     const engine = engineWith({}, { openFalkor: falkor.openFalkor });
@@ -472,10 +478,10 @@ describe('CpgEngine.read', () => {
       { cypher: 'MATCH (n) RETURN labels(n)[0] AS label, count(n) AS n', timeoutMs: 900 },
     ]);
     expect(result).toEqual({
-      columns: ['label', 'n', 'extra'],
+      columns: ['n', 'label'],
       rows: [
         { label: 'FILE', n: 3 },
-        { label: 'DIRECTORY', n: 1, extra: true },
+        { label: 'DIRECTORY', n: 1 },
       ],
       rowCount: 2,
       elapsedMs: 4.25,
@@ -505,14 +511,24 @@ describe('CpgEngine.read', () => {
     expect(falkor.reads).toStrictEqual([{ cypher: 'RETURN 1', timeoutMs: 10, params: undefined }]);
   });
 
-  it('no rows: no columns, rowCount 0', async () => {
-    const engine = engineWith({}, { openFalkor: fakeFalkor([], { rows: [] }).openFalkor });
+  it('no rows: the reply still names its columns, rowCount 0', async () => {
+    const falkor = fakeFalkor([], { rows: [], columns: ['n', 'm'] });
+    const engine = engineWith({}, { openFalkor: falkor.openFalkor });
     const session = await engine.connect(TARGET, { readOnly: true });
-    expect(await engine.read(session, 'MATCH (n:NOPE) RETURN n', 1)).toMatchObject({
-      columns: [],
+    expect(await engine.read(session, 'MATCH (n:NOPE) RETURN n, n.x AS m', 1)).toMatchObject({
+      columns: ['n', 'm'],
       rows: [],
       rowCount: 0,
     });
+  });
+
+  it('an integer-like alias keeps its place: b, 1, a, not the row keys 1, b, a', async () => {
+    const falkor = fakeFalkor([], { rows: [{ b: 1, '1': 2, a: 3 }], columns: ['b', '1', 'a'] });
+    const engine = engineWith({}, { openFalkor: falkor.openFalkor });
+    const session = await engine.connect(TARGET, { readOnly: true });
+    const result = await engine.read(session, 'RETURN 1 AS b, 2 AS `1`, 3 AS a', 1);
+    expect(Object.keys(result.rows[0] ?? {})).toEqual(['1', 'b', 'a']);
+    expect(result.columns).toEqual(['b', '1', 'a']);
   });
 
   it('a session without FalkorDB (consumers.store memory): engine-rejected, and nothing is read', async () => {
