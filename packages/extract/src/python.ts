@@ -689,7 +689,12 @@ function callInfo(
   kind: CallKind,
   argList: SyntaxNode | null,
 ): CallInfo | undefined {
-  const args = (argList?.namedChildren ?? []).map(argInfo);
+  // `f(x for x in y)`: the `arguments` field is the generator_expression itself, one argument and no
+  // bare name (decision 286).
+  const args =
+    argList?.type === 'generator_expression'
+      ? [{ node: argList }]
+      : (argList?.namedChildren ?? []).map(argInfo);
   if (callee.type === 'identifier') {
     const name = callee.text;
     const builtin: BuiltinTarget | undefined = PYTHON_BUILTINS.has(name)
