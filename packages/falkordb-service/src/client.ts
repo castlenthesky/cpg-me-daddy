@@ -3,7 +3,7 @@
 // elsewhere. It re-dials a connection the server dropped and bounds every reply wait (decision 181).
 // The `falkordb` driver is imported here and nowhere else. REAL: every export.
 
-import { FalkorDB, type Graph } from 'falkordb';
+import { FalkorDB, Graph } from 'falkordb';
 import type { FalkorConnectionConfig } from './config';
 
 /** A result set plus the two timings every query reports. */
@@ -127,8 +127,58 @@ async function openDriver(config: FalkorConnectionConfig): Promise<FalkorDriver>
   const db = await FalkorDB.connect(options);
   // An EventEmitter with no 'error' listener would throw the event out of the process.
   db.on('error', ignore);
-  return driverOver(db, db.selectGraph(config.graph), await db.connection);
+  const redis = await db.connection;
+  const headers = new WeakMap<object, readonly string[]>();
+  return driverOver(db, new Graph(headerKeeper(redis, headers), config.graph), redis, headers);
 }
+
+/**
+ * The driver's own Single client over the node-redis connection (falkordb@6.8.0
+ * dist/src/clients/single.js, for the methods Graph calls), except that query and roQuery record the
+ * reply's header names first. The driver drops `reply.headers` when it parses rows into objects
+ * (Graph.#parseReply), and a result's column order lives only there (sprint 89e, decision 285).
+ * The record is keyed by the reply's `metadata` array, which #parseReply carries over by
+ * reference: the parsed reply finds its own headers, and two replies on one connection never mix.
+ * A reply with no result set has no headers and records nothing.
+ */
+function headerKeeper(
+  redis: RedisConnection,
+  headers: WeakMap<object, readonly string[]>,
+): ConstructorParameters<typeof Graph>[0] {
+  const record = (reply: {
+    // The typings say string[]; on the wire each header is [type, name] (Graph.#parseReply reads [1]).
+    readonly headers?: readonly unknown[] | undefined;
+    readonly metadata: object;
+  }): void => {
+    if (reply.headers !== undefined) {
+      headers.set(
+        reply.metadata,
+        reply.headers.map((header) => (Array.isArray(header) ? String(header[1]) : String(header))),
+      );
+    }
+  };
+  const client = {
+    query: async (graph: string, query: string, options: GraphOpts, compact = true) => {
+      const reply = await redis.falkordb.query(graph, query, options, compact);
+      record(reply);
+      return reply;
+    },
+    roQuery: async (graph: string, query: string, options: GraphOpts, compact = true) => {
+      const reply = await redis.falkordb.roQuery(graph, query, options, compact);
+      record(reply);
+      return reply;
+    },
+    delete: async (graph: string) => {
+      await redis.falkordb.delete(graph);
+    },
+    explain: (graph: string, query: string) => redis.falkordb.explain(graph, query),
+  };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Graph calls only these four methods.
+  return client as unknown as ConstructorParameters<typeof Graph>[0];
+}
+
+/** The driver types params as its own QueryParams union (scalars, arrays, plain objects). */
+type GraphOpts = Parameters<Graph['query']>[1];
 
 /** Swallows a failure nobody waits on: the caller it concerns was already answered. */
 function ignore(): undefined {
@@ -138,16 +188,25 @@ function ignore(): undefined {
 /** The node-redis client under a FalkorDB handle. */
 type RedisConnection = Awaited<FalkorDB['connection']>;
 
-function driverOver(db: FalkorDB, graph: Graph, redis: RedisConnection): FalkorDriver {
+function driverOver(
+  db: FalkorDB,
+  graph: Graph,
+  redis: RedisConnection,
+  headers: WeakMap<object, readonly string[]>,
+): FalkorDriver {
   // REAL
-  // The driver types params as its own QueryParams union (scalars, arrays, plain objects); a value
-  // outside it is refused by the driver's serializer at call time, the same TypeError as ours.
-  type GraphOpts = Parameters<Graph['query']>[1];
+  // A value outside the driver's params union is refused by its serializer at call time, the same
+  // TypeError as ours. The parsed reply reuses the raw reply's `metadata`, which keys the headers.
+  const withColumns = (reply: DriverReply): DriverReply => {
+    const columns = headers.get(reply.metadata);
+    return columns === undefined ? reply : { ...reply, columns };
+  };
   return {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- driver boundary, see above.
-    query: (cypher, options) => graph.query(cypher, options as GraphOpts),
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- driver boundary, see above.
-    roQuery: (cypher, options) => graph.roQuery(cypher, options as GraphOpts),
+    query: async (cypher, options) => withColumns(await graph.query(cypher, options as GraphOpts)),
+    roQuery: async (cypher, options) =>
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- driver boundary, see above.
+      withColumns(await graph.roQuery(cypher, options as GraphOpts)),
     explain: (cypher) => graph.explain(cypher),
     deleteGraph: () => graph.delete(),
     sendCommand: (args) => redis.sendCommand([...args]),
@@ -273,14 +332,13 @@ export class FalkorClient {
       const m = EXEC_RE.exec(line);
       if (m?.[1] !== undefined) serverMs = Number.parseFloat(m[1]);
     }
-    // SEAT (sprint 89e): columns from reply.columns.
     return {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- T is the caller's declared row shape; the wire carries no type.
       data: (reply.data ?? []) as readonly T[],
       wallMs,
       serverMs,
       meta: reply.metadata,
-      columns: [],
+      columns: reply.columns ?? [],
     };
   }
 

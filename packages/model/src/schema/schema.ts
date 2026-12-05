@@ -49,9 +49,10 @@ export const CPG_SCHEMA = {
    * decision 270): every IMPORT carries bound_names and bound_imports, so a graph written at 7 is
    * rebuilt rather than mixing IMPORTs with and without them. Version 9 (sprint 89c, decisions
    * 270 Q4, 272, 273): every TYPE_DECL carries base_names and bases_complete, and the resolve pass
-   * writes the four base lists and IMPORT.target_symbol.
+   * writes the four base lists and IMPORT.target_symbol. Version 10 is lane B's L4b.2. Version 11
+   * (sprint 89e, decisions 284, 285): META_DATA.write_seq, the graph-wide write counter.
    */
-  version: 9,
+  version: 11,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

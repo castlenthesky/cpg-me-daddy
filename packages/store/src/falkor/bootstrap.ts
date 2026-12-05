@@ -43,11 +43,14 @@ const DEFAULT_CONSTRAINT_POLL_INTERVAL_MS = 100;
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 const SCHEMA_VERSION_QUERY =
-  'MATCH (m:META_DATA) RETURN m.schema_version AS schema_version, m.tiers AS tiers LIMIT 1';
+  'MATCH (m:META_DATA) RETURN m.schema_version AS schema_version, m.tiers AS tiers, ' +
+  'm.write_seq AS write_seq LIMIT 1';
 
+// INV-28: write_seq is set ON CREATE only, from a parameter: a META_DATA the MERGE finds keeps its own.
 const META_DATA_MERGE =
   'MERGE (m:META_DATA) ON CREATE SET m.schema_version = $version, ' +
-  'm.engine_version = $engineVersion, m.overlays = [], m.created_at = $createdAt, m.tiers = $tiers';
+  'm.engine_version = $engineVersion, m.overlays = [], m.created_at = $createdAt, m.tiers = $tiers, ' +
+  'm.write_seq = $writeSeq';
 
 interface IndexRow {
   readonly label: string;
@@ -64,6 +67,7 @@ interface ConstraintRow {
 interface MetadataRow {
   readonly schema_version: number | null;
   readonly tiers?: unknown;
+  readonly write_seq?: unknown;
 }
 
 interface Ctx {
@@ -100,13 +104,19 @@ function constraintMatches(row: ConstraintRow, spec: SchemaConstraintSpec): bool
 async function readMetadata(
   client: FalkorGraphClient,
   q: QueryOptions,
-): Promise<{ version: number | undefined; tiers: readonly string[] | undefined }> {
+): Promise<{
+  version: number | undefined;
+  tiers: readonly string[] | undefined;
+  writeSeq: number | undefined;
+}> {
   const rows = await client.roQuery<MetadataRow>(SCHEMA_VERSION_QUERY, {}, q);
   const row = rows.data[0];
   const value = row?.schema_version;
   const tiers = row?.tiers;
+  const seq = row?.write_seq;
   return {
     version: typeof value === 'number' ? value : undefined,
+    writeSeq: typeof seq === 'number' ? seq : undefined,
     tiers:
       Array.isArray(tiers) && tiers.every((t): t is string => typeof t === 'string')
         ? tiers
@@ -218,7 +228,13 @@ async function createMissingConstraints(
 
 async function run(ctx: Ctx): Promise<BootstrapReport> {
   const expected = CPG_SCHEMA.version;
-  const { version: found, tiers: foundTiers } = await readMetadata(ctx.client, ctx.q);
+  const {
+    version: found,
+    tiers: foundTiers,
+    writeSeq: foundSeq,
+  } = await readMetadata(ctx.client, ctx.q);
+  // INV-28: a rebuild continues the dropped graph's counter (+1 for the rebuild); a new graph starts at 0.
+  let writeSeq = 0;
   let action: SchemaVersionResult['action'];
   if (found === undefined) {
     action = 'created';
@@ -231,6 +247,7 @@ async function run(ctx: Ctx): Promise<BootstrapReport> {
     action = 'matched';
   } else {
     action = 'rebuilt';
+    writeSeq = foundSeq === undefined ? 0 : foundSeq + 1;
     await ctx.client.dropGraph();
     await ctx.client.query('RETURN 1', {}, ctx.q);
   }
@@ -246,6 +263,7 @@ async function run(ctx: Ctx): Promise<BootstrapReport> {
         engineVersion: ctx.engineVersion,
         createdAt: new Date().toISOString(),
         tiers: ctx.tiers,
+        writeSeq,
       },
       ctx.q,
     );

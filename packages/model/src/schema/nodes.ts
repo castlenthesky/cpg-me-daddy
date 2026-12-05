@@ -716,9 +716,16 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: 'The optional tiers the graph holds (decision 256). Mismatch on start -> full rebuild.',
       },
+      {
+        name: 'write_seq',
+        type: 'int',
+        cardinality: 'one',
+        golden: 'redact',
+        doc: 'The graph-wide write counter (C-STORE INV-28): every applied write statement advances it by 1.',
+      },
     ]),
     firstWrittenIn: 'M0.4',
-    doc: 'The single graph-wide metadata node. Not :CPG; never touched by a per-file replace.',
+    doc: 'The single graph-wide metadata node. Not :CPG; a per-file replace never touches it except to advance its write_seq (INV-28).',
   },
   {
     label: 'STATEMENT',
