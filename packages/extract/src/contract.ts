@@ -381,6 +381,12 @@ export interface TypeDeclInfo {
   /** Its positional bases that are dotted names, in source order; absent when there are none (decision 126). */
   readonly bases?: readonly BaseInfo[];
   /**
+   * False when the declaration has a base the adapter did not read into `bases` (an implements or
+   * interface extends clause, a base that is no name chain, a damaged header, a Python splat or
+   * call); absent means true (controller decision 272, C-EXTRACT I27).
+   */
+  readonly basesComplete?: boolean;
+  /**
    * Its decorator nodes in source order, when some are not direct children of the classified node
    * (controller decision 224, additive: TypeScript's `export @d class C {}` holds `@d` in the class
    * inside the export statement). Pass B visits these in place of the classified node's direct

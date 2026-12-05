@@ -445,6 +445,13 @@ function readBase(node: SyntaxNode): BaseInfo | undefined {
   return base;
 }
 
+/** Named children of a class's argument list that are no base site at all. */
+const UNREAD_BASE_EXEMPT: ReadonlySet<string> = new Set([
+  'keyword_argument',
+  'dictionary_splat',
+  'comment',
+]);
+
 /**
  * A `class_definition`: undefined without a `name`; else `{ declares: 'TYPE_DECL', name, nameNode:
  * the name field (decision 193), kind: 'class', exported (no leading `_`), structural: true,
@@ -458,7 +465,10 @@ function readBase(node: SyntaxNode): BaseInfo | undefined {
  *   segment's identifier; `keyword_argument`, `list_splat`, `dictionary_splat` and anything else
  *   give none; present only when non-empty (decision 126). When `nameParts` has exactly one element
  *   and it is in `PYTHON_BUILTIN_TYPES`, `builtin` is `{ scheme: 'site', package: 'python-stdlib',
- *   descriptors: [{ kind: 'type', name }] }` (decision 132); a dotted base never gets `builtin`.
+ *   descriptors: [{ kind: 'type', name }] }` (decision 132); a dotted base never gets `builtin`;
+ * - `basesComplete: false` is present only when a named child of `superclasses` gave no base and is
+ *   not a `keyword_argument`, a `dictionary_splat` or a `comment` (a positional splat, a call, a
+ *   parenthesised or boolean expression: a base the extractor did not read; decision 272).
  */
 function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
   const nameNode = node.childForFieldName('name');
@@ -469,11 +479,13 @@ function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
   const head = leadingDocstring(body);
   const headerErrors = node.namedChildren.filter((child) => child.type === 'ERROR');
   const bases: BaseInfo[] = [];
+  let basesComplete = true;
   const superclasses = node.childForFieldName('superclasses');
   if (superclasses !== null) {
     for (const child of superclasses.namedChildren) {
       const base = readBase(child);
       if (base !== undefined) bases.push(base);
+      else if (!UNREAD_BASE_EXEMPT.has(child.type)) basesComplete = false;
     }
   }
 
@@ -488,6 +500,7 @@ function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
     body: body ?? undefined,
     ...(headerErrors.length > 0 ? { headerErrors } : {}),
     ...(bases.length > 0 ? { bases } : {}),
+    ...(basesComplete ? {} : { basesComplete: false }),
   };
 }
 
