@@ -199,8 +199,8 @@ const REQUIRED_STRINGS = [
 
 /**
  * Throws unless `spec` names every required field and a target port other than 6379. `composeEnv`
- * is optional; when present it must be an object whose every value is a string, else
- * `compose instance spec: 'composeEnv' must map names to strings`.
+ * is optional; when present it must be a plain object (not null, not an array) whose every value is
+ * a string, else `compose instance spec: 'composeEnv' must map names to strings`.
  * @param {any} spec
  */
 export function assertSpec(spec) {
