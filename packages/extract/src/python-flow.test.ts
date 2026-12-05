@@ -824,6 +824,13 @@ const MATCH = [
 describe('post-implementation gap tests (the corpus check against the oracle)', () => {
   check([
     {
+      title: "a lambda inside a comprehension: the comprehension's target is bound in its body",
+      source: 'def f(a, h, xs, s):\n    y = [lambda: h(a, s) for a in xs]\n',
+      at: 'STATEMENT/assignment@1:4',
+      steps: ['use:xs', '!', 'def:y'],
+      deferred: ['1:17:s'],
+    },
+    {
       title: 'a backslash continuation inside a ternary is no operand',
       source: 'def f(a, b, c):\n    y = (x := a) \\\n        if c else b\n',
       at: 'STATEMENT/assignment@1:4',
