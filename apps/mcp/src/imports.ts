@@ -14,7 +14,7 @@ import { graphUnavailable, positionOf } from './symbols';
 export const IMPORTS_DEFAULT_LIMIT = 100;
 
 /** One IMPORTS edge of an IMPORT, to a SYMBOL node (the first per SYMBOL, in payload order). */
-export interface ImportEdge {
+interface ImportEdge {
   readonly symbol: string;
   readonly fqn: string | null;
   readonly status: string | null;
