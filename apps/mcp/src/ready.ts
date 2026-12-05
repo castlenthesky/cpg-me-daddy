@@ -4,6 +4,12 @@
 
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
+import type { GraphPayload } from '@cpg/model';
+import { answerEnvelope, errorEnvelope } from './envelope';
+import { indexOf } from './graph-index';
+import { freshnessOf, readDisk, workspacePathOf } from './paths';
+import type { Freshness } from './paths';
+import { graphUnavailable } from './symbols';
 
 export const WAIT_DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -16,14 +22,13 @@ export interface Clock {
 }
 
 /** Date.now, and a setTimeout that resolves after `ms`. */
-// SEAT
+// REAL
 export const SYSTEM_CLOCK: Clock = {
-  now: () => {
-    throw new Error('SEAT: SYSTEM_CLOCK.now');
-  },
-  sleep: () => {
-    throw new Error('SEAT: SYSTEM_CLOCK.sleep');
-  },
+  now: () => Date.now(),
+  sleep: (ms) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    }),
 };
 
 export interface WaitArgs {
@@ -57,11 +62,73 @@ export interface WaitArgs {
  * last status's; files is `[{ path, freshness }]` for every file, in order, from the last check that
  * read the graph, or null when files were named and no check read it, or [] when none were named.
  */
-// SEAT
-export function waitForReady(
-  _source: GraphSource,
-  _args: WaitArgs,
-  _clock: Clock = SYSTEM_CLOCK,
+// REAL
+export async function waitForReady(
+  source: GraphSource,
+  args: WaitArgs,
+  clock: Clock = SYSTEM_CLOCK,
 ): Promise<Envelope> {
-  throw new Error('SEAT: waitForReady');
+  const status0 = source.status();
+  const files: string[] = [];
+  for (const path of args.paths ?? []) {
+    const file = workspacePathOf(status0.root, path);
+    if (file === null) {
+      return errorEnvelope(
+        status0.state,
+        'invalid-path',
+        `not a path inside the workspace: ${path}`,
+      );
+    }
+    if (!files.includes(file)) files.push(file);
+  }
+  const start = clock.now();
+  const deadline = start + (args.timeout_ms ?? WAIT_DEFAULT_TIMEOUT_MS);
+  let known: { path: string; freshness: Freshness }[] | null = args.paths === undefined ? [] : null;
+  let first = true;
+  for (;;) {
+    const status = first ? status0 : source.status();
+    first = false;
+    const answer = (ready: boolean): Envelope =>
+      answerEnvelope(
+        status.state,
+        {
+          ready,
+          waited_ms: clock.now() - start,
+          generation: status.generation,
+          error: status.error,
+          files: known,
+        },
+        [],
+      );
+    if (status.state === 'error') return answer(false);
+    if (status.state === 'ready') {
+      if (files.length === 0) return answer(true);
+      let payload: GraphPayload | null;
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- each check reads the graph afresh
+        payload = await source.read();
+      } catch (error: unknown) {
+        return errorEnvelope(
+          status.state,
+          'read-failed',
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+      if (payload === null) return graphUnavailable(status.state, status.error);
+      const index = indexOf(payload);
+      const checked: { path: string; freshness: Freshness }[] = [];
+      for (const path of files) {
+        // oxlint-disable-next-line no-await-in-loop -- each check reads the disk afresh
+        const disk = await readDisk(status.root, path);
+        checked.push({ path, freshness: freshnessOf(disk, index.files.get(path)) });
+      }
+      known = checked;
+      if (checked.every((f) => f.freshness === 'fresh' || f.freshness === 'absent')) {
+        return answer(true);
+      }
+    }
+    if (clock.now() >= deadline) return answer(false);
+    // oxlint-disable-next-line no-await-in-loop -- the poll pause between checks
+    await clock.sleep(Math.min(POLL_MS[status.store ?? 'memory'], deadline - clock.now()));
+  }
 }

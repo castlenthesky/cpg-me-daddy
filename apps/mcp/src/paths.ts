@@ -2,6 +2,9 @@
 // file by its workspace path, as FILE.path holds it. The disk is read only inside the workspace root
 // and never through a link, and a file is fresh only when the graph holds the sha256 of its bytes.
 
+import { createHash } from 'node:crypto';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { isAbsolute, join, posix, relative } from 'node:path';
 import type { FileEntry } from './graph-index';
 
 /**
@@ -11,9 +14,13 @@ import type { FileEntry } from './graph-index';
  * '/', other than '' and '.', joined by '/'. Null when no segment is left, when the first segment is
  * '..', or when `input` holds a NUL character.
  */
-// SEAT
-export function workspacePathOf(_root: string, _input: string): string | null {
-  throw new Error('SEAT: workspacePathOf');
+// REAL
+export function workspacePathOf(root: string, input: string): string | null {
+  if (input.includes('\0')) return null;
+  const folded = isAbsolute(input) ? relative(root, input) : posix.normalize(input);
+  const segments = folded.split('/').filter((segment) => segment !== '' && segment !== '.');
+  if (segments.length === 0 || segments[0] === '..') return null;
+  return segments.join('/');
 }
 
 /** What the disk holds at one workspace path. */
@@ -33,9 +40,36 @@ export type DiskRead =
  *    `missing`; any other error is `unreadable`.
  * Never rejects. Reads nothing outside `root`.
  */
-// SEAT
-export function readDisk(_root: string, _path: string): Promise<DiskRead> {
-  throw new Error('SEAT: readDisk');
+// REAL
+export async function readDisk(root: string, path: string): Promise<DiskRead> {
+  const target = join(root, path);
+  let real: string;
+  try {
+    real = await realpath(target);
+  } catch (error: unknown) {
+    return isGone(error) ? { kind: 'missing' } : { kind: 'unreadable' };
+  }
+  try {
+    const realRoot = await realpath(root);
+    if (real !== join(realRoot, path)) return { kind: 'unreadable' };
+    if (!(await stat(real)).isFile()) return { kind: 'unreadable' };
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  try {
+    const bytes = await readFile(real);
+    return { kind: 'file', sha256: createHash('sha256').update(bytes).digest('hex') };
+  } catch (error: unknown) {
+    return error !== null && isCode(error, 'ENOENT') ? { kind: 'missing' } : { kind: 'unreadable' };
+  }
+}
+
+function isCode(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
+
+function isGone(error: unknown): boolean {
+  return isCode(error, 'ENOENT') || isCode(error, 'ENOTDIR');
 }
 
 /**
@@ -50,7 +84,10 @@ export function readDisk(_root: string, _path: string): Promise<DiskRead> {
  */
 export type Freshness = 'fresh' | 'changed' | 'not-indexed' | 'deleted' | 'absent' | 'unreadable';
 
-// SEAT
-export function freshnessOf(_disk: DiskRead, _file: FileEntry | undefined): Freshness {
-  throw new Error('SEAT: freshnessOf');
+// REAL
+export function freshnessOf(disk: DiskRead, file: FileEntry | undefined): Freshness {
+  if (disk.kind === 'unreadable') return 'unreadable';
+  if (disk.kind === 'missing') return file === undefined ? 'absent' : 'deleted';
+  if (file === undefined) return 'not-indexed';
+  return file.revision_id === disk.sha256 ? 'fresh' : 'changed';
 }

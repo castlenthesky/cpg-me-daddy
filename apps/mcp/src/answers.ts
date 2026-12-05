@@ -18,9 +18,14 @@ function tally(keys: readonly string[]): Record<string, number> {
  * code-tier write has reached (FILE.status brackets the per-file replace, 04-schema), as when the
  * parser addon is missing (sprint 90b stop-list item 3; controller decision 254).
  */
-// SEAT
-function unparsedFiles(_payload: GraphPayload): number {
-  throw new Error('SEAT: unparsedFiles');
+// REAL
+function unparsedFiles(payload: GraphPayload): number {
+  return payload.nodes.filter(
+    (node) =>
+      node.type === 'FILE' &&
+      typeof node.data?.['language'] === 'string' &&
+      typeof node.data['status'] !== 'string',
+  ).length;
 }
 
 function countsOf(payload: GraphPayload) {
