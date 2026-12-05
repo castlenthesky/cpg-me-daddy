@@ -37,8 +37,8 @@ export interface SymbolDetailsArgs {
  *     index.parents has no entry for D.id.
  *   - `properties`: the data of the first payload node whose id is D.id: every key with its value as
  *     the graph holds it, keys in code-unit order; `{}` when that node has no data.
- * - `file`: `{ language, status, version, loc, error_reason }` from index.files.get(D.file), or null
- *   when the graph holds no FILE at D.file.
+ * - `file`: `{ language, status, version, loc, error_reason, stale_reason }` from
+ *   index.files.get(D.file) (stale_reason: sprint 90h), or null when the graph holds no FILE at D.file.
  * - `freshness`: freshnessOf(readDisk(status.root, D.file), that FileEntry) (paths.ts), the disk read
  *   after the graph read. readDisk refuses a D.file that is not a workspace path as `unreadable`, so
  *   a path the graph holds never reads outside the workspace.
@@ -193,6 +193,7 @@ export async function symbolDetails(
               version: entry.version,
               loc: entry.loc,
               error_reason: entry.error_reason,
+              stale_reason: entry.stale_reason,
             },
       freshness,
       parameters,

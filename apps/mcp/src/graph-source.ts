@@ -223,6 +223,7 @@ export function attachGraph(opts: AttachOptions): GraphSource {
               trailingMs: loaded.config.watch.trailingMs,
               ceilingMs: loaded.config.watch.ceilingMs,
               rescanIntervalMs: loaded.config.watch.rescanIntervalMs,
+              // SEAT: cascadeBudgetMs: loaded.config.watch.cascadeBudgetMs (sprint 90h)
             },
             session: opened,
           },

@@ -1,0 +1,73 @@
+// importers (U10.1 part 2b, sprint 90h, C-MCP I-31): the IMPORTs across the graph that depend on a
+// file, by the resolved edge or by the module the resolver found (controller decisions 269, 273).
+
+import type { Envelope } from './envelope';
+import type { GraphSource } from './graph-source';
+
+export const IMPORTERS_DEFAULT_LIMIT = 100;
+
+export interface ImportersArgs {
+  readonly path: string;
+  readonly limit?: number | undefined;
+  readonly cursor?: string | undefined;
+}
+
+/**
+ * importers, answered from the payload source.read() gives, through indexOf and callIndexOf, under
+ * the state of source.status(), read once and before anything else.
+ *
+ * The file is workspacePathOf(status.root, path) (paths.ts). Null is `invalid-path`, "not a path
+ * inside the workspace: <path as given>", before any read. No disk is read.
+ *
+ * Every IMPORT node whose data.file is a string is read, in the order below. It gives entries of two
+ * kinds (controller decision 269, as confirmed by decision 273):
+ * - edge: for each of its IMPORTS edges to a SYMBOL node, one per target SYMBOL (the first in payload
+ *   order), in payload order, whose SYMBOL stands for (followAliases, then declarationOf, calls.ts) a
+ *   declaration whose file is the file: `{ import, file, range, source_text, via: 'edge', k: null,
+ *   site: null, bound_name: null, whole_module: null, status, reason: null, declaration, stale }`,
+ *   status the edge's data.status when a string (else null), declaration that one's `{ id, name,
+ *   kind, fqn }`. The edge belongs to the IMPORT, not to a site (decision 273), so it names no site.
+ * - carrier: for each site k, in k order, whose carrier entry target_module[k] is the file (the
+ *   module the resolver found for a name that wrote no edge, whatever its status: `from m import
+ *   missing` still depends on m's file): `{ import, file, range, source_text, via: 'carrier', k, site:
+ *   '<import>#<k>', bound_name: bound_names[k], whole_module: bound_imports[k] is '', status:
+ *   resolution_status[k], reason: resolution_reason[k] or null when '', declaration: null, stale }`.
+ *   Only an IMPORT whose bound_names and bound_imports are arrays of strings of one length n and whose
+ *   resolution_status, resolution_reason and target_module are arrays of strings each of length n
+ *   (C-EXTRACT I26, C-RESOLVE INV-28) gives carrier entries; one whose arrays break that, when its
+ *   carrier is present (any of the three not undefined), gives none, and is `damaged`.
+ * In each entry: import the IMPORT's id; file its data.file; range and source_text its data's values
+ * when strings, else null; stale true when the IMPORT is stale by the rule Declaration.stale states
+ * (graph-index.ts: a string status other than 'ready', no FILE at data.file, data.revision_id not a
+ * string, the FILE's revision_id null, or the two differ) or its FILE is present and fileNotReady.
+ *
+ * Counted: an entry whose status is not 'ambiguous'. Each such entry is a row. An entry whose status
+ * is 'ambiguous' (an edge or a carrier site) is listed in `ambiguous`, never counted, as callers_of
+ * keeps unattributed sites apart. An edge entry of another status than 'resolved' or 'ambiguous'
+ * (the resolve pass writes none to a workspace declaration) is a row like a resolved one.
+ *
+ * Order, for rows and for `ambiguous`: by the IMPORT's file in code-unit order, then its start line,
+ * then start column (positionOf(range), numerically; a null or unparsable range after every parsable
+ * one), then its id (code-unit order); within one IMPORT, its edge entries in the order above, then
+ * its carrier entries by k.
+ *
+ * The rows are paged by pageOf: tool `importers`; args `{ path: <the workspace path> }`; limit `limit`
+ * or IMPORTERS_DEFAULT_LIMIT; and the cursor. `ambiguous` is listed whole, unpaged.
+ *
+ * The result is `{ path, file, total, offset, rows, ambiguous, damaged }`: file `{ language, status,
+ * version, loc, error_reason, stale_reason }` from the FileEntry at the path, or null; damaged the ids
+ * of the IMPORTs whose carrier broke I26 or INV-28, in the order above.
+ *
+ * Partial (C-MCP I-31): stale_nodes are the import ids of the page rows whose stale is true, each once,
+ * in row order, then each id in `damaged` not already listed (an IMPORT whose names cannot be read
+ * may be an importer the answer cannot show). The envelope gets notReadyFiles = index.notReadyFiles
+ * (I-27, decision 269): an importer may be missing because its code FILE is not ready.
+ *
+ * Failures, each under the state read first: a rejected read is `read-failed`, with the error's
+ * message (String() of a non-Error); a null read is `graph-unavailable`, with find_symbol's messages;
+ * a refused cursor is its code and message.
+ */
+// SEAT
+export function importers(_source: GraphSource, _args: ImportersArgs): Promise<Envelope> {
+  return Promise.reject(new Error('SEAT: importers is not implemented (sprint 90h)'));
+}

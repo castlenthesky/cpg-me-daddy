@@ -22,6 +22,7 @@ const entry = (revision_id: string | null): FileEntry => ({
   language: 'python',
   status: 'ready',
   error_reason: null,
+  stale_reason: null,
   version: 1,
   loc: 1,
   revision_id,

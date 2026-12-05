@@ -38,8 +38,8 @@ export interface ListFilesArgs {
  * read before the read.
  *
  * Rows: the entries of index.files (every FILE node with a string path, the first at each path), in
- * path code-unit order, each `{ id, path, language, status, error_reason, version, loc }`, its
- * FileEntry's fields of those names. A FILE node with no string path, or a second at one path, is no
+ * path code-unit order, each `{ id, path, language, status, error_reason, stale_reason, version, loc }`,
+ * its FileEntry's fields of those names (stale_reason: sprint 90h). A FILE node with no string path, or a second at one path, is no
  * row.
  *
  * Filters, all applied:
@@ -56,7 +56,7 @@ export interface ListFilesArgs {
  * The result is `{ total, offset, rows }`, with the page's truncated and cursor. stale_nodes is
  * empty and the envelope gets no notReadyFiles (I-29): a file keeps its FILE node whatever its code
  * tier holds, so, like graph_status (I-25), the answer misses no file, and each row carries the
- * file's own status and error_reason. It is partial only by I-6's other terms.
+ * file's own status, error_reason and stale_reason. It is partial only by I-6's other terms.
  *
  * Failures, each under the state read first:
  * - A rejected read is `read-failed`, with the error's message (String() of a non-Error).
@@ -93,6 +93,7 @@ export async function listFiles(source: GraphSource, args: ListFilesArgs): Promi
       language: f.language,
       status: f.status,
       error_reason: f.error_reason,
+      stale_reason: f.stale_reason,
       version: f.version,
       loc: f.loc,
     }));

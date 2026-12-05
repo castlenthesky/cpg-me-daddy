@@ -28,7 +28,7 @@ export interface Paging {
  * that are not ready, so an answer counts them and lists none.
  */
 const NOT_READY_SEE =
-  'graph_status lists the error FILEs (error_files) and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
 
 export interface Envelope {
   readonly status: GraphState;
@@ -49,8 +49,9 @@ export interface Envelope {
    * Why an answer read across the whole graph may miss rows (controller decision 266): the graph
    * holds code FILEs that are not ready (graph-index.ts fileNotReady), whose code it does not hold, or
    * holds out of date. `code_files` counts them (GraphIndex.notReadyFiles, 1 or more) and `see` is
-   * NOT_READY_SEE: counted, never listed, no path named. Present only on a find_symbol, callers_of or
-   * callees_of answer over such a graph, never with `error`; absent otherwise: no key.
+   * NOT_READY_SEE: counted, never listed, no path named. Present only on a find_symbol, symbol_details
+   * (a target it holds no declaration for), imports, importers (sprint 90h), callers_of or callees_of
+   * answer over such a graph, never with `error`; absent otherwise: no key.
    */
   readonly not_ready?: { readonly code_files: number; readonly see: string };
 }

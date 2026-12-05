@@ -51,6 +51,11 @@ export interface FileEntry {
    * tier wrote no code for the file (decision 258; sprint 90e).
    */
   readonly error_reason: string | null;
+  /**
+   * data.stale_reason when a string, else null. 04-schema: set with status stale only, the FILE ids
+   * whose saves left this file's answers possibly out of date (controller decision 264; sprint 90h).
+   */
+  readonly stale_reason: string | null;
   /** data.version when a number, else null. */
   readonly version: number | null;
   /** data.loc when a number, else null. */
@@ -141,6 +146,8 @@ function build(payload: GraphPayload): GraphIndex {
       language: str(data['language']),
       status: str(data['status']),
       error_reason: str(data['error_reason']),
+      // SEAT: FileEntry.stale_reason, data.stale_reason when a string
+      stale_reason: null,
       version: num(data['version']),
       loc: num(data['loc']),
       revision_id: str(data['revision_id']),

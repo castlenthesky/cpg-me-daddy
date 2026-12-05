@@ -13,7 +13,9 @@ node apps/mcp/dist/main.js --workspace <dir> [--config <file>]
 Build the parser addon first. Without it no code file is parsed: the engine marks each one an error
 FILE (status `error`, with an `error_reason` that names the remedy), and the graph holds no code for
 it. `graph_status` lists those files (`error_files`) and counts every code file that is not ready
-(`not_ready_files`), `unparsed_files` among them: code files no parse ever reached.
+(`not_ready_files`), `unparsed_files` among them: code files no parse ever reached. It also lists the
+stale files (`stale_files`): files whose code the graph holds but has not recomputed since a save
+they depend on, each with `stale_reason`, the files whose saves left it so.
 
 `--workspace` is required: a host's working directory is rarely the workspace. The store is the one
 the workspace's `cpg.config.yaml` names (`consumers.store`): memory indexes the workspace and keeps
@@ -21,10 +23,11 @@ watching it; falkor opens a read-only session on an index `cpg index` wrote. The
 that workspace, its config and the files a tool names inside it (never through a link), and sends
 nothing off the machine.
 
-Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c and 2a):
+Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c, 2a and 2b):
 
 - `graph_status`: the graph's state, store, engine and counts, and the files whose code failed to
-  index, with why (`error_files`: the first 20 by path and the total). Call it first.
+  index, with why (`error_files`: the first 20 by path and the total), and the stale files, with
+  which saves (`stale_files`, the same way). Call it first.
 - `find_symbol`: declarations by name (exact, ignoring case, prefix, substring) or exact fqn, with
   kind, exported_only and path filters. A name the graph does not declare gives no rows.
 - `symbol_details`: one declaration (named by its id or exact fqn, through re-exports) with every
@@ -35,8 +38,18 @@ Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c and 2a):
   whether the graph holds the bytes now on disk (`freshness`). For a file whose status is not ready
   (an error FILE says why in `error_reason`) the answer is partial, rows or none.
 - `list_files`: the files the graph holds, by path, each with its language, status, `error_reason`,
-  version and line count, filtered by path, language or status (`unparsed` and `not_ready` among
+  `stale_reason`, version and line count, filtered by path, language or status (`unparsed` and `not_ready` among
   them). It reads every failed file, past `graph_status`'s first 20.
+- `imports`: one file's import statements in source order, each site (one per bound name) with the
+  name it binds, the name it imports (`whole_module` for `import os`) and the graph's answer: the
+  status, reason and module file the resolver found for a name with no target, or the target
+  declaration. A statement with several resolved targets (`from m import a, b`) lists them in `edges`
+  and gives its sites `target_paired: false`: the graph does not record which target is which
+  site's, and that never means the site is unresolved.
+- `importers`: every import statement in the graph whose resolved target is a declaration in a file,
+  and every import site whose module the resolver found to be that file (`import pkg.mod`, or
+  `from mod import missing`). Ambiguous answers are listed apart (`ambiguous`), never counted;
+  `damaged` names statements whose stored sites cannot be read.
 - `wait_for_ready`: after editing files, waits until the graph holds what they contain now, or until
   `timeout_ms`; it says how each file stands.
 - `callers_of`: the call sites the graph resolves to a declaration (named by its id or exact fqn,
@@ -56,8 +69,8 @@ the graph), `absent` (in neither) and `unreadable` (a link, a directory, or a re
 claimed).
 
 Every result is one JSON envelope with `status`, `partial`, `stale_nodes`, `truncated` and `cursor`.
-When the graph holds code files that are not ready, `find_symbol`, `callers_of` and `callees_of`
-may miss what those files hold: their answer is partial and carries `not_ready`, the count of such
+When the graph holds code files that are not ready, `find_symbol`, `imports`, `importers`,
+`callers_of` and `callees_of` may miss what those files hold: their answer is partial and carries `not_ready`, the count of such
 files and a pointer to `graph_status`, which lists them. So does `symbol_details` when it finds no
 declaration for its target.
 An answer in rows is paged: at most `limit` rows and about 8,000 tokens a page. To continue, pass
