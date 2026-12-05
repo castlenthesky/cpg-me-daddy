@@ -41,17 +41,32 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  * in CPython's evaluation order. Only names in `locals` give `use`, `def` and `kill`; a `raise` step is
  * left out when the step before it is a `raise` (each of `entry` and `steps` on its own).
  *
+ * The steps that cannot raise (controller decisions 274 and 275), a closed list:
+ * - a store to a plain local name (an assignment, walrus, `for`, `with` or `except` target, a case
+ *   capture);
+ * - a constant (a number, a string without interpolation, `None`, `True`, `False`, `...`);
+ * - building a tuple, list or parenthesized display with no starred element;
+ * - unpacking a display of the same length (the assignment-target rule below);
+ * - the headers that evaluate nothing (`pass`, `global`, `nonlocal`, `break`, `continue`, a bare
+ *   `return`, `try`, `finally`, a bare `except`).
+ * Every other step raises, among them every name load (an unbound local or a missing global raises),
+ * `del` of a name, creating a function, lambda, class or type alias, any call, attribute or subscript
+ * access, operator, comparison, truth test, iteration, dict or set display, and formatting. The list
+ * errs toward raising: a step wrongly listed as unable to raise would let the exception edge drop the
+ * node's incoming defs of a name the node redefines before it (decision 274), losing a true flow.
+ *
  * By the header node's type:
  * - `expression_statement`: each named child, as an expression or an assignment, in order.
  * - `assignment` (`left`, `right`, `type`): the value first (`right`; a chained `a = b = v` nests an
  *   assignment there, whose own value is evaluated first), then each target outermost first (`a`, then
  *   `b`). An annotated assignment with no `right` stores nothing: only an attribute or subscript
  *   target's parts are read. The annotation (`type`) is never read.
- * - `augmented_assignment`: a name target is used; an attribute or subscript target's parts are read,
+ * - `augmented_assignment`: a name target is loaded (`use`, `raise`); an attribute or subscript
+ *   target's parts are read,
  *   then `raise` (the load); the value; `raise` (the operator); then a name target's `def`, or `raise`
  *   (the store) for another target.
- * - `delete_statement`: each target in order: a name is a `kill`; a tuple or list, each element; an
- *   attribute or subscript, its parts then `raise`.
+ * - `delete_statement`: each target in order: a name is `raise` then its `kill`; a tuple or list, each
+ *   element; an attribute or subscript, its parts then `raise`.
  * - `assert_statement`: the test, `raise`, then the message (if any) and `raise`. A walrus inside the
  *   message gives no `def` (the message runs only when the assert fails).
  * - `return_statement`: its value. `raise_statement`: the exception, the cause, `raise`.
@@ -59,13 +74,13 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  *   `import a.b as c` binds `c`). `import_from_statement`: `raise` (the import), then per name
  *   `raise` and the `def` of its local name; a wildcard binds none.
  * - `function_definition`, `decorated_definition`: each decorator expression in order, then each
- *   parameter default in source order, then `raise` when there is a decorator (applying them), then
- *   the `def` of the function's name. No `call` event inside them (Pass B makes no CALL there);
+ *   parameter default in source order, then `raise` (creating the function and applying any
+ *   decorator), then the `def` of the function's name. No `call` event inside them (Pass B makes no CALL there);
  *   annotations and type parameters are not read; the body is the nested function's.
  * - `class_definition` (also decorated): each decorator, then each argument of its superclass list
  *   (positional and `*` ones, then keyword and `**` ones, as a call's), with no `call` event; then
  *   `raise` (the class body runs), then the `def` of its name.
- * - `type_alias_statement`: the `def` of its name only (the value is lazy).
+ * - `type_alias_statement`: `raise` (creating the alias; its value is lazy), then the `def` of its name.
  * - `pass`, `break`, `continue`, `global`, `nonlocal` statements, `try_statement`, `finally_clause`:
  *   nothing.
  * - `if_statement`, `elif_clause`, `while_statement`: the condition, then `raise` (its truth test).
@@ -80,7 +95,8 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  * - `case_clause`: its pattern(s); then the `def` of each capture name (definite), each once, in order
  *   of first appearance; then the guard, if any, and `raise`. A pattern, by CPython's matching order:
  *   a value pattern (a literal, a dotted name of two or more parts) is its expression then `raise`
- *   (the comparison); `None`, `True`, `False`, a capture and `_` are nothing; a sequence pattern is
+ *   (the comparison); `None`, `True`, `False` are `raise` (an identity comparison); a capture and `_`
+ *   are nothing; a sequence pattern is
  *   `raise`, then its subpatterns; a mapping pattern is its keys, `raise`, then its value patterns; a
  *   class pattern is its class expression, `raise`, then its positional, then its keyword subpatterns;
  *   an `as` pattern, its inner pattern; a union, each alternative in order. Capture names are those
@@ -94,8 +110,8 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  * target, its inner target; an attribute is its object then `raise`; a subscript is its object, its
  * subscript expressions, then `raise`.
  *
- * An expression (a name read is a `use`; a literal, `...`, `None`, `True`, `False` and a string with
- * no interpolation, nothing):
+ * An expression (a name read is a `use` when the name is a local, then `raise` whether it is or not;
+ * a literal, `...`, `None`, `True`, `False` and a string with no interpolation, nothing):
  * - a call: its callee; its positional and `*` arguments in order (`*x`: x then `raise`); its keyword
  *   and `**` arguments in order (`**x`: x then `raise`); then the `call` event when classifyExpression
  *   emits a CALL for it; then `raise`. A generator expression as the only argument is that argument.
@@ -111,11 +127,13 @@ function locals(_definition: SyntaxNode): ReadonlySet<string> | undefined {
  * - a tuple, list or parenthesized expression: its elements in order (a starred element, its value
  *   then `raise`). A set: its elements, then `raise` (hashing). A dictionary, item by item: a pair is
  *   its key then its value; a `**x` is x then `raise`; a `raise` (building the pairs) comes right
- *   after each run of pairs, that is after a pair followed by a `**x` or by nothing.
+ *   after each run of pairs, that is after a pair followed by a `**x` or by nothing; an empty
+ *   dictionary is `raise`.
  * - `await`, `yield`, `yield from`: the operand (if any), then `raise`.
  * - a string with interpolations: per interpolation in order, its expression, its format spec's
  *   interpolations, then `raise`.
- * - a lambda: its parameters' defaults in order; its body runs later (`deferred`).
+ * - a lambda: its parameters' defaults in order, then `raise` (creating it); its body runs later
+ *   (`deferred`).
  * - a list, set or dictionary comprehension: the first `for` clause's iterable, `raise` (`iter()`),
  *   then conditionally, per `for` clause in order: (after the first) its iterable and `raise`,
  *   `raise` (`next()`), the attribute or subscript parts of its target (no store event), each `if`

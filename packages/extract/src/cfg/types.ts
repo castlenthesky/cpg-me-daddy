@@ -169,8 +169,10 @@ export interface ExpandedCfg {
  *   then a keyword argument's value, that is an identifier), local or not, except a name a
  *   comprehension enclosing the call binds (unless the call is in that comprehension's first
  *   iterable, which runs in the enclosing scope).
- * - `raise`: a step that can raise. A def before a later `raise` of the same node can be the state the
- *   node's exception edge carries (decision 271). Never two in a row.
+ * - `raise`: a step that can raise; every step not on the adapter's closed list of steps that cannot
+ *   (decisions 274 and 275), any name load included. A def before a later `raise` of the same node can
+ *   be the state the node's exception edge carries; a definite def or kill before the node's first
+ *   `raise` replaces the incoming state there. Never two in a row.
  */
 export type FlowEvent =
   | { readonly kind: 'use'; readonly name: string }
