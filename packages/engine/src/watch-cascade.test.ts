@@ -1393,6 +1393,29 @@ describe('the drain and a save (decision 264, INV-32)', () => {
     60_000,
   );
 
+  it('after a drain failure the next save lifts the halt: the files a later save leaves stale are drained (post-implementation: sabotage watch #35)', async () => {
+    if (DB_BODY === undefined) throw new Error('no step');
+    const w = await watched(PY, { budget: 0 });
+    w.breakDrain('pass');
+    await w.save(RENAME);
+    await until(() => w.warnings().length > 0, 'the drain warning');
+    // The next save resolves every held file whole (the batches are gone) and leaves none stale.
+    await w.save(DB_BODY);
+    await w.settle();
+    // The rename undone: main.py and item_service.py are stale again, and the drain, halted only
+    // until a batch came, resolves them one per step.
+    const mark = w.snaps.length;
+    await w.save(RENAME);
+    await w.settle();
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [DB], null, staleMap([MAIN, SERVICE], ID(DB))],
+      ['cascade', [], [DB], staleMap([MAIN, SERVICE], ID(DB))],
+      ['cascade', [MAIN], [DB], staleMap([SERVICE], ID(DB))],
+      ['cascade', [SERVICE], [DB], {}],
+    ]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
   it('a stop during a drain step waits for nothing; the files left stale stay so until an index rewrites them', async () => {
     const w = await watched(PY, { budget: 0 });
     const hold = w.holdAsk(MAIN);
