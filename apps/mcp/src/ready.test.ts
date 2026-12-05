@@ -154,6 +154,19 @@ describe('wait_for_ready: the answer', () => {
     expect(h.sleeps).toStrictEqual([]);
   });
 
+  it('names no file for an empty paths list: files is [], never null (self-review, after sabotage)', async () => {
+    const h = harness({ generation: 7 });
+    const env = await waitForReady(h.source, { paths: [] }, h.clock);
+    expect(resultOf(env)).toStrictEqual({
+      ready: true,
+      waited_ms: 0,
+      generation: 7,
+      error: null,
+      files: [],
+    });
+    expect(h.calls.read).toBe(0);
+  });
+
   it('is ready at once when every named file is fresh', async () => {
     const h = harness({});
     const env = await waitForReady(h.source, { paths: ['src/a.py', 'src/b.py'] }, h.clock);
