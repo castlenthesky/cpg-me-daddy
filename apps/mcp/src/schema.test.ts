@@ -42,11 +42,15 @@ const MIXED: SchemaShape = {
     { label: 'CPG', properties: ['file'], kind: 'RANGE' },
     { label: 'A', properties: ['x', 'b'], kind: 'RANGE' },
     { label: 'A', properties: ['x'], kind: 'RANGE' },
+    // Within a label, joined properties whose code-unit order is not a locale's: 'Zb' before 'x'.
+    { label: 'A', properties: ['za'], kind: 'RANGE' },
+    { label: 'A', properties: ['Zb'], kind: 'RANGE' },
   ],
   constraints: [
     { type: 'UNIQUE', label: 'b', properties: ['k'], entityType: 'NODE' },
     { type: 'UNIQUE', label: 'B', properties: ['k', 'j'], entityType: 'NODE' },
     { type: 'UNIQUE', label: 'B', properties: ['j'], entityType: 'NODE' },
+    { type: 'UNIQUE', label: 'B', properties: ['K'], entityType: 'NODE' },
   ],
 };
 
@@ -67,12 +71,15 @@ describe('schemaToJson', () => {
   it('sorts indexes and constraints by label, then their properties joined with commas', () => {
     const out = schemaToJson(MIXED);
     expect(out.indexes).toStrictEqual([
+      { label: 'A', properties: ['Zb'], kind: 'RANGE' },
       { label: 'A', properties: ['x'], kind: 'RANGE' },
       { label: 'A', properties: ['x', 'b'], kind: 'RANGE' },
+      { label: 'A', properties: ['za'], kind: 'RANGE' },
       { label: 'CPG', properties: ['file'], kind: 'RANGE' },
       { label: 'CPG', properties: ['id'], kind: 'RANGE' },
     ]);
     expect(out.constraints).toStrictEqual([
+      { type: 'UNIQUE', label: 'B', properties: ['K'], entityType: 'NODE' },
       { type: 'UNIQUE', label: 'B', properties: ['j'], entityType: 'NODE' },
       { type: 'UNIQUE', label: 'B', properties: ['k', 'j'], entityType: 'NODE' },
       { type: 'UNIQUE', label: 'b', properties: ['k'], entityType: 'NODE' },

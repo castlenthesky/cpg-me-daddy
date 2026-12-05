@@ -40,6 +40,8 @@ const NODES = [
   fileNode('a.py'),
   fileNode('b.py'),
   fileNode('c.py'),
+  // Before 'a.py' in code-unit order, after it in a locale's.
+  fileNode('B.py'),
   { id: 'm:a', type: 'MODULE', data: { name: 'a', file: 'a.py', range: '1:0-40:0', ...REV } },
   { id: 'm:b', type: 'MODULE', data: { name: 'b', file: 'b.py', range: '1:0-60:0', ...REV } },
   method('f:target', 'target', 'a.py', '2:0-3:0'),
@@ -65,6 +67,8 @@ const NODES = [
   symbol('S:loop1', '`l1.py`/x().'),
   symbol('S:loop2', '`l2.py`/x().'),
   symbol('S:len', 'site:python-stdlib`len().'),
+  // A re-export of f:other, whose SYMBOL is defined and also points at S:target.
+  symbol('S:reOther', '`d.py`/target().'),
   // In a function nested inside caller1.
   call('c:d1', 'b.py', '6:8-6:16', 'target'),
   // One line, two columns: 7:4 before 7:10 as numbers, against id and text order.
@@ -105,6 +109,24 @@ const NODES = [
     resolution_reason: 'no-definition',
   }),
   call('c:stale', 'b.py', '22:4-22:12', 'target', { revision_id: 'OLD' }),
+  // A chained call sharing c:d1's start position: the id breaks the tie, against payload order.
+  call('c:chain1', 'b.py', '6:8-6:25', 'target', { receiver_text: 'target()' }),
+  // An unparsable range and no range: after every parsable one, by id.
+  call('c:norange', 'b.py', 'unused', 'target', { range: undefined }),
+  call('c:badrange', 'b.py', 'line 6', 'target'),
+  // Two CALLS edges that both reach the target: one row, the first edge's answer.
+  call('c:twice', 'b.py', '40:0-40:8', 'target'),
+  call('c:viaOther', 'b.py', '23:4-23:12', 'target'),
+  call('c:upper', 'B.py', '3:0-3:8', 'target'),
+  // Unanswered calls whose names hold the target's name without being it.
+  call('c:near1', 'a.py', '37:0-37:10', 'retarget', {
+    resolution_status: 'unresolved',
+    resolution_reason: 'no-definition',
+  }),
+  call('c:near2', 'a.py', '37:12-37:21', 'targets', {
+    resolution_status: 'unresolved',
+    resolution_reason: 'no-definition',
+  }),
 ];
 
 const EDGES = [
@@ -118,6 +140,8 @@ const EDGES = [
   edge('S:fork', 'ALIAS_OF', 'S:other'),
   edge('S:loop1', 'ALIAS_OF', 'S:loop2'),
   edge('S:loop2', 'ALIAS_OF', 'S:loop1'),
+  edge('S:other', 'ALIAS_OF', 'S:target'),
+  edge('S:reOther', 'ALIAS_OF', 'S:other'),
   edge('c:d1', 'IN_SCOPE', 'f:inner'),
   edge('c:d2', 'IN_SCOPE', 'f:caller1'),
   edge('c:d3', 'IN_SCOPE', 'f:caller1'),
@@ -147,6 +171,18 @@ const EDGES = [
   edge('c:loop', 'CALLS', 'S:loop1', resolved),
   edge('c:top', 'CALLS', 'S:caller1', resolved),
   edge('c:stale', 'CALLS', 'S:target', resolved),
+  edge('c:chain1', 'IN_SCOPE', 'f:inner'),
+  edge('c:norange', 'IN_SCOPE', 'f:inner'),
+  edge('c:badrange', 'IN_SCOPE', 'f:inner'),
+  edge('c:twice', 'IN_SCOPE', 'm:b'),
+  edge('c:viaOther', 'IN_SCOPE', 'f:caller2'),
+  edge('c:chain1', 'CALLS', 'S:target', resolved),
+  edge('c:norange', 'CALLS', 'S:target', resolved),
+  edge('c:badrange', 'CALLS', 'S:target', resolved),
+  edge('c:twice', 'CALLS', 'S:alias', resolved),
+  edge('c:twice', 'CALLS', 'S:target', { status: 'ambiguous', reason: 'wildcard' }),
+  edge('c:viaOther', 'CALLS', 'S:reOther', resolved),
+  edge('c:upper', 'CALLS', 'S:target', resolved),
 ];
 
 const PAYLOAD: GraphPayload = { seq: -1, nodes: NODES, edges: EDGES };
@@ -195,6 +231,7 @@ function idsOf(env: Envelope): string[] {
 }
 
 const MODA = { id: 'm:a', name: 'a', kind: 'module', fqn: '`a.py`/' };
+const MODB = { id: 'm:b', name: 'b', kind: 'module', fqn: null };
 const CALLER1 = { id: 'f:caller1', name: 'caller1', kind: 'function', fqn: '`b.py`/caller1().' };
 const CALLER2 = { id: 'f:caller2', name: 'caller2', kind: 'function', fqn: null };
 const INNER = { id: 'f:inner', name: 'inner', kind: 'function', fqn: null };
@@ -209,7 +246,7 @@ const TARGET = {
 const callerRow = (
   id: string,
   file: string,
-  range: string,
+  range: string | null,
   over: Record<string, unknown> = {},
 ) => ({
   id,
@@ -230,7 +267,9 @@ const callerRow = (
 });
 
 const TARGET_CALLERS = [
+  callerRow('c:upper', 'B.py', '3:0-3:8'),
   callerRow('c:d4', 'a.py', '20:0-20:8', { via: '`top.py`/target().', caller: MODA }),
+  callerRow('c:chain1', 'b.py', '6:8-6:25', { receiver_text: 'target()', caller: INNER }),
   callerRow('c:d1', 'b.py', '6:8-6:16', { caller: INNER }),
   callerRow('c:d3', 'b.py', '7:4-7:9', { via: '`pkg/__init__.py`/target().', caller: CALLER1 }),
   callerRow('c:d2', 'b.py', '7:10-7:18', { caller: CALLER1 }),
@@ -240,6 +279,9 @@ const TARGET_CALLERS = [
     caller: CALLER2,
   }),
   callerRow('c:stale', 'b.py', '22:4-22:12', { stale: true, caller: CALLER2 }),
+  callerRow('c:twice', 'b.py', '40:0-40:8', { via: '`pkg/__init__.py`/target().', caller: MODB }),
+  callerRow('c:badrange', 'b.py', 'line 6', { caller: INNER }),
+  callerRow('c:norange', 'b.py', null, { caller: INNER }),
   callerRow('c:u2', 'a.py', '25:0-25:9', {
     resolution: 'dynamic',
     reason: 'unsupported-kind',
@@ -265,7 +307,7 @@ describe('callers_of', () => {
       stale_nodes: ['c:stale'],
       truncated: false,
       cursor: null,
-      result: { target: TARGET, total: 9, attributed: 6, offset: 0, rows: TARGET_CALLERS },
+      result: { target: TARGET, total: 14, attributed: 11, offset: 0, rows: TARGET_CALLERS },
     });
   });
 
@@ -285,7 +327,62 @@ describe('callers_of', () => {
     const ids = idsOf(await callersOf(fixed(PAYLOAD).source, { target: 'f:target' }));
     expect(ids).not.toContain('c:fork');
     expect(ids).not.toContain('c:else');
+    // Through a re-export of f:other: S:other is defined, so its own ALIAS_OF is not followed.
+    expect(ids).not.toContain('c:viaOther');
+    // Unanswered calls of another name: another case, or a name that only holds 'target'.
     expect(ids).not.toContain('c:u3');
+    expect(ids).not.toContain('c:near1');
+    expect(ids).not.toContain('c:near2');
+  });
+
+  it('answers callers of a same-named declaration by its own SYMBOL, the unanswered calls alike', async () => {
+    const env = await callersOf(fixed(PAYLOAD).source, { target: 'f:other' });
+    expect(env).toStrictEqual({
+      status: 'ready',
+      partial: false,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: {
+        target: {
+          id: 'f:other',
+          name: 'target',
+          kind: 'function',
+          fqn: '`c.py`/target().',
+          file: 'c.py',
+        },
+        total: 6,
+        attributed: 3,
+        offset: 0,
+        rows: [
+          callerRow('c:amb', 'b.py', '12:4-12:12', { resolution: 'ambiguous', caller: CALLER2 }),
+          callerRow('c:else', 'b.py', '14:4-14:12', { caller: CALLER2 }),
+          callerRow('c:viaOther', 'b.py', '23:4-23:12', {
+            via: '`d.py`/target().',
+            caller: CALLER2,
+          }),
+          ...TARGET_CALLERS.filter((r) => !r.attributed),
+        ],
+      },
+    });
+  });
+
+  it('names a re-export target by the fqn given, answering for the symbol it stands for', async () => {
+    // S:loop1 stands for S:loop2; c:loop calls S:loop1.
+    const env = await callersOf(fixed(PAYLOAD).source, { target: '`l1.py`/x().' });
+    expect(resultOf(env)).toStrictEqual({
+      target: { id: null, name: null, kind: null, fqn: '`l1.py`/x().', file: null },
+      total: 1,
+      attributed: 1,
+      offset: 0,
+      rows: [
+        callerRow('c:loop', 'b.py', '18:4-18:8', {
+          callee_name: 'x',
+          via: '`l1.py`/x().',
+          caller: CALLER2,
+        }),
+      ],
+    });
   });
 
   it('answers callers of a SYMBOL no declaration defines: the alias with two targets', async () => {
@@ -378,7 +475,7 @@ const OTHER_DECL = { id: 'f:other', name: 'target', kind: 'function', file: 'c.p
 const calleeRow = (
   id: string,
   file: string,
-  range: string,
+  range: string | null,
   over: Record<string, unknown> = {},
 ) => ({
   id,
@@ -438,7 +535,7 @@ describe('callees_of', () => {
     expect(env.stale_nodes).toStrictEqual(['c:stale']);
     expect(resultOf(env)).toStrictEqual({
       target: { id: 'f:caller2', name: 'caller2', kind: 'function', fqn: null, file: 'b.py' },
-      total: 8,
+      total: 9,
       offset: 0,
       rows: [
         calleeRow('c:amb', 'b.py', '12:4-12:12', {
@@ -477,6 +574,10 @@ describe('callees_of', () => {
           stale: true,
           callees: [to('`a.py`/target().', TARGET_DECL)],
         }),
+        // S:reOther stands for S:other, defined: never followed on to S:target.
+        calleeRow('c:viaOther', 'b.py', '23:4-23:12', {
+          callees: [to('`d.py`/target().', OTHER_DECL)],
+        }),
       ],
     });
   });
@@ -493,8 +594,33 @@ describe('callees_of', () => {
         reason: 'no-definition',
       }),
     ]);
-    expect(idsOf(await calleesOf(fixed(PAYLOAD).source, { target: 'f:inner' }))).toStrictEqual([
-      'c:d1',
+  });
+
+  it('orders a body’s calls by start position, then id, a null or unparsable range last', async () => {
+    const env = await calleesOf(fixed(PAYLOAD).source, { target: 'f:inner' });
+    const toTarget = [to('`a.py`/target().', TARGET_DECL)];
+    expect(resultOf(env)['rows']).toStrictEqual([
+      calleeRow('c:chain1', 'b.py', '6:8-6:25', { receiver_text: 'target()', callees: toTarget }),
+      calleeRow('c:d1', 'b.py', '6:8-6:16', { callees: toTarget }),
+      calleeRow('c:badrange', 'b.py', 'line 6', { callees: toTarget }),
+      calleeRow('c:norange', 'b.py', null, { callees: toTarget }),
+    ]);
+  });
+
+  it('gives a call with two CALLS edges both callees, its answer the first edge’s', async () => {
+    const env = await calleesOf(fixed(PAYLOAD).source, { target: 'm:b' });
+    expect(resultOf(env)['rows']).toStrictEqual([
+      calleeRow('c:modname', 'b.py', '21:0-21:3', {
+        callee_name: 'a',
+        resolution: 'unresolved',
+        reason: 'no-definition',
+      }),
+      calleeRow('c:twice', 'b.py', '40:0-40:8', {
+        callees: [
+          to('`pkg/__init__.py`/target().', TARGET_DECL),
+          to('`a.py`/target().', TARGET_DECL, 'ambiguous', 'wildcard'),
+        ],
+      }),
     ]);
   });
 
@@ -572,9 +698,13 @@ describe('paging', () => {
     const first = await callersOf(fixed(MANY).source, { target: 't', limit: 5 });
     const cursor = String(first.cursor);
     const other = await callersOf(fixed(MANY).source, { target: '`m.py`/hot().', cursor });
-    expect(other.error?.code).toBe('cursor-invalid');
+    const refusal = {
+      code: 'cursor-invalid',
+      message: 'the cursor belongs to another call: repeat the arguments that produced it',
+    };
+    expect(other.error).toStrictEqual(refusal);
     const tool = await calleesOf(fixed(MANY).source, { target: 't', cursor });
-    expect(tool.error?.code).toBe('cursor-invalid');
+    expect(tool.error).toStrictEqual(refusal);
     expect(tool.result).toBeNull();
   });
 
@@ -590,7 +720,10 @@ describe('paging', () => {
       limit: 5,
       cursor: String(first.cursor),
     });
-    expect(env.error?.code).toBe('cursor-stale');
+    expect(env.error).toStrictEqual({
+      code: 'cursor-stale',
+      message: 'the graph changed since the cursor was issued: call again without it',
+    });
   });
 
   it('cuts a page at the default token budget', async () => {
@@ -649,18 +782,36 @@ describe('paging', () => {
     const first = await calleesOf(fixed(PAYLOAD).source, { target: 'f:caller2', limit: 3 });
     expect(idsOf(first)).toStrictEqual(['c:amb', 'c:fork', 'c:else']);
     expect(first.truncated).toBe(true);
+    // The stale row is on the next page: this one names none and is not partial.
+    expect(first.stale_nodes).toStrictEqual([]);
+    expect(first.partial).toBe(false);
     const next = await calleesOf(fixed(PAYLOAD).source, {
       target: 'f:caller2',
       cursor: String(first.cursor),
     });
-    expect(idsOf(next)).toStrictEqual(['c:u1', 'c:u3', 'c:len', 'c:loop', 'c:stale']);
-    expect(resultOf(next)).toMatchObject({ offset: 3, total: 8 });
+    expect(idsOf(next)).toStrictEqual(['c:u1', 'c:u3', 'c:len', 'c:loop', 'c:stale', 'c:viaOther']);
+    expect(resultOf(next)).toMatchObject({ offset: 3, total: 9 });
+    expect(next.stale_nodes).toStrictEqual(['c:stale']);
+    expect(next.partial).toBe(true);
+  });
+
+  it(`pages callees_of ${String(CALLS_DEFAULT_LIMIT)} rows by default`, async () => {
+    const body: GraphPayload = {
+      seq: -1,
+      nodes: [...MANY.nodes, method('b', 'body', 'm.py', '1:0-80:0')],
+      edges: [...MANY.edges, ...MANY_IDS.map((id) => edge(id, 'IN_SCOPE', 'b'))],
+    };
+    const env = await calleesOf(fixed(body).source, { target: 'b' });
+    // u starts on line 1, before every k.
+    expect(idsOf(env)).toStrictEqual(['u', ...MANY_IDS.slice(0, 49)]);
+    expect(resultOf(env)).toMatchObject({ total: 61, offset: 0 });
+    expect(env.truncated).toBe(true);
   });
 });
 
-/** A ready source whose read rejects with `reason`. */
-const failing = (reason: unknown): GraphSource => ({
-  status: () => READY,
+/** A source in `state` whose read rejects with `reason`. */
+const failing = (reason: unknown, state: GraphState = 'ready'): GraphSource => ({
+  status: () => ({ ...READY, state }),
   read: () => Promise.reject(reason),
   close: () => Promise.resolve(),
 });
@@ -678,6 +829,16 @@ describe.each([
       code: 'read-failed',
       message: '42',
     });
+    // Under the state read first, whole.
+    expect(await tool(failing(new Error('gone'), 'indexing'), { target: 't' })).toStrictEqual({
+      status: 'indexing',
+      partial: true,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: null,
+      error: { code: 'read-failed', message: 'gone' },
+    });
   });
 
   it('is graph-unavailable with find_symbol’s messages when no graph is open', async () => {
@@ -687,14 +848,19 @@ describe.each([
       message: 'no graph is open yet (state indexing)',
     });
     const failed = fixed(null, { ...READY, state: 'error', error: 'connect refused' });
-    expect((await tool(failed.source, { target: 't' })).error).toStrictEqual({
-      code: 'graph-unavailable',
-      message: 'no graph is open: connect refused',
+    expect(await tool(failed.source, { target: 't' })).toStrictEqual({
+      status: 'error',
+      partial: true,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: null,
+      error: { code: 'graph-unavailable', message: 'no graph is open: connect refused' },
     });
   });
 
   it('answers under the state read before the read, reading the status once', async () => {
-    let state: GraphState = 'ready';
+    let state: GraphState = 'indexing';
     let statuses = 0;
     const moving: GraphSource = {
       status: () => {
@@ -702,13 +868,16 @@ describe.each([
         return { ...READY, state };
       },
       read: () => {
-        state = 'error';
+        state = 'ready';
         return Promise.resolve(PAYLOAD);
       },
       close: () => Promise.resolve(),
     };
-    const env = await tool(moving, { target: 'f:caller2' });
-    expect(env.status).toBe('ready');
+    // f:caller1's answer has no stale row: partial comes from the state alone.
+    const env = await tool(moving, { target: 'f:caller1' });
+    expect(env.status).toBe('indexing');
+    expect(env.partial).toBe(true);
+    expect(env.stale_nodes).toStrictEqual([]);
     expect(statuses).toBe(1);
   });
 

@@ -8,6 +8,8 @@ import type { CallIndex, CallSite } from './calls';
 import { indexOf } from './graph-index';
 
 const FILE = { id: 'file:a.py', type: 'FILE', data: { path: 'a.py', revision_id: 'R' } };
+// A FILE with no revision.
+const NOREV = { id: 'file:n.py', type: 'FILE', data: { path: 'n.py' } };
 const at = (file: string, extra: Record<string, unknown> = {}) => ({
   file,
   revision_id: 'R',
@@ -19,6 +21,7 @@ const PAYLOAD: GraphPayload = {
   seq: -1,
   nodes: [
     FILE,
+    NOREV,
     { id: 'm', type: 'MODULE', data: { name: 'a', ...at('a.py') } },
     { id: 'f', type: 'METHOD', data: { name: 'f', kind: 'function', ...at('a.py') } },
     { id: 'g', type: 'METHOD', data: { name: 'g', kind: 'function', ...at('a.py') } },
@@ -66,6 +69,8 @@ const PAYLOAD: GraphPayload = {
     },
     { id: 'c5', type: 'CALL', data: { callee_name: 'nofile', ...at('b.py') } },
     { id: 'c6', type: 'CALL', data: { callee_name: 'norev', file: 'a.py', status: 'ready' } },
+    // Neither the call nor its FILE has a revision: two missing revisions are not equal ones.
+    { id: 'c8', type: 'CALL', data: { callee_name: 'bothnorev', file: 'n.py', status: 'ready' } },
     // Not call sites: no string file, and not a CALL.
     { id: 'c7', type: 'CALL', data: { callee_name: 'nowhere', revision_id: 'R' } },
     { id: 'n', type: 'CALLX', data: { callee_name: 'n', ...at('a.py') } },
@@ -147,6 +152,7 @@ describe('callIndexOf: call sites', () => {
       site({ id: 'c4', callee_name: 'busy', status: 'indexing', stale: true }),
       site({ id: 'c5', callee_name: 'nofile', file: 'b.py', stale: true }),
       site({ id: 'c6', callee_name: 'norev', stale: true }),
+      site({ id: 'c8', callee_name: 'bothnorev', file: 'n.py', stale: true }),
     ]);
   });
 
@@ -159,6 +165,7 @@ describe('callIndexOf: call sites', () => {
       c4: true,
       c5: true,
       c6: true,
+      c8: true,
     });
   });
 });
@@ -219,7 +226,7 @@ describe('callIndexOf: once per payload object', () => {
 });
 
 // D is defined; A1 and A2 re-export it; F has two targets; E is bare; L1 and L2 loop; X re-exports
-// E; Z names itself; D2 is defined and also points at D.
+// E; Z names itself; D2 is defined and also points at D; V re-exports D2, and W re-exports V.
 const sym = (id: string) => ({ id, type: 'SYMBOL', data: { fqn: `fqn:${id}` } });
 const ALIASES: GraphPayload = {
   seq: -1,
@@ -228,7 +235,7 @@ const ALIASES: GraphPayload = {
     { id: 'd', type: 'METHOD', data: { name: 'd', kind: 'function', ...at('a.py') } },
     { id: 'd2', type: 'METHOD', data: { name: 'd2', kind: 'function', ...at('a.py') } },
     { id: 'n', type: 'TYPE_DECL', data: { name: 'N', kind: 'class', ...at('a.py') } },
-    ...['D', 'D2', 'A1', 'A2', 'F', 'E', 'L1', 'L2', 'X', 'Z'].map(sym),
+    ...['D', 'D2', 'A1', 'A2', 'F', 'E', 'L1', 'L2', 'X', 'Z', 'V', 'W'].map(sym),
     // A SYMBOL whose fqn is a declaration's id.
     { id: 'Y', type: 'SYMBOL', data: { fqn: 'd2' } },
   ],
@@ -244,6 +251,8 @@ const ALIASES: GraphPayload = {
     { source: 'L2', target: 'L1', type: 'ALIAS_OF' },
     { source: 'X', target: 'E', type: 'ALIAS_OF' },
     { source: 'Z', target: 'Z', type: 'ALIAS_OF' },
+    { source: 'V', target: 'D2', type: 'ALIAS_OF' },
+    { source: 'W', target: 'V', type: 'ALIAS_OF' },
   ],
 };
 
@@ -263,6 +272,8 @@ describe('followAliases', () => {
     ['L1', 'L2', 'a cycle stops before the visited symbol'],
     ['L2', 'L1', 'the same cycle from its other end'],
     ['Z', 'Z', 'a self alias is no target'],
+    ['V', 'D2', 'a hop stops at a defined symbol, though it has an ALIAS_OF'],
+    ['W', 'D2', 'two hops, stopping at the defined symbol'],
     ['nope', 'nope', 'a symbol not in the index'],
   ])('%s stands for %s (%s)', (from, to) => {
     expect(followAliases(aliasIndex(), from)).toBe(to);
@@ -290,7 +301,22 @@ describe('resolveTarget', () => {
       declaration: null,
       symbol: 'F',
     });
-    expect(resolveTarget(aliasIndex(), 'fqn:X')?.symbol).toBe('E');
+    // The fqn printed is the one given, not the fqn of the symbol it stands for.
+    expect(resolveTarget(aliasIndex(), 'fqn:X')).toStrictEqual({
+      target: { id: null, name: null, kind: null, fqn: 'fqn:X', file: null },
+      declaration: null,
+      symbol: 'E',
+    });
+  });
+
+  it('names through re-exports the declaration of the first defined symbol reached', () => {
+    const d2 = {
+      target: { id: 'd2', name: 'd2', kind: 'function', fqn: 'fqn:D2', file: 'a.py' },
+      declaration: decl('d2'),
+      symbol: 'D2',
+    };
+    expect(resolveTarget(aliasIndex(), 'fqn:V')).toStrictEqual(d2);
+    expect(resolveTarget(aliasIndex(), 'fqn:W')).toStrictEqual(d2);
   });
 
   it('names a declaration without a SYMBOL, with no symbol', () => {
