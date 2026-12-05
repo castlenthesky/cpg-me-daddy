@@ -340,3 +340,23 @@ describe('the base carrier on every TYPE_DECL (decisions 270 Q4, 272; C-EXTRACT 
     expect(alignmentProblems(file)).toStrictEqual([]);
   });
 });
+
+// Sprint 89c, post-implementation (sabotage gaps): the TypeScript grammar admits several extends
+// values, and a comment inside the extends clause. A base list is complete only when EVERY value is a
+// name chain (a chain beside a call is not), and a comment there is no value (decision 272).
+const TYPESCRIPT_POST: Row[] = [
+  ['class A extends B, mixin(C) {}', ['B'], false],
+  ['class A extends B, C {}', ['B', 'C'], true],
+  ['class A extends /* c */ B {}', ['B'], true],
+];
+
+describe('the base carrier: several extends values and a comment in the clause (post, sabotage)', () => {
+  it.each(TYPESCRIPT_POST)(
+    'TypeScript %j: base_names %j, bases_complete %j',
+    async (source, names, complete) => {
+      const file = await extract(`${source}\n`, 'c.ts');
+      expect(carriers(file)).toStrictEqual([['A', names, complete]]);
+      expect(alignmentProblems(file)).toStrictEqual([]);
+    },
+  );
+});
