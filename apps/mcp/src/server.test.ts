@@ -11,6 +11,7 @@ import type { GraphSource, SourceStatus } from './graph-source';
 import { schemaText } from './schema';
 import { QUERY_CYPHER_EXAMPLES } from './cypher';
 import { buildServer, MAX_TOOLS, TOOLS, toolResult } from './server';
+import { PATH_NOTES, PATH_VERDICTS } from './path';
 import { DECLARATION_KINDS } from './symbols';
 
 const STARTING: SourceStatus = {
@@ -116,6 +117,7 @@ describe('the manifest', () => {
       'callees_of',
       'wait_for_ready',
       'query_cypher',
+      'path_between',
     ]);
     for (const [i, t] of tools.entries()) {
       expect(t.title).toBe(TOOLS[i]?.title);
@@ -1455,6 +1457,142 @@ describe('query_cypher over MCP (sprint 90j)', () => {
       const walks = e.query.match(/\[:(CALLS|IMPORTS)[^\]]*\]/g) ?? [];
       expect(walks.every((w) => w.includes('{status: "resolved"}'))).toBe(true);
       expect(e.query).toContain('[:ALIAS_OF*0..');
+    }
+  });
+});
+
+/** A ready source that counts its reads and answers ONE_FILE. */
+function counted() {
+  let reads = 0;
+  const src = source(
+    () => READY,
+    () => {
+      reads += 1;
+      return Promise.resolve(ONE_FILE);
+    },
+  );
+  return { src, reads: () => reads };
+}
+
+describe('path_between over MCP (sprint 90k)', () => {
+  it('is the twelfth tool, the last AM-3 allows', () => {
+    expect(TOOLS.map((t) => t.name).at(-1)).toBe('path_between');
+    expect(TOOLS).toHaveLength(MAX_TOOLS);
+  });
+
+  it('publishes its input schema: from and to required, the bounds and the layer names', async () => {
+    const schema = await schemaOf('path_between');
+    expect(schema?.required?.toSorted()).toEqual(['from', 'to']);
+    expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual([
+      'direction',
+      'from',
+      'layers',
+      'max_depth',
+      'paths',
+      'to',
+    ]);
+    expect(schema?.properties).toMatchObject({
+      from: { type: 'string', minLength: 1, maxLength: 4096 },
+      to: { type: 'string', minLength: 1, maxLength: 4096 },
+      layers: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 6,
+        items: { enum: ['calls', 'imports', 'inherits', 'cfg', 'cdg', 'dfg'] },
+      },
+      direction: { enum: ['forward', 'backward'] },
+      max_depth: { type: 'integer', minimum: 1, maximum: 200 },
+      paths: { type: 'integer', minimum: 1, maximum: 10 },
+    });
+  });
+
+  it.each([
+    ['no from', { to: 'b' }],
+    ['no to', { from: 'a' }],
+    ['an empty from', { from: '', to: 'b' }],
+    ['a to over 4096', { from: 'a', to: 'x'.repeat(4097) }],
+    ['no layers', { from: 'a', to: 'b', layers: [] }],
+    ['an unknown layer', { from: 'a', to: 'b', layers: ['data'] }],
+    [
+      'seven layers',
+      {
+        from: 'a',
+        to: 'b',
+        layers: ['calls', 'imports', 'inherits', 'cfg', 'cdg', 'dfg', 'calls'],
+      },
+    ],
+    ['an unknown direction', { from: 'a', to: 'b', direction: 'both' }],
+    ['max_depth 0', { from: 'a', to: 'b', max_depth: 0 }],
+    ['max_depth 201', { from: 'a', to: 'b', max_depth: 201 }],
+    ['a fractional max_depth', { from: 'a', to: 'b', max_depth: 1.5 }],
+    ['paths 0', { from: 'a', to: 'b', paths: 0 }],
+    ['paths 11', { from: 'a', to: 'b', paths: 11 }],
+  ])('refuses %s before any tool body runs', async (_what, args) => {
+    const c = counted();
+    const client = await connected(c.src);
+    const result = await client.callTool({ name: 'path_between', arguments: args });
+    expect(result.isError).toBe(true);
+    expect(c.reads()).toBe(0);
+  });
+
+  it('accepts every bound at its edge and runs the body once: an answer, never an error', async () => {
+    const c = counted();
+    const client = await connected(c.src);
+    const result = await client.callTool({
+      name: 'path_between',
+      arguments: {
+        from: 'f',
+        to: 'x'.repeat(4096),
+        layers: ['calls', 'imports', 'inherits', 'cfg', 'cdg', 'dfg'],
+        direction: 'backward',
+        max_depth: 200,
+        paths: 10,
+      },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(c.reads()).toBe(1);
+    expect(envelopeOf(result)).toMatchObject({
+      status: 'ready',
+      result: {
+        from: { id: 'f', label: 'FILE' },
+        to: null,
+        layers: ['calls', 'imports', 'inherits', 'cfg', 'cdg', 'dfg'],
+        direction: 'backward',
+        max_depth: 200,
+        found: false,
+        verdict: PATH_VERDICTS.noTo,
+        notes: [PATH_NOTES.dfg, PATH_NOTES.statements, PATH_NOTES.noReturn, PATH_NOTES.shortest],
+      },
+    });
+  });
+
+  it('its description names the layers, the accuracy rules and what the graph does not write yet', () => {
+    const d = TOOLS.find((t) => t.name === 'path_between')?.description ?? '';
+    for (const phrase of [
+      'only of edges the graph holds',
+      'calls',
+      'imports',
+      'inherits',
+      'cfg (CFG)',
+      'cdg (CDG)',
+      'dfg (REACHING_DEF)',
+      'HAS_CALL',
+      'HAS_PARAM',
+      'crossing call',
+      'crossing module-data-flow',
+      'the graph does not write ALIAS_OF yet',
+      'never one chosen',
+      'certain false',
+      "'no path among the edges the graph holds'",
+      "'no path in these layers'",
+      'never unreachable',
+      'TypeScript has no statement layers yet',
+      'direction backward',
+      'at most 200',
+      'up to 10 shortest paths',
+      'not_ready',
+    ]) {
+      expect(d).toContain(phrase);
     }
   });
 });

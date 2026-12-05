@@ -10,8 +10,9 @@ file_outline's `error_reason`, the envelope's `not_ready`); part 2a (sprint 90g)
 (`symbol-details.ts`), `list_files` (`list-files.ts`) and readDisk's workspace-path refusal; part 2b
 (sprint 90h): `imports` (`imports.ts`), `importers` (`importers.ts`), graph_status's `stale_files`,
 every FILE's `stale_reason`, and the watch's `cascadeBudgetMs`; part 2c (sprint 90j): `query_cypher`
-(`cypher.ts`), read-only Cypher through `GraphSource.query` and `CpgEngine.read`. Contract C-MCP in
-`docs/outline/05-contracts.yaml`. Part 2 adds the rest.
+(`cypher.ts`), read-only Cypher through `GraphSource.query` and `CpgEngine.read`; part 2d (sprint
+90k): `path_between` (`path.ts`), the twelfth tool, a breadth-first search over the payload by layer.
+Contract C-MCP in `docs/outline/05-contracts.yaml`. Part 2 adds impact_of_change as its reach mode.
 Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
 
 - May import the MCP SDK (`@modelcontextprotocol/server`) and zod (input validation). Read-only: never
