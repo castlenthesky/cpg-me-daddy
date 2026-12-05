@@ -172,14 +172,18 @@ export interface ExpandedCfg {
  * - `raise`: a step that can raise; every step not on the adapter's closed list of steps that cannot
  *   (decisions 274 and 275), any name load included. A def before a later `raise` of the same node can
  *   be the state the node's exception edge carries; a definite def or kill before the node's first
- *   `raise` replaces the incoming state there. Never two in a row.
+ *   `raise` replaces the incoming state there. Never two in a row: two adjacent raises are one.
+ *   `unbound` (decision 282, amending 274 and 275): set when the raise can come only from loading or
+ *   deleting the local `unbound` (a `use` or `kill` name: a function local outside any comprehension
+ *   mask), which raises only while that local is unbound. A raise merged from two adjacent raises keeps
+ *   `unbound` only when both have the same one; any other merge has none.
  */
 export type FlowEvent =
   | { readonly kind: 'use'; readonly name: string }
   | { readonly kind: 'def'; readonly name: string; readonly definite: boolean }
   | { readonly kind: 'kill'; readonly name: string }
   | { readonly kind: 'call'; readonly call: SyntaxNode; readonly args: readonly string[] }
-  | { readonly kind: 'raise' };
+  | { readonly kind: 'raise'; readonly unbound?: string };
 
 /** A call that runs later than its node (a lambda body, a generator's lazy part): Q2's deferred CALL. */
 interface DeferredCall {
@@ -206,4 +210,10 @@ export interface FlowHook {
   locals(definition: SyntaxNode): ReadonlySet<string> | undefined;
   /** The flow of the statement-tier node whose Header.node is `header`, over the given locals. */
   flow(header: SyntaxNode, locals: ReadonlySet<string>): NodeFlow;
+  /**
+   * The name a CATCH's header node (an exception clause) binds and unbinds again on every way out of
+   * its body (Python's implicit `del e` of `except ... as e`), or `undefined` when it binds none or
+   * `clause` is not one (L4b.1, controller decision 281).
+   */
+  handlerName(clause: SyntaxNode): string | undefined;
 }

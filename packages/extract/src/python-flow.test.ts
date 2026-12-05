@@ -1293,3 +1293,135 @@ describe('locals', () => {
     });
   });
 });
+
+describe('handlerName (L4b.1, controller decision 281)', () => {
+  const SOURCE = [
+    'try:',
+    '    pass',
+    'except E as e:',
+    '    pass',
+    'except (A, B) as g:',
+    '    pass',
+    'except E:',
+    '    pass',
+    'except:',
+    '    pass',
+    'try:',
+    '    pass',
+    'except* E as eg:',
+    '    pass',
+    'try:',
+    '    pass',
+    'except E:',
+    '    with g() as w:',
+    '        pass',
+    '',
+  ].join('\n');
+
+  it('names each except clause by its as name, and nothing else', async () => {
+    const got = await withTree(SOURCE, (root) => {
+      const clauses: SyntaxNode[] = [];
+      const withItems: SyntaxNode[] = [];
+      const stack = [root];
+      for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+        if (node.type === 'except_clause') clauses.push(node);
+        // A with item's `value` is an as_pattern too: it is no except clause (sabotage gap).
+        if (node.type === 'with_item') withItems.push(node);
+        stack.push(...node.namedChildren.toReversed());
+      }
+      const tries = root.namedChildren.filter((node) => node.type === 'try_statement');
+      return {
+        clauses: clauses.map((clause) => pythonFlow.handlerName(clause) ?? null),
+        others: [...tries, root, ...withItems].map((node) => pythonFlow.handlerName(node) ?? null),
+      };
+    });
+    expect(got).toEqual({
+      clauses: ['e', 'g', null, null, 'eg', null],
+      others: [null, null, null, null, null],
+    });
+  });
+});
+
+/** Events with tagged raises rendered (decision 282): `!x` has `unbound` x, `!` none. */
+const tagged = (events: readonly FlowEvent[]): string[] =>
+  events.map((e, k) =>
+    e.kind === 'raise'
+      ? e.unbound === undefined
+        ? '!'
+        : `!${e.unbound}`
+      : (render([e])[0] ?? `?${k}`),
+  );
+
+async function tags(source: string, at: string): Promise<{ entry: string[]; steps: string[] }> {
+  return withTree(source, (root) => {
+    const fn = find(root, 'function_definition', 'f');
+    const locals = pythonFlow.locals(fn);
+    const body = fn.childForFieldName('body');
+    if (locals === undefined || body === null) throw new Error('no locals');
+    const cfg = buildMethodCfg(body, pythonStatements);
+    const node = cfg?.nodes.find((n) => nodeName(n) === at);
+    if (node === undefined || !('header' in node)) throw new Error(`no ${at}`);
+    const flow = pythonFlow.flow(node.header.node, locals);
+    return { entry: tagged(flow.entry), steps: tagged(flow.steps) };
+  });
+}
+
+describe('tagged raises (decision 282, amending 274 and 275)', () => {
+  // `!x`: a raise with `unbound` x (only loading or deleting the local x while unbound can cause it);
+  // `!`: any other raise. Hand-derived from the reader's contract: a load that gives a use, and a del
+  // that gives a kill, raise tagged; two adjacent raises are one, tagged only when both share the name.
+  it.each([
+    [
+      'a local loaded in a display is tagged; an attribute store after a load is not',
+      'def f(obj, z):\n    y, obj.a = z, 2\n',
+      'STATEMENT/assignment@1:4',
+      [],
+      ['use:z', '!z', 'def:y', 'use:obj', '!'],
+    ],
+    [
+      'del of a local is tagged',
+      'def f(x):\n    del x\n',
+      'STATEMENT/delete@1:4',
+      [],
+      ['!x', 'kill:x'],
+    ],
+    [
+      'del of a name that is not a local is not',
+      'def f(x):\n    global g\n    del x, g\n',
+      'STATEMENT/delete@2:4',
+      [],
+      ['!x', 'kill:x', '!'],
+    ],
+    [
+      'a tagged raise merged with the operator after it is not tagged',
+      'def f(x):\n    return x + 1\n',
+      'RETURN@1:4',
+      [],
+      ['use:x', '!'],
+    ],
+    [
+      'a raise merged with a del after it is not tagged',
+      'def f(a, x):\n    del a.b, x\n',
+      'STATEMENT/delete@1:4',
+      [],
+      ['use:a', '!', 'kill:x'],
+    ],
+    [
+      "a call's local callee and argument are tagged, the call is not",
+      'def f(g, x):\n    g(x)\n',
+      'STATEMENT/expression@1:4',
+      [],
+      ['use:g', '!g', 'use:x', '!x', 'call:1:4:x', '!'],
+    ],
+    ['a global load is not tagged', 'def f():\n    return g\n', 'RETURN@1:4', [], ['!']],
+    [
+      "a FOR's iterable merges with iter(), and next() is not tagged",
+      'def f(xs):\n    for i in xs:\n        pass\n',
+      'CONTROL_STRUCTURE/FOR@1:4',
+      ['use:xs', '!'],
+      ['!', 'def:i'],
+    ],
+  ])('%s', async (_title, source, at, entry, steps) => {
+    expect(await tags(source, at)).toEqual({ entry, steps });
+  });
+});
