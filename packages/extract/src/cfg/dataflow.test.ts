@@ -772,6 +772,32 @@ describe('loops and handlers, round two', () => {
   ]);
 });
 
+describe('post-implementation: an edge no execution takes', () => {
+  check([
+    {
+      title: "a handler's exit edge that carries nothing does not make its as name unbound",
+      source: [
+        'def f():',
+        '    e = 0',
+        '    try:',
+        '        try:',
+        '            g()',
+        '        except E as e:',
+        '            x, w = 1, 2',
+        '            return',
+        '    except Exception:',
+        '        pass',
+        '    y = 1',
+        '    try:',
+        '        z = e',
+        '    except NameError:',
+        '        use(y)',
+      ],
+      expected: ['e: L2 -> L13'],
+    },
+  ]);
+});
+
 describe('deferred calls, round two', () => {
   check([
     {
@@ -847,7 +873,22 @@ describe('the result', () => {
   });
 
   it('is undefined when the finally expansion is', async () => {
-    const source = ['def f(a):', '    return a', 'def other(b):', '    b = 1', '    return b', ''];
+    // Both have a finally, so the expansion of f's body is matched against other's nodes and fails
+    // (build.ts: a copy that matches no node of cfg). With no finally the expansion is the identity.
+    const source = [
+      'def f(a):',
+      '    try:',
+      '        return a',
+      '    finally:',
+      '        pass',
+      'def other(b):',
+      '    b = 1',
+      '    try:',
+      '        return b',
+      '    finally:',
+      '        pass',
+      '',
+    ];
     const got = await withTree(source.join('\n'), (root) => {
       const [definition, other] = root.namedChildren;
       const body = definition?.childForFieldName('body');
