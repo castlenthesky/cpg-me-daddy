@@ -44,6 +44,13 @@ const replace = (file: string, seq: number, rev: string): WriteOp => ({
   edges: [],
 });
 
+/** Decision 264: one file marked stale at `seq`. */
+const mark = (file: string, seq: number): WriteOp => ({
+  kind: 'mark-stale',
+  seq,
+  files: [{ file: wp(file), stale_reason: 'file:c.py' }],
+});
+
 async function opened() {
   const store = createMemoryStore();
   await store.open();
@@ -79,6 +86,16 @@ describe('MemoryStore.nextWriteSeq (decision 98a)', () => {
     // round two (review 2): a direct write after values were handed out still counts
     expect((await store.write(del('b.py', 20))).applied).toBe(true);
     expect(store.nextWriteSeq()).toBe(21);
+  });
+
+  it('an applied mark-stale that marks a file goes above its seq; one that marks nothing moves nothing (decision 264, review A10)', async () => {
+    const store = await opened();
+    expect((await store.write(replace('a.py', 2, REV_A))).applied).toBe(true);
+    expect((await store.write(mark('a.py', 10))).nodesWritten).toBe(1);
+    expect(store.nextWriteSeq()).toBe(11);
+    // b.py holds no code, so nothing is marked.
+    expect((await store.write(mark('b.py', 30))).nodesWritten).toBe(0);
+    expect(store.nextWriteSeq()).toBe(12);
   });
 
   it('a revision-unchanged replace-file moves the record, so the next value is above it', async () => {

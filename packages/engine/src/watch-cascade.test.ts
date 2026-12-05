@@ -187,6 +187,8 @@ interface WatchedOptions {
    * file in a pass moves it on by `jump(path)` ms.
    */
   readonly jump?: (path: string) => number;
+  /** With `jump`: the write of an op of this kind moves the frozen clock on by the ms it gives. */
+  readonly jumpAtWrite?: (kind: string) => number;
 }
 
 async function watched(fixture: string, options: WatchedOptions = {}) {
@@ -200,25 +202,42 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
   /** Between a save's first write and its own event: a pass that opens then is never a drain hold's. */
   let inFlight = false;
   let drainHold: ReturnType<typeof holdPoint> | undefined;
+  /** The next pass, or the next replace-file, while no save is in flight (a drain step's) fails. */
+  let breakDrainPass = false;
+  let breakDrainWrite = false;
+  /** The next pass that opens while a save is in flight (that save's) fails. */
+  let breakSavePass = false;
   /** The default chain, each link noting the files it is asked about (once per pass). */
   const createResolvers = (o: ResolverOptions): readonly Resolver[] => {
     const peeking = options.peek?.() ?? false;
     const seen = new Set<string>();
+    let broken = false;
     return defaultResolvers(o).map((link, i): Resolver => ({
       id: link.id,
       precision: link.precision,
       capabilities: link.capabilities,
       open: async (ws) => {
+        // Whose pass this is, read as it opens: a drain step held here resumes after a save began.
+        const saving = inFlight;
         const held = drainHold;
-        if (i === 0 && held !== undefined && !inFlight) {
+        if (i === 0 && held !== undefined && !saving) {
           drainHold = undefined;
           await held.reach();
+        }
+        if (i === 0 && breakDrainPass && !saving) {
+          breakDrainPass = false;
+          broken = true;
+        }
+        if (i === 0 && breakSavePass && saving) {
+          breakSavePass = false;
+          broken = true;
         }
         if (peeking) ws.definitions.isIndexed(wp('src/main.py'));
         await link.open(ws);
       },
       fileChanged: (path, text) => link.fileChanged(path, text),
       resolve: async (path, refs, ctx) => {
+        if (broken) throw new Error('resolve broke');
         asked.add(path);
         sinceEvent.add(path);
         if (!seen.has(path)) {
@@ -235,11 +254,22 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
     }));
   };
   const memory: MemoryStore = createMemoryStore();
+  const sink: MemoryStore = {
+    ...memory,
+    async write(op) {
+      clock.now += options.jumpAtWrite?.(op.kind) ?? 0;
+      if (breakDrainWrite && !inFlight && op.kind === 'replace-file') {
+        breakDrainWrite = false;
+        throw new Error('the write broke');
+      }
+      return memory.write(op);
+    },
+  };
   const backend = fakeBackend();
   const engine = createEngine(
     { version: '0', consumers: HEADLESS },
     {
-      memoryStore: memory,
+      memoryStore: sink,
       watchBackend: backend,
       createResolvers,
       ...(options.jump === undefined ? {} : { now: () => clock.now }),
@@ -394,6 +424,16 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
         },
       };
     },
+    /** Arm just before `save()`: the first drain step after it fails, in its pass or its write. */
+    breakDrain: (where: 'pass' | 'write'): void => {
+      if (where === 'pass') breakDrainPass = true;
+      else breakDrainWrite = true;
+    },
+    /** Arm just before `save()`: that save's resolve pass fails. */
+    breakSave: (): void => {
+      breakSavePass = true;
+    },
+    warnings: (): string[] => events.flatMap((e) => (e.kind === 'warning' ? [e.message] : [])),
     verify: (): Promise<VerifyReport> => engine.verify(session, { root }, null),
     stop: async (): Promise<void> => {
       controller.abort();
@@ -862,6 +902,14 @@ const RENAME: Edit = { file: DB, swap: ['class Database:', 'class Database2:'] }
 const TSCONFIG = TS_STEPS[0]?.edit;
 const ROUTES_SIGNATURE = TS_STEPS[6]?.edit;
 const SERVICE_EXPORT = PY_STEPS[4]?.edit;
+const DB_BODY = PY_STEPS[0]?.edit;
+const ROUTES_STAR = PY_STEPS[7]?.edit;
+/** db.py binds the name Database by an import (python-path reads that binding when no def has it). */
+const DB_BINDING: Edit = {
+  file: DB,
+  swap: ['class Database2:', 'from os import path as Database\n\n\nclass Database2:'],
+};
+const ROUTES_BODY: Edit = { file: ROUTES, swap: ['"Item deleted successfully"', '"Item removed"'] };
 
 describe('a budget of 0 marks every cascade file stale and the drain resolves them one per step (decision 264, INV-31, INV-32)', () => {
   it('Python: each step of the table', async () => {
@@ -972,7 +1020,31 @@ describe('the budget on a clock only the links move (decision 264, INV-31)', () 
     expect(cascade?.deltas.map((d) => d.file)).toEqual([MAIN]);
     expect(drain?.latencyMs).toEqual({ t0_t1: null, t1_t2: 0, t2_t3: 10, total: 10 });
     expect(drain?.deltas.map((d) => d.file)).toEqual([SERVICE]);
+    // Review A8: one graph seq counter per watch; the drain's delta takes the next one.
+    expect(drain?.deltas.map((d) => d.seq)).toEqual([(cascade?.graphSeq ?? Number.NaN) + 1]);
+    expect(drain?.graphSeq).toBe((cascade?.graphSeq ?? Number.NaN) + 1);
     expect(drain?.changes).toEqual([]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it('the budget counts from the batch settling, not from the pass: time spent before the pass counts against it', async () => {
+    const w = await watched(PY, {
+      budget: 15,
+      jump: () => 0,
+      jumpAtWrite: (kind) => (kind === 'merge-filesystem' ? 15 : 0),
+    });
+    const mark = w.snaps.length;
+    await w.save(RENAME);
+    await w.settle();
+    // Settled at 0; the batch's merge-filesystem write (step 3) moves the clock to 15 before the
+    // pass opens, so the pass starts no cascade file. The drain step's budget is its own, from its
+    // start: it resolves both.
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [DB], null, staleMap([MAIN, SERVICE], ID(DB))],
+      ['cascade', [], [DB], staleMap([MAIN, SERVICE], ID(DB))],
+      ['cascade', [MAIN, SERVICE], [DB], {}],
+    ]);
+    expect(w.snaps[mark]?.event.latencyMs.t2_t3).toBe(15);
     expect(await w.drift()).toEqual([]);
   }, 60_000);
 });
@@ -999,8 +1071,15 @@ describe('the drain and a save (decision 264, INV-32)', () => {
       T_LIMITS,
     ]);
     expect(await within(5000, health())).toBe('stale');
+    const main = w.holdAsk(T_MAIN);
     hold.release();
     await routes;
+    await main.engaged;
+    // Review B5: the cut step and routes.ts's save both wrote after the mark, yet three files are
+    // still stale: resolution-health says so, localised to them.
+    const check = (await within(5000, w.verify())).checks.find((c) => c.id === 'resolution-health');
+    expect([check?.state, check?.localisedTo]).toEqual(['stale', [T_MAIN, T_SERVICE, T_LIMITS]]);
+    main.release();
     await w.settle();
     const config = reasonOf(['tsconfig.json']);
     expect(await w.rowsFrom(mark)).toEqual([
@@ -1018,18 +1097,21 @@ describe('the drain and a save (decision 264, INV-32)', () => {
   }, 60_000);
 
   it('a file stale for two saves names both origins; a drain cut by a save; a save of a stale file makes it ready', async () => {
-    if (SERVICE_EXPORT === undefined) throw new Error('no step');
+    if (SERVICE_EXPORT === undefined || ROUTES_STAR === undefined) throw new Error('no step');
     const w = await watched(PY, { budget: 0 });
     const mark = w.snaps.length;
     const both = reasonOf([DB, GREETING]);
-    const db = reasonOf([DB]);
+    const routesDb = reasonOf([ROUTES, DB]);
+    const all = reasonOf([ROUTES, DB, GREETING]);
     // Save 1: the rename beside a body edit of greeting.py, which nobody reads.
     const first = w.holdAsk(MAIN);
     await w.save(RENAME, { file: GREETING, swap: ['f"Hello, ', 'f"Hi, '] });
     await first.engaged;
-    // Save 2 lands while the drain resolves main.py: the rename undone.
+    // Save 2 lands while the drain resolves main.py: the rename undone, and routes.py star-imports
+    // greeting.py (nobody reads routes.py's bindings, so the cascade is the same). Review A5:
+    // item_service.py, still stale, is marked again with the union, in code-unit order.
     const second = w.holdAsk(MAIN);
-    const undo = w.save(RENAME);
+    const undo = w.save(RENAME, ROUTES_STAR);
     await sleep(300);
     first.release();
     await undo;
@@ -1044,13 +1126,134 @@ describe('the drain and a save (decision 264, INV-32)', () => {
       ['live', [DB], null, staleMap([MAIN, SERVICE], both)],
       ['cascade', [], [DB, GREETING], staleMap([MAIN, SERVICE], both)],
       ['cascade', [MAIN], [DB, GREETING], staleMap([SERVICE], both)],
-      ['live', [DB], null, { [MAIN]: db, [SERVICE]: both }],
-      ['cascade', [], [DB], { [MAIN]: db, [SERVICE]: both }],
-      ['cascade', [MAIN], [DB], staleMap([SERVICE], both)],
+      ['live', [ROUTES, DB], null, { [MAIN]: routesDb, [SERVICE]: all }],
+      ['cascade', [], [ROUTES, DB], { [MAIN]: routesDb, [SERVICE]: all }],
+      ['cascade', [MAIN], [ROUTES, DB], staleMap([SERVICE], all)],
       ['live', [SERVICE], null, {}],
     ]);
     expect(await w.drift()).toEqual([]);
   }, 60_000);
+
+  it('a drain step adopts the batches it resolved: undoing a drained rename reaches both readers and rewrites them (review A2)', async () => {
+    let slow = true;
+    // The default budget: db.py's ask moves the clock 1000 ms on while `slow`.
+    const w = await watched(PY, { jump: (path) => (slow && path === DB ? 1000 : 0) });
+    const mark = w.snaps.length;
+    await w.save(RENAME);
+    await w.settle();
+    slow = false;
+    expect(await w.save(RENAME)).toEqual([DB, MAIN, SERVICE]);
+    await w.settle();
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [DB], null, staleMap([MAIN, SERVICE], ID(DB))],
+      ['cascade', [], [DB], staleMap([MAIN, SERVICE], ID(DB))],
+      ['cascade', [MAIN, SERVICE], [DB], {}],
+      // Their answers differ from the drained batches (Database2 unresolved), not from the ones
+      // held before the rename: both are dependents and rewritten.
+      ['live', [DB, MAIN, SERVICE], null, {}],
+      ['cascade', [], [DB], {}],
+    ]);
+    expect(w.snaps.at(-1)?.event.deltas.map((d) => d.file)).toEqual([MAIN, SERVICE]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it('a drain step adopts the reads it recorded: a binding db.py gains reaches the readers the drain resolved (review A2)', async () => {
+    let slow = true;
+    const w = await watched(PY, { jump: (path) => (slow && path === DB ? 1000 : 0) });
+    await w.save(RENAME);
+    await w.settle();
+    slow = false;
+    // Only the drain, resolving main.py and item_service.py after the rename, recorded their reads
+    // of db.py's import bindings; the index's reads found the class and read no binding.
+    expect(await w.save(DB_BINDING)).toEqual([DB, MAIN, SERVICE]);
+    await w.settle();
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it("a save's pass that resolves a stale file whose answers did not change still rewrites it, so it is ready (step 7)", async () => {
+    let slow = true;
+    const w = await watched(PY, { budget: 15, jump: (path) => (slow && path === DB ? 15 : 0) });
+    const mark = w.snaps.length;
+    const hold = w.holdDrain();
+    // db.py's ask moves the clock to 15: the rename leaves main.py and item_service.py stale.
+    await w.save(RENAME);
+    await hold.engaged;
+    slow = false;
+    const undo = w.save(RENAME);
+    await sleep(300);
+    hold.release();
+    await undo;
+    await w.settle();
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [DB], null, staleMap([MAIN, SERVICE], ID(DB))],
+      ['cascade', [], [DB], staleMap([MAIN, SERVICE], ID(DB))],
+      // The waiting undo cuts the step after main.py.
+      ['cascade', [MAIN], [DB], staleMap([SERVICE], ID(DB))],
+      // The undo reaches both. item_service.py's answers equal its held batch again (it is no
+      // dependent), yet it was stale, so it is rewritten and ready.
+      ['live', [DB, MAIN, SERVICE], null, {}],
+      ['cascade', [], [DB], {}],
+    ]);
+    expect(w.snaps.at(-1)?.event.deltas.map((d) => d.file)).toEqual([MAIN, SERVICE]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it('a save whose pass fails while files are stale: the next drain step rewrites every file the failure left unresolved, so the watch equals a fresh index (INV-28, INV-29)', async () => {
+    if (DB_BODY === undefined) throw new Error('no step');
+    const w = await watched(PY, { budget: 0 });
+    const hold = w.holdDrain();
+    // main.py and item_service.py stale; the drain step is held as it opens.
+    await w.save(RENAME);
+    await hold.engaged;
+    // routes.py's save waits for that step, which resolves main.py alone; then its pass fails, so
+    // routes.py is written with no resolve edge and the held batches are emptied.
+    w.breakSave();
+    const routes = w.save(ROUTES_BODY);
+    await sleep(300);
+    hold.release();
+    await routes;
+    await w.settle();
+    expect(w.warnings()).toEqual(['resolve pass failed: resolve broke']);
+    // The drain step that resolves item_service.py resolves every held file whole (no held batch)
+    // and rewrites each dependent with it: routes.py gets its edges back.
+    expect(await w.drift()).toEqual([]);
+    await w.save(DB_BODY);
+    await w.settle();
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it.each([
+    ['its resolve pass fails', 'pass', 'resolve broke'],
+    ['its rewrite is rejected', 'write', 'the write broke'],
+  ] as const)(
+    'a drain step whose %s warns, leaves the files stale and stops; the next save resolves every held file whole',
+    async (_what, where, message) => {
+      const w = await watched(PY, { budget: 0 });
+      const mark = w.snaps.length;
+      w.breakDrain(where);
+      await w.save(RENAME);
+      await until(() => w.warnings().length > 0, 'the drain warning');
+      await sleep(300);
+      expect(w.warnings()).toEqual([
+        `cascade drain failed: ${message}; 2 file(s) stay stale until a save resolves them`,
+      ]);
+      // No further step: the two files stay stale, and no drain event was emitted.
+      expect(w.snaps).toHaveLength(mark + 2);
+      expect(await w.staleNow()).toEqual([`${MAIN} <- ${ID(DB)}`, `${SERVICE} <- ${ID(DB)}`]);
+      // The held batches are gone and the reads incomplete: a body-only save of db.py resolves every
+      // held file with a ref site, none of them deferred, and rewrites the two stale ones.
+      const next = w.snaps.length;
+      expect(await w.save(PY_STEPS[0]?.edit ?? RENAME)).toEqual([ROUTES, DB, MAIN, SERVICE]);
+      await w.settle();
+      expect(await w.rowsFrom(next)).toEqual([
+        ['live', [ROUTES, DB, MAIN, SERVICE], null, {}],
+        ['cascade', [], [DB], {}],
+      ]);
+      expect(w.snaps[next + 1]?.event.deltas.map((d) => d.file)).toEqual([MAIN, SERVICE]);
+      expect(await w.drift()).toEqual([]);
+    },
+    60_000,
+  );
 
   it('a stop during a drain step waits for nothing; the files left stale stay so until an index rewrites them', async () => {
     const w = await watched(PY, { budget: 0 });

@@ -770,7 +770,8 @@ export function toCodeDelta(
  * extracted file (keeping no `ExtractedFile` after the batch); when a pass ran, held batches become
  * `outcome.batches` when it resolved else an empty map (so the next pass resolves every file), and
  * `deps.recordResolve(outcome, the seq of the batch's last delete-file or replace-file)` records
- * the pass (a mark-stale is neither, so resolution-health says stale while any file is). The held
+ * the pass (a mark-stale is neither; resolution-health says stale while any FILE is stale, since it
+ * reads their status: resolutionHealth's `stalePaths`, round two). The held
  * STALE files (decision 264) forget the batch's deleted, codeless and extracted files and its
  * cascade rewrites, then hold each deferred file with its new origins. The held reads (U7.1.1, a ReadIndex seeded from `IndexRun.reads`, INCOMPLETE when that
  * is absent or undefined) forget each deleted file; when a pass ran, they hold each entry of
@@ -816,9 +817,13 @@ export function toCodeDelta(
  * heldBatches, new Set(), the held tsProject, { index: the held reads, before: new Map() }, {
  * stale: the stale paths, budget: { deadline: start + BUDGET, now: () => (a batch is waiting ?
  * Infinity : deps.now()), atLeast: 1 } })`, so it resolves whole at least one stale file, in path
- * order, and more until its budget or a waiting batch. When it resolved, each stale path of
- * `outcome.cascade`, in order, is rewritten as step 7 rewrites (the same slice check, warning and
- * rescan; a file whose slice mismatches is no longer stale either); then the held batches become
+ * order, and more until its budget or a waiting batch. When it resolved, each path of
+ * `outcome.cascade`, in order, that is in `outcome.dependents` or is stale is rewritten as step 7
+ * rewrites (the same slice check, warning and rescan; a file whose slice mismatches is no longer
+ * stale either, but it is not a rewritten file: it adds no origins and, alone, no event). A
+ * dependent that is not stale is a held file the held batches did not cover: after
+ * a save's failed pass, every held file (INV-28), so the step rewrites what that pass left without
+ * its resolve edges (round two, sprint 89b). Then the held batches become
  * `outcome.batches`, the held reads hold each entry of `outcome.reads` (INCOMPLETE exactly when it
  * is undefined), `deps.recordResolve(outcome, the last rewrite's seq)` when it wrote any, and each
  * rewritten file is no longer stale. Then, when it rewrote any file, with `at = now()`: `batch {

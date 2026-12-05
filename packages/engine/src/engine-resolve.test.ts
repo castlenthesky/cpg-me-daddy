@@ -1619,6 +1619,12 @@ describe('watch: a configuration change re-resolves on the same batch (sprint 87
     batch = await w.fire('changed', 'tsconfig.json');
     expect(await carrierLines(w.memory)).toEqual([carrier('wildcard')]);
     expect(warningsAfter(w.events, batch)).toEqual(['ts config: tsconfig.json: not valid JSON']);
+    // Review A7 (INV-33): the cascade event follows the batch's own at once, then its warnings.
+    expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/a.ts']);
+    expect(w.events[w.events.indexOf(batch) + 2]).toMatchObject({
+      kind: 'warning',
+      message: 'ts config: tsconfig.json: not valid JSON',
+    });
 
     start = w.ops.length;
     await writeFile(join(root, 'tsconfig.json'), new Uint8Array([0x7b, 0xff, 0x7d]));
@@ -1671,6 +1677,8 @@ describe('watch: a configuration change re-resolves on the same batch (sprint 87
       'deleted directory packages/a',
     ]);
     expect(await carrierLines(w.memory)).toEqual([carrier('no-definition', 'src/m.ts')]);
+    // Review B7: the batch's ORIGINS are the configuration path it dropped, not the change's path.
+    expect(cascadeOf(w.events, batch)?.origins).toEqual(['packages/a/package.json']);
   });
 
   it('a batch whose write fails is retried from the same held configuration, so the importer is still rewritten', async () => {

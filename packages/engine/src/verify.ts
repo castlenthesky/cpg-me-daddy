@@ -361,7 +361,10 @@ export type ResolveRecord =
 /**
  * resolution-health (08-verification §3.1, CS-5: a ResolveReport reaches a screen). Pure.
  * `latestCodeSeq` is the highest `FileState.seq` the store reports (-1 when it reports none): its
- * last code-tier write. `asOfSeq` as given.
+ * last code-tier write. `asOfSeq` as given. `stalePaths` (controller decision 264, sprint 89b round
+ * two) are the paths of the FILEs whose status is 'stale' in the graph verify read: `verifyStore`
+ * takes them from `readGraph()`'s payload (FILE nodes with `data.status === 'stale'`, their
+ * `data.path`); absent, none.
  * - No record: `unavailable`, observed 0, expected 0, localisedTo [], detail `no resolve pass has
  *   run on this store`.
  * - A failed record: `fail`, observed 0, expected 0, localisedTo [], detail `the resolve pass
@@ -369,6 +372,10 @@ export type ResolveRecord =
  * - A resolved record: observed `report.degradedBatches`, expected 0, and
  *   - `fail` when `report.degradedBatches > 0` or `summary.backend === 'degraded'` (INV-25;
  *     localisedTo `summary.degradedFiles`), detail BODY;
+ *   - else `stale` when `stalePaths` is not empty (a watch marked those FILEs and its drain has not
+ *     resolved them; a mark-stale is not a code-tier write the record runs through, and later
+ *     writes can outrun it), localisedTo `stalePaths` in code-unit order, detail `<n> file(s)
+ *     stale until the drain resolves them; BODY`, n their count;
  *   - else `stale` when `latestCodeSeq > throughSeq` (the report lags the graph), localisedTo [],
  *     detail `resolve pass through write seq <throughSeq> lags the store's write seq
  *     <latestCodeSeq>; BODY`;
@@ -386,8 +393,10 @@ export function resolutionHealth(
   record: ResolveRecord | undefined,
   latestCodeSeq: number,
   asOfSeq: number,
+  _stalePaths: readonly string[] = [],
 ): CheckResult {
-  // REAL
+  // REAL, but for the stale-FILE rule: SEAT (decision 264, sprint 89b round two). verifyStore does
+  // not pass stalePaths yet.
   const row = (
     state: CheckState,
     observed: number,

@@ -113,7 +113,7 @@ interface Written {
 }
 
 /** A watch over `root` whose memory store records every write and its receipt. */
-async function watching(root: string) {
+async function watching(root: string, budget = 60_000) {
   const backend = fakeBackend();
   const memory = createMemoryStore();
   const writes: Written[] = [];
@@ -135,8 +135,9 @@ async function watching(root: string) {
   controllers.push(controller);
   running.push(
     engine.watch(
-      // Decision 264: a cascade budget no save here reaches, so a save resolves its whole cascade.
-      { config: { root, trailingMs: 5, ceilingMs: 50, cascadeBudgetMs: 60_000 }, session },
+      // Decision 264: by default a cascade budget no save here reaches, so a save resolves its whole
+      // cascade.
+      { config: { root, trailingMs: 5, ceilingMs: 50, cascadeBudgetMs: budget }, session },
       (e) => events.push(e),
       controller.signal,
     ),
@@ -171,7 +172,7 @@ async function watching(root: string) {
     const next = events[events.indexOf(batch) + 1];
     return next?.kind === 'batch' && next.cause === 'cascade' ? next : undefined;
   };
-  return { memory, writes, fire, cascadeAfter, picture: () => picture, outcomes };
+  return { memory, writes, events, fire, cascadeAfter, picture: () => picture, outcomes };
 }
 
 const event = (root: string, kind: RawWatchEvent['kind'], path: string): RawWatchEvent => ({
@@ -213,6 +214,30 @@ async function problemsAfter(
 }
 
 describe('a watched graph equals a fresh index (BMO-147)', () => {
+  it("decision 264, review B8: at a budget of 0 the drain rewrites a.py, and its delta carries the SYMBOL that write's sweep removed", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-orphans-'));
+    roots.push(root);
+    await writeFile(join(root, 'a.py'), 'from b import f\n\n\nf()\n');
+    await writeFile(join(root, 'b.py'), 'def f():\n    pass\n');
+    const w = await watching(root, 0);
+    await rm(join(root, 'b.py'));
+    const deleted = await w.fire(event(root, 'deleted', 'b.py'));
+    expect(deleted.deltas.map((d) => [d.producer, d.file, d.removedSymbolIds ?? []])).toEqual([
+      ['filesystem', 'b.py', []],
+      ['code', 'b.py', ['`b.py`/']],
+    ]);
+    const marked = w.cascadeAfter(deleted);
+    expect([marked?.origins, marked?.deltas]).toEqual([['b.py'], []]);
+    const at = w.events.indexOf(deleted);
+    await until(() => w.events.length > at + 2, 'the drain step');
+    const drain = w.events[at + 2];
+    if (drain?.kind !== 'batch') throw new Error('no drain event');
+    expect([drain.cause, drain.origins]).toEqual(['cascade', ['b.py']]);
+    expect(drain.deltas.map((d) => [d.producer, d.file, d.removedSymbolIds ?? []])).toEqual([
+      ['code', 'a.py', ['`b.py`/f().']],
+    ]);
+  }, 30_000);
+
   it("the controller's steps: delete a definer, rename a file, delete one caller, then the last", async () => {
     const root = await mkdtemp(join(tmpdir(), 'cpg-orphans-'));
     roots.push(root);
