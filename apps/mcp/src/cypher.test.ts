@@ -13,22 +13,31 @@ import type { QueryCypherArgs } from './cypher';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
 
-const COUNT = 'MATCH (f:FILE) RETURN f.status AS status, f.language AS language, count(f) AS n';
+const COUNT =
+  'MATCH (f:FILE) RETURN f.status AS status, f.language AS language, count(f) AS n, sum(coalesce(f.version, 0)) AS versions';
 const SEE =
   'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
 const NEEDS_FALKOR =
   "query_cypher runs Cypher on FalkorDB, and this server's store is memory. Set consumers.store: falkor (with store.falkor host, port and graph) in cpg.config.yaml, run cpg index to fill that graph, and restart the server.";
 
-type CountRow = readonly [unknown, unknown, unknown];
-/** A FILE count read's answer: one row per [status, language, n]; a key whose value is undefined is left out. */
+type CountRow =
+  | readonly [unknown, unknown, unknown]
+  | readonly [unknown, unknown, unknown, unknown];
+/**
+ * A FILE count read's answer: one row per [status, language, n, versions] (versions 0 when the
+ * tuple has three entries); a key whose value is undefined is left out.
+ */
 function counts(rows: readonly CountRow[]): QueryResult {
   return {
-    columns: ['status', 'language', 'n'],
-    rows: rows.map(([status, language, n]) => {
+    columns: ['status', 'language', 'n', 'versions'],
+    rows: rows.map((r) => {
+      const [status, language, n] = r;
+      const versions = r.length > 3 ? r[3] : 0;
       const row: Record<string, unknown> = {};
       if (status !== undefined) row['status'] = status;
       if (language !== undefined) row['language'] = language;
       if (n !== undefined) row['n'] = n;
+      if (versions !== undefined) row['versions'] = versions;
       return row;
     }),
     rowCount: rows.length,
@@ -52,6 +61,8 @@ interface Scripted {
   readonly source: GraphSource;
   readonly calls: { cypher: string; timeoutMs: number; params: unknown }[];
   generation: number;
+  /** The status fields every later status() gives; a test may change them between reads. */
+  over: Partial<SourceStatus>;
 }
 
 function scripted(replies: readonly Reply[], status: Partial<SourceStatus> = {}): Scripted {
@@ -59,6 +70,7 @@ function scripted(replies: readonly Reply[], status: Partial<SourceStatus> = {})
   const s: Scripted = {
     calls: [],
     generation: 1,
+    over: status,
     source: {
       status: () => ({
         state: 'ready',
@@ -70,7 +82,7 @@ function scripted(replies: readonly Reply[], status: Partial<SourceStatus> = {})
         generation: s.generation,
         updatedAt: 1,
         error: null,
-        ...status,
+        ...s.over,
       }),
       read: () => Promise.reject(new Error('read: not used by query_cypher')),
       query: (cypher, timeoutMs, params) => {
@@ -163,6 +175,53 @@ describe('query_cypher: the memory store', () => {
   });
 });
 
+describe('query_cypher: a store not known yet', () => {
+  it('only memory is refused: a null store reads, and no session is graph-unavailable', async () => {
+    const s = scripted([{ value: null }], { store: null, state: 'starting' });
+    expect(await ask(s)).toMatchObject({
+      status: 'starting',
+      error: { code: 'graph-unavailable', message: 'no graph is open yet (state starting)' },
+    });
+    expect(s.calls).toHaveLength(1);
+  });
+});
+
+describe("query_cypher: the first status() is the answer's", () => {
+  it('its state is the status and trust.state, whatever a later status() says', async () => {
+    const s = scripted([
+      {
+        value: CLEAN,
+        during: () => {
+          s.over = { state: 'error', error: 'later' };
+        },
+      },
+      { value: result(['n'], [{ n: 1 }]) },
+      { value: CLEAN },
+    ]);
+    const envelope = await ask(s);
+    expect(envelope).toMatchObject({ status: 'ready', partial: false });
+    expect(trustOf(envelope)).toMatchObject({ state: 'ready', counted: 'before-and-after' });
+  });
+
+  it("graph-unavailable names the first status()'s error, not a later one", async () => {
+    const s = scripted(
+      [
+        {
+          value: null,
+          during: () => {
+            s.over = { state: 'ready', error: null };
+          },
+        },
+      ],
+      { state: 'error', error: 'lost FalkorDB' },
+    );
+    expect(await ask(s)).toMatchObject({
+      status: 'error',
+      error: { code: 'graph-unavailable', message: 'no graph is open: lost FalkorDB' },
+    });
+  });
+});
+
 describe('query_cypher: the three reads', () => {
   it('counts, runs the query unchanged with the default timeout and no params, then counts again', async () => {
     const s = scripted(around(result(['n'], [])));
@@ -223,6 +282,21 @@ describe('query_cypher: a clean answer', () => {
     });
   });
 
+  it('row_count is QueryResult.rowCount, and truncated when more rows were counted than returned', async () => {
+    const answer: QueryResult = { columns: ['n'], rows: [{ n: 1 }], rowCount: 4, elapsedMs: 1 };
+    const envelope = await ask(scripted(around(answer)));
+    expect(envelope).toMatchObject({ truncated: true });
+    expect(resultOf(envelope)).toMatchObject({ row_count: 4, returned: 1 });
+  });
+
+  it('a row is laid out by columns, never by its own key order', async () => {
+    const s = scripted(around(result(['a', 'b', 'c'], [{ c: 3, b: 2, a: 1 }, { b: 'y' }])));
+    expect(rowsOf(await ask(s))).toStrictEqual([
+      [1, 2, 3],
+      [null, 'y', null],
+    ]);
+  });
+
   it('no rows: columns [], rows [], not truncated', async () => {
     const s = scripted(around(result([], [])));
     expect(resultOf(await ask(s))).toMatchObject({
@@ -278,7 +352,7 @@ describe('query_cypher: trust counts', () => {
   });
 
   it.each([
-    ['not-ready only', [['indexing', null, 1]], [['indexing', null, 2]]],
+    ['not-ready only', [['indexing', null, 1]], [['indexing', null, 2]], [2, 0, 0]],
     [
       'stale only',
       [
@@ -286,6 +360,7 @@ describe('query_cypher: trust counts', () => {
         ['indexing', null, 1],
       ],
       [['stale', null, 2]],
+      [2, 2, 0],
     ],
     [
       'error only',
@@ -294,20 +369,88 @@ describe('query_cypher: trust counts', () => {
         ['indexing', null, 1],
       ],
       [['error', null, 2]],
+      [2, 0, 2],
+    ],
+    // The three sums stay equal below; the rows do not (round two, RED review).
+    ['a ready file added', [['ready', 'python', 2]], [['ready', 'python', 3]], [0, 0, 0]],
+    ['a ready file removed', [['ready', 'python', 2, 2]], [['ready', 'python', 1, 1]], [0, 0, 0]],
+    [
+      'a ready file rewritten in place',
+      [['ready', 'python', 3, 5]],
+      [['ready', 'python', 3, 6]],
+      [0, 0, 0],
+    ],
+    [
+      'two files trading statuses',
+      [
+        ['stale', 'python', 1],
+        ['ready', 'typescript', 1],
+      ],
+      [
+        ['ready', 'python', 1],
+        ['stale', 'typescript', 1],
+      ],
+      [1, 1, 0],
+    ],
+    [
+      'a file moving between languages',
+      [['ready', 'python', 1, 1]],
+      [['ready', 'typescript', 1, 1]],
+      [0, 0, 0],
     ],
   ] as const)(
-    'counts that differ before and after (%s): changed-during-query, the after counts, partial',
-    async (_name, before, after) => {
+    'rows that differ before and after (%s): changed-during-query, the after counts, partial',
+    async (_name, before, after, [notReady, stale, error]) => {
       const s = scripted(around(result(['n'], [{ n: 1 }]), counts(before), counts(after)));
       const envelope = await ask(s);
       expect(envelope.partial).toBe(true);
-      expect(trustOf(envelope)).toMatchObject({ counted: 'changed-during-query' });
-      const a = counts(after);
-      expect(trustOf(envelope)).toMatchObject({
-        code_files_not_ready: a.rows.reduce((t, r) => t + Number(r['n']), 0),
+      expect(trustOf(envelope)).toStrictEqual({
+        state: 'ready',
+        generation: 1,
+        counted: 'changed-during-query',
+        code_files_not_ready: notReady,
+        stale_files: stale,
+        error_files: error,
       });
     },
   );
+
+  it('the same rows in another order are not a change', async () => {
+    const rows: CountRow[] = [
+      ['ready', 'python', 3, 7],
+      ['ready', 'typescript', 2, 2],
+      [null, null, 4, 0],
+    ];
+    const s = scripted(around(result(['n'], [{ n: 1 }]), counts(rows), counts(rows.toReversed())));
+    const envelope = await ask(s);
+    expect(envelope.partial).toBe(false);
+    expect(trustOf(envelope)).toMatchObject({ counted: 'before-and-after' });
+  });
+
+  it('rows that normalise alike are alike (a non-string status is null)', async () => {
+    const s = scripted(
+      around(
+        result(['n'], [{ n: 1 }]),
+        counts([[5, 'python', 1, 1]]),
+        counts([[null, 'python', 1, 1]]),
+      ),
+    );
+    expect(trustOf(await ask(s))).toMatchObject({ counted: 'before-and-after' });
+  });
+
+  it('the generation moving during the first count read is seen (it is read just before it)', async () => {
+    const s = scripted([
+      {
+        value: CLEAN,
+        during: () => {
+          s.generation = 2;
+        },
+      },
+      { value: result(['n'], [{ n: 1 }]) },
+      { value: CLEAN },
+    ]);
+    expect(trustOf(await ask(s))).toMatchObject({ generation: 2, counted: 'changed-during-query' });
+  });
 
   it('the generation moving during the query, counts equal: changed, partial, the later generation', async () => {
     const s = scripted([
@@ -361,6 +504,28 @@ describe('query_cypher: trust counts', () => {
       error: { code: 'read-failed', message: 'the FILE count read gave a row without a count' },
     });
     expect(s.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ['a string', '3'],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['missing', undefined],
+    ['null', null],
+  ])('a count row whose versions is %s fails the answer (read-failed)', async (_name, versions) => {
+    const s = scripted(
+      around(result(['n'], [{ n: 1 }]), counts([['ready', 'python', 1, versions]])),
+    );
+    expect(await ask(s)).toMatchObject({
+      result: null,
+      error: { code: 'read-failed', message: 'the FILE count read gave a row without a count' },
+    });
+    expect(s.calls).toHaveLength(1);
+  });
+
+  it('a negative or fractional version sum is still a sum (any finite number)', async () => {
+    const s = scripted(around(result(['n'], [{ n: 1 }]), counts([['ready', 'python', 1, -2.5]])));
+    expect(trustOf(await ask(s))).toMatchObject({ counted: 'before-and-after' });
   });
 
   it('a bad count in the after read fails it too, after all three reads', async () => {
@@ -439,18 +604,34 @@ describe('query_cypher: errors are envelopes, never empty results', () => {
   });
 
   it.each([
-    ['the first count read', 1],
-    ['the second count read', 3],
-  ])('%s rejecting fails the answer the same way', async (_name, at) => {
-    const replies: Reply[] = around(result(['n'], [{ n: 1 }]));
-    replies[at - 1] = { reject: timeout };
-    const s = scripted(replies);
-    expect(await ask(s)).toMatchObject({
-      result: null,
-      error: { code: 'query-timeout', message: timeout.message },
-    });
-    expect(s.calls).toHaveLength(at);
-  });
+    ['the first count read', 1, 'before', timeout, timeout.message],
+    ['the first count read', 1, 'before', rejected, rejected.message],
+    ['the first count read', 1, 'before', unavailable, unavailable.message],
+    ['the first count read', 1, 'before', 'just a string', 'just a string'],
+    ['the second count read', 3, 'after', timeout, timeout.message],
+    ['the second count read', 3, 'after', rejected, rejected.message],
+    ['the second count read', 3, 'after', new Error('boom'), 'boom'],
+  ] as const)(
+    "%s rejecting is read-failed in its own name, never the query's (%#)",
+    async (_name, at, when, error, message) => {
+      const replies: Reply[] = around(result(['n'], [{ n: 1 }]));
+      replies[at - 1] = { reject: error };
+      const s = scripted(replies);
+      expect(await ask(s)).toStrictEqual({
+        status: 'ready',
+        partial: true,
+        stale_nodes: [],
+        truncated: false,
+        cursor: null,
+        result: null,
+        error: {
+          code: 'read-failed',
+          message: `the FILE count read ${when} the query failed: ${message}`,
+        },
+      });
+      expect(s.calls).toHaveLength(at);
+    },
+  );
 });
 
 // tokensOf(row) = ceil(JSON.stringify(row).length / 4); ["x...x"] is n + 4 characters.
@@ -541,6 +722,18 @@ describe('query_cypher: values', () => {
     });
     expect(JSON.stringify(out)).toBe(
       '{"kind":"node","id":"m1","labels":["CPG","METHOD"],"properties":{"file":"a.py","id":"m1","name":"f","range":"1:0-2:0"}}',
+    );
+  });
+
+  it("a node's and an edge's property values are rendered too, at every depth", async () => {
+    const props = { z: Number.NaN, a: { d: 1, c: [Number.POSITIVE_INFINITY] } };
+    const n = await rendered(node(1, ['X'], props));
+    expect(JSON.stringify(n)).toBe(
+      '{"kind":"node","id":null,"labels":["X"],"properties":{"a":{"c":["Infinity"],"d":1},"z":"NaN"}}',
+    );
+    const e = await rendered(edge(2, 'CALLS', 8, 9, props));
+    expect(JSON.stringify(e)).toBe(
+      '{"kind":"edge","type":"CALLS","from":null,"to":null,"falkor_internal_from":8,"falkor_internal_to":9,"properties":{"a":{"c":["Infinity"],"d":1},"z":"NaN"}}',
     );
   });
 
@@ -639,10 +832,12 @@ describe('query_cypher: values', () => {
 
   it('a path: its nodes and edges, ids resolved from its own nodes', async () => {
     const path = {
-      nodes: [node(1, ['CALL'], { id: 'c1' }), node(2, ['SYMBOL'], { fqn: 'pkg.f' })],
       edges: [edge(5, 'CALLS', 1, 2)],
+      nodes: [node(1, ['CALL'], { id: 'c1' }), node(2, ['SYMBOL'], { fqn: 'pkg.f' })],
     };
-    expect(await rendered(path)).toStrictEqual({
+    const out = await rendered(path);
+    expect(Object.keys(out ?? {})).toStrictEqual(['kind', 'nodes', 'edges']);
+    expect(out).toStrictEqual({
       kind: 'path',
       nodes: [
         { kind: 'node', id: 'c1', labels: ['CALL'], properties: {} },
@@ -674,11 +869,46 @@ describe('query_cypher: values', () => {
     ['a path holding a non-node', { nodes: [{ a: 1 }], edges: [] }],
     ['a path holding a non-edge', { nodes: [], edges: [{ a: 1 }] }],
     ['a path with an extra key', { nodes: [], edges: [], length: 0 }],
+    ['an edge whose properties are a list', { ...edge(1, 'CALLS', 1, 2), properties: [] }],
+    ['an edge whose properties are null', { ...edge(1, 'CALLS', 1, 2), properties: null }],
+    ['an edge with an extra key', { ...edge(1, 'CALLS', 1, 2), extra: 1 }],
+    ['a node whose id is no number', { id: null, labels: ['CALL'], properties: {} }],
   ])('%s is a map', async (_name, value) => {
     const out = await rendered(value);
     if (typeof out !== 'object' || out === null) throw new Error('not a map');
     expect(out).not.toHaveProperty('kind');
     expect(Object.keys(out)).toStrictEqual(Object.keys(value).toSorted());
+  });
+
+  it("an object with a node's or an edge's keys but a class prototype is no plain object: its String()", async () => {
+    class Shaped {
+      id = 1;
+      labels = ['CALL'];
+      properties = { id: 'c1' };
+      toString(): string {
+        return 'a shaped instance';
+      }
+    }
+    class EdgeShaped {
+      id = 1;
+      relationshipType = 'CALLS';
+      sourceId = 1;
+      destinationId = 2;
+      properties = {};
+      toString(): string {
+        return 'an edge-shaped instance';
+      }
+    }
+    expect(await rendered(new Shaped())).toBe('a shaped instance');
+    expect(await rendered(new EdgeShaped())).toBe('an edge-shaped instance');
+  });
+
+  it('a node whose properties have a class prototype is no node (properties must be a plain object)', async () => {
+    class Props {
+      id = 'c1';
+    }
+    const out = await rendered({ id: 1, labels: ['CALL'], properties: new Props() });
+    expect(out).not.toHaveProperty('kind');
   });
 
   it("a map literal with exactly a node's keys and types renders as a node (the driver gives both as plain objects)", async () => {

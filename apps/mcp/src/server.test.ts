@@ -1250,8 +1250,8 @@ describe('imports and importers over MCP (part 2b)', () => {
 // Sprint 90j (C-MCP I-32, controller decision 280): query_cypher over MCP.
 const FALKOR_READY: SourceStatus = { ...READY, store: 'falkor' };
 const FILE_COUNTS: QueryResult = {
-  columns: ['status', 'language', 'n'],
-  rows: [{ status: 'ready', language: 'python', n: 2 }],
+  columns: ['status', 'language', 'n', 'versions'],
+  rows: [{ status: 'ready', language: 'python', n: 2, versions: 2 }],
   rowCount: 1,
   elapsedMs: 1,
 };
@@ -1427,6 +1427,15 @@ describe('query_cypher over MCP (sprint 90j)', () => {
       'before and after the query',
       'changed during the query',
       'default 5000, at most 30000',
+      // Round two (RED review): what each error code covers, what the trust count misses, and the
+      // traps a query writer cannot see.
+      'query-rejected',
+      'query-timeout',
+      'its own status property',
+      "the resolver's edges between files are not counted",
+      'filter on status "resolved"',
+      'arrives as an integer',
+      'aliases that start with a letter',
     ]) {
       expect(d).toContain(phrase);
     }
@@ -1437,5 +1446,15 @@ describe('query_cypher over MCP (sprint 90j)', () => {
     expect(QUERY_CYPHER_EXAMPLES).toHaveLength(3);
     for (const e of QUERY_CYPHER_EXAMPLES) expect(d).toContain(`${e.what}: ${e.query}`);
     expect(QUERY_CYPHER_EXAMPLES.map((e) => e.query).join(' ')).not.toContain('DEPENDS_ON');
+  });
+
+  it('an example that walks CALLS or IMPORTS keeps resolved edges only and follows re-exports', () => {
+    const walking = QUERY_CYPHER_EXAMPLES.filter((e) => /\[:(CALLS|IMPORTS)/.test(e.query));
+    expect(walking.map((e) => e.what)).toHaveLength(2);
+    for (const e of walking) {
+      const walks = e.query.match(/\[:(CALLS|IMPORTS)[^\]]*\]/g) ?? [];
+      expect(walks.every((w) => w.includes('{status: "resolved"}'))).toBe(true);
+      expect(e.query).toContain('[:ALIAS_OF*0..');
+    }
   });
 });

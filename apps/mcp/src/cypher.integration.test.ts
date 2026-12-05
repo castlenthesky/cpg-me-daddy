@@ -30,7 +30,12 @@ const available = harnessAvailable();
 
 const RO_REFUSAL = 'graph.RO_QUERY is to be executed only on read-only queries';
 
-/** The fixture's code: two ready files that import from each other, one call, one method's CFG. */
+/**
+ * The fixture's code: two ready files that import from each other (b.py through a re-export SYMBOL),
+ * resolved calls to helper (c3 through a re-export), an ambiguous one (c2), an ambiguous import from
+ * a.py of src/m.py, which imports a.py back, and one method's CFG. The ambiguous edges and the
+ * re-exports are there so the examples show they keep resolved edges and follow ALIAS_OF.
+ */
 const CODE = `
 CREATE (dir:DIRECTORY {path: 'src'})
 CREATE (fa:FILE {path: 'src/a.py', language: 'python', status: 'ready'})
@@ -53,7 +58,22 @@ CREATE (r1)-[:CFG]->(mr)
 CREATE (ia:IMPORT:CPG {id: 'i-a', file: 'src/a.py', range: '1:0-1:20'})
 CREATE (ib:IMPORT:CPG {id: 'i-b', file: 'src/b.py', range: '1:0-1:18'})
 CREATE (ia)-[:IMPORTS {status: 'resolved'}]->(sb)
-CREATE (ib)-[:IMPORTS {status: 'resolved'}]->(sa)
+CREATE (spm:SYMBOL {fqn: 'pkg.main'})
+CREATE (spm)-[:ALIAS_OF]->(sa)
+CREATE (ib)-[:IMPORTS {status: 'resolved'}]->(spm)
+CREATE (sp:SYMBOL {fqn: 'pkg.helper'})
+CREATE (sp)-[:ALIAS_OF]->(sb)
+CREATE (c3:CALL:CPG {id: 'c3', file: 'src/a.py', range: '3:4-3:16', name: 'helper'})
+CREATE (c3)-[:CALLS {status: 'resolved'}]->(sp)
+CREATE (c2:CALL:CPG {id: 'c2', file: 'src/a.py', range: '3:20-3:28', name: 'helper'})
+CREATE (c2)-[:CALLS {status: 'ambiguous'}]->(sb)
+CREATE (tm:TYPE_DECL:CPG {id: 't-m', name: 'T', file: 'src/m.py', range: '1:0-1:10'})
+CREATE (sm:SYMBOL {fqn: 'm.T'})
+CREATE (tm)-[:DEFINES]->(sm)
+CREATE (ia2:IMPORT:CPG {id: 'i-a2', file: 'src/a.py', range: '2:0-2:16'})
+CREATE (ia2)-[:IMPORTS {status: 'ambiguous'}]->(sm)
+CREATE (im:IMPORT:CPG {id: 'i-m', file: 'src/m.py', range: '2:0-2:18'})
+CREATE (im)-[:IMPORTS {status: 'resolved'}]->(sa)
 `;
 /** Files that are not ready: stale, error, unparsed (a language, no status); and one that is no code. */
 const DIRTY = `
@@ -268,7 +288,7 @@ describe.skipIf(!available)(
     });
 
     it('a co-labelled node carries its id, its labels sorted', async () => {
-      const envelope = await ask('MATCH (c:CALL) RETURN c');
+      const envelope = await ask("MATCH (c:CALL {id: 'c1'}) RETURN c");
       expect(rowsOf(envelope)).toStrictEqual([
         [
           {
@@ -292,7 +312,9 @@ describe.skipIf(!available)(
     });
 
     it('an edge with its endpoints in the result: their CPG ids', async () => {
-      const envelope = await ask('MATCH (c:CALL)-[r:CALLS]->(s:SYMBOL) RETURN c.id AS c, r, s');
+      const envelope = await ask(
+        "MATCH (c:CALL {id: 'c1'})-[r:CALLS]->(s:SYMBOL) RETURN c.id AS c, r, s",
+      );
       expect(rowsOf(envelope)[0]?.[1]).toStrictEqual({
         kind: 'edge',
         type: 'CALLS',
@@ -305,7 +327,7 @@ describe.skipIf(!available)(
     });
 
     it("an edge alone: from and to null, FalkorDB's internal ids beside them", async () => {
-      const envelope = await ask('MATCH (:CALL)-[r:CALLS]->(:SYMBOL) RETURN r');
+      const envelope = await ask("MATCH (:CALL {id: 'c1'})-[r:CALLS]->(:SYMBOL) RETURN r");
       const e = rowsOf(envelope)[0]?.[0];
       expect(e).toMatchObject({ kind: 'edge', type: 'CALLS', from: null, to: null });
       expect(isRecord(e) && typeof e['falkor_internal_from']).toBe('number');
@@ -334,48 +356,106 @@ describe.skipIf(!available)(
     describe('the description examples, each with a non-empty answer', () => {
       const [calls, cfg, cycle] = QUERY_CYPHER_EXAMPLES;
 
-      it('the call sites of methods named helper, as one path: CALL -CALLS-> SYMBOL <-DEFINES- METHOD', async () => {
+      it('the resolved call sites of helper, c1 directly and c3 through pkg.helper, never the ambiguous c2', async () => {
         if (calls === undefined) throw new Error('no example');
         const envelope = await ask(calls.query, { params: calls.params });
-        expect(resultOf(envelope)).toMatchObject({ columns: ['p'], row_count: 1 });
-        expect(rowsOf(envelope)[0]?.[0]).toStrictEqual({
-          kind: 'path',
-          nodes: [
+        expect(resultOf(envelope)).toMatchObject({ columns: ['p'], row_count: 2 });
+        const helperNode = {
+          kind: 'node',
+          id: 'm-helper',
+          labels: ['CPG', 'METHOD'],
+          properties: { file: 'src/b.py', id: 'm-helper', name: 'helper', range: '1:0-2:0' },
+        };
+        const bHelper = {
+          kind: 'node',
+          id: 'b.helper',
+          labels: ['SYMBOL'],
+          properties: { fqn: 'b.helper' },
+        };
+        const defines = {
+          kind: 'edge',
+          type: 'DEFINES',
+          from: 'm-helper',
+          to: 'b.helper',
+          falkor_internal_from: null,
+          falkor_internal_to: null,
+          properties: {},
+        };
+        const rows = rowsOf(envelope);
+        expect(rows).toStrictEqual([
+          [
             {
-              kind: 'node',
-              id: 'c1',
-              labels: ['CALL', 'CPG'],
-              properties: { file: 'src/a.py', id: 'c1', name: 'helper', range: '2:4-2:12' },
-            },
-            { kind: 'node', id: 'b.helper', labels: ['SYMBOL'], properties: { fqn: 'b.helper' } },
-            {
-              kind: 'node',
-              id: 'm-helper',
-              labels: ['CPG', 'METHOD'],
-              properties: { file: 'src/b.py', id: 'm-helper', name: 'helper', range: '1:0-2:0' },
+              kind: 'path',
+              nodes: [
+                {
+                  kind: 'node',
+                  id: 'c1',
+                  labels: ['CALL', 'CPG'],
+                  properties: { file: 'src/a.py', id: 'c1', name: 'helper', range: '2:4-2:12' },
+                },
+                bHelper,
+                helperNode,
+              ],
+              edges: [
+                {
+                  kind: 'edge',
+                  type: 'CALLS',
+                  from: 'c1',
+                  to: 'b.helper',
+                  falkor_internal_from: null,
+                  falkor_internal_to: null,
+                  properties: { status: 'resolved' },
+                },
+                defines,
+              ],
             },
           ],
-          edges: [
+          [
             {
-              kind: 'edge',
-              type: 'CALLS',
-              from: 'c1',
-              to: 'b.helper',
-              falkor_internal_from: null,
-              falkor_internal_to: null,
-              properties: { status: 'resolved' },
-            },
-            {
-              kind: 'edge',
-              type: 'DEFINES',
-              from: 'm-helper',
-              to: 'b.helper',
-              falkor_internal_from: null,
-              falkor_internal_to: null,
-              properties: {},
+              kind: 'path',
+              nodes: [
+                {
+                  kind: 'node',
+                  id: 'c3',
+                  labels: ['CALL', 'CPG'],
+                  properties: { file: 'src/a.py', id: 'c3', name: 'helper', range: '3:4-3:16' },
+                },
+                {
+                  kind: 'node',
+                  id: 'pkg.helper',
+                  labels: ['SYMBOL'],
+                  properties: { fqn: 'pkg.helper' },
+                },
+                bHelper,
+                helperNode,
+              ],
+              edges: [
+                {
+                  kind: 'edge',
+                  type: 'CALLS',
+                  from: 'c3',
+                  to: 'pkg.helper',
+                  falkor_internal_from: null,
+                  falkor_internal_to: null,
+                  properties: { status: 'resolved' },
+                },
+                {
+                  kind: 'edge',
+                  type: 'ALIAS_OF',
+                  from: 'pkg.helper',
+                  to: 'b.helper',
+                  falkor_internal_from: null,
+                  falkor_internal_to: null,
+                  properties: {},
+                },
+                defines,
+              ],
             },
           ],
-        });
+        ]);
+        expect(JSON.stringify(Array.isArray(rows) ? rows[0] : null)).toMatch(
+          /^\[\{"kind":"path","nodes":/,
+        );
       });
 
       it("main's control flow from its entry: the statement, the return, the method return, by id", async () => {
@@ -391,7 +471,7 @@ describe.skipIf(!available)(
         });
       });
 
-      it('src/a.py and src/b.py import from each other', async () => {
+      it('src/a.py and src/b.py import from each other (b.py through pkg.main); src/m.py only by an ambiguous edge, so not', async () => {
         if (cycle === undefined) throw new Error('no example');
         const envelope = await ask(cycle.query, { params: cycle.params });
         expect(resultOf(envelope)).toMatchObject({
