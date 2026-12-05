@@ -1229,3 +1229,113 @@ describe('applyResolutions: the resolution carrier, round two (review 1-3)', () 
     expect(edges.filter((x) => x.type === 'CALLS').map((x) => x.from.key)).toEqual([fCall(4)]);
   });
 });
+
+// ── L3c (controller decision 270; C-RESOLVE INV-28, C-EXTRACT I26): the extractor's carrier on an
+// IMPORT (bound_names, bound_imports: entry k for site #k) and the three arrays applyResolutions
+// writes for it have one length and one site order, entry k for site #k. The extractor's sites
+// strictly increase in position with k (I26), so the arrays' source order is that order. Twelve
+// sites over two rows, handed to the set out of order: #10 and #11 sort before #2 as text, and the
+// second row's columns are smaller than the first's, so only (row, column) order matches k. ──
+
+const N_PY = wsPath('n.py');
+const N_IMPORT = 'file:n.py:IMPORT:$root:0';
+const N_F = '`n.py`/f().';
+const N_LOCALS = ['q0', 'b1', 'z2', 'k3', 'j4', 'h5', 'g6', 'e7', 'd8', 'p9', 'a10', 'c11'];
+const N_IMPORTED = ['Q', 'B', '', 'K', 'J', 'H', 'G', 'E', 'D', 'P', 'A', 'C'];
+const nSite = (k: number): RefSite => ({
+  id: `${N_IMPORT}#${String(k)}`,
+  nodeId: N_IMPORT,
+  filePath: N_PY,
+  kind: 'import',
+  scope: '$root',
+  position: k < 8 ? { row: 0, column: 20 + 6 * k } : { row: 1, column: 4 + 6 * (k - 8) },
+  nameParts: [N_LOCALS[k] ?? ''],
+  importBinding: {
+    module: 'm',
+    relativeDepth: 0,
+    ...(N_IMPORTED[k] === '' ? {} : { imported: N_IMPORTED[k] }),
+    local: N_LOCALS[k] ?? '',
+  },
+});
+const n = extracted(N_PY, {
+  nodes: [
+    node('IMPORT', N_IMPORT, N_PY, [0, 0, 1, 30], {
+      source_text: 'm',
+      imported_names: N_IMPORTED.filter((name) => name !== ''),
+      bound_names: N_LOCALS,
+      bound_imports: N_IMPORTED,
+    }),
+  ],
+  symbols: ['`n.py`/', N_F],
+  refSites: [11, 3, 0, 10, 7, 2, 9, 5, 1, 8, 6, 4].map(nSite),
+});
+const N_BATCH = batchOf(
+  'n.py',
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((k) =>
+    r(
+      `${N_IMPORT}#${String(k)}`,
+      'p',
+      k === 1
+        ? unresolvedWith('name-not-exported')
+        : k === 2
+          ? unresolvedWith('module-binding')
+          : k === 10
+            ? unresolvedWith('module-not-found')
+            : k === 11
+              ? unresolvedWith('wildcard')
+              : { status: 'resolved', target: { fqn: N_F }, confidence: 0.6 },
+    ),
+  ),
+  false,
+);
+
+describe('applyResolutions: the carrier and the arrays share one site order (INV-28, decision 270)', () => {
+  it('entry k of every array is site #k, the site whose name is bound_names[k]', () => {
+    const { nodeProperties } = applyResolutions(seal(n), [N_BATCH]);
+    const props = nodeProperties.get(N_IMPORT) ?? {};
+    const status = props['resolution_status'];
+    const reason = props['resolution_reason'];
+    const module = props['target_module'];
+    expect(
+      [status, reason, module].map((list) => (Array.isArray(list) ? list.length : -1)),
+    ).toEqual([N_LOCALS.length, N_LOCALS.length, N_LOCALS.length]);
+    expect(
+      N_LOCALS.map((name, k) => [
+        name,
+        Array.isArray(status) ? status[k] : undefined,
+        Array.isArray(reason) ? reason[k] : undefined,
+      ]),
+    ).toStrictEqual([
+      ['q0', '', ''],
+      ['b1', 'unresolved', 'name-not-exported'],
+      ['z2', 'unresolved', 'module-binding'],
+      ['k3', '', ''],
+      ['j4', '', ''],
+      ['h5', '', ''],
+      ['g6', '', ''],
+      ['e7', '', ''],
+      ['d8', '', ''],
+      ['p9', '', ''],
+      ['a10', 'unresolved', 'module-not-found'],
+      ['c11', 'unresolved', 'wildcard'],
+    ]);
+  });
+
+  it('the set holds the sites in id order, which is not k order: the test is not vacuous', () => {
+    const order = seal(n).refSites.map((s) => s.id.slice(N_IMPORT.length));
+    expect(order).toEqual([
+      '#0',
+      '#1',
+      '#10',
+      '#11',
+      '#2',
+      '#3',
+      '#4',
+      '#5',
+      '#6',
+      '#7',
+      '#8',
+      '#9',
+    ]);
+  });
+});

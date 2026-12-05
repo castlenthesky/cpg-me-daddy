@@ -34,15 +34,17 @@
 
 [structural]
 MODULE file:forms.ts:MODULE:$root name=forms range=1:0-20:0
-IMPORT file:forms.ts:IMPORT:$root:0 source_text=./config imported_names=[Config] alias=null is_type_only=true range=1:0-1:39
-IMPORT file:forms.ts:IMPORT:$root:1 source_text=./store imported_names=[load,save] alias=null is_type_only=false range=2:0-2:48
-IMPORT file:forms.ts:IMPORT:$root:2 source_text=node:path imported_names=[] alias=path is_type_only=false range=3:0-3:34
-IMPORT file:forms.ts:IMPORT:$root:3 source_text=reflect-metadata imported_names=[] alias=null is_type_only=false range=4:0-4:26
-IMPORT file:forms.ts:IMPORT:$root:4 source_text=legacy-lib imported_names=[] alias=null is_type_only=false range=5:0-5:38
-IMPORT file:forms.ts:IMPORT:$root:5 source_text=./widget imported_names=[Widget,Props] alias=null is_type_only=false range=6:0-6:46
-IMPORT file:forms.ts:IMPORT:$root:6 source_text=./helpers imported_names=[*] alias=null is_type_only=false range=7:0-7:26
-IMPORT file:forms.ts:IMPORT:$root:7 source_text=./utils imported_names=[] alias=utils is_type_only=false range=8:0-8:33
-IMPORT file:forms.ts:IMPORT:$root:8 source_text=./theme imported_names=[Theme] alias=null is_type_only=true range=9:0-9:37
+# Decision 270: bound_imports=[] on the whole-module bindings ($root:2, 4 and 7) is [''], one entry
+# with the empty marker (the list text writes '' as nothing); on the side-effect $root:3 it is [].
+IMPORT file:forms.ts:IMPORT:$root:0 source_text=./config imported_names=[Config] bound_names=[Config] bound_imports=[Config] alias=null is_type_only=true range=1:0-1:39
+IMPORT file:forms.ts:IMPORT:$root:1 source_text=./store imported_names=[load,save] bound_names=[load,persist] bound_imports=[load,save] alias=null is_type_only=false range=2:0-2:48
+IMPORT file:forms.ts:IMPORT:$root:2 source_text=node:path imported_names=[] bound_names=[path] bound_imports=[] alias=path is_type_only=false range=3:0-3:34
+IMPORT file:forms.ts:IMPORT:$root:3 source_text=reflect-metadata imported_names=[] bound_names=[] bound_imports=[] alias=null is_type_only=false range=4:0-4:26
+IMPORT file:forms.ts:IMPORT:$root:4 source_text=legacy-lib imported_names=[] bound_names=[legacy] bound_imports=[] alias=null is_type_only=false range=5:0-5:38
+IMPORT file:forms.ts:IMPORT:$root:5 source_text=./widget imported_names=[Widget,Props] bound_names=[Widget,Props] bound_imports=[Widget,Props] alias=null is_type_only=false range=6:0-6:46
+IMPORT file:forms.ts:IMPORT:$root:6 source_text=./helpers imported_names=[*] bound_names=[*] bound_imports=[*] alias=null is_type_only=false range=7:0-7:26
+IMPORT file:forms.ts:IMPORT:$root:7 source_text=./utils imported_names=[] bound_names=[utils] bound_imports=[] alias=utils is_type_only=false range=8:0-8:33
+IMPORT file:forms.ts:IMPORT:$root:8 source_text=./theme imported_names=[Theme] bound_names=[Theme] bound_imports=[Theme] alias=null is_type_only=true range=9:0-9:37
 METHOD file:forms.ts:METHOD:run name=run kind=function params_count=1 exported=true async=false range=16:0-19:1 name_range=16:16-16:19
 PARAM file:forms.ts:PARAM:run.config name=config ordinal=0 type_text=Config range=16:20-16:34
 CALL file:forms.ts:CALL:run:0 callee_name=persist receiver_text=null args_count=1 kind=call status=ready range=17:2-17:23
@@ -66,9 +68,9 @@ REACHING_DEF file:forms.ts:PARAM:run.config -> file:forms.ts:CALL:run:1 variable
 SOURCE_FILE file:forms.ts:MODULE:$root -> file:forms.ts
 
 MODULE file:view.tsx:MODULE:$root name=view range=1:0-9:0
-IMPORT file:view.tsx:IMPORT:$root:0 source_text=react imported_names=[default,useState] alias=null is_type_only=false range=1:0-1:40
-IMPORT file:view.tsx:IMPORT:$root:1 source_text=../api/types imported_names=[Item] alias=null is_type_only=true range=2:0-2:41
-IMPORT file:view.tsx:IMPORT:$root:2 source_text=./button imported_names=[default] alias=Button is_type_only=false range=3:0-3:45
+IMPORT file:view.tsx:IMPORT:$root:0 source_text=react imported_names=[default,useState] bound_names=[React,useState] bound_imports=[default,useState] alias=null is_type_only=false range=1:0-1:40
+IMPORT file:view.tsx:IMPORT:$root:1 source_text=../api/types imported_names=[Item] bound_names=[Item] bound_imports=[Item] alias=null is_type_only=true range=2:0-2:41
+IMPORT file:view.tsx:IMPORT:$root:2 source_text=./button imported_names=[default] bound_names=[Button] bound_imports=[default] alias=Button is_type_only=false range=3:0-3:45
 METHOD file:view.tsx:METHOD:ItemList name=ItemList kind=function params_count=1 exported=true async=false range=5:0-8:1 name_range=5:16-5:24
 PARAM file:view.tsx:PARAM:ItemList.items name=items ordinal=0 type_text=Item[] range=5:25-5:38
 CALL file:view.tsx:CALL:ItemList:0 callee_name=useState receiver_text=null args_count=1 kind=call status=ready range=6:26-6:41

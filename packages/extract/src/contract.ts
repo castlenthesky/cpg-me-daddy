@@ -146,7 +146,11 @@ export type ResolutionReason =
 
 /** One place that points at a definition: a call site, a receiver, or one bound name of an import. */
 export interface RefSite {
-  /** Unique per BOUND NAME: one IMPORT fans out to one site per name. */
+  /**
+   * Unique per BOUND NAME: one IMPORT fans out to one site per name, `<IMPORT id>#k` in source order;
+   * entry k of the IMPORT's bound_names and bound_imports is that site's (controller decision 270,
+   * I26).
+   */
   readonly id: string;
   /** The CALL or IMPORT node it came from; several sites may share one. */
   readonly nodeId: string;

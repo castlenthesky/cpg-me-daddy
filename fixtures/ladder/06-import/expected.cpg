@@ -14,7 +14,7 @@ HAS_ENTRY dir:. -> file:util.py
 
 [structural]
 MODULE file:main.py:MODULE:$root name=main range=1:0-6:0
-IMPORT file:main.py:IMPORT:$root:0 source_text=util imported_names=[helper] is_type_only=false range=1:0-1:23
+IMPORT file:main.py:IMPORT:$root:0 source_text=util imported_names=[helper] bound_names=[helper] bound_imports=[helper] is_type_only=false range=1:0-1:23
 METHOD file:main.py:METHOD:main name=main kind=function params_count=0 range=4:0-5:12
 CALL file:main.py:CALL:main:0 callee_name=helper args_count=0 kind=call range=5:4-5:12
 MODULE file:util.py:MODULE:$root name=util range=1:0-3:0

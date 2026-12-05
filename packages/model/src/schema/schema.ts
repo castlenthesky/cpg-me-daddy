@@ -45,9 +45,11 @@ export const CPG_SCHEMA = {
    * and, on mismatch, drops and re-indexes (GE-FR18, GE-UC1).
    * Version 5 (controller decision 220) admits the statement tier. Version 6 (L2c, controller
    * decision 242) writes it and drops DOMINATE and POST_DOMINATE, computed from the stored CFG and
-   * never stored (owner decision 229a).
+   * never stored (owner decision 229a). Version 7 (L3) writes CDG. Version 8 (L3c, controller
+   * decision 270): every IMPORT carries bound_names and bound_imports, so a graph written at 7 is
+   * rebuilt rather than mixing IMPORTs with and without them.
    */
-  version: 7,
+  version: 8,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,
