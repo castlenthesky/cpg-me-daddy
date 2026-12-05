@@ -946,3 +946,113 @@ describe('callers_of: gaps sabotage found', () => {
     expect(first.truncated).toBe(true);
   });
 });
+
+// Sprint 90e (controller decision 266; C-MCP I-6, I-27): over a graph holding a code FILE that is not
+// ready, what that FILE would hold is missing, so the answer is partial and says why: the count and a
+// pointer, never a path. An error FILE holds no code (C-STORE INV-26).
+const SEE =
+  'graph_status lists the error FILEs (error_files) and counts every not-ready code FILE (counts.not_ready_files)';
+
+const codeFile = (path: string, data: Record<string, unknown>) => ({
+  id: `file:${path}`,
+  type: 'FILE',
+  data: { path, language: 'python', revision_id: 'R', version: 1, ...data },
+});
+
+/**
+ * lib.py (ready) declares run; app.py (ready) calls it from main. svc.py, which on disk declares
+ * serve and calls run from it, is the FILE `svc`; the graph holds neither serve nor its call.
+ * README.md is no code FILE (no language).
+ */
+function withSvc(svc: Record<string, unknown>, ...more: Array<ReturnType<typeof codeFile>>) {
+  const payload: GraphPayload = {
+    seq: -1,
+    nodes: [
+      codeFile('lib.py', { status: 'ready' }),
+      codeFile('app.py', { status: 'ready' }),
+      codeFile('svc.py', svc),
+      ...more,
+      { id: 'file:README.md', type: 'FILE', data: { path: 'README.md', revision_id: 'R' } },
+      method('f:run', 'run', 'lib.py', '1:0-2:0'),
+      method('f:main', 'main', 'app.py', '1:0-5:0'),
+      symbol('S:run', '`lib.py`/run().'),
+      call('c:main', 'app.py', '2:4-2:9', 'run'),
+    ],
+    edges: [
+      edge('f:run', 'DEFINES', 'S:run'),
+      edge('c:main', 'IN_SCOPE', 'f:main'),
+      edge('c:main', 'CALLS', 'S:run', resolved),
+    ],
+  };
+  return fixed(payload).source;
+}
+
+const SVC_ERROR = { status: 'error', error_reason: 'internal: boom' };
+const SERVE = '`svc.py`/serve().';
+
+describe('callers_of: code FILEs that are not ready (sprint 90e)', () => {
+  it('misses the caller an error FILE would hold, and is partial with not_ready', async () => {
+    const env = await callersOf(withSvc(SVC_ERROR), { target: 'f:run' });
+    // serve's call in svc.py is absent: main's alone.
+    expect(idsOf(env)).toStrictEqual(['c:main']);
+    expect(resultOf(env)).toMatchObject({ total: 1, attributed: 1 });
+    expect(env.status).toBe('ready');
+    expect(env.stale_nodes).toStrictEqual([]);
+    expect(env.partial).toBe(true);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+    expect(JSON.stringify(env)).not.toContain('svc.py');
+  });
+
+  it('stays whole on a graph whose code FILEs are all ready', async () => {
+    const env = await callersOf(withSvc({ status: 'ready' }), { target: 'f:run' });
+    expect(idsOf(env)).toStrictEqual(['c:main']);
+    expect(env.partial).toBe(false);
+    expect('not_ready' in env).toBe(false);
+  });
+
+  it('is partial with not_ready for a target the graph holds nothing for', async () => {
+    const env = await callersOf(withSvc(SVC_ERROR), { target: SERVE });
+    expect(resultOf(env)).toStrictEqual({
+      target: null,
+      total: 0,
+      attributed: 0,
+      offset: 0,
+      rows: [],
+    });
+    expect(env.partial).toBe(true);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+  });
+
+  it('counts every not-ready code FILE', async () => {
+    const env = await callersOf(withSvc(SVC_ERROR, codeFile('busy.py', { status: 'stale' })), {
+      target: 'f:run',
+    });
+    expect(env.not_ready).toStrictEqual({ code_files: 2, see: SEE });
+  });
+});
+
+describe('callees_of: code FILEs that are not ready (sprint 90e)', () => {
+  it('misses a target an error FILE would declare, and is partial with not_ready', async () => {
+    const env = await calleesOf(withSvc(SVC_ERROR), { target: SERVE });
+    expect(resultOf(env)).toStrictEqual({ target: null, total: 0, offset: 0, rows: [] });
+    expect(env.status).toBe('ready');
+    expect(env.partial).toBe(true);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+    expect(JSON.stringify(env)).not.toContain('"svc.py"');
+  });
+
+  it('stays whole when the same FILE is ready: the target is simply not declared', async () => {
+    const env = await calleesOf(withSvc({ status: 'ready' }), { target: SERVE });
+    expect(resultOf(env)).toStrictEqual({ target: null, total: 0, offset: 0, rows: [] });
+    expect(env.partial).toBe(false);
+    expect('not_ready' in env).toBe(false);
+  });
+
+  it('is partial for a target in a ready file too: the graph is read whole', async () => {
+    const env = await calleesOf(withSvc({}), { target: 'f:main' });
+    expect(idsOf(env)).toStrictEqual(['c:main']);
+    // svc.py has a language and no status: unparsed, not ready.
+    expect(env.partial).toBe(true);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+  });
+});

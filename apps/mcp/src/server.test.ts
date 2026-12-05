@@ -771,3 +771,25 @@ describe('callers_of, callees_of and cpg://schema over MCP (part 1c)', () => {
     expect(touched).toBe(0);
   });
 });
+
+// Sprint 90e (controller decisions 265, 266): each tool description says what an agent meets.
+const described = (name: string): string => String(TOOLS.find((t) => t.name === name)?.description);
+
+describe('the not-ready wording in the descriptions (sprint 90e)', () => {
+  it('ends find_symbol, callers_of and callees_of with one same not_ready sentence', () => {
+    const ends = ['find_symbol', 'callers_of', 'callees_of'].map((name) => {
+      const text = described(name);
+      return text.slice(text.indexOf(' When the graph holds code files that are not ready'));
+    });
+    expect(ends[0]).toContain('partial is true and not_ready gives how many');
+    expect(ends[0]).toContain('graph_status');
+    expect(new Set(ends).size).toBe(1);
+  });
+
+  it('names error_files and not_ready_files in graph_status, error_reason in file_outline', () => {
+    expect(described('graph_status')).toContain('error_files');
+    expect(described('graph_status')).toContain('not_ready_files');
+    expect(described('file_outline')).toContain('error_reason');
+    expect(described('file_outline')).toContain('partial');
+  });
+});

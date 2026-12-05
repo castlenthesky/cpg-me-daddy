@@ -642,3 +642,90 @@ describe('findSymbol: one index per payload (I-17)', () => {
     expect(reads).toBe(afterFirst);
   });
 });
+
+// Sprint 90e (controller decision 266; C-MCP I-6, I-27): over a graph holding a code FILE that is not
+// ready, a match that FILE would declare is missing, so the answer is partial and says why: the count
+// and a pointer, never a path. An error FILE holds no code (C-STORE INV-26).
+const SEE =
+  'graph_status lists the error FILEs (error_files) and counts every not-ready code FILE (counts.not_ready_files)';
+const BROKEN = 'src/broken.py';
+
+/** A python FILE with `data` (status and error_reason as given), at revision rev:<path>. */
+function codeFile(path: string, data: Record<string, unknown>): GraphNode {
+  return {
+    id: `file:${path}`,
+    type: 'FILE',
+    data: { path, language: 'python', revision_id: `rev:${path}`, version: 1, ...data },
+  };
+}
+
+/**
+ * src/a.py (ready) declares helper and helper_two. src/broken.py, which on disk declares a helper
+ * too, is the FILE `broken`, holding no declaration. README.md is no code FILE (no language).
+ */
+function withBroken(broken: GraphNode, ...more: GraphNode[]): GraphPayload {
+  return {
+    seq: -1,
+    nodes: [
+      codeFile(A, { status: 'ready' }),
+      broken,
+      ...more,
+      { id: 'file:README.md', type: 'FILE', data: { path: 'README.md', revision_id: 'rev:md' } },
+      decl('a:helper', 'METHOD', 'helper', A, '1:0-2:0'),
+      decl('a:helper2', 'METHOD', 'helper_two', A, '3:0-4:0'),
+    ],
+    edges: [],
+  };
+}
+
+const ERROR_BROKEN = codeFile(BROKEN, { status: 'error', error_reason: 'no-tree: no tree' });
+
+describe('findSymbol: code FILEs that are not ready (sprint 90e)', () => {
+  it('misses the match an error FILE would hold, and is partial with not_ready', async () => {
+    const env = await findSymbol(fixed(withBroken(ERROR_BROKEN)), { query: 'helper' });
+    // broken.py's helper is absent: only a.py's two rows.
+    expect(idsOf(env)).toStrictEqual(['a:helper', 'a:helper2']);
+    expect(env.status).toBe('ready');
+    expect(env.stale_nodes).toStrictEqual([]);
+    expect(env.partial).toBe(true);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+    expect(JSON.stringify(env)).not.toContain('broken');
+  });
+
+  it('is partial with not_ready when nothing matches at all', async () => {
+    const env = await findSymbol(fixed(withBroken(ERROR_BROKEN)), { query: 'only_in_broken' });
+    expect(env.result).toStrictEqual({ query: 'only_in_broken', total: 0, offset: 0, rows: [] });
+    expect(env.partial).toBe(true);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+  });
+
+  it('stays whole on a graph whose code FILEs are all ready', async () => {
+    const env = await findSymbol(fixed(withBroken(codeFile(BROKEN, { status: 'ready' }))), {
+      query: 'helper',
+    });
+    expect(idsOf(env)).toStrictEqual(['a:helper', 'a:helper2']);
+    expect(env.partial).toBe(false);
+    expect('not_ready' in env).toBe(false);
+  });
+
+  it('counts every not-ready code FILE, unparsed and indexing too, whatever the path filter', async () => {
+    const payload = withBroken(
+      ERROR_BROKEN,
+      codeFile('src/raw.py', {}),
+      codeFile('lib/busy.py', { status: 'indexing' }),
+    );
+    const env = await findSymbol(fixed(payload), { query: 'helper', path: 'src/a.py' });
+    expect(idsOf(env)).toStrictEqual(['a:helper', 'a:helper2']);
+    expect(env.not_ready).toStrictEqual({ code_files: 3, see: SEE });
+  });
+
+  it('keeps not_ready on a page that continues, and adds none to a refusal', async () => {
+    const source = fixed(withBroken(ERROR_BROKEN));
+    const first = await findSymbol(source, { query: 'helper', limit: 1 });
+    expect(first.truncated).toBe(true);
+    expect(first.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+    const refused = await findSymbol(source, { query: 'other', cursor: String(first.cursor) });
+    expect(refused.error?.code).toBe('cursor-invalid');
+    expect('not_ready' in refused).toBe(false);
+  });
+});
