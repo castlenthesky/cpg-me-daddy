@@ -860,6 +860,10 @@ describe('query_cypher: values', () => {
   it.each([
     ['a node with a string id', { id: '7', labels: ['CALL'], properties: { id: 'c' } }],
     ['a node with an extra key', { id: 7, labels: ['CALL'], properties: {}, extra: 1 }],
+    // Sabotage follow-up (sprint 90j): an extra key sorting after the shape's own keys.
+    ['a node with an extra key sorting last', { id: 7, labels: ['CALL'], properties: {}, zzz: 1 }],
+    ['an edge with an extra key sorting last', { ...edge(1, 'CALLS', 1, 2), zzz: 1 }],
+    ['a path with an extra key sorting last', { nodes: [], edges: [], zzz: 0 }],
     ['a node with a label that is no string', { id: 7, labels: [3], properties: {} }],
     ['a node whose properties are a list', { id: 7, labels: ['CALL'], properties: [] }],
     ['a node whose properties are null', { id: 7, labels: ['CALL'], properties: null }],
