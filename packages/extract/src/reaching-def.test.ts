@@ -501,6 +501,14 @@ describe('decision 287: module and class bodies, a name a comprehension or lambd
       'MEMBER:X -> CALL g X',
     ]);
   });
+
+  // Post-implementation gap (sabotage B10): a lambda directly in a class body takes Pass B's detached
+  // path; its parameter X hides the module X from k (CPython symtable: X is the lambda's parameter and a
+  // global in the class body, so h(X) reads the module X).
+  it('a class body: a lambda parameter hides the module X from its call; the class-level use keeps it', async () => {
+    const file = await extractOk(lines('X = 1', 'class C:', '    f = lambda X: k(X)', '    h(X)'));
+    expect(reaching(file)).toEqual(['MEMBER:X -> CALL h X']);
+  });
 });
 
 // Decision 286 (C5): a CALL whose only argument is a generator expression has args_count 1, as
