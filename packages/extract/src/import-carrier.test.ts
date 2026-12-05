@@ -135,6 +135,10 @@ const PYTHON: Row[] = [
   ['from . import x', ['x'], ['x'], ['x']],
   ['from ..p import (y as z)', ['z'], ['y'], ['y']],
   ['from __future__ import annotations', ['annotations'], ['annotations'], ['annotations']],
+  // Round two (review): a repeated name is one entry per site, never merged.
+  ['from m import a as x, b as x', ['x', 'x'], ['a', 'b'], ['a', 'b']],
+  ['from m import a as x, a as y', ['x', 'y'], ['a', 'a'], ['a', 'a']],
+  ['import a, a', ['a', 'a'], ['', ''], []],
   // Twelve names over three lines: #10 and #11 sort before #2 as text, the locals are not in sorted
   // order, and a later name sits at a smaller column on the next line, so only (row, column) order
   // and k agree.
@@ -160,6 +164,9 @@ const TYPESCRIPT: Row[] = [
   // No `as`, so no alias: only bound_names holds x.
   ["import x = require('m');", ['x'], [''], []],
   ["import type { T as U } from 'm';", ['U'], ['T'], ['T']],
+  // Round two (review): a repeated name is one entry per site, never merged.
+  ["import { a, a as b } from 'm';", ['a', 'b'], ['a', 'a'], ['a', 'a']],
+  ["import { a as x, b as x } from 'm';", ['x', 'x'], ['a', 'b'], ['a', 'b']],
   ["import { 'a-b' as c } from 'm';", ['c'], ['a-b'], ['a-b']],
   // The forms that bind nothing: no site, so both lists are empty, and still written.
   ["import 'm';", [], [], []],
@@ -196,6 +203,24 @@ describe('IMPORT.bound_names and bound_imports (decision 270): TypeScript', () =
       { imported_names: importedNames, bound_names: names, bound_imports: imports },
     ]);
     expect(alignmentProblems(file)).toEqual([]);
+  });
+});
+
+// Round two (review): the order with an alias, which no toStrictEqual sees: the two lists come right
+// after imported_names, so before alias.
+describe('the property order on an IMPORT with an alias (decision 270)', () => {
+  it('TypeScript `import * as ns`: source_text, imported_names, bound_names, bound_imports, alias, ...', async () => {
+    const file = await extract("import * as ns from 'm';\n", 'main.ts');
+    const node = file.nodes.find((n) => n.label === 'IMPORT');
+    expect(Object.keys(node?.properties ?? {})).toEqual([
+      'source_text',
+      'imported_names',
+      'bound_names',
+      'bound_imports',
+      'alias',
+      'is_type_only',
+      'status',
+    ]);
   });
 });
 

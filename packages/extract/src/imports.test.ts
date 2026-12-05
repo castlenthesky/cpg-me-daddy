@@ -235,6 +235,16 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
         ...base,
       },
     ]);
+    // Round two (review): key order on an IMPORT with an alias, which toStrictEqual does not see.
+    expect(Object.keys(props(imp('$root', 5)) ?? {})).toEqual([
+      'source_text',
+      'imported_names',
+      'bound_names',
+      'bound_imports',
+      'alias',
+      'is_type_only',
+      'status',
+    ]);
     const node = file.nodes.find((n) => n.id === imp('$root', 0));
     expect([node?.tier, node?.revision_id, node?.file, node?.nameRange]).toEqual([
       'structural',
