@@ -312,9 +312,7 @@ describe.skipIf(!available)(
     });
 
     it('an edge with its endpoints in the result: their CPG ids', async () => {
-      const envelope = await ask(
-        "MATCH (c:CALL {id: 'c1'})-[r:CALLS]->(s:SYMBOL) RETURN c.id AS c, r, s",
-      );
+      const envelope = await ask("MATCH (c:CALL {id: 'c1'})-[r:CALLS]->(s:SYMBOL) RETURN c, r, s");
       expect(rowsOf(envelope)[0]?.[1]).toStrictEqual({
         kind: 'edge',
         type: 'CALLS',
@@ -323,6 +321,18 @@ describe.skipIf(!available)(
         falkor_internal_from: null,
         falkor_internal_to: null,
         properties: { status: 'resolved' },
+      });
+    });
+
+    it('an endpoint returned only as a property is not in the result: null, its internal id beside it', async () => {
+      const envelope = await ask(
+        "MATCH (c:CALL {id: 'c1'})-[r:CALLS]->(s:SYMBOL) RETURN c.id AS c, r, s",
+      );
+      expect(rowsOf(envelope)[0]?.[1]).toMatchObject({
+        from: null,
+        to: 'b.helper',
+        falkor_internal_from: expect.any(Number),
+        falkor_internal_to: null,
       });
     });
 

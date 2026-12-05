@@ -840,8 +840,8 @@ describe('query_cypher: values', () => {
     expect(out).toStrictEqual({
       kind: 'path',
       nodes: [
-        { kind: 'node', id: 'c1', labels: ['CALL'], properties: {} },
-        { kind: 'node', id: 'pkg.f', labels: ['SYMBOL'], properties: {} },
+        { kind: 'node', id: 'c1', labels: ['CALL'], properties: { id: 'c1' } },
+        { kind: 'node', id: 'pkg.f', labels: ['SYMBOL'], properties: { fqn: 'pkg.f' } },
       ],
       edges: [
         {
