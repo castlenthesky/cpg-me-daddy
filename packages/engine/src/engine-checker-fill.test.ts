@@ -348,6 +348,39 @@ describe('fill: the checker last, asked only for what the shipped links leave op
     );
   });
 
+  // BMO-161 post (sabotage F11, F13): fill's adapter opens and closes the checker it wraps.
+  it('fill opens the checker before its first resolve and closes it once, at the end of the pass', async () => {
+    const root = await tree(WS);
+    const s = spy();
+    const order: string[] = [];
+    const make = fakeChecker(s);
+    const built = build({
+      ...checkerDeps(s),
+      createChecker: (options) => {
+        const link = make(options);
+        return {
+          ...link,
+          async open(workspace) {
+            order.push('open');
+            await link.open(workspace);
+          },
+          async resolve(filePath, refs, ctx) {
+            order.push('resolve');
+            return link.resolve(filePath, refs, ctx);
+          },
+          async close() {
+            order.push('close');
+            await link.close();
+          },
+        };
+      },
+    });
+    await indexed(root, built, FILL);
+    expect(order.includes('resolve')).toBe(true);
+    expect([order[0], order.at(-1)]).toEqual(['open', 'close']);
+    expect(order.filter((o) => o !== 'resolve')).toEqual(['open', 'close']);
+  });
+
   it('each index pass builds its own checker, as auto', async () => {
     const root = await tree(WS);
     const s = spy();
@@ -384,6 +417,15 @@ async function resolutionState(memory: MemoryStore): Promise<string[]> {
   return [...carriers, ...resolved].toSorted();
 }
 
+/** BMO-161 post (F5): a checker that answers every site dynamic. */
+const dynamic = (ref: RefSite): Resolution => ({
+  refId: ref.id,
+  status: 'dynamic',
+  resolvedBy: 'basedpyright',
+  confidence: 0,
+  reason: 'no-definition',
+});
+
 describe('fill where the checker has no answer: exactly what off writes (decision 323b)', () => {
   it('a checker that answers nothing (no-definition, unsupported-language) leaves every carrier and edge as off', async () => {
     const off = await indexed(await tree(WS_OPEN), build(checkerDeps(spy())), OFF);
@@ -392,6 +434,62 @@ describe('fill where the checker has no answer: exactly what off writes (decisio
     // It was asked (so the adapter, not a skipped checker, keeps the answers): d.py's import is open.
     expect(sentSites(s)).toContain('import file:d.py:IMPORT:$root:0');
     expect(await resolutionState(filled.memory)).toEqual(await resolutionState(off.memory));
+  });
+
+  // BMO-161 post (sabotage F5): a dynamic answer is open (rank 1), so fill drops it like any other.
+  it('a checker that answers dynamic everywhere leaves every carrier and edge as off', async () => {
+    const off = await indexed(await tree(WS_OPEN), build(checkerDeps(spy())), OFF);
+    const s = spy();
+    const filled = await indexed(
+      await tree(WS_OPEN),
+      build(checkerDeps(s, { answer: dynamic })),
+      FILL,
+    );
+    expect(sentSites(s)).toContain('call file:c.py:CALL:use:2');
+    expect(await resolutionState(filled.memory)).toEqual(await resolutionState(off.memory));
+  });
+
+  // BMO-161 post (sabotage F2, F3): fill keeps the checker's external and ambiguous answers.
+  it("the checker's external and ambiguous answers on open sites are kept, as they came", async () => {
+    const off = await indexed(await tree(WS_FILL), build(checkerDeps(spy())), OFF);
+    const lenEdge = (await resolveEdges(off.memory)).find((e) =>
+      e.startsWith('CALLS file:c.py:CALL:use:0 -> '),
+    );
+    const lenFqn = lenEdge?.slice('CALLS file:c.py:CALL:use:0 -> '.length);
+    if (lenFqn === undefined) throw new Error('no builtin edge for len([])');
+    const answer = (ref: RefSite): Resolution | undefined => {
+      if (ref.kind !== 'call') return undefined;
+      if (ref.nodeId === 'file:c.py:CALL:use:2') {
+        return {
+          refId: ref.id,
+          status: 'external',
+          target: { fqn: lenFqn },
+          resolvedBy: 'basedpyright',
+          confidence: 1,
+        };
+      }
+      if (ref.nodeId === 'file:a.py:CALL:run:0') {
+        return {
+          refId: ref.id,
+          status: 'ambiguous',
+          target: { fqn: KM, filePath: wp('a.py') },
+          resolvedBy: 'basedpyright',
+          confidence: 0.5,
+        };
+      }
+      return undefined;
+    };
+    const filled = await indexed(await tree(WS_FILL), build(checkerDeps(spy(), { answer })), FILL);
+    const state = await resolutionState(filled.memory);
+    expect(state.filter((l) => l.startsWith('CALLS file:c.py:CALL:use:2 '))).toEqual([
+      expect.stringContaining(`-> ${lenFqn} `),
+    ]);
+    expect(state.find((l) => l.startsWith('CALLS file:c.py:CALL:use:2 '))).toContain(
+      '"status":"external"',
+    );
+    expect(state.find((l) => l.startsWith('CALLS file:a.py:CALL:run:0 '))).toContain(
+      '"status":"ambiguous"',
+    );
   });
 
   it("the open sites keep python-path's and ts-path's reasons, and the import keeps its target_module", async () => {

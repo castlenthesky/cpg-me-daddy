@@ -128,6 +128,26 @@ describe('sessionChecker', () => {
     expect(inner.calls.at(-1)).toBe('resolve a.py 1');
   });
 
+  // BMO-161 post (sabotage N10): sending a file again keeps its place in the record.
+  it('a file sent again keeps the place it was first recorded in', async () => {
+    const inner = fakeLink();
+    const d = disk({ 'b.py': 'b', 'a.py': 'a' });
+    const s = sessionChecker(inner, d.read);
+    await s.link.open({ rootPath: '/ws', definitions: taggedLookup('one') });
+    await s.link.resolve(wp('b.py'), [site('b.py', 0)], CTX);
+    await s.link.resolve(wp('a.py'), [site('a.py', 0)], CTX);
+    d.files.set('b.py', 'b2');
+    await s.link.resolve(wp('b.py'), [site('b.py', 0)], CTX);
+    await s.link.fileChanged(wp('b.py'), 'b3');
+    d.files.delete('a.py');
+    d.files.delete('b.py');
+    await s.link.open({ rootPath: '/ws', definitions: taggedLookup('two') });
+    expect(inner.calls.filter((c) => c.endsWith(' null'))).toEqual([
+      'fileChanged b.py null',
+      'fileChanged a.py null',
+    ]);
+  });
+
   it('a file that reads null at resolve is not sent and not recorded', async () => {
     const inner = fakeLink();
     const d = disk({});

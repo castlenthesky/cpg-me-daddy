@@ -170,6 +170,20 @@ describe('the samples', () => {
     expect(sampleRenames(tied, '161')).toEqual([row('t/w.py', 1, 4), ...nines.slice(0, 2)]);
   });
 
+  // BMO-161 post (sabotage S10, S13): exactly 6 importers is the cascade's 6-to-20 group, never
+  // the renames' 1-to-5 group.
+  it('a module with exactly 6 importers: in the cascade sample; not in the renames 1-to-5 group', () => {
+    const edge = [row('v/six.py', 1, 6), row('v/five.py', 1, 5), row('v/seven.py', 1, 7)];
+    expect(sampleCascade(edge, '161')).toEqual(
+      [row('v/six.py', 1, 6), row('v/seven.py', 1, 7)].toSorted(byRank('161')),
+    );
+    expect(sampleRenames(edge, '161')).toEqual([
+      row('v/five.py', 1, 5),
+      row('v/seven.py', 1, 7),
+      row('v/six.py', 1, 6),
+    ]);
+  });
+
   it('renames: the most imported skip rows the 1-to-5 group took, so fewer than 2 may remain', () => {
     const three = [row('u/p.py', 1, 2), row('u/q.py', 1, 3), row('u/r.py', 1, 1)];
     const few = three.toSorted(byRank('161')).slice(0, 2);

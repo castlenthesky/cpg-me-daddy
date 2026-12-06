@@ -189,6 +189,46 @@ describe('summarize', () => {
     expect(rows.find((r) => r.metric === 'index wall ms')?.spread.runs).toBe(2);
   });
 
+  // BMO-161 post (sabotage Y3): a save that gains edges loses none.
+  it('a save that gains CALLS edges counts 0 lost, not a negative', () => {
+    const base = run(1, 9000, 70);
+    const gained: RunResult = {
+      ...base,
+      saves: base.saves.map((s) =>
+        s.file === 'b.py' ? { ...s, callsEdges: { index: 2, now: 5 } } : s,
+      ),
+    };
+    expect(
+      summarize([gained]).find((r) => r.metric === 'save CALLS edges lost')?.spread.median,
+    ).toBe(2);
+  });
+
+  // BMO-161 post (sabotage Y10): the bucket row is the bucket's p95, not its p50.
+  it('the bucket row is the p95 of the bucket saves', () => {
+    const base = run(1, 9000, 70);
+    const first = base.saves[0];
+    if (first === undefined) throw new Error('no save');
+    const two: RunResult = { ...base, saves: [...base.saves, { ...first, timing: t(200, 250) }] };
+    // 1-10 holds live 100 and 200: nearest rank p95 is 200, p50 100.
+    expect(summarize([two]).find((r) => r.metric === 'save live ms p95 1-10')?.spread.median).toBe(
+      200,
+    );
+  });
+
+  // BMO-161 post (sabotage Y11): rows keep the contract order when the first run lacks a metric.
+  it('rows are in the contract order when only a later run has renames', () => {
+    const without: RunResult = { ...run(1, 9000, 70), renames: [] };
+    const rows = summarize([without, run(2, 11000, 80)]);
+    expect(rows.map((r) => r.metric)).toEqual(EXPECTED('').map((r) => r.metric));
+  });
+
+  // BMO-161 post (sabotage Y13): no calls, no linked % row.
+  it('an index with no calls has no linked % row', () => {
+    const base = run(1, 9000, 0);
+    const none: RunResult = { ...base, index: { ...base.index, calls: 0, linked: 0 } };
+    expect(summarize([none]).map((r) => r.metric)).not.toContain('index calls linked %');
+  });
+
   it('a broken restore is counted', () => {
     const base = run(1, 9000, 70);
     const broken: RunResult = {

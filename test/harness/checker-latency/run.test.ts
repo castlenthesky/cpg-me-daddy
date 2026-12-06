@@ -1,7 +1,7 @@
 // BMO-161 RED (controller decision 323): the driver end to end on a three-file tree, the real engine
 // and watcher, a fake checker. Expected values from run.ts's contract and python-path's documented
 // answers; nothing captured from a run.
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RefSite } from '@cpg/resolve';
@@ -202,5 +202,56 @@ describe('runConfig', () => {
     expect(links[0]?.calls.filter((c) => c.startsWith('resolve b.py'))).toEqual(['resolve b.py 5']);
     expect([result.saves, result.cascades, result.renames]).toEqual([[], [], []]);
     expect(result.index.linked).toBe(2);
+  }, 40_000);
+
+  // BMO-161 post (sabotage U4, U6, U13): a save's comment on its own line; a top-level file renamed,
+  // never moved; a move whose name is taken goes to <stem>_cpg161m.
+  it('A: the save comment starts a line; top.py only renamed; pkg/c.py moves to c_cpg161m.py', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg161-run-'));
+    roots.push(root);
+    await mkdir(join(root, '.git'));
+    await writeFile(join(root, 'top.py'), 'def t():\n    pass');
+    await writeFile(join(root, 'c.py'), C_PY);
+    await mkdir(join(root, 'pkg'));
+    await writeFile(join(root, 'pkg', 'c.py'), C_PY);
+    const base = options(root, 'A', false);
+    const result = await runConfig(
+      {
+        ...base,
+        samples: {
+          saves: [row('top.py', 0, 0)],
+          cascade: [],
+          renames: [row('top.py', 0, 0), row('pkg/c.py', 0, 0)],
+        },
+      },
+      io([]),
+    );
+    expect(await readFile(join(root, 'top.py'), 'utf8')).toBe(
+      'def t():\n    pass\n# cpg161 save 1\n',
+    );
+    expect(result.renames.map((r) => [r.from, r.to, r.move, r.phase])).toEqual([
+      ['top.py', 'top_cpg161.py', 'rename', 'away'],
+      ['top_cpg161.py', 'top.py', 'rename', 'back'],
+      ['pkg/c.py', 'pkg/c_cpg161.py', 'rename', 'away'],
+      ['pkg/c_cpg161.py', 'pkg/c.py', 'rename', 'back'],
+      ['pkg/c.py', 'c_cpg161m.py', 'move', 'away'],
+      ['c_cpg161m.py', 'pkg/c.py', 'move', 'back'],
+    ]);
+  }, 40_000);
+
+  // BMO-161 post (sabotage U16): the index's timed-out sites are the index link timings' sum.
+  it('B: the index timed-out sites are summed from the link timings', async () => {
+    const made: FakeLink[] = [];
+    const timedIo: RunIo = {
+      ...io(made),
+      makeChecker: () => {
+        const link = fakeLink({ answer: KGO, timedOut: { 'b.py': 2 } });
+        made.push(link);
+        return link;
+      },
+    };
+    const result = await runConfig(options(await tree(), 'B', true), timedIo);
+    expect(made).toHaveLength(1);
+    expect(result.index.timedOutSites).toBe(2);
   }, 40_000);
 });

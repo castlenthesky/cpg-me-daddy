@@ -159,4 +159,38 @@ describe('matchActions', () => {
       },
     ]);
   });
+
+  // BMO-161 post (sabotage V2): a window ends before the next action's t0.
+  it('an event at the next action t0 is the next action, not this one', () => {
+    const events: WatchEvent[] = [batch(2000, 'live', { paths: ['a.py'] })];
+    expect(
+      matchActions([action(1, 1000, ['a.py']), action(2, 2000, ['a.py'])], events).map((m) => [
+        m.id,
+        m.live,
+      ]),
+    ).toEqual([
+      [1, null],
+      [2, 0],
+    ]);
+  });
+
+  // BMO-161 post (sabotage V11): cascadeFiles counts the first cascade event, drainFiles the later.
+  it('cascadeFiles is the first cascade event; a later, smaller one is the drain', () => {
+    const events: WatchEvent[] = [
+      batch(1100, 'live', { paths: ['a.py'] }),
+      batch(1200, 'cascade', { origins: ['a.py'], deltas: [delta('b.py'), delta('c.py')] }),
+      batch(1300, 'cascade', { origins: ['a.py'], deltas: [delta('d.py')] }),
+    ];
+    expect(matchActions([action(1, 1000, ['a.py'])], events)).toEqual([
+      {
+        id: 1,
+        live: 100,
+        pipeline: 0,
+        done: 300,
+        cascadeEvents: 2,
+        cascadeFiles: 2,
+        drainFiles: 1,
+      },
+    ]);
+  });
 });

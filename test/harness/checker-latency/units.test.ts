@@ -75,6 +75,9 @@ describe('copyable', () => {
     ['.git/config', false],
     ['vendor/.git/HEAD', false],
     ['packages/x/wavs.py', true],
+    // BMO-161 post (sabotage W4): a file with no extension is copied.
+    ['Makefile', true],
+    ['scripts/run', true],
   ])('%s: %s', (path, expected) => {
     expect(copyable(path)).toBe(expected);
   });
@@ -151,6 +154,12 @@ describe('parseArgs', () => {
       'unknown flag --verbose',
     ],
     [['prepare', '--from', '/y', '--from', '/z', '--to', '/p'], '--from given twice'],
+    // BMO-161 post (sabotage A6, A7): the run-only switch twice, and given to prepare.
+    [
+      ['run', '--pristine', '/p', '--config', 'A', '--out', '/o', '--saves-only', '--saves-only'],
+      '--saves-only given twice',
+    ],
+    [['prepare', '--from', '/y', '--to', '/p', '--saves-only'], 'unknown flag --saves-only'],
     [['run', '--pristine', '/p', '--config', 'A', '--out'], '--out needs a value'],
     [
       ['run', '--pristine', '/p', '--config', 'C', '--out', '/o'],

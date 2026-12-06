@@ -25,7 +25,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigLayer, ConfigLayerInput } from '../port';
 import { DEFAULT_EXCLUDES } from '../walker/defaults';
-import { ConfigError, resolveConfig, toCpgConfigInput } from './resolve';
+import { CHECKER_SWITCH, ConfigError, resolveConfig, toCpgConfigInput } from './resolve';
 
 const at = (
   layer: ConfigLayer,
@@ -472,6 +472,11 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
+  });
+
+  // BMO-161 post (sabotage R2): the switch takes exactly off, auto and fill (decision 323).
+  it('resolve.python.basedpyright takes exactly off, auto and fill', () => {
+    expect(CHECKER_SWITCH.options).toEqual(['off', 'auto', 'fill']);
   });
 
   // Decision 157b: an unknown rule id or an unknown key is a ConfigError naming the key path.
