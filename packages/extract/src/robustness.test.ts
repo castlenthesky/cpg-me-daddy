@@ -1576,6 +1576,10 @@ describe('L5e: docstring_head is set exactly when CPython sets __doc__', () => {
     ['"a" t"b"', null],
     ['B"doc"', null],
     ['(("doc"))', 'doc'],
+    // sabotage gaps (L5e #11, #12): tree-sitter gives `"a", "b"` as two strings in one statement, a
+    // tuple to CPython; three levels of parentheses.
+    ['"a", "b"', null],
+    ['((("doc")))', 'doc'],
     ['("a"  # c\n     "b")', 'ab'],
   ];
 
