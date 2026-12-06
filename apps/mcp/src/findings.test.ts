@@ -183,6 +183,55 @@ describe('findings: rows (steps 2 to 4)', () => {
   });
 });
 
+// x.py: a MODULE declaring two METHODs (1 parameter each) and two module-level IMPORTs, the first
+// with an unresolved IMPORTS edge, the second with none; two CALLs with no CALLS edge, whose reasons
+// come in the payload as zeta, then alpha. So analyze's tallies hold several edge types and keys
+// whose insertion order is not code-unit order, and its `skipped` is in its own RULES order.
+const X: GraphPayload = {
+  seq: 1,
+  nodes: [
+    fileNode('x.py'),
+    {
+      id: 'mod:x',
+      type: 'MODULE',
+      data: { name: 'x', file: 'x.py', range: '1:0-20:0', revision_id: 'R', status: 'ready' },
+    },
+    method('m:x1', 'x1', 'x.py', '2:0-3:0', 1),
+    method('m:x2', 'x2', 'x.py', '4:0-5:0', 1),
+    { id: 'i1', type: 'IMPORT', data: { file: 'x.py', range: '1:0-1:8', revision_id: 'R' } },
+    { id: 'i2', type: 'IMPORT', data: { file: 'x.py', range: '1:9-1:17', revision_id: 'R' } },
+    { id: 's:y', type: 'SYMBOL', data: { fqn: 'y' } },
+    {
+      id: 'c:z',
+      type: 'CALL',
+      data: { file: 'x.py', range: '3:4-3:9', resolution_reason: 'zeta', revision_id: 'R' },
+    },
+    {
+      id: 'c:a',
+      type: 'CALL',
+      data: { file: 'x.py', range: '5:4-5:9', resolution_reason: 'alpha', revision_id: 'R' },
+    },
+  ],
+  edges: [
+    { source: 'mod:x', target: 'i1', type: 'DECLARES' },
+    { source: 'mod:x', target: 'i2', type: 'DECLARES' },
+    { source: 'mod:x', target: 'm:x1', type: 'DECLARES' },
+    { source: 'mod:x', target: 'm:x2', type: 'DECLARES' },
+    { source: 'i1', target: 's:y', type: 'IMPORTS', data: { status: 'unresolved' } },
+    { source: 'c:z', target: 'm:x1', type: 'IN_SCOPE' },
+    { source: 'c:a', target: 'm:x2', type: 'IN_SCOPE' },
+  ],
+};
+const on = <T extends { readonly enabled: boolean }>(rule: T): T => ({ ...rule, enabled: true });
+const ALL_ON: AnalyzeConfig = {
+  rules: {
+    ...ANALYZE_DEFAULTS.rules,
+    'import-cycle': on(ANALYZE_DEFAULTS.rules['import-cycle']),
+    hub: on(ANALYZE_DEFAULTS.rules.hub),
+    'unresolved-import': on(ANALYZE_DEFAULTS.rules['unresolved-import']),
+  },
+};
+
 describe('findings: frontier and complete (steps 5 and 6)', () => {
   it("the frontier lists each chosen rule's skipped counts in rule order, counted over the whole graph", async () => {
     // Six METHODs, none with a CFG edge out: each flow rule enabled skips all six.
@@ -227,11 +276,60 @@ describe('findings: frontier and complete (steps 5 and 6)', () => {
     expect(out.answer.frontier.kinds).toStrictEqual(expected);
   });
 
+  it("rules_run and the frontier follow FINDING_RULES and code-unit order, never analyze's insertion order", async () => {
+    const result = analyze(X, ALL_ON);
+    const enabled = FINDING_RULES.filter((rule) => result.skipped[rule] !== undefined);
+    // The fixture discriminates: analyze's own orders differ from the ones step 3 and 5 ask for.
+    expect(Object.keys(result.skipped)).not.toStrictEqual(enabled);
+    expect(Object.keys(result.skipped['hub']?.['CALLS'] ?? {})).toStrictEqual(['zeta', 'alpha']);
+    expect(Object.keys(result.skipped['hub']?.['IMPORTS'] ?? {})).toStrictEqual([
+      'unresolved',
+      'no-edge',
+    ]);
+    const out = answerOf(await findingsOf(X, ALL_ON, {}, ctxOf().ctx));
+    expect(out.answer.rules_run).toStrictEqual(enabled);
+    expect(out.answer.frontier.kinds.filter((kind) => kind.rule === 'hub')).toStrictEqual([
+      { rule: 'hub', edge: 'CALLS', key: 'alpha', count: 1 },
+      { rule: 'hub', edge: 'CALLS', key: 'zeta', count: 1 },
+      { rule: 'hub', edge: 'IMPORTS', key: 'no-edge', count: 1 },
+      { rule: 'hub', edge: 'IMPORTS', key: 'unresolved', count: 1 },
+    ]);
+    const rulesInOrder = [...new Set(out.answer.frontier.kinds.map((kind) => kind.rule))];
+    expect(rulesInOrder).toStrictEqual(
+      enabled.filter((rule) => out.answer.frontier.kinds.some((kind) => kind.rule === rule)),
+    );
+    expect(rulesInOrder.indexOf('hub')).toBeLessThan(rulesInOrder.indexOf('unresolved-import'));
+  });
+
   it('complete needs a ready graph with no not-ready code file', async () => {
     expect((await run({ path: 'a.py' }, SIZE_ONLY, { ready: false })).answer.complete).toBe(false);
     expect((await run({ path: 'a.py' }, SIZE_ONLY, { notReadyFiles: 1 })).answer.complete).toBe(
       false,
     );
+  });
+});
+
+describe('findings: a finding over several nodes (step 4)', () => {
+  it('its id joins every node id, and its stale node is the first of them', async () => {
+    const big: AnalyzeConfig = {
+      rules: { ...SIZE_ONLY.rules, size: { ...SIZE_ONLY.rules.size, maxModuleDeclarations: 1 } },
+    };
+    const out = answerOf(
+      await findingsOf(X, big, {}, ctxOf({ freshness: () => Promise.resolve('changed') }).ctx),
+    );
+    expect(out.answer.rows).toStrictEqual([
+      {
+        id: 'size@mod:x,m:x1,m:x2',
+        rule: 'size',
+        severity: 'warning',
+        message: 'large module: x.py has 2 declarations (more than 1)',
+        file: 'x.py',
+        range: range(0, 0, 19, 0),
+        node_ids: ['mod:x', 'm:x1', 'm:x2'],
+        freshness: 'changed',
+      },
+    ]);
+    expect(out.stale).toStrictEqual(['mod:x']);
   });
 });
 
@@ -247,6 +345,13 @@ describe('findings: paging (step 7)', () => {
     expect(second.stale).toStrictEqual(['m:c']);
     const other = await findingsOf(GRAPH, SIZE_ONLY, { path: 'b', limit: 2, cursor }, ctxOf().ctx);
     expect(other).toMatchObject({ kind: 'refused', code: 'cursor-invalid' });
+    const fewer = await findingsOf(
+      GRAPH,
+      SIZE_ONLY,
+      { rules: ['size'], limit: 2, cursor },
+      ctxOf().ctx,
+    );
+    expect(fewer).toMatchObject({ kind: 'refused', code: 'cursor-invalid' });
   });
 
   it('the default limit is 50', async () => {

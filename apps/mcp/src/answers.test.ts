@@ -737,6 +737,25 @@ describe('graph_status findings (sprint 93c)', () => {
     expect(Object.keys(env)).not.toContain('not_ready');
   });
 
+  it('a graph that is not ready is never complete, though every file is fresh', async () => {
+    const env = await graphStatus(
+      withConfig({ ...READY, state: 'indexing', root }, () => Promise.resolve(graph()), CONFIG),
+      { findings: { path: 'a.py' } },
+    );
+    expect(findingsIn(env)).toMatchObject({
+      complete: false,
+      rows: [finding('ma', 'a.py', 'fresh')],
+    });
+  });
+
+  it('a refused cursor is the envelope error, with no result', async () => {
+    const env = await graphStatus(
+      withConfig({ ...READY, root }, () => Promise.resolve(graph()), CONFIG),
+      { findings: { cursor: 'not-a-cursor' } },
+    );
+    expect(env).toMatchObject({ result: null, error: { code: 'cursor-invalid' } });
+  });
+
   it('pages carry the cursor in the envelope', async () => {
     const src = withConfig({ ...READY, root }, () => Promise.resolve(graph()), CONFIG);
     const first = await graphStatus(src, { findings: { limit: 1 } });

@@ -3019,9 +3019,14 @@ describe('path_between, sprint 93c: no-statement-tier under dfg (Q3)', () => {
       tier('st:f', 'STATEMENT'),
       tier('p:k', 'PARAM'),
       call('c:in'),
+      decl('td:K', 'TYPE_DECL', 'K'),
+      tier('imp', 'IMPORT'),
+      tier('imp:f', 'IMPORT'),
+      tier('st:lost', 'STATEMENT'),
     ],
     [
       e('m:f', 'CONTAINS', 'st:f'),
+      e('m:f', 'CONTAINS', 'imp:f'),
       e('m:inner', 'HAS_PARAM', 'p:k'),
       e('c:in', 'IN_SCOPE', 'm:inner'),
       e('p:k', 'REACHING_DEF', 'c:in', { variable: 'k' }),
@@ -3056,6 +3061,24 @@ describe('path_between, sprint 93c: no-statement-tier under dfg (Q3)', () => {
     expect(resultOf(fromTier)).toMatchObject({ frontier: tierless(['mem']) });
   });
 
+  it('a TYPE_DECL and a module-level IMPORT count themselves; an IMPORT of a tier METHOD and a lost statement never', async () => {
+    for (const id of ['td:K', 'imp']) {
+      const env = await reach(p, { from: id, layers: ['dfg'] });
+      expect(resultOf(env)).toMatchObject({ complete: false, frontier: tierless([id]) });
+    }
+    for (const id of ['imp:f', 'st:lost']) {
+      const env = await reach(p, { from: id, layers: ['dfg'] });
+      expect(resultOf(env)).toMatchObject({ frontier: { total: 0, kinds: [] } });
+    }
+  });
+
+  it('under cdg and under cfg too, a node inside a METHOD with no tier counts that METHOD', async () => {
+    const cdg = await reach(p, { from: 'p:k', layers: ['cdg'] });
+    expect(resultOf(cdg)).toMatchObject({ complete: false, frontier: tierless(['m:inner']) });
+    const cfg = await ask(p, { from: 'p:k', to: 'st:f', layers: ['cfg'] });
+    expect(resultOf(cfg)).toMatchObject({ frontier: tierless(['m:inner']) });
+  });
+
   it('under calls alone nothing is no-statement-tier', async () => {
     const env = await reach(p, { from: 'm:inner', layers: ['calls'] });
     expect(resultOf(env)).toMatchObject({ frontier: { total: 0, kinds: [] } });
@@ -3064,7 +3087,7 @@ describe('path_between, sprint 93c: no-statement-tier under dfg (Q3)', () => {
 
 describe('path_between, sprint 93c: each dfg step names its variables (Q4)', () => {
   // st:a defines a and b (a, b = ...) and st:u reads both: two REACHING_DEF edges between the same
-  // nodes, plus a repeat of a, and one with no variable (st:a to st:w).
+  // nodes, plus a repeat of b, and one with no variable (st:a to st:w).
   const p = payload(
     [
       fileNode('a.py'),
@@ -3080,6 +3103,9 @@ describe('path_between, sprint 93c: each dfg step names its variables (Q4)', () 
       e('st:a', 'REACHING_DEF', 'st:u', { variable: 'b' }),
       e('st:a', 'REACHING_DEF', 'st:u', { variable: 'a' }),
       e('st:a', 'REACHING_DEF', 'st:u', { variable: 'b' }),
+      // Neither is st:a to st:u's: a variable that is not a string, and an edge the other way.
+      e('st:a', 'REACHING_DEF', 'st:u', { variable: 7 }),
+      e('st:u', 'REACHING_DEF', 'st:a', { variable: 'z' }),
       e('st:a', 'REACHING_DEF', 'st:w'),
       e('st:a', 'CDG', 'st:u'),
     ],

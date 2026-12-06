@@ -778,6 +778,18 @@ describe('attachGraph: analyzeConfig (sprint 93c)', () => {
     expect(h.source.analyzeConfig()).toBe(loaded);
   });
 
+  it('is set once the config is loaded, though the engine then fails', async () => {
+    const fake = new FakeEngine();
+    fake.connect = () => Promise.reject(new Error('ECONNREFUSED'));
+    const h = await attach(TUNED, fake);
+    await vi.waitFor(() => {
+      expect(h.source.status().state).toBe('error');
+    });
+    expect(h.source.analyzeConfig()).toMatchObject({
+      rules: { hub: { enabled: false }, size: { severity: 'error', maxParams: 3 } },
+    });
+  });
+
   it('stays null when the config cannot be loaded', async () => {
     const h = await attach('version: 2\n');
     await vi.waitFor(() => {

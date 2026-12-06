@@ -460,9 +460,11 @@ const FRONTIER_KINDS = [
  * A2. Scope. The declarations of the file are the METHOD, TYPE_DECL and MODULE nodes whose data.file
  *     is the file and that span at.line, innermost first: by start (row, then column) latest first,
  *     then end (row, then column) earliest first, then id in code-unit order. The scope is the first
- *     of them, except that one whose startRow is at.line is skipped while another follows it: a def or
- *     class line (and a decorator line, since a decorated definition's range starts at its decorator)
- *     belongs to the code around the definition, which runs it. None at all: invalid-arguments
+ *     of them, except that one whose header holds at.line is skipped while another follows it: its
+ *     header is the rows from its startRow to the start row of its data.name_range (A1's form), or its
+ *     startRow alone when that does not parse. A def or class line, and a decorator line (a decorated
+ *     definition's range starts at its decorator), belongs to the code around the definition, which
+ *     runs it (sprint 93c round two; C-MCP I-33). None at all: invalid-arguments
  *     noCodeAt(file, at.line).
  * A3. No tier. A scope that is a TYPE_DECL, a MODULE, or a METHOD with no CONTAINS edge from it holds
  *     no statement tier: no search. complete false, verdict PATH_VERDICTS.noTier, from null, rows [],

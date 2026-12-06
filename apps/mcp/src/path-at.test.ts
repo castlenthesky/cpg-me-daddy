@@ -52,47 +52,60 @@ const contains = (method: string, ids: readonly string[]): Edge[] =>
 // m (27-34, tier, decorated: its range starts at the decorator on 27, def on 28): total = (p + over
 // 29-30; for (31, spans 31-33); a comment (32); total += i (33); return total (34).
 // class C (36-39): meth (38-39, tier): return q (39).
+// Each METHOD and TYPE_DECL has the name_range a real index writes (the probe's), so its header is the
+// rows from its start to its name's row (A2).
 const NODES: Node[] = [
   {
     id: 'file:f.py',
     type: 'FILE',
     data: { path: 'f.py', language: 'python', revision_id: REV, status: 'ready', version: 1 },
   },
-  n('mod', 'MODULE', '1:0-40:0', { name: 'f' }),
-  n('m:f', 'METHOD', '1:0-8:12', { name: 'f' }),
+  n('mod', 'MODULE', '1:0-50:0', { name: 'f' }),
+  n('m:f', 'METHOD', '1:0-8:12', { name: 'f', name_range: '1:4-1:5' }),
   n('p:a', 'PARAM', '1:6-1:7', { name: 'a' }),
   n('p:b', 'PARAM', '1:9-1:10', { name: 'b' }),
   n('st:f0', 'STATEMENT', '2:4-2:13'),
+  // A1: a range that does not parse whole is never located (a naive split would read row 2).
+  n('st:bad', 'STATEMENT', '2:4-x'),
   n('cs:f0', 'CONTROL_STRUCTURE', '3:4-6:13'),
   n('st:f1', 'STATEMENT', '4:8-4:17'),
   n('st:f2', 'STATEMENT', '6:8-6:13'),
   n('st:f3', 'STATEMENT', '7:4-7:12'),
   n('c:print', 'CALL', '7:4-7:12', { callee_name: 'print', kind: 'call' }),
   n('ret:f0', 'RETURN', '8:4-8:12'),
-  n('m:g', 'METHOD', '10:0-14:19', { name: 'g' }),
+  n('m:g', 'METHOD', '10:0-14:19', { name: 'g', name_range: '10:4-10:5' }),
   n('p:n', 'PARAM', '10:6-10:7', { name: 'n' }),
   n('st:g0', 'STATEMENT', '11:4-13:16'),
   n('ret:g0', 'RETURN', '14:4-14:19'),
-  n('m:inner', 'METHOD', '11:4-13:16', { name: 'inner' }),
+  n('m:inner', 'METHOD', '11:4-13:16', { name: 'inner', name_range: '11:8-11:13' }),
   n('p:k', 'PARAM', '11:14-11:15', { name: 'k' }),
-  n('m:t', 'METHOD', '24:0-25:20', { name: 't' }),
-  n('st:ta', 'STATEMENT', '25:4-25:9'),
-  n('st:tb', 'STATEMENT', '25:11-25:16'),
-  n('m:m', 'METHOD', '27:0-34:16', { name: 'm' }),
+  n('m:t', 'METHOD', '24:0-25:20', { name: 't', name_range: '24:4-24:5' }),
+  // The later column has the smaller id, and comes first in the payload (A4's order is by start).
+  n('st:t1', 'STATEMENT', '25:11-25:16'),
+  n('st:t9', 'STATEMENT', '25:4-25:9'),
+  n('m:m', 'METHOD', '27:0-34:16', { name: 'm', name_range: '28:4-28:5' }),
   n('st:m0', 'STATEMENT', '29:4-30:15'),
   n('cs:m0', 'CONTROL_STRUCTURE', '31:4-33:18'),
   n('st:m1', 'STATEMENT', '33:8-33:18'),
   n('ret:m0', 'RETURN', '34:4-34:16'),
-  n('td:C', 'TYPE_DECL', '36:0-39:16', { name: 'C' }),
-  n('m:meth', 'METHOD', '38:4-39:16', { name: 'meth' }),
+  n('td:C', 'TYPE_DECL', '36:0-39:16', { name: 'C', name_range: '36:6-36:7' }),
+  n('m:meth', 'METHOD', '38:4-39:16', { name: 'meth', name_range: '38:8-38:12' }),
   n('ret:meth', 'RETURN', '39:8-39:16'),
+  // u (41-44, tier): w = (1, over 42-43, then ; v = 2 starting on 43; return w (44), where u's
+  // METHOD_RETURN also has a range.
+  n('m:u', 'METHOD', '41:0-44:12', { name: 'u', name_range: '41:4-41:5' }),
+  n('st:u0', 'STATEMENT', '42:4-43:9'),
+  n('st:u1', 'STATEMENT', '43:11-43:16'),
+  n('ret:u', 'RETURN', '44:4-44:12'),
+  n('mr:u', 'METHOD_RETURN', '44:4-44:12'),
 ];
 const EDGES: Edge[] = [
-  ...contains('m:f', ['st:f0', 'cs:f0', 'st:f1', 'st:f2', 'st:f3', 'ret:f0']),
+  ...contains('m:f', ['st:f0', 'st:bad', 'cs:f0', 'st:f1', 'st:f2', 'st:f3', 'ret:f0']),
   ...contains('m:g', ['st:g0', 'ret:g0']),
-  ...contains('m:t', ['st:ta', 'st:tb']),
+  ...contains('m:t', ['st:t1', 'st:t9']),
   ...contains('m:m', ['st:m0', 'cs:m0', 'st:m1', 'ret:m0']),
   ...contains('m:meth', ['ret:meth']),
+  ...contains('m:u', ['st:u0', 'st:u1', 'ret:u', 'mr:u']),
   e('m:f', 'HAS_PARAM', 'p:a'),
   e('m:f', 'HAS_PARAM', 'p:b'),
   e('m:g', 'HAS_PARAM', 'p:n'),
@@ -135,6 +148,11 @@ function sourceOf(p: GraphPayload): GraphSource {
     close: () => Promise.resolve(),
   };
 }
+/** A source whose read fails the test: the A0 and R0 checks come before any read. */
+const unread = (): GraphSource => ({
+  ...sourceOf(GRAPH),
+  read: () => Promise.reject(new Error('read before the argument checks')),
+});
 const at = (args: PathArgs, p: GraphPayload = GRAPH): Promise<Envelope> =>
   pathBetween(sourceOf(p), args);
 const line = (l: number, column?: number): PathArgs['at'] =>
@@ -185,10 +203,25 @@ const noTier = (scope: string): Record<string, unknown> => ({
 });
 
 describe('path_between at: arguments (A0)', () => {
-  it('from and at together, neither, or at with to, are invalid-arguments', async () => {
-    expect(await at({ from: 'st:f0', at: line(2) })).toStrictEqual(invalid(PATH_INVALID.fromOrAt));
-    expect(await at({ layers: ['dfg'] })).toStrictEqual(invalid(PATH_INVALID.fromOrAt));
-    expect(await at({ at: line(2), to: 'st:f1' })).toStrictEqual(invalid(PATH_INVALID.atWithTo));
+  it('from and at together, neither, or at with to, are invalid-arguments, and nothing is read', async () => {
+    const s = unread();
+    expect(await pathBetween(s, { from: 'st:f0', at: line(2) })).toStrictEqual(
+      invalid(PATH_INVALID.fromOrAt),
+    );
+    expect(await pathBetween(s, { layers: ['dfg'] })).toStrictEqual(invalid(PATH_INVALID.fromOrAt));
+    expect(await pathBetween(s, { at: line(2), to: 'st:f1' })).toStrictEqual(
+      invalid(PATH_INVALID.atWithTo),
+    );
+  });
+
+  it("then step 0's and R0's checks apply to at as to from, and nothing is read", async () => {
+    const s = unread();
+    expect(await pathBetween(s, { at: line(2), layers: ['cfg'] })).toStrictEqual(
+      invalid(PATH_INVALID.cfgInReach),
+    );
+    expect(await pathBetween(s, { at: line(2), layers: ['dfg'], paths: 2 })).toStrictEqual(
+      invalid(PATH_INVALID.pathsInReach),
+    );
   });
 
   it('a file outside the workspace is invalid-path before any read', async () => {
@@ -201,6 +234,20 @@ describe('path_between at: arguments (A0)', () => {
       ...invalid(''),
       error: { code: 'invalid-path', message: 'not a path inside the workspace: ../x.py' },
     });
+  });
+
+  it('the file is the workspace path, however it is written', async () => {
+    for (const file of ['./f.py', `${root}/f.py`, 'x/../f.py']) {
+      const env = await at({ at: { file, line: 3 }, layers: ['cdg'], max_depth: 1 });
+      expect(fromOf(env)).toBe('cs:f0');
+      expect(resultOf(env)['located']).toMatchObject({ file: 'f.py', freshness: 'fresh' });
+    }
+    expect(await at({ at: { file: './f.py', line: 32 }, layers: ['dfg'] })).toStrictEqual(
+      invalid(noStatementAt('f.py', 32, undefined)),
+    );
+    expect(await at({ at: { file: './z.py', line: 1 }, layers: ['dfg'] })).toStrictEqual(
+      invalid(noCodeAt('z.py', 1)),
+    );
   });
 
   it('a line no declaration spans, or a file the graph does not hold, names the line', async () => {
@@ -294,6 +341,16 @@ describe('path_between at: scopes with no statement tier (A2, A3)', () => {
     expect(resultOf(await at({ at: line(38), layers: ['dfg'] }))).toMatchObject(noTier('td:C'));
   });
 
+  it("a decorated def's own line, after its decorator, and a class line are the code around them too", async () => {
+    // m's range starts at its decorator (27) and its name is on 28: rows 27 and 28 are its header.
+    expect(resultOf(await at({ at: line(28), layers: ['dfg'] }))).toMatchObject(noTier('mod'));
+    expect(resultOf(await at({ at: line(36), layers: ['dfg'] }))).toMatchObject(noTier('mod'));
+    // The row after the header is m's own.
+    const body = await at({ at: line(29), layers: ['dfg'] });
+    expect(fromOf(body)).toBe('st:m0');
+    expect(resultOf(body)['located']).toMatchObject({ scope: 'm:m' });
+  });
+
   it('the method under that line has its own tier: its return on 39 is located', async () => {
     const env = await at({ at: line(39), layers: ['dfg'] });
     expect(fromOf(env)).toBe('ret:meth');
@@ -304,16 +361,24 @@ describe('path_between at: scopes with no statement tier (A2, A3)', () => {
 describe('path_between at: candidates (A4, A5)', () => {
   it('a blank, comment or block line in a tier function is invalid-arguments naming the line', async () => {
     // 5 is the else: line inside the if, whose CONTROL_STRUCTURE spans 3 to 6; 32 a comment in the
-    // for, which spans 31 to 33; 28 the def line of the decorated m (its range starts on 27).
+    // for, which spans 31 to 33.
     expect(await at({ at: line(5), layers: ['cdg'] })).toStrictEqual(
       invalid(noStatementAt('f.py', 5, undefined)),
     );
     expect(await at({ at: line(32), layers: ['dfg'] })).toStrictEqual(
       invalid(noStatementAt('f.py', 32, undefined)),
     );
-    expect(await at({ at: line(28), layers: ['dfg'] })).toStrictEqual(
-      invalid(noStatementAt('f.py', 28, undefined)),
-    );
+  });
+
+  it('a statement starting on a line wins over one spanning it, and only tier kinds are candidates', async () => {
+    // 43: st:u1 starts there while st:u0 (42-43) spans it; 44: ret:u, and mr:u is no candidate.
+    const second = await at({ at: line(43), layers: ['dfg'] });
+    expect(fromOf(second)).toBe('st:u1');
+    expect(resultOf(second)['located']).toMatchObject({ scope: 'm:u', candidates: [] });
+    expect(fromOf(await at({ at: line(42), layers: ['dfg'] }))).toBe('st:u0');
+    expect(fromOf(await at({ at: line(44), layers: ['dfg'] }))).toBe('ret:u');
+    // 2: st:bad's range does not parse, so st:f0 is the only statement there (A1).
+    expect(fromOf(await at({ at: line(2), layers: ['dfg'] }))).toBe('st:f0');
   });
 
   it('two statements on one line answer with both and no search', async () => {
@@ -329,8 +394,8 @@ describe('path_between at: candidates (A4, A5)', () => {
       located: {
         scope: 'm:t',
         candidates: [
-          { id: 'st:ta', label: 'STATEMENT', range: '25:4-25:9', method: 'm:t' },
-          { id: 'st:tb', label: 'STATEMENT', range: '25:11-25:16', method: 'm:t' },
+          { id: 'st:t9', label: 'STATEMENT', range: '25:4-25:9', method: 'm:t' },
+          { id: 'st:t1', label: 'STATEMENT', range: '25:11-25:16', method: 'm:t' },
         ],
       },
     });
@@ -338,10 +403,10 @@ describe('path_between at: candidates (A4, A5)', () => {
 
   it('a column picks one of them; a column between them names the line and column', async () => {
     const env = await at({ at: line(25, 12), layers: ['dfg'] });
-    expect(fromOf(env)).toBe('st:tb');
+    expect(fromOf(env)).toBe('st:t1');
     expect(resultOf(env)['located']).toMatchObject({ column: 12, candidates: [] });
-    // Column 5 is position 4, st:ta's first; column 10 is position 9, st:ta's exclusive end.
-    expect(fromOf(await at({ at: line(25, 5), layers: ['dfg'] }))).toBe('st:ta');
+    // Column 5 is position 4, st:t9's first; column 10 is position 9, st:t9's exclusive end.
+    expect(fromOf(await at({ at: line(25, 5), layers: ['dfg'] }))).toBe('st:t9');
     expect(await at({ at: line(25, 10), layers: ['dfg'] })).toStrictEqual(
       invalid(noStatementAt('f.py', 25, 10)),
     );
@@ -370,9 +435,31 @@ describe('path_between at: the file on disk and the FILE (A6, Q7)', () => {
     });
   });
 
+  it("the located node comes before R6's stale rows; a frontier keeps its verdict", async () => {
+    // st:f1 is not ready, so it is a stale row of its own (step 8's rule).
+    const worse: GraphPayload = {
+      ...moved,
+      nodes: moved.nodes.map((node) =>
+        node.id === 'st:f1' ? { ...node, data: { ...node.data, status: 'error' } } : node,
+      ),
+    };
+    const env = await at({ at: line(3), layers: ['cdg'], max_depth: 1 }, worse);
+    expect(env.stale_nodes).toStrictEqual(['cs:f0', 'st:f1']);
+    const use = await at(
+      { at: line(7), layers: ['dfg'], direction: 'forward', max_depth: 1 },
+      moved,
+    );
+    expect(use.stale_nodes).toStrictEqual(['st:f3']);
+    expect(resultOf(use)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachLowerBound,
+      frontier: { total: 1 },
+    });
+  });
+
   it('each candidate, or the scope with no tier, is a stale node there', async () => {
     const several = await at({ at: line(25), layers: ['dfg'] }, moved);
-    expect(several.stale_nodes).toStrictEqual(['st:ta', 'st:tb']);
+    expect(several.stale_nodes).toStrictEqual(['st:t9', 'st:t1']);
     const none = await at({ at: line(12), layers: ['dfg'] }, moved);
     expect(none.stale_nodes).toStrictEqual(['m:inner']);
     expect(none.partial).toBe(true);
@@ -387,10 +474,20 @@ describe('path_between at: the file on disk and the FILE (A6, Q7)', () => {
       edges: EDGES,
     };
     const env = await at({ at: line(3), layers: ['cdg'], max_depth: 1 }, broken);
-    expect(env.stale_nodes[0]).toBe('cs:f0');
+    expect(env.stale_nodes).toStrictEqual(['cs:f0']);
     expect(env.partial).toBe(true);
     expect(env.not_ready?.code_files).toBe(1);
-    expect(resultOf(env)).toMatchObject({ complete: false, located: { freshness: 'fresh' } });
+    expect(resultOf(env)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachNotReady,
+      located: { freshness: 'fresh' },
+    });
+    const several = await at({ at: line(25), layers: ['dfg'] }, broken);
+    expect(several.stale_nodes).toStrictEqual(['st:t9', 'st:t1']);
+    expect(several.not_ready?.code_files).toBe(1);
+    const none = await at({ at: line(12), layers: ['dfg'] }, broken);
+    expect(none.stale_nodes).toStrictEqual(['m:inner']);
+    expect(none.not_ready?.code_files).toBe(1);
   });
 });
 
@@ -407,5 +504,15 @@ describe('path_between at: paging (A6, R5)', () => {
     expect(other.error?.code).toBe('cursor-invalid');
     const viaFrom = await at({ from: 'cs:f0', layers: ['cdg'], limit: 1, cursor });
     expect(viaFrom.error?.code).toBe('cursor-invalid');
+    const withColumn = await at({ at: line(3, 5), layers: ['cdg'], limit: 1, cursor });
+    expect(withColumn.error?.code).toBe('cursor-invalid');
+    // The cursor is bound to the workspace path, not to how the file was written.
+    const written = await at({
+      at: { file: './f.py', line: 3 },
+      layers: ['cdg'],
+      limit: 1,
+      cursor,
+    });
+    expect(idsOf(written)).toStrictEqual(['st:f2']);
   });
 });
