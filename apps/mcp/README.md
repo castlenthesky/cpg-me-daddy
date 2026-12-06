@@ -74,8 +74,9 @@ Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c, 2a and 2b):
   (`crossing`). An ambiguous call is one possible target, and its path is marked uncertain. What the
   search could not follow (a call with no edge, a function with no statement layers, the depth limit)
   is counted in `frontier`, and then "no path" reads "no path among the edges the graph holds". The
-  statement layers are Python only, and `dfg` is sparse for now: the answer's `notes` say so. Works
-  on both stores.
+  statement layers are Python only, and `dfg` is statement-level in a Python function with a
+  statement tier and sparse elsewhere (TypeScript, nested functions, module and class bodies): the
+  answer's `notes` say so. Works on both stores.
 
 One resource, `cpg://schema`: the graph schema (node labels, edge types, their properties, indexes
 and constraints) as JSON, readable before the store attaches.

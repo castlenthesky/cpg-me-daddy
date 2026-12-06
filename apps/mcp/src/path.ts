@@ -118,7 +118,7 @@ const STEP_TABLE: readonly StepRule[] = [
 /** The answer's notes, each added by the rule beside it (pathBetween's doc, step 7). */
 // REAL
 export const PATH_NOTES = {
-  dfg: "dfg is REACHING_DEF, which is sparse in Python and TypeScript alike: today it runs only from a METHOD parameter, or the last module-level MEMBER of a name, to a call argument that names it, never statement to statement, until lane B's L4b.2 makes it statement-level for Python (and L4b.2 also narrows the module-level edges: none for a global the METHOD writes or a name bound by a scope in between); TypeScript has no statement layers yet. A step marked crossing module-data-flow comes from that sparse module-level rule. With calls, a method reaches each of its parameters (HAS_PARAM), not the one a given argument binds: a path through a callee's parameter does not say the argument flows into it.",
+  dfg: "dfg is REACHING_DEF. In Python it is statement-level inside a METHOD with a statement tier: from a parameter, a statement or a body import to each statement that reads the name and each call taking it as a bare argument. Where there is no tier (a nested function, module and class bodies) and in all of TypeScript it is the sparse rule: from a METHOD parameter, or the last module-level MEMBER of a name, to a call argument that names it; TypeScript has no statement layers yet. A step marked crossing module-data-flow comes from that module-level rule. With calls, a method reaches each of its parameters (HAS_PARAM), not the one a given argument binds: a path through a callee's parameter does not say the argument flows into it.",
   statements:
     'cfg and cdg exist for Python only: TypeScript has no statement layers yet, so a TypeScript method has no control flow to follow (frontier kind no-statement-tier).',
   noReturn:
@@ -155,11 +155,13 @@ const FRONTIER_KINDS = [
  * rejected read is `read-failed` with the error's message (String() of a non-Error); a null read is
  * graphUnavailable(state, error), as callers_of's prologue.
  *
- * 1. Endpoints. `from` and `to` each name a node: the payload node with exactly that id (the first
- *    in payload order), else the declaration an exact SYMBOL fqn stands for (calls.ts
- *    resolveTarget's rule: callIndexOf's symbolByFqn, then followAliases, then declarationOf), else
- *    the SYMBOL followAliases ends on (resolveTarget's `symbol`), else nothing. Each endpoint is
- *    resolved on its own, so one is shown when the other is missing. With either missing, nothing is
+ * 1. Endpoints (decision 292, as callers_of's resolveTarget). `from` and `to` are each resolved on
+ *    its own. A name that is the id of a payload node (the first in payload order) names that node,
+ *    except that a SYMBOL node stands for the declaration it resolves to (callIndexOf's
+ *    followAliases, then declarationOf); a name that is no node id but an exact SYMBOL fqn
+ *    (symbolByFqn) stands for that SYMBOL's declaration the same way; a SYMBOL that resolves to no
+ *    declaration (an external or unresolved name, or an alias with several targets) is answered by
+ *    the SYMBOL followAliases ends on; else nothing. With either missing, nothing is
  *    searched: found false,
  *    verdict PATH_VERDICTS.noFrom (checked first) or noTo, paths [], length null, frontier
  *    { total: 0, kinds: [] }, searched { visited: 0, depth: 0, cut: 'none' }.
@@ -436,8 +438,9 @@ function pathIndexOf(payload: GraphPayload): PathIndex {
 
 /** The node an endpoint names (step 1), as an id of a payload node, or null. */
 function endpointOf(index: PathIndex, calls: CallIndex, name: string): string | null {
-  if (index.nodes.has(name)) return name;
-  const named = calls.symbolByFqn.get(name);
+  const node = index.nodes.get(name);
+  if (node !== undefined && node.type !== 'SYMBOL') return name;
+  const named = node === undefined ? calls.symbolByFqn.get(name) : name;
   if (named === undefined) return null;
   const symbol = followAliases(calls, named);
   const declaration = calls.declarationOf.get(symbol);
@@ -778,6 +781,6 @@ export function pathBetweenDescription(): string {
     'layers (default calls): calls (a body to its call sites IN_SCOPE, CALLS to the SYMBOL, DEFINES back to the declaration), imports (a declaration DECLARES an IMPORT, IMPORTS to the SYMBOL, DEFINES back, and DECLARES up to the enclosing declaration or down to a nested one), inherits (INHERITS_FROM to the SYMBOL, DEFINES back to the base), cfg (CFG), cdg (CDG) and dfg (REACHING_DEF). With calls and a statement layer, a statement reaches its calls (HAS_CALL) and a method its parameters (HAS_PARAM), so a path enters a callee through a calls step: crossing call. A dfg step from a module-level binding into a method is crossing module-data-flow. ALIAS_OF is followed as a re-export, though the graph does not write ALIAS_OF yet (the resolver follows re-exports itself).',
     'direction backward walks every step the other way (who reaches to). max_depth counts edges (default 40, at most 200); paths asks for up to 10 shortest paths, in a fixed order.',
     "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement layers, the depth limit and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
-    'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is sparse until statement-level REACHING_DEF lands, and TypeScript has no statement layers yet (no cfg or cdg).',
+    'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is statement-level in Python functions with a statement tier and sparse elsewhere (TypeScript, nested functions, module and class bodies), and TypeScript has no statement layers yet (no cfg or cdg).',
   ].join(' ');
 }
