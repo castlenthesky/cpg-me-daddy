@@ -361,6 +361,7 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
   let noCall = false;
   let noDefs = false;
   const masks: ReadonlySet<string>[] = [];
+  let onward: number | undefined;
 
   // `unbound` (decision 282): the local whose load or `del` this raise is. Adjacent raises merge and
   // keep it only when both have the same one.
@@ -368,8 +369,9 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
     const last = out[out.length - 1];
     if (last?.kind !== 'raise') {
       out.push(unbound === undefined ? { kind: 'raise' } : { kind: 'raise', unbound });
-    } else if (last.unbound !== unbound) {
-      out[out.length - 1] = { kind: 'raise' };
+    } else {
+      if (onward !== undefined && out === steps && steps.length === onward) onward -= 1;
+      if (last.unbound !== unbound) out[out.length - 1] = { kind: 'raise' };
     }
   };
   const masked = (name: string): boolean => masks.some((mask) => mask.has(name));
@@ -919,18 +921,25 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
         items.push(child);
       }
     }
+    let first = true;
     for (const item of items) {
       const value = item.childForFieldName('value');
+      const afterEnter = (): void => {
+        if (first) onward = steps.length;
+        first = false;
+      };
       if (value?.type === 'as_pattern') {
         const alias = value.childForFieldName('alias');
         for (const part of kids(value)) {
           if (alias === null || part.startIndex !== alias.startIndex) expr(part);
         }
         raise();
+        afterEnter();
         if (alias !== null) target(alias, undefined);
       } else {
         exprOf(value);
         raise();
+        afterEnter();
       }
     }
   };
@@ -1057,7 +1066,12 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
   statement(header);
   const order = (a: DeferredCall, b: DeferredCall): number =>
     a.call.startIndex - b.call.startIndex || b.call.endIndex - a.call.endIndex;
-  return { entry, steps, deferred: deferred.toSorted(order) };
+  return {
+    entry,
+    steps,
+    deferred: deferred.toSorted(order),
+    ...(onward === undefined ? {} : { onward }),
+  };
 }
 
 /** Python's FlowHook (cfg/types.ts). */

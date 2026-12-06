@@ -114,7 +114,7 @@ export function before(aRow: number, aCol: number, bRow: number, bCol: number): 
 export function reachedFrom(
   graph: FlowGraph,
   flow: FlowMethod,
-  seeds: 'method' | 'handlers-with',
+  seeds: 'method' | 'handlers',
 ): Set<string> {
   const reached = new Set<string>();
   const work: string[] = [];
@@ -124,27 +124,13 @@ export function reachedFrom(
     work.push(id);
   };
   add(flow.method.id);
-  if (seeds !== 'method') {
-    for (const node of flow.tier) {
-      if (isControl(node, 'CATCH') || isControl(node, 'FINALLY')) add(node.id);
-    }
-  }
-  const ranges = new Map<string, SourceRange>();
-  for (const node of flow.tier) {
-    const range = rangeOf(node);
-    if (range !== undefined) ranges.set(node.id, range);
+  if (seeds === 'handlers') {
+    for (const node of flow.tier) if (isControl(node, 'CATCH')) add(node.id);
   }
   while (work.length > 0) {
     const id = work.pop();
     if (id === undefined) break;
     for (const edge of graph.index.out('CFG', id)) add(edge.target);
-    if (seeds === 'method') continue;
-    const node = graph.index.node(id);
-    const end = ranges.get(id);
-    if (node === undefined || end === undefined || !isControl(node, 'WITH')) continue;
-    for (const [otherId, range] of ranges) {
-      if (!before(range.startRow, range.startColumn, end.endRow, end.endColumn)) add(otherId);
-    }
   }
   return reached;
 }

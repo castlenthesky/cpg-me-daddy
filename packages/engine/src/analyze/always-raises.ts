@@ -60,7 +60,7 @@ export function alwaysRaises(payload: GraphPayload, config: AnalyzeConfig): Rule
   for (const flow of graph.methods) {
     const exit = flow.methodReturn;
     if (exit === undefined) continue;
-    const reached = reachedFrom(graph, flow, 'handlers-with');
+    const reached = reachedFrom(graph, flow, 'handlers');
     if (!reached.has(exit.id)) continue;
     const edges = graph.cfgIn(exit.id).filter((e) => reached.has(e.source));
     const withs = flow.tier.filter((n) => isControl(n, 'WITH'));

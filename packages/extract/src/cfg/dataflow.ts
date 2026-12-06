@@ -78,15 +78,18 @@ function apply(
   return state;
 }
 
+const edgeKey = (edge: CfgEdge): string => `${String(edge.from)}\0${String(edge.to)}\0${edge.kind}`;
+
 /** The states the exception edge carries, one per `raise` of `events` (decisions 274 and 282). */
 function exceptionCuts(
   orig: number,
   events: readonly FlowEvent[],
   facts: ReadonlySet<string>,
+  start = 0,
 ): Set<string>[] {
   const cuts: Set<string>[] = [];
   events.forEach((event, position) => {
-    if (event.kind !== 'raise') return;
+    if (event.kind !== 'raise' || position < start) return;
     const state = apply(orig, events, position, facts);
     if (event.unbound === undefined) {
       cuts.push(state);
@@ -274,7 +277,35 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
     return typeOf(target) === 'FOR' && source !== target && within(source, target);
   };
 
-  const edgeOut = (edge: CfgEdge, inSets: Set<string>[], entrySets: Set<string>[]): Set<string> => {
+  // A WHILE whose header does not raise: its exception out takes BACK, not IN (L5b).
+  const isQuietWhile = (orig: number): boolean => {
+    const node = cfg.nodes[orig];
+    return node?.label === 'CONTROL_STRUCTURE' && node.type === 'WHILE' && !node.header.raises;
+  };
+  const onwardKeys = new Set((expanded.onward ?? []).map(edgeKey));
+  const reached = new Set<number>([0]);
+  for (const stack = [0]; stack.length > 0;) {
+    const at = stack.pop() ?? 0;
+    for (const edge of outEdges[at] ?? []) {
+      if (reached.has(edge.to)) continue;
+      reached.add(edge.to);
+      stack.push(edge.to);
+    }
+  }
+  const isBackJump = (edge: CfgEdge): boolean => {
+    const target = origin(edge.to);
+    const source = origin(edge.from);
+    return (
+      isQuietWhile(target) && source !== target && within(source, target) && reached.has(edge.from)
+    );
+  };
+
+  const edgeOut = (
+    edge: CfgEdge,
+    inSets: Set<string>[],
+    entrySets: Set<string>[],
+    backSets: Set<string>[],
+  ): Set<string> => {
     const orig = origin(edge.from);
     const result = new Set<string>();
     const add = (facts: Set<string>): void => {
@@ -287,7 +318,10 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
       const incoming = inSets[edge.from] ?? new Set<string>();
       const type = typeOf(orig);
       if (edge.kind === 'exception') {
-        for (const set of exceptionCuts(orig, steps, incoming)) add(set);
+        const quiet = isQuietWhile(orig);
+        const start = onwardKeys.has(edgeKey(edge)) ? (flowOf(orig).onward ?? 0) : 0;
+        const base = quiet ? (backSets[edge.from] ?? new Set<string>()) : incoming;
+        for (const set of exceptionCuts(orig, steps, base, start)) add(set);
         if (type === 'FOR') {
           for (const set of exceptionCuts(orig, entry, entrySets[edge.from] ?? new Set<string>()))
             add(set);
@@ -311,13 +345,16 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
   // The least fixpoint of IN (and ENTRY of a FOR).
   let inSets: Set<string>[] = Array.from({ length: count }, () => new Set<string>());
   let entrySets: Set<string>[] = Array.from({ length: count }, () => new Set<string>());
+  let backSets: Set<string>[] = Array.from({ length: count }, () => new Set<string>());
   for (let changed = true; changed;) {
     changed = false;
     const nextIn: Set<string>[] = Array.from({ length: count }, () => new Set<string>());
     const nextEntry: Set<string>[] = Array.from({ length: count }, () => new Set<string>());
+    const nextBack: Set<string>[] = Array.from({ length: count }, () => new Set<string>());
     for (let x = 0; x < count; x += 1) {
       for (const edge of outEdges[x] ?? []) {
-        const out = edgeOut(edge, inSets, entrySets);
+        const out = edgeOut(edge, inSets, entrySets, backSets);
+        if (isBackJump(edge)) for (const fact of out) nextBack[edge.to]?.add(fact);
         const isFor = typeOf(origin(edge.to)) === 'FOR';
         const target = isFor && !isBackEdge(edge) ? nextEntry[edge.to] : nextIn[edge.to];
         for (const fact of out) target?.add(fact);
@@ -330,12 +367,17 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
       for (const fact of entered) nextIn[x]?.add(fact);
     }
     for (let x = 0; x < count; x += 1) {
-      if (nextIn[x]?.size !== inSets[x]?.size || nextEntry[x]?.size !== entrySets[x]?.size) {
+      if (
+        nextIn[x]?.size !== inSets[x]?.size ||
+        nextEntry[x]?.size !== entrySets[x]?.size ||
+        nextBack[x]?.size !== backSets[x]?.size
+      ) {
         changed = true;
       }
     }
     inSets = nextIn;
     entrySets = nextEntry;
+    backSets = nextBack;
   }
 
   // Reads.

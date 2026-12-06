@@ -43,7 +43,7 @@ export function unreachableCode(payload: GraphPayload, config: AnalyzeConfig): R
   } as const;
   const findings: Finding[] = [];
   for (const flow of graph.methods) {
-    const reached = reachedFrom(graph, flow, 'handlers-with');
+    const reached = reachedFrom(graph, flow, 'handlers');
     const dead = new Map(flow.tier.filter((n) => !reached.has(n.id)).map((n) => [n.id, n]));
     for (const node of dead.values()) {
       const range = rangeOf(node);

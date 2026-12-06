@@ -2076,13 +2076,38 @@ function readFor(node: SyntaxNode): StatementShape {
   };
 }
 
+function soleNamed(node: SyntaxNode, type: string): SyntaxNode | null {
+  const only = node.type === type ? node.namedChildren : [];
+  return only.length === 1 ? (only[0] ?? null) : null;
+}
+
+function itemStoreRaises(item: SyntaxNode): boolean {
+  let value = item.childForFieldName('value');
+  if (value === null) return false;
+  for (let inner = soleNamed(value, 'parenthesized_expression'); inner !== null;) {
+    value = inner;
+    inner = soleNamed(value, 'parenthesized_expression');
+  }
+  if (value.type !== 'as_pattern') return false;
+  let target = value.childForFieldName('alias');
+  while (target !== null) {
+    const inner =
+      soleNamed(target, 'as_pattern_target') ?? soleNamed(target, 'parenthesized_expression');
+    if (inner === null) break;
+    target = inner;
+  }
+  return target !== null && target.type !== 'identifier';
+}
+
 function readWith(node: SyntaxNode): StatementShape {
   const clause = node.namedChildren.find((child) => child.type === 'with_clause') ?? null;
   return {
     kind: 'with',
     header: makeHeader(node, true, clause === null ? [] : [clause]),
-    items: 1, // SEAT (L5b): the `with_item` children of the `with_clause`
-    storeRaises: false, // SEAT (L5b): an `as` target that is not a bare name
+    items: clause === null ? 1 : clause.namedChildren.filter((c) => c.type === 'with_item').length,
+    storeRaises:
+      clause !== null &&
+      clause.namedChildren.some((c) => c.type === 'with_item' && itemStoreRaises(c)),
     body: statementsIn(node.childForFieldName('body')),
   };
 }
