@@ -17,9 +17,11 @@ indexRemovalCases('a durable FalkorDB fake', {
     const graph: MemoryStore = createMemoryStore({ id: 'falkor-graph' });
     await graph.open();
     let lost = 0;
+    const sent: WriteOp[] = [];
     let losing: WriteOp['kind'] | undefined;
     /** The graph's write, except that a lost store throws at every write of the lost kind. */
     const write = (op: WriteOp) => {
+      sent.push(op);
       if (op.kind === losing) {
         lost += 1;
         return Promise.reject(storeError('CONNECTION_LOST', `lost at ${op.kind}`));
@@ -55,6 +57,7 @@ indexRemovalCases('a durable FalkorDB fake', {
         losing = kind;
       },
       lost: () => lost,
+      writes: () => sent,
       lines: async () => canonicalLines(await graph.readAll()),
     };
   },

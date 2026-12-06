@@ -5,6 +5,7 @@
 // are test/support/index-removal-cases.ts (shared with the durable-fake suite). Here also: an index
 // of an unchanged tree keeps C-STORE INV-28 statement by statement, by FalkorDB's own statistics.
 import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { GraphEdge, GraphNode } from '@cpg/model';
 import { createMemoryStore } from '@cpg/sink';
 import {
@@ -53,14 +54,15 @@ async function payloadOf(
       'MATCH (n) RETURN labels(n) AS labels, properties(n) AS p',
     )
   ).data.map(({ labels, p }) => ({
-    id: String(p['id'] ?? p['path']),
+    // A node's key (CPG_SCHEMA): id, path (DIRECTORY, FILE), fqn (SYMBOL) or name (TAG).
+    id: String(p['id'] ?? p['path'] ?? p['fqn'] ?? p['name']),
     type: labels.find((l) => l !== 'CPG') ?? labels[0] ?? '',
     data: p,
   }));
   const edges = (
     await client.roQuery<{ t: string; p: Record<string, unknown>; s: unknown; d: unknown }>(
       'MATCH (a)-[r]->(b) RETURN type(r) AS t, properties(r) AS p, ' +
-        'coalesce(a.id, a.path) AS s, coalesce(b.id, b.path) AS d',
+        'coalesce(a.id, a.path, a.fqn, a.name) AS s, coalesce(b.id, b.path, b.fqn, b.name) AS d',
     )
   ).data.map(({ t, p, s, d }) => ({ type: t, source: String(s), target: String(d), data: p }));
   return { nodes, edges };
@@ -76,6 +78,7 @@ async function testGraph(
   await bootstrapSchema(graph.client);
   const client = wrap(sharedClient(graph.client));
   let lost = 0;
+  const sent: WriteOp[] = [];
   let losing: WriteOp['kind'] | undefined;
   const engine = (
     opts: {
@@ -90,6 +93,7 @@ async function testGraph(
         ...store,
         write(op) {
           opts.onWrite?.(op);
+          sent.push(op);
           if (op.kind === losing) {
             lost += 1;
             return Promise.reject(storeError('CONNECTION_LOST', `lost at ${op.kind}`));
@@ -120,6 +124,7 @@ async function testGraph(
       losing = kind;
     },
     lost: () => lost,
+    writes: () => sent,
     lines: async () => canonicalLines(await payloadOf(graph.client)),
   };
 }
@@ -158,5 +163,36 @@ describe.skipIf(!available)('an index of an unchanged tree keeps INV-28 (sprint 
     // A removal is a merge-filesystem with removals; an unchanged tree sends none, and no delete-file.
     expect(second.filter((s) => s.tag === 'delete-file')).toEqual([]);
     expect(inv28Breaches(second)).toEqual([]);
+  });
+
+  it('a run that removes a directory and an orphaned file keeps it too, statement by statement', async () => {
+    const root = await treeIn(roots, {
+      'a.py': 'def f():\n    return 1\n',
+      'b.py': 'import a\n\n\ndef g():\n    return a.f()\n',
+      'pkg/__init__.py': '',
+      'pkg/c.py': 'def c():\n    return 3\n',
+    });
+    let audit: ReturnType<typeof auditWriteSeq> | undefined;
+    const fx = await testGraph('removals inv28 removing', (c) => {
+      audit = auditWriteSeq(c);
+      return audit.client;
+    });
+    if (audit === undefined) throw new Error('no audit');
+    const tagged = audit;
+    const engine = () => fx.engine({ onWrite: (op) => tagged.tag(op.kind) });
+    // a.py's code is orphaned the way a lost run leaves it: its removal landed, its delete-file not.
+    const first = engine();
+    await indexWith(first, TARGET, root);
+    await rm(join(root, 'a.py'));
+    fx.loseAt('delete-file');
+    await expect(indexWith(first, TARGET, root)).rejects.toThrow(/lost at delete-file/);
+    fx.loseAt(undefined);
+    await rm(join(root, 'pkg'), { recursive: true });
+    const from = tagged.log.length;
+    await indexWith(engine(), TARGET, root);
+    const run = tagged.log.slice(from);
+    expect(run.filter((s) => s.tag === 'delete-file').length).toBeGreaterThan(0);
+    expect(run.filter((s) => s.tag === 'merge-filesystem').length).toBeGreaterThan(0);
+    expect(inv28Breaches(run)).toEqual([]);
   });
 });

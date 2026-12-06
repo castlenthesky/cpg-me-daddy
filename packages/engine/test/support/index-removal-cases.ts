@@ -30,6 +30,8 @@ export interface RemovalGraph {
   loseAt(kind: WriteOp['kind'] | undefined): void;
   /** Writes the store refused so far. */
   lost(): number;
+  /** Every op the graph's store was sent, in order, refused ones included. */
+  writes(): readonly WriteOp[];
   /** The whole graph as canonical lines (canonicalLines). */
   lines(): Promise<string[]>;
 }
@@ -120,13 +122,18 @@ export function ownedBy(lines: readonly string[], file: string): string[] {
   });
 }
 
-/** Paths of the FILE nodes the lines hold. */
-export function filePaths(lines: readonly string[]): string[] {
+/** Paths of the `label` nodes (FILE or DIRECTORY) the lines hold. */
+function pathsOf(lines: readonly string[], label: 'FILE' | 'DIRECTORY'): string[] {
   return lines.flatMap((line) => {
     const node = recordAt(parsed(line), 'n');
     const path = recordAt(node, 'data')?.['path'];
-    return node?.['type'] === 'FILE' && typeof path === 'string' ? [path] : [];
+    return node?.['type'] === label && typeof path === 'string' ? [path] : [];
   });
+}
+
+/** Paths of the FILE nodes the lines hold. */
+export function filePaths(lines: readonly string[]): string[] {
+  return pathsOf(lines, 'FILE');
 }
 
 /** A watch backend the test fires by hand. */
@@ -171,6 +178,36 @@ const FILES = {
   'pkg/__init__.py': '',
   'pkg/c.py': 'def c():\n    return 3\n',
 };
+/** A file the walk admits as a FILE but no extractor reads: a FILE with no code. */
+const NOTES = { 'notes.txt': 'notes\n' };
+
+/**
+ * One index's writes, as C-ENGINE (decisions 76 to 80, 290, 291) orders them: exactly one
+ * merge-filesystem, before every delete-file and replace-file, carrying exactly `removals`; and a
+ * delete-file for exactly the removed paths that hold code (`deletes`).
+ */
+function expectWrites(
+  ops: readonly WriteOp[],
+  expected: { removals: readonly string[]; deletes: readonly string[] },
+): void {
+  const merges = ops.flatMap((op, at) => (op.kind === 'merge-filesystem' ? [{ op, at }] : []));
+  expect(merges.length).toBe(1);
+  const [merge] = merges;
+  if (merge === undefined) return;
+  const codeAt = ops.findIndex((op) => op.kind === 'delete-file' || op.kind === 'replace-file');
+  expect(codeAt === -1 || merge.at < codeAt).toBe(true);
+  expect([...merge.op.removals].toSorted()).toEqual([...expected.removals].toSorted());
+  expect(ops.flatMap((op) => (op.kind === 'delete-file' ? [op.file] : [])).toSorted()).toEqual(
+    [...expected.deletes].toSorted(),
+  );
+}
+
+/** The writes `graph` is sent while `run` runs. */
+async function writesOf(graph: RemovalGraph, run: () => Promise<unknown>): Promise<WriteOp[]> {
+  const from = graph.writes().length;
+  await run();
+  return graph.writes().slice(from);
+}
 /** The four checks a graph that matches its disk passes (render-reconciliation is unavailable). */
 const CHECKS = [
   'filesystem-reconciliation',
@@ -263,29 +300,60 @@ export function indexRemovalCases(
         return { root, graph };
       };
 
-      it('a deleted file: its FILE, its code nodes and the edges into them leave', async () => {
-        const root = await treeIn(roots, FILES);
+      it('deleted files: their FILEs, their code nodes and the edges into them leave', async () => {
+        const root = await treeIn(roots, { ...FILES, ...NOTES });
         const graph = await harness.graph('removals file');
         await indexWith(graph.engine(), target, root);
-        expect(filePaths(await graph.lines())).toContain('a.py');
+        expect(filePaths(await graph.lines())).toEqual(
+          expect.arrayContaining(['a.py', 'notes.txt']),
+        );
+        expect(ownedBy(await graph.lines(), 'notes.txt')).toEqual([]);
         await rm(join(root, 'a.py'));
-        await indexWith(graph.engine(), target, root);
+        await rm(join(root, 'notes.txt'));
+        const ops = await writesOf(graph, () => indexWith(graph.engine(), target, root));
+        // notes.txt holds no code: its FILE goes with the removal, and no delete-file is sent for it.
+        expectWrites(ops, { removals: ['a.py', 'notes.txt'], deletes: ['a.py'] });
         const lines = await graph.lines();
         expect(filePaths(lines)).not.toContain('a.py');
+        expect(filePaths(lines)).not.toContain('notes.txt');
         expect(ownedBy(lines, 'a.py')).toEqual([]);
         expect(lines).toEqual(await freshLines(root));
         await expectVerifyPasses(graph, root);
       });
 
-      it('a deleted directory: its DIRECTORY, every FILE under it and their code leave', async () => {
-        const root = await treeIn(roots, FILES);
+      it('a deleted directory: its DIRECTORY, every DIRECTORY and FILE under it and their code leave', async () => {
+        // pkg/sub holds only a directory: no FILE's parent names it.
+        const root = await treeIn(roots, {
+          ...FILES,
+          'pkg/data.txt': 'data\n',
+          'pkg/sub/deeper/x.py': 'X = 1\n',
+        });
         const graph = await harness.graph('removals dir');
         await indexWith(graph.engine(), target, root);
         await rm(join(root, 'pkg'), { recursive: true });
-        await indexWith(graph.engine(), target, root);
+        const ops = await writesOf(graph, () => indexWith(graph.engine(), target, root));
+        expectWrites(ops, {
+          removals: [
+            'pkg',
+            'pkg/__init__.py',
+            'pkg/c.py',
+            'pkg/data.txt',
+            'pkg/sub',
+            'pkg/sub/deeper',
+            'pkg/sub/deeper/x.py',
+          ],
+          deletes: ['pkg/__init__.py', 'pkg/c.py', 'pkg/sub/deeper/x.py'],
+        });
         const lines = await graph.lines();
         expect(filePaths(lines).filter((p) => p.startsWith('pkg/'))).toEqual([]);
-        expect([...ownedBy(lines, 'pkg/c.py'), ...ownedBy(lines, 'pkg/__init__.py')]).toEqual([]);
+        expect(
+          pathsOf(lines, 'DIRECTORY').filter((p) => p === 'pkg' || p.startsWith('pkg/')),
+        ).toEqual([]);
+        expect([
+          ...ownedBy(lines, 'pkg/c.py'),
+          ...ownedBy(lines, 'pkg/__init__.py'),
+          ...ownedBy(lines, 'pkg/sub/deeper/x.py'),
+        ]).toEqual([]);
         expect(lines).toEqual(await freshLines(root));
         await expectVerifyPasses(graph, root);
       });
@@ -296,7 +364,8 @@ export function indexRemovalCases(
         await indexWith(graph.engine(), target, root);
         await rm(join(root, 'pkg/c.py'));
         await put(root, { 'lib/c.py': FILES['pkg/c.py'] });
-        await indexWith(graph.engine(), target, root);
+        const ops = await writesOf(graph, () => indexWith(graph.engine(), target, root));
+        expectWrites(ops, { removals: ['pkg/c.py'], deletes: ['pkg/c.py'] });
         const lines = await graph.lines();
         expect(filePaths(lines)).toContain('lib/c.py');
         expect(filePaths(lines)).not.toContain('pkg/c.py');
@@ -310,7 +379,8 @@ export function indexRemovalCases(
         const graph = await harness.graph('removals unchanged');
         await indexWith(graph.engine(), target, root);
         const before = await graph.lines();
-        await indexWith(graph.engine(), target, root);
+        const ops = await writesOf(graph, () => indexWith(graph.engine(), target, root));
+        expectWrites(ops, { removals: [], deletes: [] });
         expect(await graph.lines()).toEqual(before);
         expect(before).toEqual(await freshLines(root));
         await expectVerifyPasses(graph, root);
@@ -372,7 +442,8 @@ export function indexRemovalCases(
           expect(
             checkOf(await verifyWith(graph.engine(), target, root), 'filesystem-reconciliation'),
           ).toMatchObject({ state: 'fail', observed: 4, expected: 3, localisedTo: ['.'] });
-          await indexWith(graph.engine(), target, root);
+          const ops = await writesOf(graph, () => indexWith(graph.engine(), target, root));
+          expectWrites(ops, { removals: ['a.py'], deletes: ['a.py'] });
           const lines = await graph.lines();
           expect(ownedBy(lines, 'a.py')).toEqual([]);
           expect(lines).toEqual(await freshLines(root));
@@ -385,6 +456,7 @@ export function indexRemovalCases(
           ['delete-file', true],
           ['merge-filesystem', false],
         ] as const) {
+          // A delete-file only for a path that still holds code (decision 291's entry).
           it(`a watch delete lost at its ${kind}: verify fails, a fresh index repairs it`, async () => {
             const { root, graph } = await watchDeleteLostAt(`watch lost ${kind}`, kind);
             const left = await graph.lines();
@@ -393,7 +465,8 @@ export function indexRemovalCases(
             expect(
               checkOf(await verifyWith(graph.engine(), target, root), 'filesystem-reconciliation'),
             ).toMatchObject({ state: 'fail', observed: 4, expected: 3, localisedTo: ['.'] });
-            await indexWith(graph.engine(), target, root);
+            const ops = await writesOf(graph, () => indexWith(graph.engine(), target, root));
+            expectWrites(ops, { removals: ['a.py'], deletes: codeLeft ? ['a.py'] : [] });
             expect(await graph.lines()).toEqual(await freshLines(root));
             await expectVerifyPasses(graph, root);
           });
@@ -403,7 +476,8 @@ export function indexRemovalCases(
           const { root, graph } = await orphanOnIndex('orphan on disk');
           // The file comes back, edited: its old code must not survive beside the new.
           await writeFile(join(root, 'a.py'), A_EDITED);
-          // a.py is on disk again but the graph holds no FILE for it: its orphans never stand for it.
+          // a.py is on disk but the graph has no FILE for it: its orphans' row never stands for the
+          // file, which counts as missing; their revision_id is '', so revision-reconciliation fails.
           const before = await verifyWith(graph.engine(), target, root);
           expect(checkOf(before, 'filesystem-reconciliation')).toMatchObject({
             state: 'fail',
@@ -412,12 +486,43 @@ export function indexRemovalCases(
             localisedTo: ['.'],
           });
           expect(checkOf(before, 'revision-reconciliation').state).toBe('fail');
-          await indexWith(graph.engine(), target, root);
+          // On disk, so not a removal: the replace-file replaces the orphans; no delete-file.
+          const ops = await writesOf(graph, () => indexWith(graph.engine(), target, root));
+          expectWrites(ops, { removals: [], deletes: [] });
           const lines = await graph.lines();
           const fresh = await freshLines(root);
           // a.py's nodes are exactly the fresh index's: the old f() is gone, nothing is doubled.
           expect(ownedBy(lines, 'a.py')).toEqual(ownedBy(fresh, 'a.py'));
           expect(lines).toEqual(fresh);
+          await expectVerifyPasses(graph, root);
+        });
+
+        it("a fresh engine's watch: its initial batch removes a deleted file and orphans", async () => {
+          const { root, graph } = await orphanOnIndex('fresh watch');
+          await rm(join(root, 'pkg/c.py'));
+          const backend = firingBackend();
+          const engine = graph.engine({ watchBackend: backend });
+          const session = await engine.connect(target, { readOnly: false });
+          const events: WatchEvent[] = [];
+          const controller = new AbortController();
+          const from = graph.writes().length;
+          const watching = engine.watch(
+            { config: { root, trailingMs: 5, ceilingMs: 50 }, session },
+            (e) => events.push(e),
+            controller.signal,
+          );
+          try {
+            await until(() => events.some((e) => e.kind === 'ready'), 'ready');
+          } finally {
+            controller.abort();
+            await watching;
+            await session.close();
+          }
+          expectWrites(graph.writes().slice(from), {
+            removals: ['a.py', 'pkg/c.py'],
+            deletes: ['a.py', 'pkg/c.py'],
+          });
+          expect(await graph.lines()).toEqual(await freshLines(root));
           await expectVerifyPasses(graph, root);
         });
       });

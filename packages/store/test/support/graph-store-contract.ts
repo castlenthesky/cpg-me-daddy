@@ -976,9 +976,26 @@ export function verifyGraphStoreContract(
         await store.write(
           mergeFs({ files: [fsFile('a.py', REV_A2)], links: [link('.', 'FILE', 'a.py')] }),
         );
-        expect((await store.write(writeA(2, REV_A2))).applied).toBe(true);
+        // The edit drops f and adds g: an orphan the replace-file left behind would still be f.
+        expect(
+          (
+            await store.write(
+              replace(
+                'a.py',
+                2,
+                REV_A2,
+                [moduleRow(A_MOD, 'a.py', REV_A2, 'a'), methodRow(A_G, 'a.py', REV_A2, 'g')],
+                [e('DECLARES', MOD(A_MOD), METHOD(A_G))],
+              ),
+            )
+          ).applied,
+        ).toBe(true);
+        const code = (await store.readFile(wp('a.py'))).nodes.filter((n) => n.label !== 'FILE');
+        expect(code.map((n) => n.key).toSorted()).toEqual([A_G, A_MOD].toSorted());
         expect(await store.fileStates()).toEqual(
-          before.map((s) => (s.file === 'a.py' ? { ...held, seq: 2, revision_id: REV_A2 } : s)),
+          before.map((s) =>
+            s.file === 'a.py' ? { ...held, seq: 2, revision_id: REV_A2, nodeCount: 2 } : s,
+          ),
         );
       });
     });
