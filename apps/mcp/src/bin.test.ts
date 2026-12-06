@@ -1723,14 +1723,16 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
 
 // Sprint 90l (impact_of_change, controller decisions 283, 293): path_between with no to, in the
 // built server over a real two-file index. Who reaches helper: main's call in a.py, run's call in
-// b.py (through b's import of a.helper), and b's import itself. Distances follow the step table:
-// helper DEFINES its SYMBOL (1), a CALLS or IMPORTS edge into it (2), the CALL's method (3).
+// b.py (through b's import of a.helper), and b's import itself. Distances follow the step table: over
+// calls, helper DEFINES its SYMBOL (1), a CALLS edge into it (2), the CALL's method (3). With imports
+// too (the default), module a DECLARES helper (1) and main (2), so main is 2 by that route; b's IMPORT
+// is 2 (IMPORTS into helper's SYMBOL). Round two (RED review) corrected main's distance there.
 describe('cpg-mcp: path_between reach mode (sprint 90l)', () => {
   const A = 'def helper(x):\n    return x + 1\n\n\ndef main():\n    return helper(2)\n';
   const B = 'from a import helper\n\n\ndef run():\n    return helper(1)\n';
 
   it(
-    'who reaches helper: both callers at distance 3, certain, the import at 2, and complete',
+    'who reaches helper: callers at 3 over calls; by default main at 2 through its module, the import at 2',
     async () => {
       const ws = await workspace({ 'a.py': A, 'b.py': B });
       const client = await sdk(['--workspace', ws], 'legacy');
@@ -1738,6 +1740,15 @@ describe('cpg-mcp: path_between reach mode (sprint 90l)', () => {
       const helper = await idOf(client, 'helper', 'a.py');
       const main = await idOf(client, 'main', 'a.py');
       const run = await idOf(client, 'run', 'b.py');
+      const callers = resultIn(
+        await call(client, 'path_between', { from: helper.id, layers: ['calls'] }),
+      );
+      const callerRows = Array.isArray(callers['rows']) ? callers['rows'].filter(isRecord) : [];
+      const callerOf = (id: string) => callerRows.find((r) => r['id'] === id);
+      expect(callerOf(main.id)).toMatchObject({ label: 'METHOD', distance: 3, certain: true });
+      expect(callerOf(run.id)).toMatchObject({ label: 'METHOD', distance: 3, certain: true });
+      expect(callers).toMatchObject({ layers: ['calls'], complete: true });
+
       const env = await call(client, 'path_between', { from: helper.id });
       expect(env).toMatchObject({
         status: 'ready',
@@ -1756,7 +1767,12 @@ describe('cpg-mcp: path_between reach mode (sprint 90l)', () => {
       });
       const rows = Array.isArray(result['rows']) ? result['rows'].filter(isRecord) : [];
       const byId = (id: string) => rows.find((r) => r['id'] === id);
-      expect(byId(main.id)).toMatchObject({ label: 'METHOD', distance: 3, certain: true });
+      expect(byId(main.id)).toMatchObject({
+        label: 'METHOD',
+        distance: 2,
+        certain: true,
+        via: { type: 'DECLARES', along: true, layer: 'imports' },
+      });
       expect(byId(run.id)).toMatchObject({ label: 'METHOD', distance: 3, certain: true });
       const imports = rows.filter((r) => r['label'] === 'IMPORT');
       expect(imports).toHaveLength(1);

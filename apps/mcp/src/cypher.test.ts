@@ -66,6 +66,13 @@ function counter(writeSeq: unknown, createdAt: unknown = CREATED): QueryResult {
   if (createdAt !== undefined) row['created_at'] = createdAt;
   return { columns: ['write_seq', 'created_at'], rows: [row], rowCount: 1, elapsedMs: 1 };
 }
+/** A reading whose row has write_seq 9 and no created_at key (round two, RED review). */
+const NO_CREATED: QueryResult = {
+  columns: ['write_seq', 'created_at'],
+  rows: [{ write_seq: 9 }],
+  rowCount: 1,
+  elapsedMs: 1,
+};
 const NO_META: QueryResult = {
   columns: ['write_seq', 'created_at'],
   rows: [],
@@ -205,6 +212,8 @@ describe('query_cypher: the memory store', () => {
       error: { code: 'cypher-needs-falkor', message: NEEDS_FALKOR },
     });
     expect(s.calls).toStrictEqual([]);
+    // Round two (RED review): no write counter read either.
+    expect(s.order).toStrictEqual([]);
   });
 
   it('refuses under the state it reads (indexing)', async () => {
@@ -981,7 +990,8 @@ function cleanReplies(): Reply[] {
 describe('query_cypher: the write counter (sprint 90l)', () => {
   it('reads the counter first and last, each with 5000 and no params, around the three reads', async () => {
     const s = scripted(cleanReplies());
-    await ask(s);
+    // Round two: the query's own timeout and params never reach the counter reads.
+    await ask(s, { timeout_ms: 20000, params: { x: 1 } });
     expect(s.order).toStrictEqual(['counter', 'read', 'read', 'read', 'counter']);
     expect(s.counterCalls).toStrictEqual([
       { cypher: TRUST_COUNTER_QUERY, timeoutMs: 5000, params: undefined },
@@ -1034,10 +1044,10 @@ describe('query_cypher: the write counter (sprint 90l)', () => {
     ['no META_DATA before', NO_META, counter(9), { before: null, after: 9 }, CREATED],
     ['no META_DATA after', counter(9), NO_META, { before: 9, after: null }, null],
     ['a string write_seq', counter('9'), counter(9), { before: null, after: 9 }, CREATED],
-    ['a negative write_seq', counter(-1), counter(-1), { before: null, after: null }, CREATED],
-    ['a fractional write_seq', counter(1.5), counter(1.5), { before: null, after: null }, CREATED],
-    ['a null write_seq', counter(null), counter(null), { before: null, after: null }, CREATED],
-    ['no created_at after', counter(9), counter(9, undefined), { before: 9, after: null }, null],
+    ['a negative write_seq', counter(-1), counter(-1), { before: null, after: null }, null],
+    ['a fractional write_seq', counter(1.5), counter(1.5), { before: null, after: null }, null],
+    ['a null write_seq', counter(null), counter(null), { before: null, after: null }, null],
+    ['no created_at after', counter(9), NO_CREATED, { before: 9, after: null }, null],
     ['a numeric created_at before', counter(9, 5), counter(9), { before: null, after: 9 }, CREATED],
   ] as const)(
     '%s, nothing else moved: no-write-counter, partial (INV-28: it proves nothing unchanged)',
@@ -1084,6 +1094,35 @@ describe('query_cypher: the write counter (sprint 90l)', () => {
         code: 'read-failed',
         message: 'the write counter read after the query failed: gone',
       },
+    });
+    expect(s.calls).toHaveLength(3);
+  });
+
+  it('a counter read rejecting with an engine timeout is still read-failed in its own name', async () => {
+    const timeout = new EngineError({
+      kind: 'engine-timeout',
+      budgetMs: 5000,
+      elapsedMs: 5001,
+      message: 'the query ran past its 5000 ms budget: Query timed out',
+    });
+    const s = scripted(cleanReplies(), {}, [{ reject: timeout }]);
+    expect(await ask(s)).toMatchObject({
+      result: null,
+      error: {
+        code: 'read-failed',
+        message: `the write counter read before the query failed: ${timeout.message}`,
+      },
+    });
+  });
+
+  it('the after counter read giving null is graph-unavailable, after the three reads', async () => {
+    const s = scripted(cleanReplies(), { state: 'error', error: 'lost FalkorDB' }, [
+      { value: counter(1) },
+      { value: null },
+    ]);
+    expect(await ask(s)).toMatchObject({
+      result: null,
+      error: { code: 'graph-unavailable', message: 'no graph is open: lost FalkorDB' },
     });
     expect(s.calls).toHaveLength(3);
   });

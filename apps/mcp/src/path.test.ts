@@ -1951,7 +1951,10 @@ describe('path_between reach mode (sprint 90l): pages, cursors, stale rows and r
 
   it("stale_nodes are the page's stale rows only, in row order", async () => {
     const nodes = CHAIN_NODES.map((n) =>
-      n.id === 'm:helper' || n.id === 'm:main' ? { ...n, data: { ...n.data, status: 'stale' } } : n,
+      // Round two: from (m:leaf) is stale too, and is no row, so never in stale_nodes.
+      n.id === 'm:helper' || n.id === 'm:main' || n.id === 'm:leaf'
+        ? { ...n, data: { ...n.data, status: 'stale' } }
+        : n,
     );
     const p = payload(nodes, CHAIN_EDGES);
     const first = await reach(p, { from: 'm:leaf', layers: ['calls'], limit: 2 });
@@ -2006,5 +2009,213 @@ describe('path_between reach mode (sprint 90l): pages, cursors, stale rows and r
       status: 'starting',
       error: { code: 'graph-unavailable', message: 'no graph is open yet (state starting)' },
     });
+  });
+});
+
+// Round two (RED review, two reviewers): what the first round's cases let a wrong implementation pass.
+describe('path_between reach mode (sprint 90l): round two', () => {
+  it('R1 reads only steps: an edge that is no step in these layers and direction never counts', async () => {
+    // g also DEFINES s:g (a forward imports walk takes DEFINES only from a SYMBOL) and holds c:z
+    // (IN_SCOPE is a calls edge): neither is a step of a forward imports walk.
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('mod:x', 'MODULE', 'x', 'a.py', '1:0-30:0'),
+        decl('m:f', 'METHOD', 'f', 'a.py', '1:0-2:0'),
+        decl('m:g', 'METHOD', 'g', 'a.py', '3:0-4:0'),
+        decl('m:iso', 'METHOD', 'iso', 'a.py', '20:0-21:0'),
+        sym('s:g', 'a.g'),
+        call('c:z'),
+      ],
+      [
+        e('mod:x', 'DECLARES', 'm:f'),
+        e('mod:x', 'DECLARES', 'm:g'),
+        e('m:g', 'DEFINES', 's:g'),
+        e('c:z', 'IN_SCOPE', 'm:g'),
+      ],
+    );
+    const args = { from: 'm:f', layers: ['imports'], direction: 'forward', max_depth: 2 } as const;
+    expect(resultOf(await reach(p, args))).toMatchObject({
+      complete: true,
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 3, depth: 2, cut: 'none' },
+    });
+    expect(resultOf(await ask(p, { ...args, to: 'm:iso' }))).toMatchObject({
+      verdict: PATH_VERDICTS.complete,
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 3, depth: 2, cut: 'none' },
+    });
+  });
+
+  it('R1: two max_depth nodes that step only to each other are not depth-limit (both modes)', async () => {
+    // m's CFG reaches st:1 and st:2 at depth 1; they step to each other (a loop) and nowhere else.
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('m', 'METHOD', 'm', 'a.py', '1:0-9:0'),
+        tier('st:1', 'STATEMENT'),
+        tier('st:2', 'STATEMENT'),
+        tier('st:iso', 'STATEMENT'),
+      ],
+      [
+        e('m', 'CONTAINS', 'st:1'),
+        e('m', 'CONTAINS', 'st:2'),
+        e('m', 'CFG', 'st:1'),
+        e('m', 'CFG', 'st:2'),
+        e('st:1', 'CFG', 'st:2'),
+        e('st:2', 'CFG', 'st:1'),
+      ],
+    );
+    const args = { from: 'm', layers: ['cfg'], direction: 'forward', max_depth: 1 } as const;
+    const reached = await reach(p, args);
+    expect(rowIds(reached)).toStrictEqual(['st:1', 'st:2']);
+    expect(resultOf(reached)).toMatchObject({
+      complete: true,
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 3, depth: 1, cut: 'none' },
+    });
+    expect(resultOf(await ask(p, { ...args, to: 'st:iso' }))).toMatchObject({
+      verdict: PATH_VERDICTS.complete,
+      searched: { cut: 'none' },
+    });
+  });
+
+  it('R1: two max_depth nodes stepping to the same node not visited are both depth-limit', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('m:helper', 'METHOD', 'helper', 'a.py', '6:0-9:0'),
+        decl('m:mid', 'METHOD', 'mid', 'a.py', '13:0-15:0'),
+        sym('s:helper', 'a.helper'),
+        call('c:h'),
+        call('c:m'),
+      ],
+      [
+        e('m:helper', 'DEFINES', 's:helper'),
+        e('c:h', 'CALLS', 's:helper', resolved),
+        e('c:m', 'CALLS', 's:helper', resolved),
+        e('c:h', 'IN_SCOPE', 'm:mid'),
+        e('c:m', 'IN_SCOPE', 'm:mid'),
+      ],
+    );
+    expect(
+      resultOf(await reach(p, { from: 'm:helper', layers: ['calls'], max_depth: 2 })),
+    ).toMatchObject({
+      complete: false,
+      frontier: { total: 2, kinds: [{ kind: 'depth-limit', count: 2, sample: ['c:h', 'c:m'] }] },
+      searched: { visited: 4, depth: 2, cut: 'depth' },
+    });
+  });
+
+  it('R1 counts an ambiguous CALLS step: a call whose only targets are ambiguous is depth-limit', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('m:main', 'METHOD', 'main', 'a.py', '1:0-5:0'),
+        decl('m:mid', 'METHOD', 'mid', 'a.py', '13:0-15:0'),
+        decl('m:helper', 'METHOD', 'helper', 'a.py', '6:0-9:0'),
+        sym('s:mid', 'a.mid'),
+        sym('s:helper', 'a.helper'),
+        call('c:1'),
+        call('c:amb'),
+      ],
+      [
+        e('m:mid', 'DEFINES', 's:mid'),
+        e('m:helper', 'DEFINES', 's:helper'),
+        e('c:1', 'IN_SCOPE', 'm:main'),
+        e('c:1', 'CALLS', 's:mid', resolved),
+        e('c:amb', 'IN_SCOPE', 'm:main'),
+        e('c:amb', 'CALLS', 's:helper', { status: 'ambiguous' }),
+      ],
+    );
+    const envelope = await reach(p, {
+      from: 'm:main',
+      layers: ['calls'],
+      direction: 'forward',
+      max_depth: 1,
+    });
+    expect(rowIds(envelope)).toStrictEqual(['c:1', 'c:amb']);
+    expect(resultOf(envelope)).toMatchObject({
+      frontier: {
+        total: 2,
+        kinds: [{ kind: 'depth-limit', count: 2, sample: ['c:1', 'c:amb'] }],
+      },
+      searched: { visited: 3, depth: 1, cut: 'depth' },
+    });
+  });
+
+  it('a node that is depth-limit keeps its other kinds (an ambiguous alias at max_depth)', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('m:x', 'METHOD', 'x', 'a.py', '1:0-2:0'),
+        sym('s:a', 'a.x'),
+        sym('s:t1', 'p.t1'),
+        sym('s:t2', 'p.t2'),
+        call('c:k'),
+      ],
+      [
+        e('m:x', 'DEFINES', 's:a'),
+        e('s:a', 'ALIAS_OF', 's:t1'),
+        e('s:a', 'ALIAS_OF', 's:t2'),
+        e('c:k', 'CALLS', 's:a', resolved),
+      ],
+    );
+    expect(
+      resultOf(await reach(p, { from: 'm:x', layers: ['calls'], max_depth: 1 })),
+    ).toMatchObject({
+      complete: false,
+      frontier: {
+        total: 2,
+        kinds: [
+          { kind: 'alias-ambiguous', count: 1, sample: ['s:a'] },
+          { kind: 'depth-limit', count: 1, sample: ['s:a'] },
+        ],
+      },
+    });
+  });
+
+  it('certain skips every ambiguous edge, not only CALLS: an ambiguous IMPORTS edge', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        fileNode('b.py'),
+        decl('mod:a', 'MODULE', 'a', 'a.py'),
+        decl('mod:b', 'MODULE', 'b', 'b.py'),
+        decl('m:bh', 'METHOD', 'helper', 'b.py'),
+        sym('s:bh', 'b.helper'),
+        { id: 'imp:a', type: 'IMPORT', data: { file: 'a.py', range: '1:0-1:20', ...REV } },
+      ],
+      [
+        e('mod:a', 'DECLARES', 'imp:a'),
+        e('imp:a', 'IMPORTS', 's:bh', { status: 'ambiguous' }),
+        e('m:bh', 'DEFINES', 's:bh'),
+        e('mod:b', 'DECLARES', 'm:bh'),
+      ],
+    );
+    const envelope = await reach(p, { from: 'm:bh', layers: ['imports'] });
+    expect(rowsOf(envelope).map((r) => [r['id'], r['distance'], r['certain']])).toStrictEqual([
+      ['mod:b', 1, true],
+      ['s:bh', 1, true],
+      ['imp:a', 2, false],
+      ['mod:a', 3, false],
+    ]);
+  });
+
+  it('the cursor args are the chosen layers in PATH_LAYERS order with the defaults, never limit', async () => {
+    const first = await reach(CHAIN, { from: 'm:leaf', limit: 2 });
+    const cursor = first.cursor;
+    if (typeof cursor !== 'string') throw new Error('no cursor');
+    for (const same of [
+      { limit: 3 },
+      { layers: ['imports', 'calls', 'calls'] as const, limit: 2 },
+      { direction: 'backward' as const, max_depth: 40, limit: 2 },
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- one case after another
+      const envelope = await reach(CHAIN, { from: 'm:leaf', cursor, ...same });
+      expect(envelope.error).toBeUndefined();
+      expect(resultOf(envelope)['offset']).toBe(2);
+      expect(rowIds(envelope)[0]).toBe('m:helper');
+    }
   });
 });
