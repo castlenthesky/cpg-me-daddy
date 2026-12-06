@@ -174,7 +174,8 @@ const edgeKeys = (graph: GraphPayload): string[] =>
  *    then back; then `move` to `<dir of its dir>/<base>` (when taken, `<dir of its dir>/<stem>_cpg161m.py`),
  *    then back. A file at the workspace top is renamed, never moved. Each away and back is an action;
  *    a record's from and to are workspace paths.
- * 6. restAfterLoops; abort the watch and await it; dispose the session; closeMs; serversLeft; load.
+ * 6. restAfterLoops; abort the watch and await it; dispose the session; closeMs; serversLeft (polled
+ *    up to 5 s, as a server's close does not await its exit); load.
  * Every action's timing is matchActions over the watch's events, once the action is done.
  */
 export async function runConfig(options: RunOptions, io: RunIo): Promise<RunResult> {
@@ -452,7 +453,13 @@ export async function runConfig(options: RunOptions, io: RunIo): Promise<RunResu
     await watching;
     await session?.dispose();
     const closeMs = now() - closeStart;
-    const serversLeft = io.serversLeft();
+    // A server's close sends exit without awaiting the process: give it up to 5 s to go.
+    const exitBy = Date.now() + 5000;
+    let serversLeft = io.serversLeft();
+    while (serversLeft > 0 && Date.now() < exitBy) {
+      await sleep(50);
+      serversLeft = io.serversLeft();
+    }
     return {
       config,
       label: labelOf(config),
