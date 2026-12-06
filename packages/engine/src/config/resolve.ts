@@ -62,6 +62,13 @@ export const CONFIG_DEFAULTS = {
   'analyze.rules.size.maxParams': ANALYZE_DEFAULTS.rules.size.maxParams,
   'analyze.rules.size.maxClassMembers': ANALYZE_DEFAULTS.rules.size.maxClassMembers,
   'analyze.rules.size.maxModuleDeclarations': ANALYZE_DEFAULTS.rules.size.maxModuleDeclarations,
+  'analyze.rules.unreachable-code.enabled': ANALYZE_DEFAULTS.rules['unreachable-code'].enabled,
+  'analyze.rules.unreachable-code.severity': ANALYZE_DEFAULTS.rules['unreachable-code'].severity,
+  'analyze.rules.constant-condition.enabled': ANALYZE_DEFAULTS.rules['constant-condition'].enabled,
+  'analyze.rules.constant-condition.severity':
+    ANALYZE_DEFAULTS.rules['constant-condition'].severity,
+  'analyze.rules.always-raises.enabled': ANALYZE_DEFAULTS.rules['always-raises'].enabled,
+  'analyze.rules.always-raises.severity': ANALYZE_DEFAULTS.rules['always-raises'].severity,
 } as const;
 
 /** A value a layer supplied that is not a valid config value, or a key no layer may set. */
@@ -130,6 +137,12 @@ const KEY_SCHEMAS = {
   'analyze.rules.size.maxParams': POSITIVE_INT,
   'analyze.rules.size.maxClassMembers': POSITIVE_INT,
   'analyze.rules.size.maxModuleDeclarations': POSITIVE_INT,
+  'analyze.rules.unreachable-code.enabled': z.boolean(),
+  'analyze.rules.unreachable-code.severity': SEVERITY,
+  'analyze.rules.constant-condition.enabled': z.boolean(),
+  'analyze.rules.constant-condition.severity': SEVERITY,
+  'analyze.rules.always-raises.enabled': z.boolean(),
+  'analyze.rules.always-raises.severity': SEVERITY,
 } as const;
 
 type ConfigKey = keyof typeof KEY_SCHEMAS;
@@ -274,6 +287,36 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
             KEY_SCHEMAS['analyze.rules.size.maxModuleDeclarations'],
           ),
         },
+        'unreachable-code': {
+          enabled: pick(
+            'analyze.rules.unreachable-code.enabled',
+            KEY_SCHEMAS['analyze.rules.unreachable-code.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.unreachable-code.severity',
+            KEY_SCHEMAS['analyze.rules.unreachable-code.severity'],
+          ),
+        },
+        'constant-condition': {
+          enabled: pick(
+            'analyze.rules.constant-condition.enabled',
+            KEY_SCHEMAS['analyze.rules.constant-condition.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.constant-condition.severity',
+            KEY_SCHEMAS['analyze.rules.constant-condition.severity'],
+          ),
+        },
+        'always-raises': {
+          enabled: pick(
+            'analyze.rules.always-raises.enabled',
+            KEY_SCHEMAS['analyze.rules.always-raises.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.always-raises.severity',
+            KEY_SCHEMAS['analyze.rules.always-raises.severity'],
+          ),
+        },
       },
     },
   };
@@ -338,6 +381,18 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
           maxParams: resolved.analyze.rules.size.maxParams.value,
           maxClassMembers: resolved.analyze.rules.size.maxClassMembers.value,
           maxModuleDeclarations: resolved.analyze.rules.size.maxModuleDeclarations.value,
+        },
+        'unreachable-code': {
+          enabled: resolved.analyze.rules['unreachable-code'].enabled.value,
+          severity: resolved.analyze.rules['unreachable-code'].severity.value,
+        },
+        'constant-condition': {
+          enabled: resolved.analyze.rules['constant-condition'].enabled.value,
+          severity: resolved.analyze.rules['constant-condition'].severity.value,
+        },
+        'always-raises': {
+          enabled: resolved.analyze.rules['always-raises'].enabled.value,
+          severity: resolved.analyze.rules['always-raises'].severity.value,
         },
       },
     },

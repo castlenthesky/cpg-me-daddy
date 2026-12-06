@@ -54,9 +54,12 @@ export {
 export type { CpgConfigFile } from './config/file';
 export { analyze } from './analyze/analyze';
 export { compareFindings } from './analyze/graph';
+export { alwaysRaises } from './analyze/always-raises';
+export { constantConditions } from './analyze/constant-condition';
 export { hubs } from './analyze/hub';
 export { importCycles } from './analyze/import-cycle';
 export { sizeSmells } from './analyze/size';
+export { unreachableCode } from './analyze/unreachable-code';
 export { ANALYZE_DEFAULTS } from './analyze/types';
 export { unresolvedImports } from './analyze/unresolved-import';
 export type {

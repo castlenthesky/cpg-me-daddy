@@ -95,6 +95,9 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
           hub: ANALYZE_HUB_FILE.exactOptional(),
           'unresolved-import': ANALYZE_RULE_FILE.exactOptional(),
           size: ANALYZE_SIZE_FILE.exactOptional(),
+          'unreachable-code': ANALYZE_RULE_FILE.exactOptional(),
+          'constant-condition': ANALYZE_RULE_FILE.exactOptional(),
+          'always-raises': ANALYZE_RULE_FILE.exactOptional(),
         })
         .exactOptional(),
     })
@@ -162,6 +165,9 @@ export function configFileLayer(
   const hub = analyze?.rules?.hub;
   const unresolved = analyze?.rules?.['unresolved-import'];
   const size = analyze?.rules?.size;
+  const unreachable = analyze?.rules?.['unreachable-code'];
+  const constant = analyze?.rules?.['constant-condition'];
+  const raises = analyze?.rules?.['always-raises'];
   const values = {
     include: doc.include,
     exclude: doc.exclude,
@@ -195,6 +201,12 @@ export function configFileLayer(
     'analyze.rules.size.maxParams': size?.max_params,
     'analyze.rules.size.maxClassMembers': size?.max_class_members,
     'analyze.rules.size.maxModuleDeclarations': size?.max_module_declarations,
+    'analyze.rules.unreachable-code.enabled': unreachable?.enabled,
+    'analyze.rules.unreachable-code.severity': unreachable?.severity,
+    'analyze.rules.constant-condition.enabled': constant?.enabled,
+    'analyze.rules.constant-condition.severity': constant?.severity,
+    'analyze.rules.always-raises.enabled': raises?.enabled,
+    'analyze.rules.always-raises.severity': raises?.severity,
   };
 
   const warnings: string[] =

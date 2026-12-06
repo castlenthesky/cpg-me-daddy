@@ -20,6 +20,9 @@ export const RULE_DESCRIPTIONS: Readonly<Record<AnalyzeRuleId, string>> = {
   hub: 'Modules and methods with the most importers, imports, callers or callees',
   'unresolved-import': 'An import the resolver could not follow to a definition',
   size: 'Long parameter lists, large classes and large modules',
+  'unreachable-code': "A statement no path from its function's entry reaches",
+  'constant-condition': 'An if, elif or while whose condition is a literal',
+  'always-raises': 'A function whose every path raises',
 };
 
 /** The rule ids in RULE_DESCRIPTIONS order. */
@@ -189,7 +192,7 @@ function byCodeUnit(a: string, b: string): number {
 function tallyText(tally: SkippedTally): string | undefined {
   const parts: string[] = [];
   for (const edge of Object.keys(tally).toSorted(byCodeUnit)) {
-    if (edge !== 'CALLS' && edge !== 'IMPORTS') continue;
+    if (edge !== 'CALLS' && edge !== 'IMPORTS' && edge !== 'CFG') continue;
     const counts = tally[edge];
     if (counts === undefined) continue;
     const pairs: string[] = [];

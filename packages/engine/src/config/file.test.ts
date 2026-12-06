@@ -14,6 +14,9 @@
 // `max_params`, `max_class_members`, `max_module_declarations`; `top` is one word), mapped to
 // `analyze.rules.<id>.<camelCase key>`. Every object is strict, so an unknown rule id or key is a
 // ConfigError naming its path; a threshold is a positive integer, hub's top and min_count >= 0.
+// L5a (U11.6.1 part 1): the flow rules `unreachable-code`, `constant-condition` and `always-raises` take
+// `enabled` and `severity` only, written and mapped exactly as `unresolved-import`'s are
+// (`analyze.rules.<id>.enabled|severity`, the six keys resolve.ts adds after size's).
 
 import { parse, stringify } from 'yaml';
 import { describe, expect, it } from 'vitest';
@@ -83,6 +86,11 @@ a hub threshold on unresolved-import (post-implementation, sabotage #16) | { rul
 a fractional top (round two, review 10) | { rules: { hub: { top: 1.5 } } } | analyze.rules.hub.top
 a fractional max_params (round two, review 10) | { rules: { size: { max_params: 2.5 } } } | analyze.rules.size.max_params
 a fractional max_class_members (round two, review 10) | { rules: { size: { max_class_members: 3.5 } } } | analyze.rules.size.max_class_members
+a threshold on a flow rule (L5a) | { rules: { unreachable-code: { max_params: 3 } } } | analyze.rules.unreachable-code.max_params
+a hub threshold on constant-condition (L5a) | { rules: { constant-condition: { top: 1 } } } | analyze.rules.constant-condition.top
+a severity outside the three on always-raises (L5a) | { rules: { always-raises: { severity: note } } } | analyze.rules.always-raises.severity
+enabled not a boolean on unreachable-code (L5a) | { rules: { unreachable-code: { enabled: off } } } | analyze.rules.unreachable-code.enabled
+a flow rule not a mapping (L5a) | { rules: { always-raises: true } } | analyze.rules.always-raises
 `);
 
 function configError(fn: () => unknown): ConfigError {
@@ -277,6 +285,66 @@ describe('parseConfigFile', () => {
     const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
     expect(leaf(r, 'analyze.rules.hub.severity')).toEqual({
       value: 'info',
+      layer: 'default',
+      source: 'built-in',
+    });
+  });
+
+  // L5a: three rows, so each pair of flow rules differs in `enabled` in some row and every row's three
+  // severities differ: a leaf read from the wrong rule fails one of them.
+  it.each([
+    [
+      '{ unreachable-code: { enabled: false, severity: error }, constant-condition: { enabled: true, severity: info }, always-raises: { enabled: false, severity: warning } }',
+      [false, 'error', true, 'info', false, 'warning'],
+    ],
+    [
+      '{ unreachable-code: { enabled: true, severity: info }, constant-condition: { enabled: false, severity: warning }, always-raises: { enabled: true, severity: error } }',
+      [true, 'info', false, 'warning', true, 'error'],
+    ],
+    [
+      '{ unreachable-code: { enabled: true, severity: warning }, constant-condition: { enabled: false, severity: error }, always-raises: { enabled: false, severity: info } }',
+      [true, 'warning', false, 'error', false, 'info'],
+    ],
+  ])('the flow rules %s map onto analyze.rules.<id>.<key> (L5a)', (written, expected) => {
+    const doc = parseConfigFile(`version: 1\nanalyze: { rules: ${written} }\n`, SRC);
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    const keys = [
+      'unreachable-code.enabled',
+      'unreachable-code.severity',
+      'constant-condition.enabled',
+      'constant-condition.severity',
+      'always-raises.enabled',
+      'always-raises.severity',
+    ].map((k) => `analyze.rules.${k}`);
+    expect(keys.map((k) => layer.values[k])).toEqual(expected);
+    const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
+    for (const [i, key] of keys.entries()) {
+      expect(leaf(r, key)).toEqual({ value: expected[i], layer: 'file', source: SRC });
+    }
+    expect(parseConfigFile(stringifyConfigFile(doc), SRC)).toEqual(doc);
+  });
+
+  // L5a: a partial override of a flow rule sets only what it names; the built-in default fills the rest.
+  it.each([
+    ['analyze: { rules: { always-raises: {} } }', {}],
+    [
+      'analyze: { rules: { always-raises: { enabled: false } } }',
+      { 'analyze.rules.always-raises.enabled': false },
+    ],
+    [
+      'analyze: { rules: { constant-condition: { severity: info }, size: { enabled: false } } }',
+      { 'analyze.rules.constant-condition.severity': 'info', 'analyze.rules.size.enabled': false },
+    ],
+  ])('%s sets exactly %j (L5a)', (line, set) => {
+    const doc = parseConfigFile(`version: 1\n${line}\n`, SRC);
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    const given = Object.fromEntries(
+      Object.entries(layer.values).filter(([, v]) => v !== undefined),
+    );
+    expect(given).toEqual(set);
+    const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
+    expect(leaf(r, 'analyze.rules.unreachable-code.severity')).toEqual({
+      value: 'warning',
       layer: 'default',
       source: 'built-in',
     });

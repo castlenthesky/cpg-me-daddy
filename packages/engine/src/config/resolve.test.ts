@@ -18,6 +18,9 @@
 // analyze severity option B): import-cycle on/warning, hub on/info top 10 minCount 5,
 // unresolved-import on/warning, size on/info 7/30/50. Thresholds are positive integers; hub's
 // top and minCount are integers >= 0.
+// L5a (U11.6.1 part 1): six more keys, `analyze.rules.<id>.enabled|severity` for the flow rules, in
+// ResolvedConfig order after size's (types.ts ANALYZE_DEFAULTS, resolve.ts): unreachable-code
+// on/warning, constant-condition on/warning, always-raises on/info.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigLayer, ConfigLayerInput } from '../port';
@@ -121,6 +124,9 @@ describe('resolveConfig: built-in defaults', () => {
             maxClassMembers: builtIn(30),
             maxModuleDeclarations: builtIn(50),
           },
+          'unreachable-code': { enabled: builtIn(true), severity: builtIn('warning') },
+          'constant-condition': { enabled: builtIn(true), severity: builtIn('warning') },
+          'always-raises': { enabled: builtIn(true), severity: builtIn('info') },
         },
       },
     });
@@ -230,6 +236,12 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.size.maxParams': 20,
       'analyze.rules.size.maxClassMembers': 21,
       'analyze.rules.size.maxModuleDeclarations': 22,
+      'analyze.rules.unreachable-code.enabled': false,
+      'analyze.rules.unreachable-code.severity': 'info',
+      'analyze.rules.constant-condition.enabled': false,
+      'analyze.rules.constant-condition.severity': 'error',
+      'analyze.rules.always-raises.enabled': false,
+      'analyze.rules.always-raises.severity': 'warning',
     };
     expect(resolveConfig([at('file', 'F', values)])).toEqual({
       root: f('/r'),
@@ -260,6 +272,9 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
             maxClassMembers: f(21),
             maxModuleDeclarations: f(22),
           },
+          'unreachable-code': { enabled: f(false), severity: f('info') },
+          'constant-condition': { enabled: f(false), severity: f('error') },
+          'always-raises': { enabled: f(false), severity: f('warning') },
         },
       },
     });
@@ -274,8 +289,16 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         'analyze.rules.hub.top': 3,
         'analyze.rules.hub.minCount': 6,
         'analyze.rules.size.enabled': false,
+        // L5a: a flow rule's leaf from the file, another's from a flag.
+        'analyze.rules.always-raises.severity': 'warning',
+        'analyze.rules.unreachable-code.enabled': false,
       }),
-      at('flag', 'X', { 'analyze.rules.hub.top': 4, 'analyze.rules.size.maxParams': 9 }),
+      at('flag', 'X', {
+        'analyze.rules.hub.top': 4,
+        'analyze.rules.size.maxParams': 9,
+        'analyze.rules.unreachable-code.enabled': true,
+        'analyze.rules.constant-condition.severity': 'error',
+      }),
     ]);
     expect(leaf(r, 'analyze.rules')).toEqual({
       'import-cycle': { enabled: builtIn(true), severity: builtIn('warning') },
@@ -293,6 +316,15 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         maxClassMembers: builtIn(30),
         maxModuleDeclarations: builtIn(50),
       },
+      'unreachable-code': {
+        enabled: { value: true, layer: 'flag', source: 'X' },
+        severity: builtIn('warning'),
+      },
+      'constant-condition': {
+        enabled: builtIn(true),
+        severity: { value: 'error', layer: 'flag', source: 'X' },
+      },
+      'always-raises': { enabled: builtIn(true), severity: f('warning') },
     });
   });
 });
@@ -381,6 +413,13 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.size.maxModuleDeclarations', null],
     // Round two (review 10): a fraction is not an integer.
     ['analyze.rules.size.maxModuleDeclarations', 2.5],
+    // L5a: the flow rules' switches are booleans, their severities one of the three.
+    ['analyze.rules.unreachable-code.enabled', 'true'],
+    ['analyze.rules.constant-condition.enabled', 0],
+    ['analyze.rules.always-raises.enabled', null],
+    ['analyze.rules.unreachable-code.severity', 'note'],
+    ['analyze.rules.constant-condition.severity', 'Warning'],
+    ['analyze.rules.always-raises.severity', 1],
   ])('%s = %j is a ConfigError on that key', (key, bad) => {
     const e = configError(() => resolveConfig([CWD, at('env', 'SRC', { [key]: bad })]));
     expect([e.key, e.layer, e.source]).toEqual([key, 'env', 'SRC']);
@@ -411,6 +450,10 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.hub.severity', 'warning'],
     ['analyze.rules.size.severity', 'info'],
     ['analyze.rules.unresolved-import.enabled', false],
+    ['analyze.rules.unreachable-code.severity', 'error'],
+    ['analyze.rules.constant-condition.severity', 'info'],
+    ['analyze.rules.always-raises.severity', 'warning'],
+    ['analyze.rules.always-raises.enabled', false],
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
@@ -423,6 +466,10 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.import-cycle.top', 3],
     ['analyze.rules.hub.maxParams', 3],
     ['analyze.rules.size.max_params', 3],
+    // L5a: a flow rule has no threshold, and its id is spelt with hyphens.
+    ['analyze.rules.always-raises.top', 3],
+    ['analyze.rules.unreachable-code.maxParams', 3],
+    ['analyze.rules.alwaysRaises.enabled', false],
     ['analyze.rules.hub', { top: 3 }],
     ['analyze.rules', {}],
     ['analyze', {}],
@@ -562,6 +609,9 @@ describe('toCpgConfigInput', () => {
             maxClassMembers: 30,
             maxModuleDeclarations: 50,
           },
+          'unreachable-code': { enabled: true, severity: 'warning' },
+          'constant-condition': { enabled: true, severity: 'warning' },
+          'always-raises': { enabled: true, severity: 'info' },
         },
       },
     });
@@ -576,6 +626,8 @@ describe('toCpgConfigInput', () => {
         'analyze.rules.hub.minCount': 0,
         'analyze.rules.size.maxClassMembers': 12,
         'analyze.rules.unresolved-import.enabled': false,
+        'analyze.rules.constant-condition.enabled': false,
+        'analyze.rules.always-raises.severity': 'error',
       }),
     ]);
     expect(leaf(toCpgConfigInput(r), 'analyze')).toEqual({
@@ -590,6 +642,9 @@ describe('toCpgConfigInput', () => {
           maxClassMembers: 12,
           maxModuleDeclarations: 50,
         },
+        'unreachable-code': { enabled: true, severity: 'warning' },
+        'constant-condition': { enabled: false, severity: 'warning' },
+        'always-raises': { enabled: true, severity: 'error' },
       },
     });
   });
