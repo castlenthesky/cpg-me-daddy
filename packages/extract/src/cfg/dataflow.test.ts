@@ -951,3 +951,55 @@ describe('the result', () => {
     expect(got).toBeUndefined();
   });
 });
+
+// L5b (decision 300). The literal while's new exception edge carries the state of its back edges only:
+// CPython runs its eval-breaker check at the back jump, after an iteration, so x = 2 reaches use(x) and
+// x = 1, which every iteration rebinds before the first check, does not. The with's new way on carries the
+// WITH's state before its raise, like any WITH exception edge: y = p reaches the return it now leads to.
+describe('L5b: the new ways in and out', () => {
+  check([
+    {
+      title:
+        "a finally entered only by a literal while's back jump receives the loop's definitions only",
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        while True:',
+        '            x = 2',
+        '    finally:',
+        '        use(x)',
+      ],
+      expected: ['x: L5 -> L7', 'x: L5 -> use(x)@L7'],
+    },
+    {
+      title: "in a with, the back jump's exception carries the loop's definitions past the with",
+      source: [
+        'def f(a):',
+        '    x = 1',
+        '    with a:',
+        '        while True:',
+        '            x = 2',
+        '    use(x)',
+      ],
+      expected: ['a: param -> L3', 'x: L5 -> L6', 'x: L5 -> use(x)@L6'],
+    },
+    {
+      title: 'with s, open(p): a definition before the with reaches the code after it',
+      source: [
+        'def f(p):',
+        '    y = p',
+        '    with s, open(p):',
+        '        return y',
+        '    return y',
+      ],
+      expected: [
+        'p: param -> L2',
+        'p: param -> L3',
+        'p: param -> open(p)@L3',
+        'y: L2 -> L4',
+        'y: L2 -> L5',
+      ],
+    },
+  ]);
+});

@@ -82,7 +82,13 @@ export type StatementShape =
       readonly body: readonly SyntaxNode[];
       readonly orelse: readonly SyntaxNode[];
     }
-  | { readonly kind: 'with'; readonly header: Header; readonly body: readonly SyntaxNode[] }
+  | {
+      readonly kind: 'with';
+      readonly header: Header;
+      /** Its context managers, as CPython's `ast.With.items` counts them (`with a, b` 2, `with (a, b) as c` 1). */
+      readonly items: number;
+      readonly body: readonly SyntaxNode[];
+    }
   | {
       readonly kind: 'try';
       readonly header: Header;

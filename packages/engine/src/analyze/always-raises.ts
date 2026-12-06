@@ -21,12 +21,9 @@ import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
  * Pure.
  *
  * The METHODs and `skipped`: as unreachable-code (a METHOD with no `CFG` edge out of it counts once as
- * `CFG` `no-tier`). Reached is exactly unreachable-code's: the METHOD, every CATCH and FINALLY tier node,
- * every tier node that starts at or after the end of a reached WITH, and every target of a `CFG` edge
- * (any kind) from a reached node. So a handler that only an asynchronous exception enters (`except
- * KeyboardInterrupt: return 0` after an endless loop) still gives the normal exit it leads, and so does
- * the code after `with s, open(p): while True: pass`, which control reaches when `s` suppresses what
- * `open` raises. Its METHOD_RETURN
+ * `CFG` `no-tier`). Reached is exactly unreachable-code's: the METHOD, every CATCH tier node, and every
+ * target of a `CFG` edge (any kind) from a reached node. So a handler the stored CFG leaves unentered
+ * still gives the normal exit it leads. Its METHOD_RETURN
  * is the first `CONTAINS` target of type METHOD_RETURN; a METHOD with none gives no finding.
  *
  * A METHOD is a finding when its METHOD_RETURN is reached and every `CFG` edge into the METHOD_RETURN

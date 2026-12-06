@@ -102,10 +102,19 @@ const noWays = (): Ways => ({
  *   else part's.
  * - WHILE: its body takes `(WHILE, true)` unless `truth === false`, with `brk` collecting into the
  *   loop's out and `cont` the WHILE; the body's out links back to the WHILE. `(WHILE, false)`, unless
- *   `truth === true`, goes to `orelse` (or is out). Out: that, plus the breaks.
+ *   `truth === true`, goes to `orelse` (or is out). Out: that, plus the breaks. A WHILE whose header
+ *   does not raise and whose `truth` is not `false` (`while True`, `while 1`) gets the `exception`
+ *   edge a raising header has, to each `exc` target of its context, when control comes back to it: an
+ *   edge into it from its body's out or from a `continue` in it (L5b, decision 300). CPython's back
+ *   jump (JUMP_BACKWARD) checks for an asynchronous exception, a KeyboardInterrupt or a signal
+ *   handler's raise, and the exception table sends it to the enclosing handler, finally or with. With
+ *   no back jump (`while True: return 1`) there is no edge.
  * - FOR: as WHILE with no truth (`true` an item, `false` none left).
  * - WITH: its body runs with a collector put before `exc` and `raise`: what the body raises also
- *   leaves the WITH (`__exit__` may suppress it). Out: the body's out plus the collected pairs.
+ *   leaves the WITH (`__exit__` may suppress it). Out: the body's out plus the collected pairs, plus
+ *   `(WITH, exception)` when `items >= 2` (L5b, decision 300): what a later item's expression or
+ *   `__enter__` raises goes to an earlier item's `__exit__`, which may suppress it, and control then
+ *   leaves the with. Its `exception` edge to each `exc` target (no `__exit__` suppresses) stays.
  * - TRY: the body starts from `(TRY, next)`; with handlers, its `exc` and `raise` are the first
  *   CATCH. The handlers and `orelse` run in the try's own context (the finally context below, else
  *   the enclosing one): `orelse` takes the body's out; each handler body takes `(CATCH, true)`;

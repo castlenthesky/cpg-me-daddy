@@ -182,6 +182,11 @@ function normalCuts(type: string | undefined, kind: string, steps: readonly Flow
  *   the back edges' out;
  * - its `exception` out also unites the exception cuts of `entry` over ENTRY (`iter()` raised), each
  *   with `entry`'s own `raise` positions and the same rule for a `raise` with `unbound`.
+ * A WHILE whose header does not raise (`while True`, L5b, decision 300): its `exception` out takes its
+ * cuts over BACK, not IN. BACK is the union of the out of its back edges (as for a FOR: an edge from a
+ * copy whose original's header node lies within the WHILE's header node, the WHILE excluded). Its only
+ * exception is an asynchronous one at CPython's back jump, which runs after an iteration, never on
+ * entering the loop; so a definition the body always replaces does not reach the handler.
  * The least fixpoint of these equations.
  *
  * Reads, for each expanded node (copies give their original's reads), over `entry` with ENTRY (a FOR

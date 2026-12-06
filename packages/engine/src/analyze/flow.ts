@@ -103,10 +103,12 @@ export function before(aRow: number, aCol: number, bRow: number, bCol: number): 
 }
 
 /**
- * The ids reached from the METHOD over `CFG` edges of any kind. With `seeds: 'handlers-with'` every CATCH
- * and FINALLY tier node also seeds it, and so does every tier node that starts at or after the end of a
- * reached WITH (unreachable-code and always-raises). `'method'` seeds the METHOD alone
- * (constant-condition).
+ * The ids reached from the METHOD over `CFG` edges of any kind. With `seeds: 'handlers'` every CATCH tier
+ * node also seeds it (unreachable-code and always-raises): CPython compiles a handler whose try body
+ * cannot raise (`try: x = 1 / except E:`), which the stored CFG leaves unentered. `'method'` seeds the
+ * METHOD alone (constant-condition). A FINALLY and the code after a WITH seed nothing (L5b, decision
+ * 300): the stored CFG enters every finally its try reaches and gives a with's later items their way
+ * out, so they are reached only by an edge.
  */
 // REAL
 export function reachedFrom(

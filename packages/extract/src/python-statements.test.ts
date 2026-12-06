@@ -793,3 +793,32 @@ describe('the nested def or class gap (decision 235.2)', () => {
     expect(gaps.map((gap) => Object.isFrozen(gap.nodeTypes))).toEqual([true]);
   });
 });
+
+// L5b (decision 300): a with's item count, as CPython's ast.With.items counts it (checked with ast.parse:
+// reports/L5b-checkpoint.md section 2).
+describe("statement(): a with's items", () => {
+  it('items is the count of with_item children of the with_clause', async () => {
+    const source = `def f():
+    with a, b: pass
+    with (a, b): pass
+    with (a, b,): pass
+    with (a as x, b): pass
+    with a as x, b as y, c: pass
+    with (a, b) as c: pass
+    with (a): pass
+    with a as (x, y): pass
+    with a: pass
+async def g():
+    async with a, b: pass
+`;
+    const counts = await onTree(source, (root) =>
+      ['f', 'g'].flatMap((name) =>
+        bodyOf(root, name).namedChildren.map((node) => {
+          const shape = pythonStatements.statement(node);
+          return shape?.kind === 'with' ? shape.items : shape?.kind;
+        }),
+      ),
+    );
+    expect(counts).toEqual([2, 2, 2, 2, 3, 1, 1, 1, 1, 2]);
+  });
+});

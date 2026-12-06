@@ -2081,6 +2081,7 @@ function readWith(node: SyntaxNode): StatementShape {
   return {
     kind: 'with',
     header: makeHeader(node, true, clause === null ? [] : [clause]),
+    items: 1, // SEAT (L5b): the `with_item` children of the `with_clause`
     body: statementsIn(node.childForFieldName('body')),
   };
 }
@@ -2163,7 +2164,8 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  * - `if_statement`: a branch for itself and one per `elif_clause` (each `condition`, `consequence`);
  *   `orelse` the `else_clause` body. `while_statement` (`condition`) and `for_statement` (`async for`
  *   too): `body`, and `orelse` the body of the `alternative` `else_clause`. `with_statement` (`async
- *   with` too): `body`.
+ *   with` too): `body`, and `items` the count of its `with_clause`'s `with_item` children (1 when it
+ *   has no `with_clause`): `with (a, b):` has two and `with (a, b) as c:` one, as CPython reads them.
  * - `try_statement`: `body`; one handler per `except_clause`, `catchAll` when it has no `value`;
  *   `star` when a clause's text after `except` and any whitespace starts with `*`; `orelse` the
  *   `else_clause` body; `final` from the `finally_clause`.
