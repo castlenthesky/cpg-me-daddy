@@ -2084,8 +2084,8 @@ function soleNamed(node: SyntaxNode, type: string): SyntaxNode | null {
 /**
  * SEAT (L5c, decision 302): a `with_item`'s item value, as CPython 3.12 reads the item. Its `value`
  * field, except that a `parenthesized_expression` or a `tuple` whose only named child other than
- * `comment`s is an `as_pattern` is that `as_pattern` (tree-sitter's shapes of `with (a as x):` and
- * `with (a as x,):`, a comment beside the item included; CPython's ast gives one item `a` as `x`, and
+ * `comment`s and `line_continuation`s is an `as_pattern` is that `as_pattern` (tree-sitter's shapes of
+ * `with (a as x):` and `with (a as x,):`, a comment or a backslash continuation beside the item included; CPython's ast gives one item `a` as `x`, and
  * rejects any deeper nesting). `null` when the item has no `value`.
  */
 export function withItemValue(item: SyntaxNode): SyntaxNode | null {

@@ -1717,3 +1717,27 @@ describe('L5c: a parenthesized with item', () => {
     expect(await localsOf(source)).toEqual(['a', 'o', 'p', 'q', 'w', 'x', 'y']);
   });
 });
+
+// L5c round two (review B): a backslash continuation inside the parentheses is an extra like a comment.
+describe('L5c round two: a line continuation beside the item', () => {
+  check([
+    {
+      title: 'with (a as x \\ ): binds x',
+      source: 'def f(a):\n    with (a as x \\\n    ):\n        pass\n',
+      at: 'CONTROL_STRUCTURE/WITH@1:4',
+      steps: ['use:a', '!', 'def:x'],
+    },
+    {
+      title: 'with ( \\ a as x,): binds x',
+      source: 'def f(a):\n    with ( \\\n        a as x,):\n        pass\n',
+      at: 'CONTROL_STRUCTURE/WITH@1:4',
+      steps: ['use:a', '!', 'def:x'],
+    },
+  ]);
+
+  it('locals: both continuation forms bind', async () => {
+    const source =
+      'def f(a):\n    with (a as x \\\n    ):\n        pass\n    with ( \\\n        a as y,):\n        pass\n';
+    expect(await localsOf(source)).toEqual(['a', 'x', 'y']);
+  });
+});

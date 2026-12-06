@@ -1297,3 +1297,93 @@ describe('L5c: a parenthesized with item binds', () => {
     },
   ]);
 });
+
+// L5c round two (reviews A and B). Each fixture's CPython 3.12 compile (co_lines) was checked: the lines
+// called unreachable have no instruction.
+describe('L5c round two: every kind of edge, every copy, every reader', () => {
+  check([
+    {
+      title:
+        'per copy: the normal copy of a reached finally that only dead code enters carries nothing',
+      source: [
+        'def f(c):',
+        '    x = 1',
+        '    while c:',
+        '        try:',
+        '            return',
+        '            pass',
+        '        finally:',
+        '            x = 2',
+        '    use(x)',
+      ],
+      expected: ['c: param -> L3', 'x: L2 -> L9', 'x: L2 -> use(x)@L9'],
+    },
+    {
+      title: "a dead node's exception edge carries nothing to a reached handler",
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        raise E',
+        '        g(x := 2)',
+        '    except E:',
+        '        use(x)',
+      ],
+      expected: ['x: L2 -> L7', 'x: L2 -> use(x)@L7'],
+    },
+    {
+      title: "a dead IF's true and false edges carry nothing back to a reached loop",
+      source: [
+        'def f():',
+        '    x = 1',
+        '    while True:',
+        '        break',
+        '        if (x := 2):',
+        '            pass',
+        '    use(x)',
+      ],
+      expected: ['x: L2 -> L7', 'x: L2 -> use(x)@L7'],
+    },
+    {
+      title: "a dead FOR does not read its own entry's walrus",
+      source: ['def f(a):', '    return', '    for a[i] in (i := [0]):', '        pass'],
+      expected: [],
+    },
+    {
+      title: 'a dead single definition is dropped with finally copies shifting the indices',
+      source: [
+        'def f():',
+        '    try:',
+        '        g = lambda: use(x)',
+        '    finally:',
+        '        pass',
+        '    return g',
+        '    x = 1',
+      ],
+      expected: ['g: L3 -> L6'],
+    },
+    {
+      title: 'kept: a single definition in a finally that one copy reaches and another does not',
+      source: [
+        'def f():',
+        '    try:',
+        '        g = lambda: use(x)',
+        '        return g',
+        '        pass',
+        '    finally:',
+        '        x = 1',
+      ],
+      expected: ['g: L3 -> L4', 'x: L7 -> ~use(x)'],
+    },
+    {
+      title: 'an unreachable del still blocks the deferred edge (nothing added)',
+      source: ['def f():', '    x = 1', '    g = lambda: use(x)', '    return g', '    del x'],
+      expected: ['g: L3 -> L4'],
+    },
+    {
+      title: 'a deferred call written in unreachable code reads nothing: the lambda is never made',
+      source: ['def f():', '    x = 1', '    return', '    g = lambda: use(x)'],
+      expected: [],
+    },
+  ]);
+});

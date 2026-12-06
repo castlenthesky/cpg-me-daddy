@@ -906,3 +906,18 @@ describe('L5c: storeRaises and items of a parenthesized one-item with', () => {
     expect(counts).toEqual([1, 1, 1, 1, 1, 1, 1]);
   });
 });
+
+// L5c round two (review B): a backslash continuation beside the item, as a comment.
+describe('L5c round two: storeRaises with a line continuation', () => {
+  it('sees the target beside a continuation', async () => {
+    const source =
+      'def f():\n    with (a as o.y \\\n          ): pass\n    with ( \\\n        a as x,): pass\n    with ( \\\n        a as x[0],): pass\n';
+    const raises = await onTree(source, (root) =>
+      bodyOf(root, 'f').namedChildren.map((node) => {
+        const shape = pythonStatements.statement(node);
+        return shape?.kind === 'with' ? shape.storeRaises : shape?.kind;
+      }),
+    );
+    expect(raises).toEqual([true, false, true]);
+  });
+});

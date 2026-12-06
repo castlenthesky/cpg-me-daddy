@@ -552,3 +552,20 @@ describe('boundLocally: L5c, a parenthesized with item', () => {
     expect([BOUND_L5C.length, NOT_BOUND_L5C.length]).toEqual([6, 2]);
   });
 });
+
+// L5c round two (review B): a backslash continuation beside the item (the row tables cannot hold one).
+describe('boundLocally: L5c round two, a line continuation beside the item', () => {
+  it.each([
+    [
+      'a parenthesized with target before a continuation',
+      'def f(x):\n    with (x as g \\\n    ):\n        g()',
+    ],
+    [
+      'a trailing-comma with target after a continuation',
+      'def f(x):\n    with ( \\\n        x as g,):\n        g()',
+    ],
+  ])('%s', async (_what, source) => {
+    const file = await extractOk(`def g(): pass\n${source}\n`);
+    expect(marks(file, 'g')).toBe('L');
+  });
+});

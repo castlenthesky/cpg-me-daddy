@@ -196,10 +196,13 @@ function normalCuts(type: string | undefined, kind: string, steps: readonly Flow
  * at its `raise` steps from its flow's `onward` position on: an `__exit__` suppresses only what raises
  * after the first item's `__enter__` (its `as` store, a later item). Its other `exception` edges, and
  * a way-on edge that is also an `exc` edge (not in `onward`), carry every cut as before.
- * Unreachable code (L5c, decision 302): an out edge of an expanded copy that the METHOD does not reach
- * (no path of `expanded.edges` from the METHOD's copy leads to it) carries nothing, whatever its kind.
- * Such a copy never runs (the CFG's reachability is CPython's: buildMethodCfg), so it neither defines
- * nor reads; its IN, ENTRY and BACK stay empty, as every edge into it comes from another such copy.
+ * Unreachable code (L5c, decision 302): a copy the METHOD does not reach (no path of `expanded.edges`
+ * from the METHOD's copy leads to it) never runs, so it neither defines nor reads:
+ * - each of its out edges carries nothing, whatever its kind;
+ * - it has no reads (a FOR's IN would otherwise hold its own entry's definitions).
+ * Reachability is buildMethodCfg's (L5b measured it against CPython 3.12's dis on two corpora; a
+ * condition CPython folds but buildMethodCfg does not read as a literal, `while not True:`, stays
+ * reachable here, a residual of the CFG).
  * The least fixpoint of these equations.
  *
  * Reads, for each expanded node (copies give their original's reads), over `entry` with ENTRY (a FOR
@@ -218,7 +221,8 @@ function normalCuts(type: string | undefined, kind: string, steps: readonly Flow
  * together), no node has a `kill` of x, and x is no CATCH's `handlerName`, one reaching definition
  * from that definition to reader `deferred` (any later read sees that definition or nothing), unless
  * that definition is in a node no copy the METHOD reaches is a copy of (L5c: it never runs, so the
- * call sees no definition). Such a definition still counts toward the one.
+ * call sees no definition), or the deferred call is written in such a node (L5c: its lambda or
+ * generator is never made). Such a definition, and a `kill` in such a node, still count as before.
  *
  * Result: each (from, to, variable) once, calls told apart by their start and end. Order: by reader
  * (`node` readers by index, then `call` readers by index, then the call's start, then its end, then
