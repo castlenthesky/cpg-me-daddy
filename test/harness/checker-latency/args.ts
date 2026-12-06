@@ -6,7 +6,7 @@ export type ConfigName = (typeof CONFIGS)[number];
 export const USAGE = [
   'usage: bun run harness:checker-latency prepare --from <workspace> --to <dir>',
   '       bun run harness:checker-latency run --pristine <dir> --config <A|B|G|BG|auto-index> --out <dir>',
-  '         [--runs <n>] [--seed <s>] [--falkordb-port <port>] [--saves-only]',
+  '         [--runs <n>] [--falkordb-port <port>] [--saves-only]',
 ].join('\n');
 
 /** Copy the workspace's git-listed files (workspace.ts) to `to`, index it with A, write the samples. */
@@ -24,8 +24,6 @@ export interface RunArgs {
   readonly out: string;
   /** Default 3. */
   readonly runs: number;
-  /** Default '161'. */
-  readonly seed: string;
   /** FalkorDB on localhost at this port instead of the memory store; default null. */
   readonly falkordbPort: number | null;
   /** Only the per-save loop after the index (decision 323's FalkorDB pass); default false. */

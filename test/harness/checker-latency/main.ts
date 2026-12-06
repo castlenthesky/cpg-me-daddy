@@ -15,6 +15,8 @@
 //   <out>/run-<k>.json, and for every configuration but auto-index the index's CALLS links
 //   (callsLinks) as <out>/run-<k>.links.tsv; removes <out>/run-<k>/ws;
 // - writes <out>/summary.json (summarize) and <out>/summary.md (renderSummary). Exit 0.
+// The precision draw (links.ts draw over addedLinks of A's and B's dumps) is not run here: it is made
+// once, after the runs, with a seed the report fixes before drawing (decision 323b).
 // A usage error prints the error and USAGE, exit 2; a failed run prints its message, exit 1.
 import { USAGE } from './args';
 
