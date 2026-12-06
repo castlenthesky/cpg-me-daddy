@@ -263,7 +263,8 @@ describe('control_structure_type against Joern (decision 220)', () => {
     );
   });
 
-  test('ours keeps seven Joern spellings and adds exactly CATCH, FINALLY, WITH, MATCH and CASE', () => {
+  // U11.5 (decisions 312 and 314): TypeScript adds Joern's SWITCH and DO; GOTO and ELSE stay out.
+  test('ours keeps nine Joern spellings and adds exactly CATCH, FINALLY, WITH, MATCH and CASE', () => {
     const ours: readonly string[] = CONTROL_STRUCTURE_TYPE;
     expect(ours.filter((v) => JOERN_VALUES.includes(v))).toEqual([
       'IF',
@@ -273,6 +274,8 @@ describe('control_structure_type against Joern (decision 220)', () => {
       'BREAK',
       'CONTINUE',
       'THROW',
+      'SWITCH',
+      'DO',
     ]);
     expect(ours.filter((v) => !JOERN_VALUES.includes(v))).toEqual([
       'CATCH',

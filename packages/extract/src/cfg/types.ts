@@ -3,12 +3,13 @@
 // grammar's statements into StatementShapes, which the CFG builder (build.ts) turns into nodes and edges.
 // Nothing here writes to the graph.
 
-import type { CFG_KIND, CONTROL_STRUCTURE_TYPE, STATEMENT_TYPE } from '@cpg/model';
+import type { CFG_KIND, CONTROL_STRUCTURE_TYPE, FOR_KIND, STATEMENT_TYPE } from '@cpg/model';
 import type { SyntaxNode } from '../contract';
 
 export type StatementType = (typeof STATEMENT_TYPE)[number];
 export type ControlStructureType = (typeof CONTROL_STRUCTURE_TYPE)[number];
 export type CfgKind = (typeof CFG_KIND)[number];
+export type ForKind = (typeof FOR_KIND)[number];
 
 /**
  * What one statement-tier node stands for and evaluates when it runs.
@@ -28,6 +29,27 @@ export interface Header {
   readonly node: SyntaxNode;
   readonly raises: boolean;
   readonly calls: readonly SyntaxNode[];
+  /**
+   * U11.5 (decisions 312 Q0b and 314): the function-like expressions (arrows, function expressions,
+   * class expressions' methods) inside `node`, outermost only, in source order. Their bodies are no
+   * part of this node: the MCP locator answers no-statement-tier inside them (C-MCP A4). Absent or
+   * empty: none. Python's hook never sets it.
+   */
+  readonly closures?: readonly SyntaxNode[];
+}
+
+/** A STATEMENT a shape carries besides its own node (a classic for's init and update). */
+interface Part {
+  readonly type: StatementType;
+  readonly header: Header;
+}
+
+/** One clause of a switch: a CASE node, except a `default` clause, which has none (decision 314). */
+export interface Clause {
+  /** The clause (`case x: ...` or `default: ...`): a CASE's range and header. */
+  readonly header: Header;
+  readonly isDefault: boolean;
+  readonly body: readonly SyntaxNode[];
 }
 
 /** A branch of an `if` (the `if` itself, or one `elif`): an IF node. */
@@ -64,10 +86,17 @@ export interface Case {
  * - `if`: an IF per branch; `while`, `for`: a WHILE, a FOR (with its else part); `with`: a WITH;
  * - `try`: a TRY (`header`), a CATCH per handler, a FINALLY for `final`; `star` for `except*`;
  * - `match`: a MATCH (`header`) and a CASE per case.
+ * - U11.5: `do` a DO; `switch` a SWITCH and a CASE per non-default clause; `labeled` and `block` no node.
  */
 export type StatementShape =
   | { readonly kind: 'statement'; readonly type: StatementType; readonly header: Header }
-  | { readonly kind: 'import' | 'return' | 'throw' | 'break' | 'continue'; readonly header: Header }
+  | { readonly kind: 'import' | 'return' | 'throw'; readonly header: Header }
+  | {
+      readonly kind: 'break' | 'continue';
+      readonly header: Header;
+      /** U11.5: `break L` / `continue L`'s label. Absent: the innermost target. */
+      readonly label?: string;
+    }
   | {
       readonly kind: 'if';
       readonly branches: readonly [Branch, ...Branch[]];
@@ -79,12 +108,53 @@ export type StatementShape =
       readonly truth: boolean | undefined;
       readonly body: readonly SyntaxNode[];
       readonly orelse: readonly SyntaxNode[];
+      /**
+       * U11.5 (decision 314): `false` for a language with no asynchronous exception at a loop's back
+       * jump (TypeScript): the WHILE gets no L5b back-jump `exception` edge. Absent: CPython's rule.
+       */
+      readonly backJumpRaises?: false;
     }
   | {
       readonly kind: 'for';
       readonly header: Header;
       readonly body: readonly SyntaxNode[];
       readonly orelse: readonly SyntaxNode[];
+      /** U11.5: which TypeScript loop (the FOR node's `for_kind`). Absent: Python's for. */
+      readonly forKind?: ForKind;
+      /** `classic` only: the init, a STATEMENT run once before the FOR. */
+      readonly init?: Part;
+      /** `classic` only: the update, a STATEMENT run after the body and every `continue`. */
+      readonly update?: Part;
+      /** `classic` only: the test's truth when it is a literal, `true` when it is absent. */
+      readonly truth?: boolean;
+    }
+  | {
+      /** U11.5: `do body while (cond)`: a DO node, the condition, run after the body. */
+      readonly kind: 'do';
+      readonly header: Header;
+      readonly truth: boolean | undefined;
+      readonly body: readonly SyntaxNode[];
+    }
+  | {
+      /** U11.5: a SWITCH (the discriminant) and a CASE per non-default clause. */
+      readonly kind: 'switch';
+      readonly header: Header;
+      readonly clauses: readonly Clause[];
+    }
+  | {
+      /** U11.5: `label: body`. No node: `break label` (and `continue label` on a loop) targets `body`. */
+      readonly kind: 'labeled';
+      /** The labelled statement itself, `raises` false and no calls: the builder makes no node of it. */
+      readonly header: Header;
+      readonly label: string;
+      readonly body: SyntaxNode;
+    }
+  | {
+      /** U11.5: a block statement `{ ... }`. No node: its statements run in turn. */
+      readonly kind: 'block';
+      /** The block itself, `raises` false and no calls: the builder makes no node of it. */
+      readonly header: Header;
+      readonly body: readonly SyntaxNode[];
     }
   | {
       readonly kind: 'with';
@@ -156,6 +226,12 @@ export type CfgNode =
       readonly label: 'CONTROL_STRUCTURE';
       readonly type: ControlStructureType;
       readonly header: Header;
+      /** U11.5: a FOR's `forKind`, when its shape has one. */
+      readonly forKind?: ForKind;
+      /** U11.5: a BREAK's or CONTINUE's shape `label` (the node's `label` property), when it has one. */
+      readonly jumpLabel?: string;
+      /** U11.5: set on a CASE of a `switch` (never on a `match`'s). */
+      readonly inSwitch?: true;
     }
   | { readonly label: 'RETURN' | 'IMPORT'; readonly header: Header };
 

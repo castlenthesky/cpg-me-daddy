@@ -2,9 +2,9 @@
 // one walked METHOD's CFG (build.ts), CDG (cdg.ts) and REACHING_DEF (dataflow.ts, L4b.2) as nodes and edges, written by Pass B right
 // after it walks the METHOD's body, so every CALL and IMPORT of that body already has its id.
 
-import { makeNodeId, type SourceRange, type WorkspacePath } from '@cpg/model';
+import { formatRange, makeNodeId, type SourceRange, type WorkspacePath } from '@cpg/model';
 import type { ElementBuilder } from '../builder';
-import type { EndpointRef, SyntaxNode } from '../contract';
+import type { EndpointRef, PropertyValue, SyntaxNode } from '../contract';
 import { buildMethodCfg, expandFinally } from './build';
 import { controlDependences } from './cdg';
 import { reachingDefinitions } from './dataflow';
@@ -72,7 +72,10 @@ export interface MethodTier {
  * - each node but an IMPORT: a NodeElement, `file` the path, the revision_id, tier `cfg`, no
  *   nameRange, range its header node's (METHOD_RETURN: `tier.method.range`), properties
  *   `{ statement_type }` for a STATEMENT, `{ control_structure_type }` for a CONTROL_STRUCTURE, `{}`
- *   for RETURN and METHOD_RETURN;
+ *   for RETURN and METHOD_RETURN; U11.5 (decision 314) adds, only when present: `for_kind` (a FOR's
+ *   `forKind`) and `label` (a BREAK's or CONTINUE's `jumpLabel`) on a CONTROL_STRUCTURE, and on a
+ *   STATEMENT, CONTROL_STRUCTURE or RETURN `closures`, the `formatRange` string of each node of
+ *   `header.closures`, in order, when that list is not empty (Python's nodes carry none of the three);
  * - then, for every node, an IMPORT included: a CONTAINS edge from the METHOD to it; then one
  *   HAS_CALL from it to the CALL of each of its header's calls, in order (an IMPORT has none).
  * Then one CFG edge per edge of the CFG, in its order, properties `{ kind }`; then one CDG edge per
@@ -145,12 +148,7 @@ export function emitMethodTier(
         revision_id,
         tier: 'cfg',
         range: 'header' in node ? rangeOf(node.header.node) : method.range,
-        properties:
-          node.label === 'STATEMENT'
-            ? { statement_type: node.type }
-            : node.label === 'CONTROL_STRUCTURE'
-              ? { control_structure_type: node.type }
-              : {},
+        properties: propertiesOf(node),
       });
     }
     builder.addEdge({ type: 'CONTAINS', from: owner, to: ref, properties: {} });
@@ -210,4 +208,23 @@ export function emitMethodTier(
     }
   }
   return true;
+}
+
+/** A node's properties; U11.5's `for_kind`, `label` and `closures` only when it has them. */
+function propertiesOf(
+  node: Exclude<CfgNode, { label: 'METHOD' | 'IMPORT' }>,
+): Record<string, PropertyValue> {
+  const closures = 'header' in node ? (node.header.closures ?? []) : [];
+  return {
+    ...(node.label === 'STATEMENT'
+      ? { statement_type: node.type }
+      : node.label === 'CONTROL_STRUCTURE'
+        ? {
+            control_structure_type: node.type,
+            ...(node.forKind === undefined ? {} : { for_kind: node.forKind }),
+            ...(node.jumpLabel === undefined ? {} : { label: node.jumpLabel }),
+          }
+        : {}),
+    ...(closures.length === 0 ? {} : { closures: closures.map((c) => formatRange(rangeOf(c))) }),
+  };
 }

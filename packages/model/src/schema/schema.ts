@@ -52,9 +52,10 @@ export const CPG_SCHEMA = {
    * writes the four base lists and IMPORT.target_symbol. Version 10 (L4b.2, controller decision
    * 281): the extractor writes statement-level REACHING_DEF and the sparse rule changes (Q-B (b),
    * Q-C). Version 11 (sprint 89e, decisions 284, 285): META_DATA.write_seq, the graph-wide write
-   * counter.
+   * counter. Version 12 (L6.1, U11.5, decisions 312 and 314): SWITCH and DO, the statement_type
+   * variable, enum and debugger, and for_kind, label and closures on the statement tier's nodes.
    */
-  version: 11,
+  version: 12,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

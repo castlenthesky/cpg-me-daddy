@@ -64,8 +64,9 @@ export const CALL_KIND = ['call', 'new', 'decorator', 'await'] as const;
 
 /**
  * `CONTROL_STRUCTURE.control_structure_type` (ND-14): Joern's spelling for the seven values Python shares
- * with it, then Python's own CATCH (an except clause), FINALLY, WITH, MATCH and CASE. Joern's SWITCH, DO,
- * GOTO and ELSE wait for a language that writes them (TypeScript, U11.5).
+ * with it, then Python's own CATCH (an except clause), FINALLY, WITH, MATCH and CASE (also a TypeScript
+ * switch's case clause), then Joern's SWITCH and DO, which TypeScript writes (U11.5, controller decisions
+ * 312 and 314). Joern's GOTO and ELSE stay out: JavaScript has no goto, and an else is its IF's false edge.
  */
 export const CONTROL_STRUCTURE_TYPE = [
   'IF',
@@ -80,11 +81,22 @@ export const CONTROL_STRUCTURE_TYPE = [
   'WITH',
   'MATCH',
   'CASE',
+  'SWITCH',
+  'DO',
 ] as const;
+
+/**
+ * `CONTROL_STRUCTURE.for_kind` (U11.5, decision 314): which loop a TypeScript FOR is: `classic`
+ * (`for (init; test; update)`, the FOR its test), `in`, `of` or `await` (`for await ... of`). Absent on
+ * Python's FOR.
+ */
+export const FOR_KIND = ['classic', 'in', 'of', 'await'] as const;
 
 /**
  * `STATEMENT.statement_type` (ND-14): a body statement that is not a control structure, a return or an
  * import. `def` and `class` are a nested definition statement, never its METHOD or TYPE_DECL.
+ * TypeScript (U11.5, decision 314) adds `variable` (a `let`, `const` or `var` statement, or a classic
+ * for's declaration list), `enum` and `debugger`, and reuses `expression`, `class` and the others.
  */
 export const STATEMENT_TYPE = [
   'assignment',
@@ -99,6 +111,9 @@ export const STATEMENT_TYPE = [
   'def',
   'class',
   'type_alias',
+  'variable',
+  'enum',
+  'debugger',
 ] as const;
 
 /** `CFG.kind` (ND-14): sequential or unconditional, a branch's two outcomes, or a raise. */

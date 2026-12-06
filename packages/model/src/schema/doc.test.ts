@@ -87,6 +87,8 @@ const ENUM_BY_NAME: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['control_structure_type', enums.CONTROL_STRUCTURE_TYPE],
   ['statement_type', enums.STATEMENT_TYPE],
   ['cfg_kind', enums.CFG_KIND],
+  // U11.5 (decision 314): a TypeScript FOR's loop kind.
+  ['for_kind', enums.FOR_KIND],
 ];
 const enumName = (values: readonly string[] | undefined): string | undefined =>
   ENUM_BY_NAME.find(([, v]) => v === values)?.[0];
@@ -591,7 +593,13 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.enums.control_structure_type?.values,
       doc.enums.statement_type?.values,
       doc.enums.cfg_kind?.values,
-    ]).toEqual([[...enums.CONTROL_STRUCTURE_TYPE], [...enums.STATEMENT_TYPE], [...enums.CFG_KIND]]);
+      doc.enums.for_kind?.values,
+    ]).toEqual([
+      [...enums.CONTROL_STRUCTURE_TYPE],
+      [...enums.STATEMENT_TYPE],
+      [...enums.CFG_KIND],
+      [...enums.FOR_KIND],
+    ]);
     expect(enums.CFG_KIND.length).toBeGreaterThan(0);
   });
 

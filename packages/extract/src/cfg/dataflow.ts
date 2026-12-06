@@ -107,8 +107,13 @@ function exceptionCuts(
 }
 
 /** The positions in `steps` that a `next`, `true` or `false` edge of a node of this type cuts at. */
-function normalCuts(type: string | undefined, kind: string, steps: readonly FlowEvent[]): number[] {
-  if (kind !== 'false') return [steps.length];
+function normalCuts(
+  type: string | undefined,
+  kind: string,
+  steps: readonly FlowEvent[],
+  testRunsWhole: boolean,
+): number[] {
+  if (kind !== 'false' || testRunsWhole) return [steps.length];
   if (type === 'FOR')
     return [
       Math.max(
@@ -170,6 +175,9 @@ function normalCuts(type: string | undefined, kind: string, steps: readonly Flow
  *   - CASE `false`: c before its first `def` (steps.length when it has none: a failed pattern binds
  *     no capture), and also c = steps.length when a `raise` comes after its last `def` (a guard ran
  *     and failed: the captures stay bound).
+ *   - U11.5 (decision 314), before the two rules above: the `false` of a FOR whose node has `forKind`
+ *     `classic` (its test, run whole, came out false) and of a CASE whose node has `inSwitch` (its test
+ *     ran whole and did not match): c = steps.length. A FOR with another `forKind` keeps the FOR rule.
  * - the implicit `del` of `except ... as e` (`flow.handlerName` of a CATCH's header node gives e, when e
  *   is in `locals`): an edge from an expanded node in that handler's body to one outside it, when it
  *   carries any fact, also removes every definition of e and adds (unbound, e); an edge that carries
@@ -177,7 +185,9 @@ function normalCuts(type: string | undefined, kind: string, steps: readonly Flow
  *   body is the nodes whose header node lies within the CATCH's header node (its start and end), the
  *   CATCH itself excluded, judged by each copy's original; METHOD_RETURN is outside every handler.
  *
- * IN of an expanded node is the union of its predecessors' out on the edges into it, except for a FOR:
+ * IN of an expanded node is the union of its predecessors' out on the edges into it, except for a FOR
+ * (a `classic` FOR's `entry` is `[]`, so for it IN is that union whichever edges count as back edges;
+ * its init STATEMENT lies within the for statement):
  * - ENTRY of a FOR copy is the union over its predecessors that are NOT back edges; a back edge is
  *   one from a copy whose original's header node lies within the FOR's header node (the for statement:
  *   its body, a `continue` in it, a finally copy inside it), the FOR itself excluded;
@@ -338,7 +348,12 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
             add(set);
         }
       } else {
-        for (const position of normalCuts(type, edge.kind, steps))
+        const node = cfg.nodes[orig];
+        // U11.5: a classic FOR's and a switch CASE's test ran whole before its false edge.
+        const testRunsWhole =
+          node?.label === 'CONTROL_STRUCTURE' &&
+          ((node.type === 'FOR' && node.forKind === 'classic') || node.inSwitch === true);
+        for (const position of normalCuts(type, edge.kind, steps, testRunsWhole))
           add(apply(orig, steps, position, incoming));
       }
     }
