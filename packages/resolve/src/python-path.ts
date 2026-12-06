@@ -22,7 +22,7 @@ import { unresolved } from './resolution';
 const MAX_REEXPORT_HOPS = 5;
 
 /** The fqn of a file's MODULE SYMBOL (controller decision 303). */
-export function moduleSymbolFqn(file: WorkspacePath): string {
+function moduleSymbolFqn(file: WorkspacePath): string {
   return makeSymbolFqn({ form: 'local', path: file, descriptors: [] });
 }
 
