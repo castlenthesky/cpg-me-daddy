@@ -670,7 +670,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
       },
     }).findings;
     const constant = severe.filter((f) => f.ruleId === 'constant-condition');
-    expect(constant.length).toBe(20);
+    expect(constant.length).toBe(24);
     expect(constant.every((f) => f.severity === 'error')).toBe(true);
     expect(
       severe.filter((f) => f.ruleId === 'unreachable-code').every((f) => f.severity === 'info'),
