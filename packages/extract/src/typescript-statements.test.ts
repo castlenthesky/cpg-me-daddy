@@ -151,7 +151,7 @@ function renderShape(shape: StatementShape, indent: string, deeper: string, out:
       break;
     case 'for':
       out.push(
-        `${indent}for ${shape.forKind ?? 'python'} ${hdr(shape.header)} truth=${String(shape.truth)}`,
+        `${indent}for ${shape.forKind ?? 'python'} ${hdr(shape.header)}${shape.forKind === 'classic' ? ` truth=${String(shape.truth)}` : ''}`,
       );
       if (shape.init !== undefined)
         out.push(`${deeper}init ${shape.init.type} ${hdr(shape.init.header)}`);
