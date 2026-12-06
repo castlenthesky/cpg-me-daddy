@@ -1,7 +1,9 @@
 // BMO-161 (owner decision 317, controller decision 323): resolve.python.basedpyright: fill puts the
 // checker LAST in an index pass's chain, so ChainResolver asks it only for the sites the shipped
-// links leave open (C-RESOLVE INV-9: rank <= 1), and every answer python-path or ts-path gives stays
-// exactly the switch-off answer. Everything else is auto's (decision 301): the server lookup, the
+// links leave open (C-RESOLVE INV-9: rank <= 1). Decision 323b: every site the shipped links answer,
+// and every site left open, is exactly what off writes (reason, resolvedBy, target_module); the
+// checker only adds resolved, external or ambiguous answers (an adapter turns its answers of rank
+// below 2 into no-resolver). Everything else is auto's (decision 301): the server lookup, the
 // budget, the unavailable warning, resolution-health's detail, per-save passes without the checker.
 // The checker is a fake link built through EngineDeps.createChecker, as in engine-checker.test.ts.
 // Expected values: decision 323, ChainResolver's rule, and python-path's rules applied by hand to
@@ -356,6 +358,73 @@ describe('fill: the checker last, asked only for what the shipped links leave op
   });
 });
 
+// Round two (decision 323b; reviews A3, A5, A7, B1): what fill writes where the checker has no answer.
+
+/**
+ * WS_FILL plus a name-not-exported import (python-path: unresolved name-not-exported, module a.py, so
+ * the IMPORT carries target_module) and an open TypeScript call (ts-path: receiver-unknown).
+ */
+const WS_OPEN = {
+  ...WS_FILL,
+  'd.py': 'from a import missing\n',
+  'u.ts': 'export function h(x: { y(): void }): void {\n  x.y();\n}\n',
+};
+
+/** Every node's carrier keys (resolution_*, target_*, base_*) and every resolve edge with its data, sorted. */
+async function resolutionState(memory: MemoryStore): Promise<string[]> {
+  const { nodes, edges } = await memory.readAll();
+  const carriers = nodes.flatMap((n) =>
+    Object.entries(n.data ?? {})
+      .filter(([k]) => /^(base_)?(resolution_|target_)/.test(k))
+      .map(([k, v]) => `node ${n.id} ${k} ${JSON.stringify(v)}`),
+  );
+  const resolved = edges
+    .filter((e) => e.type !== undefined && RESOLUTION.has(e.type))
+    .map((e) => `${String(e.type)} ${e.source} -> ${e.target} ${JSON.stringify(e.data ?? {})}`);
+  return [...carriers, ...resolved].toSorted();
+}
+
+describe('fill where the checker has no answer: exactly what off writes (decision 323b)', () => {
+  it('a checker that answers nothing (no-definition, unsupported-language) leaves every carrier and edge as off', async () => {
+    const off = await indexed(await tree(WS_OPEN), build(checkerDeps(spy())), OFF);
+    const s = spy();
+    const filled = await indexed(await tree(WS_OPEN), build(checkerDeps(s)), FILL);
+    // It was asked (so the adapter, not a skipped checker, keeps the answers): d.py's import is open.
+    expect(sentSites(s)).toContain('import file:d.py:IMPORT:$root:0');
+    expect(await resolutionState(filled.memory)).toEqual(await resolutionState(off.memory));
+  });
+
+  it("the open sites keep python-path's and ts-path's reasons, and the import keeps its target_module", async () => {
+    const filled = await indexed(await tree(WS_OPEN), build(checkerDeps(spy())), FILL);
+    const state = await resolutionState(filled.memory);
+    expect(state).toContain(
+      'node file:d.py:IMPORT:$root:0 resolution_reason ["name-not-exported"]',
+    );
+    expect(state).toContain('node file:d.py:IMPORT:$root:0 target_module ["a.py"]');
+    expect(state).toContain('node file:c.py:CALL:use:2 resolution_reason "receiver-unknown"');
+    expect(state).toContain('node file:u.ts:CALL:h:0 resolution_reason "receiver-unknown"');
+    expect(state.filter((l) => l.includes('basedpyright'))).toEqual([]);
+  });
+
+  it('a checker that times out: its sites keep the shipped answers; the batches warn and fail health, as auto', async () => {
+    const root = await tree(WS);
+    const built = await indexed(
+      root,
+      build(checkerDeps(spy(), { answer: answerKm, timedOut: { 'a.py': 1, 'b.py': 3 } })),
+      FILL,
+    );
+    expect(await resolveEdges(built.memory)).toEqual(SHIPPED);
+    expect(built.report.warnings.filter((w) => w.startsWith('resolve: '))).toEqual([
+      'resolve: 2 degraded batch(es), 4 timed-out site(s); resolution-health fails until an index resolves them in budget',
+    ]);
+    const row = await health(built, root);
+    expect(row).toMatchObject({ state: 'fail', observed: 2, localisedTo: ['a.py', 'b.py'] });
+    expect(row.detail).toMatch(
+      /; degradedBatches 2, timedOutSites 4; backend ready, restarts 0; checker basedpyright on$/,
+    );
+  });
+});
+
 // ── watch ──
 
 interface FakeBackend extends WatchBackend {
@@ -489,5 +558,20 @@ describe('watch with fill: per-save passes keep the shipped chain, as auto (deci
     const row = await health(w, root);
     expect(row.state).toBe('pass');
     expect(row.detail?.endsWith(heldPart(['a.py']))).toBe(true);
+  });
+  // Round two (review B9): auto's cascade case, with fill.
+  it('a cascade file the save resolved again without the checker is named too', async () => {
+    const root = await tree(WS);
+    const w = await watching(root, checkerDeps(spy(), { answer: answerKm }), FILL);
+    // a.py drops run: b.py's lookup of run answers otherwise, so the cascade resolves b.py whole
+    // with the shipped chain, and its K().m() loses the checker's edge.
+    await w.save({ 'a.py': 'class K:\n    def m(self):\n        return 1\n' });
+    expect(await resolveEdges(w.memory)).toEqual([
+      'CALLS file:b.py:CALL:$root:1 -> `a.py`/K#',
+      'CALLS file:b.py:CALL:$root:3 -> `a.py`/K#',
+      'CALLS file:t.ts:CALL:$root:0 -> `t.ts`/g().',
+      'IMPORTS file:b.py:IMPORT:$root:0 -> `a.py`/K#',
+    ]);
+    expect((await health(w, root)).detail?.endsWith(heldPart(['a.py', 'b.py']))).toBe(true);
   });
 });

@@ -96,7 +96,6 @@ describe('parseArgs', () => {
       config: 'BG',
       out: '/o',
       runs: 3,
-      seed: '161',
       falkordbPort: null,
       savesOnly: false,
     });
@@ -109,8 +108,6 @@ describe('parseArgs', () => {
         '--saves-only',
         '--falkordb-port',
         '6383',
-        '--seed',
-        'abc',
         '--runs',
         '5',
         '--out',
@@ -126,7 +123,6 @@ describe('parseArgs', () => {
       config: 'auto-index',
       out: '/o',
       runs: 5,
-      seed: 'abc',
       falkordbPort: 6383,
       savesOnly: true,
     });
@@ -135,7 +131,16 @@ describe('parseArgs', () => {
   it.each([
     [[], 'expected prepare or run'],
     [['index'], 'expected prepare or run'],
+    // Round two (decision 323b): no --seed; the precision draw is made once, after the runs.
+    [
+      ['run', '--pristine', '/p', '--config', 'A', '--out', '/o', '--seed', 'x'],
+      'unknown flag --seed',
+    ],
     [['prepare', '--from', '/y'], 'missing --to'],
+    // Round two (review A10): several missing, the first in usage order is named.
+    [['prepare'], 'missing --from'],
+    [['run', '--out', '/o'], 'missing --pristine'],
+    [['run', '--out', '/o', '--config', 'A'], 'missing --pristine'],
     [['prepare', '--to', '/p'], 'missing --from'],
     [['run', '--config', 'A', '--out', '/o'], 'missing --pristine'],
     [['run', '--pristine', '/p', '--out', '/o'], 'missing --config'],

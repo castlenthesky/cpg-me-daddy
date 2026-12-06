@@ -95,7 +95,7 @@ export function taggedLookup(tag: string, withOptional = true): DefinitionLookup
     symbolNamed: (p, name) => `${tag}:named:${p}:${name}`,
     hasSymbol: (fqn) => fqn.startsWith(tag),
     isIndexed: (p) => p === `${tag}.py`,
-    importBindings: () => [],
+    importBindings: (p) => [{ module: `${tag}.mod`, relativeDepth: 0, local: `${tag}:${p}` }],
     dunderAll: () => [tag],
   };
   return withOptional

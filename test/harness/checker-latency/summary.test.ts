@@ -155,7 +155,12 @@ describe('summarize', () => {
     if (first === undefined) throw new Error('no save');
     const savesOnly: RunResult = {
       ...base,
-      saves: [...base.saves, { ...first, timing: { ...t(0, 0), live: null, done: null } }],
+      // Round two (review B5): two null saves, so null read as 0 would make p50 0 ([0, 0, 100, 300]).
+      saves: [
+        ...base.saves,
+        { ...first, timing: { ...t(0, 0), live: null, done: null } },
+        { ...first, timing: { ...t(0, 0), live: null, done: null } },
+      ],
       cascades: [],
       renames: [],
     };
@@ -169,6 +174,19 @@ describe('summarize', () => {
       max: 100,
       runs: 1,
     });
+  });
+
+  // Round two (reviews A9, B6): a metric missing from one run is left out of that run's values.
+  it('a run without cascades adds no value to the cascade rows of runs that have them', () => {
+    const without: RunResult = { ...run(2, 11000, 80), cascades: [] };
+    const rows = summarize([run(1, 9000, 70), without]);
+    expect(rows.find((r) => r.metric === 'cascade done ms p50')?.spread).toEqual({
+      median: 500,
+      min: 500,
+      max: 500,
+      runs: 1,
+    });
+    expect(rows.find((r) => r.metric === 'index wall ms')?.spread.runs).toBe(2);
   });
 
   it('a broken restore is counted', () => {

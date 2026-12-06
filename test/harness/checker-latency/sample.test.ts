@@ -72,12 +72,14 @@ describe('fileRows', () => {
 });
 
 describe('the samples', () => {
-  // 7 files in 1-10, 6 in 11-30, 2 in 401+, files with no call, by hand.
+  // 7 files in 1-10, 6 in 11-30, 3 in 401+, files with no call, by hand.
   const rows: FileRow[] = [
     ...Array.from({ length: 7 }, (_, i) => row(`s/small${String(i)}.py`, 1 + i)),
     ...Array.from({ length: 6 }, (_, i) => row(`m/mid${String(i)}.py`, 11 + i)),
     row('l/huge0.py', 401),
     row('l/huge1.py', 974),
+    // Round two (reviews A4, B4): three 401+ rows, more than perBucket 2 below: all are taken.
+    row('l/huge2.py', 500),
     row('z/empty0.py', 0),
     row('z/empty1.py', 0),
   ];
@@ -133,9 +135,10 @@ describe('the samples', () => {
     row('few/g.py', 5, 5),
     row('few/h.py', 5, 1),
     row('few/i.py', 5, 3),
-    row('none/j.py', 5, 0),
+    // Round two (review B8): their rank order (n, k, l) is not their input order.
+    row('none/l.py', 5, 0),
     row('none/k.py', 5, 0),
-    row('none/l.py', 0, 0),
+    row('none/n.py', 0, 0),
   ];
 
   it('cascade: every module over 20 importers by rank, then the first 2 of those with 6 to 20', () => {

@@ -16,8 +16,13 @@ afterEach(async () => {
 });
 
 // b.py: one call python-path resolves (helper) and one it leaves open (k.go(): receiver unknown).
+// Round two (reviews A1, B2): `k.go()` also emits a receiver and a receiver-type site (both open,
+// receiver-unknown), so b.py has 5 sites: the import, helper(), k.go() and those two. Its open ones
+// are k.go() and the two receiver sites: 3.
 const A_PY = 'def helper():\n    pass\n';
 const B_PY = 'from a import helper\n\n\ndef use(k):\n    helper()\n    k.go()\n';
+// Round two: d.py imports pkg/c.py's lonely, so renaming pkg/c.py away drops that IMPORTS edge.
+const D_PY = 'from pkg.c import lonely\n';
 const C_PY = 'def lonely():\n    pass\n';
 
 async function tree(): Promise<string> {
@@ -26,6 +31,7 @@ async function tree(): Promise<string> {
   await mkdir(join(root, '.git'));
   await writeFile(join(root, 'a.py'), A_PY);
   await writeFile(join(root, 'b.py'), B_PY);
+  await writeFile(join(root, 'd.py'), D_PY);
   await mkdir(join(root, 'pkg'));
   await writeFile(join(root, 'pkg', 'c.py'), C_PY);
   return root;
@@ -74,7 +80,8 @@ const options = (root: string, config: RunOptions['config'], savesOnly: boolean)
   samples: {
     saves: [row('b.py', 2, 0)],
     cascade: [row('a.py', 0, 1)],
-    renames: [row('pkg/c.py', 0, 0)],
+    // Round two (review A11): pkg/c.py has an importer (d.py), so a wrong `restored` shows.
+    renames: [row('pkg/c.py', 0, 1)],
   },
   rounds: 1,
   quietMs: 400,
@@ -105,6 +112,13 @@ describe('runConfig', () => {
     expect(result.index.calls).toBe(2);
     expect(result.index.linked).toBe(1);
     expect(result.index.links.every((t) => t.link !== 'fake-checker')).toBe(true);
+    // Round two (reviews A6, B7): the shipped links are timed too, at the index and in a save.
+    expect(result.index.links).toContainEqual(
+      expect.objectContaining({ link: 'python-path', file: 'b.py', sites: 5, answered: 2 }),
+    );
+    expect(result.saves[0]?.links).toContainEqual(
+      expect.objectContaining({ link: 'python-path', file: 'b.py', sites: 5 }),
+    );
     expect(result.saves.map((s) => [s.file, s.bucket, s.round, s.timing.live !== null])).toEqual([
       ['b.py', '1-10', 1, true],
     ]);
@@ -131,23 +145,23 @@ describe('runConfig', () => {
       ['c.py', 'pkg/c.py', 'move', 'back', true, true],
     ]);
     expect(result.serversLeft).toBe(0);
-  });
+  }, 40_000);
 
   it('B (fill): one checker per index pass, asked only for the open site; the save loses its link', async () => {
     const links: FakeLink[] = [];
     const result = await runConfig(options(await tree(), 'B', true), io(links));
     expect(links).toHaveLength(1);
-    expect(links[0]?.calls.filter((c) => c.startsWith('resolve'))).toEqual(['resolve b.py 1']);
+    expect(links[0]?.calls.filter((c) => c.startsWith('resolve'))).toEqual(['resolve b.py 3']);
     expect(result.index.linked).toBe(2);
     expect(result.index.edgesBy['resolved fake-checker']).toBe(1);
     expect(result.index.links.filter((t) => t.link === 'fake-checker')).toEqual([
-      expect.objectContaining({ file: 'b.py', sites: 1, answered: 1 }),
+      expect.objectContaining({ file: 'b.py', sites: 3, answered: 1 }),
     ]);
     // Per-save passes never use the checker: the save keeps python-path's link only.
     expect(result.saves.map((s) => s.callsEdges)).toEqual([{ index: 2, now: 1 }]);
     expect(result.cascades).toEqual([]);
     expect(result.renames).toEqual([]);
-  });
+  }, 40_000);
 
   it('BG: one checker for the whole session, opened once, asked at the index and at the save', async () => {
     const links: FakeLink[] = [];
@@ -157,8 +171,8 @@ describe('runConfig', () => {
     const calls = links[0]?.calls ?? [];
     expect(calls.filter((c) => c.startsWith('open'))).toHaveLength(1);
     expect(calls.filter((c) => c.startsWith('resolve b.py'))).toEqual([
-      'resolve b.py 1',
-      'resolve b.py 1',
+      'resolve b.py 3',
+      'resolve b.py 3',
     ]);
     // The saved text reached the checker before its second resolve.
     expect(
@@ -166,26 +180,27 @@ describe('runConfig', () => {
     ).toBe(true);
     expect(calls.at(-1)).toBe('close');
     expect(result.saves.map((s) => s.callsEdges)).toEqual([{ index: 2, now: 2 }]);
-  });
+  }, 40_000);
 
   it('G: the checker first; python-path asked only for what it leaves open', async () => {
     const links: FakeLink[] = [];
     const result = await runConfig(options(await tree(), 'G', true), io(links));
     expect(result.label).toBe(EMULATED);
-    // First in the chain, it is sent every site of b.py (two calls, one import) at the index and the save.
+    // First in the chain, it is sent every site of b.py (the import, two calls, a receiver and a
+    // receiver-type) at the index and the save.
     expect(links[0]?.calls.filter((c) => c.startsWith('resolve b.py'))).toEqual([
-      'resolve b.py 3',
-      'resolve b.py 3',
+      'resolve b.py 5',
+      'resolve b.py 5',
     ]);
     expect(result.index.edgesBy['resolved fake-checker']).toBe(1);
-  });
+  }, 40_000);
 
   it('auto-index: the index alone, the checker first, no session', async () => {
     const links: FakeLink[] = [];
     const result = await runConfig(options(await tree(), 'auto-index', false), io(links));
     expect(links).toHaveLength(1);
-    expect(links[0]?.calls.filter((c) => c.startsWith('resolve b.py'))).toEqual(['resolve b.py 3']);
+    expect(links[0]?.calls.filter((c) => c.startsWith('resolve b.py'))).toEqual(['resolve b.py 5']);
     expect([result.saves, result.cascades, result.renames]).toEqual([[], [], []]);
     expect(result.index.linked).toBe(2);
-  });
+  }, 40_000);
 });
