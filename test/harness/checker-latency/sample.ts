@@ -26,7 +26,7 @@ export const CALL_BUCKETS: readonly (readonly [string, number])[] = [
 ];
 
 /** Every file of this bucket is sampled for saves, not perBucket of them. */
-export const SAMPLE_ALL_BUCKET = '401+';
+const SAMPLE_ALL_BUCKET = '401+';
 
 /** The lowercase hex sha256 of `<seed>:<key>` (UTF-8): the harness's only randomness. */
 export function rank(seed: string, key: string): string {

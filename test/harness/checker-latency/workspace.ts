@@ -2,7 +2,7 @@
 // the harness copies. yggdrasil itself is only ever read (git --no-optional-locks -C, never cd).
 
 /** Media, archives and model weights: never code, never indexed for resolution. */
-export const SKIPPED_EXTENSIONS: readonly string[] = [
+const SKIPPED_EXTENSIONS: readonly string[] = [
   '.wav',
   '.mp3',
   '.flac',

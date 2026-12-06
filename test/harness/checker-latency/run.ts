@@ -31,7 +31,7 @@ export function labelOf(config: ConfigName): string {
   return config === 'G' || config === 'BG' ? EMULATED : '';
 }
 
-export interface Samples {
+interface Samples {
   readonly saves: readonly FileRow[];
   readonly cascade: readonly FileRow[];
   readonly renames: readonly FileRow[];
@@ -76,7 +76,7 @@ export interface RunIo {
   readonly serversLeft: () => number;
 }
 
-export interface SaveRecord {
+interface SaveRecord {
   readonly file: string;
   /** Its CALL_BUCKETS label. */
   readonly bucket: string;
@@ -89,14 +89,14 @@ export interface SaveRecord {
   readonly callsEdges: { readonly index: number; readonly now: number };
 }
 
-export interface CascadeRecord {
+interface CascadeRecord {
   readonly file: string;
   readonly round: number;
   readonly change: 'add' | 'remove';
   readonly timing: ActionTiming;
 }
 
-export interface RenameRecord {
+interface RenameRecord {
   readonly from: string;
   readonly to: string;
   readonly move: 'rename' | 'move';

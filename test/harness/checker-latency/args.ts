@@ -1,6 +1,6 @@
 // REAL (BMO-161 RED, controller decision 323): the harness's command line.
 
-export const CONFIGS = ['A', 'B', 'G', 'BG', 'auto-index'] as const;
+const CONFIGS = ['A', 'B', 'G', 'BG', 'auto-index'] as const;
 export type ConfigName = (typeof CONFIGS)[number];
 
 export const USAGE = [
