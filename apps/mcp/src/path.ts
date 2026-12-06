@@ -13,6 +13,7 @@ import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
 import { indexOf } from './graph-index';
+import { pageOf } from './page';
 import type { GraphIndex } from './graph-index';
 import { graphUnavailable } from './symbols';
 
@@ -316,12 +317,7 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
   const direction = args.direction ?? 'forward';
   const maxDepth = Math.max(0, Math.min(args.max_depth ?? PATH_DEFAULT_DEPTH, PATH_MAX_DEPTH));
   const wanted = Math.max(1, Math.min(args.paths ?? 1, PATH_MAX_PATHS));
-  const notes: string[] = [];
-  if (chosen.has('dfg')) notes.push(PATH_NOTES.dfg);
-  if (chosen.has('cfg') || chosen.has('cdg')) notes.push(PATH_NOTES.statements);
-  if (chosen.has('calls') && (chosen.has('cfg') || chosen.has('cdg') || chosen.has('dfg'))) {
-    notes.push(PATH_NOTES.noReturn);
-  }
+  const notes = notesOf(chosen);
 
   const fromId = endpointOf(index, calls, args.from);
   const toId = endpointOf(index, calls, to);
@@ -349,45 +345,16 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
   const rows = admittedRows(chosen);
   const stepsFrom = (id: string): Step[] =>
     stepsOf(index, calls, rows, direction === 'forward', id);
-  const depth = new Map<string, number>([[fromId, 0]]);
-  const order: string[] = [fromId];
-  const levels: string[][] = [[fromId]];
-  const dag = new Map<string, Step[]>();
-  let toDepth: number | undefined = fromId === toId ? 0 : undefined;
-  let budget = false;
-  let expanded = 0;
-  search: for (let d = 0; d < maxDepth; d++) {
-    const level = levels[d];
-    if (level === undefined || level.length === 0 || (toDepth !== undefined && d >= toDepth)) break;
-    const nextLevel: string[] = [];
-    levels[d + 1] = nextLevel;
-    for (const id of level) {
-      expanded++;
-      const kept: Step[] = [];
-      dag.set(id, kept);
-      for (const step of stepsFrom(id)) {
-        let at = depth.get(step.next);
-        if (at === undefined) {
-          if (order.length >= PATH_MAX_VISITED) {
-            budget = true;
-            break search;
-          }
-          at = d + 1;
-          depth.set(step.next, at);
-          order.push(step.next);
-          nextLevel.push(step.next);
-          if (step.next === toId) toDepth = at;
-        }
-        if (at === d + 1) kept.push(step);
-      }
-    }
-  }
+  const { depth, order, levels, dag, toDepth, budget, expanded } = search(
+    stepsFrom,
+    fromId,
+    maxDepth,
+    toId,
+  );
   const budgetLeft = budget ? order.slice(expanded) : [];
   const deepest = levels.reduce((n, l, i) => (l.length > 0 ? i : n), 0);
   const atLimit =
-    !budget && toDepth === undefined
-      ? (levels[maxDepth] ?? []).filter((id) => stepsFrom(id).length > 0)
-      : [];
+    !budget && toDepth === undefined ? depthLimited(levels, depth, maxDepth, stepsFrom) : [];
 
   const found = toDepth !== undefined;
   const paths =
@@ -425,14 +392,206 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
   return pagedEnvelope(state, result, [...stale], { truncated: false, cursor: null }, notReady);
 }
 
+/** The notes both modes start with (step 7, up to noReturn). */
+function notesOf(chosen: ReadonlySet<PathLayer>): string[] {
+  const notes: string[] = [];
+  if (chosen.has('dfg')) notes.push(PATH_NOTES.dfg);
+  if (chosen.has('cfg') || chosen.has('cdg')) notes.push(PATH_NOTES.statements);
+  if (chosen.has('calls') && (chosen.has('cfg') || chosen.has('cdg') || chosen.has('dfg'))) {
+    notes.push(PATH_NOTES.noReturn);
+  }
+  return notes;
+}
+
+/** What one breadth-first search left behind. */
+interface Searched {
+  readonly depth: Map<string, number>;
+  readonly order: string[];
+  readonly levels: string[][];
+  readonly dag: Map<string, Step[]>;
+  readonly via: Map<string, Step>;
+  readonly toDepth: number | undefined;
+  readonly budget: boolean;
+  readonly expanded: number;
+}
+
+/** Step 3's search, for both modes; `toId` null stops nothing early, `skip` steps are never taken. */
+function search(
+  stepsFrom: (id: string) => Step[],
+  fromId: string,
+  maxDepth: number,
+  toId: string | null,
+  skip?: (step: Step) => boolean,
+): Searched {
+  const depth = new Map<string, number>([[fromId, 0]]);
+  const order: string[] = [fromId];
+  const levels: string[][] = [[fromId]];
+  const dag = new Map<string, Step[]>();
+  const via = new Map<string, Step>();
+  let toDepth: number | undefined = fromId === toId ? 0 : undefined;
+  let budget = false;
+  let expanded = 0;
+  walk: for (let d = 0; d < maxDepth; d++) {
+    const level = levels[d];
+    if (level === undefined || level.length === 0 || (toDepth !== undefined && d >= toDepth)) break;
+    const nextLevel: string[] = [];
+    levels[d + 1] = nextLevel;
+    for (const id of level) {
+      expanded++;
+      const kept: Step[] = [];
+      dag.set(id, kept);
+      for (const step of stepsFrom(id)) {
+        if (skip?.(step) === true) continue;
+        let at = depth.get(step.next);
+        if (at === undefined) {
+          if (order.length >= PATH_MAX_VISITED) {
+            budget = true;
+            break walk;
+          }
+          at = d + 1;
+          depth.set(step.next, at);
+          via.set(step.next, step);
+          order.push(step.next);
+          nextLevel.push(step.next);
+          if (step.next === toId) toDepth = at;
+        }
+        if (at === d + 1) kept.push(step);
+      }
+    }
+  }
+  return { depth, order, levels, dag, via, toDepth, budget, expanded };
+}
+
+/** R1: the nodes at max_depth with a step to a node the search did not visit. */
+function depthLimited(
+  levels: readonly (readonly string[])[],
+  depth: ReadonlyMap<string, number>,
+  maxDepth: number,
+  stepsFrom: (id: string) => Step[],
+): string[] {
+  return (levels[maxDepth] ?? []).filter((id) => stepsFrom(id).some((s) => !depth.has(s.next)));
+}
+
+function isAmbiguous(step: Step): boolean {
+  return str(step.ed.data?.['status']) === 'ambiguous';
+}
+
 /** The reach mode and step 0's argument checks (pathBetween's doc, step 0 and R1 to R6). */
-// SEAT
-function reachFrom(_source: GraphSource, _args: PathArgs): Promise<Envelope> {
-  return Promise.reject(
-    new Error(
-      `SEAT: path_between's reach mode is not implemented (${PATH_REACH_DEFAULT_LAYERS.join()}, ${String(PATH_REACH_DEFAULT_LIMIT)})`,
-    ),
+// REAL
+async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope> {
+  const { state, error } = source.status();
+  if (args.paths !== undefined && args.to === undefined) {
+    return errorEnvelope(state, 'invalid-arguments', PATH_INVALID.pathsInReach);
+  }
+  if (args.to !== undefined && (args.limit !== undefined || args.cursor !== undefined)) {
+    return errorEnvelope(state, 'invalid-arguments', PATH_INVALID.pagingInPath);
+  }
+  let payload: GraphPayload | null;
+  try {
+    payload = await source.read();
+  } catch (caught: unknown) {
+    return errorEnvelope(
+      state,
+      'read-failed',
+      caught instanceof Error ? caught.message : String(caught),
+    );
+  }
+  if (payload === null) return graphUnavailable(state, error);
+  const index = pathIndexOf(payload);
+  const calls = callIndexOf(payload);
+  const chosen = new Set<PathLayer>(args.layers ?? PATH_REACH_DEFAULT_LAYERS);
+  const layers = PATH_LAYERS.filter((l) => chosen.has(l));
+  const direction = args.direction ?? 'backward';
+  const maxDepth = Math.max(0, Math.min(args.max_depth ?? PATH_DEFAULT_DEPTH, PATH_MAX_DEPTH));
+  const notReady = indexOf(payload).notReadyFiles;
+  const fromId = endpointOf(index, calls, args.from);
+  const fromNode = fromId === null ? undefined : index.nodes.get(fromId);
+  if (fromId === null || fromNode === undefined) {
+    const result = {
+      mode: 'reach',
+      from: null,
+      layers,
+      direction,
+      max_depth: maxDepth,
+      complete: false,
+      verdict: PATH_VERDICTS.noFrom,
+      total: 0,
+      offset: 0,
+      rows: [],
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 0, depth: 0, cut: 'none' },
+      notes: [...notesOf(chosen), PATH_NOTES.reach],
+    };
+    return pagedEnvelope(state, result, [], { truncated: false, cursor: null }, notReady);
+  }
+
+  const rows = admittedRows(chosen);
+  const stepsFrom = (id: string): Step[] =>
+    stepsOf(index, calls, rows, direction === 'forward', id);
+  const found = search(stepsFrom, fromId, maxDepth, null);
+  const certain = search(stepsFrom, fromId, maxDepth, null, isAmbiguous);
+  const budgetLeft = found.budget ? found.order.slice(found.expanded) : [];
+  const atLimit = found.budget ? [] : depthLimited(found.levels, found.depth, maxDepth, stepsFrom);
+  const frontier = frontierOf(index, calls, chosen, found.order, budgetLeft, atLimit, null);
+  const complete = frontier.total === 0;
+  const files = indexOf(payload).files;
+  const all: ReachRow[] = [];
+  for (const id of found.order) {
+    const node = index.nodes.get(id);
+    const via = found.via.get(id);
+    if (id === fromId || node === undefined || via === undefined) continue;
+    all.push({
+      ...nodeView(index, node),
+      distance: found.depth.get(id) ?? 0,
+      via: stepView(index, via),
+      certain: certain.depth.has(id),
+    });
+  }
+  const page = pageOf(all, {
+    tool: 'path_between',
+    args: { from: args.from, layers: layers.join(','), direction, max_depth: maxDepth },
+    limit: args.limit ?? PATH_REACH_DEFAULT_LIMIT,
+    cursor: args.cursor,
+  });
+  if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
+  const deepest = found.levels.reduce((n, l, i) => (l.length > 0 ? i : n), 0);
+  const result = {
+    mode: 'reach',
+    from: nodeView(index, fromNode),
+    layers,
+    direction,
+    max_depth: maxDepth,
+    complete,
+    verdict: complete ? PATH_VERDICTS.reachComplete : PATH_VERDICTS.reachLowerBound,
+    total: page.total,
+    offset: page.offset,
+    rows: page.rows,
+    frontier,
+    searched: {
+      visited: found.order.length,
+      depth: deepest,
+      cut: found.budget ? 'budget' : atLimit.length > 0 ? 'depth' : 'none',
+    },
+    notes: [...notesOf(chosen), PATH_NOTES.reach],
+  };
+  const stale: string[] = [];
+  for (const row of page.rows) {
+    const node = index.nodes.get(row.id);
+    if (node !== undefined && isStale(node, files)) stale.push(row.id);
+  }
+  return pagedEnvelope(
+    state,
+    result,
+    stale,
+    { truncated: page.truncated, cursor: page.cursor },
+    notReady,
   );
+}
+
+interface ReachRow extends PathNode {
+  readonly distance: number;
+  readonly via: PathStep;
+  readonly certain: boolean;
 }
 
 type PayloadNode = GraphPayload['nodes'][number];
@@ -766,7 +925,7 @@ function frontierOf(
   order: readonly string[],
   budgetLeft: readonly string[],
   atLimit: readonly string[],
-  toId: string,
+  toId: string | null,
 ): { total: number; kinds: { kind: string; count: number; sample: string[] }[] } {
   const hits = new Map<string, string[]>();
   const hit = (kind: string, id: string): void => push(hits, kind, id);

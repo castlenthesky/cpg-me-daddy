@@ -158,6 +158,16 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
     errorEnvelope(state, code, message);
 
   const generationBefore = source.status().generation;
+  let counterBefore: CounterRead | null;
+  try {
+    counterBefore = await counterRead(source);
+  } catch (error: unknown) {
+    return failed(
+      'read-failed',
+      `the write counter read before the query failed: ${messageOf(error)}`,
+    );
+  }
+  if (counterBefore === null) return unavailable();
   let before: CountRead | 'bad' | null;
   try {
     before = await countRead(source);
@@ -197,9 +207,32 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
   }
   if (after === null) return unavailable();
   if (after === 'bad') return failed('read-failed', BAD_COUNT);
+  let counterAfter: CounterRead | null;
+  try {
+    counterAfter = await counterRead(source);
+  } catch (error: unknown) {
+    return failed(
+      'read-failed',
+      `the write counter read after the query failed: ${messageOf(error)}`,
+    );
+  }
+  if (counterAfter === null) return unavailable();
   const generation = source.status().generation;
 
-  const changed = generation !== generationBefore || rowsKey(before.rows) !== rowsKey(after.rows);
+  const validBefore = counterBefore.valid;
+  const validAfter = counterAfter.valid;
+  const bothValid = validBefore !== null && validAfter !== null;
+  const changed =
+    generation !== generationBefore ||
+    rowsKey(before.rows) !== rowsKey(after.rows) ||
+    (bothValid &&
+      (validBefore.write_seq !== validAfter.write_seq ||
+        validBefore.created_at !== validAfter.created_at));
+  const counted = changed
+    ? 'changed-during-query'
+    : bothValid
+      ? 'before-and-after'
+      : 'no-write-counter';
 
   const ids = new Map<number, string>();
   for (const row of found.rows) for (const value of Object.values(row)) collectIds(value, ids);
@@ -220,7 +253,9 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
     trust: {
       state,
       generation,
-      counted: changed ? 'changed-during-query' : 'before-and-after',
+      counted,
+      write_seq: { before: validBefore?.write_seq ?? null, after: validAfter?.write_seq ?? null },
+      created_at: validAfter?.created_at ?? null,
       code_files_not_ready: after.notReady,
       stale_files: after.stale,
       error_files: after.error,
@@ -233,7 +268,28 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
     { truncated: taken.length < found.rowCount, cursor: null },
     after.notReady,
   );
-  return changed ? { ...envelope, partial: true } : envelope;
+  return counted === 'before-and-after' ? envelope : { ...envelope, partial: true };
+}
+
+interface CounterValue {
+  readonly write_seq: number;
+  readonly created_at: string;
+}
+interface CounterRead {
+  readonly valid: CounterValue | null;
+}
+
+// REAL: one write counter read; null when no session, valid null when the first row is no reading.
+async function counterRead(source: GraphSource): Promise<CounterRead | null> {
+  const found = await source.query(TRUST_COUNTER_QUERY, TRUST_COUNT_TIMEOUT_MS, undefined);
+  if (found === null) return null;
+  const row = found.rows[0];
+  const seq = row?.['write_seq'];
+  const created = row?.['created_at'];
+  if (typeof seq === 'number' && Number.isInteger(seq) && seq >= 0 && typeof created === 'string') {
+    return { valid: { write_seq: seq, created_at: created } };
+  }
+  return { valid: null };
 }
 
 const BAD_COUNT = 'the FILE count read gave a row without a count';
