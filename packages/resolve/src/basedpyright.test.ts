@@ -1153,6 +1153,9 @@ describe('import sites that name a module (decision 305)', () => {
         '5:7': [loc(UTIL, 0, 4), loc(UTIL, 0, 0)],
         '6:7': [loc(UTIL, 0, 0), loc(UTIL, 0, 4)],
         '7:7': loc(UTIL, 0, 0),
+        // round two (review A1): two non-module definitions at a from-import stay ambiguous
+        '8:7': [loc(UTIL, 0, 4), loc(OTHER, 2, 6)],
+        // round two (review A2): an import site with no importBinding is asked, as any other
       }),
     );
     const r = await opened(fake);
@@ -1164,6 +1167,8 @@ describe('import sites that name a module (decision 305)', () => {
       imp(5, { module: 'util', relativeDepth: 0, imported: 'helper', local: 'helper' }),
       imp(6, { module: 'util', relativeDepth: 0, imported: 'util', local: 'util' }),
       site(7, 7, 'call'),
+      imp(8, { module: 'util', relativeDepth: 0, imported: 'helper', local: 'helper' }),
+      site(9, 7, 'import'),
     ]);
     expect(lines(resolutions)).toEqual([
       'unresolved module-binding - 0',
@@ -1172,17 +1177,48 @@ describe('import sites that name a module (decision 305)', () => {
       'unresolved module-binding - 0',
       'unresolved module-binding - 0',
       'unresolved module-binding - 0',
-      // the rule is the import sites': a call keeps the server's answer
-      'resolved - util.py 0:0 1',
+      // Round two (reviews A7, B1; decision 303: a call never lands on a module, a wrong edge is
+      // worse than a missing one): a call whose definition is a module point is the miss.
+      'unresolved no-definition - 0',
+      'ambiguous - util.py 0:4 0.5',
+      'unresolved no-definition - 0',
     ]);
-    expect(resolutions.map((x) => x.resolvedBy)).toEqual(Array(7).fill('basedpyright'));
+    expect(resolutions.map((x) => x.resolvedBy)).toEqual(Array(9).fill('basedpyright'));
     expect(resolutions.slice(0, 2).map((x) => x.target)).toEqual([undefined, undefined]);
     // the whole-module sites (rows 1 and 2) were never asked
     expect(
       methods(fake)
         .filter((m) => m.startsWith('textDocument/definition'))
         .toSorted(),
-    ).toEqual(['3:7', '4:7', '5:7', '6:7', '7:7'].map((at) => `textDocument/definition ${at}`));
+    ).toEqual(
+      ['3:7', '4:7', '5:7', '6:7', '7:7', '8:7', '9:7'].map(
+        (at) => `textDocument/definition ${at}`,
+      ),
+    );
+  });
+
+  // Round two (review B2): a module point is told by its SYMBOL, never by its place: a definition at
+  // 0:0 that is not a module (other.py's first line `X = 1`) is the definition.
+  it('a from-import landing at 0:0 on a definition that is not a module: resolved to it', async () => {
+    const fake = fakeLsp(table({ '1:7': loc(OTHER, 0, 0), '2:7': loc(OTHER, 0, 0) }));
+    const r = resolver(fake);
+    await r.open({
+      rootPath: '/ws',
+      definitions: {
+        ...LOOKUP,
+        hasSymbol: (f) => f === '`other.py`/X.' || LOOKUP.hasSymbol(f),
+        symbolAt: (p, row, column) =>
+          p === 'other.py' && row === 0 && column === 0
+            ? '`other.py`/X.'
+            : LOOKUP.symbolAt(p, row, column),
+      },
+    });
+    const { resolutions } = await r.resolve(M, [
+      imp(1, { module: 'other', relativeDepth: 0, imported: 'X', local: 'X' }),
+      site(2, 7, 'call'),
+    ]);
+    expect(lines(resolutions)).toEqual(['resolved - other.py 0:0 1', 'resolved - other.py 0:0 1']);
+    expect(resolutions.map((x) => x.target?.fqn)).toEqual(['`other.py`/X.', '`other.py`/X.']);
   });
 
   it('an unanswered whole-module site costs no budget: a 1 ms file budget still answers it module-binding', async () => {

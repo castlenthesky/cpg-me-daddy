@@ -1067,6 +1067,9 @@ describe('createDefinitionLookup: importBindings carry a whole-module site alias
   const AB = { module: 'a.b', relativeDepth: 0, local: 'a' };
   const AB_AS = { module: 'a.b', relativeDepth: 0, local: 'ab' };
   const FROM_AS = { module: 'c', relativeDepth: 0, imported: 'd', local: 'e' };
+  // Round two (reviews A3, B3): `import a.b as a` binds the local of its first part, aliased all
+  // the same: only the site's own mark tells it from `import a.b`.
+  const AB_AS_A = { module: 'a.b', relativeDepth: 0, local: 'a' };
   const site = (n: number, binding: typeof AB | typeof FROM_AS, aliased: boolean) => ({
     id: `${aliId(`IMPORT:$root:${String(n)}`)}#0`,
     nodeId: aliId(`IMPORT:$root:${String(n)}`),
@@ -1080,8 +1083,8 @@ describe('createDefinitionLookup: importBindings carry a whole-module site alias
   });
   const ali = extracted(ALI, {
     nodes: [
-      node('MODULE', ALI_MODULE, ALI, [0, 0, 3, 0], { name: 'ali' }),
-      ...[0, 1, 2].map((n) =>
+      node('MODULE', ALI_MODULE, ALI, [0, 0, 4, 0], { name: 'ali' }),
+      ...[0, 1, 2, 3].map((n) =>
         node('IMPORT', aliId(`IMPORT:$root:${String(n)}`), ALI, [n, 0, n, 20], {
           source_text: '',
           status: 'ready',
@@ -1091,11 +1094,16 @@ describe('createDefinitionLookup: importBindings carry a whole-module site alias
     symbols: ['`ali.py`/'],
     edges: [
       defines('MODULE', ALI_MODULE, '`ali.py`/'),
-      ...[0, 1, 2].map((n) =>
+      ...[0, 1, 2, 3].map((n) =>
         declares('MODULE', ALI_MODULE, 'IMPORT', aliId(`IMPORT:$root:${String(n)}`)),
       ),
     ],
-    refSites: [site(0, AB, false), site(1, AB_AS, true), site(2, FROM_AS, false)],
+    refSites: [
+      site(0, AB, false),
+      site(1, AB_AS, true),
+      site(2, FROM_AS, false),
+      site(3, AB_AS_A, true),
+    ],
   });
   const set = seal(ali);
 
@@ -1104,6 +1112,7 @@ describe('createDefinitionLookup: importBindings carry a whole-module site alias
       AB,
       { ...AB_AS, aliased: true },
       FROM_AS,
+      { ...AB_AS_A, aliased: true },
     ]);
   });
 

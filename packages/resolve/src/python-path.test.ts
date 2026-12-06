@@ -102,6 +102,9 @@ function lookup(
     builtins.map((b) => (b.endsWith('#') ? typeFqn(b.slice(0, -1)) : builtinFqn(b))),
   );
   for (const [file, names] of files) for (const n of names) symbols.add(fqn(file, n));
+  // Round two (reviews A6, B4): as the real lookup, every indexed file's MODULE DEFINES its own
+  // SYMBOL (C-EXTRACT), so a module answer's target satisfies INV-13.
+  for (const file of files.keys()) symbols.add(moduleFqn(file));
   const all = dunderAlls(alls);
   return {
     symbolAt: () => undefined,
@@ -759,6 +762,12 @@ a call of a module name in a METHOD: no edge       | app/main.py | in f: import 
 a dotted call into a submodule still resolves      | app/main.py | from shapes import square; call square.area | app/shapes/__init__.py: app/shapes/square.py:area     |  |  | app/shapes/square.py area 0.8
 a dotted call into a whole module still resolves   | app/main.py | import util; call util.helper              | app/util.py:helper                                     |  |  | app/util.py helper 0.8
 a dotted call into an aliased module               | app/main.py | import shapes.square as sq; call sq.area   | app/shapes/__init__.py: app/shapes/square.py:area      |  |  | app/shapes/square.py area 0.8
+r2 A4: a call of a module reached by a hop          | main.py     | from app import util; call util            | app/__init__.py: util.py:helper                        |  |  | no-definition             | app/__init__.py: import util
+r2 A4: a dotted call ending on a module, by a hop   | main.py     | import app; call app.util                  | app/__init__.py: util.py:helper                        |  |  | module-binding            | app/__init__.py: import util
+r2 A4: a dotted base ending on a module, by a hop   | main.py     | import app; base app.util                  | app/__init__.py: util.py:helper                        |  |  | module-binding            | app/__init__.py: import util
+r2 A5: a dotted call through a module a hop found   | main.py     | from app import util; call util.helper     | app/__init__.py: util.py:helper                        |  |  | util.py helper 0.8        | app/__init__.py: import util
+r2 B6: the first part is searched from the hop file | x/main.py   | from app import a                          | app/__init__.py: x/a/__init__.py: x/a/b.py:            |  |  | module-not-found          | app/__init__.py: import a.b
+r2 B6: a package hop's own directory is not searched | x/main.py  | from app import a                          | app/__init__.py: app/a/__init__.py: a/__init__.py: a/b.py: |  |  | module a/__init__.py | app/__init__.py: import a.b
 `);
 
 const MODULE_ROWS = table(`

@@ -1850,4 +1850,24 @@ describe('cpg-mcp: path_between reach mode, the dependency rule (sprint 90l fix 
     },
     SPAWNED_MS,
   );
+
+  // Round two (reviews A8, B5; decision 303): importers of m.py are n.py's `import m` by its IMPORTS
+  // edge to m.py's own SYMBOL, no longer a carrier row.
+  it(
+    "importers of m.py: n.py's import m by its edge to m.py's own SYMBOL, no carrier row",
+    async () => {
+      const ws = await workspace({ 'm.py': M, 'n.py': N });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'importers', { path: 'm.py' });
+      expect(env).toMatchObject({ status: 'ready', partial: false });
+      expect(resultIn(env)).toMatchObject({ total: 1, ambiguous: [], damaged: [] });
+      const rows = rowsIn(env);
+      expect(rows.map((r) => [r['import'], r['via'], r['k']])).toStrictEqual([
+        ['file:n.py:IMPORT:$root:0', 'edge', null],
+      ]);
+      expect(isRecord(rows[0]?.['declaration']) && rows[0]?.['declaration']['fqn']).toBe('`m.py`/');
+    },
+    SPAWNED_MS,
+  );
 });

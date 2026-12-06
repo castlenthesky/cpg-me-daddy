@@ -244,7 +244,8 @@ describe.skipIf(!existsSync(BIN))(
           'pkg/m.py': 'def caller():\n    pass\n',
           'motion/__init__.py': 'from .clip import clip\n',
           'motion/clip.py': 'def clip():\n    pass\n',
-          'main.py': 'import pkg.m\nimport pkg.m as x\n',
+          // Round two (reviews A7, B1): x() calls a module, so no CALLS edge, whoever answers.
+          'main.py': 'import pkg.m\nimport pkg.m as x\nx()\n',
         };
         for (const [path, text] of Object.entries(files)) {
           // oxlint-disable-next-line no-await-in-loop -- one file after the other

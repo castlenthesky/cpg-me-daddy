@@ -206,6 +206,22 @@ describe('an index writes a whole-module import its IMPORTS edge (decision 303)'
     ]);
   });
 
+  // Round two (review B7): an assignment and a class bind the name too (303 Q1).
+  it.each([
+    ['an assignment', 'm = 1\n', '`pkg/__init__.py`/m.'],
+    ['a class', 'class m:\n    pass\n', '`pkg/__init__.py`/m#'],
+  ])('a package whose __init__ binds the name by %s: the binding', async (_l, init, target) => {
+    const root = await tree({
+      'pkg/__init__.py': init,
+      'pkg/m.py': 'def caller():\n    pass\n',
+      'main.py': 'from pkg import m\n',
+    });
+    const built = await indexed(root);
+    expect(await resolveEdges(built.memory)).toEqual([
+      `IMPORTS ${imp('main.py', 0)} -> ${target} resolved`,
+    ]);
+  });
+
   it('a re-export hop through `import a.b`: package a, never a/b.py (decision 305 B)', async () => {
     const root = await tree({
       'a/__init__.py': 'def top():\n    pass\n',
