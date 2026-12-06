@@ -165,6 +165,8 @@ const noWays = (): Ways => ({
  *     edge when its header raises). Built even when nothing enters it. Without `update`, the body's
  *     out and the continues go to the FOR.
  *   - Out: the false way's (and orelse's) out, plus the breaks.
+ *   - No FOR, of any `forKind`, gets the WHILE back-jump `exception` edge (as before: that rule is the
+ *     WHILE's alone).
  * - DO: the body takes the frontier and `(DO, true)` unless `truth === false`, with breaks collecting
  *   into the loop's out and continues going to the DO; the body's out links to the DO, which has an
  *   `exception` edge to each `exc` target when its header raises. Out: `(DO, false)` unless

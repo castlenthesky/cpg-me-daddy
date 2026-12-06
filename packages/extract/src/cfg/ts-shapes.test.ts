@@ -118,14 +118,14 @@ function ifS(
 function whileS(
   name: string,
   body: () => SyntaxNode[],
-  options: { truth?: boolean; backJumpRaises?: false } = {},
+  options: { truth?: boolean; backJumpRaises?: false; raises?: boolean } = {},
 ): SyntaxNode {
   const node = T.open(name);
   const b = body();
   close(node);
   T.shapes.set(node, {
     kind: 'while',
-    header: head(node),
+    header: head(node, { raises: options.raises ?? false }),
     truth: options.truth,
     body: b,
     orelse: [],
@@ -414,6 +414,52 @@ describe('buildMethodCfg (U11.5): labelled break and continue', () => {
         B -next-> z
         I -false-> b
         b -next-> z
+        z -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it('an unlabelled break inside a labelled block leaves the enclosing loop, not the block', () => {
+    // while (W) { L: { if (I) { break; } b; } a; }
+    expect(
+      flow(() => [
+        whileS('W', () => [
+          labeled('L', () => block(() => [ifS('I', () => [brk('B')]), stmt('b')])),
+          stmt('a'),
+        ]),
+      ]),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> W
+        W -true-> I
+        I -true-> B
+        B -next-> EXIT
+        I -false-> b
+        b -next-> a
+        a -next-> W
+        W -false-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it('break L out of a labelled block through a finally: the finally body goes after the block', () => {
+    // L: { try { break L; } finally { f; } }  z;
+    expect(
+      flow(() => [
+        labeled('L', () =>
+          block(() => [tryS('T', () => [brk('B', 'L')], { finally: ['FIN', () => [stmt('f')]] })]),
+        ),
+        stmt('z'),
+      ]),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> T
+        T -next-> B
+        B -next-> FIN
+        FIN -next-> f
+        f -next-> z
         z -next-> EXIT
       `),
       unreachable: [],
@@ -727,6 +773,45 @@ const CLASSIC_FOR = (): SyntaxNode[] => [
   stmt('z'),
 ];
 
+describe('buildMethodCfg (U11.5): no back-jump edge on a DO or a classic FOR', () => {
+  it('a DO whose condition does not raise has no exception edge, so the catch is unreachable', () => {
+    // try { do { a; } while (D); } catch (K) {}
+    expect(
+      flow(() => [tryS('T', () => [doS('D', () => [stmt('a')])], { catch: ['K', () => []] })]),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> T
+        T -next-> a
+        a -next-> D
+        D -true-> a
+        D -false-> EXIT
+        K -true-> EXIT
+      `),
+      unreachable: ['K'],
+    });
+  });
+
+  it('for (;;) with a body that comes back has no exception edge either', () => {
+    // try { for (;;) { a; } } catch (K) {}
+    expect(
+      flow(() => [
+        tryS('T', () => [forC('F', { truth: true }, () => [stmt('a')])], {
+          catch: ['K', () => []],
+        }),
+      ]),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> T
+        T -next-> F
+        F -true-> a
+        a -next-> F
+        K -true-> EXIT
+      `),
+      unreachable: ['EXIT', 'K'],
+    });
+  });
+});
+
 describe('buildMethodCfg (U11.5): the classic for', () => {
   it('init, then the FOR test; continue and the body go to the update, which goes back to the FOR', () => {
     // for (I; F; U) { a; if (X) { continue; } b; }  z;
@@ -786,6 +871,24 @@ describe('buildMethodCfg (U11.5): the classic for', () => {
         U -next-> F
       `),
       unreachable: ['U', 'a'],
+    });
+  });
+
+  it('an update nothing enters is still built: unreachable, its edge back to the FOR kept', () => {
+    // for (I; F; U) { break; }  z;
+    expect(
+      flow(() => [forC('F', { init: 'I', update: 'U' }, () => [brk('B')]), stmt('z')]),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> I
+        I -next-> F
+        F -true-> B
+        B -next-> z
+        F -false-> z
+        U -next-> F
+        z -next-> EXIT
+      `),
+      unreachable: ['U'],
     });
   });
 
@@ -874,6 +977,28 @@ describe('buildMethodCfg (U11.5): WHILE backJumpRaises', () => {
     });
   });
 
+  it('false on a raising WHILE: its header still has its exception edge', () => {
+    // try { while (W!) { a; } } catch (K) {}
+    expect(
+      flow(() => [
+        tryS('T', () => [whileS('W', () => [stmt('a')], { raises: true, backJumpRaises: false })], {
+          catch: ['K', () => []],
+        }),
+      ]),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> T
+        T -next-> W
+        W -exception-> K
+        W -true-> a
+        a -next-> W
+        W -false-> EXIT
+        K -true-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
   it('false: no back-jump exception edge, so the catch and the exit are unreachable', () => {
     expect(flow(loop(false))).toEqual({
       edges: sorted(`
@@ -888,7 +1013,35 @@ describe('buildMethodCfg (U11.5): WHILE backJumpRaises', () => {
   });
 });
 
+// L: for (I; F; U) { for (x of G) { try { continue L; } finally { f; } } }
+const LABEL_CONTINUE_FINALLY = (): SyntaxNode[] => [
+  labeled('L', () =>
+    forC('F', { init: 'I', update: 'U' }, () => [
+      forOf('G', () => [
+        tryS('T', () => [cont('K', 'L')], { finally: ['FIN', () => [stmt('f')]] }),
+      ]),
+    ]),
+  ),
+];
+
 // ── expandFinally: one copy per way and label ──
+
+/** Per FINALLY copy, in expanded (build) order: what enters it | where its copy of f goes. */
+function finallyCopies(statements: () => SyntaxNode[]): string[] {
+  const { body, hook } = method(statements);
+  const cfg = buildMethodCfg(body, hook);
+  if (cfg === undefined) throw new Error('no CFG');
+  const expanded = expandFinally(body, hook, cfg);
+  if (expanded === undefined) throw new Error('no expansion');
+  const nameOf = (copy: number): string => tag(cfg.nodes[expanded.origin[copy] ?? -1]);
+  return expanded.origin.flatMap((_, copy) => {
+    if (nameOf(copy) !== 'FIN') return [];
+    const into = expanded.edges.filter((e) => e.to === copy).map((e) => nameOf(e.from));
+    const fCopies = expanded.edges.filter((e) => e.from === copy).map((e) => e.to);
+    const out = expanded.edges.filter((e) => fCopies.includes(e.from)).map((e) => nameOf(e.to));
+    return [`${into.toSorted().join(',')}|${out.toSorted().join(',')}`];
+  });
+}
 
 describe('expandFinally (U11.5): labels are ways of their own', () => {
   it('break O and an unlabelled continue through one finally get one copy each, each leaving its own way', () => {
@@ -975,6 +1128,49 @@ describe('expandFinally (U11.5): labels are ways of their own', () => {
     // break A leaves both loops (to EXIT); break B leaves W2 only (to a).
     expect(copies.toSorted()).toEqual(['X|EXIT', 'Y|a']);
   });
+
+  it("copies of one kind come in the order their ways first entered, not the labels' nesting order", () => {
+    // A: while (W1) { B: while (W2) { try { if (I) { break B; } break A; } finally { f; } } a; }
+    // The if's body is built first, so break B (Y) enters the finally before break A (X), though A
+    // is the outer label.
+    expect(
+      finallyCopies(() => [
+        labeled('A', () =>
+          whileS('W1', () => [
+            labeled('B', () =>
+              whileS('W2', () => [
+                tryS('T', () => [ifS('I', () => [brk('Y', 'B')]), brk('X', 'A')], {
+                  finally: ['FIN', () => [stmt('f')]],
+                }),
+              ]),
+            ),
+            stmt('a'),
+          ]),
+        ),
+      ]),
+    ).toEqual(['Y|a', 'X|EXIT']);
+  });
+
+  it("continue L through a finally goes to the labelled classic FOR's update, not the inner loop or the FOR", () => {
+    // L: for (I; F; U) { for (x of G) { try { continue L; } finally { f; } } }
+    expect(flow(LABEL_CONTINUE_FINALLY)).toEqual({
+      edges: sorted(`
+        METHOD -next-> I
+        I -next-> F
+        F -true-> G
+        G -true-> T
+        T -next-> K
+        K -next-> FIN
+        FIN -next-> f
+        f -next-> U
+        G -false-> U
+        U -next-> F
+        F -false-> EXIT
+      `),
+      unreachable: [],
+    });
+    expect(finallyCopies(LABEL_CONTINUE_FINALLY)).toEqual(['K|U']);
+  });
 });
 
 // ── reachingDefinitions: the two U11.5 cuts ──
@@ -1042,14 +1238,15 @@ describe('reachingDefinitions (U11.5): a classic FOR and a switch CASE cut their
   it('switch (S) { case (x = g()): a } z: a case test binds x even when it does not match', () => {
     // C's steps: g() may raise, then x is bound (the strict comparison cannot raise). Python's CASE
     // rule would cut its false edge before the def; the switch rule cuts at the end, so C's definition
-    // reaches z on the false edge and a on the true edge.
+    // reaches z on the false edge and a on the true edge. a binds x again, so a's definition also
+    // reaches z (a -> z): under Python's rule z would read only a's.
     expect(
       analyse(() => [switchS('S', () => [clause('C', () => [stmt('a')])]), stmt('z')], {
         C: plain([RAISE, DEF('x')]),
-        a: plain([USE('x')]),
+        a: plain([USE('x'), DEF('x')]),
         z: plain([USE('x')]),
       }),
-    ).toEqual(['x: C -> a', 'x: C -> z']);
+    ).toEqual(['x: C -> a', 'x: C -> z', 'x: a -> z']);
   });
 });
 
@@ -1106,21 +1303,25 @@ describe('emitMethodTier (U11.5): for_kind, label and closures', () => {
     return builder.build().nodes.filter((node) => node.tier === 'cfg');
   }
 
-  it('writes for_kind on a FOR, label on a labelled BREAK, and nothing extra elsewhere', () => {
-    // L: for (x of F) { if (I) { break L; } break; }
+  it('writes for_kind on a FOR, label on a labelled BREAK and CONTINUE, and nothing extra elsewhere', () => {
+    // L: for (x of F) { if (I) { break L; } break; continue L; }
     const nodes = emitted(() => [
-      labeled('L', () => forOf('F', () => [ifS('I', () => [brk('B1', 'L')]), brk('B2')])),
+      labeled('L', () =>
+        forOf('F', () => [ifS('I', () => [brk('B1', 'L')]), brk('B2'), cont('C', 'L')]),
+      ),
     ]);
     const props = Object.fromEntries(
       nodes.map((node) => [String(node.range.startRow), node.properties]),
     );
-    // Rows are the tape's opening counts: body 0, L: 1, F 2, I 3, B1 4, B2 5; METHOD_RETURN takes
-    // the METHOD's range (row 0).
-    expect(props).toEqual({
+    // Rows are the tape's opening counts: body 0, L: 1, F 2, I 3, B1 4, B2 5, C 6; METHOD_RETURN
+    // takes the METHOD's range (row 0).
+    // Strict: a property written with the value undefined is a property written.
+    expect(props).toStrictEqual({
       '2': { control_structure_type: 'FOR', for_kind: 'of' },
       '3': { control_structure_type: 'IF' },
       '4': { control_structure_type: 'BREAK', label: 'L' },
       '5': { control_structure_type: 'BREAK' },
+      '6': { control_structure_type: 'CONTINUE', label: 'L' },
       '0': {},
     });
   });
@@ -1150,10 +1351,10 @@ describe('emitMethodTier (U11.5): for_kind, label and closures', () => {
     const b = formatRange({ startRow: 43, startColumn: 4, endRow: 43, endColumn: 2 });
     expect(a).toBe('41:4-43:2');
     // Rows: body 0, s 1, I 2, r 3, e 4 (an empty list writes no property), METHOD_RETURN 0 (the METHOD's).
-    expect(byRow['1']).toEqual({ statement_type: 'expression', closures: [a, b] });
-    expect(byRow['2']).toEqual({ control_structure_type: 'IF', closures: [a] });
-    expect(byRow['3']).toEqual({ closures: [b] });
-    expect(byRow['4']).toEqual({ statement_type: 'expression' });
+    expect(byRow['1']).toStrictEqual({ statement_type: 'expression', closures: [a, b] });
+    expect(byRow['2']).toStrictEqual({ control_structure_type: 'IF', closures: [a] });
+    expect(byRow['3']).toStrictEqual({ closures: [b] });
+    expect(byRow['4']).toStrictEqual({ statement_type: 'expression' });
   });
 
   it('a SWITCH, its CASEs and a DO are written with their types, and the default clause is no node', () => {
