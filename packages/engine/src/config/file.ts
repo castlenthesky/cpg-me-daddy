@@ -7,6 +7,7 @@ import type { ConfigLayerInput } from '../port';
 import {
   CONSUMER_STORE,
   ConfigError,
+  CHECKER_SWITCH,
   GLOB_LIST,
   NON_EMPTY_STRING,
   NON_NEGATIVE_INT,
@@ -83,6 +84,7 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
       python: z
         .strictObject({
           source_roots: SOURCE_ROOTS.exactOptional(),
+          basedpyright: CHECKER_SWITCH.exactOptional(),
         })
         .exactOptional(),
     })
@@ -183,6 +185,7 @@ export function configFileLayer(
     'resolve.perFileMs': resolve?.per_file_ms,
     'resolve.perSiteMs': resolve?.per_site_ms,
     'resolve.python.sourceRoots': resolve?.python?.source_roots,
+    'resolve.python.basedpyright': resolve?.python?.basedpyright,
     'watch.trailingMs': watch?.debounce_ms,
     'watch.ceilingMs': watch?.ceiling_ms,
     'watch.bulkThresholdFiles': watch?.bulk_threshold_files,

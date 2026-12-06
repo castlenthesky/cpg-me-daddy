@@ -19,6 +19,8 @@ export { createParcelWatchBackend } from '@cpg/watch';
 export { EngineError, engineFailureOf } from './falkor-session';
 export type { EngineStoreSettings, OpenFalkor } from './falkor-session';
 export type { DoctorProbes } from './doctor';
+export { isFileSync, locateBasedpyright, nodeProcessHost } from './checker';
+export type { CheckerLinkOptions, CheckerLocation } from './checker';
 export {
   filesystemReconciliation,
   identityInvariants,

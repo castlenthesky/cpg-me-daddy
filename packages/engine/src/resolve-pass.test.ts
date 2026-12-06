@@ -381,6 +381,8 @@ interface FakeOptions {
   readonly fail?: 'open' | 'resolve' | 'status' | 'close';
   /** Each site's answer; absent: unresolved/no-definition. */
   readonly answer?: (ref: RefSite) => Resolution;
+  /** Sprint 91a: the diagnostics' `timedOutSites` by file; absent: 0. */
+  readonly timedOutFor?: Readonly<Record<string, number>>;
 }
 
 /** Answers every site unresolved/no-definition, logging each call. */
@@ -416,7 +418,7 @@ function fake(o: FakeOptions = {}): Resolver {
           backend: o.batchBackend ?? (degraded ? 'degraded' : 'ready'),
           degraded,
           elapsedMs: 0,
-          timedOutSites: 0,
+          timedOutSites: o.timedOutFor?.[filePath] ?? 0,
         },
       };
     },
@@ -1352,6 +1354,36 @@ describe('runResolvePass: the summary (controller decision 121, INV-25)', () => 
     expect(outcome.summary.report.degradedBatches).toBe(1);
     expect(outcome.summary.degradedFiles).toEqual(['b.py']);
     expect(outcome.summary.backend).toBe('ready');
+  });
+
+  // Sprint 91a (controller decision 301, C4 point 2): the timed-out sites of every batch applied,
+  // a held one included, so a partial pass is never silent.
+  it('timedOutSites sums diagnostics.timedOutSites over the batches applied, held ones included', async () => {
+    const files = await extract(TWO);
+    const first = resolved(
+      await pass(files, {
+        createLinks: () => [fake({ timedOutFor: { 'a.py': 2, 'b.py': 3 } }), new NullResolver()],
+      }),
+    );
+    expect(first.summary.timedOutSites).toBe(5);
+    if (first.reads === undefined) throw new Error('the first pass recorded no reads');
+    const b = byPath(files, 'b.py');
+    const second = resolved(
+      await pass(files, {
+        held: first.batches,
+        resolve: new Set([wp('b.py')]),
+        createLinks: () => [fake({ timedOutFor: { 'b.py': 1 } }), new NullResolver()],
+        cascade: {
+          index: new ReadIndex(first.reads),
+          before: new Map([[wp('b.py'), compactFile(b)]]),
+        },
+      }),
+    );
+    // a.py's held batch (2) and b.py's new one (1).
+    expect(second.batches.get(wp('a.py'))).toBe(first.batches.get(wp('a.py')));
+    expect(second.summary.timedOutSites).toBe(3);
+    const none = resolved(await pass(files, {}));
+    expect(none.summary.timedOutSites).toBe(0);
   });
 
   it('a link whose status() says degraded makes the backend degraded, with no degraded batch', async () => {

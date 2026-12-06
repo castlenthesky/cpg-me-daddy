@@ -43,6 +43,7 @@ export const CONFIG_DEFAULTS = {
   'resolve.perFileMs': 900, // owner decision 3B (2026-11-29): was 500
   'resolve.perSiteMs': 250,
   'resolve.python.sourceRoots': 'auto',
+  'resolve.python.basedpyright': 'off',
   'watch.trailingMs': 100,
   'watch.ceilingMs': 500,
   'watch.bulkThresholdFiles': 50,
@@ -102,6 +103,8 @@ export const SOURCE_ROOTS = z.union([
   ),
 ]);
 
+export const CHECKER_SWITCH = z.enum(['off', 'auto']);
+
 const KEY_SCHEMAS = {
   root: NON_EMPTY_STRING,
   include: GLOB_LIST,
@@ -119,6 +122,7 @@ const KEY_SCHEMAS = {
   'resolve.perFileMs': POSITIVE_INT,
   'resolve.perSiteMs': POSITIVE_INT,
   'resolve.python.sourceRoots': SOURCE_ROOTS,
+  'resolve.python.basedpyright': CHECKER_SWITCH,
   'watch.trailingMs': POSITIVE_INT,
   'watch.ceilingMs': POSITIVE_INT,
   'watch.bulkThresholdFiles': POSITIVE_INT,
@@ -234,6 +238,10 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
       perSiteMs: pick('resolve.perSiteMs', KEY_SCHEMAS['resolve.perSiteMs']),
       python: {
         sourceRoots: pick('resolve.python.sourceRoots', KEY_SCHEMAS['resolve.python.sourceRoots']),
+        basedpyright: pick(
+          'resolve.python.basedpyright',
+          KEY_SCHEMAS['resolve.python.basedpyright'],
+        ),
       },
     },
     watch: {
@@ -350,6 +358,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
           resolved.resolve.python.sourceRoots.value === 'auto'
             ? 'auto'
             : [...resolved.resolve.python.sourceRoots.value],
+        basedpyright: resolved.resolve.python.basedpyright.value,
       },
     },
     watch: {

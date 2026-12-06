@@ -168,6 +168,8 @@ export interface ResolveSummary {
   readonly backend: BackendState;
   /** `diagnostics.filePath` of every batch with `diagnostics.degraded`, distinct, code-unit order. */
   readonly degradedFiles: readonly WorkspacePath[];
+  /** The sum of `diagnostics.timedOutSites` over every batch applied, held ones included (sprint 91a). */
+  readonly timedOutSites: number;
 }
 
 export type ResolvePassOutcome =
@@ -566,7 +568,9 @@ export async function runResolvePass(
     }
 
     const degradedSet = new Set<WorkspacePath>();
+    let timedOutSites = 0;
     for (const batch of batches) {
+      timedOutSites += batch.diagnostics.timedOutSites;
       if (batch.diagnostics.degraded) {
         degradedSet.add(batch.diagnostics.filePath);
       }
@@ -577,6 +581,7 @@ export async function runResolvePass(
       edgeCounts: { CALLS: calls, IMPORTS: imports, INHERITS_FROM: inheritsFrom },
       backend: status.state,
       degradedFiles: [...degradedSet].toSorted(compareCodeUnits),
+      timedOutSites,
     };
 
     outcome = {

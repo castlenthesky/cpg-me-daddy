@@ -98,6 +98,11 @@ export interface ResolvedConfig {
        * list of root-relative directories in search order.
        */
       readonly sourceRoots: Provenanced<'auto' | readonly string[]>;
+      /**
+       * The basedpyright checker (sprint 91a, controller decision 301): `'off'` (default) or `'auto'`,
+       * first in an index pass's chain when the server is found.
+       */
+      readonly basedpyright: Provenanced<'off' | 'auto'>;
     };
   };
   readonly watch: {
@@ -137,7 +142,11 @@ export interface IndexConfig {
   readonly resolve?: {
     readonly perFileMs?: number;
     readonly perSiteMs?: number;
-    readonly python?: { readonly sourceRoots?: 'auto' | readonly string[] };
+    readonly python?: {
+      readonly sourceRoots?: 'auto' | readonly string[];
+      /** Sprint 91a (decision 301): `'auto'` puts the checker first in index passes when found. */
+      readonly basedpyright?: 'off' | 'auto';
+    };
   };
 }
 
