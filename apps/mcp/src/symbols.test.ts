@@ -30,6 +30,7 @@ function sourceOf(
     status: states,
     read,
     query: () => Promise.resolve(null),
+    analyzeConfig: () => null,
     close: () => Promise.resolve(),
   };
 }
@@ -48,6 +49,7 @@ function flipping(
       return settle();
     },
     query: () => Promise.resolve(null),
+    analyzeConfig: () => null,
     close: () => Promise.resolve(),
   };
 }

@@ -6,6 +6,13 @@ import { answerEnvelope, errorEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
 import { indexOf } from './graph-index';
+import { findingsOf } from './findings';
+import type { FindingsArgs } from './findings';
+
+/** graph_status's arguments (sprint 93c). */
+export interface GraphStatusArgs {
+  readonly findings?: FindingsArgs | undefined;
+}
 
 /** How often each key occurs, keyed in code-unit order (the default sort). */
 function tally(keys: readonly string[]): Record<string, number> {
@@ -172,9 +179,25 @@ function messageOf(error: unknown): string {
  * `stale_nodes` is empty, and error and stale FILEs leave `partial` as the state makes it: this
  * answer lists them, it misses none. A read that rejects is `read-failed` under the source's state, with the
  * error's message (String() of a thrown non-Error).
+ *
+ * `args.findings` (sprint 93c, controller decision 304, C-MCP I-34): absent, the answer is exactly
+ * the above. Given, the result gains `findings`: null when read() gives null or
+ * source.analyzeConfig() is null; else findingsOf(payload, analyzeConfig, args.findings, { root
+ * (status.root), ready (status.state is 'ready'), notReadyFiles (indexOf(payload).notReadyFiles),
+ * freshness (file => freshnessOf(await readDisk(status.root, file), indexOf(payload).files.get(file)))
+ * })'s answer. Its refusal is an errorEnvelope(state, code, message) for the whole call. The envelope
+ * is then pagedEnvelope(state, result, the outcome's stale, its truncated and cursor), with no
+ * not_ready key (graph_status counts the not-ready files itself); a null findings is truncated false.
  */
-// REAL
-export async function graphStatus(source: GraphSource): Promise<Envelope> {
+// REAL (SEAT for args.findings: sprint 93c)
+export async function graphStatus(
+  source: GraphSource,
+  args: GraphStatusArgs = {},
+): Promise<Envelope> {
+  if (args.findings !== undefined) {
+    void findingsOf;
+    throw new Error('SEAT: graph_status findings (sprint 93c)');
+  }
   const status = source.status();
   let payload: GraphPayload | null;
   try {

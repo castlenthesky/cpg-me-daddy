@@ -5,7 +5,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createEngine, EngineError } from '@cpg/engine';
+import { ANALYZE_DEFAULTS, createEngine, EngineError } from '@cpg/engine';
 import type {
   CpgEngine,
   EngineConfig,
@@ -736,4 +736,53 @@ describe('attachGraph: the real engine, memory store', () => {
     );
     expect(source.status().generation).toBeGreaterThan(1);
   }, 60_000);
+});
+
+// Sprint 93c (controller decision 304, Q6): analyzeConfig is the analyze of the config attach loaded.
+describe('attachGraph: analyzeConfig (sprint 93c)', () => {
+  const TUNED = `${MEMORY_TUNED}analyze:\n  rules:\n    hub:\n      enabled: false\n    size:\n      severity: error\n      max_params: 3\n`;
+
+  it('is null before the config is loaded, then the file over the defaults', async () => {
+    const h = await attach(TUNED);
+    expect(h.source.analyzeConfig()).toBeNull();
+    await indexing(h);
+    expect(h.source.analyzeConfig()).toStrictEqual({
+      rules: {
+        ...ANALYZE_DEFAULTS.rules,
+        hub: { ...ANALYZE_DEFAULTS.rules.hub, enabled: false },
+        size: { ...ANALYZE_DEFAULTS.rules.size, severity: 'error', maxParams: 3 },
+      },
+    });
+  });
+
+  it('is the defaults with no config file', async () => {
+    const h = await attach();
+    await indexing(h);
+    expect(h.source.analyzeConfig()).toStrictEqual(ANALYZE_DEFAULTS);
+  });
+
+  it('stays the same object through the error state and after close', async () => {
+    const h = await attach(TUNED);
+    await indexing(h);
+    const loaded = h.source.analyzeConfig();
+    expect(loaded).not.toBeNull();
+    h.fake.watch().emit({
+      kind: 'error',
+      seq: 1,
+      at: 0,
+      error: { kind: 'workspace', path: '/ws', message: 'root-missing: /ws' },
+    });
+    expect(h.source.status().state).toBe('error');
+    expect(h.source.analyzeConfig()).toBe(loaded);
+    await h.source.close();
+    expect(h.source.analyzeConfig()).toBe(loaded);
+  });
+
+  it('stays null when the config cannot be loaded', async () => {
+    const h = await attach('version: 2\n');
+    await vi.waitFor(() => {
+      expect(h.source.status().state).toBe('error');
+    });
+    expect(h.source.analyzeConfig()).toBeNull();
+  });
 });

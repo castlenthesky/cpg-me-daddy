@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 export const DEFAULT_BUDGET_TOKENS = 8000;
 
 /** A refused cursor: one this server did not issue or another call's, or one whose answer changed. */
-type CursorErrorCode = 'cursor-invalid' | 'cursor-stale';
+export type CursorErrorCode = 'cursor-invalid' | 'cursor-stale';
 
 /** An argument that picks or orders rows. `undefined` counts as absent. */
 type PageArg = string | number | boolean | null | undefined;

@@ -141,6 +141,7 @@ function scripted(
         if (reply.reject !== undefined) return Promise.reject(reply.reject);
         return Promise.resolve(reply.value ?? null);
       },
+      analyzeConfig: () => null,
       close: () => Promise.resolve(),
     },
   };

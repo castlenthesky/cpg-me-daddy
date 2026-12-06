@@ -5,9 +5,16 @@
 // (sprint 90h, C-MCP I-25: 04-schema FILE.stale_reason, decisions 264, 265, by hand) and the
 // read-failed path.
 
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ANALYZE_DEFAULTS } from '@cpg/engine';
+import type { AnalyzeConfig } from '@cpg/engine';
 import type { GraphPayload } from '@cpg/model';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { graphStatus } from './answers';
+import { FINDINGS_NOTE } from './findings';
 import type { GraphSource, SourceStatus } from './graph-source';
 
 const IDENTITY = { name: '@cpg/engine', version: '9.9.9', languages: ['python', 'typescript'] };
@@ -66,6 +73,7 @@ function source(status: SourceStatus, read: () => Promise<GraphPayload | null>):
     status: () => status,
     read,
     query: () => Promise.resolve(null),
+    analyzeConfig: () => null,
     close: () => Promise.resolve(),
   };
 }
@@ -594,6 +602,174 @@ describe('graph_status: stale_files (sprint 90h)', () => {
     expect(env.result).toMatchObject({
       error_files: { total: 21, truncated: true, files: listed(20) },
       stale_files: { total: 3, truncated: false, files: staleListed(3) },
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Sprint 93c (controller decision 304, Q5 and Q6): graph_status's findings, wired through the
+// source's analyzeConfig and the disk (answers.ts graphStatus's doc). Two files: a.py on disk as the
+// graph holds it, b.py on disk changed. Each holds one METHOD with 3 parameters, a long-parameter-list
+// finding under maxParams 2 (size.ts).
+// ---------------------------------------------------------------------------------------------
+const A = 'def a(x, y, z):\n    pass\n';
+const B = 'def b(x, y, z):\n    pass\n';
+const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
+const file = (path: string, rev: string, status = 'ready') => ({
+  id: `file:${path}`,
+  type: 'FILE',
+  data: { path, language: 'python', revision_id: rev, status, version: 1 },
+});
+const method = (id: string, path: string, rev: string) => ({
+  id,
+  type: 'METHOD',
+  data: {
+    name: id,
+    file: path,
+    range: '1:0-2:8',
+    params_count: 3,
+    revision_id: rev,
+    status: 'ready',
+  },
+});
+const graph = (bStatus = 'ready'): GraphPayload => ({
+  seq: 1,
+  nodes: [
+    file('a.py', sha(A)),
+    file('b.py', sha(B), bStatus),
+    method('ma', 'a.py', sha(A)),
+    method('mb', 'b.py', sha(B)),
+  ],
+  edges: [],
+});
+const off = { enabled: false, severity: 'info' } as const;
+const CONFIG: AnalyzeConfig = {
+  rules: {
+    'import-cycle': off,
+    hub: { ...ANALYZE_DEFAULTS.rules.hub, enabled: false },
+    'unresolved-import': off,
+    size: { ...ANALYZE_DEFAULTS.rules.size, enabled: true, severity: 'warning', maxParams: 2 },
+    'unreachable-code': off,
+    'constant-condition': off,
+    'always-raises': off,
+  },
+};
+const withConfig = (
+  status: SourceStatus,
+  read: () => Promise<GraphPayload | null>,
+  config: AnalyzeConfig | null,
+): GraphSource => ({ ...source(status, read), analyzeConfig: () => config });
+const finding = (id: string, path: string, freshness: string) => ({
+  id: `size@${id}`,
+  rule: 'size',
+  severity: 'warning',
+  message: `long parameter list: ${id} has 3 parameters (more than 2)`,
+  file: path,
+  range: { startRow: 0, startColumn: 0, endRow: 1, endColumn: 8 },
+  node_ids: [id],
+  freshness,
+});
+const findingsIn = (env: { result: unknown }): unknown =>
+  isRecord(env.result) ? env.result['findings'] : undefined;
+
+describe('graph_status findings (sprint 93c)', () => {
+  let root = '';
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'cpg-mcp-findings-'));
+    await writeFile(join(root, 'a.py'), A);
+    await writeFile(join(root, 'b.py'), `${B}# saved since\n`);
+  });
+  afterAll(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("lists the workspace's findings with each file's freshness; a changed file's finding is a stale node", async () => {
+    const env = await graphStatus(
+      withConfig({ ...READY, root }, () => Promise.resolve(graph()), CONFIG),
+      { findings: {} },
+    );
+    expect(findingsIn(env)).toStrictEqual({
+      path: null,
+      rules: [
+        'import-cycle',
+        'hub',
+        'unresolved-import',
+        'size',
+        'unreachable-code',
+        'constant-condition',
+        'always-raises',
+      ],
+      rules_run: ['size'],
+      complete: false,
+      total: 2,
+      offset: 0,
+      rows: [finding('ma', 'a.py', 'fresh'), finding('mb', 'b.py', 'changed')],
+      frontier: { total: 0, kinds: [] },
+      note: FINDINGS_NOTE,
+    });
+    expect(env).toMatchObject({
+      partial: true,
+      stale_nodes: ['mb'],
+      truncated: false,
+      cursor: null,
+    });
+    expect(isRecord(env.result) ? env.result['counts'] : null).toMatchObject({ nodes: 4 });
+  });
+
+  it('a fresh file alone is complete, and the envelope not partial', async () => {
+    const env = await graphStatus(
+      withConfig({ ...READY, root }, () => Promise.resolve(graph()), CONFIG),
+      { findings: { path: 'a.py' } },
+    );
+    expect(findingsIn(env)).toMatchObject({
+      complete: true,
+      rows: [finding('ma', 'a.py', 'fresh')],
+    });
+    expect(env).toMatchObject({ partial: false, stale_nodes: [] });
+  });
+
+  it('a not-ready code file makes it incomplete, and graph_status adds no not_ready key', async () => {
+    const env = await graphStatus(
+      withConfig({ ...READY, root }, () => Promise.resolve(graph('error')), CONFIG),
+      { findings: { path: 'a.py' } },
+    );
+    expect(findingsIn(env)).toMatchObject({ complete: false });
+    expect(Object.keys(env)).not.toContain('not_ready');
+  });
+
+  it('pages carry the cursor in the envelope', async () => {
+    const src = withConfig({ ...READY, root }, () => Promise.resolve(graph()), CONFIG);
+    const first = await graphStatus(src, { findings: { limit: 1 } });
+    expect(first).toMatchObject({ truncated: true, stale_nodes: [] });
+    const second = await graphStatus(src, { findings: { limit: 1, cursor: first.cursor ?? '' } });
+    expect(second).toMatchObject({ truncated: false, cursor: null, stale_nodes: ['mb'] });
+  });
+
+  it('findings is null with no graph or no config; a path outside is invalid-path', async () => {
+    const none = await graphStatus(
+      withConfig(STARTING, () => Promise.resolve(null), CONFIG),
+      {
+        findings: {},
+      },
+    );
+    expect(findingsIn(none)).toBeNull();
+    const noConfig = await graphStatus(
+      withConfig({ ...READY, root }, () => Promise.resolve(graph()), null),
+      { findings: {} },
+    );
+    expect(findingsIn(noConfig)).toBeNull();
+    const outside = await graphStatus(
+      withConfig({ ...READY, root }, () => Promise.resolve(graph()), CONFIG),
+      { findings: { path: '../x.py' } },
+    );
+    expect(outside).toStrictEqual({
+      status: 'ready',
+      partial: true,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: null,
+      error: { code: 'invalid-path', message: 'not a path inside the workspace: ../x.py' },
     });
   });
 });

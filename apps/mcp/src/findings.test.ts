@@ -1,0 +1,277 @@
+// graph_status's findings (sprint 93c, controller decision 304 Q5 and Q6; C-MCP I-34), per
+// findings.ts's doc, over hand-built payloads. Rows come from size's long-parameter-list rule, whose
+// message, location and order its doc gives (size.ts; graph.ts compareFindings: file, then start row
+// and column). The frontier comes from the flow rules' CFG no-tier tally (types.ts SkippedTally: a
+// METHOD with no CFG edge out of it). Freshness is the injected ctx's, so no disk is read.
+
+import { ANALYZE_DEFAULTS, analyze } from '@cpg/engine';
+import type { AnalyzeConfig } from '@cpg/engine';
+import type { GraphPayload } from '@cpg/model';
+import { describe, expect, it } from 'vitest';
+import { FINDINGS_NOTE, FINDING_RULES, analyzed, findingsOf } from './findings';
+import type { FindingsArgs, FindingsContext, FindingsOutcome } from './findings';
+import type { Freshness } from './paths';
+
+type Node = GraphPayload['nodes'][number];
+
+const fileNode = (path: string): Node => ({
+  id: `file:${path}`,
+  type: 'FILE',
+  data: { path, language: 'python', revision_id: 'R', status: 'ready', version: 1 },
+});
+const method = (id: string, name: string, file: string, range: string, params: number): Node => ({
+  id,
+  type: 'METHOD',
+  data: { name, file, range, params_count: params, revision_id: 'R', status: 'ready' },
+});
+const range = (startRow: number, startColumn: number, endRow: number, endColumn: number) => ({
+  startRow,
+  startColumn,
+  endRow,
+  endColumn,
+});
+
+// a.py holds a0 (4 params, line 1) and a1 (3 params, line 5) and ok (2 params, no finding); b/c.py
+// and b/d.py one each; bc.py one, which a path of 'b' must not match.
+const GRAPH: GraphPayload = {
+  seq: 1,
+  nodes: [
+    fileNode('a.py'),
+    fileNode('b/c.py'),
+    fileNode('b/d.py'),
+    fileNode('bc.py'),
+    method('m:a1', 'a1', 'a.py', '5:4-9:0', 3),
+    method('m:ok', 'ok', 'a.py', '3:0-4:0', 2),
+    method('m:a0', 'a0', 'a.py', '1:0-3:0', 4),
+    method('m:c', 'c', 'b/c.py', '2:0-3:0', 5),
+    method('m:d', 'd', 'b/d.py', '1:0-2:0', 3),
+    method('m:bc', 'bc', 'bc.py', '1:0-2:0', 3),
+  ],
+  edges: [],
+};
+
+const off = { enabled: false, severity: 'info' } as const;
+const SIZE_ONLY: AnalyzeConfig = {
+  rules: {
+    'import-cycle': off,
+    hub: { ...ANALYZE_DEFAULTS.rules.hub, enabled: false },
+    'unresolved-import': off,
+    size: {
+      enabled: true,
+      severity: 'warning',
+      maxParams: 2,
+      maxClassMembers: 100,
+      maxModuleDeclarations: 100,
+    },
+    'unreachable-code': off,
+    'constant-condition': off,
+    'always-raises': off,
+  },
+};
+const WITH_FLOW: AnalyzeConfig = {
+  rules: {
+    ...SIZE_ONLY.rules,
+    'unreachable-code': { enabled: true, severity: 'warning' },
+    'always-raises': { enabled: true, severity: 'info' },
+  },
+};
+
+const message = (name: string, n: number): string =>
+  `long parameter list: ${name} has ${n} parameters (more than 2)`;
+const row = (
+  id: string,
+  name: string,
+  n: number,
+  file: string,
+  r: ReturnType<typeof range>,
+  freshness: Freshness,
+) => ({
+  id: `size@${id}`,
+  rule: 'size',
+  severity: 'warning',
+  message: message(name, n),
+  file,
+  range: r,
+  node_ids: [id],
+  freshness,
+});
+const DISK: Record<string, Freshness> = {
+  'a.py': 'fresh',
+  'b/c.py': 'changed',
+  'b/d.py': 'fresh',
+  'bc.py': 'fresh',
+};
+const A0 = row('m:a0', 'a0', 4, 'a.py', range(0, 0, 2, 0), 'fresh');
+const A1 = row('m:a1', 'a1', 3, 'a.py', range(4, 4, 8, 0), 'fresh');
+const C = row('m:c', 'c', 5, 'b/c.py', range(1, 0, 2, 0), 'changed');
+const D = row('m:d', 'd', 3, 'b/d.py', range(0, 0, 1, 0), 'fresh');
+const BC = row('m:bc', 'bc', 3, 'bc.py', range(0, 0, 1, 0), 'fresh');
+
+function ctxOf(over: Partial<FindingsContext> = {}): { ctx: FindingsContext; asked: string[] } {
+  const asked: string[] = [];
+  const ctx: FindingsContext = {
+    root: '/ws',
+    ready: true,
+    notReadyFiles: 0,
+    freshness: (file) => {
+      asked.push(file);
+      return Promise.resolve(DISK[file] ?? 'absent');
+    },
+    ...over,
+  };
+  return { ctx, asked };
+}
+function answerOf(outcome: FindingsOutcome) {
+  if (outcome.kind !== 'answer') throw new Error(`refused: ${outcome.message}`);
+  return outcome;
+}
+const run = async (
+  args: FindingsArgs,
+  config: AnalyzeConfig = SIZE_ONLY,
+  over: Partial<FindingsContext> = {},
+) => answerOf(await findingsOf(GRAPH, config, args, ctxOf(over).ctx));
+
+describe('findings: rows (steps 2 to 4)', () => {
+  it("every finding of the workspace, in analyze's order, with its file's freshness asked once per file", async () => {
+    const { ctx, asked } = ctxOf();
+    const out = answerOf(await findingsOf(GRAPH, SIZE_ONLY, {}, ctx));
+    expect(out.answer).toStrictEqual({
+      path: null,
+      rules: [...FINDING_RULES],
+      rules_run: ['size'],
+      complete: false,
+      total: 5,
+      offset: 0,
+      rows: [A0, A1, C, D, BC],
+      frontier: { total: 0, kinds: [] },
+      note: FINDINGS_NOTE,
+    });
+    expect(asked).toStrictEqual(['a.py', 'b/c.py', 'b/d.py', 'bc.py']);
+    expect(out.stale).toStrictEqual(['m:c']);
+    expect(out).toMatchObject({ truncated: false, cursor: null });
+  });
+
+  it('a directory path keeps its files only, never a sibling sharing its prefix', async () => {
+    expect((await run({ path: 'b' })).answer.rows).toStrictEqual([C, D]);
+    expect((await run({ path: '/ws/b' })).answer).toMatchObject({ path: 'b', rows: [C, D] });
+    expect((await run({ path: './b/' })).answer.path).toBe('b');
+  });
+
+  it('a file path keeps that file, and complete holds when nothing else is wrong', async () => {
+    const out = await run({ path: 'a.py' });
+    expect(out.answer).toMatchObject({ path: 'a.py', rows: [A0, A1], total: 2, complete: true });
+    expect(out.stale).toStrictEqual([]);
+  });
+
+  it('a path outside the workspace is invalid-path', async () => {
+    expect(await findingsOf(GRAPH, SIZE_ONLY, { path: '../x' }, ctxOf().ctx)).toStrictEqual({
+      kind: 'refused',
+      code: 'invalid-path',
+      message: 'not a path inside the workspace: ../x',
+    });
+  });
+
+  it('rules filters findings: chosen once each in rule order, rules_run the enabled ones', async () => {
+    const both = await run({ rules: ['size', 'import-cycle', 'size'] });
+    expect(both.answer).toMatchObject({
+      rules: ['import-cycle', 'size'],
+      rules_run: ['size'],
+      total: 5,
+    });
+    const hub = await run({ rules: ['hub'] });
+    expect(hub.answer).toMatchObject({ rules: ['hub'], rules_run: [], rows: [], total: 0 });
+  });
+});
+
+describe('findings: frontier and complete (steps 5 and 6)', () => {
+  it("the frontier lists each chosen rule's skipped counts in rule order, counted over the whole graph", async () => {
+    // Six METHODs, none with a CFG edge out: each flow rule enabled skips all six.
+    const out = await run({ path: 'a.py' }, WITH_FLOW);
+    expect(out.answer.frontier).toStrictEqual({
+      total: 12,
+      kinds: [
+        { rule: 'unreachable-code', edge: 'CFG', key: 'no-tier', count: 6 },
+        { rule: 'always-raises', edge: 'CFG', key: 'no-tier', count: 6 },
+      ],
+    });
+    expect(out.answer).toMatchObject({
+      rules_run: ['size', 'unreachable-code', 'always-raises'],
+      complete: false,
+      rows: [A0, A1],
+    });
+    const only = await run({ rules: ['always-raises'] }, WITH_FLOW);
+    expect(only.answer.frontier).toStrictEqual({
+      total: 6,
+      kinds: [{ rule: 'always-raises', edge: 'CFG', key: 'no-tier', count: 6 }],
+    });
+    expect(only.answer.rows).toStrictEqual([]);
+  });
+
+  it("the frontier is analyze's skipped tally flattened, on a config with every default rule", async () => {
+    const result = analyze(GRAPH, ANALYZE_DEFAULTS);
+    const expected = FINDING_RULES.flatMap((rule) => {
+      const tally = result.skipped[rule];
+      if (tally === undefined) return [];
+      return Object.keys(tally)
+        .toSorted()
+        .flatMap((edge) => {
+          const keys: Readonly<Record<string, number>> =
+            Object.entries(tally).find(([name]) => name === edge)?.[1] ?? {};
+          return Object.keys(keys)
+            .toSorted()
+            .map((key) => ({ rule, edge, key, count: keys[key] ?? 0 }));
+        });
+    });
+    expect(expected.length).toBeGreaterThan(0);
+    const out = await run({}, ANALYZE_DEFAULTS);
+    expect(out.answer.frontier.kinds).toStrictEqual(expected);
+  });
+
+  it('complete needs a ready graph with no not-ready code file', async () => {
+    expect((await run({ path: 'a.py' }, SIZE_ONLY, { ready: false })).answer.complete).toBe(false);
+    expect((await run({ path: 'a.py' }, SIZE_ONLY, { notReadyFiles: 1 })).answer.complete).toBe(
+      false,
+    );
+  });
+});
+
+describe('findings: paging (step 7)', () => {
+  it('pages keep the whole answer’s total and complete, and stale names only the page’s rows', async () => {
+    const first = await run({ limit: 2 });
+    expect(first.answer).toMatchObject({ rows: [A0, A1], total: 5, offset: 0, complete: false });
+    expect(first.stale).toStrictEqual([]);
+    expect(first.truncated).toBe(true);
+    const cursor = first.cursor ?? '';
+    const second = await run({ limit: 2, cursor });
+    expect(second.answer).toMatchObject({ rows: [C, D], total: 5, offset: 2 });
+    expect(second.stale).toStrictEqual(['m:c']);
+    const other = await findingsOf(GRAPH, SIZE_ONLY, { path: 'b', limit: 2, cursor }, ctxOf().ctx);
+    expect(other).toMatchObject({ kind: 'refused', code: 'cursor-invalid' });
+  });
+
+  it('the default limit is 50', async () => {
+    const many: GraphPayload = {
+      seq: 1,
+      nodes: [
+        fileNode('m.py'),
+        ...Array.from({ length: 51 }, (_, i) =>
+          method(`m:${i}`, `f${i}`, 'm.py', `${i + 1}:0-${i + 1}:9`, 3),
+        ),
+      ],
+      edges: [],
+    };
+    const out = answerOf(await findingsOf(many, SIZE_ONLY, {}, ctxOf().ctx));
+    expect(out.answer.rows).toHaveLength(50);
+    expect(out.answer.total).toBe(51);
+    expect(out.truncated).toBe(true);
+  });
+});
+
+describe('findings: analyzed is computed once per payload and config', () => {
+  it('the same pair gives the same result object; another config another', () => {
+    const one = analyzed(GRAPH, SIZE_ONLY);
+    expect(analyzed(GRAPH, SIZE_ONLY)).toBe(one);
+    expect(analyzed(GRAPH, { rules: { ...SIZE_ONLY.rules } })).not.toBe(one);
+    expect(one).toStrictEqual(analyze(GRAPH, SIZE_ONLY));
+  });
+});

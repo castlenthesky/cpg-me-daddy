@@ -1859,3 +1859,174 @@ describe('cpg-mcp: path_between reach mode, the dependency rule (sprint 90l fix 
     SPAWNED_MS,
   );
 });
+
+// Sprint 93c (controller decision 304): flow questions at a line and findings, in the built server
+// over a real index. Expected values are Python's own (which definition reaches which use, which
+// statement an if controls) and the ranges of the lines below, written down from the source text.
+const located = (r: Record<string, unknown>): Record<string, unknown> =>
+  isRecord(r['located']) ? r['located'] : {};
+const viewOf = (r: Record<string, unknown>, key: string): Record<string, unknown> =>
+  isRecord(r[key]) ? r[key] : {};
+const rowsWithVariables = (r: Record<string, unknown>): unknown[][] =>
+  (Array.isArray(r['rows']) ? r['rows'] : []).map((row: unknown) =>
+    isRecord(row)
+      ? [row['label'], row['range'], isRecord(row['via']) ? row['via']['variables'] : null]
+      : [],
+  );
+const atLine = (line: number): Record<string, unknown> => ({ file: 'a.py', line });
+
+describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () => {
+  const FLOW = [
+    'def f(a, b):', // 1
+    '    x = a + 1', // 2
+    '    if b:', // 3
+    '        y = x * 2', // 4
+    '    else:', // 5
+    '        y = 0', // 6
+    '    print(y)', // 7
+    '    return y', // 8
+    '', // 9
+    'def g(n):', // 10
+    '    def inner(k):', // 11
+    '        z = k + n', // 12
+    '        return z', // 13
+    '    return inner(n)', // 14
+    '',
+  ].join('\n');
+  it(
+    'answers the four flow questions at a line, and a nested function with no tier says so',
+    async () => {
+      const ws = await workspace({ 'a.py': FLOW });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const ask = async (args: Record<string, unknown>): Promise<Record<string, unknown>> =>
+        resultIn(await call(client, 'path_between', args));
+
+      const uses = await ask({
+        at: atLine(7),
+        layers: ['dfg'],
+        direction: 'forward',
+        max_depth: 1,
+      });
+      expect(viewOf(uses, 'from')).toMatchObject({ label: 'STATEMENT', range: '7:4-7:12' });
+      expect(rowsWithVariables(uses)).toEqual([
+        ['STATEMENT', '4:8-4:17', ['y']],
+        ['STATEMENT', '6:8-6:13', ['y']],
+      ]);
+      expect(located(uses)).toMatchObject({ file: 'a.py', line: 7, freshness: 'fresh' });
+
+      const defs = await ask({ at: atLine(2), layers: ['dfg'], max_depth: 1 });
+      expect(rowsWithVariables(defs)).toEqual([['STATEMENT', '4:8-4:17', ['x']]]);
+
+      const controlled = await ask({ at: atLine(3), layers: ['cdg'], max_depth: 1 });
+      expect(rowsWithVariables(controlled)).toEqual([
+        ['STATEMENT', '4:8-4:17', null],
+        ['STATEMENT', '6:8-6:13', null],
+      ]);
+      expect(controlled['complete']).toBe(true);
+      const controller = await ask({ at: atLine(6), layers: ['cdg'], direction: 'forward' });
+      expect(rowsWithVariables(controller)).toEqual([['CONTROL_STRUCTURE', '3:4-6:13', null]]);
+
+      const inner = await idOf(client, 'inner', 'a.py');
+      const nested = await ask({ at: atLine(12), layers: ['dfg'] });
+      expect(nested).toMatchObject({
+        from: null,
+        complete: false,
+        rows: [],
+        frontier: {
+          total: 1,
+          kinds: [{ kind: 'no-statement-tier', count: 1, sample: [inner.id] }],
+        },
+      });
+      expect(located(nested)['scope']).toBe(inner.id);
+
+      const header = await ask({ at: atLine(11), layers: ['dfg'] });
+      expect(viewOf(header, 'from')).toMatchObject({ label: 'STATEMENT', range: '11:4-13:16' });
+      expect(rowsWithVariables(header)).toEqual([['RETURN', '14:4-14:19', ['inner']]]);
+
+      const blank = await call(client, 'path_between', { at: atLine(5), layers: ['cdg'] });
+      expect(blank['error']).toMatchObject({ code: 'invalid-arguments' });
+      expect(JSON.stringify(blank['error'])).toContain('a.py:5');
+    },
+    SPAWNED_MS,
+  );
+
+  // Controller decision 304, Q6: on one workspace, the MCP's findings equal cpg analyze --format
+  // json's, the config file's analyze keys applied by both.
+  it(
+    "gives cpg analyze's findings and skipped tallies for the workspace's config",
+    async () => {
+      const ws = await workspace({
+        'cpg.config.yaml':
+          'version: 1\nanalyze:\n  rules:\n    hub:\n      enabled: false\n    size:\n      severity: error\n      max_params: 2\n',
+        'a.py':
+          'import b\nimport no_such_module\n\ndef dead(p, q, r):\n    return p\n    print(q)\n\ndef cond():\n    if 0:\n        return 1\n    return 2\n',
+        'b.py': 'import a\n\ndef boom():\n    raise ValueError("no")\n',
+      });
+      const cli = spawn(
+        process.execPath,
+        [
+          join(REPO, 'apps', 'cli', 'dist', 'main.js'),
+          'analyze',
+          '--format',
+          'json',
+          '--workspace',
+          ws,
+        ],
+        { env: cleanEnv() },
+      );
+      procs.push(cli);
+      let out = '';
+      cli.stdout.on('data', (chunk: Buffer) => {
+        out += chunk.toString('utf8');
+      });
+      await new Promise((resolve) => cli.on('close', resolve));
+      const doc: unknown = JSON.parse(out);
+      const body = isRecord(doc) && isRecord(doc['body']) ? doc['body'] : {};
+      const findings = Array.isArray(body['findings']) ? body['findings'] : [];
+      const skipped = isRecord(body['skipped']) ? body['skipped'] : {};
+      const rules = findings.map((f: unknown) => (isRecord(f) ? f['ruleId'] : null));
+      for (const rule of [
+        'size',
+        'unreachable-code',
+        'constant-condition',
+        'always-raises',
+        'import-cycle',
+      ])
+        expect(rules).toContain(rule);
+
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'graph_status', { findings: { limit: 200 } });
+      const answer = viewOf(resultIn(env), 'findings');
+      const rows = Array.isArray(answer['rows']) ? answer['rows'] : [];
+      expect(
+        rows.map((r: unknown) =>
+          isRecord(r)
+            ? [r['rule'], r['severity'], r['message'], r['file'], r['range'], r['node_ids']]
+            : [],
+        ),
+      ).toEqual(
+        findings.map((f: unknown) =>
+          isRecord(f)
+            ? [f['ruleId'], f['severity'], f['message'], f['file'], f['range'], f['nodeIds']]
+            : [],
+        ),
+      );
+      expect(answer['total']).toBe(findings.length);
+      expect(answer['rules_run']).toEqual(Object.keys(skipped).filter((k) => k !== 'hub'));
+      const flat: unknown[] = [];
+      for (const [rule, ruleTally] of Object.entries(skipped)) {
+        if (!isRecord(ruleTally)) continue;
+        for (const edge of Object.keys(ruleTally).toSorted()) {
+          const keys = ruleTally[edge];
+          if (!isRecord(keys)) continue;
+          for (const key of Object.keys(keys).toSorted())
+            flat.push({ rule, edge, key, count: keys[key] });
+        }
+      }
+      expect(viewOf(answer, 'frontier')['kinds']).toEqual(flat);
+    },
+    SPAWNED_MS,
+  );
+});
