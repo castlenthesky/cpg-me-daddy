@@ -519,3 +519,36 @@ describe('the marks move no CALL, IMPORT or ref site', () => {
     ]);
   });
 });
+
+// L5c (decision 302): a one-item with written in parentheses binds its target as `with x as g:` does
+// (CPython 3.12 ast: one withitem; tree-sitter wraps it in a parenthesized_expression or a one-element
+// tuple, a comment beside it included).
+const BOUND_L5C = rows(String.raw`
+a parenthesized with target                      | def f(x):\n    with (x as g):\n        g()
+a parenthesized with target, trailing comma      | def f(x):\n    with (x as g,):\n        g()
+a parenthesized with tuple target                | def f(x):\n    with (x as (a, g)):\n        g()
+an async parenthesized with target               | async def f(x):\n    async with (x as g):\n        g()
+a parenthesized with target beside a comment     | def f(x):\n    with (x as g  # c\n          ):\n        g()
+a class-level parenthesized with target          | class K:\n    with (x as g):\n        g()
+`);
+
+const NOT_BOUND_L5C = rows(String.raw`
+a parenthesized with attribute target            | def f(self, x):\n    with (x as self.g):\n        g()
+two parenthesized items with no target           | def f(x):\n    with (x, g):\n        g()
+`);
+
+describe('boundLocally: L5c, a parenthesized with item', () => {
+  it.each(BOUND_L5C)('%s', async (_what, source) => {
+    const file = await extractOk(`def g(): pass\n${source}\n`);
+    expect(marks(file, 'g')).toBe('L');
+  });
+
+  it.each(NOT_BOUND_L5C)('%s', async (_what, source) => {
+    const file = await extractOk(`def g(): pass\n${source}\n`);
+    expect(marks(file, 'g')).toBe('+');
+  });
+
+  it('the tables hold every row they were written with', () => {
+    expect([BOUND_L5C.length, NOT_BOUND_L5C.length]).toEqual([6, 2]);
+  });
+});

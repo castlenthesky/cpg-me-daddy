@@ -196,6 +196,10 @@ function normalCuts(type: string | undefined, kind: string, steps: readonly Flow
  * at its `raise` steps from its flow's `onward` position on: an `__exit__` suppresses only what raises
  * after the first item's `__enter__` (its `as` store, a later item). Its other `exception` edges, and
  * a way-on edge that is also an `exc` edge (not in `onward`), carry every cut as before.
+ * Unreachable code (L5c, decision 302): an out edge of an expanded copy that the METHOD does not reach
+ * (no path of `expanded.edges` from the METHOD's copy leads to it) carries nothing, whatever its kind.
+ * Such a copy never runs (the CFG's reachability is CPython's: buildMethodCfg), so it neither defines
+ * nor reads; its IN, ENTRY and BACK stay empty, as every edge into it comes from another such copy.
  * The least fixpoint of these equations.
  *
  * Reads, for each expanded node (copies give their original's reads), over `entry` with ENTRY (a FOR
@@ -212,7 +216,9 @@ function normalCuts(type: string | undefined, kind: string, steps: readonly Flow
  * argument x of a deferred call (each once): when x has exactly ONE definition in the METHOD (the
  * `def` events of every node's `entry` and `steps`, plus x as a parameter in `locals`, counted
  * together), no node has a `kill` of x, and x is no CATCH's `handlerName`, one reaching definition
- * from that definition to reader `deferred` (any later read sees that definition or nothing).
+ * from that definition to reader `deferred` (any later read sees that definition or nothing), unless
+ * that definition is in a node no copy the METHOD reaches is a copy of (L5c: it never runs, so the
+ * call sees no definition). Such a definition still counts toward the one.
  *
  * Result: each (from, to, variable) once, calls told apart by their start and end. Order: by reader
  * (`node` readers by index, then `call` readers by index, then the call's start, then its end, then

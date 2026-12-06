@@ -1154,3 +1154,146 @@ describe('L5b: the new ways in and out', () => {
     },
   ]);
 });
+
+// L5c (decision 302): code the METHOD does not reach defines nothing and reads nothing. Its node is never
+// executed (CPython 3.12 dis: no instruction on its line, or a handler no raising instruction enters), so
+// an answer from it is a false flow. Every other answer stays.
+describe('L5c: nothing flows out of unreachable code', () => {
+  check([
+    {
+      title: "a while False body's definition does not reach the code after the loop",
+      source: ['def f():', '    x = 1', '    while False:', '        x = 2', '    use(x)'],
+      expected: ['x: L2 -> L5', 'x: L2 -> use(x)@L5'],
+    },
+    {
+      title: 'a definition after a raise does not reach the code after its handler',
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        raise E',
+        '        x = 2',
+        '    except E:',
+        '        pass',
+        '    use(x)',
+      ],
+      expected: ['x: L2 -> L8', 'x: L2 -> use(x)@L8'],
+    },
+    {
+      title: "a definition after a break does not come back by the endless loop's back edge",
+      source: [
+        'def f():',
+        '    x = 1',
+        '    while True:',
+        '        break',
+        '        x = 2',
+        '    use(x)',
+      ],
+      expected: ['x: L2 -> L6', 'x: L2 -> use(x)@L6'],
+    },
+    {
+      title: 'code after a return neither defines nor reads',
+      source: ['def f():', '    x = 1', '    return x', '    x = 2', '    use(x)'],
+      expected: ['x: L2 -> L3'],
+    },
+    {
+      title: 'a dead loop body reads nothing, not even its own definition',
+      source: ['def f():', '    while False:', '        x = 2', '        use(x)'],
+      expected: [],
+    },
+    {
+      title: "a deferred call's argument whose only definition is unreachable has no edge",
+      source: ['def f():', '    g = lambda: use(x)', '    return g', '    x = 1'],
+      expected: ['g: L2 -> L3'],
+    },
+    {
+      title:
+        'an unreachable second definition still counts: the deferred call takes no edge (nothing added)',
+      source: ['def f():', '    x = 1', '    g = lambda: use(x)', '    return g', '    x = 2'],
+      expected: ['g: L3 -> L4'],
+    },
+    {
+      title: 'a handler of a try whose body cannot raise defines nothing',
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        pass',
+        '    except E:',
+        '        x = 2',
+        '    use(x)',
+      ],
+      expected: ['x: L2 -> L7', 'x: L2 -> use(x)@L7'],
+    },
+    {
+      title: 'a finally copy that only unreachable code enters carries nothing into the finally',
+      source: [
+        'def f(c):',
+        '    x = 1',
+        '    try:',
+        '        if c:',
+        '            return x',
+        '        return 0',
+        '        x = 2',
+        '    finally:',
+        '        use(x)',
+      ],
+      expected: ['c: param -> L4', 'x: L2 -> L5', 'x: L2 -> L9', 'x: L2 -> use(x)@L9'],
+    },
+    {
+      title: 'kept: a handler entered only by an exception edge is reachable',
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        x = g()',
+        '    except E:',
+        '        use(x)',
+      ],
+      expected: ['x: L2 -> L6', 'x: L2 -> use(x)@L6'],
+    },
+    {
+      title: 'kept: an endless loop body that breaks reaches the code after the loop',
+      source: [
+        'def f(c):',
+        '    x = 1',
+        '    while True:',
+        '        x = 2',
+        '        if c:',
+        '            break',
+        '    use(x)',
+      ],
+      expected: ['c: param -> L5', 'x: L4 -> L7', 'x: L4 -> use(x)@L7'],
+    },
+  ]);
+});
+
+// L5c (decision 302): a parenthesized with item binds its target, as CPython 3.12's ast gives it (one
+// item, `a` as `x`; the trailing-comma form too).
+describe('L5c: a parenthesized with item binds', () => {
+  check([
+    {
+      title: 'with (a as x): and with (a as y,): bind their targets for the body',
+      source: [
+        'def f(a):',
+        '    with (a as x):',
+        '        use(x)',
+        '    with (a as y,):',
+        '        use(y)',
+      ],
+      expected: [
+        'a: param -> L2',
+        'a: param -> L4',
+        'x: L2 -> L3',
+        'x: L2 -> use(x)@L3',
+        'y: L4 -> L5',
+        'y: L4 -> use(y)@L5',
+      ],
+    },
+    {
+      title: 'the binding replaces an earlier one: x = 1 does not reach past with (a as x)',
+      source: ['def f(a):', '    x = 1', '    with (a as x):', '        pass', '    return x'],
+      expected: ['a: param -> L3', 'x: L3 -> L5'],
+    },
+  ]);
+});

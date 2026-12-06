@@ -278,7 +278,8 @@ function displayElements(value: SyntaxNode | undefined): readonly SyntaxNode[] |
  * - `for_statement`: `entry` is the iterable then `raise` (`iter()`); `steps` is `raise` (`next()`)
  *   then the target as an assignment target.
  * - `with_statement`: per item in order, its value, `raise` (`__enter__`), then its `as` target as an
- *   assignment target, if any. `onward`: the position just after the first item's `__enter__` `raise`, one less when the
+ *   assignment target, if any. An item's value is python.ts withItemValue's (L5c: `with (a as x):` and
+ *   `with (a as x,):` are the item `a as x`). `onward`: the position just after the first item's `__enter__` `raise`, one less when the
  *   next `raise` merges into that one (`with a as (x, y)`: the unpacking's raise).
  * - `except_clause`: its exception expression(s), then `raise` (matching) when it has one, then the
  *   `def` of its `as` name, if any. (CPython's implicit `del` of that name when the handler ends is

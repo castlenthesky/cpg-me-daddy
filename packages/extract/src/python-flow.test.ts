@@ -1647,3 +1647,73 @@ describe("L5b: a with's onward", () => {
     ]);
   });
 });
+
+// L5c (decision 302): a one-item with written in parentheses, `with (a as x):` or `with (a as x,):`, is the
+// item `a as x` (CPython 3.12 ast: one withitem, context_expr a, optional_vars x; any deeper nesting is a
+// SyntaxError). tree-sitter wraps its as_pattern in a parenthesized_expression or a one-element tuple, a
+// comment beside it included; its events are those of `with a as x:`.
+describe('L5c: a parenthesized with item', () => {
+  check([
+    {
+      title: 'with (a as x): reads a, enters, binds x',
+      source: 'def f(a):\n    with (a as x):\n        pass\n',
+      at: 'CONTROL_STRUCTURE/WITH@1:4',
+      steps: ['use:a', '!', 'def:x'],
+    },
+    {
+      title: 'with (a as x,): the trailing-comma form is the same item',
+      source: 'def f(a):\n    with (a as x,):\n        pass\n',
+      at: 'CONTROL_STRUCTURE/WITH@1:4',
+      steps: ['use:a', '!', 'def:x'],
+    },
+    {
+      title: 'with (a as o.y): an attribute store reads its object and can raise',
+      source: 'def f(a, o):\n    with (a as o.y):\n        pass\n',
+      at: 'CONTROL_STRUCTURE/WITH@1:4',
+      steps: ['use:a', '!', 'use:o', '!'],
+    },
+    {
+      title: "with (a as (p, q)): the unpacking raise merges into __enter__'s",
+      source: 'def f(a):\n    with (a as (p, q)):\n        pass\n',
+      at: 'CONTROL_STRUCTURE/WITH@1:4',
+      steps: ['use:a', '!', 'def:p', 'def:q'],
+    },
+    {
+      title: 'a comment inside the parentheses changes nothing',
+      source: 'def f(a):\n    with (a as x  # c\n          ):\n        pass\n',
+      at: 'CONTROL_STRUCTURE/WITH@1:4',
+      steps: ['use:a', '!', 'def:x'],
+    },
+    {
+      title: 'a comment before the trailing-comma item changes nothing',
+      source: 'def f(a):\n    with (  # c\n        a as x,\n    ):\n        pass\n',
+      at: 'CONTROL_STRUCTURE/WITH@1:4',
+      steps: ['use:a', '!', 'def:x'],
+    },
+    {
+      title: 'async with (a as x): the same',
+      source: 'async def f(a):\n    async with (a as x):\n        pass\n',
+      at: 'CONTROL_STRUCTURE/WITH@1:4',
+      steps: ['use:a', '!', 'def:x'],
+    },
+  ]);
+
+  it('locals: each parenthesized form binds its names; an attribute target binds none', async () => {
+    const source = [
+      'def f(a, o):',
+      '    with (a as x):',
+      '        pass',
+      '    with (a as y,):',
+      '        pass',
+      '    with (a as (p, q)):',
+      '        pass',
+      '    with (a as o.z):',
+      '        pass',
+      '    with (a as w  # c',
+      '          ):',
+      '        pass',
+      '',
+    ].join('\n');
+    expect(await localsOf(source)).toEqual(['a', 'o', 'p', 'q', 'w', 'x', 'y']);
+  });
+});

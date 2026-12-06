@@ -1231,8 +1231,8 @@ export function collectScopeBindings(root: SyntaxNode | null): {
  * - `assignment` and `augmented_assignment`: the target names of `left`, then search on (a chained
  *   `a = b = 1` nests an assignment in `right`; a walrus in a subscript target counts);
  * - `for_statement` (also `async for`): the target names of `left`, then search on;
- * - `with_item`: when its `value` is an `as_pattern`, the target names of that pattern's `alias`
- *   field (an `as_pattern_target`), then search on;
+ * - `with_item`: when its item value (withItemValue) is an `as_pattern`, the target names of that
+ *   pattern's `alias` field (an `as_pattern_target`), then search on;
  * - `except_clause` (also `except*`): for each named child that is an `as_pattern`, the target names
  *   of its `alias` field, then search on;
  * - `named_expression` (a walrus, also inside a comprehension): its `name` identifier, then search on;
@@ -2081,6 +2081,17 @@ function soleNamed(node: SyntaxNode, type: string): SyntaxNode | null {
   return only.length === 1 ? (only[0] ?? null) : null;
 }
 
+/**
+ * SEAT (L5c, decision 302): a `with_item`'s item value, as CPython 3.12 reads the item. Its `value`
+ * field, except that a `parenthesized_expression` or a `tuple` whose only named child other than
+ * `comment`s is an `as_pattern` is that `as_pattern` (tree-sitter's shapes of `with (a as x):` and
+ * `with (a as x,):`, a comment beside the item included; CPython's ast gives one item `a` as `x`, and
+ * rejects any deeper nesting). `null` when the item has no `value`.
+ */
+export function withItemValue(item: SyntaxNode): SyntaxNode | null {
+  return item.childForFieldName('value'); // SEAT (L5c)
+}
+
 function itemStoreRaises(item: SyntaxNode): boolean {
   let value = item.childForFieldName('value');
   if (value === null) return false;
@@ -2192,10 +2203,10 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  *   too): `body`, and `orelse` the body of the `alternative` `else_clause`. `with_statement` (`async
  *   with` too): `body`, and `items` the count of its `with_clause`'s `with_item` children (1 when it
  *   has no `with_clause`): `with (a, b):` has two and `with (a, b) as c:` one, as CPython reads them.
- *   `storeRaises` when an item's `as` target (the `alias` of its `value`'s `as_pattern`, that value
- *   unwrapped from parentheses: `with (a as o.y):`), with `as_pattern_target` and parentheses removed,
- *   is not an `identifier`: `as o.y`, `as x[0]`, `as (p, q)` and `as [p]` can raise; `as x` and
- *   `as (x)` cannot.
+ *   `storeRaises` when an item's `as` target (the `alias` of its item value's `as_pattern`,
+ *   withItemValue: `with (a as o.y):`, `with (a as o.y,):`), with `as_pattern_target` and parentheses
+ *   removed, is not an `identifier`: `as o.y`, `as x[0]`, `as (p, q)` and `as [p]` can raise; `as x`
+ *   and `as (x)` cannot.
  * - `try_statement`: `body`; one handler per `except_clause`, `catchAll` when it has no `value`;
  *   `star` when a clause's text after `except` and any whitespace starts with `*`; `orelse` the
  *   `else_clause` body; `final` from the `finally_clause`.

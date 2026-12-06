@@ -868,3 +868,41 @@ async def g():
     ]);
   });
 });
+
+// L5c (decision 302): the one-item parenthesized forms tree-sitter wraps in a one-element tuple or beside
+// a comment are that item (CPython 3.12 ast: one withitem). Its `as` store raises as L5b's rule says.
+describe('L5c: storeRaises and items of a parenthesized one-item with', () => {
+  const source = `def f():
+    with (a as x,): pass
+    with (a as o.y,): pass
+    with (a as (p, q),): pass
+    with (a,): pass
+    with (a as x  # c
+          ): pass
+    with (a as o.y  # c
+          ): pass
+    with (  # c
+        a as x[0],
+    ): pass
+`;
+
+  it('storeRaises: the target inside the tuple or beside the comment', async () => {
+    const raises = await onTree(source, (root) =>
+      bodyOf(root, 'f').namedChildren.map((node) => {
+        const shape = pythonStatements.statement(node);
+        return shape?.kind === 'with' ? shape.storeRaises : shape?.kind;
+      }),
+    );
+    expect(raises).toEqual([false, true, true, false, false, true, true]);
+  });
+
+  it('items: each is one item', async () => {
+    const counts = await onTree(source, (root) =>
+      bodyOf(root, 'f').namedChildren.map((node) => {
+        const shape = pythonStatements.statement(node);
+        return shape?.kind === 'with' ? shape.items : shape?.kind;
+      }),
+    );
+    expect(counts).toEqual([1, 1, 1, 1, 1, 1, 1]);
+  });
+});
