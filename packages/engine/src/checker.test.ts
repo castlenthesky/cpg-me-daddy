@@ -214,6 +214,54 @@ describe('nodeProcessHost (the production ProcessHost)', () => {
   });
 });
 
+// Post-implementation (sabotage M3, M6, M7).
+describe('post-implementation cases', () => {
+  it('an empty PATH entry is never read as the working directory', () => {
+    // join('', name) is the relative `basedpyright-langserver`: a file of that name in the cwd.
+    const isFile = files('basedpyright-langserver', '/b/basedpyright-langserver');
+    expect(locateBasedpyright({ PATH: ':/b' }, isFile)).toEqual({
+      kind: 'found',
+      command: '/b/basedpyright-langserver',
+    });
+    expect(locateBasedpyright({ PATH: '::' }, isFile)).toEqual({
+      kind: 'unavailable',
+      reason: 'no basedpyright-langserver on PATH',
+    });
+  });
+
+  it(
+    'onExit waits until stdout closes, after the child itself exited',
+    { timeout: 20_000 },
+    async () => {
+      // The shell exits at once; a grandchild holds stdout open and writes a moment later.
+      const r = run(nodeProcessHost(), '/bin/sh', ['-c', '(sleep 0.3; echo late) & exit 0']);
+      let atExit = '';
+      r.handle.onExit(() => {
+        atExit = r.stdout();
+      });
+      expect(await r.exit).toBe(0);
+      expect(atExit).toBe('late\n');
+    },
+  );
+
+  it(
+    'with a cwd too, far more than a pipe buffer on stderr never blocks',
+    { timeout: 20_000 },
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'cpg-host-'));
+      dirs.push(dir);
+      const r = run(
+        nodeProcessHost(),
+        '/bin/sh',
+        ['-c', 'head -c 1048576 /dev/zero 1>&2; echo out'],
+        dir,
+      );
+      expect(await r.exit).toBe(0);
+      expect(r.stdout()).toBe('out\n');
+    },
+  );
+});
+
 // Round two (reviews A2, B2): decision 141 says "if it is a file": a directory is not one.
 describe('isFileSync', () => {
   it('a regular file: true; a directory, a missing path: false', () => {
