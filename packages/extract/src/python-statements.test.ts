@@ -1273,3 +1273,25 @@ describe('L5d: conditionOutcome reads the FoldRules it is given', () => {
     expect(await outcomeOf(`f'a'`, { ...CPYTHON_312, jumpFoldsFString: false })).toEqual(BOTH);
   });
 });
+
+// Sabotage gaps (post-implementation, --post): mutants 18 to 23 survived the frozen tests. Expected values
+// are CPython 3.12's at optimize 0 and 1, except the str and bytes concatenation, which CPython rejects
+// (SyntaxError) and the contract reads as `undefined`.
+describe('L5d: sabotage gaps', () => {
+  const GAPS = rows(String.raw`
+    -x                      ¦ raises ¦ undefined
+    not -x                  ¦ raises ¦ undefined
+    0 ** 0                  ¦ safe ¦ true
+    (8 >> 1) - 4            ¦ safe ¦ false
+    (5 >> 1) - 2            ¦ safe ¦ false
+    'a' - 'b'               ¦ raises ¦ undefined
+    'a' * 'b'               ¦ raises ¦ undefined
+    (not 0) - 1             ¦ safe ¦ false
+    (not 1) + 1             ¦ safe ¦ true
+    '' b'x'                 ¦ raises ¦ undefined
+  `);
+
+  it.each(GAPS)('gap: if %s', async (c = '', r = '', t = '') => {
+    expect(await ifShapes(c)).toEqual(ifExpected(c, r, t));
+  });
+});
