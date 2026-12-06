@@ -37,6 +37,12 @@ export interface SyntaxNode {
   readonly namedChildren: readonly SyntaxNode[];
   childForFieldName(name: string): SyntaxNode | null;
   readonly text: string;
+  /**
+   * Decision 327 (U11.5 L6.2a): tree-sitter's own flag, true when this subtree holds an ERROR or a
+   * MISSING node, anonymous ones included (which `namedChildren` cannot show). Both runtimes give it;
+   * optional so that test fakes need not.
+   */
+  readonly hasError?: boolean;
 }
 
 /** C-PARSE's `LanguageId`: the grammar a tree came from (`python`, `typescript`, `tsx`, `javascript`). */
