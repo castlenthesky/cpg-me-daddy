@@ -1,5 +1,6 @@
-// path_between (U10.1 part 2d, sprint 90k, C-MCP I-33; owner decision 279, controller decisions 280 and
-// 283): the shortest paths between two nodes over chosen layers of the graph (calls, imports,
+// path_between (U10.1 part 2d, sprint 90k, C-MCP I-33; owner decision 279, controller decisions 280,
+// 283, 292 and 293; the reach mode, sprint 90l): the shortest paths between two nodes, or, with no
+// `to`, every node reached from one (impact_of_change), over chosen layers of the graph (calls, imports,
 // inherits, cfg, cdg, dfg), read from the payload as every other tool reads it, so it answers on
 // both stores. A path is only ever made of edges the graph holds, each walked along or against its
 // direction by a fixed table; what the search could not follow is counted in a frontier, so "no
@@ -27,14 +28,22 @@ export const PATH_MAX_PATHS = 10;
 export const PATH_MAX_VISITED = 250_000;
 /** How many ids a frontier kind samples. */
 const PATH_FRONTIER_SAMPLE = 5;
+/** The reach mode's default layers (impact: calls and imports) and its page sizes. */
+const PATH_REACH_DEFAULT_LAYERS: readonly PathLayer[] = ['calls', 'imports'];
+const PATH_REACH_DEFAULT_LIMIT = 50;
+export const PATH_REACH_MAX_LIMIT = 200;
 
 export interface PathArgs {
   readonly from: string;
-  readonly to: string;
+  /** Absent: the reach mode (sprint 90l). */
+  readonly to?: string | undefined;
   readonly layers?: readonly PathLayer[] | undefined;
   readonly direction?: 'forward' | 'backward' | undefined;
   readonly max_depth?: number | undefined;
   readonly paths?: number | undefined;
+  /** The reach mode's page: at most this many rows, and the cursor of the page before. */
+  readonly limit?: number | undefined;
+  readonly cursor?: string | undefined;
 }
 
 /** Labels that are declarations (graph-index.ts's rule) and statement-tier labels. */
@@ -125,6 +134,8 @@ export const PATH_NOTES = {
     'A path never comes back from a callee to its call site: the graph holds no return edge, so calls steps only go down a call chain (forward) or up it (backward).',
   shortest:
     'Only shortest paths are returned: a longer path between the same nodes is never listed.',
+  reach:
+    'Impact by these layers only: a change can also matter through what the graph does not hold (dynamic calls, reflection, text matches); the frontier counts only what the graph marks as unfollowed.',
 } as const;
 
 /** The answer's verdicts (pathBetween's doc, step 6). */
@@ -135,6 +146,16 @@ export const PATH_VERDICTS = {
   complete: 'no path in these layers',
   noFrom: 'from is not a node id or SYMBOL fqn the graph holds',
   noTo: 'to is not a node id or SYMBOL fqn the graph holds',
+  reachComplete: 'every node these layers reach within max_depth',
+  reachLowerBound: 'a lower bound: the frontier counts what the search could not follow',
+} as const;
+
+/** invalid-arguments' messages (pathBetween's doc, step 0). */
+// REAL
+export const PATH_INVALID = {
+  pathsInReach:
+    'paths applies only with to: without to the answer lists every node reached, paged by limit and cursor',
+  pagingInPath: 'limit and cursor apply only without to: an answer with to is not paged',
 } as const;
 
 /** The frontier kinds, in the order the answer lists them. */
@@ -155,6 +176,9 @@ const FRONTIER_KINDS = [
  * rejected read is `read-failed` with the error's message (String() of a non-Error); a null read is
  * graphUnavailable(state, error), as callers_of's prologue.
  *
+ * 0. Arguments, checked after status() and before the read: `paths` given with `to` absent is an
+ *    errorEnvelope(state, 'invalid-arguments', PATH_INVALID.pathsInReach); `limit` or `cursor` given
+ *    with `to` present is invalid-arguments with PATH_INVALID.pagingInPath. Nothing is read.
  * 1. Endpoints (decision 292, as callers_of's resolveTarget). `from` and `to` are each resolved on
  *    its own. A name that is the id of a payload node (the first in payload order) names that node,
  *    except that a SYMBOL node stands for the declaration it resolves to (callIndexOf's
@@ -189,8 +213,8 @@ const FRONTIER_KINDS = [
  *    nothing is left to expand, or at max_depth. A new node is visited only while fewer than
  *    PATH_MAX_VISITED are; a step that would visit one more stops the search there (cut 'budget':
  *    the nodes visited and not yet expanded stay so; found is still true when `to` was visited). `searched` is { visited (nodes visited, `from` included), depth (the deepest depth
- *    visited), cut: 'budget' when the budget stopped it, else 'depth' when `to` was not reached and
- *    a node at max_depth had a step it could have taken, else 'none' }. `from` equal to `to` is a
+ *    visited), cut: 'budget' when the budget stopped it, else 'depth' when step 5 counts a node as
+ *    depth-limit, else 'none' }. `from` equal to `to` is a
  *    path of length 0.
  * 4. Paths. Of the shortest paths from `from` to `to` (every step from depth i to depth i + 1), the
  *    first `paths` (default 1, at most PATH_MAX_PATHS) in order: compared step by step from `from`,
@@ -226,7 +250,10 @@ const FRONTIER_KINDS = [
  *      no ALIAS_OF target (an external or unindexed symbol).
  *    - alias-ambiguous: a SYMBOL with two or more ALIAS_OF targets (step 2's rule).
  *    - no-statement-tier (cfg or cdg chosen): a METHOD with no CONTAINS edge from it.
- *    - depth-limit: a node at max_depth with a step it could have taken, `to` not reached.
+ *    - depth-limit (R1, controller decision 293): `to` not reached, a node at max_depth with a step,
+ *      by step 2's rule in the walk's own layers and direction (ambiguous CALLS and ALIAS_OF
+ *      included), to a node the search did not visit at any depth. A step to a visited node can
+ *      reach nothing the answer lacks. The node's other kinds are read as for any visited node.
  *    - budget: each node queued and not expanded when the budget stopped the search.
  * 6. Verdict: PATH_VERDICTS.found when a path was found; else frontier when the frontier's total is
  *    above 0; else complete. Never "unreachable".
@@ -239,9 +266,37 @@ const FRONTIER_KINDS = [
  *    whose data.status is a string other than 'ready', or that has a string data.file and is stale
  *    by Declaration.stale's revision rule (no FILE at that path, or its data.revision_id and the
  *    FILE's not both strings and equal); each id once, in path order.
+ *
+ * The reach mode (sprint 90l, impact_of_change; controller decisions 283, 293): `to` absent.
+ * Steps 0 to 3 and 5 as above, with no `to` (nothing stops the search early, and no node is `to`):
+ * R1. layers default PATH_REACH_DEFAULT_LAYERS; direction default 'backward' (who reaches `from`);
+ *     max_depth and the budget as above.
+ * R2. rows: every visited node but `from`, in visit order (so by distance, then step 3's order),
+ *     each { id, label, name, file, range, method (step 4's node), distance (its depth), via (step
+ *     4's step by which the node was first visited), certain }. certain is true when a second search
+ *     from `from` with the same layers, direction, max_depth and budget, taking no step whose edge's
+ *     data.status is 'ambiguous', also visits the node; else false. So a node reached only through
+ *     an ambiguous CALLS edge is never certain.
+ * R3. frontier as step 5; complete is true exactly when its total is 0; verdict
+ *     PATH_VERDICTS.reachComplete when complete, else reachLowerBound (never "unreachable"). With
+ *     `from` naming nothing: verdict noFrom, complete false, total 0, rows [], offset 0, frontier
+ *     { total: 0, kinds: [] }, searched { visited: 0, depth: 0, cut: 'none' }.
+ * R4. notes: step 7's, then PATH_NOTES.reach.
+ * R5. The page: pageOf(rows, { tool: 'path_between', args: { from, layers (the chosen ones in
+ *     PATH_LAYERS order, joined by ','), direction, max_depth } (direction and max_depth with their
+ *     defaults applied), limit: args.limit ?? PATH_REACH_DEFAULT_LIMIT, cursor: args.cursor }); a
+ *     refused cursor is errorEnvelope(state, code, message).
+ * R6. result { mode: 'reach', from, layers, direction, max_depth, complete, verdict, total (every
+ *     row's count), offset (the page's), rows (the page's), frontier, searched, notes } in
+ *     pagedEnvelope(state, result, stale, { truncated, cursor } (the page's),
+ *     indexOf(payload).notReadyFiles): `stale` is each page row stale by step 8's rule, in row order.
  */
 // REAL
 export async function pathBetween(source: GraphSource, args: PathArgs): Promise<Envelope> {
+  if (args.to === undefined || args.limit !== undefined || args.cursor !== undefined) {
+    return reachFrom(source, args);
+  }
+  const to = args.to;
   const { state, error } = source.status();
   let payload: GraphPayload | null;
   try {
@@ -269,7 +324,7 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
   }
 
   const fromId = endpointOf(index, calls, args.from);
-  const toId = endpointOf(index, calls, args.to);
+  const toId = endpointOf(index, calls, to);
   const view = (id: string | null): PathNode | null => {
     const node = id === null ? undefined : index.nodes.get(id);
     return node === undefined ? null : nodeView(index, node);
@@ -368,6 +423,16 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
     }
   }
   return pagedEnvelope(state, result, [...stale], { truncated: false, cursor: null }, notReady);
+}
+
+/** The reach mode and step 0's argument checks (pathBetween's doc, step 0 and R1 to R6). */
+// SEAT
+function reachFrom(_source: GraphSource, _args: PathArgs): Promise<Envelope> {
+  return Promise.reject(
+    new Error(
+      `SEAT: path_between's reach mode is not implemented (${PATH_REACH_DEFAULT_LAYERS.join()}, ${String(PATH_REACH_DEFAULT_LIMIT)})`,
+    ),
+  );
 }
 
 type PayloadNode = GraphPayload['nodes'][number];
@@ -780,7 +845,8 @@ export function pathBetweenDescription(): string {
     'The shortest paths between two nodes over the layers you choose, made only of edges the graph holds. from and to are a node id (a declaration from find_symbol or file_outline, a call, an import, a parameter, a statement) or an exact SYMBOL fqn.',
     'layers (default calls): calls (a body to its call sites IN_SCOPE, CALLS to the SYMBOL, DEFINES back to the declaration), imports (a declaration DECLARES an IMPORT, IMPORTS to the SYMBOL, DEFINES back, and DECLARES up to the enclosing declaration or down to a nested one), inherits (INHERITS_FROM to the SYMBOL, DEFINES back to the base), cfg (CFG), cdg (CDG) and dfg (REACHING_DEF). With calls and a statement layer, a statement reaches its calls (HAS_CALL) and a method its parameters (HAS_PARAM), so a path enters a callee through a calls step: crossing call. A dfg step from a module-level binding into a method is crossing module-data-flow. ALIAS_OF is followed as a re-export, though the graph does not write ALIAS_OF yet (the resolver follows re-exports itself).',
     'direction backward walks every step the other way (who reaches to). max_depth counts edges (default 40, at most 200); paths asks for up to 10 shortest paths, in a fixed order.',
-    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement layers, the depth limit and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
+    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement layers, the depth limit (a node at max_depth with a step to a node not visited) and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
     'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is statement-level in Python functions with a statement tier and sparse elsewhere (TypeScript, nested functions, module and class bodies), and TypeScript has no statement layers yet (no cfg or cdg).',
+    "Without to, the reach mode answers impact: every node the walk reaches from from, by default backward (who reaches from; forward is what from reaches) over calls and imports. Each row is a node with its distance, via (the first step it came by) and certain (false when only an ambiguous call reaches it). complete is true only when the frontier is empty: the verdict is then 'every node these layers reach within max_depth', else 'a lower bound: the frontier counts what the search could not follow'. Rows are paged: limit (default 50, at most 200) and cursor. paths applies only with to, limit and cursor only without it (else invalid-arguments).",
   ].join(' ');
 }

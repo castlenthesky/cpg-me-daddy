@@ -65,8 +65,10 @@ Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c, 2a and 2b):
   `params`, never pasted into the query. Nodes come back with the ids the other tools use; an edge
   names its endpoints only when they are in the result too. Every answer says how far the graph can
   be trusted (`trust`: the not-ready, stale and error code files, counted before and after the
-  query), and is partial when any of those is above zero or the graph changed meanwhile. Rows past
-  the token budget are cut with no cursor: page with `ORDER BY` and `SKIP` / `LIMIT`.
+  query, and the graph's write counter, `write_seq` with `created_at`, read around those), and is
+  partial when any of those is above zero, any write landed meanwhile, or the graph has no counter
+  to show that none did. `columns` are the query's own, in its order, also when no row comes back.
+  Rows past the token budget are cut with no cursor: page with `ORDER BY` and `SKIP` / `LIMIT`.
 - `path_between` (the twelfth): the shortest paths from one node to another (a declaration id, an
   exact fqn, or a statement node id), over the layers you choose: `calls` (the default), `imports`,
   `inherits`, `cfg`, `cdg` and `dfg` (REACHING_DEF). Each step is an edge the graph holds, with its
@@ -76,7 +78,14 @@ Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c, 2a and 2b):
   is counted in `frontier`, and then "no path" reads "no path among the edges the graph holds". The
   statement layers are Python only, and `dfg` is statement-level in a Python function with a
   statement tier and sparse elsewhere (TypeScript, nested functions, module and class bodies): the
-  answer's `notes` say so. Works on both stores.
+  answer's `notes` say so. A node at the depth limit counts only when it could still step to a node
+  the search has not seen. Works on both stores.
+
+  Without `to`, `path_between` answers impact: every node that reaches `from` (by default backward,
+  over `calls` and `imports`; `direction: forward` asks what `from` reaches), each with its
+  `distance`, the first step it came by (`via`) and `certain` (false when only an ambiguous call
+  reaches it). `complete` is true only when the frontier is empty; otherwise the verdict says the
+  rows are a lower bound. Rows are paged with `limit` (default 50, at most 200) and `cursor`.
 
 One resource, `cpg://schema`: the graph schema (node labels, edge types, their properties, indexes
 and constraints) as JSON, readable before the store attaches.

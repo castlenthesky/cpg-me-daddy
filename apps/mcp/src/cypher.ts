@@ -36,6 +36,14 @@ const FILE_LABEL: NodeLabel = 'FILE';
  */
 const TRUST_COUNT_QUERY = `MATCH (f:${FILE_LABEL}) RETURN f.status AS status, f.language AS language, count(f) AS n, sum(coalesce(f.version, 0)) AS versions`;
 
+const META_LABEL: NodeLabel = 'META_DATA';
+/**
+ * The write counter read, first and last (sprint 90l; C-STORE INV-28, controller decision 284):
+ * META_DATA's write_seq, which every applied write statement advances inside itself, with created_at,
+ * which a GRAPH.DELETE and a fresh bootstrap renew while write_seq restarts at 0.
+ */
+export const TRUST_COUNTER_QUERY = `MATCH (m:${META_LABEL}) RETURN m.write_seq AS write_seq, m.created_at AS created_at LIMIT 1`;
+
 type CypherScalar = string | number | boolean | null;
 export type CypherParam = CypherScalar | readonly CypherScalar[];
 
@@ -52,51 +60,61 @@ export interface QueryCypherArgs {
  * 1. A source whose status().store is 'memory' answers `cypher-needs-falkor` (CYPHER_NEEDS_FALKOR)
  *    and calls nothing else: never a Cypher subset over the memory graph. Only 'memory' is refused:
  *    a store still null (the config not loaded yet) goes on to the reads, which give null.
- * 2. Three reads through source.query, in order, each awaited before the next:
- *    a. TRUST_COUNT_QUERY with TRUST_COUNT_TIMEOUT_MS and params undefined (the "before" counts);
- *    b. args.query unchanged, with args.timeout_ms ?? CYPHER_DEFAULT_TIMEOUT_MS and args.params as
+ * 2. Five reads through source.query, in order, each awaited before the next:
+ *    a. TRUST_COUNTER_QUERY with TRUST_COUNT_TIMEOUT_MS and params undefined (the counter before);
+ *    b. TRUST_COUNT_QUERY with TRUST_COUNT_TIMEOUT_MS and params undefined (the "before" counts);
+ *    c. args.query unchanged, with args.timeout_ms ?? CYPHER_DEFAULT_TIMEOUT_MS and args.params as
  *       given (undefined when absent): never rewritten, never interpolated;
- *    c. TRUST_COUNT_QUERY again (the "after" counts).
- *    source.status().generation is read just before (a) and just after (c).
+ *    d. TRUST_COUNT_QUERY again (the "after" counts);
+ *    e. TRUST_COUNTER_QUERY again (the counter after).
+ *    source.status().generation is read just before (a) and just after (e).
  *    Any of them giving null (no session) answers graphUnavailable(state, the first status' error)
- *    at once, with no further read. The query (b) rejecting answers an error envelope at once:
+ *    at once, with no further read. The query (c) rejecting answers an error envelope at once:
  *    code `query-timeout` for an engine-timeout EngineError (engineFailureOf), `query-rejected` for
  *    engine-rejected (FalkorDB or its driver refused the query: a write, a syntax error, a value it
  *    cannot take), `read-failed` for anything else; message the error's message (String() of a
  *    non-Error), verbatim. A count read (a or c) rejecting fails the answer too, never rows without
  *    trust, and never in the query's name: always `read-failed`, message "the FILE count read before
- *    the query failed: " (a) or "the FILE count read after the query failed: " (c) and the error's
- *    message as above.
+ *    the query failed: " (b) or "the FILE count read after the query failed: " (d) and the error's
+ *    message as above. A counter read (a or e) rejecting is `read-failed`, "the write counter read
+ *    before the query failed: " (a) or "the write counter read after the query failed: " (e) and the
+ *    error's message.
  * 3. The counts of one count read, summed over its rows: each row's status and language are its
  *    `status` and `language` when strings, else null; its `n` must be a non-negative integer and its
  *    `versions` a finite number (else the answer is `read-failed`, "the FILE count read gave a row without a count", as soon as that
  *    read answers, with no further read). code_files_not_ready
  *    sums n over rows with fileNotReady(status, language) (graph-index.ts: error, stale and indexing
  *    files, and unparsed ones); stale_files over status 'stale'; error_files over status 'error'.
- * 4. The query changed under us when the two count reads' rows differ, compared as multisets of
- *    (status, language, n, versions) after step 3's normalising (their order never counts), or the
- *    generation moved. So a file added, removed or rewritten, or two files trading statuses, is seen
- *    even when the three sums stay equal. Not seen: a change that keeps every row's count and
- *    version sum (the resolver's edges between files are written without a FILE version bump). On
- *    falkor the generation is set once when the session opens: an outside cpg index or cpg watch
- *    is seen through the FILE rows alone. `trust` is { state, generation (the later read), counted:
- *    'changed-during-query' when it changed, else 'before-and-after', code_files_not_ready,
- *    stale_files, error_files (the after counts) }.
+ * 4. A counter reading is valid when its first row's write_seq is a non-negative integer and its
+ *    created_at a string; else (no row: a graph no bootstrap made; or another value) it is not.
+ *    The query changed under us when the generation moved, or the two count reads' rows differ,
+ *    compared as multisets of (status, language, n, versions) after step 3's normalising (their
+ *    order never counts), or both counter readings are valid and differ in write_seq or in
+ *    created_at (C-STORE INV-28: every applied write statement advances write_seq, the resolver's
+ *    edges between files included; an outside GRAPH.DELETE and a fresh bootstrap restart it with a
+ *    new created_at). The counter may move with no change (a MERGE of identical rows), so it may
+ *    over-report, never miss. `trust` is { state, generation (the later read), counted, write_seq:
+ *    { before, after } (each a valid reading's write_seq, else null), created_at (the after
+ *    reading's when valid, else null), code_files_not_ready, stale_files, error_files (the after
+ *    counts) }; counted is 'changed-during-query' when it changed, else 'before-and-after' when both
+ *    counter readings are valid, else 'no-write-counter' (INV-28: a reading with either value
+ *    missing proves nothing unchanged).
  * 5. Rows: QueryResult's rows, each turned into an array in `columns` order (a key a row lacks is
  *    null), each value by renderValue with the node ids of the WHOLE result (every row, nested
  *    values included: one RO_QUERY is one snapshot). Rows are taken in order while the tokensOf sum
  *    of the rendered rows taken stays at or under DEFAULT_BUDGET_TOKENS; the first row over is not
  *    taken, and nothing after it, even a first row alone over the budget. No cursor: a re-run is not
  *    the same answer; ORDER BY with SKIP and LIMIT pages.
- *    columns are QueryResult.columns as readQuery gives them: the driver hands rows as objects, so an
- *    alias that reads as an array index (`1`) comes before the others, and a query with no rows has
- *    no columns.
+ *    columns are QueryResult.columns as readQuery gives them: the reply's header names in the
+ *    server's order (Timed.columns, sprint 89e), so an alias that reads as an array index keeps its
+ *    place and a query with no rows still names its columns.
  * 6. result { columns, rows (the taken ones), row_count (QueryResult.rowCount: the rows FalkorDB returned; a
  *    RESULTSET_SIZE set on the server cuts before us, unseen), returned
  *    (rows.length), elapsed_ms (QueryResult.elapsedMs), trust } in pagedEnvelope(state, result, [],
  *    { truncated: returned < row_count, cursor: null }, code_files_not_ready after), then partial
- *    forced true when counted is 'changed-during-query'. So partial is true when the state is not
- *    ready, any code FILE is not ready (stale and error ones included), or the graph changed.
+ *    forced true when counted is not 'before-and-after'. So partial is true when the state is not
+ *    ready, any code FILE is not ready (stale and error ones included), the graph changed, or the
+ *    write counter could not show that it did not.
  *
  * renderValue (deterministic JSON for one reply; every object's keys in the order written here), by
  * the first rule that applies:
@@ -492,10 +510,10 @@ export function queryCypherDescription(): string {
   return [
     'Run one read-only Cypher query on the FalkorDB graph and get its columns and rows. It needs the falkor store (consumers.store: falkor); with the memory store it refuses with how to configure falkor. FalkorDB refuses any write (GRAPH.RO_QUERY): CREATE, MERGE, SET and DELETE come back as query-rejected, as does anything else FalkorDB or its driver refuses (a syntax error, say), and a query past timeout_ms (default 5000, at most 30000) as query-timeout, each with the message as given.',
     `Node labels: ${labels}. Edge types: ${edges}. The cpg://schema resource lists every property, index and edge endpoint.`,
-    "A node is { kind: 'node', id, labels, properties }, id the CPG id the other tools use. An edge is { kind: 'edge', type, from, to, falkor_internal_from, falkor_internal_to, properties }: from and to are CPG ids when that endpoint node is also in the result; otherwise they are null and falkor_internal_from or falkor_internal_to holds FalkorDB's internal id, which is not stable (FalkorDB reuses it after a delete). Return the endpoints too (RETURN a, r, b) to get their ids. A path is { kind: 'path', nodes, edges }. Name columns with aliases that start with a letter: an alias that reads as a number (`1`) comes back first.",
+    "A node is { kind: 'node', id, labels, properties }, id the CPG id the other tools use. An edge is { kind: 'edge', type, from, to, falkor_internal_from, falkor_internal_to, properties }: from and to are CPG ids when that endpoint node is also in the result; otherwise they are null and falkor_internal_from or falkor_internal_to holds FalkorDB's internal id, which is not stable (FalkorDB reuses it after a delete). Return the endpoints too (RETURN a, r, b) to get their ids. A path is { kind: 'path', nodes, edges }. columns are the reply's header names in the query's order, also when no row comes back.",
     'Pass values as params ($name), each a string, number, boolean, null or a list of those; never paste them into the query. A whole number (2.0 included) arrives as an integer.',
     'Rows past the token budget are cut: truncated is true and there is no cursor; page with ORDER BY plus SKIP and LIMIT.',
-    "Every CPG node carries its own status property (a stale node is marked there). Every answer has trust: the state, the generation, and the counts of not-ready, stale and error code files, from FILE counts read before and after the query. partial is true when the graph is not ready, any of those counts is above zero, or the graph changed during the query (trust.counted says changed-during-query when a file was added, removed, rewritten or changed status; the resolver's edges between files are not counted).",
+    "Every CPG node carries its own status property (a stale node is marked there). Every answer has trust: the state, the generation, the graph's write counter before and after (write_seq, with created_at), and the counts of not-ready, stale and error code files, from FILE counts read before and after the query. partial is true when the graph is not ready, any of those counts is above zero, or the graph changed during the query: trust.counted says changed-during-query when any write was applied meanwhile (the counter moved, created_at changed, or a FILE was added, removed, rewritten or changed status; the counter may move with no change, never miss one), and no-write-counter when the graph holds no counter to show it did not.",
     'Edges carry a status: filter on status "resolved" for what the resolver answered, as the examples do. The importers and callers_of tools also read import sites with no edge, and list what they cannot attribute.',
     'Examples:',
     ...QUERY_CYPHER_EXAMPLES.map((e) => `${e.what}: ${e.query}`),

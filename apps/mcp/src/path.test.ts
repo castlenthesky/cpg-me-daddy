@@ -6,7 +6,7 @@ import type { GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
-import { PATH_MAX_VISITED, PATH_NOTES, PATH_VERDICTS, pathBetween } from './path';
+import { PATH_INVALID, PATH_MAX_VISITED, PATH_NOTES, PATH_VERDICTS, pathBetween } from './path';
 import type { PathArgs } from './path';
 
 const SEE =
@@ -1368,5 +1368,643 @@ describe('path_between: sabotage follow-ups', () => {
       { id: 's:len', label: 'SYMBOL' },
     ]);
     expect(r).toMatchObject({ found: true, length: 8 });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Sprint 90l: the reach mode (impact_of_change; controller decisions 283, 293) and R1's
+// depth-limit rule in both modes. Expected values are traced by hand through STEP_TABLE and the
+// breadth-first order of path.ts's doc (steps 0 to 5 and R1 to R6), never from running code.
+// ---------------------------------------------------------------------------------------------
+
+const reach = (p: GraphPayload, args: PathArgs): Promise<Envelope> =>
+  pathBetween(
+    sourceOf(() => Promise.resolve(p)),
+    args,
+  );
+const row = (
+  n: ReturnType<typeof node>,
+  distance: number,
+  via: StepView,
+  certain = true,
+): Record<string, unknown> => ({ ...n, distance, via, certain });
+function rowsOf(envelope: Envelope): Record<string, unknown>[] {
+  const rows = resultOf(envelope)['rows'];
+  if (!Array.isArray(rows) || !rows.every(isRecord)) throw new Error('rows is not a row list');
+  return rows;
+}
+const rowIds = (envelope: Envelope): unknown[] => rowsOf(envelope).map((r) => r['id']);
+
+// Who reaches leaf, backward over calls: leaf's SYMBOL, the call c:2 to it, helper that holds
+// c:2, helper's SYMBOL, c:1, main, main's SYMBOL. Nothing calls main.
+const LEAF_CALLERS = [
+  row(
+    node('s:leaf', 'SYMBOL', null, null, null, null),
+    1,
+    step('DEFINES', 'm:leaf', 's:leaf', true),
+  ),
+  row(
+    node('c:2', 'CALL', null, 'm:helper', '3:4-3:10'),
+    2,
+    step('CALLS', 'c:2', 's:leaf', false, CALLS_STEP),
+  ),
+  row(
+    node('m:helper', 'METHOD', 'helper', 'm:helper', '6:0-9:0'),
+    3,
+    step('IN_SCOPE', 'c:2', 'm:helper', true),
+  ),
+  row(
+    node('s:helper', 'SYMBOL', null, null, null, null),
+    4,
+    step('DEFINES', 'm:helper', 's:helper', true),
+  ),
+  row(
+    node('c:1', 'CALL', null, 'm:main', '3:4-3:10'),
+    5,
+    step('CALLS', 'c:1', 's:helper', false, CALLS_STEP),
+  ),
+  row(
+    node('m:main', 'METHOD', 'main', 'm:main', '1:0-5:0'),
+    6,
+    step('IN_SCOPE', 'c:1', 'm:main', true),
+  ),
+  row(
+    node('s:main', 'SYMBOL', null, null, null, null),
+    7,
+    step('DEFINES', 'm:main', 's:main', true),
+  ),
+];
+
+describe('path_between reach mode (sprint 90l): the answer', () => {
+  it('who reaches leaf over calls: every node by distance, each with via and certain, complete', async () => {
+    expect(await reach(CHAIN, { from: 'm:leaf', layers: ['calls'] })).toStrictEqual({
+      status: 'ready',
+      partial: false,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: {
+        mode: 'reach',
+        from: node('m:leaf', 'METHOD', 'leaf', 'm:leaf', '10:0-12:0'),
+        layers: ['calls'],
+        direction: 'backward',
+        max_depth: 40,
+        complete: true,
+        verdict: PATH_VERDICTS.reachComplete,
+        total: 7,
+        offset: 0,
+        rows: LEAF_CALLERS,
+        frontier: { total: 0, kinds: [] },
+        searched: { visited: 8, depth: 7, cut: 'none' },
+        notes: [PATH_NOTES.reach],
+      },
+    });
+  });
+
+  it('the defaults: backward over calls and imports (no DECLARES or IMPORTS here, so the same rows)', async () => {
+    const envelope = await reach(CHAIN, { from: 'm:leaf' });
+    expect(resultOf(envelope)).toMatchObject({
+      mode: 'reach',
+      layers: ['calls', 'imports'],
+      direction: 'backward',
+      max_depth: 40,
+      complete: true,
+      total: 7,
+    });
+    // DEFINES is in both layers: its layer is the first admitted row's, calls.
+    expect(rowsOf(envelope)).toStrictEqual(LEAF_CALLERS);
+  });
+
+  it('forward: what main reaches, down the call chain', async () => {
+    const envelope = await reach(CHAIN, {
+      from: 'm:main',
+      layers: ['calls'],
+      direction: 'forward',
+    });
+    expect(rowIds(envelope)).toStrictEqual([
+      'c:1',
+      's:helper',
+      'm:helper',
+      'c:2',
+      's:leaf',
+      'm:leaf',
+    ]);
+    expect(rowsOf(envelope)[0]).toStrictEqual(
+      row(
+        node('c:1', 'CALL', null, 'm:main', '3:4-3:10'),
+        1,
+        step('IN_SCOPE', 'c:1', 'm:main', false),
+      ),
+    );
+    expect(resultOf(envelope)).toMatchObject({
+      direction: 'forward',
+      complete: true,
+      searched: { visited: 7, depth: 6, cut: 'none' },
+    });
+  });
+
+  it('an fqn from names its declaration (decision 292), as path mode does', async () => {
+    const envelope = await reach(CHAIN, { from: 'a.leaf', layers: ['calls'] });
+    expect(resultOf(envelope)['from']).toStrictEqual(
+      node('m:leaf', 'METHOD', 'leaf', 'm:leaf', '10:0-12:0'),
+    );
+    expect(rowIds(envelope)).toStrictEqual(LEAF_CALLERS.map((r) => r['id']));
+  });
+
+  it('a from that names nothing: noFrom, never complete, nothing searched', async () => {
+    expect(resultOf(await reach(CHAIN, { from: 'nope' }))).toStrictEqual({
+      mode: 'reach',
+      from: null,
+      layers: ['calls', 'imports'],
+      direction: 'backward',
+      max_depth: 40,
+      complete: false,
+      verdict: PATH_VERDICTS.noFrom,
+      total: 0,
+      offset: 0,
+      rows: [],
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 0, depth: 0, cut: 'none' },
+      notes: [PATH_NOTES.reach],
+    });
+  });
+
+  it('step 7 notes come before the reach note', async () => {
+    const envelope = await reach(CHAIN, { from: 'm:leaf', layers: ['calls', 'dfg'] });
+    expect(resultOf(envelope)['notes']).toStrictEqual([
+      PATH_NOTES.dfg,
+      PATH_NOTES.noReturn,
+      PATH_NOTES.reach,
+    ]);
+  });
+
+  it('within a depth, rows keep visit order (by the next node id, not payload order); via is the first step', async () => {
+    // helper is called by c:9 and c:3, both in main: c:9's edges come first in the payload.
+    const p = payload(
+      [...CHAIN_NODES, call('c:9'), call('c:3')],
+      [
+        e('c:9', 'IN_SCOPE', 'm:main'),
+        e('c:9', 'CALLS', 's:helper', resolved),
+        ...CHAIN_EDGES,
+        e('c:3', 'IN_SCOPE', 'm:main'),
+        e('c:3', 'CALLS', 's:helper', resolved),
+      ],
+    );
+    const envelope = await reach(p, { from: 'm:helper', layers: ['calls'] });
+    expect(rowIds(envelope)).toStrictEqual(['s:helper', 'c:1', 'c:3', 'c:9', 'm:main', 's:main']);
+    // main is first visited from c:1, the first call expanded at depth 2.
+    expect(rowsOf(envelope)[4]).toStrictEqual(
+      row(
+        node('m:main', 'METHOD', 'main', 'm:main', '1:0-5:0'),
+        3,
+        step('IN_SCOPE', 'c:1', 'm:main', true),
+      ),
+    );
+  });
+});
+
+describe('path_between reach mode (sprint 90l): certain', () => {
+  // helper is called by c:amb in main (ambiguous: helper or alt) and by c:m in mid (resolved); mid
+  // is called by c:1 in main. So main is reached first through the ambiguous call (distance 3) and
+  // also, at distance 6, through resolved calls only.
+  const NODES: Node[] = [
+    fileNode('a.py'),
+    decl('m:main', 'METHOD', 'main', 'a.py', '1:0-5:0'),
+    decl('m:mid', 'METHOD', 'mid', 'a.py', '13:0-15:0'),
+    decl('m:helper', 'METHOD', 'helper', 'a.py', '6:0-9:0'),
+    decl('m:alt', 'METHOD', 'alt', 'a.py', '16:0-18:0'),
+    sym('s:main', 'a.main'),
+    sym('s:mid', 'a.mid'),
+    sym('s:helper', 'a.helper'),
+    sym('s:alt', 'a.alt'),
+    call('c:1'),
+    call('c:amb'),
+    call('c:m'),
+  ];
+  const AMBIGUOUS = { status: 'ambiguous' };
+  const EDGES: Edge[] = [
+    e('m:main', 'DEFINES', 's:main'),
+    e('m:mid', 'DEFINES', 's:mid'),
+    e('m:helper', 'DEFINES', 's:helper'),
+    e('m:alt', 'DEFINES', 's:alt'),
+    e('c:1', 'IN_SCOPE', 'm:main'),
+    e('c:1', 'CALLS', 's:mid', resolved),
+    e('c:amb', 'IN_SCOPE', 'm:main'),
+    e('c:amb', 'CALLS', 's:helper', AMBIGUOUS),
+    e('c:amb', 'CALLS', 's:alt', AMBIGUOUS),
+    e('c:m', 'IN_SCOPE', 'm:mid'),
+    e('c:m', 'CALLS', 's:helper', resolved),
+  ];
+  const P = payload(NODES, EDGES);
+
+  it('a node reached only through an ambiguous call is not certain; one a longer resolved route reaches is', async () => {
+    const envelope = await reach(P, { from: 'm:helper', layers: ['calls'] });
+    expect(rowsOf(envelope)).toStrictEqual([
+      row(
+        node('s:helper', 'SYMBOL', null, null, null, null),
+        1,
+        step('DEFINES', 'm:helper', 's:helper', true),
+      ),
+      row(
+        node('c:amb', 'CALL', null, 'm:main', '3:4-3:10'),
+        2,
+        step('CALLS', 'c:amb', 's:helper', false, {
+          status: 'ambiguous',
+          alternatives: 2,
+          crossing: 'call',
+        }),
+        false,
+      ),
+      row(
+        node('c:m', 'CALL', null, 'm:mid', '3:4-3:10'),
+        2,
+        step('CALLS', 'c:m', 's:helper', false, CALLS_STEP),
+      ),
+      row(
+        node('m:main', 'METHOD', 'main', 'm:main', '1:0-5:0'),
+        3,
+        step('IN_SCOPE', 'c:amb', 'm:main', true),
+      ),
+      row(
+        node('m:mid', 'METHOD', 'mid', 'm:mid', '13:0-15:0'),
+        3,
+        step('IN_SCOPE', 'c:m', 'm:mid', true),
+      ),
+      row(
+        node('s:main', 'SYMBOL', null, null, null, null),
+        4,
+        step('DEFINES', 'm:main', 's:main', true),
+      ),
+      row(
+        node('s:mid', 'SYMBOL', null, null, null, null),
+        4,
+        step('DEFINES', 'm:mid', 's:mid', true),
+      ),
+      row(
+        node('c:1', 'CALL', null, 'm:main', '3:4-3:10'),
+        5,
+        step('CALLS', 'c:1', 's:mid', false, CALLS_STEP),
+      ),
+    ]);
+    expect(resultOf(envelope)).toMatchObject({ complete: true, total: 8 });
+  });
+
+  it('certain looks only within max_depth: at 5 the resolved route to main (6 steps) is too long', async () => {
+    const envelope = await reach(P, { from: 'm:helper', layers: ['calls'], max_depth: 5 });
+    const main = rowsOf(envelope).find((r) => r['id'] === 'm:main');
+    expect(main).toMatchObject({ distance: 3, certain: false });
+    expect(rowsOf(envelope).find((r) => r['id'] === 'm:mid')).toMatchObject({ certain: true });
+  });
+
+  it('with no ambiguous step anywhere, every row is certain', async () => {
+    const envelope = await reach(CHAIN, { from: 'm:leaf', layers: ['calls'] });
+    expect(rowsOf(envelope).map((r) => r['certain'])).toStrictEqual(
+      Array.from({ length: 7 }, () => true),
+    );
+  });
+});
+
+describe('path_between reach mode (sprint 90l): completeness and the frontier', () => {
+  it('a lower bound is never complete: a call to a symbol no declaration defines', async () => {
+    const p = payload(
+      [...CHAIN_NODES, call('c:ext'), sym('s:ext', 'lib.ext')],
+      [
+        ...CHAIN_EDGES,
+        e('c:ext', 'IN_SCOPE', 'm:main'),
+        e('c:ext', 'CALLS', 's:ext', { status: 'external' }),
+      ],
+    );
+    const envelope = await reach(p, { from: 'm:main', layers: ['calls'], direction: 'forward' });
+    expect(resultOf(envelope)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachLowerBound,
+      frontier: {
+        total: 1,
+        kinds: [{ kind: 'symbol-no-declaration', count: 1, sample: ['s:ext'] }],
+      },
+    });
+    expect(JSON.stringify(envelope)).not.toContain('unreachable');
+  });
+
+  it('a max_depth node keeps its other kinds: a call with no edge is call-no-edge, not depth-limit', async () => {
+    const p = payload(
+      [...CHAIN_NODES, call('c:none')],
+      [...CHAIN_EDGES, e('c:none', 'IN_SCOPE', 'm:main')],
+    );
+    const envelope = await reach(p, {
+      from: 'm:main',
+      layers: ['calls'],
+      direction: 'forward',
+      max_depth: 1,
+    });
+    expect(rowIds(envelope)).toStrictEqual(['c:1', 'c:none']);
+    expect(resultOf(envelope)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachLowerBound,
+      frontier: {
+        total: 2,
+        kinds: [
+          { kind: 'call-no-edge', count: 1, sample: ['c:none'] },
+          { kind: 'depth-limit', count: 1, sample: ['c:1'] },
+        ],
+      },
+      searched: { visited: 3, depth: 1, cut: 'depth' },
+    });
+  });
+
+  it('rows are the nodes visited before the budget cut, and the answer is a lower bound', async () => {
+    // A star: PATH_MAX_VISITED calls into helper; backward from helper, the budget stops the search.
+    const calls = Array.from(
+      { length: PATH_MAX_VISITED },
+      (_, i) => `c:${String(i).padStart(6, '0')}`,
+    );
+    const p = payload(
+      [...CHAIN_NODES, ...calls.map((id) => call(id))],
+      [...CHAIN_EDGES, ...calls.map((id) => e(id, 'CALLS', 's:helper', resolved))],
+    );
+    const envelope = await reach(p, { from: 'm:helper', layers: ['calls'], limit: 1 });
+    expect(resultOf(envelope)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachLowerBound,
+      total: PATH_MAX_VISITED - 1,
+      searched: { visited: PATH_MAX_VISITED, cut: 'budget' },
+    });
+  });
+});
+
+describe('R1, decision 293: depth-limit only for a step to a node not visited (both modes)', () => {
+  // mod:x declares f and g (imports: DECLARES down from a module, and up from a declaration).
+  const DECL_NODES: Node[] = [
+    fileNode('a.py'),
+    decl('mod:x', 'MODULE', 'x', 'a.py', '1:0-30:0'),
+    decl('m:f', 'METHOD', 'f', 'a.py', '1:0-2:0'),
+    decl('m:g', 'METHOD', 'g', 'a.py', '3:0-4:0'),
+  ];
+  const DECL = payload(DECL_NODES, [e('mod:x', 'DECLARES', 'm:f'), e('mod:x', 'DECLARES', 'm:g')]);
+  const IMPORTS_STEP = { layer: 'imports' };
+
+  it('imports reach (DECLARES up and down): g at max_depth steps only back to x, so complete', async () => {
+    const envelope = await reach(DECL, {
+      from: 'm:f',
+      layers: ['imports'],
+      direction: 'forward',
+      max_depth: 2,
+    });
+    expect(resultOf(envelope)).toMatchObject({
+      complete: true,
+      verdict: PATH_VERDICTS.reachComplete,
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 3, depth: 2, cut: 'none' },
+      rows: [
+        row(
+          node('mod:x', 'MODULE', 'x', null, '1:0-30:0'),
+          1,
+          step('DECLARES', 'mod:x', 'm:f', false, IMPORTS_STEP),
+        ),
+        row(
+          node('m:g', 'METHOD', 'g', 'm:g', '3:0-4:0'),
+          2,
+          step('DECLARES', 'mod:x', 'm:g', true, IMPORTS_STEP),
+        ),
+      ],
+    });
+  });
+
+  it('imports reach one shorter: x at max_depth has a step to g, not visited: depth-limit, a lower bound', async () => {
+    const envelope = await reach(DECL, {
+      from: 'm:f',
+      layers: ['imports'],
+      direction: 'forward',
+      max_depth: 1,
+    });
+    expect(resultOf(envelope)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachLowerBound,
+      frontier: { total: 1, kinds: [{ kind: 'depth-limit', count: 1, sample: ['mod:x'] }] },
+      searched: { visited: 2, depth: 1, cut: 'depth' },
+    });
+  });
+
+  // main calls mid (c:1) and helper (c:h); mid calls helper (c:m). Backward from helper over calls:
+  // s:helper 1; c:h, c:m 2; main, mid 3; s:main, s:mid 4; c:1 5, whose only step is back to main.
+  const CALLERS_NODES: Node[] = [
+    fileNode('a.py'),
+    decl('m:main', 'METHOD', 'main', 'a.py', '1:0-5:0'),
+    decl('m:mid', 'METHOD', 'mid', 'a.py', '13:0-15:0'),
+    decl('m:helper', 'METHOD', 'helper', 'a.py', '6:0-9:0'),
+    decl('m:iso', 'METHOD', 'iso', 'a.py', '20:0-21:0'),
+    sym('s:main', 'a.main'),
+    sym('s:mid', 'a.mid'),
+    sym('s:helper', 'a.helper'),
+    call('c:1'),
+    call('c:h'),
+    call('c:m'),
+  ];
+  const CALLERS = payload(CALLERS_NODES, [
+    e('m:main', 'DEFINES', 's:main'),
+    e('m:mid', 'DEFINES', 's:mid'),
+    e('m:helper', 'DEFINES', 's:helper'),
+    e('c:1', 'IN_SCOPE', 'm:main'),
+    e('c:1', 'CALLS', 's:mid', resolved),
+    e('c:h', 'IN_SCOPE', 'm:main'),
+    e('c:h', 'CALLS', 's:helper', resolved),
+    e('c:m', 'IN_SCOPE', 'm:mid'),
+    e('c:m', 'CALLS', 's:helper', resolved),
+  ]);
+
+  it('reach: c:1 at max_depth 5 steps only to main, visited: complete', async () => {
+    const envelope = await reach(CALLERS, { from: 'm:helper', layers: ['calls'], max_depth: 5 });
+    expect(rowIds(envelope)).toStrictEqual([
+      's:helper',
+      'c:h',
+      'c:m',
+      'm:main',
+      'm:mid',
+      's:main',
+      's:mid',
+      'c:1',
+    ]);
+    expect(resultOf(envelope)).toMatchObject({
+      complete: true,
+      verdict: PATH_VERDICTS.reachComplete,
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 9, depth: 5, cut: 'none' },
+    });
+  });
+
+  it('reach: at max_depth 4, s:mid has a step to c:1, not visited: depth-limit (s:main has no step)', async () => {
+    const envelope = await reach(CALLERS, { from: 'm:helper', layers: ['calls'], max_depth: 4 });
+    expect(resultOf(envelope)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachLowerBound,
+      frontier: { total: 1, kinds: [{ kind: 'depth-limit', count: 1, sample: ['s:mid'] }] },
+      searched: { visited: 8, depth: 4, cut: 'depth' },
+    });
+  });
+
+  it('path mode: the same search toward iso; at max_depth 5 no depth-limit, the complete verdict', async () => {
+    const envelope = await ask(CALLERS, {
+      from: 'm:helper',
+      to: 'm:iso',
+      direction: 'backward',
+      max_depth: 5,
+    });
+    expect(resultOf(envelope)).toMatchObject({
+      found: false,
+      verdict: PATH_VERDICTS.complete,
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 9, depth: 5, cut: 'none' },
+    });
+  });
+
+  it('path mode: at max_depth 4, s:mid is depth-limit and the verdict names the frontier', async () => {
+    const envelope = await ask(CALLERS, {
+      from: 'm:helper',
+      to: 'm:iso',
+      direction: 'backward',
+      max_depth: 4,
+    });
+    expect(resultOf(envelope)).toMatchObject({
+      found: false,
+      verdict: PATH_VERDICTS.frontier,
+      frontier: { total: 1, kinds: [{ kind: 'depth-limit', count: 1, sample: ['s:mid'] }] },
+      searched: { visited: 8, depth: 4, cut: 'depth' },
+    });
+  });
+
+  it('path mode, imports: g at max_depth steps only back to x: no depth-limit', async () => {
+    const p = payload(
+      [...DECL_NODES, decl('m:iso', 'METHOD', 'iso', 'a.py', '20:0-21:0')],
+      DECL.edges,
+    );
+    const envelope = await ask(p, { from: 'm:f', to: 'm:iso', layers: ['imports'], max_depth: 2 });
+    expect(resultOf(envelope)).toMatchObject({
+      verdict: PATH_VERDICTS.complete,
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 3, depth: 2, cut: 'none' },
+    });
+  });
+});
+
+describe('path_between reach mode (sprint 90l): pages, cursors, stale rows and refused arguments', () => {
+  it('pages by limit: the cursor carries on where the page ended, and the last page has none', async () => {
+    const first = await reach(CHAIN, { from: 'm:leaf', layers: ['calls'], limit: 3 });
+    expect(rowIds(first)).toStrictEqual(['s:leaf', 'c:2', 'm:helper']);
+    expect(first).toMatchObject({ truncated: true });
+    expect(resultOf(first)).toMatchObject({ total: 7, offset: 0 });
+    const cursor = first.cursor;
+    if (typeof cursor !== 'string') throw new Error('no cursor');
+    const second = await reach(CHAIN, { from: 'm:leaf', layers: ['calls'], limit: 3, cursor });
+    expect(rowIds(second)).toStrictEqual(['s:helper', 'c:1', 'm:main']);
+    expect(resultOf(second)).toMatchObject({ total: 7, offset: 3 });
+    const next = second.cursor;
+    if (typeof next !== 'string') throw new Error('no second cursor');
+    const last = await reach(CHAIN, { from: 'm:leaf', layers: ['calls'], limit: 3, cursor: next });
+    expect(rowIds(last)).toStrictEqual(['s:main']);
+    expect(last).toMatchObject({ truncated: false, cursor: null });
+    // The frontier, searched and the verdict are the whole answer's on every page.
+    expect(resultOf(last)).toMatchObject({ complete: true, offset: 6, searched: { visited: 8 } });
+  });
+
+  it('the default limit is 50: 60 callers give 50 rows and a cursor', async () => {
+    const calls = Array.from({ length: 59 }, (_, i) => `c:x${String(i).padStart(2, '0')}`);
+    const p = payload(
+      [...CHAIN_NODES, ...calls.map((id) => call(id))],
+      [...CHAIN_EDGES, ...calls.map((id) => e(id, 'CALLS', 's:leaf', resolved))],
+    );
+    // Backward from s:leaf's declaration: s:leaf, then c:2 and the 59 calls, then helper and on.
+    const envelope = await reach(p, { from: 'm:leaf', layers: ['calls'] });
+    expect(rowsOf(envelope)).toHaveLength(50);
+    expect(resultOf(envelope)).toMatchObject({ total: 66 });
+    expect(envelope.truncated).toBe(true);
+  });
+
+  it('a cursor from other arguments (layers, direction or max_depth) is cursor-invalid', async () => {
+    const first = await reach(CHAIN, { from: 'm:leaf', layers: ['calls'], limit: 2 });
+    const cursor = first.cursor ?? '';
+    for (const other of [
+      { layers: ['calls', 'imports'] as const },
+      { layers: ['calls'] as const, direction: 'forward' as const },
+      { layers: ['calls'] as const, max_depth: 39 },
+      { layers: ['calls'] as const, from: 'm:helper' },
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- one case after another
+      const envelope = await reach(CHAIN, { from: 'm:leaf', limit: 2, cursor, ...other });
+      expect(envelope).toMatchObject({ result: null, error: { code: 'cursor-invalid' } });
+    }
+  });
+
+  it('a cursor over rows that changed is cursor-stale', async () => {
+    const first = await reach(CHAIN, { from: 'm:leaf', layers: ['calls'], limit: 2 });
+    const p = payload(
+      [...CHAIN_NODES, call('c:new')],
+      [...CHAIN_EDGES, e('c:new', 'CALLS', 's:leaf', resolved)],
+    );
+    const envelope = await reach(p, {
+      from: 'm:leaf',
+      layers: ['calls'],
+      limit: 2,
+      cursor: first.cursor ?? '',
+    });
+    expect(envelope).toMatchObject({ result: null, error: { code: 'cursor-stale' } });
+  });
+
+  it("stale_nodes are the page's stale rows only, in row order", async () => {
+    const nodes = CHAIN_NODES.map((n) =>
+      n.id === 'm:helper' || n.id === 'm:main' ? { ...n, data: { ...n.data, status: 'stale' } } : n,
+    );
+    const p = payload(nodes, CHAIN_EDGES);
+    const first = await reach(p, { from: 'm:leaf', layers: ['calls'], limit: 2 });
+    expect(first.stale_nodes).toStrictEqual([]);
+    const all = await reach(p, { from: 'm:leaf', layers: ['calls'] });
+    expect(all).toMatchObject({ partial: true, stale_nodes: ['m:helper', 'm:main'] });
+  });
+
+  it.each([
+    ['paths without to', { from: 'm:leaf', paths: 2 }, PATH_INVALID.pathsInReach],
+    ['limit with to', { from: 'm:leaf', to: 'm:main', limit: 5 }, PATH_INVALID.pagingInPath],
+    ['cursor with to', { from: 'm:leaf', to: 'm:main', cursor: 'x' }, PATH_INVALID.pagingInPath],
+  ] as const)(
+    '%s: invalid-arguments under the status, and nothing is read',
+    async (_w, args, message) => {
+      let reads = 0;
+      const s = sourceOf(
+        () => {
+          reads += 1;
+          return Promise.resolve(CHAIN);
+        },
+        { state: 'indexing' },
+      );
+      expect(await pathBetween(s, args)).toStrictEqual({
+        status: 'indexing',
+        partial: true,
+        stale_nodes: [],
+        truncated: false,
+        cursor: null,
+        result: null,
+        error: { code: 'invalid-arguments', message },
+      });
+      expect(reads).toBe(0);
+    },
+  );
+
+  it('a rejected read and a null read answer as path mode does', async () => {
+    expect(
+      await pathBetween(
+        sourceOf(() => Promise.reject(new Error('boom'))),
+        { from: 'a' },
+      ),
+    ).toMatchObject({
+      error: { code: 'read-failed', message: 'boom' },
+    });
+    expect(
+      await pathBetween(
+        sourceOf(() => Promise.resolve(null), { state: 'starting' }),
+        { from: 'a' },
+      ),
+    ).toMatchObject({
+      status: 'starting',
+      error: { code: 'graph-unavailable', message: 'no graph is open yet (state starting)' },
+    });
   });
 });

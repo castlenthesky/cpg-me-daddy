@@ -1720,3 +1720,57 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
     SPAWNED_MS,
   );
 });
+
+// Sprint 90l (impact_of_change, controller decisions 283, 293): path_between with no to, in the
+// built server over a real two-file index. Who reaches helper: main's call in a.py, run's call in
+// b.py (through b's import of a.helper), and b's import itself. Distances follow the step table:
+// helper DEFINES its SYMBOL (1), a CALLS or IMPORTS edge into it (2), the CALL's method (3).
+describe('cpg-mcp: path_between reach mode (sprint 90l)', () => {
+  const A = 'def helper(x):\n    return x + 1\n\n\ndef main():\n    return helper(2)\n';
+  const B = 'from a import helper\n\n\ndef run():\n    return helper(1)\n';
+
+  it(
+    'who reaches helper: both callers at distance 3, certain, the import at 2, and complete',
+    async () => {
+      const ws = await workspace({ 'a.py': A, 'b.py': B });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const helper = await idOf(client, 'helper', 'a.py');
+      const main = await idOf(client, 'main', 'a.py');
+      const run = await idOf(client, 'run', 'b.py');
+      const env = await call(client, 'path_between', { from: helper.id });
+      expect(env).toMatchObject({
+        status: 'ready',
+        partial: false,
+        truncated: false,
+        cursor: null,
+      });
+      const result = resultIn(env);
+      expect(result).toMatchObject({
+        mode: 'reach',
+        layers: ['calls', 'imports'],
+        direction: 'backward',
+        complete: true,
+        verdict: 'every node these layers reach within max_depth',
+        frontier: { total: 0, kinds: [] },
+      });
+      const rows = Array.isArray(result['rows']) ? result['rows'].filter(isRecord) : [];
+      const byId = (id: string) => rows.find((r) => r['id'] === id);
+      expect(byId(main.id)).toMatchObject({ label: 'METHOD', distance: 3, certain: true });
+      expect(byId(run.id)).toMatchObject({ label: 'METHOD', distance: 3, certain: true });
+      const imports = rows.filter((r) => r['label'] === 'IMPORT');
+      expect(imports).toHaveLength(1);
+      expect(imports[0]).toMatchObject({
+        file: 'b.py',
+        distance: 2,
+        certain: true,
+        via: { type: 'IMPORTS', along: false, layer: 'imports', status: 'resolved' },
+      });
+      // Rows come by distance.
+      const distances = rows.map((r) => (typeof r['distance'] === 'number' ? r['distance'] : -1));
+      expect(distances).toEqual(distances.toSorted((x, y) => x - y));
+      expect(result['total']).toBe(rows.length);
+    },
+    SPAWNED_MS,
+  );
+});

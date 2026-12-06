@@ -9,9 +9,9 @@ import type { GraphPayload } from '@cpg/model';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { GraphSource, SourceStatus } from './graph-source';
 import { schemaText } from './schema';
-import { QUERY_CYPHER_EXAMPLES } from './cypher';
+import { QUERY_CYPHER_EXAMPLES, TRUST_COUNTER_QUERY } from './cypher';
 import { buildServer, MAX_TOOLS, TOOLS, toolResult } from './server';
-import { PATH_NOTES, PATH_VERDICTS } from './path';
+import { PATH_INVALID, PATH_NOTES, PATH_VERDICTS } from './path';
 import { DECLARATION_KINDS } from './symbols';
 
 const STARTING: SourceStatus = {
@@ -1259,6 +1259,14 @@ const FILE_COUNTS: QueryResult = {
 };
 
 /** A falkor source whose query answers the counts, `answer` for the agent's query, then the counts. */
+/** One write counter reading (sprint 90l): META_DATA's write_seq and created_at. */
+const COUNTER: QueryResult = {
+  columns: ['write_seq', 'created_at'],
+  rows: [{ write_seq: 4, created_at: '2026-12-05T00:00:00.000Z' }],
+  rowCount: 1,
+  elapsedMs: 1,
+};
+
 function cypherSource(
   answer: QueryResult,
   status: SourceStatus = FALKOR_READY,
@@ -1279,6 +1287,8 @@ function cypherSource(
       },
       read: () => Promise.reject(new Error('read: not used by query_cypher')),
       query: (cypher, timeoutMs, params) => {
+        // Sprint 90l: the write counter reads are answered apart and not recorded in calls.
+        if (cypher === TRUST_COUNTER_QUERY) return Promise.resolve(COUNTER);
         calls.push({ cypher, timeoutMs, params });
         return Promise.resolve(calls.length === 2 ? answer : FILE_COUNTS);
       },
@@ -1386,6 +1396,8 @@ describe('query_cypher over MCP (sprint 90j)', () => {
           state: 'ready',
           generation: READY.generation,
           counted: 'before-and-after',
+          write_seq: { before: 4, after: 4 },
+          created_at: '2026-12-05T00:00:00.000Z',
           code_files_not_ready: 0,
           stale_files: 0,
           error_files: 0,
@@ -1434,10 +1446,12 @@ describe('query_cypher over MCP (sprint 90j)', () => {
       'query-rejected',
       'query-timeout',
       'its own status property',
-      "the resolver's edges between files are not counted",
+      'any write was applied meanwhile',
+      'no-write-counter',
+      'the counter may move with no change, never miss one',
       'filter on status "resolved"',
       'arrives as an integer',
-      'aliases that start with a letter',
+      'also when no row comes back',
     ]) {
       expect(d).toContain(phrase);
     }
@@ -1480,13 +1494,16 @@ describe('path_between over MCP (sprint 90k)', () => {
     expect(TOOLS).toHaveLength(MAX_TOOLS);
   });
 
-  it('publishes its input schema: from and to required, the bounds and the layer names', async () => {
+  // Sprint 90l: to is optional (its absence is the reach mode), with limit and cursor for its page.
+  it('publishes its input schema: from required, the bounds and the layer names', async () => {
     const schema = await schemaOf('path_between');
-    expect(schema?.required?.toSorted()).toEqual(['from', 'to']);
+    expect(schema?.required?.toSorted()).toEqual(['from']);
     expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual([
+      'cursor',
       'direction',
       'from',
       'layers',
+      'limit',
       'max_depth',
       'paths',
       'to',
@@ -1503,12 +1520,17 @@ describe('path_between over MCP (sprint 90k)', () => {
       direction: { enum: ['forward', 'backward'] },
       max_depth: { type: 'integer', minimum: 1, maximum: 200 },
       paths: { type: 'integer', minimum: 1, maximum: 10 },
+      limit: { type: 'integer', minimum: 1, maximum: 200 },
+      cursor: { type: 'string', minLength: 1 },
     });
   });
 
   it.each([
     ['no from', { to: 'b' }],
-    ['no to', { from: 'a' }],
+    ['limit 0', { from: 'a', limit: 0 }],
+    ['limit 201', { from: 'a', limit: 201 }],
+    ['a fractional limit', { from: 'a', limit: 2.5 }],
+    ['an empty cursor', { from: 'a', cursor: '' }],
     ['an empty from', { from: '', to: 'b' }],
     ['a to over 4096', { from: 'a', to: 'x'.repeat(4097) }],
     ['no layers', { from: 'a', to: 'b', layers: [] }],
@@ -1564,6 +1586,66 @@ describe('path_between over MCP (sprint 90k)', () => {
         notes: [PATH_NOTES.dfg, PATH_NOTES.statements, PATH_NOTES.noReturn, PATH_NOTES.shortest],
       },
     });
+  });
+
+  it('without to, answers the reach mode with its defaults: backward over calls and imports, one read', async () => {
+    const c = counted();
+    const client = await connected(c.src);
+    const result = await client.callTool({
+      name: 'path_between',
+      arguments: { from: 'f', limit: 200 },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(c.reads()).toBe(1);
+    expect(envelopeOf(result)).toMatchObject({
+      status: 'ready',
+      result: {
+        mode: 'reach',
+        from: { id: 'f', label: 'FILE' },
+        layers: ['calls', 'imports'],
+        direction: 'backward',
+        max_depth: 40,
+      },
+    });
+  });
+
+  it.each([
+    ['paths without to', { from: 'f', paths: 2 }, PATH_INVALID.pathsInReach],
+    ['limit with to', { from: 'f', to: 'g', limit: 5 }, PATH_INVALID.pagingInPath],
+    ['cursor with to', { from: 'f', to: 'g', cursor: 'abc' }, PATH_INVALID.pagingInPath],
+  ])(
+    '%s: invalid-arguments, an envelope (not a protocol error), nothing read',
+    async (_w, args, message) => {
+      const c = counted();
+      const client = await connected(c.src);
+      const result = await client.callTool({ name: 'path_between', arguments: args });
+      expect(c.reads()).toBe(0);
+      expect(envelopeOf(result)).toMatchObject({
+        status: 'ready',
+        result: null,
+        error: { code: 'invalid-arguments', message },
+      });
+    },
+  );
+
+  it('its description says what the reach mode answers and when it is complete', () => {
+    const d = TOOLS.find((t) => t.name === 'path_between')?.description ?? '';
+    for (const phrase of [
+      'Without to',
+      'by default backward',
+      'over calls and imports',
+      'distance',
+      'via',
+      'certain',
+      'complete is true only when the frontier is empty',
+      "'every node these layers reach within max_depth'",
+      "'a lower bound: the frontier counts what the search could not follow'",
+      'limit (default 50, at most 200)',
+      'invalid-arguments',
+      'a node at max_depth with a step to a node not visited',
+    ]) {
+      expect(d).toContain(phrase);
+    }
   });
 
   it('its description names the layers, the accuracy rules and what the graph does not write yet', () => {

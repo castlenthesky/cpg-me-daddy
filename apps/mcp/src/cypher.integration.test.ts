@@ -11,8 +11,8 @@ import { join } from 'node:path';
 import { createEngine } from '@cpg/engine';
 import { isWorkspacePath, makeNodeId } from '@cpg/model';
 import { bootstrapSchema, createFalkorStore } from '@cpg/store';
-import type { CpgStoreConfig, FalkorGraphClient, OpenedCpgStore } from '@cpg/store';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { CpgStoreConfig, FalkorGraphClient, FalkorStore, OpenedCpgStore } from '@cpg/store';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   HARNESS_PORT,
   harnessAvailable,
@@ -523,6 +523,9 @@ describe.skipIf(!available)('query_cypher on FalkorDB: every code file ready', (
           state: 'ready',
           generation: 1,
           counted: 'before-and-after',
+          // Bootstrap made the graph with write_seq 0, and the fixture's raw Cypher is no store write.
+          write_seq: { before: 0, after: 0 },
+          created_at: expect.any(String),
           code_files_not_ready: 0,
           stale_files: 0,
           error_files: 0,
@@ -531,3 +534,141 @@ describe.skipIf(!available)('query_cypher on FalkorDB: every code file ready', (
     });
   });
 });
+
+// Sprint 90l (controller decision 284; C-STORE INV-28): the write counter read around the query, and
+// the reply's header columns (89e). Each case opens its own graph: they write to it.
+
+/** `source` with `between` run once, right after the query `query` resolves (before the last reads). */
+function writingAfter(
+  source: GraphSource,
+  query: string,
+  between: () => Promise<void>,
+): GraphSource {
+  let done = false;
+  return {
+    status: () => source.status(),
+    read: () => source.read(),
+    close: () => source.close(),
+    query: async (cypher, timeoutMs, params) => {
+      const answer = await source.query(cypher, timeoutMs, params);
+      if (cypher === query && !done) {
+        done = true;
+        await between();
+      }
+      return answer;
+    },
+  };
+}
+
+/** A FalkorStore on the test graph's own connection (closing it leaves the connection). */
+async function storeOn(graph: TestGraph): Promise<FalkorStore> {
+  const store = createFalkorStore({ client: sharedClient(graph.client) });
+  await store.open();
+  return store;
+}
+
+describe.skipIf(!available)(
+  'query_cypher on FalkorDB: the write counter and the columns (sprint 90l)',
+  () => {
+    let f: Fixture | undefined;
+    afterEach(async () => {
+      await dispose(f);
+      f = undefined;
+    });
+    const QUERY = 'MATCH (m:METHOD) RETURN m.id AS id ORDER BY id';
+
+    it('a store write between the reads that touches no FILE row: changed-during-query, partial', async () => {
+      f = await fixture('mcp cypher counter write', CODE);
+      const graph = f.graph;
+      const store = await storeOn(graph);
+      const source = writingAfter(f.source, QUERY, async () => {
+        await store.write({ kind: 'merge-singleton', metadata: { overlays: ['x'] } });
+      });
+      const envelope = await queryCypher(source, { query: QUERY });
+      await store.close();
+      expect(envelope.partial).toBe(true);
+      expect(rowsOf(envelope)).toStrictEqual([['m-helper'], ['m-main']]);
+      expect(resultOf(envelope)['trust']).toMatchObject({
+        generation: 1,
+        counted: 'changed-during-query',
+        write_seq: { before: 0, after: 1 },
+        code_files_not_ready: 0,
+      });
+    });
+
+    it('the same write before the query, none between: before-and-after at the new count', async () => {
+      f = await fixture('mcp cypher counter settled', CODE);
+      const store = await storeOn(f.graph);
+      await store.write({ kind: 'merge-singleton', metadata: { overlays: ['x'] } });
+      await store.close();
+      const envelope = await queryCypher(f.source, { query: QUERY });
+      expect(envelope.partial).toBe(false);
+      expect(resultOf(envelope)['trust']).toMatchObject({
+        counted: 'before-and-after',
+        write_seq: { before: 1, after: 1 },
+      });
+    });
+
+    it('GRAPH.DELETE and a fresh bootstrap between the reads (write_seq 0 again, the same FILE rows): changed', async () => {
+      f = await fixture('mcp cypher counter rebuilt', CODE);
+      const graph = f.graph;
+      const before = await graph.client.roQuery<{ created_at?: unknown }>(
+        'MATCH (m:META_DATA) RETURN m.created_at AS created_at',
+      );
+      const source = writingAfter(f.source, QUERY, async () => {
+        await graph.client.dropGraph();
+        // created_at is an ISO time to the millisecond: let one pass so the new graph's differs.
+        await new Promise((r) => setTimeout(r, 5));
+        // The CODE write makes the key again; bootstrap then creates META_DATA anew (write_seq 0).
+        await graph.client.query(CODE);
+        await bootstrapSchema(graph.client);
+      });
+      const envelope = await queryCypher(source, { query: QUERY });
+      expect(envelope.partial).toBe(true);
+      const trust = resultOf(envelope)['trust'];
+      expect(trust).toMatchObject({
+        counted: 'changed-during-query',
+        write_seq: { before: 0, after: 0 },
+        created_at: expect.any(String),
+      });
+      expect(isRecord(trust) ? trust['created_at'] : undefined).not.toBe(
+        before.data?.[0]?.['created_at'],
+      );
+    });
+
+    it('a graph with no META_DATA (no bootstrap): no-write-counter, partial, both readings null', async () => {
+      f = await fixture('mcp cypher counter none', CODE);
+      await f.graph.client.query('MATCH (m:META_DATA) DELETE m');
+      const envelope = await queryCypher(f.source, { query: QUERY });
+      expect(envelope.partial).toBe(true);
+      expect(resultOf(envelope)['trust']).toMatchObject({
+        counted: 'no-write-counter',
+        write_seq: { before: null, after: null },
+        created_at: null,
+      });
+    });
+
+    it('an empty result still names its columns, in the query order', async () => {
+      f = await fixture('mcp cypher columns empty', CODE);
+      const envelope = await queryCypher(f.source, {
+        query: "MATCH (m:METHOD {id: 'none'}) RETURN m.name AS zeta, m.id AS alpha",
+      });
+      expect(resultOf(envelope)).toMatchObject({
+        columns: ['zeta', 'alpha'],
+        rows: [],
+        row_count: 0,
+      });
+    });
+
+    it('aliases that read as array indexes keep their place in the header order', async () => {
+      f = await fixture('mcp cypher columns numeric', CODE);
+      const envelope = await queryCypher(f.source, {
+        query: 'RETURN 7 AS b, 8 AS `1`, 9 AS a, 10 AS `0`',
+      });
+      expect(resultOf(envelope)).toMatchObject({
+        columns: ['b', '1', 'a', '0'],
+        rows: [[7, 8, 9, 10]],
+      });
+    });
+  },
+);
