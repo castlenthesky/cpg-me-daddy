@@ -1160,6 +1160,32 @@ describe('PythonPathResolver: a call of a name the try import left unbound and a
       FALLBACK_F,
       expected('no-definition'),
     ],
+    // Round two (reviews A2, B1): the try import's module is in the workspace but lacks the name; the
+    // import is not resolved (name-not-exported), so decision 315's "did not resolve" holds.
+    [
+      "the try import's module lacks the name: ambiguous to the fallback",
+      ['from fast import f', 'in m: call f'],
+      'fast.py:g',
+      FALLBACK_F,
+      ambiguousTo(fqn('main.py', 'f')),
+    ],
+    // Round two (review A4): a from-import that resolves to a submodule binds no call; it resolved,
+    // so the fallback is not the answer.
+    [
+      'the try import resolves to a submodule: no-definition, as today',
+      ['from pkg import sub', 'in m: call sub'],
+      'pkg/__init__.py: pkg/sub.py:',
+      { 'main.py:sub': fqn('main.py', 'sub') },
+      expected('no-definition'),
+    ],
+    // Round two (review A5): symbolNamed answering wins (rule 2) before the $root binding is read.
+    [
+      'symbolNamed answers the name: rule 2, never the fallback',
+      ['from _c import f', 'in m: call f'],
+      'main.py:f',
+      FALLBACK_F,
+      expected('main.py f 0.9'),
+    ],
   ] as const)('%s', async (_what, specs, index, fallbacks, answer) => {
     const { got } = await fallbackAnswers(specs, index, fallbacks);
     expect(got.at(-1)).toBe(answer);
@@ -1201,6 +1227,9 @@ b: pkg's a is another package: refused                 | main.py | import a.b; f
 b: an aliased import of another module: refused        | main.py | import a.b; import x.y as a; in m: call a.b.f          | ${REBIND_INDEX} |  |  | receiver-unknown
 b: pkg binds a to a function: refused                  | main.py | import a.b; from pkg import a; in m: call a.b.f        | a/__init__.py: a/b.py:f pkg/__init__.py:a |  |  | receiver-unknown
 b: one binder not found: refused                       | main.py | import a.b; from nowhere import a; in m: call a.b.f    | ${REBIND_INDEX} |  |  | receiver-unknown
+b: (r2 A3) import a.b as a names a/b.py, not a: refused | main.py | import a.b; import a.b as a; in m: call a.b.f          | ${REBIND_INDEX} |  |  | receiver-unknown | pkg/__init__.py: import a.b
+b: (r2 B2) unaliased whole-module imports of a module not in the graph: as today | main.py | import a; import a.b; in m: call a.b.f | pkg/__init__.py: |  |  | module-not-found
+b: (r2 B3) pkg's a is a function of a/__init__.py itself: refused | main.py | import a.b; from pkg import a; in m: call a.b.f | a/__init__.py:a a/b.py:f pkg/__init__.py: |  |  | receiver-unknown | pkg/__init__.py: from a import a
 `);
 
 describe('PythonPathResolver: a dotted call after a rebinding to the same package (decision 315 b)', () => {
@@ -1213,6 +1242,6 @@ describe('PythonPathResolver: a dotted call after a rebinding to the same packag
   );
 
   it('the table holds every row it was written with', () => {
-    expect(REBIND_ROWS).toHaveLength(9);
+    expect(REBIND_ROWS).toHaveLength(12);
   });
 });

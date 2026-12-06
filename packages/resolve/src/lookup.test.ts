@@ -1231,3 +1231,119 @@ describe('createDefinitionLookup: fallbackNamed, defs and classes only (decision
     expect(typeof fb2Lookup.fallbackNamed).toBe('function');
   });
 });
+
+// Round two (review A1): the precondition, with every fallback a def or class, so a missing check
+// cannot hide behind the MEMBER rule. fb3.py, 0-based rows:
+//  0 def lone(): pass                      METHOD:lone, import_fallback (nothing else binds lone)
+//  1 def tw(): pass                        METHOD:tw, import_fallback
+//  2 from .t import tw                     IMPORT:$root:0 #0 tw (importFallback): only a fallback site
+//  3 def m():                              METHOD:m
+//  4     from .x import inm                IMPORT:m:0 #0 inm, the METHOD's
+//  5     def inner(): pass                 METHOD:m.inner, import_fallback (not module level)
+//  6 class K:                              TYPE_DECL:K
+//  7     from .k import InK                IMPORT:$root:1 #0 InK, the class's
+//  8 def inm(): pass                       METHOD:inm, import_fallback
+//  9 class InK: pass                       TYPE_DECL:InK, import_fallback
+// 10 def dup(): pass                       METHOD:dup (unmarked)
+// 11 def dup(): pass                       METHOD:dup:1, import_fallback (an unmarked def binds dup)
+// 12 from _c import dup, inner            IMPORT:$root:2 #0 dup, #1 inner (unmarked, module level)
+const FB3 = wsPath('fb3.py');
+const fb3Id = (rest: string) => `file:fb3.py:${rest}`;
+const fb3Fqn = (rest: string) => `\`fb3.py\`/${rest}`;
+const FB3_MODULE = fb3Id('MODULE:$root');
+/** [id, label, declaring container id, name, row, fallback, fqn] */
+const FB3_DEFINERS = [
+  ['METHOD:lone', 'METHOD', FB3_MODULE, 'lone', 0, true, 'lone().'],
+  ['METHOD:tw', 'METHOD', FB3_MODULE, 'tw', 1, true, 'tw().'],
+  ['METHOD:m', 'METHOD', FB3_MODULE, 'm', 3, false, 'm().'],
+  ['METHOD:m.inner', 'METHOD', fb3Id('METHOD:m'), 'inner', 5, true, 'm().inner().'],
+  ['TYPE_DECL:K', 'TYPE_DECL', FB3_MODULE, 'K', 6, false, 'K#'],
+  ['METHOD:inm', 'METHOD', FB3_MODULE, 'inm', 8, true, 'inm().'],
+  ['TYPE_DECL:InK', 'TYPE_DECL', FB3_MODULE, 'InK', 9, true, 'InK#'],
+  ['METHOD:dup', 'METHOD', FB3_MODULE, 'dup', 10, false, 'dup().'],
+  ['METHOD:dup:1', 'METHOD', FB3_MODULE, 'dup', 11, true, 'dup().'],
+] as const;
+/** [IMPORT id, row, declaring container id, bindings with their importFallback] */
+const FB3_IMPORTS = [
+  ['IMPORT:$root:0', 2, FB3_MODULE, [[from('t', 'tw'), true]]],
+  ['IMPORT:m:0', 4, fb3Id('METHOD:m'), [[from('x', 'inm'), false]]],
+  ['IMPORT:$root:1', 7, fb3Id('TYPE_DECL:K'), [[from('k', 'InK'), false]]],
+  [
+    'IMPORT:$root:2',
+    12,
+    FB3_MODULE,
+    [
+      [from('_c', 'dup', 0), false],
+      [from('_c', 'inner', 0), false],
+    ],
+  ],
+] as const;
+const fb3LabelOf = (container: string) =>
+  container.includes(':METHOD:')
+    ? 'METHOD'
+    : container.includes(':TYPE_DECL:')
+      ? 'TYPE_DECL'
+      : 'MODULE';
+const fb3 = extracted(FB3, {
+  nodes: [
+    node('MODULE', FB3_MODULE, FB3, [0, 0, 13, 0], { name: 'fb3' }),
+    ...FB3_DEFINERS.map(([rest, label, , name, row, fallback]) =>
+      node(label, fb3Id(rest), FB3, [row, 0, row, 20], { name, ...(fallback ? FALLBACK : {}) }),
+    ),
+    ...FB3_IMPORTS.map(([rest, row, , bindings]) =>
+      node('IMPORT', fb3Id(rest), FB3, [row, 4, row, 40], {
+        source_text: '',
+        status: 'ready',
+        ...(bindings.some(([, fallback]) => fallback) ? FALLBACK : {}),
+      }),
+    ),
+  ],
+  symbols: [fb3Fqn(''), ...new Set(FB3_DEFINERS.map(([, , , , , , f]) => fb3Fqn(f)))],
+  edges: [
+    defines('MODULE', FB3_MODULE, fb3Fqn('')),
+    ...FB3_DEFINERS.flatMap(([rest, label, container, , , , f]) => [
+      declares(fb3LabelOf(container), container, label, fb3Id(rest)),
+      defines(label, fb3Id(rest), fb3Fqn(f)),
+    ]),
+    ...FB3_IMPORTS.map(([rest, , container]) =>
+      declares(fb3LabelOf(container), container, 'IMPORT', fb3Id(rest)),
+    ),
+  ],
+  refSites: FB3_IMPORTS.flatMap(([rest, row, container, bindings]) =>
+    bindings.map(([binding, fallback], k) => ({
+      id: `${fb3Id(rest)}#${String(k)}`,
+      nodeId: fb3Id(rest),
+      filePath: FB3,
+      kind: 'import' as const,
+      scope: container === FB3_MODULE ? '$root' : container,
+      position: { row, column: 4 },
+      nameParts: [binding.imported],
+      importBinding: binding,
+      ...(fallback ? { importFallback: true as const } : {}),
+    })),
+  ),
+});
+
+describe('createDefinitionLookup: fallbackNamed only for a fallback symbolNamed passed over (decision 315, r2 A1)', () => {
+  const fb3Lookup = createDefinitionLookup(seal(fb3));
+
+  it.each([
+    ['a fallback def nothing else binds (symbolNamed answers it)', 'lone'],
+    ['a fallback def whose only other binding is a fallback import site', 'tw'],
+    ["a fallback def whose unmarked import is a METHOD's", 'inm'],
+    ["a fallback class whose unmarked import is a class's", 'InK'],
+    ['a fallback def beside an unmarked def of its name', 'dup'],
+    [
+      'a fallback def that is not module level, though a module-level import binds its name',
+      'inner',
+    ],
+  ] as const)('%s: undefined', (_what, name) => {
+    expect(fb3Lookup.fallbackNamed?.(FB3, name)).toBeUndefined();
+  });
+
+  it('the fixture is what the rows say: symbolNamed answers lone and the unmarked dup', () => {
+    expect(fb3Lookup.symbolNamed(FB3, 'lone')).toBe(fb3Fqn('lone().'));
+    expect(fb3Lookup.symbolNamed(FB3, 'dup')).toBe(fb3Fqn('dup().'));
+    expect(typeof fb3Lookup.fallbackNamed).toBe('function');
+  });
+});
