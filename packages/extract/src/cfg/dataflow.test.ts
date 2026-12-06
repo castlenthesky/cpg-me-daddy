@@ -1108,5 +1108,49 @@ describe('L5b: the new ways in and out', () => {
       ],
       expected: ['x: L5 -> L10', 'x: L5 -> use(x)@L10'],
     },
+    // Sabotage gaps (L5b mutants 11, 16 and 17).
+    {
+      title:
+        "a way on that a finally's continue re-delivers to the loop keeps its cuts: x = 1 never reaches",
+      source: [
+        'def f(p, c):',
+        '    while c:',
+        '        x = 1',
+        '        try:',
+        '            continue',
+        '        finally:',
+        '            with open(p) as x, lock:',
+        '                pass',
+        '    return x',
+      ],
+      expected: ['c: param -> L2', 'p: param -> L7', 'p: param -> open(p)@L7', 'x: L7 -> L9'],
+    },
+    {
+      title: 'a body that rebinds nothing: x = 1 reaches the finally by the back jump',
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        while True:',
+        '            pass',
+        '    finally:',
+        '        use(x)',
+      ],
+      expected: ['x: L2 -> L7', 'x: L2 -> use(x)@L7'],
+    },
+    {
+      title: "a while whose condition raises is the handler's only way in: its IN, x = 1 included",
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        while c():',
+        '            x = 2',
+        '        x = 3',
+        '    except E:',
+        '        use(x)',
+      ],
+      expected: ['x: L2 -> L8', 'x: L2 -> use(x)@L8', 'x: L5 -> L8', 'x: L5 -> use(x)@L8'],
+    },
   ]);
 });
