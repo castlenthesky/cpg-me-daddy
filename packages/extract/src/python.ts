@@ -2082,6 +2082,7 @@ function readWith(node: SyntaxNode): StatementShape {
     kind: 'with',
     header: makeHeader(node, true, clause === null ? [] : [clause]),
     items: 1, // SEAT (L5b): the `with_item` children of the `with_clause`
+    storeRaises: false, // SEAT (L5b): an `as` target that is not a bare name
     body: statementsIn(node.childForFieldName('body')),
   };
 }
@@ -2166,6 +2167,10 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  *   too): `body`, and `orelse` the body of the `alternative` `else_clause`. `with_statement` (`async
  *   with` too): `body`, and `items` the count of its `with_clause`'s `with_item` children (1 when it
  *   has no `with_clause`): `with (a, b):` has two and `with (a, b) as c:` one, as CPython reads them.
+ *   `storeRaises` when an item's `as` target (the `alias` of its `value`'s `as_pattern`, that value
+ *   unwrapped from parentheses: `with (a as o.y):`), with `as_pattern_target` and parentheses removed,
+ *   is not an `identifier`: `as o.y`, `as x[0]`, `as (p, q)` and `as [p]` can raise; `as x` and
+ *   `as (x)` cannot.
  * - `try_statement`: `body`; one handler per `except_clause`, `catchAll` when it has no `value`;
  *   `star` when a clause's text after `except` and any whitespace starts with `*`; `orelse` the
  *   `else_clause` body; `final` from the `finally_clause`.

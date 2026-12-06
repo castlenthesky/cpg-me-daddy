@@ -105,16 +105,20 @@ const noWays = (): Ways => ({
  *   `truth === true`, goes to `orelse` (or is out). Out: that, plus the breaks. A WHILE whose header
  *   does not raise and whose `truth` is not `false` (`while True`, `while 1`) gets the `exception`
  *   edge a raising header has, to each `exc` target of its context, when control comes back to it: an
- *   edge into it from its body's out or from a `continue` in it (L5b, decision 300). CPython's back
- *   jump (JUMP_BACKWARD) checks for an asynchronous exception, a KeyboardInterrupt or a signal
- *   handler's raise, and the exception table sends it to the enclosing handler, finally or with. With
- *   no back jump (`while True: return 1`) there is no edge.
+ *   edge into it from a node built inside it (its body's out, a `continue`, or the end of a finally a
+ *   `continue` leaves through) that the METHOD reaches (L5b, decision 300). CPython's back jump
+ *   (JUMP_BACKWARD) checks for an asynchronous exception, a KeyboardInterrupt or a signal handler's
+ *   raise, and the exception table sends it to the enclosing handler, finally or with. With no back
+ *   jump (`while True: return 1`, or one only from unreachable code: `while True: return 1; x = 2`)
+ *   there is no edge.
  * - FOR: as WHILE with no truth (`true` an item, `false` none left).
  * - WITH: its body runs with a collector put before `exc` and `raise`: what the body raises also
  *   leaves the WITH (`__exit__` may suppress it). Out: the body's out plus the collected pairs, plus
- *   `(WITH, exception)` when `items >= 2` (L5b, decision 300): what a later item's expression or
- *   `__enter__` raises goes to an earlier item's `__exit__`, which may suppress it, and control then
- *   leaves the with. Its `exception` edge to each `exc` target (no `__exit__` suppresses) stays.
+ *   `(WITH, exception)`, its way on, when `items >= 2` or `storeRaises` (L5b, decision 300): what a
+ *   later item's expression or `__enter__` raises, or an item's `as` store (`as o.y`, `as (p, q)`),
+ *   goes to an earlier or that item's `__exit__`, which may suppress it, and control then leaves the
+ *   with. Its `exception` edge to each `exc` target (what the first item's expression or `__enter__`
+ *   raises: no `__exit__` suppresses it) stays. `expandFinally` lists the edges only a way on makes.
  * - TRY: the body starts from `(TRY, next)`; with handlers, its `exc` and `raise` are the first
  *   CATCH. The handlers and `orelse` run in the try's own context (the finally context below, else
  *   the enclosing one): `orelse` takes the body's out; each handler body takes `(CATCH, true)`;
@@ -426,7 +430,8 @@ function construct(
  * REAL (L3): `cfg` (buildMethodCfg's answer for this `body` and `hook`) with each finally body copied
  * once per way in (L1 design note §2): the graph the CDG is computed on (cdg.ts).
  *
- * When `cfg` holds no FINALLY: `{ origin: [0, 1, ..., cfg.nodes.length - 1], edges: cfg.edges }`.
+ * When `cfg` holds no FINALLY and no WITH: `{ origin: [0, 1, ..., cfg.nodes.length - 1], edges:
+ * cfg.edges }`.
  *
  * Otherwise the body is built again by buildMethodCfg's rules, changed only at a try with `final`:
  * instead of one FINALLY and one finally body, one copy of both per way that enters it (exception,
@@ -435,7 +440,11 @@ function construct(
  * only to its own way's targets: the outer `raise` targets for exception, `ret` for return, `brk` for
  * break, `cont` for continue, and the try's out for normal. A FINALLY no way enters gets one copy with
  * no exit, as stored. A finally body inside a finally body is copied within each copy. Every other
- * node, edge and rule is buildMethodCfg's.
+ * node, edge and rule is buildMethodCfg's. With no FINALLY the copies are the nodes themselves.
+ *
+ * `onward` (L5b): each `exception` edge from a WITH copy that its way on delivers and no delivery to
+ * one of its `exc` targets also makes (when a with is the last statement of an outer with's body,
+ * both reach the code after the outer with: that edge is not listed). Absent when there is none.
  *
  * `origin[i]` is the index in `cfg.nodes` of the node expanded node i copies, matched by its label, its
  * type (a STATEMENT's or CONTROL_STRUCTURE's) and its header node's start and end offsets: `[0]` the

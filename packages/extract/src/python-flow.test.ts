@@ -1597,3 +1597,53 @@ describe('pythonFunctionNames (L4b.2)', () => {
     });
   });
 });
+
+// L5b round two (reviews A and B): where an __exit__'s protection starts. dis of `with open(p) as fh,
+// open(q) as h` puts the first range at STORE_FAST fh (after open(p)'s BEFORE_WITH): the steps before it,
+// the first item's value and __enter__, propagate past every __exit__. `as (y, z)`: the unpacking's raise
+// merges into __enter__'s (nothing between), so onward is that step (use:p, then !, then def:y, def:z).
+describe("L5b: a with's onward", () => {
+  it('the position just after the first item __enter__ raise; absent for other nodes', async () => {
+    const source = `def f(p, q):
+    with open(p) as fh, open(q) as h:
+        pass
+    with p:
+        pass
+    with p as x, q:
+        pass
+    with p as (y, z):
+        pass
+    try:
+        pass
+    finally:
+        pass
+`;
+    const onward = await withTree(source, (root) => {
+      const fn = find(root, 'function_definition', 'f');
+      const locals = pythonFlow.locals(fn);
+      const body = fn.childForFieldName('body');
+      if (locals === undefined || body === null) throw new Error('no f');
+      const cfg = buildMethodCfg(body, pythonStatements);
+      if (cfg === undefined) throw new Error('no CFG');
+      return cfg.nodes.flatMap((node) =>
+        'header' in node
+          ? [`${nodeName(node)} ${String(pythonFlow.flow(node.header.node, locals).onward)}`]
+          : [],
+      );
+    });
+    expect(onward).toEqual([
+      'CONTROL_STRUCTURE/WITH@1:4 5',
+      'STATEMENT/pass@2:8 undefined',
+      'CONTROL_STRUCTURE/WITH@3:4 2',
+      'STATEMENT/pass@4:8 undefined',
+      'CONTROL_STRUCTURE/WITH@5:4 2',
+      'STATEMENT/pass@6:8 undefined',
+      'CONTROL_STRUCTURE/WITH@7:4 1',
+      'STATEMENT/pass@8:8 undefined',
+      'CONTROL_STRUCTURE/TRY@9:4 undefined',
+      'STATEMENT/pass@10:8 undefined',
+      'CONTROL_STRUCTURE/FINALLY@11:4 undefined',
+      'STATEMENT/pass@12:8 undefined',
+    ]);
+  });
+});

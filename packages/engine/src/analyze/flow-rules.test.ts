@@ -228,6 +228,12 @@ def near_try_except_endless_finally():
     finally:
         print("cleanup")
     print("after")
+
+
+def near_with_attribute_target(o):
+    with suppress(AttributeError) as o.ctx:
+        return True
+    return False
 `;
 
 const CONSTANT_PY = `from typing import TYPE_CHECKING
@@ -550,8 +556,11 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
     // reached WITH counts as reached). raises.py and constant.py's finally (line 76) have no other dead
     // statement. L5b: the finally after an endless loop and `return False` after the two-item with are now
     // reached by stored edges, not by a seed, and so are print("after") behind `with lock: while True:
-    // pass` (line 193: lock.__exit__ may suppress a KeyboardInterrupt; dis has it) and behind try/while
-    // True/except KeyboardInterrupt/finally (line 204: dis has it).
+    // pass` (line 193: lock.__exit__ may suppress a KeyboardInterrupt; dis has it). print("after") behind
+    // try/while True/except KeyboardInterrupt/finally (line 204: dis has it) is reached through the CATCH
+    // seed with or without the loop's new edge (build.test.ts pins that edge). Round two (review B):
+    // `return False` after `with suppress(AttributeError) as o.ctx: return True` (the last function: the
+    // store raises inside suppress's own __exit__ protection, which may suppress it; dis has it).
     expect(outcome.findings.every((f) => f.ruleId === 'unreachable-code')).toBe(true);
     expect(outcome.skipped).toStrictEqual(NO_TIER);
   });
@@ -1253,9 +1262,10 @@ describe('round two: what an asynchronous exception or a WITH can reach', () => 
 
 // Sabotage gaps (L5a sabotage A6 and F4, which survived): the WITH guard's exact reach.
 describe('sabotage gaps: what a reached WITH makes reached', () => {
-  // L5b: reached only by edges. Without the edge the stored CFG now has (the loop's back jump to the
-  // with's way on), the return is dead and every reached exit raises; with it, the function returns.
-  it('always-raises: the code after a WITH is reached by its edge (with s, open(p): while True: pass)', () => {
+  // L5b: reached only by edges. Without the edge the stored CFG now has (the loop's back jump, which the
+  // with's __exit__ may suppress), the return is dead and every reached exit raises; with it, the function
+  // returns. One item, so the WITH itself has no way on (round two, review B).
+  it('always-raises: the code after a WITH is reached by its edge (with s: while True: pass)', () => {
     const t = new Tier()
       .method('m', 'f')
       .node('m', 'mr', 'METHOD_RETURN')
