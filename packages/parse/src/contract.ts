@@ -25,6 +25,12 @@ export interface SyntaxNode {
   readonly namedChildren: readonly SyntaxNode[];
   childForFieldName(name: string): SyntaxNode | null;
   readonly text: string;
+  /**
+   * Decision 327: tree-sitter's own flag, true when this subtree holds an ERROR or a MISSING node,
+   * anonymous ones included. Both runtimes give it; optional so that a test fake need not. Extract's
+   * copy carries the same line (decision 88 pins the two identical).
+   */
+  readonly hasError?: boolean;
 }
 
 export type LanguageId = string;

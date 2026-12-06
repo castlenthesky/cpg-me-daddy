@@ -192,27 +192,34 @@ function moduleName(path: WorkspacePath): string {
   return segments.join('.');
 }
 
-/** Strips a Python string literal's prefix letters and matching quote delimiters. */
-function stripStringQuotes(text: string): string {
-  const match = /^[a-zA-Z]*("""|'''|"|')([\s\S]*)\1$/.exec(text);
-  return match?.[2] ?? text;
-}
-
 /** First non-blank line of a docstring, trimmed. `undefined` when empty or whitespace-only. */
 function docstringHead(text: string): string | undefined {
-  const body = stripStringQuotes(text).trim();
+  const body = text.trim();
   if (body === '') return undefined;
   const newline = body.indexOf('\n');
   return (newline === -1 ? body : body.slice(0, newline)).trim();
 }
 
-/** The bare string literal a class or function body opens with, if any — its docstring. */
+/**
+ * The docstring a class or function body opens with, by CPython's `__doc__` rule (L5e, decision 324b;
+ * the rule `readMethodBody` drops it by): its first named child that is not a comment is an
+ * `expression_statement` whose one named child, comments aside and parentheses removed, `isDocstring`
+ * accepts. Its text is each `string` part's text between its quotes, prefix letters and matching
+ * quotes dropped, joined in order (escapes are not decoded), read by `docstringHead`.
+ */
 function leadingDocstring(body: SyntaxNode | null): string | undefined {
-  const first = body?.namedChildren[0];
+  const first = body?.namedChildren.find((child) => child.type !== 'comment');
   if (first?.type !== 'expression_statement') return undefined;
-  const inner = first.namedChildren[0];
-  if (inner?.type !== 'string') return undefined;
-  return docstringHead(inner.text);
+  const named = first.namedChildren.filter((child) => child.type !== 'comment');
+  const only = named.length === 1 ? named[0] : undefined;
+  if (only === undefined) return undefined;
+  const inner = unwrapParens(only);
+  if (!isDocstring(inner)) return undefined;
+  const parts =
+    inner.type === 'string'
+      ? [inner]
+      : inner.namedChildren.filter((child) => child.type === 'string');
+  return docstringHead(parts.map((part) => stringBody(part).body).join(''));
 }
 
 function isExported(name: string): boolean {
@@ -324,9 +331,9 @@ function paramSignature(node: SyntaxNode, name: string): string {
  *   the raw fields, even when `typeText` or `defaultText` was omitted); anything else writes nothing.
  * - kind: in a TYPE_DECL `constructor` for `__init__`, else `method`; in the MODULE or a METHOD `function`.
  * - exported: the name has no leading `_`. async: the node's text starts with `async` and whitespace.
- * - docstringHead (archive; a class's too): the body's first named child is an `expression_statement`
- *   whose first named child is a `string`; that text without its prefix letters and matching quotes
- *   (`"""`, `'''`, `"`, `'`), trimmed, then its first line trimmed. None when absent or blank.
+ * - docstringHead (archive; a class's too): `leadingDocstring` of the body (CPython's `__doc__` rule,
+ *   L5e: a plain str only, parentheses removed, a concatenation joined; never f, b or t), trimmed,
+ *   then its first line trimmed. None when absent or blank.
  * - nameNode: the `name` field; body: the `body` field.
  */
 function classifyFunction(node: SyntaxNode, container: ContainerKind): MethodInfo | undefined {
@@ -1743,9 +1750,14 @@ function stringBody(part: SyntaxNode): { body: string; raw: boolean } {
   };
 }
 
+/**
+ * A `string` part CPython reads as a str or bytes constant: no `interpolation`, and no `f`/`F` nor
+ * `t`/`T` letter in its prefix (L5e, decision 324: a template string is a Template object, not a
+ * constant).
+ */
 function isStringLiteral(node: SyntaxNode): boolean {
   if (node.namedChildren.some((child) => child.type === 'interpolation')) return false;
-  return !/[fF]/.test(stringPrefix(node));
+  return !/[fFtT]/.test(stringPrefix(node));
 }
 
 /** `parenthesized_expression` wrappers only; a trailing comma is a tuple, not one of these. */
@@ -2103,7 +2115,11 @@ function foldConstant(node: SyntaxNode | null, rules: FoldRules): Const | undefi
 
 const BOTH: Outcome = { canTrue: true, canFalse: true, evaluates: true };
 
-/** An `f`-prefixed string, or concatenation of strings, that the compiler's jump folds to true. */
+/**
+ * An `f`-prefixed string, or concatenation of strings, that the compiler's jump folds to true. None of
+ * its parts has a `t`/`T` prefix letter (L5e: a template string is never folded; CPython rejects a
+ * t-string concatenated with an f-string).
+ */
 function isFoldedFString(node: SyntaxNode): boolean {
   const parts =
     node.type === 'string'
@@ -2115,7 +2131,7 @@ function isFoldedFString(node: SyntaxNode): boolean {
   const prefixes = parts.map((part) => stringPrefix(part));
   return (
     prefixes.some((prefix) => /[fF]/.test(prefix)) &&
-    !prefixes.some((prefix) => /[bB]/.test(prefix)) &&
+    !prefixes.some((prefix) => /[bBtT]/.test(prefix)) &&
     !parts.some((part) => part.namedChildren.some((child) => child.type === 'interpolation')) &&
     parts.some((part) => !stringIsEmpty(part))
   );
@@ -2200,16 +2216,17 @@ function assertRaises(node: SyntaxNode): boolean {
 
 /**
  * A str literal by CPython's docstring rule (not `isLiteral`: a `b`/`B` prefix is a bytes constant,
- * which evaluates). Parentheses removed.
+ * which evaluates). Parentheses removed. A `t`/`T` part makes it no docstring (L5e: CPython 3.14
+ * compiles a first statement `t'doc'` as BUILD_TEMPLATE, POP_TOP, and `__doc__` stays None).
  */
 function isDocstring(node: SyntaxNode): boolean {
   const inner = unwrapParens(node);
-  if (inner.type === 'string') return !/[bBfF]/.test(stringPrefix(inner));
+  if (inner.type === 'string') return !/[bBfFtT]/.test(stringPrefix(inner));
   if (inner.type !== 'concatenated_string') return false;
   const parts = inner.namedChildren.filter((child) => child.type !== 'comment');
   return (
     parts.length > 0 &&
-    parts.every((part) => part.type === 'string' && !/[bBfF]/.test(stringPrefix(part)))
+    parts.every((part) => part.type === 'string' && !/[bBfFtT]/.test(stringPrefix(part)))
   );
 }
 
@@ -2568,9 +2585,10 @@ function statementOf(node: SyntaxNode, type: StatementType, raises: boolean): St
  * empty `block` where the grammar recovered a missing body). Otherwise its named children in order,
  * without `comment` nodes and without the docstring: the first of them when it is an
  * `expression_statement` whose one named child is, parentheses removed, a str literal by CPython's
- * rule: a `string` whose prefix has no `b`/`B`/`f`/`F` letter, or a `concatenated_string` of only
- * such strings. That differs from `docstring_head` (any `string`, no parentheses) for an f-string or
- * bytes first statement, which evaluates (an f-string may hold a call), so it stays a statement.
+ * rule: a `string` whose prefix has no `b`/`B`/`f`/`F`/`t`/`T` letter, or a `concatenated_string` of
+ * only such strings (L5e: a template string evaluates). An f-string, bytes or template first statement
+ * evaluates (an f-string may hold a call), so it stays a statement. `docstring_head` reads the same rule
+ * (`leadingDocstring`, L5e, decision 324b).
  */
 function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
   if (isDamaged(body)) return undefined;
@@ -2631,8 +2649,11 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  * raises, a LITERAL one too (controller decision 235.1): matching an exception against a value that
  * is no exception class raises TypeError, so every type test can raise.
  * LITERAL (CPython's `ast.Constant`, parentheses removed): `integer`, `float`, `true`, `false`, `none`,
- * `ellipsis`, a `string` with no `interpolation` and no `f`/`F` prefix letter, or a
- * `concatenated_string` of only those. A tuple of literals is not one.
+ * `ellipsis`, a `string` with no `interpolation` and no `f`/`F`/`t`/`T` prefix letter, or a
+ * `concatenated_string` of only those. A tuple of literals is not one. A template string (`t`/`T`,
+ * PEP 750, Python 3.14+) is a `string.templatelib.Template`, never a constant: it evaluates
+ * (BUILD_TEMPLATE) and is true by value, and CPython keeps both exits of a condition built from it
+ * (L5e, decision 324).
  * `truth` of an if's, elif's or while's condition: `outcomeTruth` of its `conditionOutcome` (L5d). A
  * constant's truth (`constantTruth`; a number's by `numberTruth`): an `integer` or `float` (an imaginary `j` one and
  * a Python 2 long `l` one too) is false when the number its text denotes is 0 (`0x0`, `0_0`, `0.0e5`,
