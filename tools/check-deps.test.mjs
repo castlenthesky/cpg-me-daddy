@@ -814,3 +814,246 @@ describe('rule 11: web-tree-sitter is dev-only (the oracle)', () => {
     expect(status).toBe(0);
   });
 });
+
+// Rule 12 (sprint 92a, stop-list item of 2026-12-05): master's falkordb job broke for two merges
+// because packages/extract imported @cpg/parse while its tsconfig.json did not reference ../parse.
+// `bun run check` passed (turbo orders builds by package.json); `tsc -b packages/store` follows
+// project references and could not find @cpg/parse. Expected values come from the rule as written
+// in check-deps.mjs's header, never from running it.
+const pkgJson = (name, dependencies = {}, devDependencies = {}) =>
+  `${JSON.stringify({ name, dependencies, devDependencies }, null, 2)}\n`;
+// The reference at index i sits on line 6 + i.
+const tsconfig = (refs) =>
+  '{\n' +
+  '  "compilerOptions": { "rootDir": "src", "outDir": "dist" },\n' +
+  '  "include": ["src/**/*"],\n' +
+  '  "exclude": ["src/**/*.test.ts"],\n' +
+  '  "references": [\n' +
+  refs.map((r) => `    { "path": "${r}" }`).join(',\n') +
+  '\n  ]\n}\n';
+const W = '*';
+const TS = {
+  'packages/model/package.json': pkgJson('@cpg/model'),
+  'packages/model/tsconfig.json': tsconfig([]),
+  'packages/model/src/index.ts': 'export type M = number;\n',
+  'packages/parse/package.json': pkgJson('@cpg/parse', { '@cpg/model': W }),
+  'packages/parse/tsconfig.json': tsconfig(['../model']),
+  'packages/parse/src/index.ts':
+    "import type { M } from '@cpg/model';\nexport type SyntaxNode = { m: M };\n",
+  'packages/watch/package.json': pkgJson('@cpg/watch', { '@cpg/model': W }),
+  'packages/watch/tsconfig.json': tsconfig(['../model']),
+  'packages/watch/src/index.ts': "import type { M } from '@cpg/model';\nexport type W = M;\n",
+  'packages/extract/package.json': pkgJson(
+    '@cpg/extract',
+    { '@cpg/model': W },
+    { '@cpg/parse': W },
+  ),
+  'packages/extract/tsconfig.json': tsconfig(['../model', '../parse']),
+  'packages/extract/src/dotted.ts':
+    "import type { M } from '@cpg/model';\nimport type { SyntaxNode } from '@cpg/parse';\nexport type D = [M, SyntaxNode];\n",
+  'apps/mcp/package.json': pkgJson('@cpg/mcp', { '@cpg/model': W }),
+  'apps/mcp/tsconfig.json': tsconfig(['../../packages/model']),
+  'apps/mcp/src/main.ts': "import type { M } from '@cpg/model';\nexport type T = M;\n",
+};
+const NO_PARSE_REF = { 'packages/extract/tsconfig.json': tsconfig(['../model']) };
+const MISSING_PARSE = (file, line) =>
+  `${file}:${String(line)}  [tsconfig-reference] imports @cpg/parse, but packages/extract/tsconfig.json does not reference ../parse`;
+
+describe('check-deps rule 12: tsconfig references and package.json dependencies cover @cpg imports', () => {
+  it('passes a tree whose references and dependencies cover every @cpg import (a type-only import of a devDependency included)', () => {
+    const { status, out } = run(TS);
+    expect(out).toContain('check-deps: ok');
+    expect(status).toBe(0);
+  });
+
+  it('the 89d shape: extract imports @cpg/parse and its tsconfig.json does not reference ../parse', () => {
+    const { status, out } = run({ ...TS, ...NO_PARSE_REF });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
+    expect(out).toContain(MISSING_PARSE('packages/extract/src/dotted.ts', 2));
+  });
+
+  it.each([
+    ['export from', "export { x } from '@cpg/parse';\n", 1],
+    ['export type from', "export type { SyntaxNode } from '@cpg/parse';\n", 1],
+    ['export * from', "export * from '@cpg/parse';\n", 1],
+    ['a side-effect import', "import '@cpg/parse';\n", 1],
+    ['a dynamic import of a literal', "export const p = () => import('@cpg/parse');\n", 1],
+    ['an import type node', "export type S = import('@cpg/parse').SyntaxNode;\n", 1],
+    ['import = require', "import parse = require('@cpg/parse');\nexport const p = parse;\n", 1],
+    ['require', "\nexport const p = require('@cpg/parse');\n", 2],
+    // R1 (92a checkpoint): resolving a path into a package's built files needs it built first.
+    ['require.resolve', "export const p = require.resolve('@cpg/parse/package.json');\n", 1],
+  ])('every use form needs the reference: %s', (_form, body, line) => {
+    const { status, out } = run({
+      ...TS,
+      ...NO_PARSE_REF,
+      'packages/extract/src/dotted.ts': 'export type D = number;\n',
+      'packages/extract/package.json': pkgJson('@cpg/extract', {
+        '@cpg/model': W,
+        '@cpg/parse': W,
+      }),
+      'packages/extract/src/probe.ts': body,
+    });
+    expect(status).toBe(1);
+    expect(out).toContain(MISSING_PARSE('packages/extract/src/probe.ts', line));
+  });
+
+  it('reports each missing reference once, at the first use by file path then line', () => {
+    const { status, out } = run({
+      ...TS,
+      ...NO_PARSE_REF,
+      'packages/extract/src/b.ts':
+        "import type { M } from '@cpg/model';\nimport type { SyntaxNode } from '@cpg/parse';\nexport type B = [M, SyntaxNode];\n",
+      'packages/extract/src/a/z.ts': "\n\nexport type Z = import('@cpg/parse').SyntaxNode;\n",
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
+    expect(out).toContain(MISSING_PARSE('packages/extract/src/a/z.ts', 3));
+  });
+
+  it('reads only the files the tsconfig compiles: tests it excludes and files outside include do not count', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/extract/src/dotted.test.ts':
+        "import { w } from '@cpg/watch';\nexport const t = w;\n",
+      'packages/extract/scripts/gen.ts': "import { w } from '@cpg/watch';\nexport const g = w;\n",
+      'packages/extract/src/notes.ts':
+        "// import { w } from '@cpg/watch'\nexport const s = \"require('@cpg/watch')\";\n",
+    });
+    expect(out).toContain('check-deps: ok');
+    expect(status).toBe(0);
+  });
+
+  it('a reference no compiled source uses is stale, reported at its line in tsconfig.json', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/parse/tsconfig.json': tsconfig(['../model', '../watch']),
+      // a test that uses it does not make it live: tsc -b never compiles the test
+      'packages/parse/src/index.test.ts': "import { w } from '@cpg/watch';\nexport const t = w;\n",
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
+    expect(out).toContain(
+      'packages/parse/tsconfig.json:7  [tsconfig-stale-reference] references ../watch, but no source of packages/parse uses @cpg/watch',
+    );
+  });
+
+  it('a reference written as a path to the tsconfig file, or with a trailing slash, is the same reference', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/extract/tsconfig.json': tsconfig(['../model/', '../parse/tsconfig.json']),
+    });
+    expect(out).toContain('check-deps: ok');
+    expect(status).toBe(0);
+  });
+
+  it('reads tsconfig.json as tsc does: comments and trailing commas', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/extract/tsconfig.json':
+        '{\n  // the build\n  "compilerOptions": { "rootDir": "src", "outDir": "dist", },\n  "include": ["src/**/*"],\n  /* refs */ "references": [{ "path": "../model" },],\n}\n',
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
+    expect(out).toContain(MISSING_PARSE('packages/extract/src/dotted.ts', 2));
+  });
+
+  it('an app references across tiers: apps/mcp with no reference to ../../packages/watch', () => {
+    const { status, out } = run({
+      ...TS,
+      'apps/mcp/package.json': pkgJson('@cpg/mcp', { '@cpg/model': W, '@cpg/watch': W }),
+      'apps/mcp/src/w.ts': "import type { W } from '@cpg/watch';\nexport type X = W;\n",
+    });
+    expect(status).toBe(1);
+    expect(out).toContain(
+      'apps/mcp/src/w.ts:1  [tsconfig-reference] imports @cpg/watch, but apps/mcp/tsconfig.json does not reference ../../packages/watch',
+    );
+  });
+
+  it('ignores a self-import, an @cpg name that is no workspace package, and a directory with no tsconfig.json', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/parse/src/self.ts':
+        "import type { SyntaxNode } from '@cpg/parse';\nexport type S = SyntaxNode;\n",
+      'packages/parse/src/ghost.ts': "import type { G } from '@cpg/ghost';\nexport type H = G;\n",
+      'packages/sink/package.json': pkgJson('@cpg/sink'),
+      'packages/sink/src/index.ts': "import type { W } from '@cpg/watch';\nexport type S = W;\n",
+    });
+    expect(out).toContain('check-deps: ok');
+    expect(status).toBe(0);
+  });
+
+  it('a runtime use of a devDependency is package-dependency (the reference is there)', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/extract/src/load.ts': "import { x } from '@cpg/parse';\nexport const l = x;\n",
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
+    expect(out).toContain(
+      'packages/extract/src/load.ts:1  [package-dependency] loads @cpg/parse at runtime, but packages/extract/package.json lists it only in devDependencies',
+    );
+  });
+
+  it.each([
+    [
+      'the inline { type X } form',
+      "import { type SyntaxNode } from '@cpg/parse';\nexport type S = SyntaxNode;\n",
+    ],
+    ['require.resolve', "export const p = require.resolve('@cpg/parse/package.json');\n"],
+  ])('%s is a load for package-dependency, as rule 7 reads it', (_form, body) => {
+    const { status, out } = run({ ...TS, 'packages/extract/src/load.ts': body });
+    expect(status).toBe(1);
+    expect(out).toContain(
+      'packages/extract/src/load.ts:1  [package-dependency] loads @cpg/parse at runtime, but packages/extract/package.json lists it only in devDependencies',
+    );
+  });
+
+  it('a type-only use needs a dependency too: devDependencies at least', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/extract/package.json': pkgJson('@cpg/extract', { '@cpg/model': W }),
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
+    expect(out).toContain(
+      'packages/extract/src/dotted.ts:2  [package-dependency] uses @cpg/parse, but packages/extract/package.json does not list it',
+    );
+  });
+
+  it('every type-only use of a devDependency passes; one runtime use in another file fails at that use', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/extract/src/types.ts': "export type { SyntaxNode } from '@cpg/parse';\n",
+      'packages/extract/src/zz.ts': "\nexport const z = await import('@cpg/parse');\n",
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
+    expect(out).toContain(
+      'packages/extract/src/zz.ts:2  [package-dependency] loads @cpg/parse at runtime, but packages/extract/package.json lists it only in devDependencies',
+    );
+  });
+
+  it('a runtime dependency covers runtime uses; missing reference and dependency are both reported', () => {
+    const covered = run({
+      ...TS,
+      'packages/extract/package.json': pkgJson('@cpg/extract', {
+        '@cpg/model': W,
+        '@cpg/parse': W,
+      }),
+      'packages/extract/src/load.ts': "import { x } from '@cpg/parse';\nexport const l = x;\n",
+    });
+    expect(covered.out).toContain('check-deps: ok');
+    const both = run({
+      ...TS,
+      'apps/mcp/src/w.ts': "import { w } from '@cpg/watch';\nexport const x = w;\n",
+    });
+    expect(both.status).toBe(1);
+    expect(both.out).toContain('check-deps: 2 violation(s)');
+    expect(both.out).toContain('apps/mcp/src/w.ts:1  [tsconfig-reference] imports @cpg/watch');
+    expect(both.out).toContain(
+      'apps/mcp/src/w.ts:1  [package-dependency] uses @cpg/watch, but apps/mcp/package.json does not list it',
+    );
+  });
+});

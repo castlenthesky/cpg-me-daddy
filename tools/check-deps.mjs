@@ -60,6 +60,33 @@
 //     into the native addon, so no non-test file under packages/** or apps/** may load
 //     `web-tree-sitter` (or a subpath) at runtime. Statement-level `import type` / `export type`
 //     is not a load; the inline `{ type X }` form is. Test files are exempt.
+//
+// 12. PROJECT REFERENCES AND DEPENDENCIES COVER EVERY @cpg USE (sprint 92a). Master's falkordb job
+//     broke for two merges (sprint 89d, fixed in 3afcd91): packages/extract imported @cpg/parse while
+//     its tsconfig.json did not reference ../parse. `bun run check` passed (turbo orders builds by
+//     package.json), but `tsc -b packages/store` follows project references and found no @cpg/parse.
+//     For every packages/<name> and apps/<name> with both a tsconfig.json and a package.json (whose
+//     `name` maps @cpg/<x> to its directory), over the files that tsconfig.json itself compiles (its
+//     include and exclude, read as tsc reads them: comments and trailing commas allowed):
+//     - a USE of @cpg/<x> (or a subpath) is an import, `import type`, export from, `export type`
+//       from, `import x = require()`, `require()`, `require.resolve()` (R1: resolving a path into a
+//       package's built files needs it built first) or `import()` of a string literal, or an
+//       `import('...')` type node. It is TYPE-ONLY when it is a statement-level `import type` /
+//       `export type` or a type node; the inline `{ type X }` form and require.resolve are loads,
+//       as rule 7 reads them. A self-use and an @cpg name that is no workspace package are ignored.
+//     - [tsconfig-reference]: each used @cpg/<x> needs a `references` entry whose path is x's
+//       directory (or its tsconfig.json; a trailing slash is the same path). Reported once per
+//       package and name, at its first use by file path then line: `imports @cpg/x, but
+//       <dir>/tsconfig.json does not reference <relative path to x's directory>`.
+//     - [tsconfig-stale-reference]: a reference to a workspace package that no compiled file uses,
+//       at the reference's line in tsconfig.json: `references <path as written>, but no source of
+//       <dir> uses @cpg/x`. A test that uses it does not count: tsc -b never compiles it.
+//     - [package-dependency]: @cpg/x must be in package.json `dependencies`, or in
+//       `devDependencies` when every use of it is type-only. Reported once per package and name:
+//       not listed, at its first use, `uses @cpg/x, but <dir>/package.json does not list it`; listed
+//       only in devDependencies, at its first load, `loads @cpg/x at runtime, but
+//       <dir>/package.json lists it only in devDependencies`.
+//     Every reported path is relative to the root, with forward slashes.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
