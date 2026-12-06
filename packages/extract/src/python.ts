@@ -2076,11 +2076,38 @@ function readFor(node: SyntaxNode): StatementShape {
   };
 }
 
+function soleNamed(node: SyntaxNode, type: string): SyntaxNode | null {
+  const only = node.type === type ? node.namedChildren : [];
+  return only.length === 1 ? (only[0] ?? null) : null;
+}
+
+function itemStoreRaises(item: SyntaxNode): boolean {
+  let value = item.childForFieldName('value');
+  if (value === null) return false;
+  for (let inner = soleNamed(value, 'parenthesized_expression'); inner !== null;) {
+    value = inner;
+    inner = soleNamed(value, 'parenthesized_expression');
+  }
+  if (value.type !== 'as_pattern') return false;
+  let target = value.childForFieldName('alias');
+  while (target !== null) {
+    const inner =
+      soleNamed(target, 'as_pattern_target') ?? soleNamed(target, 'parenthesized_expression');
+    if (inner === null) break;
+    target = inner;
+  }
+  return target !== null && target.type !== 'identifier';
+}
+
 function readWith(node: SyntaxNode): StatementShape {
   const clause = node.namedChildren.find((child) => child.type === 'with_clause') ?? null;
   return {
     kind: 'with',
     header: makeHeader(node, true, clause === null ? [] : [clause]),
+    items: clause === null ? 1 : clause.namedChildren.filter((c) => c.type === 'with_item').length,
+    storeRaises:
+      clause !== null &&
+      clause.namedChildren.some((c) => c.type === 'with_item' && itemStoreRaises(c)),
     body: statementsIn(node.childForFieldName('body')),
   };
 }
@@ -2163,7 +2190,12 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  * - `if_statement`: a branch for itself and one per `elif_clause` (each `condition`, `consequence`);
  *   `orelse` the `else_clause` body. `while_statement` (`condition`) and `for_statement` (`async for`
  *   too): `body`, and `orelse` the body of the `alternative` `else_clause`. `with_statement` (`async
- *   with` too): `body`.
+ *   with` too): `body`, and `items` the count of its `with_clause`'s `with_item` children (1 when it
+ *   has no `with_clause`): `with (a, b):` has two and `with (a, b) as c:` one, as CPython reads them.
+ *   `storeRaises` when an item's `as` target (the `alias` of its `value`'s `as_pattern`, that value
+ *   unwrapped from parentheses: `with (a as o.y):`), with `as_pattern_target` and parentheses removed,
+ *   is not an `identifier`: `as o.y`, `as x[0]`, `as (p, q)` and `as [p]` can raise; `as x` and
+ *   `as (x)` cannot.
  * - `try_statement`: `body`; one handler per `except_clause`, `catchAll` when it has no `value`;
  *   `star` when a clause's text after `except` and any whitespace starts with `*`; `orelse` the
  *   `else_clause` body; `final` from the `finally_clause`.

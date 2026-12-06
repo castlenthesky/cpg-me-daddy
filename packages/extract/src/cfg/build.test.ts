@@ -999,6 +999,15 @@ function projected(cfg: MethodCfg, expanded: ExpandedCfg): string[] {
   ].toSorted();
 }
 
+/** The expanded CFG's `onward` edges, by stored names, sorted; `undefined` when it has none. */
+function onward(source: string): Promise<string[] | undefined> {
+  return withExpanded(source, (cfg, expanded) => {
+    if (expanded === undefined) throw new Error('no expansion');
+    const at = (copy: number): string => name(cfg.nodes[expanded.origin[copy] ?? -1]);
+    return expanded.onward?.map((e) => `${at(e.from)} -${e.kind}-> ${at(e.to)}`).toSorted();
+  });
+}
+
 /** How many copies of each stored node, by name, where more than one. */
 function copyCounts(cfg: MethodCfg, expanded: ExpandedCfg): Record<string, number> {
   const counts: Record<string, number> = {};
@@ -1124,7 +1133,8 @@ describe('expandFinally (sprint L3; L1 design §2): each finally body copied onc
     });
   });
 
-  it('a finally no way enters: one copy, no exit, as stored', async () => {
+  // L5b (decision 300): this finally was entered by no way; the literal while's back jump now enters it.
+  it('a finally only an asynchronous exception enters: one copy, re-raising to EXIT', async () => {
     const source = `def f():
     try:
         while True:
@@ -1136,7 +1146,56 @@ describe('expandFinally (sprint L3; L1 design §2): each finally body copied onc
       if (expanded === undefined) throw new Error('no expansion');
       expect(copyCounts(cfg, expanded)).toEqual({});
       expect(expanded.origin).toHaveLength(cfg.nodes.length);
-      expect(finallyCopies(cfg, expanded, 'FINALLY@4:4', 'expression@5:8')).toEqual(['in  | out ']);
+      expect(finallyCopies(cfg, expanded, 'FINALLY@4:4', 'expression@5:8')).toEqual([
+        'in WHILE@2:8 -exception-> | out -next-> EXIT',
+      ]);
+      expect(projected(cfg, expanded)).toEqual(edgeLines(cfg).toSorted());
+    });
+  });
+
+  // round two (reviews A and B): REACHING_DEF needs the edges only a with's way on makes.
+  it('onward: the exception edges only a WITH way on makes, not one an exc edge also makes', async () => {
+    expect(
+      await onward('def f(p):\n    with s, open(p):\n        return 1\n    return 2\n'),
+    ).toEqual(['WITH@1:4 -exception-> RETURN@3:4']);
+    // the inner with's exc is the outer with's collector: both reach `return 2`, so it is not listed
+    expect(
+      await onward(
+        'def f(p):\n    with c:\n        with s, open(p):\n            return 1\n    return 2\n',
+      ),
+    ).toBeUndefined();
+    // in a try with handlers, a finally and a loop: the exc edge goes to the CATCH, the way on on
+    expect(
+      await onward(`def f():
+    for i in y:
+        try:
+            with a as o.y:
+                x = 1
+            z = 2
+        except E:
+            pass
+        finally:
+            g()
+`),
+    ).toEqual(['WITH@3:12 -exception-> assignment@5:12']);
+    expect(await onward('def f():\n    with a as x:\n        return 1\n')).toBeUndefined();
+  });
+
+  // round two (reviews A and B): a try no path reaches whose loop's back jump is unreachable too: no
+  // way enters the finally, which keeps one copy with no exit, as stored.
+  it('a FINALLY no way enters (its try after a return): one copy, no exit', async () => {
+    const source = `def f():
+    return
+    try:
+        while True:
+            pass
+    finally:
+        g()
+`;
+    await withExpanded(source, (cfg, expanded) => {
+      if (expanded === undefined) throw new Error('no expansion');
+      expect(copyCounts(cfg, expanded)).toEqual({});
+      expect(finallyCopies(cfg, expanded, 'FINALLY@5:4', 'expression@6:8')).toEqual(['in  | out ']);
       expect(projected(cfg, expanded)).toEqual(edgeLines(cfg).toSorted());
     });
   });
@@ -1187,6 +1246,414 @@ describe('expandFinally (sprint L3; L1 design §2): each finally body copied onc
         ].toSorted(),
       );
       expect(projected(cfg, expanded)).toEqual(edgeLines(cfg).toSorted());
+    });
+  });
+});
+
+// L5b (decision 300, BMO-159): the two ways CPython has that the stored CFG lacked. Each expected edge is
+// derived by hand from buildMethodCfg's contract and checked against CPython 3.12's dis (its exception
+// table): reports/L5b-checkpoint.md sections 1 and 2.
+describe('buildMethodCfg: an asynchronous exception at a literal while (L5b gap 1)', () => {
+  it('try: while True: pass / finally: the back jump enters the finally, which re-raises', async () => {
+    // dis: ExceptionTable 24 to 28 -> 30 (the body -> the finally's exception copy, RERAISE 0); after()
+    // has no instruction.
+    const source = `def f():
+    try:
+        while True:
+            pass
+    finally:
+        cleanup()
+    after()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -true-> pass@3:12
+        pass@3:12 -next-> WHILE@2:8
+        WHILE@2:8 -exception-> FINALLY@4:4
+        FINALLY@4:4 -next-> expression@5:8
+        expression@5:8 -next-> EXIT
+        expression@6:4 -next-> EXIT
+      `),
+      unreachable: ['expression@6:4'],
+    });
+  });
+
+  it('with handlers the back jump enters the first CATCH; no match goes on to the finally', async () => {
+    // dis: 4 to 20 -> 22 (the body -> except E), then no match -> RERAISE -> the finally (66 to 70 -> 96).
+    const source = `def f():
+    try:
+        while True:
+            pass
+    except E:
+        handle()
+    finally:
+        cleanup()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -true-> pass@3:12
+        pass@3:12 -next-> WHILE@2:8
+        WHILE@2:8 -exception-> CATCH@4:4
+        CATCH@4:4 -exception-> FINALLY@6:4
+        CATCH@4:4 -true-> expression@5:8
+        CATCH@4:4 -false-> FINALLY@6:4
+        expression@5:8 -exception-> FINALLY@6:4
+        expression@5:8 -next-> FINALLY@6:4
+        FINALLY@6:4 -next-> expression@7:8
+        expression@7:8 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it("in a with, the back jump's exception leaves by the with's __exit__ (it may suppress)", async () => {
+    // dis: 14 to 20 -> 22 (the body -> a.__exit__), POP_JUMP_IF_TRUE on suppression -> after() at 38.
+    const source = `def f():
+    with a:
+        while True:
+            pass
+    after()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> WITH@1:4
+        WITH@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -true-> pass@3:12
+        pass@3:12 -next-> WHILE@2:8
+        WHILE@2:8 -exception-> expression@4:4
+        expression@4:4 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it('a continue is a back jump too: while 1 left only by a dead return', async () => {
+    const source = `def f():
+    try:
+        while 1:
+            if True:
+                continue
+            return 0
+    finally:
+        h()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -true-> IF@3:12
+        IF@3:12 -true-> CONTINUE@4:16
+        CONTINUE@4:16 -next-> WHILE@2:8
+        WHILE@2:8 -exception-> FINALLY@6:4
+        RETURN@5:12 -next-> FINALLY@6:4
+        FINALLY@6:4 -next-> expression@7:8
+        expression@7:8 -next-> EXIT
+      `),
+      unreachable: ['RETURN@5:12'],
+    });
+  });
+
+  it('a continue through an inner finally is a back jump from the end of that finally', async () => {
+    // round two (review A): dis puts JUMP_BACKWARD after the inner finally's pass, inside the outer
+    // finally's exception range; nothing else enters the outer finally.
+    const source = `def f():
+    try:
+        while True:
+            try:
+                continue
+            finally:
+                pass
+    finally:
+        cleanup()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -true-> TRY@3:12
+        TRY@3:12 -next-> CONTINUE@4:16
+        CONTINUE@4:16 -next-> FINALLY@5:12
+        FINALLY@5:12 -next-> pass@6:16
+        pass@6:16 -next-> WHILE@2:8
+        WHILE@2:8 -exception-> FINALLY@7:4
+        FINALLY@7:4 -next-> expression@8:8
+        expression@8:8 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it('a back edge only from unreachable code is no back jump: no edge', async () => {
+    // round two (review B): dis of both has no JUMP_BACKWARD (`if False:` compiles to nothing; the
+    // statement after a return is dropped).
+    expect(
+      await flow(`def f():
+    try:
+        while True:
+            if False:
+                continue
+            return 1
+    except E:
+        h()
+`),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -true-> IF@3:12
+        IF@3:12 -false-> RETURN@5:12
+        CONTINUE@4:16 -next-> WHILE@2:8
+        RETURN@5:12 -next-> EXIT
+        CATCH@6:4 -true-> expression@7:8
+        CATCH@6:4 -false-> EXIT
+        expression@7:8 -next-> EXIT
+      `),
+      unreachable: ['CONTINUE@4:16', 'CATCH@6:4', 'expression@7:8'],
+    });
+    expect(
+      await flow(`def f():
+    try:
+        while True:
+            return 1
+            x = 2
+    finally:
+        use(x)
+`),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -true-> RETURN@3:12
+        RETURN@3:12 -next-> FINALLY@5:4
+        assignment@4:12 -next-> WHILE@2:8
+        FINALLY@5:4 -next-> expression@6:8
+        expression@6:8 -next-> EXIT
+      `),
+      unreachable: ['assignment@4:12'],
+    });
+  });
+
+  it('a body left only by break has no back jump: no edge', async () => {
+    // round two (review A): dis of `while True: g(); break` has no JUMP_BACKWARD.
+    expect(
+      await flow(`def f():
+    try:
+        while True:
+            g()
+            break
+    finally:
+        h()
+`),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -true-> expression@3:12
+        expression@3:12 -exception-> FINALLY@5:4
+        expression@3:12 -next-> BREAK@4:12
+        BREAK@4:12 -next-> FINALLY@5:4
+        FINALLY@5:4 -next-> expression@6:8
+        expression@6:8 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it('no back jump, no edge: while True whose body returns; while False; a top-level loop', async () => {
+    // dis: `while True: return 1` has no JUMP_BACKWARD; `while False:` compiles to nothing.
+    expect(
+      await flow(`def f():
+    try:
+        while True:
+            return 1
+    finally:
+        cleanup()
+`),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -true-> RETURN@3:12
+        RETURN@3:12 -next-> FINALLY@4:4
+        FINALLY@4:4 -next-> expression@5:8
+        expression@5:8 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+    // the unentered body still links back (every list is built), but a literal-false loop never jumps
+    expect(
+      await flow(`def f():
+    try:
+        while False:
+            pass
+    finally:
+        h()
+`),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -false-> FINALLY@4:4
+        pass@3:12 -next-> WHILE@2:8
+        FINALLY@4:4 -next-> expression@5:8
+        expression@5:8 -next-> EXIT
+      `),
+      unreachable: ['pass@3:12'],
+    });
+    // at the METHOD's top level `exc` is empty: no target, no edge
+    expect(await flow('def f():\n    while True:\n        pass\n')).toEqual({
+      edges: sorted(`
+        METHOD -next-> WHILE@1:4
+        WHILE@1:4 -true-> pass@2:8
+        pass@2:8 -next-> WHILE@1:4
+      `),
+      unreachable: ['EXIT'],
+    });
+  });
+});
+
+describe('buildMethodCfg: a with of several items (L5b gap 2)', () => {
+  it('with s, open(p): an earlier __exit__ may suppress a later item: the WITH leads on by exception', async () => {
+    // dis: 14 to 36 -> 118 (open(p) and its __enter__ -> s.__exit__), suppressed -> return False.
+    const source = `def f(p):
+    with s, open(p):
+        return True
+    return False
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> WITH@1:4
+        WITH@1:4 -next-> RETURN@2:8
+        RETURN@2:8 -next-> EXIT
+        WITH@1:4 -exception-> RETURN@3:4
+        RETURN@3:4 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it('inside a try the re-raise to the handler stays beside the new way on', async () => {
+    const source = `def f():
+    try:
+        with a, b:
+            x = 1
+        y = 2
+    except E:
+        pass
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WITH@2:8
+        WITH@2:8 -exception-> CATCH@5:4
+        WITH@2:8 -next-> assignment@3:12
+        WITH@2:8 -exception-> assignment@4:8
+        assignment@3:12 -next-> assignment@4:8
+        assignment@4:8 -next-> EXIT
+        CATCH@5:4 -true-> pass@6:8
+        CATCH@5:4 -false-> EXIT
+        pass@6:8 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it('in a loop the way on is the back edge', async () => {
+    const source = `def f():
+    for x in y:
+        with a, b:
+            return 1
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> FOR@1:4
+        FOR@1:4 -true-> WITH@2:8
+        WITH@2:8 -next-> RETURN@3:12
+        RETURN@3:12 -next-> EXIT
+        WITH@2:8 -exception-> FOR@1:4
+        FOR@1:4 -false-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  // The items as CPython's ast.With.items counts them (checkpoint section 2): two or more get the way on,
+  // and so does one item whose `as` store can raise inside its own __exit__'s protection (round two,
+  // review B: dis of `with a as x.y` puts STORE_ATTR in `14 to 26 -> 46`, the suppressing handler).
+  const several = [
+    'a, b, c',
+    '(a, b)',
+    '(a, b,)',
+    '(a as x, b)',
+    'a as x, b as y',
+    'a as x.y',
+    'a as x[0]',
+    'a as (x, y)',
+    'a as [x]',
+    '(a as x.y)',
+  ];
+  const one = ['(a, b) as c', '(a)', 'a', 'a as x', 'a as (x)', '(a as x)'];
+  it.each(several)('with %s: the way on', async (items) => {
+    expect(await flow(`def f():\n    with ${items}:\n        return 1\n    return 2\n`)).toEqual({
+      edges: sorted(`
+        METHOD -next-> WITH@1:4
+        WITH@1:4 -next-> RETURN@2:8
+        RETURN@2:8 -next-> EXIT
+        WITH@1:4 -exception-> RETURN@3:4
+        RETURN@3:4 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+  it.each(one)('with %s: one item, no way on', async (items) => {
+    expect(await flow(`def f():\n    with ${items}:\n        return 1\n    return 2\n`)).toEqual({
+      edges: sorted(`
+        METHOD -next-> WITH@1:4
+        WITH@1:4 -next-> RETURN@2:8
+        RETURN@2:8 -next-> EXIT
+        RETURN@3:4 -next-> EXIT
+      `),
+      unreachable: ['RETURN@3:4'],
+    });
+  });
+
+  it('async with a, b: the same', async () => {
+    expect(
+      await flow('async def f():\n    async with a, b:\n        return 1\n    return 2\n'),
+    ).toEqual({
+      edges: sorted(`
+        METHOD -next-> WITH@1:4
+        WITH@1:4 -next-> RETURN@2:8
+        RETURN@2:8 -next-> EXIT
+        WITH@1:4 -exception-> RETURN@3:4
+        RETURN@3:4 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it('nested with a: with b: was already right (the inner header raises into the outer collector)', async () => {
+    // dis: 14 to 26 -> 110 (b's __enter__ -> a.__exit__), suppressed -> return 2.
+    const source = `def f():
+    with a:
+        with b:
+            return 1
+    return 2
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> WITH@1:4
+        WITH@1:4 -next-> WITH@2:8
+        WITH@2:8 -next-> RETURN@3:12
+        RETURN@3:12 -next-> EXIT
+        WITH@2:8 -exception-> RETURN@4:4
+        RETURN@4:4 -next-> EXIT
+      `),
+      unreachable: [],
     });
   });
 });

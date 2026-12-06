@@ -82,7 +82,18 @@ export type StatementShape =
       readonly body: readonly SyntaxNode[];
       readonly orelse: readonly SyntaxNode[];
     }
-  | { readonly kind: 'with'; readonly header: Header; readonly body: readonly SyntaxNode[] }
+  | {
+      readonly kind: 'with';
+      readonly header: Header;
+      /** Its context managers, as CPython's `ast.With.items` counts them (`with a, b` 2, `with (a, b) as c` 1). */
+      readonly items: number;
+      /**
+       * Whether an item's `as` target, parentheses removed, is not a bare name (an attribute, a
+       * subscript, a tuple or list): its store can raise after that item's `__enter__` (L5b).
+       */
+      readonly storeRaises: boolean;
+      readonly body: readonly SyntaxNode[];
+    }
   | {
       readonly kind: 'try';
       readonly header: Header;
@@ -174,6 +185,12 @@ export interface MethodCfg {
 export interface ExpandedCfg {
   readonly origin: readonly number[];
   readonly edges: readonly CfgEdge[];
+  /**
+   * The `exception` edges, among `edges`, from a WITH copy that only its way on makes (build.ts
+   * `buildMethodCfg`, WITH): not also an edge to one of its `exc` targets. Present only when there
+   * is one (L5b).
+   */
+  readonly onward?: readonly CfgEdge[];
 }
 
 /**
@@ -220,6 +237,12 @@ interface DeferredCall {
  * - `deferred`: its deferred calls that have bare-name local arguments, in source pre-order.
  */
 export interface NodeFlow {
+  /**
+   * A `with_statement`'s: the position in `steps` of the first `raise` an `__exit__` protects (L5b):
+   * just after its first item's `__enter__` `raise`, or that `raise` itself when the next `raise`
+   * merged into it (no event between them, so the same state). Absent for any other node.
+   */
+  readonly onward?: number;
   readonly entry: readonly FlowEvent[];
   readonly steps: readonly FlowEvent[];
   readonly deferred: readonly DeferredCall[];

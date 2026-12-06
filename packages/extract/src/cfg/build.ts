@@ -21,6 +21,8 @@ type Headed = Exclude<CfgNode, { readonly label: 'METHOD' | 'METHOD_RETURN' }>;
 interface Pair {
   readonly from: number;
   readonly kind: CfgKind;
+  /** A WITH's way on (L5b): the edge it makes is listed in `ExpandedCfg.onward` unless an unmarked pair also makes it. */
+  readonly onward?: true;
 }
 
 type Way = 'exception' | 'return' | 'break' | 'continue' | 'normal';
@@ -102,10 +104,23 @@ const noWays = (): Ways => ({
  *   else part's.
  * - WHILE: its body takes `(WHILE, true)` unless `truth === false`, with `brk` collecting into the
  *   loop's out and `cont` the WHILE; the body's out links back to the WHILE. `(WHILE, false)`, unless
- *   `truth === true`, goes to `orelse` (or is out). Out: that, plus the breaks.
+ *   `truth === true`, goes to `orelse` (or is out). Out: that, plus the breaks. A WHILE whose header
+ *   does not raise and whose `truth` is not `false` (`while True`, `while 1`) gets the `exception`
+ *   edge a raising header has, to each `exc` target of its context, when control comes back to it: an
+ *   edge into it from a node built inside it (its body's out, a `continue`, or the end of a finally a
+ *   `continue` leaves through) that the METHOD reaches (L5b, decision 300). CPython's back jump
+ *   (JUMP_BACKWARD) checks for an asynchronous exception, a KeyboardInterrupt or a signal handler's
+ *   raise, and the exception table sends it to the enclosing handler, finally or with. With no back
+ *   jump (`while True: return 1`, or one only from unreachable code: `while True: return 1; x = 2`)
+ *   there is no edge.
  * - FOR: as WHILE with no truth (`true` an item, `false` none left).
  * - WITH: its body runs with a collector put before `exc` and `raise`: what the body raises also
- *   leaves the WITH (`__exit__` may suppress it). Out: the body's out plus the collected pairs.
+ *   leaves the WITH (`__exit__` may suppress it). Out: the body's out plus the collected pairs, plus
+ *   `(WITH, exception)`, its way on, when `items >= 2` or `storeRaises` (L5b, decision 300): what a
+ *   later item's expression or `__enter__` raises, or an item's `as` store (`as o.y`, `as (p, q)`),
+ *   goes to an earlier or that item's `__exit__`, which may suppress it, and control then leaves the
+ *   with. Its `exception` edge to each `exc` target (what the first item's expression or `__enter__`
+ *   raises: no `__exit__` suppresses it) stays. `expandFinally` lists the edges only a way on makes.
  * - TRY: the body starts from `(TRY, next)`; with handlers, its `exc` and `raise` are the first
  *   CATCH. The handlers and `orelse` run in the try's own context (the finally context below, else
  *   the enclosing one): `orelse` takes the body's out; each handler body takes `(CATCH, true)`;
@@ -136,25 +151,36 @@ function construct(
   body: SyntaxNode,
   hook: StatementHook,
   expand: boolean,
-): { nodes: CfgNode[]; edges: CfgEdge[] } | undefined {
+): { nodes: CfgNode[]; edges: CfgEdge[]; onward: CfgEdge[] } | undefined {
   const statements = hook.methodBody(body);
   if (statements === undefined) return undefined;
 
   const nodes: CfgNode[] = [{ label: 'METHOD' }, { label: 'METHOD_RETURN' }];
   const edges: CfgEdge[] = [];
   const seen = new Set<string>();
+  // Reachability from the METHOD, kept as edges are added (exact for this builder: see buildMethodCfg).
+  const live = new Set<number>([0]);
+  // Loop headers that a live edge from a later-built node enters.
+  const comesBack = new Set<number>();
+  const viaOnward = new Set<string>();
+  const viaOther = new Set<string>();
   let failed = false;
   const exit: Dest = { type: 'node', index: 1 };
   const root: Ctx = { exc: [], raise: [exit], ret: [exit] };
 
-  const addEdge = (from: number, to: number, kind: CfgKind): void => {
+  const addEdge = (from: number, to: number, kind: CfgKind, onward?: true): void => {
     const key = `${String(from)}\0${String(to)}\0${kind}`;
+    if (live.has(from)) {
+      live.add(to);
+      if (from > to) comesBack.add(to);
+    }
+    (onward === true ? viaOnward : viaOther).add(key);
     if (seen.has(key)) return;
     seen.add(key);
     edges.push({ from, to, kind });
   };
   const link = (pairs: readonly Pair[], index: number): void => {
-    for (const item of pairs) addEdge(item.from, index, item.kind);
+    for (const item of pairs) addEdge(item.from, index, item.kind, item.onward);
   };
   /** The FINALLY node of `site` for `way`: made when first asked, one for every way unless expanding. */
   function finallyOf(site: Site, way: Way): number {
@@ -167,20 +193,20 @@ function construct(
     return index;
   }
   /** A node edge is stored; a collector records the pair; a finally records the way in. */
-  const deliver = (from: number, kind: CfgKind, dest: Dest): void => {
+  const deliver = (item: Pair, dest: Dest): void => {
     if (dest.type === 'collect') {
-      dest.pairs.push({ from, kind });
+      dest.pairs.push(item);
       return;
     }
     if (dest.type === 'node') {
-      addEdge(from, dest.index, kind);
+      addEdge(item.from, dest.index, item.kind, item.onward);
       return;
     }
-    addEdge(from, finallyOf(dest.site, dest.way), kind);
+    addEdge(item.from, finallyOf(dest.site, dest.way), item.kind, item.onward);
     dest.site.ways[dest.way] = true;
   };
   const emit = (pairs: readonly Pair[], dests: readonly Dest[]): void => {
-    for (const item of pairs) for (const dest of dests) deliver(item.from, item.kind, dest);
+    for (const item of pairs) for (const dest of dests) deliver(item, dest);
   };
   const tie = (
     index: number,
@@ -272,25 +298,31 @@ function construct(
       cont: [{ type: 'node', index }],
     });
     link(bodyOut, index);
+    if (shape.kind === 'while' && !shape.header.raises && truth !== false && comesBack.has(index)) {
+      emit([pair(index, 'exception')], ctx.exc);
+    }
     const leaves = truth === true ? [] : [pair(index, 'false')];
     return [...buildList(shape.orelse, leaves, ctx), ...breaks];
   }
 
   function buildWith(
-    header: Header,
-    suite: readonly SyntaxNode[],
+    shape: Extract<StatementShape, { kind: 'with' }>,
     frontier: readonly Pair[],
     ctx: Ctx,
   ): Pair[] {
-    const index = spawn(ctrl('WITH', header), frontier, ctx.exc);
+    const index = spawn(ctrl('WITH', shape.header), frontier, ctx.exc);
     const collected: Pair[] = [];
     const collector: Dest = { type: 'collect', pairs: collected };
-    const bodyOut = buildList(suite, [pair(index, 'next')], {
+    const bodyOut = buildList(shape.body, [pair(index, 'next')], {
       ...ctx,
       exc: [collector, ...ctx.exc],
       raise: [collector, ...ctx.raise],
     });
-    return [...bodyOut, ...collected];
+    const wayOn: Pair[] =
+      shape.items >= 2 || shape.storeRaises
+        ? [{ from: index, kind: 'exception', onward: true }]
+        : [];
+    return [...bodyOut, ...collected, ...wayOn];
   }
 
   function buildTry(
@@ -400,7 +432,7 @@ function construct(
       case 'for':
         return buildLoop(shape, frontier, ctx);
       case 'with':
-        return buildWith(shape.header, shape.body, frontier, ctx);
+        return buildWith(shape, frontier, ctx);
       case 'try':
         return buildTry(shape, frontier, ctx);
     }
@@ -410,14 +442,19 @@ function construct(
   const out = buildList(statements, [pair(0, 'next')], root);
   if (failed) return undefined;
   link(out, 1);
-  return { nodes, edges };
+  const onward = edges.filter((edge) => {
+    const key = `${String(edge.from)}\0${String(edge.to)}\0${edge.kind}`;
+    return viaOnward.has(key) && !viaOther.has(key);
+  });
+  return { nodes, edges, onward };
 }
 
 /**
  * REAL (L3): `cfg` (buildMethodCfg's answer for this `body` and `hook`) with each finally body copied
  * once per way in (L1 design note §2): the graph the CDG is computed on (cdg.ts).
  *
- * When `cfg` holds no FINALLY: `{ origin: [0, 1, ..., cfg.nodes.length - 1], edges: cfg.edges }`.
+ * When `cfg` holds no FINALLY and no WITH: `{ origin: [0, 1, ..., cfg.nodes.length - 1], edges:
+ * cfg.edges }`.
  *
  * Otherwise the body is built again by buildMethodCfg's rules, changed only at a try with `final`:
  * instead of one FINALLY and one finally body, one copy of both per way that enters it (exception,
@@ -426,7 +463,11 @@ function construct(
  * only to its own way's targets: the outer `raise` targets for exception, `ret` for return, `brk` for
  * break, `cont` for continue, and the try's out for normal. A FINALLY no way enters gets one copy with
  * no exit, as stored. A finally body inside a finally body is copied within each copy. Every other
- * node, edge and rule is buildMethodCfg's.
+ * node, edge and rule is buildMethodCfg's. With no FINALLY the copies are the nodes themselves.
+ *
+ * `onward` (L5b): each `exception` edge from a WITH copy that its way on delivers and no delivery to
+ * one of its `exc` targets also makes (when a with is the last statement of an outer with's body,
+ * both reach the code after the outer with: that edge is not listed). Absent when there is none.
  *
  * `origin[i]` is the index in `cfg.nodes` of the node expanded node i copies, matched by its label, its
  * type (a STATEMENT's or CONTROL_STRUCTURE's) and its header node's start and end offsets: `[0]` the
@@ -441,10 +482,11 @@ export function expandFinally(
   hook: StatementHook,
   cfg: MethodCfg,
 ): ExpandedCfg | undefined {
-  const hasFinally = cfg.nodes.some(
-    (node) => node.label === 'CONTROL_STRUCTURE' && node.type === 'FINALLY',
+  const needsBuild = cfg.nodes.some(
+    (node) =>
+      node.label === 'CONTROL_STRUCTURE' && (node.type === 'FINALLY' || node.type === 'WITH'),
   );
-  if (!hasFinally) return { origin: cfg.nodes.map((_, index) => index), edges: cfg.edges };
+  if (!needsBuild) return { origin: cfg.nodes.map((_, index) => index), edges: cfg.edges };
   const built = construct(body, hook, true);
   if (built === undefined) return undefined;
   const indexOfKey = new Map<string, number>();
@@ -455,7 +497,11 @@ export function expandFinally(
     if (index === undefined) return undefined;
     origin.push(index);
   }
-  return { origin, edges: built.edges };
+  return {
+    origin,
+    edges: built.edges,
+    ...(built.onward.length > 0 ? { onward: built.onward } : {}),
+  };
 }
 
 /** A node's identity across the two builds: its label, type and header offsets. */

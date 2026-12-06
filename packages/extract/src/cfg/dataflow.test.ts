@@ -951,3 +951,206 @@ describe('the result', () => {
     expect(got).toBeUndefined();
   });
 });
+
+// L5b (decision 300). The literal while's new exception edge carries the state of its back edges only:
+// CPython runs its eval-breaker check at the back jump, after an iteration, so x = 2 reaches use(x) and
+// x = 1, which every iteration rebinds before the first check, does not. The with's new way on carries the
+// WITH's state before its raise, like any WITH exception edge: y = p reaches the return it now leads to.
+describe('L5b: the new ways in and out', () => {
+  check([
+    {
+      title:
+        "a finally entered only by a literal while's back jump receives the loop's definitions only",
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        while True:',
+        '            x = 2',
+        '    finally:',
+        '        use(x)',
+      ],
+      expected: ['x: L5 -> L7', 'x: L5 -> use(x)@L7'],
+    },
+    {
+      title: "in a with, the back jump's exception carries the loop's definitions past the with",
+      source: [
+        'def f(a):',
+        '    x = 1',
+        '    with a:',
+        '        while True:',
+        '            x = 2',
+        '    use(x)',
+      ],
+      expected: ['a: param -> L3', 'x: L5 -> L6', 'x: L5 -> use(x)@L6'],
+    },
+    {
+      title: 'with s, open(p): a definition before the with reaches the code after it',
+      source: [
+        'def f(p):',
+        '    y = p',
+        '    with s, open(p):',
+        '        return y',
+        '    return y',
+      ],
+      expected: [
+        'p: param -> L2',
+        'p: param -> L3',
+        'p: param -> open(p)@L3',
+        'y: L2 -> L4',
+        'y: L2 -> L5',
+      ],
+    },
+    // Round two (reviews A and B). dis: `26 to 48 -> 132` starts at STORE_FAST x; open(p) and its
+    // __enter__ propagate. So x = 1 never reaches `return x` by the way on.
+    {
+      title:
+        'the way on carries only what follows the first __enter__: x = 1 does not reach return x',
+      source: [
+        'def f(p):',
+        '    x = 1',
+        '    with open(p) as x, lock:',
+        '        return 1',
+        '    return x',
+      ],
+      expected: ['p: param -> L3', 'p: param -> open(p)@L3', 'x: L3 -> L5'],
+    },
+    {
+      title: "an outer with's __exit__ may suppress open(p): that edge carries every cut",
+      source: [
+        'def f(p):',
+        '    x = 1',
+        '    with c:',
+        '        with open(p) as x, lock:',
+        '            return 1',
+        '    return x',
+      ],
+      expected: ['p: param -> L4', 'p: param -> open(p)@L4', 'x: L2 -> L6', 'x: L4 -> L6'],
+    },
+    {
+      title: 'one item whose as store can raise: the way on carries the state before the store',
+      source: [
+        'def f(p, o):',
+        '    x = 1',
+        '    with p as o.y:',
+        '        x = 2',
+        '        return 1',
+        '    return x',
+      ],
+      expected: ['o: param -> L3', 'p: param -> L3', 'x: L2 -> L6'],
+    },
+    {
+      title:
+        "an unpacking store's raise merged into __enter__'s: the way on carries that step's state",
+      source: [
+        'def f(p):',
+        '    x = 1',
+        '    with p as (x, y):',
+        '        return 1',
+        '    return x',
+      ],
+      expected: ['p: param -> L3', 'x: L2 -> L5'],
+    },
+    {
+      title: 'a while whose condition raises keeps IN on its exception edge: x = 1 reaches',
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        while c():',
+        '            x = 2',
+        '    finally:',
+        '        use(x)',
+      ],
+      expected: ['x: L2 -> L7', 'x: L2 -> use(x)@L7', 'x: L5 -> L7', 'x: L5 -> use(x)@L7'],
+    },
+    {
+      title: "a literal while's IN is unchanged: its body reads x = 1 on the first iteration",
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        while True:',
+        '            y = x',
+        '            x = 2',
+        '    finally:',
+        '        use(x)',
+      ],
+      expected: ['x: L2 -> L5', 'x: L6 -> L5', 'x: L6 -> L8', 'x: L6 -> use(x)@L8'],
+    },
+    {
+      title: 'a continue is a back edge: BACK carries its state',
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        while True:',
+        '            x = 2',
+        '            continue',
+        '    finally:',
+        '        use(x)',
+      ],
+      expected: ['x: L5 -> L8', 'x: L5 -> use(x)@L8'],
+    },
+    {
+      title: 'BACK leaves out a back edge from unreachable code: x = 3 after a continue',
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        while True:',
+        '            x = 2',
+        '            if c():',
+        '                continue',
+        '                x = 3',
+        '    finally:',
+        '        use(x)',
+      ],
+      expected: ['x: L5 -> L10', 'x: L5 -> use(x)@L10'],
+    },
+    // Sabotage gaps (L5b mutants 11, 16 and 17).
+    {
+      title:
+        "a way on that a finally's continue re-delivers to the loop keeps its cuts: x = 1 never reaches",
+      source: [
+        'def f(p, c):',
+        '    while c:',
+        '        x = 1',
+        '        try:',
+        '            continue',
+        '        finally:',
+        '            with open(p) as x, lock:',
+        '                pass',
+        '    return x',
+      ],
+      expected: ['c: param -> L2', 'p: param -> L7', 'p: param -> open(p)@L7', 'x: L7 -> L9'],
+    },
+    {
+      title: 'a body that rebinds nothing: x = 1 reaches the finally by the back jump',
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        while True:',
+        '            pass',
+        '    finally:',
+        '        use(x)',
+      ],
+      expected: ['x: L2 -> L7', 'x: L2 -> use(x)@L7'],
+    },
+    {
+      title: "a while whose condition raises is the handler's only way in: its IN, x = 1 included",
+      source: [
+        'def f():',
+        '    x = 1',
+        '    try:',
+        '        while c():',
+        '            x = 2',
+        '        x = 3',
+        '    except E:',
+        '        use(x)',
+      ],
+      expected: ['x: L2 -> L8', 'x: L2 -> use(x)@L8', 'x: L5 -> L8', 'x: L5 -> use(x)@L8'],
+    },
+  ]);
+});

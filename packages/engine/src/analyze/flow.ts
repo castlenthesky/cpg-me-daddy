@@ -103,16 +103,18 @@ export function before(aRow: number, aCol: number, bRow: number, bCol: number): 
 }
 
 /**
- * The ids reached from the METHOD over `CFG` edges of any kind. With `seeds: 'handlers-with'` every CATCH
- * and FINALLY tier node also seeds it, and so does every tier node that starts at or after the end of a
- * reached WITH (unreachable-code and always-raises). `'method'` seeds the METHOD alone
- * (constant-condition).
+ * The ids reached from the METHOD over `CFG` edges of any kind. With `seeds: 'handlers'` every CATCH tier
+ * node also seeds it (unreachable-code and always-raises): CPython compiles a handler whose try body
+ * cannot raise (`try: x = 1 / except E:`), which the stored CFG leaves unentered. `'method'` seeds the
+ * METHOD alone (constant-condition). A FINALLY and the code after a WITH seed nothing (L5b, decision
+ * 300): the stored CFG enters every finally its try reaches and gives a with's later items their way
+ * out, so they are reached only by an edge.
  */
 // REAL
 export function reachedFrom(
   graph: FlowGraph,
   flow: FlowMethod,
-  seeds: 'method' | 'handlers-with',
+  seeds: 'method' | 'handlers',
 ): Set<string> {
   const reached = new Set<string>();
   const work: string[] = [];
@@ -122,27 +124,13 @@ export function reachedFrom(
     work.push(id);
   };
   add(flow.method.id);
-  if (seeds !== 'method') {
-    for (const node of flow.tier) {
-      if (isControl(node, 'CATCH') || isControl(node, 'FINALLY')) add(node.id);
-    }
-  }
-  const ranges = new Map<string, SourceRange>();
-  for (const node of flow.tier) {
-    const range = rangeOf(node);
-    if (range !== undefined) ranges.set(node.id, range);
+  if (seeds === 'handlers') {
+    for (const node of flow.tier) if (isControl(node, 'CATCH')) add(node.id);
   }
   while (work.length > 0) {
     const id = work.pop();
     if (id === undefined) break;
     for (const edge of graph.index.out('CFG', id)) add(edge.target);
-    if (seeds === 'method') continue;
-    const node = graph.index.node(id);
-    const end = ranges.get(id);
-    if (node === undefined || end === undefined || !isControl(node, 'WITH')) continue;
-    for (const [otherId, range] of ranges) {
-      if (!before(range.startRow, range.startColumn, end.endRow, end.endColumn)) add(otherId);
-    }
   }
   return reached;
 }

@@ -793,3 +793,78 @@ describe('the nested def or class gap (decision 235.2)', () => {
     expect(gaps.map((gap) => Object.isFrozen(gap.nodeTypes))).toEqual([true]);
   });
 });
+
+// L5b (decision 300): a with's item count, as CPython's ast.With.items counts it (checked with ast.parse:
+// reports/L5b-checkpoint.md section 2).
+describe("statement(): a with's items", () => {
+  it('items is the count of with_item children of the with_clause', async () => {
+    const source = `def f():
+    with a, b: pass
+    with (a, b): pass
+    with (a, b,): pass
+    with (a as x, b): pass
+    with a as x, b as y, c: pass
+    with (a, b) as c: pass
+    with (a): pass
+    with a as (x, y): pass
+    with a: pass
+    with (a,  # a comment between items
+          b): pass
+async def g():
+    async with a, b: pass
+`;
+    const counts = await onTree(source, (root) =>
+      ['f', 'g'].flatMap((name) =>
+        bodyOf(root, name).namedChildren.map((node) => {
+          const shape = pythonStatements.statement(node);
+          return shape?.kind === 'with' ? shape.items : shape?.kind;
+        }),
+      ),
+    );
+    expect(counts).toEqual([2, 2, 2, 2, 3, 1, 1, 1, 1, 2, 2]);
+  });
+
+  // round two (review B): an `as` store that can raise after its item's __enter__ (dis: STORE_ATTR,
+  // STORE_SUBSCR and UNPACK_SEQUENCE sit inside that item's __exit__ handler range; STORE_FAST cannot raise).
+  it('storeRaises: an item whose as target, parentheses removed, is not a bare name', async () => {
+    const source = `def f():
+    with a as x: pass
+    with a as (x): pass
+    with (a as x): pass
+    with a: pass
+    with (a, b) as c: pass
+    with a as x.y: pass
+    with a as x[0]: pass
+    with a as (x, y): pass
+    with a as [x]: pass
+    with (a as x.y): pass
+    with a, b as c.d: pass
+    with a as x, b as y: pass
+async def g():
+    async with a as (x, y): pass
+`;
+    const raises = await onTree(source, (root) =>
+      ['f', 'g'].flatMap((name) =>
+        bodyOf(root, name).namedChildren.map((node) => {
+          const shape = pythonStatements.statement(node);
+          return shape?.kind === 'with' ? shape.storeRaises : shape?.kind;
+        }),
+      ),
+    );
+    expect(raises).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+    ]);
+  });
+});

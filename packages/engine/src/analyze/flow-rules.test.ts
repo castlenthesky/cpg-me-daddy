@@ -200,6 +200,40 @@ def near_with_two_items(path):
     with suppress(OSError), open(path):
         return True
     return False
+
+
+def with_then_dead(path):
+    try:
+        with open(path) as f:
+            data = f.read()
+        return data
+    except OSError:
+        return None
+    return 0
+
+
+def near_with_endless_loop(lock):
+    with lock:
+        while True:
+            pass
+    print("after")
+
+
+def near_try_except_endless_finally():
+    try:
+        while True:
+            pass
+    except KeyboardInterrupt:
+        print("stopped")
+    finally:
+        print("cleanup")
+    print("after")
+
+
+def near_with_attribute_target(o):
+    with suppress(AttributeError) as o.ctx:
+        return True
+    return False
 `;
 
 const CONSTANT_PY = `from typing import TYPE_CHECKING
@@ -507,6 +541,9 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
       // b = 1 and c = 2 share the return's row (dis cannot tell them apart by line: by hand); c follows
       // b on the same row, so b alone is the head
       unreachable(U, '170:14', 'assignment', 'after_return_same_row'),
+      // L5b: compileall.main's shape. The body and the handler both return; the reached with before them
+      // once hid this (dis: no instruction on line 186).
+      unreachable(U, '186:4', 'return', 'with_then_dead'),
     ]);
     // Near-misses, none above: code after while True with a break; after sys.exit(), os._exit() and a
     // NoReturn call (not provably raising); after a try whose handler returns but whose body falls
@@ -517,7 +554,13 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
     // KeyboardInterrupt runs it, and its body compiles); `return False` after `with suppress(OSError),
     // open(path): return True` (line 176: dis has it, and a missing path returns False; the code after a
     // reached WITH counts as reached). raises.py and constant.py's finally (line 76) have no other dead
-    // statement.
+    // statement. L5b: the finally after an endless loop and `return False` after the two-item with are now
+    // reached by stored edges, not by a seed, and so are print("after") behind `with lock: while True:
+    // pass` (line 193: lock.__exit__ may suppress a KeyboardInterrupt; dis has it). print("after") behind
+    // try/while True/except KeyboardInterrupt/finally (line 204: dis has it) is reached through the CATCH
+    // seed with or without the loop's new edge (build.test.ts pins that edge). Round two (review B):
+    // `return False` after `with suppress(AttributeError) as o.ctx: return True` (the last function: the
+    // store raises inside suppress's own __exit__ protection, which may suppress it; dis has it).
     expect(outcome.findings.every((f) => f.ruleId === 'unreachable-code')).toBe(true);
     expect(outcome.skipped).toStrictEqual(NO_TIER);
   });
@@ -592,7 +635,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
       counts.get('unreachable-code'),
       counts.get('constant-condition'),
       counts.get('always-raises'),
-    ]).toStrictEqual([25, 20, 9]);
+    ]).toStrictEqual([26, 20, 9]); // L5b: with_then_dead
   });
 
   it('a rule switched off is not run, and the config severity reaches the findings', () => {
@@ -609,7 +652,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
     expect(result.findings.some((f) => f.ruleId === 'constant-condition')).toBe(false);
     const dead = result.findings.filter((f) => f.ruleId === 'unreachable-code');
     const raising = result.findings.filter((f) => f.ruleId === 'always-raises');
-    expect([dead.length, raising.length]).toStrictEqual([25, 9]);
+    expect([dead.length, raising.length]).toStrictEqual([26, 9]);
     expect(dead.every((f) => f.severity === 'error')).toBe(true);
     expect(raising.every((f) => f.severity === 'warning')).toBe(true);
     const severe = analyze(payload, {
@@ -1059,7 +1102,8 @@ describe('round two: ordering, ids, the no-tier count and locations', () => {
 });
 
 describe('round two: what an asynchronous exception or a WITH can reach', () => {
-  it('a FINALLY no edge enters counts as reached, and so does the code it leads', () => {
+  // L5b: a FINALLY seeds nothing; the stored CFG enters every finally its try reaches.
+  it('a FINALLY no edge enters is unreachable: the head of its dead region', () => {
     const t = new Tier()
       .method('m', 'f')
       .node('m', 'mr', 'METHOD_RETURN')
@@ -1073,7 +1117,26 @@ describe('round two: what an asynchronous exception or a WITH can reach', () => 
       .cfg('w', 'p', 'true')
       .cfg('p', 'w', 'next')
       .cfg('fin', 'e', 'next');
-    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+      '5:4 unreachable code in f: no path from its entry reaches this finally [fin m]',
+    ]);
+    // with the edge the stored CFG now has (the literal while's back jump), nothing is dead
+    const entered = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'try', 'CONTROL_STRUCTURE', 'TRY', '2:4-6:20')
+      .node('m', 'w', 'CONTROL_STRUCTURE', 'WHILE', '3:8-4:16')
+      .node('m', 'p', 'STATEMENT', 'pass', '4:12-4:16')
+      .node('m', 'fin', 'CONTROL_STRUCTURE', 'FINALLY', '5:4-6:20')
+      .node('m', 'e', 'STATEMENT', 'expression', '6:8-6:20')
+      .cfg('m', 'try', 'next')
+      .cfg('try', 'w', 'next')
+      .cfg('w', 'p', 'true')
+      .cfg('p', 'w', 'next')
+      .cfg('w', 'fin', 'exception')
+      .cfg('fin', 'e', 'next')
+      .cfg('e', 'mr', 'next');
+    expect(unreachableCode(entered.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
   });
 
   it('an IF there, with only its true edge, is not reached: no constant-condition finding', () => {
@@ -1110,7 +1173,8 @@ describe('round two: what an asynchronous exception or a WITH can reach', () => 
     expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
   });
 
-  it("the code after a reached WITH counts as reached (an item's __exit__ may suppress)", () => {
+  // L5b: the code after a WITH seeds nothing; `with a, b:` leads on by its own exception edge.
+  it('the code after a reached WITH is reached only by an edge', () => {
     const t = new Tier()
       .method('m', 'f')
       .node('m', 'mr', 'METHOD_RETURN')
@@ -1123,7 +1187,22 @@ describe('round two: what an asynchronous exception or a WITH can reach', () => 
       .cfg('r1', 'mr', 'next')
       .cfg('r2', 'mr', 'next')
       .cfg('r3', 'mr', 'next');
-    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+      '4:4 unreachable code in f: no path from its entry reaches this return [r2 m]',
+      '5:4 unreachable code in f: no path from its entry reaches this return [r3 m]',
+    ]);
+    const led = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'w', 'CONTROL_STRUCTURE', 'WITH', '2:4-3:19')
+      .node('m', 'r1', 'RETURN', undefined, '3:8-3:19')
+      .node('m', 'r2', 'RETURN', undefined, '4:4-4:16')
+      .cfg('m', 'w', 'next')
+      .cfg('w', 'r1', 'next')
+      .cfg('w', 'r2', 'exception')
+      .cfg('r1', 'mr', 'next')
+      .cfg('r2', 'mr', 'next');
+    expect(unreachableCode(led.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
     // an unreached WITH seeds nothing: the dead WITH is the head
     const dead = new Tier()
       .method('m', 'f')
@@ -1183,7 +1262,10 @@ describe('round two: what an asynchronous exception or a WITH can reach', () => 
 
 // Sabotage gaps (L5a sabotage A6 and F4, which survived): the WITH guard's exact reach.
 describe('sabotage gaps: what a reached WITH makes reached', () => {
-  it('always-raises: the code after a reached WITH is reached (with s, open(p): while True: pass)', () => {
+  // L5b: reached only by edges. Without the edge the stored CFG now has (the loop's back jump, which the
+  // with's __exit__ may suppress), the return is dead and every reached exit raises; with it, the function
+  // returns. One item, so the WITH itself has no way on (round two, review B).
+  it('always-raises: the code after a WITH is reached by its edge (with s: while True: pass)', () => {
     const t = new Tier()
       .method('m', 'f')
       .node('m', 'mr', 'METHOD_RETURN')
@@ -1201,6 +1283,10 @@ describe('sabotage gaps: what a reached WITH makes reached', () => {
       .cfg('loop', 'p', 'true')
       .cfg('p', 'loop', 'next')
       .cfg('r', 'mr', 'next');
+    expect(
+      alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => f.nodeIds),
+    ).toStrictEqual([['m', 't']]);
+    t.cfg('loop', 'r', 'exception');
     expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
   });
 
