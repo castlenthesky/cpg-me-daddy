@@ -141,11 +141,8 @@ function collectCalls(roots: Roots): readonly Node[] {
     const verdict = typeScriptAdapter.classifyExpression?.(node);
     if (verdict?.emits === 'CALL') {
       calls.push(node);
-      const next =
-        verdict.kind === 'decorator'
-          ? verdict.args.map((arg) => arg.node)
-          : (verdict.walkInto ?? node.namedChildren);
-      for (const child of next) visit(child);
+      // No decorator CALL is reachable here (see the contract's calls paragraph), so no args walk.
+      for (const child of verdict.walkInto ?? node.namedChildren) visit(child);
     } else if (verdict === undefined || (verdict.emits === 'none' && verdict.descend !== 'stop')) {
       for (const child of node.namedChildren) visit(child);
     }
@@ -529,8 +526,8 @@ function readStatement(node: Node): StatementShape | undefined {
  *
  * The parts' nodes for which `typeScriptAdapter.classifyExpression` emits a `CALL`, in pre-order,
  * walked as Pass B walks them (so exactly the nodes it gives CALL ids): after a CALL, into its verdict's
- * `walkInto` when set (`await f()` is one CALL, the await), else into its named children (a
- * `decorator`'s: its args). Not descended: a node it answers `stop` for, an
+ * `walkInto` when set (`await f()` is one CALL, the await), else into its named children (no
+ * `decorator` CALL is reachable from a part: decorators sit on classes, where the walk stops, or on deferred functions' parameters). Not descended: a node it answers `stop` for, an
  * `arrow_function`, a `function_expression` and a `generator_function` (their bodies and default
  * parameters run later: deferred, as Python's lambda), and a `method_definition` except its `name`
  * when that is a `computed_property_name` (evaluated when the object is created).
