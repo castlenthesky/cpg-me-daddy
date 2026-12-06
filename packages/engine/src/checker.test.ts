@@ -3,12 +3,12 @@
 // (the harness's findOracle, tested there in the same shape) and from the ProcessHost contract
 // (packages/resolve/src/contract.ts) read by hand; real children are /bin/sh one-liners whose output
 // the shell defines. Nothing is captured from running the code under test.
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProcessHost, SubprocessHandle } from '@cpg/resolve';
 import { afterEach, describe, expect, it } from 'vitest';
-import { locateBasedpyright, nodeProcessHost } from './checker';
+import { isFileSync, locateBasedpyright, nodeProcessHost } from './checker';
 
 const files = (...paths: string[]) => {
   const set = new Set(paths);
@@ -165,5 +165,64 @@ describe('nodeProcessHost (the production ProcessHost)', () => {
     const r = run(nodeProcessHost(), '/bin/sh', ['-c', 'exit 0']);
     await r.exit;
     expect(() => r.handle.write(new TextEncoder().encode('late'))).not.toThrow();
+  });
+
+  // Round two (reviews A4, B3): onExit waits for the child's close, so a large output that the
+  // child writes just before exiting has all arrived.
+  it(
+    'every stdout chunk of a 1 MiB output arrives before the exit code',
+    { timeout: 20_000 },
+    async () => {
+      const r = run(nodeProcessHost(), '/bin/sh', ['-c', 'head -c 1048576 /dev/zero']);
+      let atExit = -1;
+      r.handle.onExit(() => {
+        atExit = r.stdout().length;
+      });
+      expect(await r.exit).toBe(0);
+      expect(atExit).toBe(1048576);
+    },
+  );
+
+  // Round two (reviews A5, B4): stderr is ignored, never an unread pipe a chatty server fills.
+  it(
+    'a child writing far more than a pipe buffer to stderr still runs to its end',
+    { timeout: 20_000 },
+    async () => {
+      const r = run(nodeProcessHost(), '/bin/sh', [
+        '-c',
+        'head -c 1048576 /dev/zero 1>&2; echo out',
+      ]);
+      expect(await r.exit).toBe(0);
+      expect(r.stdout()).toBe('out\n');
+    },
+  );
+
+  // Round two (review B5): kill sends SIGTERM, which a child may trap.
+  it('kill sends SIGTERM', { timeout: 20_000 }, async () => {
+    const r = run(nodeProcessHost(), '/bin/sh', [
+      '-c',
+      "trap 'echo term; exit 0' TERM; echo ready; while :; do sleep 0.05; done",
+    ]);
+    const deadline = Date.now() + 10_000;
+    while (!r.stdout().includes('ready') && Date.now() < deadline) {
+      // oxlint-disable-next-line no-await-in-loop -- polling the child's output
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    r.handle.kill();
+    expect(await r.exit).toBe(0);
+    expect(r.stdout()).toBe('ready\nterm\n');
+  });
+});
+
+// Round two (reviews A2, B2): decision 141 says "if it is a file": a directory is not one.
+describe('isFileSync', () => {
+  it('a regular file: true; a directory, a missing path: false', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cpg-isfile-'));
+    dirs.push(dir);
+    writeFileSync(join(dir, 'f'), 'x');
+    mkdirSync(join(dir, 'basedpyright-langserver'));
+    expect(isFileSync(join(dir, 'f'))).toBe(true);
+    expect(isFileSync(join(dir, 'basedpyright-langserver'))).toBe(false);
+    expect(isFileSync(join(dir, 'missing'))).toBe(false);
   });
 });

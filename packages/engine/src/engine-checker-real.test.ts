@@ -10,10 +10,10 @@ import { cpSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ProcessHost, SubprocessHandle } from '@cpg/resolve';
+import type { ProcessHost, ResolveBatch, Resolver, SubprocessHandle } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { afterEach, describe, expect, it } from 'vitest';
-import { nodeProcessHost } from './checker';
+import { createBasedpyright, nodeProcessHost, type CheckerLinkOptions } from './checker';
 import { createEngine, type EngineDeps } from './engine';
 import type { CheckResult, CpgEngine, IndexConfig, IndexReport, StoreTarget } from './port';
 
@@ -44,15 +44,22 @@ async function scratch(): Promise<string> {
 /** The production host, every handle it spawns recorded (and killed after the test). */
 function recordingHost(onSpawn?: (handle: SubprocessHandle, n: number) => void): ProcessHost & {
   readonly spawned: SubprocessHandle[];
+  /** How many spawned children have exited. */
+  readonly exited: () => number;
 } {
   const inner = nodeProcessHost();
   const spawned: SubprocessHandle[] = [];
+  let exits = 0;
   return {
     spawned,
+    exited: () => exits,
     spawn(command, args, options) {
       const handle = inner.spawn(command, args, options);
       spawned.push(handle);
       handles.push(handle);
+      handle.onExit(() => {
+        exits += 1;
+      });
       onSpawn?.(handle, spawned.length - 1);
       return handle;
     },
@@ -63,9 +70,19 @@ function realDeps(host: ProcessHost): Partial<EngineDeps> {
   return { processHost: host, locateChecker: () => ({ kind: 'found', command: BIN }) };
 }
 
+async function until(cond: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    // oxlint-disable-next-line no-await-in-loop -- polling the real event loop
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 async function indexed(
   root: string,
   deps: Partial<EngineDeps>,
+  config: Partial<IndexConfig> = AUTO,
 ): Promise<{ engine: CpgEngine; memory: MemoryStore; report: IndexReport }> {
   const memory = createMemoryStore();
   const engine = createEngine(
@@ -74,7 +91,7 @@ async function indexed(
   );
   const session = await engine.connect(TARGET, { readOnly: false });
   const report = await engine.index(
-    { config: { root, ...AUTO }, session, resumeFrom: null },
+    { config: { root, ...config }, session, resumeFrom: null },
     noop,
     never,
   );
@@ -208,6 +225,25 @@ describe.skipIf(!existsSync(BIN))(
           resolution_status: 'unresolved',
           resolution_reason: 'no-definition',
         });
+        // Round two (review B8): the pass closes its checker, so no server outlives the index.
+        await until(() => host.exited() === host.spawned.length, 'every server to exit');
+      },
+    );
+
+    // Round two (reviews A6, B6): the default createChecker hands the link config's budget.
+    it(
+      'budgets from config reach the real link: a 1 ms file budget times sites out and fails the check',
+      { timeout: 120_000 },
+      async () => {
+        const root = await scratch();
+        await writeFile(join(root, 'main.py'), LANDINGS);
+        const { engine, report } = await indexed(root, realDeps(recordingHost()), {
+          resolve: { perFileMs: 1, perSiteMs: 1, python: { basedpyright: 'auto' } },
+        });
+        expect(report.warnings.some((w) => w.startsWith('resolve: '))).toBe(true);
+        const row = await health(engine, root);
+        expect(row.state).toBe('fail');
+        expect(row.detail).toMatch(/timedOutSites [1-9][0-9]*; /);
       },
     );
 
@@ -217,6 +253,8 @@ describe.skipIf(!existsSync(BIN))(
       async () => {
         const root = await scratch();
         await writeFile(join(root, 'main.py'), LANDINGS);
+        // Round two (reviews A7, B13): a second file, resolved after main.py (set order).
+        await writeFile(join(root, 'z.py'), 'from main import helper\n\n\nhelper()\n');
         // Each life is killed as soon as it first writes to stdout.
         const host = recordingHost((handle) => {
           let killed = false;
@@ -226,12 +264,46 @@ describe.skipIf(!existsSync(BIN))(
             handle.kill();
           });
         });
-        const { memory, engine } = await indexed(root, realDeps(host));
+        // The default link, its batches recorded.
+        const batches: ResolveBatch[] = [];
+        const createChecker = (options: CheckerLinkOptions): Resolver => {
+          const link = createBasedpyright(options);
+          return {
+            id: link.id,
+            precision: link.precision,
+            capabilities: link.capabilities,
+            open: (ws) => link.open(ws),
+            fileChanged: (path, text) => link.fileChanged(path, text),
+            async resolve(path, refs, ctx) {
+              const batch = await link.resolve(path, refs, ctx);
+              batches.push(batch);
+              return batch;
+            },
+            status: () => link.status(),
+            close: () => link.close(),
+          };
+        };
+        const { memory, engine } = await indexed(root, { ...realDeps(host), createChecker });
+        // Three lives, never a fourth: no new server for the second file.
         expect(host.spawned).toHaveLength(3);
-        // The checker's g.greet() edge is gone; python-path's two remain.
-        expect(await resolutionLines(memory)).toEqual(LANDING_EDGES.slice(0, 2));
+        // z.py, asked after the third death: every site backend-unavailable, the batch degraded.
+        const z = batches.find((b) => b.diagnostics.filePath === 'z.py');
+        expect(z?.resolutions.length).toBeGreaterThan(0);
+        expect(new Set(z?.resolutions.map((r) => r.reason))).toEqual(
+          new Set(['backend-unavailable']),
+        );
+        expect(z?.diagnostics).toMatchObject({ backend: 'degraded', degraded: true });
+        // The checker's g.greet() edge is gone; python-path's answers remain, z.py's included.
+        expect(await resolutionLines(memory)).toEqual(
+          [
+            ...LANDING_EDGES.slice(0, 2),
+            'CALLS file:z.py:CALL:$root:0 -> `main.py`/helper(). status=resolved',
+            'IMPORTS file:z.py:IMPORT:$root:0 -> `main.py`/helper(). status=resolved',
+          ].toSorted(),
+        );
         const row = await health(engine, root);
         expect(row.state).toBe('fail');
+        expect(row.localisedTo).toContain('z.py');
         expect(row.detail).toMatch(/; backend degraded, restarts 2; checker basedpyright on$/);
       },
     );

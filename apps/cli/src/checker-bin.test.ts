@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const APP = join(__dirname, '..');
@@ -113,6 +113,19 @@ describe('cpg finds basedpyright for the engine (decision 141 over its own envir
       expect(r.err).not.toContain('basedpyright unavailable');
       expect(r.health).toContain('edges CALLS 2, IMPORTS 0, INHERITS_FROM 0');
       expect(r.health).toContain('degradedBatches 0, timedOutSites 0');
+      expect(r.health.endsWith('; checker basedpyright on')).toBe(true);
+    },
+  );
+
+  // Round two (reviews A1, B1): the CLI hands the lookup its whole environment, PATH included.
+  it.skipIf(!existsSync(BIN))(
+    'no CPG_BASEDPYRIGHT, the server on PATH: found there (skipped without bun install)',
+    { timeout: 120_000 },
+    async () => {
+      const root = await workspace(AUTO_GENEROUS);
+      const r = await verify(root, { PATH: `${dirname(BIN)}:${process.env['PATH'] ?? ''}` });
+      expect(r.err).not.toContain('basedpyright unavailable');
+      expect(r.health).toContain('edges CALLS 2, IMPORTS 0, INHERITS_FROM 0');
       expect(r.health.endsWith('; checker basedpyright on')).toBe(true);
     },
   );

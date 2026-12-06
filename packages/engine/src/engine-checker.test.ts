@@ -88,6 +88,8 @@ interface FakeChecker {
   readonly answer?: (ref: RefSite) => Resolution | undefined;
   /** Files whose batch is degraded with this many timed-out sites (their sites answer timeout). */
   readonly timedOut?: Readonly<Record<string, number>>;
+  /** Round two (review B11): false reports the timed-out sites with `degraded: false`. Default true. */
+  readonly degradedWhenTimedOut?: boolean;
 }
 
 const CHECKER_CAPS = {
@@ -122,7 +124,7 @@ function fakeChecker(s: Spy, o: FakeChecker = {}): (options: CheckerLinkOptions)
             filePath,
             siteCount: refs.length,
             backend: 'ready',
-            degraded: timedOut > 0,
+            degraded: timedOut > 0 && o.degradedWhenTimedOut !== false,
             elapsedMs: 0,
             timedOutSites: timedOut,
           },
@@ -372,6 +374,31 @@ describe('timed-out and degraded checker batches are never a silent partial (C4 
     );
   });
 
+  // Round two (review B11): timed-out sites alone, no batch flagged degraded: warned with both
+  // counts, and the warning claims no failure the check does not report (its rule is unchanged).
+  it('timed-out sites in batches not flagged degraded: warned and named, the check unchanged', async () => {
+    const root = await tree(WS);
+    const built = await indexed(
+      root,
+      build(
+        checkerDeps(spy(), {
+          answer: answerKm,
+          timedOut: { 'a.py': 2 },
+          degradedWhenTimedOut: false,
+        }),
+      ),
+      AUTO,
+    );
+    expect(built.report.warnings.filter((w) => w.startsWith('resolve: '))).toEqual([
+      'resolve: 0 degraded batch(es), 2 timed-out site(s)',
+    ]);
+    const row = await health(built, root);
+    expect(row).toMatchObject({ state: 'pass', observed: 0, localisedTo: [] });
+    expect(row.detail).toMatch(
+      /; degradedBatches 0, timedOutSites 2; backend ready, restarts 0; checker basedpyright on$/,
+    );
+  });
+
   it('a clean index says nothing of the kind', async () => {
     const root = await tree(WS);
     const built = await indexed(root, build(checkerDeps(spy(), { answer: answerKm })), AUTO);
@@ -442,14 +469,17 @@ async function watching(root: string, deps: Partial<EngineDeps>, config: Partial
   await until(() => events.some((e) => e.kind === 'ready'), 'ready');
   const batches = () => events.filter((e): e is BatchEvent => e.kind === 'batch');
   /** Writes each file's new text, fires one change event for them, and waits for its batch and cascade. */
-  const save = async (spec: Readonly<Record<string, string>>): Promise<void> => {
+  const save = async (
+    spec: Readonly<Record<string, string>>,
+    kind: 'changed' | 'created' = 'changed',
+  ): Promise<void> => {
     await put(root, spec);
     const before = batches().length;
     backend.fire(
       ...Object.keys(spec).map(
         (p) =>
           ({
-            kind: 'changed',
+            kind,
             path: join(root, p),
             entry: 'file',
             observedAt: Date.now(),
@@ -505,6 +535,8 @@ describe('watch with the switch auto (decision 301 part 1; C4 point 1)', () => {
     await w.save({ 'a.py': `${WS['a.py']}\n# saved\n` });
     // No checker built or asked for the save.
     expect([s.made.length, s.asked.length - askedBefore]).toEqual([1, 0]);
+    // Round two (review A12): the server is looked for once per index pass, never per save.
+    expect(s.located).toBe(1);
     // a.py's k.m() lost its checker edge. b.py's recorded lookups answer as before (a comment
     // changes no definition), so it is outside the cascade and keeps its held checker answers.
     expect(await resolveEdges(w.memory)).toEqual(
@@ -535,6 +567,24 @@ describe('watch with the switch auto (decision 301 part 1; C4 point 1)', () => {
     const w = await watching(root, checkerDeps(spy(), { answer: answerKm }), AUTO);
     await w.save({ 't.ts': `${WS['t.ts']}g();\n` });
     expect((await health(w, root)).detail).toMatch(new RegExp(`${ON_PART}$`));
+  });
+
+  // Round two (reviews A3, B9): a set, never a repeated name.
+  it('a file saved twice is named once', async () => {
+    const root = await tree(WS);
+    const w = await watching(root, checkerDeps(spy(), { answer: answerKm }), AUTO);
+    await w.save({ 'a.py': `${WS['a.py']}\n# saved\n` });
+    await w.save({ 'a.py': `${WS['a.py']}\n# saved again\n` });
+    expect((await health(w, root)).detail?.endsWith(heldPart(['a.py']))).toBe(true);
+  });
+
+  // Round two (review A11): a file a watch creates holds python-path's answers too.
+  it('a Python file created during the watch is named', async () => {
+    const root = await tree(WS);
+    const w = await watching(root, checkerDeps(spy(), { answer: answerKm }), AUTO);
+    await w.save({ 'd.py': 'def d():\n    pass\n' }, 'created');
+    expect((await w.memory.readAll()).nodes.some((n) => n.id === '`d.py`/d().')).toBe(true);
+    expect((await health(w, root)).detail?.endsWith(heldPart(['d.py']))).toBe(true);
   });
 
   it('names accumulate over saves; a deleted file leaves the list', async () => {

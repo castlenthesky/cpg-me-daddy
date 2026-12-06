@@ -732,6 +732,15 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
     );
   });
 
+  // Round two (review B11): the fail rule is unchanged (C4: "fails as it does now"); timed-out sites
+  // in batches not flagged degraded are named in the detail, never hidden.
+  it('timed-out sites with no degraded batch: the state as before, the count named', () => {
+    const s = summary({}, { timedOutSites: 2 });
+    expect(resolutionHealth(ran(s), 6, 9)).toStrictEqual(
+      health('pass', 0, [], body(0, 'ready', 2)),
+    );
+  });
+
   // Sprint 91a (controller decision 301, C4 point 1): the checker's state ends the body, and with
   // it on, the files whose answers a pass without the checker gave, so fewer edges never read as a
   // code change.
