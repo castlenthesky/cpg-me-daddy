@@ -4,7 +4,7 @@
 import type { GraphPayload } from '@cpg/model';
 import { answerEnvelope, errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
-import type { GraphSource } from './graph-source';
+import type { GraphSource, SourceStatus } from './graph-source';
 import { indexOf } from './graph-index';
 import { findingsOf } from './findings';
 import { freshnessOf, readDisk } from './paths';
@@ -165,17 +165,10 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** graph_status's fields besides findings, from the source's status and the payload it read. */
 // REAL
-async function graphStatusFindings(source: GraphSource, findings: FindingsArgs): Promise<Envelope> {
-  const status = source.status();
-  let payload: GraphPayload | null;
-  try {
-    payload = await source.read();
-  } catch (error: unknown) {
-    return errorEnvelope(status.state, 'read-failed', messageOf(error));
-  }
-  const config = source.analyzeConfig();
-  const base = {
+function statusFields(status: SourceStatus, payload: GraphPayload | null) {
+  return {
     root: status.root,
     store: status.store,
     engine: status.engine,
@@ -188,6 +181,19 @@ async function graphStatusFindings(source: GraphSource, findings: FindingsArgs):
     error_files: payload === null ? null : errorFiles(payload),
     stale_files: payload === null ? null : staleFiles(payload),
   };
+}
+
+// REAL
+async function graphStatusFindings(source: GraphSource, findings: FindingsArgs): Promise<Envelope> {
+  const status = source.status();
+  let payload: GraphPayload | null;
+  try {
+    payload = await source.read();
+  } catch (error: unknown) {
+    return errorEnvelope(status.state, 'read-failed', messageOf(error));
+  }
+  const config = source.analyzeConfig();
+  const base = statusFields(status, payload);
   if (payload === null || config === null) {
     return pagedEnvelope(status.state, { ...base, findings: null }, [], {
       truncated: false,
@@ -249,21 +255,5 @@ export async function graphStatus(
   } catch (error: unknown) {
     return errorEnvelope(status.state, 'read-failed', messageOf(error));
   }
-  return answerEnvelope(
-    status.state,
-    {
-      root: status.root,
-      store: status.store,
-      engine: status.engine,
-      config_file: status.configFile,
-      warnings: status.warnings,
-      error: status.error,
-      generation: status.generation,
-      updated_at: status.updatedAt === null ? null : new Date(status.updatedAt).toISOString(),
-      counts: payload === null ? null : countsOf(payload),
-      error_files: payload === null ? null : errorFiles(payload),
-      stale_files: payload === null ? null : staleFiles(payload),
-    },
-    [],
-  );
+  return answerEnvelope(status.state, statusFields(status, payload), []);
 }
