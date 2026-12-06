@@ -1295,3 +1295,119 @@ describe('L5d: sabotage gaps', () => {
     expect(await ifShapes(c)).toEqual(ifExpected(c, r, t));
   });
 });
+
+// L5e (decision 324): a template string (PEP 750, Python 3.14+) is a string.templatelib.Template,
+// true by value whatever its text, and CPython keeps both exits of a condition built from one: dis on
+// python:3.14-slim (3.14.10) and python:3.15-slim (3.15.2), at optimize 0 and 1, shows BUILD_TEMPLATE,
+// TO_BOOL and both branches for every row here that CPython compiles. A string part whose prefix holds
+// `t` or `T` is not a literal: both exits, evaluates; so is a concatenation with any such part. Rows
+// CPython rejects (a t-string concatenated with a str or f-string, `ft''`: SyntaxError) take that rule.
+describe('L5e: a template string is never a literal', () => {
+  const TEMPLATES = rows(String.raw`
+    t''                ¦ raises ¦ undefined
+    T''                ¦ raises ¦ undefined
+    t""                ¦ raises ¦ undefined
+    rt''               ¦ raises ¦ undefined
+    Rt''               ¦ raises ¦ undefined
+    tr''               ¦ raises ¦ undefined
+    TR''               ¦ raises ¦ undefined
+    t''''''            ¦ raises ¦ undefined
+    t'a'               ¦ raises ¦ undefined
+    t'{x}'             ¦ raises ¦ undefined
+    not t''            ¦ raises ¦ undefined
+    not t'a'           ¦ raises ¦ undefined
+    t'' and x          ¦ raises ¦ undefined
+    x and t''          ¦ raises ¦ undefined
+    t'' or x           ¦ raises ¦ undefined
+    x or t''           ¦ raises ¦ undefined
+    0 or t''           ¦ raises ¦ undefined
+    1 and t''          ¦ raises ¦ undefined
+    t'' if 1 else 0    ¦ raises ¦ undefined
+    (t'',)             ¦ raises ¦ undefined
+    t'' t''            ¦ raises ¦ undefined
+    t'a' t''           ¦ raises ¦ undefined
+    t'' 'a'            ¦ raises ¦ undefined
+    '' t''             ¦ raises ¦ undefined
+    t'' f''            ¦ raises ¦ undefined
+    ft''               ¦ raises ¦ undefined
+    t'' f'a'           ¦ raises ¦ undefined
+    f'a' t''           ¦ raises ¦ undefined
+    ft'a'              ¦ raises ¦ undefined
+    T'' f'a'           ¦ raises ¦ undefined
+    t'' and 0          ¦ raises ¦ false
+    1 if t'' else 1    ¦ raises ¦ true
+    t'' if 0 else 1    ¦ safe ¦ true
+  `);
+
+  it.each(TEMPLATES)('if %s', async (c = '', r = '', t = '') => {
+    expect(await ifShapes(c)).toEqual(ifExpected(c, r, t));
+  });
+
+  // The same reading for a statement: BUILD_TEMPLATE runs, so the statement raises.
+  const STATEMENTS = rows(String.raw`
+    x = t''                              ¦ assignment expression_statement@2:4 raises []
+    x = t'a'                             ¦ assignment expression_statement@2:4 raises []
+    x = t'' t'a'                         ¦ assignment expression_statement@2:4 raises []
+    x = '' t''                           ¦ assignment expression_statement@2:4 raises []
+    x = ''                               ¦ assignment expression_statement@2:4 safe []
+  `);
+
+  it.each(STATEMENTS)('%s', async (source = '', shape = '') => {
+    expect(await shapesOf(`def f():\n    pass\n    ${source}\n`)).toEqual([
+      'pass pass_statement@1:4 safe []',
+      shape,
+    ]);
+  });
+
+  // dis -O0: `assert t''` and `assert t'a'` keep LOAD_ASSERTION_ERROR (LOAD_COMMON_CONSTANT) and
+  // RAISE_VARARGS after BUILD_TEMPLATE; D1 keeps the raise of a test that evaluates.
+  it.each([["t''"], ["t'a'"], ["not t''"]])('assert %s raises', async (test) => {
+    expect(await shapesOf(`def f():\n    assert ${test}\n`)).toEqual([
+      'assert assert_statement@1:4 raises []',
+    ]);
+  });
+
+  it('while and a case guard read the same outcome', async () => {
+    // dis -O0 and -O1: `while t'':` keeps POP_JUMP_IF_FALSE and JUMP_BACKWARD; the guard keeps both
+    // branches.
+    const source = String.raw`def f(v):
+    while t'':
+        pass
+    match v:
+        case _ if t'':
+            pass
+`;
+    expect(await shapesOf(source)).toEqual(
+      expected(`
+        |while while_statement@1:4 raises [] truth=undefined
+        |  pass pass_statement@2:8 safe []
+        |match match_statement@3:4 raises []
+        |case case_clause@4:8 raises []
+        |  pass pass_statement@5:12 safe []
+      `),
+    );
+  });
+});
+
+// L5e (decision 324), the same rule in the docstring reader: python:3.14-slim compiles a first
+// statement t'doc' as BUILD_TEMPLATE, POP_TOP, and f.__doc__ is None, so it is a statement, not a
+// docstring. A concatenation with a t part (a SyntaxError in CPython) takes the same rule.
+describe('L5e: a template string is never a docstring', () => {
+  const FIRST = rows(String.raw`
+    t"doc"        ¦ kept
+    T"doc"        ¦ kept
+    rt"doc"       ¦ kept
+    Tr"doc"       ¦ kept
+    "a" t"b"      ¦ kept
+    t"a" "b"      ¦ kept
+    "doc"         ¦ dropped
+  `);
+
+  it.each(FIRST)('first statement %s is %s', async (first, verdict) => {
+    const kept = await onTree(`def f():\n    ${first ?? ''}\n    x = 1\n`, (root) =>
+      pythonStatements.methodBody(bodyOf(root, 'f'))?.map(at),
+    );
+    const tail = 'expression_statement@2:4';
+    expect(kept).toEqual(verdict === 'kept' ? ['expression_statement@1:4', tail] : [tail]);
+  });
+});

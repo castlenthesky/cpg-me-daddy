@@ -1429,3 +1429,34 @@ describe('L5d: nothing flows out of a body whose condition CPython folds', () =>
     },
   ]);
 });
+
+// L5e (decision 324): `if t'':` runs its body on 3.14 and later (a Template is true), and CPython keeps
+// both branches (dis on python:3.14-slim and python:3.15-slim, optimize 0 and 1), so both definitions
+// reach on.
+describe('L5e: a template-string condition keeps both ways', () => {
+  check([
+    {
+      title: "if t'' and while t'' bodies are reached",
+      source: [
+        'def f():',
+        '    x = 1',
+        "    if t'':",
+        '        x = 2',
+        "    while t'' and x:",
+        '        x = 3',
+        '    use(x)',
+      ],
+      expected: [
+        'x: L2 -> L5',
+        'x: L2 -> L7',
+        'x: L2 -> use(x)@L7',
+        'x: L4 -> L5',
+        'x: L4 -> L7',
+        'x: L4 -> use(x)@L7',
+        'x: L6 -> L5',
+        'x: L6 -> L7',
+        'x: L6 -> use(x)@L7',
+      ],
+    },
+  ]);
+});
