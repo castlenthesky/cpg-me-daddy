@@ -1725,14 +1725,14 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
 // built server over a real two-file index. Who reaches helper: main's call in a.py, run's call in
 // b.py (through b's import of a.helper), and b's import itself. Distances follow the step table: over
 // calls, helper DEFINES its SYMBOL (1), a CALLS edge into it (2), the CALL's method (3). With imports
-// too (the default), module a DECLARES helper (1) and main (2), so main is 2 by that route; b's IMPORT
-// is 2 (IMPORTS into helper's SYMBOL). Round two (RED review) corrected main's distance there.
+// too (the default), b's IMPORT is 2 (IMPORTS into helper's SYMBOL). Decision 296 (the fix round):
+// reach never walks DECLARES down from a container, so main is 3 by its call, not 2 through module a.
 describe('cpg-mcp: path_between reach mode (sprint 90l)', () => {
   const A = 'def helper(x):\n    return x + 1\n\n\ndef main():\n    return helper(2)\n';
   const B = 'from a import helper\n\n\ndef run():\n    return helper(1)\n';
 
   it(
-    'who reaches helper: callers at 3 over calls; by default main at 2 through its module, the import at 2',
+    'who reaches helper: the callers at 3, the import at 2, never through a module down (decision 296)',
     async () => {
       const ws = await workspace({ 'a.py': A, 'b.py': B });
       const client = await sdk(['--workspace', ws], 'legacy');
@@ -1769,9 +1769,9 @@ describe('cpg-mcp: path_between reach mode (sprint 90l)', () => {
       const byId = (id: string) => rows.find((r) => r['id'] === id);
       expect(byId(main.id)).toMatchObject({
         label: 'METHOD',
-        distance: 2,
+        distance: 3,
         certain: true,
-        via: { type: 'DECLARES', along: true, layer: 'imports' },
+        via: { type: 'IN_SCOPE', along: true, layer: 'calls' },
       });
       expect(byId(run.id)).toMatchObject({ label: 'METHOD', distance: 3, certain: true });
       const imports = rows.filter((r) => r['label'] === 'IMPORT');
@@ -1786,6 +1786,75 @@ describe('cpg-mcp: path_between reach mode (sprint 90l)', () => {
       const distances = rows.map((r) => (typeof r['distance'] === 'number' ? r['distance'] : -1));
       expect(distances).toEqual(distances.toSorted((x, y) => x - y));
       expect(result['total']).toBe(rows.length);
+    },
+    SPAWNED_MS,
+  );
+});
+
+// The controller's probe over a real index (decisions 296, 298, 299; briefs/90l-probe-expect.md).
+// m.py: x, sib, caller (calls x), other (calls sib); n.py: import m, user (calls m.caller), lone.
+function reachRowsOf(result: Record<string, unknown>): Record<string, unknown>[] {
+  return Array.isArray(result['rows']) ? result['rows'].filter(isRecord) : [];
+}
+const idsOf = (result: Record<string, unknown>): unknown[] =>
+  reachRowsOf(result).map((r) => r['id']);
+const labelsOf = (result: Record<string, unknown>): unknown[] =>
+  reachRowsOf(result).map((r) => r['label']);
+
+describe('cpg-mcp: path_between reach mode, the dependency rule (sprint 90l fix round)', () => {
+  const M =
+    'def x():\n    return 1\n\n\ndef sib():\n    return 2\n\n\ndef caller():\n    return x()\n\n\ndef other():\n    return sib()\n';
+  const N = 'import m\n\n\ndef user():\n    return m.caller()\n\n\ndef lone():\n    return 3\n';
+
+  it(
+    'I1 backward from x: caller, user and both modules, never sib, other or lone; I2 forward from user: caller and x',
+    async () => {
+      const ws = await workspace({ 'm.py': M, 'n.py': N });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const ids = Object.fromEntries(
+        await Promise.all(
+          [
+            ['x', 'm.py'],
+            ['sib', 'm.py'],
+            ['caller', 'm.py'],
+            ['other', 'm.py'],
+            ['user', 'n.py'],
+            ['lone', 'n.py'],
+          ].map(async ([name, path]) => [name, (await idOf(client, name ?? '', path ?? '')).id]),
+        ),
+      );
+
+      const i1 = resultIn(await call(client, 'path_between', { from: ids['x'] }));
+      expect(idsOf(i1)).toEqual(expect.arrayContaining([ids['caller'], ids['user']]));
+      for (const never of [ids['sib'], ids['other'], ids['lone']])
+        expect(idsOf(i1)).not.toContain(never);
+      expect(labelsOf(i1).filter((l) => l === 'MODULE')).toHaveLength(2);
+      // n.py's import m writes no IMPORTS edge (a whole-module import is not answered as a symbol; lane A has a resolver unit queued): an unlinked
+      // whole-module site whose target is m.py, a reached file. Every call is linked.
+      expect(i1).toMatchObject({
+        complete: false,
+        verdict: 'a lower bound: the frontier counts what the search could not follow',
+        frontier: {
+          total: 1,
+          kinds: [
+            {
+              kind: 'unattributed-import',
+              count: 1,
+              sample: [expect.stringMatching(/^file:n\.py:IMPORT:.*#0$/)],
+            },
+          ],
+        },
+      });
+
+      const i2 = resultIn(
+        await call(client, 'path_between', { from: ids['user'], direction: 'forward' }),
+      );
+      expect(idsOf(i2)).toEqual(expect.arrayContaining([ids['caller'], ids['x']]));
+      for (const never of [ids['sib'], ids['other'], ids['lone']])
+        expect(idsOf(i2)).not.toContain(never);
+      expect(labelsOf(i2)).not.toContain('MODULE');
+      expect(i2).toMatchObject({ complete: true, frontier: { total: 0, kinds: [] } });
     },
     SPAWNED_MS,
   );

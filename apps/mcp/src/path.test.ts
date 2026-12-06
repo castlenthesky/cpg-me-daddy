@@ -1743,45 +1743,46 @@ describe('R1, decision 293: depth-limit only for a step to a node not visited (b
   const DECL = payload(DECL_NODES, [e('mod:x', 'DECLARES', 'm:f'), e('mod:x', 'DECLARES', 'm:g')]);
   const IMPORTS_STEP = { layer: 'imports' };
 
-  it('imports reach (DECLARES up and down): g at max_depth steps only back to x, so complete', async () => {
-    const envelope = await reach(DECL, {
-      from: 'm:f',
-      layers: ['imports'],
-      direction: 'forward',
-      max_depth: 2,
-    });
+  // Decision 296 (sprint 90l fix round): reach mode walks DECLARES one way only, down from a
+  // container to its members forward (dependencies), up from a member to its container backward
+  // (dependents). The cases that walked up and then down to a sibling were replaced.
+  it('imports reach backward from f: its module x, never its sibling g; complete (decision 296)', async () => {
+    const envelope = await reach(DECL, { from: 'm:f', layers: ['imports'] });
     expect(resultOf(envelope)).toMatchObject({
       complete: true,
       verdict: PATH_VERDICTS.reachComplete,
       frontier: { total: 0, kinds: [] },
-      searched: { visited: 3, depth: 2, cut: 'none' },
+      searched: { visited: 2, depth: 1, cut: 'none' },
       rows: [
         row(
           node('mod:x', 'MODULE', 'x', null, '1:0-30:0'),
           1,
           step('DECLARES', 'mod:x', 'm:f', false, IMPORTS_STEP),
         ),
-        row(
-          node('m:g', 'METHOD', 'g', 'm:g', '3:0-4:0'),
-          2,
-          step('DECLARES', 'mod:x', 'm:g', true, IMPORTS_STEP),
-        ),
       ],
     });
   });
 
-  it('imports reach one shorter: x at max_depth has a step to g, not visited: depth-limit, a lower bound', async () => {
-    const envelope = await reach(DECL, {
-      from: 'm:f',
-      layers: ['imports'],
-      direction: 'forward',
-      max_depth: 1,
-    });
-    expect(resultOf(envelope)).toMatchObject({
-      complete: false,
-      verdict: PATH_VERDICTS.reachLowerBound,
-      frontier: { total: 1, kinds: [{ kind: 'depth-limit', count: 1, sample: ['mod:x'] }] },
-      searched: { visited: 2, depth: 1, cut: 'depth' },
+  it('imports reach forward: x reaches its members; f reaches nothing (never up to x)', async () => {
+    const down = await reach(DECL, { from: 'mod:x', layers: ['imports'], direction: 'forward' });
+    expect(rowsOf(down)).toStrictEqual([
+      row(
+        node('m:f', 'METHOD', 'f', 'm:f', '1:0-2:0'),
+        1,
+        step('DECLARES', 'mod:x', 'm:f', true, IMPORTS_STEP),
+      ),
+      row(
+        node('m:g', 'METHOD', 'g', 'm:g', '3:0-4:0'),
+        1,
+        step('DECLARES', 'mod:x', 'm:g', true, IMPORTS_STEP),
+      ),
+    ]);
+    const up = await reach(DECL, { from: 'm:f', layers: ['imports'], direction: 'forward' });
+    expect(resultOf(up)).toMatchObject({
+      complete: true,
+      total: 0,
+      rows: [],
+      searched: { visited: 1, depth: 0, cut: 'none' },
     });
   });
 
@@ -2034,12 +2035,18 @@ describe('path_between reach mode (sprint 90l): round two', () => {
         e('c:z', 'IN_SCOPE', 'm:g'),
       ],
     );
-    const args = { from: 'm:f', layers: ['imports'], direction: 'forward', max_depth: 2 } as const;
-    expect(resultOf(await reach(p, args))).toMatchObject({
+    // Decision 296: the reach walk goes down from x (f and g at depth 1, max_depth 1); g's DEFINES
+    // is a backward step only and IN_SCOPE is a calls edge. Path mode keeps the 90k walk from f.
+    expect(
+      resultOf(
+        await reach(p, { from: 'mod:x', layers: ['imports'], direction: 'forward', max_depth: 1 }),
+      ),
+    ).toMatchObject({
       complete: true,
       frontier: { total: 0, kinds: [] },
-      searched: { visited: 3, depth: 2, cut: 'none' },
+      searched: { visited: 3, depth: 1, cut: 'none' },
     });
+    const args = { from: 'm:f', layers: ['imports'], direction: 'forward', max_depth: 2 } as const;
     expect(resultOf(await ask(p, { ...args, to: 'm:iso' }))).toMatchObject({
       verdict: PATH_VERDICTS.complete,
       frontier: { total: 0, kinds: [] },
@@ -2048,33 +2055,35 @@ describe('path_between reach mode (sprint 90l): round two', () => {
   });
 
   it('R1: two max_depth nodes that step only to each other are not depth-limit (both modes)', async () => {
-    // m's CFG reaches st:1 and st:2 at depth 1; they step to each other (a loop) and nowhere else.
+    // Decision 298 refuses cfg in reach mode, so the loop is dfg: p reaches st:1 and st:2 (depth 1),
+    // which reach each other (a loop-carried definition) and nothing else. Reach backward follows
+    // REACHING_DEF along (decision 296: the use depends on the definition); path mode forward does.
     const p = payload(
       [
         fileNode('a.py'),
-        decl('m', 'METHOD', 'm', 'a.py', '1:0-9:0'),
+        tier('p', 'PARAM'),
         tier('st:1', 'STATEMENT'),
         tier('st:2', 'STATEMENT'),
         tier('st:iso', 'STATEMENT'),
       ],
       [
-        e('m', 'CONTAINS', 'st:1'),
-        e('m', 'CONTAINS', 'st:2'),
-        e('m', 'CFG', 'st:1'),
-        e('m', 'CFG', 'st:2'),
-        e('st:1', 'CFG', 'st:2'),
-        e('st:2', 'CFG', 'st:1'),
+        e('p', 'REACHING_DEF', 'st:1', { variable: 'v' }),
+        e('p', 'REACHING_DEF', 'st:2', { variable: 'v' }),
+        e('st:1', 'REACHING_DEF', 'st:2', { variable: 'v' }),
+        e('st:2', 'REACHING_DEF', 'st:1', { variable: 'v' }),
       ],
     );
-    const args = { from: 'm', layers: ['cfg'], direction: 'forward', max_depth: 1 } as const;
-    const reached = await reach(p, args);
+    const reached = await reach(p, { from: 'p', layers: ['dfg'], max_depth: 1 });
     expect(rowIds(reached)).toStrictEqual(['st:1', 'st:2']);
     expect(resultOf(reached)).toMatchObject({
+      direction: 'backward',
       complete: true,
       frontier: { total: 0, kinds: [] },
       searched: { visited: 3, depth: 1, cut: 'none' },
     });
-    expect(resultOf(await ask(p, { ...args, to: 'st:iso' }))).toMatchObject({
+    expect(
+      resultOf(await ask(p, { from: 'p', to: 'st:iso', layers: ['dfg'], max_depth: 1 })),
+    ).toMatchObject({
       verdict: PATH_VERDICTS.complete,
       searched: { cut: 'none' },
     });
@@ -2217,5 +2226,691 @@ describe('path_between reach mode (sprint 90l): round two', () => {
       expect(resultOf(envelope)['offset']).toBe(2);
       expect(rowIds(envelope)[0]).toBe('m:helper');
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The sprint 90l fix round: controller decisions 296 (reach follows one dependency direction per
+// row: backward dependents, forward dependencies), 298 (cfg refused in reach mode; never complete
+// while the graph is not ready or holds stale code) and 299 (unlinked sites that could be
+// dependents are counted). Expected values are traced from those rules, never from running code.
+// ---------------------------------------------------------------------------------------------
+
+const NOT_READY_VERDICT =
+  'a lower bound: the graph is not ready or holds stale code, so it may lack edges';
+const CFG_REFUSED =
+  'cfg is execution order, not dependence: for impact use cdg and dfg (cfg works with to)';
+const importNode = (id: string, file: string, extra: Record<string, unknown> = {}): Node => ({
+  id,
+  type: 'IMPORT',
+  data: { file, range: '1:0-1:8', ...REV, ...extra },
+});
+const via = (envelope: Envelope): unknown[][] =>
+  rowsOf(envelope).map((r) => {
+    const v = isRecord(r['via']) ? r['via'] : {};
+    return [r['id'], r['distance'], v['type'], v['along']];
+  });
+
+// The controller's probe (briefs/90l-probe-expect.md) by hand: m.py has x, sib, caller (calls x),
+// other (calls sib); n.py has import m (resolved here), user (calls m.caller), lone.
+const PROBE_NODES: Node[] = [
+  fileNode('m.py'),
+  fileNode('n.py'),
+  decl('mod:m', 'MODULE', 'm', 'm.py', '1:0-20:0'),
+  decl('mod:n', 'MODULE', 'n', 'n.py', '1:0-20:0'),
+  decl('m:x', 'METHOD', 'x', 'm.py', '1:0-2:0'),
+  decl('m:sib', 'METHOD', 'sib', 'm.py', '3:0-4:0'),
+  decl('m:caller', 'METHOD', 'caller', 'm.py', '5:0-6:0'),
+  decl('m:other', 'METHOD', 'other', 'm.py', '7:0-8:0'),
+  decl('m:user', 'METHOD', 'user', 'n.py', '3:0-4:0'),
+  decl('m:lone', 'METHOD', 'lone', 'n.py', '5:0-6:0'),
+  sym('s:m', 'm'),
+  sym('s:n', 'n'),
+  sym('s:x', 'm.x'),
+  sym('s:sib', 'm.sib'),
+  sym('s:caller', 'm.caller'),
+  sym('s:other', 'm.other'),
+  sym('s:user', 'n.user'),
+  sym('s:lone', 'n.lone'),
+  call('c:caller', 'm.py', { callee_name: 'x' }),
+  call('c:other', 'm.py', { callee_name: 'sib' }),
+  call('c:user', 'n.py', { callee_name: 'caller' }),
+  importNode('imp:n', 'n.py'),
+];
+const PROBE_EDGES: Edge[] = [
+  e('mod:m', 'DEFINES', 's:m'),
+  e('mod:n', 'DEFINES', 's:n'),
+  e('m:x', 'DEFINES', 's:x'),
+  e('m:sib', 'DEFINES', 's:sib'),
+  e('m:caller', 'DEFINES', 's:caller'),
+  e('m:other', 'DEFINES', 's:other'),
+  e('m:user', 'DEFINES', 's:user'),
+  e('m:lone', 'DEFINES', 's:lone'),
+  e('mod:m', 'DECLARES', 'm:x'),
+  e('mod:m', 'DECLARES', 'm:sib'),
+  e('mod:m', 'DECLARES', 'm:caller'),
+  e('mod:m', 'DECLARES', 'm:other'),
+  e('mod:n', 'DECLARES', 'imp:n'),
+  e('mod:n', 'DECLARES', 'm:user'),
+  e('mod:n', 'DECLARES', 'm:lone'),
+  e('imp:n', 'IMPORTS', 's:m', resolved),
+  e('c:caller', 'IN_SCOPE', 'm:caller'),
+  e('c:caller', 'CALLS', 's:x', resolved),
+  e('c:other', 'IN_SCOPE', 'm:other'),
+  e('c:other', 'CALLS', 's:sib', resolved),
+  e('c:user', 'IN_SCOPE', 'm:user'),
+  e('c:user', 'CALLS', 's:caller', resolved),
+];
+const PROBE = payload(PROBE_NODES, PROBE_EDGES);
+const NEVER = ['m:sib', 'm:other', 'm:lone', 's:sib', 's:other', 's:lone', 'c:other'];
+
+describe('path_between reach mode, decision 296: one dependency direction per row', () => {
+  it('I1: backward from x reaches its module, the module importers, the callers; never sib, other or lone', async () => {
+    const envelope = await reach(PROBE, { from: 'm:x' });
+    expect(via(envelope)).toStrictEqual([
+      ['mod:m', 1, 'DECLARES', false],
+      ['s:x', 1, 'DEFINES', true],
+      ['s:m', 2, 'DEFINES', true],
+      ['c:caller', 2, 'CALLS', false],
+      ['imp:n', 3, 'IMPORTS', false],
+      ['m:caller', 3, 'IN_SCOPE', true],
+      ['mod:n', 4, 'DECLARES', false],
+      ['s:caller', 4, 'DEFINES', true],
+      ['s:n', 5, 'DEFINES', true],
+      ['c:user', 5, 'CALLS', false],
+      ['m:user', 6, 'IN_SCOPE', true],
+      ['s:user', 7, 'DEFINES', true],
+    ]);
+    for (const id of NEVER) expect(rowIds(envelope)).not.toContain(id);
+    // Every dependent is linked and no unlinked site matches: complete.
+    expect(resultOf(envelope)).toMatchObject({
+      complete: true,
+      verdict: PATH_VERDICTS.reachComplete,
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('I2: forward from user reaches caller and x by its call; never n, sib, other or lone', async () => {
+    const envelope = await reach(PROBE, { from: 'm:user', direction: 'forward' });
+    expect(via(envelope)).toStrictEqual([
+      ['c:user', 1, 'IN_SCOPE', false],
+      ['s:caller', 2, 'CALLS', true],
+      ['m:caller', 3, 'DEFINES', false],
+      ['c:caller', 4, 'IN_SCOPE', false],
+      ['s:x', 5, 'CALLS', true],
+      ['m:x', 6, 'DEFINES', false],
+    ]);
+    for (const id of [...NEVER, 'mod:n', 'mod:m']) expect(rowIds(envelope)).not.toContain(id);
+    expect(resultOf(envelope)).toMatchObject({ complete: true });
+  });
+
+  it('path mode keeps the 90k table: x to its sibling sib through module m (DECLARES up, then down)', async () => {
+    const envelope = await ask(PROBE, { from: 'm:x', to: 'm:sib', layers: ['imports'] });
+    expect(resultOf(envelope)).toMatchObject({ found: true, length: 2 });
+  });
+
+  it('cdg: backward from a controller reaches what it controls (along); forward the other way', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('m:f', 'METHOD', 'f'),
+        tier('st:if', 'CONTROL_STRUCTURE'),
+        tier('st:a', 'STATEMENT'),
+      ],
+      [e('m:f', 'CONTAINS', 'st:if'), e('m:f', 'CONTAINS', 'st:a'), e('st:if', 'CDG', 'st:a')],
+    );
+    const back = await reach(p, { from: 'st:if', layers: ['cdg'] });
+    expect(via(back)).toStrictEqual([['st:a', 1, 'CDG', true]]);
+    expect(resultOf(back)).toMatchObject({ complete: true });
+    const fwd = await reach(p, { from: 'st:a', layers: ['cdg'], direction: 'forward' });
+    expect(via(fwd)).toStrictEqual([['st:if', 1, 'CDG', false]]);
+  });
+
+  it('dfg: backward from a definition reaches its uses (along); forward reaches the definitions', async () => {
+    const p = payload(
+      [fileNode('a.py'), tier('p', 'PARAM'), tier('st:1', 'STATEMENT'), call('c:1')],
+      [
+        e('p', 'REACHING_DEF', 'st:1', { variable: 'p' }),
+        e('st:1', 'REACHING_DEF', 'c:1', { variable: 'y' }),
+      ],
+    );
+    expect(via(await reach(p, { from: 'p', layers: ['dfg'] }))).toStrictEqual([
+      ['st:1', 1, 'REACHING_DEF', true],
+      ['c:1', 2, 'REACHING_DEF', true],
+    ]);
+    expect(
+      via(await reach(p, { from: 'c:1', layers: ['dfg'], direction: 'forward' })),
+    ).toStrictEqual([
+      ['st:1', 1, 'REACHING_DEF', false],
+      ['p', 2, 'REACHING_DEF', false],
+    ]);
+  });
+
+  it('HAS_CALL (calls with cdg): a call is depended on by its statement, then what that statement controls', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('m:main', 'METHOD', 'main', 'a.py', '1:0-5:0'),
+        decl('m:helper', 'METHOD', 'helper', 'a.py', '6:0-9:0'),
+        sym('s:main', 'a.main'),
+        sym('s:helper', 'a.helper'),
+        call('c:1'),
+        tier('st:if', 'CONTROL_STRUCTURE'),
+        tier('st:a', 'STATEMENT'),
+        tier('st:h', 'STATEMENT'),
+      ],
+      [
+        e('m:main', 'DEFINES', 's:main'),
+        e('m:helper', 'DEFINES', 's:helper'),
+        e('c:1', 'IN_SCOPE', 'm:main'),
+        e('c:1', 'CALLS', 's:helper', resolved),
+        e('st:if', 'HAS_CALL', 'c:1'),
+        e('st:if', 'CDG', 'st:a'),
+        e('m:main', 'CONTAINS', 'st:if'),
+        e('m:main', 'CONTAINS', 'st:a'),
+        e('m:helper', 'CONTAINS', 'st:h'),
+      ],
+    );
+    const envelope = await reach(p, { from: 'm:helper', layers: ['calls', 'cdg'] });
+    expect(via(envelope)).toStrictEqual([
+      ['s:helper', 1, 'DEFINES', true],
+      ['c:1', 2, 'CALLS', false],
+      ['st:if', 3, 'HAS_CALL', false],
+      ['m:main', 3, 'IN_SCOPE', true],
+      ['st:a', 4, 'CDG', true],
+      ['s:main', 4, 'DEFINES', true],
+    ]);
+    expect(resultOf(envelope)).toMatchObject({ complete: true });
+  });
+
+  it('HAS_PARAM (calls with dfg): a parameter is depended on by its method (against) and its uses', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('m:g', 'METHOD', 'g', 'a.py', '1:0-3:0'),
+        decl('m:main', 'METHOD', 'main', 'a.py', '4:0-6:0'),
+        sym('s:g', 'a.g'),
+        sym('s:main', 'a.main'),
+        tier('p', 'PARAM'),
+        tier('st:u', 'STATEMENT'),
+        call('c:x'),
+      ],
+      [
+        e('m:g', 'HAS_PARAM', 'p'),
+        e('p', 'REACHING_DEF', 'st:u', { variable: 'p' }),
+        e('m:g', 'DEFINES', 's:g'),
+        e('m:main', 'DEFINES', 's:main'),
+        e('c:x', 'IN_SCOPE', 'm:main'),
+        e('c:x', 'CALLS', 's:g', resolved),
+      ],
+    );
+    expect(via(await reach(p, { from: 'p', layers: ['calls', 'dfg'] }))).toStrictEqual([
+      ['m:g', 1, 'HAS_PARAM', false],
+      ['st:u', 1, 'REACHING_DEF', true],
+      ['s:g', 2, 'DEFINES', true],
+      ['c:x', 3, 'CALLS', false],
+      ['m:main', 4, 'IN_SCOPE', true],
+      ['s:main', 5, 'DEFINES', true],
+    ]);
+  });
+
+  it('inherits: backward from a base reaches its subclass; forward from the subclass, its base', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('t:base', 'TYPE_DECL', 'Base'),
+        decl('t:sub', 'TYPE_DECL', 'Sub'),
+        sym('s:base', 'a.Base'),
+      ],
+      [e('t:base', 'DEFINES', 's:base'), e('t:sub', 'INHERITS_FROM', 's:base', resolved)],
+    );
+    expect(via(await reach(p, { from: 't:base', layers: ['inherits'] }))).toStrictEqual([
+      ['s:base', 1, 'DEFINES', true],
+      ['t:sub', 2, 'INHERITS_FROM', false],
+    ]);
+    expect(
+      via(await reach(p, { from: 't:sub', layers: ['inherits'], direction: 'forward' })),
+    ).toStrictEqual([
+      ['s:base', 1, 'INHERITS_FROM', true],
+      ['t:base', 2, 'DEFINES', false],
+    ]);
+  });
+});
+
+describe('path_between reach mode, decision 298: cfg refused, and never complete when not ready', () => {
+  it.each([[['cfg']], [['calls', 'cfg']]] as const)(
+    'layers %j without to: invalid-arguments, nothing read',
+    async (layers) => {
+      let reads = 0;
+      const s = sourceOf(() => {
+        reads += 1;
+        return Promise.resolve(CHAIN);
+      });
+      expect(await pathBetween(s, { from: 'm:leaf', layers })).toStrictEqual({
+        status: 'ready',
+        partial: true,
+        stale_nodes: [],
+        truncated: false,
+        cursor: null,
+        result: null,
+        error: { code: 'invalid-arguments', message: CFG_REFUSED },
+      });
+      expect(reads).toBe(0);
+    },
+  );
+
+  it('cfg still works with to', async () => {
+    const p = payload(
+      [fileNode('a.py'), decl('m', 'METHOD', 'm'), tier('st:1', 'STATEMENT')],
+      [e('m', 'CONTAINS', 'st:1'), e('m', 'CFG', 'st:1')],
+    );
+    expect(resultOf(await ask(p, { from: 'm', to: 'st:1', layers: ['cfg'] }))).toMatchObject({
+      found: true,
+    });
+  });
+
+  const notComplete = {
+    complete: false,
+    verdict: NOT_READY_VERDICT,
+    frontier: { total: 0, kinds: [] },
+  };
+
+  it('a state other than ready is never complete, with the empty frontier', async () => {
+    const s = sourceOf(() => Promise.resolve(CHAIN), { state: 'indexing' });
+    const envelope = await pathBetween(s, { from: 'm:leaf', layers: ['calls'] });
+    expect(envelope.status).toBe('indexing');
+    expect(resultOf(envelope)).toMatchObject({ ...notComplete, total: 7 });
+  });
+
+  it('a not-ready code FILE anywhere in the graph: not complete', async () => {
+    const p = payload([...CHAIN_NODES, fileNode('z.py', { status: 'error' })], CHAIN_EDGES);
+    expect(resultOf(await reach(p, { from: 'm:leaf', layers: ['calls'] }))).toMatchObject(
+      notComplete,
+    );
+  });
+
+  it.each([
+    ['a reached node', 'm:helper'],
+    ['from itself', 'm:leaf'],
+  ])('a stale node (%s): not complete', async (_what, staleId) => {
+    const nodes = CHAIN_NODES.map((n) =>
+      n.id === staleId ? { ...n, data: { ...n.data, status: 'stale' } } : n,
+    );
+    const envelope = await reach(payload(nodes, CHAIN_EDGES), {
+      from: 'm:leaf',
+      layers: ['calls'],
+    });
+    expect(resultOf(envelope)).toMatchObject(notComplete);
+  });
+
+  it('a non-empty frontier keeps the frontier verdict, ready or not', async () => {
+    const p = payload(
+      [...CHAIN_NODES, call('c:ext'), sym('s:ext', 'lib.ext')],
+      [
+        ...CHAIN_EDGES,
+        e('c:ext', 'IN_SCOPE', 'm:main'),
+        e('c:ext', 'CALLS', 's:ext', { status: 'external' }),
+      ],
+    );
+    const s = sourceOf(() => Promise.resolve(p), { state: 'indexing' });
+    const envelope = await pathBetween(s, {
+      from: 'm:main',
+      layers: ['calls'],
+      direction: 'forward',
+    });
+    expect(resultOf(envelope)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachLowerBound,
+    });
+  });
+});
+
+describe('path_between reach mode, decision 299: unlinked sites that could be dependents', () => {
+  it('a dotted unresolved obj.x() beside x makes backward from x a lower bound (unattributed-call)', async () => {
+    const p = payload(
+      [
+        ...PROBE_NODES,
+        call('c:dot', 'n.py', { callee_name: 'obj.x' }),
+        call('c:bare', 'n.py', { callee_name: 'x' }),
+      ],
+      [...PROBE_EDGES, e('c:dot', 'IN_SCOPE', 'm:lone'), e('c:bare', 'IN_SCOPE', 'm:lone')],
+    );
+    const envelope = await reach(p, { from: 'm:x' });
+    expect(resultOf(envelope)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachLowerBound,
+      frontier: {
+        total: 2,
+        kinds: [{ kind: 'unattributed-call', count: 2, sample: ['c:dot', 'c:bare'] }],
+      },
+    });
+    // Counted, never rows.
+    expect(rowIds(envelope)).not.toContain('c:dot');
+    expect(rowIds(envelope)).not.toContain('m:lone');
+  });
+
+  it("unresolved calls that match no reached declaration, or only a module's name, are not counted", async () => {
+    const p = payload(
+      [
+        ...PROBE_NODES,
+        call('c:y', 'n.py', { callee_name: 'y' }),
+        call('c:mod', 'n.py', { callee_name: 'm' }),
+        call('c:objm', 'n.py', { callee_name: 'obj.m' }),
+      ],
+      [
+        ...PROBE_EDGES,
+        e('c:y', 'IN_SCOPE', 'm:lone'),
+        e('c:mod', 'IN_SCOPE', 'm:lone'),
+        e('c:objm', 'IN_SCOPE', 'm:lone'),
+      ],
+    );
+    expect(resultOf(await reach(p, { from: 'm:x' }))).toMatchObject({
+      complete: true,
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('the probe as the real index writes it: import m with no edge, target m.py, is unattributed-import', async () => {
+    const nodes = PROBE_NODES.map((n) =>
+      n.id === 'imp:n'
+        ? importNode('imp:n', 'n.py', {
+            bound_names: ['m'],
+            bound_imports: [''],
+            target_module: ['m.py'],
+            target_symbol: [''],
+            resolution_status: ['unresolved'],
+          })
+        : n,
+    );
+    const edges = PROBE_EDGES.filter((x) => x.type !== 'IMPORTS');
+    const envelope = await reach(payload(nodes, edges), { from: 'm:x' });
+    expect(resultOf(envelope)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachLowerBound,
+      frontier: {
+        total: 1,
+        kinds: [{ kind: 'unattributed-import', count: 1, sample: ['imp:n#0'] }],
+      },
+    });
+    expect(rowIds(envelope)).not.toContain('imp:n');
+  });
+
+  it('a whole-module import site whose target_module is a reached MODULE file counts, even beside an edge', async () => {
+    // imp:w imports o (resolved, not reached) and m as a whole module (site 1, no edge of its own
+    // named): the second site's target m.py is module m's file, and m is reached from x.
+    const p = payload(
+      [
+        ...PROBE_NODES,
+        sym('s:o', 'o'),
+        importNode('imp:w', 'n.py', {
+          bound_names: ['o', 'm'],
+          bound_imports: ['', ''],
+          target_module: ['o.py', 'm.py'],
+        }),
+      ],
+      [...PROBE_EDGES, e('mod:n', 'DECLARES', 'imp:w'), e('imp:w', 'IMPORTS', 's:o', resolved)],
+    );
+    expect(resultOf(await reach(p, { from: 'm:x' }))).toMatchObject({
+      complete: false,
+      frontier: {
+        total: 1,
+        kinds: [{ kind: 'unattributed-import', count: 1, sample: ['imp:w#1'] }],
+      },
+    });
+  });
+
+  it('an edgeless import site whose target_module is no reached file is not counted', async () => {
+    const p = payload(
+      [
+        ...PROBE_NODES,
+        importNode('imp:z', 'n.py', {
+          bound_names: ['z'],
+          bound_imports: [''],
+          target_module: ['z.py'],
+          target_symbol: [''],
+        }),
+      ],
+      [...PROBE_EDGES, e('mod:n', 'DECLARES', 'imp:z')],
+    );
+    expect(resultOf(await reach(p, { from: 'm:x' }))).toMatchObject({
+      complete: true,
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('forward reach and path mode count no unattributed site', async () => {
+    const p = payload(
+      [...PROBE_NODES, call('c:dot', 'n.py', { callee_name: 'obj.x' })],
+      [...PROBE_EDGES, e('c:dot', 'IN_SCOPE', 'm:lone')],
+    );
+    expect(resultOf(await reach(p, { from: 'm:user', direction: 'forward' }))).toMatchObject({
+      complete: true,
+      frontier: { total: 0, kinds: [] },
+    });
+    expect(resultOf(await ask(p, { from: 'm:caller', to: 'm:x' }))).toMatchObject({
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('only with the layer chosen: calls for unattributed-call, imports for unattributed-import', async () => {
+    const p = payload(
+      [...PROBE_NODES, call('c:dot', 'n.py', { callee_name: 'obj.x' })],
+      [...PROBE_EDGES, e('c:dot', 'IN_SCOPE', 'm:lone')],
+    );
+    expect(resultOf(await reach(p, { from: 'm:x', layers: ['imports'] }))).toMatchObject({
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+});
+
+// Fix-round review (one Opus reviewer): cases a wrong implementation of decisions 298 and 299 passed.
+// The frontier order puts the two new kinds after no-statement-tier, before depth-limit.
+const REAL_IMPORT = importNode('imp:n', 'n.py', {
+  bound_names: ['m'],
+  bound_imports: [''],
+  target_module: ['m.py'],
+  target_symbol: [''],
+  resolution_status: ['unresolved'],
+});
+const REAL_NODES = PROBE_NODES.map((n) => (n.id === 'imp:n' ? REAL_IMPORT : n));
+const REAL_EDGES = PROBE_EDGES.filter((x) => x.type !== 'IMPORTS');
+const inLone = (...ids: string[]): Edge[] => ids.map((id) => e(id, 'IN_SCOPE', 'm:lone'));
+
+describe('path_between reach mode, decisions 298 and 299: review follow-ups', () => {
+  it('unattributed-call needs no CALLS edge, a visited name, and the whole last name part', async () => {
+    const p = payload(
+      [
+        ...PROBE_NODES,
+        sym('s:lx', 'lib.x'),
+        call('c:linked', 'n.py', { callee_name: 'x' }),
+        call('c:sibname', 'n.py', { callee_name: 'sib' }),
+        call('c:max', 'n.py', { callee_name: 'max' }),
+        call('c:xother', 'n.py', { callee_name: 'x.other' }),
+      ],
+      [
+        ...PROBE_EDGES,
+        e('c:linked', 'CALLS', 's:lx', { status: 'external' }),
+        ...inLone('c:linked', 'c:sibname', 'c:max', 'c:xother'),
+      ],
+    );
+    expect(resultOf(await reach(p, { from: 'm:x' }))).toMatchObject({
+      complete: true,
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('a visited TYPE_DECL or MEMBER name counts too', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('t:Base', 'TYPE_DECL', 'Base'),
+        decl('mb:f', 'MEMBER', 'field'),
+        call('c:B', 'a.py', { callee_name: 'Base' }),
+        call('c:f', 'a.py', { callee_name: 'obj.field' }),
+      ],
+      [],
+    );
+    expect(resultOf(await reach(p, { from: 't:Base', layers: ['calls'] }))).toMatchObject({
+      frontier: { total: 1, kinds: [{ kind: 'unattributed-call', count: 1, sample: ['c:B'] }] },
+    });
+    expect(resultOf(await reach(p, { from: 'mb:f', layers: ['calls'] }))).toMatchObject({
+      frontier: { total: 1, kinds: [{ kind: 'unattributed-call', count: 1, sample: ['c:f'] }] },
+    });
+  });
+
+  it('the sample is the first 5 in payload order; the count is all of them', async () => {
+    const ids = ['c:u6', 'c:u2', 'c:u5', 'c:u1', 'c:u4', 'c:u3'];
+    const p = payload(
+      [...PROBE_NODES, ...ids.map((id) => call(id, 'n.py', { callee_name: 'x' }))],
+      [...PROBE_EDGES, ...inLone(...ids)],
+    );
+    expect(resultOf(await reach(p, { from: 'm:x' }))).toMatchObject({
+      frontier: {
+        total: 6,
+        kinds: [{ kind: 'unattributed-call', count: 6, sample: ids.slice(0, 5) }],
+      },
+    });
+  });
+
+  it('a visited unlinked call is call-no-edge, never unattributed-call', async () => {
+    const p = payload(
+      [
+        fileNode('a.py'),
+        decl('m:x', 'METHOD', 'x'),
+        tier('p', 'PARAM'),
+        call('c:u', 'a.py', { callee_name: 'x' }),
+      ],
+      [e('m:x', 'HAS_PARAM', 'p'), e('p', 'REACHING_DEF', 'c:u', { variable: 'p' })],
+    );
+    const envelope = await reach(p, { from: 'p', layers: ['calls', 'dfg'] });
+    expect(rowIds(envelope)).toStrictEqual(['m:x', 'c:u']);
+    expect(resultOf(envelope)).toMatchObject({
+      frontier: { total: 1, kinds: [{ kind: 'call-no-edge', count: 1, sample: ['c:u'] }] },
+    });
+  });
+
+  it('a visited import with an edgeless site is import-no-edge, never unattributed-import', async () => {
+    const nodes = PROBE_NODES.map((n) =>
+      n.id === 'imp:n'
+        ? importNode('imp:n', 'n.py', {
+            bound_names: ['m', 'q'],
+            bound_imports: ['', ''],
+            target_symbol: ['m', ''],
+            target_module: ['m.py', 'm.py'],
+          })
+        : n,
+    );
+    expect(resultOf(await reach(payload(nodes, PROBE_EDGES), { from: 'm:x' }))).toMatchObject({
+      frontier: { total: 1, kinds: [{ kind: 'import-no-edge', count: 1, sample: ['imp:n'] }] },
+    });
+  });
+
+  it('the edgeless branch alone: from m import gone (target_symbol empty), and no edge with a resolution_status list', async () => {
+    const p = payload(
+      [
+        ...PROBE_NODES,
+        importNode('imp:g', 'n.py', {
+          bound_names: ['gone'],
+          bound_imports: ['gone'],
+          target_symbol: [''],
+          target_module: ['m.py'],
+        }),
+        importNode('imp:r', 'n.py', {
+          bound_names: ['r'],
+          bound_imports: ['r'],
+          target_module: ['m.py'],
+          resolution_status: ['unresolved'],
+        }),
+      ],
+      [...PROBE_EDGES, e('mod:n', 'DECLARES', 'imp:g'), e('mod:n', 'DECLARES', 'imp:r')],
+    );
+    expect(resultOf(await reach(p, { from: 'm:x' }))).toMatchObject({
+      frontier: {
+        total: 2,
+        kinds: [{ kind: 'unattributed-import', count: 2, sample: ['imp:g#0', 'imp:r#0'] }],
+      },
+    });
+  });
+
+  it('several sites of one import count in k order', async () => {
+    const p = payload(
+      [
+        ...PROBE_NODES,
+        importNode('imp:k', 'n.py', {
+          bound_names: ['a', 'b'],
+          bound_imports: ['a', 'b'],
+          target_symbol: ['', ''],
+          target_module: ['m.py', 'm.py'],
+        }),
+      ],
+      PROBE_EDGES,
+    );
+    expect(resultOf(await reach(p, { from: 'm:x' }))).toMatchObject({
+      frontier: {
+        total: 2,
+        kinds: [{ kind: 'unattributed-import', count: 2, sample: ['imp:k#0', 'imp:k#1'] }],
+      },
+    });
+  });
+
+  it('the kinds order: unattributed-call, unattributed-import, then depth-limit', async () => {
+    const p = payload(
+      [...REAL_NODES, call('c:dot', 'n.py', { callee_name: 'obj.x' })],
+      [...REAL_EDGES, ...inLone('c:dot')],
+    );
+    expect(resultOf(await reach(p, { from: 'm:x', max_depth: 1 }))).toMatchObject({
+      frontier: {
+        total: 4,
+        kinds: [
+          { kind: 'unattributed-call', count: 1, sample: ['c:dot'] },
+          { kind: 'unattributed-import', count: 1, sample: ['imp:n#0'] },
+          { kind: 'depth-limit', count: 2, sample: ['mod:m', 's:x'] },
+        ],
+      },
+    });
+  });
+
+  it('unattributed-import only with imports chosen, only backward, never in path mode', async () => {
+    const p = payload(REAL_NODES, REAL_EDGES);
+    expect(resultOf(await reach(p, { from: 'm:x', layers: ['calls'] }))).toMatchObject({
+      complete: true,
+      frontier: { total: 0, kinds: [] },
+    });
+    expect(resultOf(await reach(p, { from: 'm:user', direction: 'forward' }))).toMatchObject({
+      complete: true,
+      frontier: { total: 0, kinds: [] },
+    });
+    expect(
+      resultOf(await ask(p, { from: 'm:caller', to: 'm:x', layers: ['calls', 'imports'] })),
+    ).toMatchObject({
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('only visited nodes count as stale: a stale node outside the walk leaves it complete', async () => {
+    const nodes = PROBE_NODES.map((n) =>
+      n.id === 'm:lone' ? { ...n, data: { ...n.data, status: 'stale' } } : n,
+    );
+    expect(resultOf(await reach(payload(nodes, PROBE_EDGES), { from: 'm:x' }))).toMatchObject({
+      complete: true,
+    });
+  });
+
+  it("a visited node stale by revision (its revision_id not its FILE's) is not complete", async () => {
+    const nodes = PROBE_NODES.map((n) =>
+      n.id === 'm:caller' ? { ...n, data: { ...n.data, revision_id: 'OLD' } } : n,
+    );
+    expect(resultOf(await reach(payload(nodes, PROBE_EDGES), { from: 'm:x' }))).toMatchObject({
+      complete: false,
+      verdict: NOT_READY_VERDICT,
+    });
+  });
+
+  it('the cfg refusal answers under the state it read', async () => {
+    const s = sourceOf(() => Promise.resolve(CHAIN), { state: 'indexing' });
+    expect(await pathBetween(s, { from: 'm:leaf', layers: ['cfg'] })).toMatchObject({
+      status: 'indexing',
+      error: { code: 'invalid-arguments', message: CFG_REFUSED },
+    });
   });
 });
