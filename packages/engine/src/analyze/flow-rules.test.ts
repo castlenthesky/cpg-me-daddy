@@ -1180,3 +1180,43 @@ describe('round two: what an asynchronous exception or a WITH can reach', () => 
     ]);
   });
 });
+
+// Sabotage gaps (L5a sabotage A6 and F4, which survived): the WITH guard's exact reach.
+describe('sabotage gaps: what a reached WITH makes reached', () => {
+  it('always-raises: the code after a reached WITH is reached (with s, open(p): while True: pass)', () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'i', 'CONTROL_STRUCTURE', 'IF', '2:4-3:24')
+      .node('m', 't', 'CONTROL_STRUCTURE', 'THROW', '3:8-3:24')
+      .node('m', 'w', 'CONTROL_STRUCTURE', 'WITH', '4:4-6:20')
+      .node('m', 'loop', 'CONTROL_STRUCTURE', 'WHILE', '5:8-6:20')
+      .node('m', 'p', 'STATEMENT', 'pass', '6:12-6:16')
+      .node('m', 'r', 'RETURN', undefined, '7:4-7:12')
+      .cfg('m', 'i', 'next')
+      .cfg('i', 't', 'true')
+      .cfg('i', 'w', 'false')
+      .cfg('t', 'mr', 'exception')
+      .cfg('w', 'loop', 'next')
+      .cfg('loop', 'p', 'true')
+      .cfg('p', 'loop', 'next')
+      .cfg('r', 'mr', 'next');
+    expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+  });
+
+  it("unreachable-code: only what starts at or after the WITH's end; dead code in its body stays dead", () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'w', 'CONTROL_STRUCTURE', 'WITH', '2:4-4:16')
+      .node('m', 'r', 'RETURN', undefined, '3:8-3:16')
+      .node('m', 'x', 'STATEMENT', 'expression', '4:8-4:16')
+      .cfg('m', 'w', 'next')
+      .cfg('w', 'r', 'next')
+      .cfg('r', 'mr', 'next')
+      .cfg('x', 'mr', 'next');
+    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+      '4:8 unreachable code in f: no path from its entry reaches this expression [x m]',
+    ]);
+  });
+});
