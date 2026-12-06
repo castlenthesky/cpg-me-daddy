@@ -81,11 +81,16 @@ Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c, 2a and 2b):
   answer's `notes` say so. A node at the depth limit counts only when it could still step to a node
   the search has not seen. Works on both stores.
 
-  Without `to`, `path_between` answers impact: every node that reaches `from` (by default backward,
-  over `calls` and `imports`; `direction: forward` asks what `from` reaches), each with its
-  `distance`, the first step it came by (`via`) and `certain` (false when only an ambiguous call
-  reaches it). `complete` is true only when the frontier is empty; otherwise the verdict says the
-  rows are a lower bound. Rows are paged with `limit` (default 50, at most 200) and `cursor`.
+  Without `to`, `path_between` answers impact: by default backward over `calls` and `imports`,
+  everything that depends on `from` (its callers, importers, the module or function that declares
+  it, subclasses, the statements its definitions reach); `direction: forward` asks what `from`
+  depends on. It follows dependencies only, so it never names a sibling that merely shares a module,
+  and refuses `cfg` (execution order is not dependence). Each row has its `distance`, the first step
+  it came by (`via`) and `certain` (false when only an ambiguous call reaches it). `complete` is true
+  only when the frontier is empty and the graph is ready with no stale code reached; otherwise the
+  verdict says the rows are a lower bound. Backward, the frontier also counts calls and import sites
+  the resolver has not linked that could depend on the answer. Rows are paged with `limit` (default
+  50, at most 200) and `cursor`.
 
 One resource, `cpg://schema`: the graph schema (node labels, edge types, their properties, indexes
 and constraints) as JSON, readable before the store attaches.
