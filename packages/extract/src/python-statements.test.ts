@@ -1332,6 +1332,11 @@ describe('L5e: a template string is never a literal', () => {
     ft''               ¦ raises ¦ undefined
     t'' f'a'           ¦ raises ¦ undefined
     f'a' t''           ¦ raises ¦ undefined
+    ft'a'              ¦ raises ¦ undefined
+    T'' f'a'           ¦ raises ¦ undefined
+    t'' and 0          ¦ raises ¦ false
+    1 if t'' else 1    ¦ raises ¦ true
+    t'' if 0 else 1    ¦ safe ¦ true
   `);
 
   it.each(TEMPLATES)('if %s', async (c = '', r = '', t = '') => {

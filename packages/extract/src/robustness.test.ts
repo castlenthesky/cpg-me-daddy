@@ -1548,7 +1548,7 @@ describe('a MISSING assignment target (decision 118)', () => {
 // `__doc__` of `def f(): <first>; return 1` and of `class C: <first>`, on 3.12.3, python:3.14-slim
 // (3.14.10) and python:3.15-slim (3.15.2), identical where each parses: set exactly for a plain str (a
 // `u`, `r` or no prefix, parentheses removed, a concatenation of such parts joined), never for an f,
-// b or t string or a mix. Rows CPython rejects ('"a" t"b"') take the rule.
+// b or t string or a mix. Rows CPython rejects ('"a" t"b"', '"a" b"b"') take the rule.
 describe('L5e: docstring_head is set exactly when CPython sets __doc__', () => {
   const ROWS: readonly (readonly [string, string | null])[] = [
     ['"doc"', 'doc'],
@@ -1574,6 +1574,9 @@ describe('L5e: docstring_head is set exactly when CPython sets __doc__', () => {
     ['"a" f"b"', null],
     ['"a" b"b"', null],
     ['"a" t"b"', null],
+    ['B"doc"', null],
+    ['(("doc"))', 'doc'],
+    ['("a"  # c\n     "b")', 'ab'],
   ];
 
   it.each(ROWS)('%j', async (first, head) => {
