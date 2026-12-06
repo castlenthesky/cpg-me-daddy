@@ -192,15 +192,9 @@ function moduleName(path: WorkspacePath): string {
   return segments.join('.');
 }
 
-/** Strips a Python string literal's prefix letters and matching quote delimiters. */
-function stripStringQuotes(text: string): string {
-  const match = /^[a-zA-Z]*("""|'''|"|')([\s\S]*)\1$/.exec(text);
-  return match?.[2] ?? text;
-}
-
 /** First non-blank line of a docstring, trimmed. `undefined` when empty or whitespace-only. */
 function docstringHead(text: string): string | undefined {
-  const body = stripStringQuotes(text).trim();
+  const body = text.trim();
   if (body === '') return undefined;
   const newline = body.indexOf('\n');
   return (newline === -1 ? body : body.slice(0, newline)).trim();
@@ -214,11 +208,18 @@ function docstringHead(text: string): string | undefined {
  * quotes dropped, joined in order (escapes are not decoded), read by `docstringHead`.
  */
 function leadingDocstring(body: SyntaxNode | null): string | undefined {
-  const first = body?.namedChildren[0];
+  const first = body?.namedChildren.find((child) => child.type !== 'comment');
   if (first?.type !== 'expression_statement') return undefined;
-  const inner = first.namedChildren[0];
-  if (inner?.type !== 'string') return undefined;
-  return docstringHead(inner.text);
+  const named = first.namedChildren.filter((child) => child.type !== 'comment');
+  const only = named.length === 1 ? named[0] : undefined;
+  if (only === undefined) return undefined;
+  const inner = unwrapParens(only);
+  if (!isDocstring(inner)) return undefined;
+  const parts =
+    inner.type === 'string'
+      ? [inner]
+      : inner.namedChildren.filter((child) => child.type === 'string');
+  return docstringHead(parts.map((part) => stringBody(part).body).join(''));
 }
 
 function isExported(name: string): boolean {
@@ -1756,7 +1757,7 @@ function stringBody(part: SyntaxNode): { body: string; raw: boolean } {
  */
 function isStringLiteral(node: SyntaxNode): boolean {
   if (node.namedChildren.some((child) => child.type === 'interpolation')) return false;
-  return !/[fF]/.test(stringPrefix(node));
+  return !/[fFtT]/.test(stringPrefix(node));
 }
 
 /** `parenthesized_expression` wrappers only; a trailing comma is a tuple, not one of these. */
@@ -2130,7 +2131,7 @@ function isFoldedFString(node: SyntaxNode): boolean {
   const prefixes = parts.map((part) => stringPrefix(part));
   return (
     prefixes.some((prefix) => /[fF]/.test(prefix)) &&
-    !prefixes.some((prefix) => /[bB]/.test(prefix)) &&
+    !prefixes.some((prefix) => /[bBtT]/.test(prefix)) &&
     !parts.some((part) => part.namedChildren.some((child) => child.type === 'interpolation')) &&
     parts.some((part) => !stringIsEmpty(part))
   );
@@ -2220,12 +2221,12 @@ function assertRaises(node: SyntaxNode): boolean {
  */
 function isDocstring(node: SyntaxNode): boolean {
   const inner = unwrapParens(node);
-  if (inner.type === 'string') return !/[bBfF]/.test(stringPrefix(inner));
+  if (inner.type === 'string') return !/[bBfFtT]/.test(stringPrefix(inner));
   if (inner.type !== 'concatenated_string') return false;
   const parts = inner.namedChildren.filter((child) => child.type !== 'comment');
   return (
     parts.length > 0 &&
-    parts.every((part) => part.type === 'string' && !/[bBfF]/.test(stringPrefix(part)))
+    parts.every((part) => part.type === 'string' && !/[bBfFtT]/.test(stringPrefix(part)))
   );
 }
 
