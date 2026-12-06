@@ -642,7 +642,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
       counts.get('unreachable-code'),
       counts.get('constant-condition'),
       counts.get('always-raises'),
-    ]).toStrictEqual([26, 20, 9]); // L5b: with_then_dead
+    ]).toStrictEqual([27, 24, 9]); // L5b: with_then_dead
   });
 
   it('a rule switched off is not run, and the config severity reaches the findings', () => {
@@ -659,7 +659,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
     expect(result.findings.some((f) => f.ruleId === 'constant-condition')).toBe(false);
     const dead = result.findings.filter((f) => f.ruleId === 'unreachable-code');
     const raising = result.findings.filter((f) => f.ruleId === 'always-raises');
-    expect([dead.length, raising.length]).toStrictEqual([26, 9]);
+    expect([dead.length, raising.length]).toStrictEqual([27, 9]);
     expect(dead.every((f) => f.severity === 'error')).toBe(true);
     expect(raising.every((f) => f.severity === 'warning')).toBe(true);
     const severe = analyze(payload, {
