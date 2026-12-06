@@ -21,6 +21,8 @@ import type { DefinitionLookup, ImportBindingRef, RefSite, Resolution } from './
 import { PythonPathResolver, type PythonPathOptions } from './python-path';
 
 const fqn = (file: string, name: string) => `\`${file}\`/${name}().`;
+/** A module's own SYMBOL, the MODULE's DEFINES target (C-EXTRACT; decision 303). */
+const moduleFqn = (file: string) => `\`${file}\`/`;
 const builtinFqn = (name: string) => `site:python-stdlib\`${name}().`;
 const typeFqn = (name: string) => `site:python-stdlib\`${name}#`;
 
@@ -91,7 +93,10 @@ function lookup(
     const [file = '', spec = ''] = entry.split(': ');
     const binding = bindingOf(spec);
     if (binding === undefined) throw new Error(`not an import spec: ${entry}`);
-    imports.set(file, [...(imports.get(file) ?? []), binding]);
+    // As the real lookup: a whole-module `import a.b as c` binding carries aliased (decision 305 B).
+    const aliased =
+      IMPORT.exec(spec)?.[2] !== undefined ? { ...binding, aliased: true as const } : binding;
+    imports.set(file, [...(imports.get(file) ?? []), aliased]);
   }
   const symbols = new Set(
     builtins.map((b) => (b.endsWith('#') ? typeFqn(b.slice(0, -1)) : builtinFqn(b))),
@@ -179,6 +184,8 @@ const summary = (r: Resolution): string =>
  */
 function expected(text: string): string {
   const [a = '', b = '', c] = text.split(' ');
+  // `module app/util.py`: resolved to that module's own SYMBOL, confidence 0.6 (decision 303).
+  if (a === 'module') return `resolved - ${moduleFqn(b)} ${b} 0.6`;
   if (c !== undefined) return `resolved - ${fqn(a, b)} ${a} ${c}`;
   if (a === 'builtin') return `external builtin ${builtinFqn(b)} - 1`;
   if (a === 'builtin-type') return `external builtin ${typeFqn(b)} - 1`;
@@ -248,22 +255,22 @@ the name is not in the module              | app/main.py     | from util import 
 the first root found decides               | app/main.py     | from util import helper          | util.py:other src/util.py:helper                         |  |            | name-not-exported
 the first candidate found decides          | app/main.py     | from util import helper          | app/util.py:other app/util.pyi:helper                    |  |            | name-not-exported
 no module                                  | app/main.py     | from util import helper          | app/main.py:helper                                       |  |            | module-not-found
-a submodule                                | app/main.py     | from shapes import square        | app/shapes/__init__.py: app/shapes/square.py:area        |  |            | module-binding
-a subpackage                               | app/main.py     | from shapes import square        | app/shapes/__init__.py: app/shapes/square/__init__.py:   |  |            | module-binding
+a submodule                                | app/main.py     | from shapes import square        | app/shapes/__init__.py: app/shapes/square.py:area        |  |            | module app/shapes/square.py
+a subpackage                               | app/main.py     | from shapes import square        | app/shapes/__init__.py: app/shapes/square/__init__.py:   |  |            | module app/shapes/square/__init__.py
 the package's own name beats its submodule | app/main.py     | from shapes import square        | app/shapes/__init__.py:square app/shapes/square.py:      |  |            | app/shapes/__init__.py square 0.6
-a .pyi package has submodules too          | app/main.py     | from shapes import square        | app/shapes/__init__.pyi: app/shapes/square.py:           |  |            | module-binding
+a .pyi package has submodules too          | app/main.py     | from shapes import square        | app/shapes/__init__.pyi: app/shapes/square.py:           |  |            | module app/shapes/square.py
 a plain module has no submodules           | app/main.py     | from shapes import square        | app/shapes.py: app/shapes/square.py: app/square.py:      |  |            | name-not-exported
-import util: found                         | app/main.py     | import util                      | app/util.py:helper                                       |  |            | module-binding
+import util: found                         | app/main.py     | import util                      | app/util.py:helper                                       |  |            | module app/util.py
 import util: not found                     | app/main.py     | import util                      | app/main.py:                                             |  |            | module-not-found
-import a dotted module: found under src    | app/main.py     | import shapes.square             | src/shapes/square.py:                                    |  |            | module-binding
+import a dotted module: found under src    | app/main.py     | import shapes.square             | src/shapes/square.py:                                    |  |            | module src/shapes/square.py
 import a dotted module: only the package   | app/main.py     | import shapes.square as sq       | app/shapes/__init__.py:square                            |  |            | module-not-found
 a wildcard, module found                   | app/main.py     | from util import *               | app/util.py:helper                                       |  |            | wildcard
 a wildcard, module missing                 | app/main.py     | from util import *               |                                                          |  |            | wildcard
 no importBinding                           | app/main.py     | no binding                       | app/util.py:helper                                       |  |            | no-definition
 from . import a name                       | app/main.py     | from . import helper             | app/__init__.py:helper                                   |  |            | app/__init__.py helper 0.6
-from . import a submodule                  | app/main.py     | from . import util               | app/__init__.py: app/util.py:helper                      |  |            | module-binding
-from . import with no __init__: the sibling (163b) | app/main.py | from . import util               | app/util.py:helper                                       |  |            | module-binding
-from . import a submodule of the root      | main.py         | from . import util               | __init__.py: util.py:                                    |  |            | module-binding
+from . import a submodule                  | app/main.py     | from . import util               | app/__init__.py: app/util.py:helper                      |  |            | module app/util.py
+from . import with no __init__: the sibling (163b) | app/main.py | from . import util               | app/util.py:helper                                       |  |            | module app/util.py
+from . import a submodule of the root      | main.py         | from . import util               | __init__.py: util.py:                                    |  |            | module util.py
 from . import: __init__.py beats .pyi      | app/main.py     | from . import helper             | app/__init__.py:helper app/__init__.pyi:helper           |  |            | app/__init__.py helper 0.6
 from . import: __init__.pyi                | app/main.py     | from . import helper             | app/__init__.pyi:helper                                  |  |            | app/__init__.pyi helper 0.6
 from .util import a name                   | app/main.py     | from .util import helper         | app/util.py:helper util.py:helper                        |  |            | app/util.py helper 0.6
@@ -397,11 +404,11 @@ a cycle: reexport-depth                         | main.py | from a import X     
 a module importing its own name                 | main.py | from a import X                     | a.py:                                         |  |     | reexport-depth             | a.py: from a import X
 the next module is not found                    | main.py | from app import Engine              | app/__init__.py:                              |  |     | module-not-found           | app/__init__.py: from .gone import Engine
 the next module lacks the name                  | main.py | from app import Engine              | app/__init__.py: app/core.py:Other            |  |     | name-not-exported          | app/__init__.py: from .core import Engine
-a whole-module re-export, found                 | main.py | from app import util                | app/__init__.py: util.py:helper               |  |     | module-binding             | app/__init__.py: import util
+a whole-module re-export, found                 | main.py | from app import util                | app/__init__.py: util.py:helper               |  |     | module util.py             | app/__init__.py: import util
 a whole-module re-export, not found             | main.py | from app import os                  | app/__init__.py:                              |  |     | module-not-found           | app/__init__.py: import os
 a wildcard re-export is followed (decision 134) | main.py | from app import Engine              | app/__init__.py: app/core.py:Engine           |  |     | app/core.py Engine 0.6     | app/__init__.py: from .core import *
 the module's own definition beats its import    | main.py | from app import Engine              | app/__init__.py:Engine app/core.py:Engine     |  |     | app/__init__.py Engine 0.6 | app/__init__.py: from .core import Engine
-a package's own from-dot import is its submodule | main.py | from app import core                | app/__init__.py: app/core.py:Engine           |  |     | module-binding             | app/__init__.py: from . import core
+a package's own from-dot import is its submodule | main.py | from app import core                | app/__init__.py: app/core.py:Engine           |  |     | module app/core.py             | app/__init__.py: from . import core
 a package's own from-dot import of no submodule | main.py | from app import core                | app/__init__.py:                              |  |     | name-not-exported          | app/__init__.py: from . import core
 a re-export beats a submodule of its name      | main.py | from app import core                | app/__init__.py: app/core.py:core             |  |     | app/core.py core 0.6       | app/__init__.py: from .core import core
 a sibling's re-export beats the submodule      | main.py | from app import core                | app/__init__.py: app/other.py:core app/core.py: |  |   | app/other.py core 0.6      | app/__init__.py: from .other import core
@@ -412,7 +419,7 @@ another name's binding is not followed          | main.py | from app import X   
 a call through a re-exported import             | main.py | from app import Engine; call Engine | app/__init__.py: app/core.py:Engine           |  |     | app/core.py Engine 0.8     | app/__init__.py: from .core import Engine
 a subpackage __init__'s from-dot-dot import follows | main.py | from app.sub import X     | app/__init__.py:X app/sub/__init__.py:        |  |     | app/__init__.py X 0.6      | app/sub/__init__.py: from .. import X
 a bounce back under another name is no cycle   | main.py | from a import X                     | a.py:Z b.py:                                  |  |     | a.py Z 0.6                 | a.py: from b import Y as X; b.py: from a import Z as Y
-a package's own aliased from-dot import follows | main.py | from app import c                  | app/__init__.py: app/core.py:Engine           |  |     | module-binding             | app/__init__.py: from . import core as c
+a package's own aliased from-dot import follows | main.py | from app import c                  | app/__init__.py: app/core.py:Engine           |  |     | module app/core.py             | app/__init__.py: from . import core as c
 an aliased from-dot import of its own name      | main.py | from app import c                  | app/__init__.py:core                          |  |     | app/__init__.py core 0.6   | app/__init__.py: from . import core as c
 `);
 
@@ -512,18 +519,18 @@ a package's file finds a module under sourceRoots (r2)  | app/main.py       | fr
 
 // Decision 163b (U6c.2d, PEP 420): `from . import N` (or `from .. import N`) whose base holds no
 // indexed __init__ answers the base's module N, found as the module search finds a module, as a
-// submodule: unresolved module-binding. CPython 3.12: ns/a.py `from . import b` binds ns.b, and
+// submodule: its module (decision 303; was unresolved module-binding). CPython 3.12: ns/a.py `from . import b` binds ns.b, and
 // ns/sub/c.py `from .. import b` too; with no such module, ImportError. The base may be the root,
 // as for every relative import here.
 const NAMESPACE_ROWS = table(`
-a namespace sibling package                        | ns/a.py     | from . import b      | ns/b/__init__.py:     |  |  | module-binding
+a namespace sibling package                        | ns/a.py     | from . import b      | ns/b/__init__.py:     |  |  | module ns/b/__init__.py
 a namespace sibling: none                          | ns/a.py     | from . import b      | ns/c.py:              |  |  | module-not-found
 a namespace sibling's name is not looked up        | ns/a.py     | from . import X      | ns/b.py:X             |  |  | module-not-found
-a namespace sibling, aliased                       | ns/a.py     | from . import b as c | ns/b.py:              |  |  | module-binding
-a namespace sibling from two dots                  | ns/sub/c.py | from .. import b     | ns/b.py:              |  |  | module-binding
+a namespace sibling, aliased                       | ns/a.py     | from . import b as c | ns/b.py:              |  |  | module ns/b.py
+a namespace sibling from two dots                  | ns/sub/c.py | from .. import b     | ns/b.py:              |  |  | module ns/b.py
 from ... above the root, in a namespace            | ns/a.py     | from ... import b    | b.py:                 |  |  | module-not-found
 a namespace from-dot wildcard is still a wildcard  | ns/a.py     | from . import *      | ns/b.py:              |  |  | wildcard
-a namespace from-dot import through a re-export    | main.py     | from ns.m import b   | ns/m.py: ns/b.py:     |  |  | module-binding | ns/m.py: from . import b
+a namespace from-dot import through a re-export    | main.py     | from ns.m import b   | ns/m.py: ns/b.py:     |  |  | module ns/b.py | ns/m.py: from . import b
 `);
 
 // Decision 135 (U6c.2d): a package __init__'s own unaliased `from . import N` answers the earlier
@@ -534,8 +541,8 @@ const OWN_SUBMODULE_ROWS = table(`
 an earlier binding answers                         | main.py         | from app import core                        | app/__init__.py: app/impl.py:core app/core.py:   |  |  | app/impl.py core 0.6 | app/__init__.py: from .impl import core; app/__init__.py: from . import core
 an earlier wildcard binding answers                | main.py         | from app import core                        | app/__init__.py: app/impl.py:core app/core.py:   |  |  | app/impl.py core 0.6 | app/__init__.py: from .impl import *; app/__init__.py: from . import core
 an earlier binding that fails still answers        | main.py         | from app import core                        | app/__init__.py: app/core.py:                    |  |  | module-not-found     | app/__init__.py: from .gone import core; app/__init__.py: from . import core
-an earlier binding of another name: the submodule  | main.py         | from app import core                        | app/__init__.py: app/impl.py:other app/core.py:  |  |  | module-binding       | app/__init__.py: from .impl import other; app/__init__.py: from . import core
-an earlier wildcard lacking N: the submodule       | main.py         | from app import core                        | app/__init__.py: app/impl.py:other app/core.py:  |  |  | module-binding       | app/__init__.py: from .impl import *; app/__init__.py: from . import core
+an earlier binding of another name: the submodule  | main.py         | from app import core                        | app/__init__.py: app/impl.py:other app/core.py:  |  |  | module app/core.py       | app/__init__.py: from .impl import other; app/__init__.py: from . import core
+an earlier wildcard lacking N: the submodule       | main.py         | from app import core                        | app/__init__.py: app/impl.py:other app/core.py:  |  |  | module app/core.py       | app/__init__.py: from .impl import *; app/__init__.py: from . import core
 two own from-dot imports after an earlier binding  | main.py         | from app import core                        | app/__init__.py: app/impl.py:core app/core.py:   |  |  | app/impl.py core 0.6 | app/__init__.py: from .impl import core; app/__init__.py: from . import core; app/__init__.py: from . import core
 the package's own site answers the earlier binding | app/__init__.py | from .impl import core; from . import core  | app/__init__.py: app/impl.py:core app/core.py:   |  |  | app/impl.py core 0.6 | app/__init__.py: from .impl import core; app/__init__.py: from . import core
 a call after the package's own from-dot import     | app/__init__.py | from .impl import core; from . import core; call core | app/__init__.py: app/impl.py:core app/core.py: | | | app/impl.py core 0.8 | app/__init__.py: from .impl import core; app/__init__.py: from . import core
@@ -560,14 +567,14 @@ a later import-bound wildcard beats an explicit one | main.py | from app import 
 its import's module missing: the wildcard decides  | main.py | from app import Engine | app/__init__.py: app/a.py:Engine app/core.py:                 |  |  | module-not-found        | app/__init__.py: from .a import Engine; app/__init__.py: from .core import *; app/core.py: from .gone import Engine
 an aliased import binds its alias                  | main.py | from app import Motor  | app/__init__.py: app/core.py: app/impl.py:Engine              |  |  | app/impl.py Engine 0.6  | app/__init__.py: from .core import *; app/core.py: from .impl import Engine as Motor
 an aliased import does not bind its imported name  | main.py | from app import Engine | app/__init__.py: app/core.py: app/impl.py:Engine              |  |  | name-not-exported       | app/__init__.py: from .core import *; app/core.py: from .impl import Engine as Motor
-a whole-module import in the wildcard module       | main.py | from app import util   | app/__init__.py: app/core.py: util.py:                        |  |  | module-binding          | app/__init__.py: from .core import *; app/core.py: import util
+a whole-module import in the wildcard module       | main.py | from app import util   | app/__init__.py: app/core.py: util.py:                        |  |  | module util.py          | app/__init__.py: from .core import *; app/core.py: import util
 a chained wildcard                                 | main.py | from app import Engine | app/__init__.py: app/core.py: app/mid.py: app/impl.py:Engine  |  |  | app/impl.py Engine 0.6  | app/__init__.py: from .core import *; app/core.py: from .mid import *; app/mid.py: from .impl import Engine
 a chained wildcard whose inner __all__ hides it    | main.py | from app import Engine | app/__init__.py: app/core.py: app/mid.py: app/impl.py:Engine  |  |  | name-not-exported       | app/__init__.py: from .core import *; app/core.py: from .mid import *; app/mid.py: from .impl import Engine | app/mid.py: []
 a chained wildcard hiding it is passed over (post-impl, sabotage 19) | main.py | from app import Engine | app/__init__.py: app/a.py:Engine app/core.py: app/mid.py: app/impl.py:Engine |  |  | app/a.py Engine 0.6 | app/__init__.py: from .a import Engine; app/__init__.py: from .core import *; app/core.py: from .mid import *; app/mid.py: from .impl import Engine | app/mid.py: []
 a chained wildcard that defines it                 | main.py | from app import Engine | app/__init__.py: app/core.py: app/mid.py:Engine               |  |  | app/mid.py Engine 0.6   | app/__init__.py: from .core import *; app/core.py: from .mid import *
 a wildcard cycle that imports it                   | main.py | from a import X        | a.py: b.py: c.py:X                                            |  |  | c.py X 0.6              | a.py: from b import *; b.py: from a import *; b.py: from c import X
 a wildcard module that imports and defines it      | main.py | from app import Engine | app/__init__.py: app/core.py:Engine app/impl.py:Engine        |  |  | app/core.py Engine 0.6  | app/__init__.py: from .core import *; app/core.py: from .impl import Engine
-a package wildcard whose module imports a submodule | main.py | from app import leaf  | app/__init__.py: app/sub/__init__.py: app/sub/leaf.py:        |  |  | module-binding          | app/__init__.py: from .sub import *; app/sub/__init__.py: from . import leaf
+a package wildcard whose module imports a submodule | main.py | from app import leaf  | app/__init__.py: app/sub/__init__.py: app/sub/leaf.py:        |  |  | module app/sub/leaf.py          | app/__init__.py: from .sub import *; app/sub/__init__.py: from . import leaf
 its import as the fifth hop, after a fourth-hop wildcard | main.py | from a1 import X | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py:X                    |  |  | a6.py X 0.6             | ${A4W}
 its import as a sixth hop: reexport-depth          | main.py | from a1 import X       | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X             |  |  | reexport-depth          | ${A5W}; a6.py: from a7 import X
 a call through a wildcard's import-bound name      | main.py | from app import Engine; call Engine | app/__init__.py: app/core.py: app/impl.py:Engine |  |  | app/impl.py Engine 0.8  | app/__init__.py: from .core import *; app/core.py: from .impl import Engine
@@ -687,6 +694,7 @@ describe('PythonPathResolver: one site at a time', () => {
     ...WILDCARD_IMPORT_ROWS,
     ...FALLBACK_ROWS,
     ...DOTTED_ROWS,
+    ...MODULE_ANSWER_ROWS,
   ])('%s', async (_what, file, specs, index, builtins, sourceRoots, answer, bindings, alls) => {
     const got = await answers(file, specs, index, { sourceRoots }, builtins, bindings, alls);
     expect(got.at(-1)).toBe(expected(answer));
@@ -722,20 +730,51 @@ describe('PythonPathResolver: one site at a time', () => {
 // 0's module whatever the reason; none for a wildcard, a module not found at hop 0, a resolved
 // answer, a site with no binding, and every call. Each answer reads `<reason, or status> <module>`,
 // `-` when the answer has no `module` key.
+// Sprint 93a (controller decisions 303, 305 B): a module found is answered resolved, target its own
+// SYMBOL `<file>`/ (the MODULE's DEFINES), confidence 0.6. The site's own binding (hop 0) is the module
+// the statement names (303 (a): `import a.b` is a/b.py though it binds a). At a re-export hop an
+// unaliased dotted binding denotes its first part, an aliased one the named module (305 B; CPython
+// binds `a` to sys.modules['a'] for `import a.b`). A binding of N in a package's __init__ beats its
+// submodule N (CPython reads the attribute first). A call or base never lands on a module.
+const MODULE_ANSWER_ROWS = table(`
+an aliased dotted whole-module import              | app/main.py | import shapes.square as sq                 | app/shapes/__init__.py: app/shapes/square.py:          |  |  | module app/shapes/square.py
+an unaliased dotted import: the module it names    | app/main.py | import shapes.square                       | app/shapes/__init__.py: app/shapes/square.py:          |  |  | module app/shapes/square.py
+a three-part dotted import: the last part          | app/main.py | import shapes.square.edge                  | app/shapes/__init__.py: app/shapes/square/__init__.py: app/shapes/square/edge.py: |  |  | module app/shapes/square/edge.py
+a module not in the graph: no target               | app/main.py | import os.path                             | app/util.py:                                           |  |  | module-not-found
+hop: an unaliased dotted binding is its first part | main.py     | from app import a                          | app/__init__.py: a/__init__.py: a/b.py:                |  |  | module a/__init__.py      | app/__init__.py: import a.b
+hop: three parts, still the first part             | main.py     | from app import a                          | app/__init__.py: a/__init__.py: a/b/__init__.py: a/b/c.py: |  |  | module a/__init__.py  | app/__init__.py: import a.b.c
+hop: an aliased dotted binding is its module       | main.py     | from app import a                          | app/__init__.py: a/__init__.py: a/b.py:                |  |  | module a/b.py             | app/__init__.py: import a.b as a
+hop: aliased under another name                    | main.py     | from app import ab                         | app/__init__.py: a/__init__.py: a/b.py:                |  |  | module a/b.py             | app/__init__.py: import a.b as ab
+hop: a one-part binding is its module              | main.py     | from app import u                          | app/__init__.py: util.py:                              |  |  | module util.py            | app/__init__.py: import util as u
+hop: a first part with no file is not found        | main.py     | from app import a                          | app/__init__.py: a/b.py:                               |  |  | module-not-found          | app/__init__.py: import a.b
+hop: two hops, then the first part                 | main.py     | from app import a                          | app/__init__.py: app/mid.py: a/__init__.py: a/b.py:    |  |  | module a/__init__.py      | app/__init__.py: from .mid import a; app/mid.py: import a.b
+binding wins: a def beats the submodule            | main.py     | from app import core                       | app/__init__.py:core app/core.py:                      |  |  | app/__init__.py core 0.6
+binding wins: an import of another module          | main.py     | from app import core                       | app/__init__.py: app/core.py:                          |  |  | module-not-found          | app/__init__.py: import json as core
+binding wins: an aliased from-import               | main.py     | from app import core                       | app/__init__.py: app/impl.py:thing app/core.py:        |  |  | app/impl.py thing 0.6     | app/__init__.py: from .impl import thing as core
+binding wins: an aliased import of a found module  | main.py     | from app import core                       | app/__init__.py: app/core.py: app/other.py:            |  |  | module app/other.py       | app/__init__.py: from . import other as core
+a call of a whole-module name: no edge             | app/main.py | import util; call util                     | app/util.py:helper                                     |  |  | no-definition
+a call of a submodule name: no edge                | app/main.py | from shapes import square; call square     | app/shapes/__init__.py: app/shapes/square.py:area      |  |  | no-definition
+a base naming a submodule: no edge                 | app/main.py | from shapes import square; base square     | app/shapes/__init__.py: app/shapes/square.py:area      |  |  | no-definition
+a call of a module name in a METHOD: no edge       | app/main.py | in f: import util; in f: call util         | app/util.py:helper                                     |  |  | no-definition
+a dotted call into a submodule still resolves      | app/main.py | from shapes import square; call square.area | app/shapes/__init__.py: app/shapes/square.py:area     |  |  | app/shapes/square.py area 0.8
+a dotted call into a whole module still resolves   | app/main.py | import util; call util.helper              | app/util.py:helper                                     |  |  | app/util.py helper 0.8
+a dotted call into an aliased module               | app/main.py | import shapes.square as sq; call sq.area   | app/shapes/__init__.py: app/shapes/square.py:area      |  |  | app/shapes/square.py area 0.8
+`);
+
 const MODULE_ROWS = table(`
-a whole module                                    | app/main.py | import util                    | app/util.py:helper                                     |  |  | module-binding app/util.py
-a whole dotted module under src                   | app/main.py | import shapes.square           | src/shapes/square.py:                                  |  |  | module-binding src/shapes/square.py
-a whole module in a METHOD                        | app/main.py | in f: import util              | app/util.py:helper                                     |  |  | module-binding app/util.py
+a whole module                                    | app/main.py | import util                    | app/util.py:helper                                     |  |  | resolved module app/util.py
+a whole dotted module under src                   | app/main.py | import shapes.square           | src/shapes/square.py:                                  |  |  | resolved module src/shapes/square.py
+a whole module in a METHOD                        | app/main.py | in f: import util              | app/util.py:helper                                     |  |  | resolved module app/util.py
 a whole module not found                          | app/main.py | import util                    | app/main.py:                                           |  |  | module-not-found -
-from . import a submodule: the submodule          | app/main.py | from . import util             | app/__init__.py: app/util.py:helper                    |  |  | module-binding app/util.py
-a subpackage: its __init__                        | app/main.py | from shapes import square      | app/shapes/__init__.py: app/shapes/square/__init__.py: |  |  | module-binding app/shapes/square/__init__.py
-a .pyi package's submodule                        | app/main.py | from shapes import square      | app/shapes/__init__.pyi: app/shapes/square.py:         |  |  | module-binding app/shapes/square.py
+from . import a submodule: the submodule          | app/main.py | from . import util             | app/__init__.py: app/util.py:helper                    |  |  | resolved module app/util.py
+a subpackage: its __init__                        | app/main.py | from shapes import square      | app/shapes/__init__.py: app/shapes/square/__init__.py: |  |  | resolved module app/shapes/square/__init__.py
+a .pyi package's submodule                        | app/main.py | from shapes import square      | app/shapes/__init__.pyi: app/shapes/square.py:         |  |  | resolved module app/shapes/square.py
 name-not-exported: the module                     | app/main.py | from util import helper        | app/util.py:other                                      |  |  | name-not-exported app/util.py
 name-not-exported from a .pyi module              | app/main.py | from util import helper        | app/util.pyi:other                                     |  |  | name-not-exported app/util.pyi
 a plain module has no submodules: the module      | app/main.py | from shapes import square      | app/shapes.py: app/shapes/square.py: app/square.py:    |  |  | name-not-exported app/shapes.py
 relative name-not-exported                        | app/main.py | from .util import helper       | app/util.py:other                                      |  |  | name-not-exported app/util.py
 relative module not found                         | app/main.py | from .gone import helper       | app/util.py:helper                                     |  |  | module-not-found -
-from . import with no __init__: the sibling (163b)  | app/main.py | from . import util             | app/util.py:helper                                     |  |  | module-binding app/util.py
+from . import with no __init__: the sibling (163b)  | app/main.py | from . import util             | app/util.py:helper                                     |  |  | resolved module app/util.py
 a wildcard, module found                          | app/main.py | from util import *             | app/util.py:helper                                     |  |  | wildcard -
 no importBinding                                  | app/main.py | no binding                     | app/util.py:helper                                     |  |  | no-definition -
 resolved: no module                               | app/main.py | from util import helper        | app/util.py:helper                                     |  |  | resolved -
@@ -744,37 +783,45 @@ six hops: hop 0's module                          | main.py     | from a1 import
 a cycle: hop 0's module                           | main.py     | from a import X                | a.py: b.py:                                            |  |  | reexport-depth a.py        | a.py: from b import X; b.py: from a import X
 the next module not found: hop 0's module         | main.py     | from app import Engine         | app/__init__.py:                                       |  |  | module-not-found app/__init__.py | app/__init__.py: from .gone import Engine
 the next module lacks the name: hop 0's module    | main.py     | from app import Engine         | app/__init__.py: app/core.py:Other                     |  |  | name-not-exported app/__init__.py | app/__init__.py: from .core import Engine
-a whole-module re-export: hop 0's module          | main.py     | from app import util           | app/__init__.py: util.py:helper                        |  |  | module-binding app/__init__.py | app/__init__.py: import util
-a package's own from-dot import: its submodule    | main.py     | from app import core           | app/__init__.py: app/core.py:Engine                    |  |  | module-binding app/core.py | app/__init__.py: from . import core
-an aliased from-dot re-export: hop 0's module     | main.py     | from app import c              | app/__init__.py: app/core.py:Engine                    |  |  | module-binding app/__init__.py | app/__init__.py: from . import core as c
+a whole-module re-export: hop 0's module          | main.py     | from app import util           | app/__init__.py: util.py:helper                        |  |  | resolved module util.py | app/__init__.py: import util
+a package's own from-dot import: its submodule    | main.py     | from app import core           | app/__init__.py: app/core.py:Engine                    |  |  | resolved module app/core.py | app/__init__.py: from . import core
+an aliased from-dot re-export: hop 0's module     | main.py     | from app import c              | app/__init__.py: app/core.py:Engine                    |  |  | resolved module app/core.py | app/__init__.py: from . import core as c
 a non-literal __all__ wildcard: hop 0's module    | main.py     | from app import Engine         | app/__init__.py: app/core.py:Engine                    |  |  | name-not-exported app/__init__.py | app/__init__.py: from .core import *  | app/core.py: dynamic
 a wildcard as a sixth hop: hop 0's module         | main.py     | from a1 import X               | a1.py: a2.py: a3.py: a4.py: a5.py: a6.py: a7.py:X      |  |  | reexport-depth a1.py       | ${A6}; a6.py: from a7 import *
 a call never names a module                       | app/main.py | import util; call util         | app/util.py:helper                                     |  |  | no-definition -
-a whole package: its __init__ (round two, review 4) | app/main.py | import shapes              | app/shapes/__init__.py: app/shapes.py:                 |  |  | module-binding app/shapes/__init__.py
-a whole dotted package: its __init__              | app/main.py | import shapes.square           | app/shapes/square/__init__.py:                         |  |  | module-binding app/shapes/square/__init__.py
-a whole .pyi module                               | app/main.py | import util                    | app/util.pyi:helper                                    |  |  | module-binding app/util.pyi
+a whole package: its __init__ (round two, review 4) | app/main.py | import shapes              | app/shapes/__init__.py: app/shapes.py:                 |  |  | resolved module app/shapes/__init__.py
+a whole dotted package: its __init__              | app/main.py | import shapes.square           | app/shapes/square/__init__.py:                         |  |  | resolved module app/shapes/square/__init__.py
+a whole .pyi module                               | app/main.py | import util                    | app/util.pyi:helper                                    |  |  | resolved module app/util.pyi
 `);
 
 // U6c.2d (decisions 163a, 163b, 135, 136): the module an unresolved import names under the new rules.
 const PART_R_MODULE_ROWS = table(`
-importlib/_abc.py import abc: the root's abc.py (163a)     | importlib/_abc.py | import abc        | importlib/__init__.py: importlib/abc.py: abc.py:           |  |  | module-binding abc.py
-asyncio/events.py import subprocess: the root's (163a)     | asyncio/events.py | import subprocess | asyncio/__init__.py: asyncio/subprocess.py: subprocess.py: |  |  | module-binding subprocess.py
+importlib/_abc.py import abc: the root's abc.py (163a)     | importlib/_abc.py | import abc        | importlib/__init__.py: importlib/abc.py: abc.py:           |  |  | resolved module abc.py
+asyncio/events.py import subprocess: the root's (163a)     | asyncio/events.py | import subprocess | asyncio/__init__.py: asyncio/subprocess.py: subprocess.py: |  |  | resolved module subprocess.py
 a package module naming itself: none found (163a)          | clients/openai.py | from openai import AsyncOpenAI | clients/__init__.py: clients/openai.py:       |  |  | module-not-found -               | clients/openai.py: from openai import AsyncOpenAI
-a namespace sibling: a package beats a module (163b)       | ns/a.py     | from . import b      | ns/b/__init__.py: ns/b.py:  |  |  | module-binding ns/b/__init__.py
-a namespace sibling .pyi                                   | ns/a.py     | from . import b      | ns/b.pyi:                   |  |  | module-binding ns/b.pyi
-a namespace sibling from two dots: the parent's            | ns/sub/c.py | from .. import b     | ns/b.py: ns/sub/b.py:       |  |  | module-binding ns/b.py
-a namespace sibling at the root                            | app/main.py | from .. import util  | util.py:                    |  |  | module-binding util.py
-a namespace from-dot re-export: hop 0's module             | main.py     | from ns.m import b   | ns/m.py: ns/b.py:           |  |  | module-binding ns/m.py           | ns/m.py: from . import b
+a namespace sibling: a package beats a module (163b)       | ns/a.py     | from . import b      | ns/b/__init__.py: ns/b.py:  |  |  | resolved module ns/b/__init__.py
+a namespace sibling .pyi                                   | ns/a.py     | from . import b      | ns/b.pyi:                   |  |  | resolved module ns/b.pyi
+a namespace sibling from two dots: the parent's            | ns/sub/c.py | from .. import b     | ns/b.py: ns/sub/b.py:       |  |  | resolved module ns/b.py
+a namespace sibling at the root                            | app/main.py | from .. import util  | util.py:                    |  |  | resolved module util.py
+a namespace from-dot re-export: hop 0's module             | main.py     | from ns.m import b   | ns/m.py: ns/b.py:           |  |  | resolved module ns/b.py           | ns/m.py: from . import b
 an earlier binding that fails: hop 0's module (135)        | main.py     | from app import core | app/__init__.py: app/core.py:            |  |  | module-not-found app/__init__.py | app/__init__.py: from .gone import core; app/__init__.py: from . import core
-an earlier aliased from-dot import: hop 0's module (135)   | main.py     | from app import c    | app/__init__.py: app/core.py: app/c.py:  |  |  | module-binding app/__init__.py   | app/__init__.py: from . import core as c; app/__init__.py: from . import c
-a wildcard's import-bound module: hop 0's module (136)     | main.py     | from app import util   | app/__init__.py: app/core.py: util.py: |  |  | module-binding app/__init__.py   | app/__init__.py: from .core import *; app/core.py: import util
+an earlier aliased from-dot import: hop 0's module (135)   | main.py     | from app import c    | app/__init__.py: app/core.py: app/c.py:  |  |  | resolved module app/core.py   | app/__init__.py: from . import core as c; app/__init__.py: from . import c
+a wildcard's import-bound module: hop 0's module (136)     | main.py     | from app import util   | app/__init__.py: app/core.py: util.py: |  |  | resolved module util.py   | app/__init__.py: from .core import *; app/core.py: import util
 a wildcard's failing import: hop 0's module (136)          | main.py     | from app import Engine | app/__init__.py: app/core.py:          |  |  | module-not-found app/__init__.py | app/__init__.py: from .core import *; app/core.py: from .gone import Engine
-an earlier binding of another name: the submodule (r2, 135) | main.py   | from app import core | app/__init__.py: app/impl.py:other app/core.py: |  |  | module-binding app/core.py | app/__init__.py: from .impl import other; app/__init__.py: from . import core
-an earlier wildcard lacking N: the submodule (r2, 135)    | main.py     | from app import core | app/__init__.py: app/impl.py:other app/core.py: |  |  | module-binding app/core.py | app/__init__.py: from .impl import *; app/__init__.py: from . import core
-a namespace sibling: .py beats __init__.pyi (r2, 163b)    | ns/a.py     | from . import b      | ns/b.py: ns/b/__init__.pyi: |  |  | module-binding ns/b.py
+an earlier binding of another name: the submodule (r2, 135) | main.py   | from app import core | app/__init__.py: app/impl.py:other app/core.py: |  |  | resolved module app/core.py | app/__init__.py: from .impl import other; app/__init__.py: from . import core
+an earlier wildcard lacking N: the submodule (r2, 135)    | main.py     | from app import core | app/__init__.py: app/impl.py:other app/core.py: |  |  | resolved module app/core.py | app/__init__.py: from .impl import *; app/__init__.py: from . import core
+a namespace sibling: .py beats __init__.pyi (r2, 163b)    | ns/a.py     | from . import b      | ns/b.py: ns/b/__init__.pyi: |  |  | resolved module ns/b.py
 `);
 
 // Decision 278 Q3: a call or base answer names no module, whatever its reason.
+// Sprint 93a: a resolved module answer carries no module; a hop that finds no first part is
+// module-not-found carrying hop 0's module (decisions 148, 155).
+const MODULE_ANSWER_MODULE_ROWS = table(`
+a resolved module answer carries no module       | app/main.py | import shapes.square as sq | app/shapes/__init__.py: app/shapes/square.py: |  |  | resolved module app/shapes/square.py
+a hop to a first part with no file: hop 0's module | main.py   | from app import a          | app/__init__.py: a/b.py:                      |  |  | module-not-found app/__init__.py | app/__init__.py: import a.b
+a hop to the first part                          | main.py     | from app import a          | app/__init__.py: a/__init__.py: a/b.py:       |  |  | resolved module a/__init__.py    | app/__init__.py: import a.b
+`);
+
 const DOTTED_MODULE_ROWS = table(`
 a resolved dotted call                    | app/main.py | import util; call util.helper              | app/util.py:helper                                   |  |  | resolved -
 the module lacks the name                 | app/main.py | import util; call util.missing             | app/util.py:helper                                   |  |  | name-not-exported -
@@ -784,20 +831,28 @@ a base whose module lacks the name        | app/main.py | import shapes; base sh
 a re-export that fails at its next module | app/main.py | import app; call app.Engine                | app/__init__.py:                                     |  |  | module-not-found - | app/__init__.py: from .gone import Engine
 `);
 
+/** Decision 303: a resolved module answer reads `resolved module <file>` and carries no module. */
 const moduleOf = (r: Resolution): string =>
-  `${r.reason ?? r.status} ${Object.hasOwn(r, 'module') ? String(r.module) : '-'}`;
+  r.status === 'resolved' &&
+  r.target?.filePath !== undefined &&
+  r.target.fqn === moduleFqn(r.target.filePath) &&
+  !Object.hasOwn(r, 'module')
+    ? `resolved module ${r.target.filePath}`
+    : `${r.reason ?? r.status} ${Object.hasOwn(r, 'module') ? String(r.module) : '-'}`;
 
 describe('PythonPathResolver: the module an unresolved import found (decisions 148, 155)', () => {
-  it.each([...MODULE_ROWS, ...PART_R_MODULE_ROWS, ...DOTTED_MODULE_ROWS])(
-    '%s',
-    async (_what, file, specs, index, builtins, sourceRoots, answer, bindings, alls) => {
-      const resolver = new PythonPathResolver({ sourceRoots });
-      const definitions = lookup(index, builtins, bindings, alls);
-      await resolver.open({ rootPath: '/ws', definitions });
-      const { resolutions } = await resolver.resolve(wsPath(file), sites(file, specs));
-      expect(resolutions.map(moduleOf).at(-1)).toBe(answer);
-    },
-  );
+  it.each([
+    ...MODULE_ROWS,
+    ...PART_R_MODULE_ROWS,
+    ...DOTTED_MODULE_ROWS,
+    ...MODULE_ANSWER_MODULE_ROWS,
+  ])('%s', async (_what, file, specs, index, builtins, sourceRoots, answer, bindings, alls) => {
+    const resolver = new PythonPathResolver({ sourceRoots });
+    const definitions = lookup(index, builtins, bindings, alls);
+    await resolver.open({ rootPath: '/ws', definitions });
+    const { resolutions } = await resolver.resolve(wsPath(file), sites(file, specs));
+    expect(resolutions.map(moduleOf).at(-1)).toBe(answer);
+  });
 
   it('the table holds every row it was written with', () => {
     expect([MODULE_ROWS.length, PART_R_MODULE_ROWS.length, DOTTED_MODULE_ROWS.length]).toEqual([

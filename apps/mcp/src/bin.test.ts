@@ -1830,21 +1830,13 @@ describe('cpg-mcp: path_between reach mode, the dependency rule (sprint 90l fix 
       for (const never of [ids['sib'], ids['other'], ids['lone']])
         expect(idsOf(i1)).not.toContain(never);
       expect(labelsOf(i1).filter((l) => l === 'MODULE')).toHaveLength(2);
-      // n.py's import m writes no IMPORTS edge (a whole-module import is not answered as a symbol; lane A has a resolver unit queued): an unlinked
-      // whole-module site whose target is m.py, a reached file. Every call is linked.
+      // Sprint 93a (controller decision 303): n.py's import m writes its IMPORTS edge to m.py's own
+      // SYMBOL, so it is no longer an unattributed whole-module site; every call and import is
+      // linked, so the answer is complete (R3: reachComplete).
       expect(i1).toMatchObject({
-        complete: false,
-        verdict: 'a lower bound: the frontier counts what the search could not follow',
-        frontier: {
-          total: 1,
-          kinds: [
-            {
-              kind: 'unattributed-import',
-              count: 1,
-              sample: [expect.stringMatching(/^file:n\.py:IMPORT:.*#0$/)],
-            },
-          ],
-        },
+        complete: true,
+        verdict: 'every node these layers reach within max_depth',
+        frontier: { total: 0, kinds: [] },
       });
 
       const i2 = resultIn(

@@ -171,7 +171,8 @@ describe('verifyResolverContract (C-RESOLVE suite) on a scripted server', () => 
     const { resolutions } = await r.resolve(f.filePath, f.refs);
     expect(lines(resolutions)).toEqual([
       'resolved - util.py 0:4 1',
-      'unresolved no-definition - 0',
+      // import os, a whole-module site: python-path's to answer, never asked (decision 305 A)
+      'unresolved module-binding - 0',
       'unresolved no-definition - 0',
       'resolved - util.py 0:4 1',
       'unresolved no-definition - 0',
@@ -1127,5 +1128,70 @@ describe('fileChanged (no position cache until fileChanged carries content)', ()
     await r.close();
     await r.fileChanged(M, 'after close');
     expect(fake.notifications).toHaveLength(sent.length + 1);
+  });
+});
+
+// Sprint 93a (controller decisions 303, 305): a module is python-path's to answer. basedpyright asks
+// for the definition at the start of the dotted name, so `import pkg.m as x` landed on pkg's
+// __init__ (a wrong edge), and `from .keys import keys` where keys.py defines keys answered
+// ambiguous, the module first, stopping the chain before python-path's exact answer.
+const imp = (row: number, binding: NonNullable<RefSite['importBinding']>, aliased = false) => ({
+  ...site(row, 7, 'import'),
+  importBinding: binding,
+  ...(aliased ? { aliased: true as const } : {}),
+});
+
+describe('import sites that name a module (decision 305)', () => {
+  it('a whole-module site is unresolved module-binding and never asked; a from-import naming a module, by any location, is too', async () => {
+    // util.py 0:0 is util's MODULE point (its SYMBOL `util.py`/), util.py 0:4 helper's.
+    const fake = fakeLsp(
+      table({
+        '1:7': loc(UTIL, 0, 0),
+        '2:7': loc(UTIL, 0, 4),
+        '3:7': loc(UTIL, 0, 4),
+        '4:7': loc(UTIL, 0, 0),
+        '5:7': [loc(UTIL, 0, 4), loc(UTIL, 0, 0)],
+        '6:7': [loc(UTIL, 0, 0), loc(UTIL, 0, 4)],
+        '7:7': loc(UTIL, 0, 0),
+      }),
+    );
+    const r = await opened(fake);
+    const { resolutions } = await r.resolve(M, [
+      imp(1, { module: 'util', relativeDepth: 0, local: 'util' }),
+      imp(2, { module: 'pkg.m', relativeDepth: 0, local: 'x' }, true),
+      imp(3, { module: 'util', relativeDepth: 0, imported: 'helper', local: 'helper' }),
+      imp(4, { module: '', relativeDepth: 1, imported: 'util', local: 'util' }),
+      imp(5, { module: 'util', relativeDepth: 0, imported: 'helper', local: 'helper' }),
+      imp(6, { module: 'util', relativeDepth: 0, imported: 'util', local: 'util' }),
+      site(7, 7, 'call'),
+    ]);
+    expect(lines(resolutions)).toEqual([
+      'unresolved module-binding - 0',
+      'unresolved module-binding - 0',
+      'resolved - util.py 0:4 1',
+      'unresolved module-binding - 0',
+      'unresolved module-binding - 0',
+      'unresolved module-binding - 0',
+      // the rule is the import sites': a call keeps the server's answer
+      'resolved - util.py 0:0 1',
+    ]);
+    expect(resolutions.map((x) => x.resolvedBy)).toEqual(Array(7).fill('basedpyright'));
+    expect(resolutions.slice(0, 2).map((x) => x.target)).toEqual([undefined, undefined]);
+    // the whole-module sites (rows 1 and 2) were never asked
+    expect(
+      methods(fake)
+        .filter((m) => m.startsWith('textDocument/definition'))
+        .toSorted(),
+    ).toEqual(['3:7', '4:7', '5:7', '6:7', '7:7'].map((at) => `textDocument/definition ${at}`));
+  });
+
+  it('an unanswered whole-module site costs no budget: a 1 ms file budget still answers it module-binding', async () => {
+    const fake = fakeLsp(table({}));
+    const r = await opened(fake, { budget: budget(1, 1) });
+    const { resolutions, diagnostics } = await r.resolve(M, [
+      imp(1, { module: 'util', relativeDepth: 0, local: 'util' }),
+    ]);
+    expect(lines(resolutions)).toEqual(['unresolved module-binding - 0']);
+    expect(diagnostics.timedOutSites).toBe(0);
   });
 });

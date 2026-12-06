@@ -1055,3 +1055,60 @@ describe('createDefinitionLookup: symbolsNamed (decision 211)', () => {
     ]).toEqual([['`web/other.ts`/f().'], [afqn('f().')], []]);
   });
 });
+
+// Sprint 93a (controller decision 305 B): an importBinding of a whole-module site written with `as`
+// carries `aliased: true`, copied from the site (decision 278's mark), so python-path can tell at a
+// re-export hop that `import a.b` binds a and `import a.b as ab` binds a.b. No other binding has the key.
+const aliId = (rest: string) => `file:ali.py:${rest}`;
+
+describe('createDefinitionLookup: importBindings carry a whole-module site aliased (decision 305 B)', () => {
+  const ALI = wsPath('ali.py');
+  const ALI_MODULE = aliId('MODULE:$root');
+  const AB = { module: 'a.b', relativeDepth: 0, local: 'a' };
+  const AB_AS = { module: 'a.b', relativeDepth: 0, local: 'ab' };
+  const FROM_AS = { module: 'c', relativeDepth: 0, imported: 'd', local: 'e' };
+  const site = (n: number, binding: typeof AB | typeof FROM_AS, aliased: boolean) => ({
+    id: `${aliId(`IMPORT:$root:${String(n)}`)}#0`,
+    nodeId: aliId(`IMPORT:$root:${String(n)}`),
+    filePath: ALI,
+    kind: 'import' as const,
+    scope: '$root',
+    position: { row: n, column: 0 },
+    nameParts: [binding.local],
+    importBinding: binding,
+    ...(aliased ? { aliased: true as const } : {}),
+  });
+  const ali = extracted(ALI, {
+    nodes: [
+      node('MODULE', ALI_MODULE, ALI, [0, 0, 3, 0], { name: 'ali' }),
+      ...[0, 1, 2].map((n) =>
+        node('IMPORT', aliId(`IMPORT:$root:${String(n)}`), ALI, [n, 0, n, 20], {
+          source_text: '',
+          status: 'ready',
+        }),
+      ),
+    ],
+    symbols: ['`ali.py`/'],
+    edges: [
+      defines('MODULE', ALI_MODULE, '`ali.py`/'),
+      ...[0, 1, 2].map((n) =>
+        declares('MODULE', ALI_MODULE, 'IMPORT', aliId(`IMPORT:$root:${String(n)}`)),
+      ),
+    ],
+    refSites: [site(0, AB, false), site(1, AB_AS, true), site(2, FROM_AS, false)],
+  });
+  const set = seal(ali);
+
+  it('import a.b: no aliased key; import a.b as ab: aliased true; a from-import: no key', () => {
+    expect(createDefinitionLookup(set).importBindings(ALI)).toStrictEqual([
+      AB,
+      { ...AB_AS, aliased: true },
+      FROM_AS,
+    ]);
+  });
+
+  it("leaves the site's own importBinding as the extractor wrote it", () => {
+    createDefinitionLookup(set).importBindings(ALI);
+    expect(set.files.get(ALI)?.refSites[1]?.importBinding).toStrictEqual(AB_AS);
+  });
+});

@@ -1196,8 +1196,10 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
 });
 
 // U6d.1b (decisions 148, 155): a held unresolved import answer's module is part of the answer, so a
-// change of the module it found alone makes a dependent (it is the IMPORT's target_module).
-const WHOLE = { 'a.py': 'x = 1\n', 'b.py': 'import a\n' };
+// change of the module it found alone makes a dependent (it is the IMPORT's target_module). Since
+// sprint 93a (decision 303) `import a` resolves to a.py's own SYMBOL, so the unresolved answer with a
+// module is a name a.py does not bind (name-not-exported, module a.py).
+const WHOLE = { 'a.py': 'x = 1\n', 'b.py': 'from a import gone\n' };
 const MODULE_VARIANTS: readonly (readonly [string, (r: Resolution) => Resolution, boolean])[] = [
   ['an equal module (a fresh string)', (r) => ({ ...r, module: wp(['a', 'py'].join('.')) }), false],
   ['another module', (r) => ({ ...r, module: wp('b.py') }), true],
@@ -1211,13 +1213,13 @@ describe('runResolvePass: the module of a held answer (U6d.1b, decision 155)', (
     const heldB = first.batches.get(wp('b.py'));
     const bImport = byPath(files, 'b.py').refSites.find((site) => site.kind === 'import');
     if (heldB === undefined || bImport === undefined) throw new Error('no b.py batch or import');
-    // The precondition: `import a` answers module-binding and names a.py.
+    // The precondition: `from a import gone` answers name-not-exported and names a.py.
     expect(heldB.resolutions.find((r) => r.refId === bImport.id)).toStrictEqual({
       refId: bImport.id,
       status: 'unresolved',
       resolvedBy: 'python-path',
       confidence: 0,
-      reason: 'module-binding',
+      reason: 'name-not-exported',
       module: 'a.py',
     });
     const variant: ResolveBatch = {
@@ -1235,8 +1237,9 @@ describe('runResolvePass: the module of a held answer (U6d.1b, decision 155)', (
 });
 
 // U6d.1b (decisions 148, 155): x.py's first import binds `gone` (y.py has no such name:
-// name-not-exported, module y.py) and `f` (resolved: an IMPORTS edge); `import y` is module-binding to
-// y.py; `nope()` binds nothing (no-definition, and no I11 edge); `f()` resolves through the $root
+// name-not-exported, module y.py) and `f` (resolved: an IMPORTS edge); `import y` resolves to y.py's
+// own SYMBOL since sprint 93a (decision 303): an IMPORTS edge, so it carries target_symbol alone;
+// `nope()` binds nothing (no-definition, and no I11 edge); `f()` resolves through the $root
 // import (a CALLS edge).
 const CARRIER = {
   'x.py': 'from y import gone, f\nimport y\nnope()\nf()\n',
@@ -1250,12 +1253,7 @@ const X_CARRIED: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
     // Sprint 89c (decision 273): gone wrote no edge; f wrote the IMPORTS edge to y.py's f.
     target_symbol: ['', '`y.py`/f().'],
   },
-  'file:x.py:IMPORT:$root:1': {
-    resolution_status: ['unresolved'],
-    resolution_reason: ['module-binding'],
-    target_module: ['y.py'],
-    target_symbol: [''],
-  },
+  'file:x.py:IMPORT:$root:1': { target_symbol: ['`y.py`/'] },
   'file:x.py:CALL:$root:0': { resolution_status: 'unresolved', resolution_reason: 'no-definition' },
 };
 
@@ -1279,6 +1277,7 @@ describe('runResolvePass: the resolution carrier on the nodes (U6d.1b, decisions
     expect(lines(fileOf(outcome, 'x.py').resolved)).toEqual([
       'CALLS file:x.py:CALL:$root:1 -> `y.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
       'IMPORTS file:x.py:IMPORT:$root:0 -> `y.py`/f(). {"status":"resolved"}',
+      'IMPORTS file:x.py:IMPORT:$root:1 -> `y.py`/ {"status":"resolved"}',
     ]);
   });
 
@@ -1286,7 +1285,11 @@ describe('runResolvePass: the resolution carrier on the nodes (U6d.1b, decisions
     const files = await extract(CARRIER);
     const x = fileOf(resolved(await pass(files, {})), 'x.py').file;
     const carried = x.nodes.filter((n) => 'resolution_status' in n.properties);
-    expect(carried.map((n) => n.id).toSorted()).toEqual(Object.keys(X_CARRIED).toSorted());
+    expect(carried.map((n) => n.id).toSorted()).toEqual(
+      Object.keys(X_CARRIED)
+        .filter((id) => X_CARRIED[id]?.['resolution_status'] !== undefined)
+        .toSorted(),
+    );
     const rows = carried.map((n) => ({
       labels: ['CPG', n.label],
       properties: {

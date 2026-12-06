@@ -32,6 +32,7 @@ import type {
   DefinitionLookup,
   DefinitionSite,
   ImportBindingRef,
+  LookupImportBinding,
   RefKind,
   RefSite,
   ResolveDiagnostics,
@@ -87,9 +88,12 @@ describe('WorkspacePath on every resolve and watch path (SEAM-3)', () => {
     expectTypeOf<
       Parameters<DefinitionLookup['importBindings']>[0]
     >().toEqualTypeOf<WorkspacePath>();
+    // Sprint 93a (decision 305 B): the bindings it hands on may carry the site's `aliased`.
     expectTypeOf<ReturnType<DefinitionLookup['importBindings']>>().toEqualTypeOf<
-      readonly ImportBindingRef[]
+      readonly LookupImportBinding[]
     >();
+    expectTypeOf<LookupImportBinding['aliased']>().toEqualTypeOf<true | undefined>();
+    expectTypeOf<LookupImportBinding>().toExtend<ImportBindingRef>();
     // Decision 134's read: a WorkspacePath in; the names, null (not a literal) or undefined (none).
     expectTypeOf<Parameters<DefinitionLookup['dunderAll']>[0]>().toEqualTypeOf<WorkspacePath>();
     expectTypeOf<ReturnType<DefinitionLookup['dunderAll']>>().toEqualTypeOf<

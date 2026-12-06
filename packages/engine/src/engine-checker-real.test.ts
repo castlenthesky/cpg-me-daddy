@@ -7,9 +7,9 @@
 // site backend-unavailable, resolution-health fails). Skipped, the reason in the title, only when the
 // binary is absent. Nothing is captured from running cpg.
 import { cpSync, existsSync, readdirSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { ProcessHost, ResolveBatch, Resolver, SubprocessHandle } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -227,6 +227,44 @@ describe.skipIf(!existsSync(BIN))(
         });
         // Round two (review B8): the pass closes its checker, so no server outlives the index.
         await until(() => host.exited() === host.spawned.length, 'every server to exit');
+      },
+    );
+
+    // Sprint 93a (controller decisions 303 (a), 305 A): with the checker first, a whole-module import
+    // still lands on the module the statement names, its own SYMBOL, never on the package
+    // __init__ basedpyright points at for `import pkg.m as x`; and the `from .X import X` shape
+    // (a module named as the name it defines) lands on the definition.
+    it(
+      'decision 305: whole-module imports land on the named module; from .clip import clip on the function',
+      { timeout: 120_000 },
+      async () => {
+        const root = await scratch();
+        const files: Readonly<Record<string, string>> = {
+          'pkg/__init__.py': 'def init_f():\n    pass\n',
+          'pkg/m.py': 'def caller():\n    pass\n',
+          'motion/__init__.py': 'from .clip import clip\n',
+          'motion/clip.py': 'def clip():\n    pass\n',
+          'main.py': 'import pkg.m\nimport pkg.m as x\n',
+        };
+        for (const [path, text] of Object.entries(files)) {
+          // oxlint-disable-next-line no-await-in-loop -- one file after the other
+          await mkdir(dirname(join(root, path)), { recursive: true });
+          // oxlint-disable-next-line no-await-in-loop -- one file after the other
+          await writeFile(join(root, path), text);
+        }
+        const host = recordingHost();
+        const { engine, memory } = await indexed(root, realDeps(host));
+        expect(host.spawned.length).toBeGreaterThan(0);
+        expect(await resolutionLines(memory)).toEqual(
+          [
+            'IMPORTS file:main.py:IMPORT:$root:0 -> `pkg/m.py`/ status=resolved',
+            'IMPORTS file:main.py:IMPORT:$root:1 -> `pkg/m.py`/ status=resolved',
+            'IMPORTS file:motion/__init__.py:IMPORT:$root:0 -> `motion/clip.py`/clip(). status=resolved',
+          ].toSorted(),
+        );
+        const row = await health(engine, root);
+        expect(row.state).toBe('pass');
+        expect(row.detail?.endsWith('; checker basedpyright on')).toBe(true);
       },
     );
 
