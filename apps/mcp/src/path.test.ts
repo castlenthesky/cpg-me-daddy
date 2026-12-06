@@ -1729,7 +1729,9 @@ describe('path_between reach mode (sprint 90l): completeness and the frontier', 
       total: PATH_MAX_VISITED - 1,
       searched: { visited: PATH_MAX_VISITED, cut: 'budget' },
     });
-  });
+    // 250,000 nodes: under a second locally, 3 to 7 s on CI under coverage (sprint 92a), past the
+    // 5 s default.
+  }, 60_000);
 });
 
 describe('R1, decision 293: depth-limit only for a step to a node not visited (both modes)', () => {
