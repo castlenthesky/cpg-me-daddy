@@ -367,6 +367,163 @@ for (const file of files) {
   }
 }
 
+// Rule 12: project references and package.json dependencies cover every @cpg use.
+// Not `specifiers`: that collector is shared with rules 3 and 9, which must not see require.resolve.
+const isRequireCallee = (expr) =>
+  expr.kind === ts.SyntaxKind.ImportKeyword ||
+  (ts.isIdentifier(expr) && expr.text === 'require') ||
+  (ts.isPropertyAccessExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    expr.expression.text === 'require' &&
+    expr.name.text === 'resolve');
+
+function cpgUses(file, source) {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  const uses = [];
+
+  function record(node, lit, typeOnly) {
+    if (!lit || !ts.isStringLiteralLike(lit)) return;
+    const m = /^@cpg\/([^/]+)(?:\/|$)/.exec(lit.text);
+    if (!m) return;
+    uses.push({
+      name: `@cpg/${m[1]}`,
+      line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+      typeOnly,
+    });
+  }
+
+  function visit(node) {
+    if (ts.isImportDeclaration(node)) {
+      record(node, node.moduleSpecifier, node.importClause?.isTypeOnly === true);
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
+      record(node, node.moduleSpecifier, node.isTypeOnly);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference)
+    ) {
+      record(node, node.moduleReference.expression, false);
+    } else if (ts.isCallExpression(node) && isRequireCallee(node.expression)) {
+      record(node, node.arguments[0], false);
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      record(node, node.argument.literal, true);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+  return uses;
+}
+
+const byPathThenLine = (a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : a.line - b.line);
+
+function checkProjectReferences() {
+  const projects = [];
+  const workspace = new Map();
+  for (const tier of ['packages', 'apps']) {
+    const tierDir = join(ROOT, tier);
+    if (!existsSync(tierDir)) continue;
+    for (const entry of readdirSync(tierDir)) {
+      const dir = join(tierDir, entry);
+      const tsconfigPath = join(dir, 'tsconfig.json');
+      const pkgPath = join(dir, 'package.json');
+      if (!existsSync(tsconfigPath) || !existsSync(pkgPath)) continue;
+      let pkg;
+      try {
+        pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      } catch {
+        continue;
+      }
+      if (typeof pkg.name === 'string') workspace.set(pkg.name, dir);
+      projects.push({ dir, tsconfigPath, pkgPath, pkg });
+    }
+  }
+
+  for (const { dir, tsconfigPath, pkgPath, pkg } of projects) {
+    const text = readFileSync(tsconfigPath, 'utf8');
+    const { config } = ts.readConfigFile(tsconfigPath, (f) => ts.sys.readFile(f));
+    if (!config) continue;
+    const parsed = ts.parseJsonConfigFileContent(config, ts.sys, dir, undefined, tsconfigPath);
+
+    const uses = [];
+    for (const file of parsed.fileNames) {
+      if (!/\.(ts|tsx|mts|cts|js|mjs|cjs)$/.test(file)) continue;
+      const rel = relative(ROOT, file).split('\\').join('/');
+      for (const use of cpgUses(file, readFileSync(file, 'utf8'))) {
+        const target = workspace.get(use.name);
+        if (target === undefined || target === dir) continue;
+        uses.push({ ...use, rel, file, target });
+      }
+    }
+    uses.sort(byPathThenLine);
+
+    const refs = [];
+    for (const ref of Array.isArray(config.references) ? config.references : []) {
+      if (typeof ref?.path !== 'string') continue;
+      let target = resolve(dir, ref.path);
+      if (ref.path.endsWith('.json')) target = resolve(target, '..');
+      const at = text.indexOf(JSON.stringify(ref.path));
+      const line = at === -1 ? 1 : text.slice(0, at).split('\n').length;
+      refs.push({ raw: ref.path, target, line });
+    }
+
+    const usedDirs = new Set(uses.map((u) => u.target));
+    const reported = new Set();
+    for (const use of uses) {
+      if (reported.has(use.name)) continue;
+      reported.add(use.name);
+      if (!refs.some((r) => r.target === use.target)) {
+        const to = relative(dir, use.target).split('\\').join('/');
+        flag(
+          use.file,
+          use.line,
+          'tsconfig-reference',
+          `imports ${use.name}, but ${relative(ROOT, tsconfigPath).split('\\').join('/')} does not reference ${to}`,
+        );
+      }
+    }
+
+    const names = new Set(workspace.keys());
+    for (const ref of refs) {
+      const name = [...names].find((n) => workspace.get(n) === ref.target);
+      if (name === undefined || ref.target === dir || usedDirs.has(ref.target)) continue;
+      flag(
+        tsconfigPath,
+        ref.line,
+        'tsconfig-stale-reference',
+        `references ${ref.raw}, but no source of ${relative(ROOT, dir).split('\\').join('/')} uses ${name}`,
+      );
+    }
+
+    const pkgRel = relative(ROOT, pkgPath).split('\\').join('/');
+    const deps = pkg.dependencies ?? {};
+    const devDeps = pkg.devDependencies ?? {};
+    for (const name of new Set(uses.map((u) => u.name))) {
+      const mine = uses.filter((u) => u.name === name);
+      if (name in deps) continue;
+      if (!(name in devDeps)) {
+        flag(
+          mine[0].file,
+          mine[0].line,
+          'package-dependency',
+          `uses ${name}, but ${pkgRel} does not list it`,
+        );
+        continue;
+      }
+      const load = mine.find((u) => !u.typeOnly);
+      if (load) {
+        flag(
+          load.file,
+          load.line,
+          'package-dependency',
+          `loads ${name} at runtime, but ${pkgRel} lists it only in devDependencies`,
+        );
+      }
+    }
+  }
+}
+
+checkProjectReferences();
+
 // Built output is skipped above, which is how a stale dist/__probe_types.js
 // carrying a real `require("vscode")` sat in packages/model undetected: tsc -b
 // never deletes outputs whose source is gone. Scanning dist for the import
