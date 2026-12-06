@@ -280,6 +280,7 @@ export class PythonPathResolver implements Resolver {
 
     const importAnswers = new Map<number, Resolution>();
     const bindingsByScope = new Map<string, Map<string, Resolution['target']>>();
+    const rootStatus = new Map<string, string>();
     refs.forEach((ref, i) => {
       if (ref.kind !== 'import') return;
       const answer = this.resolveImport(filePath, ref, definitions);
@@ -295,6 +296,7 @@ export class PythonPathResolver implements Resolver {
         // A fallback site binds nothing when its scope already binds its local (decision 166).
         if (ref.importFallback !== true || !scopeBindings.has(binding.local)) {
           scopeBindings.set(binding.local, bound);
+          if (ref.scope === MODULE_SCOPE) rootStatus.set(binding.local, answer.status);
         }
       }
     });
@@ -310,7 +312,13 @@ export class PythonPathResolver implements Resolver {
         return this.resolveDotted(filePath, ref, refs, definitions);
       }
       if (ref.kind === 'call' || ref.kind === 'base') {
-        return this.resolveCall(filePath, ref, definitions, bindingsByScope);
+        return this.resolveCall(
+          filePath,
+          ref,
+          definitions,
+          bindingsByScope,
+          (n) => rootStatus.get(n) === 'resolved',
+        );
       }
       return unresolved(ref, this.id, 'receiver-unknown');
     });
@@ -551,7 +559,13 @@ export class PythonPathResolver implements Resolver {
       r.importBinding?.imported === undefined &&
       r.aliased !== true &&
       r.importBinding?.module.split('.')[0] === head;
-    if (found.length > 1 && !found.every(wholeModule)) return unknown;
+    if (
+      found.length > 1 &&
+      !found.every(wholeModule) &&
+      !this.sameModuleFile(filePath, found, head, definitions)
+    ) {
+      return unknown;
+    }
 
     // (3) the module H denotes.
     const binding = first.importBinding;
@@ -590,6 +604,28 @@ export class PythonPathResolver implements Resolver {
     }
     const { module: _module, ...bare } = answer;
     return answer.status === 'resolved' ? { ...bare, confidence: 0.8 } : bare;
+  }
+
+  /** True when every site denotes one and the same module file (decision 278 step 2). */
+  private sameModuleFile(
+    filePath: WorkspacePath,
+    sites: readonly RefSite[],
+    head: string,
+    definitions: DefinitionLookup,
+  ): boolean {
+    const files = sites.map((r): WorkspacePath | undefined => {
+      const b = r.importBinding;
+      if (b === undefined) return undefined;
+      if (b.imported === undefined) {
+        const dotted = r.aliased === true ? b.module : head;
+        return this.findModule(filePath, dotted, b.relativeDepth, definitions);
+      }
+      const own = this.resolveBinding(filePath, r, b, definitions, 0);
+      return own.status === 'resolved' && isModuleTarget(own.target)
+        ? own.target?.filePath
+        : undefined;
+    });
+    return files[0] !== undefined && files.every((f) => f === files[0]);
   }
 
   /** The module files this file's imports of the scope and of $root load (decision 278 step 4). */
@@ -646,6 +682,7 @@ export class PythonPathResolver implements Resolver {
     ref: RefSite,
     definitions: DefinitionLookup,
     bindingsByScope: ReadonlyMap<string, ReadonlyMap<string, Resolution['target']>>,
+    rootResolved: (name: string) => boolean,
   ): Resolution {
     if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
     const name = ref.nameParts[0];
@@ -679,7 +716,21 @@ export class PythonPathResolver implements Resolver {
     }
 
     const moduleBound = answerFrom(bindingsByScope.get(MODULE_SCOPE));
-    if (moduleBound !== undefined) return moduleBound;
+    if (moduleBound !== undefined) {
+      if (ref.kind === 'call' && moduleBound.status !== 'resolved' && !rootResolved(name)) {
+        const fqn = definitions.fallbackNamed?.(filePath, name);
+        if (fqn !== undefined) {
+          return {
+            refId: ref.id,
+            status: 'ambiguous',
+            target: { fqn, filePath },
+            resolvedBy: this.id,
+            confidence: 0.5,
+          };
+        }
+      }
+      return moduleBound;
+    }
 
     if (name.length > 0 && !name.includes('\u0000')) {
       const builtinFqn = makeSymbolFqn({

@@ -134,7 +134,8 @@ export interface ResolvedFile {
    *   Every other extractor edge stays as it is: an I11 edge of a CALL the resolver left unresolved
    *   or declined, or whose answer gave no edge (droppedNoSymbol), and of a CALL whose resolver edge
    *   says `'ambiguous'` and names another target (decision 139 names resolved and external only;
-   *   python-path never answers ambiguous).
+   *   python-path's one ambiguous answer, a call of an import fallback, decision 315, names the
+   *   I11 edge's own target, so the same-pair rule replaces that edge).
    * - `symbols` followed by one copy of the definer's SymbolElement for each `to.key` of `resolved`
    *   that `symbols` does not hold: the SymbolElement of that fqn in the first file of the sealed set
    *   (set order) whose `symbols` hold it, once per fqn, in `resolved` order. So the target of every
