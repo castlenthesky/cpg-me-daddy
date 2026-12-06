@@ -190,14 +190,15 @@ describe('PythonPathResolver on a parsed package workspace', () => {
       [
         'app/__init__.py import Engine: resolved - `app/core.py`/Engine# 0.6',
         'app/core.py call Engine: resolved - `app/core.py`/Engine# 0.9',
-        'app/cli.py import core: unresolved module-binding - 0',
+        // Sprint 93a (decision 303): a module found is resolved to its own SYMBOL.
+        'app/cli.py import core: resolved - `app/core.py`/ 0.6',
         'app/cli.py import build: resolved - `app/core.py`/build(). 0.6',
         'app/cli.py import missing: unresolved name-not-exported - 0',
         'app/cli.py import Engine: resolved - `app/core.py`/Engine# 0.6',
         'app/cli.py import VERSION: resolved - `app/__init__.py`/VERSION. 0.6',
         'app/cli.py import top: unresolved module-not-found - 0',
         'app/cli.py import os: unresolved module-not-found - 0',
-        'app/cli.py import app.core: unresolved module-binding - 0',
+        'app/cli.py import app.core: resolved - `app/core.py`/ 0.6',
         'app/cli.py import *: unresolved wildcard - 0',
         'app/cli.py call build: resolved - `app/core.py`/build(). 0.8',
         'app/cli.py call print: external builtin site:python-stdlib`print(). 1',
@@ -225,6 +226,9 @@ describe('PythonPathResolver on a parsed package workspace', () => {
         'CALLS file:app/core.py:CALL:build:0 -> `app/core.py`/Engine# status=resolved',
         'CALLS file:app/use_src.py:CALL:$root:0 -> `src/helpers.py`/assist(). status=resolved',
         'IMPORTS file:app/__init__.py:IMPORT:$root:0 -> `app/core.py`/Engine# status=resolved',
+        // Sprint 93a (decision 303): `from . import core` and `import app.core as ac` name app/core.py.
+        'IMPORTS file:app/cli.py:IMPORT:$root:0 -> `app/core.py`/ status=resolved',
+        'IMPORTS file:app/cli.py:IMPORT:$root:5 -> `app/core.py`/ status=resolved',
         'IMPORTS file:app/cli.py:IMPORT:$root:1 -> `app/core.py`/build(). status=resolved',
         'IMPORTS file:app/cli.py:IMPORT:$root:2 -> `app/__init__.py`/VERSION. status=resolved',
         'IMPORTS file:app/cli.py:IMPORT:$root:2 -> `app/core.py`/Engine# status=resolved',
@@ -617,13 +621,14 @@ describe('absolute imports, namespace packages, own submodules and wildcard impo
     );
     expect(got.toSorted()).toEqual(
       [
-        `${imp('importlib/_abc.py', 0)} import abc: unresolved module-binding - 0 abc.py`,
-        `${imp('asyncio/events.py', 0)} import subprocess: unresolved module-binding - 0 subprocess.py`,
+        // Sprint 93a (decision 303): each module found is resolved to its own SYMBOL, no module carried.
+        `${imp('importlib/_abc.py', 0)} import abc: resolved - \`abc.py\`/ 0.6 -`,
+        `${imp('asyncio/events.py', 0)} import subprocess: resolved - \`subprocess.py\`/ 0.6 -`,
         `${imp('asyncio/events.py', 1)} import run: resolved - \`subprocess.py\`/run(). 0.6 -`,
-        `${imp('asyncio/subprocess.py', 0)} import events: unresolved module-binding - 0 asyncio/events.py`,
+        `${imp('asyncio/subprocess.py', 0)} import events: resolved - \`asyncio/events.py\`/ 0.6 -`,
         `${imp('tools/run.py', 0)} import go: resolved - \`tools/helper.py\`/go(). 0.6 -`,
-        `${imp('ns/a.py', 0)} import b: unresolved module-binding - 0 ns/b.py`,
-        `${imp('ns/sub/c.py', 0)} import b: unresolved module-binding - 0 ns/b.py`,
+        `${imp('ns/a.py', 0)} import b: resolved - \`ns/b.py\`/ 0.6 -`,
+        `${imp('ns/sub/c.py', 0)} import b: resolved - \`ns/b.py\`/ 0.6 -`,
         `${imp('pkg/__init__.py', 0)} import core: resolved - \`pkg/impl.py\`/core(). 0.6 -`,
         `${imp('pkg/__init__.py', 1)} import core: resolved - \`pkg/impl.py\`/core(). 0.6 -`,
         `${imp('wild/__init__.py', 0)} import *: unresolved wildcard - 0 -`,
@@ -640,6 +645,12 @@ describe('absolute imports, namespace packages, own submodules and wildcard impo
     expect(applied).toEqual(
       [
         `IMPORTS ${imp('asyncio/events.py', 1)} -> \`subprocess.py\`/run(). status=resolved`,
+        // Sprint 93a (decision 303): the five module answers write their edges.
+        `IMPORTS ${imp('asyncio/events.py', 0)} -> \`subprocess.py\`/ status=resolved`,
+        `IMPORTS ${imp('asyncio/subprocess.py', 0)} -> \`asyncio/events.py\`/ status=resolved`,
+        `IMPORTS ${imp('importlib/_abc.py', 0)} -> \`abc.py\`/ status=resolved`,
+        `IMPORTS ${imp('ns/a.py', 0)} -> \`ns/b.py\`/ status=resolved`,
+        `IMPORTS ${imp('ns/sub/c.py', 0)} -> \`ns/b.py\`/ status=resolved`,
         `IMPORTS ${imp('tools/run.py', 0)} -> \`tools/helper.py\`/go(). status=resolved`,
         `IMPORTS ${imp('pkg/__init__.py', 0)} -> \`pkg/impl.py\`/core(). status=resolved`,
         `IMPORTS ${imp('pkg/__init__.py', 1)} -> \`pkg/impl.py\`/core(). status=resolved`,
@@ -662,11 +673,7 @@ describe('absolute imports, namespace packages, own submodules and wildcard impo
       );
     expect(carrier.toSorted()).toEqual(
       [
-        `${imp('importlib/_abc.py', 0)} ["unresolved"] ["module-binding"] ["abc.py"]`,
-        `${imp('asyncio/events.py', 0)} ["unresolved"] ["module-binding"] ["subprocess.py"]`,
-        `${imp('asyncio/subprocess.py', 0)} ["unresolved"] ["module-binding"] ["asyncio/events.py"]`,
-        `${imp('ns/a.py', 0)} ["unresolved"] ["module-binding"] ["ns/b.py"]`,
-        `${imp('ns/sub/c.py', 0)} ["unresolved"] ["module-binding"] ["ns/b.py"]`,
+        // Sprint 93a (decision 303): the module answers write edges, so only the wildcard is carried.
         `${imp('wild/__init__.py', 0)} ["unresolved"] ["wildcard"] [""]`,
       ].toSorted(),
     );
@@ -678,13 +685,13 @@ describe('absolute imports, namespace packages, own submodules and wildcard impo
         .toSorted(),
     ).toEqual(
       [
-        `${imp('importlib/_abc.py', 0)} [""]`,
-        `${imp('asyncio/events.py', 0)} [""]`,
+        `${imp('importlib/_abc.py', 0)} ["\`abc.py\`/"]`,
+        `${imp('asyncio/events.py', 0)} ["\`subprocess.py\`/"]`,
         `${imp('asyncio/events.py', 1)} ["\`subprocess.py\`/run()."]`,
-        `${imp('asyncio/subprocess.py', 0)} [""]`,
+        `${imp('asyncio/subprocess.py', 0)} ["\`asyncio/events.py\`/"]`,
         `${imp('tools/run.py', 0)} ["\`tools/helper.py\`/go()."]`,
-        `${imp('ns/a.py', 0)} [""]`,
-        `${imp('ns/sub/c.py', 0)} [""]`,
+        `${imp('ns/a.py', 0)} ["\`ns/b.py\`/"]`,
+        `${imp('ns/sub/c.py', 0)} ["\`ns/b.py\`/"]`,
         `${imp('pkg/__init__.py', 0)} ["\`pkg/impl.py\`/core()."]`,
         `${imp('pkg/__init__.py', 1)} ["\`pkg/impl.py\`/core()."]`,
         `${imp('wild/__init__.py', 0)} [""]`,

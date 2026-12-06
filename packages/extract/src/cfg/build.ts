@@ -148,8 +148,9 @@ const startOf = (node: CfgNode): number => ('header' in node ? node.header.node.
  *   keeping its own kind (reading 3.1), goes to the outer `raise` targets for the way exception,
  *   `ret` for return, `brk` for break, `cont` for continue, and is the try's out for the way normal.
  * - MATCH: the first CASE takes `(MATCH, next)`, each later one the previous `(CASE, false)` unless
- *   that case is irrefutable. Each case body takes `(CASE, true)`. Out: every case body's out, plus
- *   the last case's `(CASE, false)` unless it is irrefutable.
+ *   that case is irrefutable. Each case body takes `(CASE, true)` unless its `truth === false` (a guard
+ *   the compiler folds false, L5d). Out: every case body's out, plus the last case's `(CASE, false)`
+ *   unless it is irrefutable.
  *
  * U11.5 (TypeScript; controller decisions 312 and 314). Python's hook gives none of what follows (no
  * `label`, `forKind`, `backJumpRaises`, `init`, `update` or for `truth`, no `do`, `switch`, `labeled` or
@@ -557,7 +558,7 @@ function construct(
     let incoming: readonly Pair[] = [pair(index, 'next')];
     for (const [i, item] of shape.cases.entries()) {
       const caseAt = spawn(ctrl('CASE', item.header), incoming, ctx.exc);
-      outs.push(...buildList(item.body, [pair(caseAt, 'true')], ctx));
+      outs.push(...buildList(item.body, item.truth === false ? [] : [pair(caseAt, 'true')], ctx));
       const last = i === shape.cases.length - 1;
       const falseEdge = item.irrefutable ? [] : [pair(caseAt, 'false')];
       if (last) outs.push(...falseEdge);

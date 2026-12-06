@@ -20,6 +20,7 @@ import type {
   ResolverWorkspace,
 } from './contract';
 import { LanguageServer } from './lsp/server';
+import { isModuleTarget } from './python-path';
 import { unresolved } from './resolution';
 
 /** M-RESOLVE-warmup: 12 requests in flight (sequential never finishes; unbounded floods the server). */
@@ -210,6 +211,14 @@ export class BasedpyrightResolver implements Resolver {
         const i = next++;
         const ref = refs[i];
         if (!ref) return;
+        if (
+          ref.kind === 'import' &&
+          ref.importBinding !== undefined &&
+          ref.importBinding.imported === undefined
+        ) {
+          results[i] = unresolved(ref, this.id, 'module-binding');
+          continue;
+        }
         const ms = Math.min(budget.perSiteMs, deadline - Date.now());
         const answer =
           ms <= 0
@@ -330,8 +339,14 @@ export async function placeAnswer(
   if (!first) return miss();
   const firstFqn = ctx.symbolAt(first.filePath, first.position.row, first.position.column);
   if (firstFqn === undefined) return miss();
+  let anyModule = isModuleTarget({ fqn: firstFqn, filePath: first.filePath });
   for (const { filePath, position } of rest) {
-    if (ctx.symbolAt(filePath, position.row, position.column) === undefined) return miss();
+    const fqn = ctx.symbolAt(filePath, position.row, position.column);
+    if (fqn === undefined) return miss();
+    if (isModuleTarget({ fqn, filePath })) anyModule = true;
+  }
+  if (anyModule) {
+    return site.kind === 'import' ? unresolved(site, ctx.resolvedBy, 'module-binding') : miss();
   }
   return {
     refId: site.id,

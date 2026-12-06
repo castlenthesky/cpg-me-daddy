@@ -206,6 +206,13 @@ function normalCuts(
  * at its `raise` steps from its flow's `onward` position on: an `__exit__` suppresses only what raises
  * after the first item's `__enter__` (its `as` store, a later item). Its other `exception` edges, and
  * a way-on edge that is also an `exc` edge (not in `onward`), carry every cut as before.
+ * Unreachable code (L5c, decision 302): a copy the METHOD does not reach (no path of `expanded.edges`
+ * from the METHOD's copy leads to it) never runs, so it neither defines nor reads:
+ * - each of its out edges carries nothing, whatever its kind;
+ * - it has no reads (a FOR's IN would otherwise hold its own entry's definitions).
+ * Reachability is buildMethodCfg's (L5b measured it against CPython 3.12's dis on two corpora; a
+ * condition CPython folds but buildMethodCfg does not read as a literal, `while not True:`, stays
+ * reachable here, a residual of the CFG).
  * The least fixpoint of these equations.
  *
  * Reads, for each expanded node (copies give their original's reads), over `entry` with ENTRY (a FOR
@@ -222,7 +229,10 @@ function normalCuts(
  * argument x of a deferred call (each once): when x has exactly ONE definition in the METHOD (the
  * `def` events of every node's `entry` and `steps`, plus x as a parameter in `locals`, counted
  * together), no node has a `kill` of x, and x is no CATCH's `handlerName`, one reaching definition
- * from that definition to reader `deferred` (any later read sees that definition or nothing).
+ * from that definition to reader `deferred` (any later read sees that definition or nothing), unless
+ * that definition is in a node no copy the METHOD reaches is a copy of (L5c: it never runs, so the
+ * call sees no definition), or the deferred call is written in such a node (L5c: its lambda or
+ * generator is never made). Such a definition, and a `kill` in such a node, still count as before.
  *
  * Result: each (from, to, variable) once, calls told apart by their start and end. Order: by reader
  * (`node` readers by index, then `call` readers by index, then the call's start, then its end, then
@@ -318,6 +328,7 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
   ): Set<string> => {
     const orig = origin(edge.from);
     const result = new Set<string>();
+    if (!reached.has(edge.from)) return result;
     const add = (facts: Set<string>): void => {
       for (const fact of facts) result.add(fact);
     };
@@ -446,7 +457,7 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
   };
   for (let x = 0; x < count; x += 1) {
     const orig = origin(x);
-    if (orig < 2) continue;
+    if (orig < 2 || !reached.has(x)) continue;
     const { entry, steps } = flowOf(orig);
     if (typeOf(orig) === 'FOR') readPart(orig, entry, entrySets[x] ?? new Set<string>());
     readPart(orig, steps, inSets[x] ?? new Set<string>());
@@ -455,27 +466,36 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
   // Deferred calls (Option B).
   const defCount = new Map<string, number>();
   const defSite = new Map<string, string>();
+  // The original index of a name's last definition node; -1 for a parameter.
+  const defOrig = new Map<string, number>();
+  const reachedOrig = new Set<number>();
+  for (const x of reached) reachedOrig.add(origin(x));
   const killed = new Set<string>();
   for (const name of input.params) {
     if (!locals.has(name)) continue;
     defCount.set(name, (defCount.get(name) ?? 0) + 1);
     defSite.set(name, paramKey(name));
+    defOrig.set(name, -1);
   }
   flows.forEach((nodeFlow, orig) => {
     for (const event of [...nodeFlow.entry, ...nodeFlow.steps]) {
       if (event.kind === 'def') {
         defCount.set(event.name, (defCount.get(event.name) ?? 0) + 1);
         defSite.set(event.name, nodeKey(orig, event.name));
+        defOrig.set(event.name, orig);
       } else if (event.kind === 'kill') {
         killed.add(event.name);
       }
     }
   });
-  for (const nodeFlow of flows) {
+  for (const [nodeOrig, nodeFlow] of flows.entries()) {
+    if (!reachedOrig.has(nodeOrig)) continue;
     for (const deferred of nodeFlow.deferred) {
       for (const name of new Set(deferred.args)) {
         const site = defSite.get(name);
         if (site === undefined || defCount.get(name) !== 1) continue;
+        const defAt = defOrig.get(name) ?? -1;
+        if (defAt >= 0 && !reachedOrig.has(defAt)) continue;
         if (killed.has(name) || handlerNames.has(name)) continue;
         record(site, { kind: 'deferred', call: deferred.call }, name, [
           2,

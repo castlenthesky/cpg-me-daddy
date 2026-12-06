@@ -1830,21 +1830,13 @@ describe('cpg-mcp: path_between reach mode, the dependency rule (sprint 90l fix 
       for (const never of [ids['sib'], ids['other'], ids['lone']])
         expect(idsOf(i1)).not.toContain(never);
       expect(labelsOf(i1).filter((l) => l === 'MODULE')).toHaveLength(2);
-      // n.py's import m writes no IMPORTS edge (a whole-module import is not answered as a symbol; lane A has a resolver unit queued): an unlinked
-      // whole-module site whose target is m.py, a reached file. Every call is linked.
+      // Sprint 93a (controller decision 303): n.py's import m writes its IMPORTS edge to m.py's own
+      // SYMBOL, so it is no longer an unattributed whole-module site; every call and import is
+      // linked, so the answer is complete (R3: reachComplete).
       expect(i1).toMatchObject({
-        complete: false,
-        verdict: 'a lower bound: the frontier counts what the search could not follow',
-        frontier: {
-          total: 1,
-          kinds: [
-            {
-              kind: 'unattributed-import',
-              count: 1,
-              sample: [expect.stringMatching(/^file:n\.py:IMPORT:.*#0$/)],
-            },
-          ],
-        },
+        complete: true,
+        verdict: 'every node these layers reach within max_depth',
+        frontier: { total: 0, kinds: [] },
       });
 
       const i2 = resultIn(
@@ -1855,6 +1847,26 @@ describe('cpg-mcp: path_between reach mode, the dependency rule (sprint 90l fix 
         expect(idsOf(i2)).not.toContain(never);
       expect(labelsOf(i2)).not.toContain('MODULE');
       expect(i2).toMatchObject({ complete: true, frontier: { total: 0, kinds: [] } });
+    },
+    SPAWNED_MS,
+  );
+
+  // Round two (reviews A8, B5; decision 303): importers of m.py are n.py's `import m` by its IMPORTS
+  // edge to m.py's own SYMBOL, no longer a carrier row.
+  it(
+    "importers of m.py: n.py's import m by its edge to m.py's own SYMBOL, no carrier row",
+    async () => {
+      const ws = await workspace({ 'm.py': M, 'n.py': N });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const env = await call(client, 'importers', { path: 'm.py' });
+      expect(env).toMatchObject({ status: 'ready', partial: false });
+      expect(resultIn(env)).toMatchObject({ total: 1, ambiguous: [], damaged: [] });
+      const rows = rowsIn(env);
+      expect(rows.map((r) => [r['import'], r['via'], r['k']])).toStrictEqual([
+        ['file:n.py:IMPORT:$root:0', 'edge', null],
+      ]);
+      expect(isRecord(rows[0]?.['declaration']) && rows[0]?.['declaration']['fqn']).toBe('`m.py`/');
     },
     SPAWNED_MS,
   );

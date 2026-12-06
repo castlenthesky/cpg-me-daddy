@@ -50,6 +50,17 @@ export interface ImportBindingRef {
 }
 
 /**
+ * An import binding as `DefinitionLookup.importBindings` hands it on: the site's `importBinding`,
+ * plus `aliased: true` copied from the site's own `aliased` when it is set (a whole-module binding
+ * written with `as`, `import a.b as c`; controller decisions 278, 305 B). At a re-export hop an
+ * unaliased `import a.b` binds `a`, an aliased one the module a.b. A site's `importBinding` itself
+ * never carries it (it is the extractor's shape).
+ */
+export interface LookupImportBinding extends ImportBindingRef {
+  readonly aliased?: true;
+}
+
+/**
  * One name a module exports by a statement of its own, not by `export ... from` (controller decision
  * 205; C-EXTRACT's ModuleExport): `name` is what an importer writes (`default` for a default export),
  * `local` the module-level name it exports; absent for `export default <expression>`.
@@ -230,7 +241,7 @@ export interface DefinitionLookup {
    * `importFallback` is left out when a module-level site without the mark binds the same local
    * (controller decision 166).
    */
-  importBindings(filePath: WorkspacePath): readonly ImportBindingRef[];
+  importBindings(filePath: WorkspacePath): readonly LookupImportBinding[];
   /**
    * The file's module-level `__all__` (controller decision 134): the names of the last module-level
    * `__all__` MEMBER's `all_names`; `null` when that MEMBER has none (its value is not a literal

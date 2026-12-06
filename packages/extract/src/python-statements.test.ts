@@ -11,7 +11,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { Header, StatementShape } from './cfg/types';
 import type { SyntaxNode } from './contract';
 import { createExtractor } from './extractor';
-import { pythonAdapter, pythonStatements } from './python';
+import { CPYTHON_312, conditionOutcome, pythonAdapter, pythonStatements } from './python';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 const registry = createLanguageRegistry();
@@ -119,7 +119,10 @@ function render(nodes: readonly SyntaxNode[], indent: string, out: string[]): vo
       case 'match':
         out.push(line(`${indent}match`, shape.header));
         for (const c of shape.cases) {
-          out.push(`${line(`${indent}case`, c.header)}${c.irrefutable ? ' irrefutable' : ''}`);
+          const truth = c.truth === undefined ? '' : ` truth=${String(c.truth)}`;
+          out.push(
+            `${line(`${indent}case`, c.header)}${c.irrefutable ? ' irrefutable' : ''}${truth}`,
+          );
           render(c.body, deeper, out);
         }
         break;
@@ -289,10 +292,10 @@ describe('statement(): a literal condition and its truth', () => {
     False      ¦ safe ¦ false
     ...        ¦ safe ¦ true
     f""        ¦ raises ¦ undefined
-    f"a"       ¦ raises ¦ undefined
-    -1         ¦ raises ¦ undefined
-    not 0      ¦ raises ¦ undefined
-    (1, 2)     ¦ raises ¦ undefined
+    f"a"       ¦ safe ¦ true
+    -1         ¦ safe ¦ true
+    not 0      ¦ safe ¦ true
+    (1, 2)     ¦ safe ¦ true
     x          ¦ raises ¦ undefined
   `);
 
@@ -866,5 +869,429 @@ async def g():
       false,
       true,
     ]);
+  });
+});
+
+// L5c (decision 302): the one-item parenthesized forms tree-sitter wraps in a one-element tuple or beside
+// a comment are that item (CPython 3.12 ast: one withitem). Its `as` store raises as L5b's rule says.
+describe('L5c: storeRaises and items of a parenthesized one-item with', () => {
+  const source = `def f():
+    with (a as x,): pass
+    with (a as o.y,): pass
+    with (a as (p, q),): pass
+    with (a,): pass
+    with (a as x  # c
+          ): pass
+    with (a as o.y  # c
+          ): pass
+    with (  # c
+        a as x[0],
+    ): pass
+`;
+
+  it('storeRaises: the target inside the tuple or beside the comment', async () => {
+    const raises = await onTree(source, (root) =>
+      bodyOf(root, 'f').namedChildren.map((node) => {
+        const shape = pythonStatements.statement(node);
+        return shape?.kind === 'with' ? shape.storeRaises : shape?.kind;
+      }),
+    );
+    expect(raises).toEqual([false, true, true, false, false, true, true]);
+  });
+
+  it('items: each is one item', async () => {
+    const counts = await onTree(source, (root) =>
+      bodyOf(root, 'f').namedChildren.map((node) => {
+        const shape = pythonStatements.statement(node);
+        return shape?.kind === 'with' ? shape.items : shape?.kind;
+      }),
+    );
+    expect(counts).toEqual([1, 1, 1, 1, 1, 1, 1]);
+  });
+});
+
+// L5c round two (review B): a backslash continuation beside the item, as a comment.
+describe('L5c round two: storeRaises with a line continuation', () => {
+  it('sees the target beside a continuation', async () => {
+    const source =
+      'def f():\n    with (a as o.y \\\n          ): pass\n    with ( \\\n        a as x,): pass\n    with ( \\\n        a as x[0],): pass\n';
+    const raises = await onTree(source, (root) =>
+      bodyOf(root, 'f').namedChildren.map((node) => {
+        const shape = pythonStatements.statement(node);
+        return shape?.kind === 'with' ? shape.storeRaises : shape?.kind;
+      }),
+    );
+    expect(raises).toEqual([true, false, true]);
+  });
+});
+
+/** `def f(): if <condition>: pass`, rendered. */
+function ifShapes(condition: string): Promise<string[]> {
+  return shapesOf(`def f():\n    if ${condition}: pass\n`);
+}
+
+/** The two lines `ifShapes` gives for a condition with these facts. */
+function ifExpected(condition: string, raises: string, truth: string): string[] {
+  return [
+    `if if_statement@1:4 ${raises} [] truth=${truth}`,
+    `  pass pass_statement@1:${String(9 + condition.length)} safe []`,
+  ];
+}
+
+// L5d (decisions 306 and 311, BMO-159): a condition loses an exit exactly when CPython 3.12 loses it at
+// optimize 0 AND at optimize 1. Every expected value is CPython's: the condition compiled alone as
+// `if (C): a() / else: b()` at both levels (co_lines: an exit is gone when its body line has no
+// instruction; raises: the condition left an instruction of its own). reports/L5d-checkpoint.md §2.
+describe('L5d: a condition is constant exactly when CPython 3.12 folds it', () => {
+  const FOLDED = rows(String.raw`
+    not True                ¦ safe ¦ false
+    not 0                   ¦ safe ¦ true
+    not not 0               ¦ safe ¦ false
+    -0                      ¦ safe ¦ false
+    +0                      ¦ safe ¦ false
+    -1                      ¦ safe ¦ true
+    ~-1                     ¦ safe ¦ false
+    ~0                      ¦ safe ¦ true
+    -0.0                    ¦ safe ¦ false
+    not 0j                  ¦ safe ¦ true
+    -(1 - 1)                ¦ safe ¦ false
+    1 - 1                   ¦ safe ¦ false
+    1 + 1                   ¦ safe ¦ true
+    2 * 0                   ¦ safe ¦ false
+    0 ** 2                  ¦ safe ¦ false
+    2 ** 0                  ¦ safe ¦ true
+    2 ** 64                 ¦ safe ¦ true
+    1 << 0                  ¦ safe ¦ true
+    1 << 127                ¦ safe ¦ true
+    0 << 1000               ¦ safe ¦ false
+    (1 << 63) * (1 << 63)   ¦ safe ¦ true
+    6 // 3 - 2              ¦ safe ¦ false
+    -7 // 2 + 4             ¦ safe ¦ false
+    7 % 7                   ¦ safe ¦ false
+    -7 % 3 - 2              ¦ safe ¦ false
+    0 & 1                   ¦ safe ¦ false
+    1 | 0                   ¦ safe ¦ true
+    1 ^ 1                   ¦ safe ¦ false
+    (-1 >> 5) + 1           ¦ safe ¦ false
+    True + True             ¦ safe ¦ true
+    True - True             ¦ safe ¦ false
+    7 % -3 + 2              ¦ safe ¦ false
+    7 // -2 + 4             ¦ safe ¦ false
+    1_000 - 1000            ¦ safe ¦ false
+    0B1 - 1                 ¦ safe ¦ false
+    0o7 - 7                 ¦ safe ¦ false
+    0x10 - 16               ¦ safe ¦ false
+    9007199254740993 - 9007199254740992 ¦ safe ¦ true
+    (1 << 32) - 1           ¦ safe ¦ true
+    (1 << 32) & 1           ¦ safe ¦ false
+    (-(1 << 63)) * (1 << 63) ¦ safe ¦ true
+    0 * ((1 << 127) + (1 << 127)) ¦ safe ¦ false
+    '' * ((1 << 63) - 1)    ¦ safe ¦ false
+    '' * -5                 ¦ safe ¦ false
+    b'' * -1                ¦ safe ¦ false
+    b'a' * 4096             ¦ safe ¦ true
+    b'a' * 0                ¦ safe ¦ false
+    '' * 5                  ¦ safe ¦ false
+    'a' * 0                 ¦ safe ¦ false
+    'a' * 3                 ¦ safe ¦ true
+    3 * 'a'                 ¦ safe ¦ true
+    True * 'a'              ¦ safe ¦ true
+    'a' * 4096              ¦ safe ¦ true
+    'ab' * 2048             ¦ safe ¦ true
+    b'' + b''               ¦ safe ¦ false
+    'a' + ''                ¦ safe ¦ true
+    '' 'a' * 0              ¦ safe ¦ false
+    ()                      ¦ safe ¦ false
+    (0,)                    ¦ safe ¦ true
+    (1, (2, 3))             ¦ safe ¦ true
+    False and x             ¦ safe ¦ false
+    x and False             ¦ raises ¦ false
+    True or x               ¦ safe ¦ true
+    x or True               ¦ raises ¦ true
+    not (x and False)       ¦ raises ¦ true
+    not (False and x)       ¦ safe ¦ true
+    x and ()                ¦ raises ¦ false
+    0 and 0                 ¦ safe ¦ false
+    1 or 0                  ¦ safe ¦ true
+    x and 0 or 0            ¦ raises ¦ false
+    (False and x) or False  ¦ safe ¦ false
+    0 if x else 0           ¦ raises ¦ false
+    1 if x else 2           ¦ raises ¦ true
+    0 if True else x        ¦ safe ¦ false
+    x if False else 0       ¦ safe ¦ false
+    x if (False and y) else 0 ¦ safe ¦ false
+    1 if (x and False) else 0 ¦ raises ¦ false
+    f'a'                    ¦ safe ¦ true
+    f'a' ''                 ¦ safe ¦ true
+    F'{{'                   ¦ safe ¦ true
+    '' f'a'                 ¦ safe ¦ true
+    rf'a'                   ¦ safe ¦ true
+    'a' f''                 ¦ safe ¦ true
+    __debug__ and False     ¦ safe ¦ false
+    __debug__ or True       ¦ safe ¦ true
+  `);
+
+  // CPython keeps both exits (at one optimize level at least): refused folds, names, comparisons.
+  // Round two: `~True`/`~False` fold with a DeprecationWarning, and under `-W error` (a mode the graph
+  // cannot know, as -O) the fold is discarded: dis shows UNARY_INVERT and both bodies (reviewer A #10).
+  const KEPT = rows(String.raw`
+    2 ** 65                 ¦ raises ¦ undefined
+    1 << 128                ¦ raises ¦ undefined
+    (1 << 64) * (1 << 64)   ¦ raises ¦ undefined
+    0 * (1 << 200)          ¦ raises ¦ undefined
+    1 // 0                  ¦ raises ¦ undefined
+    1 % 0                   ¦ raises ¦ undefined
+    1 << -1                 ¦ raises ¦ undefined
+    1 >> -1                 ¦ raises ¦ undefined
+    'a' * -1                ¦ raises ¦ undefined
+    'a' * 4097              ¦ raises ¦ undefined
+    'ab' * 2049             ¦ raises ¦ undefined
+    '' * (1 << 70)          ¦ raises ¦ undefined
+    'a' + b''               ¦ raises ¦ undefined
+    (x,)                    ¦ raises ¦ undefined
+    (*(),)                  ¦ raises ¦ undefined
+    True and x              ¦ raises ¦ undefined
+    x or False              ¦ raises ¦ undefined
+    () or x                 ¦ raises ¦ undefined
+    x or (y and False)      ¦ raises ¦ undefined
+    x if 0 else y           ¦ raises ¦ undefined
+    True if x else False    ¦ raises ¦ undefined
+    f''                     ¦ raises ¦ undefined
+    f'{x}'                  ¦ raises ¦ undefined
+    f'' ''                  ¦ raises ¦ undefined
+    __debug__               ¦ safe ¦ undefined
+    not __debug__           ¦ safe ¦ undefined
+    x and __debug__         ¦ raises ¦ undefined
+    TYPE_CHECKING           ¦ raises ¦ undefined
+    1 < 2                   ¦ raises ¦ undefined
+    1 == 1                  ¦ raises ¦ undefined
+    1 in ()                 ¦ raises ¦ undefined
+    x is None               ¦ raises ¦ undefined
+    (x := 0)                ¦ raises ¦ undefined
+    lambda: 0               ¦ raises ¦ undefined
+    []                      ¦ raises ¦ undefined
+    {}                      ¦ raises ¦ undefined
+    'ab'[2:]                ¦ raises ¦ undefined
+    x and True              ¦ raises ¦ undefined
+    not (x or False)        ¦ raises ¦ undefined
+    1 << 10 ** 12           ¦ raises ¦ undefined
+    9 ** 9 ** 9             ¦ raises ¦ undefined
+    1 << (1 << 40)          ¦ raises ¦ undefined
+    10 ** 10 ** 9           ¦ raises ¦ undefined
+    '' * (1 << 63)          ¦ raises ¦ undefined
+    (-(1 << 64)) * (1 << 63) ¦ raises ¦ undefined
+    4097 * 'a'              ¦ raises ¦ undefined
+    -1 * 'a'                ¦ raises ¦ undefined
+    b'a' * 4097             ¦ raises ¦ undefined
+    ~1.0                    ¦ raises ¦ undefined
+    -'a'                    ¦ raises ¦ undefined
+    -None                   ¦ raises ¦ undefined
+    +None                   ¦ raises ¦ undefined
+    None + 1                ¦ raises ¦ undefined
+    None + 0                ¦ raises ¦ undefined
+    1 + 'a'                 ¦ raises ¦ undefined
+    '' * 2.0                ¦ raises ¦ undefined
+    f'a' * 0                ¦ raises ¦ undefined
+    f'a' + ''               ¦ raises ¦ undefined
+    (f'a',)                 ¦ raises ¦ undefined
+    'a' f'{x}'              ¦ raises ¦ undefined
+    f'a' f'{x}'             ¦ raises ¦ undefined
+    ~True                   ¦ raises ¦ undefined
+    ~False                  ¦ raises ¦ undefined
+  `);
+
+  // Residuals on the safe side ("when unsure, do not fold"): CPython folds these (both levels, verdict
+  // in the comment), but the contract keeps both exits and the raise: a float result, a subscript, tuple
+  // arithmetic, a repeated str whose length needs escape decoding, and __debug__ read as both exits.
+  const RESIDUAL = rows(String.raw`
+    2 ** -1                     ¦ raises ¦ undefined
+    0 / 1                       ¦ raises ¦ undefined
+    0.0 * 5                     ¦ raises ¦ undefined
+    (0,)[0]                     ¦ raises ¦ undefined
+    'ab'[0]                     ¦ raises ¦ undefined
+    '\n' * 3                    ¦ raises ¦ undefined
+    () + ()                     ¦ raises ¦ undefined
+    __debug__ and not __debug__ ¦ safe ¦ undefined
+  `);
+  // CPython: 2 ** -1 T, 0 / 1 F, 0.0 * 5 F, (0,)[0] F, 'ab'[0] T, '\n' * 3 T, () + () F, the last F.
+
+  it.each(FOLDED)('folded: if %s', async (c = '', r = '', t = '') => {
+    expect(await ifShapes(c)).toEqual(ifExpected(c, r, t));
+  });
+  it.each(KEPT)('kept: if %s', async (c = '', r = '', t = '') => {
+    expect(await ifShapes(c)).toEqual(ifExpected(c, r, t));
+  });
+  it.each(RESIDUAL)('residual: if %s', async (c = '', r = '', t = '') => {
+    expect(await ifShapes(c)).toEqual(ifExpected(c, r, t));
+  });
+
+  it('elif and while read the same outcome', async () => {
+    const source = String.raw`def f():
+    if x:
+        pass
+    elif not 1:
+        pass
+    elif x or (1, 2):
+        pass
+    while not False:
+        pass
+    while 1 - 1:
+        pass
+    while x or True:
+        pass
+    while __debug__:
+        pass
+`;
+    expect(await shapesOf(source)).toEqual(
+      expected(`
+        |if if_statement@1:4 raises [] truth=undefined
+        |  pass pass_statement@2:8 safe []
+        |if elif_clause@3:4 safe [] truth=false
+        |  pass pass_statement@4:8 safe []
+        |if elif_clause@5:4 raises [] truth=true
+        |  pass pass_statement@6:8 safe []
+        |while while_statement@7:4 safe [] truth=true
+        |  pass pass_statement@8:8 safe []
+        |while while_statement@9:4 safe [] truth=false
+        |  pass pass_statement@10:8 safe []
+        |while while_statement@11:4 raises [] truth=true
+        |  pass pass_statement@12:8 safe []
+        |while while_statement@13:4 safe [] truth=undefined
+        |  pass pass_statement@14:8 safe []
+      `),
+    );
+  });
+
+  // D1: an assert keeps its next edge always (dropped at optimize 1); it is safe only when its test at
+  // optimize 0 only ever ends true and evaluates nothing. dis -O0: no LOAD_ASSERTION_ERROR for the safe
+  // ones. __debug__ is read as both exits: a safe over-approximation (CPython -O0 never raises there).
+  const ASSERTS = rows(String.raw`
+    not False     ¦ safe
+    (1,)          ¦ safe
+    True or x     ¦ safe
+    f'a'          ¦ safe
+    -1            ¦ safe
+    ()            ¦ raises
+    False         ¦ raises
+    1 - 1         ¦ raises
+    x             ¦ raises
+    x or True     ¦ raises
+    __debug__     ¦ raises
+    2 ** 65       ¦ raises
+    False, 'm'    ¦ raises
+    x, 'm'        ¦ raises
+    not False, x  ¦ safe
+    True, 'm'     ¦ safe
+  `);
+
+  it.each(ASSERTS)('assert %s', async (test, raises) => {
+    expect(await shapesOf(`def f():\n    assert ${test ?? ''}\n`)).toEqual([
+      `assert assert_statement@1:4 ${raises ?? ''} []`,
+    ]);
+  });
+
+  // D2: a case guard goes through the same compiler_jump_if. dis -O0 and -O1: the bodies of the first
+  // three cases have no instruction (build.test.ts pins the CFG of `case _ if True:` before a later case).
+  it('case guards: truth from the guard; a true guard on an irrefutable pattern is irrefutable', async () => {
+    const source = String.raw`def f(v):
+    match v:
+        case 1 if not 1:
+            pass
+        case 2 if 0 if v else ():
+            pass
+        case x if x and 0:
+            pass
+        case 3 if (1,):
+            pass
+        case _ if __debug__:
+            pass
+        case _ if v:
+            pass
+        case _ if v or True:
+            pass
+        case _ if True:
+            pass
+`;
+    expect(await shapesOf(source)).toEqual(
+      expected(`
+        |match match_statement@1:4 raises []
+        |case case_clause@2:8 raises [] truth=false
+        |  pass pass_statement@3:12 safe []
+        |case case_clause@4:8 raises [] truth=false
+        |  pass pass_statement@5:12 safe []
+        |case case_clause@6:8 raises [] truth=false
+        |  pass pass_statement@7:12 safe []
+        |case case_clause@8:8 raises [] truth=true
+        |  pass pass_statement@9:12 safe []
+        |case case_clause@10:8 raises []
+        |  pass pass_statement@11:12 safe []
+        |case case_clause@12:8 raises []
+        |  pass pass_statement@13:12 safe []
+        |case case_clause@14:8 raises [] irrefutable truth=true
+        |  pass pass_statement@15:12 safe []
+        |case case_clause@16:8 raises [] irrefutable truth=true
+        |  pass pass_statement@17:12 safe []
+      `),
+    );
+  });
+});
+
+/** The STAGE B outcome of `if <condition>: pass`'s condition under `rules`. */
+const outcomeOf = (condition: string, rules = CPYTHON_312) =>
+  onTree(`if ${condition}: pass\n`, (root) => {
+    const node = root.namedChildren[0]?.childForFieldName('condition');
+    if (node === null || node === undefined) throw new Error('no condition');
+    return conditionOutcome(node, rules);
+  });
+
+// Round two (reviewer B #11): the limits and the f-string rule are read from the FoldRules passed in, so a
+// later per-version row (BMO-160) changes them. Expected values follow the STAGE A and B contract.
+describe('L5d: conditionOutcome reads the FoldRules it is given', () => {
+  const BOTH = { canTrue: true, canFalse: true, evaluates: true };
+
+  it('maxStrSize', async () => {
+    expect(await outcomeOf(`'a' * 3`)).toEqual({
+      canTrue: true,
+      canFalse: false,
+      evaluates: false,
+    });
+    expect(await outcomeOf(`'a' * 3`, { ...CPYTHON_312, maxStrSize: 2 })).toEqual(BOTH);
+  });
+
+  it('maxIntBits', async () => {
+    expect(await outcomeOf('2 ** 64')).toEqual({
+      canTrue: true,
+      canFalse: false,
+      evaluates: false,
+    });
+    expect(await outcomeOf('2 ** 64', { ...CPYTHON_312, maxIntBits: 64 })).toEqual(BOTH);
+    expect(await outcomeOf('1 << 63', { ...CPYTHON_312, maxIntBits: 63 })).toEqual(BOTH);
+  });
+
+  it('jumpFoldsFString', async () => {
+    expect(await outcomeOf(`f'a'`)).toEqual({ canTrue: true, canFalse: false, evaluates: false });
+    expect(await outcomeOf(`f'a'`, { ...CPYTHON_312, jumpFoldsFString: false })).toEqual(BOTH);
+  });
+});
+
+// Sabotage gaps (post-implementation, --post): mutants 18 to 23 survived the frozen tests. Expected values
+// are CPython 3.12's at optimize 0 and 1, except the str and bytes concatenation, which CPython rejects
+// (SyntaxError) and the contract reads as `undefined`.
+describe('L5d: sabotage gaps', () => {
+  const GAPS = rows(String.raw`
+    -x                      ¦ raises ¦ undefined
+    not -x                  ¦ raises ¦ undefined
+    0 ** 0                  ¦ safe ¦ true
+    (8 >> 1) - 4            ¦ safe ¦ false
+    (5 >> 1) - 2            ¦ safe ¦ false
+    'a' - 'b'               ¦ raises ¦ undefined
+    'a' * 'b'               ¦ raises ¦ undefined
+    (not 0) - 1             ¦ safe ¦ false
+    (not 1) + 1             ¦ safe ¦ true
+    '' b'x'                 ¦ raises ¦ undefined
+  `);
+
+  it.each(GAPS)('gap: if %s', async (c = '', r = '', t = '') => {
+    expect(await ifShapes(c)).toEqual(ifExpected(c, r, t));
   });
 });

@@ -28,7 +28,7 @@ Code Property Graph for TypeScript/JavaScript/Python: a bun-workspaces TypeScrip
 - Unused variables/parameters are oxlint's job (tsc's noUnused* flags are off); prefix intentional ones with `_`.
 - Every new gate needs a case in `tools/prove-gates.mjs` that plants a violation, with `expectOutput`. Slow cases get `slow: true` (skipped when `PROVE_GATES_SKIP_SLOW=1`). A pull request's CI runs only `check`, so run `PROVE_GATES_SKIP_SLOW=1 bun run check:gates` yourself when you add or change a gate; CI's `gates` job runs it when dispatched with `full`, and the weekly Mutation workflow runs every case.
 - Build state lives inside the output dirs (`dist/.tsbuildinfo`, `apps/vscode/dist/.tsbuildinfo`); when anything build-related looks stale, run `bun run clean`.
-- One PR = one unit of work, about 200-500 lines of production code. Tests, fixtures and package scaffolding don't count toward that. Report both numbers in the PR body.
+- One unit of work per merge, about 200-500 lines of production code. That counts lines of code only: doc comments and blank lines don't count, and neither do tests, fixtures or package scaffolding. The ~500 figure is a guideline, not a hard cap. A unit somewhat over it that is one coherent piece stays one unit; say why. Units merge straight to master, so the unit's report carries the numbers: code lines and doc-comment lines. The gate's size line counts every changed non-test line, doc comments included, so it reads higher (sprint 93c: 773 by the gate, 518 lines of code).
 - Stubs are labelled REAL / PASSTHROUGH / SEAT: say which one when you add a stub, and never present a PASSTHROUGH or SEAT as working.
 - Do not restructure packages.
 
@@ -46,7 +46,7 @@ What earned its keep, and should stay:
 - One test review by a different model, asking only for named defects: "a test a plausible wrong implementation passes", "an in-scope behaviour with no test", "an expected value that contradicts the contract". A second round only fixes what was named. Every review found real defects. Ignore "redundant assertion" notes.
 - Sabotage every new runtime file with 10-15 mutations. Each U2a.2 unit had a non-equivalent survivor, so it is a real test gap, not ceremony. Read the file before writing mutations so each one applies and is plausible. Report kills, equivalents and invalid mutants separately.
 - Gate and ship are scripts, not prompts. The gate checks that tests are unchanged since RED, runs `bun run check`, and measures diff size.
-- Size a story from the archive's line counts before writing stubs, and split it up front when its production code alone passes about 500 lines.
+- Size a story from the archive's line counts before writing stubs, and split it up front when its production code alone passes about 500 lines of code (doc comments and blank lines not counted). That figure is a guideline: split where there is a natural seam, not mid-piece.
 
 Fixes for things that cost time:
 

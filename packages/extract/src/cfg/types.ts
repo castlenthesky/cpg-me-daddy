@@ -55,7 +55,7 @@ export interface Clause {
 /** A branch of an `if` (the `if` itself, or one `elif`): an IF node. */
 export interface Branch {
   readonly header: Header;
-  /** The condition's truth when it is a literal (`while True`, `if 0`), else `undefined`. */
+  /** The condition's truth when the compiler folds its jump (`while True`, `if not 0`, L5d), else `undefined`. */
   readonly truth: boolean | undefined;
   readonly body: readonly SyntaxNode[];
 }
@@ -67,10 +67,14 @@ export interface Handler {
   readonly body: readonly SyntaxNode[];
 }
 
-/** One `case` clause: a CASE node. `irrefutable` when it always matches (no no-match outcome). */
+/**
+ * One `case` clause: a CASE node. `irrefutable` when it always matches (no no-match outcome). `truth`:
+ * its guard's, when the compiler folds the guard's jump (L5d), else `undefined` (no guard too).
+ */
 export interface Case {
   readonly header: Header;
   readonly irrefutable: boolean;
+  readonly truth: boolean | undefined;
   readonly body: readonly SyntaxNode[];
 }
 
