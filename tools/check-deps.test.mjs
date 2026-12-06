@@ -888,7 +888,9 @@ describe('check-deps rule 12: tsconfig references and package.json dependencies 
     const { status, out } = run({
       ...TS,
       ...NO_PARSE_REF,
-      'packages/extract/src/dotted.ts': 'export type D = number;\n',
+      // keeps ../model live, so the missing reference is the only violation
+      'packages/extract/src/dotted.ts':
+        "import type { M } from '@cpg/model';\nexport type D = M;\n",
       'packages/extract/package.json': pkgJson('@cpg/extract', {
         '@cpg/model': W,
         '@cpg/parse': W,
@@ -896,6 +898,7 @@ describe('check-deps rule 12: tsconfig references and package.json dependencies 
       'packages/extract/src/probe.ts': body,
     });
     expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
     expect(out).toContain(MISSING_PARSE('packages/extract/src/probe.ts', line));
   });
 
@@ -1055,5 +1058,135 @@ describe('check-deps rule 12: tsconfig references and package.json dependencies 
     expect(both.out).toContain(
       'apps/mcp/src/w.ts:1  [package-dependency] uses @cpg/watch, but apps/mcp/package.json does not list it',
     );
+  });
+});
+
+// Round two (one Opus review): cases a wrong implementation of rule 12 passed.
+const tsconfigWith = (include, exclude, refs) =>
+  `${JSON.stringify({ compilerOptions: { outDir: 'dist' }, include, exclude, references: refs.map((path) => ({ path })) }, null, 2)}\n`;
+
+describe('check-deps rule 12: round two', () => {
+  it("uses the tsconfig's own include and exclude, not src/** minus tests", () => {
+    const excluded = run({
+      ...TS,
+      'packages/watch/tsconfig.json': tsconfigWith(['src/**/*'], ['src/page.ts'], ['../model']),
+      'packages/watch/src/page.ts':
+        "import type { SyntaxNode } from '@cpg/parse';\nexport type P = SyntaxNode;\n",
+    });
+    expect(excluded.out).toContain('check-deps: ok');
+    const lib = run({
+      ...TS,
+      'packages/watch/tsconfig.json': tsconfigWith(['src/**/*', 'lib/**/*'], [], ['../model']),
+      'packages/watch/package.json': pkgJson('@cpg/watch', { '@cpg/model': W, '@cpg/parse': W }),
+      'packages/watch/lib/x.ts':
+        "import type { SyntaxNode } from '@cpg/parse';\nexport type X = SyntaxNode;\n",
+    });
+    expect(lib.status).toBe(1);
+    expect(lib.out).toContain('check-deps: 1 violation(s)');
+    expect(lib.out).toContain(
+      'packages/watch/lib/x.ts:1  [tsconfig-reference] imports @cpg/parse, but packages/watch/tsconfig.json does not reference ../parse',
+    );
+  });
+
+  it('maps @cpg names by package.json name, not by directory', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/fs/package.json': pkgJson('@cpg/filesystem'),
+      'packages/fs/tsconfig.json': tsconfig([]),
+      // a self-use by package name is ignored
+      'packages/fs/src/index.ts':
+        "export type F = 1;\nexport type G = import('@cpg/filesystem').F;\n",
+      'packages/extract/package.json': pkgJson(
+        '@cpg/extract',
+        { '@cpg/model': W, '@cpg/filesystem': W },
+        { '@cpg/parse': W },
+      ),
+      'packages/extract/src/f.ts':
+        "import type { F } from '@cpg/filesystem';\nexport type E = F;\n",
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
+    expect(out).toContain(
+      'packages/extract/src/f.ts:1  [tsconfig-reference] imports @cpg/filesystem, but packages/extract/tsconfig.json does not reference ../fs',
+    );
+  });
+
+  it('package-dependency is once per package and name, at the first load by path then line', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/extract/src/b.ts': "import { x } from '@cpg/parse';\nexport const b = x;\n",
+      'packages/extract/src/a/z.ts': "\nexport const z = require('@cpg/parse');\n",
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
+    expect(out).toContain(
+      'packages/extract/src/a/z.ts:2  [package-dependency] loads @cpg/parse at runtime, but packages/extract/package.json lists it only in devDependencies',
+    );
+  });
+
+  it('a missing reference is reported for each package that misses it', () => {
+    const { status, out } = run({
+      ...TS,
+      ...NO_PARSE_REF,
+      'apps/mcp/package.json': pkgJson('@cpg/mcp', { '@cpg/model': W, '@cpg/parse': W }),
+      'apps/mcp/src/p.ts':
+        "import type { SyntaxNode } from '@cpg/parse';\nexport type P = SyntaxNode;\n",
+    });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 2 violation(s)');
+    expect(out).toContain(MISSING_PARSE('packages/extract/src/dotted.ts', 2));
+    expect(out).toContain(
+      'apps/mcp/src/p.ts:1  [tsconfig-reference] imports @cpg/parse, but apps/mcp/tsconfig.json does not reference ../../packages/parse',
+    );
+  });
+
+  it('R1: a reference used only through require.resolve is not stale and trips no other rule (apps/cli and the inspector bin)', () => {
+    const { status, out } = run({
+      ...TS,
+      'apps/inspector/package.json': pkgJson('@cpg/inspector'),
+      'apps/inspector/tsconfig.json': tsconfig([]),
+      'apps/inspector/src/bin.ts': 'export const bin = 1;\n',
+      'apps/cli/package.json': pkgJson('@cpg/cli', { '@cpg/inspector': W }),
+      'apps/cli/tsconfig.json': tsconfig(['../inspector']),
+      'apps/cli/src/inspector-process.ts':
+        "export const manifest = require.resolve('@cpg/inspector/package.json');\n",
+    });
+    expect(out).toContain('check-deps: ok');
+    expect(status).toBe(0);
+  });
+
+  it.each([['../watch/'], ['../watch/tsconfig.json']])(
+    'a stale reference is named as written: %s',
+    (written) => {
+      const { status, out } = run({
+        ...TS,
+        'packages/parse/tsconfig.json': tsconfig(['../model', written]),
+      });
+      expect(status).toBe(1);
+      expect(out).toContain('check-deps: 1 violation(s)');
+      expect(out).toContain(
+        `packages/parse/tsconfig.json:7  [tsconfig-stale-reference] references ${written}, but no source of packages/parse uses @cpg/watch`,
+      );
+    },
+  );
+
+  it('a reference to a directory that is no workspace package is never stale', () => {
+    const { status, out } = run({
+      ...TS,
+      'tools/tsconfig.json': '{ "include": ["*.ts"] }\n',
+      'packages/parse/tsconfig.json': tsconfig(['../model', '../../tools']),
+    });
+    expect(out).toContain('check-deps: ok');
+    expect(status).toBe(0);
+  });
+
+  it('a directory with tsconfig.json but no package.json is not checked', () => {
+    const { status, out } = run({
+      ...TS,
+      'packages/sink/tsconfig.json': tsconfig([]),
+      'packages/sink/src/index.ts': "import type { W } from '@cpg/watch';\nexport type S = W;\n",
+    });
+    expect(out).toContain('check-deps: ok');
+    expect(status).toBe(0);
   });
 });
