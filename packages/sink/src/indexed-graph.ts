@@ -124,6 +124,8 @@ export interface IndexedGraph {
   allEntries(): NodeSlot[];
   /** Every copy whose `data.file` is the string `file`, of any label, in no particular order. */
   fileSlots(file: string): NodeSlot[];
+  /** Every string some held copy's `data.file` holds: the keys of the by-file index. A fresh array. */
+  ownedFiles(): string[];
   /** The held edges whose target is `id`, in edge order. */
   inEdges(id: string): EdgeSlot[];
   /** The number of held edges whose source is `id`, a self-loop included. */
@@ -408,6 +410,10 @@ export function createIndexedGraph(payload?: GraphPayload): IndexedGraph {
     return set === undefined ? [] : [...set];
   }
 
+  function ownedFiles(): string[] {
+    return [...byFile.keys()];
+  }
+
   function inEdges(id: string): EdgeSlot[] {
     const set = ins.get(id);
     return set === undefined ? [] : [...set];
@@ -458,6 +464,7 @@ export function createIndexedGraph(payload?: GraphPayload): IndexedGraph {
     entriesUnder,
     allEntries,
     fileSlots,
+    ownedFiles,
     inEdges,
     outDegree,
     eachNode,

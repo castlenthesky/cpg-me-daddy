@@ -101,9 +101,12 @@ export function filesystemReconciliation(
     set.add(file.path);
   }
 
+  const admittedPaths = new Set<string>(admitted.map((file) => file.path));
   const storedByDir = new Map<string, Set<string>>();
   const storedPaths = new Set<string>();
   for (const state of graph) {
+    // INV-29: a path only code nodes hold never stands for a file that is on disk.
+    if (state.revision_id === '' && admittedPaths.has(state.file)) continue;
     storedPaths.add(state.file);
     const dir = parentDir(state.file);
     let set = storedByDir.get(dir);

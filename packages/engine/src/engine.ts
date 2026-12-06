@@ -248,8 +248,20 @@ function toMergeFilesystemOp(
  * Paths the store still holds as FILE or DIRECTORY nodes that the walk did not find for that label
  * (decision 77, S25-2): never the root `'.'` (C-STORE INV-7), never non-workspace paths, no
  * duplicates. Every other node type is ignored.
+ *
+ * Owner decisions 290 and 291 (sprint 89g): `stored` is what the FalkorDB store holds, and a fresh
+ * index removes it too. Every stored file path the walk did not find as a file (a path only code
+ * nodes hold included) and every stored directory path it did not find as a directory is a removal,
+ * never `'.'`, only workspace paths.
  */
-function stalePaths(payload: GraphPayload, walk: WalkResult): readonly WorkspacePath[] {
+function stalePaths(
+  payload: GraphPayload,
+  walk: WalkResult,
+  stored: { readonly files: readonly string[]; readonly directories: readonly string[] } = {
+    files: [],
+    directories: [],
+  },
+): readonly WorkspacePath[] {
   const walkedFiles = new Set<string>(walk.files.map((file) => file.path));
   const walkedDirs = new Set<string>(walk.directories.map((dir) => dir.path));
   const removals = new Set<WorkspacePath>();
@@ -258,6 +270,16 @@ function stalePaths(payload: GraphPayload, walk: WalkResult): readonly Workspace
     const path = node.data?.['path'];
     if (typeof path !== 'string' || path === WORKSPACE_ROOT || !isWorkspacePath(path)) continue;
     if (node.type === 'FILE' ? !walkedFiles.has(path) : !walkedDirs.has(path)) {
+      removals.add(path);
+    }
+  }
+  for (const path of stored.files) {
+    if (path !== WORKSPACE_ROOT && isWorkspacePath(path) && !walkedFiles.has(path)) {
+      removals.add(path);
+    }
+  }
+  for (const path of stored.directories) {
+    if (path !== WORKSPACE_ROOT && isWorkspacePath(path) && !walkedDirs.has(path)) {
       removals.add(path);
     }
   }
@@ -657,7 +679,20 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       }
     } else {
       const payload = await memory.readAll();
-      const removals = stalePaths(payload, walkResult);
+      const held = falkorWrite;
+      const storedStates =
+        held === undefined ? [] : await readFalkor(held, () => held.opened.store.fileStates());
+      const storedDirectories =
+        held === undefined
+          ? []
+          : await readFalkor(held, () => held.opened.store.nodeKeys('DIRECTORY'));
+      const storedCode = new Set<string>(
+        storedStates.filter((state) => state.nodeCount > 0).map((state) => state.file),
+      );
+      const removals = stalePaths(payload, walkResult, {
+        files: storedStates.map((state) => state.file),
+        directories: storedDirectories,
+      });
       const op = toMergeFilesystemOp(tier, removals);
       const receipt = await writeAll(op);
       nodesWritten += receipt.nodesWritten;
@@ -665,7 +700,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       for (const [file, ids] of heldCodeFromPayload(payload)) {
         heldCode.set(file, ids);
       }
-      const deletes = removals.filter((file) => heldCode.has(file));
+      const deletes = removals.filter((file) => heldCode.has(file) || storedCode.has(file));
       const lastCodeSeq = await writeCodeTier(writeAll, deletes, heldCode);
       recordResolve(pass, lastCodeSeq ?? resolveRecord?.throughSeq ?? -1);
     }
