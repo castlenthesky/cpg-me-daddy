@@ -125,6 +125,7 @@ function harness(
         return Promise.resolve(w.payload);
       },
       query: () => Promise.resolve(null),
+      analyzeConfig: () => null,
       close: () => Promise.resolve(),
     },
   };

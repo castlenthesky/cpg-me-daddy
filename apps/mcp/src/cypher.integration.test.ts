@@ -548,6 +548,7 @@ function writingAfter(
   return {
     status: () => source.status(),
     read: () => source.read(),
+    analyzeConfig: () => null,
     close: () => source.close(),
     query: async (cypher, timeoutMs, params) => {
       const answer = await source.query(cypher, timeoutMs, params);

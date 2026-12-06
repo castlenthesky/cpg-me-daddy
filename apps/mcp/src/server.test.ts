@@ -37,7 +37,13 @@ const ONE_FILE: GraphPayload = { seq: -1, nodes: [{ id: 'f', type: 'FILE' }], ed
 
 /** A source frozen in one state; its read is the given function. */
 function source(status: () => SourceStatus, read: () => Promise<GraphPayload | null>): GraphSource {
-  return { status, read, query: () => Promise.resolve(null), close: () => Promise.resolve() };
+  return {
+    status,
+    read,
+    query: () => Promise.resolve(null),
+    analyzeConfig: () => null,
+    close: () => Promise.resolve(),
+  };
 }
 
 const closers: (() => Promise<void>)[] = [];
@@ -1292,6 +1298,7 @@ function cypherSource(
         calls.push({ cypher, timeoutMs, params });
         return Promise.resolve(calls.length === 2 ? answer : FILE_COUNTS);
       },
+      analyzeConfig: () => null,
       close: () => Promise.resolve(),
     },
   };
@@ -1495,10 +1502,12 @@ describe('path_between over MCP (sprint 90k)', () => {
   });
 
   // Sprint 90l: to is optional (its absence is the reach mode), with limit and cursor for its page.
-  it('publishes its input schema: from required, the bounds and the layer names', async () => {
+  // Reworked in sprint 93c (decision 304, Q1): from is optional beside at, exactly one checked in the body.
+  it('publishes its input schema: nothing required, the bounds, at and the layer names', async () => {
     const schema = await schemaOf('path_between');
-    expect(schema?.required?.toSorted()).toEqual(['from']);
+    expect(schema?.required ?? []).toEqual([]);
     expect(Object.keys(schema?.properties ?? {}).toSorted()).toEqual([
+      'at',
       'cursor',
       'direction',
       'from',
@@ -1510,6 +1519,15 @@ describe('path_between over MCP (sprint 90k)', () => {
     ]);
     expect(schema?.properties).toMatchObject({
       from: { type: 'string', minLength: 1, maxLength: 4096 },
+      at: {
+        type: 'object',
+        required: ['file', 'line'],
+        properties: {
+          file: { type: 'string', minLength: 1, maxLength: 4096 },
+          line: { type: 'integer', minimum: 1 },
+          column: { type: 'integer', minimum: 1 },
+        },
+      },
       to: { type: 'string', minLength: 1, maxLength: 4096 },
       layers: {
         type: 'array',
@@ -1549,6 +1567,13 @@ describe('path_between over MCP (sprint 90k)', () => {
     ['a fractional max_depth', { from: 'a', to: 'b', max_depth: 1.5 }],
     ['paths 0', { from: 'a', to: 'b', paths: 0 }],
     ['paths 11', { from: 'a', to: 'b', paths: 11 }],
+    ['at with no line', { at: { file: 'a.py' } }],
+    ['at with no file', { at: { line: 3 } }],
+    ['at with an empty file', { at: { file: '', line: 3 } }],
+    ['at line 0', { at: { file: 'a.py', line: 0 } }],
+    ['at a fractional line', { at: { file: 'a.py', line: 2.5 } }],
+    ['at column 0', { at: { file: 'a.py', line: 3, column: 0 } }],
+    ['at as a string', { at: 'a.py:3' }],
   ])('refuses %s before any tool body runs', async (_what, args) => {
     const c = counted();
     const client = await connected(c.src);
@@ -1676,5 +1701,105 @@ describe('path_between over MCP (sprint 90k)', () => {
     ]) {
       expect(d).toContain(phrase);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Sprint 93c (controller decision 304, Q5 and Q6): graph_status's findings argument.
+// ---------------------------------------------------------------------------------------------
+describe('graph_status findings over MCP (sprint 93c)', () => {
+  const RULES = [
+    'import-cycle',
+    'hub',
+    'unresolved-import',
+    'size',
+    'unreachable-code',
+    'constant-condition',
+    'always-raises',
+  ];
+
+  it('publishes findings as an optional object: path, rules, limit and cursor', async () => {
+    const schema = await schemaOf('graph_status');
+    expect(schema?.required ?? []).toEqual([]);
+    expect(Object.keys(schema?.properties ?? {})).toEqual(['findings']);
+    expect(schema?.properties).toMatchObject({
+      findings: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', minLength: 1, maxLength: 4096 },
+          rules: { type: 'array', minItems: 1, maxItems: 7, items: { enum: RULES } },
+          limit: { type: 'integer', minimum: 1, maximum: 200 },
+          cursor: { type: 'string', minLength: 1 },
+        },
+      },
+    });
+  });
+
+  it.each([
+    ['an unknown rule', { findings: { rules: ['dead-code'] } }],
+    ['no rules', { findings: { rules: [] } }],
+    ['limit 0', { findings: { limit: 0 } }],
+    ['limit 201', { findings: { limit: 201 } }],
+    ['an empty path', { findings: { path: '' } }],
+    ['findings as a string', { findings: 'all' }],
+  ])('refuses %s before any tool body runs', async (_what, args) => {
+    const c = counted();
+    const client = await connected(c.src);
+    const result = await client.callTool({ name: 'graph_status', arguments: args });
+    expect(result.isError).toBe(true);
+    expect(c.reads()).toBe(0);
+  });
+
+  it('describes findings, their frontier and complete', () => {
+    for (const word of ['findings', 'cpg analyze', 'frontier', 'complete', 'fresh']) {
+      expect(described('graph_status')).toContain(word);
+    }
+  });
+
+  it('without findings the answer has no findings key; with them, null while no config is loaded', async () => {
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(ONE_FILE),
+      ),
+    );
+    const plain = envelopeOf(await client.callTool({ name: 'graph_status', arguments: {} }));
+    expect(JSON.stringify(plain)).not.toContain('"findings"');
+    const asked = envelopeOf(
+      await client.callTool({ name: 'graph_status', arguments: { findings: {} } }),
+    );
+    expect(asked).toMatchObject({ truncated: false, cursor: null, result: { findings: null } });
+  });
+});
+
+describe('path_between at over MCP (sprint 93c)', () => {
+  it('describes at, the four questions, located and no-statement-tier', () => {
+    for (const word of [
+      'at { file, line, column? }',
+      'what reaches this use',
+      'what this definition reaches',
+      'what controls this statement',
+      'what this statement controls',
+      'located',
+      'candidates',
+      'no-statement-tier',
+      'variables',
+    ]) {
+      expect(described('path_between')).toContain(word);
+    }
+  });
+
+  it('from and at together are invalid-arguments, read nothing', async () => {
+    const c = counted();
+    const client = await connected(c.src);
+    const result = await client.callTool({
+      name: 'path_between',
+      arguments: { from: 'a', at: { file: 'a.py', line: 1 } },
+    });
+    expect(result.isError).toBe(true);
+    expect(envelopeOf(result)).toMatchObject({
+      error: { code: 'invalid-arguments', message: PATH_INVALID.fromOrAt },
+    });
+    expect(c.reads()).toBe(0);
   });
 });

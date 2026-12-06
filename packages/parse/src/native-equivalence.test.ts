@@ -366,7 +366,7 @@ describe('typescript, tsx and javascript, compiled in (BMO-154 unit 2)', () => {
       ],
       4,
     ],
-    ['tsx', () => [...sources(['apps'], ['.ts']), ...sources(['fixtures/ladder'], ['.tsx'])], 2],
+    ['tsx', () => [...sources(['apps'], ['.ts']), ...sources(['fixtures/ladder'], ['.tsx'])], 3],
     ['javascript', () => sources(['tools'], ['.mjs']), 3],
   ] as const)(
     "%s over the repo's sources and their mutants: zero differences over every node, field, flag and string",

@@ -79,6 +79,7 @@ function probe(
         return read();
       },
       query: () => Promise.resolve(null),
+      analyzeConfig: () => null,
       close: () => Promise.resolve(),
     },
   };

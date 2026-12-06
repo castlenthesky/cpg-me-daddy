@@ -13,6 +13,9 @@ every FILE's `stale_reason`, and the watch's `cascadeBudgetMs`; part 2c (sprint 
 (`cypher.ts`), read-only Cypher through `GraphSource.query` and `CpgEngine.read`; part 2d (sprint
 90k): `path_between` (`path.ts`), the twelfth tool, a breadth-first search over the payload by layer.
 Contract C-MCP in `docs/outline/05-contracts.yaml`. Part 2 adds impact_of_change as its reach mode.
+Sprint 93c (U11.6.1's MCP part, controller decision 304): path_between's `at` (a file line stands for
+`from`), each dfg step's `variables`, no-statement-tier under dfg, and graph_status's `findings`
+(`findings.ts`: `cpg analyze`'s findings on `GraphSource.analyzeConfig()`); still twelve tools.
 Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
 
 - May import the MCP SDK (`@modelcontextprotocol/server`) and zod (input validation). Read-only: never
@@ -40,7 +43,13 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   A tool that lists FILE nodes (graph_status, list_files) misses none, so it adds no `not_ready`.
 - `graph-source.ts` belongs to two lanes at once (decision 256): lane C does not change it unless a
   brief names the change (sprint 90h's brief: the watch's `cascadeBudgetMs`, one line; sprint 90j's:
-  `GraphSource.query`, engine.read on the held session, for query_cypher).
+  `GraphSource.query`, engine.read on the held session, for query_cypher; sprint 93c's, decision 304:
+  `GraphSource.analyzeConfig`, the loaded config's analyze).
+- Findings come only from `analyze` of `@cpg/engine` on the payload and `analyzeConfig()`, so they
+  are `cpg analyze`'s for the same config; the MCP never filters or rewrites a finding but by rule and
+  path.
+- A flow answer at a line never answers for an enclosing statement: a line in code with no statement
+  tier is no-statement-tier, and a line no statement starts is invalid-arguments (path.ts A2 to A4).
 - query_cypher never reaches FalkorDB but through `GraphSource.query` (no driver, no store import in
   `src/**` outside tests). `cypher.integration.test.ts` runs it on the cpg-test harness
   (`CPG_TEST_FALKORDB_PORT`, lane C's 6385); `@cpg/store` is a devDependency for that test alone.

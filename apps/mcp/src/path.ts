@@ -12,9 +12,10 @@ import type { CallIndex } from './calls';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
-import { indexOf } from './graph-index';
+import { fileNotReady, indexOf } from './graph-index';
 import { pageOf } from './page';
 import type { GraphIndex } from './graph-index';
+import { freshnessOf, readDisk, workspacePathOf } from './paths';
 import { graphUnavailable } from './symbols';
 
 /** The layers, in the order a step's `layer` is chosen when its edge belongs to several. */
@@ -35,7 +36,10 @@ const PATH_REACH_DEFAULT_LIMIT = 50;
 export const PATH_REACH_MAX_LIMIT = 200;
 
 export interface PathArgs {
-  readonly from: string;
+  /** A node id or SYMBOL fqn; exactly one of `from` and `at` (sprint 93c). */
+  readonly from?: string | undefined;
+  /** A line of a workspace file standing for `from` (sprint 93c, the locator A1 to A6): reach mode only. */
+  readonly at?: PathAt | undefined;
   /** Absent: the reach mode (sprint 90l). */
   readonly to?: string | undefined;
   readonly layers?: readonly PathLayer[] | undefined;
@@ -45,6 +49,13 @@ export interface PathArgs {
   /** The reach mode's page: at most this many rows, and the cursor of the page before. */
   readonly limit?: number | undefined;
   readonly cursor?: string | undefined;
+}
+
+/** A line, and optionally a column, of a workspace file: both 1-based, as an editor shows them. */
+interface PathAt {
+  readonly file: string;
+  readonly line: number;
+  readonly column?: number | undefined;
 }
 
 /** Labels that are declarations (graph-index.ts's rule) and statement-tier labels. */
@@ -228,6 +239,10 @@ export const PATH_VERDICTS = {
   reachComplete: 'every node these layers reach within max_depth',
   reachLowerBound: 'a lower bound: the frontier counts what the search could not follow',
   reachNotReady: 'a lower bound: the graph is not ready or holds stale code, so it may lack edges',
+  severalAtLine:
+    'several statements start at this line: ask again with from set to one of located.candidates, or with a column',
+  noTier:
+    'this line is in code with no statement tier (a nested function, a module or class body, or TypeScript): the graph holds no statement-level flow for it',
 } as const;
 
 /** invalid-arguments' messages (pathBetween's doc, step 0). */
@@ -238,7 +253,26 @@ export const PATH_INVALID = {
   pagingInPath: 'limit and cursor apply only without to: an answer with to is not paged',
   cfgInReach:
     'cfg is execution order, not dependence: for impact use cdg and dfg (cfg works with to)',
+  fromOrAt: 'give exactly one of from and at',
+  atWithTo: 'at applies only without to: it locates the statement the reach mode starts from',
 } as const;
+
+/**
+ * invalid-arguments' message when `at` names a line, in a function with a statement tier, where no
+ * statement starts and that no multi-line statement spans (A4): `<file>:<line>` (and `:<column>` when
+ * given) is named, never the enclosing def.
+ */
+// REAL
+export function noStatementAt(file: string, line: number, column: number | undefined): string {
+  const where = column === undefined ? `${file}:${line}` : `${file}:${line}:${column}`;
+  return `${where} starts no statement the graph holds (a blank line, a comment, a decorator, or a line inside a compound statement's block or header): give the line where a statement starts`;
+}
+
+/** invalid-arguments' message when `at` names a line that no declaration of the graph spans (A2). */
+// REAL
+export function noCodeAt(file: string, line: number): string {
+  return `${file}:${line} is in no module, class or function the graph holds: the file is not indexed, failed to parse, or is shorter`;
+}
 
 /** The frontier kinds, in the order the answer lists them. */
 const FRONTIER_KINDS = [
@@ -314,7 +348,10 @@ const FRONTIER_KINDS = [
  *    METHOD's), else null; else null (a MODULE, TYPE_DECL, MEMBER, SYMBOL).
  *    A step is { type, source (E.source), target (E.target), along, layer, status (E.data.status
  *    when a string, else null), alternatives (for a CALLS step, how many distinct SYMBOL nodes its
- *    CALL's CALLS edges reach; else null), crossing }. crossing: 'call' for a CALLS step; 'module-data-flow' for
+ *    CALL's CALLS edges reach; else null), crossing, variables }. variables (sprint 93c, decision 304 Q4): for a
+ *    REACHING_DEF step, the distinct string data.variable of every payload REACHING_DEF edge from
+ *    E.source to E.target, in payload order (one step may carry several names: the edge list keeps one
+ *    edge per (definition, use, variable)); else null. crossing: 'call' for a CALLS step; 'module-data-flow' for
  *    a REACHING_DEF step whose E.source's method is null and E.target's is not, in either direction
  *    (controller decision 283, Q1); else null.
  * 5. Frontier. Every kind but depth-limit and budget is read on every visited node other than `to`
@@ -333,7 +370,12 @@ const FRONTIER_KINDS = [
  *    - symbol-no-declaration: a SYMBOL that no DEFINES edge from a declaration reaches and that has
  *      no ALIAS_OF target (an external or unindexed symbol).
  *    - alias-ambiguous: a SYMBOL with two or more ALIAS_OF targets (step 2's rule).
- *    - no-statement-tier (cfg or cdg chosen): a METHOD with no CONTAINS edge from it.
+ *    - no-statement-tier (cfg, cdg or dfg chosen; dfg since sprint 93c, decision 304 Q3, amending
+ *      decision 283's "never under dfg alone"): code with no statement tier, whose flow the graph
+ *      holds only sparsely or not at all. A METHOD with no CONTAINS edge from it counts itself; any
+ *      other node whose step-4 method is such a METHOD counts that METHOD (sampled by its id, though
+ *      it may not be visited); a MODULE or TYPE_DECL (a module or class body), and a MEMBER, CALL or
+ *      IMPORT whose step-4 method is null (module or class body code), counts itself. Each id once.
  *    - depth-limit (R1, controller decision 293): `to` not reached, a node at max_depth with a step,
  *      by step 2's rule in the walk's own layers and direction (ambiguous CALLS and ALIAS_OF
  *      included), to a node the search did not visit at any depth. A step to a visited node can
@@ -406,9 +448,57 @@ const FRONTIER_KINDS = [
  *     row's count), offset (the page's), rows (the page's), frontier, searched, notes } in
  *     pagedEnvelope(state, result, stale, { truncated, cursor } (the page's),
  *     indexOf(payload).notReadyFiles): `stale` is each page row stale by step 8's rule, in row order.
+ *
+ * The locator, `at` (sprint 93c, controller decision 304, Q1 and Q7; C-MCP I-33): a line of a file
+ * stands for `from`, so an agent asks a flow question where it reads the code.
+ * A0. Arguments, after status() and before the read, before step 0's: `from` and `at` both given, or
+ *     neither, is invalid-arguments PATH_INVALID.fromOrAt; `at` with `to` is PATH_INVALID.atWithTo.
+ *     Then step 0's and R0's checks. The file is workspacePathOf(status.root, at.file) (paths.ts):
+ *     null is errorEnvelope(state, 'invalid-path', 'not a path inside the workspace: <at.file>').
+ * A1. Ranges. A node's range is its data.range string "<startRow>:<startCol>-<endRow>:<endCol>" (rows
+ *     1-based, columns 0-based, the end exclusive; 04-schema range); a node whose data.range does not
+ *     parse so is never located. A node spans line L when startRow <= L <= endRow.
+ * A2. Scope. The declarations of the file are the METHOD, TYPE_DECL and MODULE nodes whose data.file
+ *     is the file and that span at.line, innermost first: by start (row, then column) latest first,
+ *     then end (row, then column) earliest first, then id in code-unit order. The scope is the first
+ *     of them, except that one whose header holds at.line is skipped while another follows it: its
+ *     header is the rows from its startRow to the start row of its data.name_range (A1's form), or its
+ *     startRow alone when that does not parse. A def or class line, and a decorator line (a decorated
+ *     definition's range starts at its decorator), belongs to the code around the definition, which
+ *     runs it (sprint 93c round two; C-MCP I-33). None at all: invalid-arguments
+ *     noCodeAt(file, at.line).
+ * A3. No tier. A scope that is a TYPE_DECL, a MODULE, or a METHOD with no CONTAINS edge from it holds
+ *     no statement tier: no search. complete false, verdict PATH_VERDICTS.noTier, from null, rows [],
+ *     total 0, offset 0, frontier { total: 1, kinds: [{ kind: 'no-statement-tier', count: 1, sample:
+ *     [the scope's id] }] }, searched { visited: 0, depth: 0, cut: 'none' }.
+ * A4. Candidates, in a scope with a tier: its tier nodes (the STATEMENT, CONTROL_STRUCTURE, RETURN and
+ *     IMPORT nodes a CONTAINS edge from the scope reaches) whose startRow is at.line; when there are
+ *     none, its STATEMENT, RETURN and IMPORT tier nodes with startRow < at.line <= endRow (a statement
+ *     written over several lines; never a CONTROL_STRUCTURE, whose range covers its block while it
+ *     stands for its header). With at.column, both sets keep only the nodes whose range holds the
+ *     position (at.line, at.column - 1): at or after the start, before the end; so "none" is read
+ *     after that filter, and a column inside a statement spanning the line picks it though another
+ *     starts there. Ordered by start (row, column), then id.
+ *     None: invalid-arguments noStatementAt(file, at.line, at.column).
+ * A5. Several candidates: no search. complete false, verdict PATH_VERDICTS.severalAtLine, from null,
+ *     the rest as A3's but frontier { total: 0, kinds: [] }. One: it is `from`, and the reach mode
+ *     runs from it as R0 to R6 say.
+ * A6. The answer is the reach mode's result (R6's keys) with `located` after `from`: { file (the
+ *     workspace path), line, column (at.column, or null), scope (A2's id), freshness, candidates (A5's
+ *     nodes as step 4's node view, in A4's order, or [] otherwise) }. freshness is freshnessOf(await
+ *     readDisk(status.root, file), indexOf(payload).files.get(file)) (I-19), read after the payload.
+ *     Q7: when it is not 'fresh', or the file's FILE is not ready (fileNotReady), the graph's lines may
+ *     not be the disk's, so the answer is partial: the located node (one candidate), each candidate
+ *     (several), or the scope (no tier) is a stale node, first in stale_nodes, before R6's; and a
+ *     search's complete is false, its verdict reachNotReady unless the frontier is non-empty. The page's
+ *     args are R5's with `from` replaced by at: `<file>:<line>:<column, or ''>`. A3 and A5 answers are
+ *     pagedEnvelope with truncated false and cursor null, and carry the not_ready of R6.
  */
 // REAL
 export async function pathBetween(source: GraphSource, args: PathArgs): Promise<Envelope> {
+  if (args.at !== undefined || args.from === undefined) {
+    return reachFrom(source, args);
+  }
   if (args.to === undefined || args.limit !== undefined || args.cursor !== undefined) {
     return reachFrom(source, args);
   }
@@ -434,7 +524,7 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
   const wanted = Math.max(1, Math.min(args.paths ?? 1, PATH_MAX_PATHS));
   const notes = notesOf(chosen);
 
-  const fromId = endpointOf(index, calls, args.from);
+  const fromId = endpointOf(index, calls, args.from ?? '');
   const toId = endpointOf(index, calls, to);
   const view = (id: string | null): PathNode | null => {
     const node = id === null ? undefined : index.nodes.get(id);
@@ -594,7 +684,14 @@ function isAmbiguous(step: Step): boolean {
 /** The reach mode and step 0's argument checks (pathBetween's doc, step 0 and R1 to R6). */
 // REAL
 async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope> {
-  const { state, error } = source.status();
+  const status = source.status();
+  const { state, error } = status;
+  if ((args.from === undefined) === (args.at === undefined)) {
+    return errorEnvelope(state, 'invalid-arguments', PATH_INVALID.fromOrAt);
+  }
+  if (args.at !== undefined && args.to !== undefined) {
+    return errorEnvelope(state, 'invalid-arguments', PATH_INVALID.atWithTo);
+  }
   if (args.paths !== undefined && args.to === undefined) {
     return errorEnvelope(state, 'invalid-arguments', PATH_INVALID.pathsInReach);
   }
@@ -603,6 +700,10 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
   }
   if (args.to === undefined && args.layers?.includes('cfg') === true) {
     return errorEnvelope(state, 'invalid-arguments', PATH_INVALID.cfgInReach);
+  }
+  const file = args.at === undefined ? null : workspacePathOf(status.root, args.at.file);
+  if (args.at !== undefined && file === null) {
+    return errorEnvelope(state, 'invalid-path', `not a path inside the workspace: ${args.at.file}`);
   }
   let payload: GraphPayload | null;
   try {
@@ -622,7 +723,67 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
   const direction = args.direction ?? 'backward';
   const maxDepth = Math.max(0, Math.min(args.max_depth ?? PATH_DEFAULT_DEPTH, PATH_MAX_DEPTH));
   const notReady = indexOf(payload).notReadyFiles;
-  const fromId = endpointOf(index, calls, args.from);
+  const notes = [...notesOf(chosen), PATH_NOTES.reach];
+  let fromId: string | null = null;
+  let located: LocatedView | null = null;
+  let suspect = false;
+  if (args.at !== undefined && file !== null) {
+    const found = locate(index, file, args.at.line, args.at.column);
+    if (found.kind === 'invalid') {
+      return errorEnvelope(state, 'invalid-arguments', found.message);
+    }
+    const entry = indexOf(payload).files.get(file);
+    const freshness = freshnessOf(await readDisk(status.root, file), entry);
+    suspect =
+      freshness !== 'fresh' || (entry !== undefined && fileNotReady(entry.status, entry.language));
+    const candidates =
+      found.kind === 'several'
+        ? found.ids.flatMap((id) => {
+            const node = index.nodes.get(id);
+            return node === undefined ? [] : [nodeView(index, node)];
+          })
+        : [];
+    located = {
+      file,
+      line: args.at.line,
+      column: args.at.column ?? null,
+      scope: found.scope,
+      freshness,
+      candidates,
+    };
+    if (found.kind !== 'node') {
+      const several = found.kind === 'several';
+      const result = {
+        mode: 'reach',
+        from: null,
+        located,
+        layers,
+        direction,
+        max_depth: maxDepth,
+        complete: false,
+        verdict: several ? PATH_VERDICTS.severalAtLine : PATH_VERDICTS.noTier,
+        total: 0,
+        offset: 0,
+        rows: [],
+        frontier: several
+          ? { total: 0, kinds: [] }
+          : { total: 1, kinds: [{ kind: 'no-statement-tier', count: 1, sample: [found.scope] }] },
+        searched: { visited: 0, depth: 0, cut: 'none' },
+        notes,
+      };
+      const ids = found.kind === 'several' ? found.ids : [found.scope];
+      return pagedEnvelope(
+        state,
+        result,
+        suspect ? ids : [],
+        { truncated: false, cursor: null },
+        notReady,
+      );
+    }
+    fromId = found.id;
+  } else {
+    fromId = endpointOf(index, calls, args.from ?? '');
+  }
   const fromNode = fromId === null ? undefined : index.nodes.get(fromId);
   if (fromId === null || fromNode === undefined) {
     const result = {
@@ -638,7 +799,7 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
       rows: [],
       frontier: { total: 0, kinds: [] },
       searched: { visited: 0, depth: 0, cut: 'none' },
-      notes: [...notesOf(chosen), PATH_NOTES.reach],
+      notes,
     };
     return pagedEnvelope(state, result, [], { truncated: false, cursor: null }, notReady);
   }
@@ -667,7 +828,8 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
     const node = index.nodes.get(id);
     return node !== undefined && isStale(node, files);
   });
-  const complete = frontier.total === 0 && state === 'ready' && notReady === 0 && !staleOnWay;
+  const complete =
+    frontier.total === 0 && state === 'ready' && notReady === 0 && !staleOnWay && !suspect;
   const all: ReachRow[] = [];
   for (const id of found.order) {
     const node = index.nodes.get(id);
@@ -682,7 +844,14 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
   }
   const page = pageOf(all, {
     tool: 'path_between',
-    args: { from: args.from, layers: layers.join(','), direction, max_depth: maxDepth },
+    args: {
+      ...(located === null
+        ? { from: args.from ?? '' }
+        : { at: `${located.file}:${located.line}:${located.column ?? ''}` }),
+      layers: layers.join(','),
+      direction,
+      max_depth: maxDepth,
+    },
     limit: args.limit ?? PATH_REACH_DEFAULT_LIMIT,
     cursor: args.cursor,
   });
@@ -691,6 +860,7 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
   const result = {
     mode: 'reach',
     from: nodeView(index, fromNode),
+    ...(located === null ? {} : { located }),
     layers,
     direction,
     max_depth: maxDepth,
@@ -710,12 +880,12 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
       depth: deepest,
       cut: found.budget ? 'budget' : atLimit.length > 0 ? 'depth' : 'none',
     },
-    notes: [...notesOf(chosen), PATH_NOTES.reach],
+    notes,
   };
-  const stale: string[] = [];
+  const stale: string[] = suspect ? [fromId] : [];
   for (const row of page.rows) {
     const node = index.nodes.get(row.id);
-    if (node !== undefined && isStale(node, files)) stale.push(row.id);
+    if (node !== undefined && isStale(node, files) && !stale.includes(row.id)) stale.push(row.id);
   }
   return pagedEnvelope(
     state,
@@ -724,6 +894,106 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
     { truncated: page.truncated, cursor: page.cursor },
     notReady,
   );
+}
+
+/** A6's `located`. */
+interface LocatedView {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number | null;
+  readonly scope: string;
+  readonly freshness: string;
+  readonly candidates: readonly PathNode[];
+}
+
+/** One parsed `data.range` (A1): rows 1-based, columns 0-based, the end exclusive. */
+interface Rng {
+  readonly sr: number;
+  readonly sc: number;
+  readonly er: number;
+  readonly ec: number;
+}
+
+const RANGE_PATTERN = /^(\d+):(\d+)-(\d+):(\d+)$/;
+
+function parseRange(value: unknown): Rng | null {
+  if (typeof value !== 'string') return null;
+  const m = RANGE_PATTERN.exec(value);
+  if (m === null) return null;
+  return { sr: Number(m[1]), sc: Number(m[2]), er: Number(m[3]), ec: Number(m[4]) };
+}
+
+function cmpPos(ar: number, ac: number, br: number, bc: number): number {
+  return ar - br || ac - bc;
+}
+
+/** The outcome of A2 to A5. */
+type Locate =
+  | { readonly kind: 'node'; readonly id: string; readonly scope: string }
+  | { readonly kind: 'several'; readonly ids: readonly string[]; readonly scope: string }
+  | { readonly kind: 'no-tier'; readonly scope: string }
+  | { readonly kind: 'invalid'; readonly message: string };
+
+const SCOPE_LABELS: ReadonlySet<string> = new Set(['METHOD', 'TYPE_DECL', 'MODULE']);
+const TIER_LABELS: ReadonlySet<string> = new Set(STATEMENT);
+const MULTILINE_LABELS: ReadonlySet<string> = new Set(['STATEMENT', 'RETURN', 'IMPORT']);
+
+/** A2: the innermost declaration of `file` spanning `line`, skipping one whose header holds it while another follows. */
+function scopeAt(index: PathIndex, file: string, line: number): string | null {
+  const spans: { id: string; r: Rng; header: number }[] = [];
+  for (const node of index.nodes.values()) {
+    if (!SCOPE_LABELS.has(node.type) || str(node.data?.['file']) !== file) continue;
+    const r = parseRange(node.data?.['range']);
+    if (r === null || r.sr > line || line > r.er) continue;
+    const name = parseRange(node.data?.['name_range']);
+    spans.push({ id: node.id, r, header: name === null ? r.sr : name.sr });
+  }
+  const sorted = spans.toSorted(
+    (a, b) =>
+      cmpPos(b.r.sr, b.r.sc, a.r.sr, a.r.sc) ||
+      cmpPos(a.r.er, a.r.ec, b.r.er, b.r.ec) ||
+      cmp(a.id, b.id),
+  );
+  for (const [i, span] of sorted.entries()) {
+    const inHeader = span.r.sr <= line && line <= span.header;
+    if (inHeader && i < sorted.length - 1) continue;
+    return span.id;
+  }
+  return null;
+}
+
+/** A2 to A5: what the line `line` (and `column`, 1-based) of `file` stands for. */
+function locate(index: PathIndex, file: string, line: number, column: number | undefined): Locate {
+  const scope = scopeAt(index, file, line);
+  if (scope === null) return { kind: 'invalid', message: noCodeAt(file, line) };
+  const scopeNode = index.nodes.get(scope);
+  const outs = index.out.get(scope) ?? [];
+  const tier = outs.filter((ed) => ed.type === 'CONTAINS');
+  if (scopeNode?.type !== 'METHOD' || tier.length === 0) return { kind: 'no-tier', scope };
+  const members: { id: string; label: string; r: Rng }[] = [];
+  for (const ed of tier) {
+    const node = index.nodes.get(ed.target);
+    const r = parseRange(node?.data?.['range']);
+    if (node === undefined || r === null || !TIER_LABELS.has(node.type)) continue;
+    if (column !== undefined) {
+      const col = column - 1;
+      if (cmpPos(r.sr, r.sc, line, col) > 0 || cmpPos(line, col, r.er, r.ec) >= 0) continue;
+    }
+    members.push({ id: node.id, label: node.type, r });
+  }
+  let candidates = members.filter((m) => m.r.sr === line);
+  if (candidates.length === 0) {
+    candidates = members.filter(
+      (m) => MULTILINE_LABELS.has(m.label) && m.r.sr < line && line <= m.r.er,
+    );
+  }
+  const ordered = candidates.toSorted(
+    (a, b) => cmpPos(a.r.sr, a.r.sc, b.r.sr, b.r.sc) || cmp(a.id, b.id),
+  );
+  const first = ordered[0];
+  if (first === undefined) return { kind: 'invalid', message: noStatementAt(file, line, column) };
+  if (ordered.length === 1) return { kind: 'node', id: first.id, scope };
+  return { kind: 'several', ids: ordered.map((m) => m.id), scope };
 }
 
 interface ReachRow extends PathNode {
@@ -755,6 +1025,8 @@ interface PathIndex {
   readonly scope: ReadonlyMap<string, string>;
   /** Every id some CALLS edge targets. */
   readonly callTargets: ReadonlySet<string>;
+  /** `${source}\0${target}` to the distinct string data.variable of every payload REACHING_DEF edge there. */
+  readonly variables: ReadonlyMap<string, readonly string[]>;
 }
 
 const PATH_INDEXES = new WeakMap<GraphPayload, PathIndex>();
@@ -778,9 +1050,19 @@ function pathIndexOf(payload: GraphPayload): PathIndex {
   const declares = new Map<string, string>();
   const scope = new Map<string, string>();
   const callTargets = new Set<string>();
+  const variables = new Map<string, string[]>();
   const seen = new Set<string>();
   payload.edges.forEach((e, index) => {
     if (e.type === undefined) return;
+    if (e.type === 'REACHING_DEF') {
+      const variable = e.data?.['variable'];
+      if (typeof variable === 'string') {
+        const key = `${e.source}\u0000${e.target}`;
+        const names = variables.get(key);
+        if (names === undefined) variables.set(key, [variable]);
+        else if (!names.includes(variable)) names.push(variable);
+      }
+    }
     const key = `${e.type}\u0000${e.source}\u0000${e.target}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -793,7 +1075,17 @@ function pathIndexOf(payload: GraphPayload): PathIndex {
     else if (e.type === 'IN_SCOPE' && !scope.has(e.source)) scope.set(e.source, e.target);
     else if (e.type === 'CALLS') callTargets.add(e.target);
   });
-  const built: PathIndex = { nodes, out, inn, contains, hasParam, declares, scope, callTargets };
+  const built: PathIndex = {
+    nodes,
+    out,
+    inn,
+    contains,
+    hasParam,
+    declares,
+    scope,
+    callTargets,
+    variables,
+  };
   PATH_INDEXES.set(payload, built);
   return built;
 }
@@ -966,6 +1258,7 @@ interface PathStep {
   readonly status: string | null;
   readonly alternatives: number | null;
   readonly crossing: string | null;
+  readonly variables: readonly string[] | null;
 }
 
 interface FoundPath {
@@ -979,6 +1272,7 @@ function stepView(index: PathIndex, step: Step): PathStep {
   const { ed } = step;
   let alternatives: number | null = null;
   let crossing: string | null = null;
+  let variables: readonly string[] | null = null;
   if (ed.type === 'CALLS') {
     const symbols = new Set<string>();
     for (const o of index.out.get(ed.source) ?? []) {
@@ -987,6 +1281,7 @@ function stepView(index: PathIndex, step: Step): PathStep {
     alternatives = symbols.size;
     crossing = 'call';
   } else if (ed.type === 'REACHING_DEF') {
+    variables = index.variables.get(`${ed.source}\u0000${ed.target}`) ?? [];
     const s = index.nodes.get(ed.source);
     const t = index.nodes.get(ed.target);
     if (s !== undefined && t !== undefined) {
@@ -1002,6 +1297,7 @@ function stepView(index: PathIndex, step: Step): PathStep {
     status: str(ed.data?.['status']),
     alternatives,
     crossing,
+    variables,
   };
 }
 
@@ -1154,7 +1450,8 @@ function frontierOf(
   const hits = new Map<string, string[]>();
   const hit = (kind: string, id: string): void => push(hits, kind, id);
   const left = new Set(budgetLeft);
-  const statements = chosen.has('cfg') || chosen.has('cdg');
+  const statements = chosen.has('cfg') || chosen.has('cdg') || chosen.has('dfg');
+  const tierless = new Set<string>();
   for (const id of order) {
     if (id === toId || left.has(id)) continue;
     const node = index.nodes.get(id);
@@ -1200,11 +1497,24 @@ function frontierOf(
         if (aliases >= 2) hit('alias-ambiguous', id);
         break;
       }
-      case 'METHOD':
-        if (statements && !outs.some((e) => e.type === 'CONTAINS')) hit('no-statement-tier', id);
-        break;
       default:
         break;
+    }
+    if (statements) {
+      const method = methodOf(index, node);
+      let counted: string | null = null;
+      if (method === null) {
+        if (['MODULE', 'TYPE_DECL', 'MEMBER', 'CALL', 'IMPORT'].includes(node.type)) counted = id;
+      } else if (
+        index.nodes.get(method)?.type === 'METHOD' &&
+        !(index.out.get(method) ?? []).some((e) => e.type === 'CONTAINS')
+      ) {
+        counted = method;
+      }
+      if (counted !== null && !tierless.has(counted)) {
+        tierless.add(counted);
+        hit('no-statement-tier', counted);
+      }
     }
   }
   for (const id of unattributedCall) hit('unattributed-call', id);
@@ -1233,5 +1543,6 @@ export function pathBetweenDescription(): string {
     "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement layers, the depth limit (a node at max_depth with a step to a node not visited) and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
     'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is statement-level in Python functions with a statement tier and sparse elsewhere (TypeScript, nested functions, module and class bodies), and TypeScript has no statement layers yet (no cfg or cdg).',
     "Without to, the reach mode answers impact: every node the walk reaches from from, by default backward over calls and imports. It follows dependencies only: backward is what depends on from (callers, importers, the module or method that declares or contains it, subclasses, the statements a definition reaches or a condition controls), forward is what from depends on; it never walks from a member to its siblings. cfg is refused there (execution order is not dependence; use cdg and dfg), and works with to. Each row is a node with its distance, via (the first step it came by) and certain (false when only an ambiguous call reaches it). complete is true only when the frontier is empty and the graph is ready with no stale code on the way: the verdict is then 'every node these layers reach within max_depth', else 'a lower bound: the frontier counts what the search could not follow' or 'a lower bound: the graph is not ready or holds stale code, so it may lack edges'. Backward, the frontier also counts calls and import sites the resolver has not linked that could depend on what was reached (unattributed-call, unattributed-import); A6, method-call resolution, will shrink unattributed-call. Rows are paged: limit (default 50, at most 200) and cursor. paths applies only with to, limit and cursor only without it (else invalid-arguments).",
+    'Flow questions at a line: instead of from, pass at { file, line, column? } (without to) and the reach mode starts from the statement that line starts. With max_depth 1: what reaches this use is layers [dfg] direction forward; what this definition reaches is [dfg] backward; what controls this statement is [cdg] forward; what this statement controls is [cdg] backward (reach follows dependencies, so forward is what the statement depends on). Each dfg step names its variables. The answer adds located (file, line, column, scope: the function, class or module holding the line, freshness of the file on disk, candidates). Several statements on the line: no search, located.candidates lists them; ask again with from or a column. A line in code with no statement tier (a nested function, a module or class body, TypeScript): no search, complete false and frontier no-statement-tier, never an empty complete answer. A line where no statement starts (blank, comment, decorator, inside a block) is invalid-arguments. A def or decorator line belongs to the code around the definition. A file changed on disk since it was indexed makes the answer partial and never complete. Under dfg, cfg or cdg, any code with no statement tier the walk touches is counted as no-statement-tier.',
   ].join(' ');
 }

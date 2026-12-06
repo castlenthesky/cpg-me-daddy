@@ -6,6 +6,7 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { graphStatus } from './answers';
 import { callersOf, calleesOf } from './callers';
+import { FINDING_RULES, FINDINGS_MAX_LIMIT } from './findings';
 import {
   PATH_LAYERS,
   PATH_MAX_DEPTH,
@@ -59,8 +60,17 @@ export const TOOLS = [
     name: 'graph_status',
     title: 'Graph status',
     description:
-      'The state of this workspace graph: starting, indexing, ready or error (with why), the store (memory or falkor), the engine, the config file, node and edge counts by label, edge type and node status, how many code files are not ready (not_ready_files) or were never parsed (unparsed_files), the files whose code failed to index, with why (error_files: the first 20 by path, each with its error_reason, and the total), and the files whose code is out of date after a save they depend on, with which saves (stale_files: the first 20 by path, each with its stale_reason, and the total). Call it first.',
-    inputSchema: z.object({}),
+      'The state of this workspace graph: starting, indexing, ready or error (with why), the store (memory or falkor), the engine, the config file, node and edge counts by label, edge type and node status, how many code files are not ready (not_ready_files) or were never parsed (unparsed_files), the files whose code failed to index, with why (error_files: the first 20 by path, each with its error_reason, and the total), and the files whose code is out of date after a save they depend on, with which saves (stale_files: the first 20 by path, each with its stale_reason, and the total). Call it first. Pass findings ({} for the whole workspace, or path for a file or directory, rules to choose rules) to get the findings of cpg analyze on the graph as it is, under the workspace config: unreachable code, constant conditions, functions that always raise, import cycles, hubs, unresolved imports and size smells, each with its file, range, the nodes it names and whether its file is fresh on disk. Findings are paged (limit, cursor); their frontier counts what the rules skipped (calls and imports with no usable edge, functions with no statement tier), and complete is true only when nothing was skipped on a ready graph with every listed file fresh.',
+    inputSchema: z.object({
+      findings: z
+        .object({
+          path: z.string().min(1).max(4096).optional(),
+          rules: z.array(z.enum(FINDING_RULES)).min(1).max(FINDING_RULES.length).optional(),
+          limit: z.number().int().min(1).max(FINDINGS_MAX_LIMIT).optional(),
+          cursor: z.string().min(1).optional(),
+        })
+        .optional(),
+    }),
   },
   {
     name: 'find_symbol',
@@ -194,7 +204,14 @@ export const TOOLS = [
     title: 'Path between two nodes, or what one reaches',
     description: pathBetweenDescription() + NOT_READY_NOTE,
     inputSchema: z.object({
-      from: z.string().min(1).max(4096),
+      from: z.string().min(1).max(4096).optional(),
+      at: z
+        .object({
+          file: z.string().min(1).max(4096),
+          line: z.number().int().min(1),
+          column: z.number().int().min(1).optional(),
+        })
+        .optional(),
       to: z.string().min(1).max(4096).optional(),
       layers: z.array(z.enum(PATH_LAYERS)).min(1).max(PATH_LAYERS.length).optional(),
       direction: z.enum(['forward', 'backward']).optional(),
@@ -222,7 +239,7 @@ type Bodies = {
   ) => Promise<Envelope>;
 };
 const ANSWERS: Bodies = {
-  graph_status: (source) => graphStatus(source),
+  graph_status: (source, args) => graphStatus(source, args),
   find_symbol: findSymbol,
   symbol_details: symbolDetails,
   file_outline: fileOutline,

@@ -1,0 +1,256 @@
+// graph_status's findings (sprint 93c, U11.6.1's MCP part; controller decision 304, Q5 and Q6; C-MCP
+// I-34): `cpg analyze`'s findings for a file, a directory or the workspace, paged, each with its file's
+// freshness, and with what the rules skipped as the frontier.
+
+import { analyze } from '@cpg/engine';
+import type { AnalyzeConfig, AnalyzeResult, AnalyzeRuleId, FindingSeverity } from '@cpg/engine';
+import type { GraphPayload, SourceRange } from '@cpg/model';
+import { pageOf } from './page';
+import type { CursorErrorCode } from './page';
+import { workspacePathOf } from './paths';
+import type { Freshness } from './paths';
+
+function compareUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** The rule ids graph_status's findings may name, in `cpg analyze`'s order (AnalyzeRuleId's). */
+export const FINDING_RULES = [
+  'import-cycle',
+  'hub',
+  'unresolved-import',
+  'size',
+  'unreachable-code',
+  'constant-condition',
+  'always-raises',
+] as const satisfies readonly AnalyzeRuleId[];
+
+/** Every AnalyzeRuleId is in FINDING_RULES: a new rule id does not compile until it is listed. */
+type MissingRule = Exclude<AnalyzeRuleId, (typeof FINDING_RULES)[number]>;
+const ALL_RULES_LISTED: [MissingRule] extends [never] ? true : never = true;
+void ALL_RULES_LISTED;
+
+const FINDINGS_DEFAULT_LIMIT = 50;
+export const FINDINGS_MAX_LIMIT = 200;
+
+/** The note every findings answer carries (step 6). */
+export const FINDINGS_NOTE =
+  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with no statement tier, such as a nested function or any TypeScript function): it is counted over the whole graph, whatever path filters the rows. complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk.";
+
+/** graph_status's `findings` argument. */
+export interface FindingsArgs {
+  /** A workspace file or directory; absent: the whole workspace. */
+  readonly path?: string | undefined;
+  /** Only these rules' findings and tallies; absent: every rule. */
+  readonly rules?: readonly AnalyzeRuleId[] | undefined;
+  readonly limit?: number | undefined;
+  readonly cursor?: string | undefined;
+}
+
+/** One finding as graph_status lists it. */
+interface FindingRow {
+  /** `<rule>@<node_ids joined by ','>`: the page's row id. */
+  readonly id: string;
+  readonly rule: AnalyzeRuleId;
+  readonly severity: FindingSeverity;
+  readonly message: string;
+  readonly file: string;
+  /** The finding's range, 0-based as Finding.range (startRow, startColumn, endRow, endColumn). */
+  readonly range: SourceRange;
+  readonly node_ids: readonly string[];
+  /** Its file's freshness on disk (paths.ts freshnessOf). */
+  readonly freshness: Freshness;
+}
+
+/** One frontier entry: a rule's skipped count under one edge type and key. */
+interface FindingsSkip {
+  readonly rule: AnalyzeRuleId;
+  readonly edge: string;
+  readonly key: string;
+  readonly count: number;
+}
+
+interface FindingsAnswer {
+  readonly path: string | null;
+  readonly rules: readonly AnalyzeRuleId[];
+  readonly rules_run: readonly AnalyzeRuleId[];
+  readonly complete: boolean;
+  readonly total: number;
+  readonly offset: number;
+  readonly rows: readonly FindingRow[];
+  readonly frontier: { readonly total: number; readonly kinds: readonly FindingsSkip[] };
+  readonly note: string;
+}
+
+export type FindingsOutcome =
+  | {
+      readonly kind: 'answer';
+      readonly answer: FindingsAnswer;
+      /** node_ids[0] of each page row whose freshness is not 'fresh', in row order. */
+      readonly stale: readonly string[];
+      readonly truncated: boolean;
+      readonly cursor: string | null;
+    }
+  | {
+      readonly kind: 'refused';
+      readonly code: CursorErrorCode | 'invalid-path';
+      readonly message: string;
+    };
+
+/** What findingsOf reads besides the payload: the disk, through paths.ts, and the graph's trust. */
+export interface FindingsContext {
+  /** The workspace root, absolute (SourceStatus.root). */
+  readonly root: string;
+  /** The source's state: complete needs 'ready'. */
+  readonly ready: boolean;
+  /** indexOf(payload).notReadyFiles: complete needs 0. */
+  readonly notReadyFiles: number;
+  /** freshnessOf(await readDisk(root, file), indexOf(payload).files.get(file)) for one file. */
+  readonly freshness: (file: string) => Promise<Freshness>;
+}
+
+/**
+ * The analyze result of `payload` under `config`, computed once per (payload object, config object)
+ * pair and kept while both live: a memory store's generation shares one payload object, so its
+ * findings are computed once per generation.
+ */
+// REAL
+const analyzedCache = new WeakMap<GraphPayload, WeakMap<AnalyzeConfig, AnalyzeResult>>();
+
+// REAL
+export function analyzed(payload: GraphPayload, config: AnalyzeConfig): AnalyzeResult {
+  let byConfig = analyzedCache.get(payload);
+  if (byConfig === undefined) {
+    byConfig = new WeakMap();
+    analyzedCache.set(payload, byConfig);
+  }
+  let result = byConfig.get(config);
+  if (result === undefined) {
+    result = analyze(payload, config);
+    byConfig.set(config, result);
+  }
+  return result;
+}
+
+/**
+ * graph_status's findings (controller decision 304; C-MCP I-34). In order:
+ * 1. The path: absent, the whole workspace (path null); else workspacePathOf(ctx.root, args.path),
+ *    and null is refused `invalid-path`, "not a path inside the workspace: <args.path>" (as
+ *    file_outline), before anything else.
+ * 2. `analyzed(payload, config)`: `analyze` from @cpg/engine, the function `cpg analyze` runs, on the
+ *    config the source loaded, so with the same config the findings are the CLI's, in its order.
+ * 3. rules: args.rules (duplicates once), else every rule, in FINDING_RULES order. rules_run: the
+ *    chosen rules the result has a `skipped` entry for (the enabled ones), in that order.
+ * 4. rows: the result's findings, in its order, whose ruleId is chosen and whose file is the path or
+ *    starts with the path and '/' (every finding when the path is null). Each is { id
+ *    (`<ruleId>@<nodeIds joined by ','>`), rule (ruleId), severity, message, file, range (the finding's
+ *    range object as it is), node_ids (nodeIds), freshness (ctx.freshness(file), asked once per
+ *    distinct file, in row order) }.
+ * 5. frontier: for each chosen rule in FINDING_RULES order with a skipped entry, each edge type of its
+ *    tally in code-unit order, each key of that edge type in code-unit order, one { rule, edge, key,
+ *    count } (a count of 0 is never listed); total the sum of the counts. The tally is the whole
+ *    graph's, whatever the path.
+ * 6. complete: ctx.ready, ctx.notReadyFiles 0, frontier.total 0, and every row's freshness 'fresh'
+ *    (all rows, not only the page's). note: FINDINGS_NOTE.
+ * 7. The page: pageOf(rows, { tool: 'graph_status', args: { findings_path: the path, or '' when null,
+ *    rules: the chosen rules joined by ',' }, limit: args.limit ?? FINDINGS_DEFAULT_LIMIT, cursor:
+ *    args.cursor }); a refused cursor is refused with its code and message. The answer is { path,
+ *    rules, rules_run, complete, total (every row's count), offset, rows (the page's), frontier, note },
+ *    stale node_ids[0] of each page row whose freshness is not 'fresh', in row order, with the page's
+ *    truncated and cursor.
+ */
+// REAL
+export async function findingsOf(
+  payload: GraphPayload,
+  config: AnalyzeConfig,
+  args: FindingsArgs,
+  ctx: FindingsContext,
+): Promise<FindingsOutcome> {
+  let path: string | null = null;
+  if (args.path !== undefined) {
+    path = workspacePathOf(ctx.root, args.path);
+    if (path === null) {
+      return {
+        kind: 'refused',
+        code: 'invalid-path',
+        message: `not a path inside the workspace: ${args.path}`,
+      };
+    }
+  }
+  const result = analyzed(payload, config);
+  const wanted = new Set<AnalyzeRuleId>(args.rules ?? FINDING_RULES);
+  const rules = FINDING_RULES.filter((rule) => wanted.has(rule));
+  const rulesRun = rules.filter((rule) => result.skipped[rule] !== undefined);
+
+  const freshnessByFile = new Map<string, Freshness>();
+  const rows: FindingRow[] = [];
+  for (const finding of result.findings) {
+    if (!wanted.has(finding.ruleId)) continue;
+    if (path !== null && finding.file !== path && !finding.file.startsWith(`${path}/`)) continue;
+    let freshness = freshnessByFile.get(finding.file);
+    if (freshness === undefined) {
+      freshness = await ctx.freshness(finding.file);
+      freshnessByFile.set(finding.file, freshness);
+    }
+    rows.push({
+      id: `${finding.ruleId}@${finding.nodeIds.join(',')}`,
+      rule: finding.ruleId,
+      severity: finding.severity,
+      message: finding.message,
+      file: finding.file,
+      range: finding.range,
+      node_ids: finding.nodeIds,
+      freshness,
+    });
+  }
+
+  const kinds: FindingsSkip[] = [];
+  let frontierTotal = 0;
+  for (const rule of rules) {
+    const tally = result.skipped[rule];
+    if (tally === undefined) continue;
+    const edges = Object.entries(tally).toSorted((a, b) => compareUnits(a[0], b[0]));
+    for (const [edge, keys] of edges) {
+      for (const key of Object.keys(keys).toSorted(compareUnits)) {
+        const count = keys[key] ?? 0;
+        if (count === 0) continue;
+        kinds.push({ rule, edge, key, count });
+        frontierTotal += count;
+      }
+    }
+  }
+
+  const complete =
+    ctx.ready &&
+    ctx.notReadyFiles === 0 &&
+    frontierTotal === 0 &&
+    rows.every((row) => row.freshness === 'fresh');
+
+  const page = pageOf(rows, {
+    tool: 'graph_status',
+    args: { findings_path: path ?? '', rules: rules.join(',') },
+    limit: args.limit ?? FINDINGS_DEFAULT_LIMIT,
+    cursor: args.cursor,
+  });
+  if (page.kind === 'refused') return { kind: 'refused', code: page.code, message: page.message };
+  const stale = page.rows.flatMap((row) =>
+    row.freshness === 'fresh' || row.node_ids[0] === undefined ? [] : [row.node_ids[0]],
+  );
+  return {
+    kind: 'answer',
+    answer: {
+      path,
+      rules,
+      rules_run: rulesRun,
+      complete,
+      total: page.total,
+      offset: page.offset,
+      rows: page.rows,
+      frontier: { total: frontierTotal, kinds },
+      note: FINDINGS_NOTE,
+    },
+    stale,
+    truncated: page.truncated,
+    cursor: page.cursor,
+  };
+}

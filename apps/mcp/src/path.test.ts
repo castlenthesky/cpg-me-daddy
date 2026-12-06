@@ -63,6 +63,7 @@ function sourceOf(
     }),
     read,
     query: () => Promise.resolve(null),
+    analyzeConfig: () => null,
     close: () => Promise.resolve(),
   };
 }
@@ -93,6 +94,7 @@ interface StepView {
   status: string | null;
   alternatives: number | null;
   crossing: string | null;
+  variables: string[] | null;
 }
 interface PathView {
   length: number;
@@ -169,6 +171,7 @@ const step = (
   status: null,
   alternatives: null,
   crossing: null,
+  variables: null,
   ...extra,
 });
 const CALLS_STEP = { status: 'resolved', alternatives: 1, crossing: 'call' };
@@ -740,7 +743,7 @@ describe('path_between: statement layers, bridges and crossings', () => {
       notes: [PATH_NOTES.dfg, PATH_NOTES.noReturn],
     });
     expect(pathsOf(envelope)[0]?.steps).toStrictEqual([
-      step('REACHING_DEF', 'p:x', 'c:9', true, { layer: 'dfg' }),
+      step('REACHING_DEF', 'p:x', 'c:9', true, { layer: 'dfg', variables: ['x'] }),
       step('CALLS', 'c:9', 's:g', true, CALLS_STEP),
       step('DEFINES', 'm:g', 's:g', false),
     ]);
@@ -775,7 +778,11 @@ describe('path_between: statement layers, bridges and crossings', () => {
         node('c:9', 'CALL', null, 'm:f', '3:4-3:10'),
       ],
       steps: [
-        step('REACHING_DEF', 'mem:k', 'c:9', true, { layer: 'dfg', crossing: 'module-data-flow' }),
+        step('REACHING_DEF', 'mem:k', 'c:9', true, {
+          layer: 'dfg',
+          crossing: 'module-data-flow',
+          variables: ['k'],
+        }),
       ],
     });
   });
@@ -832,15 +839,21 @@ describe('path_between: statement layers, bridges and crossings', () => {
     );
     const flat = await ask(p, { from: 'mem:k', to: 'c:top', layers: ['dfg'] });
     expect(pathsOf(flat)[0]?.steps).toStrictEqual([
-      step('REACHING_DEF', 'mem:k', 'c:top', true, { layer: 'dfg' }),
+      step('REACHING_DEF', 'mem:k', 'c:top', true, { layer: 'dfg', variables: ['k'] }),
     ]);
     const back = await ask(p, { from: 'c:9', to: 'mem:k', layers: ['dfg'], direction: 'backward' });
     expect(pathsOf(back)[0]?.steps).toStrictEqual([
-      step('REACHING_DEF', 'mem:k', 'c:9', false, { layer: 'dfg', crossing: 'module-data-flow' }),
+      step('REACHING_DEF', 'mem:k', 'c:9', false, {
+        layer: 'dfg',
+        crossing: 'module-data-flow',
+        variables: ['k'],
+      }),
     ]);
   });
 
-  it('no-statement-tier is counted under cdg, never under dfg alone (TypeScript writes REACHING_DEF)', async () => {
+  // Reworked in sprint 93c (controller decision 304, Q3): dfg counts no-statement-tier too, so an
+  // answer from a METHOD with no tier is never complete under dfg either.
+  it('no-statement-tier is counted under cdg and under dfg alone (decision 304)', async () => {
     const cdg = await ask(P, { from: 'm:t', to: 'm:f', layers: ['cdg'] });
     expect(resultOf(cdg)).toMatchObject({
       verdict: PATH_VERDICTS.frontier,
@@ -849,8 +862,8 @@ describe('path_between: statement layers, bridges and crossings', () => {
     });
     const dfg = await ask(P, { from: 'm:t', to: 'm:f', layers: ['dfg'] });
     expect(resultOf(dfg)).toMatchObject({
-      verdict: PATH_VERDICTS.complete,
-      frontier: { total: 0, kinds: [] },
+      verdict: PATH_VERDICTS.frontier,
+      frontier: { total: 1, kinds: [{ kind: 'no-statement-tier', count: 1, sample: ['m:t'] }] },
       notes: [PATH_NOTES.dfg],
     });
   });
@@ -2786,8 +2799,16 @@ describe('path_between reach mode, decisions 298 and 299: review follow-ups', ()
     );
     const envelope = await reach(p, { from: 'p', layers: ['calls', 'dfg'] });
     expect(rowIds(envelope)).toStrictEqual(['m:x', 'c:u']);
+    // Reworked in sprint 93c (decision 304, Q3): under dfg, p's METHOD m:x has no tier (counted once,
+    // for p and for itself), and c:u, with no IN_SCOPE, is code outside any METHOD.
     expect(resultOf(envelope)).toMatchObject({
-      frontier: { total: 1, kinds: [{ kind: 'call-no-edge', count: 1, sample: ['c:u'] }] },
+      frontier: {
+        total: 3,
+        kinds: [
+          { kind: 'call-no-edge', count: 1, sample: ['c:u'] },
+          { kind: 'no-statement-tier', count: 2, sample: ['m:x', 'c:u'] },
+        ],
+      },
     });
   });
 
@@ -2974,5 +2995,140 @@ describe('path_between reach mode, decision 299: import sites with no MODULE rea
         kinds: [{ kind: 'unattributed-import', count: 1, sample: ['imp:t#0'] }],
       },
     });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Sprint 93c (controller decision 304): no-statement-tier under dfg (Q3) and each dfg step's
+// variables (Q4), read off the payloads below by step 4's and step 5's text.
+// ---------------------------------------------------------------------------------------------
+const tierless = (sample: string[]): unknown => ({
+  total: sample.length,
+  kinds: [{ kind: 'no-statement-tier', count: sample.length, sample }],
+});
+describe('path_between, sprint 93c: no-statement-tier under dfg (Q3)', () => {
+  // f has a tier (CONTAINS st:f); inner has none. inner's parameter k reaches the call c:in inside
+  // inner (the sparse rule); the module-level MEMBER mem reaches st:f; MODULE mod declares f.
+  const p = payload(
+    [
+      fileNode('a.py'),
+      decl('mod', 'MODULE', 'a'),
+      decl('m:f', 'METHOD', 'f'),
+      decl('m:inner', 'METHOD', 'inner'),
+      decl('mem', 'MEMBER', 'G'),
+      tier('st:f', 'STATEMENT'),
+      tier('p:k', 'PARAM'),
+      call('c:in'),
+      decl('td:K', 'TYPE_DECL', 'K'),
+      tier('imp', 'IMPORT'),
+      tier('imp:f', 'IMPORT'),
+      tier('st:lost', 'STATEMENT'),
+    ],
+    [
+      e('m:f', 'CONTAINS', 'st:f'),
+      e('m:f', 'CONTAINS', 'imp:f'),
+      e('m:inner', 'HAS_PARAM', 'p:k'),
+      e('c:in', 'IN_SCOPE', 'm:inner'),
+      e('p:k', 'REACHING_DEF', 'c:in', { variable: 'k' }),
+      e('mem', 'REACHING_DEF', 'st:f', { variable: 'G' }),
+    ],
+  );
+
+  it('a reach from a METHOD with no tier is never complete under dfg', async () => {
+    const env = await reach(p, { from: 'm:inner', layers: ['dfg'] });
+    expect(resultOf(env)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachLowerBound,
+      rows: [],
+      frontier: tierless(['m:inner']),
+    });
+  });
+
+  it('nodes inside a METHOD with no tier count that METHOD once, though it is not visited', async () => {
+    const env = await reach(p, { from: 'p:k', layers: ['dfg'] });
+    expect(rowIds(env)).toStrictEqual(['c:in']);
+    expect(resultOf(env)).toMatchObject({ complete: false, frontier: tierless(['m:inner']) });
+  });
+
+  it('module-level code counts itself: a MEMBER and a MODULE, but a statement of a tier METHOD never', async () => {
+    const env = await reach(p, { from: 'mem', layers: ['dfg'] });
+    expect(rowIds(env)).toStrictEqual(['st:f']);
+    expect(resultOf(env)).toMatchObject({ frontier: tierless(['mem']) });
+    const mod = await reach(p, { from: 'mod', layers: ['cdg'] });
+    expect(resultOf(mod)).toMatchObject({ complete: false, frontier: tierless(['mod']) });
+    const fromTier = await reach(p, { from: 'st:f', layers: ['dfg'], direction: 'forward' });
+    // forward walks st:f's definition back to mem, module-level code: only mem counts.
+    expect(resultOf(fromTier)).toMatchObject({ frontier: tierless(['mem']) });
+  });
+
+  it('a TYPE_DECL and a module-level IMPORT count themselves; an IMPORT of a tier METHOD and a lost statement never', async () => {
+    for (const id of ['td:K', 'imp']) {
+      const env = await reach(p, { from: id, layers: ['dfg'] });
+      expect(resultOf(env)).toMatchObject({ complete: false, frontier: tierless([id]) });
+    }
+    for (const id of ['imp:f', 'st:lost']) {
+      const env = await reach(p, { from: id, layers: ['dfg'] });
+      expect(resultOf(env)).toMatchObject({ frontier: { total: 0, kinds: [] } });
+    }
+  });
+
+  it('under cdg and under cfg too, a node inside a METHOD with no tier counts that METHOD', async () => {
+    const cdg = await reach(p, { from: 'p:k', layers: ['cdg'] });
+    expect(resultOf(cdg)).toMatchObject({ complete: false, frontier: tierless(['m:inner']) });
+    const cfg = await ask(p, { from: 'p:k', to: 'st:f', layers: ['cfg'] });
+    expect(resultOf(cfg)).toMatchObject({ frontier: tierless(['m:inner']) });
+  });
+
+  it('under calls alone nothing is no-statement-tier', async () => {
+    const env = await reach(p, { from: 'm:inner', layers: ['calls'] });
+    expect(resultOf(env)).toMatchObject({ frontier: { total: 0, kinds: [] } });
+  });
+});
+
+describe('path_between, sprint 93c: each dfg step names its variables (Q4)', () => {
+  // st:a defines a and b (a, b = ...) and st:u reads both: two REACHING_DEF edges between the same
+  // nodes, plus a repeat of b, and one with no variable (st:a to st:w).
+  const p = payload(
+    [
+      fileNode('a.py'),
+      decl('m:f', 'METHOD', 'f'),
+      tier('st:a', 'STATEMENT'),
+      tier('st:u', 'STATEMENT'),
+      tier('st:w', 'STATEMENT'),
+    ],
+    [
+      e('m:f', 'CONTAINS', 'st:a'),
+      e('m:f', 'CONTAINS', 'st:u'),
+      e('m:f', 'CONTAINS', 'st:w'),
+      e('st:a', 'REACHING_DEF', 'st:u', { variable: 'b' }),
+      e('st:a', 'REACHING_DEF', 'st:u', { variable: 'a' }),
+      e('st:a', 'REACHING_DEF', 'st:u', { variable: 'b' }),
+      // Neither is st:a to st:u's: a variable that is not a string, and an edge the other way.
+      e('st:a', 'REACHING_DEF', 'st:u', { variable: 7 }),
+      e('st:u', 'REACHING_DEF', 'st:a', { variable: 'z' }),
+      e('st:a', 'REACHING_DEF', 'st:w'),
+      e('st:a', 'CDG', 'st:u'),
+    ],
+  );
+
+  it('a step carries every variable between its nodes, once, in payload order', async () => {
+    const env = await reach(p, { from: 'st:a', layers: ['dfg'] });
+    expect(
+      rowsOf(env).map((r) => [r['id'], isRecord(r['via']) ? r['via']['variables'] : undefined]),
+    ).toStrictEqual([
+      ['st:u', ['b', 'a']],
+      ['st:w', []],
+    ]);
+  });
+
+  it('a path step names them too, and a step of another layer is null', async () => {
+    const dfg = await ask(p, { from: 'st:a', to: 'st:u', layers: ['dfg'] });
+    expect(pathsOf(dfg)[0]?.steps).toStrictEqual([
+      step('REACHING_DEF', 'st:a', 'st:u', true, { layer: 'dfg', variables: ['b', 'a'] }),
+    ]);
+    const cdg = await ask(p, { from: 'st:a', to: 'st:u', layers: ['cdg'] });
+    expect(pathsOf(cdg)[0]?.steps).toStrictEqual([
+      step('CDG', 'st:a', 'st:u', true, { layer: 'cdg' }),
+    ]);
   });
 });

@@ -3,6 +3,7 @@
 // every failure is the `error` state, and the tools say so.
 
 import type {
+  AnalyzeConfig,
   CpgConfigInput,
   CpgEngine,
   EngineConfig,
@@ -56,6 +57,14 @@ export interface GraphSource {
     timeoutMs: number,
     params: Readonly<Record<string, unknown>> | undefined,
   ): Promise<QueryResult | null>;
+  /**
+   * The analyze settings of the config attach loaded (sprint 93c, controller decision 304): the
+   * `analyze` of the same resolved workspace config the store and the watch use (loadConfig: the
+   * root, the config file, the defaults), so graph_status's findings are `cpg analyze`'s for that
+   * config. Null until loadConfig resolves, and when it failed; once loaded it stays the same object
+   * for the life of the source, through an error state and after close. It reads nothing.
+   */
+  analyzeConfig(): AnalyzeConfig | null;
   /** Aborts the watch, then closes the session; idempotent. Never rejects: a failed close is logged. */
   close(): Promise<void>;
 }
@@ -130,6 +139,7 @@ export function attachGraph(opts: AttachOptions): GraphSource {
   let watchAbort: AbortController | undefined;
   let watchDone: Promise<void> = Promise.resolve();
   let closePromise: Promise<void> | undefined;
+  let analyzeLoaded: AnalyzeConfig | null = null;
   let cache: { readonly generation: number; readonly promise: Promise<GraphPayload> } | undefined;
 
   function status(): SourceStatus {
@@ -203,6 +213,7 @@ export function attachGraph(opts: AttachOptions): GraphSource {
   async function run(): Promise<void> {
     try {
       const loaded = await loadConfig(opts.workspace, opts.configFile);
+      analyzeLoaded = loaded.config.analyze;
       if (closing) return;
       current.store = loaded.config.consumers.store;
       current.configFile = loaded.file;
@@ -257,6 +268,11 @@ export function attachGraph(opts: AttachOptions): GraphSource {
   }
 
   // REAL
+  function analyzeConfig(): AnalyzeConfig | null {
+    return analyzeLoaded;
+  }
+
+  // REAL
   async function query(
     cypher: string,
     timeoutMs: number,
@@ -282,5 +298,5 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     return closePromise;
   }
 
-  return { status, read, query, close };
+  return { status, read, query, analyzeConfig, close };
 }
