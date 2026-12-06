@@ -295,10 +295,10 @@ describe('functions and methods', () => {
     ["'single'", 'single'],
     ['""""""', undefined],
     ['"   "', undefined],
-    // r2 (review 10): the first line is trimmed again; any prefix letters; only the first statement
+    // r2 (review 10): the first line is trimmed again; a plain str only (u, r or none), decision 324b/324c; only the first statement
     ['"""Head.   \n\n    more"""', 'Head.'],
     ['R"""Raw."""', 'Raw.'],
-    ['rf"""Both."""', 'Both.'],
+    ['rf"""Both."""', undefined],
     ['pass\n    """late"""', undefined],
     ['x = "not a docstring"', undefined],
     ['pass', undefined],
