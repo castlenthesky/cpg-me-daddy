@@ -271,6 +271,16 @@ export interface DefinitionLookup {
    * (decision 193's "two fqns: refused").
    */
   symbolsNamed?(filePath: WorkspacePath, name: string): readonly string[];
+  /**
+   * The import fallback `symbolNamed` passed over (controller decision 315, an additive member):
+   * among the file's module-level definers of `name` whose `import_fallback` is `true`, the last
+   * in node order, when `symbolNamed` passes it over because a module-level import site without
+   * `importFallback` binds `name` (decision 166: the try body's import) and no module-level definer
+   * without `import_fallback` does; its fqn when it is a METHOD or a TYPE_DECL (a def or a class),
+   * else `undefined` (an assignment such as `a2b = None` is never answered). `undefined` too when
+   * there is no such definer or the set does not hold the file.
+   */
+  fallbackNamed?(filePath: WorkspacePath, name: string): string | undefined;
 }
 
 export interface ResolverWorkspace {

@@ -23,7 +23,7 @@ export type LookupQuery =
       readonly path: WorkspacePath;
     }
   | {
-      readonly method: 'symbolNamed' | 'definerExported' | 'symbolsNamed';
+      readonly method: 'symbolNamed' | 'definerExported' | 'symbolsNamed' | 'fallbackNamed';
       readonly path: WorkspacePath;
       readonly name: string;
     }

@@ -426,3 +426,44 @@ describe('ReadIndex.cascade: every reader of an answer the batch changed (decisi
     ).toEqual([]);
   });
 });
+
+// Sprint 93b (controller decision 315 a): fallbackNamed is a lookup read like symbolsNamed, so the
+// watch's cascade (INV-27) records it. Expected values from cascade.ts's rules for symbolsNamed.
+const fb = (path: string, name: string): LookupQuery => ({
+  method: 'fallbackNamed',
+  path: wp(path),
+  name,
+});
+
+describe('fallbackNamed: keyed, answered and recorded like symbolsNamed (decision 315)', () => {
+  const withFallback: DefinitionLookup = {
+    ...full,
+    fallbackNamed: (path, name) => (name === 'f' ? `${path}!${name}` : undefined),
+  };
+
+  it('queryKey: [method, path, name]', () => {
+    expect(queryKey(fb('a.py', 'f'))).toBe('["fallbackNamed","a.py","f"]');
+  });
+
+  it('askLookup: the JSON of the answer, undefined for none or a lookup without the member', () => {
+    expect(askLookup(withFallback, fb('a.py', 'f'))).toBe('"a.py!f"');
+    expect(askLookup(withFallback, fb('a.py', 'g'))).toBe('undefined');
+    expect(askLookup(full, fb('a.py', 'f'))).toBe('undefined');
+  });
+
+  it('the recorder has the member exactly when the inner lookup has it, and answers its value', () => {
+    expect('fallbackNamed' in new ReadRecorder(withFallback).lookup).toBe(true);
+    expect('fallbackNamed' in new ReadRecorder(full).lookup).toBe(false);
+    expect(new ReadRecorder(withFallback).lookup.fallbackNamed?.(wp('a.py'), 'f')).toBe('a.py!f');
+  });
+
+  it("records another file's fallbackNamed query, never the file's own", () => {
+    const recorder = new ReadRecorder(withFallback);
+    const { lookup } = recorder;
+    recorder.begin(wp('b.py'), new Set());
+    lookup.fallbackNamed?.(wp('b.py'), 'f'); // its own path
+    lookup.fallbackNamed?.(wp('c.py'), 'g');
+    lookup.fallbackNamed?.(wp('c.py'), 'g'); // again
+    expect([...recorder.end()]).toEqual([['["fallbackNamed","c.py","g"]', fb('c.py', 'g')]]);
+  });
+});

@@ -1128,3 +1128,106 @@ describe('createDefinitionLookup: importBindings carry a whole-module site alias
     expect(AB_AS).not.toHaveProperty('aliased');
   });
 });
+
+// ── Sprint 93b (controller decision 315 a): fallbackNamed, the fallback symbolNamed passed over ──
+// Expected values from the contract text (contract.ts fallbackNamed) over decision 166's fb.py above
+// and fb2.py below, written by hand.
+
+describe('createDefinitionLookup: fallbackNamed over fb.py (decision 315)', () => {
+  const fbLookup = createDefinitionLookup(seal(fb));
+
+  it.each([
+    ['a fallback def an unmarked module-level import passes over', '_', fbFqn('_().')],
+    ['the same for a second name of that import', 'ngettext', fbFqn('ngettext().')],
+    ['a fallback MEMBER after an unmarked def: the def binds, so none', 'LIMIT', undefined],
+    ['a fallback MEMBER nothing else binds (symbolNamed answers it)', 'only', undefined],
+    ['a fallback MEMBER whose other binding is a fallback import', 'twice', undefined],
+    ["a fallback MEMBER whose unmarked import is a METHOD's", 'solo', undefined],
+    ["a fallback MEMBER whose unmarked import is a class's", 'kk', undefined],
+    ['a name only imports bind', 'ZoneInfo', undefined],
+    ['a name nothing binds', 'gone', undefined],
+  ] as const)('%s', (_what, name, expected) => {
+    expect(fbLookup.fallbackNamed?.(FB, name)).toBe(expected);
+  });
+
+  it('a file the set does not hold: undefined', () => {
+    expect(fbLookup.fallbackNamed?.(wsPath('nope.py'), '_')).toBeUndefined();
+  });
+
+  it('symbolNamed is unchanged: it still passes the fallback def over', () => {
+    expect(fbLookup.symbolNamed(FB, '_')).toBeUndefined();
+  });
+});
+
+// fb2.py, 0-based rows:
+//  0 try:
+//  1     from _c import Box, half, both, rev         IMPORT:$root:0 #0..#3
+//  2 except ImportError:
+//  3     class Box: pass                             TYPE_DECL:Box, import_fallback
+//  4     half = None                                 MEMBER:half, import_fallback
+//  5     def both(): pass                            METHOD:both, import_fallback
+//  6     both = None                                 MEMBER:both, import_fallback (the last is an assignment)
+//  7     rev = None                                  MEMBER:rev, import_fallback
+//  8     def rev(): pass                             METHOD:rev, import_fallback (the last is a def)
+const FB2 = wsPath('fb2.py');
+const fb2Id = (rest: string) => `file:fb2.py:${rest}`;
+const fb2Fqn = (rest: string) => `\`fb2.py\`/${rest}`;
+const FB2_MODULE = fb2Id('MODULE:$root');
+/** [id, label, name, row, fqn] */
+const FB2_DEFINERS = [
+  ['TYPE_DECL:Box', 'TYPE_DECL', 'Box', 3, 'Box#'],
+  ['MEMBER:half', 'MEMBER', 'half', 4, 'half.'],
+  ['METHOD:both', 'METHOD', 'both', 5, 'both().'],
+  ['MEMBER:both', 'MEMBER', 'both', 6, 'both.'],
+  ['MEMBER:rev', 'MEMBER', 'rev', 7, 'rev.'],
+  ['METHOD:rev', 'METHOD', 'rev', 8, 'rev().'],
+] as const;
+const FB2_NAMES = ['Box', 'half', 'both', 'rev'] as const;
+const fb2 = extracted(FB2, {
+  nodes: [
+    node('MODULE', FB2_MODULE, FB2, [0, 0, 9, 0], { name: 'fb2' }),
+    ...FB2_DEFINERS.map(([rest, label, name, row]) =>
+      node(label, fb2Id(rest), FB2, [row, 4, row, 30], { name, ...FALLBACK }),
+    ),
+    node('IMPORT', fb2Id('IMPORT:$root:0'), FB2, [1, 4, 1, 40], {
+      source_text: '',
+      status: 'ready',
+    }),
+  ],
+  symbols: [fb2Fqn(''), ...FB2_DEFINERS.map(([, , , , f]) => fb2Fqn(f))],
+  edges: [
+    defines('MODULE', FB2_MODULE, fb2Fqn('')),
+    ...FB2_DEFINERS.flatMap(([rest, label, , , f]) => [
+      declares('MODULE', FB2_MODULE, label, fb2Id(rest)),
+      defines(label, fb2Id(rest), fb2Fqn(f)),
+    ]),
+    declares('MODULE', FB2_MODULE, 'IMPORT', fb2Id('IMPORT:$root:0')),
+  ],
+  refSites: FB2_NAMES.map((name, k) => ({
+    id: `${fb2Id('IMPORT:$root:0')}#${String(k)}`,
+    nodeId: fb2Id('IMPORT:$root:0'),
+    filePath: FB2,
+    kind: 'import' as const,
+    scope: '$root',
+    position: { row: 1, column: 4 },
+    nameParts: [name],
+    importBinding: { module: '_c', relativeDepth: 0, imported: name, local: name },
+  })),
+});
+
+describe('createDefinitionLookup: fallbackNamed, defs and classes only (decision 315)', () => {
+  const fb2Lookup = createDefinitionLookup(seal(fb2));
+
+  it.each([
+    ['a fallback class', 'Box', fb2Fqn('Box#')],
+    ['a fallback assignment: never answered', 'half', undefined],
+    ['a def, then an assignment: the last is an assignment, so none', 'both', undefined],
+    ['an assignment, then a def: the last is the def', 'rev', fb2Fqn('rev().')],
+  ] as const)('%s', (_what, name, expected) => {
+    expect(fb2Lookup.fallbackNamed?.(FB2, name)).toBe(expected);
+  });
+
+  it('the member is there (an additive member the real lookup has)', () => {
+    expect(typeof fb2Lookup.fallbackNamed).toBe('function');
+  });
+});

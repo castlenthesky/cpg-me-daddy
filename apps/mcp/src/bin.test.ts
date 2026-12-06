@@ -2042,3 +2042,44 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
     SPAWNED_MS,
   );
 });
+
+// Sprint 93b (controller decision 315 a): a call of a fallback def is ambiguous, so the readers show
+// it as uncertain: path_between's step is not certain, callers_of's row says ambiguous.
+describe('cpg-mcp: a call whose target is an import fallback (decision 315)', () => {
+  const LC =
+    "try:\n    from _locale import getencoding\nexcept ImportError:\n    def getencoding():\n        return 'utf-8'\n\n\ndef preferred():\n    return getencoding()\n";
+
+  it(
+    'path_between preferred to getencoding: found, not certain; reach from getencoding: preferred, not certain; callers_of: one attributed ambiguous row',
+    async () => {
+      const ws = await workspace({ 'lc.py': LC });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const preferred = await idOf(client, 'preferred', 'lc.py');
+      const getencoding = await idOf(client, 'getencoding', 'lc.py');
+
+      const point = resultIn(
+        await call(client, 'path_between', { from: preferred.id, to: getencoding.id }),
+      );
+      expect(point).toMatchObject({ found: true, verdict: 'found' });
+      const paths = Array.isArray(point['paths']) ? point['paths'].filter(isRecord) : [];
+      expect(paths.map((p) => p['certain'])).toEqual([false]);
+
+      const reach = resultIn(
+        await call(client, 'path_between', { from: getencoding.id, layers: ['calls'] }),
+      );
+      const rows = Array.isArray(reach['rows']) ? reach['rows'].filter(isRecord) : [];
+      expect(rows.find((r) => r['id'] === preferred.id)).toMatchObject({
+        label: 'METHOD',
+        certain: false,
+      });
+
+      const callers = await call(client, 'callers_of', { target: getencoding.fqn });
+      expect(resultIn(callers)).toMatchObject({ total: 1, attributed: 1 });
+      expect(rowsIn(callers).map((r) => [r['resolution'], r['attributed']])).toStrictEqual([
+        ['ambiguous', true],
+      ]);
+    },
+    SPAWNED_MS,
+  );
+});
