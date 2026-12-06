@@ -1118,6 +1118,13 @@ describe('createDefinitionLookup: importBindings carry a whole-module site alias
 
   it("leaves the site's own importBinding as the extractor wrote it", () => {
     createDefinitionLookup(set).importBindings(ALI);
-    expect(set.files.get(ALI)?.refSites[1]?.importBinding).toStrictEqual(AB_AS);
+    // Post-implementation (sabotage #23): a fresh literal, since the fixture's site holds AB_AS
+    // itself, so a lookup that wrote aliased onto it would change both sides of the comparison.
+    expect(set.files.get(ALI)?.refSites[1]?.importBinding).toStrictEqual({
+      module: 'a.b',
+      relativeDepth: 0,
+      local: 'ab',
+    });
+    expect(AB_AS).not.toHaveProperty('aliased');
   });
 });
