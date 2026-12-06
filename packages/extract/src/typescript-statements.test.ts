@@ -7,8 +7,10 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { buildMethodCfg } from './cfg/build';
 import type { Header, StatementShape } from './cfg/types';
 import type { SyntaxNode } from './contract';
+import { createExtractor } from './extractor';
 import { typescriptStatements } from './typescript-statements';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
@@ -654,5 +656,369 @@ describe('typescriptStatements: literal truth', () => {
     expect(await read(inF([`if (${condition}) {}`]))).toEqual([
       `if if_statement${raises} truth=${truth}`,
     ]);
+  });
+});
+
+/** The CFG of `function f`, each edge as `from -> to kind`, nodes by label or header text. */
+async function edgesOf(lines: readonly string[]): Promise<string[]> {
+  return onTree(inF(lines), 'main.ts', (root) => {
+    const cfg = buildMethodCfg(functionBody(root), typescriptStatements);
+    if (cfg === undefined) return ['NO TIER'];
+    const name = (index: number): string => {
+      const node = cfg.nodes[index];
+      if (node === undefined) throw new Error(`no node ${String(index)}`);
+      return 'header' in node ? node.header.node.text : node.label;
+    };
+    return cfg.edges.map((edge) => `${name(edge.from)} -> ${name(edge.to)} ${edge.kind}`);
+  });
+}
+
+/** A hand-built node: no fields, text `x`, spanning [start, end). */
+function fakeNode(
+  type: string,
+  children: readonly SyntaxNode[] = [],
+  span: readonly [number, number] = [0, 1],
+  hasError?: boolean,
+): SyntaxNode {
+  return {
+    type,
+    startIndex: span[0],
+    endIndex: span[1],
+    startPosition: { row: 0, column: span[0] },
+    endPosition: { row: 0, column: span[1] },
+    namedChildren: children,
+    childForFieldName: () => null,
+    text: 'x',
+    ...(hasError === undefined ? {} : { hasError }),
+  };
+}
+
+/** Every header call of `nodes`, shapes walked in source order. */
+function headerCalls(nodes: readonly SyntaxNode[], out: SyntaxNode[]): void {
+  for (const node of nodes) {
+    const shape = typescriptStatements.statement(node);
+    if (shape === undefined) continue;
+    switch (shape.kind) {
+      case 'if':
+        for (const branch of shape.branches) {
+          out.push(...branch.header.calls);
+          headerCalls(branch.body, out);
+        }
+        headerCalls(shape.orelse, out);
+        break;
+      case 'while':
+        out.push(...shape.header.calls);
+        headerCalls(shape.body, out);
+        break;
+      case 'for':
+        out.push(...(shape.init?.header.calls ?? []), ...shape.header.calls);
+        out.push(...(shape.update?.header.calls ?? []));
+        headerCalls(shape.body, out);
+        break;
+      case 'do':
+        headerCalls(shape.body, out);
+        out.push(...shape.header.calls);
+        break;
+      case 'switch':
+        out.push(...shape.header.calls);
+        for (const clause of shape.clauses) {
+          out.push(...clause.header.calls);
+          headerCalls(clause.body, out);
+        }
+        break;
+      case 'labeled':
+        headerCalls([shape.body], out);
+        break;
+      case 'block':
+        headerCalls(shape.body, out);
+        break;
+      case 'try':
+        headerCalls(shape.body, out);
+        for (const handler of shape.handlers) {
+          out.push(...handler.header.calls);
+          headerCalls(handler.body, out);
+        }
+        if (shape.final !== undefined) {
+          out.push(...shape.final.header.calls);
+          headerCalls(shape.final.body, out);
+        }
+        break;
+      case 'match':
+      case 'with':
+        throw new Error(`no ${shape.kind} in TypeScript`);
+      default:
+        out.push(...shape.header.calls);
+    }
+  }
+}
+
+// Round two (decision 326b): each block closes a gap a test reviewer named (S8 T1-T18).
+describe('round two: calls, raises and truth the first round left open', () => {
+  it('collects calls in if, else-if, while and do conditions and a switch discriminant (T1, T2)', async () => {
+    const lines = await read(
+      inF([
+        'if (g()) {} else if (h()) {}',
+        'while (g()) {}',
+        'do {} while (g());',
+        'switch (g()) {}',
+        'do {} while (a);',
+      ]),
+    );
+    expect(lines).toEqual([
+      'if if_statement raises calls=[g()] truth=undefined',
+      'if if_statement raises calls=[h()] truth=undefined',
+      'while while_statement raises calls=[g()] truth=undefined back=false',
+      'do do_statement raises calls=[g()] truth=undefined',
+      'switch switch_statement raises calls=[g()]',
+      'do do_statement raises truth=undefined',
+    ]);
+  });
+
+  it('raises for a destructuring whose value does not raise (T3)', async () => {
+    expect(await read(inF(['const [m] = [1];', 'let { n } = { n: 1 };']))).toEqual([
+      'stmt variable lexical_declaration raises',
+      'stmt variable lexical_declaration raises',
+    ]);
+  });
+
+  it.each([
+    ['0x10', 'true'],
+    ['0xe', 'true'],
+    ['0b10', 'true'],
+    ['0o7', 'true'],
+    ['0x1n', 'true'],
+    ["'a\\n'", 'true'],
+  ])('if (%s) is a literal truth (T4, T11)', async (condition, truth) => {
+    expect(await read(inF([`if (${condition}) {}`]))).toEqual([`if if_statement truth=${truth}`]);
+  });
+
+  it('gives a classic for with a literal false test truth false (T4)', async () => {
+    expect(await read(inF(['for (; 0; ) {}']))).toEqual(['for classic for_statement truth=false']);
+  });
+
+  it('keeps a final else statement after a comment (T5)', async () => {
+    expect(await read(inF(['if (a) {} else /* c */ k();']))).toEqual([
+      'if if_statement raises truth=undefined',
+      'else',
+      `  ${EXPR} raises calls=[k()]`,
+    ]);
+  });
+
+  it('skips comments in a switch and filters a clause body (T6)', async () => {
+    const lines = await read(
+      inF([
+        'switch (a) {',
+        '  // c',
+        '  case /* d */ 1: // e',
+        '    g();',
+        '  // falls through',
+        '  default: /* x */',
+        '    function q() {}',
+        '    h();',
+        '}',
+      ]),
+    );
+    expect(lines).toEqual([
+      'switch switch_statement raises',
+      '  case switch_case',
+      `    ${EXPR} raises calls=[g()]`,
+      '  default switch_default',
+      `    ${EXPR} raises calls=[h()]`,
+    ]);
+  });
+
+  it('collects calls in an expression-bodied arrow (T7)', async () => {
+    expect(await read('const c = () => g(h());\n', { arrow: 'c' })).toEqual([
+      'return call_expression raises calls=[g(h()); h()]',
+    ]);
+  });
+
+  it('collects no call under a class, and reads decorator closures (T8)', async () => {
+    const lines = await read(
+      inF([
+        'const C = class extends g() { [k()]() {} x = m(); static { n(); } };',
+        '@dec(() => 1) class K extends h() { x = g(); }',
+      ]),
+    );
+    expect(lines).toEqual([
+      'stmt variable lexical_declaration raises closures=[class_body { [k()]() {} x = m(); static { n(); } }]',
+      'stmt class class_declaration raises closures=[arrow_function () => 1; class_body { x = g(); }]',
+    ]);
+  });
+
+  it('keeps a classic update call on the update (T9)', async () => {
+    expect(await read(inF(['for (; c(); step()) {}']))).toEqual([
+      'for classic for_statement raises calls=[c()] truth=undefined',
+      '  update expression call_expression raises calls=[step()]',
+    ]);
+  });
+
+  it('collects no call from an enum (T11)', async () => {
+    expect(await read(inF(['enum E { A = g() }']))).toEqual(['stmt enum enum_declaration raises']);
+  });
+
+  it.each([
+    ['((x = g()) => 1);', ' closures=[arrow_function (x = g()) => 1]'],
+    ['({ m(x = g()) {} });', ' closures=[method_definition m(x = g()) {}]'],
+    ['({ [k()]: 1 });', ' raises calls=[k()]'],
+    ['({ /* c */ a: 1 });', ''],
+    ['[1, /* c */ 2];', ''],
+  ])('%s (T12, T16, C2)', async (statement, suffix) => {
+    expect(await read(inF([statement]))).toEqual([`${EXPR}${suffix}`]);
+  });
+
+  it('answers no tier for using in a classic for init (T13)', async () => {
+    expect(await read('function f() {\n  for (using z = open(); ;) {}\n}\n')).toEqual(['NO TIER']);
+  });
+});
+
+describe('round two: closures come from header parts only (T14)', () => {
+  it('lists a compound header part closures, never its body ones', async () => {
+    const lines = await read(
+      inF([
+        'if (xs.some((x) => x)) { const k = () => 1; }',
+        'try { (() => 1); } catch (e) {}',
+        'try {} catch ({ m = () => 1 }) {}',
+        'while (ok(() => 1)) {}',
+        'for (const q of xs.map((y) => y)) {}',
+        'throw wrap(() => 1);',
+      ]),
+    );
+    expect(lines).toEqual([
+      'if if_statement raises calls=[xs.some((x) => x)] closures=[arrow_function (x) => x] truth=undefined',
+      '  stmt variable lexical_declaration closures=[arrow_function () => 1]',
+      'try try_statement',
+      `  ${EXPR} closures=[arrow_function () => 1]`,
+      'catch all catch_clause',
+      'try try_statement',
+      'catch all catch_clause raises closures=[arrow_function () => 1]',
+      'while while_statement raises calls=[ok(() => 1)] closures=[arrow_function () => 1] truth=undefined back=false',
+      'for of for_in_statement raises calls=[xs.map((y) => y)] closures=[arrow_function (y) => y]',
+      'throw throw_statement raises calls=[wrap(() => 1)] closures=[arrow_function () => 1]',
+    ]);
+  });
+});
+
+describe('round two: lists, labels and overloads (T15, T18, decision 326b C4)', () => {
+  it('filters try, catch, finally, do and labelled-loop bodies', async () => {
+    const lines = await read(
+      inF([
+        'try { // c',
+        '  function p() {} g(); } catch { ; h(); } finally { function q() {} k(); }',
+        'do { ; g(); } while (0);',
+        'L: for (;;) { function r() {} break L; }',
+      ]),
+    );
+    expect(lines).toEqual([
+      'try try_statement',
+      `  ${EXPR} raises calls=[g()]`,
+      'catch all catch_clause',
+      `  ${EXPR} raises calls=[h()]`,
+      'finally finally_clause',
+      `  ${EXPR} raises calls=[k()]`,
+      'do do_statement truth=false',
+      `  ${EXPR} raises calls=[g()]`,
+      'label L labeled_statement',
+      '  for classic for_statement truth=true',
+      '    break L break_statement',
+    ]);
+  });
+
+  it('drops an overload signature, and reads a labelled empty statement as an empty block', async () => {
+    const lines = await read(
+      inF(['function g(): void;', 'function g() {}', 'g();', 'L: ;', 'M: {}', 'h();']),
+    );
+    expect(lines).toEqual([
+      `${EXPR} raises calls=[g()]`,
+      'block labeled_statement',
+      'label M labeled_statement',
+      '  block statement_block',
+      `${EXPR} raises calls=[h()]`,
+    ]);
+  });
+
+  it.each([['L: ;'], ['L: {}']])(
+    '%s between two statements leaves the CFG as if absent',
+    async (labeled) => {
+      expect(await edgesOf(['g();', labeled, 'h();'])).toEqual(await edgesOf(['g();', 'h();']));
+    },
+  );
+});
+
+describe('round two: the ERROR and zero-width walk whatever the flag (T10)', () => {
+  it('answers no tier for an ERROR under a body with no flag', () => {
+    const body = fakeNode('statement_block', [
+      fakeNode('expression_statement', [fakeNode('ERROR')]),
+    ]);
+    expect(typescriptStatements.methodBody(body)).toBeUndefined();
+  });
+
+  it('answers no tier for a zero-width named node under a body whose flag is false', () => {
+    const body = fakeNode(
+      'statement_block',
+      [fakeNode('expression_statement', [fakeNode('identifier', [], [1, 1])])],
+      [0, 2],
+      false,
+    );
+    expect(typescriptStatements.methodBody(body)).toBeUndefined();
+  });
+
+  it('reads an empty body with no flag as an empty list', () => {
+    expect(typescriptStatements.methodBody(fakeNode('statement_block', [], [0, 2]))).toEqual([]);
+  });
+});
+
+describe('round two: calls against Pass B (T17)', () => {
+  it('every header call is one Pass B CALL; the rest are deferred in closures', async () => {
+    const source = [
+      'async function f(a) {',
+      '  g1(() => d1());',
+      '  const v = h1(function () { d2(); });',
+      '  if (h2()) { h3(); } else if (h4()) {}',
+      '  while (h5()) { break; }',
+      '  do { h6(); } while (h7());',
+      '  for (let i = h8(); h9(); h10()) {}',
+      '  for (const q of h11()) {}',
+      '  switch (h12()) { case h13(): h14(); default: }',
+      '  try { await h15(); } catch ({ m = h16() }) {} finally { h17(); }',
+      '  L: { h18(); }',
+      '  const o = { [h19()]: 1, m(x = d3()) { d4(); } };',
+      '  const C = class extends n1() { x = n2(); };',
+      '  class K extends n3() {}',
+      '  let w = [(p = d5()) => d6()];',
+      '  throw new E1(h20());',
+      '}',
+      '',
+    ].join('\n');
+    const { callTexts, passB } = await onTree(source, 'main.ts', (root) => {
+      const calls: SyntaxNode[] = [];
+      headerCalls(typescriptStatements.methodBody(functionBody(root)) ?? [], calls);
+      const outcome = createExtractor().extract({
+        path: wsPath('main.ts'),
+        grammarId: 'typescript',
+        root,
+        revision_id: '5d'.repeat(32),
+        lineCount: 18,
+      });
+      if (outcome.kind !== 'ok') throw new Error(outcome.kind);
+      const rows = source.split('\n');
+      const textOf = (r: { startRow: number; startColumn: number; endColumn: number }) =>
+        (rows[r.startRow] ?? '').slice(r.startColumn, r.endColumn);
+      return {
+        callTexts: calls.map((call) => call.text),
+        passB: outcome.file.nodes.filter((n) => n.label === 'CALL').map((n) => textOf(n.range)),
+      };
+    });
+    expect(new Set(callTexts).size).toBe(callTexts.length);
+    expect(callTexts.filter((text) => !passB.includes(text))).toEqual([]);
+    expect(passB.filter((text) => !callTexts.includes(text)).toSorted()).toEqual([
+      'd1()',
+      'd2()',
+      'd3()',
+      'd4()',
+      'd5()',
+      'd6()',
+    ]);
+    expect(callTexts.length).toBe(22);
   });
 });
