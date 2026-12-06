@@ -568,7 +568,9 @@ export async function runResolvePass(
     }
 
     const degradedSet = new Set<WorkspacePath>();
+    let timedOutSites = 0;
     for (const batch of batches) {
+      timedOutSites += batch.diagnostics.timedOutSites;
       if (batch.diagnostics.degraded) {
         degradedSet.add(batch.diagnostics.filePath);
       }
@@ -579,7 +581,7 @@ export async function runResolvePass(
       edgeCounts: { CALLS: calls, IMPORTS: imports, INHERITS_FROM: inheritsFrom },
       backend: status.state,
       degradedFiles: [...degradedSet].toSorted(compareCodeUnits),
-      timedOutSites: 0, // SEAT (sprint 91a)
+      timedOutSites,
     };
 
     outcome = {

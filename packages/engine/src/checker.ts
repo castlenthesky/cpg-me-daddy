@@ -1,6 +1,11 @@
 // The basedpyright checker's composition pieces (sprint 91a part 1, controller decision 301):
 // where the server is found (decision 141), the production ProcessHost it is spawned through, and
-// the default link factory. SEAT: every function throws until 91a's implementation.
+// the default link factory. REAL.
+import { spawn } from 'node:child_process';
+import { statSync } from 'node:fs';
+import { readFile, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import { BasedpyrightResolver } from '@cpg/resolve';
 import type { ProcessHost, Resolver } from '@cpg/resolve';
 
 /** Where the checker's server is, or why it is not available. */
@@ -29,17 +34,32 @@ export interface CheckerLinkOptions {
  * basedpyright-langserver on PATH`.
  */
 export function locateBasedpyright(
-  _env: Readonly<Record<string, string | undefined>>,
-  _isFile: (path: string) => boolean,
+  env: Readonly<Record<string, string | undefined>>,
+  isFile: (path: string) => boolean,
 ): CheckerLocation {
-  // SEAT
-  throw new Error('SEAT: locateBasedpyright (sprint 91a)');
+  // REAL
+  const override = env['CPG_BASEDPYRIGHT'];
+  if (override !== undefined && override !== '') {
+    return isFile(override)
+      ? { kind: 'found', command: override }
+      : { kind: 'unavailable', reason: `CPG_BASEDPYRIGHT is ${override}, which is not a file` };
+  }
+  for (const dir of (env['PATH'] ?? '').split(':')) {
+    if (dir === '') continue;
+    const candidate = join(dir, 'basedpyright-langserver');
+    if (isFile(candidate)) return { kind: 'found', command: candidate };
+  }
+  return { kind: 'unavailable', reason: 'no basedpyright-langserver on PATH' };
 }
 
 /** `statSync(path).isFile()`, false when it throws. */
-export function isFileSync(_path: string): boolean {
-  // SEAT
-  throw new Error('SEAT: isFileSync (sprint 91a)');
+export function isFileSync(path: string): boolean {
+  // REAL
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -47,14 +67,20 @@ export function isFileSync(_path: string): boolean {
  * that does not say where the server is gets `this host does not look for basedpyright-langserver`.
  */
 export function hostDoesNotLook(): CheckerLocation {
-  // SEAT
-  throw new Error('SEAT: hostDoesNotLook (sprint 91a)');
+  // REAL
+  return { kind: 'unavailable', reason: 'this host does not look for basedpyright-langserver' };
 }
 
 /** The default `EngineDeps.createChecker`: BasedpyrightResolver on `[command, '--stdio']`, its budget. */
-export function createBasedpyright(_options: CheckerLinkOptions): Resolver {
-  // SEAT
-  throw new Error('SEAT: createBasedpyright (sprint 91a)');
+export function createBasedpyright(options: CheckerLinkOptions): Resolver {
+  // REAL
+  return new BasedpyrightResolver({
+    host: options.host,
+    command: [options.command, '--stdio'],
+    readText: (p) => readFile(p, 'utf8'),
+    realpath: (p) => realpath(p),
+    budget: options.budget,
+  });
 }
 
 /**
@@ -65,6 +91,63 @@ export function createBasedpyright(_options: CheckerLinkOptions): Resolver {
  * listener registered after it; `kill` sends SIGTERM to a child that has not exited.
  */
 export function nodeProcessHost(): ProcessHost {
-  // SEAT
-  throw new Error('SEAT: nodeProcessHost (sprint 91a)');
+  // REAL
+  return {
+    spawn(command, args, options) {
+      const child =
+        options?.cwd !== undefined
+          ? spawn(command, [...args], { stdio: ['pipe', 'pipe', 'ignore'], cwd: options.cwd })
+          : spawn(command, [...args], { stdio: ['pipe', 'pipe', 'ignore'] });
+
+      const exitListeners: ((code: number | null) => void)[] = [];
+      let exited = false;
+      let exitCode: number | null = null;
+
+      function fireExit(code: number | null): void {
+        if (exited) return;
+        exited = true;
+        exitCode = code;
+        for (const listener of exitListeners) {
+          listener(code);
+        }
+      }
+
+      child.on('close', (code) => {
+        fireExit(code);
+      });
+      child.on('error', () => {
+        fireExit(null);
+      });
+      child.stdin.on('error', () => {});
+
+      return {
+        write(chunk) {
+          if (!exited && !child.stdin.destroyed) {
+            child.stdin.write(chunk);
+          }
+        },
+        onStdout(listener) {
+          child.stdout.on('data', (chunk: unknown) => {
+            if (chunk instanceof Uint8Array) {
+              listener(new Uint8Array(chunk));
+            } else if (typeof chunk === 'string') {
+              listener(new TextEncoder().encode(chunk));
+            }
+          });
+        },
+        onExit(listener) {
+          if (exited) {
+            listener(exitCode);
+          } else {
+            exitListeners.push(listener);
+          }
+        },
+        kill() {
+          if (!exited) {
+            child.kill('SIGTERM');
+          }
+        },
+      };
+    },
+  };
 }

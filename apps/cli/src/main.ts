@@ -9,7 +9,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createEngine } from '@cpg/engine';
+import { createEngine, isFileSync, locateBasedpyright } from '@cpg/engine';
 import { resolveInspectorBin, spawnInspector } from './inspector-process';
 import type { Io, Manifest } from './io';
 import { run } from './run';
@@ -50,7 +50,9 @@ process.once('SIGINT', () => controller.abort());
 // resolved, and the engine builds its own sinks from the consumer switches (owner decision 5a).
 void run(process.argv.slice(2), io, {
   manifest,
-  createEngine: (config) => createEngine(config),
+  // Decision 301: the CLI is the host that reads the environment to find basedpyright (decision 141).
+  createEngine: (config) =>
+    createEngine(config, { locateChecker: () => locateBasedpyright(process.env, isFileSync) }),
   startInspector: (handlers) =>
     resolveInspectorBin().then((inspectorBin) =>
       spawnInspector(inspectorBin, { ...handlers, log: (line) => io.err(line) }),

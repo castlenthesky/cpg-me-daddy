@@ -377,7 +377,7 @@ export type ResolveRecord =
       readonly kind: 'resolved';
       readonly summary: ResolveSummary;
       readonly throughSeq: number;
-      /** Absent: the switch is off. SEAT (sprint 91a): accepted and not yet reported. */
+      /** Absent: the switch is off. */
       readonly checker?: CheckerRecord;
     }
   | { readonly kind: 'failed'; readonly message: string; readonly throughSeq: number };
@@ -405,14 +405,28 @@ export type ResolveRecord =
  *     <latestCodeSeq>; BODY`;
  *   - else `pass`, localisedTo [], detail BODY.
  * BODY is `<kinds>; edges CALLS <c>, IMPORTS <i>, INHERITS_FROM <h>; droppedNoSymbol <d>;
- * degradedBatches <g>; backend <backend>, restarts <backendRestarts>` from the summary and its
- * report. `<kinds>` is one part per RefKind with sites, in the vocabulary's order (call, import,
+ * degradedBatches <g>, timedOutSites <t>; backend <backend>, restarts <backendRestarts>` from the
+ * summary and its report, then the checker part from `record.checker` (absent or off: nothing):
+ * `; checker basedpyright unavailable: <reason>`; `; checker basedpyright on`; or, when
+ * `withoutChecker` has n paths, `; checker basedpyright on, <n> file(s) hold python-path answers
+ * until the next index: <paths>` (code-unit order, joined by `, `). The checker part and
+ * timedOutSites never change a state; the stale and fail details carry them too. `<kinds>` is one part per RefKind with sites, in the vocabulary's order (call, import,
  * receiver, receiver-type, base), joined by `; `: `<kind> <siteCount> sites, unresolved <r>%
  * (<status> <n>, ...)`, `<r>` being `(unresolvedRate[kind] * 100).toFixed(1)` (each kind over its
  * own sites: INV-21's separate denominators) and the statuses those sites have, in the vocabulary's
  * order (resolved, ambiguous, external, unresolved, dynamic), joined by `, `; `no ref sites` when no
  * kind has sites.
  */
+function checkerPart(checker: CheckerRecord | undefined): string {
+  if (checker === undefined || checker.state === 'off') return '';
+  if (checker.state === 'unavailable') {
+    return `; checker basedpyright unavailable: ${checker.reason}`;
+  }
+  const paths = checker.withoutChecker.toSorted(compareCodeUnits);
+  if (paths.length === 0) return '; checker basedpyright on';
+  return `; checker basedpyright on, ${String(paths.length)} file(s) hold python-path answers until the next index: ${paths.join(', ')}`;
+}
+
 export function resolutionHealth(
   record: ResolveRecord | undefined,
   latestCodeSeq: number,
@@ -467,8 +481,9 @@ export function resolutionHealth(
     `${kindsText}; ` +
     `edges CALLS ${String(summary.edgeCounts.CALLS)}, IMPORTS ${String(summary.edgeCounts.IMPORTS)}, INHERITS_FROM ${String(summary.edgeCounts.INHERITS_FROM)}; ` +
     `droppedNoSymbol ${String(report.droppedNoSymbol)}; ` +
-    `degradedBatches ${String(report.degradedBatches)}; ` +
-    `backend ${summary.backend}, restarts ${String(report.backendRestarts)}`;
+    `degradedBatches ${String(report.degradedBatches)}, timedOutSites ${String(summary.timedOutSites)}; ` +
+    `backend ${summary.backend}, restarts ${String(report.backendRestarts)}` +
+    checkerPart(record.checker);
   const observed = report.degradedBatches;
 
   if (report.degradedBatches > 0 || summary.backend === 'degraded') {

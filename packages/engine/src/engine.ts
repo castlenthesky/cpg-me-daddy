@@ -27,7 +27,13 @@ import {
   type ProcessHost,
   type Resolver,
 } from '@cpg/resolve';
-import type { CheckerLinkOptions, CheckerLocation } from './checker';
+import {
+  createBasedpyright,
+  hostDoesNotLook,
+  nodeProcessHost,
+  type CheckerLinkOptions,
+  type CheckerLocation,
+} from './checker';
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
 import {
   openCpgStore,
@@ -91,7 +97,7 @@ import {
   type SourceRootsSetting,
 } from './resolve-pass';
 import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
-import { verifyStore, type ResolveRecord, type VerifySource } from './verify';
+import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
 import { filesystemTier, type FilesystemTier } from './walker/filesystem-tier';
 import { walkWorkspace, type WalkedFile, type WalkResult } from './walker/walker';
 import { runWatch, type IndexRun } from './watch';
@@ -162,19 +168,19 @@ export interface EngineDeps {
   readonly createResolvers?: (options: ResolverOptions) => readonly Resolver[];
   /**
    * The host the basedpyright checker is spawned through (sprint 91a, decision 301). Default:
-   * `nodeProcessHost()`. SEAT: accepted and unused until 91a's implementation.
+   * `nodeProcessHost()`.
    */
   readonly processHost?: ProcessHost;
   /**
    * Where the checker's server is, asked once per index pass while resolve.python.basedpyright is
    * auto. The engine reads no environment: the composition root passes decision 141 over its own
    * (`locateBasedpyright` over its environment, `isFileSync`). Default: unavailable, `this host does
-   * not look for basedpyright-langserver`. SEAT: accepted and unused until 91a's implementation.
+   * not look for basedpyright-langserver`.
    */
   readonly locateChecker?: () => CheckerLocation;
   /**
    * Builds the checker link for one index pass. Default: `createBasedpyright` (BasedpyrightResolver
-   * on `[command, '--stdio']`). SEAT: accepted and unused until 91a's implementation.
+   * on `[command, '--stdio']`).
    */
   readonly createChecker?: (options: CheckerLinkOptions) => Resolver;
   /**
@@ -405,12 +411,31 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   });
 
   const createLinks = deps.createResolvers ?? defaultResolvers;
+  const processHost = deps.processHost ?? nodeProcessHost();
+  const locateChecker = deps.locateChecker ?? hostDoesNotLook;
+  const createChecker = deps.createChecker ?? createBasedpyright;
+  // The checker as the last index pass found it, and the Python files a watch's per-save pass
+  // (the shipped chain) resolved since, which hold python-path's answers (decision 301).
+  let checkerRecord: CheckerRecord = { state: 'off' };
+  const withoutChecker = new Set<WorkspacePath>();
   let resolveRecord: ResolveRecord | undefined;
 
   function recordResolve(outcome: ResolvePassOutcome, throughSeq: number): void {
     resolveRecord =
       outcome.kind === 'resolved'
-        ? { kind: 'resolved', summary: outcome.summary, throughSeq }
+        ? {
+            kind: 'resolved',
+            summary: outcome.summary,
+            throughSeq,
+            ...(checkerRecord.state === 'off'
+              ? {}
+              : {
+                  checker:
+                    checkerRecord.state === 'on'
+                      ? { state: 'on' as const, withoutChecker: [...withoutChecker] }
+                      : checkerRecord,
+                }),
+          }
         : { kind: 'failed', message: outcome.message, throughSeq };
   }
 
@@ -590,14 +615,44 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       }
     }
     const sourceRoots: SourceRootsSetting = req.config.resolve?.python?.sourceRoots ?? 'auto';
+    let indexLinks = createLinks;
+    checkerRecord = { state: 'off' };
+    withoutChecker.clear();
+    if (req.config.resolve?.python?.basedpyright === 'auto') {
+      const location = locateChecker();
+      if (location.kind === 'unavailable') {
+        checkerRecord = { state: 'unavailable', reason: location.reason };
+        warnings.push(
+          `basedpyright unavailable: ${location.reason}; Python resolves with python-path`,
+        );
+      } else {
+        checkerRecord = { state: 'on', withoutChecker: [] };
+        const budget = {
+          perSiteMs: req.config.resolve.perSiteMs ?? 250,
+          perFileMs: req.config.resolve.perFileMs ?? 900,
+          warmupMs: 4000,
+        };
+        indexLinks = (options) => [
+          createChecker({ command: location.command, host: processHost, budget }),
+          ...createLinks(options),
+        ];
+      }
+    }
     const pass = await runResolvePass(extractedFiles, {
       rootPath: req.config.root,
       sourceRoots,
       tsProject,
-      createLinks,
+      createLinks: indexLinks,
     });
     if (pass.kind === 'failed') {
       warnings.push(`resolve pass failed: ${pass.message}`);
+    } else if (pass.summary.report.degradedBatches > 0 || pass.summary.timedOutSites > 0) {
+      warnings.push(
+        `resolve: ${String(pass.summary.report.degradedBatches)} degraded batch(es), ${String(pass.summary.timedOutSites)} timed-out site(s)` +
+          (pass.summary.report.degradedBatches > 0
+            ? '; resolution-health fails until an index resolves them in budget'
+            : ''),
+      );
     }
 
     const tier = filesystemTier(walkResult);
@@ -873,8 +928,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           languageOf,
           codeTier,
           nextWriteSeq: () => memory.nextWriteSeq(),
-          resolvePass: (files, held, resolve, tsProject, cascade, extra) =>
-            runResolvePass(files, {
+          resolvePass: async (files, held, resolve, tsProject, cascade, extra) => {
+            const outcome = await runResolvePass(files, {
               rootPath: req.config.root,
               sourceRoots: req.config.resolve?.python?.sourceRoots ?? 'auto',
               tsProject,
@@ -884,7 +939,18 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               ...(cascade !== undefined ? { cascade } : {}),
               ...(extra?.stale !== undefined ? { stale: extra.stale } : {}),
               ...(extra?.budget !== undefined ? { budget: extra.budget } : {}),
-            }),
+            });
+            if (checkerRecord.state === 'on' && outcome.kind === 'resolved') {
+              const next = new Set<WorkspacePath>();
+              for (const [path, batch] of outcome.batches) {
+                if (!/\.pyi?$/.test(path)) continue;
+                if (withoutChecker.has(path) || held.get(path) !== batch) next.add(path);
+              }
+              withoutChecker.clear();
+              for (const path of next) withoutChecker.add(path);
+            }
+            return outcome;
+          },
           readFile: (file) => memory.readFile(file),
           recordResolve,
           backend,
