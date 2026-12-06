@@ -551,6 +551,20 @@ function tally(seen: Seen, step: Step, outcome: string, before: Graphish, after:
   for (const entry of after.audit.slice(before.audit.length)) {
     if (entry.scope.kind === 'subtree' && entry.nodesDeleted >= 2) bump(seen, 'subtree removal');
   }
+  // C-STORE INV-29 (sprint 89g, decision 291): fileStates reports such a file's path.
+  const filePaths = new Set(
+    after.nodes.filter((node) => node.type === 'FILE').map((node) => node.data?.['path']),
+  );
+  if (
+    after.nodes.some(
+      (node) =>
+        node.type !== 'FILE' &&
+        typeof node.data?.['file'] === 'string' &&
+        !filePaths.has(node.data['file']),
+    )
+  ) {
+    bump(seen, 'code with no FILE');
+  }
   const beforeIds = new Map(before.nodes.map((node) => [node.id, node]));
   for (const node of after.nodes) {
     const prior = beforeIds.get(node.id);
@@ -664,6 +678,7 @@ const SHAPES = [
   'nested subtree removal',
   'a graph holding an entry keyed by its id',
   'a graph holding a file on a label no file owns',
+  'code with no FILE',
 ];
 
 /** One seeded sequence through both stores: the first divergence, or undefined. */

@@ -57,9 +57,14 @@ export interface AdmittedPath {
   readonly parent: string;
 }
 
-/** A FILE the graph holds (a store's FileState or a payload's FILE node). */
+/** A path the graph holds (a store's FileState or a payload's FILE node). */
 export interface GraphFile {
   readonly file: string;
+  /**
+   * '' on a path only code nodes hold, with no FILE (C-STORE INV-29, decision 291): such a path is
+   * never a FILE, so it never stands for a file on disk. Absent: a FILE.
+   */
+  readonly revision_id?: string;
 }
 
 /** An admitted file with the sha256 of its bytes on disk. */

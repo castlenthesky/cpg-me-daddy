@@ -327,6 +327,13 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
           nodeCount: ownedCounts.get(path) ?? 0,
         });
       }
+      // C-STORE INV-29 (sprint 89g, decision 291): a file that code nodes name with no FILE is a
+      // path the graph holds too: seq -1, revision_id '', nodeCount their count.
+      const filed = new Set<string>(states.map((state) => state.file));
+      for (const [file, nodeCount] of ownedCounts) {
+        if (filed.has(file) || !isWorkspacePath(file)) continue;
+        states.push({ file, seq: -1, revision_id: '', nodeCount });
+      }
       return sortByField(states, 'file');
     },
 
