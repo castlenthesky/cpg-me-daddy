@@ -55,6 +55,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       points: Map<string, string | null>;
       named: Map<string, { fqn: string; exported: boolean | undefined }>;
       namedSymbols: Map<string, readonly string[]>;
+      fallbackNamed: Map<string, string>;
       importBindings: readonly LookupImportBinding[];
       dunderAll: readonly string[] | null | undefined;
       moduleExports: ModuleExports | undefined;
@@ -77,6 +78,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       name: string;
       fqn: string;
       fallback: boolean;
+      callable: boolean;
       exported: boolean | undefined;
     }[] = [];
     const moduleImports = new Set<string>();
@@ -111,6 +113,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
           name,
           fqn,
           fallback: node.properties['import_fallback'] === true,
+          callable: node.label === 'METHOD' || node.label === 'TYPE_DECL',
           exported: typeof exportedProp === 'boolean' ? exportedProp : undefined,
         });
       }
@@ -141,8 +144,13 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     }
     const named = new Map<string, { fqn: string; exported: boolean | undefined }>();
     const namedSymbols = new Map<string, string[]>();
+    const fallbackNamed = new Map<string, string>();
     for (const definer of moduleDefiners) {
       if (definer.fallback && (plainDefiners.has(definer.name) || plainImports.has(definer.name))) {
+        if (!plainDefiners.has(definer.name)) {
+          if (definer.callable) fallbackNamed.set(definer.name, definer.fqn);
+          else fallbackNamed.delete(definer.name);
+        }
         continue;
       }
       named.set(definer.name, { fqn: definer.fqn, exported: definer.exported });
@@ -160,6 +168,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       points,
       named,
       namedSymbols,
+      fallbackNamed,
       importBindings,
       dunderAll,
       moduleExports: file.exports,
@@ -177,5 +186,6 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     moduleExports: (filePath) => byFile.get(filePath)?.moduleExports,
     definerExported: (filePath, name) => byFile.get(filePath)?.named.get(name)?.exported,
     symbolsNamed: (filePath, name) => byFile.get(filePath)?.namedSymbols.get(name) ?? [],
+    fallbackNamed: (filePath, name) => byFile.get(filePath)?.fallbackNamed.get(name),
   };
 }
