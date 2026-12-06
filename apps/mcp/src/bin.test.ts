@@ -1594,25 +1594,10 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
       ]);
       expect(isRecord(path['steps'][1]) ? path['steps'][1]['status'] : null).toBe('resolved');
       expect(typeof main.fqn).toBe('string');
-      // A SYMBOL's id is its fqn, so by step 1 (an exact node id first) an fqn names the SYMBOL node:
-      // the path starts at main's SYMBOL, back to main by DEFINES, and ends at helper's SYMBOL.
-      const byFqn = resultIn(
-        await call(client, 'path_between', { from: main.fqn, to: helper.fqn }),
-      );
-      expect(byFqn).toMatchObject({
-        from: { id: main.fqn, label: 'SYMBOL' },
-        to: { id: helper.fqn, label: 'SYMBOL' },
-        found: true,
-        length: 3,
-      });
-      const fqnPaths = byFqn['paths'];
-      const [fqnPath] = Array.isArray(fqnPaths) ? fqnPaths : [];
-      const fqnSteps = isRecord(fqnPath) && Array.isArray(fqnPath['steps']) ? fqnPath['steps'] : [];
-      expect(fqnSteps.map((s: unknown) => (isRecord(s) ? [s['type'], s['along']] : null))).toEqual([
-        ['DEFINES', false],
-        ['IN_SCOPE', false],
-        ['CALLS', true],
-      ]);
+      // Decision 292: an endpoint matching a SYMBOL stands for its declaration, as callers_of reads it,
+      // so the fqn answer is the id answer.
+      const byFqn = await call(client, 'path_between', { from: main.fqn, to: helper.fqn });
+      expect(resultIn(byFqn)['paths']).toEqual(result['paths']);
     },
     SPAWNED_MS,
   );
@@ -1665,6 +1650,72 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
           'cfg and cdg exist for Python only: TypeScript has no statement layers yet, so a TypeScript method has no control flow to follow (frontier kind no-statement-tier).',
         ],
       });
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'an fqn no declaration defines names the SYMBOL itself (decision 292): main to len',
+    async () => {
+      const ws = await workspace({ 'a.py': 'def main():\n    return len([1])\n' });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const main = await idOf(client, 'main', 'a.py');
+      const callees = rowsIn(await call(client, 'callees_of', { target: main.id }));
+      const edges = callees.flatMap((r) => (Array.isArray(r['callees']) ? r['callees'] : []));
+      const external = edges.find((c: unknown) => isRecord(c) && c['declaration'] === null);
+      const fqn = isRecord(external) ? external['fqn'] : null;
+      if (typeof fqn !== 'string')
+        throw new Error(`no external callee in ${JSON.stringify(callees)}`);
+      const result = resultIn(await call(client, 'path_between', { from: main.id, to: fqn }));
+      expect(result).toMatchObject({ found: true, length: 2, to: { label: 'SYMBOL' } });
+      const paths = result['paths'];
+      const [path] = Array.isArray(paths) ? paths : [];
+      const steps = isRecord(path) && Array.isArray(path['steps']) ? path['steps'] : [];
+      expect(steps.map((s: unknown) => (isRecord(s) ? s['type'] : null))).toEqual([
+        'IN_SCOPE',
+        'CALLS',
+      ]);
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'dfg is statement-level in a Python function with a tier: parameter, statement, call',
+    async () => {
+      const ws = await workspace({
+        'a.py': 'def f(v):\n    return v\n\n\ndef g(p):\n    x = p\n    return f(x)\n',
+      });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const g = await idOf(client, 'g', 'a.py');
+      // The ids are the engine's own: g's PARAM and the CALL in g, read from its payload.
+      const payload = await enginePayload(ws);
+      const [param] = paramsIn(payload, g.id);
+      const scoped = new Set(
+        payload.edges
+          .filter((e) => e.type === 'IN_SCOPE' && e.target === g.id)
+          .map((e) => e.source),
+      );
+      const callId = payload.nodes.find((n) => n.type === 'CALL' && scoped.has(n.id))?.id;
+      if (param === undefined || callId === undefined) throw new Error('no PARAM or CALL in g');
+      const result = resultIn(
+        await call(client, 'path_between', { from: param, to: callId, layers: ['dfg'] }),
+      );
+      expect(result).toMatchObject({ found: true, length: 2 });
+      const paths = result['paths'];
+      const [path] = Array.isArray(paths) ? paths : [];
+      const nodes = isRecord(path) && Array.isArray(path['nodes']) ? path['nodes'] : [];
+      const steps = isRecord(path) && Array.isArray(path['steps']) ? path['steps'] : [];
+      expect(nodes.map((n: unknown) => (isRecord(n) ? n['label'] : null))).toEqual([
+        'PARAM',
+        'STATEMENT',
+        'CALL',
+      ]);
+      expect(steps.map((s: unknown) => (isRecord(s) ? s['type'] : null))).toEqual([
+        'REACHING_DEF',
+        'REACHING_DEF',
+      ]);
     },
     SPAWNED_MS,
   );

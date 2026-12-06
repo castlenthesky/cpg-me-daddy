@@ -1345,11 +1345,28 @@ describe('path_between: sabotage follow-ups', () => {
   });
 
   it('to found at max_depth, with a step left from it: no cut, no depth-limit (M32)', async () => {
-    const envelope = await ask(CHAIN, { from: 'm:main', to: 's:helper', max_depth: 2 });
+    const envelope = await ask(CHAIN, { from: 'm:main', to: 'm:helper', max_depth: 3 });
     expect(resultOf(envelope)).toMatchObject({
       found: true,
       frontier: { total: 0, kinds: [] },
-      searched: { visited: 3, depth: 2, cut: 'none' },
+      searched: { visited: 4, depth: 3, cut: 'none' },
     });
+  });
+
+  it('an endpoint matching a SYMBOL with a declaration stands for it; without one, the SYMBOL (decision 292)', async () => {
+    const p = payload(
+      [...CHAIN_NODES, sym('s:len', 'builtins.len'), call('c:len')],
+      [
+        ...CHAIN_EDGES,
+        e('c:len', 'IN_SCOPE', 'm:leaf'),
+        e('c:len', 'CALLS', 's:len', { status: 'external' }),
+      ],
+    );
+    const r = resultOf(await ask(p, { from: 's:main', to: 's:len' }));
+    expect([r['from'], r['to']]).toMatchObject([
+      { id: 'm:main', label: 'METHOD' },
+      { id: 's:len', label: 'SYMBOL' },
+    ]);
+    expect(r).toMatchObject({ found: true, length: 8 });
   });
 });
