@@ -1036,7 +1036,16 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
   });
 
   it('every rule off in cpg.config.yaml: no entry, and nothing is said (decision 162g)', async () => {
-    const rules = ['import-cycle', 'hub', 'unresolved-import', 'size'];
+    // L5a: and the three flow rules, so every rule is off.
+    const rules = [
+      'import-cycle',
+      'hub',
+      'unresolved-import',
+      'size',
+      'unreachable-code',
+      'constant-condition',
+      'always-raises',
+    ];
     const off = rules.map((rule) => `    ${rule}: { enabled: false }\n`).join('');
     writeFileSync(join(root, 'cpg.config.yaml'), `version: 1\nanalyze:\n  rules:\n${off}`);
     const { seen } = await opened();
