@@ -1892,13 +1892,324 @@ export interface Outcome {
   readonly evaluates: boolean;
 }
 
-export function conditionOutcome(_condition: SyntaxNode, _rules: FoldRules): Outcome {
-  // SEAT (L5d RED): today's LITERAL rule; the implementation replaces it.
-  if (isLiteral(_condition)) {
-    const truth = literalTruth(_condition);
-    return { canTrue: truth !== false, canFalse: truth !== true, evaluates: false };
+type Const =
+  | { readonly kind: 'int'; readonly value: bigint; readonly bool: boolean }
+  | { readonly kind: 'float' | 'complex'; readonly truth: boolean }
+  | {
+      readonly kind: 'str' | 'bytes';
+      readonly empty: boolean;
+      readonly length: number | undefined;
+    }
+  | { readonly kind: 'tuple'; readonly items: readonly Const[] }
+  | { readonly kind: 'none' }
+  | { readonly kind: 'ellipsis' };
+
+const int = (value: bigint, bool = false): Const => ({ kind: 'int', value, bool });
+
+/** The bit length of |value|, 0 for 0. */
+function bitLength(value: bigint): bigint {
+  const abs = value < 0n ? -value : value;
+  return abs === 0n ? 0n : BigInt(abs.toString(2).length);
+}
+
+// REAL
+function constantTruth(value: Const): boolean {
+  switch (value.kind) {
+    case 'int':
+      return value.value !== 0n;
+    case 'float':
+    case 'complex':
+      return value.truth;
+    case 'str':
+    case 'bytes':
+      return !value.empty;
+    case 'tuple':
+      return value.items.length > 0;
+    case 'none':
+      return false;
+    default:
+      return true;
   }
-  return { canTrue: true, canFalse: true, evaluates: true };
+}
+
+function foldNumber(node: SyntaxNode): Const | undefined {
+  const text = node.text.replaceAll('_', '');
+  if (/[lL]$/.test(text)) return undefined;
+  if (/[jJ]$/.test(text)) {
+    const truth = literalTruth(node);
+    return truth === undefined ? undefined : { kind: 'complex', truth };
+  }
+  if (node.type === 'float') {
+    const truth = literalTruth(node);
+    return truth === undefined ? undefined : { kind: 'float', truth };
+  }
+  try {
+    return int(
+      BigInt(text.replace(/^0([XOB])/, (_m, letter: string) => `0${letter.toLowerCase()}`)),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/** The text between the quotes of one `string` part, and whether a backslash in it is literal. */
+function stringBody(part: SyntaxNode): { body: string; known: boolean } {
+  const prefix = stringPrefix(part);
+  const quoted = part.text.slice(prefix.length);
+  const quote = /^("""|'''|"|')/.exec(quoted)?.[0] ?? '';
+  const body = quoted.slice(quote.length, quoted.length - quote.length);
+  return { body, known: /[rR]/.test(prefix) || !body.includes('\\') };
+}
+
+function foldString(node: SyntaxNode): Const | undefined {
+  if (!isLiteral(node)) return undefined;
+  const parts =
+    node.type === 'string' ? [node] : node.namedChildren.filter((child) => child.type === 'string');
+  const prefixes = parts.map((part) => stringPrefix(part));
+  const bytes = prefixes.every((prefix) => /[bB]/.test(prefix));
+  if (!bytes && prefixes.some((prefix) => /[bB]/.test(prefix))) return undefined;
+  let length: number | undefined = 0;
+  for (const part of parts) {
+    const { body, known } = stringBody(part);
+    length = length === undefined || !known ? undefined : length + Array.from(body).length;
+  }
+  return {
+    kind: bytes ? 'bytes' : 'str',
+    empty: parts.every((part) => stringIsEmpty(part)),
+    length,
+  };
+}
+
+function foldUnary(node: SyntaxNode, rules: FoldRules): Const | undefined {
+  const operator = node.childForFieldName('operator')?.type;
+  const argument = node.childForFieldName('argument');
+  if (argument === null) return undefined;
+  const value = foldConstant(argument, rules);
+  if (value === undefined) return undefined;
+  if (value.kind === 'int') {
+    if (operator === '-') return int(-value.value);
+    if (operator === '+') return int(value.value);
+    if (operator === '~' && !value.bool) return int(-value.value - 1n);
+    return undefined;
+  }
+  if (
+    (value.kind === 'float' || value.kind === 'complex') &&
+    (operator === '-' || operator === '+')
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function foldIntegers(a: bigint, operator: string, b: bigint, rules: FoldRules): Const | undefined {
+  const maxBits = BigInt(rules.maxIntBits);
+  switch (operator) {
+    case '+':
+      return int(a + b);
+    case '-':
+      return int(a - b);
+    case '&':
+      return int(a & b);
+    case '|':
+      return int(a | b);
+    case '^':
+      return int(a ^ b);
+    case '*':
+      if (a !== 0n && b !== 0n && bitLength(a) + bitLength(b) > maxBits) return undefined;
+      return int(a * b);
+    case '//':
+    case '%': {
+      if (b === 0n) return undefined;
+      let quotient = a / b;
+      if (a % b !== 0n && a < 0n !== b < 0n) quotient -= 1n;
+      return int(operator === '//' ? quotient : a - b * quotient);
+    }
+    case '**':
+      if (b < 0n) return undefined;
+      if (a === 0n) return int(b === 0n ? 1n : 0n);
+      if (b > 0n && bitLength(a) > maxBits / b) return undefined;
+      return int(a ** b);
+    case '<<':
+      if (b < 0n) return undefined;
+      if (a === 0n || b === 0n) return int(a);
+      if (b > maxBits || bitLength(a) > maxBits - b) return undefined;
+      return int(a << b);
+    case '>>': {
+      if (b < 0n) return undefined;
+      const bits = bitLength(a);
+      return int(a >> (b > bits ? bits + 1n : b));
+    }
+    default:
+      return undefined;
+  }
+}
+
+function foldRepeat(count: bigint, text: Const, rules: FoldRules): Const | undefined {
+  if (text.kind !== 'str' && text.kind !== 'bytes') return undefined;
+  if (text.empty) {
+    const abs = count < 0n ? -count : count;
+    return abs < 2n ** 63n ? { kind: text.kind, empty: true, length: 0 } : undefined;
+  }
+  if (text.length === undefined || count < 0n) return undefined;
+  const total = count * BigInt(text.length);
+  if (total > BigInt(rules.maxStrSize)) return undefined;
+  return { kind: text.kind, empty: total === 0n, length: Number(total) };
+}
+
+function foldBinary(node: SyntaxNode, rules: FoldRules): Const | undefined {
+  const operator = node.childForFieldName('operator')?.type;
+  const leftNode = node.childForFieldName('left');
+  const rightNode = node.childForFieldName('right');
+  if (operator === undefined || leftNode === null || rightNode === null) return undefined;
+  const left = foldConstant(leftNode, rules);
+  const right = left === undefined ? undefined : foldConstant(rightNode, rules);
+  if (left === undefined || right === undefined) return undefined;
+  if (left.kind === 'int' && right.kind === 'int') {
+    return foldIntegers(left.value, operator, right.value, rules);
+  }
+  if ((left.kind === 'str' || left.kind === 'bytes') && right.kind === left.kind) {
+    if (operator !== '+') return undefined;
+    const length =
+      left.length === undefined || right.length === undefined
+        ? undefined
+        : left.length + right.length;
+    return { kind: left.kind, empty: left.empty && right.empty, length };
+  }
+  if (operator !== '*') return undefined;
+  if (left.kind === 'int') return foldRepeat(left.value, right, rules);
+  if (right.kind === 'int') return foldRepeat(right.value, left, rules);
+  return undefined;
+}
+
+function foldTuple(node: SyntaxNode, rules: FoldRules): Const | undefined {
+  const items: Const[] = [];
+  for (const child of node.namedChildren) {
+    if (child.type === 'comment') continue;
+    const value = foldConstant(child, rules);
+    if (value === undefined) return undefined;
+    items.push(value);
+  }
+  return { kind: 'tuple', items };
+}
+
+/** STAGE A (see `Outcome`): the constant `node` folds to, or `undefined`. */
+// REAL
+function foldConstant(node: SyntaxNode, rules: FoldRules): Const | undefined {
+  const inner = unwrapParens(node);
+  switch (inner.type) {
+    case 'integer':
+    case 'float':
+      return foldNumber(inner);
+    case 'true':
+      return int(1n, true);
+    case 'false':
+      return int(0n, true);
+    case 'none':
+      return { kind: 'none' };
+    case 'ellipsis':
+      return { kind: 'ellipsis' };
+    case 'string':
+    case 'concatenated_string':
+      return foldString(inner);
+    case 'tuple':
+      return foldTuple(inner, rules);
+    case 'not_operator': {
+      const argument = inner.childForFieldName('argument');
+      const value = argument === null ? undefined : foldConstant(argument, rules);
+      return value === undefined ? undefined : int(constantTruth(value) ? 0n : 1n, true);
+    }
+    case 'unary_operator':
+      return foldUnary(inner, rules);
+    case 'binary_operator':
+      return foldBinary(inner, rules);
+    default:
+      return undefined;
+  }
+}
+
+const BOTH: Outcome = { canTrue: true, canFalse: true, evaluates: true };
+
+/** An `f`-prefixed string, or concatenation of strings, that the compiler's jump folds to true. */
+function isFoldedFString(node: SyntaxNode): boolean {
+  const parts =
+    node.type === 'string'
+      ? [node]
+      : node.type === 'concatenated_string'
+        ? node.namedChildren.filter((child) => child.type !== 'comment')
+        : [];
+  if (parts.length === 0 || parts.some((part) => part.type !== 'string')) return false;
+  const prefixes = parts.map((part) => stringPrefix(part));
+  return (
+    prefixes.some((prefix) => /[fF]/.test(prefix)) &&
+    !prefixes.some((prefix) => /[bB]/.test(prefix)) &&
+    !parts.some((part) => part.namedChildren.some((child) => child.type === 'interpolation')) &&
+    parts.some((part) => !stringIsEmpty(part))
+  );
+}
+
+// REAL
+export function conditionOutcome(condition: SyntaxNode, rules: FoldRules): Outcome {
+  const node = unwrapParens(condition);
+  if (node.type === 'not_operator') {
+    const argument = node.childForFieldName('argument');
+    if (argument === null) return BOTH;
+    const inner = conditionOutcome(argument, rules);
+    return { canTrue: inner.canFalse, canFalse: inner.canTrue, evaluates: inner.evaluates };
+  }
+  if (node.type === 'boolean_operator') {
+    const leftNode = node.childForFieldName('left');
+    const rightNode = node.childForFieldName('right');
+    const operator = node.childForFieldName('operator')?.type;
+    if (leftNode === null || rightNode === null) return BOTH;
+    if (operator === 'and') {
+      const left = conditionOutcome(leftNode, rules);
+      if (!left.canTrue) return left;
+      const right = conditionOutcome(rightNode, rules);
+      return {
+        canTrue: right.canTrue,
+        canFalse: left.canFalse || right.canFalse,
+        evaluates: left.evaluates || right.evaluates,
+      };
+    }
+    if (operator === 'or') {
+      const left = conditionOutcome(leftNode, rules);
+      if (!left.canFalse) return left;
+      const right = conditionOutcome(rightNode, rules);
+      return {
+        canTrue: left.canTrue || right.canTrue,
+        canFalse: right.canFalse,
+        evaluates: left.evaluates || right.evaluates,
+      };
+    }
+    return BOTH;
+  }
+  if (node.type === 'conditional_expression') {
+    const [body, test, alternative] = node.namedChildren.filter(
+      (child) => child.type !== 'comment',
+    );
+    if (body === undefined || test === undefined || alternative === undefined) return BOTH;
+    const tested = conditionOutcome(test, rules);
+    const counted: Outcome[] = [];
+    if (tested.canTrue) counted.push(conditionOutcome(body, rules));
+    if (tested.canFalse) counted.push(conditionOutcome(alternative, rules));
+    return {
+      canTrue: counted.some((outcome) => outcome.canTrue),
+      canFalse: counted.some((outcome) => outcome.canFalse),
+      evaluates: tested.evaluates || counted.some((outcome) => outcome.evaluates),
+    };
+  }
+  const folded = foldConstant(node, rules);
+  if (folded !== undefined) {
+    const truth = constantTruth(folded);
+    return { canTrue: truth, canFalse: !truth, evaluates: false };
+  }
+  if (node.type === 'identifier' && node.text === '__debug__') {
+    return { canTrue: true, canFalse: true, evaluates: false };
+  }
+  if (rules.jumpFoldsFString && isFoldedFString(node)) {
+    return { canTrue: true, canFalse: false, evaluates: false };
+  }
+  return BOTH;
 }
 
 /** `truth` true when only the true exit is kept, false when only the false one, else `undefined`. */
@@ -1923,10 +2234,12 @@ function conditionFacts(condition: SyntaxNode | null): {
  * (`assert not False`, `assert (1,)`). `conditionOutcome` treats `__debug__` as both exits here too: a
  * safe over-approximation. Its `next` edge always stays: at optimize 1 the assert is dropped (D1).
  */
+// REAL
 function assertRaises(node: SyntaxNode): boolean {
-  // SEAT (L5d RED): always raises, as before.
-  void node;
-  return true;
+  const test = node.namedChildren.find((child) => child.type !== 'comment');
+  if (test === undefined) return true;
+  const outcome = conditionOutcome(test, CPYTHON_312);
+  return !(outcome.canTrue && !outcome.canFalse && !outcome.evaluates);
 }
 
 /**
@@ -2105,8 +2418,8 @@ function isIrrefutablePattern(node: SyntaxNode): boolean {
   }
 }
 
-function isIrrefutableCase(clause: SyntaxNode): boolean {
-  if (clause.childForFieldName('guard') !== null) return false;
+function isIrrefutableCase(clause: SyntaxNode, guardTruth: boolean | undefined): boolean {
+  if (clause.childForFieldName('guard') !== null && guardTruth !== true) return false;
   const patterns = clause.namedChildren.filter((child) => child.type === 'case_pattern');
   const pattern = patterns.length === 1 ? patterns[0] : undefined;
   return pattern !== undefined && isIrrefutablePattern(pattern);
@@ -2137,13 +2450,20 @@ function readHandler(clause: SyntaxNode): Handler {
  * no guard). `irrefutable`: one irrefutable pattern and either no guard or a guard whose `truth` is true
  * (`case _ if True:` ends the chain). The header always raises.
  */
+// REAL
 function readCase(clause: SyntaxNode): Case {
   const guard = clause.childForFieldName('guard');
+  const guardNodes = guard?.namedChildren.filter((child) => child.type !== 'comment') ?? [];
+  const guardExpression = guardNodes.length === 1 ? guardNodes[0] : undefined;
+  const truth =
+    guardExpression === undefined
+      ? undefined
+      : outcomeTruth(conditionOutcome(guardExpression, CPYTHON_312));
   const patterns = clause.namedChildren.filter((child) => child.type === 'case_pattern');
   return {
     header: makeHeader(clause, true, guard === null ? patterns : [...patterns, guard]),
-    irrefutable: isIrrefutableCase(clause),
-    truth: undefined, // SEAT (L5d RED)
+    irrefutable: isIrrefutableCase(clause, truth),
+    truth,
     body: statementsIn(clause.childForFieldName('consequence')),
   };
 }

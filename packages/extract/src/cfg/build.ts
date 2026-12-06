@@ -386,7 +386,7 @@ function construct(
     let incoming: readonly Pair[] = [pair(index, 'next')];
     for (const [i, item] of shape.cases.entries()) {
       const caseAt = spawn(ctrl('CASE', item.header), incoming, ctx.exc);
-      outs.push(...buildList(item.body, [pair(caseAt, 'true')], ctx));
+      outs.push(...buildList(item.body, item.truth === false ? [] : [pair(caseAt, 'true')], ctx));
       const last = i === shape.cases.length - 1;
       const falseEdge = item.irrefutable ? [] : [pair(caseAt, 'false')];
       if (last) outs.push(...falseEdge);
