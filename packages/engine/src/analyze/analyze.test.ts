@@ -9,6 +9,14 @@
 // and 148 (skipped by status plus no-edge; whole-module imports not yet seen), and the doc comments
 // of analyze/*.ts. Each hand-built payload comes from a one-line-per-import table, and the engine
 // fixture's cycles are read off its Python source. Nothing is captured from running a rule.
+// L5a (U11.6.1 part 1): analyze runs the flow rules unreachable-code, constant-condition and
+// always-raises after size, all on by default (unreachable-code.ts's, constant-condition.ts's and
+// always-raises.ts's doc comments, types.ts ANALYZE_DEFAULTS). A hand-built payload has no CFG edge, so
+// each rule counts every distinct METHOD id once as `CFG` `no-tier` (counted off each table: every
+// module() adds its METHOD `f`, every `fn` line the METHOD `fn`). The engine fixtures' Python functions
+// each have a statement tier (tiers.cfg is on by default), so the tallies are empty; none of their
+// bodies has a statement after a jump, a literal `if`/`elif`/`while` condition, or only raises, so they
+// give no flow finding.
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -34,7 +42,13 @@ import {
   type ModuleEdge,
 } from './graph';
 import { components, importCycles } from './import-cycle';
-import { ANALYZE_DEFAULTS, type AnalyzeConfig, type Finding, type FindingSeverity } from './types';
+import {
+  ANALYZE_DEFAULTS,
+  type AnalyzeConfig,
+  type AnalyzeRuleId,
+  type Finding,
+  type FindingSeverity,
+} from './types';
 
 function wp(s: string): WorkspacePath {
   if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
@@ -615,23 +629,80 @@ describe('compareFindings (decision e)', () => {
 });
 
 const R = ANALYZE_DEFAULTS.rules;
+/** L5a: the flow rules' tallies over a payload with no CFG edge and `methods` distinct METHOD ids. */
+const noTier = (methods: number) => {
+  const tally = methods === 0 ? {} : { CFG: { 'no-tier': methods } };
+  return { 'unreachable-code': tally, 'constant-condition': tally, 'always-raises': tally };
+};
+/** An engine fixture's flow tallies: every METHOD is Python with a tier, so nothing is no-tier. */
+const FLOW_TIERED = noTier(0);
 const EMPTY_SKIPPED = {
   'import-cycle': { IMPORTS: {} },
   hub: { CALLS: {}, IMPORTS: {} },
   size: {},
 };
-/** EMPTY_SKIPPED, with unresolved-import's count of `n` resolved IMPORTS edges (and nothing else). */
-const resolvedOnly = (n: number) => ({
+/**
+ * EMPTY_SKIPPED, with unresolved-import's count of `n` resolved IMPORTS edges (and nothing else), and
+ * the flow rules' `no-tier` count of the payload's `methods` METHODs (L5a).
+ */
+const resolvedOnly = (n: number, methods: number) => ({
   ...EMPTY_SKIPPED,
   'unresolved-import': { IMPORTS: { resolved: n } },
+  ...noTier(methods),
 });
-/** mixed()'s 7 IMPORTs each have one resolved edge. */
-const MIXED_SKIPPED = resolvedOnly(7);
+/**
+ * mixed()'s 7 IMPORTs each have one resolved edge. Its METHODs (L5a): `f` of each of the 9 modules
+ * (b, c, d, e, f, g, y, z from the table, then a.py), and `wide`: 10, none with a CFG edge.
+ */
+const MIXED_SKIPPED = resolvedOnly(7, 10);
+
+/**
+ * A METHOD `name` in `file` (no MODULE: the flow rules read METHODs) with a hand-built statement tier
+ * (L5a): `tier` lists its STATEMENT, CONTROL_STRUCTURE and RETURN nodes as `[id suffix, label,
+ * range, type]`, and `cfg` its CFG edges as `[from, to, kind]`, `M` the METHOD and `X` its
+ * METHOD_RETURN. Each tier node and the METHOD_RETURN is a CONTAINS target of the METHOD.
+ */
+function tiered(
+  b: Builder,
+  file: string,
+  name: string,
+  range: string,
+  tier: readonly (readonly [string, string, string, string])[],
+  cfg: readonly (readonly [string, string, string])[],
+): void {
+  const method = `file:${file}:METHOD:${name}`;
+  const ref = (key: string) =>
+    key === 'M'
+      ? method
+      : key === 'X'
+        ? `file:${file}:METHOD_RETURN:${name}`
+        : `file:${file}:${key}`;
+  // The name token follows `def ` on the METHOD's first line.
+  const row = range.slice(0, range.indexOf(':'));
+  const nameRange = `${row}:4-${row}:${String(4 + name.length)}`;
+  b.node(method, 'METHOD', { file, range, name_range: nameRange }, name);
+  b.node(ref('X'), 'METHOD_RETURN', { file, range });
+  b.edge(method, 'CONTAINS', ref('X'));
+  for (const [key, label, at, type] of tier) {
+    const property =
+      label === 'STATEMENT'
+        ? { statement_type: type }
+        : label === 'CONTROL_STRUCTURE'
+          ? { control_structure_type: type }
+          : {};
+    b.node(ref(key), label, { file, range: at, ...property });
+    b.edge(method, 'CONTAINS', ref(key));
+  }
+  for (const [from, to, kind] of cfg) b.edge(ref(from), 'CFG', ref(to), { kind });
+}
 
 /**
  * One finding of each rule under ANALYZE_DEFAULTS, their files in the reverse of the order analyze
  * runs the rules: a.py's METHOD `wide` has 8 parameters (above 7); b.py has 5 importers (minCount 5);
- * y.py and z.py import each other.
+ * y.py and z.py import each other. L5a, before a.py in code-unit order: 2.py's `dead` has a statement
+ * after its return (`def dead():` / `return 1` / `go()`); 1.py's `lit` tests a literal true
+ * (`def lit():` / `if True:` / `pass`: no `false` edge); 0.py's `stub` only raises (`def stub():` /
+ * `raise NotImplementedError`). Each of the three has its tier, so it is not no-tier.
  */
 function mixed(): GraphPayload {
   const b = build(`
@@ -647,10 +718,79 @@ function mixed(): GraphPayload {
   const data = { file: 'a.py', range: '5:0-6:0', name_range: '5:4-5:8', params_count: 8 };
   b.node('file:a.py:METHOD:wide', 'METHOD', data, 'wide');
   b.edge(MOD('a.py'), 'DECLARES', 'file:a.py:METHOD:wide');
+  tiered(
+    b,
+    '2.py',
+    'dead',
+    '1:0-3:8',
+    [
+      ['RETURN:dead:0', 'RETURN', '2:4-2:12', ''],
+      ['STATEMENT:dead:0', 'STATEMENT', '3:4-3:8', 'expression'],
+    ],
+    [
+      ['M', 'RETURN:dead:0', 'next'],
+      ['RETURN:dead:0', 'X', 'next'],
+      ['STATEMENT:dead:0', 'X', 'next'],
+    ],
+  );
+  tiered(
+    b,
+    '1.py',
+    'lit',
+    '1:0-3:12',
+    [
+      ['CONTROL_STRUCTURE:lit:0', 'CONTROL_STRUCTURE', '2:4-3:12', 'IF'],
+      ['STATEMENT:lit:0', 'STATEMENT', '3:8-3:12', 'pass'],
+    ],
+    [
+      ['M', 'CONTROL_STRUCTURE:lit:0', 'next'],
+      ['CONTROL_STRUCTURE:lit:0', 'STATEMENT:lit:0', 'true'],
+      ['STATEMENT:lit:0', 'X', 'next'],
+    ],
+  );
+  tiered(
+    b,
+    '0.py',
+    'stub',
+    '1:0-2:29',
+    [['CONTROL_STRUCTURE:stub:0', 'CONTROL_STRUCTURE', '2:4-2:29', 'THROW']],
+    [
+      ['M', 'CONTROL_STRUCTURE:stub:0', 'next'],
+      ['CONTROL_STRUCTURE:stub:0', 'X', 'exception'],
+    ],
+  );
   return b.payload();
 }
 
 const MIXED: readonly Finding[] = [
+  // L5a: at stub's name token (`stub` after `def `); the METHOD, then the THROW, the one source of an
+  // edge into its METHOD_RETURN.
+  {
+    ruleId: 'always-raises',
+    severity: 'info',
+    message: 'always raises: stub never returns normally',
+    file: wp('0.py'),
+    range: { startRow: 0, startColumn: 4, endRow: 0, endColumn: 8 },
+    nodeIds: ['file:0.py:METHOD:stub', 'file:0.py:CONTROL_STRUCTURE:stub:0'],
+  },
+  // L5a: at the IF; the IF, then the METHOD.
+  {
+    ruleId: 'constant-condition',
+    severity: 'warning',
+    message: 'constant condition in lit: this if is always true',
+    file: wp('1.py'),
+    range: { startRow: 1, startColumn: 4, endRow: 2, endColumn: 12 },
+    nodeIds: ['file:1.py:CONTROL_STRUCTURE:lit:0', 'file:1.py:METHOD:lit'],
+  },
+  // L5a: at the dead region's head, the expression statement; the head, then the METHOD.
+  {
+    ruleId: 'unreachable-code',
+    severity: 'warning',
+    message: 'unreachable code in dead: no path from its entry reaches this expression',
+    file: wp('2.py'),
+    range: { startRow: 2, startColumn: 4, endRow: 2, endColumn: 8 },
+    nodeIds: ['file:2.py:STATEMENT:dead:0', 'file:2.py:METHOD:dead'],
+  },
   {
     ruleId: 'size',
     severity: 'info',
@@ -677,7 +817,16 @@ const OFF = {
     rules: { ...R, 'unresolved-import': { ...R['unresolved-import'], enabled: false } },
   },
   size: { rules: { ...R, size: { ...R.size, enabled: false } } },
-} satisfies Record<'import-cycle' | 'hub' | 'unresolved-import' | 'size', AnalyzeConfig>;
+  'unreachable-code': {
+    rules: { ...R, 'unreachable-code': { ...R['unreachable-code'], enabled: false } },
+  },
+  'constant-condition': {
+    rules: { ...R, 'constant-condition': { ...R['constant-condition'], enabled: false } },
+  },
+  'always-raises': {
+    rules: { ...R, 'always-raises': { ...R['always-raises'], enabled: false } },
+  },
+} satisfies Record<AnalyzeRuleId, AnalyzeConfig>;
 
 describe('analyze (BMO-144 acceptance 1)', () => {
   it('one list in compareFindings order across the rules (sprint 50 mutant #33)', () => {
@@ -687,19 +836,26 @@ describe('analyze (BMO-144 acceptance 1)', () => {
     });
   });
 
-  it.each(['import-cycle', 'hub', 'unresolved-import', 'size'] as const)(
-    '%s disabled: its findings and its skipped entry go, the other rules run',
-    (rule) => {
-      const got = analyze(mixed(), OFF[rule]);
-      const skipped = Object.entries(MIXED_SKIPPED).filter(([id]) => id !== rule);
-      expect(got).toStrictEqual({
-        findings: MIXED.filter((x) => x.ruleId !== rule),
-        skipped: Object.fromEntries(skipped),
-      });
-    },
-  );
+  it.each([
+    'import-cycle',
+    'hub',
+    'unresolved-import',
+    'size',
+    'unreachable-code',
+    'constant-condition',
+    'always-raises',
+  ] as const)('%s disabled: its findings and its skipped entry go, the other rules run', (rule) => {
+    const got = analyze(mixed(), OFF[rule]);
+    const skipped = Object.entries(MIXED_SKIPPED).filter(([id]) => id !== rule);
+    expect(got).toStrictEqual({
+      findings: MIXED.filter((x) => x.ruleId !== rule),
+      skipped: Object.fromEntries(skipped),
+    });
+  });
 
-  it('runs import-cycle, hub, unresolved-import and size (decision 161f)', () => {
+  // L5a: and the three flow rules. NEAR's METHODs: `f` of each of its 19 modules (a to s), and `fn`
+  // of e.py (line 4) and of l.py (line 8): 21, none with a CFG edge.
+  it('runs import-cycle, hub, unresolved-import, size and the flow rules (decision 161f, L5a)', () => {
     const payload = build(NEAR).payload();
     expect(analyze(payload, ANALYZE_DEFAULTS)).toStrictEqual({
       findings: [cycleAt('import cycle: a.py -> b.py -> a.py', 'a.py', 9, ['a.py', 'b.py'])],
@@ -708,6 +864,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         hub: { CALLS: {}, IMPORTS: NEAR_ANY_SKIPPED },
         'unresolved-import': { IMPORTS: NEAR_UNRESOLVED },
         size: {},
+        ...noTier(21),
       },
     });
   });
@@ -724,7 +881,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
       ['a.py', 'b.py'],
       'error',
     );
-    expect(got).toStrictEqual({ findings: [want], skipped: resolvedOnly(2) });
+    // Two modules, each with its METHOD `f` (L5a: 2 no-tier).
+    expect(got).toStrictEqual({ findings: [want], skipped: resolvedOnly(2, 2) });
   });
 
   it('a disabled rule is not run: no finding, no skipped entry', () => {
@@ -735,6 +893,9 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         hub: { ...R.hub, enabled: false },
         'unresolved-import': { enabled: false, severity: 'error' },
         size: { ...R.size, enabled: false },
+        'unreachable-code': { enabled: false, severity: 'error' },
+        'constant-condition': { enabled: false, severity: 'error' },
+        'always-raises': { enabled: false, severity: 'error' },
       },
     };
     expect(analyze(build(NAMING).payload(), off)).toStrictEqual({ findings: [], skipped: {} });
@@ -766,6 +927,10 @@ describe('analyze (BMO-144 acceptance 1)', () => {
           maxClassMembers: 30,
           maxModuleDeclarations: 50,
         },
+        // L5a (types.ts): the flow rules on; always-raises is info (a `raise NotImplementedError` stub).
+        'unreachable-code': { enabled: true, severity: 'warning' },
+        'constant-condition': { enabled: true, severity: 'warning' },
+        'always-raises': { enabled: true, severity: 'info' },
       },
     });
   });
@@ -797,6 +962,12 @@ async function indexedPayload(spec: Readonly<Record<string, string>>): Promise<G
   const never = new AbortController().signal;
   await engine.index({ config: { root }, session, resumeFrom: null }, () => {}, never);
   return engine.inspect(session, { root });
+}
+
+/** L5a's precondition: the METHODs of `payload` with no CFG edge out of them (no statement tier). */
+function untiered(payload: GraphPayload): string[] {
+  const withTier = new Set(payload.edges.filter((x) => x.type === 'CFG').map((x) => x.source));
+  return payload.nodes.filter((n) => n.type === 'METHOD' && !withTier.has(n.id)).map((n) => n.id);
 }
 
 /**
@@ -832,6 +1003,9 @@ describe('the engine fixture (acceptance 7)', () => {
     expect(imports).toEqual(
       expect.arrayContaining(['file:app/a.py:IMPORT:$root:0', 'file:app/b.py:IMPORT:$root:0']),
     );
+    // L5a: every Python function has its tier, so the flow rules read them all.
+    expect(payload.nodes.filter((n) => n.type === 'METHOD')).toHaveLength(9);
+    expect(untiered(payload)).toEqual([]);
     expect(analyze(payload, ANALYZE_DEFAULTS)).toStrictEqual({
       findings: [
         {
@@ -876,6 +1050,9 @@ describe('the engine fixture (acceptance 7)', () => {
           IMPORTS: { resolved: 7, 'module-binding': 2, 'module-not-found': 1 },
         },
         size: {},
+        // L5a: f, g, k, h, own, u, v, mm and p each have a tier; n.py's `if True:` is at module level,
+        // so it has none and is no constant-condition.
+        ...FLOW_TIERED,
       },
     });
   });
@@ -976,6 +1153,9 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
     expect(calls).toEqual(
       expect.arrayContaining(['`app/util.py`/one().', '`app/util.py`/two().', '`app/big.py`/Big#']),
     );
+    // L5a: every Python function and method has its tier, so the flow rules read them all.
+    expect(payload.nodes.filter((n) => n.type === 'METHOD')).toHaveLength(8);
+    expect(untiered(payload)).toEqual([]);
     const got = analyze(payload, LOW);
     expect(got.findings.map(at)).toStrictEqual([
       `hub/info app/a.py:0:0 module app/a.py: fan-out 2 (modules it imports) | ${M('a.py')} ${M('big.py')} ${M('util.py')}`,
@@ -998,6 +1178,9 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
       // a's three names, b's and c's `two` resolve; c's `os` is third-party (decision 161).
       'unresolved-import': { IMPORTS: { resolved: 5, 'module-not-found': 1 } },
       size: {},
+      // L5a: one, two, Big.m, Big.n, Edge.m, Edge.n, fa and fb each have a tier, and none only raises,
+      // jumps before a statement, or tests a literal.
+      ...FLOW_TIERED,
     });
   });
 });

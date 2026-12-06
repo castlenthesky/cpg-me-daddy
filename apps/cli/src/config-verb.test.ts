@@ -7,6 +7,9 @@
 // The env vars: CPG_WORKSPACE (C-CLI workspace_root) and CPG_HOST / CPG_PORT / CPG_GRAPH (the
 // archive's falkordb.config.ts names, 11-salvage). Sources: a flag as typed, `<root>` for the
 // positional, the env var name, the file's absolute path, `cwd`, `built-in`.
+// L5a (U11.6.1 part 1): six keys more, `analyze.rules.<id>.enabled|severity` for the flow rules
+// unreachable-code, constant-condition and always-raises, after size's (resolve.ts), with the defaults
+// of types.ts ANALYZE_DEFAULTS (on/warning, on/warning, on/info) that the rules' doc comments name.
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -65,6 +68,13 @@ const KEYS = [
   'analyze.rules.size.maxParams',
   'analyze.rules.size.maxClassMembers',
   'analyze.rules.size.maxModuleDeclarations',
+  // L5a (resolve.ts): the flow rules' switches and severities, after size's.
+  'analyze.rules.unreachable-code.enabled',
+  'analyze.rules.unreachable-code.severity',
+  'analyze.rules.constant-condition.enabled',
+  'analyze.rules.constant-condition.severity',
+  'analyze.rules.always-raises.enabled',
+  'analyze.rules.always-raises.severity',
 ];
 const LAYERS = ['flag', 'env', 'file', 'manifest', 'default'];
 const FILE = 'cpg.config.yaml';
@@ -182,6 +192,10 @@ const plainDefaults = (root: string) => ({
         maxClassMembers: 30,
         maxModuleDeclarations: 50,
       },
+      // L5a (types.ts ANALYZE_DEFAULTS): the flow rules on; always-raises at info.
+      'unreachable-code': { enabled: true, severity: 'warning' },
+      'constant-condition': { enabled: true, severity: 'warning' },
+      'always-raises': { enabled: true, severity: 'info' },
     },
   },
 });
@@ -582,6 +596,12 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain('resolve.python.sourceRoots "auto" default built-in');
     // L2d (decision 256): the statement tier is on unless a layer turns it off.
     expect(r.stdout).toContain('tiers.cfg true default built-in');
+    // L5a: the flow rules' defaults.
+    expect(r.stdout).toContain(
+      'analyze.rules.unreachable-code.severity "warning" default built-in',
+    );
+    expect(r.stdout).toContain('analyze.rules.constant-condition.enabled true default built-in');
+    expect(r.stdout).toContain('analyze.rules.always-raises.severity "info" default built-in');
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });

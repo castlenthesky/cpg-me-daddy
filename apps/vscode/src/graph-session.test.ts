@@ -1696,6 +1696,8 @@ describe('what cpg.verify resolves with', () => {
 // U6d.2b (BMO-145 acceptance 3; controller decision 162): `cpg analyze`'s rules in the verify run that is
 // shown. Expected values: decision 162, graph-session.ts's doc comment, and the rules' doc comments for
 // the two findings planted (import-cycle and size exist on master; no assertion reads another rule).
+// L5a (U11.6.1 part 1): every rule off now names the three flow rules too (their file keys are
+// `analyze.rules.<id>.enabled`, as unresolved-import's), so none runs and the result is empty.
 const PLANTED = {
   'p.py': 'import q\n',
   'q.py': 'import p\n\n\ndef wide(a, b, c, d, e, f, g, h):\n    return a\n',
@@ -1715,6 +1717,9 @@ const EVERY_RULE_OFF = [
   '    hub: { enabled: false }',
   '    unresolved-import: { enabled: false }',
   '    size: { enabled: false }',
+  '    unreachable-code: { enabled: false }',
+  '    constant-condition: { enabled: false }',
+  '    always-raises: { enabled: false }',
   '',
 ].join('\n');
 

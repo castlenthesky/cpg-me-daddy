@@ -19,6 +19,12 @@
 // Round two (review 2, 3, 5): "the AnalyzeResult as-is" is checked against what @cpg/engine's own
 // analyze() returns on the same fixture, read through the engine as the verb does; the text and
 // SARIF of that result are the formatters' (pinned by analyze-report.test.ts).
+// L5a (U11.6.1 part 1): the flow rules unreachable-code, constant-condition and always-raises run after
+// size under the defaults (their doc comments; types.ts ANALYZE_DEFAULTS), so every count line ends with
+// their counts. No fixture here gives one a finding: every Python function's body is one `return`
+// (no statement after a jump, no literal condition, no raise), and each has its statement tier
+// (tiers.cfg on), so their tallies are empty and print no skipped line. A TypeScript file here declares
+// no METHOD, so nothing is no-tier either.
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -164,11 +170,16 @@ const FAILS = {
   analyze: { inspect: () => Promise.resolve(UNREADABLE) },
 } as const;
 
-/** `findings: <n> (...)`, with unresolved-import's `0` before size (decision 161f). */
+/** The flow rules' counts, none found here (L5a). */
+const FLOW_ZERO = 'unreachable-code 0, constant-condition 0, always-raises 0';
+/**
+ * `findings: <n> (...)`, with unresolved-import's `0` before size (decision 161f), and the flow rules'
+ * zeros after it (L5a).
+ */
 const countLine = (total: number, ...parts: string[]) =>
   new RegExp(
     `^findings: ${String(total)} \\(${parts
-      .map((p) => (p.startsWith('size') ? `unresolved-import 0, ${p}` : p))
+      .map((p) => (p.startsWith('size') ? `unresolved-import 0, ${p}, ${FLOW_ZERO}` : p))
       .join(', ')}\\)$`,
   );
 
@@ -339,7 +350,7 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout[0]).toBe(`a.py:1:1 info import-cycle ${CYCLE}`);
-    expect(r.stdout[1]).toBe('findings: 1 (import-cycle 1, hub 0, size 0)');
+    expect(r.stdout[1]).toBe(`findings: 1 (import-cycle 1, hub 0, size 0, ${FLOW_ZERO})`);
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
     expect(r.stderr.join('\n')).not.toContain('at warning or above');
   });
@@ -351,11 +362,17 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.FINDINGS);
     expect(r.stdout[0]).toBe(`a.py:1:1 error import-cycle ${CYCLE}`);
-    expect(r.stdout[1]).toBe('findings: 1 (import-cycle 1, hub 0)');
+    expect(r.stdout[1]).toBe(`findings: 1 (import-cycle 1, hub 0, ${FLOW_ZERO})`);
     const json = await cli(['analyze', '--format=json', ws]);
     const body = only(json.stdout)['body'];
     const skipped = isRecord(body) && isRecord(body['skipped']) ? body['skipped'] : {};
-    expect(Object.keys(skipped).toSorted()).toEqual(['hub', 'import-cycle']);
+    expect(Object.keys(skipped).toSorted()).toEqual([
+      'always-raises',
+      'constant-condition',
+      'hub',
+      'import-cycle',
+      'unreachable-code',
+    ]);
   });
 
   it('hub thresholds reach the rule: min_count 1 ranks these modules, and info exits 0', async () => {
@@ -624,5 +641,37 @@ describe('cpg analyze: an unresolved import (decision 161f)', () => {
       IMPORTS: { 'module-not-found': 1 },
     });
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 1 warning, 0 info)');
+  });
+});
+
+// L5a (U11.6.1 part 1): a flow finding is a finding like any other. Expected values from the rules'
+// doc comments applied to each source by hand: `stub`'s every path is its `raise` (always-raises, info,
+// at its name token); `if 0:` is a literal false, so the IF has no `true` edge (constant-condition at
+// the `if`) and the `return 1` under it is reached by nothing (unreachable-code at that RETURN, the
+// dead region's head); `return 2` is lit's normal exit.
+describe('cpg analyze: the flow rules (L5a)', () => {
+  it('a function that only raises is info under the defaults: exit 0', async () => {
+    const ws = await workspace({ 'x.py': 'def stub():\n    raise NotImplementedError\n' });
+    const r = await cli(['analyze', ws]);
+    expect(r.code).toBe(EXIT.OK);
+    expect(r.stdout).toEqual([
+      'x.py:1:5 info always-raises always raises: stub never returns normally',
+      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1)',
+    ]);
+    expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
+  });
+
+  it('a literal if and the statement it never runs are warnings: exit 3', async () => {
+    const ws = await workspace({
+      'y.py': 'def lit():\n    if 0:\n        return 1\n    return 2\n',
+    });
+    const r = await cli(['analyze', ws]);
+    expect(r.code).toBe(EXIT.FINDINGS);
+    expect(r.stdout).toEqual([
+      'y.py:2:5 warning constant-condition constant condition in lit: this if is always false; its body never runs',
+      'y.py:3:9 warning unreachable-code unreachable code in lit: no path from its entry reaches this return',
+      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0)',
+    ]);
+    expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 2 warning, 0 info)');
   });
 });

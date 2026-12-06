@@ -5,6 +5,10 @@
 // (`@cpg/model` SourceRange), and SARIF's lines and columns are 1-based with an exclusive
 // endColumn (SARIF 2.1.0 §3.30), so every region is the range plus one. Every expected value is
 // written out here, never read back from the code.
+// L5a (U11.6.1 part 1): three flow rules follow size in AnalyzeRuleId order, unreachable-code,
+// constant-condition and always-raises (types.ts), each with the descriptor text analyze-report.ts's
+// RULE_DESCRIPTIONS gives it; their `no-tier` tally is under the edge type `CFG` (types.ts
+// SkippedTally), which prints between CALLS and IMPORTS in code-unit order (analyzeTextLines' doc).
 
 import type { AnalyzeResult, AnalyzeRuleId, Finding, FindingSeverity } from '@cpg/engine';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
@@ -120,6 +124,52 @@ describe('analyzeTextLines (decision 157d)', () => {
   });
 });
 
+describe('analyzeTextLines: the flow rules (L5a)', () => {
+  // The flow rules' tallies inserted out of RULE_IDS order; one holds CFG beside IMPORTS, so CFG's
+  // place in code-unit order (after CALLS, before IMPORTS) shows.
+  it('their counts after size, in RULE_IDS order; a CFG no-tier tally its own line', () => {
+    const result: AnalyzeResult = {
+      findings: [
+        finding(
+          'always-raises',
+          'info',
+          'a.py',
+          [0, 4, 0, 8],
+          'always raises: f never returns normally',
+        ),
+        finding(
+          'unreachable-code',
+          'warning',
+          'a.py',
+          [6, 4, 6, 9],
+          'unreachable code in g: no path from its entry reaches this expression',
+        ),
+        finding(
+          'always-raises',
+          'info',
+          'b.py',
+          [2, 4, 2, 5],
+          'always raises: h never returns normally',
+        ),
+      ],
+      skipped: {
+        'always-raises': { CFG: { 'no-tier': 3 } },
+        size: {},
+        'constant-condition': { CFG: {} },
+        'unreachable-code': { IMPORTS: { x: 1 }, CFG: { 'no-tier': 2 }, CALLS: { y: 4 } },
+      },
+    };
+    expect(analyzeTextLines(result)).toEqual([
+      'a.py:1:5 info always-raises always raises: f never returns normally',
+      'a.py:7:5 warning unreachable-code unreachable code in g: no path from its entry reaches this expression',
+      'b.py:3:5 info always-raises always raises: h never returns normally',
+      'findings: 3 (size 0, unreachable-code 1, constant-condition 0, always-raises 2)',
+      'skipped unreachable-code: CALLS y=4; CFG no-tier=2; IMPORTS x=1',
+      'skipped always-raises: CFG no-tier=3',
+    ]);
+  });
+});
+
 /** The one result's location, as decision 157c writes it. */
 const located = (
   uri: string,
@@ -156,6 +206,20 @@ describe('analyzeSarif (decision 157c)', () => {
                   shortDescription: { text: RULE_DESCRIPTIONS['unresolved-import'] },
                 },
                 { id: 'size', shortDescription: { text: RULE_DESCRIPTIONS.size } },
+                {
+                  id: 'unreachable-code',
+                  shortDescription: {
+                    text: "A statement no path from its function's entry reaches",
+                  },
+                },
+                {
+                  id: 'constant-condition',
+                  shortDescription: { text: 'An if, elif or while whose condition is a literal' },
+                },
+                {
+                  id: 'always-raises',
+                  shortDescription: { text: 'A function whose every path raises' },
+                },
               ],
             },
           },
@@ -227,6 +291,9 @@ describe('analyzeSarif (decision 157c)', () => {
       'hub',
       'unresolved-import',
       'size',
+      'unreachable-code',
+      'constant-condition',
+      'always-raises',
     ]);
     expect(run.tool.driver.version).toBe('0.0.1');
   });
@@ -283,7 +350,25 @@ describe('analyzeSarif (decision 157c)', () => {
 
 describe('RULE_DESCRIPTIONS', () => {
   it('names every v1 rule (BMO-144), in AnalyzeRuleId order, each with a description', () => {
-    expect(RULE_IDS).toEqual(['import-cycle', 'hub', 'unresolved-import', 'size']);
+    expect(RULE_IDS).toEqual([
+      'import-cycle',
+      'hub',
+      'unresolved-import',
+      'size',
+      'unreachable-code',
+      'constant-condition',
+      'always-raises',
+    ]);
     for (const id of RULE_IDS) expect(RULE_DESCRIPTIONS[id].length).toBeGreaterThan(0);
+    // L5a: the flow rules' descriptors, as analyze-report.ts writes them.
+    expect([
+      RULE_DESCRIPTIONS['unreachable-code'],
+      RULE_DESCRIPTIONS['constant-condition'],
+      RULE_DESCRIPTIONS['always-raises'],
+    ]).toEqual([
+      "A statement no path from its function's entry reaches",
+      'An if, elif or while whose condition is a literal',
+      'A function whose every path raises',
+    ]);
   });
 });

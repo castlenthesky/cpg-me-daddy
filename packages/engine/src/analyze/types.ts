@@ -9,7 +9,14 @@
 import type { SourceRange, WorkspacePath } from '@cpg/model';
 
 /** Every rule of `cpg analyze` v1 (BMO-144), in the order `analyze` runs them. */
-export type AnalyzeRuleId = 'import-cycle' | 'hub' | 'unresolved-import' | 'size';
+export type AnalyzeRuleId =
+  | 'import-cycle'
+  | 'hub'
+  | 'unresolved-import'
+  | 'size'
+  | 'unreachable-code'
+  | 'constant-condition'
+  | 'always-raises';
 
 /** A finding's severity: SARIF's error, warning and note, VS Code's Error, Warning and Information. */
 export type FindingSeverity = 'error' | 'warning' | 'info';
@@ -42,11 +49,13 @@ export interface Finding {
  *   wrote no edge (decisions 148, 155), and the few keys of a rule's own that its doc comment names
  *   (`no-module`, `type-only`, `module-not-found-via-reexport`, `runtime-module`);
  * - `no-edge`: a node of the edge's source type (IMPORT for IMPORTS, CALL for CALLS) with no edge of
- *   that type and no carrier (a payload from before U6d.1b part 1).
+ *   that type and no carrier (a payload from before U6d.1b part 1);
+ * - `no-tier` (under CFG, the flow rules, L5a): a METHOD with no CFG edge out of it, so no statement tier
+ *   to read (a TypeScript METHOD until U11.5, a damaged body, `tiers.cfg` off).
  * A key appears only with a count of 1 or more. Each rule names the edge types its tally holds.
  */
 export type SkippedTally = Readonly<
-  Partial<Record<'CALLS' | 'IMPORTS', Readonly<Record<string, number>>>>
+  Partial<Record<'CALLS' | 'IMPORTS' | 'CFG', Readonly<Record<string, number>>>>
 >;
 
 /** A rule's answer: its findings in `compareFindings` order, and what it skipped. */
@@ -85,6 +94,10 @@ export interface AnalyzeConfig {
     /** U6d.1b. Decision 146 (iii): a reexport-depth finding is `info`, whatever `severity` says. */
     readonly 'unresolved-import': RuleSettings;
     readonly size: SizeSettings;
+    /** L5a (U11.6.1 part 1): flow rules over the statement tier. */
+    readonly 'unreachable-code': RuleSettings;
+    readonly 'constant-condition': RuleSettings;
+    readonly 'always-raises': RuleSettings;
   };
 }
 
@@ -124,5 +137,14 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
       maxClassMembers: 30,
       maxModuleDeclarations: 50,
     },
+    /** On, warning (L5a): a statement that can never run is dead code to delete or a bug to fix. */
+    'unreachable-code': { enabled: true, severity: 'warning' },
+    /** On, warning (L5a): an if, elif or while on a literal decides nothing. */
+    'constant-condition': { enabled: true, severity: 'warning' },
+    /**
+     * On, info (L5a): almost every function that only raises is a `raise NotImplementedError` stub, a
+     * fact to know rather than a defect.
+     */
+    'always-raises': { enabled: true, severity: 'info' },
   },
 };
