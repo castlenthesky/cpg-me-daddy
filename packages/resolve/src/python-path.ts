@@ -7,6 +7,7 @@ import { isWorkspacePath, makeSymbolFqn, MODULE_SCOPE, type WorkspacePath } from
 import type {
   DefinitionLookup,
   ImportBindingRef,
+  LookupImportBinding,
   RefSite,
   Resolution,
   ResolveBatch,
@@ -19,6 +20,20 @@ import type {
 import { unresolved } from './resolution';
 
 const MAX_REEXPORT_HOPS = 5;
+
+/** The fqn of a file's MODULE SYMBOL (controller decision 303). */
+function moduleSymbolFqn(file: WorkspacePath): string {
+  return makeSymbolFqn({ form: 'local', path: file, descriptors: [] });
+}
+
+/** Whether a target is a file's own MODULE SYMBOL (decision 303). */
+export function isModuleTarget(target: Resolution['target']): boolean {
+  return (
+    target !== undefined &&
+    target.filePath !== undefined &&
+    target.fqn === moduleSymbolFqn(target.filePath)
+  );
+}
 
 function dirOf(filePath: string): string {
   const slash = filePath.lastIndexOf('/');
@@ -271,6 +286,7 @@ export class PythonPathResolver implements Resolver {
       importAnswers.set(i, answer);
       const binding = ref.importBinding;
       if (binding !== undefined && binding.imported !== '*') {
+        const bound = isModuleTarget(answer.target) ? undefined : answer.target;
         let scopeBindings = bindingsByScope.get(ref.scope);
         if (scopeBindings === undefined) {
           scopeBindings = new Map();
@@ -278,7 +294,7 @@ export class PythonPathResolver implements Resolver {
         }
         // A fallback site binds nothing when its scope already binds its local (decision 166).
         if (ref.importFallback !== true || !scopeBindings.has(binding.local)) {
-          scopeBindings.set(binding.local, answer.target);
+          scopeBindings.set(binding.local, bound);
         }
       }
     });
@@ -339,11 +355,19 @@ export class PythonPathResolver implements Resolver {
   private resolveBinding(
     fromFile: WorkspacePath,
     ref: RefSite,
-    binding: ImportBindingRef,
+    binding: LookupImportBinding,
     definitions: DefinitionLookup,
     hops: number,
   ): Resolution {
     if (binding.imported === '*') return unresolved(ref, this.id, 'wildcard');
+    if (hops > 0 && binding.imported === undefined && binding.aliased !== true) {
+      const [first] = binding.module.split('.');
+      if (first !== undefined && binding.module.includes('.')) {
+        const head = this.findModule(fromFile, first, binding.relativeDepth, definitions);
+        if (head === undefined) return unresolved(ref, this.id, 'module-not-found');
+        return this.moduleAnswer(ref, head);
+      }
+    }
     const moduleFile = this.findModule(
       fromFile,
       binding.module,
@@ -351,12 +375,22 @@ export class PythonPathResolver implements Resolver {
       definitions,
     );
     if (moduleFile === undefined) {
-      return this.namespaceSubmodule(fromFile, ref, binding, definitions, hops);
+      return this.namespaceSubmodule(fromFile, ref, binding, definitions);
     }
     if (binding.imported === undefined) {
-      return atHop0(hops, unresolved(ref, this.id, 'module-binding'), moduleFile);
+      return this.moduleAnswer(ref, moduleFile);
     }
     return this.resolveName(moduleFile, binding.imported, ref, definitions, hops);
+  }
+
+  private moduleAnswer(ref: RefSite, file: WorkspacePath): Resolution {
+    return {
+      refId: ref.id,
+      status: 'resolved',
+      target: { fqn: moduleSymbolFqn(file), filePath: file },
+      resolvedBy: this.id,
+      confidence: 0.6,
+    };
   }
 
   /** PEP 420: `from . import N` whose base holds no `__init__` is the sibling module (decision 163b). */
@@ -365,7 +399,6 @@ export class PythonPathResolver implements Resolver {
     ref: RefSite,
     binding: ImportBindingRef,
     definitions: DefinitionLookup,
-    hops: number,
   ): Resolution {
     const imported = binding.imported;
     if (binding.module === '' && binding.relativeDepth >= 1 && imported !== undefined) {
@@ -373,7 +406,7 @@ export class PythonPathResolver implements Resolver {
       if (base !== undefined) {
         const sibling = findUnder(base, imported, definitions);
         if (sibling !== undefined) {
-          return atHop0(hops, unresolved(ref, this.id, 'module-binding'), sibling);
+          return this.moduleAnswer(ref, sibling);
         }
       }
     }
@@ -435,7 +468,7 @@ export class PythonPathResolver implements Resolver {
       ? findUnder(dirOf(moduleFile), name, definitions)
       : undefined;
     if (submodule !== undefined) {
-      return atHop0(hops, unresolved(ref, this.id, 'module-binding'), submodule);
+      return this.moduleAnswer(ref, submodule);
     }
     return atHop0(hops, unresolved(ref, this.id, 'name-not-exported'), moduleFile);
   }
@@ -530,10 +563,8 @@ export class PythonPathResolver implements Resolver {
       if (moduleFile === undefined) return unresolved(ref, this.id, 'module-not-found');
     } else {
       const own = this.resolveBinding(filePath, first, binding, definitions, 0);
-      if (own.status !== 'unresolved' || own.reason !== 'module-binding') return unknown;
-      const dotted =
-        binding.module === '' ? binding.imported : `${binding.module}.${binding.imported}`;
-      moduleFile = this.findModule(filePath, dotted, binding.relativeDepth, definitions);
+      if (own.status !== 'resolved' || !isModuleTarget(own.target)) return unknown;
+      moduleFile = own.target?.filePath;
       if (moduleFile === undefined) return unknown;
     }
 
@@ -554,6 +585,9 @@ export class PythonPathResolver implements Resolver {
 
     // (5) N in the last module.
     const answer = this.resolveName(moduleFile, last, ref, definitions, 0);
+    if (answer.status === 'resolved' && isModuleTarget(answer.target)) {
+      return unresolved(ref, this.id, 'module-binding');
+    }
     const { module: _module, ...bare } = answer;
     return answer.status === 'resolved' ? { ...bare, confidence: 0.8 } : bare;
   }

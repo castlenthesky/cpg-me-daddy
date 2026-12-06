@@ -177,12 +177,15 @@ describe('import-cycle on an indexed payload (decision 164b)', () => {
   it('the main-only cycle is gone; the platform-branch and try/except cycles stay', async () => {
     const p = await indexedPayload(CYCLES);
     // Preconditions: heapq's guarded import is marked and found its module (only the mark leaves it
-    // out), and the platform-branch import is not marked.
+    // out): since sprint 93a (decision 303) a resolved IMPORTS edge to doctest.py's own SYMBOL, so
+    // its carrier names that SYMBOL and holds no target_module (INV-28). The platform-branch import
+    // is not marked.
     const guarded = dataOf(p, 'file:dh/heapq.py:IMPORT:$root:0');
-    expect([guarded?.['is_main_only'], guarded?.['target_module']]).toEqual([
-      true,
-      ['dh/doctest.py'],
-    ]);
+    expect([
+      guarded?.['is_main_only'],
+      guarded?.['target_symbol'],
+      guarded?.['target_module'],
+    ]).toEqual([true, ['`dh/doctest.py`/'], undefined]);
     expect(dataOf(p, 'file:pl/a.py:IMPORT:$root:1')).not.toHaveProperty('is_main_only');
 
     expect(importCycles(p, ANALYZE_DEFAULTS)).toStrictEqual({

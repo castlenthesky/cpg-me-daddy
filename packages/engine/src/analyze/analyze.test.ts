@@ -1043,11 +1043,12 @@ describe('the engine fixture (acceptance 7)', () => {
       ],
       skipped: {
         'import-cycle': { IMPORTS: { 'module-not-found': 2 } },
-        // hub reads IMPORTs at any level, without the whole-module source: s's two names count too.
-        hub: { CALLS: {}, IMPORTS: { 'module-binding': 2, 'module-not-found': 2 } },
+        // hub reads IMPORTs at any level, without the whole-module source; s's two names are resolved
+        // IMPORTS edges since sprint 93a (decision 303), so they count no skip.
+        hub: { CALLS: {}, IMPORTS: { 'module-not-found': 2 } },
         // The resolved edges of a, b, c, e (its self-import), m, n and t; s's two; x's numpy.
         'unresolved-import': {
-          IMPORTS: { resolved: 7, 'module-binding': 2, 'module-not-found': 1 },
+          IMPORTS: { resolved: 9, 'module-not-found': 1 },
         },
         size: {},
         // L5a: f, g, k, h, own, u, v, mm and p each have a tier; n.py's `if True:` is at module level,

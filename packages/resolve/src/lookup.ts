@@ -2,7 +2,7 @@
 // open() and applyResolutions reads. Built only from a sealed set: every file is extracted first.
 import type { ExtractedFileSet } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
-import type { DefinitionLookup, ImportBindingRef, ModuleExports } from './contract';
+import type { DefinitionLookup, LookupImportBinding, ModuleExports } from './contract';
 
 const pointKey = (row: number, column: number): string => `${String(row)}:${String(column)}`;
 
@@ -55,7 +55,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       points: Map<string, string | null>;
       named: Map<string, { fqn: string; exported: boolean | undefined }>;
       namedSymbols: Map<string, readonly string[]>;
-      importBindings: readonly ImportBindingRef[];
+      importBindings: readonly LookupImportBinding[];
       dunderAll: readonly string[] | null | undefined;
       moduleExports: ModuleExports | undefined;
     }
@@ -115,7 +115,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
         });
       }
     }
-    const moduleImportSites: { binding: ImportBindingRef; fallback: boolean }[] = [];
+    const moduleImportSites: { binding: LookupImportBinding; fallback: boolean }[] = [];
     for (const site of file.refSites) {
       if (
         site.kind === 'import' &&
@@ -123,7 +123,8 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
         moduleImports.has(site.nodeId)
       ) {
         moduleImportSites.push({
-          binding: site.importBinding,
+          binding:
+            site.aliased === true ? { ...site.importBinding, aliased: true } : site.importBinding,
           fallback: site.importFallback === true,
         });
       }
