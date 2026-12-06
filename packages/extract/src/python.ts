@@ -206,7 +206,13 @@ function docstringHead(text: string): string | undefined {
   return (newline === -1 ? body : body.slice(0, newline)).trim();
 }
 
-/** The bare string literal a class or function body opens with, if any — its docstring. */
+/**
+ * The docstring a class or function body opens with, by CPython's `__doc__` rule (L5e, decision 324b;
+ * the rule `readMethodBody` drops it by): its first named child that is not a comment is an
+ * `expression_statement` whose one named child, comments aside and parentheses removed, `isDocstring`
+ * accepts. Its text is each `string` part's text between its quotes, prefix letters and matching
+ * quotes dropped, joined in order (escapes are not decoded), read by `docstringHead`.
+ */
 function leadingDocstring(body: SyntaxNode | null): string | undefined {
   const first = body?.namedChildren[0];
   if (first?.type !== 'expression_statement') return undefined;
@@ -324,9 +330,9 @@ function paramSignature(node: SyntaxNode, name: string): string {
  *   the raw fields, even when `typeText` or `defaultText` was omitted); anything else writes nothing.
  * - kind: in a TYPE_DECL `constructor` for `__init__`, else `method`; in the MODULE or a METHOD `function`.
  * - exported: the name has no leading `_`. async: the node's text starts with `async` and whitespace.
- * - docstringHead (archive; a class's too): the body's first named child is an `expression_statement`
- *   whose first named child is a `string`; that text without its prefix letters and matching quotes
- *   (`"""`, `'''`, `"`, `'`), trimmed, then its first line trimmed. None when absent or blank.
+ * - docstringHead (archive; a class's too): `leadingDocstring` of the body (CPython's `__doc__` rule,
+ *   L5e: a plain str only, parentheses removed, a concatenation joined; never f, b or t), trimmed,
+ *   then its first line trimmed. None when absent or blank.
  * - nameNode: the `name` field; body: the `body` field.
  */
 function classifyFunction(node: SyntaxNode, container: ContainerKind): MethodInfo | undefined {
@@ -2579,8 +2585,9 @@ function statementOf(node: SyntaxNode, type: StatementType, raises: boolean): St
  * without `comment` nodes and without the docstring: the first of them when it is an
  * `expression_statement` whose one named child is, parentheses removed, a str literal by CPython's
  * rule: a `string` whose prefix has no `b`/`B`/`f`/`F`/`t`/`T` letter, or a `concatenated_string` of
- * only such strings (L5e: a template string evaluates). That differs from `docstring_head` (any `string`, no parentheses) for an f-string or
- * bytes first statement, which evaluates (an f-string may hold a call), so it stays a statement.
+ * only such strings (L5e: a template string evaluates). An f-string, bytes or template first statement
+ * evaluates (an f-string may hold a call), so it stays a statement. `docstring_head` reads the same rule
+ * (`leadingDocstring`, L5e, decision 324b).
  */
 function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
   if (isDamaged(body)) return undefined;

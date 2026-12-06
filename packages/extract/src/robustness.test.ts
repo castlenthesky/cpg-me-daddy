@@ -1543,3 +1543,46 @@ describe('a MISSING assignment target (decision 118)', () => {
     });
   }
 });
+
+// L5e (decision 324b): docstring_head follows CPython's __doc__ rule, the same one methodBody uses.
+// `__doc__` of `def f(): <first>; return 1` and of `class C: <first>`, on 3.12.3, python:3.14-slim
+// (3.14.10) and python:3.15-slim (3.15.2), identical where each parses: set exactly for a plain str (a
+// `u`, `r` or no prefix, parentheses removed, a concatenation of such parts joined), never for an f,
+// b or t string or a mix. Rows CPython rejects ('"a" t"b"') take the rule.
+describe('L5e: docstring_head is set exactly when CPython sets __doc__', () => {
+  const ROWS: readonly (readonly [string, string | null])[] = [
+    ['"doc"', 'doc'],
+    ['u"doc"', 'doc'],
+    ['U"doc"', 'doc'],
+    ['r"doc"', 'doc'],
+    ['R"doc"', 'doc'],
+    ['"""doc"""', 'doc'],
+    ['f"doc"', null],
+    ['F"doc"', null],
+    ['rf"doc"', null],
+    ['b"doc"', null],
+    ['rb"doc"', null],
+    ['Rb"doc"', null],
+    ['t"doc"', null],
+    ['T"doc"', null],
+    ['rt"doc"', null],
+    ['"a" "b"', 'ab'],
+    [`"a" 'b'`, 'ab'],
+    ['"" "doc"', 'doc'],
+    ['("doc")', 'doc'],
+    ['("a"\n     "b")', 'ab'],
+    ['"a" f"b"', null],
+    ['"a" b"b"', null],
+    ['"a" t"b"', null],
+  ];
+
+  it.each(ROWS)('%j', async (first, head) => {
+    const r = await run('d.py', `def f():\n    ${first}\n    return 1\nclass C:\n    ${first}\n`);
+    const file = okFile(r);
+    const heads = ['file:d.py:METHOD:f', 'file:d.py:TYPE_DECL:C'].map((id) => {
+      const props = propsOf(file, id);
+      return Object.hasOwn(props, 'docstring_head') ? props['docstring_head'] : null;
+    });
+    expect(heads).toEqual([head, head]);
+  });
+});
