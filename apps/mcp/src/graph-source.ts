@@ -139,6 +139,7 @@ export function attachGraph(opts: AttachOptions): GraphSource {
   let watchAbort: AbortController | undefined;
   let watchDone: Promise<void> = Promise.resolve();
   let closePromise: Promise<void> | undefined;
+  let analyzeLoaded: AnalyzeConfig | null = null;
   let cache: { readonly generation: number; readonly promise: Promise<GraphPayload> } | undefined;
 
   function status(): SourceStatus {
@@ -212,6 +213,7 @@ export function attachGraph(opts: AttachOptions): GraphSource {
   async function run(): Promise<void> {
     try {
       const loaded = await loadConfig(opts.workspace, opts.configFile);
+      analyzeLoaded = loaded.config.analyze;
       if (closing) return;
       current.store = loaded.config.consumers.store;
       current.configFile = loaded.file;
@@ -265,10 +267,9 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     }
   }
 
-  // SEAT: sprint 93c, analyzeConfig (GraphSource's doc).
+  // REAL
   function analyzeConfig(): AnalyzeConfig | null {
-    void current;
-    throw new Error('SEAT: GraphSource.analyzeConfig (sprint 93c)');
+    return analyzeLoaded;
   }
 
   // REAL

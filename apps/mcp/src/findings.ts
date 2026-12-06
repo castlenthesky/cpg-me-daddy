@@ -5,8 +5,14 @@
 import { analyze } from '@cpg/engine';
 import type { AnalyzeConfig, AnalyzeResult, AnalyzeRuleId, FindingSeverity } from '@cpg/engine';
 import type { GraphPayload, SourceRange } from '@cpg/model';
+import { pageOf } from './page';
 import type { CursorErrorCode } from './page';
+import { workspacePathOf } from './paths';
 import type { Freshness } from './paths';
+
+function compareUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 /** The rule ids graph_status's findings may name, in `cpg analyze`'s order (AnalyzeRuleId's). */
 export const FINDING_RULES = [
@@ -108,12 +114,22 @@ export interface FindingsContext {
  * pair and kept while both live: a memory store's generation shares one payload object, so its
  * findings are computed once per generation.
  */
-// SEAT: sprint 93c (findingsOf's doc, step 2).
+// REAL
+const analyzedCache = new WeakMap<GraphPayload, WeakMap<AnalyzeConfig, AnalyzeResult>>();
+
+// REAL
 export function analyzed(payload: GraphPayload, config: AnalyzeConfig): AnalyzeResult {
-  void analyze;
-  void payload;
-  void config;
-  throw new Error('SEAT: analyzed (sprint 93c)');
+  let byConfig = analyzedCache.get(payload);
+  if (byConfig === undefined) {
+    byConfig = new WeakMap();
+    analyzedCache.set(payload, byConfig);
+  }
+  let result = byConfig.get(config);
+  if (result === undefined) {
+    result = analyze(payload, config);
+    byConfig.set(config, result);
+  }
+  return result;
 }
 
 /**
@@ -143,16 +159,98 @@ export function analyzed(payload: GraphPayload, config: AnalyzeConfig): AnalyzeR
  *    stale node_ids[0] of each page row whose freshness is not 'fresh', in row order, with the page's
  *    truncated and cursor.
  */
-// SEAT: sprint 93c.
-export function findingsOf(
+// REAL
+export async function findingsOf(
   payload: GraphPayload,
   config: AnalyzeConfig,
   args: FindingsArgs,
   ctx: FindingsContext,
 ): Promise<FindingsOutcome> {
-  void payload;
-  void config;
-  void args;
-  void ctx;
-  return Promise.reject(new Error('SEAT: findingsOf (sprint 93c)'));
+  let path: string | null = null;
+  if (args.path !== undefined) {
+    path = workspacePathOf(ctx.root, args.path);
+    if (path === null) {
+      return {
+        kind: 'refused',
+        code: 'invalid-path',
+        message: `not a path inside the workspace: ${args.path}`,
+      };
+    }
+  }
+  const result = analyzed(payload, config);
+  const wanted = new Set<AnalyzeRuleId>(args.rules ?? FINDING_RULES);
+  const rules = FINDING_RULES.filter((rule) => wanted.has(rule));
+  const rulesRun = rules.filter((rule) => result.skipped[rule] !== undefined);
+
+  const freshnessByFile = new Map<string, Freshness>();
+  const rows: FindingRow[] = [];
+  for (const finding of result.findings) {
+    if (!wanted.has(finding.ruleId)) continue;
+    if (path !== null && finding.file !== path && !finding.file.startsWith(`${path}/`)) continue;
+    let freshness = freshnessByFile.get(finding.file);
+    if (freshness === undefined) {
+      freshness = await ctx.freshness(finding.file);
+      freshnessByFile.set(finding.file, freshness);
+    }
+    rows.push({
+      id: `${finding.ruleId}@${finding.nodeIds.join(',')}`,
+      rule: finding.ruleId,
+      severity: finding.severity,
+      message: finding.message,
+      file: finding.file,
+      range: finding.range,
+      node_ids: finding.nodeIds,
+      freshness,
+    });
+  }
+
+  const kinds: FindingsSkip[] = [];
+  let frontierTotal = 0;
+  for (const rule of rules) {
+    const tally = result.skipped[rule];
+    if (tally === undefined) continue;
+    const edges = Object.entries(tally).toSorted((a, b) => compareUnits(a[0], b[0]));
+    for (const [edge, keys] of edges) {
+      for (const key of Object.keys(keys).toSorted(compareUnits)) {
+        const count = keys[key] ?? 0;
+        if (count === 0) continue;
+        kinds.push({ rule, edge, key, count });
+        frontierTotal += count;
+      }
+    }
+  }
+
+  const complete =
+    ctx.ready &&
+    ctx.notReadyFiles === 0 &&
+    frontierTotal === 0 &&
+    rows.every((row) => row.freshness === 'fresh');
+
+  const page = pageOf(rows, {
+    tool: 'graph_status',
+    args: { findings_path: path ?? '', rules: rules.join(',') },
+    limit: args.limit ?? FINDINGS_DEFAULT_LIMIT,
+    cursor: args.cursor,
+  });
+  if (page.kind === 'refused') return { kind: 'refused', code: page.code, message: page.message };
+  const stale = page.rows.flatMap((row) =>
+    row.freshness === 'fresh' || row.node_ids[0] === undefined ? [] : [row.node_ids[0]],
+  );
+  return {
+    kind: 'answer',
+    answer: {
+      path,
+      rules,
+      rules_run: rulesRun,
+      complete,
+      total: page.total,
+      offset: page.offset,
+      rows: page.rows,
+      frontier: { total: frontierTotal, kinds },
+      note: FINDINGS_NOTE,
+    },
+    stale,
+    truncated: page.truncated,
+    cursor: page.cursor,
+  };
 }
