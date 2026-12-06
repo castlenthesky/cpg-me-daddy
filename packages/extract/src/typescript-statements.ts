@@ -3,10 +3,438 @@
 // (cfg/types.ts). Not wired yet: registry.ts's statementsFor serves Python only until L6.2b, which turns
 // the tier on once the independent TypeScript-AST oracle agrees. No REACHING_DEF reader (`flow`): L6.3.
 
-import type { StatementHook } from './cfg/types';
+import type { Branch, Clause, Handler, Header, StatementHook, StatementShape } from './cfg/types';
+import type { SyntaxNode } from './contract';
+import { typeScriptAdapter } from './typescript';
+
+type Node = SyntaxNode;
+
+/** The expression bodies `methodBody` has given: the only non-statement nodes `statement` reads. */
+const EXPRESSION_BODIES = new WeakSet<SyntaxNode>();
+type Roots = readonly (Node | null)[];
+
+/** Statements with no node (decision 326 Q3). */
+const NO_NODE = new Set([
+  'comment',
+  'empty_statement',
+  'function_declaration',
+  'generator_function_declaration',
+  'function_signature',
+  'interface_declaration',
+  'type_alias_declaration',
+  'ambient_declaration',
+]);
+const CLOSURE_TYPES = new Set([
+  'arrow_function',
+  'function_expression',
+  'generator_function',
+  'method_definition',
+  'class_body',
+]);
+/** Creating one of these runs nothing: their bodies are deferred. */
+const DEFERRED = new Set(['arrow_function', 'function_expression', 'generator_function']);
+const NOT_AN_EXPRESSION =
+  /(_statement|_declaration|_signature)$|^(module|internal_module|import_alias)$/;
+
+const field = (node: Node, name: string): Node | null => node.childForFieldName(name);
+const notComment = (nodes: readonly Node[]): Node[] => nodes.filter((n) => n.type !== 'comment');
+const firstChild = (node: Node): Node | null => notComment(node.namedChildren)[0] ?? null;
+
+/** `node` less its parentheses (and the `;` wrapper of an expression statement). */
+function stripped(node: Node): Node {
+  let current = node;
+  while (current.type === 'parenthesized_expression' || current.type === 'expression_statement') {
+    const inner = firstChild(current);
+    if (inner === null) break;
+    current = inner;
+  }
+  return current;
+}
+
+// ── methodBody ──
+
+function isDamaged(node: Node): boolean {
+  if (node.type === 'ERROR' || node.endIndex === node.startIndex) return true;
+  if (node.type !== 'assignment_expression') return false;
+  const left = field(node, 'left');
+  return left !== null && left.startIndex > node.startIndex;
+}
+
+function hasNoTier(body: Node): boolean {
+  if (body.hasError === true) return true;
+  const stack = [body];
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (isDamaged(node)) return true;
+    stack.push(...node.namedChildren);
+  }
+  return false;
+}
+
+function isNoNode(node: Node): boolean {
+  return (
+    NO_NODE.has(node.type) || (node.type === 'enum_declaration' && node.text.startsWith('const'))
+  );
+}
+
+/** The statement list of a body: a block's children, or the one statement, less those with no node. */
+function listOf(node: Node | null): readonly Node[] {
+  if (node === null) return [];
+  const items = node.type === 'statement_block' ? node.namedChildren : [node];
+  return items.filter((item) => !isNoNode(item));
+}
+
+// ── raises ──
+
+function isLiteralKey(pair: Node): boolean {
+  const key = field(pair, 'key');
+  const value = field(pair, 'value');
+  const keyOk = key !== null && ['property_identifier', 'string', 'number'].includes(key.type);
+  return keyOk && value !== null && !raises(value);
+}
+
+function objectRaises(object: Node): boolean {
+  return notComment(object.namedChildren).some((child) =>
+    child.type === 'pair'
+      ? !isLiteralKey(child)
+      : child.type !== 'method_definition' ||
+        field(child, 'name')?.type === 'computed_property_name',
+  );
+}
+
+/** Whether running `part` may raise (decision 326 Q2: anything off the closed list does). */
+function raises(part: Node | null): boolean {
+  if (part === null) return false;
+  const node = stripped(part);
+  switch (node.type) {
+    case 'number':
+    case 'string':
+    case 'true':
+    case 'false':
+    case 'null':
+    case 'regex':
+    case 'arrow_function':
+    case 'function_expression':
+    case 'generator_function':
+      return false;
+    case 'template_string':
+      return node.namedChildren.some((child) => child.type === 'template_substitution');
+    case 'object':
+      return objectRaises(node);
+    case 'array':
+      return notComment(node.namedChildren).some((e) => e.type === 'spread_element' || raises(e));
+    default:
+      return true;
+  }
+}
+
+// ── calls and closures ──
+
+function collectCalls(roots: Roots): readonly Node[] {
+  const calls: Node[] = [];
+  const visit = (node: Node | null): void => {
+    if (node === null || DEFERRED.has(node.type)) return;
+    if (node.type === 'method_definition') {
+      const name = field(node, 'name');
+      if (name?.type === 'computed_property_name') visit(name);
+      return;
+    }
+    const verdict = typeScriptAdapter.classifyExpression?.(node);
+    if (verdict?.emits === 'CALL') {
+      calls.push(node);
+      const next =
+        verdict.kind === 'decorator'
+          ? verdict.args.map((arg) => arg.node)
+          : (verdict.walkInto ?? node.namedChildren);
+      for (const child of next) visit(child);
+    } else if (verdict === undefined || (verdict.emits === 'none' && verdict.descend !== 'stop')) {
+      for (const child of node.namedChildren) visit(child);
+    }
+  };
+  for (const root of roots) visit(root);
+  return calls;
+}
+
+function collectClosures(roots: Roots): readonly Node[] {
+  const closures: Node[] = [];
+  const visit = (node: Node | null): void => {
+    if (node === null) return;
+    if (CLOSURE_TYPES.has(node.type)) closures.push(node);
+    else for (const child of node.namedChildren) visit(child);
+  };
+  for (const root of roots) visit(root);
+  return closures;
+}
+
+function header(node: Node, doesRaise: boolean, roots: Roots): Header {
+  const closures = collectClosures(roots);
+  const base = { node, raises: doesRaise, calls: collectCalls(roots) };
+  return closures.length === 0 ? base : { ...base, closures };
+}
+
+/** A header whose `raises` is its parts' own. */
+const partsHeader = (node: Node, roots: Roots): Header => header(node, roots.some(raises), roots);
+
+/** A header that never raises and has no calls: a try, a label, a block, a finally. */
+const plainHeader = (node: Node): Header => ({ node, raises: false, calls: [] });
+
+// ── literal truth ──
+
+function numberTruth(text: string): boolean {
+  return Number(text.replaceAll('_', '').replace(/n$/, '')) !== 0;
+}
+
+function literalTruth(part: Node | null): boolean | undefined {
+  if (part === null) return undefined;
+  const node = stripped(part);
+  switch (node.type) {
+    case 'true':
+    case 'regex':
+      return true;
+    case 'false':
+    case 'null':
+      return false;
+    case 'number':
+      return numberTruth(node.text);
+    case 'string':
+    case 'template_string': {
+      if (node.namedChildren.some((child) => child.type === 'template_substitution'))
+        return undefined;
+      if (node.namedChildren.length === 0) return false;
+      return node.namedChildren.some((child) => child.type === 'string_fragment')
+        ? true
+        : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+// ── statements ──
+
+function declaration(node: Node): StatementShape {
+  const declarators = node.namedChildren.filter((child) => child.type === 'variable_declarator');
+  const roots = declarators.flatMap((d) => [field(d, 'name'), field(d, 'value')]);
+  const doesRaise = declarators.some(
+    (d) => field(d, 'name')?.type !== 'identifier' || raises(field(d, 'value')),
+  );
+  return { kind: 'statement', type: 'variable', header: header(node, doesRaise, roots) };
+}
+
+function isDeclaration(node: Node): boolean {
+  return node.type === 'lexical_declaration' || node.type === 'variable_declaration';
+}
+
+function ifBranches(node: Node): { branches: [Branch, ...Branch[]]; orelse: readonly Node[] } {
+  const condition = field(node, 'condition');
+  const first: Branch = {
+    header: partsHeader(node, [condition]),
+    truth: literalTruth(condition),
+    body: listOf(field(node, 'consequence')),
+  };
+  const branches: [Branch, ...Branch[]] = [first];
+  let current = node;
+  for (;;) {
+    const alternative = field(current, 'alternative');
+    const inner = alternative === null ? [] : notComment(alternative.namedChildren);
+    const next = inner.length === 1 ? inner[0] : undefined;
+    if (alternative === null) return { branches, orelse: [] };
+    if (next?.type !== 'if_statement') return { branches, orelse: listOf(inner[0] ?? null) };
+    const nextCondition = field(next, 'condition');
+    branches.push({
+      header: partsHeader(next, [nextCondition]),
+      truth: literalTruth(nextCondition),
+      body: listOf(field(next, 'consequence')),
+    });
+    current = next;
+  }
+}
+
+function forKindOf(node: Node): 'in' | 'await' | 'of' {
+  if (field(node, 'operator')?.text === 'in') return 'in';
+  const left = field(node, 'left');
+  const before = node.text.slice(0, left === null ? 0 : left.startIndex - node.startIndex);
+  const code = before.replaceAll(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
+  return /\bawait\b/.test(code) ? 'await' : 'of';
+}
+
+function classicFor(node: Node): StatementShape {
+  const body = listOf(field(node, 'body'));
+  const initializer = field(node, 'initializer');
+  const condition = field(node, 'condition');
+  const increment = field(node, 'increment');
+  const hasCondition = condition !== null && condition.type !== 'empty_statement';
+  const hasInit = initializer !== null && initializer.type !== 'empty_statement';
+  const roots = hasCondition ? [condition] : [];
+  const truth = hasCondition ? literalTruth(condition) : true;
+  const init = !hasInit
+    ? undefined
+    : isDeclaration(initializer)
+      ? declarationPart(initializer)
+      : { type: 'expression' as const, header: partsHeader(initializer, [initializer]) };
+  const update =
+    increment === null
+      ? undefined
+      : { type: 'expression' as const, header: partsHeader(increment, [increment]) };
+  return {
+    kind: 'for',
+    header: partsHeader(node, roots),
+    body,
+    orelse: [],
+    forKind: 'classic',
+    ...(init === undefined ? {} : { init }),
+    ...(update === undefined ? {} : { update }),
+    ...(truth === undefined ? {} : { truth }),
+  };
+}
+
+function declarationPart(node: Node): { type: 'variable'; header: Header } {
+  const shape = declaration(node);
+  if (shape.kind !== 'statement') throw new Error('a declaration reads as a statement');
+  return { type: 'variable', header: shape.header };
+}
+
+function switchShape(node: Node): StatementShape {
+  const clauses = notComment(field(node, 'body')?.namedChildren ?? [])
+    .filter((c) => c.type === 'switch_case' || c.type === 'switch_default')
+    .map((clause): Clause => {
+      const isDefault = clause.type === 'switch_default';
+      const value = isDefault ? null : field(clause, 'value');
+      const isValue = (child: Node): boolean =>
+        value !== null &&
+        child.startIndex === value.startIndex &&
+        child.endIndex === value.endIndex;
+      return {
+        header: partsHeader(clause, [value]),
+        isDefault,
+        body: clause.namedChildren.filter((child) => !isValue(child) && !isNoNode(child)),
+      };
+    });
+  return {
+    kind: 'switch',
+    header: partsHeader(node, [field(node, 'value')]),
+    clauses,
+  };
+}
+
+function tryShape(node: Node): StatementShape {
+  const catchClause = node.namedChildren.find((child) => child.type === 'catch_clause');
+  const finallyClause = node.namedChildren.find((child) => child.type === 'finally_clause');
+  const handlers: Handler[] = [];
+  if (catchClause !== undefined) {
+    const parameter = field(catchClause, 'parameter');
+    const binding = parameter !== null && parameter.type !== 'identifier';
+    handlers.push({
+      header: header(catchClause, binding, [parameter]),
+      catchAll: true,
+      body: listOf(field(catchClause, 'body')),
+    });
+  }
+  return {
+    kind: 'try',
+    header: plainHeader(node),
+    star: false,
+    body: listOf(field(node, 'body')),
+    handlers,
+    orelse: [],
+    ...(finallyClause === undefined
+      ? {}
+      : {
+          final: { header: plainHeader(finallyClause), body: listOf(field(finallyClause, 'body')) },
+        }),
+  };
+}
+
+function labeledShape(node: Node): StatementShape {
+  const body = field(node, 'body');
+  const label = field(node, 'label')?.text;
+  if (body === null || label === undefined)
+    return { kind: 'block', header: plainHeader(node), body: [] };
+  if (body.type === 'empty_statement')
+    return { kind: 'block', header: plainHeader(node), body: [] };
+  return { kind: 'labeled', header: plainHeader(node), label, body };
+}
+
+function jumpShape(node: Node, kind: 'break' | 'continue'): StatementShape {
+  const label = field(node, 'label')?.text;
+  return { kind, header: plainHeader(node), ...(label === undefined ? {} : { label }) };
+}
+
+function loopShape(node: Node, kind: 'while' | 'do'): StatementShape {
+  const condition = field(node, 'condition');
+  const head = partsHeader(node, [condition]);
+  const body = listOf(field(node, 'body'));
+  const truth = literalTruth(condition);
+  return kind === 'do'
+    ? { kind, header: head, truth, body }
+    : { kind, header: head, truth, body, orelse: [], backJumpRaises: false };
+}
+
+/** The shape of one statement node, or `undefined` for a node type the contract does not name. */
+function readStatement(node: Node): StatementShape | undefined {
+  switch (node.type) {
+    case 'expression_statement': {
+      const expression = firstChild(node);
+      const unread = expression !== null && NOT_AN_EXPRESSION.test(expression.type);
+      return unread
+        ? undefined
+        : { kind: 'statement', type: 'expression', header: partsHeader(node, [expression]) };
+    }
+    case 'lexical_declaration':
+    case 'variable_declaration':
+      return declaration(node);
+    case 'class_declaration':
+    case 'abstract_class_declaration':
+      return {
+        kind: 'statement',
+        type: 'class',
+        header: { ...header(node, true, [node]), calls: [] },
+      };
+    case 'enum_declaration':
+      return { kind: 'statement', type: 'enum', header: { node, raises: true, calls: [] } };
+    case 'debugger_statement':
+      return { kind: 'statement', type: 'debugger', header: plainHeader(node) };
+    case 'return_statement':
+      return { kind: 'return', header: partsHeader(node, [firstChild(node)]) };
+    case 'throw_statement':
+      return { kind: 'throw', header: header(node, true, [firstChild(node)]) };
+    case 'break_statement':
+      return jumpShape(node, 'break');
+    case 'continue_statement':
+      return jumpShape(node, 'continue');
+    case 'if_statement':
+      return { kind: 'if', ...ifBranches(node) };
+    case 'while_statement':
+      return loopShape(node, 'while');
+    case 'do_statement':
+      return loopShape(node, 'do');
+    case 'for_statement':
+      return classicFor(node);
+    case 'for_in_statement':
+      return {
+        kind: 'for',
+        header: header(node, true, [field(node, 'left'), field(node, 'right')]),
+        body: listOf(field(node, 'body')),
+        orelse: [],
+        forKind: forKindOf(node),
+      };
+    case 'switch_statement':
+      return switchShape(node);
+    case 'try_statement':
+      return tryShape(node);
+    case 'labeled_statement':
+      return labeledShape(node);
+    case 'statement_block':
+      return { kind: 'block', header: plainHeader(node), body: listOf(node) };
+    default:
+      // The one non-statement node the hook is given: an arrow's expression body.
+      return EXPRESSION_BODIES.has(node)
+        ? { kind: 'return', header: partsHeader(node, [node]) }
+        : undefined;
+  }
+}
 
 /**
- * SEAT (L6.2a): the statement reader for the `typescript` and `tsx` grammars (one tree-sitter node
+ * REAL (L6.2a): the statement reader for the `typescript` and `tsx` grammars (one tree-sitter node
  * vocabulary; TSX adds JSX expressions only).
  *
  * ## methodBody(body)
@@ -122,10 +550,11 @@ import type { StatementHook } from './cfg/types';
  * true; a `regex` is true. Anything else: undefined (`undefined`, `NaN`, `!0` and `void 0` included).
  */
 export const typescriptStatements: StatementHook = {
-  methodBody: () => {
-    throw new Error('SEAT: typescriptStatements.methodBody (L6.2a)');
+  methodBody: (body) => {
+    if (hasNoTier(body)) return undefined;
+    if (body.type === 'statement_block') return listOf(body);
+    EXPRESSION_BODIES.add(body);
+    return [body];
   },
-  statement: () => {
-    throw new Error('SEAT: typescriptStatements.statement (L6.2a)');
-  },
+  statement: readStatement,
 };
