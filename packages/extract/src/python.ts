@@ -1136,7 +1136,7 @@ export function collectScopeBindings(root: SyntaxNode | null): {
         collectTargetBindings(node.childForFieldName('left'), bindings);
         break;
       case 'with_item': {
-        const value = node.childForFieldName('value');
+        const value = withItemValue(node);
         if (value?.type === 'as_pattern') {
           collectTargetBindings(value.childForFieldName('alias'), bindings);
         }
@@ -2082,23 +2082,28 @@ function soleNamed(node: SyntaxNode, type: string): SyntaxNode | null {
 }
 
 /**
- * SEAT (L5c, decision 302): a `with_item`'s item value, as CPython 3.12 reads the item. Its `value`
+ * REAL (L5c, decision 302): a `with_item`'s item value, as CPython 3.12 reads the item. Its `value`
  * field, except that a `parenthesized_expression` or a `tuple` whose only named child other than
  * `comment`s and `line_continuation`s is an `as_pattern` is that `as_pattern` (tree-sitter's shapes of
- * `with (a as x):` and `with (a as x,):`, a comment or a backslash continuation beside the item included; CPython's ast gives one item `a` as `x`, and
- * rejects any deeper nesting). `null` when the item has no `value`.
+ * `with (a as x):` and `with (a as x,):`, a comment or a backslash continuation beside the item
+ * included; CPython's ast gives one item `a` as `x`, and rejects any deeper nesting). `null` when the
+ * item has no `value`.
  */
 export function withItemValue(item: SyntaxNode): SyntaxNode | null {
-  return item.childForFieldName('value'); // SEAT (L5c)
+  // REAL
+  const value = item.childForFieldName('value');
+  if (value === null) return null;
+  if (value.type !== 'parenthesized_expression' && value.type !== 'tuple') return value;
+  const named = value.namedChildren.filter(
+    (child) => child.type !== 'comment' && child.type !== 'line_continuation',
+  );
+  const only = named.length === 1 ? (named[0] ?? null) : null;
+  return only !== null && only.type === 'as_pattern' ? only : value;
 }
 
 function itemStoreRaises(item: SyntaxNode): boolean {
-  let value = item.childForFieldName('value');
+  const value = withItemValue(item);
   if (value === null) return false;
-  for (let inner = soleNamed(value, 'parenthesized_expression'); inner !== null;) {
-    value = inner;
-    inner = soleNamed(value, 'parenthesized_expression');
-  }
   if (value.type !== 'as_pattern') return false;
   let target = value.childForFieldName('alias');
   while (target !== null) {

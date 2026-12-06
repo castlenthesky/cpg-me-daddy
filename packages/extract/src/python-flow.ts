@@ -13,6 +13,7 @@ import {
   parameterNames,
   pythonAdapter,
   typeAliasNameNode,
+  withItemValue,
   withoutImportFallbacks,
 } from './python';
 
@@ -924,7 +925,7 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
     }
     let first = true;
     for (const item of items) {
-      const value = item.childForFieldName('value');
+      const value = withItemValue(item);
       const afterEnter = (): void => {
         if (first) onward = steps.length;
         first = false;

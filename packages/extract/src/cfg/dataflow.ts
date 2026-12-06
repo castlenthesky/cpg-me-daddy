@@ -318,6 +318,7 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
   ): Set<string> => {
     const orig = origin(edge.from);
     const result = new Set<string>();
+    if (!reached.has(edge.from)) return result;
     const add = (facts: Set<string>): void => {
       for (const fact of facts) result.add(fact);
     };
@@ -441,7 +442,7 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
   };
   for (let x = 0; x < count; x += 1) {
     const orig = origin(x);
-    if (orig < 2) continue;
+    if (orig < 2 || !reached.has(x)) continue;
     const { entry, steps } = flowOf(orig);
     if (typeOf(orig) === 'FOR') readPart(orig, entry, entrySets[x] ?? new Set<string>());
     readPart(orig, steps, inSets[x] ?? new Set<string>());
@@ -450,27 +451,36 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
   // Deferred calls (Option B).
   const defCount = new Map<string, number>();
   const defSite = new Map<string, string>();
+  // The original index of a name's last definition node; -1 for a parameter.
+  const defOrig = new Map<string, number>();
+  const reachedOrig = new Set<number>();
+  for (const x of reached) reachedOrig.add(origin(x));
   const killed = new Set<string>();
   for (const name of input.params) {
     if (!locals.has(name)) continue;
     defCount.set(name, (defCount.get(name) ?? 0) + 1);
     defSite.set(name, paramKey(name));
+    defOrig.set(name, -1);
   }
   flows.forEach((nodeFlow, orig) => {
     for (const event of [...nodeFlow.entry, ...nodeFlow.steps]) {
       if (event.kind === 'def') {
         defCount.set(event.name, (defCount.get(event.name) ?? 0) + 1);
         defSite.set(event.name, nodeKey(orig, event.name));
+        defOrig.set(event.name, orig);
       } else if (event.kind === 'kill') {
         killed.add(event.name);
       }
     }
   });
-  for (const nodeFlow of flows) {
+  for (const [nodeOrig, nodeFlow] of flows.entries()) {
+    if (!reachedOrig.has(nodeOrig)) continue;
     for (const deferred of nodeFlow.deferred) {
       for (const name of new Set(deferred.args)) {
         const site = defSite.get(name);
         if (site === undefined || defCount.get(name) !== 1) continue;
+        const defAt = defOrig.get(name) ?? -1;
+        if (defAt >= 0 && !reachedOrig.has(defAt)) continue;
         if (killed.has(name) || handlerNames.has(name)) continue;
         record(site, { kind: 'deferred', call: deferred.call }, name, [
           2,
