@@ -1058,3 +1058,201 @@ describe('PythonPathResolver: lifecycle and batch shape', () => {
     ]);
   });
 });
+
+// ── Sprint 93b (controller decision 315): a fallback def is not the call's only target (a); a
+// package's submodule after a rebinding (b). Expected values from decision 315 and C-RESOLVE's
+// python-path rules, written by hand. ──
+
+/** `<file>:<name>` -> the fqn the lookup's fallbackNamed answers (a def or class it passed over). */
+async function fallbackAnswers(
+  specs: readonly string[],
+  index: string,
+  fallbacks: Readonly<Record<string, string>>,
+  bindings = '',
+): Promise<{ got: string[]; asked: string[] }> {
+  const asked: string[] = [];
+  const base = lookup(index, [], bindings);
+  const definitions: DefinitionLookup = {
+    ...base,
+    fallbackNamed: (file, name) => {
+      asked.push(`${file}:${name}`);
+      return fallbacks[`${file}:${name}`];
+    },
+  };
+  const resolver = new PythonPathResolver();
+  await resolver.open({ rootPath: '/ws', definitions });
+  const { resolutions } = await resolver.resolve(wsPath('main.py'), sites('main.py', specs));
+  return { got: resolutions.map(summary), asked };
+}
+
+const FALLBACK_F = { 'main.py:f': fqn('main.py', 'f') };
+const ambiguousTo = (target: string, file = 'main.py') => `ambiguous - ${target} ${file} 0.5`;
+
+describe('PythonPathResolver: a call of a name the try import left unbound and a fallback def binds (decision 315 a)', () => {
+  it.each([
+    [
+      'a call in a METHOD, the $root try import not in the graph: ambiguous to the fallback def',
+      ['from _c import f', 'in m: call f'],
+      '',
+      FALLBACK_F,
+      ambiguousTo(fqn('main.py', 'f')),
+    ],
+    [
+      'a call at $root: the same',
+      ['from _c import f', 'call f'],
+      '',
+      FALLBACK_F,
+      ambiguousTo(fqn('main.py', 'f')),
+    ],
+    [
+      'a fallback class: ambiguous to the class',
+      ['from _c import Box', 'in m: call Box'],
+      '',
+      { 'main.py:Box': '`main.py`/Box#' },
+      ambiguousTo('`main.py`/Box#'),
+    ],
+    [
+      'the try import resolves in the workspace: that target, as today',
+      ['from fast import f', 'in m: call f'],
+      'fast.py:f',
+      FALLBACK_F,
+      expected('fast.py f 0.8'),
+    ],
+    [
+      'the try import is a module the workspace holds: no-definition, as today (a module binds no call)',
+      ['import fast as f', 'in m: call f'],
+      'fast.py:',
+      FALLBACK_F,
+      expected('no-definition'),
+    ],
+    [
+      'no fallback def or class (an assignment, or none): no-definition, as today',
+      ['from _c import f', 'in m: call f'],
+      '',
+      {},
+      expected('no-definition'),
+    ],
+    [
+      "a METHOD's own unresolved import of the name: no-definition (the module-level fallback is not its binding)",
+      ['in m: from _c import f', 'in m: call f'],
+      '',
+      FALLBACK_F,
+      expected('no-definition'),
+    ],
+    [
+      'a base naming the fallback class: no-definition, as today (an ambiguous base writes nothing)',
+      ['from _c import Box', 'base Box'],
+      '',
+      { 'main.py:Box': '`main.py`/Box#' },
+      expected('no-definition'),
+    ],
+    [
+      'a dotted call through the name: receiver-unknown, as today',
+      ['from _c import f', 'in m: call f.go'],
+      '',
+      FALLBACK_F,
+      expected('receiver-unknown'),
+    ],
+    [
+      'a boundLocally call: no-definition, as today',
+      ['from _c import f', 'in m: call f !local'],
+      '',
+      FALLBACK_F,
+      expected('no-definition'),
+    ],
+    // Round two (reviews A2, B1): the try import's module is in the workspace but lacks the name; the
+    // import is not resolved (name-not-exported), so decision 315's "did not resolve" holds.
+    [
+      "the try import's module lacks the name: ambiguous to the fallback",
+      ['from fast import f', 'in m: call f'],
+      'fast.py:g',
+      FALLBACK_F,
+      ambiguousTo(fqn('main.py', 'f')),
+    ],
+    // Round two (review A4): a from-import that resolves to a submodule binds no call; it resolved,
+    // so the fallback is not the answer.
+    [
+      'the try import resolves to a submodule: no-definition, as today',
+      ['from pkg import sub', 'in m: call sub'],
+      'pkg/__init__.py: pkg/sub.py:',
+      { 'main.py:sub': fqn('main.py', 'sub') },
+      expected('no-definition'),
+    ],
+    // Round two (review A5): symbolNamed answering wins (rule 2) before the $root binding is read.
+    [
+      'symbolNamed answers the name: rule 2, never the fallback',
+      ['from _c import f', 'in m: call f'],
+      'main.py:f',
+      FALLBACK_F,
+      expected('main.py f 0.9'),
+    ],
+    // Post-implementation (sabotage #7): a METHOD's own resolved import of the name is not the $root
+    // try import; the call in another METHOD still reads the $root import, which did not resolve.
+    [
+      "another METHOD's resolved import of the name leaves the $root try import unresolved: ambiguous",
+      ['from _c import f', 'in g: from fast import f', 'in m: call f'],
+      'fast.py:f',
+      FALLBACK_F,
+      ambiguousTo(fqn('main.py', 'f')),
+    ],
+  ] as const)('%s', async (_what, specs, index, fallbacks, answer) => {
+    const { got } = await fallbackAnswers(specs, index, fallbacks);
+    expect(got.at(-1)).toBe(answer);
+  });
+
+  it('the try import itself keeps its answer: module-not-found, never the fallback', async () => {
+    const { got } = await fallbackAnswers(['from _c import f', 'in m: call f'], '', FALLBACK_F);
+    expect(got[0]).toBe(expected('module-not-found'));
+  });
+
+  it('asks the lookup (fallbackNamed, the file and the name), so the watch can record the read', async () => {
+    const { asked } = await fallbackAnswers(['from _c import f', 'in m: call f'], '', FALLBACK_F);
+    expect(asked).toContain('main.py:f');
+  });
+
+  it('a lookup without fallbackNamed: no-definition, as today', async () => {
+    const resolver = new PythonPathResolver();
+    await resolver.open({ rootPath: '/ws', definitions: lookup('') });
+    const { resolutions } = await resolver.resolve(
+      wsPath('main.py'),
+      sites('main.py', ['from _c import f', 'in m: call f']),
+    );
+    expect(resolutions.map(summary).at(-1)).toBe(expected('no-definition'));
+  });
+});
+
+// Decision 315 b: several import sites binding H go on when every one denotes the same module file
+// (an unaliased whole-module import: its first part's module; an aliased one: its module; a
+// from-import: its resolved module SYMBOL's file); step (4) is unchanged.
+const REBIND_INDEX =
+  'a/__init__.py: a/b.py:f pkg/__init__.py: c/__init__.py: x/__init__.py: x/y.py:f';
+const REBIND_ROWS = table(`
+b: import a.b, then from pkg import a: one package a     | main.py | import a.b; from pkg import a; in m: call a.b.f        | ${REBIND_INDEX} |  |  | a/b.py f 0.8     | pkg/__init__.py: import a.b
+b: the other order                                     | main.py | from pkg import a; import a.b; in m: call a.b.f        | ${REBIND_INDEX} |  |  | a/b.py f 0.8     | pkg/__init__.py: import a.b
+b: an aliased import of a itself: the same module      | main.py | import a.b; import a as a; in m: call a.b.f            | ${REBIND_INDEX} |  |  | a/b.py f 0.8     | pkg/__init__.py: import a.b
+b: in a METHOD's own imports                           | main.py | in m: import a.b; in m: from pkg import a; in m: call a.b.f | ${REBIND_INDEX} |  |  | a/b.py f 0.8 | pkg/__init__.py: import a.b
+b: no import of a.b in this file: refused              | main.py | from pkg import a; in m: call a.b.f                    | ${REBIND_INDEX} |  |  | receiver-unknown | pkg/__init__.py: import a.b
+b: pkg's a is another package: refused                 | main.py | import a.b; from pkg import a; in m: call a.b.f        | ${REBIND_INDEX} |  |  | receiver-unknown | pkg/__init__.py: import c as a
+b: an aliased import of another module: refused        | main.py | import a.b; import x.y as a; in m: call a.b.f          | ${REBIND_INDEX} |  |  | receiver-unknown
+b: pkg binds a to a function: refused                  | main.py | import a.b; from pkg import a; in m: call a.b.f        | a/__init__.py: a/b.py:f pkg/__init__.py:a |  |  | receiver-unknown
+b: one binder not found: refused                       | main.py | import a.b; from nowhere import a; in m: call a.b.f    | ${REBIND_INDEX} |  |  | receiver-unknown
+b: (r2 A3) import a.b as a names a/b.py, not a: refused | main.py | import a.b; import a.b as a; in m: call a.b.f          | ${REBIND_INDEX} |  |  | receiver-unknown | pkg/__init__.py: import a.b
+b: (r2 B2) unaliased whole-module imports of a module not in the graph: as today | main.py | import a; import a.b; in m: call a.b.f | pkg/__init__.py: |  |  | module-not-found
+b: (r2 B3) pkg's a is a function of a/__init__.py itself: refused | main.py | import a.b; from pkg import a; in m: call a.b.f | a/__init__.py:a a/b.py:f pkg/__init__.py: |  |  | receiver-unknown | pkg/__init__.py: from a import a
+b: (post #18) no binder denotes a module (import a.b, a not in the graph; from x import a not found): refused | main.py | import a.b; from x import a; in m: call a.b.f | pkg/__init__.py: |  |  | receiver-unknown
+b: (post #20) a from-import's own module read at hop 0: a chain of four re-exports, then import a.b at the depth limit | main.py | import a.b; from a1 import a; in m: call a.b.f | ${REBIND_INDEX} a1.py: a2.py: a3.py: a4.py: a5.py: |  |  | a/b.py f 0.8 | a1.py: from a2 import a; a2.py: from a3 import a; a3.py: from a4 import a; a4.py: from a5 import a; a5.py: import a.b
+`);
+
+describe('PythonPathResolver: a dotted call after a rebinding to the same package (decision 315 b)', () => {
+  it.each(REBIND_ROWS)(
+    '%s',
+    async (_what, file, specs, index, builtins, sourceRoots, answer, bindings) => {
+      const got = await answers(file, specs, index, { sourceRoots }, builtins, bindings);
+      expect(got.at(-1)).toBe(expected(answer));
+    },
+  );
+
+  it('the table holds every row it was written with', () => {
+    expect(REBIND_ROWS).toHaveLength(14);
+  });
+});

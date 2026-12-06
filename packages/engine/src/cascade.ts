@@ -23,7 +23,7 @@ export type LookupQuery =
       readonly path: WorkspacePath;
     }
   | {
-      readonly method: 'symbolNamed' | 'definerExported' | 'symbolsNamed';
+      readonly method: 'symbolNamed' | 'definerExported' | 'symbolsNamed' | 'fallbackNamed';
       readonly path: WorkspacePath;
       readonly name: string;
     }
@@ -54,6 +54,7 @@ export function queryKey(query: LookupQuery): string {
     case 'symbolNamed':
     case 'definerExported':
     case 'symbolsNamed':
+    case 'fallbackNamed':
       return JSON.stringify([query.method, query.path, query.name]);
     default:
       // isIndexed, importBindings, dunderAll, moduleExports.
@@ -84,6 +85,8 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
       return answerText(lookup.definerExported?.(query.path, query.name));
     case 'symbolsNamed':
       return answerText(lookup.symbolsNamed?.(query.path, query.name));
+    case 'fallbackNamed':
+      return answerText(lookup.fallbackNamed?.(query.path, query.name));
     case 'isIndexed':
       return answerText(lookup.isIndexed(query.path));
     case 'importBindings':
@@ -171,6 +174,13 @@ export class ReadRecorder {
       lookup.symbolsNamed = (path, name) => {
         this.note({ method: 'symbolsNamed', path, name });
         return symbolsNamed(path, name);
+      };
+    }
+    const fallbackNamed = inner.fallbackNamed?.bind(inner);
+    if (fallbackNamed !== undefined) {
+      lookup.fallbackNamed = (path, name) => {
+        this.note({ method: 'fallbackNamed', path, name });
+        return fallbackNamed(path, name);
       };
     }
     this.lookup = lookup;
