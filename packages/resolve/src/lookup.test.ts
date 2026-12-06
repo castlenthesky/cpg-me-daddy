@@ -1347,3 +1347,53 @@ describe('createDefinitionLookup: fallbackNamed only for a fallback symbolNamed 
     expect(typeof fb3Lookup.fallbackNamed).toBe('function');
   });
 });
+
+// Post-implementation (sabotage #5): among several fallback defs and classes of one name, the last
+// in node order is the answer. fb4.py, 0-based rows:
+//  0 try:
+//  1     from _c import x                  IMPORT:$root:0 #0 x (unmarked)
+//  2 except ImportError:
+//  3     def x(): pass                     METHOD:x, import_fallback
+//  4     class x: pass                     TYPE_DECL:x, import_fallback (the last)
+const FB4 = wsPath('fb4.py');
+const fb4Id = (rest: string) => `file:fb4.py:${rest}`;
+const fb4Fqn = (rest: string) => `\`fb4.py\`/${rest}`;
+const FB4_MODULE = fb4Id('MODULE:$root');
+const fb4 = extracted(FB4, {
+  nodes: [
+    node('MODULE', FB4_MODULE, FB4, [0, 0, 5, 0], { name: 'fb4' }),
+    node('METHOD', fb4Id('METHOD:x'), FB4, [3, 4, 3, 20], { name: 'x', ...FALLBACK }),
+    node('TYPE_DECL', fb4Id('TYPE_DECL:x'), FB4, [4, 4, 4, 20], { name: 'x', ...FALLBACK }),
+    node('IMPORT', fb4Id('IMPORT:$root:0'), FB4, [1, 4, 1, 20], {
+      source_text: '',
+      status: 'ready',
+    }),
+  ],
+  symbols: [fb4Fqn(''), fb4Fqn('x().'), fb4Fqn('x#')],
+  edges: [
+    defines('MODULE', FB4_MODULE, fb4Fqn('')),
+    declares('MODULE', FB4_MODULE, 'METHOD', fb4Id('METHOD:x')),
+    defines('METHOD', fb4Id('METHOD:x'), fb4Fqn('x().')),
+    declares('MODULE', FB4_MODULE, 'TYPE_DECL', fb4Id('TYPE_DECL:x')),
+    defines('TYPE_DECL', fb4Id('TYPE_DECL:x'), fb4Fqn('x#')),
+    declares('MODULE', FB4_MODULE, 'IMPORT', fb4Id('IMPORT:$root:0')),
+  ],
+  refSites: [
+    {
+      id: `${fb4Id('IMPORT:$root:0')}#0`,
+      nodeId: fb4Id('IMPORT:$root:0'),
+      filePath: FB4,
+      kind: 'import' as const,
+      scope: '$root',
+      position: { row: 1, column: 4 },
+      nameParts: ['x'],
+      importBinding: { module: '_c', relativeDepth: 0, imported: 'x', local: 'x' },
+    },
+  ],
+});
+
+describe('createDefinitionLookup: fallbackNamed, the last of several fallback defs and classes (post #5)', () => {
+  it('a def, then a class, both fallbacks: the class', () => {
+    expect(createDefinitionLookup(seal(fb4)).fallbackNamed?.(FB4, 'x')).toBe(fb4Fqn('x#'));
+  });
+});

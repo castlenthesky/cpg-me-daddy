@@ -1186,6 +1186,15 @@ describe('PythonPathResolver: a call of a name the try import left unbound and a
       FALLBACK_F,
       expected('main.py f 0.9'),
     ],
+    // Post-implementation (sabotage #7): a METHOD's own resolved import of the name is not the $root
+    // try import; the call in another METHOD still reads the $root import, which did not resolve.
+    [
+      "another METHOD's resolved import of the name leaves the $root try import unresolved: ambiguous",
+      ['from _c import f', 'in g: from fast import f', 'in m: call f'],
+      'fast.py:f',
+      FALLBACK_F,
+      ambiguousTo(fqn('main.py', 'f')),
+    ],
   ] as const)('%s', async (_what, specs, index, fallbacks, answer) => {
     const { got } = await fallbackAnswers(specs, index, fallbacks);
     expect(got.at(-1)).toBe(answer);
@@ -1230,6 +1239,8 @@ b: one binder not found: refused                       | main.py | import a.b; f
 b: (r2 A3) import a.b as a names a/b.py, not a: refused | main.py | import a.b; import a.b as a; in m: call a.b.f          | ${REBIND_INDEX} |  |  | receiver-unknown | pkg/__init__.py: import a.b
 b: (r2 B2) unaliased whole-module imports of a module not in the graph: as today | main.py | import a; import a.b; in m: call a.b.f | pkg/__init__.py: |  |  | module-not-found
 b: (r2 B3) pkg's a is a function of a/__init__.py itself: refused | main.py | import a.b; from pkg import a; in m: call a.b.f | a/__init__.py:a a/b.py:f pkg/__init__.py: |  |  | receiver-unknown | pkg/__init__.py: from a import a
+b: (post #18) no binder denotes a module (import a.b, a not in the graph; from x import a not found): refused | main.py | import a.b; from x import a; in m: call a.b.f | pkg/__init__.py: |  |  | receiver-unknown
+b: (post #20) a from-import's own module read at hop 0: a chain of four re-exports, then import a.b at the depth limit | main.py | import a.b; from a1 import a; in m: call a.b.f | ${REBIND_INDEX} a1.py: a2.py: a3.py: a4.py: a5.py: |  |  | a/b.py f 0.8 | a1.py: from a2 import a; a2.py: from a3 import a; a3.py: from a4 import a; a4.py: from a5 import a; a5.py: import a.b
 `);
 
 describe('PythonPathResolver: a dotted call after a rebinding to the same package (decision 315 b)', () => {
@@ -1242,6 +1253,6 @@ describe('PythonPathResolver: a dotted call after a rebinding to the same packag
   );
 
   it('the table holds every row it was written with', () => {
-    expect(REBIND_ROWS).toHaveLength(12);
+    expect(REBIND_ROWS).toHaveLength(14);
   });
 });
