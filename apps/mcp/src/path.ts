@@ -52,7 +52,7 @@ export interface PathArgs {
 }
 
 /** A line, and optionally a column, of a workspace file: both 1-based, as an editor shows them. */
-export interface PathAt {
+interface PathAt {
   readonly file: string;
   readonly line: number;
   readonly column?: number | undefined;

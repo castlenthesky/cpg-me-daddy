@@ -30,7 +30,7 @@ type MissingRule = Exclude<AnalyzeRuleId, (typeof FINDING_RULES)[number]>;
 const ALL_RULES_LISTED: [MissingRule] extends [never] ? true : never = true;
 void ALL_RULES_LISTED;
 
-export const FINDINGS_DEFAULT_LIMIT = 50;
+const FINDINGS_DEFAULT_LIMIT = 50;
 export const FINDINGS_MAX_LIMIT = 200;
 
 /** The note every findings answer carries (step 6). */
@@ -48,7 +48,7 @@ export interface FindingsArgs {
 }
 
 /** One finding as graph_status lists it. */
-export interface FindingRow {
+interface FindingRow {
   /** `<rule>@<node_ids joined by ','>`: the page's row id. */
   readonly id: string;
   readonly rule: AnalyzeRuleId;
@@ -63,14 +63,14 @@ export interface FindingRow {
 }
 
 /** One frontier entry: a rule's skipped count under one edge type and key. */
-export interface FindingsSkip {
+interface FindingsSkip {
   readonly rule: AnalyzeRuleId;
   readonly edge: string;
   readonly key: string;
   readonly count: number;
 }
 
-export interface FindingsAnswer {
+interface FindingsAnswer {
   readonly path: string | null;
   readonly rules: readonly AnalyzeRuleId[];
   readonly rules_run: readonly AnalyzeRuleId[];
