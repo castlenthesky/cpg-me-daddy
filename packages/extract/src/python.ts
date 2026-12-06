@@ -1728,11 +1728,19 @@ function stringPrefix(node: SyntaxNode): string {
  * a raw string's trailing backslash-newline in `string_end`, and a raw string's backslash is content.
  */
 function stringIsEmpty(node: SyntaxNode): boolean {
-  const prefix = stringPrefix(node);
-  const quoted = node.text.slice(prefix.length);
+  const { body, raw } = stringBody(node);
+  return raw ? body === '' : /^(\\\r?\n)*$/.test(body);
+}
+
+/** The text between the quotes of one `string`, and whether it is raw (`r`/`R`: a backslash is content). */
+function stringBody(part: SyntaxNode): { body: string; raw: boolean } {
+  const prefix = stringPrefix(part);
+  const quoted = part.text.slice(prefix.length);
   const quote = /^("""|'''|"|')/.exec(quoted)?.[0] ?? '';
-  const body = quoted.slice(quote.length, quoted.length - quote.length);
-  return /[rR]/.test(prefix) ? body === '' : /^(\\\r?\n)*$/.test(body);
+  return {
+    body: quoted.slice(quote.length, quoted.length - quote.length),
+    raw: /[rR]/.test(prefix),
+  };
 }
 
 function isStringLiteral(node: SyntaxNode): boolean {
@@ -1780,28 +1788,13 @@ function numberValue(text: string): number {
   return Number(text.replaceAll('_', '').replace(/[jJlL]$/, ''));
 }
 
-/** Truth of a node `isLiteral` already accepted; `undefined` for a numeral `Number` cannot read. */
-function literalTruth(node: SyntaxNode): boolean | undefined {
-  const inner = unwrapParens(node);
-  switch (inner.type) {
-    case 'integer':
-    case 'float': {
-      const value = numberValue(inner.text);
-      return Number.isNaN(value) ? undefined : value !== 0;
-    }
-    case 'true':
-    case 'ellipsis':
-      return true;
-    case 'false':
-    case 'none':
-      return false;
-    case 'string':
-      return !stringIsEmpty(inner);
-    case 'concatenated_string':
-      return inner.namedChildren.some((part) => part.type === 'string' && !stringIsEmpty(part));
-    default:
-      return false;
-  }
+/**
+ * Truth of an `integer` or `float` literal: false when the number its text denotes is 0, `undefined`
+ * when its text denotes no number.
+ */
+function numberTruth(node: SyntaxNode): boolean | undefined {
+  const value = numberValue(node.text);
+  return Number.isNaN(value) ? undefined : value !== 0;
 }
 
 /**
@@ -1837,7 +1830,7 @@ export const CPYTHON_312: FoldRules = {
  * CPython does not fold it or L5d does not reproduce the fold exactly ("when unsure, do not fold": an
  * `undefined` leaf keeps both exits, which never calls live code dead). Parentheses are removed. Kinds:
  * - an `integer` with no `j`/`J` is an int (`_` removed; `0x`, `0o`, `0b` in either case); with `j`/`J`
- *   a complex, a `float` a float (with `j`/`J` a complex), each by its truth only (`literalTruth`);
+ *   a complex, a `float` a float (with `j`/`J` a complex), each by its truth only (`numberTruth`);
  *   `true`/`false` a bool, which is the int 1/0 in arithmetic; `none`; `ellipsis`;
  * - a `string` or `concatenated_string` `isLiteral` accepts: a str, or a bytes when every part has a
  *   `b`/`B` prefix (str and bytes mixed is `undefined`), empty by `stringIsEmpty` (every part empty).
@@ -1894,7 +1887,7 @@ export interface Outcome {
 
 type Const =
   | { readonly kind: 'int'; readonly value: bigint; readonly bool: boolean }
-  | { readonly kind: 'float' | 'complex'; readonly truth: boolean }
+  | { readonly kind: 'float'; readonly truth: boolean } // a float or a complex: its truth only
   | {
       readonly kind: 'str' | 'bytes';
       readonly empty: boolean;
@@ -1906,10 +1899,12 @@ type Const =
 
 const int = (value: bigint, bool = false): Const => ({ kind: 'int', value, bool });
 
-/** The bit length of |value|, 0 for 0. */
+/**
+ * The bit length of |value|. It reads 1 for 0: `*`, `**` and `<<` never measure a 0, and `>>` uses it only
+ * to cap the shift.
+ */
 function bitLength(value: bigint): bigint {
-  const abs = value < 0n ? -value : value;
-  return abs === 0n ? 0n : BigInt(abs.toString(2).length);
+  return BigInt((value < 0n ? -value : value).toString(2).length);
 }
 
 // REAL
@@ -1918,7 +1913,6 @@ function constantTruth(value: Const): boolean {
     case 'int':
       return value.value !== 0n;
     case 'float':
-    case 'complex':
       return value.truth;
     case 'str':
     case 'bytes':
@@ -1933,14 +1927,9 @@ function constantTruth(value: Const): boolean {
 }
 
 function foldNumber(node: SyntaxNode): Const | undefined {
-  const text = node.text.replaceAll('_', '');
-  if (/[lL]$/.test(text)) return undefined;
-  if (/[jJ]$/.test(text)) {
-    const truth = literalTruth(node);
-    return truth === undefined ? undefined : { kind: 'complex', truth };
-  }
-  if (node.type === 'float') {
-    const truth = literalTruth(node);
+  const text = node.text.replaceAll('_', ''); // a Python 2 `l`/`L` long is no BigInt text: undefined
+  if (node.type === 'float' || /[jJ]$/.test(text)) {
+    const truth = numberTruth(node);
     return truth === undefined ? undefined : { kind: 'float', truth };
   }
   try {
@@ -1952,15 +1941,6 @@ function foldNumber(node: SyntaxNode): Const | undefined {
   }
 }
 
-/** The text between the quotes of one `string` part, and whether a backslash in it is literal. */
-function stringBody(part: SyntaxNode): { body: string; known: boolean } {
-  const prefix = stringPrefix(part);
-  const quoted = part.text.slice(prefix.length);
-  const quote = /^("""|'''|"|')/.exec(quoted)?.[0] ?? '';
-  const body = quoted.slice(quote.length, quoted.length - quote.length);
-  return { body, known: /[rR]/.test(prefix) || !body.includes('\\') };
-}
-
 function foldString(node: SyntaxNode): Const | undefined {
   if (!isLiteral(node)) return undefined;
   const parts =
@@ -1970,7 +1950,8 @@ function foldString(node: SyntaxNode): Const | undefined {
   if (!bytes && prefixes.some((prefix) => /[bB]/.test(prefix))) return undefined;
   let length: number | undefined = 0;
   for (const part of parts) {
-    const { body, known } = stringBody(part);
+    const { body, raw } = stringBody(part);
+    const known = raw || !body.includes('\\');
     length = length === undefined || !known ? undefined : length + Array.from(body).length;
   }
   return {
@@ -1982,9 +1963,7 @@ function foldString(node: SyntaxNode): Const | undefined {
 
 function foldUnary(node: SyntaxNode, rules: FoldRules): Const | undefined {
   const operator = node.childForFieldName('operator')?.type;
-  const argument = node.childForFieldName('argument');
-  if (argument === null) return undefined;
-  const value = foldConstant(argument, rules);
+  const value = foldConstant(node.childForFieldName('argument'), rules);
   if (value === undefined) return undefined;
   if (value.kind === 'int') {
     if (operator === '-') return int(-value.value);
@@ -1992,10 +1971,7 @@ function foldUnary(node: SyntaxNode, rules: FoldRules): Const | undefined {
     if (operator === '~' && !value.bool) return int(-value.value - 1n);
     return undefined;
   }
-  if (
-    (value.kind === 'float' || value.kind === 'complex') &&
-    (operator === '-' || operator === '+')
-  ) {
+  if (value.kind === 'float' && (operator === '-' || operator === '+')) {
     return value;
   }
   return undefined;
@@ -2058,12 +2034,10 @@ function foldRepeat(count: bigint, text: Const, rules: FoldRules): Const | undef
 
 function foldBinary(node: SyntaxNode, rules: FoldRules): Const | undefined {
   const operator = node.childForFieldName('operator')?.type;
-  const leftNode = node.childForFieldName('left');
-  const rightNode = node.childForFieldName('right');
-  if (operator === undefined || leftNode === null || rightNode === null) return undefined;
-  const left = foldConstant(leftNode, rules);
-  const right = left === undefined ? undefined : foldConstant(rightNode, rules);
-  if (left === undefined || right === undefined) return undefined;
+  const left = foldConstant(node.childForFieldName('left'), rules);
+  const right =
+    left === undefined ? undefined : foldConstant(node.childForFieldName('right'), rules);
+  if (operator === undefined || left === undefined || right === undefined) return undefined;
   if (left.kind === 'int' && right.kind === 'int') {
     return foldIntegers(left.value, operator, right.value, rules);
   }
@@ -2094,7 +2068,8 @@ function foldTuple(node: SyntaxNode, rules: FoldRules): Const | undefined {
 
 /** STAGE A (see `Outcome`): the constant `node` folds to, or `undefined`. */
 // REAL
-function foldConstant(node: SyntaxNode, rules: FoldRules): Const | undefined {
+function foldConstant(node: SyntaxNode | null, rules: FoldRules): Const | undefined {
+  if (node === null) return undefined;
   const inner = unwrapParens(node);
   switch (inner.type) {
     case 'integer':
@@ -2114,8 +2089,7 @@ function foldConstant(node: SyntaxNode, rules: FoldRules): Const | undefined {
     case 'tuple':
       return foldTuple(inner, rules);
     case 'not_operator': {
-      const argument = inner.childForFieldName('argument');
-      const value = argument === null ? undefined : foldConstant(argument, rules);
+      const value = foldConstant(inner.childForFieldName('argument'), rules);
       return value === undefined ? undefined : int(constantTruth(value) ? 0n : 1n, true);
     }
     case 'unary_operator':
@@ -2148,40 +2122,24 @@ function isFoldedFString(node: SyntaxNode): boolean {
 }
 
 // REAL
-export function conditionOutcome(condition: SyntaxNode, rules: FoldRules): Outcome {
+export function conditionOutcome(condition: SyntaxNode | null, rules: FoldRules): Outcome {
+  if (condition === null) return BOTH;
   const node = unwrapParens(condition);
   if (node.type === 'not_operator') {
-    const argument = node.childForFieldName('argument');
-    if (argument === null) return BOTH;
-    const inner = conditionOutcome(argument, rules);
+    const inner = conditionOutcome(node.childForFieldName('argument'), rules);
     return { canTrue: inner.canFalse, canFalse: inner.canTrue, evaluates: inner.evaluates };
   }
   if (node.type === 'boolean_operator') {
-    const leftNode = node.childForFieldName('left');
-    const rightNode = node.childForFieldName('right');
-    const operator = node.childForFieldName('operator')?.type;
-    if (leftNode === null || rightNode === null) return BOTH;
-    if (operator === 'and') {
-      const left = conditionOutcome(leftNode, rules);
-      if (!left.canTrue) return left;
-      const right = conditionOutcome(rightNode, rules);
-      return {
-        canTrue: right.canTrue,
-        canFalse: left.canFalse || right.canFalse,
-        evaluates: left.evaluates || right.evaluates,
-      };
-    }
-    if (operator === 'or') {
-      const left = conditionOutcome(leftNode, rules);
-      if (!left.canFalse) return left;
-      const right = conditionOutcome(rightNode, rules);
-      return {
-        canTrue: left.canTrue || right.canTrue,
-        canFalse: right.canFalse,
-        evaluates: left.evaluates || right.evaluates,
-      };
-    }
-    return BOTH;
+    // The grammar's only boolean operators are `and` and `or`.
+    const and = node.childForFieldName('operator')?.type === 'and';
+    const left = conditionOutcome(node.childForFieldName('left'), rules);
+    // `and` reaches its right operand only when the left can be true, `or` only when it can be false.
+    if (!(and ? left.canTrue : left.canFalse)) return left;
+    const right = conditionOutcome(node.childForFieldName('right'), rules);
+    const evaluates = left.evaluates || right.evaluates;
+    return and
+      ? { canTrue: right.canTrue, canFalse: left.canFalse || right.canFalse, evaluates }
+      : { canTrue: left.canTrue || right.canTrue, canFalse: right.canFalse, evaluates };
   }
   if (node.type === 'conditional_expression') {
     const [body, test, alternative] = node.namedChildren.filter(
@@ -2224,7 +2182,6 @@ function conditionFacts(condition: SyntaxNode | null): {
   raises: boolean;
   truth: boolean | undefined;
 } {
-  if (condition === null) return { raises: true, truth: undefined };
   const outcome = conditionOutcome(condition, CPYTHON_312);
   return { raises: outcome.evaluates, truth: outcomeTruth(outcome) };
 }
@@ -2236,8 +2193,7 @@ function conditionFacts(condition: SyntaxNode | null): {
  */
 // REAL
 function assertRaises(node: SyntaxNode): boolean {
-  const test = node.namedChildren.find((child) => child.type !== 'comment');
-  if (test === undefined) return true;
+  const test = node.namedChildren.find((child) => child.type !== 'comment') ?? null;
   const outcome = conditionOutcome(test, CPYTHON_312);
   return !(outcome.canTrue && !outcome.canFalse && !outcome.evaluates);
 }
@@ -2678,7 +2634,7 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  * `ellipsis`, a `string` with no `interpolation` and no `f`/`F` prefix letter, or a
  * `concatenated_string` of only those. A tuple of literals is not one.
  * `truth` of an if's, elif's or while's condition: `outcomeTruth` of its `conditionOutcome` (L5d). A
- * LITERAL's truth (`literalTruth`), which a folded constant's leaves use: an `integer` or `float` (an imaginary `j` one and
+ * constant's truth (`constantTruth`; a number's by `numberTruth`): an `integer` or `float` (an imaginary `j` one and
  * a Python 2 long `l` one too) is false when the number its text denotes is 0 (`0x0`, `0_0`, `0.0e5`,
  * `0j`, `1e-400`), else true, and `undefined` when its text denotes no number; `true` and `ellipsis`
  * true; `false` and `none` false; a string true when its content holds anything but escaped newlines
