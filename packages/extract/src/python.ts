@@ -1829,8 +1829,9 @@ export const CPYTHON_312: FoldRules = {
 /**
  * What a condition's jump can do (L5d, decisions 306 and 311): `canTrue` / `canFalse`, the exits the
  * compiler keeps, and `evaluates`, the condition runs an instruction of its own (so it can raise).
- * An exit is lost only when CPython 3.12 loses it at optimize 0 AND at optimize 1 (`python -O`): the
- * graph cannot know `-O`, and keeping an exit only over-approximates (decision 311, D1).
+ * An exit is lost only when CPython 3.12 loses it at optimize 0 AND at optimize 1 (`python -O`), with
+ * warnings ignored and raised (`-W error`): the graph cannot know either mode, and keeping an exit only
+ * over-approximates (decision 311, D1).
  *
  * STAGE A, `foldConstant` (Python/ast_opt.c): the constant a subtree folds to, or `undefined` when
  * CPython does not fold it or L5d does not reproduce the fold exactly ("when unsure, do not fold": an
@@ -1844,9 +1845,11 @@ export const CPYTHON_312: FoldRules = {
  *   raw, `r`/`R`): then it is the count of code points; otherwise only empty or not is known;
  * - a `tuple` whose elements all fold (no `*` element): a tuple. `()` is the empty tuple;
  * - `not_operator`: its argument folds: the bool `not truth`;
- * - `unary_operator` on a folded argument: `-`, `+`, `~` on an int or bool give the int `-v`, `v`,
- *   `-v - 1`; `-` and `+` on a float or complex keep its kind and truth; anything else `undefined`
- *   (`~1.0`, `-"a"`, `-None`: CPython's fold raises, so it keeps the node);
+ * - `unary_operator` on a folded argument: `-` and `+` on an int or bool give the int `-v`, `v`; `~` on
+ *   an int (not a bool) gives `-v - 1`; `-` and `+` on a float or complex keep its kind and truth;
+ *   anything else `undefined` (`~1.0`, `-"a"`, `-None`: CPython's fold raises, so it keeps the node;
+ *   `~True`: CPython 3.12 folds it with a DeprecationWarning, and under `-W error`, a mode the graph
+ *   cannot know as it cannot know `-O`, it keeps the node: round two, reviewer A #10);
  * - `binary_operator`, both sides folded:
  *   - int (or bool) with int (or bool), `a op b`: `+`, `-`, `&`, `|`, `^` always; `*` unless both are
  *     non-zero and bits(a) + bits(b) > maxIntBits; `//` and `%` floored (Python: the remainder takes the
@@ -1883,13 +1886,13 @@ export const CPYTHON_312: FoldRules = {
  * `__debug__` as a both-exit leaf can keep an exit both modes lose (`__debug__ and not __debug__`): a
  * residual on the safe side.
  */
-interface Outcome {
+export interface Outcome {
   readonly canTrue: boolean;
   readonly canFalse: boolean;
   readonly evaluates: boolean;
 }
 
-function conditionOutcome(_condition: SyntaxNode, _rules: FoldRules): Outcome {
+export function conditionOutcome(_condition: SyntaxNode, _rules: FoldRules): Outcome {
   // SEAT (L5d RED): today's LITERAL rule; the implementation replaces it.
   if (isLiteral(_condition)) {
     const truth = literalTruth(_condition);

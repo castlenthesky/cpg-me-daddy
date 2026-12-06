@@ -11,7 +11,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { Header, StatementShape } from './cfg/types';
 import type { SyntaxNode } from './contract';
 import { createExtractor } from './extractor';
-import { pythonAdapter, pythonStatements } from './python';
+import { CPYTHON_312, conditionOutcome, pythonAdapter, pythonStatements } from './python';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 const registry = createLanguageRegistry();
@@ -952,7 +952,6 @@ describe('L5d: a condition is constant exactly when CPython 3.12 folds it', () =
     -1                      ¦ safe ¦ true
     ~-1                     ¦ safe ¦ false
     ~0                      ¦ safe ¦ true
-    ~True                   ¦ safe ¦ true
     -0.0                    ¦ safe ¦ false
     not 0j                  ¦ safe ¦ true
     -(1 - 1)                ¦ safe ¦ false
@@ -976,6 +975,22 @@ describe('L5d: a condition is constant exactly when CPython 3.12 folds it', () =
     (-1 >> 5) + 1           ¦ safe ¦ false
     True + True             ¦ safe ¦ true
     True - True             ¦ safe ¦ false
+    7 % -3 + 2              ¦ safe ¦ false
+    7 // -2 + 4             ¦ safe ¦ false
+    1_000 - 1000            ¦ safe ¦ false
+    0B1 - 1                 ¦ safe ¦ false
+    0o7 - 7                 ¦ safe ¦ false
+    0x10 - 16               ¦ safe ¦ false
+    9007199254740993 - 9007199254740992 ¦ safe ¦ true
+    (1 << 32) - 1           ¦ safe ¦ true
+    (1 << 32) & 1           ¦ safe ¦ false
+    (-(1 << 63)) * (1 << 63) ¦ safe ¦ true
+    0 * ((1 << 127) + (1 << 127)) ¦ safe ¦ false
+    '' * ((1 << 63) - 1)    ¦ safe ¦ false
+    '' * -5                 ¦ safe ¦ false
+    b'' * -1                ¦ safe ¦ false
+    b'a' * 4096             ¦ safe ¦ true
+    b'a' * 0                ¦ safe ¦ false
     '' * 5                  ¦ safe ¦ false
     'a' * 0                 ¦ safe ¦ false
     'a' * 3                 ¦ safe ¦ true
@@ -1004,15 +1019,21 @@ describe('L5d: a condition is constant exactly when CPython 3.12 folds it', () =
     1 if x else 2           ¦ raises ¦ true
     0 if True else x        ¦ safe ¦ false
     x if False else 0       ¦ safe ¦ false
+    x if (False and y) else 0 ¦ safe ¦ false
+    1 if (x and False) else 0 ¦ raises ¦ false
     f'a'                    ¦ safe ¦ true
     f'a' ''                 ¦ safe ¦ true
     F'{{'                   ¦ safe ¦ true
     '' f'a'                 ¦ safe ¦ true
+    rf'a'                   ¦ safe ¦ true
+    'a' f''                 ¦ safe ¦ true
     __debug__ and False     ¦ safe ¦ false
     __debug__ or True       ¦ safe ¦ true
   `);
 
   // CPython keeps both exits (at one optimize level at least): refused folds, names, comparisons.
+  // Round two: `~True`/`~False` fold with a DeprecationWarning, and under `-W error` (a mode the graph
+  // cannot know, as -O) the fold is discarded: dis shows UNARY_INVERT and both bodies (reviewer A #10).
   const KEPT = rows(String.raw`
     2 ** 65                 ¦ raises ¦ undefined
     1 << 128                ¦ raises ¦ undefined
@@ -1051,6 +1072,32 @@ describe('L5d: a condition is constant exactly when CPython 3.12 folds it', () =
     []                      ¦ raises ¦ undefined
     {}                      ¦ raises ¦ undefined
     'ab'[2:]                ¦ raises ¦ undefined
+    x and True              ¦ raises ¦ undefined
+    not (x or False)        ¦ raises ¦ undefined
+    1 << 10 ** 12           ¦ raises ¦ undefined
+    9 ** 9 ** 9             ¦ raises ¦ undefined
+    1 << (1 << 40)          ¦ raises ¦ undefined
+    10 ** 10 ** 9           ¦ raises ¦ undefined
+    '' * (1 << 63)          ¦ raises ¦ undefined
+    (-(1 << 64)) * (1 << 63) ¦ raises ¦ undefined
+    4097 * 'a'              ¦ raises ¦ undefined
+    -1 * 'a'                ¦ raises ¦ undefined
+    b'a' * 4097             ¦ raises ¦ undefined
+    ~1.0                    ¦ raises ¦ undefined
+    -'a'                    ¦ raises ¦ undefined
+    -None                   ¦ raises ¦ undefined
+    +None                   ¦ raises ¦ undefined
+    None + 1                ¦ raises ¦ undefined
+    None + 0                ¦ raises ¦ undefined
+    1 + 'a'                 ¦ raises ¦ undefined
+    '' * 2.0                ¦ raises ¦ undefined
+    f'a' * 0                ¦ raises ¦ undefined
+    f'a' + ''               ¦ raises ¦ undefined
+    (f'a',)                 ¦ raises ¦ undefined
+    'a' f'{x}'              ¦ raises ¦ undefined
+    f'a' f'{x}'             ¦ raises ¦ undefined
+    ~True                   ¦ raises ¦ undefined
+    ~False                  ¦ raises ¦ undefined
   `);
 
   // Residuals on the safe side ("when unsure, do not fold"): CPython folds these (both levels, verdict
@@ -1131,6 +1178,10 @@ describe('L5d: a condition is constant exactly when CPython 3.12 folds it', () =
     x or True     ¦ raises
     __debug__     ¦ raises
     2 ** 65       ¦ raises
+    False, 'm'    ¦ raises
+    x, 'm'        ¦ raises
+    not False, x  ¦ safe
+    True, 'm'     ¦ safe
   `);
 
   it.each(ASSERTS)('assert %s', async (test, raises) => {
@@ -1139,8 +1190,8 @@ describe('L5d: a condition is constant exactly when CPython 3.12 folds it', () =
     ]);
   });
 
-  // D2: a case guard goes through the same compiler_jump_if. dis -O0 and -O1: `case _ if True:` makes a
-  // later case not compiled; `case _ if 0:` and `case 1 if not 1:` have no body instruction.
+  // D2: a case guard goes through the same compiler_jump_if. dis -O0 and -O1: the bodies of the first
+  // three cases have no instruction (build.test.ts pins the CFG of `case _ if True:` before a later case).
   it('case guards: truth from the guard; a true guard on an irrefutable pattern is irrefutable', async () => {
     const source = String.raw`def f(v):
     match v:
@@ -1182,5 +1233,43 @@ describe('L5d: a condition is constant exactly when CPython 3.12 folds it', () =
         |  pass pass_statement@17:12 safe []
       `),
     );
+  });
+});
+
+/** The STAGE B outcome of `if <condition>: pass`'s condition under `rules`. */
+const outcomeOf = (condition: string, rules = CPYTHON_312) =>
+  onTree(`if ${condition}: pass\n`, (root) => {
+    const node = root.namedChildren[0]?.childForFieldName('condition');
+    if (node === null || node === undefined) throw new Error('no condition');
+    return conditionOutcome(node, rules);
+  });
+
+// Round two (reviewer B #11): the limits and the f-string rule are read from the FoldRules passed in, so a
+// later per-version row (BMO-160) changes them. Expected values follow the STAGE A and B contract.
+describe('L5d: conditionOutcome reads the FoldRules it is given', () => {
+  const BOTH = { canTrue: true, canFalse: true, evaluates: true };
+
+  it('maxStrSize', async () => {
+    expect(await outcomeOf(`'a' * 3`)).toEqual({
+      canTrue: true,
+      canFalse: false,
+      evaluates: false,
+    });
+    expect(await outcomeOf(`'a' * 3`, { ...CPYTHON_312, maxStrSize: 2 })).toEqual(BOTH);
+  });
+
+  it('maxIntBits', async () => {
+    expect(await outcomeOf('2 ** 64')).toEqual({
+      canTrue: true,
+      canFalse: false,
+      evaluates: false,
+    });
+    expect(await outcomeOf('2 ** 64', { ...CPYTHON_312, maxIntBits: 64 })).toEqual(BOTH);
+    expect(await outcomeOf('1 << 63', { ...CPYTHON_312, maxIntBits: 63 })).toEqual(BOTH);
+  });
+
+  it('jumpFoldsFString', async () => {
+    expect(await outcomeOf(`f'a'`)).toEqual({ canTrue: true, canFalse: false, evaluates: false });
+    expect(await outcomeOf(`f'a'`, { ...CPYTHON_312, jumpFoldsFString: false })).toEqual(BOTH);
   });
 });
