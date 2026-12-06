@@ -7,6 +7,13 @@ import { z } from 'zod';
 import { graphStatus } from './answers';
 import { callersOf, calleesOf } from './callers';
 import {
+  PATH_LAYERS,
+  PATH_MAX_DEPTH,
+  PATH_MAX_PATHS,
+  pathBetween,
+  pathBetweenDescription,
+} from './path';
+import {
   CYPHER_MAX_LIST,
   CYPHER_MAX_PARAMS,
   CYPHER_MAX_QUERY,
@@ -181,6 +188,19 @@ export const TOOLS = [
       timeout_ms: z.number().int().min(1).max(CYPHER_MAX_TIMEOUT_MS).optional(),
     }),
   },
+  {
+    name: 'path_between',
+    title: 'Path between two nodes',
+    description: pathBetweenDescription() + NOT_READY_NOTE,
+    inputSchema: z.object({
+      from: z.string().min(1).max(4096),
+      to: z.string().min(1).max(4096),
+      layers: z.array(z.enum(PATH_LAYERS)).min(1).max(PATH_LAYERS.length).optional(),
+      direction: z.enum(['forward', 'backward']).optional(),
+      max_depth: z.number().int().min(1).max(PATH_MAX_DEPTH).optional(),
+      paths: z.number().int().min(1).max(PATH_MAX_PATHS).optional(),
+    }),
+  },
 ] as const;
 
 const ANNOTATIONS = {
@@ -210,6 +230,7 @@ const ANSWERS: Bodies = {
   callees_of: calleesOf,
   wait_for_ready: (source, args) => waitForReady(source, args),
   query_cypher: queryCypher,
+  path_between: pathBetween,
 };
 
 function messageOf(error: unknown): string {
@@ -258,6 +279,7 @@ export function buildServer(source: GraphSource, version: string): McpServer {
     calleesTool,
     waitTool,
     cypherTool,
+    pathTool,
   ] = TOOLS;
   server.registerTool(
     statusTool.name,
@@ -368,6 +390,16 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       annotations: ANNOTATIONS,
     },
     (args) => guarded(() => ANSWERS.query_cypher(source, args)),
+  );
+  server.registerTool(
+    pathTool.name,
+    {
+      title: pathTool.title,
+      description: pathTool.description,
+      inputSchema: pathTool.inputSchema,
+      annotations: ANNOTATIONS,
+    },
+    (args) => guarded(() => ANSWERS.path_between(source, args)),
   );
   server.registerResource(
     'schema',

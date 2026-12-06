@@ -1,0 +1,786 @@
+// path_between (U10.1 part 2d, sprint 90k, C-MCP I-33; owner decision 279, controller decisions 280 and
+// 283): the shortest paths between two nodes over chosen layers of the graph (calls, imports,
+// inherits, cfg, cdg, dfg), read from the payload as every other tool reads it, so it answers on
+// both stores. A path is only ever made of edges the graph holds, each walked along or against its
+// direction by a fixed table; what the search could not follow is counted in a frontier, so "no
+// path" is never read as "unreachable".
+
+import type { GraphPayload } from '@cpg/model';
+import { callIndexOf, followAliases } from './calls';
+import type { CallIndex } from './calls';
+import { errorEnvelope, pagedEnvelope } from './envelope';
+import type { Envelope } from './envelope';
+import type { GraphSource } from './graph-source';
+import { indexOf } from './graph-index';
+import type { GraphIndex } from './graph-index';
+import { graphUnavailable } from './symbols';
+
+/** The layers, in the order a step's `layer` is chosen when its edge belongs to several. */
+export const PATH_LAYERS = ['calls', 'imports', 'inherits', 'cfg', 'cdg', 'dfg'] as const;
+type PathLayer = (typeof PATH_LAYERS)[number];
+
+const PATH_DEFAULT_LAYERS: readonly PathLayer[] = ['calls'];
+const PATH_DEFAULT_DEPTH = 40;
+export const PATH_MAX_DEPTH = 200;
+export const PATH_MAX_PATHS = 10;
+/** The search stops after this many visited nodes (its frontier counts the `budget` kind). */
+export const PATH_MAX_VISITED = 250_000;
+/** How many ids a frontier kind samples. */
+const PATH_FRONTIER_SAMPLE = 5;
+
+export interface PathArgs {
+  readonly from: string;
+  readonly to: string;
+  readonly layers?: readonly PathLayer[] | undefined;
+  readonly direction?: 'forward' | 'backward' | undefined;
+  readonly max_depth?: number | undefined;
+  readonly paths?: number | undefined;
+}
+
+/** Labels that are declarations (graph-index.ts's rule) and statement-tier labels. */
+const DECLARATION = ['MODULE', 'TYPE_DECL', 'METHOD', 'MEMBER'] as const;
+const STATEMENT = ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT'] as const;
+
+/**
+ * One row of the step table: an edge of `type` from a node labelled one of `source` to one labelled
+ * one of `target`, walked `along` its direction (source to target) or against it (target to
+ * source) when the search goes forward. Backward, every row is walked the other way.
+ */
+interface StepRule {
+  readonly layer: PathLayer | 'bridge';
+  readonly type: string;
+  readonly source: readonly string[];
+  readonly target: readonly string[];
+  readonly along: boolean;
+}
+
+/**
+ * The step table (controller decision 283). Bridge rows apply only when `calls` and a statement
+ * layer are both chosen: HAS_CALL with cfg or cdg, HAS_PARAM with dfg (bridgeApplies).
+ */
+// REAL
+const STEP_TABLE: readonly StepRule[] = [
+  {
+    layer: 'calls',
+    type: 'IN_SCOPE',
+    source: ['CALL'],
+    target: ['METHOD', 'MODULE'],
+    along: false,
+  },
+  { layer: 'calls', type: 'CALLS', source: ['CALL'], target: ['SYMBOL'], along: true },
+  { layer: 'calls', type: 'ALIAS_OF', source: ['SYMBOL'], target: ['SYMBOL'], along: true },
+  { layer: 'calls', type: 'DEFINES', source: DECLARATION, target: ['SYMBOL'], along: false },
+  {
+    layer: 'imports',
+    type: 'DECLARES',
+    source: DECLARATION,
+    target: [...DECLARATION, 'IMPORT'],
+    along: true,
+  },
+  { layer: 'imports', type: 'IMPORTS', source: ['IMPORT'], target: ['SYMBOL'], along: true },
+  { layer: 'imports', type: 'ALIAS_OF', source: ['SYMBOL'], target: ['SYMBOL'], along: true },
+  { layer: 'imports', type: 'DEFINES', source: DECLARATION, target: ['SYMBOL'], along: false },
+  { layer: 'imports', type: 'DECLARES', source: DECLARATION, target: DECLARATION, along: false },
+  {
+    layer: 'inherits',
+    type: 'INHERITS_FROM',
+    source: ['TYPE_DECL'],
+    target: ['SYMBOL'],
+    along: true,
+  },
+  { layer: 'inherits', type: 'ALIAS_OF', source: ['SYMBOL'], target: ['SYMBOL'], along: true },
+  { layer: 'inherits', type: 'DEFINES', source: ['TYPE_DECL'], target: ['SYMBOL'], along: false },
+  {
+    layer: 'cfg',
+    type: 'CFG',
+    source: ['METHOD', ...STATEMENT],
+    target: [...STATEMENT, 'METHOD_RETURN'],
+    along: true,
+  },
+  { layer: 'cdg', type: 'CDG', source: STATEMENT, target: STATEMENT, along: true },
+  {
+    layer: 'dfg',
+    type: 'REACHING_DEF',
+    source: ['MEMBER', 'PARAM', ...STATEMENT],
+    target: ['CALL', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN'],
+    along: true,
+  },
+  {
+    layer: 'bridge',
+    type: 'HAS_CALL',
+    source: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN'],
+    target: ['CALL'],
+    along: true,
+  },
+  { layer: 'bridge', type: 'HAS_PARAM', source: ['METHOD'], target: ['PARAM'], along: true },
+];
+
+/** The answer's notes, each added by the rule beside it (pathBetween's doc, step 7). */
+// REAL
+export const PATH_NOTES = {
+  dfg: "dfg is REACHING_DEF. In Python it is statement-level inside a METHOD with a statement tier: from a parameter, a statement or a body import to each statement that reads the name and each call taking it as a bare argument. Where there is no tier (a nested function, module and class bodies) and in all of TypeScript it is the sparse rule: from a METHOD parameter, or the last module-level MEMBER of a name, to a call argument that names it; TypeScript has no statement layers yet. A step marked crossing module-data-flow comes from that module-level rule. With calls, a method reaches each of its parameters (HAS_PARAM), not the one a given argument binds: a path through a callee's parameter does not say the argument flows into it.",
+  statements:
+    'cfg and cdg exist for Python only: TypeScript has no statement layers yet, so a TypeScript method has no control flow to follow (frontier kind no-statement-tier).',
+  noReturn:
+    'A path never comes back from a callee to its call site: the graph holds no return edge, so calls steps only go down a call chain (forward) or up it (backward).',
+  shortest:
+    'Only shortest paths are returned: a longer path between the same nodes is never listed.',
+} as const;
+
+/** The answer's verdicts (pathBetween's doc, step 6). */
+// REAL
+export const PATH_VERDICTS = {
+  found: 'found',
+  frontier: 'no path among the edges the graph holds',
+  complete: 'no path in these layers',
+  noFrom: 'from is not a node id or SYMBOL fqn the graph holds',
+  noTo: 'to is not a node id or SYMBOL fqn the graph holds',
+} as const;
+
+/** The frontier kinds, in the order the answer lists them. */
+const FRONTIER_KINDS = [
+  'call-no-edge',
+  'callee-not-method',
+  'import-no-edge',
+  'base-no-edge',
+  'symbol-no-declaration',
+  'alias-ambiguous',
+  'no-statement-tier',
+  'depth-limit',
+  'budget',
+] as const;
+
+/**
+ * path_between's answer (C-MCP I-33), under source.status() read first; one source.read(). A
+ * rejected read is `read-failed` with the error's message (String() of a non-Error); a null read is
+ * graphUnavailable(state, error), as callers_of's prologue.
+ *
+ * 1. Endpoints (decision 292, as callers_of's resolveTarget). `from` and `to` are each resolved on
+ *    its own. A name that is the id of a payload node (the first in payload order) names that node,
+ *    except that a SYMBOL node stands for the declaration it resolves to (callIndexOf's
+ *    followAliases, then declarationOf); a name that is no node id but an exact SYMBOL fqn
+ *    (symbolByFqn) stands for that SYMBOL's declaration the same way; a SYMBOL that resolves to no
+ *    declaration (an external or unresolved name, or an alias with several targets) is answered by
+ *    the SYMBOL followAliases ends on; else nothing. With either missing, nothing is
+ *    searched: found false,
+ *    verdict PATH_VERDICTS.noFrom (checked first) or noTo, paths [], length null, frontier
+ *    { total: 0, kinds: [] }, searched { visited: 0, depth: 0, cut: 'none' }.
+ * 2. Steps. The layers chosen (default PATH_DEFAULT_LAYERS; duplicates count once) admit their rows
+ *    of STEP_TABLE; a bridge row is admitted only when `calls` is chosen with cfg or cdg (HAS_CALL)
+ *    or with dfg (HAS_PARAM). From a node X the search may take a payload edge E of row R when E's
+ *    type is R's type and, going forward with R.along (or backward with !R.along), E.source is X,
+ *    X's label is in R.source and E.target's label is in R.target, the next node being E.target;
+ *    going forward with !R.along (or backward with R.along), E.target is X, X's label is in R.target
+ *    and E.source's label is in R.source, the next node being E.source. A node's label is its
+ *    payload `type`; an edge whose other end is not a payload node is never taken. The step's
+ *    `along` is whether it went from E.source to E.target, and its `layer` is the first admitted row
+ *    that allows it, in STEP_TABLE order. An edge allowed by two rows is still one step, and an edge
+ *    with the same (type, source, target) as an earlier payload edge is no step of its own.
+ *    The ALIAS_OF rule, as followAliases: an ALIAS_OF edge is taken only when its source SYMBOL has
+ *    exactly one ALIAS_OF target (callIndexOf's aliasOf) and no declaration DEFINES it (declarationOf);
+ *    the same test applies to the edge's source going backward.
+ * 3. Search. Breadth-first from `from`, depth by depth, each node visited once (at its least
+ *    depth). Visit order is the order nodes are first reached: depth d's nodes are expanded in visit
+ *    order, each taking its steps in the order below. Expanding a node at depth d takes its steps when d < max_depth (default
+ *    PATH_DEFAULT_DEPTH), in order of (edge type, the next node's id, the edge's payload index), each
+ *    in code-unit order; every step from depth d to a node at depth d + 1 is kept (the shortest-path
+ *    DAG). Once `to` is visited at depth d, the other nodes at depth d - 1 are still expanded but no
+ *    node at depth d is (every shortest path into `to` is then known). The search also stops when
+ *    nothing is left to expand, or at max_depth. A new node is visited only while fewer than
+ *    PATH_MAX_VISITED are; a step that would visit one more stops the search there (cut 'budget':
+ *    the nodes visited and not yet expanded stay so; found is still true when `to` was visited). `searched` is { visited (nodes visited, `from` included), depth (the deepest depth
+ *    visited), cut: 'budget' when the budget stopped it, else 'depth' when `to` was not reached and
+ *    a node at max_depth had a step it could have taken, else 'none' }. `from` equal to `to` is a
+ *    path of length 0.
+ * 4. Paths. Of the shortest paths from `from` to `to` (every step from depth i to depth i + 1), the
+ *    first `paths` (default 1, at most PATH_MAX_PATHS) in order: compared step by step from `from`,
+ *    by (edge type, the next node's id, the edge's payload index). Each is { length (its steps),
+ *    certain (false when a step's status is 'ambiguous'), nodes (length + 1 of them, from `from` to
+ *    `to`), steps }. A node is { id, label, name (data.name when a string, else null), file
+ *    (data.file when a string, else null), range (data.range when a string, else null), method }.
+ *    `method` is the METHOD the node sits in: the node's own id for a METHOD; for a STATEMENT,
+ *    CONTROL_STRUCTURE, RETURN, METHOD_RETURN or IMPORT, the source of the first CONTAINS edge into
+ *    it (for an IMPORT with none, the source of the first DECLARES edge into it when that is a
+ *    METHOD, else null); for a PARAM, the source of the first HAS_PARAM edge into it; for a CALL,
+ *    the target of its first IN_SCOPE edge when that is a METHOD (a lambda's calls are its
+ *    METHOD's), else null; else null (a MODULE, TYPE_DECL, MEMBER, SYMBOL).
+ *    A step is { type, source (E.source), target (E.target), along, layer, status (E.data.status
+ *    when a string, else null), alternatives (for a CALLS step, how many distinct SYMBOL nodes its
+ *    CALL's CALLS edges reach; else null), crossing }. crossing: 'call' for a CALLS step; 'module-data-flow' for
+ *    a REACHING_DEF step whose E.source's method is null and E.target's is not, in either direction
+ *    (controller decision 283, Q1); else null.
+ * 5. Frontier. Every kind but depth-limit and budget is read on every visited node other than `to`
+ *    and other than the nodes the budget left unexpanded (those count as budget only), nodes at
+ *    max_depth and at `to`'s depth included; each node counted once per kind. By FRONTIER_KINDS
+ *    order, only kinds with a count, each { kind, count, sample (the first PATH_FRONTIER_SAMPLE ids,
+ *    in visit order) }; total sums the counts.
+ *    - call-no-edge (calls chosen): a CALL with no CALLS edge to a SYMBOL node.
+ *    - callee-not-method (calls chosen): a TYPE_DECL or MEMBER that DEFINES a SYMBOL some CALLS edge
+ *      targets (a constructor call or a callable value: no edge leads on to the code that runs).
+ *    - import-no-edge (imports chosen): an IMPORT whose data.target_symbol is a string list with an
+ *      entry '' (a site that wrote no IMPORTS edge, C-RESOLVE INV-28), or that has no IMPORTS edge
+ *      and a data.resolution_status list.
+ *    - base-no-edge (inherits chosen): a TYPE_DECL whose data.base_target_symbol is a string list
+ *      with an entry '' (INV-29).
+ *    - symbol-no-declaration: a SYMBOL that no DEFINES edge from a declaration reaches and that has
+ *      no ALIAS_OF target (an external or unindexed symbol).
+ *    - alias-ambiguous: a SYMBOL with two or more ALIAS_OF targets (step 2's rule).
+ *    - no-statement-tier (cfg or cdg chosen): a METHOD with no CONTAINS edge from it.
+ *    - depth-limit: a node at max_depth with a step it could have taken, `to` not reached.
+ *    - budget: each node queued and not expanded when the budget stopped the search.
+ * 6. Verdict: PATH_VERDICTS.found when a path was found; else frontier when the frontier's total is
+ *    above 0; else complete. Never "unreachable".
+ * 7. notes, in this order: PATH_NOTES.dfg when dfg is chosen; statements when cfg or cdg is;
+ *    noReturn when calls is chosen with cfg, cdg or dfg; shortest when `paths` is above 1.
+ * 8. result { from (step 4's node, or null), to (likewise), layers (the chosen ones, in PATH_LAYERS
+ *    order), direction (default 'forward'), max_depth, found, verdict, length (the paths' length, or
+ *    null), paths, frontier, searched, notes } in pagedEnvelope(state, result, stale, { truncated:
+ *    false, cursor: null }, indexOf(payload).notReadyFiles): `stale` is every node on a returned path
+ *    whose data.status is a string other than 'ready', or that has a string data.file and is stale
+ *    by Declaration.stale's revision rule (no FILE at that path, or its data.revision_id and the
+ *    FILE's not both strings and equal); each id once, in path order.
+ */
+// REAL
+export async function pathBetween(source: GraphSource, args: PathArgs): Promise<Envelope> {
+  const { state, error } = source.status();
+  let payload: GraphPayload | null;
+  try {
+    payload = await source.read();
+  } catch (caught: unknown) {
+    return errorEnvelope(
+      state,
+      'read-failed',
+      caught instanceof Error ? caught.message : String(caught),
+    );
+  }
+  if (payload === null) return graphUnavailable(state, error);
+  const index = pathIndexOf(payload);
+  const calls = callIndexOf(payload);
+  const chosen = new Set<PathLayer>(args.layers ?? PATH_DEFAULT_LAYERS);
+  const layers = PATH_LAYERS.filter((l) => chosen.has(l));
+  const direction = args.direction ?? 'forward';
+  const maxDepth = Math.max(0, Math.min(args.max_depth ?? PATH_DEFAULT_DEPTH, PATH_MAX_DEPTH));
+  const wanted = Math.max(1, Math.min(args.paths ?? 1, PATH_MAX_PATHS));
+  const notes: string[] = [];
+  if (chosen.has('dfg')) notes.push(PATH_NOTES.dfg);
+  if (chosen.has('cfg') || chosen.has('cdg')) notes.push(PATH_NOTES.statements);
+  if (chosen.has('calls') && (chosen.has('cfg') || chosen.has('cdg') || chosen.has('dfg'))) {
+    notes.push(PATH_NOTES.noReturn);
+  }
+
+  const fromId = endpointOf(index, calls, args.from);
+  const toId = endpointOf(index, calls, args.to);
+  const view = (id: string | null): PathNode | null => {
+    const node = id === null ? undefined : index.nodes.get(id);
+    return node === undefined ? null : nodeView(index, node);
+  };
+  if (wanted > 1) notes.push(PATH_NOTES.shortest);
+  const base = { from: view(fromId), to: view(toId), layers, direction, max_depth: maxDepth };
+  const notReady = indexOf(payload).notReadyFiles;
+  if (fromId === null || toId === null) {
+    const result = {
+      ...base,
+      found: false,
+      verdict: fromId === null ? PATH_VERDICTS.noFrom : PATH_VERDICTS.noTo,
+      length: null,
+      paths: [],
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 0, depth: 0, cut: 'none' },
+      notes,
+    };
+    return pagedEnvelope(state, result, [], { truncated: false, cursor: null }, notReady);
+  }
+
+  const rows = admittedRows(chosen);
+  const stepsFrom = (id: string): Step[] =>
+    stepsOf(index, calls, rows, direction === 'forward', id);
+  const depth = new Map<string, number>([[fromId, 0]]);
+  const order: string[] = [fromId];
+  const levels: string[][] = [[fromId]];
+  const dag = new Map<string, Step[]>();
+  let toDepth: number | undefined = fromId === toId ? 0 : undefined;
+  let budget = false;
+  let expanded = 0;
+  search: for (let d = 0; d < maxDepth; d++) {
+    const level = levels[d];
+    if (level === undefined || level.length === 0 || (toDepth !== undefined && d >= toDepth)) break;
+    const nextLevel: string[] = [];
+    levels[d + 1] = nextLevel;
+    for (const id of level) {
+      expanded++;
+      const kept: Step[] = [];
+      dag.set(id, kept);
+      for (const step of stepsFrom(id)) {
+        let at = depth.get(step.next);
+        if (at === undefined) {
+          if (order.length >= PATH_MAX_VISITED) {
+            budget = true;
+            break search;
+          }
+          at = d + 1;
+          depth.set(step.next, at);
+          order.push(step.next);
+          nextLevel.push(step.next);
+          if (step.next === toId) toDepth = at;
+        }
+        if (at === d + 1) kept.push(step);
+      }
+    }
+  }
+  const budgetLeft = budget ? order.slice(expanded) : [];
+  const deepest = levels.reduce((n, l, i) => (l.length > 0 ? i : n), 0);
+  const atLimit =
+    !budget && toDepth === undefined
+      ? (levels[maxDepth] ?? []).filter((id) => stepsFrom(id).length > 0)
+      : [];
+
+  const found = toDepth !== undefined;
+  const paths =
+    toDepth !== undefined
+      ? enumeratePaths(index, levels, dag, depth, fromId, toId, toDepth, wanted)
+      : [];
+  const frontier = frontierOf(index, calls, chosen, order, budgetLeft, atLimit, toId);
+  const verdict = found
+    ? PATH_VERDICTS.found
+    : frontier.total > 0
+      ? PATH_VERDICTS.frontier
+      : PATH_VERDICTS.complete;
+  const result = {
+    ...base,
+    found,
+    verdict,
+    length: paths[0]?.length ?? null,
+    paths,
+    frontier,
+    searched: {
+      visited: order.length,
+      depth: deepest,
+      cut: budget ? 'budget' : atLimit.length > 0 ? 'depth' : 'none',
+    },
+    notes,
+  };
+  const files = indexOf(payload).files;
+  const stale = new Set<string>();
+  for (const path of paths) {
+    for (const n of path.nodes) {
+      const node = index.nodes.get(n.id);
+      if (node !== undefined && isStale(node, files)) stale.add(n.id);
+    }
+  }
+  return pagedEnvelope(state, result, [...stale], { truncated: false, cursor: null }, notReady);
+}
+
+type PayloadNode = GraphPayload['nodes'][number];
+
+/** One payload edge with its payload index (an edge repeating an earlier type/source/target is dropped). */
+interface Ed {
+  readonly index: number;
+  readonly type: string;
+  readonly source: string;
+  readonly target: string;
+  readonly data: Readonly<Record<string, unknown>> | undefined;
+}
+
+/** The per-payload search index: nodes by id, deduplicated edges by end, and the first-edge lookups. */
+interface PathIndex {
+  readonly nodes: ReadonlyMap<string, PayloadNode>;
+  readonly out: ReadonlyMap<string, readonly Ed[]>;
+  readonly inn: ReadonlyMap<string, readonly Ed[]>;
+  /** Target to the source of its first CONTAINS / HAS_PARAM / DECLARES edge; source to first IN_SCOPE target. */
+  readonly contains: ReadonlyMap<string, string>;
+  readonly hasParam: ReadonlyMap<string, string>;
+  readonly declares: ReadonlyMap<string, string>;
+  readonly scope: ReadonlyMap<string, string>;
+  /** Every id some CALLS edge targets. */
+  readonly callTargets: ReadonlySet<string>;
+}
+
+const PATH_INDEXES = new WeakMap<GraphPayload, PathIndex>();
+
+function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list === undefined) map.set(key, [value]);
+  else list.push(value);
+}
+
+/** The search index of `payload`, built once per payload object. */
+function pathIndexOf(payload: GraphPayload): PathIndex {
+  const cached = PATH_INDEXES.get(payload);
+  if (cached !== undefined) return cached;
+  const nodes = new Map<string, PayloadNode>();
+  for (const n of payload.nodes) if (!nodes.has(n.id)) nodes.set(n.id, n);
+  const out = new Map<string, Ed[]>();
+  const inn = new Map<string, Ed[]>();
+  const contains = new Map<string, string>();
+  const hasParam = new Map<string, string>();
+  const declares = new Map<string, string>();
+  const scope = new Map<string, string>();
+  const callTargets = new Set<string>();
+  const seen = new Set<string>();
+  payload.edges.forEach((e, index) => {
+    if (e.type === undefined) return;
+    const key = `${e.type}\u0000${e.source}\u0000${e.target}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const ed: Ed = { index, type: e.type, source: e.source, target: e.target, data: e.data };
+    push(out, e.source, ed);
+    push(inn, e.target, ed);
+    if (e.type === 'CONTAINS' && !contains.has(e.target)) contains.set(e.target, e.source);
+    else if (e.type === 'HAS_PARAM' && !hasParam.has(e.target)) hasParam.set(e.target, e.source);
+    else if (e.type === 'DECLARES' && !declares.has(e.target)) declares.set(e.target, e.source);
+    else if (e.type === 'IN_SCOPE' && !scope.has(e.source)) scope.set(e.source, e.target);
+    else if (e.type === 'CALLS') callTargets.add(e.target);
+  });
+  const built: PathIndex = { nodes, out, inn, contains, hasParam, declares, scope, callTargets };
+  PATH_INDEXES.set(payload, built);
+  return built;
+}
+
+/** The node an endpoint names (step 1), as an id of a payload node, or null. */
+function endpointOf(index: PathIndex, calls: CallIndex, name: string): string | null {
+  const node = index.nodes.get(name);
+  if (node !== undefined && node.type !== 'SYMBOL') return name;
+  const named = node === undefined ? calls.symbolByFqn.get(name) : name;
+  if (named === undefined) return null;
+  const symbol = followAliases(calls, named);
+  const declaration = calls.declarationOf.get(symbol);
+  const id = declaration !== undefined && index.nodes.has(declaration) ? declaration : symbol;
+  return index.nodes.has(id) ? id : null;
+}
+
+function str(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+/** A node as a path lists it (step 4). */
+interface PathNode {
+  readonly id: string;
+  readonly label: string;
+  readonly name: string | null;
+  readonly file: string | null;
+  readonly range: string | null;
+  readonly method: string | null;
+}
+
+/** The METHOD `node` sits in (step 4), or null. */
+function methodOf(index: PathIndex, node: PayloadNode): string | null {
+  switch (node.type) {
+    case 'METHOD':
+      return node.id;
+    case 'STATEMENT':
+    case 'CONTROL_STRUCTURE':
+    case 'RETURN':
+    case 'METHOD_RETURN':
+      return index.contains.get(node.id) ?? null;
+    case 'IMPORT': {
+      const contained = index.contains.get(node.id);
+      if (contained !== undefined) return contained;
+      const declarer = index.declares.get(node.id);
+      return declarer !== undefined && index.nodes.get(declarer)?.type === 'METHOD'
+        ? declarer
+        : null;
+    }
+    case 'PARAM':
+      return index.hasParam.get(node.id) ?? null;
+    case 'CALL': {
+      const target = index.scope.get(node.id);
+      return target !== undefined && index.nodes.get(target)?.type === 'METHOD' ? target : null;
+    }
+    default:
+      return null;
+  }
+}
+
+function nodeView(index: PathIndex, node: PayloadNode): PathNode {
+  const data = node.data ?? {};
+  return {
+    id: node.id,
+    label: node.type,
+    name: str(data['name']),
+    file: str(data['file']),
+    range: str(data['range']),
+    method: methodOf(index, node),
+  };
+}
+
+/** Declaration.stale's rule, for a node of a returned path (step 8). */
+function isStale(node: PayloadNode, files: GraphIndex['files']): boolean {
+  const data = node.data ?? {};
+  const status = str(data['status']);
+  if (status !== null && status !== 'ready') return true;
+  const file = str(data['file']);
+  if (file === null) return false;
+  const entry = files.get(file);
+  const revision = str(data['revision_id']);
+  return (
+    entry === undefined ||
+    revision === null ||
+    entry.revision_id === null ||
+    revision !== entry.revision_id
+  );
+}
+
+/** The step-table rows the chosen layers admit, by edge type, in STEP_TABLE order. */
+function admittedRows(chosen: ReadonlySet<PathLayer>): ReadonlyMap<string, readonly StepRule[]> {
+  const calls = chosen.has('calls');
+  const hasCall = calls && (chosen.has('cfg') || chosen.has('cdg'));
+  const hasParam = calls && chosen.has('dfg');
+  const byType = new Map<string, StepRule[]>();
+  for (const row of STEP_TABLE) {
+    const admitted =
+      row.layer === 'bridge'
+        ? row.type === 'HAS_CALL'
+          ? hasCall
+          : hasParam
+        : chosen.has(row.layer);
+    if (admitted) push(byType, row.type, row);
+  }
+  return byType;
+}
+
+/** One step of the search: the edge, the node it reaches, whether it went source to target. */
+interface Step {
+  readonly ed: Ed;
+  readonly next: string;
+  readonly along: boolean;
+  readonly layer: PathLayer | 'bridge';
+}
+
+/** The steps from node `id` (step 2), in order of (edge type, next id, payload index). */
+function stepsOf(
+  index: PathIndex,
+  calls: CallIndex,
+  rows: ReadonlyMap<string, readonly StepRule[]>,
+  forward: boolean,
+  id: string,
+): Step[] {
+  const here = index.nodes.get(id)?.type;
+  if (here === undefined) return [];
+  const steps: Step[] = [];
+  const taken = new Set<Ed>();
+  const aliasOk = (ed: Ed): boolean =>
+    ed.type !== 'ALIAS_OF' ||
+    ((calls.aliasOf.get(ed.source)?.length ?? 0) === 1 && !calls.declarationOf.has(ed.source));
+  const consider = (ed: Ed, isOut: boolean): void => {
+    const list = rows.get(ed.type);
+    if (list === undefined || taken.has(ed)) return;
+    const next = isOut ? ed.target : ed.source;
+    const other = index.nodes.get(next)?.type;
+    if (other === undefined || !aliasOk(ed)) return;
+    for (const row of list) {
+      // Going forward with row.along (or backward against it) the step leaves E.source.
+      if ((forward ? row.along : !row.along) !== isOut) continue;
+      const mine = isOut ? row.source : row.target;
+      const theirs = isOut ? row.target : row.source;
+      if (!mine.includes(here) || !theirs.includes(other)) continue;
+      taken.add(ed);
+      steps.push({ ed, next, along: isOut, layer: row.layer });
+      return;
+    }
+  };
+  for (const ed of index.out.get(id) ?? []) consider(ed, true);
+  for (const ed of index.inn.get(id) ?? []) consider(ed, false);
+  return steps.toSorted(
+    (a, b) => cmp(a.ed.type, b.ed.type) || cmp(a.next, b.next) || cmp(a.ed.index, b.ed.index),
+  );
+}
+
+function cmp(a: string | number, b: string | number): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** A returned step (step 4). */
+interface PathStep {
+  readonly type: string;
+  readonly source: string;
+  readonly target: string;
+  readonly along: boolean;
+  readonly layer: string;
+  readonly status: string | null;
+  readonly alternatives: number | null;
+  readonly crossing: string | null;
+}
+
+interface FoundPath {
+  readonly length: number;
+  readonly certain: boolean;
+  readonly nodes: readonly PathNode[];
+  readonly steps: readonly PathStep[];
+}
+
+function stepView(index: PathIndex, step: Step): PathStep {
+  const { ed } = step;
+  let alternatives: number | null = null;
+  let crossing: string | null = null;
+  if (ed.type === 'CALLS') {
+    const symbols = new Set<string>();
+    for (const o of index.out.get(ed.source) ?? []) {
+      if (o.type === 'CALLS' && index.nodes.get(o.target)?.type === 'SYMBOL') symbols.add(o.target);
+    }
+    alternatives = symbols.size;
+    crossing = 'call';
+  } else if (ed.type === 'REACHING_DEF') {
+    const s = index.nodes.get(ed.source);
+    const t = index.nodes.get(ed.target);
+    if (s !== undefined && t !== undefined) {
+      if (methodOf(index, s) === null && methodOf(index, t) !== null) crossing = 'module-data-flow';
+    }
+  }
+  return {
+    type: ed.type,
+    source: ed.source,
+    target: ed.target,
+    along: step.along,
+    layer: step.layer,
+    status: str(ed.data?.['status']),
+    alternatives,
+    crossing,
+  };
+}
+
+/** The first `wanted` shortest paths (step 4), depth-first over the shortest-path DAG in step order. */
+function enumeratePaths(
+  index: PathIndex,
+  levels: readonly (readonly string[])[],
+  dag: ReadonlyMap<string, readonly Step[]>,
+  depth: ReadonlyMap<string, number>,
+  fromId: string,
+  toId: string,
+  toDepth: number,
+  wanted: number,
+): FoundPath[] {
+  const reaches = new Set<string>([toId]);
+  for (let d = toDepth - 1; d >= 0; d--) {
+    for (const id of levels[d] ?? []) {
+      if ((dag.get(id) ?? []).some((s) => depth.get(s.next) === d + 1 && reaches.has(s.next))) {
+        reaches.add(id);
+      }
+    }
+  }
+  const found: FoundPath[] = [];
+  const chain: Step[] = [];
+  const walk = (id: string): void => {
+    if (found.length >= wanted) return;
+    if (id === toId && chain.length === toDepth) {
+      found.push(pathOf(index, fromId, chain));
+      return;
+    }
+    for (const step of dag.get(id) ?? []) {
+      if (!reaches.has(step.next)) continue;
+      chain.push(step);
+      walk(step.next);
+      chain.pop();
+      if (found.length >= wanted) return;
+    }
+  };
+  walk(fromId);
+  return found;
+}
+
+function pathOf(index: PathIndex, fromId: string, chain: readonly Step[]): FoundPath {
+  const ids = [fromId, ...chain.map((s) => s.next)];
+  const nodes = ids.map((id) => {
+    const node = index.nodes.get(id);
+    if (node === undefined) throw new Error(`path node ${id} is not in the payload`);
+    return nodeView(index, node);
+  });
+  const steps = chain.map((s) => stepView(index, s));
+  return {
+    length: steps.length,
+    certain: steps.every((s) => s.status !== 'ambiguous'),
+    nodes,
+    steps,
+  };
+}
+
+/** The frontier (step 5). */
+function frontierOf(
+  index: PathIndex,
+  calls: CallIndex,
+  chosen: ReadonlySet<PathLayer>,
+  order: readonly string[],
+  budgetLeft: readonly string[],
+  atLimit: readonly string[],
+  toId: string,
+): { total: number; kinds: { kind: string; count: number; sample: string[] }[] } {
+  const hits = new Map<string, string[]>();
+  const hit = (kind: string, id: string): void => push(hits, kind, id);
+  const left = new Set(budgetLeft);
+  const statements = chosen.has('cfg') || chosen.has('cdg');
+  for (const id of order) {
+    if (id === toId || left.has(id)) continue;
+    const node = index.nodes.get(id);
+    if (node === undefined) continue;
+    const data = node.data ?? {};
+    const outs = index.out.get(id) ?? [];
+    switch (node.type) {
+      case 'CALL':
+        if (
+          chosen.has('calls') &&
+          !outs.some((e) => e.type === 'CALLS' && index.nodes.get(e.target)?.type === 'SYMBOL')
+        ) {
+          hit('call-no-edge', id);
+        }
+        break;
+      case 'TYPE_DECL':
+      case 'MEMBER':
+        if (
+          chosen.has('calls') &&
+          outs.some((e) => e.type === 'DEFINES' && index.callTargets.has(e.target))
+        ) {
+          hit('callee-not-method', id);
+        }
+        if (node.type === 'TYPE_DECL' && chosen.has('inherits')) {
+          const bases = data['base_target_symbol'];
+          if (Array.isArray(bases) && bases.includes('')) hit('base-no-edge', id);
+        }
+        break;
+      case 'IMPORT':
+        if (chosen.has('imports')) {
+          const targets: unknown = data['target_symbol'];
+          if (
+            (Array.isArray(targets) && targets.includes('')) ||
+            (!outs.some((e) => e.type === 'IMPORTS') && Array.isArray(data['resolution_status']))
+          ) {
+            hit('import-no-edge', id);
+          }
+        }
+        break;
+      case 'SYMBOL': {
+        const aliases = calls.aliasOf.get(id)?.length ?? 0;
+        if (!calls.declarationOf.has(id) && aliases === 0) hit('symbol-no-declaration', id);
+        if (aliases >= 2) hit('alias-ambiguous', id);
+        break;
+      }
+      case 'METHOD':
+        if (statements && !outs.some((e) => e.type === 'CONTAINS')) hit('no-statement-tier', id);
+        break;
+      default:
+        break;
+    }
+  }
+  for (const id of atLimit) hit('depth-limit', id);
+  for (const id of budgetLeft) hit('budget', id);
+  const kinds = FRONTIER_KINDS.flatMap((kind) => {
+    const ids = hits.get(kind);
+    return ids === undefined
+      ? []
+      : [{ kind, count: ids.length, sample: ids.slice(0, PATH_FRONTIER_SAMPLE) }];
+  });
+  return { total: kinds.reduce((n, k) => n + k.count, 0), kinds };
+}
+
+/**
+ * The tool's description: the layers and what each walks, the endpoints, the answer's shape, the
+ * accuracy rules (ambiguous edges, the frontier, the verdicts), and what the graph does not write yet.
+ */
+// REAL
+export function pathBetweenDescription(): string {
+  return [
+    'The shortest paths between two nodes over the layers you choose, made only of edges the graph holds. from and to are a node id (a declaration from find_symbol or file_outline, a call, an import, a parameter, a statement) or an exact SYMBOL fqn.',
+    'layers (default calls): calls (a body to its call sites IN_SCOPE, CALLS to the SYMBOL, DEFINES back to the declaration), imports (a declaration DECLARES an IMPORT, IMPORTS to the SYMBOL, DEFINES back, and DECLARES up to the enclosing declaration or down to a nested one), inherits (INHERITS_FROM to the SYMBOL, DEFINES back to the base), cfg (CFG), cdg (CDG) and dfg (REACHING_DEF). With calls and a statement layer, a statement reaches its calls (HAS_CALL) and a method its parameters (HAS_PARAM), so a path enters a callee through a calls step: crossing call. A dfg step from a module-level binding into a method is crossing module-data-flow. ALIAS_OF is followed as a re-export, though the graph does not write ALIAS_OF yet (the resolver follows re-exports itself).',
+    'direction backward walks every step the other way (who reaches to). max_depth counts edges (default 40, at most 200); paths asks for up to 10 shortest paths, in a fixed order.',
+    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement layers, the depth limit and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
+    'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is statement-level in Python functions with a statement tier and sparse elsewhere (TypeScript, nested functions, module and class bodies), and TypeScript has no statement layers yet (no cfg or cdg).',
+  ].join(' ');
+}

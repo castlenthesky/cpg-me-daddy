@@ -356,8 +356,9 @@ describe('cpg-mcp: the stdio gate lines', () => {
       expect(performance.now() - t0).toBeLessThan(10_000);
       const result = list['result'];
       const tools = isRecord(result) ? result['tools'] : undefined;
-      // Sprint 90h: imports and importers make ten; sprint 90j: query_cypher, eleven.
-      expect(Array.isArray(tools) && tools.length).toBe(11);
+      // Sprint 90h: imports and importers make ten; sprint 90j: query_cypher, eleven; sprint 90k:
+      // path_between, twelve (AM-3's MAX_TOOLS).
+      expect(Array.isArray(tools) && tools.length).toBe(12);
       // The schema resource needs no store either (part 1c).
       srv.send({ id: 3, method: 'resources/read', params: { uri: 'cpg://schema' } });
       const read = (await srv.response(3))['result'];
@@ -431,6 +432,7 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
         'callees_of',
         'wait_for_ready',
         'query_cypher',
+        'path_between',
       ]);
       const { resources } = await client.listResources();
       expect(resources.map((r) => [r.uri, r.mimeType])).toEqual([
@@ -1523,6 +1525,197 @@ describe('cpg-mcp: query_cypher (sprint 90j)', () => {
         result: null,
         error: { code: 'graph-unavailable' },
       });
+    },
+    SPAWNED_MS,
+  );
+});
+
+// Sprint 90k (C-MCP I-33): path_between in the built server, on the memory store, over a real index:
+// the calls layer between two Python functions, a cfg-only search that stays in one method, and a
+// TypeScript method, which has no statement layers yet. Ids are read from find_symbol, never guessed.
+async function idOf(
+  client: Client,
+  name: string,
+  path: string,
+): Promise<{ id: string; fqn: unknown }> {
+  const env = await call(client, 'find_symbol', { query: name, path });
+  const row = rowsIn(env).find((r) => r['name'] === name);
+  if (row === undefined || typeof row['id'] !== 'string') throw new Error(`no ${name} in ${path}`);
+  return { id: row['id'], fqn: row['fqn'] };
+}
+
+describe('cpg-mcp: path_between (sprint 90k)', () => {
+  const PY = 'def helper(x):\n    return x + 1\n\n\ndef main():\n    y = helper(2)\n    return y\n';
+  const TS =
+    'export function helper(x: number): number {\n  return x + 1;\n}\n\nexport function main(): number {\n  return 2;\n}\n';
+
+  it(
+    'calls: main to helper through its call, by id and by fqn, crossing at the CALLS step',
+    async () => {
+      const ws = await workspace({ 'a.py': PY });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const main = await idOf(client, 'main', 'a.py');
+      const helper = await idOf(client, 'helper', 'a.py');
+      const env = await call(client, 'path_between', { from: main.id, to: helper.id });
+      expect(env).toMatchObject({ status: 'ready', partial: false, stale_nodes: [] });
+      const result = resultIn(env);
+      expect(result).toMatchObject({
+        layers: ['calls'],
+        direction: 'forward',
+        found: true,
+        verdict: 'found',
+        length: 3,
+        frontier: { total: 0, kinds: [] },
+        notes: [],
+      });
+      const paths = result['paths'];
+      const [path] = Array.isArray(paths) ? paths : [];
+      if (!isRecord(path) || !Array.isArray(path['nodes']) || !Array.isArray(path['steps'])) {
+        throw new Error(`no path in ${JSON.stringify(result)}`);
+      }
+      expect(path['certain']).toBe(true);
+      expect(
+        path['nodes'].map((n: unknown) => (isRecord(n) ? [n['label'], n['method']] : null)),
+      ).toEqual([
+        ['METHOD', main.id],
+        ['CALL', main.id],
+        ['SYMBOL', null],
+        ['METHOD', helper.id],
+      ]);
+      expect(
+        path['steps'].map((s: unknown) =>
+          isRecord(s) ? [s['type'], s['along'], s['crossing']] : null,
+        ),
+      ).toEqual([
+        ['IN_SCOPE', false, null],
+        ['CALLS', true, 'call'],
+        ['DEFINES', false, null],
+      ]);
+      expect(isRecord(path['steps'][1]) ? path['steps'][1]['status'] : null).toBe('resolved');
+      expect(typeof main.fqn).toBe('string');
+      // Decision 292: an endpoint matching a SYMBOL stands for its declaration, as callers_of reads it,
+      // so the fqn answer is the id answer.
+      const byFqn = await call(client, 'path_between', { from: main.fqn, to: helper.fqn });
+      expect(resultIn(byFqn)['paths']).toEqual(result['paths']);
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'cfg alone stays inside main: no path to helper in these layers, nothing it could not follow',
+    async () => {
+      const ws = await workspace({ 'a.py': PY });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const main = await idOf(client, 'main', 'a.py');
+      const helper = await idOf(client, 'helper', 'a.py');
+      const env = await call(client, 'path_between', {
+        from: main.id,
+        to: helper.id,
+        layers: ['cfg'],
+      });
+      const result = resultIn(env);
+      expect(result).toMatchObject({
+        layers: ['cfg'],
+        found: false,
+        verdict: 'no path in these layers',
+        frontier: { total: 0, kinds: [] },
+        searched: { cut: 'none' },
+      });
+      // main, its two statements and its METHOD_RETURN: the tier the Python reader wrote.
+      expect(result['searched']).toMatchObject({ visited: 4 });
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'a TypeScript method has no statement layers yet: no-statement-tier in the frontier, and its note',
+    async () => {
+      const ws = await workspace({ 'b.ts': TS });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const main = await idOf(client, 'main', 'b.ts');
+      const helper = await idOf(client, 'helper', 'b.ts');
+      const env = await call(client, 'path_between', {
+        from: main.id,
+        to: helper.id,
+        layers: ['cfg'],
+      });
+      expect(resultIn(env)).toMatchObject({
+        found: false,
+        verdict: 'no path among the edges the graph holds',
+        frontier: { total: 1, kinds: [{ kind: 'no-statement-tier', count: 1, sample: [main.id] }] },
+        notes: [
+          'cfg and cdg exist for Python only: TypeScript has no statement layers yet, so a TypeScript method has no control flow to follow (frontier kind no-statement-tier).',
+        ],
+      });
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'an fqn no declaration defines names the SYMBOL itself (decision 292): main to len',
+    async () => {
+      const ws = await workspace({ 'a.py': 'def main():\n    return len([1])\n' });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const main = await idOf(client, 'main', 'a.py');
+      const callees = rowsIn(await call(client, 'callees_of', { target: main.id }));
+      const edges = callees.flatMap((r) => (Array.isArray(r['callees']) ? r['callees'] : []));
+      const external = edges.find((c: unknown) => isRecord(c) && c['declaration'] === null);
+      const fqn = isRecord(external) ? external['fqn'] : null;
+      if (typeof fqn !== 'string')
+        throw new Error(`no external callee in ${JSON.stringify(callees)}`);
+      const result = resultIn(await call(client, 'path_between', { from: main.id, to: fqn }));
+      expect(result).toMatchObject({ found: true, length: 2, to: { label: 'SYMBOL' } });
+      const paths = result['paths'];
+      const [path] = Array.isArray(paths) ? paths : [];
+      const steps = isRecord(path) && Array.isArray(path['steps']) ? path['steps'] : [];
+      expect(steps.map((s: unknown) => (isRecord(s) ? s['type'] : null))).toEqual([
+        'IN_SCOPE',
+        'CALLS',
+      ]);
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'dfg is statement-level in a Python function with a tier: parameter, statement, call',
+    async () => {
+      const ws = await workspace({
+        'a.py': 'def f(v):\n    return v\n\n\ndef g(p):\n    x = p\n    return f(x)\n',
+      });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const g = await idOf(client, 'g', 'a.py');
+      // The ids are the engine's own: g's PARAM and the CALL in g, read from its payload.
+      const payload = await enginePayload(ws);
+      const [param] = paramsIn(payload, g.id);
+      const scoped = new Set(
+        payload.edges
+          .filter((e) => e.type === 'IN_SCOPE' && e.target === g.id)
+          .map((e) => e.source),
+      );
+      const callId = payload.nodes.find((n) => n.type === 'CALL' && scoped.has(n.id))?.id;
+      if (param === undefined || callId === undefined) throw new Error('no PARAM or CALL in g');
+      const result = resultIn(
+        await call(client, 'path_between', { from: param, to: callId, layers: ['dfg'] }),
+      );
+      expect(result).toMatchObject({ found: true, length: 2 });
+      const paths = result['paths'];
+      const [path] = Array.isArray(paths) ? paths : [];
+      const nodes = isRecord(path) && Array.isArray(path['nodes']) ? path['nodes'] : [];
+      const steps = isRecord(path) && Array.isArray(path['steps']) ? path['steps'] : [];
+      expect(nodes.map((n: unknown) => (isRecord(n) ? n['label'] : null))).toEqual([
+        'PARAM',
+        'STATEMENT',
+        'CALL',
+      ]);
+      expect(steps.map((s: unknown) => (isRecord(s) ? s['type'] : null))).toEqual([
+        'REACHING_DEF',
+        'REACHING_DEF',
+      ]);
     },
     SPAWNED_MS,
   );

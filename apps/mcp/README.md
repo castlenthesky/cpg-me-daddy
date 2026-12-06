@@ -67,6 +67,16 @@ Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c, 2a and 2b):
   be trusted (`trust`: the not-ready, stale and error code files, counted before and after the
   query), and is partial when any of those is above zero or the graph changed meanwhile. Rows past
   the token budget are cut with no cursor: page with `ORDER BY` and `SKIP` / `LIMIT`.
+- `path_between` (the twelfth): the shortest paths from one node to another (a declaration id, an
+  exact fqn, or a statement node id), over the layers you choose: `calls` (the default), `imports`,
+  `inherits`, `cfg`, `cdg` and `dfg` (REACHING_DEF). Each step is an edge the graph holds, with its
+  type, its endpoints and their files and ranges; a step that enters another function says so
+  (`crossing`). An ambiguous call is one possible target, and its path is marked uncertain. What the
+  search could not follow (a call with no edge, a function with no statement layers, the depth limit)
+  is counted in `frontier`, and then "no path" reads "no path among the edges the graph holds". The
+  statement layers are Python only, and `dfg` is statement-level in a Python function with a
+  statement tier and sparse elsewhere (TypeScript, nested functions, module and class bodies): the
+  answer's `notes` say so. Works on both stores.
 
 One resource, `cpg://schema`: the graph schema (node labels, edge types, their properties, indexes
 and constraints) as JSON, readable before the store attaches.
