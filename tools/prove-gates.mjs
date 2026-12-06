@@ -104,6 +104,33 @@ const depsCase = (name, file, body, expectOutput) => {
   };
 };
 
+// Rule 12's real-tree cases: text edits to existing files (each `from` must match exactly once, or
+// the case fails as broken rather than passing), plus an optional probe file. Restored in cleanup.
+function tsRefsCase(name, edits, probe, expectOutput) {
+  const saved = new Map();
+  return {
+    name,
+    command: ['bun', 'run', '--silent', 'check:deps'],
+    expectOutput,
+    plant() {
+      for (const { file, from, to } of edits) {
+        const text = readFileSync(at(file), 'utf8');
+        const hits = text.match(new RegExp(from.source, 'g')) ?? [];
+        if (hits.length !== 1)
+          throw new Error(`${file}: ${from} matched ${hits.length} times, not once`);
+        saved.set(file, text);
+        writeFileSync(at(file), text.replace(from, to));
+      }
+      if (probe) writeFileSync(at(probe.file), probe.body);
+    },
+    cleanup() {
+      for (const [file, text] of saved) writeFileSync(at(file), text);
+      saved.clear();
+      if (probe) rmSync(at(probe.file), { force: true });
+    },
+  };
+}
+
 const buildCli = () =>
   must(sh(ROOT, 'bun', ['run', '--silent', 'tsc', '-b', 'apps/cli']), 'build apps/cli');
 
@@ -332,6 +359,44 @@ const CASES = [
     'apps/vscode/src/__gate_probe.ts',
     "import type { Uri } from 'vscode';\nexport type Probe = Uri;\n",
     /__gate_probe\.ts:1 +\[vscode-importer\]/,
+  ),
+  // Rule 12 (sprint 92a) on the real tree: the 89d shape, a stale reference, a runtime use of a
+  // devDependency. Each form and edge is planted on fixtures in tools/check-deps.test.mjs.
+  tsRefsCase(
+    'check:deps rejects the 89d shape: extract imports @cpg/parse with no ../parse reference (tsconfig-reference)',
+    [
+      {
+        file: 'packages/extract/tsconfig.json',
+        from: /\{\s*"path":\s*"\.\.\/parse"\s*\},?/,
+        to: '',
+      },
+    ],
+    {
+      file: 'packages/extract/src/__gate_probe.ts',
+      body: "import type { SyntaxNode } from '@cpg/parse';\nexport type Probe = SyntaxNode;\n",
+    },
+    /packages\/extract\/src\/__gate_probe\.ts:1 +\[tsconfig-reference\] imports @cpg\/parse, but packages\/extract\/tsconfig\.json does not reference \.\.\/parse/,
+  ),
+  tsRefsCase(
+    'check:deps rejects a reference no source uses (tsconfig-stale-reference)',
+    [
+      {
+        file: 'packages/parse/tsconfig.json',
+        from: /"references":\s*\[/,
+        to: '"references": [{ "path": "../watch" }, ',
+      },
+    ],
+    null,
+    /packages\/parse\/tsconfig\.json:\d+ +\[tsconfig-stale-reference\] references \.\.\/watch/,
+  ),
+  tsRefsCase(
+    'check:deps rejects a runtime use of a devDependency: @cpg/parse in packages/extract (package-dependency)',
+    [],
+    {
+      file: 'packages/extract/src/__gate_probe.ts',
+      body: "import { loadNativeParser } from '@cpg/parse';\nexport const probe = loadNativeParser;\n",
+    },
+    /packages\/extract\/src\/__gate_probe\.ts:1 +\[package-dependency\] loads @cpg\/parse at runtime/,
   ),
   (() => {
     const file = at('packages/parse/src/service.ts');

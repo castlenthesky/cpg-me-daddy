@@ -60,6 +60,33 @@
 //     into the native addon, so no non-test file under packages/** or apps/** may load
 //     `web-tree-sitter` (or a subpath) at runtime. Statement-level `import type` / `export type`
 //     is not a load; the inline `{ type X }` form is. Test files are exempt.
+//
+// 12. PROJECT REFERENCES AND DEPENDENCIES COVER EVERY @cpg USE (sprint 92a). Master's falkordb job
+//     broke for two merges (sprint 89d, fixed in 3afcd91): packages/extract imported @cpg/parse while
+//     its tsconfig.json did not reference ../parse. `bun run check` passed (turbo orders builds by
+//     package.json), but `tsc -b packages/store` follows project references and found no @cpg/parse.
+//     For every packages/<name> and apps/<name> with both a tsconfig.json and a package.json (whose
+//     `name` maps @cpg/<x> to its directory), over the files that tsconfig.json itself compiles (its
+//     include and exclude, read as tsc reads them: comments and trailing commas allowed):
+//     - a USE of @cpg/<x> (or a subpath) is an import, `import type`, export from, `export type`
+//       from, `import x = require()`, `require()`, `require.resolve()` (R1: resolving a path into a
+//       package's built files needs it built first) or `import()` of a string literal, or an
+//       `import('...')` type node. It is TYPE-ONLY when it is a statement-level `import type` /
+//       `export type` or a type node; the inline `{ type X }` form and require.resolve are loads,
+//       as rule 7 reads them. A self-use and an @cpg name that is no workspace package are ignored.
+//     - [tsconfig-reference]: each used @cpg/<x> needs a `references` entry whose path is x's
+//       directory (or its tsconfig.json; a trailing slash is the same path). Reported once per
+//       package and name, at its first use by file path then line: `imports @cpg/x, but
+//       <dir>/tsconfig.json does not reference <relative path to x's directory>`.
+//     - [tsconfig-stale-reference]: a reference to a workspace package that no compiled file uses,
+//       at the reference's line in tsconfig.json: `references <path as written>, but no source of
+//       <dir> uses @cpg/x`. A test that uses it does not count: tsc -b never compiles it.
+//     - [package-dependency]: @cpg/x must be in package.json `dependencies`, or in
+//       `devDependencies` when every use of it is type-only. Reported once per package and name:
+//       not listed, at its first use, `uses @cpg/x, but <dir>/package.json does not list it`; listed
+//       only in devDependencies, at its first load, `loads @cpg/x at runtime, but
+//       <dir>/package.json lists it only in devDependencies`.
+//     Every reported path is relative to the root, with forward slashes.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
@@ -339,6 +366,163 @@ for (const file of files) {
     );
   }
 }
+
+// Rule 12: project references and package.json dependencies cover every @cpg use.
+// Not `specifiers`: that collector is shared with rules 3 and 9, which must not see require.resolve.
+const isRequireCallee = (expr) =>
+  expr.kind === ts.SyntaxKind.ImportKeyword ||
+  (ts.isIdentifier(expr) && expr.text === 'require') ||
+  (ts.isPropertyAccessExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    expr.expression.text === 'require' &&
+    expr.name.text === 'resolve');
+
+function cpgUses(file, source) {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  const uses = [];
+
+  function record(node, lit, typeOnly) {
+    if (!lit || !ts.isStringLiteralLike(lit)) return;
+    const m = /^@cpg\/([^/]+)(?:\/|$)/.exec(lit.text);
+    if (!m) return;
+    uses.push({
+      name: `@cpg/${m[1]}`,
+      line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+      typeOnly,
+    });
+  }
+
+  function visit(node) {
+    if (ts.isImportDeclaration(node)) {
+      record(node, node.moduleSpecifier, node.importClause?.isTypeOnly === true);
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
+      record(node, node.moduleSpecifier, node.isTypeOnly);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference)
+    ) {
+      record(node, node.moduleReference.expression, false);
+    } else if (ts.isCallExpression(node) && isRequireCallee(node.expression)) {
+      record(node, node.arguments[0], false);
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      record(node, node.argument.literal, true);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+  return uses;
+}
+
+const byPathThenLine = (a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : a.line - b.line);
+
+function checkProjectReferences() {
+  const projects = [];
+  const workspace = new Map();
+  for (const tier of ['packages', 'apps']) {
+    const tierDir = join(ROOT, tier);
+    if (!existsSync(tierDir)) continue;
+    for (const entry of readdirSync(tierDir)) {
+      const dir = join(tierDir, entry);
+      const tsconfigPath = join(dir, 'tsconfig.json');
+      const pkgPath = join(dir, 'package.json');
+      if (!existsSync(tsconfigPath) || !existsSync(pkgPath)) continue;
+      let pkg;
+      try {
+        pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      } catch {
+        continue;
+      }
+      if (typeof pkg.name === 'string') workspace.set(pkg.name, dir);
+      projects.push({ dir, tsconfigPath, pkgPath, pkg });
+    }
+  }
+
+  for (const { dir, tsconfigPath, pkgPath, pkg } of projects) {
+    const text = readFileSync(tsconfigPath, 'utf8');
+    const { config } = ts.readConfigFile(tsconfigPath, (f) => ts.sys.readFile(f));
+    if (!config) continue;
+    const parsed = ts.parseJsonConfigFileContent(config, ts.sys, dir, undefined, tsconfigPath);
+
+    const uses = [];
+    for (const file of parsed.fileNames) {
+      if (!/\.(ts|tsx|mts|cts|js|mjs|cjs)$/.test(file)) continue;
+      const rel = relative(ROOT, file).split('\\').join('/');
+      for (const use of cpgUses(file, readFileSync(file, 'utf8'))) {
+        const target = workspace.get(use.name);
+        if (target === undefined || target === dir) continue;
+        uses.push({ ...use, rel, file, target });
+      }
+    }
+    uses.sort(byPathThenLine);
+
+    const refs = [];
+    for (const ref of Array.isArray(config.references) ? config.references : []) {
+      if (typeof ref?.path !== 'string') continue;
+      let target = resolve(dir, ref.path);
+      if (ref.path.endsWith('.json')) target = resolve(target, '..');
+      const at = text.indexOf(JSON.stringify(ref.path));
+      const line = at === -1 ? 1 : text.slice(0, at).split('\n').length;
+      refs.push({ raw: ref.path, target, line });
+    }
+
+    const usedDirs = new Set(uses.map((u) => u.target));
+    const reported = new Set();
+    for (const use of uses) {
+      if (reported.has(use.name)) continue;
+      reported.add(use.name);
+      if (!refs.some((r) => r.target === use.target)) {
+        const to = relative(dir, use.target).split('\\').join('/');
+        flag(
+          use.file,
+          use.line,
+          'tsconfig-reference',
+          `imports ${use.name}, but ${relative(ROOT, tsconfigPath).split('\\').join('/')} does not reference ${to}`,
+        );
+      }
+    }
+
+    const names = new Set(workspace.keys());
+    for (const ref of refs) {
+      const name = [...names].find((n) => workspace.get(n) === ref.target);
+      if (name === undefined || ref.target === dir || usedDirs.has(ref.target)) continue;
+      flag(
+        tsconfigPath,
+        ref.line,
+        'tsconfig-stale-reference',
+        `references ${ref.raw}, but no source of ${relative(ROOT, dir).split('\\').join('/')} uses ${name}`,
+      );
+    }
+
+    const pkgRel = relative(ROOT, pkgPath).split('\\').join('/');
+    const deps = pkg.dependencies ?? {};
+    const devDeps = pkg.devDependencies ?? {};
+    for (const name of new Set(uses.map((u) => u.name))) {
+      const mine = uses.filter((u) => u.name === name);
+      if (name in deps) continue;
+      if (!(name in devDeps)) {
+        flag(
+          mine[0].file,
+          mine[0].line,
+          'package-dependency',
+          `uses ${name}, but ${pkgRel} does not list it`,
+        );
+        continue;
+      }
+      const load = mine.find((u) => !u.typeOnly);
+      if (load) {
+        flag(
+          load.file,
+          load.line,
+          'package-dependency',
+          `loads ${name} at runtime, but ${pkgRel} lists it only in devDependencies`,
+        );
+      }
+    }
+  }
+}
+
+checkProjectReferences();
 
 // Built output is skipped above, which is how a stale dist/__probe_types.js
 // carrying a real `require("vscode")` sat in packages/model undetected: tsc -b
