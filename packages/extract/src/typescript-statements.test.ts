@@ -1022,3 +1022,24 @@ describe('round two: calls against Pass B (T17)', () => {
     expect(callTexts.length).toBe(22);
   });
 });
+
+// Post-implementation sabotage gaps (decision C15): each closes a surviving mutant of L6.2a's reader.
+// The expected values come from the contract, not from the implementation.
+describe('sabotage gaps (post-implementation)', () => {
+  // Survivor #15: an array-pattern catch parameter destructures (iterates), so it raises.
+  it('raises for an array-pattern catch parameter', async () => {
+    expect(await read(inF(['try {} catch ([m]) {}']))).toEqual([
+      'try try_statement',
+      'catch all catch_clause raises',
+    ]);
+  });
+
+  // Survivor #19: only an expression body methodBody gave reads as a return; any other expression
+  // node is a type the statement list does not name, so statement() answers undefined.
+  it('answers undefined for an expression node methodBody did not give', async () => {
+    const shape = await onTree(inF(['g();']), 'main.ts', (root) =>
+      typescriptStatements.statement(find(root, (n) => n.type === 'call_expression')),
+    );
+    expect(shape).toBeUndefined();
+  });
+});
