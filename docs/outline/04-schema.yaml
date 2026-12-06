@@ -14,7 +14,7 @@
 # Ids referenced: decisions in 02-decisions.yaml, lessons in 10-lessons.yaml.
 
 meta:
-  version: 11                # 2 on the archived commit; 3 adds `revision_id` (ND-5); 4 nested declarations; 5 the statement tier (ND-14); 6 the tier written, dominators computed; 7 CDG written; 8 the IMPORT bound-name carrier; 9 the base carrier; 10 statement-level REACHING_DEF; 11 META_DATA.write_seq
+  version: 12                # 2 on the archived commit; 3 adds `revision_id` (ND-5); 4 nested declarations; 5 the statement tier (ND-14); 6 the tier written, dominators computed; 7 CDG written; 8 the IMPORT bound-name carrier; 9 the base carrier; 10 statement-level REACHING_DEF; 11 META_DATA.write_seq; 12 the TypeScript statement tier
   version_history:
     - { version: 0, note: placeholder }
     - { version: 1, note: "M0.0 transcription of the R6-approved schema (2026-09-12)" }
@@ -28,6 +28,7 @@ meta:
     - { version: 9, note: "every TYPE_DECL carries base_names (one entry per base ref site, entry k for <TYPE_DECL id>#base<k>) and bases_complete (false when the extractor did not read a base), controller decision 272; the resolve pass writes base_resolution_status, base_resolution_reason, base_target_symbol and base_target_module on a TYPE_DECL with a base site, and target_symbol on an IMPORT (sprint 89c, controller decisions 270 Q4 and 273; C-EXTRACT I27, C-RESOLVE INV-28 and INV-29). So a reader can pair each base and each imported name with its answer and the SYMBOL its edge reached. This list is written on every TYPE_DECL, so the version change drops and rebuilds a FalkorDB graph written at 8 rather than mixing TYPE_DECLs with and without it (controller decision 242's rule)" }
     - { version: 10, note: "L4b.2 (U11.4.1, controller decisions 281, 282, 286, 287, 288): the extractor writes statement-level REACHING_DEF for each METHOD with a statement tier; the sparse MEMBER/PARAM -> CALL rule follows CPython scoping (Q-B (b), Q-C); a sole generator argument is one argument and no bare name, so args_count changes on such CALLs; a version-9 graph is rebuilt" }
     - { version: 11, note: "META_DATA carries write_seq, the graph-wide write counter (sprint 89e, controller decisions 284, 285; C-STORE INV-28): bootstrap creates it at 0, a rebuild carries the dropped graph's value + 1, and every write statement FalkorStore applies advances it by 1 inside itself. It is written on every META_DATA from creation, so the version change drops and rebuilds a FalkorDB graph written before it rather than leave a reader a graph with no counter (controller decision 242's rule). Version 10 is lane B's (L4b.2); 11 lands after it" }
+    - { version: 12, note: "the TypeScript statement tier (L6.1, U11.5, controller decisions 312 and 314): control_structure_type gains SWITCH and DO, statement_type variable, enum and debugger, and the tier's nodes carry for_kind (a new enum), label and closures, so a graph written at 11 is rebuilt rather than mixed (controller decision 242's rule)" }
   counts:
     node_labels: 18          # the 14 of version 4 + the statement tier's 4 (ND-14)
     edge_types: 19           # 15 of schema version 4, plus the statement tier's 4 stored ones (decisions 220, 229a)
@@ -134,13 +135,17 @@ enums:
   call_kind:         { values: [call, new, decorator, await] }
   eval_type_relation: { values: [receiver-type], reserved: true, decision: DQ-09, admitted_at: U8, doc: "`relation` on the reserved receiver-type edge (reserved_edges). Declared in enums.ts now; no property references it until U8 admits the edge." }
   control_structure_type:
-    values: [IF, WHILE, FOR, TRY, BREAK, CONTINUE, THROW, CATCH, FINALLY, WITH, MATCH, CASE]
+    values: [IF, WHILE, FOR, TRY, BREAK, CONTINUE, THROW, CATCH, FINALLY, WITH, MATCH, CASE, SWITCH, DO]
     decision: ND-14
-    doc: "Joern's CONTROL_STRUCTURE_TYPE spelling for the seven values Python shares with it (IF, WHILE, FOR, TRY, BREAK, CONTINUE, THROW); CATCH (an except clause), FINALLY, WITH, MATCH and CASE are Python's. SWITCH, DO, GOTO and ELSE wait for TypeScript (U11.5)."
+    doc: "Joern's CONTROL_STRUCTURE_TYPE spelling for the seven values Python shares with it (IF, WHILE, FOR, TRY, BREAK, CONTINUE, THROW); CATCH (an except clause), FINALLY, WITH, MATCH and CASE are Python's (CASE is also a TypeScript switch's case clause). SWITCH and DO are admitted by U11.5 (decision 314), where TypeScript writes them; GOTO and ELSE are not needed (JavaScript has no goto, and an else is its IF's false edge)."
   statement_type:
-    values: [assignment, aug_assignment, ann_assignment, expression, pass, delete, assert, global, nonlocal, def, class, type_alias]
+    values: [assignment, aug_assignment, ann_assignment, expression, pass, delete, assert, global, nonlocal, def, class, type_alias, variable, enum, debugger]
     decision: ND-14
-    doc: "A body statement that is not a control structure, a return or an import. def and class are a nested definition statement, never its METHOD or TYPE_DECL."
+    doc: "A body statement that is not a control structure, a return or an import. def and class are a nested definition statement, never its METHOD or TYPE_DECL. TypeScript (U11.5, decision 314) adds variable (let, const, var or a classic for's declaration list), enum and debugger."
+  for_kind:
+    values: [classic, in, of, await]
+    decision: 314
+    doc: "`CONTROL_STRUCTURE.for_kind` (U11.5): which loop a TypeScript FOR is: classic (`for (init; test; update)`), in, of or await (`for await ... of`). Absent on Python's FOR."
   cfg_kind:
     values: [next, "true", "false", exception]
     decision: ND-14
@@ -206,7 +211,7 @@ revision_property:
     across five granularities (CS-4); there are now exactly two, with one allocator each.
 
 # BEGIN GENERATED (regenerated from packages/model/src/schema by `bun run schema:doc`; `bun run check` fails on drift)
-# Generated by `bun run schema:doc` from CPG_SCHEMA (packages/model/src/schema), schema version 11. Do not edit by hand.
+# Generated by `bun run schema:doc` from CPG_SCHEMA (packages/model/src/schema), schema version 12. Do not edit by hand.
 # ---------------------------------------------------------------------------------------------
 # Node labels (18)
 # ---------------------------------------------------------------------------------------------
@@ -471,11 +476,12 @@ nodes:
     write: delete-create
     key: [id]
     properties:
-      - { name: statement_type, type: string, cardinality: one, golden: include, owner: code, enum: statement_type, doc: "Which plain statement this is." }
-      - { name: file,           type: string, cardinality: one, golden: include, owner: code }
-      - { name: revision_id,    type: string, cardinality: one, golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
-      - { name: range,          type: string, cardinality: one, golden: include, owner: code }
-    doc: "A plain statement that is not a control structure, a return or an import: assignment, augmented or annotated assignment, an expression, pass, delete, assert, global, nonlocal, a nested def or class, or a type alias. Joern has no statement node, because its statements are expressions."
+      - { name: statement_type, type: string,     cardinality: one,  golden: include, owner: code, enum: statement_type, doc: "Which plain statement this is." }
+      - { name: closures,       type: "string[]", cardinality: list, golden: include, owner: code, doc: "The ranges of the function-like expressions (arrows, function expressions) inside it, outermost only, in source order. Written only when there is one." }
+      - { name: file,           type: string,     cardinality: one,  golden: include, owner: code }
+      - { name: revision_id,    type: string,     cardinality: one,  golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
+      - { name: range,          type: string,     cardinality: one,  golden: include, owner: code }
+    doc: "A plain statement that is not a control structure, a return or an import: assignment, augmented or annotated assignment, an expression, pass, delete, assert, global, nonlocal, a nested def or class, or a type alias; in TypeScript also a variable declaration, an enum and a debugger statement. Joern has no statement node, because its statements are expressions."
 
   - label: CONTROL_STRUCTURE
     cpg_co_label: true
@@ -484,11 +490,14 @@ nodes:
     write: delete-create
     key: [id]
     properties:
-      - { name: control_structure_type, type: string, cardinality: one, golden: include, owner: code, enum: control_structure_type, doc: "Which control structure this is." }
-      - { name: file,                   type: string, cardinality: one, golden: include, owner: code }
-      - { name: revision_id,            type: string, cardinality: one, golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
-      - { name: range,                  type: string, cardinality: one, golden: include, owner: code }
-    doc: "A compound statement or a jump, standing for its own header: IF and WHILE test their condition, FOR takes the next item and binds it, CATCH and CASE test their match, WITH enters its managers, MATCH evaluates its subject, TRY and FINALLY start their blocks, and BREAK, CONTINUE and THROW jump."
+      - { name: control_structure_type, type: string,     cardinality: one,       golden: include, owner: code, enum: control_structure_type, doc: "Which control structure this is." }
+      - { name: for_kind,               type: string,     cardinality: zeroOrOne, golden: include, owner: code, enum: for_kind, doc: "A FOR's loop form (TypeScript): classic, in, of or await. Absent for Python's for." }
+      - { name: label,                  type: string,     cardinality: zeroOrOne, golden: include, owner: code, doc: "The label a BREAK or CONTINUE names (`break outer`). Absent when it names none." }
+      - { name: closures,               type: "string[]", cardinality: list,      golden: include, owner: code, doc: "The ranges of the function-like expressions (arrows, function expressions) inside it, outermost only, in source order. Written only when there is one." }
+      - { name: file,                   type: string,     cardinality: one,       golden: include, owner: code }
+      - { name: revision_id,            type: string,     cardinality: one,       golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
+      - { name: range,                  type: string,     cardinality: one,       golden: include, owner: code }
+    doc: "A compound statement or a jump, standing for its own header: IF and WHILE test their condition, FOR takes the next item and binds it, CATCH and CASE test their match, WITH enters its managers, MATCH evaluates its subject, TRY and FINALLY start their blocks, and BREAK, CONTINUE and THROW jump. TypeScript adds SWITCH (its discriminant) and DO (its condition, run after the body); its switch clauses are CASEs."
 
   - label: RETURN
     cpg_co_label: true
@@ -497,9 +506,10 @@ nodes:
     write: delete-create
     key: [id]
     properties:
-      - { name: file,        type: string, cardinality: one, golden: include, owner: code }
-      - { name: revision_id, type: string, cardinality: one, golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
-      - { name: range,       type: string, cardinality: one, golden: include, owner: code }
+      - { name: closures,    type: "string[]", cardinality: list, golden: include, owner: code, doc: "The ranges of the function-like expressions (arrows, function expressions) inside it, outermost only, in source order. Written only when there is one." }
+      - { name: file,        type: string,     cardinality: one,  golden: include, owner: code }
+      - { name: revision_id, type: string,     cardinality: one,  golden: exclude, owner: code, doc: "sha256 of the file's bytes. A :CPG node whose value differs from its FILE's is stale." }
+      - { name: range,       type: string,     cardinality: one,  golden: include, owner: code }
     doc: "A return statement. Control goes on to its METHOD_RETURN, through any finally that encloses it."
 
   - label: METHOD_RETURN
@@ -734,7 +744,7 @@ reserved_edges:
 
 # ---------------------------------------------------------------------------------------------
 # Statement tier (controller decision 220, ND-14). The extractor writes Python's from version 6 (L2c,
-# controller decision 231); TypeScript's waits for U11.5.
+# controller decision 231); TypeScript's is written from version 12 (L6.1, U11.5, decisions 312 and 314).
 # ---------------------------------------------------------------------------------------------
 statement_tier:
   decision: ND-14
@@ -785,7 +795,7 @@ reserved_names:
   deferred_tier_joern_spelling:
     nodes: [BLOCK, JUMP_TARGET, JUMP_LABEL, IDENTIFIER, LITERAL, FIELD_IDENTIFIER, LOCAL, METHOD_REF, TYPE_REF, ARRAY_INITIALIZER, COMMENT, FINDING, KEY_VALUE_PAIR, TAG_NODE_PAIR]
     edges: [CONDITION, CATCH_BODY, DO_BODY, FALSE_BODY, FINALLY_BODY, FOR_BODY, FOR_INIT, FOR_UPDATE, TRUE_BODY, TRY_BODY]
-    doc: "A test (U10) asserts none of these is emitted. Reserving the exact Joern spelling is how 'not foreclosed' stays concrete. ND-14 admitted CONTROL_STRUCTURE, RETURN, CFG, CDG, DOMINATE and POST_DOMINATE, so they left this list; JUMP_TARGET waits for TypeScript (U11.5), BLOCK and the AST sub-edges for the expression tier."
+    doc: "A test (U10) asserts none of these is emitted. Reserving the exact Joern spelling is how 'not foreclosed' stays concrete. ND-14 admitted CONTROL_STRUCTURE, RETURN, CFG, CDG, DOMINATE and POST_DOMINATE, so they left this list; JUMP_TARGET is not needed (U11.5: a label resolves when the CFG is built, so a TypeScript label has no node), BLOCK and the AST sub-edges for the expression tier."
   v2_candidates_not_rejected:
     nodes: [TYPE_PARAMETER, TYPE_ARGUMENT]
     edges: [BINDS, EVAL_TYPE]

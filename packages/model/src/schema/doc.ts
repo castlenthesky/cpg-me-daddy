@@ -30,6 +30,7 @@ const ENUM_NAMES: ReadonlyMap<readonly string[], string> = new Map<readonly stri
   [enums.CALL_KIND, 'call_kind'],
   [enums.EVAL_TYPE_RELATION, 'eval_type_relation'],
   [enums.CONTROL_STRUCTURE_TYPE, 'control_structure_type'],
+  [enums.FOR_KIND, 'for_kind'],
   [enums.STATEMENT_TYPE, 'statement_type'],
   [enums.CFG_KIND, 'cfg_kind'],
 ]);

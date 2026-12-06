@@ -107,8 +107,13 @@ function exceptionCuts(
 }
 
 /** The positions in `steps` that a `next`, `true` or `false` edge of a node of this type cuts at. */
-function normalCuts(type: string | undefined, kind: string, steps: readonly FlowEvent[]): number[] {
-  if (kind !== 'false') return [steps.length];
+function normalCuts(
+  type: string | undefined,
+  kind: string,
+  steps: readonly FlowEvent[],
+  testRunsWhole: boolean,
+): number[] {
+  if (kind !== 'false' || testRunsWhole) return [steps.length];
   if (type === 'FOR')
     return [
       Math.max(
@@ -332,7 +337,12 @@ export function reachingDefinitions(input: FlowInput): readonly ReachingDefiniti
             add(set);
         }
       } else {
-        for (const position of normalCuts(type, edge.kind, steps))
+        const node = cfg.nodes[orig];
+        // U11.5: a classic FOR's and a switch CASE's test ran whole before its false edge.
+        const testRunsWhole =
+          node?.label === 'CONTROL_STRUCTURE' &&
+          ((node.type === 'FOR' && node.forKind === 'classic') || node.inSwitch === true);
+        for (const position of normalCuts(type, edge.kind, steps, testRunsWhole))
           add(apply(orig, steps, position, incoming));
       }
     }

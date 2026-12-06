@@ -39,7 +39,7 @@ export interface Header {
 }
 
 /** A STATEMENT a shape carries besides its own node (a classic for's init and update). */
-export interface Part {
+interface Part {
   readonly type: StatementType;
   readonly header: Header;
 }

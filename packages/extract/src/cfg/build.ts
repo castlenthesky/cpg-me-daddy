@@ -7,8 +7,10 @@ import type {
   CfgEdge,
   CfgKind,
   CfgNode,
+  Clause,
   ControlStructureType,
   ExpandedCfg,
+  ForKind,
   Header,
   MethodCfg,
   StatementHook,
@@ -25,21 +27,18 @@ interface Pair {
   readonly onward?: true;
 }
 
-type Way = 'exception' | 'return' | 'break' | 'continue' | 'normal';
-
-interface Ways {
-  exception: boolean;
-  return: boolean;
-  break: boolean;
-  continue: boolean;
-  normal: boolean;
-}
+/**
+ * A way into a finally: `exception`, `return`, `normal`, or `break:L` / `continue:L` for a label L
+ * (`''` the innermost: what Python's jumps are).
+ */
+type Way = string;
 
 /** One finally: the ways that entered it and its FINALLY node per way (one node unless expanding). */
 interface Site {
   readonly header: Header;
   readonly exc: readonly Dest[];
-  readonly ways: Ways;
+  /** The ways that entered, in the order they first did. */
+  readonly ways: Set<Way>;
   readonly copies: Map<Way, number>;
 }
 
@@ -49,30 +48,44 @@ type Dest =
   | { readonly type: 'collect'; readonly pairs: Pair[] }
   | { readonly type: 'finally'; readonly site: Site; readonly way: Way };
 
-/** Targets of one region. `brk` and `cont` exist only inside a loop. */
+/** Jump targets by label; `''` is the innermost (what an unlabelled jump takes). */
+type Targets = ReadonlyMap<string, readonly Dest[]>;
+
+/** Targets of one region. `brk` and `cont` exist only inside a loop (`brk` also a switch). */
 interface Ctx {
   readonly exc: readonly Dest[];
   readonly raise: readonly Dest[];
   readonly ret: readonly Dest[];
-  readonly brk?: readonly Dest[];
-  readonly cont?: readonly Dest[];
+  readonly brk?: Targets;
+  readonly cont?: Targets;
+}
+
+/** The node fields only some CONTROL_STRUCTUREs carry (U11.5). */
+interface Extra {
+  readonly forKind?: ForKind;
+  readonly jumpLabel?: string;
+  readonly inSwitch?: true;
 }
 
 const KIND_RANK = new Map<CfgKind, number>(CFG_KIND.map((kind, index) => [kind, index]));
 const pair = (from: number, kind: CfgKind): Pair => ({ from, kind });
-const ctrl = (type: ControlStructureType, header: Header): Headed => ({
+const ctrl = (type: ControlStructureType, header: Header, extra: Extra = {}): Headed => ({
   label: 'CONTROL_STRUCTURE',
   type,
   header,
+  ...extra,
 });
+/** `targets` with `labels` all leading to `dests`. */
+const withTargets = (
+  targets: Targets | undefined,
+  labels: readonly string[],
+  dests: readonly Dest[],
+): Targets => {
+  const next = new Map(targets ?? []);
+  for (const label of labels) next.set(label, dests);
+  return next;
+};
 const startOf = (node: CfgNode): number => ('header' in node ? node.header.node.startIndex : 0);
-const noWays = (): Ways => ({
-  exception: false,
-  return: false,
-  break: false,
-  continue: false,
-  normal: false,
-});
 
 /**
  * REAL (CPG layers phase 2): `body`'s CFG through `hook`; `undefined` when `hook.methodBody(body)` is
@@ -249,7 +262,7 @@ function construct(
       return;
     }
     addEdge(item.from, finallyOf(dest.site, dest.way), item.kind, item.onward);
-    dest.site.ways[dest.way] = true;
+    dest.site.ways.add(dest.way);
   };
   const emit = (pairs: readonly Pair[], dests: readonly Dest[]): void => {
     for (const item of pairs) for (const dest of dests) deliver(item, dest);
@@ -274,15 +287,17 @@ function construct(
     return nodes.length - 1;
   };
 
-  /** `exc`, `raise` and `ret` lead to the FINALLY; `brk` and `cont` only when the outer context has them. */
+  /** `exc`, `raise` and `ret` lead to the FINALLY; `brk` and `cont` (per label) only where the outer context has them. */
   const finallyContext = (outer: Ctx, site: Site): Ctx => {
     const lead = (way: Way): Dest => ({ type: 'finally', site, way });
+    const per = (kind: 'break' | 'continue', targets: Targets): Targets =>
+      new Map([...targets.keys()].map((label) => [label, [lead(`${kind}:${label}`)]]));
     return {
       exc: [lead('exception')],
       raise: [lead('exception')],
       ret: [lead('return')],
-      ...(outer.brk !== undefined ? { brk: [lead('break')] } : {}),
-      ...(outer.cont !== undefined ? { cont: [lead('continue')] } : {}),
+      ...(outer.brk !== undefined ? { brk: per('break', outer.brk) } : {}),
+      ...(outer.cont !== undefined ? { cont: per('continue', outer.cont) } : {}),
     };
   };
 
@@ -325,30 +340,133 @@ function construct(
     return outs;
   }
 
-  /** A FOR has no truth: `true` an item, `false` none left. */
+  /** A FOR has no truth: `true` an item, `false` none left. A classic FOR (U11.5) has init, update and truth. */
   function buildLoop(
     shape: Extract<StatementShape, { kind: 'while' | 'for' }>,
     frontier: readonly Pair[],
     ctx: Ctx,
+    labels: readonly string[],
   ): Pair[] {
+    const classic = shape.kind === 'for' && shape.forKind === 'classic';
+    let entry = frontier;
+    if (classic && shape.init !== undefined) {
+      const init = spawn(
+        { label: 'STATEMENT', type: shape.init.type, header: shape.init.header },
+        frontier,
+        ctx.exc,
+      );
+      entry = [pair(init, 'next')];
+    }
     const index = spawn(
-      ctrl(shape.kind === 'while' ? 'WHILE' : 'FOR', shape.header),
-      frontier,
+      shape.kind === 'while'
+        ? ctrl('WHILE', shape.header)
+        : ctrl('FOR', shape.header, shape.forKind === undefined ? {} : { forKind: shape.forKind }),
+      entry,
       ctx.exc,
     );
-    const truth = shape.kind === 'while' ? shape.truth : undefined;
+    let update: number | undefined;
+    if (classic && shape.update !== undefined) {
+      update = spawn(
+        { label: 'STATEMENT', type: shape.update.type, header: shape.update.header },
+        [],
+        ctx.exc,
+      );
+    }
+    const back = update ?? index;
+    const truth = shape.truth;
     const breaks: Pair[] = [];
     const bodyOut = buildList(shape.body, truth === false ? [] : [pair(index, 'true')], {
       ...ctx,
-      brk: [{ type: 'collect', pairs: breaks }],
-      cont: [{ type: 'node', index }],
+      brk: withTargets(ctx.brk, [''], [{ type: 'collect', pairs: breaks }]),
+      cont: withTargets(ctx.cont, ['', ...labels], [{ type: 'node', index: back }]),
     });
-    link(bodyOut, index);
-    if (shape.kind === 'while' && !shape.header.raises && truth !== false && comesBack.has(index)) {
+    link(bodyOut, back);
+    if (update !== undefined) link([pair(update, 'next')], index);
+    if (
+      shape.kind === 'while' &&
+      shape.backJumpRaises !== false &&
+      !shape.header.raises &&
+      truth !== false &&
+      comesBack.has(index)
+    ) {
       emit([pair(index, 'exception')], ctx.exc);
     }
     const leaves = truth === true ? [] : [pair(index, 'false')];
     return [...buildList(shape.orelse, leaves, ctx), ...breaks];
+  }
+
+  /** `do body while (cond)`: the body first, then the DO tests; `continue` goes to the DO. */
+  function buildDo(
+    shape: Extract<StatementShape, { kind: 'do' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+    labels: readonly string[],
+  ): Pair[] {
+    const index = spawn(ctrl('DO', shape.header), [], ctx.exc);
+    const breaks: Pair[] = [];
+    const bodyOut = buildList(
+      shape.body,
+      [...frontier, ...(shape.truth === false ? [] : [pair(index, 'true')])],
+      {
+        ...ctx,
+        brk: withTargets(ctx.brk, [''], [{ type: 'collect', pairs: breaks }]),
+        cont: withTargets(ctx.cont, ['', ...labels], [{ type: 'node', index }]),
+      },
+    );
+    link(bodyOut, index);
+    return [...(shape.truth === true ? [] : [pair(index, 'false')]), ...breaks];
+  }
+
+  function buildSwitch(
+    shape: Extract<StatementShape, { kind: 'switch' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+  ): Pair[] {
+    const index = spawn(ctrl('SWITCH', shape.header), frontier, ctx.exc);
+    // Each non-default clause is a CASE taking the previous one's false; the default has no node.
+    let wayOn: readonly Pair[] = [pair(index, 'next')];
+    const caseOf = new Map<Clause, number>();
+    for (const clause of shape.clauses) {
+      if (clause.isDefault) continue;
+      const caseAt = spawn(ctrl('CASE', clause.header, { inSwitch: true }), wayOn, ctx.exc);
+      caseOf.set(clause, caseAt);
+      wayOn = [pair(caseAt, 'false')];
+    }
+    const breaks: Pair[] = [];
+    const inner: Ctx = {
+      ...ctx,
+      brk: withTargets(ctx.brk, [''], [{ type: 'collect', pairs: breaks }]),
+    };
+    let previous: readonly Pair[] = [];
+    for (const clause of shape.clauses) {
+      const caseAt = caseOf.get(clause);
+      const wayIn = caseAt === undefined ? wayOn : [pair(caseAt, 'true')];
+      previous = buildList(clause.body, [...wayIn, ...previous], inner);
+    }
+    const hasDefault = shape.clauses.some((clause) => clause.isDefault);
+    return [...previous, ...breaks, ...(hasDefault ? [] : wayOn)];
+  }
+
+  /** `label: body`: no node. `labels` are the labels of the `labeled` shapes around (for a loop's continue). */
+  function buildLabeled(
+    shape: Extract<StatementShape, { kind: 'labeled' }>,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+    labels: readonly string[],
+  ): Pair[] {
+    const inner = hook.statement(shape.body);
+    if (inner === undefined) {
+      failed = true;
+      return [];
+    }
+    const breaks: Pair[] = [];
+    const out = buildShape(
+      inner,
+      frontier,
+      { ...ctx, brk: withTargets(ctx.brk, [shape.label], [{ type: 'collect', pairs: breaks }]) },
+      [...labels, shape.label],
+    );
+    return [...out, ...breaks];
   }
 
   function buildWith(
@@ -382,7 +500,7 @@ function construct(
     const site: Site | undefined =
       final === undefined
         ? undefined
-        : { header: final.header, exc: ctx.exc, ways: noWays(), copies: new Map() };
+        : { header: final.header, exc: ctx.exc, ways: new Set(), copies: new Map() };
     const base = site === undefined ? ctx : finallyContext(ctx, site);
     const first = catches[0];
     const caught: Dest | undefined =
@@ -410,13 +528,21 @@ function construct(
     if (site.copies.size === 0) finallyOf(site, 'normal');
     const out: Pair[] = [];
     for (const [way, at] of site.copies) {
-      const ways: Ways = expand ? { ...noWays(), [way]: site.ways[way] } : site.ways;
+      const ways = expand ? new Set(site.ways.has(way) ? [way] : []) : site.ways;
       const finOut = buildList(final.body, [pair(at, 'next')], ctx);
-      if (ways.exception) emit(finOut, ctx.raise);
-      if (ways.return) emit(finOut, ctx.ret);
-      if (ways.break && ctx.brk !== undefined) emit(finOut, ctx.brk);
-      if (ways.continue && ctx.cont !== undefined) emit(finOut, ctx.cont);
-      if (ways.normal) out.push(...finOut);
+      if (ways.has('exception')) emit(finOut, ctx.raise);
+      if (ways.has('return')) emit(finOut, ctx.ret);
+      for (const [kind, targets] of [
+        ['break:', ctx.brk],
+        ['continue:', ctx.cont],
+      ] as const) {
+        for (const entered of ways) {
+          if (!entered.startsWith(kind)) continue;
+          const dests = targets?.get(entered.slice(kind.length));
+          if (dests !== undefined) emit(finOut, dests);
+        }
+      }
+      if (ways.has('normal')) out.push(...finOut);
     }
     return out;
   }
@@ -440,7 +566,12 @@ function construct(
     return outs;
   }
 
-  function buildShape(shape: StatementShape, frontier: readonly Pair[], ctx: Ctx): Pair[] {
+  function buildShape(
+    shape: StatementShape,
+    frontier: readonly Pair[],
+    ctx: Ctx,
+    labels: readonly string[] = [],
+  ): Pair[] {
     switch (shape.kind) {
       case 'statement':
         return straight(
@@ -464,11 +595,15 @@ function construct(
       case 'break':
       case 'continue': {
         const index = spawn(
-          ctrl(shape.kind === 'break' ? 'BREAK' : 'CONTINUE', shape.header),
+          ctrl(
+            shape.kind === 'break' ? 'BREAK' : 'CONTINUE',
+            shape.header,
+            shape.label === undefined ? {} : { jumpLabel: shape.label },
+          ),
           frontier,
           ctx.exc,
         );
-        const dests = shape.kind === 'break' ? ctx.brk : ctx.cont;
+        const dests = (shape.kind === 'break' ? ctx.brk : ctx.cont)?.get(shape.label ?? '');
         if (dests !== undefined) emit([pair(index, 'next')], dests);
         return [];
       }
@@ -476,17 +611,19 @@ function construct(
         return buildIf(shape, frontier, ctx);
       case 'while':
       case 'for':
-        return buildLoop(shape, frontier, ctx);
+        return buildLoop(shape, frontier, ctx, labels);
+      case 'do':
+        return buildDo(shape, frontier, ctx, labels);
+      case 'switch':
+        return buildSwitch(shape, frontier, ctx);
+      case 'labeled':
+        return buildLabeled(shape, frontier, ctx, labels);
+      case 'block':
+        return buildList(shape.body, frontier, ctx);
       case 'with':
         return buildWith(shape, frontier, ctx);
       case 'try':
         return buildTry(shape, frontier, ctx);
-      case 'do':
-      case 'switch':
-      case 'labeled':
-      case 'block':
-        // SEAT (L6.1, U11.5): the TypeScript shapes are not built yet.
-        throw new Error(`SEAT: buildMethodCfg cannot build a ${shape.kind} shape yet (L6.1)`);
     }
     return buildMatch(shape, frontier, ctx);
   }
