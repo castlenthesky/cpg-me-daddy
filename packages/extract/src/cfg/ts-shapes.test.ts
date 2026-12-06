@@ -1252,14 +1252,14 @@ describe('reachingDefinitions (U11.5): a classic FOR and a switch CASE cut their
 
 // ── emitMethodTier: the three U11.5 properties ──
 
-/** A closure node, outside the tape: rows row..endRow, columns 4 and 2. */
+/** A closure node, outside the tape: rows row..endRow, columns 4 and 9. */
 const fake = (row: number, endRow: number): SyntaxNode => ({
   type: 'arrow_function',
   text: 'closure',
   startIndex: row * 10,
   endIndex: endRow * 10,
   startPosition: { row, column: 4 },
-  endPosition: { row: endRow, column: 2 },
+  endPosition: { row: endRow, column: 9 },
   namedChildren: [],
   childForFieldName: () => null,
 });
@@ -1347,9 +1347,9 @@ describe('emitMethodTier (U11.5): for_kind, label and closures', () => {
     const byRow = Object.fromEntries(
       nodes.map((node) => [String(node.range.startRow), node.properties]),
     );
-    const a = formatRange({ startRow: 40, startColumn: 4, endRow: 42, endColumn: 2 });
-    const b = formatRange({ startRow: 43, startColumn: 4, endRow: 43, endColumn: 2 });
-    expect(a).toBe('41:4-43:2');
+    const a = formatRange({ startRow: 40, startColumn: 4, endRow: 42, endColumn: 9 });
+    const b = formatRange({ startRow: 43, startColumn: 4, endRow: 43, endColumn: 9 });
+    expect(a).toBe('41:4-43:9');
     // Rows: body 0, s 1, I 2, r 3, e 4 (an empty list writes no property), METHOD_RETURN 0 (the METHOD's).
     expect(byRow['1']).toStrictEqual({ statement_type: 'expression', closures: [a, b] });
     expect(byRow['2']).toStrictEqual({ control_structure_type: 'IF', closures: [a] });

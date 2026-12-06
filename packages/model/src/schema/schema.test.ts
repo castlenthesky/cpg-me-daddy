@@ -635,15 +635,33 @@ describe('the statement tier (decision 220)', () => {
     ]);
   });
 
+  // Schema 12 (L6.1, U11.5, decision 314): STATEMENT, CONTROL_STRUCTURE and RETURN carry the optional
+  // TypeScript properties (for_kind and label on CONTROL_STRUCTURE, closures on all three) after their
+  // type and before the columns every tier node shares.
   test.each([
-    ['STATEMENT', 'statement_type', STATEMENT_TYPE],
-    ['CONTROL_STRUCTURE', 'control_structure_type', CONTROL_STRUCTURE_TYPE],
+    [
+      'STATEMENT',
+      'statement_type',
+      STATEMENT_TYPE,
+      [['closures', 'string[]', 'list', 'include', 'code']],
+    ],
+    [
+      'CONTROL_STRUCTURE',
+      'control_structure_type',
+      CONTROL_STRUCTURE_TYPE,
+      [
+        ['for_kind', 'string', 'zeroOrOne', 'include', 'code'],
+        ['label', 'string', 'zeroOrOne', 'include', 'code'],
+        ['closures', 'string[]', 'list', 'include', 'code'],
+      ],
+    ],
   ] as const)(
-    '%s: a required %s from its shared enum, then file, revision_id, range',
-    (label, name, values) => {
+    '%s: a required %s from its shared enum, its optional U11.5 properties, then file, revision_id, range',
+    (label, name, values, optional) => {
       const properties = nodeSpec(label)?.properties;
       expect(columns(properties)).toEqual([
         [name, 'string', 'one', 'include', 'code'],
+        ...optional,
         ['file', 'string', 'one', 'include', 'code'],
         ['revision_id', 'string', 'one', 'exclude', 'code'],
         ['range', 'string', 'one', 'include', 'code'],
@@ -652,7 +670,16 @@ describe('the statement tier (decision 220)', () => {
     },
   );
 
-  test.each(['RETURN', 'METHOD_RETURN'])(
+  test('RETURN: an optional closures list, then file, revision_id and a required range', () => {
+    expect(columns(nodeSpec('RETURN')?.properties)).toEqual([
+      ['closures', 'string[]', 'list', 'include', 'code'],
+      ['file', 'string', 'one', 'include', 'code'],
+      ['revision_id', 'string', 'one', 'exclude', 'code'],
+      ['range', 'string', 'one', 'include', 'code'],
+    ]);
+  });
+
+  test.each(['METHOD_RETURN'])(
     '%s: file, revision_id and a required range, nothing else',
     (label) => {
       expect(columns(nodeSpec(label)?.properties)).toEqual([
