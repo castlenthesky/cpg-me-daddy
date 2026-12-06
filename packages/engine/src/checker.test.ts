@@ -260,6 +260,24 @@ describe('post-implementation cases', () => {
       expect(r.stdout()).toBe('out\n');
     },
   );
+
+  it(
+    'a write to a child that closed its stdin (EPIPE) neither throws nor raises an unhandled error',
+    { timeout: 20_000 },
+    async () => {
+      // The child closes stdin, says so, and lives on; a write larger than a pipe buffer then fails
+      // with EPIPE on the stdin stream, after write returned.
+      const r = run(nodeProcessHost(), '/bin/sh', ['-c', 'exec 0<&-; echo ready; sleep 0.5']);
+      const deadline = Date.now() + 10_000;
+      while (!r.stdout().includes('ready') && Date.now() < deadline) {
+        // oxlint-disable-next-line no-await-in-loop -- polling the child's output
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(() => r.handle.write(new Uint8Array(1048576))).not.toThrow();
+      expect(await r.exit).toBe(0);
+      expect(r.stdout()).toBe('ready\n');
+    },
+  );
 });
 
 // Round two (reviews A2, B2): decision 141 says "if it is a file": a directory is not one.
