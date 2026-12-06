@@ -57,6 +57,7 @@ import {
 } from './code-tier';
 import { runDoctor, type DoctorProbes } from './doctor';
 import { createFalkorSink } from './falkor-sink';
+import { fillAdapter } from './fill-adapter';
 import {
   DEFAULT_STORE_SETTINGS,
   EngineError,
@@ -618,7 +619,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     let indexLinks = createLinks;
     checkerRecord = { state: 'off' };
     withoutChecker.clear();
-    if (req.config.resolve?.python?.basedpyright === 'auto') {
+    const checkerSwitch = req.config.resolve?.python?.basedpyright;
+    if (checkerSwitch === 'auto' || checkerSwitch === 'fill') {
       const location = locateChecker();
       if (location.kind === 'unavailable') {
         checkerRecord = { state: 'unavailable', reason: location.reason };
@@ -628,14 +630,22 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       } else {
         checkerRecord = { state: 'on', withoutChecker: [] };
         const budget = {
-          perSiteMs: req.config.resolve.perSiteMs ?? 250,
-          perFileMs: req.config.resolve.perFileMs ?? 900,
+          perSiteMs: req.config.resolve?.perSiteMs ?? 250,
+          perFileMs: req.config.resolve?.perFileMs ?? 900,
           warmupMs: 4000,
         };
-        indexLinks = (options) => [
-          createChecker({ command: location.command, host: processHost, budget }),
-          ...createLinks(options),
-        ];
+        indexLinks =
+          checkerSwitch === 'fill'
+            ? (options) => [
+                ...createLinks(options),
+                fillAdapter(
+                  createChecker({ command: location.command, host: processHost, budget }),
+                ),
+              ]
+            : (options) => [
+                createChecker({ command: location.command, host: processHost, budget }),
+                ...createLinks(options),
+              ];
       }
     }
     const pass = await runResolvePass(extractedFiles, {

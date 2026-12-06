@@ -1,9 +1,9 @@
-// SEAT (BMO-161 RED, controller decision 323): the EMULATED SESSION SERVER of configurations G and
+// REAL (BMO-161 RED, controller decision 323): the EMULATED SESSION SERVER of configurations G and
 // B+G. One checker link (the real BasedpyrightResolver in a run) lives for the whole watch session
 // instead of one per pass. This is the harness's stand-in for 91b, never a product: it leaves out a
 // server's start and restart inside a session, a crash, and what a long session does to its memory.
 import type { WorkspacePath } from '@cpg/model';
-import type { Resolver } from '@cpg/resolve';
+import type { DefinitionLookup, Resolver } from '@cpg/resolve';
 
 export interface SessionChecker {
   /** The link every pass's chain holds. */
@@ -31,8 +31,78 @@ export interface SessionChecker {
  *   when it is null.
  */
 export function sessionChecker(
-  _inner: Resolver,
-  _readText: (file: WorkspacePath) => Promise<string | null>,
+  inner: Resolver,
+  readText: (file: WorkspacePath) => Promise<string | null>,
 ): SessionChecker {
-  throw new Error('SEAT: sessionChecker');
+  let current: DefinitionLookup | undefined;
+  let opened = false;
+  let closed = false;
+  let opens = 0;
+  const sent = new Map<WorkspacePath, string>();
+  const lookup = (): DefinitionLookup => {
+    if (current === undefined) throw new Error('sessionChecker: lookup used before open');
+    return current;
+  };
+  const forwarding: DefinitionLookup = {
+    symbolAt: (f, row, col) => lookup().symbolAt(f, row, col),
+    symbolNamed: (f, name) => lookup().symbolNamed(f, name),
+    hasSymbol: (fqn) => lookup().hasSymbol(fqn),
+    isIndexed: (f) => lookup().isIndexed(f),
+    importBindings: (f) => lookup().importBindings(f),
+    dunderAll: (f) => lookup().dunderAll(f),
+    moduleExports: (f) => lookup().moduleExports?.(f),
+    definerExported: (f, name) => lookup().definerExported?.(f, name),
+    // An absent optional member answers undefined, which the member's own type cannot say.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    symbolsNamed: (f, name) => lookup().symbolsNamed?.(f, name) as readonly string[],
+    fallbackNamed: (f, name) => lookup().fallbackNamed?.(f, name),
+  };
+  const link: Resolver = {
+    id: inner.id,
+    precision: inner.precision,
+    capabilities: inner.capabilities,
+    status: () => inner.status(),
+    close: () => Promise.resolve(),
+    async open(ws) {
+      current = ws.definitions;
+      opens += 1;
+      if (!opened) {
+        opened = true;
+        await inner.open({ rootPath: ws.rootPath, definitions: forwarding });
+        return;
+      }
+      for (const path of sent.keys()) {
+        if ((await readText(path)) === null) {
+          await inner.fileChanged(path, null);
+          sent.delete(path);
+        }
+      }
+    },
+    async resolve(file, refs, ctx) {
+      const text = await readText(file);
+      if (text !== null) {
+        const before = sent.get(file);
+        if (before !== undefined && before !== text) await inner.fileChanged(file, text);
+        sent.delete(file);
+        sent.set(file, text);
+      }
+      return inner.resolve(file, refs, ctx);
+    },
+    async fileChanged(file, text) {
+      await inner.fileChanged(file, text);
+      sent.delete(file);
+      if (text !== null) sent.set(file, text);
+    },
+  };
+  return {
+    link,
+    get opens() {
+      return opens;
+    },
+    async dispose() {
+      if (closed || !opened) return;
+      closed = true;
+      await inner.close();
+    },
+  };
 }

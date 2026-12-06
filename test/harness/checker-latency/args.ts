@@ -1,4 +1,4 @@
-// SEAT (BMO-161 RED, controller decision 323): the harness's command line.
+// REAL (BMO-161 RED, controller decision 323): the harness's command line.
 
 export const CONFIGS = ['A', 'B', 'G', 'BG', 'auto-index'] as const;
 export type ConfigName = (typeof CONFIGS)[number];
@@ -42,6 +42,66 @@ export interface RunArgs {
  * - `--falkordb-port <v>` not an integer 1 to 65535 (digits only):
  *   `--falkordb-port must be an integer 1 to 65535, got '<v>'`.
  */
-export function parseArgs(_argv: readonly string[]): PrepareArgs | RunArgs | { error: string } {
-  throw new Error('SEAT: parseArgs');
+export function parseArgs(argv: readonly string[]): PrepareArgs | RunArgs | { error: string } {
+  const mode = argv[0];
+  if (mode !== 'prepare' && mode !== 'run') return { error: 'expected prepare or run' };
+  const valueFlags =
+    mode === 'prepare'
+      ? ['--from', '--to']
+      : ['--pristine', '--config', '--out', '--runs', '--falkordb-port'];
+  const boolFlags = mode === 'run' ? ['--saves-only'] : [];
+  const values = new Map<string, string>();
+  const bools = new Set<string>();
+  for (let i = 1; i < argv.length; i += 1) {
+    const flag = argv[i] ?? '';
+    if (valueFlags.includes(flag)) {
+      if (values.has(flag)) return { error: `${flag} given twice` };
+      const value = argv[i + 1];
+      if (value === undefined) return { error: `${flag} needs a value` };
+      values.set(flag, value);
+      i += 1;
+    } else if (boolFlags.includes(flag)) {
+      if (bools.has(flag)) return { error: `${flag} given twice` };
+      bools.add(flag);
+    } else {
+      return { error: `unknown flag ${flag}` };
+    }
+  }
+  const required = mode === 'prepare' ? ['--from', '--to'] : ['--pristine', '--config', '--out'];
+  for (const flag of required) {
+    if (!values.has(flag)) return { error: `missing ${flag}` };
+  }
+  if (mode === 'prepare') {
+    return { mode, from: values.get('--from') ?? '', to: values.get('--to') ?? '' };
+  }
+  const config = values.get('--config') ?? '';
+  const named = CONFIGS.find((c) => c === config);
+  if (named === undefined) {
+    return { error: `--config must be one of ${CONFIGS.join(', ')}, got '${config}'` };
+  }
+  let runs = 3;
+  const runsText = values.get('--runs');
+  if (runsText !== undefined) {
+    if (!/^\d+$/.test(runsText) || Number(runsText) < 1) {
+      return { error: `--runs must be a positive integer, got '${runsText}'` };
+    }
+    runs = Number(runsText);
+  }
+  let falkordbPort: number | null = null;
+  const portText = values.get('--falkordb-port');
+  if (portText !== undefined) {
+    if (!/^\d+$/.test(portText) || Number(portText) < 1 || Number(portText) > 65535) {
+      return { error: `--falkordb-port must be an integer 1 to 65535, got '${portText}'` };
+    }
+    falkordbPort = Number(portText);
+  }
+  return {
+    mode,
+    pristine: values.get('--pristine') ?? '',
+    config: named,
+    out: values.get('--out') ?? '',
+    runs,
+    falkordbPort,
+    savesOnly: bools.has('--saves-only'),
+  };
 }

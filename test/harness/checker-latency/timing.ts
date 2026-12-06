@@ -1,4 +1,4 @@
-// SEAT (BMO-161 RED, controller decision 323): a link wrapped so every resolve() call is timed.
+// REAL (BMO-161 RED, controller decision 323): a link wrapped so every resolve() call is timed.
 import type { Resolver } from '@cpg/resolve';
 
 /** One resolve() call of one link. */
@@ -23,9 +23,37 @@ export interface LinkTiming {
  * the link returned. A rejected resolve records nothing and rejects with the same reason.
  */
 export function timed(
-  _link: Resolver,
-  _record: (timing: LinkTiming) => void,
-  _now: () => number,
+  link: Resolver,
+  record: (timing: LinkTiming) => void,
+  now: () => number,
 ): Resolver {
-  throw new Error('SEAT: timed');
+  return {
+    id: link.id,
+    precision: link.precision,
+    capabilities: link.capabilities,
+    open: (workspace) => link.open(workspace),
+    fileChanged: (file, text) => link.fileChanged(file, text),
+    status: () => link.status(),
+    close: () => link.close(),
+    async resolve(file, refs, ctx) {
+      const start = now();
+      const batch = await link.resolve(file, refs, ctx);
+      const ms = now() - start;
+      let answered = 0;
+      for (const r of batch.resolutions) {
+        if (r.status === 'resolved' || r.status === 'external' || r.status === 'ambiguous') {
+          answered += 1;
+        }
+      }
+      record({
+        link: link.id,
+        file,
+        sites: refs.length,
+        answered,
+        timedOut: batch.diagnostics.timedOutSites,
+        ms,
+      });
+      return batch;
+    },
+  };
 }
