@@ -2914,3 +2914,63 @@ describe('path_between reach mode, decisions 298 and 299: review follow-ups', ()
     });
   });
 });
+
+// Sabotage gaps (sprint 90l fix round, M21 to M24): the import-site branches with no MODULE
+// reached, so the edgeless branch and the whole-module branch can be told apart. Decision 299.
+const siteBase = (imports: Node[], edges: Edge[] = []): ReturnType<typeof payload> =>
+  payload(
+    [fileNode('a.py'), fileNode('b.py'), decl('m:f', 'METHOD', 'f'), sym('s:o', 'o'), ...imports],
+    edges,
+  );
+
+describe('path_between reach mode, decision 299: import sites with no MODULE reached (sabotage gaps)', () => {
+  it('an edgeless site lands in a visited file without a MODULE: counted; a whole-module site with an edge there: not', async () => {
+    const p = siteBase(
+      [
+        importNode('imp:e', 'b.py', {
+          bound_names: ['f'],
+          bound_imports: ['f'],
+          target_symbol: [''],
+          target_module: ['a.py'],
+        }),
+        importNode('imp:w', 'b.py', {
+          bound_names: ['a'],
+          bound_imports: [''],
+          target_module: ['a.py'],
+        }),
+      ],
+      [e('imp:w', 'IMPORTS', 's:o', resolved)],
+    );
+    expect(resultOf(await reach(p, { from: 'm:f' }))).toMatchObject({
+      complete: false,
+      frontier: {
+        total: 1,
+        kinds: [{ kind: 'unattributed-import', count: 1, sample: ['imp:e#0'] }],
+      },
+    });
+  });
+
+  it('no IMPORTS edge with a resolution_status list is edgeless whatever target_symbol says; with neither, not', async () => {
+    const p = siteBase([
+      importNode('imp:t', 'b.py', {
+        bound_names: ['f'],
+        bound_imports: ['f'],
+        target_symbol: ['f'],
+        target_module: ['a.py'],
+        resolution_status: ['unresolved'],
+      }),
+      importNode('imp:n', 'b.py', {
+        bound_names: ['g'],
+        bound_imports: ['g'],
+        target_module: ['a.py'],
+      }),
+    ]);
+    expect(resultOf(await reach(p, { from: 'm:f' }))).toMatchObject({
+      complete: false,
+      frontier: {
+        total: 1,
+        kinds: [{ kind: 'unattributed-import', count: 1, sample: ['imp:t#0'] }],
+      },
+    });
+  });
+});
