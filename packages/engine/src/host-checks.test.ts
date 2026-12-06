@@ -124,6 +124,35 @@ describe('filesystemReconciliation: admitted files vs the FILEs in the graph, pe
       filesystemReconciliation([at('a.ts', '.')], inGraph('a.ts', '/abs/x.ts'), 1),
     ).toMatchObject({ state: 'fail', observed: 2, expected: 1, localisedTo: ['/abs'] });
   });
+
+  // Decision 291 (sprint 89g; C-STORE INV-29): a path only code nodes hold, with no FILE, has
+  // revision_id ''. It is a path the graph holds, so off disk it is an extra path; it is never a
+  // FILE, so it never stands for a file on disk, which then lacks its FILE.
+  it('a path only code nodes hold, off disk: an extra path, localised to its directory', () => {
+    expect(
+      filesystemReconciliation(
+        [at('a.ts', '.')],
+        [
+          { file: 'a.ts', revision_id: 'r1' },
+          { file: 'lib/gone.ts', revision_id: '' },
+        ],
+        1,
+      ),
+    ).toMatchObject({ state: 'fail', observed: 2, expected: 1, localisedTo: ['lib'] });
+  });
+
+  it('a path only code nodes hold, on disk: it does not stand for the file, whose FILE is missing', () => {
+    expect(
+      filesystemReconciliation(
+        [at('a.ts', '.'), at('src/b.py', 'src')],
+        [
+          { file: 'a.ts', revision_id: 'r1' },
+          { file: 'src/b.py', revision_id: '' },
+        ],
+        1,
+      ),
+    ).toMatchObject({ state: 'fail', observed: 1, expected: 2, localisedTo: ['src'] });
+  });
 });
 
 describe('idUniqueness: ids unique within each list (C3a)', () => {

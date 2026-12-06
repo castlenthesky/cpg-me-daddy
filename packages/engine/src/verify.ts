@@ -57,9 +57,14 @@ export interface AdmittedPath {
   readonly parent: string;
 }
 
-/** A FILE the graph holds (a store's FileState or a payload's FILE node). */
+/** A path the graph holds (a store's FileState or a payload's FILE node). */
 export interface GraphFile {
   readonly file: string;
+  /**
+   * '' on a path only code nodes hold, with no FILE (C-STORE INV-29, decision 291): such a path is
+   * never a FILE, so it never stands for a file on disk. Absent: a FILE.
+   */
+  readonly revision_id?: string;
 }
 
 /** An admitted file with the sha256 of its bytes on disk. */
@@ -96,9 +101,12 @@ export function filesystemReconciliation(
     set.add(file.path);
   }
 
+  const admittedPaths = new Set<string>(admitted.map((file) => file.path));
   const storedByDir = new Map<string, Set<string>>();
   const storedPaths = new Set<string>();
   for (const state of graph) {
+    // INV-29: a path only code nodes hold never stands for a file that is on disk.
+    if (state.revision_id === '' && admittedPaths.has(state.file)) continue;
     storedPaths.add(state.file);
     const dir = parentDir(state.file);
     let set = storedByDir.get(dir);
