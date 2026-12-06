@@ -100,9 +100,10 @@ export interface ResolvedConfig {
       readonly sourceRoots: Provenanced<'auto' | readonly string[]>;
       /**
        * The basedpyright checker (sprint 91a, controller decision 301): `'off'` (default) or `'auto'`,
-       * first in an index pass's chain when the server is found.
+       * first in an index pass's chain when the server is found; `'fill'` (BMO-161, decision 323),
+       * last in that chain, asked only for the sites the shipped links leave open.
        */
-      readonly basedpyright: Provenanced<'off' | 'auto'>;
+      readonly basedpyright: Provenanced<'off' | 'auto' | 'fill'>;
     };
   };
   readonly watch: {
@@ -144,8 +145,11 @@ export interface IndexConfig {
     readonly perSiteMs?: number;
     readonly python?: {
       readonly sourceRoots?: 'auto' | readonly string[];
-      /** Sprint 91a (decision 301): `'auto'` puts the checker first in index passes when found. */
-      readonly basedpyright?: 'off' | 'auto';
+      /**
+       * Sprint 91a (decision 301): `'auto'` puts the checker first in index passes when found;
+       * BMO-161 (decision 323): `'fill'` puts it last, after the shipped links.
+       */
+      readonly basedpyright?: 'off' | 'auto' | 'fill';
     };
   };
 }

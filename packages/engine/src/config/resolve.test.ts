@@ -454,6 +454,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['resolve.python.sourceRoots', ['src', 'packages/a/src']],
     ['resolve.python.basedpyright', 'off'],
     ['resolve.python.basedpyright', 'auto'],
+    // BMO-161 (decision 323): fill, a value of the same switch.
+    ['resolve.python.basedpyright', 'fill'],
     ['analyze.rules.hub.top', 0],
     ['analyze.rules.hub.minCount', 0],
     ['analyze.rules.size.maxParams', 1],

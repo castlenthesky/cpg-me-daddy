@@ -99,6 +99,7 @@
     "check:gates": "node tools/prove-gates.mjs",
     "ladder:oracle": "node tools/ladder-oracle.mjs",
     "harness:resolve": "tsc -b && bun test/harness/resolver/main.ts",
+    "harness:checker-latency": "tsc -b && bun test/harness/checker-latency/main.ts",
     "test:mutation": "node tools/build-native.mjs --if-missing && stryker run",
     "test:vscode-host": "bun run compile && vscode-test --config tools/vscode-host.config.mjs",
     "spike:vscode-host": "bun run compile && vscode-test --config tools/vscode-spikes.config.mjs && node tools/spike-report.mjs",
