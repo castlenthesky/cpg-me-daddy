@@ -1743,6 +1743,11 @@ function stringBody(part: SyntaxNode): { body: string; raw: boolean } {
   };
 }
 
+/**
+ * A `string` part CPython reads as a str or bytes constant: no `interpolation`, and no `f`/`F` nor
+ * `t`/`T` letter in its prefix (L5e, decision 324: a template string is a Template object, not a
+ * constant).
+ */
 function isStringLiteral(node: SyntaxNode): boolean {
   if (node.namedChildren.some((child) => child.type === 'interpolation')) return false;
   return !/[fF]/.test(stringPrefix(node));
@@ -2103,7 +2108,11 @@ function foldConstant(node: SyntaxNode | null, rules: FoldRules): Const | undefi
 
 const BOTH: Outcome = { canTrue: true, canFalse: true, evaluates: true };
 
-/** An `f`-prefixed string, or concatenation of strings, that the compiler's jump folds to true. */
+/**
+ * An `f`-prefixed string, or concatenation of strings, that the compiler's jump folds to true. None of
+ * its parts has a `t`/`T` prefix letter (L5e: a template string is never folded; CPython rejects a
+ * t-string concatenated with an f-string).
+ */
 function isFoldedFString(node: SyntaxNode): boolean {
   const parts =
     node.type === 'string'
@@ -2200,7 +2209,8 @@ function assertRaises(node: SyntaxNode): boolean {
 
 /**
  * A str literal by CPython's docstring rule (not `isLiteral`: a `b`/`B` prefix is a bytes constant,
- * which evaluates). Parentheses removed.
+ * which evaluates). Parentheses removed. A `t`/`T` part makes it no docstring (L5e: CPython 3.14
+ * compiles a first statement `t'doc'` as BUILD_TEMPLATE, POP_TOP, and `__doc__` stays None).
  */
 function isDocstring(node: SyntaxNode): boolean {
   const inner = unwrapParens(node);
@@ -2568,8 +2578,8 @@ function statementOf(node: SyntaxNode, type: StatementType, raises: boolean): St
  * empty `block` where the grammar recovered a missing body). Otherwise its named children in order,
  * without `comment` nodes and without the docstring: the first of them when it is an
  * `expression_statement` whose one named child is, parentheses removed, a str literal by CPython's
- * rule: a `string` whose prefix has no `b`/`B`/`f`/`F` letter, or a `concatenated_string` of only
- * such strings. That differs from `docstring_head` (any `string`, no parentheses) for an f-string or
+ * rule: a `string` whose prefix has no `b`/`B`/`f`/`F`/`t`/`T` letter, or a `concatenated_string` of
+ * only such strings (L5e: a template string evaluates). That differs from `docstring_head` (any `string`, no parentheses) for an f-string or
  * bytes first statement, which evaluates (an f-string may hold a call), so it stays a statement.
  */
 function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
@@ -2631,8 +2641,11 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  * raises, a LITERAL one too (controller decision 235.1): matching an exception against a value that
  * is no exception class raises TypeError, so every type test can raise.
  * LITERAL (CPython's `ast.Constant`, parentheses removed): `integer`, `float`, `true`, `false`, `none`,
- * `ellipsis`, a `string` with no `interpolation` and no `f`/`F` prefix letter, or a
- * `concatenated_string` of only those. A tuple of literals is not one.
+ * `ellipsis`, a `string` with no `interpolation` and no `f`/`F`/`t`/`T` prefix letter, or a
+ * `concatenated_string` of only those. A tuple of literals is not one. A template string (`t`/`T`,
+ * PEP 750, Python 3.14+) is a `string.templatelib.Template`, never a constant: it evaluates
+ * (BUILD_TEMPLATE) and is true by value, and CPython keeps both exits of a condition built from it
+ * (L5e, decision 324).
  * `truth` of an if's, elif's or while's condition: `outcomeTruth` of its `conditionOutcome` (L5d). A
  * constant's truth (`constantTruth`; a number's by `numberTruth`): an `integer` or `float` (an imaginary `j` one and
  * a Python 2 long `l` one too) is false when the number its text denotes is 0 (`0x0`, `0_0`, `0.0e5`,
