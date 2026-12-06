@@ -655,7 +655,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout).toEqual([
-      'x.py:1:5 info always-raises always raises: stub never returns normally',
+      'x.py:1:5 info always-raises always raises: every path through stub ends in a raise',
       'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1)',
     ]);
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');

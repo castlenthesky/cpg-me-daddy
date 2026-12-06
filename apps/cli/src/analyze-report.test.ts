@@ -135,7 +135,7 @@ describe('analyzeTextLines: the flow rules (L5a)', () => {
           'info',
           'a.py',
           [0, 4, 0, 8],
-          'always raises: f never returns normally',
+          'always raises: every path through f ends in a raise',
         ),
         finding(
           'unreachable-code',
@@ -149,7 +149,7 @@ describe('analyzeTextLines: the flow rules (L5a)', () => {
           'info',
           'b.py',
           [2, 4, 2, 5],
-          'always raises: h never returns normally',
+          'always raises: every path through h ends in a raise',
         ),
       ],
       skipped: {
@@ -160,9 +160,9 @@ describe('analyzeTextLines: the flow rules (L5a)', () => {
       },
     };
     expect(analyzeTextLines(result)).toEqual([
-      'a.py:1:5 info always-raises always raises: f never returns normally',
+      'a.py:1:5 info always-raises always raises: every path through f ends in a raise',
       'a.py:7:5 warning unreachable-code unreachable code in g: no path from its entry reaches this expression',
-      'b.py:3:5 info always-raises always raises: h never returns normally',
+      'b.py:3:5 info always-raises always raises: every path through h ends in a raise',
       'findings: 3 (size 0, unreachable-code 1, constant-condition 0, always-raises 2)',
       'skipped unreachable-code: CALLS y=4; CFG no-tier=2; IMPORTS x=1',
       'skipped always-raises: CFG no-tier=3',

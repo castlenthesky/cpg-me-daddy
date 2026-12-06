@@ -182,6 +182,24 @@ def near_continue_loop(xs):
         else:
             print(x)
     return xs
+
+
+def near_finally_after_endless():
+    try:
+        while True:
+            pass
+    finally:
+        print("cleanup")
+
+
+def after_return_same_row(a):
+    return a; b = 1; c = 2
+
+
+def near_with_two_items(path):
+    with suppress(OSError), open(path):
+        return True
+    return False
 `;
 
 const CONSTANT_PY = `from typing import TYPE_CHECKING
@@ -253,6 +271,15 @@ def near_while_true(n):
         n -= 1
     while 1:
         return n
+
+
+def near_if_in_unentered_finally(x):
+    try:
+        while True:
+            pass
+    finally:
+        if x:
+            print(x)
 
 
 def near_not_literals(n):
@@ -366,6 +393,21 @@ def near_bare_except():
         raise ValueError()
     except:
         pass
+
+
+def near_kb_handler(flag):
+    if flag:
+        raise ValueError(flag)
+    try:
+        while True:
+            pass
+    except KeyboardInterrupt:
+        return 0
+
+
+def near_assert_loop(c):
+    while True:
+        assert c
 `;
 
 /** One TypeScript METHOD: no statement tier until U11.5, so each flow rule counts it `no-tier`. */
@@ -416,7 +458,7 @@ const ifFalse = (file: string, at: string, method: string): string =>
 const whileFalse = (file: string, at: string, method: string): string =>
   `${file}:${at} warning constant condition in ${method}: this while is always false; its body never runs`;
 const raises = (file: string, at: string, method: string): string =>
-  `${file}:${at} info always raises: ${method} never returns normally`;
+  `${file}:${at} info always raises: every path through ${method} ends in a raise`;
 
 const U = 'flow/unreachable.py';
 const C = 'flow/constant.py';
@@ -462,13 +504,20 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
       unreachable(U, '69:4', 'expression', 'try_all_return'), // body and handler both return
       unreachable(U, '77:4', 'expression', 'try_finally_return'), // after try/finally that returns
       unreachable(U, '82:4', 'for', 'dead_loop_after_return'), // its body's back edge starts after it
+      // b = 1 and c = 2 share the return's row (dis cannot tell them apart by line: by hand); c follows
+      // b on the same row, so b alone is the head
+      unreachable(U, '170:14', 'assignment', 'after_return_same_row'),
     ]);
     // Near-misses, none above: code after while True with a break; after sys.exit(), os._exit() and a
     // NoReturn call (not provably raising); after a try whose handler returns but whose body falls
     // through; after `with suppress(...)` around a raise; a for-else whose body breaks; after a match
     // with no irrefutable case; the finally body; TYPE_CHECKING and __debug__ bodies; the CATCH of a
-    // try whose body is `x = 1` (dis keeps the handler, line 147: the excluded CATCH head); an if/else
-    // with a continue in a loop. raises.py has no dead statement.
+    // try whose body is `x = 1` (dis keeps the handler, line 147: a CATCH counts as reached); an if/else
+    // with a continue in a loop; the finally after an endless loop (line 165: no modelled way in, but
+    // KeyboardInterrupt runs it, and its body compiles); `return False` after `with suppress(OSError),
+    // open(path): return True` (line 176: dis has it, and a missing path returns False; the code after a
+    // reached WITH counts as reached). raises.py and constant.py's finally (line 76) have no other dead
+    // statement.
     expect(outcome.findings.every((f) => f.ruleId === 'unreachable-code')).toBe(true);
     expect(outcome.skipped).toStrictEqual(NO_TIER);
   });
@@ -500,7 +549,8 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
     // Near-misses, none above: the module-level `if False:` (no tier); `while True:` with a break and
     // `while 1:` with a return (constant.py 64 and 68), and every other while True / while 1 in the
     // fixtures; not 0, -1, 1 == 1, (), (1,), f"", __debug__, TYPE_CHECKING and a walrus (none is an
-    // ast.Constant).
+    // ast.Constant); `if x:` in a finally that no modelled path enters (line 77: the builder emits no
+    // way out of that finally, so the IF has only its true edge, but it is not reached).
     expect(outcome.findings.every((f) => f.ruleId === 'constant-condition')).toBe(true);
     expect(outcome.skipped).toStrictEqual(NO_TIER);
   });
@@ -522,7 +572,11 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
     // returns after __exit__ suppresses; the stored CFG's edge from the raise comes from within the
     // WITH); `assert False` alone (dis compiles it to a raise, but python -O strips it: by design no
     // finding); a body that only calls sys.exit(); try/raise with finally/return; a conditional raise;
-    // an endless `while True: pass` (never returns, never raises); a raise a bare except swallows.
+    // an endless `while True: pass` (never returns, never raises); a raise a bare except swallows;
+    // near_kb_handler (line 92): its handler, reached only by KeyboardInterrupt out of the endless loop,
+    // returns 0 (dis has a RETURN), so the CATCH counts as reached; near_assert_loop (line 102): the
+    // assert's exception edge is its only way to METHOD_RETURN, but python -O strips it (dis without -O
+    // does report a raise only: by design no finding).
     expect(outcome.findings.every((f) => f.ruleId === 'always-raises')).toBe(true);
     expect(outcome.skipped).toStrictEqual(NO_TIER);
   });
@@ -538,26 +592,39 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
       counts.get('unreachable-code'),
       counts.get('constant-condition'),
       counts.get('always-raises'),
-    ]).toStrictEqual([24, 20, 9]);
+    ]).toStrictEqual([25, 20, 9]);
   });
 
   it('a rule switched off is not run, and the config severity reaches the findings', () => {
     const config: AnalyzeConfig = {
       rules: {
         ...ANALYZE_DEFAULTS.rules,
-        'unreachable-code': { enabled: false, severity: 'warning' },
-        'constant-condition': { enabled: true, severity: 'error' },
+        'unreachable-code': { enabled: true, severity: 'error' },
+        'constant-condition': { enabled: false, severity: 'warning' },
         'always-raises': { enabled: true, severity: 'warning' },
       },
     };
     const result = analyze(payload, config);
-    expect(result.skipped['unreachable-code']).toBeUndefined();
-    expect(result.findings.some((f) => f.ruleId === 'unreachable-code')).toBe(false);
-    const constant = result.findings.filter((f) => f.ruleId === 'constant-condition');
+    expect(result.skipped['constant-condition']).toBeUndefined();
+    expect(result.findings.some((f) => f.ruleId === 'constant-condition')).toBe(false);
+    const dead = result.findings.filter((f) => f.ruleId === 'unreachable-code');
     const raising = result.findings.filter((f) => f.ruleId === 'always-raises');
-    expect([constant.length, raising.length]).toStrictEqual([20, 9]);
-    expect(constant.every((f) => f.severity === 'error')).toBe(true);
+    expect([dead.length, raising.length]).toStrictEqual([25, 9]);
+    expect(dead.every((f) => f.severity === 'error')).toBe(true);
     expect(raising.every((f) => f.severity === 'warning')).toBe(true);
+    const severe = analyze(payload, {
+      rules: {
+        ...ANALYZE_DEFAULTS.rules,
+        'unreachable-code': { enabled: true, severity: 'info' },
+        'constant-condition': { enabled: true, severity: 'error' },
+      },
+    }).findings;
+    const constant = severe.filter((f) => f.ruleId === 'constant-condition');
+    expect(constant.length).toBe(20);
+    expect(constant.every((f) => f.severity === 'error')).toBe(true);
+    expect(
+      severe.filter((f) => f.ruleId === 'unreachable-code').every((f) => f.severity === 'info'),
+    ).toBe(true);
   });
 });
 
@@ -731,17 +798,16 @@ const constantTier = (): Tier =>
     .cfg('w2', 'w2', 'true') // while always true: never a finding
     .cfg('w3', 'p', 'true')
     .cfg('w3', 'p', 'false') // unreachable, both: no finding
-    .cfg('i4', 'p', 'false') // unreachable, always false: still a finding
+    .cfg('i4', 'p', 'false') // unreached, always false: no finding (only reached ones count)
     .cfg('p', 'mr', 'next');
 
 describe('constant-condition on hand-built tiers', () => {
-  it("reads each IF and WHILE's true and false out edges, reached or not", () => {
+  it("reads each reached IF and WHILE's true and false out edges", () => {
     const outcome = constantConditions(constantTier().payload(), ANALYZE_DEFAULTS);
     expect(outcome.findings.map(at)).toStrictEqual([
       '2:4 constant condition in f: this if is always true [i1 m]',
       '4:4 constant condition in f: this if is always false; its body never runs [i2 m]',
       '8:4 constant condition in f: this while is always false; its body never runs [w1 m]',
-      '14:4 constant condition in f: this if is always false; its body never runs [i4 m]',
     ]);
     expect(outcome.skipped).toStrictEqual({});
   });
@@ -790,7 +856,7 @@ describe('always-raises on hand-built tiers', () => {
       .cfg('dead', 'mr', 'next');
     const outcome = alwaysRaises(t.payload(), ANALYZE_DEFAULTS);
     expect(outcome.findings.map(at)).toStrictEqual([
-      '3:4 always raises: f never returns normally [m catch t2]',
+      '3:4 always raises: every path through f ends in a raise [m catch t2]',
     ]);
     expect(outcome.findings[0]?.severity).toBe('info');
     expect(outcome.skipped).toStrictEqual({});
@@ -806,7 +872,7 @@ describe('always-raises on hand-built tiers', () => {
     );
     expect(
       alwaysRaises(withTier('4:4-4:20').payload(), ANALYZE_DEFAULTS).findings.map(at),
-    ).toStrictEqual(['1:4 always raises: f never returns normally [m t]']);
+    ).toStrictEqual(['1:4 always raises: every path through f ends in a raise [m t]']);
   });
 
   it('a next, an IF false or a FOR false into METHOD_RETURN is a normal exit', () => {
@@ -863,8 +929,254 @@ describe('always-raises on hand-built tiers', () => {
     t = raising(t, 'late', 30).method('early', undefined, 10);
     t = raising(t, 'early', 10);
     expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
-      '10:0 always raises: early never returns normally [early early.t]',
-      '30:4 always raises: late never returns normally [late late.t]',
+      '10:0 always raises: every path through early ends in a raise [early early.t]',
+      '30:4 always raises: every path through late ends in a raise [late late.t]',
+    ]);
+  });
+});
+
+// Round two (L5a RED reviews A and B): the shapes the first round left open.
+describe('round two: ordering, ids, the no-tier count and locations', () => {
+  it('"starts before" compares rows then columns as numbers, never payload order or text', () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'r', 'RETURN', undefined, '2:4-2:12')
+      .node('m', 'x', 'STATEMENT', 'expression', '10:4-10:9') // pushed first, starts later
+      .node('m', 'y', 'STATEMENT', 'expression', '9:4-9:9')
+      .node('m', 'q', 'STATEMENT', 'assignment', '12:12-12:17') // same row, later column
+      .node('m', 'p', 'STATEMENT', 'assignment', '12:8-12:11')
+      .cfg('m', 'r', 'next')
+      .cfg('r', 'mr', 'next')
+      .cfg('x', 'y', 'next')
+      .cfg('y', 'x', 'next')
+      .cfg('q', 'p', 'next')
+      .cfg('p', 'q', 'next');
+    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+      '9:4 unreachable code in f: no path from its entry reaches this expression [y m]',
+      '12:8 unreachable code in f: no path from its entry reaches this assignment [p m]',
+    ]);
+  });
+
+  it('always-raises sources: distinct, by start (numbers), then id in code-unit order', () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'a', 'CONTROL_STRUCTURE', 'THROW', '12:8-12:20')
+      .node('m', 'B', 'CONTROL_STRUCTURE', 'THROW', '12:8-12:20')
+      .node('m', 'zz', 'CONTROL_STRUCTURE', 'THROW', '9:8-9:20')
+      .node('m', 'k', 'CONTROL_STRUCTURE', 'CATCH', '10:4-11:20')
+      .cfg('m', 'a', 'next')
+      .cfg('m', 'B', 'next')
+      .cfg('m', 'zz', 'next')
+      .cfg('m', 'k', 'next')
+      .cfg('a', 'mr', 'exception')
+      .cfg('B', 'mr', 'exception')
+      .cfg('k', 'mr', 'false')
+      .cfg('k', 'mr', 'exception') // one source, two raising edges: listed once
+      .cfg('zz', 'mr', 'exception');
+    expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+      '1:4 always raises: every path through f ends in a raise [m zz k B a]',
+    ]);
+  });
+
+  it('a repeated METHOD id is one METHOD: one finding, one no-tier, in every rule', () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'i', 'CONTROL_STRUCTURE', 'IF', '2:4-3:12')
+      .node('m', 't', 'CONTROL_STRUCTURE', 'THROW', '3:8-3:20')
+      .node('m', 'dead', 'STATEMENT', 'pass', '4:4-4:8')
+      .cfg('m', 'i', 'next')
+      .cfg('i', 't', 'true')
+      .cfg('t', 'mr', 'exception')
+      .cfg('dead', 'mr', 'next')
+      .method('ts', 'g', 20)
+      .method('ts', 'g', 20);
+    const p = t.payload();
+    const tally = { CFG: { 'no-tier': 1 } };
+    const dead = unreachableCode(p, ANALYZE_DEFAULTS);
+    const constant = constantConditions(p, ANALYZE_DEFAULTS);
+    const raising = alwaysRaises(p, ANALYZE_DEFAULTS);
+    expect([dead.findings.length, constant.findings.length, raising.findings.length]).toStrictEqual(
+      [1, 1, 1],
+    );
+    expect([dead.skipped, constant.skipped, raising.skipped]).toStrictEqual([tally, tally, tally]);
+  });
+
+  it('a nameless METHOD is named by its id; a node with no location gives no finding', () => {
+    const t = new Tier()
+      .method('m')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'i', 'CONTROL_STRUCTURE', 'IF', '2:4-3:12')
+      .node('m', 'j', 'CONTROL_STRUCTURE', 'IF') // always true, but no range
+      .node('m', 'p', 'STATEMENT', 'pass', '3:8-3:12')
+      .cfg('m', 'i', 'next')
+      .cfg('i', 'j', 'true')
+      .cfg('j', 'p', 'true')
+      .cfg('p', 'mr', 'next');
+    expect(constantConditions(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+      '2:4 constant condition in m: this if is always true [i m]',
+    ]);
+    const nowhere: GraphPayload = {
+      seq: 1,
+      nodes: [
+        { id: 'm', type: 'METHOD', name: 'f', data: { file: 'm.py' } },
+        { id: 'mr', type: 'METHOD_RETURN', data: { file: 'm.py' } },
+        {
+          id: 't',
+          type: 'CONTROL_STRUCTURE',
+          data: { file: 'm.py', range: '2:4-2:20', control_structure_type: 'THROW' },
+        },
+      ],
+      edges: [
+        { source: 'm', target: 'mr', type: 'CONTAINS' },
+        { source: 'm', target: 't', type: 'CONTAINS' },
+        { source: 'm', target: 't', type: 'CFG', data: { kind: 'next' } },
+        { source: 't', target: 'mr', type: 'CFG', data: { kind: 'exception' } },
+      ],
+    };
+    expect(alwaysRaises(nowhere, ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+  });
+
+  it('<what> falls back to the label in lower case when the property is not a string', () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'r', 'RETURN', undefined, '2:4-2:12')
+      .node('m', 's', 'STATEMENT', undefined, '3:4-3:9')
+      .node('m', 'c', 'CONTROL_STRUCTURE', undefined, '5:4-6:9')
+      .cfg('m', 'r', 'next')
+      .cfg('r', 'mr', 'next')
+      .cfg('s', 'mr', 'next')
+      .cfg('c', 'mr', 'next');
+    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+      '3:4 unreachable code in f: no path from its entry reaches this statement [s m]',
+      '5:4 unreachable code in f: no path from its entry reaches this control_structure [c m]',
+    ]);
+  });
+});
+
+describe('round two: what an asynchronous exception or a WITH can reach', () => {
+  it('a FINALLY no edge enters counts as reached, and so does the code it leads', () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'try', 'CONTROL_STRUCTURE', 'TRY', '2:4-6:20')
+      .node('m', 'w', 'CONTROL_STRUCTURE', 'WHILE', '3:8-4:16')
+      .node('m', 'p', 'STATEMENT', 'pass', '4:12-4:16')
+      .node('m', 'fin', 'CONTROL_STRUCTURE', 'FINALLY', '5:4-6:20')
+      .node('m', 'e', 'STATEMENT', 'expression', '6:8-6:20')
+      .cfg('m', 'try', 'next')
+      .cfg('try', 'w', 'next')
+      .cfg('w', 'p', 'true')
+      .cfg('p', 'w', 'next')
+      .cfg('fin', 'e', 'next');
+    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+  });
+
+  it('an IF there, with only its true edge, is not reached: no constant-condition finding', () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'w', 'CONTROL_STRUCTURE', 'WHILE', '3:8-4:16')
+      .node('m', 'fin', 'CONTROL_STRUCTURE', 'FINALLY', '5:4-7:20')
+      .node('m', 'i', 'CONTROL_STRUCTURE', 'IF', '6:8-7:20')
+      .node('m', 'e', 'STATEMENT', 'expression', '7:12-7:20')
+      .cfg('m', 'w', 'next')
+      .cfg('w', 'w', 'true')
+      .cfg('fin', 'i', 'next')
+      .cfg('i', 'e', 'true');
+    expect(constantConditions(t.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+  });
+
+  it('a normal exit behind a CATCH that no edge enters keeps always-raises quiet', () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'i', 'CONTROL_STRUCTURE', 'IF', '2:4-3:24')
+      .node('m', 't', 'CONTROL_STRUCTURE', 'THROW', '3:8-3:24')
+      .node('m', 'w', 'CONTROL_STRUCTURE', 'WHILE', '5:8-6:16')
+      .node('m', 'k', 'CONTROL_STRUCTURE', 'CATCH', '7:4-8:16')
+      .node('m', 'r', 'RETURN', undefined, '8:8-8:16')
+      .cfg('m', 'i', 'next')
+      .cfg('i', 't', 'true')
+      .cfg('i', 'w', 'false')
+      .cfg('w', 'w', 'true')
+      .cfg('t', 'mr', 'exception')
+      .cfg('k', 'r', 'true')
+      .cfg('r', 'mr', 'next');
+    expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+  });
+
+  it("the code after a reached WITH counts as reached (an item's __exit__ may suppress)", () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'w', 'CONTROL_STRUCTURE', 'WITH', '2:4-3:19')
+      .node('m', 'r1', 'RETURN', undefined, '3:8-3:19')
+      .node('m', 'r2', 'RETURN', undefined, '4:4-4:16')
+      .node('m', 'r3', 'RETURN', undefined, '5:4-5:16')
+      .cfg('m', 'w', 'next')
+      .cfg('w', 'r1', 'next')
+      .cfg('r1', 'mr', 'next')
+      .cfg('r2', 'mr', 'next')
+      .cfg('r3', 'mr', 'next');
+    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+    // an unreached WITH seeds nothing: the dead WITH is the head
+    const dead = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'r0', 'RETURN', undefined, '2:4-2:12')
+      .node('m', 'w', 'CONTROL_STRUCTURE', 'WITH', '3:4-4:19')
+      .node('m', 'r1', 'RETURN', undefined, '4:8-4:19')
+      .node('m', 'r2', 'RETURN', undefined, '5:4-5:16')
+      .cfg('m', 'r0', 'next')
+      .cfg('r0', 'mr', 'next')
+      .cfg('w', 'r1', 'next')
+      .cfg('r1', 'mr', 'next')
+      .cfg('r2', 'mr', 'next');
+    expect(unreachableCode(dead.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+      '3:4 unreachable code in f: no path from its entry reaches this with [w m]',
+      '5:4 unreachable code in f: no path from its entry reaches this return [r2 m]',
+    ]);
+  });
+
+  it('an assert edge is never raising', () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'w', 'CONTROL_STRUCTURE', 'WHILE', '2:4-3:16')
+      .node('m', 'a', 'STATEMENT', 'assert', '3:8-3:16')
+      .cfg('m', 'w', 'next')
+      .cfg('w', 'a', 'true')
+      .cfg('a', 'w', 'next')
+      .cfg('a', 'mr', 'exception');
+    expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+  });
+
+  it("WITH containment: the same METHOD's WITH only, start and end both inside", () => {
+    const t = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 't', 'CONTROL_STRUCTURE', 'THROW', '4:8-4:20')
+      .cfg('m', 't', 'next')
+      .cfg('t', 'mr', 'exception')
+      .method('n', 'g', 1) // another METHOD whose WITH's range covers m's THROW
+      .node('n', 'nmr', 'METHOD_RETURN')
+      .node('n', 'nw', 'CONTROL_STRUCTURE', 'WITH', '3:4-6:0')
+      .cfg('n', 'nw', 'next')
+      .cfg('nw', 'nmr', 'next')
+      .method('o', 'h', 20)
+      .node('o', 'omr', 'METHOD_RETURN')
+      .node('o', 'ow', 'CONTROL_STRUCTURE', 'WITH', '22:4-24:20')
+      .node('o', 'ot', 'CONTROL_STRUCTURE', 'THROW', '21:4-23:10') // starts before the WITH
+      .cfg('o', 'ot', 'next')
+      .cfg('ot', 'omr', 'exception');
+    expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+      '1:4 always raises: every path through f ends in a raise [m t]',
+      '20:4 always raises: every path through h ends in a raise [o ot]',
     ]);
   });
 });

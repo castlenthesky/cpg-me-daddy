@@ -768,7 +768,7 @@ const MIXED: readonly Finding[] = [
   {
     ruleId: 'always-raises',
     severity: 'info',
-    message: 'always raises: stub never returns normally',
+    message: 'always raises: every path through stub ends in a raise',
     file: wp('0.py'),
     range: { startRow: 0, startColumn: 4, endRow: 0, endColumn: 8 },
     nodeIds: ['file:0.py:METHOD:stub', 'file:0.py:CONTROL_STRUCTURE:stub:0'],
