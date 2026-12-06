@@ -1804,14 +1804,126 @@ function literalTruth(node: SyntaxNode): boolean | undefined {
   }
 }
 
+/**
+ * CPython's constant-folding limits (Python/ast_opt.c), one row per release. L5d (decisions 306, 311)
+ * reads only `CPYTHON_312`; the per-version table of BMO-160 adds rows, nothing else is version-keyed.
+ * - `maxIntBits`: MAX_INT_SIZE, 128 (bits, for `*`, `**` and `<<` on ints);
+ * - `maxStrSize`: MAX_STR_SIZE, 4096 (characters or bytes, for repeating a str or bytes);
+ * - `jumpFoldsFString`: the compiler folds the jump of an f-string with no interpolation and
+ *   non-empty text (it compiles to one `LOAD_CONST`).
+ */
+export interface FoldRules {
+  readonly release: string;
+  readonly maxIntBits: number;
+  readonly maxStrSize: number;
+  readonly jumpFoldsFString: boolean;
+}
+
+export const CPYTHON_312: FoldRules = {
+  release: '3.12',
+  maxIntBits: 128,
+  maxStrSize: 4096,
+  jumpFoldsFString: true,
+};
+
+/**
+ * What a condition's jump can do (L5d, decisions 306 and 311): `canTrue` / `canFalse`, the exits the
+ * compiler keeps, and `evaluates`, the condition runs an instruction of its own (so it can raise).
+ * An exit is lost only when CPython 3.12 loses it at optimize 0 AND at optimize 1 (`python -O`): the
+ * graph cannot know `-O`, and keeping an exit only over-approximates (decision 311, D1).
+ *
+ * STAGE A, `foldConstant` (Python/ast_opt.c): the constant a subtree folds to, or `undefined` when
+ * CPython does not fold it or L5d does not reproduce the fold exactly ("when unsure, do not fold": an
+ * `undefined` leaf keeps both exits, which never calls live code dead). Parentheses are removed. Kinds:
+ * - an `integer` with no `j`/`J` is an int (`_` removed; `0x`, `0o`, `0b` in either case); with `j`/`J`
+ *   a complex, a `float` a float (with `j`/`J` a complex), each by its truth only (`literalTruth`);
+ *   `true`/`false` a bool, which is the int 1/0 in arithmetic; `none`; `ellipsis`;
+ * - a `string` or `concatenated_string` `isLiteral` accepts: a str, or a bytes when every part has a
+ *   `b`/`B` prefix (str and bytes mixed is `undefined`), empty by `stringIsEmpty` (every part empty).
+ *   Its length is known only when no part's text between the quotes holds a backslash (or the part is
+ *   raw, `r`/`R`): then it is the count of code points; otherwise only empty or not is known;
+ * - a `tuple` whose elements all fold (no `*` element): a tuple. `()` is the empty tuple;
+ * - `not_operator`: its argument folds: the bool `not truth`;
+ * - `unary_operator` on a folded argument: `-`, `+`, `~` on an int or bool give the int `-v`, `v`,
+ *   `-v - 1`; `-` and `+` on a float or complex keep its kind and truth; anything else `undefined`
+ *   (`~1.0`, `-"a"`, `-None`: CPython's fold raises, so it keeps the node);
+ * - `binary_operator`, both sides folded:
+ *   - int (or bool) with int (or bool), `a op b`: `+`, `-`, `&`, `|`, `^` always; `*` unless both are
+ *     non-zero and bits(a) + bits(b) > maxIntBits; `//` and `%` floored (Python: the remainder takes the
+ *     divisor's sign) unless b is 0; `**` when b >= 0, unless a is non-zero, b > 0 and bits(a) >
+ *     floor(maxIntBits / b); `<<` when b >= 0, unless both are non-zero and (b > maxIntBits or bits(a) >
+ *     maxIntBits - b); `>>` (floored) when b >= 0. bits(v) is the bit length of |v| (0 for 0). `/` and
+ *     `@` are `undefined` (a float result: a residual);
+ *   - str + str, bytes + bytes: their concatenation (empty when both are; the length known when both
+ *     are);
+ *   - an int (or bool) n and a str or bytes s, either order (`*`): s empty and |n| < 2**63 give the
+ *     empty value; s not empty with a known length L, 0 <= n and n * L <= maxStrSize give a value of
+ *     length n * L; anything else `undefined`;
+ *   - any other pair or operator `undefined` (floats, tuples, `%` on a str);
+ * - anything else `undefined`: a name (`__debug__` too: stage B), a subscript (a residual), a call, a
+ *   comparison, `and`/`or`, a conditional expression, a walrus, an f-string, a list, dict or set.
+ * Truth of a constant: an int non-zero, a bool itself, a float or complex its truth, a str or bytes not
+ * empty, a tuple not empty, `None` false, `...` true.
+ *
+ * STAGE B, `conditionOutcome` (compile.c `compiler_jump_if`, for if, elif, while, assert and a case
+ * guard), on a node with parentheses removed:
+ * - `not_operator`: its argument's outcome with `canTrue` and `canFalse` swapped;
+ * - `boolean_operator` `and`: L the left's outcome; when L cannot be true, L itself; else with R the
+ *   right's: canTrue R.canTrue, canFalse L.canFalse or R.canFalse, evaluates L's or R's. `or` the same
+ *   with true and false exchanged (tree-sitter nests a chain; the outcome is the same);
+ * - `conditional_expression` `b if t else o`: T the test's outcome; b's outcome counts when T can be
+ *   true, o's when T can be false; the exits are the union of those counted, evaluates T's or a counted
+ *   one's;
+ * - a node that folds (stage A): only its truth's exit, evaluates nothing;
+ * - the identifier `__debug__`: both exits, evaluates nothing (True at optimize 0, False at 1; D1);
+ * - with `jumpFoldsFString`: a `string`, or a `concatenated_string` of `string`s, with an `f`/`F` part, no
+ *   `interpolation`, no `b`/`B` part, and not empty by `stringIsEmpty` on some part: only the true exit,
+ *   evaluates nothing (`f''` is not folded);
+ * - anything else: both exits, evaluates.
+ * `__debug__` as a both-exit leaf can keep an exit both modes lose (`__debug__ and not __debug__`): a
+ * residual on the safe side.
+ */
+interface Outcome {
+  readonly canTrue: boolean;
+  readonly canFalse: boolean;
+  readonly evaluates: boolean;
+}
+
+function conditionOutcome(_condition: SyntaxNode, _rules: FoldRules): Outcome {
+  // SEAT (L5d RED): today's LITERAL rule; the implementation replaces it.
+  if (isLiteral(_condition)) {
+    const truth = literalTruth(_condition);
+    return { canTrue: truth !== false, canFalse: truth !== true, evaluates: false };
+  }
+  return { canTrue: true, canFalse: true, evaluates: true };
+}
+
+/** `truth` true when only the true exit is kept, false when only the false one, else `undefined`. */
+function outcomeTruth(outcome: Outcome): boolean | undefined {
+  if (outcome.canTrue && !outcome.canFalse) return true;
+  if (outcome.canFalse && !outcome.canTrue) return false;
+  return undefined;
+}
+
+/** An if's, elif's or while's facts: `truth` by `outcomeTruth`, `raises` when it evaluates. */
 function conditionFacts(condition: SyntaxNode | null): {
   raises: boolean;
   truth: boolean | undefined;
 } {
-  if (condition !== null && isLiteral(condition)) {
-    return { raises: false, truth: literalTruth(condition) };
-  }
-  return { raises: true, truth: undefined };
+  if (condition === null) return { raises: true, truth: undefined };
+  const outcome = conditionOutcome(condition, CPYTHON_312);
+  return { raises: outcome.evaluates, truth: outcomeTruth(outcome) };
+}
+
+/**
+ * An assert raises unless its test, at optimize 0, only ever ends true and evaluates nothing
+ * (`assert not False`, `assert (1,)`). `conditionOutcome` treats `__debug__` as both exits here too: a
+ * safe over-approximation. Its `next` edge always stays: at optimize 1 the assert is dropped (D1).
+ */
+function assertRaises(node: SyntaxNode): boolean {
+  // SEAT (L5d RED): always raises, as before.
+  void node;
+  return true;
 }
 
 /**
@@ -2016,12 +2128,19 @@ function readHandler(clause: SyntaxNode): Handler {
   };
 }
 
+/**
+ * A case (L5d, decision 311 D2): its guard is the `guard` field's `if_clause`, whose one named child
+ * (comments aside) is the guard's expression. `truth` is that expression's `outcomeTruth` (undefined with
+ * no guard). `irrefutable`: one irrefutable pattern and either no guard or a guard whose `truth` is true
+ * (`case _ if True:` ends the chain). The header always raises.
+ */
 function readCase(clause: SyntaxNode): Case {
   const guard = clause.childForFieldName('guard');
   const patterns = clause.namedChildren.filter((child) => child.type === 'case_pattern');
   return {
     header: makeHeader(clause, true, guard === null ? patterns : [...patterns, guard]),
     irrefutable: isIrrefutableCase(clause),
+    truth: undefined, // SEAT (L5d RED)
     body: statementsIn(clause.childForFieldName('consequence')),
   };
 }
@@ -2227,14 +2346,16 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  * value (the last `right`) is a LITERAL, a target in parentheses being its identifier (CPython: `(a)`
  * is a name target, a one-element `tuple_pattern` or `parenthesized_expression` with no trailing
  * comma; `(a,)` is a tuple); an `ann_assignment` to an identifier with no value or a LITERAL one;
- * a return with no value or a LITERAL; an if, elif or while whose condition is a LITERAL; an except
+ * a return with no value or a LITERAL; an if, elif or while whose condition evaluates nothing
+ * (`conditionOutcome`, L5d: `not 0`, `False and x`, `__debug__`); an assert as `assertRaises`; an except
  * with no value (a bare `except:`); break, continue, try, finally. An except with a value always
  * raises, a LITERAL one too (controller decision 235.1): matching an exception against a value that
  * is no exception class raises TypeError, so every type test can raise.
  * LITERAL (CPython's `ast.Constant`, parentheses removed): `integer`, `float`, `true`, `false`, `none`,
  * `ellipsis`, a `string` with no `interpolation` and no `f`/`F` prefix letter, or a
  * `concatenated_string` of only those. A tuple of literals is not one.
- * `truth` of a LITERAL condition (else `undefined`): an `integer` or `float` (an imaginary `j` one and
+ * `truth` of an if's, elif's or while's condition: `outcomeTruth` of its `conditionOutcome` (L5d). A
+ * LITERAL's truth (`literalTruth`), which a folded constant's leaves use: an `integer` or `float` (an imaginary `j` one and
  * a Python 2 long `l` one too) is false when the number its text denotes is 0 (`0x0`, `0_0`, `0.0e5`,
  * `0j`, `1e-400`), else true, and `undefined` when its text denotes no number; `true` and `ellipsis`
  * true; `false` and `none` false; a string true when its content holds anything but escaped newlines
@@ -2260,7 +2381,7 @@ function readStatement(node: SyntaxNode): StatementShape | undefined {
     case 'delete_statement':
       return statementOf(node, 'delete', true);
     case 'assert_statement':
-      return statementOf(node, 'assert', true);
+      return statementOf(node, 'assert', assertRaises(node));
     case 'global_statement':
       return statementOf(node, 'global', false);
     case 'nonlocal_statement':

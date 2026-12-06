@@ -119,7 +119,10 @@ function render(nodes: readonly SyntaxNode[], indent: string, out: string[]): vo
       case 'match':
         out.push(line(`${indent}match`, shape.header));
         for (const c of shape.cases) {
-          out.push(`${line(`${indent}case`, c.header)}${c.irrefutable ? ' irrefutable' : ''}`);
+          const truth = c.truth === undefined ? '' : ` truth=${String(c.truth)}`;
+          out.push(
+            `${line(`${indent}case`, c.header)}${c.irrefutable ? ' irrefutable' : ''}${truth}`,
+          );
           render(c.body, deeper, out);
         }
         break;
@@ -289,10 +292,10 @@ describe('statement(): a literal condition and its truth', () => {
     False      ¦ safe ¦ false
     ...        ¦ safe ¦ true
     f""        ¦ raises ¦ undefined
-    f"a"       ¦ raises ¦ undefined
-    -1         ¦ raises ¦ undefined
-    not 0      ¦ raises ¦ undefined
-    (1, 2)     ¦ raises ¦ undefined
+    f"a"       ¦ safe ¦ true
+    -1         ¦ safe ¦ true
+    not 0      ¦ safe ¦ true
+    (1, 2)     ¦ safe ¦ true
     x          ¦ raises ¦ undefined
   `);
 
@@ -919,5 +922,265 @@ describe('L5c round two: storeRaises with a line continuation', () => {
       }),
     );
     expect(raises).toEqual([true, false, true]);
+  });
+});
+
+/** `def f(): if <condition>: pass`, rendered. */
+function ifShapes(condition: string): Promise<string[]> {
+  return shapesOf(`def f():\n    if ${condition}: pass\n`);
+}
+
+/** The two lines `ifShapes` gives for a condition with these facts. */
+function ifExpected(condition: string, raises: string, truth: string): string[] {
+  return [
+    `if if_statement@1:4 ${raises} [] truth=${truth}`,
+    `  pass pass_statement@1:${String(9 + condition.length)} safe []`,
+  ];
+}
+
+// L5d (decisions 306 and 311, BMO-159): a condition loses an exit exactly when CPython 3.12 loses it at
+// optimize 0 AND at optimize 1. Every expected value is CPython's: the condition compiled alone as
+// `if (C): a() / else: b()` at both levels (co_lines: an exit is gone when its body line has no
+// instruction; raises: the condition left an instruction of its own). reports/L5d-checkpoint.md §2.
+describe('L5d: a condition is constant exactly when CPython 3.12 folds it', () => {
+  const FOLDED = rows(String.raw`
+    not True                ¦ safe ¦ false
+    not 0                   ¦ safe ¦ true
+    not not 0               ¦ safe ¦ false
+    -0                      ¦ safe ¦ false
+    +0                      ¦ safe ¦ false
+    -1                      ¦ safe ¦ true
+    ~-1                     ¦ safe ¦ false
+    ~0                      ¦ safe ¦ true
+    ~True                   ¦ safe ¦ true
+    -0.0                    ¦ safe ¦ false
+    not 0j                  ¦ safe ¦ true
+    -(1 - 1)                ¦ safe ¦ false
+    1 - 1                   ¦ safe ¦ false
+    1 + 1                   ¦ safe ¦ true
+    2 * 0                   ¦ safe ¦ false
+    0 ** 2                  ¦ safe ¦ false
+    2 ** 0                  ¦ safe ¦ true
+    2 ** 64                 ¦ safe ¦ true
+    1 << 0                  ¦ safe ¦ true
+    1 << 127                ¦ safe ¦ true
+    0 << 1000               ¦ safe ¦ false
+    (1 << 63) * (1 << 63)   ¦ safe ¦ true
+    6 // 3 - 2              ¦ safe ¦ false
+    -7 // 2 + 4             ¦ safe ¦ false
+    7 % 7                   ¦ safe ¦ false
+    -7 % 3 - 2              ¦ safe ¦ false
+    0 & 1                   ¦ safe ¦ false
+    1 | 0                   ¦ safe ¦ true
+    1 ^ 1                   ¦ safe ¦ false
+    (-1 >> 5) + 1           ¦ safe ¦ false
+    True + True             ¦ safe ¦ true
+    True - True             ¦ safe ¦ false
+    '' * 5                  ¦ safe ¦ false
+    'a' * 0                 ¦ safe ¦ false
+    'a' * 3                 ¦ safe ¦ true
+    3 * 'a'                 ¦ safe ¦ true
+    True * 'a'              ¦ safe ¦ true
+    'a' * 4096              ¦ safe ¦ true
+    'ab' * 2048             ¦ safe ¦ true
+    b'' + b''               ¦ safe ¦ false
+    'a' + ''                ¦ safe ¦ true
+    '' 'a' * 0              ¦ safe ¦ false
+    ()                      ¦ safe ¦ false
+    (0,)                    ¦ safe ¦ true
+    (1, (2, 3))             ¦ safe ¦ true
+    False and x             ¦ safe ¦ false
+    x and False             ¦ raises ¦ false
+    True or x               ¦ safe ¦ true
+    x or True               ¦ raises ¦ true
+    not (x and False)       ¦ raises ¦ true
+    not (False and x)       ¦ safe ¦ true
+    x and ()                ¦ raises ¦ false
+    0 and 0                 ¦ safe ¦ false
+    1 or 0                  ¦ safe ¦ true
+    x and 0 or 0            ¦ raises ¦ false
+    (False and x) or False  ¦ safe ¦ false
+    0 if x else 0           ¦ raises ¦ false
+    1 if x else 2           ¦ raises ¦ true
+    0 if True else x        ¦ safe ¦ false
+    x if False else 0       ¦ safe ¦ false
+    f'a'                    ¦ safe ¦ true
+    f'a' ''                 ¦ safe ¦ true
+    F'{{'                   ¦ safe ¦ true
+    '' f'a'                 ¦ safe ¦ true
+    __debug__ and False     ¦ safe ¦ false
+    __debug__ or True       ¦ safe ¦ true
+  `);
+
+  // CPython keeps both exits (at one optimize level at least): refused folds, names, comparisons.
+  const KEPT = rows(String.raw`
+    2 ** 65                 ¦ raises ¦ undefined
+    1 << 128                ¦ raises ¦ undefined
+    (1 << 64) * (1 << 64)   ¦ raises ¦ undefined
+    0 * (1 << 200)          ¦ raises ¦ undefined
+    1 // 0                  ¦ raises ¦ undefined
+    1 % 0                   ¦ raises ¦ undefined
+    1 << -1                 ¦ raises ¦ undefined
+    1 >> -1                 ¦ raises ¦ undefined
+    'a' * -1                ¦ raises ¦ undefined
+    'a' * 4097              ¦ raises ¦ undefined
+    'ab' * 2049             ¦ raises ¦ undefined
+    '' * (1 << 70)          ¦ raises ¦ undefined
+    'a' + b''               ¦ raises ¦ undefined
+    (x,)                    ¦ raises ¦ undefined
+    (*(),)                  ¦ raises ¦ undefined
+    True and x              ¦ raises ¦ undefined
+    x or False              ¦ raises ¦ undefined
+    () or x                 ¦ raises ¦ undefined
+    x or (y and False)      ¦ raises ¦ undefined
+    x if 0 else y           ¦ raises ¦ undefined
+    True if x else False    ¦ raises ¦ undefined
+    f''                     ¦ raises ¦ undefined
+    f'{x}'                  ¦ raises ¦ undefined
+    f'' ''                  ¦ raises ¦ undefined
+    __debug__               ¦ safe ¦ undefined
+    not __debug__           ¦ safe ¦ undefined
+    x and __debug__         ¦ raises ¦ undefined
+    TYPE_CHECKING           ¦ raises ¦ undefined
+    1 < 2                   ¦ raises ¦ undefined
+    1 == 1                  ¦ raises ¦ undefined
+    1 in ()                 ¦ raises ¦ undefined
+    x is None               ¦ raises ¦ undefined
+    (x := 0)                ¦ raises ¦ undefined
+    lambda: 0               ¦ raises ¦ undefined
+    []                      ¦ raises ¦ undefined
+    {}                      ¦ raises ¦ undefined
+    'ab'[2:]                ¦ raises ¦ undefined
+  `);
+
+  // Residuals on the safe side ("when unsure, do not fold"): CPython folds these (both levels, verdict
+  // in the comment), but the contract keeps both exits and the raise: a float result, a subscript, tuple
+  // arithmetic, a repeated str whose length needs escape decoding, and __debug__ read as both exits.
+  const RESIDUAL = rows(String.raw`
+    2 ** -1                     ¦ raises ¦ undefined
+    0 / 1                       ¦ raises ¦ undefined
+    0.0 * 5                     ¦ raises ¦ undefined
+    (0,)[0]                     ¦ raises ¦ undefined
+    'ab'[0]                     ¦ raises ¦ undefined
+    '\n' * 3                    ¦ raises ¦ undefined
+    () + ()                     ¦ raises ¦ undefined
+    __debug__ and not __debug__ ¦ safe ¦ undefined
+  `);
+  // CPython: 2 ** -1 T, 0 / 1 F, 0.0 * 5 F, (0,)[0] F, 'ab'[0] T, '\n' * 3 T, () + () F, the last F.
+
+  it.each(FOLDED)('folded: if %s', async (c = '', r = '', t = '') => {
+    expect(await ifShapes(c)).toEqual(ifExpected(c, r, t));
+  });
+  it.each(KEPT)('kept: if %s', async (c = '', r = '', t = '') => {
+    expect(await ifShapes(c)).toEqual(ifExpected(c, r, t));
+  });
+  it.each(RESIDUAL)('residual: if %s', async (c = '', r = '', t = '') => {
+    expect(await ifShapes(c)).toEqual(ifExpected(c, r, t));
+  });
+
+  it('elif and while read the same outcome', async () => {
+    const source = String.raw`def f():
+    if x:
+        pass
+    elif not 1:
+        pass
+    elif x or (1, 2):
+        pass
+    while not False:
+        pass
+    while 1 - 1:
+        pass
+    while x or True:
+        pass
+    while __debug__:
+        pass
+`;
+    expect(await shapesOf(source)).toEqual(
+      expected(`
+        |if if_statement@1:4 raises [] truth=undefined
+        |  pass pass_statement@2:8 safe []
+        |if elif_clause@3:4 safe [] truth=false
+        |  pass pass_statement@4:8 safe []
+        |if elif_clause@5:4 raises [] truth=true
+        |  pass pass_statement@6:8 safe []
+        |while while_statement@7:4 safe [] truth=true
+        |  pass pass_statement@8:8 safe []
+        |while while_statement@9:4 safe [] truth=false
+        |  pass pass_statement@10:8 safe []
+        |while while_statement@11:4 raises [] truth=true
+        |  pass pass_statement@12:8 safe []
+        |while while_statement@13:4 safe [] truth=undefined
+        |  pass pass_statement@14:8 safe []
+      `),
+    );
+  });
+
+  // D1: an assert keeps its next edge always (dropped at optimize 1); it is safe only when its test at
+  // optimize 0 only ever ends true and evaluates nothing. dis -O0: no LOAD_ASSERTION_ERROR for the safe
+  // ones. __debug__ is read as both exits: a safe over-approximation (CPython -O0 never raises there).
+  const ASSERTS = rows(String.raw`
+    not False     ¦ safe
+    (1,)          ¦ safe
+    True or x     ¦ safe
+    f'a'          ¦ safe
+    -1            ¦ safe
+    ()            ¦ raises
+    False         ¦ raises
+    1 - 1         ¦ raises
+    x             ¦ raises
+    x or True     ¦ raises
+    __debug__     ¦ raises
+    2 ** 65       ¦ raises
+  `);
+
+  it.each(ASSERTS)('assert %s', async (test, raises) => {
+    expect(await shapesOf(`def f():\n    assert ${test ?? ''}\n`)).toEqual([
+      `assert assert_statement@1:4 ${raises ?? ''} []`,
+    ]);
+  });
+
+  // D2: a case guard goes through the same compiler_jump_if. dis -O0 and -O1: `case _ if True:` makes a
+  // later case not compiled; `case _ if 0:` and `case 1 if not 1:` have no body instruction.
+  it('case guards: truth from the guard; a true guard on an irrefutable pattern is irrefutable', async () => {
+    const source = String.raw`def f(v):
+    match v:
+        case 1 if not 1:
+            pass
+        case 2 if 0 if v else ():
+            pass
+        case x if x and 0:
+            pass
+        case 3 if (1,):
+            pass
+        case _ if __debug__:
+            pass
+        case _ if v:
+            pass
+        case _ if v or True:
+            pass
+        case _ if True:
+            pass
+`;
+    expect(await shapesOf(source)).toEqual(
+      expected(`
+        |match match_statement@1:4 raises []
+        |case case_clause@2:8 raises [] truth=false
+        |  pass pass_statement@3:12 safe []
+        |case case_clause@4:8 raises [] truth=false
+        |  pass pass_statement@5:12 safe []
+        |case case_clause@6:8 raises [] truth=false
+        |  pass pass_statement@7:12 safe []
+        |case case_clause@8:8 raises [] truth=true
+        |  pass pass_statement@9:12 safe []
+        |case case_clause@10:8 raises []
+        |  pass pass_statement@11:12 safe []
+        |case case_clause@12:8 raises []
+        |  pass pass_statement@13:12 safe []
+        |case case_clause@14:8 raises [] irrefutable truth=true
+        |  pass pass_statement@15:12 safe []
+        |case case_clause@16:8 raises [] irrefutable truth=true
+        |  pass pass_statement@17:12 safe []
+      `),
+    );
   });
 });

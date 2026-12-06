@@ -1657,3 +1657,151 @@ describe('buildMethodCfg: a with of several items (L5b gap 2)', () => {
     });
   });
 });
+
+// L5d (decisions 306 and 311, BMO-159): an exit is gone exactly when CPython 3.12 loses it at optimize 0
+// AND at optimize 1. Each expected edge follows the CASE/IF/WHILE/assert rules of the contract; each
+// unreachable node has no instruction in dis at either level (reports/L5d-checkpoint.md §2).
+describe('buildMethodCfg: conditions CPython folds (L5d)', () => {
+  it('while not False is an endless loop: its back jump enters the first CATCH', async () => {
+    // As L5b's while True (same dis); after it nothing but the handler and the finally.
+    const source = `def f():
+    try:
+        while not False:
+            pass
+    except E:
+        handle()
+    finally:
+        cleanup()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> WHILE@2:8
+        WHILE@2:8 -true-> pass@3:12
+        pass@3:12 -next-> WHILE@2:8
+        WHILE@2:8 -exception-> CATCH@4:4
+        CATCH@4:4 -exception-> FINALLY@6:4
+        CATCH@4:4 -true-> expression@5:8
+        CATCH@4:4 -false-> FINALLY@6:4
+        expression@5:8 -exception-> FINALLY@6:4
+        expression@5:8 -next-> FINALLY@6:4
+        FINALLY@6:4 -next-> expression@7:8
+        expression@7:8 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it('v and False raises and only ends false; False and v neither; __debug__ keeps both, safe', async () => {
+    // dis -O0: lines 4 and 6 have no instruction; -O1: lines 4, 6 and 8. Line 8 runs at -O0.
+    const source = `def f(v):
+    try:
+        if v and False:
+            a()
+        if False and v:
+            b()
+        if __debug__:
+            c()
+    except E:
+        pass
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> IF@2:8
+        IF@2:8 -exception-> CATCH@8:4
+        IF@2:8 -false-> IF@4:8
+        expression@3:12 -exception-> CATCH@8:4
+        expression@3:12 -next-> IF@4:8
+        IF@4:8 -false-> IF@6:8
+        expression@5:12 -exception-> CATCH@8:4
+        expression@5:12 -next-> IF@6:8
+        IF@6:8 -true-> expression@7:12
+        IF@6:8 -false-> EXIT
+        expression@7:12 -exception-> CATCH@8:4
+        expression@7:12 -next-> EXIT
+        CATCH@8:4 -true-> pass@9:8
+        CATCH@8:4 -false-> EXIT
+        pass@9:8 -next-> EXIT
+      `),
+      unreachable: ['expression@3:12', 'expression@5:12'],
+    });
+  });
+
+  it('assert not False does not raise; assert () raises and still goes on (D1: -O drops it)', async () => {
+    // dis -O0: line 3 has no instruction; line 4 is LOAD_ASSERTION_ERROR, RAISE_VARARGS. -O1: neither.
+    const source = `def f():
+    try:
+        assert not False
+        assert ()
+    except E:
+        pass
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> TRY@1:4
+        TRY@1:4 -next-> assert@2:8
+        assert@2:8 -next-> assert@3:8
+        assert@3:8 -exception-> CATCH@4:4
+        assert@3:8 -next-> EXIT
+        CATCH@4:4 -true-> pass@5:8
+        CATCH@4:4 -false-> EXIT
+        pass@5:8 -next-> EXIT
+      `),
+      unreachable: [],
+    });
+  });
+
+  it('case guards: false skips the body; true on an irrefutable pattern ends the chain', async () => {
+    // dis -O0 and -O1: lines 4, 9 and 10 have no instruction.
+    const source = `def f(v):
+    match v:
+        case _ if 0:
+            a()
+        case 1 if v or True:
+            b()
+        case _ if True:
+            c()
+        case 2:
+            d()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> MATCH@1:4
+        MATCH@1:4 -next-> CASE@2:8
+        CASE@2:8 -false-> CASE@4:8
+        expression@3:12 -next-> EXIT
+        CASE@4:8 -true-> expression@5:12
+        CASE@4:8 -false-> CASE@6:8
+        expression@5:12 -next-> EXIT
+        CASE@6:8 -true-> expression@7:12
+        expression@7:12 -next-> EXIT
+        CASE@8:8 -true-> expression@9:12
+        CASE@8:8 -false-> EXIT
+        expression@9:12 -next-> EXIT
+      `),
+      unreachable: ['expression@3:12', 'CASE@8:8', 'expression@9:12'],
+    });
+  });
+
+  it('while 1 - 1: the body is dead, the else runs', async () => {
+    // dis -O0 and -O1: line 3 has no instruction.
+    const source = `def f():
+    while 1 - 1:
+        a()
+    else:
+        b()
+    c()
+`;
+    expect(await flow(source)).toEqual({
+      edges: sorted(`
+        METHOD -next-> WHILE@1:4
+        WHILE@1:4 -false-> expression@4:8
+        expression@2:8 -next-> WHILE@1:4
+        expression@4:8 -next-> expression@5:4
+        expression@5:4 -next-> EXIT
+      `),
+      unreachable: ['expression@2:8'],
+    });
+  });
+});
