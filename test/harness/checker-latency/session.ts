@@ -83,15 +83,14 @@ export function sessionChecker(
       if (text !== null) {
         const before = sent.get(file);
         if (before !== undefined && before !== text) await inner.fileChanged(file, text);
-        sent.delete(file);
         sent.set(file, text);
       }
       return inner.resolve(file, refs, ctx);
     },
     async fileChanged(file, text) {
       await inner.fileChanged(file, text);
-      sent.delete(file);
-      if (text !== null) sent.set(file, text);
+      if (text === null) sent.delete(file);
+      else sent.set(file, text);
     },
   };
   return {
