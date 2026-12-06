@@ -362,8 +362,24 @@ export function identityInvariants(graph: IdentityGraph, asOfSeq: number): Check
  * `throughSeq`, the seq of the last code-tier write (replace-file or delete-file) of the index or
  * watch batch that ran it (when that run wrote none: the previous record's, else -1).
  */
+/**
+ * The basedpyright checker as the engine's last index pass found it (sprint 91a, controller decision
+ * 301): `unavailable` with why; `on` with `withoutChecker`, the Python files a watch's per-save pass
+ * (the shipped chain) resolved since that index pass, so they hold python-path's answers.
+ */
+export type CheckerRecord =
+  | { readonly state: 'off' }
+  | { readonly state: 'unavailable'; readonly reason: string }
+  | { readonly state: 'on'; readonly withoutChecker: readonly string[] };
+
 export type ResolveRecord =
-  | { readonly kind: 'resolved'; readonly summary: ResolveSummary; readonly throughSeq: number }
+  | {
+      readonly kind: 'resolved';
+      readonly summary: ResolveSummary;
+      readonly throughSeq: number;
+      /** Absent: the switch is off. SEAT (sprint 91a): accepted and not yet reported. */
+      readonly checker?: CheckerRecord;
+    }
   | { readonly kind: 'failed'; readonly message: string; readonly throughSeq: number };
 
 /**

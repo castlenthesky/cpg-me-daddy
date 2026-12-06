@@ -27,6 +27,7 @@ import {
   type ProcessHost,
   type Resolver,
 } from '@cpg/resolve';
+import type { CheckerLinkOptions, CheckerLocation } from './checker';
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
 import {
   openCpgStore,
@@ -159,8 +160,23 @@ export interface EngineDeps {
    * new TsPathResolver(options), new NullResolver()]` (C-RESOLVE default_chains v1_python_cli).
    */
   readonly createResolvers?: (options: ResolverOptions) => readonly Resolver[];
-  /** SEAT: accepted and unused until the LSP driver (U8). */
+  /**
+   * The host the basedpyright checker is spawned through (sprint 91a, decision 301). Default:
+   * `nodeProcessHost()`. SEAT: accepted and unused until 91a's implementation.
+   */
   readonly processHost?: ProcessHost;
+  /**
+   * Where the checker's server is, asked once per index pass while resolve.python.basedpyright is
+   * auto. The engine reads no environment: the composition root passes decision 141 over its own
+   * (`locateBasedpyright` over its environment, `isFileSync`). Default: unavailable, `this host does
+   * not look for basedpyright-langserver`. SEAT: accepted and unused until 91a's implementation.
+   */
+  readonly locateChecker?: () => CheckerLocation;
+  /**
+   * Builds the checker link for one index pass. Default: `createBasedpyright` (BasedpyrightResolver
+   * on `[command, '--stdio']`). SEAT: accepted and unused until 91a's implementation.
+   */
+  readonly createChecker?: (options: CheckerLinkOptions) => Resolver;
   /**
    * The backend `watch` subscribes with. Default: @parcel/watcher (`createParcelWatchBackend`), on
    * `now`, with node's `realpath` so macOS real paths map back onto the root.

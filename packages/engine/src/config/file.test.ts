@@ -214,6 +214,26 @@ describe('parseConfigFile', () => {
     });
   });
 
+  // Sprint 91a (controller decision 301): the file key is resolve.python.basedpyright.
+  it.each([['off'], ['auto']])('resolve.python.basedpyright %s maps to the same key', (value) => {
+    const doc = parseConfigFile(
+      `version: 1\nresolve: { python: { basedpyright: ${value} } }\n`,
+      SRC,
+    );
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    expect(layer.values['resolve.python.basedpyright']).toBe(value);
+    const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
+    expect(r.resolve.python.basedpyright).toEqual({ value, layer: 'file', source: SRC });
+  });
+
+  it('resolve.python.basedpyright is off when the file does not set it', () => {
+    const doc = parseConfigFile('version: 1\nresolve: { python: { source_roots: auto } }\n', SRC);
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    expect(layer.values['resolve.python.basedpyright']).toBeUndefined();
+    const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
+    expect(r.resolve.python.basedpyright.value).toBe('off');
+  });
+
   // Two rows, so no two leaves of one kind (the four switches, the four severities, the five
   // thresholds) hold the same value in both: a key read from the wrong rule fails one of them.
   it.each([
@@ -410,6 +430,12 @@ describe('parseConfigFile', () => {
       'resolve.python.source_roots.0',
     ],
     ['a zero per_file_ms', 'version: 1\nresolve: { per_file_ms: 0 }\n', 'resolve.per_file_ms'],
+    // Sprint 91a (decision 301): off or auto only.
+    [
+      'a basedpyright switch that is neither off nor auto',
+      'version: 1\nresolve: { python: { basedpyright: on } }\n',
+      'resolve.python.basedpyright',
+    ],
     [
       'a fractional per_site_ms',
       'version: 1\nresolve: { per_site_ms: 1.5 }\n',

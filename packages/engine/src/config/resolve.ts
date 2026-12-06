@@ -221,6 +221,8 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
       perSiteMs: pick('resolve.perSiteMs', KEY_SCHEMAS['resolve.perSiteMs']),
       python: {
         sourceRoots: pick('resolve.python.sourceRoots', KEY_SCHEMAS['resolve.python.sourceRoots']),
+        // SEAT (sprint 91a): the key is not read from any layer yet.
+        basedpyright: { value: 'off', layer: 'default', source: 'built-in' },
       },
     },
     watch: {
@@ -307,6 +309,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
           resolved.resolve.python.sourceRoots.value === 'auto'
             ? 'auto'
             : [...resolved.resolve.python.sourceRoots.value],
+        basedpyright: resolved.resolve.python.basedpyright.value,
       },
     },
     watch: {

@@ -508,7 +508,7 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
         'base 4 sites, unresolved 25.0% (resolved 3, unresolved 1)',
         'edges CALLS 2, IMPORTS 3, INHERITS_FROM 3',
         'droppedNoSymbol 2',
-        'degradedBatches 0',
+        'degradedBatches 0, timedOutSites 0',
         'backend ready, restarts 0',
       ].join('; '),
     );
@@ -596,7 +596,7 @@ describe('verify after index: identity-invariants and resolution-health are live
       expected: 0,
       localisedTo: [],
       detail:
-        'call 1 sites, unresolved 0.0% (resolved 1); import 1 sites, unresolved 0.0% (resolved 1); edges CALLS 1, IMPORTS 1, INHERITS_FROM 0; droppedNoSymbol 0; degradedBatches 0; backend ready, restarts 0',
+        'call 1 sites, unresolved 0.0% (resolved 1); import 1 sites, unresolved 0.0% (resolved 1); edges CALLS 1, IMPORTS 1, INHERITS_FROM 0; droppedNoSymbol 0; degradedBatches 0, timedOutSites 0; backend ready, restarts 0',
       asOfSeq: -1,
     });
   });
@@ -634,7 +634,7 @@ describe('verify after index: identity-invariants and resolution-health are live
     expect(health).toMatchObject({
       state: 'pass',
       detail:
-        'no ref sites; edges CALLS 0, IMPORTS 0, INHERITS_FROM 0; droppedNoSymbol 0; degradedBatches 0; backend ready, restarts 0',
+        'no ref sites; edges CALLS 0, IMPORTS 0, INHERITS_FROM 0; droppedNoSymbol 0; degradedBatches 0, timedOutSites 0; backend ready, restarts 0',
     });
   });
 
@@ -772,7 +772,9 @@ describe('the chain links come from EngineDeps.createResolvers', () => {
     const { health } = await checks(built, root);
     expect(health).toMatchObject({ state: 'fail', observed: 1, localisedTo: ['main.py'] });
     // Review r2-14: the backend is status()'s state (ready), not the batch's diagnostics.
-    expect(health.detail).toMatch(/; degradedBatches 1; backend ready, restarts 2$/);
+    expect(health.detail).toMatch(
+      /; degradedBatches 1, timedOutSites 0; backend ready, restarts 2$/,
+    );
     // Review r2-9: the chain is opened on the workspace root.
     expect(opened).toEqual([root]);
   });
@@ -943,7 +945,7 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
     expect(afterDelete.health).toMatchObject({
       state: 'pass',
       detail:
-        'import 1 sites, unresolved 100.0% (unresolved 1); edges CALLS 0, IMPORTS 0, INHERITS_FROM 0; droppedNoSymbol 0; degradedBatches 0; backend ready, restarts 0',
+        'import 1 sites, unresolved 100.0% (unresolved 1); edges CALLS 0, IMPORTS 0, INHERITS_FROM 0; droppedNoSymbol 0; degradedBatches 0, timedOutSites 0; backend ready, restarts 0',
     });
   });
 

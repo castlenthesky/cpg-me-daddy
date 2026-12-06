@@ -93,7 +93,8 @@ describe('resolveConfig: built-in defaults', () => {
       resolve: {
         perFileMs: builtIn(900),
         perSiteMs: builtIn(250),
-        python: { sourceRoots: builtIn('auto') },
+        // Sprint 91a (controller decision 301): the checker is off unless a layer turns it on.
+        python: { sourceRoots: builtIn('auto'), basedpyright: builtIn('off') },
       },
       watch: {
         trailingMs: builtIn(100),
@@ -212,6 +213,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'resolve.perFileMs': 12,
       'resolve.perSiteMs': 13,
       'resolve.python.sourceRoots': ['a/src', 'b'],
+      'resolve.python.basedpyright': 'auto',
       'watch.trailingMs': 14,
       'watch.ceilingMs': 15,
       'watch.bulkThresholdFiles': 16,
@@ -240,7 +242,11 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       consumers: { inspect: f(true), store: f('falkor'), vscode: f(true) },
       store: { host: f('h'), port: f(1), graph: f('g'), mode: f('docker') },
       queryTimeoutMs: f(11),
-      resolve: { perFileMs: f(12), perSiteMs: f(13), python: { sourceRoots: f(['a/src', 'b']) } },
+      resolve: {
+        perFileMs: f(12),
+        perSiteMs: f(13),
+        python: { sourceRoots: f(['a/src', 'b']), basedpyright: f('auto') },
+      },
       watch: {
         trailingMs: f(14),
         ceilingMs: f(15),
@@ -343,6 +349,11 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['resolve.python.sourceRoots', ['.']],
     ['resolve.python.sourceRoots', ['']],
     ['resolve.python.sourceRoots', ['src', 'a//b']],
+    // Sprint 91a (decision 301): off or auto, nothing else.
+    ['resolve.python.basedpyright', 'on'],
+    ['resolve.python.basedpyright', true],
+    ['resolve.python.basedpyright', ''],
+    ['resolve.python.basedpyright', null],
     ['watch.trailingMs', 0],
     ['watch.ceilingMs', null],
     ['watch.bulkThresholdFiles', 0],
@@ -402,6 +413,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['resolve.python.sourceRoots', 'auto'],
     ['resolve.python.sourceRoots', []],
     ['resolve.python.sourceRoots', ['src', 'packages/a/src']],
+    ['resolve.python.basedpyright', 'off'],
+    ['resolve.python.basedpyright', 'auto'],
     ['analyze.rules.hub.top', 0],
     ['analyze.rules.hub.minCount', 0],
     ['analyze.rules.size.maxParams', 1],
@@ -542,7 +555,11 @@ describe('toCpgConfigInput', () => {
       consumers: { inspect: true, store: 'falkor', vscode: false },
       store: { host: '127.0.0.1', port: 7000, graph: 'cpg', mode: 'remote' },
       queryTimeoutMs: 30000,
-      resolve: { perFileMs: 900, perSiteMs: 250, python: { sourceRoots: 'auto' } },
+      resolve: {
+        perFileMs: 900,
+        perSiteMs: 250,
+        python: { sourceRoots: 'auto', basedpyright: 'off' },
+      },
       watch: {
         trailingMs: 5,
         ceilingMs: 500,

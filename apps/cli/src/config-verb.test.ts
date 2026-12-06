@@ -45,6 +45,8 @@ const KEYS = [
   'resolve.perFileMs',
   'resolve.perSiteMs',
   'resolve.python.sourceRoots',
+  // Sprint 91a (controller decision 301): the checker switch.
+  'resolve.python.basedpyright',
   'watch.trailingMs',
   'watch.ceilingMs',
   'watch.bulkThresholdFiles',
@@ -160,7 +162,7 @@ const plainDefaults = (root: string) => ({
   store: { host: '127.0.0.1', port: 6382, graph: 'cpg', mode: 'remote' },
   queryTimeoutMs: 30000,
   // Owner decision 3B (2026-11-29): perFileMs 900, was 500.
-  resolve: { perFileMs: 900, perSiteMs: 250, python: { sourceRoots: 'auto' } },
+  resolve: { perFileMs: 900, perSiteMs: 250, python: { sourceRoots: 'auto', basedpyright: 'off' } },
   // Decision 264: cascadeBudgetMs 1000.
   watch: {
     trailingMs: 100,
@@ -580,6 +582,8 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain('consumers.vscode false default built-in');
     // Controller decision 131.
     expect(r.stdout).toContain('resolve.python.sourceRoots "auto" default built-in');
+    // Sprint 91a (decision 301): off by default (the cost is far over the +75 percent ceiling).
+    expect(r.stdout).toContain('resolve.python.basedpyright "off" default built-in');
     // L2d (decision 256): the statement tier is on unless a layer turns it off.
     expect(r.stdout).toContain('tiers.cfg true default built-in');
     const explicit = await cli(['config', '--format=text', ws]);

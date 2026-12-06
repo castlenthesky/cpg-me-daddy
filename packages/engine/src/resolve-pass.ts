@@ -168,6 +168,8 @@ export interface ResolveSummary {
   readonly backend: BackendState;
   /** `diagnostics.filePath` of every batch with `diagnostics.degraded`, distinct, code-unit order. */
   readonly degradedFiles: readonly WorkspacePath[];
+  /** The sum of `diagnostics.timedOutSites` over every batch applied, held ones included (sprint 91a). */
+  readonly timedOutSites: number;
 }
 
 export type ResolvePassOutcome =
@@ -577,6 +579,7 @@ export async function runResolvePass(
       edgeCounts: { CALLS: calls, IMPORTS: imports, INHERITS_FROM: inheritsFrom },
       backend: status.state,
       degradedFiles: [...degradedSet].toSorted(compareCodeUnits),
+      timedOutSites: 0, // SEAT (sprint 91a)
     };
 
     outcome = {

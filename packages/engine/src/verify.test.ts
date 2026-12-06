@@ -36,6 +36,7 @@ import {
   resolutionHealth,
   worstState,
   type IdentityGraph,
+  type CheckerRecord,
   type ResolveRecord,
 } from './verify';
 import { verifyDiskCases } from '../test/support/verify-cases';
@@ -603,16 +604,20 @@ const summary = (
   edgeCounts: { CALLS: 3, IMPORTS: 2, INHERITS_FROM: 1 },
   backend: 'ready',
   degradedFiles: [],
+  timedOutSites: 0,
   ...rest,
 });
 const KINDS =
   'call 7 sites, unresolved 57.1% (resolved 2, external 1, unresolved 4); import 3 sites, unresolved 33.3% (resolved 2, unresolved 1); receiver 5 sites, unresolved 100.0% (unresolved 5); receiver-type 6 sites, unresolved 100.0% (unresolved 6); base 2 sites, unresolved 0.0% (ambiguous 1, dynamic 1)';
-const body = (degraded: number, backend = 'ready') =>
-  `${KINDS}; edges CALLS 3, IMPORTS 2, INHERITS_FROM 1; droppedNoSymbol 4; degradedBatches ${String(degraded)}; backend ${backend}, restarts 5`;
-const ran = (s: ResolveSummary, throughSeq = 6): ResolveRecord => ({
+// Sprint 91a (controller decision 301, C4 point 2): the body names the timed-out sites beside the
+// degraded batches.
+const body = (degraded: number, backend = 'ready', timedOut = 0) =>
+  `${KINDS}; edges CALLS 3, IMPORTS 2, INHERITS_FROM 1; droppedNoSymbol 4; degradedBatches ${String(degraded)}, timedOutSites ${String(timedOut)}; backend ${backend}, restarts 5`;
+const ran = (s: ResolveSummary, throughSeq = 6, checker?: CheckerRecord): ResolveRecord => ({
   kind: 'resolved',
   summary: s,
   throughSeq,
+  ...(checker === undefined ? {} : { checker }),
 });
 const health = (
   state: string,
@@ -712,8 +717,82 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
       unresolvedRate: {},
     });
     expect(resolutionHealth(ran(none), 6, 9).detail).toBe(
-      'no ref sites; edges CALLS 3, IMPORTS 2, INHERITS_FROM 1; droppedNoSymbol 4; degradedBatches 0; backend ready, restarts 5',
+      'no ref sites; edges CALLS 3, IMPORTS 2, INHERITS_FROM 1; droppedNoSymbol 4; degradedBatches 0, timedOutSites 0; backend ready, restarts 5',
     );
+  });
+
+  // Sprint 91a (controller decision 301, C4 point 2): never a silent partial.
+  it('timed-out sites are named; with degraded batches the check fails', () => {
+    const s = summary(
+      { degradedBatches: 2 },
+      { degradedFiles: [wpath('a.py'), wpath('b.py')], timedOutSites: 7 },
+    );
+    expect(resolutionHealth(ran(s), 6, 9)).toStrictEqual(
+      health('fail', 2, ['a.py', 'b.py'], body(2, 'ready', 7)),
+    );
+  });
+
+  // Sprint 91a (controller decision 301, C4 point 1): the checker's state ends the body, and with
+  // it on, the files whose answers a pass without the checker gave, so fewer edges never read as a
+  // code change.
+  describe('the checker part (sprint 91a)', () => {
+    it('off, or no checker record: the body is unchanged', () => {
+      expect(resolutionHealth(ran(summary(), 6, { state: 'off' }), 6, 9)).toStrictEqual(
+        health('pass', 0, [], body(0)),
+      );
+    });
+
+    it('unavailable: named with its reason, and not a failure', () => {
+      const unavailable: CheckerRecord = {
+        state: 'unavailable',
+        reason: 'no basedpyright-langserver on PATH',
+      };
+      expect(resolutionHealth(ran(summary(), 6, unavailable), 6, 9)).toStrictEqual(
+        health(
+          'pass',
+          0,
+          [],
+          `${body(0)}; checker basedpyright unavailable: no basedpyright-langserver on PATH`,
+        ),
+      );
+    });
+
+    it('on, every file holding checker answers', () => {
+      expect(
+        resolutionHealth(ran(summary(), 6, { state: 'on', withoutChecker: [] }), 6, 9),
+      ).toStrictEqual(health('pass', 0, [], `${body(0)}; checker basedpyright on`));
+    });
+
+    it('on, with files a pass without it resolved: counted and named in code-unit order', () => {
+      const on: CheckerRecord = { state: 'on', withoutChecker: ['src/b.py', 'src/B.py', 'a.py'] };
+      expect(resolutionHealth(ran(summary(), 6, on), 6, 9)).toStrictEqual(
+        health(
+          'pass',
+          0,
+          [],
+          `${body(0)}; checker basedpyright on, 3 file(s) hold python-path answers until the next index: a.py, src/B.py, src/b.py`,
+        ),
+      );
+    });
+
+    it('the checker part is part of the body in the stale and fail details too', () => {
+      const on: CheckerRecord = { state: 'on', withoutChecker: ['a.py'] };
+      const part =
+        '; checker basedpyright on, 1 file(s) hold python-path answers until the next index: a.py';
+      expect(resolutionHealth(ran(summary(), 4, on), 6, 9).detail).toBe(
+        `resolve pass through write seq 4 lags the store's write seq 6; ${body(0)}${part}`,
+      );
+      expect(resolutionHealth(ran(summary(), 6, on), 6, 9, ['a.py']).detail).toBe(
+        `1 file(s) stale until the drain resolves them; ${body(0)}${part}`,
+      );
+      const degraded = summary(
+        { degradedBatches: 1 },
+        { degradedFiles: [wpath('a.py')], timedOutSites: 3 },
+      );
+      expect(resolutionHealth(ran(degraded, 6, on), 6, 9)).toStrictEqual(
+        health('fail', 1, ['a.py'], `${body(1, 'ready', 3)}${part}`),
+      );
+    });
   });
 });
 
