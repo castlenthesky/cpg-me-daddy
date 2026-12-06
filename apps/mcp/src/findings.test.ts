@@ -22,6 +22,8 @@ const fileNode = (path: string): Node => ({
 const method = (id: string, name: string, file: string, range: string, params: number): Node => ({
   id,
   type: 'METHOD',
+  // analyze names a node by its top-level name (graph.ts displayName), as a real payload writes it.
+  name,
   data: { name, file, range, params_count: params, revision_id: 'R', status: 'ready' },
 });
 const range = (startRow: number, startColumn: number, endRow: number, endColumn: number) => ({

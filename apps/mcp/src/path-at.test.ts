@@ -251,8 +251,9 @@ describe('path_between at: arguments (A0)', () => {
   });
 
   it('a line no declaration spans, or a file the graph does not hold, names the line', async () => {
-    expect(await at({ at: line(50), layers: ['dfg'] })).toStrictEqual(
-      invalid(noCodeAt('f.py', 50)),
+    // mod's range 1:0-50:0 spans row 50 by A1 (startRow <= L <= endRow); 60 is past it.
+    expect(await at({ at: line(60), layers: ['dfg'] })).toStrictEqual(
+      invalid(noCodeAt('f.py', 60)),
     );
     expect(await at({ at: { file: 'z.py', line: 1 }, layers: ['dfg'] })).toStrictEqual(
       invalid(noCodeAt('z.py', 1)),
