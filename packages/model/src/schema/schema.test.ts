@@ -116,10 +116,13 @@ describe('v1 schema shape', () => {
 // Version 11 (sprint 89e, controller decisions 284, 285; C-STORE INV-28): META_DATA carries
 // write_seq, written on every META_DATA from creation, so a graph written before it is rebuilt
 // (decision 242's rule). Version 10 is lane B's (L4b.2, statement-level REACHING_DEF).
-describe('schema version 11 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 11 and assembles the registry', () => {
+// Version 12 (L6.1, U11.5, controller decisions 312 and 314): control_structure_type gains SWITCH and
+// DO, statement_type variable, enum and debugger, and the tier's nodes carry for_kind, label and
+// closures, so a graph written at 11 is rebuilt, never mixed (decision 242's rule).
+describe('schema version 12 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 12 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 11,
+      version: 12,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -660,7 +663,7 @@ describe('the statement tier (decision 220)', () => {
     },
   );
 
-  test('control_structure_type: the seven Joern values Python uses, then the five it adds', () => {
+  test('control_structure_type: the seven Joern values Python uses, the five it adds, then SWITCH and DO (U11.5, decision 314)', () => {
     expect(CONTROL_STRUCTURE_TYPE).toEqual([
       'IF',
       'WHILE',
@@ -674,10 +677,12 @@ describe('the statement tier (decision 220)', () => {
       'WITH',
       'MATCH',
       'CASE',
+      'SWITCH',
+      'DO',
     ]);
   });
 
-  test('statement_type: every Python simple statement that is not a return, raise, break, continue or import', () => {
+  test('statement_type: every Python simple statement that is not a return, raise, break, continue or import, then TypeScript variable, enum and debugger (decision 314)', () => {
     expect(STATEMENT_TYPE).toEqual([
       'assignment',
       'aug_assignment',
@@ -691,6 +696,9 @@ describe('the statement tier (decision 220)', () => {
       'def',
       'class',
       'type_alias',
+      'variable',
+      'enum',
+      'debugger',
     ]);
   });
 
@@ -840,7 +848,7 @@ describe('the statement tier (decision 220)', () => {
     ]);
   });
 
-  test('JUMP_TARGET, BLOCK and the expression tier stay out; SWITCH, DO, GOTO and ELSE are no control_structure_type (decision 220 (3))', () => {
+  test('JUMP_TARGET, BLOCK and the expression tier stay out; GOTO and ELSE are no control_structure_type, SWITCH and DO are (decisions 220 (3), 314)', () => {
     for (const name of ['JUMP_TARGET', 'JUMP_LABEL', 'BLOCK', 'IDENTIFIER', 'LITERAL', 'LOCAL']) {
       expect([name, nodeSpec(name)]).toEqual([name, undefined]);
     }
@@ -848,6 +856,9 @@ describe('the statement tier (decision 220)', () => {
       expect([name, edgeSpec(name)]).toEqual([name, undefined]);
     }
     const values: readonly string[] = CONTROL_STRUCTURE_TYPE;
-    expect(values.filter((v) => ['SWITCH', 'DO', 'GOTO', 'ELSE'].includes(v))).toEqual([]);
+    expect(values.filter((v) => ['SWITCH', 'DO', 'GOTO', 'ELSE'].includes(v))).toEqual([
+      'SWITCH',
+      'DO',
+    ]);
   });
 });

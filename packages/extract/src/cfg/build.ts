@@ -137,6 +137,50 @@ const noWays = (): Ways => ({
  * - MATCH: the first CASE takes `(MATCH, next)`, each later one the previous `(CASE, false)` unless
  *   that case is irrefutable. Each case body takes `(CASE, true)`. Out: every case body's out, plus
  *   the last case's `(CASE, false)` unless it is irrefutable.
+ *
+ * U11.5 (TypeScript; controller decisions 312 and 314). Python's hook gives none of what follows (no
+ * `label`, `forKind`, `backJumpRaises`, `init`, `update` or for `truth`, no `do`, `switch`, `labeled` or
+ * `block` shape), and for it every node, edge, order and finally copy is exactly as above.
+ * - Targets by label: the context's break and continue targets are kept per label, `''` the innermost
+ *   (what an unlabelled jump takes). A loop (WHILE, FOR, DO) sets `''` for both; a SWITCH sets `''` for
+ *   break only (a `continue` in a switch goes to the enclosing loop); `labeled` sets its label (below).
+ *   BREAK and CONTINUE with `label` L go `next` to the targets for L (none when the context has none);
+ *   without, to `''`'s. The node carries `jumpLabel` L.
+ * - finally: each label is a way in of its own: break-for-L and continue-for-L, each delivered to the
+ *   FINALLY recording that way, and the finally body's out going to the outer targets for that label
+ *   (one FINALLY copy per way and label when expanding). The finally context has break and continue
+ *   targets for exactly the labels the outer context has. Within the four kinds the order is as above
+ *   (exception, return, break, continue, normal); labels of one kind in the order their ways first
+ *   entered.
+ * - WHILE with `backJumpRaises === false`: never the back-jump `exception` edge (decision 314); every
+ *   other WHILE rule holds.
+ * - FOR with `forKind`: the node carries it. `in`, `of` and `await` follow the FOR rules above.
+ *   `classic`:
+ *   - `init`, when present, is a STATEMENT of its type taking the frontier (an `exception` edge to each
+ *     `exc` target when its header raises); the FOR takes `(init, next)` instead of the frontier.
+ *   - The body takes `(FOR, true)` unless `truth === false`; `(FOR, false)`, unless `truth === true`,
+ *     goes to `orelse` (or is out).
+ *   - `update`, when present, is a STATEMENT taking the body's out and every `continue` of the loop
+ *     (its `''` continue target, and its labels'); `(update, next)` links to the FOR (an `exception`
+ *     edge when its header raises). Built even when nothing enters it. Without `update`, the body's
+ *     out and the continues go to the FOR.
+ *   - Out: the false way's (and orelse's) out, plus the breaks.
+ * - DO: the body takes the frontier and `(DO, true)` unless `truth === false`, with breaks collecting
+ *   into the loop's out and continues going to the DO; the body's out links to the DO, which has an
+ *   `exception` edge to each `exc` target when its header raises. Out: `(DO, false)` unless
+ *   `truth === true`, plus the breaks. No back-jump edge.
+ * - SWITCH: takes the frontier (an `exception` edge when its header raises). Each non-default clause, in
+ *   source order, is a CASE carrying `inSwitch`: the first takes `(SWITCH, next)`, each later one the
+ *   previous `(CASE, false)`; an `exception` edge when its header raises. The default clause, wherever
+ *   it stands, has no node: its body's way in is the last CASE's `(CASE, false)` (`(SWITCH, next)` when
+ *   there is no non-default clause). The clause bodies run in source order, each taking its own way in
+ *   (`(CASE, true)`, or the default's) plus the previous body's out (fall-through). Out: the last body's
+ *   out, plus the breaks, plus, with no default clause, the last CASE's `(CASE, false)` (or
+ *   `(SWITCH, next)`). A switch with no clause: out `(SWITCH, next)`.
+ * - `labeled` L: its body statement runs with break targets for L collecting into its out; when the
+ *   body is a loop (directly, or through more `labeled`), that loop also sets continue targets for L
+ *   (its own continue target). Out: the body's out plus the breaks for L. No node.
+ * - `block`: its statements run in turn from the frontier; out the list's out. No node.
  */
 export function buildMethodCfg(body: SyntaxNode, hook: StatementHook): MethodCfg | undefined {
   const built = construct(body, hook, false);
@@ -435,6 +479,12 @@ function construct(
         return buildWith(shape, frontier, ctx);
       case 'try':
         return buildTry(shape, frontier, ctx);
+      case 'do':
+      case 'switch':
+      case 'labeled':
+      case 'block':
+        // SEAT (L6.1, U11.5): the TypeScript shapes are not built yet.
+        throw new Error(`SEAT: buildMethodCfg cannot build a ${shape.kind} shape yet (L6.1)`);
     }
     return buildMatch(shape, frontier, ctx);
   }
