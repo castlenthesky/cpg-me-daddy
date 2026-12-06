@@ -352,6 +352,26 @@ describe('path_between at: scopes with no statement tier (A2, A3)', () => {
     expect(resultOf(body)['located']).toMatchObject({ scope: 'm:m' });
   });
 
+  it('a MODULE or TYPE_DECL holding CONTAINS edges is still no tier: only a METHOD has one (A3)', async () => {
+    // Post-implementation (sabotage survivor #21): a module-level statement on 20, and one in C's
+    // body on 37, each CONTAINed by its MODULE or TYPE_DECL.
+    const held: GraphPayload = {
+      seq: 1,
+      nodes: [
+        ...NODES,
+        n('st:top', 'STATEMENT', '20:0-20:5'),
+        n('st:cls', 'STATEMENT', '37:4-37:9'),
+      ],
+      edges: [...EDGES, e('mod', 'CONTAINS', 'st:top'), e('td:C', 'CONTAINS', 'st:cls')],
+    };
+    expect(resultOf(await at({ at: line(20), layers: ['dfg'] }, held))).toMatchObject(
+      noTier('mod'),
+    );
+    expect(resultOf(await at({ at: line(37), layers: ['dfg'] }, held))).toMatchObject(
+      noTier('td:C'),
+    );
+  });
+
   it('the method under that line has its own tier: its return on 39 is located', async () => {
     const env = await at({ at: line(39), layers: ['dfg'] });
     expect(fromOf(env)).toBe('ret:meth');
