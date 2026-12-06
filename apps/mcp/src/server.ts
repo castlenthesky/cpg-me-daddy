@@ -10,6 +10,7 @@ import {
   PATH_LAYERS,
   PATH_MAX_DEPTH,
   PATH_MAX_PATHS,
+  PATH_REACH_MAX_LIMIT,
   pathBetween,
   pathBetweenDescription,
 } from './path';
@@ -190,15 +191,17 @@ export const TOOLS = [
   },
   {
     name: 'path_between',
-    title: 'Path between two nodes',
+    title: 'Path between two nodes, or what one reaches',
     description: pathBetweenDescription() + NOT_READY_NOTE,
     inputSchema: z.object({
       from: z.string().min(1).max(4096),
-      to: z.string().min(1).max(4096),
+      to: z.string().min(1).max(4096).optional(),
       layers: z.array(z.enum(PATH_LAYERS)).min(1).max(PATH_LAYERS.length).optional(),
       direction: z.enum(['forward', 'backward']).optional(),
       max_depth: z.number().int().min(1).max(PATH_MAX_DEPTH).optional(),
       paths: z.number().int().min(1).max(PATH_MAX_PATHS).optional(),
+      limit: z.number().int().min(1).max(PATH_REACH_MAX_LIMIT).optional(),
+      cursor: z.string().min(1).optional(),
     }),
   },
 ] as const;

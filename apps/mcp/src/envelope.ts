@@ -21,7 +21,9 @@ export type EnvelopeErrorCode =
   | 'invalid-path'
   | 'cypher-needs-falkor'
   | 'query-rejected'
-  | 'query-timeout';
+  | 'query-timeout'
+  /** path_between: arguments that belong to the other mode (sprint 90l). */
+  | 'invalid-arguments';
 
 /** A page's continuation: truncated is true exactly when cursor is not null. */
 export interface Paging {

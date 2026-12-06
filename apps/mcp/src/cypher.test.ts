@@ -8,7 +8,7 @@ import { EngineError } from '@cpg/engine';
 import type { QueryResult } from '@cpg/engine';
 import { isWorkspacePath, makeNodeId } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
-import { queryCypher } from './cypher';
+import { TRUST_COUNTER_QUERY, queryCypher } from './cypher';
 import type { QueryCypherArgs } from './cypher';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
@@ -57,18 +57,57 @@ interface Reply {
   readonly during?: () => void;
 }
 
+/** The created_at of the default counter reading. */
+const CREATED = '2026-12-05T00:00:00.000Z';
+/** One write counter reading (sprint 90l): a META_DATA row, or none. */
+function counter(writeSeq: unknown, createdAt: unknown = CREATED): QueryResult {
+  const row: Record<string, unknown> = {};
+  if (writeSeq !== undefined) row['write_seq'] = writeSeq;
+  if (createdAt !== undefined) row['created_at'] = createdAt;
+  return { columns: ['write_seq', 'created_at'], rows: [row], rowCount: 1, elapsedMs: 1 };
+}
+/** A reading whose row has write_seq 9 and no created_at key (round two, RED review). */
+const NO_CREATED: QueryResult = {
+  columns: ['write_seq', 'created_at'],
+  rows: [{ write_seq: 9 }],
+  rowCount: 1,
+  elapsedMs: 1,
+};
+const NO_META: QueryResult = {
+  columns: ['write_seq', 'created_at'],
+  rows: [],
+  rowCount: 0,
+  elapsedMs: 1,
+};
+
 interface Scripted {
   readonly source: GraphSource;
+  /** Every read but the write counter's, in order. */
   readonly calls: { cypher: string; timeoutMs: number; params: unknown }[];
+  /** The write counter reads (TRUST_COUNTER_QUERY), in order. */
+  readonly counterCalls: { cypher: string; timeoutMs: number; params: unknown }[];
+  /** Every read in order: 'counter' or 'read'. */
+  readonly order: ('counter' | 'read')[];
   generation: number;
   /** The status fields every later status() gives; a test may change them between reads. */
   over: Partial<SourceStatus>;
 }
 
-function scripted(replies: readonly Reply[], status: Partial<SourceStatus> = {}): Scripted {
+/**
+ * A source whose reads answer `replies` in order; the write counter reads (TRUST_COUNTER_QUERY) answer
+ * `counters` in order instead, and counter(5) once those run out.
+ */
+function scripted(
+  replies: readonly Reply[],
+  status: Partial<SourceStatus> = {},
+  counters: readonly Reply[] = [],
+): Scripted {
   const queue = [...replies];
+  const counterQueue = [...counters];
   const s: Scripted = {
     calls: [],
+    counterCalls: [],
+    order: [],
     generation: 1,
     over: status,
     source: {
@@ -86,7 +125,16 @@ function scripted(replies: readonly Reply[], status: Partial<SourceStatus> = {})
       }),
       read: () => Promise.reject(new Error('read: not used by query_cypher')),
       query: (cypher, timeoutMs, params) => {
+        if (cypher === TRUST_COUNTER_QUERY) {
+          s.counterCalls.push({ cypher, timeoutMs, params });
+          s.order.push('counter');
+          const c = counterQueue.shift() ?? { value: counter(5) };
+          c.during?.();
+          if (c.reject !== undefined) return Promise.reject(c.reject);
+          return Promise.resolve(c.value ?? null);
+        }
         s.calls.push({ cypher, timeoutMs, params });
+        s.order.push('read');
         const reply = queue.shift();
         if (reply === undefined) return Promise.reject(new Error('no reply scripted'));
         reply.during?.();
@@ -164,6 +212,8 @@ describe('query_cypher: the memory store', () => {
       error: { code: 'cypher-needs-falkor', message: NEEDS_FALKOR },
     });
     expect(s.calls).toStrictEqual([]);
+    // Round two (RED review): no write counter read either.
+    expect(s.order).toStrictEqual([]);
   });
 
   it('refuses under the state it reads (indexing)', async () => {
@@ -274,6 +324,8 @@ describe('query_cypher: a clean answer', () => {
           state: 'ready',
           generation: 4,
           counted: 'before-and-after',
+          write_seq: { before: 5, after: 5 },
+          created_at: CREATED,
           code_files_not_ready: 0,
           stale_files: 0,
           error_files: 0,
@@ -335,6 +387,8 @@ describe('query_cypher: trust counts', () => {
       state: 'ready',
       generation: 1,
       counted: 'before-and-after',
+      write_seq: { before: 5, after: 5 },
+      created_at: CREATED,
       code_files_not_ready: 16,
       stale_files: 2,
       error_files: 4,
@@ -408,6 +462,8 @@ describe('query_cypher: trust counts', () => {
         state: 'ready',
         generation: 1,
         counted: 'changed-during-query',
+        write_seq: { before: 5, after: 5 },
+        created_at: CREATED,
         code_files_not_ready: notReady,
         stale_files: stale,
         error_files: error,
@@ -470,6 +526,8 @@ describe('query_cypher: trust counts', () => {
       state: 'ready',
       generation: 2,
       counted: 'changed-during-query',
+      write_seq: { before: 5, after: 5 },
+      created_at: CREATED,
       code_files_not_ready: 0,
       stale_files: 0,
       error_files: 0,
@@ -919,6 +977,191 @@ describe('query_cypher: values', () => {
     expect(await rendered({ properties: { id: 'x' }, labels: ['CALL'], id: 1 })).toMatchObject({
       kind: 'node',
       id: 'x',
+    });
+  });
+});
+
+// Sprint 90l (controller decision 284; C-STORE INV-28): the write counter, read first and last.
+/** A clean answer's three replies, for the write counter cases. */
+function cleanReplies(): Reply[] {
+  return around(result(['n'], [{ n: 1 }]));
+}
+
+describe('query_cypher: the write counter (sprint 90l)', () => {
+  it('reads the counter first and last, each with 5000 and no params, around the three reads', async () => {
+    const s = scripted(cleanReplies());
+    // Round two: the query's own timeout and params never reach the counter reads.
+    await ask(s, { timeout_ms: 20000, params: { x: 1 } });
+    expect(s.order).toStrictEqual(['counter', 'read', 'read', 'read', 'counter']);
+    expect(s.counterCalls).toStrictEqual([
+      { cypher: TRUST_COUNTER_QUERY, timeoutMs: 5000, params: undefined },
+      { cypher: TRUST_COUNTER_QUERY, timeoutMs: 5000, params: undefined },
+    ]);
+    expect(TRUST_COUNTER_QUERY).toBe(
+      'MATCH (m:META_DATA) RETURN m.write_seq AS write_seq, m.created_at AS created_at LIMIT 1',
+    );
+  });
+
+  it('equal valid readings, rows and generation unchanged: before-and-after, not partial', async () => {
+    const envelope = await ask(
+      scripted(cleanReplies(), {}, [{ value: counter(9) }, { value: counter(9) }]),
+    );
+    expect(envelope.partial).toBe(false);
+    expect(trustOf(envelope)).toMatchObject({
+      counted: 'before-and-after',
+      write_seq: { before: 9, after: 9 },
+      created_at: CREATED,
+    });
+  });
+
+  it('write_seq moving with every FILE row equal (a resolver edge, say): changed, partial', async () => {
+    const envelope = await ask(
+      scripted(cleanReplies(), {}, [{ value: counter(9) }, { value: counter(10) }]),
+    );
+    expect(envelope.partial).toBe(true);
+    expect(trustOf(envelope)).toMatchObject({
+      counted: 'changed-during-query',
+      write_seq: { before: 9, after: 10 },
+    });
+  });
+
+  it('created_at changing with write_seq equal (GRAPH.DELETE and a fresh bootstrap): changed', async () => {
+    const envelope = await ask(
+      scripted(cleanReplies(), {}, [
+        { value: counter(0, '2026-12-05T00:00:00.000Z') },
+        { value: counter(0, '2026-12-05T00:00:09.000Z') },
+      ]),
+    );
+    expect(envelope.partial).toBe(true);
+    expect(trustOf(envelope)).toMatchObject({
+      counted: 'changed-during-query',
+      write_seq: { before: 0, after: 0 },
+      created_at: '2026-12-05T00:00:09.000Z',
+    });
+  });
+
+  it.each([
+    ['no META_DATA before', NO_META, counter(9), { before: null, after: 9 }, CREATED],
+    ['no META_DATA after', counter(9), NO_META, { before: 9, after: null }, null],
+    ['a string write_seq', counter('9'), counter(9), { before: null, after: 9 }, CREATED],
+    ['a negative write_seq', counter(-1), counter(-1), { before: null, after: null }, null],
+    ['a fractional write_seq', counter(1.5), counter(1.5), { before: null, after: null }, null],
+    ['a null write_seq', counter(null), counter(null), { before: null, after: null }, null],
+    ['no created_at after', counter(9), NO_CREATED, { before: 9, after: null }, null],
+    ['a numeric created_at before', counter(9, 5), counter(9), { before: null, after: 9 }, CREATED],
+  ] as const)(
+    '%s, nothing else moved: no-write-counter, partial (INV-28: it proves nothing unchanged)',
+    async (_name, before, after, writeSeq, createdAt) => {
+      const envelope = await ask(
+        scripted(cleanReplies(), {}, [{ value: before }, { value: after }]),
+      );
+      expect(envelope.partial).toBe(true);
+      expect(trustOf(envelope)).toMatchObject({
+        counted: 'no-write-counter',
+        write_seq: writeSeq,
+        created_at: createdAt,
+      });
+    },
+  );
+
+  it('a FILE row change is changed-during-query even with no counter', async () => {
+    const s = scripted(
+      around(result(['n'], [{ n: 1 }]), CLEAN, counts([['ready', 'python', 4]])),
+      {},
+      [{ value: NO_META }, { value: NO_META }],
+    );
+    expect(trustOf(await ask(s))).toMatchObject({ counted: 'changed-during-query' });
+  });
+
+  it('the counter read before rejecting: read-failed in its own name, and nothing else is read', async () => {
+    const s = scripted(cleanReplies(), {}, [{ reject: new Error('boom') }]);
+    expect(await ask(s)).toMatchObject({
+      partial: true,
+      result: null,
+      error: {
+        code: 'read-failed',
+        message: 'the write counter read before the query failed: boom',
+      },
+    });
+    expect(s.calls).toStrictEqual([]);
+  });
+
+  it('the counter read after rejecting: read-failed in its own name, after all three reads', async () => {
+    const s = scripted(cleanReplies(), {}, [{ value: counter(1) }, { reject: 'gone' }]);
+    expect(await ask(s)).toMatchObject({
+      result: null,
+      error: {
+        code: 'read-failed',
+        message: 'the write counter read after the query failed: gone',
+      },
+    });
+    expect(s.calls).toHaveLength(3);
+  });
+
+  it('a counter read rejecting with an engine timeout is still read-failed in its own name', async () => {
+    const timeout = new EngineError({
+      kind: 'engine-timeout',
+      budgetMs: 5000,
+      elapsedMs: 5001,
+      message: 'the query ran past its 5000 ms budget: Query timed out',
+    });
+    const s = scripted(cleanReplies(), {}, [{ reject: timeout }]);
+    expect(await ask(s)).toMatchObject({
+      result: null,
+      error: {
+        code: 'read-failed',
+        message: `the write counter read before the query failed: ${timeout.message}`,
+      },
+    });
+  });
+
+  it('the after counter read giving null is graph-unavailable, after the three reads', async () => {
+    const s = scripted(cleanReplies(), { state: 'error', error: 'lost FalkorDB' }, [
+      { value: counter(1) },
+      { value: null },
+    ]);
+    expect(await ask(s)).toMatchObject({
+      result: null,
+      error: { code: 'graph-unavailable', message: 'no graph is open: lost FalkorDB' },
+    });
+    expect(s.calls).toHaveLength(3);
+  });
+
+  it('a counter read giving null (no session) is graph-unavailable at once', async () => {
+    const s = scripted(cleanReplies(), { state: 'error', error: 'lost FalkorDB' }, [
+      { value: null },
+    ]);
+    expect(await ask(s)).toMatchObject({
+      error: { code: 'graph-unavailable', message: 'no graph is open: lost FalkorDB' },
+    });
+    expect(s.calls).toStrictEqual([]);
+  });
+
+  it('the generation is read just before the first counter read and just after the last', async () => {
+    const first = scripted(cleanReplies(), {}, [
+      {
+        value: counter(1),
+        during: () => {
+          first.generation = 2;
+        },
+      },
+    ]);
+    expect(trustOf(await ask(first))).toMatchObject({
+      generation: 2,
+      counted: 'changed-during-query',
+    });
+    const last = scripted(cleanReplies(), {}, [
+      { value: counter(1) },
+      {
+        value: counter(1),
+        during: () => {
+          last.generation = 7;
+        },
+      },
+    ]);
+    expect(trustOf(await ask(last))).toMatchObject({
+      generation: 7,
+      counted: 'changed-during-query',
     });
   });
 });

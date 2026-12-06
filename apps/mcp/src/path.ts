@@ -1,5 +1,6 @@
-// path_between (U10.1 part 2d, sprint 90k, C-MCP I-33; owner decision 279, controller decisions 280 and
-// 283): the shortest paths between two nodes over chosen layers of the graph (calls, imports,
+// path_between (U10.1 part 2d, sprint 90k, C-MCP I-33; owner decision 279, controller decisions 280,
+// 283, 292 and 293; the reach mode, sprint 90l): the shortest paths between two nodes, or, with no
+// `to`, every node reached from one (impact_of_change), over chosen layers of the graph (calls, imports,
 // inherits, cfg, cdg, dfg), read from the payload as every other tool reads it, so it answers on
 // both stores. A path is only ever made of edges the graph holds, each walked along or against its
 // direction by a fixed table; what the search could not follow is counted in a frontier, so "no
@@ -12,6 +13,7 @@ import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
 import { indexOf } from './graph-index';
+import { pageOf } from './page';
 import type { GraphIndex } from './graph-index';
 import { graphUnavailable } from './symbols';
 
@@ -27,14 +29,22 @@ export const PATH_MAX_PATHS = 10;
 export const PATH_MAX_VISITED = 250_000;
 /** How many ids a frontier kind samples. */
 const PATH_FRONTIER_SAMPLE = 5;
+/** The reach mode's default layers (impact: calls and imports) and its page sizes. */
+const PATH_REACH_DEFAULT_LAYERS: readonly PathLayer[] = ['calls', 'imports'];
+const PATH_REACH_DEFAULT_LIMIT = 50;
+export const PATH_REACH_MAX_LIMIT = 200;
 
 export interface PathArgs {
   readonly from: string;
-  readonly to: string;
+  /** Absent: the reach mode (sprint 90l). */
+  readonly to?: string | undefined;
   readonly layers?: readonly PathLayer[] | undefined;
   readonly direction?: 'forward' | 'backward' | undefined;
   readonly max_depth?: number | undefined;
   readonly paths?: number | undefined;
+  /** The reach mode's page: at most this many rows, and the cursor of the page before. */
+  readonly limit?: number | undefined;
+  readonly cursor?: string | undefined;
 }
 
 /** Labels that are declarations (graph-index.ts's rule) and statement-tier labels. */
@@ -52,6 +62,8 @@ interface StepRule {
   readonly source: readonly string[];
   readonly target: readonly string[];
   readonly along: boolean;
+  /** The reach mode's orientation: as path mode, flipped, or not taken (R0). */
+  readonly reach: 'same' | 'flip' | 'none';
 }
 
 /**
@@ -66,44 +78,112 @@ const STEP_TABLE: readonly StepRule[] = [
     source: ['CALL'],
     target: ['METHOD', 'MODULE'],
     along: false,
+    reach: 'same',
   },
-  { layer: 'calls', type: 'CALLS', source: ['CALL'], target: ['SYMBOL'], along: true },
-  { layer: 'calls', type: 'ALIAS_OF', source: ['SYMBOL'], target: ['SYMBOL'], along: true },
-  { layer: 'calls', type: 'DEFINES', source: DECLARATION, target: ['SYMBOL'], along: false },
+  {
+    layer: 'calls',
+    type: 'CALLS',
+    source: ['CALL'],
+    target: ['SYMBOL'],
+    along: true,
+    reach: 'same',
+  },
+  {
+    layer: 'calls',
+    type: 'ALIAS_OF',
+    source: ['SYMBOL'],
+    target: ['SYMBOL'],
+    along: true,
+    reach: 'same',
+  },
+  {
+    layer: 'calls',
+    type: 'DEFINES',
+    source: DECLARATION,
+    target: ['SYMBOL'],
+    along: false,
+    reach: 'same',
+  },
   {
     layer: 'imports',
     type: 'DECLARES',
     source: DECLARATION,
     target: [...DECLARATION, 'IMPORT'],
     along: true,
+    reach: 'same',
   },
-  { layer: 'imports', type: 'IMPORTS', source: ['IMPORT'], target: ['SYMBOL'], along: true },
-  { layer: 'imports', type: 'ALIAS_OF', source: ['SYMBOL'], target: ['SYMBOL'], along: true },
-  { layer: 'imports', type: 'DEFINES', source: DECLARATION, target: ['SYMBOL'], along: false },
-  { layer: 'imports', type: 'DECLARES', source: DECLARATION, target: DECLARATION, along: false },
+  {
+    layer: 'imports',
+    type: 'IMPORTS',
+    source: ['IMPORT'],
+    target: ['SYMBOL'],
+    along: true,
+    reach: 'same',
+  },
+  {
+    layer: 'imports',
+    type: 'ALIAS_OF',
+    source: ['SYMBOL'],
+    target: ['SYMBOL'],
+    along: true,
+    reach: 'same',
+  },
+  {
+    layer: 'imports',
+    type: 'DEFINES',
+    source: DECLARATION,
+    target: ['SYMBOL'],
+    along: false,
+    reach: 'same',
+  },
+  {
+    layer: 'imports',
+    type: 'DECLARES',
+    source: DECLARATION,
+    target: DECLARATION,
+    along: false,
+    reach: 'none',
+  },
   {
     layer: 'inherits',
     type: 'INHERITS_FROM',
     source: ['TYPE_DECL'],
     target: ['SYMBOL'],
     along: true,
+    reach: 'same',
   },
-  { layer: 'inherits', type: 'ALIAS_OF', source: ['SYMBOL'], target: ['SYMBOL'], along: true },
-  { layer: 'inherits', type: 'DEFINES', source: ['TYPE_DECL'], target: ['SYMBOL'], along: false },
+  {
+    layer: 'inherits',
+    type: 'ALIAS_OF',
+    source: ['SYMBOL'],
+    target: ['SYMBOL'],
+    along: true,
+    reach: 'same',
+  },
+  {
+    layer: 'inherits',
+    type: 'DEFINES',
+    source: ['TYPE_DECL'],
+    target: ['SYMBOL'],
+    along: false,
+    reach: 'same',
+  },
   {
     layer: 'cfg',
     type: 'CFG',
     source: ['METHOD', ...STATEMENT],
     target: [...STATEMENT, 'METHOD_RETURN'],
     along: true,
+    reach: 'same',
   },
-  { layer: 'cdg', type: 'CDG', source: STATEMENT, target: STATEMENT, along: true },
+  { layer: 'cdg', type: 'CDG', source: STATEMENT, target: STATEMENT, along: true, reach: 'flip' },
   {
     layer: 'dfg',
     type: 'REACHING_DEF',
     source: ['MEMBER', 'PARAM', ...STATEMENT],
     target: ['CALL', 'STATEMENT', 'CONTROL_STRUCTURE', 'RETURN'],
     along: true,
+    reach: 'flip',
   },
   {
     layer: 'bridge',
@@ -111,8 +191,16 @@ const STEP_TABLE: readonly StepRule[] = [
     source: ['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN'],
     target: ['CALL'],
     along: true,
+    reach: 'same',
   },
-  { layer: 'bridge', type: 'HAS_PARAM', source: ['METHOD'], target: ['PARAM'], along: true },
+  {
+    layer: 'bridge',
+    type: 'HAS_PARAM',
+    source: ['METHOD'],
+    target: ['PARAM'],
+    along: true,
+    reach: 'same',
+  },
 ];
 
 /** The answer's notes, each added by the rule beside it (pathBetween's doc, step 7). */
@@ -125,6 +213,8 @@ export const PATH_NOTES = {
     'A path never comes back from a callee to its call site: the graph holds no return edge, so calls steps only go down a call chain (forward) or up it (backward).',
   shortest:
     'Only shortest paths are returned: a longer path between the same nodes is never listed.',
+  reach:
+    'Impact by these layers only: a change can also matter through what the graph does not hold (dynamic calls, reflection, text matches); the frontier counts only what the graph marks as unfollowed.',
 } as const;
 
 /** The answer's verdicts (pathBetween's doc, step 6). */
@@ -135,6 +225,19 @@ export const PATH_VERDICTS = {
   complete: 'no path in these layers',
   noFrom: 'from is not a node id or SYMBOL fqn the graph holds',
   noTo: 'to is not a node id or SYMBOL fqn the graph holds',
+  reachComplete: 'every node these layers reach within max_depth',
+  reachLowerBound: 'a lower bound: the frontier counts what the search could not follow',
+  reachNotReady: 'a lower bound: the graph is not ready or holds stale code, so it may lack edges',
+} as const;
+
+/** invalid-arguments' messages (pathBetween's doc, step 0). */
+// REAL
+export const PATH_INVALID = {
+  pathsInReach:
+    'paths applies only with to: without to the answer lists every node reached, paged by limit and cursor',
+  pagingInPath: 'limit and cursor apply only without to: an answer with to is not paged',
+  cfgInReach:
+    'cfg is execution order, not dependence: for impact use cdg and dfg (cfg works with to)',
 } as const;
 
 /** The frontier kinds, in the order the answer lists them. */
@@ -146,6 +249,8 @@ const FRONTIER_KINDS = [
   'symbol-no-declaration',
   'alias-ambiguous',
   'no-statement-tier',
+  'unattributed-call',
+  'unattributed-import',
   'depth-limit',
   'budget',
 ] as const;
@@ -155,6 +260,9 @@ const FRONTIER_KINDS = [
  * rejected read is `read-failed` with the error's message (String() of a non-Error); a null read is
  * graphUnavailable(state, error), as callers_of's prologue.
  *
+ * 0. Arguments, checked after status() and before the read: `paths` given with `to` absent is an
+ *    errorEnvelope(state, 'invalid-arguments', PATH_INVALID.pathsInReach); `limit` or `cursor` given
+ *    with `to` present is invalid-arguments with PATH_INVALID.pagingInPath. Nothing is read.
  * 1. Endpoints (decision 292, as callers_of's resolveTarget). `from` and `to` are each resolved on
  *    its own. A name that is the id of a payload node (the first in payload order) names that node,
  *    except that a SYMBOL node stands for the declaration it resolves to (callIndexOf's
@@ -189,8 +297,8 @@ const FRONTIER_KINDS = [
  *    nothing is left to expand, or at max_depth. A new node is visited only while fewer than
  *    PATH_MAX_VISITED are; a step that would visit one more stops the search there (cut 'budget':
  *    the nodes visited and not yet expanded stay so; found is still true when `to` was visited). `searched` is { visited (nodes visited, `from` included), depth (the deepest depth
- *    visited), cut: 'budget' when the budget stopped it, else 'depth' when `to` was not reached and
- *    a node at max_depth had a step it could have taken, else 'none' }. `from` equal to `to` is a
+ *    visited), cut: 'budget' when the budget stopped it, else 'depth' when step 5 counts a node as
+ *    depth-limit, else 'none' }. `from` equal to `to` is a
  *    path of length 0.
  * 4. Paths. Of the shortest paths from `from` to `to` (every step from depth i to depth i + 1), the
  *    first `paths` (default 1, at most PATH_MAX_PATHS) in order: compared step by step from `from`,
@@ -226,7 +334,10 @@ const FRONTIER_KINDS = [
  *      no ALIAS_OF target (an external or unindexed symbol).
  *    - alias-ambiguous: a SYMBOL with two or more ALIAS_OF targets (step 2's rule).
  *    - no-statement-tier (cfg or cdg chosen): a METHOD with no CONTAINS edge from it.
- *    - depth-limit: a node at max_depth with a step it could have taken, `to` not reached.
+ *    - depth-limit (R1, controller decision 293): `to` not reached, a node at max_depth with a step,
+ *      by step 2's rule in the walk's own layers and direction (ambiguous CALLS and ALIAS_OF
+ *      included), to a node the search did not visit at any depth. A step to a visited node can
+ *      reach nothing the answer lacks. The node's other kinds are read as for any visited node.
  *    - budget: each node queued and not expanded when the budget stopped the search.
  * 6. Verdict: PATH_VERDICTS.found when a path was found; else frontier when the frontier's total is
  *    above 0; else complete. Never "unreachable".
@@ -239,9 +350,69 @@ const FRONTIER_KINDS = [
  *    whose data.status is a string other than 'ready', or that has a string data.file and is stale
  *    by Declaration.stale's revision rule (no FILE at that path, or its data.revision_id and the
  *    FILE's not both strings and equal); each id once, in path order.
+ *
+ * The reach mode (sprint 90l, impact_of_change; controller decisions 283, 293, 296, 298, 299): `to`
+ * absent. Steps 0 to 3 and 5 as above, with no `to` (nothing stops the search early, and no node is
+ * `to`), except where R0 and R3 say otherwise:
+ * R0. Dependency directions (decision 296). backward follows only dependents ("what can break if
+ *     `from` changes"), forward only dependencies ("what `from` depends on"). Each STEP_TABLE row reads
+ *     as "A depends on B" one way: in reach mode a row's step 2 direction is the reach direction for
+ *     every row but CDG and REACHING_DEF, whose direction is flipped (forward in reach walks them as
+ *     backward in step 2, and backward as forward: the controlled statement depends on its
+ *     controller, the use on its definition); imports' DECLARES row from a declaration to a
+ *     declaration walked against its edge (90k's "up" row) is not taken at all (a member depends on
+ *     neither its container nor its siblings; DECLARES down from a container to what it declares
+ *     stays). So backward: DEFINES to the SYMBOL, CALLS against to the call, IN_SCOPE to the method or
+ *     module making it, IMPORTS against to the import, DECLARES against up to the container (from an
+ *     IMPORT or a declaration), INHERITS_FROM against to the subclass, HAS_CALL against to the
+ *     statement, HAS_PARAM against to the method, CDG and REACHING_DEF along. Bridge admission is step
+ *     2's. Path mode keeps STEP_TABLE as it stands.
+ *     A chosen `cfg` is refused (decision 298), with step 0's checks before the read:
+ *     errorEnvelope(state, 'invalid-arguments', PATH_INVALID.cfgInReach). Execution order is not
+ *     dependence.
+ * R1. layers default PATH_REACH_DEFAULT_LAYERS; direction default 'backward' (who depends on
+ *     `from`); max_depth and the budget as above.
+ * R2. rows: every visited node but `from`, in visit order (so by distance, then step 3's order),
+ *     each { id, label, name, file, range, method (step 4's node), distance (its depth), via (step
+ *     4's step by which the node was first visited), certain }. certain is true when a second search
+ *     from `from` with the same layers, direction, max_depth and budget, taking no step whose edge's
+ *     data.status is 'ambiguous', also visits the node; else false. So a node reached only through
+ *     an ambiguous CALLS edge is never certain.
+ * R3. frontier as step 5, and, backward only (decision 299), two kinds read over the whole payload
+ *     on nodes the search did not visit (counted and sampled, never rows; samples in payload order):
+ *     - unattributed-call (calls chosen): a CALL with no CALLS edge to a SYMBOL node whose
+ *       data.callee_name, or the last '.'-separated part of it, equals the data.name of a visited
+ *       METHOD, TYPE_DECL or MEMBER (never a MODULE): a call the resolver has not linked that may
+ *       call into the answer (A6, method-call resolution, will link many).
+ *     - unattributed-import (imports chosen): each site k of an IMPORT (k over data.bound_names when
+ *       a string list, else over data.target_module), once, sampled `<IMPORT id>#<k>`, then k order:
+ *       when the site is edgeless (data.target_symbol is a list whose entry k is '', or the IMPORT
+ *       has no IMPORTS edge and data.resolution_status is a list) and data.target_module[k] is the
+ *       data.file of a visited node; or when it is a whole-module site (data.bound_imports[k] is '')
+ *       and data.target_module[k] is the data.file of a visited MODULE.
+ *     complete is true exactly when the frontier's total is 0, the state is 'ready', the payload has
+ *     no not-ready code FILE (indexOf(payload).notReadyFiles is 0), and no visited node, `from`
+ *     included, is stale by step 8's rule (decision 298). verdict: reachLowerBound when the frontier
+ *     is non-empty; else reachNotReady when not complete; else reachComplete (never "unreachable").
+ *     With
+ *     `from` naming nothing: verdict noFrom, complete false, total 0, rows [], offset 0, frontier
+ *     { total: 0, kinds: [] }, searched { visited: 0, depth: 0, cut: 'none' }.
+ * R4. notes: step 7's, then PATH_NOTES.reach.
+ * R5. The page: pageOf(rows, { tool: 'path_between', args: { from, layers (the chosen ones in
+ *     PATH_LAYERS order, joined by ','), direction, max_depth } (direction and max_depth with their
+ *     defaults applied), limit: args.limit ?? PATH_REACH_DEFAULT_LIMIT, cursor: args.cursor }); a
+ *     refused cursor is errorEnvelope(state, code, message).
+ * R6. result { mode: 'reach', from, layers, direction, max_depth, complete, verdict, total (every
+ *     row's count), offset (the page's), rows (the page's), frontier, searched, notes } in
+ *     pagedEnvelope(state, result, stale, { truncated, cursor } (the page's),
+ *     indexOf(payload).notReadyFiles): `stale` is each page row stale by step 8's rule, in row order.
  */
 // REAL
 export async function pathBetween(source: GraphSource, args: PathArgs): Promise<Envelope> {
+  if (args.to === undefined || args.limit !== undefined || args.cursor !== undefined) {
+    return reachFrom(source, args);
+  }
+  const to = args.to;
   const { state, error } = source.status();
   let payload: GraphPayload | null;
   try {
@@ -261,15 +432,10 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
   const direction = args.direction ?? 'forward';
   const maxDepth = Math.max(0, Math.min(args.max_depth ?? PATH_DEFAULT_DEPTH, PATH_MAX_DEPTH));
   const wanted = Math.max(1, Math.min(args.paths ?? 1, PATH_MAX_PATHS));
-  const notes: string[] = [];
-  if (chosen.has('dfg')) notes.push(PATH_NOTES.dfg);
-  if (chosen.has('cfg') || chosen.has('cdg')) notes.push(PATH_NOTES.statements);
-  if (chosen.has('calls') && (chosen.has('cfg') || chosen.has('cdg') || chosen.has('dfg'))) {
-    notes.push(PATH_NOTES.noReturn);
-  }
+  const notes = notesOf(chosen);
 
   const fromId = endpointOf(index, calls, args.from);
-  const toId = endpointOf(index, calls, args.to);
+  const toId = endpointOf(index, calls, to);
   const view = (id: string | null): PathNode | null => {
     const node = id === null ? undefined : index.nodes.get(id);
     return node === undefined ? null : nodeView(index, node);
@@ -291,55 +457,26 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
     return pagedEnvelope(state, result, [], { truncated: false, cursor: null }, notReady);
   }
 
-  const rows = admittedRows(chosen);
+  const rows = admittedRows(chosen, false);
   const stepsFrom = (id: string): Step[] =>
-    stepsOf(index, calls, rows, direction === 'forward', id);
-  const depth = new Map<string, number>([[fromId, 0]]);
-  const order: string[] = [fromId];
-  const levels: string[][] = [[fromId]];
-  const dag = new Map<string, Step[]>();
-  let toDepth: number | undefined = fromId === toId ? 0 : undefined;
-  let budget = false;
-  let expanded = 0;
-  search: for (let d = 0; d < maxDepth; d++) {
-    const level = levels[d];
-    if (level === undefined || level.length === 0 || (toDepth !== undefined && d >= toDepth)) break;
-    const nextLevel: string[] = [];
-    levels[d + 1] = nextLevel;
-    for (const id of level) {
-      expanded++;
-      const kept: Step[] = [];
-      dag.set(id, kept);
-      for (const step of stepsFrom(id)) {
-        let at = depth.get(step.next);
-        if (at === undefined) {
-          if (order.length >= PATH_MAX_VISITED) {
-            budget = true;
-            break search;
-          }
-          at = d + 1;
-          depth.set(step.next, at);
-          order.push(step.next);
-          nextLevel.push(step.next);
-          if (step.next === toId) toDepth = at;
-        }
-        if (at === d + 1) kept.push(step);
-      }
-    }
-  }
+    stepsOf(index, calls, rows, direction === 'forward', false, id);
+  const { depth, order, levels, dag, toDepth, budget, expanded } = search(
+    stepsFrom,
+    fromId,
+    maxDepth,
+    toId,
+  );
   const budgetLeft = budget ? order.slice(expanded) : [];
   const deepest = levels.reduce((n, l, i) => (l.length > 0 ? i : n), 0);
   const atLimit =
-    !budget && toDepth === undefined
-      ? (levels[maxDepth] ?? []).filter((id) => stepsFrom(id).length > 0)
-      : [];
+    !budget && toDepth === undefined ? depthLimited(levels, depth, maxDepth, stepsFrom) : [];
 
   const found = toDepth !== undefined;
   const paths =
     toDepth !== undefined
       ? enumeratePaths(index, levels, dag, depth, fromId, toId, toDepth, wanted)
       : [];
-  const frontier = frontierOf(index, calls, chosen, order, budgetLeft, atLimit, toId);
+  const frontier = frontierOf(index, calls, chosen, order, budgetLeft, atLimit, [], [], toId);
   const verdict = found
     ? PATH_VERDICTS.found
     : frontier.total > 0
@@ -368,6 +505,231 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
     }
   }
   return pagedEnvelope(state, result, [...stale], { truncated: false, cursor: null }, notReady);
+}
+
+/** The notes both modes start with (step 7, up to noReturn). */
+function notesOf(chosen: ReadonlySet<PathLayer>): string[] {
+  const notes: string[] = [];
+  if (chosen.has('dfg')) notes.push(PATH_NOTES.dfg);
+  if (chosen.has('cfg') || chosen.has('cdg')) notes.push(PATH_NOTES.statements);
+  if (chosen.has('calls') && (chosen.has('cfg') || chosen.has('cdg') || chosen.has('dfg'))) {
+    notes.push(PATH_NOTES.noReturn);
+  }
+  return notes;
+}
+
+/** What one breadth-first search left behind. */
+interface Searched {
+  readonly depth: Map<string, number>;
+  readonly order: string[];
+  readonly levels: string[][];
+  readonly dag: Map<string, Step[]>;
+  readonly via: Map<string, Step>;
+  readonly toDepth: number | undefined;
+  readonly budget: boolean;
+  readonly expanded: number;
+}
+
+/** Step 3's search, for both modes; `toId` null stops nothing early, `skip` steps are never taken. */
+function search(
+  stepsFrom: (id: string) => Step[],
+  fromId: string,
+  maxDepth: number,
+  toId: string | null,
+  skip?: (step: Step) => boolean,
+): Searched {
+  const depth = new Map<string, number>([[fromId, 0]]);
+  const order: string[] = [fromId];
+  const levels: string[][] = [[fromId]];
+  const dag = new Map<string, Step[]>();
+  const via = new Map<string, Step>();
+  let toDepth: number | undefined = fromId === toId ? 0 : undefined;
+  let budget = false;
+  let expanded = 0;
+  walk: for (let d = 0; d < maxDepth; d++) {
+    const level = levels[d];
+    if (level === undefined || level.length === 0 || (toDepth !== undefined && d >= toDepth)) break;
+    const nextLevel: string[] = [];
+    levels[d + 1] = nextLevel;
+    for (const id of level) {
+      expanded++;
+      const kept: Step[] = [];
+      dag.set(id, kept);
+      for (const step of stepsFrom(id)) {
+        if (skip?.(step) === true) continue;
+        let at = depth.get(step.next);
+        if (at === undefined) {
+          if (order.length >= PATH_MAX_VISITED) {
+            budget = true;
+            break walk;
+          }
+          at = d + 1;
+          depth.set(step.next, at);
+          via.set(step.next, step);
+          order.push(step.next);
+          nextLevel.push(step.next);
+          if (step.next === toId) toDepth = at;
+        }
+        if (at === d + 1) kept.push(step);
+      }
+    }
+  }
+  return { depth, order, levels, dag, via, toDepth, budget, expanded };
+}
+
+/** R1: the nodes at max_depth with a step to a node the search did not visit. */
+function depthLimited(
+  levels: readonly (readonly string[])[],
+  depth: ReadonlyMap<string, number>,
+  maxDepth: number,
+  stepsFrom: (id: string) => Step[],
+): string[] {
+  return (levels[maxDepth] ?? []).filter((id) => stepsFrom(id).some((s) => !depth.has(s.next)));
+}
+
+function isAmbiguous(step: Step): boolean {
+  return str(step.ed.data?.['status']) === 'ambiguous';
+}
+
+/** The reach mode and step 0's argument checks (pathBetween's doc, step 0 and R1 to R6). */
+// REAL
+async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope> {
+  const { state, error } = source.status();
+  if (args.paths !== undefined && args.to === undefined) {
+    return errorEnvelope(state, 'invalid-arguments', PATH_INVALID.pathsInReach);
+  }
+  if (args.to !== undefined && (args.limit !== undefined || args.cursor !== undefined)) {
+    return errorEnvelope(state, 'invalid-arguments', PATH_INVALID.pagingInPath);
+  }
+  if (args.to === undefined && args.layers?.includes('cfg') === true) {
+    return errorEnvelope(state, 'invalid-arguments', PATH_INVALID.cfgInReach);
+  }
+  let payload: GraphPayload | null;
+  try {
+    payload = await source.read();
+  } catch (caught: unknown) {
+    return errorEnvelope(
+      state,
+      'read-failed',
+      caught instanceof Error ? caught.message : String(caught),
+    );
+  }
+  if (payload === null) return graphUnavailable(state, error);
+  const index = pathIndexOf(payload);
+  const calls = callIndexOf(payload);
+  const chosen = new Set<PathLayer>(args.layers ?? PATH_REACH_DEFAULT_LAYERS);
+  const layers = PATH_LAYERS.filter((l) => chosen.has(l));
+  const direction = args.direction ?? 'backward';
+  const maxDepth = Math.max(0, Math.min(args.max_depth ?? PATH_DEFAULT_DEPTH, PATH_MAX_DEPTH));
+  const notReady = indexOf(payload).notReadyFiles;
+  const fromId = endpointOf(index, calls, args.from);
+  const fromNode = fromId === null ? undefined : index.nodes.get(fromId);
+  if (fromId === null || fromNode === undefined) {
+    const result = {
+      mode: 'reach',
+      from: null,
+      layers,
+      direction,
+      max_depth: maxDepth,
+      complete: false,
+      verdict: PATH_VERDICTS.noFrom,
+      total: 0,
+      offset: 0,
+      rows: [],
+      frontier: { total: 0, kinds: [] },
+      searched: { visited: 0, depth: 0, cut: 'none' },
+      notes: [...notesOf(chosen), PATH_NOTES.reach],
+    };
+    return pagedEnvelope(state, result, [], { truncated: false, cursor: null }, notReady);
+  }
+
+  const rows = admittedRows(chosen, true);
+  const stepsFrom = (id: string): Step[] =>
+    stepsOf(index, calls, rows, direction === 'forward', true, id);
+  const found = search(stepsFrom, fromId, maxDepth, null);
+  const certain = search(stepsFrom, fromId, maxDepth, null, isAmbiguous);
+  const budgetLeft = found.budget ? found.order.slice(found.expanded) : [];
+  const atLimit = found.budget ? [] : depthLimited(found.levels, found.depth, maxDepth, stepsFrom);
+  const backward = direction === 'backward';
+  const frontier = frontierOf(
+    index,
+    calls,
+    chosen,
+    found.order,
+    budgetLeft,
+    atLimit,
+    backward && chosen.has('calls') ? unattributedCalls(index, payload, found.order) : [],
+    backward && chosen.has('imports') ? unattributedImports(index, payload, found.order) : [],
+    null,
+  );
+  const files = indexOf(payload).files;
+  const staleOnWay = found.order.some((id) => {
+    const node = index.nodes.get(id);
+    return node !== undefined && isStale(node, files);
+  });
+  const complete = frontier.total === 0 && state === 'ready' && notReady === 0 && !staleOnWay;
+  const all: ReachRow[] = [];
+  for (const id of found.order) {
+    const node = index.nodes.get(id);
+    const via = found.via.get(id);
+    if (id === fromId || node === undefined || via === undefined) continue;
+    all.push({
+      ...nodeView(index, node),
+      distance: found.depth.get(id) ?? 0,
+      via: stepView(index, via),
+      certain: certain.depth.has(id),
+    });
+  }
+  const page = pageOf(all, {
+    tool: 'path_between',
+    args: { from: args.from, layers: layers.join(','), direction, max_depth: maxDepth },
+    limit: args.limit ?? PATH_REACH_DEFAULT_LIMIT,
+    cursor: args.cursor,
+  });
+  if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
+  const deepest = found.levels.reduce((n, l, i) => (l.length > 0 ? i : n), 0);
+  const result = {
+    mode: 'reach',
+    from: nodeView(index, fromNode),
+    layers,
+    direction,
+    max_depth: maxDepth,
+    complete,
+    verdict:
+      frontier.total > 0
+        ? PATH_VERDICTS.reachLowerBound
+        : complete
+          ? PATH_VERDICTS.reachComplete
+          : PATH_VERDICTS.reachNotReady,
+    total: page.total,
+    offset: page.offset,
+    rows: page.rows,
+    frontier,
+    searched: {
+      visited: found.order.length,
+      depth: deepest,
+      cut: found.budget ? 'budget' : atLimit.length > 0 ? 'depth' : 'none',
+    },
+    notes: [...notesOf(chosen), PATH_NOTES.reach],
+  };
+  const stale: string[] = [];
+  for (const row of page.rows) {
+    const node = index.nodes.get(row.id);
+    if (node !== undefined && isStale(node, files)) stale.push(row.id);
+  }
+  return pagedEnvelope(
+    state,
+    result,
+    stale,
+    { truncated: page.truncated, cursor: page.cursor },
+    notReady,
+  );
+}
+
+interface ReachRow extends PathNode {
+  readonly distance: number;
+  readonly via: PathStep;
+  readonly certain: boolean;
 }
 
 type PayloadNode = GraphPayload['nodes'][number];
@@ -521,7 +883,10 @@ function isStale(node: PayloadNode, files: GraphIndex['files']): boolean {
 }
 
 /** The step-table rows the chosen layers admit, by edge type, in STEP_TABLE order. */
-function admittedRows(chosen: ReadonlySet<PathLayer>): ReadonlyMap<string, readonly StepRule[]> {
+function admittedRows(
+  chosen: ReadonlySet<PathLayer>,
+  reach: boolean,
+): ReadonlyMap<string, readonly StepRule[]> {
   const calls = chosen.has('calls');
   const hasCall = calls && (chosen.has('cfg') || chosen.has('cdg'));
   const hasParam = calls && chosen.has('dfg');
@@ -533,7 +898,7 @@ function admittedRows(chosen: ReadonlySet<PathLayer>): ReadonlyMap<string, reado
           ? hasCall
           : hasParam
         : chosen.has(row.layer);
-    if (admitted) push(byType, row.type, row);
+    if (admitted && !(reach && row.reach === 'none')) push(byType, row.type, row);
   }
   return byType;
 }
@@ -552,6 +917,7 @@ function stepsOf(
   calls: CallIndex,
   rows: ReadonlyMap<string, readonly StepRule[]>,
   forward: boolean,
+  reach: boolean,
   id: string,
 ): Step[] {
   const here = index.nodes.get(id)?.type;
@@ -569,7 +935,8 @@ function stepsOf(
     if (other === undefined || !aliasOk(ed)) return;
     for (const row of list) {
       // Going forward with row.along (or backward against it) the step leaves E.source.
-      if ((forward ? row.along : !row.along) !== isOut) continue;
+      const rowForward = reach && row.reach === 'flip' ? !forward : forward;
+      if ((rowForward ? row.along : !row.along) !== isOut) continue;
       const mine = isOut ? row.source : row.target;
       const theirs = isOut ? row.target : row.source;
       if (!mine.includes(here) || !theirs.includes(other)) continue;
@@ -693,6 +1060,85 @@ function pathOf(index: PathIndex, fromId: string, chain: readonly Step[]): Found
   };
 }
 
+/** R3's unattributed-call: unvisited CALLs with no CALLS edge to a SYMBOL, named like a visited declaration. */
+function unattributedCalls(
+  index: PathIndex,
+  payload: GraphPayload,
+  order: readonly string[],
+): string[] {
+  const names = new Set<string>();
+  for (const id of order) {
+    const node = index.nodes.get(id);
+    if (node?.type !== 'METHOD' && node?.type !== 'TYPE_DECL' && node?.type !== 'MEMBER') continue;
+    const name = str(node.data?.['name']);
+    if (name !== null) names.add(name);
+  }
+  const visited = new Set(order);
+  const hits: string[] = [];
+  for (const node of payload.nodes) {
+    if (node.type !== 'CALL' || visited.has(node.id) || hits.includes(node.id)) continue;
+    const callee = str(node.data?.['callee_name']);
+    if (callee === null) continue;
+    const linked = (index.out.get(node.id) ?? []).some(
+      (e) => e.type === 'CALLS' && index.nodes.get(e.target)?.type === 'SYMBOL',
+    );
+    if (linked) continue;
+    if (names.has(callee) || names.has(callee.slice(callee.lastIndexOf('.') + 1))) {
+      hits.push(node.id);
+    }
+  }
+  return hits;
+}
+
+function stringList(value: unknown): string[] | null {
+  return Array.isArray(value) && value.every((v) => typeof v === 'string')
+    ? value.filter((v) => typeof v === 'string')
+    : null;
+}
+
+/** R3's unattributed-import: the sites (`<IMPORT id>#<k>`) of unvisited IMPORTs that land in visited files. */
+function unattributedImports(
+  index: PathIndex,
+  payload: GraphPayload,
+  order: readonly string[],
+): string[] {
+  const visited = new Set(order);
+  const files = new Set<string>();
+  const moduleFiles = new Set<string>();
+  for (const id of order) {
+    const node = index.nodes.get(id);
+    const file = str(node?.data?.['file']);
+    if (node === undefined || file === null) continue;
+    files.add(file);
+    if (node.type === 'MODULE') moduleFiles.add(file);
+  }
+  const hits: string[] = [];
+  const seen = new Set<string>();
+  for (const node of payload.nodes) {
+    if (node.type !== 'IMPORT' || visited.has(node.id) || seen.has(node.id)) continue;
+    seen.add(node.id);
+    const data = node.data ?? {};
+    const modules = stringList(data['target_module']);
+    if (modules === null) continue;
+    const bound = stringList(data['bound_names']);
+    const sites = bound !== null ? bound.length : modules.length;
+    const symbols = stringList(data['target_symbol']);
+    const bareImports = stringList(data['bound_imports']);
+    const noEdge =
+      !(index.out.get(node.id) ?? []).some((e) => e.type === 'IMPORTS') &&
+      Array.isArray(data['resolution_status']);
+    for (let k = 0; k < sites; k++) {
+      const module = modules[k];
+      if (module === undefined) continue;
+      const edgeless = symbols !== null ? symbols[k] === '' || noEdge : noEdge;
+      if ((edgeless && files.has(module)) || (bareImports?.[k] === '' && moduleFiles.has(module))) {
+        hits.push(`${node.id}#${k}`);
+      }
+    }
+  }
+  return hits;
+}
+
 /** The frontier (step 5). */
 function frontierOf(
   index: PathIndex,
@@ -701,7 +1147,9 @@ function frontierOf(
   order: readonly string[],
   budgetLeft: readonly string[],
   atLimit: readonly string[],
-  toId: string,
+  unattributedCall: readonly string[],
+  unattributedImport: readonly string[],
+  toId: string | null,
 ): { total: number; kinds: { kind: string; count: number; sample: string[] }[] } {
   const hits = new Map<string, string[]>();
   const hit = (kind: string, id: string): void => push(hits, kind, id);
@@ -759,6 +1207,8 @@ function frontierOf(
         break;
     }
   }
+  for (const id of unattributedCall) hit('unattributed-call', id);
+  for (const id of unattributedImport) hit('unattributed-import', id);
   for (const id of atLimit) hit('depth-limit', id);
   for (const id of budgetLeft) hit('budget', id);
   const kinds = FRONTIER_KINDS.flatMap((kind) => {
@@ -780,7 +1230,8 @@ export function pathBetweenDescription(): string {
     'The shortest paths between two nodes over the layers you choose, made only of edges the graph holds. from and to are a node id (a declaration from find_symbol or file_outline, a call, an import, a parameter, a statement) or an exact SYMBOL fqn.',
     'layers (default calls): calls (a body to its call sites IN_SCOPE, CALLS to the SYMBOL, DEFINES back to the declaration), imports (a declaration DECLARES an IMPORT, IMPORTS to the SYMBOL, DEFINES back, and DECLARES up to the enclosing declaration or down to a nested one), inherits (INHERITS_FROM to the SYMBOL, DEFINES back to the base), cfg (CFG), cdg (CDG) and dfg (REACHING_DEF). With calls and a statement layer, a statement reaches its calls (HAS_CALL) and a method its parameters (HAS_PARAM), so a path enters a callee through a calls step: crossing call. A dfg step from a module-level binding into a method is crossing module-data-flow. ALIAS_OF is followed as a re-export, though the graph does not write ALIAS_OF yet (the resolver follows re-exports itself).',
     'direction backward walks every step the other way (who reaches to). max_depth counts edges (default 40, at most 200); paths asks for up to 10 shortest paths, in a fixed order.',
-    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement layers, the depth limit and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
+    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement layers, the depth limit (a node at max_depth with a step to a node not visited) and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
     'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is statement-level in Python functions with a statement tier and sparse elsewhere (TypeScript, nested functions, module and class bodies), and TypeScript has no statement layers yet (no cfg or cdg).',
+    "Without to, the reach mode answers impact: every node the walk reaches from from, by default backward over calls and imports. It follows dependencies only: backward is what depends on from (callers, importers, the module or method that declares or contains it, subclasses, the statements a definition reaches or a condition controls), forward is what from depends on; it never walks from a member to its siblings. cfg is refused there (execution order is not dependence; use cdg and dfg), and works with to. Each row is a node with its distance, via (the first step it came by) and certain (false when only an ambiguous call reaches it). complete is true only when the frontier is empty and the graph is ready with no stale code on the way: the verdict is then 'every node these layers reach within max_depth', else 'a lower bound: the frontier counts what the search could not follow' or 'a lower bound: the graph is not ready or holds stale code, so it may lack edges'. Backward, the frontier also counts calls and import sites the resolver has not linked that could depend on what was reached (unattributed-call, unattributed-import); A6, method-call resolution, will shrink unattributed-call. Rows are paged: limit (default 50, at most 200) and cursor. paths applies only with to, limit and cursor only without it (else invalid-arguments).",
   ].join(' ');
 }
