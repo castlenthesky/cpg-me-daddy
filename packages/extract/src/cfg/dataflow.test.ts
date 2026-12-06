@@ -1387,3 +1387,45 @@ describe('L5c round two: every kind of edge, every copy, every reader', () => {
     },
   ]);
 });
+
+// L5d (decisions 306 and 311): a body CPython never compiles (its condition folded at optimize 0 and 1,
+// dis: no instruction on its lines) is unreachable, so L5c's rule drops what it defines.
+describe('L5d: nothing flows out of a body whose condition CPython folds', () => {
+  check([
+    {
+      title: 'if not True and while 1 - 1 bodies define nothing that reaches on',
+      source: [
+        'def f():',
+        '    x = 1',
+        '    if not True:',
+        '        x = 2',
+        '    while 1 - 1:',
+        '        x = 3',
+        '    use(x)',
+      ],
+      expected: ['x: L2 -> L7', 'x: L2 -> use(x)@L7'],
+    },
+    {
+      title: 'g() and False evaluates g() but never enters its body',
+      source: ['def f():', '    x = 1', '    if g() and False:', '        x = 2', '    use(x)'],
+      expected: ['x: L2 -> L5', 'x: L2 -> use(x)@L5'],
+    },
+    {
+      title: 'a case guard folded false: its body defines nothing',
+      source: [
+        'def f():',
+        '    x = 1',
+        '    match g():',
+        '        case _ if 0:',
+        '            x = 2',
+        '    use(x)',
+      ],
+      expected: ['x: L2 -> L6', 'x: L2 -> use(x)@L6'],
+    },
+    {
+      title: 'if __debug__ keeps both ways (D1: True at optimize 0, False at optimize 1)',
+      source: ['def f():', '    x = 1', '    if __debug__:', '        x = 2', '    use(x)'],
+      expected: ['x: L2 -> L5', 'x: L2 -> use(x)@L5', 'x: L4 -> L5', 'x: L4 -> use(x)@L5'],
+    },
+  ]);
+});

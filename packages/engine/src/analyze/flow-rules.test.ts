@@ -526,6 +526,8 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
       unreachable(C, '52:4', 'return', 'elif_literal'), // after if n: return / elif 1: return
       unreachable(C, '57:8', 'aug assignment', 'while_false'), // while False:
       unreachable(C, '59:8', 'aug assignment', 'while_false'), // while 0.0:
+      // L5d (decision 311): CPython 3.12 folds () at optimize 0 and 1 (dis: line 89 has no instruction)
+      unreachable(C, '89:8', 'aug assignment', 'near_not_literals'), // if ():
       unreachable(U, '13:4', 'expression', 'after_return'), // line 14 follows it: not a head
       unreachable(U, '19:4', 'expression', 'after_raise'),
       unreachable(U, '26:12', 'expression', 'after_break_and_continue'), // after break
@@ -585,14 +587,19 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
       ifTrue(C, '50:4', 'elif_literal'), // elif 1: the elif clause's own range
       whileFalse(C, '56:4', 'while_false'), // while False
       whileFalse(C, '58:4', 'while_false'), // while 0.0
+      // L5d (decision 311): folded by CPython 3.12 at optimize 0 and 1 (reports/L5d-checkpoint.md §2)
+      ifTrue(C, '82:4', 'near_not_literals'), // not 0
+      ifTrue(C, '84:4', 'near_not_literals'), // -1
+      ifFalse(C, '88:4', 'near_not_literals'), // ()
+      ifTrue(C, '90:4', 'near_not_literals'), // (1,)
       ifFalse(U, '48:4', 'dead_branches'), // if False
       whileFalse(U, '50:4', 'dead_branches'), // while 0
       ifTrue(U, '56:4', 'elif_after_true'), // if True
     ]);
     // Near-misses, none above: the module-level `if False:` (no tier); `while True:` with a break and
     // `while 1:` with a return (constant.py 64 and 68), and every other while True / while 1 in the
-    // fixtures; not 0, -1, 1 == 1, (), (1,), f"", __debug__, TYPE_CHECKING and a walrus (none is an
-    // ast.Constant); `if x:` in a finally that no modelled path enters (line 77: the builder emits no
+    // fixtures; 1 == 1, f"", __debug__ (D1: True at optimize 0, False at 1), TYPE_CHECKING and a walrus
+    // (CPython keeps both exits; L5d); `if x:` in a finally that no modelled path enters (line 77: the builder emits no
     // way out of that finally, so the IF has only its true edge, but it is not reached).
     expect(outcome.findings.every((f) => f.ruleId === 'constant-condition')).toBe(true);
     expect(outcome.skipped).toStrictEqual(NO_TIER);
@@ -635,7 +642,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
       counts.get('unreachable-code'),
       counts.get('constant-condition'),
       counts.get('always-raises'),
-    ]).toStrictEqual([26, 20, 9]); // L5b: with_then_dead
+    ]).toStrictEqual([27, 24, 9]); // L5b: with_then_dead
   });
 
   it('a rule switched off is not run, and the config severity reaches the findings', () => {
@@ -652,7 +659,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
     expect(result.findings.some((f) => f.ruleId === 'constant-condition')).toBe(false);
     const dead = result.findings.filter((f) => f.ruleId === 'unreachable-code');
     const raising = result.findings.filter((f) => f.ruleId === 'always-raises');
-    expect([dead.length, raising.length]).toStrictEqual([26, 9]);
+    expect([dead.length, raising.length]).toStrictEqual([27, 9]);
     expect(dead.every((f) => f.severity === 'error')).toBe(true);
     expect(raising.every((f) => f.severity === 'warning')).toBe(true);
     const severe = analyze(payload, {
@@ -663,7 +670,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
       },
     }).findings;
     const constant = severe.filter((f) => f.ruleId === 'constant-condition');
-    expect(constant.length).toBe(20);
+    expect(constant.length).toBe(24);
     expect(constant.every((f) => f.severity === 'error')).toBe(true);
     expect(
       severe.filter((f) => f.ruleId === 'unreachable-code').every((f) => f.severity === 'info'),
