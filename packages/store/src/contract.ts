@@ -113,6 +113,11 @@ export interface WriteReceipt {
   readonly removedSymbolIds?: readonly string[];
 }
 
+/**
+ * A path the graph holds (C-STORE INV-29, decision 291): a FILE, or a file that code nodes name with
+ * no FILE (a merge-filesystem removal applied without the delete-file after it). Such a path's row
+ * has seq -1 and revision_id '', and nodeCount counts those nodes.
+ */
 export interface FileState {
   readonly file: WorkspacePath;
   /** The last replace-file / delete-file seq; -1 when the code tier never wrote this file. */
@@ -193,7 +198,10 @@ export interface GraphStore {
   close(): Promise<void>;
   write(op: WriteOp): Promise<WriteReceipt>;
   overlayWriter(job: string): OverlayWriter;
-  /** filesystem-reconciliation, revision-reconciliation. Sorted by file. */
+  /**
+   * filesystem-reconciliation, revision-reconciliation, and index()'s removals: every path the graph
+   * holds, code nodes with no FILE included (C-STORE INV-29). Sorted by file.
+   */
   fileStates(): Promise<readonly FileState[]>;
   /** id-uniqueness: every node's key for one label, duplicates included. */
   nodeKeys(label: NodeLabel): Promise<readonly string[]>;

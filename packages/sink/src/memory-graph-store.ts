@@ -353,6 +353,16 @@ export function createStoreHalf(cell: GraphCell, now: () => number): StoreHalf {
           nodeCount,
         });
       }
+      // INV-29: a path only code nodes hold has no FILE row; it is listed with seq -1, revision ''.
+      const withFile = new Set<string>(states.map((state) => state.file));
+      for (const file of graph.ownedFiles()) {
+        if (withFile.has(file) || !isWorkspacePath(file)) continue;
+        let nodeCount = 0;
+        for (const slot of graph.fileSlots(file)) {
+          if (slot.node.type !== 'FILE') nodeCount += 1;
+        }
+        if (nodeCount > 0) states.push({ file, seq: -1, revision_id: '', nodeCount });
+      }
       return sortByField(states, 'file');
     },
 

@@ -343,6 +343,47 @@ describe('index under consumers.store falkor', () => {
     expect(failure).toMatchObject({ kind: 'engine-timeout', budgetMs: 50 });
   });
 
+  // Sprint 89g (decision 290): index reads what FalkorDB holds before it writes; that read fails
+  // like every FalkorDB read, classified, never as a raw StoreError.
+  it('a FalkorDB read of what the store holds that fails: index rejects with the classified failure', async () => {
+    const root = await workspace({ 'a.py': '' });
+    const falkor = fakeFalkor([]);
+    let reads = 0;
+    const engine = engineWith(
+      { store: { mode: 'remote', queryTimeoutMs: 50 } },
+      {
+        async openFalkor(config, options) {
+          const opened = await falkor.openFalkor(config, options);
+          const states = opened.store.fileStates.bind(opened.store);
+          return {
+            ...opened,
+            store: {
+              ...opened.store,
+              // connect reads it first (the write-seq floor); the index's read is the one lost.
+              fileStates: () => {
+                reads += 1;
+                return reads === 1
+                  ? states()
+                  : Promise.reject(storeError('TIMEOUT', 'Query timed out'));
+              },
+            },
+          };
+        },
+      },
+    );
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const failure = await failureOf(
+      engine.index(
+        { config: { root }, session, resumeFrom: null },
+        () => {},
+        new AbortController().signal,
+      ),
+    );
+    await session.close();
+    expect(reads).toBe(2);
+    expect(failure).toMatchObject({ kind: 'engine-timeout', budgetMs: 50 });
+  });
+
   it('a second process against a persistent graph writes it again: seqs continue above the stored ones (INV-13, review fix)', async () => {
     // One durable "graph" outlives two engines (two `cpg index --store falkor` processes); each
     // engine has its own fresh memory store, so its own seq allocator.

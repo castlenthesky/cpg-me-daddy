@@ -73,7 +73,13 @@ const EDGE_TYPE_BY_NAME: ReadonlyMap<string, EdgeType> = new Map(
 const FILE_STATES =
   'MATCH (f:FILE) OPTIONAL MATCH (n:CPG {file: f.path}) ' +
   `RETURN f.path AS file, f.${FILE_CODE_SEQ} AS seq, f.revision_id AS revision_id, ` +
-  'count(n) AS nodeCount';
+  'count(n) AS nodeCount ' +
+  // INV-29: a path only code nodes hold (no FILE) is listed with seq -1 and revision ''. Counted
+  // per file first, so the FILE lookup runs once per file, not once per node.
+  'UNION ALL MATCH (c:CPG) WHERE c.file IS NOT NULL AND NOT c:FILE ' +
+  'WITH c.file AS file, count(c) AS nodeCount ' +
+  'OPTIONAL MATCH (g:FILE {path: file}) WITH file, nodeCount, g WHERE g IS NULL ' +
+  "RETURN file, -1 AS seq, '' AS revision_id, nodeCount";
 const STATS =
   'MATCH (n) WITH count(n) AS nodeCount OPTIONAL MATCH ()-[r]->() ' +
   'RETURN nodeCount, count(r) AS edgeCount';

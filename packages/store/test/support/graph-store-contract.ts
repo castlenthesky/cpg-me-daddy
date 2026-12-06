@@ -941,6 +941,65 @@ export function verifyGraphStoreContract(
       expect((await stateOf('a.py'))?.seq).toBe(3);
     });
 
+    const orphanA = async () => {
+      await seed();
+      const before = await store.fileStates();
+      const held = before.find((s) => s.file === 'a.py');
+      if (held === undefined) throw new Error('seed holds a.py');
+      await store.write(mergeFs({ removals: [wp('a.py')] }));
+      return { before, held };
+    };
+
+    // Decision 291 (sprint 89g): a merge-filesystem removal takes a file's FILE alone; its code goes
+    // by the delete-file after it. A run that dies between the two leaves code nodes with no FILE,
+    // and fileStates is how index and verify find them: a row for the path they name, seq -1,
+    // revision_id '', nodeCount their count. Expected values: the state before the removal.
+    describe('code nodes whose FILE is gone (decision 291)', () => {
+      it('fileStates reports their path: seq -1, revision empty, their count; the others unchanged', async () => {
+        const { before, held } = await orphanA();
+        expect(await fileOf('a.py')).toBeUndefined();
+        expect(await store.fileStates()).toEqual([
+          { file: 'a.py', seq: -1, revision_id: '', nodeCount: held.nodeCount },
+          ...before.filter((s) => s.file !== 'a.py'),
+        ]);
+      });
+
+      it('a delete-file of their path removes them and the row', async () => {
+        const { before } = await orphanA();
+        expect((await store.write(del('a.py', 2))).applied).toBe(true);
+        expect(await store.fileStates()).toEqual(before.filter((s) => s.file !== 'a.py'));
+        expect((await store.readFile(wp('a.py'))).nodes).toEqual([]);
+      });
+
+      it('their FILE back, edited, and a replace-file: one row, its nodes replaced, never doubled', async () => {
+        const { before, held } = await orphanA();
+        await store.write(
+          mergeFs({ files: [fsFile('a.py', REV_A2)], links: [link('.', 'FILE', 'a.py')] }),
+        );
+        // The edit drops f and adds g: an orphan the replace-file left behind would still be f.
+        expect(
+          (
+            await store.write(
+              replace(
+                'a.py',
+                2,
+                REV_A2,
+                [moduleRow(A_MOD, 'a.py', REV_A2, 'a'), methodRow(A_G, 'a.py', REV_A2, 'g')],
+                [e('DECLARES', MOD(A_MOD), METHOD(A_G))],
+              ),
+            )
+          ).applied,
+        ).toBe(true);
+        const code = (await store.readFile(wp('a.py'))).nodes.filter((n) => n.label !== 'FILE');
+        expect(code.map((n) => n.key).toSorted()).toEqual([A_G, A_MOD].toSorted());
+        expect(await store.fileStates()).toEqual(
+          before.map((s) =>
+            s.file === 'a.py' ? { ...held, seq: 2, revision_id: REV_A2, nodeCount: 2 } : s,
+          ),
+        );
+      });
+    });
+
     it('bumps FILE.version 1, 2, 3 by read-modify-write, never pinned at 1 (F-1)', async () => {
       await store.write(TREE);
       const versions: unknown[] = [];
