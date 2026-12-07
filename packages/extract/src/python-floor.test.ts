@@ -158,6 +158,16 @@ const FSTRING: readonly Row[] = [
   ['nq-through-nested', `x = f"{f'{"a"}'}"\n`, floor('3.12', 'fstring-nested-quote', '1:6')],
   // 'a' reuses the middle f'...''s quote, not the outer one's: the middle f-string's field, 1:9.
   ['nq-nearest', `x = f"{f'{'a'}'}"\n`, floor('3.12', 'fstring-nested-quote', '1:9')],
+  // Sabotage gap (mutant #19): the NEAREST enclosing f-string wins. The inner """a""" starts with
+  // the middle f"..."'s quote and with the outer f"""..."""'s; the middle " does not reuse the
+  // outer """, so the only reuse is the inner string's, in the middle f-string's field, 1:11
+  // (searched outermost first it would be the outer field, 1:8). 3.11 rejects it, 3.12 and 3.14 accept
+  // it, and the tree is clean.
+  [
+    'nq-nearest-over-outer',
+    `x = f"""{f"{"""a"""}"}"""\n`,
+    floor('3.12', 'fstring-nested-quote', '1:11'),
+  ],
   // Starts with, not equals: """ starts with ".
   ['nq-starts-with', `x = f"{"""a"""}"\n`, floor('3.12', 'fstring-nested-quote', '1:6')],
   // A capital F prefix is an f-string too.

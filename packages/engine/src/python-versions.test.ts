@@ -154,6 +154,11 @@ describe('readPyproject: a line inside a value is not a header or a key', () => 
     const text = `[project]\nx = ['a\\', 'b']\nrequires-python = ">=3.12"\n`;
     expect(read(text)).toEqual(str('>=3.12'));
   });
+  // Sabotage gap (BMO-160 1a, mutant #4): only a basic string has escapes, so a literal value keeps
+  // its backslash as written. tomllib on CPython 3.11, 3.12 and 3.14 reads '>=3.12\\x' the same.
+  it('a backslash in a literal requires-python value is kept as written, not unread', () => {
+    expect(read("[project]\nrequires-python = '>=3.12\\x'\n")).toEqual(str('>=3.12\\x'));
+  });
   it('a { left open spans lines: a [header]-like line inside it is content', () => {
     const text = '[project]\nlicense = {\n[tool.x]\n}\nrequires-python = ">=3.12"\n';
     expect(read(text)).toEqual(str('>=3.12'));
