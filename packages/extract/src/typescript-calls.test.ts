@@ -514,9 +514,7 @@ describe('class bases (decision 224(a))', () => {
 
   it.each([
     ['an ERROR beside the clause (`extends A.`)', 'class U extends A. {}\n'],
-    // BMO-173: `extends A<,>` was this row until tree-sitter-typescript-next read it as no class at all.
-    // tsc: "Type expected." Both grammars give `keyof` a MISSING operand and keep the class.
-    ['a MISSING type argument (`extends A<keyof>`)', 'class U extends A<keyof> {}\n'],
+    ['a MISSING type argument (`extends A<,>`)', 'class U extends A<,> {}\n'],
     ['a stray token in the header (`extends A @`)', 'class U extends A @ {}\n'],
   ])('a damaged class header gives no base site: %s', async (_name, source) => {
     const file = await extract(source);
@@ -1524,15 +1522,54 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
   });
 });
 
-// BMO-175, closed by BMO-173 (decision 337 Q5): `await o.read<T>(c)` made no CALL, because
-// tree-sitter-typescript 0.23.2 parsed it as a call whose function is `await o.read<T>`. tsc 5.9.3
-// reads each line below as an AwaitExpression whose operand is a CallExpression with type arguments
-// (no parse diagnostic), and tree-sitter-typescript-next 0.25.4 does too, so decision 224(a) gives one
-// CALL of kind await per line, ranged over the whole await expression. One row per shape the ten
-// sites hold: cpg bootstrap.ts 112/135/166 (a member call in a declarator), bootstrap.ts 210 and
-// falkordb-service admin.ts/graph.ts (a statement, a longer chain), yggdrasil upstream.ts 81/109/143
-// (a bare callee), falkor-store.ts 716 (`return await`), and two the spike found beside them: a
-// parenthesized await read through `.data`, and a conditional's two branches.
+// BMO-175 (owner decision 345; controller decisions 345a and 345b; C-EXTRACT, decision 345):
+// tree-sitter-typescript 0.23.2 parses `await o.read<T>(c)` as a call whose `function` is the await
+// expression `await o.read`, the type arguments and the arguments the call's. tsc 5.9.3 reads an
+// AwaitExpression whose operand is a CallExpression with type arguments, so the walker reads that shape
+// as decision 224(a)'s one CALL of kind await, ranged over the whole await expression (345 (a)). One row
+// per shape the corpus sites hold: cpg bootstrap.ts 112/135/166 (a member call in a declarator),
+// bootstrap.ts 210 and falkordb-service admin.ts/graph.ts (a statement, a longer chain), yggdrasil
+// upstream.ts 81/109/143 (a bare callee), falkor-store.ts 716 (`return await`) and 386/401/402 (in N1's
+// nested regions: nested-calls.test.ts), and beside them a parenthesized await read through `.data` and
+// a conditional's two branches. A postfix chain on the shape (`.data`, `[0]`, `!`, `?.`, a call, a tagged
+// template) is inside tsc's await: each call of the chain is a CALL over the range tsc gives it, of kind
+// call, and the chain's outermost node, when it is a named call, is the await's CALL (345 (b)). Every
+// expected value is tsc 5.9.3's reading under tools/ts-tier-oracle.mjs's CALL rule (an await of a named
+// call is one CALL at the await; any other named call, `new` or tagged template is its own CALL).
+/** Each outermost call of a chain on the awaited call: tsc's AwaitExpression is its CALL (kind await). */
+const CHAIN_HEADS = [
+  'async function g(o: any, a: any, c: any) {',
+  '  await f<Row>(a).then(c);',
+  '  await o.read<Row>(c).then(a, c);',
+  '  await f<Row>(a).b.c(o);',
+  '  await f<Row>(a)?.then(c);',
+  '  await f<Row>(a)!.then(c);',
+  '  await f<Row>(a)().h(c);',
+  '  await f<Row>(a).g<U>(c);',
+  '  await this.f<Row>(a).then(c);',
+  '}',
+  '',
+].join('\n');
+
+const CHAIN_HEAD_CALLS = [
+  'g:0 await then recv=f<Row>(a) args=1 2:2-2:25 -> METHOD:g',
+  'g:1 call f args=1 2:8-2:17 -> METHOD:g',
+  'g:2 await then recv=o.read<Row>(c) args=2 3:2-3:33 -> METHOD:g',
+  'g:3 call read recv=o args=1 3:8-3:22 -> METHOD:g',
+  'g:4 await c recv=f<Row>(a).b args=1 4:2-4:24 -> METHOD:g',
+  'g:5 call f args=1 4:8-4:17 -> METHOD:g',
+  'g:6 await then recv=f<Row>(a) args=1 5:2-5:26 -> METHOD:g',
+  'g:7 call f args=1 5:8-5:17 -> METHOD:g',
+  'g:8 await then recv=f<Row>(a)! args=1 6:2-6:26 -> METHOD:g',
+  'g:9 call f args=1 6:8-6:17 -> METHOD:g',
+  'g:10 await h recv=f<Row>(a)() args=1 7:2-7:24 -> METHOD:g',
+  'g:11 call f args=1 7:8-7:17 -> METHOD:g',
+  'g:12 await g recv=f<Row>(a) args=1 8:2-8:25 -> METHOD:g',
+  'g:13 call f args=1 8:8-8:17 -> METHOD:g',
+  'g:14 await then recv=this.f<Row>(a) args=1 9:2-9:30 -> METHOD:g',
+  'g:15 call f recv=this args=1 9:8-9:22 -> METHOD:g',
+];
+
 describe('BMO-175: an awaited call with type arguments is a CALL of kind await', () => {
   it('a member call, a longer chain, a bare callee, parenthesized, both conditional branches, returned', async () => {
     const file = await extract(
@@ -1570,31 +1607,223 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
     ]);
   });
 
-  // The same precedence under a prefix or binary operator (the spike's BMO-175 family). tsc: a
-  // PrefixUnaryExpression, TypeOfExpression, VoidExpression or BinaryExpression whose operand holds the
-  // CallExpression, so each is a plain CALL. `await m<T>(a)()`: the awaited call's callee is a call (no
-  // name), so it gives no CALL and is descended, and `m<T>(a)` is a plain CALL (decision 224(b)).
-  it('under !, typeof, void, unary minus and +, and an awaited call of a call', async () => {
+  it('a postfix chain on it is inside the await: each call of the chain over the range tsc gives it', async () => {
     const file = await extract(
       [
-        'async function g(o: any, a: number) {',
-        '  const x = !o.get<T>().y;',
-        '  const y = typeof f<T>();',
-        '  void h<T>(a);',
-        '  const z = -k<T>();',
-        '  const w = a + make<T>(1).v;',
-        '  await m<T>(a)();',
+        'async function g(o: any, a: any, c: any) {',
+        '  const d = await o.read<Row>(c).data;',
+        '  const e = await f<Row>(a)[0];',
+        '  const n = await f<Row>(a)!;',
+        '  const p = await f<Row>(a)?.x;',
+        '  await m<Row>(a)();',
+        '  await f<Row>(a)()();',
+        '  await f<Row>(a)<U>(c);',
+        '  const t = c ? await f<Row>(a).x : 1;',
         '}',
         '',
       ].join('\n'),
     );
+    // No await of a named call: the chain's outer calls have a call as callee (no name, decision 224(b)).
     expect(calls(file)).toEqual([
-      'g:0 call get recv=o args=0 2:13-2:23 -> METHOD:g',
-      'g:1 call f args=0 3:19-3:25 -> METHOD:g',
-      'g:2 call h args=1 4:7-4:14 -> METHOD:g',
-      'g:3 call k args=0 5:13-5:19 -> METHOD:g',
-      'g:4 call make args=1 6:16-6:26 -> METHOD:g',
-      'g:5 call m args=1 7:8-7:15 -> METHOD:g',
+      'g:0 call read recv=o args=1 2:18-2:32 -> METHOD:g',
+      'g:1 call f args=1 3:18-3:27 -> METHOD:g',
+      'g:2 call f args=1 4:18-4:27 -> METHOD:g',
+      'g:3 call f args=1 5:18-5:27 -> METHOD:g',
+      'g:4 call m args=1 6:8-6:17 -> METHOD:g',
+      'g:5 call f args=1 7:8-7:17 -> METHOD:g',
+      'g:6 call f args=1 8:8-8:17 -> METHOD:g',
+      'g:7 call f args=1 9:22-9:31 -> METHOD:g',
+    ]);
+    expect(sites(file).filter((s) => s.includes(' call '))).toEqual([
+      'CALL:g:0 call o.read @2:20 METHOD:g local',
+      'CALL:g:1 call f @3:18 METHOD:g',
+      'CALL:g:2 call f @4:18 METHOD:g',
+      'CALL:g:3 call f @5:18 METHOD:g',
+      'CALL:g:4 call m @6:8 METHOD:g',
+      'CALL:g:5 call f @7:8 METHOD:g',
+      'CALL:g:6 call f @8:8 METHOD:g',
+      'CALL:g:7 call f @9:22 METHOD:g',
     ]);
   });
+
+  it("the chain's outermost named call is the await's CALL; its receiver is the chain as tsc reads it", async () => {
+    const file = await extract(CHAIN_HEADS);
+    expect(calls(file)).toEqual(CHAIN_HEAD_CALLS);
+    // The outer call's receiver is a call (computed, decision 224(b)); `o` is a parameter (local).
+    expect(sites(file).filter((s) => s.includes(' call '))).toEqual([
+      'CALL:g:0 call then @2:18 METHOD:g computed',
+      'CALL:g:1 call f @2:8 METHOD:g',
+      'CALL:g:2 call then @3:23 METHOD:g computed',
+      'CALL:g:3 call o.read @3:10 METHOD:g local',
+      'CALL:g:4 call c @4:20 METHOD:g computed',
+      'CALL:g:5 call f @4:8 METHOD:g',
+      'CALL:g:6 call then @5:19 METHOD:g computed',
+      'CALL:g:7 call f @5:8 METHOD:g',
+      'CALL:g:8 call then @6:19 METHOD:g computed',
+      'CALL:g:9 call f @6:8 METHOD:g',
+      'CALL:g:10 call h @7:20 METHOD:g computed',
+      'CALL:g:11 call f @7:8 METHOD:g',
+      'CALL:g:12 call g @8:18 METHOD:g computed',
+      'CALL:g:13 call f @8:8 METHOD:g',
+      'CALL:g:14 call then @9:23 METHOD:g computed',
+      'CALL:g:15 call this.f @9:13 METHOD:g',
+    ]);
+  });
+
+  it('tsx reads each chain as typescript does', async () => {
+    expect(calls(await extract(CHAIN_HEADS, 'main.tsx'))).toEqual(CHAIN_HEAD_CALLS);
+  });
+
+  it('a tagged template on it, calls in an inline function in it, a comment after `await`', async () => {
+    const file = await extract(
+      [
+        'async function g(o: any, a: any, c: any) {',
+        '  await f<Row>(a)`t`;',
+        '  await f<Row>(a).g`x${c}`;',
+        '  await f<Row>(() => h(a)).then(c);',
+        '  await f<Row>(a).then(() => k<U>(c));',
+        '  await /* c */ f<Row>(a).then(c);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // A tagged template is no CallExpression, so an await of one is no await CALL (the tag is the CALL).
+    expect(calls(file)).toEqual([
+      'g:0 call f args=1 2:8-2:17 -> METHOD:g',
+      'g:1 call g recv=f<Row>(a) args=2 3:8-3:26 -> METHOD:g',
+      'g:2 call f args=1 3:8-3:17 -> METHOD:g',
+      'g:3 await then recv=f<Row>(() => h(a)) args=1 4:2-4:34 -> METHOD:g',
+      'g:4 call f args=1 4:8-4:26 -> METHOD:g',
+      'g:5 call h args=1 4:21-4:25 -> METHOD:g',
+      'g:6 await then recv=f<Row>(a) args=1 5:2-5:37 -> METHOD:g',
+      'g:7 call f args=1 5:8-5:17 -> METHOD:g',
+      'g:8 call k args=1 5:29-5:36 -> METHOD:g',
+      'g:9 await then recv=f<Row>(a) args=1 6:2-6:33 -> METHOD:g',
+      'g:10 call f args=1 6:16-6:25 -> METHOD:g',
+    ]);
+  });
+
+  it('nothing broader: no type arguments, parentheses, a callee that is no name, new, ?.<T>, a comment', async () => {
+    const file = await extract(
+      [
+        'async function g(o: any, a: any, c: any) {',
+        '  await f(a);',
+        '  await f(a).then(c);',
+        '  (await f<Row>(a)).then(c);',
+        '  await (f)<Row>(a);',
+        '  await o[0]<Row>(a);',
+        '  (await f)<Row>(a);',
+        '  await new X<Row>(a);',
+        '  await o.f?.<Row>(a);',
+        '  await f()<Row>(a);',
+        '  await /* c */ f<Row>(a);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // Parentheses end a chain: line 4's await is the inner CALL. `(f)`, `o[0]` and `(await f)` are no
+    // name: no CALL. `await f()<Row>(a)`: the call `f()` is the callee, no name, so the only CALL is f().
+    expect(calls(file)).toEqual([
+      'g:0 await f args=1 2:2-2:12 -> METHOD:g',
+      'g:1 await then recv=f(a) args=1 3:2-3:20 -> METHOD:g',
+      'g:2 call f args=1 3:8-3:12 -> METHOD:g',
+      'g:3 call then recv=(await f<Row>(a)) args=1 4:2-4:27 -> METHOD:g',
+      'g:4 await f args=1 4:3-4:18 -> METHOD:g',
+      'g:5 new X args=1 8:8-8:21 -> METHOD:g',
+      'g:6 await f recv=o args=1 9:2-9:21 -> METHOD:g',
+      'g:7 call f args=0 10:8-10:11 -> METHOD:g',
+      'g:8 await f args=1 11:2-11:25 -> METHOD:g',
+    ]);
+    expect(sites(file).filter((s) => s.includes(' call '))).toEqual([
+      'CALL:g:0 call f @2:8 METHOD:g',
+      'CALL:g:1 call then @3:13 METHOD:g computed',
+      'CALL:g:2 call f @3:8 METHOD:g',
+      'CALL:g:3 call then @4:20 METHOD:g computed',
+      'CALL:g:4 call f @4:9 METHOD:g',
+      'CALL:g:5 call X @8:12 METHOD:g',
+      'CALL:g:6 call o.f @9:10 METHOD:g local',
+      'CALL:g:7 call f @10:8 METHOD:g',
+      'CALL:g:8 call f @11:16 METHOD:g',
+    ]);
+  });
+
+  it('REACHING_DEF from a PARAM to each call of the chain whose argument it is', async () => {
+    const file = await extract(
+      ['export async function g(c: any) {', '  return await f<Row>(c).then(c);', '}', ''].join(
+        '\n',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'g:0 await then recv=f<Row>(c) args=1 2:9-2:32 -> METHOD:g',
+      'g:1 call f args=1 2:15-2:24 -> METHOD:g',
+    ]);
+    expect(reaching(file)).toEqual([
+      'PARAM:g.c -> CALL:g:0 variable=c',
+      'PARAM:g.c -> CALL:g:1 variable=c',
+    ]);
+  });
+
+  // Decision 224's damage rule: an ERROR in the await (between `await` and the callee) gives no CALL,
+  // for the awaited call and for a chain on it; an ERROR beside the callee (`o.<Row>`) gives none too.
+  it('beside a syntax error in the await or the callee, no CALL', async () => {
+    const file = await extract(
+      [
+        'async function g(o: any, a: any, c: any) {',
+        '  await ) f<Row>(a);',
+        '  await ) f<Row>(a).then(c);',
+        '  await o.<Row>(a);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect([file.syntaxError, calls(file)]).toEqual(['2:8 error', []]);
+  });
+});
+
+// The forms tree-sitter-typescript 0.23.2 still misreads (STOP ITEM, decision 345b Q1): a generic call
+// after a prefix operator or as a binary operator's right operand, and an awaited one after `!`, `void`,
+// `typeof`, `await` or a type assertion. The grammar gives these no error and no shape the walker reads,
+// so each is silent: no CALL. Each is 0 on the cpg repo, yggdrasil and the ladder, and
+// tree-sitter-typescript-next read each. A plain test pins that the FILE is clean (tsc reads each with no
+// diagnostic); an it.fails test holds tsc's CALLs. When a grammar or the walker reads a form, its it.fails
+// test starts failing: make it a plain test then. A harness error returns, so it.fails then fails.
+const MISREAD: readonly (readonly [string, readonly string[]])[] = [
+  ['const y = !o.get<Row>().y;', ['g:0 call get recv=o args=0 2:13-2:25 -> METHOD:g']],
+  ['const y = typeof f<Row>();', ['g:0 call f args=0 2:19-2:27 -> METHOD:g']],
+  ['void h<Row>(a);', ['g:0 call h args=1 2:7-2:16 -> METHOD:g']],
+  ['const y = -k<Row>();', ['g:0 call k args=0 2:13-2:21 -> METHOD:g']],
+  ['const y = +f<Row>();', ['g:0 call f args=0 2:13-2:21 -> METHOD:g']],
+  ['const y = ~f<Row>();', ['g:0 call f args=0 2:13-2:21 -> METHOD:g']],
+  ['const y = a + make<Row>(1).v;', ['g:0 call make args=1 2:16-2:28 -> METHOD:g']],
+  ['const y = a * f<Row>();', ['g:0 call f args=0 2:16-2:24 -> METHOD:g']],
+  ['delete o.f<Row>().x;', ['g:0 call f recv=o args=0 2:9-2:19 -> METHOD:g']],
+  ['const y = !await f<Row>(a);', ['g:0 await f args=1 2:13-2:28 -> METHOD:g']],
+  ['void await f<Row>(a);', ['g:0 await f args=1 2:7-2:22 -> METHOD:g']],
+  ['const y = typeof await f<Row>(a);', ['g:0 await f args=1 2:19-2:34 -> METHOD:g']],
+  ['await await f<Row>(a);', ['g:0 await f args=1 2:8-2:23 -> METHOD:g']],
+  ['const y = a + await g<Row>(c);', ['g:0 await g args=1 2:16-2:31 -> METHOD:g']],
+  [
+    'const y = await f<Row>(a) + await g<Row>(c);',
+    ['g:0 await f args=1 2:12-2:27 -> METHOD:g', 'g:1 await g args=1 2:30-2:45 -> METHOD:g'],
+  ],
+  ['const y = <X>await f<Row>(a);', ['g:0 await f args=1 2:15-2:30 -> METHOD:g']],
+];
+
+/** One form as the only statement of `async function g(o: any, a: any, c: any)`. */
+const inG = (form: string): string =>
+  ['async function g(o: any, a: any, c: any) {', `  ${form}`, '}', ''].join('\n');
+
+describe('the forms 0.23.2 still misreads: silent, no CALL (STOP ITEM, decision 345b Q1)', () => {
+  for (const [form, rows] of MISREAD) {
+    it(`${form} is a clean FILE, as tsc reads it`, async () => {
+      expect((await extract(inG(form))).syntaxError).toBeUndefined();
+    });
+    // KNOWN GAP (stop item): no CALL for the generic call. A harness error returns, so this test then
+    // fails instead of passing as the misreading.
+    it.fails(`${form} has tsc's CALLs`, async () => {
+      const got = await extract(inG(form)).then(calls, () => undefined);
+      if (got === undefined) return;
+      expect(got).toEqual(rows);
+    });
+  }
 });

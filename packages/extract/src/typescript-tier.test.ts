@@ -191,6 +191,27 @@ describe('a TypeScript METHOD gets the statement tier (L6.2b)', () => {
   });
 });
 
+// BMO-175 (decision 345): HAS_CALL reaches the awaited generic call's CALL and each CALL of a chain on
+// it, by range: the statement tier and Pass B walk the same nodes. Ranges are tsc 5.9.3's: the await's
+// CALL is the whole await expression, a call inside the chain starts at its callee.
+describe('BMO-175: HAS_CALL to the awaited generic call and a chain on it (decision 345)', () => {
+  it('a statement holding a chain: HAS_CALL to both CALLs; a return of the awaited call: HAS_CALL to it', async () => {
+    const file = await extract(
+      'async function f(a: any) {\n  await g<Row>(a).then(a);\n  return await h<Row>(a).data;\n}\n',
+    );
+    const at = (range: string): string =>
+      file.nodes.find((n) => n.label === 'CALL' && formatRange(n.range) === range)?.id ??
+      `no CALL at ${range}`;
+    expect(tierEdges(file).filter((e) => e.startsWith('HAS_CALL'))).toEqual(
+      [
+        `HAS_CALL ${M}:RETURN:f:0 -> ${at('3:15-3:24')}`,
+        `HAS_CALL ${M}:STATEMENT:f:0 -> ${at('2:2-2:25')}`,
+        `HAS_CALL ${M}:STATEMENT:f:0 -> ${at('2:8-2:17')}`,
+      ].toSorted(),
+    );
+  });
+});
+
 describe('no tier (decision 326)', () => {
   it.each([
     ['a parse error in the body', 'function bad() {\n  const = 1;\n}\n'],

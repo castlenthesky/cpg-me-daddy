@@ -194,25 +194,12 @@ describe('syntaxErrorOf (L5f, R2)', () => {
     expect(value).toBe('2:17 missing-token');
   });
 
-  // BMO-173: `export type * from` was this case's input until the grammar read it. tsc rejects
-  // `export type = 1;` ("'{' expected"), and both grammars put an ERROR at `type` inside the statement.
-  it('gives `error` for an ERROR inside an export statement in typescript', async () => {
-    const value = await onTree('export type = 1;\n', 'typescript', (root) => {
+  it('gives `error` for `export type * from` in typescript', async () => {
+    const value = await onTree("export type * from './x';\n", 'typescript', (root) => {
       expect(damaged(root)).toEqual(['ERROR@0:7!']);
       return syntaxErrorOf(root);
     });
     expect(value).toBe('1:7 error');
-  });
-
-  // BMO-173 (decision 337): TypeScript 5.0's `export type * from` (tsc: an ExportDeclaration, isTypeOnly
-  // true, no diagnostic) is no damage under tree-sitter-typescript-next 0.25.4.
-  it('gives undefined for `export type * from` and `export type * as N from` in typescript', async () => {
-    const source = "export type * from './x';\nexport type * as N from './y';\n";
-    const value = await onTree(source, 'typescript', (root) => {
-      expect(damaged(root)).toEqual([]);
-      return syntaxErrorOf(root);
-    });
-    expect(value).toBeUndefined();
   });
 
   it('gives undefined for a tree without hasError true, whatever it holds', () => {

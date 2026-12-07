@@ -597,12 +597,11 @@ describe("the addon's own checks (lib.rs), called directly", () => {
   });
 
   it('grammar is [ABI, node kinds, fields, parse states], in that order (the wasm oracle, registry.test.ts)', () => {
-    // @vscode/tree-sitter-wasm 0.3.1, read by web-tree-sitter 0.27.0 (sprint 73 design notes, item 1);
-    // typescript and tsx: the tree-sitter-typescript-next v0.25.4 release wasm (BMO-173, decision 337d).
+    // @vscode/tree-sitter-wasm 0.3.1, read by web-tree-sitter 0.27.0 (sprint 73 design notes, item 1).
     expect(['python', 'typescript', 'tsx', 'javascript'].map((l) => raw?.grammar(l))).toEqual([
       [15, 274, 32, 2786],
-      [15, 404, 42, 9343],
-      [15, 426, 45, 9523],
+      [14, 383, 40, 5870],
+      [14, 400, 43, 5986],
       [15, 265, 36, 1870],
     ]);
   });
