@@ -31,10 +31,12 @@ export class NativeParserLoadError extends Error {
 
 /**
  * REAL (BMO-176; controller decision 340, C2 Q2): every parse's budget, in milliseconds on the
- * parsing thread. A constant, not a config key. Measured on the addon (best of 3): the slowest file of
- * the cpg repo 10.5 ms, of yggdrasil 6.4 ms; a 2 MiB file (the walk's cap) 175 ms clean and 308 ms
- * badly damaged. So no honest file comes near it, and a livelocked parse (tree-sitter#5997: 95 s on
- * one TSX line) costs a save at most this, under watch's 2 s (C-WATCH budget_boundary T2_T3).
+ * parsing thread. A constant, not a config key (C4, decision 340c, kept it at 1000). Measured on the
+ * addon at d34e135 (best of 3): the slowest file of the cpg repo 11.1 ms, of yggdrasil 6.5 ms; a 2 MiB
+ * TypeScript file (the walk's cap) 184 ms clean, 324 ms char-deleted, but 6.3 s with a `{` every 499
+ * chars (1.7 s at 1 MiB): such a heavily damaged file of about 1 MiB or more becomes an error FILE
+ * (timeout), not a damaged one. A livelocked parse (tree-sitter#5997: 90 s on one TSX line) costs a
+ * save at most this, under watch's 2 s (C-WATCH budget_boundary T2_T3).
  */
 export const PARSE_BUDGET_MS = 1000;
 
