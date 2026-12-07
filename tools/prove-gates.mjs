@@ -6,7 +6,10 @@
 // planted file or the rule id). The second half matters: a crashed script, a typo'd package script or a
 // missing binary also exits non-zero, and must not be mistaken for the gate rejecting the probe.
 // A case without `expectOutput` is allowed only when impossible, and is listed in a warning.
-// cleanup() always runs (finally), even when the plant or the gate throws.
+// A case declares in `probes` every path it may create (each named `__gate_probe*`; a trailing `*`
+// matches by prefix), in `asides` any file it moves to `<path>.prove-gates`, and edits a tracked file
+// only through plantEdit. After each case its edits are restored, then its probes removed, then its own
+// cleanup() runs. At start, a run cleans up whatever a killed run left (tools/gate-cleanup.mjs, BMO-172).
 // Every step that adds a gate must add its case to CASES below.
 //
 // Slow cases carry `slow: true`. PROVE_GATES_SKIP_SLOW=1 skips them (and logs which, never
@@ -34,6 +37,17 @@ import {
 import { devNull, tmpdir } from 'node:os';
 import { dirname } from 'node:path';
 import { createInterface } from 'node:readline';
+import {
+  declarationProblems,
+  endRun,
+  plantEdit,
+  recordPool,
+  recordShard,
+  recordWorker,
+  removeProbes,
+  restoreEdits,
+  startRun,
+} from './gate-cleanup.mjs';
 import { parseShard, runPool, shardCases, verifyLedgers } from './gate-shards.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
@@ -85,15 +99,6 @@ function verdict(r, c) {
   return null;
 }
 
-// Removes every probe a case may have planted, plus what `tsc -b` emits from them.
-function cleanupProbes() {
-  for (const dir of ['packages/model/src', 'packages/model/dist']) {
-    if (!existsSync(at(dir))) continue;
-    for (const f of readdirSync(at(dir)))
-      if (f.startsWith('__gate_probe')) rmSync(at(`${dir}/${f}`), { force: true });
-  }
-}
-
 // A planted file in one of the trees check-deps scans. An app that does not exist yet (apps/cli)
 // is created for the plant and removed with it.
 const depsCase = (name, file, body, expectOutput) => {
@@ -102,40 +107,34 @@ const depsCase = (name, file, body, expectOutput) => {
     name,
     command: ['bun', 'run', '--silent', 'check:deps'],
     expectOutput,
+    probes: [file.replace(/(__gate_probe[^/]*)\/.*$/, '$1')],
     plant() {
       made = mkdirSync(at(dirname(file)), { recursive: true });
       writeFileSync(at(file), body);
     },
     cleanup() {
-      rmSync(at(file), { force: true });
       if (made) rmSync(made, { recursive: true, force: true });
     },
   };
 };
 
 // Rule 12's real-tree cases: text edits to existing files (each `from` must match exactly once, or
-// the case fails as broken rather than passing), plus an optional probe file. Restored in cleanup.
+// the case fails as broken rather than passing), plus an optional probe file. Restored after it.
 function tsRefsCase(name, edits, probe, expectOutput) {
-  const saved = new Map();
   return {
     name,
     command: ['bun', 'run', '--silent', 'check:deps'],
     expectOutput,
+    probes: probe ? [probe.file] : [],
     plant() {
       for (const { file, from, to } of edits) {
         const text = readFileSync(at(file), 'utf8');
         const hits = text.match(new RegExp(from.source, 'g')) ?? [];
         if (hits.length !== 1)
           throw new Error(`${file}: ${from} matched ${hits.length} times, not once`);
-        saved.set(file, text);
-        writeFileSync(at(file), text.replace(from, to));
+        plantEdit(ROOT, file, text.replace(from, to));
       }
       if (probe) writeFileSync(at(probe.file), probe.body);
-    },
-    cleanup() {
-      for (const [file, text] of saved) writeFileSync(at(file), text);
-      saved.clear();
-      if (probe) rmSync(at(probe.file), { force: true });
     },
   };
 }
@@ -157,30 +156,26 @@ function configCase({ name, task, file, from, to, expectOutput, plant, weight })
     name,
     expectOutput,
     weight,
+    probes: plant ? ['packages/model/src/__gate_probe.test.ts'] : [],
     run() {
-      const path = at(file);
-      const original = readFileSync(path, 'utf8');
+      const original = readFileSync(at(file), 'utf8');
       if (!original.includes(from)) throw new Error(`${file} no longer contains: ${from}`);
-      try {
-        plant?.();
-        const warm = runCheck();
-        if (warm.status !== 0)
-          throw new Error(`baseline \`bun run check\` must pass first: ${tail(outputOf(warm))}`);
-        writeFileSync(
-          path,
-          original.replace(from, () => to),
+      plant?.();
+      const warm = runCheck();
+      if (warm.status !== 0)
+        throw new Error(`baseline \`bun run check\` must pass first: ${tail(outputOf(warm))}`);
+      plantEdit(
+        ROOT,
+        file,
+        original.replace(from, () => to),
+      );
+      const r = runCheck();
+      const problem = verdict(r, { expectOutput });
+      if (problem) throw new Error(problem);
+      if (!new RegExp(`^//:${task}: cache miss`, 'm').test(outputOf(r)))
+        throw new Error(
+          `${task} was not a cache miss after editing ${file}: add it to turbo.json inputs`,
         );
-        const r = runCheck();
-        const problem = verdict(r, { expectOutput });
-        if (problem) throw new Error(problem);
-        if (!new RegExp(`^//:${task}: cache miss`, 'm').test(outputOf(r)))
-          throw new Error(
-            `${task} was not a cache miss after editing ${file}: add it to turbo.json inputs`,
-          );
-      } finally {
-        writeFileSync(path, original);
-        cleanupProbes();
-      }
     },
   };
 }
@@ -192,10 +187,14 @@ const probeTest = (body) => () =>
     `import { expect, it } from 'vitest';\n\nit('gate probe', () => {\n${body}\n  expect(1).toBe(1);\n});\n`,
   );
 
+// A planted model .ts, and what `tsc -b` emits from it.
+const MODEL_TS = ['packages/model/src/__gate_probe.ts', 'packages/model/dist/__gate_probe.*'];
+
 const CASES = [
   {
     // oxlint is the single owner of unused-variable checks (tsc's noUnused* flags are off).
     name: 'lint rejects an unused local variable (no-unused-vars)',
+    probes: MODEL_TS,
     expectOutput: /no-unused-vars/,
     command: ['bun', 'run', '--silent', 'lint'],
     plant() {
@@ -204,13 +203,11 @@ const CASES = [
         'export function probe(): number {\n  const unused = 1;\n  return 2;\n}\n',
       );
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-    },
   },
   {
     // `before` is unused but sits BEFORE a used parameter: needs args "all" (default is after-used).
     name: 'lint rejects an unused function parameter (no-unused-vars, args: all)',
+    probes: MODEL_TS,
     expectOutput: /no-unused-vars/,
     command: ['bun', 'run', '--silent', 'lint'],
     plant() {
@@ -219,24 +216,20 @@ const CASES = [
         'export function probe(before: number, after: number): number {\n  return after;\n}\n',
       );
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-    },
   },
   {
     name: 'format:check rejects a mis-formatted .ts file',
+    probes: MODEL_TS,
     expectOutput: /__gate_probe\.ts/,
     command: ['bun', 'run', '--silent', 'format:check'],
     plant() {
       // Double quotes, no semicolon, extra spaces: violates every non-default format choice.
       writeFileSync(at('packages/model/src/__gate_probe.ts'), 'export const   probe = "x"\n');
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-    },
   },
   {
     name: 'lint rejects a floating promise (type-aware rule)',
+    probes: MODEL_TS,
     expectOutput: /no-floating-promises/,
     command: ['bun', 'run', '--silent', 'lint'],
     plant() {
@@ -245,12 +238,10 @@ const CASES = [
         'async function work(): Promise<void> {}\nexport function probe(): void {\n  work();\n}\n',
       );
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-    },
   },
   {
     name: 'lint rejects a debugger statement (correctness)',
+    probes: MODEL_TS,
     expectOutput: /no-debugger/,
     command: ['bun', 'run', '--silent', 'lint'],
     plant() {
@@ -259,23 +250,19 @@ const CASES = [
         'export function probe(): void {\n  debugger;\n}\n',
       );
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-    },
   },
   {
     name: 'knip rejects an unreferenced file with an unused export',
+    probes: MODEL_TS,
     expectOutput: /__gate_probe\.ts/,
     command: ['bun', 'run', '--silent', 'knip'],
     plant() {
       writeFileSync(at('packages/model/src/__gate_probe.ts'), 'export const probe = 1;\n');
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-    },
   },
   {
     name: 'check:coords rejects an archive coordinate that does not resolve',
+    probes: ['docs/outline/__gate_probe.md'],
     expectOutput: /__gate_probe\.md:1 +27361a3:packages\/engine\/src\/schema\/nope\.ts/,
     command: ['bun', 'run', '--silent', 'check:coords'],
     plant() {
@@ -283,9 +270,6 @@ const CASES = [
         at('docs/outline/__gate_probe.md'),
         'Port `27361a3:packages/engine/src/schema/nope.ts`.\n',
       );
-    },
-    cleanup() {
-      rmSync(at('docs/outline/__gate_probe.md'), { force: true });
     },
   },
   {
@@ -409,18 +393,17 @@ const CASES = [
     /packages\/extract\/src\/__gate_probe\.ts:1 +\[package-dependency\] loads @cpg\/parse at runtime/,
   ),
   (() => {
-    const file = at('packages/parse/src/service.ts');
-    let original = '';
     return {
       name: 'check:deps rejects a runtime web-tree-sitter import in packages/parse/src (web-tree-sitter-dev-only)',
       expectOutput: /service\.ts:1 +\[web-tree-sitter-dev-only\]/,
       command: ['bun', 'run', '--silent', 'check:deps'],
       plant() {
-        original = readFileSync(file, 'utf8');
-        writeFileSync(file, `import { Parser } from 'web-tree-sitter';\n${original}`);
-      },
-      cleanup() {
-        if (original) writeFileSync(file, original);
+        const original = readFileSync(at('packages/parse/src/service.ts'), 'utf8');
+        plantEdit(
+          ROOT,
+          'packages/parse/src/service.ts',
+          `import { Parser } from 'web-tree-sitter';\n${original}`,
+        );
       },
     };
   })(),
@@ -428,6 +411,7 @@ const CASES = [
     // The check-deps rules are proven by fixtures in tools/check-deps.test.mjs. If the vitest
     // include stopped matching tools/, that proof would vanish while `bun run test` stayed green.
     name: 'bun run test runs tools/*.test.mjs (the check-deps rule fixtures run under the check)',
+    probes: ['tools/__gate_probe.test.mjs'],
     weight: 60,
     expectOutput: /__gate_probe\.test\.mjs/,
     command: ['bun', 'run', '--silent', 'test'],
@@ -437,14 +421,12 @@ const CASES = [
         "import { expect, it } from 'vitest';\nit('probe', () => {\n  expect(1).toBe(2);\n});\n",
       );
     },
-    cleanup() {
-      rmSync(at('tools/__gate_probe.test.mjs'), { force: true });
-    },
   },
   {
     // Realistic failure: a test-d file escapes the tsconfig exclusion and tsc emits it into dist.
     // Plants the dist files directly (what `tsc -b` would emit) and runs the tarball gate.
     name: 'check:pack rejects a test file and a runtime require in the model tarball',
+    probes: ['packages/model/dist/__gate_probe.*'],
     expectOutput: /__gate_probe\.test-d\.js/,
     command: ['bun', 'run', '--silent', 'check:pack'],
     plant() {
@@ -452,12 +434,10 @@ const CASES = [
       mkdirSync(at('packages/model/dist'), { recursive: true });
       writeFileSync(at('packages/model/dist/__gate_probe.test-d.js'), "require('vitest');\n");
     },
-    cleanup() {
-      rmSync(at('packages/model/dist/__gate_probe.test-d.js'), { force: true });
-    },
   },
   {
     name: 'check:pack rejects a non-relative require in a non-test shipped .js',
+    probes: ['packages/model/dist/__gate_probe.*'],
     expectOutput: /__gate_probe\.js/,
     command: ['bun', 'run', '--silent', 'check:pack'],
     plant() {
@@ -465,27 +445,22 @@ const CASES = [
       mkdirSync(at('packages/model/dist'), { recursive: true });
       writeFileSync(at('packages/model/dist/__gate_probe.js'), "require('left-pad');\n");
     },
-    cleanup() {
-      rmSync(at('packages/model/dist/__gate_probe.js'), { force: true });
-    },
   },
   (() => {
     // Realistic failure: main.ts stops assigning process.exitCode, so every error exits 0. Only
     // spawning the BUILT bin can see that; the in-process run() tests stay green.
     const file = at('apps/cli/src/main.ts');
     const from = 'process.exitCode = code;';
-    let original = '';
     return {
       name: 'check:cli-bin rejects a built bin that exits 0 on an unknown verb',
       expectOutput: /cpg frobnicate: expected exit 2/,
       command: ['bun', 'run', '--silent', 'check:cli-bin'],
       plant() {
-        original = readFileSync(file, 'utf8');
+        const original = readFileSync(file, 'utf8');
         if (!original.includes(from)) throw new Error(`main.ts no longer contains: ${from}`);
-        writeFileSync(file, original.replace(from, 'void code;'));
+        plantEdit(ROOT, 'apps/cli/src/main.ts', original.replace(from, 'void code;'));
       },
       cleanup() {
-        if (original) writeFileSync(file, original);
         // Rebuild so the probe's dist/main.js never outlives the probe.
         must(sh(ROOT, 'bun', ['run', '--silent', 'tsc', '-b', 'apps/cli']), 'rebuild apps/cli');
       },
@@ -497,18 +472,20 @@ const CASES = [
     // in-process test stays green.
     const file = at('apps/cli/src/main.ts');
     const from = '#!/usr/bin/env -S node --max-semi-space-size=4\n';
-    let original = '';
     return {
       name: 'check:cli-bin rejects a built bin whose shebang does not cap the young generation',
       expectOutput: /expected the first line #!\/usr\/bin\/env -S node --max-semi-space-size=4/,
       command: ['bun', 'run', '--silent', 'check:cli-bin'],
       plant() {
-        original = readFileSync(file, 'utf8');
+        const original = readFileSync(file, 'utf8');
         if (!original.startsWith(from)) throw new Error(`main.ts no longer starts with: ${from}`);
-        writeFileSync(file, `#!/usr/bin/env node\n${original.slice(from.length)}`);
+        plantEdit(
+          ROOT,
+          'apps/cli/src/main.ts',
+          `#!/usr/bin/env node\n${original.slice(from.length)}`,
+        );
       },
       cleanup() {
-        if (original) writeFileSync(file, original);
         buildCli();
       },
     };
@@ -519,18 +496,16 @@ const CASES = [
     // the file that asked for it. Builds before the run and again after the restore, so the
     // probe's dist/index.js never outlives the probe.
     const file = at('packages/engine/src/index.ts');
-    let original = '';
     return {
       name: 'check:purity rejects a vscode import planted in packages/engine (Module._load trap)',
       expectOutput: /"vscode" requested by packages\/engine\/dist\/index\.js/,
       command: ['bun', 'run', '--silent', 'check:purity'],
       plant() {
-        original = readFileSync(file, 'utf8');
-        writeFileSync(file, `${original}import 'vscode';\n`);
+        const original = readFileSync(file, 'utf8');
+        plantEdit(ROOT, 'packages/engine/src/index.ts', `${original}import 'vscode';\n`);
         buildCli();
       },
       cleanup() {
-        if (original) writeFileSync(file, original);
         buildCli();
       },
     };
@@ -613,27 +588,25 @@ const CASES = [
     // The real gate on the real file: `bun run schema:doc --check` (also proves the literal
     // `--check` pass-through of the package script) must reject a hand edit of the generated region.
     const file = at('docs/outline/04-schema.yaml');
-    let original = '';
     return {
       name: 'check:schema rejects a hand edit inside the generated region of 04-schema.yaml',
       expectOutput: /generated region is stale/,
       command: ['bun', 'run', '--silent', 'schema:doc', '--check'],
       plant() {
-        original = readFileSync(file, 'utf8');
+        const original = readFileSync(file, 'utf8');
         if (!original.includes('# Node labels ('))
           throw new Error('04-schema.yaml no longer contains the generated region header');
-        writeFileSync(
-          file,
+        plantEdit(
+          ROOT,
+          'docs/outline/04-schema.yaml',
           original.replace('# Node labels (', () => '# Node label ('),
         );
-      },
-      cleanup() {
-        if (original) writeFileSync(file, original);
       },
     };
   })(),
   {
     name: 'typecheck rejects a type error',
+    probes: MODEL_TS,
     expectOutput: /TS2322/,
     command: ['bun', 'run', '--silent', 'typecheck'],
     plant() {
@@ -642,35 +615,28 @@ const CASES = [
         'export const probe: number = "not a number";\n',
       );
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-      // Drop incremental state so a failed planted build cannot leave stale output.
-      rmSync(at('packages/model/dist/__gate_probe.js'), { force: true });
-      rmSync(at('packages/model/dist/__gate_probe.d.ts'), { force: true });
-      rmSync(at('packages/model/dist/__gate_probe.d.ts.map'), { force: true });
-      rmSync(at('packages/model/dist/__gate_probe.js.map'), { force: true });
-    },
   },
   (() => {
     // tsc -b skips the page bundle's entry (DOM and ESM-only cosmos.gl at runtime), so `typecheck`
     // also runs tsconfig.page.json. TS2322 (not "cannot find name") proves the DOM lib is in force.
     const file = at('apps/inspector/src/graph-page.ts');
-    let original = '';
     return {
       name: 'typecheck rejects a type error in the inspector page entry (tsconfig.page.json)',
       expectOutput: /graph-page\.ts\(\d+,\d+\): error TS2322/,
       command: ['bun', 'run', '--silent', 'typecheck'],
       plant() {
-        original = readFileSync(file, 'utf8');
-        writeFileSync(file, `${original}\nexport const probe: number = document.title;\n`);
-      },
-      cleanup() {
-        if (original) writeFileSync(file, original);
+        const original = readFileSync(file, 'utf8');
+        plantEdit(
+          ROOT,
+          'apps/inspector/src/graph-page.ts',
+          `${original}\nexport const probe: number = document.title;\n`,
+        );
       },
     };
   })(),
   {
     name: 'bun run test fails on a failing test (and a glob matching nothing is not a pass)',
+    probes: ['packages/model/src/__gate_probe.test.ts'],
     weight: 95,
     expectOutput: /__gate_probe\.test\.ts/,
     command: ['bun', 'run', '--silent', 'test'],
@@ -679,9 +645,6 @@ const CASES = [
         at('packages/model/src/__gate_probe.test.ts'),
         "import { expect, it } from 'vitest';\nit('probe', () => {\n  expect(1).toBe(2);\n});\n",
       );
-    },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.test.ts'), { force: true });
     },
   },
   {
@@ -693,11 +656,10 @@ const CASES = [
     expectOutput: /CPG_TEST_FALKORDB_REQUIRED=1 and cpg-test is not usable: no instance record/,
     // Every suite must fail: one that still skips (it bypassed the harness) is the gate missing.
     forbidOutput: /\d+ skipped/,
+    asides: ['node_modules/.cache/cpg/falkordb-test.json'],
     run() {
       const record = at('node_modules/.cache/cpg/falkordb-test.json');
       const aside = `${record}.prove-gates`;
-      // A run killed mid-case left the record aside: put it back first.
-      if (existsSync(aside) && !existsSync(record)) renameSync(aside, record);
       let held = false;
       try {
         if (existsSync(record)) {
@@ -743,6 +705,7 @@ const CASES = [
   },
   {
     name: 'test:coverage rejects an untested source file (threshold)',
+    probes: MODEL_TS,
     weight: 110,
     expectOutput: /does not meet global threshold/,
     command: ['bun', 'run', '--silent', 'test:coverage'],
@@ -753,13 +716,11 @@ const CASES = [
       ).join('\n');
       writeFileSync(at('packages/model/src/__gate_probe.ts'), body);
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-    },
   },
   {
     // Runtime-valid (the body never fails at runtime), so only the type check can reject it.
     name: 'typecheck:tests rejects a type error in a .test.ts',
+    probes: ['packages/model/src/__gate_probe.test.ts'],
     expectOutput: /__gate_probe\.test\.ts.*TS2322/,
     command: ['bun', 'run', '--silent', 'typecheck:tests'],
     plant() {
@@ -768,12 +729,10 @@ const CASES = [
         "import { expect, it } from 'vitest';\nit('probe', () => {\n  const n: number = 'oops';\n  expect(n).toBeDefined();\n});\n",
       );
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.test.ts'), { force: true });
-    },
   },
   {
     name: 'type test (*.test-d.ts) fails on a wrong type assertion',
+    probes: ['packages/model/src/__gate_probe.test-d.ts'],
     expectOutput: /__gate_probe\.test-d\.ts/,
     command: ['bun', 'run', '--silent', 'typecheck:tests'],
     plant() {
@@ -782,15 +741,13 @@ const CASES = [
         "import { expectTypeOf, it } from 'vitest';\nit('probe', () => {\n  expectTypeOf<string>().toEqualTypeOf<number>();\n});\n",
       );
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.test-d.ts'), { force: true });
-    },
   },
   {
     // Turbo must never mask a failure via its cache: warm the cache on the clean tree, plant a
     // lint violation, and run the FULL `bun run check` twice (a failed run must not be cached
     // either). The asserted run is the second one; the first only has to have been attempted.
     name: 'bun run check fails on a planted lint error even with a warm turbo cache',
+    probes: MODEL_TS,
     weight: 390,
     expectOutput: /no-debugger/,
     command: ['bun', 'run', '--silent', 'check'],
@@ -803,16 +760,11 @@ const CASES = [
       );
       spawnSync('bun', ['run', '--silent', 'check'], { cwd: ROOT, encoding: 'utf8' });
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-      // tsc -b emits the probe into dist when only lint is violated.
-      for (const ext of ['js', 'js.map', 'd.ts', 'd.ts.map'])
-        rmSync(at(`packages/model/dist/__gate_probe.${ext}`), { force: true });
-    },
   },
   {
     // The hook must reject, not just exist: stage a lint violation and run the real pre-commit job.
     name: 'lefthook pre-commit rejects a staged lint violation',
+    probes: MODEL_TS,
     expectOutput: /no-debugger/,
     command: ['bun', 'run', 'lefthook', 'run', 'pre-commit'],
     plant() {
@@ -826,6 +778,7 @@ const CASES = [
   },
   {
     name: 'lefthook pre-push rejects a lint violation (runs the full bun run check)',
+    probes: MODEL_TS,
     weight: 120,
     expectOutput: /no-debugger/,
     command: ['bun', 'run', 'lefthook', 'run', 'pre-push'],
@@ -840,8 +793,6 @@ const CASES = [
     },
     cleanup() {
       unstageProbe();
-      for (const ext of ['js', 'js.map', 'd.ts', 'd.ts.map'])
-        rmSync(at(`packages/model/dist/__gate_probe.${ext}`), { force: true });
     },
   },
   {
@@ -918,6 +869,7 @@ const CASES = [
     // vitest finds no test related to the probe and Stryker aborts before scoring.
     slow: true,
     name: 'test:mutation rejects an untested source file (break threshold)',
+    probes: ['packages/model/src/__gate_probe.ts', 'packages/model/src/__gate_probe.test.ts'],
     weight: 300,
     expectOutput: /threshold|break/i,
     command: [
@@ -941,8 +893,6 @@ const CASES = [
       );
     },
     cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-      rmSync(at('packages/model/src/__gate_probe.test.ts'), { force: true });
       // Drop incremental state so planted mutants cannot colour the next real run.
       rmSync(at('reports/stryker-incremental.json'), { force: true });
     },
@@ -953,6 +903,10 @@ const CASES = [
     // so a VS Code that will not start, or a run that finds no tests, can't pass for a rejection.
     slow: true,
     name: 'test:vscode-host fails on a failing host test',
+    probes: [
+      'apps/vscode/host-tests/__gate_probe.test.ts',
+      'apps/vscode/dist/host-tests/__gate_probe.*',
+    ],
     weight: 120,
     expectOutput: /\b1 failing\b[\s\S]*gate probe/,
     command: ['bun', 'run', '--silent', 'test:vscode-host', '--label', 'current'],
@@ -964,18 +918,15 @@ const CASES = [
       );
     },
     cleanup() {
-      rmSync(at('apps/vscode/host-tests/__gate_probe.test.ts'), { force: true });
-      // tsc -b leaves the output of a source that is gone, and its build info would call the same probe
-      // planted again up to date, with nothing emitted for it: the second run would pass.
-      const built = at('apps/vscode/dist/host-tests');
-      for (const f of existsSync(built) ? readdirSync(built) : [])
-        if (f.startsWith('__gate_probe') || f === '.tsbuildinfo')
-          rmSync(`${built}/${f}`, { force: true });
+      // tsc -b's build info would call the same probe planted again up to date, with nothing emitted
+      // for it: the second run would pass.
+      rmSync(at('apps/vscode/dist/host-tests/.tsbuildinfo'), { force: true });
     },
   },
   {
     // Not part of `bun run check`, but it is the agent feedback loop: it must exit 2 on a lint error.
     name: 'claude post-edit hook exits exactly 2 on a lint violation',
+    probes: MODEL_TS,
     expectOutput: /no-debugger/,
     expectStatus: 2,
     command: [
@@ -989,13 +940,11 @@ const CASES = [
         'export function probe(): void {\n  debugger;\n}\n',
       );
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-    },
   },
   {
     // Counter-cases: the hook must not send false feedback on clean files (.json once did).
     name: 'claude post-edit hook exits 0 on a clean .ts file',
+    probes: MODEL_TS,
     expectStatus: 0,
     command: [
       'sh',
@@ -1005,12 +954,10 @@ const CASES = [
     plant() {
       writeFileSync(at('packages/model/src/__gate_probe.ts'), 'export const probe = 1;\n');
     },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
-    },
   },
   {
     name: 'claude post-edit hook exits 0 on a clean .json file',
+    probes: ['packages/model/src/__gate_probe.json'],
     expectStatus: 0,
     command: [
       'sh',
@@ -1019,9 +966,6 @@ const CASES = [
     ],
     plant() {
       writeFileSync(at('packages/model/src/__gate_probe.json'), '{ "a": 1 }\n');
-    },
-    cleanup() {
-      rmSync(at('packages/model/src/__gate_probe.json'), { force: true });
     },
   },
   {
@@ -1062,6 +1006,69 @@ const CASES = [
         });
         const problem = verdict(r, this);
         if (problem) throw new Error(problem);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    // BMO-172 (controller decision 335b): a run killed partway leaves its plants behind, and the next
+    // run must clean up after it on its own, before anything else, and say what it did. The plant is
+    // a killed run's leftovers in a throwaway git checkout of this tree's prove-gates: a probe, and a
+    // knip.json edit journaled by a run whose pid is dead, whose text from before the run is not
+    // HEAD's (a restore from git is caught), plus two decoys it must keep. Its build fails on purpose,
+    // so no case runs after the cleanup.
+    name: 'prove-gates cleans up after a killed run at start: its probe removed, its planted edit restored, both logged',
+    expectOutput:
+      /restored knip\.json \(planted edit left by a killed run\)[\s\S]*removed packages\/model\/src\/__gate_probe\.ts \(probe left by a killed run\)[\s\S]*the build before the cases failed; no case ran/,
+    run() {
+      const dir = mkdtempSync(`${tmpdir()}/cpg-sweep-`);
+      const env = {
+        ...Object.fromEntries(Object.entries(PLAIN_ENV).filter(([k]) => !k.startsWith('GIT_'))),
+        GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: 'probe',
+        GIT_AUTHOR_EMAIL: 'probe@example.invalid',
+        GIT_COMMITTER_NAME: 'probe',
+        GIT_COMMITTER_EMAIL: 'probe@example.invalid',
+      };
+      const put = (rel, text) => {
+        mkdirSync(dirname(`${dir}/${rel}`), { recursive: true });
+        writeFileSync(`${dir}/${rel}`, text);
+      };
+      const inDir = (...args) => must(sh(dir, 'git', args, { env }), args.join(' '));
+      try {
+        for (const tool of ['prove-gates.mjs', 'gate-shards.mjs', 'gate-cleanup.mjs'])
+          put(`tools/${tool}`, readFileSync(at(`tools/${tool}`), 'utf8'));
+        put('tools/build-native.mjs', 'process.exit(0);\n');
+        const scripts = { typecheck: 'node -e "process.exit(1)"' };
+        put('package.json', `${JSON.stringify({ name: 'probe', scripts })}\n`);
+        put('knip.json', '{ "entry": ["committed"] }\n');
+        inDir('init', '-q');
+        inDir('add', '-A');
+        inDir('commit', '-q', '-m', 'base');
+        const original = '{ "entry": ["committed", "uncommitted"] }\n';
+        const planted = '{ "entry": [] }\n';
+        put('knip.json', planted);
+        put('packages/model/src/__gate_probe.ts', 'export const probe = 1;\n');
+        const decoys = ['packages/model/src/keep.ts', 'packages/watch/src/__gate_probe.ts'];
+        for (const decoy of decoys) put(decoy, 'export const keep = 1;\n');
+        // Above every Linux and macOS pid_max: never a live pid.
+        const dead = 2 ** 22;
+        const edits = [{ file: 'knip.json', original, planted }];
+        put(
+          'node_modules/.cache/cpg/prove-gates-run.json',
+          JSON.stringify({ pid: dead, edits, pool: null, workers: [], shards: [] }),
+        );
+        const r = sh(dir, process.execPath, ['tools/prove-gates.mjs'], { env });
+        const problems = [verdict(r, this) ?? []].flat();
+        if (r.status !== 1) problems.push(`exit ${r.status}, not 1 (its build fails on purpose)`);
+        if (existsSync(`${dir}/packages/model/src/__gate_probe.ts`)) problems.push('probe kept');
+        for (const decoy of decoys)
+          if (!existsSync(`${dir}/${decoy}`)) problems.push(`decoy ${decoy} removed`);
+        if (readFileSync(`${dir}/knip.json`, 'utf8') !== original)
+          problems.push('knip.json does not hold its text from before the run');
+        if (problems.length) throw new Error(problems.join('; '));
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -1259,6 +1266,8 @@ function runCase(c) {
     detail = String(e);
   } finally {
     try {
+      restoreEdits(ROOT);
+      removeProbes(ROOT, c.probes ?? []);
       c.cleanup?.();
     } catch (e) {
       status = 'ERROR';
@@ -1332,6 +1341,7 @@ function spawnShard(dir, shard, ledger, onlySlow) {
       env: AMBIENT_ENV,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    if (child.pid !== undefined) recordShard(ROOT, child.pid);
     for (const input of [child.stdout, child.stderr])
       createInterface({ input }).on('line', (text) => console.log(`[${shard}] ${text}`));
     child.on('error', reject);
@@ -1343,12 +1353,14 @@ function spawnShard(dir, shard, ledger, onlySlow) {
 // gates-coverage job makes. Returns whether every shard passed and the run is proven.
 async function runInPool(jobs, onlySlow, names, selection) {
   const tmp = mkdtempSync(`${tmpdir()}/cpg-gates-`);
+  recordPool(ROOT, tmp);
   try {
     const ledgers = `${tmp}/ledgers`;
     mkdirSync(ledgers);
     const failed = await runPool(jobs, {
       async makeCheckout(i) {
         const dir = `${tmp}/w${i}`;
+        recordWorker(ROOT, dir);
         try {
           makeCheckout(dir);
         } catch (e) {
@@ -1375,6 +1387,11 @@ async function runInPool(jobs, onlySlow, names, selection) {
   }
 }
 
+const declared = declarationProblems(CASES);
+if (declared.length) {
+  for (const problem of declared) console.error(`prove-gates: ${problem}`);
+  process.exit(2);
+}
 const args = parseArgs(process.argv.slice(2));
 const { onlySlow, shard } = args;
 const skipSlow = process.env.PROVE_GATES_SKIP_SLOW === '1' && !onlySlow;
@@ -1389,6 +1406,9 @@ if (args.list) {
 }
 if (args.ledgerDir !== undefined)
   process.exit(proveLedgers(args.ledgerDir, selectedNames, selection) ? 0 : 1);
+const refusal = startRun(ROOT, CASES, (text) => console.log(text));
+if (refusal) refuse(refusal);
+process.on('exit', () => endRun(ROOT));
 if (args.jobs > 1)
   process.exit((await runInPool(args.jobs, onlySlow, selectedNames, selection)) ? 0 : 1);
 
