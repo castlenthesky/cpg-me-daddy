@@ -1219,3 +1219,292 @@ describe('REACHING_DEF (decision 224(c))', () => {
     ]);
   });
 });
+
+// ── T1 (BMO-167; controller decision 334, citing 233): RefSite.thisMethod, as contract.ts's doc
+// states it. Expected values are written by hand from that rule and TypeScript's semantics (an
+// arrow keeps its method's `this`; a function expression, a generator or an object-literal method
+// rebinds it; a static method's `this` is the constructor; `#` names are lexical; a `private` member
+// cannot be redeclared by a subclass). ──
+
+/**
+ * Each `call` site whose first name part is `this`, in the file's order: `<id> <nameParts joined by
+ * .> <thisMethod or ->`. Throws when any other site carries thisMethod.
+ */
+function thisCalls(file: ExtractedFile): string[] {
+  const stray = file.refSites.filter(
+    (s) =>
+      s.thisMethod !== undefined &&
+      !(s.kind === 'call' && s.nameParts.length === 2 && s.nameParts[0] === 'this'),
+  );
+  if (stray.length > 0) throw new Error(`thisMethod on ${stray.map((s) => s.id).join(', ')}`);
+  return file.refSites
+    .filter((s) => s.kind === 'call' && s.nameParts[0] === 'this')
+    .map((s) => `${bare(file, s.id)} ${s.nameParts.join('.')} ${s.thisMethod ?? '-'}`);
+}
+
+const M = (cls: string, name: string, path = 'main.ts'): string =>
+  `\`${path}\`/${cls}#${name.startsWith('#') ? `\`${name}\`` : name}().`;
+
+describe("this.m() and the enclosing class's own method (decision 334)", () => {
+  it('a private or # method, from a method, getter, setter or constructor, through arrows only', async () => {
+    const file = await extract(
+      [
+        'export class A {',
+        '  private m(): number { return 1; }',
+        '  #p(): void {}',
+        '  pub(): void {}',
+        '  protected prot(): void {}',
+        '  constructor() {',
+        '    this.m();',
+        '  }',
+        '  get g(): number {',
+        '    return this.m();',
+        '  }',
+        '  set s(v: number) {',
+        '    this.#p();',
+        '  }',
+        '  n(): void {',
+        '    this.m();',
+        '    this.#p();',
+        '    this.pub();',
+        '    this.prot();',
+        '    this.missing();',
+        '    [1].forEach(() => this.m());',
+        '    [1].forEach(() => () => this.#p());',
+        '    [1].forEach(function () { this.m(); });',
+        '    [1].forEach(function* () { this.m(); });',
+        '    const o = { k() { this.m(); } };',
+        '    this.m.call(this);',
+        '    [1].forEach(() => function () { this.m(); });',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      `CALL:A.constructor:0 this.m ${M('A', 'm')}`,
+      `CALL:A.g:0 this.m ${M('A', 'm')}`,
+      `CALL:A.s:0 this.#p ${M('A', '#p')}`,
+      `CALL:A.n:0 this.m ${M('A', 'm')}`,
+      `CALL:A.n:1 this.#p ${M('A', '#p')}`,
+      'CALL:A.n:2 this.pub -',
+      'CALL:A.n:3 this.prot -',
+      'CALL:A.n:4 this.missing -',
+      `CALL:A.n:6 this.m ${M('A', 'm')}`,
+      `CALL:A.n:8 this.#p ${M('A', '#p')}`,
+      'CALL:A.n:10 this.m -',
+      'CALL:A.n:12 this.m -',
+      'CALL:A.n:13 this.m -',
+      'CALL:A.n:14 this.m.call -',
+      'CALL:A.n:16 this.m -',
+    ]);
+  });
+
+  it("static: a static method's `this` reads static members only, an instance body instance ones", async () => {
+    const file = await extract(
+      [
+        'export class S {',
+        '  private static s(): void {}',
+        '  private i(): void {}',
+        '  static #q(): void {}',
+        '  static t(): void {',
+        '    this.s();',
+        '    this.i();',
+        '    this.#q();',
+        '  }',
+        '  u(): void {',
+        '    this.s();',
+        '    this.i();',
+        '  }',
+        '  static pubStatic(): void {}',
+        '  static w(): void {',
+        '    this.pubStatic();',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      `CALL:S.t:0 this.s ${M('S', 's')}`,
+      'CALL:S.t:1 this.i -',
+      `CALL:S.t:2 this.#q ${M('S', '#q')}`,
+      'CALL:S.u:0 this.s -',
+      `CALL:S.u:1 this.i ${M('S', 'i')}`,
+      'CALL:S.w:0 this.pubStatic -',
+    ]);
+  });
+
+  it('every declaration under the name must be a private method with a body, of one static-ness', async () => {
+    const file = await extract(
+      [
+        'export abstract class C {',
+        '  private h = (): number => 1;',
+        '  private get gm(): number { return 1; }',
+        '  private both(): void {}',
+        '  private static both(): void {}',
+        '  private over(a: string): void;',
+        '  private over(a: number): void;',
+        '  private over(a: unknown): void {}',
+        '  private async am(): Promise<void> {}',
+        '  private *gen(): Generator<number> {}',
+        '  protected abstract ab(): void;',
+        '  run(): void {',
+        '    this.h();',
+        '    this.gm();',
+        '    this.both();',
+        '    this.over(1);',
+        '    this.am();',
+        '    this.gen();',
+        '    this.ab();',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      'CALL:C.run:0 this.h -',
+      'CALL:C.run:1 this.gm -',
+      'CALL:C.run:2 this.both -',
+      `CALL:C.run:3 this.over ${M('C', 'over')}`,
+      `CALL:C.run:4 this.am ${M('C', 'am')}`,
+      `CALL:C.run:5 this.gen ${M('C', 'gen')}`,
+      'CALL:C.run:6 this.ab -',
+    ]);
+  });
+
+  it('each class answers for its own body, a method declared after the call included', async () => {
+    const file = await extract(
+      [
+        'class X {',
+        '  private m(): void {}',
+        '  a(): void { this.m(); }',
+        '}',
+        'class Y {',
+        '  b(): void { this.m(); }',
+        '  private m(): void {}',
+        '}',
+        'class Z extends X {',
+        '  c(): void { this.m(); }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      `CALL:X.a:0 this.m ${M('X', 'm')}`,
+      `CALL:Y.b:0 this.m ${M('Y', 'm')}`,
+      'CALL:Z.c:0 this.m -',
+    ]);
+  });
+
+  it('a field initializer, a field arrow, a module function and an object literal set none', async () => {
+    const file = await extract(
+      [
+        'export class D {',
+        '  private own(): number { return 1; }',
+        '  f = this.own();',
+        '  g = () => this.own();',
+        '}',
+        'export function free(this: D): void {',
+        '  this.own();',
+        '}',
+        'const o = { m() {}, n() { this.m(); } };',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file).map((l) => l.split(' ').slice(1).join(' '))).toEqual([
+      'this.own -',
+      'this.own -',
+      'this.own -',
+      'this.m -',
+    ]);
+  });
+
+  // Round two (reviews A5-A7, A9, B1, B2, B6): what N must be, and the static-ness through an arrow.
+  it('a # field or getter, a bodiless private, a static member from an instance body, a static block or field: none', async () => {
+    const file = await extract(
+      [
+        'export class N {',
+        '  #m(): void {}',
+        '  m(): void {}',
+        '  #f = (): number => 1;',
+        '  get #g(): number { return 1; }',
+        '  private x(): void;',
+        '  private i(): void {}',
+        '  private static s(): void {}',
+        '  static #q(): void {}',
+        '  static { this.s(); }',
+        '  static y = this.s();',
+        '  run(): void {',
+        '    this.m();',
+        '    this.#m();',
+        '    this.#f();',
+        '    this.#g();',
+        '    this.x();',
+        '    this.#q();',
+        '  }',
+        '  static t(): void {',
+        '    [1].forEach(() => this.s());',
+        '    [1].forEach(() => this.i());',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      'CALL:$root:0 this.s -',
+      'CALL:$root:1 this.s -',
+      'CALL:N.run:0 this.m -',
+      `CALL:N.run:1 this.#m ${M('N', '#m')}`,
+      'CALL:N.run:2 this.#f -',
+      'CALL:N.run:3 this.#g -',
+      'CALL:N.run:4 this.x -',
+      'CALL:N.run:5 this.#q -',
+      `CALL:N.t:1 this.s ${M('N', 's')}`,
+      'CALL:N.t:3 this.i -',
+    ]);
+  });
+
+  // Round two (reviews A4, A8, B3, B4, B5): a function inside an arrow, a nested function or class.
+  it('a function expression outside an arrow, a nested function, generator or class: none', async () => {
+    const file = await extract(
+      [
+        'export class R {',
+        '  private m(): void {}',
+        '  n(): void {',
+        '    this.m();',
+        '    [1].forEach(function () { [2].forEach(() => this.m()); });',
+        '    function inner(this: R): void { this.m(); }',
+        '    function* gen(this: R): Generator<number> { this.m(); }',
+        '    const K = class { y(): void { this.m(); } };',
+        '    class L { w(): void { this.m(); } }',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // A nested function's or class's body is not walked (decision 92), so it has no call site.
+    expect(thisCalls(file)).toEqual([`CALL:R.n:0 this.m ${M('R', 'm')}`, 'CALL:R.n:3 this.m -']);
+  });
+
+  it('TSX alike; Python never gets one (no rebindsThis), even for a name `this`', async () => {
+    const tsx = await extract(
+      ['export class V {', '  private r(): void {}', '  q(): void { this.r(); }', '}', ''].join(
+        '\n',
+      ),
+      'src/v.tsx',
+    );
+    expect(thisCalls(tsx)).toEqual([`CALL:V.q:0 this.r ${M('V', 'r', 'src/v.tsx')}`]);
+    const py = await extract(
+      ['class A:', '    def m(self): pass', '    def n(self, this):', '        this.m()', ''].join(
+        '\n',
+      ),
+      'main.py',
+    );
+    expect(thisCalls(py)).toEqual(['CALL:A.n:0 this.m -']);
+    expect([typeof typeScriptAdapter.rebindsThis, typeof tsxAdapter.rebindsThis]).toEqual([
+      'function',
+      'function',
+    ]);
+    expect('rebindsThis' in pythonAdapter).toBe(false);
+  });
+});

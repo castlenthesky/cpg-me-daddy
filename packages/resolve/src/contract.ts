@@ -125,6 +125,25 @@ export interface RefSite {
    */
   readonly boundLocally?: true;
   /**
+   * TypeScript only (controller decision 334, citing 233; BMO-167): on a `call` site whose
+   * `nameParts` are `this` and one name N (`this.N()`, `this.#N()`, no computed receiver), the fqn of
+   * the METHOD N of the class the call's `this` belongs to, when nothing can override it. Set iff:
+   * - the call's region is the body of a method, getter, setter or constructor that a class
+   *   declaration's body declares, reached from that body through arrow functions only (a function
+   *   expression, a generator function expression or an object-literal method in between gives its
+   *   body a `this` of its own: `LanguageAdapter.rebindsThis`); a class field's initializer and a
+   *   static block set none;
+   * - the class's body declares N, and every declaration it makes under N is a METHOD of kind
+   *   `method` declared `static` exactly when the region's method is (a static method's `this` is the
+   *   constructor), at least one of them has a body (so not abstract), and N is final: a `#` name, or
+   *   every one of them is declared `private`.
+   * Sound for code that type-checks: a `#` name is lexical, and TypeScript rejects a subclass that
+   * redeclares a `private` member ("Types have separate declarations of a private property"). A
+   * JavaScript subclass outside the workspace that redefines N is outside what a TypeScript graph can
+   * promise: a known limit. Public and protected methods are never answered (decision 334: R3).
+   */
+  readonly thisMethod?: string;
+  /**
    * Only on an `import` site whose bound name an `except ImportError` handler binds after its try
    * statement's body bound that name by import (controller decision 166): the binding the normal
    * path never makes. A fallback site does not shadow the try body's binding.

@@ -216,6 +216,25 @@ export interface RefSite {
    */
   readonly boundLocally?: true;
   /**
+   * TypeScript only (controller decision 334, citing 233; BMO-167): on a `call` site whose
+   * `nameParts` are `this` and one name N (`this.N()`, `this.#N()`, no computed receiver), the fqn of
+   * the METHOD N of the class the call's `this` belongs to, when nothing can override it. Set iff:
+   * - the call's region is the body of a method, getter, setter or constructor that a class
+   *   declaration's body declares, reached from that body through arrow functions only (a function
+   *   expression, a generator function expression or an object-literal method in between gives its
+   *   body a `this` of its own: `LanguageAdapter.rebindsThis`); a class field's initializer and a
+   *   static block set none;
+   * - the class's body declares N, and every declaration it makes under N is a METHOD of kind
+   *   `method` declared `static` exactly when the region's method is (a static method's `this` is the
+   *   constructor), at least one of them has a body (so not abstract), and N is final: a `#` name, or
+   *   every one of them is declared `private`.
+   * Sound for code that type-checks: a `#` name is lexical, and TypeScript rejects a subclass that
+   * redeclares a `private` member ("Types have separate declarations of a private property"). A
+   * JavaScript subclass outside the workspace that redefines N is outside what a TypeScript graph can
+   * promise: a known limit. Public and protected methods are never answered (decision 334: R3).
+   */
+  readonly thisMethod?: string;
+  /**
    * Only on an `import` site whose bound name an `except ImportError` handler binds after its try
    * statement's body bound that name by import (controller decision 166): the binding the normal
    * path never makes. Pass B sets it from `LanguageAdapter.importFallbacks`.
@@ -447,6 +466,17 @@ export interface MethodInfo {
   readonly signature: string;
   readonly exported: boolean;
   readonly async: boolean;
+  /**
+   * Set only by the TypeScript adapter (controller decision 334), on a class member declared
+   * `static`. Pass B reads it for `RefSite.thisMethod`; it is written as no property.
+   */
+  readonly static?: true;
+  /**
+   * Set only by the TypeScript adapter (controller decision 334), on a class member whose
+   * accessibility modifier is `private`. Pass B reads it for `RefSite.thisMethod`; it is written as
+   * no property.
+   */
+  readonly privateAccess?: true;
   readonly docstringHead?: string;
   readonly params: readonly ParamInfo[];
   /** The region Pass B descends for CALLs. Nested named declarations in it are not descended (decision 92). */
@@ -750,6 +780,14 @@ export interface LanguageAdapter {
    * own ref scope or of the module. A true answer sets the site's `boundLocally`.
    */
   dottedFirstPartBound?(root: SyntaxNode): (node: SyntaxNode, name: string) => boolean;
+  /**
+   * TypeScript only (controller decision 334): whether `node`, an inline function value Pass B walks
+   * as `transparent`, gives its body a `this` of its own: true for a function expression, a
+   * generator function expression and a `method_definition` (an object literal's method), false for
+   * an arrow function. Pass B sets `RefSite.thisMethod` only when the adapter has this member, so a
+   * language without it (Python's) never gets one.
+   */
+  rebindsThis?(node: SyntaxNode): boolean;
   coverage(): CoverageManifest;
 }
 

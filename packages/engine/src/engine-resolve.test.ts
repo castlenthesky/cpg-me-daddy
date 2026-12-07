@@ -2043,3 +2043,57 @@ describe("watch: a configuration change moves ts-path's answers on the same batc
     ]);
   });
 });
+
+// T1 (BMO-168, BMO-167; controller decision 334): main.ts by hand through ts-path's REFERENCE rules 5a,
+// 6 and 7 and the extractor's RefSite.thisMethod. JSON is a parameter in `read`, so there it is not
+// the global; a function expression rebinds `this`; console is a host's global.
+describe("index writes ts-path's builtin and this-method answers (decision 334)", () => {
+  const RECEIVERS = {
+    'util.ts': 'export function helper(): void {}\n',
+    'main.ts': [
+      "import { helper } from './util';",
+      'export class Store {',
+      '  #items = new Map<string, number>();',
+      '  private load(text: string): unknown {',
+      '    return JSON.parse(text);',
+      '  }',
+      '  #size(): number {',
+      '    return this.#items.size;',
+      '  }',
+      '  read(JSON: { parse(t: string): unknown }): void {',
+      "    this.load('[]');",
+      '    this.#size();',
+      "    JSON.parse('x');",
+      "    [1].forEach(function (this: Store) { this.load('y'); });",
+      '    helper();',
+      '    console.log(Math.max(1, 2));',
+      '  }',
+      // Round two (review B10): `G()` and `new G()` in a method body alike.
+      "  fail(): void { Error('a'); throw new Error('b'); }",
+      '}',
+      '',
+    ].join('\n'),
+  };
+
+  it('a private and a # method get a CALLS edge; globals external builtin; the rest receiver-unknown', async () => {
+    const root = await tree(RECEIVERS);
+    const { memory } = await indexed(root);
+    expect(await resolutionLines(memory)).toEqual([
+      'CALLS file:main.ts:CALL:Store.read:0 -> `main.ts`/Store#load(). status=resolved',
+      'CALLS file:main.ts:CALL:Store.read:1 -> `main.ts`/Store#`#size`(). status=resolved',
+      'CALLS file:main.ts:CALL:Store.read:5 -> `util.ts`/helper(). status=resolved',
+      'IMPORTS file:main.ts:IMPORT:$root:0 -> `util.ts`/helper(). status=resolved',
+    ]);
+    expect(await carrierLines(memory)).toEqual([
+      'file:main.ts:CALL:$root:0 "external" "builtin"',
+      'file:main.ts:CALL:Store.fail:0 "external" "builtin"',
+      'file:main.ts:CALL:Store.fail:1 "external" "builtin"',
+      'file:main.ts:CALL:Store.load:0 "external" "builtin"',
+      'file:main.ts:CALL:Store.read:2 "unresolved" "receiver-unknown"',
+      'file:main.ts:CALL:Store.read:3 "unresolved" "receiver-unknown"',
+      'file:main.ts:CALL:Store.read:4 "unresolved" "receiver-unknown"',
+      'file:main.ts:CALL:Store.read:6 "unresolved" "receiver-unknown"',
+      'file:main.ts:CALL:Store.read:7 "external" "builtin"',
+    ]);
+  });
+});
