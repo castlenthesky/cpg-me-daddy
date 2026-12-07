@@ -502,6 +502,31 @@ describe('REACHING_DEF: a write in the enclosing function shadows across the bou
   });
 });
 
+describe("REACHING_DEF: a function expression's own name shadows a PARAM of that name (C6, sabotage #4)", () => {
+  // 224(c): a region's shadow set holds its METHOD's bindsOutsideBody, a function expression's own name
+  // included, and the shadow set is checked before the PARAM. So `function g(g)` gives its use of g no
+  // REACHING_DEF: in the main region today, and in a nested region by the same rule (339b).
+  it('in the main region: no REACHING_DEF from PARAM g', async () => {
+    const file = await extract(src('export const f = function g(g: number) {', '  use(g);', '};'));
+    expect(calls(file)).toEqual(['f:0 call use args=1 2:2-2:8 -> METHOD:f']);
+    expect(reaching(file)).toEqual([]);
+  });
+
+  it('in a nested region: the same, no REACHING_DEF from PARAM g', async () => {
+    const file = await extract(
+      src(
+        'export function outer() {',
+        '  const f = function g(g: number) {',
+        '    use(g);',
+        '  };',
+        '}',
+      ),
+    );
+    expect(calls(file)).toEqual(['outer.f:0 call use args=1 3:4-3:10 -> METHOD:outer.f']);
+    expect(reaching(file)).toEqual([]);
+  });
+});
+
 describe('what has no METHOD stays out (decision 339b Q3)', () => {
   it('two deep, in an inline function, in a block, a nested class: no CALL; an inline arrow in a nested METHOD is its', async () => {
     const file = await extract(
