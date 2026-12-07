@@ -238,6 +238,36 @@ function fakeParser(rows: readonly number[]) {
   return { parser, parses, tables };
 }
 
+/** The raw addon (lib.rs), as native.ts loads it. */
+interface RawAddon {
+  parse(language: string, source: string, budgetMs: number): number;
+  fill(table: Uint32Array): number[];
+  sexp(language: string, source: string, row: number): string;
+}
+const isRaw = (value: unknown): value is RawAddon =>
+  typeof value === 'object' &&
+  value !== null &&
+  ['parse', 'fill', 'sexp'].every((n) => typeof Reflect.get(value, n) === 'function');
+
+// Post-implementation (sabotage of lib.rs, two survivors): the raw addon's own promises. A timeout
+// holds no tree, an earlier unfilled one included (NativeAddon.parse's doc), and sexp parses with no
+// budget (tests and debugging only).
+describe.runIf(BUDGET_HOLDS)('the raw addon after a timeout (post-implementation)', () => {
+  const loaded: unknown = require(ADDON_FILE);
+  const raw = isRaw(loaded) ? loaded : undefined;
+
+  it('a timeout drops an unfilled tree: the next fill has no tree to write', () => {
+    expect(raw?.parse('python', 'x = 1\n', 1000)).toBe(6);
+    expect(raw?.parse('tsx', HANG, 50)).toBe(0);
+    expect(() => raw?.fill(new Uint32Array(6 * 11))).toThrow(/no tree held/);
+  });
+
+  it("sexp is not budgeted: a file far past the parser's first progress check is spelled whole", () => {
+    const source = readFileSync(join(__dirname, 'service.test.ts'), 'utf8').repeat(4);
+    expect(raw?.sexp('typescript', source, 0).startsWith('(program ')).toBe(true);
+  });
+});
+
 describe('NativeParser.parse and the addon, seen through a fake addon', () => {
   it('hands the addon the budget: PARSE_BUDGET_MS by default, else the one given', () => {
     const { parser, parses } = fakeParser([3, 3, 3]);
