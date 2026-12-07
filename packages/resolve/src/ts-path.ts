@@ -646,9 +646,10 @@ function exportsName(
  *    - BARE, NON-CODE or not found: unresolved `no-definition`;
  *    - found M: A = NAME N IN M at hop 0 (above), then as A in rule 6.
  *    When `symbolNamed(F, NS)` is undefined and no PLAIN element of `importBindings(F)` has `local`
- *    NS (BMO-168, controller decision 334), a `call` or `base` site whose NS is a key of
- *    ES_STATIC_MEMBERS and whose N is among NS's members there: `external`, no target, confidence
- *    0.6, reason `builtin`. A member the table does not list (one a `declare global` augmentation
+ *    NS (BMO-168, controller decision 334): a `call` site whose NS is a key of ES_STATIC_MEMBERS
+ *    and whose N is among NS's members there, or a `base` site whose NS is `Intl` and whose N is in
+ *    INTL_CONSTRUCTORS (a base names a class; no other static member is one): `external`, no
+ *    target, confidence 0.6, reason `builtin`. A member the table does not list (one a `declare global` augmentation
  *    adds, a host's such as `Error.captureStackTrace`, a value such as `Math.PI`, a prototype's)
  *    falls to the next sentence.
  *    Otherwise (a definer named NS, a named or default import, no binding or several, `this`,
@@ -667,7 +668,10 @@ function exportsName(
  * - ES_STATIC_MEMBERS: for each 19.3 constructor and each 19.4 object (Atomics, JSON, Math,
  *   Reflect), and for Intl, the function-valued properties the edition gives that object itself (its
  *   "Properties of the X Constructor" or the object's own section), each typed-array constructor
- *   with %TypedArray%'s `from` and `of`; a constructor with none has an empty list. 19.1's values
+ *   with %TypedArray%'s `from` and `of`; a constructor with none has an empty list.
+ *   INTL_CONSTRUCTORS: the constructors among Intl's members (Collator, DateTimeFormat,
+ *   DisplayNames, DurationFormat, ListFormat, Locale, NumberFormat, PluralRules,
+ *   RelativeTimeFormat, Segmenter). 19.1's values
  *   (globalThis, Infinity, NaN, undefined) and every host global are in no table.
  */
 export class TsPathResolver implements Resolver {
