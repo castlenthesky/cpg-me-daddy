@@ -512,6 +512,35 @@ describe('path_between at: the file on disk and the FILE (A6, Q7)', () => {
   });
 });
 
+// L5f (owner decision 328: damage is never silent; controller decision 328b; R9): a FILE holding a
+// syntax_error is not ready whatever its status, so Q7 marks the at answer as it does for an error FILE.
+describe('path_between at: a ready FILE with a syntax_error (L5f, Q7)', () => {
+  it('makes the located node stale, the search incomplete, and carries not_ready', async () => {
+    const damaged: GraphPayload = {
+      seq: 1,
+      nodes: NODES.map((node) =>
+        node.type === 'FILE'
+          ? { ...node, data: { ...node.data, status: 'ready', syntax_error: '9:4 missing-token' } }
+          : node,
+      ),
+      edges: EDGES,
+    };
+    const env = await at({ at: line(3), layers: ['cdg'], max_depth: 1 }, damaged);
+    expect(env.stale_nodes).toStrictEqual(['cs:f0']);
+    expect(env.partial).toBe(true);
+    expect(env.not_ready?.code_files).toBe(1);
+    expect(resultOf(env)).toMatchObject({
+      complete: false,
+      verdict: PATH_VERDICTS.reachNotReady,
+      located: { freshness: 'fresh' },
+    });
+    const several = await at({ at: line(25), layers: ['dfg'] }, damaged);
+    expect(several.stale_nodes).toStrictEqual(['st:t9', 'st:t1']);
+    const none = await at({ at: line(12), layers: ['dfg'] }, damaged);
+    expect(none.stale_nodes).toStrictEqual(['m:inner']);
+  });
+});
+
 describe('path_between at: paging (A6, R5)', () => {
   it('a cursor continues the same at, and refuses another line', async () => {
     const first = await at({ at: line(3), layers: ['cdg'], limit: 1 });

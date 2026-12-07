@@ -281,6 +281,55 @@ describe('cpg index --dry-run wiring', () => {
     ]);
   });
 
+  it('text format: damaged lines follow report.files order, not path order, right after written, before the stderr lines (L5f)', async () => {
+    // Round two (review): c.ts comes before a.py in report.files, so a sort by path cannot pass; the
+    // report has warnings and consumers, so the stderr lines exist and the merged order is pinned.
+    const report: IndexReport = {
+      ...REPORT,
+      dryRun: false,
+      consumers: ['memory'],
+      warnings: ['w1'],
+      files: [
+        {
+          path: 'src/c.ts',
+          revision_id: sha('c'),
+          nodes: 1,
+          edges: 2,
+          syntaxError: '2:17 missing-token',
+        },
+        { path: 'src/b.py', revision_id: sha('b'), nodes: 1, edges: 1 },
+        { path: 'src/a.py', revision_id: sha('a'), nodes: 2, edges: 3, syntaxError: '1:0 error' },
+      ],
+    };
+    const base = captureIo({ isTty: false });
+    const merged: string[] = [];
+    const io = {
+      ...base,
+      out: (line: string) => {
+        merged.push(`out ${line}`);
+        base.out(line);
+      },
+      err: (line: string) => {
+        merged.push(`err ${line}`);
+        base.err(line);
+      },
+    };
+    const code = await run(['index', '--dry-run', W], io, {
+      manifest,
+      createEngine: () => fakeEngine(report).engine,
+    });
+    expect(code).toBe(EXIT.OK);
+    expect(merged).toEqual([
+      'out root /w',
+      'out files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
+      'out written nodes=4 edges=3 dryRun=false',
+      'out damaged src/c.ts 2:17 missing-token',
+      'out damaged src/a.py 1:0 error',
+      'err cpg: warning: w1',
+      'err cpg: indexed in 12 ms; consumers: memory',
+    ]);
+  });
+
   it('json format: the report carries each IndexedFile.syntaxError as the report holds it (L5f)', async () => {
     // A guard: the JSON body is the report, so it must not drop or rename the field.
     const r = await cli(['index', '--dry-run', '--format', 'json', W], fakeEngine(DAMAGED).engine);

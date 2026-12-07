@@ -356,7 +356,7 @@ describe('file_outline: rows', () => {
     expect(resultOf(env)).toStrictEqual({
       path: S,
       freshness: 'fresh',
-      file: { ...SHAPE_FILE, error_reason: null, stale_reason: null },
+      file: { ...SHAPE_FILE, syntax_error: null, error_reason: null, stale_reason: null },
       total: ORDER.length,
       offset: 0,
       rows: ORDER,
@@ -397,6 +397,7 @@ describe('file_outline: rows', () => {
       file: {
         language: 'python',
         status: null,
+        syntax_error: null,
         version: null,
         loc: null,
         error_reason: null,
@@ -767,6 +768,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
         file: {
           language: 'python',
           status: 'error',
+          syntax_error: null,
           version: 3,
           loc: null,
           error_reason: REASON,
@@ -809,6 +811,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
     expect(resultOf(env)['file']).toStrictEqual({
       language: 'python',
       status: 'error',
+      syntax_error: null,
       version: 2,
       loc: null,
       error_reason: 'internal: x',
@@ -848,6 +851,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
         file: {
           language: 'python',
           status: 'stale',
+          syntax_error: null,
           version: 2,
           loc: null,
           error_reason: null,
@@ -871,6 +875,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
     expect(resultOf(env)['file']).toStrictEqual({
       language: 'python',
       status: 'ready',
+      syntax_error: null,
       version: 2,
       loc: null,
       error_reason: 'held over',
@@ -893,6 +898,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
       file: {
         language: null,
         status: null,
+        syntax_error: null,
         version: null,
         loc: null,
         error_reason: null,
@@ -917,6 +923,18 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
 
 // L5f (decisions 328b, 328c; R9): a FILE holding a syntax_error is not ready whatever its status, so
 // file_outline marks every row stale and the answer partial, as it does for any FILE not ready.
+/** The keys of a value, in order; [] when it is not an object (L5f, R11's key order). */
+const keysOf = (value: unknown): string[] =>
+  typeof value === 'object' && value !== null ? Object.keys(value) : [];
+
+/** file_outline's `file` for src/held.py, its FILE ready with `data` added. */
+async function fileOf(data: Record<string, unknown>): Promise<unknown> {
+  const env = await fileOutline(fixed(heldGraph({ status: 'ready', ...data })), {
+    path: HELD_PATH,
+  });
+  return resultOf(env)['file'];
+}
+
 describe('file_outline: a damaged FILE (L5f)', () => {
   beforeAll(async () => {
     await writeFile(join(root, HELD_PATH), HELD);
@@ -938,5 +956,31 @@ describe('file_outline: a damaged FILE (L5f)', () => {
   it('a guard: the same FILE without one is whole', async () => {
     const env = await fileOutline(fixed(heldGraph({ status: 'ready' })), { path: HELD_PATH });
     expect([env.stale_nodes, env.partial]).toStrictEqual([[], false]);
+  });
+
+  // Controller decision 328d (R11; owner decision 328: damage is never silent): the `file` object
+  // carries syntax_error right after status, data.syntax_error when a string, else null.
+  it('shows the syntax_error in file right after status; null for a clean or non-string one', async () => {
+    const damagedFile = await fileOf({ syntax_error: '2:4 error' });
+    expect(damagedFile).toStrictEqual({
+      language: 'python',
+      status: 'ready',
+      syntax_error: '2:4 error',
+      version: 2,
+      loc: null,
+      error_reason: null,
+      stale_reason: null,
+    });
+    expect(keysOf(damagedFile)).toStrictEqual([
+      'language',
+      'status',
+      'syntax_error',
+      'version',
+      'loc',
+      'error_reason',
+      'stale_reason',
+    ]);
+    expect(await fileOf({})).toMatchObject({ status: 'ready', syntax_error: null });
+    expect(await fileOf({ syntax_error: 4 })).toMatchObject({ syntax_error: null });
   });
 });

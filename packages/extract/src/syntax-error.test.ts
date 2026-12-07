@@ -124,6 +124,21 @@ describe('syntaxErrorOf (L5f, R2)', () => {
     expect(value).toBe('1:0 error');
   });
 
+  it('stops at an ERROR that holds a flagged zero-width named node: `error`, not `missing`', async () => {
+    const value = await onTree('f(a[], b\n', 'python', (root) => {
+      // The ERROR at 0:0 is the root's first flagged child; inside it the `subscript` holds the
+      // zero-width identifier at 0:4. R2 stops at the ERROR, never descending to the MISSING.
+      expect(flagged(root)).toEqual([
+        'module@0:0!',
+        'ERROR@0:0!',
+        'subscript@0:2!',
+        'identifier@0:4!~',
+      ]);
+      return syntaxErrorOf(root);
+    });
+    expect(value).toBe('1:0 error');
+  });
+
   it('takes the first damage in pre-order when there are two', async () => {
     const tokenFirst = 'def f():\n    for x in (a, b:\n        pass\ny = [1,\nz = 2\n';
     const errorFirst = 'y = [1,\nz = 2\ndef f():\n    for x in (a, b:\n        pass\n';

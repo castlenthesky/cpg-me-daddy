@@ -420,6 +420,7 @@ const ROW_PKG = {
 const APP_RESULT_FILE = {
   language: 'python',
   status: 'ready',
+  syntax_error: null,
   version: 5,
   loc: 5,
   error_reason: null,
@@ -926,6 +927,7 @@ describe('imports: partial and stale', () => {
         file: {
           language: 'python',
           status: 'error',
+          syntax_error: null,
           version: null,
           loc: null,
           error_reason: 'no-tree: x',
@@ -960,6 +962,69 @@ describe('imports: partial and stale', () => {
   it('carries no not_ready key in a graph whose code FILEs are all ready', async () => {
     const env = await imports(fixed(PAYLOAD), { path: APP_PATH });
     expect('not_ready' in env).toBe(false);
+  });
+});
+
+// L5f (owner decision 328: damage is never silent; controller decisions 328b, 328d; R9, R11): a FILE
+// holding a syntax_error is not ready whatever its status, so imports marks it as it marks an error or
+// stale FILE (every row stale, partial, counted in not_ready); and the `file` object carries
+// syntax_error right after status: data.syntax_error when a string, else null.
+/** The keys of a value, in order; [] when it is not an object (L5f, R11's key order). */
+const keysOf = (value: unknown): string[] =>
+  typeof value === 'object' && value !== null ? Object.keys(value) : [];
+
+/** PAYLOAD with src/app.py's FILE ready, holding `syntaxError` as its data.syntax_error. */
+const damagedApp = (syntaxError: unknown): GraphPayload => ({
+  ...PAYLOAD,
+  nodes: PAYLOAD.nodes.map((n) =>
+    n.id === APP_FILE.id
+      ? fileNode(APP_PATH, {
+          language: 'python',
+          status: 'ready',
+          version: 5,
+          loc: 5,
+          revision_id: REV,
+          syntax_error: syntaxError,
+        })
+      : n,
+  ),
+});
+
+describe('imports: a damaged FILE (L5f)', () => {
+  it('names every row stale for a ready FILE with a syntax_error: partial, counted not ready', async () => {
+    const env = await imports(fixed(damagedApp('3:0 missing-token')), { path: APP_PATH });
+    expect(resultOf(env)['freshness']).toBe('fresh');
+    expect(env.stale_nodes).toStrictEqual([
+      'imp:os',
+      'imp:multi',
+      'imp:mixed',
+      'imp:alias',
+      'imp:pkg',
+    ]);
+    expect(rowsOf(env).map((r) => r['stale'])).toStrictEqual([false, false, false, false, false]);
+    expect(env.partial).toBe(true);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+  });
+
+  it('shows the syntax_error in file, right after status; null for a clean or non-string one', async () => {
+    const damaged = await imports(fixed(damagedApp('3:0 missing-token')), { path: APP_PATH });
+    expect(resultOf(damaged)['file']).toStrictEqual({
+      ...APP_RESULT_FILE,
+      syntax_error: '3:0 missing-token',
+    });
+    expect(keysOf(resultOf(damaged)['file'])).toStrictEqual([
+      'language',
+      'status',
+      'syntax_error',
+      'version',
+      'loc',
+      'error_reason',
+      'stale_reason',
+    ]);
+    const odd = await imports(fixed(damagedApp(7)), { path: APP_PATH });
+    expect(resultOf(odd)['file']).toStrictEqual(APP_RESULT_FILE);
+    const clean = await imports(fixed(PAYLOAD), { path: APP_PATH });
+    expect(resultOf(clean)['file']).toStrictEqual(APP_RESULT_FILE);
   });
 });
 

@@ -45,8 +45,9 @@ export interface FileOutlineArgs {
  * `limit` or FILE_OUTLINE_DEFAULT_LIMIT; and the cursor.
  *
  * The result is `{ path, freshness, file, total, offset, rows }`: path the workspace path; file
- * `{ language, status, version, loc, error_reason, stale_reason }` from the FileEntry (stale_reason:
- * sprint 90h), or null when the graph holds no FILE there (its declarations, if the graph holds any, are still rows, each stale).
+ * `{ language, status, syntax_error, version, loc, error_reason, stale_reason }` from the FileEntry
+ * (stale_reason: sprint 90h; syntax_error, L5f, owner decision 328: damage is never silent, controller
+ * decision 328d, R11: the FILE's data.syntax_error when a string, else null), or null when the graph holds no FILE there (its declarations, if the graph holds any, are still rows, each stale).
  *
  * Not ready (controller decision 265): the FileEntry is present and fileNotReady(entry.status,
  * entry.language). That is an error FILE, whose code the store removed (C-STORE INV-26; file.status

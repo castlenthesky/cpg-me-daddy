@@ -51,7 +51,8 @@ export interface ImportersArgs {
  * In each entry: import the IMPORT's id; file its data.file; range and source_text its data's values
  * when strings, else null; stale true when the IMPORT is stale by the rule Declaration.stale states
  * (graph-index.ts: a string status other than 'ready', no FILE at data.file, data.revision_id not a
- * string, the FILE's revision_id null, or the two differ) or its FILE is present and fileNotReady.
+ * string, the FILE's revision_id null, or the two differ) or its FILE is present and fileNotReady
+ * (L5f, decision 328b: with its FileEntry's syntax_error !== null as `damaged`).
  *
  * Counted: an entry whose status is not 'ambiguous' (a resolved edge entry, or a carrier entry of any
  * other status). Each such entry is a row, and `total` counts rows, not IMPORTs: an IMPORT reaching
@@ -68,8 +69,10 @@ export interface ImportersArgs {
  * or IMPORTERS_DEFAULT_LIMIT; and the cursor. `ambiguous` is listed whole, unpaged.
  *
  * The result is `{ path, file, total, offset, rows, ambiguous, damaged }`: file `{ language, status,
- * version, loc, error_reason, stale_reason }` from the FileEntry at the path, or null; damaged the ids
- * of the IMPORTs whose carrier broke I26 or INV-28, in the order above.
+ * syntax_error, version, loc, error_reason, stale_reason }` from the FileEntry at the path, or null;
+ * damaged the ids of the IMPORTs whose carrier broke I26 or INV-28, in the order above. syntax_error
+ * (L5f, owner decision 328: damage is never silent; controller decision 328d, R11): the FILE's
+ * data.syntax_error when a string, else null.
  *
  * Partial (C-MCP I-31): stale_nodes are the import ids of the page rows whose stale is true, each once,
  * in row order, then each id in `damaged` not already listed (an IMPORT whose names cannot be read

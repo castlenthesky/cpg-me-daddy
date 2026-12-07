@@ -725,6 +725,50 @@ describe('symbol_details: no declaration (I-27, I-28)', () => {
   });
 });
 
+// L5f (owner decision 328: damage is never silent; controller decision 328b; R9): a FILE holding a
+// syntax_error is not ready whatever its status, so symbol_details lists every node of the answer as
+// stale, as it does in an error FILE. src/broken.py's FILE is made ready, holding one.
+function brokenReady(syntaxError?: string): GraphPayload {
+  return {
+    ...GRAPH,
+    nodes: GRAPH.nodes.map((n) =>
+      n.type === 'FILE' && n.data?.['path'] === 'src/broken.py'
+        ? {
+            ...n,
+            data: {
+              path: 'src/broken.py',
+              language: 'python',
+              status: 'ready',
+              version: 5,
+              revision_id: sha(BROKEN),
+              ...(syntaxError === undefined ? {} : { syntax_error: syntaxError }),
+            },
+          }
+        : n,
+    ),
+  };
+}
+
+describe('symbol_details: a ready FILE with a syntax_error (L5f)', () => {
+  it('lists every node of the answer as stale, fresh as it is', async () => {
+    const env = await symbolDetails(fixed(brokenReady('1:9 error')), { target: 'k:left' });
+    expect(env).toMatchObject({
+      status: 'ready',
+      partial: true,
+      stale_nodes: ['k:left', 'k:p', 'k:sub'],
+    });
+    expect(resultOf(env)).toMatchObject({
+      freshness: 'fresh',
+      file: { status: 'ready' },
+    });
+  });
+
+  it('a guard: the same FILE without one lists no stale node and is whole', async () => {
+    const env = await symbolDetails(fixed(brokenReady()), { target: 'k:left' });
+    expect(env).toMatchObject({ partial: false, stale_nodes: [] });
+  });
+});
+
 describe('symbol_details: a file that is not fresh, or not ready (I-26, I-28)', () => {
   it('lists every node of the answer as stale when the disk holds other bytes', async () => {
     // ed:fn, its parameters and members are stale by no rule of their own (they hold their FILE's

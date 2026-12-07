@@ -1464,6 +1464,37 @@ describe('L5f: methodBody reads hasError first (decision 327)', () => {
     expect(pythonStatements.methodBody(body)).toBeUndefined();
   });
 
+  // Round two (review): "or else isDamaged, as today". A fake with no hasError still loses its tier
+  // when it holds an ERROR or a zero-width named node. Guards: today's isDamaged already gives these.
+  it('gives no statement list for a fake body without hasError that holds an ERROR child', () => {
+    const body = fakeNode(
+      'block',
+      [1, 4],
+      [1, 8],
+      [fakeNode('pass_statement', [1, 4], [1, 8], []), fakeNode('ERROR', [1, 8], [1, 9], [])],
+    );
+    expect('hasError' in body).toBe(false);
+    expect(pythonStatements.methodBody(body)).toBeUndefined();
+  });
+
+  it('gives no statement list for a fake body without hasError that holds a zero-width named child', () => {
+    const body = fakeNode(
+      'block',
+      [1, 4],
+      [1, 8],
+      [
+        fakeNode(
+          'expression_statement',
+          [1, 4],
+          [1, 8],
+          [fakeNode('identifier', [1, 8], [1, 8], [])],
+        ),
+      ],
+    );
+    expect('hasError' in body).toBe(false);
+    expect(pythonStatements.methodBody(body)).toBeUndefined();
+  });
+
   it('reads a body with hasError false, or with no flag, as before', () => {
     for (const body of [fakeBody(false), fakeBody()]) {
       expect(pythonStatements.methodBody(body)?.map(at)).toEqual(['pass_statement@1:4']);

@@ -40,14 +40,18 @@ export interface ListFilesArgs {
  * Rows: the entries of index.files (every FILE node with a string path, the first at each path), in
  * path code-unit order, each `{ id, path, language, status, error_reason, stale_reason, version, loc }`,
  * its FileEntry's fields of those names (stale_reason: sprint 90h). A FILE node with no string path, or a second at one path, is no
- * row.
+ * row. L5f (owner decision 328: damage is never silent; controller decision 328d, R11): each row also
+ * carries `syntax_error`, right after `status`: the FILE's data.syntax_error when a string, else null
+ * (04-schema FILE.syntax_error, `<line>:<column> <kind>`).
  *
  * Filters, all applied:
  * - `path`, with one trailing '/' removed: the row's path equals it or starts with it plus '/' (as
  *   find_symbol's path);
  * - `language`: the row's language equals it;
  * - `status`: `ready`, `indexing`, `stale` or `error`: the row's status equals it; `unparsed`: the
- *   row's status is null and its language is not (I-21); `not_ready`: fileNotReady(status, language).
+ *   row's status is null and its language is not (I-21); `not_ready`: fileNotReady(status, language)
+ *   (L5f, decision 328b: fileNotReady(status, language, syntax_error !== null), so a FILE holding a
+ *   syntax_error is kept whatever its status).
  *
  * The rows are paged by pageOf: tool `list_files`; args `{ path, language, status }`, with path
  * trimmed as above and each absent one undefined; limit `limit` or LIST_FILES_DEFAULT_LIMIT; and the
