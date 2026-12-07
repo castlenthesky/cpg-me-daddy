@@ -54,9 +54,14 @@ jobs:
 
   # Every prove-gates case (no PROVE_GATES_SKIP_SLOW): the fast ones a pull request no longer
   # runs, and the slow ones (the Stryker break threshold, test:vscode-host on `current`, headless).
+  # 8 shards (BMO-166), each in its own checkout: cases plant files, so no two may share one.
   gates:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       # Full history: check:coords resolves archive coordinates on other branches' commits.
       - uses: actions/checkout@v7
@@ -77,4 +82,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: packages/parse/native
-      - run: bun run check:gates
+      - run: bun run check:gates --shard ${{ matrix.shard }}/8 --ledger gates-ledger/${{ matrix.shard }}.json
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: gates-ledger-${{ matrix.shard }}
+          path: gates-ledger/
+          if-no-files-found: error
+
+  # Proves from the shards' ledgers that every case ran exactly once and passed (BMO-166). It also
+  # runs when a shard failed, was cancelled or timed out: only a cancelled workflow skips it.
+  gates-coverage:
+    needs: gates
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gates-ledger-*
+          path: gates-ledger
+          merge-multiple: true
+      - run: node tools/prove-gates.mjs --verify-ledgers gates-ledger

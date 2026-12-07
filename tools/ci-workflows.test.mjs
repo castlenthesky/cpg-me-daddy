@@ -3,6 +3,9 @@
 // Mutation workflow runs every prove-gates case, so each gate is still seen to fail somewhere.
 // Since sprint 75 (controller decision 183a) a `falkordb` job runs beside `check` on every event: the
 // FalkorDB integration suites, on a cpg-test instance it starts on the runner.
+// Since BMO-166 (sprint CI1, controller decision 331) both `gates` jobs are a matrix of 8 shards, each
+// in its own checkout, and a `gates-coverage` job proves from the shards' ledgers that every case ran
+// exactly once and passed.
 
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -15,6 +18,10 @@ const workflow = (name) => parse(readFileSync(join(REPO, '.github/workflows', na
 const ci = workflow('ci.yml');
 const mutation = workflow('mutation.yml');
 const BY_HAND = "${{ github.event_name == 'workflow_dispatch' && inputs.full }}";
+const SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
+const SHARD_RUN =
+  'bun run check:gates --shard ${{ matrix.shard }}/8 --ledger gates-ledger/${{ matrix.shard }}.json';
+const VERIFY_RUN = 'node tools/prove-gates.mjs --verify-ledgers gates-ledger';
 const runs = (job) => job.steps.map((step) => step.run).filter(Boolean);
 
 // BMO-154 (controller decision 172c): a job that builds @cpg/parse's Rust napi addon, through
@@ -41,14 +48,81 @@ function rustProblems(job, command) {
   return problems;
 }
 
+// BMO-166: a workflow's gates are 8 shards (fail-fast off: a red shard must not cancel the others,
+// each proves its own cases), each on a full-history checkout (check:coords), each uploading its
+// ledger whether or not its cases passed; then gates-coverage downloads every ledger and verifies them
+// with the selection the shards ran (`env`). Nothing lets either job pass without running.
+function shardProblems(wf, env) {
+  const problems = [];
+  const { gates, 'gates-coverage': coverage } = wf.jobs;
+  if (!gates || !coverage) return ['no gates or no gates-coverage job'];
+  if (
+    JSON.stringify(gates.strategy) !==
+    JSON.stringify({ 'fail-fast': false, matrix: { shard: SHARDS } })
+  )
+    problems.push(`gates strategy is ${JSON.stringify(gates.strategy)}`);
+  // A hung shard fails within the hour instead of holding a runner for the default six hours.
+  const minutes = gates['timeout-minutes'];
+  if (!(minutes > 0 && minutes <= 45)) problems.push(`gates timeout-minutes is ${minutes}`);
+  const checkout = gates.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+  if (checkout?.with?.['fetch-depth'] !== 0) problems.push('gates checkout is not full history');
+  const at = gates.steps.findIndex((step) => step.run === SHARD_RUN);
+  if (at < 0) problems.push(`no gates step runs ${SHARD_RUN}`);
+  else if (JSON.stringify(gates.steps[at].env) !== JSON.stringify(env))
+    problems.push(`the shard step's env is ${JSON.stringify(gates.steps[at].env)}`);
+  const upload = gates.steps[at + 1];
+  if (!upload?.uses?.startsWith('actions/upload-artifact@'))
+    problems.push('no upload after the shard');
+  else {
+    if (upload.if !== '${{ !cancelled() }}') problems.push(`the upload runs if ${upload.if}`);
+    const want = {
+      name: 'gates-ledger-${{ matrix.shard }}',
+      path: 'gates-ledger/',
+      'if-no-files-found': 'error',
+    };
+    if (JSON.stringify(upload.with) !== JSON.stringify(want))
+      problems.push(`the upload is ${JSON.stringify(upload.with)}`);
+  }
+  if (JSON.stringify(coverage.needs) !== JSON.stringify('gates'))
+    problems.push('coverage needs not gates');
+  if (coverage['runs-on'] !== 'ubuntu-latest') problems.push('coverage runs-on');
+  const kinds = coverage.steps.map((step) => step.uses?.replace(/@.*/, '') ?? step.run);
+  const steps = ['actions/checkout', 'actions/setup-node', 'actions/download-artifact', VERIFY_RUN];
+  if (JSON.stringify(kinds) !== JSON.stringify(steps))
+    problems.push(`coverage steps are ${kinds.join(', ')}`);
+  else {
+    if (
+      JSON.stringify(coverage.steps[1].with) !==
+      JSON.stringify({ 'node-version-file': '.node-version' })
+    )
+      problems.push('coverage node is not .node-version');
+    const want = { pattern: 'gates-ledger-*', path: 'gates-ledger', 'merge-multiple': true };
+    if (JSON.stringify(coverage.steps[2].with) !== JSON.stringify(want))
+      problems.push(`the download is ${JSON.stringify(coverage.steps[2].with)}`);
+    if (JSON.stringify(coverage.steps[3].env) !== JSON.stringify(env))
+      problems.push(`the verify step's env is ${JSON.stringify(coverage.steps[3].env)}`);
+  }
+  for (const [id, job] of [
+    ['gates', gates],
+    ['gates-coverage', coverage],
+  ])
+    if ([job, ...job.steps].some((x) => x['continue-on-error'] !== undefined))
+      problems.push(`${id} has continue-on-error`);
+  return problems;
+}
+
 describe('ci.yml', () => {
   it('runs check and falkordb on every event, and gates and vscode-host, as before, only by hand with full', () => {
     const conditions = Object.fromEntries(Object.entries(ci.jobs).map(([id, job]) => [id, job.if]));
     // Strict: toEqual would ignore a falkordb key that is absent rather than undefined.
+    // gates-coverage (BMO-166) runs by hand with full as gates does, and also when a shard failed,
+    // was cancelled or timed out: only a cancelled workflow skips it.
     expect(conditions).toStrictEqual({
       check: undefined,
       falkordb: undefined,
       gates: BY_HAND,
+      'gates-coverage':
+        "${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.full }}",
       'vscode-host': BY_HAND,
     });
     expect(ci.on.workflow_dispatch.inputs.full).toMatchObject({ type: 'boolean', default: false });
@@ -57,7 +131,7 @@ describe('ci.yml', () => {
     // owner's instruction (2026-12-01: hosted macOS runners were not acquired).
     expect(ci.jobs.check.strategy.matrix.os).toEqual(['ubuntu-latest']);
     expect(runs(ci.jobs.check)).toContain('bun run check');
-    const gates = ci.jobs.gates.steps.find((step) => step.run === 'bun run check:gates');
+    const gates = ci.jobs.gates.steps.find((step) => step.run === SHARD_RUN);
     expect(gates?.env).toEqual({ PROVE_GATES_SKIP_SLOW: '1' });
     expect(ci.jobs['vscode-host'].strategy.matrix.pin).toEqual(['current', 'oldest']);
     expect(runs(ci.jobs['vscode-host'])).toContain(
@@ -67,7 +141,21 @@ describe('ci.yml', () => {
 
   it('installs a pinned Rust toolchain and the cargo cache before check and check:gates (BMO-154)', () => {
     expect(rustProblems(ci.jobs.check, 'bun run check')).toEqual([]);
-    expect(rustProblems(ci.jobs.gates, 'bun run check:gates')).toEqual([]);
+    expect(rustProblems(ci.jobs.gates, SHARD_RUN)).toEqual([]);
+  });
+
+  it('runs the fast gates in 8 shards and proves every case ran exactly once (BMO-166)', () => {
+    expect(shardProblems(ci, { PROVE_GATES_SKIP_SLOW: '1' })).toEqual([]);
+  });
+
+  // BMO-166: a dispatched full run and a push run on the same branch are in different groups, so a
+  // full run never replaces a pending push run (it did on master: 47721426788, 47715313010). A pull
+  // request still cancels its own older run.
+  it('keeps a dispatched run and a push run in different concurrency groups (BMO-166)', () => {
+    expect(ci.concurrency).toEqual({
+      group: 'ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}',
+      'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+    });
   });
 
   // U5 S5 (BMO-73, controller decision 183a): the FalkorDB integration suites run against cpg-test,
@@ -208,7 +296,7 @@ describe('mutation.yml', () => {
       'bun run build:native',
       'bun run test:mutation',
     ]);
-    expect(rustProblems(mutation.jobs.gates, 'bun run check:gates')).toEqual([]);
+    expect(rustProblems(mutation.jobs.gates, SHARD_RUN)).toEqual([]);
   });
 
   it('runs every prove-gates case weekly, over the full history, whatever Stryker does', () => {
@@ -220,11 +308,23 @@ describe('mutation.yml', () => {
     const job = mutation.jobs[id];
     // Nothing before it but the install, so a red Stryker run (stop-list 78) cannot skip it.
     expect(job.needs).toBeUndefined();
-    expect(runs(job)).toEqual(['bun install --frozen-lockfile', 'bun run check:gates']);
+    expect(runs(job)).toEqual(['bun install --frozen-lockfile', SHARD_RUN]);
     const checkout = job.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
     expect(checkout?.with).toMatchObject({ 'fetch-depth': 0 });
+    // BMO-166: 8 shards and the ledger proof, with no selection env (every case, slow ones too); the
+    // proof runs whatever the shards did, unless the workflow itself was cancelled.
+    expect(id).toBe('gates');
+    expect(shardProblems(mutation, undefined)).toEqual([]);
+    expect(mutation.jobs['gates-coverage'].if).toBe('${{ !cancelled() }}');
     // No PROVE_GATES_SKIP_SLOW at any level: the slow cases run too.
-    expect([mutation.env, job.env, ...job.steps.map((step) => step.env)]).not.toContainEqual(
+    const coverage = mutation.jobs['gates-coverage'];
+    const envs = [
+      mutation.env,
+      job.env,
+      coverage.env,
+      ...[...job.steps, ...coverage.steps].map((step) => step.env),
+    ];
+    expect(envs).not.toContainEqual(
       expect.objectContaining({ PROVE_GATES_SKIP_SLOW: expect.anything() }),
     );
   });
