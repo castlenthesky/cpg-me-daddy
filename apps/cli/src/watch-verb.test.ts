@@ -105,6 +105,8 @@ const REPORT: IndexReport = {
   warnings: ['first warning', 'second warning'],
   target: null,
   consumers: ['memory', 'panel'],
+  // BMO-160 1a R3: IndexReport.python is always present; no Python target here.
+  python: { targets: [], newerSyntax: [], floorUnknown: [] },
 };
 const READY_LINES = [
   'cpg: warning: first warning',
@@ -1468,6 +1470,23 @@ describe('cpg watch: the cascade budget (decision 264)', () => {
     const s = scripted();
     const l = await watching(['watch', root], s);
     expect(s.requests[0]?.config.cascadeBudgetMs).toBe(ms);
+    l.abort();
+    expect(await l.done).toBe(EXIT.INTERRUPTED);
+  });
+});
+
+// BMO-160 1a R1: watch is a second front door; it builds its IndexConfig from the same resolved
+// config as index, so python.requires_python reaches the engine as pythonRequiresPython (auto: none).
+describe('cpg watch: python.requires_python (BMO-160 1a R1)', () => {
+  it.each([
+    ['the built-in auto', undefined, undefined],
+    ['auto in a file', 'version: 1\npython: { requires_python: auto }\n', undefined],
+    ['a specifier in a file', 'version: 1\npython: { requires_python: ">=3.13" }\n', '>=3.13'],
+  ])('the request carries pythonRequiresPython: %s', async (_w, file, spec) => {
+    const root = await workspace(file);
+    const s = scripted();
+    const l = await watching(['watch', root], s);
+    expect(s.requests[0]?.config.pythonRequiresPython).toBe(spec);
     l.abort();
     expect(await l.done).toBe(EXIT.INTERRUPTED);
   });

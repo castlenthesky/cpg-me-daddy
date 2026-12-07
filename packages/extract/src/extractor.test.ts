@@ -692,3 +692,42 @@ describe('ExtractedFile.syntaxError (L5f, decisions 327 and 328b)', () => {
     ]);
   });
 });
+
+// BMO-160 1a R6: the Python extractor sets ExtractedFile.pythonFloor from pythonFloorOf(request.root);
+// the other grammars never set it. A hand-built tree holding a `type_alias_statement` at 1:4 (a PEP 695
+// form, 3.12, R5: at = the statement) under a root that is no ERROR: the Python file's floor is
+// { 3.12, type-alias, 2:4 }. The same tree under typescript and tsx carries no floor at all.
+const aliasRoot = (type: string) =>
+  fake(
+    type,
+    [0, 0],
+    [2, 0],
+    [fake('expression_statement', [0, 0], [0, 5]), fake('type_alias_statement', [1, 4], [1, 16])],
+  );
+
+describe('ExtractedFile.pythonFloor (BMO-160 1a R6)', () => {
+  it('python: the floor of the request root, on an ok and a truncated outcome', () => {
+    const ok = extract({ root: aliasRoot('module'), lineCount: 2 });
+    const truncated = extract({ root: aliasRoot('module'), lineCount: 2, budget: { maxNodes: 1 } });
+    expect([ok.kind, truncated.kind]).toEqual(['ok', 'truncated']);
+    const expected = { release: '3.12', form: 'type-alias', at: '2:4' };
+    expect(okFile(ok).pythonFloor).toEqual(expected);
+    expect(truncated.kind !== 'failed' && truncated.file.pythonFloor).toEqual(expected);
+  });
+
+  it('typescript and tsx: never set, though the tree holds the same node', () => {
+    const outcomes = [
+      extract({ ...TS, root: aliasRoot('program'), lineCount: 2 }),
+      extract({ ...TSX, root: aliasRoot('program'), lineCount: 2 }),
+    ];
+    expect(outcomes.map((o) => o.kind)).toEqual(['ok', 'ok']);
+    expect(outcomes.map((o) => o.kind !== 'failed' && 'pythonFloor' in o.file)).toEqual([
+      false,
+      false,
+    ]);
+  });
+
+  it('python: absent, not undefined, when the tree holds no form', () => {
+    expect('pythonFloor' in okFile(extract({ root: THREE, lineCount: 6 }))).toBe(false);
+  });
+});

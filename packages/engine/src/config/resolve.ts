@@ -11,6 +11,7 @@ import type {
   Provenanced,
   ResolvedConfig,
 } from '../port';
+import { releasesOf } from '../python-versions';
 import {
   DEFAULT_EXCLUDES,
   DEFAULT_INCLUDES,
@@ -44,6 +45,7 @@ export const CONFIG_DEFAULTS = {
   'resolve.perSiteMs': 250,
   'resolve.python.sourceRoots': 'auto',
   'resolve.python.basedpyright': 'off',
+  'python.requiresPython': 'auto',
   'watch.trailingMs': 100,
   'watch.ceilingMs': 500,
   'watch.bulkThresholdFiles': 50,
@@ -105,6 +107,33 @@ export const SOURCE_ROOTS = z.union([
 
 export const CHECKER_SWITCH = z.enum(['off', 'auto', 'fill']);
 
+/**
+ * REAL (BMO-160 1a R1): why `value`, a `python.requires_python` value other than `'auto'`, is no
+ * valid override, or `undefined` when it is one. With `range = releasesOf(value)`:
+ * - `range.kind === 'unread'`: its `reason` (`specifier not read: <clause>`);
+ * - a range with no release: `requires <value>; no release 3.11 to 3.15 satisfies it`;
+ * - else (at least one release, `below` or not): `undefined`.
+ */
+function requiresPythonProblem(value: string): string | undefined {
+  const range = releasesOf(value);
+  if (range.kind === 'unread') return range.reason;
+  if (range.releases.length === 0) {
+    return `requires ${value}; no release 3.11 to 3.15 satisfies it`;
+  }
+  return undefined;
+}
+
+/**
+ * REAL (BMO-160 1a R1): the value of `python.requires_python`: `'auto'`, or a string that
+ * `requiresPythonProblem` passes (the empty string is an unread specifier); its problem is the
+ * issue's message, so the ConfigError names the key and the reason as every other key's does.
+ */
+export const REQUIRES_PYTHON = z.string().superRefine((value, ctx) => {
+  if (value === 'auto') return;
+  const problem = requiresPythonProblem(value);
+  if (problem !== undefined) ctx.addIssue({ code: 'custom', message: problem });
+});
+
 const KEY_SCHEMAS = {
   root: NON_EMPTY_STRING,
   include: GLOB_LIST,
@@ -123,6 +152,7 @@ const KEY_SCHEMAS = {
   'resolve.perSiteMs': POSITIVE_INT,
   'resolve.python.sourceRoots': SOURCE_ROOTS,
   'resolve.python.basedpyright': CHECKER_SWITCH,
+  'python.requiresPython': REQUIRES_PYTHON,
   'watch.trailingMs': POSITIVE_INT,
   'watch.ceilingMs': POSITIVE_INT,
   'watch.bulkThresholdFiles': POSITIVE_INT,
@@ -244,6 +274,9 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
         ),
       },
     },
+    python: {
+      requiresPython: pick('python.requiresPython', KEY_SCHEMAS['python.requiresPython']),
+    },
     watch: {
       trailingMs: pick('watch.trailingMs', KEY_SCHEMAS['watch.trailingMs']),
       ceilingMs: pick('watch.ceilingMs', KEY_SCHEMAS['watch.ceilingMs']),
@@ -361,6 +394,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
         basedpyright: resolved.resolve.python.basedpyright.value,
       },
     },
+    python: { requiresPython: resolved.python.requiresPython.value },
     watch: {
       trailingMs: resolved.watch.trailingMs.value,
       ceilingMs: resolved.watch.ceilingMs.value,

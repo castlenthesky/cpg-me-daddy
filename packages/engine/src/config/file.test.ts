@@ -593,3 +593,87 @@ describe('tiers (L2d, decision 256)', () => {
     expect(e.message).toContain(SRC);
   });
 });
+
+// BMO-160 1a R1: `python: { requires_python: <value> }` maps to python.requiresPython. The file checks
+// the value as resolveConfig does (releasesOf must read it as a range with a release 3.11 to 3.15), so
+// a bad one is a ConfigError naming the file's own key path, the way every other file key fails.
+describe('python.requires_python (BMO-160 1a R1)', () => {
+  const root = { layer: 'default', source: 'cwd', values: { root: '/w' } } as const;
+
+  it.each([
+    ['auto', 'auto'],
+    ['">=3.12"', '>=3.12'],
+    ["'~=3.11'", '~=3.11'],
+    ['">=3.9,<3.13"', '>=3.9,<3.13'],
+  ])(
+    'requires_python %s maps to python.requiresPython with the file provenance',
+    (written, value) => {
+      const doc = parseConfigFile(`version: 1\npython: { requires_python: ${written} }\n`, SRC);
+      expect(doc).toEqual({ version: 1, python: { requires_python: value } });
+      const { layer, warnings } = configFileLayer(doc, SRC, { vscodeHost: false });
+      const given = Object.fromEntries(
+        Object.entries(layer.values).filter(([, v]) => v !== undefined),
+      );
+      expect(given).toEqual({ 'python.requiresPython': value });
+      expect(warnings).toEqual([]);
+      expect(resolveConfig([root, layer]).python).toEqual({
+        requiresPython: { value, layer: 'file', source: SRC },
+      });
+    },
+  );
+
+  it.each(['python: {}', 'tiers: { cfg: true }'])(
+    '%s sets no range: python.requiresPython is the built-in auto',
+    (line) => {
+      const doc = parseConfigFile(`version: 1\n${line}\n`, SRC);
+      const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+      expect(layer.values['python.requiresPython']).toBeUndefined();
+      expect(resolveConfig([root, layer]).python).toEqual({
+        requiresPython: { value: 'auto', layer: 'default', source: 'built-in' },
+      });
+    },
+  );
+
+  it('round-trips through stringifyConfigFile', () => {
+    const doc = parseConfigFile('version: 1\npython: { requires_python: ">=3.12" }\n', SRC);
+    expect(parseConfigFile(stringifyConfigFile(doc), SRC)).toEqual(doc);
+  });
+
+  it.each([
+    // releasesOf reads it unread: its reason
+    ['an unread specifier', '"===3.12"', 'specifier not read: ===3.12'],
+    ['a pre-release', '">=3.12a1"', 'specifier not read: >=3.12a1'],
+    ['an empty specifier', '""', 'specifier not read'],
+    // a range with no release 3.11 to 3.15
+    ['a range below 3.11 only', '"<3.11"', 'requires <3.11; no release 3.11 to 3.15 satisfies it'],
+    [
+      'a range above 3.15 only',
+      '">=3.16"',
+      'requires >=3.16; no release 3.11 to 3.15 satisfies it',
+    ],
+  ])('%s is a ConfigError on python.requires_python, with the reason', (_name, written, reason) => {
+    const e = configError(() =>
+      parseConfigFile(`version: 1\npython: { requires_python: ${written} }\n`, SRC),
+    );
+    expect([e.key, e.layer, e.source]).toEqual(['python.requires_python', 'file', SRC]);
+    expect(e.message).toContain(SRC);
+    expect(e.message).toContain(`python.requires_python: ${reason}`);
+  });
+
+  it.each([
+    ['a number', 'version: 1\npython: { requires_python: 3.12 }\n', 'python.requires_python'],
+    ['a list', 'version: 1\npython: { requires_python: [">=3.12"] }\n', 'python.requires_python'],
+    ['a null', 'version: 1\npython: { requires_python: null }\n', 'python.requires_python'],
+    [
+      'the camelCase spelling',
+      'version: 1\npython: { requiresPython: auto }\n',
+      'python.requiresPython',
+    ],
+    ['an unknown python key', 'version: 1\npython: { version: "3.12" }\n', 'python.version'],
+    ['python not a mapping', 'version: 1\npython: ">=3.12"\n', 'python'],
+  ])('%s is a ConfigError on its key', (_name, text, key) => {
+    const e = configError(() => parseConfigFile(text, SRC));
+    expect([e.key, e.layer, e.source]).toEqual([key, 'file', SRC]);
+    expect(e.message).toContain(SRC);
+  });
+});

@@ -78,6 +78,8 @@ const REPORT: IndexReport = {
   warnings: ['w1', 'w2'],
   target: null,
   consumers: [],
+  // BMO-160 1a R3: IndexReport.python is always present; no Python target here.
+  python: { targets: [], newerSyntax: [], floorUnknown: [] },
 };
 
 function fakeEngine(report: IndexReport = REPORT) {
@@ -513,6 +515,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       `root ${root}`,
       'files seen=2 indexed=1 excluded=0 unsupported=1 tooLarge=0 failed=0',
       'written nodes=6 edges=4 dryRun=false',
+      'python default 3.11-3.15 files=1',
     ]);
   });
 
@@ -775,5 +778,179 @@ describe('cpg index on a root that is not a directory (decision 165a)', () => {
     expect(r.stderr.join('\n')).toContain(says);
     expect(r.stderr.join('\n')).not.toContain('not a directory');
     expect(configs).toEqual([]);
+  });
+});
+
+// BMO-160 1a R4: after the damaged lines and before the stderr lines, one line per IndexReport.python
+// target (`python <source> <first>-<last> files=<n>`, or `<r>` alone for one release, then ` note=<note>`
+// when the note is not null), then one line per newerSyntax entry (`newer-syntax <path> <floor> <form>
+// <at> (range from <lowest>)`), then (R8) one line per floorUnknown entry (`floor-unknown <path> file
+// damaged at <L:C>`), each in report order. The JSON body carries IndexReport.python as is.
+describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', () => {
+  const ALL = ['3.11', '3.12', '3.13', '3.14', '3.15'] as const;
+  const PY: IndexReport = {
+    ...REPORT,
+    dryRun: false,
+    consumers: ['memory'],
+    warnings: ['w1'],
+    files: [
+      {
+        path: wsPath('src/c.py'),
+        revision_id: sha('c'),
+        nodes: 1,
+        edges: 2,
+        syntaxError: '2:17 missing-token',
+      },
+    ],
+    python: {
+      // Not in path order (old/ sorts before pkg/): the lines follow the report.
+      targets: [
+        {
+          source: wsPath('pkg/pyproject.toml'),
+          releases: ['3.13', '3.14', '3.15'],
+          note: null,
+          files: 4,
+        },
+        { source: wsPath('svc/pyproject.toml'), releases: ['3.12'], note: null, files: 1 },
+        {
+          source: wsPath('old/pyproject.toml'),
+          releases: ALL,
+          note: 'old/pyproject.toml: requires <3.11; no release 3.11 to 3.15 satisfies it',
+          files: 2,
+        },
+        { source: 'default', releases: ALL, note: null, files: 3 },
+      ],
+      newerSyntax: [
+        { path: wsPath('z.py'), floor: '3.12', form: 'type-alias', at: '1:0', lowest: '3.11' },
+        { path: wsPath('pkg/a.py'), floor: '3.14', form: 't-string', at: '3:8', lowest: '3.13' },
+      ],
+      // R8: the damaged file above; its floor is unknown.
+      floorUnknown: [{ path: wsPath('src/c.py'), damagedAt: '2:17' }],
+    },
+  };
+
+  it('text format: the python, newer-syntax and floor-unknown lines, after damaged and before stderr', async () => {
+    const base = captureIo({ isTty: false });
+    const merged: string[] = [];
+    const io = {
+      ...base,
+      out: (line: string) => {
+        merged.push(`out ${line}`);
+        base.out(line);
+      },
+      err: (line: string) => {
+        merged.push(`err ${line}`);
+        base.err(line);
+      },
+    };
+    const code = await run(['index', '--dry-run', W], io, {
+      manifest,
+      createEngine: () => fakeEngine(PY).engine,
+    });
+    expect(code).toBe(EXIT.OK);
+    expect(merged).toEqual([
+      'out root /w',
+      'out files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
+      'out written nodes=4 edges=3 dryRun=false',
+      'out damaged src/c.py 2:17 missing-token',
+      'out python pkg/pyproject.toml 3.13-3.15 files=4',
+      'out python svc/pyproject.toml 3.12 files=1',
+      'out python old/pyproject.toml 3.11-3.15 files=2 note=old/pyproject.toml: requires <3.11; no release 3.11 to 3.15 satisfies it',
+      'out python default 3.11-3.15 files=3',
+      'out newer-syntax z.py 3.12 type-alias 1:0 (range from 3.11)',
+      'out newer-syntax pkg/a.py 3.14 t-string 3:8 (range from 3.13)',
+      'out floor-unknown src/c.py file damaged at 2:17',
+      'err cpg: warning: w1',
+      'err cpg: indexed in 12 ms; consumers: memory',
+    ]);
+  });
+
+  it('text format: a config target, and no newer-syntax line when the list is empty', async () => {
+    const report: IndexReport = {
+      ...REPORT,
+      python: {
+        targets: [{ source: 'config', releases: ['3.12', '3.13'], note: null, files: 7 }],
+        newerSyntax: [],
+        floorUnknown: [],
+      },
+    };
+    const r = await cli(['index', '--dry-run', W], fakeEngine(report).engine);
+    expect(r.stdout).toEqual([
+      'root /w',
+      'files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
+      'written nodes=4 edges=3 dryRun=true',
+      'python config 3.12-3.13 files=7',
+    ]);
+  });
+
+  it('json format: the body carries IndexReport.python as the report holds it', async () => {
+    const r = await cli(['index', '--dry-run', '--format', 'json', W], fakeEngine(PY).engine);
+    const parsed: unknown = JSON.parse(r.stdout[0] ?? '{}');
+    expect(parsed).toMatchObject({ body: { python: PY.python } });
+    expect(r.stdout).toHaveLength(1);
+  });
+
+  it('the real engine: the pyproject range and a newer-syntax line (auto)', async () => {
+    const root = await workspace();
+    await writeFile(join(root, 'pyproject.toml'), '[project]\nrequires-python = ">=3.12"\n');
+    // b.py (a comment only) and c.py are governed by the root pyproject; c.py's t-string is 3.14
+    await writeFile(join(root, 'c.py'), 'x = t"a"\n');
+    const r = await cli(['index', '--dry-run', root], createEngine);
+    expect(r.code).toBe(EXIT.OK);
+    expect(r.stdout.slice(3)).toEqual([
+      'python pyproject.toml 3.12-3.15 files=2',
+      'newer-syntax c.py 3.14 t-string 1:4 (range from 3.12)',
+    ]);
+  });
+
+  it('the real engine: python.requires_python in cpg.config.yaml overrides the pyproject', async () => {
+    const root = await workspace('version: 1\npython:\n  requires_python: ">=3.13"\n');
+    await writeFile(join(root, 'pyproject.toml'), '[project]\nrequires-python = ">=3.11"\n');
+    await writeFile(join(root, 'c.py'), 'x = t"a"\n');
+    const r = await cli(['index', '--dry-run', root], createEngine);
+    expect(r.code).toBe(EXIT.OK);
+    expect(r.stdout.slice(3)).toEqual([
+      'python config 3.13-3.15 files=2',
+      'newer-syntax c.py 3.14 t-string 1:4 (range from 3.13)',
+    ]);
+  });
+
+  // R8: d.py is a PEP 696 default (3.13), which the pinned grammar marks damaged at 1:6 (L5f, spec
+  // "Not in 1a"). Its floor is unknown, so it has no newer-syntax line though a 3.12 form shows.
+  it('the real engine: a damaged file is a floor-unknown line, never a newer-syntax one', async () => {
+    const root = await workspace();
+    await writeFile(join(root, 'c.py'), 'x = t"a"\n');
+    await writeFile(join(root, 'd.py'), 'def f[T = int](x):\n    return x\n');
+    const r = await cli(['index', '--dry-run', root], createEngine);
+    expect(r.code).toBe(EXIT.OK);
+    expect(r.stdout.slice(3)).toEqual([
+      'damaged d.py 1:6 error',
+      'python default 3.11-3.15 files=3',
+      'newer-syntax c.py 3.14 t-string 1:4 (range from 3.11)',
+      'floor-unknown d.py file damaged at 1:6',
+    ]);
+  });
+
+  it('hands the engine IndexConfig.pythonRequiresPython from the key; auto hands none', async () => {
+    const set = fakeEngine();
+    const root = await workspace('version: 1\npython: { requires_python: "~=3.12" }\n');
+    expect((await cli(['index', '--dry-run', root], set.engine)).code).toBe(EXIT.OK);
+    expect(set.requests.map((q) => q.config.pythonRequiresPython)).toEqual(['~=3.12']);
+
+    const auto = fakeEngine();
+    const plain = await workspace('version: 1\npython: { requires_python: auto }\n');
+    expect((await cli(['index', '--dry-run', plain], auto.engine)).code).toBe(EXIT.OK);
+    expect(auto.requests.map((q) => q.config.pythonRequiresPython)).toEqual([undefined]);
+  });
+
+  it('a requires_python no release satisfies is a config error naming the key; no index runs', async () => {
+    const f = fakeEngine();
+    const root = await workspace('version: 1\npython: { requires_python: "<3.11" }\n');
+    const r = await cli(['index', '--dry-run', root], f.engine);
+    expect(r.code).toBe(EXIT.USAGE);
+    expect(r.stdout).toEqual([]);
+    expect(r.stderr.join('\n')).toContain('python.requires_python');
+    expect(r.stderr.join('\n')).toContain('no release 3.11 to 3.15 satisfies it');
+    expect(f.requests).toEqual([]);
   });
 });
