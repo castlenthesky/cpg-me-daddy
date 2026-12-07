@@ -1,11 +1,12 @@
 // GrammarId -> LanguageAdapter (controller decision 96). Ported from archive
-// 27361a3:packages/engine/src/extract/registry.ts. python has an adapter, and typescript and tsx share
-// one table (U6b.1a, decision 201). javascript has none on purpose (C-PARSE Q2: the TS adapter would
-// silently drop every JS class field, a quietly wrong graph), so extract FAILS `grammar-unsupported`
-// for it (I25).
+// 27361a3:packages/engine/src/extract/registry.ts. python has an adapter, typescript and tsx share
+// one table (U6b.1a, decision 201), and javascript has its own since BMO-170 part 1 (decision 338):
+// it reads the javascript grammar by the TypeScript adapter's rules where the grammars agree. A
+// grammar with no adapter FAILS `grammar-unsupported` (I25).
 
 import type { FunctionNamesHook, StatementHook } from './cfg/types';
 import type { GrammarId, LanguageAdapter } from './contract';
+import { javaScriptAdapter } from './javascript';
 import { pythonAdapter, pythonStatements } from './python';
 import { pythonFlow, pythonFunctionNames } from './python-flow';
 import { typescriptStatements } from './typescript-statements';
@@ -16,12 +17,14 @@ export const ADAPTER_GRAMMARS: readonly GrammarId[] = Object.freeze([
   'python',
   'typescript',
   'tsx',
+  'javascript',
 ]);
 
 const REGISTRY: Readonly<Record<string, LanguageAdapter>> = {
   python: pythonAdapter,
   typescript: typeScriptAdapter,
   tsx: tsxAdapter,
+  javascript: javaScriptAdapter,
 };
 
 /**
