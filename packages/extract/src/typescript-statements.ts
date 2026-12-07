@@ -55,17 +55,22 @@ function stripped(node: Node): Node {
 // ── methodBody ──
 
 function isDamaged(node: Node): boolean {
-  if (node.type === 'ERROR' || node.endIndex === node.startIndex) return true;
-  if (node.type !== 'assignment_expression') return false;
-  const left = field(node, 'left');
-  return left !== null && left.startIndex > node.startIndex;
+  return node.type === 'ERROR' || node.endIndex === node.startIndex;
+}
+
+/** A `using` or `await using` binding, a declaration or a for-in/of head (decisions 326, 337 Q4b). */
+function isUsing(node: Node): boolean {
+  if (node.type === 'using_declaration') return true;
+  if (node.type !== 'for_in_statement') return false;
+  const kind = field(node, 'kind')?.type;
+  return kind === 'using' || kind === 'await';
 }
 
 function hasNoTier(body: Node): boolean {
   if (body.hasError === true) return true;
   const stack = [body];
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-    if (isDamaged(node)) return true;
+    if (isDamaged(node) || isUsing(node)) return true;
     stack.push(...node.namedChildren);
   }
   return false;
@@ -442,8 +447,11 @@ function readStatement(node: Node): StatementShape | undefined {
  * - an `ERROR` or MISSING node, named or anonymous: `body.hasError === true` (tree-sitter's flag,
  *   decision 327); and, whatever the flag, an `ERROR` or zero-width named node at any depth (automatic
  *   semicolon insertion leaves no zero-width node);
- * - an `assignment_expression`'s `left` operand starts after the assignment does: the grammar's
- *   reading of a `using` or `await using` declaration, which it does not know (it drops the keyword).
+ * - a `using_declaration` (`using x = f()`, `await using x = f()`, a classic `for`'s initializer
+ *   included);
+ * - a `for_in_statement` whose `kind` field is `using` or `await` (`for (using h of xs)`, `for (await
+ *   using h of xs)`, `for await (using h of xs)`). A `using` that is a plain identifier (`for (using
+ *   of xs)`, `using(x)`, `using = g()`) is neither, and is read like any name.
  *
  * Otherwise: for a `statement_block`, its statement list (below); for an expression, `[body]`.
  *

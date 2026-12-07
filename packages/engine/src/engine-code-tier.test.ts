@@ -646,8 +646,11 @@ describe('the warnings together (decision 101)', () => {
       'b.py': ['internal', 'b broke'],
       'c.py': ['internal', 'c broke'],
     };
+    // J1 (BMO-170 part 1, decision 338): javascript has an adapter now, so this extractor covers
+    // python only, keeping e.mjs the indexed file with no extractor.
     const mixed: Extractor = {
       ...real,
+      grammars: ['python'],
       extract: (request) => {
         const fail = failing[request.path];
         if (fail !== undefined)
@@ -658,8 +661,8 @@ describe('the warnings together (decision 101)', () => {
           : got;
       },
     };
-    // Sprint 84 (U6b.1a): e.mjs is the indexed file with no extractor (javascript, C-PARSE Q2; was
-    // e.ts, which has one now). Flagged: the JS decision after sprint 86 changes this case.
+    // Sprint 84 (U6b.1a): e.mjs is the indexed file with no extractor (was e.ts); since J1 through
+    // the python-only extractor above.
     const root = await tree({ 'a.py': 'a', 'b.py': 'b', 'c.py': 'c', 'd.py': 'd', 'e.mjs': 'e' });
     const report = await indexWith(engineOn(recorded().sink, { extractor: mixed }), root);
     expect(report.warnings).toEqual([
@@ -815,9 +818,14 @@ function parseRig(onParse: (request: ParseRequest, service: ParseService) => voi
 describe('one ParseService per engine, bytes read once (decision 100; C-PARSE I19)', () => {
   it('none until the first python file; one for every index after; never two live trees', async () => {
     const p = parseRig();
-    const engine = engineOn(recorded().sink, { createParseService: p.make });
-    // Sprint 84 (U6b.1a): a.mjs is the parseable file with no extractor (was a.ts, which has one now):
-    // it makes no service. Flagged: the JS decision after sprint 86 changes this case.
+    // J1 (BMO-170 part 1, decision 338): javascript has an adapter now, so the engine's extractor
+    // covers python only, keeping a.mjs a parseable file with no extractor.
+    const engine = engineOn(recorded().sink, {
+      createParseService: p.make,
+      extractor: { ...createExtractor(), grammars: ['python'] },
+    });
+    // Sprint 84 (U6b.1a): a.mjs is the parseable file with no extractor (was a.ts): it makes no
+    // service.
     await indexWith(engine, await tree({ 'a.mjs': 'a', 'n.txt': 'n' }));
     expect(p.services).toHaveLength(0);
     const root = await tree({ 'a.py': 'a', 'b.py': 'b', 'c/d.py': 'd' });
@@ -897,7 +905,9 @@ describe('one ParseService per engine, bytes read once (decision 100; C-PARSE I1
 const fileId = (path: string): string => `file:${path}`;
 describe('L5f: a damaged file is reported and marked, every language', () => {
   const DAMAGED_PY = 'def f():\n    for x in (a, b:\n        pass\n';
-  const DAMAGED_TS = "export type * from './x';\n";
+  // BMO-173: `export type * from` was this input until the grammar read it. tsc rejects `export type = 1;`
+  // ("'{' expected"), and both grammars put an ERROR at `type` (1:7).
+  const DAMAGED_TS = 'export type = 1;\n';
 
   it('IndexedFile.syntaxError for a damaged .py and .ts, none for a clean file; the FILE has syntax_error', async () => {
     const root = await tree({ 'bad.py': DAMAGED_PY, 'bad.ts': DAMAGED_TS, 'ok.py': 'x = 1\n' });
@@ -915,6 +925,32 @@ describe('L5f: a damaged file is reported and marked, every language', () => {
       ),
     );
     expect(stored).toEqual(['2:13 missing-token', '1:7 error', undefined]);
+  });
+
+  // BMO-173 (decision 337): the three forms tree-sitter-typescript 0.23.2 misread, each valid for tsc
+  // (no parse diagnostic), as the cpg repo and yggdrasil hold them: no damage, in the report or on the FILE.
+  it('the forms BMO-173 names are not damaged: export type *, an import type with type arguments, & in a JSX string', async () => {
+    const files = {
+      'index.ts': "export type * from './contract';\n",
+      'snapshot.ts': 'type Handle = import("playwright").ElementHandle<Node>;\n',
+      'ratio.tsx':
+        'export const Img = () => (\n  <img\n    src="https://x.test/p?w=800&dpr=2&q=80"\n    alt="A"\n  />\n);\n',
+    };
+    const root = await tree(files);
+    const r = recorded();
+    const report = await indexWith(engineOn(r.sink), root);
+    expect(report.files.map((f) => [f.path, 'syntaxError' in f])).toEqual([
+      ['index.ts', false],
+      ['ratio.tsx', false],
+      ['snapshot.ts', false],
+    ]);
+    const stored = await Promise.all(
+      Object.keys(files).map(async (p) => {
+        const data = await nodeData(r.memory, fileId(p));
+        return data !== undefined && 'syntax_error' in data;
+      }),
+    );
+    expect(stored).toEqual([false, false, false]);
   });
 
   it('a later index after the file is fixed clears it, in the report and on the FILE', async () => {

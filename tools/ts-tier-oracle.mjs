@@ -15,12 +15,10 @@
 //
 // Per METHOD it compares five sets: the tier's nodes, CFG (with kind), CDG, HAS_CALL and each node's
 // closures; and whether the METHOD has a tier at all. It prints a per-construct summary and exits 1 on
-// any diff, 0 on none, 2 on a usage or load error. One gap is listed apart and not counted as a diff:
-// a HAS_CALL the oracle wants to the CALL of `await f<T>(...)`, which Pass B never makes (tree-sitter
-// parses the await as the call's function; a call-layer gap, BMO-175, decisions 326d Q-B and 326f),
-// so the tier has no CALL to point at. Only that shape is excluded: the missing HAS_CALL's call must be
-// exactly an `await <callee><type-args>(...)`; any other missing call is a diff. With --payload the graph is read from a file (an engine inspect payload,
-// { nodes, edges }) instead of indexed: the fixture test plants diffs that way.
+// any diff, 0 on none, 2 on a usage or load error. Nothing is listed apart: a missing HAS_CALL is
+// always a diff, the CALL of `await f<T>(...)` included (BMO-175, closed by BMO-173). With --payload
+// the graph is read from a file (an engine inspect payload, { nodes, edges }) instead of indexed: the
+// fixture test plants diffs that way.
 
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -199,7 +197,6 @@ export function oracleOf(path, text) {
       [SK.ArrowFunction, SK.FunctionExpression].includes(d.initializer.kind)
     );
   }
-  const awaitGeneric = [];
   function callsOf(parts) {
     const out = [];
     const visit = (n) => {
@@ -220,7 +217,6 @@ export function oracleOf(path, text) {
         namedCallee(n.expression.expression)
       ) {
         out.push(span(n));
-        if (n.expression.typeArguments !== undefined) awaitGeneric.push(span(n));
         ts.forEachChild(n.expression, visit);
         return;
       }
@@ -657,7 +653,6 @@ export function oracleOf(path, text) {
   };
   collectFns(sf);
   return {
-    awaitGeneric,
     functions: fns.map((fn) => {
       const rec = { span: span(fn) };
       try {
@@ -814,7 +809,6 @@ export function compare(root, payload) {
     sizes: {},
     diffs: [],
     constructs: {},
-    gap: [],
   };
   const tally = (dim, side, n) => {
     s.sizes[dim] ??= { graph: 0, oracle: 0 };
@@ -846,7 +840,6 @@ export function compare(root, payload) {
       continue;
     }
     s.compared += 1;
-    const gap = new Set(found.awaitGeneric.map((x) => JSON.stringify(x)));
     const want = {
       nodes: new Set(o.nodes.slice(1).map((x) => JSON.stringify(x))),
       CFG: new Set(o.edges.map((x) => JSON.stringify(x))),
@@ -874,12 +867,7 @@ export function compare(root, payload) {
       tally(dim, 'graph', got[dim].size);
       tally(dim, 'oracle', want[dim].size);
       const extra = [...got[dim]].filter((x) => !want[dim].has(x));
-      let missing = [...want[dim]].filter((x) => !got[dim].has(x));
-      if (dim === 'HAS_CALL') {
-        for (const x of missing.filter((y) => gap.has(JSON.stringify(JSON.parse(y)[1]))))
-          s.gap.push(`${file}:${JSON.parse(x)[1][0]} ${m.data.name}`);
-        missing = missing.filter((x) => !gap.has(JSON.stringify(JSON.parse(x)[1])));
-      }
+      const missing = [...want[dim]].filter((x) => !got[dim].has(x));
       if (extra.length === 0 && missing.length === 0) continue;
       differs = true;
       /** Counts each item of one side by its construct (the sub-kinds of its nodes, in order). */
@@ -912,9 +900,6 @@ export function summaryLines(root, s) {
   const constructs = Object.entries(s.constructs).toSorted(([a], [b]) => (a < b ? -1 : 1));
   for (const [c, n] of constructs) lines.push(`diff ${c}: ${n}`);
   for (const d of s.diffs) lines.push(`diff at ${d}`);
-  lines.push(
-    `call-layer gap (await f<T>(...), no CALL; not a tier diff): ${s.gap.length}${s.gap.length ? `: ${s.gap.join(', ')}` : ''}`,
-  );
   lines.push(s.diffs.length === 0 ? 'verdict: zero diff' : `verdict: ${s.diffs.length} diffs`);
   return lines;
 }

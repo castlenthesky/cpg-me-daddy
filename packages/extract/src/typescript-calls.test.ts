@@ -507,7 +507,9 @@ describe('class bases (decision 224(a))', () => {
 
   it.each([
     ['an ERROR beside the clause (`extends A.`)', 'class U extends A. {}\n'],
-    ['a MISSING type argument (`extends A<,>`)', 'class U extends A<,> {}\n'],
+    // BMO-173: `extends A<,>` was this row until tree-sitter-typescript-next read it as no class at all.
+    // tsc: "Type expected." Both grammars give `keyof` a MISSING operand and keep the class.
+    ['a MISSING type argument (`extends A<keyof>`)', 'class U extends A<keyof> {}\n'],
     ['a stray token in the header (`extends A @`)', 'class U extends A @ {}\n'],
   ])('a damaged class header gives no base site: %s', async (_name, source) => {
     const file = await extract(source);
@@ -1506,5 +1508,80 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
       'function',
     ]);
     expect('rebindsThis' in pythonAdapter).toBe(false);
+  });
+});
+
+// BMO-175, closed by BMO-173 (decision 337 Q5): `await o.read<T>(c)` made no CALL, because
+// tree-sitter-typescript 0.23.2 parsed it as a call whose function is `await o.read<T>`. tsc 5.9.3
+// reads each line below as an AwaitExpression whose operand is a CallExpression with type arguments
+// (no parse diagnostic), and tree-sitter-typescript-next 0.25.4 does too, so decision 224(a) gives one
+// CALL of kind await per line, ranged over the whole await expression. One row per shape the ten
+// sites hold: cpg bootstrap.ts 112/135/166 (a member call in a declarator), bootstrap.ts 210 and
+// falkordb-service admin.ts/graph.ts (a statement, a longer chain), yggdrasil upstream.ts 81/109/143
+// (a bare callee), falkor-store.ts 716 (`return await`), and two the spike found beside them: a
+// parenthesized await read through `.data`, and a conditional's two branches.
+describe('BMO-175: an awaited call with type arguments is a CALL of kind await', () => {
+  it('a member call, a longer chain, a bare callee, parenthesized, both conditional branches, returned', async () => {
+    const file = await extract(
+      [
+        'async function f(o: any, ctx: any, c: any) {',
+        '  const rows = await o.read<Row>(c);',
+        '  await ctx.client.raw<string>([c]);',
+        "  const r = await getJson<Card>(c, 'card');",
+        '  const d = (await o.read<Row>(c, 1)).data;',
+        '  const t = c ? await o.a<Row>() : await o.b<Row>(2);',
+        '  return await o.q<Row>(c);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([
+      'f:0 await read recv=o args=1 2:15-2:35 -> METHOD:f',
+      'f:1 await raw recv=ctx.client args=1 3:2-3:35 -> METHOD:f',
+      'f:2 await getJson args=2 4:12-4:42 -> METHOD:f',
+      'f:3 await read recv=o args=2 5:13-5:36 -> METHOD:f',
+      'f:4 await a recv=o args=0 6:16-6:32 -> METHOD:f',
+      'f:5 await b recv=o args=1 6:35-6:52 -> METHOD:f',
+      'f:6 await q recv=o args=1 7:9-7:26 -> METHOD:f',
+    ]);
+    // Each call site at its last callee segment (I20); the type arguments are not the callee. `o` and
+    // `ctx` are parameters, so a call through them is `local` (decision 232); getJson is not bound here.
+    expect(sites(file).filter((s) => s.includes(' call '))).toEqual([
+      'CALL:f:0 call o.read @2:23 METHOD:f local',
+      'CALL:f:1 call ctx.client.raw @3:19 METHOD:f local',
+      'CALL:f:2 call getJson @4:18 METHOD:f',
+      'CALL:f:3 call o.read @5:21 METHOD:f local',
+      'CALL:f:4 call o.a @6:24 METHOD:f local',
+      'CALL:f:5 call o.b @6:43 METHOD:f local',
+      'CALL:f:6 call o.q @7:17 METHOD:f local',
+    ]);
+  });
+
+  // The same precedence under a prefix or binary operator (the spike's BMO-175 family). tsc: a
+  // PrefixUnaryExpression, TypeOfExpression, VoidExpression or BinaryExpression whose operand holds the
+  // CallExpression, so each is a plain CALL. `await m<T>(a)()`: the awaited call's callee is a call (no
+  // name), so it gives no CALL and is descended, and `m<T>(a)` is a plain CALL (decision 224(b)).
+  it('under !, typeof, void, unary minus and +, and an awaited call of a call', async () => {
+    const file = await extract(
+      [
+        'async function g(o: any, a: number) {',
+        '  const x = !o.get<T>().y;',
+        '  const y = typeof f<T>();',
+        '  void h<T>(a);',
+        '  const z = -k<T>();',
+        '  const w = a + make<T>(1).v;',
+        '  await m<T>(a)();',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(calls(file)).toEqual([
+      'g:0 call get recv=o args=0 2:13-2:23 -> METHOD:g',
+      'g:1 call f args=0 3:19-3:25 -> METHOD:g',
+      'g:2 call h args=1 4:7-4:14 -> METHOD:g',
+      'g:3 call k args=0 5:13-5:19 -> METHOD:g',
+      'g:4 call make args=1 6:16-6:26 -> METHOD:g',
+      'g:5 call m args=1 7:8-7:15 -> METHOD:g',
+    ]);
   });
 });

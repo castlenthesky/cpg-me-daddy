@@ -827,6 +827,16 @@ export interface LanguageAdapter {
    * language without it (Python's) never gets one.
    */
   rebindsThis?(node: SyntaxNode): boolean;
+  /**
+   * The adapter for one file (controller decision 338, BMO-170 part 1, an amendment of this type):
+   * `extractFile` asks it once per extract, with the request's root, before Pass A (after the
+   * request checks), and uses its answer in place of this adapter for everything else it asks about
+   * that file: Pass A, Pass B, the per-file hooks and `moduleExports`. The answer has this adapter's
+   * `grammarId`, `language` and `moduleRootType`. Absent: this adapter itself (Python's and
+   * TypeScript's). JavaScript's binds the file's require names, which its `classify` and
+   * `classifyExpression` read (javascript.ts).
+   */
+  forFile?(root: SyntaxNode): LanguageAdapter;
   coverage(): CoverageManifest;
 }
 

@@ -339,24 +339,13 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   ),
   gap(
     'type-level import',
-    ['call_expression'],
-    'Type-level `import()` expression is not an import statement',
-  ),
-  gap(
-    're-export with import attributes',
-    ['labeled_statement'],
-    'Pinned grammar misreads `export ... from ... with {..}` as a labeled statement',
+    ['import_type'],
+    "Type-level `import('m').T` is an import type, not an import statement",
   ),
   gap(
     'unreadable import statement',
     ['import_statement', 'export_statement'],
     'Import statement with syntax error, missing name or alias, empty source or U+0000 is not invented',
-  ),
-  gap(
-    'export type *',
-    ['export_statement'],
-    'Deferred per controller decision 105',
-    'decision 105',
   ),
 ]);
 
@@ -560,6 +549,54 @@ function makeParam(
   };
 }
 
+/** The javascript grammar's direct `formal_parameters` children (a pattern is no wrapped parameter). */
+const JS_PARAMETER_TYPES: ReadonlySet<string> = new Set([
+  'identifier',
+  'assignment_pattern',
+  'rest_pattern',
+  'object_pattern',
+  'array_pattern',
+]);
+
+/** Reads one javascript parameter into `params` and `sigParts`; returns the next position. */
+function readJavaScriptParameter(
+  child: SyntaxNode,
+  position: number,
+  params: ParamInfo[],
+  sigParts: string[],
+): number {
+  if (child.type === 'identifier') {
+    if (child.text !== '') {
+      params.push(makeParam(child, child.text, position, undefined, undefined));
+      sigParts.push(child.text);
+    }
+    return position + 1;
+  }
+  if (child.type === 'assignment_pattern') {
+    const left = child.childForFieldName('left');
+    const right = child.childForFieldName('right');
+    if (left?.type === 'identifier' && left.text !== '') {
+      params.push(makeParam(child, left.text, position, undefined, right?.text));
+      sigParts.push(formatParamSig(left.text, false, undefined, right?.text));
+    } else if (left?.type === 'object_pattern' || left?.type === 'array_pattern') {
+      sigParts.push(formatParamSig(left.text, false, undefined, right?.text));
+    }
+    return position + 1;
+  }
+  if (child.type === 'rest_pattern') {
+    const inner = child.namedChildren.find((c) => c.type !== 'comment');
+    if (inner?.type === 'identifier' && inner.text !== '') {
+      params.push(makeParam(child, inner.text, position, undefined, undefined));
+      sigParts.push(`...${inner.text}`);
+    } else if (inner?.type === 'object_pattern' || inner?.type === 'array_pattern') {
+      sigParts.push(child.text);
+    }
+    return position + 1;
+  }
+  sigParts.push(child.text);
+  return position + 1;
+}
+
 function readParameters(paramsNode: SyntaxNode | null, singleParam: SyntaxNode | null): ReadParams {
   if (paramsNode === null) {
     if (singleParam?.type === 'identifier' && singleParam.text !== '') {
@@ -576,6 +613,12 @@ function readParameters(paramsNode: SyntaxNode | null, singleParam: SyntaxNode |
   let position = 0;
 
   for (const child of paramsNode.namedChildren) {
+    // javascript grammar: a formal_parameters child is the pattern itself; TypeScript wraps it in
+    // required_parameter/optional_parameter.
+    if (JS_PARAMETER_TYPES.has(child.type)) {
+      position = readJavaScriptParameter(child, position, params, sigParts);
+      continue;
+    }
     if (child.type !== 'required_parameter' && child.type !== 'optional_parameter') continue;
     const pattern = child.childForFieldName('pattern');
     if (pattern === null) continue;
@@ -671,6 +714,24 @@ function classifyFunctionLike(
   };
 }
 
+/** The names a javascript parameter binds outside any PARAM: a destructuring pattern's (never a default's). */
+function javaScriptOutsideNames(child: SyntaxNode): string[] {
+  if (child.type === 'object_pattern' || child.type === 'array_pattern') return patternNames(child);
+  if (child.type === 'assignment_pattern') {
+    const left = child.childForFieldName('left');
+    return left?.type === 'object_pattern' || left?.type === 'array_pattern'
+      ? patternNames(left)
+      : [];
+  }
+  if (child.type === 'rest_pattern') {
+    const inner = child.namedChildren.find((c) => c.type !== 'comment');
+    return inner?.type === 'object_pattern' || inner?.type === 'array_pattern'
+      ? patternNames(child)
+      : [];
+  }
+  return [];
+}
+
 /**
  * REAL (controller decision 224(c)): `MethodInfo.bindsOutsideBody` of a function
  * node: the pattern names (`localBindings`' rule) of each parameter in its `parameters` field whose
@@ -684,6 +745,11 @@ function outsideBodyBindings(fnNode: SyntaxNode): readonly string[] {
   const paramsNode = fnNode.childForFieldName('parameters');
   if (paramsNode !== null) {
     for (const child of paramsNode.namedChildren) {
+      // javascript grammar: a formal_parameters child is the pattern itself.
+      if (JS_PARAMETER_TYPES.has(child.type)) {
+        names.push(...javaScriptOutsideNames(child));
+        continue;
+      }
       if (child.type !== 'required_parameter' && child.type !== 'optional_parameter') continue;
       const pattern = child.childForFieldName('pattern');
       if (pattern === null) continue;
@@ -805,6 +871,12 @@ function typeDeclarationBasesComplete(node: SyntaxNode, kind: 'class' | 'interfa
   const heritage = node.namedChildren.find((child) => child.type === 'class_heritage');
   if (heritage === undefined) return true;
   if (heritage.namedChildren.some((child) => child.type === 'implements_clause')) return false;
+  // javascript grammar: class_heritage holds the extended expression directly.
+  if (!heritage.namedChildren.some((child) => child.type === 'extends_clause')) {
+    return heritage.namedChildren.every(
+      (child) => child.type === 'comment' || identifierChain(child) !== undefined,
+    );
+  }
   const extendsClause = heritage.namedChildren.find((child) => child.type === 'extends_clause');
   if (extendsClause === undefined) return true;
   return extendsClause.namedChildren.every(
@@ -853,7 +925,12 @@ function classBases(node: SyntaxNode): readonly BaseInfo[] | undefined {
     return undefined;
   }
   const heritage = node.namedChildren.find((child) => child.type === 'class_heritage');
-  const extendsClause = heritage?.namedChildren.find((child) => child.type === 'extends_clause');
+  // javascript grammar: class_heritage holds the extended expression directly (no extends_clause).
+  const extendsClause =
+    heritage?.namedChildren.find((child) => child.type === 'extends_clause') ??
+    (heritage?.namedChildren.some((child) => child.type === 'implements_clause')
+      ? undefined
+      : heritage);
   if (extendsClause === undefined) return undefined;
   const bases: BaseInfo[] = [];
   for (const child of extendsClause.namedChildren) {
@@ -891,6 +968,25 @@ function classifyFieldDefinition(node: SyntaxNode, allowPrivate = true): MemberI
     name: nameNode.text,
     nameNode,
     ...(typeText !== undefined ? { typeText } : {}),
+    ...(value !== undefined ? { value } : {}),
+  };
+}
+
+/** A javascript class field: a MEMBER named by a `property_identifier` or a `private_property_identifier`. */
+function classifyPropertyField(node: SyntaxNode): MemberInfo | undefined {
+  const nameNode = node.childForFieldName('property');
+  if (
+    nameNode === null ||
+    (nameNode.type !== 'property_identifier' && nameNode.type !== 'private_property_identifier') ||
+    nameNode.text === ''
+  ) {
+    return undefined;
+  }
+  const value = node.childForFieldName('value') ?? undefined;
+  return {
+    declares: 'MEMBER',
+    name: nameNode.text,
+    nameNode,
     ...(value !== undefined ? { value } : {}),
   };
 }
@@ -1036,6 +1132,12 @@ function classifyInner(
     case 'public_field_definition':
       return container === 'TYPE_DECL' && containerType !== 'interface' && containerType !== 'enum'
         ? classifyFieldDefinition(node)
+        : undefined;
+    case 'field_definition':
+      // javascript grammar: a class field, named by its `property` field; TypeScript's is
+      // public_field_definition with `name`.
+      return container === 'TYPE_DECL' && containerType !== 'interface' && containerType !== 'enum'
+        ? classifyPropertyField(node)
         : undefined;
     case 'property_signature':
       return container === 'TYPE_DECL' && containerType === 'interface'
@@ -1208,7 +1310,10 @@ function readDeclarationNames(node: SyntaxNode): readonly string[] | undefined {
     case 'interface_declaration':
     case 'type_alias_declaration': {
       const nameNode = decl.childForFieldName('name');
-      return nameNode?.type === 'type_identifier' && nameNode.text !== ''
+      // the javascript grammar names a class with an identifier
+      return (nameNode?.type === 'type_identifier' ||
+        (decl.type === 'class_declaration' && nameNode?.type === 'identifier')) &&
+        nameNode.text !== ''
         ? [nameNode.text]
         : undefined;
     }
@@ -1341,7 +1446,7 @@ const STOP_NODE_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 const IMPORT_TYPE_PREFIX = /^\s*import\s+type\s*$/;
-const EXPORT_TYPE_PREFIX = /^\s*export\s+type\s*$/;
+const EXPORT_TYPE_PREFIX = /^\s*export\s+type\b/;
 
 function hasError(node: SyntaxNode): boolean {
   return node.type === 'ERROR' || node.namedChildren.some(hasError);
@@ -1356,7 +1461,7 @@ function readIdentifier(node: SyntaxNode | null): string | undefined {
  * (escapes and spaces kept, never trimmed or decoded). Returns `undefined` when empty, unclosed,
  * holding an ERROR subtree or holding U+0000.
  */
-function readStringLiteral(node: SyntaxNode | null): string | undefined {
+export function readStringLiteral(node: SyntaxNode | null): string | undefined {
   if (node?.type !== 'string' || hasError(node)) return undefined;
   const { text } = node;
   const quote = text[0];
@@ -1483,8 +1588,10 @@ function isEmptyBraces(node: SyntaxNode): boolean {
  * - `importedNames`: each binding's imported name, in order (a whole-module binding adds none).
  *   `alias`: only when there is exactly one binding and it was written with `as` (`b as c`, `* as
  *   ns`, `export * as ns`); a default import and `import x = require` have none.
- * - `typeOnly`: the statement's own keywords before its first non-comment named child read `import
- *   type` / `export type` (`unnamedPrefix`); an inline `{ type T }` and `import type from` are not.
+ * - `typeOnly`: the statement's own keywords before its first non-comment named child
+ *   (`unnamedPrefix`) read exactly `import type`, or begin with `export type` (tsc's
+ *   `ExportDeclaration.isTypeOnly`: `export type {..}`, `export type * as N` and `export type *`,
+ *   whose prefix runs on to `* from`); an inline `{ type T }` and `import type from` are not.
  * - `exported`: true for each binding of an `export ... from` (a re-export binds no local name: its
  *   `local` is the name this module exports, never a name in its scope; sprint 88's call binding
  *   must not read it as one); false for a plain import, whose export Pass B reads from the file's
@@ -1960,6 +2067,18 @@ function subtreeBindings(root: SyntaxNode): string[] {
     } else if (node.type === 'required_parameter' || node.type === 'optional_parameter') {
       const pattern = node.childForFieldName('pattern');
       if (pattern !== null && pattern.type !== 'this') names.push(...patternNames(pattern));
+    } else if (node.type === 'formal_parameters') {
+      // javascript grammar: formal_parameters holds the patterns directly.
+      for (const child of node.namedChildren) {
+        if (child.type === 'identifier') {
+          if (child.text !== '') names.push(child.text);
+        } else if (child.type === 'assignment_pattern') {
+          const left = child.childForFieldName('left');
+          if (left !== null) names.push(...patternNames(left));
+        } else if (JS_PARAMETER_TYPES.has(child.type)) {
+          names.push(...patternNames(child));
+        }
+      }
     } else if (node.type === 'arrow_function') {
       const parameter = node.childForFieldName('parameter');
       if (parameter !== null && parameter.text !== '') names.push(parameter.text);
@@ -1970,14 +2089,6 @@ function subtreeBindings(root: SyntaxNode): string[] {
       if (node.childForFieldName('kind') !== null) {
         const left = node.childForFieldName('left');
         if (left !== null) names.push(...patternNames(left));
-      }
-    } else if (node.type === 'assignment_expression') {
-      const left = node.childForFieldName('left');
-      if (
-        left !== null &&
-        /\busing\b/.test(node.text.slice(0, left.startIndex - node.startIndex))
-      ) {
-        names.push(...patternNames(left));
       }
     } else if (node.type === 'ERROR') {
       names.push(...identifierWords(node.text));
@@ -2014,15 +2125,17 @@ function subtreeBindings(root: SyntaxNode): string[] {
  *
  * The bindings of a subtree (localBindings' too), any order, repeats allowed, every named descendant
  * searched, the root included, never a name that is `''`:
- * - a variable_declarator's `name` field: its pattern names (below);
+ * - a variable_declarator's `name` field: its pattern names (below; a `using` or `await using`
+ *   declaration's declarators included, BMO-173);
  * - a required_parameter's or optional_parameter's `pattern` field: its pattern names (a `this`
  *   parameter binds none);
+ * - a formal_parameters node's direct children, in the javascript grammar (an identifier, an
+ *   assignment_pattern's `left`, a rest, object or array pattern): their pattern names;
  * - an arrow_function's `parameter` field (`x => ...`): its text;
  * - a catch_clause's `parameter` field: its pattern names;
- * - a for_in_statement with a `kind` field (`for (const x of xs)`, `let`, `var`): its `left` field's
+ * - a for_in_statement with a `kind` field (`for (const x of xs)`, `let`, `var`, `using`, `await
+ *   using`): its `left` field's
  *   pattern names (with none, `for (x of xs)` writes an outer `x` and binds nothing);
- * - an assignment_expression whose source text before its `left` field holds the word `using` (the
- *   pinned grammar reads `using r = f()` and `await using r = f()` so): its `left`'s pattern names;
  * - the `name` field's text of a function_declaration, generator_function_declaration,
  *   class_declaration, abstract_class_declaration, enum_declaration, function_expression,
  *   generator_function or class below the root, never the root's own (a class's name is a
@@ -2073,7 +2186,7 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
  * So a binding in an inner block, or a write anywhere in the region, shadows the name for every call
  * of the region: an edge may be dropped, never invented.
  */
-function localBindings(regionRoot: SyntaxNode): readonly string[] {
+export function localBindings(regionRoot: SyntaxNode): readonly string[] {
   const names = subtreeBindings(regionRoot);
   const visit = (node: SyntaxNode): void => {
     if (node.type === 'assignment_expression') {
@@ -2114,7 +2227,8 @@ function rebindsThis(node: SyntaxNode): boolean {
 /**
  * The adapter for the `typescript` or the `tsx` grammar: one table, two grammar ids, one SYMBOL
  * language (`typescript`). C-PARSE I5 routes `.tsx` to `tsx` and `.ts`, `.mts`, `.cts` to
- * `typescript`; `.js`, `.jsx`, `.mjs`, `.cjs` stay with no adapter (C-PARSE Q2).
+ * `typescript`; `.js`, `.jsx`, `.mjs`, `.cjs` go to the javascript grammar, read by javascript.ts's
+ * adapter (which reuses these readers).
  */
 export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): LanguageAdapter {
   const manifest = buildCoverage(grammarId);

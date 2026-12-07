@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { Language, Parser } from 'web-tree-sitter';
-import type { LanguageRegistration } from './contract';
+import type { GrammarRef, LanguageRegistration } from './contract';
 import { BUILTIN_LANGUAGES, createLanguageRegistry } from './registry';
 
 function builtins() {
@@ -128,7 +129,15 @@ describe('registration', () => {
 // BMO-154 unit 2 (decision 180a): the build-time facts the service checks the addon against. The oracle
 // is the wasm grammar each one is held equal to, as web-tree-sitter 0.27.0 reads it, and the crate
 // versions are Cargo.toml's exact pins.
-const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+/**
+ * The wasm a grammar ref names, at its package anchor (`<package dir>/wasm`, as resolveGrammarDir finds
+ * it), gunzipped when it is `.gz`: typescript and tsx are vendored in @cpg/parse (decision 337d).
+ */
+function oracleWasm(ref: GrammarRef): Uint8Array {
+  const dir = join(dirname(require.resolve(`${ref.packageName}/package.json`)), 'wasm');
+  const bytes = readFileSync(join(dir, ref.wasmFile));
+  return ref.wasmFile.endsWith('.gz') ? gunzipSync(bytes) : bytes;
+}
 const CARGO = readFileSync(join(__dirname, '../native/Cargo.toml'), 'utf8');
 /** Cargo.toml's exact pin of `crate` (`<crate> = "=<version>"`). */
 const pin = (crate: string) => new RegExp(`^${crate} = "=([^"]+)"$`, 'm').exec(CARGO)?.[1];
@@ -138,8 +147,8 @@ describe("the builtins' compiled grammars", () => {
     expect(BUILTIN_LANGUAGES.map((r) => [r.id, r.compiled.crate, r.compiled.crateVersion])).toEqual(
       [
         ['python', 'tree-sitter-python', pin('tree-sitter-python')],
-        ['typescript', 'tree-sitter-typescript', pin('tree-sitter-typescript')],
-        ['tsx', 'tree-sitter-typescript', pin('tree-sitter-typescript')],
+        ['typescript', 'tree-sitter-typescript-next', pin('tree-sitter-typescript-next')],
+        ['tsx', 'tree-sitter-typescript-next', pin('tree-sitter-typescript-next')],
         ['javascript', 'tree-sitter-javascript', pin('tree-sitter-javascript')],
       ],
     );
@@ -152,7 +161,7 @@ describe("the builtins' compiled grammars", () => {
     await Parser.init();
     const oracle = await Promise.all(
       BUILTIN_LANGUAGES.map(async (r) => {
-        const lang = await Language.load(readFileSync(join(WASM, r.grammar.wasmFile)));
+        const lang = await Language.load(oracleWasm(r.grammar));
         return {
           abiVersion: lang.abiVersion,
           nodeKindCount: lang.nodeTypeCount,
@@ -165,7 +174,7 @@ describe("the builtins' compiled grammars", () => {
       ({ compiled: { crate: _c, crateVersion: _v, ...rest } }) => rest,
     );
     expect(facts).toEqual(oracle);
-    // ABI 15 for python and javascript, 14 for typescript and tsx (service.test.ts's ranges rely on it).
-    expect(facts.map((f) => f.abiVersion)).toEqual([15, 14, 14, 15]);
+    // ABI 15 for all four since BMO-173 (typescript and tsx were 14; service.test.ts's ranges rely on it).
+    expect(facts.map((f) => f.abiVersion)).toEqual([15, 15, 15, 15]);
   });
 });
