@@ -501,6 +501,18 @@ describe('createRequire: a module-level `const N = createRequire(..)` makes N a 
       `${IMPORT_CR}\nconst req = createRequire(u);\nexport const x = req('x');`,
       ['node:module'],
     ],
+    // Post-implementation (sabotage survivors 2 and 8): javascript.ts's rule (b), C a named import of
+    // createRequire that binds at module level, and nothing else in the file binds C.
+    [
+      'createRequire imported only below the program',
+      "function f() {\n  import { createRequire } from 'node:module';\n}\nconst req = createRequire(u);\nreq('x');",
+      ['node:module'],
+    ],
+    [
+      'createRequire imported twice',
+      `${IMPORT_CR}\nimport { createRequire } from './cr.mjs';\nconst req = createRequire(u);\nreq('x');`,
+      ['node:module', './cr.mjs'],
+    ],
   ])('%s: no require name, so only the import statement imports', async (_n, source, want) => {
     const file = await extract(`${source}\n`, 'main.mjs');
     expect(sources(file)).toEqual(want);
