@@ -608,6 +608,8 @@ describe('typescriptStatements: calls, walked as Pass B walks them', () => {
           'const d = await o.read<Row>(c).data;',
           'await m<Row>(a)();',
           'await f()<Row>(a);',
+          'await f<Row>(h(a));',
+          'await o.sql`q`;',
         ],
         'async ',
       ),
@@ -618,6 +620,8 @@ describe('typescriptStatements: calls, walked as Pass B walks them', () => {
       'stmt variable lexical_declaration raises calls=[o.read<Row>(c)]',
       `${EXPR} raises calls=[m<Row>(a)]`,
       `${EXPR} raises calls=[f()]`,
+      `${EXPR} raises calls=[await f<Row>(h(a)); h(a)]`,
+      `${EXPR} raises calls=[o.sql\`q\`]`,
     ]);
   });
 });

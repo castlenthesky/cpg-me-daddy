@@ -196,6 +196,34 @@ describe('call kinds (decision 224(a))', () => {
     ]);
   });
 
+  it('await of a tagged template is no await of a call: the tag call is its own CALL of kind call (decision 346b)', async () => {
+    const source = [
+      'async function g(o: any, t: any, x: any) {',
+      '  await t`a${x}`;',
+      '  await o.sql`q`;',
+      '  const s = await o.sql`q`.then(t);',
+      '}',
+      '',
+    ].join('\n');
+    const file = await extract(source);
+    // tsc reads a TaggedTemplateExpression, which is no CallExpression, so these awaits wrap no call:
+    // each tag call is a CALL of kind call over its own range (tools/ts-tier-oracle.mjs's rule, tsc
+    // 5.9.3). A call on a tagged template is still an awaited call.
+    expect(calls(file)).toEqual([
+      'g:0 call t args=2 2:8-2:16 -> METHOD:g',
+      'g:1 call sql recv=o args=1 3:8-3:16 -> METHOD:g',
+      'g:2 await then recv=o.sql`q` args=1 4:12-4:34 -> METHOD:g',
+      'g:3 call sql recv=o args=1 4:18-4:26 -> METHOD:g',
+    ]);
+    expect(sites(file).filter((s) => s.includes(' call '))).toEqual([
+      'CALL:g:0 call t @2:8 METHOD:g local',
+      'CALL:g:1 call o.sql @3:10 METHOD:g local',
+      'CALL:g:2 call then @4:27 METHOD:g computed',
+      'CALL:g:3 call o.sql @4:20 METHOD:g local',
+    ]);
+    expect(calls(await extract(source, 'main.tsx'))).toEqual(calls(file));
+  });
+
   it('decorators: a class (before or after `export`), a field, a method; not a parameter', async () => {
     const file = await extract(
       [
@@ -1547,6 +1575,8 @@ const CHAIN_HEADS = [
   '  await f<Row>(a)().h(c);',
   '  await f<Row>(a).g<U>(c);',
   '  await this.f<Row>(a).then(c);',
+  '  await f<Row>(a).then(c).catch(c);',
+  '  const x = await f<Row>(a).then(c).x;',
   '}',
   '',
 ].join('\n');
@@ -1568,6 +1598,11 @@ const CHAIN_HEAD_CALLS = [
   'g:13 call f args=1 8:8-8:17 -> METHOD:g',
   'g:14 await then recv=this.f<Row>(a) args=1 9:2-9:30 -> METHOD:g',
   'g:15 call f recv=this args=1 9:8-9:22 -> METHOD:g',
+  'g:16 await catch recv=f<Row>(a).then(c) args=1 10:2-10:34 -> METHOD:g',
+  'g:17 call then recv=f<Row>(a) args=1 10:8-10:25 -> METHOD:g',
+  'g:18 call f args=1 10:8-10:17 -> METHOD:g',
+  'g:19 call then recv=f<Row>(a) args=1 11:18-11:35 -> METHOD:g',
+  'g:20 call f args=1 11:18-11:27 -> METHOD:g',
 ];
 
 describe('BMO-175: an awaited call with type arguments is a CALL of kind await', () => {
@@ -1604,6 +1639,64 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
       'CALL:f:4 call o.a @6:24 METHOD:f local',
       'CALL:f:5 call o.b @6:43 METHOD:f local',
       'CALL:f:6 call o.q @7:17 METHOD:f local',
+    ]);
+    // A member callee keeps its receiver and receiver-type sites, at the receiver's token (I12).
+    expect(sites(file).filter((s) => s.startsWith('CALL:f:0'))).toEqual(
+      withReceiver('CALL:f:0 call o.read @2:23 METHOD:f local', 'o @2:21'),
+    );
+  });
+
+  it('a call in the awaited callee or its arguments is its own CALL; `!` on the callee; a chain on a callee that is no name', async () => {
+    const file = await extract(
+      [
+        'async function g(o: any, a: any, c: any) {',
+        '  await o.get(a).read<Row>(h(c));',
+        '  await o.get(a).read<Row>(c).then(c);',
+        '  await f!<Row>(a);',
+        '  await f<Row>(h(a));',
+        '  await o.m().read<Row>(c);',
+        '  await f<Row>(await k<Row>(a));',
+        '  await f()<Row>(a).then(c);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // tsc 5.9.3: the await's call is the CALL, and a call in its callee or its arguments is its own; `!`
+    // reads through (decision 224(b)); on `f()<Row>(a)`, whose callee is no name, the chain's `then` is
+    // the await's CALL and f() is its own.
+    expect(calls(file)).toEqual([
+      'g:0 await read recv=o.get(a) args=1 2:2-2:32 -> METHOD:g',
+      'g:1 call get recv=o args=1 2:8-2:16 -> METHOD:g',
+      'g:2 call h args=1 2:27-2:31 -> METHOD:g',
+      'g:3 await then recv=o.get(a).read<Row>(c) args=1 3:2-3:37 -> METHOD:g',
+      'g:4 call read recv=o.get(a) args=1 3:8-3:29 -> METHOD:g',
+      'g:5 call get recv=o args=1 3:8-3:16 -> METHOD:g',
+      'g:6 await f args=1 4:2-4:18 -> METHOD:g',
+      'g:7 await f args=1 5:2-5:20 -> METHOD:g',
+      'g:8 call h args=1 5:15-5:19 -> METHOD:g',
+      'g:9 await read recv=o.m() args=1 6:2-6:26 -> METHOD:g',
+      'g:10 call m recv=o args=0 6:8-6:13 -> METHOD:g',
+      'g:11 await f args=1 7:2-7:31 -> METHOD:g',
+      'g:12 await k args=1 7:15-7:30 -> METHOD:g',
+      'g:13 await then recv=f()<Row>(a) args=1 8:2-8:27 -> METHOD:g',
+      'g:14 call f args=0 8:8-8:11 -> METHOD:g',
+    ]);
+    expect(sites(file)).toEqual([
+      'CALL:g:0 call read @2:17 METHOD:g computed',
+      ...withReceiver('CALL:g:1 call o.get @2:10 METHOD:g local', 'o @2:8'),
+      'CALL:g:2 call h @2:27 METHOD:g',
+      'CALL:g:3 call then @3:30 METHOD:g computed',
+      'CALL:g:4 call read @3:17 METHOD:g computed',
+      ...withReceiver('CALL:g:5 call o.get @3:10 METHOD:g local', 'o @3:8'),
+      'CALL:g:6 call f @4:8 METHOD:g',
+      'CALL:g:7 call f @5:8 METHOD:g',
+      'CALL:g:8 call h @5:15 METHOD:g',
+      'CALL:g:9 call read @6:14 METHOD:g computed',
+      ...withReceiver('CALL:g:10 call o.m @6:10 METHOD:g local', 'o @6:8'),
+      'CALL:g:11 call f @7:8 METHOD:g',
+      'CALL:g:12 call k @7:21 METHOD:g',
+      'CALL:g:13 call then @8:20 METHOD:g computed',
+      'CALL:g:14 call f @8:8 METHOD:g',
     ]);
   });
 
@@ -1667,6 +1760,16 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
       'CALL:g:13 call f @8:8 METHOD:g',
       'CALL:g:14 call then @9:23 METHOD:g computed',
       'CALL:g:15 call this.f @9:13 METHOD:g',
+      'CALL:g:16 call catch @10:26 METHOD:g computed',
+      'CALL:g:17 call then @10:18 METHOD:g computed',
+      'CALL:g:18 call f @10:8 METHOD:g',
+      'CALL:g:19 call then @11:28 METHOD:g computed',
+      'CALL:g:20 call f @11:18 METHOD:g',
+    ]);
+    // Receiver sites: only a name-chain receiver has them (I12), o.read's and this.f's; a computed head has none.
+    expect(sites(file).filter((s) => !s.includes(' call '))).toEqual([
+      ...withReceiver('CALL:g:3 call o.read @3:10 METHOD:g local', 'o @3:8').slice(1),
+      ...withReceiver('CALL:g:15 call this.f @9:13 METHOD:g', 'this @9:8').slice(1),
     ]);
   });
 
@@ -1765,18 +1868,23 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
 
   // Decision 224's damage rule: an ERROR in the await (between `await` and the callee) gives no CALL,
   // for the awaited call and for a chain on it; an ERROR beside the callee (`o.<Row>`) gives none too.
-  it('beside a syntax error in the await or the callee, no CALL', async () => {
+  it('beside a syntax error in the await or the callee, no CALL; a call inside it is read as itself', async () => {
     const file = await extract(
       [
         'async function g(o: any, a: any, c: any) {',
-        '  await ) f<Row>(a);',
-        '  await ) f<Row>(a).then(c);',
+        '  await ) f<Row>(h(a));',
+        '  await ) f<Row>(a).then(h(c));',
         '  await o.<Row>(a);',
         '}',
         '',
       ].join('\n'),
     );
-    expect([file.syntaxError, calls(file)]).toEqual(['2:8 error', []]);
+    // A damaged shape, and a chain on one, is descended ordinarily, not stopped (decision 224's damage
+    // rule): f and then give no CALL, and h, whose callee is clean, is its own CALL (tsc's spans).
+    expect([file.syntaxError, calls(file)]).toEqual([
+      '2:8 error',
+      ['g:0 call h args=1 2:17-2:21 -> METHOD:g', 'g:1 call h args=1 3:25-3:29 -> METHOD:g'],
+    ]);
   });
 });
 
@@ -1785,8 +1893,11 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
 // `typeof`, `await` or a type assertion. The grammar gives these no error and no shape the walker reads,
 // so each is silent: no CALL. Each is 0 on the cpg repo, yggdrasil and the ladder, and
 // tree-sitter-typescript-next read each. A plain test pins that the FILE is clean (tsc reads each with no
-// diagnostic); an it.fails test holds tsc's CALLs. When a grammar or the walker reads a form, its it.fails
-// test starts failing: make it a plain test then. A harness error returns, so it.fails then fails.
+// diagnostic) and today's reading, as C-EXTRACT's decision-345 entry gives it: no CALL for the misread call
+// (only the left operand of `await f<Row>(a) + await g<Row>(c)` is the 345 (a) shape). An it.fails test
+// holds tsc's CALLs. Owner decision 346 makes these unit D2, BMO-185: when a grammar or the walker reads a
+// form, its it.fails test starts failing: make it a plain test then. A harness error returns, so it.fails
+// then fails.
 const MISREAD: readonly (readonly [string, readonly string[]])[] = [
   ['const y = !o.get<Row>().y;', ['g:0 call get recv=o args=0 2:13-2:25 -> METHOD:g']],
   ['const y = typeof f<Row>();', ['g:0 call f args=0 2:19-2:27 -> METHOD:g']],
@@ -1809,19 +1920,27 @@ const MISREAD: readonly (readonly [string, readonly string[]])[] = [
   ['const y = <X>await f<Row>(a);', ['g:0 await f args=1 2:15-2:30 -> METHOD:g']],
 ];
 
+/** Today's CALLs for a MISREAD form: none, but for the one whose left operand is the 345 (a) shape. */
+const READ_TODAY: Readonly<Record<string, readonly string[]>> = {
+  'const y = await f<Row>(a) + await g<Row>(c);': ['g:0 await f args=1 2:12-2:27 -> METHOD:g'],
+};
+
 /** One form as the only statement of `async function g(o: any, a: any, c: any)`. */
 const inG = (form: string): string =>
   ['async function g(o: any, a: any, c: any) {', `  ${form}`, '}', ''].join('\n');
 
 describe('the forms 0.23.2 still misreads: silent, no CALL (STOP ITEM, decision 345b Q1)', () => {
   for (const [form, rows] of MISREAD) {
-    it(`${form} is a clean FILE, as tsc reads it`, async () => {
-      expect((await extract(inG(form))).syntaxError).toBeUndefined();
+    it(`${form} is a clean FILE, as tsc reads it, with no CALL for the misread call`, async () => {
+      const file = await extract(inG(form));
+      expect([file.syntaxError, calls(file)]).toEqual([undefined, READ_TODAY[form] ?? []]);
     });
     // KNOWN GAP (stop item): no CALL for the generic call. A harness error returns, so this test then
     // fails instead of passing as the misreading.
     it.fails(`${form} has tsc's CALLs`, async () => {
-      const got = await extract(inG(form)).then(calls, () => undefined);
+      const got = await extract(inG(form))
+        .then(calls)
+        .catch(() => undefined);
       if (got === undefined) return;
       expect(got).toEqual(rows);
     });
