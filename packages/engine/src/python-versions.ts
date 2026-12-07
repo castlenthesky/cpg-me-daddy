@@ -51,6 +51,18 @@ export type Pyproject =
  * After the closing quote, only blanks and an optional comment: else unread `text after the string`.
  * The value is the text between the quotes, as written.
  *
+ * PROJECT ELSEWHERE (decision 336e): TOML also declares the project table by dotted keys, an
+ * inline table, a quoted header and a sub-table header, and the reader never reads those. The result
+ * is unread `project declared outside a [project] header`, ahead of every other rule, when any line
+ * that starts outside every value and string (depth 0) is:
+ * - in the root table (before the first header), a key line whose key is `project`, `"project"` or
+ *   `'project'`, followed by blanks and then `=` or `.` (so `projects`, `project-name` are not);
+ * - a single-bracket header whose first key is `"project"` or `'project'` (blanks allowed inside the
+ *   brackets), whatever follows it (`["project"]`, `[ 'project' ]`, `["project".urls]`);
+ * - a single-bracket header `[project.<...>]` in a text with no `[project]` header.
+ * A `project` key inside another table is that table's (`[tool.x]` `project = 1`), and `[[...]]`
+ * headers are not the project table.
+ *
  * Also unread: `[project]` twice (`[project] twice`), `requires-python` twice in it
  * (`requires-python twice`), and a key line whose key is quoted (`"requires-python"` or
  * `'requires-python'`: `a quoted key`). A `[project]` table with no key line: `absent`.
@@ -58,6 +70,9 @@ export type Pyproject =
 export function readPyproject(text: string): Pyproject {
   let projectTables = 0;
   let inProject = false;
+  let inRoot = true;
+  let elsewhere = false;
+  let subHeaderSeen = false;
   let plainKeys = 0;
   let quotedKeys = 0;
   let value: string | undefined;
@@ -67,8 +82,15 @@ export function readPyproject(text: string): Pyproject {
     if (lexer.atLineStart()) {
       const first = line.trimStart();
       if (first.startsWith('[')) {
+        inRoot = false;
+        if (!first.startsWith('[[')) {
+          if (/^\[[ \t]*(?:"project"|'project')/.test(first)) elsewhere = true;
+          else if (/^\[[ \t]*project[ \t]*\./.test(first)) subHeaderSeen = true;
+        }
         inProject = /^\[[ \t]*project[ \t]*\][ \t]*(#.*)?$/.test(first);
         if (inProject) projectTables += 1;
+      } else if (inRoot) {
+        if (/^(?:project|"project"|'project')[ \t]*[=.]/.test(first)) elsewhere = true;
       } else if (inProject) {
         const plain = /^requires-python[ \t]*=[ \t]*/.exec(first);
         if (plain !== null) {
@@ -81,6 +103,7 @@ export function readPyproject(text: string): Pyproject {
     }
     lexer.feed(line);
   }
+  if (elsewhere || (subHeaderSeen && projectTables === 0)) return unreadProject(ELSEWHERE);
   if (projectTables === 0) return { kind: 'none' };
   if (projectTables > 1) return unreadProject('[project] twice');
   if (plainKeys > 1) return unreadProject('requires-python twice');
@@ -95,6 +118,8 @@ export function readPyproject(text: string): Pyproject {
         : { kind: 'string', value: read.value },
   };
 }
+
+const ELSEWHERE = 'project declared outside a [project] header';
 
 function unreadProject(reason: string): Pyproject {
   return { kind: 'project', requiresPython: { kind: 'unread', reason } };
