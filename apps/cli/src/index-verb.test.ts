@@ -25,9 +25,15 @@ import type {
   StoreTarget,
 } from '@cpg/engine';
 import { createEngine, EngineError } from '@cpg/engine';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { captureIo } from './io';
 import { EXIT, run } from './run';
+
+function wsPath(value: string): WorkspacePath {
+  if (!isWorkspacePath(value)) throw new Error(`not a workspace path: ${value}`);
+  return value;
+}
 
 const manifest = { bin: 'cpg', version: '9.8.7' };
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
@@ -258,10 +264,16 @@ describe('cpg index --dry-run wiring', () => {
   const DAMAGED: IndexReport = {
     ...REPORT,
     files: [
-      { path: 'src/a.py', revision_id: sha('a'), nodes: 2, edges: 3, syntaxError: '3:4 error' },
-      { path: 'src/b.py', revision_id: sha('b'), nodes: 1, edges: 1 },
       {
-        path: 'src/c.ts',
+        path: wsPath('src/a.py'),
+        revision_id: sha('a'),
+        nodes: 2,
+        edges: 3,
+        syntaxError: '3:4 error',
+      },
+      { path: wsPath('src/b.py'), revision_id: sha('b'), nodes: 1, edges: 1 },
+      {
+        path: wsPath('src/c.ts'),
         revision_id: sha('c'),
         nodes: 1,
         edges: 2,
@@ -291,14 +303,20 @@ describe('cpg index --dry-run wiring', () => {
       warnings: ['w1'],
       files: [
         {
-          path: 'src/c.ts',
+          path: wsPath('src/c.ts'),
           revision_id: sha('c'),
           nodes: 1,
           edges: 2,
           syntaxError: '2:17 missing-token',
         },
-        { path: 'src/b.py', revision_id: sha('b'), nodes: 1, edges: 1 },
-        { path: 'src/a.py', revision_id: sha('a'), nodes: 2, edges: 3, syntaxError: '1:0 error' },
+        { path: wsPath('src/b.py'), revision_id: sha('b'), nodes: 1, edges: 1 },
+        {
+          path: wsPath('src/a.py'),
+          revision_id: sha('a'),
+          nodes: 2,
+          edges: 3,
+          syntaxError: '1:0 error',
+        },
       ],
     };
     const base = captureIo({ isTty: false });

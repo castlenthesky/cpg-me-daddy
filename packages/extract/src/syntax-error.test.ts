@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type { SyntaxNode } from './contract';
 import { syntaxErrorOf } from './syntax-error';
 
@@ -27,9 +28,14 @@ afterAll(() => service.dispose());
 
 type Lang = 'python' | 'typescript';
 
+function wsPath(value: string): WorkspacePath {
+  if (!isWorkspacePath(value)) throw new Error(`not a workspace path: ${value}`);
+  return value;
+}
+
 /** Parses `text` as `language` and runs `use` on its root, releasing the tree whatever happens. */
 async function onTree<T>(text: string, language: Lang, use: (root: SyntaxNode) => T): Promise<T> {
-  const key = language === 'python' ? 'm.py' : 'm.ts';
+  const key = wsPath(language === 'python' ? 'm.py' : 'm.ts');
   const parsed = await service.parse({ key, text, language });
   if (!parsed.ok) throw new Error(parsed.error.message);
   try {
