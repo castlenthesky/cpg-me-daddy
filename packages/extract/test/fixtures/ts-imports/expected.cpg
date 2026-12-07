@@ -33,7 +33,7 @@
 # reaches it from ItemList's PARAM items (nothing in the body binds or writes `items`).
 
 [structural]
-MODULE file:forms.ts:MODULE:$root name=forms range=1:0-20:0
+MODULE file:forms.ts:MODULE:$root name=forms range=1:0-31:0
 # Decision 270: bound_imports=[] on the whole-module bindings ($root:2, 4 and 7) is [''], one entry
 # with the empty marker (the list text writes '' as nothing); on the side-effect $root:3 it is [].
 IMPORT file:forms.ts:IMPORT:$root:0 source_text=./config imported_names=[Config] bound_names=[Config] bound_imports=[Config] alias=null is_type_only=true range=1:0-1:39
@@ -47,6 +47,8 @@ IMPORT file:forms.ts:IMPORT:$root:7 source_text=./utils imported_names=[] bound_
 IMPORT file:forms.ts:IMPORT:$root:8 source_text=./theme imported_names=[Theme] bound_names=[Theme] bound_imports=[Theme] alias=null is_type_only=true range=9:0-9:37
 METHOD file:forms.ts:METHOD:run name=run kind=function params_count=1 exported=true async=false range=16:0-19:1 name_range=16:16-16:19
 PARAM file:forms.ts:PARAM:run.config name=config ordinal=0 type_text=Config range=16:20-16:34
+METHOD file:forms.ts:METHOD:pick name=pick kind=function params_count=1 exported=true async=false range=21:0-30:1 name_range=21:16-21:20
+PARAM file:forms.ts:PARAM:pick.n name=n ordinal=0 type_text=number range=21:21-21:30
 CALL file:forms.ts:CALL:run:0 callee_name=persist receiver_text=null args_count=1 kind=call status=ready range=17:2-17:23
 CALL file:forms.ts:CALL:run:1 callee_name=load receiver_text=null args_count=1 kind=call status=ready range=17:10-17:22
 CALL file:forms.ts:CALL:run:2 callee_name=join receiver_text=path args_count=2 kind=call status=ready range=18:9-18:38
@@ -60,19 +62,23 @@ DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:6
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:7
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:8
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:METHOD:run
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:METHOD:pick
 HAS_PARAM file:forms.ts:METHOD:run -> file:forms.ts:PARAM:run.config
+HAS_PARAM file:forms.ts:METHOD:pick -> file:forms.ts:PARAM:pick.n
 IN_SCOPE file:forms.ts:CALL:run:0 -> file:forms.ts:METHOD:run
 IN_SCOPE file:forms.ts:CALL:run:1 -> file:forms.ts:METHOD:run
 IN_SCOPE file:forms.ts:CALL:run:2 -> file:forms.ts:METHOD:run
 REACHING_DEF file:forms.ts:PARAM:run.config -> file:forms.ts:CALL:run:1 variable=config
 SOURCE_FILE file:forms.ts:MODULE:$root -> file:forms.ts
 
-MODULE file:view.tsx:MODULE:$root name=view range=1:0-9:0
+MODULE file:view.tsx:MODULE:$root name=view range=1:0-16:0
 IMPORT file:view.tsx:IMPORT:$root:0 source_text=react imported_names=[default,useState] bound_names=[React,useState] bound_imports=[default,useState] alias=null is_type_only=false range=1:0-1:40
 IMPORT file:view.tsx:IMPORT:$root:1 source_text=../api/types imported_names=[Item] bound_names=[Item] bound_imports=[Item] alias=null is_type_only=true range=2:0-2:41
 IMPORT file:view.tsx:IMPORT:$root:2 source_text=./button imported_names=[default] bound_names=[Button] bound_imports=[default] alias=Button is_type_only=false range=3:0-3:45
 METHOD file:view.tsx:METHOD:ItemList name=ItemList kind=function params_count=1 exported=true async=false range=5:0-8:1 name_range=5:16-5:24
 PARAM file:view.tsx:PARAM:ItemList.items name=items ordinal=0 type_text=Item[] range=5:25-5:38
+METHOD file:view.tsx:METHOD:Maybe name=Maybe kind=function params_count=1 exported=true async=false range=10:0-15:1 name_range=10:16-10:21
+PARAM file:view.tsx:PARAM:Maybe.on name=on ordinal=0 type_text=boolean range=10:22-10:33
 CALL file:view.tsx:CALL:ItemList:0 callee_name=useState receiver_text=null args_count=1 kind=call status=ready range=6:26-6:41
 CALL file:view.tsx:CALL:ItemList:1 callee_name=setOpen receiver_text=null args_count=1 kind=call status=ready range=7:28-7:42
 CALL file:view.tsx:CALL:ItemList:2 callee_name=count receiver_text=null args_count=1 kind=call status=ready range=7:45-7:57
@@ -80,7 +86,9 @@ DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:0
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:1
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:2
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:METHOD:ItemList
+DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:METHOD:Maybe
 HAS_PARAM file:view.tsx:METHOD:ItemList -> file:view.tsx:PARAM:ItemList.items
+HAS_PARAM file:view.tsx:METHOD:Maybe -> file:view.tsx:PARAM:Maybe.on
 IN_SCOPE file:view.tsx:CALL:ItemList:0 -> file:view.tsx:METHOD:ItemList
 IN_SCOPE file:view.tsx:CALL:ItemList:1 -> file:view.tsx:METHOD:ItemList
 IN_SCOPE file:view.tsx:CALL:ItemList:2 -> file:view.tsx:METHOD:ItemList
@@ -90,5 +98,82 @@ SOURCE_FILE file:view.tsx:MODULE:$root -> file:view.tsx
 [symbols]
 DEFINES file:forms.ts:MODULE:$root -> `forms.ts`/
 DEFINES file:forms.ts:METHOD:run -> `forms.ts`/run().
+DEFINES file:forms.ts:METHOD:pick -> `forms.ts`/pick().
 DEFINES file:view.tsx:MODULE:$root -> `view.tsx`/
 DEFINES file:view.tsx:METHOD:ItemList -> `view.tsx`/ItemList().
+DEFINES file:view.tsx:METHOD:Maybe -> `view.tsx`/Maybe().
+
+[cfg]
+# The statement tier (ND-14), TypeScript's from CPG layers phase 5 (L6.2b, decision 326d): each walked
+# METHOD's METHOD_RETURN (the METHOD's range) and statements, CONTAINS, CFG, HAS_CALL, CDG. run's and
+# ItemList's lines were derived from the TypeScript-compiler oracle (tools/ts-tier-oracle.mjs, not the
+# implementation) by emit.ts's id and range rules and checked by hand against ws/; pick's and Maybe's
+# (added so a .ts and a .tsx file branch, I14) were written by hand, then checked against the oracle.
+METHOD_RETURN file:forms.ts:METHOD_RETURN:run range=16:0-19:1
+STATEMENT file:forms.ts:STATEMENT:run:0 statement_type=expression range=17:2-17:24
+RETURN file:forms.ts:RETURN:run:0 range=18:2-18:39
+CONTAINS file:forms.ts:METHOD:run -> file:forms.ts:METHOD_RETURN:run
+CONTAINS file:forms.ts:METHOD:run -> file:forms.ts:STATEMENT:run:0
+CONTAINS file:forms.ts:METHOD:run -> file:forms.ts:RETURN:run:0
+CFG file:forms.ts:METHOD:run -> file:forms.ts:STATEMENT:run:0 kind=next
+CFG file:forms.ts:STATEMENT:run:0 -> file:forms.ts:RETURN:run:0 kind=next
+CFG file:forms.ts:RETURN:run:0 -> file:forms.ts:METHOD_RETURN:run kind=next
+HAS_CALL file:forms.ts:STATEMENT:run:0 -> file:forms.ts:CALL:run:0
+HAS_CALL file:forms.ts:STATEMENT:run:0 -> file:forms.ts:CALL:run:1
+HAS_CALL file:forms.ts:RETURN:run:0 -> file:forms.ts:CALL:run:2
+METHOD_RETURN file:view.tsx:METHOD_RETURN:ItemList range=5:0-8:1
+STATEMENT file:view.tsx:STATEMENT:ItemList:0 statement_type=variable range=6:2-6:42
+RETURN file:view.tsx:RETURN:ItemList:0 range=7:2-7:64 closures=[7:22-7:42]
+CONTAINS file:view.tsx:METHOD:ItemList -> file:view.tsx:METHOD_RETURN:ItemList
+CONTAINS file:view.tsx:METHOD:ItemList -> file:view.tsx:STATEMENT:ItemList:0
+CONTAINS file:view.tsx:METHOD:ItemList -> file:view.tsx:RETURN:ItemList:0
+CFG file:view.tsx:METHOD:ItemList -> file:view.tsx:STATEMENT:ItemList:0 kind=next
+CFG file:view.tsx:STATEMENT:ItemList:0 -> file:view.tsx:RETURN:ItemList:0 kind=next
+CFG file:view.tsx:RETURN:ItemList:0 -> file:view.tsx:METHOD_RETURN:ItemList kind=next
+HAS_CALL file:view.tsx:STATEMENT:ItemList:0 -> file:view.tsx:CALL:ItemList:0
+HAS_CALL file:view.tsx:RETURN:ItemList:0 -> file:view.tsx:CALL:ItemList:2
+# pick: the if (its condition raises) is in the try, so its exception edge goes to the catch; the
+# throw outside the try raises to the METHOD_RETURN. The if decides both returns, the catch and the throw.
+METHOD_RETURN file:forms.ts:METHOD_RETURN:pick range=21:0-30:1
+CONTROL_STRUCTURE file:forms.ts:CONTROL_STRUCTURE:pick:0 control_structure_type=TRY range=22:2-28:3
+CONTROL_STRUCTURE file:forms.ts:CONTROL_STRUCTURE:pick:1 control_structure_type=IF range=23:4-25:5
+RETURN file:forms.ts:RETURN:pick:0 range=24:6-24:15
+CONTROL_STRUCTURE file:forms.ts:CONTROL_STRUCTURE:pick:2 control_structure_type=CATCH range=26:4-28:3
+RETURN file:forms.ts:RETURN:pick:1 range=27:4-27:13
+CONTROL_STRUCTURE file:forms.ts:CONTROL_STRUCTURE:pick:3 control_structure_type=THROW range=29:2-29:10
+CONTAINS file:forms.ts:METHOD:pick -> file:forms.ts:METHOD_RETURN:pick
+CONTAINS file:forms.ts:METHOD:pick -> file:forms.ts:CONTROL_STRUCTURE:pick:0
+CONTAINS file:forms.ts:METHOD:pick -> file:forms.ts:CONTROL_STRUCTURE:pick:1
+CONTAINS file:forms.ts:METHOD:pick -> file:forms.ts:RETURN:pick:0
+CONTAINS file:forms.ts:METHOD:pick -> file:forms.ts:CONTROL_STRUCTURE:pick:2
+CONTAINS file:forms.ts:METHOD:pick -> file:forms.ts:RETURN:pick:1
+CONTAINS file:forms.ts:METHOD:pick -> file:forms.ts:CONTROL_STRUCTURE:pick:3
+CFG file:forms.ts:METHOD:pick -> file:forms.ts:CONTROL_STRUCTURE:pick:0 kind=next
+CFG file:forms.ts:CONTROL_STRUCTURE:pick:0 -> file:forms.ts:CONTROL_STRUCTURE:pick:1 kind=next
+CFG file:forms.ts:CONTROL_STRUCTURE:pick:1 -> file:forms.ts:RETURN:pick:0 kind=true
+CFG file:forms.ts:CONTROL_STRUCTURE:pick:1 -> file:forms.ts:CONTROL_STRUCTURE:pick:3 kind=false
+CFG file:forms.ts:CONTROL_STRUCTURE:pick:1 -> file:forms.ts:CONTROL_STRUCTURE:pick:2 kind=exception
+CFG file:forms.ts:RETURN:pick:0 -> file:forms.ts:METHOD_RETURN:pick kind=next
+CFG file:forms.ts:CONTROL_STRUCTURE:pick:2 -> file:forms.ts:RETURN:pick:1 kind=true
+CFG file:forms.ts:RETURN:pick:1 -> file:forms.ts:METHOD_RETURN:pick kind=next
+CFG file:forms.ts:CONTROL_STRUCTURE:pick:3 -> file:forms.ts:METHOD_RETURN:pick kind=exception
+CDG file:forms.ts:CONTROL_STRUCTURE:pick:1 -> file:forms.ts:RETURN:pick:0
+CDG file:forms.ts:CONTROL_STRUCTURE:pick:1 -> file:forms.ts:CONTROL_STRUCTURE:pick:3
+CDG file:forms.ts:CONTROL_STRUCTURE:pick:1 -> file:forms.ts:CONTROL_STRUCTURE:pick:2
+CDG file:forms.ts:CONTROL_STRUCTURE:pick:1 -> file:forms.ts:RETURN:pick:1
+# Maybe: an if with no try around it (its raise is no CFG edge), returning JSX, else a throw.
+METHOD_RETURN file:view.tsx:METHOD_RETURN:Maybe range=10:0-15:1
+CONTROL_STRUCTURE file:view.tsx:CONTROL_STRUCTURE:Maybe:0 control_structure_type=IF range=11:2-13:3
+RETURN file:view.tsx:RETURN:Maybe:0 range=12:4-12:21
+CONTROL_STRUCTURE file:view.tsx:CONTROL_STRUCTURE:Maybe:1 control_structure_type=THROW range=14:2-14:11
+CONTAINS file:view.tsx:METHOD:Maybe -> file:view.tsx:METHOD_RETURN:Maybe
+CONTAINS file:view.tsx:METHOD:Maybe -> file:view.tsx:CONTROL_STRUCTURE:Maybe:0
+CONTAINS file:view.tsx:METHOD:Maybe -> file:view.tsx:RETURN:Maybe:0
+CONTAINS file:view.tsx:METHOD:Maybe -> file:view.tsx:CONTROL_STRUCTURE:Maybe:1
+CFG file:view.tsx:METHOD:Maybe -> file:view.tsx:CONTROL_STRUCTURE:Maybe:0 kind=next
+CFG file:view.tsx:CONTROL_STRUCTURE:Maybe:0 -> file:view.tsx:RETURN:Maybe:0 kind=true
+CFG file:view.tsx:CONTROL_STRUCTURE:Maybe:0 -> file:view.tsx:CONTROL_STRUCTURE:Maybe:1 kind=false
+CFG file:view.tsx:RETURN:Maybe:0 -> file:view.tsx:METHOD_RETURN:Maybe kind=next
+CFG file:view.tsx:CONTROL_STRUCTURE:Maybe:1 -> file:view.tsx:METHOD_RETURN:Maybe kind=exception
+CDG file:view.tsx:CONTROL_STRUCTURE:Maybe:0 -> file:view.tsx:RETURN:Maybe:0
+CDG file:view.tsx:CONTROL_STRUCTURE:Maybe:0 -> file:view.tsx:CONTROL_STRUCTURE:Maybe:1

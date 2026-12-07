@@ -35,3 +35,15 @@ DEFINES file:misrouted.ts:MODULE:$root -> `misrouted.ts`/
 DEFINES file:misrouted.ts:METHOD:View -> `misrouted.ts`/View().
 DEFINES file:view.tsx:MODULE:$root -> `view.tsx`/
 DEFINES file:view.tsx:METHOD:View -> `view.tsx`/View().
+
+[cfg]
+# The statement tier (ND-14), TypeScript's from CPG layers phase 5 (L6.2b, decision 326d). Written by
+# hand. view.tsx's View: one RETURN (JSX holds no call). misrouted.ts's View has no tier: the typescript
+# grammar recovers its JSX body with MISSING tokens, and a METHOD whose body holds one gets none
+# (decision 326), never a guessed flow.
+METHOD_RETURN file:view.tsx:METHOD_RETURN:View range=1:0-3:1
+RETURN file:view.tsx:RETURN:View:0 range=2:2-2:23
+CONTAINS file:view.tsx:METHOD:View -> file:view.tsx:METHOD_RETURN:View
+CONTAINS file:view.tsx:METHOD:View -> file:view.tsx:RETURN:View:0
+CFG file:view.tsx:METHOD:View -> file:view.tsx:RETURN:View:0 kind=next
+CFG file:view.tsx:RETURN:View:0 -> file:view.tsx:METHOD_RETURN:View kind=next

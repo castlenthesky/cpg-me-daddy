@@ -1,7 +1,8 @@
 // The TypeScript and TSX statement reader (CPG layers phase 5, U11.5 L6.2a, BMO-159; controller
 // decisions 312, 314 and 326). It reads a METHOD body's statements into the shared builder's shapes
-// (cfg/types.ts). Not wired yet: registry.ts's statementsFor serves Python only until L6.2b, which turns
-// the tier on once the independent TypeScript-AST oracle agrees. No REACHING_DEF reader (`flow`): L6.3.
+// (cfg/types.ts). Wired by L6.2b (decision 326d):
+// registry.ts's statementsFor serves it for typescript and tsx; the independent TypeScript-compiler oracle
+// (tools/ts-tier-oracle.mjs) agrees at zero diff on this repo and yggdrasil. No REACHING_DEF reader (`flow`): L6.3.
 
 import type { Branch, Clause, Handler, Header, StatementHook, StatementShape } from './cfg/types';
 import type { SyntaxNode } from './contract';

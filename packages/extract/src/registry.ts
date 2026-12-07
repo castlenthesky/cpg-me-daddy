@@ -8,6 +8,7 @@ import type { FunctionNamesHook, StatementHook } from './cfg/types';
 import type { GrammarId, LanguageAdapter } from './contract';
 import { pythonAdapter, pythonStatements } from './python';
 import { pythonFlow, pythonFunctionNames } from './python-flow';
+import { typescriptStatements } from './typescript-statements';
 import { tsxAdapter, typeScriptAdapter } from './typescript';
 
 /** The grammars with an adapter, in this order: `Extractor.grammars`. */
@@ -32,19 +33,21 @@ export function adapterFor(grammarId: GrammarId): LanguageAdapter | undefined {
 }
 
 /**
- * The statement reader for `grammarId` (CPG layers phase 2, BMO-159): python's, carrying the
- * reaching-definition `flow` hook (L4b.2); none for any other
- * grammar (TypeScript's statement tier is phase 5). It is not on LanguageAdapter: contract.ts may
- * import only types from @cpg/model (tools/check-deps.mjs).
+ * The statement reader for `grammarId` (CPG layers, BMO-159): python's (phase 2), carrying the
+ * reaching-definition `flow` hook (L4b.2); typescript's and tsx's (phase 5, L6.2b, decision 326d: the same
+ * reader for both grammars, no flow hook until L6.3); none for any other grammar. It is not on
+ * LanguageAdapter: contract.ts may import only types from @cpg/model (tools/check-deps.mjs).
  */
 export function statementsFor(grammarId: GrammarId): StatementHook | undefined {
-  return grammarId === 'python' ? { ...pythonStatements, flow: pythonFlow } : undefined;
+  if (grammarId === 'python') return { ...pythonStatements, flow: pythonFlow };
+  if (grammarId === 'typescript' || grammarId === 'tsx') return typescriptStatements;
+  return undefined;
 }
 
 /**
  * REAL (L4b.2): the FunctionNames reader for `grammarId`, for Pass B's sparse REACHING_DEF rule:
  * python-flow.ts `pythonFunctionNames` for python; none for any other grammar (TypeScript's sparse
- * edges keep their rule until its statement tier, phase 5).
+ * edges keep their rule until its statement-level dfg (L6.3)).
  */
 export function namesFor(grammarId: GrammarId): FunctionNamesHook | undefined {
   return grammarId === 'python' ? pythonFunctionNames : undefined;

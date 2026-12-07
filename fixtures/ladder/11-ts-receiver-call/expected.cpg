@@ -12,7 +12,7 @@ HAS_ENTRY dir:. -> file:main.ts
 MODULE file:main.ts:MODULE:$root name=main range=1:0-9:0
 TYPE_DECL file:main.ts:TYPE_DECL:Greeter name=Greeter kind=class exported=false range=1:0-3:1
 METHOD file:main.ts:METHOD:Greeter.greet name=greet kind=method params_count=0 exported=false range=2:2-2:18
-METHOD file:main.ts:METHOD:main name=main kind=function params_count=0 exported=true
+METHOD file:main.ts:METHOD:main name=main kind=function params_count=0 exported=true range=5:0-8:1
 CALL file:main.ts:CALL:main:0 callee_name=Greeter args_count=0 kind=new range=6:12-6:25
 CALL file:main.ts:CALL:main:1 callee_name=greet receiver_text=g args_count=0 kind=call range=7:2-7:11
 SOURCE_FILE file:main.ts:MODULE:$root -> file:main.ts
@@ -31,3 +31,21 @@ DEFINES file:main.ts:METHOD:main -> `main.ts`/main().
 [resolution]
 CALLS file:main.ts:CALL:main:0 -> `main.ts`/Greeter# status=resolved    # ?Q4
 CALLS file:main.ts:CALL:main:1 -> `main.ts`/Greeter#greet(). status=resolved
+
+[cfg]
+# The statement tier (ND-14), TypeScript's from CPG layers phase 5 (L6.2b, decision 326d): each walked
+# METHOD's METHOD_RETURN (the METHOD's range) and statements, CONTAINS, CFG, HAS_CALL. Written by hand.
+METHOD_RETURN file:main.ts:METHOD_RETURN:Greeter.greet range=2:2-2:18
+CONTAINS file:main.ts:METHOD:Greeter.greet -> file:main.ts:METHOD_RETURN:Greeter.greet
+CFG file:main.ts:METHOD:Greeter.greet -> file:main.ts:METHOD_RETURN:Greeter.greet kind=next
+METHOD_RETURN file:main.ts:METHOD_RETURN:main range=5:0-8:1
+STATEMENT file:main.ts:STATEMENT:main:0 statement_type=variable range=6:2-6:26
+STATEMENT file:main.ts:STATEMENT:main:1 statement_type=expression range=7:2-7:12
+CONTAINS file:main.ts:METHOD:main -> file:main.ts:METHOD_RETURN:main
+CONTAINS file:main.ts:METHOD:main -> file:main.ts:STATEMENT:main:0
+CONTAINS file:main.ts:METHOD:main -> file:main.ts:STATEMENT:main:1
+CFG file:main.ts:METHOD:main -> file:main.ts:STATEMENT:main:0 kind=next
+CFG file:main.ts:STATEMENT:main:0 -> file:main.ts:STATEMENT:main:1 kind=next
+CFG file:main.ts:STATEMENT:main:1 -> file:main.ts:METHOD_RETURN:main kind=next
+HAS_CALL file:main.ts:STATEMENT:main:0 -> file:main.ts:CALL:main:0
+HAS_CALL file:main.ts:STATEMENT:main:1 -> file:main.ts:CALL:main:1

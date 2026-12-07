@@ -100,6 +100,50 @@ const CALL_NODE_TYPES = [
   'decorator',
 ] as const;
 
+/** The node types a STATEMENT comes from (a classic for's init and update are read from the for_statement). */
+const STATEMENT_NODE_TYPES = [
+  'expression_statement',
+  'lexical_declaration',
+  'variable_declaration',
+  'class_declaration',
+  'abstract_class_declaration',
+  'enum_declaration',
+  'debugger_statement',
+  'for_statement',
+] as const;
+
+/** The node types a CONTROL_STRUCTURE comes from (no switch_default: a default clause has no node). */
+const CONTROL_NODE_TYPES = [
+  'throw_statement',
+  'break_statement',
+  'continue_statement',
+  'if_statement',
+  'while_statement',
+  'do_statement',
+  'for_statement',
+  'for_in_statement',
+  'switch_statement',
+  'switch_case',
+  'try_statement',
+  'catch_clause',
+  'finally_clause',
+] as const;
+
+/** The node types a RETURN comes from (an arrow's expression body is a RETURN). */
+const RETURN_NODE_TYPES = ['return_statement', 'arrow_function'] as const;
+
+/** The walked METHODs' node types: FUNCTION_LIKE_NODE_TYPES less the three signatures, which have no body. */
+const TIERED_METHOD_NODE_TYPES = [
+  'function_declaration',
+  'generator_function_declaration',
+  'method_definition',
+  'lexical_declaration',
+  'export_statement',
+] as const;
+
+/** The node types a HAS_CALL comes from: CALL_NODE_TYPES less 'decorator' (a class statement's, with no CALL). */
+const HAS_CALL_NODE_TYPES = ['call_expression', 'new_expression', 'await_expression'] as const;
+
 const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   DIRECTORY: notMine('filesystem-tier'),
   FILE: notMine('filesystem-tier'),
@@ -121,13 +165,10 @@ const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   TAG: notMine('meta'),
   UNKNOWN: emits('ERROR'),
   META_DATA: notMine('meta'),
-  STATEMENT: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
-  CONTROL_STRUCTURE: declaredNotEmitted(
-    'statement tier: TypeScript in CPG layers phase 5',
-    'BMO-159',
-  ),
-  RETURN: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
-  METHOD_RETURN: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
+  STATEMENT: emits(...STATEMENT_NODE_TYPES),
+  CONTROL_STRUCTURE: emits(...CONTROL_NODE_TYPES),
+  RETURN: emits(...RETURN_NODE_TYPES),
+  METHOD_RETURN: emits(...TIERED_METHOD_NODE_TYPES),
 });
 
 const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
@@ -149,10 +190,10 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: emits(...CALL_NODE_TYPES),
   SOURCE_FILE: notMine('filesystem-tier'),
-  CFG: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
-  CONTAINS: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
-  HAS_CALL: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
-  CDG: declaredNotEmitted('statement tier: TypeScript in CPG layers phase 5', 'BMO-159'),
+  CFG: emits(...TIERED_METHOD_NODE_TYPES),
+  CONTAINS: emits(...TIERED_METHOD_NODE_TYPES),
+  HAS_CALL: emits(...HAS_CALL_NODE_TYPES),
+  CDG: emits(...TIERED_METHOD_NODE_TYPES),
 });
 
 const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([

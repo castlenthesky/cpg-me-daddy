@@ -15,10 +15,10 @@ HAS_ENTRY dir:. -> file:util.ts
 [structural]
 MODULE file:main.ts:MODULE:$root name=main range=1:0-6:0
 IMPORT file:main.ts:IMPORT:$root:0 source_text=./util imported_names=[helper] bound_names=[helper] bound_imports=[helper] is_type_only=false range=1:0-1:32
-METHOD file:main.ts:METHOD:main name=main kind=function params_count=0 exported=true
+METHOD file:main.ts:METHOD:main name=main kind=function params_count=0 exported=true range=3:0-5:1
 CALL file:main.ts:CALL:main:0 callee_name=helper args_count=0 kind=call range=4:2-4:10
 MODULE file:util.ts:MODULE:$root name=util range=1:0-2:0
-METHOD file:util.ts:METHOD:helper name=helper kind=function params_count=0 exported=true
+METHOD file:util.ts:METHOD:helper name=helper kind=function params_count=0 exported=true range=1:0-1:33
 SOURCE_FILE file:main.ts:MODULE:$root -> file:main.ts
 SOURCE_FILE file:util.ts:MODULE:$root -> file:util.ts
 DECLARES file:main.ts:MODULE:$root -> file:main.ts:IMPORT:$root:0
@@ -35,3 +35,18 @@ DEFINES file:util.ts:METHOD:helper -> `util.ts`/helper().
 [resolution]
 IMPORTS file:main.ts:IMPORT:$root:0 -> `util.ts`/helper(). status=resolved
 CALLS file:main.ts:CALL:main:0 -> `util.ts`/helper(). status=resolved
+
+[cfg]
+# The statement tier (ND-14), TypeScript's from CPG layers phase 5 (L6.2b, decision 326d): each walked
+# METHOD's METHOD_RETURN (the METHOD's range) and statements, CONTAINS, CFG, HAS_CALL. Written by hand.
+METHOD_RETURN file:main.ts:METHOD_RETURN:main range=3:0-5:1
+STATEMENT file:main.ts:STATEMENT:main:0 statement_type=expression range=4:2-4:11
+CONTAINS file:main.ts:METHOD:main -> file:main.ts:METHOD_RETURN:main
+CONTAINS file:main.ts:METHOD:main -> file:main.ts:STATEMENT:main:0
+CFG file:main.ts:METHOD:main -> file:main.ts:STATEMENT:main:0 kind=next
+CFG file:main.ts:STATEMENT:main:0 -> file:main.ts:METHOD_RETURN:main kind=next
+HAS_CALL file:main.ts:STATEMENT:main:0 -> file:main.ts:CALL:main:0
+# helper's body is empty: the METHOD flows straight to its METHOD_RETURN.
+METHOD_RETURN file:util.ts:METHOD_RETURN:helper range=1:0-1:33
+CONTAINS file:util.ts:METHOD:helper -> file:util.ts:METHOD_RETURN:helper
+CFG file:util.ts:METHOD:helper -> file:util.ts:METHOD_RETURN:helper kind=next

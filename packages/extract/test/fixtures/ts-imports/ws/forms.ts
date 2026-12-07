@@ -17,3 +17,14 @@ export function run(config: Config): string {
   persist(load(config));
   return path.join(legacy.root, 'out');
 }
+
+export function pick(n: number): number {
+  try {
+    if (n) {
+      return 1;
+    }
+  } catch {
+    return 0;
+  }
+  throw n;
+}

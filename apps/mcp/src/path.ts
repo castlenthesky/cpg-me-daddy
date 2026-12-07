@@ -217,9 +217,9 @@ const STEP_TABLE: readonly StepRule[] = [
 /** The answer's notes, each added by the rule beside it (pathBetween's doc, step 7). */
 // REAL
 export const PATH_NOTES = {
-  dfg: "dfg is REACHING_DEF. In Python it is statement-level inside a METHOD with a statement tier: from a parameter, a statement or a body import to each statement that reads the name and each call taking it as a bare argument. Where there is no tier (a nested function, module and class bodies) and in all of TypeScript it is the sparse rule: from a METHOD parameter, or the last module-level MEMBER of a name, to a call argument that names it; TypeScript has no statement layers yet. A step marked crossing module-data-flow comes from that module-level rule. With calls, a method reaches each of its parameters (HAS_PARAM), not the one a given argument binds: a path through a callee's parameter does not say the argument flows into it.",
+  dfg: "dfg is REACHING_DEF. In Python it is statement-level inside a METHOD with a statement tier: from a parameter, a statement or a body import to each statement that reads the name and each call taking it as a bare argument. Where there is no tier (a nested function, module and class bodies) and in all of TypeScript it is the sparse rule: from a METHOD parameter, or the last module-level MEMBER of a name, to a call argument that names it; TypeScript has statement layers (cfg and cdg) but no statement-level dfg yet. A step marked crossing module-data-flow comes from that module-level rule. With calls, a method reaches each of its parameters (HAS_PARAM), not the one a given argument binds: a path through a callee's parameter does not say the argument flows into it.",
   statements:
-    'cfg and cdg exist for Python only: TypeScript has no statement layers yet, so a TypeScript method has no control flow to follow (frontier kind no-statement-tier).',
+    'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript; a nested function, a function written inline in a statement, module and class bodies, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
   noReturn:
     'A path never comes back from a callee to its call site: the graph holds no return edge, so calls steps only go down a call chain (forward) or up it (backward).',
   shortest:
@@ -242,7 +242,7 @@ export const PATH_VERDICTS = {
   severalAtLine:
     'several statements start at this line: ask again with from set to one of located.candidates, or with a column',
   noTier:
-    'this line is in code with no statement tier (a nested function, a module or class body, or TypeScript): the graph holds no statement-level flow for it',
+    'this line is in code with no statement tier (a nested function, a function written inline in a statement, a module or class body, or a method the tier skips): the graph holds no statement-level flow for it',
 } as const;
 
 /** invalid-arguments' messages (pathBetween's doc, step 0). */
@@ -479,13 +479,24 @@ const FRONTIER_KINDS = [
  *     position (at.line, at.column - 1): at or after the start, before the end; so "none" is read
  *     after that filter, and a column inside a statement spanning the line picks it though another
  *     starts there. Ordered by start (row, column), then id.
+ *     Closures (L6.2b, decisions 312 Q0b, 326e and 326f): a node's closures are its data.closures entries that
+ *     parse by A1 (a non-array, or an entry that does not parse, is ignored). Without at.column, a
+ *     spanning node (startRow < at.line) is skipped when at.line lies inside one of its closures
+ *     (closure.startRow <= at.line <= closure.endRow); the first set is never skipped by line. With
+ *     at.column, either set skips a node when the position lies inside one of its closures. Skips come
+ *     after the column filter, and the fall back to the spanning set reads the first set after its skips.
+ *     When no candidate remains and a node was skipped, or the line (the position with a column) lies
+ *     inside a closure of any tier node, a CONTROL_STRUCTURE included, the answer is A3's no-tier answer
+ *     with located.closure: the range string of the first such closure (first such node in start row,
+ *     column, id order; first such closure in list order). Otherwise:
  *     None: invalid-arguments noStatementAt(file, at.line, at.column).
  * A5. Several candidates: no search. complete false, verdict PATH_VERDICTS.severalAtLine, from null,
  *     the rest as A3's but frontier { total: 0, kinds: [] }. One: it is `from`, and the reach mode
  *     runs from it as R0 to R6 say.
  * A6. The answer is the reach mode's result (R6's keys) with `located` after `from`: { file (the
  *     workspace path), line, column (at.column, or null), scope (A2's id), freshness, candidates (A5's
- *     nodes as step 4's node view, in A4's order, or [] otherwise) }. freshness is freshnessOf(await
+ *     nodes as step 4's node view, in A4's order, or [] otherwise), and closure only when a closure
+ *     answered (A4) }. freshness is freshnessOf(await
  *     readDisk(status.root, file), indexOf(payload).files.get(file)) (I-19), read after the payload.
  *     Q7: when it is not 'fresh', or the file's FILE is not ready (fileNotReady), the graph's lines may
  *     not be the disk's, so the answer is partial: the located node (one candidate), each candidate
@@ -752,6 +763,9 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
       scope: found.scope,
       freshness,
       candidates,
+      ...(found.kind === 'no-tier' && found.closure !== undefined
+        ? { closure: found.closure }
+        : {}),
     };
     if (found.kind !== 'node') {
       const several = found.kind === 'several';
@@ -906,6 +920,8 @@ interface LocatedView {
   readonly scope: string;
   readonly freshness: string;
   readonly candidates: readonly PathNode[];
+  /** Only on A4's closure answer: the range of the inline function that held the line. */
+  readonly closure?: string;
 }
 
 /** One parsed `data.range` (A1): rows 1-based, columns 0-based, the end exclusive. */
@@ -933,7 +949,7 @@ function cmpPos(ar: number, ac: number, br: number, bc: number): number {
 type Locate =
   | { readonly kind: 'node'; readonly id: string; readonly scope: string }
   | { readonly kind: 'several'; readonly ids: readonly string[]; readonly scope: string }
-  | { readonly kind: 'no-tier'; readonly scope: string }
+  | { readonly kind: 'no-tier'; readonly scope: string; readonly closure?: string }
   | { readonly kind: 'invalid'; readonly message: string };
 
 const SCOPE_LABELS: ReadonlySet<string> = new Set(['METHOD', 'TYPE_DECL', 'MODULE']);
@@ -972,30 +988,75 @@ function locate(index: PathIndex, file: string, line: number, column: number | u
   const outs = index.out.get(scope) ?? [];
   const tier = outs.filter((ed) => ed.type === 'CONTAINS');
   if (scopeNode?.type !== 'METHOD' || tier.length === 0) return { kind: 'no-tier', scope };
-  const members: { id: string; label: string; r: Rng }[] = [];
+  const members: Member[] = [];
+  const holders: Member[] = [];
   for (const ed of tier) {
     const node = index.nodes.get(ed.target);
     const r = parseRange(node?.data?.['range']);
     if (node === undefined || r === null || !TIER_LABELS.has(node.type)) continue;
+    const closures = closuresOf(node.data?.['closures']);
+    const member: Member = { id: node.id, label: node.type, r, closures };
+    if (heldBy(member, line, column) !== undefined) holders.push(member);
     if (column !== undefined) {
       const col = column - 1;
       if (cmpPos(r.sr, r.sc, line, col) > 0 || cmpPos(line, col, r.er, r.ec) >= 0) continue;
     }
-    members.push({ id: node.id, label: node.type, r });
+    members.push(member);
   }
-  let candidates = members.filter((m) => m.r.sr === line);
+  const byStart = (a: Member, b: Member): number =>
+    cmpPos(a.r.sr, a.r.sc, b.r.sr, b.r.sc) || cmp(a.id, b.id);
+  const skipped: Member[] = [];
+  const kept = (m: Member): boolean => {
+    if (heldBy(m, line, column) === undefined) return true;
+    skipped.push(m);
+    return false;
+  };
+  let candidates = members.filter((m) => m.r.sr === line && (column === undefined || kept(m)));
   if (candidates.length === 0) {
     candidates = members.filter(
-      (m) => MULTILINE_LABELS.has(m.label) && m.r.sr < line && line <= m.r.er,
+      (m) => MULTILINE_LABELS.has(m.label) && m.r.sr < line && line <= m.r.er && kept(m),
     );
   }
-  const ordered = candidates.toSorted(
-    (a, b) => cmpPos(a.r.sr, a.r.sc, b.r.sr, b.r.sc) || cmp(a.id, b.id),
-  );
+  const ordered = candidates.toSorted(byStart);
   const first = ordered[0];
-  if (first === undefined) return { kind: 'invalid', message: noStatementAt(file, line, column) };
+  if (first === undefined) {
+    const holder = [...skipped, ...holders].toSorted(byStart)[0];
+    const closure = holder === undefined ? undefined : heldBy(holder, line, column);
+    if (closure !== undefined) return { kind: 'no-tier', scope, closure };
+    return { kind: 'invalid', message: noStatementAt(file, line, column) };
+  }
   if (ordered.length === 1) return { kind: 'node', id: first.id, scope };
   return { kind: 'several', ids: ordered.map((m) => m.id), scope };
+}
+
+/** A tier node of a METHOD with its range and its parsed closures (A4). */
+interface Member {
+  readonly id: string;
+  readonly label: string;
+  readonly r: Rng;
+  readonly closures: readonly { readonly text: string; readonly r: Rng }[];
+}
+
+/** A4: the entries of a node's data.closures that parse by A1 (anything else is ignored). */
+function closuresOf(value: unknown): Member['closures'] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((text: unknown) => {
+    const r = parseRange(text);
+    return typeof text === 'string' && r !== null ? [{ text, r }] : [];
+  });
+}
+
+/**
+ * A4: the range string of the member's first closure holding the line (by rows, `startRow <= line <=
+ * endRow`) or, with a column, the position (line, column - 1) (at or after the start, before the end).
+ */
+function heldBy(m: Member, line: number, column: number | undefined): string | undefined {
+  const col = (column ?? 1) - 1;
+  return m.closures.find((c) =>
+    column === undefined
+      ? c.r.sr <= line && line <= c.r.er
+      : cmpPos(c.r.sr, c.r.sc, line, col) <= 0 && cmpPos(line, col, c.r.er, c.r.ec) < 0,
+  )?.text;
 }
 
 interface ReachRow extends PathNode {
@@ -1542,9 +1603,9 @@ export function pathBetweenDescription(): string {
     'The shortest paths between two nodes over the layers you choose, made only of edges the graph holds. from and to are a node id (a declaration from find_symbol or file_outline, a call, an import, a parameter, a statement) or an exact SYMBOL fqn.',
     'layers (default calls): calls (a body to its call sites IN_SCOPE, CALLS to the SYMBOL, DEFINES back to the declaration), imports (a declaration DECLARES an IMPORT, IMPORTS to the SYMBOL, DEFINES back, and DECLARES up to the enclosing declaration or down to a nested one), inherits (INHERITS_FROM to the SYMBOL, DEFINES back to the base), cfg (CFG), cdg (CDG) and dfg (REACHING_DEF). With calls and a statement layer, a statement reaches its calls (HAS_CALL) and a method its parameters (HAS_PARAM), so a path enters a callee through a calls step: crossing call. A dfg step from a module-level binding into a method is crossing module-data-flow. ALIAS_OF is followed as a re-export, though the graph does not write ALIAS_OF yet (the resolver follows re-exports itself).',
     'direction backward walks every step the other way (who reaches to). max_depth counts edges (default 40, at most 200); paths asks for up to 10 shortest paths, in a fixed order.',
-    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement layers, the depth limit (a node at max_depth with a step to a node not visited) and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
-    'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is statement-level in Python functions with a statement tier and sparse elsewhere (TypeScript, nested functions, module and class bodies), and TypeScript has no statement layers yet (no cfg or cdg).',
+    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement tier, the depth limit (a node at max_depth with a step to a node not visited) and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
+    'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is statement-level in Python functions with a statement tier and sparse elsewhere (TypeScript, nested functions, module and class bodies), and cfg and cdg exist in Python and TypeScript functions with a statement tier (not in nested or inline functions).',
     "Without to, the reach mode answers impact: every node the walk reaches from from, by default backward over calls and imports. It follows dependencies only: backward is what depends on from (callers, importers, the module or method that declares or contains it, subclasses, the statements a definition reaches or a condition controls), forward is what from depends on; it never walks from a member to its siblings. cfg is refused there (execution order is not dependence; use cdg and dfg), and works with to. Each row is a node with its distance, via (the first step it came by) and certain (false when only an ambiguous call reaches it). complete is true only when the frontier is empty and the graph is ready with no stale code on the way: the verdict is then 'every node these layers reach within max_depth', else 'a lower bound: the frontier counts what the search could not follow' or 'a lower bound: the graph is not ready or holds stale code, so it may lack edges'. Backward, the frontier also counts calls and import sites the resolver has not linked that could depend on what was reached (unattributed-call, unattributed-import); A6, method-call resolution, will shrink unattributed-call. Rows are paged: limit (default 50, at most 200) and cursor. paths applies only with to, limit and cursor only without it (else invalid-arguments).",
-    'Flow questions at a line: instead of from, pass at { file, line, column? } (without to) and the reach mode starts from the statement that line starts. With max_depth 1: what reaches this use is layers [dfg] direction forward; what this definition reaches is [dfg] backward; what controls this statement is [cdg] forward; what this statement controls is [cdg] backward (reach follows dependencies, so forward is what the statement depends on). Each dfg step names its variables. The answer adds located (file, line, column, scope: the function, class or module holding the line, freshness of the file on disk, candidates). Several statements on the line: no search, located.candidates lists them; ask again with from or a column. A line in code with no statement tier (a nested function, a module or class body, TypeScript): no search, complete false and frontier no-statement-tier, never an empty complete answer. A line where no statement starts (blank, comment, decorator, inside a block) is invalid-arguments. A def or decorator line belongs to the code around the definition. A file changed on disk since it was indexed makes the answer partial and never complete. Under dfg, cfg or cdg, any code with no statement tier the walk touches is counted as no-statement-tier.',
+    'Flow questions at a line: instead of from, pass at { file, line, column? } (without to) and the reach mode starts from the statement that line starts. With max_depth 1: what reaches this use is layers [dfg] direction forward; what this definition reaches is [dfg] backward; what controls this statement is [cdg] forward; what this statement controls is [cdg] backward (reach follows dependencies, so forward is what the statement depends on). Each dfg step names its variables. The answer adds located (file, line, column, scope: the function, class or module holding the line, freshness of the file on disk, candidates). Several statements on the line: no search, located.candidates lists them; ask again with from or a column. A line in code with no statement tier (a nested function, a line inside a function written inline in a statement, a module or class body): no search, complete false and frontier no-statement-tier, never an empty complete answer. A line where no statement starts (blank, comment, decorator, inside a block) is invalid-arguments. A def or decorator line belongs to the code around the definition. A file changed on disk since it was indexed makes the answer partial and never complete. Under dfg, cfg or cdg, any code with no statement tier the walk touches is counted as no-statement-tier.',
   ].join(' ');
 }

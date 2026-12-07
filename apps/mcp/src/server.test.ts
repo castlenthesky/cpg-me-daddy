@@ -1695,7 +1695,9 @@ describe('path_between over MCP (sprint 90k)', () => {
       "'no path among the edges the graph holds'",
       "'no path in these layers'",
       'never unreachable',
-      'TypeScript has no statement layers yet',
+      // L6.2b (decision 326e): TypeScript has statement layers.
+      'cfg and cdg exist in Python and TypeScript functions with a statement tier',
+      'a line inside a function written inline in a statement',
       'direction backward',
       'at most 200',
       'up to 10 shortest paths',
@@ -1703,6 +1705,8 @@ describe('path_between over MCP (sprint 90k)', () => {
     ]) {
       expect(d).toContain(phrase);
     }
+    expect(d).not.toContain('no statement layers');
+    expect(d).not.toContain('a module or class body, TypeScript)');
   });
 });
 

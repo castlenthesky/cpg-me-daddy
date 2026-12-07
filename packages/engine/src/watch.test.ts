@@ -2407,12 +2407,18 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     const F = 'file:src/n.ts:METHOD:f';
     const X = 'file:src/n.ts:PARAM:f.x';
     const FS = '`src/n.ts`/f().';
+    // L6.2b (decision 326d): f's statement tier, TypeScript's from CPG layers phase 5: its
+    // METHOD_RETURN (the METHOD's range) and `return x;`, after the declarations (Pass B writes it).
+    const MR = 'file:src/n.ts:METHOD_RETURN:f';
+    const RET = 'file:src/n.ts:RETURN:f:0';
     // C-WATCH INV-26: the session's revision on the op and on every node the file owns
     expect(op.revision_id).toBe(sha256(source));
     expect(op.nodes.map((r) => [r.label, r.key])).toEqual([
       ['MODULE', mod('src/n.ts')],
       ['METHOD', F],
       ['PARAM', X],
+      ['METHOD_RETURN', MR],
+      ['RETURN', RET],
       ['SYMBOL', sym('src/n.ts')],
       ['SYMBOL', FS],
       ['FILE', 'src/n.ts'],
@@ -2422,6 +2428,8 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
         .filter((r) => r.label !== 'SYMBOL' && r.label !== 'FILE')
         .map((r) => [r.properties['file'], r.properties['revision_id']]),
     ).toEqual([
+      ['src/n.ts', sha256(source)],
+      ['src/n.ts', sha256(source)],
       ['src/n.ts', sha256(source)],
       ['src/n.ts', sha256(source)],
       ['src/n.ts', sha256(source)],
@@ -2437,6 +2445,8 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
         signature: 'f(x: number)',
       },
       { ordinal: 0, type_text: 'number' },
+      { range: '1:0-1:42' },
+      { range: '1:31-1:40' },
       { fqn: sym('src/n.ts'), kind: 'module', language: 'typescript' },
       { fqn: FS, kind: 'function', language: 'typescript' },
       {},
@@ -2448,6 +2458,10 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
         `DEFINES ${F} -> ${FS}`,
         `HAS_PARAM ${F} -> ${X}`,
         `SOURCE_FILE ${mod('src/n.ts')} -> src/n.ts`,
+        `CONTAINS ${F} -> ${MR}`,
+        `CONTAINS ${F} -> ${RET}`,
+        `CFG ${F} -> ${RET}`,
+        `CFG ${RET} -> ${MR}`,
       ].toSorted(),
     );
     // C-EXTRACT Q8: SOURCE_FILE attached after the file's own edges
@@ -2552,7 +2566,8 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
       codeDelta(
         opOf(run.memory, 'delete-file a.ts'),
         2,
-        [mod('a.ts'), F, X],
+        // L6.2b: and f's statement tier (its METHOD_RETURN and `return x;`).
+        [mod('a.ts'), F, X, 'file:a.ts:METHOD_RETURN:f', 'file:a.ts:RETURN:f:0'],
         [sym('a.ts'), FS].toSorted(byText),
       ),
     ]);
