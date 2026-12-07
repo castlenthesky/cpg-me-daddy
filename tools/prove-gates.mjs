@@ -555,6 +555,67 @@ const CASES = [
       }
     },
   },
+  // K1 (BMO-179, C-EXTRACT I15): JavaScript files are adapter files too, since J1 (BMO-170 part 1). The
+  // plant is sprint 84's in JavaScript: one.js's MODULE and MEMBER `x` (a `let` is a MEMBER, J1) and
+  // a.mjs's, b.cjs's and c.jsx's MODULEs, 5 nodes over 1 LOC. A gate that counts no JavaScript says it
+  // has no adapter files instead, and one that misses .jsx says 4.000. First a control (controller
+  // decision 344c): a healthy .js and .jsx (MODULE, IMPORT, METHOD, PARAM and CALLs over a few lines
+  // each) that the gate must pass, warning about neither, so a gate that flags every JavaScript file
+  // fails this case.
+  {
+    name: 'check:sparsity rejects a JavaScript corpus denser than 1.5 structural nodes/LOC',
+    expectOutput: /structural density 5\.000 n\/LOC is over the bar 1\.5/,
+    run() {
+      const healthy = mkdtempSync(`${tmpdir()}/cpg-sparsity-js-ok-`);
+      const dir = mkdtempSync(`${tmpdir()}/cpg-sparsity-js-`);
+      try {
+        const { CPG_GRAMMAR_DIR: _ambient, ...env } = PLAIN_ENV;
+        mkdirSync(`${healthy}/.git`);
+        writeFileSync(
+          `${healthy}/lib.js`,
+          [
+            "import { readFileSync } from 'node:fs';",
+            '',
+            '// Reads a text file, trimmed.',
+            'export function load(path) {',
+            "  const text = readFileSync(path, 'utf8');",
+            '  return text.trim();',
+            '}',
+            '',
+          ].join('\n'),
+        );
+        writeFileSync(
+          `${healthy}/view.jsx`,
+          [
+            "import { load } from './lib.js';",
+            '',
+            'export function Page(props) {',
+            '  return <main>{load(props.file)}</main>;',
+            '}',
+            '',
+          ].join('\n'),
+        );
+        const ok = sh(ROOT, 'bun', ['run', '--silent', 'check:sparsity', healthy], { env });
+        if (
+          ok.status !== 0 ||
+          /check-sparsity:/.test(ok.stderr) ||
+          !/ over 2 files /.test(ok.stdout)
+        )
+          throw new Error(
+            `control: check:sparsity did not pass a healthy JavaScript corpus (exit ${String(ok.status)}): ${tail(outputOf(ok))}`,
+          );
+        mkdirSync(`${dir}/.git`);
+        writeFileSync(`${dir}/one.js`, 'let x = 1');
+        for (const name of ['a.mjs', 'b.cjs', 'c.jsx']) writeFileSync(`${dir}/${name}`, '');
+        const r = sh(ROOT, 'bun', ['run', '--silent', 'check:sparsity', dir], { env });
+        const problem = verdict(r, this);
+        if (problem) throw new Error(problem);
+      } finally {
+        rmSync(healthy, { recursive: true, force: true });
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
   {
     name: 'check:sparsity rejects the ladder when the code tier never ran (native addon hidden)',
     expectOutput: /01-empty-module\/ws\/main\.py: no code-tier nodes/,
