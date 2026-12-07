@@ -2068,6 +2068,8 @@ describe("index writes ts-path's builtin and this-method answers (decision 334)"
       '    helper();',
       '    console.log(Math.max(1, 2));',
       '  }',
+      // Round two (review B10): `G()` and `new G()` in a method body alike.
+      "  fail(): void { Error('a'); throw new Error('b'); }",
       '}',
       '',
     ].join('\n'),
@@ -2084,6 +2086,8 @@ describe("index writes ts-path's builtin and this-method answers (decision 334)"
     ]);
     expect(await carrierLines(memory)).toEqual([
       'file:main.ts:CALL:$root:0 "external" "builtin"',
+      'file:main.ts:CALL:Store.fail:0 "external" "builtin"',
+      'file:main.ts:CALL:Store.fail:1 "external" "builtin"',
       'file:main.ts:CALL:Store.load:0 "external" "builtin"',
       'file:main.ts:CALL:Store.read:2 "unresolved" "receiver-unknown"',
       'file:main.ts:CALL:Store.read:3 "unresolved" "receiver-unknown"',

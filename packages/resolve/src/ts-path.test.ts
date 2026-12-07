@@ -2486,16 +2486,23 @@ describe('TsPathResolver: REFERENCE rule 8, a base names a type (decision 233 (c
 
 describe('TsPathResolver: REFERENCE rule 6, a call of an ECMAScript global (BMO-168)', () => {
   it('a 19.2 function or a 19.3 constructor nothing binds is external builtin, no target, 0.6', async () => {
-    const names = ['Set', 'Map', 'String', 'Error', 'parseInt', 'encodeURIComponent', 'eval'];
-    const more = ['Float16Array', 'Iterator', 'AggregateError', 'WeakRef', 'BigInt64Array'];
-    const files: Files = { [MAIN]: {} };
-    const all = [...names, ...more];
-    expect(await refAnswers(files, all)).toEqual(all.map(() => BUILTIN));
+    // Round two (review A12): every name of ECMA-262 ES2025 19.2 and 19.3, from the spec.
+    const all = `eval isFinite isNaN parseFloat parseInt decodeURI decodeURIComponent encodeURI
+      encodeURIComponent AggregateError Array ArrayBuffer BigInt BigInt64Array BigUint64Array Boolean
+      DataView Date Error EvalError FinalizationRegistry Float16Array Float32Array Float64Array
+      Function Int8Array Int16Array Int32Array Iterator Map Number Object Promise Proxy RangeError
+      ReferenceError RegExp Set SharedArrayBuffer String Symbol SyntaxError TypeError Uint8Array
+      Uint8ClampedArray Uint16Array Uint32Array URIError WeakMap WeakRef WeakSet`.split(/\s+/);
+    expect(all).toHaveLength(54);
+    expect(await refAnswers({ [MAIN]: {} }, all)).toEqual(all.map(() => BUILTIN));
   });
 
   it('19.1 values, 19.4 namespaces, Intl and every host global are no-definition as a bare call', async () => {
     const names = ['JSON', 'Math', 'Reflect', 'Atomics', 'Intl', 'globalThis', 'NaN', 'undefined'];
     const hosts = ['console', 'setTimeout', 'require', 'structuredClone', 'fetch', 'Buffer'];
+    // Round two (reviews A1, B9): not ES2025 (ES2026 or a proposal), or a host's constructor.
+    hosts.push('SuppressedError', 'DisposableStack', 'AsyncDisposableStack', 'Temporal');
+    hosts.push('URL', 'TextEncoder', 'AbortController', 'WebSocket');
     const files: Files = { [MAIN]: {} };
     const all = [...names, ...hosts];
     expect(await refAnswers(files, all)).toEqual(all.map(() => NO_DEF));
@@ -2591,6 +2598,12 @@ describe('TsPathResolver: REFERENCE rule 7, a static member of an ECMAScript glo
       'process.exit',
       'globalThis.fetch',
       'parseInt.call',
+      // Round two (reviews A2, A3, B9): not ES2025 members, and an unlisted Intl member.
+      'Array.fromAsync',
+      'Error.isError',
+      'Math.sumPrecise',
+      'Uint8Array.fromBase64',
+      'Intl.foo',
     ];
     expect(await refAnswers({ [MAIN]: {} }, dotted)).toEqual(dotted.map(() => RECV));
   });
@@ -2615,6 +2628,49 @@ describe('TsPathResolver: REFERENCE rule 7, a static member of an ECMAScript glo
     expect(await refAnswers({ [MAIN]: {} }, ['Intl.Collator'], { kind: 'base' })).toEqual([
       BUILTIN,
     ]);
+  });
+
+  // Round two (reviews A13, B7): a two-part base names a class, so only an Intl constructor answers.
+  it('a two-part base that is a static function or an unlisted member is receiver-unknown', async () => {
+    const bases = ['Promise.resolve', 'Object.keys', 'JSON.parse', 'Intl.getCanonicalLocales'];
+    bases.push('Intl.foo', 'Math.max');
+    expect(await refAnswers({ [MAIN]: {} }, bases, { kind: 'base' })).toEqual(
+      bases.map(() => RECV),
+    );
+  });
+
+  // Round two (review A11): a shadowed Intl is not the global.
+  it('a base `Intl.Collator` with Intl defined or imported is receiver-unknown', async () => {
+    const defined: Files = { [MAIN]: { defs: 'Intl' } };
+    const imported: Files = {
+      [MAIN]: { imports: [imp('./a', 'Intl')] },
+      [A_TS]: { defs: 'Intl', exports: 'Intl' },
+    };
+    const kind = 'base';
+    expect(await refAnswers(defined, ['Intl.Collator'], { kind })).toEqual([RECV]);
+    expect(await refAnswers(imported, ['Intl.Collator'], { kind })).toEqual([RECV]);
+  });
+
+  // Round two (review B8): a re-export binds no local name, so rule 7 still answers.
+  it('a re-export of the receiver name binds nothing in the file: JSON.parse stays builtin', async () => {
+    const files: Files = {
+      [MAIN]: { imports: [rex('./a', 'JSON')] },
+      [A_TS]: { defs: 'JSON', exports: 'JSON' },
+    };
+    expect(await refAnswers(files, ['JSON.parse'])).toEqual([BUILTIN]);
+  });
+
+  // Round two (review A10): a base the file imports or a local may bind is not the global.
+  it('a base `Error` imported from the workspace follows the import; boundLocally is no-definition', async () => {
+    const files: Files = {
+      [MAIN]: { imports: [imp('./a', 'Error')] },
+      [A_TS]: { types: 'Error', exports: 'Error' },
+    };
+    expect(await refAnswers(files, ['Error'], { kind: 'base' })).toEqual([
+      via(A_TS, 'Error', true),
+    ]);
+    const marks = { boundLocally: true } as const;
+    expect(await refAnswers({ [MAIN]: {} }, ['Error'], { kind: 'base', marks })).toEqual([NO_DEF]);
   });
 });
 

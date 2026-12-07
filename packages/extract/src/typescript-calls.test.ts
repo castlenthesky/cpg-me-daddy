@@ -1419,6 +1419,73 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
     ]);
   });
 
+  // Round two (reviews A5-A7, A9, B1, B2, B6): what N must be, and the static-ness through an arrow.
+  it('a # field or getter, a bodiless private, a static member from an instance body, a static block or field: none', async () => {
+    const file = await extract(
+      [
+        'export class N {',
+        '  #m(): void {}',
+        '  m(): void {}',
+        '  #f = (): number => 1;',
+        '  get #g(): number { return 1; }',
+        '  private x(): void;',
+        '  private i(): void {}',
+        '  private static s(): void {}',
+        '  static #q(): void {}',
+        '  static { this.s(); }',
+        '  static y = this.s();',
+        '  run(): void {',
+        '    this.m();',
+        '    this.#m();',
+        '    this.#f();',
+        '    this.#g();',
+        '    this.x();',
+        '    this.#q();',
+        '  }',
+        '  static t(): void {',
+        '    [1].forEach(() => this.s());',
+        '    [1].forEach(() => this.i());',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      'CALL:$root:0 this.s -',
+      'CALL:$root:1 this.s -',
+      'CALL:N.run:0 this.m -',
+      `CALL:N.run:1 this.#m ${M('N', '#m')}`,
+      'CALL:N.run:2 this.#f -',
+      'CALL:N.run:3 this.#g -',
+      'CALL:N.run:4 this.x -',
+      'CALL:N.run:5 this.#q -',
+      `CALL:N.t:1 this.s ${M('N', 's')}`,
+      'CALL:N.t:3 this.i -',
+    ]);
+  });
+
+  // Round two (reviews A4, A8, B3, B4, B5): a function inside an arrow, a nested function or class.
+  it('a function expression outside an arrow, a nested function, generator or class: none', async () => {
+    const file = await extract(
+      [
+        'export class R {',
+        '  private m(): void {}',
+        '  n(): void {',
+        '    this.m();',
+        '    [1].forEach(function () { [2].forEach(() => this.m()); });',
+        '    function inner(this: R): void { this.m(); }',
+        '    function* gen(this: R): Generator<number> { this.m(); }',
+        '    const K = class { y(): void { this.m(); } };',
+        '    class L { w(): void { this.m(); } }',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // A nested function's or class's body is not walked (decision 92), so it has no call site.
+    expect(thisCalls(file)).toEqual([`CALL:R.n:0 this.m ${M('R', 'm')}`, 'CALL:R.n:3 this.m -']);
+  });
+
   it('TSX alike; Python never gets one (no rebindsThis), even for a name `this`', async () => {
     const tsx = await extract(
       ['export class V {', '  private r(): void {}', '  q(): void { this.r(); }', '}', ''].join(
