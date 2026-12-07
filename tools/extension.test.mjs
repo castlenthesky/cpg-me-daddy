@@ -593,10 +593,12 @@ describe('cpg.rescan (decision 79)', () => {
   // takes it out of the graph.
   it('during a live watch it crawls now: what no event reported reaches the panel, and nothing is said', async () => {
     writeFileSync(join(root, 'cpg.config.yaml'), 'version: 1\nmax_file_size_bytes: 60\n');
-    // Sprint 84: TS now extracts, so the shared workspace's a.ts and sub/c.ts bring no warning; w.js
-    // (javascript: parseable, no extractor) brings the index's one. FLAGGED: the JS decision after
-    // sprint 86 changes this case.
+    // Sprint 84: TS now extracts, so the shared workspace's a.ts and sub/c.ts bring no warning. J1
+    // (BMO-170 part 1, decision 338): w.js is extracted now too. Round two (reviews A 9, B D6): an
+    // unreadable tsconfig.json keeps a warning in the index's report (ts-project.ts: `ts config:
+    // <reason>`), so the crawl is still seen saying nothing new; the crawl changes no configuration.
     writeFileSync(join(root, 'w.js'), 'w\n');
+    writeFileSync(join(root, 'tsconfig.json'), '{');
     const { seen, run, panel } = await opened();
     // Post-implementation: the first graph brings the index's own warning; the crawl adds none.
     const said = [...seen.warnings];
@@ -620,9 +622,7 @@ describe('cpg.rescan (decision 79)', () => {
       'code',
       ['file:b.py:MODULE:$root'],
     ]);
-    expect(said).toEqual([
-      'CPG: no extractor for javascript (C-PARSE Q2: parseable, not extractable): FILE tier only',
-    ]);
+    expect(said).toEqual(['CPG: ts config: tsconfig.json: not valid JSON']);
     expect([seen.warnings, seen.errors]).toEqual([said, []]);
   });
 

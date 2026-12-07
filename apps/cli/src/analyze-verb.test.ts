@@ -429,21 +429,21 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
 });
 
 describe('cpg analyze: what it reads and where it writes', () => {
-  // Sprint 84 (U6b.1a): a.ts is extracted now (a MODULE and the MEMBER `a`, nothing a rule finds), so
-  // b.mjs is the indexed file with no extractor whose warning goes to stderr (javascript, C-PARSE Q2).
-  // Flagged: the JS decision after sprint 86 changes this case.
+  // Sprint 84 (U6b.1a): a.ts is extracted now (a MODULE and the MEMBER `a`, nothing a rule finds).
+  // J1 (BMO-170 part 1, decision 338): b.mjs is extracted too, so no language lacks an extractor; the
+  // index warning that goes to stderr is an unreadable tsconfig.json's (sprint 87's ts config rule).
   it('no python: no finding, exit 0; the index warnings go to stderr, never stdout', async () => {
     const ws = await workspace({
       'a.ts': 'export const a = 1;\n',
       'b.mjs': 'export const b = 2;\n',
+      'tsconfig.json': '{',
     });
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout).toHaveLength(1);
     expect(r.stdout[0]).toMatch(countLine(0, 'import-cycle 0', 'hub 0', 'size 0'));
-    expect(r.stderr).toContain(
-      'cpg: warning: no extractor for javascript (C-PARSE Q2: parseable, not extractable): FILE tier only',
-    );
+    expect(r.stderr).toContain('cpg: warning: ts config: tsconfig.json: not valid JSON');
+    expect(r.stderr.filter((line) => line.includes('no extractor'))).toEqual([]);
     expect(r.stderr).toContain('cpg: analyze: 0 findings (0 error, 0 warning, 0 info)');
   });
 

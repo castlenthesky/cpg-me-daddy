@@ -12,6 +12,7 @@ import type {
   TypeDeclInfo,
 } from './contract';
 import { createExtractor, extractFile } from './extractor';
+import { javaScriptAdapter } from './javascript';
 import { pythonAdapter } from './python';
 import { tsxAdapter, typeScriptAdapter } from './typescript';
 import { EXTRACT_CONTRACT_VERSION } from './version';
@@ -77,22 +78,23 @@ const THREE = fake('module', [0, 0], [6, 0], STATEMENTS);
 
 describe('Extractor surface (decision 96)', () => {
   // Sprint 84 (U6b.1a, controller decision 201): python, typescript and tsx, each with its adapter's
-  // manifest; javascript is the grammar that parses and has no adapter (C-PARSE Q2), so it is the I25
-  // case now.
-  it('extracts python, typescript and tsx, under one contract version', () => {
+  // manifest. J1 (BMO-170 part 1, controller decision 338): javascript too, the fourth (C-PARSE Q2
+  // amended), so a grammar no registry holds (ruby) and a misspelt id are the I25 cases now.
+  it('extracts python, typescript, tsx and javascript, under one contract version', () => {
     const extractor = createExtractor();
-    expect(extractor.grammars).toEqual(['python', 'typescript', 'tsx']);
+    expect(extractor.grammars).toEqual(['python', 'typescript', 'tsx', 'javascript']);
     expect(extractor.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
     expect(extractor.coverage('python')).toBe(pythonAdapter.coverage());
     expect(extractor.coverage('typescript')).toBe(typeScriptAdapter.coverage());
     expect(extractor.coverage('tsx')).toBe(tsxAdapter.coverage());
+    expect(extractor.coverage('javascript')).toBe(javaScriptAdapter.coverage());
   });
 
   it('has no CoverageManifest for a grammar it cannot extract', () => {
-    expect(() => createExtractor().coverage('javascript')).toThrow(/javascript/);
+    expect(() => createExtractor().coverage('ruby')).toThrow(/ruby/);
   });
 
-  it.each(['javascript', 'ruby', '', 'toString', '__proto__', 'constructor'])(
+  it.each(['JavaScript', 'ruby', '', 'toString', '__proto__', 'constructor'])(
     'fails grammar-unsupported for %j, never an empty ok (I25)',
     (grammarId) => {
       const root = fake('program', [0, 0], [1, 0]);
@@ -104,10 +106,10 @@ describe('Extractor surface (decision 96)', () => {
   );
 
   it('checks the grammar before the path', () => {
-    const forged = Object.assign(request({ grammarId: 'javascript' }), { path: '/abs/main.js' });
+    const forged = Object.assign(request({ grammarId: 'ruby' }), { path: '/abs/main.rb' });
     expect(errorOf(createExtractor().extract(forged))).toEqual({
       code: 'grammar-unsupported',
-      path: '/abs/main.js',
+      path: '/abs/main.rb',
     });
   });
 });
@@ -253,6 +255,19 @@ describe('extract never throws (I4)', () => {
     if (outcome.kind !== 'failed') throw new Error(`expected failed, got ${outcome.kind}`);
     expect(outcome.error.code).toBe('internal');
     expect(outcome.error.message).toMatch(/^C-EXTRACT I19: /);
+  });
+
+  it('turns a throw in forFile into internal (decision 338)', () => {
+    const adapter: LanguageAdapter = {
+      ...pythonAdapter,
+      forFile: () => {
+        throw new Error('boom in forFile');
+      },
+    };
+    expect(extractFile(request({ root: THREE }), adapter)).toEqual({
+      kind: 'failed',
+      error: { code: 'internal', message: 'boom in forFile', path: 'main.py' },
+    });
   });
 
   // U6a.2-3 rework of r2's SEAT case: Pass A is real, and one name declared three times is three
@@ -568,6 +583,65 @@ const tsxDamagedRoot = (): SyntaxNode => ({
   ),
   startIndex: 0,
   endIndex: 26,
+});
+
+// Controller decision 338 (sprint J1, BMO-170 part 1): LanguageAdapter.forFile, as contract.ts's doc
+// states it: asked once per extract with the request's root, after the request checks and before
+// Pass A; its answer stands in for the adapter for Pass A and moduleExports (Pass B: the JavaScript
+// tests, whose require() IMPORTs exist only through it).
+describe('LanguageAdapter.forFile (decision 338)', () => {
+  const TABLE = { entries: [{ name: 'Greeter', local: 'Greeter' }], complete: false };
+  /** An adapter whose forFile records each root it is given and answers a declaring adapter. */
+  const recording = () => {
+    const roots: SyntaxNode[] = [];
+    const answer: LanguageAdapter = {
+      ...pythonAdapter,
+      classify: () => DECLARATION,
+      moduleExports: () => TABLE,
+    };
+    const adapter: LanguageAdapter = {
+      ...pythonAdapter,
+      forFile: (root) => {
+        roots.push(root);
+        return answer;
+      },
+    };
+    return { roots, adapter };
+  };
+
+  it("is asked once, with the request's root; its answer's classify and moduleExports are the file's", () => {
+    const { roots, adapter } = recording();
+    const file = okFile(extractFile(request({ root: THREE }), adapter));
+    expect(roots).toHaveLength(1);
+    expect(roots[0]).toBe(THREE);
+    expect(file.nodes.map((n) => n.id)).toEqual([
+      MOD,
+      'file:main.py:TYPE_DECL:Greeter',
+      'file:main.py:TYPE_DECL:Greeter:1',
+      'file:main.py:TYPE_DECL:Greeter:2',
+    ]);
+    expect(file.exports).toEqual(TABLE);
+  });
+
+  it.each([
+    ['path-not-relative', { path: '/abs.py' }],
+    ['tier-disabled', { tiers: { expression: true } }],
+    ['budget-invalid', { budget: { maxNodes: 0 } }],
+    ['root-type-mismatch', { root: fake('program', [0, 0], [0, 0]) }],
+  ] as const)('is not asked when the request fails %s', (code, over) => {
+    const { roots, adapter } = recording();
+    const forged = Object.assign(request({ root: THREE }), over);
+    expect(errorOf(extractFile(forged, adapter))).toMatchObject({ code });
+    expect(roots).toEqual([]);
+  });
+
+  it("is Python's, TypeScript's and TSX's to leave out: each reads its files itself", () => {
+    expect([pythonAdapter, typeScriptAdapter, tsxAdapter].map((a) => 'forFile' in a)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+  });
 });
 
 describe('ExtractedFile.syntaxError (L5f, decisions 327 and 328b)', () => {
