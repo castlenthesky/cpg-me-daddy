@@ -30,6 +30,30 @@ export class NativeParserLoadError extends Error {
 }
 
 /**
+ * REAL (BMO-176; controller decision 340, C2 Q2): every parse's budget, in milliseconds on the
+ * parsing thread. A constant, not a config key. Measured on the addon (best of 3): the slowest file of
+ * the cpg repo 10.5 ms, of yggdrasil 6.4 ms; a 2 MiB file (the walk's cap) 175 ms clean and 308 ms
+ * badly damaged. So no honest file comes near it, and a livelocked parse (tree-sitter#5997: 95 s on
+ * one TSX line) costs a save at most this, under watch's 2 s (C-WATCH budget_boundary T2_T3).
+ */
+export const PARSE_BUDGET_MS = 1000;
+
+/**
+ * REAL (BMO-176): a parse still running `budgetMs` after it began, cancelled. The tree-sitter parser
+ * was reset, so the next parse starts fresh. The message is `the <language> parse passed its
+ * <budgetMs> ms budget`: no elapsed time and no offset, the same on every machine.
+ */
+export class NativeParseTimeoutError extends Error {
+  constructor(
+    readonly language: LanguageId,
+    readonly budgetMs: number,
+  ) {
+    super(`the ${language} parse passed its ${String(budgetMs)} ms budget`);
+    this.name = 'NativeParseTimeoutError';
+  }
+}
+
+/**
  * A compiled-in grammar's build-time facts, as the addon reports them from tree-sitter's `Language`
  * (lib.rs `grammar`). @cpg/parse's registry holds the facts it expects (LanguageRegistration.compiled).
  */
@@ -73,8 +97,14 @@ export interface NativeParser {
   /**
    * undefined when the addon has no grammar for `language`. A syntax error is still a tree. Each of
    * its nodes answers `toString()` with the addon's `sexp(language, source, row)`.
+   *
+   * BMO-176: the addon is asked `parse(language, source, budgetMs)`, `budgetMs` defaulting to
+   * PARSE_BUDGET_MS. When it answers 0 rows (a tree always has its root, so 0 means it cancelled the
+   * parse at the budget and reset its parser), this throws NativeParseTimeoutError(language,
+   * budgetMs), asks the addon nothing more (no fill) and lends no table: the shared table stays free
+   * for the next parse.
    */
-  parse(language: LanguageId, source: string): NativeTree | undefined;
+  parse(language: LanguageId, source: string, budgetMs?: number): NativeTree | undefined;
 }
 
 export interface NativeParserOptions {
@@ -93,7 +123,12 @@ interface NativeAddon {
   fields(languageId: string): string[];
   grammar(languageId: string): number[];
   abiRange(): number[];
-  parse(languageId: string, source: string): number;
+  /**
+   * lib.rs `parse`: the row count of the tree it now holds, or 0 when the parse was still running
+   * `budgetMs` after it began: then tree-sitter's progress callback cancelled it, the parser was
+   * reset, and no tree is held.
+   */
+  parse(languageId: string, source: string, budgetMs: number): number;
   fill(table: Uint32Array): number[];
   sexp(languageId: string, source: string, row: number): string;
 }
@@ -197,10 +232,15 @@ export function loadNativeParser({
         addon.grammar(language);
       return { abiVersion, nodeKindCount, fieldCount, parseStateCount };
     },
-    parse(language: LanguageId, source: string): NativeTree | undefined {
+    parse(
+      language: LanguageId,
+      source: string,
+      _budgetMs: number = PARSE_BUDGET_MS,
+    ): NativeTree | undefined {
       if (!supported.has(language)) return undefined;
       const grammar = grammarFor(language);
-      const rows = addon.parse(language, source);
+      // SEAT (BMO-176): the budget is not yet handed to the addon, and 0 rows is not yet a timeout.
+      const rows = addon.parse(language, source, Number.POSITIVE_INFINITY);
       const need = rows * STRIDE;
       const usesPool = poolFree;
       let table: Uint32Array;

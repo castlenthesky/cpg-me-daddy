@@ -58,6 +58,12 @@ export interface ParseServiceOptions {
    * stand-in to fail the load, or to change the ABI range or a grammar's facts.
    */
   readonly loadParser?: (dir: string) => NativeParser;
+  /**
+   * BMO-176: each parse's budget in milliseconds, handed to every `parser.parse` as its third
+   * argument. Default PARSE_BUDGET_MS (1000). For tests: production never sets it (C2 Q2: a
+   * constant, not a config key).
+   */
+  readonly parseBudgetMs?: number;
 }
 
 interface StartedRuntime {
@@ -138,8 +144,10 @@ function diagnose(root: NativeSyntaxNode): ParseDiagnostics {
  * `parse({ key, text, language })`: `disposed` after dispose; the language is `language`, else the
  * key's extension (registry.languageForPath); none, or one the registry lacks, is
  * `unsupported-language` (I6); a grammar that fails to load is its error with the key added. Then
- * `parser.parse(id, text)`: undefined, or a throw, is `no-tree` naming the language. A tree is a live
- * handle (I24): `root` the tree's root (HandleReleasedError after release), rootType and hasError the
+ * `parser.parse(id, text, parseBudgetMs)`: a NativeParseTimeoutError is `timeout` (BMO-176), its
+ * message the error's (`the <language> parse passed its <budgetMs> ms budget`), its key and language
+ * the request's, and no handle is made; undefined, or any other throw, is `no-tree` naming the
+ * language. A tree is a live handle (I24): `root` the tree's root (HandleReleasedError after release), rootType and hasError the
  * root's, rootTypeMismatch when rootType differs from the registration's rootNodeType, `diagnostics()`
  * counting ERROR and MISSING nodes and the share of characters inside ERROR nodes (HandleReleasedError
  * after release), and an idempotent `release()` that releases the tree. No file is opened while parsing
