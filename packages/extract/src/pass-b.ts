@@ -271,6 +271,8 @@ const position = (node: SyntaxNode) => ({
  * - a decorator CALL's walk continues into its arguments only (python.ts); any other CALL's into its
  *   `walkInto` when set (controller decision 224: TypeScript's `await` CALL), else into all its
  *   named children.
+ * - a `descend: 'into'` verdict (decision 345) emits nothing: its `walkInto` is visited in the same
+ *   region, in order, in place of the node's named children.
  *
  * Each CALL (adapter.classifyExpression's CallInfo): a NodeElement, tier `structural`, range the
  * classified node's (the `call`, the whole `decorator` including `@`, the whole `await_expression`
@@ -769,6 +771,10 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       return;
     }
     if (verdict?.descend === 'stop') return;
+    if (verdict?.descend === 'into') {
+      for (const child of verdict.walkInto) visit(child, region);
+      return;
+    }
     const inside =
       verdict?.descend === 'transparent' && adapter.rebindsThis?.(node) === true
         ? withoutThisClass(region)
