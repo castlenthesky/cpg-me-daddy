@@ -5,6 +5,9 @@
 # files declare `export function View()`, whatever the grammar made of its JSX body: the
 # typescript grammar recovers misrouted.ts with MISSING tokens and no ERROR node, so neither file has an
 # UNKNOWN. An exported declaration's range spans its export_statement (decision 106).
+# L5f (decision 328c): misrouted.ts stays damaged. Its FILE's syntax_error is `2:17 missing-token`
+# (the regex `/div>;` misses its closing `/`, an anonymous MISSING); a value with a space has no fact
+# form here, so packages/extract/src/ladder.test.ts pins it.
 
 [parse]
 PARSE misrouted.ts language=typescript root=program hasError=true

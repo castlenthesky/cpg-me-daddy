@@ -274,12 +274,15 @@ export interface ImportsArgs {
  * The rows are paged by pageOf: tool `imports`; args `{ path: <the workspace path> }`; limit `limit` or
  * IMPORTS_DEFAULT_LIMIT; and the cursor.
  *
- * The result is `{ path, freshness, file, total, offset, rows }`: file `{ language, status, version,
- * loc, error_reason, stale_reason }` from the FileEntry, or null when the graph holds no FILE there.
+ * The result is `{ path, freshness, file, total, offset, rows }`: file `{ language, status,
+ * syntax_error, version, loc, error_reason, stale_reason }` from the FileEntry, or null when the graph
+ * holds no FILE there. syntax_error (L5f, owner decision 328: damage is never silent; controller
+ * decision 328d, R11): the FILE's data.syntax_error when a string, else null.
  *
  * Partial (C-MCP I-30):
  * - stale_nodes: every page row's id when freshness is not `fresh` or the FileEntry is present and
- *   fileNotReady(its status, its language) (I-26's rule, its own file); otherwise the page rows whose
+ *   fileNotReady(its status, its language, its syntax_error !== null) (I-26's rule, its own file;
+ *   L5f, decision 328b); otherwise the page rows whose
  *   stale or damaged is true. A FILE that is not ready makes the answer partial even with no row.
  * - The envelope gets notReadyFiles = index.notReadyFiles (I-27): an answer the resolve pass gave may
  *   be unresolved because its target's code FILE is not ready.
@@ -325,7 +328,8 @@ export async function imports(source: GraphSource, args: ImportsArgs): Promise<E
     edges: r.edges.map(edgeView),
   }));
   const entry = index.files.get(file);
-  const notReady = entry !== undefined && fileNotReady(entry.status, entry.language);
+  const notReady =
+    entry !== undefined && fileNotReady(entry.status, entry.language, entry.syntax_error !== null);
   const freshness = freshnessOf(await readDisk(status.root, file), entry);
   const page = pageOf(rows, {
     tool: 'imports',
@@ -348,6 +352,7 @@ export async function imports(source: GraphSource, args: ImportsArgs): Promise<E
           : {
               language: entry.language,
               status: entry.status,
+              syntax_error: entry.syntax_error,
               version: entry.version,
               loc: entry.loc,
               error_reason: entry.error_reason,

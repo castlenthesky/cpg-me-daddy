@@ -36,7 +36,12 @@ export interface Declaration {
   readonly stale: boolean;
 }
 
-/** One FILE node (part 1b.2). Keys as tools print them. */
+/**
+ * One FILE node (part 1b.2). Keys as tools print them. L5f (decision 328b): it gains `syntax_error:
+ * string | null`, data.syntax_error when a string, else null: 04-schema FILE.syntax_error, the first
+ * damage in the file's parse tree, `<line>:<column> <kind>`. A FILE holding one is not ready
+ * (fileNotReady's `damaged`), whatever its status.
+ */
 export interface FileEntry {
   /** The FILE node's id (sprint 90g: list_files rows carry it). */
   readonly id: string;
@@ -62,6 +67,8 @@ export interface FileEntry {
   readonly loc: number | null;
   /** data.revision_id when a string, else null. */
   readonly revision_id: string | null;
+  /** data.syntax_error when a string, else null (L5f). */
+  readonly syntax_error: string | null;
 }
 
 export interface GraphIndex {
@@ -84,7 +91,8 @@ export interface GraphIndex {
   readonly parents: ReadonlyMap<string, string>;
   /**
    * How many FILE nodes are not ready by fileNotReady, reading each one's data.status and
-   * data.language (each when a string, else null). Every FILE node counts, one with no string path
+   * data.language (each when a string, else null), and as `damaged` whether its data.syntax_error is
+   * a string (L5f, decision 328b). Every FILE node counts, one with no string path
    * included, and two at one path count twice. find_symbol, callers_of and callees_of name it in
    * not_ready; graph_status reports it as counts.not_ready_files (controller decision 266).
    */
@@ -97,9 +105,20 @@ export interface GraphIndex {
  * stale), or it has no status while its language is a string (an unparsed FILE, C-MCP I-21). A FILE
  * with neither is no code FILE (no grammar claims it, no code-tier write): false. `status` and
  * `language` are the FILE's data.status and data.language, each when a string, else null.
+ *
+ * L5f (decisions 328b, 328c): the signature becomes `fileNotReady(status, language, damaged:
+ * boolean)`, true when `damaged` is true (the FILE holds a syntax_error: the graph holds the code the
+ * parser read, which may miss rows), otherwise as above. Every caller passes its FileEntry's
+ * `syntax_error !== null` (list-files, imports, path, importers, symbol-details, outline), or for a
+ * raw node `typeof data.syntax_error === 'string'` (notReadyFiles, query_cypher's count read).
  */
 // REAL
-export function fileNotReady(status: string | null, language: string | null): boolean {
+export function fileNotReady(
+  status: string | null,
+  language: string | null,
+  damaged: boolean,
+): boolean {
+  if (damaged) return true;
   if (status !== null) return status !== 'ready';
   return language !== null;
 }
@@ -150,6 +169,7 @@ function build(payload: GraphPayload): GraphIndex {
       version: num(data['version']),
       loc: num(data['loc']),
       revision_id: str(data['revision_id']),
+      syntax_error: str(data['syntax_error']),
     });
   }
   const declarations: Declaration[] = [];
@@ -194,7 +214,8 @@ function build(payload: GraphPayload): GraphIndex {
   for (const n of nodes) {
     if (n.type !== 'FILE') continue;
     const data = n.data ?? {};
-    if (fileNotReady(str(data['status']), str(data['language']))) notReadyFiles += 1;
+    const damaged = typeof data['syntax_error'] === 'string';
+    if (fileNotReady(str(data['status']), str(data['language']), damaged)) notReadyFiles += 1;
   }
   return { declarations, files, parents, notReadyFiles };
 }

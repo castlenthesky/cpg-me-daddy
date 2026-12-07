@@ -13,10 +13,12 @@ import type { QueryCypherArgs } from './cypher';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
 
+// L5f (decision 328b; R9): the count read also returns `f.syntax_error IS NOT NULL AS damaged`. Its
+// place, after language, follows the spec's (status, language, damaged, n, versions) tuple.
 const COUNT =
-  'MATCH (f:FILE) RETURN f.status AS status, f.language AS language, count(f) AS n, sum(coalesce(f.version, 0)) AS versions';
+  'MATCH (f:FILE) RETURN f.status AS status, f.language AS language, f.syntax_error IS NOT NULL AS damaged, count(f) AS n, sum(coalesce(f.version, 0)) AS versions';
 const SEE =
-  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
 const NEEDS_FALKOR =
   "query_cypher runs Cypher on FalkorDB, and this server's store is memory. Set consumers.store: falkor (with store.falkor host, port and graph) in cpg.config.yaml, run cpg index to fill that graph, and restart the server.";
 
@@ -591,6 +593,72 @@ describe('query_cypher: trust counts', () => {
     const s = scripted(around(result(['n'], [{ n: 1 }]), CLEAN, counts([['ready', null, 'x']])));
     expect(await ask(s)).toMatchObject({ error: { code: 'read-failed' } });
     expect(s.calls).toHaveLength(3);
+  });
+});
+
+// L5f (decisions 328b, 328c; R9): a count row's damaged is true only when the value is exactly true;
+// code_files_not_ready sums n over rows with fileNotReady(status, language, damaged), and the change
+// check compares (status, language, damaged, n, versions) multisets.
+type DamagedRow = readonly [unknown, unknown, unknown, number, number];
+function damagedCounts(rows: readonly DamagedRow[]): QueryResult {
+  return {
+    columns: ['status', 'language', 'damaged', 'n', 'versions'],
+    rows: rows.map(([status, language, damaged, n, versions]) => ({
+      status,
+      language,
+      damaged,
+      n,
+      versions,
+    })),
+    rowCount: rows.length,
+    elapsedMs: 1,
+  };
+}
+
+describe('query_cypher: damaged count rows (L5f)', () => {
+  it('counts a damaged ready row as not ready; only exactly true is damaged', async () => {
+    const files = damagedCounts([
+      ['ready', 'python', true, 2, 0],
+      ['ready', 'python', false, 3, 0],
+      ['ready', 'python', 'true', 4, 0],
+      ['ready', 'typescript', 1, 5, 0],
+      ['ready', 'typescript', null, 6, 0],
+      ['stale', 'python', true, 1, 0],
+      ['error', 'python', false, 7, 0],
+    ]);
+    const s = scripted(around(result(['n'], [{ n: 1 }]), files));
+    const envelope = await ask(s);
+    // not ready: 2 (damaged) + 1 (stale) + 7 (error); 'true', 1 and null are not true.
+    expect(trustOf(envelope)).toMatchObject({
+      counted: 'before-and-after',
+      code_files_not_ready: 10,
+      stale_files: 1,
+      error_files: 7,
+    });
+    expect(envelope).toMatchObject({ partial: true, not_ready: { code_files: 10, see: SEE } });
+  });
+
+  it('rows differing only in damaged are a change; the same multiset in another order is not', async () => {
+    const before = damagedCounts([
+      ['ready', 'python', true, 1, 3],
+      ['ready', 'typescript', false, 1, 4],
+    ]);
+    const after = damagedCounts([
+      ['ready', 'python', false, 1, 3],
+      ['ready', 'typescript', true, 1, 4],
+    ]);
+    const changed = await ask(scripted(around(result(['n'], [{ n: 1 }]), before, after)));
+    expect(trustOf(changed)).toMatchObject({
+      counted: 'changed-during-query',
+      code_files_not_ready: 1,
+    });
+    // A guard: the same rows reordered stay unchanged.
+    const reordered = damagedCounts([
+      ['ready', 'typescript', false, 1, 4],
+      ['ready', 'python', true, 1, 3],
+    ]);
+    const same = await ask(scripted(around(result(['n'], [{ n: 1 }]), before, reordered)));
+    expect(trustOf(same)).toMatchObject({ counted: 'before-and-after', code_files_not_ready: 1 });
   });
 });
 

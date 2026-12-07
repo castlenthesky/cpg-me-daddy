@@ -1411,3 +1411,93 @@ describe('L5e: a template string is never a docstring', () => {
     expect(kept).toEqual(verdict === 'kept' ? ['expression_statement@1:4', tail] : [tail]);
   });
 });
+
+/** A fake node: `hasError` only when given, so a fake without the flag stays one. */
+function fakeNode(
+  type: string,
+  start: [number, number],
+  end: [number, number],
+  children: SyntaxNode[],
+  hasError?: boolean,
+): SyntaxNode {
+  const startIndex = start[0] * 100 + start[1];
+  const endIndex = end[0] * 100 + end[1];
+  return {
+    type,
+    startPosition: { row: start[0], column: start[1] },
+    endPosition: { row: end[0], column: end[1] },
+    startIndex,
+    endIndex,
+    namedChildren: children,
+    childForFieldName: () => null,
+    text: type,
+    ...(hasError === undefined ? {} : { hasError }),
+  };
+}
+
+const fakeBody = (hasError?: boolean) =>
+  fakeNode('block', [1, 4], [1, 8], [fakeNode('pass_statement', [1, 4], [1, 8], [])], hasError);
+
+describe('L5f: methodBody reads hasError first (decision 327)', () => {
+  // Expected values from the L5f spec, R1: `undefined` when `body.hasError === true`, checked first;
+  // a body with no hasError, or hasError false, reads as before.
+  const isDamagedShape = (node: SyntaxNode): boolean =>
+    node.type === 'ERROR' ||
+    node.startIndex === node.endIndex ||
+    node.namedChildren.some(isDamagedShape);
+
+  it('gives no statement list for a body whose only damage is an anonymous MISSING token', async () => {
+    const source = 'def f():\n    for x in (a, b:\n        pass\n';
+    const read = await onTree(source, (root) => {
+      const body = bodyOf(root, 'f');
+      // The shape guard: tree-sitter flags the body, yet it holds no ERROR and no zero-width named
+      // node, so only the flag can tell (the missing `)` is an anonymous MISSING).
+      expect([body.hasError, isDamagedShape(body)]).toEqual([true, false]);
+      return pythonStatements.methodBody(body);
+    });
+    expect(read).toBeUndefined();
+  });
+
+  it('gives no statement list for a fake body with hasError true and no ERROR or zero-width node', () => {
+    const body = fakeBody(true);
+    expect(isDamagedShape(body)).toBe(false);
+    expect(pythonStatements.methodBody(body)).toBeUndefined();
+  });
+
+  // Round two (review): "or else isDamaged, as today". A fake with no hasError still loses its tier
+  // when it holds an ERROR or a zero-width named node. Guards: today's isDamaged already gives these.
+  it('gives no statement list for a fake body without hasError that holds an ERROR child', () => {
+    const body = fakeNode(
+      'block',
+      [1, 4],
+      [1, 8],
+      [fakeNode('pass_statement', [1, 4], [1, 8], []), fakeNode('ERROR', [1, 8], [1, 9], [])],
+    );
+    expect('hasError' in body).toBe(false);
+    expect(pythonStatements.methodBody(body)).toBeUndefined();
+  });
+
+  it('gives no statement list for a fake body without hasError that holds a zero-width named child', () => {
+    const body = fakeNode(
+      'block',
+      [1, 4],
+      [1, 8],
+      [
+        fakeNode(
+          'expression_statement',
+          [1, 4],
+          [1, 8],
+          [fakeNode('identifier', [1, 8], [1, 8], [])],
+        ),
+      ],
+    );
+    expect('hasError' in body).toBe(false);
+    expect(pythonStatements.methodBody(body)).toBeUndefined();
+  });
+
+  it('reads a body with hasError false, or with no flag, as before', () => {
+    for (const body of [fakeBody(false), fakeBody()]) {
+      expect(pythonStatements.methodBody(body)?.map(at)).toEqual(['pass_statement@1:4']);
+    }
+  });
+});

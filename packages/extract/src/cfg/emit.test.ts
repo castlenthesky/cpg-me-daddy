@@ -383,6 +383,35 @@ describe('no tier', () => {
     expect(tierEdges(file).filter((e) => !e.from.key.includes(':good'))).toEqual([]);
   });
 
+  it('for a METHOD whose body holds only an anonymous MISSING (L5f, decision 327): no CFG nodes', async () => {
+    // bad's `for` header lacks its `)`: tree-sitter flags the body (hasError) though it holds no ERROR
+    // and no zero-width named node. The METHOD is written; its statement tier is not.
+    const source = lines(
+      'def bad():',
+      '    for x in (a, b:',
+      '        pass',
+      'def good():',
+      '    pass',
+    );
+    const isDamagedShape = (n: SyntaxNode): boolean =>
+      n.type === 'ERROR' || n.startIndex === n.endIndex || n.namedChildren.some(isDamagedShape);
+    const guard = await withRoot(source, (root) => {
+      const body = root.namedChildren[0]?.childForFieldName('body');
+      return [root.namedChildren.map((n) => n.type), body?.hasError, body && isDamagedShape(body)];
+    });
+    expect(guard).toEqual([['function_definition', 'function_definition'], true, false]);
+    const file = await extractOk(source);
+    expect(file.nodes.filter((n) => n.label === 'METHOD').map((n) => short(n.id))).toEqual([
+      'METHOD:bad',
+      'METHOD:good',
+    ]);
+    expect(tierNodes(file).map((n) => short(n.id))).toEqual([
+      'METHOD_RETURN:good',
+      'STATEMENT:good:0',
+    ]);
+    expect(tierEdges(file).filter((e) => !e.from.key.includes(':good'))).toEqual([]);
+  });
+
   it('in a truncated file: Pass B does not run, so neither CALLs nor the tier (I17)', async () => {
     const outcome = await extractPy(lines('def f():', '    pass', 'def g():', '    pass'), {
       budget: { maxNodes: 2 },

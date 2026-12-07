@@ -888,3 +888,48 @@ describe('one ParseService per engine, bytes read once (decision 100; C-PARSE I1
     });
   });
 });
+
+// L5f (decisions 327, 328b; R7): IndexedFile.syntaxError is the file's ExtractedFile.syntaxError, and
+// the stored FILE carries it as syntax_error until a later index of the fixed file clears it. The
+// expected values are the R2 rule over each source's tree, whose shape packages/extract's
+// syntax-error.test.ts guards: the Python `for` header lacks its anonymous `)` (the smallest named
+// node holding it is the `tuple` at 1:13), and `export type *` is an ERROR at 0:7.
+const fileId = (path: string): string => `file:${path}`;
+describe('L5f: a damaged file is reported and marked, every language', () => {
+  const DAMAGED_PY = 'def f():\n    for x in (a, b:\n        pass\n';
+  const DAMAGED_TS = "export type * from './x';\n";
+
+  it('IndexedFile.syntaxError for a damaged .py and .ts, none for a clean file; the FILE has syntax_error', async () => {
+    const root = await tree({ 'bad.py': DAMAGED_PY, 'bad.ts': DAMAGED_TS, 'ok.py': 'x = 1\n' });
+    const r = recorded();
+    const report = await indexWith(engineOn(r.sink), root);
+    expect(report.files.map((f) => [f.path, f.syntaxError])).toEqual([
+      ['bad.py', '2:13 missing-token'],
+      ['bad.ts', '1:7 error'],
+      ['ok.py', undefined],
+    ]);
+    expect(report.files.map((f) => 'syntaxError' in f)).toEqual([true, true, false]);
+    const stored = await Promise.all(
+      ['bad.py', 'bad.ts', 'ok.py'].map(
+        async (p) => (await nodeData(r.memory, fileId(p)))?.['syntax_error'],
+      ),
+    );
+    expect(stored).toEqual(['2:13 missing-token', '1:7 error', undefined]);
+  });
+
+  it('a later index after the file is fixed clears it, in the report and on the FILE', async () => {
+    const root = await tree({ 'bad.py': DAMAGED_PY });
+    const r = recorded();
+    const engine = engineOn(r.sink);
+    const first = await indexWith(engine, root);
+    expect(first.files.map((f) => f.syntaxError)).toEqual(['2:13 missing-token']);
+    await writeFile(join(root, 'bad.py'), 'def f():\n    for x in (a, b):\n        pass\n');
+    const second = await indexWith(engine, root);
+    expect(second.files.map((f) => 'syntaxError' in f)).toEqual([false]);
+    const data = await nodeData(r.memory, fileId('bad.py'));
+    expect([data?.['status'], data !== undefined && 'syntax_error' in data]).toEqual([
+      'ready',
+      false,
+    ]);
+  });
+});

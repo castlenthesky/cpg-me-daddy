@@ -475,3 +475,146 @@ describe('determinism and identity (I3, I6, I18)', () => {
     expect(grown.nodes[0]?.id).toBe(okFile(extract()).nodes[0]?.id);
   });
 });
+
+function flaggedNode(
+  type: string,
+  start: At,
+  end: At,
+  namedChildren: readonly SyntaxNode[] = [],
+  hasError?: boolean,
+): SyntaxNode {
+  return {
+    ...fake(type, start, end, namedChildren),
+    startIndex: start[0] * 10 + start[1],
+    endIndex: end[0] * 10 + end[1],
+    ...(hasError === undefined ? {} : { hasError }),
+  };
+}
+
+const children = () => [
+  flaggedNode('expression_statement', [0, 0], [0, 5], [], false),
+  flaggedNode('expression_statement', [1, 0], [1, 5], [], false),
+  flaggedNode('ERROR', [2, 4], [2, 7], [], true),
+];
+const damagedRoot = (type: string) => flaggedNode(type, [0, 0], [3, 0], children(), true);
+const cleanRoot = (type: string, hasError?: boolean) =>
+  flaggedNode(type, [0, 0], [3, 0], children().slice(0, 2), hasError);
+const TS = { path: wsPath('main.ts'), grammarId: 'typescript' } as const;
+const TSX = { path: wsPath('main.tsx'), grammarId: 'tsx' } as const;
+
+/** A one-line node of the tsx tree below: startIndex and endIndex are its columns. */
+const line0 = (
+  type: string,
+  from: number,
+  to: number,
+  kids: readonly SyntaxNode[] = [],
+  hasError = false,
+): SyntaxNode => ({
+  ...flaggedNode(type, [0, from], [0, to], kids, hasError),
+  startIndex: from,
+  endIndex: to,
+});
+
+/**
+ * The tsx grammar's tree for `const v = <div a=></div>;\n` (probed with @cpg/parse, L5f round two):
+ * the flag runs program, lexical_declaration, variable_declarator, jsx_element, jsx_opening_element,
+ * whose first flagged named child is the ERROR at 0:16 (the `>` after `a=`). So R2 gives `1:16 error`.
+ */
+const tsxDamagedRoot = (): SyntaxNode => ({
+  ...flaggedNode(
+    'program',
+    [0, 0],
+    [1, 0],
+    [
+      line0(
+        'lexical_declaration',
+        0,
+        25,
+        [
+          line0(
+            'variable_declarator',
+            6,
+            24,
+            [
+              line0('identifier', 6, 7),
+              line0(
+                'jsx_element',
+                10,
+                24,
+                [
+                  line0(
+                    'jsx_opening_element',
+                    10,
+                    18,
+                    [
+                      line0('identifier', 11, 14),
+                      line0('jsx_attribute', 15, 16, [line0('property_identifier', 15, 16)]),
+                      line0('ERROR', 16, 17, [], true),
+                    ],
+                    true,
+                  ),
+                  line0('jsx_closing_element', 18, 24, [line0('identifier', 20, 23)]),
+                ],
+                true,
+              ),
+            ],
+            true,
+          ),
+        ],
+        true,
+      ),
+    ],
+    true,
+  ),
+  startIndex: 0,
+  endIndex: 26,
+});
+
+describe('ExtractedFile.syntaxError (L5f, decisions 327 and 328b)', () => {
+  // Expected values from the L5f spec's R2 rule, by hand: the root is not an ERROR and not zero-width;
+  // its first named child with hasError true is the ERROR at 2:4, so `3:4 error`.
+
+  it('is set on the file of an ok outcome, for python, typescript and tsx', () => {
+    const py = extract({ root: damagedRoot('module'), lineCount: 3 });
+    const ts = extract({ ...TS, root: damagedRoot('program'), lineCount: 3 });
+    const tsx = extract({ ...TSX, root: tsxDamagedRoot(), lineCount: 1 });
+    expect([py.kind, ts.kind, tsx.kind]).toEqual(['ok', 'ok', 'ok']);
+    expect([okFile(py).syntaxError, okFile(ts).syntaxError, okFile(tsx).syntaxError]).toEqual([
+      '3:4 error',
+      '3:4 error',
+      '1:16 error',
+    ]);
+  });
+
+  it('is set on the file of a truncated outcome, for python, typescript and tsx', () => {
+    const budget = { maxNodes: 1 };
+    const outcomes = [
+      extract({ root: damagedRoot('module'), lineCount: 3, budget }),
+      extract({ ...TS, root: damagedRoot('program'), lineCount: 3, budget }),
+      extract({ ...TSX, root: tsxDamagedRoot(), lineCount: 1, budget }),
+    ];
+    expect(outcomes.map((o) => o.kind)).toEqual(['truncated', 'truncated', 'truncated']);
+    expect(outcomes.map((o) => (o.kind === 'failed' ? o.kind : o.file.syntaxError))).toEqual([
+      '3:4 error',
+      '3:4 error',
+      '1:16 error',
+    ]);
+  });
+
+  it('is absent, not undefined, when the root has no hasError true (ok and truncated)', () => {
+    // A guard against an implementation that sets the key to undefined.
+    const files = [
+      extract({ root: cleanRoot('module', false), lineCount: 3 }),
+      extract({ root: cleanRoot('module'), lineCount: 3, budget: { maxNodes: 1 } }),
+      extract({ ...TS, root: cleanRoot('program', false), lineCount: 3 }),
+      extract({ ...TS, root: cleanRoot('program'), lineCount: 3, budget: { maxNodes: 1 } }),
+    ];
+    expect(files.map((o) => o.kind)).toEqual(['ok', 'truncated', 'ok', 'truncated']);
+    expect(files.map((o) => o.kind !== 'failed' && 'syntaxError' in o.file)).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+});

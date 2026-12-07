@@ -162,6 +162,12 @@ export interface IndexedFile {
   readonly nodes: number;
   /** The edge rows of the file's replace-file, SOURCE_FILE included (stop-list 16); 0 when none. */
   readonly edges: number;
+  /**
+   * The file's ExtractedFile.syntaxError (L5f, decisions 327 and 328b): the first damage in its parse
+   * tree, `<line>:<column> <kind>`; present exactly when that has one. A file the code tier failed
+   * has none.
+   */
+  readonly syntaxError?: string;
 }
 
 export interface IndexRequest {

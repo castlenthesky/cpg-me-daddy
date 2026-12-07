@@ -10,7 +10,7 @@ import { PATH_INVALID, PATH_MAX_VISITED, PATH_NOTES, PATH_VERDICTS, pathBetween 
 import type { PathArgs } from './path';
 
 const SEE =
-  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
 
 const REV = { revision_id: 'R', status: 'ready' };
 type Node = GraphPayload['nodes'][number];

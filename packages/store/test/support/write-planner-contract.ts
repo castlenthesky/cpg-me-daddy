@@ -422,10 +422,14 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
       const ops: WriteOp[] = [op, FS_OP, FS_REMOVE_OP, SINGLETON_OP, MARK_OP];
       for (const each of ops) {
         for (const stmt of planner.plan(each).statements) {
-          // Sprint 89p (C-STORE INV-11's one exception, INV-26): the statement's own
-          // $error_reason is null when the write removes FILE.error_reason. No row value is.
+          // Sprint 89p and L5f (C-STORE INV-11's two exceptions, INV-26; decision 328e): the
+          // statement's own $error_reason and $syntax_error are null when the write removes
+          // FILE.error_reason or FILE.syntax_error. No row value is, and no other path.
           const nullish = leaves(stmt.params).filter(
-            (l) => (l.value === null || l.value === undefined) && l.path !== '$.error_reason',
+            (l) =>
+              (l.value === null || l.value === undefined) &&
+              l.path !== '$.error_reason' &&
+              l.path !== '$.syntax_error',
           );
           expect(nullish).toEqual([]);
         }

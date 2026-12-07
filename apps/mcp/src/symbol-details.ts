@@ -163,7 +163,9 @@ export async function symbolDetails(
   });
   if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
   const all =
-    freshness !== 'fresh' || (entry !== undefined && fileNotReady(entry.status, entry.language));
+    freshness !== 'fresh' ||
+    (entry !== undefined &&
+      fileNotReady(entry.status, entry.language, entry.syntax_error !== null));
   const stale = [d, ...parameters, ...page.rows].filter((n) => all || n.stale).map((n) => n.id);
   return pagedEnvelope(
     state,

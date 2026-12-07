@@ -1844,3 +1844,50 @@ describe('decision 264 (c): at every event the stale set is exactly the cascade 
     180_000,
   );
 });
+
+// L5f round two (decisions 327, 328b; spec R7): a damaged file's FILE.syntax_error survives a cascade
+// rewrite from its held form (rebuildReplaceFile keeps the held syntaxError), and its fix clears it.
+// The expected value is R2's rule on the probed shape of DAMAGED: the first flagged named node holding
+// no ERROR is the zero-width identifier at row 7, column 6 inside `y = a[]`, so `8:6 missing`.
+describe('a damaged file keeps FILE.syntax_error through a cascade rewrite (L5f)', () => {
+  const UTIL = 'def helper():\n    return 1\n';
+  const CLEAN = 'from util import helper\n\n\ndef run():\n    return helper()\n';
+  const DAMAGED = `${CLEAN}\n\ny = a[]\n`;
+
+  it('save the damage, save the file it imports, save the fix: set, kept, cleared', async () => {
+    const tree = await mkdtemp(join(tmpdir(), 'cpg-damaged-'));
+    roots.push(tree);
+    await writeFile(join(tree, 'util.py'), UTIL);
+    await writeFile(join(tree, 'main.py'), CLEAN);
+    const w = await watched(tree, { budget: WIDE });
+    const syntaxErrorOf = async (path: string): Promise<unknown> => {
+      const file = (await w.memory.readAll()).nodes.find((n) => n.id === `file:${path}`);
+      expect(file?.data?.['status']).toBe('ready');
+      return file?.data !== undefined && 'syntax_error' in file.data
+        ? file.data['syntax_error']
+        : 'absent';
+    };
+    const got: unknown[] = [['index', await syntaxErrorOf('main.py')]];
+
+    await w.save({ file: 'main.py', text: DAMAGED });
+    got.push(['damage saved', await syntaxErrorOf('main.py')]);
+
+    // The rename of helper changes the read main.py's import recorded, so the save re-resolves
+    // main.py and rewrites its FILE from the held form: main.py itself is not read again.
+    const asked = await w.save({ file: 'util.py', text: UTIL.replace('helper', 'helper2') });
+    got.push(['import saved', asked.includes('main.py'), await syntaxErrorOf('main.py')]);
+
+    await w.save({
+      file: 'main.py',
+      text: CLEAN.replace('helper', 'helper2').replace('helper()', 'helper2()'),
+    });
+    got.push(['fix saved', await syntaxErrorOf('main.py')]);
+
+    expect(got).toEqual([
+      ['index', 'absent'],
+      ['damage saved', '8:6 missing'],
+      ['import saved', true, '8:6 missing'],
+      ['fix saved', 'absent'],
+    ]);
+  }, 60_000);
+});
