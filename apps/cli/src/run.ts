@@ -712,6 +712,7 @@ async function runIndex(
     );
     for (const file of report.files) {
       if (file.syntaxError !== undefined) io.out(`damaged ${file.path} ${file.syntaxError}`);
+      else if (file.errorReason !== undefined) io.out(`failed ${file.path} ${file.errorReason}`);
     }
     for (const t of report.python.targets) {
       const first = t.releases[0];

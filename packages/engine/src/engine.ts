@@ -867,17 +867,24 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     for (const file of extractedFiles) {
       if (file.syntaxError !== undefined) syntaxErrors.set(file.path, file.syntaxError);
     }
+    const errorReasons = new Map<WorkspacePath, string>();
+    for (const entry of codeResults) {
+      if (entry.result.kind === 'failed')
+        errorReasons.set(entry.file.path, errorReason(entry.result.code, entry.result.message));
+    }
     const files: IndexedFile[] = walkResult.files
       .filter((f) => f.language !== null)
       .map((f) => {
         const counts = fileCounts.get(f.path);
         const syntaxError = syntaxErrors.get(f.path);
+        const failedReason = errorReasons.get(f.path);
         return {
           path: f.path,
           revision_id: f.revision_id,
           nodes: counts?.nodes ?? 0,
           edges: counts?.edges ?? 0,
           ...(syntaxError !== undefined ? { syntaxError } : {}),
+          ...(failedReason !== undefined ? { errorReason: failedReason } : {}),
         };
       })
       .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
