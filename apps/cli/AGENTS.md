@@ -8,3 +8,4 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
 
 - Imports node builtins and `@cpg/*` front doors only. No host SDK.
 - `src/contracts-agree.test-d.ts` is the cross-package contract-agreement test (model/resolve/watch today). Add each pair in the PR that creates its second side.
+- `cpg index` text output prints, after the `written` line, one line per file in report order: `damaged <path> <syntaxError>`, or `failed <path> <errorReason>` for a file the code tier did not extract (BMO-176).

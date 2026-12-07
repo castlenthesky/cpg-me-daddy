@@ -366,6 +366,64 @@ describe('cpg index --dry-run wiring', () => {
     expect(parsed).not.toHaveProperty('body.files.1.syntaxError');
   });
 
+  // BMO-176 (controller decision 340, C2 Q3; C-CLI amendment): one line per IndexedFile, in
+  // report.files order: `damaged <path> <syntaxError>`, or `failed <path> <errorReason>`.
+  const FAILED: IndexReport = {
+    ...REPORT,
+    files: [
+      {
+        path: wsPath('src/d.tsx'),
+        revision_id: sha('d'),
+        nodes: 0,
+        edges: 0,
+        errorReason: 'timeout: the tsx parse passed its 1000 ms budget',
+      },
+      { path: wsPath('src/b.py'), revision_id: sha('b'), nodes: 1, edges: 1 },
+      {
+        path: wsPath('src/a.py'),
+        revision_id: sha('a'),
+        nodes: 2,
+        edges: 3,
+        syntaxError: '3:4 error',
+      },
+      {
+        path: wsPath('src/c.py'),
+        revision_id: sha('c'),
+        nodes: 0,
+        edges: 0,
+        errorReason: 'no-tree: planted',
+      },
+    ],
+  };
+
+  it('text format: a failed line per file with an errorReason, among the damaged lines in report.files order (BMO-176)', async () => {
+    const r = await cli(['index', '--dry-run', W], fakeEngine(FAILED).engine);
+    expect(r.stdout).toEqual([
+      'root /w',
+      'files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
+      'written nodes=4 edges=3 dryRun=true',
+      'failed src/d.tsx timeout: the tsx parse passed its 1000 ms budget',
+      'damaged src/a.py 3:4 error',
+      'failed src/c.py no-tree: planted',
+    ]);
+  });
+
+  it('json format: the report carries each IndexedFile.errorReason as the report holds it (BMO-176)', async () => {
+    const r = await cli(['index', '--dry-run', '--format', 'json', W], fakeEngine(FAILED).engine);
+    const parsed: unknown = JSON.parse(r.stdout[0] ?? '{}');
+    expect(parsed).toMatchObject({
+      body: {
+        files: [
+          { path: 'src/d.tsx', errorReason: 'timeout: the tsx parse passed its 1000 ms budget' },
+          { path: 'src/b.py' },
+          { path: 'src/a.py', syntaxError: '3:4 error' },
+          { path: 'src/c.py', errorReason: 'no-tree: planted' },
+        ],
+      },
+    });
+    expect(parsed).not.toHaveProperty('body.files.1.errorReason');
+  });
+
   it('the timing line names the consumer set when there is one', async () => {
     const report = { ...REPORT, dryRun: false, consumers: ['memory', 'falkor'], warnings: [] };
     const r = await cli(['index', '--dry-run', W], fakeEngine(report).engine);

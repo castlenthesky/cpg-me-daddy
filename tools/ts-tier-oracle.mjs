@@ -13,6 +13,12 @@
 // model build.ts documents (a frontier with targets, a finally copied per way in, CDG by the post-
 // dominance frontier on the expanded CFG; computed here naively, with no dominator tree).
 //
+// Per METHOD, nested ones included (sprint N1, BMO-177; controller decisions 339 and 339b), it also
+// compares the CALLs IN_SCOPE to it with the compiler's reading of its region: the named calls of its
+// body, through inline arrows, function expressions and object methods, not into another owner (a
+// function declaration, a function-valued const, a class member) or a class. A call whose owner has no
+// METHOD is counted by shape (a class member with no METHOD, in an inline function, in a block, two
+// deep), not a diff; a function declared directly in a METHOD body with no METHOD is a diff.
 // Per METHOD it compares five sets: the tier's nodes, CFG (with kind), CDG, HAS_CALL and each node's
 // closures; and whether the METHOD has a tier at all. It prints a per-construct summary and exits 1 on
 // any diff, 0 on none, 2 on a usage or load error. Nothing is listed apart: a missing HAS_CALL is
@@ -652,7 +658,107 @@ export function oracleOf(path, text) {
     ts.forEachChild(n, collectFns);
   };
   collectFns(sf);
+
+  // Region owners (sprint N1, decisions 339 and 339b): each owner's named calls, read top-down from
+  // the compiler's AST. An owner is a function declaration with a body, a function-valued const, a
+  // class member with a body; a class nested in an owner adds one owner with no span for its other
+  // members. An owner's calls are its BODY's only, through arrows, function expressions and object
+  // methods, never into another owner, a class, a type or a type node.
+  const owners = [];
+  const bodies = new Map();
+  const CLASS_MEMBER_OWNERS = new Set([
+    SK.MethodDeclaration,
+    SK.Constructor,
+    SK.GetAccessor,
+    SK.SetAccessor,
+  ]);
+  const SKIPPED = new Set([
+    SK.InterfaceDeclaration,
+    SK.TypeAliasDeclaration,
+    SK.EnumDeclaration,
+    SK.ModuleDeclaration,
+  ]);
+  function addOwner(node, spanNode, name, body, cur, inl, extra) {
+    const rec = {
+      span: spanNode === null ? null : span(spanNode),
+      name,
+      line: pos(node.getStart(sf, false))[0],
+      calls: [],
+      ctx: {
+        inline: inl,
+        inBlock:
+          extra.inBlock ??
+          (node.parent.kind !== SK.SourceFile && (cur === null || node.parent !== bodies.get(cur))),
+        depth: cur === null ? 0 : cur.ctx.depth + 1,
+        classMember: extra.classMember === true,
+      },
+    };
+    bodies.set(rec, body);
+    owners.push(rec);
+    return rec;
+  }
+  function walkOwned(n, cur, inl) {
+    if (!n) return;
+    if (SKIPPED.has(n.kind)) return;
+    if (ts.isTypeNode(n) && n.kind !== SK.ExpressionWithTypeArguments) return;
+    if (n.kind === SK.FunctionDeclaration) {
+      if (n.body === undefined) return;
+      const rec = addOwner(n, n, n.name?.text ?? 'default', n.body, cur, inl, {});
+      walkOwned(n.body, rec, false);
+      return;
+    }
+    if (isMethodConst(n)) {
+      const d = n.declarationList.declarations[0];
+      const init = d.initializer;
+      const rec = addOwner(n, init, d.name.text, init.body, cur, inl, {});
+      walkOwned(init.body, rec, false);
+      return;
+    }
+    if (n.kind === SK.ClassDeclaration || n.kind === SK.ClassExpression) {
+      const rest =
+        cur === null
+          ? null
+          : addOwner(n, null, n.name?.text ?? 'class', n, cur, inl, {
+              classMember: true,
+              inBlock: false,
+            });
+      for (const m of n.members) {
+        if (CLASS_MEMBER_OWNERS.has(m.kind) && m.body !== undefined) {
+          if (m.name?.kind === SK.ComputedPropertyName) walkOwned(m.name, rest ?? cur, inl);
+          const name = m.kind === SK.Constructor ? 'constructor' : m.name.getText(sf);
+          const rec = addOwner(m, m, name, m.body, cur, inl, { classMember: true, inBlock: false });
+          walkOwned(m.body, rec, false);
+        } else if (rest !== null) {
+          walkOwned(m, rest, false);
+        }
+      }
+      return;
+    }
+    if (
+      n.kind === SK.MethodDeclaration ||
+      n.kind === SK.GetAccessor ||
+      n.kind === SK.SetAccessor ||
+      n.kind === SK.ArrowFunction ||
+      n.kind === SK.FunctionExpression
+    ) {
+      ts.forEachChild(n, (c) => walkOwned(c, cur, true));
+      return;
+    }
+    if (
+      n.kind === SK.AwaitExpression &&
+      n.expression.kind === SK.CallExpression &&
+      namedCallee(n.expression.expression)
+    ) {
+      if (cur !== null) cur.calls.push(span(n));
+      ts.forEachChild(n.expression, (c) => walkOwned(c, cur, inl));
+      return;
+    }
+    if (cur !== null && isCall(n)) cur.calls.push(span(n));
+    ts.forEachChild(n, (c) => walkOwned(c, cur, inl));
+  }
+  walkOwned(sf, null, false);
   return {
+    owners,
     functions: fns.map((fn) => {
       const rec = { span: span(fn) };
       try {
@@ -809,7 +915,17 @@ export function compare(root, payload) {
     sizes: {},
     diffs: [],
     constructs: {},
+    calls: { graph: 0, oracle: 0 },
+    callGaps: {},
   };
+  const callsIn = new Map();
+  for (const e of payload.edges) {
+    const from = nodes.get(e.source);
+    if (e.type !== 'IN_SCOPE' || from?.type !== 'CALL') continue;
+    if (!callsIn.has(e.target)) callsIn.set(e.target, new Set());
+    callsIn.get(e.target).add(JSON.stringify(rangeOf(from.data.range)));
+  }
+  const matched = new Set();
   const tally = (dim, side, n) => {
     s.sizes[dim] ??= { graph: 0, oracle: 0 };
     s.sizes[dim][side] += n;
@@ -826,6 +942,18 @@ export function compare(root, payload) {
       continue;
     }
     const o = cands.reduce((a, b) => (size(b.span) > size(a.span) ? b : a));
+    const own = found.owners.find((x) => x.span !== null && x.span.join() === o.span.join());
+    if (own !== undefined) {
+      matched.add(own);
+      const wantCalls = new Set(own.calls.map((x) => JSON.stringify(x)));
+      const gotCalls = callsIn.get(m.id) ?? new Set();
+      s.calls.graph += gotCalls.size;
+      s.calls.oracle += wantCalls.size;
+      const extra = [...gotCalls].filter((x) => !wantCalls.has(x)).length;
+      const missing = [...wantCalls].filter((x) => !gotCalls.has(x)).length;
+      if (extra > 0 || missing > 0)
+        s.diffs.push(`${where}: CALL (${extra} graph only, ${missing} oracle only)`);
+    }
     const tiered = members.has(m.id);
     if (o.tier !== true) {
       if (tiered) s.diffs.push(`${where}: a tier, the oracle none (${o.tier})`);
@@ -886,6 +1014,27 @@ export function compare(root, payload) {
     }
     if (!differs) s.zeroDiff += 1;
   }
+  for (const [file, found] of oracle) {
+    for (const own of found.owners) {
+      if (matched.has(own)) continue;
+      const { classMember, inline, inBlock, depth } = own.ctx;
+      const shape = classMember
+        ? 'a class member with no METHOD'
+        : inline
+          ? 'in an inline function'
+          : inBlock
+            ? 'in a block'
+            : depth >= 2
+              ? 'two deep'
+              : undefined;
+      if (shape === undefined)
+        s.diffs.push(
+          `${file}:${own.line} ${own.name}: no METHOD (${own.calls.length} calls oracle only)`,
+        );
+      else if (own.calls.length > 0)
+        s.callGaps[shape] = (s.callGaps[shape] ?? 0) + own.calls.length;
+    }
+  }
   return s;
 }
 
@@ -897,9 +1046,17 @@ export function summaryLines(root, s) {
   ];
   for (const [dim, n] of Object.entries(s.sizes))
     lines.push(`${dim}: graph ${n.graph}, oracle ${n.oracle}`);
+  lines.push(
+    `CALLs (per METHOD, nested included): graph ${s.calls.graph}, oracle ${s.calls.oracle}`,
+  );
   const constructs = Object.entries(s.constructs).toSorted(([a], [b]) => (a < b ? -1 : 1));
   for (const [c, n] of constructs) lines.push(`diff ${c}: ${n}`);
   for (const d of s.diffs) lines.push(`diff at ${d}`);
+  const shapes = Object.entries(s.callGaps).toSorted(([a], [b]) => (a < b ? -1 : 1));
+  const total = shapes.reduce((sum, [, n]) => sum + n, 0);
+  lines.push(
+    `calls in no METHOD (counted, not a diff): ${total}${shapes.length ? `: ${shapes.map(([k, n]) => `${k} ${n}`).join(', ')}` : ''}`,
+  );
   lines.push(s.diffs.length === 0 ? 'verdict: zero diff' : `verdict: ${s.diffs.length} diffs`);
   return lines;
 }

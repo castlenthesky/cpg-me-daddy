@@ -10,18 +10,22 @@
 //!   1 field id within the parent (0: none)   2 parent row   3 first child row   4 next sibling row
 //!   5 start index   6 end index   7 start row   8 start column   9 end row   10 end column
 //!
-//! Per file, on the calling thread: `parse` holds the tree and returns its row count, so JS can size
-//! the table; `fill` writes the rows into JS's buffer, frees the tree and returns the field overrides.
+//! Per file, on the calling thread: `parse` (given a budget in ms, cancelled and answering 0 rows when
+//! it overruns) holds the tree and returns its row count, so JS can size the table; `fill` writes
+//! the rows into JS's buffer, frees the tree and returns the field overrides.
 //!
 //! REAL (BMO-154 units 1–2): compiled-in python, typescript, tsx and javascript grammars, UTF-16
 //! parse, flat node table, grammar facts, runtime ABI range and S-expression formatting.
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
+use std::time::{Duration, Instant};
 
 use napi::bindgen_prelude::{Error, Result, Uint32Array, Utf16String};
 use napi_derive::napi;
 use tree_sitter::{
-    Language, Node, Parser, Tree, LANGUAGE_VERSION, MIN_COMPATIBLE_LANGUAGE_VERSION,
+    Language, Node, ParseOptions, ParseState, Parser, Point, Tree, LANGUAGE_VERSION,
+    MIN_COMPATIBLE_LANGUAGE_VERSION,
 };
 
 const STRIDE: usize = 11;
@@ -43,17 +47,44 @@ fn language(language_id: &str) -> Result<Language> {
     }
 }
 
-/// Parses `source` as `language_id` on the thread-local parser without touching `TREE`.
-fn parse_tree(language_id: &str, source: &Utf16String) -> Result<Tree> {
+/// Parses `source` as `language_id` on the thread-local parser without touching `TREE`. With a
+/// `budget`, tree-sitter's progress callback cancels the parse once that long has passed since it
+/// began, the parser is reset, and the answer is Ok(None); with none the parse runs to its end.
+fn parse_tree(
+    language_id: &str,
+    source: &Utf16String,
+    budget: Option<Duration>,
+) -> Result<Option<Tree>> {
     let lang = language(language_id)?;
-    PARSER.with(|cell| -> Result<Tree> {
+    PARSER.with(|cell| -> Result<Option<Tree>> {
         let mut parser = cell.borrow_mut();
         parser.set_language(&lang).map_err(|err| {
             Error::from_reason(format!("failed to set language '{language_id}': {err}"))
         })?;
-        parser
-            .parse_utf16_le(&**source, None)
-            .ok_or_else(|| Error::from_reason(format!("parse returned no tree for '{language_id}'")))
+        let units: &[u16] = &**source;
+        let mut read = |i: usize, _point: Point| -> &[u16] {
+            if i < units.len() {
+                &units[i..]
+            } else {
+                &[]
+            }
+        };
+        let began = Instant::now();
+        let mut progress = |_state: &ParseState| -> ControlFlow<()> {
+            match budget {
+                Some(limit) if began.elapsed() >= limit => ControlFlow::Break(()),
+                _ => ControlFlow::Continue(()),
+            }
+        };
+        let options = ParseOptions::new().progress_callback(&mut progress);
+        match parser.parse_utf16_le_with_options(&mut read, None, Some(options)) {
+            Some(tree) => Ok(Some(tree)),
+            None if budget.is_some() => {
+                parser.reset();
+                Ok(None)
+            }
+            None => Err(Error::from_reason(format!("parse returned no tree for '{language_id}'"))),
+        }
     })
 }
 
@@ -114,17 +145,24 @@ pub fn abi_range() -> Result<Vec<u32>> {
 /// An unknown language is an Err; a row past the last node answers the root's.
 #[napi]
 pub fn sexp(language_id: String, source: Utf16String, row: u32) -> Result<String> {
-    let tree = parse_tree(&language_id, &source)?;
+    let tree = parse_tree(&language_id, &source, None)?
+        .ok_or_else(|| Error::from_reason(format!("parse returned no tree for '{language_id}'")))?;
     let mut cursor = tree.walk();
     cursor.goto_descendant(row as usize);
     Ok(cursor.node().to_sexp())
 }
 
 /// Parses `source` and holds the tree (replacing one never filled); returns its row count, the
-/// number of visible nodes, the root included. An unknown language is an Err.
+/// number of visible nodes, the root included. When the parse is still running `budget_ms` after it
+/// began, tree-sitter's progress callback cancels it, the parser is reset, no tree is held (a
+/// previously held, unfilled tree is dropped too) and the answer is 0. An unknown language is an Err.
 #[napi]
-pub fn parse(language_id: String, source: Utf16String) -> Result<u32> {
-    let tree = parse_tree(&language_id, &source)?;
+pub fn parse(language_id: String, source: Utf16String, budget_ms: u32) -> Result<u32> {
+    let budget = Duration::from_millis(u64::from(budget_ms));
+    let Some(tree) = parse_tree(&language_id, &source, Some(budget))? else {
+        TREE.with(|cell| *cell.borrow_mut() = None);
+        return Ok(0);
+    };
     let rows = u32::try_from(tree.root_node().descendant_count())
         .map_err(|_| Error::from_reason("tree row count exceeds u32"))?;
     TREE.with(|cell| *cell.borrow_mut() = Some(tree));
