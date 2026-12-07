@@ -611,6 +611,14 @@ function exportsName(
  *    decision 234): unresolved `no-definition` with one name part, `receiver-unknown` with more. No
  *    module-level binding ever answers it.
  * 5. More than two name parts: unresolved `receiver-unknown`.
+ * 5a. A `call` site whose name parts are `this` and one more (`this.m()`, `this.#m()`) and that
+ *    carries `thisMethod` (the extractor's: the enclosing class's own `#` or `private` method, which
+ *    nothing can override; controller decision 334, citing 233: `this` is lexical, so this is not
+ *    receiver typing): `resolved`, target `{ fqn: thisMethod, filePath: F }`, confidence 0.9, when
+ *    `hasSymbol(thisMethod)`; else unresolved `receiver-unknown`. Without `thisMethod` (a public or
+ *    protected method, an inherited one, a field, a `this` a function rebinds), and on any other
+ *    site, rule 7 answers (`this` is receiver-unknown there). Sound for code that type-checks; a
+ *    JavaScript subclass outside the workspace that redefines the method is a known limit.
  * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
  *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
  *    re-export binds no name in F):
@@ -622,8 +630,14 @@ function exportsName(
  *      answer for B, above). A `resolved`: `resolved`, A's target, confidence 0.8; A `external`: A
  *      itself (no target, confidence 0.6, reason `builtin` when builtin); else unresolved
  *      `no-definition`.
- *    - Else (no definer and no binding: a global, or a name the graph does not emit; several
- *      bindings): unresolved `no-definition`.
+ *    - D undefined and P empty (BMO-168, controller decision 334): a `call` site whose N is in
+ *      ES_GLOBAL_FUNCTIONS or ES_GLOBAL_CONSTRUCTORS, or a `base` site whose N is in
+ *      ES_GLOBAL_CONSTRUCTORS: `external`, no target, confidence 0.6, reason `builtin` (a `node:`
+ *      import's answer shape: the language's own global, outside the graph); else unresolved
+ *      `no-definition` (a host's global such as `console`, `process` or `setTimeout`, which the
+ *      runtime and tsconfig `lib`/`types` decide; 19.1's values; a 19.4 namespace called bare; a name
+ *      the graph does not emit).
+ *    - Else (several bindings): unresolved `no-definition`.
  * 7. Two name parts NS and N: when `symbolNamed(F, NS)` is undefined and the PLAIN elements of
  *    `importBindings(F)` whose `local` is NS are exactly one binding B with no `imported` (`import *
  *    as NS from`, `import NS = require(..)`: a whole-module binding, so `NS.N` is N as B's module
@@ -631,12 +645,30 @@ function exportsName(
  *    - EXTERNAL: `external`, no target, confidence 0.6, reason `builtin` when builtin (an import's);
  *    - BARE, NON-CODE or not found: unresolved `no-definition`;
  *    - found M: A = NAME N IN M at hop 0 (above), then as A in rule 6.
+ *    When `symbolNamed(F, NS)` is undefined and no PLAIN element of `importBindings(F)` has `local`
+ *    NS (BMO-168, controller decision 334), a `call` or `base` site whose NS is a key of
+ *    ES_STATIC_MEMBERS and whose N is among NS's members there: `external`, no target, confidence
+ *    0.6, reason `builtin`. A member the table does not list (one a `declare global` augmentation
+ *    adds, a host's such as `Error.captureStackTrace`, a value such as `Math.PI`, a prototype's)
+ *    falls to the next sentence.
  *    Otherwise (a definer named NS, a named or default import, no binding or several, `this`,
- *    `super`): unresolved `receiver-unknown`.
+ *    `super`, a global's unlisted member): unresolved `receiver-unknown`.
  * 8. A `base` site whose answer by rule 6 or 7 is `resolved` to an fqn that does not end `#` (a
  *    variable or a function, not a TYPE_DECL's SYMBOL; an fqn ends with its last descriptor's suffix,
  *    schema 04 SYMBOL.fqn): unresolved `receiver-unknown` (controller decision 233 (c)).
  * No `call` or `base` answer carries `module`.
+ *
+ * The ECMAScript globals (BMO-168, controller decision 334), ECMA-262 16th edition (ES2025) section
+ * 19, "The Global Object", and ECMA-402 12th edition section 8, "The Intl Object"; `boundLocally`,
+ * `symbolNamed` and the PLAIN import bindings above are the only test of "bound in scope":
+ * - ES_GLOBAL_FUNCTIONS: 19.2's function properties (eval, isFinite, isNaN, parseFloat, parseInt,
+ *   decodeURI, decodeURIComponent, encodeURI, encodeURIComponent).
+ * - ES_GLOBAL_CONSTRUCTORS: 19.3's constructor properties (AggregateError, Array, ..., WeakSet).
+ * - ES_STATIC_MEMBERS: for each 19.3 constructor and each 19.4 object (Atomics, JSON, Math,
+ *   Reflect), and for Intl, the function-valued properties the edition gives that object itself (its
+ *   "Properties of the X Constructor" or the object's own section), each typed-array constructor
+ *   with %TypedArray%'s `from` and `of`; a constructor with none has an empty list. 19.1's values
+ *   (globalThis, Infinity, NaN, undefined) and every host global are in no table.
  */
 export class TsPathResolver implements Resolver {
   readonly id = 'ts-path';

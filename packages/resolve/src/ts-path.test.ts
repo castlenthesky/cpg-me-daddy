@@ -2058,6 +2058,8 @@ describe('TsPathResolver: round two (sprint 87 part 2 review)', () => {
 interface SiteMarks {
   readonly boundLocally?: true;
   readonly computedReceiver?: true;
+  /** T1 (decision 334): the extractor's `RefSite.thisMethod`. */
+  readonly thisMethod?: string;
 }
 
 /** A `kind` site of MAIN, row n, whose name parts are `dotted` split at `.` (`''`: none). */
@@ -2223,9 +2225,11 @@ describe('TsPathResolver: REFERENCE rule 6, one name part (decision 233 (b))', (
     ]);
   });
 
-  it('a name nothing binds (a global, or a name the graph does not emit): no-definition', async () => {
+  // Reworked in T1's RED (decision 334, BMO-168): `parseInt` is an ECMAScript global function
+  // (ECMA-262 section 19.2), so nothing binding it makes it external builtin; `setTimeout` is a host's.
+  it('a name nothing binds: an ECMAScript global is external builtin, any other no-definition', async () => {
     const files: Files = { [MAIN]: { defs: 'f' } };
-    expect(await refAnswers(files, ['parseInt', 'setTimeout'])).toEqual([NO_DEF, NO_DEF]);
+    expect(await refAnswers(files, ['parseInt', 'setTimeout'])).toEqual([BUILTIN, NO_DEF]);
   });
 
   it("the bindings are the lookup's module-level ones (importBindings), not the batch's import sites", async () => {
@@ -2472,5 +2476,185 @@ describe('TsPathResolver: REFERENCE rule 8, a base names a type (decision 233 (c
         project: {},
       }),
     ).toEqual([EXT, EXT, NO_DEF]);
+  });
+});
+
+// ── T1 (BMO-168, BMO-167; controller decision 334, citing 233). Every expected value is the class
+// doc's REFERENCE rules 5a, 6 and 7 applied by hand: the global names and static members are
+// ECMA-262 16th edition (ES2025) section 19 and each object's own static function properties, Intl
+// ECMA-402's; `this.m()` answers only the extractor's `thisMethod`. ──
+
+describe('TsPathResolver: REFERENCE rule 6, a call of an ECMAScript global (BMO-168)', () => {
+  it('a 19.2 function or a 19.3 constructor nothing binds is external builtin, no target, 0.6', async () => {
+    const names = ['Set', 'Map', 'String', 'Error', 'parseInt', 'encodeURIComponent', 'eval'];
+    const more = ['Float16Array', 'Iterator', 'AggregateError', 'WeakRef', 'BigInt64Array'];
+    const files: Files = { [MAIN]: {} };
+    const all = [...names, ...more];
+    expect(await refAnswers(files, all)).toEqual(all.map(() => BUILTIN));
+  });
+
+  it('19.1 values, 19.4 namespaces, Intl and every host global are no-definition as a bare call', async () => {
+    const names = ['JSON', 'Math', 'Reflect', 'Atomics', 'Intl', 'globalThis', 'NaN', 'undefined'];
+    const hosts = ['console', 'setTimeout', 'require', 'structuredClone', 'fetch', 'Buffer'];
+    const files: Files = { [MAIN]: {} };
+    const all = [...names, ...hosts];
+    expect(await refAnswers(files, all)).toEqual(all.map(() => NO_DEF));
+  });
+
+  it('shadowed: the file defines it, an import binds it, or a local binding may (boundLocally)', async () => {
+    const files: Files = {
+      [MAIN]: {
+        defs: 'Set',
+        imports: [imp('./a', 'Map'), whole('./a', 'String'), imp('left-pad', 'Error')],
+      },
+      [A_TS]: { defs: 'Map', exports: 'Map' },
+    };
+    expect(await refAnswers(files, ['Set', 'Map', 'String', 'Error'])).toEqual([
+      here('Set'),
+      via(A_TS, 'Map'),
+      NO_DEF,
+      NO_DEF,
+    ]);
+    const marks = { boundLocally: true } as const;
+    expect(await refAnswers({ [MAIN]: {} }, ['Set', 'parseInt'], { marks })).toEqual([
+      NO_DEF,
+      NO_DEF,
+    ]);
+  });
+
+  it('a re-export binds no local name in the file: the global still answers', async () => {
+    const files: Files = {
+      [MAIN]: { imports: [rex('./a', 'Map')] },
+      [A_TS]: { defs: 'Map', exports: 'Map' },
+    };
+    expect(await refAnswers(files, ['Map'])).toEqual([BUILTIN]);
+  });
+
+  it('a base naming a 19.3 constructor nothing binds is external builtin; any other global no-definition', async () => {
+    const files: Files = { [MAIN]: { types: 'Error' } };
+    expect(
+      await refAnswers({ [MAIN]: {} }, ['Error', 'Map', 'TypeError'], { kind: 'base' }),
+    ).toEqual([BUILTIN, BUILTIN, BUILTIN]);
+    expect(
+      await refAnswers({ [MAIN]: {} }, ['parseInt', 'JSON', 'console'], { kind: 'base' }),
+    ).toEqual([NO_DEF, NO_DEF, NO_DEF]);
+    expect(await refAnswers(files, ['Error'], { kind: 'base' })).toEqual([here('Error', true)]);
+  });
+});
+
+describe('TsPathResolver: REFERENCE rule 7, a static member of an ECMAScript global (BMO-168)', () => {
+  it("a member the edition's own table lists is external builtin, no target, 0.6", async () => {
+    const dotted = [
+      'JSON.parse',
+      'JSON.stringify',
+      'Object.keys',
+      'Object.groupBy',
+      'Object.hasOwn',
+      'Array.from',
+      'Array.isArray',
+      'Math.max',
+      'Math.f16round',
+      'Number.isSafeInteger',
+      'Promise.try',
+      'Promise.withResolvers',
+      'Reflect.ownKeys',
+      'Atomics.waitAsync',
+      'Date.now',
+      'String.raw',
+      'Symbol.for',
+      'BigInt.asIntN',
+      'Map.groupBy',
+      'Proxy.revocable',
+      'ArrayBuffer.isView',
+      'Iterator.from',
+      'RegExp.escape',
+      'Uint8Array.from',
+      'Float64Array.of',
+      'Intl.NumberFormat',
+      'Intl.getCanonicalLocales',
+      'Intl.Segmenter',
+    ];
+    expect(await refAnswers({ [MAIN]: {} }, dotted)).toEqual(dotted.map(() => BUILTIN));
+  });
+
+  it('a member the table does not list (augmentation, host, value, prototype) is receiver-unknown', async () => {
+    const dotted = [
+      'JSON.foo',
+      'Error.captureStackTrace',
+      'Math.PI',
+      'Symbol.iterator',
+      'Object.prototype',
+      'Set.from',
+      'Function.call',
+      'Promise.then',
+      'console.log',
+      'process.exit',
+      'globalThis.fetch',
+      'parseInt.call',
+    ];
+    expect(await refAnswers({ [MAIN]: {} }, dotted)).toEqual(dotted.map(() => RECV));
+  });
+
+  it('shadowed receiver: a definer, a named import, a whole-module import, or a local binding', async () => {
+    const files: Files = {
+      [MAIN]: { defs: 'JSON', imports: [imp('./a', 'Math'), whole('./a', 'Reflect')] },
+      [A_TS]: { defs: 'Math get', exports: 'Math get' },
+    };
+    expect(await refAnswers(files, ['JSON.parse', 'Math.max', 'Reflect.get'])).toEqual([
+      RECV,
+      RECV,
+      via(A_TS, 'get'),
+    ]);
+    const marks = { boundLocally: true } as const;
+    expect(await refAnswers({ [MAIN]: {} }, ['JSON.parse'], { marks })).toEqual([RECV]);
+  });
+
+  it('three or more name parts stay receiver-unknown; a base `Intl.Collator` is external builtin', async () => {
+    const dotted = ['Object.prototype.hasOwnProperty', 'Intl.NumberFormat.supportedLocalesOf'];
+    expect(await refAnswers({ [MAIN]: {} }, dotted)).toEqual([RECV, RECV]);
+    expect(await refAnswers({ [MAIN]: {} }, ['Intl.Collator'], { kind: 'base' })).toEqual([
+      BUILTIN,
+    ]);
+  });
+});
+
+describe("TsPathResolver: REFERENCE rule 5a, `this.m()` and the extractor's thisMethod (BMO-167)", () => {
+  const OWN = `\`${MAIN}\`/A#m().`;
+  const PRIV = `\`${MAIN}\`/A#\`#p\`().`;
+
+  /** Resolves each site with a lookup whose hasSymbol holds only `known`. */
+  async function thisAnswers(sites: readonly RefSite[], known: readonly string[]) {
+    const resolver = new TsPathResolver();
+    const definitions = { ...lookup({ [MAIN]: {} }), hasSymbol: (f: string) => known.includes(f) };
+    await resolver.open({ rootPath: '/ws', definitions });
+    return (await resolver.resolve(wsPath(MAIN), sites)).resolutions.map(line);
+  }
+
+  it('a two-part `this` call carrying thisMethod resolves to it in the same file, 0.9', async () => {
+    const sites = [
+      refSite('call', 'this.m', 0, { thisMethod: OWN }),
+      refSite('call', 'this.#p', 1, { thisMethod: PRIV }),
+    ];
+    expect(await thisAnswers(sites, [OWN, PRIV])).toEqual([
+      `resolved - ${OWN} ${MAIN} 0.9 -`,
+      `resolved - ${PRIV} ${MAIN} 0.9 -`,
+    ]);
+  });
+
+  it('a thisMethod the lookup has no SYMBOL for, and a `this` call without one, are receiver-unknown', async () => {
+    const sites = [refSite('call', 'this.m', 0, { thisMethod: OWN }), refSite('call', 'this.m', 1)];
+    expect(await thisAnswers(sites, [PRIV])).toEqual([RECV, RECV]);
+  });
+
+  it('thisMethod counts only on a `call` whose name parts are `this` and one more, with no computed receiver', async () => {
+    const sites = [
+      refSite('call', 'this.m.call', 0, { thisMethod: OWN }),
+      refSite('call', 'super.m', 1, { thisMethod: OWN }),
+      refSite('call', 'that.m', 2, { thisMethod: OWN }),
+      refSite('call', 'm', 3, { thisMethod: OWN }),
+      refSite('call', 'this.m', 4, { thisMethod: OWN, computedReceiver: true }),
+      refSite('base', 'this.m', 5, { thisMethod: OWN }),
+    ];
+    expect(await thisAnswers(sites, [OWN])).toEqual([RECV, RECV, RECV, NO_DEF, RECV, RECV]);
   });
 });

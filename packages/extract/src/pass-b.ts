@@ -280,6 +280,13 @@ const position = (node: SyntaxNode) => ({
  *   locally in the region's frames (below, decision 147b); when `adapter.boundLocallyByFirstPart`
  *   is set (controller decision 234: TypeScript's), instead when it is not `computedReceiver` and its
  *   FIRST name part is bound locally there (`ns.f()`, `a.b.c()`; `this` and `super` never are);
+ *   `thisMethod` (controller decision 334) only when `adapter.rebindsThis` is defined, as C-EXTRACT
+ *   RefSite states it: a region carries the class its `this` belongs to, set for the body of a
+ *   METHOD of kind `method`, `getter`, `setter` or `constructor` whose container is a TYPE_DECL of
+ *   kind `class`, with that METHOD's `static`, and dropped when `visit` descends a `transparent` node
+ *   `rebindsThis` answers true for; that class's declarations by name (Pass A's declared children
+ *   whose `containerId` is the TYPE_DECL's id, every one gathered before any body is visited) answer
+ *   the site's second name part, the fqn being the METHOD's SYMBOL (`walk.ts`'s descriptors);
  *   each property absent otherwise;
  * - when `receiverNode` is set, a `receiver` and a `receiver-type` site: nodeId the CALL's id,
  *   position the start of receiverNode, nameParts the call's minus its last segment, `declined:
