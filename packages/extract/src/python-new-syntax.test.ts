@@ -6,12 +6,14 @@
 // - A: read right. The FILE is clean, and the tree has CPython's shape (span agreement and the except rule).
 // - B: misread with a parse error. The FILE is damaged (decision 327), at a point inside the CPython span of
 //   the new construct, so the misreading is never silent.
-// - C: misread with NO error, a silent wrong graph (Y1t S1's stop item: `*` before a dotted, called or
-//   subscripted operand binds only its first atom, `[*a.b]` read as `(*a).b`). A plain test pins that the
+// - C: the tree is misread with NO error (Y1t S1's stop item: `*` before a dotted, called or subscripted
+//   operand binds only its first atom, `[*a.b]` read as `(*a).b`); since BMO-184 (sprint D1) the extract
+//   reads the Python adapter's view, which reads it as CPython does (python-splat.test.ts). A plain test pins that the
 //   FILE is clean and that the tree has CPython's shape outside the starred operand; an it.fails test holds
 //   CPython's shape inside it (the Starred and its operand). When a grammar fixes the form, its it.fails
 //   test starts failing: move the row to class A then.
-// A row with graph `call` also checks its CALL nodes against CPython's Calls (C-EXTRACT's CALL rule).
+// A row with graph `call` also checks its CALL nodes against CPython's Calls (C-EXTRACT's CALL rule); a
+// class C row's CALLs read the Python adapter's view of the tree (BMO-184, sprint D1), so they hold.
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -414,7 +416,7 @@ describe('class B: misread with an error (the FILE is damaged inside the new con
     });
 });
 
-describe('class C: misread with NO error (STOP ITEM, Y1t S1: a silent wrong graph)', () => {
+describe('class C: the tree is misread with NO error (Y1t S1; the extract reads the view, BMO-184)', () => {
   for (const row of ofClass('C')) {
     it(`${row.id} (PEP ${row.pep}): silent (a clean FILE), CPython shape outside the operand`, async () => {
       const { file, outside } = await judge(row);
@@ -438,11 +440,9 @@ describe('CALL nodes against CPython Calls (graph rows)', () => {
       expect(callProblems(row, (await judge(row)).file)).toEqual([]);
     });
   for (const row of ROWS.filter((r) => r.graph && r.cls === 'C'))
-    // KNOWN GAP (stop item): the starred call is lost or gets the receiver `*self` (Y1t S1). A harness
-    // error returns, so this test then fails instead of passing as the misread.
-    it.fails(`${row.id}: ${JSON.stringify(row.source)}`, async () => {
-      const problems = await settle(async () => callProblems(row, (await judge(row)).file));
-      if (problems === undefined) return;
-      expect(problems).toEqual([]);
+    // BMO-184 (sprint D1, decision 346c Q6): the tree stays misread (class C above), but the extract reads
+    // the Python adapter's view (treeFor, python-splat.ts), so its CALLs are CPython's.
+    it(`${row.id} (the extract reads the view): ${JSON.stringify(row.source)}`, async () => {
+      expect(callProblems(row, (await judge(row)).file)).toEqual([]);
     });
 });
