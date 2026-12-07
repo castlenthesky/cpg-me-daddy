@@ -7,7 +7,17 @@
 // in its own checkout, and a `gates-coverage` job proves from the shards' ledgers that every case ran
 // exactly once and passed.
 
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -23,6 +33,71 @@ const SHARD_RUN =
   'bun run check:gates --shard ${{ matrix.shard }}/8 --ledger gates-ledger/${{ matrix.shard }}.json';
 const VERIFY_RUN = 'node tools/prove-gates.mjs --verify-ledgers gates-ledger';
 const runs = (job) => job.steps.map((step) => step.run).filter(Boolean);
+
+// BMO-171 (controller decisions 333c and 333b): mutation.yml's `alert` job. Its one step runs here as
+// the runner runs it (`shell: bash`), against a stand-in `gh` that records each call (its arguments,
+// NUL-separated, one file per call) and answers `issue list` with GH_OPEN, the open issue's number.
+const ALERT_TITLE = 'Weekly Mutation workflow is red';
+const ALERT_RUN_URL = 'https://github.com/o/r/actions/runs/42';
+const FAKE_GH = [
+  '#!/bin/sh',
+  'n=$(ls "$GH_CALLS" | wc -l | tr -d " ")',
+  'for a in "$@"; do printf "%s\\0" "$a"; done > "$GH_CALLS/$n"',
+  'if [ "$1 $2" = "issue list" ]; then',
+  '  if [ -n "$GH_LIST_FAILS" ]; then echo "HTTP 403" >&2; exit 1; fi',
+  '  printf "%s\\n" "$GH_OPEN"',
+  'fi',
+  '',
+].join('\n');
+
+function runAlert({
+  dryRun,
+  mutation: m = 'success',
+  gates = 'success',
+  coverage = 'success',
+  open = '',
+  listFails = '',
+}) {
+  // Read here, not at the top: until the job exists, only the alert cases fail.
+  const step = mutation.jobs.alert?.steps?.find((s) => s.run);
+  if (!step) throw new Error('mutation.yml has no alert step');
+  const dir = mkdtempSync(join(tmpdir(), 'cpg-alert-'));
+  try {
+    const bin = join(dir, 'bin');
+    const calls = join(dir, 'calls');
+    mkdirSync(bin);
+    mkdirSync(calls);
+    writeFileSync(join(bin, 'gh'), FAKE_GH);
+    chmodSync(join(bin, 'gh'), 0o755);
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+      encoding: 'utf8',
+      env: {
+        PATH: `${bin}:${process.env.PATH ?? ''}`,
+        GH_CALLS: calls,
+        GH_OPEN: open,
+        GH_LIST_FAILS: listFails,
+        DRY_RUN: dryRun,
+        RUN_URL: ALERT_RUN_URL,
+        EVENT: 'schedule',
+        REF: 'master',
+        SHA: '5d'.repeat(20),
+        MUTATION: m,
+        GATES: gates,
+        COVERAGE: coverage,
+      },
+    });
+    const files = readdirSync(calls).toSorted((a, b) => Number(a) - Number(b));
+    const made = files.map((f) => readFileSync(join(calls, f), 'utf8').split('\0').slice(0, -1));
+    return {
+      status: r.status,
+      out: r.stdout,
+      calls: made,
+      verbs: made.map((c) => c.slice(0, 2).join(' ')),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 // BMO-154 (controller decision 172c): a job that builds @cpg/parse's Rust napi addon, through
 // `bun run check` (turbo's //#build:native) or `bun run build:native`, first installs rustc 1.100.1
@@ -291,9 +366,13 @@ describe('mutation.yml', () => {
   it('builds the native addon, with the pinned toolchain, before Stryker and before check:gates', () => {
     const stryker = mutation.jobs.mutation;
     expect(rustProblems(stryker, 'bun run build:native')).toEqual([]);
+    // BMO-171: `typecheck` (tsc -b) before Stryker. Its typescript checker emits each referenced
+    // project's .d.ts only into memory but resolves @cpg/* on disk, so without dist every package
+    // import is TS2307 and Stryker stops before the first mutant (every run until 2026-12-07).
     expect(runs(stryker)).toEqual([
       'bun install --frozen-lockfile',
       'bun run build:native',
+      'bun run typecheck',
       'bun run test:mutation',
     ]);
     expect(rustProblems(mutation.jobs.gates, SHARD_RUN)).toEqual([]);
@@ -327,6 +406,114 @@ describe('mutation.yml', () => {
     expect(envs).not.toContainEqual(
       expect.objectContaining({ PROVE_GATES_SKIP_SLOW: expect.anything() }),
     );
+  });
+});
+
+// BMO-171 (controller decision 333c): a red weekly run must reach someone. Only a scheduled run
+// posts (the repository is public); a dispatch with `alert: dry-run` runs the same step, reads the
+// open issues with the same token, and prints the gh command it would run.
+describe('mutation.yml alert (BMO-171)', () => {
+  it('runs after every other job on a schedule or a dry-run dispatch, may write issues only, uses no secret', () => {
+    const job = mutation.jobs.alert;
+    const others = Object.keys(mutation.jobs).filter((id) => id !== 'alert');
+    // Every other job, so a job added later is watched too; always(), so a failed, timed-out or
+    // cancelled job still reaches the step.
+    expect(job.needs.toSorted()).toEqual(others.toSorted());
+    expect(job.if).toBe(
+      "${{ always() && (github.event_name == 'schedule' || inputs.alert == 'dry-run') }}",
+    );
+    expect(mutation.on.workflow_dispatch.inputs).toEqual({
+      alert: {
+        description: expect.any(String),
+        type: 'choice',
+        options: ['off', 'dry-run'],
+        default: 'off',
+      },
+    });
+    expect(mutation.permissions).toEqual({ contents: 'read' });
+    expect(job.permissions).toEqual({ issues: 'write' });
+    expect(others.filter((id) => mutation.jobs[id].permissions)).toEqual([]);
+    expect(job['timeout-minutes']).toBe(5);
+    expect(readFileSync(join(REPO, '.github/workflows/mutation.yml'), 'utf8')).not.toMatch(
+      /secrets\./,
+    );
+    expect(job.steps).toHaveLength(1);
+    const [step] = job.steps;
+    expect(step.shell).toBe('bash');
+    // Live only when the event is a schedule; any other value of DRY_RUN is a dry run.
+    expect(step.env).toEqual({
+      GH_TOKEN: '${{ github.token }}',
+      GH_REPO: '${{ github.repository }}',
+      DRY_RUN: "${{ github.event_name != 'schedule' }}",
+      RUN_URL:
+        '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
+      EVENT: '${{ github.event_name }}',
+      REF: '${{ github.ref_name }}',
+      SHA: '${{ github.sha }}',
+      MUTATION: '${{ needs.mutation.result }}',
+      GATES: '${{ needs.gates.result }}',
+      COVERAGE: '${{ needs.gates-coverage.result }}',
+    });
+    // Expressions reach the script only through env: nothing is spliced into the shell text.
+    expect(step.run).not.toContain('${{');
+  });
+
+  it('a scheduled red run opens the one issue, or comments on it when it is already open', () => {
+    const opened = runAlert({ dryRun: 'false', mutation: 'failure' });
+    expect(opened.status).toBe(0);
+    expect(opened.verbs).toEqual(['issue list', 'issue create']);
+    const [, , ...create] = opened.calls[1];
+    expect(create.slice(0, 3)).toEqual(['--title', ALERT_TITLE, '--body']);
+    expect(create[3]).toContain(ALERT_RUN_URL);
+    expect(create[3]).toContain('mutation failure, gates success, gates-coverage success');
+    expect(create).toHaveLength(4);
+    // A timed-out job is red whichever result GitHub gives it (cancelled here).
+    const commented = runAlert({ dryRun: 'false', gates: 'cancelled', open: '7' });
+    expect(commented.status).toBe(0);
+    expect(commented.verbs).toEqual(['issue list', 'issue comment']);
+    expect(commented.calls[1].slice(2, 4)).toEqual(['7', '--body']);
+    expect(commented.calls[1][4]).toContain(
+      'mutation success, gates cancelled, gates-coverage success',
+    );
+    expect(commented.calls[1]).toHaveLength(5);
+    const coverage = runAlert({ dryRun: 'false', coverage: 'failure' });
+    expect(coverage.verbs).toEqual(['issue list', 'issue create']);
+  });
+
+  it('a green run posts nothing', () => {
+    const green = runAlert({ dryRun: 'false', open: '7' });
+    expect(green.status).toBe(0);
+    expect(green.verbs).toEqual(['issue list']);
+    expect(green.out).toContain('nothing to post');
+  });
+
+  it('a dry run reads the issues, prints the exact command it would run, and posts nothing', () => {
+    const red = runAlert({ dryRun: 'true', mutation: 'failure' });
+    expect(red.status).toBe(0);
+    expect(red.verbs).toEqual(['issue list']);
+    // bash's printf %q: the command as a shell would take it, title and body included.
+    expect(red.out).toContain(
+      'gh issue create --title Weekly\\ Mutation\\ workflow\\ is\\ red --body ',
+    );
+    // Then the body as it would be posted, for a reader (%q's escaping varies with bash's version).
+    expect(red.out).toMatch(
+      /\nBody:\n.*mutation failure, gates success, gates-coverage success.*actions\/runs\/42/,
+    );
+    const green = runAlert({ dryRun: 'true', open: '7' });
+    expect(green.status).toBe(0);
+    expect(green.verbs).toEqual(['issue list']);
+    expect(green.out).toContain('nothing to post');
+    expect(green.out).toContain('gh issue comment 7 --body ');
+    // Anything but the literal false is a dry run.
+    expect(runAlert({ dryRun: '', mutation: 'failure' }).verbs).toEqual(['issue list']);
+  });
+
+  it('fails, live or dry, when the token cannot read the issues', () => {
+    for (const dryRun of ['false', 'true']) {
+      const denied = runAlert({ dryRun, mutation: 'failure', listFails: '1' });
+      expect(denied.status).not.toBe(0);
+      expect(denied.verbs).toEqual(['issue list']);
+    }
   });
 });
 
