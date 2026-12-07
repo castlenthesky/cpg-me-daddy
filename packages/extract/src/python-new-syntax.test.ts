@@ -8,8 +8,9 @@
 //   the new construct, so the misreading is never silent.
 // - C: misread with NO error, a silent wrong graph (Y1t S1's stop item: `*` before a dotted, called or
 //   subscripted operand binds only its first atom, `[*a.b]` read as `(*a).b`). A plain test pins that the
-//   FILE is clean; an it.fails test holds CPython's shape. When a grammar fixes the form, its it.fails test
-//   starts failing: move the row to class A then.
+//   FILE is clean and that the tree has CPython's shape outside the starred operand; an it.fails test holds
+//   CPython's shape inside it (the Starred and its operand). When a grammar fixes the form, its it.fails
+//   test starts failing: move the row to class A then.
 // A row with graph `call` also checks its CALL nodes against CPython's Calls (C-EXTRACT's CALL rule).
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -106,13 +107,20 @@ const truthOf = (row: FormRow): unknown => TRUTH[row.python].get(row.id);
 const astOf = (row: FormRow): unknown => field(truthOf(row), 'ast');
 const ofClass = (cls: FormRow['cls']): FormRow[] => ROWS.filter((row) => row.cls === cls);
 const isAscii = (text: string): boolean => Buffer.byteLength(text, 'utf8') === text.length;
-/** The row's CPython tree stars an Attribute, a Call or a Subscript: the stop item's shape. */
-const starsOperand = (row: FormRow): boolean =>
-  astNodes(astOf(row)).some(
-    (n) =>
-      astType(n) === 'Starred' &&
-      ['Attribute', 'Call', 'Subscript'].includes(astType(field(n, 'value')) ?? ''),
+/** The stop item's region: each Starred of an Attribute, a Call or a Subscript, with every node under it. */
+const stopRegion = (module: unknown): Set<unknown> =>
+  new Set(
+    astNodes(module)
+      .filter(
+        (n) =>
+          astType(n) === 'Starred' &&
+          ['Attribute', 'Call', 'Subscript'].includes(astType(field(n, 'value')) ?? ''),
+      )
+      .flatMap((n) => astNodes(n)),
   );
+const starsOperand = (row: FormRow): boolean => stopRegion(astOf(row)).size > 0;
+/** Runs `f`; a harness error gives `undefined`, so an it.fails test can return instead of throwing. */
+const settle = async <T>(f: () => Promise<T>): Promise<T | undefined> => f().catch(() => undefined);
 
 /** Every AST node under `v` (a node, a list or a value), parents first. */
 function astNodes(v: unknown, out: unknown[] = []): unknown[] {
@@ -153,21 +161,29 @@ function bySpan(root: SyntaxNode): Map<string, SyntaxNode[]> {
   return out;
 }
 
-/** Span agreement: each CPython node KIND_OF names has a tree node of that kind at its exact span. */
-function spanProblems(module: unknown, at: Map<string, SyntaxNode[]>): string[] {
+/**
+ * Span agreement: each CPython node KIND_OF names, among those `keep` accepts, has a tree node of that kind
+ * at its exact span.
+ */
+function spanProblems(
+  module: unknown,
+  at: Map<string, SyntaxNode[]>,
+  keep: (n: unknown) => boolean,
+): string[] {
   return astNodes(module).flatMap((n) => {
     const kind = KIND_OF[astType(n) ?? ''];
-    if (kind === undefined || at.get(spanOf(n))?.some((t) => t.type === kind) === true) return [];
+    if (kind === undefined || !keep(n) || at.get(spanOf(n))?.some((t) => t.type === kind) === true)
+      return [];
     const found = (at.get(spanOf(n)) ?? []).map((t) => t.type).join(',') || 'nothing';
     return [`${String(astType(n))} ${spanOf(n)}: no ${kind} (found ${found})`];
   });
 }
 
 /**
- * The except rule (PEP 758): a handler is an except_clause at the handler's span. When its type is an
- * unparenthesized Tuple and it has no name, the clause's named children before its block are the Tuple's
- * elements, kind for kind and span for span (one `value` each, no alias). A named handler's name is the
- * text of an as_pattern_target in the clause.
+ * The except rule (PEP 758): a handler is an except_clause at the handler's span. When it has a type and
+ * no name, the clause's named children before its block are, kind for kind and span for span, the elements
+ * of an unparenthesized Tuple (one `value` each, no alias), else the one type node (a parenthesized Tuple
+ * is a `tuple`). A named handler's name is the text of an as_pattern_target in the clause.
  */
 function exceptProblems(module: unknown, at: Map<string, SyntaxNode[]>): string[] {
   const problems: string[] = [];
@@ -183,8 +199,12 @@ function exceptProblems(module: unknown, at: Map<string, SyntaxNode[]>): string[
       field(field(h, 'type'), 'elts'),
     ];
     const bare = Array.isArray(elts) && num(type, 'col_offset') === num(elts[0], 'col_offset');
-    if (astType(type) === 'Tuple' && Array.isArray(elts) && bare && name === null) {
-      const want = elts.map((e) => `${KIND_OF[astType(e) ?? ''] ?? '?'}@${spanOf(e)}`);
+    if (type !== null && name === null) {
+      const values: unknown[] =
+        astType(type) === 'Tuple' && Array.isArray(elts) && bare ? elts : [type];
+      const kindOf = (e: unknown): string =>
+        astType(e) === 'Tuple' ? 'tuple' : (KIND_OF[astType(e) ?? ''] ?? '?');
+      const want = values.map((e) => `${kindOf(e)}@${spanOf(e)}`);
       const kids = clause.namedChildren;
       const got = kids.slice(0, -1).map((t) => `${t.type}@${treeSpan(t)}`);
       if (kids.at(-1)?.type !== 'block' || got.join(' ') !== want.join(' '))
@@ -268,22 +288,29 @@ function expectedCalls(row: FormRow): Map<string, Record<string, string>> {
 const rangeSpan = (c: ExtractedFile['nodes'][number]): string =>
   `${String(c.range.startRow + 1)}:${String(c.range.startColumn)}-${String(c.range.endRow + 1)}:${String(c.range.endColumn)}`;
 
+/** Every CPython Call has its CALL (range, callee_name, receiver_text), and there are no other CALLs. */
 function callProblems(row: FormRow, file: ExtractedFile): string[] {
   const calls = file.nodes.filter((n) => n.label === 'CALL');
   const r = rangeSpan;
-  return [...expectedCalls(row)].flatMap(([key, want]) => {
-    const got = calls.find((c) => r(c) === key);
-    if (got === undefined)
-      return [`Call ${key}: no CALL (CALLs at ${calls.map(r).join() || 'none'})`];
-    const { callee_name: callee, receiver_text: receiver } = got.properties;
-    const have = {
-      callee_name: callee,
-      ...(receiver !== undefined ? { receiver_text: receiver } : {}),
-    };
-    return JSON.stringify(have) === JSON.stringify(want)
-      ? []
-      : [`CALL ${key}: ${JSON.stringify(have)}, CPython ${JSON.stringify(want)}`];
-  });
+  const total = astNodes(astOf(row)).filter((n) => astType(n) === 'Call').length;
+  const count =
+    calls.length === total ? [] : [`${String(calls.length)} CALLs, CPython ${String(total)} Calls`];
+  return [
+    ...count,
+    ...[...expectedCalls(row)].flatMap(([key, want]) => {
+      const got = calls.find((c) => r(c) === key);
+      if (got === undefined)
+        return [`Call ${key}: no CALL (CALLs at ${calls.map(r).join() || 'none'})`];
+      const { callee_name: callee, receiver_text: receiver } = got.properties;
+      const have = {
+        callee_name: callee,
+        ...(receiver !== undefined ? { receiver_text: receiver } : {}),
+      };
+      return JSON.stringify(have) === JSON.stringify(want)
+        ? []
+        : [`CALL ${key}: ${JSON.stringify(have)}, CPython ${JSON.stringify(want)}`];
+    }),
+  ];
 }
 
 function wsPath(value: string): WorkspacePath {
@@ -291,8 +318,13 @@ function wsPath(value: string): WorkspacePath {
   return value;
 }
 
-/** Parses and extracts `row.source`; `shape` is span agreement plus the except rule, while the tree lives. */
-async function judge(row: FormRow): Promise<{ file: ExtractedFile; shape: string[] }> {
+/**
+ * Parses and extracts `row.source`. While the tree lives: `shape`, span agreement plus the except rule;
+ * `inside`, span agreement on the stop item's region only; `outside`, `shape` without that region.
+ */
+async function judge(
+  row: FormRow,
+): Promise<{ file: ExtractedFile; shape: string[]; inside: string[]; outside: string[] }> {
   const parsed = await service.parse({ key: wsPath('m.py'), text: row.source, language: 'python' });
   if (!parsed.ok) throw new Error(parsed.error.message);
   try {
@@ -305,10 +337,13 @@ async function judge(row: FormRow): Promise<{ file: ExtractedFile; shape: string
       lineCount: row.source.split('\n').length,
     });
     if (outcome.kind !== 'ok') throw new Error(`${row.id}: extract ${outcome.kind}`);
-    const at = bySpan(root);
+    const [at, module, region] = [bySpan(root), astOf(row), stopRegion(astOf(row))];
+    const except = exceptProblems(module, at);
     return {
       file: outcome.file,
-      shape: [...spanProblems(astOf(row), at), ...exceptProblems(astOf(row), at)],
+      shape: [...spanProblems(module, at, () => true), ...except],
+      inside: spanProblems(module, at, (n) => region.has(n)),
+      outside: [...spanProblems(module, at, (n) => !region.has(n)), ...except],
     };
   } finally {
     parsed.handle.release();
@@ -381,13 +416,18 @@ describe('class B: misread with an error (the FILE is damaged inside the new con
 
 describe('class C: misread with NO error (STOP ITEM, Y1t S1: a silent wrong graph)', () => {
   for (const row of ofClass('C')) {
-    it(`${row.id} (PEP ${row.pep}): the misreading is silent (the FILE is clean)`, async () => {
-      expect((await judge(row)).file.syntaxError).toBeUndefined();
+    it(`${row.id} (PEP ${row.pep}): silent (a clean FILE), CPython shape outside the operand`, async () => {
+      const { file, outside } = await judge(row);
+      expect(file.syntaxError).toBeUndefined();
+      expect(outside).toEqual([]);
     });
     // KNOWN GAP (stop item): `*` binds only the operand's first atom in this form; CPython binds the whole
-    // primary (a Starred of the Attribute, Call or Subscript). Upstream tree-sitter-python PR #365.
+    // primary (a Starred of the Attribute, Call or Subscript). Upstream tree-sitter-python PR #365. A
+    // harness error returns, so this test then fails instead of passing as the misread.
     it.fails(`${row.id}: ${JSON.stringify(row.source)} has CPython shape`, async () => {
-      expect((await judge(row)).shape).toEqual([]);
+      const inside = await settle(async () => (await judge(row)).inside);
+      if (inside === undefined) return;
+      expect(inside).toEqual([]);
     });
   }
 });
@@ -398,8 +438,11 @@ describe('CALL nodes against CPython Calls (graph rows)', () => {
       expect(callProblems(row, (await judge(row)).file)).toEqual([]);
     });
   for (const row of ROWS.filter((r) => r.graph && r.cls === 'C'))
-    // KNOWN GAP (stop item): the starred call is lost or gets the receiver `*self` (Y1t S1).
+    // KNOWN GAP (stop item): the starred call is lost or gets the receiver `*self` (Y1t S1). A harness
+    // error returns, so this test then fails instead of passing as the misread.
     it.fails(`${row.id}: ${JSON.stringify(row.source)}`, async () => {
-      expect(callProblems(row, (await judge(row)).file)).toEqual([]);
+      const problems = await settle(async () => callProblems(row, (await judge(row)).file));
+      if (problems === undefined) return;
+      expect(problems).toEqual([]);
     });
 });
