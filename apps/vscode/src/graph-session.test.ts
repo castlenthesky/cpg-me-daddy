@@ -777,7 +777,8 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
   // indexed graph the panel is sent holds its MODULE, its METHOD and PARAM, their SYMBOLs and the edges
   // between them, and nothing is said. Expected values: the sprint brief's facts and walk.ts's contract
   // (a METHOD's SYMBOL kind is `function` in the MODULE).
-  it("the indexed graph the panel gets holds a .ts file's MODULE and METHOD, and warns nothing", async () => {
+  // L6.2b (decision 326d): and f's statement tier, TypeScript's from CPG layers phase 5.
+  it("the indexed graph the panel gets holds a .ts file's MODULE, METHOD and statement tier, and warns nothing", async () => {
     const text = 'export function f(x: number) { return x; }\n';
     const root = await directory({ 'f.ts': text });
     const s = setUp({ root });
@@ -793,6 +794,8 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
         'file:f.ts:MODULE:$root',
         'file:f.ts:METHOD:f',
         'file:f.ts:PARAM:f.x',
+        'file:f.ts:METHOD_RETURN:f',
+        'file:f.ts:RETURN:f:0',
         '`f.ts`/',
         '`f.ts`/f().',
       ].toSorted(),
@@ -821,6 +824,15 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
       type: 'PARAM',
       data: { name: 'x', ordinal: 0, type_text: 'number' },
     });
+    // METHOD_RETURN takes the METHOD's range; `return x;` is its own.
+    expect(node('file:f.ts:METHOD_RETURN:f')).toMatchObject({
+      type: 'METHOD_RETURN',
+      data: { file: 'f.ts', range: '1:0-1:42', revision_id: revision },
+    });
+    expect(node('file:f.ts:RETURN:f:0')).toMatchObject({
+      type: 'RETURN',
+      data: { file: 'f.ts', range: '1:31-1:40', revision_id: revision },
+    });
     expect(node('`f.ts`/')).toMatchObject({
       type: 'SYMBOL',
       data: { fqn: '`f.ts`/', kind: 'module', language: 'typescript' },
@@ -837,6 +849,10 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
         'DEFINES file:f.ts:METHOD:f `f.ts`/f().',
         'HAS_PARAM file:f.ts:METHOD:f file:f.ts:PARAM:f.x',
         'SOURCE_FILE file:f.ts:MODULE:$root file:f.ts',
+        'CONTAINS file:f.ts:METHOD:f file:f.ts:METHOD_RETURN:f',
+        'CONTAINS file:f.ts:METHOD:f file:f.ts:RETURN:f:0',
+        'CFG file:f.ts:METHOD:f file:f.ts:RETURN:f:0',
+        'CFG file:f.ts:RETURN:f:0 file:f.ts:METHOD_RETURN:f',
       ].toSorted(),
     );
     expect(s.messages).toEqual([]);

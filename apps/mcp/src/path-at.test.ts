@@ -14,7 +14,14 @@ import type { GraphPayload } from '@cpg/model';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
-import { PATH_INVALID, PATH_VERDICTS, noCodeAt, noStatementAt, pathBetween } from './path';
+import {
+  PATH_INVALID,
+  PATH_NOTES,
+  PATH_VERDICTS,
+  noCodeAt,
+  noStatementAt,
+  pathBetween,
+} from './path';
 import type { PathArgs } from './path';
 
 type Node = GraphPayload['nodes'][number];
@@ -535,5 +542,316 @@ describe('path_between at: paging (A6, R5)', () => {
       cursor,
     });
     expect(idsOf(written)).toStrictEqual(['st:f2']);
+  });
+});
+
+/** A line (and column) of w.ts, the TypeScript file of the closures cases below. */
+const wline = (l: number, column?: number): PathArgs['at'] =>
+  column === undefined ? { file: 'w.ts', line: l } : { file: 'w.ts', line: l, column };
+
+// L6.2b (controller decisions 312 Q0b, 326e; decision 304): TypeScript has the statement tier, and a
+// tier node records the ranges of the functions written inline in it (`closures`: an arrow, a function
+// expression, an object's method or accessor, a class body from its `{`; C-EXTRACT, decision 326 Q4).
+// A4's closures rule: a spanning candidate is skipped when the line lies inside one of its closures (A1:
+// startRow <= line <= endRow) and is not its own start line; with a column, any candidate is skipped when
+// the position lies inside one of its closures. When that leaves none, the answer is A3's (no tier, the
+// scope sampled) with located.closure, the closure's range: never the enclosing statement. The payload is
+// what the TypeScript reader writes for w.ts below (ranges read off the text by hand).
+describe('path_between at: a line inside a function written inline in a statement (A4 closures, L6.2b)', () => {
+  const W_TEXT = [
+    'export function w(items: string[]) {', // 1
+    '  items.forEach((x) => {', // 2: st:w0 2:2-4:5, its arrow 2:16-4:3
+    '    use(x);', // 3
+    '  });', // 4
+    '  const f = function (y: string) {', // 5: st:w1 5:2-7:4, its function expression 5:12-7:3
+    '    return y;', // 6
+    '  };', // 7
+    '  const o = {', // 8: st:w2 8:2-15:4, its method 9:4-11:5 and getter 12:4-14:5
+    '    m() {', // 9
+    '      return 1;', // 10
+    '    },', // 11
+    '    get g() {', // 12
+    '      return 2;', // 13
+    '    },', // 14
+    '  };', // 15
+    '  const C = class {', // 16: st:w3 16:2-18:4, its class body 16:18-18:3
+    '    z = 1;', // 17
+    '  };', // 18
+    '  items.map((x) => use(x));', // 19: st:w4 19:2-19:27, its arrow 19:12-19:25
+    '  if (items.some((x) => x)) {', // 20: cs:w0 20:2-22:3, its arrow 20:17-20:25 (in the header)
+    '    use(items);', // 21: st:w5
+    '  }', // 22
+    '  if (items.some((x) => {', // 23: cs:w1 23:2-27:3, its arrow 23:17-25:3 (in the header)
+    '    return x;', // 24
+    '  })) {', // 25
+    '    use(items);', // 26: st:w6
+    '  }', // 27
+    '  const g = function* () {', // 28: st:w7 28:2-30:4, its generator 28:12-30:3
+    '    yield 1;', // 29
+    '  };', // 30
+    '  class D {', // 31: st:w8 (class) 31:2-33:3, its body 31:10-33:3
+    '    q = 1;', // 32
+    '  }', // 33
+    '  return items.map((x) => {', // 34: ret:w 34:2-36:5, its arrow 34:19-36:3
+    '    return x;', // 35
+    '  });', // 36
+    '}', // 37
+    '',
+  ].join('\n');
+  const W_REV = sha(W_TEXT);
+  beforeAll(async () => {
+    await writeFile(join(root, 'w.ts'), W_TEXT);
+  });
+  const wn = (
+    id: string,
+    type: string,
+    range: string,
+    extra: Record<string, unknown> = {},
+  ): Node => ({
+    id,
+    type,
+    data: { file: 'w.ts', range, revision_id: W_REV, status: 'ready', ...extra },
+  });
+  const W_NODES: Node[] = [
+    {
+      id: 'file:w.ts',
+      type: 'FILE',
+      data: {
+        path: 'w.ts',
+        language: 'typescript',
+        revision_id: W_REV,
+        status: 'ready',
+        version: 1,
+      },
+    },
+    wn('wmod', 'MODULE', '1:0-38:0', { name: 'w' }),
+    wn('m:w', 'METHOD', '1:0-37:1', { name: 'w', name_range: '1:16-1:17' }),
+    wn('st:w0', 'STATEMENT', '2:2-4:5', { statement_type: 'expression', closures: ['2:16-4:3'] }),
+    wn('st:w1', 'STATEMENT', '5:2-7:4', { statement_type: 'variable', closures: ['5:12-7:3'] }),
+    wn('st:w2', 'STATEMENT', '8:2-15:4', {
+      statement_type: 'variable',
+      closures: ['9:4-11:5', '12:4-14:5'],
+    }),
+    wn('st:w3', 'STATEMENT', '16:2-18:4', { statement_type: 'variable', closures: ['16:18-18:3'] }),
+    wn('st:w4', 'STATEMENT', '19:2-19:27', {
+      statement_type: 'expression',
+      closures: ['19:12-19:25'],
+    }),
+    wn('cs:w0', 'CONTROL_STRUCTURE', '20:2-22:3', {
+      control_structure_type: 'IF',
+      closures: ['20:17-20:25'],
+    }),
+    wn('st:w5', 'STATEMENT', '21:4-21:15', { statement_type: 'expression' }),
+    wn('cs:w1', 'CONTROL_STRUCTURE', '23:2-27:3', {
+      control_structure_type: 'IF',
+      closures: ['23:17-25:3'],
+    }),
+    wn('st:w6', 'STATEMENT', '26:4-26:15', { statement_type: 'expression' }),
+    wn('st:w7', 'STATEMENT', '28:2-30:4', { statement_type: 'variable', closures: ['28:12-30:3'] }),
+    wn('st:w8', 'STATEMENT', '31:2-33:3', { statement_type: 'class', closures: ['31:10-33:3'] }),
+    wn('ret:w', 'RETURN', '34:2-36:5', { closures: ['34:19-36:3'] }),
+    wn('mr:w', 'METHOD_RETURN', '1:0-37:1'),
+  ];
+  const W_IDS = [
+    'st:w0',
+    'st:w1',
+    'st:w2',
+    'st:w3',
+    'st:w4',
+    'cs:w0',
+    'st:w5',
+    'cs:w1',
+    'st:w6',
+    'st:w7',
+    'st:w8',
+    'ret:w',
+    'mr:w',
+  ];
+  const W_GRAPH: GraphPayload = {
+    seq: 1,
+    nodes: [...NODES, ...W_NODES],
+    edges: [
+      ...EDGES,
+      ...contains('m:w', W_IDS),
+      ...W_IDS.slice(0, -1).map((id, i) => e(id, 'CFG', W_IDS[i + 1] ?? '', { kind: 'next' })),
+      e('m:w', 'CFG', 'st:w0', { kind: 'next' }),
+    ],
+  };
+  const inClosure = async (args: PathArgs, closure: string) => {
+    const env = await at(args, W_GRAPH);
+    expect(resultOf(env)).toMatchObject(noTier('m:w'));
+    expect(resultOf(env)['located']).toMatchObject({ scope: 'm:w', closure, candidates: [] });
+    expect(fromOf(env)).toBeNull();
+    return env;
+  };
+
+  it.each([
+    ['an arrow block body', 3, '2:16-4:3'],
+    ["an arrow's closing line", 4, '2:16-4:3'],
+    ['a function expression', 6, '5:12-7:3'],
+    ["an object's method", 10, '9:4-11:5'],
+    ["an object's getter", 13, '12:4-14:5'],
+    ['a class body', 17, '16:18-18:3'],
+    // A closure's first line after the statement's own (`m() {`, `get g() {`) is inside it too.
+    ["an object's method, its first line", 9, '9:4-11:5'],
+    ["an object's getter, its first line", 12, '12:4-14:5'],
+    ['a generator function expression', 29, '28:12-30:3'],
+    ["a class declaration's body", 32, '31:10-33:3'],
+    ["an arrow in a return's value", 35, '34:19-36:3'],
+    // A CONTROL_STRUCTURE is never a spanning candidate (A4), but a line inside a closure of its
+    // header is still inside an inline function: the closure answer, never noStatementAt.
+    ["an arrow in an if's header", 24, '23:17-25:3'],
+  ])(
+    'a line inside %s is no-statement-tier with that range, never the enclosing statement',
+    async (_t, l, closure) => {
+      for (const layers of [['dfg'], ['cdg']] as const) {
+        const env = await inClosure({ at: wline(l), layers: [...layers] }, closure);
+        expect([env.partial, env.stale_nodes]).toStrictEqual([false, []]);
+      }
+    },
+  );
+
+  it("the call statement's own line still locates it, though its closure starts there too", async () => {
+    for (const [l, id] of [
+      [2, 'st:w0'],
+      [5, 'st:w1'],
+      [8, 'st:w2'],
+      [16, 'st:w3'],
+      [19, 'st:w4'],
+      [20, 'cs:w0'],
+      [23, 'cs:w1'],
+      [28, 'st:w7'],
+      [31, 'st:w8'],
+      [34, 'ret:w'],
+    ] as const) {
+      const env = await at({ at: wline(l), layers: ['cdg'] }, W_GRAPH);
+      expect(fromOf(env)).toBe(id);
+      expect(resultOf(env)['located']).toMatchObject({ scope: 'm:w', candidates: [] });
+    }
+  });
+
+  it('a spanning line outside every closure of the statement still locates it', async () => {
+    // 15 is `};`: inside st:w2 (8 to 15), after its getter (12 to 14).
+    expect(fromOf(await at({ at: wline(15), layers: ['dfg'] }, W_GRAPH))).toBe('st:w2');
+    // 21 starts a statement in an if whose header holds a closure on 20 only.
+    expect(fromOf(await at({ at: wline(21), layers: ['dfg'] }, W_GRAPH))).toBe('st:w5');
+  });
+
+  it('with a column: inside a one-line closure is no-statement-tier; before or after it, the statement', async () => {
+    // Column 20 is position 19, inside the arrow (12 to 25); column 3 is position 2, `items`; column 26
+    // is position 25, the `)` after the arrow, before the statement's end (27).
+    await inClosure({ at: wline(19, 20), layers: ['dfg'] }, '19:12-19:25');
+    expect(fromOf(await at({ at: wline(19, 3), layers: ['dfg'] }, W_GRAPH))).toBe('st:w4');
+    expect(fromOf(await at({ at: wline(19, 26), layers: ['dfg'] }, W_GRAPH))).toBe('st:w4');
+    // On a statement's own start line, a column inside its closure skips it too.
+    await inClosure({ at: wline(2, 25), layers: ['cdg'] }, '2:16-4:3');
+    // The position's bounds: column 13 is position 12, the arrow's `(` (its start: inside); column 12
+    // is position 11, the call's `(` (before it: the statement).
+    await inClosure({ at: wline(19, 13), layers: ['dfg'] }, '19:12-19:25');
+    expect(fromOf(await at({ at: wline(19, 12), layers: ['dfg'] }, W_GRAPH))).toBe('st:w4');
+    // On a spanning line, a column decides by position, not by line: 4:2 is the arrow's `}` (inside,
+    // its end row), 4:3 the `)` after it (outside: the statement); 3:4 is inside.
+    await inClosure({ at: wline(4, 3), layers: ['dfg'] }, '2:16-4:3');
+    expect(fromOf(await at({ at: wline(4, 4), layers: ['dfg'] }, W_GRAPH))).toBe('st:w0');
+    await inClosure({ at: wline(3, 5), layers: ['dfg'] }, '2:16-4:3');
+    // A CONTROL_STRUCTURE's header closure, by column: 20:18 inside the arrow, 20:2 on `if`.
+    await inClosure({ at: wline(20, 19), layers: ['cdg'] }, '20:17-20:25');
+    expect(fromOf(await at({ at: wline(20, 3), layers: ['cdg'] }, W_GRAPH))).toBe('cs:w0');
+  });
+
+  it('a located answer has no closure key; a Python line inside no closure is unchanged', async () => {
+    const env = await at({ at: wline(2), layers: ['cdg'] }, W_GRAPH);
+    expect(resultOf(env)['located']).not.toHaveProperty('closure');
+    expect(fromOf(await at({ at: line(7), layers: ['dfg'] }, W_GRAPH))).toBe('st:f3');
+    // A no-tier scope (A3) has no closure key either.
+    expect(
+      resultOf(await at({ at: line(12), layers: ['dfg'] }, W_GRAPH))['located'],
+    ).not.toHaveProperty('closure');
+  });
+
+  it('in a file changed on disk, the closure answer is partial: the scope is the stale node (Q7)', async () => {
+    const moved: GraphPayload = {
+      ...W_GRAPH,
+      nodes: W_GRAPH.nodes.map((node) =>
+        node.data?.['file'] === 'w.ts' || node.id === 'file:w.ts'
+          ? { ...node, data: { ...node.data, revision_id: sha('another text') } }
+          : node,
+      ),
+    };
+    const env = await at({ at: wline(3), layers: ['dfg'] }, moved);
+    expect([env.partial, env.stale_nodes]).toStrictEqual([true, ['m:w']]);
+    expect(resultOf(env)['located']).toMatchObject({ closure: '2:16-4:3', freshness: 'changed' });
+  });
+});
+
+describe('path_between at: closures that do not parse are ignored (A4, L6.2b)', () => {
+  it('a closures value that is not a list, or an entry that does not parse, is ignored, never a throw', async () => {
+    // Built on the closures describe's w.ts shape: one statement 2:2-4:5 in w (1 to 5); line 3 spans it.
+    const text =
+      'export function w(items: string[]) {\n  items.forEach((x) => {\n    use(x);\n  });\n}\n';
+    await writeFile(join(root, 'v.ts'), text);
+    const rev = sha(text);
+    const of = (closures: unknown): GraphPayload => ({
+      seq: 1,
+      nodes: [
+        {
+          id: 'file:v.ts',
+          type: 'FILE',
+          data: {
+            path: 'v.ts',
+            language: 'typescript',
+            revision_id: rev,
+            status: 'ready',
+            version: 1,
+          },
+        },
+        {
+          id: 'vmod',
+          type: 'MODULE',
+          data: { file: 'v.ts', range: '1:0-6:0', revision_id: rev, status: 'ready' },
+        },
+        {
+          id: 'm:v',
+          type: 'METHOD',
+          data: {
+            file: 'v.ts',
+            range: '1:0-5:1',
+            name_range: '1:16-1:17',
+            revision_id: rev,
+            status: 'ready',
+          },
+        },
+        {
+          id: 'st:v0',
+          type: 'STATEMENT',
+          data: { file: 'v.ts', range: '2:2-4:5', revision_id: rev, status: 'ready', closures },
+        },
+      ],
+      edges: [e('m:v', 'CONTAINS', 'st:v0')],
+    });
+    const v3 = { at: { file: 'v.ts', line: 3 }, layers: ['dfg'] } satisfies PathArgs;
+    expect(fromOf(await at(v3, of('2:16-4:3')))).toBe('st:v0');
+    expect(fromOf(await at(v3, of(['x', '2:16-x'])))).toBe('st:v0');
+    const valid = await at(v3, of(['x', '2:16-4:3']));
+    expect(resultOf(valid)).toMatchObject(noTier('m:v'));
+    expect(resultOf(valid)['located']).toMatchObject({ closure: '2:16-4:3' });
+  });
+});
+
+// L6.2b (decision 326e): TypeScript has statement layers; the notes and the no-tier verdict say so.
+describe('path_between: what the notes say of TypeScript (L6.2b)', () => {
+  it('the statements note and the no-tier verdict no longer say TypeScript has no statement layers', () => {
+    expect(PATH_NOTES.statements).toBe(
+      'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript; a nested function, a function written inline in a statement, module and class bodies, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
+    );
+    expect(PATH_VERDICTS.noTier).toBe(
+      'this line is in code with no statement tier (a nested function, a function written inline in a statement, a module or class body, or a method the tier skips): the graph holds no statement-level flow for it',
+    );
+    expect(PATH_NOTES.dfg).toContain(
+      'TypeScript has statement layers (cfg and cdg) but no statement-level dfg yet.',
+    );
+    for (const text of [PATH_NOTES.statements, PATH_NOTES.dfg, PATH_VERDICTS.noTier]) {
+      expect(text).not.toContain('no statement layers');
+    }
   });
 });

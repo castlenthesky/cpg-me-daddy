@@ -28,6 +28,9 @@
 // cover it; recall of every [cfg] line of a .py file (each walked METHOD's statement tier, rungs 02-09,
 // 14 and both Python fixtures); no statement-tier element from a .ts or .tsx file (phase 5's).
 // L3 (CPG layers phase 3): CDG joins the tier; rung 14 holds 41 CDG lines, from the sprint's ast oracle.
+// L6.2b (CPG layers phase 5, decision 326d): TypeScript and TSX have the tier too: recall of every [cfg]
+// line of a .ts or .tsx file (rungs 10-12 by hand; ts-decl, ts-imports and ts-layered from the
+// TypeScript-compiler oracle, tools/ts-tier-oracle.mjs, checked by hand), and misrouted.ts has none.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -227,6 +230,10 @@ const CFG_HEADS = new Set([
 /** A statement-tier line of a .py file (L2c). */
 const cfgTier = (w: Fact) => /^file:[^ ]*\.py:/.test(w.key) && CFG_HEADS.has(w.head);
 
+/** A statement-tier line of a .ts or .tsx file (L6.2b). */
+const tsCfgTier = (w: Fact) =>
+  /^file:[^ ]*\.(?:ts|tsx|mts|cts):/.test(w.key) && CFG_HEADS.has(w.head);
+
 /** A call line of a .ts or .tsx file (sprints 88a, 88a2): a CALL, an IN_SCOPE or a REACHING_DEF. */
 const tsCallTier = (w: Fact) =>
   /^file:[^ ]*\.(?:ts|tsx|mts|cts):/.test(w.key) && (w.head === 'CALL' || PASS_B_EDGES.has(w.head));
@@ -362,7 +369,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // 4 DEFINES; ts-decl 18 nodes, 9 DECLARES, 5 HAS_PARAM, 11 DEFINES; ts-layered 33 nodes,
     // 18 DECLARES, 10 HAS_PARAM, 23 DEFINES (sprint 86 adds config.ts's MODULE and its DEFINES).
     // Sprint 85: ts-imports 6 nodes (2 MODULEs, 2 METHODs, 2 PARAMs), 2 DECLARES, 2 HAS_PARAM,
-    // 4 DEFINES. Sprint 86c (decision 211): ts-decl's types.ts 20 nodes, 17 DECLARES, 2 HAS_PARAM,
+    // 4 DEFINES; L6.2b adds pick and Maybe (2 METHODs, 2 PARAMs, 2 DECLARES, 2 HAS_PARAM, 2 DEFINES:
+    // 24). Sprint 86c (decision 211): ts-decl's types.ts 20 nodes, 17 DECLARES, 2 HAS_PARAM,
     // 18 DEFINES; ts-layered 15 nodes (db.ts 10, routes.ts 1, limits.ts 4), 14 DECLARES, 15 DEFINES.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
@@ -374,8 +382,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-layered',
         'ts-imports',
       ].map(count),
-    ).toEqual([10, 11, 10, 100, 128, 14]);
-    expect(wanted.length).toBe(273);
+    ).toEqual([10, 11, 10, 100, 128, 24]);
+    expect(wanted.length).toBe(283);
   });
 
   it('emits every IMPORT line of a .ts or .tsx file and its DECLARES, with its listed properties (sprint 85)', () => {
@@ -493,15 +501,32 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     expect(new Set(wanted.map(({ w }) => w.head))).toEqual(CFG_HEADS);
   });
 
-  it('emits no statement-tier element from a .ts or .tsx file (L2c: TypeScript waits for phase 5)', () => {
-    const typescript = files().filter((f) => !isPython(f.path));
-    expect(typescript.length).toBe(16);
-    const tier = typescript.flatMap(({ path, file }) =>
-      emitted(file)
-        .facts.filter((f) => CFG_HEADS.has(f.head))
-        .map((f) => `${path}: ${f.head} ${f.key}`),
+  it('emits every [cfg] line of a .ts or .tsx file, with its listed properties (L6.2b)', () => {
+    const wanted = RUNGS.flatMap((rung) =>
+      factsOf(rung)
+        .filter(tsCfgTier)
+        .map((w) => ({ rung, w })),
     );
-    expect(tier).toEqual([]);
+    const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
+    expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
+    // Counted in the expected files' [cfg] sections: rung 10 main (7) and helper (3); rung 11
+    // Greeter.greet (3) and main (11); rung 12 view.tsx's View (6), misrouted.ts none; ts-decl 27 (six
+    // walked METHODs: Store.add, after and make empty, three one-RETURN components); ts-imports 65 (run
+    // and ItemList 23; pick 26 and Maybe 16, which branch, so the TS and TSX CONTROL_STRUCTURE and CDG
+    // rows are shown, I14); ts-layered 91.
+    const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
+    expect(
+      [
+        '10-ts-import',
+        '11-ts-receiver-call',
+        '12-tsx-routing',
+        'ts-decl',
+        'ts-imports',
+        'ts-layered',
+      ].map(count),
+    ).toEqual([10, 14, 6, 27, 65, 91]);
+    expect(wanted.length).toBe(213);
+    expect(wanted.filter(({ w }) => w.key.startsWith('file:misrouted.ts:'))).toEqual([]);
   });
 
   it('emits every IMPORT line of a .py file and its DECLARES, with its listed properties (BMO-134)', () => {
@@ -605,6 +630,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       ['file:emoji.ts:MODULE:$root', '1:0-3:0'],
       ['file:emoji.ts:MEMBER:x', '1:0-1:15'],
       ['file:emoji.ts:METHOD:f', '2:0-2:15'],
+      // L6.2b: f's tier, its body empty: METHOD_RETURN, the METHOD's range.
+      ['file:emoji.ts:METHOD_RETURN:f', '2:0-2:15'],
     ]);
   });
 

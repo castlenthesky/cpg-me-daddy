@@ -126,7 +126,10 @@ describe('check-sparsity on the ladder through the built bin', () => {
       // 14's file (MODULE, 3 METHODs, 3 PARAMs, 6 CALLs) and the [cfg] nodes of rungs 02-09 and 14
       // (2 + 2 + 5 + 2 + 4 + 4 + 5 + 2 + 41): 63 + 13 + 67, over 137 LOC = 1.044, under the bar.
       // Decision 288: rung 06's load() adds its METHOD, IMPORT and CALL and its [cfg] METHOD_RETURN and RETURN.
-      expect([files.length, nodes]).toEqual([20, 148]);
+      // L6.2b (decision 326d): and the TS [cfg] nodes: rung 10's 3 (main's METHOD_RETURN and STATEMENT,
+      // helper's METHOD_RETURN), rung 11's 4 (Greeter.greet's METHOD_RETURN; main's and its two
+      // STATEMENTs), rung 12's 2 (view.tsx's METHOD_RETURN and RETURN; misrouted.ts has no tier).
+      expect([files.length, nodes]).toEqual([20, 157]);
     },
   );
 

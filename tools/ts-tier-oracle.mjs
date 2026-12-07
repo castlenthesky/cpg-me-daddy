@@ -1,0 +1,973 @@
+// The TypeScript statement tier's accuracy oracle (L6.2b, BMO-159 phase 5; controller decisions 326 and
+// 326d Q-A). A verification tool, never a gate: `bun run check` runs its fixture test
+// (tools/ts-tier-oracle.test.mjs), not this tool over a workspace.
+//
+// usage: node tools/ts-tier-oracle.mjs <workspace> [--payload <graph.json>]
+//
+// It indexes <workspace> with the built engine (memory store; run `bun run build` first), then rebuilds
+// every TS and TSX METHOD's statement tier from the TypeScript COMPILER's AST: its own reading of each
+// statement, its own CFG builder and its own CDG, independent of tree-sitter, of
+// packages/extract/src/typescript-statements.ts and of packages/extract/src/cfg. The rules are the
+// specification's: the L6 checkpoint Q1/Q2 (decisions 312, 314), decision 326 (the closed raises list,
+// the statements with no node, closures, no tier) and 326b (a labelled empty statement), and the shape
+// model build.ts documents (a frontier with targets, a finally copied per way in, CDG by the post-
+// dominance frontier on the expanded CFG; computed here naively, with no dominator tree).
+//
+// Per METHOD it compares five sets: the tier's nodes, CFG (with kind), CDG, HAS_CALL and each node's
+// closures; and whether the METHOD has a tier at all. It prints a per-construct summary and exits 1 on
+// any diff, 0 on none, 2 on a usage or load error. One gap is listed apart and not counted as a diff:
+// a HAS_CALL the oracle wants to the CALL of `await f<T>(...)`, which Pass B never makes (tree-sitter
+// parses the await as the call's function; a call-layer gap, decision 326d Q-B), so the tier has no
+// CALL to point at. With --payload the graph is read from a file (an engine inspect payload,
+// { nodes, edges }) instead of indexed: the fixture test plants diffs that way.
+
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(import.meta.url);
+const ts = require('typescript');
+const SK = ts.SyntaxKind;
+
+// ── the oracle: one source file's function-likes ──
+
+class NoTier extends Error {}
+
+/** A header that raises nothing and holds no call or closure. */
+const plain = (at) => ({ at, raises: false, calls: [], closures: [] });
+/** Sends a frontier item to each destination. */
+const send = (p, dests) => {
+  for (const d of dests) d(p);
+};
+/** Sends node `i`'s exception way to `exc` when its header raises. */
+const raiseOf = (i, h, exc) => {
+  if (h.raises) send([i, 'exception'], exc);
+};
+/** A destination that keeps what it is sent. */
+const collect = (arr) => (p) => arr.push(p);
+
+/** Every function-like with a body in `text`, each with its tier or the reason it has none. */
+export function oracleOf(path, text) {
+  const tsx = /x$/i.test(path);
+  const sf = ts.createSourceFile(
+    path,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    tsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const pos = (offset) => {
+    const lc = sf.getLineAndCharacterOfPosition(offset);
+    return [lc.line + 1, lc.character];
+  };
+  const span = (n) => [...pos(n.getStart(sf, false)), ...pos(n.end)];
+
+  // No tier: a parse diagnostic in the body; `using` anywhere in it (the grammar damages it wherever it
+  // is); `with` or a namespace that is not `declare` among the function's own statements.
+  function damaged(fn) {
+    const lo = fn.body.pos;
+    const hi = fn.body.end;
+    for (const d of sf.parseDiagnostics ?? [])
+      if (d.start >= lo && d.start < hi) return 'parse error';
+    let why;
+    const walk = (n, own) => {
+      if (why) return;
+      if (n.kind === SK.WithStatement && own) why = 'with';
+      else if (
+        n.kind === SK.VariableDeclarationList &&
+        [ts.NodeFlags.Using, ts.NodeFlags.AwaitUsing].includes(n.flags & ts.NodeFlags.BlockScoped)
+      )
+        why = 'using';
+      else if (
+        n.kind === SK.ModuleDeclaration &&
+        own &&
+        !(n.modifiers ?? []).some((m) => m.kind === SK.DeclareKeyword)
+      )
+        why = 'namespace';
+      const inner = own && !ts.isFunctionLike(n) && !ts.isClassLike(n);
+      if (!why) ts.forEachChild(n, (c) => walk(c, inner));
+    };
+    ts.forEachChild(fn.body, (c) => walk(c, true));
+    return why;
+  }
+
+  const strip = (e) => {
+    while (e && e.kind === SK.ParenthesizedExpression) e = e.expression;
+    return e;
+  };
+  // Raises (decision 326 Q2): every expression but the closed list may raise.
+  function raises(e) {
+    if (!e) return false;
+    e = strip(e);
+    switch (e.kind) {
+      case SK.NumericLiteral:
+      case SK.BigIntLiteral:
+      case SK.StringLiteral:
+      case SK.NoSubstitutionTemplateLiteral:
+      case SK.TrueKeyword:
+      case SK.FalseKeyword:
+      case SK.NullKeyword:
+      case SK.RegularExpressionLiteral:
+      case SK.ArrowFunction:
+      case SK.FunctionExpression:
+        return false;
+      case SK.ObjectLiteralExpression:
+        return e.properties.some((p) => {
+          if (p.kind === SK.PropertyAssignment)
+            return (
+              !(
+                p.name.kind === SK.Identifier ||
+                p.name.kind === SK.StringLiteral ||
+                p.name.kind === SK.NumericLiteral
+              ) || raises(p.initializer)
+            );
+          if (
+            p.kind === SK.MethodDeclaration ||
+            p.kind === SK.GetAccessor ||
+            p.kind === SK.SetAccessor
+          )
+            return p.name.kind === SK.ComputedPropertyName;
+          return true;
+        });
+      case SK.ArrayLiteralExpression:
+        return e.elements.some(
+          (x) => x.kind === SK.SpreadElement || (x.kind !== SK.OmittedExpression && raises(x)),
+        );
+      default:
+        return true;
+    }
+  }
+
+  // A literal condition's truth, by the language's own values; undefined when not a literal.
+  function truth(e) {
+    if (!e) return undefined;
+    e = strip(e);
+    switch (e.kind) {
+      case SK.TrueKeyword:
+      case SK.RegularExpressionLiteral:
+        return true;
+      case SK.FalseKeyword:
+      case SK.NullKeyword:
+        return false;
+      case SK.NumericLiteral:
+        return Number(e.text) !== 0;
+      case SK.BigIntLiteral:
+        return BigInt(e.text.replace(/n$/, '')) !== 0n;
+      case SK.StringLiteral:
+      case SK.NoSubstitutionTemplateLiteral:
+        return e.text.length > 0;
+      default:
+        return undefined;
+    }
+  }
+
+  // Calls: Pass B's CALL set (a named callee through `!`; an await of a named call is one CALL at the
+  // await; a tagged template), not entering a deferred body, a class, a nested declaration or a const
+  // a METHOD is read from; an object method only through its computed name; type nodes skipped.
+  function namedCallee(c) {
+    while (c.kind === SK.NonNullExpression) c = c.expression;
+    if (c.kind === SK.Identifier || c.kind === SK.SuperKeyword) return true;
+    if (c.kind === SK.PropertyAccessExpression)
+      return c.name.kind === SK.Identifier || c.name.kind === SK.PrivateIdentifier;
+    return false;
+  }
+  const isCall = (n) =>
+    ((n.kind === SK.CallExpression || n.kind === SK.NewExpression) && namedCallee(n.expression)) ||
+    (n.kind === SK.TaggedTemplateExpression && namedCallee(n.tag));
+  const STOP = new Set([
+    SK.ArrowFunction,
+    SK.FunctionExpression,
+    SK.ClassExpression,
+    SK.ClassDeclaration,
+    SK.FunctionDeclaration,
+    SK.InterfaceDeclaration,
+    SK.TypeAliasDeclaration,
+    SK.EnumDeclaration,
+    SK.ModuleDeclaration,
+  ]);
+  function isMethodConst(n) {
+    if (n.kind !== SK.VariableStatement) return false;
+    const l = n.declarationList;
+    if (!(l.flags & ts.NodeFlags.Const) || l.declarations.length !== 1) return false;
+    const d = l.declarations[0];
+    return (
+      d.name.kind === SK.Identifier &&
+      d.initializer !== undefined &&
+      [SK.ArrowFunction, SK.FunctionExpression].includes(d.initializer.kind)
+    );
+  }
+  const awaitGeneric = [];
+  function callsOf(parts) {
+    const out = [];
+    const visit = (n) => {
+      if (!n) return;
+      if (STOP.has(n.kind) || isMethodConst(n)) return;
+      if (ts.isTypeNode(n) && n.kind !== SK.ExpressionWithTypeArguments) return;
+      if (
+        n.kind === SK.MethodDeclaration ||
+        n.kind === SK.GetAccessor ||
+        n.kind === SK.SetAccessor
+      ) {
+        if (n.name.kind === SK.ComputedPropertyName) visit(n.name);
+        return;
+      }
+      if (
+        n.kind === SK.AwaitExpression &&
+        n.expression.kind === SK.CallExpression &&
+        namedCallee(n.expression.expression)
+      ) {
+        out.push(span(n));
+        if (n.expression.typeArguments !== undefined) awaitGeneric.push(span(n));
+        ts.forEachChild(n.expression, visit);
+        return;
+      }
+      if (isCall(n)) out.push(span(n));
+      ts.forEachChild(n, visit);
+    };
+    for (const p of parts) visit(p);
+    return out;
+  }
+
+  // Closures (decision 326 Q4): an arrow, a function expression, an object's method or accessor, a
+  // class body (from its `{`); a class's decorators and heritage are read first, in source order.
+  function closuresOf(parts) {
+    const out = [];
+    const visit = (n) => {
+      if (!n) return;
+      if (n.kind === SK.ArrowFunction || n.kind === SK.FunctionExpression) {
+        out.push(span(n));
+        return;
+      }
+      if (
+        (n.kind === SK.MethodDeclaration ||
+          n.kind === SK.GetAccessor ||
+          n.kind === SK.SetAccessor) &&
+        n.parent.kind === SK.ObjectLiteralExpression
+      ) {
+        out.push(span(n));
+        return;
+      }
+      if (n.kind === SK.ClassExpression || n.kind === SK.ClassDeclaration) {
+        for (const m of n.modifiers ?? []) visit(m);
+        for (const h of n.heritageClauses ?? []) visit(h);
+        out.push([...pos(n.members.pos - 1), ...pos(n.end)]);
+        return;
+      }
+      ts.forEachChild(n, visit);
+    };
+    for (const p of parts) visit(p);
+    return out;
+  }
+
+  // ── statements to shapes ──
+  // A header's `at` is its node's whole range [line, col, line, col] (the stored node's range).
+  const hdr = (node, r, parts, at) => ({
+    at: at ?? span(node),
+    raises: r,
+    calls: callsOf(parts),
+    closures: closuresOf(parts),
+  });
+  function noNode(s) {
+    switch (s.kind) {
+      case SK.EmptyStatement:
+      case SK.FunctionDeclaration:
+      case SK.InterfaceDeclaration:
+      case SK.TypeAliasDeclaration:
+        return true;
+      case SK.EnumDeclaration:
+        return (s.modifiers ?? []).some(
+          (m) => m.kind === SK.ConstKeyword || m.kind === SK.DeclareKeyword,
+        );
+      case SK.ClassDeclaration:
+      case SK.VariableStatement:
+      case SK.ModuleDeclaration:
+        return (s.modifiers ?? []).some((m) => m.kind === SK.DeclareKeyword);
+      default:
+        return false;
+    }
+  }
+  const list = (s) =>
+    (!s ? [] : s.kind === SK.Block ? [...s.statements] : [s]).filter((x) => !noNode(x));
+  function declHeader(l, at) {
+    const r = l.declarations.some((d) => d.name.kind !== SK.Identifier || raises(d.initializer));
+    return hdr(
+      l,
+      r,
+      l.declarations.flatMap((d) => [d.name, d.initializer]),
+      at,
+    );
+  }
+  /** The finally clause's range: from the `finally` keyword to the end of its block. */
+  function finallyAnchor(t) {
+    const head = sf.text.slice(t.getStart(sf), t.finallyBlock.getStart(sf));
+    return [...pos(t.getStart(sf) + head.lastIndexOf('finally')), ...pos(t.finallyBlock.end)];
+  }
+  /** A classic for's initializer as tree-sitter holds it: through the `;` after it. */
+  const initRange = (n) => [...pos(n.getStart(sf, false)), ...pos(sf.text.indexOf(';', n.end) + 1)];
+  function shape(s) {
+    switch (s.kind) {
+      case SK.ExpressionStatement:
+        return {
+          kind: 'statement',
+          type: 'expression',
+          h: hdr(s, raises(s.expression), [s.expression]),
+        };
+      case SK.VariableStatement:
+        return { kind: 'statement', type: 'variable', h: declHeader(s.declarationList, span(s)) };
+      case SK.ClassDeclaration:
+        return {
+          kind: 'statement',
+          type: 'class',
+          h: { at: span(s), raises: true, calls: [], closures: closuresOf([s]) },
+        };
+      case SK.EnumDeclaration:
+        return {
+          kind: 'statement',
+          type: 'enum',
+          h: { at: span(s), raises: true, calls: [], closures: [] },
+        };
+      case SK.DebuggerStatement:
+        return { kind: 'statement', type: 'debugger', h: plain(span(s)) };
+      case SK.ReturnStatement:
+        return { kind: 'return', h: hdr(s, raises(s.expression), [s.expression]) };
+      case SK.ThrowStatement:
+        return { kind: 'throw', h: hdr(s, true, [s.expression]) };
+      case SK.BreakStatement:
+      case SK.ContinueStatement:
+        return {
+          kind: s.kind === SK.BreakStatement ? 'break' : 'continue',
+          h: plain(span(s)),
+          label: s.label?.text,
+        };
+      case SK.IfStatement: {
+        const branches = [];
+        let cur = s;
+        for (;;) {
+          branches.push({
+            h: hdr(cur, raises(cur.expression), [cur.expression]),
+            truth: truth(cur.expression),
+            body: list(cur.thenStatement),
+          });
+          const alt = cur.elseStatement;
+          if (alt && alt.kind === SK.IfStatement) {
+            cur = alt;
+            continue;
+          }
+          return { kind: 'if', branches, orelse: list(alt) };
+        }
+      }
+      case SK.WhileStatement:
+      case SK.DoStatement:
+        return {
+          kind: s.kind === SK.WhileStatement ? 'while' : 'do',
+          h: hdr(s, raises(s.expression), [s.expression]),
+          truth: truth(s.expression),
+          body: list(s.statement),
+        };
+      case SK.ForStatement: {
+        const init =
+          s.initializer === undefined
+            ? undefined
+            : ts.isVariableDeclarationList(s.initializer)
+              ? { type: 'variable', h: declHeader(s.initializer, initRange(s.initializer)) }
+              : {
+                  type: 'expression',
+                  h: hdr(
+                    s.initializer,
+                    raises(s.initializer),
+                    [s.initializer],
+                    initRange(s.initializer),
+                  ),
+                };
+        const update = s.incrementor && {
+          type: 'expression',
+          h: hdr(s.incrementor, raises(s.incrementor), [s.incrementor]),
+        };
+        return {
+          kind: 'for',
+          h: hdr(s, raises(s.condition), [s.condition]),
+          truth: s.condition === undefined ? true : truth(s.condition),
+          init,
+          update,
+          body: list(s.statement),
+        };
+      }
+      case SK.ForInStatement:
+      case SK.ForOfStatement:
+        return {
+          kind: 'for',
+          h: hdr(s, true, [s.initializer, s.expression]),
+          body: list(s.statement),
+        };
+      case SK.SwitchStatement:
+        return {
+          kind: 'switch',
+          h: hdr(s, raises(s.expression), [s.expression]),
+          clauses: s.caseBlock.clauses.map((c) => ({
+            isDefault: c.kind === SK.DefaultClause,
+            h:
+              c.kind === SK.DefaultClause
+                ? plain(span(c))
+                : hdr(c, raises(c.expression), [c.expression]),
+            body: c.statements.filter((x) => !noNode(x)),
+          })),
+        };
+      case SK.TryStatement: {
+        const c = s.catchClause;
+        const v = c?.variableDeclaration;
+        return {
+          kind: 'try',
+          h: plain(span(s)),
+          body: list(s.tryBlock),
+          handler: c && {
+            h: hdr(c, v !== undefined && v.name.kind !== SK.Identifier, v ? [v.name] : []),
+            body: list(c.block),
+          },
+          final: s.finallyBlock && { h: plain(finallyAnchor(s)), body: list(s.finallyBlock) },
+        };
+      }
+      case SK.LabeledStatement:
+        return s.statement.kind === SK.EmptyStatement
+          ? { kind: 'block', body: [] }
+          : { kind: 'labeled', label: s.label.text, body: s.statement };
+      case SK.Block:
+        return { kind: 'block', body: list(s) };
+      default:
+        throw new NoTier(`unread ${SK[s.kind]}`);
+    }
+  }
+
+  // ── the builder: one node per header (two fixed: METHOD 0, METHOD_RETURN 1), edges with kind ──
+  function build(fn, expand) {
+    const nodes = [
+      ['METHOD', null, null],
+      ['METHOD_RETURN', null, null],
+    ];
+    const meta = [null, null];
+    const edges = new Map();
+    const add = (label, sub, h) => {
+      nodes.push([label, sub, h.at]);
+      meta.push(h);
+      return nodes.length - 1;
+    };
+    const edge = (a, b, k) => edges.set(`${a},${b},${k}`, [a, b, k]);
+    const toNode = (i) => (p) => edge(p[0], i, p[1]);
+    const make = (label, sub, h, fr, exc) => {
+      const i = add(label, sub, h);
+      for (const p of fr) edge(p[0], i, p[1]);
+      raiseOf(i, h, exc);
+      return i;
+    };
+    const runList = (stmts, fr, ctx) => {
+      for (const s of stmts) fr = run(shape(s), fr, ctx);
+      return fr;
+    };
+    function loopCtx(ctx, labels, breaks, back) {
+      const brk = new Map(ctx.brk);
+      brk.set('', [collect(breaks)]);
+      const cont = new Map(ctx.cont);
+      for (const l of ['', ...labels]) cont.set(l, [toNode(back)]);
+      return { ...ctx, brk, cont };
+    }
+    function run(sh, fr, ctx, labels = []) {
+      switch (sh.kind) {
+        case 'statement':
+          return [[make('STATEMENT', sh.type, sh.h, fr, ctx.exc), 'next']];
+        case 'return':
+          send([make('RETURN', null, sh.h, fr, ctx.exc), 'next'], ctx.ret);
+          return [];
+        case 'throw':
+          send(
+            [
+              make('CONTROL_STRUCTURE', 'THROW', { ...sh.h, raises: false }, fr, ctx.exc),
+              'exception',
+            ],
+            ctx.raise,
+          );
+          return [];
+        case 'break':
+        case 'continue': {
+          const i = make('CONTROL_STRUCTURE', sh.kind.toUpperCase(), sh.h, fr, ctx.exc);
+          const t = (sh.kind === 'break' ? ctx.brk : ctx.cont).get(sh.label ?? '');
+          if (t) send([i, 'next'], t);
+          return [];
+        }
+        case 'if': {
+          const out = [];
+          let inc = fr;
+          sh.branches.forEach((b, k) => {
+            const i = make('CONTROL_STRUCTURE', 'IF', b.h, inc, ctx.exc);
+            out.push(...runList(b.body, b.truth === false ? [] : [[i, 'true']], ctx));
+            const f = b.truth === true ? [] : [[i, 'false']];
+            if (k === sh.branches.length - 1) out.push(...runList(sh.orelse, f, ctx));
+            else inc = f;
+          });
+          return out;
+        }
+        case 'while':
+        case 'do': {
+          const isDo = sh.kind === 'do';
+          const i = isDo
+            ? add('CONTROL_STRUCTURE', 'DO', sh.h)
+            : make('CONTROL_STRUCTURE', 'WHILE', sh.h, fr, ctx.exc);
+          if (isDo) raiseOf(i, sh.h, ctx.exc);
+          const breaks = [];
+          const entry = sh.truth === false ? [] : [[i, 'true']];
+          const out = runList(
+            sh.body,
+            isDo ? [...fr, ...entry] : entry,
+            loopCtx(ctx, labels, breaks, i),
+          );
+          for (const p of out) edge(p[0], i, p[1]);
+          return [...(sh.truth === true ? [] : [[i, 'false']]), ...breaks];
+        }
+        case 'for': {
+          let entry = fr;
+          if (sh.init) entry = [[make('STATEMENT', sh.init.type, sh.init.h, fr, ctx.exc), 'next']];
+          const i = make('CONTROL_STRUCTURE', 'FOR', sh.h, entry, ctx.exc);
+          const u = sh.update
+            ? make('STATEMENT', sh.update.type, sh.update.h, [], ctx.exc)
+            : undefined;
+          const back = u ?? i;
+          const breaks = [];
+          const out = runList(
+            sh.body,
+            sh.truth === false ? [] : [[i, 'true']],
+            loopCtx(ctx, labels, breaks, back),
+          );
+          for (const p of out) edge(p[0], back, p[1]);
+          if (u !== undefined) edge(u, i, 'next');
+          return [...(sh.truth === true ? [] : [[i, 'false']]), ...breaks];
+        }
+        case 'switch': {
+          const i = make('CONTROL_STRUCTURE', 'SWITCH', sh.h, fr, ctx.exc);
+          let way = [[i, 'next']];
+          const at = new Map();
+          for (const c of sh.clauses) {
+            if (c.isDefault) continue;
+            const k = make('CONTROL_STRUCTURE', 'CASE', c.h, way, ctx.exc);
+            at.set(c, k);
+            way = [[k, 'false']];
+          }
+          const breaks = [];
+          const brk = new Map(ctx.brk);
+          brk.set('', [collect(breaks)]);
+          let prev = [];
+          for (const c of sh.clauses)
+            prev = runList(c.body, [...(at.has(c) ? [[at.get(c), 'true']] : way), ...prev], {
+              ...ctx,
+              brk,
+            });
+          return [...prev, ...breaks, ...(sh.clauses.some((c) => c.isDefault) ? [] : way)];
+        }
+        case 'labeled': {
+          const breaks = [];
+          const brk = new Map(ctx.brk);
+          brk.set(sh.label, [collect(breaks)]);
+          return [...run(shape(sh.body), fr, { ...ctx, brk }, [...labels, sh.label]), ...breaks];
+        }
+        case 'block':
+          return runList(sh.body, fr, ctx);
+        case 'try':
+          return runTry(sh, fr, ctx);
+        default:
+          throw new Error(sh.kind);
+      }
+    }
+    function runTry(sh, fr, ctx) {
+      const t = make('CONTROL_STRUCTURE', 'TRY', sh.h, fr, ctx.exc);
+      const c = sh.handler ? add('CONTROL_STRUCTURE', 'CATCH', sh.handler.h) : undefined;
+      let inner = ctx;
+      let fin;
+      if (sh.final) {
+        fin = { ways: [], copies: new Map() };
+        fin.copy = (way) => {
+          const key = expand ? way : '*';
+          if (!fin.copies.has(key))
+            fin.copies.set(key, add('CONTROL_STRUCTURE', 'FINALLY', sh.final.h));
+          return fin.copies.get(key);
+        };
+        const lead = (way) => (p) => {
+          edge(p[0], fin.copy(way), p[1]);
+          if (!fin.ways.includes(way)) fin.ways.push(way);
+        };
+        const per = (kind, m) => new Map([...m.keys()].map((l) => [l, [lead(`${kind}:${l}`)]]));
+        inner = {
+          exc: [lead('exception')],
+          raise: [lead('exception')],
+          ret: [lead('return')],
+          brk: per('break', ctx.brk),
+          cont: per('continue', ctx.cont),
+        };
+      }
+      const bodyCtx = c === undefined ? inner : { ...inner, exc: [toNode(c)], raise: [toNode(c)] };
+      const bodyOut = runList(sh.body, [[t, 'next']], bodyCtx);
+      let handlerOut = [];
+      if (c !== undefined) {
+        raiseOf(c, sh.handler.h, inner.exc);
+        handlerOut = runList(sh.handler.body, [[c, 'true']], inner);
+      }
+      const normal = [...bodyOut, ...handlerOut];
+      if (!fin) return normal;
+      for (const p of normal) {
+        edge(p[0], fin.copy('normal'), p[1]);
+        if (!fin.ways.includes('normal')) fin.ways.push('normal');
+      }
+      if (fin.copies.size === 0) fin.copy('normal');
+      const out = [];
+      for (const [key, at] of fin.copies) {
+        const ways = expand ? (fin.ways.includes(key) ? [key] : []) : fin.ways;
+        const fo = runList(sh.final.body, [[at, 'next']], ctx);
+        for (const w of ways) {
+          if (w === 'normal') {
+            out.push(...fo);
+            continue;
+          }
+          let dests;
+          if (w === 'exception') dests = ctx.raise;
+          else if (w === 'return') dests = ctx.ret;
+          else {
+            const cut = w.indexOf(':');
+            dests = (w.slice(0, cut) === 'break' ? ctx.brk : ctx.cont).get(w.slice(cut + 1));
+          }
+          if (dests) for (const p of fo) send(p, dests);
+        }
+      }
+      return out;
+    }
+
+    const exit = toNode(1);
+    const rootCtx = { exc: [], raise: [exit], ret: [exit], brk: new Map(), cont: new Map() };
+    const body = fn.body;
+    const out =
+      body.kind === SK.Block
+        ? runList(list(body), [[0, 'next']], rootCtx)
+        : run({ kind: 'return', h: hdr(body, raises(body), [body]) }, [[0, 'next']], rootCtx);
+    for (const p of out) edge(p[0], 1, p[1]);
+    return { nodes, meta, edges: [...edges.values()] };
+  }
+
+  const fns = [];
+  const collectFns = (n) => {
+    if ((ts.isFunctionLike(n) || ts.isClassStaticBlockDeclaration(n)) && n.body) fns.push(n);
+    ts.forEachChild(n, collectFns);
+  };
+  collectFns(sf);
+  return {
+    awaitGeneric,
+    functions: fns.map((fn) => {
+      const rec = { span: span(fn) };
+      try {
+        const why = damaged(fn);
+        if (why) throw new NoTier(why);
+        const g = build(fn, false);
+        rec.tier = true;
+        rec.nodes = g.nodes;
+        rec.edges = g.edges.map(([a, b, k]) => [g.nodes[a], g.nodes[b], k]);
+        rec.cdg = cdgOf(build(fn, true));
+        rec.calls = g.nodes.flatMap((n, i) =>
+          g.meta[i]?.calls.length ? [[n, g.meta[i].calls]] : [],
+        );
+        rec.closures = g.nodes.flatMap((n, i) =>
+          g.meta[i]?.closures.length ? [[n, g.meta[i].closures]] : [],
+        );
+      } catch (e) {
+        if (!(e instanceof NoTier)) throw e;
+        rec.tier = e.message;
+      }
+      return rec;
+    }),
+  };
+}
+
+/**
+ * CDG on the expanded CFG: Y depends on X when a copy of X has two successors that reach the exit, one
+ * from which every path meets a copy of Y and one from which some path meets none (each node keyed by
+ * its label, kind and position, so a finally's copies are one node).
+ */
+function cdgOf(x) {
+  const n = x.nodes.length;
+  const succ = Array.from({ length: n }, () => new Set());
+  const pred = Array.from({ length: n }, () => new Set());
+  for (const [a, b] of x.edges) {
+    succ[a].add(b);
+    pred[b].add(a);
+  }
+  const reachBack = (skip) => {
+    const seen = new Set([1]);
+    const stack = [1];
+    while (stack.length) {
+      for (const p of pred[stack.pop()]) {
+        if (!seen.has(p) && !skip(p)) {
+          seen.add(p);
+          stack.push(p);
+        }
+      }
+    }
+    return seen;
+  };
+  const reaches = reachBack(() => false);
+  const origins = new Map();
+  x.nodes.forEach((node, i) => {
+    const k = JSON.stringify(node);
+    if (!origins.has(k)) origins.set(k, []);
+    origins.get(k).push(i);
+  });
+  const out = new Set();
+  for (const [k, copies] of origins) {
+    if (copies.includes(0) || copies.includes(1)) continue;
+    const these = new Set(copies);
+    const avoid = reachBack((p) => these.has(p));
+    for (let i = 0; i < n; i++) {
+      const ss = [...succ[i]].filter((s) => reaches.has(s));
+      if (ss.length >= 2 && ss.some((s) => !avoid.has(s)) && ss.some((s) => avoid.has(s)))
+        out.add(JSON.stringify([x.nodes[i], JSON.parse(k)]));
+    }
+  }
+  return [...out].map((s) => JSON.parse(s));
+}
+
+// ── the comparison ──
+
+const TIER = new Set(['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'METHOD_RETURN']);
+const rangeOf = (s) => s.split('-').flatMap((p) => p.split(':').map(Number));
+const within = (a, b) =>
+  (a[0] > b[0] || (a[0] === b[0] && a[1] >= b[1])) &&
+  (a[2] < b[2] || (a[2] === b[2] && a[3] <= b[3]));
+const size = (s) => (s[2] - s[0]) * 1e6 + (s[3] - s[1]);
+const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
+
+/** Compares `payload` ({ nodes, edges }) with the oracle over the TS/TSX files under `root`. */
+export function compare(root, payload) {
+  const nodes = new Map(payload.nodes.map((n) => [n.id, n]));
+  // A tier node's key: label, statement or control-structure type, whole range. A METHOD_RETURN's range
+  // must be its METHOD's (emit.ts): its key is the oracle's [METHOD_RETURN, null, null] only then.
+  const key = (id) => {
+    const n = nodes.get(id);
+    if (n.type === 'METHOD') return JSON.stringify([n.type, null, null]);
+    if (n.type === 'METHOD_RETURN') {
+      const method = nodes.get(owner.get(id) ?? '');
+      const same = method !== undefined && method.data?.range === n.data?.range;
+      return JSON.stringify([n.type, null, same ? null : rangeOf(n.data?.range ?? '')]);
+    }
+    const d = n.data ?? {};
+    return JSON.stringify([
+      n.type,
+      d.statement_type ?? d.control_structure_type ?? null,
+      rangeOf(d.range),
+    ]);
+  };
+  const owner = new Map();
+  const members = new Map();
+  for (const e of payload.edges) {
+    if (e.type !== 'CONTAINS' || nodes.get(e.source)?.type !== 'METHOD') continue;
+    if (!TIER.has(nodes.get(e.target)?.type)) continue;
+    owner.set(e.target, e.source);
+    if (!members.has(e.source)) members.set(e.source, []);
+    members.get(e.source).push(e.target);
+  }
+  const per = new Map();
+  const put = (dim, method, item) => {
+    const k = `${dim}|${method}`;
+    if (!per.has(k)) per.set(k, new Set());
+    per.get(k).add(JSON.stringify(item));
+  };
+  for (const e of payload.edges) {
+    const from =
+      owner.get(e.source) ?? (nodes.get(e.source)?.type === 'METHOD' ? e.source : undefined);
+    if (from === undefined) continue;
+    if (e.type === 'CFG')
+      put('CFG', from, [JSON.parse(key(e.source)), JSON.parse(key(e.target)), e.data?.kind]);
+    else if (e.type === 'CDG')
+      put('CDG', from, [JSON.parse(key(e.source)), JSON.parse(key(e.target))]);
+    else if (e.type === 'HAS_CALL' && nodes.has(e.target))
+      put('HAS_CALL', from, [JSON.parse(key(e.source)), rangeOf(nodes.get(e.target).data.range)]);
+  }
+
+  const oracle = new Map();
+  const files = payload.nodes.filter(
+    (n) => n.type === 'FILE' && ['typescript', 'tsx'].includes(n.data?.language),
+  );
+  for (const f of files) {
+    const path = f.data.path;
+    oracle.set(path, oracleOf(path, readFileSync(join(root, path), 'utf8')));
+  }
+  const methods = [...nodes.values()].filter(
+    (n) => n.type === 'METHOD' && TS_FILE.test(n.data?.file ?? '') && oracle.has(n.data.file),
+  );
+  const rangesIn = new Map();
+  for (const m of methods) {
+    if (!rangesIn.has(m.data.file)) rangesIn.set(m.data.file, []);
+    rangesIn.get(m.data.file).push(rangeOf(m.data.range));
+  }
+
+  const s = {
+    methods: 0,
+    compared: 0,
+    zeroDiff: 0,
+    noTierBoth: 0,
+    nested: 0,
+    noBody: 0,
+    sizes: {},
+    diffs: [],
+    constructs: {},
+    gap: [],
+  };
+  const tally = (dim, side, n) => {
+    s.sizes[dim] ??= { graph: 0, oracle: 0 };
+    s.sizes[dim][side] += n;
+  };
+  for (const m of methods) {
+    s.methods += 1;
+    const file = m.data.file;
+    const range = rangeOf(m.data.range);
+    const where = `${file}:${range[0]} ${m.data.name}`;
+    const found = oracle.get(file);
+    const cands = found.functions.filter((r) => within(r.span, range));
+    if (cands.length === 0) {
+      s.noBody += 1;
+      continue;
+    }
+    const o = cands.reduce((a, b) => (size(b.span) > size(a.span) ? b : a));
+    const tiered = members.has(m.id);
+    if (o.tier !== true) {
+      if (tiered) s.diffs.push(`${where}: a tier, the oracle none (${o.tier})`);
+      else s.noTierBoth += 1;
+      continue;
+    }
+    if (!tiered) {
+      const r = range.join();
+      const nested = rangesIn.get(file).some((x) => x.join() !== r && within(range, x));
+      if (nested) s.nested += 1;
+      else s.diffs.push(`${where}: no tier, the oracle one`);
+      continue;
+    }
+    s.compared += 1;
+    const gap = new Set(found.awaitGeneric.map((x) => JSON.stringify(x)));
+    const want = {
+      nodes: new Set(o.nodes.slice(1).map((x) => JSON.stringify(x))),
+      CFG: new Set(o.edges.map((x) => JSON.stringify(x))),
+      CDG: new Set(o.cdg.map((x) => JSON.stringify(x))),
+      HAS_CALL: new Set(o.calls.flatMap(([nd, cs]) => cs.map((c) => JSON.stringify([nd, c])))),
+      closures: new Set(o.closures.flatMap(([nd, cs]) => cs.map((c) => JSON.stringify([nd, c])))),
+    };
+    const got = {
+      nodes: new Set(members.get(m.id).map(key)),
+      CFG: per.get(`CFG|${m.id}`) ?? new Set(),
+      CDG: per.get(`CDG|${m.id}`) ?? new Set(),
+      HAS_CALL: per.get(`HAS_CALL|${m.id}`) ?? new Set(),
+      closures: new Set(
+        members
+          .get(m.id)
+          .flatMap((id) =>
+            (nodes.get(id).data?.closures ?? []).map((c) =>
+              JSON.stringify([JSON.parse(key(id)), rangeOf(c)]),
+            ),
+          ),
+      ),
+    };
+    let differs = false;
+    for (const dim of Object.keys(want)) {
+      tally(dim, 'graph', got[dim].size);
+      tally(dim, 'oracle', want[dim].size);
+      const extra = [...got[dim]].filter((x) => !want[dim].has(x));
+      let missing = [...want[dim]].filter((x) => !got[dim].has(x));
+      if (dim === 'HAS_CALL') {
+        for (const x of missing.filter((y) => gap.has(JSON.stringify(JSON.parse(y)[1]))))
+          s.gap.push(`${file}:${JSON.parse(x)[1][0]} ${m.data.name}`);
+        missing = missing.filter((x) => !gap.has(JSON.stringify(JSON.parse(x)[1])));
+      }
+      if (extra.length === 0 && missing.length === 0) continue;
+      differs = true;
+      /** Counts each item of one side by its construct (the sub-kinds of its nodes, in order). */
+      const blame = (side, items) => {
+        for (const it of items) {
+          const subs = JSON.parse(it)
+            .filter((p) => Array.isArray(p) && typeof p[0] === 'string')
+            .map((p) => String(p[1] ?? p[0]));
+          const c = `${dim} ${side} ${subs.join('>')}`;
+          s.constructs[c] = (s.constructs[c] ?? 0) + 1;
+        }
+      };
+      blame('graph only', extra);
+      blame('oracle only', missing);
+      s.diffs.push(`${where}: ${dim} (${extra.length} graph only, ${missing.length} oracle only)`);
+    }
+    if (!differs) s.zeroDiff += 1;
+  }
+  return s;
+}
+
+/** The summary's lines. */
+export function summaryLines(root, s) {
+  const lines = [
+    `ts-tier-oracle: ${root}`,
+    `METHODs: ${s.methods} TS/TSX; ${s.compared} compared, ${s.zeroDiff} at zero diff; ${s.noTierBoth} with no tier by both; ${s.nested} nested, not walked; ${s.noBody} with no body`,
+  ];
+  for (const [dim, n] of Object.entries(s.sizes))
+    lines.push(`${dim}: graph ${n.graph}, oracle ${n.oracle}`);
+  const constructs = Object.entries(s.constructs).toSorted(([a], [b]) => (a < b ? -1 : 1));
+  for (const [c, n] of constructs) lines.push(`diff ${c}: ${n}`);
+  for (const d of s.diffs) lines.push(`diff at ${d}`);
+  lines.push(
+    `call-layer gap (await f<T>(...), no CALL; not a tier diff): ${s.gap.length}${s.gap.length ? `: ${s.gap.join(', ')}` : ''}`,
+  );
+  lines.push(s.diffs.length === 0 ? 'verdict: zero diff' : `verdict: ${s.diffs.length} diffs`);
+  return lines;
+}
+
+async function indexed(root) {
+  const { createEngine } = require(join(REPO, 'packages/engine/dist/index.js'));
+  const engine = createEngine({
+    version: '0.0.0-oracle',
+    consumers: { inspect: false, store: 'memory', vscode: false },
+  });
+  const session = await engine.connect(
+    { host: '127.0.0.1', port: 1, graph: 'ts-tier-oracle' },
+    { readOnly: false },
+  );
+  try {
+    await engine.index(
+      { config: { root }, session, resumeFrom: null },
+      () => {},
+      new AbortController().signal,
+    );
+    return await engine.inspect(session, { root });
+  } finally {
+    await session.close();
+  }
+}
+
+async function main(argv) {
+  const args = [...argv];
+  const at = args.indexOf('--payload');
+  const payloadPath = at === -1 ? undefined : args.splice(at, 2)[1];
+  if (args.length !== 1 || (at !== -1 && payloadPath === undefined)) {
+    process.stderr.write(
+      'usage: node tools/ts-tier-oracle.mjs <workspace> [--payload <graph.json>]\n',
+    );
+    return 2;
+  }
+  const root = resolve(args[0]);
+  let payload;
+  try {
+    payload =
+      payloadPath === undefined
+        ? await indexed(root)
+        : JSON.parse(readFileSync(payloadPath, 'utf8'));
+  } catch (caught) {
+    process.stderr.write(
+      `ts-tier-oracle: ${caught instanceof Error ? caught.message : String(caught)} (run bun run build first)\n`,
+    );
+    return 2;
+  }
+  const s = compare(root, payload);
+  process.stdout.write(`${summaryLines(root, s).join('\n')}\n`);
+  return s.diffs.length === 0 ? 0 : 1;
+}
+
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2));
+}
