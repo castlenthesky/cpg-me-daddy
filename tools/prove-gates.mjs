@@ -1014,6 +1014,8 @@ const CASES = [
     name: 'check:gates --verify-ledgers rejects a case in no shard and a case in two (shard coverage)',
     expectOutput:
       /case "lint rejects an unused local variable \(no-unused-vars\)" ran in no shard[\s\S]*case "lint rejects an unused function parameter \(no-unused-vars, args: all\)" ran 2 times \(shards 1\/2, 2\/2\)/,
+    // The ledgers are a fast run's: judged as anything else, the slow cases or a selection line show.
+    forbidOutput: /ran selection|is not a case|test:mutation rejects|test:vscode-host fails/,
     run() {
       const fast = CASES.filter((c) => !c.slow).map((c) => c.name);
       const [first, second] = fast;

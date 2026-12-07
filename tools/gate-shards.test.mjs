@@ -24,16 +24,33 @@ function unquotedRefusals(texts) {
 
 describe('parseShard', () => {
   it('reads <index>/<total>', () => {
-    expect([parseShard('3/8'), parseShard('1/1'), parseShard('8/8'), parseShard('10/12')]).toEqual([
+    const read = ['3/8', '1/1', '8/8', '10/12', '2/10'].map((text) => parseShard(text));
+    expect(read).toEqual([
       { index: 3, total: 8 },
       { index: 1, total: 1 },
       { index: 8, total: 8 },
       { index: 10, total: 12 },
+      { index: 2, total: 10 },
     ]);
   });
 
   it('refuses anything else, quoting it', () => {
-    const bad = ['0/8', '9/8', '3', '3/', '/8', 'a/b', '3/8x', ' 3/8', '-1/8', '1.5/8', '3/0', ''];
+    const bad = [
+      '0/8',
+      '9/8',
+      '12/9',
+      '3',
+      '3/',
+      '/8',
+      'a/b',
+      '3/8x',
+      '3/8/1',
+      ' 3/8',
+      '-1/8',
+      '1.5/8',
+      '3/0',
+      '',
+    ];
     expect(unquotedRefusals(bad)).toEqual([]);
   });
 });
@@ -58,6 +75,12 @@ describe('shardCases', () => {
     // u5 -> 1, v4 -> 2, w1 -> 2 (4 < 5). A default under 4 would give [['v'], ['u', 'w']].
     const cases = [{ name: 'u' }, { name: 'v', weight: 4 }, { name: 'w', weight: 1 }];
     expect(names(shardCases(cases, 2))).toEqual([['u'], ['v', 'w']]);
+  });
+
+  it('weighs a case of weight 0 at 0, not at the default', () => {
+    // y5 (the default) -> 1, x0 -> 2. Reading 0 as "no weight" would tie them and give [['x'], ['y']].
+    const cases = [{ name: 'x', weight: 0 }, { name: 'y' }];
+    expect(names(shardCases(cases, 2))).toEqual([['y'], ['x']]);
   });
 
   it('takes equal weights in input order, and breaks a tie between shards to the lowest', () => {
@@ -167,6 +190,26 @@ describe('verifyLedgers', () => {
     ]);
   });
 
+  it('names every status other than ok, and a missing shard 1', () => {
+    const odd = [
+      { name: 'a', status: 'SKIP', seconds: 0 },
+      { name: 'b', status: '', seconds: 0 },
+    ];
+    expect(verifyLedgers(expected, [ledger('2/2', [...odd, ok('c')])], 'fast')).toEqual([
+      'shard 1/2 wrote no ledger',
+      'case "a" did not pass in shard 2/2: SKIP',
+      'case "b" did not pass in shard 2/2: ',
+    ]);
+  });
+
+  it('judges each ledger against the selection asked for, not against the first ledger', () => {
+    const ledgers = [ledger('1/2', [ok('a'), ok('b')], 'all'), ledger('2/2', [ok('c')], 'all')];
+    expect(verifyLedgers(expected, ledgers, 'fast')).toEqual([
+      'ledger 1/2 ran selection all, not fast',
+      'ledger 2/2 ran selection all, not fast',
+    ]);
+  });
+
   it('names a shard with two ledgers, and a ledger of another selection', () => {
     const ledgers = [
       ledger('1/2', [ok('a')]),
@@ -200,28 +243,32 @@ describe('verifyLedgers', () => {
 
   it('says only that there are no ledgers, or that they disagree on the shard count', () => {
     expect(verifyLedgers(expected, [], 'fast')).toEqual(['no ledgers']);
+    // First seen: 3, then 2 (not sorted).
     const ledgers = [
-      ledger('1/2', [ok('a')]),
       ledger('2/3', [ok('b')]),
+      ledger('1/2', [ok('a')]),
       ledger('3/3', [ok('c')]),
       ledger('2/2', []),
     ];
     expect(verifyLedgers(expected, ledgers, 'fast')).toEqual([
-      'ledgers disagree on the shard count: 2, 3',
+      'ledgers disagree on the shard count: 3, 2',
     ]);
   });
 
   it('throws on a ledger whose shard is not <index>/<total>, quoting it', () => {
-    const ledgers = [ledger('1/2', [ok('a'), ok('b')]), ledger('two', [ok('c')])];
-    expect(() => verifyLedgers(expected, ledgers, 'fast')).toThrow('"two"');
+    for (const shard of ['two', '0/2', '3/2']) {
+      const ledgers = [ledger('1/2', [ok('a'), ok('b')]), ledger(shard, [ok('c')])];
+      expect(() => verifyLedgers(expected, ledgers, 'fast')).toThrow(`"${shard}"`);
+    }
   });
 });
 
 // A recording io: shard i's checkout is /w<i>; each runShard waits until the test calls its release
 // (in `waiting`, tagged with its shard).
-function recorder({ exits = {}, refuse = [], stuck = [] } = {}) {
+function recorder({ exits = {}, refuse = [], stuck = [], hold = false } = {}) {
   const log = [];
   const waiting = [];
+  const removing = [];
   const making = { now: 0, most: 0 };
   const io = {
     makeCheckout: async (i) => {
@@ -240,17 +287,19 @@ function recorder({ exits = {}, refuse = [], stuck = [] } = {}) {
         const release = () => {
           log.push(`end ${i}`);
           if (exits[i] === 'throw') reject(new Error(`shard ${i} crashed`));
-          else resolve(exits[i] ?? 0);
+          else resolve(i in exits ? exits[i] : 0);
         };
         waiting.push(Object.assign(release, { shard: i }));
       });
     },
     removeCheckout: async (path) => {
       log.push(`remove ${path}`);
+      // With `hold`, a removal takes until the test calls its release (in `removing`).
+      if (hold) await new Promise((resolve) => removing.push(resolve));
       if (stuck.includes(path)) throw new Error(`cannot remove ${path}`);
     },
   };
-  return { io, log, waiting, making };
+  return { io, log, waiting, making, removing };
 }
 // Lets every step the pool can take without the test take place.
 const settle = async () => {
@@ -289,11 +338,12 @@ describe('runPool', () => {
   });
 
   it('fails the run when any shard fails, and still removes every checkout', async () => {
-    const { io, log, waiting } = recorder({ exits: { 2: 1, 4: 'throw' } });
+    // Shard 3's child was killed by a signal: its status is null, which is not 0.
+    const { io, log, waiting } = recorder({ exits: { 2: 1, 3: null, 4: 'throw' } });
     const done = runPool(4, io);
     await settle();
     for (const release of waiting) release();
-    expect(await done).toEqual([2, 4]);
+    expect(await done).toEqual([2, 3, 4]);
     expect(lines(log, 'remove ')).toEqual(['remove /w1', 'remove /w2', 'remove /w3', 'remove /w4']);
   });
 
@@ -314,5 +364,34 @@ describe('runPool', () => {
     await settle();
     for (const release of waiting) release();
     expect(await done).toEqual([1]);
+  });
+
+  it('resolves only once every removal has finished', async () => {
+    const { io, waiting, removing } = recorder({ hold: true });
+    let resolved = false;
+    const done = runPool(2, io).then((failed) => {
+      resolved = true;
+      return failed;
+    });
+    await settle();
+    for (const release of waiting) release();
+    await settle();
+    expect([removing.length, resolved]).toEqual([2, false]);
+    removing[0]();
+    await settle();
+    expect(resolved).toBe(false);
+    removing[1]();
+    expect(await done).toEqual([]);
+  });
+
+  it('lists the failed shards in ascending order, whatever order they ended in', async () => {
+    const { io, waiting } = recorder({ exits: { 1: 1, 3: 1 }, refuse: [2] });
+    const done = runPool(3, io);
+    await settle();
+    const shard = (i) => waiting.find((release) => release.shard === i);
+    shard(3)();
+    await settle();
+    shard(1)();
+    expect(await done).toEqual([1, 2, 3]);
   });
 });

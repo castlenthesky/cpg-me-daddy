@@ -57,7 +57,8 @@ export function shardCases(cases, total) {
  *   2. `shard <i>/<k> wrote no ledger` or `shard <i>/<k> wrote <n> ledgers`, for each shard 1..k that
  *      did not write exactly one, in shard order;
  *   3. for each name of `expected`, in that order: `case "<name>" ran in no shard`, or
- *      `case "<name>" ran <n> times (shards <i>/<k>, <i>/<k>, ...)` (its ledgers in ledger order),
+ *      `case "<name>" ran <n> times (shards <i>/<k>, <i>/<k>, ...)` (one shard per run, in ledger
+ *      order, then in its ledger's order),
  *      then `case "<name>" did not pass in shard <i>/<k>: <status>` for each of its entries whose
  *      status is not `ok`;
  *   4. `case "<name>" is not a case of this run`, once for each other name, in first-seen order.
