@@ -232,15 +232,23 @@ describe('check-sparsity on a written report (--report)', () => {
 
   // Sprint 84 (U6b.1a): web.js stood for the file with no adapter (was web.ts). K1 (BMO-179): a .js
   // file is an adapter file now, so web.json stands for it, a name that holds `.js` but does not end
-  // with an adapter extension.
+  // with an adapter extension. Round two (K1 review W): and views/page.ejs, a name that ends with `js`
+  // but not with `.js`, so a JavaScript entry without its dot counts it.
   it('a dense file only warns, and files without an adapter are ignored', () => {
     const long = 'x = 1\n'.repeat(39);
     const c = corpus(
-      { 'gen.py': 'a\nb\nc\n', 'lib/big.py': long, 'web.json': 't', 'notes.txt': 'n' },
-      { 'gen.py': 8, 'lib/big.py': 2, 'web.json': 900 },
+      {
+        'gen.py': 'a\nb\nc\n',
+        'lib/big.py': long,
+        'web.json': 't',
+        'views/page.ejs': 'p',
+        'notes.txt': 'n',
+      },
+      { 'gen.py': 8, 'lib/big.py': 2, 'web.json': 900, 'views/page.ejs': 700 },
     );
     const r = run([c.root, '--report', c.report]);
-    // gen.py 8 / 4 = 2.000 warns; corpus (8 + 2) / (4 + 40) = 0.227; web.json is not counted
+    // gen.py 8 / 4 = 2.000 warns; corpus (8 + 2) / (4 + 40) = 0.227; web.json and page.ejs are not
+    // counted
     expect([r.status, lines(r.stdout), lines(r.stderr)]).toEqual([
       0,
       ['check-sparsity: 10 nodes / 44 LOC = 0.227 n/LOC over 2 files (bar 1.5)'],
