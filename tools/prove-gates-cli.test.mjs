@@ -86,6 +86,8 @@ describe('prove-gates arguments', () => {
       [['--jobs', '2', '--shard', '1/2'], {}, '--jobs'],
       [['--jobs', '2', '--ledger', 'l.json'], {}, '--jobs'],
       [['--jobs', '2', '--verify-ledgers', 'd'], {}, '--jobs'],
+      [['--jobs', '2', '--list'], {}, '--jobs'],
+      [['--list'], { PROVE_GATES_JOBS: '2' }, '--jobs'],
       [['--list', '--ledger', 'l.json'], {}, '--list'],
     ];
     const wrong = refused.flatMap(([args, env, named]) => {
@@ -260,7 +262,8 @@ function repoRoot() {
 describe('prove-gates --jobs', () => {
   it('runs each shard in its own checkout of the working tree, verifies the ledgers, and removes the checkouts', () => {
     const { root, git } = repoRoot();
-    const r = run(root, ['--only-slow', '--jobs', '2']);
+    // The job count comes from the environment, as gate.sh sets it: the shards must not inherit it.
+    const r = run(root, ['--only-slow'], { PROVE_GATES_JOBS: '2' });
     // Both slow cases error in a throwaway root, so the ledgers prove coverage and the run fails.
     expect(r.status).toBe(1);
     expect(r.out).not.toContain('the build before the cases failed');
