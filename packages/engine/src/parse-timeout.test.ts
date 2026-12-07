@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type { GraphPayload } from '@cpg/model';
+import { createExtractor } from '@cpg/extract';
 import { createParseService, NATIVE_ADDONS } from '@cpg/parse';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
@@ -46,21 +47,42 @@ const CHILD_MS = 20_000;
 const SLOW = 30_000;
 
 // The canary: the raw addon in a child process (as parse-budget.test.ts): HANG under 50 ms answers 0.
+// Round two (review B): the canary runs the ParseService this engine runs (@cpg/parse's built entry,
+// the one vitest resolves here), at the default budget, not the raw addon alone: a service that drops
+// the budget fails the canary instead of hanging the cases below.
+const PARSE_PACKAGE = dirname(require.resolve('@cpg/parse/package.json'));
 const ADDON = join(
-  dirname(require.resolve('@cpg/parse/package.json')),
+  PARSE_PACKAGE,
   'native/dist',
   NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '',
 );
-const canaryRun = spawnSync(
-  process.execPath,
-  [
-    '-e',
-    `process.stdout.write(String(require(process.argv[1]).parse('tsx', ${JSON.stringify(HANG)}, 50)))`,
-    ADDON,
-  ],
-  { timeout: CHILD_MS, killSignal: 'SIGKILL', encoding: 'utf8' },
-);
-const BUDGET_HOLDS = canaryRun.status === 0 && canaryRun.stdout === '0';
+const CANARY = `
+const { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } = require(${JSON.stringify(join(PARSE_PACKAGE, 'dist/index.js'))});
+const registry = createLanguageRegistry();
+for (const l of BUILTIN_LANGUAGES) registry.register(l);
+registry.freeze();
+const service = createParseService({ registry });
+service.parse({ key: 'a.tsx', text: ${JSON.stringify(HANG)} }).then((o) => {
+  service.dispose();
+  process.stdout.write(o.ok ? 'ok' : o.error.code);
+});
+`;
+const canaryRun = spawnSync(process.execPath, ['-e', CANARY], {
+  timeout: CHILD_MS,
+  killSignal: 'SIGKILL',
+  encoding: 'utf8',
+});
+const BUDGET_HOLDS = canaryRun.status === 0 && canaryRun.stdout === 'timeout';
+
+describe('the canary (a child process)', () => {
+  it("@cpg/parse's ParseService times HANG out at its default budget, and the built addon is there", () => {
+    expect([ADDON.endsWith('.node'), canaryRun.status, canaryRun.stdout]).toEqual([
+      true,
+      0,
+      'timeout',
+    ]);
+  });
+});
 
 const roots: string[] = [];
 const controllers: AbortController[] = [];
@@ -233,6 +255,53 @@ describe('IndexedFile.errorReason for any per-file failure (decision 258)', () =
     ]);
     expect(statusOf(g, 'src/c.py')).toEqual(['error', 'no-tree: planted', undefined]);
   });
+
+  // Round two (reviews A and B): a load failure's error_reason ends with the remedy, and errorReason
+  // is that same string; an extractor's failure is named the same way (every file the code tier did
+  // not extract).
+  it("is the FILE's error_reason for a load failure (with its remedy) and for an extractor's failure", async () => {
+    const root = await tree({ 'src/a.py': C_PY, 'src/b.py': C_PY, 'src/c.py': C_PY });
+    const real = createExtractor();
+    const deps: EngineDeps = {
+      createParseService: (options) => {
+        const service = createParseService(options);
+        return {
+          ...service,
+          parse: (request) =>
+            request.key === 'src/a.py'
+              ? Promise.resolve({
+                  ok: false,
+                  error: { code: 'runtime-unavailable', message: 'planted load failure' },
+                })
+              : service.parse(request),
+        };
+      },
+      extractor: {
+        contractVersion: real.contractVersion,
+        grammars: real.grammars,
+        coverage: (id) => real.coverage(id),
+        extract: (request) =>
+          request.path === 'src/b.py'
+            ? {
+                kind: 'failed',
+                error: { code: 'tier-disabled', message: 'planted extractor', path: request.path },
+              }
+            : real.extract(request),
+      },
+    };
+    const memory = createMemoryStore();
+    const report = await indexWith(memory, root, deps);
+    const g = await payloadOf(memory);
+    const remedy = 'reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only';
+    expect(report.files.map((f) => [f.path, f.errorReason])).toEqual([
+      ['src/a.py', `runtime-unavailable: planted load failure; remedy: ${remedy}`],
+      ['src/b.py', 'tier-disabled: planted extractor'],
+      ['src/c.py', undefined],
+    ]);
+    expect(report.files.map((f) => statusOf(g, f.path)[1])).toEqual(
+      report.files.map((f) => f.errorReason),
+    );
+  });
 });
 
 // ── the watch ──
@@ -326,7 +395,9 @@ describe.runIf(BUDGET_HOLDS)('watch: a timeout is not sticky (BMO-176, C2)', () 
       expect(statusOf(g1, 'a.tsx')).toEqual(['error', `timeout: ${TIMEOUT}`, undefined]);
       expect(ownedBy(g1, 'a.tsx')).toEqual([]);
       expect(statusOf(g1, 'c.py')).toEqual(['ready', undefined, undefined]);
-      expect(hungMs < 2000).toBe(true);
+      // Round two (review A): the parse's own cost is in it, so a slow batch reads as such. The 2 s is
+      // C-WATCH's promise (budget_boundary T2_T3): about 1 s of headroom on a loaded machine.
+      expect([hungMs >= 999, hungMs < 2000]).toEqual([true, true]);
       expect(w.events.flatMap((e) => (e.kind === 'warning' ? [e.message] : []))).toEqual([
         `code tier: 1 tsx file at the FILE tier only (timeout): a.tsx: ${TIMEOUT}`,
       ]);

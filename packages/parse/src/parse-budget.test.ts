@@ -72,9 +72,52 @@ const canary: unknown =
   canaryRun.status === 0
     ? (JSON.parse(canaryRun.stdout) as unknown)
     : `killed or failed: ${String(canaryRun.signal ?? canaryRun.status)} ${canaryRun.stderr}`;
+
+// Round two (reviews A and B): the raw addon alone does not prove the TypeScript layers hand it the
+// budget; a NativeParser or ParseService that drops it would hang the in-process cases. So the same
+// child-process guard runs this package's own source (bun runs the .ts as it is, so a change to
+// native.ts or service.ts is what it sees): NativeParser.parse and ParseService.parse on HANG, under
+// 50 ms and under the default budget, each a timeout.
+const SRC_CANARY = `
+const src = ${JSON.stringify(__dirname)};
+const dir = ${JSON.stringify(ADDON_DIR)};
+const hang = ${JSON.stringify(HANG)};
+const { loadNativeParser } = await import(src + '/native.ts');
+const { createParseService } = await import(src + '/service.ts');
+const { BUILTIN_LANGUAGES, createLanguageRegistry } = await import(src + '/registry.ts');
+const thrown = (f) => { try { f(); return 'no throw'; } catch (e) { return e.name; } };
+const parser = loadNativeParser({ dir });
+const out = { native50: thrown(() => parser.parse('tsx', hang, 50)), nativeDefault: thrown(() => parser.parse('tsx', hang)) };
+const registry = createLanguageRegistry();
+for (const l of BUILTIN_LANGUAGES) registry.register(l);
+registry.freeze();
+for (const [name, extra] of [['service50', { parseBudgetMs: 50 }], ['serviceDefault', {}]]) {
+  const service = createParseService({ registry, runtimeDir: dir, ...extra });
+  const outcome = await service.parse({ key: 'a.tsx', text: hang });
+  out[name] = outcome.ok ? 'ok' : outcome.error.code;
+  service.dispose();
+}
+process.stdout.write(JSON.stringify(out));
+`;
+const srcRun = spawnSync('bun', ['-e', SRC_CANARY], {
+  timeout: CHILD_MS,
+  killSignal: 'SIGKILL',
+  encoding: 'utf8',
+});
+const srcCanary: unknown =
+  srcRun.status === 0
+    ? (JSON.parse(srcRun.stdout) as unknown)
+    : `killed or failed: ${String(srcRun.signal ?? srcRun.status)} ${srcRun.stderr}`;
+const SRC_CANARY_WANT = {
+  native50: 'NativeParseTimeoutError',
+  nativeDefault: 'NativeParseTimeoutError',
+  service50: 'timeout',
+  serviceDefault: 'timeout',
+};
 const BUDGET_HOLDS =
   JSON.stringify(canary) ===
-  JSON.stringify({ rows: 0, quick: true, nextRows: true, sexp: CLEAN_SEXP });
+    JSON.stringify({ rows: 0, quick: true, nextRows: true, sexp: CLEAN_SEXP }) &&
+  JSON.stringify(srcCanary) === JSON.stringify(SRC_CANARY_WANT);
 
 /** `attempt`'s throw (or undefined) and how long it took, in ms. */
 function timed(attempt: () => unknown): { error: unknown; ms: number } {
@@ -100,6 +143,10 @@ describe('the addon cancels a parse at its budget (the canary, in a child proces
     expect(canary).toEqual({ rows: 0, quick: true, nextRows: true, sexp: CLEAN_SEXP });
   });
 
+  it('NativeParser and ParseService, run from this source, time HANG out at 50 ms and by default', () => {
+    expect(srcCanary).toEqual(SRC_CANARY_WANT);
+  });
+
   it('PARSE_BUDGET_MS is 1000 (C2 Q2)', () => {
     expect(PARSE_BUDGET_MS).toBe(1000);
   });
@@ -117,7 +164,8 @@ describe.runIf(BUDGET_HOLDS)('NativeParser.parse on the built addon (BMO-176)', 
       const { error, ms } = timed(() => parser.parse('tsx', HANG));
       expect(error).toEqual(timeoutError('tsx', 1000));
       expect(error).toBeInstanceOf(NativeParseTimeoutError);
-      expect([ms >= 999, ms < 5000]).toEqual([true, true]);
+      // Round two (review A): at most 1.5x the budget, so a slack comparison (2x, whole seconds) fails.
+      expect([ms >= 999, ms < 1500]).toEqual([true, true]);
     },
     SLOW,
   );
@@ -146,12 +194,13 @@ describe.runIf(BUDGET_HOLDS)('NativeParser.parse on the built addon (BMO-176)', 
     py?.release();
   });
 
-  it('an honest file is never cancelled: 100,000+ characters under a 200 ms budget parse whole', () => {
+  // Round two (review A): the default budget, and no wall-clock bound of its own, so a loaded machine
+  // cannot fail it; a budget read as microseconds or as callback counts still cancels this ~10 ms parse.
+  it('an honest file is never cancelled: 100,000+ characters under the default budget parse whole', () => {
     const source = readFileSync(join(__dirname, 'service.test.ts'), 'utf8').repeat(4);
     expect(source.length).toBeGreaterThan(100_000);
-    const { error, ms } = timed(() => parser.parse('typescript', source, 200)?.release());
-    expect([error, ms < 200]).toEqual([undefined, true]);
-    const tree = parser.parse('typescript', source, 200);
+    expect(timed(() => parser.parse('typescript', source)?.release()).error).toBeUndefined();
+    const tree = parser.parse('typescript', source);
     expect([tree?.root.type, tree?.root.endIndex]).toEqual(['program', source.length]);
     tree?.release();
   });
@@ -255,7 +304,7 @@ describe.runIf(BUDGET_HOLDS)(
             message: 'the tsx parse passed its 1000 ms budget',
           },
         });
-        expect([ms >= 999, ms < 5000, s.stats().liveHandles]).toEqual([true, true, 0]);
+        expect([ms >= 999, ms < 1500, s.stats().liveHandles]).toEqual([true, true, 0]);
         const next = await s.parse({ key: wp('src/b.tsx'), text: CLEAN });
         if (!next.ok) throw new Error(next.error.message);
         expect([next.handle.rootType, next.handle.hasError, shape(next.handle.root)]).toEqual([
@@ -290,6 +339,8 @@ describe.runIf(BUDGET_HOLDS)(
         false,
         'timeout',
       ]);
+      // Round two (reviews A and B): it ran its budget again, so no cached outcome answered it.
+      expect(again.ms >= 49).toBe(true);
       const fixed = await s.parse({ key: wp('src/a.tsx'), text: CLEAN });
       expect(fixed.ok && shape(fixed.handle.root)).toBe(CLEAN_SHAPE);
       if (fixed.ok) fixed.handle.release();

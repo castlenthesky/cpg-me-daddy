@@ -90,7 +90,14 @@ function compare(name: string, source: string, t: Tally, language: LanguageId = 
     t.problems.push(`${name}: the oracle passed its ${String(PARSE_BUDGET_MS)} ms budget`);
     return;
   }
-  const got = native.parse(language, source);
+  // Round two (reviews A and B): a native timeout is one problem too, never an aborted comparison.
+  let got: ReturnType<NativeParser['parse']>;
+  try {
+    got = native.parse(language, source);
+  } catch (error) {
+    t.problems.push(`${name}: native: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
   if (!want || !got) {
     t.problems.push(`${name}: no tree (oracle ${String(!!want)}, native ${String(!!got)})`);
     return;
