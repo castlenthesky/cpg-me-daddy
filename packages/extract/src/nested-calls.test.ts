@@ -464,6 +464,44 @@ describe('REACHING_DEF: an enclosing binding hides a module MEMBER of its name (
   });
 });
 
+describe('REACHING_DEF: a write in the enclosing function shadows across the boundary (C6, sabotage #5)', () => {
+  // 224(c): a name the region writes anywhere is in its shadow set; 339b: a nested region's shadow set
+  // holds the enclosing region's. So the enclosing function's write hides the module MEMBER in g.
+  it('a module let written by the enclosing function: no REACHING_DEF in the nested body', async () => {
+    const file = await extract(
+      src(
+        'let K = 1;',
+        'export function outer() {',
+        '  K = 2;',
+        '  function g() {',
+        '    use(K);',
+        '  }',
+        '}',
+      ),
+    );
+    expect(calls(file)).toEqual(['outer.g:0 call use args=1 5:4-5:10 -> METHOD:outer.g']);
+    expect(reaching(file)).toEqual([]);
+  });
+
+  // A let MEMBER is never a source anyway (224(c) reassignable), so only a const shows the write rule
+  // at work: assigning it is TS2588, but the grammar parses it and the extractor reads it.
+  it('a module const written by the enclosing function: no REACHING_DEF in the nested body', async () => {
+    const file = await extract(
+      src(
+        'const K = 1;',
+        'export function outer() {',
+        '  K = 2;',
+        '  function g() {',
+        '    use(K);',
+        '  }',
+        '}',
+      ),
+    );
+    expect(calls(file)).toEqual(['outer.g:0 call use args=1 5:4-5:10 -> METHOD:outer.g']);
+    expect(reaching(file)).toEqual([]);
+  });
+});
+
 describe('what has no METHOD stays out (decision 339b Q3)', () => {
   it('two deep, in an inline function, in a block, a nested class: no CALL; an inline arrow in a nested METHOD is its', async () => {
     const file = await extract(
