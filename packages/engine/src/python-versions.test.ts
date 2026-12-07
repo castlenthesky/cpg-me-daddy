@@ -226,6 +226,56 @@ const notRead = (clause: string): unknown => ({
   reason: `specifier not read: ${clause}`,
 });
 
+// Decision 336e (C30): TOML 1.0 declares the project table in more ways than a [project] header:
+// dotted keys (`project.requires-python = ...`), an inline table (`project = { ... }`), a quoted
+// header (`["project"]`, the same table as [project]), and a sub-table header (`[project.urls]`)
+// that creates it implicitly. The reader never reads these: each is unread, so the file governs
+// with the default range and a note, never a silently wrong range. Every text below was checked with
+// tomllib on CPython 3.14.2 (node_modules/.ctl/pv/c30/rows.py): each declares a project table.
+const ELSEWHERE = 'project declared outside a [project] header';
+describe('readPyproject: the project table declared outside a [project] header (336e)', () => {
+  it.each([
+    ['dotted keys in the root table', 'project.requires-python = ">=3.12"\n'],
+    ['a quoted dotted key', '"project".requires-python = ">=3.12"\n'],
+    ['a literal-quoted dotted key', "'project'.requires-python = '>=3.12'\n"],
+    ['dotted keys with blanks around the dot', 'project . requires-python = ">=3.12"\n'],
+    ['an inline table', 'project = { name = "a", requires-python = ">=3.12" }\n'],
+    ['a quoted header', '["project"]\nrequires-python = ">=3.12"\n'],
+    ['a literal-quoted header', "['project']\nrequires-python = '>=3.12'\n"],
+    ['a quoted header with blanks', '[ "project" ]\nrequires-python = ">=3.12"\n'],
+    ['a quoted sub-table header', '["project".urls]\nhome = "x"\n'],
+    ['a sub-table header with no [project] header', '[project.urls]\nhome = "x"\n'],
+    [
+      'a dotted key after comments and blank lines, still in the root table',
+      '# c\n\n  project.name = "a"\n[tool.x]\ny = 1\n',
+    ],
+  ])('%s: unread', (_name, text) => {
+    expect(read(text)).toEqual(project({ kind: 'unread', reason: ELSEWHERE }));
+  });
+  // tomllib rejects this text (the project table declared twice); unread either way, never read.
+  it('wins over a [project] header that would read', () => {
+    const text = '["project"]\nname = "a"\n[project]\nrequires-python = ">=3.12"\n';
+    expect(read(text)).toEqual(project({ kind: 'unread', reason: ELSEWHERE }));
+  });
+  it("a project key inside another table is that table's, not the project table", () => {
+    // tomllib: tool.x.project, and no project table
+    expect(read('[tool.x]\nproject = "y"\n')).toEqual({ kind: 'none' });
+    expect(read('[project]\nrequires-python = ">=3.11"\n[tool.x]\nproject.y = 1\n')).toEqual(
+      str('>=3.11'),
+    );
+  });
+  it('keys that only start with project are not it', () => {
+    expect(read('projects = 1\nproject-name = "a"\n')).toEqual({ kind: 'none' });
+  });
+  it('[project.urls] after a [project] header reads as before', () => {
+    const text = '[project]\nrequires-python = ">=3.12"\n[project.urls]\nhome = "x"\n';
+    expect(read(text)).toEqual(str('>=3.12'));
+  });
+  it('[["project"]] (an array of tables) is not the project table: none, as [[project]]', () => {
+    expect(read('[["project"]]\nrequires-python = ">=3.12"\n')).toEqual({ kind: 'none' });
+  });
+});
+
 describe('releasesOf: PEP 440 for final releases', () => {
   it.each([
     ['>=3.11', ALL, false],
