@@ -470,13 +470,16 @@ function unnamedPrefix(node: SyntaxNode, before: SyntaxNode): string {
   return result;
 }
 
-const KEYWORD_PATTERN: Readonly<Record<'async' | 'get' | 'set', RegExp>> = {
+type Keyword = 'async' | 'get' | 'set' | 'static';
+
+const KEYWORD_PATTERN: Readonly<Record<Keyword, RegExp>> = {
   async: /\basync\b/,
   get: /\bget\b/,
   set: /\bset\b/,
+  static: /\bstatic\b/,
 };
 
-function hasKeyword(prefix: string, keyword: 'async' | 'get' | 'set'): boolean {
+function hasKeyword(prefix: string, keyword: Keyword): boolean {
   return KEYWORD_PATTERN[keyword].test(prefix);
 }
 
@@ -700,7 +703,16 @@ function classifyClassMethod(
         ? 'constructor'
         : 'method';
   const isAsync = hasKeyword(prefix, 'async');
-  return classifyFunctionLike(node, nameNode, kind, false, isAsync);
+  const info = classifyFunctionLike(node, nameNode, kind, false, isAsync);
+  if (info === undefined) return undefined;
+  const isPrivate = node.namedChildren.some(
+    (child) => child.type === 'accessibility_modifier' && child.text === 'private',
+  );
+  return {
+    ...info,
+    ...(hasKeyword(prefix, 'static') ? { static: true } : {}),
+    ...(isPrivate ? { privateAccess: true } : {}),
+  };
 }
 
 /**
@@ -2049,6 +2061,15 @@ function localBindings(regionRoot: SyntaxNode): readonly string[] {
   return names;
 }
 
+/** REAL: `LanguageAdapter.rebindsThis` (controller decision 334). */
+function rebindsThis(node: SyntaxNode): boolean {
+  return (
+    node.type === 'function_expression' ||
+    node.type === 'generator_function' ||
+    node.type === 'method_definition'
+  );
+}
+
 /**
  * The adapter for the `typescript` or the `tsx` grammar: one table, two grammar ids, one SYMBOL
  * language (`typescript`). C-PARSE I5 routes `.tsx` to `tsx` and `.ts`, `.mts`, `.cts` to
@@ -2069,6 +2090,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     moduleExports,
     writesCallEdges: false,
     boundLocallyByFirstPart: true,
+    rebindsThis,
     coverage: (): CoverageManifest => manifest,
   });
 }

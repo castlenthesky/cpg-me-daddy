@@ -40,6 +40,8 @@ export interface Declared {
   readonly params: readonly Binding[];
   /** A METHOD's repeat ordinal, the one its id carries (`METHOD:K.m:1` has 1); absent for the first. */
   readonly repeat?: number;
+  /** A METHOD's SYMBOL fqn, the one its DEFINES edge names. */
+  readonly fqn?: string;
 }
 
 /**
@@ -139,6 +141,13 @@ interface Region {
   readonly scoped?: boolean;
   /** L4b.2: the METHOD's FunctionNames and the sparse edges held until its tier is written. */
   readonly function?: { readonly names: FunctionNames; readonly held: HeldEdge[] };
+  /** The class this region's `this` belongs to, and whether its method is static (decision 334). */
+  readonly thisClass?: { readonly typeDecl: string; readonly static: boolean };
+}
+
+function withoutThisClass(region: Region): Region {
+  const { thisClass: _thisClass, ...rest } = region;
+  return rest;
 }
 
 function toFrame(scope: FunctionScope): ScopeFrame {
@@ -381,6 +390,39 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   }
   const classes = new Map<string, OpenedClass>();
 
+  /** Each `class` TYPE_DECL's declared children by name, every one before any body is visited. */
+  const classMembers = new Map<string, Map<string, Declared[]>>();
+  for (const { declared } of children) {
+    if (declared?.info.declares === 'TYPE_DECL' && declared.info.kind === 'class') {
+      classMembers.set(declared.id, new Map());
+    }
+  }
+  for (const { container, containerId, declared } of children) {
+    if (container !== 'TYPE_DECL' || declared === undefined) continue;
+    const byName = classMembers.get(containerId);
+    if (byName === undefined) continue;
+    const named = byName.get(declared.info.name);
+    if (named === undefined) byName.set(declared.info.name, [declared]);
+    else named.push(declared);
+  }
+
+  /** `RefSite.thisMethod` (C-EXTRACT) for a call whose `this` belongs to the region's class. */
+  function thisMethodOf(nameParts: readonly string[], region: Region): string | undefined {
+    const { thisClass } = region;
+    const [head, name] = nameParts;
+    if (thisClass === undefined || nameParts.length !== 2 || head !== 'this') return undefined;
+    if (name === undefined) return undefined;
+    const declarations = classMembers.get(thisClass.typeDecl)?.get(name) ?? [];
+    let hasBody = false;
+    for (const { info } of declarations) {
+      if (info.declares !== 'METHOD' || info.kind !== 'method') return undefined;
+      if ((info.static === true) !== thisClass.static) return undefined;
+      if (!name.startsWith('#') && info.privateAccess !== true) return undefined;
+      if (info.body !== undefined) hasBody = true;
+    }
+    return hasBody ? declarations[0]?.fqn : undefined;
+  }
+
   function typeParamFramesOf(container: ContainerKind, containerId: string): readonly ScopeFrame[] {
     if (container !== 'TYPE_DECL') return [];
     return classes.get(containerId)?.typeParamFrames ?? [];
@@ -582,6 +624,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
 
     if (info.nameNode !== undefined) {
+      const thisMethod = computedReceiver ? undefined : thisMethodOf(info.nameParts, region);
       builder.addRefSite({
         id,
         nodeId: id,
@@ -592,6 +635,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         nameParts: info.nameParts,
         ...(computedReceiver ? { computedReceiver: true } : {}),
         ...(boundLocally ? { boundLocally: true } : {}),
+        ...(thisMethod !== undefined ? { thisMethod } : {}),
       });
     }
     if (info.receiverNode !== undefined) {
@@ -704,6 +748,10 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       return;
     }
     if (verdict?.descend === 'stop') return;
+    const inside =
+      verdict?.descend === 'transparent' && adapter.rebindsThis?.(node) === true
+        ? withoutThisClass(region)
+        : region;
     const scope = adapter.functionScope?.(node);
     const detachClass =
       verdict?.descend === 'transparent' &&
@@ -713,30 +761,30 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (detachClass) {
       const body = node.childForFieldName('body');
       const bodyRegion: Region = {
-        ...region,
+        ...inside,
         detachedFromClass: true,
         ...(scope !== undefined
-          ? { frames: [...dropClassBody(region.frames), toInnerFrame(scope)] }
+          ? { frames: [...dropClassBody(inside.frames), toInnerFrame(scope)] }
           : {}),
       };
       for (const child of node.namedChildren) {
-        visit(child, body !== null && sameNode(child, body) ? bodyRegion : region);
+        visit(child, body !== null && sameNode(child, body) ? bodyRegion : inside);
       }
       return;
     }
     if (scope !== undefined) {
       const innerRegion: Region = {
-        ...region,
-        frames: [...dropClassBody(region.frames), toInnerFrame(scope)],
+        ...inside,
+        frames: [...dropClassBody(inside.frames), toInnerFrame(scope)],
       };
       if (scope.outside.length === 0) {
         for (const child of node.namedChildren) visit(child, innerRegion);
       } else {
-        visitWithOutside(node, region, innerRegion, scope.outside);
+        visitWithOutside(node, inside, innerRegion, scope.outside);
       }
       return;
     }
-    for (const child of node.namedChildren) visit(child, region);
+    for (const child of node.namedChildren) visit(child, inside);
   }
 
   const members: Binding[] = [];
@@ -835,6 +883,16 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       if (scope !== undefined) frames.push(toFrame(scope));
       const names = input.names?.(node);
       const held: HeldEdge[] = [];
+      const thisClass =
+        adapter.rebindsThis !== undefined &&
+        container === 'TYPE_DECL' &&
+        classMembers.has(containerId) &&
+        (info.kind === 'method' ||
+          info.kind === 'getter' ||
+          info.kind === 'setter' ||
+          info.kind === 'constructor')
+          ? { typeDecl: containerId, static: info.static === true }
+          : undefined;
       visit(info.body, {
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
@@ -844,6 +902,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         shadow: new Set([...shadowOf(info.body), ...(info.bindsOutsideBody ?? [])]),
         frames,
         ...(names !== undefined ? { function: { names, held } } : {}),
+        ...(thisClass !== undefined ? { thisClass } : {}),
       });
       let tierWritten = false;
       if (statements !== undefined) {
