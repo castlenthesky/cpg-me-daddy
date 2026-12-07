@@ -182,6 +182,13 @@ export interface IndexedFile {
    * has none.
    */
   readonly syntaxError?: string;
+  /**
+   * BMO-176 (controller decision 340, C2 Q3): the error_reason the index wrote on this file's error
+   * FILE (decision 258: `errorReason(code, message)`, e.g. `timeout: the tsx parse passed its 1000 ms
+   * budget`); present exactly when the code tier did not extract the file. Such a file has no
+   * syntaxError.
+   */
+  readonly errorReason?: string;
 }
 
 export interface IndexRequest {

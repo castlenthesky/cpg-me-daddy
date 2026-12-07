@@ -41,7 +41,7 @@ interface RawAddon {
   fields(language: string): string[];
   grammar(language: string): number[];
   abiRange(): number[];
-  parse(language: string, source: string): number;
+  parse(language: string, source: string, budgetMs: number): number;
   fill(table: Uint32Array): number[];
   sexp(language: string, source: string, row: number): string;
 }
@@ -587,7 +587,7 @@ describe("the addon's own checks (lib.rs), called directly", () => {
   it('an unknown language is an error naming it', () => {
     expect(() => raw?.kinds('cobol')).toThrow(/cobol/);
     expect(() => raw?.fields('cobol')).toThrow(/cobol/);
-    expect(() => raw?.parse('cobol', 'x = 1\n')).toThrow(/cobol/);
+    expect(() => raw?.parse('cobol', 'x = 1\n', 1000)).toThrow(/cobol/);
     expect(() => raw?.grammar('cobol')).toThrow(/cobol/);
     expect(() => raw?.sexp('cobol', 'x = 1\n', 0)).toThrow(/cobol/);
   });
@@ -624,7 +624,7 @@ describe("the addon's own checks (lib.rs), called directly", () => {
   });
 
   it('sexp leaves a held tree alone: the fill after it writes the parsed tree', () => {
-    expect(raw?.parse('python', 'x = 1\n')).toBe(6);
+    expect(raw?.parse('python', 'x = 1\n', 1000)).toBe(6);
     raw?.sexp('python', 'def f(): pass\n', 0);
     const table = new Uint32Array(6 * 11);
     expect(raw?.fill(table)).toEqual([]);
@@ -634,8 +634,8 @@ describe("the addon's own checks (lib.rs), called directly", () => {
 
   it("parse answers web-tree-sitter's descendantCount, and a second parse replaces an unfilled tree", () => {
     // web-tree-sitter: 'x = 1\n' has 6 nodes, 'def f(): pass\n' 11.
-    expect(raw?.parse('python', 'x = 1\n')).toBe(6);
-    expect(raw?.parse('python', 'def f(): pass\n')).toBe(11);
+    expect(raw?.parse('python', 'x = 1\n', 1000)).toBe(6);
+    expect(raw?.parse('python', 'def f(): pass\n', 1000)).toBe(11);
     const table = new Uint32Array(11 * 11);
     expect(raw?.fill(table)).toEqual([]);
     // The root row: no parent, indices 0 to the second source's length.
@@ -643,7 +643,7 @@ describe("the addon's own checks (lib.rs), called directly", () => {
   });
 
   it("column 2 is each row's parent row, in pre-order (web-tree-sitter's tree of def f(): pass)", () => {
-    expect(raw?.parse('python', 'def f(): pass\n')).toBe(11);
+    expect(raw?.parse('python', 'def f(): pass\n', 1000)).toBe(11);
     const table = new Uint32Array(11 * 11);
     raw?.fill(table);
     // module, function_definition, def, identifier, parameters, (, ), :, block, pass_statement, pass
@@ -652,14 +652,14 @@ describe("the addon's own checks (lib.rs), called directly", () => {
   });
 
   it('fill frees the tree it wrote, so a second fill has none', () => {
-    raw?.parse('python', 'x = 1\n');
+    raw?.parse('python', 'x = 1\n', 1000);
     expect(raw?.fill(new Uint32Array(66))).toEqual([]);
     // lib.rs fixes no wording for these errors: any message.
     expect(() => raw?.fill(new Uint32Array(66))).toThrow(/./);
   });
 
   it('a table shorter than rows × 11 is an error', () => {
-    raw?.parse('python', 'x = 1\n');
+    raw?.parse('python', 'x = 1\n', 1000);
     expect(() => raw?.fill(new Uint32Array(65))).toThrow(/./);
   });
 });

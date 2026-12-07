@@ -169,6 +169,11 @@ export type ParseErrorCode =
   | 'abi-out-of-range'
   | 'runtime-unavailable'
   | 'no-tree'
+  /**
+   * BMO-176: the parse was still running at its budget (ParseServiceOptions.parseBudgetMs, default
+   * PARSE_BUDGET_MS) and was cancelled. A per-file code, never a load failure, never memoised.
+   */
+  | 'timeout'
   | 'disposed';
 
 export interface ParseError {

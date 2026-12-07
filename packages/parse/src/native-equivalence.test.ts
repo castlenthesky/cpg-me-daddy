@@ -9,11 +9,12 @@
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { gunzipSync } from 'node:zlib';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Language, type Node, Parser } from 'web-tree-sitter';
 import type { GrammarRef } from './contract';
-import { loadNativeParser, type NativeParser } from './native';
+import { loadNativeParser, PARSE_BUDGET_MS, type NativeParser } from './native';
 import type { NativeSyntaxNode } from './native-node';
 import { BUILTIN_LANGUAGES } from './registry';
 
@@ -93,8 +94,25 @@ const FLAGS = ['isNamed', 'isMissing', 'isError', 'isExtra', 'hasError'] as cons
  */
 function compare(name: string, source: string, t: Tally, language: LanguageId = 'python'): void {
   const { parser, fields } = oracles.get(language) ?? { parser: undefined, fields: [] };
-  const want = parser?.parse(source);
-  const got = native.parse(language, source);
+  // BMO-176: the oracle takes the native parse's budget, so a mutant that livelocks tree-sitter
+  // 0.27.0 is a problem here, never a hung suite; a cancelled oracle is reset for the next source.
+  const t0 = performance.now();
+  const want = parser?.parse(source, null, {
+    progressCallback: () => performance.now() - t0 > PARSE_BUDGET_MS,
+  });
+  if (parser !== undefined && want === null) {
+    parser.reset();
+    t.problems.push(`${name}: the oracle passed its ${String(PARSE_BUDGET_MS)} ms budget`);
+    return;
+  }
+  // Round two (reviews A and B): a native timeout is one problem too, never an aborted comparison.
+  let got: ReturnType<NativeParser['parse']>;
+  try {
+    got = native.parse(language, source);
+  } catch (error) {
+    t.problems.push(`${name}: native: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
   if (!want || !got) {
     t.problems.push(`${name}: no tree (oracle ${String(!!want)}, native ${String(!!got)})`);
     return;
