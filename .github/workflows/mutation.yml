@@ -5,9 +5,17 @@ name: Mutation
 # Since loop 7 a pull request no longer runs ci.yml's `gates` job, so the `gates` job here runs
 # every prove-gates case, fast and slow, each week. It is its own job, so a red Stryker run cannot
 # skip it.
+# A red scheduled run opens (or comments on) one issue, so it reaches someone (BMO-171): the `alert`
+# job. Dispatch with `alert: dry-run` to see what it would post, without posting.
 
 on:
   workflow_dispatch:
+    inputs:
+      alert:
+        description: 'dry-run: the alert job reads the issues and prints what it would post'
+        type: choice
+        options: ['off', 'dry-run']
+        default: 'off'
   schedule:
     - cron: '0 6 * * 1' # Mondays 06:00 UTC
 
@@ -43,6 +51,10 @@ jobs:
         with:
           workspaces: packages/parse/native
       - run: bun run build:native
+      # Every package's dist (tsc -b) before Stryker (BMO-171). Its typescript checker builds the
+      # project references itself but keeps the .d.ts it emits in memory, while it resolves @cpg/* on
+      # disk: with no dist, every package import is TS2307 and Stryker stops before the first mutant.
+      - run: bun run typecheck
       - run: bun run test:mutation
       # Upload even when the score is under the threshold: the report shows the survivors.
       - uses: actions/upload-artifact@v7
@@ -107,3 +119,56 @@ jobs:
           path: gates-ledger
           merge-multiple: true
       - run: node tools/prove-gates.mjs --verify-ledgers gates-ledger
+
+  # A red weekly run must reach someone (BMO-171, controller decision 333c). After every other job,
+  # whatever they did (always(): a failed, timed-out or cancelled job still reaches it), a scheduled
+  # run with any job not `success` opens the one issue titled "Weekly Mutation workflow is red", or
+  # comments on it when it is already open; the controller looks for that issue at each wake. Only a
+  # scheduled run posts (the repository is public). A dispatch with `alert: dry-run` runs the same
+  # step with the same token: it reads the open issues, then prints the gh command it would run.
+  alert:
+    needs: [mutation, gates, gates-coverage]
+    if: ${{ always() && (github.event_name == 'schedule' || inputs.alert == 'dry-run') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      # Every expression arrives through env, so nothing is spliced into the shell text.
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ github.event_name != 'schedule' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          MUTATION: ${{ needs.mutation.result }}
+          GATES: ${{ needs.gates.result }}
+          COVERAGE: ${{ needs.gates-coverage.result }}
+        run: |
+          title='Weekly Mutation workflow is red'
+          results="mutation $MUTATION, gates $GATES, gates-coverage $COVERAGE"
+          body="The weekly Mutation run did not pass: $results. Run: $RUN_URL ($EVENT on $REF at $SHA). Until it is green again, mutation testing of the product code is not running."
+          # Both modes read the open issues with the job's token: a dry run proves it reaches them.
+          open=$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+            --jq "first(.[] | select(.title == \"$title\") | .number)")
+          if [ -n "$open" ]; then
+            set -- issue comment "$open" --body "$body"
+          else
+            set -- issue create --title "$title" --body "$body"
+          fi
+          if [ "$MUTATION $GATES $COVERAGE" = 'success success success' ]; then
+            echo "Every job passed ($results): nothing to post."
+            if [ "$DRY_RUN" = false ]; then exit 0; fi
+            echo 'Dry run. A red scheduled run would run:'
+          elif [ "$DRY_RUN" = false ]; then
+            gh "$@"
+            exit 0
+          else
+            echo "Dry run. Not every job passed ($results); a scheduled run would run:"
+          fi
+          printf 'gh'
+          printf ' %q' "$@"
+          printf '\nBody:\n%s\n' "$body"
