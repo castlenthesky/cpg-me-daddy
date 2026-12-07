@@ -315,6 +315,28 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ]);
   });
 
+  // Decision 328c (L5f): misrouted.ts stays damaged. The typescript grammar reads `<div>` as a type
+  // assertion and `/div>;` as a regex missing its closing `/`, an anonymous MISSING whose smallest
+  // named holder is the `regex` at 1:17 (shape guarded in syntax-error.test.ts): `2:17 missing-token`.
+  // The golden's [parse] line says hasError=true; view.tsx parses clean and has none.
+  it('12-tsx-routing: misrouted.ts carries syntaxError 2:17 missing-token, view.tsx none (decision 328c)', () => {
+    const golden = readFileSync(join(dirOf('12-tsx-routing'), 'expected.cpg'), 'utf8');
+    expect(golden).toContain('PARSE misrouted.ts language=typescript root=program hasError=true');
+    expect(golden).toContain('PARSE view.tsx language=tsx root=program hasError=false');
+    const rung = extracted.filter((e) => e.rung === '12-tsx-routing');
+    expect(
+      rung
+        .map((e) => [
+          e.path,
+          e.outcome.kind === 'failed' ? 'failed' : (e.outcome.file.syntaxError ?? null),
+        ])
+        .toSorted(([a], [b]) => (String(a) < String(b) ? -1 : 1)),
+    ).toEqual([
+      ['misrouted.ts', '2:17 missing-token'],
+      ['view.tsx', null],
+    ]);
+  });
+
   it('emits nothing its rung does not hold (precision)', () => {
     const problems = files().flatMap(({ rung, path, file }) => {
       const want = factsOf(rung);

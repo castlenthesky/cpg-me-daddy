@@ -95,6 +95,7 @@ const FILES: GraphPayload = {
       path: 'src/odd.py',
       language: 5,
       status: 7,
+      syntax_error: 6,
       error_reason: 3,
       stale_reason: 8,
       version: '1',
@@ -115,6 +116,7 @@ const ROW = {
     path: 'docs/notes.txt',
     language: null,
     status: null,
+    syntax_error: null,
     error_reason: null,
     stale_reason: null,
     version: null,
@@ -125,6 +127,7 @@ const ROW = {
     path: 'src/B.py',
     language: 'python',
     status: 'ready',
+    syntax_error: null,
     error_reason: null,
     stale_reason: null,
     version: 1,
@@ -135,6 +138,7 @@ const ROW = {
     path: 'src/a/b.py',
     language: 'python',
     status: 'ready',
+    syntax_error: null,
     error_reason: null,
     stale_reason: null,
     version: null,
@@ -145,6 +149,7 @@ const ROW = {
     path: 'src/a_b.py',
     language: 'python',
     status: 'error',
+    syntax_error: null,
     error_reason: 'no-tree: the parser gave no tree',
     stale_reason: null,
     version: null,
@@ -155,6 +160,7 @@ const ROW = {
     path: 'src/ab.py',
     language: 'python',
     status: 'stale',
+    syntax_error: null,
     error_reason: null,
     stale_reason: 'file:src/b.py',
     version: 4,
@@ -165,6 +171,7 @@ const ROW = {
     path: 'src/b.py',
     language: 'python',
     status: 'ready',
+    syntax_error: null,
     error_reason: null,
     stale_reason: null,
     version: 2,
@@ -175,6 +182,7 @@ const ROW = {
     path: 'src/odd.py',
     language: null,
     status: null,
+    syntax_error: null,
     error_reason: null,
     stale_reason: null,
     version: null,
@@ -185,6 +193,7 @@ const ROW = {
     path: 'src/raw.py',
     language: 'python',
     status: null,
+    syntax_error: null,
     error_reason: null,
     stale_reason: null,
     version: null,
@@ -195,6 +204,7 @@ const ROW = {
     path: 'src/x.ts',
     language: 'typescript',
     status: 'indexing',
+    syntax_error: null,
     error_reason: null,
     stale_reason: null,
     version: null,
@@ -303,6 +313,61 @@ describe('list_files: the filters', () => {
       ROW.raw,
     ]);
     expect(await rowsFor({ path: 'src/a', status: 'error' })).toStrictEqual([]);
+  });
+});
+
+// L5f (owner decision 328: damage is never silent; controller decisions 328b, 328d; R9, R11): a row
+// carries syntax_error, the FILE's data.syntax_error when a string, else null, right after status; and
+// a FILE holding one is not ready whatever its status, so the not_ready filter keeps it.
+const DAMAGED: GraphPayload = {
+  seq: -1,
+  nodes: [
+    file('f-dmg', {
+      path: 'src/dmg.py',
+      language: 'python',
+      status: 'ready',
+      syntax_error: '2:4 error',
+      version: 1,
+      loc: 3,
+    }),
+    file('f-ok', { path: 'src/ok.py', language: 'python', status: 'ready', version: 1, loc: 2 }),
+  ],
+  edges: [],
+};
+const DMG_ROW = {
+  id: 'f-dmg',
+  path: 'src/dmg.py',
+  language: 'python',
+  status: 'ready',
+  syntax_error: '2:4 error',
+  error_reason: null,
+  stale_reason: null,
+  version: 1,
+  loc: 3,
+};
+const OK_ROW = { ...DMG_ROW, id: 'f-ok', path: 'src/ok.py', syntax_error: null, loc: 2 };
+
+/** The row ids list_files gives over DAMAGED under a status filter. */
+async function ids(filter: ListFilesArgs['status']): Promise<unknown> {
+  const rows = await rowsFor({ status: filter }, DAMAGED);
+  return Array.isArray(rows) ? rows.map((r: { id: string }) => r.id) : rows;
+}
+
+describe('list_files: a damaged FILE (L5f)', () => {
+  it("shows a damaged FILE's syntax_error and a clean FILE's null, right after status", async () => {
+    const rows = await rowsFor({}, DAMAGED);
+    expect(rows).toStrictEqual([DMG_ROW, OK_ROW]);
+    expect(Array.isArray(rows) && rows.map((r: object) => Object.keys(r))).toStrictEqual([
+      Object.keys(DMG_ROW),
+      Object.keys(DMG_ROW),
+    ]);
+    expect(Object.keys(DMG_ROW).slice(3, 5)).toStrictEqual(['status', 'syntax_error']);
+  });
+
+  it('keeps a ready FILE with a syntax_error under not_ready, and still under ready', async () => {
+    // Ids only, so this test fails on the filter alone, not on the row's new key.
+    expect(await ids('not_ready')).toStrictEqual(['f-dmg']);
+    expect(await ids('ready')).toStrictEqual(['f-dmg', 'f-ok']);
   });
 });
 

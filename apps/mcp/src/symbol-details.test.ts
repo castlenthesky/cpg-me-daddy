@@ -28,7 +28,7 @@ const SECRET = 'secret\n';
 
 const S = 'src/shape.py';
 const NOT_READY_SEE =
-  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
 
 let top = '';
 let root = '';
@@ -722,6 +722,50 @@ describe('symbol_details: no declaration (I-27, I-28)', () => {
       cursor: null,
       result: { target: null, ...EMPTY },
     });
+  });
+});
+
+// L5f (owner decision 328: damage is never silent; controller decision 328b; R9): a FILE holding a
+// syntax_error is not ready whatever its status, so symbol_details lists every node of the answer as
+// stale, as it does in an error FILE. src/broken.py's FILE is made ready, holding one.
+function brokenReady(syntaxError?: string): GraphPayload {
+  return {
+    ...GRAPH,
+    nodes: GRAPH.nodes.map((n) =>
+      n.type === 'FILE' && n.data?.['path'] === 'src/broken.py'
+        ? {
+            ...n,
+            data: {
+              path: 'src/broken.py',
+              language: 'python',
+              status: 'ready',
+              version: 5,
+              revision_id: sha(BROKEN),
+              ...(syntaxError === undefined ? {} : { syntax_error: syntaxError }),
+            },
+          }
+        : n,
+    ),
+  };
+}
+
+describe('symbol_details: a ready FILE with a syntax_error (L5f)', () => {
+  it('lists every node of the answer as stale, fresh as it is', async () => {
+    const env = await symbolDetails(fixed(brokenReady('1:9 error')), { target: 'k:left' });
+    expect(env).toMatchObject({
+      status: 'ready',
+      partial: true,
+      stale_nodes: ['k:left', 'k:p', 'k:sub'],
+    });
+    expect(resultOf(env)).toMatchObject({
+      freshness: 'fresh',
+      file: { status: 'ready' },
+    });
+  });
+
+  it('a guard: the same FILE without one lists no stale node and is whole', async () => {
+    const env = await symbolDetails(fixed(brokenReady()), { target: 'k:left' });
+    expect(env).toMatchObject({ partial: false, stale_nodes: [] });
   });
 });
 

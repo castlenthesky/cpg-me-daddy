@@ -258,6 +258,8 @@ describe('renderSchemaRegion faithfulness to CPG_SCHEMA (SD-4, SD-5, SD-11)', ()
       'version',
       'indexed_at',
       'loc',
+      // L5f (decisions 327, 328b): the first parse damage, after loc.
+      'syntax_error',
     ]);
   });
 

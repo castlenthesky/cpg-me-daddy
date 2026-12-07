@@ -261,6 +261,15 @@ const errorRow = (path: string, reason?: string): NodeRow =>
   codeHalf(path, { status: 'error', ...(reason !== undefined && { error_reason: reason }) });
 const errorA = (seq: number, reason?: string): WriteOp =>
   replace('a.py', seq, REV_A, [errorRow('a.py', reason)]);
+// L5f (decision 328b): a.py's ready write, its FILE row with `extra` beside interface_hash and loc.
+const writeAWith = (seq: number, rev: string, extra: Properties): WriteOp =>
+  replace(
+    'a.py',
+    seq,
+    rev,
+    [...aCode(rev), codeHalf('a.py', { interface_hash: 'i1', loc: 3, ...extra })],
+    A_EDGES,
+  );
 // Controller decision 264 (C-STORE INV-27): mark-stale, one `[file, stale_reason]` per entry.
 const mark = (seq: number, ...files: readonly (readonly [string, string])[]): WriteOp => ({
   kind: 'mark-stale',
@@ -2300,6 +2309,100 @@ export function verifyGraphStoreContract(
         loc: 3,
         status: 'ready',
         version: 2,
+      });
+    });
+
+    // ── L5f (decision 328b; C-STORE INV-26 as amended, spec R5 and R6): FILE.syntax_error ──
+    // It follows the last write: a ready replace-file leaves it equal to its FILE row's (removed when
+    // the row has none), an error replace-file removes it, and revision-unchanged also needs the
+    // stored syntax_error to equal the op's (absent and null both absent; an error op absent).
+
+    const syntaxErrorNow = async (): Promise<unknown> => {
+      const data = await fileData('a.py');
+      return typeof data === 'object' && data !== null && 'syntax_error' in data
+        ? data.syntax_error
+        : 'absent';
+    };
+
+    it('a ready replace-file sets FILE.syntax_error from its FILE row (L5f)', async () => {
+      await store.write(TREE);
+      expect((await store.write(writeAWith(1, REV_A, { syntax_error: '2:4 error' }))).applied).toBe(
+        true,
+      );
+      expect(await syntaxErrorNow()).toBe('2:4 error');
+    });
+
+    it('a later ready replace-file whose FILE row has none removes FILE.syntax_error (L5f)', async () => {
+      await store.write(TREE);
+      await store.write(writeAWith(1, REV_A, { syntax_error: '2:4 error' }));
+      expect((await store.write(writeAWith(2, REV_A2, {}))).applied).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'ready',
+        version: 2,
+      });
+    });
+
+    it('an error replace-file removes FILE.syntax_error, as it removes interface_hash and loc (L5f)', async () => {
+      await store.write(TREE);
+      await store.write(writeAWith(1, REV_A, { syntax_error: '2:4 error' }));
+      expect((await store.write(errorA(2, 'r1'))).applied).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        status: 'error',
+        error_reason: 'r1',
+        version: 2,
+      });
+    });
+
+    it.each([
+      [
+        'damaged, then damaged elsewhere',
+        { syntax_error: '2:4 error' },
+        { syntax_error: '3:0 missing' },
+        '3:0 missing',
+      ],
+      ['clean, then damaged', {}, { syntax_error: '2:4 error' }, '2:4 error'],
+      ['damaged, then clean', { syntax_error: '2:4 error' }, {}, 'absent'],
+    ] as const)(
+      'revision-unchanged is not taken when syntax_error differs (%s): the write applies (L5f)',
+      async (_name, first, second, after) => {
+        await store.write(TREE);
+        await store.write(writeAWith(1, REV_A, first));
+        expect((await store.write(writeAWith(2, REV_A, second))).applied).toBe(true);
+        expect(await syntaxErrorNow()).toBe(after);
+      },
+    );
+
+    it.each([
+      ['both damaged alike', { syntax_error: '2:4 error' }, { syntax_error: '2:4 error' }],
+      ['both clean, the op null', {}, { syntax_error: null }],
+    ] as const)(
+      'revision-unchanged is taken when syntax_error is equal (%s) (L5f)',
+      async (_name, first, second) => {
+        // A guard: today's revision-unchanged ignores syntax_error, so equal values must keep it.
+        await store.write(TREE);
+        await store.write(writeAWith(1, REV_A, first));
+        expectNotApplied(await store.write(writeAWith(2, REV_A, second)), {
+          reason: 'revision-unchanged',
+          revision_id: REV_A,
+        });
+        expect(await syntaxErrorNow()).toBe(
+          'syntax_error' in first ? first.syntax_error : 'absent',
+        );
+      },
+    );
+
+    it('an error replace-file over a damaged error FILE at its own revision: syntax_error plays no part, revision-unchanged (L5f)', async () => {
+      // An error op counts as absent; the stored error FILE holds none (the error write removed it).
+      await store.write(TREE);
+      await store.write(writeAWith(1, REV_A, { syntax_error: '2:4 error' }));
+      expect((await store.write(errorA(2, 'r1'))).applied).toBe(true);
+      expectNotApplied(await store.write(errorA(3, 'r1')), {
+        reason: 'revision-unchanged',
+        revision_id: REV_A,
       });
     });
 

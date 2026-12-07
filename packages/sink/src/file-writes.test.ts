@@ -1198,6 +1198,105 @@ describe('MemoryStore replace-file, after the implementation', () => {
   });
 });
 
+// L5f (decision 328b; C-STORE INV-26 as amended): the FILE's syntax_error follows the last write.
+// A ready replace-file leaves it equal to its FILE row's (removed when the row has none); an error
+// replace-file removes it; revision-unchanged also needs the stored syntax_error to equal the op's
+// (absent and null both absent). Expected values from the L5f spec, R5.
+const fileData = async (store: MemoryStore): Promise<Record<string, unknown> | undefined> =>
+  (await store.readAll()).nodes.find((n) => n.id === makeNodeId({ form: 'file', path: wp('a.py') }))
+    ?.data;
+const writeAWith = (seq: number, rev: string, extra: Properties): WriteOp =>
+  replace(
+    'a.py',
+    seq,
+    rev,
+    [...aCode(rev), codeHalf('a.py', { interface_hash: 'i1', loc: 3, ...extra })],
+    A_EDGES,
+  );
+const errorA = (seq: number): WriteOp =>
+  replace('a.py', seq, REV_A, [codeHalf('a.py', { status: 'error', error_reason: 'r1' })]);
+
+describe('MemoryStore replace-file: FILE.syntax_error (L5f, R5)', () => {
+  it('a ready replace-file sets it from its FILE row', async () => {
+    // A guard: the merge already copies a code-owned FILE property; it pins that the write keeps it.
+    const store = await opened();
+    await store.write(TREE);
+    expect((await store.write(writeAWith(1, REV_A, { syntax_error: '2:4 error' }))).applied).toBe(
+      true,
+    );
+    expect((await fileData(store))?.['syntax_error']).toBe('2:4 error');
+  });
+
+  it('a later ready replace-file whose FILE row has none removes it', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    await store.write(writeAWith(1, REV_A, { syntax_error: '2:4 error' }));
+    expect((await store.write(writeAWith(2, REV_A2, {}))).applied).toBe(true);
+    const data = await fileData(store);
+    expect([data?.['status'], data?.['loc'], data !== undefined && 'syntax_error' in data]).toEqual(
+      ['ready', 3, false],
+    );
+  });
+
+  it('a later ready replace-file with another value replaces it', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    await store.write(writeAWith(1, REV_A, { syntax_error: '2:4 error' }));
+    await store.write(writeAWith(2, REV_A2, { syntax_error: '1:0 missing-token' }));
+    expect((await fileData(store))?.['syntax_error']).toBe('1:0 missing-token');
+  });
+
+  it('an error replace-file removes it, as it removes interface_hash and loc', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    await store.write(writeAWith(1, REV_A, { syntax_error: '2:4 error' }));
+    expect((await store.write(errorA(2))).applied).toBe(true);
+    const data = await fileData(store);
+    expect([
+      data?.['status'],
+      data?.['error_reason'],
+      data !== undefined && 'loc' in data,
+      data !== undefined && 'syntax_error' in data,
+    ]).toEqual(['error', 'r1', false, false]);
+  });
+
+  it.each([
+    [
+      'damaged, then damaged elsewhere',
+      { syntax_error: '2:4 error' },
+      { syntax_error: '3:0 missing' },
+      '3:0 missing',
+    ],
+    ['clean, then damaged', {}, { syntax_error: '2:4 error' }, '2:4 error'],
+    ['damaged, then clean', { syntax_error: '2:4 error' }, {}, undefined],
+  ] as const)(
+    'revision-unchanged is not taken when syntax_error differs (%s): the write applies',
+    async (_name, first, second, after) => {
+      const store = await opened();
+      await store.write(TREE);
+      await store.write(writeAWith(1, REV_A, first));
+      expect((await store.write(writeAWith(2, REV_A, second))).applied).toBe(true);
+      expect((await fileData(store))?.['syntax_error']).toBe(after);
+    },
+  );
+
+  it.each([
+    ['both damaged alike', { syntax_error: '2:4 error' }, { syntax_error: '2:4 error' }],
+    ['stored absent, the op null', {}, { syntax_error: null }],
+  ] as const)(
+    'revision-unchanged is taken when syntax_error is equal (%s)',
+    async (_name, first, second) => {
+      // A guard: today's revision-unchanged ignores syntax_error, so equal values must keep it.
+      const store = await opened();
+      await store.write(TREE);
+      await store.write(writeAWith(1, REV_A, first));
+      expect(await store.write(writeAWith(2, REV_A, second))).toEqual(
+        notApplied({ reason: 'revision-unchanged', revision_id: REV_A }),
+      );
+    },
+  );
+});
+
 describe('MemoryStore delete-file', () => {
   // Reworked for BMO-147 (was: every SYMBOL stays, decision 104). Acceptance 2: S_F, which b.py
   // still calls, stays with no definer, so identity-invariants reports b.py's CALLS (BMO-50 line 3).

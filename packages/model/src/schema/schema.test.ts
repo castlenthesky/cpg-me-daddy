@@ -119,10 +119,12 @@ describe('v1 schema shape', () => {
 // Version 12 (L6.1, U11.5, controller decisions 312 and 314): control_structure_type gains SWITCH and
 // DO, statement_type variable, enum and debugger, and the tier's nodes carry for_kind, label and
 // closures, so a graph written at 11 is rebuilt, never mixed (decision 242's rule).
-describe('schema version 12 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 12 and assembles the registry', () => {
+// Version 13 (L5f, decision 328b): FILE.syntax_error, so a graph written at 12 is rebuilt rather than
+// leaving damaged files unmarked.
+describe('schema version 13 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 13 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 12,
+      version: 13,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -379,7 +381,28 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
       version: 'code',
       indexed_at: 'code',
       loc: 'code',
+      // L5f (decisions 327, 328b): the file's first parse damage.
+      syntax_error: 'code',
     });
+  });
+
+  // L5f (decisions 327, 328b): the first damage in the file's parse tree. Optional, code-owned, in
+  // goldens, with no enum (the kind is inside the `<line>:<column> <kind>` string), after loc, last.
+  test('FILE.syntax_error: an optional code-owned string right after loc, in goldens (L5f)', () => {
+    const properties = nodeSpec('FILE')?.properties ?? [];
+    const at = properties.findIndex((p) => p.name === 'syntax_error');
+    expect([at, properties[at - 1]?.name, properties[at]]).toEqual([
+      properties.length - 1,
+      'loc',
+      expect.objectContaining({
+        name: 'syntax_error',
+        type: 'string',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        owner: 'code',
+      }),
+    ]);
+    expect(properties[at]).not.toHaveProperty('enumValues');
   });
 
   // Decisions 257, 258 (sprint 89p): why a FILE has no code. Optional (CPG_SCHEMA.version bumps only

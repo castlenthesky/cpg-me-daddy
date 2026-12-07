@@ -23,6 +23,7 @@ const entry = (revision_id: string | null): FileEntry => ({
   status: 'ready',
   error_reason: null,
   stale_reason: null,
+  syntax_error: null,
   version: 1,
   loc: 1,
   revision_id,

@@ -462,6 +462,7 @@ describe('indexOf: files (part 1b.2)', () => {
         status: 'ready',
         error_reason: null,
         stale_reason: null,
+        syntax_error: null,
         version: 4,
         loc: 30,
         revision_id: 'RT',
@@ -473,6 +474,7 @@ describe('indexOf: files (part 1b.2)', () => {
         status: null,
         error_reason: null,
         stale_reason: null,
+        syntax_error: null,
         version: null,
         loc: null,
         revision_id: null,
@@ -489,6 +491,7 @@ describe('indexOf: files (part 1b.2)', () => {
         status: 'ready',
         error_reason: null,
         stale_reason: null,
+        syntax_error: null,
         version: 3,
         loc: null,
         revision_id: 'R1',
@@ -500,6 +503,7 @@ describe('indexOf: files (part 1b.2)', () => {
         status: null,
         error_reason: null,
         stale_reason: null,
+        syntax_error: null,
         version: null,
         loc: null,
         revision_id: 'R2',
@@ -541,21 +545,26 @@ describe('indexOf: parents (part 1b.2)', () => {
 // stale, error; FILE.error_reason with status error only), counted by hand.
 
 describe('fileNotReady (sprint 90e)', () => {
+  // L5f (decision 328b): a third argument, damaged; false reads as before, true is always not ready.
   it.each([
-    ['ready', 'python', false],
-    ['ready', null, false],
-    [null, null, false],
-    ['error', 'python', true],
-    ['error', null, true],
-    ['indexing', 'typescript', true],
-    ['stale', 'python', true],
-    ['READY', 'python', true],
-    ['', 'python', true],
-    ['', null, true],
-    [null, 'python', true],
-    [null, '', true],
-  ] as const)('status %j, language %j: %j', (status, language, expected) => {
-    expect(fileNotReady(status, language)).toBe(expected);
+    ['ready', 'python', false, false],
+    ['ready', null, false, false],
+    [null, null, false, false],
+    ['error', 'python', false, true],
+    ['error', null, false, true],
+    ['indexing', 'typescript', false, true],
+    ['stale', 'python', false, true],
+    ['READY', 'python', false, true],
+    ['', 'python', false, true],
+    ['', null, false, true],
+    [null, 'python', false, true],
+    [null, '', false, true],
+    ['ready', 'python', true, true],
+    ['ready', null, true, true],
+    [null, null, true, true],
+    ['stale', 'python', true, true],
+  ] as const)('status %j, language %j, damaged %j: %j', (status, language, damaged, expected) => {
+    expect(fileNotReady(status, language, damaged)).toBe(expected);
   });
 });
 
@@ -634,6 +643,7 @@ describe('indexOf: error_reason and notReadyFiles (sprint 90e)', () => {
       status: 'error',
       error_reason: 'internal: x',
       stale_reason: null,
+      syntax_error: null,
       version: null,
       loc: null,
       revision_id: null,
@@ -652,5 +662,64 @@ describe('indexOf: error_reason and notReadyFiles (sprint 90e)', () => {
     expect(files.get('d.ts')?.stale_reason).toBeNull();
     // Of two FILEs at T, the first's: none, not T#2's.
     expect(indexOf(TREE).files.get(T)?.stale_reason).toBeNull();
+  });
+});
+
+// L5f (decisions 328b, 328c; R9): FileEntry.syntax_error is data.syntax_error when a string, else null,
+// and notReadyFiles counts a FILE holding one as not ready, whatever its status, once.
+const DAMAGED: GraphPayload = {
+  seq: -1,
+  nodes: [
+    // Counted (3): a damaged ready FILE, a damaged stale FILE (once, not twice), a plain error FILE.
+    {
+      id: 'g1',
+      type: 'FILE',
+      data: { path: 'a.py', language: 'python', status: 'ready', syntax_error: '3:4 error' },
+    },
+    {
+      id: 'g2',
+      type: 'FILE',
+      data: {
+        path: 'b.ts',
+        language: 'typescript',
+        status: 'stale',
+        stale_reason: 'file:a.py',
+        syntax_error: '1:7 missing-token',
+      },
+    },
+    { id: 'g3', type: 'FILE', data: { path: 'c.py', language: 'python', status: 'error' } },
+    // Not counted: ready, and a syntax_error that is not a string is none.
+    { id: 'g4', type: 'FILE', data: { path: 'd.py', language: 'python', status: 'ready' } },
+    {
+      id: 'g5',
+      type: 'FILE',
+      data: { path: 'e.py', language: 'python', status: 'ready', syntax_error: 7 },
+    },
+    {
+      id: 'g6',
+      type: 'FILE',
+      data: { path: 'f.py', language: 'python', status: 'ready', syntax_error: null },
+    },
+  ],
+  edges: [],
+};
+
+describe('indexOf: syntax_error (L5f)', () => {
+  it('keeps a FILE entry syntax_error when it is a string, else null', () => {
+    const files = indexOf(DAMAGED).files;
+    expect(
+      ['a.py', 'b.ts', 'c.py', 'd.py', 'e.py', 'f.py'].map((path) => files.get(path)),
+    ).toMatchObject([
+      { syntax_error: '3:4 error' },
+      { syntax_error: '1:7 missing-token' },
+      { syntax_error: null },
+      { syntax_error: null },
+      { syntax_error: null },
+      { syntax_error: null },
+    ]);
+  });
+
+  it('counts a damaged FILE as not ready, whatever its status, each FILE once', () => {
+    expect(indexOf(DAMAGED).notReadyFiles).toBe(3);
   });
 });
