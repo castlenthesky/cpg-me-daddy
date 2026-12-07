@@ -55,7 +55,11 @@ const service = createParseService({
 });
 afterAll(() => service.dispose());
 
-/** Parses `source` at `path` (its extension picks the grammar, C-PARSE I5) and extracts it. */
+/**
+ * Parses `source` at `path` (its extension picks the grammar, C-PARSE I5) and extracts it, with the
+ * statement tier off (L6.2b: each case here pins a file's declaration elements exactly; the tier each
+ * walked METHOD now gets is typescript-tier.test.ts's).
+ */
 async function extract(source: string, path = 'main.ts'): Promise<ExtractedFile> {
   if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
   const parsed = await service.parse({ key: path, text: source });
@@ -67,6 +71,7 @@ async function extract(source: string, path = 'main.ts'): Promise<ExtractedFile>
       root: parsed.handle.root,
       revision_id: createHash('sha256').update(source).digest('hex'),
       lineCount: source.split('\n').length,
+      tiers: { cfg: false },
     });
     if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
     return outcome.file;
@@ -1106,7 +1111,7 @@ describe('TSX (C-PARSE I5: .tsx is the tsx grammar, one adapter table)', () => {
 
 /**
  * Parses `source` at `path` and extracts the tree at main.ts as `grammarId` (default: the parsed
- * language), the request completed by `extra`.
+ * language), the request completed by `extra`; the statement tier off unless `extra` says (L6.2b).
  */
 async function outcomeOf(
   source: string,
@@ -1125,6 +1130,7 @@ async function outcomeOf(
       root: parsed.handle.root,
       revision_id: createHash('sha256').update(source).digest('hex'),
       lineCount: source.split('\n').length,
+      tiers: { cfg: false },
       ...extra,
     });
   } finally {

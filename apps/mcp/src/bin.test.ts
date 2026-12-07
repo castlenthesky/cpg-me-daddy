@@ -1535,7 +1535,8 @@ describe('cpg-mcp: query_cypher (sprint 90j)', () => {
 
 // Sprint 90k (C-MCP I-33): path_between in the built server, on the memory store, over a real index:
 // the calls layer between two Python functions, a cfg-only search that stays in one method, and a
-// TypeScript method, which has no statement layers yet. Ids are read from find_symbol, never guessed.
+// TypeScript method, which has statement layers from L6.2b (decision 326e). Ids are read from
+// find_symbol, never guessed.
 async function idOf(
   client: Client,
   name: string,
@@ -1633,7 +1634,7 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
   );
 
   it(
-    'a TypeScript method has no statement layers yet: no-statement-tier in the frontier, and its note',
+    'a TypeScript method has statement layers (L6.2b): a cfg search stays in it, and at locates its return',
     async () => {
       const ws = await workspace({ 'b.ts': TS });
       const client = await sdk(['--workspace', ws], 'legacy');
@@ -1645,13 +1646,54 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
         to: helper.id,
         layers: ['cfg'],
       });
+      // main has its tier now, so nothing is unfollowed: no path, and the frontier is empty.
       expect(resultIn(env)).toMatchObject({
         found: false,
-        verdict: 'no path among the edges the graph holds',
-        frontier: { total: 1, kinds: [{ kind: 'no-statement-tier', count: 1, sample: [main.id] }] },
+        verdict: 'no path in these layers',
+        frontier: { total: 0, kinds: [] },
         notes: [
-          'cfg and cdg exist for Python only: TypeScript has no statement layers yet, so a TypeScript method has no control flow to follow (frontier kind no-statement-tier).',
+          'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript; a nested function, a function written inline in a statement, module and class bodies, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
         ],
+      });
+      // Line 6 is `  return 2;`: main's RETURN.
+      const located = await call(client, 'path_between', {
+        at: { file: 'b.ts', line: 6 },
+        layers: ['cdg'],
+      });
+      expect(resultIn(located)).toMatchObject({
+        from: { label: 'RETURN', range: '6:2-6:11', method: main.id },
+        located: { file: 'b.ts', line: 6, scope: main.id, candidates: [] },
+      });
+    },
+    SPAWNED_MS,
+  );
+
+  it(
+    'a line inside an arrow in a TypeScript statement is no-statement-tier with its range, never the statement (L6.2b)',
+    async () => {
+      // 2: items.forEach(...) is main's STATEMENT 2:2-4:5; its arrow is 2:16-4:3 (the reader's closures).
+      const C =
+        'export function main(items: string[]): void {\n  items.forEach((x) => {\n    use(x);\n  });\n}\n';
+      const ws = await workspace({ 'c.ts': C });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const main = await idOf(client, 'main', 'c.ts');
+      const inside = await call(client, 'path_between', {
+        at: { file: 'c.ts', line: 3 },
+        layers: ['dfg'],
+      });
+      expect(resultIn(inside)).toMatchObject({
+        from: null,
+        complete: false,
+        frontier: { total: 1, kinds: [{ kind: 'no-statement-tier', count: 1, sample: [main.id] }] },
+        located: { scope: main.id, closure: '2:16-4:3', candidates: [] },
+      });
+      const own = await call(client, 'path_between', {
+        at: { file: 'c.ts', line: 2 },
+        layers: ['dfg'],
+      });
+      expect(resultIn(own)).toMatchObject({
+        from: { label: 'STATEMENT', range: '2:2-4:5', method: main.id },
       });
     },
     SPAWNED_MS,

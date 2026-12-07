@@ -421,27 +421,8 @@ describe('no tier', () => {
     expect(tierEdges(outcome.file)).toEqual([]);
   });
 
-  it('for TypeScript: phase 5 (TypeScript stays declared-not-emitted)', async () => {
-    const ts = wsPath('m.ts');
-    const source = lines('function f(a: number) {', '  g(a);', '  return a;', '}');
-    const parsed = await service.parse({ key: ts, text: source });
-    if (!parsed.ok) throw new Error(parsed.error.message);
-    try {
-      const outcome = createExtractor().extract({
-        path: ts,
-        grammarId: parsed.handle.language,
-        root: parsed.handle.root,
-        revision_id: REV,
-        lineCount: 5,
-      });
-      if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
-      expect(outcome.file.nodes.map((n) => n.label)).toContain('CALL');
-      expect(outcome.file.nodes.filter((n) => TIER_LABELS.has(n.label))).toEqual([]);
-      expect(outcome.file.edges.filter((e) => TIER_EDGES.has(e.type))).toEqual([]);
-    } finally {
-      parsed.handle.release();
-    }
-  });
+  // L6.2b (decision 326d): TypeScript has the tier (CPG layers phase 5); its no-tier cases (a parse
+  // error, with, using) and its emitted tier are typescript-tier.test.ts's.
 });
 
 /** A file with its edges as sorted JSON lines (L4b.2 round two: edge order is not the contract). */

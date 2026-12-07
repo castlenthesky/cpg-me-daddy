@@ -1,0 +1,350 @@
+// tools/ts-tier-oracle.mjs (L6.2b, controller decision 326d Q-A): the TypeScript statement tier's
+// accuracy oracle. The comparison runs over hand-built payloads whose tier is written from the
+// specification (decisions 312, 314, 326; the shape model in packages/extract/src/cfg/build.ts), so a
+// planted diff is caught and a correct tier is not; then the CLI's exit codes; then one end-to-end run
+// over a workspace indexed by the built engine (the wiring: red until TypeScript has its tier).
+
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { compare, summaryLines } from './ts-tier-oracle.mjs';
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+const SCRIPT = join(REPO, 'tools', 'ts-tier-oracle.mjs');
+const roots = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+function workspace(files) {
+  const root = mkdtempSync(join(tmpdir(), 'cpg-ts-oracle-'));
+  roots.push(root);
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+  return root;
+}
+const run = (args) =>
+  spawnSync(process.execPath, [SCRIPT, ...args], { cwd: REPO, encoding: 'utf8', timeout: 120_000 });
+const lines = (text) => text.split('\n').filter((line) => line !== '');
+
+// f's tier, from the spec: METHOD, then the if (2:2, a CONTROL_STRUCTURE IF), g(); in its block (3:4, a
+// STATEMENT expression, with the HAS_CALL to g() at 3:4-3:7), return x; (5:2, a RETURN), METHOD_RETURN
+// (the METHOD's range). CFG: METHOD -next-> IF; IF -true-> g(); g(); -next-> return; IF -false-> return;
+// return -next-> METHOD_RETURN. CDG: g(); depends on the if, nothing else (the return post-dominates).
+// No exception edge: no node is in a try, and a raise out of a METHOD is no CFG edge.
+const F = 'export function f(x: number) {\n  if (x) {\n    g();\n  }\n  return x;\n}\n';
+const node = (id, type, data) => ({ id, type, data: { file: 'a.ts', ...data } });
+const edge = (source, type, target, data) => ({ source, type, target, ...(data ? { data } : {}) });
+function payloadOfF() {
+  return {
+    nodes: [
+      { id: 'file:a.ts', type: 'FILE', data: { path: 'a.ts', language: 'typescript' } },
+      node('m', 'METHOD', { name: 'f', range: '1:0-6:1' }),
+      node('mr', 'METHOD_RETURN', { range: '1:0-6:1' }),
+      node('if', 'CONTROL_STRUCTURE', { control_structure_type: 'IF', range: '2:2-4:3' }),
+      node('st', 'STATEMENT', { statement_type: 'expression', range: '3:4-3:8' }),
+      node('ret', 'RETURN', { range: '5:2-5:11' }),
+      node('call', 'CALL', { range: '3:4-3:7' }),
+    ],
+    edges: [
+      ...['mr', 'if', 'st', 'ret'].map((t) => edge('m', 'CONTAINS', t)),
+      edge('m', 'CFG', 'if', { kind: 'next' }),
+      edge('if', 'CFG', 'st', { kind: 'true' }),
+      edge('st', 'CFG', 'ret', { kind: 'next' }),
+      edge('if', 'CFG', 'ret', { kind: 'false' }),
+      edge('ret', 'CFG', 'mr', { kind: 'next' }),
+      edge('if', 'CDG', 'st'),
+      edge('st', 'HAS_CALL', 'call'),
+    ],
+  };
+}
+
+describe('the comparison (hand-built payloads)', () => {
+  it('a tier as the spec writes it is zero diff, each dimension counted on both sides', () => {
+    const root = workspace({ 'a.ts': F });
+    const s = compare(root, payloadOfF());
+    expect(s).toMatchObject({ methods: 1, compared: 1, zeroDiff: 1, diffs: [], gap: [] });
+    expect(s.sizes).toEqual({
+      nodes: { graph: 4, oracle: 4 },
+      CFG: { graph: 5, oracle: 5 },
+      CDG: { graph: 1, oracle: 1 },
+      HAS_CALL: { graph: 1, oracle: 1 },
+      closures: { graph: 0, oracle: 0 },
+    });
+    expect(summaryLines(root, s).at(-1)).toBe('verdict: zero diff');
+  });
+
+  it.each([
+    [
+      'a dropped CFG edge',
+      (p) => p.edges.filter((e) => !(e.type === 'CFG' && e.source === 'if' && e.target === 'ret')),
+      'CFG oracle only IF>RETURN',
+    ],
+    [
+      'a CFG edge of the wrong kind',
+      (p) =>
+        p.edges.map((e) =>
+          e.type === 'CFG' && e.target === 'st' ? { ...e, data: { kind: 'next' } } : e,
+        ),
+      'CFG graph only IF>expression',
+    ],
+    [
+      'a dropped CDG edge',
+      (p) => p.edges.filter((e) => e.type !== 'CDG'),
+      'CDG oracle only IF>expression',
+    ],
+    [
+      'a dropped HAS_CALL',
+      (p) => p.edges.filter((e) => e.type !== 'HAS_CALL'),
+      'HAS_CALL oracle only expression',
+    ],
+  ])('%s is a diff, named by its construct', (_title, edit, construct) => {
+    const root = workspace({ 'a.ts': F });
+    const p = payloadOfF();
+    const s = compare(root, { ...p, edges: edit(p) });
+    expect(s.zeroDiff).toBe(0);
+    expect(Object.keys(s.constructs)).toContain(construct);
+    expect(summaryLines(root, s).at(-1)).toMatch(/^verdict: [1-9]\d* diffs$/);
+  });
+
+  it('a node at the wrong place, or of the wrong statement_type, is a nodes diff', () => {
+    const root = workspace({ 'a.ts': F });
+    // A start, an end (the `;` left out) and a statement_type are each part of the node.
+    for (const data of [
+      { range: '3:5-3:8' },
+      { range: '3:4-3:7' },
+      { statement_type: 'variable' },
+    ]) {
+      const p = payloadOfF();
+      const nodes = p.nodes.map((n) =>
+        n.id === 'st' ? { ...n, data: { ...n.data, ...data } } : n,
+      );
+      const s = compare(root, { ...p, nodes });
+      expect(s.diffs.some((d) => d.startsWith('a.ts:1 f: nodes'))).toBe(true);
+    }
+  });
+
+  it("a METHOD_RETURN whose range is not its METHOD's is a nodes diff", () => {
+    const root = workspace({ 'a.ts': F });
+    const p = payloadOfF();
+    const nodes = p.nodes.map((n) =>
+      n.id === 'mr' ? { ...n, data: { ...n.data, range: '1:7-6:1' } } : n,
+    );
+    expect(compare(root, { ...p, nodes }).diffs.some((d) => d.startsWith('a.ts:1 f: nodes'))).toBe(
+      true,
+    );
+  });
+
+  it('a closure the graph does not record is a closures diff', () => {
+    // h's one statement holds an arrow (2:13-2:25): the spec records it on the statement.
+    const H = 'export function h(xs: number[]) {\n  xs.forEach((v) => v + 1);\n}\n';
+    const root = workspace({ 'a.ts': H });
+    const p = {
+      nodes: [
+        { id: 'file:a.ts', type: 'FILE', data: { path: 'a.ts', language: 'typescript' } },
+        node('m', 'METHOD', { name: 'h', range: '1:0-3:1' }),
+        node('mr', 'METHOD_RETURN', { range: '1:0-3:1' }),
+        node('st', 'STATEMENT', { statement_type: 'expression', range: '2:2-2:27' }),
+        node('call', 'CALL', { range: '2:2-2:26' }),
+      ],
+      edges: [
+        edge('m', 'CONTAINS', 'mr'),
+        edge('m', 'CONTAINS', 'st'),
+        edge('m', 'CFG', 'st', { kind: 'next' }),
+        edge('st', 'CFG', 'mr', { kind: 'next' }),
+        edge('st', 'HAS_CALL', 'call'),
+      ],
+    };
+    expect(compare(root, p).constructs).toEqual({ 'closures oracle only expression': 1 });
+    p.nodes[3].data.closures = ['2:13-2:25'];
+    expect(compare(root, p).diffs).toEqual([]);
+  });
+
+  it('the CALL of await f<T>(...) is a call-layer gap, listed apart and not a diff', () => {
+    // 2: the await-generic call (the gap); 3: o.write(2); an ordinary call whose HAS_CALL the payload
+    // also lacks: that one is a diff, the gap does not hide it.
+    const G = 'export async function g(o: any) {\n  await o.read<number>(1);\n  o.write(2);\n}\n';
+    const root = workspace({ 'a.ts': G });
+    const p = {
+      nodes: [
+        { id: 'file:a.ts', type: 'FILE', data: { path: 'a.ts', language: 'typescript' } },
+        node('m', 'METHOD', { name: 'g', range: '1:0-4:1' }),
+        node('mr', 'METHOD_RETURN', { range: '1:0-4:1' }),
+        node('st', 'STATEMENT', { statement_type: 'expression', range: '2:2-2:26' }),
+        node('st1', 'STATEMENT', { statement_type: 'expression', range: '3:2-3:13' }),
+        node('cw', 'CALL', { range: '3:2-3:12' }),
+      ],
+      edges: [
+        edge('m', 'CONTAINS', 'mr'),
+        edge('m', 'CONTAINS', 'st'),
+        edge('m', 'CONTAINS', 'st1'),
+        edge('m', 'CFG', 'st', { kind: 'next' }),
+        edge('st', 'CFG', 'st1', { kind: 'next' }),
+        edge('st1', 'CFG', 'mr', { kind: 'next' }),
+      ],
+    };
+    const s = compare(root, p);
+    expect([s.diffs, s.gap]).toEqual([
+      ['a.ts:1 g: HAS_CALL (0 graph only, 1 oracle only)'],
+      ['a.ts:2 g'],
+    ]);
+    expect(s.constructs).toEqual({ 'HAS_CALL oracle only expression': 1 });
+    expect(summaryLines(root, s).slice(-2)).toEqual([
+      'call-layer gap (await f<T>(...), no CALL; not a tier diff): 1: a.ts:2 g',
+      'verdict: 1 diffs',
+    ]);
+    // With o.write(2)'s HAS_CALL, the gap alone is left: zero diff.
+    const whole = { ...p, edges: [...p.edges, edge('st1', 'HAS_CALL', 'cw')] };
+    expect(compare(root, whole).diffs).toEqual([]);
+  });
+
+  it('a tier where the spec gives none, and none where it gives one, are diffs; a nested METHOD is not', () => {
+    // u holds a `using` declaration (no tier, decision 326); v has a tier; inner is nested in v.
+    const U =
+      'export function u() {\n  using r = open();\n}\nexport function v() {\n  function inner() {}\n}\n';
+    const root = workspace({ 'a.ts': U });
+    const p = {
+      nodes: [
+        { id: 'file:a.ts', type: 'FILE', data: { path: 'a.ts', language: 'typescript' } },
+        node('mu', 'METHOD', { name: 'u', range: '1:0-3:1' }),
+        node('mur', 'METHOD_RETURN', { range: '1:0-3:1' }),
+        node('mv', 'METHOD', { name: 'v', range: '4:0-6:1' }),
+        node('mi', 'METHOD', { name: 'inner', range: '5:2-5:21' }),
+      ],
+      edges: [edge('mu', 'CONTAINS', 'mur'), edge('mu', 'CFG', 'mur', { kind: 'next' })],
+    };
+    const s = compare(root, p);
+    expect(s.diffs).toEqual([
+      'a.ts:1 u: a tier, the oracle none (using)',
+      'a.ts:4 v: no tier, the oracle one',
+    ]);
+    expect([s.nested, s.noTierBoth]).toEqual([1, 0]);
+  });
+});
+
+describe('the CLI', () => {
+  it('exits 0 on zero diff and 1 on a diff (--payload), naming the construct', () => {
+    const root = workspace({ 'a.ts': F });
+    const good = join(root, 'good.json');
+    const bad = join(root, 'bad.json');
+    const p = payloadOfF();
+    writeFileSync(good, JSON.stringify(p));
+    writeFileSync(bad, JSON.stringify({ ...p, edges: p.edges.filter((e) => e.type !== 'CDG') }));
+    const ok = run([root, '--payload', good]);
+    expect([ok.status, lines(ok.stdout).at(-1)]).toEqual([0, 'verdict: zero diff']);
+    const diff = run([root, '--payload', bad]);
+    expect(diff.status).toBe(1);
+    expect(lines(diff.stdout)).toContain('diff CDG oracle only IF>expression: 1');
+  });
+
+  it('exits 2 on a usage error', () => {
+    expect(run([]).status).toBe(2);
+    expect(run(['a', 'b']).status).toBe(2);
+    expect(run(['a', '--payload']).status).toBe(2);
+  });
+
+  it('exits 2, not 1, when the payload cannot be read or parsed', () => {
+    const root = workspace({ 'a.ts': F });
+    const junk = join(root, 'junk.json');
+    writeFileSync(junk, 'x');
+    for (const path of [join(root, 'missing.json'), junk]) {
+      const r = run([root, '--payload', path]);
+      expect([r.status, r.stderr.startsWith('ts-tier-oracle: ')]).toEqual([2, true]);
+    }
+  });
+
+  // The wiring (decision 326): every walked TS and TSX METHOD of an indexed workspace is at zero diff.
+  // Six walked METHODs in flow.ts (a, b, c, d, e, K.m) and one in view.tsx (V: a JSX return, a branch);
+  // inner is nested, so not walked; Reader.read has no body.
+  it(
+    'an indexed workspace with every construct is at zero diff, the await f<T>() call listed apart',
+    { timeout: 120_000 },
+    () => {
+      const root = workspace({
+        'flow.ts': [
+          'export function a(xs: number[]): number {',
+          '  let t = 0;',
+          '  for (const x of xs) {',
+          '    if (x < 0) continue;',
+          '    t += x;',
+          '  }',
+          '  return t;',
+          '}',
+          '',
+          'export function b(k: string): number {',
+          '  switch (k) {',
+          "    case 'a':",
+          "    case 'b':",
+          '      return 1;',
+          '    default:',
+          '      break;',
+          '  }',
+          '  return 0;',
+          '}',
+          '',
+          'interface Reader {',
+          '  read<T>(n: number): Promise<T>;',
+          '}',
+          '',
+          'export async function c(o: Reader): Promise<number> {',
+          '  try {',
+          '    const v = await o.read<number>(1);',
+          '    return v;',
+          '  } catch (e) {',
+          '    throw e;',
+          '  } finally {',
+          '    o.read(0);',
+          '  }',
+          '}',
+          '',
+          'export const d = (n: number) => n * 2;',
+          '',
+          'export function e(items: string[]): void {',
+          '  outer: for (let i = 0; i < items.length; i++) {',
+          '    let j = 0;',
+          '    do {',
+          '      if (items[j] === items[i]) continue outer;',
+          '      j++;',
+          '    } while (j < i);',
+          '    items.forEach((s) => {',
+          '      console.log(s);',
+          '    });',
+          '  }',
+          '  function inner() {',
+          '    return 1;',
+          '  }',
+          '  inner();',
+          '}',
+          '',
+          'export class K {',
+          '  m(): number {',
+          '    const Q = class {',
+          '      z = 1;',
+          '    };',
+          '    return new Q().z;',
+          '  }',
+          '}',
+          '',
+        ].join('\n'),
+        'view.tsx': [
+          'export function V(on: boolean) {',
+          '  if (on) {',
+          '    return <b>{String(on)}</b>;',
+          '  }',
+          '  return null;',
+          '}',
+          '',
+        ].join('\n'),
+      });
+      const r = run([root]);
+      const out = lines(r.stdout);
+      expect(out[1]).toMatch(/; 7 compared, 7 at zero diff; .*; 1 nested, not walked; /);
+      expect(out.slice(-2)).toEqual([
+        'call-layer gap (await f<T>(...), no CALL; not a tier diff): 1: flow.ts:27 c',
+        'verdict: zero diff',
+      ]);
+      expect(r.status).toBe(0);
+    },
+  );
+});

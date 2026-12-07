@@ -129,10 +129,10 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       TAG: 'not-mine meta',
       UNKNOWN: 'emits',
       META_DATA: 'not-mine meta',
-      STATEMENT: 'declared-not-emitted BMO-159',
-      CONTROL_STRUCTURE: 'declared-not-emitted BMO-159',
-      RETURN: 'declared-not-emitted BMO-159',
-      METHOD_RETURN: 'declared-not-emitted BMO-159',
+      STATEMENT: 'emits',
+      CONTROL_STRUCTURE: 'emits',
+      RETURN: 'emits',
+      METHOD_RETURN: 'emits',
       HAS_ENTRY: 'not-mine filesystem-tier',
       DECLARES: 'emits',
       HAS_PARAM: 'emits',
@@ -148,10 +148,10 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       DEPENDS_ON: 'not-mine analysis-pass',
       REACHING_DEF: 'emits',
       SOURCE_FILE: 'not-mine filesystem-tier',
-      CFG: 'declared-not-emitted BMO-159',
-      CONTAINS: 'declared-not-emitted BMO-159',
-      HAS_CALL: 'declared-not-emitted BMO-159',
-      CDG: 'declared-not-emitted BMO-159',
+      CFG: 'emits',
+      CONTAINS: 'emits',
+      HAS_CALL: 'emits',
+      CDG: 'emits',
     });
     // L2c (owner decision 229a): DOMINATE and POST_DOMINATE are computed, never stored: no row.
     expect([emits(manifest, 'DOMINATE'), emits(manifest, 'POST_DOMINATE')]).toEqual([
@@ -162,17 +162,9 @@ describe('the CoverageManifest (I13, decision 201)', () => {
 
   it.each(BOTH)('%s: a declared-not-emitted row says why', (_id, a) => {
     const manifest = a.coverage();
-    const unexplained = [
-      'CALLS',
-      'STATEMENT',
-      'CONTROL_STRUCTURE',
-      'RETURN',
-      'METHOD_RETURN',
-      'CFG',
-      'CONTAINS',
-      'HAS_CALL',
-      'CDG',
-    ].filter((key) => {
+    // L6.2b (decision 326d): the statement tier's 8 rows emit (statement-tier-coverage.test.ts pins
+    // their node types); CALLS is the one row left declared-not-emitted.
+    const unexplained = ['CALLS'].filter((key) => {
       const d = emits(manifest, key);
       return d?.state !== 'declared-not-emitted' || d.reason.trim() === '';
     });

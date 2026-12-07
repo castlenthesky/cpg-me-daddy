@@ -131,3 +131,36 @@ DEFINES file:types.ts:METHOD:Shape.area -> `types.ts`/Shape#area().
 DEFINES file:types.ts:MEMBER:ORIGIN -> `types.ts`/ORIGIN.
 DEFINES file:types.ts:METHOD:make -> `types.ts`/make().
 DEFINES file:types.ts:TYPE_DECL:make.Local -> `types.ts`/make().Local#
+
+[cfg]
+# The statement tier (ND-14), TypeScript's from CPG layers phase 5 (L6.2b, decision 326d): each walked
+# METHOD's METHOD_RETURN (the METHOD's range) and statements, CONTAINS, CFG, HAS_CALL (no METHOD here
+# branches, so no CDG). Derived from the TypeScript-compiler oracle (tools/ts-tier-oracle.mjs, not the
+# implementation) by emit.ts's id and range rules, and checked line by line against ws/ by hand.
+METHOD_RETURN file:broken.ts:METHOD_RETURN:Store.add range=3:2-3:28
+CONTAINS file:broken.ts:METHOD:Store.add -> file:broken.ts:METHOD_RETURN:Store.add
+CFG file:broken.ts:METHOD:Store.add -> file:broken.ts:METHOD_RETURN:Store.add kind=next
+METHOD_RETURN file:broken.ts:METHOD_RETURN:after range=6:0-6:35
+CONTAINS file:broken.ts:METHOD:after -> file:broken.ts:METHOD_RETURN:after
+CFG file:broken.ts:METHOD:after -> file:broken.ts:METHOD_RETURN:after kind=next
+METHOD_RETURN file:widget.tsx:METHOD_RETURN:Counter.increment range=3:2-5:3
+RETURN file:widget.tsx:RETURN:Counter.increment:0 range=4:4-4:44
+CONTAINS file:widget.tsx:METHOD:Counter.increment -> file:widget.tsx:METHOD_RETURN:Counter.increment
+CONTAINS file:widget.tsx:METHOD:Counter.increment -> file:widget.tsx:RETURN:Counter.increment:0
+CFG file:widget.tsx:METHOD:Counter.increment -> file:widget.tsx:RETURN:Counter.increment:0 kind=next
+CFG file:widget.tsx:RETURN:Counter.increment:0 -> file:widget.tsx:METHOD_RETURN:Counter.increment kind=next
+METHOD_RETURN file:widget.tsx:METHOD_RETURN:Badge range=8:0-8:70
+RETURN file:widget.tsx:RETURN:Badge:0 range=8:55-8:69
+CONTAINS file:widget.tsx:METHOD:Badge -> file:widget.tsx:METHOD_RETURN:Badge
+CONTAINS file:widget.tsx:METHOD:Badge -> file:widget.tsx:RETURN:Badge:0
+CFG file:widget.tsx:METHOD:Badge -> file:widget.tsx:RETURN:Badge:0 kind=next
+CFG file:widget.tsx:RETURN:Badge:0 -> file:widget.tsx:METHOD_RETURN:Badge kind=next
+METHOD_RETURN file:widget.tsx:METHOD_RETURN:Panel range=10:0-12:1
+RETURN file:widget.tsx:RETURN:Panel:0 range=11:2-11:28
+CONTAINS file:widget.tsx:METHOD:Panel -> file:widget.tsx:METHOD_RETURN:Panel
+CONTAINS file:widget.tsx:METHOD:Panel -> file:widget.tsx:RETURN:Panel:0
+CFG file:widget.tsx:METHOD:Panel -> file:widget.tsx:RETURN:Panel:0 kind=next
+CFG file:widget.tsx:RETURN:Panel:0 -> file:widget.tsx:METHOD_RETURN:Panel kind=next
+METHOD_RETURN file:types.ts:METHOD_RETURN:make range=18:0-20:1
+CONTAINS file:types.ts:METHOD:make -> file:types.ts:METHOD_RETURN:make
+CFG file:types.ts:METHOD:make -> file:types.ts:METHOD_RETURN:make kind=next

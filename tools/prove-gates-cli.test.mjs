@@ -1,7 +1,7 @@
 // BMO-166 round two (both test reviews): prove-gates' command line, end to end. Each test runs a COPY
-// of tools/prove-gates.mjs and tools/gate-shards.mjs in a throwaway root, so the copy's ROOT is that
-// root: a case that ran there would find no package script and no source, and fail at once, and
-// nothing can touch this checkout. The root's build (tools/build-native.mjs and the `typecheck`
+// of tools/prove-gates.mjs, tools/gate-shards.mjs and tools/gate-cleanup.mjs in a throwaway root, so
+// the copy's ROOT is that root: a case that ran there would find no package script and no source,
+// and fail at once, and nothing can touch this checkout. The root's build (tools/build-native.mjs and the `typecheck`
 // script) is a stand-in that passes or fails as a test asks.
 
 import { spawnSync } from 'node:child_process';
@@ -36,7 +36,7 @@ function fakeRoot({ native = 0, typecheck = 0 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cpg-prove-gates-cli-'));
   roots.push(root);
   mkdirSync(join(root, 'tools'));
-  for (const file of ['prove-gates.mjs', 'gate-shards.mjs'])
+  for (const file of ['prove-gates.mjs', 'gate-shards.mjs', 'gate-cleanup.mjs'])
     copyFileSync(join(TOOLS, file), join(root, 'tools', file));
   writeFileSync(join(root, 'tools/build-native.mjs'), `process.exit(${native});\n`);
   const scripts = { typecheck: `node -e "process.exit(${typecheck})"` };
@@ -250,6 +250,8 @@ function repoRoot() {
     join(root, 'tools/build-native.mjs'),
     "import { readFileSync } from 'node:fs';\nreadFileSync(new URL('./marker.txt', import.meta.url));\n",
   );
+  // As in the real tree: a worker checkout copies untracked files, never node_modules (BMO-172).
+  writeFileSync(join(root, '.gitignore'), 'node_modules\n');
   git('init', '-q');
   git('add', '-A');
   git('commit', '-q', '-m', 'base');

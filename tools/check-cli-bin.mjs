@@ -298,9 +298,10 @@ try {
   // L5a (U11.6.1 part 1): so do the flow rules, after size (their doc comments). ws holds the ladder
   // copy: its Python functions each have a statement tier (each rung's expected.cpg has a CFG edge out
   // of every Python METHOD, 09's `broken` included) and none has a statement after a jump, a literal
-  // condition or only a raise, so no flow finding. Its six TypeScript METHODs (rung 10's main and
-  // helper, 11's Greeter.greet and main, 12's two View) have no tier: each flow rule counts them as
-  // CFG no-tier=6, the last three lines in RULE_IDS order.
+  // condition or only a raise, so no flow finding. Of its six TypeScript METHODs (rung 10's main and
+  // helper, 11's Greeter.greet and main, 12's two View), five have a statement tier since L6.2b (their
+  // [cfg] sections); misrouted.ts's View does not (JSX in a .ts file parses damaged, so it has no tier):
+  // each flow rule counts it as CFG no-tier=1, the last three lines in RULE_IDS order (decision 326g).
   const quiet = expectRun(
     ['analyze', ws],
     0,
@@ -308,7 +309,7 @@ try {
     /^findings: 0 \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0\)$/m,
   );
   const flowTally =
-    /\nskipped unreachable-code: CFG no-tier=6\nskipped constant-condition: CFG no-tier=6\nskipped always-raises: CFG no-tier=6\n$/;
+    /\nskipped unreachable-code: CFG no-tier=1\nskipped constant-condition: CFG no-tier=1\nskipped always-raises: CFG no-tier=1\n$/;
   if (!flowTally.test(quiet.stdout))
     errors.push(`cpg analyze: expected the flow rules' tallies ${flowTally}, got ${quiet.stdout}`);
   const cyc = join(ws, 'cycle');

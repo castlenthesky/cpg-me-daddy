@@ -444,9 +444,31 @@ def near_assert_loop(c):
         assert c
 `;
 
-/** One TypeScript METHOD: no statement tier until U11.5, so each flow rule counts it `no-tier`. */
+/**
+ * One TypeScript METHOD with no statement tier, so each flow rule counts it `no-tier`. L6.2b: TypeScript
+ * has the tier (CPG layers phase 5), so the METHOD holds a `using` declaration, which the grammar damages
+ * and which gets no tier (decision 326).
+ */
 const NOTIER_TS = `export function t(): number {
+  using r = open();
   return 1;
+}
+`;
+
+/** L6.2b (decision 326d): the flow rules on TypeScript's tier: one planted violation each. */
+const FLOW_TS = `export function u(): number {
+  return 1;
+  console.log('dead');
+}
+
+export function k(): void {
+  if (true) {
+    console.log('k');
+  }
+}
+
+export function r(): never {
+  throw new Error('x');
 }
 `;
 
@@ -498,6 +520,32 @@ const U = 'flow/unreachable.py';
 const C = 'flow/constant.py';
 const R = 'flow/raises.py';
 const NO_TIER = { CFG: { 'no-tier': 1 } };
+
+describe('the flow rules on a TypeScript tier (L6.2b, decision 326d)', () => {
+  let payload: GraphPayload;
+  beforeAll(async () => {
+    payload = await indexedPayload({ 'flow/ts.ts': FLOW_TS });
+  });
+  const T = 'flow/ts.ts';
+
+  it('unreachable-code: the statement after a return, at its head', () => {
+    const outcome = unreachableCode(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings.map(place)).toStrictEqual([unreachable(T, '3:2', 'expression', 'u')]);
+    expect(outcome.skipped).toStrictEqual({});
+  });
+
+  it('constant-condition: if (true) is always true', () => {
+    const outcome = constantConditions(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings.map(place)).toStrictEqual([ifTrue(T, '7:2', 'k')]);
+    expect(outcome.skipped).toStrictEqual({});
+  });
+
+  it('always-raises: a function whose one path throws, at its name', () => {
+    const outcome = alwaysRaises(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings.map(place)).toStrictEqual([raises(T, '12:16', 'r')]);
+    expect(outcome.skipped).toStrictEqual({});
+  });
+});
 
 describe('the flow rules on an indexed workspace (planted violations and near-misses)', () => {
   let payload: GraphPayload;
