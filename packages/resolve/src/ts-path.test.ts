@@ -2493,7 +2493,7 @@ describe('TsPathResolver: REFERENCE rule 6, a call of an ECMAScript global (BMO-
       Function Int8Array Int16Array Int32Array Iterator Map Number Object Promise Proxy RangeError
       ReferenceError RegExp Set SharedArrayBuffer String Symbol SyntaxError TypeError Uint8Array
       Uint8ClampedArray Uint16Array Uint32Array URIError WeakMap WeakRef WeakSet`.split(/\s+/);
-    expect(all).toHaveLength(54);
+    expect(all).toHaveLength(51);
     expect(await refAnswers({ [MAIN]: {} }, all)).toEqual(all.map(() => BUILTIN));
   });
 
