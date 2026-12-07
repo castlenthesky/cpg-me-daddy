@@ -806,6 +806,14 @@ export interface LanguageAdapter {
    */
   readonly writesCallEdges?: boolean;
   /**
+   * Whether Pass B walks the body of each METHOD Pass A declares in a METHOD body (controller decisions
+   * 339 and 339b, an amendment of this type: TypeScript's and TSX's; absent for Python, whose graph is
+   * unchanged). With it, each such METHOD with a body is a region of its own, walked after every other
+   * region of the file in Pass A's emission order (pass-b.ts `walkNestedRegions` states the rules); the
+   * enclosing region still stops at it, so no id an earlier region writes moves.
+   */
+  readonly walksNestedBodies?: true;
+  /**
    * Whether Pass B marks `boundLocally` by a call site's first name part (controller decision 234, an
    * amendment of this type: TypeScript's, whose `functionScope` also answers blocks, loops and catch
    * clauses). Absent: only a bare-name site, by decision 147b's rule (Python's).

@@ -261,7 +261,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
       'abstract_class_declaration',
       'lexical_declaration',
     ],
-    'A function, class or function-valued const declared inside a function or block is not walked: its calls are no CALL (decision 92)',
+    "A function or function-valued const nested two deep, in a block or in an inline function, and a nested class's members, are not walked: their calls are no CALL (decision 92; BMO-177 part 2)",
     'decision 224',
   ),
   gap(
@@ -2217,9 +2217,17 @@ export function localBindings(regionRoot: SyntaxNode): readonly string[] {
 
 /** REAL: `LanguageAdapter.rebindsThis` (controller decision 334). */
 function rebindsThis(node: SyntaxNode): boolean {
+  if (node.type === 'lexical_declaration') {
+    const value = node.namedChildren
+      .find((child) => child.type === 'variable_declarator')
+      ?.childForFieldName('value');
+    return value !== null && value !== undefined && rebindsThis(value);
+  }
   return (
     node.type === 'function_expression' ||
     node.type === 'generator_function' ||
+    node.type === 'function_declaration' ||
+    node.type === 'generator_function_declaration' ||
     node.type === 'method_definition'
   );
 }
@@ -2244,6 +2252,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     exportedNames,
     moduleExports,
     writesCallEdges: false,
+    walksNestedBodies: true,
     boundLocallyByFirstPart: true,
     rebindsThis,
     coverage: (): CoverageManifest => manifest,
