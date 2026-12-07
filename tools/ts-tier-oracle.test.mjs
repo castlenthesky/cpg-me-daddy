@@ -328,11 +328,41 @@ function payloadOfC() {
   };
 }
 
+// Round two (review): a nested function-valued const is an owner (never inline), and an owner's
+// parameters are never its region: d() and e() (defaults) are in no region. bad has a `with`.
+const D = [
+  'function bad(o: any) {',
+  '  with (o) {',
+  '  }',
+  '  const g = (y: number = d()) => x(y);',
+  '  function h(z = e()) {',
+  '    w(z);',
+  '  }',
+  '}',
+  '',
+].join('\n');
+function payloadOfD({ g = true, xIn = 'mg' } = {}) {
+  const d = at('d.ts');
+  return {
+    nodes: [
+      { id: 'file:d.ts', type: 'FILE', data: { path: 'd.ts', language: 'typescript' } },
+      d('mb', 'METHOD', { name: 'bad', range: '1:0-8:1' }),
+      ...(g ? [d('mg', 'METHOD', { name: 'g', range: '4:2-4:38' })] : []),
+      d('mh', 'METHOD', { name: 'h', range: '5:2-7:3' }),
+      ...(g ? [d('cx', 'CALL', { range: '4:33-4:37' })] : []),
+      d('cw', 'CALL', { range: '6:4-6:8' }),
+    ],
+    edges: [...(g ? [edge('cx', 'IN_SCOPE', xIn)] : []), edge('cw', 'IN_SCOPE', 'mh')],
+  };
+}
+
 describe('the per-METHOD CALL sets (decision 339b)', () => {
   it("a nested METHOD's calls IN_SCOPE to it are zero diff, both sides counted, in the summary", () => {
     const root = workspace({ 'b.ts': B });
     const s = compare(root, payloadOfB());
-    expect(s).toMatchObject({ diffs: [], calls: { graph: 4, oracle: 4 }, callGaps: {} });
+    expect(s).toMatchObject({ diffs: [], calls: { graph: 4, oracle: 4 } });
+    // Round two (review): toMatchObject's {} matches any object; the gaps must be none.
+    expect(s.callGaps).toEqual({});
     expect([s.nested, s.noTierBoth]).toEqual([1, 1]);
     const out = summaryLines(root, s);
     expect(out).toContain('CALLs (per METHOD, nested included): graph 4, oracle 4');
@@ -362,15 +392,38 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
       (p) => p.edges.filter((e) => e.target !== 'mh'),
       ['b.ts:5 h: CALL (0 graph only, 3 oracle only)'],
     ],
+    // Round two (review): the sets are compared by range, not counted.
+    [
+      'a nested CALL at the wrong range (counts equal)',
+      (p) => p.edges,
+      ['b.ts:5 h: CALL (1 graph only, 1 oracle only)'],
+      (p) =>
+        p.nodes.map((n) => (n.id === 'ck' ? { ...n, data: { ...n.data, range: '6:4-6:9' } } : n)),
+    ],
+    [
+      'two METHODs swapping one CALL each (counts equal)',
+      (p) =>
+        p.edges.map((e) =>
+          e.source === 'cp'
+            ? edge('cp', 'IN_SCOPE', 'mh')
+            : e.source === 'ck'
+              ? edge('ck', 'IN_SCOPE', 'mb')
+              : e,
+        ),
+      [
+        'b.ts:1 bad: CALL (1 graph only, 1 oracle only)',
+        'b.ts:5 h: CALL (1 graph only, 1 oracle only)',
+      ],
+    ],
     [
       "the enclosing METHOD's own call dropped",
       (p) => p.edges.filter((e) => e.source !== 'cp'),
       ['b.ts:1 bad: CALL (0 graph only, 1 oracle only)'],
     ],
-  ])('%s is a diff at each METHOD it touches', (_title, edit, diffs) => {
+  ])('%s is a diff at each METHOD it touches', (_title, edit, diffs, editNodes) => {
     const root = workspace({ 'b.ts': B });
     const p = payloadOfB();
-    const s = compare(root, { ...p, edges: edit(p) });
+    const s = compare(root, { nodes: editNodes ? editNodes(p) : p.nodes, edges: edit(p) });
     expect(s.diffs).toEqual(diffs);
     expect(summaryLines(root, s).at(-1)).toBe(`verdict: ${String(diffs.length)} diffs`);
   });
@@ -404,6 +457,20 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
       edges: [...p.edges, edge('cl2', 'IN_SCOPE', 'mo')],
     });
     expect(s.diffs).toEqual(['c.ts:1 outer: CALL (1 graph only, 0 oracle only)']);
+  });
+
+  it("a nested const's calls are its own; parameter defaults are no owner's", () => {
+    const root = workspace({ 'd.ts': D });
+    const s = compare(root, payloadOfD());
+    expect(s).toMatchObject({ diffs: [], calls: { graph: 2, oracle: 2 } });
+    expect(s.callGaps).toEqual({});
+    expect(compare(root, payloadOfD({ xIn: 'mb' })).diffs).toEqual([
+      'd.ts:1 bad: CALL (1 graph only, 0 oracle only)',
+      'd.ts:4 g: CALL (0 graph only, 1 oracle only)',
+    ]);
+    expect(compare(root, payloadOfD({ g: false })).diffs).toEqual([
+      'd.ts:4 g: no METHOD (1 calls oracle only)',
+    ]);
   });
 
   it('the CLI exits 1 on a CALL diff', () => {
@@ -505,7 +572,7 @@ describe('the CLI', () => {
           '    });',
           '  }',
           '  function inner() {',
-          '    return 1;',
+          '    return Math.abs(1);',
           '  }',
           '  inner();',
           '}',
@@ -533,9 +600,10 @@ describe('the CLI', () => {
       const r = run([root]);
       const out = lines(r.stdout);
       expect(out[1]).toMatch(/; 7 compared, 7 at zero diff; .*; 1 nested, not walked; /);
-      // N1 (decision 339b): c's o.read(0), e's forEach, console.log and inner(), K.m's new Q(), V's
-      // String(on); c's await-generic call is the call-layer gap on both sides.
-      expect(out).toContain('CALLs (per METHOD, nested included): graph 6, oracle 6');
+      // N1 (decision 339b): c's o.read(0), e's forEach, console.log and inner(), inner's Math.abs(1)
+      // (round two: a nested METHOD's CALL end to end), K.m's new Q(), V's String(on); c's
+      // await-generic call is the call-layer gap on both sides.
+      expect(out).toContain('CALLs (per METHOD, nested included): graph 7, oracle 7');
       expect(out).toContain('calls in no METHOD (counted, not a diff): 0');
       expect(out.slice(-2)).toEqual([
         'call-layer gap (await f<T>(...), no CALL; not a tier diff): 1: flow.ts:27 c',

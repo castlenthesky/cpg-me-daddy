@@ -29,6 +29,7 @@ import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@
 import { afterAll, describe, expect, it } from 'vitest';
 import type { ExtractedFile } from './contract';
 import { createExtractor } from './extractor';
+import { typeScriptAdapter } from './typescript';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 const registry = createLanguageRegistry();
@@ -285,6 +286,70 @@ describe('a nested METHOD is a region of its own (decision 339)', () => {
     ]);
   });
 
+  // Round two (review): each nested region takes the region of ITS enclosing METHOD, by id, not by scope:
+  // the second `f` (METHOD:f:1) binds no `svc`, so its g's `svc.x()` is not local.
+  it('a repeated enclosing METHOD: each nested region uses its own enclosing region', async () => {
+    const file = await extract(
+      src(
+        'function f() {',
+        '  const svc = make();',
+        '  function g() {',
+        '    svc.x();',
+        '  }',
+        '}',
+        'function f() {',
+        '  function g() {',
+        '    svc.x();',
+        '  }',
+        '}',
+      ),
+    );
+    expect(labelled(file, 'METHOD')).toEqual([
+      'METHOD:f',
+      'METHOD:f.g',
+      'METHOD:f:1',
+      'METHOD:f.g:1',
+    ]);
+    expect(sites(file)).toEqual([
+      'CALL:f:0 call make @2:14 METHOD:f',
+      ...withReceiver('CALL:f.g:0 call svc.x @4:8 METHOD:f.g local', 'svc @4:4'),
+      ...withReceiver('CALL:f.g:1 call svc.x @9:8 METHOD:f.g:1', 'svc @9:4'),
+    ]);
+  });
+
+  // Round two (review): an enclosing METHOD that is a module-level const arrow, a constructor or a
+  // getter; a const arrow keeps a constructor's or getter's `this` too (decision 334).
+  it('enclosing METHODs of every kind: a module const arrow, a constructor, a getter', async () => {
+    const file = await extract(
+      src(
+        'export const top = () => {',
+        '  function g() {',
+        '    h();',
+        '  }',
+        '};',
+        'export class K {',
+        '  #p(): void {}',
+        '  constructor() {',
+        '    const a = () => this.#p();',
+        '  }',
+        '  get v(): number {',
+        '    const b = () => this.#p();',
+        '    return 1;',
+        '  }',
+        '}',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'top.g:0 call h args=0 3:4-3:7 -> METHOD:top.g',
+      'K.constructor.a:0 call #p recv=this args=0 9:20-9:29 -> METHOD:K.constructor.a',
+      'K.v.b:0 call #p recv=this args=0 12:20-12:29 -> METHOD:K.v.b',
+    ]);
+    expect(thisCalls(file)).toEqual([
+      'CALL:K.constructor.a:0 this.#p `main.ts`/K#`#p`().',
+      'CALL:K.v.b:0 this.#p `main.ts`/K#`#p`().',
+    ]);
+  });
+
   it('a TSX file: the same rule', async () => {
     const file = await extract(
       src(
@@ -350,6 +415,38 @@ describe('REACHING_DEF stops at the closure boundary (decision 339b Q2)', () => 
   });
 });
 
+describe('REACHING_DEF: an enclosing binding hides a module MEMBER of its name (round two)', () => {
+  // Each name below is a module const AND bound by the enclosing function (a PARAM, a const, a let, a
+  // named function expression's own name, a destructured parameter of the nested METHOD): the use in
+  // the nested body is the enclosing (or its own) binding, never the module MEMBER, so no edge.
+  it('a module MEMBER of a name the enclosing function or the nested parameters bind never reaches', async () => {
+    const file = await extract(
+      src(
+        'const o = 1;',
+        'const late = 2;',
+        'const fixed = 3;',
+        'const g = 4;',
+        'const K = 5;',
+        'export function outer(o: number) {',
+        '  let late = 0;',
+        '  const fixed = 1;',
+        '  const f = function g() {',
+        '    use(g);',
+        '  };',
+        '  function inner({ K }: { K: number }) {',
+        '    use(o, late, fixed, K);',
+        '  }',
+        '}',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'outer.f:0 call use args=1 10:4-10:10 -> METHOD:outer.f',
+      'outer.inner:0 call use args=4 13:4-13:26 -> METHOD:outer.inner',
+    ]);
+    expect(reaching(file)).toEqual([]);
+  });
+});
+
 describe('what has no METHOD stays out (decision 339b Q3)', () => {
   it('two deep, in an inline function, in a block, a nested class: no CALL; an inline arrow in a nested METHOD is its', async () => {
     const file = await extract(
@@ -385,6 +482,18 @@ describe('what has no METHOD stays out (decision 339b Q3)', () => {
       'outer:0 call forEach recv=xs args=1 14:2-18:4 -> METHOD:outer',
       'outer.a:0 call map recv=xs args=1 3:4-3:23 -> METHOD:outer.a',
       'outer.a:1 call q args=1 3:18-3:22 -> METHOD:outer.a',
+    ]);
+  });
+});
+
+describe("the coverage manifest's gap row (decision 339b Q3, round two)", () => {
+  it("'nested declaration body' names what is still not walked", () => {
+    const row = typeScriptAdapter
+      .coverage()
+      .gaps?.find((g) => g.construct === 'nested declaration body');
+    expect([row?.reason, row?.trackingId]).toEqual([
+      "A function or function-valued const nested two deep, in a block or in an inline function, and a nested class's members, are not walked: their calls are no CALL (decision 92; BMO-177 part 2)",
+      'decision 224',
     ]);
   });
 });
