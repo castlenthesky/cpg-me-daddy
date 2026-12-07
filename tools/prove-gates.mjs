@@ -1109,7 +1109,8 @@ const CASES = [
         put('packages/model/src/__gate_probe.ts', 'export const probe = 1;\n');
         const decoys = ['packages/model/src/keep.ts', 'packages/watch/src/__gate_probe.ts'];
         for (const decoy of decoys) put(decoy, 'export const keep = 1;\n');
-        const dead = spawnSync(process.execPath, ['-e', '']).pid;
+        // Above every Linux and macOS pid_max: never a live pid.
+        const dead = 2 ** 22;
         const edits = [{ file: 'knip.json', original, planted }];
         put(
           'node_modules/.cache/cpg/prove-gates-run.json',

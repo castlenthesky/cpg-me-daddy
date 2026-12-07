@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -113,8 +113,8 @@ function run(root, args = [], env = {}) {
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
-// A pid that was alive a moment ago and is not now.
-const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid;
+// Above every Linux (PID_MAX_LIMIT is 2**22, pids stay below it) and macOS pid_max: never a live pid.
+const DEAD = 2 ** 22;
 // A live process that exits by itself after 30 s.
 function sleeper() {
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], {
@@ -134,7 +134,7 @@ const alive = (pid) => {
 
 // A killed run's record (dead pid unless given); returns its pid.
 function record(root, fields = {}) {
-  const rec = { pid: deadPid(), edits: [], pool: null, workers: [], shards: [], ...fields };
+  const rec = { pid: DEAD, edits: [], pool: null, workers: [], shards: [], ...fields };
   put(root, RECORD, JSON.stringify(rec));
   return rec.pid;
 }
@@ -142,13 +142,13 @@ function record(root, fields = {}) {
 const swept = (stdout) =>
   stdout.split('\n').filter((line) => line.startsWith('prove-gates: ') && line !== BUILD_FAILED);
 const sorted = (list) => list.toSorted((a, b) => a.localeCompare(b));
-const worktrees = (root) =>
-  sorted(
-    git(root, 'worktree', 'list', '--porcelain')
-      .split('\n')
-      .filter((line) => line.startsWith('worktree '))
-      .map((line) => realpathSync(line.slice('worktree '.length))),
-  );
+// Every registered worktree's path as git spells it, and resolved (each must exist).
+const listed = (root) =>
+  git(root, 'worktree', 'list', '--porcelain')
+    .split('\n')
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length));
+const worktrees = (root) => sorted(listed(root).map((path) => realpathSync(path)));
 
 // Every kind of path a case plants today (tools/prove-gates.mjs at 2c2d48b, and BMO-172's list).
 const RESOLVE_DIR = 'packages/resolve/src/__gate_probe';
@@ -216,40 +216,104 @@ describe('prove-gates cleans up a killed run’s probes before anything else', (
     expect(git(root, 'status', '--porcelain')).toBe('');
   });
 
-  it('refuses a probe that is committed, naming it, and changes nothing else either', () => {
+  it('unstages a probe directory whose files were all staged, and refuses one with a committed file', () => {
+    const staged = checkout();
+    put(staged, `${RESOLVE_DIR}/a.ts`, 'staged\n');
+    put(staged, `${RESOLVE_DIR}/b.ts`, 'staged\n');
+    git(staged, 'add', RESOLVE_DIR);
+    const r1 = run(staged);
+    expect([r1.status, swept(r1.stdout)]).toEqual([
+      1,
+      [`prove-gates: unstaged and removed ${RESOLVE_DIR} (probe left by a killed run)`],
+    ]);
+    expect([has(staged, RESOLVE_DIR), git(staged, 'status', '--porcelain')]).toEqual([false, '']);
+
+    const mixed = checkout({ committed: { [`${RESOLVE_DIR}/a.ts`]: 'committed\n' } });
+    put(mixed, `${RESOLVE_DIR}/b.ts`, 'staged\n');
+    git(mixed, 'add', RESOLVE_DIR);
+    const status = git(mixed, 'status', '--porcelain');
+    const r2 = run(mixed);
+    expect([r2.status, r2.stderr, r2.stdout]).toEqual([
+      2,
+      `prove-gates: ${RESOLVE_DIR} is a probe path but is committed; a probe must never be in HEAD\n`,
+      '',
+    ]);
+    expect([has(mixed, `${RESOLVE_DIR}/a.ts`), has(mixed, `${RESOLVE_DIR}/b.ts`)]).toEqual([
+      true,
+      true,
+    ]);
+    expect(git(mixed, 'status', '--porcelain')).toBe(status);
+  });
+
+  it('refuses a probe that is committed, naming it, and changes nothing, not even the probes before it', () => {
+    // In check order the staged model probe and the untracked dist probe (the first cases') come
+    // before the docs probe (a later case's): a cleanup that acts probe by probe would remove them.
     const root = checkout({
-      committed: { 'packages/model/src/__gate_probe.ts': 'committed\n', 'knip.json': COMMITTED },
+      committed: { 'docs/outline/__gate_probe.md': 'committed\n', 'knip.json': COMMITTED },
     });
-    put(root, 'docs/outline/__gate_probe.md', 'stale\n');
+    put(root, 'packages/model/src/__gate_probe.ts', 'staged\n');
+    git(root, 'add', 'packages/model/src/__gate_probe.ts');
+    put(root, 'packages/model/dist/__gate_probe.js', 'stale\n');
     put(root, 'knip.json', PLANTED);
     record(root, { edits: [{ file: 'knip.json', original: ORIGINAL, planted: PLANTED }] });
     const before = read(root, RECORD);
+    const status = git(root, 'status', '--porcelain');
     const r = run(root);
     expect(r.status).toBe(2);
     expect(r.stderr).toBe(
-      'prove-gates: packages/model/src/__gate_probe.ts is a probe path but is committed; a probe must never be in HEAD\n',
+      'prove-gates: docs/outline/__gate_probe.md is a probe path but is committed; a probe must never be in HEAD\n',
     );
     expect(r.stdout).toBe('');
     expect([
+      read(root, 'docs/outline/__gate_probe.md'),
       read(root, 'packages/model/src/__gate_probe.ts'),
-      has(root, 'docs/outline/__gate_probe.md'),
+      has(root, 'packages/model/dist/__gate_probe.js'),
       read(root, 'knip.json'),
       read(root, RECORD),
-    ]).toEqual(['committed\n', true, PLANTED, before]);
+      git(root, 'status', '--porcelain'),
+    ]).toEqual(['committed\n', 'staged\n', true, PLANTED, before, status]);
+  });
+
+  it('asks git nothing when no probe exists, and refuses, changing nothing, when git cannot answer', () => {
+    const root = checkout();
+    rmSync(join(root, '.git'), { recursive: true, force: true });
+    const env = { GIT_CEILING_DIRECTORIES: dirname(root) };
+    const quiet = run(root, [], env);
+    expect([quiet.status, swept(quiet.stdout)]).toEqual([1, []]);
+    put(root, 'docs/outline/__gate_probe.md', 'stale\n');
+    const r = run(root, [], env);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(
+      /^prove-gates: cannot ask git about docs\/outline\/__gate_probe\.md: fatal: not a git repository/,
+    );
+    expect([r.stdout, has(root, 'docs/outline/__gate_probe.md')]).toEqual(['', true]);
   });
 });
 
 describe('a tracked-file edit journaled by a killed run', () => {
-  it('is restored to its text from before the run, not HEAD’s, when the file holds exactly what was planted', () => {
-    const root = checkout({ committed: { 'knip.json': COMMITTED } });
+  it('is restored to its text from before the run, not HEAD’s, when the file holds exactly what was planted, in journal order', () => {
+    const oxlintOriginal = '{ "rules": { "uncommitted": "on" } }\n';
+    const oxlintPlanted = '{ "rules": {} }\n';
+    const root = checkout({ committed: { 'knip.json': COMMITTED, '.oxlintrc.json': COMMITTED } });
     put(root, 'knip.json', PLANTED);
+    put(root, '.oxlintrc.json', oxlintPlanted);
     const pid = record(root, {
-      edits: [{ file: 'knip.json', original: ORIGINAL, planted: PLANTED }],
+      edits: [
+        { file: 'knip.json', original: ORIGINAL, planted: PLANTED },
+        { file: '.oxlintrc.json', original: oxlintOriginal, planted: oxlintPlanted },
+      ],
     });
     const r = run(root);
     expect(r.status).toBe(1);
-    expect(swept(r.stdout)).toEqual([killed(pid), restored('knip.json')]);
-    expect(read(root, 'knip.json')).toBe(ORIGINAL);
+    expect(swept(r.stdout)).toEqual([
+      killed(pid),
+      restored('knip.json'),
+      restored('.oxlintrc.json'),
+    ]);
+    expect([read(root, 'knip.json'), read(root, '.oxlintrc.json')]).toEqual([
+      ORIGINAL,
+      oxlintOriginal,
+    ]);
     expect(has(root, RECORD)).toBe(false);
   });
 
@@ -328,6 +392,28 @@ describe('the run record as a lock', () => {
     expect([has(root, 'docs/outline/__gate_probe.md'), read(root, RECORD)]).toEqual([true, before]);
   });
 
+  it('counts a pid it may not signal as alive, and a pid that is not a positive integer as dead', () => {
+    // pid 1 is init: kill(1, 0) fails with EPERM for a user and succeeds for root; alive either way.
+    const init = checkout();
+    put(init, 'docs/outline/__gate_probe.md', 'stale\n');
+    record(init, { pid: 1 });
+    const r1 = run(init);
+    expect([r1.status, r1.stderr]).toEqual([
+      2,
+      'prove-gates: pid 1 is running prove-gates in this checkout; wait for it\n',
+    ]);
+    expect(has(init, 'docs/outline/__gate_probe.md')).toBe(true);
+    // kill(0, 0) and kill(-1, 0) signal a process group and every process: they would "succeed".
+    const odd = checkout();
+    put(odd, 'docs/outline/__gate_probe.md', 'stale\n');
+    record(odd, { pid: 0, shards: [-1] });
+    const r2 = run(odd);
+    expect([r2.status, swept(r2.stdout)]).toEqual([
+      1,
+      [killed(0), removed('docs/outline/__gate_probe.md')],
+    ]);
+  });
+
   it('refuses a record it cannot read, and changes nothing', () => {
     const root = checkout();
     put(root, 'docs/outline/__gate_probe.md', 'stale\n');
@@ -391,21 +477,36 @@ describe('a killed --jobs run’s worker checkouts', () => {
     const root = checkout();
     const pool = temp('cpg-gates-');
     const other = temp('cpg-other-');
-    const [w1, w2, w3] = ['w1', 'w2', 'w3'].map((w) => join(pool, w));
+    const [w1, w2, w3, w4] = ['w1', 'w2', 'w3', 'w4'].map((w) => join(pool, w));
     const keep = join(other, 'w1');
+    const gone = join(other, 'gone');
     mkdirSync(join(pool, 'ledgers'));
     git(root, 'worktree', 'add', '--detach', '--quiet', w1, 'HEAD');
     writeFileSync(join(w1, 'package.json'), 'dirty\n');
     git(root, 'worktree', 'add', '--detach', '--quiet', w2, 'HEAD');
-    // w2's directory is gone and its registration is not; w3 was recorded and never made.
+    // w2's directory is gone and its registration is not; w3 was recorded and never made; w4 is a
+    // directory git never registered (the run was killed inside `git worktree add`).
     rmSync(w2, { recursive: true, force: true });
+    mkdirSync(w4);
+    writeFileSync(join(w4, 'partial'), 'x\n');
     git(root, 'worktree', 'add', '--detach', '--quiet', keep, 'HEAD');
-    const pid = record(root, { pool, workers: [w1, w2, w3] });
+    // Not the record's: a registration whose directory is gone stays (no prune).
+    git(root, 'worktree', 'add', '--detach', '--quiet', gone, 'HEAD');
+    rmSync(gone, { recursive: true, force: true });
+    const others = listed(root).filter((path) => !path.includes(`/${basename(pool)}/`));
+    expect(others).toHaveLength(3);
+    const pid = record(root, { pool, workers: [w1, w2, w3, w4] });
     const r = run(root);
     expect(r.status).toBe(1);
-    expect(swept(r.stdout)).toEqual([killed(pid), worker(w1), worker(w2), pooled(pool)]);
-    expect(existsSync(pool)).toBe(false);
-    expect(worktrees(root)).toEqual(sorted([realpathSync(root), realpathSync(keep)]));
+    expect(swept(r.stdout)).toEqual([
+      killed(pid),
+      worker(w1),
+      worker(w2),
+      worker(w4),
+      pooled(pool),
+    ]);
+    expect([existsSync(pool), existsSync(keep)]).toEqual([false, true]);
+    expect(listed(root)).toEqual(others);
   });
 
   it('refuses while a shard of the killed run is alive, naming its pid, and changes nothing', () => {
@@ -414,7 +515,7 @@ describe('a killed --jobs run’s worker checkouts', () => {
     const w1 = join(pool, 'w1');
     git(root, 'worktree', 'add', '--detach', '--quiet', w1, 'HEAD');
     const shard = sleeper();
-    record(root, { pool, workers: [w1], shards: [deadPid(), shard] });
+    record(root, { pool, workers: [w1], shards: [DEAD, shard] });
     const before = read(root, RECORD);
     const r = run(root);
     expect([r.status, r.stderr, r.stdout]).toEqual([
@@ -429,9 +530,12 @@ describe('a killed --jobs run’s worker checkouts', () => {
     const notPool = temp('cpg-elsewhere-');
     const pool = temp('cpg-gates-');
     const outside = join(temp('cpg-other-'), 'w1');
+    const nested = join(pool, 'w1', 'nested');
     const cases = [
       { pool: notPool, workers: [join(notPool, 'w1')], named: notPool },
       { pool, workers: [join(pool, 'w1'), outside], named: outside },
+      { pool, workers: [nested], named: nested },
+      { pool: 'cpg-gates-rel', workers: [], named: 'cpg-gates-rel' },
     ];
     const problems = [];
     for (const c of cases) {
@@ -441,8 +545,8 @@ describe('a killed --jobs run’s worker checkouts', () => {
       const r = run(root);
       const want = `prove-gates: the run record names ${c.named}, which is not a worker checkout of prove-gates; check it, then delete ${RECORD}\n`;
       if (r.status !== 2 || r.stderr !== want) problems.push(`${c.named}: ${r.status} ${r.stderr}`);
-      for (const dir of [c.pool, ...c.workers])
-        if (!existsSync(dir)) problems.push(`removed ${dir}`);
+      for (const dir of c.workers) if (!existsSync(dir)) problems.push(`removed ${dir}`);
+      if (c.pool.startsWith('/') && !existsSync(c.pool)) problems.push(`removed ${c.pool}`);
     }
     expect(problems).toEqual([]);
   });
@@ -460,11 +564,21 @@ describe('a killed --jobs run’s worker checkouts', () => {
     expect(lines.filter((line) => /^\[\d\/2\] prove-gates: removed /.test(line))).toEqual([]);
     expect([has(root, 'docs/outline/__gate_probe.md'), has(root, RECORD)]).toEqual([false, false]);
     expect(worktrees(root)).toHaveLength(1);
-  });
+  }, 60_000);
 
   it('after a --jobs run is killed, refuses while its shards live, then removes its checkouts', async () => {
-    // The shards hold in their build until killed (30 s at most); the runs after it do not hold.
-    const native = "if (process.env.CPG_PROBE_HOLD === '1') setTimeout(() => {}, 30_000);\n";
+    // The shards hold in their build until killed: the holder exits when its shard dies, or after
+    // 30 s. The runs after it do not hold. The killed parent's shards are orphans: this needs a
+    // process that reaps them (systemd, launchd, docker --init), or they linger as zombies, alive to
+    // kill(pid, 0).
+    const native = [
+      "if (process.env.CPG_PROBE_HOLD === '1') {",
+      '  const shard = process.ppid;',
+      '  setInterval(() => process.ppid !== shard && process.exit(0), 100);',
+      '  setTimeout(() => process.exit(0), 30_000);',
+      '}',
+      '',
+    ].join('\n');
     const root = checkout({ native });
     const parent = spawn(process.execPath, [join(root, 'tools/prove-gates.mjs'), '--only-slow'], {
       cwd: root,
@@ -488,6 +602,7 @@ describe('a killed --jobs run’s worker checkouts', () => {
     }
     expect(held).not.toBeNull();
     pids.push(...held.shards);
+    dirs.push(held.pool);
     expect([held.pid, held.workers.length, held.shards.every(alive)]).toEqual([
       parent.pid,
       2,
@@ -537,17 +652,41 @@ describe('probe declarations and the case teardown', () => {
     const root = checkout();
     inject(
       root,
-      "  { name: 'a probe that is a real file', probes: ['packages/model/src/*'], command: ['true'], plant() {} },",
+      "  { name: 'a probe that is a real file', probes: ['packages/model/src/*', 'packages/__gate_probe/keep.ts'], command: ['true'], plant() {} },",
     );
     put(root, 'packages/model/src/keep.ts', 'keep\n');
-    const runs = [run(root), run(root, ['--list'])];
-    const want =
-      'prove-gates: case "a probe that is a real file" declares probe packages/model/src/*, which is not named __gate_probe*\n';
+    put(root, 'packages/__gate_probe/keep.ts', 'keep\n');
+    const runs = [run(root), run(root, ['--list']), run(root, ['--bogus'])];
+    const name = 'prove-gates: case "a probe that is a real file" declares probe';
+    const want = `${name} packages/model/src/*, which is not named __gate_probe*\n${name} packages/__gate_probe/keep.ts, which is not named __gate_probe*\n`;
     expect(runs.map((r) => [r.status, r.stderr, r.stdout])).toEqual([
       [2, want, ''],
       [2, want, ''],
+      [2, want, ''],
     ]);
-    expect(has(root, 'packages/model/src/keep.ts')).toBe(true);
+    expect([
+      has(root, 'packages/model/src/keep.ts'),
+      has(root, 'packages/__gate_probe/keep.ts'),
+    ]).toEqual([true, true]);
+  });
+
+  it('removes probe paths in declaration order, a `*` probe’s matches by name, each path once, and only exact prefix matches', () => {
+    const root = checkout();
+    inject(
+      root,
+      "  { name: 'overlapping probes', probes: ['x/__gate_probe_z', 'x/__gate_probe.*', 'x/__gate_probe.b'], command: ['true'], plant() {} },",
+    );
+    // Made out of name order, so the directory's own order cannot pass for the sorted one.
+    for (const name of ['__gate_probe_z', '__gate_probe.b', '__gate_probeXa', '__gate_probe.a'])
+      put(root, `x/${name}`, 'stale\n');
+    const r = run(root);
+    expect(r.status).toBe(1);
+    expect(swept(r.stdout)).toEqual([
+      removed('x/__gate_probe_z'),
+      removed('x/__gate_probe.a'),
+      removed('x/__gate_probe.b'),
+    ]);
+    expect(has(root, 'x/__gate_probeXa')).toBe(true);
   });
 
   it('after each case, restores its planted edits, then removes its probes, then runs its cleanup', () => {
@@ -559,21 +698,46 @@ describe('probe declarations and the case teardown', () => {
       [
         "  { slow: true, name: 'teardown probe', probes: ['packages/model/src/__gate_probe.ts'],",
         "    expectOutput: /never printed/, command: ['node', '-e', 'process.exit(1)'],",
-        "    plant() { writeFileSync(at('packages/model/src/__gate_probe.ts'), 'x\\n'); plantEdit(ROOT, 'knip.json', '{}\\n'); },",
+        "    plant() { writeFileSync(at('packages/model/src/__gate_probe.ts'), 'x\\n'); plantEdit(ROOT, 'knip.json', '{ \"first\": 1 }\\n'); plantEdit(ROOT, 'knip.json', '{}\\n');",
+        "      writeFileSync(at('seen-record.json'), readFileSync(at('node_modules/.cache/cpg/prove-gates-run.json'), 'utf8')); },",
         "    cleanup() { writeFileSync(at('seen.json'), JSON.stringify({ knip: readFileSync(at('knip.json'), 'utf8'), probe: existsSync(at('packages/model/src/__gate_probe.ts')) })); } },",
       ].join('\n'),
     );
     // The two real slow cases outweigh it, so shard 3 of 3 runs it alone.
-    const listed = run(root, ['--only-slow', '--shard', '3/3', '--list']);
-    expect(listed.stdout).toBe('teardown probe\n');
+    const selected = run(root, ['--only-slow', '--shard', '3/3', '--list']);
+    expect(selected.stdout).toBe('teardown probe\n');
     const r = run(root, ['--only-slow', '--shard', '3/3']);
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/^FAIL .*teardown probe/m);
+    // Two edits of one file journal one entry: its text from before the first, and the last planted.
+    expect(JSON.parse(read(root, 'seen-record.json')).edits).toEqual([
+      { file: 'knip.json', original: ORIGINAL, planted: '{}\n' },
+    ]);
     expect(JSON.parse(read(root, 'seen.json'))).toEqual({ knip: ORIGINAL, probe: false });
+    // The teardown removes without a word.
+    expect(swept(r.stdout)).toEqual([]);
     expect([read(root, 'knip.json'), has(root, 'packages/model/src/__gate_probe.ts')]).toEqual([
       ORIGINAL,
       false,
     ]);
     expect(has(root, RECORD)).toBe(false);
+  });
+
+  it('a run that exits mid-case keeps its record while it journals an edit, and the next run restores it', () => {
+    const root = checkout({ typecheck: 0, committed: { 'knip.json': COMMITTED } });
+    put(root, 'knip.json', ORIGINAL);
+    inject(
+      root,
+      "  { slow: true, name: 'exits mid-case', command: ['true'], plant() { plantEdit(ROOT, 'knip.json', '{}\\n'); process.exit(1); } },",
+    );
+    expect(run(root, ['--only-slow', '--shard', '3/3', '--list']).stdout).toBe('exits mid-case\n');
+    const first = run(root, ['--only-slow', '--shard', '3/3']);
+    expect([first.status, read(root, 'knip.json')]).toEqual([1, '{}\n']);
+    const rec = JSON.parse(read(root, RECORD));
+    expect(rec.edits).toEqual([{ file: 'knip.json', original: ORIGINAL, planted: '{}\n' }]);
+    // Shard 1 of 3 runs the Stryker case, which errors at once in a throwaway checkout.
+    const next = run(root, ['--only-slow', '--shard', '1/3']);
+    expect(swept(next.stdout)).toEqual([killed(rec.pid), restored('knip.json')]);
+    expect(read(root, 'knip.json')).toBe(ORIGINAL);
   });
 });
