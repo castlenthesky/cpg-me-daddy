@@ -20,4 +20,8 @@ describe('the held state after ready (decisions 191c, 192)', () => {
     expectTypeOf<HeldLookupNode>().not.toHaveProperty('properties');
     expectTypeOf<HeldLookupNode>().not.toHaveProperty('tier');
   });
+
+  it('a held file has no pythonFloor: the floor is report-only (BMO-160 1a R6)', () => {
+    expectTypeOf<HeldFile>().not.toHaveProperty('pythonFloor');
+  });
 });

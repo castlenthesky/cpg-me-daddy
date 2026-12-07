@@ -10,8 +10,10 @@ import type {
   SchemaDocInput,
   WorkspacePath,
 } from '@cpg/model';
+import type { FloorForm, PythonFloor } from '@cpg/extract';
 import type { NormalizedChange } from '@cpg/watch';
 import type { AnalyzeConfig } from './analyze/types';
+import type { PythonRelease, PythonTarget } from './python-versions';
 
 export interface StoreTarget {
   readonly host: string;
@@ -106,6 +108,12 @@ export interface ResolvedConfig {
       readonly basedpyright: Provenanced<'off' | 'auto' | 'fill'>;
     };
   };
+  /**
+   * BMO-160 1a R1: cpg.config.yaml's `python.requires_python`. `'auto'` (default): each Python file's
+   * range comes from its governing pyproject.toml. Any other value is a `requires-python` specifier
+   * that `releasesOf` reads as a range with at least one release; it overrides every pyproject.
+   */
+  readonly python: { readonly requiresPython: Provenanced<string> };
   readonly watch: {
     readonly trailingMs: Provenanced<number>;
     readonly ceilingMs: Provenanced<number>;
@@ -152,6 +160,12 @@ export interface IndexConfig {
       readonly basedpyright?: 'off' | 'auto' | 'fill';
     };
   };
+  /**
+   * BMO-160 1a R1: the config key `python.requires_python` when it is not `'auto'`: the specifier
+   * every Python file's range comes from (`buildPythonTargets`' override). Undefined means auto. A
+   * front door sets it from CpgConfigInput's `python.requiresPython`.
+   */
+  readonly pythonRequiresPython?: string;
 }
 
 export interface IndexedFile {
@@ -205,6 +219,49 @@ export interface IndexReport {
   readonly target: StoreTarget | null;
   /** The ids of the sinks this run wrote through (P-A); empty under --dry-run. */
   readonly consumers: readonly string[];
+  /**
+   * BMO-160 1a R3, R7: the Python target ranges of the run and the files that use newer syntax than
+   * their range's first release. Always present; `{ targets: [], newerSyntax: [] }` when no Python
+   * file was indexed and for an interrupted run.
+   */
+  readonly python: IndexPythonReport;
+}
+
+/** IndexReport.python (BMO-160 1a R3). */
+export interface IndexPythonReport {
+  /**
+   * One entry per distinct target (buildPythonTargets' PythonTarget object) that governs at least one
+   * indexed file of language `python`. Order: source `'config'` first, then pyproject paths in UTF-16
+   * code-unit order, then `'default'` last.
+   */
+  readonly targets: readonly PythonTargetReport[];
+  /** R7: one entry per indexed Python file whose floor is after its target's first release, by path. */
+  readonly newerSyntax: readonly NewerSyntax[];
+}
+
+/** One target of IndexPythonReport: the PythonTarget's fields, and `files` it governs. */
+export interface PythonTargetReport {
+  readonly source: PythonTarget['source'];
+  readonly releases: readonly PythonRelease[];
+  readonly note: string | null;
+  /** The indexed files of language `python` the target governs (at least 1). */
+  readonly files: number;
+}
+
+/**
+ * BMO-160 1a R7: an indexed Python file whose ExtractedFile.pythonFloor release is after its target's
+ * first release (a floor inside the range but above its first release counts).
+ */
+export interface NewerSyntax {
+  readonly path: WorkspacePath;
+  /** The file's pythonFloor.release. */
+  readonly floor: PythonFloor['release'];
+  /** The file's pythonFloor.form. */
+  readonly form: FloorForm;
+  /** The file's pythonFloor.at, `<line>:<column>`. */
+  readonly at: string;
+  /** The target's first release. */
+  readonly lowest: PythonRelease;
 }
 
 export interface IndexProgress {

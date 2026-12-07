@@ -261,6 +261,45 @@ export interface ExtractedFile {
    * and of a `truncated` outcome. L5f, decisions 327 and 328b.
    */
   readonly syntaxError?: string;
+  /**
+   * The newest Python syntax form the file uses (python-floor.ts, BMO-160 1a R6): present exactly
+   * when the extractor's grammar is `python` and `pythonFloorOf(request.root)` is defined, on the file
+   * of an `ok` and of a `truncated` outcome. Report-only: it never reaches toWriteOp, the FILE row, a
+   * held file or a store.
+   */
+  readonly pythonFloor?: PythonFloor;
+}
+
+/**
+ * A Python syntax form that CPython 3.11's parser rejects (BMO-160 1a R5; decisions 322, 336):
+ * - `type-parameters`, `type-alias`: PEP 695, What's New in Python 3.12;
+ * - `fstring-nested-quote`, `fstring-backslash`, `fstring-comment`, `fstring-newline`,
+ *   `fstring-nested-depth`: PEP 701, What's New in Python 3.12;
+ * - `t-string`: PEP 750, What's New in Python 3.14;
+ * - `except-without-parens`: PEP 758, What's New in Python 3.14;
+ * - `comprehension-unpacking`: PEP 798, What's New in Python 3.15.
+ */
+export type FloorForm =
+  | 'type-parameters'
+  | 'type-alias'
+  | 'fstring-nested-quote'
+  | 'fstring-backslash'
+  | 'fstring-comment'
+  | 'fstring-newline'
+  | 'fstring-nested-depth'
+  | 't-string'
+  | 'except-without-parens'
+  | 'comprehension-unpacking';
+
+/**
+ * A file's Python floor (BMO-160 1a R5): `release` the highest release among its forms; `form` and
+ * `at` those of the first form found in pre-order whose release is `release`. `at` is
+ * `<line>:<column>` of the form's node, the line 1-based and the column 0-based in UTF-16 code units.
+ */
+export interface PythonFloor {
+  readonly release: '3.12' | '3.14' | '3.15';
+  readonly form: FloorForm;
+  readonly at: string;
 }
 
 /**

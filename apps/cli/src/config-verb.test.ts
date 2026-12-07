@@ -50,6 +50,8 @@ const KEYS = [
   'resolve.python.sourceRoots',
   // Sprint 91a (controller decision 301): the checker switch.
   'resolve.python.basedpyright',
+  // BMO-160 1a R1: the Python range override, its own group after resolve.
+  'python.requiresPython',
   'watch.trailingMs',
   'watch.ceilingMs',
   'watch.bulkThresholdFiles',
@@ -173,6 +175,8 @@ const plainDefaults = (root: string) => ({
   queryTimeoutMs: 30000,
   // Owner decision 3B (2026-11-29): perFileMs 900, was 500.
   resolve: { perFileMs: 900, perSiteMs: 250, python: { sourceRoots: 'auto', basedpyright: 'off' } },
+  // BMO-160 1a R1: auto, each file's range from its governing pyproject.toml.
+  python: { requiresPython: 'auto' },
   // Decision 264: cascadeBudgetMs 1000.
   watch: {
     trailingMs: 100,
@@ -221,6 +225,8 @@ const REPORT: IndexReport = {
   warnings: [],
   target: null,
   consumers: [],
+  // BMO-160 1a R3: IndexReport.python is always present; no Python target here.
+  python: { targets: [], newerSyntax: [] },
 };
 const VERIFIED: VerifyReport = { state: 'pass', checks: [], consumers: [], durationMs: 1 };
 
@@ -598,6 +604,8 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain('resolve.python.sourceRoots "auto" default built-in');
     // Sprint 91a (decision 301): off by default (the cost is far over the +75 percent ceiling).
     expect(r.stdout).toContain('resolve.python.basedpyright "off" default built-in');
+    // BMO-160 1a R1: the range override is auto unless a layer sets a specifier.
+    expect(r.stdout).toContain('python.requiresPython "auto" default built-in');
     // L2d (decision 256): the statement tier is on unless a layer turns it off.
     expect(r.stdout).toContain('tiers.cfg true default built-in');
     // L5a: the flow rules' defaults.

@@ -105,6 +105,8 @@ const REPORT: IndexReport = {
   warnings: ['first warning', 'second warning'],
   target: null,
   consumers: ['memory', 'panel'],
+  // BMO-160 1a R3: IndexReport.python is always present; no Python target here.
+  python: { targets: [], newerSyntax: [] },
 };
 const READY_LINES = [
   'cpg: warning: first warning',

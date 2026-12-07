@@ -592,6 +592,8 @@ const INDEXED: IndexReport = {
   warnings: [],
   target: null,
   consumers: ['memory'],
+  // BMO-160 1a R3: IndexReport.python is always present; no Python target here.
+  python: { targets: [], newerSyntax: [] },
 };
 
 /** An engine that logs each call; verify's checks carry `asOfSeq[i]` (default 4). */
