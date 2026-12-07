@@ -193,8 +193,12 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *
  * 4. Pass B (pass-b.ts walkCalls) runs only when Pass A completed the file (I21), over every MODULE or
  *    TYPE_DECL container child Pass A visited except an ERROR and a compound statement (never a
- *    reported syntax error; nested declarations in a METHOD body are not Pass B inputs, decision 193
- *    (4)), in pre-order, each with
+ *    reported syntax error; nested declarations in a METHOD body are not container children, decision
+ *    193 (4); with `adapter.walksNestedBodies`, controller decisions 339 and 339b, each nested METHOD
+ *    with a body `scanMethodBody` emits is handed over apart as `PassBInput.nested`, one
+ *    `{ node, declared, outerId }` (its container child, what Pass A declared, the id of the METHOD
+ *    whose body holds it) per METHOD in emission order, absent when none; Pass A's own output, order
+ *    and budget are unchanged), in pre-order, each with
  *    what Pass A declared for it (a METHOD's `repeat`: the ordinal its id carries, absent for the
  *    first) and the file's `importFallbacks` answer (`[]` when the adapter has none); it emits CALLs
  *    and IMPORTs (with their edges and ref sites), and with `statements` each walked METHOD's

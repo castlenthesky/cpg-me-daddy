@@ -2130,6 +2130,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     exportedNames,
     moduleExports,
     writesCallEdges: false,
+    walksNestedBodies: true,
     boundLocallyByFirstPart: true,
     rebindsThis,
     coverage: (): CoverageManifest => manifest,

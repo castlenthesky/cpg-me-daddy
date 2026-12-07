@@ -1,0 +1,416 @@
+// TypeScript and TSX calls inside a nested METHOD's body (BMO-177, sprint N1; controller decisions 339 and
+// 339b), through the Extractor on real trees. Expected values were written by hand, before any code ran,
+// from:
+// - C-EXTRACT's amended_by entry "controller decisions 339 and 339b": for a grammar whose adapter sets
+//   walksNestedBodies (TypeScript and TSX), each METHOD Pass A declared in a METHOD body (decision 193
+//   (4): a function, generator or function-valued const directly in the body; never one in a block, in
+//   an inline function or in another nested METHOD) is a Pass B region of its own, walked after every
+//   other region of the file, in Pass A's emission order. Its calls are `CALL:<its scope>:<n>`, IN_SCOPE
+//   to it, with their ref sites (scope its id). Its scope frames are the enclosing METHOD's plus its own,
+//   so a name the enclosing function binds is `boundLocally` (`execute` calling its sibling `run`). Its
+//   sparse REACHING_DEF follows any METHOD's rule (its own PARAMs; the last module MEMBER before the
+//   enclosing METHOD), and NEVER crosses the closure boundary: no edge from a binding of the enclosing
+//   function (which outer assignment reaches the use depends on when the closure runs). A const arrow
+//   keeps the enclosing method's `this` (thisMethod, decision 334); a function declaration, generator
+//   or function expression rebinds it. No statement tier for it (decision 326). The outer region still
+//   stops at it, and walking it last means every existing CALL, IMPORT and ref-site id is unchanged, a
+//   scope shared with a class method (`function A() { function b() }` and `class A { b() }`, ids.ts's
+//   known limit) included: the nested region continues that scope's count.
+// - Decision 339b Q3: a call in a nested function, const or class that has no METHOD (two deep, inside
+//   an inline function, in a block, a nested class's methods) stays no CALL, never given to the nearest
+//   METHOD.
+// - The Python graph is unchanged (its adapter does not set walksNestedBodies).
+// Ranges are 1-based lines and 0-based UTF-16 columns (ladder README), counted by hand from each source.
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { formatRange, isWorkspacePath } from '@cpg/model';
+import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { ExtractedFile } from './contract';
+import { createExtractor } from './extractor';
+
+const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+const registry = createLanguageRegistry();
+for (const r of BUILTIN_LANGUAGES) registry.register(r);
+registry.freeze();
+const service = createParseService({
+  registry,
+  source: {
+    describe: () => WASM_DIR,
+    load: async (ref) => ({
+      ok: true,
+      bytes: new Uint8Array(await readFile(join(WASM_DIR, ref.wasmFile))),
+      origin: ref.wasmFile,
+    }),
+  },
+});
+afterAll(() => service.dispose());
+
+/** Parses `source` at `path` (its extension picks the grammar, C-PARSE I5) and extracts it. */
+async function extract(source: string, path = 'main.ts'): Promise<ExtractedFile> {
+  if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
+  const parsed = await service.parse({ key: path, text: source });
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  try {
+    const outcome = createExtractor().extract({
+      path,
+      grammarId: parsed.handle.language,
+      root: parsed.handle.root,
+      revision_id: createHash('sha256').update(source).digest('hex'),
+      lineCount: source.split('\n').length,
+    });
+    if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
+    return outcome.file;
+  } finally {
+    parsed.handle.release();
+  }
+}
+
+const src = (...rows: string[]): string => `${rows.join('\n')}\n`;
+
+/** An id without its `file:<path>:` prefix. */
+const bare = (file: ExtractedFile, id: string): string =>
+  id.startsWith(`file:${file.path}:`) ? id.slice(`file:${file.path}:`.length) : id;
+
+/**
+ * Each CALL as `<scope>:<n> <kind> <callee_name>[ recv=<receiver_text>] args=<args_count> <range> ->
+ * <its IN_SCOPE target>`, in the file's node order. Throws on a CALL with no IN_SCOPE edge or more than one.
+ */
+function calls(file: ExtractedFile): string[] {
+  return file.nodes
+    .filter((n) => n.label === 'CALL')
+    .map((n) => {
+      const p = n.properties;
+      const scopes = file.edges.filter((e) => e.type === 'IN_SCOPE' && e.from.key === n.id);
+      if (scopes.length !== 1) throw new Error(`${n.id}: ${String(scopes.length)} IN_SCOPE edges`);
+      const recv = p.receiver_text === undefined ? '' : ` recv=${String(p.receiver_text)}`;
+      return `${bare(file, n.id).slice('CALL:'.length)} ${String(p.kind)} ${String(p.callee_name)}${recv} args=${String(p.args_count)} ${formatRange(n.range)} -> ${bare(file, scopes[0]?.to.key ?? '')}`;
+    });
+}
+
+/** Each ref site but the import ones: `<id> <kind> <nameParts> @<line>:<column> <scope>[ local]`. */
+function sites(file: ExtractedFile): string[] {
+  return file.refSites
+    .filter((s) => s.kind !== 'import')
+    .map((s) => {
+      const flags = [
+        s.declined !== undefined ? ` declined=${s.declined}` : '',
+        s.boundLocally === true ? ' local' : '',
+      ].join('');
+      return `${bare(file, s.id)} ${s.kind} ${s.nameParts.join('.')} @${String(s.position.row + 1)}:${String(s.position.column)} ${bare(file, s.scope)}${flags}`;
+    });
+}
+
+/** A call site, then its receiver and receiver-type sites (declined receiver-unknown). */
+const withReceiver = (call: string, recv: string): string[] => {
+  const [id = '', , , , scope = ''] = call.split(' ');
+  return [
+    call,
+    `${id}#recv receiver ${recv} ${scope} declined=receiver-unknown`,
+    `${id}#type receiver-type ${recv} ${scope} declined=receiver-unknown`,
+  ];
+};
+
+/** Each REACHING_DEF as `<source> -> <CALL> variable=<name>`, in edge order. */
+const reaching = (file: ExtractedFile): string[] =>
+  file.edges
+    .filter((e) => e.type === 'REACHING_DEF')
+    .map(
+      (e) =>
+        `${bare(file, e.from.key)} -> ${bare(file, e.to.key)} variable=${String(e.properties.variable)}`,
+    );
+
+const labelled = (file: ExtractedFile, label: string): string[] =>
+  file.nodes.filter((n) => n.label === label).map((n) => bare(file, n.id));
+
+/** `<edge type> <from> -> <to>` of every edge of `type`, in edge order. */
+const edgesOf = (file: ExtractedFile, type: string): string[] =>
+  file.edges
+    .filter((e) => e.type === type)
+    .map((e) => `${bare(file, e.from.key)} -> ${bare(file, e.to.key)}`);
+
+/** Each `this.x()` call site: `<id> <nameParts> <thisMethod or ->`. */
+const thisCalls = (file: ExtractedFile): string[] =>
+  file.refSites
+    .filter((s) => s.kind === 'call' && s.nameParts[0] === 'this')
+    .map((s) => `${bare(file, s.id)} ${s.nameParts.join('.')} ${s.thisMethod ?? '-'}`);
+
+// BMO-177's shape (packages/store/src/falkor/falkor-store.ts: nested `ro`, `run`, `execute` in a
+// factory), cut down. Columns: line 6 `    return ` is 11; line 8 `  const run = ` is 14, then
+// `(q: string, ms: number) => ` 27 more; line 11 `    return ` 11.
+const FACTORY = src(
+  "import { client } from './c';",
+  'const TOP = 1;',
+  'export function make(opts: number) {',
+  '  start();',
+  '  function ro(q: string) {',
+  '    return client.roQuery(q, TOP);',
+  '  }',
+  '  const run = (q: string, ms: number) => client.query(q, ms);',
+  '  function execute(op: string) {',
+  '    refuse(op);',
+  '    return run(op, opts);',
+  '  }',
+  '  finish(ro, execute);',
+  '}',
+);
+
+describe('a nested METHOD is a region of its own (decision 339)', () => {
+  it("each nested function's and const's calls are its own, after the enclosing METHOD's, whose ids keep", async () => {
+    const file = await extract(FACTORY);
+    expect(labelled(file, 'METHOD')).toEqual([
+      'METHOD:make',
+      'METHOD:make.ro',
+      'METHOD:make.run',
+      'METHOD:make.execute',
+    ]);
+    expect(calls(file)).toEqual([
+      // The enclosing METHOD's, exactly as before: the nested bodies are still not its.
+      'make:0 call start args=0 4:2-4:9 -> METHOD:make',
+      'make:1 call finish args=2 13:2-13:21 -> METHOD:make',
+      // Then each nested METHOD, in Pass A's order (source order), its own ordinals from 0.
+      'make.ro:0 call roQuery recv=client args=2 6:11-6:33 -> METHOD:make.ro',
+      'make.run:0 call query recv=client args=2 8:41-8:60 -> METHOD:make.run',
+      'make.execute:0 call refuse args=1 10:4-10:14 -> METHOD:make.execute',
+      'make.execute:1 call run args=2 11:11-11:24 -> METHOD:make.execute',
+    ]);
+    // TypeScript writes no CALLS: every call site is the resolver's (decision 224).
+    expect(edgesOf(file, 'CALLS')).toEqual([]);
+  });
+
+  it("ref sites: scope the nested METHOD; a name the enclosing function binds is local, a module's is not", async () => {
+    const file = await extract(FACTORY);
+    expect(sites(file)).toEqual([
+      'CALL:make:0 call start @4:2 METHOD:make',
+      'CALL:make:1 call finish @13:2 METHOD:make',
+      ...withReceiver('CALL:make.ro:0 call client.roQuery @6:18 METHOD:make.ro', 'client @6:11'),
+      ...withReceiver('CALL:make.run:0 call client.query @8:48 METHOD:make.run', 'client @8:41'),
+      'CALL:make.execute:0 call refuse @10:4 METHOD:make.execute',
+      // `run` is the factory's sibling const: bound in the enclosing function, so the resolver never
+      // binds it to a module-level or imported `run`.
+      'CALL:make.execute:1 call run @11:11 METHOD:make.execute local',
+    ]);
+  });
+
+  it('a name bound only in the enclosing function is local in the nested body, whatever kind of binding', async () => {
+    const file = await extract(
+      src(
+        "import { svc } from './s';",
+        'function helper() {}',
+        'export function outer(cb: () => void) {',
+        '  const local = make();',
+        '  function inner() {',
+        '    local.go();',
+        '    cb();',
+        '    helper();',
+        '    svc.run();',
+        '    inner();',
+        '  }',
+        '}',
+      ),
+    );
+    expect(
+      sites(file).filter((s) => s.startsWith('CALL:outer.inner:') && !s.includes('#')),
+    ).toEqual([
+      'CALL:outer.inner:0 call local.go @6:10 METHOD:outer.inner local',
+      'CALL:outer.inner:1 call cb @7:4 METHOD:outer.inner local',
+      'CALL:outer.inner:2 call helper @8:4 METHOD:outer.inner',
+      'CALL:outer.inner:3 call svc.run @9:8 METHOD:outer.inner',
+      // Its own name: the enclosing function binds it.
+      'CALL:outer.inner:4 call inner @10:4 METHOD:outer.inner local',
+    ]);
+  });
+
+  it("a scope shared with a class method continues that scope's count; the class method's ids keep", async () => {
+    // Pass A: the nested `b` is METHOD:A.b (first in source), the class's `b` METHOD:A.b:1 (I7). The
+    // class method's region is walked first (it is an existing region), so x() keeps CALL:A.b:0.
+    const file = await extract(
+      src(
+        'function A() {',
+        '  function b() {',
+        '    y();',
+        '  }',
+        '  z();',
+        '}',
+        'class A {',
+        '  b() {',
+        '    x();',
+        '  }',
+        '}',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'A:0 call z args=0 5:2-5:5 -> METHOD:A',
+      'A.b:0 call x args=0 9:4-9:7 -> METHOD:A.b:1',
+      'A.b:1 call y args=0 3:4-3:7 -> METHOD:A.b',
+    ]);
+  });
+
+  it('a function expression, a generator, an async arrow; `this` kept only through a const arrow', async () => {
+    const file = await extract(
+      src(
+        'export class C {',
+        '  #p(): void {}',
+        '  private q(): void {}',
+        '  m(): void {',
+        '    const viaArrow = () => this.#p();',
+        '    const viaFn = function () {',
+        '      this.q();',
+        '    };',
+        '    function viaDecl() {',
+        '      this.q();',
+        '    }',
+        '    function* gen() {',
+        '      yield step();',
+        '    }',
+        '    const later = async () => {',
+        '      await load();',
+        '    };',
+        '  }',
+        '}',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'C.m.viaArrow:0 call #p recv=this args=0 5:27-5:36 -> METHOD:C.m.viaArrow',
+      'C.m.viaFn:0 call q recv=this args=0 7:6-7:14 -> METHOD:C.m.viaFn',
+      'C.m.viaDecl:0 call q recv=this args=0 10:6-10:14 -> METHOD:C.m.viaDecl',
+      'C.m.gen:0 call step args=0 13:12-13:18 -> METHOD:C.m.gen',
+      'C.m.later:0 await load args=0 16:6-16:18 -> METHOD:C.m.later',
+    ]);
+    expect(thisCalls(file)).toEqual([
+      'CALL:C.m.viaArrow:0 this.#p `main.ts`/C#`#p`().',
+      'CALL:C.m.viaFn:0 this.q -',
+      'CALL:C.m.viaDecl:0 this.q -',
+    ]);
+  });
+
+  it('a TSX file: the same rule', async () => {
+    const file = await extract(
+      src(
+        'export function Table() {',
+        '  function Row() {',
+        '    return <div>{fmt()}</div>;',
+        '  }',
+        '  return <Row />;',
+        '}',
+      ),
+      'main.tsx',
+    );
+    expect(calls(file)).toEqual(['Table.Row:0 call fmt args=0 3:17-3:22 -> METHOD:Table.Row']);
+  });
+});
+
+describe('REACHING_DEF stops at the closure boundary (decision 339b Q2)', () => {
+  it('own PARAMs and module MEMBERs reach; an outer PARAM (reaching the outer call), const or reassigned let never does', async () => {
+    const file = await extract(
+      src(
+        'const K = 1;',
+        'export function outer(a: number, o: number) {',
+        '  let late = 0;',
+        '  const fixed = 2;',
+        '  function inner(a: number, b: number) {',
+        '    use(a, b, late, fixed, K, o);',
+        '  }',
+        '  late = 5;',
+        '  use(o, late, inner);',
+        '}',
+      ),
+    );
+    expect(reaching(file)).toEqual([
+      // The enclosing METHOD's, as before: its PARAM o (late and inner are its locals; its own `a` is
+      // shadowed by inner's parameter, a binding anywhere in the region, decision 224(c)).
+      'PARAM:outer.o -> CALL:outer:0 variable=o',
+      // The nested one's: its own a (shadowing outer's) and b, and the module const K. Not late (the
+      // outer let assigned after the declaration), not fixed (an outer const), not o (an outer PARAM).
+      'PARAM:outer.inner.a -> CALL:outer.inner:0 variable=a',
+      'PARAM:outer.inner.b -> CALL:outer.inner:0 variable=b',
+      'MEMBER:K -> CALL:outer.inner:0 variable=K',
+    ]);
+  });
+
+  it('a module MEMBER declared after the enclosing METHOD never reaches; a rebound own PARAM never does', async () => {
+    const file = await extract(
+      src(
+        'export function second(p: number) {',
+        '  use(LATER);',
+        '  const g = (r: number) => {',
+        '    r = 2;',
+        '    use(LATER, r, p);',
+        '  };',
+        '}',
+        'const LATER = 3;',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'second:0 call use args=1 2:2-2:12 -> METHOD:second',
+      'second.g:0 call use args=3 5:4-5:20 -> METHOD:second.g',
+    ]);
+    expect(reaching(file)).toEqual([]);
+  });
+});
+
+describe('what has no METHOD stays out (decision 339b Q3)', () => {
+  it('two deep, in an inline function, in a block, a nested class: no CALL; an inline arrow in a nested METHOD is its', async () => {
+    const file = await extract(
+      src(
+        'export function outer(xs: number[]) {',
+        '  function a() {',
+        '    xs.map((x) => q(x));',
+        '    function deep() {',
+        '      lost1();',
+        '    }',
+        '    const deeper = () => lost2();',
+        '  }',
+        '  class Local {',
+        '    m() {',
+        '      lost3();',
+        '    }',
+        '  }',
+        '  xs.forEach(() => {',
+        '    function cb() {',
+        '      lost4();',
+        '    }',
+        '  });',
+        '  if (xs) {',
+        '    function blocked() {',
+        '      lost5();',
+        '    }',
+        '  }',
+        '}',
+      ),
+    );
+    expect(labelled(file, 'METHOD')).toEqual(['METHOD:outer', 'METHOD:outer.a']);
+    expect(calls(file)).toEqual([
+      'outer:0 call forEach recv=xs args=1 14:2-18:4 -> METHOD:outer',
+      'outer.a:0 call map recv=xs args=1 3:4-3:23 -> METHOD:outer.a',
+      'outer.a:1 call q args=1 3:18-3:22 -> METHOD:outer.a',
+    ]);
+  });
+});
+
+describe('no statement tier for a nested METHOD (decision 326)', () => {
+  it("the enclosing METHOD's tier is unchanged and holds no HAS_CALL to a nested CALL", async () => {
+    const file = await extract(
+      src('export function f() {', '  g();', '  function h() {', '    k();', '  }', '}'),
+    );
+    expect(calls(file)).toEqual([
+      'f:0 call g args=0 2:2-2:5 -> METHOD:f',
+      'f.h:0 call k args=0 4:4-4:7 -> METHOD:f.h',
+    ]);
+    expect(labelled(file, 'METHOD_RETURN')).toEqual(['METHOD_RETURN:f']);
+    expect(edgesOf(file, 'HAS_CALL')).toEqual(['STATEMENT:f:0 -> CALL:f:0']);
+    expect(edgesOf(file, 'CONTAINS').filter((e) => e.startsWith('METHOD:f.h'))).toEqual([]);
+  });
+});
+
+describe('Python is unchanged', () => {
+  it("a nested def's calls are still no CALL", async () => {
+    const file = await extract(
+      src('def outer():', '    def inner():', '        g()', '    h()'),
+      'main.py',
+    );
+    expect(labelled(file, 'METHOD')).toEqual(['METHOD:outer', 'METHOD:outer.inner']);
+    expect(calls(file)).toEqual(['outer:0 call h args=0 4:4-4:7 -> METHOD:outer']);
+  });
+});

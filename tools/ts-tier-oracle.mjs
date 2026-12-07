@@ -13,6 +13,12 @@
 // model build.ts documents (a frontier with targets, a finally copied per way in, CDG by the post-
 // dominance frontier on the expanded CFG; computed here naively, with no dominator tree).
 //
+// Per METHOD, nested ones included (sprint N1, BMO-177; controller decisions 339 and 339b), it also
+// compares the CALLs IN_SCOPE to it with the compiler's reading of its region: the named calls of its
+// body, through inline arrows, function expressions and object methods, not into another owner (a
+// function declaration, a function-valued const, a class member) or a class. A call whose owner has no
+// METHOD is counted by shape (a class member with no METHOD, in an inline function, in a block, two
+// deep), not a diff; a function declared directly in a METHOD body with no METHOD is a diff.
 // Per METHOD it compares five sets: the tier's nodes, CFG (with kind), CDG, HAS_CALL and each node's
 // closures; and whether the METHOD has a tier at all. It prints a per-construct summary and exits 1 on
 // any diff, 0 on none, 2 on a usage or load error. One gap is listed apart and not counted as a diff:

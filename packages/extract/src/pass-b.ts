@@ -57,6 +57,19 @@ export interface ContainerChild {
   readonly declared?: Declared;
 }
 
+/**
+ * A METHOD Pass A declared in a METHOD body (decision 193 (4)) that Pass B walks as a region of its own
+ * (controller decisions 339 and 339b; only for an adapter with `walksNestedBodies`).
+ */
+export interface NestedMethod {
+  /** Its container child: the function declaration or the variable statement Pass A classified. */
+  readonly node: SyntaxNode;
+  /** What Pass A declared for it (a METHOD with a body). */
+  readonly declared: Declared;
+  /** The id of the METHOD whose body holds it. */
+  readonly outerId: string;
+}
+
 /** Everything Pass A learned that Pass B needs. */
 export interface PassBInput {
   readonly request: ExtractRequest;
@@ -82,6 +95,11 @@ export interface PassBInput {
    * sparse REACHING_DEF rule follows the function's scoping (below); absent: today's rule.
    */
   readonly names?: FunctionNamesHook;
+  /**
+   * The METHODs Pass A declared in METHOD bodies, in emission order, when the adapter has
+   * `walksNestedBodies` (walk.ts); absent otherwise or when there are none.
+   */
+  readonly nested?: readonly NestedMethod[];
 }
 
 /**
@@ -348,6 +366,9 @@ const position = (node: SyntaxNode) => ({
  * declared before the region (the METHOD, or the `$root` statement), unless that MEMBER's info is
  * `reassignable` (decision 224(c): then nothing, never an earlier MEMBER); else nothing. Properties
  * `{ variable }`; one edge per (source, CALL, variable).
+ *
+ * Nested METHOD regions (controller decisions 339 and 339b): after every other region, each entry of
+ * `input.nested` is walked by `walkNestedRegions` (below), so no earlier id moves.
  *
  * Statement tier (CPG layers phase 2, cfg/emit.ts): with `statements`, right after a declared
  * METHOD's body is visited, `emitMethodTier` writes that METHOD's tier, given its id, id scope, range
@@ -939,6 +960,33 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       }
     }
   }
+
+  /**
+   * SEAT (BMO-177, sprint N1; controller decisions 339 and 339b): walks each `input.nested` METHOD's body,
+   * in order, as a region of its own, by the rules any METHOD body follows (`visit`), after every other
+   * region of the file. The region of entry `{ node, declared, outerId }`, with `outer` the region the
+   * METHOD `outerId`'s body was walked in (an earlier entry's included; an entry whose `outer` is
+   * unknown, or whose info is not a METHOD with a body, is skipped):
+   * - scope `declared.scope`; enclosing and lexicalContainer the METHOD `declared.id`; params
+   *   `declared.params`; so its CALLs are `CALL:<scope>:<n>` IN_SCOPE to it, its ref sites' scope its
+   *   id, and the shared `ordinals` continue a scope another METHOD shares (a repeat ordinal, I7);
+   * - members: the module MEMBERs declared before `outer`'s METHOD (a copy taken when that region was
+   *   built; never a later MEMBER);
+   * - shadow: `adapter.localBindings` of its body, plus `info.bindsOutsideBody`, plus every name
+   *   `outer.shadow`, `outer.params` and `outer.frames` (bound or imported) hold, minus its own PARAM
+   *   names: so REACHING_DEF reaches from its own PARAMs (unless its body rebinds them) and the module
+   *   MEMBERs, never from a binding of an enclosing function (decision 339b Q2);
+   * - frames: `outer.frames`, then its own `adapter.functionScope(node)` frame when defined, so a name
+   *   the enclosing function binds is `boundLocally`;
+   * - thisClass: `outer.thisClass` when `adapter.rebindsThis?.(node)` is not true (a const arrow),
+   *   else none;
+   * - no names hook (`function`, `scoped`) and no statement tier (decision 326).
+   */
+  function walkNestedRegions(): void {
+    if (input.nested === undefined) return;
+    // SEAT: no nested region is walked yet.
+  }
+  walkNestedRegions();
 
   return reexports;
 }

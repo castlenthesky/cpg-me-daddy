@@ -21,8 +21,9 @@
 //   JSX element is no CALL; a type never holds one. An arrow, function expression or object method is
 //   inline (its calls are the enclosing region's; a class field's arrow body is read as Python's
 //   class-level lambda, its sites `$root`'s); a nested named declaration (a function, a class, a const
-//   bound to a function) is not walked (decision 92). Parameters (defaults, decorators) and class
-//   heritage are not walked.
+//   bound to a function) is not walked from its enclosing region (decision 92); since N1 (decisions 339,
+//   339b) one Pass A declares is a region of its own (nested-calls.test.ts). Parameters (defaults,
+//   decorators) and class heritage are not walked.
 // - Pass B's regions (pass-b.ts; decisions 92, 133): CALL ids `<METHOD scope or $root>:<n>` counted in
 //   pre-order per region; Pass B's inputs in source order, a class's decorators before its base
 //   sites, its body after; a declaration's decorators (a class field's included) before its value. A
@@ -409,7 +410,7 @@ describe('callees (decision 224(b))', () => {
 });
 
 describe('regions and scope (decisions 92, 133, 224(b))', () => {
-  it('inline functions are the enclosing region; nested named declarations are not walked', async () => {
+  it('inline functions are the enclosing region; a nested METHOD is its own region, after (N1 rework)', async () => {
     const file = await extract(
       [
         'const o = { m() { h(); }, k: () => j() };',
@@ -440,10 +441,14 @@ describe('regions and scope (decisions 92, 133, 224(b))', () => {
       '$root:3 call run args=0 4:12-4:17 -> MODULE:$root',
       '$root:4 call go args=0 5:27-5:31 -> MODULE:$root',
       '$root:5 call init args=0 7:4-7:10 -> MODULE:$root',
-      // A callback's call is its enclosing METHOD's; inner, arrow, q and D are not walked.
+      // A callback's call is its enclosing METHOD's; q and D (in a block: no METHOD) are not walked.
       'f:0 call map recv=items args=1 11:2-11:24 -> METHOD:f',
       'f:1 call g args=1 11:19-11:23 -> METHOD:f',
       'f:2 call w args=0 14:10-14:13 -> METHOD:f',
+      // N1 rework (decisions 339, 339b): inner and arrow are nested METHODs, each its own region, after
+      // every other region.
+      'f.inner:0 call lost args=0 12:21-12:27 -> METHOD:f.inner',
+      'f.arrow:0 call lost2 args=0 13:22-13:29 -> METHOD:f.arrow',
     ]);
     expect(sites(file)).toEqual([
       'CALL:$root:0 call h @1:18 $root',
@@ -457,6 +462,8 @@ describe('regions and scope (decisions 92, 133, 224(b))', () => {
       ...withReceiver('CALL:f:0 call items.map @11:8 METHOD:f local', 'items @11:2'),
       'CALL:f:1 call g @11:19 METHOD:f',
       'CALL:f:2 call w @14:10 METHOD:f',
+      'CALL:f.inner:0 call lost @12:21 METHOD:f.inner',
+      'CALL:f.arrow:0 call lost2 @13:22 METHOD:f.arrow',
     ]);
   });
 
@@ -1482,8 +1489,14 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
         '',
       ].join('\n'),
     );
-    // A nested function's or class's body is not walked (decision 92), so it has no call site.
-    expect(thisCalls(file)).toEqual([`CALL:R.n:0 this.m ${M('R', 'm')}`, 'CALL:R.n:3 this.m -']);
+    // A nested class's body is not walked (decision 92), so it has no call site. N1 rework (decisions
+    // 339, 339b): a nested function or generator is its own region; it rebinds `this`, so no thisMethod.
+    expect(thisCalls(file)).toEqual([
+      `CALL:R.n:0 this.m ${M('R', 'm')}`,
+      'CALL:R.n:3 this.m -',
+      'CALL:R.n.inner:0 this.m -',
+      'CALL:R.n.gen:0 this.m -',
+    ]);
   });
 
   it('TSX alike; Python never gets one (no rebindsThis), even for a name `this`', async () => {
