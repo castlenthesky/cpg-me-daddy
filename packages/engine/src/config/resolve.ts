@@ -11,6 +11,7 @@ import type {
   Provenanced,
   ResolvedConfig,
 } from '../port';
+import { releasesOf } from '../python-versions';
 import {
   DEFAULT_EXCLUDES,
   DEFAULT_INCLUDES,
@@ -107,14 +108,19 @@ export const SOURCE_ROOTS = z.union([
 export const CHECKER_SWITCH = z.enum(['off', 'auto', 'fill']);
 
 /**
- * SEAT (BMO-160 1a R1): why `value`, a `python.requires_python` value other than `'auto'`, is no
+ * REAL (BMO-160 1a R1): why `value`, a `python.requires_python` value other than `'auto'`, is no
  * valid override, or `undefined` when it is one. With `range = releasesOf(value)`:
  * - `range.kind === 'unread'`: its `reason` (`specifier not read: <clause>`);
  * - a range with no release: `requires <value>; no release 3.11 to 3.15 satisfies it`;
  * - else (at least one release, `below` or not): `undefined`.
  */
-function requiresPythonProblem(_value: string): string | undefined {
-  throw new Error('SEAT: requiresPythonProblem (BMO-160 1a)');
+function requiresPythonProblem(value: string): string | undefined {
+  const range = releasesOf(value);
+  if (range.kind === 'unread') return range.reason;
+  if (range.releases.length === 0) {
+    return `requires ${value}; no release 3.11 to 3.15 satisfies it`;
+  }
+  return undefined;
 }
 
 /**

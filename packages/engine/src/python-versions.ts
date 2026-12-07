@@ -3,7 +3,7 @@
  * Python file is checked against, read from the nearest enclosing pyproject.toml with a `[project]`
  * table, or from the config key `python.requires_python`. Pure: the engine hands in the texts.
  */
-import type { WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 
 /**
  * The CPython releases cpg checks a Python project against, oldest first: 3.11 (decision 308b skips
@@ -55,8 +55,103 @@ export type Pyproject =
  * (`requires-python twice`), and a key line whose key is quoted (`"requires-python"` or
  * `'requires-python'`: `a quoted key`). A `[project]` table with no key line: `absent`.
  */
-export function readPyproject(_text: string): Pyproject {
-  throw new Error('SEAT: readPyproject (BMO-160 1a)');
+export function readPyproject(text: string): Pyproject {
+  let projectTables = 0;
+  let inProject = false;
+  let plainKeys = 0;
+  let quotedKeys = 0;
+  let value: string | undefined;
+  const lexer = new TomlLexer();
+  for (const raw of text.split('\n')) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    if (lexer.atLineStart()) {
+      const first = line.trimStart();
+      if (first.startsWith('[')) {
+        inProject = /^\[[ \t]*project[ \t]*\][ \t]*(#.*)?$/.test(first);
+        if (inProject) projectTables += 1;
+      } else if (inProject) {
+        const plain = /^requires-python[ \t]*=[ \t]*/.exec(first);
+        if (plain !== null) {
+          plainKeys += 1;
+          value = first.slice(plain[0].length);
+        } else if (/^(?:"requires-python"|'requires-python')[ \t]*=/.test(first)) {
+          quotedKeys += 1;
+        }
+      }
+    }
+    lexer.feed(line);
+  }
+  if (projectTables === 0) return { kind: 'none' };
+  if (projectTables > 1) return unreadProject('[project] twice');
+  if (plainKeys > 1) return unreadProject('requires-python twice');
+  if (quotedKeys > 0) return unreadProject('a quoted key');
+  if (value === undefined) return { kind: 'project', requiresPython: { kind: 'absent' } };
+  const read = readStringValue(value);
+  return {
+    kind: 'project',
+    requiresPython:
+      'reason' in read
+        ? { kind: 'unread', reason: read.reason }
+        : { kind: 'string', value: read.value },
+  };
+}
+
+function unreadProject(reason: string): Pyproject {
+  return { kind: 'project', requiresPython: { kind: 'unread', reason } };
+}
+
+/** The `requires-python` value text (after `=` and its blanks) read as one single-line string. */
+function readStringValue(rest: string): { value: string } | { reason: string } {
+  if (rest.startsWith('"""') || rest.startsWith("'''")) return { reason: 'a multi-line string' };
+  const quote = rest[0];
+  if (quote !== '"' && quote !== "'") return { reason: 'not a string' };
+  const end = rest.indexOf(quote, 1);
+  if (end < 0) return { reason: 'an unterminated string' };
+  const inner = rest.slice(1, end);
+  if (quote === '"' && inner.includes('\\')) return { reason: 'an escape in the string' };
+  if (!/^[ \t]*(#.*)?$/.test(rest.slice(end + 1))) return { reason: 'text after the string' };
+  return { value: inner };
+}
+
+/** Tracks what TOML's lexing leaves open between lines: a multi-line string, or a nested value. */
+class TomlLexer {
+  private depth = 0;
+  private multi: string | undefined;
+
+  /** Whether the next line starts outside every string and value. */
+  atLineStart(): boolean {
+    return this.depth === 0 && this.multi === undefined;
+  }
+
+  feed(line: string): void {
+    let i = 0;
+    while (i < line.length) {
+      const ch = line.charAt(i);
+      if (this.multi !== undefined) {
+        if (this.multi === '"""' && ch === '\\') i += 2;
+        else if (line.startsWith(this.multi, i)) {
+          this.multi = undefined;
+          i += 3;
+        } else i += 1;
+      } else if (ch === '#') {
+        return;
+      } else if (ch === '"' || ch === "'") {
+        if (line.startsWith(ch.repeat(3), i)) {
+          this.multi = ch.repeat(3);
+          i += 3;
+        } else {
+          i += 1;
+          while (i < line.length && line.charAt(i) !== ch)
+            i += ch === '"' && line.charAt(i) === '\\' ? 2 : 1;
+          i += 1;
+        }
+      } else {
+        if (ch === '[' || ch === '{') this.depth += 1;
+        else if ((ch === ']' || ch === '}') && this.depth > 0) this.depth -= 1;
+        i += 1;
+      }
+    }
+  }
 }
 
 /** A specifier read into releases. `below`: some release before 3.11 satisfies it too. */
@@ -83,8 +178,98 @@ export type SpecifierRange =
  * A release X.Y is allowed when some X.Y.Z (Z >= 0) satisfies every clause. `below` is whether
  * some release before 3.11 (2.0 to 2.7, 3.0 to 3.10) is allowed.
  */
-export function releasesOf(_specifier: string): SpecifierRange {
-  throw new Error('SEAT: releasesOf (BMO-160 1a)');
+export function releasesOf(specifier: string): SpecifierRange {
+  const clauses: Clause[] = [];
+  for (const raw of specifier.split(',')) {
+    const clause = raw.trim();
+    const parsed = parseClause(clause);
+    if (parsed === undefined) return { kind: 'unread', reason: `specifier not read: ${clause}` };
+    clauses.push(parsed);
+  }
+  const releases = PYTHON_RELEASES.filter((r) => allowed(clauses, 3, Number(r.slice(2))));
+  const below = BELOW_PYTHON_311.some(([major, minor]) => allowed(clauses, major, minor));
+  return { kind: 'range', releases, below };
+}
+
+/** A clause as the Z values it allows in X.Y.Z, given X and Y: intervals of non-negative integers. */
+type Clause = (major: number, minor: number) => ReadonlyArray<readonly [number, number]>;
+
+/** Every X.Y before 3.11: 2.0 to 2.7 and 3.0 to 3.10. */
+const BELOW_PYTHON_311: ReadonlyArray<readonly [number, number]> = [
+  ...Array.from({ length: 8 }, (_, minor): [number, number] => [2, minor]),
+  ...Array.from({ length: 11 }, (_, minor): [number, number] => [3, minor]),
+];
+
+const NONE: ReadonlyArray<readonly [number, number]> = [];
+const ALL_Z: ReadonlyArray<readonly [number, number]> = [[0, Infinity]];
+
+function parseClause(clause: string): Clause | undefined {
+  const m = /^(>=|<=|==|!=|~=|>|<)[ \t]*(\d+(?:\.\d+){0,2}(?:\.\*)?)$/.exec(clause);
+  if (m === null) return undefined;
+  const op = m[1];
+  const text = m[2];
+  if (op === undefined || text === undefined) return undefined;
+  const wildcard = text.endsWith('.*');
+  const parts = (wildcard ? text.slice(0, -2) : text).split('.').map(Number);
+  const [a = 0, b = 0, c = 0] = parts;
+  // The sign of (X.Y) against (a.b): negative before, zero equal, positive after.
+  const order = (major: number, minor: number): number => major - a || minor - b;
+  if (wildcard) {
+    if (parts.length !== 2 || (op !== '==' && op !== '!=')) return undefined;
+    return (major, minor) => ((order(major, minor) === 0) === (op === '==') ? ALL_Z : NONE);
+  }
+  switch (op) {
+    case '>=':
+      return (major, minor) => compareAt(order(major, minor), [[c, Infinity]]);
+    case '>':
+      return (major, minor) => compareAt(order(major, minor), [[c + 1, Infinity]]);
+    case '<=':
+      return (major, minor) => compareAt(-order(major, minor), [[0, c]]);
+    case '<':
+      return (major, minor) => compareAt(-order(major, minor), [[0, c - 1]]);
+    case '==':
+      if (parts.length !== 2) return undefined;
+      return (major, minor) => (order(major, minor) === 0 ? [[0, 0]] : NONE);
+    case '!=':
+      return (major, minor) =>
+        order(major, minor) === 0
+          ? [
+              [0, c - 1],
+              [c + 1, Infinity],
+            ]
+          : ALL_Z;
+    default: {
+      // ~=
+      if (parts.length < 2) return undefined;
+      const prefixMinor = parts.length === 3;
+      return (major, minor) => {
+        const near = major === a && (!prefixMinor || minor === b);
+        return near ? compareAt(order(major, minor), [[c, Infinity]]) : NONE;
+      };
+    }
+  }
+}
+
+/** `onEqual` when the release is the clause's own X.Y (sign 0), all Z when sign > 0, none when < 0. */
+function compareAt(sign: number, onEqual: ReadonlyArray<readonly [number, number]>) {
+  if (sign > 0) return ALL_Z;
+  return sign === 0 ? onEqual : NONE;
+}
+
+function allowed(clauses: readonly Clause[], major: number, minor: number): boolean {
+  let current: ReadonlyArray<readonly [number, number]> = ALL_Z;
+  for (const clause of clauses) {
+    const next: Array<readonly [number, number]> = [];
+    for (const [lo1, hi1] of current) {
+      for (const [lo2, hi2] of clause(major, minor)) {
+        const lo = Math.max(lo1, lo2);
+        const hi = Math.min(hi1, hi2);
+        if (lo <= hi) next.push([lo, hi]);
+      }
+    }
+    current = next;
+  }
+  return current.length > 0;
 }
 
 /**
@@ -129,10 +314,80 @@ export interface PythonTargets {
  * The same governing pyproject gives one and the same PythonTarget object for all its files.
  */
 export function buildPythonTargets(
-  _texts: ReadonlyMap<WorkspacePath, string | undefined>,
-  _override: string | undefined,
+  texts: ReadonlyMap<WorkspacePath, string | undefined>,
+  override: string | undefined,
 ): PythonTargets {
-  throw new Error('SEAT: buildPythonTargets (BMO-160 1a)');
+  const fallback: PythonTarget = { source: 'default', releases: PYTHON_RELEASES, note: null };
+  if (override !== undefined) {
+    const target = targetOfSpecifier('config', 'config', override) ?? fallback;
+    return { targetOf: () => target };
+  }
+  const byPyproject = new Map<WorkspacePath, PythonTarget | null>();
+  const governing = (pyproject: WorkspacePath): PythonTarget | null => {
+    const known = byPyproject.get(pyproject);
+    if (known !== undefined) return known;
+    const target = targetOfPyproject(pyproject, texts.get(pyproject));
+    byPyproject.set(pyproject, target);
+    return target;
+  };
+  return {
+    targetOf(path) {
+      let dir: string = path;
+      for (;;) {
+        const slash = dir.lastIndexOf('/');
+        dir = slash < 0 ? '' : dir.slice(0, slash);
+        const candidate = dir === '' ? 'pyproject.toml' : `${dir}/pyproject.toml`;
+        if (isWorkspacePath(candidate) && texts.has(candidate)) {
+          const target = governing(candidate);
+          if (target !== null) return target;
+        }
+        if (dir === '') return fallback;
+      }
+    },
+  };
+}
+
+/** The target a pyproject gives its files, or null when it has no `[project]` table (passed over). */
+function targetOfPyproject(path: WorkspacePath, text: string | undefined): PythonTarget | null {
+  const all = (note: string): PythonTarget => ({ source: path, releases: PYTHON_RELEASES, note });
+  if (text === undefined) return all(`${path}: could not be read as UTF-8 text`);
+  const read = readPyproject(text);
+  if (read.kind === 'none') return null;
+  const requires = read.requiresPython;
+  if (requires.kind === 'absent') return all(`no requires-python in ${path}`);
+  if (requires.kind === 'unread')
+    return all(`${path}: requires-python not read: ${requires.reason}`);
+  return (
+    targetOfSpecifier(path, path, requires.value) ??
+    all(`${path}: requires-python not read: ${unreadReason(requires.value)}`)
+  );
+}
+
+function unreadReason(specifier: string): string {
+  const range = releasesOf(specifier);
+  return range.kind === 'unread' ? range.reason : '';
+}
+
+/** The target of a specifier, or undefined when `releasesOf` cannot read it. */
+function targetOfSpecifier(
+  source: PythonTarget['source'],
+  label: string,
+  specifier: string,
+): PythonTarget | undefined {
+  const range = releasesOf(specifier);
+  if (range.kind === 'unread') return undefined;
+  if (range.releases.length === 0) {
+    return {
+      source,
+      releases: PYTHON_RELEASES,
+      note: `${label}: requires ${specifier}; no release 3.11 to 3.15 satisfies it`,
+    };
+  }
+  return {
+    source,
+    releases: range.releases,
+    note: range.below ? `${label}: requires ${specifier}; checked from 3.11, decision 308b` : null,
+  };
 }
 
 /** Whether the engine reads the walk's file at `path` as Python project configuration. */

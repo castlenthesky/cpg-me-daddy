@@ -3,10 +3,10 @@
 // carries it, and the graph never does. The types live in contract.ts (a contract imports nothing
 // else), so ExtractedFile can name them.
 
-import type { PythonFloor, SyntaxNode } from './contract';
+import type { FloorForm, PythonFloor, SyntaxNode } from './contract';
 
 /**
- * SEAT (BMO-160 1a): the floor of the Python tree under `root`, or `undefined` when it holds no form.
+ * REAL (BMO-160 1a): the floor of the Python tree under `root`, or `undefined` when it holds no form.
  *
  * The walk: every node of the tree, named children in pre-order from `root`; it never descends into
  * a node whose type is `ERROR` (a root that is an `ERROR` gives `undefined`). It finds every form
@@ -56,6 +56,135 @@ import type { PythonFloor, SyntaxNode } from './contract';
  *   `[x for x in (*a, *b)]`. (The dict `**` comprehension is a grammar ERROR: syntaxErrorOf reports
  *   the file damaged and this walk never sees it.)
  */
-export function pythonFloorOf(_root: SyntaxNode): PythonFloor | undefined {
-  throw new Error('SEAT: pythonFloorOf (BMO-160 1a)');
+export function pythonFloorOf(root: SyntaxNode): PythonFloor | undefined {
+  let best: PythonFloor | undefined;
+  const consider = (form: FloorForm, node: SyntaxNode): void => {
+    const release = RELEASE_OF[form];
+    if (best !== undefined && release <= best.release) return;
+    best = { release, form, at: `${node.startPosition.row + 1}:${node.startPosition.column}` };
+  };
+  const frames: StringFrame[] = [];
+  const stack: Step[] = [root];
+  while (stack.length > 0) {
+    const step = stack.pop();
+    if (step === undefined) break;
+    if (typeof step === 'function') {
+      step();
+      continue;
+    }
+    if (step.type === 'ERROR') continue;
+    const top = frames[frames.length - 1];
+    switch (step.type) {
+      case 'function_definition':
+      case 'class_definition': {
+        const params = step.childForFieldName('type_parameters');
+        if (params !== null) consider('type-parameters', params);
+        break;
+      }
+      case 'type_alias_statement':
+        consider('type-alias', step);
+        break;
+      case 'except_clause': {
+        const types = step.namedChildren.filter((c) => c.type !== 'block' && c.type !== 'comment');
+        if (types.length >= 2 && !types.some((c) => c.type === 'as_pattern')) {
+          consider('except-without-parens', step);
+        }
+        break;
+      }
+      case 'list_comprehension':
+      case 'set_comprehension':
+      case 'generator_expression':
+        if (step.childForFieldName('body')?.type === 'list_splat') {
+          consider('comprehension-unpacking', step);
+        }
+        break;
+      case 'string': {
+        const start = step.namedChildren.find((c) => c.type === 'string_start');
+        const text = start?.text ?? '';
+        const prefix = /^[A-Za-z]*/.exec(text)?.[0] ?? '';
+        const delim = text.slice(prefix.length);
+        if (/[tT]/.test(prefix)) consider('t-string', step);
+        if (delim !== '') {
+          for (let i = frames.length - 1; i >= 0; i--) {
+            const frame = frames[i];
+            if (frame?.fstring === true && frame.field !== null && delim.startsWith(frame.delim)) {
+              consider('fstring-nested-quote', frame.field);
+              break;
+            }
+          }
+        }
+        frames.push({ fstring: /[fF]/.test(prefix), delim, field: null, depth: 0 });
+        stack.push(() => frames.pop());
+        break;
+      }
+      case 'interpolation':
+        if (top?.fstring === true) {
+          top.field = step;
+          if (hasBackslash(step)) consider('fstring-backslash', step);
+          if (containsComment(step)) consider('fstring-comment', step);
+          if (top.delim.length < 3 && step.text.includes('\n')) consider('fstring-newline', step);
+        }
+        break;
+      case 'format_expression':
+        if (top?.fstring === true && top.field !== null) {
+          if (top.depth >= 1) consider('fstring-nested-depth', top.field);
+          top.depth++;
+          stack.push(() => {
+            top.depth--;
+          });
+        }
+        break;
+      default:
+        break;
+    }
+    for (let i = step.namedChildren.length - 1; i >= 0; i--) {
+      const child = step.namedChildren[i];
+      if (child !== undefined) stack.push(child);
+    }
+  }
+  return best;
+}
+
+type Step = SyntaxNode | (() => void);
+
+/** One enclosing `string` node: `field` is the `interpolation` being walked, `depth` its format_expression nesting. */
+interface StringFrame {
+  readonly fstring: boolean;
+  readonly delim: string;
+  field: SyntaxNode | null;
+  depth: number;
+}
+
+const RELEASE_OF: Readonly<Record<FloorForm, PythonFloor['release']>> = {
+  'type-parameters': '3.12',
+  'type-alias': '3.12',
+  'fstring-nested-quote': '3.12',
+  'fstring-backslash': '3.12',
+  'fstring-comment': '3.12',
+  'fstring-newline': '3.12',
+  'fstring-nested-depth': '3.12',
+  't-string': '3.14',
+  'except-without-parens': '3.14',
+  'comprehension-unpacking': '3.15',
+};
+
+/** A backslash in a field's text, outside the specifier's literal text (its nested fields count). */
+function hasBackslash(field: SyntaxNode): boolean {
+  for (const child of field.namedChildren) {
+    if (child.type === 'format_specifier') {
+      if (child.namedChildren.some((c) => c.type === 'format_expression' && hasBackslash(c))) {
+        return true;
+      }
+    } else if (child.text.includes('\\')) return true;
+  }
+  return false;
+}
+
+function containsComment(node: SyntaxNode): boolean {
+  const stack: SyntaxNode[] = [node];
+  for (let n = stack.pop(); n !== undefined; n = stack.pop()) {
+    if (n.type === 'comment') return true;
+    if (n.type !== 'ERROR') stack.push(...n.namedChildren);
+  }
+  return false;
 }

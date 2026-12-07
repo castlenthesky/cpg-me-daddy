@@ -208,6 +208,15 @@ async function dispatch(argv: readonly string[], io: Io, opts: RunOptions): Prom
  * The EngineConfig a verb builds its engine with: the manifest version and the resolved switches,
  * plus the store settings when consumers.store is 'falkor' (the engine reads them only then).
  */
+/** The front door's CpgConfigInput as an index run's config: `python.requires_python` other than `auto` is the override. */
+function indexConfigOf(
+  config: CpgConfigInput,
+): CpgConfigInput & { readonly pythonRequiresPython?: string } {
+  return config.python.requiresPython === 'auto'
+    ? config
+    : { ...config, pythonRequiresPython: config.python.requiresPython };
+}
+
 function engineConfigOf(config: CpgConfigInput, manifest: Manifest): EngineConfig {
   return {
     version: manifest.version,
@@ -420,7 +429,7 @@ async function runVerify(
   let indexed: IndexReport;
   try {
     indexed = await engine.index(
-      { config, session: writeSession, resumeFrom: null },
+      { config: indexConfigOf(config), session: writeSession, resumeFrom: null },
       noop,
       opts.signal ?? new AbortController().signal,
     );
@@ -670,11 +679,19 @@ async function runIndex(
 
   let report: IndexReport;
   if (dryRun) {
-    report = await engine.index({ config, session: null, resumeFrom: null }, onProgress, signal);
+    report = await engine.index(
+      { config: indexConfigOf(config), session: null, resumeFrom: null },
+      onProgress,
+      signal,
+    );
   } else {
     const session = await connectStore(engine, targetOf(resolved), false);
     try {
-      report = await engine.index({ config, session, resumeFrom: null }, onProgress, signal);
+      report = await engine.index(
+        { config: indexConfigOf(config), session, resumeFrom: null },
+        onProgress,
+        signal,
+      );
     } catch (e: unknown) {
       throw asFail(e);
     } finally {
@@ -695,6 +712,20 @@ async function runIndex(
     );
     for (const file of report.files) {
       if (file.syntaxError !== undefined) io.out(`damaged ${file.path} ${file.syntaxError}`);
+    }
+    for (const t of report.python.targets) {
+      const first = t.releases[0];
+      const last = t.releases[t.releases.length - 1];
+      const range = first === last ? `${first}` : `${first}-${last}`;
+      io.out(
+        `python ${t.source} ${range} files=${t.files}${t.note !== null ? ` note=${t.note}` : ''}`,
+      );
+    }
+    for (const n of report.python.newerSyntax) {
+      io.out(`newer-syntax ${n.path} ${n.floor} ${n.form} ${n.at} (range from ${n.lowest})`);
+    }
+    for (const u of report.python.floorUnknown) {
+      io.out(`floor-unknown ${u.path} file damaged at ${u.damagedAt}`);
     }
   }
 
@@ -766,7 +797,7 @@ async function runWatch(
       engine,
       request: {
         config: {
-          ...config,
+          ...indexConfigOf(config),
           trailingMs: config.watch.trailingMs,
           ceilingMs: config.watch.ceilingMs,
           rescanIntervalMs: config.watch.rescanIntervalMs,
@@ -858,7 +889,11 @@ async function runAnalyze(
   const writeSession = await connectStore(engine, target, false);
   let indexed: IndexReport;
   try {
-    indexed = await engine.index({ config, session: writeSession, resumeFrom: null }, noop, signal);
+    indexed = await engine.index(
+      { config: indexConfigOf(config), session: writeSession, resumeFrom: null },
+      noop,
+      signal,
+    );
   } catch (e: unknown) {
     throw analyzeFailure(e);
   } finally {

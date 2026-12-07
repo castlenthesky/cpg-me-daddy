@@ -15,6 +15,7 @@ import type {
 } from './contract';
 import { elementDigest, interfaceHash } from './digest';
 import { ADAPTER_GRAMMARS, adapterFor, namesFor, statementsFor } from './registry';
+import { pythonFloorOf } from './python-floor';
 import { syntaxErrorOf } from './syntax-error';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 import { walkFile } from './walk';
@@ -117,6 +118,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       request.root.type === 'ERROR' ? undefined : adapter.moduleExports?.(request.root);
 
     const syntaxError = syntaxErrorOf(request.root);
+    const pythonFloor = request.grammarId === 'python' ? pythonFloorOf(request.root) : undefined;
     const file: ExtractedFile = {
       path: rawPath,
       grammarId: request.grammarId,
@@ -135,6 +137,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       interfaceHash: interfaceHash(built.nodes, walk.reexports, exports),
       ...(exports !== undefined ? { exports } : {}),
       ...(syntaxError !== undefined ? { syntaxError } : {}),
+      ...(pythonFloor !== undefined ? { pythonFloor } : {}),
     };
 
     if (walk.truncation !== undefined) {

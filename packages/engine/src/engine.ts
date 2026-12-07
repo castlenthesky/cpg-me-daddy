@@ -77,12 +77,16 @@ import type {
   DoctorEnv,
   DoctorReport,
   EngineSession,
+  FloorUnknown,
   IndexConfig,
   IndexedFile,
   IndexProgress,
   IndexReport,
   IndexRequest,
+  IndexPythonReport,
   IndexWalk,
+  NewerSyntax,
+  PythonTargetReport,
   QueryResult,
   StoreTarget,
   VerifyConfig,
@@ -97,6 +101,12 @@ import {
   type ResolverOptions,
   type SourceRootsSetting,
 } from './resolve-pass';
+import {
+  buildPythonTargets,
+  isPyprojectFile,
+  type PythonTarget,
+  type PythonTargets,
+} from './python-versions';
 import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
 import { filesystemTier, type FilesystemTier } from './walker/filesystem-tier';
@@ -338,6 +348,63 @@ function heldCodeFromPayload(payload: GraphPayload): Map<WorkspacePath, string[]
   return held;
 }
 
+function byPath(a: { path: string }, b: { path: string }): number {
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
+function targetRank(t: PythonTarget): number {
+  return t.source === 'config' ? 0 : t.source === 'default' ? 2 : 1;
+}
+
+/**
+ * REAL (BMO-160 1a R3, R7, R8): IndexReport.python over the walk's Python files. Targets: one entry per
+ * distinct target object, `config` first, then pyproject paths by code unit, `default` last. A file with
+ * a syntaxError is floor-unknown and never newer-syntax; the others are newer-syntax when their floor
+ * is after their target's first release. Both lists are in path order.
+ */
+function pythonReport(
+  walked: readonly WalkedFile[],
+  targets: PythonTargets,
+  extracted: readonly ExtractedFile[],
+  syntaxErrors: ReadonlyMap<WorkspacePath, string>,
+): IndexPythonReport {
+  const floors = new Map<WorkspacePath, NonNullable<ExtractedFile['pythonFloor']>>();
+  for (const file of extracted) {
+    if (file.pythonFloor !== undefined) floors.set(file.path, file.pythonFloor);
+  }
+  const counts = new Map<PythonTarget, number>();
+  const newerSyntax: NewerSyntax[] = [];
+  const floorUnknown: FloorUnknown[] = [];
+  const pythonFiles = walked.filter((f) => f.language === 'python').toSorted(byPath);
+  for (const file of pythonFiles) {
+    const target = targets.targetOf(file.path);
+    counts.set(target, (counts.get(target) ?? 0) + 1);
+    const lowest = target.releases[0];
+    const damage = syntaxErrors.get(file.path);
+    if (damage !== undefined) {
+      floorUnknown.push({ path: file.path, damagedAt: damage.split(' ')[0] ?? damage });
+      continue;
+    }
+    const floor = floors.get(file.path);
+    if (floor !== undefined && lowest !== undefined && floor.release > lowest) {
+      newerSyntax.push({
+        path: file.path,
+        floor: floor.release,
+        form: floor.form,
+        at: floor.at,
+        lowest,
+      });
+    }
+  }
+  const reports: PythonTargetReport[] = [...counts]
+    .toSorted(
+      ([a], [b]) =>
+        targetRank(a) - targetRank(b) || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0),
+    )
+    .map(([t, files]) => ({ source: t.source, releases: t.releases, note: t.note, files }));
+  return { targets: reports, newerSyntax, floorUnknown };
+}
+
 export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEngine {
   // REAL
   const memory: MemoryStore = deps.memoryStore ?? createMemoryStore({ id: 'memory' });
@@ -516,6 +583,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const start = performance.now();
     const codeResults: CodeTierEntry[] = [];
     const configTexts = new Map<WorkspacePath, string | undefined>();
+    const pyprojectTexts = new Map<WorkspacePath, string | undefined>();
     const walkResult = await walkWorkspace({
       root: req.config.root,
       languageOf,
@@ -526,6 +594,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         : {}),
       onFile: async (file, bytes) => {
         if (isTsProjectFile(file.path)) configTexts.set(file.path, decodeConfigText(bytes));
+        if (isPyprojectFile(file.path)) pyprojectTexts.set(file.path, decodeConfigText(bytes));
         if (signal.aborted || file.language === null || !codeTier.covers(file.language)) {
           return;
         }
@@ -834,10 +903,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         // REAL: the FalkorDB endpoint the session wrote; the memory store dials none.
         target: req.session !== null ? (falkorSessions.get(req.session)?.target ?? null) : null,
         consumers: req.session === null ? [] : writtenIds(),
-        // PASSTHROUGH (BMO-160 1a R2, R3, R7, R8): no pyproject is read and no target is built yet, so
-        // this is always the empty report; the real one is buildPythonTargets over the walk's
-        // pyproject texts, each extracted Python file's pythonFloor and each damaged file's syntaxError.
-        python: { targets: [], newerSyntax: [], floorUnknown: [] },
+        // REAL (BMO-160 1a R2, R3, R7, R8)
+        python: pythonReport(
+          walkResult.files,
+          buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython),
+          extractedFiles,
+          syntaxErrors,
+        ),
       },
       walk: walkResult,
       // REAL
