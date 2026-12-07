@@ -594,11 +594,13 @@ describe('cpg.rescan (decision 79)', () => {
   it('during a live watch it crawls now: what no event reported reaches the panel, and nothing is said', async () => {
     writeFileSync(join(root, 'cpg.config.yaml'), 'version: 1\nmax_file_size_bytes: 60\n');
     // Sprint 84: TS now extracts, so the shared workspace's a.ts and sub/c.ts bring no warning. J1
-    // (BMO-170 part 1, decision 338): w.js is extracted now too, so the index says nothing.
+    // (BMO-170 part 1, decision 338): w.js is extracted now too. Round two (reviews A 9, B D6): an
+    // unreadable tsconfig.json keeps a warning in the index's report (ts-project.ts: `ts config:
+    // <reason>`), so the crawl is still seen saying nothing new; the crawl changes no configuration.
     writeFileSync(join(root, 'w.js'), 'w\n');
+    writeFileSync(join(root, 'tsconfig.json'), '{');
     const { seen, run, panel } = await opened();
-    // Post-implementation: the first graph brings the index's own warnings (none now); the crawl adds
-    // none.
+    // Post-implementation: the first graph brings the index's own warning; the crawl adds none.
     const said = [...seen.warnings];
     writeFileSync(join(root, 'b.py'), '#'.repeat(61));
     await run('cpg.rescan');
@@ -620,8 +622,8 @@ describe('cpg.rescan (decision 79)', () => {
       'code',
       ['file:b.py:MODULE:$root'],
     ]);
-    expect(said).toEqual([]);
-    expect([seen.warnings, seen.errors]).toEqual([[], []]);
+    expect(said).toEqual(['CPG: ts config: tsconfig.json: not valid JSON']);
+    expect([seen.warnings, seen.errors]).toEqual([said, []]);
   });
 
   it('with no graph being watched it only says so', async () => {

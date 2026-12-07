@@ -29,20 +29,29 @@ function seat(): never {
  *   TypeScript adapter's answer.
  * - `functionScope`, `localBindings`, `exportedNames`: the TypeScript adapter's.
  * - `moduleExports(root)`: the TypeScript adapter's table, with `complete` false also when the root
- *   holds, at any depth, an `identifier` `exports` that is the object of a member expression or
- *   subscript (`exports.x`, `exports['x']`) or a `member_expression` whose object is the identifier
- *   `module` and whose property is `exports` (`module.exports`): CommonJS exports, read in part 2.
+ *   holds, at any depth, an `identifier` or `shorthand_property_identifier` `exports`, wherever it
+ *   stands (`exports.x`, `exports['x']`, `Object.assign(exports, ..)`); a `member_expression` whose
+ *   object is the identifier `module` and whose property is `exports` (`module.exports`, as a target
+ *   or not); or a `subscript_expression` whose object is the identifier `module` and whose index is a
+ *   closed quote string `exports` (`module['exports']`). CommonJS exports, read in part 2. The
+ *   checkpoint's conservative reading, which C1.4 approved ("holds `exports` or `module.exports`";
+ *   round two, review B D5): a comment, a string and a property name (`o.exports`, `{ exports: 1 }`)
+ *   are none of these.
  *
  * REQUIRE NAMES of a file (Node's rules: CommonJS gives each module a free `require`, and
  * `module.createRequire(filename)` returns one):
  * - (a) `require`, when the file has no `import_statement` and no `export_statement` directly under
- *   the program (with either it is an ES module, which Node gives no `require`) and NOTHING in the
- *   file binds the name `require`, at any depth. Binding forms: a variable declarator's name or any
+ *   the program (with either it is an ES module, which Node gives no `require`; esm.md, "No require,
+ *   exports, or module.exports") and NOTHING in the file binds the name `require`, at any depth.
+ *   Binding forms: a variable declarator's name or any
  *   identifier its pattern binds (object, array, rest and default patterns, shorthand properties);
  *   a parameter, or any identifier a parameter pattern binds, and an arrow's one bare parameter; a
  *   function, generator or class name (declaration or expression); a catch parameter or pattern; a
  *   for-in or for-of head's bare identifier target; an import binding's local name; an assignment
  *   (`=` or an operator assignment) or update (`++`, `--`) whose target is the bare identifier.
+ *   `forFile` reads the tree alone, so a `.mjs` file, or a `.js` file under package.json `"type":
+ *   "module"`, with no such statement reads as CommonJS (Node would throw there): the gap row
+ *   `require in an ES module` names it (review A, round two).
  * - (b) each N bound by a module-level `const N = C(...)` with ONE declarator whose name is an
  *   identifier and whose value is a call whose callee is the identifier C, where C is the local name
  *   of a named import of `createRequire` (`import { createRequire }` or `import { createRequire as

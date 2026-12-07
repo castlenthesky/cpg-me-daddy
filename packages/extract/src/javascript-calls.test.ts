@@ -202,3 +202,120 @@ describe('require() and local bindings (answer C1.1)', () => {
     ]);
   });
 });
+
+// r2 (reviews A 1 and B D1): a JavaScript parameter sits directly under formal_parameters (an
+// identifier, assignment_pattern, object_pattern, array_pattern or rest_pattern), never in TS's
+// required_parameter. It still binds in its function's scope (boundLocally) and shadows in REACHING_DEF
+// (decision 224(c); typescript-calls.test.ts pins both for TypeScript).
+describe('JavaScript parameters bind in their scope (r2)', () => {
+  it('every binding form marks a bare name or a dotted chain by its first part (ported from TypeScript)', async () => {
+    const file = await extract(
+      [
+        'function forms(p, { d }, [e], ...r) {',
+        '  p.x.y();',
+        '  d(); e(); r();',
+        '  for (const k of ks) k();',
+        '  for (let i = 0; i < 1; i++) i();',
+        '  try { t(); } catch (err) { err(); }',
+        '  function inner() {}',
+        '  class Local {}',
+        '  inner(); new Local();',
+        '  var hoisted;',
+        '  hoisted();',
+        '  using res = open();',
+        '  res.close();',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // t and open are bound nowhere in forms; `using` binds through its variable_declarator.
+    expect(local(file)).toEqual([
+      'p.x.y',
+      'd',
+      'e',
+      'r',
+      'k',
+      'i',
+      'err',
+      'inner',
+      'Local',
+      'hoisted',
+      'res.close',
+    ]);
+  });
+
+  it('a plain, default, destructured and rest parameter, and an arrow pattern with a default, mark their sites', async () => {
+    const file = await extract(
+      [
+        'const limit = 10;',
+        'function f(a, b = 1, { c }, [d], ...e) {',
+        '  a.x(); b.x(); c.x(); d.x(); e.x();',
+        '  return g(limit);',
+        '}',
+        'function h({ limit }) {',
+        '  return g(limit);',
+        '}',
+        'const k = (p, { q } = {}) => p.x(q);',
+        '',
+      ].join('\n'),
+    );
+    expect(local(file)).toEqual(['a.x', 'b.x', 'c.x', 'd.x', 'e.x', 'p.x']);
+    // f's is the control; h's `limit` is its destructured parameter's; a receiver reaches nothing.
+    expect(reaching(file)).toEqual(['MEMBER:limit -> CALL:f:5 variable=limit']);
+  });
+
+  it("REACHING_DEF: a plain or rest parameter reaches; a pattern or an arrow's parameter shadows", async () => {
+    const file = await extract(
+      [
+        'const A = 1;',
+        'const d = 4;',
+        'export function f(x, { d }, [e], ...r) {',
+        '  xs.map((A) => g(A));',
+        '  g(x, d, e, r);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(reaching(file)).toEqual([
+      'PARAM:f.r -> CALL:f:2 variable=r',
+      'PARAM:f.x -> CALL:f:2 variable=x',
+    ]);
+  });
+});
+
+// r2 (review A 8): "MEMBER initializers (module- or class-level)" are walked in `$root`, a field's
+// decorator before its value, and a field arrow's body is `$root`'s (typescript-calls.test.ts).
+describe('class fields (r2)', () => {
+  it("a field's decorator, initializer and arrow body are `$root`'s calls", async () => {
+    const file = await extract('class C {\n  @dec() x = make();\n  y = () => run();\n}\n');
+    expect(calls(file)).toEqual([
+      '$root:0 decorator dec args=0 2:2-2:8 -> MODULE:$root',
+      '$root:1 call make args=0 2:13-2:19 -> MODULE:$root',
+      '$root:2 call run args=0 3:12-3:17 -> MODULE:$root',
+    ]);
+  });
+});
+
+/** Each base ref site as `<id> base <name chain> @<line>:<column> <scope>`, in order. */
+const bases = (file: ExtractedFile): string[] =>
+  file.refSites
+    .filter((s) => s.kind === 'base')
+    .map(
+      (s) =>
+        `${bare(file, s.id)} base ${s.nameParts.join('.')} @${String(s.position.row + 1)}:${String(s.position.column)} ${bare(file, s.scope)}`,
+    );
+
+// r2 (review A 10): decision 224(a) as typescript-calls.test.ts's 'class bases' reads it, through the
+// javascript class_heritage (the expression directly, no extends_clause).
+describe('class bases (r2)', () => {
+  it('a name or a dotted chain is a base site at its last segment; an expression gives none; heritage is not walked', async () => {
+    const file = await extract(
+      'class A extends B {}\nclass Y extends ns.Base {}\nclass X extends mixin(F) {}\n',
+    );
+    expect(bases(file)).toEqual([
+      'TYPE_DECL:A#base0 base B @1:16 $root',
+      'TYPE_DECL:Y#base0 base ns.Base @2:19 $root',
+    ]);
+    expect(calls(file)).toEqual([]);
+  });
+});

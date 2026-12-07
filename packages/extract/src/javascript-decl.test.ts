@@ -219,6 +219,19 @@ describe('functions and their parameters', () => {
       member('counter', { name: 'counter', exported: true }),
     ]);
   });
+
+  // r2 (review A 7): decision 115 (C-EXTRACT I19) as typescript-decl.test.ts pins it: the probe gives
+  // the javascript assignment_pattern the same ERROR 1:17-1:19 inside its string.
+  it('a default holding U+0000 is omitted; the signature drops U+0000 (decision 115) (r2)', async () => {
+    const file = await extract('function f(a = "x\u0000y") {}\n');
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      fn('f', { name: 'f', signature: 'f(a = "xy")', params_count: 1 }),
+      param('f.a', { name: 'a', ordinal: 0 }),
+      { id: 'file:main.js:UNKNOWN:$root:0', reason: 'syntax-error' },
+    ]);
+    expect(ranges(file).slice(-1)).toEqual(['file:main.js:UNKNOWN:$root:0 1:17-1:19']);
+  });
 });
 
 describe('classes: field_definition, the heritage expression, an identifier name', () => {
