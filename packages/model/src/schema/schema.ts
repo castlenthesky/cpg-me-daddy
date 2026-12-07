@@ -54,6 +54,8 @@ export const CPG_SCHEMA = {
    * Q-C). Version 11 (sprint 89e, decisions 284, 285): META_DATA.write_seq, the graph-wide write
    * counter. Version 12 (L6.1, U11.5, decisions 312 and 314): SWITCH and DO, the statement_type
    * variable, enum and debugger, and for_kind, label and closures on the statement tier's nodes.
+   * Version 13 (L5f, decision 328b): FILE.syntax_error, so a graph written at 12 is rebuilt rather
+   * than leaving damaged files unmarked.
    */
   version: 12,
   idRule: ID_RULE,

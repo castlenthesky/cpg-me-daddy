@@ -434,9 +434,12 @@ function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown
  * One statement, readOnly false (a revision-unchanged answer advances the FILE's code seq,
  * decision 98), carrying `timeoutMs`. It reads the op only into parameters, so it never throws on
  * rows the planner refuses. Parameters: file and seq; for a replace-file also revision_id,
- * resolveEdges, carriers, status and error_reason, the values plan() binds for the same op:
+ * resolveEdges, carriers, status, error_reason and syntax_error, the values plan() binds for the
+ * same op:
  * - status: 'error' when the op is an error replace-file (its FILE row names status 'error'), else
  *   'ready'; error_reason: that row's error_reason when it is a string, else null (INV-26);
+ * - syntax_error (L5f, decision 328b): the op's FILE row's syntax_error when it is a string, else
+ *   null; null for an error replace-file;
  * - resolveEdges: the op's CALLS, IMPORTS and INHERITS_FROM rows merged per (fromKey, type,
  *   toLabel, toKey) in first-seen order, each { i (its index), from, type, label, key, keyProp
  *   (the label's declared key property, null for a label the schema lacks), props (the rows'
@@ -585,7 +588,8 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   and code_revision_id = $revision_id, deciding no-file | stale-seq | revision-unchanged |
  *   applied, and advancing code_seq on revision-unchanged; revision-unchanged also needs the stored
  *   FILE's status to be 'error' exactly when the op is an error replace-file and its error_reason to
- *   equal the row's, absent equal to absent: C-STORE INV-26; and never to be 'stale': decision 264),
+ *   equal the row's, absent equal to absent: C-STORE INV-26; its syntax_error to equal
+ *   `$syntax_error`, null equal to null: L5f, decision 328b; and never to be 'stale': decision 264),
  *   then inside `APPLY` (only when
  *   applied): the seq guard (FILE exists, code_seq < $seq), the SYMBOLs the file's `:CPG` nodes
  *   reach (`_touched`, read before the file scope deletes their edges), planScopeDelete's
@@ -599,9 +603,10 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   decision 196; binding the op's SYMBOL keys in row order; linear greatest fixpoint via transient
  *   anchor and algo.BFS, never DETACH), the guard again carrying `removedSymbolIds`,
  *   `sweepScaffoldNodes` and `sweepScaffoldEdges`, then the FILE: code-owned row properties, status
- *   'ready', error_reason and stale_reason removed (C-STORE INV-26: for an error replace-file, status
- *   'error', error_reason the row's or removed, and interface_hash, indexed_at, loc and stale_reason
- *   removed; stale_reason by decision 264), `version =
+ *   'ready', error_reason and stale_reason removed, `f.syntax_error = $syntax_error` (the row's
+ *   string, or null: L5f, decision 328b) (C-STORE INV-26: for an error replace-file, status 'error',
+ *   error_reason the row's or removed, and interface_hash, indexed_at, loc, syntax_error and
+ *   stale_reason removed; stale_reason by decision 264), `version =
  *   coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, closed
  *   by `TALLY` and `OUTCOME_RETURN` so the statement always returns ONE row: outcome, storedSeq,
  *   written (1 only when applied), removedSymbolIds, sweepScaffoldNodes and sweepScaffoldEdges. A

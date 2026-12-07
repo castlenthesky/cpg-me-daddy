@@ -37,7 +37,10 @@ function unparsedFiles(payload: GraphPayload): number {
   ).length;
 }
 
-/** graph_status lists at most this many error FILEs, and as many stale FILEs (controller decision 265). */
+/**
+ * graph_status lists at most this many error FILEs, and as many stale FILEs (controller decision 265),
+ * and as many damaged FILEs (L5f, decision 328c).
+ */
 const LISTED_FILES_LIMIT = 20;
 
 /** One error FILE as graph_status lists it. */
@@ -217,16 +220,21 @@ async function graphStatusFindings(source: GraphSource, findings: FindingsArgs):
 
 /**
  * graph_status: `{ root, store, engine, config_file, warnings, error, generation, updated_at, counts,
- * error_files, stale_files }` from source.status() (`updated_at` an ISO 8601 string, or null). `counts` and
- * `error_files` and `stale_files` are null when read() gives null. Else counts is `{ nodes, edges, node_labels,
+ * error_files, stale_files, damaged_files }` from source.status() (`updated_at` an ISO 8601 string, or
+ * null). `counts`, `error_files`, `stale_files` and `damaged_files` are null when read() gives null. Else counts is `{ nodes, edges, node_labels,
  * edge_types, node_status, unparsed_files, not_ready_files }`: node_labels, edge_types and node_status
  * keyed in code-unit order, nodes per `type`, edges per `type` (an untyped edge under `(none)`), and
  * nodes per `data.status` among the nodes whose `data.status` is a string; unparsed_files the count of
  * FILE nodes whose `data.language` is a string and whose `data.status` is not (a code file the code
  * tier never wrote); not_ready_files indexOf(payload).notReadyFiles, the count find_symbol, callers_of
  * and callees_of name in not_ready (decision 266). error_files is errorFiles(payload), stale_files
- * staleFiles(payload) (sprint 90h). An error FILE and a stale FILE have a string status, so neither
- * is ever unparsed, and neither is ever in the other's list; all three are not ready. The answer names no node, so
+ * staleFiles(payload) (sprint 90h). damaged_files (L5f, decisions 328b, 328c) is `{ total,
+ * truncated, files: [{ path, syntax_error }] }`: the FILE nodes whose data.syntax_error is a string,
+ * whatever their status, each its data.path (when a string, else null) and data.syntax_error, in
+ * error_files' order and limit (path in code-unit order, a null path last, then node id; the first
+ * 20; truncated above 20). An error FILE and a stale FILE have a string status, so neither is ever
+ * unparsed, and neither is ever in the other's list; a damaged FILE may also be stale and then is in
+ * both lists; all three are not ready, and so is every damaged FILE. The answer names no node, so
  * `stale_nodes` is empty, and error and stale FILEs leave `partial` as the state makes it: this
  * answer lists them, it misses none. A read that rejects is `read-failed` under the source's state, with the
  * error's message (String() of a thrown non-Error).

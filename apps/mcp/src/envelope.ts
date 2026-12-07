@@ -33,7 +33,12 @@ export interface Paging {
 
 /**
  * The pointer every `not_ready` carries (controller decision 266): graph_status names the code FILEs
- * that are not ready, so an answer counts them and lists none.
+ * that are not ready, so an answer counts them and lists none. L5f (decisions 328b, 328c): it names
+ * damaged_files too, and says waiting does not make a damaged FILE ready, so an agent can tell a
+ * damaged file (fix the source) from one still indexing (wait). Exactly: 'graph_status lists the
+ * error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the
+ * parser could not read them whole, and waiting does not make them ready), and counts every not-ready
+ * code FILE (counts.not_ready_files)'.
  */
 const NOT_READY_SEE =
   'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';

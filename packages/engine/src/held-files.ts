@@ -75,6 +75,11 @@ export interface HeldFile {
    */
   readonly exports?: ExtractedFile['exports'];
   /**
+   * The extraction's `syntaxError` (L5f, decisions 327 and 328b); no `syntaxError` key when the
+   * extraction has none.
+   */
+  readonly syntaxError?: string;
+  /**
    * One entry per node of the extraction, in node order, that is a MODULE; or that `defines` names
    * a SYMBOL for; or that `declared` holds for and is an IMPORT, or a MEMBER whose `name` property
    * is `__all__`. No other node is kept.
@@ -191,7 +196,8 @@ export function compactFile(file: ExtractedFile): HeldFile {
 /**
  * The extraction the resolve pass seals for a held file: built afresh for each pass and never held.
  * - `path`, `grammarId`, `revision_id`, `stats`, `elementDigest`, `interfaceHash`, `symbols` and
- *   `refSites`: the held file's; `exports` the held file's when it has one, else no `exports` key.
+ *   `refSites`: the held file's; `exports` the held file's when it has one, else no `exports` key;
+ *   `syntaxError` the held file's when it has one, else no `syntaxError` key (L5f).
  * - `nodes`: one NodeElement per `held.lookup` entry, in order: `{ label, id, file: held.path,
  *   revision_id: held.revision_id, tier: 'structural', range, nameRange (when present), properties
  *   }`, where `properties` holds `name` when the entry has one, `import_fallback: true` when it has
@@ -343,7 +349,9 @@ export function sliceMismatch(held: HeldFile, slice: FileSlice): string | undefi
  *   `revision_id` and `range` from the row, and `name_range` when the row has it. Then one row per
  *   element of `[...held.symbols, ...resolution.carried]`, in order: `{ label: 'SYMBOL', key: fqn,
  *   properties: { ...its properties, fqn, language } }`. Then `{ label: 'FILE', key: held.path,
- *   properties: { interface_hash: held.interfaceHash, loc: held.stats.lineCount } }`.
+ *   properties: { interface_hash: held.interfaceHash, loc: held.stats.lineCount } }`, plus
+ *   `syntax_error: held.syntaxError` after `loc` when the held file has one (L5f): byte for byte
+ *   toWriteOp's FILE row for the full extraction.
  * - `edges`: the extraction's edges, rebuilt in order: `slice.edges` without those of type CALLS,
  *   IMPORTS, INHERITS_FROM and SOURCE_FILE, with each `held.calls` edge at its `index`; leaving out
  *   each held CALLS edge E for which `resolution.resolved` holds a CALLS edge R with `R.from.key ===

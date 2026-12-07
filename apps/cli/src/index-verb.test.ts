@@ -253,6 +253,50 @@ describe('cpg index --dry-run wiring', () => {
     ]);
   });
 
+  // L5f (decision 328b; R8): after the written line, one `damaged <path> <syntaxError>` line per
+  // IndexedFile with a syntaxError, in report.files order; the JSON carries syntaxError as is.
+  const DAMAGED: IndexReport = {
+    ...REPORT,
+    files: [
+      { path: 'src/a.py', revision_id: sha('a'), nodes: 2, edges: 3, syntaxError: '3:4 error' },
+      { path: 'src/b.py', revision_id: sha('b'), nodes: 1, edges: 1 },
+      {
+        path: 'src/c.ts',
+        revision_id: sha('c'),
+        nodes: 1,
+        edges: 2,
+        syntaxError: '1:7 missing-token',
+      },
+    ],
+  };
+
+  it('text format: a damaged line per file with a syntaxError, in report order, after the written line (L5f)', async () => {
+    const r = await cli(['index', '--dry-run', W], fakeEngine(DAMAGED).engine);
+    expect(r.stdout).toEqual([
+      'root /w',
+      'files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
+      'written nodes=4 edges=3 dryRun=true',
+      'damaged src/a.py 3:4 error',
+      'damaged src/c.ts 1:7 missing-token',
+    ]);
+  });
+
+  it('json format: the report carries each IndexedFile.syntaxError as the report holds it (L5f)', async () => {
+    // A guard: the JSON body is the report, so it must not drop or rename the field.
+    const r = await cli(['index', '--dry-run', '--format', 'json', W], fakeEngine(DAMAGED).engine);
+    const parsed: unknown = JSON.parse(r.stdout[0] ?? '{}');
+    expect(parsed).toMatchObject({
+      body: {
+        files: [
+          { path: 'src/a.py', syntaxError: '3:4 error' },
+          { path: 'src/b.py' },
+          { path: 'src/c.ts', syntaxError: '1:7 missing-token' },
+        ],
+      },
+    });
+    expect(parsed).not.toHaveProperty('body.files.1.syntaxError');
+  });
+
   it('the timing line names the consumer set when there is one', async () => {
     const report = { ...REPORT, dryRun: false, consumers: ['memory', 'falkor'], warnings: [] };
     const r = await cli(['index', '--dry-run', W], fakeEngine(report).engine);

@@ -82,13 +82,16 @@ export interface QueryCypherArgs {
  * 3. The counts of one count read, summed over its rows: each row's status and language are its
  *    `status` and `language` when strings, else null; its `n` must be a non-negative integer and its
  *    `versions` a finite number (else the answer is `read-failed`, "the FILE count read gave a row without a count", as soon as that
- *    read answers, with no further read). code_files_not_ready
- *    sums n over rows with fileNotReady(status, language) (graph-index.ts: error, stale and indexing
- *    files, and unparsed ones); stale_files over status 'stale'; error_files over status 'error'.
+ *    read answers, with no further read). L5f (decision 328b): TRUST_COUNT_QUERY also returns
+ *    `f.syntax_error IS NOT NULL AS damaged`, and a row's `damaged` is true only when the value is
+ *    exactly true. code_files_not_ready
+ *    sums n over rows with fileNotReady(status, language, damaged) (graph-index.ts: error, stale and
+ *    indexing files, unparsed ones, and damaged ones); stale_files over status 'stale'; error_files
+ *    over status 'error'.
  * 4. A counter reading is valid when its first row's write_seq is a non-negative integer and its
  *    created_at a string; else (no row: a graph no bootstrap made; or another value) it is not.
  *    The query changed under us when the generation moved, or the two count reads' rows differ,
- *    compared as multisets of (status, language, n, versions) after step 3's normalising (their
+ *    compared as multisets of (status, language, damaged, n, versions) after step 3's normalising (their
  *    order never counts), or both counter readings are valid and differ in write_seq or in
  *    created_at (C-STORE INV-28: every applied write statement advances write_seq, the resolver's
  *    edges between files included; an outside GRAPH.DELETE and a fresh bootstrap restart it with a

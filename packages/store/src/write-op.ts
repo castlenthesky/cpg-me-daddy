@@ -26,7 +26,8 @@ function copyProperties(
  *   `formatRange` when `nameRange` is present; these fields win over a property of the same name),
  *   then one SYMBOL row per SymbolElement (key = fqn; its properties plus `fqn` and `language`),
  *   then one FILE row carrying the FILE's code-owned half only (`interface_hash` from
- *   `interfaceHash`, `loc` from `stats.lineCount`). `tier` and `origin` are not written: the schema
+ *   `interfaceHash`, `loc` from `stats.lineCount`, then `syntax_error` from `syntaxError` only when
+ *   the file has one: L5f, decisions 327 and 328b). `tier` and `origin` are not written: the schema
  *   has no property for them.
  * - edges: the file's own edges, then `edges` (the resolve pass's), each endpoint's label and key
  *   copied from its EndpointRef.

@@ -455,7 +455,10 @@ function planEdges(
   return planned;
 }
 
-/** Whether the stored FILE's status and error_reason are what the write would leave (INV-26). */
+/**
+ * Whether the stored FILE's status, error_reason and syntax_error are what the write would leave
+ * (INV-26; syntax_error by L5f, decision 328b).
+ */
 function storedOutcomeMatches(
   graph: IndexedGraph,
   file: WorkspacePath,
@@ -519,7 +522,8 @@ function storedOutcomeMatches(
  *   becomes `seq`. Checked after stale-seq. It also needs the stored FILE to be as the write would
  *   leave it (C-STORE INV-26): status `'error'` exactly when the op is an error replace-file, and an
  *   error_reason equal to the op's FILE row's (absent on both sides counts as equal; a non-error
- *   op's is absent). A stored status of `'stale'` is never what a write leaves (C-STORE INV-26 as
+ *   op's is absent), and a syntax_error equal to the op's FILE row's (L5f, decision 328b: absent and
+ *   null both count as absent; an error op's is absent). A stored status of `'stale'` is never what a write leaves (C-STORE INV-26 as
  *   amended by controller decision 264), so a replace-file over a stale FILE is always written. An
  *   op whose revision is unchanged but whose resolve
  *   output differs is written like any other (controller decision 138, amending C-STORE F-1). The
@@ -552,14 +556,16 @@ function storedOutcomeMatches(
  * - The statement: delete the file-owned subgraph, create and merge the rows, then set the FILE's
  *   `status` to `'ready'` and its `version` to the prior version + 1 (1 when it had none), and
  *   remove its `error_reason` and its `stale_reason` whatever the FILE row names (INV-11's two
- *   exceptions; `stale_reason` by decision 264).
+ *   exceptions; `stale_reason` by decision 264). Its `syntax_error` is left equal to the FILE row's
+ *   and removed when the row names none (L5f, decision 328b: a fixed file is no longer damaged).
  * - An ERROR replace-file (C-STORE INV-26, decisions 258, 259) is one whose FILE row names status
  *   `'error'`. Its rows must be that FILE row alone, naming only status and error_reason (a string
  *   or absent), and its edges none, else WRITE_SHAPE_VIOLATION, thrown where the other row checks
  *   throw. Applied, the statement deletes the file-owned subgraph and sweeps as above, then sets the
  *   FILE's `status` to `'error'`, its `error_reason` to the row's (removed when the row names none)
  *   and its `version` as above, and removes the FILE's other code-owned properties (interface_hash,
- *   indexed_at, loc, and stale_reason: an error FILE is never stale, decision 264). Receipt and
+ *   indexed_at, loc, syntax_error (L5f), and stale_reason: an error FILE is never stale, decision
+ *   264). Receipt and
  *   record as for any replace-file.
  * - Edges. An unknown type is WRITE_SHAPE_VIOLATION; an overlay type is OWNERSHIP_VIOLATION
  *   (INV-10). Each endpoint must be a node of that label and key after the rows are

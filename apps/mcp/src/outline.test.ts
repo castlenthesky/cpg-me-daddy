@@ -914,3 +914,29 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
     expect('not_ready' in env).toBe(false);
   });
 });
+
+// L5f (decisions 328b, 328c; R9): a FILE holding a syntax_error is not ready whatever its status, so
+// file_outline marks every row stale and the answer partial, as it does for any FILE not ready.
+describe('file_outline: a damaged FILE (L5f)', () => {
+  beforeAll(async () => {
+    await writeFile(join(root, HELD_PATH), HELD);
+  });
+
+  it('a ready FILE with a syntax_error: every row in stale_nodes, partial', async () => {
+    const env = await fileOutline(
+      fixed(heldGraph({ status: 'ready', syntax_error: '2:4 error' })),
+      {
+        path: HELD_PATH,
+      },
+    );
+    expect(env.error).toBeUndefined();
+    expect(idsOf(env)).toStrictEqual(['h:mod', 'h:f']);
+    expect(env.stale_nodes).toStrictEqual(['h:mod', 'h:f']);
+    expect(env.partial).toBe(true);
+  });
+
+  it('a guard: the same FILE without one is whole', async () => {
+    const env = await fileOutline(fixed(heldGraph({ status: 'ready' })), { path: HELD_PATH });
+    expect([env.stale_nodes, env.partial]).toStrictEqual([[], false]);
+  });
+});

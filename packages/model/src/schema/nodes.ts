@@ -133,6 +133,13 @@ export const NODE_LABELS = [
         },
         { name: 'indexed_at', type: 'string', cardinality: 'zeroOrOne', golden: 'redact', doc: '' },
         { name: 'loc', type: 'int', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
+        {
+          name: 'syntax_error',
+          type: 'string',
+          cardinality: 'zeroOrOne',
+          golden: 'include',
+          doc: "L5f (decisions 327, 328b): the first damage in the file's parse tree, `<line>:<column> <kind>`; kind `error` (an ERROR node), `missing` (a zero-width named node) or `missing-token` (an anonymous MISSING token, at the smallest named node holding it). Absent when the tree has none. status is unchanged: the graph holds the code it read. MCP counts such a FILE not ready (C-MCP).",
+        },
       ]),
     ],
     firstWrittenIn: 'M0.2',

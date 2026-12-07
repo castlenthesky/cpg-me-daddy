@@ -2581,8 +2581,12 @@ function statementOf(node: SyntaxNode, type: StatementType, raises: boolean): St
 
 /**
  * REAL (CPG layers phase 2): a METHOD body's statements (cfg/types.ts StatementHook). `undefined` when
- * the `block`, or any node under it, is an `ERROR` or a zero-width named node (a MISSING token; an
- * empty `block` where the grammar recovered a missing body). Otherwise its named children in order,
+ * the `block`'s `hasError` is `true`, checked first: tree-sitter's flag, true when the subtree holds an
+ * ERROR or a MISSING node, anonymous ones included (decision 327, L5f). One example is an anonymous
+ * MISSING token with no ERROR and no zero-width named node: `for x in (a, b:` in a def body. With no
+ * `hasError`, or `hasError` false, as before: `undefined` when the `block`, or any node under it, is
+ * an `ERROR` or a zero-width named node (a MISSING token; an empty `block` where the grammar recovered
+ * a missing body). Otherwise its named children in order,
  * without `comment` nodes and without the docstring: the first of them when it is an
  * `expression_statement` whose one named child is, parentheses removed, a str literal by CPython's
  * rule: a `string` whose prefix has no `b`/`B`/`f`/`F`/`t`/`T` letter, or a `concatenated_string` of

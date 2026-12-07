@@ -475,3 +475,70 @@ describe('determinism and identity (I3, I6, I18)', () => {
     expect(grown.nodes[0]?.id).toBe(okFile(extract()).nodes[0]?.id);
   });
 });
+
+function flaggedNode(
+  type: string,
+  start: At,
+  end: At,
+  namedChildren: readonly SyntaxNode[] = [],
+  hasError?: boolean,
+): SyntaxNode {
+  return {
+    ...fake(type, start, end, namedChildren),
+    startIndex: start[0] * 10 + start[1],
+    endIndex: end[0] * 10 + end[1],
+    ...(hasError === undefined ? {} : { hasError }),
+  };
+}
+
+const children = () => [
+  flaggedNode('expression_statement', [0, 0], [0, 5], [], false),
+  flaggedNode('expression_statement', [1, 0], [1, 5], [], false),
+  flaggedNode('ERROR', [2, 4], [2, 7], [], true),
+];
+const damagedRoot = (type: string) => flaggedNode(type, [0, 0], [3, 0], children(), true);
+const cleanRoot = (type: string, hasError?: boolean) =>
+  flaggedNode(type, [0, 0], [3, 0], children().slice(0, 2), hasError);
+const TS = { path: wsPath('main.ts'), grammarId: 'typescript' } as const;
+
+describe('ExtractedFile.syntaxError (L5f, decisions 327 and 328b)', () => {
+  // Expected values from the L5f spec's R2 rule, by hand: the root is not an ERROR and not zero-width;
+  // its first named child with hasError true is the ERROR at 2:4, so `3:4 error`.
+
+  it('is set on the file of an ok outcome, for python and typescript', () => {
+    const py = extract({ root: damagedRoot('module'), lineCount: 3 });
+    const ts = extract({ ...TS, root: damagedRoot('program'), lineCount: 3 });
+    expect([py.kind, ts.kind]).toEqual(['ok', 'ok']);
+    expect([okFile(py).syntaxError, okFile(ts).syntaxError]).toEqual(['3:4 error', '3:4 error']);
+  });
+
+  it('is set on the file of a truncated outcome, for python and typescript', () => {
+    const budget = { maxNodes: 1 };
+    const outcomes = [
+      extract({ root: damagedRoot('module'), lineCount: 3, budget }),
+      extract({ ...TS, root: damagedRoot('program'), lineCount: 3, budget }),
+    ];
+    expect(outcomes.map((o) => o.kind)).toEqual(['truncated', 'truncated']);
+    expect(outcomes.map((o) => (o.kind === 'failed' ? o.kind : o.file.syntaxError))).toEqual([
+      '3:4 error',
+      '3:4 error',
+    ]);
+  });
+
+  it('is absent, not undefined, when the root has no hasError true (ok and truncated)', () => {
+    // A guard against an implementation that sets the key to undefined.
+    const files = [
+      extract({ root: cleanRoot('module', false), lineCount: 3 }),
+      extract({ root: cleanRoot('module'), lineCount: 3, budget: { maxNodes: 1 } }),
+      extract({ ...TS, root: cleanRoot('program', false), lineCount: 3 }),
+      extract({ ...TS, root: cleanRoot('program'), lineCount: 3, budget: { maxNodes: 1 } }),
+    ];
+    expect(files.map((o) => o.kind)).toEqual(['ok', 'truncated', 'ok', 'truncated']);
+    expect(files.map((o) => o.kind !== 'failed' && 'syntaxError' in o.file)).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+});

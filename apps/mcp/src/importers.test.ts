@@ -16,7 +16,7 @@ const ROOT = '/ws-importers-not-on-disk';
 const LIB = 'src/lib.py';
 
 const SEE =
-  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
 
 function status(state: GraphState, error: string | null = null): SourceStatus {
   return {

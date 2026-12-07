@@ -26,7 +26,7 @@ const TS_PATH = 'src/view.ts';
 const VIEW = "import './side';\nimport type { T } from './types';\n";
 
 const SEE =
-  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
 
 let top = '';
 let root = '';

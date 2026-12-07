@@ -208,6 +208,20 @@ describe('toWriteOp', () => {
     expect(op.edges.map((edge) => edge.type)).toEqual(['IMPORTS']);
   });
 
+  it('writes syntax_error on the FILE row after loc, only when the file has one (L5f, R3)', () => {
+    const damaged: ExtractedFile = { ...FILE, syntaxError: '3:4 error' };
+    const row = toWriteOp(damaged, [], 1).nodes.find((r) => r.label === 'FILE');
+    expect(row?.properties).toStrictEqual({
+      interface_hash: 'c3'.repeat(32),
+      loc: 5,
+      syntax_error: '3:4 error',
+    });
+    expect(Object.keys(row?.properties ?? {})).toEqual(['interface_hash', 'loc', 'syntax_error']);
+    // A guard: a clean file's row has no syntax_error key at all.
+    const clean = toWriteOp(FILE, [], 1).nodes.find((r) => r.label === 'FILE');
+    expect(Object.keys(clean?.properties ?? {})).toEqual(['interface_hash', 'loc']);
+  });
+
   it('mutates nothing and shares no object with its inputs', () => {
     const file = deepFreeze(structuredClone(FILE));
     const resolved = deepFreeze([structuredClone(RESOLVED)]);

@@ -6,6 +6,7 @@ import type { GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState, SourceStatus } from './graph-source';
+import { graphStatus } from './answers';
 import { FIND_SYMBOL_DEFAULT_LIMIT, findSymbol } from './symbols';
 
 function status(state: GraphState, error: string | null = null): SourceStatus {
@@ -651,7 +652,7 @@ describe('findSymbol: one index per payload (I-17)', () => {
 // ready, a match that FILE would declare is missing, so the answer is partial and says why: the count
 // and a pointer, never a path. An error FILE holds no code (C-STORE INV-26).
 const SEE =
-  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
 const BROKEN = 'src/broken.py';
 
 /** A python FILE with `data` (status and error_reason as given), at revision rev:<path>. */
@@ -731,5 +732,33 @@ describe('findSymbol: code FILEs that are not ready (sprint 90e)', () => {
     const refused = await findSymbol(source, { query: 'other', cursor: String(first.cursor) });
     expect(refused.error?.code).toBe('cursor-invalid');
     expect('not_ready' in refused).toBe(false);
+  });
+});
+
+// L5f C21 (decisions 328b, 328c; R9), the cpg-like case: the graph holds one damaged FILE elsewhere,
+// ready (the code tier wrote the code it read) but holding a syntax_error. find_symbol of a symbol a
+// clean file declares is partial, with not_ready naming one code FILE and the pointer to
+// damaged_files; graph_status's damaged_files names that file and its syntax_error.
+describe('findSymbol: a damaged FILE elsewhere (L5f, C21)', () => {
+  const DAMAGE = '2:13 missing-token';
+  const payload = withBroken(codeFile(BROKEN, { status: 'ready', syntax_error: DAMAGE }));
+
+  it('find_symbol of a clean file symbol is partial, not_ready 1 with the damaged_files pointer', async () => {
+    const env = await findSymbol(fixed(payload), { query: 'helper_two' });
+    expect(idsOf(env)).toStrictEqual(['a:helper2']);
+    expect(env.status).toBe('ready');
+    expect(env.stale_nodes).toStrictEqual([]);
+    expect(env.partial).toBe(true);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+  });
+
+  it("graph_status's damaged_files names that file and its syntax_error", async () => {
+    const env = await graphStatus(fixed(payload));
+    expect(env.result).toMatchObject({ counts: { not_ready_files: 1 } });
+    expect(env.result).toHaveProperty('damaged_files', {
+      total: 1,
+      truncated: false,
+      files: [{ path: BROKEN, syntax_error: DAMAGE }],
+    });
   });
 });
