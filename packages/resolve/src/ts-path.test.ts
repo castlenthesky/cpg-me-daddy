@@ -2630,6 +2630,21 @@ describe('TsPathResolver: REFERENCE rule 7, a static member of an ECMAScript glo
     ]);
   });
 
+  // Sabotage gap (T1 mutants 2 and 8; controller decision 334c): several bindings, and an Intl
+  // constructor's name on another receiver.
+  it('a global two imports bind is no-definition; a base `Foo.Collator` is receiver-unknown', async () => {
+    const files: Files = {
+      [MAIN]: { imports: [imp('./a', 'Map'), whole('./a', 'Map')] },
+      [A_TS]: { defs: 'Map', exports: 'Map' },
+    };
+    expect(await refAnswers(files, ['Map'])).toEqual([NO_DEF]);
+    const kind = 'base';
+    expect(await refAnswers({ [MAIN]: {} }, ['Foo.Collator', 'Math.Collator'], { kind })).toEqual([
+      RECV,
+      RECV,
+    ]);
+  });
+
   // Round two (reviews A13, B7): a two-part base names a class, so only an Intl constructor answers.
   it('a two-part base that is a static function or an unlisted member is receiver-unknown', async () => {
     const bases = ['Promise.resolve', 'Object.keys', 'JSON.parse', 'Intl.getCanonicalLocales'];
