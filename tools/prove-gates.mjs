@@ -1071,8 +1071,13 @@ if (skipped.length)
       '\n',
   );
 
+// Each result line carries the case's wall time and prints when the case ends (BMO-166).
+const line = (r) =>
+  `${r.status.padEnd(5)} ${r.seconds.toFixed(1).padStart(6)}s ${r.name}${r.detail ? `  (${r.detail})` : ''}`;
 const results = [];
+const began = performance.now();
 for (const c of selected) {
+  const start = performance.now();
   let status;
   let detail = '';
   try {
@@ -1101,11 +1106,11 @@ for (const c of selected) {
       detail += ` cleanup failed: ${String(e)}`;
     }
   }
-  results.push({ name: c.name, status, detail });
+  const result = { name: c.name, status, detail, seconds: (performance.now() - start) / 1000 };
+  results.push(result);
+  console.log(line(result));
 }
-
-for (const r of results)
-  console.log(`${r.status.padEnd(5)} ${r.name}${r.detail ? `  (${r.detail})` : ''}`);
+console.log(`\n${selected.length} case(s) in ${((performance.now() - began) / 1000).toFixed(1)}s`);
 
 const unchecked = selected.filter((c) => c.expectOutput === undefined);
 // stdout, like every result line: a CI log interleaves stdout and stderr, which once put this list's
