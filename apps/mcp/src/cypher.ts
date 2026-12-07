@@ -34,7 +34,7 @@ const FILE_LABEL: NodeLabel = 'FILE';
  * on both stores), so a file rewritten in place moves its row. The label is a NodeLabel, so the
  * compiler checks it against CPG_SCHEMA.
  */
-const TRUST_COUNT_QUERY = `MATCH (f:${FILE_LABEL}) RETURN f.status AS status, f.language AS language, count(f) AS n, sum(coalesce(f.version, 0)) AS versions`;
+const TRUST_COUNT_QUERY = `MATCH (f:${FILE_LABEL}) RETURN f.status AS status, f.language AS language, f.syntax_error IS NOT NULL AS damaged, count(f) AS n, sum(coalesce(f.version, 0)) AS versions`;
 
 const META_LABEL: NodeLabel = 'META_DATA';
 /**
@@ -304,6 +304,7 @@ function messageOf(error: unknown): string {
 interface CountRow {
   readonly status: string | null;
   readonly language: string | null;
+  readonly damaged: boolean;
   readonly n: number;
   readonly versions: number;
 }
@@ -329,8 +330,9 @@ async function countRead(source: GraphSource): Promise<CountRead | 'bad' | null>
     if (typeof versions !== 'number' || !Number.isFinite(versions)) return 'bad';
     const status = typeof row['status'] === 'string' ? row['status'] : null;
     const language = typeof row['language'] === 'string' ? row['language'] : null;
-    rows.push({ status, language, n, versions });
-    if (fileNotReady(status, language)) notReady += n;
+    const damaged = row['damaged'] === true;
+    rows.push({ status, language, damaged, n, versions });
+    if (fileNotReady(status, language, damaged)) notReady += n;
     if (status === 'stale') stale += n;
     if (status === 'error') error += n;
   }
@@ -340,7 +342,7 @@ async function countRead(source: GraphSource): Promise<CountRead | 'bad' | null>
 // REAL: the rows as a sorted multiset key.
 function rowsKey(rows: readonly CountRow[]): string {
   return JSON.stringify(
-    rows.map((r) => JSON.stringify([r.status, r.language, r.n, r.versions])).toSorted(),
+    rows.map((r) => JSON.stringify([r.status, r.language, r.damaged, r.n, r.versions])).toSorted(),
   );
 }
 

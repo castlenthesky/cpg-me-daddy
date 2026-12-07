@@ -57,7 +57,7 @@ export const CPG_SCHEMA = {
    * Version 13 (L5f, decision 328b): FILE.syntax_error, so a graph written at 12 is rebuilt rather
    * than leaving damaged files unmarked.
    */
-  version: 12,
+  version: 13,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

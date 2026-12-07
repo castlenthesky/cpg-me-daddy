@@ -186,6 +186,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     symbols: file.symbols,
     refSites: file.refSites,
     ...(file.exports !== undefined ? { exports: file.exports } : {}),
+    ...(file.syntaxError !== undefined ? { syntaxError: file.syntaxError } : {}),
     lookup,
     calls,
     nodeCount: file.nodes.length,
@@ -266,6 +267,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     symbols: held.symbols,
     refSites: held.refSites,
     ...(held.exports !== undefined ? { exports: held.exports } : {}),
+    ...(held.syntaxError !== undefined ? { syntaxError: held.syntaxError } : {}),
   };
 }
 
@@ -408,6 +410,7 @@ export function rebuildReplaceFile(
       edges: keptCallEdges,
       symbols: [...held.symbols, ...resolution.carried],
       refSites: held.refSites,
+      ...(held.syntaxError !== undefined ? { syntaxError: held.syntaxError } : {}),
     },
     resolution.resolved,
     seq,

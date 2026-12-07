@@ -93,7 +93,8 @@ export async function fileOutline(source: GraphSource, args: FileOutlineArgs): P
     index.parents,
   );
   const entry = index.files.get(file);
-  const notReady = entry !== undefined && fileNotReady(entry.status, entry.language);
+  const notReady =
+    entry !== undefined && fileNotReady(entry.status, entry.language, entry.syntax_error !== null);
   const freshness = freshnessOf(await readDisk(status.root, file), entry);
   const page = pageOf(rows, {
     tool: 'file_outline',
@@ -116,6 +117,7 @@ export async function fileOutline(source: GraphSource, args: FileOutlineArgs): P
           : {
               language: entry.language,
               status: entry.status,
+              syntax_error: entry.syntax_error,
               version: entry.version,
               loc: entry.loc,
               error_reason: entry.error_reason,

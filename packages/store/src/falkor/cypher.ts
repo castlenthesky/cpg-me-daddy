@@ -306,6 +306,7 @@ const REPLACE_OUTCOME =
   "AND (coalesce(f.status, '') = 'error') = ($status = 'error') " +
   "AND coalesce(f.status, '') <> 'stale' " +
   'AND (f.error_reason = $error_reason OR (f.error_reason IS NULL AND $error_reason IS NULL)) ' +
+  'AND (f.syntax_error = $syntax_error OR (f.syntax_error IS NULL AND $syntax_error IS NULL)) ' +
   `AS _cand ${RESOLVE_OUTPUT_SAME} ` +
   "WITH f, _cur, CASE WHEN f IS NULL THEN 'no-file' WHEN _cur >= $seq THEN 'stale-seq' " +
   "WHEN _same THEN 'revision-unchanged' ELSE 'applied' END AS outcome " +
@@ -409,6 +410,15 @@ function errorReasonOf(row: NodeRow | undefined): string | null {
   return typeof reason === 'string' ? reason : null;
 }
 
+/** The ready row's syntax_error when it is a string, else null (null for an error op). */
+function rowSyntaxErrorOf(op: ReplaceFileOp, errorRow: NodeRow | undefined): string | null {
+  if (errorRow !== undefined) return null;
+  const row = op.nodes.find((r) => r.label === 'FILE' && r.key === op.file);
+  const value =
+    row !== undefined && isPlainRecord(row.properties) ? row.properties['syntax_error'] : undefined;
+  return typeof value === 'string' ? value : null;
+}
+
 /** Parameter bag bound by the outcome head for a replace-file or delete-file op. */
 function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown> {
   return op.kind === 'replace-file'
@@ -420,6 +430,7 @@ function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown
         carriers: carrierParams(op.nodes),
         status: errorRowOf(op) === undefined ? 'ready' : 'error',
         error_reason: errorReasonOf(errorRowOf(op)),
+        syntax_error: rowSyntaxErrorOf(op, errorRowOf(op)),
       }
     : { file: op.file, seq: op.seq };
 }
@@ -942,7 +953,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     parts.push(
       'SET f += $fileProps, f.status = $status, f.error_reason = $error_reason, f.stale_reason = null, ' +
         (errorRow === undefined
-          ? ''
+          ? 'f.syntax_error = $syntax_error, '
           : [...FILE_CODE_OWNED_PROPS]
               .filter(
                 (p) =>

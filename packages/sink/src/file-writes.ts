@@ -464,6 +464,7 @@ function storedOutcomeMatches(
   file: WorkspacePath,
   isErrorOp: boolean,
   opReason: string | undefined,
+  opSyntaxError: string | undefined,
 ): boolean {
   const stored = graph
     .copies(makeNodeId({ form: 'file', path: file }))
@@ -471,8 +472,15 @@ function storedOutcomeMatches(
   if (stored?.data?.['status'] === 'stale') return false;
   if ((stored?.data?.['status'] === 'error') !== isErrorOp) return false;
   const storedReason = stored?.data?.['error_reason'];
+  if (
+    (storedReason === undefined || storedReason === null ? undefined : storedReason) !== opReason
+  ) {
+    return false;
+  }
+  const storedSyntax = stored?.data?.['syntax_error'];
   return (
-    (storedReason === undefined || storedReason === null ? undefined : storedReason) === opReason
+    (storedSyntax === undefined || storedSyntax === null ? undefined : storedSyntax) ===
+    opSyntaxError
   );
 }
 
@@ -623,11 +631,17 @@ export function writeFileOp(
   const isErrorOp = errorRow !== undefined;
   const rawReason = errorRow?.properties['error_reason'];
   const opReason = typeof rawReason === 'string' ? rawReason : undefined;
+  const rawSyntax = isErrorOp
+    ? undefined
+    : op.nodes.find((row) => row.label === 'FILE' && row.key === op.file)?.properties[
+        'syntax_error'
+      ];
+  const opSyntaxError = typeof rawSyntax === 'string' ? rawSyntax : undefined;
 
   if (
     record !== undefined &&
     record.revision_id === op.revision_id &&
-    storedOutcomeMatches(graph, op.file, isErrorOp, opReason) &&
+    storedOutcomeMatches(graph, op.file, isErrorOp, opReason, opSyntaxError) &&
     resolveOutputEqual(graph, op.file, op.edges, op.nodes)
   ) {
     return notAppliedResult(
@@ -706,6 +720,7 @@ export function writeFileOp(
       interface_hash: _interfaceHash,
       indexed_at: _indexedAt,
       loc: _loc,
+      syntax_error: _syntaxError,
       error_reason: _errorReason,
       stale_reason: _staleReason,
       ...rest
@@ -720,10 +735,20 @@ export function writeFileOp(
       },
     });
   } else {
-    const { error_reason: _errorReason, stale_reason: _staleReason, ...rest } = fileNode.data ?? {};
+    const {
+      error_reason: _errorReason,
+      stale_reason: _staleReason,
+      syntax_error: _syntaxError,
+      ...rest
+    } = fileNode.data ?? {};
     staged.set(fileNodeId, {
       ...fileNode,
-      data: { ...rest, status: 'ready', version: priorVersion + 1 },
+      data: {
+        ...rest,
+        status: 'ready',
+        version: priorVersion + 1,
+        ...(opSyntaxError !== undefined ? { syntax_error: opSyntaxError } : {}),
+      },
     });
   }
 

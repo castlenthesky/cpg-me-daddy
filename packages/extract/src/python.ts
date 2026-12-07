@@ -2595,7 +2595,7 @@ function statementOf(node: SyntaxNode, type: StatementType, raises: boolean): St
  * (`leadingDocstring`, L5e, decision 324b).
  */
 function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
-  if (isDamaged(body)) return undefined;
+  if (body.hasError === true || isDamaged(body)) return undefined;
   const statements = body.namedChildren.filter((child) => child.type !== 'comment');
   const first = statements[0];
   if (first?.type !== 'expression_statement') return statements;

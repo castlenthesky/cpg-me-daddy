@@ -113,7 +113,9 @@ export async function importers(source: GraphSource, args: ImportersArgs): Promi
   for (const r of records) {
     const fileEntry = index.files.get(r.file);
     const stale =
-      r.stale || (fileEntry !== undefined && fileNotReady(fileEntry.status, fileEntry.language));
+      r.stale ||
+      (fileEntry !== undefined &&
+        fileNotReady(fileEntry.status, fileEntry.language, fileEntry.syntax_error !== null));
     const base = { import: r.id, file: r.file, range: r.range, source_text: r.source_text };
     const entries: { key: string; entry: Entry }[] = [];
     const seen = new Set<string>();
@@ -186,6 +188,7 @@ export async function importers(source: GraphSource, args: ImportersArgs): Promi
           : {
               language: entry.language,
               status: entry.status,
+              syntax_error: entry.syntax_error,
               version: entry.version,
               loc: entry.loc,
               error_reason: entry.error_reason,

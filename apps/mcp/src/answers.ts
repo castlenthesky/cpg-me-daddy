@@ -100,6 +100,18 @@ function listedFiles(
       reason: typeof reason === 'string' ? reason : null,
     });
   }
+  return orderedListing(found);
+}
+
+/** `found` by errorFiles' order and limit, as `{ total, truncated, files }`. */
+// REAL
+function orderedListing(
+  found: readonly { id: string; path: string | null; reason: string | null }[],
+): {
+  total: number;
+  truncated: boolean;
+  files: { path: string | null; reason: string | null }[];
+} {
   const ordered = found.toSorted((a, b) => {
     if (a.path !== b.path) {
       if (a.path === null) return 1;
@@ -148,6 +160,38 @@ function staleFiles(payload: GraphPayload): StaleFiles {
   };
 }
 
+/** One damaged FILE as graph_status lists it. */
+interface DamagedFile {
+  readonly path: string | null;
+  readonly syntax_error: string;
+}
+
+/** graph_status's damaged_files (L5f, decisions 328b, 328c): the FILE nodes holding a syntax_error. */
+// REAL
+function damagedFiles(payload: GraphPayload): {
+  readonly total: number;
+  readonly truncated: boolean;
+  readonly files: readonly DamagedFile[];
+} {
+  const found: { id: string; path: string | null; reason: string | null }[] = [];
+  for (const node of payload.nodes) {
+    const syntaxError: unknown = node.type === 'FILE' ? node.data?.['syntax_error'] : undefined;
+    if (typeof syntaxError !== 'string') continue;
+    const path: unknown = node.data?.['path'];
+    found.push({
+      id: node.id,
+      path: typeof path === 'string' ? path : null,
+      reason: syntaxError,
+    });
+  }
+  const { total, truncated, files } = orderedListing(found);
+  return {
+    total,
+    truncated,
+    files: files.map(({ path, reason }) => ({ path, syntax_error: reason ?? '' })),
+  };
+}
+
 function countsOf(payload: GraphPayload) {
   const statuses = payload.nodes.flatMap((node) => {
     const status = node.data?.['status'];
@@ -183,6 +227,7 @@ function statusFields(status: SourceStatus, payload: GraphPayload | null) {
     counts: payload === null ? null : countsOf(payload),
     error_files: payload === null ? null : errorFiles(payload),
     stale_files: payload === null ? null : staleFiles(payload),
+    damaged_files: payload === null ? null : damagedFiles(payload),
   };
 }
 

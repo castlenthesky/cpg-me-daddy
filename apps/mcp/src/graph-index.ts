@@ -67,6 +67,8 @@ export interface FileEntry {
   readonly loc: number | null;
   /** data.revision_id when a string, else null. */
   readonly revision_id: string | null;
+  /** data.syntax_error when a string, else null (L5f). */
+  readonly syntax_error: string | null;
 }
 
 export interface GraphIndex {
@@ -111,7 +113,12 @@ export interface GraphIndex {
  * raw node `typeof data.syntax_error === 'string'` (notReadyFiles, query_cypher's count read).
  */
 // REAL
-export function fileNotReady(status: string | null, language: string | null): boolean {
+export function fileNotReady(
+  status: string | null,
+  language: string | null,
+  damaged: boolean,
+): boolean {
+  if (damaged) return true;
   if (status !== null) return status !== 'ready';
   return language !== null;
 }
@@ -162,6 +169,7 @@ function build(payload: GraphPayload): GraphIndex {
       version: num(data['version']),
       loc: num(data['loc']),
       revision_id: str(data['revision_id']),
+      syntax_error: str(data['syntax_error']),
     });
   }
   const declarations: Declaration[] = [];
@@ -206,7 +214,8 @@ function build(payload: GraphPayload): GraphIndex {
   for (const n of nodes) {
     if (n.type !== 'FILE') continue;
     const data = n.data ?? {};
-    if (fileNotReady(str(data['status']), str(data['language']))) notReadyFiles += 1;
+    const damaged = typeof data['syntax_error'] === 'string';
+    if (fileNotReady(str(data['status']), str(data['language']), damaged)) notReadyFiles += 1;
   }
   return { declarations, files, parents, notReadyFiles };
 }

@@ -96,6 +96,7 @@ export async function listFiles(source: GraphSource, args: ListFilesArgs): Promi
       path: f.path,
       language: f.language,
       status: f.status,
+      syntax_error: f.syntax_error,
       error_reason: f.error_reason,
       stale_reason: f.stale_reason,
       version: f.version,
@@ -125,7 +126,7 @@ function matchesStatus(file: FileEntry, filter: ListFilesArgs['status']): boolea
     case 'unparsed':
       return file.status === null && file.language !== null;
     case 'not_ready':
-      return fileNotReady(file.status, file.language);
+      return fileNotReady(file.status, file.language, file.syntax_error !== null);
     default:
       return file.status === filter;
   }

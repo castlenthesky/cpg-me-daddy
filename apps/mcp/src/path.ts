@@ -735,7 +735,9 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
     const entry = indexOf(payload).files.get(file);
     const freshness = freshnessOf(await readDisk(status.root, file), entry);
     suspect =
-      freshness !== 'fresh' || (entry !== undefined && fileNotReady(entry.status, entry.language));
+      freshness !== 'fresh' ||
+      (entry !== undefined &&
+        fileNotReady(entry.status, entry.language, entry.syntax_error !== null));
     const candidates =
       found.kind === 'several'
         ? found.ids.flatMap((id) => {

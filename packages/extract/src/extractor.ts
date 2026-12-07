@@ -15,6 +15,7 @@ import type {
 } from './contract';
 import { elementDigest, interfaceHash } from './digest';
 import { ADAPTER_GRAMMARS, adapterFor, namesFor, statementsFor } from './registry';
+import { syntaxErrorOf } from './syntax-error';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 import { walkFile } from './walk';
 
@@ -115,6 +116,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     const exports =
       request.root.type === 'ERROR' ? undefined : adapter.moduleExports?.(request.root);
 
+    const syntaxError = syntaxErrorOf(request.root);
     const file: ExtractedFile = {
       path: rawPath,
       grammarId: request.grammarId,
@@ -132,6 +134,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       elementDigest: elementDigest(built),
       interfaceHash: interfaceHash(built.nodes, walk.reexports, exports),
       ...(exports !== undefined ? { exports } : {}),
+      ...(syntaxError !== undefined ? { syntaxError } : {}),
     };
 
     if (walk.truncation !== undefined) {

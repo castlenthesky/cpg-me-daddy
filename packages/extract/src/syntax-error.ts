@@ -4,7 +4,7 @@
 import type { SyntaxNode } from './contract';
 
 /**
- * SEAT (L5f): the first damage in `root`'s tree, `<line>:<column> <kind>`, or `undefined`.
+ * REAL (L5f): the first damage in `root`'s tree, `<line>:<column> <kind>`, or `undefined`.
  * - `undefined` unless `root.hasError === true`.
  * - Otherwise, with n = root, repeat: when `n.type === 'ERROR'` the kind is `error`; else when
  *   `n.startIndex === n.endIndex` (a zero-width named node) the kind is `missing`; else n becomes the
@@ -14,6 +14,18 @@ import type { SyntaxNode } from './contract';
  * - The value is `${n.startPosition.row + 1}:${n.startPosition.column} ${kind}`: the line 1-based, the
  *   column 0-based in UTF-16 code units (SyntaxPoint's).
  */
-export function syntaxErrorOf(_root: SyntaxNode): string | undefined {
-  throw new Error('SEAT: syntaxErrorOf (L5f)');
+export function syntaxErrorOf(root: SyntaxNode): string | undefined {
+  if (root.hasError !== true) return undefined;
+  let n = root;
+  for (;;) {
+    if (n.type === 'ERROR') return describe(n, 'error');
+    if (n.startIndex === n.endIndex) return describe(n, 'missing');
+    const next = n.namedChildren.find((child) => child.hasError === true);
+    if (next === undefined) return describe(n, 'missing-token');
+    n = next;
+  }
+}
+
+function describe(n: SyntaxNode, kind: 'error' | 'missing' | 'missing-token'): string {
+  return `${n.startPosition.row + 1}:${n.startPosition.column} ${kind}`;
 }
