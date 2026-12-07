@@ -32,6 +32,7 @@ import {
   type Declared,
   isImportFallback,
   walkCalls,
+  type NestedMethod,
 } from './pass-b';
 
 /** The truncation report of an `ExtractOutcome` of kind `truncated`. */
@@ -541,6 +542,8 @@ export function walkFile(
     return { info, id, scope, params: [] };
   }
 
+  const nested: NestedMethod[] = [];
+
   function scanMethodBody(
     children: readonly SyntaxNode[],
     ctx: ContainerContext,
@@ -567,7 +570,10 @@ export function walkFile(
       if (info.declares === 'TYPE_DECL') {
         emitTypeDecl(child, info, ctx, childDepth);
       } else {
-        emitMethod(child, info, ctx);
+        const declared = emitMethod(child, info, ctx);
+        if (adapter.walksNestedBodies === true && info.body !== undefined) {
+          nested.push({ node: child, declared, outerId: ctx.parentId });
+        }
       }
     }
     return undefined;
@@ -693,6 +699,7 @@ export function walkFile(
       exportedNames,
       ...(statements !== undefined ? { statements } : {}),
       ...(names !== undefined ? { names } : {}),
+      ...(nested.length > 0 ? { nested } : {}),
     },
     builder,
   );

@@ -809,6 +809,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   }
 
   const members: Binding[] = [];
+  const methodRegions = new Map<string, Region>();
   const shadowOf = (root: SyntaxNode | undefined): ReadonlySet<string> =>
     new Set(root === undefined ? [] : (adapter.localBindings?.(root) ?? []));
   const inRoot = (
@@ -914,7 +915,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           info.kind === 'constructor')
           ? { typeDecl: containerId, static: info.static === true }
           : undefined;
-      visit(info.body, {
+      const methodRegion: Region = {
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
         lexicalContainer: { label: 'METHOD', id: declared.id },
@@ -924,7 +925,11 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         frames,
         ...(names !== undefined ? { function: { names, held } } : {}),
         ...(thisClass !== undefined ? { thisClass } : {}),
-      });
+      };
+      if (input.nested !== undefined) {
+        methodRegions.set(declared.id, { ...methodRegion, members: [...members] });
+      }
+      visit(info.body, methodRegion);
       let tierWritten = false;
       if (statements !== undefined) {
         const { id, repeat } = declared;
@@ -962,7 +967,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   }
 
   /**
-   * SEAT (BMO-177, sprint N1; controller decisions 339 and 339b): walks each `input.nested` METHOD's body,
+   * REAL (BMO-177, sprint N1; controller decisions 339 and 339b): walks each `input.nested` METHOD's body,
    * in order, as a region of its own, by the rules any METHOD body follows (`visit`), after every other
    * region of the file. The region of entry `{ node, declared, outerId }`, with `outer` the region the
    * METHOD `outerId`'s body was walked in (an earlier entry's included; an entry whose `outer` is
@@ -973,8 +978,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    * - members: the module MEMBERs declared before `outer`'s METHOD (a copy taken when that region was
    *   built; never a later MEMBER);
    * - shadow: `adapter.localBindings` of its body, plus `info.bindsOutsideBody`, plus every name
-   *   `outer.shadow`, `outer.params` and `outer.frames` (bound or imported) hold, minus its own PARAM
-   *   names: so REACHING_DEF reaches from its own PARAMs (unless its body rebinds them) and the module
+   *   `outer.shadow`, `outer.params` and `outer.frames` (bound or imported) hold other than its own
+   *   PARAM names: so REACHING_DEF reaches from its own PARAMs (unless its body rebinds them) and the module
    *   MEMBERs, never from a binding of an enclosing function (decision 339b Q2);
    * - frames: `outer.frames`, then its own `adapter.functionScope(node)` frame when defined, so a name
    *   the enclosing function binds is `boundLocally`;
@@ -984,7 +989,36 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    */
   function walkNestedRegions(): void {
     if (input.nested === undefined) return;
-    // SEAT: no nested region is walked yet.
+    for (const { node, declared, outerId } of input.nested) {
+      const outer = methodRegions.get(outerId);
+      const { info } = declared;
+      if (outer === undefined || info.declares !== 'METHOD' || info.body === undefined) continue;
+      const ownParams = new Set(declared.params.map((param) => param.name));
+      const shadow = new Set([
+        ...shadowOf(info.body),
+        ...(info.bindsOutsideBody ?? []),
+        ...[
+          ...outer.shadow,
+          ...outer.params.map((param) => param.name),
+          ...outer.frames.flatMap((frame) => [...frame.bound, ...frame.imported]),
+        ].filter((name) => !ownParams.has(name)),
+      ]);
+      const scope = adapter.functionScope?.(node);
+      const region: Region = {
+        scope: declared.scope,
+        enclosing: { label: 'METHOD', id: declared.id },
+        lexicalContainer: { label: 'METHOD', id: declared.id },
+        params: declared.params,
+        members: outer.members,
+        shadow,
+        frames: scope !== undefined ? [...outer.frames, toFrame(scope)] : outer.frames,
+        ...(outer.thisClass !== undefined && adapter.rebindsThis?.(node) !== true
+          ? { thisClass: outer.thisClass }
+          : {}),
+      };
+      methodRegions.set(declared.id, region);
+      visit(info.body, region);
+    }
   }
   walkNestedRegions();
 
