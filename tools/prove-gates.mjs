@@ -1006,6 +1006,47 @@ const CASES = [
       rmSync(at('packages/model/src/__gate_probe.json'), { force: true });
     },
   },
+  {
+    // BMO-166 (controller decision 331c): a split run (ci.yml's and mutation.yml's gates matrix, or
+    // `--jobs N`) is proven only by its shards' ledgers: every case of the run in exactly one. The
+    // plant is the ledgers of a fast run split in two, in which the first case ran in neither shard
+    // and the second in both; the gate is the command CI's gates-coverage job runs.
+    name: 'check:gates --verify-ledgers rejects a case in no shard and a case in two (shard coverage)',
+    expectOutput:
+      /case "lint rejects an unused local variable \(no-unused-vars\)" ran in no shard[\s\S]*case "lint rejects an unused function parameter \(no-unused-vars, args: all\)" ran 2 times \(shards 1\/2, 2\/2\)/,
+    run() {
+      const fast = CASES.filter((c) => !c.slow).map((c) => c.name);
+      const [first, second] = fast;
+      if (
+        !first.startsWith('lint rejects an unused local') ||
+        !second.startsWith('lint rejects an unused function')
+      )
+        throw new Error(
+          `the first two cases are no longer the two no-unused-vars cases: ${first}; ${second}`,
+        );
+      const dir = mkdtempSync(`${tmpdir()}/cpg-ledgers-`);
+      try {
+        const write = (file, shard, names) =>
+          writeFileSync(
+            `${dir}/${file}`,
+            JSON.stringify({
+              shard,
+              selection: 'fast',
+              cases: names.map((name) => ({ name, status: 'ok', seconds: 1 })),
+            }),
+          );
+        write('1.json', '1/2', fast.slice(1));
+        write('2.json', '2/2', [second]);
+        const r = sh(ROOT, 'node', ['tools/prove-gates.mjs', '--verify-ledgers', dir], {
+          env: { ...PLAIN_ENV, PROVE_GATES_SKIP_SLOW: '1' },
+        });
+        const problem = verdict(r, this);
+        if (problem) throw new Error(problem);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
   configCase({
     name: 'lint: a .oxlintrc.json-only edit (no-console to error) invalidates the turbo cache',
     task: 'lint',
@@ -1059,6 +1100,15 @@ const CASES = [
     expectOutput: /generated region is stale/,
   }),
 ];
+
+// Every argument must be one prove-gates knows: an unknown one exits 2 before any case runs, so a
+// mistyped flag never starts a full run, least of all one nested inside a case (BMO-166).
+const KNOWN = ['--only-slow'];
+const unknown = process.argv.slice(2).filter((arg) => !KNOWN.includes(arg));
+if (unknown.length) {
+  console.error(`prove-gates: unknown argument ${unknown[0]}`);
+  process.exit(2);
+}
 
 const onlySlow = process.argv.includes('--only-slow');
 const skipSlow = process.env.PROVE_GATES_SKIP_SLOW === '1' && !onlySlow;
