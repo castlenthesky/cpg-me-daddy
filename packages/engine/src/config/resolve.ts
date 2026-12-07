@@ -103,7 +103,7 @@ export const SOURCE_ROOTS = z.union([
   ),
 ]);
 
-export const CHECKER_SWITCH = z.enum(['off', 'auto']);
+export const CHECKER_SWITCH = z.enum(['off', 'auto', 'fill']);
 
 const KEY_SCHEMAS = {
   root: NON_EMPTY_STRING,
