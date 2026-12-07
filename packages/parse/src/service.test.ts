@@ -7,11 +7,12 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { afterEach, beforeAll, describe, expect, it, type MockInstance, vi } from 'vitest';
 import { Language, Parser } from 'web-tree-sitter';
-import type { LanguageRegistration, ParseHandle, ParseService } from './contract';
+import type { GrammarRef, LanguageRegistration, ParseHandle, ParseService } from './contract';
 import { loadNativeParser, NATIVE_ADDONS, type NativeAbiRange, type NativeParser } from './native';
 import { BUILTIN_LANGUAGES, createLanguageRegistry } from './registry';
 import { createParseService, HandleReleasedError, type ParseServiceOptions } from './service';
@@ -28,7 +29,15 @@ const shape = (h: ParseHandle): string =>
 const ADDON_DIR = join(__dirname, '../native/dist');
 const ADDON_NAME = NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '';
 const ADDON_FILE = join(ADDON_DIR, ADDON_NAME);
-const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+/**
+ * The wasm a grammar ref names, at its package anchor (`<package dir>/wasm`, as resolveGrammarDir finds
+ * it), gunzipped when it is `.gz`: typescript and tsx are vendored in @cpg/parse (decision 337d).
+ */
+function oracleWasm(ref: GrammarRef): Uint8Array {
+  const dir = join(dirname(require.resolve(`${ref.packageName}/package.json`)), 'wasm');
+  const bytes = readFileSync(join(dir, ref.wasmFile));
+  return ref.wasmFile.endsWith('.gz') ? gunzipSync(bytes) : bytes;
+}
 const CARGO_TOML = readFileSync(join(__dirname, '../native/Cargo.toml'), 'utf8');
 
 /** Cargo.toml's exact pin of `crate` (`<crate> = "=<version>"`). */
@@ -44,7 +53,7 @@ beforeAll(async () => {
   await Parser.init();
   for (const r of BUILTIN_LANGUAGES) {
     // oxlint-disable-next-line no-await-in-loop -- four small files, once
-    const lang = await Language.load(readFileSync(join(WASM_DIR, r.grammar.wasmFile)));
+    const lang = await Language.load(oracleWasm(r.grammar));
     oracleAbi.set(r.id, lang.abiVersion);
   }
 });
@@ -371,30 +380,30 @@ describe('failures are outcomes, never throws', () => {
     },
   );
 
-  // Round two (review 4): tsx, whose crate (tree-sitter-typescript) does not contain its id, with two
+  // Round two (review 4): tsx, whose crate (tree-sitter-typescript-next) does not contain its id, with two
   // facts skewed: the message names the language, the crate and version, and each differing fact.
   it('names the language, its crate and version, and every fact that differs (tsx, two facts)', async () => {
     const tsx = BUILTIN_LANGUAGES.find((r) => r.id === 'tsx');
     if (tsx === undefined) throw new Error('no tsx builtin');
-    const skewed = { ...tsx, compiled: { ...tsx.compiled, fieldCount: 44, parseStateCount: 5987 } };
+    const skewed = { ...tsx, compiled: { ...tsx.compiled, fieldCount: 46, parseStateCount: 9524 } };
     const errors = await make({}, [skewed]).ensureReady(['tsx']);
     expect(errors).toEqual([
       { code: 'grammar-rejected', language: 'tsx', message: expect.any(String) },
     ]);
     const message = errors[0]?.message ?? '';
-    // the oracle: tsx has 43 fields and 5986 parse states
+    // the oracle (BMO-173, the vendored v0.25.4 wasm): tsx has 45 fields and 9523 parse states
     expect(
       lacking(
         message,
         'tsx',
-        'tree-sitter-typescript',
-        '0.23.2',
+        'tree-sitter-typescript-next',
+        '0.25.4',
         'fieldCount',
-        '44',
-        '43',
+        '46',
+        '45',
         'parseStateCount',
-        '5987',
-        '5986',
+        '9524',
+        '9523',
       ),
     ).toEqual([]);
   });
@@ -522,12 +531,12 @@ describe('grammar loading', () => {
     expect(await s.ensureReady(['tsx'])).toEqual([]);
     expect(await s.ensureReady(['python'])).toEqual([]);
     const sha = createHash('sha256').update(readFileSync(ADDON_FILE)).digest('hex');
-    // C-PARSE pinned abi_range "13–15"; the oracle: python 15, tsx 14.
+    // C-PARSE pinned abi_range "13–15"; the oracle: python 15, tsx 15 (BMO-173).
     expect(s.provenance()).toEqual([
       {
         language: 'tsx',
-        packageName: 'tree-sitter-typescript',
-        packageVersion: pinned('tree-sitter-typescript'),
+        packageName: 'tree-sitter-typescript-next',
+        packageVersion: pinned('tree-sitter-typescript-next'),
         wasmFile: basename(ADDON_FILE),
         origin: ADDON_FILE,
         bytesSha256: sha,
@@ -549,7 +558,7 @@ describe('grammar loading', () => {
 });
 
 // Through the ABI gate (abi.ts, decision 99): its range is the addon's, compiled in (decision 180a).
-// The pinned grammars report ABI 15 (python, javascript) and 14 (typescript, tsx).
+// The pinned grammars all report ABI 15 since BMO-173 (typescript and tsx were 14).
 describe('the runtime and the ABI gate (I13, I15)', () => {
   it.each([
     [undefined, undefined],
@@ -594,24 +603,36 @@ describe('the runtime and the ABI gate (I13, I15)', () => {
     expect(await s.ensureReady(['python'])).toEqual([]);
   });
 
+  // BMO-173: every pinned grammar is ABI 15 now (typescript was 14), so each end is shown with both
+  // languages refused, and a range holding 15 loads both.
   it('a grammar outside the range is abi-out-of-range at either end, naming the addon file', async () => {
     const upTo14 = make({ loadParser: withRange({ minCompatible: 13, languageVersion: 14 }) });
     const tooNew = await upTo14.ensureReady(['python', 'typescript']);
     expect(tooNew).toMatchObject([
       { code: 'abi-out-of-range', language: 'python', message: expect.stringContaining('too new') },
+      {
+        code: 'abi-out-of-range',
+        language: 'typescript',
+        message: expect.stringContaining('too new'),
+      },
     ]);
     expect(lacking(tooNew[0]?.message ?? '', ADDON_FILE)).toEqual([]);
-    expect(upTo14.provenance()).toMatchObject([
-      { language: 'typescript', abiSupported: { minCompatible: 13, languageVersion: 14 } },
-    ]);
+    expect(upTo14.provenance()).toEqual([]);
     upTo14.dispose();
-    const from15 = make({ loadParser: withRange({ minCompatible: 15, languageVersion: 15 }) });
-    expect(await from15.ensureReady(['python', 'typescript'])).toMatchObject([
+    const from16 = make({ loadParser: withRange({ minCompatible: 16, languageVersion: 16 }) });
+    expect(await from16.ensureReady(['typescript'])).toMatchObject([
       {
         code: 'abi-out-of-range',
         language: 'typescript',
         message: expect.stringContaining('too old'),
       },
+    ]);
+    from16.dispose();
+    const upTo15 = make({ loadParser: withRange({ minCompatible: 15, languageVersion: 15 }) });
+    expect(await upTo15.ensureReady(['python', 'typescript'])).toEqual([]);
+    expect(upTo15.provenance()).toMatchObject([
+      { language: 'python', abiSupported: { minCompatible: 15, languageVersion: 15 } },
+      { language: 'typescript', abiSupported: { minCompatible: 15, languageVersion: 15 } },
     ]);
   });
 });

@@ -275,8 +275,35 @@ describe('typescriptStatements: no tier (decisions 312 Q2, 326)', () => {
       'a using declaration in a nested block',
       'function f() {\n  if (a) {\n    using r = open();\n  }\n}\n',
     ],
+    // BMO-173 (decision 337 Q4b): tsc reads each loop head as a VariableDeclarationList flagged Using
+    // (`await using`: AwaitUsing), so decision 326's `using` rule holds for it as for a statement.
+    ['a for-of using declaration', 'function f(xs) {\n  for (using h of xs) g(h);\n}\n'],
+    [
+      'a for-of await using declaration',
+      'async function f(xs) {\n  for (await using h of xs) g(h);\n}\n',
+    ],
+    [
+      'a for await of a using declaration',
+      'async function f(xs) {\n  for await (using h of xs) g(h);\n}\n',
+    ],
   ])('answers no tier for %s', async (_what, source) => {
     expect(await read(source)).toEqual(['NO TIER']);
+  });
+
+  // BMO-173 (decision 337 Q4b): `using` is a contextual keyword. tsc reads `for (using of xs)` as a
+  // for-of over the identifier `using`, and `using(xs)` and `using = g()` as a call and an assignment:
+  // no Using flag anywhere, so the tier is read as for any for-of and expression statement.
+  it('reads `using` as an identifier: a for-of over it, a call of it, an assignment to it', async () => {
+    expect(
+      await read(
+        'function f(xs) {\n  for (using of xs) g(using);\n  using(xs);\n  using = g();\n}\n',
+      ),
+    ).toEqual([
+      'for of for_in_statement raises',
+      `  ${EXPR} raises calls=[g(using)]`,
+      `${EXPR} raises calls=[using(xs)]`,
+      `${EXPR} raises calls=[g()]`,
+    ]);
   });
 
   it('reads valid code that relies on automatic semicolon insertion, and a plain assignment', async () => {

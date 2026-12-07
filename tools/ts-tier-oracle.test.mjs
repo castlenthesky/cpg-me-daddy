@@ -64,7 +64,7 @@ describe('the comparison (hand-built payloads)', () => {
   it('a tier as the spec writes it is zero diff, each dimension counted on both sides', () => {
     const root = workspace({ 'a.ts': F });
     const s = compare(root, payloadOfF());
-    expect(s).toMatchObject({ methods: 1, compared: 1, zeroDiff: 1, diffs: [], gap: [] });
+    expect(s).toMatchObject({ methods: 1, compared: 1, zeroDiff: 1, diffs: [] });
     expect(s.sizes).toEqual({
       nodes: { graph: 4, oracle: 4 },
       CFG: { graph: 5, oracle: 5 },
@@ -161,9 +161,11 @@ describe('the comparison (hand-built payloads)', () => {
     expect(compare(root, p).diffs).toEqual([]);
   });
 
-  it('the CALL of await f<T>(...) is a call-layer gap, listed apart and not a diff', () => {
-    // 2: the await-generic call (the gap); 3: o.write(2); an ordinary call whose HAS_CALL the payload
-    // also lacks: that one is a diff, the gap does not hide it.
+  // BMO-173 closes BMO-175 (decision 337 Q5): tree-sitter-typescript-next makes the await the call's
+  // parent, so Pass B makes its CALL, and decision 326f's carve-out is gone: a missing HAS_CALL to the
+  // CALL of `await f<T>(...)` is a diff like any other, and nothing is listed apart.
+  it('a missing HAS_CALL to the CALL of await f<T>(...) is a diff like any other', () => {
+    // 2: the await-generic call; 3: o.write(2); the payload lacks both HAS_CALLs: both are diffs.
     const G = 'export async function g(o: any) {\n  await o.read<number>(1);\n  o.write(2);\n}\n';
     const root = workspace({ 'a.ts': G });
     const p = {
@@ -185,17 +187,25 @@ describe('the comparison (hand-built payloads)', () => {
       ],
     };
     const s = compare(root, p);
-    expect([s.diffs, s.gap]).toEqual([
-      ['a.ts:1 g: HAS_CALL (0 graph only, 1 oracle only)'],
-      ['a.ts:2 g'],
+    expect([s.diffs, 'gap' in s]).toEqual([
+      ['a.ts:1 g: HAS_CALL (0 graph only, 2 oracle only)'],
+      false,
     ]);
-    expect(s.constructs).toEqual({ 'HAS_CALL oracle only expression': 1 });
-    expect(summaryLines(root, s).slice(-2)).toEqual([
-      'call-layer gap (await f<T>(...), no CALL; not a tier diff): 1: a.ts:2 g',
+    expect(s.constructs).toEqual({ 'HAS_CALL oracle only expression': 2 });
+    const summary = summaryLines(root, s);
+    expect([summary.filter((l) => l.includes('call-layer gap')), summary.at(-1)]).toEqual([
+      [],
       'verdict: 1 diffs',
     ]);
-    // With o.write(2)'s HAS_CALL, the gap alone is left: zero diff.
-    const whole = { ...p, edges: [...p.edges, edge('st1', 'HAS_CALL', 'cw')] };
+    // With o.write(2)'s HAS_CALL only, the await call's is still a diff.
+    const one = { ...p, edges: [...p.edges, edge('st1', 'HAS_CALL', 'cw')] };
+    expect(compare(root, one).diffs).toEqual(['a.ts:1 g: HAS_CALL (0 graph only, 1 oracle only)']);
+    // With the await call's CALL (kind await, ranged over the whole await expression) and both
+    // HAS_CALLs: zero diff.
+    const whole = {
+      nodes: [...p.nodes, node('ca', 'CALL', { range: '2:2-2:25' })],
+      edges: [...one.edges, edge('st', 'HAS_CALL', 'ca')],
+    };
     expect(compare(root, whole).diffs).toEqual([]);
   });
 
@@ -258,7 +268,7 @@ describe('the CLI', () => {
   // Six walked METHODs in flow.ts (a, b, c, d, e, K.m) and one in view.tsx (V: a JSX return, a branch);
   // inner is nested, so not walked; Reader.read has no body.
   it(
-    'an indexed workspace with every construct is at zero diff, the await f<T>() call listed apart',
+    'an indexed workspace with every construct is at zero diff, the await f<T>() call included (BMO-175)',
     { timeout: 120_000 },
     () => {
       const root = workspace({
@@ -340,8 +350,8 @@ describe('the CLI', () => {
       const r = run([root]);
       const out = lines(r.stdout);
       expect(out[1]).toMatch(/; 7 compared, 7 at zero diff; .*; 1 nested, not walked; /);
-      expect(out.slice(-2)).toEqual([
-        'call-layer gap (await f<T>(...), no CALL; not a tier diff): 1: flow.ts:27 c',
+      expect([out.filter((l) => l.includes('call-layer gap')), out.at(-1)]).toEqual([
+        [],
         'verdict: zero diff',
       ]);
       expect(r.status).toBe(0);

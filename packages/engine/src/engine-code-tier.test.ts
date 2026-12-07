@@ -897,7 +897,9 @@ describe('one ParseService per engine, bytes read once (decision 100; C-PARSE I1
 const fileId = (path: string): string => `file:${path}`;
 describe('L5f: a damaged file is reported and marked, every language', () => {
   const DAMAGED_PY = 'def f():\n    for x in (a, b:\n        pass\n';
-  const DAMAGED_TS = "export type * from './x';\n";
+  // BMO-173: `export type * from` was this input until the grammar read it. tsc rejects `export type = 1;`
+  // ("'{' expected"), and both grammars put an ERROR at `type` (1:7).
+  const DAMAGED_TS = 'export type = 1;\n';
 
   it('IndexedFile.syntaxError for a damaged .py and .ts, none for a clean file; the FILE has syntax_error', async () => {
     const root = await tree({ 'bad.py': DAMAGED_PY, 'bad.ts': DAMAGED_TS, 'ok.py': 'x = 1\n' });
@@ -915,6 +917,32 @@ describe('L5f: a damaged file is reported and marked, every language', () => {
       ),
     );
     expect(stored).toEqual(['2:13 missing-token', '1:7 error', undefined]);
+  });
+
+  // BMO-173 (decision 337): the three forms tree-sitter-typescript 0.23.2 misread, each valid for tsc
+  // (no parse diagnostic), as the cpg repo and yggdrasil hold them: no damage, in the report or on the FILE.
+  it('the forms BMO-173 names are not damaged: export type *, an import type with type arguments, & in a JSX string', async () => {
+    const files = {
+      'index.ts': "export type * from './contract';\n",
+      'snapshot.ts': 'type Handle = import("playwright").ElementHandle<Node>;\n',
+      'ratio.tsx':
+        'export const Img = () => (\n  <img\n    src="https://x.test/p?w=800&dpr=2&q=80"\n    alt="A"\n  />\n);\n',
+    };
+    const root = await tree(files);
+    const r = recorded();
+    const report = await indexWith(engineOn(r.sink), root);
+    expect(report.files.map((f) => [f.path, 'syntaxError' in f])).toEqual([
+      ['index.ts', false],
+      ['ratio.tsx', false],
+      ['snapshot.ts', false],
+    ]);
+    const stored = await Promise.all(
+      Object.keys(files).map(async (p) => {
+        const data = await nodeData(r.memory, fileId(p));
+        return data !== undefined && 'syntax_error' in data;
+      }),
+    );
+    expect(stored).toEqual([false, false, false]);
   });
 
   it('a later index after the file is fixed clears it, in the report and on the FILE', async () => {
