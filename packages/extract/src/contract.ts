@@ -216,6 +216,25 @@ export interface RefSite {
    */
   readonly boundLocally?: true;
   /**
+   * TypeScript only (controller decision 334, citing 233; BMO-167): on a `call` site whose
+   * `nameParts` are `this` and one name N (`this.N()`, `this.#N()`, no computed receiver), the fqn of
+   * the METHOD N of the class the call's `this` belongs to, when nothing can override it. Set iff:
+   * - the call's region is the body of a method, getter, setter or constructor that a class
+   *   declaration's body declares, reached from that body through arrow functions only (a function
+   *   expression, a generator function expression or an object-literal method in between gives its
+   *   body a `this` of its own: `LanguageAdapter.rebindsThis`); a class field's initializer and a
+   *   static block set none;
+   * - the class's body declares N, and every declaration it makes under N is a METHOD of kind
+   *   `method` declared `static` exactly when the region's method is (a static method's `this` is the
+   *   constructor), at least one of them has a body (so not abstract), and N is final: a `#` name, or
+   *   every one of them is declared `private`.
+   * Sound for code that type-checks: a `#` name is lexical, and TypeScript rejects a subclass that
+   * redeclares a `private` member ("Types have separate declarations of a private property"). A
+   * JavaScript subclass outside the workspace that redefines N is outside what a TypeScript graph can
+   * promise: a known limit. Public and protected methods are never answered (decision 334: R3).
+   */
+  readonly thisMethod?: string;
+  /**
    * Only on an `import` site whose bound name an `except ImportError` handler binds after its try
    * statement's body bound that name by import (controller decision 166): the binding the normal
    * path never makes. Pass B sets it from `LanguageAdapter.importFallbacks`.
@@ -261,6 +280,45 @@ export interface ExtractedFile {
    * and of a `truncated` outcome. L5f, decisions 327 and 328b.
    */
   readonly syntaxError?: string;
+  /**
+   * The newest Python syntax form the file uses (python-floor.ts, BMO-160 1a R6): present exactly
+   * when the extractor's grammar is `python` and `pythonFloorOf(request.root)` is defined, on the file
+   * of an `ok` and of a `truncated` outcome. Report-only: it never reaches toWriteOp, the FILE row, a
+   * held file or a store.
+   */
+  readonly pythonFloor?: PythonFloor;
+}
+
+/**
+ * A Python syntax form that CPython 3.11's parser rejects (BMO-160 1a R5; decisions 322, 336):
+ * - `type-parameters`, `type-alias`: PEP 695, What's New in Python 3.12;
+ * - `fstring-nested-quote`, `fstring-backslash`, `fstring-comment`, `fstring-newline`,
+ *   `fstring-nested-depth`: PEP 701, What's New in Python 3.12;
+ * - `t-string`: PEP 750, What's New in Python 3.14;
+ * - `except-without-parens`: PEP 758, What's New in Python 3.14;
+ * - `comprehension-unpacking`: PEP 798, What's New in Python 3.15.
+ */
+export type FloorForm =
+  | 'type-parameters'
+  | 'type-alias'
+  | 'fstring-nested-quote'
+  | 'fstring-backslash'
+  | 'fstring-comment'
+  | 'fstring-newline'
+  | 'fstring-nested-depth'
+  | 't-string'
+  | 'except-without-parens'
+  | 'comprehension-unpacking';
+
+/**
+ * A file's Python floor (BMO-160 1a R5): `release` the highest release among its forms; `form` and
+ * `at` those of the first form found in pre-order whose release is `release`. `at` is
+ * `<line>:<column>` of the form's node, the line 1-based and the column 0-based in UTF-16 code units.
+ */
+export interface PythonFloor {
+  readonly release: '3.12' | '3.14' | '3.15';
+  readonly form: FloorForm;
+  readonly at: string;
 }
 
 /**
@@ -447,6 +505,17 @@ export interface MethodInfo {
   readonly signature: string;
   readonly exported: boolean;
   readonly async: boolean;
+  /**
+   * Set only by the TypeScript adapter (controller decision 334), on a class member declared
+   * `static`. Pass B reads it for `RefSite.thisMethod`; it is written as no property.
+   */
+  readonly static?: true;
+  /**
+   * Set only by the TypeScript adapter (controller decision 334), on a class member whose
+   * accessibility modifier is `private`. Pass B reads it for `RefSite.thisMethod`; it is written as
+   * no property.
+   */
+  readonly privateAccess?: true;
   readonly docstringHead?: string;
   readonly params: readonly ParamInfo[];
   /** The region Pass B descends for CALLs. Nested named declarations in it are not descended (decision 92). */
@@ -750,6 +819,24 @@ export interface LanguageAdapter {
    * own ref scope or of the module. A true answer sets the site's `boundLocally`.
    */
   dottedFirstPartBound?(root: SyntaxNode): (node: SyntaxNode, name: string) => boolean;
+  /**
+   * TypeScript only (controller decision 334): whether `node`, an inline function value Pass B walks
+   * as `transparent`, gives its body a `this` of its own: true for a function expression, a
+   * generator function expression and a `method_definition` (an object literal's method), false for
+   * an arrow function. Pass B sets `RefSite.thisMethod` only when the adapter has this member, so a
+   * language without it (Python's) never gets one.
+   */
+  rebindsThis?(node: SyntaxNode): boolean;
+  /**
+   * The adapter for one file (controller decision 338, BMO-170 part 1, an amendment of this type):
+   * `extractFile` asks it once per extract, with the request's root, before Pass A (after the
+   * request checks), and uses its answer in place of this adapter for everything else it asks about
+   * that file: Pass A, Pass B, the per-file hooks and `moduleExports`. The answer has this adapter's
+   * `grammarId`, `language` and `moduleRootType`. Absent: this adapter itself (Python's and
+   * TypeScript's). JavaScript's binds the file's require names, which its `classify` and
+   * `classifyExpression` read (javascript.ts).
+   */
+  forFile?(root: SyntaxNode): LanguageAdapter;
   coverage(): CoverageManifest;
 }
 

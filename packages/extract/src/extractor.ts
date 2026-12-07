@@ -15,6 +15,7 @@ import type {
 } from './contract';
 import { elementDigest, interfaceHash } from './digest';
 import { ADAPTER_GRAMMARS, adapterFor, namesFor, statementsFor } from './registry';
+import { pythonFloorOf } from './python-floor';
 import { syntaxErrorOf } from './syntax-error';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 import { walkFile } from './walk';
@@ -46,7 +47,9 @@ function errorMessage(error: unknown): string {
  *    `maxDepth` that is not a non-negative safe integer;
  * 4. `root-type-mismatch`: `root.type` is neither `adapter.moduleRootType` nor `'ERROR'` (tree-sitter's
  *    ERROR, any grammar; decision 116);
- * 5. `walkFile` into an `ElementBuilder`, with the grammar's statement reader (`statementsFor`) unless
+ * 5. `adapter.forFile?.(root)` (controller decision 338) answers the adapter every later step uses for
+ *    this file, else `adapter` itself;
+ * 6. `walkFile` into an `ElementBuilder`, with the grammar's statement reader (`statementsFor`) unless
  *    `tiers.cfg` is `false` (absent means on, decision 231), then `build()`. Anything thrown, an
  *    `ExtractInvariantError` included, is `internal` with the thrown message.
  * The file: the request's path, grammarId and revision_id; the four built arrays; stats
@@ -100,7 +103,8 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
 
     const builder = new ElementBuilder(rawPath, request.revision_id);
     const statements = request.tiers?.cfg === false ? undefined : statementsFor(request.grammarId);
-    const walk = walkFile(request, adapter, builder, statements, namesFor(request.grammarId));
+    const fileAdapter = adapter.forFile?.(request.root) ?? adapter;
+    const walk = walkFile(request, fileAdapter, builder, statements, namesFor(request.grammarId));
     const built = builder.build();
 
     let structuralNodes = 0;
@@ -114,9 +118,10 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     }
 
     const exports =
-      request.root.type === 'ERROR' ? undefined : adapter.moduleExports?.(request.root);
+      request.root.type === 'ERROR' ? undefined : fileAdapter.moduleExports?.(request.root);
 
     const syntaxError = syntaxErrorOf(request.root);
+    const pythonFloor = request.grammarId === 'python' ? pythonFloorOf(request.root) : undefined;
     const file: ExtractedFile = {
       path: rawPath,
       grammarId: request.grammarId,
@@ -135,6 +140,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       interfaceHash: interfaceHash(built.nodes, walk.reexports, exports),
       ...(exports !== undefined ? { exports } : {}),
       ...(syntaxError !== undefined ? { syntaxError } : {}),
+      ...(pythonFloor !== undefined ? { pythonFloor } : {}),
     };
 
     if (walk.truncation !== undefined) {
@@ -148,9 +154,9 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
 
 /**
  * The Extractor: `contractVersion` is EXTRACT_CONTRACT_VERSION, `grammars` is ADAPTER_GRAMMARS.
- * - `extract` routes by `request.grammarId` through `adapterFor`. No adapter (typescript, tsx,
- *   javascript, anything unknown) is `failed: grammar-unsupported`, never an empty result (I25),
- *   checked before everything `extractFile` checks; otherwise it is `extractFile`. Never throws.
+ * - `extract` routes by `request.grammarId` through `adapterFor`. No adapter (anything unknown) is
+ *   `failed: grammar-unsupported`, never an empty result (I25), checked before everything
+ *   `extractFile` checks; otherwise it is `extractFile`. Never throws.
  * - `coverage(grammarId)` is that adapter's manifest; for a grammar with no adapter it throws an
  *   Error naming the grammar (only python has a CoverageManifest at U6a).
  * - `adapter-missing` is not produced: `grammars` is derived from the registry, so a listed grammar

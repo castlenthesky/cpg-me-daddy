@@ -210,13 +210,14 @@ describe('the python CoverageManifest (I13)', () => {
 
 describe('the adapter registry (decision 96)', () => {
   // Sprint 84 (U6b.1a, controller decision 201): typescript and tsx have an adapter now, listed after
-  // python (typescript.test.ts pins theirs); javascript still has none (C-PARSE Q2).
+  // python (typescript.test.ts pins theirs). J1 (BMO-170 part 1, decision 338): javascript's is the
+  // fourth (javascript.test.ts pins it); a misspelt id has none.
   it('has the python adapter, listed first', () => {
     expect(adapterFor('python')).toBe(pythonAdapter);
-    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx']);
+    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx', 'javascript']);
   });
 
-  it.each(['javascript', 'ruby', '', 'toString', '__proto__', 'hasOwnProperty'])(
+  it.each(['JavaScript', 'ruby', '', 'toString', '__proto__', 'hasOwnProperty'])(
     'has no adapter for %j',
     (grammarId) => {
       expect(adapterFor(grammarId)).toBeUndefined();

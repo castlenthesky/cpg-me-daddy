@@ -31,6 +31,11 @@
 // L6.2b (CPG layers phase 5, decision 326d): TypeScript and TSX have the tier too: recall of every [cfg]
 // line of a .ts or .tsx file (rungs 10-12 by hand; ts-decl, ts-imports and ts-layered from the
 // TypeScript-compiler oracle, tools/ts-tier-oracle.mjs, checked by hand), and misrouted.ts has none.
+// J1 (BMO-170 part 1, controller decision 338 and its S1 answer C1): the JavaScript files too
+// (.js, .mjs, .cjs, .jsx; fixtures/resolver/js-layered, written by hand from ECMA-262, Node's module
+// rules and the J1 checkpoint): every one extracts ok, broken.js with its syntaxError; js-layered is
+// its files' whole code tier (no [cfg] section: the statement tier is J1b's); I14 for the javascript
+// adapter's rows against its own files. The TypeScript checks above stay over .ts and .tsx files.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -41,6 +46,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ExtractedFile, ExtractOutcome, PropertyValue } from './contract';
 import { createExtractor } from './extractor';
 import { pythonAdapter } from './python';
+import { javaScriptAdapter } from './javascript';
 import { tsxAdapter, typeScriptAdapter } from './typescript';
 
 const LADDER = join(__dirname, '../../../fixtures/ladder');
@@ -49,7 +55,7 @@ const RESOLVER = join(__dirname, '../../../fixtures/resolver');
 /** Extract's own fixtures, named like rungs. */
 const OWN = new Set(['pass-a', 'pass-b', 'ts-decl', 'ts-imports']);
 /** The resolver fixtures with a declaration golden (expected.cpg), named like rungs. */
-const LAYERED = new Set(['ts-layered']);
+const LAYERED = new Set(['ts-layered', 'js-layered']);
 /** A rung's directory: a ladder rung, one of extract's own fixtures, or a resolver fixture. */
 const dirOf = (rung: string): string =>
   OWN.has(rung)
@@ -144,11 +150,12 @@ interface Extracted {
   readonly again: ExtractOutcome;
 }
 
-/** A Python file, or a TypeScript or TSX one (C-PARSE I5's extensions). */
-const CODE_FILE = /\.(?:py|ts|tsx|mts|cts)$/;
+/** A Python file, a TypeScript or TSX one, or a JavaScript one (C-PARSE I5's extensions). */
+const CODE_FILE = /\.(?:py|ts|tsx|mts|cts|js|mjs|cjs|jsx)$/;
 const isPython = (path: string): boolean => path.endsWith('.py');
 const isTsx = (path: string): boolean => path.endsWith('.tsx');
 const isTypeScript = (path: string): boolean => /\.(?:ts|mts|cts)$/.test(path);
+const isJavaScript = (path: string): boolean => /\.(?:js|mjs|cjs|jsx)$/.test(path);
 
 function codeFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -301,7 +308,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
   });
 
   it('extracts every TypeScript and TSX file ok, syntax errors and a misrouted JSX file included', () => {
-    const typescript = extracted.filter((e) => !isPython(e.path));
+    const typescript = extracted.filter((e) => isTypeScript(e.path) || isTsx(e.path));
     expect(typescript.map((e) => `${e.rung}/${e.path} ${e.outcome.kind}`).toSorted()).toEqual([
       '10-ts-import/main.ts ok',
       '10-ts-import/util.ts ok',
@@ -320,6 +327,27 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       'ts-layered/src/services/item_service.ts ok',
       'ts-layered/src/services/limits.ts ok',
     ]);
+  });
+
+  it('extracts every JavaScript file ok (J1): .js, .mjs, .cjs and .jsx; broken.js carries its syntaxError', () => {
+    const javascript = extracted.filter((e) => isJavaScript(e.path));
+    expect(
+      javascript.map(
+        (e) =>
+          `${e.rung}/${e.path} ${e.outcome.kind === 'ok' ? (e.outcome.file.syntaxError ?? 'ok') : e.outcome.kind}`,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        'js-layered/src/api/routes.mjs ok',
+        'js-layered/src/broken.js 5:0 error',
+        'js-layered/src/database/db.js ok',
+        'js-layered/src/main.mjs ok',
+        'js-layered/src/services/item_service.cjs ok',
+        'js-layered/src/services/polyfill.cjs ok',
+        'js-layered/src/view.jsx ok',
+      ]),
+    );
+    expect(javascript.length).toBe(7);
   });
 
   // Decision 328c (L5f): misrouted.ts stays damaged. The typescript grammar reads `<div>` as a type
@@ -581,6 +609,18 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ['14-control-flow', ['main.py']],
     ['ts-decl', ['broken.ts', 'types.ts', 'widget.tsx']],
     ['ts-imports', ['forms.ts', 'view.tsx']],
+    [
+      'js-layered',
+      [
+        'src/api/routes.mjs',
+        'src/broken.js',
+        'src/database/db.js',
+        'src/main.mjs',
+        'src/services/item_service.cjs',
+        'src/services/polyfill.cjs',
+        'src/view.jsx',
+      ],
+    ],
   ])("is %s's whole code tier, SOURCE_FILE aside, each SYMBOL once", (rung, paths) => {
     const fixture = files().filter((f) => f.rung === rung);
     expect(fixture.map((f) => f.path).toSorted()).toEqual(paths);
@@ -612,6 +652,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ['python', pythonAdapter, isPython],
     ['typescript', typeScriptAdapter, isTypeScript],
     ['tsx', tsxAdapter, isTsx],
+    ['javascript', javaScriptAdapter, isJavaScript],
   ] as const)(
     '%s: marks emits exactly the labels and edge types its files show (I14 both ways)',
     (_grammar, adapter, mine) => {

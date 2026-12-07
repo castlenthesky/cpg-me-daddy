@@ -11,6 +11,7 @@ import { EDGE_TYPES, NODE_LABELS, isWorkspacePath, type WorkspacePath } from '@c
 import { describe, expect, it } from 'vitest';
 import type { CoverageManifest, Disposition } from './contract';
 import { createExtractor } from './extractor';
+import { javaScriptAdapter } from './javascript';
 import { pythonAdapter } from './python';
 import { ADAPTER_GRAMMARS, adapterFor } from './registry';
 import { makeTypeScriptAdapter, tsxAdapter, typeScriptAdapter } from './typescript';
@@ -36,12 +37,13 @@ describe('the typescript and tsx adapters (decision 201)', () => {
     expect(a.moduleRootType).toBe('program');
   });
 
-  it('are the registry entries for typescript and tsx, after python; javascript has none', () => {
-    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx']);
+  // J1 (BMO-170 part 1, decision 338): javascript has its own adapter, the fourth entry, not theirs.
+  it('are the registry entries for typescript and tsx, after python; javascript has its own', () => {
+    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx', 'javascript']);
     expect(adapterFor('typescript')).toBe(typeScriptAdapter);
     expect(adapterFor('tsx')).toBe(tsxAdapter);
-    expect(adapterFor('javascript')).toBeUndefined();
-    expect(createExtractor().grammars).toEqual(['python', 'typescript', 'tsx']);
+    expect(adapterFor('javascript')).toBe(javaScriptAdapter);
+    expect(createExtractor().grammars).toEqual(['python', 'typescript', 'tsx', 'javascript']);
   });
 
   it('makes an adapter for either grammar id that agrees with the registered one', () => {

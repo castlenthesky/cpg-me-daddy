@@ -496,7 +496,8 @@ export function walkFile(
         properties: {},
       });
     }
-    return { info, id, scope, params, ...(repeat > 0 ? { repeat } : {}) };
+    const fqn = makeSymbolFqn({ form: 'local', path, descriptors });
+    return { info, id, scope, params, fqn, ...(repeat > 0 ? { repeat } : {}) };
   }
 
   function emitMember(node: SyntaxNode, info: MemberInfo, ctx: ContainerContext): Declared {

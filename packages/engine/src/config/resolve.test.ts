@@ -99,6 +99,8 @@ describe('resolveConfig: built-in defaults', () => {
         // Sprint 91a (controller decision 301): the checker is off unless a layer turns it on.
         python: { sourceRoots: builtIn('auto'), basedpyright: builtIn('off') },
       },
+      // BMO-160 1a R1: the Python range override is auto (each pyproject.toml governs).
+      python: { requiresPython: builtIn('auto') },
       watch: {
         trailingMs: builtIn(100),
         ceilingMs: builtIn(500),
@@ -220,6 +222,8 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'resolve.perSiteMs': 13,
       'resolve.python.sourceRoots': ['a/src', 'b'],
       'resolve.python.basedpyright': 'auto',
+      // BMO-160 1a R1: 'auto' from a layer (a specifier's check is the python.requiresPython block's).
+      'python.requiresPython': 'auto',
       'watch.trailingMs': 14,
       'watch.ceilingMs': 15,
       'watch.bulkThresholdFiles': 16,
@@ -259,6 +263,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         perSiteMs: f(13),
         python: { sourceRoots: f(['a/src', 'b']), basedpyright: f('auto') },
       },
+      python: { requiresPython: f('auto') },
       watch: {
         trailingMs: f(14),
         ceilingMs: f(15),
@@ -614,6 +619,7 @@ describe('toCpgConfigInput', () => {
         perSiteMs: 250,
         python: { sourceRoots: 'auto', basedpyright: 'off' },
       },
+      python: { requiresPython: 'auto' },
       watch: {
         trailingMs: 5,
         ceilingMs: 500,
@@ -671,5 +677,93 @@ describe('toCpgConfigInput', () => {
         'always-raises': { enabled: true, severity: 'error' },
       },
     });
+  });
+});
+
+// BMO-160 1a R1 (decisions 322, 322b): python.requiresPython is 'auto' by default; any other value is
+// a requires-python specifier that releasesOf (python-versions.ts) must read as a range holding at
+// least one of 3.11 to 3.15, else a ConfigError naming the key and the reason, as other keys fail.
+// Expected ranges come from PEP 440 (final releases) and releasesOf's doc comment, never the code.
+describe('python.requiresPython (BMO-160 1a R1)', () => {
+  it('is auto by default, from the built-in layer', () => {
+    expect(resolveConfig([CWD]).python).toEqual({ requiresPython: builtIn('auto') });
+    expect(toCpgConfigInput(resolveConfig([CWD])).python).toEqual({ requiresPython: 'auto' });
+  });
+
+  it.each([
+    // 3.12 to 3.15
+    '>=3.12',
+    // ~=3.11 is >=3.11, ==3.*: every release
+    '~=3.11',
+    // reaches below 3.11: still a range with releases (the clamp is a note, decision 308b)
+    '>=3.8',
+    // 3.13 alone
+    '==3.13.*',
+    // 3.11 to 3.13, blanks around the clauses
+    ' >=3.11 , <3.14 ',
+    // 3.11 alone (3.11.0 < 3.12)
+    '<3.12',
+  ])('%j is accepted with its layer, and carried to CpgConfigInput as written', (spec) => {
+    const r = resolveConfig([CWD, at('env', 'SRC', { 'python.requiresPython': spec })]);
+    expect(r.python.requiresPython).toEqual({ value: spec, layer: 'env', source: 'SRC' });
+    expect(toCpgConfigInput(r).python).toEqual({ requiresPython: spec });
+  });
+
+  it.each([
+    // releasesOf reads these unread: its reason is the message
+    ['===3.12', 'specifier not read: ===3.12'],
+    ['>=3.12a1', 'specifier not read: >=3.12a1'],
+    ['3.12', 'specifier not read: 3.12'],
+    ['==3.*', 'specifier not read: ==3.*'],
+    // a range with no release 3.11 to 3.15
+    ['<3.11', 'requires <3.11; no release 3.11 to 3.15 satisfies it'],
+    ['>=3.16', 'requires >=3.16; no release 3.11 to 3.15 satisfies it'],
+    ['==3.10.*', 'requires ==3.10.*; no release 3.11 to 3.15 satisfies it'],
+  ])('%j is a ConfigError on the key, with the reason', (spec, reason) => {
+    const e = configError(() =>
+      resolveConfig([CWD, at('file', 'F', { 'python.requiresPython': spec })]),
+    );
+    expect([e.key, e.layer, e.source]).toEqual(['python.requiresPython', 'file', 'F']);
+    expect(e.message).toContain('invalid python.requiresPython');
+    expect(e.message).toContain(reason);
+  });
+
+  it('the empty string is an unread specifier: a ConfigError on the key', () => {
+    const e = configError(() =>
+      resolveConfig([CWD, at('env', 'SRC', { 'python.requiresPython': '' })]),
+    );
+    expect([e.key, e.layer, e.source]).toEqual(['python.requiresPython', 'env', 'SRC']);
+    expect(e.message).toContain('specifier not read');
+  });
+
+  it.each([[3.12], [null], [['>=3.12']], [true]])(
+    '%j is not a string: a ConfigError on the key',
+    (bad) => {
+      const e = configError(() =>
+        resolveConfig([CWD, at('env', 'SRC', { 'python.requiresPython': bad })]),
+      );
+      expect([e.key, e.layer, e.source]).toEqual(['python.requiresPython', 'env', 'SRC']);
+      expect(e.message).toContain('invalid python.requiresPython');
+    },
+  );
+
+  it('a higher layer wins over a lower one, each checked', () => {
+    const r = resolveConfig([
+      CWD,
+      at('file', 'F', { 'python.requiresPython': '>=3.12' }),
+      at('flag', '--x', { 'python.requiresPython': '>=3.13' }),
+    ]);
+    expect(r.python.requiresPython).toEqual({ value: '>=3.13', layer: 'flag', source: '--x' });
+    // Each checked: a lower layer no release satisfies is a ConfigError on that layer, though a
+    // valid higher one would win.
+    const e = configError(() =>
+      resolveConfig([
+        CWD,
+        at('file', 'F', { 'python.requiresPython': '<3.11' }),
+        at('flag', '--x', { 'python.requiresPython': '>=3.13' }),
+      ]),
+    );
+    expect([e.key, e.layer, e.source]).toEqual(['python.requiresPython', 'file', 'F']);
+    expect(e.message).toContain('requires <3.11; no release 3.11 to 3.15 satisfies it');
   });
 });
