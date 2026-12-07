@@ -79,7 +79,7 @@ const REPORT: IndexReport = {
   target: null,
   consumers: [],
   // BMO-160 1a R3: IndexReport.python is always present; no Python target here.
-  python: { targets: [], newerSyntax: [] },
+  python: { targets: [], newerSyntax: [], floorUnknown: [] },
 };
 
 function fakeEngine(report: IndexReport = REPORT) {
@@ -783,7 +783,8 @@ describe('cpg index on a root that is not a directory (decision 165a)', () => {
 // BMO-160 1a R4: after the damaged lines and before the stderr lines, one line per IndexReport.python
 // target (`python <source> <first>-<last> files=<n>`, or `<r>` alone for one release, then ` note=<note>`
 // when the note is not null), then one line per newerSyntax entry (`newer-syntax <path> <floor> <form>
-// <at> (range from <lowest>)`), each in report order. The JSON body carries IndexReport.python as is.
+// <at> (range from <lowest>)`), then (R8) one line per floorUnknown entry (`floor-unknown <path> file
+// damaged at <L:C>`), each in report order. The JSON body carries IndexReport.python as is.
 describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', () => {
   const ALL = ['3.11', '3.12', '3.13', '3.14', '3.15'] as const;
   const PY: IndexReport = {
@@ -822,10 +823,12 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
         { path: wsPath('z.py'), floor: '3.12', form: 'type-alias', at: '1:0', lowest: '3.11' },
         { path: wsPath('pkg/a.py'), floor: '3.14', form: 't-string', at: '3:8', lowest: '3.13' },
       ],
+      // R8: the damaged file above; its floor is unknown.
+      floorUnknown: [{ path: wsPath('src/c.py'), damagedAt: '2:17' }],
     },
   };
 
-  it('text format: the python lines, then the newer-syntax lines, after damaged and before stderr', async () => {
+  it('text format: the python, newer-syntax and floor-unknown lines, after damaged and before stderr', async () => {
     const base = captureIo({ isTty: false });
     const merged: string[] = [];
     const io = {
@@ -855,6 +858,7 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
       'out python default 3.11-3.15 files=3',
       'out newer-syntax z.py 3.12 type-alias 1:0 (range from 3.11)',
       'out newer-syntax pkg/a.py 3.14 t-string 3:8 (range from 3.13)',
+      'out floor-unknown src/c.py file damaged at 2:17',
       'err cpg: warning: w1',
       'err cpg: indexed in 12 ms; consumers: memory',
     ]);
@@ -866,6 +870,7 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
       python: {
         targets: [{ source: 'config', releases: ['3.12', '3.13'], note: null, files: 7 }],
         newerSyntax: [],
+        floorUnknown: [],
       },
     };
     const r = await cli(['index', '--dry-run', W], fakeEngine(report).engine);
@@ -906,6 +911,22 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
     expect(r.stdout.slice(3)).toEqual([
       'python config 3.13-3.15 files=2',
       'newer-syntax c.py 3.14 t-string 1:4 (range from 3.13)',
+    ]);
+  });
+
+  // R8: d.py is a PEP 696 default (3.13), which the pinned grammar marks damaged at 1:6 (L5f, spec
+  // "Not in 1a"). Its floor is unknown, so it has no newer-syntax line though a 3.12 form shows.
+  it('the real engine: a damaged file is a floor-unknown line, never a newer-syntax one', async () => {
+    const root = await workspace();
+    await writeFile(join(root, 'c.py'), 'x = t"a"\n');
+    await writeFile(join(root, 'd.py'), 'def f[T = int](x):\n    return x\n');
+    const r = await cli(['index', '--dry-run', root], createEngine);
+    expect(r.code).toBe(EXIT.OK);
+    expect(r.stdout.slice(3)).toEqual([
+      'damaged d.py 1:6 error',
+      'python default 3.11-3.15 files=3',
+      'newer-syntax c.py 3.14 t-string 1:4 (range from 3.11)',
+      'floor-unknown d.py file damaged at 1:6',
     ]);
   });
 

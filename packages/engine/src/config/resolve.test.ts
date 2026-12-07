@@ -754,5 +754,16 @@ describe('python.requiresPython (BMO-160 1a R1)', () => {
       at('flag', '--x', { 'python.requiresPython': '>=3.13' }),
     ]);
     expect(r.python.requiresPython).toEqual({ value: '>=3.13', layer: 'flag', source: '--x' });
+    // Each checked: a lower layer no release satisfies is a ConfigError on that layer, though a
+    // valid higher one would win.
+    const e = configError(() =>
+      resolveConfig([
+        CWD,
+        at('file', 'F', { 'python.requiresPython': '<3.11' }),
+        at('flag', '--x', { 'python.requiresPython': '>=3.13' }),
+      ]),
+    );
+    expect([e.key, e.layer, e.source]).toEqual(['python.requiresPython', 'file', 'F']);
+    expect(e.message).toContain('requires <3.11; no release 3.11 to 3.15 satisfies it');
   });
 });

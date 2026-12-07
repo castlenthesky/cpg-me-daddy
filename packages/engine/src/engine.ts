@@ -595,8 +595,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           // REAL: nothing was written, so no target was.
           target: null,
           consumers: [],
-          // REAL (BMO-160 1a R3): an interrupted run reports no Python target.
-          python: { targets: [], newerSyntax: [] },
+          // REAL (BMO-160 1a R3, R8): an interrupted run reports no Python target and no file.
+          python: { targets: [], newerSyntax: [], floorUnknown: [] },
         },
         walk: walkResult,
         // REAL
@@ -834,10 +834,10 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         // REAL: the FalkorDB endpoint the session wrote; the memory store dials none.
         target: req.session !== null ? (falkorSessions.get(req.session)?.target ?? null) : null,
         consumers: req.session === null ? [] : writtenIds(),
-        // PASSTHROUGH (BMO-160 1a R2, R3, R7): no pyproject is read and no target is built yet, so
+        // PASSTHROUGH (BMO-160 1a R2, R3, R7, R8): no pyproject is read and no target is built yet, so
         // this is always the empty report; the real one is buildPythonTargets over the walk's
-        // pyproject texts and each extracted Python file's pythonFloor.
-        python: { targets: [], newerSyntax: [] },
+        // pyproject texts, each extracted Python file's pythonFloor and each damaged file's syntaxError.
+        python: { targets: [], newerSyntax: [], floorUnknown: [] },
       },
       walk: walkResult,
       // REAL

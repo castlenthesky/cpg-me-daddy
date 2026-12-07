@@ -92,6 +92,22 @@ describe('readPyproject: the [project] table', () => {
   it('a table may come back after another one closed it', () => {
     expect(read('[tool.a]\nx = 1\n[project]\nrequires-python = ">=3.12"\n')).toEqual(str('>=3.12'));
   });
+  // Round two.
+  it('a key that only starts with requires-python is another key: absent', () => {
+    expect(read('[project]\nrequires-python-x = ">=3.9"\n')).toEqual(project({ kind: 'absent' }));
+  });
+  it('an indented key line is a key line', () => {
+    expect(read('[project]\n  requires-python = ">=3.12"\n')).toEqual(str('>=3.12'));
+  });
+  it('an indented header is a header: it closes [project]', () => {
+    expect(read('[project]\n  [tool.x]\nrequires-python = ">=3.12"\n')).toEqual(
+      project({ kind: 'absent' }),
+    );
+  });
+  it('the key twice is unread only within [project]: one in another table is not counted', () => {
+    const text = '[project]\nrequires-python = ">=3.11"\n[tool.x]\nrequires-python = ">=3.12"\n';
+    expect(read(text)).toEqual(str('>=3.11'));
+  });
 });
 
 describe('readPyproject: a line inside a value is not a header or a key', () => {
@@ -130,6 +146,20 @@ describe('readPyproject: a line inside a value is not a header or a key', () => 
   });
   it('an inline table line spanning nothing keeps depth 0 after it', () => {
     const text = '[project]\nlicense = { text = "MIT" }\nrequires-python = ">=3.12"\n';
+    expect(read(text)).toEqual(str('>=3.12'));
+  });
+  // Round two.
+  it('a backslash in a literal string is not an escape: the quote after it ends the string', () => {
+    // 'a\' is the whole string; read as an escape, the array would stay open past the key line
+    const text = `[project]\nx = ['a\\', 'b']\nrequires-python = ">=3.12"\n`;
+    expect(read(text)).toEqual(str('>=3.12'));
+  });
+  it('a { left open spans lines: a [header]-like line inside it is content', () => {
+    const text = '[project]\nlicense = {\n[tool.x]\n}\nrequires-python = ">=3.12"\n';
+    expect(read(text)).toEqual(str('>=3.12'));
+  });
+  it('a # inside a string starts no comment, so the [ after it opens nothing', () => {
+    const text = '[project]\nx = ["#", "["]\nrequires-python = ">=3.12"\n';
     expect(read(text)).toEqual(str('>=3.12'));
   });
 });
@@ -230,6 +260,18 @@ describe('releasesOf: PEP 440 for final releases', () => {
     ['<3.11', [], true],
     ['==3.10.*', [], true],
     ['>=4', [], false],
+    // Round two (checked with packaging 26.4 on CPython 3.11, red/rel2.py): points that meet nowhere.
+    // ==3.12 is 3.12.0 only; <=3.12 is up to 3.12.0; >3.12 is after it.
+    ['==3.12,>=3.12.1', [], false],
+    ['>=3.12.1,<=3.12', [], false],
+    ['<=3.12,>3.12', [], false],
+    // below from 2.x only
+    ['<3', [], true],
+    [
+      '>=2.7,!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,!=3.4.*,!=3.5.*,!=3.6.*,!=3.7.*,!=3.8.*,!=3.9.*,!=3.10.*',
+      ALL,
+      true,
+    ],
   ])('%s', (spec, releases, below) => {
     expect(releasesOf(spec)).toEqual(range(releases, below));
   });
@@ -376,6 +418,15 @@ describe('buildPythonTargets (decision 322b)', () => {
       source: 'svc/pyproject.toml',
       releases: ALL,
       note: 'svc/pyproject.toml: requires >=3.10; checked from 3.11, decision 308b',
+    });
+  });
+
+  it('the note keeps the specifier as written, its blanks too', () => {
+    const t = buildPythonTargets(texts({ 'svc/pyproject.toml': PROJ(' >=3.10 ') }), undefined);
+    expect(t.targetOf(wp('svc/m.py'))).toEqual({
+      source: 'svc/pyproject.toml',
+      releases: ALL,
+      note: 'svc/pyproject.toml: requires  >=3.10 ; checked from 3.11, decision 308b',
     });
   });
 

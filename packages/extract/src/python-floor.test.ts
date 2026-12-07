@@ -153,17 +153,33 @@ const FSTRING: readonly Row[] = [
   ['nq-inner-prefix', `x = f"{b"a"}"\n`, floor('3.12', 'fstring-nested-quote', '1:6')],
   ['nq-outer-prefix', `x = rf"{"a"}"\n`, floor('3.12', 'fstring-nested-quote', '1:7')],
   ['nq-triple', `x = f"""{"""a"""}"""\n`, floor('3.12', 'fstring-nested-quote', '1:8')],
-  // The innermost "a" reuses the outer f-string's quote through the middle f'...'; the field is the
-  // outer one, the first interpolation in pre-order.
+  // The innermost "a" reuses the outer f-string's quote through the middle f'...'. The nearest
+  // enclosing f-string whose delimiter "a"'s starts with is the outer one: its field, 1:6.
   ['nq-through-nested', `x = f"{f'{"a"}'}"\n`, floor('3.12', 'fstring-nested-quote', '1:6')],
+  // 'a' reuses the middle f'...''s quote, not the outer one's: the middle f-string's field, 1:9.
+  ['nq-nearest', `x = f"{f'{'a'}'}"\n`, floor('3.12', 'fstring-nested-quote', '1:9')],
+  // Starts with, not equals: """ starts with ".
+  ['nq-starts-with', `x = f"{"""a"""}"\n`, floor('3.12', 'fstring-nested-quote', '1:6')],
+  // A capital F prefix is an f-string too.
+  ['nq-capital-f', `x = F"{"a"}"\n`, floor('3.12', 'fstring-nested-quote', '1:6')],
   ['nq-in-call', `x = f"{g("a")}"\n`, floor('3.12', 'fstring-nested-quote', '1:6')],
   ['nq-in-spec-expr', `x = f"{y:{"a"}}"\n`, floor('3.12', 'fstring-nested-quote', '1:6')],
   ['bs-expr', `x = f"{'\\n'.join(y)}"\n`, floor('3.12', 'fstring-backslash', '1:6')],
   // A format_expression inside the specifier counts.
   ['bs-spec-expr', `x = f"{y:{'\\t'}}"\n`, floor('3.12', 'fstring-backslash', '1:6')],
+  // No escape_sequence node holds these backslashes: a raw string's, an unknown escape's (\d), and a
+  // line_continuation's. The field's text holds each.
+  ['bs-raw', `x = f"{r'\\d'}"\n`, floor('3.12', 'fstring-backslash', '1:6')],
+  ['bs-plain', `x = f"{'\\d'}"\n`, floor('3.12', 'fstring-backslash', '1:6')],
+  ['bs-continuation', `x = f"""{a + \\\nb}"""\n`, floor('3.12', 'fstring-backslash', '1:8')],
   ['cm-triple', `x = f"""{y # c\n}"""\n`, floor('3.12', 'fstring-comment', '1:8')],
+  // The comment is inside a parenthesized expression, not a direct child of the field.
+  ['cm-deep', `x = f"""{(y # c\n)}"""\n`, floor('3.12', 'fstring-comment', '1:8')],
   ['nl-binary', `x = f"{y\n+ 1}"\n`, floor('3.12', 'fstring-newline', '1:6')],
   ['nl-tuple', `x = f'{(y,\nz)}'\n`, floor('3.12', 'fstring-newline', '1:6')],
+  // Decided per f-string: the outer f"""...""" may hold a newline, the inner f'...' may not. Its
+  // field, 1:11.
+  ['nl-per-fstring', `x = f"""{f'{y\n}'}"""\n`, floor('3.12', 'fstring-newline', '1:11')],
   ['nd-three', `x = f"{y:{z:{w}}}"\n`, floor('3.12', 'fstring-nested-depth', '1:6')],
 ];
 
@@ -197,6 +213,12 @@ const EXCEPT: readonly Row[] = [
     'ex-second-clause',
     `try:\n    pass\nexcept A:\n    pass\nexcept B, C:\n    pass\n`,
     floor('3.14', 'except-without-parens', '5:0'),
+  ],
+  // The last type is a member (an attribute), not an identifier.
+  [
+    'ex-member',
+    `try:\n    pass\nexcept A, b.B:\n    pass\n`,
+    floor('3.14', 'except-without-parens', '3:0'),
   ],
 ];
 
@@ -255,6 +277,8 @@ describe('pythonFloorOf: near-misses are no form (R5; each parses on CPython 3.1
     ['near-hash-in-string', `x = f"{'#'}"\n`],
     ['near-newline-triple', `x = f"""{a +\nb}"""\n`],
     ['near-depth-two', `x = f"{y:{w}}"\n`],
+    // The depth counts within one f-string: the nested f'...' starts it again (two, then two).
+    ['nd-nested-fstring', `x = f"{x:{f'{y:{z}}'}}"\n`],
     // PEP 750's near-misses
     ['near-fstring', `x = f"x"\n`],
     ['near-rb', `x = rb"x"\n`],
@@ -274,6 +298,14 @@ describe('pythonFloorOf: near-misses are no form (R5; each parses on CPython 3.1
     ['near-dict-splats', `x = {**a, **b}\n`],
     ['near-splat-in-iterable', `x = [y for y in (*a, *b)]\n`],
   ])('%s', async (_name, text) => {
+    expect(await readNearMiss(text)).toEqual({ damaged: false, floor: undefined });
+  });
+
+  // Not a CPython near-miss: every release rejects it (3.11 to 3.13 "multiple exception types must be
+  // parenthesized", 3.14 and 3.15 "... when using 'as'"). By the contract it is no form (`as` is
+  // there), and the pinned grammar parses it clean, as A then `B as e`.
+  it('ex-as-noparen: two types with `as` and no parentheses is no form', async () => {
+    const text = `try:\n    pass\nexcept A, B as e:\n    pass\n`;
     expect(await readNearMiss(text)).toEqual({ damaged: false, floor: undefined });
   });
 
@@ -313,6 +345,12 @@ describe('pythonFloorOf: the floor is the highest release, the first such form i
     ],
     // two fields of one f-string: the first field's form (a newline), not the second's (a backslash)
     ['pre-two-fields', `x = f"{y\n}{'\\n'}"\n`, floor('3.12', 'fstring-newline', '1:6')],
+    // Pre-order, not the order of the `at` strings ('10:5' sorts before '2:0').
+    [
+      'pre-line-ten',
+      `x = 1\ntype A = int\n${'y = 1\n'.repeat(7)}def f[T]():\n    pass\n`,
+      floor('3.12', 'type-alias', '2:0'),
+    ],
   ])('%s', async (_name, text, expected) => {
     expect(await readForm(text, expected)).toEqual(formReading(expected));
   });

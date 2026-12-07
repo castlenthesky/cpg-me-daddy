@@ -44,7 +44,7 @@ async function index(
 
 const ALL = ['3.11', '3.12', '3.13', '3.14', '3.15'];
 const PROJ = (spec: string): string => `[project]\nname = "p"\nrequires-python = "${spec}"\n`;
-const EMPTY = { targets: [], newerSyntax: [] };
+const EMPTY = { targets: [], newerSyntax: [], floorUnknown: [] };
 
 describe('IndexReport.python targets (R2, R3)', () => {
   it('an inner and an outer pyproject govern their own files; a tool-only one is passed over', async () => {
@@ -87,6 +87,7 @@ describe('IndexReport.python targets (R2, R3)', () => {
       newerSyntax: [
         { path: 'inner/c.py', floor: '3.14', form: 't-string', at: '1:4', lowest: '3.13' },
       ],
+      floorUnknown: [],
     });
   });
 
@@ -158,6 +159,7 @@ describe('IndexReport.python targets (R2, R3)', () => {
       newerSyntax: [
         { path: 'pkg/m.py', floor: '3.12', form: 'type-alias', at: '1:0', lowest: '3.11' },
       ],
+      floorUnknown: [],
     });
   });
 
@@ -194,6 +196,7 @@ describe('IndexReport.python targets (R2, R3)', () => {
         },
       ],
       newerSyntax: [],
+      floorUnknown: [],
     });
   });
 
@@ -230,6 +233,7 @@ describe('IndexReport.python with the config override (R1, R3, R7)', () => {
         { path: 'a.py', floor: '3.14', form: 't-string', at: '1:4', lowest: '3.13' },
         { path: 'c.py', floor: '3.15', form: 'comprehension-unpacking', at: '1:4', lowest: '3.13' },
       ],
+      floorUnknown: [],
     });
   });
 
@@ -246,6 +250,7 @@ describe('IndexReport.python with the config override (R1, R3, R7)', () => {
         },
       ],
       newerSyntax: [],
+      floorUnknown: [],
     });
   });
 
@@ -255,5 +260,92 @@ describe('IndexReport.python with the config override (R1, R3, R7)', () => {
     expect(report.python.targets).toEqual([
       { source: 'pyproject.toml', releases: ['3.14', '3.15'], note: null, files: 1 },
     ]);
+  });
+});
+
+describe('IndexReport.python newerSyntax: a floor above the whole range (R7)', () => {
+  it('a 3.14 form under ==3.12.* is listed from 3.12; under >=3.11,<3.13 from 3.11', async () => {
+    const root = await tree({
+      // ==3.12.* allows 3.12 only; the t-string's 3.14 is after it (and outside the range)
+      'pkg/pyproject.toml': PROJ('==3.12.*'),
+      'pkg/a.py': 'x = t"a"\n',
+      // >=3.11,<3.13 allows 3.11 and 3.12
+      'two/pyproject.toml': PROJ('>=3.11,<3.13'),
+      'two/b.py': 'x = t"a"\n',
+    });
+    const report = await index(root);
+    expect(report.python).toEqual({
+      targets: [
+        { source: 'pkg/pyproject.toml', releases: ['3.12'], note: null, files: 1 },
+        { source: 'two/pyproject.toml', releases: ['3.11', '3.12'], note: null, files: 1 },
+      ],
+      newerSyntax: [
+        { path: 'pkg/a.py', floor: '3.14', form: 't-string', at: '1:4', lowest: '3.12' },
+        { path: 'two/b.py', floor: '3.14', form: 't-string', at: '1:4', lowest: '3.11' },
+      ],
+      floorUnknown: [],
+    });
+  });
+});
+
+// R8 (decision 336c): a Python file that carries a syntaxError (L5f) has no floor the index can know.
+// The two damaged texts are 3.13 and 3.15 syntax the pinned grammar does not parse (spec "Not in 1a":
+// PEP 696 default 1:6 error, lazy import 1:0 error); CPython 3.13 parses the first and 3.15 the second,
+// 3.11 neither (red/cpython-check.txt, round two).
+describe('IndexReport.python floorUnknown (R8)', () => {
+  const PEP_696 = 'def f[T = int](x):\n    return x\n';
+  const LAZY = 'lazy import json\n';
+
+  it('lists each damaged Python file by path with its damage position, never in newerSyntax', async () => {
+    const root = await tree({
+      'pyproject.toml': PROJ('>=3.11'),
+      // pythonFloorOf finds the type_parameters outside the ERROR (3.12); the engine withholds it
+      'gen.py': PEP_696,
+      // no form at all: listed too
+      'b/lazy.py': LAZY,
+      // a clean 3.12 file beside them keeps its row
+      'clean.py': 'type X = int\n',
+    });
+    const report = await index(root);
+    expect(report.files.map((f) => [f.path, f.syntaxError])).toEqual([
+      ['b/lazy.py', '1:0 error'],
+      ['clean.py', undefined],
+      ['gen.py', '1:6 error'],
+    ]);
+    expect(report.python).toEqual({
+      targets: [{ source: 'pyproject.toml', releases: ALL, note: null, files: 3 }],
+      newerSyntax: [
+        { path: 'clean.py', floor: '3.12', form: 'type-alias', at: '1:0', lowest: '3.11' },
+      ],
+      // path order: 'b/lazy.py' < 'gen.py'
+      floorUnknown: [
+        { path: 'b/lazy.py', damagedAt: '1:0' },
+        { path: 'gen.py', damagedAt: '1:6' },
+      ],
+    });
+  });
+
+  it('a damaged file under a range that would list its floor is still only floor-unknown', async () => {
+    const root = await tree({ 'm.py': PEP_696 });
+    const report = await index(root, { pythonRequiresPython: '>=3.11' });
+    expect(report.python).toEqual({
+      targets: [{ source: 'config', releases: ALL, note: null, files: 1 }],
+      newerSyntax: [],
+      floorUnknown: [{ path: 'm.py', damagedAt: '1:6' }],
+    });
+  });
+
+  it('a damaged TypeScript file is not listed: Python files only', async () => {
+    const root = await tree({ 'a.ts': 'const = ;\n', 'm.py': 'x = 1\n' });
+    const report = await index(root);
+    expect(report.files.find((f) => f.path === 'a.ts')?.syntaxError).toBeDefined();
+    expect(report.python.floorUnknown).toEqual([]);
+  });
+
+  it('an interrupted run lists none', async () => {
+    const root = await tree({ 'm.py': LAZY });
+    const report = await index(root, {}, AbortSignal.abort());
+    expect(report.interrupted).toBe(true);
+    expect(report.python.floorUnknown).toEqual([]);
   });
 });

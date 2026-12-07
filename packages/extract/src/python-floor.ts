@@ -28,8 +28,10 @@ import type { PythonFloor, SyntaxNode } from './contract';
  *   `format_expression`s included. Node: the `interpolation`.
  *   - `fstring-nested-quote`: a `string` node at any depth inside the field (through nested
  *     f-strings) whose opening delimiter (its `string_start` text after the prefix letters) starts
- *     with the opening delimiter of an enclosing f-string. Near-misses: `f"{'a'}"`, `f'{"a"}'`,
- *     `f"""{'a'}"""`.
+ *     with the opening delimiter of an enclosing f-string. Node: the `interpolation` of the NEAREST
+ *     enclosing f-string whose delimiter the string's starts with, the field of that f-string that
+ *     holds the string (`f"{f'{'a'}'}"`: the inner f'...''s field). Near-misses: `f"{'a'}"`,
+ *     `f'{"a"}'`, `f"""{'a'}"""`.
  *   - `fstring-backslash`: a backslash in the field's text outside the `format_specifier`'s own
  *     literal text; a `format_expression` inside the specifier counts. Near-misses: a backslash in
  *     the f-string's text outside any field; a backslash in the `format_specifier`'s literal text
@@ -37,9 +39,10 @@ import type { PythonFloor, SyntaxNode } from './contract';
  *   - `fstring-comment`: a `comment` node inside the field. Near-miss: `f"{'#'}"`.
  *   - `fstring-newline`: a newline in a field of an f-string that is not triple-quoted. Near-miss: a
  *     newline in a field of a triple-quoted f-string.
- *   - `fstring-nested-depth`: a `format_expression` inside a `format_specifier` that is itself
- *     inside a `format_expression` (3.11: "f-string: expressions nested too deeply"). Near-miss:
- *     `f"{x:{w}}"`.
+ *   - `fstring-nested-depth`: within ONE f-string, a `format_expression` inside a
+ *     `format_specifier` that is itself inside a `format_expression` of the same f-string (3.11:
+ *     "f-string: expressions nested too deeply"). A nested f-string's `string` node starts the count
+ *     again. Near-misses: `f"{x:{w}}"`; `f"{x:{f'{y:{z}}'}}"` (two levels in each f-string).
  * - `t-string`, 3.14 (PEP 750; What's New in Python 3.14): a `string` whose prefix holds `t` or `T`.
  *   Node: the string. Near-misses: `f"x"`, `rb"x"`, the identifier `t`, `t"` inside another string's
  *   content.

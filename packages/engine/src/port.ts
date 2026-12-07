@@ -220,9 +220,9 @@ export interface IndexReport {
   /** The ids of the sinks this run wrote through (P-A); empty under --dry-run. */
   readonly consumers: readonly string[];
   /**
-   * BMO-160 1a R3, R7: the Python target ranges of the run and the files that use newer syntax than
-   * their range's first release. Always present; `{ targets: [], newerSyntax: [] }` when no Python
-   * file was indexed and for an interrupted run.
+   * BMO-160 1a R3, R7, R8: the Python target ranges of the run, the files that use newer syntax
+   * than their range's first release, and the damaged files whose floor is unknown. Always present;
+   * all three lists empty when no Python file was indexed and for an interrupted run.
    */
   readonly python: IndexPythonReport;
 }
@@ -235,8 +235,23 @@ export interface IndexPythonReport {
    * code-unit order, then `'default'` last.
    */
   readonly targets: readonly PythonTargetReport[];
-  /** R7: one entry per indexed Python file whose floor is after its target's first release, by path. */
+  /**
+   * R7: one entry per indexed Python file whose floor is after its target's first release, by path.
+   * R8: a file that carries a syntaxError is never listed here, whatever its pythonFloor says.
+   */
   readonly newerSyntax: readonly NewerSyntax[];
+  /**
+   * R8 (decision 336c): one entry per indexed Python file that carries a syntaxError (L5f), in path
+   * order, whether or not the file shows any form. Its floor is unknown: the damage may hide a form.
+   */
+  readonly floorUnknown: readonly FloorUnknown[];
+}
+
+/** BMO-160 1a R8: a damaged Python file, whose syntax floor the index cannot know. */
+export interface FloorUnknown {
+  readonly path: WorkspacePath;
+  /** The `<line>:<column>` part of the file's syntaxError, its kind dropped. */
+  readonly damagedAt: string;
 }
 
 /** One target of IndexPythonReport: the PythonTarget's fields, and `files` it governs. */
