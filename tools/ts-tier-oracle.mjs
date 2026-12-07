@@ -17,8 +17,9 @@
 // closures; and whether the METHOD has a tier at all. It prints a per-construct summary and exits 1 on
 // any diff, 0 on none, 2 on a usage or load error. One gap is listed apart and not counted as a diff:
 // a HAS_CALL the oracle wants to the CALL of `await f<T>(...)`, which Pass B never makes (tree-sitter
-// parses the await as the call's function; a call-layer gap, decision 326d Q-B), so the tier has no
-// CALL to point at. With --payload the graph is read from a file (an engine inspect payload,
+// parses the await as the call's function; a call-layer gap, BMO-175, decisions 326d Q-B and 326f),
+// so the tier has no CALL to point at. Only that shape is excluded: the missing HAS_CALL's call must be
+// exactly an `await <callee><type-args>(...)`; any other missing call is a diff. With --payload the graph is read from a file (an engine inspect payload,
 // { nodes, edges }) instead of indexed: the fixture test plants diffs that way.
 
 import { readFileSync } from 'node:fs';
