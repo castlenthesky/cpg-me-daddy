@@ -870,7 +870,7 @@ contracts:
       - { id: INV-8,  class: T, text: "every destructive write appends one AuditEntry" }
       - { id: INV-9,  class: T, text: "no row value in cypher text; structural tokens from the allowlist (L-09; adversarial payloads in the suite)" }
       - { id: INV-10, class: C+R, text: "overlay rows unreachable from write(); rejected if smuggled (OWNERSHIP_VIOLATION)" }
-      - { id: INV-11, class: T, text: "merge-on-key never nulls an existing property: null/undefined pruned before SET (a caller that only CALLS must not blank the definer's SYMBOL). The one exception is FILE.error_reason, which every applied replace-file sets or removes (INV-26)" }
+      - { id: INV-11, class: T, text: "merge-on-key never nulls an existing property: null/undefined pruned before SET (a caller that only CALLS must not blank the definer's SYMBOL). The exceptions are two: FILE.error_reason, which every applied replace-file sets or removes (INV-26); and FILE.syntax_error (L5f, decisions 328b and 328e), which every applied ready replace-file sets or removes and every applied error replace-file removes (INV-26). A planner binds each as the statement's own parameter, null when it removes the property; no row value is ever null" }
       - { id: INV-12, class: T, text: "a replace-file for A never mutates a node whose file !== A, except identity nodes, which it may only MERGE, and the SYMBOLs its write leaves with no incoming edge, which it removes (INV-25) (L-03; owner decision 2026-11-29, BMO-147)" }
       - { id: INV-13, class: T+R, text: "seq monotone per file: a write at seq <= current is applied:false stale-seq, never silent" }
       - { id: INV-14, class: T, text: "revision_id written is the revision_id read back by fileStates()" }
