@@ -22,9 +22,9 @@
 // Per METHOD it compares five sets: the tier's nodes, CFG (with kind), CDG, HAS_CALL and each node's
 // closures; and whether the METHOD has a tier at all. It prints a per-construct summary and exits 1 on
 // any diff, 0 on none, 2 on a usage or load error. Nothing is listed apart: a missing HAS_CALL is
-// always a diff, the CALL of `await f<T>(...)` included (BMO-175, closed by BMO-173). With --payload
-// the graph is read from a file (an engine inspect payload, { nodes, edges }) instead of indexed: the
-// fixture test plants diffs that way.
+// always a diff, the CALL of `await f<T>(...)` included (BMO-175, read by the walker, decision 345).
+// With --payload the graph is read from a file (an engine inspect payload, { nodes, edges }) instead
+// of indexed: the fixture test plants diffs that way.
 
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';

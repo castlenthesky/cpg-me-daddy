@@ -164,9 +164,9 @@ describe('the comparison (hand-built payloads)', () => {
     expect(compare(root, p).diffs).toEqual([]);
   });
 
-  // BMO-173 closes BMO-175 (decision 337 Q5): tree-sitter-typescript-next makes the await the call's
-  // parent, so Pass B makes its CALL, and decision 326f's carve-out is gone: a missing HAS_CALL to the
-  // CALL of `await f<T>(...)` is a diff like any other, and nothing is listed apart.
+  // BMO-175 is closed in the walker (decision 345; G1's decision 337 Q5 first closed it through the
+  // grammar): Pass B makes the CALL of `await f<T>(...)`, and decision 326f's carve-out is gone: a missing
+  // HAS_CALL to it is a diff like any other, and nothing is listed apart.
   it('a missing HAS_CALL to the CALL of await f<T>(...) is a diff like any other', () => {
     // 2: the await-generic call; 3: o.write(2); the payload lacks both HAS_CALLs: both are diffs.
     const G = 'export async function g(o: any) {\n  await o.read<number>(1);\n  o.write(2);\n}\n';

@@ -6,23 +6,12 @@
 
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Language, Parser } from 'web-tree-sitter';
-import type { GrammarRef } from './contract';
 import { loadNativeParser, type NativeParser } from './native';
-import { BUILTIN_LANGUAGES } from './registry';
 
 const ADDON_DIR = join(__dirname, '../native/dist');
-/**
- * The wasm a grammar ref names, at its package anchor (`<package dir>/wasm`, as resolveGrammarDir finds
- * it), gunzipped when it is `.gz`: typescript and tsx are vendored in @cpg/parse (decision 337d).
- */
-function oracleWasm(ref: GrammarRef): Uint8Array {
-  const dir = join(dirname(require.resolve(`${ref.packageName}/package.json`)), 'wasm');
-  const bytes = readFileSync(join(dir, ref.wasmFile));
-  return ref.wasmFile.endsWith('.gz') ? gunzipSync(bytes) : bytes;
-}
+const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 
 /** The node shape both runtimes give, as far as this test reads it. */
 interface Flagged {
@@ -44,9 +33,7 @@ beforeAll(async () => {
   native = loadNativeParser({ dir: ADDON_DIR });
   await Parser.init();
   wasm = new Parser();
-  const ref = BUILTIN_LANGUAGES.find((r) => r.id === 'typescript')?.grammar;
-  if (ref === undefined) throw new Error('no builtin typescript');
-  wasm.setLanguage(await Language.load(oracleWasm(ref)));
+  wasm.setLanguage(await Language.load(readFileSync(join(WASM, 'tree-sitter-typescript.wasm'))));
 });
 
 /** `function f`'s body, from the program's first named child. */

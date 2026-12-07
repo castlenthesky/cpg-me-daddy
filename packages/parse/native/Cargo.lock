@@ -52,7 +52,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-javascript",
  "tree-sitter-python",
- "tree-sitter-typescript-next",
+ "tree-sitter-typescript",
 ]
 
 [[package]]
@@ -462,10 +462,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "tree-sitter-typescript-next"
-version = "0.25.4"
+name = "tree-sitter-typescript"
+version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e3c287bb3ab315045615d238aa4e0f6cbd344deb3ee0f3ec96024393e03dd95"
+checksum = "6c5f76ed8d947a75cc446d5fccd8b602ebf0cde64ccf2ffa434d873d7a575eff"
 dependencies = [
  "cc",
  "tree-sitter-language",

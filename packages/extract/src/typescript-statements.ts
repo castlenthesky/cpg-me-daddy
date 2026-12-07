@@ -55,22 +55,17 @@ function stripped(node: Node): Node {
 // ── methodBody ──
 
 function isDamaged(node: Node): boolean {
-  return node.type === 'ERROR' || node.endIndex === node.startIndex;
-}
-
-/** A `using` or `await using` binding, a declaration or a for-in/of head (decisions 326, 337 Q4b). */
-function isUsing(node: Node): boolean {
-  if (node.type === 'using_declaration') return true;
-  if (node.type !== 'for_in_statement') return false;
-  const kind = field(node, 'kind')?.type;
-  return kind === 'using' || kind === 'await';
+  if (node.type === 'ERROR' || node.endIndex === node.startIndex) return true;
+  if (node.type !== 'assignment_expression') return false;
+  const left = field(node, 'left');
+  return left !== null && left.startIndex > node.startIndex;
 }
 
 function hasNoTier(body: Node): boolean {
   if (body.hasError === true) return true;
   const stack = [body];
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-    if (isDamaged(node) || isUsing(node)) return true;
+    if (isDamaged(node)) return true;
     stack.push(...node.namedChildren);
   }
   return false;
@@ -149,6 +144,8 @@ function collectCalls(roots: Roots): readonly Node[] {
       calls.push(node);
       // No decorator CALL is reachable here (see the contract's calls paragraph), so no args walk.
       for (const child of verdict.walkInto ?? node.namedChildren) visit(child);
+    } else if (verdict?.emits === 'none' && verdict.descend === 'into') {
+      for (const child of verdict.walkInto) visit(child);
     } else if (verdict === undefined || (verdict.emits === 'none' && verdict.descend !== 'stop')) {
       for (const child of node.namedChildren) visit(child);
     }
@@ -447,11 +444,8 @@ function readStatement(node: Node): StatementShape | undefined {
  * - an `ERROR` or MISSING node, named or anonymous: `body.hasError === true` (tree-sitter's flag,
  *   decision 327); and, whatever the flag, an `ERROR` or zero-width named node at any depth (automatic
  *   semicolon insertion leaves no zero-width node);
- * - a `using_declaration` (`using x = f()`, `await using x = f()`, a classic `for`'s initializer
- *   included);
- * - a `for_in_statement` whose `kind` field is `using` or `await` (`for (using h of xs)`, `for (await
- *   using h of xs)`, `for await (using h of xs)`). A `using` that is a plain identifier (`for (using
- *   of xs)`, `using(x)`, `using = g()`) is neither, and is read like any name.
+ * - an `assignment_expression`'s `left` operand starts after the assignment does: the grammar's
+ *   reading of a `using` or `await using` declaration, which it does not know (it drops the keyword).
  *
  * Otherwise: for a `statement_block`, its statement list (below); for an expression, `[body]`.
  *
@@ -536,7 +530,9 @@ function readStatement(node: Node): StatementShape | undefined {
  * The parts' nodes for which `typeScriptAdapter.classifyExpression` emits a `CALL`, in pre-order,
  * walked as Pass B walks them (so exactly the nodes it gives CALL ids): after a CALL, into its verdict's
  * `walkInto` when set (`await f()` is one CALL, the await), else into its named children (no
- * `decorator` CALL is reachable from a part: decorators sit on classes, where the walk stops, or on deferred functions' parameters). Not descended: a node it answers `stop` for, an
+ * `decorator` CALL is reachable from a part: decorators sit on classes, where the walk stops, or on deferred functions' parameters); after a `descend: 'into'` verdict (decision 345),
+ * into its `walkInto` in place of the node's named children. Not descended: a node it answers `stop`
+ * for, an
  * `arrow_function`, a `function_expression` and a `generator_function` (their bodies and default
  * parameters run later: deferred, as Python's lambda), and a `method_definition` except its `name`
  * when that is a `computed_property_name` (evaluated when the object is created).

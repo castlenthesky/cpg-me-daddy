@@ -16,9 +16,7 @@
 //   only at module level. A side-effect import is an IMPORT with no name and no site.
 // - decision 203(c): what gives no IMPORT, each a row of typescript.test.ts's gap list: an import in a
 //   namespace, module or ambient block, an import alias, a dynamic, `require()` or type-level import,
-//   an unreadable statement. BMO-173 (decision 337 Q3) amends it: a re-export with import attributes
-//   is an IMPORT, and decision 105 is retired: `export type *` and `export type * as` are IMPORTs,
-//   is_type_only true, as tsc reads them.
+//   a re-export with import attributes (the pinned grammar misreads it), an unreadable statement.
 // - decision 203(d): never invent, never drop silently. An ERROR directly in a statement before its
 //   source, or a module string the grammar could not read (unclosed, holding an ERROR, empty), gives
 //   no IMPORT: the grammar can take the next line's string as the source. Inside a clause an ERROR is
@@ -674,39 +672,6 @@ describe('re-exports: export ... from (decision 203(b))', () => {
       ],
       [['x-y', './m']],
     ],
-    // BMO-173 (decision 337 Q3, retiring decision 105): tsc reads each as an ExportDeclaration whose
-    // isTypeOnly is true, so each is the `export *` or `export * as` IMPORT, is_type_only true (Q4a).
-    [
-      'export type *: the wildcard, type-only',
-      "export type * from './t';",
-      [I('$root:0', '1:0-1:25', './t', ['*'], [['1:19', ['*'], '*', '*']], { typeOnly: true })],
-      [['*', './t:*']],
-    ],
-    [
-      'export type * as: the whole module, its alias, type-only',
-      "export type * as TN from './t';",
-      [
-        I('$root:0', '1:0-1:31', './t', [], [['1:25', ['./t'], undefined, 'TN']], {
-          alias: 'TN',
-          typeOnly: true,
-        }),
-      ],
-      [['TN', './t']],
-    ],
-    // BMO-173 (decision 337 Q3, amending decision 203(c)): tsc reads an attribute clause (`with {...}`)
-    // after the module as part of the ExportDeclaration, isTypeOnly false; the bindings are as without it.
-    [
-      'a named re-export with import attributes',
-      "export { a } from './a' with { type: 'json' };",
-      [I('$root:0', '1:0-1:46', './a', ['a'], [['1:9', ['a'], 'a', 'a']])],
-      [['a', './a:a']],
-    ],
-    [
-      'export * with import attributes',
-      "export * from 'm' with { type: 'json' };",
-      [I('$root:0', '1:0-1:40', 'm', ['*'], [['1:14', ['*'], '*', '*']])],
-      [['*', 'm:*']],
-    ],
   ])('%s', async (_name, source, want, reexports = []) => {
     // Every statement here is an `export ... from`: each binding a re-export (decision 205).
     const marked = want.map((w): Want => ({ ...w, reexport: true }));
@@ -899,8 +864,14 @@ describe('what gives no IMPORT: each a declared gap (decision 203(c)); the next 
       "declare namespace D {\n  export { q } from 'q';\n}" + Z,
       [z(4)],
     ],
-    // BMO-173: `import('m').T<U>` (an import_type since tree-sitter-typescript-next) is a gap still.
-    ['a type-level import() with type arguments', "let t: import('./m').T<U>;" + Z, [z(2)]],
+    [
+      'a re-export with import attributes (the pinned grammar reads a labeled statement)',
+      "export { a } from './a' with { type: 'json' };" + Z,
+      [z(2)],
+    ],
+    ['export * with import attributes', "export * from 'm' with { type: 'json' };" + Z, [z(2)]],
+    ['export type * (decision 105)', "export type * from './t';" + Z, [z(2)]],
+    ['export type * as (decision 105)', "export type * as TN from './t';" + Z, [z(2)]],
   ])('%s', async (_name, source, want, reexports = []) => {
     const got = await graphOf(source);
     expect(got).toStrictEqual(expected(got.exports, want, reexports));
@@ -930,12 +901,10 @@ describe('ERROR and MISSING: never invent, never drop silently (decision 203(d))
     ],
     ['an unclosed module string runs into the next line: no IMPORT', "import a from 'm" + Z, []],
     ['an empty module', "import x from '';" + Z, [z(2)]],
-    // BMO-173: tsc reads both names ("',' expected"). tree-sitter-typescript-next wraps `a` in the
-    // ERROR and reads `b` as the specifier (0.23.2 did the reverse), so `a` is no binding and `b` is kept.
     [
-      'an ERROR beside a name in the clause: the ERROR no binding, the specifier kept',
+      'an ERROR after a name in the clause: that name kept',
       "import { a b } from 'm';" + Z,
-      [I('$root:0', '1:0-1:24', 'm', ['b'], [['1:11', ['b'], 'b', 'b']]), z(2, 1)],
+      [I('$root:0', '1:0-1:24', 'm', ['a'], [['1:9', ['a'], 'a', 'a']]), z(2, 1)],
     ],
     [
       'a stray comma: both names kept',

@@ -667,7 +667,16 @@ export type ExpressionVerdict =
   | CallInfo
   | ImportInfo
   | { readonly emits: 'none'; readonly descend: 'transparent' }
-  | { readonly emits: 'none'; readonly descend: 'stop' };
+  | { readonly emits: 'none'; readonly descend: 'stop' }
+  /**
+   * Decision 345 (additive, language-neutral): no element; Pass B and the statement tier's call walk
+   * visit `walkInto` in place of the node's named children. Its nodes may be views: plain objects of
+   * SyntaxNode's shape, with no parent, that an adapter builds to present part of the tree as the
+   * language's own AST reads it (`nodeKey`, type and span, is a view's id key in both walks). First use:
+   * TypeScript, for the outermost node of a postfix chain on BMO-175's awaited generic call that is no
+   * await CALL (the chain as tsc reads it), and for that awaited call when its callee gives no CALL.
+   */
+  | { readonly emits: 'none'; readonly descend: 'into'; readonly walkInto: readonly SyntaxNode[] };
 
 /**
  * What one function scope binds (controller decision 147b): LanguageAdapter.functionScope's answer
