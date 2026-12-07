@@ -3,8 +3,21 @@
 // Mutation workflow runs every prove-gates case, so each gate is still seen to fail somewhere.
 // Since sprint 75 (controller decision 183a) a `falkordb` job runs beside `check` on every event: the
 // FalkorDB integration suites, on a cpg-test instance it starts on the runner.
+// Since BMO-166 (sprint CI1, controller decision 331) both `gates` jobs are a matrix of 8 shards, each
+// in its own checkout, and a `gates-coverage` job proves from the shards' ledgers that every case ran
+// exactly once and passed.
 
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -15,7 +28,76 @@ const workflow = (name) => parse(readFileSync(join(REPO, '.github/workflows', na
 const ci = workflow('ci.yml');
 const mutation = workflow('mutation.yml');
 const BY_HAND = "${{ github.event_name == 'workflow_dispatch' && inputs.full }}";
+const SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
+const SHARD_RUN =
+  'bun run check:gates --shard ${{ matrix.shard }}/8 --ledger gates-ledger/${{ matrix.shard }}.json';
+const VERIFY_RUN = 'node tools/prove-gates.mjs --verify-ledgers gates-ledger';
 const runs = (job) => job.steps.map((step) => step.run).filter(Boolean);
+
+// BMO-171 (controller decisions 333c and 333b): mutation.yml's `alert` job. Its one step runs here as
+// the runner runs it (`shell: bash`), against a stand-in `gh` that records each call (its arguments,
+// NUL-separated, one file per call) and answers `issue list` with GH_OPEN, the open issue's number.
+const ALERT_TITLE = 'Weekly Mutation workflow is red';
+const ALERT_RUN_URL = 'https://github.com/o/r/actions/runs/42';
+const FAKE_GH = [
+  '#!/bin/sh',
+  'n=$(ls "$GH_CALLS" | wc -l | tr -d " ")',
+  'for a in "$@"; do printf "%s\\0" "$a"; done > "$GH_CALLS/$n"',
+  'if [ "$1 $2" = "issue list" ]; then',
+  '  if [ -n "$GH_LIST_FAILS" ]; then echo "HTTP 403" >&2; exit 1; fi',
+  '  printf "%s\\n" "$GH_OPEN"',
+  'fi',
+  '',
+].join('\n');
+
+function runAlert({
+  dryRun,
+  mutation: m = 'success',
+  gates = 'success',
+  coverage = 'success',
+  open = '',
+  listFails = '',
+}) {
+  // Read here, not at the top: until the job exists, only the alert cases fail.
+  const step = mutation.jobs.alert?.steps?.find((s) => s.run);
+  if (!step) throw new Error('mutation.yml has no alert step');
+  const dir = mkdtempSync(join(tmpdir(), 'cpg-alert-'));
+  try {
+    const bin = join(dir, 'bin');
+    const calls = join(dir, 'calls');
+    mkdirSync(bin);
+    mkdirSync(calls);
+    writeFileSync(join(bin, 'gh'), FAKE_GH);
+    chmodSync(join(bin, 'gh'), 0o755);
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+      encoding: 'utf8',
+      env: {
+        PATH: `${bin}:${process.env.PATH ?? ''}`,
+        GH_CALLS: calls,
+        GH_OPEN: open,
+        GH_LIST_FAILS: listFails,
+        DRY_RUN: dryRun,
+        RUN_URL: ALERT_RUN_URL,
+        EVENT: 'schedule',
+        REF: 'master',
+        SHA: '5d'.repeat(20),
+        MUTATION: m,
+        GATES: gates,
+        COVERAGE: coverage,
+      },
+    });
+    const files = readdirSync(calls).toSorted((a, b) => Number(a) - Number(b));
+    const made = files.map((f) => readFileSync(join(calls, f), 'utf8').split('\0').slice(0, -1));
+    return {
+      status: r.status,
+      out: r.stdout,
+      calls: made,
+      verbs: made.map((c) => c.slice(0, 2).join(' ')),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 // BMO-154 (controller decision 172c): a job that builds @cpg/parse's Rust napi addon, through
 // `bun run check` (turbo's //#build:native) or `bun run build:native`, first installs rustc 1.100.1
@@ -41,14 +123,81 @@ function rustProblems(job, command) {
   return problems;
 }
 
+// BMO-166: a workflow's gates are 8 shards (fail-fast off: a red shard must not cancel the others,
+// each proves its own cases), each on a full-history checkout (check:coords), each uploading its
+// ledger whether or not its cases passed; then gates-coverage downloads every ledger and verifies them
+// with the selection the shards ran (`env`). Nothing lets either job pass without running.
+function shardProblems(wf, env) {
+  const problems = [];
+  const { gates, 'gates-coverage': coverage } = wf.jobs;
+  if (!gates || !coverage) return ['no gates or no gates-coverage job'];
+  if (
+    JSON.stringify(gates.strategy) !==
+    JSON.stringify({ 'fail-fast': false, matrix: { shard: SHARDS } })
+  )
+    problems.push(`gates strategy is ${JSON.stringify(gates.strategy)}`);
+  // A hung shard fails within the hour instead of holding a runner for the default six hours.
+  const minutes = gates['timeout-minutes'];
+  if (!(minutes > 0 && minutes <= 45)) problems.push(`gates timeout-minutes is ${minutes}`);
+  const checkout = gates.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+  if (checkout?.with?.['fetch-depth'] !== 0) problems.push('gates checkout is not full history');
+  const at = gates.steps.findIndex((step) => step.run === SHARD_RUN);
+  if (at < 0) problems.push(`no gates step runs ${SHARD_RUN}`);
+  else if (JSON.stringify(gates.steps[at].env) !== JSON.stringify(env))
+    problems.push(`the shard step's env is ${JSON.stringify(gates.steps[at].env)}`);
+  const upload = gates.steps[at + 1];
+  if (!upload?.uses?.startsWith('actions/upload-artifact@'))
+    problems.push('no upload after the shard');
+  else {
+    if (upload.if !== '${{ !cancelled() }}') problems.push(`the upload runs if ${upload.if}`);
+    const want = {
+      name: 'gates-ledger-${{ matrix.shard }}',
+      path: 'gates-ledger/',
+      'if-no-files-found': 'error',
+    };
+    if (JSON.stringify(upload.with) !== JSON.stringify(want))
+      problems.push(`the upload is ${JSON.stringify(upload.with)}`);
+  }
+  if (JSON.stringify(coverage.needs) !== JSON.stringify('gates'))
+    problems.push('coverage needs not gates');
+  if (coverage['runs-on'] !== 'ubuntu-latest') problems.push('coverage runs-on');
+  const kinds = coverage.steps.map((step) => step.uses?.replace(/@.*/, '') ?? step.run);
+  const steps = ['actions/checkout', 'actions/setup-node', 'actions/download-artifact', VERIFY_RUN];
+  if (JSON.stringify(kinds) !== JSON.stringify(steps))
+    problems.push(`coverage steps are ${kinds.join(', ')}`);
+  else {
+    if (
+      JSON.stringify(coverage.steps[1].with) !==
+      JSON.stringify({ 'node-version-file': '.node-version' })
+    )
+      problems.push('coverage node is not .node-version');
+    const want = { pattern: 'gates-ledger-*', path: 'gates-ledger', 'merge-multiple': true };
+    if (JSON.stringify(coverage.steps[2].with) !== JSON.stringify(want))
+      problems.push(`the download is ${JSON.stringify(coverage.steps[2].with)}`);
+    if (JSON.stringify(coverage.steps[3].env) !== JSON.stringify(env))
+      problems.push(`the verify step's env is ${JSON.stringify(coverage.steps[3].env)}`);
+  }
+  for (const [id, job] of [
+    ['gates', gates],
+    ['gates-coverage', coverage],
+  ])
+    if ([job, ...job.steps].some((x) => x['continue-on-error'] !== undefined))
+      problems.push(`${id} has continue-on-error`);
+  return problems;
+}
+
 describe('ci.yml', () => {
   it('runs check and falkordb on every event, and gates and vscode-host, as before, only by hand with full', () => {
     const conditions = Object.fromEntries(Object.entries(ci.jobs).map(([id, job]) => [id, job.if]));
     // Strict: toEqual would ignore a falkordb key that is absent rather than undefined.
+    // gates-coverage (BMO-166) runs by hand with full as gates does, and also when a shard failed,
+    // was cancelled or timed out: only a cancelled workflow skips it.
     expect(conditions).toStrictEqual({
       check: undefined,
       falkordb: undefined,
       gates: BY_HAND,
+      'gates-coverage':
+        "${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.full }}",
       'vscode-host': BY_HAND,
     });
     expect(ci.on.workflow_dispatch.inputs.full).toMatchObject({ type: 'boolean', default: false });
@@ -57,7 +206,7 @@ describe('ci.yml', () => {
     // owner's instruction (2026-12-01: hosted macOS runners were not acquired).
     expect(ci.jobs.check.strategy.matrix.os).toEqual(['ubuntu-latest']);
     expect(runs(ci.jobs.check)).toContain('bun run check');
-    const gates = ci.jobs.gates.steps.find((step) => step.run === 'bun run check:gates');
+    const gates = ci.jobs.gates.steps.find((step) => step.run === SHARD_RUN);
     expect(gates?.env).toEqual({ PROVE_GATES_SKIP_SLOW: '1' });
     expect(ci.jobs['vscode-host'].strategy.matrix.pin).toEqual(['current', 'oldest']);
     expect(runs(ci.jobs['vscode-host'])).toContain(
@@ -67,7 +216,21 @@ describe('ci.yml', () => {
 
   it('installs a pinned Rust toolchain and the cargo cache before check and check:gates (BMO-154)', () => {
     expect(rustProblems(ci.jobs.check, 'bun run check')).toEqual([]);
-    expect(rustProblems(ci.jobs.gates, 'bun run check:gates')).toEqual([]);
+    expect(rustProblems(ci.jobs.gates, SHARD_RUN)).toEqual([]);
+  });
+
+  it('runs the fast gates in 8 shards and proves every case ran exactly once (BMO-166)', () => {
+    expect(shardProblems(ci, { PROVE_GATES_SKIP_SLOW: '1' })).toEqual([]);
+  });
+
+  // BMO-166: a dispatched full run and a push run on the same branch are in different groups, so a
+  // full run never replaces a pending push run (it did on master: 47721426788, 47715313010). A pull
+  // request still cancels its own older run.
+  it('keeps a dispatched run and a push run in different concurrency groups (BMO-166)', () => {
+    expect(ci.concurrency).toEqual({
+      group: 'ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}',
+      'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+    });
   });
 
   // U5 S5 (BMO-73, controller decision 183a): the FalkorDB integration suites run against cpg-test,
@@ -203,12 +366,16 @@ describe('mutation.yml', () => {
   it('builds the native addon, with the pinned toolchain, before Stryker and before check:gates', () => {
     const stryker = mutation.jobs.mutation;
     expect(rustProblems(stryker, 'bun run build:native')).toEqual([]);
+    // BMO-171: `typecheck` (tsc -b) before Stryker. Its typescript checker emits each referenced
+    // project's .d.ts only into memory but resolves @cpg/* on disk, so without dist every package
+    // import is TS2307 and Stryker stops before the first mutant (every run until 2026-12-07).
     expect(runs(stryker)).toEqual([
       'bun install --frozen-lockfile',
       'bun run build:native',
+      'bun run typecheck',
       'bun run test:mutation',
     ]);
-    expect(rustProblems(mutation.jobs.gates, 'bun run check:gates')).toEqual([]);
+    expect(rustProblems(mutation.jobs.gates, SHARD_RUN)).toEqual([]);
   });
 
   it('runs every prove-gates case weekly, over the full history, whatever Stryker does', () => {
@@ -220,13 +387,133 @@ describe('mutation.yml', () => {
     const job = mutation.jobs[id];
     // Nothing before it but the install, so a red Stryker run (stop-list 78) cannot skip it.
     expect(job.needs).toBeUndefined();
-    expect(runs(job)).toEqual(['bun install --frozen-lockfile', 'bun run check:gates']);
+    expect(runs(job)).toEqual(['bun install --frozen-lockfile', SHARD_RUN]);
     const checkout = job.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
     expect(checkout?.with).toMatchObject({ 'fetch-depth': 0 });
+    // BMO-166: 8 shards and the ledger proof, with no selection env (every case, slow ones too); the
+    // proof runs whatever the shards did, unless the workflow itself was cancelled.
+    expect(id).toBe('gates');
+    expect(shardProblems(mutation, undefined)).toEqual([]);
+    expect(mutation.jobs['gates-coverage'].if).toBe('${{ !cancelled() }}');
     // No PROVE_GATES_SKIP_SLOW at any level: the slow cases run too.
-    expect([mutation.env, job.env, ...job.steps.map((step) => step.env)]).not.toContainEqual(
+    const coverage = mutation.jobs['gates-coverage'];
+    const envs = [
+      mutation.env,
+      job.env,
+      coverage.env,
+      ...[...job.steps, ...coverage.steps].map((step) => step.env),
+    ];
+    expect(envs).not.toContainEqual(
       expect.objectContaining({ PROVE_GATES_SKIP_SLOW: expect.anything() }),
     );
+  });
+});
+
+// BMO-171 (controller decision 333c): a red weekly run must reach someone. Only a scheduled run
+// posts (the repository is public); a dispatch with `alert: dry-run` runs the same step, reads the
+// open issues with the same token, and prints the gh command it would run.
+describe('mutation.yml alert (BMO-171)', () => {
+  it('runs after every other job on a schedule or a dry-run dispatch, may write issues only, uses no secret', () => {
+    const job = mutation.jobs.alert;
+    const others = Object.keys(mutation.jobs).filter((id) => id !== 'alert');
+    // Every other job, so a job added later is watched too; always(), so a failed, timed-out or
+    // cancelled job still reaches the step.
+    expect(job.needs.toSorted()).toEqual(others.toSorted());
+    expect(job.if).toBe(
+      "${{ always() && (github.event_name == 'schedule' || inputs.alert == 'dry-run') }}",
+    );
+    expect(mutation.on.workflow_dispatch.inputs).toEqual({
+      alert: {
+        description: expect.any(String),
+        type: 'choice',
+        options: ['off', 'dry-run'],
+        default: 'off',
+      },
+    });
+    expect(mutation.permissions).toEqual({ contents: 'read' });
+    expect(job.permissions).toEqual({ issues: 'write' });
+    expect(others.filter((id) => mutation.jobs[id].permissions)).toEqual([]);
+    expect(job['timeout-minutes']).toBe(5);
+    expect(readFileSync(join(REPO, '.github/workflows/mutation.yml'), 'utf8')).not.toMatch(
+      /secrets\./,
+    );
+    expect(job.steps).toHaveLength(1);
+    const [step] = job.steps;
+    expect(step.shell).toBe('bash');
+    // Live only when the event is a schedule; any other value of DRY_RUN is a dry run.
+    expect(step.env).toEqual({
+      GH_TOKEN: '${{ github.token }}',
+      GH_REPO: '${{ github.repository }}',
+      DRY_RUN: "${{ github.event_name != 'schedule' }}",
+      RUN_URL:
+        '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}',
+      EVENT: '${{ github.event_name }}',
+      REF: '${{ github.ref_name }}',
+      SHA: '${{ github.sha }}',
+      MUTATION: '${{ needs.mutation.result }}',
+      GATES: '${{ needs.gates.result }}',
+      COVERAGE: '${{ needs.gates-coverage.result }}',
+    });
+    // Expressions reach the script only through env: nothing is spliced into the shell text.
+    expect(step.run).not.toContain('${{');
+  });
+
+  it('a scheduled red run opens the one issue, or comments on it when it is already open', () => {
+    const opened = runAlert({ dryRun: 'false', mutation: 'failure' });
+    expect(opened.status).toBe(0);
+    expect(opened.verbs).toEqual(['issue list', 'issue create']);
+    const [, , ...create] = opened.calls[1];
+    expect(create.slice(0, 3)).toEqual(['--title', ALERT_TITLE, '--body']);
+    expect(create[3]).toContain(ALERT_RUN_URL);
+    expect(create[3]).toContain('mutation failure, gates success, gates-coverage success');
+    expect(create).toHaveLength(4);
+    // A timed-out job is red whichever result GitHub gives it (cancelled here).
+    const commented = runAlert({ dryRun: 'false', gates: 'cancelled', open: '7' });
+    expect(commented.status).toBe(0);
+    expect(commented.verbs).toEqual(['issue list', 'issue comment']);
+    expect(commented.calls[1].slice(2, 4)).toEqual(['7', '--body']);
+    expect(commented.calls[1][4]).toContain(
+      'mutation success, gates cancelled, gates-coverage success',
+    );
+    expect(commented.calls[1]).toHaveLength(5);
+    const coverage = runAlert({ dryRun: 'false', coverage: 'failure' });
+    expect(coverage.verbs).toEqual(['issue list', 'issue create']);
+  });
+
+  it('a green run posts nothing', () => {
+    const green = runAlert({ dryRun: 'false', open: '7' });
+    expect(green.status).toBe(0);
+    expect(green.verbs).toEqual(['issue list']);
+    expect(green.out).toContain('nothing to post');
+  });
+
+  it('a dry run reads the issues, prints the exact command it would run, and posts nothing', () => {
+    const red = runAlert({ dryRun: 'true', mutation: 'failure' });
+    expect(red.status).toBe(0);
+    expect(red.verbs).toEqual(['issue list']);
+    // bash's printf %q: the command as a shell would take it, title and body included.
+    expect(red.out).toContain(
+      'gh issue create --title Weekly\\ Mutation\\ workflow\\ is\\ red --body ',
+    );
+    // Then the body as it would be posted, for a reader (%q's escaping varies with bash's version).
+    expect(red.out).toMatch(
+      /\nBody:\n.*mutation failure, gates success, gates-coverage success.*actions\/runs\/42/,
+    );
+    const green = runAlert({ dryRun: 'true', open: '7' });
+    expect(green.status).toBe(0);
+    expect(green.verbs).toEqual(['issue list']);
+    expect(green.out).toContain('nothing to post');
+    expect(green.out).toContain('gh issue comment 7 --body ');
+    // Anything but the literal false is a dry run.
+    expect(runAlert({ dryRun: '', mutation: 'failure' }).verbs).toEqual(['issue list']);
+  });
+
+  it('fails, live or dry, when the token cannot read the issues', () => {
+    for (const dryRun of ['false', 'true']) {
+      const denied = runAlert({ dryRun, mutation: 'failure', listFails: '1' });
+      expect(denied.status).not.toBe(0);
+      expect(denied.verbs).toEqual(['issue list']);
+    }
   });
 });
 
