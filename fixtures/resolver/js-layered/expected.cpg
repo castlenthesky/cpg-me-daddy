@@ -1,0 +1,266 @@
+# fixtures/resolver/js-layered: python-layered's and ts-layered's shape in JavaScript (BMO-170 part 1,
+# sprint J1; controller decision 338b): src/main.mjs uses src/api/routes.mjs, which uses
+# src/services/item_service.cjs; main.mjs also uses src/database/db.js, and src/view.jsx uses main.mjs.
+# ws/package.json is `"type": "module"`, so db.js is an ES module (Node's rules; part 2 reads it).
+# Written by hand from ws/ in the ladder's format (fixtures/ladder/README.md), from ECMA-262, Node's
+# module rules and the J1 checkpoint as answer C1 rules it, never from extract's output; checked by
+# packages/extract/src/ladder.test.ts as the files' whole code tier (precision and recall, SOURCE_FILE
+# aside, which is the engine's). The [resolution] section is part 2's; the [cfg] section is J1b's.
+# A line states a fact of the source; the facts no stage produces yet are not listed.
+# The TypeScript adapter's rules where the grammars agree (ts-layered's notes hold): an exported
+# declaration's range spans its export_statement (decision 106); a class member is never exported; an
+# arrow bound to one const is a METHOD of kind lambda_named (decision 201(a)); a local in a METHOD body
+# is no MEMBER; a MODULE's name is its path less its one extension; each call is a CALL numbered in
+# pre-order in its region, IN_SCOPE its METHOD (or the MODULE), and no CALLS line is extract's; sparse
+# REACHING_DEF from a METHOD's PARAM (decision 224(c)). Signatures hold spaces, so they are not
+# written here (javascript-decl.test.ts pins them). No PARAM or MEMBER has a type_text: JavaScript
+# has no type syntax.
+# The javascript grammar's shapes: a parameter is a pattern (db.js's `path = DEFAULT_PATH` is a
+# PARAM with its default, item_service.cjs's `...tags` a PARAM ranged over the rest pattern, main.mjs's
+# `{ verbose } = {}` keeps position 1 and gives no PARAM); a class field is a field_definition, named
+# by its property token, ranged without its `;` (`#count`, `static instances`, a field with no value);
+# a class's heritage holds the extended name (routes.mjs's ItemAPI extends Router: base_names=[Router]).
+# require() (answer C1.1): item_service.cjs is CommonJS (no import or export statement, nothing binds
+# `require`), so its module-level `const path = require(..)` (F1: a whole-module binding, no alias),
+# `const { format, inspect: show } = require(..)` (F2: one binding per property) and
+# `require('./polyfill.cjs');` (F3: no binding) are IMPORTs, with no MEMBER and no CALL; load()'s
+# function-level `const { readFileSync } = require('node:fs')` binds below module level, so it is a
+# CALL (load:0) and no IMPORT. routes.mjs is an ES module: its `require` is the module-level
+# `const require = createRequire(import.meta.url)` (a MEMBER and a CALL), with createRequire imported
+# from node:module, so `const defaults = require('../defaults.json')` is an F1 IMPORT.
+# item_service.cjs's `module.exports = {..}` declares nothing (CommonJS exports are part 2's), so
+# ItemService and load are not exported. main.mjs: `* as routes` is a whole-module binding with
+# alias=routes; `export { route } from` is an IMPORT. view.jsx: JSX is no CALL; the arrow in an
+# attribute is its METHOD's region (route(name) is Item:0); `{ name }` is destructured, so Item has
+# no PARAM and route(name) reaches nothing. broken.js: a stray `)` directly under the program is one
+# UNKNOWN (decision 95); the class before and the function after stand.
+
+[structural]
+MODULE file:src/database/db.js:MODULE:$root name=src/database/db range=1:0-25:0
+MEMBER file:src/database/db.js:MEMBER:DEFAULT_PATH name=DEFAULT_PATH exported=true range=1:0-1:39 name_range=1:13-1:25
+TYPE_DECL file:src/database/db.js:TYPE_DECL:Database name=Database kind=class exported=true structural=true base_names=[] bases_complete=true range=3:0-24:1 name_range=3:13-3:21
+MEMBER file:src/database/db.js:MEMBER:Database.rows name=rows range=4:2-4:11 name_range=4:2-4:6
+MEMBER file:src/database/db.js:MEMBER:Database.#count name=#count range=5:2-5:12 name_range=5:2-5:8
+MEMBER file:src/database/db.js:MEMBER:Database.instances name=instances range=6:2-6:22 name_range=6:9-6:18
+METHOD file:src/database/db.js:METHOD:Database.connect name=connect kind=method params_count=1 exported=false async=false range=8:2-10:3 name_range=8:2-8:9
+PARAM file:src/database/db.js:PARAM:Database.connect.path name=path ordinal=0 default=DEFAULT_PATH range=8:10-8:29
+METHOD file:src/database/db.js:METHOD:Database.insert name=insert kind=method params_count=1 exported=false async=false range=12:2-15:3 name_range=12:2-12:8
+PARAM file:src/database/db.js:PARAM:Database.insert.row name=row ordinal=0 range=12:9-12:12
+METHOD file:src/database/db.js:METHOD:Database.size name=size kind=getter params_count=0 exported=false async=false range=17:2-19:3 name_range=17:6-17:10
+METHOD file:src/database/db.js:METHOD:Database.all name=all kind=method params_count=0 exported=false async=false range=21:2-23:3 name_range=21:2-21:5
+DECLARES file:src/database/db.js:MODULE:$root -> file:src/database/db.js:MEMBER:DEFAULT_PATH
+DECLARES file:src/database/db.js:MODULE:$root -> file:src/database/db.js:TYPE_DECL:Database
+DECLARES file:src/database/db.js:TYPE_DECL:Database -> file:src/database/db.js:MEMBER:Database.rows
+DECLARES file:src/database/db.js:TYPE_DECL:Database -> file:src/database/db.js:MEMBER:Database.#count
+DECLARES file:src/database/db.js:TYPE_DECL:Database -> file:src/database/db.js:MEMBER:Database.instances
+DECLARES file:src/database/db.js:TYPE_DECL:Database -> file:src/database/db.js:METHOD:Database.connect
+DECLARES file:src/database/db.js:TYPE_DECL:Database -> file:src/database/db.js:METHOD:Database.insert
+DECLARES file:src/database/db.js:TYPE_DECL:Database -> file:src/database/db.js:METHOD:Database.size
+DECLARES file:src/database/db.js:TYPE_DECL:Database -> file:src/database/db.js:METHOD:Database.all
+HAS_PARAM file:src/database/db.js:METHOD:Database.connect -> file:src/database/db.js:PARAM:Database.connect.path
+HAS_PARAM file:src/database/db.js:METHOD:Database.insert -> file:src/database/db.js:PARAM:Database.insert.row
+CALL file:src/database/db.js:CALL:Database.insert:0 callee_name=push receiver_text=this.rows args_count=1 kind=call range=14:4-14:23 status=ready
+IN_SCOPE file:src/database/db.js:CALL:Database.insert:0 -> file:src/database/db.js:METHOD:Database.insert
+REACHING_DEF file:src/database/db.js:PARAM:Database.insert.row -> file:src/database/db.js:CALL:Database.insert:0 variable=row
+SOURCE_FILE file:src/database/db.js:MODULE:$root -> file:src/database/db.js
+
+MODULE file:src/services/item_service.cjs:MODULE:$root name=src/services/item_service range=1:0-27:0
+IMPORT file:src/services/item_service.cjs:IMPORT:$root:0 source_text=node:path imported_names=[] bound_names=[path] bound_imports=[] alias=null is_type_only=false range=2:0-2:34
+IMPORT file:src/services/item_service.cjs:IMPORT:$root:1 source_text=node:util imported_names=[format,inspect] bound_names=[format,show] bound_imports=[format,inspect] alias=null is_type_only=false range=3:0-3:55
+IMPORT file:src/services/item_service.cjs:IMPORT:$root:2 source_text=./polyfill.cjs imported_names=[] bound_names=[] bound_imports=[] alias=null is_type_only=false range=4:0-4:26
+DECLARES file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs:IMPORT:$root:0
+DECLARES file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs:IMPORT:$root:1
+DECLARES file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs:IMPORT:$root:2
+TYPE_DECL file:src/services/item_service.cjs:TYPE_DECL:ItemService name=ItemService kind=class exported=false structural=true base_names=[] bases_complete=true range=6:0-19:1 name_range=6:6-6:17
+METHOD file:src/services/item_service.cjs:METHOD:ItemService.constructor name=constructor kind=constructor params_count=1 exported=false async=false range=7:2-9:3 name_range=7:2-7:13
+PARAM file:src/services/item_service.cjs:PARAM:ItemService.constructor.db name=db ordinal=0 range=7:14-7:16
+METHOD file:src/services/item_service.cjs:METHOD:ItemService.create name=create kind=method params_count=2 exported=false async=false range=11:2-13:3 name_range=11:2-11:8
+PARAM file:src/services/item_service.cjs:PARAM:ItemService.create.name name=name ordinal=0 range=11:9-11:13
+PARAM file:src/services/item_service.cjs:PARAM:ItemService.create.tags name=tags ordinal=1 range=11:15-11:22
+METHOD file:src/services/item_service.cjs:METHOD:ItemService.list name=list kind=method params_count=0 exported=false async=false range=15:2-18:3 name_range=15:2-15:6
+METHOD file:src/services/item_service.cjs:METHOD:load name=load kind=function params_count=1 exported=false async=false range=21:0-24:1 name_range=21:9-21:13
+PARAM file:src/services/item_service.cjs:PARAM:load.file name=file ordinal=0 range=21:14-21:18
+DECLARES file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs:TYPE_DECL:ItemService
+DECLARES file:src/services/item_service.cjs:TYPE_DECL:ItemService -> file:src/services/item_service.cjs:METHOD:ItemService.constructor
+DECLARES file:src/services/item_service.cjs:TYPE_DECL:ItemService -> file:src/services/item_service.cjs:METHOD:ItemService.create
+DECLARES file:src/services/item_service.cjs:TYPE_DECL:ItemService -> file:src/services/item_service.cjs:METHOD:ItemService.list
+DECLARES file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs:METHOD:load
+HAS_PARAM file:src/services/item_service.cjs:METHOD:ItemService.constructor -> file:src/services/item_service.cjs:PARAM:ItemService.constructor.db
+HAS_PARAM file:src/services/item_service.cjs:METHOD:ItemService.create -> file:src/services/item_service.cjs:PARAM:ItemService.create.name
+HAS_PARAM file:src/services/item_service.cjs:METHOD:ItemService.create -> file:src/services/item_service.cjs:PARAM:ItemService.create.tags
+HAS_PARAM file:src/services/item_service.cjs:METHOD:load -> file:src/services/item_service.cjs:PARAM:load.file
+CALL file:src/services/item_service.cjs:CALL:ItemService.create:0 callee_name=insert receiver_text=this.db args_count=2 kind=call range=12:11-12:51 status=ready
+CALL file:src/services/item_service.cjs:CALL:ItemService.create:1 callee_name=format receiver_text=null args_count=2 kind=call range=12:26-12:44 status=ready
+CALL file:src/services/item_service.cjs:CALL:ItemService.list:0 callee_name=all receiver_text=this.db args_count=0 kind=call range=16:17-16:30 status=ready
+CALL file:src/services/item_service.cjs:CALL:ItemService.list:1 callee_name=map receiver_text=rows args_count=1 kind=call range=17:11-17:39 status=ready
+CALL file:src/services/item_service.cjs:CALL:ItemService.list:2 callee_name=show receiver_text=null args_count=1 kind=call range=17:29-17:38 status=ready
+CALL file:src/services/item_service.cjs:CALL:load:0 callee_name=require receiver_text=null args_count=1 kind=call range=22:27-22:45 status=ready
+CALL file:src/services/item_service.cjs:CALL:load:1 callee_name=readFileSync receiver_text=null args_count=2 kind=call range=23:9-23:57 status=ready
+CALL file:src/services/item_service.cjs:CALL:load:2 callee_name=join receiver_text=path args_count=2 kind=call range=23:22-23:48 status=ready
+IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.create:0 -> file:src/services/item_service.cjs:METHOD:ItemService.create
+IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.create:1 -> file:src/services/item_service.cjs:METHOD:ItemService.create
+IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.list:0 -> file:src/services/item_service.cjs:METHOD:ItemService.list
+IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.list:1 -> file:src/services/item_service.cjs:METHOD:ItemService.list
+IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.list:2 -> file:src/services/item_service.cjs:METHOD:ItemService.list
+IN_SCOPE file:src/services/item_service.cjs:CALL:load:0 -> file:src/services/item_service.cjs:METHOD:load
+IN_SCOPE file:src/services/item_service.cjs:CALL:load:1 -> file:src/services/item_service.cjs:METHOD:load
+IN_SCOPE file:src/services/item_service.cjs:CALL:load:2 -> file:src/services/item_service.cjs:METHOD:load
+REACHING_DEF file:src/services/item_service.cjs:PARAM:ItemService.create.tags -> file:src/services/item_service.cjs:CALL:ItemService.create:0 variable=tags
+REACHING_DEF file:src/services/item_service.cjs:PARAM:ItemService.create.name -> file:src/services/item_service.cjs:CALL:ItemService.create:1 variable=name
+REACHING_DEF file:src/services/item_service.cjs:PARAM:load.file -> file:src/services/item_service.cjs:CALL:load:2 variable=file
+SOURCE_FILE file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs
+
+MODULE file:src/services/polyfill.cjs:MODULE:$root name=src/services/polyfill range=1:0-2:0
+SOURCE_FILE file:src/services/polyfill.cjs:MODULE:$root -> file:src/services/polyfill.cjs
+
+MODULE file:src/api/routes.mjs:MODULE:$root name=src/api/routes range=1:0-29:0
+IMPORT file:src/api/routes.mjs:IMPORT:$root:0 source_text=node:module imported_names=[createRequire] bound_names=[createRequire] bound_imports=[createRequire] alias=null is_type_only=false range=1:0-1:44
+IMPORT file:src/api/routes.mjs:IMPORT:$root:1 source_text=../services/item_service.cjs imported_names=[ItemService] bound_names=[ItemService] bound_imports=[ItemService] alias=null is_type_only=false range=2:0-2:59
+IMPORT file:src/api/routes.mjs:IMPORT:$root:2 source_text=../defaults.json imported_names=[] bound_names=[defaults] bound_imports=[] alias=null is_type_only=false range=5:0-5:45
+DECLARES file:src/api/routes.mjs:MODULE:$root -> file:src/api/routes.mjs:IMPORT:$root:0
+DECLARES file:src/api/routes.mjs:MODULE:$root -> file:src/api/routes.mjs:IMPORT:$root:1
+DECLARES file:src/api/routes.mjs:MODULE:$root -> file:src/api/routes.mjs:IMPORT:$root:2
+MEMBER file:src/api/routes.mjs:MEMBER:require name=require exported=false range=4:0-4:47 name_range=4:6-4:13
+DECLARES file:src/api/routes.mjs:MODULE:$root -> file:src/api/routes.mjs:MEMBER:require
+TYPE_DECL file:src/api/routes.mjs:TYPE_DECL:Router name=Router kind=class exported=false structural=true base_names=[] bases_complete=true range=7:0-13:1 name_range=7:6-7:12
+MEMBER file:src/api/routes.mjs:MEMBER:Router.routes name=routes range=8:2-8:13 name_range=8:2-8:8
+METHOD file:src/api/routes.mjs:METHOD:Router.add name=add kind=method params_count=2 exported=false async=false range=10:2-12:3 name_range=10:2-10:5
+PARAM file:src/api/routes.mjs:PARAM:Router.add.path name=path ordinal=0 range=10:6-10:10
+PARAM file:src/api/routes.mjs:PARAM:Router.add.handler name=handler ordinal=1 range=10:12-10:19
+DECLARES file:src/api/routes.mjs:MODULE:$root -> file:src/api/routes.mjs:TYPE_DECL:Router
+DECLARES file:src/api/routes.mjs:TYPE_DECL:Router -> file:src/api/routes.mjs:MEMBER:Router.routes
+DECLARES file:src/api/routes.mjs:TYPE_DECL:Router -> file:src/api/routes.mjs:METHOD:Router.add
+HAS_PARAM file:src/api/routes.mjs:METHOD:Router.add -> file:src/api/routes.mjs:PARAM:Router.add.path
+HAS_PARAM file:src/api/routes.mjs:METHOD:Router.add -> file:src/api/routes.mjs:PARAM:Router.add.handler
+TYPE_DECL file:src/api/routes.mjs:TYPE_DECL:ItemAPI name=ItemAPI kind=class exported=true structural=true base_names=[Router] bases_complete=true range=15:0-26:1 name_range=15:13-15:20
+MEMBER file:src/api/routes.mjs:MEMBER:ItemAPI.service name=service range=16:2-16:9 name_range=16:2-16:9
+METHOD file:src/api/routes.mjs:METHOD:ItemAPI.constructor name=constructor kind=constructor params_count=1 exported=false async=false range=18:2-21:3 name_range=18:2-18:13
+PARAM file:src/api/routes.mjs:PARAM:ItemAPI.constructor.service name=service ordinal=0 range=18:14-18:21
+METHOD file:src/api/routes.mjs:METHOD:ItemAPI.getItems name=getItems kind=method params_count=0 exported=false async=false range=23:2-25:3 name_range=23:2-23:10
+DECLARES file:src/api/routes.mjs:MODULE:$root -> file:src/api/routes.mjs:TYPE_DECL:ItemAPI
+DECLARES file:src/api/routes.mjs:TYPE_DECL:ItemAPI -> file:src/api/routes.mjs:MEMBER:ItemAPI.service
+DECLARES file:src/api/routes.mjs:TYPE_DECL:ItemAPI -> file:src/api/routes.mjs:METHOD:ItemAPI.constructor
+DECLARES file:src/api/routes.mjs:TYPE_DECL:ItemAPI -> file:src/api/routes.mjs:METHOD:ItemAPI.getItems
+HAS_PARAM file:src/api/routes.mjs:METHOD:ItemAPI.constructor -> file:src/api/routes.mjs:PARAM:ItemAPI.constructor.service
+METHOD file:src/api/routes.mjs:METHOD:route name=route kind=lambda_named params_count=2 exported=true async=false range=28:0-28:80 name_range=28:13-28:18
+PARAM file:src/api/routes.mjs:PARAM:route.api name=api ordinal=0 range=28:22-28:25
+PARAM file:src/api/routes.mjs:PARAM:route.path name=path ordinal=1 default=defaults.root range=28:27-28:47
+DECLARES file:src/api/routes.mjs:MODULE:$root -> file:src/api/routes.mjs:METHOD:route
+HAS_PARAM file:src/api/routes.mjs:METHOD:route -> file:src/api/routes.mjs:PARAM:route.api
+HAS_PARAM file:src/api/routes.mjs:METHOD:route -> file:src/api/routes.mjs:PARAM:route.path
+CALL file:src/api/routes.mjs:CALL:$root:0 callee_name=createRequire receiver_text=null args_count=1 kind=call range=4:16-4:46 status=ready
+CALL file:src/api/routes.mjs:CALL:Router.add:0 callee_name=push receiver_text=this.routes args_count=1 kind=call range=11:4-11:39 status=ready
+CALL file:src/api/routes.mjs:CALL:ItemAPI.constructor:0 callee_name=super receiver_text=null args_count=0 kind=call range=19:4-19:11 status=ready
+CALL file:src/api/routes.mjs:CALL:ItemAPI.getItems:0 callee_name=list receiver_text=this.service args_count=0 kind=call range=24:11-24:30 status=ready
+CALL file:src/api/routes.mjs:CALL:route:0 callee_name=add receiver_text=api args_count=2 kind=call range=28:52-28:79 status=ready
+IN_SCOPE file:src/api/routes.mjs:CALL:$root:0 -> file:src/api/routes.mjs:MODULE:$root
+IN_SCOPE file:src/api/routes.mjs:CALL:Router.add:0 -> file:src/api/routes.mjs:METHOD:Router.add
+IN_SCOPE file:src/api/routes.mjs:CALL:ItemAPI.constructor:0 -> file:src/api/routes.mjs:METHOD:ItemAPI.constructor
+IN_SCOPE file:src/api/routes.mjs:CALL:ItemAPI.getItems:0 -> file:src/api/routes.mjs:METHOD:ItemAPI.getItems
+IN_SCOPE file:src/api/routes.mjs:CALL:route:0 -> file:src/api/routes.mjs:METHOD:route
+REACHING_DEF file:src/api/routes.mjs:PARAM:route.path -> file:src/api/routes.mjs:CALL:route:0 variable=path
+SOURCE_FILE file:src/api/routes.mjs:MODULE:$root -> file:src/api/routes.mjs
+
+MODULE file:src/main.mjs:MODULE:$root name=src/main range=1:0-15:0
+IMPORT file:src/main.mjs:IMPORT:$root:0 source_text=./api/routes.mjs imported_names=[] bound_names=[routes] bound_imports=[] alias=routes is_type_only=false range=1:0-1:43
+IMPORT file:src/main.mjs:IMPORT:$root:1 source_text=./database/db.js imported_names=[Database,DEFAULT_PATH] bound_names=[Database,path] bound_imports=[Database,DEFAULT_PATH] alias=null is_type_only=false range=2:0-2:66
+IMPORT file:src/main.mjs:IMPORT:$root:2 source_text=./services/item_service.cjs imported_names=[default] bound_names=[service] bound_imports=[default] alias=null is_type_only=false range=3:0-3:50
+IMPORT file:src/main.mjs:IMPORT:$root:3 source_text=./api/routes.mjs imported_names=[route] bound_names=[route] bound_imports=[route] alias=null is_type_only=false range=4:0-4:41
+DECLARES file:src/main.mjs:MODULE:$root -> file:src/main.mjs:IMPORT:$root:0
+DECLARES file:src/main.mjs:MODULE:$root -> file:src/main.mjs:IMPORT:$root:1
+DECLARES file:src/main.mjs:MODULE:$root -> file:src/main.mjs:IMPORT:$root:2
+DECLARES file:src/main.mjs:MODULE:$root -> file:src/main.mjs:IMPORT:$root:3
+METHOD file:src/main.mjs:METHOD:main name=main kind=function params_count=2 exported=true async=true range=6:0-12:1 name_range=6:22-6:26
+PARAM file:src/main.mjs:PARAM:main.argv name=argv ordinal=0 range=6:27-6:31
+PARAM file:src/main.mjs:PARAM:main.rest name=rest ordinal=2 range=6:51-6:58
+DECLARES file:src/main.mjs:MODULE:$root -> file:src/main.mjs:METHOD:main
+HAS_PARAM file:src/main.mjs:METHOD:main -> file:src/main.mjs:PARAM:main.argv
+HAS_PARAM file:src/main.mjs:METHOD:main -> file:src/main.mjs:PARAM:main.rest
+CALL file:src/main.mjs:CALL:main:0 callee_name=Database receiver_text=null args_count=0 kind=new range=7:13-7:27 status=ready
+CALL file:src/main.mjs:CALL:main:1 callee_name=connect receiver_text=db args_count=1 kind=call range=8:2-8:29 status=ready
+CALL file:src/main.mjs:CALL:main:2 callee_name=ItemAPI receiver_text=routes args_count=1 kind=new range=9:14-9:61 status=ready
+CALL file:src/main.mjs:CALL:main:3 callee_name=ItemService receiver_text=service args_count=1 kind=new range=9:33-9:60 status=ready
+CALL file:src/main.mjs:CALL:main:4 callee_name=log receiver_text=console args_count=1 kind=call range=10:15-10:32 status=ready
+CALL file:src/main.mjs:CALL:main:5 callee_name=getItems receiver_text=api args_count=0 kind=await range=11:9-11:29 status=ready
+CALL file:src/main.mjs:CALL:$root:0 callee_name=main receiver_text=null args_count=1 kind=call range=14:0-14:27 status=ready
+CALL file:src/main.mjs:CALL:$root:1 callee_name=slice receiver_text=process.argv args_count=1 kind=call range=14:5-14:26 status=ready
+IN_SCOPE file:src/main.mjs:CALL:main:0 -> file:src/main.mjs:METHOD:main
+IN_SCOPE file:src/main.mjs:CALL:main:1 -> file:src/main.mjs:METHOD:main
+IN_SCOPE file:src/main.mjs:CALL:main:2 -> file:src/main.mjs:METHOD:main
+IN_SCOPE file:src/main.mjs:CALL:main:3 -> file:src/main.mjs:METHOD:main
+IN_SCOPE file:src/main.mjs:CALL:main:4 -> file:src/main.mjs:METHOD:main
+IN_SCOPE file:src/main.mjs:CALL:main:5 -> file:src/main.mjs:METHOD:main
+IN_SCOPE file:src/main.mjs:CALL:$root:0 -> file:src/main.mjs:MODULE:$root
+IN_SCOPE file:src/main.mjs:CALL:$root:1 -> file:src/main.mjs:MODULE:$root
+REACHING_DEF file:src/main.mjs:PARAM:main.rest -> file:src/main.mjs:CALL:main:4 variable=rest
+SOURCE_FILE file:src/main.mjs:MODULE:$root -> file:src/main.mjs
+
+MODULE file:src/view.jsx:MODULE:$root name=src/view range=1:0-10:0
+IMPORT file:src/view.jsx:IMPORT:$root:0 source_text=./main.mjs imported_names=[route] bound_names=[route] bound_imports=[route] alias=null is_type_only=false range=1:0-1:35
+DECLARES file:src/view.jsx:MODULE:$root -> file:src/view.jsx:IMPORT:$root:0
+METHOD file:src/view.jsx:METHOD:Item name=Item kind=function params_count=0 exported=true async=false range=3:0-5:1 name_range=3:16-3:20
+METHOD file:src/view.jsx:METHOD:List name=List kind=function params_count=1 exported=true async=false range=7:0-9:1 name_range=7:24-7:28
+PARAM file:src/view.jsx:PARAM:List.props name=props ordinal=0 range=7:29-7:34
+DECLARES file:src/view.jsx:MODULE:$root -> file:src/view.jsx:METHOD:Item
+DECLARES file:src/view.jsx:MODULE:$root -> file:src/view.jsx:METHOD:List
+HAS_PARAM file:src/view.jsx:METHOD:List -> file:src/view.jsx:PARAM:List.props
+CALL file:src/view.jsx:CALL:Item:0 callee_name=route receiver_text=null args_count=1 kind=call range=4:28-4:39 status=ready
+CALL file:src/view.jsx:CALL:List:0 callee_name=map receiver_text=props.items args_count=1 kind=call range=8:14-8:61 status=ready
+IN_SCOPE file:src/view.jsx:CALL:Item:0 -> file:src/view.jsx:METHOD:Item
+IN_SCOPE file:src/view.jsx:CALL:List:0 -> file:src/view.jsx:METHOD:List
+SOURCE_FILE file:src/view.jsx:MODULE:$root -> file:src/view.jsx
+
+MODULE file:src/broken.js:MODULE:$root name=src/broken range=1:0-7:0
+TYPE_DECL file:src/broken.js:TYPE_DECL:Store name=Store kind=class exported=true structural=true base_names=[] bases_complete=true range=1:0-4:1 name_range=1:13-1:18
+MEMBER file:src/broken.js:MEMBER:Store.items name=items range=2:2-2:12 name_range=2:2-2:7
+METHOD file:src/broken.js:METHOD:Store.add name=add kind=method params_count=1 exported=false async=false range=3:2-3:14 name_range=3:2-3:5
+PARAM file:src/broken.js:PARAM:Store.add.item name=item ordinal=0 range=3:6-3:10
+UNKNOWN file:src/broken.js:UNKNOWN:$root:0 reason=syntax-error range=5:0-5:1
+METHOD file:src/broken.js:METHOD:after name=after kind=function params_count=1 exported=true async=false range=6:0-6:35 name_range=6:16-6:21
+PARAM file:src/broken.js:PARAM:after.count name=count ordinal=0 default=0 range=6:22-6:31
+DECLARES file:src/broken.js:MODULE:$root -> file:src/broken.js:TYPE_DECL:Store
+DECLARES file:src/broken.js:TYPE_DECL:Store -> file:src/broken.js:MEMBER:Store.items
+DECLARES file:src/broken.js:TYPE_DECL:Store -> file:src/broken.js:METHOD:Store.add
+HAS_PARAM file:src/broken.js:METHOD:Store.add -> file:src/broken.js:PARAM:Store.add.item
+DECLARES file:src/broken.js:MODULE:$root -> file:src/broken.js:METHOD:after
+HAS_PARAM file:src/broken.js:METHOD:after -> file:src/broken.js:PARAM:after.count
+SOURCE_FILE file:src/broken.js:MODULE:$root -> file:src/broken.js
+
+[symbols]
+DEFINES file:src/database/db.js:MODULE:$root -> `src/database/db.js`/
+DEFINES file:src/database/db.js:MEMBER:DEFAULT_PATH -> `src/database/db.js`/DEFAULT_PATH.
+DEFINES file:src/database/db.js:TYPE_DECL:Database -> `src/database/db.js`/Database#
+DEFINES file:src/database/db.js:MEMBER:Database.rows -> `src/database/db.js`/Database#rows.
+DEFINES file:src/database/db.js:MEMBER:Database.#count -> `src/database/db.js`/Database#`#count`.
+DEFINES file:src/database/db.js:MEMBER:Database.instances -> `src/database/db.js`/Database#instances.
+DEFINES file:src/database/db.js:METHOD:Database.connect -> `src/database/db.js`/Database#connect().
+DEFINES file:src/database/db.js:METHOD:Database.insert -> `src/database/db.js`/Database#insert().
+DEFINES file:src/database/db.js:METHOD:Database.size -> `src/database/db.js`/Database#size().
+DEFINES file:src/database/db.js:METHOD:Database.all -> `src/database/db.js`/Database#all().
+DEFINES file:src/services/item_service.cjs:MODULE:$root -> `src/services/item_service.cjs`/
+DEFINES file:src/services/item_service.cjs:TYPE_DECL:ItemService -> `src/services/item_service.cjs`/ItemService#
+DEFINES file:src/services/item_service.cjs:METHOD:ItemService.constructor -> `src/services/item_service.cjs`/ItemService#constructor().
+DEFINES file:src/services/item_service.cjs:METHOD:ItemService.create -> `src/services/item_service.cjs`/ItemService#create().
+DEFINES file:src/services/item_service.cjs:METHOD:ItemService.list -> `src/services/item_service.cjs`/ItemService#list().
+DEFINES file:src/services/item_service.cjs:METHOD:load -> `src/services/item_service.cjs`/load().
+DEFINES file:src/services/polyfill.cjs:MODULE:$root -> `src/services/polyfill.cjs`/
+DEFINES file:src/api/routes.mjs:MODULE:$root -> `src/api/routes.mjs`/
+DEFINES file:src/api/routes.mjs:MEMBER:require -> `src/api/routes.mjs`/require.
+DEFINES file:src/api/routes.mjs:TYPE_DECL:Router -> `src/api/routes.mjs`/Router#
+DEFINES file:src/api/routes.mjs:MEMBER:Router.routes -> `src/api/routes.mjs`/Router#routes.
+DEFINES file:src/api/routes.mjs:METHOD:Router.add -> `src/api/routes.mjs`/Router#add().
+DEFINES file:src/api/routes.mjs:TYPE_DECL:ItemAPI -> `src/api/routes.mjs`/ItemAPI#
+DEFINES file:src/api/routes.mjs:MEMBER:ItemAPI.service -> `src/api/routes.mjs`/ItemAPI#service.
+DEFINES file:src/api/routes.mjs:METHOD:ItemAPI.constructor -> `src/api/routes.mjs`/ItemAPI#constructor().
+DEFINES file:src/api/routes.mjs:METHOD:ItemAPI.getItems -> `src/api/routes.mjs`/ItemAPI#getItems().
+DEFINES file:src/api/routes.mjs:METHOD:route -> `src/api/routes.mjs`/route().
+DEFINES file:src/main.mjs:MODULE:$root -> `src/main.mjs`/
+DEFINES file:src/main.mjs:METHOD:main -> `src/main.mjs`/main().
+DEFINES file:src/view.jsx:MODULE:$root -> `src/view.jsx`/
+DEFINES file:src/view.jsx:METHOD:Item -> `src/view.jsx`/Item().
+DEFINES file:src/view.jsx:METHOD:List -> `src/view.jsx`/List().
+DEFINES file:src/broken.js:MODULE:$root -> `src/broken.js`/
+DEFINES file:src/broken.js:TYPE_DECL:Store -> `src/broken.js`/Store#
+DEFINES file:src/broken.js:MEMBER:Store.items -> `src/broken.js`/Store#items.
+DEFINES file:src/broken.js:METHOD:Store.add -> `src/broken.js`/Store#add().
+DEFINES file:src/broken.js:METHOD:after -> `src/broken.js`/after().

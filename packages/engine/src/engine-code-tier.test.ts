@@ -646,8 +646,11 @@ describe('the warnings together (decision 101)', () => {
       'b.py': ['internal', 'b broke'],
       'c.py': ['internal', 'c broke'],
     };
+    // J1 (BMO-170 part 1, decision 338): javascript has an adapter now, so this extractor covers
+    // python only, keeping e.mjs the indexed file with no extractor.
     const mixed: Extractor = {
       ...real,
+      grammars: ['python'],
       extract: (request) => {
         const fail = failing[request.path];
         if (fail !== undefined)
@@ -658,8 +661,8 @@ describe('the warnings together (decision 101)', () => {
           : got;
       },
     };
-    // Sprint 84 (U6b.1a): e.mjs is the indexed file with no extractor (javascript, C-PARSE Q2; was
-    // e.ts, which has one now). Flagged: the JS decision after sprint 86 changes this case.
+    // Sprint 84 (U6b.1a): e.mjs is the indexed file with no extractor (was e.ts); since J1 through
+    // the python-only extractor above.
     const root = await tree({ 'a.py': 'a', 'b.py': 'b', 'c.py': 'c', 'd.py': 'd', 'e.mjs': 'e' });
     const report = await indexWith(engineOn(recorded().sink, { extractor: mixed }), root);
     expect(report.warnings).toEqual([
@@ -815,9 +818,14 @@ function parseRig(onParse: (request: ParseRequest, service: ParseService) => voi
 describe('one ParseService per engine, bytes read once (decision 100; C-PARSE I19)', () => {
   it('none until the first python file; one for every index after; never two live trees', async () => {
     const p = parseRig();
-    const engine = engineOn(recorded().sink, { createParseService: p.make });
-    // Sprint 84 (U6b.1a): a.mjs is the parseable file with no extractor (was a.ts, which has one now):
-    // it makes no service. Flagged: the JS decision after sprint 86 changes this case.
+    // J1 (BMO-170 part 1, decision 338): javascript has an adapter now, so the engine's extractor
+    // covers python only, keeping a.mjs a parseable file with no extractor.
+    const engine = engineOn(recorded().sink, {
+      createParseService: p.make,
+      extractor: { ...createExtractor(), grammars: ['python'] },
+    });
+    // Sprint 84 (U6b.1a): a.mjs is the parseable file with no extractor (was a.ts): it makes no
+    // service.
     await indexWith(engine, await tree({ 'a.mjs': 'a', 'n.txt': 'n' }));
     expect(p.services).toHaveLength(0);
     const root = await tree({ 'a.py': 'a', 'b.py': 'b', 'c/d.py': 'd' });

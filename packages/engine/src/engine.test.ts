@@ -280,8 +280,9 @@ describe('index with a session: ONE merge-filesystem op, then the code tier, thr
     const memory = createMemoryStore();
     const { report } = await index(root, memory);
     // U6a.3-2: d.py's MODULE and SYMBOL, DEFINES and SOURCE_FILE (its FILE row merges, no new node);
-    // sprint 84 (U6b.1a): a.ts's and b.tsx's the same, two nodes and two edges each (c.mjs has none)
-    expect(await memory.stats()).toMatchObject({ nodeCount: 12, edgeCount: 11 });
+    // sprint 84 (U6b.1a): a.ts's and b.tsx's the same, two nodes and two edges each; J1 (BMO-170
+    // part 1, decision 338): c.mjs's too, javascript's extractor
+    expect(await memory.stats()).toMatchObject({ nodeCount: 14, edgeCount: 13 });
     expect(await memory.nodeKeys('DIRECTORY')).toEqual(['.']);
     const language = async (p: string) =>
       (await memory.readFile(wp(p))).nodes.find((n) => n.label === 'FILE')?.properties['language'];
@@ -477,16 +478,16 @@ describe('IndexReport', () => {
   });
 
   // U6a.3-2 (decision 101): the U6a warning is gone; languages with no extractor are named instead.
-  // Sprint 84 (U6b.1a): typescript and tsx have one now, so javascript (c.mjs) is the one named.
-  it('warns of indexed languages with no extractor, sorted, of nothing for python, and when no file was indexed', async () => {
+  // Sprint 84 (U6b.1a): typescript and tsx have one now. J1 (BMO-170 part 1, decision 338):
+  // javascript (c.mjs) has one too, so every language the registry parses is extracted and no tree
+  // here draws the warning (engine-code-tier.test.ts keeps it, through an extractor without one).
+  it('warns of nothing for the four extracted languages, and when no file was indexed', async () => {
     const python = await index(await tree({ 'a.py': '' }), undefined, { dryRun: true });
     expect(python.report.warnings).toEqual([]);
 
     const mixed = await tree({ 'a.ts': '', 'b.tsx': '', 'c.mjs': '', 'd.py': '', 'e.txt': '' });
     const some = await index(mixed, undefined, { dryRun: true });
-    expect(some.report.warnings).toEqual([
-      'no extractor for javascript (C-PARSE Q2: parseable, not extractable): FILE tier only',
-    ]);
+    expect(some.report.warnings).toEqual([]);
 
     const none = await tree({ 'notes.txt': '' });
     const { report } = await index(none, undefined, { dryRun: true });

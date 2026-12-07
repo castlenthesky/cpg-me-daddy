@@ -301,6 +301,11 @@ describe('the language adapter', () => {
       true | undefined
     >();
     expectTypeOf<LanguageAdapter['boundLocallyByFirstPart']>().toEqualTypeOf<true | undefined>();
+    // Decision 338 (sprint J1, BMO-170 part 1): the adapter for one file, asked once per extract with
+    // its root (JavaScript's binds the file's require names); absent, the adapter itself.
+    expectTypeOf<LanguageAdapter['forFile']>().toEqualTypeOf<
+      ((root: SyntaxNode) => LanguageAdapter) | undefined
+    >();
     // Decision 278 (sprint 89d): Python's dotted-site checker, built once per file.
     expectTypeOf<LanguageAdapter['dottedFirstPartBound']>().toEqualTypeOf<
       ((root: SyntaxNode) => (node: SyntaxNode, name: string) => boolean) | undefined

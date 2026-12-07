@@ -557,8 +557,9 @@ async function drainRetries(clock: Clock): Promise<void> {
 
 describe('start: index, then ready (decision 60)', () => {
   it('runs index() and emits ready as seq 0 with its report; an unchanged disk writes nothing more', async () => {
-    // Sprint 84: TS now extracts, so a.ts's stand-in is a.js (javascript: parseable, no extractor),
-    // which keeps index()'s one warning on ready. FLAGGED: the JS decision after sprint 86 changes it.
+    // Sprint 84: TS now extracts, so a.ts's stand-in is a.js, parseable with no extractor, which keeps
+    // index()'s one warning on ready. J1 (BMO-170 part 1, decision 338): javascript has an adapter
+    // now, so the watch and its twin run an extractor that covers python only.
     const root = await tree({
       'a.js': 'a',
       'src/b.py': 'b',
@@ -566,10 +567,11 @@ describe('start: index, then ready (decision 60)', () => {
       'lib.min.js': 'm',
       'node_modules/x.js': 'x',
     });
-    const run = await start(root);
+    const pythonOnly: Extractor = { ...createExtractor(), grammars: ['python'] };
+    const run = await start(root, { codeTier: { extractor: pythonOnly } });
     await ready(run);
 
-    const twin = createEngine({ version: '1', consumers: HEADLESS });
+    const twin = createEngine({ version: '1', consumers: HEADLESS }, { extractor: pythonOnly });
     const twinSession = await twin.connect(TARGET, { readOnly: false });
     const signal = new AbortController().signal;
     const report = await twin.index(
@@ -2327,9 +2329,12 @@ async function ownedUnder(store: MemoryStore, file: string): Promise<string[]> {
 describe('the code tier on save (decision 102; BMO-43)', () => {
   it('a created .py: merge-filesystem, then its replace-file; per change, its own delta, then its code delta', async () => {
     // Sprint 84: TS now extracts; controller ruling: a.ts's stand-in is a plain file, and t.ts's is
-    // t.js, the parseable file with no extractor. FLAGGED: the JS decision after sprint 86 changes it.
+    // t.js, the parseable file with no extractor. J1 (BMO-170 part 1, decision 338): javascript has
+    // an adapter now, so the watch runs an extractor that covers python only.
     const root = await tree({ 'a.txt': 'a' });
-    const run = await start(root);
+    const run = await start(root, {
+      codeTier: { extractor: { ...createExtractor(), grammars: ['python'] } },
+    });
     await ready(run);
     const skip = run.memory.ops.length;
     await writeFile(join(root, 'n.py'), '# n = 1\n');

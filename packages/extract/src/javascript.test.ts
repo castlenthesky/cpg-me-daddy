@@ -1,0 +1,255 @@
+// The JavaScript adapter's surface (BMO-170 part 1, sprint J1; controller decision 338 and its S1
+// answer C1): its registration, the MODULE name rule and the CoverageManifest. Expected values come
+// from C-EXTRACT (I13 totality, I25, the BMO-170 amendment), C-PARSE I5 and Q2 (javascript is the
+// fourth registered grammar; .js, .mjs, .cjs and .jsx route to it), and the J1 checkpoint's design
+// (reports/J1-checkpoint.md): the TypeScript adapter's rules where the grammars agree, the statement
+// tier declared and not emitted (J1b), and every construct a JavaScript file is not given a gap row
+// whose trackingId is BMO-170. The table on real trees is javascript-decl.test.ts,
+// javascript-imports.test.ts and javascript-calls.test.ts; the corpus is ladder.test.ts (js-layered).
+import { EDGE_TYPES, NODE_LABELS, isWorkspacePath } from '@cpg/model';
+import { describe, expect, it } from 'vitest';
+import type { CoverageManifest, Disposition } from './contract';
+import { createExtractor } from './extractor';
+import { javaScriptAdapter } from './javascript';
+import { ADAPTER_GRAMMARS, adapterFor } from './registry';
+import { typeScriptAdapter } from './typescript';
+import { EXTRACT_CONTRACT_VERSION } from './version';
+
+const LABELS: string[] = NODE_LABELS.map((n) => n.label);
+const EDGES: string[] = EDGE_TYPES.map((e) => e.type);
+
+const row = (manifest: CoverageManifest, key: string): Disposition | undefined =>
+  (manifest.nodes as Record<string, Disposition>)[key] ??
+  (manifest.edges as Record<string, Disposition>)[key];
+
+const state = (manifest: CoverageManifest, key: string): string | undefined => {
+  const d = row(manifest, key);
+  if (d === undefined) return undefined;
+  if (d.state === 'not-mine') return `not-mine ${d.owner}`;
+  if (d.state === 'declared-not-emitted') return `declared-not-emitted ${d.trackingId}`;
+  return 'emits';
+};
+
+/** The statement tier's rows: J1b's (controller answer C1.3), so declared and not emitted here. */
+const STATEMENT_TIER = [
+  'STATEMENT',
+  'CONTROL_STRUCTURE',
+  'RETURN',
+  'METHOD_RETURN',
+  'CFG',
+  'CONTAINS',
+  'HAS_CALL',
+  'CDG',
+];
+
+/**
+ * The 32 node types the TypeScript adapter names that the javascript grammar (0.25.0) does not have
+ * (measured at the J1 checkpoint from the two grammars' node-types.json): no JavaScript row may come
+ * from one.
+ */
+const TS_ONLY_NODE_TYPES =
+  `abstract_class_declaration abstract_method_signature accessibility_modifier
+ambient_declaration call_signature constraint construct_signature enum_assignment enum_declaration
+extends_clause extends_type_clause function_signature implements_clause import_alias
+import_require_clause index_signature interface_declaration internal_module method_signature module
+non_null_expression object_type optional_parameter property_signature public_field_definition
+required_parameter type type_alias_declaration type_arguments type_identifier type_parameter
+type_parameters`.split(/\s+/);
+
+describe('the javascript adapter (decision 338)', () => {
+  it('its grammar id, its own SYMBOL language, the program root, no CALLS of its own', () => {
+    expect(javaScriptAdapter.grammarId).toBe('javascript');
+    expect(javaScriptAdapter.language).toBe('javascript');
+    expect(javaScriptAdapter.moduleRootType).toBe('program');
+    expect(javaScriptAdapter.writesCallEdges).toBe(false);
+    expect(javaScriptAdapter.boundLocallyByFirstPart).toBe(true);
+    // RefSite.thisMethod is part 3's (a gap row below), so no rebindsThis hook.
+    expect('rebindsThis' in javaScriptAdapter).toBe(false);
+  });
+
+  it('is the registry entry for javascript, after python, typescript and tsx (C-PARSE Q2 amended)', () => {
+    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx', 'javascript']);
+    expect(adapterFor('javascript')).toBe(javaScriptAdapter);
+    expect(createExtractor().grammars).toEqual(['python', 'typescript', 'tsx', 'javascript']);
+    expect(createExtractor().coverage('javascript')).toBe(javaScriptAdapter.coverage());
+  });
+});
+
+describe("the MODULE's name: the workspace path less one JavaScript extension", () => {
+  it.each([
+    ['main.js', 'main'],
+    ['src/api/routes.mjs', 'src/api/routes'],
+    ['lib/item.cjs', 'lib/item'],
+    ['src/view.jsx', 'src/view'],
+    ['x.min.js', 'x.min'],
+    ['a.js.mjs', 'a.js'],
+    ['LOUD.MJS', 'LOUD'],
+    ['Mixed.Jsx', 'Mixed'],
+  ])('%s -> %s', (path, name) => {
+    if (!isWorkspacePath(path)) throw new Error(`not a workspace path: ${path}`);
+    expect(javaScriptAdapter.moduleName(path)).toBe(name);
+  });
+});
+
+describe('the CoverageManifest (I13; the J1 checkpoint)', () => {
+  it('is under the contract version, total over every label and edge, frozen and the same object', () => {
+    const manifest = javaScriptAdapter.coverage();
+    expect(manifest.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
+    expect(manifest.grammarId).toBe('javascript');
+    expect(Object.keys(manifest.nodes).toSorted()).toEqual(LABELS.toSorted());
+    expect(Object.keys(manifest.edges).toSorted()).toEqual(EDGES.toSorted());
+    expect(Object.isFrozen(manifest)).toBe(true);
+    expect(javaScriptAdapter.coverage()).toBe(manifest);
+  });
+
+  it("is TypeScript's in every row but the statement tier's and CALLS, which are BMO-170's", () => {
+    const js = javaScriptAdapter.coverage();
+    const ts = typeScriptAdapter.coverage();
+    const keys = [...LABELS, ...EDGES];
+    const want = Object.fromEntries(
+      keys.map((k) => [
+        k,
+        STATEMENT_TIER.includes(k) || k === 'CALLS' ? 'declared-not-emitted BMO-170' : state(ts, k),
+      ]),
+    );
+    expect(Object.fromEntries(keys.map((k) => [k, state(js, k)]))).toEqual(want);
+    const unexplained = [...STATEMENT_TIER, 'CALLS'].filter((k) => {
+      const d = row(js, k);
+      return d?.state !== 'declared-not-emitted' || d.reason.trim() === '';
+    });
+    expect(unexplained).toEqual([]);
+  });
+
+  it('names the javascript node types each declaration, call and import row comes from', () => {
+    const js = javaScriptAdapter.coverage();
+    const from = (key: string) => {
+      const d = row(js, key);
+      return d?.state === 'emits' ? d.fromNodeTypes : [];
+    };
+    expect(from('MODULE')).toEqual(['program']);
+    expect(from('TYPE_DECL')).toEqual(['class_declaration', 'export_statement']);
+    expect(from('METHOD')).toEqual([
+      'function_declaration',
+      'generator_function_declaration',
+      'method_definition',
+      'lexical_declaration',
+      'export_statement',
+    ]);
+    // A bare parameter, a default (`b = 1`) and a rest (`...r`): formal_parameters' own children.
+    expect(from('PARAM')).toEqual(['identifier', 'assignment_pattern', 'rest_pattern']);
+    expect(from('MEMBER')).toEqual([
+      'export_statement',
+      'lexical_declaration',
+      'field_definition',
+      'variable_declaration',
+    ]);
+    expect(from('CALL')).toEqual([
+      'call_expression',
+      'new_expression',
+      'await_expression',
+      'decorator',
+    ]);
+    // ESM statements, then F1 and F2 (a variable statement) and F3 (an expression statement).
+    expect(from('IMPORT')).toEqual([
+      'import_statement',
+      'export_statement',
+      'lexical_declaration',
+      'variable_declaration',
+      'expression_statement',
+    ]);
+    expect(from('UNKNOWN')).toEqual(['ERROR']);
+  });
+
+  it('no row and no gap names a node type only the TypeScript grammars have', () => {
+    const js = javaScriptAdapter.coverage();
+    const rows = [...Object.entries(js.nodes), ...Object.entries(js.edges)].flatMap(([key, d]) =>
+      d.state === 'emits' ? d.fromNodeTypes.map((t) => `${key} ${t}`) : [],
+    );
+    const gaps = (js.gaps ?? []).flatMap((g) => g.nodeTypes.map((t) => `${g.construct} ${t}`));
+    expect(TS_ONLY_NODE_TYPES).toHaveLength(32);
+    expect(
+      [...rows, ...gaps].filter((entry) =>
+        TS_ONLY_NODE_TYPES.includes(entry.split(' ').at(-1) ?? ''),
+      ),
+    ).toEqual([]);
+  });
+});
+
+/**
+ * Every construct a JavaScript file is read for and not given (C-EXTRACT's BMO-170 amendment), in
+ * order: the TypeScript rows that hold for the javascript grammar, with their tracking ids where the
+ * row is the same construct over the same node types; then a JavaScript row, BMO-170, for each one
+ * the checkpoint and answer C1 name (C1.1's narrowings: a require binding below module level, a
+ * require in an ES module).
+ */
+const GAPS = [
+  ['anonymous default export', ['export_statement'], 'BMO-45'],
+  [
+    'multi-declarator variable statement',
+    ['lexical_declaration', 'variable_declaration'],
+    'BMO-45',
+  ],
+  ['destructuring variable declarator', ['object_pattern', 'array_pattern'], 'BMO-45'],
+  ['destructuring parameter', ['object_pattern', 'array_pattern'], 'BMO-45'],
+  ['computed or literal member name', ['computed_property_name', 'string', 'number'], 'BMO-45'],
+  ['class expression body', ['class'], 'BMO-45'],
+  ['declaration in a nested block', ['statement_block'], 'BMO-45'],
+  [
+    'nested declaration body',
+    [
+      'function_declaration',
+      'generator_function_declaration',
+      'class_declaration',
+      'lexical_declaration',
+    ],
+    'BMO-170',
+  ],
+  ['parameter default', ['assignment_pattern'], 'BMO-170'],
+  ['doc comment', ['comment'], 'C-PARSE Q4'],
+  ['class heritage expression', ['class_heritage'], 'BMO-170'],
+  ['computed callee', ['call_expression', 'new_expression', 'decorator'], 'BMO-45'],
+  ['JSX element', ['jsx_element', 'jsx_self_closing_element'], 'decision 224'],
+  [
+    'call site local binding scope',
+    ['call_expression', 'new_expression', 'await_expression'],
+    'decision 232',
+  ],
+  [
+    'sparse reaching definition',
+    ['call_expression', 'new_expression', 'await_expression', 'decorator'],
+    'decision 224',
+  ],
+  ['dynamic import', ['call_expression'], 'BMO-45'],
+  ['re-export with import attributes', ['labeled_statement'], 'BMO-45'],
+  ['unreadable import statement', ['import_statement', 'export_statement'], 'BMO-45'],
+  ['type annotation', ['comment'], 'BMO-170'],
+  ['JSDoc type declaration', ['comment'], 'BMO-170'],
+  ['CommonJS export', ['assignment_expression'], 'BMO-170'],
+  ['ES5 class pattern', ['assignment_expression', 'call_expression'], 'BMO-170'],
+  [
+    'require binding below module level',
+    ['lexical_declaration', 'variable_declaration'],
+    'BMO-170',
+  ],
+  ['require call outside the import forms', ['call_expression'], 'BMO-170'],
+  ['require in an ES module', ['call_expression'], 'BMO-170'],
+  ['other require function', ['call_expression'], 'BMO-170'],
+  ['using declaration', ['using_declaration'], 'BMO-170'],
+  ['this method call', ['call_expression'], 'BMO-170'],
+] as const;
+
+describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not given)', () => {
+  it('every construct read and not emitted, in order', () => {
+    const gaps = javaScriptAdapter.coverage().gaps ?? [];
+    expect(gaps.map((g) => [g.construct, g.nodeTypes, g.trackingId])).toEqual(
+      GAPS.map(([c, types, t]) => [c, [...types], t]),
+    );
+  });
+
+  it('each says why, and the list is frozen', () => {
+    const gaps = javaScriptAdapter.coverage().gaps ?? [];
+    expect(gaps.filter((g) => g.reason.trim() === '').map((g) => g.construct)).toEqual([]);
+    expect(Object.isFrozen(gaps)).toBe(true);
+    expect(gaps.every((g) => Object.isFrozen(g) && Object.isFrozen(g.nodeTypes))).toBe(true);
+  });
+});
