@@ -12,7 +12,9 @@ const GRAMMAR_PACKAGE = '@vscode/tree-sitter-wasm';
  * The four grammars v1 parses. typescript and tsx are separate on purpose: the typescript grammar has
  * no JSX and the tsx grammar rejects `<T>x` casts, so routing `.tsx` to typescript yields an ERROR
  * tree (ladder rung 12). javascript is parseable but has no extract adapter in v1 (C-PARSE Q2). Each is
- * compiled into the native addon (`compiled`), and `grammar` names the wasm it is held equal to.
+ * compiled into the native addon (`compiled`), and `grammar` names the wasm it is held equal to; for
+ * typescript and tsx that is the vendored, gzipped release wasm in this package's `wasm/` (decision
+ * 337d).
  */
 export const BUILTIN_LANGUAGES: readonly LanguageRegistration[] = [
   {
@@ -31,28 +33,28 @@ export const BUILTIN_LANGUAGES: readonly LanguageRegistration[] = [
   },
   {
     id: 'typescript',
-    grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-typescript.wasm' },
+    grammar: { packageName: '@cpg/parse', wasmFile: 'tree-sitter-typescript.wasm.gz' },
     compiled: {
-      crate: 'tree-sitter-typescript',
-      crateVersion: '0.23.2',
-      abiVersion: 14,
-      nodeKindCount: 383,
-      fieldCount: 40,
-      parseStateCount: 5870,
+      crate: 'tree-sitter-typescript-next',
+      crateVersion: '0.25.4',
+      abiVersion: 15,
+      nodeKindCount: 404,
+      fieldCount: 42,
+      parseStateCount: 9343,
     },
     rootNodeType: 'program',
     extensions: ['.ts', '.mts', '.cts'],
   },
   {
     id: 'tsx',
-    grammar: { packageName: GRAMMAR_PACKAGE, wasmFile: 'tree-sitter-tsx.wasm' },
+    grammar: { packageName: '@cpg/parse', wasmFile: 'tree-sitter-tsx.wasm.gz' },
     compiled: {
-      crate: 'tree-sitter-typescript',
-      crateVersion: '0.23.2',
-      abiVersion: 14,
-      nodeKindCount: 400,
-      fieldCount: 43,
-      parseStateCount: 5986,
+      crate: 'tree-sitter-typescript-next',
+      crateVersion: '0.25.4',
+      abiVersion: 15,
+      nodeKindCount: 426,
+      fieldCount: 45,
+      parseStateCount: 9523,
     },
     rootNodeType: 'program',
     extensions: ['.tsx'],

@@ -16,7 +16,8 @@
 #  8 `export * as utils`: a whole-module re-export, alias=utils.
 #  9 `export type {..} from`: is_type_only.
 # 10 `{ draft as }`: the alias is MISSING, so no binding and no IMPORT (Python's rule, sprint 42 S42-7).
-# 11 `export type * from`: the pinned grammar reads `type` as an ERROR; no IMPORT (decision 105).
+# 11 `export type * from`: the wildcard, imported_names=[*], is_type_only (tsc: isTypeOnly true). BMO-173
+#    (decision 337 Q3, Q4a): tree-sitter-typescript-next reads it, so it is an IMPORT; decision 105 is retired.
 # 12-14 a namespace block: not descended, so its import alias gives nothing (decision 203(c)).
 # 16-19 an exported function. Sprint 88a (U6b.2a, controller decisions 224, 227): its body's calls,
 #    numbered in pre-order in their region (decision 92), each IN_SCOPE its METHOD: line 17 `persist`
@@ -45,6 +46,7 @@ IMPORT file:forms.ts:IMPORT:$root:5 source_text=./widget imported_names=[Widget,
 IMPORT file:forms.ts:IMPORT:$root:6 source_text=./helpers imported_names=[*] bound_names=[*] bound_imports=[*] alias=null is_type_only=false range=7:0-7:26
 IMPORT file:forms.ts:IMPORT:$root:7 source_text=./utils imported_names=[] bound_names=[utils] bound_imports=[] alias=utils is_type_only=false range=8:0-8:33
 IMPORT file:forms.ts:IMPORT:$root:8 source_text=./theme imported_names=[Theme] bound_names=[Theme] bound_imports=[Theme] alias=null is_type_only=true range=9:0-9:37
+IMPORT file:forms.ts:IMPORT:$root:9 source_text=./types-only imported_names=[*] bound_names=[*] bound_imports=[*] alias=null is_type_only=true range=11:0-11:34
 METHOD file:forms.ts:METHOD:run name=run kind=function params_count=1 exported=true async=false range=16:0-19:1 name_range=16:16-16:19
 PARAM file:forms.ts:PARAM:run.config name=config ordinal=0 type_text=Config range=16:20-16:34
 METHOD file:forms.ts:METHOD:pick name=pick kind=function params_count=1 exported=true async=false range=21:0-30:1 name_range=21:16-21:20
@@ -61,6 +63,7 @@ DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:5
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:6
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:7
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:8
+DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:IMPORT:$root:9
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:METHOD:run
 DECLARES file:forms.ts:MODULE:$root -> file:forms.ts:METHOD:pick
 HAS_PARAM file:forms.ts:METHOD:run -> file:forms.ts:PARAM:run.config

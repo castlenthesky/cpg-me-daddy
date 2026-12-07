@@ -1907,12 +1907,15 @@ describe('a damaged declaration leaves an UNKNOWN (controller decision 215)', ()
       'PARAM:f.b',
       'UNKNOWN:$root:0 1:12-1:16',
     ]);
-    // A `const` arrow function is a METHOD too; its parameter list is not its body.
-    expect(await shapeOf('const f = (a, @@) => {};\n')).toEqual([
+    // A `const` arrow function is a METHOD too; its parameter list is not its body. BMO-173:
+    // tree-sitter-typescript-next reads `(a, @@) => {}` as no arrow, so the list's ERROR is a dangling
+    // `:` (tsc: "Type expected."), which both grammars leave beside an optional parameter.
+    expect(await shapeOf('const f = (a, b?: ) => {};\n')).toEqual([
       'MODULE:$root',
       'METHOD:f',
       'PARAM:f.a',
-      'UNKNOWN:$root:0 1:14-1:16',
+      'PARAM:f.b',
+      'UNKNOWN:$root:0 1:16-1:17',
     ]);
   });
 
@@ -1996,7 +1999,10 @@ describe('a damaged declaration leaves an UNKNOWN (controller decision 215)', ()
       'TYPE_DECL:C',
       'METHOD:C.m',
     ]);
-    const nested = 'function outer() {\n  function inner(a, @@) {}\n  class K extends G<,> {}\n}\n';
+    // BMO-173: `extends G<,>` is no class under tree-sitter-typescript-next; `G<keyof>` keeps it
+    // (tsc: "Type expected.", a MISSING operand in both grammars).
+    const nested =
+      'function outer() {\n  function inner(a, @@) {}\n  class K extends G<keyof> {}\n}\n';
     expect(await shapeOf(nested)).toEqual([
       'MODULE:$root',
       'METHOD:outer',
@@ -2060,18 +2066,19 @@ describe('a damaged declaration leaves an UNKNOWN (controller decision 215)', ()
       'UNKNOWN:$root:0 1:13-1:13',
       'CALL:$root:0',
     ]);
-    expect(await shapeOf('class F extends G<,> {\n  m() {}\n}\n')).toEqual([
+    // BMO-173: `G<keyof>`, not `G<,>`, which tree-sitter-typescript-next reads as no class.
+    expect(await shapeOf('class F extends G<keyof> {\n  m() {}\n}\n')).toEqual([
       'MODULE:$root',
       'TYPE_DECL:F',
-      'UNKNOWN:F:0 1:18-1:18',
+      'UNKNOWN:F:0 1:23-1:23',
       'METHOD:F.m',
     ]);
     expect(
-      await shapeOf('export default class D extends G<,> {}\nexport function e(a, @@) {}\n'),
+      await shapeOf('export default class D extends G<keyof> {}\nexport function e(a, @@) {}\n'),
     ).toEqual([
       'MODULE:$root',
       'TYPE_DECL:D',
-      'UNKNOWN:D:0 1:33-1:33',
+      'UNKNOWN:D:0 1:38-1:38',
       'METHOD:e',
       'PARAM:e.a',
       'UNKNOWN:$root:0 2:21-2:23',
@@ -2113,12 +2120,32 @@ describe('a damaged declaration leaves an UNKNOWN (controller decision 215)', ()
     ]);
   });
 
-  it('TSX: an attribute string the grammar cannot read, in a MEMBER value', async () => {
+  // BMO-173: an import type with type arguments (yggdrasil browser-tools snapshot.ts:226). tsc reads a
+  // TypeAliasDeclaration whose type is an ImportType with the type argument Node, no diagnostic; 0.23.2
+  // cut the alias short at an ERROR. The TYPE_DECL spans the whole statement, and there is no UNKNOWN.
+  it('an import type with type arguments is a whole type alias, no UNKNOWN', async () => {
+    const file = await extract('type Handle = import("playwright").ElementHandle<Node>;\n');
+    expect(shape(file)).toEqual(['MODULE:$root', 'TYPE_DECL:Handle']);
+    expect(ranges(file).filter((r) => r.includes(':TYPE_DECL:'))).toEqual([
+      'file:main.ts:TYPE_DECL:Handle 1:0-1:55 1:5-1:11',
+    ]);
+  });
+
+  // BMO-173: an `&` in a JSX attribute string (yggdrasil aspect-ratio.stories.tsx:18) was this case's
+  // damage until tree-sitter-typescript-next read it. tsc reads it with no diagnostic (a JsxAttribute
+  // whose initializer is the StringLiteral "x?w=8&dpr=2"), so it is no damage: no UNKNOWN.
+  it('TSX: an `&` in an attribute string is read, in a MEMBER value: no UNKNOWN', async () => {
     const source = 'export const S = { render: () => <img src="x?w=8&dpr=2" /> };\n';
+    expect(await shapeOf(source, 'main.tsx')).toEqual(['MODULE:$root', 'MEMBER:S']);
+  });
+
+  // tsc: "'{' or JSX element expected." An attribute with no value is damage in both grammars.
+  it('TSX: an attribute the grammar cannot read, in a MEMBER value', async () => {
+    const source = 'export const S = { render: () => <img src= /> };\n';
     expect(await shapeOf(source, 'main.tsx')).toEqual([
       'MODULE:$root',
       'MEMBER:S',
-      'UNKNOWN:$root:0 1:48-1:54',
+      'UNKNOWN:$root:0 1:19-1:45',
     ]);
   });
 });

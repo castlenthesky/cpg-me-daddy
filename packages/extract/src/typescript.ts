@@ -339,24 +339,13 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   ),
   gap(
     'type-level import',
-    ['call_expression'],
-    'Type-level `import()` expression is not an import statement',
-  ),
-  gap(
-    're-export with import attributes',
-    ['labeled_statement'],
-    'Pinned grammar misreads `export ... from ... with {..}` as a labeled statement',
+    ['import_type'],
+    "Type-level `import('m').T` is an import type, not an import statement",
   ),
   gap(
     'unreadable import statement',
     ['import_statement', 'export_statement'],
     'Import statement with syntax error, missing name or alias, empty source or U+0000 is not invented',
-  ),
-  gap(
-    'export type *',
-    ['export_statement'],
-    'Deferred per controller decision 105',
-    'decision 105',
   ),
 ]);
 
@@ -1457,7 +1446,7 @@ const STOP_NODE_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 const IMPORT_TYPE_PREFIX = /^\s*import\s+type\s*$/;
-const EXPORT_TYPE_PREFIX = /^\s*export\s+type\s*$/;
+const EXPORT_TYPE_PREFIX = /^\s*export\s+type\b/;
 
 function hasError(node: SyntaxNode): boolean {
   return node.type === 'ERROR' || node.namedChildren.some(hasError);
@@ -1599,8 +1588,10 @@ function isEmptyBraces(node: SyntaxNode): boolean {
  * - `importedNames`: each binding's imported name, in order (a whole-module binding adds none).
  *   `alias`: only when there is exactly one binding and it was written with `as` (`b as c`, `* as
  *   ns`, `export * as ns`); a default import and `import x = require` have none.
- * - `typeOnly`: the statement's own keywords before its first non-comment named child read `import
- *   type` / `export type` (`unnamedPrefix`); an inline `{ type T }` and `import type from` are not.
+ * - `typeOnly`: the statement's own keywords before its first non-comment named child
+ *   (`unnamedPrefix`) read exactly `import type`, or begin with `export type` (tsc's
+ *   `ExportDeclaration.isTypeOnly`: `export type {..}`, `export type * as N` and `export type *`,
+ *   whose prefix runs on to `* from`); an inline `{ type T }` and `import type from` are not.
  * - `exported`: true for each binding of an `export ... from` (a re-export binds no local name: its
  *   `local` is the name this module exports, never a name in its scope; sprint 88's call binding
  *   must not read it as one); false for a plain import, whose export Pass B reads from the file's
@@ -2099,14 +2090,6 @@ function subtreeBindings(root: SyntaxNode): string[] {
         const left = node.childForFieldName('left');
         if (left !== null) names.push(...patternNames(left));
       }
-    } else if (node.type === 'assignment_expression') {
-      const left = node.childForFieldName('left');
-      if (
-        left !== null &&
-        /\busing\b/.test(node.text.slice(0, left.startIndex - node.startIndex))
-      ) {
-        names.push(...patternNames(left));
-      }
     } else if (node.type === 'ERROR') {
       names.push(...identifierWords(node.text));
     }
@@ -2142,17 +2125,17 @@ function subtreeBindings(root: SyntaxNode): string[] {
  *
  * The bindings of a subtree (localBindings' too), any order, repeats allowed, every named descendant
  * searched, the root included, never a name that is `''`:
- * - a variable_declarator's `name` field: its pattern names (below);
+ * - a variable_declarator's `name` field: its pattern names (below; a `using` or `await using`
+ *   declaration's declarators included, BMO-173);
  * - a required_parameter's or optional_parameter's `pattern` field: its pattern names (a `this`
  *   parameter binds none);
  * - a formal_parameters node's direct children, in the javascript grammar (an identifier, an
  *   assignment_pattern's `left`, a rest, object or array pattern): their pattern names;
  * - an arrow_function's `parameter` field (`x => ...`): its text;
  * - a catch_clause's `parameter` field: its pattern names;
- * - a for_in_statement with a `kind` field (`for (const x of xs)`, `let`, `var`): its `left` field's
+ * - a for_in_statement with a `kind` field (`for (const x of xs)`, `let`, `var`, `using`, `await
+ *   using`): its `left` field's
  *   pattern names (with none, `for (x of xs)` writes an outer `x` and binds nothing);
- * - an assignment_expression whose source text before its `left` field holds the word `using` (the
- *   pinned grammar reads `using r = f()` and `await using r = f()` so): its `left`'s pattern names;
  * - the `name` field's text of a function_declaration, generator_function_declaration,
  *   class_declaration, abstract_class_declaration, enum_declaration, function_expression,
  *   generator_function or class below the root, never the root's own (a class's name is a
