@@ -445,6 +445,23 @@ describe('REACHING_DEF: an enclosing binding hides a module MEMBER of its name (
     ]);
     expect(reaching(file)).toEqual([]);
   });
+
+  // Sabotage #7 (post-implementation): a name only the enclosing region's frames bind (functionScope
+  // binds a function type's parameter names: when unsure, bound, decision 224(c)) is shadowed too.
+  it("a name only the enclosing function's scope frame binds never reaches", async () => {
+    const file = await extract(
+      src(
+        'const config = 1;',
+        'export function serve(create: (config: number) => void) {',
+        '  function g() {',
+        '    use(config);',
+        '  }',
+        '}',
+      ),
+    );
+    expect(calls(file)).toEqual(['serve.g:0 call use args=1 4:4-4:15 -> METHOD:serve.g']);
+    expect(reaching(file)).toEqual([]);
+  });
 });
 
 describe('what has no METHOD stays out (decision 339b Q3)', () => {
