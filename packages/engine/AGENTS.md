@@ -22,3 +22,4 @@ REAL (BMO-157, owner decision 187; controller decisions 191, 192, 197): the watc
 Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
 
 - Exports `createEngine()` but never calls it: composition roots live only in `apps/*`.
+- `IndexedFile.errorReason` carries the error FILE's `error_reason` for a file the code tier failed to extract (a parse timeout included, BMO-176).

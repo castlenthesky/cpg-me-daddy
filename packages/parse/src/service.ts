@@ -22,6 +22,8 @@ import type {
 } from './contract';
 import {
   loadNativeParser,
+  NativeParseTimeoutError,
+  PARSE_BUDGET_MS,
   type NativeGrammarFacts,
   type NativeParser,
   type NativeTree,
@@ -161,6 +163,7 @@ export function createParseService({
   registry,
   runtimeDir,
   loadParser = (dir) => loadNativeParser({ dir }),
+  parseBudgetMs = PARSE_BUDGET_MS,
 }: ParseServiceOptions): ParseService {
   let ready: Promise<StartedRuntime | ParseError> | undefined;
   const grammars = new Map<LanguageId, Promise<LoadedGrammar | ParseError>>();
@@ -343,8 +346,15 @@ export function createParseService({
         });
       let tree: NativeTree | undefined;
       try {
-        tree = grammar.parser.parse(registration.id, text);
+        tree = grammar.parser.parse(registration.id, text, parseBudgetMs);
       } catch (cause) {
+        if (cause instanceof NativeParseTimeoutError)
+          return fail({
+            code: 'timeout',
+            key,
+            language: registration.id,
+            message: cause.message,
+          });
         return fail({
           code: 'no-tree',
           key,

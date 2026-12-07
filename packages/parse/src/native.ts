@@ -235,12 +235,12 @@ export function loadNativeParser({
     parse(
       language: LanguageId,
       source: string,
-      _budgetMs: number = PARSE_BUDGET_MS,
+      budgetMs: number = PARSE_BUDGET_MS,
     ): NativeTree | undefined {
       if (!supported.has(language)) return undefined;
       const grammar = grammarFor(language);
-      // SEAT (BMO-176): the budget is not yet handed to the addon, and 0 rows is not yet a timeout.
-      const rows = addon.parse(language, source, Number.POSITIVE_INFINITY);
+      const rows = addon.parse(language, source, budgetMs);
+      if (rows === 0) throw new NativeParseTimeoutError(language, budgetMs);
       const need = rows * STRIDE;
       const usesPool = poolFree;
       let table: Uint32Array;
