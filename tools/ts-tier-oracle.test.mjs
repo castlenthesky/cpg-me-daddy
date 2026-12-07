@@ -471,6 +471,14 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     expect(compare(root, payloadOfD({ g: false })).diffs).toEqual([
       'd.ts:4 g: no METHOD (1 calls oracle only)',
     ]);
+    // Sabotage #40 (post-implementation): each side's count is its own set's, not the other's.
+    const p = payloadOfD();
+    const dropped = compare(root, {
+      nodes: p.nodes.filter((n) => n.id !== 'cw'),
+      edges: p.edges.filter((e) => e.source !== 'cw'),
+    });
+    expect(dropped.calls).toEqual({ graph: 1, oracle: 2 });
+    expect(dropped.diffs).toEqual(['d.ts:5 h: CALL (0 graph only, 1 oracle only)']);
   });
 
   it('the CLI exits 1 on a CALL diff', () => {
