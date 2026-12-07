@@ -430,6 +430,47 @@ describe('plan(replace-file): one statement', () => {
     expect([bare.params['status'], bare.params['error_reason']]).toEqual(['error', null]);
   });
 
+  // L5f (decision 328b; R6): the FILE's syntax_error follows the write, and revision-unchanged reads
+  // it. Expected strings from the L5f spec.
+  const SYNTAX_ERROR_SAME =
+    '(f.syntax_error = $syntax_error OR (f.syntax_error IS NULL AND $syntax_error IS NULL))';
+
+  it('FILE: the SET writes f.syntax_error = $syntax_error, the row string or null (L5f)', () => {
+    const damaged = only(replace([fileOnly({ loc: 2, syntax_error: '3:4 error' })]));
+    const clean = only(replace([fileOnly({ loc: 2 })]));
+    for (const stmt of [damaged, clean]) {
+      expect(stmt.cypher).toMatch(/SET f \+= \$fileProps, [^]*f\.syntax_error = \$syntax_error/);
+    }
+    expect([damaged.params['syntax_error'], clean.params['syntax_error']]).toEqual([
+      '3:4 error',
+      null,
+    ]);
+  });
+
+  it('FILE: an error replace-file binds syntax_error null and its SET nulls f.syntax_error (L5f)', () => {
+    const stmt = only(replace([fileOnly({ status: 'error', error_reason: 'no-tree: x' })]));
+    expect(stmt.params['syntax_error']).toBeNull();
+    // A guard: the error path nulls every FILE code-owned property, which now covers syntax_error.
+    expect(stmt.cypher).toContain('f.syntax_error = null, ');
+  });
+
+  it('revision-unchanged also compares syntax_error, in the plan and in planFileOutcome (L5f)', () => {
+    const op = replace([fileOnly({ loc: 2, syntax_error: '1:0 missing-token' })]);
+    const stmt = only(op);
+    const outcome = planFileOutcome(op, 5);
+    for (const cypher of [stmt.cypher, outcome.cypher]) {
+      const cand = cypher.slice(0, cypher.indexOf('AS _cand'));
+      expect(cand).toContain(`AND ${SYNTAX_ERROR_SAME} `);
+    }
+    expect([stmt.params['syntax_error'], outcome.params['syntax_error']]).toEqual([
+      '1:0 missing-token',
+      '1:0 missing-token',
+    ]);
+    const errorOp = replace([fileOnly({ status: 'error' })]);
+    expect(planFileOutcome(errorOp, 5).params['syntax_error']).toBeNull();
+    expect(planFileOutcome(replace([fileOnly({ loc: 2 })]), 5).params['syntax_error']).toBeNull();
+  });
+
   it('an error replace-file with another row, an edge or another FILE property is WRITE_SHAPE_VIOLATION at plan time (INV-26)', () => {
     const planner = createCypherPlanner();
     const err = fileOnly({ status: 'error', error_reason: 'x' });
@@ -801,6 +842,8 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
         carriers: CARRIERS,
         status: 'ready',
         error_reason: null,
+        // L5f (R6): the op's FILE row has no syntax_error.
+        syntax_error: null,
       },
       timeoutMs: 1234,
       readOnly: false,

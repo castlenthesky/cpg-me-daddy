@@ -108,6 +108,8 @@ describe('graph_status', () => {
         error_files: { total: 0, truncated: false, files: [] },
         // Sprint 90h: m2 is stale, but a METHOD: only FILE nodes are listed.
         stale_files: { total: 0, truncated: false, files: [] },
+        // L5f (decisions 328b, 328c): no FILE holds a syntax_error.
+        damaged_files: { total: 0, truncated: false, files: [] },
       },
     });
   });
@@ -141,6 +143,7 @@ describe('graph_status', () => {
       counts: null,
       error_files: null,
       stale_files: null,
+      damaged_files: null,
     });
   });
 
@@ -603,6 +606,135 @@ describe('graph_status: stale_files (sprint 90h)', () => {
       error_files: { total: 21, truncated: true, files: listed(20) },
       stale_files: { total: 3, truncated: false, files: staleListed(3) },
     });
+  });
+});
+
+// L5f (decisions 328b, 328c; R9): damaged_files lists the FILE nodes whose data.syntax_error is a
+// string, whatever their status, as `{ path, syntax_error }`, by error_files' order and limit. Paths
+// and ids are given out of order (an order by id, or by input, fails); 'B' (0x42) sorts before 'a'.
+const DAMAGES: GraphPayload = {
+  seq: -1,
+  nodes: [
+    {
+      id: 'd1',
+      type: 'FILE',
+      data: { path: 'b.py', language: 'python', status: 'ready', syntax_error: '3:4 error' },
+    },
+    // Stale and damaged: in stale_files and in damaged_files.
+    {
+      id: 'd2',
+      type: 'FILE',
+      data: {
+        path: 'a.ts',
+        language: 'typescript',
+        status: 'stale',
+        stale_reason: 'file:b.py',
+        syntax_error: '1:7 missing-token',
+      },
+    },
+    // No string path: listed last, with a null path.
+    {
+      id: 'd3',
+      type: 'FILE',
+      data: { language: 'python', status: 'ready', syntax_error: '2:0 missing' },
+    },
+    // Two at one path, given against their id order.
+    {
+      id: 'dupb',
+      type: 'FILE',
+      data: { path: 'B.py', status: 'indexing', syntax_error: '9:1 error' },
+    },
+    { id: 'dupa', type: 'FILE', data: { path: 'B.py', syntax_error: '8:1 error' } },
+    // Not listed: no syntax_error, one that is not a string, and a node that is not a FILE.
+    { id: 'd4', type: 'FILE', data: { path: 'c.py', language: 'python', status: 'ready' } },
+    {
+      id: 'd5',
+      type: 'FILE',
+      data: { path: 'd.py', language: 'python', status: 'ready', syntax_error: 4 },
+    },
+    {
+      id: 'm',
+      type: 'MODULE',
+      data: { name: 'm', file: 'b.py', path: 'b.py', syntax_error: '1:0 error' },
+    },
+  ],
+  edges: [],
+};
+
+/** `count` damaged ready FILEs src/g00.py upward, given in reverse path order. */
+function damagedNumbered(count: number): GraphPayload {
+  const nodes = Array.from({ length: count }, (_, i) => ({
+    id: `file:src/g${pad(i)}.py`,
+    type: 'FILE',
+    data: {
+      path: `src/g${pad(i)}.py`,
+      language: 'python',
+      status: 'ready',
+      syntax_error: `${i + 1}:0 error`,
+    },
+  }));
+  return { seq: -1, nodes: nodes.toReversed(), edges: [] };
+}
+const damagedListed = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({
+    path: `src/g${pad(i)}.py`,
+    syntax_error: `${i + 1}:0 error`,
+  }));
+const damagedFilesOf = (env: { result: unknown }): unknown =>
+  isRecord(env.result) ? env.result['damaged_files'] : undefined;
+
+describe('graph_status: damaged_files (L5f)', () => {
+  it('lists each FILE holding a string syntax_error, whatever its status, by path, then id, null path last', async () => {
+    const env = await graphStatus(source(READY, () => Promise.resolve(DAMAGES)));
+    expect(damagedFilesOf(env)).toStrictEqual({
+      total: 5,
+      truncated: false,
+      files: [
+        { path: 'B.py', syntax_error: '8:1 error' },
+        { path: 'B.py', syntax_error: '9:1 error' },
+        { path: 'a.ts', syntax_error: '1:7 missing-token' },
+        { path: 'b.py', syntax_error: '3:4 error' },
+        { path: null, syntax_error: '2:0 missing' },
+      ],
+    });
+  });
+
+  it('a damaged stale FILE is in both lists; every damaged FILE counts as not ready', async () => {
+    const env = await graphStatus(source(READY, () => Promise.resolve(DAMAGES)));
+    expect(env.result).toMatchObject({
+      // d1, d2, d3, dupb (indexing too) and dupa: the five damaged FILEs, each once.
+      counts: { not_ready_files: 5 },
+      stale_files: {
+        total: 1,
+        truncated: false,
+        files: [{ path: 'a.ts', stale_reason: 'file:b.py' }],
+      },
+      error_files: { total: 0, truncated: false, files: [] },
+    });
+  });
+
+  it('lists the first 20 by path and states truncated when there are more; exactly 20 whole', async () => {
+    const over = await graphStatus(source(READY, () => Promise.resolve(damagedNumbered(21))));
+    expect(damagedFilesOf(over)).toStrictEqual({
+      total: 21,
+      truncated: true,
+      files: damagedListed(20),
+    });
+    const exact = await graphStatus(source(READY, () => Promise.resolve(damagedNumbered(20))));
+    expect(damagedFilesOf(exact)).toStrictEqual({
+      total: 20,
+      truncated: false,
+      files: damagedListed(20),
+    });
+  });
+
+  it('is null when read() gives null', async () => {
+    const env = await graphStatus(source(STARTING, () => Promise.resolve(null)));
+    expect(
+      isRecord(env.result) && 'damaged_files' in env.result
+        ? env.result['damaged_files']
+        : 'absent',
+    ).toBeNull();
   });
 });
 

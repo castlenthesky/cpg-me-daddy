@@ -1185,3 +1185,47 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
     expect(JSON.stringify(got)).toBe(JSON.stringify(want));
   });
 });
+
+// L5f (decisions 327, 328b; R7): the held form keeps ExtractedFile.syntaxError, the sealed extraction
+// carries it, and a rebuilt replace-file's FILE row has syntax_error exactly as toWriteOp writes it.
+// The extraction is a real one given a syntaxError by hand, so this pins the held form alone.
+describe('L5f: syntaxError survives the held form', () => {
+  const DAMAGE = '7:4 missing-token';
+
+  it('compactFile keeps syntaxError, and holds no key for a file without one', async () => {
+    const [clean] = await extractAll(PY_SMALL);
+    if (clean === undefined) throw new Error('p.py not extracted');
+    expect('syntaxError' in compactFile(clean)).toBe(false);
+    expect(compactFile({ ...clean, syntaxError: DAMAGE }).syntaxError).toBe(DAMAGE);
+  });
+
+  it('the sealed extraction for a held file carries it (lookupFile)', async () => {
+    const [clean] = await extractAll(PY_SMALL);
+    if (clean === undefined) throw new Error('p.py not extracted');
+    expect(lookupFile(compactFile({ ...clean, syntaxError: DAMAGE })).syntaxError).toBe(DAMAGE);
+    expect('syntaxError' in lookupFile(compactFile(clean))).toBe(false);
+  });
+
+  it("rebuildReplaceFile's FILE row has syntax_error after loc and is toWriteOp of the full extraction", async () => {
+    const { memory, raws, ops } = await indexed();
+    const raw = raws.get('pkg/core.py');
+    const op = ops.get('pkg/core.py');
+    if (raw === undefined || op === undefined) throw new Error('pkg/core.py not written');
+    const damaged: ExtractedFile = { ...raw, syntaxError: DAMAGE };
+    const slice = await memory.readFile(raw.path);
+    const empty: CompactResolution = { carrier: new Map(), carried: [], resolved: [] };
+    const built = rebuildReplaceFile(compactFile(damaged), slice, empty, op.seq);
+    const fileRow = built.nodes.find((row) => row.label === 'FILE');
+    expect(fileRow?.properties).toStrictEqual({
+      interface_hash: raw.interfaceHash,
+      loc: raw.stats.lineCount,
+      syntax_error: DAMAGE,
+    });
+    expect(Object.keys(fileRow?.properties ?? {})).toEqual([
+      'interface_hash',
+      'loc',
+      'syntax_error',
+    ]);
+    expect(JSON.stringify(built)).toBe(JSON.stringify(toWriteOp(damaged, [], op.seq)));
+  });
+});

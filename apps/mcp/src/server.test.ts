@@ -1102,6 +1102,7 @@ describe('imports and importers over MCP (part 2b)', () => {
         file: {
           language: 'python',
           status: 'ready',
+          syntax_error: null,
           version: 1,
           loc: null,
           error_reason: null,
@@ -1162,6 +1163,7 @@ describe('imports and importers over MCP (part 2b)', () => {
         file: {
           language: 'python',
           status: 'ready',
+          syntax_error: null,
           version: 1,
           loc: null,
           error_reason: null,

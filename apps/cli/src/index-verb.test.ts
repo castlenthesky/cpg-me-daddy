@@ -25,9 +25,15 @@ import type {
   StoreTarget,
 } from '@cpg/engine';
 import { createEngine, EngineError } from '@cpg/engine';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { captureIo } from './io';
 import { EXIT, run } from './run';
+
+function wsPath(value: string): WorkspacePath {
+  if (!isWorkspacePath(value)) throw new Error(`not a workspace path: ${value}`);
+  return value;
+}
 
 const manifest = { bin: 'cpg', version: '9.8.7' };
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
@@ -251,6 +257,111 @@ describe('cpg index --dry-run wiring', () => {
       'cpg: warning: w2',
       'cpg: indexed in 12 ms; consumers: none',
     ]);
+  });
+
+  // L5f (decision 328b; R8): after the written line, one `damaged <path> <syntaxError>` line per
+  // IndexedFile with a syntaxError, in report.files order; the JSON carries syntaxError as is.
+  const DAMAGED: IndexReport = {
+    ...REPORT,
+    files: [
+      {
+        path: wsPath('src/a.py'),
+        revision_id: sha('a'),
+        nodes: 2,
+        edges: 3,
+        syntaxError: '3:4 error',
+      },
+      { path: wsPath('src/b.py'), revision_id: sha('b'), nodes: 1, edges: 1 },
+      {
+        path: wsPath('src/c.ts'),
+        revision_id: sha('c'),
+        nodes: 1,
+        edges: 2,
+        syntaxError: '1:7 missing-token',
+      },
+    ],
+  };
+
+  it('text format: a damaged line per file with a syntaxError, in report order, after the written line (L5f)', async () => {
+    const r = await cli(['index', '--dry-run', W], fakeEngine(DAMAGED).engine);
+    expect(r.stdout).toEqual([
+      'root /w',
+      'files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
+      'written nodes=4 edges=3 dryRun=true',
+      'damaged src/a.py 3:4 error',
+      'damaged src/c.ts 1:7 missing-token',
+    ]);
+  });
+
+  it('text format: damaged lines follow report.files order, not path order, right after written, before the stderr lines (L5f)', async () => {
+    // Round two (review): c.ts comes before a.py in report.files, so a sort by path cannot pass; the
+    // report has warnings and consumers, so the stderr lines exist and the merged order is pinned.
+    const report: IndexReport = {
+      ...REPORT,
+      dryRun: false,
+      consumers: ['memory'],
+      warnings: ['w1'],
+      files: [
+        {
+          path: wsPath('src/c.ts'),
+          revision_id: sha('c'),
+          nodes: 1,
+          edges: 2,
+          syntaxError: '2:17 missing-token',
+        },
+        { path: wsPath('src/b.py'), revision_id: sha('b'), nodes: 1, edges: 1 },
+        {
+          path: wsPath('src/a.py'),
+          revision_id: sha('a'),
+          nodes: 2,
+          edges: 3,
+          syntaxError: '1:0 error',
+        },
+      ],
+    };
+    const base = captureIo({ isTty: false });
+    const merged: string[] = [];
+    const io = {
+      ...base,
+      out: (line: string) => {
+        merged.push(`out ${line}`);
+        base.out(line);
+      },
+      err: (line: string) => {
+        merged.push(`err ${line}`);
+        base.err(line);
+      },
+    };
+    const code = await run(['index', '--dry-run', W], io, {
+      manifest,
+      createEngine: () => fakeEngine(report).engine,
+    });
+    expect(code).toBe(EXIT.OK);
+    expect(merged).toEqual([
+      'out root /w',
+      'out files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
+      'out written nodes=4 edges=3 dryRun=false',
+      'out damaged src/c.ts 2:17 missing-token',
+      'out damaged src/a.py 1:0 error',
+      'err cpg: warning: w1',
+      'err cpg: indexed in 12 ms; consumers: memory',
+    ]);
+  });
+
+  it('json format: the report carries each IndexedFile.syntaxError as the report holds it (L5f)', async () => {
+    // A guard: the JSON body is the report, so it must not drop or rename the field.
+    const r = await cli(['index', '--dry-run', '--format', 'json', W], fakeEngine(DAMAGED).engine);
+    const parsed: unknown = JSON.parse(r.stdout[0] ?? '{}');
+    expect(parsed).toMatchObject({
+      body: {
+        files: [
+          { path: 'src/a.py', syntaxError: '3:4 error' },
+          { path: 'src/b.py' },
+          { path: 'src/c.ts', syntaxError: '1:7 missing-token' },
+        ],
+      },
+    });
+    expect(parsed).not.toHaveProperty('body.files.1.syntaxError');
   });
 
   it('the timing line names the consumer set when there is one', async () => {

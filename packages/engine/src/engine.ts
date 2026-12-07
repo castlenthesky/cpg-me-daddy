@@ -792,15 +792,21 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
 
     onProgress({ phase: 'written', filesTotal: walkResult.files.length });
 
+    const syntaxErrors = new Map<WorkspacePath, string>();
+    for (const file of extractedFiles) {
+      if (file.syntaxError !== undefined) syntaxErrors.set(file.path, file.syntaxError);
+    }
     const files: IndexedFile[] = walkResult.files
       .filter((f) => f.language !== null)
       .map((f) => {
         const counts = fileCounts.get(f.path);
+        const syntaxError = syntaxErrors.get(f.path);
         return {
           path: f.path,
           revision_id: f.revision_id,
           nodes: counts?.nodes ?? 0,
           edges: counts?.edges ?? 0,
+          ...(syntaxError !== undefined ? { syntaxError } : {}),
         };
       })
       .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

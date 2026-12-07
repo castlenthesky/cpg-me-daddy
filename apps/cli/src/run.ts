@@ -693,6 +693,9 @@ async function runIndex(
     io.out(
       `written nodes=${report.nodesWritten} edges=${report.edgesWritten} dryRun=${report.dryRun}`,
     );
+    for (const file of report.files) {
+      if (file.syntaxError !== undefined) io.out(`damaged ${file.path} ${file.syntaxError}`);
+    }
   }
 
   for (const w of report.warnings) {

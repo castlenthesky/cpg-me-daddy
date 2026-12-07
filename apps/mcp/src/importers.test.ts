@@ -16,7 +16,7 @@ const ROOT = '/ws-importers-not-on-disk';
 const LIB = 'src/lib.py';
 
 const SEE =
-  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
 
 function status(state: GraphState, error: string | null = null): SourceStatus {
   return {
@@ -380,11 +380,16 @@ const AMBIGUOUS = [
 const LIB_FILE = {
   language: 'python',
   status: 'ready',
+  syntax_error: null,
   version: null,
   loc: null,
   error_reason: null,
   stale_reason: null,
 };
+
+/** The keys of a value, in order; [] when it is not an object (L5f, R11's key order). */
+const propertyKeys = (value: unknown): string[] =>
+  typeof value === 'object' && value !== null ? Object.keys(value) : [];
 
 describe('importers: the rows', () => {
   it('answers every importer of the file by edge and by carrier, ambiguous apart, damaged named', async () => {
@@ -643,6 +648,27 @@ describe('importers: partial and stale', () => {
     // The rows are the importers', and none of their FILEs is the stale one.
     expect(env.stale_nodes).toStrictEqual(['b:1', 'e:1']);
     expect(resultOf(env)['total']).toBe(7);
+  });
+
+  // L5f (owner decision 328: damage is never silent; controller decisions 328b, 328d; R9, R11).
+  it('shows the syntax_error of the file asked about right after status, and counts it not ready', async () => {
+    const nodes = PAYLOAD.nodes.map((n) =>
+      n.id === `file:${LIB}` ? fileNode(LIB, { syntax_error: '4:0 error' }) : n,
+    );
+    const env = await importers(fixed({ ...PAYLOAD, nodes }), { path: LIB });
+    expect(resultOf(env)['file']).toStrictEqual({ ...LIB_FILE, syntax_error: '4:0 error' });
+    expect(propertyKeys(resultOf(env)['file'])).toStrictEqual([
+      'language',
+      'status',
+      'syntax_error',
+      'version',
+      'loc',
+      'error_reason',
+      'stale_reason',
+    ]);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+    // The rows are the importers', and none of their FILEs is the damaged one.
+    expect(env.stale_nodes).toStrictEqual(['b:1', 'e:1']);
   });
 
   it('is whole with no stale importer, no damage and every code FILE ready', async () => {
@@ -1055,6 +1081,10 @@ describe('importers: round two', () => {
     ['both revisions are absent', { revision_id: undefined }, { revision_id: undefined }, true],
     ['its FILE is unparsed (a language, no status)', {}, { status: undefined }, true],
     ['its status is not a string', { status: 4 }, {}, false],
+    // L5f (decision 328b; R9): a FILE holding a syntax_error is not ready whatever its status. The
+    // second is a guard: a syntax_error that is not a string is none.
+    ['its FILE is ready with a syntax_error (L5f)', {}, { syntax_error: '1:4 missing' }, true],
+    ['its FILE has a syntax_error that is not a string (L5f)', {}, { syntax_error: 3 }, false],
   ])('marks a counted row stale when %s', async (_what, own, file, stale) => {
     const payload = over(
       [

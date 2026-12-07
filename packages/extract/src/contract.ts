@@ -274,6 +274,12 @@ export interface ExtractedFile {
    * object. Absent when the adapter has no such hook (Python) or the root is an ERROR.
    */
   readonly exports?: ModuleExports;
+  /**
+   * The first damage in the file's parse tree, `<line>:<column> <kind>` (syntax-error.ts): present
+   * exactly when `syntaxErrorOf(request.root)` is defined, for every grammar, on the file of an `ok`
+   * and of a `truncated` outcome. L5f, decisions 327 and 328b.
+   */
+  readonly syntaxError?: string;
 }
 
 /**

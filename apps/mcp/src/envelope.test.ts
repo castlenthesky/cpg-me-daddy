@@ -113,9 +113,11 @@ describe('pagedEnvelope (part 1b.1, C-MCP paging)', () => {
 });
 
 // Sprint 90e (controller decision 266; C-MCP I-6, I-27): an answer read across a graph holding code
-// FILEs that are not ready is partial and says why, by count and pointer, naming no path.
+// FILEs that are not ready is partial and says why, by count and pointer, naming no path. L5f
+// (decisions 328b, 328c): the pointer names damaged_files and says waiting does not clear them, exactly
+// the spec's text.
 const SEE =
-  'graph_status lists the error FILEs (error_files) and the stale FILEs (stale_files), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
 
 describe('not_ready (sprint 90e)', () => {
   it('makes a ready, fresh answer partial and names the count and where they are listed', () => {
