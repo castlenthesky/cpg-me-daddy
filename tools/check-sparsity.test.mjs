@@ -1,6 +1,7 @@
 // tools/check-sparsity.mjs (C-EXTRACT I15, Q6; U6a.3 "CI asserts structural nodes/LOC <= 1.5 over the
-// fixture corpus"). Two cases run the built bin over the ladder; the rest hand the tool a written
-// cpg.index.report (--report), since the MODULE-only code tier can never put a file over the bar.
+// fixture corpus"). Two cases run the built bin over the ladder and one (K1, BMO-179) over J1's
+// js-layered fixture; the rest hand the tool a written cpg.index.report (--report), since the
+// MODULE-only code tier can never put a file over the bar.
 // Expected LOC is computed here with the rule the tool states, from the corpus bytes.
 
 import { spawnSync } from 'node:child_process';
@@ -13,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(REPO, 'tools', 'check-sparsity.mjs');
 const LADDER = join(REPO, 'fixtures', 'ladder');
+const JS_LAYERED = join(REPO, 'fixtures', 'resolver', 'js-layered');
 const roots = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -28,8 +30,11 @@ const run = (args, env = {}) =>
     encoding: 'utf8',
   });
 const loc = (text) => (text.length === 0 ? 0 : text.split('\n').length);
-/** Sprint 84 (U6b.1a): TypeScript and TSX files are adapter files too (C-PARSE I5's extensions). */
-const ADAPTER_FILE = /\.(?:py|ts|tsx|mts|cts)$/;
+/**
+ * Sprint 84 (U6b.1a): TypeScript and TSX files are adapter files too (C-PARSE I5's extensions).
+ * K1 (BMO-179): and JavaScript's .js, .mjs, .cjs and .jsx, which extract since J1 (BMO-170 part 1).
+ */
+const ADAPTER_FILE = /\.(?:py|ts|tsx|mts|cts|js|mjs|cjs|jsx)$/;
 const adapterFiles = (dir) =>
   readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((d) => d.isFile() && ADAPTER_FILE.test(d.name))
@@ -43,6 +48,7 @@ const adapterFiles = (dir) =>
  * Sprint 88a (U6b.2a part 1, decision 224): and their CALL lines.
  * L2c (BMO-159, decisions 231 and 240): and the [cfg] node lines of python files, the statement tier
  * each walked METHOD now carries (the report's per-file nodes count them).
+ * K1 (BMO-179): and of JavaScript files, read from one golden by goldenNodes (js-layered's).
  */
 const EMITTED = new Set([
   'MODULE',
@@ -55,23 +61,25 @@ const EMITTED = new Set([
   'IMPORT',
 ]);
 const TIER = new Set(['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'METHOD_RETURN']);
-function codeNodes(ladder) {
+function goldenNodes(expected) {
   let count = 0;
-  for (const rung of readdirSync(ladder).filter((name) => /^\d\d-/.test(name))) {
-    let section = '';
-    for (const raw of readFileSync(join(ladder, rung, 'expected.cpg'), 'utf8').split('\n')) {
-      const line = raw.replace(/(^|\s)#.*$/, '').trim();
-      const header = /^\[(\w+)\]$/.exec(line);
-      if (header) section = header[1];
-      const [label = '', id = ''] = line.split(/\s+/);
-      const counted =
-        (section === 'structural' && EMITTED.has(label)) || (section === 'cfg' && TIER.has(label));
-      if (header || !counted) continue;
-      if (/\.(?:py|ts|tsx|mts|cts):/.test(id)) count += 1;
-    }
+  let section = '';
+  for (const raw of readFileSync(expected, 'utf8').split('\n')) {
+    const line = raw.replace(/(^|\s)#.*$/, '').trim();
+    const header = /^\[(\w+)\]$/.exec(line);
+    if (header) section = header[1];
+    const [label = '', id = ''] = line.split(/\s+/);
+    const counted =
+      (section === 'structural' && EMITTED.has(label)) || (section === 'cfg' && TIER.has(label));
+    if (header || !counted) continue;
+    if (/\.(?:py|ts|tsx|mts|cts|js|mjs|cjs|jsx):/.test(id)) count += 1;
   }
   return count;
 }
+const codeNodes = (ladder) =>
+  readdirSync(ladder)
+    .filter((name) => /^\d\d-/.test(name))
+    .reduce((sum, rung) => sum + goldenNodes(join(ladder, rung, 'expected.cpg')), 0);
 
 /** A corpus on disk, and a cpg.index.report for it whose files carry `nodes`. */
 function corpus(files, nodes) {
@@ -166,6 +174,33 @@ describe('check-sparsity on the ladder through the built bin', () => {
   );
 });
 
+// K1 (BMO-179, controller decision 344d): J1's hand-written js-layered corpus is the JavaScript the gate
+// reads. Its golden is the files' whole code tier (packages/extract's ladder test checks precision and
+// recall), so the nodes the report gives each file are its [structural] node lines (no [cfg] yet: the
+// statement tier is J1b's).
+describe('check-sparsity on the js-layered fixture through the built bin', () => {
+  it(
+    'passes: one summary line over its seven JavaScript files, none over the bar',
+    { timeout: 120_000 },
+    () => {
+      const ws = join(JS_LAYERED, 'ws');
+      const files = adapterFiles(ws);
+      const total = files.reduce((sum, f) => sum + loc(readFileSync(f, 'utf8')), 0);
+      const nodes = goldenNodes(join(JS_LAYERED, 'expected.cpg'));
+      const r = run([ws]);
+      expect([r.status, lines(r.stderr)]).toEqual([0, []]);
+      expect(lines(r.stdout)).toEqual([
+        `check-sparsity: ${nodes} nodes / ${total} LOC = ${(nodes / total).toFixed(3)} n/LOC over ${files.length} files (bar 1.5)`,
+      ]);
+      // Counted by hand from the golden, nodes / LOC: db.js 13 / 25, item_service.cjs 21 / 27,
+      // polyfill.cjs 1 / 2, routes.mjs 23 / 29, main.mjs 16 / 15, view.jsx 7 / 10, broken.js 8 / 7 (its
+      // syntax error is one UNKNOWN), 89 / 115 = 0.774; the densest file, broken.js, is 1.143.
+      // package.json and src/defaults.json are no adapter files.
+      expect([files.length, nodes, total]).toEqual([7, 89, 115]);
+    },
+  );
+});
+
 describe('check-sparsity on a written report (--report)', () => {
   it('over the bar: exit 1 naming the corpus density, and a warning for the dense file only', () => {
     // a.py: 4 nodes / 2 LOC; b.py: 1 node / 0 LOC; corpus 5 / 2 = 2.5
@@ -195,16 +230,25 @@ describe('check-sparsity on a written report (--report)', () => {
     ]);
   });
 
-  // Sprint 84 (U6b.1a): web.js stands for the file with no adapter (was web.ts, an adapter file now).
-  // FLAGGED: the JS decision after sprint 86 changes this case.
+  // Sprint 84 (U6b.1a): web.js stood for the file with no adapter (was web.ts). K1 (BMO-179): a .js
+  // file is an adapter file now, so web.json stands for it, a name that holds `.js` but does not end
+  // with an adapter extension. Round two (K1 review W): and views/page.ejs, a name that ends with `js`
+  // but not with `.js`, so a JavaScript entry without its dot counts it.
   it('a dense file only warns, and files without an adapter are ignored', () => {
     const long = 'x = 1\n'.repeat(39);
     const c = corpus(
-      { 'gen.py': 'a\nb\nc\n', 'lib/big.py': long, 'web.js': 't', 'notes.txt': 'n' },
-      { 'gen.py': 8, 'lib/big.py': 2, 'web.js': 900 },
+      {
+        'gen.py': 'a\nb\nc\n',
+        'lib/big.py': long,
+        'web.json': 't',
+        'views/page.ejs': 'p',
+        'notes.txt': 'n',
+      },
+      { 'gen.py': 8, 'lib/big.py': 2, 'web.json': 900, 'views/page.ejs': 700 },
     );
     const r = run([c.root, '--report', c.report]);
-    // gen.py 8 / 4 = 2.000 warns; corpus (8 + 2) / (4 + 40) = 0.227; web.js is not counted
+    // gen.py 8 / 4 = 2.000 warns; corpus (8 + 2) / (4 + 40) = 0.227; web.json and page.ejs are not
+    // counted
     expect([r.status, lines(r.stdout), lines(r.stderr)]).toEqual([
       0,
       ['check-sparsity: 10 nodes / 44 LOC = 0.227 n/LOC over 2 files (bar 1.5)'],
@@ -214,8 +258,9 @@ describe('check-sparsity on a written report (--report)', () => {
 
   it('vacuity: an adapter file with no nodes fails, and so does a corpus with no adapter file', () => {
     const half = corpus({ 'a.py': 'a', 'b/c.py': 'c' }, { 'a.py': 0, 'b/c.py': 1 });
-    // Sprint 84: x.js is the file with no adapter (was x.ts). FLAGGED: the JS decision after sprint 86.
-    const none = corpus({ 'x.js': 'x' }, { 'x.js': 3 });
+    // Sprint 84: x.js was the file with no adapter (was x.ts). K1 (BMO-179): x.json is, now that a .js
+    // file is an adapter file.
+    const none = corpus({ 'x.json': 'x' }, { 'x.json': 3 });
     const h = run([half.root, '--report', half.report]);
     const n = run([none.root, '--report', none.report]);
     expect([h.status, lines(h.stderr)]).toEqual([
@@ -241,6 +286,40 @@ describe('check-sparsity on a written report (--report)', () => {
       0,
       ['check-sparsity: 5 nodes / 7 LOC = 0.714 n/LOC over 4 files (bar 1.5)'],
       [],
+    ]);
+  });
+
+  // K1 (BMO-179, C-EXTRACT I15): a JavaScript file is an adapter file, whichever of the javascript
+  // grammar's four extensions it has (J1, BMO-170 part 1).
+  it('counts .js, .mjs, .cjs and .jsx files', () => {
+    const c = corpus(
+      { 'a.js': 'a\n', 'b.mjs': 'b\nc\n', 'c.cjs': 'c', 'd.jsx': 'd\ne\nf' },
+      { 'a.js': 1, 'b.mjs': 2, 'c.cjs': 1, 'd.jsx': 4 },
+    );
+    const r = run([c.root, '--report', c.report]);
+    // LOC 2, 3, 1, 3: no file over the bar (d.jsx 4 / 3 = 1.333); the corpus is 8 / 9
+    expect([r.status, lines(r.stdout), lines(r.stderr)]).toEqual([
+      0,
+      ['check-sparsity: 8 nodes / 9 LOC = 0.889 n/LOC over 4 files (bar 1.5)'],
+      [],
+    ]);
+  });
+
+  // K1 (BMO-179): the gate's other two rules hold for a JavaScript file as for a Python one.
+  it('a dense JavaScript file warns and one with no nodes fails', () => {
+    const c = corpus(
+      { 'gen.cjs': 'a\nb\n', 'lib/view.jsx': 'v', 'main.mjs': 'm\n' },
+      { 'gen.cjs': 6, 'lib/view.jsx': 0, 'main.mjs': 1 },
+    );
+    const r = run([c.root, '--report', c.report]);
+    // gen.cjs 6 / 3 = 2.000 warns; view.jsx has no nodes; the corpus is 7 / 6, under the bar
+    expect([r.status, r.stdout, lines(r.stderr)]).toEqual([
+      1,
+      '',
+      [
+        'check-sparsity: warning: gen.cjs 2.000 n/LOC',
+        `check-sparsity: ${c.root}/lib/view.jsx: no code-tier nodes`,
+      ],
     ]);
   });
 
