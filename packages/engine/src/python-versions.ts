@@ -14,7 +14,7 @@ export const PYTHON_RELEASES = ['3.11', '3.12', '3.13', '3.14', '3.15'] as const
 export type PythonRelease = (typeof PYTHON_RELEASES)[number];
 
 /** What a pyproject.toml says about `requires-python`, as `readPyproject` reads it. */
-export type RequiresPython =
+type RequiresPython =
   | { readonly kind: 'absent' }
   | { readonly kind: 'string'; readonly value: string }
   | { readonly kind: 'unread'; readonly reason: string };
