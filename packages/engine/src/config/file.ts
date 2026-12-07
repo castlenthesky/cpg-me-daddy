@@ -13,6 +13,7 @@ import {
   NON_NEGATIVE_INT,
   PORT_SCHEMA,
   POSITIVE_INT,
+  REQUIRES_PYTHON,
   SEVERITY,
   SOURCE_ROOTS,
   STORE_MODE,
@@ -89,6 +90,8 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
         .exactOptional(),
     })
     .exactOptional(),
+  // BMO-160 1a R1: `python: { requires_python: auto | <specifier> }`.
+  python: z.strictObject({ requires_python: REQUIRES_PYTHON.exactOptional() }).exactOptional(),
   analyze: z
     .strictObject({
       rules: z
@@ -186,6 +189,7 @@ export function configFileLayer(
     'resolve.perSiteMs': resolve?.per_site_ms,
     'resolve.python.sourceRoots': resolve?.python?.source_roots,
     'resolve.python.basedpyright': resolve?.python?.basedpyright,
+    'python.requiresPython': doc.python?.requires_python,
     'watch.trailingMs': watch?.debounce_ms,
     'watch.ceilingMs': watch?.ceiling_ms,
     'watch.bulkThresholdFiles': watch?.bulk_threshold_files,

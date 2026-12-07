@@ -222,6 +222,16 @@ describe('toWriteOp', () => {
     expect(Object.keys(clean?.properties ?? {})).toEqual(['interface_hash', 'loc']);
   });
 
+  // BMO-160 1a R6: pythonFloor is report-only. The op of a file with a floor is the op without it,
+  // byte for byte (the graph is unchanged: no node, edge or property moves).
+  it('ignores pythonFloor: the same op with and without it (BMO-160 1a R6)', () => {
+    const pythonFloor = { release: '3.14', form: 't-string', at: '2:4' } as const;
+    const withFloor: ExtractedFile = { ...FILE, pythonFloor };
+    expect(toWriteOp(withFloor, [RESOLVED], 3)).toStrictEqual(toWriteOp(FILE, [RESOLVED], 3));
+    const damaged: ExtractedFile = { ...FILE, syntaxError: '1:0 error' };
+    expect(toWriteOp({ ...damaged, pythonFloor }, [], 1)).toStrictEqual(toWriteOp(damaged, [], 1));
+  });
+
   it('mutates nothing and shares no object with its inputs', () => {
     const file = deepFreeze(structuredClone(FILE));
     const resolved = deepFreeze([structuredClone(RESOLVED)]);
