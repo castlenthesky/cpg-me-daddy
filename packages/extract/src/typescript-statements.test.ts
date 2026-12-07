@@ -286,6 +286,20 @@ describe('typescriptStatements: no tier (decisions 312 Q2, 326)', () => {
       'a for await of a using declaration',
       'async function f(xs) {\n  for await (using h of xs) g(h);\n}\n',
     ],
+    // Round two (review b): tsc flags the classic for initializer AwaitUsing.
+    [
+      'an await using declaration in a classic for init',
+      'async function f() {\n  for (await using r = open(); ;) g(r);\n}\n',
+    ],
+    // Round two (review a): "anywhere under the body" includes a closure in it (tsc: Using).
+    [
+      'a using declaration inside an arrow in the body',
+      'function f() {\n  const h = () => {\n    using r = open();\n  };\n  h();\n}\n',
+    ],
+    [
+      'a for-of using declaration inside an arrow in the body',
+      'function f(xs) {\n  const h = () => {\n    for (using x of xs) g(x);\n  };\n  h();\n}\n',
+    ],
   ])('answers no tier for %s', async (_what, source) => {
     expect(await read(source)).toEqual(['NO TIER']);
   });
