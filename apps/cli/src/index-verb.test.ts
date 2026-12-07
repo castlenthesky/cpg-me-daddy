@@ -515,6 +515,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
       `root ${root}`,
       'files seen=2 indexed=1 excluded=0 unsupported=1 tooLarge=0 failed=0',
       'written nodes=6 edges=4 dryRun=false',
+      'python default 3.11-3.15 files=1',
     ]);
   });
 

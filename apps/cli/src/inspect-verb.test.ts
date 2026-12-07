@@ -677,6 +677,7 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
       `root ${root}`,
       'files seen=2 indexed=1 excluded=0 unsupported=1 tooLarge=0 failed=0',
       'written nodes=6 edges=4 dryRun=false',
+      'python default 3.11-3.15 files=1',
     ]);
     const [graph] = l.inspector.sent;
     if (graph?.type !== 'graph') throw new Error('the first line is not the graph');
