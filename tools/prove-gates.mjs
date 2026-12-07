@@ -1067,6 +1067,68 @@ const CASES = [
       }
     },
   },
+  {
+    // BMO-172 (controller decision 335b): a run killed partway leaves its plants behind, and the next
+    // run must clean up after it on its own, before anything else, and say what it did. The plant is
+    // a killed run's leftovers in a throwaway git checkout of this tree's prove-gates: a probe, and a
+    // knip.json edit journaled by a run whose pid is dead, whose text from before the run is not
+    // HEAD's (a restore from git is caught), plus two decoys it must keep. Its build fails on purpose,
+    // so no case runs after the cleanup.
+    name: 'prove-gates cleans up after a killed run at start: its probe removed, its planted edit restored, both logged',
+    expectOutput:
+      /restored knip\.json \(planted edit left by a killed run\)[\s\S]*removed packages\/model\/src\/__gate_probe\.ts \(probe left by a killed run\)[\s\S]*the build before the cases failed; no case ran/,
+    run() {
+      const dir = mkdtempSync(`${tmpdir()}/cpg-sweep-`);
+      const env = {
+        ...Object.fromEntries(Object.entries(PLAIN_ENV).filter(([k]) => !k.startsWith('GIT_'))),
+        GIT_CONFIG_GLOBAL: devNull,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: 'probe',
+        GIT_AUTHOR_EMAIL: 'probe@example.invalid',
+        GIT_COMMITTER_NAME: 'probe',
+        GIT_COMMITTER_EMAIL: 'probe@example.invalid',
+      };
+      const put = (rel, text) => {
+        mkdirSync(dirname(`${dir}/${rel}`), { recursive: true });
+        writeFileSync(`${dir}/${rel}`, text);
+      };
+      const inDir = (...args) => must(sh(dir, 'git', args, { env }), args.join(' '));
+      try {
+        for (const tool of ['prove-gates.mjs', 'gate-shards.mjs', 'gate-cleanup.mjs'])
+          put(`tools/${tool}`, readFileSync(at(`tools/${tool}`), 'utf8'));
+        put('tools/build-native.mjs', 'process.exit(0);\n');
+        const scripts = { typecheck: 'node -e "process.exit(1)"' };
+        put('package.json', `${JSON.stringify({ name: 'probe', scripts })}\n`);
+        put('knip.json', '{ "entry": ["committed"] }\n');
+        inDir('init', '-q');
+        inDir('add', '-A');
+        inDir('commit', '-q', '-m', 'base');
+        const original = '{ "entry": ["committed", "uncommitted"] }\n';
+        const planted = '{ "entry": [] }\n';
+        put('knip.json', planted);
+        put('packages/model/src/__gate_probe.ts', 'export const probe = 1;\n');
+        const decoys = ['packages/model/src/keep.ts', 'packages/watch/src/__gate_probe.ts'];
+        for (const decoy of decoys) put(decoy, 'export const keep = 1;\n');
+        const dead = spawnSync(process.execPath, ['-e', '']).pid;
+        const edits = [{ file: 'knip.json', original, planted }];
+        put(
+          'node_modules/.cache/cpg/prove-gates-run.json',
+          JSON.stringify({ pid: dead, edits, pool: null, workers: [], shards: [] }),
+        );
+        const r = sh(dir, process.execPath, ['tools/prove-gates.mjs'], { env });
+        const problems = [verdict(r, this) ?? []].flat();
+        if (r.status !== 1) problems.push(`exit ${r.status}, not 1 (its build fails on purpose)`);
+        if (existsSync(`${dir}/packages/model/src/__gate_probe.ts`)) problems.push('probe kept');
+        for (const decoy of decoys)
+          if (!existsSync(`${dir}/${decoy}`)) problems.push(`decoy ${decoy} removed`);
+        if (readFileSync(`${dir}/knip.json`, 'utf8') !== original)
+          problems.push('knip.json does not hold its text from before the run');
+        if (problems.length) throw new Error(problems.join('; '));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
   configCase({
     name: 'lint: a .oxlintrc.json-only edit (no-console to error) invalidates the turbo cache',
     weight: 265,
