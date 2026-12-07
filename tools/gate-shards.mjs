@@ -1,13 +1,9 @@
-// SEAT (BMO-166, sprint CI1; controller decision 331): how tools/prove-gates.mjs splits its cases over
+// REAL (BMO-166, sprint CI1; controller decision 331): how tools/prove-gates.mjs splits its cases over
 // shards, and the proof that a split run ran every case exactly once. A shard is one job of a CI matrix
 // (ci.yml's and mutation.yml's `gates`) or one local worker (`--jobs N`), each in a checkout of its own:
 // cases plant files and edit configs, so no two may run in one checkout at once. Every shard writes a
 // ledger of the cases it ran, and the ledgers of one run, checked together, are the proof
 // (verifyLedgers). Nothing here runs a case or touches a file.
-
-const seat = (what) => {
-  throw new Error(`SEAT: ${what} (BMO-166)`);
-};
 
 /** The weight of a case that declares none: about one light case's seconds on a CI runner. */
 export const DEFAULT_WEIGHT = 5;
@@ -19,8 +15,15 @@ export const DEFAULT_WEIGHT = 5;
  * @returns {{ index: number, total: number }}
  */
 export function parseShard(text) {
-  return seat(`parseShard ${text}`);
+  const match = /^(\d+)\/(\d+)$/.exec(text);
+  const index = Number(match?.[1]);
+  const total = Number(match?.[2]);
+  if (!match || !(index >= 1 && index <= total))
+    throw new Error(`not a shard (<index>/<total>, 1 <= index <= total): "${text}"`);
+  return { index, total };
 }
+
+const weightOf = (c) => c.weight ?? DEFAULT_WEIGHT;
 
 /**
  * Splits `cases` into `total` shards, longest first: the cases are taken by `weight` (DEFAULT_WEIGHT
@@ -34,7 +37,15 @@ export function parseShard(text) {
  * @returns {C[][]}
  */
 export function shardCases(cases, total) {
-  return seat(`shardCases ${cases.length} ${total}`);
+  const loads = Array.from({ length: total }, () => 0);
+  const shardOf = new Map();
+  // toSorted is stable: equal weights stay in their order in `cases`.
+  for (const c of cases.toSorted((a, b) => weightOf(b) - weightOf(a))) {
+    const lightest = loads.indexOf(Math.min(...loads));
+    loads[lightest] += weightOf(c);
+    shardOf.set(c, lightest);
+  }
+  return loads.map((_load, shard) => cases.filter((c) => shardOf.get(c) === shard));
 }
 
 /**
@@ -69,7 +80,58 @@ export function shardCases(cases, total) {
  * @returns {string[]}
  */
 export function verifyLedgers(expected, ledgers, selection) {
-  return seat(`verifyLedgers ${expected.length} ${ledgers.length} ${selection}`);
+  if (!ledgers.length) return ['no ledgers'];
+  const shards = ledgers.map((l) => parseShard(l.shard));
+  const totals = [...new Set(shards.map((s) => s.total))];
+  if (totals.length > 1) return [`ledgers disagree on the shard count: ${totals.join(', ')}`];
+  const [total] = totals;
+
+  const problems = ledgers
+    .filter((l) => l.selection !== selection)
+    .map((l) => `ledger ${l.shard} ran selection ${l.selection}, not ${selection}`);
+  for (let i = 1; i <= total; i += 1) {
+    const wrote = shards.filter((s) => s.index === i).length;
+    if (wrote !== 1)
+      problems.push(`shard ${i}/${total} wrote ${wrote ? `${wrote} ledgers` : 'no ledger'}`);
+  }
+  // Every run of every case, by name: a Map keeps the names in first-seen order.
+  const runs = new Map();
+  for (const l of ledgers)
+    for (const c of l.cases) {
+      if (!runs.has(c.name)) runs.set(c.name, []);
+      runs.get(c.name).push({ shard: l.shard, status: c.status });
+    }
+  for (const name of expected) {
+    const ran = runs.get(name) ?? [];
+    if (!ran.length) problems.push(`case "${name}" ran in no shard`);
+    else if (ran.length > 1)
+      problems.push(
+        `case "${name}" ran ${ran.length} times (shards ${ran.map((r) => r.shard).join(', ')})`,
+      );
+    for (const r of ran)
+      if (r.status !== 'ok')
+        problems.push(`case "${name}" did not pass in shard ${r.shard}: ${r.status}`);
+  }
+  const known = new Set(expected);
+  for (const name of runs.keys())
+    if (!known.has(name)) problems.push(`case "${name}" is not a case of this run`);
+  return problems;
+}
+
+// One made shard: runs it, then removes its checkout however it ended; records it when it failed.
+async function runOne({ i, path }, jobs, io, failed) {
+  let passed = false;
+  try {
+    passed = (await io.runShard(path, i, jobs)) === 0;
+  } catch {
+    passed = false;
+  }
+  try {
+    await io.removeCheckout(path);
+  } catch {
+    passed = false;
+  }
+  if (!passed) failed.push(i);
 }
 
 /**
@@ -88,6 +150,16 @@ export function verifyLedgers(expected, ledgers, selection) {
  * }} io
  * @returns {Promise<number[]>}
  */
-export function runPool(jobs, io) {
-  return Promise.resolve().then(() => seat(`runPool ${jobs} ${Object.keys(io).length}`));
+export async function runPool(jobs, io) {
+  const failed = [];
+  const made = [];
+  for (let i = 1; i <= jobs; i += 1) {
+    try {
+      made.push({ i, path: await io.makeCheckout(i) });
+    } catch {
+      failed.push(i);
+    }
+  }
+  await Promise.all(made.map((shard) => runOne(shard, jobs, io, failed)));
+  return failed.toSorted((a, b) => a - b);
 }

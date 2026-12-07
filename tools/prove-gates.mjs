@@ -12,11 +12,16 @@
 // Slow cases carry `slow: true`. PROVE_GATES_SKIP_SLOW=1 skips them (and logs which, never
 // silently); `--only-slow` runs only them. Default (no flag, no env): everything runs.
 //
-// Run: bun run check:gates [-- --only-slow]
+// Split runs (BMO-166): `--shard i/k` runs one shard, `--ledger <file>` records it, `--verify-ledgers
+// <dir>` proves from the ledgers that every case ran exactly once, `--jobs N` (or PROVE_GATES_JOBS) runs
+// N shards at once, each in a throwaway git worktree; `--list` prints the names a run would run.
+//
+// Run: bun run check:gates [--only-slow] [--list] [--shard i/k] [--ledger file] [--jobs N]
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -28,6 +33,8 @@ import {
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { dirname } from 'node:path';
+import { createInterface } from 'node:readline';
+import { parseShard, runPool, shardCases, verifyLedgers } from './gate-shards.mjs';
 
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const at = (p) => `${ROOT}/${p}`;
@@ -52,8 +59,10 @@ function unstageProbe() {
   rmSync(at('packages/model/src/__gate_probe.ts'), { force: true });
 }
 
+// The job count is this process's own setting: no shard and no case inherits it.
+const { PROVE_GATES_JOBS: ENV_JOBS, ...AMBIENT_ENV } = process.env;
 // Colour codes would break the output matchers.
-const PLAIN_ENV = { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' };
+const PLAIN_ENV = { ...AMBIENT_ENV, NO_COLOR: '1', FORCE_COLOR: '0' };
 const outputOf = (r) => `${r.stdout ?? ''}${r.stderr ?? ''}`;
 const matches = (pattern, text) =>
   typeof pattern === 'string' ? text.includes(pattern) : pattern.test(text);
@@ -143,10 +152,11 @@ const runCheck = () =>
 // violation and (2) that turbo reported a cache MISS for the task, i.e. the config is a task input.
 // `plant` writes files that are legal under every gate and the unedited config; the config text is
 // always restored in finally.
-function configCase({ name, task, file, from, to, expectOutput, plant }) {
+function configCase({ name, task, file, from, to, expectOutput, plant, weight }) {
   return {
     name,
     expectOutput,
+    weight,
     run() {
       const path = at(file);
       const original = readFileSync(path, 'utf8');
@@ -418,6 +428,7 @@ const CASES = [
     // The check-deps rules are proven by fixtures in tools/check-deps.test.mjs. If the vitest
     // include stopped matching tools/, that proof would vanish while `bun run test` stayed green.
     name: 'bun run test runs tools/*.test.mjs (the check-deps rule fixtures run under the check)',
+    weight: 60,
     expectOutput: /__gate_probe\.test\.mjs/,
     command: ['bun', 'run', '--silent', 'test'],
     plant() {
@@ -660,6 +671,7 @@ const CASES = [
   })(),
   {
     name: 'bun run test fails on a failing test (and a glob matching nothing is not a pass)',
+    weight: 95,
     expectOutput: /__gate_probe\.test\.ts/,
     command: ['bun', 'run', '--silent', 'test'],
     plant() {
@@ -731,6 +743,7 @@ const CASES = [
   },
   {
     name: 'test:coverage rejects an untested source file (threshold)',
+    weight: 110,
     expectOutput: /does not meet global threshold/,
     command: ['bun', 'run', '--silent', 'test:coverage'],
     plant() {
@@ -778,6 +791,7 @@ const CASES = [
     // lint violation, and run the FULL `bun run check` twice (a failed run must not be cached
     // either). The asserted run is the second one; the first only has to have been attempted.
     name: 'bun run check fails on a planted lint error even with a warm turbo cache',
+    weight: 390,
     expectOutput: /no-debugger/,
     command: ['bun', 'run', '--silent', 'check'],
     plant() {
@@ -812,6 +826,7 @@ const CASES = [
   },
   {
     name: 'lefthook pre-push rejects a lint violation (runs the full bun run check)',
+    weight: 120,
     expectOutput: /no-debugger/,
     command: ['bun', 'run', 'lefthook', 'run', 'pre-push'],
     // lefthook exits 0 with "(skip)" when it thinks there is nothing to push (up-to-date upstream,
@@ -836,6 +851,7 @@ const CASES = [
     // rejects a planted lint violation. The clone is HEAD plus the worktree's bun hook,
     // lockfile, and check runner, so the job under test is the one this tree ships.
     name: 'lefthook pre-push never skips when there is nothing new to push (upstream up to date, detached HEAD + CI)',
+    weight: 275,
     expectOutput: 'no-debugger', // asserted per run inside run()
     run() {
       const dir = mkdtempSync(`${tmpdir()}/cpg-prepush-`);
@@ -902,6 +918,7 @@ const CASES = [
     // vitest finds no test related to the probe and Stryker aborts before scoring.
     slow: true,
     name: 'test:mutation rejects an untested source file (break threshold)',
+    weight: 300,
     expectOutput: /threshold|break/i,
     command: [
       'bun',
@@ -936,6 +953,7 @@ const CASES = [
     // so a VS Code that will not start, or a run that finds no tests, can't pass for a rejection.
     slow: true,
     name: 'test:vscode-host fails on a failing host test',
+    weight: 120,
     expectOutput: /\b1 failing\b[\s\S]*gate probe/,
     command: ['bun', 'run', '--silent', 'test:vscode-host', '--label', 'current'],
     plant() {
@@ -1051,6 +1069,7 @@ const CASES = [
   },
   configCase({
     name: 'lint: a .oxlintrc.json-only edit (no-console to error) invalidates the turbo cache',
+    weight: 265,
     task: 'lint',
     file: '.oxlintrc.json',
     from: '"rules": {',
@@ -1060,6 +1079,7 @@ const CASES = [
   }),
   configCase({
     name: 'test: a vitest.config.mts-only edit (coverage threshold 100) invalidates the turbo cache',
+    weight: 125,
     task: 'test:coverage',
     file: 'vitest.config.mts',
     from: 'lines: 95,',
@@ -1068,6 +1088,7 @@ const CASES = [
   }),
   configCase({
     name: 'typecheck: a tsconfig.base.json-only edit (noPropertyAccessFromIndexSignature) invalidates the turbo cache',
+    weight: 260,
     task: 'typecheck:tests',
     file: 'tsconfig.base.json',
     from: '"noFallthroughCasesInSwitch": true',
@@ -1077,6 +1098,7 @@ const CASES = [
   }),
   configCase({
     name: 'format: an .oxfmtrc.json-only edit (singleQuote off) invalidates the turbo cache',
+    weight: 125,
     task: 'format:check',
     file: '.oxfmtrc.json',
     from: '"singleQuote": true,',
@@ -1085,6 +1107,7 @@ const CASES = [
   }),
   configCase({
     name: 'knip: a knip.json-only edit (drop the tools entry) invalidates the turbo cache',
+    weight: 125,
     task: 'knip',
     file: 'knip.json',
     from: '"entry": ["tools/*.mjs"],',
@@ -1095,6 +1118,7 @@ const CASES = [
     // Nothing else hashes docs/**: without the doc as a task input a hand edit replays a cached pass,
     // and the same run proves `bun run check` itself runs check:schema.
     name: 'check:schema: a 04-schema.yaml-only edit (hand edit in the generated region) invalidates the turbo cache',
+    weight: 120,
     task: 'check:schema',
     file: 'docs/outline/04-schema.yaml',
     from: '# Node labels (',
@@ -1103,32 +1127,115 @@ const CASES = [
   }),
 ];
 
-// Every argument must be one prove-gates knows: an unknown one exits 2 before any case runs, so a
-// mistyped flag never starts a full run, least of all one nested inside a case (BMO-166).
-const KNOWN = ['--only-slow'];
-const unknown = process.argv.slice(2).filter((arg) => !KNOWN.includes(arg));
-if (unknown.length) {
-  console.error(`prove-gates: unknown argument ${unknown[0]}`);
+const BOOLEAN_FLAGS = ['--only-slow', '--list'];
+const VALUE_FLAGS = ['--shard', '--ledger', '--verify-ledgers', '--jobs'];
+
+function refuse(message) {
+  console.error(`prove-gates: ${message}`);
   process.exit(2);
 }
 
-const onlySlow = process.argv.includes('--only-slow');
-const skipSlow = process.env.PROVE_GATES_SKIP_SLOW === '1' && !onlySlow;
-const selected = CASES.filter((c) => (onlySlow ? c.slow : !(skipSlow && c.slow)));
-const skipped = CASES.filter((c) => !selected.includes(c));
-if (skipped.length)
+// Every argument must be one prove-gates knows: anything else exits 2 before any case or build, so a
+// mistyped flag never starts a full run, least of all one nested inside a case (BMO-166).
+function parseArgs(argv) {
+  const flags = new Map();
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (BOOLEAN_FLAGS.includes(arg)) flags.set(arg, true);
+    else if (VALUE_FLAGS.includes(arg)) {
+      i += 1;
+      if (argv[i] === undefined || argv[i].startsWith('--')) refuse(`${arg} needs a value`);
+      flags.set(arg, argv[i]);
+    } else refuse(`unknown argument ${arg}`);
+  }
+  const jobsText = flags.get('--jobs') ?? ENV_JOBS ?? '1';
+  if (!/^[1-9]\d*$/.test(jobsText)) {
+    const source = flags.has('--jobs') ? '--jobs' : 'PROVE_GATES_JOBS';
+    refuse(`${source} wants a positive integer, not "${jobsText}"`);
+  }
+  const jobs = Number(jobsText);
+  const clash = (names) => names.find((name) => flags.has(name));
+  const withList = flags.has('--list') && clash(['--ledger', '--verify-ledgers']);
+  if (withList) refuse(`--list runs nothing: it cannot go with ${withList}`);
+  const withJobs = jobs > 1 && clash(['--shard', '--ledger', '--verify-ledgers', '--list']);
+  if (withJobs) refuse(`--jobs ${jobs} cannot go with ${withJobs}`);
+  let shard;
+  try {
+    if (flags.has('--shard')) shard = parseShard(flags.get('--shard'));
+  } catch (e) {
+    refuse(e.message);
+  }
+  return {
+    onlySlow: flags.has('--only-slow'),
+    list: flags.has('--list'),
+    shard,
+    shardText: flags.get('--shard'),
+    ledger: flags.get('--ledger'),
+    ledgerDir: flags.get('--verify-ledgers'),
+    jobs,
+  };
+}
+
+// Checks the ledgers in `dir` (every *.json, in file-name order) against the cases the run had to
+// run, printing each problem or the coverage line; returns whether the run is proven.
+function proveLedgers(dir, names, selection) {
+  const problems = [];
+  const ledgers = [];
+  try {
+    const files = readdirSync(dir).filter((file) => file.endsWith('.json'));
+    for (const file of files.toSorted((a, b) => a.localeCompare(b))) {
+      const text = readFileSync(`${dir}/${file}`, 'utf8');
+      try {
+        ledgers.push(JSON.parse(text));
+      } catch (e) {
+        problems.push(`ledger ${file} is not JSON: ${e.message.replaceAll('\n', ' ')}`);
+      }
+    }
+    problems.push(...verifyLedgers(names, ledgers, selection));
+  } catch (e) {
+    problems.push(`cannot verify the ledgers in ${dir}: ${e.message}`);
+  }
+  for (const problem of problems) console.log(problem);
+  if (problems.length) return false;
+  const { total } = parseShard(ledgers[0].shard);
   console.log(
-    `SKIPPED ${skipped.length} case(s) (${onlySlow ? 'not slow, --only-slow' : 'slow, PROVE_GATES_SKIP_SLOW=1'}):\n` +
-      skipped.map((c) => `  - ${c.name}`).join('\n') +
-      '\n',
+    `shard coverage: ${names.length} case(s) ran exactly once in ${total} shard(s), and passed`,
   );
+  return true;
+}
+
+// Builds what the cases expect to find, once, before the first of them. Its output is shown only
+// when it fails, so it never reaches a case's verdict.
+function buildFirst() {
+  const start = performance.now();
+  let failure;
+  for (const [command, ...args] of [
+    ['node', 'tools/build-native.mjs', '--if-missing'],
+    ['bun', 'run', '--silent', 'typecheck'],
+  ]) {
+    const r = spawnSync(command, args, {
+      cwd: ROOT,
+      encoding: 'utf8',
+      env: PLAIN_ENV,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (r.error || r.status !== 0) {
+      failure = `${outputOf(r)}${r.error ? `\n${r.error.message}` : ''}`;
+      break;
+    }
+  }
+  console.log(`build first: ${((performance.now() - start) / 1000).toFixed(1)}s`);
+  if (failure === undefined) return;
+  console.log(failure.trim().split('\n').slice(-40).join('\n'));
+  console.log('prove-gates: the build before the cases failed; no case ran');
+  process.exit(1);
+}
 
 // Each result line carries the case's wall time and prints when the case ends (BMO-166).
 const line = (r) =>
   `${r.status.padEnd(5)} ${r.seconds.toFixed(1).padStart(6)}s ${r.name}${r.detail ? `  (${r.detail})` : ''}`;
-const results = [];
-const began = performance.now();
-for (const c of selected) {
+
+function runCase(c) {
   const start = performance.now();
   let status;
   let detail = '';
@@ -1158,26 +1265,147 @@ for (const c of selected) {
       detail += ` cleanup failed: ${String(e)}`;
     }
   }
-  const result = { name: c.name, status, detail, seconds: (performance.now() - start) / 1000 };
-  results.push(result);
-  console.log(line(result));
+  return { name: c.name, status, detail, seconds: (performance.now() - start) / 1000 };
 }
-console.log(`\n${selected.length} case(s) in ${((performance.now() - began) / 1000).toFixed(1)}s`);
 
-const unchecked = selected.filter((c) => c.expectOutput === undefined);
-// stdout, like every result line: a CI log interleaves stdout and stderr, which once put this list's
-// last name under the failure count, as if it were the failed case (sprint 67).
-if (unchecked.length)
+// Runs `cases` here, one at a time, and prints the summary; returns the results.
+function runCases(cases) {
+  const results = [];
+  const began = performance.now();
+  for (const c of cases) {
+    const result = runCase(c);
+    results.push(result);
+    console.log(line(result));
+  }
+  console.log(`\n${cases.length} case(s) in ${((performance.now() - began) / 1000).toFixed(1)}s`);
+
+  const unchecked = cases.filter((c) => c.expectOutput === undefined);
+  // stdout, like every result line: a CI log interleaves stdout and stderr, which once put this list's
+  // last name under the failure count, as if it were the failed case (sprint 67).
+  if (unchecked.length)
+    console.log(
+      `\nWARNING: ${unchecked.length} case(s) have no expectOutput, so a crash would pass for a rejection:\n` +
+        unchecked.map((c) => `  - ${c.name}`).join('\n'),
+    );
+
+  const bad = results.filter((r) => r.status !== 'ok');
   console.log(
-    `\nWARNING: ${unchecked.length} case(s) have no expectOutput, so a crash would pass for a rejection:\n` +
-      unchecked.map((c) => `  - ${c.name}`).join('\n'),
+    bad.length
+      ? `\n${bad.length} gate(s) did not fail when they should have:\n` +
+          bad.map((r) => `  - ${r.status} ${r.name}`).join('\n')
+      : '\nall gates fail when violated',
   );
+  return results;
+}
 
-const bad = results.filter((r) => r.status !== 'ok');
-console.log(
-  bad.length
-    ? `\n${bad.length} gate(s) did not fail when they should have:\n` +
-        bad.map((r) => `  - ${r.status} ${r.name}`).join('\n')
-    : '\nall gates fail when violated',
-);
-process.exit(bad.length ? 1 : 0);
+// One step of making a shard's checkout: throws, naming the step, unless it exits 0.
+function step(cwd, command, args, opts = {}) {
+  const r = sh(cwd, command, args, { maxBuffer: 256 * 1024 * 1024, ...opts });
+  if (r.error || r.status !== 0)
+    throw new Error(`${command} ${args.join(' ')} failed: ${r.error?.message ?? outputOf(r)}`);
+  return r;
+}
+
+// A detached worktree at `dir` that matches this one's working tree: HEAD, plus the uncommitted and
+// untracked files, its own node_modules, and the built native addon (so cargo does not run again).
+function makeCheckout(dir) {
+  step(ROOT, 'git', ['worktree', 'add', '--detach', '--quiet', dir, 'HEAD']);
+  const diff = step(ROOT, 'git', ['diff', '--binary', 'HEAD'], { encoding: 'buffer' }).stdout;
+  if (diff.length) step(dir, 'git', ['apply', '--binary'], { input: diff });
+  const untracked = step(ROOT, 'git', ['ls-files', '--others', '--exclude-standard', '-z']).stdout;
+  for (const file of untracked.split('\0').filter(Boolean)) {
+    mkdirSync(dirname(`${dir}/${file}`), { recursive: true });
+    cpSync(at(file), `${dir}/${file}`, { recursive: true, verbatimSymlinks: true });
+  }
+  step(dir, 'bun', ['install', '--frozen-lockfile']);
+  const native = 'packages/parse/native/dist';
+  if (existsSync(at(native))) cpSync(at(native), `${dir}/${native}`, { recursive: true });
+}
+
+// Runs one shard of this run in `dir`, printing its output line by line as it arrives.
+function spawnShard(dir, shard, ledger, onlySlow) {
+  const args = ['tools/prove-gates.mjs', '--shard', shard, '--ledger', ledger];
+  if (onlySlow) args.push('--only-slow');
+  return new Promise((resolve, reject) => {
+    const child = spawn('node', args, {
+      cwd: dir,
+      env: AMBIENT_ENV,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    for (const input of [child.stdout, child.stderr])
+      createInterface({ input }).on('line', (text) => console.log(`[${shard}] ${text}`));
+    child.on('error', reject);
+    child.on('close', (code) => resolve(code ?? 1));
+  });
+}
+
+// `--jobs N`: N shards at once, each in a checkout of its own, then the same proof CI's
+// gates-coverage job makes. Returns whether every shard passed and the run is proven.
+async function runInPool(jobs, onlySlow, names, selection) {
+  const tmp = mkdtempSync(`${tmpdir()}/cpg-gates-`);
+  try {
+    const ledgers = `${tmp}/ledgers`;
+    mkdirSync(ledgers);
+    const failed = await runPool(jobs, {
+      async makeCheckout(i) {
+        const dir = `${tmp}/w${i}`;
+        try {
+          makeCheckout(dir);
+        } catch (e) {
+          console.log(`[${i}/${jobs}] ${e.message}`);
+          throw e;
+        }
+        return dir;
+      },
+      runShard: (dir, i) => spawnShard(dir, `${i}/${jobs}`, `${ledgers}/${i}.json`, onlySlow),
+      async removeCheckout(dir) {
+        const r = git(['worktree', 'remove', '--force', dir]);
+        if (r.status !== 0) {
+          console.log(`could not remove ${dir}: ${r.stderr}`);
+          throw new Error(r.stderr);
+        }
+      },
+    });
+    const proven = proveLedgers(ledgers, names, selection);
+    if (failed.length) console.log(`shard(s) ${failed.join(', ')} failed`);
+    return proven && !failed.length;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+    git(['worktree', 'prune']);
+  }
+}
+
+const args = parseArgs(process.argv.slice(2));
+const { onlySlow, shard } = args;
+const skipSlow = process.env.PROVE_GATES_SKIP_SLOW === '1' && !onlySlow;
+const selection = onlySlow ? 'slow' : skipSlow ? 'fast' : 'all';
+const selected = CASES.filter((c) => (onlySlow ? c.slow : !(skipSlow && c.slow)));
+const selectedNames = selected.map((c) => c.name);
+const toRun = shard ? shardCases(selected, shard.total)[shard.index - 1] : selected;
+
+if (args.list) {
+  for (const c of toRun) console.log(c.name);
+  process.exit(0);
+}
+if (args.ledgerDir !== undefined)
+  process.exit(proveLedgers(args.ledgerDir, selectedNames, selection) ? 0 : 1);
+if (args.jobs > 1)
+  process.exit((await runInPool(args.jobs, onlySlow, selectedNames, selection)) ? 0 : 1);
+
+const skipped = CASES.filter((c) => !selected.includes(c));
+if (skipped.length)
+  console.log(
+    `SKIPPED ${skipped.length} case(s) (${onlySlow ? 'not slow, --only-slow' : 'slow, PROVE_GATES_SKIP_SLOW=1'}):\n` +
+      skipped.map((c) => `  - ${c.name}`).join('\n') +
+      '\n',
+  );
+if (shard) console.log(`shard ${args.shardText}: ${toRun.length} of ${selected.length} case(s)`);
+
+buildFirst();
+const results = runCases(toRun);
+if (args.ledger !== undefined) {
+  mkdirSync(dirname(args.ledger), { recursive: true });
+  const cases = results.map(({ name, status, seconds }) => ({ name, status, seconds }));
+  writeFileSync(args.ledger, JSON.stringify({ shard: args.shardText ?? '1/1', selection, cases }));
+}
+process.exit(results.some((r) => r.status !== 'ok') ? 1 : 0);
