@@ -19,7 +19,13 @@ import { lookupFile, type HeldFile } from './held-files';
 /** One DefinitionLookup call: its member and its arguments. */
 export type LookupQuery =
   | {
-      readonly method: 'isIndexed' | 'importBindings' | 'dunderAll' | 'moduleExports';
+      readonly method:
+        | 'isIndexed'
+        | 'importBindings'
+        | 'dunderAll'
+        | 'moduleExports'
+        // BMO-187 (decision 347f Q3 B); askLookup and ReadRecorder are SEAT for it at RED.
+        | 'exactDunderAll';
       readonly path: WorkspacePath;
     }
   | {

@@ -467,3 +467,87 @@ describe('fallbackNamed: keyed, answered and recorded like symbolsNamed (decisio
     expect([...recorder.end()]).toEqual([['["fallbackNamed","c.py","g"]', fb('c.py', 'g')]]);
   });
 });
+
+// BMO-187 (controller decision 347f Q3 B): exactDunderAll is a lookup read like dunderAll (path
+// only), so the watch's cascade (INV-27) records it, and a save that changes it, or changes which
+// definer symbolNamed passes over (347f Q2), names its readers. Expected values from cascade.ts's
+// rules for dunderAll and from C-RESOLVE's exactDunderAll and symbolNamed.
+const ex = (path: string): LookupQuery => ({ method: 'exactDunderAll', path: wp(path) });
+
+describe('exactDunderAll: keyed, answered and recorded like dunderAll (decision 347f)', () => {
+  const withExact: DefinitionLookup = {
+    ...full,
+    exactDunderAll: (path) => (path === 'a.py' ? ['x'] : undefined),
+  };
+
+  it('queryKey: [method, path]', () => {
+    expect(queryKey(ex('a.py'))).toBe('["exactDunderAll","a.py"]');
+  });
+
+  it('askLookup: the JSON of the answer, undefined for none or a lookup without the member', () => {
+    expect(askLookup(withExact, ex('a.py'))).toBe('["x"]');
+    expect(askLookup(withExact, ex('b.py'))).toBe('undefined');
+    expect(askLookup(full, ex('a.py'))).toBe('undefined');
+  });
+
+  it('the recorder has the member exactly when the inner lookup has it, and answers its value', () => {
+    expect('exactDunderAll' in new ReadRecorder(withExact).lookup).toBe(true);
+    expect('exactDunderAll' in new ReadRecorder(full).lookup).toBe(false);
+    expect(new ReadRecorder(withExact).lookup.exactDunderAll?.(wp('a.py'))).toEqual(['x']);
+  });
+
+  it("records another file's exactDunderAll query, never the file's own", () => {
+    const recorder = new ReadRecorder(withExact);
+    const { lookup } = recorder;
+    recorder.begin(wp('b.py'), new Set());
+    lookup.exactDunderAll?.(wp('b.py')); // its own path
+    lookup.exactDunderAll?.(wp('c.py'));
+    lookup.exactDunderAll?.(wp('c.py')); // again
+    expect([...recorder.end()]).toEqual([['["exactDunderAll","c.py"]', ex('c.py')]]);
+  });
+});
+
+/** The readers `cascade` names when w.py goes from `before` to `after`. */
+async function cascadeW(
+  before: string,
+  after: string,
+  readerOf: Readonly<Record<string, LookupQuery>>,
+): Promise<string[]> {
+  const held = new Map<WorkspacePath, HeldFile | undefined>([
+    [wp('w.py'), compactFile(await extract('w.py', before))],
+  ]);
+  const sealed = sealExtractedFiles([await extract('w.py', after)]);
+  if (sealed.kind !== 'ok') throw new Error('duplicate paths');
+  const index = new ReadIndex(
+    new Map(Object.entries(readerOf).map(([path, query]) => [wp(path), reads(query)])),
+  );
+  return sorted(index.cascade(held, sealed.set, createDefinitionLookup(sealed.set)));
+}
+
+describe('ReadIndex.cascade: the 347f reads (INV-27)', () => {
+  const EXACT = "__all__ = ['a']\na = 1\n";
+  const readersOf = { 'r1.py': ex('w.py'), 'r2.py': q.named('w.py', 'handler') };
+
+  it('an exact __all__ made inexact names the reader of exactDunderAll', async () => {
+    expect(await cascadeW(EXACT, `${EXACT}__all__ += ['b']\nb = 2\n`, readersOf)).toEqual([
+      'r1.py',
+    ]);
+  });
+
+  it('an inexact __all__ made exact names it too', async () => {
+    expect(
+      await cascadeW("__all__ = ['a']\n__all__.append('b')\na = b = 1\n", EXACT, readersOf),
+    ).toEqual(['r1.py']);
+  });
+
+  it('an exact __all__ that stays exact and lists the same names names no reader', async () => {
+    expect(await cascadeW(EXACT, "__all__ = ['a']\na = 2\n", readersOf)).toEqual([]);
+  });
+
+  it('an annotation given a value names the reader of symbolNamed; an unchanged annotation none', async () => {
+    expect(await cascadeW('handler: object\n', 'handler: object = None\n', readersOf)).toEqual([
+      'r2.py',
+    ]);
+    expect(await cascadeW('handler: object\n', 'handler: object\nx = 1\n', readersOf)).toEqual([]);
+  });
+});

@@ -36,9 +36,13 @@ const OTHER = /^(call|receiver|receiver-type|base) ?(\S*)$/;
 const IN = /^in (class )?([\w.]+): (.*)$/;
 /**
  * A call spec ending ` !computed` or ` !local` carries the extractor's decision 147 mark; a base
- * spec ending ` !local` carries decision 278's dotted-site mark.
+ * spec ending ` !local` carries decision 278's dotted-site mark. A call or base spec ending
+ * ` !certain` or ` !wildcard` carries RefSite.builtin (decisions 347e, 347f): the extractor's word
+ * that CPython reaches the builtins there, or that only a module-level wildcard import may bind it.
  */
-const MARK = /^(.*) !(computed|local)$/;
+const MARK = /^(.*) !(computed|local|certain|wildcard)$/;
+const carrier = (mark: string | undefined): Pick<RefSite, 'builtin'> =>
+  mark === 'certain' ? { builtin: 'certain' } : mark === 'wildcard' ? { builtin: 'wildcard' } : {};
 /** An import spec ending ` !fallback` carries decision 166's importFallback. */
 const FALLBACK = / !fallback$/;
 
@@ -55,17 +59,29 @@ function bindingOf(spec: string): ImportBindingRef | undefined {
   return { module, relativeDepth: 0, local: local ?? module.split('.')[0] ?? '' };
 }
 
-/** `app/core.py: a,b` (a literal `__all__`), `app/core.py: []` (an empty one), `app/core.py: dynamic`. */
-function dunderAlls(alls: string): Map<string, readonly string[] | null> {
-  const out = new Map<string, readonly string[] | null>();
+/**
+ * `app/core.py: a,b` (a literal `__all__`), `app/core.py: []` (an empty one), `app/core.py: dynamic`;
+ * a literal one may end ` exact` (`app/core.py: a,b exact`: its MEMBER carries all_exact, decision
+ * 347f Q3 B), which `exactDunderAll` answers.
+ */
+function dunderAlls(alls: string): {
+  readonly all: Map<string, readonly string[] | null>;
+  readonly exact: Map<string, readonly string[]>;
+} {
+  const all = new Map<string, readonly string[] | null>();
+  const exact = new Map<string, readonly string[]>();
   for (const entry of alls
     .split(';')
     .map((e) => e.trim())
     .filter(Boolean)) {
-    const [file = '', names = ''] = entry.split(': ');
-    out.set(file, names === 'dynamic' ? null : names === '[]' ? [] : names.split(','));
+    const [file = '', written = ''] = entry.split(': ');
+    const isExact = written.endsWith(' exact');
+    const names = isExact ? written.slice(0, -' exact'.length) : written;
+    const value = names === 'dynamic' ? null : names === '[]' ? [] : names.split(',');
+    all.set(file, value);
+    if (isExact && value !== null) exact.set(file, value);
   }
-  return out;
+  return { all, exact };
 }
 
 /**
@@ -105,7 +121,7 @@ function lookup(
   // Round two (reviews A6, B4): as the real lookup, every indexed file's MODULE DEFINES its own
   // SYMBOL (C-EXTRACT), so a module answer's target satisfies INV-13.
   for (const file of files.keys()) symbols.add(moduleFqn(file));
-  const all = dunderAlls(alls);
+  const { all, exact } = dunderAlls(alls);
   return {
     symbolAt: () => undefined,
     symbolNamed: (file, name) => (files.get(file)?.includes(name) ? fqn(file, name) : undefined),
@@ -113,6 +129,7 @@ function lookup(
     isIndexed: (file) => files.has(file),
     importBindings: (file) => imports.get(file) ?? [],
     dunderAll: (file) => all.get(file),
+    exactDunderAll: (file) => exact.get(file),
   };
 }
 
@@ -158,6 +175,7 @@ function sites(file: string, specs: readonly string[]): RefSite[] {
         kind: 'base',
         nameParts,
         ...(marked?.[2] === 'local' ? { boundLocally: true } : {}),
+        ...carrier(marked?.[2]),
       };
     }
     return {
@@ -168,6 +186,7 @@ function sites(file: string, specs: readonly string[]): RefSite[] {
       nameParts,
       ...(marked?.[2] === 'computed' ? { computedReceiver: true } : {}),
       ...(marked?.[2] === 'local' ? { boundLocally: true } : {}),
+      ...carrier(marked?.[2]),
     };
   });
 }
@@ -295,15 +314,15 @@ same-file beats an import                 | app/main.py | from util import helpe
 the last binding decides: unresolved      | app/main.py | from a import f; from b import f; call f                       | app/a.py:f                       |       |  | no-definition
 the last binding decides: resolved        | app/main.py | from b import f; from a import f; call f                       | app/a.py:f                       |       |  | app/a.py f 0.8
 the last of two resolved bindings         | app/main.py | from a import f; from b import f; call f                       | app/a.py:f app/b.py:f            |       |  | app/b.py f 0.8
-a builtin                                 | app/main.py | call print                                                     |                                  | print |  | builtin print
-a builtin name with no builtin SYMBOL     | app/main.py | call print                                                     |                                  |       |  | no-definition
-another builtin's SYMBOL does not answer  | app/main.py | call len                                                       |                                  | print |  | no-definition
+a builtin                                 | app/main.py | call print !certain                                            |                                  | print |  | builtin print
+a builtin name with no builtin SYMBOL     | app/main.py | call print !certain                                            |                                  |       |  | no-definition
+another builtin's SYMBOL does not answer  | app/main.py | call len !certain                                              |                                  | print |  | no-definition
 an import-bound builtin name, unresolved  | app/main.py | from os import open; call open                                 |                                  | open  |  | no-definition
 an import-bound builtin name, resolved    | app/main.py | from io import open; call open                                 | app/io.py:open                   | open  |  | app/io.py open 0.8
 a whole-module import binds its name      | app/main.py | import print; call print                                       | app/print.py:                    | print |  | no-definition
 same-file beats a builtin                 | app/main.py | call print                                                     | app/main.py:print                | print |  | app/main.py print 0.9
 a wildcard binds nothing                  | app/main.py | from util import *; call helper                                | app/util.py:helper               |       |  | no-definition
-a wildcard does not hide a builtin        | app/main.py | from util import *; call print                                 | app/util.py:helper               | print |  | builtin print
+a wildcard: no exact __all__, no builtin (347f) | app/main.py | from util import *; call print !wildcard                      | app/util.py:helper               | print |  | wildcard
 a dotted call                             | app/main.py | from util import helper; call helper.run                       | app/util.py:helper               |       |  | receiver-unknown
 no name parts                             | app/main.py | call                                                           | app/main.py:run                  |       |  | no-definition
 a receiver site, even for a known name    | app/main.py | receiver run                                                   | app/main.py:run                  |       |  | receiver-unknown
@@ -317,9 +336,9 @@ a base through an import                      | app/main.py | from shapes import
 same-file beats an import                     | app/main.py | from shapes import Shape; base Shape          | app/shapes.py:Shape app/main.py:Shape |        |  | app/main.py Shape 0.9
 the last $root binding decides                | app/main.py | from a import B; from b import B; base B      | app/a.py:B app/b.py:B                 |        |  | app/b.py B 0.8
 an unresolved import unbinds the name         | app/main.py | from a import B; from gone import B; base B   | app/a.py:B                            |        |  | no-definition
-a builtin base: the type SYMBOL (decision 132) | app/main.py | base object                                  |                                       | object# |  | builtin-type object
+a builtin base: the type SYMBOL (decision 132) | app/main.py | base object !certain                         |                                       | object# |  | builtin-type object
 an import-bound builtin name is no builtin    | app/main.py | from gone import object; base object          |                                       | object# |  | no-definition
-a builtin name with no builtin SYMBOL         | app/main.py | base object                                  |                                       |        |  | no-definition
+a builtin name with no builtin SYMBOL         | app/main.py | base object !certain                         |                                       |        |  | no-definition
 a dotted base through its import (278)        | app/main.py | import abc; base abc.ABC                      | app/abc.py:ABC                        |        |  | app/abc.py ABC 0.8
 no name parts                                 | app/main.py | base                                         | app/main.py:Shape                     |        |  | no-definition
 a name nothing binds                          | app/main.py | base Missing                                 | app/main.py:Shape                     |        |  | no-definition
@@ -331,17 +350,17 @@ a base through a re-export                    | app/main.py | from shapes import
 // only through hasSymbol (Pass B mints it for the base site); never the call form, and never for a
 // call. The rule's order (scope, same file, $root import, builtin) is decision 126's.
 const BUILTIN_TYPE_ROWS = table(`
-a builtin exception base                         | app/main.py | base Exception                                                  |                                       | Exception#        |  | builtin-type Exception
+a builtin exception base                         | app/main.py | base Exception !certain                                         |                                       | Exception#        |  | builtin-type Exception
 the call-form SYMBOL does not answer a base      | app/main.py | base object                                                     |                                       | object            |  | no-definition
-the type SYMBOL beside the call form             | app/main.py | base object                                                     |                                       | object object#    |  | builtin-type object
+the type SYMBOL beside the call form             | app/main.py | base object !certain                                            |                                       | object object#    |  | builtin-type object
 the type SYMBOL does not answer a call           | app/main.py | call Exception                                                  |                                       | Exception#        |  | no-definition
-a call keeps the call form beside a type SYMBOL  | app/main.py | call object                                                     |                                       | object# object    |  | builtin object
+a call keeps the call form beside a type SYMBOL  | app/main.py | call object !certain                                            |                                       | object# object    |  | builtin object
 another type's SYMBOL does not answer            | app/main.py | base ValueError                                                 |                                       | Exception#        |  | no-definition
 same-file beats a builtin type                   | app/main.py | base Exception                                                  | app/main.py:Exception                 | Exception#        |  | app/main.py Exception 0.9
 a $root import beats a builtin type              | app/main.py | from errors import Exception; base Exception                    | app/errors.py:Exception               | Exception#        |  | app/errors.py Exception 0.8
 an unresolved $root import hides a builtin type  | app/main.py | from gone import Exception; base Exception                      |                                       | Exception#        |  | no-definition
 a dotted builtin type base                       | app/main.py | base builtins.Exception                                         |                                       | Exception#        |  | receiver-unknown
-a builtin type base in a class body              | app/main.py | in class K: base Exception                                      |                                       | Exception#        |  | builtin-type Exception
+a builtin type base in a class body              | app/main.py | in class K: base Exception !certain                             |                                       | Exception#        |  | builtin-type Exception
 a class-level import beats a builtin type        | app/main.py | in class K: from errors import Exception; in class K: base Exception | app/errors.py:Exception          | Exception#        |  | app/errors.py Exception 0.8
 `);
 
@@ -359,7 +378,7 @@ a METHOD's import shadows a same-file def           | app/main.py | in m: from u
 a same-file def beats a $root import in a METHOD    | app/main.py | from util import helper; in m: call helper                 | app/util.py:helper app/main.py:helper |       |  | app/main.py helper 0.9
 a METHOD's unresolved import unbinds its name       | app/main.py | from a import f; in m: from gone import f; in m: call f    | app/a.py:f                            |       |  | no-definition
 a METHOD's unresolved import hides a builtin        | app/main.py | in m: from gone import print; in m: call print             |                                       | print |  | no-definition
-the builtin answers in another METHOD               | app/main.py | in m: from gone import print; in g: call print             |                                       | print |  | builtin print
+the builtin answers in another METHOD               | app/main.py | in m: from gone import print; in g: call print !certain    |                                       | print |  | builtin print
 the last binding in the METHOD decides              | app/main.py | in m: from a import f; in m: from b import f; in m: call f | app/a.py:f app/b.py:f                 |       |  | app/b.py f 0.8
 a later $root binding does not beat the METHOD's    | app/main.py | in m: from a import f; from b import f; in m: call f       | app/a.py:f app/b.py:f                 |       |  | app/a.py f 0.8
 a METHOD's wildcard binds nothing                   | app/main.py | from a import f; in m: from b import *; in m: call f       | app/a.py:f app/b.py:f                 |       |  | app/a.py f 0.8
@@ -381,7 +400,7 @@ the $root import still binds in the class's METHOD       | app/main.py | from a 
 a class-level import shadows a same-file def in its body | app/main.py | in class K: from util import helper; in class K: call helper   | app/util.py:helper app/main.py:helper |       |  | app/util.py helper 0.8
 a class-level unresolved import unbinds its name there   | app/main.py | from a import f; in class K: from gone import f; in class K: call f | app/a.py:f                       |       |  | no-definition
 a class-level unresolved import hides a builtin there    | app/main.py | in class K: from gone import print; in class K: call print     |                                       | print |  | no-definition
-the builtin still answers in the class's METHOD          | app/main.py | in class K: from gone import print; in K.m: call print         |                                       | print |  | builtin print
+the builtin still answers in the class's METHOD          | app/main.py | in class K: from gone import print; in K.m: call print !certain |                                       | print |  | builtin print
 a class-level import answers as at $root                 | app/main.py | in class K: from util import helper                            | app/util.py:helper                    |       |  | app/util.py helper 0.6
 `);
 
@@ -490,6 +509,41 @@ a local name beats a builtin                   | app/main.py | in f: call print 
 a local name beats the METHOD's own import     | app/main.py | in f: from util import helper; in f: call helper !local    | app/util.py:helper |       |  | no-definition
 a local name at $root (a module-level lambda)  | app/main.py | call run !local                                            | app/main.py:run    |       |  | no-definition
 a local name in a class body (a comprehension) | app/main.py | in class K: from util import helper; in class K: call helper !local | app/util.py:helper | |  | no-definition
+`);
+
+// Decisions 347e and 347f (BMO-187, sprint B7): a call or base is answered builtin only from the
+// extractor's RefSite.builtin carrier. Without one, a builtin SYMBOL alone answers nothing (some site
+// of the file minted it; this one is bound). 'certain' answers before rule 1 (the extractor read every
+// binding of the file). 'wildcard' answers builtin only when the batch's module-level ($root) wildcard
+// import sites are at least one, each one's module is found, each module's __all__ is exact
+// (exactDunderAll) and none lists the name; else unresolved wildcard. Either answer needs the
+// builtin SYMBOL (INV-13), else no-definition. Written from those decisions' text.
+const BUILTIN_REACH_ROWS = table(`
+no carrier: a builtin SYMBOL alone answers nothing     | app/main.py | call print                                                  |                                  | print      |  | no-definition
+no carrier in a METHOD either                          | app/main.py | in f: call print                                            |                                  | print      |  | no-definition
+no carrier on a base: the type SYMBOL alone            | app/main.py | base Exception                                              |                                  | Exception# |  | no-definition
+'certain' answers before the same-file rule            | app/main.py | call print !certain                                         | app/main.py:print                | print      |  | builtin print
+'certain' answers before a METHOD's own import         | app/main.py | in f: from util import print; in f: call print !certain     | app/util.py:print                | print      |  | builtin print
+'wildcard': one module, exact, without the name        | app/main.py | from util import *; call print !wildcard                    | app/util.py:helper               | print      |  | builtin print        |  | app/util.py: helper exact
+'wildcard': an exact empty __all__                     | app/main.py | from util import *; call print !wildcard                    | app/util.py:helper               | print      |  | builtin print        |  | app/util.py: [] exact
+'wildcard': the exact __all__ lists the name           | app/main.py | from util import *; call print !wildcard                    | app/util.py:helper,print         | print      |  | wildcard             |  | app/util.py: helper,print exact
+'wildcard': a literal __all__ that is not exact        | app/main.py | from util import *; call print !wildcard                    | app/util.py:helper               | print      |  | wildcard             |  | app/util.py: helper
+'wildcard': no __all__                                 | app/main.py | from util import *; call print !wildcard                    | app/util.py:helper               | print      |  | wildcard
+'wildcard': a dynamic __all__                          | app/main.py | from util import *; call print !wildcard                    | app/util.py:helper               | print      |  | wildcard             |  | app/util.py: dynamic
+'wildcard': the module is not found                    | app/main.py | from gone import *; call print !wildcard                    | app/util.py:helper               | print      |  | wildcard             |  | app/util.py: helper exact
+'wildcard': no wildcard import site in the batch       | app/main.py | call print !wildcard                                        | app/util.py:helper               | print      |  | wildcard             |  | app/util.py: helper exact
+'wildcard': two modules, both exact, neither lists it  | app/main.py | from util import *; from core import *; call print !wildcard | app/util.py:helper app/core.py:run | print  |  | builtin print        |  | app/util.py: helper exact; app/core.py: run exact
+'wildcard': two modules, the second not exact          | app/main.py | from util import *; from core import *; call print !wildcard | app/util.py:helper app/core.py:run | print  |  | wildcard             |  | app/util.py: helper exact; app/core.py: run
+'wildcard': two modules, the first lists the name      | app/main.py | from util import *; from core import *; call print !wildcard | app/util.py:helper app/core.py:run | print  |  | wildcard             |  | app/util.py: print exact; app/core.py: run exact
+'wildcard': the second module is not found             | app/main.py | from util import *; from gone import *; call print !wildcard | app/util.py:helper               | print      |  | wildcard             |  | app/util.py: helper exact
+'wildcard': a relative wildcard's module               | app/main.py | from .util import *; call print !wildcard                   | app/util.py:helper               | print      |  | builtin print        |  | app/util.py: helper exact
+'wildcard': an import fallback's wildcard counts too   | app/main.py | from util import *; from core import * !fallback; call print !wildcard | app/util.py:helper app/core.py:run | print | | wildcard | | app/util.py: helper exact; app/core.py: run
+'wildcard': a METHOD's wildcard-free scope, $root's    | app/main.py | from util import *; in f: call print !wildcard              | app/util.py:helper               | print      |  | builtin print        |  | app/util.py: helper exact
+'wildcard': exact, but no builtin SYMBOL               | app/main.py | from util import *; call print !wildcard                    | app/util.py:helper               |            |  | no-definition        |  | app/util.py: helper exact
+'wildcard': the call form, not the type form           | app/main.py | from util import *; call object !wildcard                   | app/util.py:helper               | object#    |  | no-definition        |  | app/util.py: helper exact
+'wildcard' on a base: exact, the type SYMBOL           | app/main.py | from util import *; base Exception !wildcard                | app/util.py:helper               | Exception# |  | builtin-type Exception |  | app/util.py: helper exact
+'wildcard' on a base: not exact                        | app/main.py | from util import *; base Exception !wildcard                | app/util.py:helper               | Exception# |  | wildcard             |  | app/util.py: helper
+'certain' with no builtin SYMBOL in a METHOD           | app/main.py | in f: call print !certain                                   |                                  |            |  | no-definition
 `);
 
 // Decision 163a (U6c.2d): an absolute import searches the root, src and sourceRoots, then the
@@ -691,6 +745,7 @@ describe('PythonPathResolver: one site at a time', () => {
     ...CLASS_SCOPE_ROWS,
     ...WILDCARD_ROWS,
     ...PRECISION_ROWS,
+    ...BUILTIN_REACH_ROWS,
     ...ABSOLUTE_ROWS,
     ...NAMESPACE_ROWS,
     ...OWN_SUBMODULE_ROWS,
@@ -714,6 +769,7 @@ describe('PythonPathResolver: one site at a time', () => {
       CLASS_SCOPE_ROWS,
       WILDCARD_ROWS,
       PRECISION_ROWS,
+      BUILTIN_REACH_ROWS,
       ABSOLUTE_ROWS,
       NAMESPACE_ROWS,
       OWN_SUBMODULE_ROWS,
@@ -722,7 +778,7 @@ describe('PythonPathResolver: one site at a time', () => {
       DOTTED_ROWS,
     ];
     expect(rows.map((t) => t.length)).toEqual([
-      46, 21, 13, 17, 31, 12, 13, 36, 11, 19, 8, 10, 21, 11, 69,
+      46, 21, 13, 17, 31, 12, 13, 36, 11, 25, 19, 8, 10, 21, 11, 69,
     ]);
   });
 });
@@ -872,13 +928,103 @@ describe('PythonPathResolver: the module an unresolved import found (decisions 1
 
 const state = (s: string) => ({ resolverId: 'python-path', state: s, restarts: 0 });
 
+describe("PythonPathResolver: the 'wildcard' carrier reads exactDunderAll (decision 347f Q3 B)", () => {
+  const specs = ['from util import *', 'from core import *', 'call print !wildcard'];
+  const index = 'app/util.py:helper app/core.py:run';
+
+  it('asks exactDunderAll of every wildcard module, so the watch can record the read', async () => {
+    const asked: string[] = [];
+    const base = lookup(index, ['print'], '', 'app/util.py: helper exact; app/core.py: run exact');
+    const spy: DefinitionLookup = {
+      ...base,
+      exactDunderAll: (file) => {
+        asked.push(file);
+        return base.exactDunderAll?.(file);
+      },
+    };
+    const resolver = new PythonPathResolver();
+    await resolver.open({ rootPath: '/ws', definitions: spy });
+    const { resolutions } = await resolver.resolve(
+      wsPath('app/main.py'),
+      sites('app/main.py', specs),
+    );
+    expect(resolutions.map(summary).at(-1)).toBe(expected('builtin print'));
+    expect(asked.toSorted()).toEqual(['app/core.py', 'app/util.py']);
+  });
+
+  it('a lookup without exactDunderAll: no __all__ is exact, so unresolved wildcard', async () => {
+    const full = lookup(index, ['print'], '', 'app/util.py: helper exact; app/core.py: run exact');
+    const lean: DefinitionLookup = {
+      symbolAt: (f, row, column) => full.symbolAt(f, row, column),
+      symbolNamed: (f, n) => full.symbolNamed(f, n),
+      hasSymbol: (f) => full.hasSymbol(f),
+      isIndexed: (f) => full.isIndexed(f),
+      importBindings: (f) => full.importBindings(f),
+      dunderAll: (f) => full.dunderAll(f),
+    };
+    const resolver = new PythonPathResolver();
+    await resolver.open({ rootPath: '/ws', definitions: lean });
+    const { resolutions } = await resolver.resolve(
+      wsPath('app/main.py'),
+      sites('app/main.py', specs),
+    );
+    expect(resolutions.map(summary).at(-1)).toBe(expected('wildcard'));
+  });
+
+  it('the answer is exact: external, reason builtin, the SYMBOL, confidence 1; else unresolved wildcard, confidence 0', async () => {
+    const resolver = new PythonPathResolver();
+    await resolver.open({
+      rootPath: '/ws',
+      definitions: lookup('app/util.py:helper', ['print'], '', 'app/util.py: helper exact'),
+    });
+    const { resolutions } = await resolver.resolve(
+      wsPath('app/main.py'),
+      sites('app/main.py', ['from util import *', 'call print !wildcard', 'call print !certain']),
+    );
+    expect(resolutions.slice(1)).toStrictEqual([
+      {
+        refId: 'call1',
+        status: 'external',
+        target: { fqn: builtinFqn('print') },
+        resolvedBy: 'python-path',
+        confidence: 1,
+        reason: 'builtin',
+      },
+      {
+        refId: 'call2',
+        status: 'external',
+        target: { fqn: builtinFqn('print') },
+        resolvedBy: 'python-path',
+        confidence: 1,
+        reason: 'builtin',
+      },
+    ]);
+    const inexact = new PythonPathResolver();
+    await inexact.open({
+      rootPath: '/ws',
+      definitions: lookup('app/util.py:helper', ['print'], '', 'app/util.py: helper'),
+    });
+    const second = await inexact.resolve(
+      wsPath('app/main.py'),
+      sites('app/main.py', ['from util import *', 'call print !wildcard']),
+    );
+    expect(second.resolutions[1]).toStrictEqual({
+      refId: 'call1',
+      status: 'unresolved',
+      resolvedBy: 'python-path',
+      confidence: 0,
+      reason: 'wildcard',
+    });
+  });
+});
+
 describe('PythonPathResolver: lifecycle and batch shape', () => {
   const MAIN = 'app/main.py';
   const MIXED = sites(MAIN, [
     'call helper',
     'receiver g',
     'from util import helper',
-    'call print',
+    'call print !certain',
     'call run',
   ]);
   const ws = {

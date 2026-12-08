@@ -536,6 +536,32 @@ describe("MEMBER.all_names, a literal __all__'s names (decision 134)", () => {
   });
 });
 
+// BMO-187 (controller decision 347f Q3 B, Q2): an exact literal `__all__` (the file names it nowhere
+// else, written directly in the module) and an annotated assignment with no value, both added under
+// the evolution policy's "add a property" (no version bump: neither is required; CPG_SCHEMA stays 13).
+describe('MEMBER.all_exact and MEMBER.annotation_only (decision 347f)', () => {
+  test('all_exact is an optional, golden-included, code-owned bool, right after all_names', () => {
+    const properties = nodeSpec('MEMBER')?.properties ?? [];
+    expect(properties.find((p) => p.name === 'all_exact')).toMatchObject({
+      type: 'bool',
+      cardinality: 'zeroOrOne',
+      golden: 'include',
+      owner: 'code',
+    });
+    const names = properties.map((p) => p.name);
+    expect(names.indexOf('all_exact')).toBe(names.indexOf('all_names') + 1);
+  });
+
+  test('annotation_only is an optional, golden-included, code-owned bool', () => {
+    expect(nodeSpec('MEMBER')?.properties.find((p) => p.name === 'annotation_only')).toMatchObject({
+      type: 'bool',
+      cardinality: 'zeroOrOne',
+      golden: 'include',
+      owner: 'code',
+    });
+  });
+});
+
 // Sprint 86c (owner decision 208, controller decision 211(a)): a TypeScript module-level variable's
 // MEMBER says whether the file exports it, so an import of it resolves. Added under the evolution
 // policy's "add a property" (no version bump: it is not required; Python never writes it).

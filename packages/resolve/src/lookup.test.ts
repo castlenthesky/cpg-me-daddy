@@ -1397,3 +1397,192 @@ describe('createDefinitionLookup: fallbackNamed, the last of several fallback de
     expect(createDefinitionLookup(seal(fb4)).fallbackNamed?.(FB4, 'x')).toBe(fb4Fqn('x#'));
   });
 });
+
+// BMO-187, sprint B7 (controller decision 347f Q2): a MEMBER whose annotation_only is true (`x: int`,
+// no value) binds nothing at run time, so symbolNamed, definerExported, symbolsNamed and
+// fallbackNamed pass over it always; symbolAt, an exact point read, is unchanged. Written from that
+// decision and lookup.ts's doc, never from running the code.
+// ann.py, 0-based rows:
+//  0 handler: object      MEMBER:handler     annotation_only
+//  1 def run(): pass      METHOD:run         exported true
+//  2 run: object          MEMBER:run         annotation_only, after the def in node order
+//  3 flag: bool           MEMBER:flag        annotation_only false (legal by type)
+//  4 limit: int           MEMBER:limit       annotation_only
+//  5 limit = 3            MEMBER:limit:1
+const ANN = wsPath('ann.py');
+const annId = (rest: string) => `file:ann.py:${rest}`;
+const annFqn = (rest: string) => `\`ann.py\`/${rest}`;
+const ANN_MODULE = annId('MODULE:$root');
+const annMember = (memberId: string, name: string, row: number, annotationOnly?: boolean) =>
+  node(
+    'MEMBER',
+    annId(memberId),
+    ANN,
+    [row, 0, row, 14],
+    { name, ...(annotationOnly === undefined ? {} : { annotation_only: annotationOnly }) },
+    [row, 0, row, name.length],
+  );
+const ann = extracted(ANN, {
+  nodes: [
+    node('MODULE', ANN_MODULE, ANN, [0, 0, 6, 0], { name: 'ann' }),
+    annMember('MEMBER:handler', 'handler', 0, true),
+    node(
+      'METHOD',
+      annId('METHOD:run'),
+      ANN,
+      [1, 0, 1, 17],
+      { name: 'run', exported: true },
+      [1, 4, 1, 7],
+    ),
+    annMember('MEMBER:run', 'run', 2, true),
+    annMember('MEMBER:flag', 'flag', 3, false),
+    annMember('MEMBER:limit', 'limit', 4, true),
+    annMember('MEMBER:limit:1', 'limit', 5),
+  ],
+  symbols: [
+    annFqn(''),
+    annFqn('handler.'),
+    annFqn('run().'),
+    annFqn('run.'),
+    annFqn('flag.'),
+    annFqn('limit.'),
+  ],
+  edges: [
+    defines('MODULE', ANN_MODULE, annFqn('')),
+    ...(
+      [
+        ['MEMBER:handler', 'handler.'],
+        ['METHOD:run', 'run().'],
+        ['MEMBER:run', 'run.'],
+        ['MEMBER:flag', 'flag.'],
+        ['MEMBER:limit', 'limit.'],
+        ['MEMBER:limit:1', 'limit.'],
+      ] as const
+    ).flatMap(([nodeId, sym]) => {
+      const label = nodeId.startsWith('METHOD') ? 'METHOD' : 'MEMBER';
+      return [
+        declares('MODULE', ANN_MODULE, label, annId(nodeId)),
+        defines(label, annId(nodeId), annFqn(sym)),
+      ];
+    }),
+  ],
+});
+
+describe('createDefinitionLookup: an annotation_only MEMBER binds nothing (decision 347f Q2)', () => {
+  const look = createDefinitionLookup(seal(ann));
+
+  it('symbolNamed passes over it: none when it is the only one, the def when it comes later', () => {
+    expect(look.symbolNamed(ANN, 'handler')).toBeUndefined();
+    expect(look.symbolNamed(ANN, 'run')).toBe(annFqn('run().'));
+    expect(look.symbolNamed(ANN, 'limit')).toBe(annFqn('limit.'));
+  });
+
+  it('only annotation_only true: false is any other MEMBER', () => {
+    expect(look.symbolNamed(ANN, 'flag')).toBe(annFqn('flag.'));
+  });
+
+  it('definerExported and symbolsNamed read the same definers', () => {
+    expect(look.definerExported?.(ANN, 'handler')).toBeUndefined();
+    expect(look.definerExported?.(ANN, 'run')).toBe(true);
+    expect(look.symbolsNamed?.(ANN, 'handler')).toStrictEqual([]);
+    expect(look.symbolsNamed?.(ANN, 'run')).toStrictEqual([annFqn('run().')]);
+  });
+
+  it('symbolAt still answers at its name token (an exact point read, unchanged)', () => {
+    // (row 0's MEMBER shares 0:0 with the MODULE: two fqns, refused, as for any definer)
+    expect(look.symbolAt(ANN, 2, 0)).toBe(annFqn('run.'));
+    expect(look.symbolAt(ANN, 4, 0)).toBe(annFqn('limit.'));
+  });
+});
+
+// BMO-187 (controller decision 347f Q3 B): exactDunderAll is dunderAll when the last module-level
+// __all__ MEMBER, the one dunderAll reads, carries all_exact true and its all_names is a list of
+// names; else undefined. Written from that decision and lookup.ts's doc.
+const exactFile = (
+  path: string,
+  members: readonly (readonly [
+    string,
+    'MODULE' | 'TYPE_DECL',
+    PropertyValue | undefined,
+    PropertyValue | undefined,
+  ])[],
+) => {
+  const file = wsPath(path);
+  const at = (rest: string) => `file:${path}:${rest}`;
+  const module = at('MODULE:$root');
+  const nodes = [node('MODULE', module, file, [0, 0, 9, 0], { name: path.replace('.py', '') })];
+  const edges = [defines('MODULE', module, `\`${path}\`/`)];
+  const symbols = [`\`${path}\`/`];
+  if (members.some(([, owner]) => owner === 'TYPE_DECL')) {
+    nodes.push(node('TYPE_DECL', at('TYPE_DECL:K'), file, [2, 0, 3, 19], { name: 'K' }));
+    edges.push(declares('MODULE', module, 'TYPE_DECL', at('TYPE_DECL:K')));
+  }
+  for (const [row, [memberId, owner, names, exact]] of members.entries()) {
+    const sym = `\`${path}\`/${owner === 'MODULE' ? '' : 'K#'}__all__.`;
+    nodes.push(
+      node('MEMBER', at(memberId), file, [row, 0, row, 16], {
+        name: '__all__',
+        ...(names === undefined ? {} : { all_names: names }),
+        ...(exact === undefined ? {} : { all_exact: exact }),
+      }),
+    );
+    edges.push(
+      owner === 'MODULE'
+        ? declares('MODULE', module, 'MEMBER', at(memberId))
+        : declares('TYPE_DECL', at('TYPE_DECL:K'), 'MEMBER', at(memberId)),
+      defines('MEMBER', at(memberId), sym),
+    );
+    symbols.push(sym);
+  }
+  return extracted(path, { nodes, symbols: [...new Set(symbols)], edges });
+};
+
+const EXACT_SET = seal(
+  exactFile('one.py', [['MEMBER:__all__', 'MODULE', ['a'], true]]),
+  exactFile('plain.py', [['MEMBER:__all__', 'MODULE', ['a'], undefined]]),
+  exactFile('empty.py', [['MEMBER:__all__', 'MODULE', [], true]]),
+  exactFile('later.py', [
+    ['MEMBER:__all__', 'MODULE', ['a'], true],
+    ['MEMBER:__all__:1', 'MODULE', ['b'], undefined],
+  ]),
+  exactFile('last.py', [
+    ['MEMBER:__all__', 'MODULE', ['a'], undefined],
+    ['MEMBER:__all__:1', 'MODULE', ['b'], true],
+  ]),
+  exactFile('nolist.py', [['MEMBER:__all__', 'MODULE', undefined, true]]),
+  exactFile('odd.py', [['MEMBER:__all__', 'MODULE', 'a', true]]),
+  exactFile('notrue.py', [['MEMBER:__all__', 'MODULE', ['a'], false]]),
+  exactFile('cls.py', [['MEMBER:K.__all__', 'TYPE_DECL', ['k'], true]]),
+  exactFile('beside.py', [
+    ['MEMBER:__all__', 'MODULE', ['a'], true],
+    ['MEMBER:K.__all__', 'TYPE_DECL', ['k'], undefined],
+  ]),
+);
+
+describe('createDefinitionLookup: exactDunderAll (decision 347f Q3 B)', () => {
+  const look = createDefinitionLookup(EXACT_SET);
+  const exact = (path: string) => look.exactDunderAll?.(wsPath(path));
+
+  it('is the names of an exact last module-level __all__', () => {
+    expect(exact('one.py')).toStrictEqual(['a']);
+    expect(exact('empty.py')).toStrictEqual([]);
+    expect(exact('last.py')).toStrictEqual(['b']);
+    // a class-level __all__ later in node order is not the module's
+    expect(exact('beside.py')).toStrictEqual(['a']);
+  });
+
+  it('is undefined when the last module-level __all__ is not exact, or its all_names no list of names', () => {
+    expect(
+      ['plain.py', 'later.py', 'nolist.py', 'odd.py', 'notrue.py'].map((p) => exact(p)),
+    ).toStrictEqual([undefined, undefined, undefined, undefined, undefined]);
+  });
+
+  it('is undefined with no module-level __all__, and for a path not held', () => {
+    expect([exact('cls.py'), exact('gone.py')]).toStrictEqual([undefined, undefined]);
+  });
+
+  it('leaves dunderAll as it was (decision 134)', () => {
+    expect(look.dunderAll(wsPath('later.py'))).toStrictEqual(['b']);
+    expect(look.dunderAll(wsPath('notrue.py'))).toStrictEqual(['a']);
+  });
+});

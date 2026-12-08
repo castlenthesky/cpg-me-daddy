@@ -2,10 +2,19 @@
 // the FIRST name part of a dotted call or base site may be bound, at that site, by something other
 // than the import python-path reads. REAL. The helpers come from python.ts (no import cycle).
 import type { SyntaxNode } from '@cpg/parse';
+import type { BuiltinReach } from './contract';
 
 export interface DottedReaders {
-  /** The bindings of a region (python.ts's collectScopeBindings), imports flagged. */
-  bindings(region: SyntaxNode): readonly { readonly name: string; readonly imported: boolean }[];
+  /**
+   * The bindings of a region (python.ts's collectScopeBindings), imports flagged, and an annotated
+   * assignment with no value flagged `annotationOnly` (decision 347f Q2; decision 278's rule counts it
+   * as any other binding, builtinReach does not in a module or class body).
+   */
+  bindings(region: SyntaxNode): readonly {
+    readonly name: string;
+    readonly imported: boolean;
+    readonly annotationOnly?: true;
+  }[];
   parameterNames(params: SyntaxNode | null): readonly string[];
   typeParameterNames(node: SyntaxNode | null): readonly string[];
   targetNames(node: SyntaxNode | null): readonly string[];
@@ -296,4 +305,21 @@ export function dottedFirstPartBound(
     }
     return false;
   };
+}
+
+/**
+ * Python's builtin reach (controller decisions 347e and 347f, BMO-187): `LanguageAdapter.builtinReach`
+ * (contract.ts states the answer). It reads the scope model `dottedFirstPartBound` reads: the chain
+ * of scopes at the node, innermost first, the module last (a class body only for code directly in
+ * it), the `global` and `nonlocal` declarations of each, the module's wildcard imports, and the
+ * function and class bodies that write a name through `global`. In a module or class body a name
+ * whose every binding there is an annotation with no value is not bound (decision 347f Q2).
+ *
+ * PASSTHROUGH (BMO-187 RED): answers `'builtin'` everywhere, I11's reading before decision 347e.
+ */
+export function builtinReach(
+  _root: SyntaxNode,
+  _readers: DottedReaders,
+): (node: SyntaxNode, name: string) => BuiltinReach {
+  return () => 'builtin';
 }
