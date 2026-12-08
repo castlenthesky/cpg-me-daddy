@@ -31,7 +31,12 @@ export function filesystemTier(walk: {
     const id = makeNodeId({ form: 'directory', path: dir.path });
     // The root's basename is its path, '.': a machine-independent name for a golden-included key.
     const name = basename(dir.path);
-    nodes.push({ id, type: 'DIRECTORY', name, data: { path: dir.path, name, status: 'ready' } });
+    nodes.push({
+      id,
+      type: 'DIRECTORY',
+      name,
+      data: { path: dir.path, name, status: dir.unreadable === undefined ? 'ready' : 'error' },
+    });
     if (dir.parent !== undefined) {
       edges.push({
         source: makeNodeId({ form: 'directory', path: dir.parent }),

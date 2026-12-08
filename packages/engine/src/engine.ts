@@ -110,8 +110,14 @@ import {
 } from './python-versions';
 import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
-import { filesystemTier, type FilesystemTier } from './walker/filesystem-tier';
-import { walkWorkspace, type WalkedFile, type WalkResult } from './walker/walker';
+import { filesystemTier, type FilesystemTier, type TierFile } from './walker/filesystem-tier';
+import {
+  walkWorkspace,
+  type UnreadablePath,
+  type WalkedDirectory,
+  type WalkedFile,
+  type WalkResult,
+} from './walker/walker';
 import { runWatch, type IndexRun } from './watch';
 
 export interface EngineConfig {
@@ -334,6 +340,22 @@ function stalePaths(
 const FILE_OWNED_LABELS: ReadonlySet<string> = new Set(
   NODE_LABELS.filter((spec) => spec.ownership === 'file-owned').map((spec) => spec.label),
 );
+
+/** A stored FILE an unreadable path covers, written as an error FILE at its stored revision. */
+interface KeptError {
+  readonly path: WorkspacePath;
+  readonly revision: string;
+  readonly reason: string;
+}
+
+const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** The path up to its last '/', else the root; undefined when that is not a workspace path. */
+function parentOf(path: string): WorkspacePath | undefined {
+  const slash = path.lastIndexOf('/');
+  const parent = slash === -1 ? WORKSPACE_ROOT : path.slice(0, slash);
+  return isWorkspacePath(parent) ? parent : undefined;
+}
 
 interface CodeTierEntry {
   readonly file: WalkedFile & { readonly language: string };
@@ -666,7 +688,35 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         codeResults.push({ file: coveredFile, result });
       },
     });
+    const rootEntry = walkResult.unreadable.find((entry) => entry.path === WORKSPACE_ROOT);
+    if (rootEntry !== undefined) {
+      throw new EngineError({
+        kind: 'workspace',
+        path: req.config.root,
+        message: `workspace root cannot be read: ${req.config.root}: ${rootEntry.reason}`,
+      });
+    }
     onProgress({ phase: 'walked', filesTotal: walkResult.files.length });
+
+    for (const entry of walkResult.unreadable) {
+      if (entry.entry !== 'file') continue;
+      if (isTsProjectFile(entry.path) && !configTexts.has(entry.path)) {
+        configTexts.set(entry.path, undefined);
+      }
+      if (isPyprojectFile(entry.path) && !pyprojectTexts.has(entry.path)) {
+        pyprojectTexts.set(entry.path, undefined);
+      }
+    }
+    const unreadable = walkResult.unreadable.toSorted((a, b) =>
+      a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+    );
+    const coveringOf = (path: string): UnreadablePath | undefined =>
+      unreadable.find(
+        (entry) =>
+          entry.path === path ||
+          (entry.entry === 'directory' &&
+            (entry.path === WORKSPACE_ROOT || path.startsWith(`${entry.path}/`))),
+      );
 
     const { stats } = walkResult;
     const walk: IndexWalk = {
@@ -679,6 +729,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     };
 
     const warnings: string[] = [];
+    if (unreadable.length > 0) {
+      warnings.push(
+        'unreadable, so nothing stored at or under them was removed: ' +
+          unreadable.map((entry) => `${entry.path} (${entry.reason})`).join(', '),
+      );
+    }
     const uncovered = new Set<string>();
     for (const file of walkResult.files) {
       if (file.language !== null && !codeTier.covers(file.language)) {
@@ -726,8 +782,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           consumers: [],
           // REAL (BMO-160 1a R3, R8): an interrupted run reports no Python target and no file.
           python: { targets: [], newerSyntax: [], floorUnknown: [] },
-          // SEAT: BMO-188 part 1: no unreadable path is reported yet.
-          unreadable: [],
+          unreadable,
         },
         walk: walkResult,
         // REAL
@@ -799,10 +854,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     }
 
     // BMO-186: asked once, before the run's first write, only when a file is covered (every code
-    // result is a covered file's, so with none no replace-file is written and '' is never used).
-    const build = codeResults.length > 0 ? await runExtractBuild() : '';
-
-    const tier = filesystemTier(walkResult);
+    // result is a covered file's, so with none no replace-file is written and '' is never used),
+    // or (BMO-188) when a kept FILE becomes an error FILE: each branch below asks it.
+    let build = '';
     const fileCounts = new Map<WorkspacePath, { readonly nodes: number; readonly edges: number }>();
     const heldCode = new Map<WorkspacePath, readonly string[]>();
     let nodesWritten = 0;
@@ -812,6 +866,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       write: (op: WriteOp) => Promise<WriteReceipt>,
       deletes: readonly WorkspacePath[],
       trackHeld: Map<WorkspacePath, readonly string[]> | undefined,
+      keptErrors: readonly KeptError[],
     ): Promise<number | undefined> {
       const appliedReplaces: { readonly file: WorkspacePath; readonly ids: readonly string[] }[] =
         [];
@@ -861,6 +916,16 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           });
         }
       }
+      for (const kept of keptErrors) {
+        const keptSeq = memory.nextWriteSeq();
+        const keptReceipt = await write(
+          errorFileOp(kept.path, kept.revision, keptSeq, `unreadable: ${kept.reason}`, build),
+        );
+        lastCodeSeq = keptSeq;
+        nodesWritten += keptReceipt.nodesWritten;
+        edgesWritten += keptReceipt.edgesWritten;
+        if (keptReceipt.applied) appliedReplaces.push({ file: kept.path, ids: [] });
+      }
       for (const file of deletes) {
         const seq = memory.nextWriteSeq();
         const receipt = await write({ kind: 'delete-file', file, seq });
@@ -885,14 +950,15 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     }
 
     if (req.session === null) {
-      const op = toMergeFilesystemOp(tier);
+      build = codeResults.length > 0 ? await runExtractBuild() : '';
+      const op = toMergeFilesystemOp(filesystemTier(walkResult));
       const nullStore = createNullGraphStore();
       await nullStore.open();
       try {
         const receipt = await nullStore.write(op);
         nodesWritten += receipt.nodesWritten;
         edgesWritten += receipt.edgesWritten;
-        await writeCodeTier((nextOp) => nullStore.write(nextOp), [], undefined);
+        await writeCodeTier((nextOp) => nullStore.write(nextOp), [], undefined, []);
       } finally {
         await nullStore.close();
       }
@@ -911,6 +977,54 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       const removals = stalePaths(payload, walkResult, {
         files: storedStates.map((state) => state.file),
         directories: storedDirectories,
+      }).filter((path) => coveringOf(path) === undefined);
+      const storedRevisions = new Map<WorkspacePath, string>();
+      const storedDirectoryPaths = new Set<WorkspacePath>();
+      for (const node of payload.nodes) {
+        const path = node.data?.['path'];
+        if (typeof path !== 'string' || !isWorkspacePath(path)) continue;
+        if (node.type === 'FILE') {
+          const revision = node.data?.['revision_id'];
+          if (typeof revision === 'string' && revision !== '') storedRevisions.set(path, revision);
+        } else if (node.type === 'DIRECTORY') {
+          storedDirectoryPaths.add(path);
+        }
+      }
+      for (const state of storedStates) {
+        if (state.revision_id !== '') storedRevisions.set(state.file, state.revision_id);
+      }
+      for (const path of storedDirectories) {
+        if (isWorkspacePath(path)) storedDirectoryPaths.add(path);
+      }
+      const walkedFilePaths = new Set<string>(walkResult.files.map((file) => file.path));
+      const walkedDirectoryPaths = new Set<string>(walkResult.directories.map((dir) => dir.path));
+      const keptFiles: TierFile[] = [];
+      const keptErrors: KeptError[] = [];
+      for (const path of [...storedRevisions.keys()].toSorted(byCodeUnit)) {
+        const covering = coveringOf(path);
+        const revision = storedRevisions.get(path);
+        if (covering === undefined || revision === undefined || walkedFilePaths.has(path)) continue;
+        const language = languageOf(path) ?? null;
+        const parent = parentOf(path);
+        if (parent === undefined) continue;
+        keptFiles.push({ path, parent, language, revision_id: revision });
+        if (language !== null && codeTier.covers(language)) {
+          keptErrors.push({ path, revision, reason: covering.reason });
+        }
+      }
+      const keptDirectories: WalkedDirectory[] = [];
+      for (const path of [...storedDirectoryPaths].toSorted(byCodeUnit)) {
+        if (path === WORKSPACE_ROOT || walkedDirectoryPaths.has(path)) continue;
+        const covering = coveringOf(path);
+        if (covering === undefined || covering.entry !== 'directory') continue;
+        const parent = parentOf(path);
+        if (parent === undefined) continue;
+        keptDirectories.push({ path, parent, unreadable: covering.reason });
+      }
+      if (codeResults.length > 0 || keptErrors.length > 0) build = await runExtractBuild();
+      const tier = filesystemTier({
+        files: [...walkResult.files, ...keptFiles],
+        directories: [...walkResult.directories, ...keptDirectories],
       });
       const op = toMergeFilesystemOp(tier, removals);
       const receipt = await writeAll(op);
@@ -920,7 +1034,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         heldCode.set(file, ids);
       }
       const deletes = removals.filter((file) => heldCode.has(file) || storedCode.has(file));
-      const lastCodeSeq = await writeCodeTier(writeAll, deletes, heldCode);
+      const lastCodeSeq = await writeCodeTier(writeAll, deletes, heldCode, keptErrors);
       recordResolve(pass, lastCodeSeq ?? resolveRecord?.throughSeq ?? -1);
     }
 
@@ -984,8 +1098,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           extractedFiles,
           syntaxErrors,
         ),
-        // SEAT: BMO-188 part 1: no unreadable path is reported yet.
-        unreadable: [],
+        unreadable,
       },
       walk: walkResult,
       // REAL

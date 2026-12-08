@@ -2,6 +2,8 @@
 // never deleted: only a path confirmed gone (ENOENT, ENOTDIR) is, and every other failure is named,
 // with its reason, by whoever asked. Shared by the walker (part 1) and the watch probe (part 2).
 
+import { lstat } from 'node:fs/promises';
+
 import type { WorkspacePath } from '@cpg/model';
 
 /** One read: its value, the path confirmed gone, or the path unreadable with a reason. */
@@ -18,8 +20,12 @@ export const RETRIED_CODES: ReadonlySet<string> = new Set(['EBUSY', 'EMFILE', 'E
 
 /** The error's string `code` property (a Node system error's), else `'UNKNOWN'`. */
 export function errorCode(error: unknown): string {
-  // SEAT: BMO-188 part 1
-  throw new Error(`SEAT: errorCode (${String(error)})`);
+  // REAL
+  if (typeof error === 'object' && error !== null) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string') return code;
+  }
+  return 'UNKNOWN';
 }
 
 /**
@@ -30,8 +36,11 @@ export function errorCode(error: unknown): string {
  * `EACCES: permission denied, scandir 'locked'`. A non-Error is `String(error)`.
  */
 export function unreadableReason(error: unknown, absPath: string, path: WorkspacePath): string {
-  // SEAT: BMO-188 part 1
-  throw new Error(`SEAT: unreadableReason (${String(error)} ${absPath} ${path})`);
+  // REAL
+  const code = errorCode(error);
+  const raw = error instanceof Error ? error.message : String(error);
+  const message = absPath === '' ? raw : raw.split(absPath).join(path);
+  return message.startsWith(`${code}: `) ? message : `${code}: ${message}`;
 }
 
 /**
@@ -52,6 +61,33 @@ export async function readPath<T>(
   path: WorkspacePath,
   read: () => Promise<T>,
 ): Promise<ReadOutcome<T>> {
-  // SEAT: BMO-188 part 1
-  throw new Error(`SEAT: readPath (${absPath} ${path} ${typeof read})`);
+  // REAL
+  let error: unknown;
+  try {
+    return { kind: 'read', value: await read() };
+  } catch (first) {
+    error = first;
+  }
+  if (RETRIED_CODES.has(errorCode(error))) {
+    try {
+      return { kind: 'read', value: await read() };
+    } catch (second) {
+      error = second;
+    }
+  }
+  if (!GONE_CODES.has(errorCode(error))) {
+    return { kind: 'unreadable', reason: unreadableReason(error, absPath, path) };
+  }
+  try {
+    await lstat(absPath);
+  } catch (statError) {
+    if (GONE_CODES.has(errorCode(statError))) return { kind: 'gone' };
+    return { kind: 'unreadable', reason: unreadableReason(statError, absPath, path) };
+  }
+  try {
+    return { kind: 'read', value: await read() };
+  } catch (last) {
+    if (GONE_CODES.has(errorCode(last))) return { kind: 'gone' };
+    return { kind: 'unreadable', reason: unreadableReason(last, absPath, path) };
+  }
 }

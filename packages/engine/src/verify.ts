@@ -100,10 +100,21 @@ export function filesystemReconciliation(
   asOfSeq: number,
   unreadable: readonly UnreadablePath[] = [],
 ): CheckResult {
-  // REAL; SEAT: BMO-188 part 1: `unreadable` is not read yet.
-  void unreadable;
+  // REAL
+  const sortedUnreadable = unreadable.toSorted((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+  );
+  const covered = (path: string): boolean =>
+    unreadable.some(
+      (entry) =>
+        entry.path === path ||
+        (entry.entry === 'directory' && (entry.path === '.' || path.startsWith(`${entry.path}/`))),
+    );
   const admittedByDir = new Map<string, Set<string>>();
+  let expectedCount = 0;
   for (const file of admitted) {
+    if (covered(file.path)) continue;
+    expectedCount += 1;
     let set = admittedByDir.get(file.parent);
     if (set === undefined) {
       set = new Set<string>();
@@ -118,6 +129,7 @@ export function filesystemReconciliation(
   for (const state of graph) {
     // INV-29: a path only code nodes hold never stands for a file that is on disk.
     if (state.revision_id === '' && admittedPaths.has(state.file)) continue;
+    if (covered(state.file)) continue;
     storedPaths.add(state.file);
     const dir = parentDir(state.file);
     let set = storedByDir.get(dir);
@@ -161,15 +173,20 @@ export function filesystemReconciliation(
     }
   }
 
-  const localisedTo = distinctSorted(offenders);
+  const localisedTo = distinctSorted([...offenders, ...unreadable.map((entry) => entry.path)]);
   const failed = localisedTo.length > 0;
+  const unreadableDetail =
+    sortedUnreadable.length > 0
+      ? `, ${String(sortedUnreadable.length)} unreadable: ` +
+        sortedUnreadable.map((entry) => `${entry.path} (${entry.reason})`).join(', ')
+      : '';
   return {
     id: 'filesystem-reconciliation',
     state: failed ? 'fail' : 'pass',
     observed: storedPaths.size,
-    expected: admitted.length,
+    expected: expectedCount,
     localisedTo,
-    ...(failed ? { detail: `${missing} missing, ${extra} extra` } : {}),
+    ...(failed ? { detail: `${missing} missing, ${extra} extra${unreadableDetail}` } : {}),
     asOfSeq,
   };
 }
@@ -726,7 +743,12 @@ export async function verifyStore(
     if (state.seq > latestCodeSeq) latestCodeSeq = state.seq;
   }
 
-  const fsCheck = filesystemReconciliation(walkResult.files, fileStates, asOfSeq);
+  const fsCheck = filesystemReconciliation(
+    walkResult.files,
+    fileStates,
+    asOfSeq,
+    walkResult.unreadable,
+  );
   const identityCheck = identityInvariants(payload, asOfSeq);
   const idUniquenessCheck = idUniqueness(keyLists, asOfSeq);
   const written = writtenFiles(payload);

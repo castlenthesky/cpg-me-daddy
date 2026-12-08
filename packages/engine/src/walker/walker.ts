@@ -7,6 +7,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isWorkspacePath, WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model';
 import { createAdmission, type AdmissionEntry } from './admission';
+import { readPath } from './read-error';
 import { createGitignoreRules, GITIGNORE_FILE_NAME, type GitignoreRules } from './gitignore';
 
 export interface WalkOptions {
@@ -127,35 +128,48 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
     filesTooLarge: 0,
     filesFailed: 0,
     symlinksSkipped: 0,
-    // SEAT: BMO-188 part 1: the walk counts no unreadable directory yet.
     directoriesUnreadable: 0,
   };
+  const unreadable: UnreadablePath[] = [];
 
   async function visitDir(
     absDir: string,
     relDir: WorkspacePath,
     parent: WorkspacePath | undefined,
   ): Promise<void> {
-    stats.directoriesVisited++;
-    directories.push({ path: relDir, parent });
-    let entries;
-    try {
-      entries = await readdir(absDir, { withFileTypes: true });
-    } catch {
-      // Unreadable directory (permissions, race with a concurrent delete):
-      // skip it rather than fail the whole walk over one entry.
+    const listing = await readPath(absDir, relDir, () => readdir(absDir, { withFileTypes: true }));
+    if (listing.kind === 'gone' && parent !== undefined) {
       return;
     }
+    stats.directoriesVisited++;
+    if (listing.kind === 'unreadable') {
+      stats.directoriesUnreadable++;
+      directories.push({ path: relDir, parent, unreadable: listing.reason });
+      unreadable.push({ path: relDir, entry: 'directory', reason: listing.reason });
+      return;
+    }
+    directories.push({ path: relDir, parent });
+    if (listing.kind === 'gone') {
+      return;
+    }
+    const entries = listing.value;
+    let listedGitignore: WorkspacePath | undefined;
 
     const sorted = entries.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
     // Before any entry is judged: the rules cover this directory's own entries. A symlinked
     // .gitignore is not followed, as in git; one that cannot be read adds nothing.
     if (entries.some((entry) => entry.name === GITIGNORE_FILE_NAME && entry.isFile())) {
-      try {
-        gitignore.add(relDir, await readFile(join(absDir, GITIGNORE_FILE_NAME), 'utf8'));
-      } catch {
-        // The walk below counts the file itself as failed.
+      const giName =
+        relDir === WORKSPACE_ROOT ? GITIGNORE_FILE_NAME : `${relDir}/${GITIGNORE_FILE_NAME}`;
+      const giPath = isWorkspacePath(giName) ? giName : undefined;
+      const giAbs = join(absDir, GITIGNORE_FILE_NAME);
+      const rules = await readPath(giAbs, giPath ?? relDir, () => readFile(giAbs, 'utf8'));
+      if (rules.kind === 'read') {
+        gitignore.add(relDir, rules.value);
+      } else if (rules.kind === 'unreadable' && giPath !== undefined) {
+        listedGitignore = giPath;
+        unreadable.push({ path: giPath, entry: 'file', reason: rules.reason });
       }
     }
 
@@ -196,33 +210,46 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
         continue;
       }
 
-      stats.filesSeen++;
-
       if (verdict === 'excluded') {
+        stats.filesSeen++;
         stats.filesExcluded++;
         continue;
       }
 
-      let fileStat;
-      try {
-        fileStat = await stat(absPath);
-      } catch {
+      const failed = (reason: string): void => {
+        stats.filesSeen++;
         stats.filesFailed++;
+        if (relPath !== listedGitignore) {
+          unreadable.push({ path: relPath, entry: 'file', reason });
+        }
+      };
+
+      const statted = await readPath(absPath, relPath, () => stat(absPath));
+      if (statted.kind === 'gone') {
         continue;
       }
+      if (statted.kind === 'unreadable') {
+        failed(statted.reason);
+        continue;
+      }
+      const fileStat = statted.value;
 
       if (admission.check(relPath, 'file', fileStat.size) === 'too-large') {
+        stats.filesSeen++;
         stats.filesTooLarge++;
         continue;
       }
 
-      let bytes: Buffer;
-      try {
-        bytes = await readFile(absPath);
-      } catch {
-        stats.filesFailed++;
+      const content = await readPath(absPath, relPath, () => readFile(absPath));
+      if (content.kind === 'gone') {
         continue;
       }
+      if (content.kind === 'unreadable') {
+        failed(content.reason);
+        continue;
+      }
+      const bytes = content.value;
+      stats.filesSeen++;
 
       const language = options.languageOf(relPath) ?? null;
       if (language === null) {
@@ -245,7 +272,5 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
 
   await visitDir(options.root, WORKSPACE_ROOT, undefined);
 
-  // SEAT: BMO-188 part 1: the walk lists no unreadable path yet.
-  const unreadable: UnreadablePath[] = [];
   return { files, directories, skippedDirectories, gitignore, unreadable, stats: { ...stats } };
 }
