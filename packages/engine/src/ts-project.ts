@@ -259,7 +259,10 @@ function chain(file: string, ctx: ChainContext): ChainResult {
 /**
  * Whether the walk's file at `path` is configuration the engine reads: its last segment is
  * `package.json`, or starts with `tsconfig` and ends with `.json` (`tsconfig.json`,
- * `tsconfig.base.json`, `tsconfig-build.json`).
+ * `tsconfig.base.json`, `tsconfig-build.json`); or (sprint W1) `path` is exactly one of the
+ * workspace root's `pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `bun.lock`
+ * and `bunfig.toml` (the same name in a subdirectory is not read: the package managers read the
+ * root's).
  */
 export function isTsProjectFile(path: WorkspacePath): boolean {
   const name = baseName(path);
@@ -334,6 +337,31 @@ export function parseJsonc(text: string): JsonValue | undefined {
 export const NO_ROOT_PACKAGE_JSON = 'no package.json at the workspace root was read';
 
 /**
+ * The reason `workspacePackages` is unknown when the root holds both a pnpm-workspace.yaml and a
+ * package.json `workspaces` (sprint W1, controller decision 349a Q4): pnpm reads only the first,
+ * bun, npm and yarn only the second, and the engine cannot tell which manager installs.
+ */
+export const BOTH_MANIFESTS =
+  'pnpm-workspace.yaml and package.json workspaces are both present: the engine cannot tell which manager links the workspace';
+
+/**
+ * Whether `version` satisfies the `workspace:` range `range`, read narrowly (sprint W1, controller
+ * decision 349a Q3 A; node-semver's rules for these forms). `undefined` unless `version` is
+ * `MAJOR.MINOR.PATCH` (each part `0` or digits not starting with `0`, at most
+ * Number.MAX_SAFE_INTEGER) and `range` is one of:
+ * - that form: `version` equal to it, part by part;
+ * - `~` then that form: at least it, with the same MAJOR and MINOR;
+ * - `^` then that form: at least it, with the same MAJOR when its MAJOR is not 0, else the same MAJOR
+ *   and MINOR when its MINOR is not 0, else equal to it.
+ * Anything else (a prerelease, build metadata, `x`, `*`, `>=`, `||`, a hyphen range, a space, a
+ * leading `v` or `=`) is `undefined`: the engine does not evaluate it.
+ */
+export function workspaceRangeSatisfied(version: string, range: string): boolean | undefined {
+  // SEAT (sprint W1): the narrow evaluator.
+  throw new Error(`SEAT: workspaceRangeSatisfied(${version}, ${range}) (sprint W1)`);
+}
+
+/**
  * Builds the TsProjectConfig of `texts` (every walked path `isTsProjectFile` accepts, mapped to
  * `decodeConfigText` of its bytes, `undefined` when unreadable), `rootPath` being the workspace root,
  * absolute. Pure. Directories as TsProjectConfig says (`''` the root); `dir(P)` is P without its last
@@ -345,25 +373,101 @@ export const NO_ROOT_PACKAGE_JSON = 'no package.json at the workspace root was r
  *
  * packageJsons: per path P whose last segment is `package.json`, at `dir(P)`: READ(P)'s unknown, else
  * `{ kind: 'package' }` plus `name`, `types`, `typings`, `main` when strings, and `exports`,
- * `imports` as written when present (null included), and, when there is one, `localDependencies`:
- * the keys of its `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`
+ * `imports` as written when present (null included); when there is one, `localDependencies`: the
+ * keys of its `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`
  * objects, in that order and each list's key order, whose value is a string starting `file:`,
- * `link:` or `portal:` (sprint 87 part 2).
+ * `link:`, `portal:` or `workspace:` (sprint 87 part 2; `workspace:` since sprint W1); and, when
+ * those lists declare one, `links` (sprint W1): each key K whose value V is a string, in the same
+ * order, mapped to LINK(dir(P), K, V). A key a later list declares again keeps its first place; when
+ * its LINK is not deep-equal to the one kept, the kept one becomes `unread` `<P>: <K> is declared
+ * more than once with different links`.
  *
- * workspacePackages (decision 214 (c); npm and bun `workspaces`), the first unknown found wins:
- * - no root `package.json` in `texts`: unknown NO_ROOT_PACKAGE_JSON; its entry unknown: that unknown;
- * - its `workspaces`: absent, no patterns; an array of strings, those; an object whose `packages` is
- *   absent, none; an array of strings, those; anything else, unknown `package.json: workspaces is
- *   neither a list of strings nor { packages }`;
- * - each pattern W: a leading `!` makes it a negation; then a leading `./` and a trailing `/` go.
- *   It is unknown `package.json: workspaces pattern <W> is not read` when it is then empty, starts
- *   with `/`, holds a `..` segment, or holds `{ } [ ] ( ) !` or a backslash;
- * - members: each other package.json path whose directory matches a pattern and no negation, by the
- *   walker's glob (`compileMatcher` of `/` + the pattern, the directory tested as a directory), in
- *   `texts` order. A member's unknown entry makes the map that unknown; a member with no `name` is
- *   passed over; a second member with a name already taken, unknown `two workspace packages are
- *   named <name>: <first directory>, <second directory>`;
- * - else each member's name -> its directory.
+ * workspacePackages and isolated (decision 214 (c); sprint W1, controller decision 349a), the first
+ * unknown found wins (an unknown map has no `isolated`; a hoisted one neither):
+ * - no root `package.json` in `texts`: unknown NO_ROOT_PACKAGE_JSON; its entry unknown: that unknown.
+ * - PNPM, when `texts` holds `pnpm-workspace.yaml` (pnpm.io/workspaces: pnpm reads only that name,
+ *   at the workspace root), in this order:
+ *   1. the root package.json has `workspaces` (any value): unknown BOTH_MANIFESTS.
+ *   2. Its text `undefined`: unknown `pnpm-workspace.yaml: could not be read as UTF-8 text`. `yaml`'s
+ *      `parseDocument` reporting any error or warning (a duplicate key, two documents, ...), or its
+ *      `toJS()` throwing: unknown `pnpm-workspace.yaml: not valid YAML`. An empty or null document
+ *      reads as an empty mapping; any other value that is not a mapping: unknown
+ *      `pnpm-workspace.yaml: not a YAML mapping`.
+ *   3. Its first key, in key order, that is a pnpm setting changing what a project's node_modules
+ *      links (pnpm.io/settings/node-modules, pnpm.io/workspaces, pnpm.io/settings): `nodeLinker`,
+ *      `shamefullyHoist`, `publicHoistPattern`, `hoistWorkspacePackages`, `linkWorkspacePackages`,
+ *      `preferWorkspacePackages`, `injectWorkspacePackages`, `dedupeInjectedDeps`,
+ *      `autoInstallPeers`, `modulesDir`, `overrides`, `packageExtensions`, `pnpmfile`: unknown
+ *      `pnpm-workspace.yaml: <key> is set, which the engine does not read`. (Others, such as
+ *      `onlyBuiltDependencies`, `packageImportMethod` and `catalog`, change no link.)
+ *   4. `.npmrc` in `texts` (pnpm 9 and older read those settings there): its text `undefined`,
+ *      unknown `.npmrc: could not be read as UTF-8 text`; else its lines in order, each trimmed,
+ *      passing over empty ones and those starting `#` or `;`, KEY being the text before the line's
+ *      first `=` (all of it without one), trimmed, less a trailing `[]` (an ini array, as in
+ *      `public-hoist-pattern[]=*types*`): the first KEY that is `node-linker`,
+ *      `shamefully-hoist`, `public-hoist-pattern`, `hoist-workspace-packages`,
+ *      `link-workspace-packages`, `prefer-workspace-packages`, `inject-workspace-packages`,
+ *      `dedupe-injected-deps`, `auto-install-peers`, `modules-dir` or `pnpmfile`: unknown `.npmrc:
+ *      <KEY> is set, which the engine does not read`.
+ *   5. `.pnpmfile.cjs`, then `.pnpmfile.mjs`, in `texts` (a readPackage hook can rewrite any
+ *      dependency): unknown `<file>: a pnpmfile, which the engine does not read`.
+ *   6. The root package.json's `pnpm`, when a JSON object, holding `overrides`, then
+ *      `packageExtensions`: unknown `package.json: pnpm.<key> is set, which the engine does not
+ *      read`; its `resolutions` present (pnpm reads it as overrides): unknown `package.json:
+ *      resolutions is set, which the engine does not read`.
+ *   7. `packages`: absent or null, no patterns; a list of strings, those; else unknown
+ *      `pnpm-workspace.yaml: packages is not a list of strings`.
+ *   8. PATTERNS(`pnpm-workspace.yaml: packages`), then MEMBERS.
+ *   9. Each project (the root, then the members, in `texts` order) whose package.json's
+ *      `dependenciesMeta` is a JSON object holding an entry N whose value is a JSON object whose
+ *      `injected` is `true` (a hard-linked copy, not a link): the first such project's first such N,
+ *      unknown `<P>: dependenciesMeta.<N>.injected is set, which the engine does not read`, P the
+ *      project's package.json path.
+ *   10. Else MEMBERS' map, and `isolated` (pnpm's default `nodeLinker: isolated`): `''` and every
+ *      member directory, named or not, in `texts` order.
+ * - Else the root package.json's `workspaces` (npm, yarn and bun): absent, no patterns; an array of
+ *   strings, those; an object whose `packages` is absent, none; an array of strings, those;
+ *   anything else, unknown `package.json: workspaces is neither a list of strings nor { packages }`.
+ *   When there are patterns, BUN reads the linker (bun.com/docs/pm/isolated-installs), in order:
+ *   1. `bunfig.toml` in `texts`: its text `undefined`, unknown `bunfig.toml: could not be read as
+ *      UTF-8 text`; a line whose text before its first `#` holds `linker` (TOML is not parsed, so
+ *      any such mention counts): unknown `bunfig.toml: sets linker, which the engine does
+ *      not read`.
+ *   2. `bun.lock` in `texts`: READ(`bun.lock`)'s unknown; its `configVersion` absent or 0, hoisted;
+ *      1, isolated; any other value, unknown `bun.lock: configVersion <JSON.stringify of it> is not
+ *      read`. No `bun.lock`: hoisted.
+ *   Then PATTERNS(`package.json: workspaces`), then MEMBERS. The map is MEMBERS'; `isolated`, when
+ *   bun.lock reads isolated, is `''` and every member directory, as for pnpm.
+ * - PATTERNS(PREFIX): each pattern W: a leading `!` makes it a negation; then a leading `./` and a
+ *   trailing `/` go. It is unknown `<PREFIX> pattern <W> is not read` when it is then empty, starts
+ *   with `/`, holds a `..` segment, or holds `{ } [ ] ( ) !` or a backslash.
+ * - MEMBERS: each other package.json path P, in `texts` order, whose directory has no `node_modules`
+ *   segment and which matches a pattern and no negation, each pattern as `compileMatcher` of `/` +
+ *   the pattern + `/package.json`, P tested as a file (sprint W1: so `packages/*` admits
+ *   `packages/a` and not `packages`, and `packages/**` admits both, as pnpm and npm read them).
+ *   A member's unknown entry makes the map that unknown; a member with no `name` is passed over; a
+ *   second member with a name already taken, unknown `two workspace packages are named <name>:
+ *   <first directory>, <second directory>`; else each member's name -> its directory.
+ *
+ * LINK(D, K, V) (sprint W1; pnpm.io/workspaces "Workspace protocol", where bun agrees), F being D's
+ * package.json path (`package.json` at the root):
+ * - V starts `file:`, `link:` or `portal:`: `unread` `<F>: <K> <V>: a local directory the engine
+ *   does not link`.
+ * - V starts `workspace:`, S being the rest. workspacePackages unknown: `unread` with its reason.
+ *   Else:
+ *   - S is `.` or `..`, or starts `./` or `../` (a relative path): X = JOIN(D, S); OUTSIDE, `unread`
+ *     `<F>: <K> <V>: a directory outside the workspace`; X has a `packageJsons` entry, `workspace`
+ *     X; else `missing` `<F>: <K> <V> names no package.json the walk read`.
+ *   - Else NAME and RANGE: when S holds an `@` after its first character, NAME is S up to that `@`
+ *     and RANGE the rest (an alias, `workspace:<name>@<range>`); else NAME is K and RANGE is S.
+ *     TARGET is workspacePackages' directory for NAME, else `''` when the root package.json's `name`
+ *     is NAME; none: `missing` `<F>: <K> <V> names no workspace package the walk read`.
+ *   - RANGE `''`, `*`, `^` or `~`: `workspace` TARGET. Else VERSION is TARGET's package.json
+ *     `version` when a string (else `unread` `<F>: <K> <V>: the range is not read`), and
+ *     `workspaceRangeSatisfied(VERSION, RANGE)` is true: `workspace` TARGET; false: `missing` `<F>:
+ *     <K> <V>: <NAME> <VERSION> does not satisfy <RANGE>`; undefined: `unread` `<F>: <K> <V>: the
+ *     range is not read`.
+ * - Any other V: `remote`.
  *
  * tsconfigs (decision 214 (b)): per path P whose last segment is exactly `tsconfig.json`, at
  * `dir(P)`. CHAIN(F), given the files already on the way (F among them: unknown `<F>: extends
@@ -377,8 +481,10 @@ export const NO_ROOT_PACKAGE_JSON = 'no package.json at the workspace root was r
  *      when E starts with `rootPath/`, else OUTSIDE; OUTSIDE: unknown `<F>: extends <E>, outside the
  *      workspace`;
  *    - any other E is a package N or N/S (N is E's first segment, or its first two when E starts
- *      with `@`): D is `workspacePackages`' directory for N, else (the map unknown, or no entry)
- *      unknown `<F>: extends <E>, a package the workspace does not hold`; D's package.json with
+ *      with `@`): D is `workspacePackages`' directory for N; with `isolated` (sprint W1), the `dir`
+ *      of the link the nearest project at or above dir(F) whose `links` hold N declares, when that
+ *      link is `workspace`; else (the map unknown, no entry, no project declaring N, or a link of
+ *      another kind) unknown `<F>: extends <E>, a package the workspace does not hold`; D's package.json with
  *      `exports`: unknown `<F>: extends <E>, through exports, which the engine does not read`;
  *      with S, X = JOIN(D, S); without, X = JOIN(D, the package.json's `tsconfig` when a string, else
  *      `tsconfig.json`);
@@ -468,9 +574,11 @@ export function buildTsProject(
 }
 
 /**
- * One warning per distinct reason, in this order: each unknown `packageJsons` entry, the
- * `workspacePackages` unknown unless it is NO_ROOT_PACKAGE_JSON, each unknown `tsconfigs` entry; a
- * reason already said is not said again. Each is `ts config: <reason>`.
+ * One warning per distinct reason, in this order: each unknown `packageJsons` entry; each `missing`
+ * link's reason (sprint W1: the package manager refuses to install that dependency), by
+ * `packageJsons` entry, then `links` order; the `workspacePackages` unknown unless it is
+ * NO_ROOT_PACKAGE_JSON; each unknown `tsconfigs` entry. A reason already said is not said again.
+ * Each is `ts config: <reason>`.
  */
 export function tsProjectWarnings(project: TsProjectConfig): readonly string[] {
   const reasons: string[] = [];

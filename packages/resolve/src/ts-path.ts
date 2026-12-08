@@ -576,9 +576,21 @@ function exportsName(
  *      ENTRY(C's directory, its `imports`, S, imports).
  *   5. S starts `node:`: EXTERNAL builtin.
  *   6. C or `workspacePackages` unknown: BARE. NAME is S up to its first `/` (its second when S
- *      starts `@`; all of S when it has no such `/`). The package directory D is C's directory when
- *      C's `name` is NAME and its `exports` is truthy (a self name), else `workspacePackages`' entry
- *      for NAME. With D: PACKAGE(D, `.` when S is NAME, else `./` and the rest of S).
+ *      starts `@`; all of S when it has no such `/`); SUB is `.` when S is NAME, else `./` and the
+ *      rest of S. C's `name` NAME and its `exports` truthy (a self name): PACKAGE(C's directory,
+ *      SUB). Else (sprint W1, BMO-190, controller decision 349a; pnpm.io/workspaces):
+ *      - with `isolated` (pnpm, bun's isolated linker: a package is linked only into the
+ *        node_modules of the projects that declare it, and Node.js looks in every directory's
+ *        node_modules from F's up): walk the directories F's directory, its parent, ..., `''` that
+ *        `isolated` holds, nearest first. One whose `packageJsons` entry is absent or unknown
+ *        answers BARE; the first whose `links` hold NAME decides by that link: `workspace`,
+ *        PACKAGE(its `dir`, SUB); `missing`, not found; `unread`, BARE; `remote`, rule 7. When the
+ *        walk ends with none: not found when NAME is a `workspacePackages` key or the root
+ *        package.json's `name` (the manager links it nowhere F can see); else rule 7.
+ *      - without (npm, yarn, bun's hoisted linker: every workspace package is visible from every
+ *        file): `workspacePackages`' entry D for NAME: PACKAGE(D, SUB). Else, when the `links` of
+ *        the root's package.json or of a `workspacePackages` directory's hold NAME as `missing`
+ *        (the manager refuses to install the workspace): not found. Else rule 7.
  *   7. NAME is a Node.js built-in module (`fs`, `path`, `stream`, ...: NODE_BUILTINS) and OUTSIDE
  *      holds (a package of that name would come first): EXTERNAL builtin.
  *   8. C's `name` is NAME: not found (a self name with no `exports` is no package). NAME is an npm
