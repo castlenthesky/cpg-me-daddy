@@ -505,3 +505,56 @@ describe('index keeps and marks what it cannot read (BMO-188)', () => {
     },
   );
 });
+
+// Post-implementation (sabotage of bf6d483): two rules of the spec in engine.ts no case above told
+// apart from a wrong one.
+describe('index keeps and marks what it cannot read: sabotage gaps (BMO-188)', () => {
+  it.skipIf(AS_ROOT)(
+    'a stored DIRECTORY at the path of an unreadable FILE stays as stored, never marked error',
+    async () => {
+      // Only a DIRECTORY strictly under an unreadable DIRECTORY is written as error; an unreadable
+      // FILE covers its own path, so the DIRECTORY stored there is kept, as it was.
+      const root = await tree({ 'a.py': 'A = 1\n', 'swap/w.py': 'W = 1\n' });
+      const s = store();
+      await s.index(root);
+      const first = await s.memory.readAll();
+      const from = s.ops.length;
+      await rm(join(root, 'swap'), { recursive: true });
+      await writeFile(join(root, 'swap'), 'now a file\n');
+      await lock(root, 'swap');
+      const report = await s.index(root);
+      const graph = await s.memory.readAll();
+      expect(report.unreadable).toEqual([
+        { path: 'swap', entry: 'file', reason: denied('open', 'swap') },
+      ]);
+      expect(mergeOf(s.ops.slice(from)).directories).toEqual([['.', 'ready']]);
+      expect(byPath(graph, 'DIRECTORY').get('swap')).toEqual(
+        byPath(first, 'DIRECTORY').get('swap'),
+      );
+      expect(byPath(graph, 'DIRECTORY').get('swap')).toMatchObject({ status: 'ready' });
+    },
+  );
+
+  it.skipIf(AS_ROOT)(
+    'the DIRECTORYs under an unreadable directory are written in code-unit order, not the order stored',
+    async () => {
+      // The walk (and so the store) has them depth first: locked/a, locked/a/b, locked/a-c. In code
+      // units '-' (0x2d) comes before '/' (0x2f): locked/a, locked/a-c, locked/a/b.
+      const root = await tree({ 'locked/a/b/x.py': 'X = 1\n', 'locked/a-c/y.py': 'Y = 1\n' });
+      const s = store();
+      await s.index(root);
+      const from = s.ops.length;
+      await lock(root, 'locked');
+      await s.index(root);
+      const merge = mergeOf(s.ops.slice(from));
+      expect(merge.directories).toEqual([
+        ['.', 'ready'],
+        ['locked', 'error'],
+        ['locked/a', 'error'],
+        ['locked/a-c', 'error'],
+        ['locked/a/b', 'error'],
+      ]);
+      expect(merge.files.map(([path]) => path)).toEqual(['locked/a-c/y.py', 'locked/a/b/x.py']);
+    },
+  );
+});

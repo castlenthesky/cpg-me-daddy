@@ -9,7 +9,7 @@
 // the clock and the timers are fakes, except in the one case that runs the real @parcel/watcher.
 
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import {
@@ -3566,4 +3566,62 @@ describe('the watch carries the extraction build (BMO-186, C-STORE INV-30)', () 
     expect(landed.at(-1)).toBe(`a.py ${BUILD_C} applied`);
     expect(landed.every((line) => line.startsWith(`a.py ${BUILD_C} `))).toBe(true);
   });
+});
+
+// BMO-188 (post-implementation, from the sabotage of bf6d483; engine.ts's spec): the watch's index
+// keeps a stored FILE it cannot read as an error FILE whose code it drops, "dropped from heldCode when
+// applied", so IndexRun.heldCode holds none for it and its first save removes no code.
+describe('a FILE the index cannot read holds no code (BMO-188)', () => {
+  it.skipIf(process.getuid?.() === 0)(
+    'kept as an error FILE at the start, its first save removes no code',
+    async () => {
+      const root = await tree({ 'e.py': '# e = 1\n' });
+      const memory = recorder();
+      const revision = sha256('# e = 1\n');
+      await memory.store.open();
+      await memory.store.write({
+        kind: 'merge-filesystem',
+        directories: [dirRow('.')],
+        files: [fileRow('e.py', revision, 'python')],
+        links: [link('.', 'e.py', 'FILE')],
+        moves: [],
+        removals: [],
+      });
+      await memory.store.write({
+        kind: 'replace-file',
+        file: wp('e.py'),
+        seq: memory.store.nextWriteSeq(),
+        revision_id: revision,
+        build: BUILD,
+        nodes: [
+          {
+            label: 'MODULE',
+            key: mod('e.py'),
+            properties: { name: 'planted', file: 'e.py', revision_id: revision, range: '1:0-1:0' },
+          },
+        ],
+        edges: [],
+      });
+      await memory.store.close();
+      const planted = memory.ops.length;
+      const abs = join(root, 'e.py');
+      await chmod(abs, 0o000);
+      let run: Run;
+      try {
+        run = await start(root, { memory });
+        await ready(run);
+      } finally {
+        await chmod(abs, 0o644);
+      }
+      // the precondition: the index kept e.py and wrote it as an error FILE
+      expect(opKinds(after(memory, planted))).toEqual(['merge-filesystem', 'replace-file e.py']);
+      const kept = (await memory.store.readAll()).nodes.find(
+        (n) => n.type === 'FILE' && n.data?.['path'] === 'e.py',
+      );
+      expect(kept?.data?.['status']).toBe('error');
+      await writeFile(abs, '# e = 2\n');
+      const batch = await batchAfter(run, 1, raw(root, 'created', 'e.py', 5001));
+      expect(codeRemovals(batch)).toEqual([['e.py', []]]);
+    },
+  );
 });
