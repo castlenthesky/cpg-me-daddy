@@ -22,6 +22,28 @@ export type { DoctorProbes } from './doctor';
 export { isFileSync, locateBasedpyright, nodeProcessHost } from './checker';
 export type { CheckerLinkOptions, CheckerLocation } from './checker';
 export {
+  CHECK_BUDGET_MS,
+  createPythonValidator,
+  fileSyntaxError,
+  judgePython,
+  locateCpython,
+  MAX_FAILURES,
+  START_BUDGET_MS,
+  summarizeValidity,
+  UV_BUDGET_MS,
+  validateFiles,
+  WORKER_SOURCE,
+} from './python-validity';
+export type {
+  CheckOutcome,
+  FileJudgement,
+  Judgement,
+  LocatePython,
+  PythonLocation,
+  PythonValidator,
+  ValidatedFiles,
+} from './python-validity';
+export {
   filesystemReconciliation,
   identityInvariants,
   idUniqueness,
