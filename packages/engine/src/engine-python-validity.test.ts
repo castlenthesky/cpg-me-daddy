@@ -498,7 +498,10 @@ async function watched(root: string, deps: EngineDeps) {
     controller.abort();
     await done;
   };
-  return { events, save, create, remove, warnings, stop, graph: () => payloadOf(memory) };
+  // The watch's session holds the store open: read it in place (closing it here would stop the watch's
+  // writes), as parse-timeout.test.ts and parser-missing.test.ts do.
+  const graph = async (): Promise<GraphPayload> => memory.readAll();
+  return { events, save, create, remove, warnings, stop, graph };
 }
 
 describe('watch with EngineDeps.locatePython (decision 348d Q5)', () => {
