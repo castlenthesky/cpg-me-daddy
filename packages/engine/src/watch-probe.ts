@@ -6,6 +6,7 @@ import { lstat, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isWorkspacePath, WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model';
 import type { ListedEntry, WatchProbe } from '@cpg/watch';
+import type { LinkerFileLook } from './ts-project';
 
 export interface WatchProbeOptions {
   /**
@@ -120,4 +121,18 @@ export function createWatchProbe(root: string, options: WatchProbeOptions = {}):
       return readFile(join(root, path));
     },
   };
+}
+
+/**
+ * What `probe` finds at `path`, as `unreadLinkerFiles` asks (sprint W1, controller decision 349b
+ * (a)): `stat` undefined or a directory, undefined; else a symlink when `isSymlink(path)`; else a
+ * file of the stat's `sizeBytes`. The index and the watch both look through this.
+ */
+export async function lookLinkerFile(
+  probe: NodeWatchProbe,
+  path: WorkspacePath,
+): Promise<LinkerFileLook> {
+  const info = await probe.stat(path);
+  if (info === undefined || info.entry === 'directory') return undefined;
+  return probe.isSymlink(path) ? { kind: 'symlink' } : { kind: 'file', sizeBytes: info.sizeBytes };
 }
