@@ -2846,6 +2846,15 @@ function memberFacts(root: SyntaxNode): (node: SyntaxNode, info: MemberInfo) => 
   };
 }
 
+/**
+ * SEAT (N2, BMO-196, controller decision 350): LanguageAdapter.definitionParts states the contract
+ * (a def's type parameters, parameters and return annotation; a class's type parameters and
+ * superclasses; an annotated MEMBER's annotation). Answers none until N2 is implemented.
+ */
+function definitionParts(_node: SyntaxNode): readonly SyntaxNode[] {
+  return [];
+}
+
 export const pythonAdapter: LanguageAdapter = {
   grammarId: 'python',
   language: 'python',
@@ -2865,4 +2874,6 @@ export const pythonAdapter: LanguageAdapter = {
   memberFacts,
   treeFor: repairSplats,
   coverage,
+  walksNestedBodies: 'every-depth',
+  definitionParts,
 };

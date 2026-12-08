@@ -186,7 +186,8 @@ describe('base ref sites: one per positional dotted-name superclass (decision 12
     expect(file.refSites.map((s) => s.kind)).toEqual(['call', 'base', 'base', 'base']);
   });
 
-  // Controller decision 193 (4): a class in a function body is a nested TYPE_DECL, but no Pass B input.
+  // Controller decision 193 (4): a class in a function body is a nested TYPE_DECL with no base site
+  // (N2 walks its bases for calls only, in the function's region).
   it('a class inside a function body is declared (decision 193 (4)) but has no base site', async () => {
     const file = await extractOk(
       lines('def f():', '    class Local(Base):', '        pass', '    return Local'),
@@ -207,9 +208,29 @@ describe('base ref sites: one per positional dotted-name superclass (decision 12
     expect(new Set(file.refSites.map((s) => s.id)).size).toBe(file.refSites.length);
   });
 
-  it('bases are still not walked for calls (pass-b.ts): no CALL, no base for a call', async () => {
+  // N2 (BMO-196, controller decision 350; LanguageAdapter.definitionParts): was no CALL and no ref site.
+  // CPython evaluates the bases when the module runs the class statement, so mk(B) is a CALL of the
+  // MODULE (after the main walk: $root:0 here), its call site `$root`; a call is still no base.
+  it('a call in the bases is a CALL of the scope that runs the class statement, and no base', async () => {
     const file = await extractOk(lines('class A(mk(B)):', '    pass'));
-    expect([file.nodes.filter((n) => n.label === 'CALL'), file.refSites]).toEqual([[], []]);
+    expect(
+      file.nodes
+        .filter((n) => n.label === 'CALL')
+        .map((n) => [n.id, n.range, n.properties['callee_name'], n.properties['args_count']]),
+    ).toEqual([
+      [
+        'file:main.py:CALL:$root:0',
+        { startRow: 0, startColumn: 8, endRow: 0, endColumn: 13 },
+        'mk',
+        1,
+      ],
+    ]);
+    expect(
+      file.edges.filter((e) => e.type === 'IN_SCOPE').map((e) => `${e.from.key} -> ${e.to.key}`),
+    ).toEqual(['file:main.py:CALL:$root:0 -> file:main.py:MODULE:$root']);
+    expect(file.refSites.map((s) => [s.kind, s.scope, s.position, s.nameParts])).toEqual([
+      ['call', '$root', { row: 0, column: 8 }, ['mk']],
+    ]);
   });
 
   it('none after a budget hit (I21: Pass B runs only on a completed file)', async () => {

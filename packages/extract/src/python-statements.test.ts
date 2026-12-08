@@ -169,6 +169,9 @@ function rows(text: string): string[][] {
 
 describe('statement(): simple statements, raises and calls', () => {
   // Each source is the second statement of `f` (after a `pass`), at 2:4.
+  // N2 (decision 350 Q3): `def g(a=d()): h()` was `raises []`, now `[d()]` (CPython evaluates a default
+  // when the def runs; h() only when g is called). `class K(B()): x = g()` was `raises []`, now
+  // `[B(); g()]` (the bases, then the class body, run when the class statement runs).
   const TABLE = rows(String.raw`
     x = 1                                ¦ assignment expression_statement@2:4 safe []
     x = y = None                         ¦ assignment expression_statement@2:4 safe []
@@ -222,8 +225,8 @@ describe('statement(): simple statements, raises and calls', () => {
     global q                             ¦ global global_statement@2:4 safe []
     nonlocal q                           ¦ nonlocal nonlocal_statement@2:4 safe []
     type T = g()                         ¦ type_alias type_alias_statement@2:4 raises []
-    def g(a=d()): h()                    ¦ def function_definition@2:4 raises []
-    class K(B()): x = g()                ¦ class class_definition@2:4 raises []
+    def g(a=d()): h()                    ¦ def function_definition@2:4 raises [d()]
+    class K(B()): x = g()                ¦ class class_definition@2:4 raises [B(); g()]
     import os                            ¦ import import_statement@2:4 raises []
     from . import z                      ¦ import import_from_statement@2:4 raises []
     from __future__ import annotations   ¦ import future_import_statement@2:4 raises []
@@ -243,11 +246,14 @@ describe('statement(): simple statements, raises and calls', () => {
     ]);
   });
 
-  it('reads a decorated def or class as the definition it decorates, with no call of its own', async () => {
+  // N2 (decision 350 Q3): was `raises []` for both. Now the decorator CALLs (keyed at the `decorator`
+  // node, as Pass B's) and the calls in a decorator's arguments: CPython evaluates dec(arg()) when
+  // the statement runs, and calls a plain @dec on K then; h() runs only when g is called.
+  it('reads a decorated def or class as the definition it decorates, with its decorator calls', async () => {
     const source = 'def f():\n    @dec(arg())\n    def g(): h()\n    @dec\n    class K: pass\n';
     expect(await shapesOf(source)).toEqual([
-      'def decorated_definition@1:4 raises []',
-      'class decorated_definition@3:4 raises []',
+      'def decorated_definition@1:4 raises [@dec(arg()); arg()]',
+      'class decorated_definition@3:4 raises [@dec]',
     ]);
   });
 });
@@ -646,7 +652,11 @@ function headerCalls(nodes: readonly SyntaxNode[], out: SyntaxNode[]): void {
 }
 
 describe('calls against Pass B (decisions 220, 231: every CALL running the body may evaluate, exactly once)', () => {
-  it('every CALL of the METHOD is one header call, but those no statement runs', async () => {
+  // N2 (BMO-196, decision 350 Q3): the def statement runs its default n1() and the class statement its
+  // base n3() and its body's n4(), so they are header calls now (were Pass B's not at all, 26 headers'
+  // calls); n2() runs only when inner is called, a CALL of the nested region METHOD:f.inner that no
+  // statement of f runs.
+  it('every CALL of the file is one header call of f, but those no statement of f runs', async () => {
     const source = String.raw`def f(a):
     """doc"""
     x: g1() = h1()
@@ -700,8 +710,9 @@ describe('calls against Pass B (decisions 220, 231: every CALL running the body 
       'g5(j)',
       'g6()',
       'g7()',
+      'n2()',
     ]);
-    expect(callTexts.length).toBe(26);
+    expect(callTexts.length).toBe(29);
   });
 });
 
@@ -769,31 +780,15 @@ describe('sabotage gaps (post-implementation)', () => {
   });
 });
 
-// L2b, controller decisions 235.2 and 236: Python's one construct gap, measured by ast over the walked
-// METHODs of yggdrasil (3,405) and the stdlib corpus (13,470), each nested def or class once.
-describe('the nested def or class gap (decision 235.2)', () => {
-  it('names what a nested def or class statement runs with no CALL node, and its counts', () => {
-    const gaps = pythonAdapter.coverage().gaps ?? [];
-    expect(gaps.map((gap) => [gap.construct, gap.nodeTypes, gap.trackingId])).toEqual([
-      [
-        'nested def or class statement',
-        ['function_definition', 'class_definition', 'decorated_definition'],
-        'BMO-159',
-      ],
-    ]);
-    const reason = gaps[0]?.reason ?? '';
-    expect(reason).toMatch(/decorators, defaults, annotations, bases and keywords/);
-    expect(reason).toMatch(/a nested class its own body/);
-    expect(reason).toMatch(/no CALL node/);
-    expect(reason).toMatch(/yggdrasil 37 header calls and 0 in a class body/);
-    expect(reason).toMatch(/the stdlib 29 and 1/);
-    expect(Object.isFrozen(gaps) && gaps.every((gap) => Object.isFrozen(gap))).toBe(true);
-  });
-
-  // Sabotage gap (post-implementation, after 76a3572): survivor #29 left the node types unfrozen.
-  it("freezes the row's node types too", () => {
-    const gaps = pythonAdapter.coverage().gaps ?? [];
-    expect(gaps.map((gap) => Object.isFrozen(gap.nodeTypes))).toEqual([true]);
+// N2 (BMO-196, controller decision 350): Pass B walks every nested def and class, so decision 235.2's
+// one construct gap is gone. Was: one frozen row, 'nested def or class statement' (function_definition,
+// class_definition, decorated_definition; BMO-159), naming the calls a nested def or class statement
+// runs with no CALL node.
+describe('no construct gap row (decision 350 retires 235.2)', () => {
+  it('the python CoverageManifest names no gap, in a frozen list', () => {
+    const gaps = pythonAdapter.coverage().gaps;
+    expect(gaps).toEqual([]);
+    expect(Object.isFrozen(gaps)).toBe(true);
   });
 });
 

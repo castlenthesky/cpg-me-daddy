@@ -310,11 +310,20 @@ describe('the language adapter', () => {
     expectTypeOf<LanguageAdapter['dottedFirstPartBound']>().toEqualTypeOf<
       ((root: SyntaxNode) => (node: SyntaxNode, name: string) => boolean) | undefined
     >();
+    // N2 (BMO-196, decision 350): declaredGlobal, optional and additive; the walk-every-depth flag and
+    // the definition parts hook. Was: FunctionScope without declaredGlobal; walksNestedBodies `true`.
     expectTypeOf<FunctionScope>().toEqualTypeOf<{
       readonly bound: readonly string[];
       readonly imported: readonly string[];
+      readonly declaredGlobal?: readonly string[];
       readonly outside: readonly SyntaxNode[];
     }>();
+    expectTypeOf<LanguageAdapter['walksNestedBodies']>().toEqualTypeOf<
+      true | 'every-depth' | undefined
+    >();
+    expectTypeOf<LanguageAdapter['definitionParts']>().toEqualTypeOf<
+      ((node: SyntaxNode) => readonly SyntaxNode[]) | undefined
+    >();
     expectTypeOf<
       Extract<DeclarationInfo, { declares: 'TYPE_DECL' }>['headerErrors']
     >().toEqualTypeOf<readonly SyntaxNode[] | undefined>();

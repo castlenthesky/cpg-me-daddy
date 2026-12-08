@@ -258,16 +258,12 @@ describe('the CoverageManifest (I13, decision 201)', () => {
     });
   });
 
-  // Cross-lane change by lane B (L2b, controller decisions 235.2 and 236): python declares one gap.
-  it('python declares one construct gap, a nested def or class statement (decision 235.2)', () => {
-    const gaps = pythonAdapter.coverage().gaps ?? [];
-    expect(gaps.map((g) => [g.construct, g.nodeTypes, g.trackingId])).toEqual([
-      [
-        'nested def or class statement',
-        ['function_definition', 'class_definition', 'decorated_definition'],
-        'BMO-159',
-      ],
-    ]);
+  // Cross-lane change by lane B (L2b, controller decisions 235.2 and 236): python declared one gap.
+  // N2 (BMO-196, controller decision 350): was the row ['nested def or class statement',
+  // ['function_definition', 'class_definition', 'decorated_definition'], 'BMO-159']. Now none: a
+  // nested def or class statement's calls are CALLs and its tier node has HAS_CALL to what it runs.
+  it('python declares no construct gap (decision 350 retires 235.2)', () => {
+    expect(pythonAdapter.coverage().gaps ?? []).toEqual([]);
   });
 
   // Review round 2 (design note 8): python's export is its name, read by classify.

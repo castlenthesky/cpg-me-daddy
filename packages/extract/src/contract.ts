@@ -725,6 +725,13 @@ export interface FunctionScope {
   /** Every name an import statement of the scope binds (its local name; a wildcard binds none). */
   readonly imported: readonly string[];
   /**
+   * N2 (BMO-196, controller decision 350, optional and additive): every name a `global` statement of
+   * the scope declares, in any order. Pass B's frame search stops at such a name (not bound locally):
+   * the name is the module's in this scope and in every scope it encloses that does not bind it,
+   * never an enclosing function's (CPython's LOAD_GLOBAL). Absent: none.
+   */
+  readonly declaredGlobal?: readonly string[];
+  /**
    * The descendants that the enclosing scope evaluates, each with everything under it (a lambda's
    * parameter list, a comprehension's first iterable). The walker visits them in the enclosing
    * scope and visits everything else under the node in this one.
@@ -857,8 +864,27 @@ export interface LanguageAdapter {
    * unchanged). With it, each such METHOD with a body is a region of its own, walked after every other
    * region of the file in Pass A's emission order (pass-b.ts `walkNestedRegions` states the rules); the
    * enclosing region still stops at it, so no id an earlier region writes moves.
+   *
+   * N2 (BMO-196, controller decision 350 Q1 and Q5, an amendment of this type): `'every-depth'` is
+   * Python's. Pass A then declares a def or class at any depth of a METHOD body (in a nested METHOD's
+   * body, and in the body of a class declared there, a compound statement's included), never a MEMBER
+   * there, and every METHOD so declared is a nested region by the same rules, its enclosing METHOD the
+   * nearest one whose body holds it (through any class between). `true` keeps decision 339's depth of
+   * one (TypeScript's and TSX's).
    */
-  readonly walksNestedBodies?: true;
+  readonly walksNestedBodies?: true | 'every-depth';
+  /**
+   * N2 (BMO-196, controller decision 350, an amendment of this type, optional and additive): the
+   * parts of a container child's node that its statement evaluates when it runs, other than its
+   * decorators, a MEMBER's value and a body, in source order; `[]` when it has none. Pass B walks them
+   * for CALLs and IMPORTs in the region that holds the statement (pass-b.ts states where and when), so
+   * the scope a call gets is the one that evaluates it. Python's: for a `function_definition` (also
+   * one a `decorated_definition` wraps) its `type_parameters`, `parameters` and `return_type` fields;
+   * for a `class_definition` (also wrapped) its `type_parameters` and `superclasses`; for an
+   * `expression_statement` whose only named child is an `assignment` with a `type` field (an annotated
+   * MEMBER), that `type`; each only when present. Absent: none are walked (TypeScript's, today).
+   */
+  definitionParts?(node: SyntaxNode): readonly SyntaxNode[];
   /**
    * D2 (owner decision 346, controller decisions 346d, 346e and 346f; an amendment of this type, optional and
    * additive): the first point in source order where the grammar reads the file, with no damage in the

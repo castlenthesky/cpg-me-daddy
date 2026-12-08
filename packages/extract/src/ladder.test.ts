@@ -475,14 +475,15 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // None of its calls names a builtin or a definition of the file, so it has no CALLS.
     // L4b.2 (decisions 281 and 282): each walked METHOD's statement-level REACHING_DEF joins the [cfg]
     // sections, oracle-checked: rungs 07, 08 and 14 add 1, 1 and 26; pass-a 6; pass-b 11. Decision 288:
-    // rung 06's load adds a CALL, its IN_SCOPE and its import's 2 REACHING_DEF.
+    // rung 06's load adds a CALL, its IN_SCOPE and its import's 2 REACHING_DEF. N2 (decision 350): the
+    // Pass B fixture's nested trace.wrapper calls fn(): one CALL and its IN_SCOPE more (was 60).
     const count = (pick: (rung: string) => boolean) =>
       wanted.filter(({ rung }) => pick(rung)).length;
     expect([
       count((r) => !OWN.has(r)),
       count((r) => r === 'pass-a'),
       count((r) => r === 'pass-b'),
-    ]).toEqual([60, 15, 60]);
+    ]).toEqual([60, 15, 62]);
   });
 
   it('emits every CALL, IN_SCOPE and REACHING_DEF line of a .ts or .tsx file, and no CALLS (sprints 88a, 88a2)', () => {
