@@ -249,6 +249,117 @@ describe('walkWorkspace onFile: the byte hand-off', () => {
   });
 });
 
+// BMO-188 (controller decisions 348b, 348c): what the walk cannot read is listed, never dropped, and
+// only a path confirmed gone counts as not there. Root reads through any permission, so these run
+// only for a normal user; every chmod is undone in `finally`, before the tree is removed.
+const AS_ROOT = process.getuid?.() === 0;
+const denied = (syscall: string, path: string): string =>
+  `EACCES: permission denied, ${syscall} '${path}'`;
+
+describe('walkWorkspace and what it cannot read (BMO-188)', () => {
+  it.skipIf(AS_ROOT)(
+    'lists a locked directory and a locked file, in walk order, and counts them',
+    async () => {
+      const root = await tree({ 'a.py': 'a', 'a/locked/d.py': 'd', 'a/ok.py': 'o', 'b.py': 'b' });
+      await chmod(join(root, 'a/locked'), 0o000);
+      await chmod(join(root, 'a.py'), 0o000);
+      try {
+        const r = await walk(root);
+        // Walk order: 'a' (a directory) before 'a.py'; in code units 'a.py' comes first.
+        expect(r.unreadable).toEqual([
+          { path: 'a/locked', entry: 'directory', reason: denied('scandir', 'a/locked') },
+          { path: 'a.py', entry: 'file', reason: denied('open', 'a.py') },
+        ]);
+        expect(paths(r)).toEqual(['a/ok.py', 'b.py']);
+        expect(r.directories).toEqual([
+          { path: '.', parent: undefined },
+          { path: 'a', parent: '.' },
+          { path: 'a/locked', parent: 'a', unreadable: denied('scandir', 'a/locked') },
+        ]);
+        expect(r.stats).toMatchObject({
+          directoriesVisited: 3,
+          directoriesUnreadable: 1,
+          filesSeen: 3,
+          filesFailed: 1,
+        });
+      } finally {
+        await chmod(join(root, 'a/locked'), 0o755);
+        await chmod(join(root, 'a.py'), 0o644);
+      }
+    },
+  );
+
+  it.skipIf(AS_ROOT)(
+    'a locked root is listed as unreadable and nothing under it is seen',
+    async () => {
+      const root = await tree({ 'a.py': 'a', 'src/b.py': 'b' });
+      await chmod(root, 0o000);
+      try {
+        const r = await walk(root);
+        expect([r.files, r.skippedDirectories]).toEqual([[], []]);
+        expect(r.directories).toEqual([
+          { path: '.', parent: undefined, unreadable: denied('scandir', '.') },
+        ]);
+        expect(r.unreadable).toEqual([
+          { path: '.', entry: 'directory', reason: denied('scandir', '.') },
+        ]);
+        expect(r.stats).toMatchObject({
+          directoriesVisited: 1,
+          directoriesUnreadable: 1,
+          filesSeen: 0,
+        });
+      } finally {
+        await chmod(root, 0o755);
+      }
+    },
+  );
+
+  it('a root that does not exist is the root with nothing under it, not unreadable', async () => {
+    const r = await walk(join(await tree({}), 'nope'));
+    expect([r.files, r.directories, r.unreadable]).toEqual([
+      [],
+      [{ path: '.', parent: undefined }],
+      [],
+    ]);
+  });
+
+  it('a file and a directory deleted mid-walk are gone: neither seen, failed nor listed', async () => {
+    const root = await tree({ 'a.py': 'a', 'b/c.py': 'c', 'e.py': 'e' });
+    const r = await walk(root, {
+      onFile: async (file) => {
+        if (file.path !== 'a.py') return;
+        await rm(join(root, 'b'), { recursive: true });
+        await rm(join(root, 'e.py'));
+      },
+    });
+    expect(paths(r)).toEqual(['a.py']);
+    expect(r.directories).toEqual([{ path: '.', parent: undefined }]);
+    expect(r.unreadable).toEqual([]);
+    expect(r.stats).toMatchObject({ directoriesVisited: 1, filesSeen: 1, filesFailed: 0 });
+    expect(r.stats.filesSeen).toBe(
+      r.files.length + r.stats.filesExcluded + r.stats.filesTooLarge + r.stats.filesFailed,
+    );
+  });
+
+  it.skipIf(AS_ROOT)(
+    'a locked .gitignore is listed once and the walk goes on without its rules',
+    async () => {
+      const root = await tree({ '.gitignore': 'ignored/\n', 'ignored/x.py': 'x', 'a.py': 'a' });
+      await chmod(join(root, '.gitignore'), 0o000);
+      try {
+        const r = await walk(root);
+        expect(r.unreadable).toEqual([
+          { path: '.gitignore', entry: 'file', reason: denied('open', '.gitignore') },
+        ]);
+        expect(paths(r)).toEqual(['a.py', 'ignored/x.py']);
+        expect([r.skippedDirectories, r.stats.filesFailed]).toEqual([[], 1]);
+      } finally {
+        await chmod(join(root, '.gitignore'), 0o644);
+      }
+    },
+  );
+});
+
 describe('walkWorkspace and .gitignore', () => {
   it('prunes what the root and nested .gitignore files ignore, and reports what it pruned', async () => {
     const root = await tree({

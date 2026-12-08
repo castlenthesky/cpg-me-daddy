@@ -598,6 +598,39 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * errorReason(code, message))` with the next write seq, written as the others are (dry run
    * included) and counted in nodesWritten and edgesWritten from its receipt. Its report entry has 0
    * nodes and 0 edges; applied, it holds no code (heldCode drops it); it is never a held file.
+   *
+   * BMO-188 (controller decisions 348b, 348c): unreadable is never deleted. U is the walk's
+   * `unreadable`. A path is COVERED by U when it is an entry's path, or lies under an entry whose
+   * `entry` is `'directory'` (`<dir>/...`; every path when that directory is the root `'.'`).
+   * - The root in U: rejects, right after the walk and before any write, with EngineError
+   *   `{ kind: 'workspace', path: req.config.root, message: 'workspace root cannot be read: <root>:
+   *   <reason>' }`.
+   * - stalePaths leaves out every path U covers: nothing stored there is removed, and no delete-file
+   *   is sent for it.
+   * - With a session, every stored FILE U covers that the walk did not emit and whose stored revision
+   *   is not empty (FalkorDB's fileStates when the session opened FalkorDB, else the memory store's
+   *   FILE `revision_id`) is KEPT. The merge-filesystem op carries its row as filesystemTier writes a
+   *   walked file's, at its stored revision (`{ path, name, language: languageOf(path) ?? null,
+   *   content_hash, revision_id }`, both hashes the stored revision), with its HAS_ENTRY link from its
+   *   parent, after the walk's files, in code-unit path order: a store that did not hold it (the
+   *   memory store of a fresh process) then holds it as stored, and one that did is unchanged. A kept
+   *   FILE whose language the code tier covers then becomes an error FILE: `errorFileOp(path,
+   *   storedRevision, seq, 'unreadable: ' + reason, build)`, `reason` the covering entry's, written
+   *   after the walked files' replace-files and before any delete-file, in code-unit path order, each
+   *   with the next write seq, counted in nodesWritten and edgesWritten, and dropped from heldCode when
+   *   applied. No kept FILE is in `files`.
+   * - With a session, every stored DIRECTORY (the memory store's, and FalkorDB's DIRECTORY keys when
+   *   the session opened FalkorDB) strictly under an unreadable directory is written by the
+   *   merge-filesystem op with `status: 'error'` and its HAS_ENTRY link from its parent: the op is
+   *   built from filesystemTier of the walk with `{ path, parent, unreadable: reason }` appended to
+   *   its directories for each, in code-unit path order.
+   * - extractBuild is asked when a file is covered, as before, or when an error FILE above is written.
+   * - An unreadable file `isTsProjectFile` accepts enters `configTexts`, and one `isPyprojectFile`
+   *   accepts enters `pyprojectTexts`, as `undefined` (unknown, with their own warnings).
+   * - `report.unreadable` is U sorted by path in code-unit order. When U is not empty, the report's
+   *   FIRST warning (an interrupted run's and a dry run's too) is
+   *   `unreadable, so nothing stored at or under them was removed: <path> (<reason>), ...`, one item per
+   *   entry of `report.unreadable`, in its order, joined by `, `.
    */
   async function runIndex(
     req: IndexRequest,
@@ -693,6 +726,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           consumers: [],
           // REAL (BMO-160 1a R3, R8): an interrupted run reports no Python target and no file.
           python: { targets: [], newerSyntax: [], floorUnknown: [] },
+          // SEAT: BMO-188 part 1: no unreadable path is reported yet.
+          unreadable: [],
         },
         walk: walkResult,
         // REAL
@@ -949,6 +984,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           extractedFiles,
           syntaxErrors,
         ),
+        // SEAT: BMO-188 part 1: no unreadable path is reported yet.
+        unreadable: [],
       },
       walk: walkResult,
       // REAL

@@ -5,6 +5,7 @@ export { compileMatcher } from './walker/glob';
 export type { PathMatcher } from './walker/glob';
 export { walkWorkspace } from './walker/walker';
 export type {
+  UnreadablePath,
   WalkedDirectory,
   WalkedFile,
   WalkOptions,

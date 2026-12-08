@@ -13,7 +13,7 @@ import type { RefKind } from '@cpg/resolve';
 import type { FileState, StaleNode } from '@cpg/store';
 import type { CheckResult, CheckState, VerifyCheckId, VerifyConfig, VerifyReport } from './port';
 import type { ResolveSummary } from './resolve-pass';
-import { walkWorkspace } from './walker/walker';
+import { walkWorkspace, type UnreadablePath } from './walker/walker';
 
 const NON_RESOLVED_STATUSES: ReadonlySet<string> = new Set(
   RESOLUTION_STATUS.filter((status) => status !== 'resolved'),
@@ -84,13 +84,24 @@ export interface GraphRevision {
  * per directory, with the offending directories (code-unit order) in `localisedTo`. `observed` is
  * the number of distinct FILE paths in the graph, `expected` the number admitted. Pure and I/O-free:
  * the caller walks or lists.
+ *
+ * BMO-188 (controller decision 348c Q9): `unreadable` is what the caller's walk could not read
+ * (WalkResult.unreadable; a host that cannot tell passes none). A path it COVERS (an entry's own
+ * path, or a path under an entry whose `entry` is `'directory'`; every path under the root `'.'`) is
+ * left out on BOTH sides, so a FILE the graph keeps for it is neither extra nor missing, and
+ * `observed` and `expected` count what is left. Any unreadable path fails the check: `localisedTo` is
+ * the offending directories and every unreadable path, distinct, in code-unit order, and `detail` is
+ * `<missing> missing, <extra> extra, <k> unreadable: <path> (<reason>), ...`, the entries in
+ * code-unit path order joined by `, `. verifyStore passes its walk's `unreadable`.
  */
 export function filesystemReconciliation(
   admitted: readonly AdmittedPath[],
   graph: readonly GraphFile[],
   asOfSeq: number,
+  unreadable: readonly UnreadablePath[] = [],
 ): CheckResult {
-  // REAL
+  // REAL; SEAT: BMO-188 part 1: `unreadable` is not read yet.
+  void unreadable;
   const admittedByDir = new Map<string, Set<string>>();
   for (const file of admitted) {
     let set = admittedByDir.get(file.parent);

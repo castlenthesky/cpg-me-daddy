@@ -14,6 +14,7 @@ import type { FloorForm, PythonFloor } from '@cpg/extract';
 import type { NormalizedChange } from '@cpg/watch';
 import type { AnalyzeConfig } from './analyze/types';
 import type { PythonRelease, PythonTarget } from './python-versions';
+import type { UnreadablePath } from './walker/walker';
 
 export interface StoreTarget {
   readonly host: string;
@@ -199,7 +200,11 @@ export interface IndexRequest {
   readonly resumeFrom: readonly IndexedFile[] | null;
 }
 
-/** I-20: `filesSeen === filesIndexed + filesExcluded + filesUnsupported + filesTooLarge + filesFailed`. */
+/**
+ * I-20: `filesSeen === filesIndexed + filesExcluded + filesUnsupported + filesTooLarge + filesFailed`.
+ * BMO-188: a file deleted between its directory's listing and its read is not seen; an admitted file
+ * the walk could not read is `filesFailed` and is named in `IndexReport.unreadable`.
+ */
 export interface IndexWalk {
   readonly filesSeen: number;
   readonly filesIndexed: number;
@@ -232,6 +237,12 @@ export interface IndexReport {
    * all three lists empty when no Python file was indexed and for an interrupted run.
    */
   readonly python: IndexPythonReport;
+  /**
+   * BMO-188 (controller decisions 348b, 348c): every path the walk could not read (WalkResult's
+   * `unreadable`), sorted by path in UTF-16 code-unit order; empty when it read them all, and for an
+   * interrupted run too it is the walk's. Nothing the store held at or under one of them was removed.
+   */
+  readonly unreadable: readonly UnreadablePath[];
 }
 
 /** IndexReport.python (BMO-160 1a R3). */
@@ -483,7 +494,13 @@ export type EngineFailure =
       readonly elapsedMs: number;
       readonly message: string;
     }
-  | { readonly kind: 'engine-rejected'; readonly message: string; readonly query?: string };
+  | { readonly kind: 'engine-rejected'; readonly message: string; readonly query?: string }
+  /**
+   * BMO-188 (controller decision 348c Q5): `index` could not list the workspace root, so it wrote
+   * nothing. `path` is the root as given, `message` `workspace root cannot be read: <root>: <reason>`
+   * (readPath's reason). The C-CLI CliError of the same kind, exit 1.
+   */
+  | { readonly kind: 'workspace'; readonly path: string; readonly message: string };
 
 /**
  * cpg doctor's checks (U5.2.1), in report order. `parser` (sprint 82, controller decision 199c) was
