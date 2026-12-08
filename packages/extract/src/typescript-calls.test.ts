@@ -1945,6 +1945,8 @@ const FAMILY_1: readonly (readonly [string, readonly string[]])[] = [
     'h(() => !f<Row>(a));',
     ['g:0 call h args=1 2:2-2:21 -> METHOD:g', 'g:1 call f args=1 2:11-2:20 -> METHOD:g'],
   ],
+  // Round two (the reviews): a type assertion on the spine, through `!` (call(non_null(type_assertion))).
+  ['const y = <X>f!<Row>(a);', ['g:0 call f args=1 2:15-2:25 -> METHOD:g']],
 ];
 
 /** One form as the only statement of `async function g(o: any, a: any, c: any)`. */
@@ -1990,6 +1992,32 @@ describe('D2 family 1: a generic call 0.23.2 binds under an operator is read as 
       ['g:0 call h args=1 2:22-2:26 -> METHOD:g', 'g:1 call h args=1 3:25-3:29 -> METHOD:g'],
     ]);
   });
+
+  // Round two (the reviews): the ERROR in an inner operator, under a clean one, gives no view either.
+  it('a direct syntax error in an inner operator on the way gives no view', async () => {
+    const file = await extract(
+      [
+        'async function g(o: any, a: any, c: any) {',
+        '  const y = !!) f<Row>(h(a));',
+        '  const z = a + !) f<Row>(h(c));',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect([file.syntaxError, calls(file)]).toEqual([
+      '2:14 error',
+      ['g:0 call h args=1 2:23-2:27 -> METHOD:g', 'g:1 call h args=1 3:26-3:30 -> METHOD:g'],
+    ]);
+  });
+
+  // Round two (the reviews): tsx gives the same spines, so the tsx adapter reads them alike (a type
+  // assertion's `<X>` is JSX there, so those rows are typescript's only).
+  for (const [form, rows] of FAMILY_1.filter(([f]) => !f.includes('<X>'))) {
+    it(`tsx: ${form} is a clean FILE with tsc's CALLs`, async () => {
+      const file = await extract(inG(form), 'main.tsx');
+      expect([file.syntaxError, calls(file)]).toEqual([undefined, rows]);
+    });
+  }
 });
 
 // D2 family 2 (decision 346e Q4, a change to 346d (f)): R1's 16th row is no family-1 shape. 0.23.2

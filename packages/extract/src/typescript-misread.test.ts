@@ -1,7 +1,7 @@
-// D2 (BMO-185; owner decision 346, controller decisions 346d and 346e), family 2: where
+// D2 (BMO-185; owner decision 346, controller decisions 346d, 346e and 346f), family 2: where
 // tree-sitter-typescript 0.23.2 reads a generic call or generic tagged template otherwise than tsc 5.9.3
 // does, with no ERROR, and no view can repair it, the FILE is marked damaged: ExtractedFile.syntaxError
-// `<line>:<column> misread` at the `<` that C-EXTRACT's M1-M4 name (typescript-misread.ts). Each flagged
+// `<line>:<column> misread` at the `<` that C-EXTRACT's M1-M5 name (typescript-misread.ts). Each flagged
 // form is one tsc reads otherwise than the grammar (tsc: a call where the grammar reads comparisons, or
 // comparisons where it reads a call); each clean form is one both read alike. Every point is counted
 // from the form's text by the rule; the forms sit on line 2 of `inG`, 2 columns in.
@@ -92,6 +92,16 @@ const M1: readonly Row[] = [
   ['const y = f<Row>`t${a}`;', '2:13'],
   ['const y = f<Row>`t` * f<Row>`t`;', '2:13'],
   ['const y = a < f<A | B>(a);', '2:14'],
+  // Round two (the reviews): a `<<` opener; `>>` and `>>>` closers, each closing nested lists (the earliest
+  // opener); `typeof`, `-` before a number and `import(...)` between are no blockers.
+  ['const y = !f<<T>(x: T) => T>(a);', '2:14'],
+  ['h(f<<T>(x: T) => T>(a));', '2:5'],
+  ['h(!f<Row, A<U>>(a));', '2:6'],
+  ['h(!f<Row, A<B<!U>>>(a));', '2:6'],
+  ['h(!f<Row, typeof o>(a));', '2:6'],
+  ['h(!f<Row, -1>(a));', '2:6'],
+  ["h(!f<import('m'), U>(a));", '2:6'],
+  ['const y = a < import(o) > (c);', '2:14'],
 ];
 
 // M2: a tagged template on type arguments, bound to an arrow or a `new` (at its type arguments' `<`).
@@ -99,6 +109,8 @@ const M2: readonly Row[] = [
   ['const k = () => f<Row>`t`;', '2:19'],
   ['const y = new f<Row>`t`;', '2:17'],
   ['const y = new f<Row>`t`.v;', '2:17'],
+  // Round two: the right edge two steps deep (an arrow, then a type assertion).
+  ['const k = () => <X>f<Row>`t`;', '2:22'],
 ];
 
 // M3: `new new C!<T>(a)` (at its type arguments' `<`).
@@ -109,6 +121,28 @@ const M4: readonly Row[] = [
   ['if (a < o.b && c > (o.d)) {}', '2:8'],
   ['c &&= a < o.b && c > (o.d);', '2:10'],
   ['const y = a < o.b || c > (o.d) || o;', '2:14'],
+  // Round two: a new_expression's and an instantiation_expression's type arguments (tsc: comparisons; the
+  // second is a tsc syntax error the grammar reads clean, and M5 does not flag its `;`).
+  ['const y = new C < o.b && c > (o.d);', '2:18'],
+  ['const y = a < o.b && c >;', '2:14'],
+];
+
+// M5 (decision 346f): type arguments followed by a token tsc's canFollowTypeArgumentsInExpression refuses
+// (tsc: comparisons, or a syntax error, where the grammar reads type arguments), one row per follower: `>`
+// (here of `>>`, and of `>>>`), `<`, `+`, `-`, and on the same line `++`, `--`, `[` and `!`; a new_expression;
+// a comment skipped (at the type arguments' `<`).
+const M5: readonly Row[] = [
+  ['h(a < c, o.b >> (o.d));', '2:6'],
+  ['h(a < c, o.b >>> (o.d));', '2:6'],
+  ['h(a < c, o.b > <X>o.d);', '2:6'],
+  ['h(a < c, o.b > +o.d);', '2:6'],
+  ['h(a < c, o.b > -o.d);', '2:6'],
+  ['f<Row>++;', '2:3'],
+  ['f<Row>--;', '2:3'],
+  ['const y = f<Row>[0];', '2:13'],
+  ['const y = f<Row>!;', '2:13'],
+  ['const y = new C<Row> + c;', '2:17'],
+  ['const y = f<Row> /* c */ + c;', '2:13'],
 ];
 
 // Read alike by tsc and the grammar: genuine comparisons and shifts (no region, a blocker between, or
@@ -146,6 +180,53 @@ const CLEAN: readonly string[] = [
   "const y = f<'&&'>(a);",
   'const y = f<A /* && */>(a);',
   "const y = f<`a${'||'}b`>(a);",
+  // Round two (the reviews): each blocker between the two operators.
+  'const y = a < o.b * c > (o.d);',
+  'const y = a < o.b / c > (o.d);',
+  'const y = a < o.b % c > (o.d);',
+  'const y = a < o.b ** c > (o.d);',
+  'const y = a < o.b ^ c > (o.d);',
+  'const y = a < o.b in c > (o.d);',
+  'const y = a < o.b instanceof c > (o.d);',
+  'const y = a < o.b != c > (o.d);',
+  'const y = a < o.b <= c > (o.d);',
+  'const y = a < o.b >= c > (o.d);',
+  'h(a < o.b || c, c > `t`);',
+  'h(a < c, o.b = c, c > (o.d));',
+  'h(a < c, o.b += c, c > (o.d));',
+  'h(a < c++, c > (o.d));',
+  'const y = a < await o.b > (c);',
+  'const y = a < ~o > (c);',
+  'const y = a < +o.b > (c);',
+  'const y = a < delete o.b > (c);',
+  'const y = a < void o.b > (c);',
+  // An opener after its closer; an opener alone in a region (a switch case, arguments, an array, a
+  // template substitution).
+  'const y = [c > (o.d), a < o.b];',
+  'switch (a) { case a < o.b: case c > (o.d): }',
+  'const y = h(a < o.b) > (c);',
+  'const y = [a < o.b] > (c);',
+  'const y = `${a < o.b}${c > (o.d)}`;',
+  // M2: the right edge stops at a region (parentheses, arguments); a new with arguments is no tag's edge.
+  'const y = (f<Row>)`t`;',
+  'const y = (() => f<Row>)`t`;',
+  'const y = h(f<Row>)`t`;',
+  'const y = new f<Row>()`t`;',
+  'const y = new f<Row>(a)`t`;',
+  // M3: the inner new has arguments, so tsc gives the outer new the type arguments, as the grammar does.
+  'const y = new new C()!<Row>(a);',
+  // M4: a template literal type's text, and a logical operator in a generic call's arguments.
+  'const y = f<`a&&b`>(a);',
+  'const y = f<`a||b`>(a);',
+  'const y = f<Row>(a && c);',
+  // M5's excluded followers: `<<`, `<=`, `!=`, `;`, and a type query's type arguments in a type.
+  'h(f<Row> << c, a);',
+  'h(f<Row> <= c, a);',
+  'h(f<Row> != c, a);',
+  'const y = f<Row>;',
+  'const y = new C<Row>;',
+  'let x: typeof f<Row> | c;',
+  'let x: Array<typeof f<Row>>;',
 ];
 
 describe('D2 family 2: the FILE is marked misread at the first misread point', () => {
@@ -154,6 +235,7 @@ describe('D2 family 2: the FILE is marked misread at the first misread point', (
     ['M2', M2],
     ['M3', M3],
     ['M4', M4],
+    ['M5', M5],
   ] as const) {
     for (const [form, point] of rows) {
       it(`${family}: ${form} is misread at ${point}`, async () => {
@@ -167,6 +249,44 @@ describe('D2 family 2: the FILE is marked misread at the first misread point', (
       expect((await extract(inG(form))).syntaxError).toBeUndefined();
     });
   }
+
+  it('clean: a generator whose yield lies between the two operators (a blocker)', async () => {
+    const file = await extract(
+      'function* k(o: any, a: any, c: any) {\n  h(a < c, yield o.b, c > (o.d));\n}\n',
+    );
+    expect(file.syntaxError).toBeUndefined();
+  });
+
+  // tsc refuses `+` (as `<`, `>` and `-`) after type arguments even across a line break, but `++`, `[` and
+  // `!` only on the same line: after a line break tsc reads type arguments, as the grammar does.
+  it('M5 across a line break: `+` is still refused; `++`, `[` and `!` are not', async () => {
+    const files = await Promise.all([
+      extract(inG('const y = f<Row>', '  + c;')),
+      extract(inG('const y = f<Row>', '  [0];')),
+      extract(inG('const y = f<Row> // c', '  [0];')),
+      extract(inG('const y = f<Row> /*', '*/ [0];')),
+      extract(inG('f<Row>', '++c;')),
+      extract(inG('const y = f<Row>', '!c;')),
+    ]);
+    expect(files.map((f) => f.syntaxError)).toEqual([
+      '2:13 misread',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  // `+=` and `-=` are no refusal. The grammar has its own ERROR at them (an instantiation is no assignment
+  // target), 2:12; a rule refusing them would report the earlier `<`, 2:5.
+  it('M5: `+=` and `-=` are not refused (the tree damage is the first point)', async () => {
+    const files = await Promise.all([
+      extract(inG('h(f<Row> += c, a);')),
+      extract(inG('h(f<Row> -= c, a);')),
+    ]);
+    expect(files.map((f) => f.syntaxError)).toEqual(['2:12 error', '2:12 error']);
+  });
 
   it('clean: a class body whose fields compare (each field its own region)', async () => {
     const file = await extract('class K {\n  x = a < o.b;\n  y = c > (o.d);\n}\n');
@@ -201,6 +321,26 @@ describe('D2 family 2: the FILE is marked misread at the first misread point', (
   it('a damaged FILE keeps what the walker reads: a call beside the misreading is still a CALL', async () => {
     const file = await extract(inG('const y = f<Row>`t`;', 'h(a);'));
     expect([file.syntaxError, calls(file)]).toEqual(['2:13 misread', ['call h 3:2-3:6']]);
+  });
+
+  // M4: the grammar's CALL (one tsc does not have) is kept, as L5f keeps what the walker reads.
+  it('a damaged FILE keeps the grammar CALL an M4 misreading gives', async () => {
+    const file = await extract(inG('if (a < o.b && c > (o.d)) {}'));
+    expect([file.syntaxError, calls(file)]).toEqual(['2:8 misread', ['call a 2:6-2:26']]);
+  });
+
+  // Every region is searched: module level, a class body, a function nested in a METHOD.
+  it('a misreading is found at module level, in a class body and in a nested function', async () => {
+    const files = await Promise.all([
+      extract('const z = f<Row>`t`;\n'),
+      extract('class K {\n  x = f<Row>`t`;\n}\n'),
+      extract(inG('function n() { return f<Row>`t`; }')),
+    ]);
+    expect(files.map((f) => f.syntaxError)).toEqual([
+      '1:11 misread',
+      '2:7 misread',
+      '2:25 misread',
+    ]);
   });
 });
 
