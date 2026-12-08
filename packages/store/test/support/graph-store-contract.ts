@@ -820,6 +820,71 @@ function modelWrite(
   return { nodesDeleted: step.fileNodes + removed.length, removed };
 }
 
+// ── C-STORE INV-31 (BMO-203, controller decisions 353, 353a): no read loses rows to a reply cap ──
+// Every read below answers more rows than 50, the RESULTSET_SIZE of the FalkorDB this suite also
+// runs on (src/falkor/reply-cap.integration.test.ts), so a store that let FalkorDB cut a reply
+// fails here. Expected values come from the fixtures and the shapes above, never from a run.
+const MANY = 120;
+const SOME = 60;
+const pad = (i: number): string => String(i).padStart(3, '0');
+const indexes = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
+const BIG = 'big.py';
+const BIG_MOD = 'file:big.py:MODULE:$root';
+const bigCall = (i: number): string => `file:big.py:CALL:$root:${String(i)}`;
+const bigSym = (i: number): string => `\`big.py\`/s${pad(i)}.`;
+const BIG_FILE_ROW = codeHalf(BIG, { interface_hash: 'i9', loc: 999 });
+const BIG_CODE: readonly NodeRow[] = [
+  moduleRow(BIG_MOD, BIG, REV_A, 'big'),
+  ...indexes(MANY).map((i) => callRow(bigCall(i), BIG, REV_A, `c${pad(i)}`)),
+];
+const BIG_SYMBOLS: readonly NodeRow[] = indexes(SOME).map((i) => sym(bigSym(i), 'variable'));
+const BIG_EDGES: readonly EdgeRow[] = [
+  ...indexes(MANY).map((i) => e('IN_SCOPE', CALL(bigCall(i)), MOD(BIG_MOD))),
+  ...indexes(SOME).map((i) => e('DEFINES', MOD(BIG_MOD), SYM(bigSym(i)))),
+  e('SOURCE_FILE', MOD(BIG_MOD), FILE(BIG)),
+];
+/** '.' holding big.py, as the walker writes it. */
+const BIG_TREE = mergeFs({
+  directories: [dirRow('.')],
+  files: [fsFile(BIG, REV_A)],
+  links: [link('.', 'FILE', BIG)],
+});
+/** big.py's code: a MODULE, MANY CALLs in its scope, SOME SYMBOLs it DEFINES. */
+const writeBig = (seq: number): WriteOp =>
+  replace(BIG, seq, REV_A, [...BIG_CODE, ...BIG_SYMBOLS, BIG_FILE_ROW], BIG_EDGES);
+/** big.py's FILE once BIG_TREE and writeBig(1) wrote it. */
+const BIG_FILE_PROPERTIES: Properties = {
+  ...fsFile(BIG, REV_A).properties,
+  interface_hash: 'i9',
+  loc: 999,
+  status: 'ready',
+  version: 1,
+  extract_build: BUILD_1,
+};
+/** SOME files under '.', each with a MODULE once code-written. */
+const someFile = (i: number): string => `f${pad(i)}.py`;
+const someMod = (i: number): string => `file:${someFile(i)}:MODULE:$root`;
+const SOME_TREE = (rev: string): WriteOp =>
+  mergeFs({
+    directories: [dirRow('.')],
+    files: indexes(SOME).map((i) => fsFile(someFile(i), rev)),
+    links: indexes(SOME).map((i) => link('.', 'FILE', someFile(i))),
+  });
+const writeSome = (i: number, seq: number): WriteOp =>
+  replace(
+    someFile(i),
+    seq,
+    REV_B,
+    [
+      moduleRow(someMod(i), someFile(i), REV_B, 'm'),
+      codeHalf(someFile(i), { interface_hash: 'h', loc: 1 }),
+    ],
+    [e('SOURCE_FILE', MOD(someMod(i)), FILE(someFile(i)))],
+  );
+
+/** The INV-31 fixtures, for the small-cap suite's own cases (src/falkor/reply-cap.integration.test.ts). */
+export const replyCapFixtures = { MANY, SOME, BIG, BIG_TREE, writeBig } as const;
+
 /**
  * Registers the C-STORE GraphStore suite under `describe(name)`. `makeHarness` makes a fresh empty
  * store for each test.
@@ -2923,6 +2988,94 @@ export function verifyGraphStoreContract(
       // With no revision held after the delete-file, the same op is written again.
       expect((await store.write(writeA(4))).applied).toBe(true);
       expect(await buildOf('a.py')).toBe(BUILD_1);
+    });
+
+    // ── INV-31 (BMO-203): every read is whole, however many rows it answers ──
+
+    it('readFile gives every node and edge of a file of more than 50 of each (INV-31)', async () => {
+      await store.write(BIG_TREE);
+      expect((await store.write(writeBig(1))).applied).toBe(true);
+      const { nodes, edges } = await store.readFile(wp(BIG));
+      expect(byKey(nodes)).toEqual(
+        byKey([{ label: 'FILE', key: BIG, properties: BIG_FILE_PROPERTIES }, ...BIG_CODE]),
+      );
+      expect(edgeLines(edges)).toEqual(edgeLines(BIG_EDGES));
+    });
+
+    it('nodeKeys lists every key of a label held more than 50 times (INV-31)', async () => {
+      await store.write(BIG_TREE);
+      await store.write(writeBig(1));
+      expect(sorted(await store.nodeKeys('CALL'))).toEqual(sorted(indexes(MANY).map(bigCall)));
+      expect(sorted(await store.nodeKeys('SYMBOL'))).toEqual(sorted(indexes(SOME).map(bigSym)));
+    });
+
+    it('readAll gives every node and edge of a graph whose replies pass 50 rows (INV-31, decision 198a)', async () => {
+      await store.write(BIG_TREE);
+      await store.write(writeBig(1));
+      expect(ordered(await h.readAll())).toStrictEqual(
+        ordered({
+          seq: -1,
+          nodes: [
+            gnode(dirId('.'), 'DIRECTORY', dirRow('.').properties),
+            gnode(fileId(BIG), 'FILE', BIG_FILE_PROPERTIES),
+            ...BIG_CODE.map(rowNode),
+            ...BIG_SYMBOLS.map(rowNode),
+          ],
+          edges: [
+            gedge('HAS_ENTRY', dirId('.'), fileId(BIG)),
+            // MODULE, CALL and SYMBOL ids are their keys; a FILE's is makeNodeId's.
+            ...BIG_EDGES.map((x) =>
+              gedge(x.type, x.fromKey, x.toLabel === 'FILE' ? fileId(x.toKey) : x.toKey),
+            ),
+          ],
+        }),
+      );
+    });
+
+    it('fileStates, staleNodes and the removal audit each list more than 50 files (INV-31, INV-8, decision 291)', async () => {
+      await store.write(SOME_TREE(REV_B));
+      expect(await store.fileStates()).toEqual(
+        indexes(SOME).map((i) => ({
+          file: someFile(i),
+          seq: -1,
+          revision_id: REV_B,
+          nodeCount: 0,
+        })),
+      );
+      for (const i of indexes(SOME)) {
+        // Sequential: each write is checked before the next.
+        // oxlint-disable-next-line no-await-in-loop
+        expect((await store.write(writeSome(i, 1))).applied).toBe(true);
+      }
+      expect(sorted(await store.nodeKeys('MODULE'))).toEqual(sorted(indexes(SOME).map(someMod)));
+      // The disk moves on before the code tier does: every MODULE is stale.
+      await store.write(SOME_TREE(REV_B2));
+      expect((await store.staleNodes()).toSorted((x, y) => order(x.id, y.id))).toEqual(
+        indexes(SOME)
+          .map((i) => ({
+            id: someMod(i),
+            file: someFile(i),
+            node_revision: REV_B,
+            file_revision: REV_B2,
+          }))
+          .toSorted((x, y) => order(x.id, y.id)),
+      );
+      // Each removal takes a FILE alone (decision 291): one audit entry per path, in order.
+      const audited = store.auditLog().length;
+      const receipt = await store.write(
+        mergeFs({ removals: indexes(SOME).map((i) => wp(someFile(i))) }),
+      );
+      expect(receipt).toMatchObject({ applied: true, nodesDeleted: SOME });
+      expect(
+        store
+          .auditLog()
+          .slice(audited)
+          .map((a) => [a.scope, a.nodesDeleted, a.calledBy]),
+      ).toEqual(indexes(SOME).map((i) => fileAudit(someFile(i), 1)));
+      // Their code stays with no FILE: fileStates lists each path seq -1, revision '' (decision 291).
+      expect(await store.fileStates()).toEqual(
+        indexes(SOME).map((i) => ({ file: someFile(i), seq: -1, revision_id: '', nodeCount: 1 })),
+      );
     });
   });
 }

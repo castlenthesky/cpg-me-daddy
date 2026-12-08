@@ -21,8 +21,15 @@ import { storeErrorCode } from '../error';
 import { readSchemaVersion } from './bootstrap';
 import { createCypherPlanner, planFileOutcome } from './cypher';
 import { createFalkorStore } from './falkor-store';
+import { META_STATS } from './reply-cap';
 import { toStoreError } from './timeout';
-import type { FalkorGraphClient, FalkorStoreOptions, QueryOptions, Timed } from './types';
+import type {
+  FalkorGraphClient,
+  FalkorStore,
+  FalkorStoreOptions,
+  QueryOptions,
+  Timed,
+} from './types';
 
 vi.mock('./timeout', () => ({
   toStoreError: vi.fn<(error: unknown, context: string) => Error>((error, context) =>
@@ -48,6 +55,8 @@ vi.mock('./cypher', () => ({
   })),
   // The real constants (the planner's names for the code tier's record on FILE). Round two (L2d): 40,000.
   DEFAULT_MAX_ROWS_PER_STATEMENT: 40_000,
+  // BMO-203 (INV-31): the planner's default chunk of merge-filesystem rows.
+  DEFAULT_FILESYSTEM_CHUNK_ROWS: 5000,
   FILE_CODE_SEQ: 'code_seq',
   FILE_CODE_REVISION: 'code_revision_id',
   WHOLE_GRAPH_CONFIRM: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',
@@ -94,14 +103,32 @@ const notWritten = (outcome: string, storedSeq: unknown): Record<string, unknown
   written: 0,
 });
 
-function fakeClient(responder: Responder = () => ({})) {
+/** GRAPH.CONFIG GET RESULTSET_SIZE's reply (v4.20.4's shape) for a cap of `n`; -1 is none. */
+const capReply = (n: number): unknown => ['RESULTSET_SIZE', n];
+const NO_CAP = capReply(-1);
+/** A whole-set read's reply (INV-31): one row per UNION ALL branch, its rows as one list. */
+const collected = (...branches: readonly (readonly unknown[])[]): Reply => ({
+  data: branches.map((rows) => ({ rows: [...rows] })),
+});
+const isEdgeRead = (call: Call): boolean => call.cypher.includes('->');
+
+/**
+ * A client that answers queries with `responder` and GRAPH.CONFIG GET with `cap` (an Error: the
+ * command fails with it). `calls` holds the queries; `rawCalls` the raw commands; `order` every call
+ * in order ('raw', or the method and the Cypher). `answerCap` changes the cap's reply from then on.
+ */
+function fakeClient(responder: Responder = () => ({}), cap: unknown = NO_CAP) {
   const calls: Call[] = [];
   const events: string[] = [];
+  const rawCalls: (readonly string[])[] = [];
+  const order: string[] = [];
+  let capAnswer = cap;
   const client: FalkorGraphClient = {
     graphName: 'cpg',
     async query(cypher, params, opts) {
       const call: Call = { method: 'query', cypher, params, opts };
       calls.push(call);
+      order.push(`query ${cypher}`);
       const reply = responder(call);
       // A write the test leaves unanswered applied: its one row says so (decision 200).
       return timed(reply.data === undefined ? { ...reply, data: [APPLIED] } : reply);
@@ -109,10 +136,15 @@ function fakeClient(responder: Responder = () => ({})) {
     async roQuery(cypher, params, opts) {
       const call: Call = { method: 'roQuery', cypher, params, opts };
       calls.push(call);
+      order.push(`roQuery ${cypher}`);
       return timed(responder(call));
     },
-    raw: async () => {
-      throw new Error('raw not expected');
+    async raw<T>(args: readonly string[]): Promise<T> {
+      rawCalls.push([...args]);
+      order.push('raw');
+      if (capAnswer instanceof Error) throw capAnswer;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a fake reply: whatever the test says
+      return capAnswer as T;
     },
     listGraphs: async () => [],
     dropGraph: async () => {},
@@ -120,7 +152,10 @@ function fakeClient(responder: Responder = () => ({})) {
       events.push('client.close');
     },
   };
-  return { client, calls, events };
+  const answerCap = (next: unknown): void => {
+    capAnswer = next;
+  };
+  return { client, calls, events, rawCalls, order, answerCap };
 }
 
 function statement(cypher: string, readOnly = false): CypherStatement {
@@ -174,8 +209,9 @@ async function openStore(
   responder: Responder,
   planFor: (op: WriteOp) => WritePlan = () => plan([statement('WRITE')]),
   extra: Partial<FalkorStoreOptions> = {},
+  cap: unknown = NO_CAP,
 ) {
-  const fake = fakeClient(responder);
+  const fake = fakeClient(responder, cap);
   const planner = fakePlanner(planFor);
   let clock = 100;
   const store = createFalkorStore({
@@ -190,6 +226,43 @@ async function openStore(
   await store.open();
   return { store, planner, ...fake };
 }
+
+/** What `p` rejected with, as [StoreError code, message]; fails the test when it resolves. */
+async function rejectionOf(p: Promise<unknown>): Promise<[string | undefined, string]> {
+  const error = await p.then(
+    () => {
+      throw new Error('expected a rejection');
+    },
+    (e: unknown) => e,
+  );
+  return [storeErrorCode(error), error instanceof Error ? error.message : String(error)];
+}
+
+const pad5 = (i: number): string => String(i).padStart(5, '0');
+
+/** `n` rows `{ i }`. */
+const numbered = (n: number): Record<string, unknown>[] =>
+  Array.from({ length: n }, (_, i) => ({ i }));
+/** `n` rows made by `row`. */
+const manyRows = (
+  n: number,
+  row: (i: number) => Record<string, unknown>,
+): Record<string, unknown>[] => Array.from({ length: n }, (_, i) => row(i));
+/** A store opened on `responder` under a reply cap of 50. */
+const at50 = (responder: Responder): ReturnType<typeof openStore> =>
+  openStore(responder, undefined, {}, capReply(50));
+/** A removal statement binding `paths`, as the planner's entries scope does. */
+const removal = (cypher: string, paths: readonly string[]): CypherStatement => ({
+  cypher,
+  params: { paths: [...paths] },
+  timeoutMs: 777,
+  readOnly: false,
+});
+/** A row filter keeping rows whose labels do not include `label`. */
+const labelled =
+  (label: string) =>
+  (row: Record<string, unknown>): boolean =>
+    !(Array.isArray(row['labels']) && row['labels'].includes(label));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -224,17 +297,49 @@ describe('createFalkorStore: capabilities and lifecycle', () => {
     expect(store.capabilities.maxRowsPerStatement).toBe(40);
   });
 
-  it('defaults the planner to createCypherPlanner({ timeoutMs: queryTimeoutMs, maxRowsPerStatement })', () => {
-    createFalkorStore({ client: fakeClient().client, queryTimeoutMs: 1234 });
+  // BMO-203 (INV-31): the default planner is built at open(), from the cap read there, so a
+  // merge-filesystem removal statement (one row per removal path) never answers past the cap.
+  it.each([
+    ['no cap', -1, 5000],
+    ['a cap above the default chunk', 10_000, 5000],
+    ['a cap of the default chunk', 5000, 5000],
+    ['a cap below it', 4999, 4999],
+    ['a cap of 50', 50, 50],
+    ['a cap of 1', 1, 1],
+  ])(
+    'defaults the planner at open() to createCypherPlanner({ timeoutMs, maxRowsPerStatement, filesystemChunkRows: min(5000, cap) }): %s',
+    async (_what, cap, chunk) => {
+      const store = createFalkorStore({
+        client: fakeClient(() => ({}), capReply(cap)).client,
+        queryTimeoutMs: 1234,
+        maxRowsPerStatement: 40,
+      });
+      expect(vi.mocked(createCypherPlanner)).not.toHaveBeenCalled();
+      await store.open();
+      expect(vi.mocked(createCypherPlanner)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(createCypherPlanner)).toHaveBeenCalledWith({
+        timeoutMs: 1234,
+        maxRowsPerStatement: 40,
+        filesystemChunkRows: chunk,
+      });
+    },
+  );
+
+  it('the default planner takes queryTimeoutMs 30000 and maxRowsPerStatement 40000 by default', async () => {
+    await createFalkorStore({ client: fakeClient().client }).open();
     expect(vi.mocked(createCypherPlanner)).toHaveBeenCalledWith({
-      timeoutMs: 1234,
-      maxRowsPerStatement: 40_000,
-    });
-    createFalkorStore({ client: fakeClient().client, maxRowsPerStatement: 40 });
-    expect(vi.mocked(createCypherPlanner)).toHaveBeenLastCalledWith({
       timeoutMs: 30_000,
-      maxRowsPerStatement: 40,
+      maxRowsPerStatement: 40_000,
+      filesystemChunkRows: 5000,
     });
+  });
+
+  it('an injected planner is used as given: no default planner is built', async () => {
+    await createFalkorStore({
+      client: fakeClient(() => ({}), capReply(50)).client,
+      planner: fakePlanner(() => plan([])),
+    }).open();
+    expect(vi.mocked(createCypherPlanner)).not.toHaveBeenCalled();
   });
 
   it('refuses every write and read before open() with STORE_NOT_OPEN, sending nothing', async () => {
@@ -935,15 +1040,19 @@ describe('write: merge-filesystem, merge-singleton, whole-graph', () => {
 });
 
 describe('reads (every one through roQuery, values only as parameters)', () => {
-  it('fileStates: sorted by file in code-unit order; seq -1 and revision "" when never written', async () => {
-    const { store, calls } = await openStore(() => ({
-      data: [
-        { file: 'src/b.py', seq: 4, revision_id: 'rb', nodeCount: 6 },
-        { file: 'Z.py', seq: null, revision_id: null, nodeCount: 0 },
-        { file: 'src/a.py', seq: 2, revision_id: 'ra', nodeCount: 3 },
-        { file: '/not/workspace', seq: 1, revision_id: 'x', nodeCount: 1 },
-      ],
-    }));
+  it('fileStates: both branches, sorted by file in code-unit order; seq -1 and revision "" when never written', async () => {
+    const { store, calls } = await openStore(() =>
+      collected(
+        [
+          { file: 'src/b.py', seq: 4, revision_id: 'rb', nodeCount: 6 },
+          { file: 'Z.py', seq: null, revision_id: null, nodeCount: 0 },
+        ],
+        [
+          { file: 'src/a.py', seq: 2, revision_id: 'ra', nodeCount: 3 },
+          { file: '/not/workspace', seq: 1, revision_id: 'x', nodeCount: 1 },
+        ],
+      ),
+    );
     expect(await store.fileStates()).toEqual([
       { file: 'Z.py', seq: -1, revision_id: '', nodeCount: 0 },
       { file: 'src/a.py', seq: 2, revision_id: 'ra', nodeCount: 3 },
@@ -952,15 +1061,13 @@ describe('reads (every one through roQuery, values only as parameters)', () => {
     expect(calls.map((call) => call.method)).toEqual(['roQuery']);
   });
 
-  it('nodeKeys: the label and its declared key property, duplicates kept', async () => {
-    const { store, calls } = await openStore(() => ({
-      data: [{ key: 'a.b' }, { key: 'a.b' }, { key: null }],
-    }));
+  it('nodeKeys: the label and its declared key property, collected; duplicates kept, non-strings dropped', async () => {
+    const { store, calls } = await openStore(() => collected(['a.b', 'a.b', null, 7]));
     expect(await store.nodeKeys('SYMBOL')).toEqual(['a.b', 'a.b']);
     expect(await store.nodeKeys('FILE')).toEqual(['a.b', 'a.b']);
     expect(calls.map((call) => [call.method, call.cypher])).toEqual([
-      ['roQuery', 'MATCH (n:SYMBOL) RETURN n.fqn AS key'],
-      ['roQuery', 'MATCH (n:FILE) RETURN n.path AS key'],
+      ['roQuery', 'MATCH (n:SYMBOL) RETURN collect(n.fqn) AS rows'],
+      ['roQuery', 'MATCH (n:FILE) RETURN collect(n.path) AS rows'],
     ]);
   });
 
@@ -993,28 +1100,47 @@ describe('reads (every one through roQuery, values only as parameters)', () => {
     expect(await store.stats()).toEqual({ nodeCount, edgeCount: 12, beyondMeasuredScale: beyond });
   });
 
-  it('stats: an empty reply is an empty graph', async () => {
-    const { store } = await openStore(() => ({}));
+  // BMO-203 (INV-31): the count is one row by construction; no row means a cap of 0 answered it.
+  it('stats: a reply of other than one row is BACKEND naming stats, never an empty graph', async () => {
+    for (const data of [
+      [],
+      [
+        { nodeCount: 1, edgeCount: 0 },
+        { nodeCount: 1, edgeCount: 0 },
+      ],
+    ]) {
+      const { store } = await openStore(() => ({ data }));
+      const error = await store.stats().catch((e: unknown) => e);
+      expect(storeErrorCode(error)).toBe('BACKEND');
+      expect(String(error)).toContain('stats');
+    }
+  });
+
+  it('stats: the zero counts of an empty graph', async () => {
+    const { store } = await openStore(() => ({ data: [{ nodeCount: 0, edgeCount: 0 }] }));
     expect(await store.stats()).toEqual({ nodeCount: 0, edgeCount: 0, beyondMeasuredScale: false });
   });
 
   it('readFile: the FILE row and owned nodes keyed by their label, and the edges leaving them', async () => {
     const { store, calls } = await openStore((call) => {
-      if (call.cypher.includes('labels(n) AS labels')) {
-        return {
-          data: [
+      if (!isEdgeRead(call)) {
+        return collected(
+          [
             {
               labels: ['FILE'],
               props: { path: 'src/a.py', revision_id: 'r1', code_seq: 4, code_revision_id: 'r1' },
             },
+          ],
+          [
             { labels: ['CPG', 'METHOD'], props: { id: 'file:src/a.py:m', file: 'src/a.py' } },
             { labels: ['CPG', 'CALL'], props: { id: 'file:src/a.py:c', file: 'src/a.py' } },
             { labels: ['CPG'], props: { id: 'unlabelled' } },
           ],
-        };
+        );
       }
-      return {
-        data: [
+      return collected(
+        [],
+        [
           {
             fromLabels: ['CPG', 'METHOD'],
             fromId: 'file:src/a.py:m',
@@ -1040,7 +1166,7 @@ describe('reads (every one through roQuery, values only as parameters)', () => {
             toName: null,
           },
         ],
-      };
+      );
     });
     const result = await store.readFile(FILE);
     expect(result.nodes).toEqual([
@@ -1079,14 +1205,14 @@ describe('reads (every one through roQuery, values only as parameters)', () => {
     expect(calls.some((call) => call.cypher.includes('src/a.py'))).toBe(false);
   });
 
-  it('staleNodes: ONE roQuery, sorted by id (P-B)', async () => {
-    const { store, calls } = await openStore(() => ({
-      data: [
+  it('staleNodes: ONE roQuery, collected, sorted by id (P-B)', async () => {
+    const { store, calls } = await openStore(() =>
+      collected([
         { id: 'z', file: 'src/a.py', node_revision: 'r0', file_revision: 'r1' },
         { id: 'a', file: 'src/b.py', node_revision: 'q0', file_revision: 'q1' },
         { id: 'bad', file: null, node_revision: 'x', file_revision: 'y' },
-      ],
-    }));
+      ]),
+    );
     expect(await store.staleNodes()).toEqual([
       { id: 'a', file: 'src/b.py', node_revision: 'q0', file_revision: 'q1' },
       { id: 'z', file: 'src/a.py', node_revision: 'r0', file_revision: 'r1' },
@@ -1144,14 +1270,14 @@ describe('reads (every one through roQuery, values only as parameters)', () => {
 describe('readFile: rows it cannot place are skipped', () => {
   it('drops nodes without a schema label, key or property map, and edges of unknown type or endpoint', async () => {
     const { store } = await openStore((call) => {
-      if (call.cypher.includes('labels(n) AS labels')) {
-        return {
-          data: [
-            { labels: ['FILE'], props: { path: 'src/a.py' } },
+      if (!isEdgeRead(call)) {
+        return collected(
+          [{ labels: ['FILE'], props: { path: 'src/a.py' } }],
+          [
             { labels: ['METHOD'], props: null },
             { labels: ['METHOD', 'CPG'], props: { file: 'src/a.py' } },
           ],
-        };
+        );
       }
       const base = {
         fromLabels: ['FILE'],
@@ -1161,16 +1287,18 @@ describe('readFile: rows it cannot place are skipped', () => {
         toLabels: ['SYMBOL'],
         toFqn: 'pkg.f',
       };
-      return {
-        data: [
+      return collected(
+        [
           { ...base, type: 'BOGUS' },
           { ...base, type: 'SOURCE_FILE', toFqn: null },
+        ],
+        [
           { ...base, type: 'SOURCE_FILE', fromPath: null },
           { ...base, type: 'SOURCE_FILE', toLabels: ['CPG'] },
           { ...base, type: 7 },
           { ...base, type: 'DEFINES' },
         ],
-      };
+      );
     });
     expect(await store.readFile(FILE)).toEqual({
       nodes: [{ label: 'FILE', key: 'src/a.py', properties: { path: 'src/a.py' } }],
@@ -1189,25 +1317,29 @@ describe('readFile: rows it cannot place are skipped', () => {
 
   it('nodes sort by label, then key', async () => {
     const { store } = await openStore((call) =>
-      call.cypher.includes('labels(n) AS labels')
-        ? {
-            data: [
+      isEdgeRead(call)
+        ? collected([], [])
+        : collected(
+            [],
+            [
               { labels: ['CPG', 'METHOD'], props: { id: 'b' } },
               { labels: ['CPG', 'METHOD'], props: { id: 'a' } },
             ],
-          }
-        : {},
+          ),
     );
     expect((await store.readFile(FILE)).nodes.map((node) => node.key)).toEqual(['a', 'b']);
   });
 });
 
 // ── readAll (controller decision 198a; FalkorStore.readAll in types.ts) ──
-// A fake graph answers by the reads' parameters: the read without `from`/`to` is the ceiling (one
-// row, `top`: the highest internal id, null when empty); a window read has `from` (inclusive) and
-// `to` (exclusive) and is the edge read when its Cypher contains `->` (rows: type, props and the
-// endpoints' labels, id, path, fqn and name, as readFile's), else the node read (rows: labels,
-// props). Expected payloads come from the types.ts text and MemoryStore's shape, never from a run.
+// A fake graph answers by the reads' parameters: META_STATS is FalkorDB's own counts (one row:
+// `labels` per label, the CPG co-label included, `relTypes` per type, nodeCount, relCount); the
+// other read without `from`/`to` is the ceiling (one row, `top`: the highest internal id, null when
+// empty); a window read has `from` (inclusive) and `to` (exclusive) and is the edge read when its
+// Cypher contains `->` (rows: type, props and the endpoints' labels, id, path, fqn and name, as
+// readFile's), else the node read (rows: labels, props). A window answers ONE row holding its rows
+// as the list `rows` (INV-31, BMO-203). Expected payloads come from the types.ts text and
+// MemoryStore's shape, never from a run.
 interface FakeNode {
   readonly nid: number;
   readonly labels: readonly string[];
@@ -1251,18 +1383,38 @@ const windowOf = (call: Call): readonly [number, number] | undefined => {
   const to = call.params?.['to'];
   return typeof from === 'number' && typeof to === 'number' ? [from, to] : undefined;
 };
+const isStats = (call: Call): boolean => call.cypher === META_STATS;
+const isCeiling = (call: Call): boolean => windowOf(call) === undefined && !isStats(call);
+/** db.meta.stats()'s one row (v4.20.4's shape) for these nodes and edges. */
+function statsRow(nodes: readonly FakeNode[], edges: readonly FakeEdge[]): Record<string, unknown> {
+  const labels: Record<string, number> = {};
+  for (const node of nodes)
+    for (const label of node.labels) labels[label] = (labels[label] ?? 0) + 1;
+  const relTypes: Record<string, number> = {};
+  for (const edge of edges) relTypes[edge.type] = (relTypes[edge.type] ?? 0) + 1;
+  return {
+    labels,
+    relTypes,
+    relCount: edges.length,
+    nodeCount: nodes.length,
+    labelCount: Object.keys(labels).length,
+    relTypeCount: Object.keys(relTypes).length,
+    propertyKeyCount: 0,
+  };
+}
 function fakeGraph(nodes: readonly FakeNode[], edges: readonly FakeEdge[] = []): Responder {
   const byNid = new Map(nodes.map((node): [number, FakeNode] => [node.nid, node]));
   return (call) => {
+    if (isStats(call)) return { data: [statsRow(nodes, edges)] };
     const window = windowOf(call);
     if (window === undefined) {
       return { data: [{ top: nodes.length > 0 ? Math.max(...nodes.map((n) => n.nid)) : null }] };
     }
     const [from, to] = window;
     const inside = (nid: number): boolean => nid >= from && nid < to;
-    if (call.cypher.includes('->')) {
-      return {
-        data: edges
+    if (isEdgeRead(call)) {
+      return collected(
+        edges
           .filter((x) => inside(x.from))
           .map((x) => ({
             ...endpoint('from', byNid.get(x.from)),
@@ -1270,19 +1422,26 @@ function fakeGraph(nodes: readonly FakeNode[], edges: readonly FakeEdge[] = []):
             props: { ...x.props },
             ...endpoint('to', byNid.get(x.to)),
           })),
-      };
+      );
     }
-    return {
-      data: nodes
+    return collected(
+      nodes
         .filter((n) => inside(n.nid))
         .map((n) => ({ labels: [...n.labels], props: { ...n.props } })),
-    };
+    );
   };
 }
 const windows = (calls: readonly Call[], edgesToo: boolean): string[] =>
   calls
-    .filter((call) => windowOf(call) !== undefined && call.cypher.includes('->') === edgesToo)
+    .filter((call) => windowOf(call) !== undefined && isEdgeRead(call) === edgesToo)
     .map((call) => (windowOf(call) ?? []).join('-'));
+/** Each call as 'stats', 'ceiling', or 'nodes <from>-<to>' / 'edges <from>-<to>'. */
+const readKinds = (calls: readonly Call[]): string[] =>
+  calls.map((call) => {
+    if (isStats(call)) return 'stats';
+    if (isCeiling(call)) return 'ceiling';
+    return `${isEdgeRead(call) ? 'edges' : 'nodes'} ${(windowOf(call) ?? []).join('-')}`;
+  });
 
 describe('readAll: the whole graph, paged by internal id windows (decision 198a)', () => {
   const DIR = fnode(0, ['DIRECTORY'], { path: '.', name: '.', status: 'ready' });
@@ -1310,17 +1469,16 @@ describe('readAll: the whole graph, paged by internal id windows (decision 198a)
     callee_name: 'f',
     name: 7,
   });
-  const GRAPH = fakeGraph(
-    [DIR, FILE_A, METHOD_F, SYM_F, TAG_SOURCE, META, CALL_F],
-    [
-      fedge(0, 'HAS_ENTRY', 1),
-      fedge(2, 'DEFINES', 3),
-      fedge(6, 'CALLS', 3, { status: 'resolved' }),
-      fedge(2, 'SOURCE_FILE', 1),
-      fedge(3, 'TAGGED_BY', 4),
-      fedge(2, 'DECLARES', 6),
-    ],
-  );
+  const GRAPH_NODES = [DIR, FILE_A, METHOD_F, SYM_F, TAG_SOURCE, META, CALL_F];
+  const GRAPH_EDGES = [
+    fedge(0, 'HAS_ENTRY', 1),
+    fedge(2, 'DEFINES', 3),
+    fedge(6, 'CALLS', 3, { status: 'resolved' }),
+    fedge(2, 'SOURCE_FILE', 1),
+    fedge(3, 'TAGGED_BY', 4),
+    fedge(2, 'DECLARES', 6),
+  ];
+  const GRAPH = fakeGraph(GRAPH_NODES, GRAPH_EDGES);
   const DIR_ID = 'dir:.';
   const FILE_ID = 'file:src/a.py';
 
@@ -1376,7 +1534,7 @@ describe('readAll: the whole graph, paged by internal id windows (decision 198a)
     });
   });
 
-  it('reads the ceiling, then each window [from, to) from 0 through it, nodes and edges, every read RO with queryTimeoutMs', async () => {
+  it('reads db.meta.stats(), the ceiling, each window [from, to) from 0 through it, nodes and edges, then db.meta.stats(); every read RO with queryTimeoutMs', async () => {
     const { store, calls } = await openStore(GRAPH, undefined, {
       readPageSize: 2,
       queryTimeoutMs: 4321,
@@ -1384,10 +1542,12 @@ describe('readAll: the whole graph, paged by internal id windows (decision 198a)
     await store.readAll();
     expect(windows(calls, false)).toEqual(['0-2', '2-4', '4-6', '6-8']);
     expect(windows(calls, true)).toEqual(['0-2', '2-4', '4-6', '6-8']);
-    expect(calls).toHaveLength(9);
-    // The ceiling is read once, first.
-    expect(calls.map((call) => windowOf(call) === undefined).indexOf(true)).toBe(0);
-    expect(calls.filter((call) => windowOf(call) === undefined)).toHaveLength(1);
+    expect(calls).toHaveLength(11);
+    // FalkorDB's counts first and last (INV-31); the ceiling once, before any window.
+    const kinds = readKinds(calls);
+    expect(kinds.slice(0, 2)).toEqual(['stats', 'ceiling']);
+    expect(kinds.at(-1)).toBe('stats');
+    expect(kinds.filter((kind) => kind === 'stats' || kind === 'ceiling')).toHaveLength(3);
     for (const call of calls) {
       expect(call.method).toBe('roQuery');
       expect(call.opts?.timeoutMs).toBe(4321);
@@ -1419,10 +1579,10 @@ describe('readAll: the whole graph, paged by internal id windows (decision 198a)
     expect(windows(calls, false)).toEqual(['0-5000', '5000-10000', '10000-15000']);
   });
 
-  it('an empty graph is the ceiling read alone', async () => {
+  it('an empty graph: db.meta.stats(), the ceiling, db.meta.stats(); no window', async () => {
     const { store, calls } = await openStore(fakeGraph([]));
     expect(await store.readAll()).toStrictEqual({ seq: -1, nodes: [], edges: [] });
-    expect(calls).toHaveLength(1);
+    expect(readKinds(calls)).toEqual(['stats', 'ceiling', 'stats']);
   });
 
   it('a graph of one node at id 0 reads one window', async () => {
@@ -1544,9 +1704,10 @@ describe('readAll: the whole graph, paged by internal id windows (decision 198a)
 
   // Round two (review 8): the ceiling and the node read too, not only the edge read.
   it.each([
-    ['the ceiling', (call: Call) => windowOf(call) === undefined],
-    ['a node window', (call: Call) => windowOf(call) !== undefined && !call.cypher.includes('->')],
-    ['an edge window', (call: Call) => windowOf(call) !== undefined && call.cypher.includes('->')],
+    ['db.meta.stats()', isStats],
+    ['the ceiling', isCeiling],
+    ['a node window', (call: Call) => windowOf(call) !== undefined && !isEdgeRead(call)],
+    ['an edge window', (call: Call) => windowOf(call) !== undefined && isEdgeRead(call)],
   ])('a failed read of %s is mapped with toStoreError, context readAll', async (_which, fails) => {
     const failure = new Error('Query timed out');
     const { store } = await openStore((call) => {
@@ -1634,4 +1795,333 @@ describe('readAll: the whole graph, paged by internal id windows (decision 198a)
     const second = await store.readAll();
     expect(second.nodes.find((n) => n.type === 'TAG')?.data).toStrictEqual({ name: 'source' });
   });
+
+  // ── BMO-203 (C-STORE INV-31; controller decision 353a Q1, the E1 finding behind C1): what the
+  // windows gave is checked against FalkorDB's own counts, read before and after them. GRAPH holds
+  // 7 nodes (META_DATA's included, two with the CPG co-label) and 6 edges. ──
+
+  /** GRAPH with the rows `keep` refuses left out of the edge (or node) windows, as a cut reply. */
+  const losing =
+    (keep: (row: Record<string, unknown>) => boolean, edgesToo: boolean): Responder =>
+    (call) => {
+      const reply = GRAPH(call);
+      if (windowOf(call) === undefined || isEdgeRead(call) !== edgesToo) return reply;
+      const rows: unknown = reply.data?.[0]?.['rows'];
+      return collected(
+        (Array.isArray(rows) ? rows : []).filter(
+          (row: unknown) => typeof row === 'object' && row !== null && keep({ ...row }),
+        ),
+      );
+    };
+
+  it('an edge the windows did not give: BACKEND naming FalkorStore.readAll and the type, read and held; never a short graph', async () => {
+    const { store } = await openStore(losing((row) => row['type'] !== 'CALLS', true));
+    expect(await rejectionOf(store.readAll())).toEqual([
+      'BACKEND',
+      "FalkorStore.readAll read 7 of FalkorDB's 7 nodes and 5 of its 6 edges " +
+        '(db.meta.stats(), unchanged during the read): CALLS 0 of 1',
+    ]);
+  });
+
+  it('a node the windows did not give: named by its label', async () => {
+    const { store } = await openStore(losing(labelled('SYMBOL'), false));
+    expect(await rejectionOf(store.readAll())).toEqual([
+      'BACKEND',
+      "FalkorStore.readAll read 6 of FalkorDB's 7 nodes and 6 of its 6 edges " +
+        '(db.meta.stats(), unchanged during the read): SYMBOL 0 of 1',
+    ]);
+  });
+
+  it('META_DATA is counted though the payload leaves it out', async () => {
+    const { store } = await openStore(losing(labelled('META_DATA'), false));
+    expect(await rejectionOf(store.readAll())).toEqual([
+      'BACKEND',
+      "FalkorStore.readAll read 6 of FalkorDB's 7 nodes and 6 of its 6 edges " +
+        '(db.meta.stats(), unchanged during the read): META_DATA 0 of 1',
+    ]);
+  });
+
+  it("FalkorDB's counts moved during the read: BACKEND saying so; db.meta.stats() read twice, no retry (decision 353a Q4)", async () => {
+    let seen = 0;
+    const { store, calls } = await openStore((call) => {
+      const reply = GRAPH(call);
+      if (!isStats(call)) return reply;
+      seen += 1;
+      // A TAG written between the two reads.
+      return seen === 1
+        ? reply
+        : { data: [statsRow([...GRAPH_NODES, fnode(7, ['TAG'], { name: 'late' })], GRAPH_EDGES)] };
+    });
+    expect(await rejectionOf(store.readAll())).toEqual([
+      'BACKEND',
+      "FalkorStore.readAll: FalkorDB's counts moved during the read (db.meta.stats() before and " +
+        'after: 7 -> 8 nodes, 6 -> 6 edges), so a write ran while it read; nothing is returned (read again)',
+    ]);
+    expect(calls.filter(isStats)).toHaveLength(2);
+    expect(calls.filter(isCeiling)).toHaveLength(1);
+  });
+
+  it.each([
+    ['before the windows', 1],
+    ['after them', 2],
+  ])(
+    'a db.meta.stats() reply that is no row of counts, %s: BACKEND, nothing returned',
+    async (_when, bad) => {
+      let seen = 0;
+      const { store } = await openStore((call) => {
+        if (!isStats(call)) return GRAPH(call);
+        seen += 1;
+        return seen === bad ? { data: [] } : GRAPH(call);
+      });
+      expect(await rejectionOf(store.readAll())).toEqual([
+        'BACKEND',
+        'readAll: db.meta.stats() gave no counts to check the read against ([])',
+      ]);
+    },
+  );
+
+  it.each([
+    ['the ceiling', isCeiling],
+    ['a node window', (call: Call) => windowOf(call) !== undefined && !isEdgeRead(call)],
+    ['an edge window', (call: Call) => windowOf(call) !== undefined && isEdgeRead(call)],
+  ])(
+    '%s answering no row (a cap of 0 set since open): BACKEND naming readAll, never an empty or short graph',
+    async (_which, empty) => {
+      const { store } = await openStore((call) => (empty(call) ? { data: [] } : GRAPH(call)));
+      const [code, message] = await rejectionOf(store.readAll());
+      expect(code).toBe('BACKEND');
+      expect(message).toContain('readAll');
+    },
+  );
+
+  it("a window of more rows than the server's cap comes back whole: the cap binds read() alone", async () => {
+    const tags = Array.from({ length: 10_001 }, (_, i) =>
+      fnode(i, ['TAG'], { name: `t${pad5(i)}` }),
+    );
+    const { store } = await openStore(
+      fakeGraph(tags),
+      undefined,
+      { readPageSize: 20_000 },
+      capReply(50),
+    );
+    expect((await store.readAll()).nodes).toHaveLength(10_001);
+  });
+});
+
+// ── BMO-203 (C-STORE INV-31; controller decisions 353, 353a): FalkorDB's reply cap ──
+// Expected values from reply-cap.ts's spec and the C2 answers (Q2: CAPACITY naming the cap, the
+// row count and how to page; Q4: no retry; Q5: refuse to open, naming GRAPH.CONFIG GET
+// RESULTSET_SIZE and why cpg needs it).
+
+describe("open(): reads FalkorDB's reply cap (INV-31, decision 353a Q5)", () => {
+  it('reads RESULTSET_SIZE once, through raw(GRAPH.CONFIG GET RESULTSET_SIZE), and sends no query', async () => {
+    const { rawCalls, calls } = await openStore(() => ({}), undefined, {}, capReply(50));
+    expect(rawCalls).toEqual([['GRAPH.CONFIG', 'GET', 'RESULTSET_SIZE']]);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['a cap of 0', capReply(0), "FalkorDB's RESULTSET_SIZE is 0"],
+    ['a refused command', new Error('ERR unknown subcommand'), 'ERR unknown subcommand'],
+    ['an unexpected reply', 'OK', 'GRAPH.CONFIG GET RESULTSET_SIZE'],
+  ])('%s: open() refuses with BACKEND and the store stays closed', async (_what, cap, named) => {
+    const fake = fakeClient(() => ({}), cap);
+    const store = createFalkorStore({ client: fake.client });
+    const [code, message] = await rejectionOf(store.open());
+    expect(code).toBe('BACKEND');
+    expect(message).toContain(named);
+    for (const attempt of [
+      () => store.stats(),
+      () => store.read('RETURN 1'),
+      () => store.readAll(),
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop
+      expect((await rejectionOf(attempt()))[0]).toBe('STORE_NOT_OPEN');
+    }
+    expect(vi.mocked(createCypherPlanner)).not.toHaveBeenCalled();
+    expect(fake.calls).toEqual([]);
+  });
+});
+
+describe('read(): an answer at the reply cap is CAPACITY, never rows (INV-31, decision 353a Q2)', () => {
+  it('reads the cap before each query, then sends it; an answer under the cap comes back', async () => {
+    const { store, order } = await openStore(
+      () => ({ data: numbered(49) }),
+      undefined,
+      {},
+      capReply(50),
+    );
+    expect((await store.read('UNWIND range(1, 49) AS i RETURN i')).data).toHaveLength(49);
+    await store.read('RETURN 1');
+    // One at open(), then one before each query.
+    expect(order).toEqual([
+      'raw',
+      'raw',
+      'roQuery UNWIND range(1, 49) AS i RETURN i',
+      'raw',
+      'roQuery RETURN 1',
+    ]);
+  });
+
+  it.each([[50], [51], [10_000]])(
+    '%i rows at a cap of 50: CAPACITY naming the cap, the row count and how to page',
+    async (n) => {
+      const { store } = await openStore(() => ({ data: numbered(n) }), undefined, {}, capReply(50));
+      expect(await rejectionOf(store.read('MATCH (n) RETURN n'))).toEqual([
+        'CAPACITY',
+        `the answer reached FalkorDB's reply cap: ${String(n)} rows came back and RESULTSET_SIZE is ` +
+          '50, so it may be cut (FalkorDB cuts every reply at RESULTSET_SIZE rows without saying ' +
+          'so). Page it below 50 rows with ORDER BY and SKIP/LIMIT, or return an aggregate ' +
+          '(count(), collect())',
+      ]);
+    },
+  );
+
+  it('the cap read just before the query counts, not the one open() read', async () => {
+    const { store, answerCap } = await openStore(() => ({ data: numbered(5) }));
+    expect((await store.read('RETURN 1')).data).toHaveLength(5);
+    answerCap(capReply(5));
+    expect((await rejectionOf(store.read('RETURN 1')))[0]).toBe('CAPACITY');
+    answerCap(capReply(6));
+    expect((await store.read('RETURN 1')).data).toHaveLength(5);
+  });
+
+  it('no cap (-1): any number of rows comes back', async () => {
+    const { store } = await openStore(() => ({ data: numbered(20_000) }));
+    expect((await store.read('MATCH (n) RETURN n')).data).toHaveLength(20_000);
+  });
+
+  it.each([
+    [
+      'refused',
+      new Error('NOPERM this user has no permissions'),
+      'GRAPH.CONFIG GET RESULTSET_SIZE',
+    ],
+    ['0', capReply(0), "FalkorDB's RESULTSET_SIZE is 0"],
+  ])('a cap %s since open(): BACKEND, and the query is never sent', async (_what, cap, named) => {
+    const { store, answerCap, calls } = await openStore(() => ({ data: numbered(1) }));
+    answerCap(cap);
+    const [code, message] = await rejectionOf(store.read('RETURN 1'));
+    expect(code).toBe('BACKEND');
+    expect(message).toContain(named);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('whole-set reads: one row per branch, holding the rows as one list (INV-31)', () => {
+  it('a list longer than the cap comes back whole: fileStates, nodeKeys, staleNodes, readFile', async () => {
+    const states = await at50(() =>
+      collected(
+        manyRows(60, (i) => ({ file: `f${pad5(i)}.py`, seq: 1, revision_id: 'r', nodeCount: 1 })),
+        manyRows(60, (i) => ({ file: `g${pad5(i)}.py`, seq: -1, revision_id: '', nodeCount: 1 })),
+      ),
+    );
+    expect(await states.store.fileStates()).toHaveLength(120);
+    const keys = await at50(() =>
+      collected(manyRows(120, (i) => ({ i })).map((_, i) => `k${pad5(i)}`)),
+    );
+    expect(await keys.store.nodeKeys('SYMBOL')).toHaveLength(120);
+    const stale = await at50(() =>
+      collected(
+        manyRows(120, (i) => ({
+          id: `n${pad5(i)}`,
+          file: 'src/a.py',
+          node_revision: 'r0',
+          file_revision: 'r1',
+        })),
+      ),
+    );
+    expect(await stale.store.staleNodes()).toHaveLength(120);
+    const file = await at50((call) =>
+      isEdgeRead(call)
+        ? collected([], [])
+        : collected(
+            [],
+            manyRows(120, (i) => ({
+              labels: ['CPG', 'METHOD'],
+              props: { id: `file:src/a.py:METHOD:m${pad5(i)}`, file: 'src/a.py' },
+            })),
+          ),
+    );
+    expect((await file.store.readFile(FILE)).nodes).toHaveLength(120);
+  });
+
+  const READS: readonly [string, (store: FalkorStore) => Promise<unknown>, string, number][] = [
+    ['fileStates', (store) => store.fileStates(), 'fileStates', 2],
+    ['nodeKeys', (store) => store.nodeKeys('SYMBOL'), 'nodeKeys SYMBOL', 1],
+    ['staleNodes', (store) => store.staleNodes(), 'staleNodes', 1],
+    ['readFile', (store) => store.readFile(FILE), 'readFile src/a.py', 2],
+  ];
+  it.each(READS)(
+    '%s: a reply of another row count, or a row with no list, is BACKEND naming the read',
+    async (_name, read, named, branches) => {
+      const replies: readonly Record<string, unknown>[][] = [
+        [],
+        manyRows(branches + 1, () => ({ rows: [] })),
+        manyRows(branches, () => ({ rows: 'x' })),
+      ];
+      for (const data of replies) {
+        // oxlint-disable-next-line no-await-in-loop
+        const { store } = await openStore(() => ({ data }));
+        // oxlint-disable-next-line no-await-in-loop
+        expect(await rejectionOf(read(store))).toEqual([
+          'BACKEND',
+          `${named}: expected ${String(branches)} row(s), each holding its rows as one list; got ${String(data.length)}`,
+        ]);
+      }
+    },
+  );
+});
+
+describe('merge-filesystem removals: one row per removal path, or BACKEND (INV-31, INV-8)', () => {
+  const op: WriteOp = {
+    kind: 'merge-filesystem',
+    directories: [],
+    files: [],
+    links: [],
+    moves: [],
+    removals: [wp('a.py'), wp('lib'), wp('gone.py')],
+  };
+  const scope: DeleteScope = { kind: 'entries', paths: op.removals };
+  const ROWS: Record<string, Record<string, unknown>[]> = {
+    R1: [removedRow('a.py', false, 1), removedRow('lib', true, 3)],
+    R2: [removedRow('gone.py', false, 0)],
+  };
+
+  it('a statement answering one row per removal path it binds: audited as before', async () => {
+    const { store } = await openStore(
+      (call) => ({ data: ROWS[call.cypher] ?? [] }),
+      () =>
+        plan([removal('R1', ['a.py', 'lib']), removal('R2', ['gone.py']), statement('ADD')], scope),
+    );
+    expect((await store.write(op)).applied).toBe(true);
+    expect(withoutAt(store)).toHaveLength(3);
+  });
+
+  it.each([
+    ['fewer', ['a.py', 'lib', 'x.py'], 2, 3],
+    ['more', ['a.py'], 2, 1],
+  ])(
+    '%s rows than removal paths: BACKEND naming the op and both counts, after auditing the rows it did answer; nothing after it runs',
+    async (_what, paths, rows, bound) => {
+      const { store, calls } = await openStore(
+        (call) => ({ data: ROWS[call.cypher] ?? [] }),
+        () => plan([removal('R1', paths), statement('ADD')], scope),
+      );
+      const [code, message] = await rejectionOf(store.write(op));
+      expect(code).toBe('BACKEND');
+      expect(message).toContain(
+        `merge-filesystem: a removal statement answered ${String(rows)} row(s) for ${String(bound)} removal path(s)`,
+      );
+      expect(withoutAt(store)).toEqual([
+        { scope: { kind: 'file', file: 'a.py' }, nodesDeleted: 1, calledBy: 'merge-filesystem' },
+        {
+          scope: { kind: 'subtree', directory: 'lib' },
+          nodesDeleted: 3,
+          calledBy: 'merge-filesystem',
+        },
+      ]);
+      expect(calls.map((call) => call.cypher)).toEqual(['R1']);
+    },
+  );
 });
