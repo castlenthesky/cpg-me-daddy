@@ -366,13 +366,28 @@ const PROJ = (spec: string): string => `[project]\nname = "x"\nrequires-python =
 describe('buildPythonTargets (decision 322b)', () => {
   it('no pyproject: every file takes the default range', () => {
     const t = buildPythonTargets(texts({}), undefined);
-    expect(t.targetOf(wp('a.py'))).toEqual({ source: 'default', releases: ALL, note: null });
-    expect(t.targetOf(wp('pkg/b.py'))).toEqual({ source: 'default', releases: ALL, note: null });
+    expect(t.targetOf(wp('a.py'))).toEqual({
+      source: 'default',
+      releases: ALL,
+      note: null,
+      declared: false,
+    });
+    expect(t.targetOf(wp('pkg/b.py'))).toEqual({
+      source: 'default',
+      releases: ALL,
+      note: null,
+      declared: false,
+    });
   });
 
   it('the root pyproject governs every file under it', () => {
     const t = buildPythonTargets(texts({ 'pyproject.toml': PROJ('>=3.12') }), undefined);
-    const expected = { source: 'pyproject.toml', releases: ALL.slice(1), note: null };
+    const expected = {
+      source: 'pyproject.toml',
+      releases: ALL.slice(1),
+      note: null,
+      declared: true,
+    };
     expect(t.targetOf(wp('a.py'))).toEqual(expected);
     expect(t.targetOf(wp('pkg/sub/b.py'))).toEqual(expected);
   });
@@ -390,21 +405,25 @@ describe('buildPythonTargets (decision 322b)', () => {
       source: 'pyproject.toml',
       releases: ['3.13', '3.14', '3.15'],
       note: null,
+      declared: true,
     });
     expect(t.targetOf(wp('pkg/a/src/m.py'))).toEqual({
       source: 'pkg/a/pyproject.toml',
       releases: ALL,
       note: 'no requires-python in pkg/a/pyproject.toml',
+      declared: false,
     });
     expect(t.targetOf(wp('pkg/b/m.py'))).toEqual({
       source: 'pkg/b/pyproject.toml',
       releases: ['3.12'],
       note: null,
+      declared: true,
     });
     expect(t.targetOf(wp('pkg/c/m.py'))).toEqual({
       source: 'pyproject.toml',
       releases: ['3.13', '3.14', '3.15'],
       note: null,
+      declared: true,
     });
   });
 
@@ -417,18 +436,34 @@ describe('buildPythonTargets (decision 322b)', () => {
       source: 'pyproject.toml',
       releases: ['3.13', '3.14', '3.15'],
       note: null,
+      declared: true,
     });
   });
 
   it('a tool-only pyproject with nothing above it leaves the default', () => {
     const t = buildPythonTargets(texts({ 'pkg/pyproject.toml': '[tool.ruff]\n' }), undefined);
-    expect(t.targetOf(wp('pkg/m.py'))).toEqual({ source: 'default', releases: ALL, note: null });
+    expect(t.targetOf(wp('pkg/m.py'))).toEqual({
+      source: 'default',
+      releases: ALL,
+      note: null,
+      declared: false,
+    });
   });
 
   it('a file beside a sibling package is not governed by it', () => {
     const t = buildPythonTargets(texts({ 'pkg/a/pyproject.toml': PROJ('>=3.13') }), undefined);
-    expect(t.targetOf(wp('pkg/ab/m.py'))).toEqual({ source: 'default', releases: ALL, note: null });
-    expect(t.targetOf(wp('pkg/m.py'))).toEqual({ source: 'default', releases: ALL, note: null });
+    expect(t.targetOf(wp('pkg/ab/m.py'))).toEqual({
+      source: 'default',
+      releases: ALL,
+      note: null,
+      declared: false,
+    });
+    expect(t.targetOf(wp('pkg/m.py'))).toEqual({
+      source: 'default',
+      releases: ALL,
+      note: null,
+      declared: false,
+    });
   });
 
   it('an unread requires-python: the default range, reported, no walking past it', () => {
@@ -443,6 +478,7 @@ describe('buildPythonTargets (decision 322b)', () => {
       source: 'pkg/pyproject.toml',
       releases: ALL,
       note: 'pkg/pyproject.toml: requires-python not read: a multi-line string',
+      declared: false,
     });
   });
 
@@ -452,6 +488,7 @@ describe('buildPythonTargets (decision 322b)', () => {
       source: 'pyproject.toml',
       releases: ALL,
       note: 'pyproject.toml: requires-python not read: specifier not read: >=3.12a1',
+      declared: false,
     });
   });
 
@@ -464,6 +501,7 @@ describe('buildPythonTargets (decision 322b)', () => {
       source: 'pkg/pyproject.toml',
       releases: ALL,
       note: 'pkg/pyproject.toml: could not be read as UTF-8 text',
+      declared: false,
     });
   });
 
@@ -473,6 +511,7 @@ describe('buildPythonTargets (decision 322b)', () => {
       source: 'svc/pyproject.toml',
       releases: ALL,
       note: 'svc/pyproject.toml: requires >=3.10; checked from 3.11, decision 308b',
+      declared: true,
     });
   });
 
@@ -482,6 +521,7 @@ describe('buildPythonTargets (decision 322b)', () => {
       source: 'svc/pyproject.toml',
       releases: ALL,
       note: 'svc/pyproject.toml: requires  >=3.10 ; checked from 3.11, decision 308b',
+      declared: true,
     });
   });
 
@@ -491,6 +531,7 @@ describe('buildPythonTargets (decision 322b)', () => {
       source: 'old/pyproject.toml',
       releases: ALL,
       note: 'old/pyproject.toml: requires <3.11; no release 3.11 to 3.15 satisfies it',
+      declared: false,
     });
   });
 
@@ -499,7 +540,7 @@ describe('buildPythonTargets (decision 322b)', () => {
       texts({ 'pyproject.toml': PROJ('>=3.13'), 'pkg/pyproject.toml': PROJ('>=3.11') }),
       '>=3.12',
     );
-    const expected = { source: 'config', releases: ALL.slice(1), note: null };
+    const expected = { source: 'config', releases: ALL.slice(1), note: null, declared: true };
     expect(t.targetOf(wp('m.py'))).toEqual(expected);
     expect(t.targetOf(wp('pkg/m.py'))).toEqual(expected);
   });
@@ -510,6 +551,7 @@ describe('buildPythonTargets (decision 322b)', () => {
       source: 'config',
       releases: ALL,
       note: 'config: requires >=3.9; checked from 3.11, decision 308b',
+      declared: true,
     });
   });
 

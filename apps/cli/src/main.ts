@@ -8,8 +8,15 @@
 // Exercised by tools/check-cli-bin.mjs, which spawns the built dist/main.js.
 
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createEngine, isFileSync, locateBasedpyright } from '@cpg/engine';
+import {
+  createEngine,
+  isFileSync,
+  locateBasedpyright,
+  locateCpython,
+  nodeProcessHost,
+} from '@cpg/engine';
 import { resolveInspectorBin, spawnInspector } from './inspector-process';
 import type { Io, Manifest } from './io';
 import { run } from './run';
@@ -51,8 +58,12 @@ process.once('SIGINT', () => controller.abort());
 void run(process.argv.slice(2), io, {
   manifest,
   // Decision 301: the CLI is the host that reads the environment to find basedpyright (decision 141).
+  // PV1a (decision 348d Q1): and to find each CPython release.
   createEngine: (config) =>
-    createEngine(config, { locateChecker: () => locateBasedpyright(process.env, isFileSync) }),
+    createEngine(config, {
+      locateChecker: () => locateBasedpyright(process.env, isFileSync),
+      locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),
+    }),
   startInspector: (handlers) =>
     resolveInspectorBin().then((inspectorBin) =>
       spawnInspector(inspectorBin, { ...handlers, log: (line) => io.err(line) }),

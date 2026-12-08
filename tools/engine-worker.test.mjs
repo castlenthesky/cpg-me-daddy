@@ -6,7 +6,7 @@
 // worker. Expected values: engine-protocol.ts, serveEngine's doc comment, C-CLI's WatchEvent and
 // WatchFailure (port.ts).
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,8 +56,8 @@ const watchConfig = (root) => ({ ...scope(root), trailingMs: 20, ceilingMs: 200 
  * `backend-subscribed` (CAPS) and every `backend-close` `backend-closed`, and each is kept in
  * `backend`. Every other message is read in order with `next`, or up to a match with `until`.
  */
-function start() {
-  const worker = new Worker(ENTRY);
+function start(env) {
+  const worker = env === undefined ? new Worker(ENTRY) : new Worker(ENTRY, { env });
   workers.push(worker);
   // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a Worker's postMessage takes no targetOrigin (Window's does).
   const send = (message) => worker.postMessage(message);
@@ -109,20 +109,45 @@ function start() {
 const isEvent = (id, kind) => (message) =>
   message.type === 'event' && message.id === id && message.event.kind === kind;
 
-/** create, connect as call 1, watch as call 2 on `root`, up to its ready; `warnings` are ready's. */
-async function watching(root) {
-  const w = start();
+/**
+ * create, connect as call 1, watch as call 2 on `root`, up to its ready; `warnings` are ready's. `env`:
+ * the worker's process.env (default: this process's); `config`: the watch's.
+ */
+async function watching(root, env, config = watchConfig(root)) {
+  const w = start(env);
   w.send({ type: 'create', config: CONFIG, watch: CAPS });
   w.send({ type: 'connect', id: 1, target: TARGET, readOnly: false });
   expect(await w.next()).toStrictEqual({ type: 'connected', id: 1, target: TARGET });
-  w.send({ type: 'watch', id: 2, session: 1, config: watchConfig(root), rescan: false });
+  w.send({ type: 'watch', id: 2, session: 1, config, rescan: false });
   const toReady = await w.until(isEvent(2, 'ready'));
   expect(toReady.every((message) => message.type === 'event' && message.id === 2)).toBe(true);
   expect(toReady.at(-1)?.event).toMatchObject({ kind: 'ready', root, graphSeq: 0 });
   return { ...w, warnings: toReady.at(-1)?.event.report.warnings };
 }
 
+/** Whether some python3.11 ... python3.15 is on this process's PATH (locateCpython's step 2). */
+function cpythonOnPath() {
+  const pathDirs = (process.env.PATH ?? '').split(':').filter((d) => d !== '');
+  return ['3.11', '3.12', '3.13', '3.14', '3.15'].some((r) =>
+    pathDirs.some((d) => {
+      try {
+        return statSync(join(d, `python${r}`)).isFile();
+      } catch {
+        return false;
+      }
+    }),
+  );
+}
+const NO_CPYTHON =
+  'no CPython 3.11 to 3.15 on PATH (python3.11 ... python3.15): the hosts judge every Python file with one, so these tests need one; install one (ubuntu-latest has python3.12)';
+
 describe('the engine worker entry (BMO-155, decision 179)', () => {
+  // Controller C2 (PV1): the worker judges every Python file with a CPython it finds, so the cases
+  // here that expect no warning need one on PATH; this case says why they fail without one.
+  it('a CPython 3.11 to 3.15 is on PATH (controller C2: fail clearly, never skip silently)', () => {
+    expect(cpythonOnPath() ? 'present' : NO_CPYTHON).toBe('present');
+  });
+
   it(
     'watches through the host’s backend: it subscribes there, and the host’s events become a batch',
     async () => {
@@ -205,6 +230,42 @@ describe('the engine worker entry (BMO-155, decision 179)', () => {
       expect(error?.error.message.startsWith('root-missing')).toBe(true);
       expect(closed).toMatchObject({ kind: 'closed', reason: 'error' });
       expect(w.backend.slice(1)).toStrictEqual([{ type: 'backend-close', sub: 1 }]);
+    },
+    TIMEOUT,
+  );
+  // BMO-191 (sprint PV1a; controller decision 348d Q1): the worker entry is a host that tells the
+  // engine where CPython is (locateCpython over the worker's process.env). CPG_PYTHON_3_11 naming no
+  // file leaves a file under a declared 3.11 floor unchecked on any machine: the ready report warns once
+  // and the FILE carries the unchecked text (decision 348d Q3, Q4).
+  it(
+    'tells the engine where CPython is: CPG_PYTHON_3_11 naming no file leaves a.py unchecked',
+    async () => {
+      const root = workspace();
+      writeFileSync(
+        join(root, 'pyproject.toml'),
+        '[project]\nname = "p"\nrequires-python = ">=3.11"\n',
+      );
+      const bogus = join(root, 'no-such-python');
+      const env = { ...process.env, CPG_PYTHON_3_11: bogus };
+      const include = ['**/*.py', '**/pyproject.toml'];
+      const w = await watching(root, env, { ...watchConfig(root), include });
+      const reason = `CPG_PYTHON_3_11 is ${bogus}, which is not a file`;
+      expect(w.warnings).toEqual([
+        `${reason}: 2 files unchecked; set CPG_PYTHON_3_11 or install it`,
+      ]);
+      w.send({ type: 'inspect', id: 3, session: 1, config: { ...scope(root), include } });
+      const toInspected = await w.until((message) => message.type === 'inspected');
+      const files = toInspected
+        .at(-1)
+        .payload.nodes.filter((node) => node.type === 'FILE' && node.data.path.endsWith('.py'))
+        .map((node) => [node.data.path, node.data.syntax_error])
+        .toSorted(([a], [b]) => (a < b ? -1 : 1));
+      expect(files).toEqual([
+        ['a.py', `1:0 unchecked 3.11: ${reason}`],
+        ['pkg/b.py', `1:0 unchecked 3.11: ${reason}`],
+      ]);
+      w.send({ type: 'abort', id: 2 });
+      await w.until((message) => message.type === 'done' && message.id === 2);
     },
     TIMEOUT,
   );

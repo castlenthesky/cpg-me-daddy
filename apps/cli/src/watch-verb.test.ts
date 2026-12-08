@@ -106,7 +106,12 @@ const REPORT: IndexReport = {
   target: null,
   consumers: ['memory', 'panel'],
   // BMO-160 1a R3: IndexReport.python is always present; no Python target here.
-  python: { targets: [], newerSyntax: [], floorUnknown: [] },
+  python: {
+    targets: [],
+    newerSyntax: [],
+    floorUnknown: [],
+    validity: { state: 'off', releases: [] },
+  },
 };
 const READY_LINES = [
   'cpg: warning: first warning',
