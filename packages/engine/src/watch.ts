@@ -101,6 +101,12 @@ export interface IndexRun {
    * configuration.
    */
   readonly configTexts: ReadonlyMap<WorkspacePath, string | undefined>;
+  /**
+   * The root linker files present on disk that the walk did not read (sprint W1, controller decision
+   * 349b (a)), each mapped to its reason: `unreadLinkerFiles`' result, the index's `buildTsProject`'s
+   * `unread`. Empty for an interrupted run. Seeds the watch's held configuration with `configTexts`.
+   */
+  readonly configUnread: ReadonlyMap<WorkspacePath, string>;
 }
 
 /** What `runWatch` takes from createEngine. */
@@ -718,10 +724,19 @@ export function toCodeDelta(
  *    held path equal to, or under, a deleted change's `path` or a moved change's `fromPath` is
  *    dropped; then a created, changed or moved change whose `entry` is `'file'` and whose path
  *    `isTsProjectFile` accepts is read now, `decodeConfigText(await probe.read(path))`, `undefined`
- *    when the read rejects, and set by its path. When at least one path was dropped or read (the
- *    batch CHANGED CONFIGURATION), the batch's `tsProject` is `buildTsProject(those texts,
- *    req.config.root)`, and its `tsProjectWarnings` are the batch's config warnings; else it is the
- *    held one.
+ *    when the read rejects, and set by its path. Then (sprint W1, controller decision 349b (a)), for
+ *    every batch, `unread = await unreadLinkerFiles(those texts, look, walk)`, `look` through the
+ *    session's probe and `walk` the watch's admission, as `runIndex` builds them; each path
+ *    whose `unread` entry differs from the held configuration's (added, removed or another reason)
+ *    counts as dropped or read. The texts keep a path `unread` holds: `buildTsProject` reads
+ *    `unread` first, and a file the session refused (grown past the size limit, made a symlink) and
+ *    then restored byte for byte brings no change of its own, so its held text is still its text. A
+ *    refused change brings no batch of its own: the next batch sees it.
+ *    When at least one path was dropped or read (the batch CHANGED CONFIGURATION), the batch's
+ *    `tsProject` is `buildTsProject(those texts, req.config.root, unread)`, and its
+ *    `tsProjectWarnings` are the batch's config warnings; else it is the held one. The held
+ *    configuration (texts and unread, seeded from `IndexRun.configUnread`) advances with the batch,
+ *    as the texts did.
  * 5. When the batch wrote at least one delete-file, extracted at least one file, or changed
  *    configuration: `files` = the held file map (`HeldFile`s) without the paths of this batch's
  *    delete-files, then each extracted `ExtractedFile` set over it by path; `outcome = await

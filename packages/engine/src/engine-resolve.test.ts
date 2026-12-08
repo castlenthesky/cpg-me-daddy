@@ -10,7 +10,7 @@
 // ts-project.ts's rules applied by hand). Nothing is captured from running cpg.
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createExtractor, type Extractor } from '@cpg/extract';
@@ -2160,6 +2160,8 @@ const UTILS = 'packages/utils/src/index.ts';
 const CORE = 'packages/core/src/index.ts';
 const LIB = 'packages/lib/src/index.ts';
 const UND = 'packages/undeclared/src/index.ts';
+/** The carrier of the IMPORT site `id`, unresolved no-resolver. */
+const noResolverCarrier = (id: string) => `${id} ["unresolved"] ["no-resolver"] [""]`;
 /** The IMPORT carriers among carrierLines (each call in main.ts carries its own, from its import). */
 const importCarriers = (lines: readonly string[]): string[] =>
   lines.filter((l) => l.includes(':IMPORT:'));
@@ -2259,6 +2261,10 @@ describe('index: pnpm and bun workspaces link as their manager links them (sprin
     });
     const built = await indexed(root);
     expect(await resolutionLines(built.memory)).toEqual([]);
+    // Round two (review defect 14): no-resolver, never external or module-not-found.
+    expect(importCarriers(await carrierLines(built.memory))).toEqual(
+      [API(0), API(1), WEB(0), WEB(1), WEB(2), WEB(3), WEB(4)].map(noResolverCarrier),
+    );
     expect(built.report.warnings).toEqual([
       'ts config: pnpm-workspace.yaml: shamefullyHoist is set, which the engine does not read',
     ]);
@@ -2367,5 +2373,167 @@ describe('watch: the package-manager files are configuration (sprint W1)', () =>
       'code apps/api/src/main.ts',
     ]);
     expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE]);
+  });
+});
+
+// ── Sprint W1 round two (controller decision 349b): Q10 end to end, and (a) a linker file present on
+// disk that the walk did not read makes the map unknown, with a warning naming it and why. ──
+
+const SMALL_WS: Readonly<Record<string, string>> = {
+  'package.json': j({ name: 'root', workspaces: ['packages/*', 'apps/*'] }),
+  'packages/u/package.json': j({ name: '@w/u', version: '1.0.0', exports: './src/x.ts' }),
+  'packages/u/src/x.ts': 'export function x() {}\n',
+  'apps/web/package.json': j({ name: 'web', dependencies: { '@w/u': 'workspace:*' } }),
+  'apps/web/src/main.ts': "import { x } from '@w/u';\n",
+  'apps/api/package.json': j({ name: 'api' }),
+  'apps/api/src/main.ts': "import { x } from '@w/u';\n",
+};
+const SMALL_WEB_EDGE =
+  'IMPORTS file:apps/web/src/main.ts:IMPORT:$root:0 -> `packages/u/src/x.ts`/x(). status=resolved';
+const SMALL_API_EDGE =
+  'IMPORTS file:apps/api/src/main.ts:IMPORT:$root:0 -> `packages/u/src/x.ts`/x(). status=resolved';
+/** `text` padded with trailing spaces to exactly `bytes` bytes (ASCII). */
+const padTo = (text: string, bytes: number): string => text + ' '.repeat(bytes - text.length);
+
+describe('round two: bun isolated links a plain range a member satisfies (Q10)', () => {
+  it('apps/api declares @w/u by a plain range: an edge; an unsatisfied one: not linked, never an edge', async () => {
+    const root = await tree({
+      ...SMALL_WS,
+      'bun.lock': bunLock(1),
+      'apps/api/package.json': j({ name: 'api', dependencies: { '@w/u': '^1.0.0' } }),
+    });
+    const built = await indexed(root);
+    expect(await resolutionLines(built.memory)).toEqual([SMALL_API_EDGE, SMALL_WEB_EDGE]);
+    expect(built.report.warnings).toEqual([]);
+
+    const miss = await tree({
+      ...SMALL_WS,
+      'bun.lock': bunLock(1),
+      'apps/api/package.json': j({ name: 'api', dependencies: { '@w/u': '^2.0.0' } }),
+    });
+    const missed = await indexed(miss);
+    expect(await resolutionLines(missed.memory)).toEqual([SMALL_WEB_EDGE]);
+    // remote, then rule 7: apps/web installs @w/u locally, so it is never external.
+    expect(await carrierLines(missed.memory)).toEqual([
+      firstImportCarrier('apps/api/src/main.ts', 'no-resolver'),
+    ]);
+  });
+});
+
+describe('round two: a linker file the walk did not read makes the map unknown (decision 349b (a))', () => {
+  const BOTH_BARE = [
+    firstImportCarrier('apps/api/src/main.ts', 'no-resolver'),
+    firstImportCarrier('apps/web/src/main.ts', 'no-resolver'),
+  ];
+
+  it('bun.lock ignored by .gitignore', async () => {
+    const root = await tree({ ...SMALL_WS, 'bun.lock': bunLock(1), '.gitignore': 'bun.lock\n' });
+    const built = await indexed(root);
+    expect(await resolutionLines(built.memory)).toEqual([]);
+    expect(await carrierLines(built.memory)).toEqual(BOTH_BARE);
+    expect(built.report.warnings).toEqual([
+      'ts config: bun.lock: present but not read (ignored by .gitignore)',
+    ]);
+  });
+
+  it('bun.lock over the size limit', async () => {
+    const root = await tree({ ...SMALL_WS, 'bun.lock': padTo(bunLock(0), 700) });
+    const built = await indexed(root, build(), { maxFileSizeBytes: 600 });
+    expect(await resolutionLines(built.memory)).toEqual([]);
+    expect(built.report.warnings).toEqual([
+      "ts config: bun.lock: present but not read (700 bytes, over the walk's 600-byte limit)",
+    ]);
+  });
+
+  it('pnpm-workspace.yaml excluded by the config', async () => {
+    const { 'package.json': _bunRoot, ...rest } = SMALL_WS;
+    const root = await tree({
+      ...rest,
+      'package.json': j({ name: 'root' }),
+      'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n  - 'apps/*'\n",
+    });
+    const built = await indexed(root, build(), {
+      exclude: ['**/node_modules/**', 'pnpm-workspace.yaml'],
+    });
+    expect(await resolutionLines(built.memory)).toEqual([]);
+    expect(built.report.warnings).toEqual([
+      "ts config: pnpm-workspace.yaml: present but not read (excluded by the walk's include or exclude patterns)",
+    ]);
+  });
+
+  it('a symlinked .npmrc in a pnpm workspace', async () => {
+    const { 'package.json': _bunRoot, ...rest } = SMALL_WS;
+    const root = await tree({
+      ...rest,
+      'package.json': j({ name: 'root' }),
+      'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n  - 'apps/*'\n",
+      'config/npmrc': 'node-linker=hoisted\n',
+    });
+    await symlink(join(root, 'config', 'npmrc'), join(root, '.npmrc'));
+    const built = await indexed(root);
+    expect(await resolutionLines(built.memory)).toEqual([]);
+    expect(built.report.warnings).toEqual([
+      'ts config: .npmrc: present but not read (a symlink, which the walk does not follow)',
+    ]);
+  });
+
+  it('a file the walk did not read that does not matter: no warning (an .npmrc beside bun)', async () => {
+    const root = await tree({
+      ...SMALL_WS,
+      '.npmrc': 'node-linker=hoisted\n',
+      '.gitignore': '.npmrc\n',
+    });
+    const built = await indexed(root);
+    expect(await resolutionLines(built.memory)).toEqual([SMALL_API_EDGE, SMALL_WEB_EDGE]);
+    expect(built.report.warnings).toEqual([]);
+  });
+
+  it('watch: bun.lock grown past the limit is seen at the next batch; shrunk back, it is read again', async () => {
+    const root = await tree({ ...SMALL_WS, 'bun.lock': bunLock(1) });
+    const w = await watching(root, {}, { maxFileSizeBytes: 600 });
+    // Isolated: apps/api does not declare @w/u.
+    expect(await resolutionLines(w.memory)).toEqual([SMALL_WEB_EDGE]);
+
+    // The session refuses the too-large bun.lock; the saved importer brings the batch.
+    await put(root, {
+      'bun.lock': padTo(bunLock(0), 700),
+      'apps/api/src/main.ts': "import { x } from '@w/u';\n// saved\n",
+    });
+    let batch = await w.fire('changed', 'bun.lock', 'apps/api/src/main.ts');
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(warningsAfter(w.events, batch)).toEqual([
+      "ts config: bun.lock: present but not read (700 bytes, over the walk's 600-byte limit)",
+    ]);
+    // The batch's ORIGINS: its extracted file and the configuration path it changed.
+    expect(cascadeOf(w.events, batch)?.origins).toEqual(['apps/api/src/main.ts', 'bun.lock']);
+
+    await put(root, { 'bun.lock': bunLock(0) });
+    batch = await w.fire('changed', 'bun.lock');
+    // Hoisted: both reach @w/u.
+    expect(await resolutionLines(w.memory)).toEqual([SMALL_API_EDGE, SMALL_WEB_EDGE]);
+    expect(warningsAfter(w.events, batch)).toEqual([]);
+  });
+
+  it('watch: bun.lock grown past the limit, then restored byte for byte: the held text is read again', async () => {
+    const root = await tree({ ...SMALL_WS, 'bun.lock': bunLock(1) });
+    const w = await watching(root, {}, { maxFileSizeBytes: 600 });
+    expect(await resolutionLines(w.memory)).toEqual([SMALL_WEB_EDGE]);
+
+    await put(root, {
+      'bun.lock': padTo(bunLock(1), 700),
+      'apps/api/src/main.ts': "import { x } from '@w/u';\n// saved\n",
+    });
+    await w.fire('changed', 'bun.lock', 'apps/api/src/main.ts');
+    expect(await resolutionLines(w.memory)).toEqual([]);
+
+    // The restore matches the revision the session holds, so it is no change; the save brings the batch.
+    await put(root, {
+      'bun.lock': bunLock(1),
+      'apps/api/src/main.ts': "import { x } from '@w/u';\n// saved again\n",
+    });
+    const batch = await w.fire('changed', 'bun.lock', 'apps/api/src/main.ts');
+    // Isolated again, from the text read before the file was refused.
+    expect(await resolutionLines(w.memory)).toEqual([SMALL_WEB_EDGE]);
+    expect(warningsAfter(w.events, batch)).toEqual([]);
   });
 });

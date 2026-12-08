@@ -2886,6 +2886,105 @@ describe('TsPathResolver: rule 6 with isolated, the nearest project declaring NA
   });
 });
 
+// Round two (review defects 1-4): a remote link goes on to rules 7 and 8, never external outright; the
+// walk starts at F's own directory, passes every project in between (a nested one too), stops at the
+// first declaration (a remote one included) or at an isolated directory it cannot read, and reads no
+// package.json that `isolated` does not hold. Expected values: rules 6-8 as the class doc states them.
+const NESTED: ProjectSpec = {
+  packages: {
+    '': declaring({ '@w/c': W('packages/c'), gx: W('packages/b') }, { name: 'root' }),
+    'packages/a': pkg({ name: '@w/a' }),
+    'packages/b': pkg({ name: '@w/b' }),
+    'packages/c': pkg({ name: '@w/c' }),
+    'packages/group': declaring({ g: W('packages/a') }, { name: '@w/group' }),
+    'packages/group/sub': declaring(
+      { '@w/c': REMOTE, fs: REMOTE, lodash: REMOTE },
+      { name: '@w/sub' },
+    ),
+    'apps/web': declaring(
+      { '@w/a': W('packages/a'), dup: REMOTE, '@w/web': REMOTE },
+      { name: '@w/web' },
+    ),
+    // No project: its declarations link nothing, but its local names are not OUTSIDE.
+    'tools/lib': declaring({ '@w/a': W('packages/a'), dup: UNREAD_LINK }),
+  },
+  workspace: {
+    ...MEMBERS,
+    '@w/group': 'packages/group',
+    '@w/sub': 'packages/group/sub',
+    '@w/web': 'apps/web',
+  },
+  isolated: [
+    '',
+    'packages/a',
+    'packages/b',
+    'packages/c',
+    'packages/group',
+    'packages/group/sub',
+    'apps/web',
+  ],
+};
+
+describe('TsPathResolver: rule 6 with isolated, round two (sprint W1, review defects 1-4)', () => {
+  it("a file directly in a project's directory reads that project first; a remote link goes to rules 7 and 8", async () => {
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      NESTED,
+      `
+      @w/a packages/a/index.ts
+      @w/b MISSING
+      dup BARE
+      @w/web MISSING
+      @w/c packages/c/index.ts`,
+      'apps/web/main.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('nested projects: each one between F and the root is read; a remote link shadows a workspace one above it', async () => {
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      NESTED,
+      `
+      g packages/a/index.ts
+      @w/c BARE
+      fs BUILTIN
+      lodash EXT`,
+      'packages/group/sub/src/m.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('a package.json outside isolated declares nothing a file under it sees', async () => {
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      NESTED,
+      `
+      @w/a MISSING
+      @w/c packages/c/index.ts`,
+      'tools/lib/src/m.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('an isolated directory between F and the root whose entry is unknown: no-resolver', async () => {
+    const unknownGroup: ProjectSpec = {
+      ...NESTED,
+      packages: { ...NESTED.packages, 'packages/group': UNKNOWN },
+    };
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      unknownGroup,
+      `
+      gx BARE
+      g BARE
+      lodash EXT`,
+      'packages/group/sub/src/m.ts',
+    );
+    expect(got).toEqual(want);
+  });
+});
+
 describe('TsPathResolver: rule 6 hoisted, every member visible; a missing declaration is not found (sprint W1, Q6 A)', () => {
   const spec: ProjectSpec = {
     packages: {

@@ -588,10 +588,17 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    *
    * Configuration (sprint 87 part 1, controller decision 214 (a)): the walk's `onFile` first keeps
    * every file `isTsProjectFile` accepts, whatever its language, as `decodeConfigText` of its bytes
-   * (`configTexts`, walk order). After the walk, `tsProject = buildTsProject(configTexts,
-   * req.config.root)`; the pass is given it (`ResolvePassOptions.tsProject`), and its
-   * `tsProjectWarnings` follow the code tier's failure warnings, before any resolve-pass warning.
-   * `IndexRun.configTexts` is `configTexts` (empty for an interrupted run).
+   * (`configTexts`, walk order). After the walk (sprint W1, controller decision 349b (a)),
+   * `configUnread = await unreadLinkerFiles(configTexts, look, walk)`: `look(path)` through
+   * `createWatchProbe(req.config.root)` (its `stat`, undefined or a directory: undefined; else
+   * `isSymlink(path)`: a symlink; else a file of `sizeBytes`), `walk` the walk's own rules
+   * (`createAdmission({ ...req.config, gitignore: the walk's }).check(path, 'file', sizeBytes)`, the
+   * walk's .gitignore `ignores(path, false)`, `req.config.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES`).
+   * Then `tsProject = buildTsProject(configTexts, req.config.root, configUnread)`; the pass is given
+   * it (`ResolvePassOptions.tsProject`), and its `tsProjectWarnings` follow the code tier's failure
+   * warnings, before any resolve-pass warning. `IndexRun.configTexts` is `configTexts` and
+   * `IndexRun.configUnread` is `configUnread` (both empty for an interrupted run, which looks at
+   * nothing).
    *
    * A covered file the code tier did not extract (decisions 258, 259; C-PARSE, C-STORE INV-26): in
    * its place among the replace-files (walk order), `errorFileOp(path, revision_id, seq,
@@ -701,6 +708,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         heldFiles: new Map(),
         resolved: new Map(),
         configTexts: new Map(),
+        configUnread: new Map(),
       };
     }
 
@@ -958,6 +966,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
       reads: pass.kind === 'resolved' ? pass.reads : undefined,
       configTexts,
+      // SEAT (sprint W1, round two): unreadLinkerFiles' result.
+      configUnread: new Map(),
     };
   }
 

@@ -2,7 +2,7 @@
 // controller decision 214 (a), (b), (c), (f)): the tsconfig*.json and package.json files the walk
 // admitted, parsed here, in the composition root, and handed to the chain's links as data
 // (`TsProjectConfig`, @cpg/resolve). No I/O: the walk and the watch hand over the bytes.
-import type { WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   JsonValue,
   PackageJsonFields,
@@ -10,6 +10,7 @@ import type {
   TsConfigUnknown,
   TsProjectConfig,
 } from '@cpg/resolve';
+import type { AdmissionVerdict } from './walker/admission';
 import { compileMatcher } from './walker/glob';
 
 type JsonObject = { readonly [key: string]: JsonValue };
@@ -337,6 +338,61 @@ export function parseJsonc(text: string): JsonValue | undefined {
 export const NO_ROOT_PACKAGE_JSON = 'no package.json at the workspace root was read';
 
 /**
+ * The root files that shape how a package manager links the workspace (sprint W1), in the order
+ * `unreadLinkerFiles` looks at them; `isTsProjectFile` accepts each.
+ */
+export const LINKER_FILES: readonly WorkspacePath[] = [
+  'pnpm-workspace.yaml',
+  '.npmrc',
+  '.pnpmfile.cjs',
+  '.pnpmfile.mjs',
+  'bun.lock',
+  'bunfig.toml',
+].filter(isWorkspacePath);
+
+/** What is at a root path, by lstat: a symlink (never followed), a regular file, or nothing else. */
+export type LinkerFileLook =
+  | { readonly kind: 'symlink' }
+  | { readonly kind: 'file'; readonly sizeBytes: number }
+  | undefined;
+
+/** The walk's rules for a root file, as the walk (or the watch) applied them. */
+export interface LinkerWalk {
+  /** `createAdmission(...).check(path, 'file', sizeBytes)` with the walk's options and .gitignore. */
+  readonly check: (path: WorkspacePath, sizeBytes: number) => AdmissionVerdict;
+  /** The walk's .gitignore rules' `ignores(path, false)`. */
+  readonly ignored: (path: WorkspacePath) => boolean;
+  /** The walk's size limit (`maxFileSizeBytes`, default DEFAULT_MAX_FILE_SIZE_BYTES). */
+  readonly maxFileSizeBytes: number;
+}
+
+/**
+ * The linker files present at the workspace root that `texts` lacks because the walk did not read
+ * them (sprint W1, controller decision 349b (a): never read hoisted, or no setting, silently when
+ * such a file exists). For each of LINKER_FILES in order, `look(path)` (awaited one at a time):
+ * - `undefined` (absent, a directory, anything else): nothing;
+ * - a symlink: `<path>: present but not read (a symlink, which the walk does not follow)`;
+ * - a file of S bytes: `walk.ignored(path)`, `<path>: present but not read (ignored by .gitignore)`;
+ *   else by `walk.check(path, S)`: `'excluded'`, `<path>: present but not read (excluded by the
+ *   walk's include or exclude patterns)`; `'too-large'`, `<path>: present but not read (S bytes,
+ *   over the walk's <walk.maxFileSizeBytes>-byte limit)`; `'admitted'`, nothing when `texts` holds
+ *   `path`, else `<path>: present but not read (the walk could not read it)`.
+ * A path in the result may be in `texts` (a watch keeps the text it last read of a file the session
+ * then refused): `buildTsProject` reads the result first. Member-root copies are not looked at: pnpm reads only the root
+ * pnpm-workspace.yaml and its root settings, and bun installs from the root bun.lock and bunfig.toml.
+ */
+export async function unreadLinkerFiles(
+  texts: ReadonlyMap<WorkspacePath, string | undefined>,
+  look: (path: WorkspacePath) => Promise<LinkerFileLook>,
+  walk: LinkerWalk,
+): Promise<ReadonlyMap<WorkspacePath, string>> {
+  // SEAT (sprint W1, round two).
+  throw new Error(
+    `SEAT: unreadLinkerFiles(${String(texts.size)}, ${typeof look}, ${String(walk.maxFileSizeBytes)}) (sprint W1)`,
+  );
+}
+
+/**
  * The reason `workspacePackages` is unknown when the root holds both a pnpm-workspace.yaml and a
  * package.json `workspaces` (sprint W1, controller decision 349a Q4): pnpm reads only the first,
  * bun, npm and yarn only the second, and the engine cannot tell which manager installs.
@@ -364,8 +420,11 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
 /**
  * Builds the TsProjectConfig of `texts` (every walked path `isTsProjectFile` accepts, mapped to
  * `decodeConfigText` of its bytes, `undefined` when unreadable), `rootPath` being the workspace root,
- * absolute. Pure. Directories as TsProjectConfig says (`''` the root); `dir(P)` is P without its last
- * segment. JOIN(D, R): D's segments then R's, split on `/`, `''` and `.` dropped, `..` popping one;
+ * absolute, and `unread` (sprint W1, controller decision 349b (a); default empty) the root linker
+ * files present on disk that the walk did not read, each mapped to its reason (`unreadLinkerFiles`'s
+ * result). A path `unread` holds is read from it at each step below, whatever `texts` holds for it
+ * (a watch keeps the text it last read of a file the session then refused). Pure. Directories as TsProjectConfig says (`''` the
+ * root); `dir(P)` is P without its last segment. JOIN(D, R): D's segments then R's, split on `/`, `''` and `.` dropped, `..` popping one;
  * popping above the root is OUTSIDE. READ(P): `undefined` text, unknown `<P>: could not be read as
  * UTF-8 text`; `parseJsonc` undefined, unknown `<P>: not valid JSON`; not a JSON object (an array,
  * null, a primitive), unknown `<P>: not a JSON object`; else that object. Each map holds its entries
@@ -385,10 +444,10 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
  * workspacePackages and isolated (decision 214 (c); sprint W1, controller decision 349a), the first
  * unknown found wins (an unknown map has no `isolated`; a hoisted one neither):
  * - no root `package.json` in `texts`: unknown NO_ROOT_PACKAGE_JSON; its entry unknown: that unknown.
- * - PNPM, when `texts` holds `pnpm-workspace.yaml` (pnpm.io/workspaces: pnpm reads only that name,
+ * - PNPM, when `texts` or `unread` holds `pnpm-workspace.yaml` (pnpm.io/workspaces: pnpm reads only that name,
  *   at the workspace root), in this order:
  *   1. the root package.json has `workspaces` (any value): unknown BOTH_MANIFESTS.
- *   2. Its text `undefined`: unknown `pnpm-workspace.yaml: could not be read as UTF-8 text`. `yaml`'s
+ *   2. In `unread`: unknown with its reason. Its text `undefined`: unknown `pnpm-workspace.yaml: could not be read as UTF-8 text`. `yaml`'s
  *      `parseDocument` reporting any error or warning (a duplicate key, two documents, ...), or its
  *      `toJS()` throwing: unknown `pnpm-workspace.yaml: not valid YAML`. An empty or null document
  *      reads as an empty mapping; any other value that is not a mapping: unknown
@@ -400,7 +459,7 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
  *      `autoInstallPeers`, `modulesDir`, `overrides`, `packageExtensions`, `pnpmfile`: unknown
  *      `pnpm-workspace.yaml: <key> is set, which the engine does not read`. (Others, such as
  *      `onlyBuiltDependencies`, `packageImportMethod` and `catalog`, change no link.)
- *   4. `.npmrc` in `texts` (pnpm 9 and older read those settings there): its text `undefined`,
+ *   4. `.npmrc` in `unread`: unknown with its reason. `.npmrc` in `texts` (pnpm 9 and older read those settings there): its text `undefined`,
  *      unknown `.npmrc: could not be read as UTF-8 text`; else its lines in order, each trimmed,
  *      passing over empty ones and those starting `#` or `;`, KEY being the text before the line's
  *      first `=` (all of it without one), trimmed, less a trailing `[]` (an ini array, as in
@@ -409,7 +468,7 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
  *      `link-workspace-packages`, `prefer-workspace-packages`, `inject-workspace-packages`,
  *      `dedupe-injected-deps`, `auto-install-peers`, `modules-dir` or `pnpmfile`: unknown `.npmrc:
  *      <KEY> is set, which the engine does not read`.
- *   5. `.pnpmfile.cjs`, then `.pnpmfile.mjs`, in `texts` (a readPackage hook can rewrite any
+ *   5. `.pnpmfile.cjs`, then `.pnpmfile.mjs`, in `texts` or `unread` (a readPackage hook can rewrite any
  *      dependency): unknown `<file>: a pnpmfile, which the engine does not read`.
  *   6. The root package.json's `pnpm`, when a JSON object, holding `overrides`, then
  *      `packageExtensions`: unknown `package.json: pnpm.<key> is set, which the engine does not
@@ -429,11 +488,11 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
  *   strings, those; an object whose `packages` is absent, none; an array of strings, those;
  *   anything else, unknown `package.json: workspaces is neither a list of strings nor { packages }`.
  *   When there are patterns, BUN reads the linker (bun.com/docs/pm/isolated-installs), in order:
- *   1. `bunfig.toml` in `texts`: its text `undefined`, unknown `bunfig.toml: could not be read as
+ *   1. `bunfig.toml` in `unread`: unknown with its reason. In `texts`: its text `undefined`, unknown `bunfig.toml: could not be read as
  *      UTF-8 text`; a line whose text before its first `#` holds `linker` (TOML is not parsed, so
  *      any such mention counts): unknown `bunfig.toml: sets linker, which the engine does
  *      not read`.
- *   2. `bun.lock` in `texts`: READ(`bun.lock`)'s unknown; its `configVersion` absent or 0, hoisted;
+ *   2. `bun.lock` in `unread`: unknown with its reason. In `texts`: READ(`bun.lock`)'s unknown; its `configVersion` absent or 0, hoisted;
  *      1, isolated; any other value, unknown `bun.lock: configVersion <JSON.stringify of it> is not
  *      read`. No `bun.lock`: hoisted.
  *   Then PATTERNS(`package.json: workspaces`), then MEMBERS. The map is MEMBERS'; `isolated`, when
@@ -467,7 +526,15 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
  *     `workspaceRangeSatisfied(VERSION, RANGE)` is true: `workspace` TARGET; false: `missing` `<F>:
  *     <K> <V>: <NAME> <VERSION> does not satisfy <RANGE>`; undefined: `unread` `<F>: <K> <V>: the
  *     range is not read`.
- * - Any other V: `remote`.
+ * - Any other V, in PNPM mode: `remote` (pnpm 12's `linkWorkspacePackages` is false by default, so a
+ *   plain range goes to the registry: the W1 checkpoint's pw-plain-range).
+ * - Any other V otherwise (package.json `workspaces`; sprint W1, controller decision 349b Q10: bun
+ *   links a project for a plain spec its version satisfies, under either linker, as npm does), with
+ *   TARGET found for NAME = K as above (none, or workspacePackages unknown: `remote`): V `*` or `''`,
+ *   `workspace` TARGET; else VERSION is TARGET's package.json `version` when a string (else `unread`
+ *   `<F>: <K> <V>: the range is not read`), and `workspaceRangeSatisfied(VERSION, V)` true:
+ *   `workspace` TARGET; false: `remote` (the manager installs it from the registry); undefined:
+ *   `unread` `<F>: <K> <V>: the range is not read` (`catalog:`, `npm:`, a dist-tag, `1.x`, ...).
  *
  * tsconfigs (decision 214 (b)): per path P whose last segment is exactly `tsconfig.json`, at
  * `dir(P)`. CHAIN(F), given the files already on the way (F among them: unknown `<F>: extends
@@ -513,6 +580,8 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
 export function buildTsProject(
   texts: ReadonlyMap<WorkspacePath, string | undefined>,
   rootPath: string,
+  // SEAT (sprint W1, round two): `unread`, read by the implementation.
+  _unread: ReadonlyMap<WorkspacePath, string> = new Map(),
 ): TsProjectConfig {
   const files = new Map<string, string | undefined>();
   for (const [path, text] of texts) files.set(path, text);
