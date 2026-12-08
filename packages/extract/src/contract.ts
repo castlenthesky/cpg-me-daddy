@@ -654,7 +654,8 @@ export interface CallInfo {
   /**
    * The nodes Pass B walks after this CALL in place of the classified node's named children
    * (controller decision 224, additive): TypeScript's `await` CALL gives its call's own named
-   * children, so the awaited call is this one CALL. A decorator CALL ignores it (its args are walked).
+   * children, so the awaited call is this one CALL. A decorator CALL without it walks its args only;
+   * with it (decision 350c, Python's: the callee part holds a call) it walks `walkInto` the same way.
    */
   readonly walkInto?: readonly SyntaxNode[];
 }

@@ -215,6 +215,22 @@ export interface FunctionNames {
 export type FunctionNamesHook = (definition: SyntaxNode) => FunctionNames | undefined;
 
 /**
+ * What Pass B must know about a def or class statement besides its `FunctionScope` or `ClassScope`
+ * (controller decision 350d), by the language's scoping rules.
+ */
+export interface DefinitionNames {
+  /** Its type parameter names (PEP 695), bound in an annotation scope around the definition. */
+  readonly typeParams: readonly string[];
+  /** Parts of its `definitionParts` evaluated outside that scope: a def's parameter defaults. */
+  readonly outside: readonly SyntaxNode[];
+  /** A class body's own `global` names, each with the nodes of that body that bind it. */
+  readonly classGlobals: ReadonlyMap<string, readonly SyntaxNode[]>;
+}
+
+/** A grammar's reading of DefinitionNames; `undefined`: not a def or class statement. */
+export type DefinitionNamesHook = (node: SyntaxNode) => DefinitionNames | undefined;
+
+/**
  * A node of one METHOD's statement tier. METHOD and METHOD_RETURN have no header: their range is the
  * METHOD's. Every other node takes its header's: TRY the try statement, CATCH an except clause,
  * FINALLY the finally clause, IF an if statement or an elif clause, CASE a case clause.

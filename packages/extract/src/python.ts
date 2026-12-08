@@ -51,19 +51,10 @@ const notMine = (
   owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'meta',
 ): Disposition => Object.freeze({ state: 'not-mine', owner });
 
-/** Controller decision 235.2, until Pass B walks nested bodies (a later decision). */
-const NESTED_DEFINITION_GAP = Object.freeze({
-  construct: 'nested def or class statement',
-  nodeTypes: Object.freeze(['function_definition', 'class_definition', 'decorated_definition']),
-  reason:
-    "A def or class statement in a METHOD body runs its decorators, defaults, annotations, bases and keywords at once, and a nested class its own body, but Pass B walks no nested def or class, so those calls have no CALL node. Counted with Python's ast over the walked METHODs: yggdrasil 37 header calls and 0 in a class body, the stdlib 29 and 1.",
-  trackingId: 'BMO-159',
-});
-
 // The statement tier (CPG layers phase 2, L2c): each label from the node types the statement reader
 // (`readStatement`, below) reads as it, in its switch's order, with the elif, except, finally and case
 // clauses after their statement; METHOD_RETURN, CFG and CONTAINS from each walked METHOD's definition;
-// HAS_CALL from the `call` it ends at (a decorator in a body is a nested def's, with no CALL: 235.2).
+// HAS_CALL from the `call` or `decorator` it ends at (a def or class statement's decorators: decision 350).
 const STATEMENT_FROM = [
   'expression_statement',
   'pass_statement',
@@ -168,10 +159,10 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     SOURCE_FILE: notMine('filesystem-tier'),
     CFG: emits(...METHOD_FROM),
     CONTAINS: emits(...METHOD_FROM),
-    HAS_CALL: emits('call'),
+    HAS_CALL: emits('call', 'decorator'),
     CDG: emits(...METHOD_FROM),
   }),
-  gaps: Object.freeze([NESTED_DEFINITION_GAP]),
+  gaps: Object.freeze([]),
 });
 
 /**
@@ -941,28 +932,46 @@ function classifyImport(node: SyntaxNode): ImportInfo | undefined {
  * - `decorator`: a CallInfo of kind `decorator` for its expression (the decorator node's one named
  *   child): an identifier or an identifier attribute is read as a callee as above, with args `[]` (no
  *   argument list is written); a `call` expression (`@app.route("/")`) is read as that call (its
- *   callee and args), and the walker then descends only its arguments. Anything else is undefined.
+ *   callee and args), and the walker then descends only its arguments. Decision 350c: when the callee
+ *   part (a call's `function`, else the whole expression) holds a call (`@h(x).g(a)`), the CallInfo's
+ *   `walkInto` is that part, then the arguments. Any other decorator (`@d[i(0)]`) is `{ emits: 'none',
+ *   descend: 'into', walkInto: [its expression] }`: its calls are CALLs, its application is not.
  * - `lambda`: `{ emits: 'none', descend: 'transparent' }` (an inline callback: its calls count in the
  *   enclosing region).
  * - `function_definition`, `class_definition`, `decorated_definition`: `{ emits: 'none', descend:
- *   'stop' }` (a nested named declaration is never descended, decision 92).
+ *   'stop' }` (the walk does not descend it in place; Pass B walks its parts afterwards, decision 350).
  * - anything else: undefined (descend ordinarily).
  */
 function classifyExpression(node: SyntaxNode): ExpressionVerdict | undefined {
   if (IMPORT_STATEMENTS.has(node.type)) return classifyImport(node);
   if (TRANSPARENT.has(node.type)) return { emits: 'none', descend: 'transparent' };
   if (STOP.has(node.type)) return { emits: 'none', descend: 'stop' };
-  const expression = node.type === 'decorator' ? node.namedChildren[0] : node;
-  const kind: CallKind = node.type === 'decorator' ? 'decorator' : 'call';
-  if (expression?.type === 'call') {
-    const callee = expression.childForFieldName('function');
-    return callee === null
-      ? undefined
-      : callInfo(callee, kind, expression.childForFieldName('arguments'));
-  }
-  return node.type === 'decorator' && expression !== undefined
-    ? callInfo(expression, kind, null)
-    : undefined;
+  if (node.type === 'decorator') return classifyDecorator(node);
+  return node.type === 'call' ? classifyCallee(node, 'call') : undefined;
+}
+
+/** A `call` node read as its callee and arguments; `undefined` for a computed callee. */
+function classifyCallee(call: SyntaxNode, kind: CallKind): CallInfo | undefined {
+  const callee = call.childForFieldName('function');
+  return callee === null ? undefined : callInfo(callee, kind, call.childForFieldName('arguments'));
+}
+
+const holdsCall = (node: SyntaxNode): boolean =>
+  node.type === 'call' || node.namedChildren.some(holdsCall);
+
+function classifyDecorator(node: SyntaxNode): ExpressionVerdict | undefined {
+  const expression = node.namedChildren[0];
+  if (expression === undefined) return undefined;
+  const isCall = expression.type === 'call';
+  const info = isCall
+    ? classifyCallee(expression, 'decorator')
+    : callInfo(expression, 'decorator', null);
+  if (info === undefined) return { emits: 'none', descend: 'into', walkInto: [expression] };
+  const calleePart = isCall ? expression.childForFieldName('function') : expression;
+  // Decision 350c. Without a call in the callee part, the arguments are the whole walk.
+  return calleePart !== null && holdsCall(calleePart)
+    ? { ...info, walkInto: [calleePart, ...info.args.map((arg) => arg.node)] }
+    : info;
 }
 
 /**
@@ -1098,7 +1107,7 @@ function typeParameterName(node: SyntaxNode): SyntaxNode | undefined {
   return undefined;
 }
 
-function typeParameterNames(node: SyntaxNode | null): string[] {
+export function typeParameterNames(node: SyntaxNode | null): string[] {
   if (node === null) return [];
   const names: string[] = [];
   for (const child of node.namedChildren) {
@@ -1135,10 +1144,13 @@ function isBareAnnotation(node: SyntaxNode): boolean {
 export function collectScopeBindings(root: SyntaxNode | null): {
   readonly bindings: readonly PythonBinding[];
   readonly declared: ReadonlySet<string>;
+  /** The names `global` statements alone declare. */
+  readonly globals: ReadonlySet<string>;
 } {
   const bindings: PythonBinding[] = [];
   const declared = new Set<string>();
-  if (root === null) return { bindings, declared };
+  const globals = new Set<string>();
+  if (root === null) return { bindings, declared, globals };
 
   const walk = (node: SyntaxNode): void => {
     if (node.type === 'ERROR') return;
@@ -1220,7 +1232,9 @@ export function collectScopeBindings(root: SyntaxNode | null): {
       case 'global_statement':
       case 'nonlocal_statement': {
         for (const child of node.namedChildren) {
-          if (child.type === 'identifier' && child.text !== '') declared.add(child.text);
+          if (child.type !== 'identifier' || child.text === '') continue;
+          declared.add(child.text);
+          if (node.type === 'global_statement') globals.add(child.text);
         }
         return;
       }
@@ -1231,7 +1245,7 @@ export function collectScopeBindings(root: SyntaxNode | null): {
   };
 
   walk(root);
-  return { bindings, declared };
+  return { bindings, declared, globals };
 }
 
 /**
@@ -1246,7 +1260,8 @@ export function collectScopeBindings(root: SyntaxNode | null): {
  *   `typed_parameter`, `default_parameter`, `typed_default_parameter`, `list_splat_pattern` or
  *   `dictionary_splat_pattern`, as Pass A's PARAM reads it; separators bind nothing), plus every
  *   binding of its `body` (below) except the body's import fallbacks (decision 166, below).
- *   `imported` is the body's import names. `outside` is `[]` (Pass B walks only the body).
+ *   `imported` is the body's import names. `declaredGlobal` is the names of the body's `global`
+ *   statements (not `nonlocal`), absent when none. `outside` is `[]` (the frame is the body's).
  * - `lambda`: `bound` is its `parameters`' names (as above) plus every binding of its `body`
  *   (below); `imported` is `[]`; `outside` is `[the parameters node]` when it has one (a default is
  *   evaluated in the enclosing scope), else `[]`.
@@ -1326,6 +1341,7 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
         (name) => !body.declared.has(name),
       ),
       imported: bindingNames(bindings, true),
+      ...(body.globals.size > 0 ? { declaredGlobal: [...body.globals] } : {}),
       outside: [],
     };
   }
@@ -2322,26 +2338,45 @@ function isExceptStar(clause: SyntaxNode): boolean {
   return matched !== null && clause.text.startsWith('*', matched[0].length);
 }
 
-/** Nodes whose calls running the statement never evaluates: damage, a nested definition, a type alias. */
-const NOT_RUN: ReadonlySet<string> = new Set([
-  'ERROR',
-  'function_definition',
-  'class_definition',
-  'decorated_definition',
-  'type_alias_statement',
-]);
+/** Nodes whose calls running the statement never evaluates: damage and a type alias. */
+const NOT_RUN: ReadonlySet<string> = new Set(['ERROR', 'type_alias_statement']);
 
 /**
  * Calls `classifyExpression` emits, in source pre-order, through the parts that run now.
- * A CALL's named children are walked too. Never a nested def, class or decorated definition, a
- * `lambda` body, a `generator_expression` past its first iterable, an annotation `type` or a type
- * alias statement (its value and type parameters are lazy). `ERROR` nodes are skipped.
+ * A CALL's named children are walked too. A def statement runs its decorators and parameter defaults;
+ * a class statement its decorators, superclass list and body statements (decision 350). Never an
+ * annotation `type`, a return type, type parameters, a `lambda` body, a `generator_expression` past
+ * its first iterable or a type alias statement (its value and type parameters are lazy). `ERROR` nodes
+ * are skipped.
  */
 function collectCalls(roots: readonly (SyntaxNode | null)[]): readonly SyntaxNode[] {
   const calls: SyntaxNode[] = [];
+  const decorator = (node: SyntaxNode): void => {
+    const verdict = classifyExpression(node);
+    if (verdict?.emits === 'CALL') {
+      calls.push(node);
+      for (const part of verdict.walkInto ?? verdict.args.map((arg) => arg.node)) visit(part);
+    } else if (verdict?.emits === 'none' && verdict.descend === 'into') {
+      for (const part of verdict.walkInto) visit(part);
+    }
+  };
   const visit = (node: SyntaxNode | null): void => {
     if (node === null || NOT_RUN.has(node.type)) return;
-    if (node.type === 'lambda') {
+    if (node.type === 'decorated_definition') {
+      for (const child of node.namedChildren) {
+        if (child.type === 'decorator') decorator(child);
+      }
+      visit(node.childForFieldName('definition'));
+    } else if (node.type === 'function_definition') {
+      for (const param of node.childForFieldName('parameters')?.namedChildren ?? []) {
+        if (param.type === 'default_parameter' || param.type === 'typed_default_parameter') {
+          visit(param.childForFieldName('value'));
+        }
+      }
+    } else if (node.type === 'class_definition') {
+      visit(node.childForFieldName('superclasses'));
+      for (const child of node.childForFieldName('body')?.namedChildren ?? []) visit(child);
+    } else if (node.type === 'lambda') {
       visit(node.childForFieldName('parameters'));
     } else if (node.type === 'generator_expression') {
       const first = node.namedChildren.find((child) => child.type === 'for_in_clause');
@@ -2698,8 +2733,8 @@ function readMethodBody(body: SyntaxNode): readonly SyntaxNode[] | undefined {
  * bounds and defaults are lazy, PEP 695); an if's, elif's
  * or while's `condition`; a for's `left` and `right`; a with's `with_clause`; an except's `value`;
  * every named child of a match but its `body`; a case's patterns and `guard`; nothing for a try or a
- * finally. The walk does not enter a `function_definition`, `class_definition` or
- * `decorated_definition` (Pass B emits no CALL there) or a `lambda`'s `body`, and in a
+ * finally. A def or class statement runs what `collectCalls` states (decision 350): never a function's
+ * body, an annotation or a type parameter. The walk does not enter a `lambda`'s `body`, and in a
  * `generator_expression` enters only its first `for_in_clause`'s `right`: those run later, if ever.
  */
 function readStatement(node: SyntaxNode): StatementShape | undefined {
@@ -2847,12 +2882,22 @@ function memberFacts(root: SyntaxNode): (node: SyntaxNode, info: MemberInfo) => 
 }
 
 /**
- * SEAT (N2, BMO-196, controller decision 350): LanguageAdapter.definitionParts states the contract
- * (a def's type parameters, parameters and return annotation; a class's type parameters and
- * superclasses; an annotated MEMBER's annotation). Answers none until N2 is implemented.
+ * `LanguageAdapter.definitionParts` (controller decision 350; contract.ts states it): a def's type
+ * parameters, parameters and return annotation; a class's type parameters and superclasses; an
+ * annotated assignment statement's annotation. REAL.
  */
-function definitionParts(_node: SyntaxNode): readonly SyntaxNode[] {
-  return [];
+function definitionParts(node: SyntaxNode): readonly SyntaxNode[] {
+  const inner = node.type === 'decorated_definition' ? node.childForFieldName('definition') : node;
+  const fields = (...names: readonly string[]): readonly SyntaxNode[] =>
+    names.flatMap((name) => inner?.childForFieldName(name) ?? []);
+  if (inner?.type === 'function_definition') {
+    return fields('type_parameters', 'parameters', 'return_type');
+  }
+  if (inner?.type === 'class_definition') return fields('type_parameters', 'superclasses');
+  if (node.type !== 'expression_statement' || node.namedChildren.length !== 1) return [];
+  const only = node.namedChildren[0];
+  const type = only?.type === 'assignment' ? only.childForFieldName('type') : null;
+  return type === null ? [] : [type];
 }
 
 export const pythonAdapter: LanguageAdapter = {

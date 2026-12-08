@@ -199,8 +199,10 @@ export interface PythonPathOptions {
  *   `receiver-unknown`, before any rule below;
  * - no `nameParts`: unresolved `no-definition`; more than one: unresolved `receiver-unknown`;
  * - `boundLocally` (bound in an enclosing function scope, decision 147b): unresolved
- *   `no-definition`, before rule 1 (the extractor sets it only when the innermost binding is not an
- *   import alone, and no nested def or class has a SYMBOL: decision 92 never descends them);
+ *   `no-definition`, before rule 1 (the extractor sets it when the binding the site reads is not an
+ *   import of the site's own scope or the module: an enclosing function's import is a closure local,
+ *   decision 350. Nested defs and classes have SYMBOLs (decision 193 (4)), but rule 2's `symbolNamed`
+ *   names top-level ones only);
  * - `ref.builtin === 'certain'` (the extractor's word that CPython's lookup of N reaches the
  *   builtins, controller decisions 347e and 347f), before rules 1 to 3: the BUILTIN answer;
  * - the one name N in scope S:

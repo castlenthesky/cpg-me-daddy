@@ -4,11 +4,11 @@
 // it reads the javascript grammar by the TypeScript adapter's rules where the grammars agree. A
 // grammar with no adapter FAILS `grammar-unsupported` (I25).
 
-import type { FunctionNamesHook, StatementHook } from './cfg/types';
+import type { DefinitionNamesHook, FunctionNamesHook, StatementHook } from './cfg/types';
 import type { GrammarId, LanguageAdapter } from './contract';
 import { javaScriptAdapter } from './javascript';
 import { pythonAdapter, pythonStatements } from './python';
-import { pythonFlow, pythonFunctionNames } from './python-flow';
+import { pythonDefinitionNames, pythonFlow, pythonFunctionNames } from './python-flow';
 import { typescriptStatements } from './typescript-statements';
 import { tsxAdapter, typeScriptAdapter } from './typescript';
 
@@ -54,4 +54,12 @@ export function statementsFor(grammarId: GrammarId): StatementHook | undefined {
  */
 export function namesFor(grammarId: GrammarId): FunctionNamesHook | undefined {
   return grammarId === 'python' ? pythonFunctionNames : undefined;
+}
+
+/**
+ * REAL (decision 350d): the DefinitionNames reader for `grammarId`, for Pass B's type-parameter and
+ * class-`global` rules: python-flow.ts `pythonDefinitionNames` for python; none for any other grammar.
+ */
+export function definitionNamesFor(grammarId: GrammarId): DefinitionNamesHook | undefined {
+  return grammarId === 'python' ? pythonDefinitionNames : undefined;
 }

@@ -14,7 +14,13 @@ import type {
   LanguageAdapter,
 } from './contract';
 import { elementDigest, interfaceHash } from './digest';
-import { ADAPTER_GRAMMARS, adapterFor, namesFor, statementsFor } from './registry';
+import {
+  ADAPTER_GRAMMARS,
+  adapterFor,
+  definitionNamesFor,
+  namesFor,
+  statementsFor,
+} from './registry';
 import { pythonFloorOf } from './python-floor';
 import { syntaxErrorOf } from './syntax-error';
 import { EXTRACT_CONTRACT_VERSION } from './version';
@@ -114,6 +120,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       builder,
       statements,
       namesFor(request.grammarId),
+      definitionNamesFor(request.grammarId),
     );
     const built = builder.build();
 

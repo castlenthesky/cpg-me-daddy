@@ -293,15 +293,13 @@ export function dottedFirstPartBound(
     const target = lookup(chain, 0, name, true);
 
     // S: the site's own RefSite scope as Pass B gives it; R: S when it imports the name, else the module.
-    const inner = chain.findIndex((scope) => scope.kind === 'function');
-    let siteIndex = chain.length - 1;
-    if (inner >= 0) {
-      siteIndex = inner;
-    } else {
-      const classIndex = chain.findIndex((scope) => scope.kind === 'class');
-      const detached = chain.slice(0, Math.max(classIndex, 0)).some((s) => s.kind === 'lambda');
-      if (classIndex >= 0 && !detached) siteIndex = classIndex;
-    }
+    // The innermost function or class; a class under a lambda is not it (the lambda detaches).
+    let detached = false;
+    const found = chain.findIndex((scope) => {
+      if (scope.kind === 'lambda') detached = true;
+      return scope.kind === 'function' || (scope.kind === 'class' && !detached);
+    });
+    const siteIndex = found >= 0 ? found : chain.length - 1;
     const site = chain[siteIndex];
     const readIndex = site?.imported.has(name) === true ? siteIndex : chain.length - 1;
     const read = chain[readIndex];
