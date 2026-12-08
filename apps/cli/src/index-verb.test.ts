@@ -13,7 +13,7 @@
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -85,6 +85,7 @@ const REPORT: IndexReport = {
     floorUnknown: [],
     validity: { state: 'off', releases: [] },
   },
+  unreadable: [],
 };
 
 function fakeEngine(report: IndexReport = REPORT) {
@@ -430,6 +431,39 @@ describe('cpg index --dry-run wiring', () => {
       'failed src/d.tsx timeout: the tsx parse passed its 1000 ms budget',
       'damaged src/a.py 3:4 error',
       'failed src/c.py no-tree: planted',
+    ]);
+  });
+
+  // BMO-188 (controller decisions 348b, 348c): after the damaged and failed lines, one
+  // `unreadable <file|directory> <path> <reason>` line per report.unreadable entry, in report order
+  // (the engine sorts it; the CLI never does).
+  it('text format: an unreadable line per unreadable path, in report order, after the failed lines (BMO-188)', async () => {
+    const report: IndexReport = {
+      ...FAILED,
+      // A python line too: the unreadable lines come before it, right after the failed lines.
+      python: {
+        targets: [{ source: 'default', releases: ['3.12'], note: null, files: 1 }],
+        newerSyntax: [],
+        floorUnknown: [],
+        validity: { state: 'off', releases: [] },
+      },
+      unreadable: [
+        {
+          path: wsPath('zeta'),
+          entry: 'directory',
+          reason: "EACCES: permission denied, scandir 'zeta'",
+        },
+        { path: wsPath('a.py'), entry: 'file', reason: 'EIO: bad sector' },
+      ],
+    };
+    const r = await cli(['index', '--dry-run', W], fakeEngine(report).engine);
+    expect(r.stdout.slice(3)).toEqual([
+      'failed src/d.tsx timeout: the tsx parse passed its 1000 ms budget',
+      'damaged src/a.py 3:4 error',
+      'failed src/c.py no-tree: planted',
+      "unreadable directory zeta EACCES: permission denied, scandir 'zeta'",
+      'unreadable file a.py EIO: bad sector',
+      'python default 3.12 files=1',
     ]);
   });
 
@@ -816,6 +850,33 @@ describe('cpg index without --dry-run: round two', () => {
     expect(r.stdout.map((l) => JSON.parse(l) as unknown)).toMatchObject([{ body: report }]);
     expect(f.log).toEqual(['connect', 'index', 'close']);
   });
+});
+
+// BMO-188 (controller decision 348c Q5): the engine rejects a root it cannot list as `workspace`, so
+// nothing is written; the CLI says so as it says any workspace error: exit 1, one stderr line.
+describe('cpg index on a root it cannot read (BMO-188)', () => {
+  it.skipIf(process.getuid?.() === 0)(
+    'exit 1 naming the root and its reason, nothing on stdout, with and without --dry-run',
+    async () => {
+      const root = await workspace();
+      // Search only (0o111): listing the root fails, yet the config search still finds its .git and
+      // stops there. With 0o000 it could not see .git and would climb above tmpdir.
+      await chmod(root, 0o111);
+      try {
+        for (const flags of [['--dry-run'], []]) {
+          // oxlint-disable-next-line no-await-in-loop -- one run after the other
+          const r = await cli(['index', ...flags, root], createEngine);
+          expect([r.code, r.stdout, r.stderr]).toEqual([
+            EXIT.FAILED,
+            [],
+            [`cpg: workspace root cannot be read: ${root}: EACCES: permission denied, scandir '.'`],
+          ]);
+        }
+      } finally {
+        await chmod(root, 0o755);
+      }
+    },
+  );
 });
 
 describe('cpg index on a root that is not a directory (decision 165a)', () => {

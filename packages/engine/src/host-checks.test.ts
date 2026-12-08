@@ -8,7 +8,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { NODE_LABELS } from '@cpg/model';
+import { isWorkspacePath, NODE_LABELS, type WorkspacePath } from '@cpg/model';
 import { createMemoryStore } from '@cpg/sink';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -23,9 +23,14 @@ import {
   type AdmittedRevision,
   type GraphFile,
   type GraphRevision,
+  type UnreadablePath,
 } from './index';
 
 const at = (path: string, parent: string): AdmittedPath => ({ path, parent });
+function wsp(s: string): WorkspacePath {
+  if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
+  return s;
+}
 const inGraph = (...files: readonly string[]): readonly GraphFile[] =>
   files.map((file) => ({ file }));
 const rev = (path: string, revision_id: string): AdmittedRevision => ({ path, revision_id });
@@ -152,6 +157,100 @@ describe('filesystemReconciliation: admitted files vs the FILEs in the graph, pe
         1,
       ),
     ).toMatchObject({ state: 'fail', observed: 1, expected: 2, localisedTo: ['src'] });
+  });
+});
+
+const un = (path: string, entry: 'file' | 'directory', reason: string): UnreadablePath => ({
+  path: wsp(path),
+  entry,
+  reason,
+});
+
+// BMO-188 (controller decision 348c Q9): what the walk could not read fails the check, named with its
+// reason; the FILEs the graph keeps at or under it are neither extra nor missing, on either side.
+describe('filesystemReconciliation and unreadable paths (BMO-188)', () => {
+  const RE = "EACCES: permission denied, open 'e.py'";
+  const RL = "EACCES: permission denied, scandir 'locked'";
+
+  it('kept FILEs are left out; the check fails at each unreadable path, reasons in code-unit order', () => {
+    const r = filesystemReconciliation(
+      [at('a.ts', '.'), at('src/b.py', 'src')],
+      inGraph('a.ts', 'src/b.py', 'e.py', 'locked/d.py', 'locked/sub/s.py'),
+      3,
+      [un('locked', 'directory', RL), un('e.py', 'file', RE)],
+    );
+    expect(r).toEqual({
+      id: 'filesystem-reconciliation',
+      state: 'fail',
+      observed: 2,
+      expected: 2,
+      localisedTo: ['e.py', 'locked'],
+      detail: `0 missing, 0 extra, 2 unreadable: e.py (${RE}), locked (${RL})`,
+      asOfSeq: 3,
+    });
+  });
+
+  it('other offenders still count, beside the unreadable paths, in one code-unit order', () => {
+    const r = filesystemReconciliation(
+      [at('a.ts', '.'), at('src/new.ts', 'src')],
+      inGraph('a.ts', 'old/x.ts', 'z/k.ts'),
+      1,
+      [un('z', 'directory', 'R')],
+    );
+    expect(r).toMatchObject({
+      state: 'fail',
+      observed: 2,
+      expected: 2,
+      localisedTo: ['old', 'src', 'z'],
+      detail: '1 missing, 1 extra, 1 unreadable: z (R)',
+    });
+  });
+
+  // 'Z' (U+005A) sorts before 'a' in code units, after 'src' by locale; an unreadable FILE `g`
+  // covers only its own path, so g/k.ts still counts as extra.
+  it('localisedTo and the detail are in code-unit order; an unreadable file covers nothing under it', () => {
+    const r = filesystemReconciliation(
+      [at('a.ts', '.'), at('src/new.ts', 'src')],
+      inGraph('a.ts', 'g/k.ts', 'a/x.ts'),
+      1,
+      [un('a', 'directory', 'R2'), un('g', 'file', 'R3'), un('Z.py', 'file', 'R1')],
+    );
+    expect(r).toMatchObject({
+      state: 'fail',
+      observed: 2,
+      expected: 2,
+      localisedTo: ['Z.py', 'a', 'g', 'src'],
+      detail: '1 missing, 1 extra, 3 unreadable: Z.py (R1), a (R2), g (R3)',
+    });
+  });
+
+  it('an unreadable root leaves every FILE out and fails at "."', () => {
+    expect(
+      filesystemReconciliation([], inGraph('a.ts', 'src/b.py'), 1, [un('.', 'directory', 'R0')]),
+    ).toMatchObject({
+      state: 'fail',
+      observed: 0,
+      expected: 0,
+      localisedTo: ['.'],
+      detail: '0 missing, 0 extra, 1 unreadable: . (R0)',
+    });
+  });
+
+  it('both sides drop a covered path; a directory covers only what is under it, not a prefix', () => {
+    // .gitignore was read on the retry (admitted) but its rules were not applied (unreadable).
+    const r = filesystemReconciliation(
+      [at('.gitignore', '.'), at('srcx/a.ts', 'srcx')],
+      inGraph('.gitignore', 'srcx/a.ts', 'src/k.ts'),
+      1,
+      [un('.gitignore', 'file', 'R1'), un('src', 'directory', 'R2')],
+    );
+    expect(r).toMatchObject({
+      state: 'fail',
+      observed: 1,
+      expected: 1,
+      localisedTo: ['.gitignore', 'src'],
+      detail: '0 missing, 0 extra, 2 unreadable: .gitignore (R1), src (R2)',
+    });
   });
 });
 
