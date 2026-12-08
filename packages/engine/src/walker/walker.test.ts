@@ -321,6 +321,11 @@ describe('walkWorkspace and what it cannot read (BMO-188)', () => {
       [{ path: '.', parent: undefined }],
       [],
     ]);
+    expect(r.stats).toMatchObject({
+      directoriesVisited: 1,
+      directoriesUnreadable: 0,
+      filesSeen: 0,
+    });
   });
 
   it('a file and a directory deleted mid-walk are gone: neither seen, failed nor listed', async () => {
@@ -355,6 +360,25 @@ describe('walkWorkspace and what it cannot read (BMO-188)', () => {
         expect([r.skippedDirectories, r.stats.filesFailed]).toEqual([[], 1]);
       } finally {
         await chmod(join(root, '.gitignore'), 0o644);
+      }
+    },
+  );
+
+  // Here .gitignore is not admitted, so only its rules read can name it: an excluded file is never read.
+  it.skipIf(AS_ROOT)(
+    'a locked .gitignore the walk does not admit is still listed by its rules read',
+    async () => {
+      const root = await tree({ 'pkg/.gitignore': 'gen/\n', 'pkg/gen/x.py': 'x', 'a.py': 'a' });
+      await chmod(join(root, 'pkg/.gitignore'), 0o000);
+      try {
+        const r = await walk(root, { include: ['**/*.py'] });
+        expect(r.unreadable).toEqual([
+          { path: 'pkg/.gitignore', entry: 'file', reason: denied('open', 'pkg/.gitignore') },
+        ]);
+        expect(paths(r)).toEqual(['a.py', 'pkg/gen/x.py']);
+        expect(r.stats).toMatchObject({ filesSeen: 3, filesExcluded: 1, filesFailed: 0 });
+      } finally {
+        await chmod(join(root, 'pkg/.gitignore'), 0o644);
       }
     },
   );

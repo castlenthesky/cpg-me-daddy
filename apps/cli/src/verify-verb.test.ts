@@ -232,11 +232,26 @@ describe('cpg verify and what it cannot read (BMO-188)', () => {
         expect(r.stderr).toContain(
           `cpg: warning: unreadable, so nothing stored at or under them was removed: b.py (${reason})`,
         );
+        // A check that is not failing and names no path prints its detail too (verify.ts gives
+        // render-reconciliation this one); a check with no detail prints none, not an empty `: `.
+        expect(r.stdout).toContain(
+          'render-reconciliation unavailable observed=0 expected=0: no renderer consumer is enabled (ND-8)',
+        );
+        expect(r.stdout.filter((l) => l.endsWith(':') || l.endsWith(': '))).toEqual([]);
       } finally {
         await chmod(join(root, 'b.py'), 0o644);
       }
     },
   );
+
+  it('a check with no detail prints its line exactly as before', async () => {
+    const w = await workspace();
+    const r = await cli(['verify', w], fakeEngine('pass').engine);
+    expect(r.stdout).toEqual([
+      'verify pass',
+      ...IDS.map((id) => `${id} pass observed=0 expected=0`),
+    ]);
+  });
 
   // Q10's cpg.config.yaml: the config loader already refuses it before any engine (a pin, green at RED).
   it.skipIf(AS_ROOT)(

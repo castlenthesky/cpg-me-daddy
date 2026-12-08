@@ -206,6 +206,24 @@ describe('filesystemReconciliation and unreadable paths (BMO-188)', () => {
     });
   });
 
+  // 'Z' (U+005A) sorts before 'a' in code units, after 'src' by locale; an unreadable FILE `g`
+  // covers only its own path, so g/k.ts still counts as extra.
+  it('localisedTo and the detail are in code-unit order; an unreadable file covers nothing under it', () => {
+    const r = filesystemReconciliation(
+      [at('a.ts', '.'), at('src/new.ts', 'src')],
+      inGraph('a.ts', 'g/k.ts', 'a/x.ts'),
+      1,
+      [un('a', 'directory', 'R2'), un('g', 'file', 'R3'), un('Z.py', 'file', 'R1')],
+    );
+    expect(r).toMatchObject({
+      state: 'fail',
+      observed: 2,
+      expected: 2,
+      localisedTo: ['Z.py', 'a', 'g', 'src'],
+      detail: '1 missing, 1 extra, 3 unreadable: Z.py (R1), a (R2), g (R3)',
+    });
+  });
+
   it('an unreadable root leaves every FILE out and fails at "."', () => {
     expect(
       filesystemReconciliation([], inGraph('a.ts', 'src/b.py'), 1, [un('.', 'directory', 'R0')]),

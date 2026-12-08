@@ -415,6 +415,12 @@ describe('cpg index --dry-run wiring', () => {
   it('text format: an unreadable line per unreadable path, in report order, after the failed lines (BMO-188)', async () => {
     const report: IndexReport = {
       ...FAILED,
+      // A python line too: the unreadable lines come before it, right after the failed lines.
+      python: {
+        targets: [{ source: 'default', releases: ['3.12'], note: null, files: 1 }],
+        newerSyntax: [],
+        floorUnknown: [],
+      },
       unreadable: [
         {
           path: wsPath('zeta'),
@@ -431,6 +437,7 @@ describe('cpg index --dry-run wiring', () => {
       'failed src/c.py no-tree: planted',
       "unreadable directory zeta EACCES: permission denied, scandir 'zeta'",
       'unreadable file a.py EIO: bad sector',
+      'python default 3.12 files=1',
     ]);
   });
 
@@ -826,7 +833,9 @@ describe('cpg index on a root it cannot read (BMO-188)', () => {
     'exit 1 naming the root and its reason, nothing on stdout, with and without --dry-run',
     async () => {
       const root = await workspace();
-      await chmod(root, 0o000);
+      // Search only (0o111): listing the root fails, yet the config search still finds its .git and
+      // stops there. With 0o000 it could not see .git and would climb above tmpdir.
+      await chmod(root, 0o111);
       try {
         for (const flags of [['--dry-run'], []]) {
           // oxlint-disable-next-line no-await-in-loop -- one run after the other

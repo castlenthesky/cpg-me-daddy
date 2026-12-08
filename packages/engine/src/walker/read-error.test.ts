@@ -82,6 +82,29 @@ describe('readPath (BMO-188)', () => {
     expect(s.calls()).toBe(2);
   });
 
+  // A retry after any timer (setTimeout, setImmediate) runs after the marker's setImmediate: an
+  // immediate one runs on promise jobs alone, before it.
+  it.each(RETRIED)('%s is retried at once, with no timer between the two reads', async (code) => {
+    const r = await root();
+    let macrotaskRan = false;
+    const seen: boolean[] = [];
+    const read = async (): Promise<string> => {
+      seen.push(macrotaskRan);
+      if (seen.length === 1) {
+        setImmediate(() => {
+          macrotaskRan = true;
+        });
+        throw sysErr(code, `${code}: busy`);
+      }
+      return 'second';
+    };
+    expect(await readPath(join(r, 'p.py'), wp('p.py'), read)).toEqual({
+      kind: 'read',
+      value: 'second',
+    });
+    expect(seen).toEqual([false, false]);
+  });
+
   it.each(RETRIED)(
     '%s twice is unreadable with the retry error, never a third read',
     async (code) => {
@@ -110,6 +133,15 @@ describe('readPath (BMO-188)', () => {
     },
   );
 
+  it('ENOENT where lstat answers ENOTDIR (its parent is a file): gone, read once', async () => {
+    const r = await root();
+    const s = script(sysErr('ENOENT', 'ENOENT: no such file'), 'x');
+    expect(await readPath(join(r, 'p.py', 'sub.py'), wp('p.py/sub.py'), s.read)).toEqual({
+      kind: 'gone',
+    });
+    expect(s.calls()).toBe(1);
+  });
+
   it.each([
     ['a good read: read', ['ENOENT', 'again'], { kind: 'read', value: 'again' }],
     ['ENOENT again: gone', ['ENOENT', 'ENOENT'], { kind: 'gone' }],
@@ -118,6 +150,11 @@ describe('readPath (BMO-188)', () => {
       'EACCES: unreadable, with the last error',
       ['ENOENT', 'EACCES'],
       { kind: 'unreadable', reason: "EACCES: last, open 'p.py'" },
+    ],
+    [
+      'EBUSY: unreadable, never retried after the lstat',
+      ['ENOENT', 'EBUSY'],
+      { kind: 'unreadable', reason: "EBUSY: last, open 'p.py'" },
     ],
   ])('gone, but lstat finds it again (an atomic save), then %s', async (_name, steps, expected) => {
     const r = await root();
@@ -130,6 +167,34 @@ describe('readPath (BMO-188)', () => {
     );
     expect(await readPath(abs, wp('p.py'), s.read)).toEqual(expected);
     expect(s.calls()).toBe(2);
+  });
+
+  it('a transient code, then ENOENT, and lstat finds it: read on the third read', async () => {
+    const r = await root();
+    const s = script(sysErr('EBUSY', 'EBUSY: busy'), sysErr('ENOENT', 'ENOENT: gone'), 'third');
+    expect(await readPath(join(r, 'p.py'), wp('p.py'), s.read)).toEqual({
+      kind: 'read',
+      value: 'third',
+    });
+    expect(s.calls()).toBe(3);
+  });
+
+  it.each([
+    ['an Error with no code', new Error('boom'), 'UNKNOWN: boom'],
+    ['a value that is not an Error', 'thrown string', 'UNKNOWN: thrown string'],
+  ])('a read that rejects with %s: unreadable, never thrown', async (_name, thrown, reason) => {
+    const r = await root();
+    let calls = 0;
+    const read = async (): Promise<string> => {
+      calls += 1;
+      // oxlint-disable-next-line no-throw-literal -- a read may reject with anything
+      throw thrown;
+    };
+    expect(await readPath(join(r, 'p.py'), wp('p.py'), read)).toEqual({
+      kind: 'unreadable',
+      reason,
+    });
+    expect(calls).toBe(1);
   });
 
   it('a transient code, then ENOENT on a path lstat cannot find: gone after two reads', async () => {
@@ -200,9 +265,25 @@ describe('errorCode and unreadableReason (BMO-188)', () => {
       sysErr('EIO', `bad sector under ${ABS}`),
       'EIO: bad sector under src/e.py',
     ],
+    [
+      'a message that starts with its code but not `<code>: ` gets the prefix',
+      sysErr('EIO', 'EIO bad'),
+      'EIO: EIO bad',
+    ],
     ['an Error without a code', new Error('boom'), 'UNKNOWN: boom'],
     ['not an Error', 'weird', 'UNKNOWN: weird'],
+    ['not an Error, naming the absolute path', `lost ${ABS}`, 'UNKNOWN: lost src/e.py'],
   ])('unreadableReason: %s', (_name, error, reason) => {
     expect(unreadableReason(error, ABS, wp('src/e.py'))).toBe(reason);
+  });
+
+  // A replacement string's `$&` and a pattern's `+`, `(`, `)` and `.` are plain text here.
+  it.each([
+    ['/w/src/$&.py', 'src/$&.py'],
+    ['/w/a+b/(x).py', 'a+b/(x).py'],
+  ])('unreadableReason: the path %s is replaced as plain text', (abs, path) => {
+    expect(unreadableReason(sysErr('EACCES', `EACCES: no, open '${abs}'`), abs, wp(path))).toBe(
+      `EACCES: no, open '${path}'`,
+    );
   });
 });

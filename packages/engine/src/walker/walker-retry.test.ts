@@ -104,4 +104,27 @@ describe('walkWorkspace reads through readPath (BMO-188)', () => {
     expect(r.files.map((f) => [f.path, f.revision_id])).toEqual([['a.py', sha256('A')]]);
     expect([r.unreadable, r.stats.filesSeen, r.stats.filesFailed]).toEqual([[], 1, 0]);
   });
+
+  it('gone at the read after its stat: not seen; unreadable at its stat: seen, failed, listed', async () => {
+    const root = await tree({ 'a.py': 'A', 'b.py': 'B', 'c.py': 'C' });
+    fail(root, 'readFile', 'a.py', 'ENOENT', 'ENOENT');
+    fail(root, 'stat', 'b.py', 'EPERM');
+    const r = await walkWorkspace({ root, languageOf });
+    expect(r.files.map((f) => f.path)).toEqual(['c.py']);
+    expect(r.unreadable).toEqual([
+      { path: 'b.py', entry: 'file', reason: "EPERM: injected 1, stat 'b.py'" },
+    ]);
+    expect(r.stats).toMatchObject({ filesSeen: 2, filesFailed: 1 });
+  });
+
+  it('a .gitignore its rules read cannot read is listed once, then read and emitted as a file', async () => {
+    const root = await tree({ '.gitignore': 'gen/\n', 'gen/x.py': 'X', 'a.py': 'A' });
+    fail(root, 'readFile', '.gitignore', 'EIO', 'EIO');
+    const r = await walkWorkspace({ root, languageOf });
+    expect(r.unreadable).toEqual([
+      { path: '.gitignore', entry: 'file', reason: "EIO: injected 2, open '.gitignore'" },
+    ]);
+    expect(r.files.map((f) => f.path)).toEqual(['.gitignore', 'a.py', 'gen/x.py']);
+    expect([r.skippedDirectories, r.stats.filesFailed]).toEqual([[], 0]);
+  });
 });

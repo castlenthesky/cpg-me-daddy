@@ -72,9 +72,10 @@ describe('filesystemTier', () => {
       ],
       files: [],
     });
-    expect(tier.nodes.map((n) => [n.data?.['path'], n.data?.['status']])).toEqual([
-      ['.', 'ready'],
-      ['locked', 'error'],
+    // DIRECTORY's schema has path, name and status only: the reason is not written on it.
+    expect(tier.nodes.map((n) => n.data)).toStrictEqual([
+      { path: '.', name: '.', status: 'ready' },
+      { path: 'locked', name: 'locked', status: 'error' },
     ]);
   });
 

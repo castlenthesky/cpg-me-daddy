@@ -344,11 +344,13 @@ export function indexRemovalCases(
       it.skipIf(process.getuid?.() === 0)(
         'unreadable paths: a fresh index keeps and marks them, removes nothing, and verify fails naming them; readable again, the graph is a fresh index',
         async () => {
+          // locked/mid holds no FILE of its own: only its DIRECTORY says it is there.
           const root = await treeIn(roots, {
             ...FILES,
             ...NOTES,
             'locked/d.py': 'def h():\n    return 4\n',
             'locked/sub/s.py': 'S = 1\n',
+            'locked/mid/leaf/m.py': 'M = 1\n',
           });
           const graph = await harness.graph('removals unreadable');
           await indexWith(graph.engine(), target, root);
@@ -358,10 +360,45 @@ export function indexRemovalCases(
           try {
             const ops = await writesOf(graph, () => indexWith(graph.engine(), target, root));
             expectWrites(ops, { removals: [], deletes: [] });
+            // A fresh engine's memory store holds nothing: the stored revisions come from the
+            // graph's fileStates, and the merge carries every kept FILE (covered or not) at its
+            // stored revision after the walk's files, then the DIRECTORYs under `locked` as error.
+            const merge = ops.find((op) => op.kind === 'merge-filesystem');
+            const rev = (path: string): unknown => dataOf(before, 'FILE', path)?.['revision_id'];
+            expect(
+              merge?.kind === 'merge-filesystem' &&
+                merge.files.map((r) => [
+                  r.key,
+                  r.properties['revision_id'],
+                  r.properties['content_hash'],
+                ]),
+            ).toEqual(
+              [
+                'b.py',
+                'pkg/__init__.py',
+                'pkg/c.py',
+                'a.py',
+                'locked/d.py',
+                'locked/mid/leaf/m.py',
+                'locked/sub/s.py',
+                'notes.txt',
+              ].map((path) => [path, rev(path), rev(path)]),
+            );
+            expect(
+              merge?.kind === 'merge-filesystem' &&
+                merge.directories.map((r) => [r.key, r.properties['status']]),
+            ).toEqual([
+              ['.', 'ready'],
+              ['locked', 'error'],
+              ['pkg', 'ready'],
+              ['locked/mid', 'error'],
+              ['locked/mid/leaf', 'error'],
+              ['locked/sub', 'error'],
+            ]);
             const lines = await graph.lines();
             expect(filePaths(lines)).toEqual(filePaths(before));
             expect(
-              ['a.py', 'locked/d.py', 'locked/sub/s.py'].map((p) => [
+              ['a.py', 'locked/d.py', 'locked/mid/leaf/m.py', 'locked/sub/s.py'].map((p) => [
                 dataOf(lines, 'FILE', p)?.['status'],
                 dataOf(lines, 'FILE', p)?.['error_reason'],
                 ownedBy(lines, p),
@@ -370,11 +407,14 @@ export function indexRemovalCases(
               ['error', denied('open', 'a.py'), []],
               ['error', denied('scandir', 'locked'), []],
               ['error', denied('scandir', 'locked'), []],
+              ['error', denied('scandir', 'locked'), []],
             ]);
             expect(dataOf(lines, 'FILE', 'notes.txt')).toEqual(dataOf(before, 'FILE', 'notes.txt'));
             expect(
-              ['locked', 'locked/sub'].map((p) => dataOf(lines, 'DIRECTORY', p)?.['status']),
-            ).toEqual(['error', 'error']);
+              ['locked', 'locked/mid', 'locked/mid/leaf', 'locked/sub'].map(
+                (p) => dataOf(lines, 'DIRECTORY', p)?.['status'],
+              ),
+            ).toEqual(['error', 'error', 'error', 'error']);
             const report = await verifyWith(graph.engine(), target, root);
             expect(checkOf(report, 'filesystem-reconciliation')).toMatchObject({
               state: 'fail',
@@ -382,6 +422,50 @@ export function indexRemovalCases(
             });
           } finally {
             await Promise.all(locked.map((abs) => chmod(abs, 0o755)));
+          }
+          await indexWith(graph.engine(), target, root);
+          expect(await graph.lines()).toEqual(await freshLines(root));
+          await expectVerifyPasses(graph, root);
+        },
+      );
+
+      // An orphan (decision 291: code nodes with no FILE, a stored revision of '') under an unreadable
+      // directory has no stored revision: it is neither written as a FILE nor made an error FILE, and
+      // its code is not removed while the directory cannot be read.
+      it.skipIf(process.getuid?.() === 0)(
+        'an orphan under an unreadable directory: no FILE is written for it, and its code stays',
+        async () => {
+          const root = await treeIn(roots, {
+            ...FILES,
+            'locked/d.py': 'def h():\n    return 4\n',
+            'locked/o.py': 'def o():\n    return 5\n',
+          });
+          const graph = await harness.graph('removals unreadable orphan');
+          const engine = graph.engine();
+          await indexWith(engine, target, root);
+          await rm(join(root, 'locked', 'o.py'));
+          graph.loseAt('delete-file');
+          await expect(indexWith(engine, target, root)).rejects.toThrow(/lost at delete-file/);
+          graph.loseAt(undefined);
+          const orphaned = await graph.lines();
+          expect(filePaths(orphaned)).not.toContain('locked/o.py');
+          expect(ownedBy(orphaned, 'locked/o.py')).not.toEqual([]);
+          await chmod(join(root, 'locked'), 0o000);
+          try {
+            const ops = await writesOf(graph, () => indexWith(graph.engine(), target, root));
+            expectWrites(ops, { removals: [], deletes: [] });
+            const merge = ops.find((op) => op.kind === 'merge-filesystem');
+            expect(
+              merge?.kind === 'merge-filesystem' && merge.files.map((r) => r.key).toSorted(),
+            ).toEqual(['a.py', 'b.py', 'locked/d.py', 'pkg/__init__.py', 'pkg/c.py']);
+            expect(
+              ops.flatMap((op) => (op.kind === 'replace-file' ? [op.file] : [])).toSorted(),
+            ).toEqual(['a.py', 'b.py', 'locked/d.py', 'pkg/__init__.py', 'pkg/c.py']);
+            const lines = await graph.lines();
+            expect(filePaths(lines)).not.toContain('locked/o.py');
+            expect(ownedBy(lines, 'locked/o.py')).toEqual(ownedBy(orphaned, 'locked/o.py'));
+          } finally {
+            await chmod(join(root, 'locked'), 0o755);
           }
           await indexWith(graph.engine(), target, root);
           expect(await graph.lines()).toEqual(await freshLines(root));
