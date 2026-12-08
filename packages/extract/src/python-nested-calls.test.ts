@@ -978,6 +978,23 @@ describe('decision 350d: a written class global, a generic class method, a dotte
   });
 });
 
+// Sabotage gaps (two surviving mutants; CPython 3.12 dis): a generic def's body in f reads S from its
+// annotation scope (LOAD_DEREF), so the module's S reaches nothing there. A typed default is evaluated
+// outside the annotation scope like any default (LOAD_NAME T at module level): the module's T reaches it.
+describe("sabotage gaps: a generic def's own type parameters; a typed default", () => {
+  it("u(S) in a generic def in f: the module's S reaches nothing", async () => {
+    const file = await extract(src('S = 0', 'def f():', '    def g[S]():', '        u(S)'));
+    expect(calls(file)).toEqual(['f.g:0 call u args=1 4:8-4:12 -> METHOD:f.g']);
+    expect(reaching(file)).toEqual([]);
+  });
+
+  it("d(T) as a generic def's typed default reads the module's T", async () => {
+    const file = await extract(src('T = 0', 'def h[T](a: int = d(T)): pass'));
+    expect(calls(file)).toEqual(['$root:0 call d args=1 2:18-2:22 -> MODULE:$root']);
+    expect(reaching(file)).toEqual(['MEMBER:T -> CALL:$root:0 variable=T']);
+  });
+});
+
 /** The texts of `definitionParts(node)`; `absent` when the adapter has no hook. */
 const partTexts = (node: SyntaxNode | null | undefined): string[] => {
   if (node === null || node === undefined) return ['missing'];
