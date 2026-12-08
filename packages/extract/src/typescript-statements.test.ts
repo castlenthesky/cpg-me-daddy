@@ -626,6 +626,38 @@ describe('typescriptStatements: calls, walked as Pass B walks them', () => {
   });
 });
 
+// D2 (BMO-185; controller decisions 346d and 346e): a family-1 call (a generic call the grammar binds
+// under an operator) is collected as Pass B reads it, through the view: its text is tsc's CALL range
+// (typescript-calls.test.ts's family-1 rows). A body holding a family-2 form (typescript-misread.ts's
+// M1-M4) has no tier, as decision 327 rules for damage; a misreading outside the body leaves it one.
+describe('typescriptStatements: D2', () => {
+  it('collects a family-1 call as tsc reads it', async () => {
+    const lines = await read(
+      inF(['const y = !f<Row>(a).v;', 'a + o.m<Row>(c);', 'await await f<Row>(a);'], 'async '),
+    );
+    expect(lines).toEqual([
+      'stmt variable lexical_declaration raises calls=[f<Row>(a)]',
+      `${EXPR} raises calls=[o.m<Row>(c)]`,
+      `${EXPR} raises calls=[await f<Row>(a)]`,
+    ]);
+  });
+
+  it.each([
+    ['M1, a tagged template read as comparisons', 'const y = f<Row>`t`;'],
+    ['M1, an awaited call after a type assertion', 'const y = <X>await f<Row>(a);'],
+    ['M2, a tagged template bound to a new', 'const y = new f<Row>`t`;'],
+    ['M3, new new', 'const y = new new C!<Row>(a);'],
+    ['M4, `&&` read in type arguments', 'if (a < o.b && c > (o.d)) {}'],
+  ])('answers no tier for a body holding %s', async (_what, form) => {
+    expect(await read(inF(['g();', form], 'async '))).toEqual(['NO TIER']);
+  });
+
+  it('keeps the tier when the misreading lies outside the body', async () => {
+    const source = 'const z = f<Row>`t`;\nfunction f(a) {\n  g();\n}\n';
+    expect(await read(source)).toEqual([`${EXPR} raises calls=[g()]`]);
+  });
+});
+
 describe('typescriptStatements: closures (decision 326 Q4), outermost only', () => {
   it('reads class expressions, a nested lambda_named, nested arrows and a class heritage', async () => {
     const lines = await read(

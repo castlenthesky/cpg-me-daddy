@@ -7,6 +7,7 @@
 import type { Branch, Clause, Handler, Header, StatementHook, StatementShape } from './cfg/types';
 import type { SyntaxNode } from './contract';
 import { typeScriptAdapter } from './typescript';
+import { firstMisread } from './typescript-misread';
 
 type Node = SyntaxNode;
 
@@ -62,7 +63,7 @@ function isDamaged(node: Node): boolean {
 }
 
 function hasNoTier(body: Node): boolean {
-  if (body.hasError === true) return true;
+  if (body.hasError === true || firstMisread(body) !== undefined) return true;
   const stack = [body];
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
     if (isDamaged(node)) return true;

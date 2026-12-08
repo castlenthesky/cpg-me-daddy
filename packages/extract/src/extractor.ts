@@ -129,7 +129,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
 
     const exports = tree.type === 'ERROR' ? undefined : fileAdapter.moduleExports?.(tree);
 
-    const syntaxError = syntaxErrorOf(request.root);
+    const syntaxError = syntaxErrorOf(request.root, fileAdapter.misreadAt?.(request.root));
     const pythonFloor = request.grammarId === 'python' ? pythonFloorOf(tree) : undefined;
     const file: ExtractedFile = {
       path: rawPath,
