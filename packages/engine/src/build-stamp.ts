@@ -197,20 +197,25 @@ function codeOfProcess(selfFile: string): readonly string[] {
   return code;
 }
 
-// This engine's own code is read as this module loads, the moment closest to when the process
-// loaded that code. A failure here is not kept: the first extractBuild call reads again and
-// rejects loudly with it.
-try {
-  codeOfProcess(STAMP_MODULE);
-} catch {
-  // read again, loudly, on the first call
-}
+// This engine's own code is read on the tick after this module loads (controller decision 347c): a
+// CommonJS require is synchronous, so by then the host's whole static module graph is loaded, every
+// covered @cpg module with it, and the read describes the code the process runs. No covered module
+// loads lazily after it (tools/build-stamp-loaded.test.mjs). A failure here is not kept: the first
+// extractBuild call reads again and rejects loudly with it.
+process.nextTick(() => {
+  try {
+    codeOfProcess(STAMP_MODULE);
+  } catch {
+    // read again, loudly, on the first call
+  }
+});
 
 /**
  * The engine's default `extractBuild`. Each call resolves `buildStamp([...code, ...grammar])`:
  * `code` is `codeLines(selfFile).lines`, read once per process for each `selfFile` and shared by
- * every extractBuild the process makes (for `STAMP_MODULE`, as this module loads; else on the first
- * call that succeeds; a failed read is tried again on the next call); `grammar` is
+ * every extractBuild the process makes (for `STAMP_MODULE`, on the tick after this module loads,
+ * once the process's static module graph is loaded; else on the first call that succeeds; a failed
+ * read is tried again on the next call); `grammar` is
  * `await grammars()`, asked on every call, so a parser that loads after a failed start moves the
  * stamp. Rejects with an EngineError, kind `engine-rejected`, message starting
  * `extraction build: `, when either throws (codeLines' own EngineError as it is).

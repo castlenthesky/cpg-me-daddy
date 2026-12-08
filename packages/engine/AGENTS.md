@@ -29,11 +29,12 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   module's own file, never `require.resolve`) or, when a bundler inlined the engine, every `.js` beside the bundle
   (bundle mode); plus one line per covered grammar from the code tier's ONE ParseService (`CodeTier.grammarLines`:
   `ensureReady`, then `provenance()`: package, version, file name, bytes hash, or why it is unavailable). Code lines
-  are read once per process per module file (the engine's own as build-stamp loads; a failed read is tried again
-  on the next ask) and shared by every engine the process makes, since a process runs the code it loaded (V1 gate
-  finding: kept per engine, an engine made after a rebuild stamped code the process does not run); grammar lines
-  are asked every time. A failure is an EngineError
-  `engine-rejected`, `extraction build: ...`. `index` asks `EngineDeps.extractBuild` once per run, after the code
+  are read once per process per module file and shared by every engine the process makes, since a process runs the
+  code it loaded (V1 gate finding: kept per engine, an engine made after a rebuild stamped code the process does not
+  run). The engine's own are read on the tick after build-stamp loads, when the host's static module graph, every
+  covered module with it, is loaded (decision 347c; `tools/build-stamp-loaded.test.mjs` shows no covered module
+  loads later); a failed read is tried again on the next ask. Grammar lines are asked every time. A failure is an
+  EngineError `engine-rejected`, `extraction build: ...`. `index` asks `EngineDeps.extractBuild` once per run, after the code
   tier and before the first write, only when a file is covered; a rejection rejects the run with nothing written.
   The watch asks it before each replace-file. `verify`'s revision-reconciliation also fails each FILE the code tier
   wrote whose `extract_build` is not this engine's (`BuildRecord`); a rejection makes that check `unavailable`.
