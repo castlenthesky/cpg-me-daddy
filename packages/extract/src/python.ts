@@ -1372,9 +1372,10 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
  *   each other form's names `{ name, imported: false, node: the identifier that binds it }` (a
  *   target's identifier, a def's or class's `name`, a walrus's `name`, a capture's identifier, a type
  *   alias's name), minus the body's import fallbacks (decision 166, as functionScope's). Then each
- *   binding whose name a `global` or `nonlocal` statement of the body declares is dropped, and each
- *   `annotationOnly` binding (`x: int`) of a name every binding of the body is: an annotation with no
- *   value binds nothing in a class body at run time (decision 347f Q2).
+ *   binding whose name a `global` or `nonlocal` statement of the body declares is dropped, and so is
+ *   each `annotationOnly` binding (`x: int`): an annotation with no value stores nothing in a class
+ *   body at run time, so another binding of the name counts from its own position (decisions 347f Q2
+ *   and 347k).
  * - `typeParams`: the type parameter names of its `type_parameters` field (`[]` without one).
  */
 function classScope(node: SyntaxNode): ClassScope | undefined {
@@ -1384,14 +1385,9 @@ function classScope(node: SyntaxNode): ClassScope | undefined {
   if (definition?.type !== 'class_definition') return undefined;
   const bodyNode = definition.childForFieldName('body');
   const body = collectScopeBindings(bodyNode);
-  const valued = new Set(
-    body.bindings.filter((binding) => binding.annotationOnly !== true).map(({ name }) => name),
-  );
   return {
     bindings: withoutImportFallbacks(body.bindings, bodyNode).filter(
-      (binding) =>
-        !body.declared.has(binding.name) &&
-        (binding.annotationOnly !== true || valued.has(binding.name)),
+      (binding) => !body.declared.has(binding.name) && binding.annotationOnly !== true,
     ),
     typeParams: typeParameterNames(definition.childForFieldName('type_parameters')),
   };
