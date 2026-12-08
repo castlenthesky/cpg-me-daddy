@@ -736,3 +736,27 @@ describe('timers and failures (round two)', () => {
     });
   });
 });
+
+// ── after the implementation: sabotage gap (PV1a mutant 13) ──
+
+describe('a settled check leaves no timer for the next (sabotage gap)', () => {
+  it('a check answered 1 ms inside its budget: the next check, sent at once, still has its whole budget', async () => {
+    const s = setup();
+    const a = pending(s.validator.check('3.12', enc('a\n')));
+    await flush();
+    s.procs[0]?.out(READY('3.12'));
+    await flush();
+    await s.advance(CHECK_BUDGET_MS - 1);
+    s.procs[0]?.answer({ ok: true });
+    await flush();
+    expect(a.outcome).toEqual({ kind: 'accepted' });
+    const b = pending(s.validator.check('3.12', enc('b\n')));
+    await flush();
+    // The moment a's budget would have run out: b has been in flight 1 ms.
+    await s.advance(1);
+    expect([b.settled, s.procs[0]?.killed]).toEqual([false, false]);
+    s.procs[0]?.answer({ ok: true });
+    await flush();
+    expect(b.outcome).toEqual({ kind: 'accepted' });
+  });
+});

@@ -5,7 +5,7 @@
 // python-validity.ts's rules and decision 348d, never from running the code. The tree-damage texts are
 // engine-python-versions.test.ts's R8 fixtures (PEP 696 default 1:6 error, lazy import 1:0 error).
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { GraphPayload } from '@cpg/model';
@@ -473,9 +473,19 @@ async function watched(root: string, deps: EngineDeps) {
   await until(() => events.some((e) => e.kind === 'ready'), 'ready');
   const batches = (): number => events.filter((e) => e.kind === 'batch').length;
   /** Fires one `kind` event at `path` (after the disk has it), and resolves on its batch. */
-  async function fire(kind: 'created' | 'changed' | 'deleted', path: string): Promise<void> {
+  async function fire(
+    kind: 'created' | 'changed' | 'deleted' | 'moved',
+    path: string,
+    fromPath?: string,
+  ): Promise<void> {
     const before = batches();
-    backend.fire({ kind, path: join(root, path), entry: 'file', observedAt: Date.now() });
+    backend.fire({
+      kind,
+      path: join(root, path),
+      entry: 'file',
+      observedAt: Date.now(),
+      ...(fromPath !== undefined ? { fromPath: join(root, fromPath) } : {}),
+    });
     await until(() => batches() > before, `a batch for ${path}`);
   }
   /** Writes `text` to `path`, fires one change, and resolves on its batch. */
@@ -493,6 +503,11 @@ async function watched(root: string, deps: EngineDeps) {
     await rm(join(root, path));
     await fire('deleted', path);
   }
+  /** Renames `from` to `to` and fires one native move. */
+  async function move(from: string, to: string): Promise<void> {
+    await rename(join(root, from), join(root, to));
+    await fire('moved', to, from);
+  }
   const warnings = (): string[] => events.flatMap((e) => (e.kind === 'warning' ? [e.message] : []));
   const stop = async (): Promise<void> => {
     controller.abort();
@@ -501,7 +516,7 @@ async function watched(root: string, deps: EngineDeps) {
   // The watch's session holds the store open: read it in place (closing it here would stop the watch's
   // writes), as parse-timeout.test.ts and parser-missing.test.ts do.
   const graph = async (): Promise<GraphPayload> => memory.readAll();
-  return { events, save, create, remove, warnings, stop, graph };
+  return { events, save, create, remove, move, warnings, stop, graph };
 }
 
 describe('watch with EngineDeps.locatePython (decision 348d Q5)', () => {
@@ -645,6 +660,43 @@ describe('watch: every pyproject.toml change warns (round two)', () => {
       expect(w.warnings().slice(before)).toEqual([
         `pkg/pyproject.toml ${tail}`,
         `pyproject.toml ${tail}`,
+      ]);
+    },
+    WATCH_MS,
+  );
+});
+
+// ── after the implementation: sabotage gaps (PV1a mutants 28 and 29) ──
+
+describe('watch: sabotage gaps', () => {
+  it(
+    'a saved TypeScript file is never judged by CPython, even when its text is one CPython rejects',
+    async () => {
+      const cpython = fakeCpython();
+      const root = await tree({
+        'pyproject.toml': PROJ('>=3.11'),
+        'a.py': 'x = 1\n',
+        'm.ts': 'let y = 1;\n',
+      });
+      const w = await watched(root, { processHost: cpython.host, locatePython: locator() });
+      // Valid TypeScript, and a text the fake CPython rejects at 3.11.
+      await w.save('m.ts', TYPE_ALIAS);
+      expect(cpython.asked.filter((a) => a.endsWith(TYPE_ALIAS))).toEqual([]);
+      expect(syntaxErrorOn(await w.graph(), 'm.ts')).toBeUndefined();
+    },
+    WATCH_MS,
+  );
+
+  it(
+    'a pyproject.toml moved away warns with the path it left',
+    async () => {
+      const cpython = fakeCpython();
+      const root = await tree({ 'pyproject.toml': PROJ('>=3.12'), 'a.py': 'x = 1\n' });
+      const w = await watched(root, { processHost: cpython.host, locatePython: locator() });
+      const before = w.warnings().length;
+      await w.move('pyproject.toml', 'pyproject.old');
+      expect(w.warnings().slice(before)).toEqual([
+        'pyproject.toml changed: the watch judges Python files against the ranges read when it started, until the next index',
       ]);
     },
     WATCH_MS,
