@@ -30,14 +30,22 @@ import type { FalkorGraphClient, FalkorStore, QueryOptions, Timed } from './type
 
 const available = smallCapAvailable();
 let server: SmallCapServer | undefined;
+// Round two (reviews A8, B-F2): the start is held, so afterAll removes a container whose start
+// outlived beforeAll's budget (a cold image pull: `docker run` up to 120 s, then up to 60 s to be
+// ready) instead of leaving it to the process's exit or its own lifetime.
+let starting: Promise<SmallCapServer> | undefined;
+const START_BUDGET_MS = 240_000;
 
 beforeAll(async () => {
-  if (available) server = await startSmallCapServer();
-}, 120_000);
+  if (!available) return;
+  starting = startSmallCapServer();
+  server = await starting;
+}, START_BUDGET_MS);
 
-afterAll(() => {
-  server?.remove();
-});
+afterAll(async () => {
+  const started = server ?? (await starting?.catch(() => undefined));
+  started?.remove();
+}, START_BUDGET_MS);
 
 function smallCap(): SmallCapServer {
   if (server === undefined) throw new Error('the small-cap FalkorDB did not start');

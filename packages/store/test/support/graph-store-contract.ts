@@ -3076,6 +3076,7 @@ export function verifyGraphStoreContract(
       expect(await store.fileStates()).toEqual(
         indexes(SOME).map((i) => ({ file: someFile(i), seq: -1, revision_id: '', nodeCount: 1 })),
       );
-    });
+      // Round two (reviews A7, B-F1): 60 sequential writes on a server; the alias sweep case's budget.
+    }, 60_000);
   });
 }

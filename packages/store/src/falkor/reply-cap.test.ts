@@ -59,7 +59,7 @@ describe('readReplyCap', () => {
     ['the flat pair (v4.20.4)', ['RESULTSET_SIZE', 50], 50],
     ['the nested pair', [['RESULTSET_SIZE', 50]], 50],
     ['the value as decimal digits', ['RESULTSET_SIZE', '10000'], 10_000],
-    ['a cap of 1', ['RESULTSET_SIZE', 1], 1],
+    ['a cap of 2, the smallest cpg reads under', ['RESULTSET_SIZE', 2], 2],
     ['-1: no cap', ['RESULTSET_SIZE', -1], Number.POSITIVE_INFINITY],
     ['-1 as digits: no cap', ['RESULTSET_SIZE', '-1'], Number.POSITIVE_INFINITY],
     ['any negative: no cap', [['RESULTSET_SIZE', -7]], Number.POSITIVE_INFINITY],
@@ -78,6 +78,48 @@ describe('readReplyCap', () => {
       'BACKEND',
       "FalkorDB's RESULTSET_SIZE is 0: it answers every query with no rows, so cpg cannot read " +
         "this graph (cpg never changes a server's RESULTSET_SIZE; the server's owner can raise it)",
+    ]);
+  });
+
+  // Round two (review A6): a whole-set read answers up to 2 rows, one per UNION ALL branch.
+  it.each([
+    ['1', ['RESULTSET_SIZE', 1]],
+    ["'1'", ['RESULTSET_SIZE', '1']],
+    ['1 nested', [['RESULTSET_SIZE', 1]]],
+  ])('a cap of %s refuses: a whole-set read answers up to 2 rows', async (_what, reply) => {
+    expect(await thrown(() => readReplyCap(capClient(reply).client))).toEqual([
+      'BACKEND',
+      "FalkorDB's RESULTSET_SIZE is 1: cpg's reads answer up to 2 rows, one per UNION ALL branch, " +
+        "so cpg cannot read this graph (cpg never changes a server's RESULTSET_SIZE; the server's " +
+        'owner can raise it)',
+    ]);
+  });
+
+  // Round two (review A5): a lost or timed-out connection keeps toStoreError's code, as any read's.
+  it.each([
+    ['a timed-out command: TIMEOUT', new Error('Query timed out'), 'TIMEOUT', 'Query timed out'],
+    [
+      'a reset socket: CONNECTION_LOST',
+      Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+      'CONNECTION_LOST',
+      'read ECONNRESET',
+    ],
+    [
+      'a closed socket: CONNECTION_LOST',
+      new Error('Socket closed unexpectedly'),
+      'CONNECTION_LOST',
+      'Socket closed unexpectedly',
+    ],
+    [
+      'a refusal toStoreError calls a dangling edge: still BACKEND',
+      new Error('endpoint was not found'),
+      'BACKEND',
+      'endpoint was not found',
+    ],
+  ])('%s, naming the cap read', async (_what, failure, code, why) => {
+    expect(await thrown(() => readReplyCap(capClient(failure, true).client))).toEqual([
+      code,
+      `cannot read FalkorDB's reply cap (GRAPH.CONFIG GET RESULTSET_SIZE): ${why}. ${WHY}`,
     ]);
   });
 
@@ -110,6 +152,10 @@ describe('readReplyCap', () => {
     ['a fraction', ['RESULTSET_SIZE', 1.5]],
     ['a value past the safe integers', ['RESULTSET_SIZE', 2 ** 53]],
     ['digits past the safe integers', ['RESULTSET_SIZE', '9007199254740993']],
+    // Round two (review B4): a negative value is no cap only when it is a safe integer.
+    ['a negative fraction', ['RESULTSET_SIZE', -1.5]],
+    ['a negative past the safe integers', ['RESULTSET_SIZE', -(2 ** 53)]],
+    ['negative digits past the safe integers', ['RESULTSET_SIZE', '-9007199254740993']],
     ['no digits', ['RESULTSET_SIZE', 'abc']],
     ['an empty string', ['RESULTSET_SIZE', '']],
     ['a padded number', ['RESULTSET_SIZE', ' 50']],
@@ -234,6 +280,9 @@ describe('graphCountsOf', () => {
     ['relTypes missing', [{ labels: {}, relCount: 0, nodeCount: 0 }]],
     ['a negative type count', [{ ...good, relTypes: { R: -1 } }]],
     ['a label count as text', [{ ...good, labels: { T: '1' } }]],
+    // Round two (review B4): safe integers only.
+    ['a nodeCount past the safe integers', [{ ...good, nodeCount: 2 ** 53 }]],
+    ['a type count past the safe integers', [{ ...good, relTypes: { R: 2 ** 53 } }]],
   ])('anything else refuses, quoting the reply: %s', async (_what, data) => {
     expect(await thrown(() => graphCountsOf(data))).toEqual([
       'BACKEND',
@@ -314,6 +363,30 @@ describe('checkReadAll: what readAll read against FalkorDB’s own counts', () =
     ]);
   });
 
+  // Round two (review A1): labels and types the schema orders otherwise (DIRECTORY, METHOD, CALL,
+  // RETURN; DECLARES, CALLS, CFG), given in neither order.
+  it('labels and types in code-unit order, not schema order nor the order they come in', async () => {
+    const held = counts(
+      14,
+      21,
+      { RETURN: 5, METHOD: 4, DIRECTORY: 3, CALL: 2 },
+      { CFG: 7, DECLARES: 8, CALLS: 6 },
+    );
+    expect(
+      await thrown(() =>
+        checkReadAll(held, held, {
+          labels: { RETURN: 4, METHOD: 3, DIRECTORY: 2, CALL: 1 },
+          types: { CFG: 6, DECLARES: 7, CALLS: 5 },
+        }),
+      ),
+    ).toEqual([
+      'BACKEND',
+      "FalkorStore.readAll read 10 of FalkorDB's 14 nodes and 18 of its 21 edges " +
+        '(db.meta.stats(), unchanged during the read): CALL 1 of 2; DIRECTORY 2 of 3; ' +
+        'METHOD 3 of 4; RETURN 4 of 5; CALLS 5 of 6; CFG 6 of 7; DECLARES 7 of 8',
+    ]);
+  });
+
   it('only a total differs: no label or type differs', async () => {
     // A node FalkorDB holds whose only label is outside the schema.
     const held = counts(2, 1, { TAG: 1, Extra: 1 }, { TAGGED_BY: 1 });
@@ -355,6 +428,13 @@ describe('checkReadAll: what readAll read against FalkorDB’s own counts', () =
       'a label outside the schema added (totals equal)',
       counts(1, 0, { TAG: 1 }, {}),
       counts(1, 0, { TAG: 1, Extra: 1 }, {}),
+      '1 -> 1 nodes, 0 -> 0 edges',
+    ],
+    // Round two (review B5): a label only `before` holds (REMOVE n:Extra; totals equal).
+    [
+      'a label removed (totals equal)',
+      counts(1, 0, { TAG: 1, Extra: 1 }, {}),
+      counts(1, 0, { TAG: 1 }, {}),
       '1 -> 1 nodes, 0 -> 0 edges',
     ],
   ])(

@@ -33,16 +33,24 @@ function seat(name: string): StoreError {
 /**
  * FalkorDB's reply cap: ONE `client.raw(RESULTSET_SIZE_COMMAND)`. The reply is
  * `['RESULTSET_SIZE', v]` (v4.20.4) or `[['RESULTSET_SIZE', v]]`, v a safe integer or the decimal
- * digits of one (a leading '-' allowed). v > 0: v. v < 0 (-1, no cap): Infinity.
+ * digits of one (a leading '-' allowed). v >= 2: v. v < 0 (-1, no cap): Infinity.
  *
- * Refusals, each a StoreError BACKEND, so the store does not open (controller decision 353a Q5):
+ * Refusals, each a StoreError BACKEND unless said otherwise, so the store does not open (controller
+ * decision 353a Q5):
  * - v = 0, exactly: `FalkorDB's RESULTSET_SIZE is 0: it answers every query with no rows, so cpg
  *   cannot read this graph (cpg never changes a server's RESULTSET_SIZE; the server's owner can
  *   raise it)`
+ * - v = 1, exactly (round two, review A6: a whole-set read answers up to 2 rows, one per UNION ALL
+ *   branch): `FalkorDB's RESULTSET_SIZE is 1: cpg's reads answer up to 2 rows, one per UNION ALL
+ *   branch, so cpg cannot read this graph (cpg never changes a server's RESULTSET_SIZE; the
+ *   server's owner can raise it)`
  * - the command rejects, or the reply has any other shape: `cannot read FalkorDB's reply cap
  *   (GRAPH.CONFIG GET RESULTSET_SIZE): <why>. cpg needs it because FalkorDB cuts every reply at
  *   RESULTSET_SIZE rows without saying so, and cpg must know an answer was not cut`, <why> being
  *   the rejection's message (String() of a non-Error) or `unexpected reply <JSON.stringify(reply)>`.
+ *   A rejection that toStoreError (timeout.ts) classifies TIMEOUT or CONNECTION_LOST keeps that
+ *   code (round two, review A5: a lost or timed-out connection is reported as any read's is, never
+ *   as FalkorDB refusing the query); every other rejection is BACKEND.
  */
 export async function readReplyCap(client: Pick<FalkorGraphClient, 'raw'>): Promise<number> {
   // SEAT: BMO-203 (sprint F1)
