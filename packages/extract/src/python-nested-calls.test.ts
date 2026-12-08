@@ -864,6 +864,64 @@ describe("a plain decorator's callee part (decision 350c)", () => {
   });
 });
 
+// Round three (found by the implementer, CPython 3.12 dis): a class body's own `global` declaration
+// makes its names LOAD_GLOBAL, whatever f binds: g is not local, and x reads the module's x, never f's
+// PARAM.
+describe("a class body's global declaration", () => {
+  it("in f(x, g): g() not local; the module's x reaches g(x), f's PARAMs reach nothing", async () => {
+    const file = await extract(
+      src('x = 0', 'def f(x, g):', '    class K:', '        global x, g', '        y = g(x)'),
+    );
+    expect(sites(file)).toEqual(['CALL:f:0 g @5:12 TYPE_DECL:f.K']);
+    expect(reaching(file)).toEqual(['MEMBER:x -> CALL:f:0 variable=x']);
+  });
+});
+
+// Round three (found by the implementer, CPython 3.12 dis): PEP 695 type parameters live in an
+// annotation scope around the definition. A generic class's body reads T from it
+// (LOAD_FROM_DICT_OR_DEREF), a generic def's body too (a free name): T() and S() are local, and the
+// module's T reaches nothing. A generic definition's bases, annotations and bounds are evaluated in
+// that scope (LOAD_FAST T); its defaults and decorators outside it (LOAD_NAME T at module level).
+describe('PEP 695 type parameters are bound names of their annotation scope', () => {
+  it('in f: T() in a generic class body and S() in a generic def body are local; no MEMBER:T edge', async () => {
+    const file = await extract(
+      src(
+        'T = 0',
+        'def f():',
+        '    class K[T]:',
+        '        y = T()',
+        '        z = u(T)',
+        '    def g[S]():',
+        '        S()',
+      ),
+    );
+    expect(sites(file)).toEqual([
+      'CALL:f:0 T @4:12 TYPE_DECL:f.K local',
+      'CALL:f:1 u @5:12 TYPE_DECL:f.K',
+      'CALL:f.g:0 S @7:8 METHOD:f.g local',
+    ]);
+    expect(reaching(file)).toEqual([]);
+  });
+
+  it("module level: a generic class's base and a generic def's return annotation read their own T; the default reads the module's", async () => {
+    const file = await extract(
+      src('T = 0', 'class C[T](mk(T)):', '    pass', 'def h[T](a=d(T)) -> r(T):', '    pass'),
+    );
+    expect(calls(file)).toEqual([
+      '$root:0 call mk args=1 2:11-2:16 -> MODULE:$root',
+      '$root:1 call d args=1 4:11-4:15 -> MODULE:$root',
+      '$root:2 call r args=1 4:20-4:24 -> MODULE:$root',
+    ]);
+    expect(reaching(file)).toEqual(['MEMBER:T -> CALL:$root:1 variable=T']);
+  });
+
+  it("in f(T): a generic class's base reads its own T, not f's PARAM; the class statement reads nothing of f", async () => {
+    const file = await extract(src('def f(T):', '    class K[T](mk(T)):', '        pass'));
+    expect(calls(file)).toEqual(['f:0 call mk args=1 2:15-2:20 -> METHOD:f']);
+    expect(reaching(file)).toEqual([]);
+  });
+});
+
 /** The texts of `definitionParts(node)`; `absent` when the adapter has no hook. */
 const partTexts = (node: SyntaxNode | null | undefined): string[] => {
   if (node === null || node === undefined) return ['missing'];
