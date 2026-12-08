@@ -189,6 +189,8 @@ interface WatchedOptions {
   readonly jump?: (path: string) => number;
   /** With `jump`: the write of an op of this kind moves the frozen clock on by the ms it gives. */
   readonly jumpAtWrite?: (kind: string) => number;
+  /** BMO-186: the engine's extractBuild; absent, the engine's default. */
+  readonly extractBuild?: () => Promise<string>;
 }
 
 async function watched(fixture: string, options: WatchedOptions = {}) {
@@ -205,6 +207,8 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
   /** The next pass, or the next replace-file, while no save is in flight (a drain step's) fails. */
   let breakDrainPass = false;
   let breakDrainWrite = false;
+  /** The next extractBuild asked while no save is in flight (a drain step's) rejects. */
+  let breakDrainBuild = false;
   /** The next pass that opens while a save is in flight (that save's) fails. */
   let breakSavePass = false;
   /** The default chain, each link noting the files it is asked about (once per pass). */
@@ -287,6 +291,17 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
       watchBackend: backend,
       createResolvers,
       ...(options.jump === undefined ? {} : { now: () => clock.now }),
+      ...(options.extractBuild === undefined
+        ? {}
+        : {
+            extractBuild: (): Promise<string> => {
+              if (breakDrainBuild && !inFlight) {
+                breakDrainBuild = false;
+                return Promise.reject(new Error('the build broke'));
+              }
+              return options.extractBuild?.() ?? Promise.reject(new Error('no build'));
+            },
+          }),
     },
   );
   const session = await engine.connect(TARGET, { readOnly: false });
@@ -438,10 +453,14 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
         },
       };
     },
-    /** Arm just before `save()`: the first drain step after it fails, in its pass or its write. */
-    breakDrain: (where: 'pass' | 'write'): void => {
+    /**
+     * Arm just before `save()`: the first drain step after it fails, in its pass, its write, or
+     * (with the `extractBuild` option) the build it asks before a rewrite.
+     */
+    breakDrain: (where: 'pass' | 'write' | 'build'): void => {
       if (where === 'pass') breakDrainPass = true;
-      else breakDrainWrite = true;
+      else if (where === 'write') breakDrainWrite = true;
+      else breakDrainBuild = true;
     },
     /** Arm just before `save()`: that save's resolve pass fails. */
     breakSave: (): void => {
@@ -1461,6 +1480,48 @@ describe('the drain and a save (decision 264, INV-32)', () => {
     60_000,
   );
 
+  // Round two (review A5, BMO-186): WatchDeps.extractBuild is asked right before each replace-file,
+  // a drain step's rewrite included, and a rejection fails the step as a rejected write does.
+  it('each rewrite asks the build right before it is written and carries that answer, a drain step rewrite too (BMO-186)', async () => {
+    const answers: string[] = [];
+    const w = await watched(PY, {
+      budget: 15,
+      jump: () => 10,
+      extractBuild: () => {
+        answers.push((answers.length + 1).toString(16).padStart(64, '0'));
+        return Promise.resolve(answers.at(-1) ?? '');
+      },
+    });
+    const atReady = answers.length;
+    await w.save(RENAME);
+    await w.settle();
+    // db.py saved, main.py rewritten in the save (in time), item_service.py by the drain step.
+    expect(answers.slice(atReady)).toHaveLength(3);
+    const builds = new Map(
+      (await w.memory.readAll()).nodes
+        .filter((n) => n.type === 'FILE')
+        .map((n) => [n.data?.['path'], n.data?.['extract_build']]),
+    );
+    expect([DB, MAIN, SERVICE].map((path) => builds.get(path))).toEqual(answers.slice(atReady));
+  }, 60_000);
+
+  it('a drain step whose build is rejected warns, leaves the files stale and stops, as a rejected write does (BMO-186)', async () => {
+    const w = await watched(PY, {
+      budget: 0,
+      extractBuild: () => Promise.resolve('b'.repeat(64)),
+    });
+    const mark = w.snaps.length;
+    w.breakDrain('build');
+    await w.save(RENAME);
+    await until(() => w.warnings().length > 0, 'the drain warning');
+    await sleep(300);
+    expect(w.warnings()).toEqual([
+      'cascade drain failed: the build broke; 2 file(s) stay stale until a save resolves them',
+    ]);
+    expect(w.snaps).toHaveLength(mark + 2);
+    expect(await w.staleNow()).toEqual([`${MAIN} <- ${ID(DB)}`, `${SERVICE} <- ${ID(DB)}`]);
+  }, 60_000);
+
   it('after a drain failure the next save lifts the halt: the files a later save leaves stale are drained (post-implementation: sabotage watch #35)', async () => {
     if (DB_BODY === undefined) throw new Error('no step');
     const w = await watched(PY, { budget: 0 });
@@ -1482,6 +1543,31 @@ describe('the drain and a save (decision 264, INV-32)', () => {
       ['cascade', [SERVICE], [DB], {}],
     ]);
     expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  // Post-implementation (V1 sabotage engine #10): the stop is checked again after the build's ask.
+  it('a stop while a drain step waits for its build writes nothing: both files stay stale (BMO-186)', async () => {
+    let asks = 0;
+    let holdAt = Number.POSITIVE_INFINITY;
+    const hold = holdPoint();
+    const w = await watched(PY, {
+      budget: 0,
+      extractBuild: async () => {
+        asks += 1;
+        if (asks === holdAt) await hold.reach();
+        return 'c'.repeat(64);
+      },
+    });
+    // The save batch asks once (db.py); the drain step's first rewrite asks next, and waits.
+    holdAt = asks + 2;
+    await w.save(RENAME);
+    await within(5000, hold.engaged);
+    const batches = w.snaps.length;
+    await within(5000, w.stop());
+    hold.release();
+    await sleep(200);
+    expect(w.snaps).toHaveLength(batches);
+    expect(await w.staleNow()).toEqual([`${MAIN} <- ${ID(DB)}`, `${SERVICE} <- ${ID(DB)}`]);
   }, 60_000);
 
   it('a stop during a drain step waits for nothing; the files left stale stay so until an index rewrites them', async () => {

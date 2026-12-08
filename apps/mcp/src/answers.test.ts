@@ -684,6 +684,33 @@ const damagedFilesOf = (env: { result: unknown }): unknown =>
   isRecord(env.result) ? env.result['damaged_files'] : undefined;
 
 describe('graph_status: damaged_files (L5f)', () => {
+  // D2 (controller decision 346e Q2): a `misread` syntax_error is damage like any other kind.
+  it('lists a FILE whose syntax_error is a misread (D2)', async () => {
+    const misread: GraphPayload = {
+      seq: -1,
+      nodes: [
+        {
+          id: 'm1',
+          type: 'FILE',
+          data: {
+            path: 'm.ts',
+            language: 'typescript',
+            status: 'ready',
+            syntax_error: '2:22 misread',
+          },
+        },
+        { id: 'm2', type: 'FILE', data: { path: 'n.ts', language: 'typescript', status: 'ready' } },
+      ],
+      edges: [],
+    };
+    const env = await graphStatus(source(READY, () => Promise.resolve(misread)));
+    expect(damagedFilesOf(env)).toStrictEqual({
+      total: 1,
+      truncated: false,
+      files: [{ path: 'm.ts', syntax_error: '2:22 misread' }],
+    });
+  });
+
   it('lists each FILE holding a string syntax_error, whatever its status, by path, then id, null path last', async () => {
     const env = await graphStatus(source(READY, () => Promise.resolve(DAMAGES)));
     expect(damagedFilesOf(env)).toStrictEqual({

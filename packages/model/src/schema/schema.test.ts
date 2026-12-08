@@ -383,16 +383,19 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
       loc: 'code',
       // L5f (decisions 327, 328b): the file's first parse damage.
       syntax_error: 'code',
+      // BMO-186 (C-STORE INV-30): the extraction build of the last applied replace-file.
+      extract_build: 'code',
     });
   });
 
   // L5f (decisions 327, 328b): the first damage in the file's parse tree. Optional, code-owned, in
-  // goldens, with no enum (the kind is inside the `<line>:<column> <kind>` string), after loc, last.
+  // goldens, with no enum (the kind is inside the `<line>:<column> <kind>` string), after loc, and
+  // next to last since BMO-186 (C-STORE INV-30) put extract_build after it, last.
   test('FILE.syntax_error: an optional code-owned string right after loc, in goldens (L5f)', () => {
     const properties = nodeSpec('FILE')?.properties ?? [];
     const at = properties.findIndex((p) => p.name === 'syntax_error');
-    expect([at, properties[at - 1]?.name, properties[at]]).toEqual([
-      properties.length - 1,
+    expect([at, properties[at - 1]?.name, properties[at], properties[at + 1]?.name]).toEqual([
+      properties.length - 2,
       'loc',
       expect.objectContaining({
         name: 'syntax_error',
@@ -401,6 +404,7 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
         golden: 'include',
         owner: 'code',
       }),
+      'extract_build',
     ]);
     expect(properties[at]).not.toHaveProperty('enumValues');
   });

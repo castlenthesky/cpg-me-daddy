@@ -24,3 +24,7 @@ Layout and rules: `docs/outline/03-architecture.md` §2 and §12. Root `AGENTS.m
 - `test/support/` holds the FalkorDB integration harness (refuses any instance but the harness on the port
   `CPG_TEST_FALKORDB_PORT` picks: 6381 unset, or 6383, 6384, 6385, one per lane; any other value fails every suite
   at import) and the shared contract suites. Never connect to 6379.
+- BMO-186 (C-STORE INV-30): a replace-file's `build` is a non-empty string, refused at plan time otherwise
+  (WRITE_SHAPE_VIOLATION); the FILE SET writes `f.extract_build = $build`, and REPLACE_OUTCOME needs
+  `f.extract_build = $build` for revision-unchanged (a FILE with none never matches: null is never equal).
+  `extract_build` is code-owned: pruned from the FILE row like `status`, never nulled by an error op.

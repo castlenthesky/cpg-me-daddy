@@ -3,7 +3,10 @@
 // the shipped store and expects the same results. Never edit it to make that test pass.
 // Amended once, by contract (BMO-158, controller decision 196): sweepOrphanSymbols follows C-STORE
 // INV-25 as amended, the greatest fixpoint, written naively from the contract and never from the
-// store's linear form.
+// store's linear form. Amended again, by contract (BMO-186, controller decisions 347a, 347b): C-STORE
+// INV-30, written from its text: a replace-file's `build` must be a non-empty string (checked after
+// stale-seq and no FILE), revision-unchanged also needs the FILE's stored `extract_build` to equal it
+// (a FILE with none never does), and every applied replace-file sets `extract_build` to it.
 
 // The code tier's two writes on MemoryStore (C-STORE; controller decisions 97 and 98): replace-file
 // and delete-file, each one statement over the shared graph. memory-graph-store.ts owns the cell,
@@ -540,6 +543,9 @@ function applyEdges(
  *   edge is merged on (source, type, target), its properties null-pruned.
  * - Receipt: `nodesWritten` = rows, `edgesWritten` = edge rows, `nodesDeleted` = the subgraph's
  *   nodes. The record becomes `{ seq, revision_id }`.
+ * - C-STORE INV-30 (BMO-186): revision-unchanged also needs the FILE's `extract_build` to equal the
+ *   op's `build`; a `build` that is not a non-empty string is WRITE_SHAPE_VIOLATION once the FILE is
+ *   known to exist; the statement sets the FILE's `extract_build` to `build`, after its rows.
  *
  * delete-file deletes the file-owned subgraph, then sweeps (the FILE keeps every property; a SYMBOL
  * the file minted stays while another file's edge still targets it, so identity-invariants reports
@@ -585,9 +591,15 @@ export function writeFileOp(
     };
   }
 
+  const buildValid = typeof op.build === 'string' && op.build !== '';
+  const storedBuild = graph.nodes.find(
+    (node) => node.id === makeNodeId({ form: 'file', path: op.file }) && node.type === 'FILE',
+  )?.data?.['extract_build'];
   if (
     record !== undefined &&
     record.revision_id === op.revision_id &&
+    buildValid &&
+    storedBuild === op.build &&
     resolveOutputEqual(graph, op.file, op.edges, op.nodes)
   ) {
     return notAppliedResult(
@@ -601,6 +613,12 @@ export function writeFileOp(
   const existingFile = graph.nodes.find((node) => node.id === fileNodeId && node.type === 'FILE');
   if (existingFile === undefined) {
     throw storeError('WRITE_SHAPE_VIOLATION', `no FILE node for ${op.file}`);
+  }
+  if (!buildValid) {
+    throw storeError(
+      'WRITE_SHAPE_VIOLATION',
+      `replace-file for ${op.file} needs a build: a non-empty string`,
+    );
   }
 
   const validatedRows = validateRows(op.nodes, op.file, fileNodeId);
@@ -647,6 +665,7 @@ export function writeFileOp(
       ...fileNode.data,
       status: 'ready',
       version: priorVersion + 1,
+      extract_build: op.build,
     },
   });
 

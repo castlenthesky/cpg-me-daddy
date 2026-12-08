@@ -457,7 +457,8 @@ function planEdges(
 
 /**
  * Whether the stored FILE's status, error_reason and syntax_error are what the write would leave
- * (INV-26; syntax_error by L5f, decision 328b).
+ * (INV-26; syntax_error by L5f, decision 328b), and its extract_build is the op's (C-STORE INV-30:
+ * a FILE with none, or an op whose build is not a non-empty string, never matches).
  */
 function storedOutcomeMatches(
   graph: IndexedGraph,
@@ -465,10 +466,13 @@ function storedOutcomeMatches(
   isErrorOp: boolean,
   opReason: string | undefined,
   opSyntaxError: string | undefined,
+  opBuild: string,
 ): boolean {
   const stored = graph
     .copies(makeNodeId({ form: 'file', path: file }))
     .find((node) => node.type === 'FILE');
+  if (typeof opBuild !== 'string' || opBuild === '') return false;
+  if (stored?.data?.['extract_build'] !== opBuild) return false;
   if (stored?.data?.['status'] === 'stale') return false;
   if ((stored?.data?.['status'] === 'error') !== isErrorOp) return false;
   const storedReason = stored?.data?.['error_reason'];
@@ -531,7 +535,9 @@ function storedOutcomeMatches(
  *   leave it (C-STORE INV-26): status `'error'` exactly when the op is an error replace-file, and an
  *   error_reason equal to the op's FILE row's (absent on both sides counts as equal; a non-error
  *   op's is absent), and a syntax_error equal to the op's FILE row's (L5f, decision 328b: absent and
- *   null both count as absent; an error op's is absent). A stored status of `'stale'` is never what a write leaves (C-STORE INV-26 as
+ *   null both count as absent; an error op's is absent), and an extract_build equal to the op's
+ *   `build` (C-STORE INV-30: a FILE with none never matches, so a FILE another extraction build
+ *   wrote is always written). A stored status of `'stale'` is never what a write leaves (C-STORE INV-26 as
  *   amended by controller decision 264), so a replace-file over a stale FILE is always written. An
  *   op whose revision is unchanged but whose resolve
  *   output differs is written like any other (controller decision 138, amending C-STORE F-1). The
@@ -552,7 +558,8 @@ function storedOutcomeMatches(
  *   carrier properties it holds, a node holding none left out; the two are equal when they hold the
  *   same ids and, per id, JSON-equal records. Every other node property, and edges of other types,
  *   play no part.
- * - WRITE_SHAPE_VIOLATION when the graph holds no FILE for `file` (merge-filesystem writes it first).
+ * - WRITE_SHAPE_VIOLATION when the graph holds no FILE for `file` (merge-filesystem writes it first),
+ *   then when the op's `build` is not a non-empty string (C-STORE INV-30, BMO-186).
  * - Rows. An unknown label, or two rows with one label and key, is WRITE_SHAPE_VIOLATION. A
  *   file-owned row is created: its key must start with the FILE's id and `:` and its `file` property
  *   must be `file`, else OWNERSHIP_VIOLATION; so is a key held by a node outside the file-owned
@@ -565,7 +572,8 @@ function storedOutcomeMatches(
  *   `status` to `'ready'` and its `version` to the prior version + 1 (1 when it had none), and
  *   remove its `error_reason` and its `stale_reason` whatever the FILE row names (INV-11's two
  *   exceptions; `stale_reason` by decision 264). Its `syntax_error` is left equal to the FILE row's
- *   and removed when the row names none (L5f, decision 328b: a fixed file is no longer damaged).
+ *   and removed when the row names none (L5f, decision 328b: a fixed file is no longer damaged). Its
+ *   `extract_build` is set to the op's `build`, an error replace-file's too (C-STORE INV-30).
  * - An ERROR replace-file (C-STORE INV-26, decisions 258, 259) is one whose FILE row names status
  *   `'error'`. Its rows must be that FILE row alone, naming only status and error_reason (a string
  *   or absent), and its edges none, else WRITE_SHAPE_VIOLATION, thrown where the other row checks
@@ -641,7 +649,7 @@ export function writeFileOp(
   if (
     record !== undefined &&
     record.revision_id === op.revision_id &&
-    storedOutcomeMatches(graph, op.file, isErrorOp, opReason, opSyntaxError) &&
+    storedOutcomeMatches(graph, op.file, isErrorOp, opReason, opSyntaxError, op.build) &&
     resolveOutputEqual(graph, op.file, op.edges, op.nodes)
   ) {
     return notAppliedResult(
@@ -654,6 +662,12 @@ export function writeFileOp(
   const existingFile = graph.copies(fileNodeId).find((node) => node.type === 'FILE');
   if (existingFile === undefined) {
     throw storeError('WRITE_SHAPE_VIOLATION', `no FILE node for ${op.file}`);
+  }
+  if (typeof op.build !== 'string' || op.build === '') {
+    throw storeError(
+      'WRITE_SHAPE_VIOLATION',
+      `replace-file for ${op.file} needs a build: a non-empty string`,
+    );
   }
 
   if (errorRow !== undefined) {
@@ -732,6 +746,7 @@ export function writeFileOp(
         status: 'error',
         version: priorVersion + 1,
         ...(opReason !== undefined ? { error_reason: opReason } : {}),
+        extract_build: op.build,
       },
     });
   } else {
@@ -748,6 +763,7 @@ export function writeFileOp(
         status: 'ready',
         version: priorVersion + 1,
         ...(opSyntaxError !== undefined ? { syntax_error: opSyntaxError } : {}),
+        extract_build: op.build,
       },
     });
   }

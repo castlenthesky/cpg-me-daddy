@@ -899,6 +899,9 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true })));
 });
 
+/** The extraction build `indexed` gives its engine, so every replace-file it records (INV-30). */
+const BUILD = 'b'.repeat(64);
+
 /** Indexes WORKSPACE into a memory store, recording every replace-file and every extraction. */
 async function indexed(): Promise<{
   root: string;
@@ -937,7 +940,7 @@ async function indexed(): Promise<{
   };
   const engine = createEngine(
     { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
-    { memoryStore: recording, extractor },
+    { memoryStore: recording, extractor, extractBuild: () => Promise.resolve(BUILD) },
   );
   const session = await engine.connect(
     { host: 'localhost', port: 6382, graph: 'cpg' },
@@ -973,11 +976,11 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
       const parts = partsOf(r, raw);
       const empty: CompactResolution = { carrier: new Map(), carried: [], resolved: [] };
       const before = structuredClone({ held, slice, parts, empty });
-      const built = rebuildReplaceFile(held, slice, parts, op.seq);
+      const built = rebuildReplaceFile(held, slice, parts, op.seq, BUILD);
       const same = attachSourceFile(built).op;
       if (JSON.stringify(same) !== JSON.stringify(op)) problems.push({ path, as: 'written' });
-      const none = rebuildReplaceFile(held, slice, empty, op.seq);
-      if (JSON.stringify(none) !== JSON.stringify(toWriteOp(raw, [], op.seq)))
+      const none = rebuildReplaceFile(held, slice, empty, op.seq, BUILD);
+      if (JSON.stringify(none) !== JSON.stringify(toWriteOp(raw, [], op.seq, BUILD)))
         problems.push({ path, as: 'unresolved' });
       // Round two (review B2): pure, and every EdgeElement's row has a copy of its properties.
       expect({ held, slice, parts, empty }).toEqual(before);
@@ -1015,19 +1018,19 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
         (n) => n.label === 'FILE' || n !== slice.nodes.find((m) => m.label !== 'FILE'),
       ),
     };
-    expect(() => rebuildReplaceFile(held, shortRow, none, 9)).toThrow(
+    expect(() => rebuildReplaceFile(held, shortRow, none, 9, BUILD)).toThrow(
       said(rows - 1, extractorEdges),
     );
     const extra = slice.edges.find((e) => e.type === 'HAS_PARAM' || e.type === 'IN_SCOPE');
     if (extra === undefined) throw new Error('no extractor edge to repeat');
     expect(() =>
-      rebuildReplaceFile(held, { ...slice, edges: [...slice.edges, extra] }, none, 9),
+      rebuildReplaceFile(held, { ...slice, edges: [...slice.edges, extra] }, none, 9, BUILD),
     ).toThrow(said(rows, extractorEdges + 1));
     // Round two (review A8): one row too many, one extractor edge too few, an empty slice.
     const firstRow = slice.nodes.find((n) => n.label !== 'FILE');
     if (firstRow === undefined) throw new Error('no file-owned row');
     expect(() =>
-      rebuildReplaceFile(held, { ...slice, nodes: [...slice.nodes, firstRow] }, none, 9),
+      rebuildReplaceFile(held, { ...slice, nodes: [...slice.nodes, firstRow] }, none, 9, BUILD),
     ).toThrow(said(rows + 1, extractorEdges));
     expect(() =>
       rebuildReplaceFile(
@@ -1035,11 +1038,14 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
         { ...slice, edges: slice.edges.filter((e) => e !== extra) },
         none,
         9,
+        BUILD,
       ),
     ).toThrow(said(rows, extractorEdges - 1));
-    expect(() => rebuildReplaceFile(held, { nodes: [], edges: [] }, none, 9)).toThrow(said(0, 0));
+    expect(() => rebuildReplaceFile(held, { nodes: [], edges: [] }, none, 9, BUILD)).toThrow(
+      said(0, 0),
+    );
     // The same slice passes the check (so the refusals above are the check's, not another throw).
-    expect(() => rebuildReplaceFile(held, slice, none, 9)).not.toThrow();
+    expect(() => rebuildReplaceFile(held, slice, none, 9, BUILD)).not.toThrow();
   });
 
   it('decision 197: sliceMismatch names the first row, in slice order, whose revision_id is not the held one (the FILE row too), before the counts', async () => {
@@ -1100,10 +1106,10 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
       `held file pkg/core.py does not match the store: 0 file-owned rows and 0 extractor edges, held ${String(raw.nodes.length)} and ${String(extractorEdges)}`,
     );
     // rebuildReplaceFile refuses a revision mismatch with the same message.
-    expect(() => rebuildReplaceFile(held, only(fileRow, ahead), none, 9)).toThrow(
+    expect(() => rebuildReplaceFile(held, only(fileRow, ahead), none, 9, BUILD)).toThrow(
       at('FILE', fileRow.key, ahead),
     );
-    expect(() => rebuildReplaceFile(held, only(first, ahead), none, 9)).toThrow(
+    expect(() => rebuildReplaceFile(held, only(first, ahead), none, 9, BUILD)).toThrow(
       at(first.label, first.key, ahead),
     );
   });
@@ -1141,8 +1147,9 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
         slice,
         { carrier: new Map(), carried: [], resolved: [r] },
         7,
+        BUILD,
       );
-      const want = toWriteOp(kept ? raw : without, [r], 7);
+      const want = toWriteOp(kept ? raw : without, [r], 7, BUILD);
       if (JSON.stringify(got) !== JSON.stringify(want))
         problems.push({ answer: r.properties, kept });
     }
@@ -1181,7 +1188,7 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
       base_target_module: [''],
     };
     const carrier = new Map([[typeRow.key, fresh]]);
-    const got = rebuildReplaceFile(held, stale, { carrier, carried: [], resolved: [] }, 7);
+    const got = rebuildReplaceFile(held, stale, { carrier, carried: [], resolved: [] }, 7, BUILD);
     const want = toWriteOp(
       {
         ...raw,
@@ -1191,6 +1198,7 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
       },
       [],
       7,
+      BUILD,
     );
     expect(JSON.stringify(got)).toBe(JSON.stringify(want));
   });
@@ -1220,7 +1228,7 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
       ),
     };
     const carrier = new Map([[callRow.key, { resolution_status: 'unresolved' }]]);
-    const got = rebuildReplaceFile(held, stale, { carrier, carried: [], resolved: [] }, 7);
+    const got = rebuildReplaceFile(held, stale, { carrier, carried: [], resolved: [] }, 7, BUILD);
     // As the pass merges a carrier into the extraction's node: `{ ...properties, ...carrier }`.
     const want = toWriteOp(
       {
@@ -1233,6 +1241,7 @@ describe('rebuildReplaceFile: a dependent written from the store slice is byte f
       },
       [],
       7,
+      BUILD,
     );
     expect(JSON.stringify(got)).toBe(JSON.stringify(want));
   });
@@ -1266,7 +1275,7 @@ describe('L5f: syntaxError survives the held form', () => {
     const damaged: ExtractedFile = { ...raw, syntaxError: DAMAGE };
     const slice = await memory.readFile(raw.path);
     const empty: CompactResolution = { carrier: new Map(), carried: [], resolved: [] };
-    const built = rebuildReplaceFile(compactFile(damaged), slice, empty, op.seq);
+    const built = rebuildReplaceFile(compactFile(damaged), slice, empty, op.seq, BUILD);
     const fileRow = built.nodes.find((row) => row.label === 'FILE');
     expect(fileRow?.properties).toStrictEqual({
       interface_hash: raw.interfaceHash,
@@ -1278,6 +1287,6 @@ describe('L5f: syntaxError survives the held form', () => {
       'loc',
       'syntax_error',
     ]);
-    expect(JSON.stringify(built)).toBe(JSON.stringify(toWriteOp(damaged, [], op.seq)));
+    expect(JSON.stringify(built)).toBe(JSON.stringify(toWriteOp(damaged, [], op.seq, BUILD)));
   });
 });

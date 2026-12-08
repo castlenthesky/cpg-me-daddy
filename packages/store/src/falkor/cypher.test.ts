@@ -62,11 +62,21 @@ function edge(
   return { type, fromLabel, fromKey, toLabel, toKey, properties };
 }
 
+// C-STORE INV-30 (BMO-186): the extraction build every replace-file op carries, a non-empty string.
+const BUILD = 'build-1';
 type ReplaceFileOp = Extract<WriteOp, { kind: 'replace-file' }>;
 type DeleteFileOp = Extract<WriteOp, { kind: 'delete-file' }>;
 
 function replace(nodes: readonly NodeRow[], edges: readonly EdgeRow[] = []): ReplaceFileOp {
-  return { kind: 'replace-file', file: FILE, seq: 7, revision_id: 'r1', nodes, edges };
+  return {
+    kind: 'replace-file',
+    file: FILE,
+    seq: 7,
+    revision_id: 'r1',
+    build: BUILD,
+    nodes,
+    edges,
+  };
 }
 
 /** A FILE row naming only `properties` (decision 258's error rows among them). */
@@ -397,14 +407,17 @@ describe('plan(replace-file): one statement', () => {
     expect(stmt.cypher).toContain(
       `${SWEEP} ${REPLACE_GUARD}${SWEPT} SET f += $fileProps, f.status = $status, `,
     );
+    // C-STORE INV-30 (BMO-186): the FILE takes the op's build, set just before the version bump.
     expect(stmt.cypher).toContain(
-      'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ',
+      'f.extract_build = $build, ' +
+        'f.version = coalesce(f.version, 0) + 1, f.code_seq = $seq, f.code_revision_id = $revision_id ',
     );
     expect(stmt.cypher).toMatch(STATEMENT_RETURN);
     expect(stmt.params['fileProps']).toEqual({ interface_hash: 'h1', loc: 12 });
     expect(stmt.params['status']).toBe('ready');
     expect(stmt.params['seq']).toBe(7);
     expect(stmt.params['revision_id']).toBe('r1');
+    expect(stmt.params['build']).toBe(BUILD);
   });
 
   // Controller decisions 258, 259 (C-STORE INV-26). The store behaviour is the GraphStore contract
@@ -452,6 +465,11 @@ describe('plan(replace-file): one statement', () => {
     expect(stmt.params['syntax_error']).toBeNull();
     // A guard: the error path nulls every FILE code-owned property, which now covers syntax_error.
     expect(stmt.cypher).toContain('f.syntax_error = null, ');
+    // C-STORE INV-30 (BMO-186): but an error replace-file sets extract_build to its build too.
+    expect(stmt.cypher).toContain(
+      'f.extract_build = $build, f.version = coalesce(f.version, 0) + 1, ',
+    );
+    expect(stmt.params['build']).toBe(BUILD);
   });
 
   it('revision-unchanged also compares syntax_error, in the plan and in planFileOutcome (L5f)', () => {
@@ -469,6 +487,51 @@ describe('plan(replace-file): one statement', () => {
     const errorOp = replace([fileOnly({ status: 'error' })]);
     expect(planFileOutcome(errorOp, 5).params['syntax_error']).toBeNull();
     expect(planFileOutcome(replace([fileOnly({ loc: 2 })]), 5).params['syntax_error']).toBeNull();
+  });
+
+  // BMO-186 (C-STORE INV-30): the outcome head compares the stored build with $build. A FILE with
+  // none never matches: no IS NULL or coalesce form may let an absent build equal an absent one.
+  it('revision-unchanged also needs f.extract_build = $build, in the plan and in planFileOutcome (INV-30)', () => {
+    const op = replace([fileOnly({ loc: 2 })]);
+    const stmt = only(op);
+    const outcome = planFileOutcome(op, 5);
+    for (const cypher of [stmt.cypher, outcome.cypher]) {
+      const cand = cypher.slice(0, cypher.indexOf('AS _cand'));
+      expect(cand).toContain('AND f.extract_build = $build ');
+      expect(cand).not.toMatch(/extract_build IS NULL|coalesce\(f\.extract_build/);
+    }
+    expect([stmt.params['build'], outcome.params['build']]).toEqual([BUILD, BUILD]);
+    const errorOp = replace([fileOnly({ status: 'error' })]);
+    expect([only(errorOp).params['build'], planFileOutcome(errorOp, 5).params['build']]).toEqual([
+      BUILD,
+      BUILD,
+    ]);
+  });
+
+  it('a replace-file whose build is not a non-empty string is WRITE_SHAPE_VIOLATION at plan time; planFileOutcome binds null for it (INV-30)', () => {
+    const planner = createCypherPlanner();
+    // Round two (review A4): a ready op and an INV-26 error op alike.
+    const forged: unknown[] = [
+      replace([fileOnly({ loc: 2 })]),
+      replace([fileOnly({ status: 'error', error_reason: 'x' })]),
+    ].flatMap((op) => {
+      const { build: _build, ...noBuild } = op;
+      return [
+        noBuild,
+        { ...op, build: '' },
+        { ...op, build: null },
+        { ...op, build: 7 },
+        { ...op, build: [BUILD] },
+      ];
+    });
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately ill-typed input
+    expect(forged.map((bad) => codeOf(() => planner.plan(bad as WriteOp)))).toEqual(
+      Array.from({ length: 10 }, () => 'WRITE_SHAPE_VIOLATION'),
+    );
+    for (const bad of forged) {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately ill-typed input
+      expect(planFileOutcome(bad as ReplaceFileOp, 5).params['build']).toBeNull();
+    }
   });
 
   it('an error replace-file with another row, an edge or another FILE property is WRITE_SHAPE_VIOLATION at plan time (INV-26)', () => {
@@ -681,12 +744,28 @@ describe('plan(replace-file): rejections', () => {
     ],
     [
       'the root as file',
-      { kind: 'replace-file', file: wp('.'), seq: 1, revision_id: 'r', nodes: [], edges: [] },
+      {
+        kind: 'replace-file',
+        file: wp('.'),
+        seq: 1,
+        revision_id: 'r',
+        build: BUILD,
+        nodes: [],
+        edges: [],
+      },
       'WRITE_SHAPE_VIOLATION',
     ],
     [
       'a negative seq',
-      { kind: 'replace-file', file: FILE, seq: -1, revision_id: 'r', nodes: [], edges: [] },
+      {
+        kind: 'replace-file',
+        file: FILE,
+        seq: -1,
+        revision_id: 'r',
+        build: BUILD,
+        nodes: [],
+        edges: [],
+      },
       'WRITE_SHAPE_VIOLATION',
     ],
     [
@@ -696,6 +775,7 @@ describe('plan(replace-file): rejections', () => {
         file: FILE,
         seq: 1,
         revision_id: illTyped<string>(undefined),
+        build: BUILD,
         nodes: [],
         edges: [],
       },
@@ -800,7 +880,13 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
 
   it('plan(replace-file) binds revision_id, resolveEdges and carriers beside file and seq', () => {
     const { params } = only(op);
-    expect([params['file'], params['seq'], params['revision_id']]).toEqual(['src/a.ts', 7, 'r1']);
+    // C-STORE INV-30 (BMO-186): and the op's build.
+    expect([params['file'], params['seq'], params['revision_id'], params['build']]).toEqual([
+      'src/a.ts',
+      7,
+      'r1',
+      BUILD,
+    ]);
     expect(params['resolveEdges']).toStrictEqual(RESOLVE_EDGES);
     expect(params['carriers']).toStrictEqual(CARRIERS);
   });
@@ -844,6 +930,8 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
         error_reason: null,
         // L5f (R6): the op's FILE row has no syntax_error.
         syntax_error: null,
+        // C-STORE INV-30 (BMO-186): the op's build.
+        build: BUILD,
       },
       timeoutMs: 1234,
       readOnly: false,
@@ -910,10 +998,14 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
 
   it("planFileOutcome is plan()'s outcome head, answering outcome, storedSeq and written; no DELETE, no value of the op (INV-6, INV-9)", () => {
     const hostile = "x') DETACH DELETE n RETURN 1 //";
-    const hostileOp = replace(
-      [row('CALL', C1, { resolution_reason: hostile }), symbol(hostile)],
-      [edge('CALLS', 'CALL', C1, 'SYMBOL', hostile, { reason: hostile })],
-    );
+    // C-STORE INV-30 (BMO-186): the op's build is a value of the op too.
+    const hostileOp: ReplaceFileOp = {
+      ...replace(
+        [row('CALL', C1, { resolution_reason: hostile }), symbol(hostile)],
+        [edge('CALLS', 'CALL', C1, 'SYMBOL', hostile, { reason: hostile })],
+      ),
+      build: hostile,
+    };
     const del: DeleteFileOp = { kind: 'delete-file', file: FILE, seq: 9 };
     for (const fileOp of [op, hostileOp, del]) {
       const { cypher } = planFileOutcome(fileOp, 1);

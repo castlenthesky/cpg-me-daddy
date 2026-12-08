@@ -16,9 +16,10 @@ import {
   type NodeLabel,
   type WorkspacePath,
 } from '@cpg/model';
+import { createParseService } from '@cpg/parse';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { EngineSink } from './engine';
+import type { EngineDeps, EngineSink } from './engine';
 import { createEngine } from './engine';
 import type {
   CheckResult,
@@ -34,6 +35,7 @@ import type { ResolveSummary } from './resolve-pass';
 import {
   identityInvariants,
   resolutionHealth,
+  revisionReconciliation,
   worstState,
   type IdentityGraph,
   type CheckerRecord,
@@ -848,5 +850,237 @@ describe('verify takes the graph without a copy (decision 169)', () => {
     });
     await sharing.open();
     expect(await sharing.readAll()).toStrictEqual(held);
+  });
+});
+
+// ── BMO-186 (controller decisions 347a, 347b): revision-reconciliation judges each FILE's build ──
+// Expected values from revisionReconciliation's and verifyStore's docs (the S1 checkpoint's Q4 as
+// approved in C1, whose detail names the stored and the current build), by hand.
+
+describe('revision-reconciliation: every FILE the code tier wrote carries this engine build (BMO-186)', () => {
+  const CURRENT = '0123456789abcdef'.repeat(4);
+  const OTHER = 'f'.repeat(64);
+  const OLDER = 'a'.repeat(64);
+  const admitted = [
+    { path: 'a.py', revision_id: 'r1' },
+    { path: 'b.py', revision_id: 'r2' },
+    { path: 'c.py', revision_id: 'r3' },
+    { path: 'd.py', revision_id: 'r4' },
+  ];
+  const graph = admitted.map((a) => ({ file: a.path, revision_id: a.revision_id }));
+
+  it('without builds, or with every build equal, exactly as before', () => {
+    const before = revisionReconciliation(admitted, graph, [], 4);
+    expect(before).toEqual({
+      id: 'revision-reconciliation',
+      state: 'pass',
+      observed: 0,
+      expected: 0,
+      localisedTo: [],
+      asOfSeq: 4,
+    });
+    const files = admitted.map((a) => ({ file: a.path, build: CURRENT }));
+    expect(revisionReconciliation(admitted, graph, [], 4, { current: CURRENT, files })).toEqual(
+      before,
+    );
+    expect(revisionReconciliation(admitted, graph, [], 4, { current: CURRENT, files: [] })).toEqual(
+      before,
+    );
+  });
+
+  it('each FILE at another build, or none, is one mismatch; the detail names the stored builds and this one', () => {
+    const result = revisionReconciliation(admitted, graph, [], 7, {
+      current: CURRENT,
+      files: [
+        { file: 'd.py', build: OTHER },
+        { file: 'a.py', build: CURRENT },
+        { file: 'c.py', build: undefined },
+        { file: 'b.py', build: OLDER },
+      ],
+    });
+    expect(result).toEqual({
+      id: 'revision-reconciliation',
+      state: 'fail',
+      observed: 3,
+      expected: 0,
+      localisedTo: ['b.py', 'c.py', 'd.py'],
+      detail:
+        "3 revision mismatches (3 FILEs written by extraction build aaaaaaaaaaaa, ffffffffffff, none, not this engine's 0123456789ab; cpg index rewrites them)",
+      asOfSeq: 7,
+    });
+  });
+
+  it('one FILE: the singular, and a stored build listed once however many FILEs hold it', () => {
+    expect(
+      revisionReconciliation(admitted, graph, [], 1, {
+        current: CURRENT,
+        files: [{ file: 'b.py', build: OTHER }],
+      }).detail,
+    ).toBe(
+      "1 revision mismatch (1 FILE written by extraction build ffffffffffff, not this engine's 0123456789ab; cpg index rewrites them)",
+    );
+    expect(
+      revisionReconciliation(admitted, graph, [], 1, {
+        current: CURRENT,
+        files: [
+          { file: 'b.py', build: OTHER },
+          { file: 'c.py', build: OTHER },
+        ],
+      }).detail,
+    ).toBe(
+      "2 revision mismatches (2 FILEs written by extraction build ffffffffffff, not this engine's 0123456789ab; cpg index rewrites them)",
+    );
+  });
+
+  it('adds to the revision and stale-node mismatches; a file localised once', () => {
+    const disk = [{ path: 'a.py', revision_id: 'r1-on-disk' }, ...admitted.slice(1)];
+    const result = revisionReconciliation(disk, graph, [{ file: 'b.py' }], 2, {
+      current: CURRENT,
+      files: [
+        { file: 'a.py', build: OTHER },
+        { file: 'b.py', build: CURRENT },
+      ],
+    });
+    expect(result).toMatchObject({
+      state: 'fail',
+      observed: 3,
+      localisedTo: ['a.py', 'b.py'],
+      detail:
+        "3 revision mismatches (1 FILE written by extraction build ffffffffffff, not this engine's 0123456789ab; cpg index rewrites them)",
+    });
+    // Builds all equal: the detail is the old one.
+    expect(
+      revisionReconciliation(disk, graph, [], 2, {
+        current: CURRENT,
+        files: [{ file: 'a.py', build: CURRENT }],
+      }).detail,
+    ).toBe('1 revision mismatch');
+  });
+
+  it('a build shorter than 12 characters is named whole', () => {
+    expect(
+      revisionReconciliation(admitted, graph, [], 1, {
+        current: 'cur',
+        files: [{ file: 'a.py', build: 'old' }],
+      }).detail,
+    ).toBe(
+      "1 revision mismatch (1 FILE written by extraction build old, not this engine's cur; cpg index rewrites them)",
+    );
+  });
+});
+
+/** An engine on `memory` whose extractBuild answers `answer()`, counting the calls. */
+function buildEngine(memory: MemoryStore, answer: () => Promise<string>, deps: EngineDeps = {}) {
+  let calls = 0;
+  const engine = createEngine(
+    { version: '0', consumers: HEADLESS },
+    {
+      ...deps,
+      memoryStore: memory,
+      extractBuild: () => {
+        calls += 1;
+        return answer();
+      },
+    },
+  );
+  return { engine, calls: () => calls };
+}
+
+/** The real parse service, whose parse of src/b.py fails: an error FILE (C-STORE INV-26). */
+const failingB: NonNullable<EngineDeps['createParseService']> = (options) => {
+  const service = createParseService(options);
+  return {
+    ...service,
+    parse: (request) =>
+      request.key === 'src/b.py'
+        ? Promise.resolve({ ok: false, error: { code: 'no-tree', message: 'planted failure' } })
+        : service.parse(request),
+  };
+};
+
+describe('verify reads each FILE build and asks the engine its own (BMO-186)', () => {
+  const BUILD_A = 'a1'.repeat(32);
+  const BUILD_B = 'b2'.repeat(32);
+  it('FILEs another build wrote fail it, localised; the build that wrote them passes it', async () => {
+    const root = await tree(FILES);
+    const memory = createMemoryStore();
+    await indexInto(buildEngine(memory, () => Promise.resolve(BUILD_A)).engine, root);
+    const b = buildEngine(memory, () => Promise.resolve(BUILD_B));
+    const report = await verify(b.engine, root);
+    expect(b.calls()).toBe(1);
+    // a.ts, src/b.py and src/deep/c.ts are the code tier's; notes.txt has no status, so no build.
+    expect(check(report, 'revision-reconciliation')).toEqual({
+      id: 'revision-reconciliation',
+      state: 'fail',
+      observed: 3,
+      expected: 0,
+      localisedTo: ['a.ts', 'src/b.py', 'src/deep/c.ts'],
+      detail:
+        "3 revision mismatches (3 FILEs written by extraction build a1a1a1a1a1a1, not this engine's b2b2b2b2b2b2; cpg index rewrites them)",
+      asOfSeq: expect.any(Number),
+    });
+    const a = buildEngine(memory, () => Promise.resolve(BUILD_A));
+    expect(check(await verify(a.engine, root), 'revision-reconciliation').state).toBe('pass');
+  });
+
+  // Round two (review B2): every FILE that has a status is judged, an error FILE and a stale FILE
+  // as much as a ready one (each carries the build that wrote it, C-STORE INV-30).
+  it('error and stale FILEs another build wrote fail it too; at the build that wrote them they pass', async () => {
+    const root = await tree(FILES);
+    const memory = createMemoryStore();
+    await indexInto(
+      buildEngine(memory, () => Promise.resolve(BUILD_A), { createParseService: failingB }).engine,
+      root,
+    );
+    await memory.open();
+    await memory.write({
+      kind: 'mark-stale',
+      seq: memory.nextWriteSeq(),
+      files: [{ file: wp('a.ts'), stale_reason: 'file:src/b.py' }],
+    });
+    const statuses = (await memory.readAll()).nodes
+      .filter((n) => n.type === 'FILE' && n.data?.['status'] !== undefined)
+      .map((n) => `${String(n.data?.['path'])} ${String(n.data?.['status'])}`)
+      .toSorted();
+    expect(statuses).toEqual(['a.ts stale', 'src/b.py error', 'src/deep/c.ts ready']);
+    await memory.close();
+    const report = await verify(buildEngine(memory, () => Promise.resolve(BUILD_B)).engine, root);
+    expect(check(report, 'revision-reconciliation')).toMatchObject({
+      state: 'fail',
+      observed: 3,
+      localisedTo: ['a.ts', 'src/b.py', 'src/deep/c.ts'],
+    });
+    const same = await verify(buildEngine(memory, () => Promise.resolve(BUILD_A)).engine, root);
+    expect(check(same, 'revision-reconciliation').state).toBe('pass');
+  });
+
+  it('an extractBuild that rejects makes revision-reconciliation unavailable with its message; the other checks still run', async () => {
+    const root = await tree(FILES);
+    const memory = createMemoryStore();
+    await indexInto(buildEngine(memory, () => Promise.resolve(BUILD_A)).engine, root);
+    const broken = buildEngine(memory, () =>
+      Promise.reject(new Error('extraction build: no dist for @cpg/extract')),
+    );
+    const report = await verify(broken.engine, root);
+    expect(check(report, 'revision-reconciliation')).toMatchObject({
+      state: 'unavailable',
+      observed: 0,
+      expected: 0,
+      localisedTo: [],
+      detail: 'extraction build: no dist for @cpg/extract',
+    });
+    expect(check(report, 'filesystem-reconciliation').state).toBe('pass');
+    expect(check(report, 'id-uniqueness').state).toBe('pass');
+  });
+
+  it('a graph with no FILE the code tier wrote never asks for the build', async () => {
+    const root = await tree({ 'notes.txt': 'notes\n', 'docs/readme.md': '# r\n' });
+    const memory = createMemoryStore();
+    const first = buildEngine(memory, () => Promise.resolve(BUILD_A));
+    await indexInto(first.engine, root);
+    expect(first.calls()).toBe(0);
+    const second = buildEngine(memory, () => Promise.reject(new Error('never asked')));
+    expect(check(await verify(second.engine, root), 'revision-reconciliation').state).toBe('pass');
+    expect(second.calls()).toBe(0);
   });
 });

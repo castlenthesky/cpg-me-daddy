@@ -584,6 +584,43 @@ describe('the manifest', () => {
   });
 });
 
+/**
+ * BMO-186: the extract_build an engine loaded as the worker loads it (@cpg/engine required from the
+ * built worker, the install's addon as runtimeDir) writes on a.py of a fresh tree, in this process.
+ */
+async function workerEngineBuild() {
+  const tree = realpathSync(mkdtempSync(join(tmpdir(), 'extension-stamp-')));
+  try {
+    writeFileSync(join(tree, 'a.py'), 'x = 1\n');
+    const { createEngine } = createRequire(ENGINE_WORKER)('@cpg/engine');
+    const engine = createEngine(
+      {
+        version: '0',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+        runtimeDir: join(install, GRAMMARS),
+      },
+      {},
+    );
+    const session = await engine.connect(
+      { host: 'localhost', port: 6382, graph: 'cpg' },
+      { readOnly: false },
+    );
+    try {
+      await engine.index(
+        { config: { root: tree }, session, resumeFrom: null },
+        () => {},
+        new AbortController().signal,
+      );
+      const payload = await engine.inspect(session, { root: tree });
+      return payload.nodes.find(({ id }) => id === 'file:a.py')?.data.extract_build;
+    } finally {
+      await session.close();
+    }
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+}
+
 /** The FILE paths of a graph message. */
 const filePaths = (graph) =>
   graph.payload.nodes.filter(({ type }) => type === 'FILE').map(({ data }) => data.path);
@@ -929,6 +966,14 @@ describe('verify in the editor', () => {
     ]);
     expect(files.find(({ id }) => id === 'file:b.py').data.revision_id).toBe(
       createHash('sha256').update('# b = 1\n').digest('hex'),
+    );
+    // BMO-186 (controller decision 347b, addition A): the worker wrote the extraction build on each
+    // FILE its code tier wrote: the one an engine loaded as the worker loads it writes, which
+    // tools/build-stamp-hosts.test.mjs proves is the spec's stamp.
+    const build = await workerEngineBuild();
+    expect(build).toMatch(/^[0-9a-f]{64}$/);
+    expect(files.map(({ data }) => `${data.path} ${data.extract_build ?? '-'}`).toSorted()).toEqual(
+      [`a.ts ${build}`, `b.py ${build}`, 'cpg.config.yaml -'],
     );
     expect(seen.fsCalls.filter((call) => call.endsWith('.py') || call.endsWith('/sub'))).toEqual([
       `stat ${join(root, 'b.py')}`,

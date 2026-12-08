@@ -15,6 +15,8 @@ function wp(s: string): WorkspacePath {
 }
 const REV_A = 'a1'.repeat(32);
 const REV_B = 'b1'.repeat(32);
+// C-STORE INV-30 (BMO-186): the extraction build every replace-file here carries.
+const BUILD = 'build-1';
 
 const fileRow = (path: string, rev: string): NodeRow => ({
   label: 'FILE',
@@ -40,6 +42,7 @@ const replace = (file: string, seq: number, rev: string): WriteOp => ({
   file: wp(file),
   seq,
   revision_id: rev,
+  build: BUILD,
   nodes: [moduleRow(file, rev)],
   edges: [],
 });

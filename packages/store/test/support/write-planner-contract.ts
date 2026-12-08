@@ -67,6 +67,9 @@ function edgeRow(
   return { type, fromLabel, fromKey, toLabel, toKey, properties };
 }
 
+// C-STORE INV-30 (BMO-186): the extraction build every replace-file op carries, a non-empty string.
+const BUILD = 'build-1';
+
 /** A replace-file touching every write shape: CREATE, MERGE (SYMBOL, TAG), FILE row, edge shapes. */
 function replaceOp(
   nodes: readonly NodeRow[] = [],
@@ -77,6 +80,7 @@ function replaceOp(
     file: FILE,
     seq: 3,
     revision_id: 'r1',
+    build: BUILD,
     nodes: [
       codeRow('MODULE', MODULE_ID, { name: 'a' }),
       codeRow('METHOD', METHOD_ID, { name: 'f' }),
@@ -399,6 +403,7 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
         file: FILE,
         seq: 1,
         revision_id: 'r',
+        build: BUILD,
         nodes: rows,
         edges: [],
       };
@@ -465,6 +470,8 @@ export function verifyWritePlannerContract(name: string, makePlanner: () => Writ
             file: evilFile,
             seq: 1,
             revision_id: ADVERSARIAL[0],
+            // C-STORE INV-30 (BMO-186): the op's build is a value too.
+            build: ADVERSARIAL[2],
             nodes: [
               {
                 label: 'MODULE',

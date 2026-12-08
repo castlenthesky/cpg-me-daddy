@@ -4,13 +4,14 @@
 // (../test/oracle/resolve-pass, a frozen copy of eae1b4c's src/resolve-pass.ts) over the latest
 // extraction of every held file (each recorded from the engine's own extractor), turned into ops as
 // master's index and watch.ts built them: `attachSourceFile(toWriteOp(r?.file ?? file, r?.resolved ??
-// [], seq))` for each extracted file in extraction order, then the same for each of the pass's
-// dependents. After every step the watched store also equals a fresh index of the tree (the
-// watch-orphans oracle). The named rows are the sprint 79 report's cases: a CALL whose resolver edge
-// goes away gets the extractor's I11 edge back, a dependent's resolution carrier is set and then
-// cleared, a re-resolved dependent carries its definer's SYMBOL. Each row asserts, on the oracle's
-// ops (the expected values, never the watch's), that it exercises what it names. The seeded
-// sequences use a test-local LCG; their anti-vacuity counts prove they hit every case too.
+// [], seq, build))` (build: the engine's extractBuild, BMO-186) for each extracted file in
+// extraction order, then the same for each of the pass's dependents. After every step the watched
+// store also equals a fresh index of the tree (the watch-orphans oracle). The named rows are the
+// sprint 79 report's cases: a CALL whose resolver edge goes away gets the extractor's I11 edge
+// back, a dependent's resolution carrier is set and then cleared, a re-resolved dependent carries
+// its definer's SYMBOL. Each row asserts, on the oracle's ops (the expected values, never the
+// watch's), that it exercises what it names. The seeded sequences use a test-local LCG; their
+// anti-vacuity counts prove they hit every case too.
 
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -31,6 +32,8 @@ const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
 const never = new AbortController().signal;
 const noop = (): void => {};
+/** The extraction build the watched engine is given: every replace-file carries it (INV-30). */
+const BUILD = 'b'.repeat(64);
 
 const roots: string[] = [];
 const controllers: AbortController[] = [];
@@ -137,14 +140,14 @@ class MasterWatch {
     const r = outcome.kind === 'resolved' ? outcome : undefined;
     const out = extracted.map((file) => {
       const got = r?.files.get(file.path);
-      return this.write(toWriteOp(got?.file ?? file, got?.resolved ?? [], 0), false);
+      return this.write(toWriteOp(got?.file ?? file, got?.resolved ?? [], 0, BUILD), false);
     });
     for (const path of r?.dependents ?? []) {
       const got = r?.files.get(path);
       const own = this.full.get(path);
       if (got === undefined || own === undefined) continue;
       if (got.file.symbols.length > own.symbols.length) this.seen.carried += 1;
-      out.push(this.write(toWriteOp(got.file, got.resolved, 0), true));
+      out.push(this.write(toWriteOp(got.file, got.resolved, 0, BUILD), true));
     }
     this.full.clear();
     for (const [path, file] of files) this.full.set(path, file);
@@ -246,7 +249,12 @@ async function differential(
   const backend = fakeBackend();
   const engine = createEngine(
     { version: '0', consumers: HEADLESS },
-    { memoryStore: recording, watchBackend: backend, extractor },
+    {
+      memoryStore: recording,
+      watchBackend: backend,
+      extractor,
+      extractBuild: () => Promise.resolve(BUILD),
+    },
   );
   const session = await engine.connect(TARGET, { readOnly: false });
   const events: WatchEvent[] = [];

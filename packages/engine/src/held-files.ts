@@ -371,7 +371,8 @@ export function sliceMismatch(held: HeldFile, slice: FileSlice): string | undefi
  *   E.to.key` (decisions 123 and 139, as ResolvedFile.file's `edges`). Then `resolution.resolved`,
  *   in order. A slice row is kept as it is; an EdgeElement becomes `{ type, fromLabel: from.label,
  *   fromKey: from.key, toLabel: to.label, toKey: to.key, properties: a copy of its properties }`.
- * - `kind: 'replace-file'`, `file: held.path`, `seq`, `revision_id: held.revision_id`.
+ * - `kind: 'replace-file'`, `file: held.path`, `seq`, `revision_id: held.revision_id`, and `build`
+ *   as given (BMO-186, C-STORE INV-30): the index wrote the same file with toWriteOp's `build`.
  * Pure: reads `held`, `slice` and `resolution` and changes none of them.
  */
 export function rebuildReplaceFile(
@@ -379,6 +380,7 @@ export function rebuildReplaceFile(
   slice: FileSlice,
   resolution: CompactResolution,
   seq: number,
+  build: string,
 ): ReplaceFileOp {
   // REAL
   const mismatch = sliceMismatch(held, slice);
@@ -424,6 +426,7 @@ export function rebuildReplaceFile(
     },
     resolution.resolved,
     seq,
+    build,
   );
 
   const rebuiltSliceRows: NodeRow[] = fileOwnedRows.map((row) => {

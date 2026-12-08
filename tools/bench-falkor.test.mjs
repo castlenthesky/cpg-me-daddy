@@ -86,11 +86,13 @@ describe('syntheticReplace', () => {
   it('is a replace-file of bench.py: one MODULE, 449 METHODs, 449 DECLARES (M-FALKOR-atomic)', () => {
     const rev = `${'0'.repeat(63)}3`;
     const op = syntheticReplace(3);
-    expect([op.kind, op.file, op.seq, op.revision_id]).toEqual([
+    expect([op.kind, op.file, op.seq, op.revision_id, op.build]).toEqual([
       'replace-file',
       'bench.py',
       3,
       rev,
+      // BMO-186 (C-STORE INV-30): a replace-file carries a non-empty build.
+      'bench',
     ]);
     expect([op.nodes.length, op.edges.length]).toEqual([450, 449]);
     expect(op.nodes[0]).toStrictEqual({
