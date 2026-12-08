@@ -5,9 +5,10 @@
 
 import { readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { format } from 'node:util';
-import type { createEngine } from '@cpg/engine';
+import type { createEngine, isFileSync, locateCpython, nodeProcessHost } from '@cpg/engine';
 import type { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { parseArgs, USAGE } from './args';
 import type { attachGraph } from './graph-source';
@@ -98,7 +99,12 @@ function main(): void {
 }
 
 function serve(workspace: string, configFile: string | undefined, version: string): void {
-  const engine: { createEngine: typeof createEngine } = load('@cpg/engine');
+  const engine: {
+    createEngine: typeof createEngine;
+    isFileSync: typeof isFileSync;
+    locateCpython: typeof locateCpython;
+    nodeProcessHost: typeof nodeProcessHost;
+  } = load('@cpg/engine');
   const stdio: { serveStdio: typeof serveStdio } = load('@modelcontextprotocol/server/stdio');
   const graph: { attachGraph: typeof attachGraph } = load('./graph-source.js');
   const server: { buildServer: typeof buildServer } = load('./server.js');
@@ -106,7 +112,16 @@ function serve(workspace: string, configFile: string | undefined, version: strin
     workspace,
     configFile,
     version,
-    createEngine: (config) => engine.createEngine(config),
+    // PV1a (decision 348d Q1): this host's environment says where each CPython release is.
+    createEngine: (config) =>
+      engine.createEngine(config, {
+        locatePython: engine.locateCpython(
+          process.env,
+          engine.isFileSync,
+          engine.nodeProcessHost(),
+          { cwd: tmpdir() },
+        ),
+      }),
     log: (line) => {
       process.stderr.write(`cpg-mcp: ${line}\n`);
     },

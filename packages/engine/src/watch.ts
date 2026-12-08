@@ -55,7 +55,7 @@ import type {
 } from './port';
 import { ReadIndex, type FileReads } from './cascade';
 import type { ValidatedFiles } from './python-validity';
-import type { PythonTargets } from './python-versions';
+import { isPyprojectFile, type PythonTargets } from './python-versions';
 import type { ResolvePassOptions, ResolvePassOutcome } from './resolve-pass';
 import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { createAdmission } from './walker/admission';
@@ -1062,6 +1062,8 @@ export async function runWatch(
         let readsIncomplete = indexRun.reads === undefined;
         let heldConfigTexts = new Map(indexRun.configTexts);
         let heldTsProject = buildTsProject(heldConfigTexts, req.config.root);
+        // REAL (PV1a): the ranges of the index the watch started with, until the next index.
+        const heldPythonTargets = indexRun.pythonTargets;
         const reported = new Set<string>(indexRun.reportedFailures);
         let graphSeq = 0;
         const { report } = indexRun;
@@ -1250,6 +1252,10 @@ export async function runWatch(
             readonly path: WorkspacePath;
             readonly file: ExtractedFile;
           }[] = [];
+          /** PV1a: the bytes of each extracted Python file, by its path. */
+          const pythonBytes = new Map<WorkspacePath, Uint8Array>();
+          let validityWarnings: readonly string[] = [];
+          const pyprojectWarnings: string[] = [];
           let resolveOutcome: ResolvePassOutcome | undefined;
           let lastCodeSeq: number | undefined;
           let changedConfig = false;
@@ -1377,6 +1383,35 @@ export async function runWatch(
                 continue;
               }
               extracted.push({ change: entry.change, path: change.path, file: result.file });
+              if (entry.language === 'python') pythonBytes.set(change.path, bytes);
+            }
+
+            // REAL (PV1a): CPython judges the batch's Python files before anything reads them.
+            if (deps.validatePython !== undefined) {
+              const toJudge = extracted.flatMap((entry) => {
+                const bytes = pythonBytes.get(entry.path);
+                return bytes === undefined ? [] : [{ file: entry.file, bytes }];
+              });
+              if (toJudge.length > 0) {
+                const judged = await deps.validatePython(heldPythonTargets, toJudge);
+                if (stop !== undefined) return;
+                const byFile = new Map(judged.files.map((file) => [file.path, file]));
+                for (const [i, entry] of extracted.entries()) {
+                  const file = byFile.get(entry.path);
+                  if (file !== undefined) extracted[i] = { ...entry, file };
+                }
+                validityWarnings = judged.warnings;
+              }
+              for (const change of batch.changes) {
+                const pyproject = [change.path, change.fromPath].find(
+                  (path) => path !== undefined && isPyprojectFile(path),
+                );
+                if (pyproject !== undefined) {
+                  pyprojectWarnings.push(
+                    `${pyproject} changed: the watch judges Python files against the ranges read when it started, until the next index`,
+                  );
+                }
+              }
             }
 
             const texts = new Map(heldConfigTexts);
@@ -1593,7 +1628,7 @@ export async function runWatch(
             for (const message of noModuleWarnings) {
               emit({ kind: 'warning', message }, at);
             }
-            for (const message of configWarnings) {
+            for (const message of [...configWarnings, ...validityWarnings, ...pyprojectWarnings]) {
               emit({ kind: 'warning', message }, at);
             }
             for (const message of resolveWarnings) {

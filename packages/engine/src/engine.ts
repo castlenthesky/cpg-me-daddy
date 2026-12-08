@@ -2,6 +2,7 @@
 // rule 3, check-deps rule engine-call-site); this package defines it and never calls it.
 
 import { realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { detectDocker, ping } from '@cpg/falkordb-service';
 import { createExtractor, type ExtractedFile, type Extractor } from '@cpg/extract';
 import {
@@ -34,7 +35,12 @@ import {
   type CheckerLinkOptions,
   type CheckerLocation,
 } from './checker';
-import type { LocatePython } from './python-validity';
+import {
+  createPythonValidator,
+  validateFiles,
+  type LocatePython,
+  type PythonValidator,
+} from './python-validity';
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
 import {
   openCpgStore,
@@ -88,6 +94,7 @@ import type {
   IndexWalk,
   NewerSyntax,
   PythonTargetReport,
+  PythonValidityReport,
   QueryResult,
   StoreTarget,
   VerifyConfig,
@@ -535,6 +542,17 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         : { kind: 'failed', message: outcome.message, throughSeq };
   }
 
+  /** A validator over `locate`'s interpreters (EngineDeps.locatePython); the caller disposes it. */
+  function createValidator(locate: LocatePython): PythonValidator {
+    // REAL (PV1a)
+    return createPythonValidator({
+      locate,
+      host: processHost,
+      cwd: tmpdir(),
+      ...(deps.timers !== undefined ? { timers: deps.timers } : {}),
+    });
+  }
+
   async function writeAll(op: WriteOp): Promise<WriteReceipt> {
     // Sequential by design: write each sink in order, never Promise.all.
     const first = await memory.write(op);
@@ -612,6 +630,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const codeResults: CodeTierEntry[] = [];
     const configTexts = new Map<WorkspacePath, string | undefined>();
     const pyprojectTexts = new Map<WorkspacePath, string | undefined>();
+    // The bytes of each extracted Python file, held only to be judged (PV1a).
+    const pythonBytes = new Map<WorkspacePath, Uint8Array>();
+    const { locatePython } = deps;
     const walkResult = await walkWorkspace({
       root: req.config.root,
       languageOf,
@@ -632,6 +653,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         };
         const result = await codeTier.run(coveredFile, bytes);
         codeResults.push({ file: coveredFile, result });
+        if (
+          locatePython !== undefined &&
+          coveredFile.language === 'python' &&
+          result.kind === 'extracted'
+        ) {
+          pythonBytes.set(coveredFile.path, bytes);
+        }
       },
     });
     onProgress({ phase: 'walked', filesTotal: walkResult.files.length });
@@ -674,6 +702,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     }
     warnings.push(...failureWarnings(failures, reportedFailures));
 
+    // REAL (PV1a): one value for the report, the judging and the watch.
+    const pythonTargets = buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython);
+
     if (signal.aborted) {
       if (walk.filesIndexed === 0) {
         warnings.push(`no files indexed under ${req.config.root}`);
@@ -693,12 +724,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           target: null,
           consumers: [],
           // REAL (BMO-160 1a R3, R8): an interrupted run reports no Python target and no file.
-          // PASSTHROUGH (PV1a): validity as EngineDeps.locatePython says (`on` with a locator).
+          // REAL (PV1a): an interrupted run judges nothing.
           python: {
             targets: [],
             newerSyntax: [],
             floorUnknown: [],
-            validity: { state: 'off', releases: [] },
+            validity: { state: locatePython !== undefined ? 'on' : 'off', releases: [] },
           },
         },
         walk: walkResult,
@@ -709,17 +740,47 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         resolved: new Map(),
         configTexts: new Map(),
         // REAL (PV1a)
-        pythonTargets: buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython),
+        pythonTargets,
       };
     }
 
     const tsProject = buildTsProject(configTexts, req.config.root);
     warnings.push(...tsProjectWarnings(tsProject));
 
-    const extractedFiles: ExtractedFile[] = [];
+    let extractedFiles: ExtractedFile[] = [];
     for (const entry of codeResults) {
       if (entry.result.kind === 'extracted') {
         extractedFiles.push(entry.result.file);
+      }
+    }
+    // REAL (BMO-160 1a R7, R8): the tree's own damage, never CPython's text.
+    const treeDamage = new Map<WorkspacePath, string>();
+    for (const file of extractedFiles) {
+      if (file.syntaxError !== undefined) treeDamage.set(file.path, file.syntaxError);
+    }
+    // REAL (PV1a): CPython judges the Python files before anything reads them.
+    let validity: PythonValidityReport = { state: 'off', releases: [] };
+    if (locatePython !== undefined) {
+      const toJudge = extractedFiles.flatMap((file) => {
+        const bytes = pythonBytes.get(file.path);
+        return bytes === undefined ? [] : [{ file, bytes }];
+      });
+      const validator = createValidator(locatePython);
+      try {
+        const judged = await validateFiles(validator, pythonTargets, toJudge);
+        const byFile = new Map(judged.files.map((file) => [file.path, file]));
+        for (const [i, entry] of codeResults.entries()) {
+          const file = byFile.get(entry.file.path);
+          if (file !== undefined && entry.result.kind === 'extracted') {
+            codeResults[i] = { file: entry.file, result: { ...entry.result, file } };
+          }
+        }
+        extractedFiles = extractedFiles.map((file) => byFile.get(file.path) ?? file);
+        warnings.push(...judged.warnings);
+        validity = judged.report;
+      } finally {
+        validator.dispose();
+        pythonBytes.clear();
       }
     }
     const sourceRoots: SourceRootsSetting = req.config.resolve?.python?.sourceRoots ?? 'auto';
@@ -947,15 +1008,10 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         target: req.session !== null ? (falkorSessions.get(req.session)?.target ?? null) : null,
         consumers: req.session === null ? [] : writtenIds(),
         // REAL (BMO-160 1a R2, R3, R7, R8)
-        // PASSTHROUGH (PV1a): validity is the judging's report (EngineDeps.locatePython).
+        // REAL (PV1a): validity is the judging's report (EngineDeps.locatePython).
         python: {
-          ...pythonReport(
-            walkResult.files,
-            buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython),
-            extractedFiles,
-            syntaxErrors,
-          ),
-          validity: { state: 'off', releases: [] },
+          ...pythonReport(walkResult.files, pythonTargets, extractedFiles, treeDamage),
+          validity,
         },
       },
       walk: walkResult,
@@ -967,7 +1023,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       reads: pass.kind === 'resolved' ? pass.reads : undefined,
       configTexts,
       // REAL (PV1a)
-      pythonTargets: buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython),
+      pythonTargets,
     };
   }
 
@@ -1064,7 +1120,10 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       signal: AbortSignal,
     ): Promise<void> {
       const backend = deps.watchBackend ?? createParcelWatchBackend({ now: readNow, realpath });
-      return runWatch(
+      // REAL (PV1a): one validator for the watch's life.
+      const validator =
+        deps.locatePython !== undefined ? createValidator(deps.locatePython) : undefined;
+      const watching = runWatch(
         {
           runIndex,
           write: writeAll,
@@ -1099,11 +1158,15 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           backend,
           now: readNow,
           ...(deps.timers !== undefined ? { timers: deps.timers } : {}),
+          ...(validator !== undefined
+            ? { validatePython: (targets, files) => validateFiles(validator, targets, files) }
+            : {}),
         },
         req,
         onEvent,
         signal,
       );
+      return validator === undefined ? watching : watching.finally(() => validator.dispose());
     },
 
     async verify(

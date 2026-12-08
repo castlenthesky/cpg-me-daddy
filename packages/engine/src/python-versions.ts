@@ -351,7 +351,6 @@ export function buildPythonTargets(
   texts: ReadonlyMap<WorkspacePath, string | undefined>,
   override: string | undefined,
 ): PythonTargets {
-  // SEAT (PV1a): `declared` as PythonTarget's doc says; false everywhere until then.
   const fallback: PythonTarget = {
     source: 'default',
     releases: PYTHON_RELEASES,
@@ -433,8 +432,7 @@ function targetOfSpecifier(
     source,
     releases: range.releases,
     note: range.below ? `${label}: requires ${specifier}; checked from 3.11, decision 308b` : null,
-    // SEAT (PV1a): true for a declared range (PythonTarget.declared).
-    declared: false,
+    declared: true,
   };
 }
 

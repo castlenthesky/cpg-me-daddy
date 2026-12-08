@@ -454,7 +454,8 @@ async function runVerify(
   }
 
   if (values['format'] === 'json') {
-    io.out(formatDocument('cpg.verify.report', report, io, opts.manifest));
+    const body = { ...report, warnings: indexed.warnings };
+    io.out(formatDocument('cpg.verify.report', body, io, opts.manifest));
   } else {
     io.out(`verify ${report.state}`);
     for (const check of report.checks) {
@@ -727,6 +728,15 @@ async function runIndex(
     }
     for (const u of report.python.floorUnknown) {
       io.out(`floor-unknown ${u.path} file damaged at ${u.damagedAt}`);
+    }
+    // REAL (PV1a): one line per CPython release asked.
+    if (report.python.validity.state === 'on') {
+      for (const row of report.python.validity.releases) {
+        io.out(
+          `cpython ${row.release} ${row.interpreter ?? 'none'} judged=${row.judged} not-judged=${row.notJudged} unchecked=${row.unchecked}` +
+            (row.reason !== null ? ` reason=${row.reason}` : ''),
+        );
+      }
     }
   }
 
