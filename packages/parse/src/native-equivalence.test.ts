@@ -1,7 +1,6 @@
 // BMO-154 unit 1 (controller decision 172g): the native parser against web-tree-sitter, node by node.
 // The oracle is web-tree-sitter 0.27.0 with @vscode/tree-sitter-wasm 0.3.1's grammars, the parser
-// C-PARSE shipped before BMO-154 unit 2 (typescript and tsx: the vendored tree-sitter-typescript-next
-// v0.25.4 release wasm since BMO-173, decision 337d); nothing here is an answer the native code gave. Spike 66's
+// C-PARSE shipped before BMO-154 unit 2; nothing here is an answer the native code gave. Spike 66's
 // findings name the two field cases a table must special-case (finding 2) and say which corpus finds
 // them: the repo's Python fixtures, each followed by deterministic mutants that produce ERROR and
 // MISSING nodes. Unit 2 (decision 180a) compiles typescript, tsx and javascript in too: their corpora
@@ -10,25 +9,14 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { gunzipSync } from 'node:zlib';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Language, type Node, Parser } from 'web-tree-sitter';
-import type { GrammarRef } from './contract';
 import { loadNativeParser, PARSE_BUDGET_MS, type NativeParser } from './native';
 import type { NativeSyntaxNode } from './native-node';
-import { BUILTIN_LANGUAGES } from './registry';
 
 const REPO = join(__dirname, '../../..');
 const ADDON_DIR = join(__dirname, '../native/dist');
-/**
- * The wasm a grammar ref names, at its package anchor (`<package dir>/wasm`, as resolveGrammarDir finds
- * it), gunzipped when it is `.gz`: typescript and tsx are vendored in @cpg/parse (decision 337d).
- */
-function oracleWasm(ref: GrammarRef): Uint8Array {
-  const dir = join(dirname(require.resolve(`${ref.packageName}/package.json`)), 'wasm');
-  const bytes = readFileSync(join(dir, ref.wasmFile));
-  return ref.wasmFile.endsWith('.gz') ? gunzipSync(bytes) : bytes;
-}
+const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 type LanguageId = 'python' | 'typescript' | 'tsx' | 'javascript';
 const LANGUAGES: readonly LanguageId[] = ['python', 'typescript', 'tsx', 'javascript'];
 const oracles = new Map<LanguageId, { parser: Parser; fields: string[] }>();
@@ -44,10 +32,7 @@ beforeAll(async () => {
   await Parser.init();
   for (const id of LANGUAGES) {
     // oxlint-disable-next-line no-await-in-loop -- four grammars, once
-    const ref = BUILTIN_LANGUAGES.find((r) => r.id === id)?.grammar;
-    if (ref === undefined) throw new Error(`no builtin ${id}`);
-    // oxlint-disable-next-line no-await-in-loop -- four grammars, once
-    const language = await Language.load(oracleWasm(ref));
+    const language = await Language.load(readFileSync(join(WASM, `tree-sitter-${id}.wasm`)));
     const parser = new Parser();
     parser.setLanguage(language);
     oracles.set(id, {
@@ -377,17 +362,16 @@ describe('typescript, tsx and javascript, compiled in (BMO-154 unit 2)', () => {
     tree?.release();
   });
 
-  // web-tree-sitter: typeof a.b and typeof f<T> answer two fields each from a grandchild (sprint 73:
-  // the only such constructs in the repo's TypeScript). typeof import(...) is an import_type since
-  // BMO-173 (tree-sitter-typescript-next 0.25.4), whose fields are its own: no grandchild answers.
+  // web-tree-sitter: typeof a.b, typeof f<T> and typeof import(...) answer two fields each from a
+  // grandchild (sprint 73: the only such constructs in the repo's TypeScript).
   it.each([['typescript'], ['tsx']] as const)(
-    '%s: type_query fields answered from a grandchild, four of them, zero differences',
+    '%s: type_query fields answered from a grandchild, six of them, zero differences',
     (language) => {
       const source =
         "type A = typeof a.b;\ntype B = typeof f<T>;\ntype C = typeof import('./c');\n";
       const t = tally();
       compare('type_query', source, t, language);
-      expect([t.problems, t.grandchildAnswers]).toEqual([[], 4]);
+      expect([t.problems, t.grandchildAnswers]).toEqual([[], 6]);
     },
   );
 

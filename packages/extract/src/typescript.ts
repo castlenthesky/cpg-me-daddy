@@ -339,13 +339,24 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   ),
   gap(
     'type-level import',
-    ['import_type'],
-    "Type-level `import('m').T` is an import type, not an import statement",
+    ['call_expression'],
+    'Type-level `import()` expression is not an import statement',
+  ),
+  gap(
+    're-export with import attributes',
+    ['labeled_statement'],
+    'Pinned grammar misreads `export ... from ... with {..}` as a labeled statement',
   ),
   gap(
     'unreadable import statement',
     ['import_statement', 'export_statement'],
     'Import statement with syntax error, missing name or alias, empty source or U+0000 is not invented',
+  ),
+  gap(
+    'export type *',
+    ['export_statement'],
+    'Deferred per controller decision 105',
+    'decision 105',
   ),
 ]);
 
@@ -1446,7 +1457,7 @@ const STOP_NODE_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 const IMPORT_TYPE_PREFIX = /^\s*import\s+type\s*$/;
-const EXPORT_TYPE_PREFIX = /^\s*export\s+type\b/;
+const EXPORT_TYPE_PREFIX = /^\s*export\s+type\s*$/;
 
 function hasError(node: SyntaxNode): boolean {
   return node.type === 'ERROR' || node.namedChildren.some(hasError);
@@ -1588,10 +1599,8 @@ function isEmptyBraces(node: SyntaxNode): boolean {
  * - `importedNames`: each binding's imported name, in order (a whole-module binding adds none).
  *   `alias`: only when there is exactly one binding and it was written with `as` (`b as c`, `* as
  *   ns`, `export * as ns`); a default import and `import x = require` have none.
- * - `typeOnly`: the statement's own keywords before its first non-comment named child
- *   (`unnamedPrefix`) read exactly `import type`, or begin with `export type` (tsc's
- *   `ExportDeclaration.isTypeOnly`: `export type {..}`, `export type * as N` and `export type *`,
- *   whose prefix runs on to `* from`); an inline `{ type T }` and `import type from` are not.
+ * - `typeOnly`: the statement's own keywords before its first non-comment named child read `import
+ *   type` / `export type` (`unnamedPrefix`); an inline `{ type T }` and `import type from` are not.
  * - `exported`: true for each binding of an `export ... from` (a re-export binds no local name: its
  *   `local` is the name this module exports, never a name in its scope; sprint 88's call binding
  *   must not read it as one); false for a plain import, whose export Pass B reads from the file's
@@ -1745,6 +1754,8 @@ const INLINE_FUNCTION_TYPES: ReadonlySet<string> = new Set([
  *   function expression, and a `method_definition` Pass B meets (an object literal's method, or a
  *   class method Pass A did not declare): `transparent` (its calls are the enclosing region's; a
  *   class field's arrow body is detached from the class as Python's lambda, decision 133);
+ * - the outermost node of a postfix chain on BMO-175's awaited generic call: classifyAwaitChain's;
+ * - that awaited generic call itself: classifyAwaitedGeneric's;
  * - a `call_expression`, `new_expression`, `await_expression` or `decorator`: classifyCall's answer;
  * - anything else: undefined (descended ordinarily).
  */
@@ -1763,6 +1774,10 @@ function classifyExpression(node: SyntaxNode): ExpressionVerdict | undefined {
     return { emits: 'none', descend: 'stop' };
   }
   if (INLINE_FUNCTION_TYPES.has(node.type)) return { emits: 'none', descend: 'transparent' };
+  const chained = awaitedBelow(node);
+  if (chained !== undefined) return classifyAwaitChain(node, chained);
+  const awaited = awaitedGeneric(node);
+  if (awaited !== undefined) return classifyAwaitedGeneric(node, awaited);
   if (CALL_KIND_OF.has(node.type)) return classifyCall(node);
   return undefined;
 }
@@ -1912,6 +1927,102 @@ function readInvoked(
   return readCallee(callee, kind, readArgs(argsNode));
 }
 
+/** BMO-175's shape: the `await_expression` and, unless it is damaged, its operand. */
+interface AwaitedCall {
+  readonly awaiting: SyntaxNode;
+  readonly operand: SyntaxNode | undefined;
+}
+
+/** The parts of BMO-175's shape (an awaited `function` and `type_arguments`), else undefined. */
+function awaitedGeneric(node: SyntaxNode): AwaitedCall | undefined {
+  if (node.type !== 'call_expression') return undefined;
+  const awaiting = node.childForFieldName('function');
+  if (awaiting?.type !== 'await_expression') return undefined;
+  if (node.childForFieldName('type_arguments') === null) return undefined;
+  const operand = hasDirectDamage(awaiting, null) ? undefined : firstExpression(awaiting);
+  return { awaiting, operand };
+}
+
+/** The child a postfix node is chained on, or null (parentheses end a chain). */
+function chainedOn(node: SyntaxNode): SyntaxNode | null {
+  switch (node.type) {
+    case 'call_expression':
+      return node.childForFieldName('function');
+    case 'member_expression':
+    case 'subscript_expression':
+      return node.childForFieldName('object');
+    case 'non_null_expression':
+      return firstExpression(node) ?? null;
+    default:
+      return null;
+  }
+}
+
+/** The BMO-175 shape that `node` is chained on at any depth (`node` itself excluded), if any. */
+function awaitedBelow(node: SyntaxNode): AwaitedCall | undefined {
+  for (let current = chainedOn(node); current !== null; current = chainedOn(current)) {
+    const awaited = awaitedGeneric(current);
+    if (awaited !== undefined) return awaited;
+  }
+  return undefined;
+}
+
+/** What Pass B walks under BMO-175's shape: A's named children, then C's others, never A. */
+function awaitedChildren(call: SyntaxNode, awaiting: SyntaxNode): SyntaxNode[] {
+  return [
+    ...awaiting.namedChildren,
+    ...call.namedChildren.filter((child) => !sameSpan(child, awaiting)),
+  ];
+}
+
+/** A chain node as tsc reads it under the await: from `operand`'s start, the await left out. */
+function awaitView(node: SyntaxNode, operand: SyntaxNode): SyntaxNode {
+  // `node` is on a chain that awaitedBelow followed, so it has a chained-on child.
+  const below = chainedOn(node)!;
+  const replacement = awaitedGeneric(node) === undefined ? awaitView(below, operand) : operand;
+  const swap = (child: SyntaxNode): SyntaxNode => (sameSpan(child, below) ? replacement : child);
+  return {
+    type: node.type,
+    startIndex: operand.startIndex,
+    startPosition: operand.startPosition,
+    endIndex: node.endIndex,
+    endPosition: node.endPosition,
+    namedChildren: node.namedChildren.map(swap),
+    childForFieldName: (name) => {
+      const child = node.childForFieldName(name);
+      return child === null ? null : swap(child);
+    },
+    text: node.text.slice(operand.startIndex - node.startIndex),
+    ...(node.hasError === undefined ? {} : { hasError: node.hasError }),
+  };
+}
+
+/** The verdict for a chain's outermost node: its `await` CALL, or a walk of its view. */
+function classifyAwaitChain(
+  node: SyntaxNode,
+  { operand }: AwaitedCall,
+): ExpressionVerdict | undefined {
+  if (operand === undefined) return undefined;
+  const view = awaitView(node, operand);
+  const argsNode = view.childForFieldName('arguments');
+  if (node.type === 'call_expression' && argsNode?.type !== 'template_string') {
+    const info = readInvoked(view, view.childForFieldName('function'), argsNode, 'await');
+    if (info !== undefined) return { ...info, walkInto: view.namedChildren };
+  }
+  return { emits: 'none', descend: 'into', walkInto: [view] };
+}
+
+/** BMO-175's shape itself: its `await` CALL, or a walk past the await when its callee is no name. */
+function classifyAwaitedGeneric(
+  call: SyntaxNode,
+  { awaiting, operand }: AwaitedCall,
+): ExpressionVerdict | undefined {
+  if (operand === undefined) return undefined;
+  const walkInto = awaitedChildren(call, awaiting);
+  const info = readInvoked(call, operand, call.childForFieldName('arguments'), 'await');
+  return info === undefined ? { emits: 'none', descend: 'into', walkInto } : { ...info, walkInto };
+}
+
 /**
  * REAL (controller decision 224 (a), (b)): one call site as syntax, or undefined when `node` gives no
  * CALL (Pass B then descends it ordinarily). No `builtin` (TypeScript has no builtin table, and Pass B
@@ -1928,7 +2039,20 @@ function readInvoked(
  *   `call_expression`: kind `await`, read as that call (callee and args), `walkInto` that call's own
  *   named children (so the awaited call is this one CALL, ranged over the whole await expression);
  *   undefined when that call gives none, and for any other operand (`await p`, `await new P()`, `await
- *   (f())`), which Pass B descends ordinarily.
+ *   (f())`), which Pass B descends ordinarily. A `call_expression` operand whose `arguments` is a
+ *   `template_string` is none too (decision 346b): tsc reads a tagged template, no CallExpression, so
+ *   it is descended and read as a CALL of kind `call` over its own range.
+ * - BMO-175's shape (decision 345; classifyExpression reads it, and a chain on it, before this
+ *   function: classifyAwaitedGeneric and classifyAwaitChain), a `call_expression` C whose `function`
+ *   is an `await_expression` A and that has `type_arguments` (`await f<T>(x)`): kind `await` over
+ *   C's range, callee A's operand, args C's, `walkInto` A's named children then C's others. A callee
+ *   that is no name (`await f()<T>(a)`) gives no element and walks the same nodes; a damaged A gives
+ *   none.
+ * - a postfix chain on such a C (decision 345): a call's `function`, a member or subscript access's
+ *   `object` or a `non_null_expression`'s expression, never through parentheses. The outermost node
+ *   reads it as tsc does, through views: a call (not a tagged template) with a callee name is the
+ *   `await` CALL over its own range; otherwise no element, and each call in the chain is a CALL of
+ *   kind `call` over the range tsc gives it.
  * - `decorator`: kind `decorator`, read from its expression (its first named child that is not a
  *   `comment`): a `call_expression` (`@Component({...})`) as that call (callee and args; Pass B then
  *   walks its args only); a name callee (`@Input`, `@dec.a`) with args `[]`; anything else
@@ -1967,6 +2091,7 @@ function classifyCall(node: SyntaxNode): CallInfo | undefined {
     const call = firstExpression(node);
     if (call?.type !== 'call_expression') return undefined;
     const argsNode = call.childForFieldName('arguments');
+    if (argsNode?.type === 'template_string') return undefined;
     if (hasDirectDamage(node, argsNode)) return undefined;
     const info = readInvoked(call, call.childForFieldName('function'), argsNode, 'await');
     return info === undefined ? undefined : { ...info, walkInto: call.namedChildren };
@@ -2090,6 +2215,14 @@ function subtreeBindings(root: SyntaxNode): string[] {
         const left = node.childForFieldName('left');
         if (left !== null) names.push(...patternNames(left));
       }
+    } else if (node.type === 'assignment_expression') {
+      const left = node.childForFieldName('left');
+      if (
+        left !== null &&
+        /\busing\b/.test(node.text.slice(0, left.startIndex - node.startIndex))
+      ) {
+        names.push(...patternNames(left));
+      }
     } else if (node.type === 'ERROR') {
       names.push(...identifierWords(node.text));
     }
@@ -2125,17 +2258,17 @@ function subtreeBindings(root: SyntaxNode): string[] {
  *
  * The bindings of a subtree (localBindings' too), any order, repeats allowed, every named descendant
  * searched, the root included, never a name that is `''`:
- * - a variable_declarator's `name` field: its pattern names (below; a `using` or `await using`
- *   declaration's declarators included, BMO-173);
+ * - a variable_declarator's `name` field: its pattern names (below);
  * - a required_parameter's or optional_parameter's `pattern` field: its pattern names (a `this`
  *   parameter binds none);
  * - a formal_parameters node's direct children, in the javascript grammar (an identifier, an
  *   assignment_pattern's `left`, a rest, object or array pattern): their pattern names;
  * - an arrow_function's `parameter` field (`x => ...`): its text;
  * - a catch_clause's `parameter` field: its pattern names;
- * - a for_in_statement with a `kind` field (`for (const x of xs)`, `let`, `var`, `using`, `await
- *   using`): its `left` field's
+ * - a for_in_statement with a `kind` field (`for (const x of xs)`, `let`, `var`): its `left` field's
  *   pattern names (with none, `for (x of xs)` writes an outer `x` and binds nothing);
+ * - an assignment_expression whose source text before its `left` field holds the word `using` (the
+ *   pinned grammar reads `using r = f()` and `await using r = f()` so): its `left`'s pattern names;
  * - the `name` field's text of a function_declaration, generator_function_declaration,
  *   class_declaration, abstract_class_declaration, enum_declaration, function_expression,
  *   generator_function or class below the root, never the root's own (a class's name is a

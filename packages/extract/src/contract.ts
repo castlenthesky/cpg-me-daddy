@@ -669,7 +669,16 @@ export type ExpressionVerdict =
   | CallInfo
   | ImportInfo
   | { readonly emits: 'none'; readonly descend: 'transparent' }
-  | { readonly emits: 'none'; readonly descend: 'stop' };
+  | { readonly emits: 'none'; readonly descend: 'stop' }
+  /**
+   * Decision 345 (additive, language-neutral): no element; Pass B and the statement tier's call walk
+   * visit `walkInto` in place of the node's named children. Its nodes may be views: plain objects of
+   * SyntaxNode's shape, with no parent, that an adapter builds to present part of the tree as the
+   * language's own AST reads it (`nodeKey`, type and span, is a view's id key in both walks). First use:
+   * TypeScript, for the outermost node of a postfix chain on BMO-175's awaited generic call that is no
+   * await CALL (the chain as tsc reads it), and for that awaited call when its callee gives no CALL.
+   */
+  | { readonly emits: 'none'; readonly descend: 'into'; readonly walkInto: readonly SyntaxNode[] };
 
 /**
  * What one function scope binds (controller decision 147b): LanguageAdapter.functionScope's answer
@@ -853,9 +862,10 @@ export interface LanguageAdapter {
    * before `forFile`, and every later step reads its answer in place of the request's root: `forFile`,
    * Pass A, Pass B, the per-file hooks, `moduleExports` and the Python floor (`pythonFloorOf`).
    * `syntaxErrorOf` reads the request's own root: it reports the parse's damage. The answer is the
-   * root itself or a view of it: plain objects of SyntaxNode's shape that present the tree as the
-   * language's own AST reads it. Absent: the request's root (TypeScript's and JavaScript's). Python's
-   * is `repairSplats` (python-splat.ts).
+   * root itself or a view of it: views as `ExpressionVerdict`'s `descend: 'into'` defines them
+   * (decision 345), plain objects of SyntaxNode's shape that present the tree as the language's own AST
+   * reads it, here of the whole tree. Absent: the request's root (TypeScript's and JavaScript's).
+   * Python's is `repairSplats` (python-splat.ts).
    */
   treeFor?(root: SyntaxNode): SyntaxNode;
   coverage(): CoverageManifest;

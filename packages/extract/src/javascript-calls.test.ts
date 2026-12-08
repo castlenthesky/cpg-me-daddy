@@ -150,6 +150,26 @@ describe('calls, by the TypeScript rules (decisions 224, 227)', () => {
     expect(file.refSites.filter((s) => s.thisMethod !== undefined)).toEqual([]);
   });
 
+  it('an await of a tagged template is no await of a call: the tag call is its own CALL (decision 346b)', async () => {
+    const file = await extract(
+      [
+        'async function g(o, t, x) {',
+        '  await t`a${x}`;',
+        '  await o.sql`q`;',
+        '  const s = await o.sql`q`.then(t);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    // tsc 5.9.3 reads a TaggedTemplateExpression, which is no CallExpression (as for TypeScript).
+    expect(calls(file)).toEqual([
+      'g:0 call t args=2 2:8-2:16 -> METHOD:g',
+      'g:1 call sql recv=o args=1 3:8-3:16 -> METHOD:g',
+      'g:2 await then recv=o.sql`q` args=1 4:12-4:34 -> METHOD:g',
+      'g:3 call sql recv=o args=1 4:18-4:26 -> METHOD:g',
+    ]);
+  });
+
   it("decorators of a class, a method and a field are CALLs of kind decorator, in the class's region", async () => {
     const file = await extract('@sealed\nclass A {\n  @log() m() {}\n  @inject svc;\n}\n');
     expect(calls(file)).toEqual([

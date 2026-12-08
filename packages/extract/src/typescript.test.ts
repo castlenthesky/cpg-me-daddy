@@ -374,10 +374,10 @@ const GAPS = [
   ['import alias', ['import_alias'], 'BMO-45'],
   ['dynamic import', ['call_expression'], 'BMO-45'],
   ['require call', ['call_expression'], 'BMO-45'],
-  // BMO-173 (decision 337 Q3): a type-level import() is an import_type under tree-sitter-typescript-next;
-  // a re-export with import attributes is an IMPORT, and `export type *` is too (decision 105 retired).
-  ['type-level import', ['import_type'], 'BMO-45'],
+  ['type-level import', ['call_expression'], 'BMO-45'],
+  ['re-export with import attributes', ['labeled_statement'], 'BMO-45'],
   ['unreadable import statement', ['import_statement', 'export_statement'], 'BMO-45'],
+  ['export type *', ['export_statement'], 'decision 105'],
 ] as const;
 
 describe('the construct gaps (decision 201(b))', () => {
