@@ -1,4 +1,4 @@
-// D2 (BMO-185; owner decision 346, controller decisions 346d and 346e): the places where
+// D2 (BMO-185; owner decision 346, controller decisions 346d, 346e and 346f): the places where
 // tree-sitter-typescript 0.23.2 reads a TypeScript generic call or generic tagged template otherwise
 // than tsc 5.9.3 does, with no ERROR, in a shape the walker cannot repair exactly (family 2, C-EXTRACT).
 // The typescript and tsx adapters answer LanguageAdapter.misreadAt with it; syntaxErrorOf reports the
@@ -48,6 +48,16 @@ import type { SyntaxNode, SyntaxPoint } from './contract';
  *   `template_string`, `template_literal_type` and `comment` under it blanked, holds `&&`, `||` or `??`
  *   (tsc scans each as one token no type holds, so it reads comparisons; the grammar reads type
  *   operators). The point is that `type_arguments`' start.
+ * - M5, type arguments tsc refuses (decision 346f): an `instantiation_expression` that is not a
+ *   `type_query`'s operand, or a `new_expression` whose `type_arguments` ends where it does, when the
+ *   text after it (spaces, line breaks and comments skipped) starts with `>`; with `<` but not `<<` or
+ *   `<=`; with `+` or `-` but not `+=`, `-=`, `++` or `--`; or, with no line break skipped, with `++`,
+ *   `--`, `[`, or `!` but not `!=`. tsc 5.9.3's canFollowTypeArgumentsInExpression (lib/typescript.js,
+ *   line 37015) refuses type arguments followed by the token `<`, `>` (it scans `>` alone), `+` or `-`,
+ *   line break or not, and, with no line break before it, by any other token that starts an expression
+ *   and is no binary operator: it reads comparisons there (`h(a < c, o.b >> (o.d))`: two arguments,
+ *   where the grammar reads one). A `type_query` (`typeof f<T>` in a type) takes type arguments with no
+ *   such check (parseTypeQuery). The point is that `type_arguments`' start.
  * Reads the tree only (no parent, no I/O); a javascript tree holds no type arguments and is never asked.
  */
 export function firstMisread(_root: SyntaxNode): SyntaxPoint | undefined {

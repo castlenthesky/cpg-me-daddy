@@ -825,7 +825,7 @@ export interface LanguageAdapter {
    */
   readonly walksNestedBodies?: true;
   /**
-   * D2 (owner decision 346, controller decisions 346d and 346e; an amendment of this type, optional and
+   * D2 (owner decision 346, controller decisions 346d, 346e and 346f; an amendment of this type, optional and
    * additive): the first point in source order where the grammar reads the file, with no damage in the
    * tree there, otherwise than the language's own parser does, in a shape the walker cannot repair;
    * `undefined` when there is none. Asked once per extract, on the request's root; the extractor passes
