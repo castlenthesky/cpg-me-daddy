@@ -397,6 +397,21 @@ describe('checkReadAll: what readAll read against FalkorDB’s own counts', () =
     ]);
   });
 
+  // F1 sabotage gap #14 (post-implementation): '_' sorts after the letters by code unit and before
+  // them by locale, so INHERITS_FROM comes before IN_SCOPE here, never after.
+  it('code-unit order, not locale order: INHERITS_FROM before IN_SCOPE', async () => {
+    const held = counts(1, 7, { TAG: 1 }, { IN_SCOPE: 4, INHERITS_FROM: 3 });
+    expect(
+      await thrown(() =>
+        checkReadAll(held, held, { labels: { TAG: 1 }, types: { IN_SCOPE: 3, INHERITS_FROM: 2 } }),
+      ),
+    ).toEqual([
+      'BACKEND',
+      "FalkorStore.readAll read 1 of FalkorDB's 1 nodes and 5 of its 7 edges " +
+        '(db.meta.stats(), unchanged during the read): INHERITS_FROM 2 of 3; IN_SCOPE 3 of 4',
+    ]);
+  });
+
   it('only a total differs: no label or type differs', async () => {
     // A node FalkorDB holds whose only label is outside the schema.
     const held = counts(2, 1, { TAG: 1, Extra: 1 }, { TAGGED_BY: 1 });
@@ -439,6 +454,14 @@ describe('checkReadAll: what readAll read against FalkorDB’s own counts', () =
       counts(1, 0, { TAG: 1 }, {}),
       counts(1, 0, { TAG: 1, Extra: 1 }, {}),
       '1 -> 1 nodes, 0 -> 0 edges',
+    ],
+    // F1 sabotage gap #11 (post-implementation): a node with no label at all (the INV-25 sweep's
+    // transient anchor) moves nodeCount and no label's count.
+    [
+      'a node with no label added (labels equal)',
+      counts(1, 0, { TAG: 1 }, {}),
+      counts(2, 0, { TAG: 1 }, {}),
+      '1 -> 2 nodes, 0 -> 0 edges',
     ],
     // Round two (review B5): a label only `before` holds (REMOVE n:Extra; totals equal).
     [
