@@ -108,11 +108,21 @@ import {
   type PythonTarget,
   type PythonTargets,
 } from './python-versions';
-import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
+import {
+  buildTsProject,
+  decodeConfigText,
+  isTsProjectFile,
+  tsProjectWarnings,
+  unreadLinkerFiles,
+  type LinkerWalk,
+} from './ts-project';
 import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
+import { createAdmission } from './walker/admission';
+import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
 import { filesystemTier, type FilesystemTier } from './walker/filesystem-tier';
 import { walkWorkspace, type WalkedFile, type WalkResult } from './walker/walker';
 import { runWatch, type IndexRun } from './watch';
+import { createWatchProbe, lookLinkerFile } from './watch-probe';
 
 export interface EngineConfig {
   /** identity.version: the front door's manifest version, never a literal (C-CLI I-13). */
@@ -712,7 +722,19 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       };
     }
 
-    const tsProject = buildTsProject(configTexts, req.config.root);
+    const linkerProbe = createWatchProbe(req.config.root);
+    const linkerAdmission = createAdmission({ ...req.config, gitignore: walkResult.gitignore });
+    const linkerWalk: LinkerWalk = {
+      check: (path, sizeBytes) => linkerAdmission.check(path, 'file', sizeBytes),
+      ignored: (path) => walkResult.gitignore.ignores(path, false),
+      maxFileSizeBytes: req.config.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES,
+    };
+    const configUnread = await unreadLinkerFiles(
+      configTexts,
+      (path) => lookLinkerFile(linkerProbe, path),
+      linkerWalk,
+    );
+    const tsProject = buildTsProject(configTexts, req.config.root, configUnread);
     warnings.push(...tsProjectWarnings(tsProject));
 
     const extractedFiles: ExtractedFile[] = [];
@@ -966,8 +988,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
       reads: pass.kind === 'resolved' ? pass.reads : undefined,
       configTexts,
-      // SEAT (sprint W1, round two): unreadLinkerFiles' result.
-      configUnread: new Map(),
+      // REAL (sprint W1, round two): unreadLinkerFiles' result.
+      configUnread,
     };
   }
 

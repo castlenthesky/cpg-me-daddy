@@ -455,6 +455,59 @@ function isOutside(project: TsProjectConfig, name: string): boolean {
   );
 }
 
+/**
+ * FIND rule 6 (with `isolated`): walks F's directory up to `''` over directories `isolated` holds.
+ * Returns a FindResult when rule 6 decides the answer, or `undefined` to continue to rule 7.
+ */
+function findIsolated(
+  dir: string,
+  name: string,
+  sub: string,
+  isolated: ReadonlySet<string>,
+  workspace: ReadonlyMap<string, string>,
+  project: TsProjectConfig,
+  definitions: DefinitionLookup,
+): FindResult | undefined {
+  for (let current = dir; ; current = parentDir(current)) {
+    if (isolated.has(current)) {
+      const entry = project.packageJsons.get(current);
+      if (entry === undefined || entry.kind !== 'package') return BARE;
+      const link = entry.links?.get(name);
+      if (link !== undefined) {
+        if (link.kind === 'workspace') {
+          return resolvePackage(link.dir, sub, project, definitions);
+        }
+        if (link.kind === 'missing') return NOT_FOUND;
+        if (link.kind === 'unread') return BARE;
+        return undefined;
+      }
+    }
+    if (current === '') break;
+  }
+  const rootPkg = project.packageJsons.get('');
+  if (workspace.has(name) || (rootPkg?.kind === 'package' && rootPkg.name === name)) {
+    return NOT_FOUND;
+  }
+  return undefined;
+}
+
+/** FIND rule 6 (without `isolated`): whether the root or a workspace member holds `name` as `missing`. */
+function hasMissingLink(
+  project: TsProjectConfig,
+  workspace: ReadonlyMap<string, string>,
+  name: string,
+): boolean {
+  const rootPkg = project.packageJsons.get('');
+  if (rootPkg?.kind === 'package' && rootPkg.links?.get(name)?.kind === 'missing') return true;
+  for (const memberDir of workspace.values()) {
+    const memberPkg = project.packageJsons.get(memberDir);
+    if (memberPkg?.kind === 'package' && memberPkg.links?.get(name)?.kind === 'missing') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** FIND rules 1-8 for a non-relative specifier (class doc). */
 function findBare(
   fromFile: WorkspacePath,
@@ -481,15 +534,32 @@ function findBare(
   }
   if (specifier.startsWith('node:')) return BUILTIN;
   const workspace = project.workspacePackages;
-  if (scope?.value.kind === 'unknown' || 'kind' in workspace) return BARE;
+  const scopeEntry = scope?.value;
+  if (scopeEntry?.kind === 'unknown' || 'kind' in workspace) return BARE;
   const parts = specifier.split('/');
   const width = specifier.startsWith('@') && parts.length > 1 ? 2 : 1;
   const name = parts.slice(0, width).join('/');
   const sub = parts.length > width ? `./${parts.slice(width).join('/')}` : '.';
-  const own = scope?.value.name === name;
-  const self = own && truthy(scope?.value.exports) ? scope?.dir : undefined;
-  const packageDir = self ?? workspace.get(name);
-  if (packageDir !== undefined) return resolvePackage(packageDir, sub, project, definitions);
+  const own = scopeEntry?.name === name;
+  if (scope !== undefined && own && truthy(scopeEntry?.exports)) {
+    return resolvePackage(scope.dir, sub, project, definitions);
+  }
+  if (project.isolated !== undefined) {
+    const isolatedResult = findIsolated(
+      dir,
+      name,
+      sub,
+      project.isolated,
+      workspace,
+      project,
+      definitions,
+    );
+    if (isolatedResult !== undefined) return isolatedResult;
+  } else {
+    const packageDir = workspace.get(name);
+    if (packageDir !== undefined) return resolvePackage(packageDir, sub, project, definitions);
+    if (hasMissingLink(project, workspace, name)) return NOT_FOUND;
+  }
   const outside = isOutside(project, name);
   if (NODE_BUILTINS.has(name) && outside) return BUILTIN;
   if (own) return NOT_FOUND;

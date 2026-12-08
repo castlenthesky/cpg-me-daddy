@@ -6,10 +6,12 @@ import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   JsonValue,
   PackageJsonFields,
+  PackageLink,
   TsConfigSettings,
   TsConfigUnknown,
   TsProjectConfig,
 } from '@cpg/resolve';
+import { parseDocument } from 'yaml';
 import type { AdmissionVerdict } from './walker/admission';
 import { compileMatcher } from './walker/glob';
 
@@ -31,8 +33,44 @@ interface ChainContext {
   readonly packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>;
   readonly rawPackages: ReadonlyMap<string, JsonObject>;
   readonly workspace: ReadonlyMap<string, string> | TsConfigUnknown;
+  readonly isolated: ReadonlySet<string> | undefined;
   readonly stack: Set<string>;
 }
+interface WorkspaceResolution {
+  readonly workspace: ReadonlyMap<string, string> | TsConfigUnknown;
+  readonly isolated?: ReadonlySet<string>;
+  readonly pnpm: boolean;
+}
+type MembersResult =
+  | {
+      readonly kind: 'members';
+      readonly named: Map<string, string>;
+      readonly dirs: readonly string[];
+    }
+  | TsConfigUnknown;
+type YamlRead =
+  | { readonly kind: 'mapping'; readonly value: Readonly<Record<string, unknown>> }
+  | TsConfigUnknown;
+const LINKER_FILE_NAMES: readonly string[] = [
+  'pnpm-workspace.yaml',
+  '.npmrc',
+  '.pnpmfile.cjs',
+  '.pnpmfile.mjs',
+  'bun.lock',
+  'bunfig.toml',
+];
+const LINKER_FILE_SET: ReadonlySet<string> = new Set(LINKER_FILE_NAMES);
+const PNPM_YAML_UNREAD_KEYS: ReadonlySet<string> = new Set(
+  'nodeLinker shamefullyHoist publicHoistPattern hoistWorkspacePackages linkWorkspacePackages preferWorkspacePackages injectWorkspacePackages dedupeInjectedDeps autoInstallPeers modulesDir overrides packageExtensions pnpmfile'.split(
+    ' ',
+  ),
+);
+const NPMRC_UNREAD_KEYS: ReadonlySet<string> = new Set(
+  'node-linker shamefully-hoist public-hoist-pattern hoist-workspace-packages link-workspace-packages prefer-workspace-packages inject-workspace-packages dedupe-injected-deps auto-install-peers modules-dir pnpmfile'.split(
+    ' ',
+  ),
+);
+const SEMVER_TRIPLE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const CONFIG_DIR = '${configDir}';
 const WORKSPACES_BAD = 'package.json: workspaces is neither a list of strings nor { packages }';
 const unk = (reason: string): TsConfigUnknown => ({ kind: 'unknown', reason });
@@ -76,9 +114,41 @@ function readObject(path: string, files: ReadonlyMap<string, string | undefined>
 const DEPENDENCY_LISTS = 'dependencies devDependencies peerDependencies optionalDependencies'.split(
   ' ',
 );
-const LOCAL_SPEC = /^(?:file|link|portal):/;
+const LOCAL_SPEC = /^(?:file|link|portal|workspace):/;
 
-function packageEntry(obj: JsonObject): PackageJsonFields {
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function unknownStrings(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') return undefined;
+    out.push(item);
+  }
+  return out;
+}
+
+function parseTriple(text: string): readonly [number, number, number] | undefined {
+  const match = SEMVER_TRIPLE.exec(text);
+  if (match === null) return undefined;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
+    return undefined;
+  }
+  return [major, minor, patch];
+}
+
+function packageEntry(obj: JsonObject): MutablePackage {
   const entry: MutablePackage = { kind: 'package' };
   for (const key of ['name', 'types', 'typings', 'main'] as const) {
     const value = obj[key];
@@ -97,6 +167,7 @@ function packageEntry(obj: JsonObject): PackageJsonFields {
   if (local.length > 0) entry.localDependencies = local;
   return entry;
 }
+
 function workspaceBody(pattern: string): WorkspacePattern | undefined {
   const negation = pattern.startsWith('!');
   let body = negation ? pattern.slice(1) : pattern;
@@ -106,46 +177,365 @@ function workspaceBody(pattern: string): WorkspacePattern | undefined {
   for (const ch of body) if ('{}[]()!\\'.includes(ch)) return undefined;
   return { negation, body };
 }
+
 function workspacePatterns(declared: JsonValue | undefined): readonly string[] | undefined {
   if (Array.isArray(declared)) return strings(declared);
   if (isObject(declared)) return declared.packages === undefined ? [] : strings(declared.packages);
   return declared === undefined ? [] : undefined;
 }
 
-function workspaceOf(
+function readPnpmYaml(
+  files: ReadonlyMap<string, string | undefined>,
+  unread: ReadonlyMap<string, string>,
+): YamlRead {
+  const unreadReason = unread.get('pnpm-workspace.yaml');
+  if (unreadReason !== undefined) return unk(unreadReason);
+  const text = files.get('pnpm-workspace.yaml');
+  if (text === undefined) return unk('pnpm-workspace.yaml: could not be read as UTF-8 text');
+  const doc = parseDocument(text);
+  if (doc.errors.length > 0 || doc.warnings.length > 0) {
+    return unk('pnpm-workspace.yaml: not valid YAML');
+  }
+  let value: unknown;
+  try {
+    value = doc.toJS();
+  } catch {
+    return unk('pnpm-workspace.yaml: not valid YAML');
+  }
+  if (value === null || value === undefined) return { kind: 'mapping', value: {} };
+  if (!isPlainRecord(value)) return unk('pnpm-workspace.yaml: not a YAML mapping');
+  return { kind: 'mapping', value };
+}
+
+function checkNpmrc(
+  files: ReadonlyMap<string, string | undefined>,
+  unread: ReadonlyMap<string, string>,
+): TsConfigUnknown | undefined {
+  const unreadReason = unread.get('.npmrc');
+  if (unreadReason !== undefined) return unk(unreadReason);
+  if (!files.has('.npmrc')) return undefined;
+  const text = files.get('.npmrc');
+  if (text === undefined) return unk('.npmrc: could not be read as UTF-8 text');
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (line === '' || line.startsWith('#') || line.startsWith(';')) continue;
+    const eq = line.indexOf('=');
+    const rawKey = (eq === -1 ? line : line.slice(0, eq)).trim();
+    const key = rawKey.endsWith('[]') ? rawKey.slice(0, -2) : rawKey;
+    if (NPMRC_UNREAD_KEYS.has(key)) {
+      return unk(`.npmrc: ${key} is set, which the engine does not read`);
+    }
+  }
+  return undefined;
+}
+
+function checkInjectedDeps(
+  memberDirs: readonly string[],
+  rawPackages: ReadonlyMap<string, JsonObject>,
+): TsConfigUnknown | undefined {
+  for (const dir of ['', ...memberDirs]) {
+    const raw = rawPackages.get(dir);
+    if (raw === undefined) continue;
+    const meta = raw.dependenciesMeta;
+    if (!isObject(meta)) continue;
+    for (const [depName, depMeta] of Object.entries(meta)) {
+      if (isObject(depMeta) && depMeta.injected === true) {
+        const pkgPath = dir === '' ? 'package.json' : `${dir}/package.json`;
+        return unk(
+          `${pkgPath}: dependenciesMeta.${depName}.injected is set, which the engine does not read`,
+        );
+      }
+    }
+  }
+  return undefined;
+}
+
+function matchMembers(
+  patterns: readonly string[],
+  prefix: string,
   files: ReadonlyMap<string, string | undefined>,
   packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
-  rawRoot: JsonObject | undefined,
-  rootUnknown: TsConfigUnknown | undefined,
-): ReadonlyMap<string, string> | TsConfigUnknown {
-  if (!files.has('package.json')) return unk(NO_ROOT_PACKAGE_JSON);
-  if (rootUnknown !== undefined) return rootUnknown;
-  const patterns = workspacePatterns(rawRoot?.workspaces);
-  if (patterns === undefined) return unk(WORKSPACES_BAD);
+): MembersResult {
   const positive: string[] = [];
   const negative: string[] = [];
   for (const pattern of patterns) {
     const parsed = workspaceBody(pattern);
-    if (parsed === undefined) return unk(`package.json: workspaces pattern ${pattern} is not read`);
-    (parsed.negation ? negative : positive).push(`/${parsed.body}`);
+    if (parsed === undefined) return unk(`${prefix} pattern ${pattern} is not read`);
+    (parsed.negation ? negative : positive).push(`/${parsed.body}/package.json`);
   }
   const includes = compileMatcher(positive);
   const excludes = compileMatcher(negative);
   const named = new Map<string, string>();
+  const dirs: string[] = [];
   for (const path of files.keys()) {
     if (path === 'package.json' || baseName(path) !== 'package.json') continue;
     const dir = dirOf(path);
-    if (!includes.test(dir, true) || excludes.test(dir, true)) continue;
+    if (dir.split('/').includes('node_modules')) continue;
+    if (!includes.test(path, false) || excludes.test(path, false)) continue;
     const entry = packageJsons.get(dir);
     if (entry === undefined) continue;
     if (entry.kind === 'unknown') return entry;
+    dirs.push(dir);
     if (entry.name === undefined) continue;
     const first = named.get(entry.name);
-    if (first !== undefined)
+    if (first !== undefined) {
       return unk(`two workspace packages are named ${entry.name}: ${first}, ${dir}`);
+    }
     named.set(entry.name, dir);
   }
-  return named;
+  return { kind: 'members', named, dirs };
+}
+
+function pnpmMembers(
+  files: ReadonlyMap<string, string | undefined>,
+  unread: ReadonlyMap<string, string>,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+  rawPackages: ReadonlyMap<string, JsonObject>,
+  rawRoot: JsonObject,
+): MembersResult {
+  if (Object.hasOwn(rawRoot, 'workspaces')) return unk(BOTH_MANIFESTS);
+  const yaml = readPnpmYaml(files, unread);
+  if (yaml.kind === 'unknown') return yaml;
+  for (const key of Object.keys(yaml.value)) {
+    if (PNPM_YAML_UNREAD_KEYS.has(key)) {
+      return unk(`pnpm-workspace.yaml: ${key} is set, which the engine does not read`);
+    }
+  }
+  const npmrcBad = checkNpmrc(files, unread);
+  if (npmrcBad !== undefined) return npmrcBad;
+  for (const file of ['.pnpmfile.cjs', '.pnpmfile.mjs'] as const) {
+    if (files.has(file) || unread.has(file)) {
+      return unk(`${file}: a pnpmfile, which the engine does not read`);
+    }
+  }
+  const pnpmField = rawRoot.pnpm;
+  if (isObject(pnpmField)) {
+    for (const key of ['overrides', 'packageExtensions'] as const) {
+      if (Object.hasOwn(pnpmField, key)) {
+        return unk(`package.json: pnpm.${key} is set, which the engine does not read`);
+      }
+    }
+  }
+  if (Object.hasOwn(rawRoot, 'resolutions')) {
+    return unk('package.json: resolutions is set, which the engine does not read');
+  }
+  const rawPatterns = Object.hasOwn(yaml.value, 'packages') ? yaml.value['packages'] : undefined;
+  const patterns =
+    rawPatterns === undefined || rawPatterns === null ? [] : unknownStrings(rawPatterns);
+  if (patterns === undefined) return unk('pnpm-workspace.yaml: packages is not a list of strings');
+  const members = matchMembers(patterns, 'pnpm-workspace.yaml: packages', files, packageJsons);
+  if (members.kind === 'unknown') return members;
+  const injectedBad = checkInjectedDeps(members.dirs, rawPackages);
+  return injectedBad ?? members;
+}
+
+function readBunLinker(
+  files: ReadonlyMap<string, string | undefined>,
+  unread: ReadonlyMap<string, string>,
+): { readonly kind: 'linker'; readonly isolated: boolean } | TsConfigUnknown {
+  const bunfigUnread = unread.get('bunfig.toml');
+  if (bunfigUnread !== undefined) return unk(bunfigUnread);
+  if (files.has('bunfig.toml')) {
+    const text = files.get('bunfig.toml');
+    if (text === undefined) return unk('bunfig.toml: could not be read as UTF-8 text');
+    for (const line of text.split('\n')) {
+      const hash = line.indexOf('#');
+      if ((hash === -1 ? line : line.slice(0, hash)).includes('linker')) {
+        return unk('bunfig.toml: sets linker, which the engine does not read');
+      }
+    }
+  }
+  const lockUnread = unread.get('bun.lock');
+  if (lockUnread !== undefined) return unk(lockUnread);
+  if (!files.has('bun.lock')) return { kind: 'linker', isolated: false };
+  const lockRead = readObject('bun.lock', files);
+  if (lockRead.kind === 'unknown') return lockRead;
+  const cv = lockRead.value.configVersion;
+  if (cv === undefined || cv === 0) return { kind: 'linker', isolated: false };
+  if (cv === 1) return { kind: 'linker', isolated: true };
+  return unk(`bun.lock: configVersion ${JSON.stringify(cv)} is not read`);
+}
+
+function workspaceOf(
+  files: ReadonlyMap<string, string | undefined>,
+  unread: ReadonlyMap<string, string>,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+  rawPackages: ReadonlyMap<string, JsonObject>,
+  rawRoot: JsonObject | undefined,
+  rootUnknown: TsConfigUnknown | undefined,
+): WorkspaceResolution {
+  const pnpm = files.has('pnpm-workspace.yaml') || unread.has('pnpm-workspace.yaml');
+  if (!files.has('package.json')) return { workspace: unk(NO_ROOT_PACKAGE_JSON), pnpm };
+  if (rootUnknown !== undefined || rawRoot === undefined) {
+    return { workspace: rootUnknown ?? unk(NO_ROOT_PACKAGE_JSON), pnpm };
+  }
+  if (pnpm) {
+    const members = pnpmMembers(files, unread, packageJsons, rawPackages, rawRoot);
+    return members.kind === 'unknown'
+      ? { workspace: members, pnpm: true }
+      : { workspace: members.named, isolated: new Set(['', ...members.dirs]), pnpm: true };
+  }
+  const patterns = workspacePatterns(rawRoot.workspaces);
+  if (patterns === undefined) return { workspace: unk(WORKSPACES_BAD), pnpm: false };
+  if (patterns.length === 0) return { workspace: new Map(), pnpm: false };
+  const bunLinker = readBunLinker(files, unread);
+  if (bunLinker.kind === 'unknown') return { workspace: bunLinker, pnpm: false };
+  const members = matchMembers(patterns, 'package.json: workspaces', files, packageJsons);
+  if (members.kind === 'unknown') return { workspace: members, pnpm: false };
+  return {
+    workspace: members.named,
+    ...(bunLinker.isolated ? { isolated: new Set(['', ...members.dirs]) } : {}),
+    pnpm: false,
+  };
+}
+
+function findWorkspaceTarget(
+  name: string,
+  workspace: ReadonlyMap<string, string>,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+): string | undefined {
+  const memberDir = workspace.get(name);
+  if (memberDir !== undefined) return memberDir;
+  const rootPkg = packageJsons.get('');
+  return rootPkg?.kind === 'package' && rootPkg.name === name ? '' : undefined;
+}
+
+function evaluateRangeLink(
+  file: string,
+  depName: string,
+  spec: string,
+  name: string,
+  range: string,
+  target: string,
+  rawPackages: ReadonlyMap<string, JsonObject>,
+  onUnsatisfied: 'missing' | 'remote',
+): PackageLink {
+  const version = rawPackages.get(target)?.version;
+  if (typeof version !== 'string') {
+    return { kind: 'unread', reason: `${file}: ${depName} ${spec}: the range is not read` };
+  }
+  const satisfied = workspaceRangeSatisfied(version, range);
+  if (satisfied === true) return { kind: 'workspace', dir: target };
+  if (satisfied === false) {
+    return onUnsatisfied === 'remote'
+      ? { kind: 'remote' }
+      : {
+          kind: 'missing',
+          reason: `${file}: ${depName} ${spec}: ${name} ${version} does not satisfy ${range}`,
+        };
+  }
+  return { kind: 'unread', reason: `${file}: ${depName} ${spec}: the range is not read` };
+}
+
+function linkOf(
+  dir: string,
+  depName: string,
+  spec: string,
+  workspace: ReadonlyMap<string, string> | TsConfigUnknown,
+  pnpm: boolean,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+  rawPackages: ReadonlyMap<string, JsonObject>,
+): PackageLink {
+  const file = dir === '' ? 'package.json' : `${dir}/package.json`;
+  if (spec.startsWith('file:') || spec.startsWith('link:') || spec.startsWith('portal:')) {
+    return {
+      kind: 'unread',
+      reason: `${file}: ${depName} ${spec}: a local directory the engine does not link`,
+    };
+  }
+  if (spec.startsWith('workspace:')) {
+    if ('kind' in workspace) return { kind: 'unread', reason: workspace.reason };
+    const rest = spec.slice('workspace:'.length);
+    if (rest === '.' || rest === '..' || rest.startsWith('./') || rest.startsWith('../')) {
+      const target = joinInside(dir, rest);
+      if (target === undefined) {
+        return {
+          kind: 'unread',
+          reason: `${file}: ${depName} ${spec}: a directory outside the workspace`,
+        };
+      }
+      return packageJsons.has(target)
+        ? { kind: 'workspace', dir: target }
+        : {
+            kind: 'missing',
+            reason: `${file}: ${depName} ${spec} names no package.json the walk read`,
+          };
+    }
+    const at = rest.indexOf('@', 1);
+    const name = at === -1 ? depName : rest.slice(0, at);
+    const range = at === -1 ? rest : rest.slice(at + 1);
+    const target = findWorkspaceTarget(name, workspace, packageJsons);
+    if (target === undefined) {
+      return {
+        kind: 'missing',
+        reason: `${file}: ${depName} ${spec} names no workspace package the walk read`,
+      };
+    }
+    if (range === '' || range === '*' || range === '^' || range === '~') {
+      return { kind: 'workspace', dir: target };
+    }
+    return evaluateRangeLink(file, depName, spec, name, range, target, rawPackages, 'missing');
+  }
+  if (pnpm || 'kind' in workspace) return { kind: 'remote' };
+  const target = findWorkspaceTarget(depName, workspace, packageJsons);
+  if (target === undefined) return { kind: 'remote' };
+  if (spec === '*' || spec === '') return { kind: 'workspace', dir: target };
+  return evaluateRangeLink(file, depName, spec, depName, spec, target, rawPackages, 'remote');
+}
+
+function linksEqual(a: PackageLink, b: PackageLink): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'workspace' && b.kind === 'workspace') return a.dir === b.dir;
+  if (a.kind === 'missing' && b.kind === 'missing') return a.reason === b.reason;
+  if (a.kind === 'unread' && b.kind === 'unread') return a.reason === b.reason;
+  return true;
+}
+
+function buildPackageLinks(
+  dir: string,
+  obj: JsonObject,
+  workspace: ReadonlyMap<string, string> | TsConfigUnknown,
+  pnpm: boolean,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+  rawPackages: ReadonlyMap<string, JsonObject>,
+): Map<string, PackageLink> | undefined {
+  const file = dir === '' ? 'package.json' : `${dir}/package.json`;
+  const links = new Map<string, PackageLink>();
+  for (const field of DEPENDENCY_LISTS) {
+    const list = obj[field];
+    if (!isObject(list)) continue;
+    for (const [name, spec] of Object.entries(list)) {
+      if (typeof spec !== 'string') continue;
+      const next = linkOf(dir, name, spec, workspace, pnpm, packageJsons, rawPackages);
+      const prev = links.get(name);
+      if (prev === undefined) {
+        links.set(name, next);
+      } else if (!linksEqual(prev, next)) {
+        links.set(name, {
+          kind: 'unread',
+          reason: `${file}: ${name} is declared more than once with different links`,
+        });
+      }
+    }
+  }
+  return links.size > 0 ? links : undefined;
+}
+
+function isolatedWorkspaceDir(
+  startDir: string,
+  name: string,
+  isolated: ReadonlySet<string>,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+): string | undefined {
+  for (let current = startDir; ; current = dirOf(current)) {
+    if (isolated.has(current)) {
+      const entry = packageJsons.get(current);
+      if (entry === undefined || entry.kind !== 'package') return undefined;
+      const link = entry.links?.get(name);
+      if (link !== undefined) return link.kind === 'workspace' ? link.dir : undefined;
+    }
+    if (current === '') return undefined;
+  }
 }
 
 function extendsTarget(file: string, spec: string, ctx: ChainContext): string | TsConfigUnknown {
@@ -162,7 +552,12 @@ function extendsTarget(file: string, spec: string, ctx: ChainContext): string | 
     const cut = spec.startsWith('@') ? 2 : 1;
     const name = spec.split('/').slice(0, cut).join('/');
     const sub = spec.split('/').slice(cut).join('/');
-    const dir = ctx.workspace instanceof Map ? ctx.workspace.get(name) : undefined;
+    const dir =
+      ctx.isolated !== undefined
+        ? isolatedWorkspaceDir(dirOf(file), name, ctx.isolated, ctx.packageJsons)
+        : 'kind' in ctx.workspace
+          ? undefined
+          : ctx.workspace.get(name);
     if (dir === undefined) return bad('a package the workspace does not hold');
     const pkg = ctx.packageJsons.get(dir);
     if (pkg?.kind === 'package' && pkg.exports !== undefined)
@@ -266,6 +661,7 @@ function chain(file: string, ctx: ChainContext): ChainResult {
  * root's).
  */
 export function isTsProjectFile(path: WorkspacePath): boolean {
+  if (LINKER_FILE_SET.has(path)) return true;
   const name = baseName(path);
   return name === 'package.json' || (name.startsWith('tsconfig') && name.endsWith('.json'));
 }
@@ -341,14 +737,7 @@ export const NO_ROOT_PACKAGE_JSON = 'no package.json at the workspace root was r
  * The root files that shape how a package manager links the workspace (sprint W1), in the order
  * `unreadLinkerFiles` looks at them; `isTsProjectFile` accepts each.
  */
-export const LINKER_FILES: readonly WorkspacePath[] = [
-  'pnpm-workspace.yaml',
-  '.npmrc',
-  '.pnpmfile.cjs',
-  '.pnpmfile.mjs',
-  'bun.lock',
-  'bunfig.toml',
-].filter(isWorkspacePath);
+export const LINKER_FILES: readonly WorkspacePath[] = LINKER_FILE_NAMES.filter(isWorkspacePath);
 
 /** What is at a root path, by lstat: a symlink (never followed), a regular file, or nothing else. */
 export type LinkerFileLook =
@@ -386,10 +775,36 @@ export async function unreadLinkerFiles(
   look: (path: WorkspacePath) => Promise<LinkerFileLook>,
   walk: LinkerWalk,
 ): Promise<ReadonlyMap<WorkspacePath, string>> {
-  // SEAT (sprint W1, round two).
-  throw new Error(
-    `SEAT: unreadLinkerFiles(${String(texts.size)}, ${typeof look}, ${String(walk.maxFileSizeBytes)}) (sprint W1)`,
-  );
+  // REAL (sprint W1, round two).
+  const out = new Map<WorkspacePath, string>();
+  const record = (path: WorkspacePath, detail: string): void => {
+    out.set(path, `${path}: present but not read (${detail})`);
+  };
+  for (const path of LINKER_FILES) {
+    // oxlint-disable-next-line no-await-in-loop -- spec awaits look(path) one at a time in LINKER_FILES order
+    const found = await look(path);
+    if (found === undefined) continue;
+    if (found.kind === 'symlink') {
+      record(path, 'a symlink, which the walk does not follow');
+      continue;
+    }
+    if (walk.ignored(path)) {
+      record(path, 'ignored by .gitignore');
+      continue;
+    }
+    const verdict = walk.check(path, found.sizeBytes);
+    if (verdict === 'excluded') {
+      record(path, "excluded by the walk's include or exclude patterns");
+    } else if (verdict === 'too-large') {
+      record(
+        path,
+        `${String(found.sizeBytes)} bytes, over the walk's ${String(walk.maxFileSizeBytes)}-byte limit`,
+      );
+    } else if (verdict === 'admitted' && !texts.has(path)) {
+      record(path, 'the walk could not read it');
+    }
+  }
+  return out;
 }
 
 /**
@@ -413,8 +828,19 @@ export const BOTH_MANIFESTS =
  * leading `v` or `=`) is `undefined`: the engine does not evaluate it.
  */
 export function workspaceRangeSatisfied(version: string, range: string): boolean | undefined {
-  // SEAT (sprint W1): the narrow evaluator.
-  throw new Error(`SEAT: workspaceRangeSatisfied(${version}, ${range}) (sprint W1)`);
+  // REAL (sprint W1): the narrow evaluator.
+  const v = parseTriple(version);
+  if (v === undefined) return undefined;
+  const op = range.startsWith('~') || range.startsWith('^') ? range[0] : '';
+  const r = parseTriple(op === '' ? range : range.slice(1));
+  if (r === undefined) return undefined;
+  const [vMaj, vMin, vPat] = v;
+  const [rMaj, rMin, rPat] = r;
+  if (op === '') return vMaj === rMaj && vMin === rMin && vPat === rPat;
+  if (op === '~') return vMaj === rMaj && vMin === rMin && vPat >= rPat;
+  if (rMaj !== 0) return vMaj === rMaj && (vMin > rMin || (vMin === rMin && vPat >= rPat));
+  if (rMin !== 0) return vMaj === 0 && vMin === rMin && vPat >= rPat;
+  return vMaj === 0 && vMin === 0 && vPat === rPat;
 }
 
 /**
@@ -580,12 +1006,14 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
 export function buildTsProject(
   texts: ReadonlyMap<WorkspacePath, string | undefined>,
   rootPath: string,
-  // SEAT (sprint W1, round two): `unread`, read by the implementation.
-  _unread: ReadonlyMap<WorkspacePath, string> = new Map(),
+  unread: ReadonlyMap<WorkspacePath, string> = new Map(),
 ): TsProjectConfig {
   const files = new Map<string, string | undefined>();
   for (const [path, text] of texts) files.set(path, text);
+  const unreadFiles = new Map<string, string>();
+  for (const [path, reason] of unread) unreadFiles.set(path, reason);
   const packageJsons = new Map<string, PackageJsonFields | TsConfigUnknown>();
+  const mutablePackages = new Map<string, MutablePackage>();
   const rawPackages = new Map<string, JsonObject>();
   for (const path of files.keys()) {
     if (baseName(path) !== 'package.json') continue;
@@ -594,22 +1022,33 @@ export function buildTsProject(
     if (read.kind === 'unknown') packageJsons.set(dir, read);
     else {
       rawPackages.set(dir, read.value);
-      packageJsons.set(dir, packageEntry(read.value));
+      const entry = packageEntry(read.value);
+      mutablePackages.set(dir, entry);
+      packageJsons.set(dir, entry);
     }
   }
   const root = packageJsons.get('');
-  const workspace = workspaceOf(
+  const { workspace, isolated, pnpm } = workspaceOf(
     files,
+    unreadFiles,
     packageJsons,
+    rawPackages,
     rawPackages.get(''),
     root?.kind === 'unknown' ? root : undefined,
   );
+  for (const [dir, raw] of rawPackages) {
+    const entry = mutablePackages.get(dir);
+    if (entry === undefined) continue;
+    const links = buildPackageLinks(dir, raw, workspace, pnpm, packageJsons, rawPackages);
+    if (links !== undefined) entry.links = links;
+  }
   const ctx: ChainContext = {
     rootPath,
     files,
     packageJsons,
     rawPackages,
     workspace,
+    isolated,
     stack: new Set(),
   };
   const tsconfigs = new Map<string, TsConfigSettings | TsConfigUnknown>();
@@ -639,7 +1078,12 @@ export function buildTsProject(
           },
     );
   }
-  return { tsconfigs, packageJsons, workspacePackages: workspace };
+  return {
+    tsconfigs,
+    packageJsons,
+    workspacePackages: workspace,
+    ...(isolated !== undefined ? { isolated } : {}),
+  };
 }
 
 /**
@@ -653,6 +1097,12 @@ export function tsProjectWarnings(project: TsProjectConfig): readonly string[] {
   const reasons: string[] = [];
   for (const entry of project.packageJsons.values()) {
     if (entry.kind === 'unknown') reasons.push(entry.reason);
+  }
+  for (const entry of project.packageJsons.values()) {
+    if (entry.kind !== 'package' || entry.links === undefined) continue;
+    for (const link of entry.links.values()) {
+      if (link.kind === 'missing') reasons.push(link.reason);
+    }
   }
   const workspace = project.workspacePackages;
   if ('reason' in workspace && workspace.reason !== NO_ROOT_PACKAGE_JSON) {

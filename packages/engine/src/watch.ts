@@ -55,11 +55,19 @@ import type {
 } from './port';
 import { ReadIndex, type FileReads } from './cascade';
 import type { ResolvePassOptions, ResolvePassOutcome } from './resolve-pass';
-import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
+import {
+  buildTsProject,
+  decodeConfigText,
+  isTsProjectFile,
+  tsProjectWarnings,
+  unreadLinkerFiles,
+  type LinkerWalk,
+} from './ts-project';
 import { createAdmission } from './walker/admission';
+import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
 import { filesystemTier } from './walker/filesystem-tier';
 import type { WalkedDirectory, WalkedFile, WalkResult } from './walker/walker';
-import { createWatchProbe } from './watch-probe';
+import { createWatchProbe, lookLinkerFile } from './watch-probe';
 
 /** What `index()` computed: its report, the walk it wrote, and the code tier it left held. */
 export interface IndexRun {
@@ -1040,6 +1048,11 @@ export async function runWatch(
         // The index's .gitignore rules, for as long as this watch lives: a changed .gitignore applies
         // to the next watch.
         const admission = createAdmission({ ...req.config, gitignore: indexRun.walk.gitignore });
+        const linkerWalk: LinkerWalk = {
+          check: (path, sizeBytes) => admission.check(path, 'file', sizeBytes),
+          ignored: (path) => indexRun.walk.gitignore.ignores(path, false),
+          maxFileSizeBytes: req.config.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES,
+        };
         const probe = createWatchProbe(req.config.root, {
           enters: (dir) => admission.admits(dir, 'directory'),
         });
@@ -1068,7 +1081,8 @@ export async function runWatch(
         const heldReads = new ReadIndex(indexRun.reads ?? new Map());
         let readsIncomplete = indexRun.reads === undefined;
         let heldConfigTexts = new Map(indexRun.configTexts);
-        let heldTsProject = buildTsProject(heldConfigTexts, req.config.root);
+        let heldConfigUnread = new Map(indexRun.configUnread);
+        let heldTsProject = buildTsProject(heldConfigTexts, req.config.root, heldConfigUnread);
         const reported = new Set<string>(indexRun.reportedFailures);
         let graphSeq = 0;
         const { report } = indexRun;
@@ -1266,6 +1280,7 @@ export async function runWatch(
           let changedConfig = false;
           let batchTsProject = heldTsProject;
           let nextConfigTexts: ReadonlyMap<WorkspacePath, string | undefined> = heldConfigTexts;
+          let nextConfigUnread: ReadonlyMap<WorkspacePath, string> = heldConfigUnread;
           let configWarnings: readonly string[] = [];
 
           const addReceipt = (receipt: WriteReceipt): void => {
@@ -1430,9 +1445,26 @@ export async function runWatch(
                 changedConfig = true;
               }
             }
+            const unread = await unreadLinkerFiles(
+              texts,
+              (path) => lookLinkerFile(probe, path),
+              linkerWalk,
+            );
+            if (stop !== undefined) return;
+            const unreadPaths = new Set<WorkspacePath>([
+              ...heldConfigUnread.keys(),
+              ...unread.keys(),
+            ]);
+            for (const path of unreadPaths) {
+              if (unread.get(path) !== heldConfigUnread.get(path)) {
+                configOrigins.add(path);
+                changedConfig = true;
+              }
+            }
             if (changedConfig) {
               nextConfigTexts = texts;
-              batchTsProject = buildTsProject(texts, req.config.root);
+              nextConfigUnread = unread;
+              batchTsProject = buildTsProject(texts, req.config.root, unread);
               configWarnings = tsProjectWarnings(batchTsProject);
             }
 
@@ -1583,6 +1615,7 @@ export async function runWatch(
             for (const [path, origins] of newStale) staleOrigins.set(path, origins);
             if (changedConfig) {
               heldConfigTexts = new Map(nextConfigTexts);
+              heldConfigUnread = new Map(nextConfigUnread);
               heldTsProject = batchTsProject;
             }
             if (resolveOutcome !== undefined && lastCodeSeq !== undefined) {
