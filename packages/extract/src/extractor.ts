@@ -47,16 +47,19 @@ function errorMessage(error: unknown): string {
  *    `maxDepth` that is not a non-negative safe integer;
  * 4. `root-type-mismatch`: `root.type` is neither `adapter.moduleRootType` nor `'ERROR'` (tree-sitter's
  *    ERROR, any grammar; decision 116);
- * 5. `adapter.forFile?.(root)` (controller decision 338) answers the adapter every later step uses for
+ * 5. `adapter.treeFor?.(root)` (controller decision 346c) answers the tree every later step reads
+ *    (forFile, the walk, `exports` and the Python floor), else the root itself; `syntaxError` reads
+ *    the request's own root;
+ * 6. `adapter.forFile?.(tree)` (controller decision 338) answers the adapter every later step uses for
  *    this file, else `adapter` itself;
- * 6. `walkFile` into an `ElementBuilder`, with the grammar's statement reader (`statementsFor`) unless
+ * 7. `walkFile` into an `ElementBuilder`, with the grammar's statement reader (`statementsFor`) unless
  *    `tiers.cfg` is `false` (absent means on, decision 231), then `build()`. Anything thrown, an
  *    `ExtractInvariantError` included, is `internal` with the thrown message.
  * The file: the request's path, grammarId and revision_id; the four built arrays; stats
  * `{ astNodesVisited, structuralNodes, expressionNodes, lineCount }`, the middle two counted by node
  * tier (a `cfg` node counts in neither) and `lineCount` the request's; `elementDigest` over what
  * was built; `interfaceHash` over what was built and, controller decision 206.1, the `exports` below (none for Python); `exports`
- * (controller decision 205) the adapter's `moduleExports(root)` when it has that hook, the
+ * (controller decision 205) the adapter's `moduleExports(tree)` when it has that hook, the
  * root is not an ERROR and the hook gives an object, else no `exports` key. A walk that stopped on the
  * budget gives `truncated` with its report, never a short `ok` (I17).
  */
@@ -101,10 +104,17 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       );
     }
 
+    const tree = adapter.treeFor?.(request.root) ?? request.root;
     const builder = new ElementBuilder(rawPath, request.revision_id);
     const statements = request.tiers?.cfg === false ? undefined : statementsFor(request.grammarId);
-    const fileAdapter = adapter.forFile?.(request.root) ?? adapter;
-    const walk = walkFile(request, fileAdapter, builder, statements, namesFor(request.grammarId));
+    const fileAdapter = adapter.forFile?.(tree) ?? adapter;
+    const walk = walkFile(
+      { ...request, root: tree },
+      fileAdapter,
+      builder,
+      statements,
+      namesFor(request.grammarId),
+    );
     const built = builder.build();
 
     let structuralNodes = 0;
@@ -117,11 +127,10 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       }
     }
 
-    const exports =
-      request.root.type === 'ERROR' ? undefined : fileAdapter.moduleExports?.(request.root);
+    const exports = tree.type === 'ERROR' ? undefined : fileAdapter.moduleExports?.(tree);
 
     const syntaxError = syntaxErrorOf(request.root);
-    const pythonFloor = request.grammarId === 'python' ? pythonFloorOf(request.root) : undefined;
+    const pythonFloor = request.grammarId === 'python' ? pythonFloorOf(tree) : undefined;
     const file: ExtractedFile = {
       path: rawPath,
       grammarId: request.grammarId,
