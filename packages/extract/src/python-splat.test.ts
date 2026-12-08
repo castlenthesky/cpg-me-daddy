@@ -173,7 +173,28 @@ const FIELDS = [
   'left',
   'right',
   'body',
+  // round two (review finding 4b): the fields that hold a site in a match subject, an annotation, an
+  // f-string field, a class's bases, a default, a lambda and a dict pair, among others
+  'subject',
+  'type',
+  'expression',
+  'superclasses',
+  'name',
+  'parameters',
+  'key',
+  'argument',
+  'condition',
+  'consequence',
+  'definition',
 ];
+/** Round two (finding 4c): the fields whose answer is a token, not a named child, per node kind. */
+const TOKEN_FIELDS: Readonly<Record<string, string>> = {
+  binary_operator: 'operator',
+  boolean_operator: 'operator',
+  unary_operator: 'operator',
+  augmented_assignment: 'operator',
+  comparison_operator: 'operators',
+};
 
 /** Every node under `root` with its parent, parents first. */
 function treeNodes(root: SyntaxNode): Array<[SyntaxNode, SyntaxNode | undefined]> {
@@ -250,8 +271,60 @@ function shapeProblems(source: string, root: SyntaxNode): string[] {
       if (c !== null && !n.namedChildren.some((k) => sameAs(k, c)))
         problems.push(`${where}: field ${name} answers ${c.type}@${treeSpan(c)}, not a child`);
     }
+    // round two (finding 4c): a token field answers the original's token, inside the node
+    const token = TOKEN_FIELDS[n.type];
+    const t = token === undefined ? undefined : n.childForFieldName(token);
+    if (
+      t === null ||
+      (t !== undefined &&
+        (t.startIndex < n.startIndex ||
+          t.endIndex > n.endIndex ||
+          t.text.trim() === '' ||
+          t.text !== source.slice(t.startIndex, t.endIndex)))
+    )
+      problems.push(`${where}: field ${token} answers ${t === null ? 'null' : t.text}`);
   }
   return problems;
+}
+
+/**
+ * Round two (findings 4a and 5): a plain-object copy of the tree under `n`, made while the tree lives,
+ * whose nodes keep their identity across reads (a native node is a fresh object on every read). Each
+ * answers childForFieldName for FIELDS and TOKEN_FIELDS as its original did: with its own copied named
+ * child, or with a copied token.
+ */
+function stableCopy(n: SyntaxNode): SyntaxNode {
+  const namedChildren = n.namedChildren.map(stableCopy);
+  const fields = new Map<string, SyntaxNode>();
+  for (const name of [...FIELDS, ...Object.values(TOKEN_FIELDS)]) {
+    const c = n.childForFieldName(name);
+    if (c !== null) fields.set(name, namedChildren.find((k) => sameAs(k, c)) ?? stableCopy(c));
+  }
+  const { type, startPosition, endPosition, startIndex, endIndex, text } = n;
+  const hasError = n.hasError === true;
+  const childForFieldName = (name: string): SyntaxNode | null => fields.get(name) ?? null;
+  return {
+    type,
+    startPosition,
+    endPosition,
+    startIndex,
+    endIndex,
+    text,
+    hasError,
+    namedChildren,
+    childForFieldName,
+  };
+}
+
+/** Round two (finding 4a): each field answer that is one of the node's named children is that object. */
+function fieldIdentity(root: SyntaxNode): string[] {
+  return treeNodes(root).flatMap(([n]) =>
+    FIELDS.flatMap((name) => {
+      const c = n.childForFieldName(name);
+      const kid = c === null ? undefined : n.namedChildren.find((k) => sameAs(k, c));
+      return kid === undefined || kid === c ? [] : [`${n.type}@${treeSpan(n)}: field ${name}`];
+    }),
+  );
 }
 
 /** A node as types, fields and ranges relative to `base`, with its children. */
@@ -367,13 +440,17 @@ describe('R: the grammar misreads it silently; the view reads it as CPython does
         const repaired = repairSplats(root);
         return {
           raw: { clean: root.hasError === false, agreement: agreement(row, root) },
-          view: { agreement: agreement(row, repaired), shape: shapeProblems(row.source, repaired) },
+          view: {
+            agreement: agreement(row, repaired),
+            shape: shapeProblems(row.source, repaired),
+            identity: fieldIdentity(repairSplats(stableCopy(root))),
+          },
         };
       });
       // the precondition: a clean parse that CPython disagrees with (the misread is real and silent)
       expect(raw.clean).toBe(true);
       expect(raw.agreement).not.toEqual([]);
-      expect(view).toEqual({ agreement: [], shape: [] });
+      expect(view).toEqual({ agreement: [], shape: [], identity: [] });
     });
 });
 
@@ -396,6 +473,51 @@ describe("R: each repaired star is the grammar's own reading of its operand (the
       expect(got.length).toBeGreaterThan(0);
       expect(got).toEqual(got.map(() => want.shape));
     });
+});
+
+describe('the view copies only the paths to its sites (round two)', () => {
+  it("copies only the nodes on a path to a site; every other node is the parse tree's own (finding 5)", async () => {
+    const got = await withTree('y = 1\nx = [*a.b]\n', (root) => {
+      const tree = stableCopy(root);
+      const own = new Set(treeNodes(tree).map(([n]) => n));
+      return treeNodes(repairSplats(tree)).map(
+        ([n]) => `${own.has(n) ? 'own' : 'new'} ${n.type}@${treeSpan(n)}`,
+      );
+    });
+    expect(got).toEqual([
+      'new module@1:0-3:0',
+      'own expression_statement@1:0-1:5',
+      'own assignment@1:0-1:5',
+      'own identifier@1:0-1:1',
+      'own integer@1:4-1:5',
+      'new expression_statement@2:0-2:10',
+      'new assignment@2:0-2:10',
+      'own identifier@2:0-2:1',
+      'new list@2:4-2:10',
+      'new list_splat@2:5-2:9',
+      'new attribute@2:6-2:9',
+      'own identifier@2:6-2:7',
+      'own identifier@2:8-2:9',
+    ]);
+  });
+
+  it('repairs a clean site in a FILE damaged elsewhere; a path copy keeps its hasError (finding 2)', async () => {
+    // valid Python 3.15 (PEP 798); the grammar reads its second line as an ERROR
+    const source = 'x = [*a.b]\ny = {**d for d in e}\n';
+    const want = await withTree('f(*a.b)\n', (root) => {
+      const star = treeNodes(root).find(([n]) => isStar(n))?.[0];
+      return star === undefined ? 'no star' : shape(star, star.startIndex);
+    });
+    const got = await withTree(source, (root) => {
+      const view = repairSplats(root);
+      const star = treeNodes(view).find(([n]) => isStar(n))?.[0];
+      return {
+        hasError: [root.hasError, view.hasError, ...view.namedChildren.map((n) => n.hasError)],
+        star: star === undefined ? 'no star' : shape(star, star.startIndex),
+      };
+    });
+    expect(got).toEqual({ hasError: [true, true, false, true], star: want });
+  });
 });
 
 describe('A: no site; the view is the parse tree itself', () => {
@@ -589,6 +711,23 @@ describe('extractFile and LanguageAdapter.treeFor (decision 346c)', () => {
             read.push(`moduleExports ${String(r === view)}`);
             return undefined;
           },
+          // round two (finding 6): the other per-file hooks
+          importFallbacks: (r) => {
+            read.push(`importFallbacks ${String(r === view)}`);
+            return [];
+          },
+          exportedNames: (r) => {
+            read.push(`exportedNames ${String(r === view)}`);
+            return [];
+          },
+          mainBlocks: (r) => {
+            read.push(`mainBlocks ${String(r === view)}`);
+            return [];
+          },
+          dottedFirstPartBound: (r) => {
+            read.push(`dottedFirstPartBound ${String(r === view)}`);
+            return () => false;
+          },
         };
         const out = extractFile(requestOf(root, 'x = 1\n'), adapter);
         return { out, askedRoot: asked.length === 1 && asked[0] === root };
@@ -602,7 +741,15 @@ describe('extractFile and LanguageAdapter.treeFor (decision 346c)', () => {
       .toSorted();
     expect({ askedRoot: outcome.askedRoot, read: [...new Set(read)].toSorted(), labels }).toEqual({
       askedRoot: true,
-      read: ['forFile true', 'moduleExports true', 'typeCheckingBlocks true'],
+      read: [
+        'dottedFirstPartBound true',
+        'exportedNames true',
+        'forFile true',
+        'importFallbacks true',
+        'mainBlocks true',
+        'moduleExports true',
+        'typeCheckingBlocks true',
+      ],
       labels: ['CALL', 'IMPORT', 'METHOD'],
     });
   });
