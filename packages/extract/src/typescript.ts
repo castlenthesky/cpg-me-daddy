@@ -2054,7 +2054,8 @@ function misboundView(top: SyntaxNode, { call, bangs, spine, leaf, newed }: Misb
   });
 
   let callee = leaf;
-  for (const bang of bangs.toSorted((a, b) => a.endIndex - b.endIndex)) {
+  // The walk met the bangs outermost first, each holding the next: reversed, innermost first.
+  for (const bang of bangs.toReversed()) {
     callee = build(bang, leaf, bang, swapping(firstExpression(bang)!, callee));
   }
   const fn = call.childForFieldName('function')!;
