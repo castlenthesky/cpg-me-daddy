@@ -757,6 +757,58 @@ const CASES = [
       if (problem) throw new Error(problem);
     },
   },
+  (() => {
+    // BMO-203 (C-STORE INV-31; controller decisions 353d, 353a Q3): cpg's compose servers run with
+    // no reply cap, so the FalkorDB suites include one on a FalkorDB the test starts with
+    // RESULTSET_SIZE 50 (packages/store/src/falkor/reply-cap.integration.test.ts). The plant is the
+    // regression itself: readAll's edge window read answers a row per edge again, unpacked as rows,
+    // as before the fix. Without a cap it reads whole; under the cap FalkorDB cuts each window's
+    // reply without a word, and the store's check against db.meta.stats() must name the cut. A
+    // suite that skipped (no docker) is the gate missing: CPG_TEST_FALKORDB_REQUIRED=1 fails it.
+    const file = 'packages/store/src/falkor/falkor-store.ts';
+    const collected =
+      "'RETURN collect({fromLabels: labels(n), fromId: n.id, fromPath: n.path, fromFqn: n.fqn, ' +\n" +
+      "  'fromName: n.name, type: type(r), props: properties(r), toLabels: labels(m), toId: m.id, ' +\n" +
+      "  'toPath: m.path, toFqn: m.fqn, toName: m.name}) AS rows';";
+    const rowForm =
+      "'RETURN labels(n) AS fromLabels, n.id AS fromId, n.path AS fromPath, n.fqn AS fromFqn, ' +\n" +
+      "  'n.name AS fromName, type(r) AS type, properties(r) AS props, labels(m) AS toLabels, ' +\n" +
+      "  'm.id AS toId, m.path AS toPath, m.fqn AS toFqn, m.name AS toName';";
+    const unpack =
+      'collectedRows(\n' +
+      "            await ro(READ_ALL_EDGES, params, 'readAll'),\n" +
+      '            1,\n' +
+      "            'readAll',\n" +
+      '          )';
+    return {
+      name: 'test:falkordb fails a readAll whose edge reads FalkorDB cuts at RESULTSET_SIZE 50',
+      slow: true,
+      weight: 90,
+      expectOutput:
+        /FalkorStore\.readAll read \d+ of FalkorDB's \d+ nodes and \d+ of its \d+ edges \(db\.meta\.stats\(\), unchanged during the read\)/,
+      forbidOutput: /\d+ skipped/,
+      run() {
+        const original = readFileSync(at(file), 'utf8');
+        for (const text of [collected, unpack])
+          if (!original.includes(text)) throw new Error(`${file} no longer contains: ${text}`);
+        plantEdit(
+          ROOT,
+          file,
+          original
+            .replace(collected, rowForm)
+            .replace(unpack, "await ro(READ_ALL_EDGES, params, 'readAll')"),
+        );
+        const r = sh(
+          ROOT,
+          'bunx',
+          ['vitest', 'run', 'packages/store/src/falkor/reply-cap.integration.test.ts'],
+          { env: { ...PLAIN_ENV, CPG_TEST_FALKORDB_REQUIRED: '1' } },
+        );
+        const problem = verdict(r, this);
+        if (problem) throw new Error(problem);
+      },
+    };
+  })(),
   {
     name: 'vitest with an include glob matching no files exits non-zero (passWithNoTests: false)',
     expectOutput: /No test files found/i,
