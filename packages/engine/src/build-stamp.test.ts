@@ -473,3 +473,31 @@ describe('createExtractBuild: the engine default extractBuild', () => {
     expect(stamp).toBe(buildStamp([...code.lines, GRAMMAR]));
   });
 });
+
+// Post-implementation (V1 sabotage, survivors #7 and #10): two cases the frozen ones left open.
+describe('codeLines: any depth under dist, and the manifest beside the running file (V1 sabotage)', () => {
+  it('a .js file two directories down under a closure package dist has its line', () => {
+    const root = tempRoot();
+    const nested = 'exports.nested = 1;\n';
+    plant(root, {
+      ...PACKAGE_TREE,
+      'node_modules/@cpg/extract/dist/rules/python/nested.js': nested,
+    });
+    expect(codeLines(join(root, SELF_DIST)).lines).toContain(
+      `@cpg/extract/dist/rules/python/nested.js ${sha(nested)}`,
+    );
+  });
+
+  it('a package.json in the running file own directory is the nearest: a bundle at its package root', () => {
+    const root = tempRoot();
+    const worker = 'exports.engine = 1;\n';
+    const own = manifest('@cpg/vscode-host', { main: './engine-worker.js' });
+    plant(root, { 'ext/package.json': own, 'ext/engine-worker.js': worker });
+    expect(codeLines(join(root, 'ext/engine-worker.js'))).toEqual({
+      mode: 'bundle',
+      lines: [`bundle/engine-worker.js ${sha(worker)}`, `bundle/package.json ${sha(own)}`].toSorted(
+        byCodeUnit,
+      ),
+    });
+  });
+});

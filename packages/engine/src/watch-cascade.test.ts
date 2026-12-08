@@ -1542,6 +1542,31 @@ describe('the drain and a save (decision 264, INV-32)', () => {
     expect(await w.drift()).toEqual([]);
   }, 60_000);
 
+  // Post-implementation (V1 sabotage engine #10): the stop is checked again after the build's ask.
+  it('a stop while a drain step waits for its build writes nothing: both files stay stale (BMO-186)', async () => {
+    let asks = 0;
+    let holdAt = Number.POSITIVE_INFINITY;
+    const hold = holdPoint();
+    const w = await watched(PY, {
+      budget: 0,
+      extractBuild: async () => {
+        asks += 1;
+        if (asks === holdAt) await hold.reach();
+        return 'c'.repeat(64);
+      },
+    });
+    // The save batch asks once (db.py); the drain step's first rewrite asks next, and waits.
+    holdAt = asks + 2;
+    await w.save(RENAME);
+    await within(5000, hold.engaged);
+    const batches = w.snaps.length;
+    await within(5000, w.stop());
+    hold.release();
+    await sleep(200);
+    expect(w.snaps).toHaveLength(batches);
+    expect(await w.staleNow()).toEqual([`${MAIN} <- ${ID(DB)}`, `${SERVICE} <- ${ID(DB)}`]);
+  }, 60_000);
+
   it('a stop during a drain step waits for nothing; the files left stale stay so until an index rewrites them', async () => {
     const w = await watched(PY, { budget: 0 });
     const hold = w.holdAsk(MAIN);
