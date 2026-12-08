@@ -258,8 +258,11 @@ describe('D2 family 2: the FILE is marked misread at the first misread point', (
   });
 
   // tsc refuses `+` (as `<`, `>` and `-`) after type arguments even across a line break, but `++`, `[` and
-  // `!` only on the same line: after a line break tsc reads type arguments, as the grammar does.
-  it('M5 across a line break: `+` is still refused; `++`, `[` and `!` are not', async () => {
+  // `!` only on the same line: after a line break tsc reads type arguments. The grammar reads them so
+  // before `[` and after a `new` (clean), but reads comparisons before `++` and `!`: M1's line-break closer
+  // (decision 346h) flags those. Post-implementation (controller decision 346h, approved by name): the
+  // `++c` and `!c` rows were round two's clean controls; tsc's reading makes them misread at 2:3 and 2:13.
+  it('across a line break: `+` is still refused; `[` and a new are read alike; `++` and `!` are misread', async () => {
     const files = await Promise.all([
       extract(inG('const y = f<Row>', '  + c;')),
       extract(inG('const y = f<Row>', '  [0];')),
@@ -267,15 +270,30 @@ describe('D2 family 2: the FILE is marked misread at the first misread point', (
       extract(inG('const y = f<Row> /*', '*/ [0];')),
       extract(inG('f<Row>', '++c;')),
       extract(inG('const y = f<Row>', '!c;')),
+      extract(inG('const y = new C<Row>', '  ++c;')),
     ]);
     expect(files.map((f) => f.syntaxError)).toEqual([
       '2:13 misread',
       undefined,
       undefined,
       undefined,
-      undefined,
+      '2:3 misread',
+      '2:13 misread',
       undefined,
     ]);
+  });
+
+  // Decision 346h: M1's closer followed by a line break. tsc reads `f<Row>` as type arguments and ends the
+  // statement, so `!g(c)` is a statement of its own (the grammar: one declaration raising g(c)); a lone `+`
+  // after the line break is refused, so that form stays M5's (the grammar's instantiation); a closer whose
+  // opener is in parentheses has no opener in its region, so it is clean.
+  it("M1's closer followed by a line break (decision 346h)", async () => {
+    const files = await Promise.all([
+      extract(inG('const y = f<Row>', '  !g(c);')),
+      extract(inG('const y = a < o.b >', '  + c;')),
+      extract(inG('const y = (a < o.b) >', '  c;')),
+    ]);
+    expect(files.map((f) => f.syntaxError)).toEqual(['2:13 misread', '2:14 misread', undefined]);
   });
 
   // `+=` and `-=` are no refusal. The grammar has its own ERROR at them (an instantiation is no assignment
