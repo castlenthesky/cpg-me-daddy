@@ -34,6 +34,7 @@ import {
   type CheckerLinkOptions,
   type CheckerLocation,
 } from './checker';
+import type { LocatePython } from './python-validity';
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
 import {
   openCpgStore,
@@ -194,6 +195,33 @@ export interface EngineDeps {
    * on `[command, '--stdio']`).
    */
   readonly createChecker?: (options: CheckerLinkOptions) => Resolver;
+  /**
+   * BMO-191 (PV1a; owner decision 348, controller decisions 348a and 348d): where each CPython
+   * release's interpreter is. The engine reads no environment: every host that builds an engine (the
+   * CLI, cpg-mcp, the VS Code engine worker) passes `locateCpython` over its own. Absent: Python
+   * validity is `off` (IndexReport.python.validity), and no file is judged.
+   *
+   * Present, an index judges its Python files (python-validity.ts) after the walk (the walk's
+   * pyproject.toml files give the targets) and before the resolve pass and the writes:
+   * - one validator per index, `createPythonValidator({ locate: locatePython, host: processHost,
+   *   cwd: os.tmpdir(), timers })`, disposed when the judging ends;
+   * - `validateFiles(validator, buildPythonTargets(the walk's pyproject texts,
+   *   config.pythonRequiresPython), ...)` over every extracted file the walk gave language `python`,
+   *   in walk order, each with the bytes the walk read for it;
+   * - each judged file replaces its extraction everywhere after that (the resolve pass, the writes,
+   *   the held files a watch starts from, IndexedFile.syntaxError), so FILE.syntax_error is its CPython
+   *   text (C-STORE INV-26 sets, clears and compares it);
+   * - `python.validity` is the judging's report; its warnings follow the code tier's warnings;
+   * - `python.newerSyntax` and `python.floorUnknown` read the extraction's own syntaxError, as before.
+   * An interrupted index judges nothing: `{ state: 'on', releases: [] }`.
+   *
+   * A watch judges each batch's extracted Python files the same way, with the targets of the index it
+   * started with (IndexRun.pythonTargets) and one validator for its whole life, disposed when it ends;
+   * the batch's warnings carry the judging's warnings. A pyproject.toml created, changed, moved or
+   * deleted during a watch does not change those targets (PV1b): the batch warns `<path> changed: the
+   * watch judges Python files against the ranges read when it started, until the next index`.
+   */
+  readonly locatePython?: LocatePython;
   /**
    * The backend `watch` subscribes with. Default: @parcel/watcher (`createParcelWatchBackend`), on
    * `now`, with node's `realpath` so macOS real paths map back onto the root.
@@ -367,7 +395,7 @@ function pythonReport(
   targets: PythonTargets,
   extracted: readonly ExtractedFile[],
   syntaxErrors: ReadonlyMap<WorkspacePath, string>,
-): IndexPythonReport {
+): Omit<IndexPythonReport, 'validity'> {
   const floors = new Map<WorkspacePath, NonNullable<ExtractedFile['pythonFloor']>>();
   for (const file of extracted) {
     if (file.pythonFloor !== undefined) floors.set(file.path, file.pythonFloor);
@@ -665,7 +693,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           target: null,
           consumers: [],
           // REAL (BMO-160 1a R3, R8): an interrupted run reports no Python target and no file.
-          python: { targets: [], newerSyntax: [], floorUnknown: [] },
+          // PASSTHROUGH (PV1a): validity as EngineDeps.locatePython says (`on` with a locator).
+          python: {
+            targets: [],
+            newerSyntax: [],
+            floorUnknown: [],
+            validity: { state: 'off', releases: [] },
+          },
         },
         walk: walkResult,
         // REAL
@@ -674,6 +708,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         heldFiles: new Map(),
         resolved: new Map(),
         configTexts: new Map(),
+        // REAL (PV1a)
+        pythonTargets: buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython),
       };
     }
 
@@ -911,12 +947,16 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         target: req.session !== null ? (falkorSessions.get(req.session)?.target ?? null) : null,
         consumers: req.session === null ? [] : writtenIds(),
         // REAL (BMO-160 1a R2, R3, R7, R8)
-        python: pythonReport(
-          walkResult.files,
-          buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython),
-          extractedFiles,
-          syntaxErrors,
-        ),
+        // PASSTHROUGH (PV1a): validity is the judging's report (EngineDeps.locatePython).
+        python: {
+          ...pythonReport(
+            walkResult.files,
+            buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython),
+            extractedFiles,
+            syntaxErrors,
+          ),
+          validity: { state: 'off', releases: [] },
+        },
       },
       walk: walkResult,
       // REAL
@@ -926,6 +966,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
       reads: pass.kind === 'resolved' ? pass.reads : undefined,
       configTexts,
+      // REAL (PV1a)
+      pythonTargets: buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython),
     };
   }
 

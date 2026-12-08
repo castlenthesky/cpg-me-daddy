@@ -54,6 +54,8 @@ import type {
   WatchRequest,
 } from './port';
 import { ReadIndex, type FileReads } from './cascade';
+import type { ValidatedFiles } from './python-validity';
+import type { PythonTargets } from './python-versions';
 import type { ResolvePassOptions, ResolvePassOutcome } from './resolve-pass';
 import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
 import { createAdmission } from './walker/admission';
@@ -101,6 +103,11 @@ export interface IndexRun {
    * configuration.
    */
   readonly configTexts: ReadonlyMap<WorkspacePath, string | undefined>;
+  /**
+   * BMO-191 (PV1a): the Python targets of the index, `buildPythonTargets(the walk's pyproject texts,
+   * config.pythonRequiresPython)`, interrupted or not. The watch judges every batch against them.
+   */
+  readonly pythonTargets: PythonTargets;
 }
 
 /** What `runWatch` takes from createEngine. */
@@ -122,6 +129,14 @@ export interface WatchDeps {
   readonly timers?: TimerApi;
   /** `index()`'s code tier (one ParseService per engine): each batch runs it (decision 102). */
   readonly codeTier: CodeTier;
+  /**
+   * BMO-191 (PV1a): judges a batch's extracted Python files (`validateFiles` over the watch's one
+   * validator; EngineDeps.locatePython says when and how). Absent: the watch judges nothing.
+   */
+  readonly validatePython?: (
+    targets: PythonTargets,
+    files: readonly { readonly file: ExtractedFile; readonly bytes: Uint8Array }[],
+  ) => Promise<ValidatedFiles>;
   /** The store's write seq (decision 98a): every replace-file and delete-file takes the next. */
   readonly nextWriteSeq: () => number;
   /**

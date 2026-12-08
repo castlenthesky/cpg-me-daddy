@@ -44,7 +44,9 @@ async function index(
 
 const ALL = ['3.11', '3.12', '3.13', '3.14', '3.15'];
 const PROJ = (spec: string): string => `[project]\nname = "p"\nrequires-python = "${spec}"\n`;
-const EMPTY = { targets: [], newerSyntax: [], floorUnknown: [] };
+// PV1a (BMO-191): an engine built with no EngineDeps.locatePython judges nothing.
+const OFF = { state: 'off', releases: [] };
+const EMPTY = { targets: [], newerSyntax: [], floorUnknown: [], validity: OFF };
 
 describe('IndexReport.python targets (R2, R3)', () => {
   it('an inner and an outer pyproject govern their own files; a tool-only one is passed over', async () => {
@@ -88,6 +90,8 @@ describe('IndexReport.python targets (R2, R3)', () => {
         { path: 'inner/c.py', floor: '3.14', form: 't-string', at: '1:4', lowest: '3.13' },
       ],
       floorUnknown: [],
+      // PV1a: this engine has no locatePython
+      validity: OFF,
     });
   });
 
@@ -160,6 +164,8 @@ describe('IndexReport.python targets (R2, R3)', () => {
         { path: 'pkg/m.py', floor: '3.12', form: 'type-alias', at: '1:0', lowest: '3.11' },
       ],
       floorUnknown: [],
+      // PV1a: this engine has no locatePython
+      validity: OFF,
     });
   });
 
@@ -197,6 +203,8 @@ describe('IndexReport.python targets (R2, R3)', () => {
       ],
       newerSyntax: [],
       floorUnknown: [],
+      // PV1a: this engine has no locatePython
+      validity: OFF,
     });
   });
 
@@ -234,6 +242,8 @@ describe('IndexReport.python with the config override (R1, R3, R7)', () => {
         { path: 'c.py', floor: '3.15', form: 'comprehension-unpacking', at: '1:4', lowest: '3.13' },
       ],
       floorUnknown: [],
+      // PV1a: this engine has no locatePython
+      validity: OFF,
     });
   });
 
@@ -251,6 +261,8 @@ describe('IndexReport.python with the config override (R1, R3, R7)', () => {
       ],
       newerSyntax: [],
       floorUnknown: [],
+      // PV1a: this engine has no locatePython
+      validity: OFF,
     });
   });
 
@@ -284,6 +296,8 @@ describe('IndexReport.python newerSyntax: a floor above the whole range (R7)', (
         { path: 'two/b.py', floor: '3.14', form: 't-string', at: '1:4', lowest: '3.11' },
       ],
       floorUnknown: [],
+      // PV1a: this engine has no locatePython
+      validity: OFF,
     });
   });
 });
@@ -322,6 +336,8 @@ describe('IndexReport.python floorUnknown (R8)', () => {
         { path: 'b/lazy.py', damagedAt: '1:0' },
         { path: 'gen.py', damagedAt: '1:6' },
       ],
+      // PV1a: this engine has no locatePython
+      validity: OFF,
     });
   });
 
@@ -332,6 +348,8 @@ describe('IndexReport.python floorUnknown (R8)', () => {
       targets: [{ source: 'config', releases: ALL, note: null, files: 1 }],
       newerSyntax: [],
       floorUnknown: [{ path: 'm.py', damagedAt: '1:6' }],
+      // PV1a: this engine has no locatePython
+      validity: OFF,
     });
   });
 

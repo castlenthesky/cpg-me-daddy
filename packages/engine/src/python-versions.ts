@@ -306,6 +306,15 @@ export interface PythonTarget {
   readonly source: 'config' | 'default' | WorkspacePath;
   readonly releases: readonly PythonRelease[];
   readonly note: string | null;
+  /**
+   * BMO-191 (PV1a, decision 348d Q2): the source declares this range. True exactly when `releases`
+   * are what a `requires-python` specifier (the config key's, or a governing pyproject's) allows, a
+   * decision 308b clamp included; false for every DEFAULT range (no governing pyproject, text not
+   * UTF-8, `absent`, `unread`, a specifier `releasesOf` reads unread, or one no release 3.11 to 3.15
+   * satisfies). A declared range is judged at its oldest release; an undeclared one is valid when
+   * any release accepts the file (python-validity.ts, judgePython).
+   */
+  readonly declared: boolean;
 }
 
 export interface PythonTargets {
@@ -342,7 +351,13 @@ export function buildPythonTargets(
   texts: ReadonlyMap<WorkspacePath, string | undefined>,
   override: string | undefined,
 ): PythonTargets {
-  const fallback: PythonTarget = { source: 'default', releases: PYTHON_RELEASES, note: null };
+  // SEAT (PV1a): `declared` as PythonTarget's doc says; false everywhere until then.
+  const fallback: PythonTarget = {
+    source: 'default',
+    releases: PYTHON_RELEASES,
+    note: null,
+    declared: false,
+  };
   if (override !== undefined) {
     const target = targetOfSpecifier('config', 'config', override) ?? fallback;
     return { targetOf: () => target };
@@ -374,7 +389,12 @@ export function buildPythonTargets(
 
 /** The target a pyproject gives its files, or null when it has no `[project]` table (passed over). */
 function targetOfPyproject(path: WorkspacePath, text: string | undefined): PythonTarget | null {
-  const all = (note: string): PythonTarget => ({ source: path, releases: PYTHON_RELEASES, note });
+  const all = (note: string): PythonTarget => ({
+    source: path,
+    releases: PYTHON_RELEASES,
+    note,
+    declared: false,
+  });
   if (text === undefined) return all(`${path}: could not be read as UTF-8 text`);
   const read = readPyproject(text);
   if (read.kind === 'none') return null;
@@ -406,12 +426,15 @@ function targetOfSpecifier(
       source,
       releases: PYTHON_RELEASES,
       note: `${label}: requires ${specifier}; no release 3.11 to 3.15 satisfies it`,
+      declared: false,
     };
   }
   return {
     source,
     releases: range.releases,
     note: range.below ? `${label}: requires ${specifier}; checked from 3.11, decision 308b` : null,
+    // SEAT (PV1a): true for a declared range (PythonTarget.declared).
+    declared: false,
   };
 }
 

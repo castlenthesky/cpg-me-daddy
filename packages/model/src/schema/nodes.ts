@@ -138,7 +138,7 @@ export const NODE_LABELS = [
           type: 'string',
           cardinality: 'zeroOrOne',
           golden: 'include',
-          doc: "L5f (decisions 327, 328b): the first damage in the file's parse tree, `<line>:<column> <kind>`; kind `error` (an ERROR node), `missing` (a zero-width named node) or `missing-token` (an anonymous MISSING token, at the smallest named node holding it). Absent when the tree has none. status is unchanged: the graph holds the code it read. MCP counts such a FILE not ready (C-MCP).",
+          doc: "L5f (decisions 327, 328b): the first damage in the file's parse tree, `<line>:<column> <kind>`; kind `error` (an ERROR node), `missing` (a zero-width named node) or `missing-token` (an anonymous MISSING token, at the smallest named node holding it). PV1a (owner decision 348, decision 348d): a Python file CPython judged gives kind `rejected` (`<line>:<column> rejected <X.Y> <ExceptionType>: <message>`, CPython's location and message and the release that rejected it, then `; accepted by <X.Y>` when a newer release accepts it) ahead of the tree's damage, and kind `unchecked` (`1:0 unchecked <X.Y>: <reason>`) when CPython could not judge it and the tree has no damage. Absent when there is none. status is unchanged: the graph holds the code it read. MCP counts such a FILE not ready (C-MCP).",
         },
       ]),
     ],

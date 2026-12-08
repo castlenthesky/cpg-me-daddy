@@ -177,9 +177,10 @@ export interface IndexedFile {
   /** The edge rows of the file's replace-file, SOURCE_FILE included (stop-list 16); 0 when none. */
   readonly edges: number;
   /**
-   * The file's ExtractedFile.syntaxError (L5f, decisions 327 and 328b): the first damage in its parse
-   * tree, `<line>:<column> <kind>`; present exactly when that has one. A file the code tier failed
-   * has none.
+   * The file's FILE.syntax_error (L5f, decisions 327 and 328b; BMO-191, decision 348d Q3): the first
+   * damage in its parse tree, `<line>:<column> <kind>`, or, for a Python file the engine judged,
+   * `fileSyntaxError` of that and CPython's judgement (kinds `rejected` and `unchecked`); present
+   * exactly when that has one. A file the code tier failed has none.
    */
   readonly syntaxError?: string;
   /**
@@ -252,6 +253,41 @@ export interface IndexPythonReport {
    * order, whether or not the file shows any form. Its floor is unknown: the damage may hide a form.
    */
   readonly floorUnknown: readonly FloorUnknown[];
+  /**
+   * BMO-191 (PV1a, decision 348d Q4): CPython's judgement of the run's Python files. R7 and R8 read
+   * the extraction's own syntaxError (the tree's damage), never the FILE's CPython text.
+   */
+  readonly validity: PythonValidityReport;
+}
+
+/** IndexPythonReport.validity (BMO-191, PV1a). */
+export interface PythonValidityReport {
+  /**
+   * `off`: the engine was built with no `EngineDeps.locatePython`, so no file was judged and
+   * `releases` is empty (every host that builds an engine passes one: the CLI, cpg-mcp and the VS Code
+   * engine worker). `on` otherwise, an interrupted run included.
+   */
+  readonly state: 'on' | 'off';
+  /** One row per release asked about at least one file, oldest first; empty when interrupted. */
+  readonly releases: readonly ReleaseValidity[];
+}
+
+/** One release of PythonValidityReport (python-validity.ts, summarizeValidity). */
+export interface ReleaseValidity {
+  readonly release: PythonRelease;
+  /** The interpreter `locatePython` found, or null when it found none. */
+  readonly interpreter: string | null;
+  /** Why files could not be judged at this release (summarizeValidity), or null. */
+  readonly reason: string | null;
+  /** Files CPython judged at this release (accepted or rejected). */
+  readonly judged: number;
+  /** Files asked about at this release that it could not judge. */
+  readonly notJudged: number;
+  /**
+   * Files whose judgement is unchecked at this release (python-validity.ts Judgement), a file whose
+   * FILE.syntax_error is its tree's damage included.
+   */
+  readonly unchecked: number;
 }
 
 /** BMO-160 1a R8: a damaged Python file, whose syntax floor the index cannot know. */

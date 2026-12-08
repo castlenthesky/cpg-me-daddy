@@ -188,12 +188,16 @@ function envelopeIn(response: Record<string, unknown>): Record<string, unknown> 
   return env;
 }
 
-/** The SDK's own client over the bin, in one era. */
-async function sdk(args: readonly string[], mode: 'legacy' | { pin: string }): Promise<Client> {
+/** The SDK's own client over the bin, in one era; `extraEnv` on top of cleanEnv(). */
+async function sdk(
+  args: readonly string[],
+  mode: 'legacy' | { pin: string },
+  extraEnv: Readonly<Record<string, string>> = {},
+): Promise<Client> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [(await manifest()).bin, ...args],
-    env: cleanEnv(),
+    env: { ...cleanEnv(), ...extraEnv },
     stderr: 'pipe',
   });
   // Drained, so a chatty child never blocks on a full stderr pipe.
@@ -476,6 +480,37 @@ function tally(keys: readonly string[]): Record<string, number> {
   for (const k of keys) out[k] = (out[k] ?? 0) + 1;
   return out;
 }
+
+// BMO-191 (sprint PV1a; controller decision 348d Q1, Q3): cpg-mcp is a host that tells the engine
+// where CPython is (locateCpython over its own environment). CPG_PYTHON_3_11 naming no file leaves a
+// file under a declared 3.11 floor unchecked on any machine: graph_status lists it in damaged_files
+// with its text (C-MCP: no MCP code change; decision 348d Q3's texts).
+describe('cpg-mcp: Python validity (BMO-191)', () => {
+  it(
+    'a Python FILE CPython could not judge is in damaged_files with its unchecked text',
+    async () => {
+      const ws = await workspace({
+        'pyproject.toml': '[project]\nname = "p"\nrequires-python = ">=3.11"\n',
+        'a.py': 'x = 1\n',
+      });
+      const bogus = join(ws, 'no-such-python');
+      const client = await sdk(['--workspace', ws], 'legacy', { CPG_PYTHON_3_11: bogus });
+      const env = await readyStatus(client);
+      const result = env['result'];
+      expect(isRecord(result) ? result['damaged_files'] : undefined).toStrictEqual({
+        total: 1,
+        truncated: false,
+        files: [
+          {
+            path: 'a.py',
+            syntax_error: `1:0 unchecked 3.11: CPG_PYTHON_3_11 is ${bogus}, which is not a file`,
+          },
+        ],
+      });
+    },
+    SPAWNED_MS,
+  );
+});
 
 describe('cpg-mcp: graph_status against the engine (layered fixtures)', () => {
   it.each(['python-layered', 'ts-layered'])(
