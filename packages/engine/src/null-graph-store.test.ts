@@ -98,6 +98,7 @@ describe('NullGraphStore', () => {
       file: wp('a.py'),
       seq: 3,
       revision_id: 'ab',
+      build: 'build-3',
       // file-owned code-tier rows (C-STORE: replace-file never carries filesystem rows)
       nodes: ['a.py:MODULE', 'a.py:METHOD:f', 'a.py:METHOD:g'].map((id): NodeRow => ({
         label: id.includes('METHOD') ? 'METHOD' : 'MODULE',

@@ -62,6 +62,7 @@ import {
   type CodeTierFailure,
   type CodeTierResult,
 } from './code-tier';
+import { createExtractBuild } from './build-stamp';
 import { runDoctor, type DoctorProbes } from './doctor';
 import { createFalkorSink } from './falkor-sink';
 import { fillAdapter } from './fill-adapter';
@@ -261,6 +262,17 @@ export interface EngineDeps {
   readonly falkorSink?: (opened: OpenedCpgStore) => EngineSink;
   /** cpg doctor's probes; each absent one is the real probe. */
   readonly doctorProbes?: Partial<DoctorProbes>;
+  /**
+   * BMO-186 (decisions 347a, 347b; C-STORE INV-30): the extraction build every replace-file carries.
+   * `index` (and so the start of `watch`) asks it once per run, after the code tier ran and before
+   * the run's first write, when the run has a covered file (none: it is never asked). A rejection
+   * rejects the run before anything is written: an EngineError as it is, anything else as an
+   * EngineError, kind `engine-rejected`, message `extraction build: <its message>`. After the
+   * start, the watch asks it right before each replace-file it writes (WatchDeps.extractBuild), and
+   * `verify` asks it when the graph holds a FILE the code tier wrote. Default: build-stamp's
+   * `createExtractBuild(() => codeTier.grammarLines())`.
+   */
+  readonly extractBuild?: () => Promise<string>;
 }
 
 /** What one connect() opened beyond the built-in sinks. */
@@ -512,6 +524,21 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     extractor,
     createParseService: deps.createParseService ?? createParseService,
   });
+  const extractBuild = deps.extractBuild ?? createExtractBuild(() => codeTier.grammarLines());
+
+  /** extractBuild for `index`: a rejection that is not an EngineError becomes one. */
+  async function runExtractBuild(): Promise<string> {
+    try {
+      return await extractBuild();
+    } catch (error: unknown) {
+      if (error instanceof EngineError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new EngineError(
+        { kind: 'engine-rejected', message: `extraction build: ${message}` },
+        { cause: error },
+      );
+    }
+  }
 
   const createLinks = deps.createResolvers ?? defaultResolvers;
   const processHost = deps.processHost ?? nodeProcessHost();
@@ -833,6 +860,10 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       );
     }
 
+    // BMO-186: asked once, before the run's first write, only when a file is covered (every code
+    // result is a covered file's, so with none no replace-file is written and '' is never used).
+    const build = codeResults.length > 0 ? await runExtractBuild() : '';
+
     const tier = filesystemTier(walkResult);
     const fileCounts = new Map<WorkspacePath, { readonly nodes: number; readonly edges: number }>();
     const heldCode = new Map<WorkspacePath, readonly string[]>();
@@ -857,6 +888,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               entry.file.revision_id,
               failedSeq,
               errorReason(entry.result.code, entry.result.message),
+              build,
             ),
           );
           lastCodeSeq = failedSeq;
@@ -871,7 +903,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           pass.kind === 'resolved' ? pass.files.get(entry.file.path) : undefined;
         const seq = memory.nextWriteSeq();
         const { op, attached } = attachSourceFile(
-          toWriteOp(resolved?.file ?? entry.result.file, resolved?.resolved ?? [], seq),
+          toWriteOp(resolved?.file ?? entry.result.file, resolved?.resolved ?? [], seq, build),
         );
         if (!attached) {
           warnings.push(`code tier: ${entry.file.path}: no MODULE, so no SOURCE_FILE edge`);
@@ -1129,6 +1161,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           write: writeAll,
           languageOf,
           codeTier,
+          extractBuild,
           nextWriteSeq: () => memory.nextWriteSeq(),
           resolvePass: async (files, held, resolve, tsProject, cascade, extra) => {
             const outcome = await runResolvePass(files, {
@@ -1186,7 +1219,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       }
       const falkor = falkorSessions.get(session);
       const source = falkor !== undefined ? falkorVerifySource(falkor) : memoryVerifySource;
-      return verifyStore(source, verifyConfig, languageOf, resolveRecord);
+      return verifyStore(source, verifyConfig, languageOf, resolveRecord, extractBuild);
     },
 
     async inspect(session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {

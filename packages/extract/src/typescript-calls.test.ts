@@ -1888,17 +1888,17 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
   });
 });
 
-// The forms tree-sitter-typescript 0.23.2 still misreads (STOP ITEM, decision 345b Q1): a generic call
-// after a prefix operator or as a binary operator's right operand, and an awaited one after `!`, `void`,
-// `typeof`, `await` or a type assertion. The grammar gives these no error and no shape the walker reads,
-// so each is silent: no CALL. Each is 0 on the cpg repo, yggdrasil and the ladder, and
-// tree-sitter-typescript-next read each. A plain test pins that the FILE is clean (tsc reads each with no
-// diagnostic) and today's reading, as C-EXTRACT's decision-345 entry gives it: no CALL for the misread call
-// (only the left operand of `await f<Row>(a) + await g<Row>(c)` is the 345 (a) shape). An it.fails test
-// holds tsc's CALLs. Owner decision 346 makes these unit D2, BMO-185: when a grammar or the walker reads a
-// form, its it.fails test starts failing: make it a plain test then. A harness error returns, so it.fails
-// then fails.
-const MISREAD: readonly (readonly [string, readonly string[]])[] = [
+// D2 (BMO-185; owner decision 346, controller decisions 346d and 346e), family 1: 0.23.2 binds a
+// generic call under a prefix or binary operator (`!o.get<Row>()` read as `(!o.get)<Row>()`, with no
+// ERROR). tsc binds a call tighter than every prefix and binary operator, so the walker reads the call
+// as the innermost operator's operand's (C-EXTRACT). Every expected row is tsc 5.9.3's: its
+// CallExpression (or decision 224's AwaitExpression of one), its span, by Pass B's rules; the FILE is
+// clean, as tsc reads each with no diagnostic. The first 15 rows were R1's it.fails rows (decision 345b
+// Q1); their plain twins, which pinned no CALL, are replaced by these (decision 346d (f)). The rest are
+// D2's sweep: a prefix update, `**`, `>>>`, a binary spine, `!` before and after, a chain with a second
+// generic call, a new with no arguments, an await of `!`, a call in the arguments, a subscript and a
+// member chain, an inline arrow's body.
+const FAMILY_1: readonly (readonly [string, readonly string[]])[] = [
   ['const y = !o.get<Row>().y;', ['g:0 call get recv=o args=0 2:13-2:25 -> METHOD:g']],
   ['const y = typeof f<Row>();', ['g:0 call f args=0 2:19-2:27 -> METHOD:g']],
   ['void h<Row>(a);', ['g:0 call h args=1 2:7-2:16 -> METHOD:g']],
@@ -1917,32 +1917,116 @@ const MISREAD: readonly (readonly [string, readonly string[]])[] = [
     'const y = await f<Row>(a) + await g<Row>(c);',
     ['g:0 await f args=1 2:12-2:27 -> METHOD:g', 'g:1 await g args=1 2:30-2:45 -> METHOD:g'],
   ],
-  ['const y = <X>await f<Row>(a);', ['g:0 await f args=1 2:15-2:30 -> METHOD:g']],
+  ['++f<Row>(a).x;', ['g:0 call f args=1 2:4-2:13 -> METHOD:g']],
+  ['--o.m<Row>(a).x;', ['g:0 call m recv=o args=1 2:4-2:15 -> METHOD:g']],
+  ['const y = a ** f<Row>(a);', ['g:0 call f args=1 2:17-2:26 -> METHOD:g']],
+  ['const y = a >>> f<Row>(a);', ['g:0 call f args=1 2:18-2:27 -> METHOD:g']],
+  ['const y = a * c + f<Row>(a);', ['g:0 call f args=1 2:20-2:29 -> METHOD:g']],
+  ['const y = !a + f<Row>(c);', ['g:0 call f args=1 2:17-2:26 -> METHOD:g']],
+  ['const y = !f<Row>(a)!;', ['g:0 call f args=1 2:13-2:22 -> METHOD:g']],
+  ['const y = !f!<Row>(a);', ['g:0 call f args=1 2:13-2:23 -> METHOD:g']],
+  ['const y = !f<Row>(a)(c);', ['g:0 call f args=1 2:13-2:22 -> METHOD:g']],
+  [
+    'const y = !o.m<Row>(a).n<U>(c);',
+    [
+      'g:0 call n recv=o.m<Row>(a) args=1 2:13-2:32 -> METHOD:g',
+      'g:1 call m recv=o args=1 2:13-2:24 -> METHOD:g',
+    ],
+  ],
+  ['const y = new f!<Row>(a);', ['g:0 new f args=1 2:12-2:26 -> METHOD:g']],
+  ['await !f<Row>(a);', ['g:0 call f args=1 2:9-2:18 -> METHOD:g']],
+  [
+    'const y = !f<Row>(h(a));',
+    ['g:0 call f args=1 2:13-2:25 -> METHOD:g', 'g:1 call h args=1 2:20-2:24 -> METHOD:g'],
+  ],
+  ['const y = typeof o.p.m<Row>(a)[0];', ['g:0 call m recv=o.p args=1 2:19-2:32 -> METHOD:g']],
+  ['const y = !await o.m<Row>(a).n;', ['g:0 call m recv=o args=1 2:19-2:30 -> METHOD:g']],
+  [
+    'h(() => !f<Row>(a));',
+    ['g:0 call h args=1 2:2-2:21 -> METHOD:g', 'g:1 call f args=1 2:11-2:20 -> METHOD:g'],
+  ],
+  // Round two (the reviews): a type assertion on the spine, through `!` (call(non_null(type_assertion))).
+  ['const y = <X>f!<Row>(a);', ['g:0 call f args=1 2:15-2:25 -> METHOD:g']],
 ];
-
-/** Today's CALLs for a MISREAD form: none, but for the one whose left operand is the 345 (a) shape. */
-const READ_TODAY: Readonly<Record<string, readonly string[]>> = {
-  'const y = await f<Row>(a) + await g<Row>(c);': ['g:0 await f args=1 2:12-2:27 -> METHOD:g'],
-};
 
 /** One form as the only statement of `async function g(o: any, a: any, c: any)`. */
 const inG = (form: string): string =>
   ['async function g(o: any, a: any, c: any) {', `  ${form}`, '}', ''].join('\n');
 
-describe('the forms 0.23.2 still misreads: silent, no CALL (STOP ITEM, decision 345b Q1)', () => {
-  for (const [form, rows] of MISREAD) {
-    it(`${form} is a clean FILE, as tsc reads it, with no CALL for the misread call`, async () => {
+describe('D2 family 1: a generic call 0.23.2 binds under an operator is read as tsc reads it', () => {
+  for (const [form, rows] of FAMILY_1) {
+    it(`${form} is a clean FILE with tsc's CALLs`, async () => {
       const file = await extract(inG(form));
-      expect([file.syntaxError, calls(file)]).toEqual([undefined, READ_TODAY[form] ?? []]);
-    });
-    // KNOWN GAP (stop item): no CALL for the generic call. A harness error returns, so this test then
-    // fails instead of passing as the misreading.
-    it.fails(`${form} has tsc's CALLs`, async () => {
-      const got = await extract(inG(form))
-        .then(calls)
-        .catch(() => undefined);
-      if (got === undefined) return;
-      expect(got).toEqual(rows);
+      expect([file.syntaxError, calls(file)]).toEqual([undefined, rows]);
     });
   }
+
+  it('a call read through the view carries its ref sites and REACHING_DEF as any CALL', async () => {
+    const file = await extract(inG('const y = !o.m<Row>(a).n<U>(c);'));
+    // tsc: n's receiver is a call (computed, no receiver sites); m's is the PARAM o (local).
+    expect(sites(file)).toEqual([
+      'CALL:g:0 call n @2:25 METHOD:g computed',
+      ...withReceiver('CALL:g:1 call o.m @2:15 METHOD:g local', 'o @2:13'),
+    ]);
+    expect(reaching(file)).toEqual([
+      'PARAM:g.c -> CALL:g:0 variable=c',
+      'PARAM:g.a -> CALL:g:1 variable=a',
+    ]);
+  });
+
+  // Decision 224's damage rule, as R1's for `await ) f<Row>(..)`: a direct ERROR in an operator on the
+  // way from the call to its callee gives no view, so the call is descended ordinarily: f, whose callee
+  // is then the operator, gives no CALL, and h, whose callee is clean, is its own CALL (tsc's span).
+  it('a direct syntax error in an operator on the way gives no view; a clean call inside is read as itself', async () => {
+    const file = await extract(
+      [
+        'async function g(o: any, a: any, c: any) {',
+        '  const y = !) f<Row>(h(a));',
+        '  const z = a + ) f<Row>(h(c));',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect([file.syntaxError, calls(file)]).toEqual([
+      '2:13 error',
+      ['g:0 call h args=1 2:22-2:26 -> METHOD:g', 'g:1 call h args=1 3:25-3:29 -> METHOD:g'],
+    ]);
+  });
+
+  // Round two (the reviews): the ERROR in an inner operator, under a clean one, gives no view either.
+  it('a direct syntax error in an inner operator on the way gives no view', async () => {
+    const file = await extract(
+      [
+        'async function g(o: any, a: any, c: any) {',
+        '  const y = !!) f<Row>(h(a));',
+        '  const z = a + !) f<Row>(h(c));',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect([file.syntaxError, calls(file)]).toEqual([
+      '2:14 error',
+      ['g:0 call h args=1 2:23-2:27 -> METHOD:g', 'g:1 call h args=1 3:26-3:30 -> METHOD:g'],
+    ]);
+  });
+
+  // Round two (the reviews): tsx gives the same spines, so the tsx adapter reads them alike (a type
+  // assertion's `<X>` is JSX there, so those rows are typescript's only).
+  for (const [form, rows] of FAMILY_1.filter(([f]) => !f.includes('<X>'))) {
+    it(`tsx: ${form} is a clean FILE with tsc's CALLs`, async () => {
+      const file = await extract(inG(form), 'main.tsx');
+      expect([file.syntaxError, calls(file)]).toEqual([undefined, rows]);
+    });
+  }
+});
+
+// D2 family 2 (decision 346e Q4, a change to 346d (f)): R1's 16th row is no family-1 shape. 0.23.2
+// reads `<X>await f<Row>(a)` as `(<X>await f) < Row > (a)`, comparisons whose type arguments are gone
+// from the tree, so no view repairs it: the FILE is marked damaged, kind `misread`, at that `<`
+// (typescript-misread.test.ts holds the family).
+describe("D2 family 2: R1's `<X>await f<Row>(a)`", () => {
+  it('marks its FILE misread at the `<` after f', async () => {
+    const file = await extract(inG('const y = <X>await f<Row>(a);'));
+    expect(file.syntaxError).toBe('2:22 misread');
+  });
 });

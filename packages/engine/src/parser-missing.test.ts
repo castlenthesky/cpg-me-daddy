@@ -29,6 +29,12 @@ const noop = (): void => {};
 const REMEDY = 'reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only';
 const LOAD = 'cpg native parser on linux-x64: planted load failure';
 const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
+/**
+ * The extraction build every engine here is given unless a test's deps say otherwise (BMO-186,
+ * C-STORE INV-30): each replace-file carries it, each FILE written holds it as extract_build.
+ */
+const BUILD = 'b'.repeat(64);
+const withBuild = { extractBuild: () => Promise.resolve(BUILD) } satisfies EngineDeps;
 
 const roots: string[] = [];
 const controllers: AbortController[] = [];
@@ -89,7 +95,7 @@ function recorded(memory: MemoryStore = createMemoryStore()) {
 async function indexWith(memory: MemoryStore, root: string, deps: EngineDeps = {}) {
   const engine = createEngine(
     { version: '0', consumers: HEADLESS },
-    { ...deps, memoryStore: memory },
+    { ...withBuild, ...deps, memoryStore: memory },
   );
   const session = await engine.connect(TARGET, { readOnly: false });
   try {
@@ -173,13 +179,15 @@ describe('index with a parser that cannot load (decision 258.3)', () => {
     ];
     expect(
       r.ops.map((op) =>
-        op.kind === 'replace-file' ? [op.file, op.revision_id, op.nodes, op.edges] : op.kind,
+        op.kind === 'replace-file'
+          ? [op.file, op.revision_id, op.build, op.nodes, op.edges]
+          : op.kind,
       ),
     ).toEqual([
       'merge-filesystem',
-      ['src/a.py', sha256(A), errorRow('src/a.py'), []],
-      ['src/b.py', sha256(B), errorRow('src/b.py'), []],
-      ['src/c.ts', sha256(C), errorRow('src/c.ts'), []],
+      ['src/a.py', sha256(A), BUILD, errorRow('src/a.py'), []],
+      ['src/b.py', sha256(B), BUILD, errorRow('src/b.py'), []],
+      ['src/c.ts', sha256(C), BUILD, errorRow('src/c.ts'), []],
     ]);
     expect(report.warnings).toEqual([
       `code tier: 2 python files at the FILE tier only (runtime-unavailable): src/a.py: ${LOAD}; remedy: ${REMEDY}`,
@@ -204,6 +212,7 @@ describe('index with a parser that cannot load (decision 258.3)', () => {
       status: 'error',
       error_reason: reason,
       version: 1,
+      extract_build: BUILD,
     });
   });
 
@@ -311,7 +320,7 @@ async function watched(root: string, deps: EngineDeps, budget = 60_000) {
   const backend = fakeBackend();
   const engine = createEngine(
     { version: '0', consumers: HEADLESS },
-    { ...deps, memoryStore: memory, watchBackend: backend },
+    { ...withBuild, ...deps, memoryStore: memory, watchBackend: backend },
   );
   const session = await engine.connect(TARGET, { readOnly: false });
   const events: WatchEvent[] = [];

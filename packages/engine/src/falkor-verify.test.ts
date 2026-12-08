@@ -91,8 +91,11 @@ async function durableFalkor(sinkId = 'falkor') {
   return {
     graph,
     /** A fresh engine (a fresh `cpg` process) over the durable graph; `memory` its built-in store. */
-    engine(memory: MemoryStore = createMemoryStore({ id: 'memory' })): CpgEngine {
-      const deps: EngineDeps = { openFalkor, falkorSink, memoryStore: memory };
+    engine(
+      memory: MemoryStore = createMemoryStore({ id: 'memory' }),
+      extra: EngineDeps = {},
+    ): CpgEngine {
+      const deps: EngineDeps = { ...extra, openFalkor, falkorSink, memoryStore: memory };
       return createEngine(
         {
           version: '0',
@@ -109,6 +112,8 @@ async function durableFalkor(sinkId = 'falkor') {
 }
 
 const withoutDuration = (report: VerifyReport) => ({ ...report, durationMs: 0 });
+/** BMO-186: an engine dep whose extraction build is always `build`. */
+const built = (build: string): EngineDeps => ({ extractBuild: () => Promise.resolve(build) });
 
 const failureOf = async (p: Promise<unknown>): Promise<EngineFailure | undefined> =>
   p.then(
@@ -226,6 +231,24 @@ describe('verify on a falkor session reads FalkorDB (decision 198b)', () => {
     expect(
       checkOf(await verifyWith(engine, TARGET, root), 'revision-reconciliation'),
     ).toMatchObject({ state: 'fail', observed: 1, localisedTo: ['a.py'] });
+  });
+
+  // Round two (review A6, BMO-186): the build verify judges is FalkorDB's FILEs' against this
+  // engine's own; a fresh engine of another build reads a graph an older build wrote.
+  it("FalkorDB's FILEs written by another build fail revision-reconciliation, naming both builds; the same build passes", async () => {
+    const falkor = await durableFalkor();
+    const root = await tree({ 'a.py': 'x = 1\n', 'notes.md': '# n\n' });
+    await indexWith(falkor.engine(undefined, built('a0'.repeat(32))), TARGET, root);
+    const other = await verifyWith(falkor.engine(undefined, built('b0'.repeat(32))), TARGET, root);
+    expect(checkOf(other, 'revision-reconciliation')).toMatchObject({
+      state: 'fail',
+      observed: 1,
+      localisedTo: ['a.py'],
+      detail:
+        "1 revision mismatch (1 FILE written by extraction build a0a0a0a0a0a0, not this engine's b0b0b0b0b0b0; cpg index rewrites them)",
+    });
+    const same = await verifyWith(falkor.engine(undefined, built('a0'.repeat(32))), TARGET, root);
+    expect(checkOf(same, 'revision-reconciliation')).toMatchObject({ state: 'pass', observed: 0 });
   });
 
   it('id-uniqueness and identity-invariants read FalkorDB: a duplicate key and a dangling CALLS planted there fail', async () => {

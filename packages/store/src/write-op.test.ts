@@ -17,6 +17,8 @@ const range = (startRow: number, startColumn: number, endRow: number, endColumn:
 const PATH = wp('pkg/main.py');
 const REV = 'a1'.repeat(32);
 const OLD_REV = 'b2'.repeat(32);
+// C-STORE INV-30 (BMO-186): the extraction build every op carries, as given.
+const BUILD = 'e5'.repeat(32);
 const MOD_ID = 'file:pkg/main.py:MODULE:$root';
 const GREET_ID = 'file:pkg/main.py:METHOD:greet';
 const IMPORT_ID = 'file:pkg/main.py:IMPORT:$root:0';
@@ -127,11 +129,12 @@ function deepFreeze<T>(value: T): T {
 
 describe('toWriteOp', () => {
   it('builds the replace-file row by row: elements, symbols, the FILE code half, then edges', () => {
-    expect(toWriteOp(FILE, [RESOLVED], 7)).toStrictEqual({
+    expect(toWriteOp(FILE, [RESOLVED], 7, BUILD)).toStrictEqual({
       kind: 'replace-file',
       file: 'pkg/main.py',
       seq: 7,
       revision_id: REV,
+      build: BUILD,
       nodes: [
         nodeRow('MODULE', MOD_ID, { name: 'main', status: 'ready', ...owned(REV, '1:0-5:0') }),
         nodeRow('METHOD', GREET_ID, {
@@ -176,7 +179,7 @@ describe('toWriteOp', () => {
       symbols: [{ ...MOD_SYM, properties: { kind: 'module', fqn: 'wrong', language: 'js' } }],
       edges: [],
     };
-    const op = toWriteOp(clash, [], 0);
+    const op = toWriteOp(clash, [], 0, BUILD);
     expect(op.nodes.map((row) => row.properties)).toStrictEqual([
       { name: 'main', file: 'pkg/main.py', revision_id: REV, range: '1:0-5:0' },
       { kind: 'module', fqn: MOD_FQN, language: 'python' },
@@ -193,7 +196,7 @@ describe('toWriteOp', () => {
       stats: { astNodesVisited: 1, structuralNodes: 1, expressionNodes: 0, lineCount: 0 },
       interfaceHash: 'd4'.repeat(32),
     };
-    const op = toWriteOp(empty, [RESOLVED], 12);
+    const op = toWriteOp(empty, [RESOLVED], 12, BUILD);
     expect([op.seq, op.nodes.map((row) => [row.label, row.properties['range']])]).toEqual([
       12,
       [
@@ -210,7 +213,7 @@ describe('toWriteOp', () => {
 
   it('writes syntax_error on the FILE row after loc, only when the file has one (L5f, R3)', () => {
     const damaged: ExtractedFile = { ...FILE, syntaxError: '3:4 error' };
-    const row = toWriteOp(damaged, [], 1).nodes.find((r) => r.label === 'FILE');
+    const row = toWriteOp(damaged, [], 1, BUILD).nodes.find((r) => r.label === 'FILE');
     expect(row?.properties).toStrictEqual({
       interface_hash: 'c3'.repeat(32),
       loc: 5,
@@ -218,7 +221,7 @@ describe('toWriteOp', () => {
     });
     expect(Object.keys(row?.properties ?? {})).toEqual(['interface_hash', 'loc', 'syntax_error']);
     // A guard: a clean file's row has no syntax_error key at all.
-    const clean = toWriteOp(FILE, [], 1).nodes.find((r) => r.label === 'FILE');
+    const clean = toWriteOp(FILE, [], 1, BUILD).nodes.find((r) => r.label === 'FILE');
     expect(Object.keys(clean?.properties ?? {})).toEqual(['interface_hash', 'loc']);
   });
 
@@ -227,15 +230,19 @@ describe('toWriteOp', () => {
   it('ignores pythonFloor: the same op with and without it (BMO-160 1a R6)', () => {
     const pythonFloor = { release: '3.14', form: 't-string', at: '2:4' } as const;
     const withFloor: ExtractedFile = { ...FILE, pythonFloor };
-    expect(toWriteOp(withFloor, [RESOLVED], 3)).toStrictEqual(toWriteOp(FILE, [RESOLVED], 3));
+    expect(toWriteOp(withFloor, [RESOLVED], 3, BUILD)).toStrictEqual(
+      toWriteOp(FILE, [RESOLVED], 3, BUILD),
+    );
     const damaged: ExtractedFile = { ...FILE, syntaxError: '1:0 error' };
-    expect(toWriteOp({ ...damaged, pythonFloor }, [], 1)).toStrictEqual(toWriteOp(damaged, [], 1));
+    expect(toWriteOp({ ...damaged, pythonFloor }, [], 1, BUILD)).toStrictEqual(
+      toWriteOp(damaged, [], 1, BUILD),
+    );
   });
 
   it('mutates nothing and shares no object with its inputs', () => {
     const file = deepFreeze(structuredClone(FILE));
     const resolved = deepFreeze([structuredClone(RESOLVED)]);
-    const op = toWriteOp(file, resolved, 1);
+    const op = toWriteOp(file, resolved, 1, BUILD);
     const importRow = op.nodes.find((row) => row.key === IMPORT_ID);
     const fileRow = op.nodes.find((row) => row.label === 'FILE');
     const symbolRow = op.nodes.find((row) => row.key === GREET_FQN);
@@ -265,7 +272,7 @@ describe('toWriteOp', () => {
 
   it('throws on an invalid range: a producer bug', () => {
     const bad: ExtractedFile = { ...FILE, nodes: [{ ...GREET, range: range(2, 0, 1, 0) }] };
-    expect(() => toWriteOp(bad, [], 0)).toThrow(/invalid source range/);
+    expect(() => toWriteOp(bad, [], 0, BUILD)).toThrow(/invalid source range/);
   });
 
   // U6a.2-3 (decision 113; stop-list 194): METHOD writes name_range, formatted like range.
@@ -279,11 +286,9 @@ describe('toWriteOp', () => {
       symbols: [],
       edges: [],
     };
-    expect(toWriteOp(named, [], 0).nodes.map((row) => row.properties['name_range'])).toEqual([
-      '1:4-1:9',
-      '8:0-8:1',
-      undefined,
-    ]);
+    expect(toWriteOp(named, [], 0, BUILD).nodes.map((row) => row.properties['name_range'])).toEqual(
+      ['1:4-1:9', '8:0-8:1', undefined],
+    );
     // r2 (review 12): the rule is the element's nameRange, whatever its label
     const labelled: ExtractedFile = {
       ...FILE,
@@ -291,8 +296,8 @@ describe('toWriteOp', () => {
       symbols: [],
       edges: [],
     };
-    expect(toWriteOp(labelled, [], 0).nodes[0]?.properties['name_range']).toBe('1:0-1:4');
+    expect(toWriteOp(labelled, [], 0, BUILD).nodes[0]?.properties['name_range']).toBe('1:0-1:4');
     const bad: ExtractedFile = { ...FILE, nodes: [{ ...GREET, nameRange: range(1, 9, 1, 8) }] };
-    expect(() => toWriteOp(bad, [], 0)).toThrow(/invalid source range/);
+    expect(() => toWriteOp(bad, [], 0, BUILD)).toThrow(/invalid source range/);
   });
 });
