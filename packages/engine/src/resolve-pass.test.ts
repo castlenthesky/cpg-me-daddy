@@ -237,16 +237,15 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
   });
 
   it("decision 139: the resolver's CALLS replaces the extractor's whatever the target", async () => {
-    // `len` is bound by the import, so python-path answers m.py's len (rule 3); the extractor's
-    // builtin guess names another target, and goes (it stayed under decision 123's reading).
+    // `len` is bound by the import, so python-path answers m.py's len (rule 3). Decision 347e: CPython
+    // never reaches the builtin here, so the extractor writes no builtin CALLS for it (it guessed
+    // `site:python-stdlib`len().` before); the resolver's answer is the one edge.
     const files = await extract({
       'm.py': 'def len(x):\n    pass\n',
       'x.py': 'from m import len\nlen([])\n',
     });
     const x = byPath(files, 'x.py');
-    expect(lines(x.edges.filter((e) => e.type === 'CALLS'))).toEqual([
-      'CALLS file:x.py:CALL:$root:0 -> site:python-stdlib`len(). {"status":"external"}',
-    ]);
+    expect(lines(x.edges.filter((e) => e.type === 'CALLS'))).toEqual([]);
     const entry = fileOf(await pass(files, {}), 'x.py');
     expect(entry.file.edges).toEqual(x.edges.filter((e) => e.type !== 'CALLS'));
     expect(lines(entry.resolved)).toEqual([

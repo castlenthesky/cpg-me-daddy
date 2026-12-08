@@ -146,9 +146,12 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      nothing inside is walked: no nested TYPE_DECL header ERRORs or body, no nested METHOD body); a
  *      MEMBER is skipped; an `undefined` answer is descended through `adapter.compoundChildren?.(child)`
  *      at the same depth when it returns an array, and otherwise skipped.
- *    - MEMBER: properties `{ name, type_text?, exported?, visibility?, all_names? }` (exported: only
+ *    - MEMBER: properties `{ name, type_text?, exported?, visibility?, all_names?, all_exact?,
+ *      annotation_only? }` (exported: only
  *      when `info.exported` is set, controller decision 211(a); all_names: a literal
- *      module-level `__all__`'s names, decision 134), and nameRange = `info.nameNode`'s range when
+ *      module-level `__all__`'s names, decision 134; all_exact and annotation_only: true when
+ *      `info.allExact` and `info.annotationOnly` are, after `adapter.memberFacts`, asked once per file,
+ *      has answered for the MEMBER, decision 347f), and nameRange = `info.nameNode`'s range when
  *      given (decision 193); SYMBOL kind `variable`. Its value is not walked (Pass B). When
  *      `info.moreNames` is present (decision 137), one more MEMBER per entry right after it, in order,
  *      each the MEMBER of `{ declares: 'MEMBER', name: entry, nameNode?, typeText? }` (entry k of
@@ -261,6 +264,8 @@ export function walkFile(
   let importFallbacks: readonly ImportFallback[] = [];
   /** Decision 201. Stays empty for an ERROR root or an adapter without `exportedNames`. */
   let exportedNames: ReadonlySet<string> = new Set();
+  /** Decision 347f. Stays undefined for an ERROR root or an adapter without `memberFacts`. */
+  let memberFacts: ((node: SyntaxNode, info: MemberInfo) => MemberInfo) | undefined;
 
   function isDeclarationExported(
     containerKind: ContainerKind,
@@ -505,7 +510,8 @@ export function walkFile(
     return { info, id, scope, params, fqn, ...(repeat > 0 ? { repeat } : {}) };
   }
 
-  function emitMember(node: SyntaxNode, info: MemberInfo, ctx: ContainerContext): Declared {
+  function emitMember(node: SyntaxNode, classified: MemberInfo, ctx: ContainerContext): Declared {
+    const info = memberFacts?.(node, classified) ?? classified;
     const scope = appendScope(ctx.scope, info.name);
     const descriptors: readonly SymbolDescriptor[] = [
       ...ctx.descriptors,
@@ -529,6 +535,8 @@ export function walkFile(
           : {}),
         ...(info.visibility !== undefined ? { visibility: info.visibility } : {}),
         ...(info.allNames !== undefined ? { all_names: info.allNames } : {}),
+        ...(info.allExact === true ? { all_exact: true } : {}),
+        ...(info.annotationOnly === true ? { annotation_only: true } : {}),
         ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
       },
     });
@@ -679,6 +687,7 @@ export function walkFile(
 
   importFallbacks = adapter.importFallbacks?.(root) ?? [];
   exportedNames = new Set(adapter.exportedNames?.(root) ?? []);
+  memberFacts = adapter.memberFacts?.(root);
 
   const truncation = walkContainer(root.namedChildren, {
     containerKind: 'MODULE',

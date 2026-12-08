@@ -40,7 +40,7 @@ import type {
   StatementShape,
   StatementType,
 } from './cfg/types';
-import { dottedFirstPartBound } from './python-dotted';
+import { builtinReach, type DottedReaders, dottedFirstPartBound } from './python-dotted';
 import { repairSplats } from './python-splat';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
@@ -542,7 +542,7 @@ function readLiteralAll(value: SyntaxNode | undefined): readonly string[] | unde
  *   `NAME` a Python identifier (`[\p{ID_Start}_][\p{ID_Continue}]*`), `allNames` holds those names
  *   in order (`[]` for an empty list or tuple; decision 134); in every other case there is no
  *   `allNames`. A `left` identifier whose text is `''` (a MISSING identifier is zero-width) gives
- *   undefined (decision 118).
+ *   undefined (decision 118). `annotationOnly` and `allExact` are `memberFacts`' to add.
  * - with a `pattern_list`, `tuple_pattern` or `list_pattern` `left` (controller decision 137: `A, B =
  *   ...`, `(A, B) = ...`, `[A, B] = ...`, nested, `A, *rest = ...`; the grammar reads `(A) = 1` as a
  *   tuple_pattern too): the target bindings of `left` (functionScope's rule), in source order. None
@@ -1116,11 +1116,27 @@ export function bindingNames(bindings: readonly ScopeBinding[], imported: boolea
   return names;
 }
 
+/** A region's binding, flagged when it is an annotation with no value (decision 347f Q2). */
+type PythonBinding = ScopeBinding & { readonly annotationOnly?: true };
+
+/**
+ * An annotated assignment with no value (`x: int`), which stores nothing (decision 347f Q2). One the
+ * parser could not read whole is not taken for one. REAL.
+ */
+function isBareAnnotation(node: SyntaxNode): boolean {
+  return (
+    node.type === 'assignment' &&
+    node.childForFieldName('type') !== null &&
+    node.childForFieldName('right') === null &&
+    !node.hasError
+  );
+}
+
 export function collectScopeBindings(root: SyntaxNode | null): {
-  readonly bindings: readonly ScopeBinding[];
+  readonly bindings: readonly PythonBinding[];
   readonly declared: ReadonlySet<string>;
 } {
-  const bindings: ScopeBinding[] = [];
+  const bindings: PythonBinding[] = [];
   const declared = new Set<string>();
   if (root === null) return { bindings, declared };
 
@@ -1140,9 +1156,15 @@ export function collectScopeBindings(root: SyntaxNode | null): {
     switch (node.type) {
       case 'assignment':
       case 'augmented_assignment':
-      case 'for_statement':
-        collectTargetBindings(node.childForFieldName('left'), bindings);
+      case 'for_statement': {
+        const targets: ScopeBinding[] = [];
+        collectTargetBindings(node.childForFieldName('left'), targets);
+        const valueless = isBareAnnotation(node);
+        for (const target of targets) {
+          bindings.push(valueless ? { ...target, annotationOnly: true } : target);
+        }
         break;
+      }
       case 'with_item': {
         const value = withItemValue(node);
         if (value?.type === 'as_pattern') {
@@ -1350,7 +1372,10 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
  *   each other form's names `{ name, imported: false, node: the identifier that binds it }` (a
  *   target's identifier, a def's or class's `name`, a walrus's `name`, a capture's identifier, a type
  *   alias's name), minus the body's import fallbacks (decision 166, as functionScope's). Then each
- *   binding whose name a `global` or `nonlocal` statement of the body declares is dropped.
+ *   binding whose name a `global` or `nonlocal` statement of the body declares is dropped, and so is
+ *   each `annotationOnly` binding (`x: int`): an annotation with no value stores nothing in a class
+ *   body at run time, so another binding of the name counts from its own position (decisions 347f Q2
+ *   and 347k).
  * - `typeParams`: the type parameter names of its `type_parameters` field (`[]` without one).
  */
 function classScope(node: SyntaxNode): ClassScope | undefined {
@@ -1362,7 +1387,7 @@ function classScope(node: SyntaxNode): ClassScope | undefined {
   const body = collectScopeBindings(bodyNode);
   return {
     bindings: withoutImportFallbacks(body.bindings, bodyNode).filter(
-      (binding) => !body.declared.has(binding.name),
+      (binding) => !body.declared.has(binding.name) && binding.annotationOnly !== true,
     ),
     typeParams: typeParameterNames(definition.childForFieldName('type_parameters')),
   };
@@ -1517,10 +1542,10 @@ function nodeWithin(node: SyntaxNode, statement: SyntaxNode): boolean {
  * try statement importFallbacks finds from `body` without entering a nested def, class or decorated
  * definition, and whose name is in that entry's names (decision 166).
  */
-export function withoutImportFallbacks(
-  bindings: readonly ScopeBinding[],
+export function withoutImportFallbacks<T extends ScopeBinding>(
+  bindings: readonly T[],
   body: SyntaxNode | null,
-): readonly ScopeBinding[] {
+): readonly T[] {
   if (body === null || bindings.length === 0) return bindings;
   const entries = collectImportFallbacks(body, false);
   if (entries.length === 0) return bindings;
@@ -2752,6 +2777,75 @@ function coverage(): CoverageManifest {
   return PYTHON_COVERAGE;
 }
 
+const scopeReaders: DottedReaders = {
+  bindings: (region) =>
+    collectScopeBindings(region).bindings.map(({ name, imported, annotationOnly }) => ({
+      name,
+      imported,
+      ...(annotationOnly === true ? { annotationOnly } : {}),
+    })),
+  parameterNames,
+  typeParameterNames,
+  targetNames: (node) => {
+    const out: string[] = [];
+    collectTargetNames(node, out);
+    return out;
+  },
+};
+
+/** Whether the file has more than one `identifier` node with the text `__all__`. */
+function namesDunderAllTwice(root: SyntaxNode): boolean {
+  let seen = 0;
+  const stack: SyntaxNode[] = [root];
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (node.type === 'identifier' && node.text === '__all__') {
+      seen += 1;
+      if (seen > 1) return true;
+    }
+    for (const child of node.namedChildren) stack.push(child);
+  }
+  return false;
+}
+
+/**
+ * Where the file's exact `__all__` assignment names `__all__`, if it has one (decision 347f Q3 B): the
+ * target of an assignment statement directly in the module, in a file that names `__all__` nowhere
+ * else. The tree is searched only when the module has such a statement. REAL.
+ */
+function exactDunderAllAt(root: SyntaxNode): number | undefined {
+  for (const statement of root.namedChildren) {
+    if (statement.type !== 'expression_statement') continue;
+    const inner = statement.namedChildren[0];
+    if (inner?.type !== 'assignment') continue;
+    const left = inner.childForFieldName('left');
+    if (left?.type !== 'identifier' || left.text !== '__all__') continue;
+    return namesDunderAllTwice(root) ? undefined : left.startIndex;
+  }
+  return undefined;
+}
+
+/**
+ * `LanguageAdapter.memberFacts` (controller decision 347f): `annotationOnly` for an annotated
+ * assignment of one name with no value (`X: int`), and `allExact` for the file's exact `__all__`.
+ * REAL.
+ */
+function memberFacts(root: SyntaxNode): (node: SyntaxNode, info: MemberInfo) => MemberInfo {
+  const exactAt = exactDunderAllAt(root);
+  return (node, info) => {
+    const inner = node.type === 'expression_statement' ? node.namedChildren[0] : undefined;
+    if (
+      inner !== undefined &&
+      inner.childForFieldName('left')?.type === 'identifier' &&
+      isBareAnnotation(inner)
+    ) {
+      return { ...info, annotationOnly: true };
+    }
+    return info.allNames !== undefined && info.nameNode?.startIndex === exactAt
+      ? { ...info, allExact: true }
+      : info;
+  };
+}
+
 export const pythonAdapter: LanguageAdapter = {
   grammarId: 'python',
   language: 'python',
@@ -2766,18 +2860,9 @@ export const pythonAdapter: LanguageAdapter = {
   classScope,
   mainBlocks,
   importFallbacks,
-  dottedFirstPartBound: (root) =>
-    dottedFirstPartBound(root, {
-      bindings: (region) =>
-        collectScopeBindings(region).bindings.map(({ name, imported }) => ({ name, imported })),
-      parameterNames,
-      typeParameterNames,
-      targetNames: (node) => {
-        const out: string[] = [];
-        collectTargetNames(node, out);
-        return out;
-      },
-    }),
+  dottedFirstPartBound: (root) => dottedFirstPartBound(root, scopeReaders),
+  builtinReach: (root) => builtinReach(root, scopeReaders),
+  memberFacts,
   treeFor: repairSplats,
   coverage,
 };

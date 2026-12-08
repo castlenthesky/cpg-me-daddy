@@ -2,10 +2,19 @@
 // the FIRST name part of a dotted call or base site may be bound, at that site, by something other
 // than the import python-path reads. REAL. The helpers come from python.ts (no import cycle).
 import type { SyntaxNode } from '@cpg/parse';
+import type { BuiltinReach } from './contract';
 
 export interface DottedReaders {
-  /** The bindings of a region (python.ts's collectScopeBindings), imports flagged. */
-  bindings(region: SyntaxNode): readonly { readonly name: string; readonly imported: boolean }[];
+  /**
+   * The bindings of a region (python.ts's collectScopeBindings), imports flagged, and an annotated
+   * assignment with no value flagged `annotationOnly` (decision 347f Q2; decision 278's rule counts it
+   * as any other binding, builtinReach does not in a module or class body).
+   */
+  bindings(region: SyntaxNode): readonly {
+    readonly name: string;
+    readonly imported: boolean;
+    readonly annotationOnly?: true;
+  }[];
   parameterNames(params: SyntaxNode | null): readonly string[];
   typeParameterNames(node: SyntaxNode | null): readonly string[];
   targetNames(node: SyntaxNode | null): readonly string[];
@@ -19,6 +28,8 @@ interface Scope {
   readonly imported: ReadonlySet<string>;
   readonly globals: ReadonlySet<string>;
   readonly nonlocals: ReadonlySet<string>;
+  /** The names whose every non-import binding in the region is an annotation with no value. */
+  readonly valueless: ReadonlySet<string>;
 }
 
 const COMPREHENSIONS: ReadonlySet<string> = new Set([
@@ -96,10 +107,11 @@ function childHolding(node: SyntaxNode, target: SyntaxNode): SyntaxNode | undefi
 const keyOf = (kind: Kind, node: SyntaxNode): string =>
   `${kind}:${String(node.startIndex)}:${String(node.endIndex)}`;
 
-export function dottedFirstPartBound(
-  root: SyntaxNode,
-  readers: DottedReaders,
-): (node: SyntaxNode, name: string) => boolean {
+const bindsAny = (scope: Scope, name: string): boolean =>
+  scope.nonImport.has(name) || scope.imported.has(name);
+
+/** One file's scope model: what `dottedFirstPartBound` and `builtinReach` both read. */
+function scopeModel(root: SyntaxNode, readers: DottedReaders) {
   const scopes = new Map<string, Scope>();
   const cached = (key: string, make: () => Scope): Scope => {
     let scope = scopes.get(key);
@@ -120,21 +132,25 @@ export function dottedFirstPartBound(
     cached(keyOf(kind, node), () => {
       const nonImport = new Set<string>(extras);
       const imported = new Set<string>();
+      const valueless = new Set<string>();
+      const valued = new Set<string>(extras);
       let globals: ReadonlySet<string> = EMPTY;
       let nonlocals: ReadonlySet<string> = EMPTY;
       if (region !== null) {
         for (const binding of readers.bindings(region)) {
           (binding.imported ? imported : nonImport).add(binding.name);
+          if (binding.annotationOnly === true) valueless.add(binding.name);
+          else if (!binding.imported) valued.add(binding.name);
         }
+        for (const name of valued) valueless.delete(name);
         const declared = declarations(region);
         globals = declared.globals;
         nonlocals = declared.nonlocals;
       }
-      return { kind, nonImport, imported, globals, nonlocals };
+      return { kind, nonImport, imported, globals, nonlocals, valueless };
     });
 
   const moduleScope = regionScope('module', root, root, []);
-  const wildcard = hasWildcard(root);
 
   const functionScope = (node: SyntaxNode): Scope =>
     regionScope('function', node, node.childForFieldName('body'), [
@@ -166,6 +182,7 @@ export function dottedFirstPartBound(
         imported: EMPTY,
         globals: EMPTY,
         nonlocals: EMPTY,
+        valueless: EMPTY,
       };
     });
 
@@ -206,26 +223,6 @@ export function dottedFirstPartBound(
     return chain.toReversed();
   }
 
-  /**
-   * Where CPython resolves `name` looking up from chain[from]: a class body counts only when the
-   * lookup starts in it; `global` goes to the module, `nonlocal` outward; the module is the default.
-   */
-  function lookup(chain: readonly Scope[], from: number, name: string, direct: boolean): Scope {
-    for (let i = from; i < chain.length; i++) {
-      const scope = chain[i];
-      if (scope === undefined) break;
-      if (scope.kind === 'module') return scope;
-      if (scope.kind === 'class' && !(direct && i === from)) continue;
-      if (scope.globals.has(name)) return moduleScope;
-      if (scope.nonlocals.has(name)) continue;
-      if (scope.nonImport.has(name) || scope.imported.has(name)) return scope;
-    }
-    return moduleScope;
-  }
-
-  const bindsAny = (scope: Scope, name: string): boolean =>
-    scope.nonImport.has(name) || scope.imported.has(name);
-
   // What function and class bodies write through `global` and `nonlocal`, found once on demand.
   let globalWrites: Set<string> | undefined;
   const nonlocalWrites = new Map<Scope, Set<string>>();
@@ -264,6 +261,33 @@ export function dottedFirstPartBound(
     return undefined;
   }
 
+  return { moduleScope, chainOf, scanWrites, nonlocalWrites };
+}
+
+export function dottedFirstPartBound(
+  root: SyntaxNode,
+  readers: DottedReaders,
+): (node: SyntaxNode, name: string) => boolean {
+  const { moduleScope, chainOf, scanWrites, nonlocalWrites } = scopeModel(root, readers);
+  const wildcard = hasWildcard(root);
+
+  /**
+   * Where CPython resolves `name` looking up from chain[from]: a class body counts only when the
+   * lookup starts in it; `global` goes to the module, `nonlocal` outward; the module is the default.
+   */
+  function lookup(chain: readonly Scope[], from: number, name: string, direct: boolean): Scope {
+    for (let i = from; i < chain.length; i++) {
+      const scope = chain[i];
+      if (scope === undefined) break;
+      if (scope.kind === 'module') return scope;
+      if (scope.kind === 'class' && !(direct && i === from)) continue;
+      if (scope.globals.has(name)) return moduleScope;
+      if (scope.nonlocals.has(name)) continue;
+      if (bindsAny(scope, name)) return scope;
+    }
+    return moduleScope;
+  }
+
   return (node, name) => {
     const chain = chainOf(node);
     const target = lookup(chain, 0, name, true);
@@ -295,5 +319,39 @@ export function dottedFirstPartBound(
       if (bindsAny(outer, name) || wildcard || scanWrites().has(name)) return true;
     }
     return false;
+  };
+}
+
+/** A module or class body's annotation with no value stores nothing (decision 347f Q2). */
+const bindsAtRunTime = (scope: Scope, name: string): boolean =>
+  scope.imported.has(name) ||
+  (scope.nonImport.has(name) &&
+    !((scope.kind === 'module' || scope.kind === 'class') && scope.valueless.has(name)));
+
+/**
+ * Python's builtin reach (controller decisions 347e and 347f, BMO-187): `LanguageAdapter.builtinReach`
+ * (contract.ts states the answer). It reads the scope model `dottedFirstPartBound` reads: the chain
+ * of scopes at the node, innermost first, the module last (a class body only for code directly in
+ * it), the `global` and `nonlocal` declarations of each, the module's wildcard imports, and the
+ * function and class bodies that write a name through `global`. In a module or class body a name
+ * whose every binding there is an annotation with no value is not bound (decision 347f Q2).
+ * Position-blind (decision 347f Q1 A). REAL.
+ */
+export function builtinReach(
+  root: SyntaxNode,
+  readers: DottedReaders,
+): (node: SyntaxNode, name: string) => BuiltinReach {
+  const { moduleScope, chainOf, scanWrites } = scopeModel(root, readers);
+  const wildcard = hasWildcard(root);
+
+  return (node, name) => {
+    for (const [index, scope] of chainOf(node).entries()) {
+      if (scope.kind === 'module') break;
+      if (scope.kind === 'class' && index !== 0) continue;
+      if (scope.globals.has(name)) break;
+      if (scope.nonlocals.has(name) || bindsAtRunTime(scope, name)) return 'bound';
+    }
+    if (bindsAtRunTime(moduleScope, name) || scanWrites().has(name)) return 'bound';
+    return wildcard ? 'wildcard' : 'builtin';
   };
 }

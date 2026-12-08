@@ -87,6 +87,7 @@ function base(
   column: number,
   nameParts: string[],
   scope = '$root',
+  builtin?: RefSite['builtin'],
 ): RefSite {
   const filePath = 'main.py';
   if (!isWorkspacePath(filePath)) throw new Error('not a workspace path');
@@ -98,6 +99,7 @@ function base(
     scope,
     position: { row, column },
     nameParts,
+    ...(builtin === undefined ? {} : { builtin }),
   };
 }
 
@@ -392,18 +394,20 @@ describe('decision 132: a base naming a builtin type mints its type SYMBOL', () 
     expect(file.edges.filter((e) => fqns.has(e.to.key) || fqns.has(e.from.key))).toEqual([]);
     // `class A(` 8; Foo 19; `    class I(` 12; `class B(` 8: list 19, builtins 30 KeyError 39, len 49, G 54.
     expect(basesOf(file)).toStrictEqual([
-      base('A', 0, 0, 8, ['Exception']),
+      base('A', 0, 0, 8, ['Exception'], '$root', 'certain'),
       base('A', 1, 0, 19, ['Foo']),
-      base('A.I', 0, 1, 12, ['ValueError'], T('A')),
-      base('B', 0, 5, 8, ['Exception']),
-      base('B', 1, 5, 19, ['list']),
+      base('A.I', 0, 1, 12, ['ValueError'], T('A'), 'certain'),
+      base('B', 0, 5, 8, ['Exception'], '$root', 'certain'),
+      base('B', 1, 5, 19, ['list'], '$root', 'certain'),
       base('B', 2, 5, 39, ['builtins', 'KeyError']),
       base('B', 3, 5, 49, ['len']),
       base('B', 4, 5, 54, ['G']),
     ]);
   });
 
-  it('mints whatever the file binds the name to: the base site targets it', async () => {
+  // Decision 347e (BMO-187) supersedes 132's "mints whatever the file binds the name to": a base whose
+  // name the module binds (an import, a class) is not the builtin, so no builtin SYMBOL and no carrier.
+  it('mints none for a name the module binds: the base sites carry no builtin', async () => {
     const file = await extractOk(
       lines(
         'from errors import ValueError',
@@ -413,8 +417,9 @@ describe('decision 132: a base naming a builtin type mints its type SYMBOL', () 
         '    pass',
       ),
     );
-    expect(builtinsOf(file)).toStrictEqual([builtinType('Exception'), builtinType('ValueError')]);
+    expect(builtinsOf(file)).toStrictEqual([]);
     expect(file.symbols.map((s) => s.fqn)).toContain('`main.py`/Exception#');
+    expect(basesOf(file).map((s) => s.builtin)).toStrictEqual([undefined, undefined]);
   });
 
   it('a call and a base of one builtin name: the call form and the type form', async () => {
