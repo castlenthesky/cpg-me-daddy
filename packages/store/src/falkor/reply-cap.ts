@@ -9,10 +9,12 @@
 // This module reads the cap and holds the proofs FalkorStore runs so that no read gives a short
 // answer: the one-row shape of every whole-set read, read()'s refusal of a reply at the cap, and
 // readAll's check against FalkorDB's own counts (db.meta.stats()).
-// SEAT: every function below (RED, sprint F1); the two constants are REAL.
+// REAL: every export.
 
-import type { StoreError } from '../contract';
-import { storeError } from '../error';
+import { NODE_LABELS } from '@cpg/model';
+
+import { storeError, storeErrorCode } from '../error';
+import { toStoreError } from './timeout';
 import type { FalkorGraphClient } from './types';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -26,8 +28,49 @@ export const RESULTSET_SIZE_COMMAND: readonly string[] = ['GRAPH.CONFIG', 'GET',
  */
 export const META_STATS = 'CALL db.meta.stats()';
 
-function seat(name: string): StoreError {
-  return storeError('BACKEND', `SEAT: not built yet: ${name} (BMO-203, sprint F1)`);
+const OWNER_NOTE = "(cpg never changes a server's RESULTSET_SIZE; the server's owner can raise it)";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function capValueOf(reply: unknown): { found: boolean; value?: unknown } {
+  if (!Array.isArray(reply)) {
+    return { found: false };
+  }
+  if (reply.length === 2 && reply[0] === 'RESULTSET_SIZE') {
+    return { found: true, value: reply[1] };
+  }
+  if (reply.length === 1) {
+    const inner: unknown = reply[0];
+    if (Array.isArray(inner) && inner.length === 2 && inner[0] === 'RESULTSET_SIZE') {
+      return { found: true, value: inner[1] };
+    }
+  }
+  return { found: false };
+}
+
+function safeIntegerOf(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) ? value : undefined;
+  }
+  if (typeof value === 'string' && /^-?\d+$/.test(value)) {
+    const n = Number(value);
+    return Number.isSafeInteger(n) ? n : undefined;
+  }
+  return undefined;
+}
+
+function unreadable(
+  why: string,
+  cause?: unknown,
+  code: 'BACKEND' | 'TIMEOUT' | 'CONNECTION_LOST' = 'BACKEND',
+) {
+  const error = storeError(
+    code,
+    `cannot read FalkorDB's reply cap (GRAPH.CONFIG GET RESULTSET_SIZE): ${why}. cpg needs it because FalkorDB cuts every reply at RESULTSET_SIZE rows without saying so, and cpg must know an answer was not cut`,
+  );
+  return cause === undefined ? error : Object.assign(error, { cause });
 }
 
 /**
@@ -53,9 +96,36 @@ function seat(name: string): StoreError {
  *   as FalkorDB refusing the query); every other rejection is BACKEND.
  */
 export async function readReplyCap(client: Pick<FalkorGraphClient, 'raw'>): Promise<number> {
-  // SEAT: BMO-203 (sprint F1)
-  await Promise.resolve(client);
-  throw seat('readReplyCap');
+  let reply: unknown;
+  try {
+    reply = await client.raw(RESULTSET_SIZE_COMMAND);
+  } catch (error) {
+    const mapped = storeErrorCode(toStoreError(error, ''));
+    const code = mapped === 'TIMEOUT' || mapped === 'CONNECTION_LOST' ? mapped : 'BACKEND';
+    const why = error instanceof Error ? error.message : String(error);
+    throw unreadable(why, error, code);
+  }
+  const found = capValueOf(reply);
+  const v = found.found ? safeIntegerOf(found.value) : undefined;
+  if (v === undefined) {
+    throw unreadable(`unexpected reply ${JSON.stringify(reply)}`);
+  }
+  if (v >= 2) {
+    return v;
+  }
+  if (v < 0) {
+    return Infinity;
+  }
+  if (v === 0) {
+    throw storeError(
+      'BACKEND',
+      `FalkorDB's RESULTSET_SIZE is 0: it answers every query with no rows, so cpg cannot read this graph ${OWNER_NOTE}`,
+    );
+  }
+  throw storeError(
+    'BACKEND',
+    `FalkorDB's RESULTSET_SIZE is 1: cpg's reads answer up to 2 rows, one per UNION ALL branch, so cpg cannot read this graph ${OWNER_NOTE}`,
+  );
 }
 
 /**
@@ -67,10 +137,24 @@ export async function readReplyCap(client: Pick<FalkorGraphClient, 'raw'>): Prom
  * <data.length>` (the same text for both).
  */
 export function collectedRows(data: readonly Row[], branches: number, read: string): unknown[] {
-  // SEAT: BMO-203 (sprint F1)
-  void data;
-  void branches;
-  throw seat(`collectedRows (${read})`);
+  const out: unknown[] = [];
+  let ok = data.length === branches;
+  for (const row of data) {
+    const list: unknown = row['rows'];
+    if (Array.isArray(list)) {
+      // One push per element: a spread of a list this long would pass the engine's argument limit.
+      for (const element of list as unknown[]) out.push(element);
+    } else {
+      ok = false;
+    }
+  }
+  if (!ok) {
+    throw storeError(
+      'BACKEND',
+      `${read}: expected ${String(branches)} row(s), each holding its rows as one list; got ${String(data.length)}`,
+    );
+  }
+  return out;
 }
 
 /**
@@ -83,10 +167,12 @@ export function collectedRows(data: readonly Row[], branches: number, read: stri
  * Under the cap, or with no cap (Infinity), it returns.
  */
 export function assertUnderCap(rows: number, cap: number): void {
-  // SEAT: BMO-203 (sprint F1)
-  void rows;
-  void cap;
-  throw seat('assertUnderCap');
+  if (rows >= cap) {
+    throw storeError(
+      'CAPACITY',
+      `the answer reached FalkorDB's reply cap: ${String(rows)} rows came back and RESULTSET_SIZE is ${String(cap)}, so it may be cut (FalkorDB cuts every reply at RESULTSET_SIZE rows without saying so). Page it below ${String(cap)} rows with ORDER BY and SKIP/LIMIT, or return an aggregate (count(), collect())`,
+    );
+  }
 }
 
 /** FalkorDB's own counts, as META_STATS gives them. */
@@ -108,9 +194,37 @@ export interface GraphCounts {
  * read against (<JSON.stringify(data)>)`.
  */
 export function graphCountsOf(data: readonly Row[]): GraphCounts {
-  // SEAT: BMO-203 (sprint F1)
-  void data;
-  throw seat('graphCountsOf');
+  const bad = (): never => {
+    throw storeError(
+      'BACKEND',
+      `readAll: db.meta.stats() gave no counts to check the read against (${JSON.stringify(data)})`,
+    );
+  };
+  const count = (v: unknown): number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : bad();
+  const table = (v: unknown): Record<string, number> => {
+    if (!isRecord(v)) {
+      return bad();
+    }
+    const out: Record<string, number> = {};
+    for (const [k, n] of Object.entries(v)) {
+      out[k] = count(n);
+    }
+    return out;
+  };
+  if (data.length !== 1) {
+    return bad();
+  }
+  const row = data[0];
+  if (row === undefined) {
+    return bad();
+  }
+  return {
+    nodes: count(row['nodeCount']),
+    edges: count(row['relCount']),
+    labels: table(row['labels']),
+    types: table(row['relTypes']),
+  };
 }
 
 /** What readAll's windows read, counted as db.meta.stats() counts. */
@@ -119,6 +233,31 @@ export interface ReadCounts {
   readonly labels: Readonly<Record<string, number>>;
   /** Edges read per type. */
   readonly types: Readonly<Record<string, number>>;
+}
+
+type Table = Readonly<Record<string, number>>;
+
+function at(table: Table, key: string): number {
+  return Object.hasOwn(table, key) ? (table[key] ?? 0) : 0;
+}
+
+function names(...tables: Table[]): string[] {
+  return [...new Set(tables.flatMap((t) => Object.keys(t)))];
+}
+
+function sum(table: Table): number {
+  return Object.values(table).reduce((a, b) => a + b, 0);
+}
+
+function byUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function differing(keys: string[], r: Table, h: Table): string[] {
+  return keys
+    .filter((k) => at(r, k) !== at(h, k))
+    .toSorted(byUnit)
+    .map((k) => `${k} ${String(at(r, k))} of ${String(at(h, k))}`);
 }
 
 /**
@@ -144,9 +283,30 @@ export interface ReadCounts {
  * Numbers are written as String() writes them.
  */
 export function checkReadAll(before: GraphCounts, after: GraphCounts, read: ReadCounts): void {
-  // SEAT: BMO-203 (sprint F1)
-  void before;
-  void after;
-  void read;
-  throw seat('checkReadAll');
+  const moved =
+    before.nodes !== after.nodes ||
+    before.edges !== after.edges ||
+    names(before.labels, after.labels).some((k) => at(before.labels, k) !== at(after.labels, k)) ||
+    names(before.types, after.types).some((k) => at(before.types, k) !== at(after.types, k));
+  if (moved) {
+    throw storeError(
+      'BACKEND',
+      `FalkorStore.readAll: FalkorDB's counts moved during the read (db.meta.stats() before and after: ${String(before.nodes)} -> ${String(after.nodes)} nodes, ${String(before.edges)} -> ${String(after.edges)} edges), so a write ran while it read; nothing is returned (read again)`,
+    );
+  }
+  const labelEntries = differing(
+    NODE_LABELS.map((spec) => spec.label as string),
+    read.labels,
+    after.labels,
+  );
+  const typeEntries = differing(names(after.types, read.types), read.types, after.types);
+  const readNodes = sum(read.labels);
+  const readEdges = sum(read.types);
+  const all = [...labelEntries, ...typeEntries];
+  if (all.length > 0 || readNodes !== after.nodes || readEdges !== after.edges) {
+    throw storeError(
+      'BACKEND',
+      `FalkorStore.readAll read ${String(readNodes)} of FalkorDB's ${String(after.nodes)} nodes and ${String(readEdges)} of its ${String(after.edges)} edges (db.meta.stats(), unchanged during the read): ${all.length > 0 ? all.join('; ') : 'no label or type differs'}`,
+    );
+  }
 }

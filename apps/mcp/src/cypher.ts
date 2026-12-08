@@ -111,8 +111,9 @@ export interface QueryCypherArgs {
  *    columns are QueryResult.columns as readQuery gives them: the reply's header names in the
  *    server's order (Timed.columns, sprint 89e), so an alias that reads as an array index keeps its
  *    place and a query with no rows still names its columns.
- * 6. result { columns, rows (the taken ones), row_count (QueryResult.rowCount: the rows FalkorDB returned; a
- *    RESULTSET_SIZE set on the server cuts before us, unseen), returned
+ * 6. result { columns, rows (the taken ones), row_count (QueryResult.rowCount: the rows FalkorDB
+ *    returned, every row the query gives: an answer at the server's RESULTSET_SIZE never arrives,
+ *    the store refuses it with CAPACITY, C-STORE INV-31, so the query is query-rejected), returned
  *    (rows.length), elapsed_ms (QueryResult.elapsedMs), trust } in pagedEnvelope(state, result, [],
  *    { truncated: returned < row_count, cursor: null }, code_files_not_ready after), then partial
  *    forced true when counted is not 'before-and-after'. So partial is true when the state is not
@@ -574,6 +575,7 @@ export function queryCypherDescription(): string {
     "A node is { kind: 'node', id, labels, properties }, id the CPG id the other tools use. An edge is { kind: 'edge', type, from, to, falkor_internal_from, falkor_internal_to, properties }: from and to are CPG ids when that endpoint node is also in the result; otherwise they are null and falkor_internal_from or falkor_internal_to holds FalkorDB's internal id, which is not stable (FalkorDB reuses it after a delete). Return the endpoints too (RETURN a, r, b) to get their ids. A path is { kind: 'path', nodes, edges }. columns are the reply's header names in the query's order, also when no row comes back.",
     'Pass values as params ($name), each a string, number, boolean, null or a list of those; never paste them into the query. A whole number (2.0 included) arrives as an integer.',
     'Rows past the token budget are cut: truncated is true and there is no cursor; page with ORDER BY plus SKIP and LIMIT.',
+    "An answer that reaches the FalkorDB server's reply cap (RESULTSET_SIZE, 10000 by default) comes back as query-rejected, never cut short: page it below the cap the same way, or return an aggregate (count(), collect()).",
     "Every CPG node carries its own status property (a stale node is marked there). Every answer has trust: the state, the generation, the graph's write counter before and after (write_seq, with created_at), and the counts of not-ready, stale and error code files, from FILE counts read before and after the query. partial is true when the graph is not ready, any of those counts is above zero, or the graph changed during the query: trust.counted says changed-during-query when any write was applied meanwhile (the counter moved, created_at changed, or a FILE was added, removed, rewritten or changed status; the counter may move with no change, never miss one), and no-write-counter when the graph holds no counter to show it did not.",
     'Edges carry a status: filter on status "resolved" for what the resolver answered, as the examples do. The importers and callers_of tools also read import sites with no edge, and list what they cannot attribute.',
     'Examples:',
