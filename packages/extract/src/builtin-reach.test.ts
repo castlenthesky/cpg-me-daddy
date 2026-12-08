@@ -147,6 +147,7 @@ const EXACT: Readonly<Record<string, readonly boolean[]>> = {
   'epkg/e15_with_all.py': [false], // under a with: not directly in the module
   'epkg/e16_attribute_mention.py': [false], // `sys.modules[__name__].__all__.append(...)` names it
   'epkg/e17_empty.py': [true], // `__all__ = []`: exact, and lists nothing
+  'epkg/e18_after_assignment.py': [true], // exact, though another assignment comes first
   'wpkg/aug_all.py': [false],
   'wpkg/consts.py': [true],
   'wpkg/defs_all.py': [true],

@@ -110,6 +110,7 @@
 {"col": 11, "file": "epkg/u20_with_all.py", "kind": "call", "line": 5, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
 {"col": 11, "file": "epkg/u21_attribute_mention.py", "kind": "call", "line": 5, "name": "max", "op": "LOAD_GLOBAL", "truth": "exported", "verdict": "wildcard"}
 {"col": 11, "file": "epkg/u22_empty.py", "kind": "call", "line": 5, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u23_after_assignment.py", "kind": "call", "line": 5, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
 {"col": 0, "file": "wpkg/ann_only.py", "kind": "annotation", "line": 1, "name": "handler", "scope": "module", "stored": false}
 {"col": 11, "file": "wpkg/w10_wildcard_after_use.py", "kind": "call", "line": 2, "name": "max", "op": "LOAD_GLOBAL", "truth": "exported", "verdict": "wildcard"}
 {"col": 11, "file": "wpkg/w1_consts.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}

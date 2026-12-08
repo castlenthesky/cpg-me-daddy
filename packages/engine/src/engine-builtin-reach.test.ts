@@ -95,6 +95,7 @@ const WILDCARD: Readonly<Record<string, 'builtin' | 'wildcard'>> = {
   'epkg/u20_with_all.py': 'wildcard', // e15: its __all__ is under a with
   'epkg/u21_attribute_mention.py': 'wildcard', // e16 appends max through an attribute
   'epkg/u22_empty.py': 'builtin', // e17: `__all__ = []`, exact
+  'epkg/u23_after_assignment.py': 'builtin', // e18: exact after `__version__ = ...`, without max
   'wpkg/w1_consts.py': 'builtin', // consts: exact ['A']
   'wpkg/w2_defs.py': 'wildcard', // defs: no __all__
   'wpkg/w3_defs_all.py': 'wildcard', // defs_all lists max
