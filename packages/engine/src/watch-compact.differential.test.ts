@@ -326,14 +326,17 @@ const B_HELPER =
   'def helper():\n    return 1\n\n\ndef g():\n    from a import helper\n    return helper()\n';
 
 describe('the compact held form writes what the full one wrote (BMO-157)', () => {
-  it('I11, builtin: a definer stops defining the name its importer calls, and the builtin CALLS comes back', async () => {
+  // Decisions 347e and 347j: b.py's import binds len, so CPython never reaches the builtin there and
+  // the extractor writes no builtin CALLS, before the save or after it (it was `i11Restored > 0`).
+  it('I11, builtin: a definer stops defining the name its importer calls, and no builtin CALLS comes back (347e: the import binds len)', async () => {
     const steps = [{ write: { 'a.py': 'def other(x):\n    return 0\n' } }];
     const { problems, seen } = await differential(
       { 'a.py': 'def len(x):\n    return 0\n', 'b.py': B_LEN },
       steps,
     );
     expect(problems).toEqual([]);
-    expect(seen.i11Restored).toBeGreaterThan(0);
+    expect(seen.dependents).toBeGreaterThan(0);
+    expect(seen.i11Restored).toBe(0);
   });
 
   it('I11, same file: a method-level import stops resolving, and the CALLS to the module-level def comes back', async () => {
@@ -376,7 +379,9 @@ describe('the compact held form writes what the full one wrote (BMO-157)', () =>
       dependents: 0,
     };
     const problems: unknown[] = [];
-    for (const seed of [5, 17, 29, 43]) {
+    // Seed 73 (decision 347j) is for coverage, not an expected value: since 347e only a same-file
+    // CALLS can come back, and among 12 seeds probed only 73's sequence has one.
+    for (const seed of [5, 17, 29, 43, 73]) {
       const r = lcg(seed);
       const files = Object.fromEntries(MODULES.map((m) => [`${m}.py`, source(r, m, seed)]));
       const present = new Set(Object.keys(files));

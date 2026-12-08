@@ -108,8 +108,17 @@ const ROWS_314 = read('3.14');
 const USES = ROWS_314.filter((r): r is UseRow => r.kind !== 'annotation');
 const ANNOTATIONS = ROWS_314.filter((r): r is AnnotationRow => r.kind === 'annotation');
 
-/** decision 339: a class nested in a function has no base site, so its base row has none. */
-const NO_SITE = new Set(['b08_base_func_local.py base 2:12']);
+/**
+ * Rows with no CALL or base site, so Pass B and the graph never see them; the hook test still checks
+ * each (decision 347j). Decision 339: a definer nested in a function has no sites (b08's class, s60's
+ * and s61's inner def). Pass B does not walk a parameter default in v1 (s56). Both gaps predate 347e.
+ */
+const NO_SITE = new Set([
+  'b08_base_func_local.py base 2:12',
+  's56_class_method_default.py call 4:18',
+  's60_nonlocal.py call 6:15',
+  's61_global_skips_enclosing.py call 6:15',
+]);
 const rowKey = (r: UseRow): string => `${r.file} ${r.kind} ${String(r.line)}:${String(r.col)}`;
 
 const carrierOf = (v: Verdict): RefSite['builtin'] =>
@@ -294,7 +303,7 @@ describe('LanguageAdapter.builtinReach: where CPython looks the name up (decisio
 describe('Pass B: the carrier, the edge and the SYMBOL follow the reach (decision 347e)', () => {
   const withSite = USES.filter((r) => !NO_SITE.has(rowKey(r)));
 
-  it('every NO_SITE row has no site, as decision 339 says', async () => {
+  it('every NO_SITE row has no site (decisions 339 and 347j)', async () => {
     for (const r of USES.filter((u) => NO_SITE.has(rowKey(u)))) {
       // oxlint-disable-next-line no-await-in-loop -- one file after the other
       expect(siteOf((await extracted(r.file)).file, r)).toEqual([]);

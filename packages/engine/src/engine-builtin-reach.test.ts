@@ -59,8 +59,17 @@ function rowsOf(release: string): UseRow[] {
 const ROWS = rowsOf('3.14');
 const ROWS_312 = rowsOf('3.12');
 const key = (r: UseRow) => `${r.file} ${r.kind} ${String(r.line)}:${String(r.col)}`;
-/** decision 339: a class nested in a function has no base site. */
-const NO_SITE = new Set(['b08_base_func_local.py base 2:12']);
+/**
+ * Rows with no CALL or base site, so Pass B and the graph never see them; the hook test still checks
+ * each (decision 347j). Decision 339: a definer nested in a function has no sites (b08's class, s60's
+ * and s61's inner def). Pass B does not walk a parameter default in v1 (s56). Both gaps predate 347e.
+ */
+const NO_SITE = new Set([
+  'b08_base_func_local.py base 2:12',
+  's56_class_method_default.py call 4:18',
+  's60_nonlocal.py call 6:15',
+  's61_global_skips_enclosing.py call 6:15',
+]);
 
 /**
  * 347f Q3 B, by hand: each wildcard row's file, and whether every module its wildcard imports names

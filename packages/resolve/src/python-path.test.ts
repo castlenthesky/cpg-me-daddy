@@ -567,9 +567,6 @@ a local name beats 'certain'                           | app/main.py | in f: cal
 'wildcard': a same-file definer answers first (rule 2) | app/main.py | from util import *; call print !wildcard                    | app/util.py:helper app/main.py:print | print  |  | app/main.py print 0.9 |  | app/util.py: helper exact
 'wildcard': a $root import answers first (rule 3)      | app/main.py | from util import *; from core import print; call print !wildcard | app/util.py:helper app/core.py:print | print | | app/core.py print 0.8 | | app/util.py: helper exact
 'wildcard': a METHOD's own import answers first (rule 1) | app/main.py | from util import *; in f: from core import print; in f: call print !wildcard | app/util.py:helper app/core.py:print | print | | app/core.py print 0.8 | | app/util.py: helper exact
-'wildcard': an inexact wildcard after the call counts  | app/main.py | from util import *; call print !wildcard; from core import * | app/util.py:helper app/core.py:run | print  |  | wildcard             |  | app/util.py: helper exact; app/core.py: run
-'wildcard': an exact wildcard after the call counts    | app/main.py | from util import *; call print !wildcard; from core import * | app/util.py:helper app/core.py:print | print |  | wildcard             |  | app/util.py: helper exact; app/core.py: print exact
-'wildcard': between two exact wildcards without it     | app/main.py | from util import *; call print !wildcard; from core import * | app/util.py:helper app/core.py:run | print  |  | builtin print        |  | app/util.py: helper exact; app/core.py: run exact
 `);
 
 // Decision 163a (U6c.2d): an absolute import searches the root, src and sourceRoots, then the
@@ -784,6 +781,41 @@ describe('PythonPathResolver: one site at a time', () => {
     expect(got.at(-1)).toBe(expected(answer));
   });
 
+  // Decisions 347f Q1 A and 347j: every wildcard site of the batch counts, one after the call too, so
+  // these read the call's own answer (the second site), not the last site's (the trailing import's).
+  it.each([
+    [
+      'an inexact wildcard after the call counts',
+      'app/core.py:run',
+      'app/core.py: run',
+      'wildcard',
+    ],
+    [
+      'an exact wildcard after the call counts',
+      'app/core.py:print',
+      'app/core.py: print exact',
+      'wildcard',
+    ],
+    [
+      'between two exact wildcards without it',
+      'app/core.py:run',
+      'app/core.py: run exact',
+      'builtin print',
+    ],
+  ] as const)("'wildcard': %s", async (_what, core, coreAll, answer) => {
+    const specs = ['from util import *', 'call print !wildcard', 'from core import *'];
+    const got = await answers(
+      'app/main.py',
+      specs,
+      `app/util.py:helper ${core}`,
+      { sourceRoots: [] },
+      ['print'],
+      '',
+      `app/util.py: helper exact; ${coreAll}`,
+    );
+    expect(got[1]).toBe(expected(answer));
+  });
+
   it('the tables hold every row they were written with', () => {
     const rows = [
       IMPORT_ROWS,
@@ -804,7 +836,7 @@ describe('PythonPathResolver: one site at a time', () => {
       DOTTED_ROWS,
     ];
     expect(rows.map((t) => t.length)).toEqual([
-      46, 21, 13, 17, 31, 12, 13, 36, 11, 36, 19, 8, 10, 21, 11, 69,
+      46, 21, 13, 17, 31, 12, 13, 36, 11, 33, 19, 8, 10, 21, 11, 69,
     ]);
   });
 });
